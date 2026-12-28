@@ -182,10 +182,76 @@ test 'an open for writing of the program that runs fails, and one that has no nu
 	try expectDone(m, number: linuxSysPrlimit64, args: [0, linuxRlimitNofile, scratch, 0] as Words, expected: 0)
 	putTreePath(m, path: "/tmp/none/x")
 	try expectErrno(m, number: linuxSysOpenat, args: [currentDirectory, treePath, 0, 0] as Words, errno: linuxEmfile)
-	var other = newRig()
-	putTreePath(other, path: "/maxon/program.mxdbg")
-	try expectGap(other, number: linuxSysOpenat, args: [currentDirectory, treePath, linuxOpenCreate, 0] as Words, kind: GapKind.files, what: "a file that the open makes")
 end 'an open for writing of the program that runs fails, and one that has no number left fails before its walk'
+
+// inodeAt is the number of the file at a path.
+function inodeAt(m Machine, path String) returns Count
+	return m.system.tree.node(nodeAt(m, path: path)).inode
+end 'inodeAt'
+
+// fileMade makes an empty file at a path, and is the fd of its open for reading and writing.
+function fileMade(mutates m Machine, path String) returns Count
+	putTreePath(m, path: path)
+	return callOn(m, number: linuxSysOpenat, args: [currentDirectory, treePath, linuxOpenReadWrite or linuxOpenCreate or linuxOpenExclusive, everyReadWriteMode] as Words)
+end 'fileMade'
+
+function unnames(mutates m Machine, path String, flags Count = 0) throws TestFailure
+	putTreePath(m, path: path)
+	try expectDone(m, number: linuxSysUnlinkat, args: [currentDirectory, treePath, flags] as Words, expected: 0)
+end 'unnames'
+
+test 'the number of a file is free again once its last name and its last open file are gone, in its own file system alone'
+	var m = breakingRig("", seed: 0)
+	let fd = fileMade(m, path: "/tmp/a")
+	putTreePath(m, path: "/tmp/a")
+	putBytes(m, address: treeBuffer, text: "/tmp/b\0".toByteArray())
+	try expectDone(m, number: linuxSysLinkat, args: [currentDirectory, treePath, currentDirectory, treeBuffer, 0] as Words, expected: 0)
+	let number = inodeAt(m, path: "/tmp/a")
+	let system = FileSystem.temporary
+	try unnames(m, path: "/tmp/a")
+	try unnames(m, path: "/tmp/b")
+	Expect.isTrue(m.system.tree.freedIn(system).isEmpty(), message: "a file that is open keeps its number")
+	try closeFd(m, fd: fd)
+	Expect.equal(m.system.tree.freedIn(system).count(), expected: 1)
+	Expect.isTrue(m.system.tree.freedIn(FileSystem.program).isEmpty(), message: "the number of one file system is none of another's")
+	var taken = false
+	for at in 0 upto 32 'files'
+		_ = fileMade(m, path: "/tmp/{at}")
+		taken = taken or inodeAt(m, path: "/tmp/{at}") == number
+	end 'files'
+	Expect.isTrue(taken, message: "no new file of 32 got the number of the one that is gone")
+	Expect.isTrue(m.system.tree.freedIn(system).isEmpty(), message: "a number that a file got again is free no more")
+end 'the number of a file is free again once its last name and its last open file are gone, in its own file system alone'
+
+test 'a directory that is removed keeps its number while a process works in it, and no name can be made there'
+	var m = newRig()
+	try unnames(m, path: "/maxon/run", flags: linuxAtRemoveDirectory)
+	Expect.isTrue(m.system.tree.freedIn(FileSystem.program).isEmpty(), message: "the working directory keeps its number")
+	try expectErrno(m, number: linuxSysGetcwd, args: [treeBuffer, 64] as Words, errno: linuxEnoent)
+	putTreePath(m, path: "x")
+	try expectErrno(m, number: linuxSysMkdirat, args: [currentDirectory, treePath, everyonesMode] as Words, errno: linuxEnoent)
+	try expectErrno(m, number: linuxSysOpenat, args: [currentDirectory, treePath, linuxOpenCreate, 0] as Words, errno: linuxEnoent)
+end 'a directory that is removed keeps its number while a process works in it, and no name can be made there'
+
+// namesAt is how many names a newfstatat says that a file has.
+function namesAt(mutates m Machine, path String) returns Count
+	if errnoOfStat(m, path: path, flags: 0) != noErrno then panic("{path} has no status")
+	return statWord(m, offset: linuxStatLinksOffset)
+end 'namesAt'
+
+test 'a directory counts itself and the directories in it among its names, and a new file has the mode that the umask leaves'
+	var m = newRig()
+	let links = namesAt(m, path: "/tmp")
+	putTreePath(m, path: "/tmp/d")
+	try expectDone(m, number: linuxSysMkdir, args: [treePath, 0xfff] as Words, expected: 0)
+	Expect.equal(m.system.tree.node(nodeAt(m, path: "/tmp/d")).permissions, expected: stickyBit or executableMode)
+	Expect.equal(namesAt(m, path: "/tmp/d"), expected: 2)
+	Expect.equal(namesAt(m, path: "/tmp"), expected: ir.wrapAdd(links, b: 1))
+	try unnames(m, path: "/tmp/d", flags: linuxAtRemoveDirectory)
+	Expect.equal(namesAt(m, path: "/tmp"), expected: links)
+	_ = fileMade(m, path: "/tmp/f")
+	Expect.equal(m.system.tree.node(nodeAt(m, path: "/tmp/f")).permissions, expected: readableMode)
+end 'a directory counts itself and the directories in it among its names, and a new file has the mode that the umask leaves'
 
 test 'the null device is at its end and takes any bytes'
 	var m = newRig()

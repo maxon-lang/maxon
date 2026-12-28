@@ -1,5 +1,5 @@
-// The files that do not keep what is written to them: those of fixed bytes, which stand for those of /proc that a program reads once, and the
-// null device.
+// The files that do not keep what is written to them: those of fixed bytes, which stand for those of /proc that a program reads once, the null
+// device, and directories.
 
 let procDevice = 21 as Count
 
@@ -24,29 +24,9 @@ type FixedFile implements FileObject
 		return 0
 	end 'ready'
 
-	function watchPoints(at ObjectIndex, events Count) returns Option with Points
-		return Option.none
-	end 'watchPoints'
-
-	function expiry(files OpenFiles) returns Deadline
-		return Option.none
-	end 'expiry'
-
-	function clockReached(mutates self, now Count) returns Count
-		return 0
-	end 'clockReached'
-
 	function status(at ObjectIndex) returns Option with FileStatus
 		panic("model: a file of /proc is asked for its status past the tree")
 	end 'status'
-
-	function closed(mutates self, file OpenFile) returns Count
-		return 0
-	end 'closed'
-
-	function heldBytes() returns Count
-		return 0
-	end 'heldBytes'
 end 'FixedFile'
 
 // NullDevice is /dev/null: a read finds the end, and a write takes any bytes, whose address it does not look at.
@@ -67,27 +47,30 @@ type NullDevice implements FileObject
 		return linuxEpollIn or linuxEpollOut
 	end 'ready'
 
-	function watchPoints(at ObjectIndex, events Count) returns Option with Points
-		return Option.none
-	end 'watchPoints'
-
-	function expiry(files OpenFiles) returns Deadline
-		return Option.none
-	end 'expiry'
-
-	function clockReached(mutates self, now Count) returns Count
-		return 0
-	end 'clockReached'
-
 	function status(at ObjectIndex) returns Option with FileStatus
 		panic("model: the null device is asked for its status past the tree")
 	end 'status'
-
-	function closed(mutates self, file OpenFile) returns Count
-		return 0
-	end 'closed'
-
-	function heldBytes() returns Count
-		return 0
-	end 'heldBytes'
 end 'NullDevice'
+
+// DirectoryFile is an open directory, which no open is to write.
+type DirectoryFile implements FileObject
+	static function new() returns DirectoryFile
+		return DirectoryFile{}
+	end 'new'
+
+	function read(mutates self, mutates file OpenFile, mutates memory Memory, request Request) returns Transfer
+		return Transfer.refused(failure(linuxEisdir))
+	end 'read'
+
+	function write(mutates self, mutates file OpenFile, mutates memory Memory, request Request) returns Transfer
+		return Transfer.refused(failure(linuxEbadf))
+	end 'write'
+
+	function ready(mutates self, file OpenFile) returns Count
+		return linuxEpollIn or linuxEpollOut
+	end 'ready'
+
+	function status(at ObjectIndex) returns Option with FileStatus
+		panic("model: a directory is asked for its status past the tree")
+	end 'status'
+end 'DirectoryFile'

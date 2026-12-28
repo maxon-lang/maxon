@@ -16,7 +16,7 @@ function objectPlace(at Count) returns ObjectIndex
 end 'objectPlace'
 
 // settableFlags are the status flags that F_SETFL changes, those the model has a meaning for.
-let settableFlags = linuxOpenNonblock
+let settableFlags = linuxOpenNonblock or linuxOpenAppending
 
 // Direction is which way a call moves bytes: out of an open file or into it.
 enum Direction
@@ -33,7 +33,8 @@ enum Direction
 end 'Direction'
 
 // OpenFile is an open file: its object, its access mode, its status flags, those of them that it was opened with and that nothing
-// changes (kept), how many descriptors and calls that wait refer to it, and the file of the tree that a path led to, if one did; and, of a
+// changes (kept), how many descriptors and calls that wait refer to it, the file of the tree that a path led to, if one did, and its position,
+// which only a file that has places moves; and, of a
 // FIFO, how many openings for writing there had been where it was opened for reading with no writer there, till the next of which it does not
 // hang up (Pipe), 0 of any other file, and whether its open is over, which it is not while it waits for the other end.
 type OpenFile
@@ -42,12 +43,13 @@ type OpenFile
 	var flags as Count
 	var kept as Count
 	var node as Option with NodeIndex
+	var position as Count
 	var references as Count
 	var writersBefore as Count
 	var begun as bool
 
 	static function make(object ObjectIndex, access Count, flags Count) returns OpenFile
-		return OpenFile{object: object, access: access, flags: flags and settableFlags, kept: 0, node: Option.none, references: 1, writersBefore: 0, begun: true}
+		return OpenFile{object: object, access: access, flags: flags and settableFlags, kept: 0, node: Option.none, position: 0, references: 1, writersBefore: 0, begun: true}
 	end 'make'
 
 	function allows(direction Direction) returns bool
@@ -56,6 +58,11 @@ type OpenFile
 			writes gives access != linuxAccessReadOnly
 		end 'direction'
 	end 'allows'
+
+	// writesAt is where the next write goes of a file of a length.
+	function writesAt(length Count) returns Count
+		return length if (flags and linuxOpenAppending) != 0 else position
+	end 'writesAt'
 
 	// waits is whether a call that finds nothing to do waits, and does not fail with EAGAIN.
 	function waits() returns bool
@@ -86,6 +93,7 @@ enum ObjectKind
 	socket
 	connection
 	memoryFile
+	regularFile
 	pipe
 	signals
 	other
@@ -178,30 +186,49 @@ end 'Piece'
 typealias Pieces = Array with Piece
 
 // Request is what a read or a write asks to move: where the bytes go or come from, how many there are, the flags of a send or a receive
-// (MSG_), whether the call has waited, and how many bytes it moved before that. What a message of several buffers (pieces) sends comes from them.
+// (MSG_), whether the call has waited, how many bytes it moved before that, and the place in the file where it is to move them, none for the
+// file's position. What a message of several buffers (pieces) sends comes from them, and what sendfile does from the system (held).
 type Request
 	var address as Count
 	var bytes as Count
 	var flags as Count
 	var waited as bool
 	var before as Count
+	var place as Option with Count
 	var pieces as Pieces
+	var held as ByteArray
 
 	static function make(address Count, bytes Count, flags Count = 0) returns Request
-		return Request{address: address, bytes: bytes, flags: flags, waited: false, before: 0, pieces: Pieces.create(0)}
+		return Request{address: address, bytes: bytes, flags: flags, waited: false, before: 0, place: Option.none, pieces: Pieces.create(0), held: ByteArray.create(0)}
 	end 'make'
 
+	static function placed(address Count, bytes Count, place Count) returns Request
+		var request = Request.make(address, bytes: bytes)
+		request.place = Option.some(place)
+		return request
+	end 'placed'
+
+	// given is a write of bytes that the system has already.
+	static function given(consumes bytes ByteArray) returns Request
+		var request = Request.make(0, bytes: bytes.count())
+		request.held = bytes
+		return request
+	end 'given'
+
 	static function ofPieces(consumes pieces Pieces, bytes Count, flags Count) returns Request
-		return Request{address: 0, bytes: bytes, flags: flags, waited: false, before: 0, pieces: pieces}
+		var request = Request.make(0, bytes: bytes, flags: flags)
+		request.pieces = pieces
+		return request
 	end 'ofPieces'
 
 	// after is what is left of it, of which asked bytes are to move now, once a call that waited has moved the first ones.
 	function after(moved Count, asked Count, waits bool) returns Request
-		return Request{address: ir.wrapAdd(address, b: moved), bytes: asked, flags: flags, waited: waits, before: moved, pieces: pieces.clone()}
+		return Request{address: ir.wrapAdd(address, b: moved), bytes: asked, flags: flags, waited: waits, before: moved, place: place.clone(), pieces: pieces.clone(), held: held.clone()}
 	end 'after'
 
 	// bytesFrom are count of the bytes to write, from the one at a place on.
 	function bytesFrom(mutates memory Memory, at Count, count Count) returns ByteArray throws Fault
+		if not held.isEmpty() then return (try held.slice(at, endIndex: ir.wrapAdd(at, b: count)) otherwise panic("model: a write past the bytes that the system has for it")).toArray() as ByteArray
 		if pieces.isEmpty() then return try memory.readBytes(ir.wrapAdd(address, b: at), count: count)
 		var gathered = ByteArray.create(0)
 		var skipped = ir.wrapAdd(before, b: at)
@@ -303,6 +330,27 @@ interface FileObject
 end 'FileObject'
 
 extension FileObject
+	// A kind says these alone where it can be watched, where the clock does something to it, and where its close does.
+	function watchPoints(at ObjectIndex, events Count) returns Option with Points
+		return Option.none
+	end 'watchPoints'
+
+	function expiry(files OpenFiles) returns Deadline
+		return Option.none
+	end 'expiry'
+
+	function clockReached(mutates self, now Count) returns Count
+		return 0
+	end 'clockReached'
+
+	function closed(mutates self, file OpenFile) returns Count
+		return 0
+	end 'closed'
+
+	function heldBytes() returns Count
+		return 0
+	end 'heldBytes'
+
 	// A transfer moves whole where its kind says nothing else.
 	function cuts(direction Direction, asked Count) returns Cuts
 		return Cuts.none()
@@ -518,6 +566,13 @@ type OpenFiles
 		files.get(slot).writersBefore = writersBefore
 	end 'keeps'
 
+	// moves puts the position of an open file at a place.
+	function moves(mutates self, at OpenFileIndex, to Count)
+		let slot = at as ElementIndex
+		if slot >= files.count() then panic("model: the open file {at}, which the run has not made")
+		files.get(slot).position = to
+	end 'moves'
+
 	function setBegun(mutates self, at OpenFileIndex, begun bool)
 		let slot = at as ElementIndex
 		if slot >= files.count() then panic("model: the open file {at}, which the run has not made")
@@ -537,6 +592,14 @@ type OpenFiles
 		end 'files'
 		return stirs
 	end 'stirsOf'
+
+	// hasOpen is whether an open file is a file of the tree.
+	function hasOpen(node NodeIndex) returns bool
+		for file in files 'files'
+			if file.references > 0 and file.node.holds(node) then return true
+		end 'files'
+		return false
+	end 'hasOpen'
 
 	// refer counts one more reference to an open file.
 	function refer(mutates self, at OpenFileIndex)

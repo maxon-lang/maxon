@@ -187,21 +187,21 @@ extension Machine
 	end 'numberGiven'
 
 	// openedNew is the fd that a call makes of a new open file of a new object, with the access mode and the flags it gave and those that nothing
-	// changes (kept), and the file of the tree that it is, none where the limit of open files has none.
-	function openedNew(mutates self, consumes object FileObject, access Count, flags Count, kept Count = 0, node Option with NodeIndex = Option.none) returns Option with NewFile
+	// changes (kept), none where the limit of open files has none.
+	function openedNew(mutates self, consumes object FileObject, access Count, flags Count, kept Count = 0) returns Option with NewFile
 		let fd = self.numberReserved()
 		if not fd.isSome() then return Option.none
 		let number = fd.unwrap()
 		let made = system.files.made(object)
 		let file = system.files.open(made, access: access, flags: flags)
-		system.files.keeps(file, flags: kept, node: node)
+		system.files.keeps(file, flags: kept)
 		self.numberGiven(number, file: file, flags: flags)
 		return Option.some(NewFile.make(number, object: made))
 	end 'openedNew'
 
 	// opening is the answer of a call that makes such an fd and nothing more.
-	function opening(mutates self, consumes object FileObject, access Count, flags Count, node Option with NodeIndex = Option.none) returns SyscallOutcome
-		return match self.openedNew(object, access: access, flags: flags, node: node) 'opened'
+	function opening(mutates self, consumes object FileObject, access Count, flags Count) returns SyscallOutcome
+		return match self.openedNew(object, access: access, flags: flags) 'opened'
 			some(made) gives SyscallOutcome.returned(made.number)
 			none gives failure(linuxEmfile)
 		end 'opened'
@@ -229,7 +229,9 @@ extension Machine
 	// transferred is a transfer of an open file, by the flags of a send or a receive (MSG_).
 	function transferred(mutates self, call SystemCall, direction Direction, fd Count, file OpenFileIndex, args Words, flags Count = 0) returns SyscallOutcome
 		let asked = smaller(argumentAt(args, at: 2), b: mostTransferBytes)
-		if direction == Direction.reads and system.files.object(system.files.objectOf(file)).kind() == ObjectKind.signals then return self.signalsRead(fd, file: file, address: argumentAt(args, at: 1), bytes: asked)
+		let kind = system.files.object(system.files.objectOf(file)).kind()
+		if direction == Direction.writes and kind == ObjectKind.regularFile and system.files.file(file).allows(direction) then return self.regularWritten(call, fd: fd, file: file, address: argumentAt(args, at: 1), asked: asked)
+		if direction == Direction.reads and kind == ObjectKind.signals then return self.signalsRead(fd, file: file, address: argumentAt(args, at: 1), bytes: asked)
 		return self.transfers(call, direction: direction, fd: fd, file: file, whole: Request.make(argumentAt(args, at: 1), bytes: asked, flags: flags))
 	end 'transferred'
 

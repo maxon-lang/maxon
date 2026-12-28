@@ -1,0 +1,96 @@
+let filePath = "/tmp/f"
+
+// written has a write of an fd come from text.
+function writtenText(mutates m Machine, fd Count, text String) returns Count
+	putBytes(m, address: treeBuffer, text: text.toByteArray())
+	return callOn(m, number: linuxSysWrite, args: [fd, treeBuffer, text.byteLength()] as Words)
+end 'writtenText'
+
+// contentsOf is what a file has, whose position it leaves where it is.
+function contentsOf(mutates m Machine, fd Count) returns String
+	let length = callOn(m, number: linuxSysPread64, args: [fd, treeBuffer, linuxPageBytes, 0] as Words)
+	return storedText(m, address: treeBuffer, count: length)
+end 'contentsOf'
+
+// FileCall is a call of a file and its answer.
+typealias FileCall = (Count, Words, Count)
+
+typealias FileCalls = Array with FileCall
+
+// expectAnswers makes calls one after the other and holds each to its answer.
+function expectAnswers(mutates m Machine, calls FileCalls) throws TestFailure
+	for (number, args, answer) in calls 'calls'
+		try expectDone(m, number: number, args: args, expected: answer)
+	end 'calls'
+end 'expectAnswers'
+
+test 'a transfer over the edge of what is mapped moves the bytes before it, over several pages too'
+	var m = newRig()
+	let fd = fileMade(m, path: filePath)
+	let beyond = scratch + 4 * linuxPageBytes
+	for (bytes, moved) in [(3, 3 as Count), (linuxPageBytes, linuxPageBytes), (2 * linuxPageBytes + 100, 2 * linuxPageBytes + 100)] 'edges'
+		let start = ir.wrapSub(beyond, b: bytes)
+		try expectAnswers(m, calls: [(linuxSysLseek, [fd, 0, 0] as Words, 0), (linuxSysWrite, [fd, start, 4 * linuxPageBytes] as Words, moved), (linuxSysLseek, [fd, 0, linuxSeekCur] as Words, moved), (linuxSysPread64, [fd, start, 4 * linuxPageBytes, 0] as Words, moved)] as FileCalls)
+	end 'edges'
+	try expectAnswers(m, calls: [(linuxSysWrite, [fd, beyond, 1] as Words, errnoWord(linuxEfault)), (linuxSysPread64, [fd, beyond, 1, 0] as Words, errnoWord(linuxEfault))] as FileCalls)
+end 'a transfer over the edge of what is mapped moves the bytes before it, over several pages too'
+
+test 'open files of one file share its bytes and not their positions, and a descriptor of the same open file shares both'
+	var m = newRig()
+	let first = fileMade(m, path: filePath)
+	let second = openedPath(m, path: filePath)
+	let third = secondDescriptor(m, fd: first)
+	Expect.equal(writtenText(m, fd: first, text: "abcd"), expected: 4)
+	try expectAnswers(m, calls: [(linuxSysLseek, [second, 0, linuxSeekCur] as Words, 0), (linuxSysLseek, [third, 0, linuxSeekCur] as Words, 4)] as FileCalls)
+	Expect.equal(writtenText(m, fd: second, text: "xy"), expected: 2)
+	Expect.equal(contentsOf(m, fd: first), expected: "xycd")
+end 'open files of one file share its bytes and not their positions, and a descriptor of the same open file shares both'
+
+test 'the time of a file moves with a write, an ftruncate to its own length and an open that empties it, and not with a write of nothing'
+	var m = newRig()
+	let fd = fileMade(m, path: filePath)
+	let node = nodeAt(m, path: filePath)
+	var before = m.system.tree.node(node).modified
+	for (number, args, moves) in [(linuxSysWrite, [fd, scratch, 0] as Words, false), (linuxSysWrite, [fd, scratch, 1] as Words, true), (linuxSysFtruncate, [fd, 1] as Words, true), (linuxSysOpenat, [currentDirectory, treePath, linuxOpenTruncate, 0] as Words, true)] 'calls'
+		m.system.clock.advance(nanosPerSecond)
+		putTreePath(m, path: filePath)
+		Expect.isFalse(errnoOf(callOn(m, number: number, args: args)).isSome(), message: "the call {number}")
+		let after = m.system.tree.node(node).modified
+		Expect.equal(after > before, expected: moves, message: "the call {number}")
+		before = after
+	end 'calls'
+	Expect.equal(contentsOf(m, fd: fd), expected: "")
+end 'the time of a file moves with a write, an ftruncate to its own length and an open that empties it, and not with a write of nothing'
+
+test 'a write past RLIMIT_FSIZE is cut there, and one that starts there fails and has its signal before its address is looked at'
+	var m = newRig()
+	let fd = fileMade(m, path: filePath)
+	putWords(m, address: scratch, words: [100, 100] as Words)
+	let limit = (linuxSysPrlimit64, [0, linuxRlimitFsize, scratch, 0] as Words, 0 as Count)
+	try expectAnswers(m, calls: [limit, (linuxSysWrite, [fd, scratch, 60] as Words, 60), (linuxSysWrite, [fd, scratch, 60] as Words, 40)] as FileCalls)
+	try expectAnswers(m, calls: [(linuxSysWrite, [fd, 8, 1] as Words, errnoWord(linuxEfbig)), (linuxSysWrite, [fd, 8, 0] as Words, 0)] as FileCalls)
+	try expectAnswers(m, calls: [(linuxSysFtruncate, [fd, 101] as Words, errnoWord(linuxEfbig)), (linuxSysFtruncate, [fd, 99] as Words, 0)] as FileCalls)
+end 'a write past RLIMIT_FSIZE is cut there, and one that starts there fails and has its signal before its address is looked at'
+
+test 'a sendfile goes on from the position by what the socket takes, and fails where it takes nothing'
+	var m = newRig()
+	let talk = newTalk(m)
+	let fd = fileMade(m, path: filePath)
+	try expectGap(m, number: linuxSysSendfile, args: [talk.client, fd, 0, 8] as Words, kind: GapKind.files, what: "a sendfile that waits")
+	try expectAnswers(m, calls: [(linuxSysFtruncate, [fd, 0x1000000] as Words, 0), (linuxSysFcntl, [talk.client, linuxFcntlSetFlags, linuxOpenNonblock] as Words, 0)] as FileCalls)
+	let sent = callOn(m, number: linuxSysSendfile, args: [talk.client, fd, 0, 0x1000000] as Words)
+	Expect.isTrue(sent > 0 and sent < 0x1000000, message: "{sent} bytes went")
+	for _ in 0 upto 2 'sends'
+		try expectAnswers(m, calls: [(linuxSysLseek, [fd, 0, linuxSeekCur] as Words, sent), (linuxSysSendfile, [talk.client, fd, 0, 8] as Words, errnoWord(linuxEagain))] as FileCalls)
+	end 'sends'
+	try expectGap(m, number: linuxSysSendfile, args: [talk.client, fd, scratch, 8] as Words, kind: GapKind.files, what: "a sendfile from an offset")
+end 'a sendfile goes on from the position by what the socket takes, and fails where it takes nothing'
+
+test 'a file longer than a run keeps is a gap, and one longer than any file an errno'
+	var m = newRig()
+	let fd = fileMade(m, path: filePath)
+	for number in [linuxSysFtruncate, linuxSysLseek] 'calls'
+		try expectGap(m, number: number, args: [fd, mostKeptBytes + 1, 0] as Words, kind: GapKind.files, what: "a place far past the end")
+	end 'calls'
+	try expectErrno(m, number: linuxSysFtruncate, args: [fd, mostFileBytes + 1] as Words, errno: linuxEinval)
+end 'a file longer than a run keeps is a gap, and one longer than any file an errno'

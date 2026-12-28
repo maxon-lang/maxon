@@ -9210,9 +9210,17 @@ same routines and the same image.
     systems of their own, each with a device and numbers of inodes of its own, since many hosts have them so and the runtime's locks tell files
     by both. All are mounted `noatime`, and a file's times are those of a clock that ticks. The user of the program is not root, and owns what it
     makes and its own two directories. A directory that holds more on a real system than the model gives it is not `whole`: a name that it has
-    not is a gap of `files` there, and `ENOENT` in one that is whole. So are an open that makes a regular file, one of a directory, the status of
-    a directory of `/proc`, and a read of a program. A call is one step, so what another thread may do in the middle of one is not searched: an
-    unlink that a walk meets half way.
+    not is a gap of `files` there, and `ENOENT` in one that is whole. So are the status of a directory of `/proc` and a read of a program of the
+    system. An open directory has no bytes to read, and a path may start at it. A file whose last name goes lives on while an open file or a
+    process's working directory holds it. Its inode number is free again only then, and in a searched run a new file of the same file system
+    may get it, but for `/dev/shm`, which counts on.
+  - **Regular files** (`regularfiles.maxon`) are one object of bytes each, which every open file of the file shares, each at a position of its own.
+    `read`, `write`, `lseek`, `pread64`, `ftruncate`, `O_TRUNC`, `O_APPEND` and `RLIMIT_FSIZE` go as `mm/filemap.c` and `fs/read_write.c` have them,
+    and `sendfile` goes to a TCP socket that does not wait. The program itself may be read, the image that was linked. A transfer is
+    short at the end of the file, at the limit and at an address that is not mapped, and nowhere else. Two threads that write and read one file
+    have no order by it, since Linux promises none. A file of more than 128 MiB (`mostKeptBytes`) is a gap of `files`.
+  - **What of files is not searched.** A call is one step, so none sees what another thread does in its middle: an unlink or a rename that a
+    walk meets half way, or a read that has the first part of a write that goes on.
   - **Socket pairs** (`sockets.maxon`) are Linux's `net/unix/af_unix.c`: `socketpair` of `AF_UNIX`, a stream or sequenced packets, each end an
     object that names the other. What one end's call does to the other (`Passed`: packets, room given back, halves ended, an error) is handed
     over in the same step (`FileObject.passes`, `receives`). A send counts against the sender's buffer the memory that its packets take until

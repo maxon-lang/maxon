@@ -88,7 +88,8 @@ enum FileSystem
 end 'FileSystem'
 
 // NodeBody is what a node is: a directory; a symbolic link; the links of /proc to the executable of the process and to its directory; a FIFO,
-// whose pipe its open files share; the null device; a program, by its size; and a file of /proc, by its text.
+// whose pipe its open files share; the null device; a program, by its size, till its bytes are asked for; a regular file, whose bytes its open
+// files share; and a file of /proc, by its text.
 union NodeBody
 	directory(at DirectoryIndex)
 	link(path String)
@@ -97,6 +98,7 @@ union NodeBody
 	fifo(pipe ObjectIndex)
 	nullDevice
 	program(bytes Count)
+	regular(contents ObjectIndex)
 	fixed(text String)
 
 	function typeBits() returns Count
@@ -108,6 +110,7 @@ union NodeBody
 			fifo gives linuxModeFifo
 			nullDevice gives linuxModeCharacter
 			program or
+			regular or
 			fixed gives linuxModeRegular
 		end 'body'
 	end 'typeBits'
@@ -226,18 +229,31 @@ union Found
 	refused(outcome SyscallOutcome)
 end 'Found'
 
-// Tree is the nodes, the names of the directories among them, the next inode number of each file system, the node of the program and the
-// directory it starts in, and the id of the process whose directory /proc has.
+// FreedInode is the number of a file that is gone, which a new one of its file system may get.
+type FreedInode
+	var system as FileSystem
+	var inode as Count
+
+	static function make(system FileSystem, inode Count) returns FreedInode
+		return FreedInode{system: system, inode: inode}
+	end 'make'
+end 'FreedInode'
+
+typealias FreedInodes = Array with FreedInode
+
+// Tree is the nodes, the names of the directories among them, the next inode number of each file system and those that are free again, the node
+// of the program and the directory it starts in, and the id of the process whose directory /proc has.
 type Tree
 	var nodes as Nodes
 	var directories as Directories
 	var nextInodes as Words
+	var freed as FreedInodes
 	var program as NodeIndex
 	var working as NodeIndex
 	var process as Count
 
 	static function new() returns Tree
-		var tree = Tree{nodes: Nodes.create(0), directories: Directories.create(0), nextInodes: Words.filled(FileSystem.allCases.count(), value: firstTreeInode), program: rootNode, working: rootNode, process: firstProcessId}
+		var tree = Tree{nodes: Nodes.create(0), directories: Directories.create(0), nextInodes: Words.filled(FileSystem.allCases.count(), value: firstTreeInode), freed: FreedInodes.create(0), program: rootNode, working: rootNode, process: firstProcessId}
 		let root = tree.directoryMade(FileSystem.root, parent: rootNode, permissions: executableMode, owner: rootUserId, whole: false)
 		if root != rootNode then panic("model: the root of the tree is not its first node")
 		tree.namesProgram()
@@ -295,10 +311,15 @@ type Tree
 	end 'directoryIn'
 
 	function directoryMade(mutates self, system FileSystem, parent NodeIndex, permissions Count, owner Count, whole bool) returns NodeIndex
+		return self.made(system, body: self.directoryBody(parent, whole: whole), permissions: permissions, owner: owner, now: systemMadeAt)
+	end 'directoryMade'
+
+	// directoryBody is the body of a new directory, with no name in it.
+	function directoryBody(mutates self, parent NodeIndex, whole bool) returns NodeBody
 		let names = try directories.count() as DirectoryIndex otherwise panic("model: more directories than a run makes")
 		directories.push(Directory.make(parent, whole: whole))
-		return self.made(system, body: NodeBody.directory(names), permissions: permissions, owner: owner, now: systemMadeAt)
-	end 'directoryMade'
+		return NodeBody.directory(names)
+	end 'directoryBody'
 
 	// made is a new node, which has no name yet.
 	function made(mutates self, system FileSystem, consumes body NodeBody, permissions Count, owner Count, now Count) returns NodeIndex
@@ -342,6 +363,47 @@ type Tree
 		self.written(holder, now: now)
 	end 'unnames'
 
+	// linked gives a node one more name, in a directory, at a time.
+	function linked(mutates self, holder NodeIndex, name String, node NodeIndex, now Count)
+		self.names(holder, name: name, node: node)
+		self.changes(node, now: now)
+		self.written(holder, now: now)
+	end 'linked'
+
+	// changes gives a node the time of a change of its status alone.
+	function changes(mutates self, at NodeIndex, now Count)
+		let slot = at as ElementIndex
+		if slot >= nodes.count() then panic("model: a file that the run has not made")
+		nodes.get(slot).changed = now
+	end 'changes'
+
+	// frees gives the number of a file that is gone back, but in a file system of memory, which counts its numbers up (get_next_ino).
+	function frees(mutates self, at NodeIndex)
+		let node = self.node(at)
+		if node.system != FileSystem.sharedMemory then freed.push(FreedInode.make(node.system, inode: node.inode))
+	end 'frees'
+
+	// freedIn are the places of the numbers of a file system that are free again, and takesFreed gives a node one of them.
+	function freedIn(system FileSystem) returns Counts
+		var places = Counts.create(0)
+		for (at, entry) in freed.enumerated() 'freed'
+			if entry.system == system then places.push(at as Count)
+		end 'freed'
+		return places
+	end 'freedIn'
+
+	function takesFreed(mutates self, at NodeIndex, place Count)
+		let again = try freed.remove(place) otherwise panic("model: a freed number that the tree does not have")
+		let slot = at as ElementIndex
+		if slot >= nodes.count() then panic("model: a file that the run has not made")
+		nodes.get(slot).inode = again.inode
+	end 'takesFreed'
+
+	// isNamed is whether a path leads to a node: the root has no name, and a directory that was removed has none left.
+	function isNamed(at NodeIndex) returns bool
+		return at == rootNode or self.node(at).links > 0
+	end 'isNamed'
+
 	// written is that the bytes of a node, the names of a directory among them, changed at a time.
 	function written(mutates self, at NodeIndex, now Count)
 		let slot = at as ElementIndex
@@ -351,10 +413,29 @@ type Tree
 	end 'written'
 
 	function programSized(mutates self, bytes Count)
-		let slot = program as ElementIndex
-		if slot >= nodes.count() then panic("model: a run without its program")
-		_ = exchange(nodes.get(slot).body, value: NodeBody.program(bytes))
+		self.bodied(program, body: NodeBody.program(bytes))
 	end 'programSized'
+
+	function bodied(mutates self, at NodeIndex, consumes body NodeBody)
+		let slot = at as ElementIndex
+		if slot >= nodes.count() then panic("model: a file that the run has not made")
+		_ = exchange(nodes.get(slot).body, value: body)
+	end 'bodied'
+
+	// contentsOf is the object that has the bytes of a regular file, none of another.
+	function contentsOf(at NodeIndex) returns Option with ObjectIndex
+		return match self.node(at).body 'body'
+			regular(contents) gives Option.some(contents)
+			directory or
+			link or
+			ownImage or
+			ownProcess or
+			fifo or
+			nullDevice or
+			program or
+			fixed gives Option.none
+		end 'body'
+	end 'contentsOf'
 
 	function node(at NodeIndex) returns borrowed Node
 		return table.itemAt(nodes, at: at as Count)
@@ -370,6 +451,7 @@ type Tree
 			fifo or
 			nullDevice or
 			program or
+			regular or
 			fixed gives Option.none
 		end 'body'
 	end 'namesOf'
@@ -446,6 +528,7 @@ type Tree
 			fifo or
 			nullDevice or
 			program or
+			regular or
 			fixed gives false
 		end 'body'
 	end 'isImage'
@@ -460,6 +543,7 @@ type Tree
 			fifo or
 			nullDevice or
 			program or
+			regular or
 			fixed gives Option.none
 		end 'body'
 	end 'linkText'
@@ -523,6 +607,7 @@ type Tree
 			ownImage or
 			ownProcess or
 			fifo or
+			regular or
 			fixed then break
 			nullDevice then status.special = nullDeviceNumber
 		end 'body'
@@ -534,6 +619,10 @@ type Tree
 		let system = self.node(at).system
 		if system == FileSystem.processes then return Option.none
 		var whole = status.clone()
+		if not self.isNamed(at) 'removed'
+			whole.links = 0
+			return Option.some(whole)
+		end 'removed'
 		whole.links = 2
 		for entry in self.directory(at).names 'entries'
 			if self.isDirectory(entry.node) then whole.links = table.successor(whole.links)

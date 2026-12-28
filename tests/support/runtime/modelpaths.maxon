@@ -1,0 +1,127 @@
+// What the tests of the calls of a path share (tests/runtime/model/calls): the status of a path, the calls that open and remove one, and the numbers
+// of a status.
+// with: runtime/looks
+// with: runtime/machinemodel
+// with: runtime/modelcalls
+// with: runtime/rounds
+// with: runtime/threads
+
+// Linux alone: every call is Linux's.
+#if os(Linux)
+	export let linkType = 40960 as Count
+
+	export let regularType = 32768 as Count
+
+	export let characterType = 8192 as Count
+
+	// A mode that leaves the owner alone to read and to write, which no usual umask changes.
+	export let ownerMode = 384 as Count
+
+	// AT_SYMLINK_NOFOLLOW.
+	export let noFollow = 256 as Count
+
+	// O_CREAT, O_EXCL, O_TRUNC and O_APPEND.
+	export let openCreate = 64 as Count
+
+	export let openExclusive = 128 as Count
+
+	export let openTruncate = 512 as Count
+
+	export let openAppending = 1024 as Count
+
+	let quickly = linuxOpenNonblock or linuxOpenCloseOnExec
+
+	let nanosInSecond = 1000000000 as Count
+
+	// Where a struct stat holds how many names the file has, and when it last changed.
+	#if arch(x64)
+		let linksOffset = 16 as Count
+	#else
+		let linksOffset = 20 as Count
+	#endif
+
+	export let changedOffset = 104 as Count
+
+	export function required(result Count)
+		if failed(result) then panic("a call that the test needs failed: {answerName(result)}")
+	end 'required'
+
+	// stat is the status of a path, whose room the caller frees, with the answer of the call.
+	export function stat(path String, flags Count, directory Count, sets result Count) returns Count
+		let status = allocUncounted(linuxStatBytes)
+		let name = cStringOf(path)
+		result = __Raw.syscall4(linuxSysNewfstatat, arg1: directory, arg2: name, arg3: status, arg4: flags)
+		freeUncounted(name)
+		return status
+	end 'stat'
+
+	export function statName(path String, flags Count = 0, directory Count = atCwd()) returns String
+		var result as Count
+		freeUncounted(stat(path, flags: flags, directory: directory, result: result))
+		return answerName(result)
+	end 'statName'
+
+	export function statOf(path String, flags Count = 0, directory Count = atCwd()) returns Count
+		var result as Count
+		let status = stat(path, flags: flags, directory: directory, result: result)
+		if failed(result) then panic("{path} has no status")
+		return status
+	end 'statOf'
+
+	export function isOneFile(one Count, other Count) returns bool
+		return statDevice(one) == statDevice(other) and __Raw.loadWord(one, offset: linuxStatInodeOffset) == __Raw.loadWord(other, offset: linuxStatInodeOffset)
+	end 'isOneFile'
+
+	export function areOneFile(one String, other String) returns bool
+		let first = statOf(one)
+		let second = statOf(other)
+		let same = isOneFile(first, other: second)
+		freeUncounted(first)
+		freeUncounted(second)
+		return same
+	end 'areOneFile'
+
+	export function typeOf(status Count) returns Count
+		return (__Raw.loadWord32(status, offset: linuxStatModeOffset) as Count) and fileTypeMask
+	end 'typeOf'
+
+	// pathCall makes a call by its number, whose first arguments are a directory's fd and a path.
+	export function pathCall(number Count, path String, arg3 Count, arg4 Count = 0, directory Count = atCwd()) returns Count
+		let name = cStringOf(path)
+		let result = __Raw.syscall4(number, arg1: directory, arg2: name, arg3: arg3, arg4: arg4)
+		freeUncounted(name)
+		return result
+	end 'pathCall'
+
+	// openAt opens a path, or makes it for its owner alone, and waits for no other end of a FIFO.
+	export function openAt(path String, flags Count, directory Count = atCwd()) returns Count
+		return pathCall(linuxSysOpenat, path: path, arg3: flags or quickly, arg4: ownerMode, directory: directory)
+	end 'openAt'
+
+	// exclusiveAnswer is the answer of an open that is to make a file that is not there. Of a path that ends in `.` or `..`, which are, a Linux before
+	// 5.7 says that they are directories.
+	export function exclusiveAnswer(answer String, path String) returns String
+		return "EEXIST" if path.endsWith(".") and answer == "EISDIR" and kernelBefore(5, minor: 7) else answer.clone()
+	end 'exclusiveAnswer'
+
+	export function unlinkAt(path String, flags Count = 0, directory Count = atCwd()) returns Count
+		return pathCall(linuxSysUnlinkat, path: path, arg3: flags, directory: directory)
+	end 'unlinkAt'
+
+	export function repeated(text String, count Count) returns String
+		var whole = ""
+		for _ in 0 upto count 'times'
+			whole = "{whole}{text}"
+		end 'times'
+		return whole
+	end 'repeated'
+
+	// timeAt is the time of a status whose seconds are at an offset, in nanoseconds.
+	export function timeAt(status Count, offset Count) returns Count
+		return try __Raw.loadWord(status, offset: offset) * nanosInSecond + __Raw.loadWord(status, offset: offset + wordBytes) otherwise panic("a time past a word")
+	end 'timeAt'
+
+	export function namesOf(status Count) returns Count
+		return __Raw.loadWord32(status, offset: linksOffset) as Count
+	end 'namesOf'
+#endif

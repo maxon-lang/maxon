@@ -42,18 +42,6 @@ type MemoryFile implements FileObject
 		return 0
 	end 'ready'
 
-	function watchPoints(at ObjectIndex, events Count) returns Option with Points
-		return Option.none
-	end 'watchPoints'
-
-	function expiry(files OpenFiles) returns Deadline
-		return Option.none
-	end 'expiry'
-
-	function clockReached(mutates self, now Count) returns Count
-		return 0
-	end 'clockReached'
-
 	function status(at ObjectIndex) returns Option with FileStatus
 		var status = FileStatus.make(memoryDevice, inode: ir.wrapAdd(firstMemoryInode, b: at as Count), mode: linuxModeRegular or mode)
 		status.links = 0
@@ -63,14 +51,6 @@ type MemoryFile implements FileObject
 	function kind() returns ObjectKind
 		return ObjectKind.memoryFile
 	end 'kind'
-
-	function closed(mutates self, file OpenFile) returns Count
-		return 0
-	end 'closed'
-
-	function heldBytes() returns Count
-		return 0
-	end 'heldBytes'
 end 'MemoryFile'
 
 extension OpenFiles
@@ -131,11 +111,31 @@ extension Machine
 	function ftruncateCall(mutates self, args Words) returns SyscallOutcome
 		let length = argumentAt(args, at: 1)
 		if length > mostFileBytes then return failure(linuxEinval)
-		return match consumes self.memoryFileNamed(argumentAt(args, at: 0), call: SystemCall.ftruncate, args: args) 'fd'
+		let fd = argumentAt(args, at: 0)
+		return match consumes self.fileNamed(fd, call: SystemCall.ftruncate, args: args) 'fd'
 			refused(outcome) gives outcome
-			file(at) gives self.truncated(system.files.objectOf(at), length: length)
+			file(at) gives self.fileTruncated(at, fd: fd, length: length)
 		end 'fd'
 	end 'ftruncateCall'
+
+	function fileTruncated(mutates self, at OpenFileIndex, fd Count, length Count) returns SyscallOutcome
+		return match system.files.object(system.files.objectOf(at)).kind() 'kind'
+			regularFile gives self.regularTruncated(at, length: length)
+			memoryFile gives self.memoryTruncated(at, fd: fd, length: length)
+			socket or
+			connection or
+			pipe or
+			signals or
+			other gives failure(linuxEinval)
+		end 'kind'
+	end 'fileTruncated'
+
+	function memoryTruncated(mutates self, at OpenFileIndex, fd Count, length Count) returns SyscallOutcome
+		return match consumes self.memoryFileAt(at, fd: fd, call: SystemCall.ftruncate) 'here'
+			refused(outcome) gives outcome
+			file(_) gives self.truncated(system.files.objectOf(at), length: length)
+		end 'here'
+	end 'memoryTruncated'
 
 	function truncated(mutates self, object ObjectIndex, length Count) returns SyscallOutcome
 		let before = memory.fileBytes(object)

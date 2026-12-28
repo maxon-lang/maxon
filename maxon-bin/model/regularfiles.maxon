@@ -1,0 +1,279 @@
+// Regular files, as Linux v6.12's mm/filemap.c and fs/read_write.c move their bytes: the bytes are one object, which every open file of the
+// file shares, each at a position of its own. A transfer is one step, and whole but at the end of the file, at RLIMIT_FSIZE and at an address
+// that is not mapped. It orders nothing between two threads: Linux promises no edge by a file's bytes.
+
+// mostKeptBytes is the longest file whose bytes a run keeps.
+let mostKeptBytes = 0x8000000 as Count
+
+// splicedBytes is how much sendfile takes of a file at a time: the pages of the pipe that it goes through.
+let splicedBytes = pipeSlots * linuxPageBytes
+
+// RegularFile is the bytes of a regular file.
+type RegularFile implements FileObject
+	var bytes as ByteArray
+
+	static function of(consumes bytes ByteArray) returns RegularFile
+		return RegularFile{bytes: bytes}
+	end 'of'
+
+	// read is generic_file_read_iter, at the place that the request names or else at the position, which it moves on. Of an address that is not
+	// mapped it takes what lies before it.
+	function read(mutates self, mutates file OpenFile, mutates memory Memory, request Request) returns Transfer
+		let from = match request.place 'place'
+			some(place) gives place
+			none gives file.position
+		end 'place'
+		let asked = smaller(request.bytes, b: bytesPast(from, length: bytes.count()))
+		var moved = 0 as Count
+		while moved < asked 'pages'
+			let address = ir.wrapAdd(request.address, b: moved)
+			let part = smaller(ir.wrapSub(asked, b: moved), b: bytesToPageEnd(address))
+			try memory.writeBytes(address, bytes: self.part(ir.wrapAdd(from, b: moved), count: part)) otherwise 'fault'
+				if moved == 0 then return Transfer.refused(failure(linuxEfault))
+				break 'pages'
+			end 'fault'
+			moved = ir.wrapAdd(moved, b: part)
+		end 'pages'
+		if not request.place.isSome() then file.position = ir.wrapAdd(from, b: moved)
+		return Transfer.done(moved, events: 0)
+	end 'read'
+
+	// write is generic_perform_write, at the end of the file under O_APPEND and else at the position, which it moves on.
+	function write(mutates self, mutates file OpenFile, mutates memory Memory, request Request) returns Transfer
+		let from = file.writesAt(bytes.count())
+		var moved = 0 as Count
+		while moved < request.bytes 'pages'
+			let address = ir.wrapAdd(request.address, b: moved)
+			let part = try memory.readBytes(address, count: smaller(ir.wrapSub(request.bytes, b: moved), b: bytesToPageEnd(address))) otherwise 'fault'
+				if moved == 0 then return Transfer.refused(failure(linuxEfault))
+				break 'pages'
+			end 'fault'
+			self.takes(part, at: ir.wrapAdd(from, b: moved))
+			moved = ir.wrapAdd(moved, b: part.count())
+		end 'pages'
+		if moved > 0 then file.position = ir.wrapAdd(from, b: moved)
+		return Transfer.done(moved, events: 0)
+	end 'write'
+
+	// takes puts bytes at a place, past zeros where that is past the end.
+	function takes(mutates self, part ByteArray, at Count)
+		if at > bytes.count() then self.sized(at)
+		for (k, byte) in part.enumerated() 'bytes'
+			let place = ir.wrapAdd(at, b: k as Count)
+			if place < bytes.count() 'over'
+				table.setItemAt(bytes, at: place, value: byte)
+			end 'over' else 'past'
+				bytes.push(byte)
+			end 'past'
+		end 'bytes'
+	end 'takes'
+
+	function part(from Count, count Count) returns ByteArray
+		return (try bytes.slice(from, endIndex: ir.wrapAdd(from, b: count)) otherwise panic("model: bytes past the end of a file")).toArray() as ByteArray
+	end 'part'
+
+	// sized cuts the file to a length or grows it by zeros.
+	function sized(mutates self, length Count)
+		if length < bytes.count() 'cut'
+			bytes = self.part(0, count: length)
+			return
+		end 'cut'
+		bytes.append(ByteArray.filled(ir.wrapSub(length, b: bytes.count()), value: 0 as Byte))
+	end 'sized'
+
+	function ready(mutates self, file OpenFile) returns Count
+		return linuxEpollIn or linuxEpollOut
+	end 'ready'
+
+	function status(at ObjectIndex) returns Option with FileStatus
+		panic("model: a regular file is asked for its status past the tree")
+	end 'status'
+
+	function kind() returns ObjectKind
+		return ObjectKind.regularFile
+	end 'kind'
+
+	function heldBytes() returns Count
+		return bytes.count()
+	end 'heldBytes'
+end 'RegularFile'
+
+// bytesPast is how many bytes of a file of a length lie from a place on.
+function bytesPast(from Count, length Count) returns Count
+	return ir.wrapSub(length, b: from) if from < length else 0
+end 'bytesPast'
+
+extension OpenFiles
+	function regularTaken(mutates self, at ObjectIndex) returns RegularFile
+		return try self.taken(at) as RegularFile otherwise panic("model: the object {at} is no regular file")
+	end 'regularTaken'
+
+	// lengthOf is how many bytes the regular file that is an object has, and partOf some of them.
+	function lengthOf(mutates self, at ObjectIndex) returns Count
+		let file = self.regularTaken(at)
+		let length = file.bytes.count()
+		self.put(at, object: file)
+		return length
+	end 'lengthOf'
+
+	function partOf(mutates self, at ObjectIndex, from Count, count Count) returns ByteArray
+		let file = self.regularTaken(at)
+		let part = file.part(from, count: count)
+		self.put(at, object: file)
+		return part
+	end 'partOf'
+
+	function regularSized(mutates self, at ObjectIndex, length Count)
+		var file = self.regularTaken(at)
+		file.sized(length)
+		self.put(at, object: file)
+	end 'regularSized'
+end 'OpenFiles'
+
+// Room is how many of the bytes that a write asks to put into a regular file go there, or what it answers.
+union Room
+	bytes(count Count)
+	refused(outcome SyscallOutcome)
+end 'Room'
+
+extension Machine
+	// regularWritten is a write of an open regular file.
+	function regularWritten(mutates self, call SystemCall, fd Count, file OpenFileIndex, address Count, asked Count) returns SyscallOutcome
+		return match consumes self.roomIn(file, asked: asked) 'room'
+			refused(outcome) gives outcome
+			bytes(count) gives self.transfers(call, direction: Direction.writes, fd: fd, file: file, whole: Request.make(address, bytes: count))
+		end 'room'
+	end 'regularWritten'
+
+	// roomIn is the room of a regular file for asked bytes, as many as RLIMIT_FSIZE leaves (generic_write_checks), which a write looks at before
+	// its address.
+	function roomIn(mutates self, file OpenFileIndex, asked Count) returns Room
+		if asked == 0 then return Room.bytes(0)
+		let length = system.files.lengthOf(system.files.objectOf(file))
+		let from = system.files.file(file).writesAt(length)
+		let most = table.itemAt(process.limits, at: limitsOfFileSize)
+		if from >= most then return Room.refused(self.tooLong())
+		let count = smaller(asked, b: ir.wrapSub(most, b: from))
+		return Room.refused(longGap()) if ir.wrapAdd(from, b: count) > mostKeptBytes else Room.bytes(count)
+	end 'roomIn'
+
+	// regularTruncated is ftruncate of an open regular file, whose time it moves though the length stays.
+	function regularTruncated(mutates self, file OpenFileIndex, length Count) returns SyscallOutcome
+		if not system.files.file(file).allows(Direction.writes) then return failure(linuxEinval)
+		let object = system.files.objectOf(file)
+		if length > system.files.lengthOf(object) and self.passesFileLimit(length) then return self.tooLong()
+		if length > mostKeptBytes then return longGap()
+		system.files.regularSized(object, length: length)
+		self.nodeWritten(file)
+		return SyscallOutcome.returned(0)
+	end 'regularTruncated'
+
+	// lseekCall is lseek(fd, offset, whence), whose offset has a sign.
+	function lseekCall(mutates self, args Words) returns SyscallOutcome
+		return match consumes self.fileNamed(argumentAt(args, at: 0) and intArgumentMask, call: SystemCall.lseek, args: args) 'fd'
+			refused(outcome) gives outcome
+			file(at) gives self.positionMoved(at, by: argumentAt(args, at: 1), whence: argumentAt(args, at: 2) and intArgumentMask)
+		end 'fd'
+	end 'lseekCall'
+
+	function positionMoved(mutates self, file OpenFileIndex, by Count, whence Count) returns SyscallOutcome
+		if whence > linuxSeekHole then return failure(linuxEinval)
+		let refusal = self.positionless(file, call: SystemCall.lseek)
+		if refusal.isSome() then return refusal.unwrap()
+		if whence > linuxSeekEnd then return gapOf(GapKind.files, what: "lseek by the whence {whence}")
+		let base = system.files.file(file).position if whence == linuxSeekCur else system.files.lengthOf(system.files.objectOf(file)) if whence == linuxSeekEnd else 0
+		let to = ir.wrapAdd(base, b: by)
+		if to > mostFileBytes then return failure(linuxEinval)
+		if to > mostKeptBytes then return longGap()
+		system.files.moves(file, to: to)
+		return SyscallOutcome.returned(to)
+	end 'positionMoved'
+
+	// positionless is what a call of a place in a file answers of one that is no regular file, none of one that is.
+	function positionless(file OpenFileIndex, call SystemCall) returns Option with SyscallOutcome
+		return match system.files.object(system.files.objectOf(file)).kind() 'kind'
+			regularFile gives Option.none
+			pipe or
+			socket or
+			connection gives Option.some(failure(linuxEspipe))
+			memoryFile or
+			signals or
+			other gives Option.some(gapOf(GapKind.files, what: "{callName(call.rawValue)} of a file that is no regular one"))
+		end 'kind'
+	end 'positionless'
+
+	// pread64Call is pread64(fd, buffer, count, offset), which leaves the position where it is.
+	function pread64Call(mutates self, args Words) returns SyscallOutcome
+		let place = argumentAt(args, at: 3)
+		if place > mostFileBytes then return failure(linuxEinval)
+		let fd = argumentAt(args, at: 0) and intArgumentMask
+		return match consumes self.fileNamed(fd, call: SystemCall.pread64, args: args) 'fd'
+			refused(outcome) gives outcome
+			file(at) gives self.readAt(place, fd: fd, file: at, args: args)
+		end 'fd'
+	end 'pread64Call'
+
+	function readAt(mutates self, place Count, fd Count, file OpenFileIndex, args Words) returns SyscallOutcome
+		let refusal = self.positionless(file, call: SystemCall.pread64)
+		if refusal.isSome() then return refusal.unwrap()
+		let asked = smaller(argumentAt(args, at: 2), b: mostTransferBytes)
+		return self.transfers(SystemCall.pread64, direction: Direction.reads, fd: fd, file: file, whole: Request.placed(argumentAt(args, at: 1), bytes: asked, place: place))
+	end 'readAt'
+
+	// sendfileCall is sendfile(out, in, offset, count) of a regular file from its position to a TCP socket that does not wait (do_sendfile).
+	function sendfileCall(mutates self, args Words) returns SyscallOutcome
+		if argumentAt(args, at: 2) != 0 then return gapOf(GapKind.files, what: "sendfile from an offset")
+		return match consumes self.fileNamed(argumentAt(args, at: 1) and intArgumentMask, call: SystemCall.sendfile, args: args) 'in'
+			refused(outcome) gives outcome
+			file(at) gives self.sentFrom(at, args: args)
+		end 'in'
+	end 'sendfileCall'
+
+	function sentFrom(mutates self, from OpenFileIndex, args Words) returns SyscallOutcome
+		if not system.files.file(from).allows(Direction.reads) then return failure(linuxEbadf)
+		if system.files.object(system.files.objectOf(from)).kind() != ObjectKind.regularFile then return gapOf(GapKind.files, what: "sendfile from a file that is no regular one")
+		let asked = argumentAt(args, at: 3)
+		if asked > mostFileBytes then return failure(linuxEinval)
+		return match consumes self.fileNamed(argumentAt(args, at: 0) and intArgumentMask, call: SystemCall.sendfile, args: args) 'out'
+			refused(outcome) gives outcome
+			file(at) gives self.sentTo(at, from: from, asked: smaller(asked, b: mostTransferBytes))
+		end 'out'
+	end 'sentFrom'
+
+	// sentTo sends what a file has from its position on, a pipe's fill at a time, and moves the position on by what the socket took. It is short
+	// where the socket is full, alone.
+	function sentTo(mutates self, to OpenFileIndex, from OpenFileIndex, asked Count) returns SyscallOutcome
+		let out = system.files.objectOf(to)
+		if system.files.object(out).kind() != ObjectKind.connection or system.files.file(to).waits() then return gapOf(GapKind.files, what: "sendfile to a file that is no TCP socket or that waits")
+		let contents = system.files.objectOf(from)
+		let start = system.files.file(from).position
+		let whole = smaller(asked, b: bytesPast(start, length: system.files.lengthOf(contents)))
+		var sent = 0 as Count
+		while sent < whole 'fills'
+			let part = smaller(ir.wrapSub(whole, b: sent), b: splicedBytes)
+			let fill = system.files.partOf(contents, from: ir.wrapAdd(start, b: sent), count: part)
+			let transfer = system.files.transfer(Direction.writes, at: to, memory: memory, request: Request.given(fill))
+			let before = sent
+			sent = ir.wrapAdd(sent, b: transfer.moved())
+			system.files.moves(from, to: ir.wrapAdd(start, b: sent))
+			if sent == ir.wrapAdd(before, b: part) then continue 'fills'
+			return sendEnded(transfer, sent: sent)
+		end 'fills'
+		return SyscallOutcome.returned(sent)
+	end 'sentTo'
+end 'Machine'
+
+// sendEnded is the answer of a sendfile that sent bytes in all, the last of whose transfers did not go whole.
+function sendEnded(consumes transfer Transfer, sent Count) returns SyscallOutcome
+	return match consumes transfer 'transfer'
+		done(value, _) gives SyscallOutcome.returned(sent if sent > 0 else value)
+		refused(outcome) gives SyscallOutcome.returned(sent) if sent > 0 else outcome
+		nothing or
+		partly gives SyscallOutcome.returned(sent) if sent > 0 else failure(linuxEagain)
+		unread gives SyscallOutcome.signals(target.linuxSignalNumber("SIGPIPE"), value: sent if sent > 0 else errnoWord(linuxEpipe))
+	end 'transfer'
+end 'sendEnded'
+
+function longGap() returns SyscallOutcome
+	return gapOf(GapKind.files, what: "a file of more than {mostKeptBytes} bytes")
+end 'longGap'
