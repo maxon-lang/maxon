@@ -1,0 +1,25 @@
+let StaleDirName = "relay-stale-findings"
+
+let StaleFile = "unopened.maxon"
+
+test 'relay: findings of a file that the next compiler does not publish on are cleared'
+	var staged = RelayCase.begun(StaleDirName)
+	let observed = try clearedOnceSettled(staged.client, caseDir: staged.caseDir, waiting: staged.waiting) otherwise (e) 'failed'
+		try staged.abandoned(e)
+		return
+	end 'failed'
+	staged.ended()
+	try expectRelay(observed, expected: ["generation 1 holds no document", "0"], otherwiseMeans: ["the first compiler's findings on a file that is not open did not reach the client.", "the first compiler's findings on a file stay, though the next one has nothing on it."])
+end 'relay: findings of a file that the next compiler does not publish on are cleared'
+
+function clearedOnceSettled(mutates client LspClient, caseDir FilePath, mutates waiting harness.Rendezvous) returns StringArray throws LspClientError
+	_ = try openedOnTheFirstSlot(client, caseDir: caseDir, document: harness.OneFileName, text: "fine")
+	let stale = relayUri(caseDir, document: StaleFile)
+	let shown = relayFirstMessage(try awaitFakeNoDocument(client, uri: stale, generation: 1))
+	replaceRelaySlot(caseDir, generation: 2)
+	try relaySlotChanged(client, caseDir: caseDir)
+	match try client.awaitPublishWhere(stale, wanted: function(published) gives published.items.isEmpty(), within: RelayWaitBoundMs) 'cleared'
+		found(published) then return [shown, "{published.items.count()}"]
+		none then return [shown, "none"]
+	end 'cleared'
+end 'clearedOnceSettled'

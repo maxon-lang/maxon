@@ -1,0 +1,114 @@
+let EditedHoverDirName = "relay-hover-each-edit"
+
+let BesideOnceDirName = "relay-hover-beside-once"
+
+let BesideEachDirName = "relay-hover-beside-each"
+
+let AnsweredBetweenDirName = "relay-hover-answered-between"
+
+let EditedHoverDocument = "other/two.maxon"
+
+let HoverMethod = "textDocument/hover"
+
+// DeathsToCease is how many deaths in a row at one request end the asking of it past an edit.
+let DeathsToCease = 3 as Count
+
+test 'relay: a hover that panics after each edit is asked three times, and not again until its document is opened again'
+	var staged = RelayCase.begun(EditedHoverDirName)
+	let observed = try hoveredAfterEachEdit(staged.client, caseDir: staged.caseDir, waiting: staged.waiting) otherwise (e) 'failed'
+		try staged.abandoned(e)
+		return
+	end 'failed'
+	staged.ended()
+	try expectRelay(observed, expected: ["true", relayCeasedRequestText(HoverMethod), "cached cached cached cached", AnsweredText, AnsweredText, AnsweredText], otherwiseMeans: ["the user was not told at the third panic in a row that the hover is not asked again.", "the hover was asked again after an edit, though it ended three compilers in a row.", "three panics did not start one compiler each beside the first.", "another request on the same document was not answered.", "a hover on another document was not answered.", "the hover was not asked again after its document was opened again."])
+end 'relay: a hover that panics after each edit is asked three times, and not again until its document is opened again'
+
+function hoveredAfterEachEdit(mutates client LspClient, caseDir FilePath, mutates waiting harness.Rendezvous) returns StringArray throws LspClientError
+	let other = try openedOnTheFirstSlot(client, caseDir: caseDir, document: harness.OneFileName, text: "fine")
+	let uri = relayUri(caseDir, document: EditedHoverDocument)
+	try client.openDocument(uri, content: RelayPanicOnHoverText)
+	var version = 2 as DocumentVersion
+	var told = ""
+	for _ in 0 upto DeathsToCease 'eachDeath'
+		_ = try relayHoverText(client, uri: uri)
+		told = try client.awaitWarning()
+		_ = try awaitRelayAnswer(client, uri: other)
+		try client.changeDocument(uri, content: "{RelayPanicOnHoverText} {version}", version: version)
+		version = version + 1
+	end 'eachDeath'
+	let ceased = try relayHoverText(client, uri: uri)
+	let starts = relayStartsText(caseDir)
+	_ = try client.documentSymbols(uri)
+	let elsewhere = try relayHoverText(client, uri: other)
+	try client.closeDocument(uri)
+	try client.openDocument(uri, content: "fixed")
+	return ["{told.contains("the compiler ended three times while answering {HoverMethod} on {uri}; it is not asked again until the document is opened again")}", ceased, starts, AnsweredText, elsewhere, try relayHoverText(client, uri: uri)]
+end 'hoveredAfterEachEdit'
+
+test 'relay: a hover that was answered between its panics is asked again after each edit'
+	var staged = RelayCase.begun(AnsweredBetweenDirName)
+	let observed = try answeredBetween(staged.client, caseDir: staged.caseDir, waiting: staged.waiting) otherwise (e) 'failed'
+		try staged.abandoned(e)
+		return
+	end 'failed'
+	staged.ended()
+	try expectRelay(observed, expected: [relayHeldRequestText(HoverMethod), AnsweredText], otherwiseMeans: ["the hover was held past an edit, though one between its panics was answered.", "the hover was not asked again after the edit."])
+end 'relay: a hover that was answered between its panics is asked again after each edit'
+
+function answeredBetween(mutates client LspClient, caseDir FilePath, mutates waiting harness.Rendezvous) returns StringArray throws LspClientError
+	let other = try openedOnTheFirstSlot(client, caseDir: caseDir, document: harness.OneFileName, text: "fine")
+	let uri = relayUri(caseDir, document: EditedHoverDocument)
+	try client.openDocument(uri, content: "fine")
+	var version = 2 as DocumentVersion
+	var held = ""
+	var answered = ""
+	for _ in 0 to DeathsToCease 'eachDeath'
+		try client.changeDocument(uri, content: "{RelayPanicOnHoverText} {version}", version: version)
+		_ = try relayHoverText(client, uri: uri)
+		_ = try awaitRelayAnswer(client, uri: other)
+		held = try relayHoverText(client, uri: uri)
+		try client.changeDocument(uri, content: "fine {version}", version: version + 1)
+		answered = try relayHoverText(client, uri: uri)
+		version = version + 2
+	end 'eachDeath'
+	return [held, answered]
+end 'answeredBetween'
+
+test 'relay: a hover that goes on beside the work that panics is asked again'
+	var staged = RelayCase.begun(BesideOnceDirName)
+	let observed = try hoveredBesideOnce(staged.client, caseDir: staged.caseDir, waiting: staged.waiting) otherwise (e) 'failed'
+		try staged.abandoned(e)
+		return
+	end 'failed'
+	staged.ended()
+	try expectRelay(observed, expected: [RelayEndedRefusal, AnsweredText, "cached cached"], otherwiseMeans: ["the hover in flight was not refused with why.", "a hover that went on beside a check when the compiler panicked is held for it.", "one panic did not start one compiler beside the first."])
+end 'relay: a hover that goes on beside the work that panics is asked again'
+
+function hoveredBesideOnce(mutates client LspClient, caseDir FilePath, mutates waiting harness.Rendezvous) returns StringArray throws LspClientError
+	let uri = try openedOnTheFirstSlot(client, caseDir: caseDir, document: harness.OneFileName, text: "fine")
+	armRelayCheckBesideHover(caseDir)
+	let inFlight = try relayHoverText(client, uri: uri)
+	return [inFlight, try awaitRelayAnswer(client, uri: uri), relayStartsText(caseDir)]
+end 'hoveredBesideOnce'
+
+test 'relay: a hover that panics each time beside a check is held at the third'
+	var staged = RelayCase.begun(BesideEachDirName)
+	let observed = try hoveredBesideEachTime(staged.client, caseDir: staged.caseDir, waiting: staged.waiting) otherwise (e) 'failed'
+		try staged.abandoned(e)
+		return
+	end 'failed'
+	staged.ended()
+	try expectRelay(observed, expected: [relayCeasedRequestText(HoverMethod), "cached cached cached cached", AnsweredText], otherwiseMeans: ["the hover was asked a fourth time, or held for another reason.", "three panics did not start one compiler each beside the first.", "the other project is not served."])
+end 'relay: a hover that panics each time beside a check is held at the third'
+
+function hoveredBesideEachTime(mutates client LspClient, caseDir FilePath, mutates waiting harness.Rendezvous) returns StringArray throws LspClientError
+	let other = try openedOnTheFirstSlot(client, caseDir: caseDir, document: harness.OneFileName, text: "fine")
+	let uri = relayUri(caseDir, document: EditedHoverDocument)
+	try client.openDocument(uri, content: RelayPanicBesideCheckText)
+	for _ in 0 upto DeathsToCease 'eachDeath'
+		_ = try relayHoverText(client, uri: uri)
+		_ = try awaitRelayAnswer(client, uri: other)
+	end 'eachDeath'
+	let ceased = try relayHoverText(client, uri: uri)
+	return [ceased, relayStartsText(caseDir), try relayHoverText(client, uri: other)]
+end 'hoveredBesideEachTime'

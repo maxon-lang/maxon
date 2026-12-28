@@ -1,0 +1,76 @@
+let WatchedTrialDirName = "relay-watched-trial"
+
+let WatchedAllDirName = "relay-watched-all"
+
+let WatchedHeldDocument = "other/two.maxon"
+
+let WatchedMadeFile = "other/made.maxon"
+
+// FileTrialsInARow is how many trials in a row only a file on the disk begins.
+let FileTrialsInARow = 3 as Count
+
+let WaitsForAnEditNeedle = "is not started again for a file that changes on the disk"
+
+test 'relay: a held project that only files on the disk have tried three times waits for an edit'
+	var staged = RelayCase.begun(WatchedTrialDirName)
+	let observed = try triedForFiles(staged.client, caseDir: staged.caseDir, waiting: staged.waiting) otherwise (e) 'failed'
+		try staged.abandoned(e)
+		return
+	end 'failed'
+	staged.ended()
+	try expectRelay(observed, expected: ["generation 1 saw: fixed", "cached cached uncached cached cached cached cached cached", "0"], otherwiseMeans: ["the edit was not tried and served.", "a fourth change of a file started a compiler, or the edit started none.", "the log says more than once that the project waits for an edit."])
+end 'relay: a held project that only files on the disk have tried three times waits for an edit'
+
+function triedForFiles(mutates client LspClient, caseDir FilePath, mutates waiting harness.Rendezvous) returns StringArray throws LspClientError
+	let other = try openedOnTheFirstSlot(client, caseDir: caseDir, document: harness.OneFileName, text: "fine")
+	let uri = relayUri(caseDir, document: WatchedHeldDocument)
+	try client.openDocument(uri, content: RelayPanicOnCheckText)
+	_ = try awaitRelayOnly(client, uri: uri, message: relayHeldText(relayRoot(caseDir, document: WatchedHeldDocument)))
+	try deathsLogged(client, deaths: 3)
+	_ = try awaitRelayAnswer(client, uri: other)
+	for _ in 0 upto FileTrialsInARow 'eachTrial'
+		try client.notifyWatchedFileChanged(relayUri(caseDir, document: WatchedMadeFile), change: WatchedFileChange.changed)
+		try deathsLogged(client, deaths: 1)
+	end 'eachTrial'
+	_ = try client.awaitLogMessage(WaitsForAnEditNeedle)
+	try client.notifyWatchedFileChanged(relayUri(caseDir, document: WatchedMadeFile), change: WatchedFileChange.changed)
+	_ = try relayHoverText(client, uri: other)
+	try client.changeDocument(uri, content: "fixed", version: 2)
+	let served = relayFirstMessage(try awaitFakePublish(client, uri: uri, generation: 1, text: "fixed"))
+	return [served, relayStartsText(caseDir), "{(try client.takeLogMessages(WaitsForAnEditNeedle)).count()}"]
+end 'triedForFiles'
+
+function deathsLogged(mutates client LspClient, deaths Count) throws LspClientError
+	for _ in 0 upto deaths 'eachDeath'
+		_ = try client.awaitLogMessage(RelayDeathNeedle)
+	end 'eachDeath'
+end 'deathsLogged'
+
+test 'relay: a session that no compiler survives, and that only files on the disk have tried three times, waits for an edit'
+	var staged = RelayCase.begun(WatchedAllDirName)
+	let observed = try startedForFiles(staged.client, caseDir: staged.caseDir, waiting: staged.waiting) otherwise (e) 'failed'
+		try staged.abandoned(e)
+		return
+	end 'failed'
+	staged.ended()
+	try expectRelay(observed, expected: ["generation 1 saw: fixed", "cached cached uncached cached uncached cached uncached cached uncached cached", "0"], otherwiseMeans: ["the edit was not served.", "a fourth change of a file started a compiler, or the edit started none.", "the log says more than once that the session waits for an edit."])
+end 'relay: a session that no compiler survives, and that only files on the disk have tried three times, waits for an edit'
+
+function startedForFiles(mutates client LspClient, caseDir FilePath, mutates waiting harness.Rendezvous) returns StringArray throws LspClientError
+	armRelaySilent(caseDir)
+	try relayBegun(client, caseDir: caseDir)
+	let uri = relayUri(caseDir, document: WatchedHeldDocument)
+	let held = relayHeldAllText(RelayPanicEnd)
+	try client.openDocument(uri, content: RelayPanicOnCheckText)
+	_ = try awaitRelayOnly(client, uri: uri, message: held)
+	for _ in 0 upto FileTrialsInARow 'eachTrial'
+		try client.notifyWatchedFileChanged(relayUri(caseDir, document: WatchedMadeFile), change: WatchedFileChange.changed)
+		_ = try awaitRelayOnly(client, uri: uri, message: held)
+	end 'eachTrial'
+	_ = try client.awaitLogMessage(WaitsForAnEditNeedle)
+	try client.notifyWatchedFileChanged(relayUri(caseDir, document: WatchedMadeFile), change: WatchedFileChange.changed)
+	_ = try relayHoverText(client, uri: uri)
+	try client.changeDocument(uri, content: "fixed", version: 2)
+	let served = relayFirstMessage(try awaitFakePublish(client, uri: uri, generation: 1, text: "fixed"))
+	return [served, relayStartsText(caseDir), "{(try client.takeLogMessages(WaitsForAnEditNeedle)).count()}"]
+end 'startedForFiles'

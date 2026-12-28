@@ -1,0 +1,329 @@
+// What the relay's compilers died at, counted, and what a death by those counts holds, refuses and starts next (docs/COMPILER.md, "The
+// death of a compiler").
+
+// DeathsToHold is how many deaths in a row at one piece of work hold it, whatever changed between them.
+let DeathsToHold = 3 as Count
+
+typealias DeathCountList = Array with DeathCount
+
+typealias DeathPieces = Array with DeathPiece
+
+typealias RequestRefusalText = Option with String
+
+// CountedWork is what deaths are counted at: the project at root, or a request of method on an open document, none where it named no
+// open one.
+union CountedWork
+	project(root String)
+	request(method String, document Option with String)
+
+	function isOf(other CountedWork) returns bool
+		return match self 'work'
+			project(root) gives other.isOfProject(root)
+			request(method, document) gives other.isOfRequest(method, document: document)
+		end 'work'
+	end 'isOf'
+
+	function isOfProject(root String) returns bool
+		return match self 'work'
+			project(counted) gives counted == root
+			request gives false
+		end 'work'
+	end 'isOfProject'
+
+	function isOfRequest(method String, document Option with String) returns bool
+		return match self 'work'
+			project gives false
+			request(counted, asked) gives counted == method and isSameNamed(asked, b: document)
+		end 'work'
+	end 'isOfRequest'
+
+	function isRequest() returns bool
+		return match self 'work'
+			project gives false
+			request gives true
+		end 'work'
+	end 'isRequest'
+end 'CountedWork'
+
+function isSameNamed(a Option with String, b Option with String) returns bool
+	match a 'a'
+		some(first) then return isNamed(first, by: b)
+		none then return not b.isSome()
+	end 'a'
+end 'isSameNamed'
+
+function isNamed(uri String, by Option with String) returns bool
+	return match by 'by'
+		some(named) gives sameDocument(uri, b: named)
+		none gives false
+	end 'by'
+end 'isNamed'
+
+// RequestRefusal is until when a request that killed is not asked.
+enum RequestRefusal
+	none
+	untilAChange
+	untilOpenedAgain
+end 'RequestRefusal'
+
+// DeathPiece is one of the pieces of work that a compiler died at, those of one project or one request as one. It is holdable where a
+// hold of its project keeps a document from the next compiler.
+type DeathPiece
+	var counted as CountedWork
+	var begun as BegunWork
+	var isHoldable as bool
+
+	static function of(consumes counted CountedWork, begun BegunWork, isHoldable bool) returns DeathPiece
+		return DeathPiece{counted: counted, begun: begun.clone(), isHoldable: isHoldable}
+	end 'of'
+end 'DeathPiece'
+
+// DeathVerdict is what follows a death: the episode that goes on, none where nothing can be served, and the pieces whose projects are
+// held.
+type DeathVerdict
+	var episode as Option with Episode
+	var held as DeathPieces
+
+	static function of(consumes episode Option with Episode, consumes held DeathPieces) returns DeathVerdict
+		return DeathVerdict{episode: episode, held: held}
+	end 'of'
+end 'DeathVerdict'
+
+// DeathCount is the deaths in a row at one work: of compilers that served, which a settled edit of the project or an answer to the
+// request ends, and of replays, which a replay that settles ends.
+type DeathCount
+	var work as CountedWork
+	// The documents of the work that the last of them ended.
+	var documents as StringArray
+	var serving as Count
+	var replaying as Count
+	// The last edit of the project that is not settled yet.
+	var editedAt as Option with ChangeNumber
+	var refusal as RequestRefusal
+
+	static function of(consumes work CountedWork) returns DeathCount
+		return DeathCount{work: work, documents: StringArray.create(0), serving: 0, replaying: 0, editedAt: Option.none, refusal: RequestRefusal.none}
+	end 'of'
+
+	function inARow() returns Count
+		return try self.serving + self.replaying otherwise panic("DeathCount.inARow: more deaths than a word counts")
+	end 'inARow'
+
+	function readsFile(uri String) returns bool
+		return match self.work 'work'
+			project(root) gives namesDocument(self.documents, uri: uri) or liesBelow(uri, root: root)
+			request gives false
+		end 'work'
+	end 'readsFile'
+
+	// isSettledBy is whether an edit of the project after given was settled by a settle asked for at asked.
+	function isSettledBy(asked ChangeNumber, given ChangeNumber) returns bool
+		return match self.editedAt 'edited'
+			some(edit) gives edit > given and edit <= asked
+			none gives false
+		end 'edited'
+	end 'isSettledBy'
+
+	function isEditedAfter(change ChangeNumber) returns bool
+		return match self.editedAt 'edited'
+			some(edit) gives edit > change
+			none gives false
+		end 'edited'
+	end 'isEditedAfter'
+
+	// refuses has the request refused after a death at it: past any change once it is the last of DeathsToHold in a row, and until a
+	// change where the compiler was at nothing else (alone).
+	function refuses(mutates self, alone bool)
+		if self.inARow() >= DeathsToHold 'inARow'
+			self.refusal = RequestRefusal.untilOpenedAgain
+		end 'inARow' else if alone 'alone'
+			self.refusal = RequestRefusal.untilAChange
+		end 'alone'
+	end 'refuses'
+
+	// moved ends the refusal of a request that a change of the file at uri lets be asked again. The deaths stay counted until an answer.
+	function moved(mutates self, uri String, opened bool)
+		if self.isElsewhere(uri) then return
+		if opened or self.refusal == RequestRefusal.untilAChange then self.refusal = RequestRefusal.none
+	end 'moved'
+
+	// isElsewhere is whether the count is of a request on another document than that of uri.
+	function isElsewhere(uri String) returns bool
+		return match self.work 'work'
+			project gives false
+			request(_, document) gives document.isSome() and not isNamed(uri, by: document)
+		end 'work'
+	end 'isElsewhere'
+
+	// refusalText is why the request is answered by no compiler, none where it is asked.
+	function refusalText() returns RequestRefusalText
+		return match self.work 'work'
+			project gives RequestRefusalText.none
+			request(method, document) gives refusalOf(self.refusal, method: method, isOnDocument: document.isSome())
+		end 'work'
+	end 'refusalText'
+
+	// ceasedText tells of a request that is refused past any change, none of any other.
+	function ceasedText() returns Option with String
+		if self.refusal != RequestRefusal.untilOpenedAgain then return Option.none
+		return match self.work 'work'
+			project gives Option.none
+			request(method, document) gives Option.some(ceasedRequestText(method, document: document))
+		end 'work'
+	end 'ceasedText'
+end 'DeathCount'
+
+function refusalOf(refusal RequestRefusal, method String, isOnDocument bool) returns RequestRefusalText
+	return match refusal 'refusal'
+		none gives RequestRefusalText.none
+		untilAChange gives RequestRefusalText.some("the compiler ended while answering {method} on this document; it is not asked again until the document changes" if isOnDocument else "the compiler ended while answering {method}; it is not asked again until a document changes")
+		untilOpenedAgain gives RequestRefusalText.some("the compiler ended three times while answering {method} on this document; it is not asked again until the document is opened again" if isOnDocument else "the compiler ended three times while answering {method}; it is not asked again until a document is opened")
+	end 'refusal'
+end 'refusalOf'
+
+function ceasedRequestText(method String, document Option with String) returns String
+	return match document 'document'
+		some(uri) gives "the compiler ended three times while answering {method} on {uri}; it is not asked again until the document is opened again"
+		none gives "the compiler ended three times while answering {method}; it is not asked again until a document is opened"
+	end 'document'
+end 'ceasedRequestText'
+
+// DeathCounts holds every rule of what deaths, edits, answers and settled replays count for.
+type DeathCounts
+	var counts as DeathCountList
+	// The replays in a row that died at no work they named.
+	var unnamedReplays as Count
+
+	static function create() returns DeathCounts
+		return DeathCounts{counts: DeathCountList.create(0), unnamedReplays: 0}
+	end 'create'
+
+	// servingDied counts the death of a compiler that served at each of pieces, and begins the episode that follows it. The one piece it was
+	// at, where that is a request, is refused at once: a replay does not ask it, so none tells whether it kills.
+	function servingDied(mutates self, death DeathNote, pieces DeathPieces, cacheless bool) returns DeathVerdict
+		var episode = Episode.begun(Option.some(death.clone()), cacheless: cacheless, holds: 0)
+		episode.diedAt(pieces)
+		var held = DeathPieces.create(0)
+		for piece in pieces 'pieces'
+			let inARow = self.countDeath(piece, alone: pieces.count() == 1, replays: false, episode: episode)
+			if piece.isHoldable and inARow >= DeathsToHold and not piece.counted.isRequest() 'held'
+				held.push(piece.clone())
+				episode.heldOne()
+			end 'held'
+		end 'pieces'
+		return DeathVerdict.of(Option.some(episode), held: held)
+	end 'servingDied'
+
+	// replayDied counts the death of a replay of the episode at each of pieces, and is its next step: a replay without the disk cache, and
+	// after that one the hold of the one project it was at. A project whose deaths in a row are DeathsToHold is held before that. A replay
+	// that died at no work it named, or at none that a hold keeps from the next, leaves nothing to hold but everything.
+	function replayDied(mutates self, consumes episode Episode, death DeathNote, pieces DeathPieces) returns DeathVerdict
+		var next = episode
+		next.diedAt(pieces)
+		if pieces.isEmpty() then return self.unnamedDied(next, death: death)
+		var held = DeathPieces.create(0)
+		var projects = 0 as Count
+		for piece in pieces 'pieces'
+			let inARow = self.countDeath(piece, alone: pieces.count() == 1, replays: true, episode: next)
+			if piece.counted.isRequest() then continue 'pieces'
+			projects = table.successor(projects)
+			if inARow >= DeathsToHold or (next.triedCacheless and pieces.count() == 1) then held.push(piece.clone())
+		end 'pieces'
+		if not held.isEmpty() 'held'
+			if not held.containsWhere(function(piece DeathPiece) gives piece.isHoldable) then return self.nothingServed()
+			next.heldOne()
+			return DeathVerdict.of(Option.some(next), held: held)
+		end 'held'
+		if projects > 0 and not next.triedCacheless 'cache'
+			next.goesOnWithoutTheCache(death)
+			return DeathVerdict.of(Option.some(next), held: held)
+		end 'cache'
+		// Each piece is counted, so that this comes to an end though nothing is held yet.
+		next.allowsAnotherStart(projects > 0)
+		return DeathVerdict.of(Option.some(next), held: held)
+	end 'replayDied'
+
+	function unnamedDied(mutates self, consumes episode Episode, death DeathNote) returns DeathVerdict
+		self.unnamedReplays = table.successor(self.unnamedReplays)
+		var next = episode
+		if next.triedCacheless or self.unnamedReplays >= DeathsToHold then return self.nothingServed()
+		next.goesOnWithoutTheCache(death)
+		return DeathVerdict.of(Option.some(next), held: DeathPieces.create(0))
+	end 'unnamedDied'
+
+	function nothingServed(mutates self) returns DeathVerdict
+		self.replaySettled()
+		return DeathVerdict.of(Option.none, held: DeathPieces.create(0))
+	end 'nothingServed'
+
+	// countDeath counts one death more at the piece, and is how many in a row there are now.
+	function countDeath(mutates self, piece DeathPiece, alone bool, replays bool, mutates episode Episode) returns Count
+		if not self.counts.containsWhere(function(count DeathCount) gives count.work.isOf(piece.counted)) then self.counts.push(DeathCount.of(piece.counted.clone()))
+		for mutates count in self.counts 'counts'
+			if not count.work.isOf(piece.counted) then continue 'counts'
+			if replays 'replayed'
+				count.replaying = table.successor(count.replaying)
+			end 'replayed' else 'served'
+				count.serving = table.successor(count.serving)
+			end 'served'
+			count.documents = piece.begun.work.documents.clone()
+			count.editedAt = Option.none
+			if piece.counted.isRequest() then count.refuses(alone)
+			match count.ceasedText() 'ceased'
+				some(text) then episode.ceased.push(text.clone())
+				none then break
+			end 'ceased'
+			return count.inARow()
+		end 'counts'
+		panic("DeathCounts.countDeath: the count was just made")
+	end 'countDeath'
+
+	function replaySettled(mutates self)
+		self.unnamedReplays = 0
+		for mutates count in self.counts 'counts'
+			count.replaying = 0
+		end 'counts'
+	end 'replaySettled'
+
+	// answered ends the count of a request that the serving compiler answered.
+	function answered(mutates self, method String, document Option with String)
+		self.counts = exchange(self.counts, value: DeathCountList.create(0)).filter(function(count DeathCount) gives not count.work.isOfRequest(method, document: document))
+	end 'answered'
+
+	// trialPassed ends the count of the project at root, which a compiler of its own has checked.
+	function trialPassed(mutates self, root String)
+		self.counts = exchange(self.counts, value: DeathCountList.create(0)).filter(function(count DeathCount) gives not count.work.isOfProject(root))
+	end 'trialPassed'
+
+	// moved takes in a change of the file at uri, opened where the client opened it.
+	function moved(mutates self, uri String, opened bool)
+		for mutates count in self.counts 'counts'
+			count.moved(uri, opened: opened)
+		end 'counts'
+	end 'moved'
+
+	// edited takes in that the serving compiler was given an edit of the document at uri.
+	function edited(mutates self, uri String, change ChangeNumber)
+		for mutates count in self.counts 'counts'
+			if count.readsFile(uri) then count.editedAt = Option.some(change)
+		end 'counts'
+	end 'edited'
+
+	// awaitsAnEdit is whether a project whose deaths are counted was edited after given and is not known to have settled.
+	function awaitsAnEdit(given ChangeNumber) returns bool
+		return self.counts.containsWhere(function(count DeathCount) gives count.isEditedAfter(given))
+	end 'awaitsAnEdit'
+
+	// editsSettled ends the count of each project with an edit after given that a settle asked for at asked has settled.
+	function editsSettled(mutates self, asked ChangeNumber, given ChangeNumber)
+		self.counts = exchange(self.counts, value: DeathCountList.create(0)).filter(function(count DeathCount) gives not count.isSettledBy(asked, given: given))
+	end 'editsSettled'
+
+	// refusalText is why a request of method on document is answered by no compiler, none where it is asked.
+	function refusalText(method String, document Option with String) returns RequestRefusalText
+		for count in self.counts 'counts'
+			if count.work.isOfRequest(method, document: document) then return count.refusalText()
+		end 'counts'
+		return RequestRefusalText.none
+	end 'refusalText'
+end 'DeathCounts'

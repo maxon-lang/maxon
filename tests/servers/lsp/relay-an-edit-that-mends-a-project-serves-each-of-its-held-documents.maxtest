@@ -1,0 +1,67 @@
+let MendedDirName = "relay-mended-project"
+
+let TwoHeldDirName = "relay-two-held"
+
+let MendingDocument = "other/two.maxon"
+
+let WaitingDocument = "other/three.maxon"
+
+let ThirdProjectDocument = "third/four.maxon"
+
+test 'relay: an edit that mends a held project serves every document of it, one opened later among them'
+	var staged = RelayCase.begun(MendedDirName)
+	let observed = try mendedByOneEdit(staged.client, caseDir: staged.caseDir, waiting: staged.waiting) otherwise (e) 'failed'
+		try staged.abandoned(e)
+		return
+	end 'failed'
+	staged.ended()
+	try expectRelay(observed, expected: ["generation 1 saw: {RelayMendedText}", "generation 1 saw: {RelayPanicUnlessMendedText}", AnsweredText], otherwiseMeans: ["the document whose edit mends its project is not served.", "the project's other document stays held, though the edit mended the project.", "a request on that document was refused."])
+end 'relay: an edit that mends a held project serves every document of it, one opened later among them'
+
+function mendedByOneEdit(mutates client LspClient, caseDir FilePath, mutates waiting harness.Rendezvous) returns StringArray throws LspClientError
+	let other = try openedOnTheFirstSlot(client, caseDir: caseDir, document: harness.OneFileName, text: "fine")
+	let mending = relayUri(caseDir, document: MendingDocument)
+	let left = relayUri(caseDir, document: WaitingDocument)
+	try client.openDocument(mending, content: RelayPanicOnCheckText)
+	try heldAfterDeaths(client, uri: mending, root: relayRoot(caseDir, document: MendingDocument), deaths: 3)
+	_ = try awaitRelayAnswer(client, uri: other)
+	try client.openDocument(left, content: RelayPanicUnlessMendedText)
+	try heldAfterDeaths(client, uri: left, root: relayRoot(caseDir, document: WaitingDocument), deaths: 1)
+	try client.changeDocument(mending, content: RelayMendedText, version: 2)
+	let mended = relayFirstMessage(try awaitFakePublish(client, uri: mending, generation: 1, text: RelayMendedText))
+	let served = relayFirstMessage(try awaitFakePublish(client, uri: left, generation: 1, text: RelayPanicUnlessMendedText))
+	return [mended, served, try relayHoverText(client, uri: left)]
+end 'mendedByOneEdit'
+
+function heldAfterDeaths(mutates client LspClient, uri String, root String, deaths Count) throws LspClientError
+	for _ in 0 upto deaths 'eachDeath'
+		_ = try client.awaitLogMessage(RelayDeathNeedle)
+	end 'eachDeath'
+	_ = try awaitRelayOnly(client, uri: uri, message: relayHeldText(root))
+end 'heldAfterDeaths'
+
+test 'relay: an edit that mends one held project serves it, though another one that nothing changed still ends each compiler'
+	var staged = RelayCase.begun(TwoHeldDirName)
+	let observed = try oneOfTwoMended(staged.client, caseDir: staged.caseDir, waiting: staged.waiting) otherwise (e) 'failed'
+		try staged.abandoned(e)
+		return
+	end 'failed'
+	staged.ended()
+	try expectRelay(observed, expected: ["generation 1 saw: fixed", "true"], otherwiseMeans: ["the mended project is not served while another one is held.", "the project that nothing changed is held no more."])
+end 'relay: an edit that mends one held project serves it, though another one that nothing changed still ends each compiler'
+
+function oneOfTwoMended(mutates client LspClient, caseDir FilePath, mutates waiting harness.Rendezvous) returns StringArray throws LspClientError
+	let other = try openedOnTheFirstSlot(client, caseDir: caseDir, document: harness.OneFileName, text: "fine")
+	let mended = relayUri(caseDir, document: MendingDocument)
+	let left = relayUri(caseDir, document: ThirdProjectDocument)
+	for document in [MendingDocument, ThirdProjectDocument] 'eachProject'
+		let uri = relayUri(caseDir, document: document)
+		try client.openDocument(uri, content: RelayPanicOnCheckText)
+		try heldAfterDeaths(client, uri: uri, root: relayRoot(caseDir, document: document), deaths: 3)
+		_ = try awaitRelayAnswer(client, uri: other)
+	end 'eachProject'
+	try client.changeDocument(mended, content: "fixed", version: 2)
+	let served = relayFirstMessage(try awaitFakePublish(client, uri: mended, generation: 1, text: "fixed"))
+	let still = try relayHoverText(client, uri: left)
+	return [served, "{still == relayHeldText(relayRoot(caseDir, document: ThirdProjectDocument))}"]
+end 'oneOfTwoMended'

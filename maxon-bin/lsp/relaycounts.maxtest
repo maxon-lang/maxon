@@ -1,0 +1,230 @@
+let CountedDirectory = "file:///w"
+
+// CountedSession is a session by the rules of counting alone: what its steps start, hold and refuse. A step is `<what>:<of>`, where a
+// project and its one document have one name, `hover@a` is a hover on that of a, and `a+b` are two pieces of work in hand at once.
+type CountedSession
+	var counts as DeathCounts
+	var episode as Option with Episode
+	var change as ChangeNumber
+	var given as ChangeNumber
+	var starts as String
+	var held as StringArray
+
+	static function create() returns CountedSession
+		return Self{counts: DeathCounts.create(), episode: Option.none, change: 0, given: 0, starts: "", held: StringArray.create(0)}
+	end 'create'
+
+	function runs(mutates self, steps String) returns String
+		for step in steps.split(" ") 'steps'
+			let words = step.split(":")
+			let what = try words.get(0) otherwise panic("a step has its word")
+			let of = try words.get(1) otherwise "-"
+			self.take(what, of: of)
+		end 'steps'
+		return "{self.starts} / {self.held.joined(separator: " ")} / {self.refusals()}"
+	end 'runs'
+
+	function take(mutates self, what String, of String)
+		if what == "dies" 'died'
+			self.dies(of)
+		end 'died' else if what == "settles" 'settled'
+			self.counts.replaySettled()
+			self.episode = Option.none
+		end 'settled' else if what == "edits" 'edited'
+			self.changes(of, opened: false)
+			if not self.episode.isSome() then self.counts.edited(countedUri(of), change: self.change)
+		end 'edited' else if what == "checks" 'checked'
+			self.counts.editsSettled(self.change, given: self.given)
+		end 'checked' else if what == "opens" 'opened'
+			self.changes(of, opened: true)
+		end 'opened' else if what == "answers" 'answered'
+			self.counts.answered(HoverOf, document: Option.some(countedUri(of)))
+		end 'answered' else if what == "passes" 'passed'
+			self.counts.trialPassed(countedRoot(of))
+			self.held = exchange(self.held, value: StringArray.create(0)).filter(function(name String) gives name != of)
+		end 'passed' else 'unknown'
+			panic("{what} is no step")
+		end 'unknown'
+	end 'take'
+
+	function changes(mutates self, name String, opened bool)
+		self.change = try self.change + 1 otherwise panic("a test has few changes")
+		self.counts.moved(countedUri(name), opened: opened)
+		match self.episode 'episode'
+			some(mutates begun) then begun.moved.push(countedUri(name))
+			none then return
+		end 'episode'
+	end 'changes'
+
+	function dies(mutates self, at String)
+		var pieces = DeathPieces.create(0)
+		if at != "-" 'named'
+			for name in at.split("+") 'pieces'
+				pieces.push(countedPiece(name))
+			end 'pieces'
+		end 'named'
+		let death = DeathNote.of(DeathManner.of("exited with 101", isFromOutside: false), work: Option.none)
+		let verdict = self.judged(death, pieces: pieces)
+		for piece in verdict.held 'held'
+			self.held.push(namedBy(piece))
+		end 'held'
+		self.episode = verdict.episode.clone()
+		self.start()
+	end 'dies'
+
+	function judged(mutates self, death DeathNote, pieces DeathPieces) returns DeathVerdict
+		return match consumes exchange(self.episode, value: Option.none as Option with Episode) 'episode'
+			some(begun) gives self.counts.replayDied(begun, death: death, pieces: pieces)
+			none gives self.counts.servingDied(death, pieces: pieces, cacheless: false)
+		end 'episode'
+	end 'judged'
+
+	// start makes the start that follows a death: with the disk cache (c), without it (u), or none (-).
+	function start(mutates self)
+		self.given = self.change
+		match self.episode 'episode'
+			some(mutates begun) then self.starts = "{self.starts}{startedAs(begun)}"
+			none then self.starts = "{self.starts}-"
+		end 'episode'
+	end 'start'
+
+	function refusals() returns String
+		var texts = StringArray.create(0)
+		for count in self.counts.counts 'counts'
+			match count.work 'work'
+				request(_, document) then texts.push("{nameIn(document)}:{count.refusal.name}")
+				project then continue 'counts'
+			end 'work'
+		end 'counts'
+		return texts.joined(separator: " ")
+	end 'refusals'
+end 'CountedSession'
+
+let HoverOf = "textDocument/hover"
+
+let HoverLead = "hover@"
+
+function startedAs(mutates episode Episode) returns String
+	episode.judgeAnew(false)
+	episode.started()
+	return "u" if episode.startsCacheless else "c"
+end 'startedAs'
+
+function countedUri(name String) returns String
+	return "{CountedDirectory}/{name}/{name}.maxon"
+end 'countedUri'
+
+function countedRoot(name String) returns String
+	return project.parentDir(documentPathOf(countedUri(name)))
+end 'countedRoot'
+
+function countedPiece(name String) returns DeathPiece
+	if name.startsWith(HoverLead) 'request'
+		let uri = countedUri(name.replace(HoverLead, with: ""))
+		let hover = RelayedWork.of(WorkKind.request, root: Option.none, documents: [uri.clone()], method: Option.some(HoverOf))
+		return DeathPiece.of(CountedWork.request(HoverOf, document: Option.some(uri)), begun: BegunWork.of(1, work: hover, taken: 0), isHoldable: false)
+	end 'request'
+	let check = RelayedWork.of(WorkKind.check, root: Option.some(countedRoot(name)), documents: [countedUri(name)])
+	return DeathPiece.of(CountedWork.project(countedRoot(name)), begun: BegunWork.of(1, work: check, taken: 0), isHoldable: true)
+end 'countedPiece'
+
+function namedBy(piece DeathPiece) returns String
+	return match piece.counted 'counted'
+		project(root) gives root.sliceBytes(try root.byteLength() - 1 otherwise panic("a root has a name"), endPos: root.byteLength()).clone()
+		request panic("a request is not held as a project is")
+	end 'counted'
+end 'namedBy'
+
+function nameIn(document Option with String) returns String
+	return match document 'document'
+		some(uri) gives try uri.replace("{CountedDirectory}/", with: "").split("/").get(0).clone() otherwise panic("a uri has a name")
+		none gives "-"
+	end 'document'
+end 'nameIn'
+
+function expectCounts(steps String, expected String)
+	var session = CountedSession.create()
+	expectText(session.runs(steps), expected: expected, what: steps)
+end 'expectCounts'
+
+test 'deaths of replays in a row try the disk cache once, and hold the project at the third, whatever is edited'
+	expectCounts("dies:a", expected: "c /  / ")
+	expectCounts("dies:a dies:a", expected: "cu /  / ")
+	expectCounts("dies:a dies:a dies:a", expected: "cuc / a / ")
+	expectCounts("dies:a edits:b dies:a edits:b dies:a", expected: "cuc / a / ")
+	expectCounts("dies:a edits:a dies:a edits:a dies:a", expected: "ccc / a / ")
+	expectCounts("dies:a edits:a edits:b dies:a edits:a edits:b dies:a", expected: "ccc / a / ")
+	expectCounts("dies:a dies:a dies:a dies:b settles", expected: "cucc / a b / ")
+	expectCounts("dies:a dies:a settles dies:a dies:a", expected: "cucc / a / ")
+end 'deaths of replays in a row try the disk cache once, and hold the project at the third, whatever is edited'
+
+test 'a project that each replay dies at is held after three deaths for every order of edits beside them'
+	let edits = ["", " edits:a", " edits:b", " edits:a edits:b", " edits:b edits:a"]
+	for first in edits 'first'
+		for second in edits 'second'
+			let steps = "dies:a{first} dies:a{second} dies:a"
+			var session = CountedSession.create()
+			expectTrue(session.runs(steps).endsWith(" / a / "), what: "the hold after {steps}")
+		end 'second'
+	end 'first'
+end 'a project that each replay dies at is held after three deaths for every order of edits beside them'
+
+test 'deaths of replays at no work they named leave nothing served'
+	expectCounts("dies:- dies:- dies:-", expected: "cu- /  / ")
+	expectCounts("dies:- edits:b dies:- edits:b dies:- edits:b dies:-", expected: "ccc- /  / ")
+	expectCounts("dies:- settles dies:- settles dies:- settles dies:-", expected: "cccc /  / ")
+end 'deaths of replays at no work they named leave nothing served'
+
+test 'edits that kill a serving compiler hold the project at the third in a row, which a settled edit begins again'
+	expectCounts("dies:a settles edits:a dies:a settles edits:a", expected: "cc /  / ")
+	expectCounts("dies:a settles edits:a dies:a settles edits:a dies:a", expected: "ccc / a / ")
+	expectCounts("dies:a settles edits:a checks:a dies:a settles edits:a dies:a settles", expected: "ccc /  / ")
+	expectCounts("dies:a settles checks:a dies:a settles checks:a dies:a", expected: "ccc / a / ")
+	expectCounts("dies:a dies:a dies:a settles passes:a dies:a settles edits:a dies:a settles", expected: "cuccc /  / ")
+end 'edits that kill a serving compiler hold the project at the third in a row, which a settled edit begins again'
+
+test 'a request that kills is refused until a change, and at the third in a row until its document is opened again'
+	expectCounts("dies:hover@a settles", expected: "c /  / a:untilAChange")
+	expectCounts("dies:hover@a settles edits:b", expected: "c /  / a:untilAChange")
+	expectCounts("dies:hover@a settles edits:a", expected: "c /  / a:none")
+	expectCounts("dies:hover@a settles edits:a dies:hover@a settles edits:a dies:hover@a settles edits:a", expected: "ccc /  / a:untilOpenedAgain")
+	expectCounts("dies:hover@a settles edits:a dies:hover@a settles edits:a dies:hover@a settles opens:b", expected: "ccc /  / a:untilOpenedAgain")
+	expectCounts("dies:hover@a settles edits:a dies:hover@a settles edits:a dies:hover@a settles opens:a", expected: "ccc /  / a:none")
+	expectCounts("dies:hover@a settles edits:a dies:hover@a settles edits:a dies:hover@a settles opens:a dies:hover@a", expected: "cccc /  / a:untilOpenedAgain")
+	expectCounts("dies:hover@a settles edits:a answers:a dies:hover@a settles edits:a dies:hover@a", expected: "ccc /  / a:untilAChange")
+	expectCounts("dies:hover@a settles edits:a dies:hover@b settles edits:b dies:hover@a", expected: "ccc /  / a:untilAChange b:none")
+end 'a request that kills is refused until a change, and at the third in a row until its document is opened again'
+
+test 'of several pieces of work in hand none is held or refused but at the third in a row'
+	expectCounts("dies:hover@a+b settles", expected: "c /  / a:none")
+	expectCounts("dies:hover@a+b settles answers:a", expected: "c /  / ")
+	expectCounts("dies:hover@a+b settles edits:a dies:hover@a+c settles edits:a dies:hover@a+d", expected: "ccc /  / a:untilOpenedAgain")
+	expectCounts("dies:hover@a+b settles edits:a dies:hover@a+b settles edits:a dies:hover@a+b", expected: "ccc / b / a:untilOpenedAgain")
+	expectCounts("dies:hover@a+b settles edits:b checks:b dies:hover@c+b settles edits:b checks:b dies:hover@d+b settles", expected: "ccc /  / a:none c:none d:none")
+	expectCounts("dies:a+b dies:a+b dies:a+b", expected: "cuc / a b / ")
+	expectCounts("dies:- dies:a+b dies:a+b dies:a+b", expected: "cucc / a b / ")
+end 'of several pieces of work in hand none is held or refused but at the third in a row'
+
+test 'a request that a replay dies at is refused, and says nothing of the disk cache'
+	expectCounts("dies:a dies:hover@a dies:a", expected: "ccu /  / a:untilAChange")
+end 'a request that a replay dies at is refused, and says nothing of the disk cache'
+
+test 'the message of a death tells what is asked no more'
+	var session = CountedSession.create()
+	_ = session.runs("dies:hover@a settles edits:a dies:hover@a settles edits:a dies:hover@a")
+	let episode = session.episode.clone().unwrap()
+	let uri = countedUri("a")
+	let ceased = "the compiler ended three times while answering textDocument/hover on {uri}; it is not asked again until the document is opened again"
+	expectText(episode.ceased.joined(separator: "|"), expected: ceased, what: "what the third death ceased")
+	expectText(ceasedRequestText("workspace/symbol", document: Option.none), expected: "the compiler ended three times while answering workspace/symbol; it is not asked again until a document is opened", what: "a request on no document")
+	expectText(refusalIn(session, name: "a"), expected: "the compiler ended three times while answering textDocument/hover on this document; it is not asked again until the document is opened again", what: "the refusal")
+	session.take("opens", of: "a")
+	expectText(refusalIn(session, name: "a"), expected: "none", what: "the refusal once the document is opened again")
+end 'the message of a death tells what is asked no more'
+
+function refusalIn(session CountedSession, name String) returns String
+	return match session.counts.refusalText(HoverOf, document: Option.some(countedUri(name))) 'refusal'
+		some(text) gives text.clone()
+		none gives "none"
+	end 'refusal'
+end 'refusalIn'

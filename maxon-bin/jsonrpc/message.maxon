@@ -372,8 +372,18 @@ function failureOf(doc JsonDoc, id RequestId) returns Message throws Refusal
 	let error = try doc.getChild(doc.root, key: ErrorMember) otherwise panic("an error member was just found")
 	let code = try doc.getInt(error, key: CodeMember) otherwise throw invalidRequest(id, problem: "the error has no integer 'code'")
 	let text = try doc.getString(error, key: MessageMember) otherwise throw invalidRequest(id, problem: "the error has no 'message'")
-	return Message.failure(id.clone(), failure: Failure.received(code, text: text))
+	var failure = Failure.received(code, text: text)
+	if doc.hasChild(error, key: DataMember) then failure.data = Option.some(documentOf(doc, node: try doc.getChild(error, key: DataMember) otherwise panic("a data member was just found")))
+	return Message.failure(id.clone(), failure: failure)
 end 'failureOf'
+
+// documentOf is a document of its own whose root is a copy of the value at node.
+function documentOf(source JsonDoc, node JsonNodeId) returns JsonDoc
+	var doc = JsonDoc.create()
+	let root = copyNode(source, node: node, into: doc)
+	doc.root = root
+	return doc
+end 'documentOf'
 
 export function errorResponseText(id RequestId, failure Failure) returns String
 	var doc = JsonDoc.create()
@@ -404,8 +414,11 @@ export function notificationText(method String, consumes doc JsonDoc, params Jso
 	return writtenText(held)
 end 'notificationText'
 
+// requestText is the request of id. Params that are the null which parse gives a message with none are left out, since a message holds an
+// object, an array or none.
 export function requestText(id RequestId, method String, consumes doc JsonDoc, params JsonNodeId) returns String
 	var held = doc
+	if held.get(params).kind == JsonKind.jsonNull then return addressedText(id, members: "{quotedText(MethodMember)}:{quotedText(method)}")
 	return addressedText(id, members: "{quotedText(MethodMember)}:{quotedText(method)},{memberText(held, key: ParamsMember, value: params)}")
 end 'requestText'
 

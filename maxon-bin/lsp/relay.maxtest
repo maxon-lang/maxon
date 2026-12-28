@@ -196,3 +196,123 @@ test 'a drive letter has either case and an untitled uri keeps its case'
 	#endif
 	expectTrue(not sameDocument("untitled:Main", b: "untitled:main"), what: "untitled documents")
 end 'a drive letter has either case and an untitled uri keeps its case'
+
+let SlotFileName = "maxon-slot"
+
+function relayAt(input jsonrpc.ClientInput.handle, slot FilePath) returns Relay
+	return Relay.make(input, route: SessionRoute.unrouted, slot: slot, childArguments: StringArray.create(0), initializeBody: "", initializeId: jsonrpc.RequestId.number("1"), inProcessAnswer: "", watch: WatchSupport.unsupported, gates: project.WorkGates.ofEnvironment())
+end 'relayAt'
+
+// compilerOf is the record of a compiler that is no process.
+function compilerOf(generation Generation, stage ChildEnding) returns RelayCompiler
+	var child = RelayChild.of(generation)
+	child.stage = stage.clone()
+	child.stdoutOpen = false
+	child.stderrOpen = false
+	return RelayCompiler.started(child, role: CompilerRole.serves, cached: true, replaces: false, givenAt: 0)
+end 'compilerOf'
+
+test 'the pause before a replay begins again at the first once a compiler has served long'
+	let input = spawn jsonrpc.ClientInput.create(jsonrpc.Framing.contentLength)
+	let ended = toolchild.ChildEnd.lost("no status")
+	var second = checkout.slotPause()
+	_ = second.take()
+	let secondMs = second.take()
+	for isLong in [false, true] 'served'
+		var relay = relayAt(input.handle, slot: scratchRoot("relay-pause"))
+		var pause = checkout.slotPause()
+		for _ in 0 upto 3 'grown'
+			_ = pause.take()
+		end 'grown'
+		relay.retry = RetryWait.some(pause)
+		var compiler = compilerOf(1, stage: ChildEnding.over(ended.clone()))
+		compiler.heardAt = Option.some((0 as InstantMs) if isLong else Clock.nowMs())
+		relay.judgeDeath(compiler, ending: ended)
+		var next = relay.retry.clone().unwrap()
+		expectTrue((next.take() == secondMs) == isLong, what: "that the pause begins again, after a long service ({isLong}) alone")
+		relay.releaseCompilers()
+	end 'served'
+	input.stop()
+end 'the pause before a replay begins again at the first once a compiler has served long'
+
+test 'no compiler starts in place of one that died once the client asked to shut down'
+	let root = scratchRoot("relay-shutdown")
+	let slot = root.join(SlotFileName)
+	writtenFile(slot, text: "no program")
+	let input = spawn jsonrpc.ClientInput.create(jsonrpc.Framing.contentLength)
+	for asked in [false, true] 'asked'
+		var relay = relayAt(input.handle, slot: slot)
+		relay.restartDue = true
+		relay.shutdownRequested = asked
+		relay.slotChanged(true)
+		expectTrue(relay.recheckArmed != asked, what: "that a start is tried unless the client asked to shut down ({asked})")
+		relay.releaseCompilers()
+	end 'asked'
+	input.stop()
+	_ = Directory.removeTree(root)
+end 'no compiler starts in place of one that died once the client asked to shut down'
+
+test 'the relay waits no longer than its bound for a compiler that neither reads nor can be killed'
+	let input = spawn jsonrpc.ClientInput.create(jsonrpc.Framing.contentLength)
+	var relay = relayAt(input.handle, slot: scratchRoot("relay-stuck"))
+	relay.compilers.push(compilerOf(1, stage: ChildEnding.followsTheWrite))
+	relay.reapCompilers(1)
+	expectTrue(relay.compilers.count() == 1, what: "that the wait ends with the compiler alive")
+	relay.releaseCompilers()
+	input.stop()
+end 'the relay waits no longer than its bound for a compiler that neither reads nor can be killed'
+
+test 'an answer is taken for the question or the request that was asked under its id, once'
+	let input = spawn jsonrpc.ClientInput.create(jsonrpc.Framing.contentLength)
+	var relay = relayAt(input.handle, slot: scratchRoot("relay-answers"))
+	let first = relay.newAsk()
+	let second = relay.newAsk()
+	expectTrue(not first.sameAs(second), what: "that no two requests to a compiler have one id")
+	var compiler = compilerOf(1, stage: ChildEnding.none)
+	compiler.questions.push(OpenQuestion.of(idKey(first), question: RelayQuestion.edits(3)))
+	expectTrue(compiler.isAskedOfEdits(), what: "that the question is open")
+	expectTrue(not compiler.takeQuestion(idKey(second)).isSome(), what: "that an answer to another id is not to it")
+	expectTrue(compiler.takeQuestion(idKey(first)).isSome(), what: "that its answer is to it")
+	expectTrue(not compiler.takeQuestion(idKey(first)).isSome() and not compiler.isAskedOfEdits(), what: "that a second answer is to nothing")
+	var requests = InFlightRequests.create(0)
+	requests.push(InFlightRequest.of(second, id: jsonrpc.RequestId.text("1"), method: "a/b"))
+	expectText(cancelTexts(requests, doc: initializeDocOf("\{\"id\":\"1\"\}"), params: idParamsOf("\{\"id\":\"1\"\}")).joined(), expected: "\{\"jsonrpc\":\"2.0\",\"method\":\"$/cancelRequest\",\"params\":\{\"id\":{second.written()}\}\}", what: "the cancel under the relay's id")
+	expectTrue(cancelTexts(requests, doc: initializeDocOf("\{\"id\":1\}"), params: idParamsOf("\{\"id\":1\}")).isEmpty(), what: "that the cancel of another id is passed on to none")
+	expectText(ChildAnswer.text(ChildAnswer.failure(jsonrpc.Failure.received(-32800, text: "gone")), id: jsonrpc.RequestId.text("1")), expected: "\{\"jsonrpc\":\"2.0\",\"id\":\"1\",\"error\":\{\"code\":-32800,\"message\":\"gone\"\}\}", what: "an answer under the client's id")
+	input.stop()
+end 'an answer is taken for the question or the request that was asked under its id, once'
+
+function idParamsOf(params String) returns JsonNodeId
+	let doc = initializeDocOf(params)
+	return try doc.getChild(doc.root, key: ParamsKey) otherwise panic("missing params")
+end 'idParamsOf'
+
+test 'findings under another spelling of a uri take the place of those under the first'
+	let input = spawn jsonrpc.ClientInput.create(jsonrpc.Framing.contentLength)
+	var relay = relayAt(input.handle, slot: scratchRoot("relay-spelled"))
+	relay.nowShows("file:///w/a.maxon", generation: Option.some(1), shows: true)
+	relay.nowShows("file:///w/%61.maxon", generation: Option.some(2), shows: true)
+	expectTrue(relay.shown.count() == 1, what: "that one document is shown")
+	relay.clearStale(2)
+	expectTrue(relay.shown.count() == 1, what: "that the findings of the compiler that serves stay")
+	var compiler = compilerOf(1, stage: ChildEnding.none)
+	compiler.wasGiven(["file:///w/a.maxon", "file:///w/b.maxon"])
+	var open = RelayDocuments.create(0)
+	for uri in ["file:///w/a.maxon", "file:///w/b.maxon"] 'open'
+		open.push(RelayDocument.make(uri.clone(), languageId: "maxon", text: "", version: DocumentVersion.none))
+	end 'open'
+	compiler.publishedOn(NamedPlace.of("file:///w/%61.maxon"))
+	expectTrue(compiler.awaitsAPublish(open), what: "that a document is still to be published on")
+	compiler.publishedOn(NamedPlace.of("file:///w/%62.maxon"))
+	expectTrue(not compiler.awaitsAPublish(open), what: "that a compiler published on each under whatever spelling")
+	input.stop()
+end 'findings under another spelling of a uri take the place of those under the first'
+
+test 'the end of a compiler from outside is told apart where the system tells it'
+	let compiler = compilerOf(1, stage: ChildEnding.none)
+	expectTrue(compiler.mannerOf(toolchild.ChildEnd.ended(target.signalledBy(9))).isFromOutside, what: "a kill")
+	expectTrue(not compiler.mannerOf(toolchild.ChildEnd.ended(target.signalledBy(11))).isFromOutside, what: "a fault")
+	var killed = compilerOf(1, stage: ChildEnding.none)
+	killed.child.isKilled = true
+	expectTrue(not killed.mannerOf(toolchild.ChildEnd.ended(target.signalledBy(9))).isFromOutside, what: "a kill of the relay's own")
+end 'the end of a compiler from outside is told apart where the system tells it'

@@ -1,0 +1,24 @@
+let LongLineDirName = "relay-long-line"
+
+let LongLineDocument = "other/two.maxon"
+
+test 'relay: a compiler that writes a line of any length before its panic is read to its end and replayed'
+	var staged = RelayCase.begun(LongLineDirName)
+	let observed = try diedAfterALongLine(staged.client, caseDir: staged.caseDir, waiting: staged.waiting) otherwise (e) 'failed'
+		try staged.abandoned(e)
+		return
+	end 'failed'
+	staged.ended()
+	try expectRelay(observed, expected: ["true", "generation 1 saw: {RelayPanicAfterALongLineText}", "true"], otherwiseMeans: ["the user was not told of the panic of a compiler that wrote a long line first.", "the session was not replayed after that panic.", "the log does not hold the report of the panic that followed the long line."])
+end 'relay: a compiler that writes a line of any length before its panic is read to its end and replayed'
+
+function diedAfterALongLine(mutates client LspClient, caseDir FilePath, mutates waiting harness.Rendezvous) returns StringArray throws LspClientError
+	_ = try openedOnTheFirstSlot(client, caseDir: caseDir, document: harness.OneFileName, text: "fine")
+	let uri = relayUri(caseDir, document: LongLineDocument)
+	armRelayPanicOnce(caseDir)
+	try client.openDocument(uri, content: RelayPanicAfterALongLineText)
+	let told = try client.awaitWarning()
+	let served = relayFirstMessage(try awaitFakePublish(client, uri: uri, generation: 1, text: RelayPanicAfterALongLineText))
+	let logged = try client.takeLogMessages("a check of {uri} after a long line")
+	return ["{told == relayToldOnceText("checking {relayRoot(caseDir, document: LongLineDocument)}")}", served, "{not logged.isEmpty()}"]
+end 'diedAfterALongLine'

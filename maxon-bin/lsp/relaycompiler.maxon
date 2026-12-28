@@ -8,12 +8,7 @@ let UnregisterationsKey = "unregisterations"
 
 let RelayIdLead = "maxon-relay-"
 
-let SettleRequestId = "maxon-relay-settled"
-
 let UnregisterRequestLead = "maxon-relay-unregister-"
-
-// UnservedGeneration is of no compiler: what is shown of it is shown of one that is gone.
-let UnservedGeneration = 0 as Generation
 
 // ChangeNumber counts the client's changes: of its documents, and of files on the disk.
 typealias ChangeNumber = int(0 to u64.max)
@@ -29,6 +24,10 @@ typealias DocumentNotices = Array with DocumentNotice
 typealias RegisteredCapabilities = Array with RegisteredCapability
 
 typealias ShownDocuments = Array with ShownDocument
+
+typealias OpenQuestions = Array with OpenQuestion
+
+typealias AwaitedDocuments = Array with NamedPlace
 
 // CompilerRole is what a started compiler is to the session: the one that serves it, or served it and died; the one that tries what
 // is held; or one that the relay ended, of which nothing is taken any more.
@@ -76,15 +75,113 @@ type RegisteredCapability
 	end 'of'
 end 'RegisteredCapability'
 
-// ShownDocument is a document on which the client shows findings, and the generation that published them.
-type ShownDocument
-	var uri as String
-	var generation as Generation
+// RelayQuestion is what the relay itself asks a compiler: to begin a session whose client has its answer already; whether the documents
+// that it started with are settled; or whether the edits up to the change asked are.
+union RelayQuestion
+	initialize
+	documents
+	edits(asked ChangeNumber)
 
-	static function of(consumes uri String, generation Generation) returns ShownDocument
-		return ShownDocument{uri: uri, generation: generation}
+	function isOfEdits() returns bool
+		return match self 'question'
+			edits gives true
+			initialize or
+			documents gives false
+		end 'question'
+	end 'isOfEdits'
+end 'RelayQuestion'
+
+// OpenQuestion is a question that its compiler has not answered, by the key of the id that the answer names.
+type OpenQuestion
+	var key as String
+	var question as RelayQuestion
+
+	static function of(consumes key String, question RelayQuestion) returns OpenQuestion
+		return OpenQuestion{key: key, question: question.clone()}
+	end 'of'
+end 'OpenQuestion'
+
+// NamedPlace is the file that a uri names, for a list that is searched at each message: two uris that differ in their keys name no
+// one document (sameDocument), which costs a look at the disk for any other two.
+type NamedPlace
+	var uri as String
+	var key as String
+
+	static function of(uri String) returns NamedPlace
+		return NamedPlace{uri: uri.clone(), key: documentKeyOf(uri)}
+	end 'of'
+
+	function isSame(other NamedPlace) returns bool
+		return self.key == other.key and sameDocument(self.uri, b: other.uri)
+	end 'isSame'
+end 'NamedPlace'
+
+// ShownDocument is a document on which the client shows findings, and the generation that published them, none where the relay did.
+type ShownDocument
+	var place as NamedPlace
+	var generation as Option with Generation
+
+	static function of(consumes place NamedPlace, consumes generation Option with Generation) returns ShownDocument
+		return ShownDocument{place: place, generation: generation}
 	end 'of'
 end 'ShownDocument'
+
+// RelaySpeech is whether a compiler tells of its work: unknown until its first notice, or its first findings, which come after a
+// notice from one that does.
+enum RelaySpeech
+	unknown
+	speaks
+	silent
+end 'RelaySpeech'
+
+// WorkRecord is what a compiler has told of its work.
+type WorkRecord
+	// The last change of the client's that it has taken in, and those passed to it since, of which one that is silent has none.
+	var taken as ChangeNumber
+	var noticed as DocumentNotices
+	var works as BegunWorks
+	var speech as RelaySpeech
+
+	static function of(taken ChangeNumber) returns WorkRecord
+		return WorkRecord{taken: taken, noticed: DocumentNotices.create(0), works: BegunWorks.create(0), speech: RelaySpeech.unknown}
+	end 'of'
+
+	function passed(mutates self, uri String, change ChangeNumber)
+		if self.speech != RelaySpeech.silent then self.noticed.push(DocumentNotice.of(uri.clone(), change: change))
+	end 'passed'
+
+	// read takes in a notice. A compiler places a document of each change passed to it, in their order.
+	function read(mutates self, consumes notice WorkNotice)
+		self.speech = RelaySpeech.speaks
+		match consumes notice 'notice'
+			begins(number, work) then self.began(number, work: work)
+			ends(number) then self.works = exchange(self.works, value: BegunWorks.create(0)).filter(function(begun BegunWork) gives begun.number != number)
+		end 'notice'
+	end 'read'
+
+	function began(mutates self, number WorkNumber, consumes work RelayedWork)
+		if work.kind == WorkKind.place then self.places(work.documents)
+		self.works.push(BegunWork.of(number, work: work, taken: self.taken))
+	end 'began'
+
+	function places(mutates self, uris StringArray)
+		let at = try self.noticed.findFirstWhere(function(notice DocumentNotice) gives namesDocument(uris, uri: notice.uri)) otherwise return
+		self.taken = (try self.noticed.get(at) otherwise panic("WorkRecord.places: the notice was just found")).change
+		for _ in 0 to at 'placed'
+			_ = try self.noticed.remove(0) otherwise panic("WorkRecord.places: the notice was just found")
+		end 'placed'
+	end 'places'
+
+	// published takes in that it published findings.
+	function published(mutates self)
+		if self.speech == RelaySpeech.unknown then self.turnSilent()
+	end 'published'
+
+	function turnSilent(mutates self)
+		self.speech = RelaySpeech.silent
+		self.noticed = DocumentNotices.create(0)
+	end 'turnSilent'
+end 'WorkRecord'
 
 type RelayCompiler
 	var child as RelayChild
@@ -97,36 +194,56 @@ type RelayCompiler
 	// When its first message came, from which on it counts as started: the system can kill a start it refuses after the spawn.
 	var heardAt as Option with InstantMs
 	var given as StringArray
-	// The last change before it was given its documents, and the last it has taken in.
+	// The last change before it was given its documents.
 	var givenAt as ChangeNumber
-	var taken as ChangeNumber
-	var noticed as DocumentNotices
-	var works as BegunWorks
-	var published as StringArray
+	var record as WorkRecord
+	// The documents that it was given and has not published on.
+	var awaited as AwaitedDocuments
+	// What the relay asked it and it has not answered.
+	var questions as OpenQuestions
 	var loading as StringArray
 	var registered as RegisteredCapabilities
 	var asked as InFlightRequests
 	var brokenBy as Option with String
 
 	static function started(consumes child RelayChild, role CompilerRole, cached bool, replaces bool, givenAt ChangeNumber) returns RelayCompiler
-		return Self{child: child, role: role, stage: CompilerStage.replays, cached: cached, replaces: replaces, heardAt: Option.none, given: StringArray.create(0), givenAt: givenAt, taken: givenAt, noticed: DocumentNotices.create(0), works: BegunWorks.create(0), published: StringArray.create(0), loading: StringArray.create(0), registered: RegisteredCapabilities.create(0), asked: InFlightRequests.create(0), brokenBy: Option.none}
+		return Self{child: child, role: role, stage: CompilerStage.replays, cached: cached, replaces: replaces, heardAt: Option.none, given: StringArray.create(0), givenAt: givenAt, record: WorkRecord.of(givenAt), awaited: AwaitedDocuments.create(0), questions: OpenQuestions.create(0), loading: StringArray.create(0), registered: RegisteredCapabilities.create(0), asked: InFlightRequests.create(0), brokenBy: Option.none}
 	end 'started'
 
-	// noticeRead takes in what the compiler says of its work. It places a document of each change passed to it, in their order.
-	function noticeRead(mutates self, consumes notice WorkNotice)
-		match consumes notice 'notice'
-			begins(number, work) then self.workBegan(number, work: work)
-			ends(number) then self.works = exchange(self.works, value: BegunWorks.create(0)).filter(function(begun BegunWork) gives begun.number != number)
-		end 'notice'
-	end 'noticeRead'
+	// wasGiven takes in the documents that it was given.
+	function wasGiven(mutates self, uris StringArray)
+		self.given = uris.clone()
+		for uri in uris 'uris'
+			self.awaited.push(NamedPlace.of(uri))
+		end 'uris'
+	end 'wasGiven'
 
-	function workBegan(mutates self, number WorkNumber, consumes work RelayedWork)
-		if work.kind == WorkKind.place and not self.noticed.isEmpty() and work.documents.contains(self.noticed.get(0).uri) 'taken'
-			self.taken = self.noticed.get(0).change
-			_ = self.noticed.remove(0)
-		end 'taken'
-		self.works.push(BegunWork.of(number, work: work, taken: self.taken))
-	end 'workBegan'
+	// takeQuestion takes the question that an answer under key is to, none where the relay has none open that was asked under it.
+	function takeQuestion(mutates self, key String) returns Option with RelayQuestion
+		let at = try self.questions.findFirstWhere(function(open OpenQuestion) gives open.key == key) otherwise return Option.none
+		let open = try self.questions.remove(at) otherwise panic("RelayCompiler.takeQuestion: the question was just found")
+		return Option.some(open.question.clone())
+	end 'takeQuestion'
+
+	function isAskedOfEdits() returns bool
+		return self.questions.containsWhere(function(open OpenQuestion) gives open.question.isOfEdits())
+	end 'isAskedOfEdits'
+
+	// publishedOn takes in findings on the document at place.
+	function publishedOn(mutates self, place NamedPlace)
+		self.record.published()
+		self.awaited = exchange(self.awaited, value: AwaitedDocuments.create(0)).filter(function(document NamedPlace) gives not document.isSame(place))
+	end 'publishedOn'
+
+	// awaitsAPublish is whether a document of open that it was given is one that it has not published on.
+	function awaitsAPublish(open RelayDocuments) returns bool
+		return self.awaited.containsWhere(function(document NamedPlace) gives open.containsWhere(function(held RelayDocument) gives held.uri == document.uri))
+	end 'awaitsAPublish'
+
+	// isAt is whether it died at the project of hold or at a document of it.
+	function isAt(hold Hold) returns bool
+		return self.record.works.containsWhere(function(begun BegunWork) gives hold.isAt(begun.work))
+	end 'isAt'
 
 	// loads takes in that the compiler tells the client that it loads the project at root, or that it no longer does.
 	function loads(mutates self, root String, loads bool)
@@ -140,32 +257,24 @@ type RelayCompiler
 
 	// takeAsked takes the request that the client answers as key off those the compiler asked, and is the id it asked under.
 	function takeAsked(mutates self, key String) returns Option with jsonrpc.RequestId
-		let at = try self.asked.findFirstWhere(function(request InFlightRequest) gives request.key == key) otherwise return Option.none
-		let request = try self.asked.remove(at) otherwise panic("RelayCompiler.takeAsked: the request was just found")
-		return Option.some(request.id.clone())
+		return match consumes takeAnswered(self.asked, key: key) 'asked'
+			some(request) gives Option.some(request.id.clone())
+			none gives Option.none
+		end 'asked'
 	end 'takeAsked'
 
-	// endWords is how the compiler ended, for a sentence that names it.
-	function endWords(ending toolchild.ChildEnd) returns String
+	// mannerOf is how the compiler ended. One that the relay killed, as it did not read, was ended by no other.
+	function mannerOf(ending toolchild.ChildEnd) returns DeathManner
 		match self.brokenBy 'broken'
-			some(detail) then return detail.clone()
+			some(detail) then return DeathManner.of(detail.clone(), isFromOutside: false)
 			none then break
 		end 'broken'
 		return match ending 'ending'
-			ended(status) gives target.endWords(status)
-			notEnded(reason) gives reason.clone()
-			lost gives ChildOutputClosedReason
+			ended(status) gives DeathManner.of(target.endWords(status), isFromOutside: not self.child.isKilled and target.endedBy(status) == target.EndedBy.outside)
+			notEnded(reason) gives DeathManner.of(reason.clone(), isFromOutside: false)
+			lost gives DeathManner.of(ChildOutputClosedReason, isFromOutside: false)
 		end 'ending'
-	end 'endWords'
-
-	// publishedOnAll is whether it published on each document it was given that is still among open.
-	function publishedOnAll(open RelayDocuments) returns bool
-		for uri in self.given 'given'
-			let isOpen = open.containsWhere(function(document RelayDocument) gives document.uri == uri)
-			if isOpen and not self.published.contains(uri) then return false
-		end 'given'
-		return true
-	end 'publishedOnAll'
+	end 'mannerOf'
 end 'RelayCompiler'
 
 // startRefusedBy is a child's status where something else ended it before its first message, which is a start that was refused.
@@ -203,12 +312,47 @@ function unregisterText(generation Generation, registered RegisteredCapabilities
 	return jsonrpc.requestText(jsonrpc.RequestId.text("{UnregisterRequestLead}{generation}"), method: MethodUnregisterCapability, doc: doc, params: node)
 end 'unregisterText'
 
-function settleRequestText() returns String
+function settleRequestText(id jsonrpc.RequestId) returns String
 	var doc = JsonDoc.create()
 	var none = jsonrpc.ObjectBuilder.create()
 	let params = none.finish(doc)
-	return jsonrpc.requestText(jsonrpc.RequestId.text(SettleRequestId), method: MethodRelaySettled, doc: doc, params: params)
+	return jsonrpc.requestText(id, method: MethodRelaySettled, doc: doc, params: params)
 end 'settleRequestText'
+
+// documentKeyOf is one text for every spelling of the document of uri, which another document may have as well.
+function documentKeyOf(uri String) returns String
+	return documentPathOf(uri).toLower() if uri.startsWith(FileUriScheme) else uri.clone()
+end 'documentKeyOf'
+
+// ChildAnswer is what a compiler answers a request: a result, or a failure.
+union ChildAnswer
+	result(doc JsonDoc, value JsonNodeId)
+	failure(failure jsonrpc.Failure)
+
+	function isRefusal() returns bool
+		return match self 'answer'
+			result gives false
+			failure gives true
+		end 'answer'
+	end 'isRefusal'
+
+	// settles is whether the request was answered, by an error too: one that says that it was given up, or that the documents changed
+	// under it, is no answer.
+	function settles() returns bool
+		return match self 'answer'
+			result gives true
+			failure(failure) gives not failure.is(jsonrpc.ErrorCode.requestCancelled) and not failure.is(jsonrpc.ErrorCode.contentModified)
+		end 'answer'
+	end 'settles'
+
+	// text is the answer to the request of id.
+	static function text(consumes answer ChildAnswer, id jsonrpc.RequestId) returns String
+		return match consumes answer 'answer'
+			result(doc, value) gives jsonrpc.resultResponseText(id, doc: doc, result: value)
+			failure(failure) gives jsonrpc.errorResponseText(id, failure: failure)
+		end 'answer'
+	end 'text'
+end 'ChildAnswer'
 
 extension Relay
 	function compilerAt(generation Generation) returns Position
@@ -241,12 +385,32 @@ extension Relay
 		self.compilers.get(at).child.write(body, arrivals: self.arrivals)
 	end 'sendTo'
 
+	// newAsk is an id that no other request to a compiler has: the client's requests go under ids of the relay's too, so that nothing a
+	// client writes is taken for an answer to the relay.
+	function newAsk(mutates self) returns jsonrpc.RequestId
+		self.nextAsk = try self.nextAsk + 1 otherwise panic("Relay.newAsk: more requests than a word counts")
+		return jsonrpc.RequestId.number("{self.nextAsk}")
+	end 'newAsk'
+
+	// ask asks the compiler of generation whether something is settled.
+	function ask(mutates self, generation Generation, question RelayQuestion)
+		let id = self.newAsk()
+		self.opens(generation, id: id, question: question)
+		self.sendTo(generation, body: settleRequestText(id))
+	end 'ask'
+
+	function opens(mutates self, generation Generation, id jsonrpc.RequestId, question RelayQuestion)
+		let at = self.placeOf(generation)
+		if at >= self.compilers.count() then panic("Relay.opens: the compiler was just found")
+		self.compilers.get(at).questions.push(OpenQuestion.of(idKey(id), question: question))
+	end 'opens'
+
 	function childRead(mutates self, generation Generation, consumes reader ChildOutputReader, consumes read ChildRead)
 		match consumes read 'read'
 			framed(body) then self.childFramed(generation, reader: reader, body: body)
 			outputEnded then self.outputOver(generation, broken: Option.none)
 			outputBroken(detail) then self.outputOver(generation, broken: Option.some(detail))
-			errors(line) then self.childErrors(generation, reader: reader, read: line)
+			errors(piece) then self.childErrors(generation, reader: reader, read: piece)
 		end 'read'
 	end 'childRead'
 
@@ -283,32 +447,44 @@ extension Relay
 		match consumes message 'message'
 			request(id, method, params) then self.childAsked(generation, id: id, method: method, doc: doc, params: params)
 			notification(method, params) then self.childTold(generation, body: body, doc: doc, method: method, params: params)
-			result(id, _) then self.childAnswered(generation, body: body, id: id, refused: false)
-			failure(id, _) then self.childAnswered(generation, body: body, id: id, refused: true)
+			result(id, value) then self.childAnswered(generation, id: id, answer: ChildAnswer.result(doc, value: value))
+			failure(id, failure) then self.childAnswered(generation, id: id, answer: ChildAnswer.failure(failure))
 		end 'message'
 	end 'childSaid'
 
-	// childAnswered passes on an answer that the client waits for. The client has had an answer to any other.
-	function childAnswered(mutates self, generation Generation, body String, id jsonrpc.RequestId, refused bool)
+	// childAnswered takes in the answer to a question of the relay's own, or passes one on that the client waits for, under the client's
+	// id. The client has had an answer to any other.
+	function childAnswered(mutates self, generation Generation, id jsonrpc.RequestId, consumes answer ChildAnswer)
 		let key = idKey(id)
 		let at = self.placeOf(generation)
 		if at >= self.compilers.count() then panic("Relay.childAnswered: the compiler was just found")
-		if self.compilers.get(at).child.takeSwallowed(key) then return
-		if key == idKey(jsonrpc.RequestId.text(SettleRequestId)) 'settle'
-			self.settleAnswered(generation, refused: refused)
-			return
-		end 'settle'
-		if self.compilers.get(at).role != CompilerRole.serves or not self.removeKeyed(KeyedList.inFlight, key: key) then return
-		if key == self.initializeKey() then self.initializeAnswered = true
-		self.send(body)
+		match self.compilers.get(at).takeQuestion(key) 'question'
+			some(question) then self.questionAnswered(generation, question: question, refused: answer.isRefusal())
+			none then self.clientAnswered(at, key: key, answer: answer)
+		end 'question'
 	end 'childAnswered'
+
+	function clientAnswered(mutates self, at ElementIndex, key String, consumes answer ChildAnswer)
+		if at >= self.compilers.count() then panic("Relay.clientAnswered: no compiler is at the place")
+		if self.compilers.get(at).role != CompilerRole.serves then return
+		match consumes takeAnswered(self.inFlight, key: key) 'asked'
+			some(request) then self.answerClient(request, answer: answer)
+			none then return
+		end 'asked'
+	end 'clientAnswered'
+
+	function answerClient(mutates self, request InFlightRequest, consumes answer ChildAnswer)
+		if self.initializeKey.holds(request.key) then self.initializeAnswered = true
+		if answer.settles() then self.counts.answered(request.method, document: request.document)
+		self.send(ChildAnswer.text(answer, id: request.id))
+	end 'answerClient'
 
 	function childTold(mutates self, generation Generation, body String, doc JsonDoc, method String, params JsonNodeId)
 		let at = self.placeOf(generation)
 		if at >= self.compilers.count() then panic("Relay.childTold: the compiler was just found")
 		if method == MethodRelayWork 'work'
 			match consumes WorkNotice.read(doc, params: params) 'notice'
-				some(notice) then self.compilers.get(at).noticeRead(notice)
+				some(notice) then self.compilers.get(at).record.read(notice)
 				none then return
 			end 'notice'
 			return
@@ -328,28 +504,29 @@ extension Relay
 		let uri = try doc.getString(params, key: UriKey) otherwise return
 		let shows = not elementsUnder(doc, params: params, key: DiagnosticsKey).isEmpty()
 		let generation = self.compilers.get(at).child.generation
-		if not self.compilers.get(at).published.contains(uri) then self.compilers.get(at).published.push(uri.clone())
+		self.compilers.get(at).publishedOn(NamedPlace.of(uri))
 		if self.compilers.get(at).role == CompilerRole.serves and not self.keptBack(uri, body: body, shows: shows, generation: generation) 'shown'
-			self.nowShows(uri, generation: generation, shows: shows)
+			self.nowShows(uri, generation: Option.some(generation), shows: shows)
 			self.send(body)
 		end 'shown'
 		self.settleIfSilent(generation)
 	end 'childPublished'
 
-	function nowShows(mutates self, uri String, generation Generation, shows bool)
-		self.shown = exchange(self.shown, value: ShownDocuments.create(0)).filter(function(document ShownDocument) gives document.uri != uri)
-		if shows then self.shown.push(ShownDocument.of(uri.clone(), generation: generation))
+	// nowShows takes in that the client is shown findings on the document of uri (shows), or none any more.
+	function nowShows(mutates self, uri String, generation Option with Generation, shows bool)
+		self.shown = withoutPlace(exchange(self.shown, value: ShownDocuments.create(0)), place: NamedPlace.of(uri))
+		if shows then self.shown.push(ShownDocument.of(NamedPlace.of(uri), generation: generation.clone()))
 	end 'nowShows'
 
 	// clearStale clears what an earlier compiler published and the one of generation, which has settled its documents, has not.
 	function clearStale(mutates self, generation Generation)
 		var kept = ShownDocuments.create(0)
 		for document in exchange(self.shown, value: ShownDocuments.create(0)) 'shown'
-			if document.generation == generation 'current'
+			if document.generation.holds(generation) 'current'
 				kept.push(document.clone())
 				continue 'shown'
 			end 'current'
-			if not self.isHeldOpen(document.uri) then publishCleared(document.uri)
+			if not self.isHeldOpen(document.place.uri) then publishCleared(document.place.uri)
 		end 'shown'
 		self.shown = kept
 		self.keptFindings = exchange(self.keptFindings, value: KeptFindings.create(0)).filter(function(finding KeptFinding) gives finding.generation == generation)
@@ -369,7 +546,7 @@ extension Relay
 		if at >= self.compilers.count() then panic("Relay.childAsked: the compiler was just found")
 		if self.compilers.get(at).role != CompilerRole.serves then return
 		let relayed = relayedIdOf(generation, id: id)
-		self.compilers.get(at).asked.push(InFlightRequest.under(relayed, id: id, method: method))
+		self.compilers.get(at).asked.push(InFlightRequest.of(jsonrpc.RequestId.text(relayed.clone()), id: id, method: method))
 		if method == MethodRegisterCapability then self.registers(at, doc: doc, params: params)
 		if method == MethodUnregisterCapability then self.unregisters(at, doc: doc, params: params)
 		self.send(jsonrpc.requestText(jsonrpc.RequestId.text(relayed), method: method, doc: doc, params: params))
@@ -417,32 +594,24 @@ extension Relay
 		if not registered.isEmpty() then self.send(unregisterText(generation, registered: registered))
 	end 'takeBackFrom'
 
-	function childErrors(mutates self, generation Generation, consumes reader ChildOutputReader, consumes read jsonrpc.OutputLine)
+	function childErrors(mutates self, generation Generation, consumes reader ChildOutputReader, consumes read toolchild.ErrorPiece)
 		let at = self.placeOf(generation)
 		if at >= self.compilers.count() then panic("Relay.childErrors: the compiler was just found")
-		match consumes read 'read'
-			line(text) then self.childErrorLine(at, reader: reader, text: text)
-			ended then self.errorsOver(at)
-			unreadable(problem) then self.errorsUnreadable(at, reason: problem)
-		end 'read'
+		match consumes self.compilers.get(at).child.errorsRead(read) 'then'
+			goesOn then self.arrivals.push(async readChildErrors(reader, generation: generation))
+			ended then self.releaseIfOver(generation)
+			unreadable(reason) then self.errorsUnreadable(at, reason: reason)
+		end 'then'
 	end 'childErrors'
 
-	function childErrorLine(mutates self, at ElementIndex, consumes reader ChildOutputReader, text String)
-		if at >= self.compilers.count() then panic("Relay.childErrorLine: no compiler is at the place")
-		self.compilers.get(at).child.stderr.keep(text)
-		self.arrivals.push(async readChildLine(reader, generation: self.compilers.get(at).child.generation))
-	end 'childErrorLine'
-
+	// errorsUnreadable ends a compiler whose error output cannot be read, since it would wait for ever to write more of it.
 	function errorsUnreadable(mutates self, at ElementIndex, reason String)
-		self.report("the error output of the compiler at {self.slot.path} could not be read: {reason}")
-		self.errorsOver(at)
+		if at >= self.compilers.count() then panic("Relay.errorsUnreadable: no compiler is at the place")
+		let generation = self.compilers.get(at).child.generation
+		self.report("the error output of the compiler at {self.slot.path} could not be read, so it is ended: {reason}")
+		self.endAt(at)
+		self.releaseIfOver(generation)
 	end 'errorsUnreadable'
-
-	function errorsOver(mutates self, at ElementIndex)
-		if at >= self.compilers.count() then panic("Relay.errorsOver: no compiler is at the place")
-		self.compilers.get(at).child.stderrOpen = false
-		self.releaseIfOver(self.compilers.get(at).child.generation)
-	end 'errorsOver'
 
 	function forwardStderr(mutates self)
 		var texts = StringArray.create(0)
@@ -534,10 +703,9 @@ extension Relay
 
 	// failInFlight answers what the client asked of a compiler that serves no more.
 	function failInFlight(mutates self, text String, sparesInitialize bool)
-		let initializeKey = self.initializeKey()
 		var spared = InFlightRequests.create(0)
 		for request in self.inFlight 'eachRequest'
-			if sparesInitialize and request.key == initializeKey 'spared'
+			if sparesInitialize and self.initializeKey.holds(request.key) 'spared'
 				spared.push(request.clone())
 				continue
 			end 'spared'
@@ -550,6 +718,10 @@ extension Relay
 		self.inFlight = spared
 	end 'failInFlight'
 end 'Relay'
+
+function withoutPlace(consumes shown ShownDocuments, place NamedPlace) returns ShownDocuments
+	return shown.filter(function(document ShownDocument) gives not document.place.isSame(place))
+end 'withoutPlace'
 
 // Asker is the compiler that asked the client something, and the id it asked under.
 type Asker

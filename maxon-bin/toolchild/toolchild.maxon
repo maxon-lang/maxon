@@ -108,7 +108,7 @@ function endedOrNotEnded(status TerminationStatus) returns ChildEnd
 end 'endedOrNotEnded'
 
 // endBoundMs is the one bound a parent waits for a child's exit by after closing its input.
-function endBoundMs() returns WaitDeadlineMs
+export function endBoundMs() returns WaitDeadlineMs
 	return (treeEndMostMs + exitAllowanceMs) as WaitDeadlineMs
 end 'endBoundMs'
 
@@ -134,6 +134,42 @@ function waitOf(mutates process StreamingSubprocess, deadlineMs WaitDeadlineMs) 
 	end 'unwaited'
 	return ChildWait.ended(status)
 end 'waitOf'
+
+// errorPieceBytes is the most of a line of a child's error output that is read at once: a longer one is read on in pieces, so that no line
+// keeps the child waiting in its write.
+let errorPieceBytes = 16384
+
+// ErrorPiece is what a read of a child's error output gave: a line, the rest of one that was read in pieces among them; a piece of a line
+// with more of it to come; its end; or why it can be read no more.
+export union ErrorPiece
+	line(text String)
+	part(bytes ByteArray)
+	ended
+	unreadable(reason String)
+end 'ErrorPiece'
+
+export function readErrorPiece(mutates reader ChildOutputReader) returns ErrorPiece
+	let read = try reader.readLineWithin(errorPieceBytes as LineCap) otherwise (failure) 'unread'
+		return ErrorPiece.unreadable(failure.displayReason())
+	end 'unread'
+	match consumes read 'read'
+		line(text) then return ErrorPiece.line(text)
+		ended then return ErrorPiece.ended
+		pastTheCap then break
+	end 'read'
+	return ErrorPiece.part(try reader.readBytes(errorPieceBytes as BytePos) otherwise (failure) 'cut'
+		return ErrorPiece.unreadable(failure.displayReason())
+	end 'cut')
+end 'readErrorPiece'
+
+// keepPart keeps a piece of a line in retention (CappedRetention.keepPart).
+export function keepPart(mutates retention CappedRetention, part ByteArray)
+	#if bootstrap(true)
+		retention.keep(String.from(part.clone()))
+	#else
+		retention.keepPart(part)
+	#endif
+end 'keepPart'
 
 // orderedWords is a child's words: the order's flag ahead of its command, since every word after `execute` is the program's.
 function orderedWords(arguments StringArray) returns StringArray

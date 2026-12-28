@@ -216,14 +216,19 @@ extension Session
 	// (announceLoads).
 	function runBegins(mutates self, path String)
 		if not pace.isAsked() then return
+		self.projectFileWorkBegins(WorkKind.run, path: path)
+	end 'runBegins'
+
+	// projectFileWorkBegins begins work of kind on the project file at path, which the documents under it wait for.
+	function projectFileWorkBegins(mutates self, kind WorkKind, path String)
 		var uris = StringArray.create(0)
 		for i in 0 upto documents.count() 'documents'
 			if self.liesUnder(i, projectFile: path) or self.waitedFor(i, projectFile: path) then uris.push(self.openedAt(i).uri.clone())
 		end 'documents'
-		self.workBegins(RelayedWork.of(WorkKind.run, root: Option.some(project.parentDir(path)), documents: uris))
-	end 'runBegins'
+		self.workBegins(RelayedWork.of(kind, root: Option.some(project.parentDir(path)), documents: uris))
+	end 'projectFileWorkBegins'
 
-	// upkeepBegins begins work that the session does for no one project or document.
+	// upkeepBegins begins work that the session does for no one project or document, such as a look at which projects are still held.
 	function upkeepBegins(mutates self)
 		if not pace.isAsked() then return
 		self.workBegins(RelayedWork.of(WorkKind.place, root: Option.none, documents: StringArray.create(0)))
@@ -268,12 +273,42 @@ extension Session
 		end 'awaited'
 	end 'waitsForCheckOf'
 
+	// loadsForTheSettle holds the project of root under a notice of its own, in place of that of the settle.
+	function loadsForTheSettle(mutates self, root ProjectRoot)
+		self.workEnds()
+		self.projectWorkBegins(WorkKind.place, root: root)
+		self.loadProject(root)
+		self.settleGoesOn()
+	end 'loadsForTheSettle'
+
+	// runsForTheSettle has the project file at path run, where the session does not hold it, under a notice of its own.
+	function runsForTheSettle(mutates self, path String)
+		if projectFileAt(projectFiles, path: path, places: places).isSome() then return
+		self.workEnds()
+		self.projectFileWorkBegins(WorkKind.place, path: path)
+		self.ensureRun(path)
+		self.settleGoesOn()
+	end 'runsForTheSettle'
+
+	function settleGoesOn(mutates self)
+		self.workEnds()
+		self.workBegins(RelayedWork.of(WorkKind.request, root: Option.none, documents: StringArray.create(0), method: Option.some(MethodRelaySettled)))
+	end 'settleGoesOn'
+
 	// documentsSettled is whether no work is left that an open document waits for: each is placed, and its project checked as its texts
 	// and files are, with no reading of headers that a check asked for still to come. What is found not to be so is made due.
 	function documentsSettled(mutates self) returns bool
 		// A project file made or removed on the disk puts a document in a project that nothing may have asked for yet.
-		for root in self.documentRoots() 'roots'
-			self.loadProject(root)
+		for i in 0 upto documents.count() 'documents'
+			match consumes self.placementAt(i).awaited() 'awaited'
+				some(projectFile) then self.runsForTheSettle(projectFile)
+				none then continue 'documents'
+			end 'awaited'
+		end 'documents'
+		var unloaded = self.documentRoots()
+		for at in 0 upto unloaded.count() 'roots'
+			let root = unloaded.get(at).clone()
+			if not self.isLoaded(root) then self.loadsForTheSettle(root)
 		end 'roots'
 		let isPlaced = self.placedSettled()
 		let isReading = projects.containsWhere(function(entry ProjectEntry) gives entry.wantsReading or entry.reading.isSome())

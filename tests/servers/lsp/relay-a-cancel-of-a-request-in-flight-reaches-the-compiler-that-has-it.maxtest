@@ -1,0 +1,26 @@
+let CancelledInFlightDirName = "relay-cancelled-in-flight"
+
+test 'relay: a cancel of a request that its compiler still has reaches the compiler, for that request'
+	var staged = RelayCase.begun(CancelledInFlightDirName)
+	let observed = try cancelledWhileItWaits(staged.client, caseDir: staged.caseDir, waiting: staged.waiting) otherwise (e) 'failed'
+		try staged.abandoned(e)
+		return
+	end 'failed'
+	staged.ended()
+	try expectRelay(observed, expected: ["maxon lsp said: generation 1 was told of a cancel of its last hover"], otherwiseMeans: ["the compiler was not told of the cancel of the hover it has."])
+end 'relay: a cancel of a request that its compiler still has reaches the compiler, for that request'
+
+function cancelledWhileItWaits(mutates client LspClient, caseDir FilePath, mutates waiting harness.Rendezvous) returns StringArray throws LspClientError
+	let uri = try openedOnTheFirstSlot(client, caseDir: caseDir, document: harness.OneFileName, text: "fine")
+	armRelayWaitOnHover(caseDir, waiting: waiting)
+	let hover = try client.startHover(uri, line: RelayHoverLine, character: RelayHoverCharacter)
+	_ = try waiting.heard(RelayWaitBoundMs) otherwise (e) 'unmet'
+		throw LspClientError.transportFailed("no hover came to wait: {e.explained()}")
+	end 'unmet'
+	try client.cancelRequest(hover)
+	// The relay answers this itself, so it has taken in the cancel once the answer is here.
+	_ = try client.compiler()
+	waiting.letGo()
+	try client.awaitReplyTo(hover)
+	return ["maxon lsp said: {try client.awaitLogMessage("was told of a cancel")}"]
+end 'cancelledWhileItWaits'

@@ -44,6 +44,15 @@ let WaitInReplayMarkerName = "wait-in-replay"
 // StopReadingMarkerName has the next hover leave everything after it unread.
 let StopReadingMarkerName = "stop-reading-on-hover"
 
+// WaitOnHoverMarkerName has the next hover come to the port it holds, and wait there to be let go before it is answered.
+let WaitOnHoverMarkerName = "wait-on-hover"
+
+// CheckBesideHoverMarkerName has the next hover panic while a check of its document's project goes on beside it.
+let CheckBesideHoverMarkerName = "check-beside-hover"
+
+// SettleTwiceMarkerName has each start answer twice when it is asked whether its documents are settled.
+let SettleTwiceMarkerName = "settle-twice"
+
 let StartsRecordName = "starts"
 
 let UncachedStart = "uncached"
@@ -65,6 +74,18 @@ let PanicWithCacheText = "panic-with-cache"
 let PanicOnEditText = "panic-on-edit"
 
 let PanicOnHoverText = "panic-on-hover"
+
+// PanicBesideCheckText has each hover do what CheckBesideHoverMarkerName has the next one do.
+let PanicBesideCheckText = "panic-beside-a-check"
+
+// PanicUnlessMendedText ends the compiler that comes to it unless an open document of its directory holds MendedText.
+let PanicUnlessMendedText = "panic-unless-another-is-ready"
+
+let MendedText = "mended"
+
+// PanicAfterALongLineText ends the one compiler that PanicOnceText is armed for, once it has written a line longer than any reader
+// takes whole.
+let PanicAfterALongLineText = "panic-after-a-long-line"
 
 // PanicLaterText ends the second generation at each check.
 let PanicLaterText = "panic-in-generation-2"
@@ -88,6 +109,11 @@ let CrashExit = 3
 let FloodLineCount = 400
 
 let FloodPaddingBytes = 4000
+
+// A long line is of LongLineParts parts of 2 to the power of LongLinePartDoublings bytes.
+let LongLineParts = 72
+
+let LongLinePartDoublings = 20
 
 // UnreadMs is longer than any test runs.
 let UnreadMs = 600000
@@ -190,6 +216,8 @@ type FakeSlot
 	var ask as Option with RelayAsk
 	var replays as bool
 	var works as WorkNumber
+	// The last hover that it was asked for.
+	var hover as jsonrpc.RequestId
 	var documents as DocumentTexts
 	var versions as DocumentVersions
 	var shutdownSeen = false
@@ -197,7 +225,7 @@ type FakeSlot
 	var stopped = false
 
 	static function create(generation Generation, directory FilePath, relayed bool, killedAfterAnswer bool, silent bool) returns FakeSlot
-		return Self{generation: generation, directory: directory.clone(), relayed: relayed, killedAfterAnswer: killedAfterAnswer, silent: silent, ask: Option.none, replays: false, works: 1, documents: DocumentTexts.create(), versions: DocumentVersions.create()}
+		return Self{generation: generation, directory: directory.clone(), relayed: relayed, killedAfterAnswer: killedAfterAnswer, silent: silent, ask: Option.none, replays: false, works: 1, hover: jsonrpc.RequestId.unaddressed, documents: DocumentTexts.create(), versions: DocumentVersions.create()}
 	end 'create'
 
 	function exitCode() returns ExitCode
@@ -288,6 +316,7 @@ type FakeSlot
 			self.replays = false
 		end 'replay'
 		respond(id, result: "null")
+		if File.exists(self.directory.join(SettleTwiceMarkerName)) then respond(id, result: "null")
 	end 'settled'
 
 	function openedIn(root String) returns StringArray
@@ -331,11 +360,24 @@ type FakeSlot
 		if text.contains(PanicWithCacheText) and usesTheCache() then panic("a check of {uri} with the cache")
 		if text.contains(PanicOnEditText) and edited then panic("a check of an edit of {uri}")
 		if text.contains(PanicOnceText) and consumedMarker(self.directory, name: PanicOnceText) then panic("the one check of {uri}")
+		if text.contains(PanicUnlessMendedText) and not self.isMended(directoryOf(uri)) then panic("a check of {uri} with nothing mended")
+		if text.contains(PanicAfterALongLineText) and consumedMarker(self.directory, name: PanicOnceText) 'long'
+			writeLongLine()
+			panic("a check of {uri} after a long line")
+		end 'long'
 		if not text.contains(PanicOnCheckText) then return
 		printError("words before the panic\n")
 		log("generation {self.generation} is about to panic")
 		panic("a check of {uri}")
 	end 'diesAt'
+
+	function isMended(root String) returns bool
+		for uri in self.openedIn(root) 'documents'
+			let text = try self.documents.get(uri) otherwise panic("the document was just listed")
+			if text.contains(MendedText) then return true
+		end 'documents'
+		return false
+	end 'isMended'
 
 	function shutDown(mutates self, id jsonrpc.RequestId)
 		if self.swapsAt(SwapOnShutdownMarkerName) then return
@@ -358,9 +400,19 @@ type FakeSlot
 		end 'initialized' else if method == MethodWatchedFilesChanged 'watched'
 			log("generation {self.generation} was told of watched files")
 		end 'watched' else if method == MethodCancelRequest 'cancelled'
-			log("generation {self.generation} was told of a cancel")
+			log("generation {self.generation} was told of a cancel of {self.cancelledIn(doc)}")
 		end 'cancelled'
 	end 'notified'
+
+	// cancelledIn says whether a cancel names the last hover.
+	function cancelledIn(doc JsonDoc) returns String
+		let params = try doc.getChild(doc.root, key: "params") otherwise return "nothing"
+		let node = try doc.getChild(params, key: "id") otherwise return "nothing"
+		return match consumes jsonrpc.requestIdAt(doc, node: node) 'id'
+			some(id) gives "its last hover" if id.sameAs(self.hover) else "another request"
+			none gives "nothing"
+		end 'id'
+	end 'cancelledIn'
 
 	function opened(mutates self, doc JsonDoc)
 		let params = try doc.getChild(doc.root, key: "params") otherwise return
@@ -420,12 +472,21 @@ type FakeSlot
 	end 'publishFor'
 
 	function hovered(mutates self, id jsonrpc.RequestId, doc JsonDoc, params JsonNodeId)
+		self.hover = id.clone()
 		if self.swapsAt(SwapMarkerName) then return
 		let item = try doc.getChild(params, key: "textDocument") otherwise return
 		let uri = try doc.getString(item, key: "uri") otherwise return
 		self.begins(WorkKind.request, root: Option.none, of: [uri.clone()], method: Option.some(MethodHover.clone()))
 		let text = try self.documents.get(uri) otherwise ""
 		if text.contains(PanicOnHoverText) then panic("a hover on {uri}")
+		if text.contains(PanicBesideCheckText) or consumedMarker(self.directory, name: CheckBesideHoverMarkerName) 'beside'
+			self.works = try self.works + 1 otherwise panic("the fake slot compiler counts no further")
+			let root = directoryOf(uri)
+			self.begins(WorkKind.check, root: Option.some(root.clone()), of: self.openedIn(root))
+			panic("a hover on {uri} beside a check")
+		end 'beside'
+		let port = try File.readText(self.directory.join(WaitOnHoverMarkerName)) otherwise ""
+		if consumedMarker(self.directory, name: WaitOnHoverMarkerName) and not cameTo(port, said: "hovering", held: true) then panic("the fake slot compiler was not let go of its hover")
 		if consumedMarker(self.directory, name: RegisterOnHoverMarkerName) 'registering'
 			registerOwnWatch()
 			panic("a hover on {uri} that left a request behind")
@@ -473,6 +534,17 @@ type FakeSlot
 		end 'unreplaced'
 	end 'replaceOwnImage'
 end 'FakeSlot'
+
+function writeLongLine()
+	var part = "."
+	for _ in 0 upto LongLinePartDoublings 'eachDoubling'
+		part = "{part}{part}"
+	end 'eachDoubling'
+	for _ in 0 upto LongLineParts 'eachPart'
+		printError(part)
+	end 'eachPart'
+	printError("\n")
+end 'writeLongLine'
 
 function consumedMarker(directory FilePath, name String) returns bool
 	let marker = directory.join(name)

@@ -2552,6 +2552,7 @@ line is left out. The line that counts them is beyond the cap.
 |--------|---------|-------------|
 | `CappedRetention.create(capBytes Count)` | `CappedRetention` | An empty retention that holds at most `capBytes` bytes. |
 | `keep(line String)` | — | Adds `line` and a newline. |
+| `keepPart(part ByteArray)` | — | Adds a piece of a line whose rest is still to come, by `keepPart` again or by the `keep` that ends the line. The pieces may be cut anywhere, within a character too. |
 | `take()` | `String` | The text kept since the last `take()`, with the line `(<n> lines omitted)`, or `(part of a line omitted)`, where any of it is left out, and the retention is empty again. |
 
 ### WaitRefusal

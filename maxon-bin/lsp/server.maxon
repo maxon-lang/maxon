@@ -134,13 +134,14 @@ function served(mutates session Session, methods SessionMethods, input jsonrpc.C
 			headersRead(ident, isFound) then session.headersRead(ident, isFound: isFound)
 			heldFrame(body) then frameArrived(session, methods: methods, body: body)
 		end 'event'
+		// Under the notice of the event, a change of the document among them, and before the projects are looked over, so that a project
+		// only a refused question waited for goes.
+		session.refuseOutdated()
 		session.workEnds()
 		if ending.isSome() then return ending.unwrap()
 		if session.exited then break 'events'
 		// First, as what a check wants read is stale once another check has begun.
 		session.startOwedReadings()
-		// Refused before the projects are looked over, so that a project only a refused question waited for goes.
-		session.refuseOutdated()
 		// A run whose project file's check settled begins before the parked requests are answered again, so that a request on a
 		// document under it waits for that run, and one that such a request prompts begins after, as no later event need come; checks
 		// start last, of every project these left due, and none of a project that nothing holds any more.
@@ -430,6 +431,11 @@ type ProjectEntry
 		if load == FirstLoad.running then load = FirstLoad.ended
 		return not due
 	end 'ended'
+
+	// isLoaded is whether the project was checked, or will be.
+	function isLoaded() returns bool
+		return due or load != FirstLoad.notBegun
+	end 'isLoaded'
 end 'ProjectEntry'
 
 typealias ProjectEntries = Array with ProjectEntry
@@ -2239,6 +2245,14 @@ type Session
 		self.supersedeReaders(root)
 	end 'supersedeAt'
 
+	// isLoaded is whether the session holds the project of root and has begun a check of it, or will.
+	function isLoaded(mutates self, root ProjectRoot) returns bool
+		return match self.projectPlace(ProjectKey.root(root.clone())) 'held'
+			some(at) gives (try projects.get(at) otherwise panic("Session.isLoaded: the project was just found")).isLoaded()
+			none gives false
+		end 'held'
+	end 'isLoaded'
+
 	// loadProject holds the project of root and checks it where it was never checked; a later text of a project file, which no
 	// check of the project it describes reads, checks it not again.
 	function loadProject(mutates self, root ProjectRoot)
@@ -2326,6 +2340,7 @@ type Session
 	// removed above a document and a closed document leave a project so, which would otherwise keep checking and publishing.
 	function dropUnheldProjects(mutates self)
 		if projects.isEmpty() or not self.strandIsFree() then return
+		self.upkeepBegins()
 		let placed = self.placedRoots()
 		var at = 0 as Count
 		var dropped = false
@@ -2336,12 +2351,16 @@ type Session
 			end 'kept'
 			if at >= projects.count() then panic("Session.dropUnheldProjects: a look at a project dropped it")
 			if projects.get(at).questions == QuestionHold.lapsed then writeContentLengthFrame(logMessageText("{QuestionsLapsedLead} {projects.get(at).root.path()}"))
-			self.projectWorkBegins(WorkKind.place, root: projects.get(at).root.clone())
+			let root = projects.get(at).root.clone()
+			self.workEnds()
+			self.projectWorkBegins(WorkKind.place, root: root)
 			self.removeProject(at)
 			self.workEnds()
+			self.upkeepBegins()
 			dropped = true
 		end 'projects'
 		if dropped then self.announceLoads()
+		self.workEnds()
 	end 'dropUnheldProjects'
 
 	// keeps is whether something holds the project at `at`: a root of placed, or, while its program is one of placed's, a question of

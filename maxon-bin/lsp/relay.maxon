@@ -58,14 +58,11 @@ typealias RelayDocuments = Array with RelayDocument
 
 typealias DocumentVersion = Option with JsonInt
 
+typealias AskNumber = int(0 to u64.max)
+
 typealias WriteWait = Option with checkout.SlotWait
 
 typealias RetryWait = Option with DoublingPause
-
-enum KeyedList
-	documents
-	inFlight
-end 'KeyedList'
 
 union SessionEnd
 	ended(shutdownRequested bool)
@@ -111,6 +108,10 @@ function isWatchRequest(id jsonrpc.RequestId) returns bool
 		unaddressed gives false
 	end 'id'
 end 'isWatchRequest'
+
+function cancelText(id jsonrpc.RequestId) returns String
+	return jsonrpc.splicedNotificationText(MethodCancelRequest, params: "\{{jsonrpc.quotedText(CancelledIdKey)}:{id.written()}\}")
+end 'cancelText'
 
 function logMessageText(text String) returns String
 	var doc = JsonDoc.create()
@@ -178,21 +179,42 @@ type RelayDocument
 	end 'changedTo'
 end 'RelayDocument'
 
-// InFlightRequest is a request that is not answered yet, by the key of the id that its answer names.
+// InFlightRequest is a request passed on under an id of the server's own (asked), by the key of that id, which its answer names.
 type InFlightRequest
+	// The id under which its asker asked it.
 	var id as jsonrpc.RequestId
+	var asked as jsonrpc.RequestId
 	var key as String
 	var method as String
+	// The open document that it asks of, none where it names no open one.
+	var document as Option with String
 
-	static function make(id jsonrpc.RequestId, method String) returns InFlightRequest
-		return Self{id: id.clone(), key: idKey(id), method: method.clone()}
-	end 'make'
-
-	// under is a request of id that the relay passed on under the text relayed.
-	static function under(relayed String, id jsonrpc.RequestId, method String) returns InFlightRequest
-		return Self{id: id.clone(), key: idKey(jsonrpc.RequestId.text(relayed.clone())), method: method.clone()}
-	end 'under'
+	static function of(asked jsonrpc.RequestId, id jsonrpc.RequestId, method String, consumes document Option with String = Option.none) returns InFlightRequest
+		return Self{id: id.clone(), asked: asked.clone(), key: idKey(asked), method: method.clone(), document: document}
+	end 'of'
 end 'InFlightRequest'
+
+// takeAnswered takes the request that an answer under key is to off requests, none where none of them was asked under it.
+function takeAnswered(mutates requests InFlightRequests, key String) returns Option with InFlightRequest
+	let at = try requests.findFirstWhere(function(request InFlightRequest) gives request.key == key) otherwise return Option.none
+	return Option.some(try requests.remove(at) otherwise panic("takeAnswered: the request was just found"))
+end 'takeAnswered'
+
+// cancelTexts are the cancels to pass on for a client's cancel of params, each under the id that the one asked knows. A request that is
+// not among requests was answered.
+function cancelTexts(requests InFlightRequests, doc JsonDoc, params JsonNodeId) returns StringArray
+	var texts = StringArray.create(0)
+	let node = try doc.getChild(params, key: CancelledIdKey) otherwise return texts
+	var key = ""
+	match consumes jsonrpc.requestIdAt(doc, node: node) 'id'
+		some(id) then key = idKey(id)
+		none then return texts
+	end 'id'
+	for request in requests 'requests'
+		if idKey(request.id) == key then texts.push(cancelText(request.asked))
+	end 'requests'
+	return texts
+end 'cancelTexts'
 
 type Relay
 	let input as jsonrpc.ClientInput.handle
@@ -205,6 +227,10 @@ type Relay
 	let watch as WatchSupport
 	let gates as project.WorkGates
 	var initializeAnswered as bool
+	// The key of the id under which the client's initialize request is asked, none before a compiler is.
+	var initializeKey as Option with String
+	// The number of the last request to a compiler (newAsk).
+	var nextAsk as AskNumber
 	var initializedBody as Option with String
 	var stateNotices as StringArray
 	var documents as RelayDocuments
@@ -227,29 +253,28 @@ type Relay
 	var shutsDown as bool
 	var arrivals as RelayArrivals
 	var changes as ChangeNumber
-	// The last change that is of no open document's text: a close, or a file on the disk.
-	var outsideChange as ChangeNumber
+	// The last close of a document, and the last change of a file on the disk.
+	var closeChange as ChangeNumber
+	var fileChange as ChangeNumber
 	// The last change of the open documents: of a text, or of which are open.
 	var documentChange as ChangeNumber
 	var episode as Option with Episode
 	// Whether the session goes on without the disk cache.
 	var cacheless as bool
 	var heldAll as Option with HeldAll
+	// How many of the last episodes in a row a file alone began, where everything is held.
+	var fileStarts as Count
 	var holds as Holds
-	var nextHold as HoldNumber
-	var requestHolds as RequestHolds
+	var counts as DeathCounts
 	var keptFindings as KeptFindings
 	var shown as ShownDocuments
-	var editDeaths as EditDeathCounts
-	// The last change before the relay asked the serving compiler whether it has settled the edits it was given.
-	var settleAsked as Option with ChangeNumber
-	var trial as Option with Trial
+	var trial as Option with Generation
 	var trialPause as RetryWait
 	var trialArmed as bool
 	var triedLast as Option with InstantMs
 
 	static function make(input jsonrpc.ClientInput.handle, route SessionRoute, slot FilePath, childArguments StringArray, initializeBody String, initializeId jsonrpc.RequestId, inProcessAnswer String, watch WatchSupport, gates project.WorkGates) returns Relay
-		return Self{input: input.clone(), route: route.clone(), slot: slot.clone(), childArguments: childArguments.clone(), initializeBody: initializeBody.clone(), initializeId: initializeId.clone(), inProcessAnswer: inProcessAnswer.clone(), watch: watch, gates: gates.clone(), initializeAnswered: false, initializedBody: Option.none, stateNotices: StringArray.create(0), documents: RelayDocuments.create(0), inFlight: InFlightRequests.create(0), compilers: RelayCompilers.create(0), current: Option.none, nextGeneration: UnservedGeneration, attached: FileStamp.absent, served: FileStamp.absent, refusalTold: FileStamp.absent, unreadableTold: Option.none, slotWrite: Option.none, retry: RetryWait.none, recheckArmed: false, restartDue: false, startWaits: false, shutdownRequested: false, shutsDown: false, arrivals: RelayArrivals.create(0), changes: 0, outsideChange: 0, documentChange: 0, episode: Option.none, cacheless: false, heldAll: Option.none, holds: Holds.create(0), nextHold: 0, requestHolds: RequestHolds.create(0), keptFindings: KeptFindings.create(0), shown: ShownDocuments.create(0), editDeaths: EditDeathCounts.create(0), settleAsked: Option.none, trial: Option.none, trialPause: RetryWait.none, trialArmed: false, triedLast: Option.none}
+		return Self{input: input.clone(), route: route.clone(), slot: slot.clone(), childArguments: childArguments.clone(), initializeBody: initializeBody.clone(), initializeId: initializeId.clone(), inProcessAnswer: inProcessAnswer.clone(), watch: watch, gates: gates.clone(), initializeAnswered: false, initializeKey: Option.none, nextAsk: 0, initializedBody: Option.none, stateNotices: StringArray.create(0), documents: RelayDocuments.create(0), inFlight: InFlightRequests.create(0), compilers: RelayCompilers.create(0), current: Option.none, nextGeneration: 0, attached: FileStamp.absent, served: FileStamp.absent, refusalTold: FileStamp.absent, unreadableTold: Option.none, slotWrite: Option.none, retry: RetryWait.none, recheckArmed: false, restartDue: false, startWaits: false, shutdownRequested: false, shutsDown: false, arrivals: RelayArrivals.create(0), changes: 0, closeChange: 0, fileChange: 0, documentChange: 0, episode: Option.none, cacheless: false, heldAll: Option.none, fileStarts: 0, holds: Holds.create(0), counts: DeathCounts.create(), keptFindings: KeptFindings.create(0), shown: ShownDocuments.create(0), trial: Option.none, trialPause: RetryWait.none, trialArmed: false, triedLast: Option.none}
 	end 'make'
 
 	function report(reason String)
@@ -259,10 +284,6 @@ type Relay
 	function send(body String)
 		writeContentLengthFrame(body)
 	end 'send'
-
-	function initializeKey() returns String
-		return idKey(self.initializeId)
-	end 'initializeKey'
 
 	function begin(mutates self)
 		let stamp = try FileStamp.of(self.slot) otherwise (failure) 'unreadable'
@@ -363,7 +384,7 @@ type Relay
 
 	function clientMessage(mutates self, body String, consumes doc JsonDoc, consumes message jsonrpc.Message) returns bool
 		match consumes message 'message'
-			request(id, method, params) then self.call(body, id: id, doc: doc, method: method, params: params)
+			request(id, method, params) then self.call(id, doc: doc, method: method, params: params)
 			notification(method, params) then return self.notified(body, doc: doc, method: method, params: params)
 			result(id, node) then self.answeredByClient(id, doc: doc, result: node)
 			failure(id, failure) then self.refusedByClient(id, failure: failure)
@@ -371,21 +392,27 @@ type Relay
 		return true
 	end 'clientMessage'
 
-	function call(mutates self, body String, id jsonrpc.RequestId, doc JsonDoc, method String, params JsonNodeId)
+	function call(mutates self, id jsonrpc.RequestId, consumes doc JsonDoc, method String, params JsonNodeId)
 		if method == MethodCompiler 'compiler'
 			self.answerCompiler(id)
 			return
 		end 'compiler'
+		// Only the relay asks it of a compiler, and no client is offered it.
+		if method == MethodRelaySettled 'relayOnly'
+			self.send(jsonrpc.errorResponseText(id, failure: jsonrpc.Failure.of(jsonrpc.ErrorCode.methodNotFound, text: jsonrpc.methodNotFoundText(method))))
+			return
+		end 'relayOnly'
 		if method == MethodShutdown then self.shutdownRequested = true
-		match self.heldReason(method, document: self.documentAsked(doc, method: method, params: params)) 'held'
+		let document = self.documentAsked(doc, method: method, params: params)
+		match self.heldReason(method, document: document) 'held'
 			some(reason) then self.send(contentModifiedText(id, text: reason))
-			none then self.callUnheld(body, id: id, method: method)
+			none then self.callUnheld(id, doc: doc, method: method, params: params, document: document)
 		end 'held'
 	end 'call'
 
-	function callUnheld(mutates self, body String, id jsonrpc.RequestId, method String)
+	function callUnheld(mutates self, id jsonrpc.RequestId, consumes doc JsonDoc, method String, params JsonNodeId, document Option with String)
 		match self.current 'child'
-			some(generation) then self.forwardCall(generation, body: body, id: id, method: method)
+			some(generation) then self.forwardCall(generation, id: id, doc: doc, method: method, params: params, document: document)
 			none then self.refuseWhileDetached(id, method: method)
 		end 'child'
 	end 'callUnheld'
@@ -412,9 +439,10 @@ type Relay
 		self.send(jsonrpc.resultResponseText(id, doc: doc, result: result))
 	end 'answerCompiler'
 
-	function forwardCall(mutates self, generation Generation, body String, id jsonrpc.RequestId, method String)
-		self.inFlight.push(InFlightRequest.make(id, method: method))
-		self.sendTo(generation, body: body)
+	function forwardCall(mutates self, generation Generation, id jsonrpc.RequestId, consumes doc JsonDoc, method String, params JsonNodeId, document Option with String)
+		let asked = self.newAsk()
+		self.inFlight.push(InFlightRequest.of(asked, id: id, method: method, document: openedAmong(self.documents, uri: document)))
+		self.sendTo(generation, body: jsonrpc.requestText(asked, method: method, doc: doc, params: params))
 	end 'forwardCall'
 
 	function answeredByClient(mutates self, id jsonrpc.RequestId, consumes doc JsonDoc, result JsonNodeId)
@@ -441,7 +469,7 @@ type Relay
 
 	function notified(mutates self, body String, doc JsonDoc, method String, params JsonNodeId) returns bool
 		if method == MethodCancelRequest 'cancelled'
-			self.cancelled(body, doc: doc, params: params)
+			self.cancelled(doc, params: params)
 			return true
 		end 'cancelled'
 		if isDocumentNotice(method) 'document'
@@ -461,14 +489,12 @@ type Relay
 		return true
 	end 'notified'
 
-	// cancelled passes on the cancel of a request that the serving compiler still has to answer. Any other was answered.
-	function cancelled(mutates self, body String, doc JsonDoc, params JsonNodeId)
-		let node = try doc.getChild(params, key: CancelledIdKey) otherwise return
-		let isInFlight = match consumes jsonrpc.requestIdAt(doc, node: node) 'id'
-			some(id) gives self.positionIn(KeyedList.inFlight, key: idKey(id)).isSome()
-			none gives false
-		end 'id'
-		if isInFlight then self.forward(body)
+	// cancelled passes on the cancel of a request that the serving compiler still has to answer, under the id that it knows. Any other was
+	// answered.
+	function cancelled(mutates self, doc JsonDoc, params JsonNodeId)
+		for text in cancelTexts(self.inFlight, doc: doc, params: params) 'cancels'
+			self.forward(text)
+		end 'cancels'
 	end 'cancelled'
 
 	function forward(mutates self, body String)
@@ -505,7 +531,7 @@ type Relay
 	function sendNoticed(mutates self, generation Generation, body String, uri String, change ChangeNumber)
 		let at = self.placeOf(generation)
 		if at >= self.compilers.count() then panic("Relay.sendNoticed: the compiler was just found")
-		self.compilers.get(at).noticed.push(DocumentNotice.of(uri.clone(), change: change))
+		self.compilers.get(at).record.passed(uri, change: change)
 		self.sendTo(generation, body: body)
 	end 'sendNoticed'
 
@@ -547,7 +573,7 @@ type Relay
 		end 'opened' else if method == MethodDidChange 'changed'
 			try self.rememberChanged(doc, named: named, text: try changedTextOf(doc, params: params), change: change)
 		end 'changed' else if method == MethodDidClose 'closed'
-			if not self.removeKeyed(KeyedList.documents, key: named.uri) then throw JsonAccessError.missingKey
+			if not self.forgetDocument(named.uri) then throw JsonAccessError.missingKey
 		end 'closed' else 'other'
 			panic("Relay.rememberDocument: {method} is not a notice of a document")
 		end 'other'
@@ -577,39 +603,12 @@ type Relay
 		throw JsonAccessError.missingKey
 	end 'rememberChanged'
 
-	// removeKeyed removes the element of the list that the key names, and gives whether there was one.
-	function removeKeyed(mutates self, list KeyedList, key String) returns bool
-		match self.positionIn(list, key: key) 'found'
-			some(at) then self.removeAt(list, at: at)
-			none then return false
-		end 'found'
+	// forgetDocument removes the document of uri, and is whether there was one.
+	function forgetDocument(mutates self, uri String) returns bool
+		let at = try self.documents.findFirstWhere(function(document RelayDocument) gives sameDocument(document.uri, b: uri)) otherwise return false
+		_ = try self.documents.remove(at) otherwise panic("Relay.forgetDocument: the document was just found")
 		return true
-	end 'removeKeyed'
-
-	function removeAt(mutates self, list KeyedList, at ElementIndex)
-		match list 'list'
-			documents then _ = try self.documents.remove(at) otherwise panic("Relay.removeAt: the document was just found")
-			inFlight then _ = try self.inFlight.remove(at) otherwise panic("Relay.removeAt: the request was just found")
-		end 'list'
-	end 'removeAt'
-
-	function positionIn(list KeyedList, key String) returns Position
-		let count = match list 'list'
-			documents gives self.documents.count()
-			inFlight gives self.inFlight.count()
-		end 'list'
-		for at in 0 upto count 'eachElement'
-			if self.keyIs(list, at: at, key: key) then return Position.some(at)
-		end 'eachElement'
-		return Position.none
-	end 'positionIn'
-
-	function keyIs(list KeyedList, at ElementIndex, key String) returns bool
-		return match list 'list'
-			documents gives sameDocument((try self.documents.get(at) otherwise panic("Relay.keyIs: a document past the end")).uri, b: key)
-			inFlight gives (try self.inFlight.get(at) otherwise panic("Relay.keyIs: a request past the end")).key == key
-		end 'list'
-	end 'keyIs'
+	end 'forgetDocument'
 
 	function watchTheSlot()
 		match self.watch 'support'
@@ -623,6 +622,7 @@ type Relay
 	// One that is to start though unchanged (restartDue) starts only where a pause ended, so that no notice starts it before the pause
 	// allows.
 	function slotChanged(mutates self, pauseEnded bool)
+		if self.shutdownRequested and not self.current.isSome() then return
 		let stamp = try FileStamp.of(self.slot) otherwise (failure) 'unreadable'
 			self.slotUnreadable(failure)
 			return
@@ -798,13 +798,15 @@ type Relay
 		let at = self.placeOf(generation)
 		if at >= self.compilers.count() then panic("Relay.replay: the compiler was just found")
 		let isFirst = not self.initializeAnswered and self.documents.isEmpty()
+		let asked = self.newAsk()
 		if self.initializeAnswered 'swallowed'
-			self.compilers.get(at).child.swallowed.push(self.initializeKey())
+			self.opens(generation, id: asked, question: RelayQuestion.initialize)
 		end 'swallowed' else 'forwarded'
-			_ = self.removeKeyed(KeyedList.inFlight, key: self.initializeKey())
-			self.inFlight.push(InFlightRequest.make(self.initializeId, method: jsonrpc.InitializeMethod))
+			self.takeInitialize()
+			self.initializeKey = Option.some(idKey(asked))
+			self.inFlight.push(InFlightRequest.of(asked, id: self.initializeId, method: jsonrpc.InitializeMethod))
 		end 'forwarded'
-		self.sendTo(generation, body: self.initializeAsking(RelayAsk.notices if isFirst else RelayAsk.replay))
+		self.sendTo(generation, body: self.initializeAsking(asked, ask: RelayAsk.notices if isFirst else RelayAsk.replay))
 		match self.initializedBody.clone() 'initialized'
 			some(body) then self.sendTo(generation, body: body)
 			none then break
@@ -820,13 +822,21 @@ type Relay
 			self.compilerSettled(generation)
 			return
 		end 'nothingReplayed'
-		self.sendTo(generation, body: settleRequestText())
+		self.ask(generation, question: RelayQuestion.documents)
 	end 'replay'
+
+	// takeInitialize takes the client's initialize request off those that a compiler is to answer.
+	function takeInitialize(mutates self)
+		match exchange(self.initializeKey, value: Option.none as Option with String) 'asked'
+			some(key) then _ = takeAnswered(self.inFlight, key: key)
+			none then return
+		end 'asked'
+	end 'takeInitialize'
 
 	function compilerGiven(mutates self, generation Generation, uris StringArray)
 		let at = self.placeOf(generation)
 		if at >= self.compilers.count() then panic("Relay.compilerGiven: the compiler was just found")
-		self.compilers.get(at).given = uris.clone()
+		self.compilers.get(at).wasGiven(uris)
 	end 'compilerGiven'
 
 	function compilerSettled(mutates self, generation Generation)
@@ -835,9 +845,9 @@ type Relay
 		self.compilers.get(at).stage = CompilerStage.settled
 	end 'compilerSettled'
 
-	function initializeAsking(ask RelayAsk) returns String
+	function initializeAsking(id jsonrpc.RequestId, ask RelayAsk) returns String
 		match consumes jsonrpc.parse(self.initializeBody) 'parsed'
-			accepted(doc, message) then return firstRequestAsking(doc, message: message, ask: ask)
+			accepted(doc, message) then return firstRequestAsking(id, doc: doc, message: message, ask: ask)
 			refused panic("Relay.initializeAsking: the session routes only an initialize request it has parsed")
 		end 'parsed'
 	end 'initializeAsking'
@@ -857,14 +867,13 @@ type Relay
 	function retireCurrent(mutates self, generation Generation)
 		self.failInFlight(ReplacedText, sparesInitialize: true)
 		self.takeBackFrom(generation)
-		self.settleAsked = Option.none
 		self.current = Option.none
 		self.retire(generation)
 	end 'retireCurrent'
 
 	function answerInitializeInProcess(mutates self)
 		if self.initializeAnswered then return
-		_ = self.removeKeyed(KeyedList.inFlight, key: self.initializeKey())
+		self.takeInitialize()
 		self.initializeAnswered = true
 		self.send(self.inProcessAnswer)
 	end 'answerInitializeInProcess'
@@ -890,13 +899,14 @@ type Relay
 		for generation in self.generations() 'compilers'
 			self.retire(generation)
 		end 'compilers'
-		self.reapCompilers()
+		self.reapCompilers(reapBoundMs())
 		self.releaseCompilers()
 	end 'shutDown'
 
 	// reapCompilers waits for the end of every compiler, which the end of each bounds (toolchild.ToolChild.end), and once they have
-	// ended a while longer for the last that they wrote.
-	function reapCompilers(mutates self)
+	// ended a while longer for the last that they wrote. It waits no longer than boundMs for one that neither reads nor can be killed.
+	function reapCompilers(mutates self, boundMs DurationMs)
+		self.arrivals.push(async arrivalAfter(boundMs, arrival: RelayArrival.reapDeadline))
 		var isBounded = false
 		while self.compilers.count() > 0 'reaping'
 			if not isBounded and not self.compilers.containsWhere(function(compiler RelayCompiler) gives not compiler.child.isOver()) 'bounded'
@@ -937,13 +947,18 @@ type Relay
 	end 'releaseCompilers'
 end 'Relay'
 
+// reapBoundMs is what the end of every compiler takes at most: that of a write it does not read, its own, and the last that it wrote.
+function reapBoundMs() returns DurationMs
+	return try StuckWriteMs + (toolchild.endBoundMs() as DurationMs) + ReapDeadlineMs otherwise panic("relay: the bounds of an end add up to a pause")
+end 'reapBoundMs'
+
 function isDocumentNotice(method String) returns bool
 	return method == MethodDidOpen or method == MethodDidChange or method == MethodDidClose
 end 'isDocumentNotice'
 
-function firstRequestAsking(doc JsonDoc, consumes message jsonrpc.Message, ask RelayAsk) returns String
+function firstRequestAsking(id jsonrpc.RequestId, doc JsonDoc, consumes message jsonrpc.Message, ask RelayAsk) returns String
 	match consumes message 'message'
-		request(id, _, params) then return askingInitializeText(id, doc: doc, params: params, ask: ask)
+		request(_, _, params) then return askingInitializeText(id, doc: doc, params: params, ask: ask)
 		notification or
 		result or
 		failure panic("firstRequestAsking: the session routes only an initialize request")

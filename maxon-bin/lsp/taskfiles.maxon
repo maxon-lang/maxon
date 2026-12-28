@@ -3,8 +3,9 @@
 // document and passes its answers back, so that an editor shows what `maxon run` compiles the file as. The document is none of
 // the session's own, and no project of the session holds it.
 
-// JudgeInitializeId is the id of the one request the session itself makes of a judge.
-let JudgeInitializeId = "0"
+// JudgeInitializeId is the id of the one request the session itself makes of a judge. It is a text, and those of the requests that the
+// session passes on are numbers.
+let JudgeInitializeId = "maxon"
 
 let UntrustedTasksNote = "the release this checkout pins checks its file of tasks once the workspace is trusted"
 
@@ -47,31 +48,33 @@ function takesTaskFileMessage(mutates session Session, body String, doc JsonDoc,
 	// Every frame of a session comes here, and one that can name no such document is looked into no further.
 	if session.taskFiles.isEmpty() and not body.contains(project.taskFileExtension) then return false
 	match message 'message'
-		request(id, method, params) then return takesTaskFileRequest(session, body: body, doc: doc, id: id, method: method, params: params)
+		request(id, method, params) then return takesTaskFileRequest(session, doc: doc, id: id, method: method, params: params)
 		notification(method, params) then return takesTaskFileNotice(session, body: body, doc: doc, method: method, params: params)
 		result or
 		failure then return false
 	end 'message'
 end 'takesTaskFileMessage'
 
-function takesTaskFileRequest(mutates session Session, body String, doc JsonDoc, id jsonrpc.RequestId, method String, params JsonNodeId) returns bool
+function takesTaskFileRequest(mutates session Session, doc JsonDoc, id jsonrpc.RequestId, method String, params JsonNodeId) returns bool
 	var at as Count
 	match taskFileAsked(session, doc: doc, method: method, params: params) 'asked'
 		some(found) then at = found
 		none then return false
 	end 'asked'
 	match consumes judgeOf(session, at: at) 'judge'
-		runs(generation) then askJudge(session, at: at, generation: generation, body: body, id: id, method: method)
-		started(generation) then askJudge(session, at: at, generation: generation, body: body, id: id, method: method)
+		runs(generation) then askJudge(session, at: at, generation: generation, id: id, doc: doc, method: method, params: params)
+		started(generation) then askJudge(session, at: at, generation: generation, id: id, doc: doc, method: method, params: params)
 		absent(reason) then writeContentLengthFrame(contentModifiedText(id, text: reason))
 	end 'judge'
 	return true
 end 'takesTaskFileRequest'
 
-function askJudge(mutates session Session, at Count, generation Generation, body String, id jsonrpc.RequestId, method String)
+function askJudge(mutates session Session, at Count, generation Generation, id jsonrpc.RequestId, doc JsonDoc, method String, params JsonNodeId)
 	if at >= session.taskFiles.count() then panic("askJudge: no file of tasks is at the place")
-	session.taskFiles.get(at).inFlight.push(InFlightRequest.make(id, method: method))
-	sendToJudge(session, generation: generation, body: body)
+	let asked = jsonrpc.RequestId.number("{session.newIdent()}")
+	if at >= session.taskFiles.count() then panic("askJudge: an id drops no file of tasks")
+	session.taskFiles.get(at).inFlight.push(InFlightRequest.of(asked, id: id, method: method))
+	sendToJudge(session, generation: generation, body: jsonrpc.requestText(asked, method: method, doc: doc.clone(), params: params))
 end 'askJudge'
 
 // taskFileAsked is the place of the open document a request asks of, which a generate names by its path.
@@ -95,7 +98,7 @@ function taskFilePlace(files TaskFiles, uri String) returns Option with Count
 end 'taskFilePlace'
 
 function takesTaskFileNotice(mutates session Session, body String, doc JsonDoc, method String, params JsonNodeId) returns bool
-	if method == MethodCancelRequest then return cancelsTaskFileRequest(session, body: body, doc: doc, params: params)
+	if method == MethodCancelRequest then return cancelsTaskFileRequest(session, doc: doc, params: params)
 	let named = try namedDocumentOf(doc, params: params) otherwise return false
 	if method == MethodDidOpen then return opensTaskFile(session, doc: doc, named: named)
 	var at as Count
@@ -120,27 +123,24 @@ function takesTaskFileNotice(mutates session Session, body String, doc JsonDoc, 
 	return true
 end 'takesTaskFileNotice'
 
-function cancelsTaskFileRequest(mutates session Session, body String, doc JsonDoc, params JsonNodeId) returns bool
-	let node = try doc.getChild(params, key: CancelledIdKey) otherwise return false
-	var key as String
-	match consumes jsonrpc.requestIdAt(doc, node: node) 'id'
-		some(id) then key = idKey(id)
-		none then return false
-	end 'id'
-	match judgeAsked(session.taskFiles, key: key) 'asked'
-		some(generation) then sendToJudge(session, generation: generation, body: body)
-		none then return false
-	end 'asked'
-	return true
+function cancelsTaskFileRequest(mutates session Session, doc JsonDoc, params JsonNodeId) returns bool
+	for file in session.taskFiles.clone() 'files'
+		let texts = cancelTexts(file.inFlight, doc: doc, params: params)
+		if texts.isEmpty() then continue 'files'
+		match file.judge 'judge'
+			some(generation) then cancelAtJudge(session, generation: generation, texts: texts)
+			none panic("cancelsTaskFileRequest: a request in flight has its judge")
+		end 'judge'
+		return true
+	end 'files'
+	return false
 end 'cancelsTaskFileRequest'
 
-// judgeAsked is the judge that still has to answer the request of key, none where none was asked it.
-function judgeAsked(files TaskFiles, key String) returns HeldJudge
-	for file in files 'files'
-		if file.inFlight.containsWhere(function(request InFlightRequest) gives request.key == key) then return file.judge.clone()
-	end 'files'
-	return HeldJudge.none
-end 'judgeAsked'
+function cancelAtJudge(mutates session Session, generation Generation, texts StringArray)
+	for text in texts 'texts'
+		sendToJudge(session, generation: generation, body: text)
+	end 'texts'
+end 'cancelAtJudge'
 
 // opensTaskFile takes the document a didOpen names where a pinned release judges it.
 function opensTaskFile(mutates session Session, doc JsonDoc, named NamedDocument) returns bool
@@ -211,7 +211,6 @@ function startJudge(mutates session Session, at Count, release checkout.PinnedRe
 	let generation = session.newIdent() as Generation
 	var arrivals = RelayArrivals.create(0)
 	var child = RelayChild.started(generation, tool: tool, arrivals: arrivals)
-	child.swallowed.push(idKey(jsonrpc.RequestId.number(JudgeInitializeId)))
 	session.judges.push(child)
 	listenToJudges(session, arrivals: arrivals)
 	if at >= session.taskFiles.count() then panic("startJudge: no file of tasks is at the place")
@@ -232,7 +231,7 @@ function judgeInitializeText(root FilePath) returns String
 	params.putText(doc, key: RootUriKey, text: fileUriOf(root))
 	params.putNode(CapabilitiesKey, node: capabilities)
 	let node = params.finish(doc)
-	return jsonrpc.requestText(jsonrpc.RequestId.number(JudgeInitializeId), method: jsonrpc.InitializeMethod, doc: doc, params: node)
+	return jsonrpc.requestText(jsonrpc.RequestId.text(JudgeInitializeId.clone()), method: jsonrpc.InitializeMethod, doc: doc, params: node)
 end 'judgeInitializeText'
 
 function emptyNoticeText(method String) returns String
@@ -361,7 +360,7 @@ function judgeOutput(mutates session Session, generation Generation, consumes re
 		framed(body) then judgeFramed(session, generation: generation, reader: reader, body: body)
 		outputEnded then judgeEnded(session, generation: generation, reason: ChildOutputClosedReason)
 		outputBroken(detail) then judgeEnded(session, generation: generation, reason: detail)
-		errors(line) then judgeErrors(session, place: place, reader: reader, line: line)
+		errors(piece) then judgeErrors(session, place: place, reader: reader, read: piece)
 	end 'read'
 	releaseJudgeIfOver(session, generation: generation)
 	session.workEnds()
@@ -372,21 +371,21 @@ function judgeFramed(mutates session Session, generation Generation, consumes re
 	judgeSaid(session, generation: generation, body: body)
 end 'judgeFramed'
 
-function judgeErrors(mutates session Session, place Count, consumes reader ChildOutputReader, consumes line jsonrpc.OutputLine)
+function judgeErrors(mutates session Session, place Count, consumes reader ChildOutputReader, consumes read toolchild.ErrorPiece)
 	if place >= session.judges.count() then panic("judgeErrors: no judge is at the place")
-	match consumes line 'line'
-		line(text) then judgeErrorLine(session, place: place, reader: reader, text: text)
-		ended or
-		unreadable then session.judges.get(place).stderrOpen = false
-	end 'line'
+	let generation = session.judges.get(place).generation
+	match consumes session.judges.get(place).errorsRead(read) 'then'
+		goesOn then listenToJudge(session, arrival: async readChildErrors(reader, generation: generation))
+		ended then return
+		// It would wait for ever to write more of it.
+		unreadable(reason) then judgeUnheard(session, generation: generation, reason: reason)
+	end 'then'
 end 'judgeErrors'
 
-function judgeErrorLine(mutates session Session, place Count, consumes reader ChildOutputReader, text String)
-	if place >= session.judges.count() then panic("judgeErrorLine: no judge is at the place")
-	session.judges.get(place).stderr.keep(text)
-	let generation = session.judges.get(place).generation
-	listenToJudge(session, arrival: async readChildLine(reader, generation: generation))
-end 'judgeErrorLine'
+function judgeUnheard(mutates session Session, generation Generation, reason String)
+	reportJudge("wrote an error output that could not be read, so it is ended: {reason}")
+	endJudge(session, generation: generation)
+end 'judgeUnheard'
 
 // judgeSaid passes on what the judge of an open document said. One that serves none any more is not heard.
 function judgeSaid(mutates session Session, generation Generation, body String)
@@ -396,7 +395,7 @@ function judgeSaid(mutates session Session, generation Generation, body String)
 		none then return
 	end 'judged'
 	match consumes jsonrpc.parse(body) 'parsed'
-		accepted(_, message) then judgeMessage(session, at: at, generation: generation, body: body, message: message)
+		accepted(doc, message) then judgeMessage(session, at: at, generation: generation, body: body, doc: doc, message: message)
 		refused(refusal) then reportJudge("wrote a message that is none: {refusal.responseText()}")
 	end 'parsed'
 end 'judgeSaid'
@@ -408,28 +407,24 @@ function judgedPlace(files TaskFiles, generation Generation) returns Option with
 	return Option.none
 end 'judgedPlace'
 
-function judgeMessage(mutates session Session, at Count, generation Generation, body String, consumes message jsonrpc.Message)
+function judgeMessage(mutates session Session, at Count, generation Generation, body String, consumes doc JsonDoc, consumes message jsonrpc.Message)
 	match consumes message 'message'
 		notification then writeContentLengthFrame(body)
-		result(id, _) then judgeAnswered(session, at: at, generation: generation, body: body, id: id)
-		failure(id, _) then judgeAnswered(session, at: at, generation: generation, body: body, id: id)
+		result(id, value) then judgeAnswered(session, at: at, id: id, answer: ChildAnswer.result(doc, value: value))
+		failure(id, failure) then judgeAnswered(session, at: at, id: id, answer: ChildAnswer.failure(failure))
 		// The session's client was offered nothing of the judge's, so it could not answer.
 		request(id, method, _) then sendToJudge(session, generation: generation, body: jsonrpc.errorResponseText(id, failure: jsonrpc.Failure.of(jsonrpc.ErrorCode.methodNotFound, text: jsonrpc.methodNotFoundText(method))))
 	end 'message'
 end 'judgeMessage'
 
-function judgeAnswered(mutates session Session, at Count, generation Generation, body String, id jsonrpc.RequestId)
-	let key = idKey(id)
-	let place = judgePlace(session.judges, generation: generation)
-	if place >= session.judges.count() then panic("judgeAnswered: no judge is at the place")
-	if session.judges.get(place).takeSwallowed(key) then return
+// judgeAnswered passes on the answer to a request of the client's. Any other is to the session's own initialize, or to one that was
+// refused already.
+function judgeAnswered(mutates session Session, at Count, id jsonrpc.RequestId, consumes answer ChildAnswer)
 	if at >= session.taskFiles.count() then panic("judgeAnswered: no file of tasks is at the place")
-	for asked in 0 upto session.taskFiles.get(at).inFlight.count() 'requests'
-		if (try session.taskFiles.get(at).inFlight.get(asked) otherwise panic("judgeAnswered: a request past the end")).key != key then continue 'requests'
-		_ = try session.taskFiles.get(at).inFlight.remove(asked) otherwise panic("judgeAnswered: the request was just found")
-		writeContentLengthFrame(body)
-		return
-	end 'requests'
+	match consumes takeAnswered(session.taskFiles.get(at).inFlight, key: idKey(id)) 'asked'
+		some(request) then writeContentLengthFrame(ChildAnswer.text(answer, id: request.id))
+		none then return
+	end 'asked'
 end 'judgeAnswered'
 
 // judgeEnded takes in the end of a judge's output. One that still served its document ended by itself, and the next message on the

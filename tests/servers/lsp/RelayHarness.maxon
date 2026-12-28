@@ -58,6 +58,12 @@ let RelayStopReadingMarkerName = "stop-reading-on-hover"
 
 let RelayWaitInReplayMarkerName = "wait-in-replay"
 
+let RelayWaitOnHoverMarkerName = "wait-on-hover"
+
+let RelayCheckBesideHoverMarkerName = "check-beside-hover"
+
+let RelaySettleTwiceMarkerName = "settle-twice"
+
 let RelayStartsRecordName = "starts"
 
 let RelayStartWords = 3 as Count
@@ -76,6 +82,14 @@ let RelayPanicWithCacheText = "panic-with-cache"
 let RelayPanicOnEditText = "panic-on-edit"
 
 let RelayPanicOnHoverText = "panic-on-hover"
+
+let RelayPanicBesideCheckText = "panic-beside-a-check"
+
+let RelayPanicUnlessMendedText = "panic-unless-another-is-ready"
+
+let RelayMendedText = "mended"
+
+let RelayPanicAfterALongLineText = "panic-after-a-long-line"
 
 let RelayPanicLaterText = "panic-in-generation-2"
 
@@ -162,7 +176,8 @@ function stageRelayProtocol(source FilePath)
 	harness.writeStagedFile(source.join(protocol.filename()), content: harness.fileText(protocol))
 	let messages = harness.stagingDir(source.join(RelayMessagesDirName).path)
 	for file in harness.listing(harness.checkoutFile(RelayMessagesDirPath)) 'files'
-		if file.path.endsWith(RelaySourceExtension) then harness.writeStagedFile(messages.join(file.filename()), content: harness.fileText(file))
+		// A run of the module's tests leaves a directory of that name.
+		if file.path.endsWith(RelaySourceExtension) and file.filename() != RelaySourceExtension then harness.writeStagedFile(messages.join(file.filename()), content: harness.fileText(file))
 	end 'files'
 end 'stageRelayProtocol'
 
@@ -287,6 +302,30 @@ public function armRelayWaitInReplay(caseDir FilePath, waiting harness.Rendezvou
 	armRelayMarker(caseDir, marker: RelayWaitInReplayMarkerName, content: "{waiting.port()}")
 end 'armRelayWaitInReplay'
 
+// armRelayWaitOnHover has the next hover come to waiting, and wait there to be let go before it is answered.
+public function armRelayWaitOnHover(caseDir FilePath, waiting harness.Rendezvous)
+	armRelayMarker(caseDir, marker: RelayWaitOnHoverMarkerName, content: "{waiting.port()}")
+end 'armRelayWaitOnHover'
+
+// armRelayCheckBesideHover has the next hover panic while a check of its document's project goes on beside it.
+public function armRelayCheckBesideHover(caseDir FilePath)
+	armRelayMarker(caseDir, marker: RelayCheckBesideHoverMarkerName)
+end 'armRelayCheckBesideHover'
+
+// armRelaySettleTwice has every start from now on answer the relay's question twice.
+public function armRelaySettleTwice(caseDir FilePath)
+	armRelayMarker(caseDir, marker: RelaySettleTwiceMarkerName)
+end 'armRelaySettleTwice'
+
+// relayKillLooksLikeAnExit is whether the system tells the parent of a process that another one killed no more than an exit code.
+public function relayKillLooksLikeAnExit() returns bool
+	#if os(Windows)
+		return true
+	#else
+		return false
+	#endif
+end 'relayKillLooksLikeAnExit'
+
 public function awaitRelayReplay(mutates waiting harness.Rendezvous) throws LspClientError
 	_ = try waiting.heard(RelayWaitBoundMs) otherwise (e) 'unmet'
 		throw LspClientError.transportFailed("no replay of the fake slot compiler began: {e.explained()}")
@@ -408,10 +447,50 @@ public function relayHeldRequestText(method String) returns String
 	return "the compiler ended while answering {method} on this document; it is not asked again until the document changes"
 end 'relayHeldRequestText'
 
+// relayCeasedRequestText is the answer of a request of method that killed three compilers in a row on one document.
+public function relayCeasedRequestText(method String) returns String
+	return "the compiler ended three times while answering {method} on this document; it is not asked again until the document is opened again"
+end 'relayCeasedRequestText'
+
 // relayToldOnceText is the message of a death at doing that did not come again.
 public function relayToldOnceText(doing String, manner String = RelayPanicEnd) returns String
 	return "maxon lsp: the compiler ended ({manner}) while {doing}; the session was replayed in a new compiler, which did not end, so the service goes on. {RelayDefectSentence}"
 end 'relayToldOnceText'
+
+// RelayCase is a session whose client may be passed to the first generation of a slot compiler of the case's own, and the rendezvous
+// that the programs which the case holds come to.
+type RelayCase
+	let caseDir as FilePath
+	var client as LspClient
+	var waiting as harness.Rendezvous
+
+	static function begun(caseDirName String) returns RelayCase
+		let caseDir = stagedRelayCase(caseDirName)
+		installRelaySlot(caseDir, generation: 1)
+		return Self{caseDir: caseDir, client: LspClient.start(routing: SessionRouting.routedOnInitialize), waiting: harness.Rendezvous.open()}
+	end 'begun'
+
+	function ended(consumes self)
+		var own = self
+		own.waiting.close()
+		own.client.release()
+		harness.discardStagedDir(own.caseDir)
+	end 'ended'
+
+	function abandoned(consumes self, failure LspClientError) throws TestFailure
+		var own = self
+		own.waiting.close()
+		try abandonedStagedSession(own.client, staged: own.caseDir, failure: failure, doing: IncompleteSessionDoing)
+	end 'abandoned'
+end 'RelayCase'
+
+// expectRelay holds what the steps of a case saw to expected, each with what it would mean otherwise.
+public function expectRelay(observed StringArray, expected StringArray, otherwiseMeans StringArray) throws TestFailure
+	try Expect.equal(observed.count(), expected: expected.count(), message: "the case saw {observed.joined(separator: " | ")}.")
+	for (at, seen) in observed.enumerated() 'eachSeen'
+		try Expect.equal(seen, expected: try expected.get(at) otherwise panic("the counts are equal"), message: try otherwiseMeans.get(at) otherwise panic("each text that a case saw has what it means"))
+	end 'eachSeen'
+end 'expectRelay'
 
 // relayBegun begins a session at the case's checkout.
 public function relayBegun(mutates client LspClient, caseDir FilePath) throws LspClientError

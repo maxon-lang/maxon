@@ -1556,7 +1556,9 @@ the relay itself start `maxon lsp: `.
 **When the compiler ends.** A compiler that ends in any other way, by itself (a panic is the usual one) or by something else, does not
 end the session. Each request it had not answered is answered with error `-32801` (ContentModified), what it had the client show or
 register is taken back unless the next compiler shows it again, and the session is replayed in a new one, on the same doubling pause.
-Each end is reported in a `window/logMessage`, with all the compiler wrote to its standard error. What follows depends on the replay:
+Each end is reported in a `window/logMessage`, with what the compiler wrote to its standard error, of a long text its beginning and its
+end. A message that tells of an end calls it a defect of the compiler, but for one that the system says something else brought, such
+as a kill on Linux or macOS. What follows depends on the replay:
 
 - **It does not end.** The service goes on, and the user is told once, in a `window/showMessage`, with what the compiler was at.
 - **It ends, and a second one without maxon's disk cache does not.** The session goes on without the cache
@@ -1564,17 +1566,27 @@ Each end is reported in a `window/logMessage`, with all the compiler wrote to it
 - **Both end.** The project that the compiler was checking is held: it is not checked until one of its files changes, each of its open
   documents shows one diagnostic that says why, and each request on them is answered with the same words and error `-32801`. The
   session is replayed without it, so every other project is served as before. A document always held this way costs four starts of the
-  compiler, and each further project that ends it one more.
+  compiler, whatever is typed meanwhile, and each further project that ends it one more.
 - **Both end while they check no project that the relay knows of.** This is also so for a compiler too old to say what it is at.
   Nothing is checked until a file changes, and every open document says so.
 
-A change of a held document, of a file of its project on the disk, or of which of its documents are open starts one more compiler, which
-is given that project alone, beside the one that serves. If it does not end, the project is served again; if it does, the project stays
-held. A document opened in a held project is held until it was tried so.
+A change of a held document, of a file of its project on the disk, or of which of its documents are open starts one more compiler beside
+the one that serves. It is given the last text of every open document, but for those of another held project that nothing changed since
+it last ended a compiler. If it does not end, each held project that it was given is served again, with all its documents; if it does,
+the project that it was checking stays held. A document opened in a held project is held until it was tried so. Once three such
+compilers in a row were started for one held project by files on the disk alone, the next is started only when a document of it is
+edited, opened or closed, which a line of the log says; the same holds where nothing is checked. A file that a held project reads from
+outside its own directory, such as one of a dependency, is not known to be read by it: edit, open or close one of the project's
+documents after such a file changed.
 
 A request that ends the compiler is not asked again on the same document until that changes, and is answered with error `-32801` that
-names it. An edit that ends the compiler where the replay, which is given the last text, does not is told of twice; at the third such
-end in a row for one project, with no edit of it checked between them, the project is held.
+names it. At the third end in a row at the same method on the same document, with no such request answered between them, it is not
+asked again until the document is closed and opened again, and the message that tells of that end says so. Every other request, and
+that one on another document, is served as before.
+
+An edit that ends the compiler where the replay, which is given the last text, does not is told of twice; at the third such end in a row
+for one project, with no edit of it checked between them, the project is held. Where the compiler was at several pieces of work as it
+ended, none of them is held or refused for that end alone: each is counted, and the third in a row holds it.
 
 A new version of the binary begins anew, with nothing held.
 

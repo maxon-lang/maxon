@@ -1,0 +1,76 @@
+let TypedElsewhereDirName = "relay-typed-elsewhere"
+
+let TypedInItDirName = "relay-typed-in-it"
+
+let TypedInBothDirName = "relay-typed-in-both"
+
+let TypedKiller = "other/two.maxon"
+
+// TypedReplays is how many replays end before a project is held whatever is typed: those of the second and the third death.
+let TypedReplays = 2 as Count
+
+test 'relay: a project that ends each compiler is held after three though another document is edited during each replay'
+	var staged = RelayCase.begun(TypedElsewhereDirName)
+	let observed = try typedElsewhere(staged.client, caseDir: staged.caseDir, waiting: staged.waiting) otherwise (e) 'failed'
+		try staged.abandoned(e)
+		return
+	end 'failed'
+	staged.ended()
+	try expectRelay(observed, expected: ["cached cached uncached cached", AnsweredText], otherwiseMeans: ["edits of another project's document changed what the relay did about the project that ends each compiler.", "the other project is not served."])
+end 'relay: a project that ends each compiler is held after three though another document is edited during each replay'
+
+test 'relay: a project that ends each compiler is held after three though its own document is edited during each replay'
+	var staged = RelayCase.begun(TypedInItDirName)
+	let observed = try typedInTheKiller(staged.client, caseDir: staged.caseDir, waiting: staged.waiting) otherwise (e) 'failed'
+		try staged.abandoned(e)
+		return
+	end 'failed'
+	staged.ended()
+	try expectRelay(observed, expected: ["cached cached cached cached uncached", AnsweredText], otherwiseMeans: ["the project was not held at its third death, and its last edit tried once.", "the other project is not served."])
+end 'relay: a project that ends each compiler is held after three though its own document is edited during each replay'
+
+test 'relay: a project that ends each compiler is held after three though every document is edited during each replay'
+	var staged = RelayCase.begun(TypedInBothDirName)
+	let observed = try typedInBoth(staged.client, caseDir: staged.caseDir, waiting: staged.waiting) otherwise (e) 'failed'
+		try staged.abandoned(e)
+		return
+	end 'failed'
+	staged.ended()
+	try expectRelay(observed, expected: ["cached cached cached cached uncached", AnsweredText], otherwiseMeans: ["the project was not held at its third death, and its last edit tried once.", "the other project is not served."])
+end 'relay: a project that ends each compiler is held after three though every document is edited during each replay'
+
+function typedElsewhere(mutates client LspClient, caseDir FilePath, mutates waiting harness.Rendezvous) returns StringArray throws LspClientError
+	return try typedDuringEachReplay(client, caseDir: caseDir, waiting: waiting, inKiller: false, elsewhere: true, deaths: 3)
+end 'typedElsewhere'
+
+// The last edit of the killing document comes after what the third death was at was given, so it is tried once more.
+function typedInTheKiller(mutates client LspClient, caseDir FilePath, mutates waiting harness.Rendezvous) returns StringArray throws LspClientError
+	return try typedDuringEachReplay(client, caseDir: caseDir, waiting: waiting, inKiller: true, elsewhere: false, deaths: 4)
+end 'typedInTheKiller'
+
+function typedInBoth(mutates client LspClient, caseDir FilePath, mutates waiting harness.Rendezvous) returns StringArray throws LspClientError
+	return try typedDuringEachReplay(client, caseDir: caseDir, waiting: waiting, inKiller: true, elsewhere: true, deaths: 4)
+end 'typedInBoth'
+
+function typedDuringEachReplay(mutates client LspClient, caseDir FilePath, mutates waiting harness.Rendezvous, inKiller bool, elsewhere bool, deaths Count) returns StringArray throws LspClientError
+	let other = try openedOnTheFirstSlot(client, caseDir: caseDir, document: harness.OneFileName, text: "fine")
+	let uri = relayUri(caseDir, document: TypedKiller)
+	armRelayWaitInReplay(caseDir, waiting: waiting)
+	try client.openDocument(uri, content: RelayPanicOnCheckText)
+	var version = 2 as DocumentVersion
+	for replay in 0 upto TypedReplays 'eachReplay'
+		try awaitRelayReplay(waiting)
+		if replay + 1 < TypedReplays then armRelayWaitInReplay(caseDir, waiting: waiting)
+		if inKiller then try client.changeDocument(uri, content: "{RelayPanicOnCheckText} {version}", version: version)
+		if elsewhere then try client.changeDocument(other, content: "fine {version}", version: version)
+		_ = try client.compiler()
+		waiting.letGo()
+		version = version + 1
+	end 'eachReplay'
+	for _ in 0 upto deaths 'eachDeath'
+		_ = try client.awaitLogMessage(RelayDeathNeedle)
+	end 'eachDeath'
+	_ = try awaitRelayOnly(client, uri: uri, message: relayHeldText(relayRoot(caseDir, document: TypedKiller)))
+	let answered = try awaitRelayAnswer(client, uri: other)
+	return [relayStartsText(caseDir), answered]
+end 'typedDuringEachReplay'

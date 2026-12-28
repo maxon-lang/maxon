@@ -1,0 +1,63 @@
+let RelayOwnIdDirName = "relay-own-id"
+
+let AnsweredTwiceDirName = "relay-answered-twice"
+
+let AskedSettledDirName = "relay-asked-settled"
+
+// RelayLikeId is an id such as a relay may give a request of its own.
+let RelayLikeId = "maxon-relay-settled"
+
+let RelayedOtherDocument = "other/two.maxon"
+
+test 'relay: a client may give a request any id, and is answered under it'
+	var staged = RelayCase.begun(RelayOwnIdDirName)
+	let observed = try askedUnderARelaysId(staged.client, caseDir: staged.caseDir, waiting: staged.waiting) otherwise (e) 'failed'
+		try staged.abandoned(e)
+		return
+	end 'failed'
+	staged.ended()
+	try expectRelay(observed, expected: ["true", AnsweredText], otherwiseMeans: ["the hover was not answered under the id that the client gave it.", "the session did not go on after a request with an id such as a relay's."])
+end 'relay: a client may give a request any id, and is answered under it'
+
+function askedUnderARelaysId(mutates client LspClient, caseDir FilePath, mutates waiting harness.Rendezvous) returns StringArray throws LspClientError
+	let uri = try openedOnTheFirstSlot(client, caseDir: caseDir, document: harness.OneFileName, text: "fine")
+	try client.writeFrame("\{\"jsonrpc\":\"2.0\",\"id\":\"{RelayLikeId}\",\"method\":\"textDocument/hover\",\"params\":\{\"textDocument\":\{\"uri\":\"{uri}\"\},\"position\":\{\"line\":0,\"character\":0\}\}\}")
+	let later = try relayHoverText(client, uri: uri)
+	return ["{client.otherReplies.containsWhere(function(body String) gives body.contains("\"id\":\"{RelayLikeId}\""))}", later]
+end 'askedUnderARelaysId'
+
+test 'relay: a compiler that answers a question twice does not end the relay'
+	var staged = RelayCase.begun(AnsweredTwiceDirName)
+	let observed = try settledTwice(staged.client, caseDir: staged.caseDir, waiting: staged.waiting) otherwise (e) 'failed'
+		try staged.abandoned(e)
+		return
+	end 'failed'
+	staged.ended()
+	try expectRelay(observed, expected: [AnsweredText, AnsweredText], otherwiseMeans: ["the session was not replayed in a compiler that answers each question twice.", "the session did not go on after a question was answered twice."])
+end 'relay: a compiler that answers a question twice does not end the relay'
+
+function settledTwice(mutates client LspClient, caseDir FilePath, mutates waiting harness.Rendezvous) returns StringArray throws LspClientError
+	armRelaySettleTwice(caseDir)
+	let other = try openedOnTheFirstSlot(client, caseDir: caseDir, document: harness.OneFileName, text: "fine")
+	let uri = relayUri(caseDir, document: RelayedOtherDocument)
+	try client.openDocument(uri, content: RelayPanicOnHoverText)
+	_ = try relayHoverText(client, uri: uri)
+	let replayed = try awaitRelayAnswer(client, uri: other)
+	return [replayed, try relayHoverText(client, uri: other)]
+end 'settledTwice'
+
+test 'relay: the question whether documents are settled is no method that a client has'
+	var staged = RelayCase.begun(AskedSettledDirName)
+	let observed = try askedSettledByTheClient(staged.client, caseDir: staged.caseDir, waiting: staged.waiting) otherwise (e) 'failed'
+		try staged.abandoned(e)
+		return
+	end 'failed'
+	staged.ended()
+	try expectRelay(observed, expected: ["-32601"], otherwiseMeans: ["a client's own question whether the documents are settled was not refused as a method that the server does not have."])
+end 'relay: the question whether documents are settled is no method that a client has'
+
+function askedSettledByTheClient(mutates client LspClient, caseDir FilePath, mutates waiting harness.Rendezvous) returns StringArray throws LspClientError
+	_ = try openedOnTheFirstSlot(client, caseDir: caseDir, document: harness.OneFileName, text: "fine")
+	let asked = try client.startEmptyParamsRequest(MethodRelaySettled)
+	return [try refusalTextOf(client, id: asked)]
+end 'askedSettledByTheClient'
