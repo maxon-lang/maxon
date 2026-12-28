@@ -81,7 +81,8 @@ export function saidEndedCode(lead String, unended Option with String, code Exit
 end 'saidEndedCode'
 
 // endOf is how a child's end went, from what the wait for its exit gave and what the end of its tree answered after it.
-function endOf(wait ChildWait, tree TreeEnd) returns ChildEnd
+// Where exitIsProgramCode, the child's code may be that of a program it ran, so none of its codes says that it could not end one.
+function endOf(wait ChildWait, tree TreeEnd, exitIsProgramCode bool = false) returns ChildEnd
 	match wait 'wait'
 		timedOut then return ChildEnd.notEnded("it did not exit within {endBoundMs()} ms of the close of its input")
 		treeNotEnded(reason) then return ChildEnd.notEnded(reason.clone())
@@ -93,7 +94,7 @@ function endOf(wait ChildWait, tree TreeEnd) returns ChildEnd
 		none then break
 	end 'left'
 	return match wait 'answered'
-		ended(status) gives endedOrNotEnded(status)
+		ended(status) gives ChildEnd.ended(status.clone()) if exitIsProgramCode else endedOrNotEnded(status)
 		lost(reason) gives ChildEnd.lost(reason.clone())
 		timedOut or
 		treeNotEnded panic("toolchild.endOf: a wait that ended the tree itself was answered above")
@@ -200,18 +201,20 @@ end 'commandLineBytes'
 // parent's to use; its end is end, or closeInput and settle for several children ended against one shared deadline.
 export type ToolChild
 	export var process as StreamingSubprocess
+	// status is how the child's process ended, once settle has seen it, whether or not its tree ended with it.
+	export var status as Option with TerminationStatus
 
 	// spawn starts the compiler at executable on arguments, in environment.
 	export static function spawn(executable FilePath, arguments StringArray, environment Environment = Environment.inherit) returns ToolChild throws MxSubprocessError
 		let process = try StreamingSubprocess.spawnWithEnvironment(Executable.path(executable.clone()), arguments: orderedWords(arguments), workingDirectory: WorkingDirectory.inherit, environment: environment.clone())
-		return Self{process: process}
+		return Self{process: process, status: Option.none}
 	end 'spawn'
 
 	// spawnEndingTree is spawn in environment, the child's whole tree ended at its exit: for a child that dies with programs
 	// under it, which would hold its output open.
 	export static function spawnEndingTree(executable FilePath, arguments StringArray, environment Environment) returns ToolChild throws MxSubprocessError
 		let process = try StreamingSubprocess.spawnTraceable(Executable.path(executable.clone()), arguments: orderedWords(arguments), workingDirectory: WorkingDirectory.inherit, environment: environment.clone(), traced: false, endsTreeAtExit: true)
-		return Self{process: process}
+		return Self{process: process, status: Option.none}
 	end 'spawnEndingTree'
 
 	// end orders the child to end, waits for its exit and ends what is left of its tree.
@@ -225,18 +228,18 @@ export type ToolChild
 		self.process.closeStdin()
 	end 'closeInput'
 
-	// settle waits, until deadline, for the exit of a child whose input is closed, then ends what is left of its tree.
-	export function settle(mutates self, deadline InstantMs) returns ChildEnd
+	// settle waits, until deadline, for the exit of a child whose input is closed, then ends what is left of its tree (endOf).
+	export function settle(mutates self, deadline InstantMs, exitIsProgramCode bool = false) returns ChildEnd
 		let wait = waitOf(self.process, deadlineMs: remainingMs(deadline))
 		let tree = self.process.endTree()
 		// A child that had to be ended removed nothing of its own.
 		match wait 'left'
+			ended(seen) then self.status = Option.some(seen.clone())
 			timedOut or
 			treeNotEnded then scratch.removeEndedScratches()
-			ended or
 			lost then break
 		end 'left'
-		return endOf(wait, tree: tree)
+		return endOf(wait, tree: tree, exitIsProgramCode: exitIsProgramCode)
 	end 'settle'
 end 'ToolChild'
 

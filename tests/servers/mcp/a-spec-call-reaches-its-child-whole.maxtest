@@ -1,0 +1,63 @@
+// A spec call's arguments go to its child on the child's command line, so what a command line could change reaches the child
+// whole, and a call that no command line holds is refused as every child's is.
+
+let EchoSpecSlotDirName = "mcp-spec-call-echo-slot"
+
+let WideSpecCaseDirName = "mcp-spec-call-non-ascii"
+
+let LongSpecCaseDirName = "mcp-spec-call-too-long"
+
+// Words that a command line could split, merge or recode.
+let AwkwardSpecName = "own/é \"quoted\" back\\slash\\ \u2603"
+
+let WideDirName = "né \u2603 dir"
+
+let CallWordPrefix = "--call="
+
+// A search word longer than a command line holds.
+let PastACommandLine = 40000
+
+// echoingSpecSlot writes the word that holds its call to standard error.
+function echoingSpecSlot() returns String
+	return "function main() returns ExitCode\n\tfor word in CommandLine.args() 'words'\n\t\tif word.startsWith(\"{CallWordPrefix}\") then printError(word)\n\tend 'words'\n\treturn 3\nend 'main'\n"
+end 'echoingSpecSlot'
+
+// calledArgument is the argument `name` of the call that the word `--call=<json>` holds.
+function calledArgument(word String, name String) returns String throws TestFailure
+	let json = try word.cutPrefix(CallWordPrefix) otherwise throw failTest("the child was given no call: {word}")
+	let doc = try Json.parse(json) otherwise throw failTest("the child's call is not JSON: {json}")
+	let arguments = try doc.getChild(doc.root, key: "arguments") otherwise throw failTest("the child's call holds no arguments: {json}")
+	return try doc.getString(arguments, key: name) otherwise throw failTest("the child's call holds no `{name}`: {json}")
+end 'calledArgument'
+
+test 'a spec call\'s arguments reach its child as they were given'
+	let checkout = stagedSlotCheckout(EchoSpecSlotDirName, source: echoingSpecSlot())
+	let below = "{checkout.path}/{WideDirName}"
+	let answer = callTool(SpecUpdateTool, argumentsJson: argumentsOf([textMember("spec", value: AwkwardSpecName), textMember("path", value: below)]))
+	harness.discardStagedDir(harness.testScratchDir().join(EchoSpecSlotDirName))
+	let word = structuredText(answer, key: StderrKey)
+	try Expect.equal(try calledArgument(word, name: "spec"), expected: AwkwardSpecName)
+	try Expect.equal(try calledArgument(word, name: "path"), expected: below)
+end 'a spec call\'s arguments reach its child as they were given'
+
+test 'a spec call about a directory whose name is not ASCII answers about it'
+	let staged = harness.CommandCase.stagedIn(WideSpecCaseDirName, files: [harness.TreeFile.make("{WideDirName}/app.maxproj", content: "")])
+	let project = staged.tree.join(WideDirName)
+	let answer = callTool(SpecOutdatedTool, argumentsJson: pathArgument(project))
+	staged.discard()
+	try Expect.isFalse(toolCallIsError(answer), message: toolCallText(answer))
+	try Expect.equal(structuredText(answer, key: "root"), expected: "{project.path}")
+end 'a spec call about a directory whose name is not ASCII answers about it'
+
+test 'a spec call longer than a command line holds is refused as every child\'s is'
+	let staged = savedSpecProject(LongSpecCaseDirName)
+	var proxy = harness.proxyListener()
+	var session = proxiedSession(staged, port: proxy.port())
+	let answer = session.call(2, tool: SpecSearchTool, argumentsJson: argumentsOf([textMember("query", value: "x".repeated(PastACommandLine))]))
+	let code = session.close()
+	try proxy.close() otherwise ignore
+	staged.discard()
+	try Expect.isTrue(toolCallIsError(answer), message: toolCallText(answer))
+	try Expect.contains(toolRefusal(answer), needle: "the arguments are too long")
+	try Expect.equal(code, expected: 0, message: EndOfInputExitMessage)
+end 'a spec call longer than a command line holds is refused as every child\'s is'

@@ -1,0 +1,143 @@
+// A spec tool runs a child compiler, so what ends that child ends one call: the call is answered the child's exit code and
+// report, and the server goes on. The slot of a staged checkout stands in for the compiler that the call's `path` chooses.
+
+let PanicStdioCaseDirName = "mcp-spec-child-panic-stdio"
+
+let PanicStdioSlotDirName = "mcp-spec-child-panic-stdio-slot"
+
+let PanicStdioDebugDirName = "mcp-spec-child-panic-stdio-debuggee"
+
+let PanicStdioEmptyDirName = "mcp-spec-child-panic-stdio-empty"
+
+let PanicHttpCaseDirName = "mcp-spec-child-panic-http"
+
+let PanicHttpSlotDirName = "mcp-spec-child-panic-http-slot"
+
+let PanicHttpEmptyDirName = "mcp-spec-child-panic-http-empty"
+
+let OlderCompilerSlotDirName = "mcp-spec-child-older-compiler-slot"
+
+let PanicExitCode = 2
+
+let PanicMessage = "the spec child gave up"
+
+// What the server says of a child that gave no result.
+let NoSpecReport = "The compiler did not return a spec_outdated report."
+
+let ProxyRefusalText = "canra.dev cannot be reached: the proxy answered 502"
+
+let SpecRootKey = "root"
+
+let HeldSpecCallId = 2
+
+let PanickedSpecCallId = 3
+
+let NextSpecCallId = 4
+
+let SpecDebugStartId = 5
+
+let SpecBreakId = 6
+
+function panickingSpecSlot() returns String
+	return "function main() returns ExitCode\n\tif CommandLine.args().count() > 0 then panic(\"{PanicMessage}\")\n\treturn 0\nend 'main'\n"
+end 'panickingSpecSlot'
+
+// olderCompilerSlot refuses its call as a compiler that knows no such option does.
+function olderCompilerSlot() returns String
+	return "function main() returns ExitCode\n\tfor word in CommandLine.args() 'words'\n\t\tif word.startsWith(\"--call=\") then printError(\"error: unknown option: \{word\}\\n\")\n\tend 'words'\n\treturn 2\nend 'main'\n"
+end 'olderCompilerSlot'
+
+// emptySpecProject is a project that has saved no spec, so a call about it asks canra.dev nothing.
+function emptySpecProject(caseDirName String) returns harness.CommandCase
+	return harness.CommandCase.stagedIn(caseDirName, files: [harness.TreeFile.make("app.maxproj", content: "")])
+end 'emptySpecProject'
+
+function expectPanicAnswer(panicked JsonDoc, checkout FilePath) throws TestFailure
+	try Expect.isTrue(toolCallIsError(panicked), message: "a child that panicked was answered as a success: {toolCallText(panicked)}")
+	try Expect.equal(structuredText(panicked, key: "tool"), expected: SpecOutdatedTool)
+	try Expect.equal(structuredText(panicked, key: CompilerKey), expected: "{harness.checkoutSlotPath(checkout).path}")
+	try Expect.equal(structuredInt(panicked, key: ExitCodeKey), expected: PanicExitCode, message: toolCallText(panicked))
+	try Expect.contains(structuredText(panicked, key: StderrKey), needle: PanicMessage)
+	try Expect.contains(structuredText(panicked, key: StderrKey), needle: "main", message: "the child's report is not whole: {toolCallText(panicked)}")
+	try Expect.equal(toolRefusal(panicked), expected: NoSpecReport)
+end 'expectPanicAnswer'
+
+test 'a spec call whose child panics is answered its report, and the calls and the debug session beside it go on'
+	let staged = savedSpecProject(PanicStdioCaseDirName)
+	let empty = emptySpecProject(PanicStdioEmptyDirName)
+	let checkout = stagedSlotCheckout(PanicStdioSlotDirName, source: panickingSpecSlot())
+	let executable = harness.debuggeeIn(PanicStdioDebugDirName, source: LoopProgramSource)
+	let dirs = [harness.testScratchDir().join(PanicStdioSlotDirName), harness.testScratchDir().join(PanicStdioDebugDirName)]
+	var proxy = harness.proxyListener()
+	var session = proxiedSession(staged, port: proxy.port())
+	let started = session.call(SpecDebugStartId, tool: DebugStartTool, argumentsJson: argumentsOf([executableMember(executable)]))
+	if (try endsAtStart(session, started: started, cleanupDirs: dirs)) 'noSessions'
+		try proxy.close() otherwise ignore
+		staged.discard()
+		empty.discard()
+		return
+	end 'noSessions'
+	try session.sendWaitingCall(HeldSpecCallId, tool: SpecOutdatedTool, argumentsJson: pathArgument(staged.tree))
+	let (held, _) = harness.heldRequest(proxy)
+	let panicked = session.call(PanickedSpecCallId, tool: SpecOutdatedTool, argumentsJson: pathArgument(checkout))
+	let next = session.call(NextSpecCallId, tool: SpecOutdatedTool, argumentsJson: pathArgument(empty.tree))
+	let armed = session.call(SpecBreakId, tool: DebugBreakTool, argumentsJson: sessionArguments(sessionHandle(started), members: [targetMember("main")]))
+	harness.refuseHeld(held)
+	let heldAnswer = session.response()
+	let code = session.close()
+	try proxy.close() otherwise ignore
+	discardStagedDirs(dirs)
+	staged.discard()
+	empty.discard()
+	try expectPanicAnswer(panicked, checkout: checkout)
+	try Expect.isFalse(toolCallIsError(next), message: "the call after the panic failed: {toolCallText(next)}")
+	try Expect.equal(structuredText(next, key: SpecRootKey), expected: "{empty.tree.path}")
+	try Expect.isFalse(toolCallIsError(armed), message: "the debug session beside the panic failed: {toolCallText(armed)}")
+	try Expect.equal(responseId(heldAnswer), expected: HeldSpecCallId)
+	try Expect.contains(toolCallText(heldAnswer), needle: ProxyRefusalText)
+	try Expect.equal(code, expected: 0, message: EndOfInputExitMessage)
+end 'a spec call whose child panics is answered its report, and the calls and the debug session beside it go on'
+
+test 'over HTTP, a spec call whose child panics is answered its report, and the calls beside it go on'
+	let staged = savedSpecProject(PanicHttpCaseDirName)
+	let empty = emptySpecProject(PanicHttpEmptyDirName)
+	let checkout = stagedSlotCheckout(PanicHttpSlotDirName, source: panickingSpecSlot())
+	let dirs = [harness.testScratchDir().join(PanicHttpSlotDirName)]
+	var proxy = harness.proxyListener()
+	var server = try startHttpServer(environment: staged.environmentWith(harness.proxiedEnvironment(proxy.port())))
+	let waiting = async runHttpToolAsync(server.address.clone(), id: HeldSpecCallId, argumentsJson: pathArgument(staged.tree), tool: SpecOutdatedTool)
+	let (held, _) = harness.heldRequest(proxy)
+	let panicked = try modernHttpCall(server.address, id: PanickedSpecCallId, tool: SpecOutdatedTool, argumentsJson: pathArgument(checkout)) otherwise (e) 'failed'
+		waiting.cancel()
+		throw abortManagedTest(server.managed, reason: e.message(), cleanupDirs: dirs)
+	end 'failed'
+	let next = try modernHttpCall(server.address, id: NextSpecCallId, tool: SpecOutdatedTool, argumentsJson: pathArgument(empty.tree)) otherwise (e) 'unanswered'
+		waiting.cancel()
+		throw abortManagedTest(server.managed, reason: e.message(), cleanupDirs: dirs)
+	end 'unanswered'
+	harness.refuseHeld(held)
+	let outcome = await waiting
+	let heldAnswer = try outcome.unwrap() otherwise (e) 'unheard'
+		throw abortManagedTest(server.managed, reason: e.message(), cleanupDirs: dirs)
+	end 'unheard'
+	let code = try stopHttpServer(server, cleanupDirs: dirs)
+	try proxy.close() otherwise ignore
+	staged.discard()
+	empty.discard()
+	try expectPanicAnswer(panicked, checkout: checkout)
+	try Expect.isFalse(toolCallIsError(next), message: "the call after the panic failed: {toolCallText(next)}")
+	try Expect.equal(structuredText(next, key: SpecRootKey), expected: "{empty.tree.path}")
+	try Expect.contains(toolCallText(heldAnswer), needle: ProxyRefusalText)
+	try Expect.equal(code, expected: 0)
+end 'over HTTP, a spec call whose child panics is answered its report, and the calls beside it go on'
+
+test 'a compiler that knows no spec call is answered by its exit code and what it said'
+	let checkout = stagedSlotCheckout(OlderCompilerSlotDirName, source: olderCompilerSlot())
+	let answer = callTool(SpecOutdatedTool, argumentsJson: pathArgument(checkout))
+	harness.discardStagedDir(harness.testScratchDir().join(OlderCompilerSlotDirName))
+	try Expect.isTrue(toolCallIsError(answer), message: "a compiler that refused the call was answered as a success: {toolCallText(answer)}")
+	try Expect.equal(structuredText(answer, key: CompilerKey), expected: "{harness.checkoutSlotPath(checkout).path}")
+	try Expect.equal(structuredInt(answer, key: ExitCodeKey), expected: 2)
+	try Expect.contains(structuredText(answer, key: StderrKey), needle: "error: unknown option: --call=")
+	try Expect.equal(toolRefusal(answer), expected: NoSpecReport)
+end 'a compiler that knows no spec call is answered by its exit code and what it said'

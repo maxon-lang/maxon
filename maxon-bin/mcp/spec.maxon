@@ -1,5 +1,5 @@
-// The tools of saved specs, which do in the server what `maxon spec` does: each call is a flow of `specregistry`, run as a
-// coroutine of the session's green thread, so the loop serves the other calls while the flow's requests wait.
+// The tools of saved specs, which do what `maxon spec` does: each call is a flow of `specregistry`, which the call's child
+// runs.
 
 let SpecArgument = "spec"
 
@@ -30,34 +30,14 @@ union SpecAsk
 	update(root FilePath, only Option with String)
 end 'SpecAsk'
 
-// SpecCall is a spec call in flight. A call that a cancel or the end of its client ended stays, with no answer to give, until
-// its coroutine has ended, and one past its deadline stays while the timeout gate holds its answer.
-type SpecCall
-	var key as CallKey
-	var request as CallRequest
-	var fate as CallFate
-	// outcome is what the flow came to, once it has ended.
-	var outcome as Option with SpecOutcome
-
-	static function make(key CallKey, consumes request CallRequest) returns SpecCall
-		return Self{key: key, request: request, fate: CallFate.running, outcome: Option.none}
-	end 'make'
-
-	function isRunningFor(owner CallOwner) returns bool
-		return self.fate == CallFate.running and self.request.owner.sameAs(owner)
-	end 'isRunningFor'
-end 'SpecCall'
-
-typealias SpecCalls = Array with SpecCall
-
 // ----- The tools -----
 
 function specTools() returns Tools
 	var tools = Tools.create(0)
-	tools.push(Tool.make(ToolKind.spec(SpecTool.search), name: "spec_search", title: "Search Canra specs", description: "Search canra.dev for a spec of a function that the standard library lacks, as `maxon spec search` does. A Canra spec states how functions behave and gives test vectors. Answers a page of matches, each with its `owner`, `name`, latest `version` and whether it is `quarantined`, which `spec_add` refuses.", arguments: [text(QueryArgument, description: "The words to find, as one text.", required: true), Argument.make(PageArgument, kind: ArgumentKind.searchPage, description: "The page of the matches to answer (default {specregistry.firstSearchPage}, {specregistry.firstSearchPage}-{specregistry.lastSearchPage}).", required: false)], hints: Hints.reading(true), output: specSearchOutput()))
-	tools.push(Tool.make(ToolKind.spec(SpecTool.add), name: "spec_add", title: "Save a Canra spec", description: "Save a Canra spec in the project, as `maxon spec add` does: an exact copy below `.canra/specs`, pinned by version and hash, for a `.maxtest` file to check a function against. Answers the saved file's `path`, its `functions`, its count of `vectors` and the line of each of its `headings`, never its text: read the file. {specregistry.specNotice}", arguments: [text(SpecArgument, description: "The spec to save, `<owner>/<name>`.", required: true), text(VersionArgument, description: "The version to save; the latest when absent."), specPathArgument()], hints: Hints.destroying(true), output: specAddOutput()))
-	tools.push(Tool.make(ToolKind.spec(SpecTool.outdated), name: "spec_outdated", title: "Find outdated specs", description: "Compare each saved spec of the project with what canra.dev has, as `maxon spec outdated` does, writing nothing. Each row of `specs` says where one stands as `status`, and `fix` names the command that acts on it.", arguments: [specPathArgument()], hints: Hints.reading(true), output: specRowsOutput()))
-	tools.push(Tool.make(ToolKind.spec(SpecTool.update), name: "spec_update", title: "Update saved specs", description: "Replace each saved spec of the project that canra.dev has a newer version of, or one, as `maxon spec update` does. A replaced row names the ids of the vectors `added`, `removed` and `changed`; then run `test`. {specregistry.specNotice}", arguments: [text(SpecArgument, description: "The one spec to update, `<owner>/<name>`; every saved spec when absent."), specPathArgument()], hints: Hints.destroying(true), output: specRowsOutput()))
+	tools.push(Tool.make(ToolKind.spec(SpecTool.search), name: "spec_search", title: "Search Canra specs", description: "Search canra.dev for a spec of a function that the standard library lacks, as `maxon spec search` does. A Canra spec states how functions behave and gives test vectors. Answers a page of matches, each with its `owner`, `name`, latest `version` and whether it is `quarantined`, which `spec_add` refuses.", arguments: [text(QueryArgument, description: "The words to find, as one text.", required: true), Argument.make(PageArgument, kind: ArgumentKind.searchPage, description: "The page of the matches to answer (default {specregistry.firstSearchPage}, {specregistry.firstSearchPage}-{specregistry.lastSearchPage}).", required: false)], hints: Hints.reading(true), output: childOutput(specSearchOutput())))
+	tools.push(Tool.make(ToolKind.spec(SpecTool.add), name: "spec_add", title: "Save a Canra spec", description: "Save a Canra spec in the project, as `maxon spec add` does: an exact copy below `.canra/specs`, pinned by version and hash, for a `.maxtest` file to check a function against. Answers the saved file's `path`, its `functions`, its count of `vectors` and the line of each of its `headings`, never its text: read the file. {specregistry.specNotice}", arguments: [text(SpecArgument, description: "The spec to save, `<owner>/<name>`.", required: true), text(VersionArgument, description: "The version to save; the latest when absent."), specPathArgument()], hints: Hints.destroying(true), output: childOutput(specAddOutput())))
+	tools.push(Tool.make(ToolKind.spec(SpecTool.outdated), name: "spec_outdated", title: "Find outdated specs", description: "Compare each saved spec of the project with what canra.dev has, as `maxon spec outdated` does, writing nothing. Each row of `specs` says where one stands as `status`, and `fix` names the command that acts on it.", arguments: [specPathArgument()], hints: Hints.reading(true), output: childOutput(specRowsOutput())))
+	tools.push(Tool.make(ToolKind.spec(SpecTool.update), name: "spec_update", title: "Update saved specs", description: "Replace each saved spec of the project that canra.dev has a newer version of, or one, as `maxon spec update` does. A replaced row names the ids of the vectors `added`, `removed` and `changed`; then run `test`. {specregistry.specNotice}", arguments: [text(SpecArgument, description: "The one spec to update, `<owner>/<name>`; every saved spec when absent."), specPathArgument()], hints: Hints.destroying(true), output: childOutput(specRowsOutput())))
 	return tools
 end 'specTools'
 
@@ -67,11 +47,13 @@ end 'specPathArgument'
 
 // ----- What a call asks -----
 
-function specPlanOf(which SpecTool, doc JsonDoc, given JsonNodeId) returns CallPlan
-	let ask = try specAskOf(which, doc: doc, given: given) otherwise (fault) 'refused'
-		return CallPlan.refused(fault.message())
-	end 'refused'
-	return CallPlan.spec(ask, deadlineMs: deadlineOf(doc, given: given))
+// specPlanOf is how a call of a spec tool runs: a child that is given the call as it was made, and holds its deadline itself.
+function specPlanOf(tool Tool, doc JsonDoc, given JsonNodeId) returns CallPlan
+	var subject = Subject.unnamed
+	if doc.hasChild(given, key: PathArgument) then subject = Subject.path(try FilePath.from(textOf(doc, given: given, name: PathArgument)) otherwise return CallPlan.refused(NotAPathProblem))
+	let deadlineMs = deadlineOf(doc, given: given)
+	let options = ["{commandline.specCallFlag}{specRequestText(tool.name, deadlineMs: deadlineMs, doc: doc, arguments: given)}"]
+	return CallPlan.child(ChildPlan.make(ChildCommand.spec, subject: subject, deadlineMs: deadlineMs, output: BuildOutput.chosen, product: Product.nothing, options: options, programArguments: StringArray.create(0)))
 end 'specPlanOf'
 
 function specAskOf(which SpecTool, doc JsonDoc, given JsonNodeId) returns SpecAsk throws specregistry.SpecFault
@@ -123,7 +105,7 @@ end 'specRootOf'
 		let absolute = try absolutePathOf(named) otherwise (problem) 'unreadable'
 			throw specregistry.SpecFault.localFailure(problem.message())
 		end 'unreadable'
-		let path = try FilePath.from(absolute) otherwise throw specregistry.SpecFault.refusedRequest("'{PathArgument}' is not a path")
+		let path = try FilePath.from(absolute) otherwise throw specregistry.SpecFault.refusedRequest(NotAPathProblem)
 		if not File.exists(path) then throw specregistry.SpecFault.refusedRequest("'{PathArgument}' names no file or directory: {named}")
 		return path
 	end 'existingPathOf'
@@ -138,10 +120,6 @@ union SpecOutcome
 	listed(rows specregistry.SpecRows)
 	refused(problem String)
 end 'SpecOutcome'
-
-function specEvent(consumes registry specregistry.Registry, consumes ask SpecAsk, key CallKey) returns SessionEvent
-	return SessionEvent.specAnswered(key, outcome: specOutcome(registry, ask: ask))
-end 'specEvent'
 
 // specOutcome runs the flow that a call asks for. An answer 429 refuses the call at once, since a call has no way to say that
 // it waits.
@@ -200,6 +178,11 @@ function specDeadlineProblem(deadlineMs DurationMs) returns String
 	return "the call ran past its deadline of {deadlineMs} ms, and its requests to canra.dev were stopped"
 end 'specDeadlineProblem'
 
+// lostSpecReportProblem is what a call says whose child ran past the deadline and the bound for an end, and was ended.
+function lostSpecReportProblem(deadlineMs DurationMs) returns String
+	return "{specDeadlineProblem(deadlineMs)}; its process was ended and its report is lost: spec_outdated tells where each spec stands"
+end 'lostSpecReportProblem'
+
 function searchReply(tool String, found specregistry.SearchPage) returns jsonrpc.Reply
 	var doc = JsonDoc.create()
 	var structured = answerOf(tool, doc: doc)
@@ -225,11 +208,3 @@ end 'rowsReply'
 function specBounds() returns specregistry.ReportBounds
 	return specregistry.ReportBounds.bounded(MostSpecListEntries, mostTextBytes: MostSpecTextBytes, mostMessageBytes: MostSpecMessageBytes)
 end 'specBounds'
-
-function specOutgoing(request CallRequest, consumes answer jsonrpc.Reply) returns OutgoingReply
-	match consumes answer 'answer'
-		answered(doc, result) then return outgoingAnswer(request, doc: doc, result: result)
-		failed or
-		deferred then panic("specOutgoing: a spec call answers a tool's result")
-	end 'answer'
-end 'specOutgoing'

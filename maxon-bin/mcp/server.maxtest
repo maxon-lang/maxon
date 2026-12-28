@@ -4,20 +4,52 @@ let TestCallDeadlineMs = 1000 as DurationMs
 
 let DefaultPingBody = "\{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"\}"
 
+// LateMarginMs is how far short of a bound, or past it, a case puts a call's age: far more than a case takes to ask about it.
+let LateMarginMs = 5000 as DurationMs
+
 // spawnQuickChild is a child that ends at once: `maxon version` of the compiler under test, started as the server starts one.
 function spawnQuickChild() returns toolchild.ToolChild
 	let compiler = try TestCompiler.path() otherwise panic("the compiler under test has no path")
 	return try toolchild.ToolChild.spawn(compiler, arguments: ["version"]) otherwise panic("could not spawn the quick child")
 end 'spawnQuickChild'
 
-function makeCall(key CallKey, client ClientId, id JsonInt, fate CallFate, consumes role CallRole = CallRole.answers(ChildCommand.version, product: Product.nothing)) returns RunningCall
+// testRequest is a request for tool that was made agedMs ago.
+function testRequest(client ClientId, id JsonInt, tool String, agedMs DurationMs) returns CallRequest
+	let since = try Clock.nowMs() - (agedMs as InstantMs) otherwise panic("the system has run for less than {agedMs} ms")
+	return CallRequest.make(CallOwner.of(client, id: jsonrpc.RequestId.number("{id}")), tool: tool.clone(), since: since, deadlineMs: TestCallDeadlineMs, revision: Revision.handshake, progress: CallProgress.of(Option.none, schedule: ProgressSchedule.usual()))
+end 'testRequest'
+
+function makeCall(key CallKey, client ClientId, id JsonInt, fate CallFate, consumes role CallRole = CallRole.answers(ChildCommand.version, product: Product.nothing), agedMs DurationMs = 0) returns RunningCall
 	let child = spawnQuickChild()
 	let compiler = try FilePath.from("maxon") otherwise panic("maxon is a valid path")
-	let request = CallRequest.make(CallOwner.of(client, id: jsonrpc.RequestId.number("{id}")), tool: "version", since: Clock.nowMs(), deadlineMs: TestCallDeadlineMs, revision: Revision.handshake, progress: CallProgress.of(Option.none, schedule: ProgressSchedule.usual()))
+	let request = testRequest(client, id: id, tool: "version", agedMs: agedMs)
 	var call = RunningCall.make(key, request: request, role: role, tool: "version", compiler: compiler, child: child, callDir: Option.none, progressFile: Option.none)
 	call.fate = fate
 	return call
 end 'makeCall'
+
+// endChild waits for the end of the child of a call that a case made, which no session does.
+function endChild(mutates call RunningCall)
+	_ = call.child.end()
+	call.child.process.release()
+end 'endChild'
+
+// isLateAt is whether a call of command that was made agedMs ago is late.
+function isLateAt(command ChildCommand, agedMs DurationMs) returns bool
+	var call = makeCall(0, client: 1 as ClientId, id: 1, fate: CallFate.running, role: CallRole.answers(command, product: Product.nothing), agedMs: agedMs)
+	let late = call.isLate()
+	endChild(call)
+	return late
+end 'isLateAt'
+
+// readsExitAsAPrograms is whether the server takes the exit code of the child of a call in role, whose fate is fate, to be
+// a program's.
+function readsExitAsAPrograms(consumes role CallRole, fate CallFate) returns bool
+	var call = makeCall(0, client: 1 as ClientId, id: 1, fate: fate, role: role)
+	let asAPrograms = call.exitIsProgramCode()
+	endChild(call)
+	return asAPrograms
+end 'readsExitAsAPrograms'
 
 // idleCall is a debug session with no call in flight, idle since idleSince.
 function idleCall(key CallKey, handle String, idleSince InstantMs) returns RunningCall
@@ -131,6 +163,30 @@ test 'finishOutput suppresses abandoned or cancelled calls and keeps timed-out a
 	assertFinishOutcome(session, key: 2, expectAnswer: false, what: "cancelled running call")
 	session.events.dropEmpty()
 end 'finishOutput suppresses abandoned or cancelled calls and keeps timed-out answers on late cancel'
+
+test 'a child that keeps its deadline is late only past the deadline and the bound for an end, any other past its deadline'
+	let pastBoundAt = TestCallDeadlineMs + (toolchild.endBoundMs() as DurationMs)
+	Expect.isFalse(isLateAt(ChildCommand.spec, agedMs: pastBoundAt - LateMarginMs), message: "a spec child was ended short of its deadline and the bound for an end")
+	Expect.isTrue(isLateAt(ChildCommand.spec, agedMs: pastBoundAt + LateMarginMs), message: "a spec child past its deadline and the bound for an end was left running")
+	Expect.isTrue(isLateAt(ChildCommand.version, agedMs: TestCallDeadlineMs + LateMarginMs), message: "a child that keeps no deadline was left running past its own")
+end 'a child that keeps its deadline is late only past the deadline and the bound for an end, any other past its deadline'
+
+test 'a spec child that was ended past its deadline is answered that its report is lost and what tells where the specs stand'
+	var call = makeCall(0, client: 1 as ClientId, id: 1, fate: CallFate.timedOut, role: CallRole.answers(ChildCommand.spec, product: Product.nothing))
+	let request = testRequest(1 as ClientId, id: 1, tool: "spec_update", agedMs: 0)
+	let reply = childAnswer(call, request: request, command: ChildCommand.spec, product: Product.nothing, exitCode: Option.none)
+	endChild(call)
+	Expect.contains(reply.text, needle: "the call ran past its deadline of 1000 ms, and its requests to canra.dev were stopped; its process was ended and its report is lost: spec_outdated tells where each spec stands", message: "the late answer of spec_update")
+end 'a spec child that was ended past its deadline is answered that its report is lost and what tells where the specs stand'
+
+test 'an exit code is read as a program own only from a child that ended by itself and ran a program'
+	Expect.isTrue(readsExitAsAPrograms(CallRole.answers(ChildCommand.execute, product: Product.nothing), fate: CallFate.running), message: "execute exits with its program's code")
+	Expect.isTrue(readsExitAsAPrograms(CallRole.answers(ChildCommand.check, product: Product.nothing), fate: CallFate.running), message: "check exits with the code of a project file's program")
+	Expect.isTrue(readsExitAsAPrograms(CallRole.buildsDebuggee(DebugRun.make("1", traced: false, additions: StringArray.create(0), programArguments: StringArray.create(0)), handle: "built"), fate: CallFate.running), message: "the build of a debuggee is a build")
+	Expect.isFalse(readsExitAsAPrograms(CallRole.answers(ChildCommand.execute, product: Product.nothing), fate: CallFate.timedOut), message: "a child ended by the order exits with a code of its own")
+	Expect.isFalse(readsExitAsAPrograms(CallRole.answers(ChildCommand.version, product: Product.nothing), fate: CallFate.running), message: "version runs no program")
+	Expect.isFalse(readsExitAsAPrograms(CallRole.debugs("session"), fate: CallFate.running), message: "a debugger's code is its own, its program's being data")
+end 'an exit code is read as a program own only from a child that ended by itself and ran a program'
 
 test 'the idle bound counts the sessions with no call in flight and ends those past it'
 	var session = unitSession()

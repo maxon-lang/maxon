@@ -1,0 +1,48 @@
+// Each spec call has a child of its own: two calls have two at once, and each child is given its own call.
+
+let TwoSpecSlotDirName = "mcp-two-spec-children-slot"
+
+let TwoSpecExitCode = 9
+
+let FirstSpecName = "own/first"
+
+let SecondSpecName = "own/second"
+
+// waitingSpecSlot tells the call it was given, waits to be let go, and ends with TwoSpecExitCode.
+function waitingSpecSlot(port NetworkPort) returns String
+	let statements = ["var call = \"\"", "for word in CommandLine.args() 'words'", "\tif word.startsWith(\"--call=\") then call = word.clone()", "end 'words'", "_ = cameTo(\"{port}\", said: call, held: true)", "return {TwoSpecExitCode}"]
+	return "{harness.functionSource("main", statements: statements)}\n\n{harness.cameToSource()}"
+end 'waitingSpecSlot'
+
+function updateArguments(spec String, checkout FilePath) returns String
+	return argumentsOf([textMember("spec", value: spec), pathMember(checkout)])
+end 'updateArguments'
+
+test 'two spec calls run their children at once, each given its own call'
+	var meeting = harness.Rendezvous.open()
+	let checkout = stagedSlotCheckout(TwoSpecSlotDirName, source: waitingSpecSlot(meeting.port()))
+	var session = McpSession.start()
+	session.handshake()
+	session.send(toolCallRequest(2, tool: SpecUpdateTool, argumentsJson: updateArguments(FirstSpecName, checkout: checkout)))
+	session.send(toolCallRequest(3, tool: SpecUpdateTool, argumentsJson: updateArguments(SecondSpecName, checkout: checkout)))
+	var told = StringArray.create(0)
+	for _ in 0 upto 2 'bothRunning'
+		told.push(try meeting.heard(HttpReadDeadlineMs) otherwise (e) 'absent'
+			meeting.close()
+			throw abortManagedTest(session.managed, reason: e.explained(), cleanupDirs: [harness.testScratchDir().join(TwoSpecSlotDirName)])
+		end 'absent')
+	end 'bothRunning'
+	meeting.letAllGo()
+	meeting.close()
+	let first = session.response()
+	let second = session.response()
+	let code = session.close()
+	harness.discardStagedDir(harness.testScratchDir().join(TwoSpecSlotDirName))
+	let calls = told.joined(separator: "\n")
+	try Expect.contains(calls, needle: FirstSpecName)
+	try Expect.contains(calls, needle: SecondSpecName)
+	for answer in [first, second] 'answered'
+		try Expect.equal(structuredInt(answer, key: ExitCodeKey), expected: TwoSpecExitCode, message: toolCallText(answer))
+	end 'answered'
+	try Expect.equal(code, expected: 0, message: EndOfInputExitMessage)
+end 'two spec calls run their children at once, each given its own call'

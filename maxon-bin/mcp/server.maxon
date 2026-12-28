@@ -66,6 +66,13 @@ let IrKey = "ir"
 
 let ToolKey = "tool"
 
+// The members of a tool's result.
+let ResultContentKey = "content"
+
+let ResultStructuredKey = "structuredContent"
+
+let ResultErrorKey = "isError"
+
 let ErrorKey = "error"
 
 let CompilerKey = "compiler"
@@ -91,7 +98,6 @@ union SessionEvent
 	arrival(arrival Arrival)
 	output(key CallKey, stream OutputStream, text String)
 	debugLine(key CallKey, reader ChildOutputReader, read jsonrpc.OutputLine)
-	specAnswered(key CallKey, outcome SpecOutcome)
 	tick
 	debugIdle(gated bool)
 	stdinEnded(broken Option with String)
@@ -101,11 +107,10 @@ end 'SessionEvent'
 
 typealias SessionEvents = Array with Promise with SessionEvent
 
-// EventSource is whose work an awaited event ends: a spec call's, which AwaitedEvents.stopSpec stops, the idle time of the
-// debug sessions, which AwaitedEvents.stopDebugIdle stops, or another's, which is stopped, where it is, by what it reads from.
+// EventSource is whose work an awaited event ends: the idle time of the debug sessions, which AwaitedEvents.stopDebugIdle
+// stops, or another's, which is stopped, where it is, by what it reads from.
 union EventSource
 	session
-	specCall(key CallKey)
 	debugIdle
 end 'EventSource'
 
@@ -138,30 +143,12 @@ type AwaitedEvents
 		return self.pending.isEmpty()
 	end 'isEmpty'
 
-	// stopSpec ends the waits of the spec call's coroutine, whose event then comes promptly: it is asked and not cancelled,
-	// since an event may hold what must be ended.
-	function stopSpec(mutates self, key CallKey)
-		for at in 0 upto self.sources.count() 'sources'
-			let isIts = match self.sources.get(at) 'source'
-				specCall(held) gives held == key
-				session or
-				debugIdle gives false
-			end 'source'
-			if not isIts then continue 'sources'
-			let event = try self.pending.get(at) otherwise panic("AwaitedEvents.stopSpec: a source with no event")
-			event.requestCancel()
-			return
-		end 'sources'
-		panic("AwaitedEvents.stopSpec: a spec call in flight whose event is not awaited")
-	end 'stopSpec'
-
 	// stopDebugIdle ends the wait for an idle time, where one is awaited, whose event then comes at once.
 	function stopDebugIdle(mutates self)
 		for at in 0 upto self.sources.count() 'sources'
 			let isIdle = match self.sources.get(at) 'source'
 				debugIdle gives true
-				session or
-				specCall gives false
+				session gives false
 			end 'source'
 			if not isIdle then continue 'sources'
 			let event = try self.pending.get(at) otherwise panic("AwaitedEvents.stopDebugIdle: a source with no event")
@@ -196,8 +183,10 @@ type CallRequest
 		return Self{owner: owner, tool: tool, since: since, deadlineMs: deadlineMs, revision: revision, progress: progress}
 	end 'make'
 
-	function isLate() returns bool
-		return Clock.elapsedMs(self.since) > self.deadlineMs
+	// isLate is whether the call has run past its deadline and graceMs more.
+	function isLate(graceMs DurationMs) returns bool
+		let bound = try self.deadlineMs + graceMs otherwise panic("CallRequest.isLate: a deadline past a word")
+		return Clock.elapsedMs(self.since) > bound
 	end 'isLate'
 
 	// takeDueProgress is the `progress` of the notice this call is due, none where it is due none.
@@ -298,7 +287,7 @@ type RunningCall
 	// settle waits, until deadline, for the end of a child whose input is closed, and ends what is left of its tree, saying so
 	// where it could not be ended.
 	function settle(mutates self, deadline InstantMs)
-		let ending = self.child.settle(deadline)
+		let ending = self.child.settle(deadline, exitIsProgramCode: self.exitIsProgramCode())
 		match ending 'ending'
 			notEnded(reason) then reportProblem("the process tree of a {self.tool} call could not be ended: {reason}")
 			ended or
@@ -306,6 +295,17 @@ type RunningCall
 		end 'ending'
 		self.settled = Option.some(ending)
 	end 'settle'
+
+	// exitIsProgramCode is whether the child's exit code may be that of a program it ran. A child ordered to end while it ran
+	// exits by the order, with a code of its own.
+	function exitIsProgramCode() returns bool
+		if self.fate != CallFate.running then return false
+		return match self.role 'role'
+			answers(command, _) gives traitsOf(command).forwardsExitCode
+			buildsDebuggee gives traitsOf(ChildCommand.build).forwardsExitCode
+			debugs gives false
+		end 'role'
+	end 'exitIsProgramCode'
 
 	// stop ends a running call's child by the order, and is whether it was running.
 	function stop(mutates self, becomes CallFate) returns bool
@@ -327,10 +327,20 @@ type RunningCall
 
 	function isLate() returns bool
 		return match self.request 'request'
-			some(given) gives given.isLate()
+			some(given) gives given.isLate(self.lateGraceMs())
 			none gives false
 		end 'request'
 	end 'isLate'
+
+	// lateGraceMs is how long past its deadline the child is left to run: one that keeps the deadline itself has the bound
+	// for an end to answer in.
+	function lateGraceMs() returns DurationMs
+		return match self.role 'role'
+			answers(command, _) gives (toolchild.endBoundMs() as DurationMs) if traitsOf(command).keepsDeadline else 0
+			buildsDebuggee or
+			debugs gives 0
+		end 'role'
+	end 'lateGraceMs'
 
 	function isAskedBy(owner CallOwner) returns bool
 		return match self.request 'request'
@@ -500,7 +510,6 @@ type Session
 	// activeProgressToken is that of the tools/call being dispatched.
 	var activeProgressToken as Option with jsonrpc.RequestId
 	var calls as RunningCalls
-	var specCalls as SpecCalls
 	// replies are the answers of deferred calls, delivered once the event that answered them has been handled.
 	var replies as OutgoingReplies
 	// notices are the progress notices that an event found due, delivered before its answers.
@@ -517,7 +526,7 @@ type Session
 	var scratch as ServerScratch
 
 	static function make(consumes scratch ServerScratch) returns Session
-		return Self{tools: toolRoster(), activeClient: Option.none, activeRevision: Revision.handshake, activeProgressToken: Option.none, calls: RunningCalls.create(0), specCalls: SpecCalls.create(0), replies: OutgoingReplies.create(0), notices: ProgressNotices.create(0), goneClients: StringArray.create(0), goneHeld: false, schedule: ProgressSchedule.usual(), events: AwaitedEvents.none(), nextKey: 0, ticking: false, idleWaiting: false, gates: project.WorkGates.none(), scratch: scratch}
+		return Self{tools: toolRoster(), activeClient: Option.none, activeRevision: Revision.handshake, activeProgressToken: Option.none, calls: RunningCalls.create(0), replies: OutgoingReplies.create(0), notices: ProgressNotices.create(0), goneClients: StringArray.create(0), goneHeld: false, schedule: ProgressSchedule.usual(), events: AwaitedEvents.none(), nextKey: 0, ticking: false, idleWaiting: false, gates: project.WorkGates.none(), scratch: scratch}
 	end 'make'
 
 	function currentClient() returns ClientId
@@ -639,53 +648,6 @@ type Session
 		self.armTick()
 		return Option.none
 	end 'spawnChild'
-
-	// startSpec runs a spec call's flow beside the session, which answers the call when the flow has ended.
-	function startSpec(mutates self, id jsonrpc.RequestId, tool String, consumes ask SpecAsk, deadlineMs DurationMs, consumes registry specregistry.Registry) returns jsonrpc.Reply
-		let key = self.takeKey()
-		self.specCalls.push(SpecCall.make(key, request: self.requestOf(id, tool: tool, deadlineMs: deadlineMs)))
-		self.events.push(async specEvent(registry, ask: ask, key: key), source: EventSource.specCall(key))
-		self.armTick()
-		return jsonrpc.Reply.deferred
-	end 'startSpec'
-
-	// stopSpecCalls stops the requests of the spec calls at stopped, whose flows then end at their next wait and are answered as
-	// becomes says.
-	function stopSpecCalls(mutates self, stopped CallPlaces, becomes CallFate)
-		for at in stopped 'stopped'
-			if at >= self.specCalls.count() then panic("Session.stopSpecCalls: a spec call past the session's")
-			specCalls.get(at).fate = becomes
-			let key = self.specCalls.get(at).key
-			self.events.stopSpec(key)
-		end 'stopped'
-	end 'stopSpecCalls'
-
-	function specAnswered(mutates self, key CallKey, consumes outcome SpecOutcome)
-		var place = Option.none as Option with Count
-		for at in 0 upto self.specCalls.count() 'specCalls'
-			if self.specCalls.get(at).key == key then place = Option.some(at)
-		end 'specCalls'
-		let at = place.unwrap()
-		if at >= self.specCalls.count() then panic("Session.specAnswered: a spec call past the session's")
-		specCalls.get(at).outcome = Option.some(outcome)
-		self.finishSpec(at)
-	end 'specAnswered'
-
-	// finishSpec answers a spec call whose flow has ended.
-	function finishSpec(mutates self, at Count, retry bool = false)
-		if at >= self.specCalls.count() then panic("Session.finishSpec: a spec call past the session's")
-		if self.specCalls.get(at).fate == CallFate.timedOut and self.gates.holdsCall(project.WorkGate.timeout, first: not retry) 'held'
-			self.armTick()
-			return
-		end 'held'
-		var call = self.specCalls.remove(at)
-		let outcome = exchange(call.outcome, value: Option.none as Option with SpecOutcome).unwrap()
-		match call.fate 'fate'
-			running then self.replies.push(specOutgoing(call.request, answer: specReply(call.request.tool, outcome: outcome, stoppedAt: Option.none)))
-			timedOut then self.replies.push(specOutgoing(call.request, answer: specReply(call.request.tool, outcome: outcome, stoppedAt: Option.some(call.request.deadlineMs))))
-			ended then return
-		end 'fate'
-	end 'finishSpec'
 
 	// debugCall runs a call of a debug tool, on the session that handle names but for a start; every answer but a refusal of
 	// the call itself comes through replies.
@@ -887,30 +849,11 @@ type Session
 				none then continue 'calls'
 			end 'due'
 		end 'calls'
-		var lateSpecs = CallPlaces.create(0)
-		var heldSpecs = CallPlaces.create(0)
-		for at in 0 upto self.specCalls.count() 'specCalls'
-			if self.specCalls.get(at).outcome.isSome() then heldSpecs.push(at)
-			if self.specCalls.get(at).fate != CallFate.running then continue 'specCalls'
-			if self.specCalls.get(at).request.isLate() 'late'
-				lateSpecs.push(at)
-				continue 'specCalls'
-			end 'late'
-			runs = true
-			match consumes specCalls.get(at).request.takeDueProgress() 'due'
-				some(progress) then self.notices.push(self.specCalls.get(at).request.noticeOf(progress, detail: Option.none))
-				none then continue 'specCalls'
-			end 'due'
-		end 'specCalls'
-		self.stopSpecCalls(lateSpecs, becomes: CallFate.timedOut)
 		self.settleClosed(closed)
 		// Removing a call shifts every later place, so settle first and retry held answers from the end.
 		while held.count() > 0 'retry'
 			self.finishCall(held.pop(), retry: true)
 		end 'retry'
-		while heldSpecs.count() > 0 'retrySpec'
-			self.finishSpec(heldSpecs.pop(), retry: true)
-		end 'retrySpec'
 		if runs then self.armTick()
 	end 'ticked'
 
@@ -1032,11 +975,6 @@ type Session
 		for at in 0 upto self.calls.count() 'calls'
 			if calls.get(at).cancelFor(owner) then closed.push(at)
 		end 'calls'
-		var stopped = CallPlaces.create(0)
-		for at in 0 upto self.specCalls.count() 'specCalls'
-			if self.specCalls.get(at).isRunningFor(owner) then stopped.push(at)
-		end 'specCalls'
-		self.stopSpecCalls(stopped, becomes: CallFate.ended)
 		self.settleClosed(closed)
 	end 'cancel'
 
@@ -1045,9 +983,6 @@ type Session
 		for at in 0 upto self.calls.count() 'calls'
 			if self.calls.get(at).isAskedBy(owner) then return true
 		end 'calls'
-		for at in 0 upto self.specCalls.count() 'specCalls'
-			if self.specCalls.get(at).fate != CallFate.ended and self.specCalls.get(at).request.owner.sameAs(owner) then return true
-		end 'specCalls'
 		return false
 	end 'answersStill'
 
@@ -1077,23 +1012,12 @@ type Session
 		self.gates.tellGoneTaken()
 	end 'endGoneClient'
 
-	// abandonAll ends every running call's tree, stops every spec call's requests, without which the drain would wait them out,
-	// takes every request and drains remaining events without answering.
+	// abandonAll ends every running call's tree, takes every request and drains remaining events without answering.
 	function abandonAll(mutates self)
 		var closed = CallPlaces.create(0)
 		for at in 0 upto self.calls.count() 'calls'
 			if calls.get(at).abandoned() then closed.push(at)
 		end 'calls'
-		var stopped = CallPlaces.create(0)
-		for at in 0 upto self.specCalls.count() 'specCalls'
-			// An answer that the timeout gate holds has no flow to stop, and ends here.
-			if self.specCalls.get(at).outcome.isSome() 'held'
-				specCalls.get(at).fate = CallFate.ended
-				continue 'specCalls'
-			end 'held'
-			stopped.push(at)
-		end 'specCalls'
-		self.stopSpecCalls(stopped, becomes: CallFate.ended)
 		self.settleClosed(closed)
 		self.events.stopDebugIdle()
 		while not self.events.isEmpty() 'drain'
@@ -1105,7 +1029,6 @@ type Session
 				signalEnded then break
 				output(key, stream, text) then self.finishOutput(key, stream: stream, text: text)
 				debugLine(key, reader, read) then self.debugLineArrived(key, reader: reader, read: read)
-				specAnswered(key, outcome) then self.specAnswered(key, outcome: outcome)
 				tick then self.ticked()
 			end 'event'
 		end 'drain'
@@ -1156,20 +1079,11 @@ function exitOf(mutates call RunningCall) returns Option with ExitInt
 		call.child.closeInput()
 		call.settle(toolchild.sharedDeadline())
 	end 'unsettled'
-	return match call.settled 'settled'
-		some(given) gives exitCodeOf(given)
-		none panic("exitOf: a call settled above")
-	end 'settled'
+	return match call.child.status 'status'
+		some(status) gives Option.some(target.shellExitCodeOf(status) as ExitInt)
+		none gives Option.none
+	end 'status'
 end 'exitOf'
-
-// exitCodeOf is the exit code of a child whose end went as end said, none where it was not seen.
-function exitCodeOf(ending toolchild.ChildEnd) returns Option with ExitInt
-	return match ending 'ending'
-		ended(status) gives Option.some(target.shellExitCodeOf(status) as ExitInt)
-		lost or
-		notEnded gives Option.none
-	end 'ending'
-end 'exitCodeOf'
 
 // McpMethods are the two rosters of the methods the session serves, one of each revision.
 type McpMethods
@@ -1392,7 +1306,6 @@ function handleEvent(mutates session Session, mutates active Transport, methods 
 		arrival(given) then return handleArrival(session, transport: active, methods: methods, arrival: given, streamEnded: streamEnded)
 		output(key, stream, text) then session.finishOutput(key, stream: stream, text: text)
 		debugLine(key, reader, read) then session.debugLineArrived(key, reader: reader, read: read)
-		specAnswered(key, outcome) then session.specAnswered(key, outcome: outcome)
 		tick then session.ticked()
 		debugIdle(gated) then session.debugIdled(gated)
 		stdinEnded(broken) then return endStdinWatch(streamEnded, broken: broken)
@@ -1565,7 +1478,6 @@ function answerToolsCall(mutates session Session, call jsonrpc.Call) returns jso
 	match consumes planned 'planned'
 		child(plan) then return session.start(call.id, tool: name, plan: plan)
 		lookup(code) then return lookupErrorCode(code)
-		spec(ask, deadlineMs) then return session.startSpec(call.id, tool: name, ask: ask, deadlineMs: deadlineMs, registry: specregistry.Registry.canra())
 		debug(ask, deadlineMs) then return session.debugCall(call.id, tool: name, ask: ask, handle: handle, deadlineMs: deadlineMs)
 		refused(problem) then return refusalOf(session, kind: tool.kind, name: name, problem: problem, handle: handle)
 	end 'planned'
@@ -1625,13 +1537,26 @@ function outgoingAnswer(request CallRequest, consumes doc JsonDoc, result JsonNo
 	return OutgoingReply.make(request.owner.clone(), text: jsonrpc.resultResponseText(request.owner.id, doc: held, result: shaped))
 end 'outgoingAnswer'
 
-// childAnswer is the answer to a call whose child has ended: what it wrote and its exit, or that its deadline ended it.
+// childAnswer is the answer to a call whose child has ended: the result that a spec child printed, or what the child wrote and
+// its exit, or that its deadline ended it.
 function childAnswer(call RunningCall, request CallRequest, command ChildCommand, product Product, exitCode Option with ExitInt) returns OutgoingReply
+	let isSpec = command == ChildCommand.spec
+	if isSpec and exitCode.holds(0) 'whole'
+		let printed = relayedResult(call.stdout)
+		if printed.isSome() 'relayed'
+			let result = printed.unwrap()
+			let root = result.root
+			return outgoingAnswer(request, doc: result, result: root)
+		end 'relayed'
+	end 'whole'
 	var doc = JsonDoc.create()
 	var structured = answerOf(request.tool, doc: doc)
 	structured.putText(doc, key: CompilerKey, text: "{call.compiler.path}")
 	let timedOut = call.fate == CallFate.timedOut
-	if timedOut then structured.putText(doc, key: ErrorKey, text: deadlineProblem(request.deadlineMs))
+	if timedOut 'late'
+		let problem = lostSpecReportProblem(request.deadlineMs) if isSpec else deadlineProblem(request.deadlineMs)
+		structured.putText(doc, key: ErrorKey, text: problem)
+	end 'late'
 	match exitCode 'exit'
 		some(code) then structured.putNumber(doc, key: ExitCodeKey, number: code as JsonInt)
 		none then break
@@ -1644,7 +1569,8 @@ function childAnswer(call RunningCall, request CallRequest, command ChildCommand
 	if not answered then structured.putText(doc, key: StdoutKey, text: call.stdout)
 	structured.putText(doc, key: StderrKey, text: call.stderr)
 	if traitsOf(command).printsReport and exitCode.isSome() then putReport(structured, doc: doc, stdout: call.stdout)
-	let badAnswer = asksQuestion and not answered
+	// A spec child that gave no result gave no report.
+	let badAnswer = (isSpec and not timedOut) or (asksQuestion and not answered)
 	if badAnswer then structured.putText(doc, key: ErrorKey, text: "The compiler did not return a {request.tool} report.")
 	let shouldRead = not timedOut and (clean or product.readOnFailure())
 	let read = readProduct(product, callDir: call.callDir) if shouldRead else ProductRead.nothing
@@ -1764,9 +1690,9 @@ function subjectPathOf(subject Subject, callDir Option with FilePath) returns Op
 	end 'subject'
 end 'subjectPathOf'
 
-// A version request uses the path only to choose the compiler. A question carries its path itself.
+// A version request uses the path only to choose the compiler. A question and a spec call carry their path themselves.
 function subjectWordOf(command ChildCommand, subject Option with FilePath) returns Option with String
-	if command == ChildCommand.version or command == ChildCommand.question then return Option.none
+	if command == ChildCommand.version or command == ChildCommand.question or command == ChildCommand.spec then return Option.none
 	return match subject 'subject'
 		some(at) gives Option.some("{at.path}")
 		none gives Option.none
@@ -1931,8 +1857,8 @@ function toolResult(mutates doc JsonDoc, structured JsonNodeId, isError bool) re
 	block.putText(doc, key: "text", text: jsonrpc.writtenNode(doc, root: structured))
 	let written = block.finish(doc)
 	var result = jsonrpc.ObjectBuilder.create()
-	result.putNode("content", node: doc.add(JsonNode.arrayNode([written])))
-	result.putNode("structuredContent", node: structured)
-	result.putBool(doc, key: "isError", flag: isError)
+	result.putNode(ResultContentKey, node: doc.add(JsonNode.arrayNode([written])))
+	result.putNode(ResultStructuredKey, node: structured)
+	result.putBool(doc, key: ResultErrorKey, flag: isError)
 	return result.finish(doc)
 end 'toolResult'

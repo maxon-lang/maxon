@@ -1,0 +1,40 @@
+// A child says that it could not end a program by exiting with 7, and `execute`'s child exits with its program's own code, so
+// the answer holds the code whatever it says, and the server reads nothing of the child's end in it.
+
+let SevenProgramSource = "function main() returns ExitCode\n\treturn 7\nend 'main'\n"
+
+let SevenProgramExitCode = 7
+
+// UnendedTreeWords are what the server writes of a call whose child's tree it could not end.
+let UnendedTreeWords = "could not be ended"
+
+type SevenOutcome
+	var answer as JsonDoc
+	var code as ExitInt
+	var errors as String
+
+	static function make(consumes answer JsonDoc, code ExitInt, consumes errors String) returns SevenOutcome
+		return Self{answer: answer, code: code, errors: errors}
+	end 'make'
+end 'SevenOutcome'
+
+function sevenExecuted(mutates session McpSession) returns SevenOutcome throws McpClientError
+	try session.tryHandshake()
+	try session.trySend(toolCallRequest(2, tool: ExecuteTool, argumentsJson: argumentsOf([textMember("source", value: SevenProgramSource)])))
+	let answer = try session.tryResponse()
+	let code = try session.managed.closeAndWait()
+	let errors = session.managed.errors.text()
+	return SevenOutcome.make(answer, code: code, errors: errors)
+end 'sevenExecuted'
+
+test 'execute answers the exit code of a program that returns 7, and the server says of no tree that it could not be ended'
+	var session = McpSession.start()
+	let outcome = try sevenExecuted(session) otherwise (e) 'failed'
+		throw abortManagedTest(session.managed, reason: e.message())
+	end 'failed'
+	session.managed.finish(false)
+	try Expect.equal(structuredInt(outcome.answer, key: ExitCodeKey), expected: SevenProgramExitCode, message: toolCallText(outcome.answer))
+	try Expect.isTrue(toolCallIsError(outcome.answer), message: toolCallText(outcome.answer))
+	try Expect.isFalse(outcome.errors.contains(UnendedTreeWords), message: "the server wrote: {outcome.errors}")
+	try Expect.equal(outcome.code, expected: 0, message: EndOfInputExitMessage)
+end 'execute answers the exit code of a program that returns 7, and the server says of no tree that it could not be ended'

@@ -1,0 +1,32 @@
+// Run by hand: its length is the server's own end bound, which no case may shorten.
+
+let UnansweringSlotDirName = "mcp-spec-child-unanswering-slot"
+
+// EndedNoSoonerThanMs is the deadline and the bound for an end of a child (toolchild.endBoundMs).
+let EndedNoSoonerThanMs = 12000
+
+let LostReportProblem = "the call ran past its deadline of 1000 ms, and its requests to canra.dev were stopped; its process was ended and its report is lost: spec_outdated tells where each spec stands"
+
+test 'a spec child that answers nothing is ended after the deadline and the bound for an end, and its report is said lost'
+	var meeting = harness.Rendezvous.open()
+	let checkout = stagedSlotCheckout(UnansweringSlotDirName, source: orderedSpecSlot(meeting.port()))
+	var session = McpSession.start()
+	session.handshake()
+	let asked = Clock.nowMs()
+	session.send(toolCallRequest(2, tool: SpecUpdateTool, argumentsJson: shortDeadlineArguments(checkout)))
+	let identity = try tryToldIdentity(meeting) otherwise (e) 'untold'
+		meeting.close()
+		throw abortManagedTest(session.managed, reason: e.message(), cleanupDirs: [harness.testScratchDir().join(UnansweringSlotDirName)])
+	end 'untold'
+	meeting.close()
+	let answer = session.response()
+	let tookMs = Clock.elapsedMs(asked)
+	let ended = harness.endOf(identity)
+	let code = session.close()
+	harness.discardStagedDir(harness.testScratchDir().join(UnansweringSlotDirName))
+	try Expect.isTrue(toolCallIsError(answer), message: toolCallText(answer))
+	try Expect.equal(toolRefusal(answer), expected: LostReportProblem)
+	try Expect.isTrue(tookMs >= EndedNoSoonerThanMs, message: "the child was ended {tookMs} ms after the call, before the deadline and the bound for an end")
+	try Expect.isTrue(ended.isEnded(), message: "the child {identity} is still alive: {ended}")
+	try Expect.equal(code, expected: 0, message: EndOfInputExitMessage)
+end 'a spec child that answers nothing is ended after the deadline and the bound for an end, and its report is said lost'

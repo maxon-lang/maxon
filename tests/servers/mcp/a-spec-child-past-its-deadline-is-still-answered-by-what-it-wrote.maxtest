@@ -1,0 +1,30 @@
+// The child of a spec call holds the call's deadline itself, so what it answers once the deadline has passed is the call's answer.
+
+let LateAnswerSlotDirName = "mcp-spec-child-late-answer-slot"
+
+let ShortSpecDeadlineSeconds = 1 as Count
+
+// PastTheShortDeadlineMs is how long the slot that answers late takes: past the deadline and well short of the bound for an end.
+let PastTheShortDeadlineMs = 1500
+
+let LateRoot = "answered by the slot"
+
+let LateAnswer = "\{\"content\":[\{\"type\":\"text\",\"text\":\"late\"\}],\"structuredContent\":\{\"tool\":\"spec_outdated\",\"root\":\"answered by the slot\",\"specs\":[]\},\"isError\":false\}"
+
+// lateAnsweringSlot writes a whole result once the call's deadline has passed.
+function lateAnsweringSlot() returns String
+	let written = harness.quotedText("{LateAnswer}\n").replace("\{", with: "\\\{").replace("\}", with: "\\\}")
+	return "function main() returns ExitCode\n\tsleep({PastTheShortDeadlineMs})\n\tprint({written})\n\treturn 0\nend 'main'\n"
+end 'lateAnsweringSlot'
+
+function shortDeadlineArguments(checkout FilePath) returns String
+	return argumentsOf([pathMember(checkout), secondsMember(ShortSpecDeadlineSeconds)])
+end 'shortDeadlineArguments'
+
+test 'a spec child that answers after the call\'s deadline is answered by what it wrote'
+	let checkout = stagedSlotCheckout(LateAnswerSlotDirName, source: lateAnsweringSlot())
+	let answer = callTool(SpecOutdatedTool, argumentsJson: shortDeadlineArguments(checkout))
+	harness.discardStagedDir(harness.testScratchDir().join(LateAnswerSlotDirName))
+	try Expect.isFalse(toolCallIsError(answer), message: toolCallText(answer))
+	try Expect.equal(structuredText(answer, key: "root"), expected: LateRoot)
+end 'a spec child that answers after the call\'s deadline is answered by what it wrote'

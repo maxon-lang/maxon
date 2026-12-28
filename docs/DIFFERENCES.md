@@ -2274,12 +2274,11 @@
 - **`dap-server`.** The Debug Adapter Protocol server is `maxon dap`; there is no `dap-server` command (#411).
 - **`mcp-server`.** The MCP server is `maxon mcp`; there is no `mcp-server` command (#407). It has no `--dev` and no `repoRoot`:
   each call's `path` chooses the compiler that answers it (a path inside a checkout of the compiler runs that checkout's compiler,
-  any other path the server's own), so one server serves a checkout whose compiler is rebuilt. Every tool but `lookup_error_code`,
-  the four spec tools (`spec_search`, `spec_add`, `spec_outdated`, `spec_update`) and the `debug_*` tools is a child
-  `maxon <command>`, `check` and `dump_ir` included, so a panic or a deadline answers an error and the server keeps
-  serving, and a deadline or `notifications/cancelled` ends the child's whole process tree. `lookup_error_code` and the spec
-  tools are answered by the server's own code, so a panic in one ends the server; a spec tool's requests run while other calls
-  are answered, and a deadline or `notifications/cancelled` stops them. Calls run at once. It serves protocol revision
+  any other path the server's own), so one server serves a checkout whose compiler is rebuilt. Every tool but `lookup_error_code`
+  and the `debug_*` tools is a child `maxon <command>`, `check`, `dump_ir` and the four spec tools (`spec_search`, `spec_add`,
+  `spec_outdated`, `spec_update`) included, so a panic or a deadline answers an error and the server keeps serving, and a
+  deadline or `notifications/cancelled` ends the child's whole process tree; a spec tool's child keeps its deadline itself and
+  answers what it finished. `lookup_error_code` is answered by the server's own code. Calls run at once. It serves protocol revision
   2026-07-28, and 2025-11-25 too over standard input and output, the skills `writing-maxon` and `canra-specs` as MCP's skills
   extension has them, and each tool with a title, annotations and an output schema. Over `--http` (loopback Streamable HTTP on
   `127.0.0.1` at `/mcp`) it serves 2026-07-28 alone, with no session, calls run concurrently rather than one at a time, and `POST`

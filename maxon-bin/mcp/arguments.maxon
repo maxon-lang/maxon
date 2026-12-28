@@ -1,5 +1,7 @@
 let BuildOutputStem = "program"
 
+let NotAPathProblem = "'path' is not a path"
+
 // The bound of a whole-number argument that only its reader's width bounds.
 let MostWholeArgument = i64.max as JsonInt
 
@@ -43,12 +45,11 @@ type ChildPlan
 	end 'make'
 end 'ChildPlan'
 
-// CallPlan is how a call of a tool runs: a child, an answer of the server's own, a flow of saved specs, a command of the
-// client's debug session, or the problem that refuses it.
+// CallPlan is how a call of a tool runs: a child, an answer of the server's own, a command of the client's debug session, or
+// the problem that refuses it.
 union CallPlan
 	child(plan ChildPlan)
 	lookup(code String)
-	spec(ask SpecAsk, deadlineMs DurationMs)
 	debug(ask DebugAsk, deadlineMs DurationMs)
 	refused(problem String)
 end 'CallPlan'
@@ -76,7 +77,7 @@ function callPlanOf(tool Tool, doc JsonDoc, arguments JsonNodeId) returns CallPl
 		child(command) gives planOf(tool, command: command, doc: doc, arguments: arguments)
 		question(asked) gives questionPlanOf(asked, doc: doc, arguments: arguments)
 		lookupErrorCode gives CallPlan.lookup(textOf(doc, given: arguments, name: CodeArgument))
-		spec(which) gives specPlanOf(which, doc: doc, given: arguments)
+		spec gives specPlanOf(tool, doc: doc, given: arguments)
 		debug(which) gives debugPlanOf(which, doc: doc, given: arguments)
 	end 'kind'
 end 'callPlanOf'
@@ -89,7 +90,7 @@ function planOf(tool Tool, command ChildCommand, doc JsonDoc, arguments JsonNode
 	if hasPath and hasSource then return CallPlan.refused("'{PathArgument}' and '{SourceArgument}' each name what {tool.name} works on: give one")
 	if traitsOf(command).needsSubject and not hasPath and not hasSource then return CallPlan.refused("{tool.name} needs the argument '{PathArgument}' or '{SourceArgument}'")
 	var subject = Subject.unnamed
-	if hasPath then subject = Subject.path(try FilePath.from(textOf(doc, given: arguments, name: PathArgument)) otherwise return CallPlan.refused("'{PathArgument}' is not a path"))
+	if hasPath then subject = Subject.path(try FilePath.from(textOf(doc, given: arguments, name: PathArgument)) otherwise return CallPlan.refused(NotAPathProblem))
 	if hasSource then subject = Subject.source(textOf(doc, given: arguments, name: SourceArgument))
 	let output = outputOf(command, subject: subject, namesOutput: doc.hasChild(arguments, key: OutputArgument))
 	let product = productOf(command, subject: subject, doc: doc, given: arguments)
@@ -99,7 +100,7 @@ end 'planOf'
 // questionPlanOf is how a call that asks the language server a question runs. The child receives the question alone; the
 // parent selects the compiler by the same path and owns the deadline.
 function questionPlanOf(asked commandline.LspQuestion, doc JsonDoc, arguments JsonNodeId) returns CallPlan
-	let path = try FilePath.from(textOf(doc, given: arguments, name: PathArgument)) otherwise return CallPlan.refused("'{PathArgument}' is not a path")
+	let path = try FilePath.from(textOf(doc, given: arguments, name: PathArgument)) otherwise return CallPlan.refused(NotAPathProblem)
 	let question = try questionText(asked, doc: doc, given: arguments) otherwise (problem) 'unreadable'
 		return CallPlan.refused(problem.message())
 	end 'unreadable'
@@ -151,24 +152,31 @@ type CommandTraits
 	var printsReport as bool
 	// runsTests is whether the child runs tests, and so can be asked how many are done (toolchild.testProgressVariable).
 	var runsTests as bool
+	// keepsDeadline is whether the child is given the call's deadline and answers what it finished by then, so that it is ended
+	// only once the deadline and the bound for an end have passed.
+	var keepsDeadline as bool
+	// forwardsExitCode is whether the child, ending by itself, may exit with the code of a program it ran: the program of
+	// `execute`, that of a project file, or the one a build repeats itself with.
+	var forwardsExitCode as bool
 
-	static function make(needsSubject bool, printsReport bool, runsTests bool) returns CommandTraits
-		return Self{needsSubject: needsSubject, printsReport: printsReport, runsTests: runsTests}
+	static function make(needsSubject bool, printsReport bool, runsTests bool, keepsDeadline bool, forwardsExitCode bool) returns CommandTraits
+		return Self{needsSubject: needsSubject, printsReport: printsReport, runsTests: runsTests, keepsDeadline: keepsDeadline, forwardsExitCode: forwardsExitCode}
 	end 'make'
 end 'CommandTraits'
 
 function traitsOf(command ChildCommand) returns CommandTraits
 	return match command 'command'
-		execute or
-		fmt gives CommandTraits.make(true, printsReport: false, runsTests: false)
-		test gives CommandTraits.make(false, printsReport: true, runsTests: true)
-		specTest gives CommandTraits.make(false, printsReport: false, runsTests: true)
-		breakingChanges gives CommandTraits.make(false, printsReport: true, runsTests: false)
+		execute gives CommandTraits.make(true, printsReport: false, runsTests: false, keepsDeadline: false, forwardsExitCode: true)
+		fmt gives CommandTraits.make(true, printsReport: false, runsTests: false, keepsDeadline: false, forwardsExitCode: false)
+		test gives CommandTraits.make(false, printsReport: true, runsTests: true, keepsDeadline: false, forwardsExitCode: true)
+		specTest gives CommandTraits.make(false, printsReport: false, runsTests: true, keepsDeadline: false, forwardsExitCode: false)
+		breakingChanges gives CommandTraits.make(false, printsReport: true, runsTests: false, keepsDeadline: false, forwardsExitCode: false)
 		build or
 		check or
-		dumpIr or
+		dumpIr gives CommandTraits.make(false, printsReport: false, runsTests: false, keepsDeadline: false, forwardsExitCode: true)
 		version or
-		question gives CommandTraits.make(false, printsReport: false, runsTests: false)
+		question gives CommandTraits.make(false, printsReport: false, runsTests: false, keepsDeadline: false, forwardsExitCode: false)
+		spec gives CommandTraits.make(false, printsReport: false, runsTests: false, keepsDeadline: true, forwardsExitCode: false)
 	end 'command'
 end 'traitsOf'
 
@@ -371,5 +379,6 @@ function commandOf(command ChildCommand) returns String
 		version gives commandline.versionCommandName
 		breakingChanges gives commandline.breakingChangesCommandName
 		question gives commandline.lspCommandName
+		spec gives commandline.specCommandName
 	end 'command'
 end 'commandOf'

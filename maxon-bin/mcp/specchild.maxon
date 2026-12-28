@@ -1,0 +1,122 @@
+// The child of a spec tool's call, `maxon spec --call=<json>`: the request that the server writes for it, the flow that the
+// child runs, and the result that the child prints, the call's own, which the server relays.
+
+let RequestDeadlineKey = "deadlineMs"
+
+// SpecChildAnswer is the result that a spec child prints, or that its request is none that this compiler reads.
+export union SpecChildAnswer
+	answered(text String)
+	unreadable
+end 'SpecChildAnswer'
+
+// SpecStep is what a spec child waits for: the end of its flow, or the call's deadline.
+union SpecStep
+	flowed(outcome SpecOutcome)
+	late
+end 'SpecStep'
+
+typealias SpecSteps = Array with Promise with SpecStep
+
+// specRequestText is the request of the call of tool: its deadline, and its arguments as they were given.
+function specRequestText(tool String, deadlineMs DurationMs, doc JsonDoc, arguments JsonNodeId) returns String
+	var request = JsonDoc.create()
+	var fields = jsonrpc.ObjectBuilder.create()
+	fields.putText(request, key: ToolKey, text: tool)
+	let deadline = try deadlineMs as JsonInt otherwise panic("specRequestText: the deadline was checked to be within its range")
+	fields.putNumber(request, key: RequestDeadlineKey, number: deadline)
+	fields.putNode(ParamsArgumentsKey, node: jsonrpc.copyNode(doc, node: arguments, into: request))
+	let root = fields.finish(request)
+	request.root = root
+	return jsonrpc.writtenText(request)
+end 'specRequestText'
+
+// specChild runs the flow that request asks for against registry, and stops it at the call's deadline.
+export function specChild(consumes registry specregistry.Registry, request String) returns SpecChildAnswer
+	let doc = try Json.parse(request) otherwise return SpecChildAnswer.unreadable
+	let name = try doc.getString(doc.root, key: ToolKey) otherwise return SpecChildAnswer.unreadable
+	let given = try doc.getInt(doc.root, key: RequestDeadlineKey) otherwise return SpecChildAnswer.unreadable
+	let deadlineMs = try given as DurationMs otherwise return SpecChildAnswer.unreadable
+	let arguments = try doc.getChild(doc.root, key: ParamsArgumentsKey) otherwise return SpecChildAnswer.unreadable
+	for tool in specTools() 'tools'
+		if tool.name != name then continue 'tools'
+		// The server may be of another version, whose tool takes other arguments.
+		let problem = argumentsProblem(tool, doc: doc, arguments: arguments)
+		if problem.isSome() then return resultText(specFailure(name, problem: problem.unwrap()))
+		let ask = try specAskOf(specToolOf(tool), doc: doc, given: arguments) otherwise (fault) 'refused'
+			return resultText(specFailure(name, problem: fault.message()))
+		end 'refused'
+		return resultText(specAnswerWithin(registry, tool: name, ask: ask, deadlineMs: deadlineMs, late: async deadlineStep(deadlineMs)))
+	end 'tools'
+	return SpecChildAnswer.unreadable
+end 'specChild'
+
+function specToolOf(tool Tool) returns SpecTool
+	return match tool.kind 'kind'
+		spec(which) gives which
+		child or
+		question or
+		lookupErrorCode or
+		debug panic("specToolOf: {tool.name} is no spec tool")
+	end 'kind'
+end 'specToolOf'
+
+// specAnswerWithin is the answer of the call of tool that asks ask, whose flow late, which comes at the call's deadline, stops:
+// the flow then answers what it finished.
+function specAnswerWithin(consumes registry specregistry.Registry, tool String, consumes ask SpecAsk, deadlineMs DurationMs, consumes late Promise with SpecStep) returns jsonrpc.Reply
+	var steps = SpecSteps.create(0)
+	steps.push(async flowStep(registry, ask: ask))
+	steps.push(late)
+	var stoppedAt = Option.none as Option with DurationMs
+	while true 'steps'
+		let at = steps.awaitAny() as Count
+		let step = try steps.remove(at) otherwise panic("specAnswerWithin: a step past those awaited")
+		match consumes await step 'step'
+			flowed(outcome) then return answeredFlow(tool, outcome: outcome, stoppedAt: stoppedAt, rest: steps)
+			late then stoppedAt = Option.some(deadlineMs)
+		end 'step'
+		let flow = try steps.get(0) otherwise panic("specAnswerWithin: the deadline came with no flow to stop")
+		flow.requestCancel()
+	end 'steps'
+end 'specAnswerWithin'
+
+// answeredFlow is the answer of a flow that ended, once the wait for the deadline, where rest still holds it, is ended too.
+function answeredFlow(tool String, consumes outcome SpecOutcome, stoppedAt Option with DurationMs, consumes rest SpecSteps) returns jsonrpc.Reply
+	var waiting = rest
+	while not waiting.isEmpty() 'waiting'
+		let step = waiting.remove(0)
+		step.requestCancel()
+		_ = await step
+	end 'waiting'
+	waiting.dropEmpty()
+	return specReply(tool, outcome: outcome, stoppedAt: stoppedAt)
+end 'answeredFlow'
+
+function flowStep(consumes registry specregistry.Registry, consumes ask SpecAsk) returns SpecStep
+	return SpecStep.flowed(specOutcome(registry, ask: ask))
+end 'flowStep'
+
+function deadlineStep(deadlineMs DurationMs) returns SpecStep
+	sleep(deadlineMs as Milliseconds)
+	return SpecStep.late
+end 'deadlineStep'
+
+// resultText is a tool's result as a spec child prints it.
+function resultText(reply jsonrpc.Reply) returns SpecChildAnswer
+	match reply 'reply'
+		answered(doc, result) then return SpecChildAnswer.answered(jsonrpc.writtenNode(doc, root: result))
+		failed or
+		deferred panic("resultText: a spec call answers a tool's result")
+	end 'reply'
+end 'resultText'
+
+// relayedResult is the document of the result that a spec child printed, none where written holds no whole one.
+function relayedResult(written String) returns Option with JsonDoc
+	let doc = try Json.parse(written) otherwise return Option.none
+	let content = try doc.getChild(doc.root, key: ResultContentKey) otherwise return Option.none
+	let structured = try doc.getChild(doc.root, key: ResultStructuredKey) otherwise return Option.none
+	let isError = try doc.getChild(doc.root, key: ResultErrorKey) otherwise return Option.none
+	if doc.get(content).kind != JsonKind.jsonArray or doc.get(structured).kind != JsonKind.jsonObject or doc.get(isError).kind != JsonKind.jsonBool 'misshaped'
+		return Option.none
+	end 'misshaped'
+	return Option.some(doc)
+end 'relayedResult'

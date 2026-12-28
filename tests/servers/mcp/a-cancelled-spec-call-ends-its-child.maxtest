@@ -1,0 +1,30 @@
+// A cancel of a spec call is an end of its child, by the order, and the call is not answered.
+
+let CancelledSpecSlotDirName = "mcp-spec-child-cancelled-slot"
+
+let CancelledSpecCallId = 2
+
+let AfterSpecCancelId = 3
+
+test 'a cancelled spec call ends its child and is not answered'
+	var meeting = harness.Rendezvous.open()
+	let checkout = stagedSlotCheckout(CancelledSpecSlotDirName, source: orderedSpecSlot(meeting.port()))
+	var session = McpSession.start()
+	session.handshake()
+	session.send(toolCallRequest(CancelledSpecCallId, tool: SpecOutdatedTool, argumentsJson: pathArgument(checkout)))
+	let identity = try tryToldIdentity(meeting) otherwise (e) 'untold'
+		meeting.close()
+		throw abortManagedTest(session.managed, reason: e.message(), cleanupDirs: [harness.testScratchDir().join(CancelledSpecSlotDirName)])
+	end 'untold'
+	meeting.close()
+	session.send(cancelledNotification(CancelledSpecCallId))
+	session.send(methodRequest(AfterSpecCancelId, method: PingMethod))
+	let next = session.response()
+	let ended = harness.endOf(identity)
+	let (code, rest) = session.closeAndReadRest()
+	harness.discardStagedDir(harness.testScratchDir().join(CancelledSpecSlotDirName))
+	try Expect.equal(responseId(next), expected: AfterSpecCancelId, message: "a cancelled call was answered: {Json.stringify(next)}")
+	try Expect.isTrue(ended.isEnded(), message: "the child {identity} of the cancelled call is still alive: {ended}")
+	try Expect.equal(rest, expected: "", message: "the server wrote an answer of the cancelled call")
+	try Expect.equal(code, expected: 0, message: EndOfInputExitMessage)
+end 'a cancelled spec call ends its child and is not answered'
