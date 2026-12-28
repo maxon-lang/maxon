@@ -11014,25 +11014,25 @@ Every call of a C function of a foreign type can fail with it. `crashed`: the wo
 the exception's on Windows and the signal's number on Linux and macOS, where such an answer gives 9.
 `exited`: the library ended the worker during the call; on Linux and macOS the code is 0 to 255. `ended`: the worker had already died, so no
 call was made, or a call that a function of the program's made during this one ended it. `nullPointer`: the function returned null, or set a foreign pointer to null, where the type is no `Option`, or gave null to a function of
-the program's that it calls. `textHoldsZero`: a text the
+the program's that it calls, or `readMemory` was given `ForeignPointer.none`. `textHoldsZero`: a text the
 call lends holds a zero, so C was not called. `tooLarge`: the call needs more of the shared section than it can hold, or
-than the system had the memory for; where it is the text that C returned, or what it gave a function of the program's, C has already run.
+than the system had the memory for; where it is the text that C returned, or what it gave a function of the program's, C has already run; `allocate` and the members that copy bytes fail with it where the number of bytes is past what a call can pass, or the worker has no memory for them.
 `outOfRange`: the function gave a number outside the range of its declared type, as its result, through a parameter that it changes or sets, or
-in a field or an element of one, or as what it gave a function of the program's. A call that fails, by any of these errors, leaves each `mutates` argument as it was and gives no `sets` argument a value. A text is never refused: a `String`
+in a field or an element of one, or as what it gave a function of the program's; or `writeBlock` or `readBlock` reaches past the end of the block. A call that fails, by any of these errors, leaves each `mutates` argument as it was and gives no `sets` argument a value. A text is never refused: a `String`
 keeps the bytes that C gave, UTF-8 or not. `pointerOfAnother`: the call was given a pointer that another foreign value's
-worker gave, so C was not called, or `release` was given what another foreign value keeps, or a function of the program's gave C such a pointer. `callbackEnded`: C called a function of the
+worker gave, so C was not called, or `release` was given what another foreign value keeps, or `freeBlock`, `writeBlock`, `readBlock` or `readMemory` a block or a pointer of another's, or a function of the program's gave C such a pointer. `callbackEnded`: C called a function of the
 program's that was released, or that was given for one call that has returned, and the name is that of the function's type. `protocolBroken`: C called the program back
 from a thread of its own, left a function of the program's by a `longjmp` or an exception, ended a call while a function that was called later
 waited on another fiber, or on another thread than it was called on, or called one that changes what it captured while it ran. Each of these two ends the worker, and so does each of the others where it is of
 what C gave a function of the program's or got from it: the name is then that of the function's type, but in `tooLarge`, which names the C function. `callbacksFull`: the value has given C 1,024 functions, as many as it
 can, so C was not called. `deadlinePassed`: the call spent the [deadline](LANGUAGE_REFERENCE.md#deadlines) of its value waiting for C, and the
-worker was ended. `keep` and `release` of a foreign value fail with `ForeignError` too.
+worker was ended. `keep`, `release` and the members about [memory that C keeps](LANGUAGE_REFERENCE.md#memory-that-c-keeps) of a foreign value fail with `ForeignError` too.
 
 ### ForeignPointer
 
 An address of C's, as a `void *` parameter takes it and a field of a record holds it. It implements `Equatable`. A C function that returns one gives it,
 and so does `pointer()` of a foreign pointer. A program passes it on, compares it and copies it with `clone()`, and cannot read the address,
-which means nothing outside the worker it came from. `none` and a pointer that `constant` makes belong to every worker.
+which means nothing outside the worker it came from; `value.readMemory(pointer, count: n)` of that value has the worker copy what lies there. `none` and a pointer that `constant` makes belong to every worker.
 
 | Member | Returns | Description |
 |--------|---------|-------------|
@@ -11048,6 +11048,16 @@ which means nothing outside the worker it came from. `none` and a pointer that `
 | Method | Returns | Description |
 |--------|---------|-------------|
 | `pointer()` | `ForeignPointer` | The address that C calls the function by, as an argument of a C function or in a field of a record. A call by it after the release fails with `ForeignError.callbackEnded`. |
+
+### ForeignBlock
+
+A block of a foreign value's worker, [memory that C keeps](LANGUAGE_REFERENCE.md#memory-that-c-keeps). `value.allocate(bytes)`
+gives one, `value.writeBlock` and `value.readBlock` copy bytes to and from it, and `value.freeBlock(block)` ends it, and one that is
+left over does not compile (`E3919`).
+
+| Method | Returns | Description |
+|--------|---------|-------------|
+| `pointer()` | `ForeignPointer` | The address of the block, as an argument of a C function or in a field of a record. C may not use it once the block is freed. |
 
 ### ForeignOpenError
 

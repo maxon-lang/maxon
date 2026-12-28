@@ -1,0 +1,165 @@
+// A block is memory of the worker's own that C may keep between calls. It begins as zeros, though the memory had other bytes before.
+// The program writes and reads it, C gets its address, and what C keeps a pointer into, as `strtok` does, a later call reads as the
+// program wrote it meanwhile. A block of no bytes is a block too, and no other block has its address.
+// with: foreigners
+// unsupported-targets: wasm32-wasi
+// native-only: foreignLibrary
+//> a new block: 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+//> C's length of what the program wrote: 10
+//> the first word: alpha
+//> the second, which the program changed after the first: GAMMA
+//> the block: 97 108 112 104 97 0 71 65 77 77 65 0
+//> C wrote: AAAha, and copied: AAAha
+//> after a block that had other bytes, zeros alone: true
+//> no bytes: 0 and a pointer: true, of its own: true
+//> a large one: 300000 bytes came back: true
+
+#if os(Windows)
+	let library = "ucrtbase.dll"
+#elseif os(macOS)
+	let library = "/usr/lib/libSystem.B.dylib"
+#else
+	let library = "libc.so.6"
+#endif
+
+foreign type Crt has library library
+	foreign function strtok(text ForeignPointer, delimiters String) returns ForeignPointer
+	foreign function strlen(text ForeignPointer) returns CSize
+	foreign function memset(target ForeignPointer, value CInt, count CSize) returns ForeignPointer
+	foreign function memcpy(to ForeignPointer, from ForeignPointer, bytes CSize) returns ForeignPointer
+end 'Crt'
+
+let letterA = 0x41 as CInt
+
+let otherByte = 0xAA as CInt
+
+let textBytes = 16 as Count
+
+let usedBytes = 4096 as Count
+
+let largeBytes = 300000 as Count
+
+let largePeriod = 251 as Count
+
+function listed(bytes ByteArray) returns String
+	var text = ""
+	for (i, byte) in bytes.enumerated() 'bytes'
+		text = "{byte}" if i == 0 else "{text} {byte}"
+	end 'bytes'
+	return text
+end 'listed'
+
+function zerosAlone(bytes ByteArray) returns bool
+	for byte in bytes 'bytes'
+		if byte != 0 then return false
+	end 'bytes'
+	return true
+end 'zerosAlone'
+
+function words(mutates c Crt, block ForeignBlock, copy ForeignBlock) throws ForeignError
+	print("a new block: {listed(try c.readBlock(block, at: 0, count: textBytes))}\n")
+	try c.writeBlock(block, at: 0, bytes: "alpha,beta".toByteArray())
+	print("C's length of what the program wrote: {try c.strlen(block.pointer())}\n")
+	let first = try c.strtok(block.pointer(), delimiters: ",")
+	print("the first word: {String.from(try c.readMemory(first, count: 5))}\n")
+	try c.writeBlock(block, at: 6, bytes: "GAMMA".toByteArray())
+	let second = try c.strtok(ForeignPointer.none, delimiters: ",")
+	let length = try c.strlen(second) as Count
+	print("the second, which the program changed after the first: {String.from(try c.readMemory(second, count: length))}\n")
+	print("the block: {listed(try c.readBlock(block, at: 0, count: 12))}\n")
+	_ = try c.memset(block.pointer(), value: letterA, count: 3)
+	_ = try c.memcpy(copy.pointer(), from: block.pointer(), bytes: 5)
+	let written = String.from(try c.readBlock(block, at: 0, count: 5))
+	print("C wrote: {written}, and copied: {String.from(try c.readBlock(copy, at: 0, count: 5))}\n")
+end 'words'
+
+function twoBlocks(mutates c Crt) throws ForeignError
+	let block = try c.allocate(textBytes)
+	let copy = try c.allocate(textBytes) otherwise (e) 'unallocated'
+		try c.freeBlock(block)
+		throw e
+	end 'unallocated'
+	try words(c, block: block, copy: copy) otherwise (e) 'failed'
+		print("failed: {callText(e)}\n")
+	end 'failed'
+	try c.freeBlock(copy) otherwise (e) 'kept'
+		print("not freed: {callText(e)}\n")
+	end 'kept'
+	try c.freeBlock(block)
+end 'twoBlocks'
+
+function filled(mutates c Crt, block ForeignBlock) throws ForeignError
+	_ = try c.memset(block.pointer(), value: otherByte, count: usedBytes as CSize)
+end 'filled'
+
+function shownZeros(mutates c Crt, block ForeignBlock) throws ForeignError
+	print("after a block that had other bytes, zeros alone: {zerosAlone(try c.readBlock(block, at: 0, count: usedBytes))}\n")
+end 'shownZeros'
+
+function zeroed(mutates c Crt) throws ForeignError
+	let used = try c.allocate(usedBytes)
+	try filled(c, block: used) otherwise (e) 'unfilled'
+		print("failed: {callText(e)}\n")
+	end 'unfilled'
+	try c.freeBlock(used)
+	let again = try c.allocate(usedBytes)
+	try shownZeros(c, block: again) otherwise (e) 'unshown'
+		print("failed: {callText(e)}\n")
+	end 'unshown'
+	try c.freeBlock(again)
+end 'zeroed'
+
+function noBytes(mutates c Crt, none ForeignBlock, other ForeignBlock) throws ForeignError
+	try c.writeBlock(none, at: 0, bytes: ByteArray.create(0))
+	let read = try c.readBlock(none, at: 0, count: 0)
+	print("no bytes: {read.count()} and a pointer: {none.pointer() != ForeignPointer.none}, of its own: {none.pointer() != other.pointer()}\n")
+end 'noBytes'
+
+function empty(mutates c Crt) throws ForeignError
+	let none = try c.allocate(0)
+	let other = try c.allocate(0) otherwise (e) 'unallocated'
+		try c.freeBlock(none)
+		throw e
+	end 'unallocated'
+	try noBytes(c, none: none, other: other) otherwise (e) 'failed'
+		print("failed: {callText(e)}\n")
+	end 'failed'
+	try c.freeBlock(other) otherwise (e) 'kept'
+		print("not freed: {callText(e)}\n")
+	end 'kept'
+	try c.freeBlock(none)
+end 'empty'
+
+function cameBack(mutates c Crt, block ForeignBlock) throws ForeignError
+	var written = ByteArray.create(0)
+	for i in 0 upto largeBytes 'bytes'
+		written.push((i mod largePeriod) as Byte)
+	end 'bytes'
+	try c.writeBlock(block, at: 0, bytes: written)
+	let read = try c.readBlock(block, at: 0, count: largeBytes)
+	print("a large one: {read.count()} bytes came back: {read == written}\n")
+end 'cameBack'
+
+function large(mutates c Crt) throws ForeignError
+	let block = try c.allocate(largeBytes)
+	try cameBack(c, block: block) otherwise (e) 'failed'
+		print("failed: {callText(e)}\n")
+	end 'failed'
+	try c.freeBlock(block)
+end 'large'
+
+function all(mutates c Crt) throws ForeignError
+	try twoBlocks(c)
+	try zeroed(c)
+	try empty(c)
+	try large(c)
+end 'all'
+
+function main() returns ExitCode
+	var c = try Crt.open() otherwise panic("a worker did not start")
+	try all(c) otherwise (e) 'failed'
+		print("failed: {callText(e)}\n")
+	end 'failed'
+	c.close()
+	return 0
+end 'main'

@@ -5,7 +5,7 @@ end 'keeperSource'
 
 test 'completion on a library value offers what the compiler supplies, and on a kept function its pointer'
 	let supplied = try completionLabelsFor(keeperSource("c."), line: 10, character: 3, after: "`c.`")
-	try assertCompletionOffersEach(supplied, wanted: ["abs", "close", "lastError", "keep", "release", "missingFunctions", "setDeadline"], after: "`c.`")
+	try assertCompletionOffersEach(supplied, wanted: ["abs", "close", "lastError", "keep", "release", "missingFunctions", "setDeadline", "allocate", "freeBlock", "writeBlock", "readBlock", "readMemory"], after: "`c.`")
 	let kept = try completionLabelsFor(keeperSource("held."), line: 10, character: 6, after: "`held.`")
 	try assertCompletionOffersEach(kept, wanted: ["pointer"], after: "`held.`")
 	try Expect.isFalse(kept.contains("ended"), message: "the end of a kept function is the library value's to make, so its own method is not offered")
@@ -17,6 +17,21 @@ test 'hover on keep and on release shows what they take, give and throw'
 	let release = try hoverRendering(keeperSource("print(\"\")"), line: 11, character: 9)
 	try Expect.contains(release, needle: "function release(mutates self, consumes kept Kept with F) uses F throws ForeignError", message: "the declaration of release. It rendered: {release}")
 end 'hover on keep and on release shows what they take, give and throw'
+
+test 'completion on a block offers its pointer alone'
+	let block = try completionLabelsFor(keeperSource("let b = try c.allocate(8)\n\tb."), line: 11, character: 3, after: "`b.`")
+	try assertCompletionOffersEach(block, wanted: ["pointer"], after: "`b.`")
+	try Expect.isFalse(block.contains("ended"), message: "the end of a block is the library value's to make, so its own method is not offered")
+end 'completion on a block offers its pointer alone'
+
+test 'hover on the members about memory shows what they take, give and throw'
+	let allocate = try hoverRendering(keeperSource("try c.freeBlock(try c.allocate(8))"), line: 10, character: 24)
+	try Expect.contains(allocate, needle: "function allocate(mutates self, bytes Count) returns ForeignBlock throws ForeignError", message: "the declaration of allocate. It rendered: {allocate}")
+	let free = try hoverRendering(keeperSource("try c.freeBlock(try c.allocate(8))"), line: 10, character: 8)
+	try Expect.contains(free, needle: "function freeBlock(mutates self, consumes block ForeignBlock) throws ForeignError", message: "the declaration of freeBlock. It rendered: {free}")
+	let read = try hoverRendering(keeperSource("_ = try c.readMemory(held.pointer(), count: 1)"), line: 10, character: 13)
+	try Expect.contains(read, needle: "function readMemory(mutates self, pointer ForeignPointer, count: Count) returns ByteArray throws ForeignError", message: "the declaration of readMemory. It rendered: {read}")
+end 'hover on the members about memory shows what they take, give and throw'
 
 test 'hover on missingFunctions shows what it gives and throws'
 	let missing = try hoverRendering(keeperSource("_ = try c.missingFunctions()"), line: 10, character: 13)

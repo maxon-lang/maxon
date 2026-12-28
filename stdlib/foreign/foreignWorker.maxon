@@ -115,12 +115,41 @@
 					names.push(__Builtins.foreignResultText(worker))
 					continue 'functions'
 				end 'absent'
-				// The library called the program back while no call of C's ran.
-				if answer == WorkerStatus.notStarted then throw ForeignError.protocolBroken
-				try held(worker, status: status, cName: cName)
+				try requestHeld(worker, status: status, cName: cName)
 			end 'functions'
 			return names
 		end 'missing'
+
+		/// The address of `bytes` bytes of zeroed memory of the worker's own, for the member `cName`.
+		public static function allocate(worker Count, bytes Count, cName String) returns FullRangeInt throws ForeignError
+			try requestHeld(worker, status: __Builtins.foreignAllocate(worker, bytes), cName: cName)
+			return __Builtins.foreignAddress(worker)
+		end 'allocate'
+
+		/// Free the block at `address`, for the member `cName`. A worker that has ended has nothing of it left, and this then does not
+		/// fail.
+		public static function freeBlock(worker Count, address FullRangeInt, cName String) throws ForeignError
+			let status = __Builtins.foreignFree(worker, address)
+			if statusOf(status) == WorkerStatus.ended then return
+			try requestHeld(worker, status: status, cName: cName)
+		end 'freeBlock'
+
+		/// Copy `bytes` into the block of `length` bytes at `address`, from the offset `at`, for the member `cName`.
+		public static function writeBlock(worker Count, address FullRangeInt, length Count, at Count, bytes ByteArray, cName String) throws ForeignError
+			try requireInBlock(length, at: at, count: bytes.count() as Count, cName: cName)
+			try requestHeld(worker, status: __Builtins.foreignMemoryWrite(worker, address, at, bytes), cName: cName)
+		end 'writeBlock'
+
+		/// A copy of the `count` bytes from the offset `at` of the block of `length` bytes at `address`, for the member `cName`.
+		public static function readBlock(worker Count, address FullRangeInt, length Count, at Count, count Count, cName String) returns ByteArray throws ForeignError
+			try requireInBlock(length, at: at, count: count, cName: cName)
+			return try copiedMemory(worker, address: address, at: at, count: count, cName: cName)
+		end 'readBlock'
+
+		/// A copy of the `count` bytes at `address`, for the member `cName`.
+		public static function readMemory(worker Count, address FullRangeInt, count Count, cName String) returns ByteArray throws ForeignError
+			return try copiedMemory(worker, address: address, at: 0, count: count, cName: cName)
+		end 'readMemory'
 
 		/// What the last call left.
 		public static function lastCall(worker Count) returns ForeignLastError

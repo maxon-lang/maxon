@@ -1,5 +1,5 @@
 // A standard library that is not what the compiler reads: one whose ForeignPointer lacks a declaration or a field, has
-// another, or writes one as another type, one whose __ForeignWorker lacks a function or has one in another shape, and one with
+// another, or writes one as another type, one with no Kept or ForeignBlock or other fields in one, one whose __ForeignWorker lacks a function or has one in another shape, and one with
 // a file that does not parse.
 
 let comparesConstant = "function main() returns ExitCode\n\tlet made = ForeignPointer.constant(-1)\n\treturn 0 if made == ForeignPointer.none else 1\nend 'main'\n"
@@ -8,9 +8,9 @@ let unreadFields = "the compiler reads the fields 'worker' and 'address' of 'For
 
 let unreadRange = "'ForeignPointer.constant' takes the numbers of 'ConstantAddress', and the standard library's module 'foreign' declares no range of integers of that name"
 
-// callsForeign is a program whose foreign type has a C function for each way a value crosses, so that a compile that lowers it
-// calls the functions of __ForeignWorker.
-let callsForeign = "typealias Visit = function(mutates Total, CInt) returns CInt\n\ntype Cell\n\texport var held as CInt\n\n\tstatic function make() returns Self\n\t\treturn Self\{held: 0\}\n\tend 'make'\nend 'Cell'\n\nforeign type Total has library \"total\"\n\tforeign function name() returns String\n\tforeign function maybe(text String) returns Option with String\n\tforeign function wide(text WideText) returns CInt\n\tforeign function moved(mutates at Cell)\n\tforeign function address(given ForeignPointer) returns ForeignPointer\n\tforeign function visit(each Visit) returns CInt\nend 'Total'\n\nfunction main() returns ExitCode\n\tvar total = try Total.open() otherwise return 1\n\ttotal.close()\n\treturn 0\nend 'main'\n"
+// callsForeign is a program whose foreign type has a C function for each way a value crosses, and which uses its members about memory,
+// so that a compile that lowers it calls the functions of __ForeignWorker.
+let callsForeign = "typealias Visit = function(mutates Total, CInt) returns CInt\n\ntype Cell\n\texport var held as CInt\n\n\tstatic function make() returns Self\n\t\treturn Self\{held: 0\}\n\tend 'make'\nend 'Cell'\n\nforeign type Total has library \"total\"\n\tforeign function name() returns String\n\tforeign function maybe(text String) returns Option with String\n\tforeign function wide(text WideText) returns CInt\n\tforeign function moved(mutates at Cell)\n\tforeign function address(given ForeignPointer) returns ForeignPointer\n\tforeign function visit(each Visit) returns CInt\nend 'Total'\n\nfunction main() returns ExitCode\n\tvar total = try Total.open() otherwise return 1\n\tlet block = try total.allocate(1) otherwise panic(\"no block\")\n\ttry total.writeBlock(block, at: 0, bytes: \"a\".toByteArray()) otherwise ignore\n\t_ = try total.readBlock(block, at: 0, count: 1) otherwise panic(\"unread\")\n\t_ = try total.readMemory(block.pointer(), count: 1) otherwise panic(\"unread\")\n\ttry total.freeBlock(block) otherwise ignore\n\ttotal.close()\n\treturn 0\nend 'main'\n"
 
 // foreignLibraryPath is the path of the checkout's file of the library's module `foreign`, as a compile reads it.
 function foreignLibraryPath(file String) returns String
@@ -211,10 +211,25 @@ type OtherShape
 			pointerOfAnother gives Self.make("pointerOfAnother(cName String) returns ForeignError", instead: "pointerOfAnother(cName String) returns ForeignError throws ForeignError")
 			missing gives Self.make("returns StringArray throws", instead: "returns String throws")
 			lastCall gives Self.make("returns ForeignLastError", instead: "returns ForeignError")
+			allocate gives Self.make("allocate(worker Count, bytes Count, cName String)", instead: "allocate(worker Count, bytes String, cName String)")
+			freeBlock gives Self.make("freeBlock(worker Count, address FullRangeInt, cName String)", instead: "freeBlock(worker Count, address String, cName String)")
+			writeBlock gives Self.make("at Count, bytes ByteArray, cName String)", instead: "at Count, bytes String, cName String)")
+			readBlock gives Self.make("at Count, count Count, cName String) returns ByteArray", instead: "at Count, count Count, cName String) returns String")
+			readMemory gives Self.make("readMemory(worker Count, address FullRangeInt,", instead: "readMemory(worker Count, address String,")
 			deadlineSet gives Self.make("deadlineSet(worker Count, deadline WaitDeadline)", instead: "deadlineSet(worker Count, consumes deadline WaitDeadline)")
 		end 'member'
 	end 'of'
 end 'OtherShape'
+
+test 'a standard library whose Kept or ForeignBlock is missing, or has other fields than the compiler writes, is refused'
+	for (file, hold, word) in [("kept.maxon", "Kept", "binding"), ("block.maxon", "ForeignBlock", "length")] 'holds'
+		let written = foreignLibraryText(file)
+		let renamed = altered(altered(written, from: "public type {hold}", to: "public type Renamed"), from: "end '{hold}'", to: "end 'Renamed'")
+		mustRefuseOnce(saidBeside(file, text: renamed, program: callsForeign, lowers: true), code: "E3011", wanted: ["'{hold}'", "declares no type of that name"], label: "no {hold}")
+		let more = altered(written, from: "\tlet {word} as Count\n", to: "\tlet {word} as Count\n\tlet extra = 0 as Count\n")
+		mustRefuseOnce(saidBeside(file, text: more, program: callsForeign, lowers: true), code: "E3018", wanted: ["'address' and '{word}' of '{hold}'"], label: "a third field of {hold}")
+	end 'holds'
+end 'a standard library whose Kept or ForeignBlock is missing, or has other fields than the compiler writes, is refused'
 
 test 'a standard library with no __ForeignWorker, or without a function of it that the compiler calls, is refused'
 	let worker = foreignLibraryText("foreignWorker.maxon")

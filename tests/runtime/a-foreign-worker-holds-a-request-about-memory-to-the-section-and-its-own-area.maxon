@@ -1,0 +1,114 @@
+// A foreign library's worker holds every number of a request about memory to its bounds before it counts with it: a write copies
+// bytes of the request's own area alone, so a source or a count that is past it ends the worker with the code of a start that was
+// refused, as a request of a kind that no program makes does. An allocation and a read of more than the section holds are too large,
+// and the worker goes on. What a library did may have changed a request after the program wrote it, as each case here does by hand.
+// with: runtime/foreigners
+// with: runtime/members
+// unsupported-targets: wasm32-wasi
+// model-gap: files
+// expect-stderr: maxon: a foreign library's worker met a request that the program does not make
+//> as the program wrote it: written
+//> a count past the area: exited 127
+//> a count that wraps round: exited 127
+//> a source that is no block of the request: exited 127
+//> a kind that no program makes: exited 127
+//> an allocation past the section: the status 3, then written
+//> a read past the section: the status 3, then written
+
+#if os(Windows) or os(Linux) or os(macOS)
+	#if os(Windows)
+		let cLibrary = "ucrtbase.dll"
+	#elseif os(macOS)
+		let cLibrary = "/usr/lib/libSystem.B.dylib"
+	#else
+		let cLibrary = "libc.so.6"
+	#endif
+
+	let written = "maxon"
+
+	let writtenBytes = 5 as Count
+
+	let allocationBytes = 64 as Count
+
+	let unknownKind = 99 as Count
+
+	// Change is what a case changes of a write, after the program wrote it and before the worker reads it.
+	union Change
+		nothing
+		// An argument word.
+		word(index Count, value Count)
+		// The write is posted with no place, so that its source is the word that the program wrote there.
+		unplaced
+		kind(of Count)
+	end 'Change'
+
+	function allocatedIn(worker Count) returns Count
+		done(worker, status: foreignAllocate(worker, bytes: allocationBytes), step: "the allocation")
+		return foreignResult(worker)
+	end 'allocatedIn'
+
+	// writing writes the text at an address of the worker's, changed as a case says, and says how it went.
+	function writing(worker Count, address Count, change Change) returns String
+		done(worker, status: foreignBegin(worker, arguments: 3, places: 1), step: "the begin of a write")
+		done(worker, status: foreignText(worker, at: argumentAt(2), text: written), step: "the block of a write")
+		foreignWord(worker, at: argumentAt(0), value: address)
+		foreignWord(worker, at: argumentAt(1), value: writtenBytes)
+		var kind = foreignKindWrite
+		match change 'change'
+			nothing then break 'change'
+			word(index, value) then foreignWord(worker, at: argumentAt(index), value: value)
+			unplaced then foreignRequestSet(worker, offset: foreignRequestPlacesOffset, value: 0)
+			kind(of) then kind = of
+		end 'change'
+		let status = foreignAsked(worker, kind: kind, index: 0)
+		if status != foreignOk then return endingName(worker, status: status)
+		return readBack(worker, address: address)
+	end 'writing'
+
+	function readBack(worker Count, address Count) returns String
+		done(worker, status: foreignMemoryRead(worker, address: address, at: 0, count: writtenBytes), step: "the read back")
+		let read = fieldAt(foreignAreaOf(worker), offset: foreignRequested(worker))
+		let bytes = __Raw.stringBytes(written)
+		for i in 0 upto writtenBytes 'bytes'
+			if __Raw.loadByte(read, offset: i) != __Raw.loadByte(bytes, offset: i) then return "other bytes at {i}"
+		end 'bytes'
+		return "written"
+	end 'readBack'
+
+	function afterWrite(change Change) returns String
+		let worker = workerOf(cLibrary)
+		let address = allocatedIn(worker)
+		let given = writing(worker, address: address, change: change)
+		foreignClose(worker)
+		return given
+	end 'afterWrite'
+
+	function afterTooMuch(allocates bool) returns String
+		let worker = workerOf(cLibrary)
+		let address = allocatedIn(worker)
+		let status = foreignAllocate(worker, bytes: foreignSectionBytes) if allocates else foreignMemoryRead(worker, address: address, at: 0, count: foreignSectionBytes)
+		let after = writing(worker, address: address, change: Change.nothing)
+		foreignClose(worker)
+		return "the status {status}, then {after}"
+	end 'afterTooMuch'
+
+	function harness() returns ExitCode
+		let most = 0xFFFFFFFFFFFFFFFF as Count
+		print("as the program wrote it: {afterWrite(Change.nothing)}\n")
+		print("a count past the area: {afterWrite(Change.word(1, value: foreignAreaBytes))}\n")
+		print("a count that wraps round: {afterWrite(Change.word(1, value: most))}\n")
+		print("a source that is no block of the request: {afterWrite(Change.unplaced)}\n")
+		print("a kind that no program makes: {afterWrite(Change.kind(unknownKind))}\n")
+		print("an allocation past the section: {afterTooMuch(true)}\n")
+		print("a read past the section: {afterTooMuch(false)}\n")
+		return 0
+	end 'harness'
+#else
+	function harness() returns ExitCode
+		panic("this target has no foreign library's worker")
+	end 'harness'
+#endif
+
+function main() returns ExitCode
+	return harness()
+end 'main'

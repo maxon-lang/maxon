@@ -1,0 +1,105 @@
+// A function that C calls may use every member about memory of the value that C was called on: a block of its own is allocated,
+// written, read and freed within a callback, one of the caller's is written there, a failure of one stays in the callback, and what
+// the call around it lent C is as C left it.
+// with: foreigners
+// unsupported-targets: wasm32-wasi
+// native-only: foreignLibrary
+//> sorted: 1 2 3 4 5 6 7 8, each comparison used memory: true
+//> the caller's block: 200 200 200 200
+
+#if os(Windows)
+	let library = "ucrtbase.dll"
+#elseif os(macOS)
+	let library = "/usr/lib/libSystem.B.dylib"
+#else
+	let library = "libc.so.6"
+#endif
+
+typealias CIntArray = Array with CInt
+
+type Cell
+	export let value as CInt
+end 'Cell'
+
+typealias Compare = function(mutates Crt, Cell, Cell) returns CInt
+
+typealias Tally = int(0 to u32.max)
+
+foreign type Crt has library library
+	export var comparisons as Tally
+	export var right as Tally
+	foreign function qsort(mutates values CIntArray, count CSize, width CSize, compare Compare)
+end 'Crt'
+
+let largeBytes = 100000 as Count
+
+let callersBytes = 4 as Count
+
+let callersByte = 200 as Byte
+
+function filledWith(byte Byte, bytes Count) returns ByteArray
+	var out = ByteArray.create(0)
+	for _ in 0 upto bytes 'bytes'
+		out.push(byte)
+	end 'bytes'
+	return out
+end 'filledWith'
+
+function heldWell(mutates c Crt, block ForeignBlock, byte Byte) returns bool throws ForeignError
+	let written = filledWith(byte, bytes: largeBytes)
+	try c.writeBlock(block, at: 0, bytes: written)
+	let back = try c.readBlock(block, at: 0, count: largeBytes)
+	let first = try c.readMemory(block.pointer(), count: 1)
+	try c.writeBlock(block, at: largeBytes, bytes: first) otherwise (e) 'past'
+		return back == written and first == filledWith(byte, bytes: 1) and callText(e) == "outOfRange(writeBlock)"
+	end 'past'
+	return false
+end 'heldWell'
+
+function used(mutates c Crt, byte Byte) returns bool
+	let block = try c.allocate(largeBytes) otherwise return false
+	let right = try heldWell(c, block: block, byte: byte) otherwise false
+	try c.freeBlock(block) otherwise return false
+	return right
+end 'used'
+
+function ordering(mutates c Crt, callers ForeignBlock, a Cell, b Cell) returns CInt
+	c.comparisons = try c.comparisons + 1 otherwise c.comparisons
+	try c.writeBlock(callers, at: 0, bytes: filledWith(callersByte, bytes: callersBytes)) otherwise return 0
+	if used(c, byte: try a.value as Byte otherwise return 0) 'held'
+		c.right = try c.right + 1 otherwise c.right
+	end 'held'
+	return -1 if a.value < b.value else 1
+end 'ordering'
+
+function shown(bytes ByteArray) returns String
+	var text = ""
+	for byte in bytes 'bytes'
+		text = "{text} {byte}"
+	end 'bytes'
+	return text
+end 'shown'
+
+function sorted(mutates c Crt, callers ForeignBlock) throws ForeignError
+	var values = [5, 2, 8, 1, 7, 3, 6, 4] as CIntArray
+	try c.qsort(values, count: 8, width: 4, compare: function(m, a, b) gives ordering(m, callers: callers, a: a, b: b))
+	var text = ""
+	for value in values 'values'
+		text = "{text} {value}"
+	end 'values'
+	print("sorted:{text}, each comparison used memory: {c.comparisons > 0 and c.right == c.comparisons}\n")
+	print("the caller's block:{shown(try c.readBlock(callers, at: 0, count: callersBytes))}\n")
+end 'sorted'
+
+function main() returns ExitCode
+	var c = try Crt.open(0, right: 0) otherwise panic("a worker did not start")
+	let callers = try c.allocate(callersBytes) otherwise panic("no block")
+	try sorted(c, callers: callers) otherwise (e) 'failed'
+		print("failed: {callText(e)}\n")
+	end 'failed'
+	try c.freeBlock(callers) otherwise (e) 'kept'
+		print("not freed: {callText(e)}\n")
+	end 'kept'
+	c.close()
+	return 0
+end 'main'

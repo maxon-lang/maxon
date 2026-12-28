@@ -1,0 +1,256 @@
+// The members about memory of a foreign value whose worker answers with random words give an error or a value, and exactly the one
+// that the words say: 400 rounds of an allocation, a write, a read of the block, a read at its pointer and a free, from a fixed seed.
+// No worker answers: the record of one is made by hand, its section is the test's, and each reply is there before its request. On
+// Windows the event of a reply is always set, and the section is a reserve of which only what a request needs is committed, so that a
+// read past it faults and ends the test. Elsewhere the record is of a worker that has ended, and the test wakes the program in its
+// place by a byte in a socket of its own. A reply with the number of another request, or with a status that no reply to such a request
+// has, fails as a crash. What is read has the length that was asked for, whatever length the reply says, and the bytes that lie where
+// the request's area ends. A block whose address the worker made up is freed as any other, and a request that fails leaves the record
+// of no request behind.
+// with: runtime/foreigners
+// with: runtime/members
+// with: foreigners
+// unsupported-targets: wasm32-wasi
+// model-gap: files
+//> the seed of the replies: 2685821657736338717
+//> 400 rounds gave what the replies said: true
+//> each way that a reply can end a request was met: true
+//> each request left the worker with no request of its own: true
+
+#if os(Windows) or os(Linux) or os(macOS)
+	// Answers is the foreign type of the requests. Its value here is a box that the test makes: the word of its worker, and then the fields.
+	foreign type Answers has library "none.dll"
+		// The worker's record, the state of the draws, the ways out that were met and how many replies were not told as they say.
+		let record as Count
+		var state as RandomBits
+		var met as Count
+		var strayed as Count
+		var held as Count
+	end 'Answers'
+
+	let boxWords = 6 as Count
+
+	let rounds = 400 as Count
+
+	let seed = 0x2545F4914F6CDD1D as RandomBits
+
+	let blockBytes = 512 as Count
+
+	// The bytes of the section that are random before the first request, in which what is read lies.
+	let filledBytes = 4096 as Count
+
+	// WayOut is how a request ended.
+	enum WayOut
+		wrong
+		value
+		crash
+		tooLarge
+	end 'WayOut'
+
+	// The bit of each way out but wrong.
+	let everyWayOut = 0xE as Count
+
+	// Reply is what the next reply says, and what a member is to tell of it.
+	type Reply
+		let way as WayOut
+		let text as String
+
+		static function of(way WayOut, text String) returns Self
+			return Self{way: way, text: text.clone()}
+		end 'of'
+	end 'Reply'
+
+	// drawnSleep is a word of a side: one of those that a side writes, or a random one.
+	function drawnSleep(choice Count) returns Count
+		let side = choice mod 4
+		return side if side <= foreignSideWoken else choice
+	end 'drawnSleep'
+
+	// replied writes a reply to the next request of the record, of the member of a name, and says what the member is to tell of it.
+	function replied(mutates c Answers, member String) returns Reply
+		let record = c.record
+		let view = __Raw.loadWord(record, offset: foreignView)
+		let numbers = drawn(c.state)
+		let statuses = drawn(numbers)
+		let words = drawn(statuses)
+		let lengths = drawn(words)
+		c.state = lengths
+		let next = __Raw.wrappingAdd(__Raw.loadWord(record, offset: foreignLastNumber), right: 1)
+		let numbered = numbers mod 16 > 1
+		let other = numbers as Count if numbers mod 16 == 0 else __Raw.wrappingSub(next, right: 1)
+		__Raw.storeWord(view, offset: foreignReplyNumberOffset, value: next if numbered else other)
+		let choice = (statuses / 8 mod 12) as Count
+		let status = choice if statuses mod 4 == 0 else foreignOk
+		__Raw.storeWord(view, offset: foreignStatusOffset, value: status)
+		__Raw.storeWord(view, offset: foreignResultOffset, value: words as Count)
+		__Raw.storeWord(view, offset: foreignTextBytesOffset, value: lengths as Count)
+		__Raw.storeWord(view, offset: foreignReplyErrorOffset, value: words as Count)
+		__Raw.storeWord(view, offset: foreignReplyErrnoOffset, value: lengths as Count)
+		__Raw.storeWord(view, offset: foreignProgramSleepOffset, value: drawnSleep((statuses / 256) as Count))
+		__Raw.storeWord(view, offset: foreignWorkerSleepOffset, value: drawnSleep((statuses / 4096) as Count))
+		#if os(Linux) or os(macOS)
+			// What the request before left in either end is taken, or the socket would fill.
+			_ = foreignWakesTaken(c.held, waits: false)
+			_ = foreignWakesTaken(wordAt(record, offset: foreignSocket), waits: false)
+			if foreignWakeSent(c.held) != 1 then panic("the wake of the reply was not sent")
+		#endif
+		if numbered and status == foreignOk then return Reply.of(WayOut.value, text: "ok")
+		if numbered and status == foreignTooLarge then return Reply.of(WayOut.tooLarge, text: "tooLarge({member})")
+		return Reply.of(WayOut.crash, text: "crashed({foreignReplyMalformed})")
+	end 'replied'
+
+	// told keeps how a member told of a reply, and brings the worker, which a malformed reply ended, to take the next request.
+	function told(mutates c Answers, given String, due Reply)
+		var way = due.way
+		if given != due.text 'strayed'
+			way = WayOut.wrong
+			c.strayed = try c.strayed + 1 otherwise c.strayed
+			print("a member told {given} of a reply that says {due.text}, the state of the draws being {c.state}\n")
+		end 'strayed'
+		c.met = c.met or ((1 as RandomBits) shl way.rawValue) as Count
+		let record = c.record
+		if __Raw.loadWord(record, offset: foreignRunning) != fieldAt(record, offset: foreignOwnRequest) then panic("a request was left behind")
+		__Raw.storeWord(record, offset: foreignState, value: foreignOk)
+	end 'told'
+
+	// asked is whether the count bytes of a text are those that lie where the area of the running request ends.
+	function asked(c Answers, given ByteArray, count Count) returns String
+		if given.count() != count then return "{given.count()} bytes, not {count}"
+		let view = __Raw.loadWord(c.record, offset: foreignView)
+		let source = fieldAt(foreignArea(view), offset: __Raw.loadWord(view, offset: foreignAreaEndOffset))
+		for (i, byte) in given.enumerated() 'bytes'
+			if __Raw.loadByte(source, offset: i as Count) != byte then return "other bytes at {i}"
+		end 'bytes'
+		return "ok"
+	end 'asked'
+
+	function used(mutates c Answers, block ForeignBlock)
+		let count = (c.state as Count) mod blockBytes
+		let writing = replied(c, member: "writeBlock")
+		let wrote = written(c, block: block)
+		told(c, given: wrote, due: writing)
+		let reading = replied(c, member: "readBlock")
+		let readOfBlock = blockRead(c, block: block, count: count)
+		told(c, given: readOfBlock, due: reading)
+		let pointing = replied(c, member: "readMemory")
+		let readAtPointer = memoryRead(c, pointer: block.pointer(), count: count)
+		told(c, given: readAtPointer, due: pointing)
+	end 'used'
+
+	function written(mutates c Answers, block ForeignBlock) returns String
+		try c.writeBlock(block, at: 1, bytes: "some bytes".toByteArray()) otherwise (e) 'failed'
+			return callText(e)
+		end 'failed'
+		return "ok"
+	end 'written'
+
+	function blockRead(mutates c Answers, block ForeignBlock, count Count) returns String
+		let given = try c.readBlock(block, at: 0, count: count) otherwise (e) 'failed'
+			return callText(e)
+		end 'failed'
+		return asked(c, given: given, count: count)
+	end 'blockRead'
+
+	function memoryRead(mutates c Answers, pointer ForeignPointer, count Count) returns String
+		if pointer == ForeignPointer.none then return "ok"
+		let given = try c.readMemory(pointer, count: count) otherwise (e) 'failed'
+			return callText(e)
+		end 'failed'
+		return asked(c, given: given, count: count)
+	end 'memoryRead'
+
+	function asks(mutates c Answers) returns Count
+		let due = replied(c, member: "allocate")
+		let block = try c.allocate(blockBytes) otherwise (e) 'failed'
+			told(c, given: callText(e), due: due)
+			return 0
+		end 'failed'
+		told(c, given: "ok", due: due)
+		used(c, block: block)
+		let freeing = replied(c, member: "freeBlock")
+		try c.freeBlock(block) otherwise (e) 'kept'
+			told(c, given: callText(e), due: freeing)
+			return 0
+		end 'kept'
+		told(c, given: "ok", due: freeing)
+		return 0
+	end 'asks'
+
+	#if os(Windows)
+		// recordOfNone is the record of a worker that is none: the event of its reply is set for good and stands for its process and its thread too, which
+		// its end by force then finds ended. It has no wake of its own.
+		function recordOfNone(sets wake Count) returns Count
+			wake = 0
+			let record = sectionMade()
+			let always = __Raw.callImport4("CreateEventW", arg1: 0, arg2: 1, arg3: 1, arg4: 0)
+			if always == 0 then panic("the test's event was not made")
+			closeHandle(__Raw.loadWord(record, offset: foreignReplyEvent))
+			__Raw.storeWord(record, offset: foreignReplyEvent, value: always)
+			__Raw.storeWord(record, offset: foreignProcess, value: always)
+			__Raw.storeWord(record, offset: foreignServingThread, value: always)
+			return record
+		end 'recordOfNone'
+	#else
+		let endBoundMs = 20000 as Count
+
+		// recordOfNone is the record of a worker that has ended, whose socket is one of the test's instead of the worker's: wake is the other
+		// end of it, by which the test wakes the program. The worker ends by itself once its own socket is closed.
+		function recordOfNone(sets wake Count) returns Count
+			let record = foreignOpen()
+			done(record, status: foreignBegin(record, arguments: 0, places: 0), step: "the open of the worker")
+			closeFd(wordAt(record, offset: foreignSocket))
+			if not foreignEndAwaited(record, millis: endBoundMs) then panic("the worker did not end")
+			let pair = __Raw.frameBuffer(pipeFdsBytes)
+			if failed(socketPairMade(pair, kind: sockStream)) then panic("the test's socket pair was not made")
+			__Raw.storeWord(record, offset: foreignSocket, value: pipeFd(pair, writeEnd: false))
+			wake = pipeFd(pair, writeEnd: true)
+			return record
+		end 'recordOfNone'
+	#endif
+
+	function harness() returns ExitCode
+		var wake as Count
+		let record = recordOfNone(wake)
+		let view = __Raw.loadWord(record, offset: foreignView)
+		let box = allocUncounted(wordBytes * boxWords)
+		__Raw.storeWord(box, offset: 0, value: record)
+		__Raw.storeWord(box, offset: wordBytes, value: record)
+		__Raw.storeWord(box, offset: wordBytes * 2, value: seed as Count)
+		__Raw.storeWord(box, offset: wordBytes * 3, value: 0)
+		__Raw.storeWord(box, offset: wordBytes * 4, value: 0)
+		__Raw.storeWord(box, offset: wordBytes * 5, value: wake)
+		// A value that is passed mutates is passed as the address of the variable that holds its box.
+		var held = box
+		var state = seed
+		for at in 0 upto filledBytes 'fill'
+			state = drawn(state)
+			__Raw.storeByte(view, offset: at, value: (state and 0xFF) as Byte)
+		end 'fill'
+		print("the seed of the replies: {seed}\n")
+		for _ in 0 upto rounds 'rounds'
+			_ = __Raw.callCode1(__Raw.codeAddress("asks"), arg1: __Raw.addressOf(held))
+		end 'rounds'
+		print("{rounds} rounds gave what the replies said: {__Raw.loadWord(box, offset: wordBytes * 4) == 0}\n")
+		print("each way that a reply can end a request was met: {__Raw.loadWord(box, offset: wordBytes * 3) == everyWayOut}\n")
+		print("each request left the worker with no request of its own: {__Raw.loadWord(record, offset: foreignRunning) == fieldAt(record, offset: foreignOwnRequest)}\n")
+		#if os(Windows)
+			// The one event is closed once, and nothing is there to be asked for its end.
+			__Raw.storeWord(record, offset: foreignProcess, value: 0)
+			__Raw.storeWord(record, offset: foreignServingThread, value: 0)
+		#else
+			closeFd(wake)
+		#endif
+		__Raw.storeWord(record, offset: foreignState, value: foreignEnded)
+		foreignClose(record)
+		freeUncounted(box)
+		return 0
+	end 'harness'
+#else
+	function harness() returns ExitCode
+		panic("this target has no foreign library's worker")
+	end 'harness'
+#endif
+
+function main() returns ExitCode
+	return harness()
+end 'main'

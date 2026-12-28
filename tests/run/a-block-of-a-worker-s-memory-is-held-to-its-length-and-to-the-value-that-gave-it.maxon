@@ -1,0 +1,150 @@
+// A block is written and read within its own length alone: one byte past it, or an offset and a count that no word holds the sum of,
+// fails with outOfRange and copies nothing. More than the section holds is tooLarge. A block and a pointer of another value's fail with
+// pointerOfAnother, C's null with nullPointer, and a wrong address ends the worker alone. On a worker that has ended, a block is freed
+// with no error and every other member fails with ended.
+// with: foreigners
+// with: core_limit
+// unsupported-targets: wasm32-wasi
+// native-only: foreignLibrary
+//> written at the end: ok ok ok
+//> one past: outOfRange(writeBlock) outOfRange(writeBlock) outOfRange(writeBlock)
+//> read at the end: 2 0 8
+//> one past: outOfRange(readBlock) outOfRange(readBlock) outOfRange(readBlock)
+//> the block after them: 0 0 0 0 0 0 7 8
+//> more than the section: tooLarge(allocate) tooLarge(readMemory)
+//> and after them: 8
+//> another's block: pointerOfAnother(writeBlock) pointerOfAnother(readBlock) pointerOfAnother(readMemory) pointerOfAnother(freeBlock)
+//> C's null: nullPointer(readMemory) nullPointer(readMemory)
+//> a wrong address: a fault
+//> on the dead worker: ended ended ended ended, and freed: ok
+//> on a worker that C ended: exited(3), then ended, and freed: ok
+
+#if os(Windows)
+	let library = "ucrtbase.dll"
+
+	let badAddress = "crashed(3221225477)"
+#else
+	#if os(macOS)
+		let library = "/usr/lib/libSystem.B.dylib"
+	#else
+		let library = "libc.so.6"
+	#endif
+
+	let badAddress = "crashed(11)"
+#endif
+
+foreign type Crt has library library
+	foreign function exit(code CInt)
+end 'Crt'
+
+let blockBytes = 8 as Count
+
+let pastSection = 0x80000000 as Count
+
+function opened() returns Crt
+	return try Crt.open() otherwise panic("a worker did not start")
+end 'opened'
+
+function writeAt(mutates c Crt, block ForeignBlock, at Count, bytes ByteArray) returns String
+	try c.writeBlock(block, at: at, bytes: bytes) otherwise (e) 'failed'
+		return callText(e)
+	end 'failed'
+	return "ok"
+end 'writeAt'
+
+function readAt(mutates c Crt, block ForeignBlock, at Count, count Count) returns String
+	let read = try c.readBlock(block, at: at, count: count) otherwise (e) 'failed'
+		return callText(e)
+	end 'failed'
+	return "{read.count()}"
+end 'readAt'
+
+function readingAt(mutates c Crt, pointer ForeignPointer, count Count) returns String
+	let read = try c.readMemory(pointer, count: count) otherwise (e) 'failed'
+		return callText(e)
+	end 'failed'
+	return "{read.count()}"
+end 'readingAt'
+
+function allocated(mutates c Crt, bytes Count) returns String
+	let block = try c.allocate(bytes) otherwise (e) 'failed'
+		return callText(e)
+	end 'failed'
+	return freed(c, block: block)
+end 'allocated'
+
+function freed(mutates c Crt, consumes block ForeignBlock) returns String
+	try c.freeBlock(block) otherwise (e) 'failed'
+		return callText(e)
+	end 'failed'
+	return "ok"
+end 'freed'
+
+function listed(mutates c Crt, block ForeignBlock) returns String
+	let bytes = try c.readBlock(block, at: 0, count: blockBytes) otherwise (e) 'failed'
+		return callText(e)
+	end 'failed'
+	var text = ""
+	for (i, byte) in bytes.enumerated() 'bytes'
+		text = "{byte}" if i == 0 else "{text} {byte}"
+	end 'bytes'
+	return text
+end 'listed'
+
+function bounds(mutates c Crt, block ForeignBlock)
+	let two = [7, 8] as ByteArray
+	let one = [9] as ByteArray
+	let none = ByteArray.create(0)
+	let most = u64.max as Count
+	print("written at the end: {writeAt(c, block: block, at: 6, bytes: two)} {writeAt(c, block: block, at: blockBytes, bytes: none)} {writeAt(c, block: block, at: 0, bytes: none)}\n")
+	print("one past: {writeAt(c, block: block, at: blockBytes, bytes: one)} {writeAt(c, block: block, at: blockBytes + 1, bytes: none)} {writeAt(c, block: block, at: most, bytes: one)}\n")
+	print("read at the end: {readAt(c, block: block, at: 6, count: 2)} {readAt(c, block: block, at: blockBytes, count: 0)} {readAt(c, block: block, at: 0, count: blockBytes)}\n")
+	print("one past: {readAt(c, block: block, at: blockBytes, count: 1)} {readAt(c, block: block, at: blockBytes + 1, count: 0)} {readAt(c, block: block, at: 1, count: most)}\n")
+	print("the block after them: {listed(c, block: block)}\n")
+	print("more than the section: {allocated(c, bytes: pastSection)} {readingAt(c, pointer: block.pointer(), count: pastSection)}\n")
+	print("and after them: {readingAt(c, pointer: block.pointer(), count: blockBytes)}\n")
+end 'bounds'
+
+function ofAnother(mutates c Crt, mutates other Crt, block ForeignBlock, consumes given ForeignBlock)
+	let one = [9] as ByteArray
+	print("another's block: {writeAt(other, block: block, at: 0, bytes: one)} {readAt(other, block: block, at: 0, count: 1)} {readingAt(other, pointer: block.pointer(), count: 1)} {freed(other, block: given)}\n")
+	print("C's null: {readingAt(c, pointer: ForeignPointer.none, count: 1)} {readingAt(c, pointer: ForeignPointer.none, count: 0)}\n")
+end 'ofAnother'
+
+function dead(mutates c Crt, consumes block ForeignBlock)
+	let one = [9] as ByteArray
+	print("a wrong address: {asExpected(readingAt(c, pointer: ForeignPointer.constant(16), count: 1), expected: badAddress, word: "a fault")}\n")
+	print("on the dead worker: {allocated(c, bytes: 1)} {writeAt(c, block: block, at: 0, bytes: one)} {readAt(c, block: block, at: 0, count: 1)} {readingAt(c, pointer: block.pointer(), count: 1)}, and freed: {freed(c, block: block)}\n")
+end 'dead'
+
+function ended(mutates c Crt, consumes block ForeignBlock)
+	let first = leaving(c)
+	print("on a worker that C ended: {first}, then {allocated(c, bytes: 1)}, and freed: {freed(c, block: block)}\n")
+end 'ended'
+
+function leaving(mutates c Crt) returns String
+	try c.exit(3) otherwise (e) 'left'
+		return callText(e)
+	end 'left'
+	return "it returned"
+end 'leaving'
+
+function allocatedIn(mutates c Crt) returns ForeignBlock
+	return try c.allocate(blockBytes) otherwise panic("no block")
+end 'allocatedIn'
+
+function main() returns ExitCode
+	leaveNoCore()
+	var c = opened()
+	var other = opened()
+	let block = allocatedIn(c)
+	let given = allocatedIn(c)
+	bounds(c, block: block)
+	ofAnother(c, other: other, block: block, given: given)
+	dead(c, block: block)
+	c.close()
+	let last = allocatedIn(other)
+	ended(other, block: last)
+	other.close()
+	return 0
+end 'main'

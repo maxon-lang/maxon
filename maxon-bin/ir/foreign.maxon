@@ -68,6 +68,11 @@ function lowerForeignMember(p ast.Project, mutates ms ast.ModuleState, fn ast.Fu
 		lastError then lowerForeignLastError(l, p: p, ms: ms, fn: fn)
 		missingFunctions then lowerForeignMissing(l, p: p, ms: ms, fn: fn)
 		setDeadline then lowerForeignSetDeadline(l, p: p, ms: ms, fn: fn)
+		allocate then lowerForeignMemory(l, p: p, ms: ms, fn: fn, call: ast.ForeignWorkerMember.allocate, target: MemoryTarget.newBlock)
+		freeBlock then lowerForeignMemory(l, p: p, ms: ms, fn: fn, call: ast.ForeignWorkerMember.freeBlock, target: MemoryTarget.freedBlock)
+		writeBlock then lowerForeignMemory(l, p: p, ms: ms, fn: fn, call: ast.ForeignWorkerMember.writeBlock, target: MemoryTarget.usedBlock)
+		readBlock then lowerForeignMemory(l, p: p, ms: ms, fn: fn, call: ast.ForeignWorkerMember.readBlock, target: MemoryTarget.usedBlock)
+		readMemory then lowerForeignMemory(l, p: p, ms: ms, fn: fn, call: ast.ForeignWorkerMember.readMemory, target: MemoryTarget.pointer)
 		abandon then lowerForeignAbandon(l, p: p, ms: ms, fn: fn)
 		pointer then lowerForeignAddress(l, p: p, ms: ms, fn: fn)
 		equality then lowerForeignEquality(l, p: p, ms: ms, fn: fn)
@@ -176,6 +181,55 @@ function lowerForeignSetDeadline(mutates l Lowerer, p ast.Project, mutates ms as
 	_ = workerCall(l, p: p, ms: ms, member: ast.ForeignWorkerMember.deadlineSet, args: args)
 	leaveGiving(l, p: p, ms: ms, v: noReg, t: p.builtins.voidTy)
 end 'lowerForeignSetDeadline'
+
+// MemoryTarget is what the first argument of a member about memory is: the size of a new block, a block that the member ends or one
+// that it uses, or a ForeignPointer, which is not null. The library is given each of the last three by its address, once that is seen
+// to be the worker's, and a block that is used by its length too.
+enum MemoryTarget
+	newBlock
+	freedBlock
+	usedBlock
+	pointer
+end 'MemoryTarget'
+
+// lowerForeignMemory gives the library's function call the worker of self, what the member fn was given and its name, in a request of
+// its own, since a function that C calls may be the one that asks.
+function lowerForeignMemory(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, fn ast.FuncID, call ast.ForeignWorkerMember, target MemoryTarget)
+	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).clone()
+	let worker = workerOfSelf(l, p: p, ms: ms, entry: entry)
+	var given = RegList.create(0)
+	for (i, param) in entry.params.enumerated() 'params'
+		// A receiver comes before the parameters. What is consumed gets its owner here, so that it ends however the request does.
+		let index = table.successor(i as Count)
+		let slot = adoptOwned(l, p: p, ms: ms, index: index, t: param.ty) if ast.ownsValue(param.conv) else noSlot
+		given.push(passedParam(l, p: p, ms: ms, index: index, conv: param.conv, byAddress: false, t: param.ty) if slot == noSlot else load(l, slot: slotIndex(slot)))
+	end 'params'
+	enterForeign(l, worker: worker)
+	var request = callOfHolds(l, p: p, ms: ms, entry: entry, worker: worker)
+	let t = entry.paramAt(0).ty
+	let first = try given.get(0) otherwise panic("ir: a member about memory with no argument")
+	let subject = match target 'target'
+		newBlock gives first
+		freedBlock or
+		usedBlock gives checkedHold(l, p: p, ms: ms, call: request, t: t, held: first)
+		pointer gives checkedAddress(l, p: p, ms: ms, call: request, t: t, v: first)
+	end 'target'
+	if target == MemoryTarget.pointer then requirePointer(l, call: request, address: subject, nullable: false)
+	var args = argsOf2(worker, b: subject)
+	if target == MemoryTarget.usedBlock then args.push(lentPart(l, p: p, ms: ms, record: first, t: t, index: ast.holdWordField))
+	for (i, value) in given.enumerated() 'others'
+		if i > 0 then args.push(value)
+	end 'others'
+	args.push(request.cName)
+	let got = workerCall(l, p: p, ms: ms, member: call, args: args)
+	// An allocation gives the address of the new block, of which the program makes its hold.
+	if target == MemoryTarget.newBlock 'allocated'
+		leaveHolding(l, p: p, ms: ms, t: entry.retTy, worker: worker, address: got, word: first)
+	end 'allocated' else 'answered'
+		leaveGiving(l, p: p, ms: ms, v: got, t: entry.retTy)
+	end 'answered'
+	failForeign(l, p: p, ms: ms, call: request, thrown: entry.errTy)
+end 'lowerForeignMemory'
 
 // workerOfSelf is the word of the worker of the receiver of the member entry, which the caller keeps.
 function workerOfSelf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, entry ast.FuncEntry) returns Reg

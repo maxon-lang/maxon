@@ -113,7 +113,7 @@ droppable, `where T implements Droppable`.
 
 ## Opening and Closing
 
-The compiler supplies seven members of every foreign type:
+The compiler supplies these members of every foreign type:
 
 | Member | What it does |
 |--------|--------------|
@@ -123,6 +123,7 @@ The compiler supplies seven members of every foreign type:
 | `value.keep(f)` and `value.release(kept)` | keep a [function that C calls later](#kept-functions), and let it go |
 | `value.missingFunctions()` | gives the names of the declared functions that no library of the type has |
 | `value.setDeadline(deadline)` | sets the [time that each later call of C may take](#deadlines) |
+| `value.allocate(bytes)`, `freeBlock`, `writeBlock`, `readBlock` and `readMemory` | allocate, free and copy [memory that C keeps](#memory-that-c-keeps) |
 
 The parameters of `open` are the type's fields, in order, and a field with a default may be left out. Only `open` makes a
 value: `Name{...}` and `Self{...}` are **E3936**. A field cannot hold a value that must be ended (**E3935**).
@@ -519,7 +520,8 @@ holds one that may be absent, and `match consumes` takes it out to be ended.
 `value.pointer()` gives a **`ForeignPointer`**, a bare address. It is what a C function takes as a `void *`, returns, or
 writes through a `mutates` or `sets` parameter, and what a record holds as a field. It is a record of the library's, so
 `let b = a` moves it and `a.clone()` copies it. `ForeignPointer.none` is C's null. The program can only pass it on and
-compare it with `==`: it reads nothing through it. It keeps the number of its worker, and a call checks it as it checks a
+compare it with `==`: it reads nothing through it itself, and [`readMemory`](#memory-that-c-keeps) has the worker copy what lies
+there. It keeps the number of its worker, and a call checks it as it checks a
 foreign pointer, in a record or an array too. `ForeignPointer.none` belongs to every worker. Taking an address ends
 nothing: the foreign pointer it came from still has to be ended.
 
@@ -642,6 +644,87 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
+
+## Memory That C Keeps
+
+What a call lends C is C's for that call alone. Memory that C keeps past it is the worker's own, which these members of every foreign
+type allocate and copy to and from:
+
+| Member | What it does |
+|--------|--------------|
+| `value.allocate(bytes)` | gives a `ForeignBlock` of `bytes` bytes of zeros, aligned as C's `malloc` aligns; a block of 0 bytes is a block too |
+| `value.freeBlock(block)` | frees the block, which ends it |
+| `value.writeBlock(block, at: offset, bytes: data)` | copies the `ByteArray` `data` into the block, from `offset` on |
+| `value.readBlock(block, at: offset, count: n)` | gives a copy of the `n` bytes of the block from `offset` on, as a `ByteArray` |
+| `value.readMemory(pointer, count: n)` | gives a copy of the `n` bytes at a [`ForeignPointer`](#foreignpointer) of C's, as a `ByteArray` |
+
+Each can fail with `ForeignError`, so it takes `try`. The worker takes the memory from C's allocator, `calloc` on Linux and macOS
+and the process's heap on Windows. C gets a block by its `pointer()`, as a parameter or in the field of a record, and may use that
+address during any later call of the value, until the block is freed. A program copies in and out of a block and holds no view of
+it. Each member asks the worker, so it costs what a call does, and it may be used in a function that C calls, while C runs.
+
+```maxon
+#if os(Windows)
+	let wordsLibrary = "ucrtbase.dll"
+#elseif os(macOS)
+	let wordsLibrary = "/usr/lib/libSystem.B.dylib"
+#else
+	let wordsLibrary = "libc.so.6"
+#endif
+
+#if os(Windows) or os(Linux) or os(macOS)
+	foreign type Words has library wordsLibrary
+		foreign function strtok(text ForeignPointer, delimiters String) returns ForeignPointer
+		foreign function strlen(text ForeignPointer) returns CSize
+	end 'Words'
+
+	function wordAt(mutates words Words, start ForeignPointer) returns String throws ForeignError
+		let length = try words.strlen(start) as Count
+		return String.from(try words.readMemory(start, count: length))
+	end 'wordAt'
+
+	// C keeps a pointer into the block from one call of `strtok` to the next.
+	function split(mutates words Words, block ForeignBlock) throws ForeignError
+		try words.writeBlock(block, at: 0, bytes: "alpha,beta".toByteArray())
+		let first = try words.strtok(block.pointer(), delimiters: ",")
+		try words.writeBlock(block, at: 6, bytes: "BETA".toByteArray())
+		let second = try words.strtok(ForeignPointer.none, delimiters: ",")
+		print("{try wordAt(words, start: first)} {try wordAt(words, start: second)}\n")
+	end 'split'
+#endif
+
+function main() returns ExitCode
+	#if os(Windows) or os(Linux) or os(macOS)
+		var words = try Words.open() otherwise return 1
+		let block = try words.allocate(11) otherwise panic("no memory in the worker")
+		try split(words, block: block) otherwise (failure) 'failed'
+			print("failed: {failure}\n")
+		end 'failed'
+		try words.freeBlock(block) otherwise ignore
+		words.close()
+	#endif
+	return 0
+end 'main'
+```
+```stdout
+alpha BETA
+```
+
+**A block has one owner**, as a [`Kept`](#kept-functions) has: it is moved and never copied (**E3918**), and only `freeBlock` ends
+it, so one that is left over is **E3919**. No field of a foreign type holds one (**E3935**). C gets `block.pointer()` and never
+the block: a `ForeignBlock` as a parameter of a C function, or in a record or an array that crosses, is **E3934**.
+
+**The bounds are checked in the program**, against the length that the block was allocated with, before anything is asked of the
+worker: a `writeBlock` or a `readBlock` that reaches past the block's end fails with `outOfRange` and copies nothing. More bytes
+than one call can pass, about 1 GiB, or more than C's allocator gives, fail with `tooLarge`.
+
+**Another foreign value's block** fails with `pointerOfAnother`, and so does `readMemory` of a pointer that another value gave.
+`freeBlock` has then ended the block all the same, and its memory stays until the worker that has it ends. `readMemory` of
+`ForeignPointer.none` fails with `nullPointer`. An address at which the worker has no memory ends the worker, and the worker alone:
+`crashed`.
+
+On a worker that the program knows to have ended, `freeBlock` does not fail, and the others fail with `ended`. A worker that died
+between two calls is found by the next request, `freeBlock` among them, which [fails as a call would](#errors-of-a-call).
 
 ## Functions That C Calls
 
@@ -916,7 +999,8 @@ is that of the fiber on which C returned. On Linux and macOS a stack that C swit
 
 ## Errors of a Call
 
-Every foreign function can fail with `ForeignError`, so a call without `try` is **E3057**, and so can `keep`, `release` and `missingFunctions`. `open`
+Every foreign function can fail with `ForeignError`, so a call without `try` is **E3057**, and so can `keep`, `release`, `missingFunctions` and the
+members about [memory that C keeps](#memory-that-c-keeps). `open`
 fails with `ForeignOpenError`. `close` and `lastError` cannot fail.
 
 | `ForeignError` | When |
@@ -924,11 +1008,11 @@ fails with `ForeignOpenError`. `close` and `lastError` cannot fail.
 | `crashed(code)` | a fault ended the worker during the call, such as an access violation, a stack overflow or a corrupt heap, or on Linux and macOS any signal did |
 | `exited(code)` | the library ended the worker during the call, by `exit`, by ending the process itself or by ending the thread of the call |
 | `ended` | the worker had already died, so no call was made; also a call of C during which a function that it called made a call that ended the worker |
-| `nullPointer(function)` | C gave null where the declaration has no `Option`: a `String` result, or a foreign pointer that it returned or `sets`; where it gave null to a [function that it calls](#functions-that-c-calls), the name is that function's type's and the worker is ended |
+| `nullPointer(function)` | C gave null where the declaration has no `Option`: a `String` result, or a foreign pointer that it returned or `sets`; where it gave null to a [function that it calls](#functions-that-c-calls), the name is that function's type's and the worker is ended; or `readMemory` was given `ForeignPointer.none` |
 | `textHoldsZero` | a text the call lends, by itself or in a record, holds a zero, so C was not called |
-| `tooLarge(function)` | the arguments of the call with what they point at, or the text it returns, are more than the 1 GiB that a call can pass, or the system refused the memory for them or for the table of the functions that C may call, which macOS does not do; where it is the returned text, C has already run; where it is what C gave a function that it calls, the worker is ended |
-| `outOfRange(function)` | a number that C returned or wrote is outside its type's range; for one that C gave a function that it calls, the name is that function's type's and the worker is ended |
-| `pointerOfAnother(function)` | a pointer that the call passes belongs to another foreign value, or to one that was opened before this one, so C was not called; or `release` was given what another value keeps; or a function that C calls gave such a pointer, and then the name is that function's type's and the worker is ended |
+| `tooLarge(function)` | the arguments of the call with what they point at, or the text it returns, are more than the 1 GiB that a call can pass, or the system refused the memory for them or for the table of the functions that C may call, which macOS does not do; where it is the returned text, C has already run; where it is what C gave a function that it calls, the worker is ended; or `allocate`, `writeBlock`, `readBlock` or `readMemory` was given more bytes than that, or `allocate` more than C's allocator gives |
+| `outOfRange(function)` | a number that C returned or wrote is outside its type's range; for one that C gave a function that it calls, the name is that function's type's and the worker is ended; or `writeBlock` or `readBlock` reaches past the end of the block |
+| `pointerOfAnother(function)` | a pointer that the call passes belongs to another foreign value, or to one that was opened before this one, so C was not called; or `release` was given what another value keeps, or `freeBlock`, `writeBlock`, `readBlock` or `readMemory` a block or a pointer of another's; or a function that C calls gave such a pointer, and then the name is that function's type's and the worker is ended |
 | `callbackEnded(function)` | C called a function that was released, or that was given for one call that has returned; the name is that of the function's type, and the worker is ended |
 | `protocolBroken` | C called the program from a thread of its own or while no code of C's ran, left a function of the program's by a `longjmp` or an exception, ended a call while a function that was called later waited on another fiber, or on another thread than it was called on, or called one that changes what it captured while it ran; the worker is ended |
 | `callbacksFull(function)` | the value has given C as many functions as it can, 1,024, so C was not called |
@@ -1325,8 +1409,8 @@ process and back, as does each call that C makes of the program, and `open` star
 
 ## Names That Collide
 
-The compiler supplies `open`, `close`, `lastError`, `keep`, `release`, `missingFunctions` and `setDeadline`, so no member of a foreign
-type has one of these names (**E3006**).
+The compiler supplies `open`, `close`, `lastError`, `keep`, `release`, `missingFunctions`, `setDeadline`, `allocate`, `freeBlock`, `writeBlock`,
+`readBlock` and `readMemory`, so no member of a foreign type has one of these names (**E3006**).
 A C function of such a name is called through a C function of your own with another name, in a library of your own:
 
 ```c
@@ -1363,6 +1447,7 @@ the first in the array is called.
 | a `FixedArray` by itself | an `Array`, or a `type` with the `FixedArray` as its field |
 | an `Array` as a field of a record | a `FixedArray` with its count, or a `ForeignPointer` |
 | a foreign pointer in a record or an array | a `ForeignPointer` |
+| a [`ForeignBlock`](#memory-that-c-keeps) | a `ForeignPointer`, which takes its `pointer()` |
 | a text in a record that C writes or returns, or in an array | a `ForeignPointer`, or in a record a `FixedArray` of `CUint8` |
 | `Option` anywhere that [Null](#null) does not name | the type itself; `ForeignPointer.none` is C's null |
 | a record with type parameters, a destructor or no field | a `type` without them |

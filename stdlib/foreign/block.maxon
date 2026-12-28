@@ -1,0 +1,34 @@
+/// Memory of a foreign value's worker, which C may keep and use during any later call of the value. `try lib.allocate(bytes)`
+/// gives a block of zeros, `lib.writeBlock` and `lib.readBlock` copy bytes to and from it, and `try lib.freeBlock(block)` of the
+/// same value ends it. Nothing else ends one, so a program that leaves one over does not compile.
+public type ForeignBlock
+	let address as ForeignPointer
+	let length as Count
+
+	static function of(consumes address ForeignPointer, length Count) returns Self
+		return Self{address: address, length: length}
+	end 'of'
+
+	/// The address of the block, as a parameter of a C function takes it and a field of a record holds it. C may not use it once
+	/// the block is freed.
+	public function pointer() returns ForeignPointer
+		return address.clone()
+	end 'pointer'
+
+	function ended(destructs self)
+	end 'ended'
+end 'ForeignBlock'
+
+// The systems that have a worker (runtime/foreign.maxon); a foreign type is refused on the others.
+#if os(Windows) or os(Linux) or os(macOS)
+	// requireInBlock holds a place in a block to the length that the program's own block has, before anything is asked of the worker.
+	function requireInBlock(length Count, at Count, count Count, cName String) throws ForeignError
+		if at > length then throw ForeignError.outOfRange(cName.clone())
+		if count > length - at then throw ForeignError.outOfRange(cName.clone())
+	end 'requireInBlock'
+
+	function copiedMemory(worker Count, address FullRangeInt, at Count, count Count, cName String) returns ByteArray throws ForeignError
+		try requestHeld(worker, status: __Builtins.foreignMemoryRead(worker, address, at, count), cName: cName)
+		return __Builtins.foreignMemoryBytes(worker, count)
+	end 'copiedMemory'
+#endif

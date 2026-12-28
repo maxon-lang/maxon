@@ -29,6 +29,7 @@ enum TakenType
 	optionalText
 	names
 	pointer
+	bytes
 	openFailure
 	callFailure
 	lastFailure
@@ -45,6 +46,7 @@ enum TakenType
 			optionalText gives libraryInstance(p, ms: ms, module: ast.libraryCoreModule, name: ast.libraryOptionName, arg: p.builtins.stringTy)
 			names gives ast.arrayTypeOf(ms.types, reads: p.types, b: p.builtins, element: p.builtins.stringTy)
 			pointer gives ast.libraryTypeNamed(p, ms: ms, module: ast.libraryForeignModule, name: ast.foreignPointerName)
+			bytes gives ast.arrayTypeOf(ms.types, reads: p.types, b: p.builtins, element: p.builtins.byteTy)
 			openFailure gives ast.libraryTypeNamed(p, ms: ms, module: ast.libraryForeignModule, name: ast.foreignOpenErrorName)
 			callFailure gives ast.libraryTypeNamed(p, ms: ms, module: ast.libraryForeignModule, name: ast.foreignErrorName)
 			lastFailure gives ast.libraryTypeNamed(p, ms: ms, module: ast.libraryForeignModule, name: ast.foreignLastErrorName)
@@ -70,6 +72,7 @@ enum TakenType
 			optionalText gives "core.{ast.libraryOptionName} with String"
 			names gives "Array with String"
 			pointer gives ast.foreignPointerName
+			bytes gives "ByteArray"
 			openFailure gives ast.foreignOpenErrorName
 			callFailure gives ast.foreignErrorName
 			lastFailure gives ast.foreignLastErrorName
@@ -122,6 +125,11 @@ type TakenShape
 			pointerOfAnother gives Self.make([TakenType.text], ret: TakenType.callFailure, err: TakenType.nothing)
 			missing gives Self.make([TakenType.count, TakenType.text, TakenType.text], ret: TakenType.names, err: TakenType.callFailure)
 			lastCall gives Self.make([TakenType.count], ret: TakenType.lastFailure, err: TakenType.nothing)
+			allocate gives Self.make([TakenType.count, TakenType.count, TakenType.text], ret: TakenType.word, err: TakenType.callFailure)
+			freeBlock gives Self.make([TakenType.count, TakenType.word, TakenType.text], ret: TakenType.nothing, err: TakenType.callFailure)
+			writeBlock gives Self.make([TakenType.count, TakenType.word, TakenType.count, TakenType.count, TakenType.bytes, TakenType.text], ret: TakenType.nothing, err: TakenType.callFailure)
+			readBlock gives Self.make([TakenType.count, TakenType.word, TakenType.count, TakenType.count, TakenType.count, TakenType.text], ret: TakenType.bytes, err: TakenType.callFailure)
+			readMemory gives Self.make([TakenType.count, TakenType.word, TakenType.count, TakenType.text], ret: TakenType.bytes, err: TakenType.callFailure)
 			deadlineSet gives Self.make([TakenType.count, TakenType.deadline], ret: TakenType.nothing, err: TakenType.nothing)
 		end 'member'
 	end 'of'
@@ -156,12 +164,41 @@ type TakenShape
 end 'TakenShape'
 
 // requireTakenForeignTypes refuses, in the library's module `foreign`, a library whose types there are not what the compiler
-// takes them to be: ForeignPointer, and, where the target has foreign types, __ForeignWorker. The lowering takes them as given.
+// takes them to be: ForeignPointer, and, where the target has foreign types, __ForeignWorker, Kept and ForeignBlock. The
+// lowering takes them as given.
 function requireTakenForeignTypes(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, mutates errs diag.ErrorList)
 	if not ast.libraryModuleNamed(p, name: ast.libraryForeignModule).holds(c.modID) then return
 	requireTakenForeignPointer(c, p: p, ms: ms, errs: errs)
-	if ast.foreignCallsAvailable(p, reads: c.reads) then requireCalledForeignWorker(c, p: p, ms: ms, errs: errs)
+	if not ast.foreignCallsAvailable(p, reads: c.reads) then return
+	requireCalledForeignWorker(c, p: p, ms: ms, errs: errs)
+	requireTakenHold(c, p: p, ms: ms, name: ast.keptName, file: keptFile, word: ast.keptBindingName, errs: errs)
+	requireTakenHold(c, p: p, ms: ms, name: ast.foreignBlockName, file: foreignBlockFile, word: ast.blockLengthName, errs: errs)
 end 'requireTakenForeignTypes'
+
+// The files of the library's module `foreign` that declare the holds.
+let keptFile = "stdlib/foreign/kept.maxon"
+
+let foreignBlockFile = "stdlib/foreign/block.maxon"
+
+// TakenField is a field of a type of the library that the compiler reads or writes by its place.
+type TakenField
+	let name as String
+	let taken as TakenType
+
+	static function of(consumes name String, taken TakenType) returns Self
+		return Self{name: name, taken: taken}
+	end 'of'
+end 'TakenField'
+
+typealias TakenFields = Array with TakenField
+
+// requireTakenHold refuses a standard library that has no type of the name of a hold on something of a worker's, which a member of a
+// foreign type gives, or whose type has other fields than the compiler writes.
+function requireTakenHold(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, name String, file String, word String, mutates errs diag.ErrorList)
+	let tid = requiredLibraryType(c, p: p, ms: ms, name: name, file: file, taken: "makes a '{name}'", errs: errs)
+	if tid == ast.noType then return
+	_ = requireTakenFields(c, p: p, ms: ms, tid: tid, type: name, first: TakenField.of(ast.holdAddressName.clone(), taken: TakenType.pointer), second: TakenField.of(word.clone(), taken: TakenType.count), errs: errs)
+end 'requireTakenHold'
 
 // declaringNode is the node of the declaration of the type t of the module, or none where a syntax error left the type by its
 // name alone, without what it declares.
@@ -178,11 +215,9 @@ end 'declaringNode'
 function requireTakenForeignPointer(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, mutates errs diag.ErrorList)
 	let tid = ast.libraryTypeNamed(p, ms: ms, module: ast.libraryForeignModule, name: ast.foreignPointerName)
 	if tid == ast.noType then return
-	let declared = declaringNode(c, p: p, ms: ms, t: tid)
+	let declared = requireTakenFields(c, p: p, ms: ms, tid: tid, type: ast.foreignPointerName, first: TakenField.of(ast.pointerWorkerName.clone(), taken: TakenType.count), second: TakenField.of(ast.pointerAddressName.clone(), taken: TakenType.word), errs: errs)
 	if not declared.isSome() then return
-	let node = declared.unwrap()
-	let off = offsetOf(c, p: p, ms: ms, node: node)
-	requireTakenFields(c, p: p, ms: ms, tid: tid, off: off, errs: errs)
+	let off = declared.unwrap()
 	match ast.typeEntry(ms.types, reads: p.types, t: tid).findMethod(ast.writtenNumberMember) 'constant'
 		some(f) then requireTakenConstant(c, p: p, ms: ms, f: f, off: off, errs: errs)
 		none then break
@@ -197,42 +232,54 @@ function requireTakenConstant(c Checker, p ast.Project, mutates ms ast.ModuleSta
 	requireTakenShape(c, p: p, ms: ms, f: f, shape: TakenShape.pointerConstant(), called: called, remedy: "declare it so", errs: errs)
 end 'requireTakenConstant'
 
-// requireTakenFields refuses the fields of ForeignPointer, the type tid, where they are not the two the lowering reads by their
-// places, each of its type. Where an error already refused a part of the type, what it lacks is that error's.
-function requireTakenFields(c Checker, p ast.Project, mutates ms ast.ModuleState, tid ast.TypeID, off diag.U32, mutates errs diag.ErrorList)
-	if ast.typeEntry(ms.types, reads: p.types, t: tid).hasRefusal() then return
-	if not hasPointerFields(p, ms: ms, tid: tid) 'others'
-		checkFail(c.modID, off: off, code: diag.errUnknownField, msg: "the compiler reads the fields '{ast.pointerWorkerName}' and '{ast.pointerAddressName}' of '{ast.foreignPointerName}', in this order and no others: declare them so, or run the compiler with its own standard library", errs: errs)
-		return
+// requireTakenFields refuses the fields of the library's type named type, tid, where they are not the two that the lowering reads and
+// writes by their places, each of its type, and gives where the type is declared, or none where it has no declaration to point at.
+// Where an error already refused a part of the type, what it lacks is that error's.
+function requireTakenFields(c Checker, p ast.Project, mutates ms ast.ModuleState, tid ast.TypeID, type String, consumes first TakenField, consumes second TakenField, mutates errs diag.ErrorList) returns Option with diag.U32
+	let declared = declaringNode(c, p: p, ms: ms, t: tid)
+	if not declared.isSome() then return Option.none
+	let off = offsetOf(c, p: p, ms: ms, node: declared.unwrap())
+	if ast.typeEntry(ms.types, reads: p.types, t: tid).hasRefusal() then return Option.some(off)
+	let fields = [first, second] as TakenFields
+	if not hasTakenFields(p, ms: ms, tid: tid, fields: fields) 'others'
+		var names = StringArray.create(0)
+		for field in fields 'named'
+			names.push("'{field.name}'")
+		end 'named'
+		checkFail(c.modID, off: off, code: diag.errUnknownField, msg: "the compiler reads the fields {table.joinedWords(names)} of '{type}', in this order and no others: declare them so, or run the compiler with its own standard library", errs: errs)
+		return Option.some(off)
 	end 'others'
-	requireTakenField(c, p: p, ms: ms, tid: tid, place: ast.pointerWorkerField, name: ast.pointerWorkerName, taken: TakenType.count, off: off, errs: errs)
-	requireTakenField(c, p: p, ms: ms, tid: tid, place: ast.pointerAddressField, name: ast.pointerAddressName, taken: TakenType.word, off: off, errs: errs)
+	for (place, field) in fields.enumerated() 'taken'
+		if field.taken.isWritten(p, ms: ms, ty: ast.typeEntry(ms.types, reads: p.types, t: tid).fieldAt(place as Count).ty) then continue 'taken'
+		checkFail(c.modID, off: off, code: diag.errTypeMismatch, msg: "the compiler reads the field '{field.name}' of '{type}' as {field.taken.spelled()}: declare it so, or run the compiler with its own standard library", errs: errs)
+	end 'taken'
+	return Option.some(off)
 end 'requireTakenFields'
 
-function requireTakenField(c Checker, p ast.Project, mutates ms ast.ModuleState, tid ast.TypeID, place Count, name String, taken TakenType, off diag.U32, mutates errs diag.ErrorList)
-	let written = ast.typeEntry(ms.types, reads: p.types, t: tid).fieldAt(place).ty
-	if taken.isWritten(p, ms: ms, ty: written) then return
-	checkFail(c.modID, off: off, code: diag.errTypeMismatch, msg: "the compiler reads the field '{name}' of '{ast.foreignPointerName}' as {taken.spelled()}: declare it so, or run the compiler with its own standard library", errs: errs)
-end 'requireTakenField'
+function hasTakenFields(p ast.Project, ms ast.ModuleState, tid ast.TypeID, fields TakenFields) returns bool
+	if ast.typeEntry(ms.types, reads: p.types, t: tid).fields.count() != fields.count() then return false
+	for (place, field) in fields.enumerated() 'named'
+		if ast.typeEntry(ms.types, reads: p.types, t: tid).fieldAt(place as Count).name != field.name then return false
+	end 'named'
+	return true
+end 'hasTakenFields'
 
-function hasPointerFields(p ast.Project, ms ast.ModuleState, tid ast.TypeID) returns bool
-	if ast.typeEntry(ms.types, reads: p.types, t: tid).fields.count() != ast.pointerFieldCount then return false
-	if ast.typeEntry(ms.types, reads: p.types, t: tid).fieldAt(ast.pointerWorkerField).name != ast.pointerWorkerName then return false
-	return ast.typeEntry(ms.types, reads: p.types, t: tid).fieldAt(ast.pointerAddressField).name == ast.pointerAddressName
-end 'hasPointerFields'
+// requiredLibraryType is the type of the name in the library's module `foreign`, or noType where the library has none, which is then
+// refused: taken says what the compiler does with the type, and file where its own library declares it.
+function requiredLibraryType(c Checker, p ast.Project, mutates ms ast.ModuleState, name String, file String, taken String, mutates errs diag.ErrorList) returns ast.TypeID
+	let tid = ast.libraryTypeNamed(p, ms: ms, module: ast.libraryForeignModule, name: name)
+	// A syntax error that left names unread may have left this one.
+	if tid == ast.noType and not ast.lostNames(p, module: c.modID) then checkFail(c.modID, off: libraryFileStart(c, p: p, file: file), code: diag.errUnknownType, msg: "the compiler {taken} for the members of a foreign type, and the standard library's module '{ast.libraryForeignModule}' declares no type of that name: declare it as the compiler's own {file} does, or run the compiler with its own standard library", errs: errs)
+	return tid
+end 'requiredLibraryType'
 
 // requireCalledForeignWorker refuses a library whose __ForeignWorker is not what the code of a foreign type's members calls
 // (ir, workerCall): the type, and each function of ast.ForeignWorkerMember in its shape.
 function requireCalledForeignWorker(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, mutates errs diag.ErrorList)
 	let name = ast.ForeignWorkerMember.libraryType()
 	let file = ast.ForeignWorkerMember.libraryFile()
-	let worker = ast.libraryTypeNamed(p, ms: ms, module: ast.libraryForeignModule, name: name)
-	if worker == ast.noType 'noType'
-		// A syntax error that left names unread may have left this one.
-		if ast.lostNames(p, module: c.modID) then return
-		checkFail(c.modID, off: libraryFileStart(c, p: p, file: file), code: diag.errUnknownType, msg: "the compiler calls the functions of '{name}' for the members of a foreign type, and the standard library's module '{ast.libraryForeignModule}' declares no type of that name: declare it as the compiler's own {file} does, or run the compiler with its own standard library", errs: errs)
-		return
-	end 'noType'
+	let worker = requiredLibraryType(c, p: p, ms: ms, name: name, file: file, taken: "calls the functions of '{name}'", errs: errs)
+	if worker == ast.noType then return
 	let declared = declaringNode(c, p: p, ms: ms, t: worker)
 	if not declared.isSome() then return
 	let declaredAt = declared.unwrap()
@@ -263,7 +310,8 @@ function libraryFileStart(c Checker, p ast.Project, file String) returns diag.U3
 end 'libraryFileStart'
 
 // supplyForeignEnd gives the foreign type tid its `close`, which ends its worker and is its destructor, its `lastError`, its
-// `keep` and `release`, its `missingFunctions` and its `setDeadline`. They stand before the other types' declarations ask what a value of it lacks.
+// `keep` and `release`, its `missingFunctions`, its `setDeadline`, and its members about memory that C may keep. They stand before
+// the other types' declarations ask what a value of it lacks.
 function supplyForeignEnd(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, td ast.TypeDecl, tid ast.TypeID, mutates declared ast.FuncIDList)
 	supplyForeignDestructor(c, p: p, ms: ms, td: td, tid: tid, member: ast.ForeignMember.close, waits: true, declared: declared)
 	supplyForeignReader(c, p: p, ms: ms, td: td, tid: tid, member: ast.ForeignMember.lastError, gives: ast.foreignLastErrorName, declared: declared)
@@ -271,6 +319,7 @@ function supplyForeignEnd(mutates c Checker, p ast.Project, mutates ms ast.Modul
 	supplyForeignKeeper(c, p: p, ms: ms, td: td, tid: tid, keeps: false, declared: declared)
 	supplyForeignMissing(c, p: p, ms: ms, td: td, tid: tid, declared: declared)
 	supplyForeignDeadline(c, p: p, ms: ms, td: td, tid: tid, declared: declared)
+	supplyForeignMemory(c, p: p, ms: ms, td: td, tid: tid, declared: declared)
 end 'supplyForeignEnd'
 
 // supplyForeignDeadline gives the foreign type tid its `setDeadline(mutates self, deadline WaitDeadline)`.
@@ -287,6 +336,55 @@ function keepForeignTaker(mutates c Checker, mutates ms ast.ModuleState, tid ast
 	taking.addParam(ast.ParamSpec.make(param.clone(), ty: ty, conv: ast.Convention.convLet))
 	_ = keepForeignEntry(c, ms: ms, tid: tid, entry: taking, waits: false, declared: declared)
 end 'keepForeignTaker'
+
+// SuppliedParam is a parameter of a member that the compiler supplies: its name, its type, how it is passed and the brand of the
+// name that its type is written by.
+type SuppliedParam
+	var name as String
+	var ty as ast.TypeID
+	var conv as ast.Convention
+	var brand as ast.Brand
+
+	static function lent(consumes name String, ty ast.TypeID, brand ast.Brand = ast.noBrand) returns Self
+		return Self{name: name, ty: ty, conv: ast.Convention.convLet, brand: brand}
+	end 'lent'
+
+	static function consumed(consumes name String, ty ast.TypeID) returns Self
+		return Self{name: name, ty: ty, conv: ast.Convention.convConsumes, brand: ast.noBrand}
+	end 'consumed'
+end 'SuppliedParam'
+
+typealias SuppliedParams = Array with SuppliedParam
+
+// supplyForeignMemory gives the foreign type tid the members that have its worker allocate, free, write and read memory that C
+// may keep: `allocate(bytes)`, `freeBlock(block)`, `writeBlock(block, at, bytes)`, `readBlock(block, at, count)` and
+// `readMemory(pointer, count)`, each `mutates self` and `throws ForeignError`.
+function supplyForeignMemory(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, td ast.TypeDecl, tid ast.TypeID, mutates declared ast.FuncIDList)
+	let block = ast.libraryTypeNamed(p, ms: ms, module: ast.libraryForeignModule, name: ast.foreignBlockName)
+	let pointer = ast.libraryTypeNamed(p, ms: ms, module: ast.libraryForeignModule, name: ast.foreignPointerName)
+	let bytes = TakenType.bytes.declared(p, ms: ms)
+	let brand = p.builtins.byteArrayBrand
+	let count = p.builtins.countTy
+	let nothing = p.builtins.voidTy
+	supplyForeignRequest(c, p: p, ms: ms, td: td, tid: tid, member: ast.ForeignMember.allocate, params: [SuppliedParam.lent("bytes", ty: count)], ret: block, declared: declared)
+	supplyForeignRequest(c, p: p, ms: ms, td: td, tid: tid, member: ast.ForeignMember.freeBlock, params: [SuppliedParam.consumed("block", ty: block)], ret: nothing, declared: declared)
+	supplyForeignRequest(c, p: p, ms: ms, td: td, tid: tid, member: ast.ForeignMember.writeBlock, params: [SuppliedParam.lent("block", ty: block), SuppliedParam.lent("at", ty: count), SuppliedParam.lent("bytes", ty: bytes, brand: brand)], ret: nothing, declared: declared)
+	supplyForeignRequest(c, p: p, ms: ms, td: td, tid: tid, member: ast.ForeignMember.readBlock, params: [SuppliedParam.lent("block", ty: block), SuppliedParam.lent("at", ty: count), SuppliedParam.lent("count", ty: count)], ret: bytes, retBrand: brand, declared: declared)
+	supplyForeignRequest(c, p: p, ms: ms, td: td, tid: tid, member: ast.ForeignMember.readMemory, params: [SuppliedParam.lent("pointer", ty: pointer), SuppliedParam.lent("count", ty: count)], ret: bytes, retBrand: brand, declared: declared)
+end 'supplyForeignMemory'
+
+// supplyForeignRequest gives the foreign type tid a member that asks its worker for something and waits for the answer.
+function supplyForeignRequest(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, td ast.TypeDecl, tid ast.TypeID, member ast.ForeignMember, params SuppliedParams, ret ast.TypeID, mutates declared ast.FuncIDList, retBrand ast.Brand = ast.noBrand)
+	var entry = foreignRequest(c, p: p, ms: ms, td: td, tid: tid, member: member, ret: ret)
+	entry.retBrand = retBrand
+	for param in params 'params'
+		var spec = ast.ParamSpec.make(param.name.clone(), ty: param.ty, conv: param.conv)
+		spec.brand = param.brand
+		entry.paramTypes.push(param.ty)
+		entry.addParam(spec)
+	end 'params'
+	_ = keepForeignEntry(c, ms: ms, tid: tid, entry: entry, waits: true, declared: declared)
+end 'supplyForeignRequest'
 
 // supplyForeignMissing gives the foreign type tid its `missingFunctions(mutates self) returns Array with String throws ForeignError`. It has no
 // type parameter, as no C function has: every instance calls the one function, whose code being live is what the link reads
@@ -512,6 +610,7 @@ function crossingAdvice(c Checker, p ast.Project, ms ast.ModuleState, from ast.F
 		hiddenField gives hiddenFieldAdvice(p, ms: ms, from: from, fault: fault)
 		functionHeld gives "a function crosses only as a parameter of a C function, by itself and lent for the one call: write 'ForeignPointer', which takes 'pointer()' of a function that 'keep' keeps, 'ForeignPointer.none' for C's null and 'ForeignPointer.constant' for a constant of C's"
 		keptItself gives "C calls a kept function by its address: write 'ForeignPointer', which 'pointer()' of the 'Kept' gives"
+		blockItself gives "C reads and writes a block by its address: write 'ForeignPointer', which 'pointer()' of the '{ast.foreignBlockName}' gives"
 		callbackReceiver gives callbackReceiverAdvice(p, ms: ms, library: fault.library)
 		callbackWritten gives "a callback is lent what C gives it, and gives C its result alone: write no convention"
 		callbackArray gives "C would give an address and no length: take a 'ForeignPointer', or a 'type' with a 'FixedArray' of as many elements as its field"

@@ -69,18 +69,33 @@ function lowerForeignKeep(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 	_ = workerCall(l, p: p, ms: ms, member: ast.ForeignWorkerMember.bound, args: argsOf3(worker, b: status, c: name))
 	let binding = runtime(l, symbol: Rt.rtForeignKept, kind: IrKind.kindScalar, args: argsOf1(worker))
 	let address = runtime(l, symbol: Rt.rtForeignKeptPointer, kind: IrKind.kindScalar, args: argsOf2(worker, b: binding))
-	let number = runtime(l, symbol: Rt.rtForeignNumberOf, kind: IrKind.kindScalar, args: argsOf1(worker))
-	let pointer = addressValue(l, p: p, ms: ms, number: number, address: address, t: partType(p, ms: ms, t: entry.retTy, index: keptAddressField))
-	let kept = unfilledRecord(l, p: p, ms: ms, t: entry.retTy)
-	placePart(l, p: p, ms: ms, record: kept, t: entry.retTy, index: keptAddressField, v: pointer)
-	placePart(l, p: p, ms: ms, record: kept, t: entry.retTy, index: keptBindingField, v: binding)
-	leaveGiving(l, p: p, ms: ms, v: kept, t: entry.retTy)
+	leaveHolding(l, p: p, ms: ms, t: entry.retTy, worker: worker, address: address, word: binding)
 end 'lowerForeignKeep'
 
-// The fields of a Kept (stdlib/foreign/kept.maxon).
-let keptAddressField = 0 as Count
+// leaveHolding leaves the function with a new hold of the type t, of an address of the worker's and the word that goes with it.
+function leaveHolding(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, worker Reg, address Reg, word Reg)
+	let number = runtime(l, symbol: Rt.rtForeignNumberOf, kind: IrKind.kindScalar, args: argsOf1(worker))
+	let pointer = addressValue(l, p: p, ms: ms, number: number, address: address, t: partType(p, ms: ms, t: t, index: ast.holdAddressField))
+	let made = unfilledRecord(l, p: p, ms: ms, t: t)
+	placePart(l, p: p, ms: ms, record: made, t: t, index: ast.holdAddressField, v: pointer)
+	placePart(l, p: p, ms: ms, record: made, t: t, index: ast.holdWordField, v: word)
+	leaveGiving(l, p: p, ms: ms, v: made, t: t)
+end 'leaveHolding'
 
-let keptBindingField = 1 as Count
+// checkedHold is C's address of held, a hold of the type t, which the call fails for where another worker's.
+function checkedHold(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, mutates call ForeignCall, t ast.TypeID, held Reg) returns Reg
+	let pointer = lentPart(l, p: p, ms: ms, record: held, t: t, index: ast.holdAddressField)
+	return checkedAddress(l, p: p, ms: ms, call: call, t: partType(p, ms: ms, t: t, index: ast.holdAddressField), v: pointer)
+end 'checkedHold'
+
+// callOfHolds is the ForeignCall of the member entry of one that is given a hold or a pointer of the worker's, which it fails for
+// where another's.
+function callOfHolds(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, entry ast.FuncEntry, worker Reg) returns ForeignCall
+	let cName = strReg(l, value: entry.name)
+	var call = ForeignCall.make(worker, cName: cName, from: ast.ForeignScope.of(p, module: entry.module, reads: l.targetReads()))
+	call.number = runtime(l, symbol: Rt.rtForeignNumberOf, kind: IrKind.kindScalar, args: argsOf1(worker))
+	return call
+end 'callOfHolds'
 
 // lowerForeignRelease ends the binding that the Kept names, and the Kept, whose own end is no more than that of its box: one of another
 // library value's leaves that value's binding as it is.
@@ -89,13 +104,10 @@ function lowerForeignRelease(mutates l Lowerer, p ast.Project, mutates ms ast.Mo
 	let t = entry.paramAt(0).ty
 	let slot = slotIndex(adoptOwned(l, p: p, ms: ms, index: 1, t: t))
 	let worker = workerOfSelf(l, p: p, ms: ms, entry: entry)
-	let cName = strReg(l, value: entry.name)
-	var call = ForeignCall.make(worker, cName: cName, from: ast.ForeignScope.of(p, module: entry.module, reads: l.targetReads()))
-	call.number = runtime(l, symbol: Rt.rtForeignNumberOf, kind: IrKind.kindScalar, args: argsOf1(worker))
+	var call = callOfHolds(l, p: p, ms: ms, entry: entry, worker: worker)
 	let kept = load(l, slot: slot)
-	let address = lentPart(l, p: p, ms: ms, record: kept, t: t, index: keptAddressField)
-	_ = checkedAddress(l, p: p, ms: ms, call: call, t: partType(p, ms: ms, t: t, index: keptAddressField), v: address)
-	let binding = lentPart(l, p: p, ms: ms, record: kept, t: t, index: keptBindingField)
+	_ = checkedHold(l, p: p, ms: ms, call: call, t: t, held: kept)
+	let binding = lentPart(l, p: p, ms: ms, record: kept, t: t, index: ast.holdWordField)
 	emitCallRuntime(l, dst: noReg, symbol: Rt.rtForeignCallbackReleased, args: argsOf2(worker, b: binding), routine: ast.noFunc)
 	leaveGiving(l, p: p, ms: ms, v: noReg, t: p.builtins.voidTy)
 	failForeign(l, p: p, ms: ms, call: call, thrown: entry.errTy)

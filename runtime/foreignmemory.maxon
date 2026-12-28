@@ -1,0 +1,118 @@
+// Memory of a foreign library's worker that C may keep (foreign.maxon): the program asks the worker, by requests of their own, to
+// allocate it with C's allocator, to free it, and to copy bytes to it and from it. An address is a word that only the worker
+// follows, and of a reply the program believes no word: what it reads has the length that it asked for.
+//
+// Such a request is made as any other, so also while C runs in an earlier one, and the worker does it on whatever thread serves it.
+//
+// Each system's files define foreignMemoryTaken and foreignMemoryGiven, the worker's calls of C's allocator, whose memory is aligned
+// as malloc's and whose new bytes are zeros.
+
+#if os(Windows) or os(Linux) or os(macOS)
+	// The argument words of a request about memory: the number of bytes of an allocation or the address of any other, then the number
+	// of bytes of a copy, and for one that is written the word that points at its block.
+	let foreignMemoryFirst = 0 as Count
+
+	let foreignMemorySecond = 1 as Count
+
+	let foreignMemorySource = 2 as Count
+
+	// foreignMemoryAsked makes a request about memory, of a kind, whose two argument words are these.
+	function foreignMemoryAsked(worker Count, kind Count, first Count, second Count) returns Count
+		let status = foreignBegin(worker, arguments: foreignMemorySource, places: 0)
+		if status != foreignOk then return status
+		foreignWord(worker, at: foreignMemoryFirst * wordBytes, value: first)
+		foreignWord(worker, at: foreignMemorySecond * wordBytes, value: second)
+		return foreignAsked(worker, kind: kind, index: 0)
+	end 'foreignMemoryAsked'
+
+	// foreignAllocate has the worker allocate bytes of zeroed memory, whose address is then the result.
+	function foreignAllocate(worker Count, bytes Count) returns Count
+		if bytes > foreignAreaBytes then return foreignTooLarge
+		return foreignMemoryAsked(worker, kind: foreignKindAllocate, first: bytes, second: 0)
+	end 'foreignAllocate'
+
+	function foreignFree(worker Count, address Count) returns Count
+		return foreignMemoryAsked(worker, kind: foreignKindFree, first: address, second: 0)
+	end 'foreignFree'
+
+	// foreignMemoryWrite has the worker copy the bytes of an array to the place at bytes past an address. The address is a reply's, and
+	// only C's side follows where the sum goes.
+	function foreignMemoryWrite(worker Count, address Count, at Count, bytes Count) returns Count
+		var status = foreignBegin(worker, arguments: foreignMemorySource + 1, places: 1)
+		if status != foreignOk then return status
+		status = foreignBytes(worker, at: foreignMemorySource * wordBytes, bytes: bytes)
+		if status != foreignOk then return status
+		foreignWord(worker, at: foreignMemoryFirst * wordBytes, value: __Raw.wrappingAdd(address, right: at))
+		foreignWord(worker, at: foreignMemorySecond * wordBytes, value: collectionLength(bytes))
+		return foreignAsked(worker, kind: foreignKindWrite, index: 0)
+	end 'foreignMemoryWrite'
+
+	// foreignMemoryRead has the worker copy the bytes at bytes past an address to where the area of the running request ends, of which the program
+	// then commits its view (foreignMemoryBytes).
+	function foreignMemoryRead(worker Count, address Count, at Count, count Count) returns Count
+		if count > foreignAreaBytes then return foreignTooLarge
+		let status = foreignMemoryAsked(worker, kind: foreignKindRead, first: __Raw.wrappingAdd(address, right: at), second: count)
+		if status != foreignOk then return status
+		let past = __Raw.wrappingAdd(foreignRequestWord(worker, offset: foreignRequestStartOffset), right: foreignRequested(worker))
+		return foreignOk if foreignRoomIn(worker, until: __Raw.wrappingAdd(foreignAreaOffset, right: __Raw.wrappingAdd(past, right: count))) else foreignTooLarge
+	end 'foreignMemoryRead'
+
+	// foreignMemoryBytes is a new byte array of what the running request's foreignMemoryRead brought, of the count that it asked for.
+	function foreignMemoryBytes(worker Count, count Count) returns Count
+		let bytes = bytesWithOwnBox()
+		let room = collectionExtend(bytes, count: count, elementBytes: byteBytes)
+		if count != 0 then copyBytes(fieldAt(foreignAreaOf(worker), offset: foreignRequested(worker)), target: room, count: count)
+		return bytes
+	end 'foreignMemoryBytes'
+
+	// The kinds of the requests about memory are the rows foreignKindAllocate to foreignKindRead.
+	function isForeignMemory(kind Count) returns bool
+		return kind >= foreignKindAllocate and kind <= foreignKindRead
+	end 'isForeignMemory'
+
+	// foreignMemoryReplyRead reads the reply to a request about memory, whose result word, the address of what was allocated, is kept
+	// for C's side alone to follow.
+	function foreignMemoryReplyRead(status Count, result Count, answer Count) returns Count
+		if status == foreignTooLarge then return foreignTooLarge
+		if status != foreignOk then return foreignMalformed(answer)
+		__Raw.storeWord(answer, offset: foreignAnswerResultOffset, value: result)
+		return foreignOk
+	end 'foreignMemoryReplyRead'
+
+	// memoryServed does a request about memory, and refuses one of any other kind. Its numbers are held to the section and the request's
+	// own area; an address is followed where it says, and a wrong one is a fault of the worker's.
+	function memoryServed(served Count, serving Count) returns Count
+		let kind = wordAt(serving, offset: servingKind)
+		if not isForeignMemory(kind) then servedRefused(foreignEndingRequestRefused)
+		let first = servedArgument(serving, index: foreignMemoryFirst)
+		if kind == foreignKindAllocate then return allocationServed(served, bytes: first)
+		if kind == foreignKindFree 'freed'
+			if first != 0 then foreignMemoryGiven(served, address: first)
+			return foreignOk
+		end 'freed'
+		if kind == foreignKindWrite then return writeServed(served, serving: serving, target: first)
+		let count = servedArgument(serving, index: foreignMemorySecond)
+		return foreignOk if servedText(served, areaEnd: wordAt(serving, offset: servingEnd), text: first, length: count) else foreignTooLarge
+	end 'memoryServed'
+
+	// allocationServed gives the program the address of bytes of zeroed memory, one byte at the least so that no block is null.
+	function allocationServed(served Count, bytes Count) returns Count
+		if bytes > foreignAreaBytes then return foreignTooLarge
+		let address = foreignMemoryTaken(served, bytes: bytes if bytes != 0 else 1)
+		if address == 0 then return foreignTooLarge
+		__Raw.storeWord(wordAt(served, offset: servedView), offset: foreignResultOffset, value: address)
+		return foreignOk
+	end 'allocationServed'
+
+	// writeServed copies the bytes that the program lent in the request to an address, all of which lie in the request's area.
+	function writeServed(served Count, serving Count, target Count) returns Count
+		let count = servedArgument(serving, index: foreignMemorySecond)
+		let source = servedArgument(serving, index: foreignMemorySource)
+		let area = foreignArea(wordAt(served, offset: servedView))
+		let areaEnd = wordAt(serving, offset: servingEnd)
+		let at = __Raw.wrappingSub(source, right: area)
+		if at > areaEnd or count > __Raw.wrappingSub(areaEnd, right: at) then servedRefused(foreignEndingRequestRefused)
+		if count != 0 then servedCopied(source, target: target, count: count)
+		return foreignOk
+	end 'writeServed'
+#endif

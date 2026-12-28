@@ -6780,12 +6780,13 @@ use after free.
 ### Foreign types
 
 No source writes the members of a `foreign type`: `lowerForeignMember` (`maxon-bin/ir/foreign.maxon`) makes the code of `open`, of
-`close`, of `lastError`, of `missingFunctions`, of `setDeadline` and of each C function, and dispatches on `ast.ForeignMember`. The value is a record of the type's fields with one
-word more before them (`foreignWordsOffset`): the worker that `rt.foreign.open` gave. A C function names no type parameter, so it,
-`lastError`, `missingFunctions` and `setDeadline` have none either: the declaring module lowers each once, every instance of a generic foreign type calls that one copy,
-and the link has at most one row for a C function in its table of them. `open` and `close` are lowered at each instance, whose fields they store
-and drop. The box of a `foreign pointer` holds two words and no field: the number of the worker that gave the pointer, and C's address. The word map of a box has these words as
-opaque, and the debugger does not name them.
+`close`, of `lastError`, of `missingFunctions`, of `setDeadline`, of the members about memory that C keeps and of each C function, and dispatches on
+`ast.ForeignMember`. The value is a record of the type's fields with one word more before them (`foreignWordsOffset`): the worker
+that `rt.foreign.open` gave. A C function names no type parameter, so it, `lastError`, `missingFunctions`, `setDeadline` and the members about
+memory have none either: the declaring module lowers each once, every instance of a generic foreign type calls that one copy, and
+the link has at most one row for a C function in its table of them. `open` and `close` are lowered at each instance, whose fields
+they store and drop. The box of a `foreign pointer` holds two words and no field: the number of the worker that gave the pointer,
+and C's address. The word map of a box has these words as opaque, and the debugger does not name them.
 
 How a value crosses to C, or why it does not, is said in one place, `maxon-bin/ast/foreigncrossing.maxon`, for a parameter, a
 field, an element and a result alike. The check refuses by it (`E3934`), and `foreignSignature` and the lowering take from it what
@@ -6812,7 +6813,9 @@ functions that the code calls are the cases of `ast.ForeignWorkerMember`, which 
 `builtins_types.tsv` (its `calledMembers` row). The check holds a standard library to what the code takes of its module `foreign` where
 it declares that module (`requireTakenForeignTypes`, `maxon-bin/check/foreign.maxon`): the fields `worker` and `address` of
 `ForeignPointer`, each of its type, and its `constant` (`E3018` for other fields, `E3005` for another type), and, on a target that has
-foreign types, `__ForeignWorker`: a missing type is `E3011`, a missing function `E3004` and a function of another shape `E3005`. A library with no module `foreign`, or more than one, is `E3011` at each foreign type of the program. A
+foreign types, `__ForeignWorker`: a missing type is `E3011`, a missing function `E3004` and a function of another shape `E3005`;
+and `Kept` and `ForeignBlock`, each of the two fields that the code writes and reads by their places (`E3011`, `E3018`, `E3005`).
+A library with no module `foreign`, or more than one, is `E3011` at each foreign type of the program. A
 library that does not fit is not lowered. A C
 function is `begin`, its arguments, `called` or, where the result is a text, `text` or `optionalText`, and then the checks and the
 values of what came back (`lowerForeignCall`). What C is lent is copied into the request before C is asked and not read again,
@@ -6919,7 +6922,7 @@ the number and the end of the area of the request that it serves and the record 
 of its own where the call has more arguments than the frame has room for. The areas are a stack: a request that is made while C runs
 in another starts past that one's area, at a multiple of 16, and every offset in an area counts from its own start.
 
-Every request, of a load, a look up, a call or the close, has a **number** that the program counts up for each worker and never uses
+Every request, of a load, a look up, a call, the close or about memory, has a **number** that the program counts up for each worker and never uses
 again. The worker keeps it in its own memory before it runs any code of a library, and writes it into the reply last. The program
 accepts a reply with the number that it waits for and no other: a library can signal by itself that the worker has answered while
 its function still runs, and that function's own answer, which then comes during the next call, has the earlier number and ends the
@@ -6969,6 +6972,17 @@ gives the status `foreignDeadlinePassed`; a worker that has ended by itself mean
 where the live code sets a deadline (an option of `ir.linkOptions` whose witness is `rt.foreign.deadlineSet`), so a program that sets
 none runs the instructions that it would run if there were no deadlines. `setDeadline` sets one, by `__ForeignWorker.deadlineSet`,
 which calls `rt.foreign.deadlineSet` and asks the worker nothing.
+
+The members about **memory that C keeps** (`allocate`, `freeBlock`, `writeBlock`, `readBlock` and `readMemory`) each call the function
+of their name of `__ForeignWorker` with the worker, what the member was given and its name (`lowerForeignMemory`), in a record of a request of their own, so a function that C calls may use them while C runs in the call around
+it. A `ForeignBlock` is made and read by field place as a `Kept` is: the pointer of its address, with the number of its worker, and its
+length. The compiled code holds that number, and a pointer's, to the value's, as `release` does, and the library holds a place in a
+block to the block's length, before anything is asked. The runtime (`runtime/foreignmemory.maxon`) then makes a request of a kind of its own (`foreignKindAllocate`, `foreignKindFree`,
+`foreignKindWrite`, `foreignKindRead`), none of which has a deadline. The worker takes the memory from C's allocator, `calloc` and `free`
+by the `workerImport` rows on Linux and by the system's imports on macOS, and the process's heap on Windows. It holds each count to the
+section and the source of a write to the request's area, and follows an address where it says, so a wrong one is a fault of its own. Of
+the reply the program reads the status and, of an allocation, the address, which only the worker follows; what a read brings lies where
+the request's area ends, and the program copies from there as many bytes as it asked for.
 
 The program has a **table** of 1,024 **slots** (`foreignSlots`) for each worker, made at the first binding, which is `tooLarge` where the system has no memory for it. A slot is a number that a stub of
 the program's image has, whose address in the worker is what C is given: the worker says at the start where its code lies. Binding a function value to a slot
