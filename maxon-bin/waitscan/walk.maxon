@@ -1,0 +1,665 @@
+// The walk of a callable: its loops, the calls in each that wait, and each way out of each with what guards it.
+
+// FileCalls names the callables of a file by their scopes: those declared, whose bodies the scan reads, the waiters among them,
+// which make a call that waits themselves, and the enders, which may end the process.
+type FileCalls
+	var declared as ast.StringList
+	var waiters as ast.StringList
+	var enders as ast.StringList
+
+	static function new() returns FileCalls
+		return FileCalls{declared: ast.StringList.create(0), waiters: ast.StringList.create(0), enders: ast.StringList.create(0)}
+	end 'new'
+end 'FileCalls'
+
+// declaredIn are the callables that the file declares. A function with no statement is none of callablesOf's, and is one
+// that a call may name all the same.
+function declaredIn(m ast.ParsedModule, callables syntax.CallableList) returns ast.StringList
+	var found = ast.StringList.create(0)
+	for callable in callables 'callables'
+		found.push(callable.scope.clone())
+	end 'callables'
+	for d in m.decls 'decls'
+		if d.kind() == ast.DeclKind.funcDecl then found.push(d.name())
+	end 'decls'
+	return found
+end 'declaredIn'
+
+// fileCallsOf finds the waiters, and then, until no more are found, the enders: a callable is one by what it writes or by a
+// call of another.
+function fileCallsOf(m ast.ParsedModule, callables syntax.CallableList) returns FileCalls
+	var calls = FileCalls.new()
+	calls.declared = declaredIn(m, callables: callables)
+	let none = calls.clone()
+	for callable in callables 'waiters'
+		if walked(m, callable: callable, calls: none).waits then calls.waiters.push(callable.scope.clone())
+	end 'waiters'
+	var grew = true
+	while grew 'closing'
+		grew = false
+		for callable in callables 'callables'
+			if calls.enders.contains(callable.scope) or not walked(m, callable: callable, calls: calls).ends then continue 'callables'
+			calls.enders.push(callable.scope.clone())
+			grew = true
+		end 'callables'
+	end 'closing'
+	return calls
+end 'fileCallsOf'
+
+// LoopDraft is a loop of the callable that is walked: whether a call that waits has been met in it, and what is known of its ways out. endsOnState is a way
+// out under what is no clock, constant or unchanged value, or under nothing: whatever the walk cannot tell counts as one.
+// passedByState is that a `continue` of the loop under a state has been met, so that what follows is reached on that state.
+type LoopDraft
+	var id as ast.NodeID
+	var label as String
+	var waits as bool
+	var endsOnClock as bool
+	var endsOnState as bool
+	var passedByState as bool
+
+	static function make(id ast.NodeID, consumes label String) returns LoopDraft
+		return LoopDraft{id: id, label: label, waits: false, endsOnClock: false, endsOnState: false, passedByState: false}
+	end 'make'
+
+	function endsOnTime() returns bool
+		return self.endsOnClock and not self.endsOnState
+	end 'endsOnTime'
+
+	function wayOut(mutates self, guard Guard)
+		if passedByState then endsOnState = true
+		match guard 'guard'
+			unguarded or
+			state then endsOnState = true
+			clock then endsOnClock = true
+			fixed then break
+		end 'guard'
+	end 'wayOut'
+end 'LoopDraft'
+
+typealias LoopDrafts = Array with LoopDraft
+
+// FrameKind is what a node that holds the walked one does to a way out from it.
+enum FrameKind
+	loop // a loop, which node is and draft numbers
+	matched // the match of node, which a break with no label or with its label leaves
+	when // a branch that the condition node takes
+	onState // a branch that a state takes: a match arm, a handler, a conditional try
+	handled // the body of a try block that takes what is thrown in it
+	closure // a closure, which no jump, return or throw leaves
+end 'FrameKind'
+
+type Frame
+	var kind as FrameKind
+	var node as ast.NodeID
+	var draft as Count
+
+	static function make(kind FrameKind, node ast.NodeID, draft Count) returns Frame
+		return Frame{kind: kind, node: node, draft: draft}
+	end 'make'
+end 'Frame'
+
+typealias Frames = Array with Frame
+
+// Walk is what has been met in a callable: its loops, what holds the node being walked, the names it has bound, how it waits
+// and whether it may end the process, in a loop or not.
+type Walk
+	var loops as LoopDrafts
+	var frames as Frames
+	var bindings as Bindings
+	var captured as ast.StringList
+	var unboundIsState as bool
+	var holder as String
+	var calls as FileCalls
+	var waits as bool
+	var ends as bool
+	var bareSleeps as Count
+
+	static function make(holder String, calls FileCalls) returns Walk
+		return Walk{loops: LoopDrafts.create(0), frames: Frames.create(0), bindings: Bindings.create(0), captured: ast.StringList.create(0), unboundIsState: false, holder: holder.clone(), calls: calls.clone(), waits: false, ends: false, bareSleeps: 0}
+	end 'make'
+
+	function loopsAmong(frameCount Count) returns Count
+		var found = 0 as Count
+		for at in 0 upto frameCount 'frames'
+			if (try frames.get(at) otherwise panic("waitscan: a frame past the walk's")).kind == FrameKind.loop then found = table.successor(found)
+		end 'frames'
+		return found
+	end 'loopsAmong'
+
+	// openLoop is the loop whose number among the open ones, from 1, is depth.
+	function openLoop(depth Count) returns ast.NodeID
+		var seen = 0 as Count
+		for frame in frames 'frames'
+			if frame.kind != FrameKind.loop then continue 'frames'
+			seen = table.successor(seen)
+			if seen == depth then return frame.node
+		end 'frames'
+		panic("waitscan: no open loop at the depth {depth}")
+	end 'openLoop'
+
+	function push(mutates self, kind FrameKind, node ast.NodeID)
+		frames.push(Frame.make(kind, node: node, draft: loops.count()))
+	end 'push'
+
+	function pop(mutates self)
+		_ = try frames.pop() otherwise panic("waitscan: a frame left that was not entered")
+	end 'pop'
+
+	function enter(mutates self, id ast.NodeID, label String)
+		self.push(FrameKind.loop, node: id)
+		loops.push(LoopDraft.make(id, label: label.clone()))
+	end 'enter'
+
+	function unbind(mutates self, kept Count)
+		while bindings.count() > kept 'bound'
+			_ = bindings.pop()
+		end 'bound'
+	end 'unbind'
+
+	function bind(mutates self, name String, kind BindingKind, init ast.NodeID)
+		if name == "" or name == ast.discardName then return
+		let depth = self.loopsAmong(frames.count())
+		bindings.push(Binding.make(name.clone(), kind: kind, depth: depth, init: init))
+	end 'bind'
+
+	// met marks every loop that holds the call, so that a wait in a nested loop is the outer loop's too: a loop written round one
+	// that has its row is another.
+	function met(mutates self)
+		waits = true
+		for frame in frames 'open'
+			if frame.kind != FrameKind.loop then continue 'open'
+			let at = frame.draft
+			(try loops.get(at) otherwise panic("waitscan: an open loop that was not met")).waits = true
+		end 'open'
+	end 'met'
+
+	// bindingOf is the innermost binding of the name in scope, none for a name that the callable does not bind.
+	function bindingOf(name String) returns Option with Binding
+		var at = bindings.count()
+		while at > 0 'bound'
+			at = at - 1
+			let binding = try bindings.get(at) otherwise panic("waitscan: a name past the walk's")
+			if binding.name == name then return Option.some(binding.clone())
+		end 'bound'
+		return Option.none
+	end 'bindingOf'
+
+	// isNamed is whether the callee names a callable of the list: a function by its name, a method of the type that holds the
+	// walked one by its name alone or by `self.`, or any type's by the type's name.
+	function isNamed(names ast.StringList, callee String) returns bool
+		let member = try callee.cutPrefix(ownMember) otherwise return names.contains(callee) or (holder != "" and names.contains("{holder}{scopeSeparator}{callee}"))
+		return holder != "" and names.contains("{holder}{scopeSeparator}{member}")
+	end 'isNamed'
+end 'Walk'
+
+function walked(m ast.ParsedModule, callable syntax.Callable, calls FileCalls) returns Walk
+	var w = Walk.make(callable.holder, calls: calls)
+	bindHolder(m, callable: callable, w: w)
+	for param in callable.params 'params'
+		let lent = param.convention == "mutates" or param.convention == "sets" or param.lazy != ""
+		w.bind(param.name, kind: BindingKind.lent if lent else BindingKind.held, init: ast.nodeOf(0))
+	end 'params'
+	w.captured = capturedNames(m.tree, body: callable.body)
+	walkList(m.tree, w: w, ref: callable.body)
+	return w
+end 'walked'
+
+// bindHolder binds the fields that a method of a type reads bare. What an extension's method reads bare may be a field of a
+// type that another file declares, so a name that it does not bind tells nothing.
+function bindHolder(m ast.ParsedModule, callable syntax.Callable, mutates w Walk)
+	if callable.holder == "" then return
+	for d in m.decls 'decls'
+		if d.name() != callable.holder then continue 'decls'
+		if d.isExtension() then continue 'decls'
+		match consumes d.record() 'record'
+			some(td) then bindFields(w, fields: td.fields)
+			none then break
+		end 'record'
+		return
+	end 'decls'
+	w.unboundIsState = true
+end 'bindHolder'
+
+function bindFields(mutates w Walk, fields ast.FieldDeclList)
+	for field in fields 'each'
+		w.bind(field.name, kind: BindingKind.lent, init: ast.nodeOf(0))
+	end 'each'
+end 'bindFields'
+
+function walkList(t ast.Tree, mutates w Walk, ref diag.U32)
+	for i in 0 upto t.listLen(ref) 'each'
+		walkNode(t, w: w, id: t.listAt(ref, index: i) as ast.NodeID)
+	end 'each'
+end 'walkList'
+
+// walkBlock walks a block, whose names go out of scope with it.
+function walkBlock(t ast.Tree, mutates w Walk, ref diag.U32)
+	let kept = w.bindings.count()
+	walkList(t, w: w, ref: ref)
+	w.unbind(kept)
+end 'walkBlock'
+
+function walkChildren(t ast.Tree, mutates w Walk, id ast.NodeID)
+	var children = ast.ChildList.create(0)
+	ast.childrenOf(t, id: id, out: children)
+	for child in children 'children'
+		match child 'child'
+			node(n) then walkNode(t, w: w, id: n)
+			nodes(ref) then walkList(t, w: w, ref: ref)
+			statements(ref) then walkBlock(t, w: w, ref: ref)
+		end 'child'
+	end 'children'
+end 'walkChildren'
+
+// walkNode walks the node. A node that binds no name, guards nothing and leaves nothing is walked child by child.
+function walkNode(t ast.Tree, mutates w Walk, id ast.NodeID)
+	let kind = t.kindOf(id)
+	if kind == ast.NodeKind.whileStmt 'while'
+		walkWhile(t, w: w, id: id)
+	end 'while' else if kind == ast.NodeKind.forStmt 'for'
+		walkFor(t, w: w, id: id)
+	end 'for' else if kind == ast.NodeKind.ifStmt 'if'
+		walkIf(t, w: w, id: id)
+	end 'if' else if kind == ast.NodeKind.ifTryStmt 'ifTry'
+		walkIfTry(t, w: w, id: id)
+	end 'ifTry' else if kind == ast.NodeKind.matchCore 'match'
+		walkMatch(t, w: w, core: id)
+	end 'match' else if kind == ast.NodeKind.tryStmt 'tryBlock'
+		walkTryBlock(t, w: w, id: id)
+	end 'tryBlock' else if kind == ast.NodeKind.tryExpr 'try'
+		walkTry(t, w: w, id: id)
+	end 'try' else if kind == ast.NodeKind.condExpr 'conditional'
+		walkConditional(t, w: w, id: id)
+	end 'conditional' else if kind == ast.NodeKind.closureExpr 'closure'
+		walkClosure(t, w: w, id: id)
+	end 'closure' else if kind == ast.NodeKind.asyncExpr 'started'
+		walkStarted(t, w: w, id: id)
+	end 'started' else if kind == ast.NodeKind.binaryExpr and isShortCircuit(t, id: id) 'shortCircuit'
+		walkShortCircuit(t, w: w, id: id)
+	end 'shortCircuit' else 'plain'
+		walkChildren(t, w: w, id: id)
+		walkPlain(t, w: w, id: id, kind: kind)
+	end 'plain'
+end 'walkNode'
+
+// walkPlain is what a node does once its children are walked.
+function walkPlain(t ast.Tree, mutates w Walk, id ast.NodeID, kind ast.NodeKind)
+	if kind == ast.NodeKind.callExpr 'call'
+		walkCall(t, w: w, call: id)
+	end 'call' else if kind == ast.NodeKind.breakStmt or kind == ast.NodeKind.continueStmt 'jump'
+		jumped(t, w: w, jump: id)
+	end 'jump' else if kind == ast.NodeKind.returnStmt 'return'
+		leaveFrom(t, w: w, floor: floorOf(w, caught: false))
+	end 'return' else if kind == ast.NodeKind.throwStmt 'throw'
+		leaveFrom(t, w: w, floor: floorOf(w, caught: true))
+	end 'throw' else if kind == ast.NodeKind.panicExpr 'panic'
+		ended(t, w: w)
+	end 'panic' else if kind == ast.NodeKind.letStmt 'let'
+		w.bind(ast.letStmtName(t, id: id), kind: BindingKind.assignable if ast.letStmtIsVar(t, id: id) else BindingKind.held, init: ast.letStmtInit(t, id: id))
+	end 'let' else if kind == ast.NodeKind.bindName 'destructured'
+		w.bind(ast.bindNameName(t, id: id), kind: BindingKind.held, init: ast.nodeOf(0))
+	end 'destructured' else if kind == ast.NodeKind.assignTarget and (ast.assignTargetIsLet(t, id: id) or ast.assignTargetIsVar(t, id: id)) 'target'
+		w.bind(ast.assignTargetName(t, id: id), kind: BindingKind.assignable if ast.assignTargetIsVar(t, id: id) else BindingKind.held, init: ast.nodeOf(0))
+	end 'target'
+end 'walkPlain'
+
+// walkWhile walks a while, which asks its condition at each turn, so all of it is in the loop.
+function walkWhile(t ast.Tree, mutates w Walk, id ast.NodeID)
+	let at = w.loops.count()
+	w.enter(id, label: ast.whileStmtLabel(t, id: id))
+	let condition = ast.whileStmtCond(t, id: id)
+	if not ast.isTrueLiteral(t, e: condition) 'top'
+		let depth = w.loopsAmong(w.frames.count())
+		let guard = classify(t, w: w, e: condition, depth: depth)
+		(try w.loops.get(at) otherwise panic("waitscan: a loop that was not entered")).wayOut(guard)
+	end 'top'
+	walkChildren(t, w: w, id: id)
+	w.pop()
+end 'walkWhile'
+
+// walkFor walks a for. What it runs over is read once, before its first turn, so its block alone is in the loop. The end of
+// its range or its collection is a way out that is no clock's, so a for never ends on time alone.
+function walkFor(t ast.Tree, mutates w Walk, id ast.NodeID)
+	let from = ast.forStmtFrom(t, id: id)
+	let to = ast.forStmtTo(t, id: id)
+	walkNode(t, w: w, id: from)
+	if to != 0 then walkNode(t, w: w, id: to)
+	walkList(t, w: w, ref: ast.forStmtSettingsRef(t, id: id))
+	let at = w.loops.count()
+	w.enter(id, label: ast.forStmtLabel(t, id: id))
+	(try w.loops.get(at) otherwise panic("waitscan: a loop that was not entered")).wayOut(Guard.state)
+	let kept = w.bindings.count()
+	w.bind(ast.forStmtVar(t, id: id), kind: BindingKind.lent if ast.lendsElementWritably(t, st: id) else BindingKind.held, init: ast.nodeOf(0))
+	walkList(t, w: w, ref: ast.forStmtVarsRef(t, id: id))
+	walkList(t, w: w, ref: ast.forStmtBodyRef(t, id: id))
+	w.unbind(kept)
+	w.pop()
+end 'walkFor'
+
+function forEnd(t ast.Tree, w Walk, id ast.NodeID) returns Guard
+	let to = ast.forStmtTo(t, id: id)
+	if to == 0 then return Guard.state
+	let depth = w.loopsAmong(w.frames.count())
+	let low = classify(t, w: w, e: ast.forStmtFrom(t, id: id), depth: depth)
+	return both(low, b: classify(t, w: w, e: to, depth: depth))
+end 'forEnd'
+
+function walkIf(t ast.Tree, mutates w Walk, id ast.NodeID)
+	let condition = ast.ifStmtCond(t, id: id)
+	walkNode(t, w: w, id: condition)
+	w.push(FrameKind.when, node: condition)
+	walkBlock(t, w: w, ref: ast.ifStmtThenRef(t, id: id))
+	walkBlock(t, w: w, ref: ast.ifStmtElseRef(t, id: id))
+	w.pop()
+end 'walkIf'
+
+function walkIfTry(t ast.Tree, mutates w Walk, id ast.NodeID)
+	walkNode(t, w: w, id: ast.ifTryStmtCall(t, id: id))
+	w.push(FrameKind.onState, node: id)
+	let kept = w.bindings.count()
+	w.bind(ast.ifTryStmtName(t, id: id), kind: BindingKind.held, init: ast.nodeOf(0))
+	walkBlock(t, w: w, ref: ast.ifTryStmtThenRef(t, id: id))
+	w.unbind(kept)
+	w.bind(ast.ifTryStmtErrName(t, id: id), kind: BindingKind.held, init: ast.nodeOf(0))
+	walkBlock(t, w: w, ref: ast.ifTryStmtElseRef(t, id: id))
+	w.unbind(kept)
+	w.pop()
+end 'walkIfTry'
+
+function walkMatch(t ast.Tree, mutates w Walk, core ast.NodeID)
+	walkNode(t, w: w, id: ast.matchCoreSubject(t, id: core))
+	w.push(FrameKind.matched, node: core)
+	let arms = ast.matchCoreArmsRef(t, id: core)
+	for i in 0 upto t.listLen(arms) 'arms'
+		let arm = t.listAt(arms, index: i) as ast.NodeID
+		w.push(FrameKind.onState, node: arm)
+		let kept = w.bindings.count()
+		bindPatterns(t, w: w, arm: arm)
+		walkChildren(t, w: w, id: arm)
+		w.unbind(kept)
+		w.pop()
+	end 'arms'
+	w.pop()
+end 'walkMatch'
+
+function bindPatterns(t ast.Tree, mutates w Walk, arm ast.NodeID)
+	let patterns = ast.matchArmPatternsRef(t, id: arm)
+	for i in 0 upto t.listLen(patterns) 'patterns'
+		let bindings = ast.patternBindingsRef(t, id: t.listAt(patterns, index: i) as ast.NodeID)
+		for j in 0 upto t.listLen(bindings) 'bindings'
+			let binding = t.listAt(bindings, index: j) as ast.NodeID
+			let lent = ast.patternBindingIsMutates(t, id: binding)
+			w.bind(ast.patternBindingName(t, id: binding), kind: BindingKind.lent if lent else BindingKind.held, init: ast.nodeOf(0))
+		end 'bindings'
+	end 'patterns'
+end 'bindPatterns'
+
+// walkTryBlock walks a try block, which a failure of what it covers leaves for its handler, or with none for what is around.
+function walkTryBlock(t ast.Tree, mutates w Walk, id ast.NodeID)
+	let handles = ast.tryStmtHasOtherwise(t, id: id)
+	if not handles then failed(t, w: w, node: id)
+	if handles then w.push(FrameKind.handled, node: id)
+	walkBlock(t, w: w, ref: ast.tryStmtBodyRef(t, id: id))
+	if not handles then return
+	w.pop()
+	w.push(FrameKind.onState, node: id)
+	let kept = w.bindings.count()
+	w.bind(ast.tryStmtBinding(t, id: id), kind: BindingKind.held, init: ast.nodeOf(0))
+	walkBlock(t, w: w, ref: ast.tryStmtHandlerRef(t, id: id))
+	w.unbind(kept)
+	w.pop()
+end 'walkTryBlock'
+
+// failed records the way out that a failure makes where it is passed on, which is a state's.
+function failed(t ast.Tree, mutates w Walk, node ast.NodeID)
+	w.push(FrameKind.onState, node: node)
+	leaveFrom(t, w: w, floor: floorOf(w, caught: true))
+	w.pop()
+end 'failed'
+
+// walkTry walks a try expression, whose every way of failing is a state's way, but for a panic where nothing is called: that
+// one holds an invariant of the program's own arithmetic.
+function walkTry(t ast.Tree, mutates w Walk, id ast.NodeID)
+	let tried = ast.tryExprE(t, id: id)
+	walkNode(t, w: w, id: tried)
+	match ast.tryFailure(t, e: id) 'failure'
+		passes then failed(t, w: w, node: id)
+		ignores then return
+		value(v) then walkNode(t, w: w, id: v)
+		panics(stmt) then walkTryPanic(t, w: w, tried: tried, stmt: stmt)
+		handler(block) then walkHandler(t, w: w, e: id, block: block)
+		returns(stmt) then walkOnState(t, w: w, id: stmt)
+		breaks(stmt) then walkOnState(t, w: w, id: stmt)
+		continues(stmt) then walkOnState(t, w: w, id: stmt)
+		throws(stmt) then walkOnState(t, w: w, id: stmt)
+	end 'failure'
+end 'walkTry'
+
+function walkTryPanic(t ast.Tree, mutates w Walk, tried ast.NodeID, stmt ast.NodeID)
+	if callsAnother(t, e: tried) 'asked'
+		walkOnState(t, w: w, id: stmt)
+	end 'asked' else 'held'
+		walkChildren(t, w: w, id: stmt)
+	end 'held'
+end 'walkTryPanic'
+
+function walkHandler(t ast.Tree, mutates w Walk, e ast.NodeID, block ast.NodeID)
+	let kept = w.bindings.count()
+	match consumes ast.tryBinding(t, e: e) 'binding'
+		some(name) then w.bind(name, kind: BindingKind.held, init: ast.nodeOf(0))
+		none then break
+	end 'binding'
+	walkOnState(t, w: w, id: block)
+	w.unbind(kept)
+end 'walkHandler'
+
+function walkOnState(t ast.Tree, mutates w Walk, id ast.NodeID)
+	w.push(FrameKind.onState, node: id)
+	walkNode(t, w: w, id: id)
+	w.pop()
+end 'walkOnState'
+
+function walkConditional(t ast.Tree, mutates w Walk, id ast.NodeID)
+	let condition = ast.condExprCond(t, id: id)
+	walkNode(t, w: w, id: condition)
+	w.push(FrameKind.when, node: condition)
+	walkNode(t, w: w, id: ast.condExprThen(t, id: id))
+	walkNode(t, w: w, id: ast.condExprElse(t, id: id))
+	w.pop()
+end 'walkConditional'
+
+function walkClosure(t ast.Tree, mutates w Walk, id ast.NodeID)
+	w.push(FrameKind.closure, node: id)
+	let kept = w.bindings.count()
+	let params = ast.closureExprParamsRef(t, id: id)
+	for i in 0 upto t.listLen(params) 'params'
+		let param = t.listAt(params, index: i) as ast.NodeID
+		let convention = ast.closureParamConvention(t, id: param)
+		let lent = convention == "mutates" or convention == "sets"
+		w.bind(ast.closureParamName(t, id: param), kind: BindingKind.lent if lent else BindingKind.held, init: ast.nodeOf(0))
+	end 'params'
+	walkList(t, w: w, ref: ast.closureExprBodyRef(t, id: id))
+	w.unbind(kept)
+	w.pop()
+end 'walkClosure'
+
+function isShortCircuit(t ast.Tree, id ast.NodeID) returns bool
+	let op = ast.binaryExprOp(t, id: id)
+	return op == "and" or op == "or"
+end 'isShortCircuit'
+
+// walkShortCircuit walks an `and` or an `or`, whose right side runs only as the left one says.
+function walkShortCircuit(t ast.Tree, mutates w Walk, id ast.NodeID)
+	let left = ast.binaryExprL(t, id: id)
+	walkNode(t, w: w, id: left)
+	w.push(FrameKind.when, node: left)
+	walkNode(t, w: w, id: ast.binaryExprR(t, id: id))
+	w.pop()
+end 'walkShortCircuit'
+
+// walkStarted walks a call that `async` starts, which runs beside the loop, so the loop waits for its arguments alone.
+function walkStarted(t ast.Tree, mutates w Walk, id ast.NodeID)
+	let call = ast.asyncExprCall(t, id: id)
+	if t.kindOf(call) == ast.NodeKind.callExpr 'call'
+		if sleeps(t, call: call) then countBare(w)
+		endedOnState(t, w: w, call: call)
+	end 'call'
+	walkChildren(t, w: w, id: call)
+end 'walkStarted'
+
+function countBare(mutates w Walk)
+	let open = w.loopsAmong(w.frames.count())
+	if open == 0 then w.bareSleeps = table.successor(w.bareSleeps)
+end 'countBare'
+
+function walkCall(t ast.Tree, mutates w Walk, call ast.NodeID)
+	if isWait(t, w: w, call: call) then w.met()
+	if sleeps(t, call: call) then countBare(w)
+	if exitCalls.contains(calleeText(t, callee: ast.callExprCallee(t, id: call))) then ended(t, w: w)
+	endedOnState(t, w: w, call: call)
+end 'walkCall'
+
+// endedOnState records the way out that a call makes of every loop where it may end the process on what it finds.
+function endedOnState(t ast.Tree, mutates w Walk, call ast.NodeID)
+	if not mayEnd(t, w: w, call: call) then return
+	w.push(FrameKind.onState, node: call)
+	ended(t, w: w)
+	w.pop()
+end 'endedOnState'
+
+// ended records the way out that the end of the process makes of every loop.
+function ended(t ast.Tree, mutates w Walk)
+	w.ends = true
+	leaveFrom(t, w: w, floor: 0)
+end 'ended'
+
+// floorOf is the first frame that a return leaves, or with caught a throw: past the innermost closure, or the innermost try
+// block that handles.
+function floorOf(w Walk, caught bool) returns Count
+	var at = w.frames.count()
+	while at > 0 'frames'
+		let kind = (try w.frames.get(at - 1) otherwise panic("waitscan: a frame past the walk's")).kind
+		if kind == FrameKind.closure or (caught and kind == FrameKind.handled) then return at
+		at = at - 1
+	end 'frames'
+	return 0
+end 'floorOf'
+
+// leaveFrom records a way out of every loop among the frames from floor on.
+function leaveFrom(t ast.Tree, mutates w Walk, floor Count)
+	for at in floor upto w.frames.count() 'frames'
+		let frame = w.frames.get(at)
+		if frame.kind != FrameKind.loop then continue 'frames'
+		let loop = frame.draft
+		let guard = guardsAbove(t, w: w, at: at)
+		(try w.loops.get(loop) otherwise panic("waitscan: an open loop that was not met")).wayOut(guard)
+	end 'frames'
+end 'leaveFrom'
+
+// guardsAbove is what a way out of the loop of the frame at `at` lies under: what every frame above it asks, as that loop sees
+// it.
+function guardsAbove(t ast.Tree, w Walk, at Count) returns Guard
+	let past = table.successor(at)
+	let depth = w.loopsAmong(past)
+	var found = Guard.unguarded
+	for above in past upto w.frames.count() 'frames'
+		let frame = w.frames.get(above)
+		let kind = frame.kind
+		let node = frame.node
+		let asked = match kind 'kind'
+			loop gives loopEnd(t, w: w, node: node, depth: depth)
+			when gives classify(t, w: w, e: node, depth: depth)
+			onState gives Guard.state
+			matched or
+			handled or
+			closure gives Guard.unguarded
+		end 'kind'
+		found = both(found, b: asked)
+	end 'frames'
+	return found
+end 'guardsAbove'
+
+// loopEnd is what an inner loop holds a way out inside it under: what keeps it running.
+function loopEnd(t ast.Tree, w Walk, node ast.NodeID, depth Count) returns Guard
+	if t.kindOf(node) == ast.NodeKind.forStmt then return forEnd(t, w: w, id: node)
+	let condition = ast.whileStmtCond(t, id: node)
+	if ast.isTrueLiteral(t, e: condition) then return Guard.unguarded
+	return classify(t, w: w, e: condition, depth: depth)
+end 'loopEnd'
+
+// jumped records the way out that a break or a continue makes of each loop it leaves: those inside what takes it, and for a
+// break what takes it too.
+function jumped(t ast.Tree, mutates w Walk, jump ast.NodeID)
+	var at = w.frames.count()
+	while at > 0 'frames'
+		at = at - 1
+		let frame = try w.frames.get(at) otherwise panic("waitscan: a frame past the walk's")
+		let kind = frame.kind
+		if kind == FrameKind.closure then break 'frames'
+		if kind != FrameKind.loop and kind != FrameKind.matched then continue 'frames'
+		if not ast.takesJump(t, node: frame.node, jump: jump) then continue 'frames'
+		if t.kindOf(jump) == ast.NodeKind.continueStmt then passed(t, w: w, at: at)
+		let leavesIt = t.kindOf(jump) == ast.NodeKind.breakStmt and kind == FrameKind.loop
+		leaveFrom(t, w: w, floor: at if leavesIt else table.successor(at))
+		return
+	end 'frames'
+end 'jumped'
+
+// passed marks the loop of the frame at `at`, which a `continue` goes round again, where a state takes that way: what
+// follows the `continue` is reached only as the state lets it.
+function passed(t ast.Tree, mutates w Walk, at Count)
+	if guardsAbove(t, w: w, at: at) != Guard.state then return
+	let loop = (try w.frames.get(at) otherwise panic("waitscan: a frame past the walk's")).draft
+	(try w.loops.get(loop) otherwise panic("waitscan: an open loop that was not met")).passedByState = true
+end 'passed'
+
+function isWait(t ast.Tree, w Walk, call ast.NodeID) returns bool
+	let callee = calleeText(t, callee: ast.callExprCallee(t, id: call))
+	if callee.startsWith(importCall) then return importsSleep(t, call: call)
+	return waitingCalls.contains(callee) or w.isNamed(w.calls.waiters, callee: callee)
+end 'isWait'
+
+// mayEnd is whether the call may end the process on what it finds: a callable of the file that may, a function value, or any
+// call whose body the scan cannot read but the few that judge nothing.
+function mayEnd(t ast.Tree, w Walk, call ast.NodeID) returns bool
+	let callee = calleeText(t, callee: ast.callExprCallee(t, id: call))
+	if w.bindingOf(callee).isSome() then return true
+	if w.isNamed(w.calls.declared, callee: callee) then return w.isNamed(w.calls.enders, callee: callee)
+	return not judgesNothing(callee)
+end 'mayEnd'
+
+// judgesNothing is whether the callee, which the file does not declare, is known to end nothing on a state. An exit is one of
+// them, since it is a way out under what guards it.
+function judgesNothing(callee String) returns bool
+	if waitingCalls.contains(callee) or clockReadings.contains(callee) or exitCalls.contains(callee) or quietCalls.contains(callee) then return true
+	for holder in quietHolders 'holders'
+		if callee.startsWith(holder) then return true
+	end 'holders'
+	return false
+end 'judgesNothing'
+
+// sleeps is whether the call is of a builtin or of the host that sleeps for a time.
+function sleeps(t ast.Tree, call ast.NodeID) returns bool
+	let callee = calleeText(t, callee: ast.callExprCallee(t, id: call))
+	if callee.startsWith(importCall) then return importsSleep(t, call: call)
+	return waitingCalls.contains(callee) and not yieldingCalls.contains(callee)
+end 'sleeps'
+
+// importsSleep is whether the first argument of the call, which imports a function of the host, is the name of one that sleeps.
+function importsSleep(t ast.Tree, call ast.NodeID) returns bool
+	return match ast.firstArgument(t, call: call) 'first'
+		some(first) gives t.kindOf(first) == ast.NodeKind.strLit and hostSleeps.contains(ast.strPartsText(t, partsRef: ast.strLitPartsRef(t, id: first)))
+		none gives false
+	end 'first'
+end 'importsSleep'
+
+// calleeText is the function a call names as the program writes it, a name or a member of a name, and empty for any other callee.
+function calleeText(t ast.Tree, callee ast.NodeID) returns String
+	let kind = t.kindOf(callee)
+	if kind == ast.NodeKind.nameExpr then return ast.nameExprName(t, id: callee).clone()
+	if kind != ast.NodeKind.memberExpr then return ""
+	let holder = ast.memberExprObj(t, id: callee)
+	if t.kindOf(holder) == ast.NodeKind.selfExpr then return "{ownMember}{ast.memberExprName(t, id: callee)}"
+	if t.kindOf(holder) != ast.NodeKind.nameExpr then return ""
+	return "{ast.nameExprName(t, id: holder)}.{ast.memberExprName(t, id: callee)}"
+end 'calleeText'

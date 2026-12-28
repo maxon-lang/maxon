@@ -47,8 +47,44 @@ test 'a text that the scan cannot read is skipped by its place and why'
 	Expect.equal(waitsShown("specs/waits.md", text: "{readHeader}<!-- test: waits.unclosed -->\n{waitingProgram}"), expected: "specs/waits.md:8: the case has no block that says what its run prints, exits with or is refused with")
 end 'a text that the scan cannot read is skipped by its place and why'
 
-test 'the JSON report of waitscan holds each loop by its file, its scope, its label and its line'
+test 'the JSON report of waitscan holds each loop by its file, its scope, its label, its line and whether it ends on time'
 	var made = WaitReport.new()
 	made.addFile("naps.maxon", text: nappingText)
-	Expect.equal(made.json(), expected: "\{\"files\":1,\"skipped\":[],\"loops\":[\{\"file\":\"naps.maxon\",\"scope\":\"nap\",\"label\":\"naps\",\"line\":2\}]\}")
-end 'the JSON report of waitscan holds each loop by its file, its scope, its label and its line'
+	Expect.equal(made.json(), expected: "\{\"files\":1,\"skipped\":[],\"loops\":[\{\"file\":\"naps.maxon\",\"scope\":\"nap\",\"label\":\"naps\",\"line\":2,\"endsOnTime\":false\}],\"hides\":[],\"bareSleeps\":\{\"total\":0,\"trees\":[]\}\}")
+end 'the JSON report of waitscan holds each loop by its file, its scope, its label, its line and whether it ends on time'
+
+// reportUnder is the report of a support file beside the runtime's file whose name it declares, each named by its path after
+// the prefix: `stateOf` of a record beside the runtime's `stateOf` of a process.
+function reportUnder(prefix String) returns WaitReport
+	var made = WaitReport.new()
+	var walk = project.Walk.new()
+	made.addFile(spelledPath("{prefix}runtime/Process.maxon", walk: walk), text: "function stateOf(pid Count) returns Byte\n\treturn 0\nend 'stateOf'\n")
+	made.addFile(spelledPath("{prefix}tests/support/runtime/handservices.maxon", walk: walk), text: "function stateOf(record Count) returns Count\n\treturn record\nend 'stateOf'\n\nfunction pause()\n\tlet started = Clock.nowMs()\n\twhile Clock.elapsedMs(started) < PauseMs 'naps'\n\t\tsleep(5)\n\tend 'naps'\n\tsleep(5)\nend 'pause'\n")
+	return made
+end 'reportUnder'
+
+// treeRoot is a directory of the test's own that holds both directories by which the root of a tree is known.
+function treeRoot() returns FilePath
+	let root = try Directory.createTemporary("maxon-waitscan-*") otherwise panic("no directory of the test's own")
+	for name in ["runtime", "tests"] 'trees'
+		try Directory.createAll(root.join(name)) otherwise panic("the tree {name} cannot be made")
+	end 'trees'
+	return root
+end 'treeRoot'
+
+let reportedUnder = "\{\"files\":2,\"skipped\":[],\"loops\":[\{\"file\":\"tests/support/runtime/handservices.maxon\",\"scope\":\"pause\",\"label\":\"naps\",\"line\":7,\"endsOnTime\":true\}],\"hides\":[\{\"name\":\"stateOf\",\"file\":\"tests/support/runtime/handservices.maxon\",\"line\":1,\"runtimeFile\":\"runtime/Process.maxon\",\"runtimeLine\":1\}],\"bareSleeps\":\{\"total\":1,\"trees\":[\{\"tree\":\"tests\",\"count\":1\}]\}\}"
+
+test 'a file is told by its tree however its path is written'
+	let root = treeRoot()
+	for prefix in ["{root.path}/", "{root.path}/./", "{root.path}/tests/../"] 'written'
+		Expect.equal(reportUnder(prefix).json(), expected: reportedUnder, message: prefix)
+	end 'written'
+	Expect.equal(reportUnder("./").json(), expected: reportUnder("").json())
+	_ = Directory.removeTree(root, waitForBusy: Directory.afterRunWait)
+end 'a file is told by its tree however its path is written'
+
+test 'the text of the report marks a loop that ends on time, names what a support file hides and counts the sleeps of each tree'
+	let root = treeRoot()
+	Expect.equal(reportUnder("{root.path}/").shown(), expected: "tests/support/runtime/handservices.maxon:7  naps  in pause  -- ends on time alone\ntests/support/runtime/handservices.maxon:1  stateOf  -- hides the runtime's, at runtime/Process.maxon:1\n\n1 call that sleeps stands in no loop in tests\n1 call that sleeps stands in no loop\n1 loop that waits or ends on time in 2 files, 0 skipped\n")
+	_ = Directory.removeTree(root, waitForBusy: Directory.afterRunWait)
+end 'the text of the report marks a loop that ends on time, names what a support file hides and counts the sleeps of each tree'

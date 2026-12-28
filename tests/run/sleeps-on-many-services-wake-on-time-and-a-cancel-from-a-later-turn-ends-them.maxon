@@ -1,5 +1,5 @@
 // Eight services each start coroutines that sleep forever and coroutines that sleep 1 to 5 ms, beside two services that keep
-// the processors busy; each then sleeps itself, so it may go on on another processor than the one whose heap its
+// processors busy until every nap has been answered; each then sleeps itself, so it may go on on another processor than the one whose heap its
 // coroutines' sleeps went on, and cancels the forever sleeps from there (expireSleep through the per-processor heaps'
 // lockHeapOf), which end at once. Every short sleep wakes, none before its time, whichever processor's heap it is on and
 // whichever processor runs it; nothing is left in the end.
@@ -68,9 +68,11 @@ service Spinner has stopPolicy Drain
 		return Self{spins: 0}
 	end 'create'
 
-	export function spin(mutates self, ms Amount) returns Amount
-		let until = try Clock.nowMs() + (ms as InstantMs) otherwise 0
-		while Clock.nowMs() < until 'busy'
+	// Each turn reads the clock, which moves the interpreter's clock on: without a reading its sleeps pass only by the steps of
+	// these loops, which takes its runs far past a second.
+	export function spin(mutates self) returns Amount
+		while not self.handle.isStopRequested() 'busy'
+			_ = Clock.nowMs()
 			self.spins = (self.spins + 1) mod 1000
 			if self.spins == 0 then Scheduler.yield()
 		end 'busy'
@@ -85,8 +87,8 @@ function main() returns ExitCode
 	let aDone = a.stopped()
 	let b = spawn Spinner.create()
 	let bDone = b.stopped()
-	let spinA = try a.spin(150) otherwise panic("a send to a service that runs")
-	let spinB = try b.spin(150) otherwise panic("a send to a service that runs")
+	let spinA = try a.spin() otherwise panic("a send to a service that runs")
+	let spinB = try b.spin() otherwise panic("a send to a service that runs")
 	var runs = Runs.create(0)
 	var nappers = Nappers.create(0)
 	for s in 0 upto services 'spawn'
@@ -99,6 +101,8 @@ function main() returns ExitCode
 		let r = runs.pop()
 		woke = try woke + (await r) otherwise woke
 	end 'runs'
+	a.requestStop()
+	b.requestStop()
 	_ = await spinA
 	_ = await spinB
 	let total = services * rounds * perRound

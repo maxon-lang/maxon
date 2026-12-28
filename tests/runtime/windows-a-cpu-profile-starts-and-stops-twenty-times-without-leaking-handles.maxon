@@ -1,5 +1,5 @@
 // On Windows stopping a CPU profile during an in-progress tick completes cleanly, and 20 starts and stops beside computing
-// worker threads leave the process handle count (GetProcessHandleCount) unchanged.
+// worker threads, each profile with a sample before it stops, leave the process handle count (GetProcessHandleCount) unchanged.
 // with: runtime/cpuprofiles
 // with: runtime/looks
 // with: runtime/lots
@@ -19,7 +19,7 @@ let testRate = 1000 as Count
 
 let testCycles = 20 as Count
 
-let testCycleNanos = 5000000 as Count
+let testSampleNanos = 5000000000 as Count
 
 let testStopOffset = 0 as Count
 
@@ -43,7 +43,7 @@ end 'main'
 		let workers = lotStarted(__Raw.codeAddress("testComputeWorker"), argument: words, count: 2)
 		// Warm up one cycle so profile record, writer context, and ticker context are settled.
 		sourcedCpuProfileBegun(testPath, rate: testRate)
-		spinFor(testCycleNanos)
+		computesUntilWritten(profile)
 		var warmLen as Count
 		_ = cpuProfileEnded(testPath, length: warmLen)
 		fileRemoved(testPath)
@@ -67,7 +67,7 @@ end 'main'
 		var allCyclesOk = true
 		for i in 0 upto testCycles 'cycles'
 			sourcedCpuProfileBegun(testPath, rate: testRate)
-			spinFor(testCycleNanos)
+			computesUntilWritten(profile)
 			var length as Count
 			let file = cpuProfileEnded(testPath, length: length)
 			let first = __Raw.wrappingAdd(file, right: mxcpuHeaderBytes)
@@ -143,10 +143,12 @@ end 'main'
 		return count
 	end 'handlesOpen'
 
-	function spinFor(nanos Count)
-		let until = __Raw.wrappingAdd(monotonicNanos(), right: nanos)
-		while monotonicNanos() < until 'spin'
+	// computesUntilWritten computes until the profile that runs has written a record, which its ticker has then sampled.
+	function computesUntilWritten(profile Count)
+		let deadline = __Raw.wrappingAdd(monotonicNanos(), right: testSampleNanos)
+		while __Raw.loadAcquire(profile, offset: cpuProfileWrittenOffset) <= mxcpuHeaderBytes 'computes'
+			if monotonicNanos() >= deadline then panic("no sample of a profile was written")
 			procyield(100)
-		end 'spin'
-	end 'spinFor'
+		end 'computes'
+	end 'computesUntilWritten'
 #endif

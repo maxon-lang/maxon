@@ -298,7 +298,7 @@ function pinnedSeedRole(start String, executable FilePath) returns CheckoutRole
 	var walk = Walk.new()
 	let pinPath = FilePath.fromSlash(seedPinPath)
 	var root as String
-	match consumes ancestorHolding(start, relative: pinPath, kind: EntryKind.file, walk: walk) 'pinned'
+	match consumes ancestorHolding(start, relatives: [pinPath.clone()], kind: EntryKind.file, walk: walk) 'pinned'
 		some(dir) then root = dir
 		none then return CheckoutRole.none
 	end 'pinned'
@@ -348,34 +348,41 @@ end 'scriptlibBeside'
 // nearestEntry is the entry of kind at relative of the nearest directory, from start upward, that has one.
 function nearestEntry(start String, relative String, kind EntryKind) returns Option with String
 	var walk = Walk.new()
-	return match consumes ancestorHolding(start, relative: relative, kind: kind, walk: walk) 'found'
+	return match consumes ancestorHolding(start, relatives: [relative.clone()], kind: kind, walk: walk) 'found'
 		some(dir) gives Option.some(FilePath.joinedSpelling(dir, name: relative))
 		none gives Option.none
 	end 'found'
 end 'nearestEntry'
 
 // EntryKind is what a walk up from a directory looks for (ancestorHolding).
-enum EntryKind
+export enum EntryKind
 	directory
 	file
 end 'EntryKind'
 
-// ancestorHolding is the nearest directory, from start upward, that holds an entry of kind at relative.
-function ancestorHolding(start String, relative String, kind EntryKind, mutates walk Walk) returns Option with String
+// ancestorHolding is the nearest directory, from start upward, that holds an entry of kind at each of the relatives.
+export function ancestorHolding(start String, relatives ast.StringList, kind EntryKind, mutates walk Walk) returns Option with String
 	var dir = start.clone()
 	while true 'up'
-		let candidate = FilePath.joinedSpelling(dir, name: relative)
-		let holds = match kind 'kind'
-			directory gives walk.isDirectory(candidate)
-			file gives walk.isFile(candidate)
-		end 'kind'
-		if holds then return Option.some(dir)
+		if holdsEach(dir, relatives: relatives, kind: kind, walk: walk) then return Option.some(dir)
 		let parent = parentDir(dir)
 		if parent == dir or parent == "." then return Option.none
 		dir = parent
 	end 'up'
 	return Option.none
 end 'ancestorHolding'
+
+function holdsEach(dir String, relatives ast.StringList, kind EntryKind, mutates walk Walk) returns bool
+	for relative in relatives 'relatives'
+		let candidate = FilePath.joinedSpelling(dir, name: relative)
+		let holds = match kind 'kind'
+			directory gives walk.isDirectory(candidate)
+			file gives walk.isFile(candidate)
+		end 'kind'
+		if not holds then return false
+	end 'relatives'
+	return true
+end 'holdsEach'
 
 // isHomeDirectory is whether path is the directory found, where one was. A home is found from the executable's physical path,
 // and path is spelled as its caller was given it, through any link, so the two are compared as places.

@@ -30,6 +30,34 @@
 		panic("a thread of the test's was woken after the drain")
 	end 'endTestThread'
 
+	// The record of a noted watch: the note that says its state has come, and what it watches (watchOnThread).
+	export let notedWatchNoteOffset = 0 as Count
+
+	let notedWatchConditionOffset = 8 as Count
+
+	let notedWatchArgumentOffset = 16 as Count
+
+	let notedWatchBytes = 24 as Count
+
+	// startNotedWatch starts a thread that watches until the function at condition, called with argument, gives set, and then wakes the
+	// note of the record it gives (notedWatchNoteOffset). Its caller sleeps on that note with a bound (notetsleep), which a watch of its
+	// own has not, on its own thread and keeping its processor where it has one. The test sets testWatch before.
+	export function startNotedWatch(scheduler Count, condition Count, argument Count) returns Count
+		let watch = keep(notedWatchBytes)
+		__Raw.storeWord(watch, offset: notedWatchNoteOffset, value: 0)
+		__Raw.storeWord(watch, offset: notedWatchConditionOffset, value: condition)
+		__Raw.storeWord(watch, offset: notedWatchArgumentOffset, value: argument)
+		_ = startTestThread(scheduler, code: __Raw.codeAddress("watchesForItsNote"), argument: watch)
+		return watch
+	end 'startNotedWatch'
+
+	function watchesForItsNote(context Count)
+		let watch = testThreadArgument(context)
+		watchOnThread(__Raw.loadWord(watch, offset: notedWatchConditionOffset), argument: __Raw.loadWord(watch, offset: notedWatchArgumentOffset))
+		notewakeup(watch, offset: notedWatchNoteOffset)
+		endTestThread(context)
+	end 'watchesForItsNote'
+
 	// readyFromTestThread queues a green thread that waits in a park, as a take of events by a party with no processor does.
 	export function readyFromTestThread(scheduler Count, g Count)
 		if not readyUnowned(scheduler, g: g) then panic("the green thread was readied already")

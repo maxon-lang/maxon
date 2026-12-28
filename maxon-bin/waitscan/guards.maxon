@@ -1,0 +1,198 @@
+// What a condition that guards a way out of a loop is built of: clock readings, values that the loop cannot see change, or a
+// state.
+
+// clockReadings read the clock that a wait is timed by.
+let clockReadings = ["monotonicNanos", "nanotime", "eventDeadline", "Clock.nowMs", "Clock.nowNanos", "Clock.elapsedMs", "Clock.elapsedNanos", "Clock.remainingMs"]
+
+// contextReading is the reading whose argument is the reading thread's own, which tells nothing of the guard.
+let contextReading = "nanotime"
+
+// arithmeticCalls starts the name of every builtin that is arithmetic written as a call.
+let arithmeticCalls = "__Raw.wrapping"
+
+// Guard is what a way out lies under: nothing, values that do not change while the loop runs, such values and a clock reading,
+// or anything else.
+enum Guard
+	unguarded
+	fixed
+	clock
+	state
+end 'Guard'
+
+function both(a Guard, b Guard) returns Guard
+	if a == Guard.state or b == Guard.state then return Guard.state
+	if a == Guard.clock or b == Guard.clock then return Guard.clock
+	if a == Guard.unguarded then return b
+	return a
+end 'both'
+
+// BindingKind is who may change what a name holds: no one, the body by an assignment, or another party that lent it.
+enum BindingKind
+	held
+	assignable
+	lent
+end 'BindingKind'
+
+// Binding is a name that the walked callable binds: how, how many loops were open where it did, and what a `let` or a `var`
+// gave it, 0 for none.
+type Binding
+	var name as String
+	var kind as BindingKind
+	var depth as Count
+	var init as ast.NodeID
+
+	static function make(consumes name String, kind BindingKind, depth Count, init ast.NodeID) returns Binding
+		return Binding{name: name, kind: kind, depth: depth, init: init}
+	end 'make'
+end 'Binding'
+
+typealias Bindings = Array with Binding
+
+// classify is what the expression is built of, as the loop sees it whose number among the open ones, from 1, is depth.
+function classify(t ast.Tree, w Walk, e ast.NodeID, depth Count) returns Guard
+	let kind = t.kindOf(e)
+	if kind == ast.NodeKind.intLit or kind == ast.NodeKind.floatLit or kind == ast.NodeKind.boolLit or kind == ast.NodeKind.charLit or kind == ast.NodeKind.byteStrLit then return Guard.fixed
+	if kind == ast.NodeKind.strLit then return Guard.fixed if t.strIsPlain(ast.strLitPartsRef(t, id: e)) else Guard.state
+	if kind == ast.NodeKind.nameExpr then return classifyName(t, w: w, name: ast.nameExprName(t, id: e), depth: depth)
+	if kind == ast.NodeKind.memberExpr then return classifyMember(t, w: w, member: e, depth: depth)
+	if kind == ast.NodeKind.callExpr then return classifyCall(t, w: w, call: e, depth: depth)
+	if kind == ast.NodeKind.unaryExpr then return classify(t, w: w, e: ast.unaryExprE(t, id: e), depth: depth)
+	if kind == ast.NodeKind.castExpr then return classify(t, w: w, e: ast.castExprE(t, id: e), depth: depth)
+	if kind == ast.NodeKind.binaryExpr 'binary'
+		let left = classify(t, w: w, e: ast.binaryExprL(t, id: e), depth: depth)
+		return both(left, b: classify(t, w: w, e: ast.binaryExprR(t, id: e), depth: depth))
+	end 'binary'
+	if kind == ast.NodeKind.rangeExpr 'range'
+		let low = classify(t, w: w, e: ast.rangeExprLow(t, id: e), depth: depth)
+		return both(low, b: classify(t, w: w, e: ast.rangeExprHigh(t, id: e), depth: depth))
+	end 'range'
+	if kind == ast.NodeKind.condExpr 'conditional'
+		let asked = classify(t, w: w, e: ast.condExprCond(t, id: e), depth: depth)
+		let taken = classify(t, w: w, e: ast.condExprThen(t, id: e), depth: depth)
+		return both(asked, b: both(taken, b: classify(t, w: w, e: ast.condExprElse(t, id: e), depth: depth)))
+	end 'conditional'
+	if kind == ast.NodeKind.tryExpr 'try'
+		let tried = classify(t, w: w, e: ast.tryExprE(t, id: e), depth: depth)
+		let fallback = ast.tryFallback(t, e: e)
+		if fallback == 0 or t.kindOf(fallback) == ast.NodeKind.panicExpr then return tried
+		return both(tried, b: classify(t, w: w, e: fallback, depth: depth))
+	end 'try'
+	return Guard.state
+end 'classify'
+
+// classifyName is what a name holds.
+function classifyName(t ast.Tree, w Walk, name String, depth Count) returns Guard
+	return match consumes w.bindingOf(name) 'bound'
+		some(binding) gives classifyBinding(t, w: w, binding: binding, depth: depth)
+		none gives unboundName(w)
+	end 'bound'
+end 'classifyName'
+
+// classifyBinding is what a local holds. It is fixed unless the loop, a closure or a lender may change it, and one that the
+// loop itself declares holds what it was given at each turn.
+function classifyBinding(t ast.Tree, w Walk, binding Binding, depth Count) returns Guard
+	let kind = binding.kind
+	if kind == BindingKind.lent then return Guard.state
+	if kind == BindingKind.assignable 'assignable'
+		if w.captured.contains(binding.name) or mayChange(t, loop: w.openLoop(depth), name: binding.name) then return Guard.state
+	end 'assignable'
+	if binding.depth < depth then return Guard.fixed
+	let init = binding.init
+	if init == 0 then return Guard.state
+	return classify(t, w: w, e: init, depth: depth)
+end 'classifyBinding'
+
+// unboundName is what a name that the callable does not bind holds: a constant's value, or in an extension's method what may
+// be a field.
+function unboundName(w Walk) returns Guard
+	return Guard.state if w.unboundIsState else Guard.fixed
+end 'unboundName'
+
+// classifyMember is a member of a type or of a module, which is a constant, and state for a field or a member of a value.
+function classifyMember(t ast.Tree, w Walk, member ast.NodeID, depth Count) returns Guard
+	var root = member
+	while t.kindOf(root) == ast.NodeKind.memberExpr 'chain'
+		root = ast.memberExprObj(t, id: root)
+	end 'chain'
+	if t.kindOf(root) != ast.NodeKind.nameExpr then return Guard.state
+	if w.bindingOf(ast.nameExprName(t, id: root)).isSome() then return Guard.state
+	return unboundName(w)
+end 'classifyMember'
+
+function classifyCall(t ast.Tree, w Walk, call ast.NodeID, depth Count) returns Guard
+	let callee = calleeText(t, callee: ast.callExprCallee(t, id: call))
+	if callee == contextReading then return Guard.clock
+	let reads = clockReadings.contains(callee)
+	if not reads and not callee.startsWith(arithmeticCalls) then return Guard.state
+	var found = Guard.clock if reads else Guard.fixed
+	let args = ast.callExprArgsRef(t, id: call)
+	for i in 0 upto t.listLen(args) 'args'
+		found = both(found, b: classify(t, w: w, e: ast.argValue(t, id: t.listAt(args, index: i) as ast.NodeID), depth: depth))
+	end 'args'
+	return found
+end 'classifyCall'
+
+// computes is whether the call is a clock reading or arithmetic, which changes nothing and asks nothing of another party.
+function computes(t ast.Tree, call ast.NodeID) returns bool
+	let callee = calleeText(t, callee: ast.callExprCallee(t, id: call))
+	return clockReadings.contains(callee) or callee.startsWith(arithmeticCalls)
+end 'computes'
+
+// callsAnother is whether the expression holds a call that is no computation.
+function callsAnother(t ast.Tree, e ast.NodeID) returns bool
+	var nodes = ast.NodeIDList.create(0)
+	ast.subtreeNodes(t, root: e, out: nodes)
+	for node in nodes 'nodes'
+		if t.kindOf(node) == ast.NodeKind.callExpr and not computes(t, call: node) then return true
+	end 'nodes'
+	return false
+end 'callsAnother'
+
+// mayChange is whether anything in the loop may change what the name holds: an assignment to it or to a part of it, a call
+// that is given it or a part of it, a `for mutates` over it, or a match that lends a payload of it. A method of it needs no
+// case: a call on a value is one that the scan cannot see into, a way out on a state by itself.
+function mayChange(t ast.Tree, loop ast.NodeID, name String) returns bool
+	var nodes = ast.NodeIDList.create(0)
+	ast.subtreeNodes(t, root: loop, out: nodes)
+	for node in nodes 'nodes'
+		let kind = t.kindOf(node)
+		if kind == ast.NodeKind.assignStmt 'assign'
+			if isPartOf(t, e: ast.assignStmtTarget(t, id: node), name: name) then return true
+		end 'assign' else if kind == ast.NodeKind.assignTarget 'target'
+			let declares = ast.assignTargetIsLet(t, id: node) or ast.assignTargetIsVar(t, id: node)
+			if not declares and ast.assignTargetName(t, id: node) == name then return true
+		end 'target' else if kind == ast.NodeKind.forStmt and ast.lendsElementWritably(t, st: node) 'lentElements'
+			if isPartOf(t, e: ast.forStmtFrom(t, id: node), name: name) then return true
+		end 'lentElements' else if kind == ast.NodeKind.matchCore and ast.lendsAnyPayload(t, core: node) 'lentPayload'
+			if isPartOf(t, e: ast.matchCoreSubject(t, id: node), name: name) then return true
+		end 'lentPayload' else if kind == ast.NodeKind.callExpr and not computes(t, call: node) 'given'
+			let args = ast.callExprArgsRef(t, id: node)
+			for i in 0 upto t.listLen(args) 'args'
+				if isPartOf(t, e: ast.argValue(t, id: t.listAt(args, index: i) as ast.NodeID), name: name) then return true
+			end 'args'
+		end 'given'
+	end 'nodes'
+	return false
+end 'mayChange'
+
+// isPartOf is whether the place e is the name's value or a part of it.
+function isPartOf(t ast.Tree, e ast.NodeID, name String) returns bool
+	let kind = t.kindOf(e)
+	if kind == ast.NodeKind.memberExpr then return isPartOf(t, e: ast.memberExprObj(t, id: e), name: name)
+	if kind == ast.NodeKind.condExpr then return isPartOf(t, e: ast.condExprThen(t, id: e), name: name) or isPartOf(t, e: ast.condExprElse(t, id: e), name: name)
+	return kind == ast.NodeKind.nameExpr and ast.nameExprName(t, id: e) == name
+end 'isPartOf'
+
+// capturedNames are the names that the closures of the body read or write.
+function capturedNames(t ast.Tree, body diag.U32) returns ast.StringList
+	var found = ast.StringList.create(0)
+	for node in ast.bodyNodes(t, body: body) 'nodes'
+		if t.kindOf(node) != ast.NodeKind.closureExpr then continue 'nodes'
+		var held = ast.NodeIDList.create(0)
+		ast.subtreeNodes(t, root: node, out: held)
+		for inner in held 'held'
+			if t.kindOf(inner) == ast.NodeKind.nameExpr then found.push(ast.nameExprName(t, id: inner).clone())
+		end 'held'
+	end 'nodes'
+	return found
+end 'capturedNames'

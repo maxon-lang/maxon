@@ -44,17 +44,17 @@
 		done(worker, status: lookUpNamed(worker, index: index, name: name, stub: stubOf(words)), step: "the look up of {name}")
 	end 'known'
 
-	// argumentAt is where the area of a request has an argument word.
-	export function argumentAt(index Count) returns Count
+	// foreignArgumentOffset is where the area of a request has an argument word.
+	export function foreignArgumentOffset(index Count) returns Count
 		return entriesBytes(index, each: wordBytes)
-	end 'argumentAt'
+	end 'foreignArgumentOffset'
 
 	// callOfWords calls the function of an index with a number of words, the first two given and the others 0, and gives the status.
 	export function callOfWords(worker Count, index Count, words Count, first Count = 0, second Count = 0) returns Count
 		let begun = foreignBegin(worker, arguments: words, places: 0)
 		if begun != foreignOk then return begun
 		for i in 0 upto words 'words'
-			foreignWord(worker, at: argumentAt(i), value: first if i == 0 else second if i == 1 else 0)
+			foreignWord(worker, at: foreignArgumentOffset(i), value: first if i == 0 else second if i == 1 else 0)
 		end 'words'
 		return foreignCall(worker, index: index, givesText: 0)
 	end 'callOfWords'
@@ -62,8 +62,8 @@
 	// callOfTexts calls the function of an index for a text, with one text or two lent, and gives the status.
 	export function callOfTexts(worker Count, index Count, first String, second String) returns Count
 		done(worker, status: foreignBegin(worker, arguments: 2, places: 2), step: "the begin of a call of two texts")
-		done(worker, status: foreignText(worker, at: argumentAt(0), text: first), step: "the first text")
-		done(worker, status: foreignText(worker, at: argumentAt(1), text: second), step: "the second text")
+		done(worker, status: foreignText(worker, at: foreignArgumentOffset(0), text: first), step: "the first text")
+		done(worker, status: foreignText(worker, at: foreignArgumentOffset(1), text: second), step: "the second text")
 		return foreignCall(worker, index: index, givesText: 1)
 	end 'callOfTexts'
 
@@ -76,16 +76,16 @@
 	export function wordAfter(worker Count, index Count, leads bool, word Count, text String) returns Count
 		let words = 2 if leads else 1
 		done(worker, status: foreignBegin(worker, arguments: words, places: 1), step: "the begin of a call of a text")
-		if leads then foreignWord(worker, at: argumentAt(0), value: word)
-		done(worker, status: foreignText(worker, at: argumentAt(words - 1), text: text), step: "the text of a call")
+		if leads then foreignWord(worker, at: foreignArgumentOffset(0), value: word)
+		done(worker, status: foreignText(worker, at: foreignArgumentOffset(words - 1), text: text), step: "the text of a call")
 		done(worker, status: foreignCall(worker, index: index, givesText: 0), step: "the call with {text}")
 		return foreignResult(worker)
 	end 'wordAfter'
 
-	// said is "as due" where a text is the one that this system is to give, and else the text.
-	export function said(given String, due String) returns String
+	// textAsDue is "as due" where a text is the one that this system is to give, and else the text.
+	export function textAsDue(given String, due String) returns String
 		return "as due" if streq(given, right: due) else given.clone()
-	end 'said'
+	end 'textAsDue'
 
 	// leaveNoCore gives this process the limit of no core, which every worker that it starts from then on has: a test whose C crashes
 	// calls it before it opens one. It does nothing on Windows.
@@ -192,7 +192,7 @@
 			var children = 0 as Count
 			let tasks = listed("/proc/self/task")
 			for at in 0 upto collectionLength(tasks) 'threads'
-				children = __Raw.wrappingAdd(children, right: heldIn("{listedName(tasks, index: at)}/children", part: " "))
+				children = __Raw.wrappingAdd(children, right: heldIn("{listedEntryName(tasks, index: at)}/children", part: " "))
 			end 'threads'
 			dropListing(tasks)
 			return Held{descriptors: descriptors, sections: heldIn("/proc/self/maps", part: foreignRoleName), children: children}
@@ -211,20 +211,20 @@
 		return entries
 	end 'listed'
 
-	function listedName(entries Count, index Count) returns String
+	function listedEntryName(entries Count, index Count) returns String
 		let entry = __Raw.wrappingAdd(collectionData(entries), right: collectionBytes(index, elementBytes: __Raw.stringSize()))
 		return stringOfBytes(__Raw.stringBytesAt(entry, offset: 0), length: __Raw.stringLengthAt(entry, offset: 0))
-	end 'listedName'
+	end 'listedEntryName'
 
 	// workerSocket is the number of the worker's end of the socket pair, the one socket that the worker has.
 	export function workerSocket(worker Count) returns Count
 		for fd in 3 upto 64 'descriptors'
-			if says(linkText("/proc/{workerPid(worker)}/fd/{fd}"), part: "socket:") then return fd as Count
+			if says(readLinkTarget("/proc/{workerPid(worker)}/fd/{fd}"), part: "socket:") then return fd as Count
 		end 'descriptors'
 		panic("the worker has no socket")
 	end 'workerSocket'
 
-	export function linkText(path String) returns String
+	export function readLinkTarget(path String) returns String
 		let cPath = cStringOf(path)
 		let room = allocUncounted(linuxPathBytes)
 		let length = __Raw.syscall4(linuxSysReadlinkat, arg1: atCwd(), arg2: cPath, arg3: room, arg4: linuxPathBytes)
@@ -232,7 +232,7 @@
 		freeUncounted(room)
 		freeUncounted(cPath)
 		return text
-	end 'linkText'
+	end 'readLinkTarget'
 
 	// workersEnd is a copy of the worker's end of the socket pair, which the caller closes.
 	export function workersEnd(worker Count) returns Count
@@ -470,7 +470,7 @@
 		export var children as Count
 
 		export static function now() returns Held
-			return Held{descriptors: descriptorsOf(osProcessId()), sections: sectionsMapped(), children: childrenThere()}
+			return Held{descriptors: descriptorsOf(osProcessId()), sections: sectionsMapped(), children: ownChildrenListed()}
 		end 'now'
 
 		// since says how much more there is than before.
@@ -504,7 +504,7 @@
 		return count
 	end 'sectionsMapped'
 
-	function childrenThere() returns Count
+	function ownChildrenListed() returns Count
 		var listed = 0 as Count
 		let block = kinfoListing(kernProcAll, argument: 0, countAddress: __Raw.addressOf(listed))
 		if block == 0 then panic("the processes were not listed")
@@ -514,7 +514,7 @@
 		end 'processes'
 		freeUncounted(block)
 		return count
-	end 'childrenThere'
+	end 'ownChildrenListed'
 
 	// childrenAwaited waits until this program has no more than a number of children: a run's anchor, which the close of its worker ends,
 	// may be waited for after the close, by the event queue.
@@ -548,8 +548,8 @@
 
 	let descriptorTypeOffset = 4 as Count
 
-	// socketOf is the descriptor of a process that is a socket, past the standard streams: in a worker, its end of the socket pair.
-	export function socketOf(pid Count) returns Count
+	// processSocketDescriptor is the descriptor of a process that is a socket, past the standard streams: in a worker, its end of the socket pair.
+	export function processSocketDescriptor(pid Count) returns Count
 		let room = entriesBytes(descriptorsMost, each: descriptorEntryBytes)
 		let entries = allocUncounted(room)
 		let filled = intResult(__Raw.callImport5("proc_pidinfo", arg1: pid, arg2: descriptorsFlavor, arg3: 0, arg4: entries, arg5: room))
@@ -563,7 +563,7 @@
 		freeUncounted(entries)
 		if socket == 0 then panic("the process {pid} has no socket past its standard streams")
 		return socket
-	end 'socketOf'
+	end 'processSocketDescriptor'
 #endif
 
 #if os(Windows)

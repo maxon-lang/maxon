@@ -10,13 +10,14 @@ function ledgerOf(rows String, states String) returns Texts
 	return Texts.of(rows, states: states, homes: [unionText(stoppedMember), unionText("\t// No console says that it has gone.\n\tconsoleGone\n")])
 end 'ledgerOf'
 
-// loopJson is a loop of the scanner's report, written `file|scope|label`.
+// loopJson is a loop of the scanner's report, written `file|scope|label`, or `file|scope|label|time` for one that ends on time.
 function loopJson(written String) returns String
 	let parts = written.split("|")
 	let file = try parts.get(0) otherwise panic("{written} names no file")
 	let scope = try parts.get(1) otherwise panic("{written} names no scope")
 	let label = try parts.get(2) otherwise panic("{written} names no label")
-	return "\{\"file\":\"{file}\",\"scope\":\"{scope}\",\"label\":\"{label}\",\"line\":7\}"
+	let kind = try parts.get(3) otherwise ""
+	return "\{\"file\":\"{file}\",\"scope\":\"{scope}\",\"label\":\"{label}\",\"line\":7,\"endsOnTime\":{kind == "time"}\}"
 end 'loopJson'
 
 // reportOf is the scanner's report of the loops, separated by spaces, with the text of what it skipped.
@@ -26,7 +27,7 @@ function reportOf(loops String, skipped String) returns String
 		if loop != "" then listed.push(loopJson(loop))
 	end 'loops'
 	let left = "" if skipped == "" else "\"{skipped}\""
-	return "\{\"files\":9,\"skipped\":[{left}],\"loops\":[{listed.joined(separator: ",")}]\}"
+	return "\{\"files\":9,\"skipped\":[{left}],\"loops\":[{listed.joined(separator: ",")}],\"hides\":[]\}"
 end 'reportOf'
 
 function problemsOf(report String, texts Texts) returns String
@@ -56,18 +57,51 @@ test 'each loop that waits has its row and each row its loop'
 	expectHeld("maxon-bin/check/check.maxtest|waits|each specs/abs.md|abs.case|each {polled}", rows: "maxon-bin/check/check.maxtest\twaits\teach\tpaced\nspecs/abs.md\tabs.case\teach\tsubject\n{polledRow}paced\n", states: "")
 	expectHeld("maxon-bin/driver/serve.maxon|serve|each tools/gate/land/lock.maxon|wait|each", rows: "", states: "")
 	expectProblems(polled, rows: "", states: "", want: "tests/run/a.maxon:7: the loop 'polls' of main sleeps or yields, and tools/waits/waits.tsv has no row for it. Convert it, or add\n{polledRow}<reason>")
-	expectProblems("", rows: "# why\n{polledRow}subject\n", states: "", want: "tools/waits/waits.tsv:2: tests/run/a.maxon has no loop 'polls' of main that sleeps or yields: delete it")
+	expectProblems("", rows: "# why\n{polledRow}subject\n", states: "", want: "tools/waits/waits.tsv:2: tests/run/a.maxon has no loop 'polls' of main that sleeps, yields or ends on time: delete it")
 end 'each loop that waits has its row and each row its loop'
+
+let fixed = "tests/run/a.maxon|main|polls|time"
+
+test 'a loop that ends on time alone is admitted by subject alone'
+	expectHeld(fixed, rows: "{polledRow}subject\n", states: "")
+	expectHeld("specs/abs.md|abs.case|polls|time", rows: "specs/abs.md\tabs.case\tpolls\tsubject\n", states: "")
+	expectProblems(fixed, rows: "", states: "", want: "tests/run/a.maxon:7: the loop 'polls' of main ends on time alone, and tools/waits/waits.tsv has no row for it. Wait for the event it needs, or, only where time is what the test is about, add\n{polledRow}subject")
+	for (file, reason) in [("tests/run/a.maxon", "paced"), ("specs/abs.md", "no event: consoleGone")] 'reasons'
+		let row = "{file}\tmain\tpolls\t"
+		expectProblems("{file}|main|polls|time", rows: "{row}{reason}\n", states: "", want: "tools/waits/waits.tsv:1: the loop 'polls' of main, at {file}:7, ends on time alone, which `{reason}` does not admit. Wait for the event it needs, or, only where time is what the test is about, the row reads\n{row}subject")
+	end 'reasons'
+end 'a loop that ends on time alone is admitted by subject alone'
+
+test 'two loops of one name are paired as their rows admit them'
+	for loops in ["{polled} {fixed}", "{fixed} {polled}"] 'orders'
+		expectHeld(loops, rows: "{polledRow}paced\n{polledRow}subject\n", states: "")
+	end 'orders'
+	expectProblems("{fixed} {polled}", rows: "{polledRow}paced\n", states: "", want: "tests/run/a.maxon:7: the loop 'polls' of main ends on time alone, and tools/waits/waits.tsv has no row for it. Wait for the event it needs, or, only where time is what the test is about, add\n{polledRow}subject")
+end 'two loops of one name are paired as their rows admit them'
+
+test 'a stale row whose loop moved and ends on time is told the reason that admits it'
+	expectProblems("tests/runtime/b.maxon|main|polls|time", rows: "{polledRow}paced\n", states: "", want: "tools/waits/waits.tsv:1: tests/run/a.maxon has no loop 'polls' of main that sleeps, yields or ends on time: it now reads\ntests/runtime/b.maxon\tmain\tpolls\tsubject")
+end 'a stale row whose loop moved and ends on time is told the reason that admits it'
+
+test 'a name of a support file that hides one of the runtime is refused by both places'
+	let report = "\{\"files\":2,\"skipped\":[],\"loops\":[],\"hides\":[\{\"name\":\"stateOf\",\"file\":\"tests/support/runtime/a.maxon\",\"line\":3,\"runtimeFile\":\"runtime/Process.maxon\",\"runtimeLine\":9\}]\}"
+	Expect.equal(problemsOf(report, texts: ledgerOf("", states: "")), expected: "tests/support/runtime/a.maxon:3: stateOf hides the runtime's, declared at runtime/Process.maxon:9: in a case compiled with this file the name is the file's everywhere. Give it a name of its own")
+end 'a name of a support file that hides one of the runtime is refused by both places'
+
+test 'the step scans the runtime for the names that a support file may hide, and holds none of its loops'
+	Expect.isTrue(scannedTrees.contains("runtime"))
+	Expect.isFalse(holds("runtime/sched.maxon"))
+end 'the step scans the runtime for the names that a support file may hide, and holds none of its loops'
 
 // The branches of an `#if` may each hold a loop of one name, and a row explains one loop alone.
 test 'two loops of one name have two rows'
 	expectHeld("{polled} {polled}", rows: "{polledRow}paced\n{polledRow}subject\n", states: "")
 	expectProblems("{polled} {polled}", rows: "{polledRow}paced\n", states: "", want: "tests/run/a.maxon:7: the loop 'polls' of main sleeps or yields, and tools/waits/waits.tsv has no row for it. Convert it, or add\n{polledRow}<reason>")
-	expectProblems(polled, rows: "{polledRow}paced\n{polledRow}subject\n", states: "", want: "tools/waits/waits.tsv:2: tests/run/a.maxon has no loop 'polls' of main that sleeps or yields: delete it")
+	expectProblems(polled, rows: "{polledRow}paced\n{polledRow}subject\n", states: "", want: "tools/waits/waits.tsv:2: tests/run/a.maxon has no loop 'polls' of main that sleeps, yields or ends on time: delete it")
 end 'two loops of one name have two rows'
 
 test 'the row of a test that moved reads as its loop now does'
-	expectProblems("tests/runtime/b.maxon|main|polls", rows: "{polledRow}paced\n", states: "", want: "tools/waits/waits.tsv:1: tests/run/a.maxon has no loop 'polls' of main that sleeps or yields: it now reads\ntests/runtime/b.maxon\tmain\tpolls\tpaced")
+	expectProblems("tests/runtime/b.maxon|main|polls", rows: "{polledRow}paced\n", states: "", want: "tools/waits/waits.tsv:1: tests/run/a.maxon has no loop 'polls' of main that sleeps, yields or ends on time: it now reads\ntests/runtime/b.maxon\tmain\tpolls\tpaced")
 end 'the row of a test that moved reads as its loop now does'
 
 let specPolled = "specs/abs.md|abs.case|polls"
@@ -79,7 +113,7 @@ test 'a reason is of the closed set and its state of the closed list'
 	expectHeld(specPolled, rows: "{specRow}no event: consoleGone\n", states: "")
 	expectHeld(specPolled, rows: "{specRow}no event: imageReleased\n", states: "# why\nimageReleased\tnobody is told\n")
 	expectHeld("tests/support/looks.maxon|lookUntil|looks", rows: "tests/support/looks.maxon\tlookUntil\tlooks\tno event: UnsignalledState\n", states: "")
-	expectProblems(polled, rows: "{polledRow}it is slow\n", states: "", want: "tools/waits/waits.tsv:1: \"it is slow\" is no reason: one is `subject` (the sleep is what is tested), `paced` (it spaces input or work) or `no event: <state>`")
+	expectProblems(polled, rows: "{polledRow}it is slow\n", states: "", want: "tools/waits/waits.tsv:1: \"it is slow\" is no reason: one is `subject` (the sleep, or the time, is what is tested), `paced` (it spaces input or work) or `no event: <state>`")
 	for state in ["fileWritten", "UnsignalledState"] 'unlisted'
 		let found = problemsOf(reportOf(specPolled, skipped: ""), texts: ledgerOf("{specRow}no event: {state}\n", states: ""))
 		if not found.startsWith("tools/waits/waits.tsv:1: \"{state}\" is no state of the closed list") then panic("a row of the state {state}: {found}")

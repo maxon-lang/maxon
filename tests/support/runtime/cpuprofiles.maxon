@@ -375,14 +375,14 @@
 		if __Raw.loadWord(error, offset: 0) != 0 then panic("the file of a profile could not be removed")
 	end 'fileRemoved'
 
-	// recordAfter is the record that follows one of a profile's.
-	export function recordAfter(record Count) returns Count
+	// profileRecordAfter is the record that follows one of a profile's.
+	export function profileRecordAfter(record Count) returns Count
 		let tag = __Raw.loadWord(record, offset: mxcpuRecTagOffset)
 		if tag == mxcpuRecLost then return __Raw.wrappingAdd(record, right: mxcpuLostBytes)
 		if tag == mxcpuRecEnd then return __Raw.wrappingAdd(record, right: mxcpuEndBytes)
 		if tag != mxcpuRecSample then panic("a record of a profile has the tag {tag}")
 		return __Raw.wrappingAdd(record, right: __Raw.wrappingAdd(mxcpuSampleFramesOffset, right: frameWordsBytes(__Raw.loadWord(record, offset: mxcpuSampleCountOffset))))
-	end 'recordAfter'
+	end 'profileRecordAfter'
 
 	// recordsOf is how many records of a tag lie from one up to past, which has to be where the last of them ends.
 	export function recordsOf(first Count, past Count, tag Count) returns Count
@@ -390,7 +390,7 @@
 		var at = first
 		while at < past 'records'
 			if __Raw.loadWord(at, offset: mxcpuRecTagOffset) == tag then found = __Raw.wrappingAdd(found, right: 1)
-			at = recordAfter(at)
+			at = profileRecordAfter(at)
 		end 'records'
 		if at != past then panic("the last record of a profile is cut")
 		return found
@@ -412,7 +412,7 @@
 		var at = first
 		while at < past 'records'
 			if __Raw.loadWord(at, offset: mxcpuRecTagOffset) == mxcpuRecLost then lost = __Raw.wrappingAdd(lost, right: __Raw.loadWord(at, offset: mxcpuLostCountOffset))
-			at = recordAfter(at)
+			at = profileRecordAfter(at)
 		end 'records'
 		return lost
 	end 'lostTold'
@@ -423,7 +423,7 @@
 		var lost = 0 as Count
 		var at = first
 		while at < past 'records'
-			let next = recordAfter(at)
+			let next = profileRecordAfter(at)
 			if __Raw.loadWord(at, offset: mxcpuRecTagOffset) == mxcpuRecLost and next < past and sampleThrough(next, code: code, beside: beside) then lost = __Raw.wrappingAdd(lost, right: __Raw.loadWord(at, offset: mxcpuLostCountOffset))
 			at = next
 		end 'records'
@@ -438,7 +438,7 @@
 		var at = first
 		while at < past 'records'
 			if __Raw.loadWord(at, offset: mxcpuRecTagOffset) == mxcpuRecSample and sampleThrough(at, code: code, beside: beside) then found = __Raw.wrappingAdd(found, right: 1)
-			at = recordAfter(at)
+			at = profileRecordAfter(at)
 		end 'records'
 		return found
 	end 'samplesThrough'
@@ -489,8 +489,8 @@
 		var at = ringRecords(profile)
 		let past = ringPast(profile)
 		if at == past then panic("the profile has no sample")
-		while recordAfter(at) < past 'records'
-			at = recordAfter(at)
+		while profileRecordAfter(at) < past 'records'
+			at = profileRecordAfter(at)
 		end 'records'
 		return at
 	end 'lastSample'
@@ -510,20 +510,20 @@
 		return __Raw.loadWord(sample, offset: offset)
 	end 'sampleWord'
 
-	// sampleKept keeps a copy of the first sample that a test finds wrong, whose address the test's word holds from then on, and noneKept is what
+	// sampleKept keeps a copy of the first sample that a test finds wrong, whose address the test's word holds from then on, and wrongSampleReport is what
 	// the test says of them: yes, or no and that sample.
 	export function sampleKept(words Count, offset Count, sample Count)
 		if __Raw.loadWord(words, offset: offset) != 0 then return
-		let bytes = __Raw.wrappingSub(recordAfter(sample), right: sample)
+		let bytes = __Raw.wrappingSub(profileRecordAfter(sample), right: sample)
 		let kept = keep(bytes)
 		copyBytes(sample, target: kept, count: bytes)
 		__Raw.storeWord(words, offset: offset, value: kept)
 	end 'sampleKept'
 
-	export function noneKept(words Count, offset Count) returns String
+	export function wrongSampleReport(words Count, offset Count) returns String
 		let sample = __Raw.loadWord(words, offset: offset)
 		return "yes" if sample == 0 else "no, {sampleText(sample)}"
-	end 'noneKept'
+	end 'wrongSampleReport'
 
 	// sampleText is a sample's flags and its places as offsets in the code, innermost first, which `maxon debug --symbolize` names.
 	function sampleText(sample Count) returns String
@@ -587,7 +587,7 @@
 					end 'frames'
 				end 'walked'
 			end 'sample'
-			at = recordAfter(at)
+			at = profileRecordAfter(at)
 		end 'records'
 		return true
 	end 'allSamplesValid'
@@ -691,7 +691,7 @@
 				var thread = __Raw.loadAcquire(scheduler, offset: schedAllThreadsOffset) if ringHalfEmpty(__Raw.cpuProfileAddress()) else noThread
 				while thread != noThread 'threads'
 					let named = __Raw.loadAcquire(thread, offset: contextThreadOffset)
-					if named != noThread and thread != context and (target == noThread or thread == target) then signalThread(named, signal: profileSignal)
+					if named != noThread and thread != context and (target == noThread or thread == target) then threadSignalled(named, signal: profileSignal)
 					thread = __Raw.loadAcquire(thread, offset: contextAllNextOffset)
 				end 'threads'
 				osyield()
@@ -712,7 +712,7 @@
 		// sampledBySignal sends SIGPROF to a thread and waits for its sample.
 		export function sampledBySignal(profile Count, thread Count)
 			let written = ringWritten(profile)
-			signalThread(thread, signal: profileSignal)
+			threadSignalled(thread, signal: profileSignal)
 			awaitWritten(profile, was: written)
 		end 'sampledBySignal'
 

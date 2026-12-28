@@ -1,42 +1,130 @@
-// The waitscan command reports the loops under its paths that sleep or yield (waitscan.scan), in programs, files of tests, driver
-// files, stored fixtures and the live cases of spec files.
+// The waitscan command reports the loops under its paths that sleep or yield or end on time alone (waitscan.scan), in programs,
+// files of tests, driver files, stored fixtures and the live cases of spec files, how many calls that sleep stand in no loop,
+// and the names of the runtime that a support file of its tests hides.
 
 // caseHonours is every run that the scan takes a spec case to be live in: a run that includes the network, on a host that lacks
 // nothing.
 let caseHonours = RunHonours.make(true, present: HostCapability.allCases)
 
-// PlacedWait is a loop that waits by its file, where it is in it, and what a report calls the code that holds it.
+// The directories of a tree of the repository whose files the report tells apart, and by which its root is known: it holds
+// both. The paths that are scanned must hold files of runtime/ and of tests/support/runtime/ for a name to be found hidden.
+let runtimeDirectory = "runtime"
+
+let testsDirectory = "tests"
+
+let runtimeSupportTree = "tests/support/runtime/"
+
+let runtimeTree = "runtime/"
+
+// spelledPath is the path as the report holds it and as its trees are told by, however the command line wrote it: '/' between
+// its parts, none of them '.' or '..', from the root of its tree where a directory above it holds one, else from the working
+// directory where it lies under that, else whole.
+function spelledPath(path String, mutates walk project.Walk) returns String
+	let absolute = project.absolutePath(path)
+	let root = match consumes project.ancestorHolding(absolute, relatives: [runtimeDirectory, testsDirectory], kind: project.EntryKind.directory, walk: walk) 'tree'
+		some(dir) gives dir
+		none gives project.absolutePath(".")
+	end 'tree'
+	let whole = FilePath.toSlash(absolute)
+	let above = FilePath.toSlash(root)
+	let under = above.clone() if above.endsWith("/") else "{above}/"
+	return (try whole.cutPrefix(under) otherwise whole).clone()
+end 'spelledPath'
+
+// PlacedWait is a loop that waits or ends on time by its file, where it is in it, and what a report calls the code that holds
+// it.
 type PlacedWait
 	var file as String
 	var scope as String
 	var label as String
 	var line as Count
+	var endsOnTime as bool
 
-	static function make(file String, scope String, label String, line Count) returns PlacedWait
-		return PlacedWait{file: file.clone(), scope: scope.clone(), label: label.clone(), line: line}
+	static function make(file String, scope String, label String, line Count, endsOnTime bool) returns PlacedWait
+		return PlacedWait{file: file.clone(), scope: scope.clone(), label: label.clone(), line: line, endsOnTime: endsOnTime}
 	end 'make'
+
+	function json(mutates doc JsonDoc) returns JsonNodeId
+		var fields = JsonFields.new()
+		fields.text(doc, key: "file", value: file)
+		fields.text(doc, key: "scope", value: scope)
+		fields.text(doc, key: "label", value: label)
+		fields.number(doc, key: "line", value: line)
+		fields.flag(doc, key: "endsOnTime", value: endsOnTime)
+		return fields.object(doc)
+	end 'json'
+
+	function shown() returns String
+		let ending = "  -- ends on time alone" if endsOnTime else ""
+		return "{file}:{line}  {label}  in {scope}{ending}"
+	end 'shown'
 end 'PlacedWait'
 
 typealias PlacedWaits = Array with PlacedWait
+
+// PlacedText is a declared name by its file and line.
+type PlacedText
+	var file as String
+	var line as Count
+	var text as String
+
+	static function make(file String, line Count, text String) returns PlacedText
+		return PlacedText{file: file.clone(), line: line, text: text.clone()}
+	end 'make'
+
+	// place adds the file and the line to the fields, under the keys.
+	function place(mutates fields JsonFields, mutates doc JsonDoc, fileKey String, lineKey String)
+		fields.text(doc, key: fileKey, value: file)
+		fields.number(doc, key: lineKey, value: line)
+	end 'place'
+end 'PlacedText'
+
+typealias PlacedTexts = Array with PlacedText
+
+// Hidden is a name of a support file of the runtime's tests that the runtime declares too.
+type Hidden
+	var support as PlacedText
+	var runtime as PlacedText
+
+	static function make(support PlacedText, runtime PlacedText) returns Hidden
+		return Hidden{support: support.clone(), runtime: runtime.clone()}
+	end 'make'
+end 'Hidden'
+
+typealias Hidings = Array with Hidden
+
+// TreeSleeps is how many calls that sleep stand in no loop in the files of one tree.
+type TreeSleeps
+	var tree as String
+	var count as Count
+
+	static function make(tree String, count Count) returns TreeSleeps
+		return TreeSleeps{tree: tree.clone(), count: count}
+	end 'make'
+end 'TreeSleeps'
+
+typealias TreeSleepsList = Array with TreeSleeps
 
 // WaitReport is what a scan of files found, and each text that it could not read whole, by its place and why.
 type WaitReport
 	var files as Count
 	var waits as PlacedWaits
+	var supportNames as PlacedTexts
+	var runtimeNames as PlacedTexts
+	var bare as TreeSleepsList
 	var skipped as ast.StringList
 
 	static function new() returns WaitReport
-		return WaitReport{files: 0, waits: PlacedWaits.create(0), skipped: ast.StringList.create(0)}
+		return WaitReport{files: 0, waits: PlacedWaits.create(0), supportNames: PlacedTexts.create(0), runtimeNames: PlacedTexts.create(0), bare: TreeSleepsList.create(0), skipped: ast.StringList.create(0)}
 	end 'new'
 
-	// addFile scans the file, whose path the report shows with `/` between its parts on every host.
+	// addFile scans the file of the path, spelled as spelledPath gives it, by which the report shows it and tells its tree.
 	function addFile(mutates self, path String, text String)
 		files = table.successor(files)
-		let shown = FilePath.toSlash(path)
 		if endsWith(path, suffix: specExtension) 'spec'
-			self.addSpec(shown, text: text)
+			self.addSpec(path, text: text)
 		end 'spec' else 'source'
-			if not isRefusedProgram(path, text: text) then self.addSource(shown, text: text, source: project.builtName(path), part: text, begin: 0, specCase: Option.none)
+			if not isRefusedProgram(path, text: text) then self.addSource(path, text: text, source: project.builtName(path), part: text, begin: 0, specCase: Option.none)
 		end 'source'
 	end 'addFile'
 
@@ -62,7 +150,8 @@ type WaitReport
 	// addSource scans a part of the text of the file that is the source of the name, which begins at begin. A loop of a spec case is the case's,
 	// whichever of its functions holds it.
 	function addSource(mutates self, path String, text String, source String, part String, begin Count, specCase Option with String)
-		let scanned = waitscan.scan(source, text: part)
+		let support = path.startsWith(runtimeSupportTree)
+		let scanned = waitscan.scan(source, text: part, naming: support or path.startsWith(runtimeTree))
 		for e in scanned.errors 'errors'
 			let within = e.line if e.located else lineAtOffset(part, offset: e.site.offset as Count)
 			skipped.push("{path}:{offsetBy(lineAtOffset(text, offset: begin), by: table.predecessor(within))}: {e.code}: {e.message}")
@@ -72,9 +161,52 @@ type WaitReport
 				some(name) gives name.clone()
 				none gives loop.scope.clone()
 			end 'scope'
-			waits.push(PlacedWait.make(path, scope: scope, label: loop.label, line: lineAtOffset(text, offset: offsetBy(begin, by: loop.offset))))
+			let line = lineAtOffset(text, offset: offsetBy(begin, by: loop.offset))
+			waits.push(PlacedWait.make(path, scope: scope, label: loop.label, line: line, endsOnTime: loop.endsOnTime))
 		end 'loops'
+		for name in scanned.names 'names'
+			let placed = PlacedText.make(path, line: lineAtOffset(text, offset: offsetBy(begin, by: name.offset)), text: name.name)
+			if support 'declared'
+				supportNames.push(placed)
+			end 'declared' else 'runtime'
+				runtimeNames.push(placed)
+			end 'runtime'
+		end 'names'
+		self.countSleeps(path, count: scanned.bareSleeps)
 	end 'addSource'
+
+	// countSleeps adds the calls to the tree of the file, the first directory of its path.
+	function countSleeps(mutates self, path String, count Count)
+		if count == 0 then return
+		let tree = (try path.split("/").get(0) otherwise panic("a split text has a first part")).clone()
+		for mutates held in bare 'trees'
+			if held.tree != tree then continue 'trees'
+			held.count = offsetBy(held.count, by: count)
+			return
+		end 'trees'
+		bare.push(TreeSleeps.make(tree, count: count))
+	end 'countSleeps'
+
+	function bareTotal() returns Count
+		var total = 0 as Count
+		for held in bare 'trees'
+			total = offsetBy(total, by: held.count)
+		end 'trees'
+		return total
+	end 'bareTotal'
+
+	// hidings are the names of the support files that the runtime declares too, each by the first place that the runtime does.
+	function hidings() returns Hidings
+		var found = Hidings.create(0)
+		for support in supportNames 'support'
+			for runtime in runtimeNames 'runtime'
+				if runtime.text != support.text then continue 'runtime'
+				found.push(Hidden.make(support, runtime: runtime))
+				break 'runtime'
+			end 'runtime'
+		end 'support'
+		return found
+	end 'hidings'
 
 	function shown() returns String
 		var out = ""
@@ -82,26 +214,49 @@ type WaitReport
 			out = "{out}skipped  {reason}\n"
 		end 'skipped'
 		for w in waits 'waits'
-			out = "{out}{w.file}:{w.line}  {w.label}  in {w.scope}\n"
+			out = "{out}{w.shown()}\n"
 		end 'waits'
-		return "{out}\n{counted(waits.count(), one: "loop", many: "loops")} that wait in {counted(files, one: "file", many: "files")}, {skipped.count()} skipped\n"
+		for h in self.hidings() 'hidings'
+			out = "{out}{h.support.file}:{h.support.line}  {h.support.text}  -- hides the runtime's, at {h.runtime.file}:{h.runtime.line}\n"
+		end 'hidings'
+		out = "{out}\n"
+		for held in bare 'trees'
+			out = "{out}{counted(held.count, one: "call that sleeps stands", many: "calls that sleep stand")} in no loop in {held.tree}\n"
+		end 'trees'
+		out = "{out}{counted(self.bareTotal(), one: "call that sleeps stands", many: "calls that sleep stand")} in no loop\n"
+		return "{out}{counted(waits.count(), one: "loop that waits or ends on time", many: "loops that wait or end on time")} in {counted(files, one: "file", many: "files")}, {skipped.count()} skipped\n"
 	end 'shown'
 
 	function json() returns String
 		var doc = JsonDoc.create()
 		var listed = JsonNodeIdArray.create(0)
 		for w in waits 'waits'
-			var fields = JsonFields.new()
-			fields.text(doc, key: "file", value: w.file)
-			fields.text(doc, key: "scope", value: w.scope)
-			fields.text(doc, key: "label", value: w.label)
-			fields.number(doc, key: "line", value: w.line)
-			listed.push(fields.object(doc))
+			listed.push(w.json(doc))
 		end 'waits'
+		var hides = JsonNodeIdArray.create(0)
+		for h in self.hidings() 'hidings'
+			var fields = JsonFields.new()
+			fields.text(doc, key: "name", value: h.support.text)
+			h.support.place(fields, doc: doc, fileKey: "file", lineKey: "line")
+			h.runtime.place(fields, doc: doc, fileKey: "runtimeFile", lineKey: "runtimeLine")
+			hides.push(fields.object(doc))
+		end 'hidings'
+		var trees = JsonNodeIdArray.create(0)
+		for held in bare 'trees'
+			var fields = JsonFields.new()
+			fields.text(doc, key: "tree", value: held.tree)
+			fields.number(doc, key: "count", value: held.count)
+			trees.push(fields.object(doc))
+		end 'trees'
+		var sleeps = JsonFields.new()
+		sleeps.number(doc, key: "total", value: self.bareTotal())
+		sleeps.array(doc, key: "trees", items: trees)
 		var fields = JsonFields.new()
 		fields.number(doc, key: "files", value: files)
 		fields.node("skipped", value: stringsJson(doc, texts: skipped))
 		fields.array(doc, key: "loops", items: listed)
+		fields.array(doc, key: "hides", items: hides)
+		fields.node("bareSleeps", value: sleeps.object(doc))
 		return fields.root(doc)
 	end 'json'
 end 'WaitReport'
@@ -144,8 +299,9 @@ function waitscanFiles(files ast.StringList, json bool) returns ExitCode
 	let listed = readListed(files, errs: errs)
 	if errs.count() > 0 then return report(errs)
 	var made = WaitReport.new()
+	var walk = project.Walk.new()
 	for file in listed 'files'
-		made.addFile(file.path, text: file.text)
+		made.addFile(spelledPath(file.path, walk: walk), text: file.text)
 	end 'files'
 	if json 'json'
 		print("{made.json()}\n")

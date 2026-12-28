@@ -1,6 +1,7 @@
 // A signal that comes to a program's group while a run of it starts, as a key of its terminal does, fails no start: the run's reaper is in
 // that group until its child is there, with the signals blocked, and gives the child those that came before it (handedSignals). The
-// program, which watches the signal, is sent it at a later moment of each start, past the end of the last ones.
+// program, which watches the signal, is sent it at a later moment of each start, up to past its end as the start before it says how long
+// that is, and the last start once it has returned, so that one signal finds a child however long a start takes.
 // with: runtime/members
 // with: runtime/runs
 // with: runtime/wakes
@@ -11,33 +12,51 @@
 
 let starts = 80 as Count
 
-// stepNanos is how much later in its start each run is sent the signal.
-let stepNanos = 50000 as Count
+// startsSpanned is how many times the length of the start before it the moments of the signals reach.
+let startsSpanned = 2 as Count
 
 function main() returns ExitCode
 	if servedAsMember() then return 0
 	if failed(__Raw.syscall2(linuxSysSetpgid, arg1: 0, arg2: 0)) then panic("the test cannot lead a group of its own, which it is to send a signal")
 	let watch = osInterruptWatch(signalBit(linuxSigint), record: 0)
 	var ended = 0 as Count
-	for at in 0 upto starts 'starts'
-		let sender = partySpawned(__Raw.codeAddress("signalledLater"), argument: __Raw.wrappingAdd(monotonicNanos(), right: at * stepNanos), cancelled: false)
-		let argv = bytesWithOwnBox()
-		token(argv, text: "sleep")
-		token(argv, text: "600")
-		let run = runStarted(argv, argc: 2, output: spawnOutputDiscard, flags: 0)
+	var took = 0 as Count
+	let signalledInStart = starts - 1
+	for at in 0 upto signalledInStart 'starts'
+		let began = monotonicNanos()
+		let later = (try at * startsSpanned * took otherwise panic("a start past the end of the clock")) / signalledInStart
+		let sender = partySpawned(__Raw.codeAddress("signalledLater"), argument: __Raw.wrappingAdd(began, right: later), cancelled: false)
+		let run = sleeperStarted()
+		took = __Raw.wrappingSub(monotonicNanos(), right: began)
 		if partyAnswered(sender, step: "the signal to the group") != 0 then panic("the group took no signal")
-		if osInterruptNext(watch, ms: 0) != linuxSigint then panic("the program was not told of the signal to its group")
-		subprocessDumpGrace(run, ms: 0)
-		_ = subprocessEndTree(run)
-		let result = subprocessWaitCollect(run, ms: 30000)
-		if subprocessResultStatusCode(result) == linuxSigint then ended = ended + 1
-		subprocessResultRelease(result)
-		subprocessReleaseHandle(run)
+		if endedBySignal(run, watch: watch) then ended = ended + 1
 	end 'starts'
+	let returned = sleeperStarted()
+	if signalGroup(osProcessId(), signal: linuxSigint) != 0 then panic("the group took no signal")
+	if endedBySignal(returned, watch: watch) then ended = ended + 1
 	_ = osInterruptCancel(watch)
 	write(standardOutputStream, text: "every run started, and some of the children were ended by the signal: {ended > 0}\n")
 	return 0
 end 'main'
+
+function sleeperStarted() returns Count
+	let argv = bytesWithOwnBox()
+	token(argv, text: "sleep")
+	token(argv, text: "600")
+	return runStarted(argv, argc: 2, output: spawnOutputDiscard, flags: 0)
+end 'sleeperStarted'
+
+// endedBySignal ends a run whose signal is sent, once the program is told of it, and is whether the signal ended its child.
+function endedBySignal(run Count, watch Count) returns bool
+	if osInterruptNext(watch, ms: 0) != linuxSigint then panic("the program was not told of the signal to its group")
+	subprocessDumpGrace(run, ms: 0)
+	_ = subprocessEndTree(run)
+	let result = subprocessWaitCollect(run, ms: 30000)
+	let signalled = subprocessResultStatusCode(result) == linuxSigint
+	subprocessResultRelease(result)
+	subprocessReleaseHandle(run)
+	return signalled
+end 'endedBySignal'
 
 // signalledLater sends SIGINT to the program's own group at a moment of its clock, and gives what the system answered.
 function signalledLater(moment Count) returns Count

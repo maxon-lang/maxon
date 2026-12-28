@@ -28,6 +28,9 @@ let testReadPause = 100 as Count
 // How long a row looks for its state: the rows that all fail end within the runner's deadline.
 let testRowNanos = 500000000 as Count
 
+// How long a wait for a party to get where its row looks at it may take.
+let testReachNanos = 5000000000 as Count
+
 // How long the timed sleep on the note would last were it not woken.
 let testNoteNanos = 5000000000 as Count
 
@@ -161,6 +164,7 @@ end 'testBusy'
 
 // Workers that ran a green thread and then found no work stop with no processor.
 function testIdleWorkers(scheduler Count)
+	testHoldsChange(scheduler, clear: 0, add: testWatch)
 	let greens = keep(testBusyGreens * wordBytes)
 	for i in 0 upto testBusyGreens 'starts'
 		let g = testStarted(__Raw.codeAddress("testBusy"), row: 0)
@@ -169,8 +173,11 @@ function testIdleWorkers(scheduler Count)
 	for i in 0 upto testBusyGreens 'ends'
 		_ = greenAwait(__Raw.loadWord(greens, offset: frameWordsBytes(i)))
 	end 'ends'
-	testSpin(testBusyNanos)
+	// Main keeps its thread and its processor while a thread of the test's watches.
 	let own = __Raw.threadContext()
+	let workersStopped = startNotedWatch(scheduler, condition: __Raw.codeAddress("testWorkersStopped"), argument: own)
+	if not notetsleep(workersStopped, offset: notedWatchNoteOffset, nanos: testReachNanos) then panic("the workers that ran the green threads never stopped")
+	testHoldsChange(scheduler, clear: testWatch, add: 0)
 	var context = __Raw.loadAcquire(scheduler, offset: schedAllThreadsOffset)
 	var stopped = 0 as Count
 	var all = true
@@ -183,6 +190,19 @@ function testIdleWorkers(scheduler Count)
 	end 'threads'
 	testSay("an idle worker in its park", asleep: all and stopped > 0)
 end 'testIdleWorkers'
+
+// testWorkersStopped is whether every processor but the caller's is idle and a thread other than the one of the context at own
+// has stopped, a watch's condition.
+function testWorkersStopped(own Count) returns Count
+	let scheduler = schedulerOfThread()
+	if __Raw.wrappingAdd(__Raw.loadAcquire(scheduler, offset: schedIdleProcCountOffset), right: 1) < procCount(scheduler) then return unset
+	var context = __Raw.loadAcquire(scheduler, offset: schedAllThreadsOffset)
+	while context != noThread 'threads'
+		if context != own and __Raw.loadAcquire(context, offset: contextStoppedOffset) == set then return set
+		context = __Raw.loadWord(context, offset: contextAllNextOffset)
+	end 'threads'
+	return unset
+end 'testWorkersStopped'
 
 function testLocker(g Count) returns Count
 	let row = greenArgument(g, index: 0)
@@ -346,8 +366,7 @@ end 'testNoWaitTake'
 function testPipeRead()
 	let reader = pipeReaderMade()
 	let g = testStarted(__Raw.codeAddress("pipeReaderMain"), row: reader)
-	let context = testParty(reader)
-	testSpin(testBusyNanos)
+	let context = awaitWaitingThread(__Raw.wrappingAdd(reader, right: pipeReaderContextOffset), withinNanos: testReachNanos)
 	let marked = testMarked(context)
 	if __Raw.loadAcquire(reader, offset: pipeReaderDoneOffset) != unset then panic("the read of an empty pipe ended")
 	pipeReaderFed(reader)
@@ -376,9 +395,20 @@ end 'testCompute'
 
 // A green thread that finishes pinned ends its thread.
 function testEnder(g Count) returns Count
+	let row = greenArgument(g, index: 0)
 	_ = schedPin()
+	__Raw.storeWord(row, offset: testWordOffset, value: threadNumber(__Raw.threadContext()))
+	testSaid(row)
 	return 0
 end 'testEnder'
+
+// testEnded waits until the thread that testEnder ran on has ended, which main's never does.
+function testEnded(row Count)
+	let ran = __Raw.loadAcquire(row, offset: testContextOffset)
+	if not endsWithItsGreen(ran) then return
+	let number = __Raw.loadWord(row, offset: testWordOffset)
+	if not lookUntil(UnsignalledState.goneFromContext(ran, number: number), withinNanos: testReachNanos) then panic("the thread of a pinned green thread that finished never ended")
+end 'testEnded'
 
 // The context of an ended thread is marked by hand, and the thread started on it again reads its own mark before it does anything.
 function testReusedContext(scheduler Count)
@@ -387,8 +417,8 @@ function testReusedContext(scheduler Count)
 	var context = noThread
 	while context == noThread 'ending'
 		if monotonicNanos() >= deadline then panic("no thread ended")
-		_ = greenAwait(testStarted(__Raw.codeAddress("testEnder"), row: 0))
-		testSpin(testBusyNanos)
+		_ = greenAwait(testStarted(__Raw.codeAddress("testEnder"), row: row))
+		testEnded(row)
 		context = takeEndedThread(scheduler, lockOffset: schedLockOffset, head: schedEndedOffset)
 	end 'ending'
 	__Raw.storeRelease(context, offset: contextAsleepOffset, value: set)
@@ -442,6 +472,7 @@ function testDrain()
 end 'testDrain'
 
 // The mark is macOS's.
+// with: runtime/looks
 // with: runtime/members
 // with: runtime/rounds
 // with: runtime/runs

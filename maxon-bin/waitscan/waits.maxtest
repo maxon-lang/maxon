@@ -73,6 +73,159 @@ test 'a call of a callable of the file that waits itself is a wait'
 	Expect.equal(shown("{nest}type Tree\n\tvar leaf as int\n\n\tfunction watch()\n\t\t{loop}\tself.rest()\n\t\tend 'looks'\n\tend 'watch'\nend 'Tree'\n"), expected: "Nest.watch looks")
 end 'a call of a callable of the file that waits itself is a wait'
 
+// timed is the label of each loop of the text that ends on time alone.
+function timed(text String) returns String
+	let scanned = scan("a.maxon", text: text)
+	for e in scanned.errors 'errors'
+		panic("waitscan: a test's text does not parse: {e.format()}")
+	end 'errors'
+	var lines = ast.StringList.create(0)
+	for loop in scanned.loops 'loops'
+		if loop.endsOnTime then lines.push(loop.label.clone())
+	end 'loops'
+	return lines.joined(separator: "; ")
+end 'timed'
+
+// The wait that the parent of 793cbcb5 wrote in windows-a-cpu-profile-exits-cleanly-during-a-tick, and the one that mends it.
+test 'a wait that only a clock ends is red, and the look for the profile ticks that replaced it is not'
+	let held = "function testExitClaimBlocksTicker()\n\tlock(scheduler, offset: schedExitClaimOffset)\n\tlet until = __Raw.wrappingAdd(monotonicNanos(), right: testClaimHoldNanos)\n\twhile monotonicNanos() < until 'hold'\n\t\tprocyield(100)\n\tend 'hold'\n\tunlock(scheduler, offset: schedExitClaimOffset)\nend 'testExitClaimBlocksTicker'\n"
+	Expect.equal(timed(held), expected: "hold")
+	let mended = "function testExitClaimBlocksTicker()\n\tlet deadline = __Raw.wrappingAdd(monotonicNanos(), right: testClaimTimeoutNanos)\n\twhile monotonicNanos() < deadline 'settle'\n\t\tif __Raw.loadAcquire(profile, offset: cpuProfileTickLostOffset) > 0 then break 'settle'\n\t\tif __Raw.loadAcquire(profile, offset: cpuProfileTickDueOffset) >= testClaimTicks then break 'settle'\n\t\tprocyield(100)\n\tend 'settle'\n\tlet dueStart = __Raw.loadAcquire(profile, offset: cpuProfileTickDueOffset)\n\twhile monotonicNanos() < deadline 'hold'\n\t\tlet dueDelta = __Raw.wrappingSub(__Raw.loadAcquire(profile, offset: cpuProfileTickDueOffset), right: dueStart)\n\t\tif dueDelta >= testClaimTicks then break 'hold'\n\t\tprocyield(100)\n\tend 'hold'\nend 'testExitClaimBlocksTicker'\n"
+	Expect.equal(timed(mended), expected: "")
+	Expect.equal(shown(mended), expected: "")
+end 'a wait that only a clock ends is red, and the look for the profile ticks that replaced it is not'
+
+// The loop that the parent of 793cbcb5 computed in under a profile in windows-a-cpu-profile-counts-every-due-sample-as-taken-or-lost,
+// and the one that mends it.
+test 'a computing loop that only a clock ends is red, and one that a taken sample ends is not'
+	let forTime = "function computeFor(nanos Count)\n\tlet until = __Raw.wrappingAdd(monotonicNanos(), right: nanos)\n\twhile monotonicNanos() < until 'work'\n\t\tprocyield(100)\n\tend 'work'\nend 'computeFor'\n"
+	Expect.equal(timed(forTime), expected: "work")
+	let mended = "function computeUntilSampled(profile Count)\n\tlet deadline = __Raw.wrappingAdd(monotonicNanos(), right: testTimeoutNanos)\n\twhile monotonicNanos() < deadline 'work'\n\t\tif __Raw.loadAcquire(profile, offset: cpuProfileWrittenOffset) > mxcpuHeaderBytes and __Raw.loadAcquire(profile, offset: cpuProfileTickDueOffset) > 0 then return\n\t\tprocyield(100)\n\tend 'work'\n\tpanic(\"profile did not take a sample within timeout\")\nend 'computeUntilSampled'\n"
+	Expect.equal(timed(mended), expected: "")
+end 'a computing loop that only a clock ends is red, and one that a taken sample ends is not'
+
+// The worker of the parent of 793cbcb5 in windows-a-cpu-profile-does-not-sample-a-sleeping-thread, and the one that mends it.
+test 'a worker that computes for a time is red, and one that computes until its samples come is not'
+	let forTime = "function testWorker(nanos Count)\n\tlet until = __Raw.wrappingAdd(monotonicNanos(), right: nanos)\n\tvar acc = 1 as Count\n\twhile monotonicNanos() < until 'work'\n\t\tfor _ in 0 upto 2000 'spin'\n\t\t\tacc = __Raw.wrappingAdd(acc, right: 3)\n\t\tend 'spin'\n\tend 'work'\n\tif acc == 0 then print(\"unreachable\\n\")\nend 'testWorker'\n"
+	Expect.equal(timed(forTime), expected: "work")
+	let mended = "function testWorker(beside Functions)\n\tcomputesUntilSampled(__Raw.codeAddress(\"testWorker\"), samples: testSamples, beside: beside)\n\t_ = monotonicNanos()\nend 'testWorker'\n"
+	Expect.equal(timed(mended), expected: "")
+end 'a worker that computes for a time is red, and one that computes until its samples come is not'
+
+test 'a loop that writes for a time ends on time, and one that writes until it is let go does not'
+	let noise = "function writeNoise()\n\tprint(NoiseLine)\nend 'writeNoise'\n"
+	let forTime = "export function writes(lifeMs DurationMs)\n\tlet begun = Clock.nowMs()\n\twhile Clock.elapsedMs(begun) < lifeMs 'noise'\n\t\twriteNoise()\n\tend 'noise'\nend 'writes'\n"
+	Expect.equal(timed("{forTime}{noise}"), expected: "noise")
+	let letGo = "export function writes(port String)\n\twhile not isLetGo(port) 'noise'\n\t\twriteNoise()\n\tend 'noise'\nend 'writes'\n"
+	Expect.equal(timed("{letGo}{noise}"), expected: "")
+end 'a loop that writes for a time ends on time, and one that writes until it is let go does not'
+
+// endings is whether the loop 'looks' ends on time alone, in a function that reads the clock into `started` and then has
+// the lines.
+function endings(lines ast.StringList) returns String
+	return timed("function look(limit int, mutates shared int, box Box)\n\tlet started = Clock.nowMs()\n\t{lines.joined(separator: "\n\t")}\nend 'look'\n")
+end 'endings'
+
+test 'a loop whose every way out is a clock, a constant or a value that does not change ends on time'
+	for head in ["while Clock.elapsedMs(started) < limit 'looks'", "while Clock.elapsedMs(started) < Waits.Longest + 1 and not false 'looks'", "while __Raw.wrappingSub(monotonicNanos(), right: started) < nanos as Count 'looks'"] 'heads'
+		Expect.equal(endings([head.clone(), "\tprocyield(1)", "end 'looks'"]), expected: "looks", message: head)
+	end 'heads'
+	Expect.equal(endings(["var most = 5", "while Clock.elapsedMs(started) < most 'looks'", "\tprocyield(1)", "end 'looks'"]), expected: "looks")
+	Expect.equal(endings(["while true 'looks'", "\tlet waited = Clock.elapsedMs(started)", "\tif waited > limit then break 'looks'", "end 'looks'"]), expected: "looks")
+	Expect.equal(endings(["for i in 0 upto 100 'looks'", "\tif Clock.elapsedMs(started) > limit then return", "end 'looks'"]), expected: "", message: "a for ends with its range")
+	Expect.equal(endings(["while Clock.elapsedMs(started) < limit 'looks'", "\tfor i in 0 upto 3 'burst'", "\t\tif i == 1 then break", "\tend 'burst'", "\tif Clock.elapsedMs(started) > 1 then continue 'looks'", "end 'looks'"]), expected: "looks")
+end 'a loop whose every way out is a clock, a constant or a value that does not change ends on time'
+
+test 'a loop that a state may end, or that no clock ends, does not end on time'
+	let head = "while Clock.elapsedMs(started) < limit 'looks'"
+	for guard in ["not done()", "box.full", "ready.get(0) == 1", "shared > 0", "self.n > 0"] 'guards'
+		Expect.equal(endings(["while Clock.elapsedMs(started) < limit and {guard} 'looks'", "\tprocyield(1)", "end 'looks'"]), expected: "", message: guard)
+		Expect.equal(endings([head.clone(), "\tif {guard} then break 'looks'", "end 'looks'"]), expected: "", message: guard)
+	end 'guards'
+	for way in ["let next = try queue.pop() otherwise break 'looks'", "let next = try queue.pop() otherwise return", "let next = try queue.pop() otherwise panic(\"none\")", "let next = try queue.pop()", "Expect.isTrue(came())", "break 'looks'", "return"] 'ways'
+		Expect.equal(endings([head.clone(), "\t{way}", "end 'looks'"]), expected: "", message: way)
+	end 'ways'
+	Expect.equal(endings([head.clone(), "\tmatch state() 'which'", "\t\t1 then break 'looks'", "\t\tdefault then continue 'looks'", "\tend 'which'", "end 'looks'"]), expected: "")
+	Expect.equal(endings([head.clone(), "\tif try came() 'came'", "\t\treturn", "\tend 'came'", "end 'looks'"]), expected: "")
+	Expect.equal(endings(["var found = 0", "while found < 3 and Clock.elapsedMs(started) < limit 'looks'", "\tfound = found + 1", "end 'looks'"]), expected: "")
+	Expect.equal(endings(["var stopped = false", "let watch = function() gives stopped", "while not stopped and Clock.elapsedMs(started) < limit 'looks'", "\tprocyield(1)", "end 'looks'"]), expected: "")
+	Expect.equal(endings(["var seen = 0", "while seen < 1 and Clock.elapsedMs(started) < limit 'looks'", "\tlook(seen)", "end 'looks'"]), expected: "")
+	Expect.equal(endings([head.clone(), "\tlet seen = load()", "\tif seen > 0 then break 'looks'", "end 'looks'"]), expected: "")
+	Expect.equal(endings(["for i in 0 upto 100 'looks'", "\tprocyield(1)", "end 'looks'"]), expected: "")
+	Expect.equal(endings(["for item in items 'looks'", "\tif Clock.elapsedMs(started) > limit then break", "end 'looks'"]), expected: "")
+	Expect.equal(endings(["while true 'looks'", "\tprocyield(1)", "end 'looks'"]), expected: "")
+	Expect.equal(endings(["while rounds() < limit 'looks'", "\tprocyield(1)", "end 'looks'"]), expected: "")
+end 'a loop that a state may end, or that no clock ends, does not end on time'
+
+test 'a call of a callable of the file that may panic is a way out on a state'
+	let loop = "function look()\n\tlet until = monotonicNanos() + 5\n\twhile monotonicNanos() < until 'looks'\n\t\tcheck()\n\tend 'looks'\nend 'look'\n"
+	Expect.equal(timed("function check()\n\tif broken > 0 then panic(\"broken\")\nend 'check'\n{loop}"), expected: "")
+	Expect.equal(timed("function check()\n\tprocyield(1)\nend 'check'\n{loop}"), expected: "looks")
+	Expect.equal(timed("function check()\nend 'check'\n{loop}"), expected: "looks")
+	let sum = "function look()\n\tlet until = monotonicNanos() + 5\n\tvar n = 0\n\twhile monotonicNanos() < until 'looks'\n\t\tn = try n + 1 otherwise panic(\"past the count\")\n\tend 'looks'\nend 'look'\n"
+	Expect.equal(timed(sum), expected: "looks")
+end 'a call of a callable of the file that may panic is a way out on a state'
+
+test 'a field that a method reads bare is a state, and a constant of the file is none'
+	let nest = "let Longest = 5\n\ntype Nest\n\tvar limit as int\n\n\tfunction watch()\n\t\tlet started = Clock.nowMs()\n\t\twhile Clock.elapsedMs(started) < limit 'field'\n\t\t\tprocyield(1)\n\t\tend 'field'\n\t\twhile Clock.elapsedMs(started) < Longest 'constant'\n\t\t\tprocyield(1)\n\t\tend 'constant'\n\tend 'watch'\nend 'Nest'\n"
+	Expect.equal(timed(nest), expected: "constant")
+end 'a field that a method reads bare is a state, and a constant of the file is none'
+
+// nest is a type whose method `looks` has the lines, beside one that panics on a field and one that sleeps.
+function nest(lines ast.StringList) returns String
+	return "type Nest\n\tvar n as int\n\n\tfunction check()\n\t\tif n > 3 then panic(\"over\")\n\tend 'check'\n\n\tfunction nap()\n\t\tsleep(1)\n\tend 'nap'\n\n\tfunction look(limit int)\n\t\tlet started = Clock.nowMs()\n\t\t{lines.joined(separator: "\n\t\t")}\n\tend 'look'\nend 'Nest'\n"
+end 'nest'
+
+test 'a bare call of a method of the type is that method, which may panic or wait'
+	let head = "while Clock.elapsedMs(started) < limit 'looks'"
+	Expect.equal(timed(nest([head.clone(), "\tcheck()", "end 'looks'"])), expected: "")
+	Expect.equal(timed(nest([head.clone(), "\tself.check()", "end 'looks'"])), expected: "")
+	Expect.equal(shown(nest(["while more() 'looks'", "\tnap()", "end 'looks'"])), expected: "Nest.look looks")
+end 'a bare call of a method of the type is that method, which may panic or wait'
+
+test 'a call that the scan cannot see into is a way out on a state'
+	Expect.equal(endings(["let check = function(n int) returns int gives n if n < 3 else panic(\"over\")", "while Clock.elapsedMs(started) < limit 'looks'", "\t_ = check(1)", "end 'looks'"]), expected: "", message: "a function value")
+	for call in ["awaitCount(1)", "helpers.verify()", "box.check()", "Ledger.verify()", "self.hook()", "box.make(1)()", "_ = async verify()"] 'calls'
+		Expect.equal(endings(["while Clock.elapsedMs(started) < limit 'looks'", "\t{call}", "end 'looks'"]), expected: "", message: call)
+	end 'calls'
+	for call in ["procyield(100)", "schedYield()", "print(\"x\")", "__Raw.spinPause()", "Scheduler.yield()", "_ = Clock.nowNanos()", "_ = max(1, b: 2)"] 'quiet'
+		Expect.equal(endings(["while Clock.elapsedMs(started) < limit 'looks'", "\t{call}", "end 'looks'"]), expected: "looks", message: call)
+	end 'quiet'
+end 'a call that the scan cannot see into is a way out on a state'
+
+test 'a value that the loop may change in any way is a state'
+	for change in ["seen.count = 3", "seen.inner.count = 3", "(seen, _) = (1, 2)", "for mutates each in seen 'each'\n\t\t\teach = 1\n\t\tend 'each'", "match seen 'which'\n\t\t\tsome(mutates held) then held = 1\n\t\t\tnone then other = 0\n\t\tend 'which'", "_ = exchange(seen.count, value: 1)", "fill(seen.count)"] 'changes'
+		let text = "function fill(mutates count int)\n\tcount = 0\nend 'fill'\n\nfunction look(limit int, want Seen)\n\tlet started = Clock.nowMs()\n\tvar seen = Seen.new()\n\tvar other = 0\n\twhile Clock.elapsedMs(started) < limit 'looks'\n\t\t{change}\n\t\tif seen == want then return\n\tend 'looks'\nend 'look'\n"
+		Expect.equal(timed(text), expected: "", message: change)
+	end 'changes'
+end 'a value that the loop may change in any way is a state'
+
+test 'what follows a continue that a state took lies under that state'
+	Expect.equal(endings(["while true 'looks'", "\tif shared > 0 then continue 'looks'", "\tif Clock.elapsedMs(started) > limit then return", "end 'looks'"]), expected: "")
+	Expect.equal(endings(["for i in 0 upto 3 'each'", "\twhile true 'looks'", "\t\tif shared > 0 then continue 'each'", "\t\tif Clock.elapsedMs(started) > limit then return", "\tend 'looks'", "end 'each'"]), expected: "")
+	Expect.equal(endings(["while true 'looks'", "\tif Clock.elapsedMs(started) > limit then return", "\tif shared > 0 then continue 'looks'", "end 'looks'"]), expected: "looks")
+end 'what follows a continue that a state took lies under that state'
+
+test 'a panic on the right of an or, and a loop variable lent to change, are under a state'
+	Expect.equal(endings(["var seen = 0", "while true 'looks'", "\tif Clock.elapsedMs(started) > limit then break 'looks'", "\tif Clock.elapsedMs(started) > 1 'late'", "\t\tseen = seen + 1", "\t\t_ = seen < 3 or panic(\"seen\")", "\tend 'late'", "end 'looks'"]), expected: "")
+	Expect.equal(endings(["var list = Items.create()", "for mutates item in list 'each'", "\twhile Clock.elapsedMs(started) < limit 'looks'", "\t\titem = item + 1", "\t\tif item == limit then return", "\tend 'looks'", "end 'each'"]), expected: "")
+end 'a panic on the right of an or, and a loop variable lent to change, are under a state'
+
+test 'a sleep that stands in no loop is counted, and a yield is none'
+	let text = "function look()\n\tsleep(5)\n\tScheduler.yield()\n\t_ = __Raw.callImport1(\"Sleep\", 5)\n\tlet p = async sleep(5)\n\twhile more() 'looks'\n\t\tsleep(5)\n\tend 'looks'\nend 'look'\n"
+	Expect.equal(scan("a.maxon", text: text).bareSleeps, expected: 3)
+end 'a sleep that stands in no loop is counted, and a yield is none'
+
+test 'the names that a text declares at its top level are read where they are asked for'
+	let text = "let Longest = 5\n\ntypealias Turns = int(0 to 5)\n\n#if os(Linux)\n\tfunction nap()\n\t\treturn\n\tend 'nap'\n#endif\n\ntype Nest\n\tvar bird as int\n\n\tfunction rest()\n\t\treturn\n\tend 'rest'\nend 'Nest'\n\nextension Nest\n\tfunction watch()\n\t\treturn\n\tend 'watch'\nend 'Nest'\n"
+	var names = ast.StringList.create(0)
+	for name in scan("a.maxon", text: text, naming: true).names 'names'
+		names.push(name.name.clone())
+	end 'names'
+	Expect.equal(names.joined(separator: " "), expected: "Longest Turns nap Nest")
+	Expect.equal(scan("a.maxon", text: text).names.count(), expected: 0)
+end 'the names that a text declares at its top level are read where they are asked for'
+
 test 'a loop that starts a coroutine waits for its arguments alone'
 	let pause = "function pause(n int)\n\tsleep(5)\nend 'pause'\n"
 	Expect.equal(shown("{pause}{body(["while more() 'looks'", "\tstarted.push(async pause(1))", "end 'looks'"])}"), expected: "")

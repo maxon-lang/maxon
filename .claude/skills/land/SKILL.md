@@ -343,12 +343,15 @@ Main's last decided CI verdict (the newest commit of main whose status `ci/main-
   before the fix. What it cannot see by design (the optimizer's and the backend's work, the machine) goes to `--sanitize`
   or `--verify-ir` the same way. The commit message says in one line which oracle sees the bug now. An oracle's change
   larger than the fix is a finding of its own, filed with the program.
-- **`// runs: alone` is for a short test that needs a quiet machine**, not for a slow one, and not for a test that
-  holds nothing a late wake can break. Each alone run costs its lane a drain.
-- **A gate test holds what does not depend on the machine's load.** Bounds on a wake's lateness belong in a manual
-  test; the gate's version checks order, counts and grid.
-- **A failure that does not reproduce is a finding, not a flake.** Report it with what the test was waiting on, and make
-  the test say so itself next time (a watchdog that names the step, inside the runner's deadline).
+- **A test holds on every system it is for and under any load**: it checks order, counts and grid, never how late a wake is.
+  1. A test that names a path, process, signal, stack size or other figure of the host asks the host for it (a50b9d1f0). It runs once
+     on each system it is for before it lands: ask the coordinating session for a host you lack, and report who ran it where.
+  2. A wait names its event, the one that the test reads next, never a time, a count of threads or a `sleep` that is "long enough"
+     (6c6a35e86; `Rendezvous`, `Latch`, `lookUntil`, `watchUntil` in `tests/support/`). A deadline guards against a hang alone: as
+     long as the runner's own allows (`// deadline-ms`), and it names the step that hung. A failure that does not reproduce is a finding.
+  3. A list or figure that has a source is read from there, never copied (44040e0cd).
+  4. The runtime's own threads are held first, by `holdMonitor`, `holdTrims` or `claimDump` (313701c34).
+  5. `// runs: alone` is for a short test that a late wake can break, not a slow one: each such run costs its lane a drain.
 - **Never loosen a bound, mark a test unsupported, or edit `specs/passed.txt` to get green.** A status changes when the case
   passes, which `gate specs --record` writes.
 - **Rows of `specs/passed.txt` may be scoped, and the gate writes the scopes, never you.** A row is `file.md: test` (every

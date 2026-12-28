@@ -44,7 +44,7 @@
 
 	let recordModes = 16 as Count
 
-	export let recordKept = 18 as Count
+	export let recordKeptRegisters = 18 as Count
 
 	let recordKeptWords = 7 as Count
 
@@ -103,7 +103,7 @@
 		__Raw.storeWord(scene, offset: sceneLibrary + wordBytes, value: worker)
 		foreignEnter(worker, request: scene)
 		done(worker, status: foreignBegin(worker, arguments: __Raw.wrappingAdd(functions, right: leadingArguments), places: 0), step: "the begin of a scene")
-		foreignWord(worker, at: argumentAt(partArgument), value: part)
+		foreignWord(worker, at: foreignArgumentOffset(partArgument), value: part)
 		return scene
 	end 'sceneBegun'
 
@@ -115,7 +115,7 @@
 
 	export function functionLent(scene Count, index Count, value Count)
 		let worker = wordAt(scene, offset: sceneLibrary)
-		done(worker, status: foreignCallbackLent(worker, at: argumentAt(__Raw.wrappingAdd(index, right: leadingArguments)), box: value, library: fieldAt(scene, offset: sceneLibrary), callbackType: typeOf(scene, index: index)), step: "the binding of a function")
+		done(worker, status: foreignCallbackLent(worker, at: foreignArgumentOffset(__Raw.wrappingAdd(index, right: leadingArguments)), box: value, library: fieldAt(scene, offset: sceneLibrary), callbackType: typeOf(scene, index: index)), step: "the binding of a function")
 	end 'functionLent'
 
 	// scenePlayed has the worker play the scene of an index, and gives the status of the call.
@@ -148,7 +148,7 @@
 		wordSet(call, index: recordFlags, value: flagsWithDirection)
 		wordSet(call, index: recordModes, value: modesOfTest)
 		for i in 0 upto recordKeptWords 'kept'
-			wordSet(call, index: __Raw.wrappingAdd(recordKept, right: i), value: __Raw.wrappingAdd(0x1111000000000000, right: i))
+			wordSet(call, index: __Raw.wrappingAdd(recordKeptRegisters, right: i), value: __Raw.wrappingAdd(0x1111000000000000, right: i))
 		end 'kept'
 		for i in 0 upto recordVectorWords 'vectors'
 			wordSet(call, index: __Raw.wrappingAdd(recordVectors, right: i), value: __Raw.wrappingAdd(0x2222000000000000, right: i))
@@ -157,7 +157,7 @@
 	end 'callMade'
 
 	export function callFreed(call Count)
-		freeUncounted(wordOf(call, index: recordStack))
+		freeUncounted(callRecordWord(call, index: recordStack))
 		freeUncounted(call)
 	end 'callFreed'
 
@@ -165,9 +165,9 @@
 		__Raw.storeWord(call, offset: entriesBytes(index, each: wordBytes), value: value)
 	end 'wordSet'
 
-	export function wordOf(call Count, index Count) returns Count
+	export function callRecordWord(call Count, index Count) returns Count
 		return wordAt(call, offset: entriesBytes(index, each: wordBytes))
-	end 'wordOf'
+	end 'callRecordWord'
 
 	// passed gives the argument of an index a word that Win64 passes as a whole number, or as a float where float is true: the registers of the other
 	// kind keep their rubbish.
@@ -177,8 +177,8 @@
 			return
 		end 'register'
 		let at = __Raw.wrappingSub(index, right: registerWords)
-		let stack = wordOf(call, index: recordStack)
-		let count = wordOf(call, index: recordStackCount)
+		let stack = callRecordWord(call, index: recordStack)
+		let count = callRecordWord(call, index: recordStackCount)
 		__Raw.storeWord(stack, offset: entriesBytes(at, each: wordBytes), value: value)
 		if at >= count then wordSet(call, index: recordStackCount, value: __Raw.wrappingAdd(at, right: 1))
 	end 'passed'
@@ -196,12 +196,12 @@
 		_ = __Raw.callImport1("SetLastError", arg1: errorOfC)
 		_ = __Raw.callHost2(fieldAt(code, offset: callsAt), arg1: address, arg2: call)
 		let error = win32Error()
-		return keptOf(call) if error == errorOfC else "another error {error}"
+		return callKeptReport(call) if error == errorOfC else "another error {error}"
 	end 'called'
 
-	export function resultWord(call Count) returns Count
-		return wordOf(call, index: recordWord)
-	end 'resultWord'
+	export function callResultWord(call Count) returns Count
+		return callRecordWord(call, index: recordWord)
+	end 'callResultWord'
 
 	// told has C call a function, says what C has kept, and the result where it is one of a number of bytes, a float where float is true, and gives the
 	// record of the call back.
@@ -210,7 +210,7 @@
 		print(called(code, address: address, call: call))
 		if bytes != 0 'result'
 			var word = 0 as Count
-			var given = wordOf(call, index: recordFloat if float else recordWord)
+			var given = callRecordWord(call, index: recordFloat if float else recordWord)
 			copyBytes(__Raw.addressOf(given), target: __Raw.addressOf(word), count: bytes)
 			print(", 0x{word:x}")
 		end 'result'
@@ -218,21 +218,21 @@
 		callFreed(call)
 	end 'told'
 
-	function keptOf(call Count) returns String
-		if wordOf(call, index: recordStackPointer) != wordOf(call, index: __Raw.wrappingAdd(recordStackPointer, right: 1)) then return "another stack pointer"
-		if (wordOf(call, index: __Raw.wrappingAdd(recordFlags, right: 1)) and directionFlag) == 0 then return "another direction"
-		let modes = wordOf(call, index: __Raw.wrappingAdd(recordModes, right: 1))
-		if modes != wordOf(call, index: recordModes) then return "the float modes {modes}"
+	function callKeptReport(call Count) returns String
+		if callRecordWord(call, index: recordStackPointer) != callRecordWord(call, index: __Raw.wrappingAdd(recordStackPointer, right: 1)) then return "another stack pointer"
+		if (callRecordWord(call, index: __Raw.wrappingAdd(recordFlags, right: 1)) and directionFlag) == 0 then return "another direction"
+		let modes = callRecordWord(call, index: __Raw.wrappingAdd(recordModes, right: 1))
+		if modes != callRecordWord(call, index: recordModes) then return "the float modes {modes}"
 		for i in 0 upto recordKeptWords 'registers'
-			if not isKept(call, index: __Raw.wrappingAdd(recordKept, right: i), past: recordKeptWords) then return "another register {i}"
+			if not isKept(call, index: __Raw.wrappingAdd(recordKeptRegisters, right: i), past: recordKeptWords) then return "another register {i}"
 		end 'registers'
 		for i in 0 upto recordVectorWords 'vectors'
 			if not isKept(call, index: __Raw.wrappingAdd(recordVectors, right: i), past: recordVectorWords) then return "another half vector {i}"
 		end 'vectors'
 		return "all kept"
-	end 'keptOf'
+	end 'callKeptReport'
 
 	function isKept(call Count, index Count, past Count) returns bool
-		return wordOf(call, index: index) == wordOf(call, index: __Raw.wrappingAdd(index, right: past))
+		return callRecordWord(call, index: index) == callRecordWord(call, index: __Raw.wrappingAdd(index, right: past))
 	end 'isKept'
 #endif

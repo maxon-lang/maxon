@@ -383,9 +383,10 @@ stranded signaller has, so a runtime that pays the wake delivers the signal on e
 pays it only in a round the hand-off never reached. The waiter holds its machine and counts turns until the signal
 arrives; the count `handOffTurnCap` ends the wait so a stranded signaller prints the failing round instead of
 hanging. The cap is a number of turns, never a wall-clock budget, and it is far above the turns any
-wake takes. The signal and the waiter's arming are two words of a `SharedSegment` that `main` publishes each round
+wake takes. The signal and each service's arming are words of a `SharedSegment` that `main` publishes each round
 and the two services map by name, the one memory a thread that holds its machine and the thread that must reach it
-share.
+share. `main` goes past each service only once it has said that it arms and has let its processor go, which the count
+of idle processors shows.
 
 ⚠ **SIX ROUNDS, BECAUSE ONE LAP MAY NOT BE THE ONE THAT HANDS OFF.** The monitor starting a machine for an overdue
 timer can fire the two timers one lap apart, and a round spoiled that way passes without reaching the hand-off, on a
@@ -400,6 +401,8 @@ let handOffName = "sched-park-hand-off"
 let signalledWord = 0
 
 let armedWord = 8
+
+let signallerArmedWord = 16
 
 let handOffLeadMs = 50
 
@@ -422,6 +425,15 @@ function handOffSpinUntil(deadline InstantMs) returns HandOffTurns
 	end 'spin'
 	return turns
 end 'handOffSpinUntil'
+
+// handOffAwaitParked spins, keeping main's processor, until the service that stored at armed has parked, which leaves the
+// other processor idle, or until its timer is due, when a wait for the park tells nothing more.
+function handOffAwaitParked(cells SharedSegment, armed SegmentOffset, due InstantMs)
+	var parked = false
+	while not parked and Clock.nowMs() < due 'park'
+		parked = (try cells.readWord(armed) otherwise panic("the armed word is mapped")) == 1 and Scheduler.counters().idleProcessors > 0
+	end 'park'
+end 'handOffAwaitParked'
 
 service HandOffThread has stopPolicy Drain
 	var held as HandOffTurns
@@ -450,6 +462,7 @@ service HandOffThread has stopPolicy Drain
 			return false
 		end 'refused'
 		let cells = try SharedSegment.create(handOffName, bytes: 64) otherwise panic("the hand-off words cannot be mapped")
+		try cells.writeWord(signallerArmedWord, value: 1) otherwise panic("the signaller's armed word is mapped")
 		sleep(handOffRemaining(wakeAt))
 		try cells.writeWord(signalledWord, value: 1) otherwise panic("the signalled word is mapped")
 		Scheduler.unpinFromMachine()
@@ -461,6 +474,7 @@ function handOffRound() returns bool
 	let cells = try SharedSegment.create(handOffName, bytes: 64) otherwise panic("the hand-off words cannot be mapped")
 	try cells.writeWord(signalledWord, value: 0) otherwise panic("the signalled word is mapped")
 	try cells.writeWord(armedWord, value: 0) otherwise panic("the armed word is mapped")
+	try cells.writeWord(signallerArmedWord, value: 0) otherwise panic("the signaller's armed word is mapped")
 	let dueAt = try Clock.nowMs() + handOffLeadMs otherwise panic("out of range")
 	let waiterDueAt = try dueAt + 1 otherwise panic("out of range")
 	let waiter = spawn HandOffThread.create()
@@ -470,8 +484,9 @@ function handOffRound() returns bool
 	while (try cells.readWord(armedWord) otherwise panic("the armed word is mapped")) == 0 'armWaiter'
 		looks = try looks + 1 otherwise panic("out of range")
 	end 'armWaiter'
-	_ = handOffSpinUntil(try Clock.nowMs() + 2 otherwise panic("out of range"))
+	handOffAwaitParked(cells, armed: armedWord, due: dueAt)
 	let signalling = try signaller.signalAt(dueAt) otherwise panic("an open mailbox with room takes the send")
+	handOffAwaitParked(cells, armed: signallerArmedWord, due: dueAt)
 	_ = handOffSpinUntil(try dueAt + 2 otherwise panic("out of range"))
 	let arrived = await waiting
 	let sent = await signalling
