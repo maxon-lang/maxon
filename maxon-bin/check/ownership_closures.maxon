@@ -16,89 +16,125 @@ function lentBorrows(o Ownership, p ast.Project, mutates ms ast.ModuleState, e a
 end 'lentBorrows'
 
 function addLentBorrows(o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates out OwnBorrows)
-	let k = ms.tree().kindOf(e)
-	if k == ast.NodeKind.closureExpr 'closure'
-		var infoSlot as Count
-		if not o.c.typing.closures.find(e as Count, slot: infoSlot) then return
-		let info = o.c.typing.closures.valueAt(infoSlot).clone()
-		closureBorrows(o, p: p, ms: ms, info: info, closure: e, out: out)
-		return
-	end 'closure'
-	if k == ast.NodeKind.nameExpr 'name'
-		// A named function and a module's let capture nothing, and a field was judged where it was stored.
-		let name = ownName(o, node: e)
-		if name.kind == ast.NameKind.nameLocal then localBorrows(o, p: p, ms: ms, local: name.local, out: out)
-		return
-	end 'name'
-	let sources = functionSources(o, p: p, ms: ms, e: e)
-	for given in sources.values 'sources'
-		var held = lentBorrows(o, p: p, ms: ms, e: given)
-		if held.lentBy == 0 then held.lentBy = sources.lentBy
-		out.addAll(held)
+	match consumes functionSources(o, p: p, ms: ms, e: e) 'sources'
+		closure then addWrittenBorrows(o, p: p, ms: ms, closure: e, out: out)
+		local(local) then localBorrows(o, p: p, ms: ms, local: local, out: out)
+		operands(values, lentBy) then addOperandBorrows(o, p: p, ms: ms, values: values, lentBy: lentBy, out: out)
+		owned then break
+		unfollowed then out.unfollow()
 	end 'sources'
-	if sources.values.isEmpty() and not ownsFunctions(k) then out.unfollow()
 end 'addLentBorrows'
 
-// ownsFunctions is whether a value of the form k, of no source (functionSources), owns what its function values hold: what it is
-// made of was judged where that was put there.
-function ownsFunctions(k ast.NodeKind) returns bool
-	// A call's result and an await's by the callee's returns, a clone by requireCopiedOwns, a field, an element and a payload by the
-	// store, and a tuple's elements as the literal took them. A panic gives none.
-	return k == ast.NodeKind.callExpr or k == ast.NodeKind.awaitExpr or k == ast.NodeKind.memberExpr or k == ast.NodeKind.tupleExpr or k == ast.NodeKind.panicExpr
-end 'ownsFunctions'
+// addWrittenBorrows adds what the closure written at closure borrows, where the check typed it.
+function addWrittenBorrows(o Ownership, p ast.Project, mutates ms ast.ModuleState, closure ast.NodeID, mutates out OwnBorrows)
+	var infoSlot as Count
+	if not o.c.typing.closures.find(closure as Count, slot: infoSlot) then return
+	let info = o.c.typing.closures.valueAt(infoSlot).clone()
+	closureBorrows(o, p: p, ms: ms, info: info, closure: closure, out: out)
+end 'addWrittenBorrows'
+
+function addOperandBorrows(o Ownership, p ast.Project, mutates ms ast.ModuleState, values ast.NodeIDList, lentBy ast.NodeID, mutates out OwnBorrows)
+	for given in values 'values'
+		var held = lentBorrows(o, p: p, ms: ms, e: given)
+		if held.lentBy == 0 then held.lentBy = lentBy
+		out.addAll(held)
+	end 'values'
+end 'addOperandBorrows'
 
 // addNamedFunctions adds each local whose function value that of e may be.
 function addNamedFunctions(o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates out ast.LocalIDList)
-	if ms.tree().kindOf(e) == ast.NodeKind.nameExpr 'name'
-		let name = ownName(o, node: e)
-		if name.kind == ast.NameKind.nameLocal then out.push(name.local)
-		return
-	end 'name'
-	if ms.tree().kindOf(e) == ast.NodeKind.closureExpr then return
-	for given in functionSources(o, p: p, ms: ms, e: e).values 'sources'
-		addNamedFunctions(o, p: p, ms: ms, e: given, out: out)
+	match consumes functionSources(o, p: p, ms: ms, e: e) 'sources'
+		local(local) then out.push(local)
+		operands(values, _) then addEachNamed(o, p: p, ms: ms, values: values, out: out)
+		closure then break
+		owned then break
+		unfollowed then break
 	end 'sources'
 end 'addNamedFunctions'
 
-// FunctionSources are the values that the function values of an expression may come from, and the call that lends them where one
-// does, or 0.
-type FunctionSources
-	var values as ast.NodeIDList
-	var lentBy as ast.NodeID
+function addEachNamed(o Ownership, p ast.Project, mutates ms ast.ModuleState, values ast.NodeIDList, mutates out ast.LocalIDList)
+	for given in values 'values'
+		addNamedFunctions(o, p: p, ms: ms, e: given, out: out)
+	end 'values'
+end 'addEachNamed'
 
-	static function of(consumes values ast.NodeIDList) returns Self
-		return Self{values: values, lentBy: 0 as ast.NodeID}
-	end 'of'
+// FunctionSources is where the function values that the value of an expression is, or holds, come from: the closure it writes,
+// the local it reads, or the values of operands, which the call lentBy lends them from where one does, else 0. owned is a value
+// that owns what its function values hold, and unfollowed one that is not followed.
+union FunctionSources
+	closure
+	local(local ast.LocalID)
+	operands(values ast.NodeIDList, lentBy ast.NodeID)
+	owned
+	unfollowed
 end 'FunctionSources'
 
-// functionSources are the sources of e, no name and no closure: the operand of a cast, the branches of a conditional or a match, the
-// values of a try, the tuple that e is an element of, and each value that a call may lend them from. There is none for a value that
-// owns what it holds.
 function functionSources(o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID) returns FunctionSources
-	match ast.givesAnother(ms.tree(), typing: o.c.typing, e: e) 'given'
-		some(operand) then return FunctionSources.of(ast.NodeIDList from [operand])
-		none then break
-	end 'given'
-	let k = ms.tree().kindOf(e)
-	if k == ast.NodeKind.condExpr or k == ast.NodeKind.matchExpr then return FunctionSources.of(ast.branchValues(ms.tree(), e: e))
-	if k == ast.NodeKind.tryExpr then return FunctionSources.of(triedValues(o, p: p, ms: ms, e: e))
-	var out = FunctionSources.of(ast.NodeIDList.create(0))
-	if k == ast.NodeKind.memberExpr and o.c.typing.members.has(e as Count) and isPlaceMember(ownMember(o, node: e).kind) 'member'
-		let holder = ast.memberExprObj(ms.tree(), id: e)
-		if ast.isTupleType(ms.types, reads: p.types, t: ownType(o, node: holder)) then out.values.push(holder)
-		return out
-	end 'member'
-	out.lentBy = ast.lendingCall(ms.tree(), typing: o.c.typing, e: e)
-	if out.lentBy == 0 then return out
-	for lender in lenders(o, p: p, ms: ms, call: out.lentBy) 'lenders'
+	return match ast.valueSource(ms.tree(), typing: o.c.typing, e: e) 'source'
+		closure gives FunctionSources.closure
+		named gives nameSources(o, e: e)
+		samePlace or
+		converted gives FunctionSources.operands(ast.NodeIDList from [ast.passedOperand(ms.tree(), e: e)], lentBy: 0 as ast.NodeID)
+		chosen or
+		matched gives branchSources(ast.branchValues(ms.tree(), e: e))
+		tried gives branchSources(triedValues(o, p: p, ms: ms, e: e))
+		part gives elementSources(o, p: p, ms: ms, e: e)
+		called or
+		awaited gives lentSources(o, p: p, ms: ms, e: e)
+		parts gives partSources(o, p: p, ms: ms, e: e)
+		// A view's elements were judged by the store, and a panic gives none.
+		view or
+		never gives FunctionSources.owned
+		// A member of a type is made of constants, which capture nothing.
+		computed or
+		constant gives FunctionSources.owned if o.c.typing.members.has(e as Count) else FunctionSources.unfollowed
+		started gives FunctionSources.unfollowed
+	end 'source'
+end 'functionSources'
+
+// nameSources is functionSources of a name or 'self'. 'self' has no entry among the names. A named function and a module's let
+// capture nothing, and a field was judged where it was stored.
+function nameSources(o Ownership, e ast.NodeID) returns FunctionSources
+	if not o.c.typing.names.has(e as Count) then return FunctionSources.unfollowed
+	let name = ownName(o, node: e)
+	return FunctionSources.local(name.local) if name.kind == ast.NameKind.nameLocal else FunctionSources.owned
+end 'nameSources'
+
+function branchSources(consumes values ast.NodeIDList) returns FunctionSources
+	if values.isEmpty() then return FunctionSources.unfollowed
+	return FunctionSources.operands(values, lentBy: 0 as ast.NodeID)
+end 'branchSources'
+
+// elementSources is functionSources of a member of a value: an element of a tuple is the tuple's, and a field was judged by
+// the store.
+function elementSources(o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns FunctionSources
+	let holder = ast.memberExprObj(ms.tree(), id: e)
+	if not ast.isTupleType(ms.types, reads: p.types, t: ownType(o, node: holder)) then return FunctionSources.owned
+	return FunctionSources.operands(ast.NodeIDList from [holder], lentBy: 0 as ast.NodeID)
+end 'elementSources'
+
+// lentSources is functionSources of a call or an await. What it gives and does not lend is judged by the callee's returns, an
+// await's by those of the call it started, and a clone's by requireCopiedOwns.
+function lentSources(o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID) returns FunctionSources
+	let lentBy = ast.lendingCall(ms.tree(), typing: o.c.typing, e: e)
+	if lentBy == 0 then return FunctionSources.owned
+	var values = ast.NodeIDList.create(0)
+	for lender in lenders(o, p: p, ms: ms, call: lentBy) 'lenders'
 		match lender.lender 'lender'
-			written(value) then addHolder(o, p: p, ms: ms, e: value, out: out.values)
+			written(value) then addHolder(o, p: p, ms: ms, e: value, out: values)
 			// A default is written outside every function, so its closure captures nothing.
 			omitted(_, _) then break
 		end 'lender'
 	end 'lenders'
-	return out
-end 'functionSources'
+	return FunctionSources.operands(values, lentBy: lentBy)
+end 'lentSources'
+
+// partSources is functionSources of a value made of parts: a tuple owns its elements as the literal took them, and a case of
+// a union its payload by the store. A record literal is not followed.
+function partSources(o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns FunctionSources
+	let record = o.c.typing.structLits.has(e as Count) and not ast.isTupleType(ms.types, reads: p.types, t: ownType(o, node: e))
+	return FunctionSources.unfollowed if record else FunctionSources.owned
+end 'partSources'
 
 function addHolder(o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID, mutates out ast.NodeIDList)
 	if holdsFunction(o, p: p, ms: ms, e: e) then out.push(e)
@@ -599,14 +635,22 @@ end 'bindHolder'
 // makesClosure is whether e may write a closure, itself or among the values that lentBorrows follows it to. A local holds what
 // its own borrows for its whole scope.
 function makesClosure(o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID) returns bool
-	let k = ms.tree().kindOf(e)
-	if k == ast.NodeKind.closureExpr then return true
-	if k == ast.NodeKind.nameExpr or not holdsFunction(o, p: p, ms: ms, e: e) then return false
-	for given in functionSources(o, p: p, ms: ms, e: e).values 'sources'
-		if makesClosure(o, p: p, ms: ms, e: given) then return true
+	if not holdsFunction(o, p: p, ms: ms, e: e) then return false
+	return match consumes functionSources(o, p: p, ms: ms, e: e) 'sources'
+		closure gives true
+		operands(values, _) gives anyMakesClosure(o, p: p, ms: ms, values: values)
+		local(_) gives false
+		owned gives false
+		unfollowed gives false
 	end 'sources'
-	return false
 end 'makesClosure'
+
+function anyMakesClosure(o Ownership, p ast.Project, mutates ms ast.ModuleState, values ast.NodeIDList) returns bool
+	for given in values 'values'
+		if makesClosure(o, p: p, ms: ms, e: given) then return true
+	end 'values'
+	return false
+end 'anyMakesClosure'
 
 // holdArgument holds what a closure written in e, an argument or the function value called, borrows while the rest of the call is
 // evaluated.

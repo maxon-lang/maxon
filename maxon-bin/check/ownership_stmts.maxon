@@ -870,9 +870,24 @@ function addsPassingCatch(o Ownership, p ast.Project, ms ast.ModuleState) return
 	return o.catches.isEmpty() and not inTestBody(o, p: p, ms: ms)
 end 'addsPassingCatch'
 
-// enterTryExpr is enterTry for the try expression e, which does failure where its expression fails.
-function enterTryExpr(mutates o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID, failure ast.TryFailure) returns bool
-	return enterTry(o, p: p, ms: ms, handles: failure.handles(), start: offsetOfOwn(o, p: p, ms: ms, node: e), binds: e)
+// TryEntry is a try expression that enterTryExpr entered, until failedTryOwn or its like ends it: what it does where its
+// expression fails, how many values were in flight, and whether it added a catch.
+type TryEntry
+	var failure as ast.TryFailure
+	var mark as Count
+	var added as bool
+
+	static function of(consumes failure ast.TryFailure, mark Count, added bool) returns Self
+		return Self{failure: failure, mark: mark, added: added}
+	end 'of'
+end 'TryEntry'
+
+// enterTryExpr is enterTry for the try expression e.
+function enterTryExpr(mutates o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns TryEntry
+	let failure = ast.tryFailure(ms.tree(), e: e)
+	let mark = o.inFlight.count()
+	let added = enterTry(o, p: p, ms: ms, handles: failure.handles(), start: offsetOfOwn(o, p: p, ms: ms, node: e), binds: e)
+	return TryEntry.of(failure, mark: mark, added: added)
 end 'enterTryExpr'
 
 // inTestBody is whether the pass checks a test's body, which a closure written in one is not.
@@ -995,13 +1010,12 @@ function handled(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState,
 	return out
 end 'handled'
 
-// failedTryOwn ends the try of e that enterTry began, which added a catch where added says, when mark values were in
-// flight, and checks what the try does on a failure (handled). That runs where the expression failed, without what the
-// expression would have given, which is in flight again after it.
-function failedTryOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, failure ast.TryFailure, mark Count, added bool) returns OwnState
-	let caught = leaveTryCaught(o, added: added)
-	let computed = takeInFlight(o, mark: mark)
-	let failed = handled(o, p: p, ms: ms, e: e, failure: failure, caught: caught)
+// failedTryOwn ends the try of e, which entry entered, and checks what the try does on a failure (handled). That runs where
+// the expression failed, without what the expression would have given, which is in flight again after it.
+function failedTryOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, entry TryEntry) returns OwnState
+	let caught = leaveTryCaught(o, added: entry.added)
+	let computed = takeInFlight(o, mark: entry.mark)
+	let failed = handled(o, p: p, ms: ms, e: e, failure: entry.failure, caught: caught)
 	giveInFlight(o, taken: computed)
 	return failed
 end 'failedTryOwn'
@@ -1009,26 +1023,24 @@ end 'failedTryOwn'
 // tryExprOwn is a try whose value comes from its expression or from 'otherwise', like the branches of a conditional, or
 // a transparent one, whose expression is only read.
 function tryExprOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, consumes s OwnState) returns OwnState
-	let failure = ast.tryFailure(ms.tree(), e: e)
-	let mark = o.inFlight.count()
-	let added = enterTryExpr(o, p: p, ms: ms, e: e, failure: failure)
-	return match failure 'failure'
-		ignores gives ignoredTryOwn(o, p: p, ms: ms, e: e, added: added, s: s)
-		value(fallback) gives fallbackTryOwn(o, p: p, ms: ms, e: e, fallback: fallback, mark: mark, added: added, s: s)
+	let entry = enterTryExpr(o, p: p, ms: ms, e: e)
+	return match entry.failure 'failure'
+		ignores gives ignoredTryOwn(o, p: p, ms: ms, e: e, entry: entry, s: s)
+		value(fallback) gives fallbackTryOwn(o, p: p, ms: ms, e: e, fallback: fallback, entry: entry, s: s)
 		passes or
 		panics or
 		handler or
 		returns or
 		breaks or
 		continues or
-		throws gives coveredTryOwn(o, p: p, ms: ms, e: e, failure: failure, mark: mark, added: added, s: s)
+		throws gives coveredTryOwn(o, p: p, ms: ms, e: e, entry: entry, s: s)
 	end 'failure'
 end 'tryExprOwn'
 
 // ignoredTryOwn is a try that ignores a failure, which goes on after it with the state where its expression failed.
-function ignoredTryOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, added bool, consumes s OwnState) returns OwnState
+function ignoredTryOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, entry TryEntry, consumes s OwnState) returns OwnState
 	let after = triedOperandOwn(o, p: p, ms: ms, e: e, drops: true, s: s)
-	let caught = leaveTryCaught(o, added: added)
+	let caught = leaveTryCaught(o, added: entry.added)
 	return join(o, p: p, ms: ms, a: after, b: caught.entry.clone())
 end 'ignoredTryOwn'
 
@@ -1046,10 +1058,10 @@ end 'triedOperandOwn'
 
 // coveredTryOwn is a try whose expression is only read and whose failure goes where failure says (handled): a transparent
 // try's value is its expression's, and one whose handler block runs off its end joins the handler's state.
-function coveredTryOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, failure ast.TryFailure, mark Count, added bool, consumes s OwnState) returns OwnState
-	let transparent = failure.transparent(ms.tree())
+function coveredTryOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, entry TryEntry, consumes s OwnState) returns OwnState
+	let transparent = entry.failure.transparent(ms.tree())
 	let after = triedOperandOwn(o, p: p, ms: ms, e: e, drops: not transparent, s: s)
-	let failed = failedTryOwn(o, p: p, ms: ms, e: e, failure: failure, mark: mark, added: added)
+	let failed = failedTryOwn(o, p: p, ms: ms, e: e, entry: entry)
 	if transparent then return after
 	return join(o, p: p, ms: ms, a: after, b: failed)
 end 'coveredTryOwn'
@@ -1057,7 +1069,7 @@ end 'coveredTryOwn'
 let triedSide = "this side of the 'try'"
 
 // fallbackTryOwn is a try whose value comes from its expression or from its fallback, like the branches of a conditional.
-function fallbackTryOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, fallback ast.NodeID, mark Count, added bool, consumes s OwnState) returns OwnState
+function fallbackTryOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, fallback ast.NodeID, entry TryEntry, consumes s OwnState) returns OwnState
 	let lent = isLentTryOwn(o, ms: ms, e: e)
 	let hold = ast.fallbackHold(o.c.typing, e: e)
 	match hold 'hold'
@@ -1065,11 +1077,11 @@ function fallbackTryOwn(mutates o Ownership, p ast.Project, mutates ms ast.Modul
 		none then break
 	end 'hold'
 	let after = tryOperandOwn(o, p: p, ms: ms, e: ast.tryExprE(ms.tree(), id: e), lent: lent, s: s)
-	let caught = leaveTryCaught(o, added: added)
-	let entry = caught.entry.clone()
-	land(o, mark: mark)
+	let caught = leaveTryCaught(o, added: entry.added)
+	let failed = caught.entry.clone()
+	land(o, mark: entry.mark)
 	// Where the place is lent, so is the fallback, unless a local holds it where it is made here (check.holdFallback).
-	let made = tryOperandOwn(o, p: p, ms: ms, e: fallback, lent: lent and not hold.isSome(), s: entry)
+	let made = tryOperandOwn(o, p: p, ms: ms, e: fallback, lent: lent and not hold.isSome(), s: failed)
 	return join(o, p: p, ms: ms, a: after, b: made)
 end 'fallbackTryOwn'
 
@@ -1183,11 +1195,9 @@ end 'lentBranchOwn'
 // triedReturnOwn is lentReturnOwn of the transparent try e, which covers inner: a failure of what any branch computes goes
 // where the try sends it.
 function triedReturnOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, at ReturnAt, e ast.NodeID, inner ast.NodeID, consumes s OwnState)
-	let failure = ast.tryFailure(ms.tree(), e: e)
-	let mark = o.inFlight.count()
-	let added = enterTryExpr(o, p: p, ms: ms, e: e, failure: failure)
+	let entry = enterTryExpr(o, p: p, ms: ms, e: e)
 	lentReturnOwn(o, p: p, ms: ms, at: at, e: inner, s: s)
-	_ = failedTryOwn(o, p: p, ms: ms, e: e, failure: failure, mark: mark, added: added)
+	_ = failedTryOwn(o, p: p, ms: ms, e: e, entry: entry)
 end 'triedReturnOwn'
 
 // lentValueOwn checks the return at of the value e, which must lie in what the caller lent (followPlace).

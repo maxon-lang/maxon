@@ -13,13 +13,14 @@ type HeldWalk
 	var lazy as ast.NodeIDList
 	// holding are the tries met that hold a fallback in a local (check.holdFallback): none of them ends with an arm.
 	var holding as ast.NodeIDList
-	// omitted are the values that the calls of the expression leave to their defaults.
-	var omitted as OmittedValues
+	// omitted are the defaults that the calls of the expression leave out, and fields those that its record literals do.
+	var omitted as ast.StoredCodeList
+	var fields as ast.StoredCodeList
 
 	static function of(home diag.ModuleID, root ast.NodeID) returns HeldWalk
 		var next = ast.NodeIDList.create(0)
 		next.push(root)
-		return HeldWalk{home: home, next: next, lazy: ast.NodeIDList.create(0), holding: ast.NodeIDList.create(0), types: ast.TypeIDList.create(0), omitted: OmittedValues.create(0)}
+		return HeldWalk{home: home, next: next, lazy: ast.NodeIDList.create(0), holding: ast.NodeIDList.create(0), types: ast.TypeIDList.create(0), omitted: ast.StoredCodeList.create(0), fields: ast.StoredCodeList.create(0)}
 	end 'of'
 end 'HeldWalk'
 
@@ -47,10 +48,21 @@ function requireStartLeaves(mutates o Ownership, p ast.Project, mutates ms ast.M
 		end 'default' else 'written'
 			values.push(OmittedValue.ofNode(o.c.modID, node: arg))
 		end 'written'
+		// pending are the defaults met through a field's default, walked once every other value is (underField).
+		var pending = ast.StoredCodeList.create(0)
+		var underField = false
 		// A default that leaves itself out is walked once.
 		var at = 0 as Count
-		while at < values.count() 'values'
-			let value = values.get(at).clone()
+		while at < values.count() or pending.count() > 0 'values'
+			if at == values.count() 'fielded'
+				underField = true
+				for code in pending 'pending'
+					addUnwalked(values, code: code)
+				end 'pending'
+				pending = ast.StoredCodeList.create(0)
+				continue 'values'
+			end 'fielded'
+			let value = try values.get(at).clone() otherwise panic("check: no value left to walk")
 			at = table.successor(at)
 			var walk = HeldWalk.of(value.home, root: value.expr)
 			if value.home == o.c.modID 'own'
@@ -65,19 +77,44 @@ function requireStartLeaves(mutates o Ownership, p ast.Project, mutates ms ast.M
 				end 'refusal'
 				return
 			end 'types'
-			for omitted in walk.omitted 'omitted'
-				if not walksValue(values, value: omitted) then values.push(omitted.clone())
+			// What a default leaves out in turn is stored code's to read: by a stub, the temporaries end in the stub.
+			let stored = value.expr != arg or value.home != o.c.modID
+			for code in walk.omitted 'omitted'
+				if not underField 'called'
+					addUnwalked(values, code: code)
+					continue 'omitted'
+				end 'called'
+				if not readsByStub(o, p: p, ms: ms, code: code) then pending.push(code.clone())
 			end 'omitted'
+			for code in walk.fields 'fields'
+				// A default that an error of this module's check left may have no types to judge it by.
+				if code.module == o.c.modID and o.c.typing.unsoundValues.has(code.node as Count) then continue 'fields'
+				if stored and readsByStub(o, p: p, ms: ms, code: code) then continue 'fields'
+				pending.push(code.clone())
+			end 'fields'
 		end 'values'
 	end 'places'
 end 'requireStartLeaves'
 
-function walksValue(values OmittedValues, value OmittedValue) returns bool
+// readsByStub is whether stored code that leaves out the default code reads it by a stub, in which its temporaries end
+// (ast.defaultRead). A module whose check failed counts as such a read, since its defaults may hold calls that nothing recorded,
+// which the predicate cannot judge.
+function readsByStub(o Ownership, p ast.Project, mutates ms ast.ModuleState, code ast.StoredCode) returns bool
+	if code.module == o.c.modID 'own'
+		if o.c.failedBefore then return true
+	end 'own' else 'elsewhere'
+		if not p.typingAt(ast.modIndex(code.module)).facts.judgedDefaults then return true
+	end 'elsewhere'
+	return ast.defaultRead(p, ms: ms, reading: o.c.typing, code: code, inStored: true).callsStub()
+end 'readsByStub'
+
+// addUnwalked adds the value of the default code to values, where it is not among them.
+function addUnwalked(mutates values OmittedValues, code ast.StoredCode)
 	for walked in values 'values'
-		if walked.home == value.home and walked.expr == value.expr then return true
+		if walked.home == code.module and walked.expr == code.node then return
 	end 'values'
-	return false
-end 'walksValue'
+	values.push(OmittedValue.ofNode(code.module, node: code.node))
+end 'addUnwalked'
 
 // walkHeld runs w over its expression, a part of tree, whose types are typing's. What an arm of a conditional or of a match makes,
 // the right side of an 'and' or an 'or', and either side of a try that gives a value of its own, ends with the arm.
@@ -89,37 +126,69 @@ function walkHeld(mutates w HeldWalk, p ast.Project, ms ast.ModuleState, tree as
 		if n == 0 or w.lazy.contains(n) then continue 'nodes'
 		let t = ast.nodeType(typing, node: n)
 		let leaves = ast.keptValue(typing, e: n).isSome() or typing.consumed.has(n as Count)
+		let syntax = holdsNoValue(tree, n: n)
 		// A type may carry a type of its own, as that of a 'sizeof' does, which is listed: no value comes from it to ask about.
-		if t != ast.noType and not leaves and (writesType(tree, n: n) or ast.makesOwn(tree, typing: typing, e: n)) then w.types.push(t)
-		let k = tree.kindOf(n)
-		if k == ast.NodeKind.closureExpr then continue 'nodes'
-		if k == ast.NodeKind.condExpr 'cond'
-			w.next.push(ast.condExprCond(tree, id: n))
+		if t != ast.noType and not leaves and (syntax or ast.makesOwn(tree, typing: typing, e: n)) then w.types.push(t)
+		if syntax 'syntax'
+			walkHeldParts(w, p: p, ms: ms, tree: tree, typing: typing, n: n)
 			continue 'nodes'
-		end 'cond'
-		if k == ast.NodeKind.matchExpr 'match'
-			w.next.push(ast.matchCoreSubject(tree, id: ast.matchExprMatch(tree, id: n)))
-			continue 'nodes'
-		end 'match'
-		if k == ast.NodeKind.binaryExpr and (ast.binaryExprOp(tree, id: n) == "and" or ast.binaryExprOp(tree, id: n) == "or") and t == p.builtins.boolTy 'logical'
-			w.next.push(ast.binaryExprL(tree, id: n))
-			continue 'nodes'
-		end 'logical'
-		if k == ast.NodeKind.tryExpr 'try'
-			let lent = ast.isLentTry(typing, e: n)
-			if lent or ast.tryFailure(tree, e: n).transparent(tree) then w.next.push(ast.tryExprE(tree, id: n))
-			if lent then walkHeldFallback(w, tree: tree, typing: typing, n: n)
-			continue 'nodes'
-		end 'try'
-		walkHeldParts(w, p: p, ms: ms, tree: tree, typing: typing, n: n)
+		end 'syntax'
+		match ast.valueSource(tree, typing: typing, e: n) 'source'
+			closure then continue 'nodes'
+			chosen then w.next.push(ast.condExprCond(tree, id: n))
+			matched then w.next.push(ast.matchCoreSubject(tree, id: ast.matchExprMatch(tree, id: n)))
+			tried then walkHeldTry(w, tree: tree, typing: typing, n: n, transparent: false)
+			samePlace then walkHeldSamePlace(w, p: p, ms: ms, tree: tree, typing: typing, n: n)
+			computed then walkHeldComputed(w, p: p, ms: ms, tree: tree, typing: typing, n: n, boolean: t == p.builtins.boolTy)
+			view or
+			converted or
+			named or
+			part or
+			called or
+			awaited or
+			parts or
+			started or
+			constant or
+			never then walkHeldParts(w, p: p, ms: ms, tree: tree, typing: typing, n: n)
+		end 'source'
 	end 'nodes'
 end 'walkHeld'
 
-// writesType is whether n is a type written in the expression, which ast.valueSource has no class for.
-function writesType(tree ast.Tree, n ast.NodeID) returns bool
+// holdsNoValue is whether valueSource has no class for n: it is an argument, a field of a literal or a type, which are syntax
+// around values.
+function holdsNoValue(tree ast.Tree, n ast.NodeID) returns bool
 	let k = tree.kindOf(n)
-	return k == ast.NodeKind.typeRef or k == ast.NodeKind.typeCount
-end 'writesType'
+	return k == ast.NodeKind.arg or k == ast.NodeKind.structField or k == ast.NodeKind.typeRef or k == ast.NodeKind.typeCount
+end 'holdsNoValue'
+
+// walkHeldSamePlace is walkHeld of n, a cast or a built-in call that re-brands, or a try that gives no value of its own.
+function walkHeldSamePlace(mutates w HeldWalk, p ast.Project, ms ast.ModuleState, tree ast.Tree, typing ast.Typing, n ast.NodeID)
+	if ast.rebrandsPlace(tree, typing: typing, e: n) 'rebrand'
+		walkHeldParts(w, p: p, ms: ms, tree: tree, typing: typing, n: n)
+	end 'rebrand' else 'try'
+		walkHeldTry(w, tree: tree, typing: typing, n: n, transparent: true)
+	end 'try'
+end 'walkHeldSamePlace'
+
+// walkHeldComputed is walkHeld of n, a computed value: the right side of an 'and' or an 'or' of two bools is as an arm.
+function walkHeldComputed(mutates w HeldWalk, p ast.Project, ms ast.ModuleState, tree ast.Tree, typing ast.Typing, n ast.NodeID, boolean bool)
+	if boolean and tree.kindOf(n) == ast.NodeKind.binaryExpr 'binary'
+		let op = ast.binaryExprOp(tree, id: n)
+		if op == "and" or op == "or" 'logical'
+			w.next.push(ast.binaryExprL(tree, id: n))
+			return
+		end 'logical'
+	end 'binary'
+	walkHeldParts(w, p: p, ms: ms, tree: tree, typing: typing, n: n)
+end 'walkHeldComputed'
+
+// walkHeldTry is walkHeld of the try n, whose expression it walks where the try's value is its expression's (transparent) or
+// a lent place, and whose fallback where it is lent.
+function walkHeldTry(mutates w HeldWalk, tree ast.Tree, typing ast.Typing, n ast.NodeID, transparent bool)
+	let lent = ast.isLentTry(typing, e: n)
+	if lent or transparent then w.next.push(ast.tryExprE(tree, id: n))
+	if lent then walkHeldFallback(w, tree: tree, typing: typing, n: n)
+end 'walkHeldTry'
 
 // walkHeldFallback is walkHeld of the fallback of the lent try n. One that a local holds ends what its making needs in its
 // own scope, so its type alone is added, and only where it leaves (ast.fallbackLeaves).
@@ -133,19 +202,32 @@ function walkHeldFallback(mutates w HeldWalk, tree ast.Tree, typing ast.Typing, 
 	if ast.fallbackLeaves(typing, e: n) then w.types.push(typing.localAt(hold.unwrap() as Count).ty)
 end 'walkHeldFallback'
 
-// walkHeldParts adds the parts of the node n to those that w looks at, and the defaults that a call at n leaves out.
+// walkHeldParts adds the parts of the node n to those that w looks at, the defaults that a call at n leaves out, and a record
+// literal at n.
 function walkHeldParts(mutates w HeldWalk, p ast.Project, ms ast.ModuleState, tree ast.Tree, typing ast.Typing, n ast.NodeID)
+	let literal = typing.structLits.copied(n as Count)
+	if literal.isSome() 'literal'
+		let lit = literal.unwrap()
+		for (i, written) in lit.ordered.enumerated() 'fields'
+			if written != 0 then continue 'fields'
+			let code = ast.fieldDefault(p, ms: ms, lit: lit, place: i as Count)
+			if code.node != 0 then w.fields.push(code)
+		end 'fields'
+	end 'literal'
 	let called = typing.calls.copied(n as Count)
 	if called.isSome() 'call'
 		let info = called.unwrap()
-		for (i, spec) in info.paramSpecs.enumerated() 'params'
+		// A map literal's call places no argument: its elements are the literal's own parts.
+		for (i, written) in info.ordered.enumerated() 'params'
+			let spec = info.paramSpecAt(i as Count).clone()
 			if spec.has(ast.ParamFlag.lazy) 'lazy'
-				w.lazy.push(info.orderedAt(i as Count))
+				w.lazy.push(written)
 				continue 'params'
 			end 'lazy'
-			if info.orderedAt(i as Count) != 0 or info.fn == ast.noFunc then continue 'params'
-			let value = OmittedValue.ofParameter(spec, written: ast.defaultOf(ms.funcs, funcReads: p.funcs, f: info.fn, place: i as Count), home: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).module, unsound: false, count: info.ordered.count())
-			if value.expr != 0 then w.omitted.push(value)
+			// A default that is the caller's position is made by the compiler.
+			if written != 0 or info.fn == ast.noFunc or spec.callerLocation != ast.CallerLocation.none then continue 'params'
+			let code = ast.parameterDefault(p, ms: ms, info: info, place: i as Count)
+			if code.node != 0 then w.omitted.push(code)
 		end 'params'
 	end 'call'
 	var children = ast.ChildList.create(0)

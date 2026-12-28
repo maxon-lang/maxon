@@ -315,29 +315,35 @@ end 'fieldDefault'
 // leavesSeen is whether making the default code leaves something beside the value it gives whose drop a program may see
 // (releasesOnDrop): a value that a call in it is only lent, or what a default that it leaves out in turn leaves. The lowering of
 // the default's stub holds this to what its scope is left with (ir.requireUnseen).
-function leavesSeen(p Project, mutates ms ModuleState, code StoredCode) returns bool
+function leavesSeen(p Project, mutates ms ModuleState, reading Typing, code StoredCode) returns bool
 	let key = storedKey(code)
 	let known = ms.defaultsLeaving.copied(key)
 	if known.isSome() then return known.unwrap()
 	// A default met inside its own making is refused (ir.refuseEndless), after the finder of instances asked here.
 	ms.defaultsLeaving.insert(key.clone(), value: false)
-	let leaves = findsSeen(p, ms: ms, code: code)
+	let leaves = findsSeen(p, ms: ms, reading: reading, code: code)
 	ms.defaultsLeaving.insert(key, value: leaves)
 	return leaves
 end 'leavesSeen'
 
-function findsSeen(p Project, mutates ms ModuleState, code StoredCode) returns bool
+function findsSeen(p Project, mutates ms ModuleState, reading Typing, code StoredCode) returns bool
 	enterExpr(p, module: code.module, node: code.node)
+	if code.module == reading.module then return seenBy(p, ms: ms, reading: reading, typing: reading, code: code)
+	return seenBy(p, ms: ms, reading: reading, typing: p.typingAt(modIndex(code.module)), code: code)
+end 'findsSeen'
+
+// seenBy is findsSeen, where typing is that of the default's module.
+function seenBy(p Project, mutates ms ModuleState, reading Typing, typing Typing, code StoredCode) returns bool
 	let at = modIndex(code.module)
 	var nodes = NodeIDList.create(0)
 	nodesOutsideClosures(p.moduleAt(at).tree, root: code.node, out: nodes)
-	let given = givenBy(p.moduleAt(at).tree, typing: p.typingAt(at), e: code.node)
+	let given = givenBy(p.moduleAt(at).tree, typing: typing, e: code.node)
 	var left = StoredCodeList.create(0)
 	for node in nodes 'nodes'
-		storedCodeAt(p, ms: ms, tree: p.moduleAt(at).tree, typing: p.typingAt(at), site: node, out: left)
-		if node == code.node or node == given or p.typingAt(at).consumed.has(node as Count) then continue 'nodes'
-		if not releasesAt(p, ms: ms, code: code, t: nodeType(p.typingAt(at), node: node)) then continue 'nodes'
-		if isValueRead(p.moduleAt(at).tree, typing: p.typingAt(at), e: node) and not isStorage(p.moduleAt(at).tree, typing: p.typingAt(at), node: node) then return true
+		storedCodeAt(p, ms: ms, tree: p.moduleAt(at).tree, typing: typing, site: node, out: left)
+		if node == code.node or node == given or typing.consumed.has(node as Count) then continue 'nodes'
+		if not releasesAt(p, ms: ms, code: code, t: nodeType(typing, node: node)) then continue 'nodes'
+		if isValueRead(p.moduleAt(at).tree, typing: typing, e: node) and not isStorage(p.moduleAt(at).tree, typing: typing, node: node) then return true
 	end 'nodes'
 	for nested in left 'defaults'
 		if not nested.isDefault() then continue 'defaults'
@@ -345,10 +351,10 @@ function findsSeen(p Project, mutates ms ModuleState, code StoredCode) returns b
 		bound.args = substituteTypes(ms.types, reads: p.types, ts: nested.args, params: code.params, args: code.args)
 		if argsNestTooDeep(ms.types, reads: p.types, args: bound.args) then continue 'defaults'
 		if not bound.owned and releasesAt(p, ms: ms, code: bound, t: bound.takenAs) then return true
-		if leavesSeen(p, ms: ms, code: bound) then return true
+		if leavesSeen(p, ms: ms, reading: reading, code: bound) then return true
 	end 'defaults'
 	return false
-end 'findsSeen'
+end 'seenBy'
 
 // releasesAt is releasesOnDrop of a value of the type t, as code writes it.
 function releasesAt(p Project, mutates ms ModuleState, code StoredCode, t TypeID) returns bool

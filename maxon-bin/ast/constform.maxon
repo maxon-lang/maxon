@@ -134,15 +134,14 @@ export function storedRead(p Project, ms ModuleState, code StoredCode, inStored 
 	end 'known'
 	if code.params.count() > 0 then return StoredRead.stub
 	if code.computedInPlace then return StoredRead.inPlace
-	return StoredRead.stub if isBuilt(p, ms: ms, code: code) else StoredRead.inPlace
+	return StoredRead.stub if isBuilt(p, ms: ms, typing: p.typingAt(modIndex(code.module)), code: code) else StoredRead.inPlace
 end 'storedRead'
 
-// isBuilt is whether code is no word and no box of the data.
-function isBuilt(p Project, ms ModuleState, code StoredCode) returns bool
+// isBuilt is whether code is no word and no box of the data, asked with the typing of its module.
+function isBuilt(p Project, ms ModuleState, typing Typing, code StoredCode) returns bool
 	enterExpr(p, module: code.module, node: code.node)
-	let at = modIndex(code.module)
 	var w = FormWalk.make(true)
-	return match formOf(w, p: p, ms: ms, typing: p.typingAt(at), tree: p.moduleAt(at).tree, e: code.node) 'form'
+	return match formOf(w, p: p, ms: ms, typing: typing, tree: p.moduleAt(modIndex(code.module)).tree, e: code.node) 'form'
 		built gives true
 		word or
 		box gives false
@@ -224,21 +223,28 @@ end 'makesNothing'
 // defaultRead is storedRead for a default. Its stub gives its value as any function does, so only a default that gives one has a
 // stub: one that lends what it makes, whose value borrows, or that leaves something beside its value whose end a program may see
 // (leavesSeen) is built in place, where all that it makes ends with what its reader makes. So is what storedRead takes in place.
-export function defaultRead(p Project, mutates ms ModuleState, code StoredCode, inStored bool) returns StoredRead
-	if not inStored or not isBuilt(p, ms: ms, code: code) then return StoredRead.inPlace
-	let at = modIndex(code.module)
-	if defaultInPlace(p, ms: ms, t: p.moduleAt(at).tree, typing: p.typingAt(at), e: code.node) then return StoredRead.inPlace
-	let t = substituteType(ms.types, reads: p.types, t: code.takenAs, params: code.params, args: code.args)
-	let lends = isManagedType(ms.types, reads: p.types, t: t) and not code.owned and not givesOwn(p, ms: ms, module: code.module, e: code.node, t: t)
-	if lends or holdsBorrow(ms.types, reads: p.types, t: t) or leavesSeen(p, ms: ms, code: code) then return StoredRead.inPlace
-	return StoredRead.stub
+// reading is the typing of the reader's module, which stands for that module's code: it is no product while it is checked.
+export function defaultRead(p Project, mutates ms ModuleState, reading Typing, code StoredCode, inStored bool) returns StoredRead
+	if not inStored then return StoredRead.inPlace
+	if code.module == reading.module then return builtDefaultRead(p, ms: ms, reading: reading, typing: reading, code: code)
+	return builtDefaultRead(p, ms: ms, reading: reading, typing: p.typingAt(modIndex(code.module)), code: code)
 end 'defaultRead'
+
+// builtDefaultRead is defaultRead in stored code, where typing is that of the default's module.
+function builtDefaultRead(p Project, mutates ms ModuleState, reading Typing, typing Typing, code StoredCode) returns StoredRead
+	if not isBuilt(p, ms: ms, typing: typing, code: code) then return StoredRead.inPlace
+	let at = modIndex(code.module)
+	if defaultInPlace(p, ms: ms, t: p.moduleAt(at).tree, typing: typing, e: code.node) then return StoredRead.inPlace
+	let t = substituteType(ms.types, reads: p.types, t: code.takenAs, params: code.params, args: code.args)
+	let lends = isManagedType(ms.types, reads: p.types, t: t) and not code.owned and not givesOwn(p, ms: ms, module: code.module, typing: typing, e: code.node, t: t)
+	if lends or holdsBorrow(ms.types, reads: p.types, t: t) or leavesSeen(p, ms: ms, reading: reading, code: code) then return StoredRead.inPlace
+	return StoredRead.stub
+end 'builtDefaultRead'
 
 // givesOwn is whether making e, the default of a parameter or a field of module, gives a value of its own, of the type t, that what
 // takes it may own, rather than lend a place or a handle. No conversion lends a part of it: a default is a value of the type t itself.
-export function givesOwn(p Project, ms ModuleState, module diag.ModuleID, e NodeID, t TypeID) returns bool
-	let at = modIndex(module)
-	return isManagedType(ms.types, reads: p.types, t: t) and makesOwn(p.moduleAt(at).tree, typing: p.typingAt(at), e: e)
+export function givesOwn(p Project, ms ModuleState, module diag.ModuleID, typing Typing, e NodeID, t TypeID) returns bool
+	return isManagedType(ms.types, reads: p.types, t: t) and makesOwn(p.moduleAt(modIndex(module)).tree, typing: typing, e: e)
 end 'givesOwn'
 
 // makesOwn is whether making e, an expression of the module of typing and tree, gives a value of its own, as givesOwn asks of one

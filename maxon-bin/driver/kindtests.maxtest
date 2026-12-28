@@ -1,0 +1,281 @@
+// Where the ownership pass, and the helpers it calls to decide a borrow, test the form of an expression by hand.
+// ast.valueSource answers for that form with a match that a new kind of expression fails to build, so what a value borrows
+// is asked of it, by a match that names every class. What is left, an expression's NodeKind written anywhere, or a '==' or
+// a '!=' with one class of ValueSource, would let a new form fall through in silence, and is listed here with why that
+// will do.
+
+// A function, of the file called file, the forms it writes (each the name of a NodeKind, or 'ValueSource.' and a class),
+// and why they will do.
+type KindTest
+	export let file as String
+	export let name as String
+	export let forms as ast.StringList
+	export let reason as String
+
+	static function of(consumes file String, consumes name String, consumes forms ast.StringList, consumes reason String) returns Self
+		return Self{file: file, name: name, forms: forms, reason: reason}
+	end 'of'
+end 'KindTest'
+
+typealias KindTests = Array with KindTest
+
+// kindTestPlace is how the form that the function name, of the file called file, writes is told.
+function kindTestPlace(file String, name String, form String) returns String
+	return "{file}: {name}, {form}"
+end 'kindTestPlace'
+
+// The kind of the node 0, where nothing is written, which a match names to tell no node apart.
+let noNodeKind = "none"
+
+// formKinds are the kinds of expression but noNodeKind: what a dispatch over the forms names.
+function formKinds(kinds KindNames) returns ast.StringList
+	var out = ast.StringList.create(0)
+	for kind in ast.NodeKind.allCases 'kinds'
+		if kinds.has(kind.name) and kind.name != noNodeKind then out.push(kind.name.clone())
+	end 'kinds'
+	return out
+end 'formKinds'
+
+function listedKindTests(everyKind ast.StringList) returns KindTests
+	var rows = KindTests.create(0)
+	rows.push(KindTest.of("ownership_borrows.maxon", name: "errorTypeOwn", forms: ["awaitExpr"], reason: "dispatch: which node fails, a throw, an await or a call, the statement 'for' among the calls"))
+	rows.push(KindTest.of("ownership_borrows.maxon", name: "errorBorrows", forms: ["awaitExpr"], reason: "dispatch: to the walk of a thrown value, of an await or of a call, which a statement may make"))
+	rows.push(KindTest.of("ownership_closures.maxon", name: "placesIn", forms: ["closureExpr"], reason: "finding a node: the closures of a body, whose captures it follows"))
+	rows.push(KindTest.of("ownership_closures.maxon", name: "keepsFunctionStarted", forms: ["asyncExpr"], reason: "finding a node: the async calls of a body"))
+	rows.push(KindTest.of("ownership_closures.maxon", name: "promiseEndedAt", forms: ["awaitExpr"], reason: "dispatch: an await and a cancel end a promise"))
+	rows.push(KindTest.of("ownership_closures.maxon", name: "writesPlace", forms: ["nameExpr", "selfExpr", "memberExpr"], reason: "finding a node: which nodes are written as a place is"))
+	rows.push(KindTest.of("ownership_closures.maxon", name: "usedPlace", forms: ["nameExpr"], reason: "finding a node: a name that reads a promise's handle"))
+	rows.push(KindTest.of("ownership_expr.maxon", name: "visitKindOwn", forms: everyKind.clone(), reason: "dispatch: how each form is evaluated; what its value borrows is asked where it is kept"))
+	rows.push(KindTest.of("ownership_expr.maxon", name: "recovers", forms: ["castExpr"], reason: "finding a failure: only a cast takes a value out of an interface value"))
+	rows.push(KindTest.of("ownership_expr.maxon", name: "handsTemporariesOn", forms: ["asyncExpr"], reason: "order of evaluation: which temporaries outlive the scope that lowering makes them in"))
+	rows.push(KindTest.of("ownership_expr.maxon", name: "frameClosures", forms: ["closureExpr"], reason: "finding a node: the closures written as arguments, for where their boxes lie"))
+	rows.push(KindTest.of("ownership_expr.maxon", name: "refuseInLazyArgument", forms: ["tryExpr", "awaitExpr", "closureExpr"], reason: "wording: names the form that a lazy argument may not hold"))
+	rows.push(KindTest.of("ownership_expr.maxon", name: "runsNoCode", forms: ["intLit", "floatLit", "boolLit", "byteStrLit", "charLit", "nameExpr", "selfExpr", "typeQueryExpr"], reason: "order of evaluation: a name or a literal changes no place, so nothing is held across it"))
+	rows.push(KindTest.of("ownership_expr.maxon", name: "placeObject", forms: ["memberExpr"], reason: "finding a node: the object a member is written on"))
+	rows.push(KindTest.of("ownership_expr.maxon", name: "changedArgument", forms: ["nameExpr"], reason: "wording: a module let's refusal, where every answer refuses"))
+	rows.push(KindTest.of("ownership_expr.maxon", name: "isFactoryOfPlaces", forms: ["callExpr"], reason: "wording: whether a fix offers to bind a call"))
+	rows.push(KindTest.of("ownership_expr.maxon", name: "functionText", forms: ["matchExpr"], reason: "wording"))
+	rows.push(KindTest.of("ownership_stmts.maxon", name: "visitStmtOwn", forms: ["spawnExpr"], reason: "dispatch: a discarded spawn is evaluated, and no temporary of the statement"))
+	rows.push(KindTest.of("ownership_stmts.maxon", name: "assignStmtOwn", forms: ["tryExpr"], reason: "dispatch: a target written with a try passes its failure on first"))
+	rows.push(KindTest.of("ownership_stmts.maxon", name: "assignTo", forms: ["nameExpr", "memberExpr", "selfExpr"], reason: "dispatch: what an assignment's target is, and where its refusal is placed"))
+	rows.push(KindTest.of("ownership_stmts.maxon", name: "refuseRebuiltChanges", forms: ["tupleExpr"], reason: "wording: which literal a message shows"))
+	rows.push(KindTest.of("ownership_stmts.maxon", name: "triedOperandOwn", forms: ["spawnExpr"], reason: "dispatch: what a tried spawn gives is the statement's to judge"))
+	rows.push(KindTest.of("ownership_stmts.maxon", name: "adviceInPlaceOf", forms: ["nameExpr"], reason: "wording: what a message advises"))
+	rows.push(KindTest.of("ownership_stmts.maxon", name: "moduleLetIn", forms: ["nameExpr"], reason: "wording: the module let a message names"))
+	rows.push(KindTest.of("paths.maxon", name: "placeText", forms: ["intLit", "nameExpr", "selfExpr", "memberExpr"], reason: "wording: how a message writes a place"))
+	rows.push(KindTest.of("startedheld.maxon", name: "walkHeldComputed", forms: ["binaryExpr"], reason: "order of evaluation: the right side of an 'and' or an 'or' runs as an arm does"))
+	rows.push(KindTest.of("types.maxon", name: "callReceiver", forms: ["binaryExpr"], reason: "finding a node: where a call's receiver is written"))
+	rows.push(KindTest.of("types.maxon", name: "isNameRead", forms: ["nameExpr", "memberExpr"], reason: "ValueSource.named stands on it: which nodes are names"))
+	rows.push(KindTest.of("types.maxon", name: "rebrandsPlace", forms: ["castExpr", "callExpr"], reason: "ValueSource.samePlace stands on it: which nodes typing marks as re-brands"))
+	rows.push(KindTest.of("types.maxon", name: "rebrandedOperand", forms: ["castExpr"], reason: "finding a node, of a tree with no typing: the operand of a cast or of a re-branding call"))
+	rows.push(KindTest.of("types.maxon", name: "madeCall", forms: ["callExpr", "awaitExpr", "asyncExpr"], reason: "finding a node: the call whose value the range analysis asks about"))
+	rows.push(KindTest.of("flow.maxon", name: "terminates", forms: ["panicExpr"], reason: "a statement's form: an expression statement that panics, of a tree with no typing"))
+	rows.push(KindTest.of("flow.maxon", name: "isTrueLiteral", forms: ["boolLit"], reason: "a tree with no typing: whether a loop ends by its condition"))
+	rows.push(KindTest.of("flow.maxon", name: "startsCoroutine", forms: ["asyncExpr"], reason: "a tree with no typing: whether a let is written with an async call"))
+	rows.push(KindTest.of("flow.maxon", name: "memberCallee", forms: ["callExpr", "memberExpr"], reason: "finding a node: the callee of a method call"))
+	rows.push(KindTest.of("flow.maxon", name: "namedObject", forms: ["nameExpr"], reason: "finding a node: the name a member is written on"))
+	rows.push(KindTest.of("flow.maxon", name: "through", forms: ["tryExpr"], reason: "a tree with no typing: what a transparent try covers, which ValueSource.samePlace stands on"))
+	rows.push(KindTest.of("flow.maxon", name: "branchValues", forms: ["matchExpr"], reason: "a tree with no typing: where the values of a conditional or a match are written"))
+	rows.push(KindTest.of("flow.maxon", name: "leafValues", forms: ["condExpr", "matchExpr"], reason: "a tree with no typing: the values under nested branches, for typing them"))
+	rows.push(KindTest.of("flow.maxon", name: "givenCalls", forms: ["callExpr", "condExpr", "matchExpr", "tryExpr"], reason: "a tree with no typing: the calls whose value a statement does something with"))
+	rows.push(KindTest.of("flow.maxon", name: "writtenParts", forms: ["tupleExpr", "collectionLitExpr", "castExpr", "fromExpr", "memberExpr"], reason: "a tree with no typing: the values a literal writes, for givenCalls"))
+	rows.push(KindTest.of("flow.maxon", name: "columnValues", forms: ["tupleExpr", "collectionLitExpr"], reason: "a tree with no typing: what a tuple or a collection literal writes"))
+	rows.push(KindTest.of("flow.maxon", name: "comes", forms: ["panicExpr", "condExpr", "matchExpr"], reason: "a tree with no typing: whether a value can come at all, which of a panic none does"))
+	rows.push(KindTest.of("flow.maxon", name: "throughPanicTry", forms: ["tryExpr"], reason: "a tree with no typing: what a try that panics on a failure covers"))
+	rows.push(KindTest.of("flow.maxon", name: "tryFailure", forms: ["panicExpr"], reason: "a tree with no typing: where a try sends a failure, an 'otherwise' that panics among the forms"))
+	rows.push(KindTest.of("ownership_expr.maxon", name: "consumeGiven", forms: ["tryExpr"], reason: "wording: the try that a lazy argument may not hold, which is what is left of givenStep's forms there"))
+	rows.push(KindTest.of("ownership_expr.maxon", name: "startsPromise", forms: ["ValueSource.started"], reason: "only a value that starts a coroutine makes a promise where it is written"))
+	rows.push(KindTest.of("ownership_stmts.maxon", name: "refusesBranchesUnderTry", forms: ["ValueSource.tried", "ValueSource.chosen", "ValueSource.matched"], reason: "the refusal is of a try over branches, and a value that branches is 'chosen' or 'matched'"))
+	rows.push(KindTest.of("paths.maxon", name: "isView", forms: ["ValueSource.view"], reason: "valueSource classes every read that gives a view of its holder 'view'"))
+	rows.push(KindTest.of("returnedwalk.maxon", name: "writesTuple", forms: ["ValueSource.parts"], reason: "only a value made of its parts writes a tuple out"))
+	rows.push(KindTest.of("types.maxon", name: "returnedForm", forms: ["ValueSource.chosen"], reason: "the match above lets the two classes that branch through, and this tells them apart"))
+	rows.push(KindTest.of("async.maxon", name: "checkAsync", forms: ["callExpr"], reason: "typing: 'async' starts a call, and what else it is written on is refused"))
+	rows.push(KindTest.of("async.maxon", name: "startedAt", forms: ["asyncExpr"], reason: "finding a node: the call that an async expression starts; 'async' alone makes a promise"))
+	rows.push(KindTest.of("async.maxon", name: "readsKeptPlace", forms: ["awaitExpr"], reason: "finding a node: the promise that an await reads"))
+	rows.push(KindTest.of("async.maxon", name: "startedAccess", forms: ["asyncExpr"], reason: "finding a node: the async call that a written promise is"))
+	rows.push(KindTest.of("async.maxon", name: "distributes", forms: ["condExpr", "matchExpr"], reason: "a rewrite of the tree: an await or a cancel is written on each branch"))
+	rows.push(KindTest.of("async.maxon", name: "distributesWritten", forms: ["awaitExpr", "callExpr"], reason: "a rewrite of the tree: the await and the cancel are what distribute"))
+	rows.push(KindTest.of("async.maxon", name: "startsOnly", forms: ["condExpr", "matchExpr", "asyncExpr"], reason: "typing: whether every branch starts a call, which a new form does not"))
+	rows.push(KindTest.of("async.maxon", name: "leadingWritten", forms: ["condExpr", "matchExpr"], reason: "finding a node: where the rewrite of a conditional or a match was written"))
+	rows.push(KindTest.of("async.maxon", name: "checkAwait", forms: ["asyncExpr"], reason: "typing: an await written on an async call, which starts it at once"))
+	rows.push(KindTest.of("destructure.maxon", name: "isPurePlace", forms: ["selfExpr", "nameExpr", "memberExpr"], reason: "finding a node: the forms that are a place with nothing to run"))
+	rows.push(KindTest.of("destructure.maxon", name: "targetNameRef", forms: ["nameExpr"], reason: "finding a node: the name of an assignment's target"))
+	rows.push(KindTest.of("destructure.maxon", name: "placeLends", forms: ["memberExpr", "selfExpr", "nameExpr"], reason: "of a place that isPurePlace admits, and it panics on another"))
+	rows.push(KindTest.of("constform.maxon", name: "readsDatum", forms: ["memberExpr"], reason: "layout: a name or a member reads a datum, and what else is written is a value of its own"))
+	rows.push(KindTest.of("constform.maxon", name: "isImmortal", forms: ["charLit", "strLit", "closureExpr", "memberExpr"], reason: "layout: what lies in the executable; a new form does not, and is dropped as any value is"))
+	rows.push(KindTest.of("constform.maxon", name: "formOf", forms: ["intLit", "floatLit", "boolLit", "strLit", "memberExpr", "castExpr", "callExpr", "structLitExpr", "tupleExpr", "collectionLitExpr", "fromExpr", "byteStrLit", "charLit", "selfExpr", "binaryExpr", "unaryExpr", "asyncExpr", "awaitExpr", "spawnExpr", "condExpr", "rangeExpr", "tryExpr", "panicExpr", "matchExpr", "closureExpr", "typeQueryExpr"], reason: "layout: what a constant's value is built from; it panics on a form it does not name"))
+	rows.push(KindTest.of("valuesources.maxon", name: "passedOperand", forms: ["tryExpr"], reason: "of the classes samePlace and converted alone: a try passes its expression on, a cast or a call its operand"))
+	rows.push(KindTest.of("valuesources.maxon", name: "isPlainString", forms: ["strLit"], reason: "ValueSource.constant stands on it: the one String literal that is one"))
+	return rows
+end 'listedKindTests'
+
+typealias KindNames = table.StringMap with bool
+
+typealias NodeOwners = table.IntMap with String
+
+// The name under which a form written in no function is told.
+let outsideFunctions = "outside every function"
+
+// comparingFiles are the files held to the list: the ownership pass, and the files of the helpers it calls to decide a
+// borrow by a form.
+function comparingFiles() returns ast.StringList
+	var files = ast.StringList.create(0)
+	let check = try FilePath.from(treeAt("maxon-bin/check")) otherwise panic("kind tests: the check has no path")
+	let listed = try Directory.list(check) otherwise panic("kind tests: the check cannot be listed")
+	var ownership = false
+	for entry in listed 'entries'
+		if not entry.filename().startsWith("ownership") or not entry.filename().endsWith(".maxon") then continue 'entries'
+		files.push(entry.path.clone())
+		ownership = true
+	end 'entries'
+	if not ownership then panic("kind tests: the check holds no file of the ownership pass")
+	for name in ["check/paths.maxon", "check/returnedwalk.maxon", "check/startedheld.maxon", "check/async.maxon", "check/destructure.maxon", "check/laidout.maxon", "ast/constform.maxon", "ast/flow.maxon", "ast/types.maxon", "ast/valuesources.maxon"] 'others'
+		files.push(treeAt("maxon-bin/{name}"))
+	end 'others'
+	return files
+end 'comparingFiles'
+
+function parsedSource(path String) returns ast.ParsedModule
+	let text = try File.readText(try FilePath.from(path) otherwise panic("kind tests: {path} is no path")) otherwise panic("kind tests: {path} cannot be read")
+	return match consumes syntax.parseFile(0 as diag.ModuleID, path: path, text: text, everyBranch: true) 'parsed'
+		ok(module) gives module
+		recovered(_, _) panic("kind tests: {path} does not parse")
+		err(_, _) panic("kind tests: {path} does not parse")
+	end 'parsed'
+end 'parsedSource'
+
+// expressionKinds are the names of the kinds of expression, which are those that ast.valueSource classes: every kind that
+// an arm of its match names, but the arm that refuses what is no expression.
+function expressionKinds() returns KindNames
+	let source = parsedSource(treeAt("maxon-bin/ast/valuesources.maxon"))
+	var kinds = KindNames.new()
+	for decl in source.decls 'decls'
+		for f in bodiesOf(decl) 'functions'
+			if f.name != "valueSource" then continue 'functions'
+			for id in (f.id as Count) upto (f.closer as Count) 'nodes'
+				let arm = id as ast.NodeID
+				if source.tree.kindOf(arm) != ast.NodeKind.matchArm or source.tree.kindOf(ast.matchArmValue(source.tree, id: arm)) == ast.NodeKind.panicExpr then continue 'nodes'
+				for name in patternNames(source.tree, arm: arm) 'names'
+					if not isNodeKindName(name) then panic("kind tests: valueSource's arm names '{name}', which is no NodeKind")
+					kinds.insert(name.clone(), value: true)
+				end 'names'
+			end 'nodes'
+		end 'functions'
+	end 'decls'
+	if not kinds.has("nameExpr") or not kinds.has("panicExpr") or kinds.has("letStmt") then panic("kind tests: the kinds of expression are not those that valueSource classes")
+	return kinds
+end 'expressionKinds'
+
+function isNodeKindName(name String) returns bool
+	for kind in ast.NodeKind.allCases 'kinds'
+		if kind.name == name then return true
+	end 'kinds'
+	return false
+end 'isNodeKindName'
+
+// patternNames are the names that the patterns of the arm write.
+function patternNames(t ast.Tree, arm ast.NodeID) returns ast.StringList
+	var names = ast.StringList.create(0)
+	let patterns = ast.matchArmPatternsRef(t, id: arm)
+	for i in 0 upto t.listLen(patterns) 'patterns'
+		names.push(ast.patternCaseName(t, id: t.listAt(patterns, index: i) as ast.NodeID).clone())
+	end 'patterns'
+	return names
+end 'patternNames'
+
+// writesMemberOf is whether the node e writes 'owner.x', the owner bare or behind its module.
+function writesMemberOf(t ast.Tree, e ast.NodeID, owner String) returns bool
+	if t.kindOf(e) != ast.NodeKind.memberExpr then return false
+	let holder = ast.memberExprObj(t, id: e)
+	if t.kindOf(holder) == ast.NodeKind.nameExpr then return ast.nameExprName(t, id: holder) == owner
+	return t.kindOf(holder) == ast.NodeKind.memberExpr and ast.memberExprName(t, id: holder) == owner
+end 'writesMemberOf'
+
+// addWrittenClass adds to out the class of ValueSource that the node e writes, where it writes one.
+function addWrittenClass(t ast.Tree, e ast.NodeID, mutates out ast.StringList)
+	if writesMemberOf(t, e: e, owner: "ValueSource") then out.push("ValueSource.{ast.memberExprName(t, id: e)}")
+end 'addWrittenClass'
+
+// testedForms are the forms that the node tests by hand: a kind of expression that it writes, whatever takes it, the
+// classes of ValueSource that an '==' or a '!=' compares with, and the kinds that a match with a default arm names, which
+// a new kind would fall into.
+function testedForms(t ast.Tree, node ast.NodeID, kinds KindNames) returns ast.StringList
+	var out = ast.StringList.create(0)
+	if writesMemberOf(t, e: node, owner: "NodeKind") 'written'
+		let name = ast.memberExprName(t, id: node)
+		if kinds.has(name) then out.push(name.clone())
+		return out
+	end 'written'
+	let kind = t.kindOf(node)
+	if kind == ast.NodeKind.binaryExpr 'comparison'
+		let op = ast.binaryExprOp(t, id: node)
+		if op == "==" or op == "!=" 'equality'
+			addWrittenClass(t, e: ast.binaryExprL(t, id: node), out: out)
+			addWrittenClass(t, e: ast.binaryExprR(t, id: node), out: out)
+		end 'equality'
+		return out
+	end 'comparison'
+	if kind != ast.NodeKind.matchCore then return out
+	let arms = ast.matchCoreArmsRef(t, id: node)
+	var defaulted = false
+	for i in 0 upto t.listLen(arms) 'arms'
+		let arm = t.listAt(arms, index: i) as ast.NodeID
+		if ast.matchArmIsDefault(t, id: arm) 'default'
+			defaulted = true
+			continue 'arms'
+		end 'default'
+		for name in patternNames(t, arm: arm) 'names'
+			if name != noNodeKind and kinds.has(name) then out.push(name.clone())
+		end 'names'
+	end 'arms'
+	return out if defaulted else ast.StringList.create(0)
+end 'testedForms'
+
+// writtenForms are the places (kindTestPlace) where the functions of module, of the file called file, test a form by hand,
+// each once, under outsideFunctions where one stands in no function.
+function formPlaces(module ast.ParsedModule, file String, kinds KindNames) returns ast.StringList
+	var owners = NodeOwners.new()
+	for decl in module.decls 'decls'
+		for f in bodiesOf(decl) 'functions'
+			for id in (f.id as Count) upto (f.closer as Count) 'nodes'
+				owners.insert(id, value: f.name.clone())
+			end 'nodes'
+		end 'functions'
+	end 'decls'
+	var found = ast.StringList.create(0)
+	for id in 0 upto module.tree.records.count() 'nodes'
+		let node = try id as ast.NodeID otherwise panic("kind tests: a node past the range of nodes")
+		for form in testedForms(module.tree, node: node, kinds: kinds) 'forms'
+			let place = kindTestPlace(file, name: owners.getOr(id, fallback: outsideFunctions), form: form)
+			if not found.contains(place) then found.push(place)
+		end 'forms'
+	end 'nodes'
+	return found
+end 'formPlaces'
+
+test 'a form of expression is tested by hand only where a row says why that will do'
+	let kinds = expressionKinds()
+	let rows = listedKindTests(formKinds(kinds))
+	var found = KindNames.new()
+	var listed = KindNames.new()
+	for row in rows 'rows'
+		for form in row.forms 'forms'
+			listed.insert(kindTestPlace(row.file, name: row.name, form: form), value: true)
+		end 'forms'
+	end 'rows'
+	var faults = ""
+	for path in comparingFiles() 'files'
+		let file = ast.lastComponent(path).clone()
+		for place in formPlaces(parsedSource(path), file: file, kinds: kinds) 'places'
+			if not listed.has(place) then faults = "{faults}{place}: written and in no row: match ast.valueSource over every class, or add a row that says why this will do\n"
+			found.insert(place.clone(), value: true)
+		end 'places'
+	end 'files'
+	for row in rows 'rows'
+		for form in row.forms 'forms'
+			let place = kindTestPlace(row.file, name: row.name, form: form)
+			if not found.has(place) then faults = "{faults}{place}: in a row and not written: {row.reason}\n"
+		end 'forms'
+	end 'rows'
+	if faults != "" then panic("{faults}")
+end 'a form of expression is tested by hand only where a row says why that will do'

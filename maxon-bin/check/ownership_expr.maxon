@@ -150,7 +150,8 @@ function lentRepair(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSta
 		advice = after
 		return diag.Fix.none()
 	end 'unbound'
-	for lender in lentPaths(o, p: p, ms: ms, e: bound) 'lenders'
+	// The change is refused whatever bound borrows.
+	for lender in unrefusedLentPlaces(o, p: p, ms: ms, e: bound).paths 'lenders'
 		let around = changedAround(o, held: lender, taken: offsetOfOwn(o, p: p, ms: ms, node: bound), path: AccessPath.at(root))
 		if not around.isSome() then continue 'lenders'
 		advice = beforeIterations(o, p: p, ms: ms, source: around.unwrap())
@@ -294,12 +295,10 @@ function consumeGiven(mutates o Ownership, p ast.Project, mutates ms ast.ModuleS
 		return consumeThrough(o, p: p, ms: ms, e: e, inner: inner, dest: through, s: s)
 	end 'rebrand'
 	if isView(o, ms: ms, e: e) then return consumeThrough(o, p: p, ms: ms, e: e, inner: inner, dest: dest, s: s)
-	let failure = ast.tryFailure(ms.tree(), e: e)
 	refuseInLazyArgument(o, p: p, ms: ms, e: e, k: ast.NodeKind.tryExpr)
-	let mark = o.inFlight.count()
-	let added = enterTryExpr(o, p: p, ms: ms, e: e, failure: failure)
+	let entry = enterTryExpr(o, p: p, ms: ms, e: e)
 	let after = consumeThrough(o, p: p, ms: ms, e: e, inner: inner, dest: dest, s: s)
-	_ = failedTryOwn(o, p: p, ms: ms, e: e, failure: failure, mark: mark, added: added)
+	_ = failedTryOwn(o, p: p, ms: ms, e: e, entry: entry)
 	return after
 end 'consumeGiven'
 
@@ -489,9 +488,10 @@ end 'copiedAt'
 // what it lends from is itself borrowed, and E3901 where it is a part of a value that stays where it is, as for an element.
 function moveOfProjection(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, call ast.NodeID, t ast.TypeID, dest OwnDest)
 	let name = projectionName(o, p: p, ms: ms, call: call)
-	let lent = lentPaths(o, p: p, ms: ms, e: e)
+	// The move is refused whatever it borrows.
+	let lent = unrefusedLentPlaces(o, p: p, ms: ms, e: e)
 	var code = diag.errMoveOutOfField
-	if lent.count() > 0 and isBorrowed(o.c.typing.localAt(lent.get(0).root as Count)) then code = diag.errMoveOutOfBorrow
+	if lent.paths.count() > 0 and isBorrowed(o.c.typing.localAt(lent.paths.get(0).root as Count)) then code = diag.errMoveOutOfBorrow
 	let fix = cloneFixIf(o, p: p, ms: ms, e: e, t: t)
 	var what = "a place it borrows from its arguments"
 	var advice = ""
@@ -1346,11 +1346,10 @@ end 'capturedBy'
 function passesLent(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, args ast.NodeIDList, local ast.LocalID) returns bool
 	for arg in args 'each'
 		if arg == 0 then continue 'each'
-		var paths = AccessPaths.create(0)
-		var reads = Marks.create(0)
+		let places = unrefusedLentPlaces(o, p: p, ms: ms, e: arg)
 		// One whose places are not all that it borrows may take the let.
-		if addLentPaths(o, p: p, ms: ms, e: arg, paths: paths, reads: reads) then return true
-		for path in paths 'paths'
+		if places.lost then return true
+		for path in places.paths 'paths'
 			if path.root == local then return true
 		end 'paths'
 		if capturedBy(o, p: p, ms: ms, e: arg, local: local) then return true
@@ -2869,13 +2868,11 @@ function functionText(tree ast.Tree, e ast.NodeID, written bool, closure String)
 end 'functionText'
 
 function addAccess(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, conv ast.Convention, receiver bool = false, readFirst bool = false)
-	var lent = AccessPaths.create(0)
-	var reads = Marks.create(0)
-	addEveryLentPath(o, p: p, ms: ms, e: e, paths: lent, reads: reads)
-	let scalar = lent.count() > 0 and readsScalar(o, p: p, ms: ms, e: e)
-	for i in 0 upto lent.count() 'each'
-		let read = try reads.get(i) otherwise panic("ownership: a place lentPaths gave without its mark")
-		var access = CallAccess.make(e, path: lent.get(i).clone(), conv: ast.Convention.convLet if read else conv)
+	let lent = lentPlaces(o, p: p, ms: ms, e: e)
+	let scalar = lent.paths.count() > 0 and readsScalar(o, p: p, ms: ms, e: e)
+	for i in 0 upto lent.paths.count() 'each'
+		let read = try lent.reads.get(i) otherwise panic("ownership: a place lentPaths gave without its mark")
+		var access = CallAccess.make(e, path: lent.paths.get(i).clone(), conv: ast.Convention.convLet if read else conv)
 		access.scalar = scalar
 		access.receiver = receiver
 		access.readFirst = readFirst

@@ -7638,3 +7638,124 @@ error E3925: specs/first-class-functions/error.a-function-value-that-any-form-ch
 error E3925: specs/first-class-functions/error.a-function-value-that-any-form-chooses-of-borrowed-parameters-is-not-returned.maxon:29:25: '(f if c else g) as Read' may be 'f', a borrowed function value, which may hold borrows of its caller's values, so it cannot be moved into the return value; take the parameter with 'consumes f' to own it, or use it only within this call
 error E3925: specs/first-class-functions/error.a-function-value-that-any-form-chooses-of-borrowed-parameters-is-not-returned.maxon:33:9: 'try pick(f) otherwise g' may be 'g', a borrowed function value, which may hold borrows of its caller's values, so it cannot be moved into the return value; take the parameter with 'consumes g' to own it, or use it only within this call
 ```
+
+<!-- test: error.a-borrowing-function-value-that-an-await-or-a-try-gives-does-not-escape -->
+```maxon
+typealias Integer = int(i64.min to i64.max)
+typealias Words = Array with Integer
+typealias Step = function() returns Integer
+typealias Steps = Array with Step
+
+enum Missing implements Error
+	gone
+end 'Missing'
+
+function lend(f Step) returns borrowed Step
+	return f
+end 'lend'
+
+function pick(f Step, ok bool) returns borrowed Step throws Missing
+	if not ok then throw Missing.gone
+	return f
+end 'pick'
+
+function apply(f Step) returns Integer
+	return f()
+end 'apply'
+
+function take(consumes f Step) returns Integer
+	return f()
+end 'take'
+
+function storesWhatAnAwaitGives(words Words, mutates store Steps)
+	let held = function() gives words.count() as Integer
+	store.push(await async lend(held))
+end 'storesWhatAnAwaitGives'
+
+function returnsWhatAnAwaitGives(words Words) returns Step
+	let held = function() gives words.count() as Integer
+	return await async lend(held)
+end 'returnsWhatAnAwaitGives'
+
+function givesWhatAnAwaitGivesAway(words Words) returns Integer
+	let held = function() gives words.count() as Integer
+	return take(await async lend(held))
+end 'givesWhatAnAwaitGivesAway'
+
+function startsWithWhatAnAwaitGives(mutates words Words) returns Integer
+	let held = function() gives words.count() as Integer
+	let promise = async apply(await async lend(held))
+	words.push(2)
+	return await promise
+end 'startsWithWhatAnAwaitGives'
+
+function copiesWhatAnAwaitGives(words Words) returns Integer
+	let held = function() gives words.count() as Integer
+	let copy = (await async lend(held)).clone()
+	return copy()
+end 'copiesWhatAnAwaitGives'
+
+function copiesWhatATryThatPanicsGives(words Words) returns Integer
+	let held = function() gives words.count() as Integer
+	let copy = (try pick(held, ok: true) otherwise panic("no")).clone()
+	return copy()
+end 'copiesWhatATryThatPanicsGives'
+
+function returnsWhatATryThatPanicsLendsOn(words Words) returns Step
+	let held = function() gives words.count() as Integer
+	return lend(try pick(held, ok: true) otherwise panic("no"))
+end 'returnsWhatATryThatPanicsLendsOn'
+
+function main() returns ExitCode
+	var words = Words.create(0)
+	var store = Steps.create(0)
+	storesWhatAnAwaitGives(words, store: store)
+	print("{returnsWhatAnAwaitGives(words)()} {givesWhatAnAwaitGivesAway(words)} {startsWithWhatAnAwaitGives(words)}\n")
+	print("{copiesWhatAnAwaitGives(words)} {copiesWhatATryThatPanicsGives(words)} {returnsWhatATryThatPanicsLendsOn(words)()}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3925: specs/first-class-functions/error.a-borrowing-function-value-that-an-await-or-a-try-gives-does-not-escape.maxon:30:13: this function value borrows 'words', which it captured, so it cannot be moved into parameter 'value': it could outlive the borrow; pass the value to the function value's call as an argument instead, or clone the value into a local first ('let copy = words.clone()') and capture that when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3925: specs/first-class-functions/error.a-borrowing-function-value-that-an-await-or-a-try-gives-does-not-escape.maxon:35:9: this function value borrows 'words', which it captured, so it cannot be moved into the return value: it could outlive the borrow; pass the value to the function value's call as an argument instead, or clone the value into a local first ('let copy = words.clone()') and capture that when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3925: specs/first-class-functions/error.a-borrowing-function-value-that-an-await-or-a-try-gives-does-not-escape.maxon:40:14: this function value borrows 'words', which it captured, so it cannot be moved into parameter 'f': it could outlive the borrow; pass the value to the function value's call as an argument instead, or clone the value into a local first ('let copy = words.clone()') and capture that when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3186: specs/first-class-functions/error.a-borrowing-function-value-that-an-await-or-a-try-gives-does-not-escape.maxon:46:2: 'words' is borrowed by 'held', a function value that reads it when it is called, so it cannot be replaced while that lives; replace it after the function value's scope ends
+error E3925: specs/first-class-functions/error.a-borrowing-function-value-that-an-await-or-a-try-gives-does-not-escape.maxon:52:14: this function value borrows 'words', which it captured, so it cannot be copied with 'clone()': it could outlive the borrow; pass the value to the function value's call as an argument instead, or clone the value into a local first ('let copy = words.clone()') and capture that when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3925: specs/first-class-functions/error.a-borrowing-function-value-that-an-await-or-a-try-gives-does-not-escape.maxon:58:14: this function value borrows 'words', which it captured, so it cannot be copied with 'clone()': it could outlive the borrow; pass the value to the function value's call as an argument instead, or clone the value into a local first ('let copy = words.clone()') and capture that when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3925: specs/first-class-functions/error.a-borrowing-function-value-that-an-await-or-a-try-gives-does-not-escape.maxon:64:9: this function value borrows 'words', which it captured, so it cannot be moved into the return value: it could outlive the borrow; pass the value to the function value's call as an argument instead, or clone the value into a local first ('let copy = words.clone()') and capture that when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+```
+
+<!-- test: error.a-match-of-function-values-that-may-own-an-array-is-held-by-what-a-call-of-it-gives -->
+```maxon
+typealias Integer = int(i64.min to i64.max)
+typealias Ints = Array with Integer
+typealias Window = ArrayView with Integer
+typealias Cut = function(Ints) returns Window
+
+function first(from Ints) returns Window
+	return try from.slice(0, endIndex: 1) otherwise panic("slice")
+end 'first'
+
+function call(f Cut, items Ints) returns Window
+	return f(items)
+end 'call'
+
+function get(flag bool, items Ints) returns Window
+	var own = Ints.create(0)
+	own.push(1)
+	return call(match flag 'choice'
+		true gives function(x Ints) gives first(own)
+		false gives first
+	end 'choice', items: items)
+end 'get'
+
+function main() returns ExitCode
+	var items = Ints.create(0)
+	items.push(2)
+	_ = get(true, items: items)
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3927: specs/first-class-functions/error.a-match-of-function-values-that-may-own-an-array-is-held-by-what-a-call-of-it-gives.maxon:18:9: this value holds a borrow that the compiler cannot follow, so it cannot be returned; make it from the parameters the caller lends
+```
