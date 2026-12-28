@@ -3281,3 +3281,38 @@ error E3926: specs/returned-places/error.name-of-a-destructuring-of-an-own-tuple
 error E3926: specs/returned-places/error.name-of-a-destructuring-of-an-own-tuple.maxon:24:24: 's' lies in what it is given: 'all' lies in 'all', a 'consumes' parameter, which 'byFor' owns and ends when it returns; take 'all' as a let or a 'mutates' parameter, or declare 'returns T' to give a value
 error E3926: specs/returned-places/error.name-of-a-destructuring-of-an-own-tuple.maxon:33:9: this value borrows 'own', which ends when the function returns, so it cannot be returned: it would outlive what it borrows; make it from a parameter the caller lends, or use it where 'own' lives
 ```
+
+<!-- test: error.view-of-a-call-given-either-of-two-views -->
+### A view read out of what a call makes of either of two views
+What the call is lent may be either view, and one of them is of a local array, so the view cannot be returned.
+
+```maxon
+typealias Amount = int(0 to 1000)
+
+typealias Values = Array with Amount
+
+typealias View = ArrayView with Amount
+
+typealias Read = (View, Amount)
+
+type Holder
+	export var view as View
+
+	static function make(view View) returns Self
+		return Self{view: view}
+	end 'make'
+end 'Holder'
+
+function read(view View, first bool) returns borrowed Read
+	let own = [1, 2] as Values
+	let other = try own.slice(0, endIndex: 2) otherwise panic("range")
+	return (Holder.make(view if first else other).view, 1)
+end 'read'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3927: specs/returned-places/error.view-of-a-call-given-either-of-two-views.maxon:21:48: this value borrows 'own', which ends when the function returns, so it cannot be returned: it would outlive what it borrows; make it from a parameter the caller lends, or use it where 'own' lives
+```

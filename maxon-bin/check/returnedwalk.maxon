@@ -42,6 +42,13 @@ function partsOf(o Ownership, literal ast.NodeID) returns ast.NodeIDList
 	return (try o.c.typing.structLits.get(literal as Count) otherwise panic("ownership: the record literal at node {literal} was not typed")).ordered.clone()
 end 'partsOf'
 
+// madeParts are the parts of a value of the class parts (ast.ValueSource): those of the record or tuple literal, or the
+// payload of the case that the call makes.
+function madeParts(o Ownership, made ast.NodeID) returns ast.NodeIDList
+	if o.c.typing.structLits.has(made as Count) then return partsOf(o, literal: made)
+	return sharedCall(o, node: made).ordered.clone()
+end 'madeParts'
+
 // followItem follows the item e of a tuple that is returned: one that is managed, or put in a box, is a place that the tuple
 // lends, a scalar is its value, and a view is its value too, which leaves with the tuple as what it borrows does.
 function followItem(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates walk ReturnedWalk)
@@ -302,43 +309,41 @@ function followMade(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSta
 		followLocal(o, p: p, ms: ms, e: n, path: AccessPath.at(path.root), asked: Asked.borrows, site: site, walk: walk)
 		return
 	end 'named'
-	let k = ms.tree().kindOf(n)
 	var from = ast.NodeIDList.create(0)
-	let given = ast.givesAnother(ms.tree(), typing: o.c.typing, e: n)
-	if given.isSome() 'given'
-		from.push(given.unwrap())
-	end 'given' else if k == ast.NodeKind.condExpr or k == ast.NodeKind.matchExpr 'branching'
-		from = ast.branchValues(ms.tree(), e: n)
-	end 'branching' else if k == ast.NodeKind.tryExpr 'try'
-		from = triedValues(o, p: p, ms: ms, e: n)
-	end 'try' else if k == ast.NodeKind.memberExpr and not ast.memberOfType(ownMember(o, node: n).kind) 'member'
-		from.push(ast.memberExprObj(ms.tree(), id: n))
-	end 'member' else if k == ast.NodeKind.fromExpr and ast.isLiteralCollection(ms.types, reads: p.types, t: ownType(o, node: n)) 'collection'
-		from.push(ast.fromExprValue(ms.tree(), id: n))
-	end 'collection' else if k == ast.NodeKind.callExpr or k == ast.NodeKind.fromExpr 'call'
-		followMadeByCall(o, p: p, ms: ms, e: n, site: site, walk: walk)
-	end 'call' else if k == ast.NodeKind.awaitExpr 'await'
-		followAwaited(o, p: p, ms: ms, e: n, site: site, walk: walk)
-	end 'await' else if k == ast.NodeKind.structLitExpr or k == ast.NodeKind.tupleExpr 'literal'
-		followParts(o, p: p, ms: ms, e: n, parts: partsOf(o, literal: n), site: site, walk: walk)
-	end 'literal' else if not borrowsNothing(o, p: p, ms: ms, e: n) 'made'
-		meetMadeValue(o, p: p, site: site, fallback: false, walk: walk)
-	end 'made' else 'data'
-		walk.found.apart = true
-	end 'data'
+	match ast.valueSource(ms.tree(), typing: o.c.typing, e: n) 'source'
+		samePlace or
+		converted then from.push(ast.passedOperand(ms.tree(), e: n))
+		view or
+		part then from.push(ast.memberExprObj(ms.tree(), id: n))
+		chosen or
+		matched then from = ast.branchValues(ms.tree(), e: n)
+		tried then from = triedValues(o, p: p, ms: ms, e: n)
+		called then followMadeByCall(o, p: p, ms: ms, e: n, site: site, walk: walk)
+		awaited then followAwaited(o, p: p, ms: ms, e: n, site: site, walk: walk)
+		parts then followParts(o, p: p, ms: ms, e: n, parts: madeParts(o, made: n), site: site, walk: walk)
+		named or
+		closure or
+		started or
+		computed then followAlone(o, p: p, ms: ms, e: n, site: site, walk: walk)
+		constant or
+		never then walk.found.apart = true
+	end 'source'
 	for value in from 'values'
 		followHeld(o, p: p, ms: ms, e: value, site: site, walk: walk)
 	end 'values'
 end 'followMade'
 
-// borrowsNothing is whether e, which names no local and is made of no other value, borrows nothing that ends: a constant of
-// the executable's data, the case of a union that has no payload, or a value whose type holds no borrow.
-function borrowsNothing(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID) returns bool
-	let k = ms.tree().kindOf(e)
-	if k == ast.NodeKind.nameExpr and ownName(o, node: e).kind == ast.NameKind.nameConst then return outlivesStatement(o, p: p, ms: ms, e: e)
-	if k == ast.NodeKind.memberExpr and ownMember(o, node: e).kind == ast.MemberKind.memberUnionCase then return true
-	return not holdsBorrowOf(o, p: p, ms: ms, t: ownType(o, node: e))
-end 'borrowsNothing'
+// followAlone is followMade of e, which is no place and is made of no other value: it lies apart where it borrows nothing
+// that ends, as a constant of the executable's data and a value whose type holds no borrow do, and is made here otherwise.
+function followAlone(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, site diag.U32, mutates walk ReturnedWalk)
+	let constant = ast.isNameRead(ms.tree(), typing: o.c.typing, e: e) and ownName(o, node: e).kind == ast.NameKind.nameConst
+	let nothing = outlivesStatement(o, p: p, ms: ms, e: e) if constant else not holdsBorrowOf(o, p: p, ms: ms, t: ownType(o, node: e))
+	if not nothing 'made'
+		meetMadeValue(o, p: p, site: site, fallback: false, walk: walk)
+		return
+	end 'made'
+	walk.found.apart = true
+end 'followAlone'
 
 // followParts is followHeld of the literal e, or of the payload of the case that e makes, whose parts these are.
 function followParts(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, parts ast.NodeIDList, site diag.U32, mutates walk ReturnedWalk)
@@ -355,10 +360,6 @@ end 'followParts'
 // reply is the service's value.
 function followMadeByCall(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, site diag.U32, mutates walk ReturnedWalk)
 	let call = sharedCall(o, node: e)
-	if call.kind == ast.CallKind.callUnionCtor 'payload'
-		followParts(o, p: p, ms: ms, e: e, parts: call.ordered, site: site, walk: walk)
-		return
-	end 'payload'
 	if call.kind == ast.CallKind.callSend then return
 	let receiver = ast.callReceiver(ms.tree(), e: e, kind: call.kind)
 	if call.kind == ast.CallKind.callCopy 'copy'

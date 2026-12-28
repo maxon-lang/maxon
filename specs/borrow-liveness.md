@@ -9034,3 +9034,33 @@ end 'main'
 error E3927: <fragment>:13:2: a value of 'View' holds a borrow, so it cannot be put in a 'api.View' value, which owns what it holds and may outlive what it borrows; pass it where a 'View' is taken
 ```
 
+<!-- test: error.a-converting-cast-of-a-tuple-passes-on-what-it-borrows -->
+A cast that converts an element of a tuple gives a new tuple, which borrows what its operand borrows.
+```maxon
+typealias Amount = int(0 to 1000)
+
+typealias Small = int(0 to 10)
+
+typealias Values = Array with Amount
+
+typealias View = ArrayView with Amount
+
+typealias Narrow = (View, Small)
+
+typealias Wide = (View, Amount)
+
+function pairOf(view View) returns Narrow
+	return (view, 1)
+end 'pairOf'
+
+function main() returns ExitCode
+	var values = [1, 2, 3] as Values
+	let wide = pairOf(values) as Wide
+	values.push(4)
+	print("{wide.0.count()} {wide.1}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3186: specs/borrow-liveness/error.a-converting-cast-of-a-tuple-passes-on-what-it-borrows.maxon:21:2: 'values' is borrowed by 'wide', which holds a borrow of it until its scope ends, so 'values' cannot be changed or moved here; change it after that scope, or end the borrowing value in a block of its own
+```

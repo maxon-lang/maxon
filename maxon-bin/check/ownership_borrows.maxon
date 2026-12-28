@@ -51,82 +51,64 @@ function fallsBackUnheld(o Ownership, ms ast.ModuleState, e ast.NodeID, tried as
 end 'fallsBackUnheld'
 
 function addValueBorrows(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, fallback bool, mutates out OwnBorrows)
-	let k = ms.tree().kindOf(e)
-	let given = ast.givesAnother(ms.tree(), typing: o.c.typing, e: e)
-	if given.isSome() 'given'
-		addValueBorrows(o, p: p, ms: ms, e: given.unwrap(), fallback: fallback, out: out)
-		return
-	end 'given'
-	if k == ast.NodeKind.tryExpr 'try'
-		for tried in triedValues(o, p: p, ms: ms, e: e) 'tried'
-			addValueBorrows(o, p: p, ms: ms, e: tried, fallback: fallback or fallsBackUnheld(o, ms: ms, e: e, tried: tried), out: out)
-		end 'tried'
-		return
-	end 'try'
-	if k == ast.NodeKind.condExpr 'cond'
-		addValueBorrows(o, p: p, ms: ms, e: ast.condExprThen(ms.tree(), id: e), fallback: fallback, out: out)
-		addValueBorrows(o, p: p, ms: ms, e: ast.condExprElse(ms.tree(), id: e), fallback: fallback, out: out)
-		return
-	end 'cond'
-	if k == ast.NodeKind.matchExpr 'match'
-		addMatchBorrows(o, p: p, ms: ms, core: ast.matchExprMatch(ms.tree(), id: e), out: out)
-		return
-	end 'match'
-	if k == ast.NodeKind.fromExpr 'from'
-		// A collection written `T from [...]` is its literal; any other type is made by a call.
-		if ast.isLiteralCollection(ms.types, reads: p.types, t: ownType(o, node: e)) 'literal'
-			addValueBorrows(o, p: p, ms: ms, e: ast.fromExprValue(ms.tree(), id: e), fallback: fallback, out: out)
-			return
-		end 'literal'
-		addCallBorrows(o, p: p, ms: ms, e: e, fallback: fallback, out: out)
-		return
-	end 'from'
-	if k == ast.NodeKind.nameExpr 'name'
-		let name = ownName(o, node: e)
-		if name.kind == ast.NameKind.nameLocal 'local'
-			addLocalBorrows(o, local: name.local, out: out)
-			return
-		end 'local'
-		if name.kind == ast.NameKind.nameSelfField 'selfField'
-			addLocalBorrows(o, local: fieldHolderOf(o, p: p, ms: ms, name: name), out: out)
-			return
-		end 'selfField'
-		// A constant borrows nothing: one of the executable's data lasts the whole run, as a String literal does, and one built
-		// where it is read is a temporary.
-		if name.kind != ast.NameKind.nameConst then out.unfollow()
-		if not out.lasting and not outlivesStatement(o, p: p, ms: ms, e: e) then out.untracked = true
-		return
-	end 'name'
-	if k == ast.NodeKind.selfExpr 'self'
+	match ast.valueSource(ms.tree(), typing: o.c.typing, e: e) 'source'
+		samePlace or
+		converted then addValueBorrows(o, p: p, ms: ms, e: ast.passedOperand(ms.tree(), e: e), fallback: fallback, out: out)
+		view or
+		part then addValueBorrows(o, p: p, ms: ms, e: ast.memberExprObj(ms.tree(), id: e), fallback: fallback, out: out)
+		chosen then addBranchBorrows(o, p: p, ms: ms, e: e, fallback: fallback, out: out)
+		matched then addMatchBorrows(o, p: p, ms: ms, core: ast.matchExprMatch(ms.tree(), id: e), out: out)
+		tried then addTriedBorrows(o, p: p, ms: ms, e: e, fallback: fallback, out: out)
+		named then addNameBorrows(o, p: p, ms: ms, e: e, out: out)
+		called then addCallBorrows(o, p: p, ms: ms, e: e, fallback: fallback, out: out)
+		awaited then addAwaitedBorrows(o, p: p, ms: ms, e: e, fallback: fallback, out: out)
+		parts then addPartBorrows(o, p: p, ms: ms, e: e, parts: madeParts(o, made: e), fallback: fallback, out: out)
+		closure or
+		started or
+		computed then addUnseenBorrows(o, p: p, ms: ms, e: e, out: out)
+		constant or
+		never then break
+	end 'source'
+end 'addValueBorrows'
+
+function addBranchBorrows(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, fallback bool, mutates out OwnBorrows)
+	for value in ast.branchValues(ms.tree(), e: e) 'branches'
+		addValueBorrows(o, p: p, ms: ms, e: value, fallback: fallback, out: out)
+	end 'branches'
+end 'addBranchBorrows'
+
+function addTriedBorrows(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, fallback bool, mutates out OwnBorrows)
+	for value in triedValues(o, p: p, ms: ms, e: e) 'tried'
+		addValueBorrows(o, p: p, ms: ms, e: value, fallback: fallback or fallsBackUnheld(o, ms: ms, e: e, tried: value), out: out)
+	end 'tried'
+end 'addTriedBorrows'
+
+// addUnseenBorrows adds what e, a value that the walk does not see into, borrows: where its type holds a borrow, one that is
+// not followed.
+function addUnseenBorrows(o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates out OwnBorrows)
+	if holdsBorrow(p, ms: ms, t: ownType(o, node: e)) then out.unfollow()
+end 'addUnseenBorrows'
+
+// addNameBorrows adds what the value of e, a name or 'self', borrows.
+function addNameBorrows(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates out OwnBorrows)
+	if ms.tree().kindOf(e) == ast.NodeKind.selfExpr 'self'
 		addLocalBorrows(o, local: selfLocalOf(o, p: p, ms: ms), out: out)
 		return
 	end 'self'
-	if k == ast.NodeKind.memberExpr 'member'
-		let kind = ownMember(o, node: e).kind
-		if not ast.memberOfType(kind) 'ofValue'
-			addValueBorrows(o, p: p, ms: ms, e: ast.memberExprObj(ms.tree(), id: e), fallback: fallback, out: out)
-			return
-		end 'ofValue'
-		// A member read from a type has no value to borrow from: a case with no payload holds nothing, and any other member
-		// is made here, which the last line judges.
-		if kind == ast.MemberKind.memberUnionCase then return
-	end 'member'
-	if k == ast.NodeKind.callExpr 'call'
-		addCallBorrows(o, p: p, ms: ms, e: e, fallback: fallback, out: out)
+	let name = ownName(o, node: e)
+	if name.kind == ast.NameKind.nameLocal 'local'
+		addLocalBorrows(o, local: name.local, out: out)
 		return
-	end 'call'
-	if k == ast.NodeKind.awaitExpr and holdsBorrowOf(o, p: p, ms: ms, t: ownType(o, node: e)) 'await'
-		addAwaitedBorrows(o, p: p, ms: ms, e: e, fallback: fallback, out: out)
+	end 'local'
+	if name.kind == ast.NameKind.nameSelfField 'selfField'
+		addLocalBorrows(o, local: fieldHolderOf(o, p: p, ms: ms, name: name), out: out)
 		return
-	end 'await'
-	if k == ast.NodeKind.structLitExpr or k == ast.NodeKind.tupleExpr 'literal'
-		let parts = (try o.c.typing.structLits.get(e as Count) otherwise panic("ownership: the record literal at node {e} was not typed")).ordered.clone()
-		addPartBorrows(o, p: p, ms: ms, e: e, parts: parts, fallback: fallback, out: out)
-		return
-	end 'literal'
-	// A value made any other way holds a borrow that is not followed: what it borrows is not known here.
-	if holdsBorrow(p, ms: ms, t: ownType(o, node: e)) then out.unfollow()
-end 'addValueBorrows'
+	end 'selfField'
+	// A constant borrows nothing: one of the executable's data lasts the whole run, as a String literal does, and one built
+	// where it is read is a temporary.
+	if name.kind != ast.NameKind.nameConst then out.unfollow()
+	if not out.lasting and not outlivesStatement(o, p: p, ms: ms, e: e) then out.untracked = true
+end 'addNameBorrows'
 
 // addLocalBorrows adds what the value of a local borrows: what the local was bound to, or, for a parameter, 'self' or a
 // binding of a value it does not own, whatever the caller's or the subject's value borrows.
@@ -163,10 +145,6 @@ end 'CallGift'
 // borrows none of its sets arguments, which have no value then.
 function addCallBorrows(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, fallback bool, mutates out OwnBorrows, gives CallGift = CallGift.result)
 	let call = sharedCall(o, node: e)
-	if call.kind == ast.CallKind.callUnionCtor 'payload'
-		addPartBorrows(o, p: p, ms: ms, e: e, parts: call.ordered, fallback: fallback, out: out)
-		return
-	end 'payload'
 	if call.kind == ast.CallKind.callSend 'send'
 		// What crosses into a service holds no borrow, and the reply is the service's value.
 		return
@@ -187,6 +165,7 @@ end 'addCallBorrows'
 // a borrow: what the call its promise started would give. A promise that no async call of this function made borrows what is not
 // known here.
 function addAwaitedBorrows(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, fallback bool, mutates out OwnBorrows, gives CallGift = CallGift.result)
+	if gives == CallGift.result and not holdsBorrowOf(o, p: p, ms: ms, t: ownType(o, node: e)) then return
 	let promise = ast.throughPlace(ms.tree(), typing: o.c.typing, e: ast.awaitExprE(ms.tree(), id: e))
 	let call = startedAt(o.c, ms: ms, e: promise)
 	if call != 0 'started'
@@ -452,6 +431,8 @@ function addMatchBorrows(mutates o Ownership, p ast.Project, mutates ms ast.Modu
 			end 'carried'
 			out.inherit(local)
 		end 'inherits'
+		out.untracked = out.untracked or given.untracked
+		out.unfollowed = out.unfollowed or given.unfollowed
 	end 'arms'
 end 'addMatchBorrows'
 

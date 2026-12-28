@@ -1,0 +1,174 @@
+// What kind of source the value of an expression comes from. ValueSource is the one list of the forms a value may come from:
+// the walks of the ownership pass match on it, so that a new kind of expression fails the build until it is classed, and the
+// fuzzer's table of forms (maxon-lang/maxon#1163) is to be checked against ValueSource.
+
+export enum ValueSource
+	// samePlace is a try that gives no value of its own on a failure, or a cast or a built-in call that re-brands: the place
+	// or value of its operand (passedOperand).
+	samePlace
+	// view is a view of a value (`xs.managed`): the value itself.
+	view
+	// converted is any other cast: it gives what its operand does (passedOperand), and no place of it.
+	converted
+	// chosen is a conditional, matched a match and tried any other try: each gives one of several values, or for a try that
+	// ignores its failure none.
+	chosen
+	matched
+	tried
+	// named is a name or 'self': a local, a field of 'self' by its name, or a global.
+	named
+	// part is a member of a value.
+	part
+	// called is a call, a 'T from x' that is one included.
+	called
+	awaited
+	// parts is a value that holds the values it is made of: a record or a tuple literal, or a union case with a payload.
+	parts
+	closure
+	// started is 'async' or 'spawn'.
+	started
+	// computed is a value that no walk sees into: an operator, a range, an interpolated text, a collection literal, and a
+	// member of a type that is made where it is read.
+	computed
+	// constant is a literal, a type query or a union case with no payload: it holds nothing.
+	constant
+	// never is a panic, which gives no value.
+	never
+end 'ValueSource'
+
+// valueSource is the class of the expression e, which typing has typed.
+export function valueSource(tree Tree, typing Typing, e NodeID) returns ValueSource
+	let k = tree.kindOf(e)
+	return match k 'kind'
+		memberExpr gives memberSource(tree, typing: typing, e: e)
+		callExpr gives callSource(tree, typing: typing, e: e)
+		castExpr gives ValueSource.samePlace if rebrandsPlace(tree, typing: typing, e: e) else ValueSource.converted
+		// An array written `T from [...]` is its literal, which records no call.
+		fromExpr gives ValueSource.called if typing.calls.has(e as Count) else ValueSource.computed
+		tryExpr gives ValueSource.samePlace if tryFailure(tree, e: e).transparent(tree) else ValueSource.tried
+		strLit gives ValueSource.constant if tree.strIsPlain(strLitPartsRef(tree, id: e)) else ValueSource.computed
+		condExpr gives ValueSource.chosen
+		matchExpr gives ValueSource.matched
+		nameExpr or
+		selfExpr gives ValueSource.named
+		awaitExpr gives ValueSource.awaited
+		structLitExpr or
+		tupleExpr gives ValueSource.parts
+		closureExpr gives ValueSource.closure
+		asyncExpr or
+		spawnExpr gives ValueSource.started
+		unaryExpr or
+		binaryExpr or
+		rangeExpr or
+		collectionLitExpr gives ValueSource.computed
+		intLit or
+		floatLit or
+		byteStrLit or
+		boolLit or
+		charLit or
+		typeQueryExpr gives ValueSource.constant
+		panicExpr gives ValueSource.never
+		none or
+		blockEnd or
+		funcDecl or
+		param or
+		constDecl or
+		typeDecl or
+		fieldDecl or
+		extensionDecl or
+		enumDecl or
+		enumCaseDecl or
+		unionDecl or
+		unionCaseDecl or
+		aliasDecl or
+		funcType or
+		funcTypeParam or
+		bound or
+		typeRef or
+		typeCount or
+		typeParam or
+		constraint or
+		interfaceDecl or
+		funcSig or
+		endLabel or
+		letStmt or
+		destructStmt or
+		bindName or
+		tupleAssignStmt or
+		assignTarget or
+		discardStmt or
+		assignStmt or
+		exprStmt or
+		ifStmt or
+		ifTryStmt or
+		requiresStmt or
+		whileStmt or
+		forStmt or
+		loopSetting or
+		tryStmt or
+		handlerBlock or
+		throwStmt or
+		returnStmt or
+		breakStmt or
+		continueStmt or
+		matchStmt or
+		matchCore or
+		matchArm or
+		pattern or
+		patternBinding or
+		structField or
+		arg or
+		closureParam gives panic("ast: the node {e} of kind {k.name} is no expression, so no value comes from it")
+	end 'kind'
+end 'valueSource'
+
+function memberSource(tree Tree, typing Typing, e NodeID) returns ValueSource
+	if isNameRead(tree, typing: typing, e: e) then return ValueSource.named
+	return match typing.members.expect(e as Count, what: "member").kind 'member'
+		memberUnionCase gives ValueSource.constant
+		memberEnumCase or
+		memberAllCases or
+		memberAllCaseNames or
+		memberLimit or
+		memberCaseName or
+		memberCaseOrdinal or
+		memberCaseRaw or
+		memberCaseRawField gives ValueSource.computed
+		memberView gives ValueSource.view
+		memberUnresolved or
+		memberField or
+		memberEnumName or
+		memberEnumOrdinal or
+		memberEnumRaw or
+		memberUnionName or
+		memberUnionOrdinal or
+		memberUnionRaw or
+		memberRawField or
+		memberSelfHandle or
+		memberOwnerHandle or
+		memberPromiseInner gives ValueSource.part
+	end 'member'
+end 'memberSource'
+
+function callSource(tree Tree, typing Typing, e NodeID) returns ValueSource
+	if rebrandsPlace(tree, typing: typing, e: e) then return ValueSource.samePlace
+	return match typing.calls.expect(e as Count, what: "call").kind 'call'
+		callUnionCtor gives ValueSource.parts
+		callUnresolved or
+		callFunction or
+		callMethod or
+		callStatic or
+		callPrint or
+		callPrintError or
+		callCopy or
+		callBound or
+		callValue or
+		callSend gives ValueSource.called
+	end 'call'
+end 'callSource'
+
+// passedOperand is the expression whose value e, of the class samePlace or converted, gives.
+export function passedOperand(tree Tree, e NodeID) returns NodeID
+	if tree.kindOf(e) == NodeKind.tryExpr then return tryExprE(tree, id: e)
+	return rebrandedOperand(tree, e: e)
+end 'passedOperand'
