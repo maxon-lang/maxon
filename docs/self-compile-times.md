@@ -2139,6 +2139,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-28 19:47:41 | 6507de07 | A refused conformance is read by no handle, and a lost member gives no second error | 546141 | 10166 | 10075 | 9628 | 26777792 | 2054.4 | 2162.2 | eric-pc x64-windows | Instructions +3.47% since 693b1a0b | 5351 | 123258 | 3.3 | 0.8 | 0.5 | 32010 | — | 269282339536 (index 97.459496, 6fdf2c30) |
 | 2026-12-28 19:53:37 | ab41464d | The machine model answers flock and fstatfs, and three harnesses search a file's locks and a profile's writer | 546426 | 10017 | 10214 | 9848 | 26786304 | 2048.0 | 2161.2 | eric-pc x64-windows | Instructions +3.58% since 693b1a0b | 5337 | 123258 | 1.1 | 1.4 | 0.9 | 32116 | — | 269814538085 (index 97.563170, 6fdf2c30) |
 | 2026-12-28 19:58:40 | f2722756 | A lint past a failed check finds once whether a type or a body is sound | 546491 | 10337 | 10203 | 9699 | 26788736 | 2064.7 | 2169.6 | eric-pc x64-windows | Instructions +3.42% since 693b1a0b | 5327 | 123258 | 4.9 | 0.9 | 0.6 | 32033 | — | 269200362939 (index 97.413263, 6fdf2c30) |
+| 2026-12-28 20:11:30 | 11a01d23 | The manual test of the lint's later targets knows fuzzwalk | 546491 | 9864 | 10251 | 9458 | 26788736 | 2063.1 | 2168.8 | eric-pc x64-windows | Instructions +3.47% since 693b1a0b | 5319 | 123258 | 3.2 | 2.1 | 0.9 | 32128 | — | 269266137502 (index 97.460879, 6fdf2c30) |
 
 ## Accepted rises
 
@@ -3442,6 +3443,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-28 19:47:41 | 6507de07 | eric-pc x64-windows | 6 | 51086519 | 11357.9 | 15125 | 1196.6 | 1.998 | 2.17 | 1.81 | — | 31681509 | 2.000 |
 | 2026-12-28 19:53:37 | ab41464d | eric-pc x64-windows | 6 | 51086519 | 11357.9 | 15359 | 1203.1 | 1.998 | 2.39 | 1.83 | — | 31681509 | 2.000 |
 | 2026-12-28 19:58:40 | f2722756 | eric-pc x64-windows | 6 | 51087320 | 11357.9 | 15421 | 1203.4 | 1.998 | 2.26 | 1.84 | — | 31682304 | 2.000 |
+| 2026-12-28 20:11:30 | 11a01d23 | eric-pc x64-windows | 6 | 51087320 | 11357.9 | 15468 | 1199.1 | 1.998 | 2.20 | 1.82 | — | 31682304 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
