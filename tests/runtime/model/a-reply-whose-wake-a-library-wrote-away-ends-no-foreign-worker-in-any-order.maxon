@@ -1,0 +1,82 @@
+// The program waits for each reply of a worker with a deadline (foreignAwaitedUntil), and the worker's library writes over the word by which the
+// program says that it sleeps, before two replies of three: the word is then awake, or asleep for another message, and the worker sends no wake.
+// At whatever step of the program that falls, the wait gives the reply, at its deadline at the latest, and no wake is left at the end. The worker
+// is a green thread that reads and writes the section at an address of its own. Its run is a record of zeros with a relay that never tells of an
+// end, so a wait that ends the worker by force finds no process there and faults.
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// model-harness: processors 2 3 4, steps 1042658
+//> every reply taken, a wake left: false
+// with: runtime/foreigners
+// with: runtime/foreignwakes
+// with: runtime/machinemodel
+// with: runtime/members
+
+let modelReplies = 30 as Count
+
+// On a real machine each reply with no wake takes the whole deadline.
+let nativeReplies = 3 as Count
+
+// Of so many replies one comes with the word left alone, one with it awake and one with it asleep for another message.
+let writtenOf = 3 as Count
+
+let writesAwake = 1 as Count
+
+let writesAnother = 2 as Count
+
+// More than the machine takes for a reply, so that a wait that ends by it ends by a wake that never came.
+let deadlineNanos = 1000000000 as Count
+
+function repliesHere() returns Count
+	return modelReplies if onMachineModel() else nativeReplies
+end 'repliesHere'
+
+function main() returns ExitCode
+	let record = sectionMade()
+	let view = wordAt(record, offset: foreignView)
+	let theirs = foreignSectionMapped(wordAt(record, offset: foreignSection))
+	if failed(theirs) then panic("the section was not mapped a second time")
+	let program = sideOf(view, isProgram: true)
+	let worker = sideOf(theirs, isProgram: false)
+	wakesJoined(record, program: fieldAt(program, offset: sideEnds), worker: fieldAt(worker, offset: sideEnds))
+	let run = allocUncounted(runRecordBytes)
+	fillWords(run, bytes: runRecordBytes, word: 0)
+	if failed(socketPairMade(fieldAt(run, offset: runRelayOffset), kind: sockStream)) then panic("the test has no relay")
+	__Raw.storeWord(record, offset: foreignRun, value: run)
+	__Raw.storeWord(record, offset: foreignSocket, value: wordAt(fieldAt(program, offset: sideEnds), offset: endAwaits))
+	let answering = startHelper(__Raw.codeAddress("answers"), argument: worker)
+	for number in 1 to repliesHere() 'requests'
+		__Raw.storeRelease(view, offset: foreignNumberOffset, value: number)
+		sideWakesOther(program, number: number)
+		let wait = foreignAwaitedUntil(record, view: view, number: number, deadline: __Raw.wrappingAdd(monotonicNanos(), right: deadlineNanos))
+		if wait != ForeignWait.replied or __Raw.loadAcquire(view, offset: foreignReplyNumberOffset) != number then panic("the wait for the reply {number} gave none")
+	end 'requests'
+	_ = greenAwait(answering)
+	print("every reply taken, a wake left: {wakeThere(fieldAt(program, offset: sideEnds))}\n")
+	__Raw.storeWord(record, offset: foreignRun, value: 0)
+	__Raw.storeWord(record, offset: foreignSocket, value: 0)
+	for writeEnd in [false, true] 'relay'
+		closeFd(relayFd(run, reaperEnd: writeEnd))
+	end 'relay'
+	freeUncounted(run)
+	wakesParted(fieldAt(program, offset: sideEnds), worker: fieldAt(worker, offset: sideEnds))
+	if not servedPagesFreed(theirs, bytes: foreignSectionBytes) then panic("the second mapping of the section was not given back")
+	freeUncounted(program)
+	freeUncounted(worker)
+	sectionReleased(record)
+	return 0
+end 'main'
+
+function answers(g Count) returns Count
+	let side = greenArgument(g, index: 0)
+	let view = wordAt(side, offset: sideView)
+	for number in 1 to repliesHere() 'replies'
+		while foreignSleeps(view, sleeper: foreignWorkerSleepOffset, message: foreignNumberOffset, number: number) 'asleep'
+			sideTakesWake(side)
+		end 'asleep'
+		if number mod writtenOf == writesAwake then __Raw.storeRelease(view, offset: foreignProgramSleepOffset, value: foreignSideAwake)
+		if number mod writtenOf == writesAnother then __Raw.storeRelease(view, offset: foreignProgramSleepOffset, value: foreignAsleepFor(__Raw.wrappingAdd(number, right: 1)))
+		__Raw.storeRelease(view, offset: foreignReplyNumberOffset, value: number)
+		sideWakesOther(side, number: number)
+	end 'replies'
+	return 0
+end 'answers'

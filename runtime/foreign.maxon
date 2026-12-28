@@ -785,10 +785,13 @@
 
 	// foreignAwaitedUntil is foreignAwaitedPlain until a deadline on the monotonic clock: Go's notetsleep_internal (runtime/lock_sema.go).
 	function foreignAwaitedUntil(worker Count, view Count, number Count, deadline Count) returns ForeignWait
-		if not foreignSleeps(view, sleeper: foreignProgramSleepOffset, message: foreignReplyNumberOffset, number: number) then return ForeignWait.replied
-		// A message that is there by now has its wake here or on the way, and the program's word may have been taken back for it already
-		// (foreignSleeps), from which a last look could not tell that one is owed: so the time says nothing of this wait.
-		if __Raw.loadAcquire(view, offset: foreignReplyNumberOffset) == number then return foreignOwedWakeTaken(worker)
+		let hadWake = foreignSleepBegun(view, sleeper: foreignProgramSleepOffset, number: number)
+		// A wake is owed only where the program's word said so as the program changed it, and is waited for past the deadline. A message that comes
+		// after this look says nothing of a wake: a library may have written over the word, and the worker then sends none.
+		if __Raw.loadAcquire(view, offset: foreignReplyNumberOffset) == number 'there'
+			return foreignOwedWakeTaken(worker) if hadWake or foreignSleepEnded(view, sleeper: foreignProgramSleepOffset) else ForeignWait.replied
+		end 'there'
+		endHold(true, hold: testHoldForeignSleep)
 		let wait = foreignWakeAwaitedUntil(worker, deadline: deadline)
 		if wait == ForeignWait.replied then foreignWakeTaken(view, sleeper: foreignProgramSleepOffset)
 		if wait != ForeignWait.timedOut then return wait
