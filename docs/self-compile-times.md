@@ -2147,6 +2147,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-28 21:22:09 | da8cdfb2 | Every `maxon lsp` session is served by a compiler the server starts and replaces | 547668 | 9955 | 9695 | 9496 | 26834240 | 2058.1 | 2166.9 | eric-pc x64-windows | Lint +1.7% since 6fdf2c30, Instructions +3.30% since 693b1a0b | 5377 | 123265 | 3.0 | 0.7 | 1.6 | 32394 | — | 269930110022 (index 97.305647, 6fdf2c30) |
 | 2026-12-28 21:42:49 | f3617b64 | A thread that is born beside a CPU profile's ticker is told of the ticks left out before its birth, and of none that the ticker makes | 547668 | 9977 | 10030 | 9750 | 26834496 | 2057.4 | 2166.8 | eric-pc x64-windows | Lint +1.4% since 6fdf2c30, Instructions +3.49% since 693b1a0b | 5330 | 123313 | 2.3 | 1.8 | 0.5 | 32277 | — | 269945275082 (index 97.476196, 6fdf2c30) |
 | 2026-12-28 21:52:23 | 1910b111 | The wait for a finish counts its stop timeout again from each frame of a recursion that returns | 547716 | 9944 | 10137 | 9684 | 26837568 | 2058.9 | 2169.5 | eric-pc x64-windows | Instructions +3.31% since 693b1a0b | 5309 | 123313 | 2.2 | 0.8 | 0.5 | 32097 | — | 270017038835 (index 97.314545, 6fdf2c30) |
+| 2026-12-28 22:30:26 | 1860e96c | fuzz --mutants --every-target: mutants are compiled for every target, findings are listed once and reduced | 549217 | 11586 | 11625 | 10869 | 26943296 | 2067.4 | 2173.2 | eric-pc x64-windows | C2 +14.1%, Lint +14.3%, Instructions +3.66% since 693b1a0b | 5449 | 123313 | 6.3 | 4.3 | 0.7 | 36465 | — | 270832712213 (index 97.638512, 6fdf2c30) |
 
 ## Accepted rises
 
@@ -3458,6 +3459,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-28 21:22:09 | da8cdfb2 | eric-pc x64-windows | 6 | 51087320 | 11357.9 | 15328 | 1196.6 | 1.998 | 2.16 | 1.81 | — | 31682304 | 2.000 |
 | 2026-12-28 21:42:49 | f3617b64 | eric-pc x64-windows | 6 | 51092070 | 11358.2 | 15281 | 1199.0 | 1.998 | 2.32 | 1.83 | — | 31682304 | 2.000 |
 | 2026-12-28 21:52:23 | 1910b111 | eric-pc x64-windows | 6 | 51092070 | 11358.2 | 15312 | 1199.3 | 1.998 | 2.15 | 1.81 | — | 31682304 | 2.000 |
+| 2026-12-28 22:30:26 | 1860e96c | eric-pc x64-windows | 6 | 51092140 | 11358.2 | 15796 | 1198.2 | 1.998 | 2.32 | 1.85 | — | 31682344 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
