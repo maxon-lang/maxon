@@ -2115,6 +2115,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-28 13:08:53 | fe5b2983 | The machine model ends a run in which only the monitor goes on as a hang | 535221 | 9551 | 9544 | 9585 | 26286144 | 2016.0 | 2122.2 | eric-pc x64-windows | Lint +3.3% since a8c64c6d, Instructions +3.30% since 693b1a0b | 5270 | 122761 | 4.5 | 1.9 | 0.2 | 31520 | — | 264172780642 (index 97.297881, a121cc42) |
 | 2026-12-28 13:17:17 | ec9a11c5 | The archives of a foreign type link into one part with a table for its worker | 537231 | 9577 | 10039 | 9135 | 26286144 | 2022.4 | 2129.5 | eric-pc x64-windows | Lint +1.9% since a8c64c6d, Instructions +3.34% since 693b1a0b | 5232 | 122797 | 0.9 | 1.6 | 0.1 | 31212 | — | 265006591301 (index 97.341308, a121cc42) |
 | 2026-12-28 14:14:33 | ba9ba480 | Two cases write over the word of a foreign side's sleep only once the system says that the side sleeps | 537231 | 9489 | 9474 | 9487 | 26286144 | 2024.3 | 2129.4 | eric-pc x64-windows | Lint +2.9% since a8c64c6d, Instructions +3.30% since 693b1a0b | 5304 | 122797 | 7.8 | 2.2 | 0.2 | 31520 | — | 264866944336 (index 97.303786, a121cc42) |
+| 2026-12-28 14:21:24 | 60284b4d | The PE link places a laid part of a static library in four sections of no access | 537495 | 9846 | 9514 | 9407 | 26349632 | 2031.4 | 2135.1 | eric-pc x64-windows | Lint +2.1% since a8c64c6d, Instructions +3.42% since 693b1a0b | 5358 | 122797 | 1.5 | 3.1 | 0.6 | 31292 | — | 265594998745 (index 97.417034, a121cc42) |
 
 ## Accepted rises
 
@@ -3392,6 +3393,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-28 13:08:53 | fe5b2983 | eric-pc x64-windows | 6 | 51006503 | 11349.8 | 15593 | 1201.0 | 1.998 | 1.98 | 1.78 | — | 31670545 | 2.000 |
 | 2026-12-28 13:17:17 | ec9a11c5 | eric-pc x64-windows | 6 | 51008862 | 11349.9 | 15562 | 1195.6 | 1.998 | 2.35 | 1.86 | — | 31670545 | 2.000 |
 | 2026-12-28 14:14:33 | ba9ba480 | eric-pc x64-windows | 6 | 51008862 | 11349.9 | 15984 | 1203.6 | 1.998 | 2.20 | 1.84 | — | 31670545 | 2.000 |
+| 2026-12-28 14:21:24 | 60284b4d | eric-pc x64-windows | 6 | 51008862 | 11350.0 | 15343 | 1204.3 | 1.998 | 1.88 | 1.75 | — | 31670545 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
