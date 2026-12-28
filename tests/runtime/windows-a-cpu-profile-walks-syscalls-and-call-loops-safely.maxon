@@ -14,11 +14,8 @@ let testPath = "win-syscall-callloop.mxcpu"
 
 let testRate = 1000 as Count
 
-let testWorkNanos = 200000000 as Count
-
-let testTimeoutNanos = 5000000000 as Count
-
-let testMinWrittenBytes = 512 as Count
+// The samples of the loop of calls that main goes on for.
+let testSamples = 100 as Count
 
 let testStopOffset = 0 as Count
 
@@ -44,7 +41,7 @@ end 'main'
 		_ = startTestThread(scheduler, code: __Raw.codeAddress("testSyscallRbp"), argument: words)
 		if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.wrappingAdd(words, right: testReadyOffset), was: unset), withinNanos: 2000000000) then panic("syscall thread never started")
 		sourcedCpuProfileBegun(testPath, rate: testRate)
-		testCallLoop(profile, minNanos: testWorkNanos)
+		testCallLoop()
 		var length as Count
 		let file = cpuProfileEnded(testPath, length: length)
 		__Raw.storeRelease(words, offset: testStopOffset, value: set)
@@ -54,7 +51,7 @@ end 'main'
 		let taken = recordsOf(first, past: past, tag: mxcpuRecSample)
 		let lost = lostTold(first, past: past)
 		let due = __Raw.loadWord(profile, offset: cpuProfileTickDueOffset)
-		let callHits = samplesThrough(first, past: past, code: __Raw.codeAddress("testCallLoop"))
+		let callHits = samplesThrough(first, past: past, code: __Raw.codeAddress("testCallLoop"), beside: [__Raw.codeAddress("testBurst")])
 		let valid = allSamplesValid(first, past: past)
 		reportIs("samples were taken", ok: taken > 0)
 		reportIs("call loop was sampled", ok: callHits > 0)
@@ -86,19 +83,18 @@ end 'main'
 	end 'testSyscallRbp'
 
 	// testCallLoop runs a tight loop of nested calls on main's green thread so 1000 Hz ticks frequently land inside prologues and epilogues.
-	function testCallLoop(profile Count, minNanos Count)
-		let now = monotonicNanos()
-		let until = __Raw.wrappingAdd(now, right: minNanos)
-		let deadline = __Raw.wrappingAdd(now, right: testTimeoutNanos)
-		let wantWritten = __Raw.wrappingAdd(mxcpuHeaderBytes, right: testMinWrittenBytes)
-		var acc = 1 as Count
-		while monotonicNanos() < until or (__Raw.loadAcquire(profile, offset: cpuProfileWrittenOffset) < wantWritten and monotonicNanos() < deadline) 'work'
-			for _ in 0 upto 2000 'burst'
-				acc = testCallA(acc, depth: 6)
-			end 'burst'
-		end 'work'
-		if acc == 0 then print("unreachable\n")
+	function testCallLoop()
+		computesUntilSampled(__Raw.codeAddress("testCallLoop"), samples: testSamples, beside: [__Raw.codeAddress("testBurst")], turn: testBurst)
+		_ = monotonicNanos()
 	end 'testCallLoop'
+
+	function testBurst(calls Count)
+		var acc = 1 as Count
+		for _ in 0 upto calls 'burst'
+			acc = testCallA(acc, depth: 6)
+		end 'burst'
+		if acc == 0 then print("unreachable\n")
+	end 'testBurst'
 
 	function testCallA(x Count, depth Count) returns Count
 		if depth == 0 then return testCallLeaf(x)

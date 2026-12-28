@@ -122,6 +122,28 @@ test 'a program is given the hash pins, the arm of its exit gate where the run a
 	if armed.joined(separator: "|") != "{ir.hashSeedVariable}=5|{ir.hashTierVariable}=software|{ir.trackDescendantsVariable}={ir.armedDescendantsMark}1-2" then panic("runners: the assignments of an armed program are {armed.joined(separator: "|")}")
 end 'a program is given the hash pins, the arm of its exit gate where the run arms it and its assignments, each name once and the last given winning'
 
+// movesAssigned are the assignments of a program of runner in a run that moves stacks and counts the moves in a file of this host.
+function movesAssigned(runner TargetRunner) returns String
+	var made = TestDirectory.make(runnerUse, of: "moves")
+	var options = CorpusOptions.new(made.process.options(project.findHome()))
+	options.stackMoves = 13
+	options.moveCountFile = "C:\\Dev\\run dir\\moves"
+	options.runner = runner.clone()
+	let given = options.programAssignments(false).joined(separator: "|")
+	made.ended()
+	return given
+end 'movesAssigned'
+
+test 'a program that moves stacks is given the file that counts the moves as the program finds it, and a component none'
+	let moved = "{ir.moveStacksVariable}=13"
+	let native = movesAssigned(TargetRunner.native)
+	if native != "{moved}|{ir.moveCountFileVariable}=C:\\Dev\\run dir\\moves" then panic("runners: a native program that moves stacks is given {native}")
+	let throughWsl = movesAssigned(TargetRunner.wsl("C:\\Dev\\launcher"))
+	if throughWsl != "{moved}|{ir.moveCountFileVariable}=/mnt/c/Dev/run dir/moves" then panic("runners: a program through wsl that moves stacks is given {throughWsl}")
+	let component = movesAssigned(TargetRunner.wasmtime("/v/wasmtime"))
+	if component != moved then panic("runners: a component that moves stacks is given {component}")
+end 'a program that moves stacks is given the file that counts the moves as the program finds it, and a component none'
+
 // tierOf is the tier that a program of runner is given of pins: the value of its MAXON_HASH_TIER.
 function tierOf(pins HashPins, runner TargetRunner) returns String
 	let given = programAssignments(pins, token: "1-2", assignments: StringArray.create(0), runner: runner, arms: false)
@@ -303,7 +325,7 @@ end 'HeldSource'
 function reachedStatements(signal HeldSignal, runner TargetRunner) returns String
 	return match signal 'signal'
 		connection(listener) gives "var told = try TcpClient.connect(\"{loopbackHost}\", port: {listener.port()}, deadlineMs: {connectMs}) otherwise panic(\"no test is listening\")\n\t_ = try told.send(\"{reachedLine}\\n\") otherwise panic(\"cannot tell the test\")\n\ttry told.close() otherwise panic(\"cannot end the connection\")"
-		marker(path) gives markerWrite(programPath(path, runner: runner))
+		marker(path) gives markerWrite(programPath(path, runner: runner).unwrap())
 	end 'signal'
 end 'reachedStatements'
 
@@ -311,7 +333,7 @@ end 'reachedStatements'
 function runtimeReachedStatements(signal HeldSignal, runner TargetRunner) returns String
 	return match signal 'signal'
 		connection(listener) gives "tellTest(\"{listener.port()}\", line: \"{reachedLine}\")"
-		marker(path) gives "var refused = 0 as Count\n\tlet marker = bytesWithOwnBox()\n\tbytesAppendStr(marker, text: \"{programPath(path, runner: runner)}\")\n\tlet file = fileOpen(marker, how: openToWrite, errorAddress: __Raw.addressOf(refused))\n\tif refused != 0 then panic(\"no marker\")\n\tfileClose(file, errorAddress: __Raw.addressOf(refused))\n\tdropBytes(marker)"
+		marker(path) gives "var refused = 0 as Count\n\tlet marker = bytesWithOwnBox()\n\tbytesAppendStr(marker, text: \"{programPath(path, runner: runner).unwrap()}\")\n\tlet file = fileOpen(marker, how: openToWrite, errorAddress: __Raw.addressOf(refused))\n\tif refused != 0 then panic(\"no marker\")\n\tfileClose(file, errorAddress: __Raw.addressOf(refused))\n\tdropBytes(marker)"
 	end 'signal'
 end 'runtimeReachedStatements'
 
@@ -393,15 +415,6 @@ function markerCame(path String, running Promise with ExecutableRun) returns boo
 	end 'marker'
 	return true
 end 'markerCame'
-
-// A program's own spelling of a path of this host: through WSL the mount of the drive in the distribution.
-function programPath(hostPath String, runner TargetRunner) returns String
-	return match runner 'runner'
-		native gives hostPath.clone()
-		wasmtime gives panic("runners: a component that wasmtime runs sees no path of this host")
-		wsl gives try Wsl.path(hostPath) otherwise panic("runners: {hostPath} has no drive, which WSL would find it on")
-	end 'runner'
-end 'programPath'
 
 // LinuxHost is the target x64-linux and what runs its executables on this host: the host itself on Linux, WSL on Windows.
 type LinuxHost
@@ -1229,12 +1242,12 @@ test 'a Linux program that times out leaving a sleeper in its own group leaves n
 	var controlOutput = try control.takeStdout() otherwise panic("runners: the control's output cannot be taken")
 	let controlId = lineOf(controlOutput, what: "control's id")
 	var probeWords = StringArray.create(0)
-	probeWords.push(programPath(pidFile, runner: runner))
+	probeWords.push(programPath(pidFile, runner: runner).unwrap())
 	probeWords.push(controlId.clone())
 	var probe = try StreamingSubprocess.spawn(Wsl.executable(), arguments: distributionShell(groupProbeScript, words: probeWords)) otherwise panic("runners: the probe did not start")
 	var answers = try probe.takeStdout() otherwise panic("runners: the probe's output cannot be taken")
 	if lineOf(answers, what: "probe") != "ready" then panic("runners: the probe did not say it is ready")
-	let source = groupSleeperSource(programPath(pidFile, runner: runner))
+	let source = groupSleeperSource(programPath(pidFile, runner: runner).unwrap())
 	_ = timedOutOf(heldRun("wsl-group", source: HeldSource.program(source), made: made, environment: StringArray.create(0), input: StandardInput.text(""), what: "the Linux program that leaves a sleeper in its own group", target: linux.target, choice: linux.choice), what: "the Linux program that leaves a sleeper in its own group")
 	try probe.writeStdinLine("look") otherwise panic("runners: the probe cannot be told to look")
 	let sleeperAnswer = lineOf(answers, what: "probe's answer for the sleeper")

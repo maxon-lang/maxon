@@ -33,6 +33,14 @@
 	// sampledNanos bounds a wait for a sample, within the runner's 10 seconds.
 	let sampledNanos = 8000 * nanosPerMilli
 
+	// A turn of computesUntilSampled is given how much it is to do.
+	export typealias ComputingTurn = function(Count)
+
+	let turnWork = 1000 as Count
+
+	// sampledTicks bounds what a green thread computes for its samples, by its own clock (osThreadCpuTicks): nanoseconds, and cycles on Windows.
+	let sampledTicks = 5000000000 as Count
+
 	// The record of the threads that send SIGPROF without end: whether they are to stop, how many have, how many there are, and the context of the
 	// one thread that they send it to, or noThread for every one.
 	let sendersStopOffset = 0 as Count
@@ -342,6 +350,23 @@
 		end 'records'
 		return found
 	end 'samplesThrough'
+
+	// computesUntilSampled computes, turn after turn, until the profile that runs has so many samples more of samplesThrough, whichever threads they
+	// are of, in a ring that has not come round. No span of time is sure of one: the thread may have no processor in it, and macOS's ticker
+	// samples a thread in its calls only once they are owed a whole period.
+	export function computesUntilSampled(code Count, samples Count, beside Functions = Functions.create(0), turn ComputingTurn = procyield)
+		let profile = __Raw.cpuProfileAddress()
+		let began = osThreadCpuTicks()
+		var read = ringPast(profile)
+		var found = 0 as Count
+		while found < samples 'computes'
+			turn(turnWork)
+			let past = ringPast(profile)
+			found = __Raw.wrappingAdd(found, right: samplesThrough(read, past: past, code: code, beside: beside))
+			read = past
+			if __Raw.wrappingSub(osThreadCpuTicks(), right: began) > sampledTicks then panic("a thread that computed for {sampledTicks} of its clock's ticks has {found} of {samples} samples, where the profile has {samplesTaken(profile)} and {samplesLostOf(profile)} lost")
+		end 'computes'
+	end 'computesUntilSampled'
 
 	// nearlyAllThrough is whether at most a tenth of the samples among the records from one up to past are not of samplesThrough, and some are.
 	// Both counts are of the same records: a ring that is read again while its profile runs may hold a sample more.

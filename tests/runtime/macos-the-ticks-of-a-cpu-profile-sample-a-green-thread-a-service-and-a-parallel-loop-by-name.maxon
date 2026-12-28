@@ -16,9 +16,6 @@ let testPath = "named.mxcpu"
 
 let testRate = 1000 as Count
 
-// The processor time of each, some 40 ticks, of which a busy system lets a part be. By the clock a thread may have next to none of it there.
-let testNanos = 40000000 as Count
-
 let testLeast = 5 as Count
 
 let testIterations = 4 as Count
@@ -54,37 +51,37 @@ end 'main'
 		let file = cpuProfileEnded(testPath, length: length)
 		let first = __Raw.wrappingAdd(file, right: mxcpuHeaderBytes)
 		let past = __Raw.wrappingAdd(file, right: length)
-		let beside = [__Raw.codeAddress("testInGreen"), __Raw.codeAddress("testInService"), __Raw.codeAddress("testInLoop")]
+		let beside = testBeside()
 		reportIs("a green thread is in its samples", ok: samplesThrough(first, past: past, code: __Raw.codeAddress("testInGreen"), beside: beside) >= testLeast)
 		reportIs("a service is in its samples", ok: samplesThrough(first, past: past, code: __Raw.codeAddress("testInService"), beside: beside) >= testLeast)
 		reportIs("a parallel loop is in its samples", ok: samplesThrough(first, past: past, code: __Raw.codeAddress("testInLoop"), beside: beside) >= testLeast)
 		fileRemoved(testPath)
 	end 'testNamed'
 
-	// testInGreen, testInService and testInLoop compute, each in its own place. The call past testComputes keeps its frame record.
+	// testInGreen, testInService and testInLoop compute, each in its own place until it is sampled there. The call past testComputes keeps its
+	// frame record.
 	function testInGreen(_ Count) returns Count
-		testComputes()
+		testComputes(__Raw.codeAddress("testInGreen"))
 		_ = monotonicNanos()
 		return 0
 	end 'testInGreen'
 
 	function testInService() returns bool
-		testComputes()
+		testComputes(__Raw.codeAddress("testInService"))
 		_ = monotonicNanos()
 		return true
 	end 'testInService'
 
 	function testInLoop()
-		testComputes()
+		testComputes(__Raw.codeAddress("testInLoop"))
 		_ = monotonicNanos()
 	end 'testInLoop'
 
-	function testComputes()
-		_ = schedPin()
-		let until = __Raw.wrappingAdd(threadCpuTime(), right: testNanos)
-		while threadCpuTime() < until 'computes'
-			procyield(100)
-		end 'computes'
-		_ = schedUnpin()
+	function testComputes(code Count)
+		computesUntilSampled(code, samples: testLeast, beside: testBeside())
 	end 'testComputes'
+
+	function testBeside() returns Functions
+		return [__Raw.codeAddress("testInGreen"), __Raw.codeAddress("testInService"), __Raw.codeAddress("testInLoop")]
+	end 'testBeside'
 #endif

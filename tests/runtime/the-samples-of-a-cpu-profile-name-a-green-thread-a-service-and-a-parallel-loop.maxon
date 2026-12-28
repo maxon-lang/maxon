@@ -1,7 +1,6 @@
 // A CPU profile's samples of the code that runs in a green thread, in a behaviour of a service and in the iterations of a parallel loop
 // have the functions that ran it among their frames, down to the bottom of the green thread's stack, which names it.
 // with: runtime/cpuprofiles
-// with: runtime/cputimers
 // with: runtime/looks
 // with: runtime/signals
 // with: runtime/threads
@@ -14,32 +13,36 @@
 //> a parallel loop is in its samples: yes
 
 #if os(Linux)
-	// 200 ms at profileRate, which is 100 a second, are 20 samples; a loop's iterations share theirs.
-	let testComputeNanos = 200000000 as Count
-
-	let testIterationNanos = 50000000 as Count
-
 	let testIterations = 4
 
 	let testLeast = 5 as Count
 
-	// testInGreen, testInService and testInLoop compute, each in its own place. The call past computeFor keeps its frame record.
+	// testInGreen, testInService and testInLoop compute, each in its own place until it is sampled there. The call past testComputes keeps its
+	// frame record.
 	function testInGreen() returns bool
-		computeFor(testComputeNanos)
+		testComputes(__Raw.codeAddress("testInGreen"))
 		_ = monotonicNanos()
 		return true
 	end 'testInGreen'
 
 	function testInService() returns bool
-		computeFor(testComputeNanos)
+		testComputes(__Raw.codeAddress("testInService"))
 		_ = monotonicNanos()
 		return true
 	end 'testInService'
 
 	function testInLoop()
-		computeFor(testIterationNanos)
+		testComputes(__Raw.codeAddress("testInLoop"))
 		_ = monotonicNanos()
 	end 'testInLoop'
+
+	function testComputes(code Count)
+		computesUntilSampled(code, samples: testLeast, beside: testBeside())
+	end 'testComputes'
+
+	function testBeside() returns Functions
+		return [__Raw.codeAddress("testInGreen"), __Raw.codeAddress("testInService"), __Raw.codeAddress("testInLoop")]
+	end 'testBeside'
 
 	service Computes has stopPolicy Drain
 		static function create() returns Self
@@ -64,7 +67,7 @@
 	end 'testAsLoop'
 
 	function testNamed(profile Count, code Count, name String)
-		reportIs("{name} is in its samples", ok: samplesThrough(ringRecords(profile), past: ringPast(profile), code: code, beside: [__Raw.codeAddress("testInGreen"), __Raw.codeAddress("testInService"), __Raw.codeAddress("testInLoop")]) >= testLeast)
+		reportIs("{name} is in its samples", ok: samplesThrough(ringRecords(profile), past: ringPast(profile), code: code, beside: testBeside()) >= testLeast)
 	end 'testNamed'
 #endif
 

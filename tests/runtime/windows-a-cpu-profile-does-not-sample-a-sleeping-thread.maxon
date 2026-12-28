@@ -23,9 +23,8 @@ let testSleepMs = 150 as Count
 // gives ~74 or more. It bounds samples and not what was due, which has every period of a tick that comes late, as on a host that stood still.
 let mostWakeSamples = 20 as Count
 
-let testWorkNanos = 150000000 as Count
-
-let testTimeoutNanos = 5000000000 as Count
+// The samples that the worker computes for. A sleeper that were sampled would have about as many.
+let testSamples = 50 as Count
 
 let testNoteOffset = 0 as Count
 
@@ -73,7 +72,10 @@ end 'main'
 		let sleeperCtx = __Raw.loadAcquire(words, offset: testContextOffset)
 		if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.wrappingAdd(sleeperCtx, right: contextAsleepOffset), was: unset), withinNanos: 2000000000) then panic("sleeper never marked asleep")
 		sourcedCpuProfileBegun(testMixedPath, rate: testRate)
-		testWorker(profile, minNanos: testWorkNanos)
+		var beside = Functions.create(2)
+		beside.push(__Raw.codeAddress("testWorker"))
+		beside.push(__Raw.codeAddress("testSleeper"))
+		testWorker(beside)
 		var length as Count
 		let file = cpuProfileEnded(testMixedPath, length: length)
 		notewakeup(words, offset: testNoteOffset)
@@ -83,9 +85,6 @@ end 'main'
 		let taken = recordsOf(first, past: past, tag: mxcpuRecSample)
 		let lost = lostTold(first, past: past)
 		let due = __Raw.loadWord(profile, offset: cpuProfileTickDueOffset)
-		var beside = Functions.create(2)
-		beside.push(__Raw.codeAddress("testWorker"))
-		beside.push(__Raw.codeAddress("testSleeper"))
 		let workerHits = samplesThrough(first, past: past, code: __Raw.codeAddress("testWorker"), beside: beside)
 		let sleeperHits = samplesThrough(first, past: past, code: __Raw.codeAddress("testSleeper"), beside: beside)
 		let externalHits = externalSamples(first, past: past)
@@ -107,17 +106,10 @@ end 'main'
 		return 0
 	end 'testSleeper'
 
-	function testWorker(profile Count, minNanos Count)
-		let now = monotonicNanos()
-		let until = __Raw.wrappingAdd(now, right: minNanos)
-		let deadline = __Raw.wrappingAdd(now, right: testTimeoutNanos)
-		var acc = 1 as Count
-		while monotonicNanos() < until or (__Raw.loadAcquire(profile, offset: cpuProfileWrittenOffset) <= mxcpuHeaderBytes and monotonicNanos() < deadline) 'work'
-			for _ in 0 upto 2000 'spin'
-				acc = __Raw.wrappingAdd(acc, right: 3)
-			end 'spin'
-		end 'work'
-		if acc == 0 then print("unreachable\n")
+	// The call past computesUntilSampled keeps its frame record.
+	function testWorker(beside Functions)
+		computesUntilSampled(__Raw.codeAddress("testWorker"), samples: testSamples, beside: beside)
+		_ = monotonicNanos()
 	end 'testWorker'
 
 	function externalSamples(first Count, past Count) returns Count

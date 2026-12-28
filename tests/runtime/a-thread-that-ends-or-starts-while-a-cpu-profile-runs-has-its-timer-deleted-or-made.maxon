@@ -28,11 +28,6 @@
 
 	let testLeast = 15 as Count
 
-	let testTurnNanos = 1000000 as Count
-
-	// testSampledNanos bounds the processor time of a round, within the runner's deadline.
-	let testSampledNanos = 5000000000 as Count
-
 	// What a round's green thread leaves of its thread: the context, the number and the timer's word.
 	let testContextOffset = 0 as Count
 
@@ -48,25 +43,13 @@
 	function testEndsComputing(g Count) returns Count
 		let words = greenArgument(g, index: 0)
 		_ = schedPin()
-		testSampled(__Raw.cpuProfileAddress())
+		computesUntilSampled(__Raw.codeAddress("testEndsComputing"), samples: testRoundSamples)
 		let context = __Raw.threadContext()
 		__Raw.storeWord(words, offset: testContextOffset, value: context)
 		__Raw.storeWord(words, offset: testNumberOffset, value: threadNumber(context))
 		__Raw.storeWord(words, offset: testTimerOffset, value: timerOf(context))
 		return 0
 	end 'testEndsComputing'
-
-	// testSampled computes until the round's samples have come.
-	function testSampled(profile Count)
-		let start = clockNanosOf(linuxClockThreadCpu)
-		let before = testTaken(profile)
-		let enough = __Raw.wrappingAdd(before, right: testRoundSamples)
-		while __Raw.wrappingSub(clockNanosOf(linuxClockThreadCpu), right: start) < testSampledNanos 'computes'
-			computeFor(testTurnNanos)
-			if testTaken(profile) >= enough then return
-		end 'computes'
-		panic("{testSampledNanos} ns of processor time brought the thread from {before} samples to {testTaken(profile)}, with {samplesTaken(profile)} of any thread and {samplesLostOf(profile)} lost")
-	end 'testSampled'
 
 	// testTaken is how many samples the profile has of the green threads.
 	function testTaken(profile Count) returns Count

@@ -11458,7 +11458,8 @@ writes the ring to a `.mxcpu` file (the `mxcpu` rows of `maxon-bin/backend/abi.t
   taken, and `lost:` stands beside them; the shares are of both, and the row `[lost samples]` is the part that has no place. The count is what the program knows of, and
   no upper bound. Not told are the periods of a thread that the system refused a timer, since `ITIMER_PROF` gives no count; and on macOS
   what a thread is still owed as the profile stops, and what it used before the ticker's first question about it and after the last: a period where the ticker comes in time, and up to a few tenths of a second
-  in a program held in the background. Nor is, on Linux, what a thread used since the kernel last looked at its clock, as the thread ends or the
+  in a program held in the background. So a thread there that ends before it has used a period has no sample of its time in calls and none lost, however many such threads
+  a program has; what it computes outside calls is sampled as chance has a tick find it. Nor is, on Linux, what a thread used since the kernel last looked at its clock, as the thread ends or the
   profile stops, so many short threads lose a little each: of 50 threads of 4 ms at 1000 samples a second, about 20 of 205 samples due.
 - **Work in step with the period is misjudged.** The samples of a thread are a fixed period apart on every system, so where a program repeats itself in that
   period, a whole part of it or a few times it, as a frame or a poll of 10 ms does at 100 samples a second, each sample falls on the same places: a function's share can be far

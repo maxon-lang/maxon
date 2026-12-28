@@ -16,9 +16,8 @@ let testWaveCount = 4 as Count
 
 let testWaves = 2 as Count
 
-let testWorkNanos = 50000000 as Count
-
-let testTimeoutNanos = 5000000000 as Count
+// The samples of any of a wave that each worker computes for, about 50 ms of the four side by side.
+let testSamples = 100 as Count
 
 function main() returns ExitCode
 	#if os(Windows)
@@ -35,7 +34,7 @@ end 'main'
 		let endedBefore = __Raw.loadAcquire(scheduler, offset: schedEndedThreadsOffset)
 		sourcedCpuProfileBegun(testPath, rate: testRate)
 		for _ in 0 upto testWaves 'waves'
-			let workers = lotStarted(__Raw.codeAddress("testBornWorker"), argument: testWorkNanos, count: testWaveCount)
+			let workers = lotStarted(__Raw.codeAddress("testBornWorker"), argument: 0, count: testWaveCount)
 			_ = lotAwaited(workers, count: testWaveCount)
 		end 'waves'
 		let endedAfter = __Raw.loadAcquire(scheduler, offset: schedEndedThreadsOffset)
@@ -58,22 +57,12 @@ end 'main'
 		_ = schedUnpin()
 	end 'testBirthAndExit'
 
-	// testBornWorker pins itself and returns pinned so its OS thread exits through endThread (leaveProfiles + clearThreadIdentity).
-	function testBornWorker(g Count) returns Count
-		let nanos = greenArgument(g, index: 0)
-		let profile = __Raw.cpuProfileAddress()
+	// testBornWorker pins itself, computes until its wave is sampled and returns pinned, so its OS thread exits through endThread (leaveProfiles
+	// and clearThreadIdentity).
+	function testBornWorker(_ Count) returns Count
 		_ = schedPin()
-		let writtenBefore = __Raw.loadAcquire(profile, offset: cpuProfileWrittenOffset)
-		let now = monotonicNanos()
-		let until = __Raw.wrappingAdd(now, right: nanos)
-		let deadline = __Raw.wrappingAdd(now, right: testTimeoutNanos)
-		var acc = 1 as Count
-		while monotonicNanos() < until or (__Raw.loadAcquire(profile, offset: cpuProfileWrittenOffset) == writtenBefore and monotonicNanos() < deadline) 'work'
-			for _ in 0 upto 1000 'spin'
-				acc = __Raw.wrappingAdd(acc, right: 5)
-			end 'spin'
-		end 'work'
-		if acc == 0 then print("unreachable\n")
+		computesUntilSampled(__Raw.codeAddress("testBornWorker"), samples: testSamples)
+		_ = monotonicNanos()
 		return 0
 	end 'testBornWorker'
 #endif

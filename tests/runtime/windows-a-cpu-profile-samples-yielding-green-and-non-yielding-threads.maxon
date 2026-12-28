@@ -14,9 +14,11 @@ let testPath = "win-green-and-noyield.mxcpu"
 
 let testRate = 500 as Count
 
-let testTargetSamples = 30 as Count
+// The samples of each of the two threads that main waits for.
+let testSamples = 15 as Count
 
-let testTimeoutNanos = 5000000000 as Count
+// testSampledNanos bounds that wait, within the runner's deadline.
+let testSampledNanos = 8000000000 as Count
 
 let testStopOffset = 0 as Count
 
@@ -43,13 +45,12 @@ end 'main'
 		_ = startTestThread(scheduler, code: __Raw.codeAddress("testNeverYields"), argument: words)
 		if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.wrappingAdd(words, right: testReadyOffset), was: unset), withinNanos: 2000000000) then panic("compute thread never started")
 		sourcedCpuProfileBegun(testPath, rate: testRate)
-		let deadline = __Raw.wrappingAdd(monotonicNanos(), right: testTimeoutNanos)
-		for _ in 0 upto testTargetSamples 'samples'
-			let now = monotonicNanos()
-			if now >= deadline then break 'samples'
-			let written = __Raw.loadAcquire(profile, offset: cpuProfileWrittenOffset)
-			if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.wrappingAdd(profile, right: cpuProfileWrittenOffset), was: written), withinNanos: __Raw.wrappingSub(deadline, right: now)) then break 'samples'
-		end 'samples'
+		var beside = Functions.create(2)
+		beside.push(__Raw.codeAddress("testYieldingGreen"))
+		beside.push(__Raw.codeAddress("testNeverYields"))
+		let deadline = eventDeadline(testSampledNanos)
+		testAwaitsSamples(profile, code: __Raw.codeAddress("testYieldingGreen"), beside: beside, deadline: deadline)
+		testAwaitsSamples(profile, code: __Raw.codeAddress("testNeverYields"), beside: beside, deadline: deadline)
 		var length as Count
 		let file = cpuProfileEnded(testPath, length: length)
 		__Raw.storeRelease(words, offset: testStopOffset, value: set)
@@ -60,9 +61,6 @@ end 'main'
 		let taken = recordsOf(first, past: past, tag: mxcpuRecSample)
 		let lost = lostTold(first, past: past)
 		let due = __Raw.loadWord(profile, offset: cpuProfileTickDueOffset)
-		var beside = Functions.create(2)
-		beside.push(__Raw.codeAddress("testYieldingGreen"))
-		beside.push(__Raw.codeAddress("testNeverYields"))
 		let yieldHits = samplesThrough(first, past: past, code: __Raw.codeAddress("testYieldingGreen"), beside: beside)
 		let spinHits = samplesThrough(first, past: past, code: __Raw.codeAddress("testNeverYields"), beside: beside)
 		reportIs("yielding green thread was sampled", ok: yieldHits > 0)
@@ -73,6 +71,19 @@ end 'main'
 		end 'diag'
 		fileRemoved(testPath)
 	end 'testGreenAndNoYield'
+
+	// testAwaitsSamples sleeps until the ring has testSamples through the function at code. Main does not compute meanwhile: on one processor it
+	// would leave the green thread that yields next to none of it.
+	function testAwaitsSamples(profile Count, code Count, beside Functions, deadline Count)
+		var written = ringWritten(profile)
+		var found = samplesThrough(ringRecords(profile), past: ringPast(profile), code: code, beside: beside)
+		while found < testSamples 'samples'
+			let now = monotonicNanos()
+			if now >= deadline or not lookUntil(UnsignalledState.storedAtNoCall(__Raw.wrappingAdd(profile, right: cpuProfileWrittenOffset), was: written), withinNanos: __Raw.wrappingSub(deadline, right: now)) then panic("{found} of {testSamples} samples came, where the profile has {samplesTaken(profile)} and {samplesLostOf(profile)} lost")
+			written = ringWritten(profile)
+			found = samplesThrough(ringRecords(profile), past: ringPast(profile), code: code, beside: beside)
+		end 'samples'
+	end 'testAwaitsSamples'
 
 	function testYieldingGreen(g Count) returns Count
 		let words = greenArgument(g, index: 0)

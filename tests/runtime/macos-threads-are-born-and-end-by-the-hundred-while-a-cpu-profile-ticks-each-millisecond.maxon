@@ -1,5 +1,6 @@
 // Threads end and start, on the records of those that ended, beside a ticker of a CPU profile on macOS that looks at each of them a thousand
-// times a second: a signal or a question for a thread that has ended would end the program.
+// times a second: a signal or a question for a thread that has ended would end the program. Most end before a tick is sure to find them; one of each
+// round computes on until it is sampled.
 // with: runtime/cpuprofiles
 // with: runtime/looks
 // with: runtime/lots
@@ -11,7 +12,7 @@
 // deadline-ms: 60000
 //> the green threads that ended with their threads: 600
 //> as many threads ended: yes
-//> some were sampled: yes
+//> some were sampled in each round: yes
 
 let testPath = "born.mxcpu"
 
@@ -47,14 +48,15 @@ end 'main'
 		reportIs("as many threads ended", ok: __Raw.loadAcquire(ended, offset: 0) == testRounds * testLot)
 		var length as Count
 		let file = cpuProfileEnded(testPath, length: length)
-		reportIs("some were sampled", ok: samplesThrough(__Raw.wrappingAdd(file, right: mxcpuHeaderBytes), past: __Raw.wrappingAdd(file, right: length), code: __Raw.codeAddress("testEnds")) > 0)
+		reportIs("some were sampled in each round", ok: samplesThrough(__Raw.wrappingAdd(file, right: mxcpuHeaderBytes), past: __Raw.wrappingAdd(file, right: length), code: __Raw.codeAddress("testEnds")) >= testRounds)
 		_ = schedUnpin()
 		fileRemoved(testPath)
 	end 'testBorn'
 
-	// testEnds computes for a part of a tick, and ends pinned, as its thread does then.
+	// testEnds computes for a part of a tick, the first of each round once a sample of one of them has come, and ends pinned, as its thread does then.
 	function testEnds(g Count) returns Count
 		_ = schedPin()
+		if greenArgument(g, index: 1) == 1 then computesUntilSampled(__Raw.codeAddress("testEnds"), samples: 1)
 		let until = __Raw.wrappingAdd(monotonicNanos(), right: testNanos)
 		while monotonicNanos() < until 'computes'
 			procyield(100)
