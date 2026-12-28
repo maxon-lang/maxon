@@ -25,75 +25,73 @@ function kernelRig(input ByteArray, seed ir.Word) returns Machine
 end 'kernelRig'
 
 // The calls a test makes on the rig, and what it reads of them.
-extension Machine
-	function call(mutates self, number Count, args Words) returns Count
-		return answerOf(self.outcomeOfCall(number, args: args))
-	end 'call'
+function callOn(mutates m Machine, number Count, args Words) returns Count
+	return answerOf(m.outcomeOfCall(number, args: args))
+end 'callOn'
 
-	// waitOf is the wait of a call that waits, which the rig's thread then waits in.
-	function waitOf(mutates self, number Count, args Words) returns Wait
-		let made = self.outcomeOfCall(number, args: args)
-		let wait = match made 'outcome'
-			blocked(wait) gives wait.clone()
-			returned or
-			exited or
-			threadEnded or
-			signalled or
-			restored or
-			gap gives panic("the call does not wait: it {outcomeText(made)}")
-		end 'outcome'
-		thread.state = ThreadState.blocked(wait.clone())
-		return wait
-	end 'waitOf'
+// waitBegun is the wait of a call that waits, which the rig's thread then waits in.
+function waitBegun(mutates m Machine, number Count, args Words) returns Wait
+	let made = m.outcomeOfCall(number, args: args)
+	let wait = match made 'outcome'
+		blocked(wait) gives wait.clone()
+		returned or
+		exited or
+		threadEnded or
+		signalled or
+		restored or
+		gap gives panic("the call does not wait: it {outcomeText(made)}")
+	end 'outcome'
+	m.thread.state = ThreadState.blocked(wait.clone())
+	return wait
+end 'waitBegun'
 
-	// clockOf is what clock_gettime of a clock reads, in nanoseconds.
-	function clockOf(mutates self, clock Count) returns Count
-		if self.call(linuxSysClockGettime, args: [clock, scratch] as Words) != 0 then panic("clock_gettime of the clock {clock} failed")
-		return try self.storedWord(scratch) * nanosPerSecond + self.storedWord(scratch + 8) otherwise panic("a reading past a word")
-	end 'clockOf'
+// clockOf is what clock_gettime of a clock reads, in nanoseconds.
+function clockOf(mutates m Machine, clock Count) returns Count
+	if callOn(m, number: linuxSysClockGettime, args: [clock, scratch] as Words) != 0 then panic("clock_gettime of the clock {clock} failed")
+	return try storedWord(m, address: scratch) * nanosPerSecond + storedWord(m, address: scratch + 8) otherwise panic("a reading past a word")
+end 'clockOf'
 
-	function failedWith(mutates self, number Count, args Words) returns Count
-		return ir.wrapSub(0, b: self.call(number, args: args))
-	end 'failedWith'
+function failedWith(mutates m Machine, number Count, args Words) returns Count
+	return ir.wrapSub(0, b: callOn(m, number: number, args: args))
+end 'failedWith'
 
-	function metGap(mutates self, number Count, args Words) returns Gap
-		let made = self.outcomeOfCall(number, args: args)
-		return match made 'outcome'
-			gap(gap) gives gap.clone()
-			returned or
-			blocked or
-			exited or
-			threadEnded or
-			signalled or
-			restored gives panic("the call is no gap: it {outcomeText(made)}")
-		end 'outcome'
-	end 'metGap'
+function metGap(mutates m Machine, number Count, args Words) returns Gap
+	let made = m.outcomeOfCall(number, args: args)
+	return match made 'outcome'
+		gap(gap) gives gap.clone()
+		returned or
+		blocked or
+		exited or
+		threadEnded or
+		signalled or
+		restored gives panic("the call is no gap: it {outcomeText(made)}")
+	end 'outcome'
+end 'metGap'
 
-	function put(mutates self, address Count, text ByteArray)
-		try memory.writeBytes(address, bytes: text) otherwise panic("a write to the scratch page faulted")
-	end 'put'
+function putBytes(mutates m Machine, address Count, text ByteArray)
+	try m.memory.writeBytes(address, bytes: text) otherwise panic("a write to the scratch page faulted")
+end 'putBytes'
 
-	function putWords(mutates self, address Count, words Words)
-		try memory.storeWords(address, words: words) otherwise panic("a store to the scratch page faulted")
-	end 'putWords'
+function putWords(mutates m Machine, address Count, words Words)
+	try m.memory.storeWords(address, words: words) otherwise panic("a store to the scratch page faulted")
+end 'putWords'
 
-	function storedText(mutates self, address Count, count Count) returns String
-		return String.from(try memory.readBytes(address, count: count) otherwise panic("a read of the scratch page faulted"))
-	end 'storedText'
+function storedText(mutates m Machine, address Count, count Count) returns String
+	return String.from(try m.memory.readBytes(address, count: count) otherwise panic("a read of the scratch page faulted"))
+end 'storedText'
 
-	function storedWord(mutates self, address Count) returns Count
-		return try memory.loadWord(address, width: ir.RawWidth.width64) otherwise panic("a load of the scratch page faulted")
-	end 'storedWord'
-end 'Machine'
+function storedWord(mutates m Machine, address Count) returns Count
+	return try m.memory.loadWord(address, width: ir.RawWidth.width64) otherwise panic("a load of the scratch page faulted")
+end 'storedWord'
 
 test 'a write to standard output or error is kept, and a write to an fd the table has not made is a gap'
 	var m = kernelRig(ByteArray.create(0), seed: 0)
-	m.put(scratch, text: b"hi\n")
-	let toOutput = m.call(linuxSysWrite, args: [1, scratch, 3] as Words)
-	let toError = m.call(linuxSysWrite, args: [2, scratch, 2] as Words)
+	putBytes(m, address: scratch, text: b"hi\n")
+	let toOutput = callOn(m, number: linuxSysWrite, args: [1, scratch, 3] as Words)
+	let toError = callOn(m, number: linuxSysWrite, args: [2, scratch, 2] as Words)
 	Expect.equal(toOutput + toError, expected: 5)
-	Expect.isTrue(m.metGap(linuxSysWrite, args: [3, scratch, 2] as Words).kind == GapKind.files, message: "an fd the table never held is a file the model has no answer for")
-	Expect.equal(m.failedWith(linuxSysWrite, args: [1, 0x1000, 2] as Words), expected: linuxEfault)
+	Expect.isTrue(metGap(m, number: linuxSysWrite, args: [3, scratch, 2] as Words).kind == GapKind.files, message: "an fd the table never held is a file the model has no answer for")
+	Expect.equal(failedWith(m, number: linuxSysWrite, args: [1, 0x1000, 2] as Words), expected: linuxEfault)
 	Expect.equal(String.from(m.kernel.stdout), expected: "hi\n")
 	Expect.equal(String.from(m.kernel.stderr), expected: "hi")
 end 'a write to standard output or error is kept, and a write to an fd the table has not made is a gap'
@@ -103,111 +101,111 @@ test 'a read of standard input gives the bytes it was given and then nothing'
 	let reads = [[2, scratch], [8, scratch + 8], [8, scratch + 16]] as Array with Words
 	let expected = [2, 1, 0] as Words
 	for (at, read) in reads.enumerated() 'reads'
-		Expect.equal(m.call(linuxSysRead, args: [0, try read.get(1) otherwise panic("a read without an address"), try read.get(0) otherwise panic("a read without a count")] as Words), expected: try expected.get(at) otherwise panic("a read without an expected count"))
+		Expect.equal(callOn(m, number: linuxSysRead, args: [0, try read.get(1) otherwise panic("a read without an address"), try read.get(0) otherwise panic("a read without a count")] as Words), expected: try expected.get(at) otherwise panic("a read without an expected count"))
 	end 'reads'
-	Expect.equal(m.failedWith(linuxSysRead, args: [1, scratch, 8] as Words), expected: linuxEbadf)
-	Expect.equal(m.storedWord(scratch + 8) and 0xff, expected: 99)
+	Expect.equal(failedWith(m, number: linuxSysRead, args: [1, scratch, 8] as Words), expected: linuxEbadf)
+	Expect.equal(storedWord(m, address: scratch + 8) and 0xff, expected: 99)
 end 'a read of standard input gives the bytes it was given and then nothing'
 
 test 'a call the kernel has no answer for is a gap that names the call'
 	var m = kernelRig(ByteArray.create(0), seed: 0)
 	let none = Words.create(0)
-	let socket = m.metGap(linuxSysSocket, args: none)
+	let socket = metGap(m, number: linuxSysSocket, args: none)
 	Expect.equal(socket.what, expected: "socket, of the part sockets")
 	Expect.isTrue(socket.kind == GapKind.files, message: "a socket is a file")
-	let execve = m.metGap(linuxSysExecve, args: none)
+	let execve = metGap(m, number: linuxSysExecve, args: none)
 	Expect.equal(execve.what, expected: "execve, of the part processes")
 	Expect.isTrue(execve.kind == GapKind.processes, message: "an execve is a process")
-	let unknown = m.metGap(9999, args: none)
+	let unknown = metGap(m, number: 9999, args: none)
 	Expect.equal(unknown.what, expected: "system call 9999")
 	Expect.isTrue(unknown.kind == GapKind.unmodelled, message: "a call the model has no meaning for is no kind of gap that a directive names")
 end 'a call the kernel has no answer for is a gap that names the call'
 
 test 'a reserve with no access is mapped read-write in place and its guard faults'
 	var m = kernelRig(ByteArray.create(0), seed: 0)
-	let reserve = m.call(linuxSysMmap, args: [0, 0x10000000, linuxProtNone, linuxMapAnonPrivate or linuxMapNoReserve, noFile, 0] as Words)
+	let reserve = callOn(m, number: linuxSysMmap, args: [0, 0x10000000, linuxProtNone, linuxMapAnonPrivate or linuxMapNoReserve, noFile, 0] as Words)
 	let fixed = linuxMapAnonPrivate or linuxMapFixed
-	Expect.equal(m.call(linuxSysMmap, args: [reserve + linuxPageBytes, 2 * linuxPageBytes, linuxProtReadWrite, fixed, noFile, 0] as Words), expected: reserve + linuxPageBytes)
+	Expect.equal(callOn(m, number: linuxSysMmap, args: [reserve + linuxPageBytes, 2 * linuxPageBytes, linuxProtReadWrite, fixed, noFile, 0] as Words), expected: reserve + linuxPageBytes)
 	store64(m.memory, address: reserve + linuxPageBytes, value: 5)
 	expectWriteFault(m.memory, address: reserve, width: ir.RawWidth.width64, what: "a store to the guard page")
 end 'a reserve with no access is mapped read-write in place and its guard faults'
 
 test 'an anonymous mapping of no address is zero, a file mapping is a gap, and a length of none is refused'
 	var m = kernelRig(ByteArray.create(0), seed: 0)
-	let address = m.call(linuxSysMmap, args: [0, 100, linuxProtReadWrite, linuxMapAnonPrivate, noFile, 0] as Words)
+	let address = callOn(m, number: linuxSysMmap, args: [0, 100, linuxProtReadWrite, linuxMapAnonPrivate, noFile, 0] as Words)
 	Expect.equal(address, expected: mmapCeiling - linuxPageBytes)
-	Expect.equal(m.storedWord(address + 8), expected: 0)
-	let file = m.metGap(linuxSysMmap, args: [0, 100, linuxProtReadWrite, linuxMapPrivate, 3, 0] as Words)
+	Expect.equal(storedWord(m, address: address + 8), expected: 0)
+	let file = metGap(m, number: linuxSysMmap, args: [0, 100, linuxProtReadWrite, linuxMapPrivate, 3, 0] as Words)
 	Expect.isTrue(file.kind == GapKind.files, message: "a mapping of a file is a file")
 	Expect.equal(file.what, expected: "mmap of a file")
-	Expect.equal(m.failedWith(linuxSysMmap, args: [0, 0, linuxProtReadWrite, linuxMapAnonPrivate, noFile, 0] as Words), expected: linuxEinval)
+	Expect.equal(failedWith(m, number: linuxSysMmap, args: [0, 0, linuxProtReadWrite, linuxMapAnonPrivate, noFile, 0] as Words), expected: linuxEinval)
 end 'an anonymous mapping of no address is zero, a file mapping is a gap, and a length of none is refused'
 
 test 'madvise DONTNEED zeroes the pages, other known advice changes nothing and unknown advice is a gap'
 	var m = kernelRig(ByteArray.create(0), seed: 0)
 	store64(m.memory, address: scratch + 8, value: 7)
-	Expect.equal(m.call(linuxSysMadvise, args: [scratch, linuxPageBytes, linuxMadvFree] as Words), expected: 0)
-	Expect.equal(m.storedWord(scratch + 8), expected: 7)
-	Expect.equal(m.call(linuxSysMadvise, args: [scratch, linuxPageBytes, linuxMadvDontNeed] as Words), expected: 0)
-	Expect.equal(m.storedWord(scratch + 8), expected: 0)
-	Expect.equal(m.metGap(linuxSysMadvise, args: [scratch, linuxPageBytes, 99] as Words).what, expected: "madvise with the advice 99")
-	Expect.equal(m.failedWith(linuxSysMadvise, args: [scratch + 8 * linuxPageBytes, linuxPageBytes, linuxMadvDontNeed] as Words), expected: linuxEnomem)
+	Expect.equal(callOn(m, number: linuxSysMadvise, args: [scratch, linuxPageBytes, linuxMadvFree] as Words), expected: 0)
+	Expect.equal(storedWord(m, address: scratch + 8), expected: 7)
+	Expect.equal(callOn(m, number: linuxSysMadvise, args: [scratch, linuxPageBytes, linuxMadvDontNeed] as Words), expected: 0)
+	Expect.equal(storedWord(m, address: scratch + 8), expected: 0)
+	Expect.equal(metGap(m, number: linuxSysMadvise, args: [scratch, linuxPageBytes, 99] as Words).what, expected: "madvise with the advice 99")
+	Expect.equal(failedWith(m, number: linuxSysMadvise, args: [scratch + 8 * linuxPageBytes, linuxPageBytes, linuxMadvDontNeed] as Words), expected: linuxEnomem)
 end 'madvise DONTNEED zeroes the pages, other known advice changes nothing and unknown advice is a gap'
 
 test 'a page that munmap took faults'
 	var m = kernelRig(ByteArray.create(0), seed: 0)
-	Expect.equal(m.call(linuxSysMunmap, args: [scratch + linuxPageBytes, linuxPageBytes] as Words), expected: 0)
+	Expect.equal(callOn(m, number: linuxSysMunmap, args: [scratch + linuxPageBytes, linuxPageBytes] as Words), expected: 0)
 	expectReadFault(m.memory, address: scratch + linuxPageBytes, what: "a load of an unmapped page")
 end 'a page that munmap took faults'
 
 test 'mprotect of a range with a hole is refused and of a mapped range is taken'
 	var m = kernelRig(ByteArray.create(0), seed: 0)
-	let taken = m.call(linuxSysMprotect, args: [scratch, linuxPageBytes, linuxProtRead] as Words)
+	let taken = callOn(m, number: linuxSysMprotect, args: [scratch, linuxPageBytes, linuxProtRead] as Words)
 	Expect.equal(taken, expected: 0)
-	Expect.equal(m.failedWith(linuxSysMprotect, args: [scratch, 8 * linuxPageBytes, linuxProtRead] as Words), expected: linuxEnomem)
+	Expect.equal(failedWith(m, number: linuxSysMprotect, args: [scratch, 8 * linuxPageBytes, linuxProtRead] as Words), expected: linuxEnomem)
 	expectWriteFault(m.memory, address: scratch, width: ir.RawWidth.width8, what: "a store to a read-only page")
 end 'mprotect of a range with a hole is refused and of a mapped range is taken'
 
 test 'fstat of a standard stream is a FIFO and of another fd is refused, and fcntl of an fd the table has not made is a gap'
 	var m = kernelRig(ByteArray.create(0), seed: 0)
-	Expect.equal(m.call(linuxSysFstat, args: [1, scratch] as Words), expected: 0)
+	Expect.equal(callOn(m, number: linuxSysFstat, args: [1, scratch] as Words), expected: 0)
 	let mode = try m.memory.loadWord(scratch + linuxStatModeOffset, width: ir.RawWidth.width32) otherwise panic("a load of the scratch page faulted")
 	Expect.equal(mode and fileTypeBits, expected: linuxModeFifo)
-	Expect.equal(m.failedWith(linuxSysFstat, args: [5, scratch] as Words), expected: linuxEbadf)
-	Expect.equal(m.call(linuxSysFcntl, args: [1, linuxFcntlGetDescriptorFlags, 0] as Words), expected: 0)
-	Expect.isTrue(m.metGap(linuxSysFcntl, args: [4, linuxFcntlGetDescriptorFlags, 0] as Words).kind == GapKind.files, message: "an fd the table never held is a file the model has no answer for")
+	Expect.equal(failedWith(m, number: linuxSysFstat, args: [5, scratch] as Words), expected: linuxEbadf)
+	Expect.equal(callOn(m, number: linuxSysFcntl, args: [1, linuxFcntlGetDescriptorFlags, 0] as Words), expected: 0)
+	Expect.isTrue(metGap(m, number: linuxSysFcntl, args: [4, linuxFcntlGetDescriptorFlags, 0] as Words).kind == GapKind.files, message: "an fd the table never held is a file the model has no answer for")
 end 'fstat of a standard stream is a FIFO and of another fd is refused, and fcntl of an fd the table has not made is a gap'
 
 // affinityOf is the mask of processors that sched_getaffinity gives.
 function affinityOf(mutates m Machine) returns Count
-	if m.call(linuxSysSchedGetaffinity, args: [0, 128, scratch] as Words) != affinityBytes then panic("sched_getaffinity gave no mask of its size")
-	return m.storedWord(scratch)
+	if callOn(m, number: linuxSysSchedGetaffinity, args: [0, 128, scratch] as Words) != affinityBytes then panic("sched_getaffinity gave no mask of its size")
+	return storedWord(m, address: scratch)
 end 'affinityOf'
 
 test 'a limit, the processors and the process ids are the model fixed ones'
 	var m = kernelRig(ByteArray.create(0), seed: 0)
-	Expect.equal(m.call(linuxSysPrlimit64, args: [0, linuxRlimitNofile, 0, scratch] as Words), expected: 0)
-	Expect.equal(m.storedWord(scratch), expected: fileLimitSoft)
-	Expect.equal(m.storedWord(scratch + 8), expected: fileLimitHard)
+	Expect.equal(callOn(m, number: linuxSysPrlimit64, args: [0, linuxRlimitNofile, 0, scratch] as Words), expected: 0)
+	Expect.equal(storedWord(m, address: scratch), expected: fileLimitSoft)
+	Expect.equal(storedWord(m, address: scratch + 8), expected: fileLimitHard)
 	Expect.equal(affinityOf(m), expected: 1)
 	var three = ProcessorChoices.empty()
 	_ = three.add(3)
 	m.scheduler = Search.make(interp.seedOf(1), strategy: Strategy.random(37), knobs: Knobs.make(false, spuriousFutex: false, spuriousEpoll: false, signalDelay: false, preemption: false), processors: three)
 	Expect.equal(affinityOf(m), expected: 7)
-	Expect.equal(m.failedWith(linuxSysSchedGetaffinity, args: [0, 4, scratch] as Words), expected: linuxEinval)
-	Expect.equal(m.call(linuxSysGetpid, args: Words.create(0)), expected: modelProcessId)
-	Expect.equal(m.call(linuxSysGettid, args: Words.create(0)), expected: modelProcessId)
+	Expect.equal(failedWith(m, number: linuxSysSchedGetaffinity, args: [0, 4, scratch] as Words), expected: linuxEinval)
+	Expect.equal(callOn(m, number: linuxSysGetpid, args: Words.create(0)), expected: modelProcessId)
+	Expect.equal(callOn(m, number: linuxSysGettid, args: Words.create(0)), expected: modelProcessId)
 end 'a limit, the processors and the process ids are the model fixed ones'
 
 test 'uname names the model as its system, which a test of the runtime asks, and faults where it cannot write'
 	var m = kernelRig(ByteArray.create(0), seed: 0)
-	Expect.equal(m.call(linuxSysUname, args: [scratch] as Words), expected: 0)
+	Expect.equal(callOn(m, number: linuxSysUname, args: [scratch] as Words), expected: 0)
 	let sysname = ir.modelSysname.toByteArray().count()
-	Expect.equal(m.storedText(scratch, count: sysname), expected: ir.modelSysname)
+	Expect.equal(storedText(m, address: scratch, count: sysname), expected: ir.modelSysname)
 	let terminator = try m.memory.loadWord(scratch + sysname, width: ir.RawWidth.width8) otherwise panic("a load of the scratch page faulted")
 	Expect.equal(terminator, expected: 0)
-	Expect.equal(m.storedText(scratch + linuxUtsnameNodenameOffset, count: modelNodename.toByteArray().count()), expected: modelNodename)
-	Expect.equal(m.failedWith(linuxSysUname, args: [0x1000] as Words), expected: linuxEfault)
+	Expect.equal(storedText(m, address: scratch + linuxUtsnameNodenameOffset, count: modelNodename.toByteArray().count()), expected: modelNodename)
+	Expect.equal(failedWith(m, number: linuxSysUname, args: [0x1000] as Words), expected: linuxEfault)
 end 'uname names the model as its system, which a test of the runtime asks, and faults where it cannot write'
 
 test 'a limit of the address space refuses a map that would grow it past the limit'
@@ -215,14 +213,14 @@ test 'a limit of the address space refuses a map that would grow it past the lim
 	let anonymous = linuxMapPrivate or linuxMapAnonymous
 	let page = [0, linuxPageBytes, linuxProtReadWrite, anonymous, noFile, 0] as Words
 	let newLimit = scratch + 64
-	Expect.equal(m.call(linuxSysPrlimit64, args: [0, linuxRlimitAs, 0, scratch] as Words), expected: 0)
-	Expect.equal(m.storedWord(scratch), expected: linuxRlimitInfinity)
-	Expect.isTrue(m.call(linuxSysMmap, args: page) > 0, message: "a map under no limit is given")
-	m.putWords(newLimit, words: [0, 0] as Words)
-	Expect.equal(m.call(linuxSysPrlimit64, args: [0, linuxRlimitAs, newLimit, 0] as Words), expected: 0)
-	Expect.equal(m.failedWith(linuxSysMmap, args: page), expected: linuxEnomem)
-	Expect.equal(m.call(linuxSysPrlimit64, args: [0, linuxRlimitAs, 0, scratch] as Words), expected: 0)
-	Expect.equal(m.storedWord(scratch), expected: 0)
+	Expect.equal(callOn(m, number: linuxSysPrlimit64, args: [0, linuxRlimitAs, 0, scratch] as Words), expected: 0)
+	Expect.equal(storedWord(m, address: scratch), expected: linuxRlimitInfinity)
+	Expect.isTrue(callOn(m, number: linuxSysMmap, args: page) > 0, message: "a map under no limit is given")
+	putWords(m, address: newLimit, words: [0, 0] as Words)
+	Expect.equal(callOn(m, number: linuxSysPrlimit64, args: [0, linuxRlimitAs, newLimit, 0] as Words), expected: 0)
+	Expect.equal(failedWith(m, number: linuxSysMmap, args: page), expected: linuxEnomem)
+	Expect.equal(callOn(m, number: linuxSysPrlimit64, args: [0, linuxRlimitAs, 0, scratch] as Words), expected: 0)
+	Expect.equal(storedWord(m, address: scratch), expected: 0)
 end 'a limit of the address space refuses a map that would grow it past the limit'
 
 test 'getrandom gives the bytes that the seed names'
@@ -230,19 +228,19 @@ test 'getrandom gives the bytes that the seed names'
 	var again = kernelRig(ByteArray.create(0), seed: 7)
 	var other = kernelRig(ByteArray.create(0), seed: 8)
 	let draw = [scratch, 16, 0] as Words
-	Expect.equal(first.call(linuxSysGetrandom, args: draw), expected: 16)
-	_ = again.call(linuxSysGetrandom, args: draw)
-	_ = other.call(linuxSysGetrandom, args: draw)
-	Expect.equal(again.storedWord(scratch), expected: first.storedWord(scratch))
-	Expect.isTrue(other.storedWord(scratch) != first.storedWord(scratch), message: "another seed draws other bytes")
-	Expect.equal(first.failedWith(linuxSysGetrandom, args: [scratch, 16, 0x80] as Words), expected: linuxEinval)
+	Expect.equal(callOn(first, number: linuxSysGetrandom, args: draw), expected: 16)
+	_ = callOn(again, number: linuxSysGetrandom, args: draw)
+	_ = callOn(other, number: linuxSysGetrandom, args: draw)
+	Expect.equal(storedWord(again, address: scratch), expected: storedWord(first, address: scratch))
+	Expect.isTrue(storedWord(other, address: scratch) != storedWord(first, address: scratch), message: "another seed draws other bytes")
+	Expect.equal(failedWith(first, number: linuxSysGetrandom, args: [scratch, 16, 0x80] as Words), expected: linuxEinval)
 end 'getrandom gives the bytes that the seed names'
 
 test 'a sleep waits until the clock reaches its end, and the CPU clock of a thread is its own steps'
 	var m = kernelRig(ByteArray.create(0), seed: 0)
 	m.kernel.clock.tick()
-	m.putWords(scratch + 32, words: [2, 500] as Words)
-	let wait = m.waitOf(linuxSysNanosleep, args: [scratch + 32, 0] as Words)
+	putWords(m, address: scratch + 32, words: [2, 500] as Words)
+	let wait = waitBegun(m, number: linuxSysNanosleep, args: [scratch + 32, 0] as Words)
 	let sleepEnd = stepNanos + 2000000500
 	Expect.isTrue(wait.deadline.holds(sleepEnd), message: "the sleep ends {wait.deadline.clone().unwrap()}, not {sleepEnd}")
 	Expect.isTrue(wait.restart == RestartRule.restartBlock, message: "a sleep a signal breaks does not fail with EINTR after a handler and wait on to its end after none")
@@ -251,11 +249,11 @@ test 'a sleep waits until the clock reaches its end, and the CPU clock of a thre
 	m.thread.timeUp(sleepEnd)
 	Expect.isTrue(m.thread.runnable(), message: "the sleep ends at its end")
 	Expect.equal(m.thread.regs.word(syscallResult()), expected: 0)
-	m.putWords(scratch + 32, words: [0, nanosPerSecond] as Words)
-	Expect.equal(m.failedWith(linuxSysNanosleep, args: [scratch + 32, 0] as Words), expected: linuxEinval)
+	putWords(m, address: scratch + 32, words: [0, nanosPerSecond] as Words)
+	Expect.equal(failedWith(m, number: linuxSysNanosleep, args: [scratch + 32, 0] as Words), expected: linuxEinval)
 	m.thread.steps = 3
-	Expect.equal(m.clockOf(linuxClockThreadCpu), expected: 3 * stepNanos)
-	Expect.equal(m.clockOf(linuxClockMonotonic), expected: monotonicStartNanos + stepNanos)
+	Expect.equal(clockOf(m, clock: linuxClockThreadCpu), expected: 3 * stepNanos)
+	Expect.equal(clockOf(m, clock: linuxClockMonotonic), expected: monotonicStartNanos + stepNanos)
 end 'a sleep waits until the clock reaches its end, and the CPU clock of a thread is its own steps'
 
 test 'exit_group ends the process by the low byte of its code'
@@ -273,11 +271,11 @@ end 'exit_group ends the process by the low byte of its code'
 
 test 'a futex wait whose word holds another value is EAGAIN, and one that holds it waits until its timeout'
 	var m = kernelRig(ByteArray.create(0), seed: 0)
-	m.putWords(scratch, words: [0x500000007] as Words)
+	putWords(m, address: scratch, words: [0x500000007] as Words)
 	Expect.equal(answerOf(m.futexWaitCall([scratch, linuxFutexWait or linuxFutexPrivateFlag, 8, 0] as Words)), expected: ir.wrapSub(0, b: linuxEagain))
 	Expect.equal(answerOf(m.futexWaitCall([scratch + 2, linuxFutexWait, 7, 0] as Words)), expected: ir.wrapSub(0, b: linuxEinval))
 	m.kernel.clock.tick()
-	m.putWords(scratch + 64, words: [1, 5] as Words)
+	putWords(m, address: scratch + 64, words: [1, 5] as Words)
 	let made = m.futexWaitCall([scratch, linuxFutexWait, 0xffffffff00000007, scratch + 64] as Words)
 	match made 'waits'
 		blocked(wait) then m.thread.state = ThreadState.blocked(wait.clone())
@@ -323,75 +321,73 @@ end 'outcomeText'
 
 test 'the thread pointer and the alternate stack are recorded'
 	var m = kernelRig(ByteArray.create(0), seed: 0)
-	Expect.equal(m.call(linuxSysArchPrctl, args: [linuxArchSetFs, 0x7000] as Words), expected: 0)
+	Expect.equal(callOn(m, number: linuxSysArchPrctl, args: [linuxArchSetFs, 0x7000] as Words), expected: 0)
 	Expect.equal(m.thread.threadPointer, expected: 0x7000)
-	Expect.equal(m.call(linuxSysSigaltstack, args: [0, scratch] as Words), expected: 0)
-	Expect.equal(m.storedWord(scratch + linuxStackFlagsOffset), expected: linuxStackDisabled)
-	m.putWords(scratch + 64, words: [0x9000, 0, 0x8000] as Words)
-	Expect.equal(m.call(linuxSysSigaltstack, args: [scratch + 64, 0] as Words), expected: 0)
-	Expect.equal(m.call(linuxSysSigaltstack, args: [0, scratch] as Words), expected: 0)
-	Expect.equal(m.storedWord(scratch + linuxStackSizeOffset), expected: 0x8000)
+	Expect.equal(callOn(m, number: linuxSysSigaltstack, args: [0, scratch] as Words), expected: 0)
+	Expect.equal(storedWord(m, address: scratch + linuxStackFlagsOffset), expected: linuxStackDisabled)
+	putWords(m, address: scratch + 64, words: [0x9000, 0, 0x8000] as Words)
+	Expect.equal(callOn(m, number: linuxSysSigaltstack, args: [scratch + 64, 0] as Words), expected: 0)
+	Expect.equal(callOn(m, number: linuxSysSigaltstack, args: [0, scratch] as Words), expected: 0)
+	Expect.equal(storedWord(m, address: scratch + linuxStackSizeOffset), expected: 0x8000)
 end 'the thread pointer and the alternate stack are recorded'
 
 test 'the action of a signal and the mask of the thread are recorded'
 	var m = kernelRig(ByteArray.create(0), seed: 0)
 	let size = linuxSignalMaskBytes
-	m.putWords(scratch + 128, words: [0x1234, 4, 0x5678, 0] as Words)
-	Expect.equal(m.call(linuxSysRtSigaction, args: [11, scratch + 128, 0, size] as Words), expected: 0)
+	putWords(m, address: scratch + 128, words: [0x1234, 4, 0x5678, 0] as Words)
+	Expect.equal(callOn(m, number: linuxSysRtSigaction, args: [11, scratch + 128, 0, size] as Words), expected: 0)
 	Expect.equal(m.kernel.action(11).handler, expected: 0x1234)
 	Expect.equal(m.kernel.action(11).restorer, expected: 0x5678)
-	Expect.equal(m.call(linuxSysRtSigaction, args: [11, 0, scratch + 192, size] as Words), expected: 0)
-	Expect.equal(m.storedWord(scratch + 192), expected: 0x1234)
-	Expect.equal(m.failedWith(linuxSysRtSigaction, args: [9, scratch + 128, 0, size] as Words), expected: linuxEinval)
-	Expect.equal(m.failedWith(linuxSysRtSigaction, args: [11, 0, 0, 4] as Words), expected: linuxEinval)
-	m.putWords(scratch + 256, words: [6] as Words)
-	Expect.equal(m.call(linuxSysRtSigprocmask, args: [linuxSigBlock, scratch + 256, 0, size] as Words), expected: 0)
-	Expect.equal(m.call(linuxSysRtSigprocmask, args: [linuxSigBlock, 0, scratch + 264, size] as Words), expected: 0)
-	Expect.equal(m.storedWord(scratch + 264), expected: 6)
+	Expect.equal(callOn(m, number: linuxSysRtSigaction, args: [11, 0, scratch + 192, size] as Words), expected: 0)
+	Expect.equal(storedWord(m, address: scratch + 192), expected: 0x1234)
+	Expect.equal(failedWith(m, number: linuxSysRtSigaction, args: [9, scratch + 128, 0, size] as Words), expected: linuxEinval)
+	Expect.equal(failedWith(m, number: linuxSysRtSigaction, args: [11, 0, 0, 4] as Words), expected: linuxEinval)
+	putWords(m, address: scratch + 256, words: [6] as Words)
+	Expect.equal(callOn(m, number: linuxSysRtSigprocmask, args: [linuxSigBlock, scratch + 256, 0, size] as Words), expected: 0)
+	Expect.equal(callOn(m, number: linuxSysRtSigprocmask, args: [linuxSigBlock, 0, scratch + 264, size] as Words), expected: 0)
+	Expect.equal(storedWord(m, address: scratch + 264), expected: 6)
 end 'the action of a signal and the mask of the thread are recorded'
 
 // What the rig is asked, written at scratch: a stack_t for sigaltstack, and the hard limit of a core file for prlimit64.
-extension Machine
-	function newStack(mutates self, flags Count, size Count) returns Words
-		self.putWords(scratch, words: [0x9000, flags, size] as Words)
-		return [scratch, 0] as Words
-	end 'newStack'
+function newStack(mutates m Machine, flags Count, size Count) returns Words
+	putWords(m, address: scratch, words: [0x9000, flags, size] as Words)
+	return [scratch, 0] as Words
+end 'newStack'
 
-	function newCoreLimit(mutates self, hard Count) returns Words
-		self.putWords(scratch, words: [0, hard] as Words)
-		return [0, linuxRlimitCore, scratch, 0] as Words
-	end 'newCoreLimit'
-end 'Machine'
+function newCoreLimit(mutates m Machine, hard Count) returns Words
+	putWords(m, address: scratch, words: [0, hard] as Words)
+	return [0, linuxRlimitCore, scratch, 0] as Words
+end 'newCoreLimit'
 
 // The case of the signal calls runs on machines whose least signal stacks differ, so the model holds x86-64's here.
 test 'a signal stack under the MINSIGSTKSZ of x86-64 is refused, and one that is to be disarmed is a gap'
 	var m = kernelRig(ByteArray.create(0), seed: 0)
-	let tooSmall = m.newStack(0, size: linuxMinSigStackSize - 1)
-	Expect.equal(m.failedWith(linuxSysSigaltstack, args: tooSmall), expected: linuxEnomem)
-	let smallest = m.newStack(0, size: linuxMinSigStackSize)
-	Expect.equal(m.call(linuxSysSigaltstack, args: smallest), expected: 0)
-	let disarming = m.newStack(linuxSsAutodisarm, size: faultStackGuarantee)
-	let disarmed = m.metGap(linuxSysSigaltstack, args: disarming)
+	let tooSmall = newStack(m, flags: 0, size: linuxMinSigStackSize - 1)
+	Expect.equal(failedWith(m, number: linuxSysSigaltstack, args: tooSmall), expected: linuxEnomem)
+	let smallest = newStack(m, flags: 0, size: linuxMinSigStackSize)
+	Expect.equal(callOn(m, number: linuxSysSigaltstack, args: smallest), expected: 0)
+	let disarming = newStack(m, flags: linuxSsAutodisarm, size: faultStackGuarantee)
+	let disarmed = metGap(m, number: linuxSysSigaltstack, args: disarming)
 	Expect.isTrue(disarmed.kind == GapKind.unmodelled, message: "SS_AUTODISARM is a gap")
 end 'a signal stack under the MINSIGSTKSZ of x86-64 is refused, and one that is to be disarmed is a gap'
 
 // A process with CAP_SYS_RESOURCE may raise one, so no case prints it.
 test 'a hard limit is not raised, as of a process without CAP_SYS_RESOURCE'
 	var m = kernelRig(ByteArray.create(0), seed: 0)
-	let kept = m.newCoreLimit(1)
-	Expect.equal(m.call(linuxSysPrlimit64, args: kept), expected: 0)
-	let raised = m.newCoreLimit(2)
-	Expect.equal(m.failedWith(linuxSysPrlimit64, args: raised), expected: linuxEperm)
+	let kept = newCoreLimit(m, hard: 1)
+	Expect.equal(callOn(m, number: linuxSysPrlimit64, args: kept), expected: 0)
+	let raised = newCoreLimit(m, hard: 2)
+	Expect.equal(failedWith(m, number: linuxSysPrlimit64, args: raised), expected: linuxEperm)
 end 'a hard limit is not raised, as of a process without CAP_SYS_RESOURCE'
 
 // expectOneMissing holds a call of a path in a directory, by its number, to answer no such file for the path missing, and a gap for
 // /etc/hosts.
 function expectOneMissing(number Count, directory Count, missing ByteArray, call String) throws TestFailure
 	var m = kernelRig(ByteArray.create(0), seed: 0)
-	m.put(scratch, text: missing)
-	try Expect.equal(m.failedWith(number, args: [directory, scratch, scratch, 0] as Words), expected: linuxEnoent)
-	m.put(scratch + 64, text: b"/etc/hosts\x00")
-	let other = m.metGap(number, args: [directory, scratch + 64, scratch, 0] as Words)
+	putBytes(m, address: scratch, text: missing)
+	try Expect.equal(failedWith(m, number: number, args: [directory, scratch, scratch, 0] as Words), expected: linuxEnoent)
+	putBytes(m, address: scratch + 64, text: b"/etc/hosts\x00")
+	let other = metGap(m, number: number, args: [directory, scratch + 64, scratch, 0] as Words)
 	try Expect.equal(other.what, expected: "{call} of /etc/hosts")
 	try Expect.isTrue(other.kind == GapKind.files, message: "{call} is a call of a file")
 end 'expectOneMissing'
@@ -403,7 +399,7 @@ end 'openat of a cgroup path is no such file and any other path is a gap'
 test 'the link of the running executable is no such file for a program that ends, and any other question of a link is a gap'
 	expectOneMissing(linuxSysReadlinkat, directory: endingDirectory, missing: b"/proc/self/exe\x00", call: "readlinkat")
 	var m = kernelRig(ByteArray.create(0), seed: 0)
-	m.put(scratch, text: b"/proc/self/exe\x00")
-	let own = m.metGap(linuxSysReadlinkat, args: [currentDirectory, scratch, scratch, 0] as Words)
+	putBytes(m, address: scratch, text: b"/proc/self/exe\x00")
+	let own = metGap(m, number: linuxSysReadlinkat, args: [currentDirectory, scratch, scratch, 0] as Words)
 	Expect.equal(own.what, expected: "readlinkat of /proc/self/exe")
 end 'the link of the running executable is no such file for a program that ends, and any other question of a link is a gap'

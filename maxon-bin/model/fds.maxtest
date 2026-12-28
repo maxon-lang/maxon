@@ -18,42 +18,42 @@ function newRig() returns Machine
 end 'newRig'
 
 function newQueue(mutates m Machine) returns Count
-	return m.call(linuxSysEpollCreate1, args: [0] as Words)
+	return callOn(m, number: linuxSysEpollCreate1, args: [0] as Words)
 end 'newQueue'
 
 function newEventfd(mutates m Machine, flags Count) returns Count
-	return m.call(linuxSysEventfd2, args: [0, flags] as Words)
+	return callOn(m, number: linuxSysEventfd2, args: [0, flags] as Words)
 end 'newEventfd'
 
 function newTimerfd(mutates m Machine) returns Count
-	return m.call(linuxSysTimerfdCreate, args: [linuxClockMonotonic, nonblockingEventfd] as Words)
+	return callOn(m, number: linuxSysTimerfdCreate, args: [linuxClockMonotonic, nonblockingEventfd] as Words)
 end 'newTimerfd'
 
 // expectErrno holds a call to fail with an errno.
 function expectErrno(mutates m Machine, number Count, args Words, errno Count) throws TestFailure
-	try Expect.equal(m.failedWith(number, args: args), expected: errno)
+	try Expect.equal(failedWith(m, number: number, args: args), expected: errno)
 end 'expectErrno'
 
 // expectDone holds a call to return the word it was expected to.
 function expectDone(mutates m Machine, number Count, args Words, expected Count) throws TestFailure
-	try Expect.equal(m.call(number, args: args), expected: expected)
+	try Expect.equal(callOn(m, number: number, args: args), expected: expected)
 end 'expectDone'
 
 // expectGap holds a call to be a gap of a kind.
 function expectGap(mutates m Machine, number Count, args Words, kind GapKind, what String) throws TestFailure
-	try Expect.isTrue(m.metGap(number, args: args).kind == kind, message: what)
+	try Expect.isTrue(metGap(m, number: number, args: args).kind == kind, message: what)
 end 'expectGap'
 
 // bump adds by to the counter of an eventfd.
 function bump(mutates m Machine, fd Count, by Count) throws TestFailure
-	m.putWords(valueBuffer, words: [by] as Words)
+	putWords(m, address: valueBuffer, words: [by] as Words)
 	try expectDone(m, number: linuxSysWrite, args: [fd, valueBuffer, 8] as Words, expected: 8)
 end 'bump'
 
 // expectDrained holds the read of an eventfd or a timerfd to give the count.
 function expectDrained(mutates m Machine, fd Count, count Count) throws TestFailure
 	try expectDone(m, number: linuxSysRead, args: [fd, valueBuffer, 8] as Words, expected: 8)
-	try Expect.equal(m.storedWord(valueBuffer), expected: count)
+	try Expect.equal(storedWord(m, address: valueBuffer), expected: count)
 end 'expectDrained'
 
 // expectEmpty holds the read of an eventfd or a timerfd, which does not wait, to fail with EAGAIN.
@@ -64,7 +64,7 @@ end 'expectEmpty'
 function control(mutates m Machine, queue Count, operation Count, fd Count, events Count, data Count) returns Count
 	try m.memory.storeWord(eventBuffer, value: events, width: ir.RawWidth.width32) otherwise panic("a store to the scratch page faulted")
 	try m.memory.storeWord(eventBuffer + linuxEpollEventDataOffset, value: data, width: ir.RawWidth.width64) otherwise panic("a store to the scratch page faulted")
-	return m.call(linuxSysEpollCtl, args: [queue, operation, fd, eventBuffer] as Words)
+	return callOn(m, number: linuxSysEpollCtl, args: [queue, operation, fd, eventBuffer] as Words)
 end 'control'
 
 function watch(mutates m Machine, queue Count, fd Count, events Count, data Count) throws TestFailure
@@ -130,8 +130,8 @@ end 'armedTimerfd'
 
 // expectOld holds the old itimerspec that the last arm took to hold an interval and the time left.
 function expectOld(mutates m Machine, interval Count, left Count) throws TestFailure
-	try Expect.equal(m.storedWord(oldBuffer + linuxItimerspecIntervalOffset + linuxTimespecNanosOffset), expected: interval)
-	try Expect.equal(m.storedWord(oldBuffer + linuxItimerspecValueOffset + linuxTimespecNanosOffset), expected: left)
+	try Expect.equal(storedWord(m, address: oldBuffer + linuxItimerspecIntervalOffset + linuxTimespecNanosOffset), expected: interval)
+	try Expect.equal(storedWord(m, address: oldBuffer + linuxItimerspecValueOffset + linuxTimespecNanosOffset), expected: left)
 end 'expectOld'
 
 // watchedEventfd is a nonblocking eventfd that a queue watches.
@@ -168,8 +168,8 @@ end 'waitOf'
 // armTimer arms a timerfd with the itimerspec of an interval and a first expiry, in nanoseconds, and the flags of the call, and
 // takes the old one to old.
 function armTimer(mutates m Machine, fd Count, flags Count, interval Count, first Count, old Count) returns Count
-	m.putWords(specBuffer, words: [interval / nanosPerSecond, interval mod nanosPerSecond, first / nanosPerSecond, first mod nanosPerSecond] as Words)
-	return m.call(linuxSysTimerfdSettime, args: [fd, flags, specBuffer, old] as Words)
+	putWords(m, address: specBuffer, words: [interval / nanosPerSecond, interval mod nanosPerSecond, first / nanosPerSecond, first mod nanosPerSecond] as Words)
+	return callOn(m, number: linuxSysTimerfdSettime, args: [fd, flags, specBuffer, old] as Words)
 end 'armTimer'
 
 // expectArmed holds an arm of a timerfd, with no old one taken, to succeed.
@@ -218,7 +218,7 @@ end 'expectGoneOn'
 
 test 'an fd gets the lowest number that no fd holds, and a close frees it'
 	var m = newRig()
-	let queue = m.call(linuxSysEpollCreate1, args: [linuxEpollCloexec] as Words)
+	let queue = callOn(m, number: linuxSysEpollCreate1, args: [linuxEpollCloexec] as Words)
 	let first = newEventfd(m, flags: nonblockingEventfd)
 	let second = newTimerfd(m)
 	Expect.equal(queue, expected: 3)
@@ -245,7 +245,7 @@ end 'an fd that the table never held is a gap, one that it closed or that Linux 
 
 test 'an fd the limit of open files has no number for fails with EMFILE'
 	var m = newRig()
-	m.putWords(scratch, words: [5, fileLimitHard] as Words)
+	putWords(m, address: scratch, words: [5, fileLimitHard] as Words)
 	try expectDone(m, number: linuxSysPrlimit64, args: [0, linuxRlimitNofile, scratch, 0] as Words, expected: 0)
 	Expect.equal(newEventfd(m, flags: 0), expected: 3)
 	Expect.equal(newEventfd(m, flags: 0), expected: 4)
@@ -261,7 +261,7 @@ test 'an eventfd counts, and a read takes all of it'
 	try expectDrained(m, fd: fd, count: 5)
 	try expectEmpty(m, fd: fd)
 	try expectErrno(m, number: linuxSysRead, args: [fd, valueBuffer, 4] as Words, errno: linuxEinval)
-	m.putWords(valueBuffer, words: [noFile] as Words)
+	putWords(m, address: valueBuffer, words: [noFile] as Words)
 	try expectErrno(m, number: linuxSysWrite, args: [fd, valueBuffer, 8] as Words, errno: linuxEinval)
 end 'an eventfd counts, and a read takes all of it'
 
@@ -269,7 +269,7 @@ test 'a read of nothing and a write that does not fit fail with EAGAIN or wait, 
 	var m = newRig()
 	let fd = newEventfd(m, flags: nonblockingEventfd)
 	try bump(m, fd: fd, by: mostEventCount)
-	m.putWords(valueBuffer, words: [1] as Words)
+	putWords(m, address: valueBuffer, words: [1] as Words)
 	try expectErrno(m, number: linuxSysWrite, args: [fd, valueBuffer, 8] as Words, errno: linuxEagain)
 	let waiting = newEventfd(m, flags: 0)
 	let reads = waitOf(m.outcomeOfCall(linuxSysRead, args: [waiting, valueBuffer, 8] as Words))
@@ -389,7 +389,7 @@ end 'a wait with nothing to report returns at once for a timeout of 0, and waits
 
 test 'a thread that waits in an event queue goes on when a write to an eventfd it watches makes the fd ready, and the read that drains it is the break'
 	var m = newRig()
-	let queue = m.call(linuxSysEpollCreate1, args: [linuxEpollCloexec] as Words)
+	let queue = callOn(m, number: linuxSysEpollCreate1, args: [linuxEpollCloexec] as Words)
 	let breaker = newEventfd(m, flags: nonblockingEventfd)
 	try watch(m, queue: queue, fd: breaker, events: linuxEpollIn, data: 77)
 	var slots = slotsWith(blockedInWait(m, queue: queue, timeout: noTimeout))
@@ -408,14 +408,14 @@ test 'a thread that reads an eventfd goes on at a write'
 	try expectWaiting(m, slots: slots)
 	try bump(m, fd: fd, by: 4)
 	try expectGone(m, slots: slots, answer: 8)
-	Expect.equal(m.storedWord(reportBuffer), expected: 4)
+	Expect.equal(storedWord(m, address: reportBuffer), expected: 4)
 end 'a thread that reads an eventfd goes on at a write'
 
 test 'a thread that writes a full eventfd goes on at a read'
 	var m = newRig()
 	let fd = newEventfd(m, flags: 0)
 	try bump(m, fd: fd, by: mostEventCount)
-	m.putWords(reportBuffer, words: [2] as Words)
+	putWords(m, address: reportBuffer, words: [2] as Words)
 	var slots = slotsWith(blockedIn(m, number: linuxSysWrite, args: [fd, reportBuffer, 8] as Words))
 	try expectWaiting(m, slots: slots)
 	try expectDrained(m, fd: fd, count: mostEventCount)
@@ -523,7 +523,7 @@ test 'a call or a flag the model has no meaning for is a gap, and an invalid fla
 	let timer = newTimerfd(m)
 	let unmodelled = GapKind.unmodelled
 	try expectGap(m, number: linuxSysEpollCtl, args: [queue, 99, fd, eventBuffer] as Words, kind: unmodelled, what: "an operation of the queue")
-	m.putWords(eventBuffer, words: [0x10000000] as Words)
+	putWords(m, address: eventBuffer, words: [0x10000000] as Words)
 	try expectGap(m, number: linuxSysEpollCtl, args: [queue, linuxEpollCtlAdd, fd, eventBuffer] as Words, kind: unmodelled, what: "EPOLLEXCLUSIVE")
 	try expectGap(m, number: linuxSysEpollCtl, args: [queue, linuxEpollCtlAdd, 1, eventBuffer] as Words, kind: unmodelled, what: "a standard stream, which no queue watches")
 	try expectGap(m, number: linuxSysEventfd2, args: [0, linuxEfdSemaphore] as Words, kind: unmodelled, what: "EFD_SEMAPHORE")
@@ -543,20 +543,20 @@ end 'futexRestart'
 
 // readRestart is the restart rule of a read of 8 bytes of an fd that has none to give.
 function readRestart(mutates m Machine, fd Count) returns RestartRule
-	return m.waitOf(linuxSysRead, args: [fd, valueBuffer, 8] as Words).restart
+	return waitBegun(m, number: linuxSysRead, args: [fd, valueBuffer, 8] as Words).restart
 end 'readRestart'
 
 test 'a wait a signal breaks off restarts by the errno Linux gives its call'
 	var m = newRig()
-	m.putWords(scratch, words: [7] as Words)
-	m.putWords(specBuffer, words: [1, 0] as Words)
+	putWords(m, address: scratch, words: [7] as Words)
+	putWords(m, address: specBuffer, words: [1, 0] as Words)
 	let counter = newEventfd(m, flags: 0)
-	let timer = m.call(linuxSysTimerfdCreate, args: [linuxClockMonotonic, 0] as Words)
+	let timer = callOn(m, number: linuxSysTimerfdCreate, args: [linuxClockMonotonic, 0] as Words)
 	let queue = newQueue(m)
 	Expect.isTrue(futexRestart(m, timeout: 0) == RestartRule.byAction, message: "an untimed futex wait is not ERESTARTSYS")
 	Expect.isTrue(readRestart(m, fd: counter) == RestartRule.byAction, message: "an eventfd's read is not ERESTARTSYS")
 	Expect.isTrue(readRestart(m, fd: timer) == RestartRule.byAction, message: "a timerfd's read is not ERESTARTSYS")
 	Expect.isTrue(futexRestart(m, timeout: specBuffer) == RestartRule.restartBlock, message: "a timed futex wait is not ERESTART_RESTARTBLOCK")
-	Expect.isTrue(m.waitOf(linuxSysNanosleep, args: [specBuffer, 0] as Words).restart == RestartRule.restartBlock, message: "a sleep is not ERESTART_RESTARTBLOCK")
-	Expect.isTrue(m.waitOf(linuxSysEpollWait, args: [queue, reportBuffer, 8, noTimeout] as Words).restart == RestartRule.never, message: "an event queue's wait is not EINTR")
+	Expect.isTrue(waitBegun(m, number: linuxSysNanosleep, args: [specBuffer, 0] as Words).restart == RestartRule.restartBlock, message: "a sleep is not ERESTART_RESTARTBLOCK")
+	Expect.isTrue(waitBegun(m, number: linuxSysEpollWait, args: [queue, reportBuffer, 8, noTimeout] as Words).restart == RestartRule.never, message: "an event queue's wait is not EINTR")
 end 'a wait a signal breaks off restarts by the errno Linux gives its call'
