@@ -610,6 +610,8 @@ public type LspClient
 	var replies as harness.FramedReader
 	var nextRequestId as LspRequestIdNumber
 	var watchesFiles as bool
+	// relayAsk is what `initialize` asks for as a relay does.
+	var relayAsk as RelayAsk
 	// Every server-initiated request seen and not yet taken, in arrival order. Each is answered with a
 	// null result the moment it is read, as an editor that accepts a registration does.
 	var serverRequests as StringArray
@@ -635,12 +637,17 @@ public type LspClient
 		var spawned = harness.spawnServer(binary, arguments: argv, environment: environment, what: what)
 		let replies = harness.serverOutput(spawned, what: what)
 		let errors = harness.ErrorRead.beside(spawned, what: what)
-		return Self{server: spawned, said: errors, exited: false, replies: harness.FramedReader.over(replies), nextRequestId: FirstRequestId, watchesFiles: true, serverRequests: StringArray.create(0), notifications: StringArray.create(0), otherReplies: StringArray.create(0)}
+		return Self{server: spawned, said: errors, exited: false, replies: harness.FramedReader.over(replies), nextRequestId: FirstRequestId, watchesFiles: true, relayAsk: RelayAsk.nothing, serverRequests: StringArray.create(0), notifications: StringArray.create(0), otherReplies: StringArray.create(0)}
 	end 'start'
 
 	public function declareNoFileWatching(mutates self)
 		self.watchesFiles = false
 	end 'declareNoFileWatching'
+
+	// asksAsRelay has the `initialize` to come ask for ask.
+	function asksAsRelay(mutates self, ask RelayAsk)
+		self.relayAsk = ask
+	end 'asksAsRelay'
 
 	// End the session and free the OS handle. MUST be called on every path — a dropped
 	// `StreamingSubprocess` leaks, and a leak is exit 101.
@@ -667,6 +674,7 @@ public type LspClient
 		var params = JsonObjectBuilder.create()
 		params.putNull(doc, key: ProcessIdKey)
 		params.putNull(doc, key: RootUriKey)
+		putInitializationOptions(params, doc: doc, trust: WorkspaceTrustOption.unstated, ask: self.relayAsk)
 		let capabilitiesNode = clientCapabilities(doc, declaresWorkspaceFolders: false, watchesFiles: self.watchesFiles)
 		params.putNode(doc, key: CapabilitiesKey, value: capabilitiesNode)
 		let jsonRpcParamsNode = params.finish(doc)
@@ -723,10 +731,7 @@ public type LspClient
 		var message = beginMessage(doc, method: MethodInitialize)
 		var params = JsonObjectBuilder.create()
 		params.putNull(doc, key: ProcessIdKey)
-		match trust 'trustOption'
-			stated(trusted) then putTrustOptions(params, doc: doc, trusted: trusted)
-			unstated then break
-		end 'trustOption'
+		putInitializationOptions(params, doc: doc, trust: trust, ask: self.relayAsk)
 		match rootUri 'alsoRootUri'
 			named(uri) then params.putString(doc, key: RootUriKey, value: uri)
 			absent then params.putNull(doc, key: RootUriKey)
@@ -1793,12 +1798,38 @@ union WorkspaceTrustOption
 	unstated
 end 'WorkspaceTrustOption'
 
-function putTrustOptions(mutates params JsonObjectBuilder, mutates doc JsonDoc, trusted bool)
+// RelayAsk is what the client asks of the server as the relay does: nothing, the notices of its work, those and a replay, or what a
+// version asks that the server does not speak.
+enum RelayAsk
+	nothing
+	notices
+	replay
+	unknownVersion
+end 'RelayAsk'
+
+let RelayAskKey = "maxonRelay"
+
+let RelayProtocolVersion = 1
+
+let UnknownRelayProtocolVersion = 2
+
+function putInitializationOptions(mutates params JsonObjectBuilder, mutates doc JsonDoc, trust WorkspaceTrustOption, ask RelayAsk)
 	var options = JsonObjectBuilder.create()
-	options.putBool(doc, key: TrustedWorkspaceKey, value: trusted)
+	match trust 'trustOption'
+		stated(trusted) then options.putBool(doc, key: TrustedWorkspaceKey, value: trusted)
+		unstated then break
+	end 'trustOption'
+	if ask != RelayAsk.nothing 'asked'
+		var asked = JsonObjectBuilder.create()
+		asked.putInt(doc, key: "protocol", value: UnknownRelayProtocolVersion if ask == RelayAsk.unknownVersion else RelayProtocolVersion)
+		asked.putBool(doc, key: "replay", value: ask == RelayAsk.replay)
+		let askedNode = asked.finish(doc)
+		options.putNode(doc, key: RelayAskKey, value: askedNode)
+	end 'asked'
+	if options.keys.isEmpty() then return
 	let optionsNode = options.finish(doc)
 	params.putNode(doc, key: InitializationOptionsKey, value: optionsNode)
-end 'putTrustOptions'
+end 'putInitializationOptions'
 
 function workspaceFolderNodes(mutates doc JsonDoc, uris StringArray) returns JsonNodeIdArray
 	var folders = JsonNodeIdArray.create(0)

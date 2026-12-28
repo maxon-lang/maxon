@@ -1,0 +1,174 @@
+let ToldEditedSource = "function main() returns ExitCode\n\treturn 0\nend 'main'\n\nfunction added() returns ExitCode\n\treturn 1\nend 'added'\n"
+
+let ToldRequestCancelled = "-32800"
+
+let ToldContentModified = "-32801"
+
+// stagedChildProject is a project of one well-formed program, with the path of the program.
+function stagedChildProject(dirName String) returns FilePath
+	let root = stagedProjectDiagnosticsRoot(dirName)
+	harness.writeCorpusFile(root, fileName: harness.StagedProgramFileName, content: harness.WellFormedMainSource)
+	return root
+end 'stagedChildProject'
+
+test 'relayed child: a check is told of before it begins, which its gate shows, and is told to have ended once it published'
+	let root = stagedChildProject("relayed-child-held-check")
+	let main = root.join(harness.StagedProgramFileName)
+	let gate = WorkGate.closedOnCheckOf(root, gatesDirName: "relayed-child-held-check-gates")
+	var session = try RelayedChild.over([root.clone()], ask: RelayAsk.notices, what: "the session whose check is held", environment: gate.environment())
+	try session.opens(main)
+	let placed = try session.begun("place - main.maxon")
+	let load = try session.begun("load relayed-child-held-check main.maxon")
+	try session.symbols(main)
+	let openWhileHeld = session.isOpen(load)
+	let placedEnded = not session.isOpen(placed)
+	gate.open()
+	try session.ended(load)
+	let published = try session.client.takeStashedPublish(fileUriOf(main)) otherwise (e) 'unread'
+		throw session.abandoned(e)
+	end 'unread'
+	try session.ends()
+	gate.discard()
+	harness.discardStagedDir(root)
+	try Expect.isTrue(openWhileHeld, message: "the first check was told to have ended while its gate held it")
+	try Expect.isTrue(placedEnded, message: "the placing of the opened document did not end before the check began")
+	try Expect.isTrue(published.isFound(), message: "the check was told to have ended before it published")
+end 'relayed child: a check is told of before it begins, which its gate shows, and is told to have ended once it published'
+
+test 'relayed child: a request is told of with its method and its document each time the session comes to it'
+	let root = stagedChildProject("relayed-child-request")
+	let main = root.join(harness.StagedProgramFileName)
+	let gate = WorkGate.closedOnCheckOf(root, gatesDirName: "relayed-child-request-gates")
+	var session = try RelayedChild.over([root.clone()], ask: RelayAsk.notices, what: "the session of a request that waits", environment: gate.environment())
+	try session.opens(main)
+	let hover = try session.hovers(main)
+	let first = try session.begun("request - main.maxon textDocument/hover")
+	try session.ended(first)
+	gate.open()
+	let answer = try session.answered(hover)
+	let comings = session.countBegun("request - main.maxon textDocument/hover")
+	try session.ends()
+	gate.discard()
+	harness.discardStagedDir(root)
+	try Expect.equal(answer, expected: AnsweredText, message: "the hover was refused")
+	try Expect.isTrue(comings >= 2, message: "the request that waited for its project's check was not told of again as it was answered")
+end 'relayed child: a request is told of with its method and its document each time the session comes to it'
+
+test 'relayed child: work that a change replaces, a request that is cancelled and a document that closes end what they began'
+	let root = stagedChildProject("relayed-child-dropped")
+	let main = root.join(harness.StagedProgramFileName)
+	let gate = WorkGate.closedOnCheckOf(root, gatesDirName: "relayed-child-dropped-gates")
+	var session = try RelayedChild.over([root.clone()], ask: RelayAsk.notices, what: "the session whose work is dropped", environment: gate.environment())
+	try session.opens(main)
+	let load = try session.begun("load relayed-child-dropped main.maxon")
+	let cancelled = try session.hovers(main)
+	try session.client.cancelRequest(cancelled) otherwise (e) 'unsent'
+		throw session.abandoned(e)
+	end 'unsent'
+	let refusal = try session.answered(cancelled)
+	let replaced = try session.hovers(main)
+	try session.types(main, content: ToldEditedSource)
+	let outdated = try session.answered(replaced)
+	gate.open()
+	try session.ended(load)
+	let check = try session.begun("check relayed-child-dropped main.maxon")
+	try session.ended(check)
+	gate.close()
+	try session.types(main, content: harness.WellFormedMainSource)
+	let dropped = try session.begun("check relayed-child-dropped main.maxon", times: 2)
+	try session.closes(main)
+	try session.settles()
+	gate.open()
+	try session.ended(dropped)
+	try session.ends()
+	gate.discard()
+	harness.discardStagedDir(root)
+	try Expect.equal(refusal, expected: ToldRequestCancelled, message: "the cancelled hover")
+	try Expect.equal(outdated, expected: ToldContentModified, message: "the hover whose document changed")
+end 'relayed child: work that a change replaces, a request that is cancelled and a document that closes end what they began'
+
+test 'relayed child: a file outside each project is a project of its own, and work on no document says so'
+	let root = harness.freshOutsideCheckoutDir("relayed-child-alone")
+	harness.writeCorpusFile(root, fileName: "alone.maxon", content: harness.WellFormedMainSource)
+	let alone = root.join("alone.maxon")
+	var session = try RelayedChild.over(WorkspaceFolderRootArray.create(0), ask: RelayAsk.notices, what: "the session of a file outside each project")
+	try session.opens(alone)
+	try session.settles()
+	try session.noticesChange(alone)
+	try session.symbols(alone)
+	let texts = session.begunTexts()
+	try session.ends()
+	harness.discardStagedDir(root)
+	try Expect.isTrue(texts.startsWith("[place -][place - alone.maxon][load alone.maxon alone.maxon]"), message: "`initialized`, the opening and the first check of the file were told as {texts}")
+	try Expect.isTrue(texts.contains("[place -][check alone.maxon alone.maxon]"), message: "the notice of a changed file, which names no open document, was told as {texts}")
+end 'relayed child: a file outside each project is a project of its own, and work on no document says so'
+
+test 'relayed child: a file that two projects read is named in the work of both'
+	let root = stagedChildProject("relayed-child-two-projects")
+	let main = root.join(harness.StagedProgramFileName)
+	let manifest = root.join(harness.StagedProjectFileName)
+	var session = try RelayedChild.over([root.clone()], ask: RelayAsk.notices, what: "the session of a project and its project file")
+	try session.opens(main)
+	try session.opens(manifest)
+	try session.settles()
+	let onDirectory = session.countBegun("load relayed-child-two-projects main.maxon")
+	let onManifest = session.countBegun("load {harness.StagedProjectFileName}")
+	try session.noticesChange(main)
+	try session.settles()
+	let texts = session.begunTexts()
+	try session.ends()
+	harness.discardStagedDir(root)
+	try Expect.equal(onDirectory, expected: 1, message: "the directory's project was loaded, of: {texts}")
+	try Expect.isTrue(onManifest >= 1, message: "the project file's own check, of: {texts}")
+	try Expect.isTrue(texts.contains("[check relayed-child-two-projects main.maxon"), message: "the check after the notice of a changed file is not told of, of: {texts}")
+end 'relayed child: a file that two projects read is named in the work of both'
+
+test 'relayed child: a completion and a compile to IR go on under the notice of the request, and other work is told of meanwhile'
+	let root = stagedProjectDiagnosticsRoot("relayed-child-beside")
+	harness.writeCorpusFile(root, fileName: harness.StagedProgramFileName, content: bareDotFixture())
+	let main = root.join(harness.StagedProgramFileName)
+	let gate = WorkGate.openNamed(root.filename(), gatesDirName: "relayed-child-beside-gates")
+	var session = try RelayedChild.over([root.clone()], ask: RelayAsk.notices, what: "the session of work beside the strand", environment: gate.environment())
+	try session.opens(main)
+	try session.settles()
+	gate.close()
+	let completion = try session.client.startCompletion(fileUriOf(main), line: BareDotLine, character: BareDotCharacter) otherwise (e) 'unasked'
+		throw session.abandoned(e)
+	end 'unasked'
+	let speculating = try session.begun("request - main.maxon textDocument/completion")
+	try session.symbols(main)
+	let openWhileHeld = session.isOpen(speculating)
+	gate.open()
+	let completed = try session.answered(completion)
+	try session.ended(speculating)
+	let generate = try session.client.startGenerateIr(harness.WellFormedMainSource, filename: "relayed-child-beside/{harness.StagedProgramFileName}") otherwise (e) 'ungenerated'
+		throw session.abandoned(e)
+	end 'ungenerated'
+	let generating = try session.begun("generate - main.maxon maxon/generateIR")
+	let generated = try session.answered(generate)
+	try session.ended(generating)
+	try session.ends()
+	gate.discard()
+	harness.discardStagedDir(root)
+	try Expect.isTrue(openWhileHeld, message: "the completion was told to have ended while its check was held")
+	try Expect.equal(completed, expected: AnsweredText, message: "the completion")
+	try Expect.equal(generated, expected: AnsweredText, message: "the compile to IR")
+end 'relayed child: a completion and a compile to IR go on under the notice of the request, and other work is told of meanwhile'
+
+test 'relayed child: a server that is asked for no notice, or by a version it does not speak, sends none and does not know the settle'
+	let root = stagedChildProject("relayed-child-unasked")
+	let main = root.join(harness.StagedProgramFileName)
+	for ask in [RelayAsk.nothing, RelayAsk.unknownVersion] 'asks'
+		var session = try RelayedChild.over([root.clone()], ask: ask, what: "the session asked for {ask.name}")
+		try session.opens(main)
+		let asked = try session.hovers(main)
+		let hover = try session.answered(asked)
+		let settle = try session.asksSettled()
+		let settled = try session.answered(settle)
+		try session.ends()
+		try Expect.equal(session.begunTexts(), expected: "", message: "the session asked for {ask.name} was told of work")
+		try Expect.equal(settled, expected: "-32601", message: "`{MethodRelaySettled}` in the session asked for {ask.name}")
+		try Expect.equal(hover, expected: AnsweredText, message: "the hover in the session asked for {ask.name}")
+	end 'asks'
+	harness.discardStagedDir(root)
+end 'relayed child: a server that is asked for no notice, or by a version it does not speak, sends none and does not know the settle'

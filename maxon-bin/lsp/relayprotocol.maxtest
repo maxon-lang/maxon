@@ -1,0 +1,99 @@
+let CheckedRoot = "C:\\work\\app"
+
+let CheckedUri = "file:///c%3A/work/app/main.maxon"
+
+function messageOf(text String) returns (JsonDoc, jsonrpc.Message)
+	return match consumes jsonrpc.parse(text) 'parsed'
+		accepted(doc, message) gives (doc, message)
+		refused(refusal) panic("a message of the relay's protocol is refused: {refusal.responseText()}")
+	end 'parsed'
+end 'messageOf'
+
+// readBack is the notice that the reader finds in the text of notice, rendered.
+function readBack(notice WorkNotice) returns String
+	let (doc, message) = messageOf(notice.text())
+	return match message 'message'
+		notification(method, params) gives "{method} {noticeText(WorkNotice.read(doc, params: params))}"
+		request or
+		result or
+		failure panic("a notice of work is a notification")
+	end 'message'
+end 'readBack'
+
+function noticeText(read Option with WorkNotice) returns String
+	return match read 'read'
+		some(notice) gives match notice 'notice'
+			begins(number, work) gives "begins {number} {workText(work)}"
+			ends(number) gives "ends {number}"
+		end 'notice'
+		none gives "none"
+	end 'read'
+end 'noticeText'
+
+function workText(work RelayedWork) returns String
+	return "{work.kind.name} root={shownText(work.root)} documents={work.documents.count()} {work.documents.joined(",")} method={shownText(work.method)}"
+end 'workText'
+
+function shownText(text Option with String) returns String
+	return match text 'text'
+		some(held) gives held.clone()
+		none gives "none"
+	end 'text'
+end 'shownText'
+
+function askText(params String) returns String
+	let doc = initializeDocOf(params)
+	let held = try doc.getChild(doc.root, key: "params") otherwise panic("the initialize request has params")
+	return match relayAskIn(doc, params: held) 'ask'
+		some(ask) gives ask.name
+		none gives "none"
+	end 'ask'
+end 'askText'
+
+test 'a notice of work is read back as it was written, of every kind'
+	for kind in WorkKind.allCases 'kinds'
+		let work = RelayedWork.of(kind, root: Option.some(CheckedRoot), documents: [CheckedUri, "file:///b.maxon"], method: Option.some("textDocument/hover"))
+		expectText(readBack(WorkNotice.begins(7, work: work.clone())), expected: "{MethodRelayWork} begins 7 {kind.name} root={CheckedRoot} documents=2 {CheckedUri},file:///b.maxon method=textDocument/hover", what: "a notice of {kind.name}")
+	end 'kinds'
+	expectText(readBack(WorkNotice.ends(7)), expected: "{MethodRelayWork} ends 7", what: "a notice of an end")
+end 'a notice of work is read back as it was written, of every kind'
+
+test 'a notice of work says that no project and no document is known of it'
+	let work = RelayedWork.of(WorkKind.place, root: Option.none, documents: StringArray.create(0))
+	expectText(WorkNotice.begins(1, work: work.clone()).text(), expected: "\{\"jsonrpc\":\"2.0\",\"method\":\"{MethodRelayWork}\",\"params\":\{\"begins\":1,\"kind\":\"place\",\"root\":null,\"documents\":[]\}\}", what: "the text of a notice")
+	expectText(readBack(WorkNotice.begins(1, work: work.clone())), expected: "{MethodRelayWork} begins 1 place root=none documents=0  method=none", what: "the notice")
+end 'a notice of work says that no project and no document is known of it'
+
+test 'params that hold no notice of work are read as none'
+	for params in ["\{\}", "\{\"begins\":0,\"kind\":\"check\",\"root\":null,\"documents\":[]\}", "\{\"begins\":1,\"kind\":\"nap\",\"root\":null,\"documents\":[]\}", "\{\"begins\":1,\"kind\":\"check\",\"documents\":[]\}", "\{\"begins\":1,\"kind\":\"check\",\"root\":null,\"documents\":[3]\}", "\{\"ends\":\"1\"\}"] 'params'
+		let doc = try Json.parse(params) otherwise panic("the params are JSON")
+		expectText(noticeText(WorkNotice.read(doc, params: doc.root)), expected: "none", what: "the notice in {params}")
+	end 'params'
+end 'params that hold no notice of work are read as none'
+
+test 'a server is asked by the version it speaks alone'
+	expectText(askText("\{\"initializationOptions\":\{\"maxonRelay\":\{\"protocol\":1,\"replay\":false\}\}\}"), expected: "notices", what: "the ask for notices")
+	expectText(askText("\{\"initializationOptions\":\{\"maxonRelay\":\{\"protocol\":1,\"replay\":true\}\}\}"), expected: "replay", what: "the ask for a replay")
+	for params in ["\{\}", "\{\"initializationOptions\":null\}", "\{\"initializationOptions\":\{\"trustedWorkspace\":true\}\}", "\{\"initializationOptions\":\{\"maxonRelay\":\{\"protocol\":2,\"replay\":true\}\}\}", "\{\"initializationOptions\":\{\"maxonRelay\":\{\"protocol\":1\}\}\}", "\{\"initializationOptions\":\{\"maxonRelay\":true\}\}"] 'unasked'
+		expectText(askText(params), expected: "none", what: "the ask in {params}")
+	end 'unasked'
+end 'a server is asked by the version it speaks alone'
+
+// askingText is the text of the initialize of params once it asks for ask.
+function askingText(params String, ask RelayAsk) returns String
+	let (doc, message) = messageOf(initializeWith(params))
+	return match message 'message'
+		request(id, _, held) gives askingInitializeText(id, doc: doc, params: held, ask: ask)
+		notification or
+		result or
+		failure panic("an initialize is a request")
+	end 'message'
+end 'askingText'
+
+test 'an initialize that asks as the relay does keeps what its client wrote, but an ask of the client itself'
+	for ask in RelayAsk.allCases 'asks'
+		let asking = askingText("\{\"rootUri\":\"file:///w\",\"initializationOptions\":\{\"trustedWorkspace\":true,\"maxonRelay\":7\},\"capabilities\":\{\}\}", ask: ask)
+		expectText(asking, expected: initializeWith("\{\"rootUri\":\"file:///w\",\"capabilities\":\{\},\"initializationOptions\":\{\"trustedWorkspace\":true,\"maxonRelay\":\{\"protocol\":1,\"replay\":{ask == RelayAsk.replay}\}\}\}"), what: "the initialize that asks for {ask.name}")
+	end 'asks'
+	expectText(askingText("\{\"initializationOptions\":null\}", ask: RelayAsk.notices), expected: initializeWith("\{\"initializationOptions\":\{\"maxonRelay\":\{\"protocol\":1,\"replay\":false\}\}\}"), what: "the initialize of a client without options")
+end 'an initialize that asks as the relay does keeps what its client wrote, but an ask of the client itself'

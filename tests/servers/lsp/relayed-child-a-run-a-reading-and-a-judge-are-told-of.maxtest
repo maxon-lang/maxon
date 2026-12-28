@@ -1,0 +1,83 @@
+test 'relayed child: a run of a project file is told of as work on its directory until it has ended, also in a replay'
+	for ask in [RelayAsk.notices, RelayAsk.replay] 'asks'
+		let root = harness.freshOutsideCheckoutDir("relayed-child-run")
+		harness.writeCorpusFile(root, fileName: harness.StagedProjectFileName, content: gatedManifestSource())
+		harness.writeCorpusFile(root, fileName: harness.StagedProgramFileName, content: harness.WellFormedMainSource)
+		let main = root.join(harness.StagedProgramFileName)
+		var held = HeldRuns.holding(root)
+		var session = try RelayedChild.over([root.clone()], ask: ask, what: "the session asked for {ask.name} whose project file runs")
+		try session.opens(main)
+		let settle = try session.asksSettled()
+		try held.reached(1) otherwise (e) 'unreached'
+			held.close()
+			throw session.abandoned(e)
+		end 'unreached'
+		let run = try session.begun("run relayed-child-run main.maxon")
+		let openWhileHeld = session.isOpen(run)
+		let loadedMeanwhile = session.countBegun("load relayed-child-run")
+		held.letAllGo()
+		let settled = try session.answered(settle)
+		let runEnded = not session.isOpen(run)
+		let loads = session.countBegun("load relayed-child-run main.maxon")
+		let depth = session.deepest()
+		let texts = session.begunTexts()
+		held.close()
+		try session.ends()
+		harness.discardStagedDir(root)
+		try Expect.equal(settled, expected: AnsweredText, message: "the settle in the session asked for {ask.name}")
+		try Expect.isTrue(openWhileHeld, message: "the run was told to have ended while it was held")
+		try Expect.isTrue(runEnded, message: "the settle was answered before the run ended")
+		try Expect.equal(loadedMeanwhile, expected: 0, message: "the project was loaded before its project file had run, of: {texts}")
+		try Expect.equal(loads, expected: 1, message: "the loads of the described project, of: {texts}")
+		if ask == RelayAsk.replay then try Expect.equal(depth, expected: 1, message: "so many pieces of work of the replay went on at once, of: {texts}")
+	end 'asks'
+end 'relayed child: a run of a project file is told of as work on its directory until it has ended, also in a replay'
+
+test 'relayed child: a reading of C headers is told of as work on its project, and the settle waits for it'
+	let build = cli.ForeignBuild.stagedIn("relayed-child-reading", header: cli.BothTotalsHeader, more: cli.declaring(cli.TotalRow))
+	let declarations = build.path(cli.ForeignDeclarationsName)
+	let gate = WorkGate.closedOnHeaderReadsOf(HeldHeaderFileName, gatesDirName: "relayed-child-reading-gates")
+	var session = try RelayedChild.over([build.staged.tree.clone()], ask: RelayAsk.replay, what: "the session whose reading is held", environment: build.staged.environmentWith(gate.overrides()))
+	try session.opens(declarations)
+	let settle = try session.asksSettled()
+	try gate.awaitWork(1, boundMs: WorkArrivalBoundMs) otherwise (e) 'nothingHeld'
+		throw session.abandoned(e)
+	end 'nothingHeld'
+	try session.takesNotices()
+	let reading = try session.begun("headers src decls.maxon")
+	let openWhileHeld = session.isOpen(reading)
+	let early = session.client.hasAnswered(settle)
+	gate.open()
+	let settled = try session.answered(settle)
+	let depth = session.deepest()
+	let readingEnded = not session.isOpen(reading)
+	try session.ends()
+	gate.discard()
+	build.discard()
+	try Expect.isTrue(openWhileHeld, message: "the reading was told to have ended while it was held")
+	try Expect.isFalse(early, message: "the settle was answered while the reading was held")
+	try Expect.isTrue(readingEnded, message: "the settle was answered before the reading ended")
+	try Expect.equal(settled, expected: AnsweredText, message: "the settle")
+	try Expect.equal(depth, expected: 1, message: "so many pieces of work of the replay went on at once")
+end 'relayed child: a reading of C headers is told of as work on its project, and the settle waits for it'
+
+test 'relayed child: what the release that judges a file of tasks says is told of as work on that file'
+	let caseDir = stagedJudgedTasks("relayed-child-tasks")
+	installPinnedRelease(caseDir)
+	let root = relayCheckout(caseDir)
+	let tasks = root.join("maxon.maxtasks")
+	harness.writeStagedFile(tasks, content: JudgedTasksText)
+	var session = try RelayedChild.over([root.clone()], ask: RelayAsk.notices, what: "the session of a file of tasks")
+	try session.opens(tasks)
+	try session.client.grantWorkspaceTrust() otherwise (e) 'unsent'
+		throw session.abandoned(e)
+	end 'unsent'
+	_ = try awaitFakePublish(session.client, uri: fileUriOf(tasks), generation: 7, text: JudgedTasksText) otherwise (e) 'unpublished'
+		throw session.abandoned(e)
+	end 'unpublished'
+	try session.takesNotices()
+	let placings = session.countBegun("place - maxon.maxtasks")
+	try session.ends()
+	harness.discardStagedDir(caseDir)
+	try Expect.isTrue(placings >= 2, message: "the opening of the file and what its judge said were told of {placings} times, of: {session.begunTexts()}")
+end 'relayed child: what the release that judges a file of tasks says is told of as work on that file'

@@ -1,0 +1,261 @@
+// A session with a server as the relay has one with the compiler that it starts: the server is asked to say what it works on, and
+// each `maxon/relayWork` notice is kept in the order it came.
+
+let MethodRelayWork = "maxon/relayWork"
+
+let MethodRelaySettled = "maxon/relaySettled"
+
+// NoRootText stands for the root of work that is attributed to no project.
+let NoRootText = "-"
+
+typealias WorkNumber = int(1 to i64.max)
+
+typealias WorkNumbers = Array with WorkNumber
+
+// WorkNotice is a notice, a beginning with the text that says what begins: its kind, the last element of its root, the names of its
+// documents, and its method where it has one.
+type WorkNotice
+	let number as WorkNumber
+	let begins as bool
+	let text as String
+
+	static function read(doc JsonDoc) returns WorkNotice throws LspClientError
+		let params = try memberNode(doc, of: doc.root, key: JsonRpcParamsKey)
+		if hasMember(doc, of: params, key: "ends") then return WorkNotice{number: try workNumberOf(doc, params: params, key: "ends"), begins: false, text: ""}
+		let rootNode = try memberNode(doc, of: params, key: "root")
+		let root = NoRootText if isNull(doc, id: rootNode) else lastUriSegment((try stringMember(doc, of: params, key: "root")).replace("\\", with: "/"))
+		var text = "{try stringMember(doc, of: params, key: "kind")} {root}"
+		for uri in try elementsOf(doc, id: try memberNode(doc, of: params, key: "documents")) 'documents'
+			text = "{text} {lastUriSegment(doc.get(uri).stringValue)}"
+		end 'documents'
+		if hasMember(doc, of: params, key: "method") then text = "{text} {try stringMember(doc, of: params, key: "method")}"
+		return WorkNotice{number: try workNumberOf(doc, params: params, key: "begins"), begins: true, text: text}
+	end 'read'
+end 'WorkNotice'
+
+typealias WorkNotices = Array with WorkNotice
+
+function workNumberOf(doc JsonDoc, params JsonNodeId, key String) returns WorkNumber throws LspClientError
+	let number = try integerMember(doc, of: params, key: key)
+	return try number as WorkNumber otherwise throw LspClientError.malformedResponse("a notice of work has the number {number}")
+end 'workNumberOf'
+
+// RelayedChild is the session. A step that the server does not take ends the session and fails the case.
+type RelayedChild
+	var client as LspClient
+	let what as String
+	var notices as WorkNotices
+	var version as DocumentVersion
+
+	// over begins a session whose workspace folders are roots.
+	static function over(roots WorkspaceFolderRootArray, ask RelayAsk, what String, environment Environment = Environment.inherit) returns RelayedChild throws TestFailure
+		var session = RelayedChild{client: LspClient.start(environment: environment), what: what.clone(), notices: WorkNotices.create(0), version: InitialDocumentVersion}
+		session.client.asksAsRelay(ask)
+		try beganAt(session.client, roots: roots) otherwise (e) 'unbegun'
+			throw session.abandoned(e)
+		end 'unbegun'
+		return session
+	end 'over'
+
+	function opens(mutates self, path FilePath) throws TestFailure
+		try client.openDocument(fileUriOf(path), content: harness.fileText(path)) otherwise (e) 'unopened'
+			throw self.abandoned(e)
+		end 'unopened'
+	end 'opens'
+
+	function types(mutates self, path FilePath, content String) throws TestFailure
+		version = try version + 1 otherwise panic("more texts than versions")
+		try client.changeDocument(fileUriOf(path), content: content, version: version) otherwise (e) 'unchanged'
+			throw self.abandoned(e)
+		end 'unchanged'
+	end 'types'
+
+	function closes(mutates self, path FilePath) throws TestFailure
+		try client.closeDocument(fileUriOf(path)) otherwise (e) 'unclosed'
+			throw self.abandoned(e)
+		end 'unclosed'
+	end 'closes'
+
+	function noticesChange(mutates self, path FilePath) throws TestFailure
+		try client.notifyWatchedFileChanged(fileUriOf(path), change: WatchedFileChange.changed) otherwise (e) 'unsent'
+			throw self.abandoned(e)
+		end 'unsent'
+	end 'noticesChange'
+
+	// hovers asks for a hover at the start of the name of `main` in harness.WellFormedMainSource, and leaves the answer to come.
+	function hovers(mutates self, path FilePath) returns LspRequestIdNumber throws TestFailure
+		return try client.startHover(fileUriOf(path), line: 0, character: 9) otherwise (e) 'unasked'
+			throw self.abandoned(e)
+		end 'unasked'
+	end 'hovers'
+
+	// asksSettled asks whether the documents are settled, and leaves the answer to come.
+	function asksSettled(mutates self) returns LspRequestIdNumber throws TestFailure
+		return try client.startEmptyParamsRequest(MethodRelaySettled) otherwise (e) 'unasked'
+			throw self.abandoned(e)
+		end 'unasked'
+	end 'asksSettled'
+
+	// answered waits for the answer to the request id: the code it was refused with, or AnsweredText.
+	function answered(mutates self, id LspRequestIdNumber) returns String throws TestFailure
+		let refusal = try refusalTextOf(client, id: id) otherwise (e) 'unanswered'
+			throw self.abandoned(e)
+		end 'unanswered'
+		try self.takesNotices()
+		return refusal
+	end 'answered'
+
+	// settles asks whether the documents are settled, and waits until they are.
+	function settles(mutates self) throws TestFailure
+		let refusal = try self.answered(try self.asksSettled())
+		if refusal != AnsweredText then throw self.abandoned(LspClientError.transportFailed("`{MethodRelaySettled}` was refused with {refusal}"))
+	end 'settles'
+
+	// symbols asks for the document's outline, which waits for no check, and waits for the answer: every message sent before is taken in.
+	function symbols(mutates self, path FilePath) throws TestFailure
+		_ = try client.documentSymbols(fileUriOf(path)) otherwise (e) 'unanswered'
+			throw self.abandoned(e)
+		end 'unanswered'
+		try self.takesNotices()
+	end 'symbols'
+
+	function takesNotices(mutates self) throws TestFailure
+		try takeWorkNotices(client, into: notices) otherwise (e) 'unread'
+			throw self.abandoned(e)
+		end 'unread'
+	end 'takesNotices'
+
+	// begun waits until the times-th piece of work begins whose text is text, and gives its number.
+	function begun(mutates self, text String, times Count = 1) returns WorkNumber throws TestFailure
+		let started = Clock.nowMs()
+		while true 'untilBegun'
+			try self.takesNotices()
+			var found = WorkNumbers.create(0)
+			for notice in notices 'notices'
+				if notice.begins and notice.text == text then found.push(notice.number)
+				if found.count() == times then return notice.number
+			end 'notices'
+			let came = try client.admittedBefore(started, boundMs: ProjectCheckPublishFailureBoundMs) otherwise (e) 'unread'
+				throw self.abandoned(e)
+			end 'unread'
+			if not came then throw self.abandoned(LspClientError.transportFailed("no work began as [{text}] {times} times within {ProjectCheckPublishFailureBoundMs} ms, of: {self.begunTexts()}"))
+		end 'untilBegun'
+		panic("the wait ends at a notice or at its bound")
+	end 'begun'
+
+	// ended waits until the piece of work number has ended.
+	function ended(mutates self, number WorkNumber) throws TestFailure
+		let started = Clock.nowMs()
+		while true 'untilEnded'
+			try self.takesNotices()
+			if not self.isOpen(number) then return
+			let came = try client.admittedBefore(started, boundMs: ProjectCheckPublishFailureBoundMs) otherwise (e) 'unread'
+				throw self.abandoned(e)
+			end 'unread'
+			if not came then throw self.abandoned(LspClientError.transportFailed("the piece of work {number} did not end within {ProjectCheckPublishFailureBoundMs} ms"))
+		end 'untilEnded'
+	end 'ended'
+
+	// isOpen is whether the piece of work number has not ended, as far as the notices taken say.
+	function isOpen(number WorkNumber) returns bool
+		return not notices.containsWhere(function(notice WorkNotice) gives not notice.begins and notice.number == number)
+	end 'isOpen'
+
+	// begunTexts are the texts of the pieces that began, each in brackets.
+	function begunTexts() returns String
+		var texts = ""
+		for notice in notices 'notices'
+			if notice.begins then texts = "{texts}[{notice.text}]"
+		end 'notices'
+		return texts
+	end 'begunTexts'
+
+	// countBegun is how many pieces began whose text starts with lead.
+	function countBegun(lead String) returns Count
+		var found = WorkNumbers.create(0)
+		for notice in notices 'notices'
+			if notice.begins and notice.text.startsWith(lead) then found.push(notice.number)
+		end 'notices'
+		return found.count()
+	end 'countBegun'
+
+	// deepest is the most pieces of work that went on at once.
+	function deepest() returns Count
+		var open = WorkNumbers.create(0)
+		var most = 0 as Count
+		for notice in notices 'notices'
+			open = openAfter(open, notice: notice)
+			if open.count() > most then most = open.count()
+		end 'notices'
+		return most
+	end 'deepest'
+
+	// ends ends the session as an editor does, and holds the server to a clean exit and to notices that match: each piece of work has
+	// the number after the one before it, ends once, and never without having begun.
+	function ends(mutates self) throws TestFailure
+		let code = try endedChild(client, into: notices) otherwise (e) 'unended'
+			throw self.abandoned(e)
+		end 'unended'
+		client.release()
+		try Expect.equal(code, expected: CleanSessionExitCode, message: "{what}: the server did not exit cleanly")
+		try Expect.equal(unmatchedNotices(notices), expected: "", message: "{what}: the notices do not match, of: {self.begunTexts()}")
+	end 'ends'
+
+	function abandoned(mutates self, failure LspClientError) returns TestFailure
+		client.release()
+		try Expect.fail("{what}: {failure.explained()}") otherwise (e) 'said'
+			return e
+		end 'said'
+		panic("a failed assertion throws")
+	end 'abandoned'
+end 'RelayedChild'
+
+function takeWorkNotices(mutates client LspClient, mutates into WorkNotices) throws LspClientError
+	for doc in try client.takeStashedWhere(function(candidate JsonDoc) gives isNotificationOf(candidate, method: MethodRelayWork), take: StashTake.every) 'each'
+		into.push(try WorkNotice.read(doc))
+	end 'each'
+end 'takeWorkNotices'
+
+// endedChild ends the session, and reads what the server writes until its output ends: work that goes on ends after the answer to
+// `shutdown`.
+function endedChild(mutates client LspClient, mutates into WorkNotices) returns ProcessExitCode throws LspClientError
+	try client.shutdown()
+	try client.exit()
+	while true 'untilTheEnd'
+		let came = try client.admitNext(ProjectCheckPublishFailureBoundMs) otherwise break 'untilTheEnd'
+		if not came then throw LspClientError.transportFailed("the server's output did not end after `exit`")
+	end 'untilTheEnd'
+	try takeWorkNotices(client, into: into)
+	return try client.waitForExit()
+end 'endedChild'
+
+// unmatchedNotices says what is wrong with the notices of a session that ended, and nothing where nothing is.
+function unmatchedNotices(notices WorkNotices) returns String
+	var open = WorkNumbers.create(0)
+	var begun = WorkNumbers.create(0)
+	var said = ""
+	for notice in notices 'notices'
+		let before = open.count()
+		open = openAfter(open, notice: notice)
+		if notice.begins 'begins'
+			begun.push(notice.number)
+			if notice.number as Count != begun.count() then said = "{said} {notice.number} began in the place of {begun.count()};"
+		end 'begins' else if open.count() == before 'neverBegun'
+			said = "{said} {notice.number} ended and was not going;"
+		end 'neverBegun'
+	end 'notices'
+	for number in open 'open'
+		said = "{said} {number} never ended;"
+	end 'open'
+	return said
+end 'unmatchedNotices'
+
+// openAfter are the pieces of work that go on after notice, where those of open did before it.
+function openAfter(open WorkNumbers, notice WorkNotice) returns WorkNumbers
+	var left = WorkNumbers.create(0)
+	for number in open 'others'
+		if notice.begins or number != notice.number then left.push(number)
+	end 'others'
+	if notice.begins then left.push(notice.number)
+	return left
+end 'openAfter'

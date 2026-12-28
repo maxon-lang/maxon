@@ -170,27 +170,6 @@ export type Registry uses S
 		end 'parsed'
 	end 'handle'
 
-	// receive answers text, a message of the client's, writing the answer, where there is one, in framing.
-	export function receive(mutates state S, text String, framing Framing)
-		match consumes self.handle(state, text: text) 'handled'
-			reply(answer) then writeMessage(answer, framing: framing)
-			deferred or
-			silent or
-			peerResponse then return
-		end 'handled'
-	end 'receive'
-
-	// take receives the message a read of the client gave, and is none then: it is the session's exit code when the read gave
-	// the end of the client's stream (endedCode) or failed (brokenSession, printed after lead).
-	export function take(mutates state S, consumes read ClientRead, framing Framing, endedCode ExitCode, lead String) returns Option with ExitCode
-		match consumes read 'read'
-			message(text) then self.receive(state, text: text, framing: framing)
-			ended then return Option.some(endedCode)
-			broken(detail) then return Option.some(brokenSession(lead, detail: detail))
-		end 'read'
-		return Option.none
-	end 'take'
-
 	export function dispatch(mutates state S, consumes doc JsonDoc, consumes message Message) returns Handled
 		match consumes message 'message'
 			request(id, method, params) then return self.answer(state, call: Call.make(method, id: id, doc: doc, params: params))
@@ -219,8 +198,12 @@ export type Registry uses S
 end 'Registry'
 
 function notFoundText(call Call) returns String
-	return errorResponseText(call.id, failure: Failure.of(ErrorCode.methodNotFound, text: "Method not found - {call.method}"))
+	return errorResponseText(call.id, failure: Failure.of(ErrorCode.methodNotFound, text: methodNotFoundText(call.method)))
 end 'notFoundText'
+
+export function methodNotFoundText(method String) returns String
+	return "Method not found - {method}"
+end 'methodNotFoundText'
 
 function handledOf(id RequestId, consumes reply Reply) returns Handled
 	match consumes reply 'reply'

@@ -96,6 +96,7 @@ export function serve(consumes compiler Compiler, relayed bool) returns ExitCode
 	let code = served(session, methods: methods, input: input.handle, relayed: relayed)
 	// Every way a session ends comes here: its checks message the record until stopWork has taken in their ends, so the record
 	// is asked to stop only after it.
+	endReplay(session)
 	endJudges(session)
 	session.stopWork()
 	session.sources.dropEmpty()
@@ -117,7 +118,7 @@ function served(mutates session Session, methods SessionMethods, input jsonrpc.C
 		session.route = relayRouteOfFrame(first)
 		match consumes session.route.relayedSlot() 'relay'
 			some(slot) then return relayedSession(session, methods: methods, input: input, slot: slot, initializeBody: first)
-			none then methods.receive(session, text: first, framing: jsonrpc.Framing.contentLength)
+			none then frameArrived(session, methods: methods, body: first)
 		end 'relay'
 	end 'routed'
 	session.listen(input)
@@ -129,11 +130,15 @@ function served(mutates session Session, methods SessionMethods, input jsonrpc.C
 			resolved(ident, ending) then session.runEnded(ident, ending: ending)
 			generated(id, answer) then answerGenerated(id, answer: answer)
 			quiet(ident, gated) then session.questionsLapsed(ident, gated: gated)
-			judge(arrival) then judgeRead(session, arrival: arrival)
+			judge(arrival) then judgeArrived(session, arrival: arrival)
 			headersRead(ident, isFound) then session.headersRead(ident, isFound: isFound)
+			heldFrame(body) then frameArrived(session, methods: methods, body: body)
 		end 'event'
+		session.workEnds()
 		if ending.isSome() then return ending.unwrap()
 		if session.exited then break 'events'
+		// First, as what a check wants read is stale once another check has begun.
+		session.startOwedReadings()
 		// Refused before the projects are looked over, so that a project only a refused question waited for goes.
 		session.refuseOutdated()
 		// A run whose project file's check settled begins before the parked requests are answered again, so that a request on a
@@ -151,16 +156,19 @@ end 'served'
 // reanswerParked dispatches again, in the order they came, the requests parked since the last event, which parks each again whose
 // project is still not settled.
 function reanswerParked(mutates session Session, methods SessionMethods)
+	if not session.strandIsFree() then return
 	var held = exchange(session.parked, value: Parkeds.create(0))
 	for mutates parked in held 'parked'
 		let message = jsonrpc.Message.request(parked.call.id.clone(), method: parked.call.method.clone(), params: parked.call.params)
 		let doc = exchange(parked.call.doc, value: JsonDoc.create())
+		session.requestBegins(doc, method: parked.call.method, params: parked.call.params)
 		match consumes methods.dispatch(session, doc: doc, message: message) 'handled'
 			reply(text) then writeContentLengthFrame(text)
-			deferred then continue 'parked'
+			deferred then break 'handled'
 			silent or
 			peerResponse panic("reanswerParked: a parked request is answered as a request")
 		end 'handled'
+		session.workEnds()
 	end 'parked'
 end 'reanswerParked'
 
@@ -182,20 +190,37 @@ end 'cancelledText'
 // readArrived handles what a read of the client gave: a frame, after which the next is asked for unless the frame ended the
 // session, or the end of the client's stream, which ends the session with its exit code.
 function readArrived(mutates session Session, consumes read jsonrpc.ClientRead, methods SessionMethods, input jsonrpc.ClientInput.handle) returns Option with ExitCode
-	let judged = match read 'read'
-		message(body) gives takesTaskFileFrame(session, body: body)
-		ended or
-		broken gives false
+	match consumes read 'read'
+		message(body) then frameArrived(session, methods: methods, body: body)
+		ended then return Option.some(exitCodeOf(session.shutdownRequested))
+		broken(detail) then return Option.some(jsonrpc.brokenSession(commandLead(), detail: detail))
 	end 'read'
-	if judged 'judged'
-		session.listen(input)
-		return Option.none
-	end 'judged'
-	let endedCode = exitCodeOf(session.shutdownRequested)
-	let ending = methods.take(session, read: read, framing: jsonrpc.Framing.contentLength, endedCode: endedCode, lead: commandLead())
-	if not ending.isSome() then session.listen(input)
-	return ending
+	session.listen(input)
+	return Option.none
 end 'readArrived'
+
+// frameArrived handles the client's frame body, or holds it back where a replay takes it later.
+function frameArrived(mutates session Session, methods SessionMethods, body String)
+	match consumes jsonrpc.parse(body) 'parsed'
+		refused(refusal) then writeContentLengthFrame(refusal.responseText())
+		accepted(doc, message) then messageArrived(session, methods: methods, body: body, doc: doc, message: message)
+	end 'parsed'
+end 'frameArrived'
+
+function messageArrived(mutates session Session, methods SessionMethods, body String, consumes doc JsonDoc, consumes message jsonrpc.Message)
+	if session.holdsBack(message) 'held'
+		session.heldBack.push(SessionEvent.heldFrame(body.clone()))
+		return
+	end 'held'
+	session.messageBegins(doc, message: message)
+	if takesTaskFileMessage(session, body: body, doc: doc, message: message) then return
+	match consumes methods.dispatch(session, doc: doc, message: message) 'handled'
+		reply(answer) then writeContentLengthFrame(answer)
+		deferred or
+		silent or
+		peerResponse then return
+	end 'handled'
+end 'messageArrived'
 
 function exitCodeOf(shutdownRequested bool) returns ExitCode
 	if shutdownRequested then return CleanExitCode
@@ -252,6 +277,7 @@ function sessionMethods() returns SessionMethods
 	methods.notification(MethodCancelRequest, handler: noticeCancelled)
 	methods.request(MethodListProjects, handler: answerListProjects)
 	methods.request(MethodCompiler, handler: answerCompiler)
+	methods.request(MethodRelaySettled, handler: answerRelaySettled)
 	methods.request(MethodGenerateIr, handler: function(mutates session Session, call jsonrpc.Call) gives answerReading(session, call: call, request: ReadRequest.generateIr))
 	methods.add(SessionMethod.request(MethodFormatting, capability: jsonrpc.Capability.flag("documentFormattingProvider"), handler: answerFormatting))
 	addLanguageMethods(methods)
@@ -299,6 +325,8 @@ type ProjectEntry
 	var reading as Option with projectfile.StopRequest.handle
 	// changedUnderReading is whether the project was superseded since the reading that goes began.
 	var changedUnderReading as bool
+	// wantsReading is whether the check that ended last may want a reading (headersOwed), which the session has yet to begin.
+	var wantsReading as bool
 	var snapshot as Option with frozen with Snapshot
 	// Built on demand. Only a check whose snapshot we accept invalidates the indexes.
 	var useIndex as Option with frozen with UseIndex
@@ -311,7 +339,7 @@ type ProjectEntry
 	var outside as ast.StringList
 
 	static function make(ident ProjectIdent, root ProjectRoot, consumes checker Checker) returns ProjectEntry
-		return ProjectEntry{ident: ident, root: root.clone(), checker: Option.some(checker), stop: Option.none, reading: Option.none, changedUnderReading: false, snapshot: Option.none, useIndex: Option.none, callIndex: Option.none, due: false, version: 0, load: FirstLoad.notBegun, questions: QuestionHold.unasked, outside: ast.StringList.create(0)}
+		return ProjectEntry{ident: ident, root: root.clone(), checker: Option.some(checker), stop: Option.none, reading: Option.none, changedUnderReading: false, wantsReading: false, snapshot: Option.none, useIndex: Option.none, callIndex: Option.none, due: false, version: 0, load: FirstLoad.notBegun, questions: QuestionHold.unasked, outside: ast.StringList.create(0)}
 	end 'make'
 
 	function checking() returns bool
@@ -384,6 +412,7 @@ type ProjectEntry
 	function begin(mutates self, consumes files project.SourceFiles, request projectfile.StopRequest.handle, records DiskRecords.handle) returns PendingCheck
 		version = table.successor(version)
 		due = false
+		wantsReading = false
 		if load == FirstLoad.notBegun then load = FirstLoad.running
 		let taken = match consumes exchange(checker, value: HeldChecker.none) 'held'
 			some(held) gives held
@@ -483,7 +512,7 @@ end 'ProjectRunEnd'
 // SessionEvent is what the session waits for: the client's next frame, or the end of a check of the project ident, or the end
 // of the run ident of a project file, or the answer of the generate request id, or the end of the time that the last question
 // answered from the project ident keeps it (quietEvent), or what a read of a judge of a file of tasks gave (judgeEvent), or the end
-// of the reading of C headers of the project ident.
+// of the reading of C headers of the project ident, or a frame of the client that a replay held back.
 union SessionEvent
 	client(read jsonrpc.ClientRead)
 	checkEnded(ident ProjectIdent, ending CheckEnd)
@@ -492,28 +521,30 @@ union SessionEvent
 	quiet(ident ProjectIdent, gated bool)
 	judge(arrival RelayArrival)
 	headersRead(ident ProjectIdent, isFound bool)
+	heldFrame(body String)
 end 'SessionEvent'
 
 // EventSource is what an event awaited comes from, by the place of its promise among the session's events; each
-// but the client's, a quiet time's and a judge's holds the request that stops its work, which takeEvent ends. A quiet time does no work, and
+// but the client's, a quiet time's and a judge's holds the request that stops its work, which takeEvent ends, and the piece of work that
+// the relay was told of (Session.handOver). A quiet time does no work, and
 // is cancelled where it is not awaited (Session.endQuiet).
 union EventSource
 	client
-	check(stop projectfile.StopRequest.owner)
-	run(stop projectfile.StopRequest.owner)
-	generate(stop projectfile.StopRequest.owner)
+	check(stop projectfile.StopRequest.owner, work HeldWork)
+	run(stop projectfile.StopRequest.owner, work HeldWork)
+	generate(stop projectfile.StopRequest.owner, work HeldWork)
 	quiet(ident ProjectIdent)
 	judge
-	headers(stop projectfile.StopRequest.owner)
+	headers(stop projectfile.StopRequest.owner, work HeldWork)
 end 'EventSource'
 
 // endSource ends the request that stops the work of an event no longer awaited, where it has one.
 function endSource(consumes source EventSource)
 	match consumes source 'source'
-		check(stop) then stop.stop()
-		run(stop) then stop.stop()
-		generate(stop) then stop.stop()
-		headers(stop) then stop.stop()
+		check(stop, _) then stop.stop()
+		run(stop, _) then stop.stop()
+		generate(stop, _) then stop.stop()
+		headers(stop, _) then stop.stop()
 		client or
 		quiet or
 		judge then return
@@ -688,9 +719,15 @@ type Session
 	// watches is how the client lets a file be watched, and watched the static libraries that it was asked to watch.
 	var watches as WatchSupport
 	var watched as ast.StringList
+	// pace is how the session works for the relay that started it, inHand the piece of work that the strand is at, workNumber the number
+	// of the last that began, and heldBack what a replay takes in later, in the order it came.
+	var pace as RelayedPace
+	var inHand as HeldWork
+	var workNumber as Count
+	var heldBack as HeldEvents
 
 	static function make(consumes compiler Compiler, consumes capabilities String, records DiskRecords.handle, consumes gates project.WorkGates) returns Session
-		return Session{compiler: compiler, capabilities: capabilities, documents: Documents.create(0), projects: ProjectEntries.create(0), nextIdent: 0, folders: Folders.create(0), events: SessionEvents.create(0), sources: EventSources.create(0), shutdownRequested: false, exited: false, trusted: true, editor: true, symbolWarning: Option.none, projectFiles: ProjectFiles.create(0), loads: Loads.none(), route: SessionRoute.unrouted, places: project.Places.new(), records: records.clone(), eventNumber: 0, keptPrompt: HeldPrompt.none, climbs: Climbs.create(0), recordWatches: RecordWatches.create(0), parked: Parkeds.create(0), speculations: Speculations.create(0), gates: gates, taskFiles: TaskFiles.create(0), judges: RelayChildren.create(0), watches: WatchSupport.unsupported, watched: ast.StringList.create(0)}
+		return Session{compiler: compiler, capabilities: capabilities, documents: Documents.create(0), projects: ProjectEntries.create(0), nextIdent: 0, folders: Folders.create(0), events: SessionEvents.create(0), sources: EventSources.create(0), shutdownRequested: false, exited: false, trusted: true, editor: true, symbolWarning: Option.none, projectFiles: ProjectFiles.create(0), loads: Loads.none(), route: SessionRoute.unrouted, places: project.Places.new(), records: records.clone(), eventNumber: 0, keptPrompt: HeldPrompt.none, climbs: Climbs.create(0), recordWatches: RecordWatches.create(0), parked: Parkeds.create(0), speculations: Speculations.create(0), gates: gates, taskFiles: TaskFiles.create(0), judges: RelayChildren.create(0), watches: WatchSupport.unsupported, watched: ast.StringList.create(0), pace: RelayedPace.unasked, inHand: HeldWork.none, workNumber: 0, heldBack: HeldEvents.create(0)}
 	end 'make'
 
 	function newIdent(mutates self) returns ProjectIdent
@@ -851,7 +888,7 @@ type Session
 	function advanceRuns(mutates self)
 		var at = 0 as Count
 		// A run that settles at once places documents again (projectFileSettled), which can hold new project files: never fewer.
-		while at < projectFiles.count() 'files'
+		while at < projectFiles.count() and self.mayBeginBeside() 'files'
 			let awaiting = match projectFiles.get(at).run 'run'
 				some(run) gives match run 'stage'
 					awaitingCheck gives true
@@ -860,7 +897,10 @@ type Session
 				end 'stage'
 				none gives false
 			end 'run'
-			if awaiting then self.advanceRun(at)
+			if awaiting 'awaiting'
+				self.advanceRun(at)
+				self.workEnds()
+			end 'awaiting'
 			at = table.successor(at)
 		end 'files'
 	end 'advanceRuns'
@@ -868,14 +908,20 @@ type Session
 	// advanceWork begins each run that can begin (advanceRuns), and takes in the prompt kept once no run is in progress.
 	function advanceWork(mutates self)
 		self.advanceRuns()
-		while not self.runInProgress() 'idle'
+		while not self.runInProgress() and self.strandIsFree() 'idle'
 			match exchange(keptPrompt, value: HeldPrompt.none) 'kept'
-				some(prompt) then self.askProjectFiles(prompt)
+				some(prompt) then self.keptPromptTaken(prompt)
 				none then return
 			end 'kept'
 			self.advanceRuns()
 		end 'idle'
 	end 'advanceWork'
+
+	function keptPromptTaken(mutates self, prompt RunPrompt)
+		self.upkeepBegins()
+		self.askProjectFiles(prompt)
+		self.workEnds()
+	end 'keptPromptTaken'
 
 	// runInProgress is whether a project file runs, or awaits its check to run.
 	function runInProgress() returns bool
@@ -887,6 +933,7 @@ type Session
 		let path = (try projectFiles.get(at) otherwise panic("Session.advanceRun: no project file is at the place")).path.clone()
 		let checked = self.projectAtRoot(ProjectRoot.program(path.clone()))
 		if not self.settled(checked) then return
+		self.runBegins(path)
 		let checkedClean = match (try projects.get(checked) otherwise panic("Session.advanceRun: the project was just settled")).snapshot 'snapshot'
 			some(snapshot) gives snapshot.errors.isEmpty()
 			none panic("Session.advanceRun: a settled project has a snapshot")
@@ -989,7 +1036,8 @@ type Session
 		let request = spawn projectfile.StopRequest.create()
 		projectFiles.get(at).run = Option.some(ProjectFileRun.running(ident as Count, stop: request.handle))
 		events.push(async resolvedEvent(PendingRun.make(ident, path: path.clone(), targets: targets, resolver: compiler.resolver(), baseline: baseline, start: start, stop: request.handle, records: records)))
-		sources.push(EventSource.run(request))
+		let work = self.handOver()
+		sources.push(EventSource.run(request, work: work))
 		self.announceLoads()
 	end 'beginRun'
 
@@ -1618,17 +1666,23 @@ type Session
 	// listingReady is whether every document is placed and the project of each is settled, and parks the request of a listing where
 	// it is not so. A project that only questions keep is in no listing, and holds none up.
 	function listingReady(mutates self, call jsonrpc.Call) returns bool
+		let ready = self.placedSettled()
+		if not ready then self.park(call, on: ParkedOn.session, waits: ProjectRoots.create(0))
+		return ready
+	end 'listingReady'
+
+	// placedSettled is whether every document is placed and the project of each settled.
+	function placedSettled(mutates self) returns bool
 		var ready = self.documentsPlaced()
 		let placed = self.placedRoots()
 		// Every project is asked, with no early end, so that each one not settled is made due.
 		for at in 0 upto projects.count() 'projects'
-			if at >= projects.count() then panic("Session.listingReady: a read of the disk dropped a project")
+			if at >= projects.count() then panic("Session.placedSettled: a read of the disk dropped a project")
 			let root = projects.get(at).root.clone()
 			if holdsRoot(placed, root: root, places: places) and not self.settled(at) then ready = false
 		end 'projects'
-		if not ready then self.park(call, on: ParkedOn.session, waits: ProjectRoots.create(0))
 		return ready
-	end 'listingReady'
+	end 'placedSettled'
 
 	// programsReady is programsSettled, and parks the question where it is not so.
 	function programsReady(mutates self, call jsonrpc.Call) returns bool
@@ -1688,7 +1742,6 @@ type Session
 		projectFiles = kept
 	end 'endRuns'
 
-	// listen asks input for the client's next frame.
 	// listen asks for the client's next frame, unless the client has ended the session: nothing would take the read, and the
 	// service that reads the client would be stopped only once it came.
 	function listen(mutates self, input jsonrpc.ClientInput.handle)
@@ -1697,8 +1750,12 @@ type Session
 		sources.push(EventSource.client)
 	end 'listen'
 
-	// nextEvent is the first event of those the session waits for to come.
+	// nextEvent is the first event that a replay held back and may be taken now, or the first to come of those the session waits for.
 	function nextEvent(mutates self) returns SessionEvent
+		match consumes self.takeHeldBack() 'held'
+			some(event) then return event
+			none then break 'held'
+		end 'held'
 		return self.takeEvent(events.awaitAny() as Count)
 	end 'nextEvent'
 
@@ -1706,12 +1763,18 @@ type Session
 		let source = try sources.remove(at) otherwise panic("Session.takeEvent: an event past the session's")
 		let pending = try events.remove(at) otherwise panic("Session.takeEvent: an event past the session's")
 		let taken = await pending
+		inHand = workHeldBy(source)
 		endSource(source)
+		self.eventBegins()
+		return taken
+	end 'takeEvent'
+
+	// eventBegins forgets what the session read of the disk for the event before.
+	function eventBegins(mutates self)
 		places = project.Places.new()
 		climbs = Climbs.create(0)
 		eventNumber = table.successor(eventNumber)
-		return taken
-	end 'takeEvent'
+	end 'eventBegins'
 
 	// startDue begins a check of every project a document of which changed since its last check began, beside the session,
 	// where no check of it runs: a running one is superseded, and the project is checked again once it has ended.
@@ -1719,33 +1782,43 @@ type Session
 		for at in 0 upto projects.count() 'projects'
 			if at >= projects.count() then panic("Session.startDue: a check's start dropped a project")
 			if not projects.get(at).due or projects.get(at).checking() then continue 'projects'
+			if not self.mayBeginBeside() then return
+			self.checkBegins(at)
+			if at >= projects.count() then panic("Session.startDue: a notice's documents dropped a project")
 			let root = projects.get(at).root.clone()
 			let buffers = self.buffersOf(root)
 			self.startCheck(at, buffers: buffers)
 		end 'projects'
 	end 'startDue'
 
-	// startOwedReading begins the reading of C headers that the check of the project at `at` wants, which ended just now and was of the
-	// texts as they are, where none goes: no change of a text stops one, since it is of files. It begins here alone, as what a check
-	// wants is stale once a reading has ended, and the check that follows each says it anew.
-	function startOwedReading(mutates self, at Count)
-		if at >= projects.count() then panic("Session.startOwedReading: no project is at the place")
-		match consumes projects.get(at).headersOwed() 'owed'
-			some(reading) then self.startReading(at, reading: reading)
-			none then return
-		end 'owed'
-	end 'startOwedReading'
+	// startOwedReadings begins the reading of C headers that each check wants which ended just now and was of the texts as they are,
+	// where none of the project goes: no change of a text stops one, since it is of files. It begins here alone, as what a check wants
+	// is stale once a reading has ended, and the check that follows each says it anew.
+	function startOwedReadings(mutates self)
+		for at in 0 upto projects.count() 'projects'
+			if at >= projects.count() then panic("Session.startOwedReadings: a reading's start dropped a project")
+			if not projects.get(at).wantsReading then continue 'projects'
+			if not self.mayBeginBeside() then return
+			projects.get(at).wantsReading = false
+			match consumes projects.get(at).headersOwed() 'owed'
+				some(reading) then self.startReading(at, reading: reading)
+				none then continue 'projects'
+			end 'owed'
+		end 'projects'
+	end 'startOwedReadings'
 
 	function startReading(mutates self, at Count, consumes reading HeaderReading)
 		if at >= projects.count() then panic("Session.startReading: no project is at the place")
 		let root = projects.get(at).root.clone()
 		if not holdsRoot(self.placedRoots(), root: root, places: places) then return
+		self.projectWorkBegins(WorkKind.headers, root: root)
 		let request = spawn projectfile.StopRequest.create()
 		if at >= projects.count() then panic("Session.startReading: a placement dropped the project")
 		projects.get(at).reading = Option.some(request.handle.clone())
 		projects.get(at).changedUnderReading = false
 		events.push(async headersEvent(projects.get(at).ident, reading: reading, stop: request.handle.clone(), records: records.clone()))
-		sources.push(EventSource.headers(request))
+		let work = self.handOver()
+		sources.push(EventSource.headers(request, work: work))
 	end 'startReading'
 
 	// headersRead takes in the end of a reading of C headers of the project ident, which is then checked again. One that found
@@ -1771,7 +1844,8 @@ type Session
 		let pending = projects.get(at).begin(project.SourceFiles.overDisk(buffers), request: request.handle, records: records)
 		self.announceLoadOf(at)
 		events.push(async checkedEvent(pending))
-		sources.push(EventSource.check(request))
+		let work = self.handOver()
+		sources.push(EventSource.check(request, work: work))
 	end 'startCheck'
 
 	// endCheck gives the project ident back the checker of its check that ended, and is the project's place where what that
@@ -1873,7 +1947,8 @@ type Session
 			n = table.successor(n)
 		end 'published'
 		self.publishOutside(at, snapshot: snapshot)
-		self.startOwedReading(at)
+		if at >= projects.count() then panic("Session.checkEnded: a publish dropped a project")
+		projects.get(at).wantsReading = true
 		self.publishProjectFilesOf(touched)
 		self.watchStaticLibraries(read)
 	end 'checkEnded'
@@ -2039,6 +2114,7 @@ type Session
 			headersRead(ident, isFound) then self.headersRead(ident, isFound: isFound)
 			client or
 			quiet or
+			heldFrame or
 			judge panic("Session.takeIn: only a check, a run, a generate or a reading of headers is taken in")
 		end 'event'
 	end 'takeIn'
@@ -2048,7 +2124,8 @@ type Session
 		let serial = self.newIdent()
 		let request = spawn projectfile.StopRequest.create()
 		events.push(async generatedEvent(id, path: path, text: text, settings: settings, serial: serial as Count, generator: compiler.generator(), stop: request.handle.clone()))
-		sources.push(EventSource.generate(request))
+		let work = self.handOver()
+		sources.push(EventSource.generate(request, work: work))
 	end 'startGenerate'
 
 	// generateUnder begins the generate the request call asks for, of the text of the file at path compiled with the settings of
@@ -2100,6 +2177,7 @@ type Session
 		end 'quiet'
 		while not sources.isEmpty() 'awaited'
 			self.takeIn(self.takeEvent(0))
+			self.workEnds()
 		end 'awaited'
 	end 'stopWork'
 
@@ -2108,7 +2186,7 @@ type Session
 	function askGeneratesToStop(mutates self)
 		for source in sources 'sources'
 			match source 'source'
-				generate(stop) then stop.requestStop()
+				generate(stop, _) then stop.requestStop()
 				client or
 				check or
 				run or
@@ -2247,7 +2325,7 @@ type Session
 	// dropUnheldProjects drops every project that nothing holds (keeps). A change of a project file's settings, a project file made or
 	// removed above a document and a closed document leave a project so, which would otherwise keep checking and publishing.
 	function dropUnheldProjects(mutates self)
-		if projects.isEmpty() then return
+		if projects.isEmpty() or not self.strandIsFree() then return
 		let placed = self.placedRoots()
 		var at = 0 as Count
 		var dropped = false
@@ -2258,7 +2336,9 @@ type Session
 			end 'kept'
 			if at >= projects.count() then panic("Session.dropUnheldProjects: a look at a project dropped it")
 			if projects.get(at).questions == QuestionHold.lapsed then writeContentLengthFrame(logMessageText("{QuestionsLapsedLead} {projects.get(at).root.path()}"))
+			self.projectWorkBegins(WorkKind.place, root: projects.get(at).root.clone())
 			self.removeProject(at)
+			self.workEnds()
 			dropped = true
 		end 'projects'
 		if dropped then self.announceLoads()
@@ -2285,13 +2365,21 @@ type Session
 		return false
 	end 'isWaitedFor'
 
-	// placedRoots are the roots that documents and project files hold: the one each open document is answered from and the one it
-	// belongs to, and the program of each project file the session runs, whose own check is a project of its own. Only their
-	// projects publish.
+	// placedRoots are the roots that documents and project files hold: those of the documents, and the program of each project file
+	// the session runs, whose own check is a project of its own. Only their projects publish.
 	function placedRoots(mutates self) returns ProjectRoots
+		var held = self.documentRoots()
+		for entry in projectFiles 'files'
+			held.push(ProjectRoot.program(entry.path.clone()))
+		end 'files'
+		return held
+	end 'placedRoots'
+
+	// documentRoots are the root each open document is answered from and the one it belongs to.
+	function documentRoots(mutates self) returns ProjectRoots
 		var held = ProjectRoots.create(0)
 		for i in 0 upto documents.count() 'documents'
-			if i >= documents.count() then panic("Session.placedRoots: a placement dropped a document")
+			if i >= documents.count() then panic("Session.documentRoots: a placement dropped a document")
 			let path = documents.get(i).path.clone()
 			let placement = self.placementAt(i)
 			match consumes placement.answeringRoot(path) 'answering'
@@ -2303,11 +2391,8 @@ type Session
 				none then break 'project'
 			end 'project'
 		end 'documents'
-		for entry in projectFiles 'files'
-			held.push(ProjectRoot.program(entry.path.clone()))
-		end 'files'
 		return held
-	end 'placedRoots'
+	end 'documentRoots'
 
 	// forgetProjects drops every project and every project file's resolution, which a change of the workspace's trust reads
 	// anew, and checks each open document again in the project it now belongs to.
@@ -2356,17 +2441,17 @@ type Session
 
 	// requestedDocument is the place of the open document a request is asked of: the one its `textDocument` names, or, for a
 	// request that expands a call hierarchy item, the one the item's hierarchy was prepared in, and else the item's own.
-	function requestedDocument(call jsonrpc.Call) returns Option with Count
-		if call.doc.hasChild(call.params, key: ItemKey) then return self.itemDocument(call)
-		let named = try namedDocumentOf(call.doc, params: call.params) otherwise return Option.none
+	function requestedDocument(doc JsonDoc, params JsonNodeId) returns Option with Count
+		if doc.hasChild(params, key: ItemKey) then return self.itemDocument(doc, params: params)
+		let named = try namedDocumentOf(doc, params: params) otherwise return Option.none
 		return self.documentPlace(named.uri)
 	end 'requestedDocument'
 
-	function itemDocument(call jsonrpc.Call) returns Option with Count
-		let item = try call.doc.getChild(call.params, key: ItemKey) otherwise return Option.none
-		let uri = try call.doc.getString(item, key: UriKey) otherwise return Option.none
-		let data = try call.doc.getChild(item, key: DataKey) otherwise return self.documentPlace(uri)
-		let origin = try call.doc.getString(data, key: OriginKey) otherwise return self.documentPlace(uri)
+	function itemDocument(doc JsonDoc, params JsonNodeId) returns Option with Count
+		let item = try doc.getChild(params, key: ItemKey) otherwise return Option.none
+		let uri = try doc.getString(item, key: UriKey) otherwise return Option.none
+		let data = try doc.getChild(item, key: DataKey) otherwise return self.documentPlace(uri)
+		let origin = try doc.getString(data, key: OriginKey) otherwise return self.documentPlace(uri)
 		let prepared = self.documentPlace(origin)
 		return prepared if prepared.isSome() else self.documentPlace(uri)
 	end 'itemDocument'
@@ -2495,6 +2580,7 @@ function answerInitialize(mutates session Session, call jsonrpc.Call) returns js
 	session.climbs = Climbs.create(0)
 	session.trusted = isTrusted(call.doc)
 	session.watches = watchSupportOf(call.doc)
+	session.pace = RelayedPace.askedBy(relayAskIn(call.doc, params: call.params))
 	var doc = JsonDoc.create()
 	let parsed = try Json.parse(session.capabilities) otherwise panic("Session: the capabilities are the registry's own JSON")
 	let capabilities = jsonrpc.copyNode(parsed, node: parsed.root, into: doc)
@@ -2686,9 +2772,14 @@ end 'filesBelow'
 // generatedIrOf begins the generate the call asks for, which the session answers when it ends (answerGenerated).
 function generatedIrOf(mutates session Session, call jsonrpc.Call) returns jsonrpc.Reply throws JsonAccessError
 	let source = try call.doc.getString(call.params, key: SourceKey)
-	let filename = try call.doc.getString(call.params, key: FilenameKey)
-	return session.generateUnder(call, path: FilePath.joinedSpelling(table.workingDirectory().path, name: filename), text: source)
+	return session.generateUnder(call, path: try generatedPathIn(call.doc, params: call.params), text: source)
 end 'generatedIrOf'
+
+// generatedPathIn is the path of the file whose text a generate's params hold.
+function generatedPathIn(doc JsonDoc, params JsonNodeId) returns String throws JsonAccessError
+	let filename = try doc.getString(params, key: FilenameKey)
+	return FilePath.joinedSpelling(table.workingDirectory().path, name: filename)
+end 'generatedPathIn'
 
 // answerGenerated writes the response to the generate request id.
 function answerGenerated(id jsonrpc.RequestId, consumes answer IrAnswer)

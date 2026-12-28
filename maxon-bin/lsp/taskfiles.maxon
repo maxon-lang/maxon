@@ -42,18 +42,11 @@ function judgeEvent(consumes arrival Promise with RelayArrival) returns SessionE
 	return SessionEvent.judge(await arrival)
 end 'judgeEvent'
 
-// takesTaskFileFrame is whether the client's frame body is a pinned release's to answer, which has then been passed to it.
-function takesTaskFileFrame(mutates session Session, body String) returns bool
-	// Every frame of a session comes here, so one that can name no such document is not parsed for it.
+// takesTaskFileMessage is whether message, the client's frame body, is a pinned release's to answer, which has then been passed to it.
+function takesTaskFileMessage(mutates session Session, body String, doc JsonDoc, message jsonrpc.Message) returns bool
+	// Every frame of a session comes here, and one that can name no such document is looked into no further.
 	if session.taskFiles.isEmpty() and not body.contains(project.taskFileExtension) then return false
-	match consumes jsonrpc.parse(body) 'parsed'
-		accepted(doc, message) then return takesTaskFileMessage(session, body: body, doc: doc, message: message)
-		refused then return false
-	end 'parsed'
-end 'takesTaskFileFrame'
-
-function takesTaskFileMessage(mutates session Session, body String, doc JsonDoc, consumes message jsonrpc.Message) returns bool
-	match consumes message 'message'
+	match message 'message'
 		request(id, method, params) then return takesTaskFileRequest(session, body: body, doc: doc, id: id, method: method, params: params)
 		notification(method, params) then return takesTaskFileNotice(session, body: body, doc: doc, method: method, params: params)
 		result or
@@ -84,8 +77,7 @@ end 'askJudge'
 // taskFileAsked is the place of the open document a request asks of, which a generate names by its path.
 function taskFileAsked(session Session, doc JsonDoc, method String, params JsonNodeId) returns Option with Count
 	if method == MethodGenerateIr 'generates'
-		let filename = try doc.getString(params, key: FilenameKey) otherwise return Option.none
-		let path = project.absolutePath(FilePath.joinedSpelling(table.workingDirectory().path, name: filename))
+		let path = project.absolutePath(try generatedPathIn(doc, params: params) otherwise return Option.none)
 		for (at, file) in session.taskFiles.enumerated() 'files'
 			if spelledAlike(file.path, b: path) then return Option.some(at as Count)
 		end 'files'
@@ -295,6 +287,15 @@ function reportJudge(what String)
 	writeContentLengthFrame(logMessageText("{LogLead}the release that checks this checkout's file of tasks {what}"))
 end 'reportJudge'
 
+// judgeArrived takes in what a read of a judge gave, or holds it back where a replay takes it later.
+function judgeArrived(mutates session Session, consumes arrival RelayArrival)
+	if session.strandIsFree() 'free'
+		judgeRead(session, arrival: arrival)
+		return
+	end 'free'
+	session.heldBack.push(SessionEvent.judge(arrival))
+end 'judgeArrived'
+
 // judgeRead takes in what a read of a judge gave.
 function judgeRead(mutates session Session, consumes arrival RelayArrival)
 	match consumes arrival 'arrival'
@@ -307,6 +308,7 @@ end 'judgeRead'
 
 function judgeOutput(mutates session Session, generation Generation, consumes reader ChildOutputReader, consumes read ChildRead)
 	let place = judgePlace(session.judges, generation: generation)
+	session.judgeReadBegins(generation)
 	match consumes read 'read'
 		framed(body) then judgeFramed(session, generation: generation, reader: reader, body: body)
 		outputEnded then judgeEnded(session, generation: generation, reason: ChildOutputClosedReason)
@@ -314,6 +316,7 @@ function judgeOutput(mutates session Session, generation Generation, consumes re
 		errors(line) then judgeErrors(session, place: place, reader: reader, line: line)
 	end 'read'
 	releaseDrainedJudge(session, generation: generation)
+	session.workEnds()
 end 'judgeOutput'
 
 function judgeFramed(mutates session Session, generation Generation, consumes reader ChildOutputReader, body String)
@@ -363,7 +366,7 @@ function judgeMessage(mutates session Session, at Count, generation Generation, 
 		result(id, _) then judgeAnswered(session, at: at, generation: generation, body: body, id: id)
 		failure(id, _) then judgeAnswered(session, at: at, generation: generation, body: body, id: id)
 		// The session's client was offered nothing of the judge's, so it could not answer.
-		request(id, method, _) then sendToJudge(session, generation: generation, body: jsonrpc.errorResponseText(id, failure: jsonrpc.Failure.of(jsonrpc.ErrorCode.methodNotFound, text: "Method not found - {method}")))
+		request(id, method, _) then sendToJudge(session, generation: generation, body: jsonrpc.errorResponseText(id, failure: jsonrpc.Failure.of(jsonrpc.ErrorCode.methodNotFound, text: jsonrpc.methodNotFoundText(method))))
 	end 'message'
 end 'judgeMessage'
 
@@ -416,6 +419,7 @@ function endJudges(mutates session Session)
 			resolved or
 			generated or
 			headersRead or
+			heldFrame or
 			quiet panic("endJudges: a judge's source gives a judge's event")
 		end 'event'
 	end 'draining'

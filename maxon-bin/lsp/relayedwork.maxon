@@ -1,0 +1,335 @@
+// What a session tells the relay that started it (relayprotocol.maxon): each piece of its work, before the piece begins and once it
+// has ended, so that the relay of a server that died knows what it was at.
+//
+// The strand has one piece in hand at most (Session.inHand). A piece that goes on beside the strand, a check for one, is handed to
+// the event that awaits it (handOver), and is in hand again while that event is taken in (takeEvent), so that a notice that names it
+// ends after the last thing done for it.
+
+typealias HeldWork = Option with WorkNumber
+
+// ReplayStage is where a replay stands: it takes in the documents, and begins no work beside the strand; or it was asked to say when
+// they are settled, and settles them, one piece of work at a time.
+enum ReplayStage
+	receiving
+	settling
+end 'ReplayStage'
+
+// RelayedPace is how the session works for its relay: it was asked for no notice, and sends none; it works as any session does and
+// sends them; or it does one piece of work at a time, until the documents it was given are settled.
+union RelayedPace
+	unasked
+	free
+	replaying(stage ReplayStage)
+
+	static function askedBy(ask Option with RelayAsk) returns RelayedPace
+		return match ask 'ask'
+			some(asked) gives match asked 'asked'
+				notices gives RelayedPace.free
+				replay gives RelayedPace.replaying(ReplayStage.receiving)
+			end 'asked'
+			none gives RelayedPace.unasked
+		end 'ask'
+	end 'askedBy'
+
+	function isAsked() returns bool
+		return match self 'pace'
+			unasked gives false
+			free or
+			replaying gives true
+		end 'pace'
+	end 'isAsked'
+
+	function isReplay() returns bool
+		return match self 'pace'
+			replaying gives true
+			unasked or
+			free gives false
+		end 'pace'
+	end 'isReplay'
+
+	function isReceiving() returns bool
+		return match self 'pace'
+			replaying(stage) gives stage == ReplayStage.receiving
+			unasked or
+			free gives false
+		end 'pace'
+	end 'isReceiving'
+end 'RelayedPace'
+
+typealias HeldEvents = Array with SessionEvent
+
+// workHeldBy is the piece of work that goes on until the event of source comes, where it is one.
+function workHeldBy(source EventSource) returns HeldWork
+	return match source 'source'
+		check(_, work) gives work.clone()
+		run(_, work) gives work.clone()
+		generate(_, work) gives work.clone()
+		headers(_, work) gives work.clone()
+		client or
+		quiet or
+		judge gives HeldWork.none
+	end 'source'
+end 'workHeldBy'
+
+// endsSession is whether a message of method ends the session, which nothing holds back and which is no work.
+function endsSession(method String) returns bool
+	return method == MethodShutdown or method == MethodExit
+end 'endsSession'
+
+extension Session
+	// workBegins is the one door of the session's work: it tells the relay of the piece about to begin, whole and before the first
+	// thing done for it, and takes it in hand.
+	function workBegins(mutates self, work RelayedWork)
+		if inHand.isSome() then panic("Session.workBegins: a piece of work began before the one in hand ended")
+		workNumber = table.successor(workNumber)
+		let number = try workNumber as WorkNumber otherwise panic("Session.workBegins: more pieces of work than a number holds")
+		writeContentLengthFrame(WorkNotice.begins(number, work: work.clone()).text())
+		inHand = HeldWork.some(number)
+	end 'workBegins'
+
+	// workEnds tells the relay that the piece in hand has ended, where one is: one handed over goes on.
+	function workEnds(mutates self)
+		match exchange(inHand, value: HeldWork.none) 'inHand'
+			some(number) then writeContentLengthFrame(WorkNotice.ends(number).text())
+			none then return
+		end 'inHand'
+	end 'workEnds'
+
+	// handOver gives the piece in hand to the event that goes on with it. Work that begins beside the strand under no notice is a way
+	// to start it that passes the door by.
+	function handOver(mutates self) returns HeldWork
+		if pace.isAsked() and not inHand.isSome() then panic("Session.handOver: work goes on that no notice names")
+		return exchange(inHand, value: HeldWork.none)
+	end 'handOver'
+
+	// workGoesOn is whether a piece of work goes on beside the strand.
+	function workGoesOn() returns bool
+		return sources.containsWhere(function(source EventSource) gives workHeldBy(source).isSome())
+	end 'workGoesOn'
+
+	// strandIsFree is whether the strand may work: a replay leaves it idle while a piece of work goes on beside it.
+	function strandIsFree() returns bool
+		return not pace.isReplay() or not self.workGoesOn()
+	end 'strandIsFree'
+
+	// mayBeginBeside is whether a piece of work may begin beside the strand.
+	function mayBeginBeside() returns bool
+		return self.strandIsFree() and not pace.isReceiving()
+	end 'mayBeginBeside'
+
+	// holdsBack is whether a replay takes message later: a request until the documents are settled, and once it settles them every
+	// message, so that what it settles is what it was given.
+	function holdsBack(message jsonrpc.Message) returns bool
+		if not pace.isReplay() then return false
+		return match message 'message'
+			request(_, method, _) gives not endsSession(method) and not (pace.isReceiving() and method == MethodRelaySettled)
+			notification(method, _) gives not endsSession(method) and not pace.isReceiving()
+			result or
+			failure gives false
+		end 'message'
+	end 'holdsBack'
+
+	// takeHeldBack is the first of the events held back that may be taken now.
+	function takeHeldBack(mutates self) returns Option with SessionEvent
+		for at in 0 upto heldBack.count() 'held'
+			let isDue = match try heldBack.get(at) otherwise panic("Session.takeHeldBack: an event past those held") 'event'
+				heldFrame gives not pace.isReplay()
+				judge gives self.strandIsFree()
+				client or
+				checkEnded or
+				resolved or
+				generated or
+				quiet or
+				headersRead panic("Session.takeHeldBack: only a frame and a judge's read are held back")
+			end 'event'
+			if not isDue then continue 'held'
+			self.eventBegins()
+			return Option.some(try heldBack.remove(at) otherwise panic("Session.takeHeldBack: the event was just found"))
+		end 'held'
+		return Option.none
+	end 'takeHeldBack'
+
+	// messageBegins begins the handling of message, whose params are of doc, a client's message that ends no session.
+	function messageBegins(mutates self, doc JsonDoc, message jsonrpc.Message)
+		if not pace.isAsked() then return
+		match message 'message'
+			request(_, method, params) then self.requestArrived(doc, method: method, params: params)
+			notification(method, params) then self.noticeArrived(doc, method: method, params: params)
+			result or
+			failure then return
+		end 'message'
+	end 'messageBegins'
+
+	function requestArrived(mutates self, doc JsonDoc, method String, params JsonNodeId)
+		if endsSession(method) then return
+		self.requestBegins(doc, method: method, params: params)
+	end 'requestArrived'
+
+	function noticeArrived(mutates self, doc JsonDoc, method String, params JsonNodeId)
+		if endsSession(method) then return
+		self.workBegins(RelayedWork.of(WorkKind.place, root: Option.none, documents: namedIn(doc, params: params)))
+	end 'noticeArrived'
+
+	// requestBegins begins the answer of the request of method, which a parked one comes to again at each event.
+	function requestBegins(mutates self, doc JsonDoc, method String, params JsonNodeId)
+		if not pace.isAsked() then return
+		let kind = WorkKind.generate if method == MethodGenerateIr else WorkKind.request
+		self.workBegins(RelayedWork.of(kind, root: Option.none, documents: self.documentsAsked(doc, method: method, params: params), method: Option.some(method.clone())))
+	end 'requestBegins'
+
+	// documentsAsked are the uris of the document that a request asks of, as the client opened it where it is open.
+	function documentsAsked(doc JsonDoc, method String, params JsonNodeId) returns StringArray
+		if method == MethodGenerateIr then return self.documentsAt(try generatedPathIn(doc, params: params) otherwise return StringArray.create(0))
+		match self.requestedDocument(doc, params: params) 'open'
+			some(at) then return [self.openedAt(at).uri.clone()]
+			none then return namedIn(doc, params: params)
+		end 'open'
+	end 'documentsAsked'
+
+	// documentsAt are the uris of the open document at path, which a compile to IR names, one of the session's or a file of tasks.
+	function documentsAt(path String) returns StringArray
+		var uris = StringArray.create(0)
+		for document in documents 'documents'
+			if document.isFile and spelledAlike(document.path, b: path) then uris.push(document.uri.clone())
+		end 'documents'
+		for file in taskFiles 'taskFiles'
+			if spelledAlike(file.path, b: path) then uris.push(file.document.uri.clone())
+		end 'taskFiles'
+		return uris
+	end 'documentsAt'
+
+	// checkBegins begins a check of the project at `at`.
+	function checkBegins(mutates self, at Count)
+		if not pace.isAsked() then return
+		if at >= projects.count() then panic("Session.checkBegins: no project is at the place")
+		let kind = WorkKind.load if projects.get(at).load == FirstLoad.notBegun else WorkKind.check
+		self.projectWorkBegins(kind, root: projects.get(at).root.clone())
+	end 'checkBegins'
+
+	// projectWorkBegins begins work of kind on the project of root.
+	function projectWorkBegins(mutates self, kind WorkKind, root ProjectRoot)
+		if not pace.isAsked() then return
+		self.workBegins(RelayedWork.of(kind, root: Option.some(root.path()), documents: self.documentsOn(root)))
+	end 'projectWorkBegins'
+
+	// runBegins begins a run of the project file at path, on its directory's project, which a client is told of its load by
+	// (announceLoads).
+	function runBegins(mutates self, path String)
+		if not pace.isAsked() then return
+		var uris = StringArray.create(0)
+		for i in 0 upto documents.count() 'documents'
+			if self.liesUnder(i, projectFile: path) or self.waitedFor(i, projectFile: path) then uris.push(self.openedAt(i).uri.clone())
+		end 'documents'
+		self.workBegins(RelayedWork.of(WorkKind.run, root: Option.some(project.parentDir(path)), documents: uris))
+	end 'runBegins'
+
+	// upkeepBegins begins work that the session does for no one project or document.
+	function upkeepBegins(mutates self)
+		if not pace.isAsked() then return
+		self.workBegins(RelayedWork.of(WorkKind.place, root: Option.none, documents: StringArray.create(0)))
+	end 'upkeepBegins'
+
+	// judgeReadBegins begins the handling of what a judge of generation said.
+	function judgeReadBegins(mutates self, generation Generation)
+		if not pace.isAsked() then return
+		var uris = StringArray.create(0)
+		for file in taskFiles 'files'
+			if file.judge.holds(generation) then uris.push(file.document.uri.clone())
+		end 'files'
+		self.workBegins(RelayedWork.of(WorkKind.place, root: Option.none, documents: uris))
+	end 'judgeReadBegins'
+
+	// documentsOn are the uris of the open documents that a check of the project of root is of: those answered from it or in the
+	// project, those that wait for the run which the check of their project file precedes, and the support files that it reads.
+	function documentsOn(mutates self, root ProjectRoot) returns StringArray
+		var uris = StringArray.create(0)
+		let readsSupport = namesSupport(documents, root: root, places: places)
+		for i in 0 upto documents.count() 'documents'
+			let document = self.openedAt(i)
+			let placement = self.placementAt(i)
+			let isPlaced = self.isReadBy(root, placed: placement.answeringRoot(document.path)) or self.isReadBy(root, placed: placement.project())
+			if isPlaced or self.waitsForCheckOf(i, root: root) or (readsSupport and self.supportPathAt(i).isSome()) then uris.push(document.uri.clone())
+		end 'documents'
+		return uris
+	end 'documentsOn'
+
+	function isReadBy(mutates self, root ProjectRoot, placed Option with ProjectRoot) returns bool
+		return match placed 'placed'
+			some(held) gives root.reads(held, places: places)
+			none gives false
+		end 'placed'
+	end 'isReadBy'
+
+	function waitsForCheckOf(mutates self, i Count, root ProjectRoot) returns bool
+		if not root.isSingleFile() then return false
+		return match consumes self.runAwaitedBy(i) 'awaited'
+			some(projectFile) gives places.samePlace(projectFile, b: root.path())
+			none gives false
+		end 'awaited'
+	end 'waitsForCheckOf'
+
+	// documentsSettled is whether no work is left that an open document waits for: each is placed, and its project checked as its texts
+	// and files are, with no reading of headers that a check asked for still to come. What is found not to be so is made due.
+	function documentsSettled(mutates self) returns bool
+		// A project file made or removed on the disk puts a document in a project that nothing may have asked for yet.
+		for root in self.documentRoots() 'roots'
+			self.loadProject(root)
+		end 'roots'
+		let isPlaced = self.placedSettled()
+		let isReading = projects.containsWhere(function(entry ProjectEntry) gives entry.wantsReading or entry.reading.isSome())
+		return isPlaced and not isReading and not self.runInProgress() and not keptPrompt.isSome()
+	end 'documentsSettled'
+end 'Session'
+
+// endReplay ends a replay with its session: each request held back is refused as cancelled, and what a judge said is taken in.
+function endReplay(mutates session Session)
+	if session.pace.isReplay() then session.pace = RelayedPace.free
+	for each in exchange(session.heldBack, value: HeldEvents.create(0)) 'held'
+		match each 'event'
+			heldFrame(body) then refuseHeldFrame(body)
+			judge(arrival) then judgeRead(session, arrival: arrival.clone())
+			client or
+			checkEnded or
+			resolved or
+			generated or
+			quiet or
+			headersRead panic("endReplay: only a frame and a judge's read are held back")
+		end 'event'
+	end 'held'
+end 'endReplay'
+
+// answerRelaySettled answers once every open document's project is settled, which ends a replay. To a client that is no relay the
+// session has no such method.
+function answerRelaySettled(mutates session Session, call jsonrpc.Call) returns jsonrpc.Reply
+	if not session.pace.isAsked() then return jsonrpc.Reply.refused(jsonrpc.ErrorCode.methodNotFound, text: jsonrpc.methodNotFoundText(call.method))
+	if session.pace.isReplay() then session.pace = RelayedPace.replaying(ReplayStage.settling)
+	if not session.documentsSettled() 'unsettled'
+		session.park(call, on: ParkedOn.session, waits: ProjectRoots.create(0))
+		return jsonrpc.Reply.deferred
+	end 'unsettled'
+	session.pace = RelayedPace.free
+	return jsonrpc.Reply.nothing()
+end 'answerRelaySettled'
+
+// namedIn is the uri of the document that a message's params name, where they name one.
+function namedIn(doc JsonDoc, params JsonNodeId) returns StringArray
+	let named = try namedDocumentOf(doc, params: params) otherwise return StringArray.create(0)
+	return [named.uri.clone()]
+end 'namedIn'
+
+// refuseHeldFrame refuses the request of body, held back until its session ended, as cancelled. A notification held back goes unheard.
+function refuseHeldFrame(body String)
+	match consumes jsonrpc.parse(body) 'parsed'
+		accepted(_, message) then refuseHeldMessage(message)
+		refused panic("refuseHeldFrame: only a message that was read is held back")
+	end 'parsed'
+end 'refuseHeldFrame'
+
+function refuseHeldMessage(message jsonrpc.Message)
+	match message 'message'
+		request(id, method, _) then writeContentLengthFrame(cancelledText(id, method: method, cause: SessionEndedCause))
+		notification or
+		result or
+		failure then return
+	end 'message'
+end 'refuseHeldMessage'
