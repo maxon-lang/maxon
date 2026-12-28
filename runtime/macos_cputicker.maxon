@@ -71,8 +71,8 @@
 	// profileTickerMain is the ticker. It waits for each tick's deadline on the note that the stop wakes, and the deadlines are a period apart
 	// whenever it wakes, so that no lateness adds up. It ends as the stop says so or a failed write has taken the profile's mark away.
 	//
-	// It leaves ticks out: of those that have come due as it wakes, all but the last, and those that come due while a tick lasts, which a question in that tick
-	// takes into account before they are counted (ticksLeftOut). A program that macOS holds in the
+	// It leaves ticks out: of those that have come due as it wakes, all but one, and those that come due while a tick lasts, which a question in that tick
+	// takes into account before they are published (ticksLeftOut). A program that macOS holds in the
 	// background has its real-time threads run as seldom as its others, so there it leaves out most ticks.
 	function profileTickerMain(context Count)
 		_ = asynchronousSignalsBlocked()
@@ -84,17 +84,17 @@
 		__Raw.storeWord(profile, offset: cpuProfileTickLostOffset, value: 0)
 		__Raw.storeRelease(profile, offset: cpuProfileTickMarkOffset, value: mark)
 		tickInRealTime(period)
-		var due = __Raw.loadWord(profile, offset: cpuProfileNextTickOffset)
-		var leftBefore = __Raw.loadWord(profile, offset: cpuProfileLeftOutOffset)
+		var due = __Raw.loadWord(tickRecordNow(profile), offset: tickNextOffset)
+		var leftBefore = 0 as Count
 		while not notetsleep(profile, offset: cpuProfileTickOffset, nanos: leftUntil(due, now: nanotime(context))) 'ticks'
 			if __Raw.loadAcquire(profile, offset: cpuProfileMarkOffset) != mark then return
 			_ = profileHook(profileHookThread, first: testHoldTickWake, second: testTickWakeHeld)
-			// The last of the ticks that have come due is made.
-			let made = __Raw.wrappingSub(tickPassed(profile, due: due, period: period, now: nanotime(context)), right: period as Count)
-			let leftOut = __Raw.loadWord(profile, offset: cpuProfileLeftOutOffset)
-			if not profileHeld(testHoldNoProfileSource) then tickThreads(profile, mark: mark, due: made, period: period, leftBefore: leftBefore)
+			// This tick is as of the last deadline that has passed.
+			let last = tickPast(due, period: period, ticks: ticksPassed(due, period: period, now: nanotime(context)))
+			let leftOut = ticksLeftOut(profile, period: period)
+			if not profileHeld(testHoldNoProfileSource) then tickThreads(profile, mark: mark, due: last, period: period, leftBefore: leftBefore)
 			leftBefore = leftOut
-			due = tickPassed(profile, due: made, period: period, now: nanotime(context))
+			due = nextTickDue(profile, period: period)
 		end 'ticks'
 	end 'profileTickerMain'
 

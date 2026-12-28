@@ -47,8 +47,8 @@
 	// were left out before, and is whether it did. A thread whose use the system does not tell gets none, and takes nothing from what is untold.
 	function meetThread(context Count, mark Count) returns bool
 		#if os(Windows) or os(macOS)
-			// Before the use is asked: the ticks that come due after this are of the account's time. A ticker that sleeps may still make one of those that have.
-			let leftOut = ticksLeftOut(__Raw.cpuProfileAddress(), period: tickPeriod(mark), made: 1)
+			// Before the use is asked: the ticks that come due after this are of the account's time.
+			let leftOut = ticksLeftOutNow(__Raw.cpuProfileAddress(), period: tickPeriod(mark))
 		#endif
 		var used as Count
 		if not useOfThread(context, used: used) then return false
@@ -58,9 +58,8 @@
 			let untold = __Raw.loadAcquire(profile, offset: cpuProfileUntoldOffset)
 			// Two threads that take at once may leave the word below zero, until their accounts end.
 			if not isNegative(untold, unsigned: false) 'some'
-				let period = tickPeriod(mark) as Count
-				let left = leftUntil(__Raw.loadAcquire(profile, offset: cpuProfileNextTickOffset), now: monotonicNanos())
-				taken = lesser(__Raw.wrappingSub(period, right: lesser(left, right: period)), right: untold)
+				let since = leftUntil(monotonicNanos(), now: __Raw.loadWord(profile, offset: cpuProfileStartedOffset))
+				taken = lesser(since mod (tickPeriod(mark) as Count), right: untold)
 			end 'some'
 			_ = __Raw.atomicAdd(profile, offset: cpuProfileUntoldOffset, value: __Raw.wrappingSub(0, right: taken))
 		#endif
@@ -136,25 +135,75 @@
 		let tallyMissed = profileHookTally + 4
 	#endif
 
-	// tickPassed gives when the tick after the one due at due is due, past those that have come due by now, which are left out. The ticker, the only one that
-	// counts them, publishes both for the threads that are born from then on.
-	function tickPassed(profile Count, due Count, period ProfilePeriod, now Count) returns Count
-		let passed = ticksPassed(due, period: period, now: now)
-		let next = tickPast(due, period: period, ticks: __Raw.wrappingAdd(passed, right: 1))
-		// The count comes last, and ticksLeftOut loads it first: between the two stores it finds too few ticks, and none twice.
-		__Raw.storeRelease(profile, offset: cpuProfileNextTickOffset, value: next)
-		__Raw.storeRelease(profile, offset: cpuProfileLeftOutOffset, value: __Raw.wrappingAdd(__Raw.loadWord(profile, offset: cpuProfileLeftOutOffset), right: passed))
-		return next
-	end 'tickPassed'
+	// The words of a record of the ticks: how many were left out before the next one that the ticker makes, and when that one is due.
+	let tickLeftOutOffset = 0 as Count
 
-	// ticksLeftOut is how many ticks have been left out by now, whether the ticker has counted them yet or not. made is how many of those that have come due since
-	// its last count are not left out: none in the middle of a tick.
-	function ticksLeftOut(profile Count, period ProfilePeriod, made Count) returns Count
-		let counted = __Raw.loadAcquire(profile, offset: cpuProfileLeftOutOffset)
-		let last = __Raw.wrappingSub(__Raw.loadAcquire(profile, offset: cpuProfileNextTickOffset), right: period as Count)
-		let due = ticksPassed(last, period: period, now: monotonicNanos())
-		return __Raw.wrappingAdd(counted, right: __Raw.wrappingSub(due, right: lesser(due, right: made)))
+	let tickNextOffset = 8 as Count
+
+	let tickRecordBytes = 16 as Count
+
+	// ticksPublished publishes the ticks of the profile for the threads that are born from then on: the start for the first tick, and the ticker alone after it,
+	// once a tick. It writes the record that does not stand, and the store of the version has it stand, so no thread finds a half of it, wherever the ticker loses
+	// its processor. Every store releases: on arm64 a store after the version's may else be seen before it, and a reader would take the record of
+	// a later tick for the one that it began with.
+	function ticksPublished(profile Count, leftOut Count, next Count)
+		let version = __Raw.wrappingAdd(__Raw.loadWord(profile, offset: cpuProfileTicksOffset), right: 1)
+		let record = tickRecord(profile, version: version)
+		__Raw.storeRelease(record, offset: tickLeftOutOffset, value: leftOut)
+		__Raw.storeRelease(record, offset: tickNextOffset, value: next)
+		_ = profileHook(profileHookThread, first: testHoldTickPublish, second: testTickPublishHeld)
+		__Raw.storeRelease(profile, offset: cpuProfileTicksOffset, value: version)
+	end 'ticksPublished'
+
+	// tickRecord is the record that stands at a version.
+	function tickRecord(profile Count, version Count) returns Count
+		return __Raw.wrappingAdd(profile, right: cpuProfileTickRecordsOffset + (version and 1) * tickRecordBytes)
+	end 'tickRecord'
+
+	// nextTickDue ends a tick of the ticker's: those that have come due since the one that it made are left out, and it gives when the next is due.
+	//
+	// A thread that is born between the look at the clock and the store counts a tick that comes due there as left out, so one that has come due by the time that
+	// the store is made is left out in truth.
+	function nextTickDue(profile Count, period ProfilePeriod) returns Count
+		let record = tickRecordNow(profile)
+		var due = __Raw.loadWord(record, offset: tickNextOffset)
+		var leftOut = __Raw.loadWord(record, offset: tickLeftOutOffset)
+		while true 'publishes'
+			let passed = ticksPassed(due, period: period, now: monotonicNanos())
+			leftOut = __Raw.wrappingAdd(leftOut, right: passed)
+			due = tickPast(due, period: period, ticks: __Raw.wrappingAdd(passed, right: 1))
+			ticksPublished(profile, leftOut: leftOut, next: due)
+			if monotonicNanos() < due then return due
+			leftOut = __Raw.wrappingAdd(leftOut, right: 1)
+		end 'publishes'
+	end 'nextTickDue'
+
+	// tickRecordNow is the record that stands.
+	function tickRecordNow(profile Count) returns Count
+		return tickRecord(profile, version: __Raw.loadWord(profile, offset: cpuProfileTicksOffset))
+	end 'tickRecordNow'
+
+	// ticksLeftOut is how many ticks have been left out by now, as the ticker asks, whether it has published them yet or not: of the ticks
+	// that come due while it sleeps it makes one, and it is the same to every account which, so the first counts as made and each after it as left out.
+	function ticksLeftOut(profile Count, period ProfilePeriod) returns Count
+		let record = tickRecordNow(profile)
+		return __Raw.wrappingAdd(__Raw.loadWord(record, offset: tickLeftOutOffset), right: ticksPassed(__Raw.loadWord(record, offset: tickNextOffset), period: period, now: monotonicNanos()))
 	end 'ticksLeftOut'
+
+	// ticksLeftOutNow is ticksLeftOut for any thread but the ticker, which may end a tick meanwhile: by the older record the ones that it made since would count as
+	// left out. So the record has to stand still once the clock is read, and the thread starts over only where a whole tick has ended in between. The loads
+	// acquire, so that arm64 makes the second one of the version last.
+	function ticksLeftOutNow(profile Count, period ProfilePeriod) returns Count
+		while true 'reads'
+			let version = __Raw.loadAcquire(profile, offset: cpuProfileTicksOffset)
+			let record = tickRecord(profile, version: version)
+			let leftOut = __Raw.loadAcquire(record, offset: tickLeftOutOffset)
+			let next = __Raw.loadAcquire(record, offset: tickNextOffset)
+			_ = profileHook(profileHookThread, first: testHoldBirthTicks, second: testBirthTicksHeld)
+			let passed = ticksPassed(next, period: period, now: monotonicNanos())
+			if __Raw.loadAcquire(profile, offset: cpuProfileTicksOffset) == version then return __Raw.wrappingAdd(leftOut, right: passed)
+		end 'reads'
+	end 'ticksLeftOutNow'
 
 	// countTicksLost counts samples that the ticker finds lost, in a word that needs no lock and that it alone adds to (ticksLostTaken).
 	function countTicksLost(profile Count, count Count)
@@ -174,7 +223,7 @@
 	// signalled whatever it is owed. The other kind is what is past the most that may be owed.
 	function settleUse(context Count, profile Count, used Count, period ProfilePeriod, leftBefore Count, spares Count) returns bool
 		// The caller has asked for the use by now, so the ticks of all that time are among these, however late the ticker came to ask.
-		let leftOut = ticksLeftOut(profile, period: period, made: 0)
+		let leftOut = ticksLeftOut(profile, period: period)
 		let more = __Raw.wrappingSub(used, right: __Raw.loadWord(context, offset: contextUsedOffset))
 		__Raw.storeWord(context, offset: contextUsedOffset, value: used)
 		let sampled = __Raw.loadAcquire(context, offset: contextSampledOffset)
@@ -203,11 +252,11 @@
 
 	// missedPeriods is how many of the periods that a thread is owed, where it was owed before at the last question, fell to ticks that were left out,
 	// and takes those ticks as told. It takes the older ones as told whatever the thread used, and of the ones since the last tick no more than it
-	// has periods for: the system may know the rest of what it used in them only at the next.
+	// has periods for: the system may know the rest of what it used in them only at the next. Where more are told than were left out, none is left to tell.
 	function missedPeriods(context Count, owed Count, before Count, leftOut Count, leftBefore Count, spares Count) returns Count
 		let told = __Raw.loadWord(context, offset: contextLeftOutOffset)
 		let since = __Raw.wrappingSub(owed, right: lesser(owed, right: before))
-		let missed = lesser(__Raw.wrappingSub(since, right: lesser(since, right: spares)), right: __Raw.wrappingSub(leftOut, right: told))
+		let missed = lesser(__Raw.wrappingSub(since, right: lesser(since, right: spares)), right: leftUntil(leftOut, now: told))
 		let tells = __Raw.wrappingAdd(told, right: missed)
 		__Raw.storeWord(context, offset: contextLeftOutOffset, value: tells if tells > leftBefore else leftBefore)
 		return missed

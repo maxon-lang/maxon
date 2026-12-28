@@ -1,0 +1,125 @@
+// A thread that is born while a CPU profile runs on macOS reads how many ticks its ticker has left out by then, while the ticker goes on. It is told of
+// those, and of no tick that the ticker makes: were it told of more, the ticks that are left out later would stay untold until their count caught up, and later
+// calls would be charged for what the thread computed in them. Were it told of fewer, what its calls use would be lost.
+//
+// The test has one thread born while the ticker is held at the end of a late tick, before it publishes what that tick left out. It holds another in the middle of
+// its reading for many ticks that come on time, and then has the ticker wake late.
+// with: runtime/cpuprofiles
+// with: runtime/looks
+// with: runtime/profileduse
+// with: runtime/signals
+// with: runtime/threads
+// with: runtime/watches
+// unsupported-targets: x64-windows, x64-linux, arm64-linux, wasm32-wasi
+// expect-scheduler: used
+// deadline-ms: 60000
+//> born before the ticker publishes a late tick, a thread is told of what that left out: yes
+//> held at its birth, what a thread computed while the ticker slept later is lost: yes
+//> its calls are owed no more than a period: yes
+
+let testPath = "born.mxcpu"
+
+let testRate = 1000 as Count
+
+let testPeriod = nanosPerSecond / testRate
+
+// How long the ticker ticks on time while the thread is held at its birth, and how long it is held later.
+let testBirthNanos = 30 * testPeriod
+
+let testLateNanos = 60 * testPeriod
+
+let testAfterNanos = 3 * testPeriod
+
+// testSlack is how many of the late ticks may be told in another way: those that come due outside the hold.
+let testSlack = 10 as Count
+
+let testWork = 100 as Count
+
+function main() returns ExitCode
+	#if os(macOS)
+		testBorn(true)
+		testBorn(false)
+	#endif
+	return 0
+end 'main'
+
+#if os(macOS)
+	function testBorn(late bool)
+		let words = useRecord(testRate, lives: unset, reads: false)
+		_ = schedPin()
+		let scheduler = schedulerOfThread()
+		ticksTallied()
+		sourcedCpuProfileBegun(testPath, rate: testRate)
+		if late 'published'
+			testHoldsChange(scheduler, clear: 0, add: testHoldTickWake or testHoldTickPublish)
+			testAwaits(scheduler, mark: testTickWakeHeld)
+			testUses(testLateNanos)
+			testHoldsChange(scheduler, clear: testHoldTickWake or testTickWakeHeld, add: 0)
+			testAwaits(scheduler, mark: testTickPublishHeld)
+			_ = startTestThread(scheduler, code: __Raw.codeAddress("testBornLate"), argument: words)
+		end 'published' else 'held'
+			testHoldsChange(scheduler, clear: 0, add: testHoldBirthTicks)
+			_ = startTestThread(scheduler, code: __Raw.codeAddress("testBornHeld"), argument: words)
+			testAwaits(scheduler, mark: testBirthTicksHeld)
+			testUses(testBirthNanos)
+			testHoldsChange(scheduler, clear: testHoldBirthTicks or testBirthTicksHeld, add: 0)
+		end 'held'
+		awaitCount(words, offset: useDoneOffset, count: 1)
+		testHoldsChange(scheduler, clear: testHoldTickPublish or testTickPublishHeld, add: 0)
+		var length as Count
+		_ = cpuProfileEnded(testPath, length: length)
+		_ = schedUnpin()
+		threadsLetGo(words)
+		fileRemoved(testPath)
+	end 'testBorn'
+
+	// testAwaits looks for a hold's mark, in calls, since the ticker asks about a thread in one.
+	function testAwaits(scheduler Count, mark Count)
+		while not testHeld(scheduler, bits: mark) 'looks'
+			testUses(testWork)
+		end 'looks'
+	end 'testAwaits'
+
+	// testUses has the running thread use so much processor time, in many calls.
+	function testUses(nanos Count)
+		let until = __Raw.wrappingAdd(threadCpuTime(), right: nanos)
+		while threadCpuTime() < until 'uses'
+			procyield(testWork)
+		end 'uses'
+	end 'testUses'
+
+	// testBornHeld is a thread that has the ticker wake late once it is born.
+	function testBornHeld(context Count)
+		let words = testThreadArgument(context)
+		let scheduler = schedulerOf(context)
+		setThreadIdentity(context)
+		var born as Count
+		let before = joinsProfiles(words, context: context, born: born)
+		testHoldsChange(scheduler, clear: 0, add: testHoldTickWake)
+		testAwaits(scheduler, mark: testTickWakeHeld)
+		testUses(testLateNanos)
+		testHoldsChange(scheduler, clear: testHoldTickWake or testTickWakeHeld, add: 0)
+		testUses(testAfterNanos)
+		let missed = ticksMissed(context)
+		let owed = periodsOf(__Raw.loadWord(context, offset: contextOwedOffset), period: testPeriod)
+		leavesProfiles(words, context: context, before: before, born: born)
+		let lost = __Raw.wrappingAdd(missed, right: testSlack) >= testLateNanos / testPeriod
+		reportIs("held at its birth, what a thread computed while the ticker slept later is lost", ok: lost)
+		reportIs("its calls are owed no more than a period", ok: owed <= 1)
+		if not lost or owed > 1 then print("lost {missed} by ticks left out, owed {owed}\n")
+		threadDone(words, context: context)
+	end 'testBornHeld'
+
+	function testBornLate(context Count)
+		let words = testThreadArgument(context)
+		setThreadIdentity(context)
+		var born as Count
+		let before = joinsProfiles(words, context: context, born: born)
+		let told = __Raw.loadWord(context, offset: contextLeftOutOffset)
+		leavesProfiles(words, context: context, before: before, born: born)
+		let all = __Raw.wrappingAdd(told, right: testSlack) >= testLateNanos / testPeriod
+		reportIs("born before the ticker publishes a late tick, a thread is told of what that left out", ok: all)
+		if not all then print("told of {told}\n")
+		threadDone(words, context: context)
+	end 'testBornLate'
+#endif

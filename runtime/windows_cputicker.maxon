@@ -85,8 +85,8 @@
 		let contextBuf = __Raw.frameBuffer(windowsContextBytes + windowsContextAlignment)
 		let registers = __Raw.wrappingAdd(contextBuf, right: __Raw.wrappingSub(windowsContextAlignment, right: contextBuf mod windowsContextAlignment))
 		let frames = __Raw.frameBuffer(mostFramesBytes)
-		var due = __Raw.loadWord(profile, offset: cpuProfileNextTickOffset)
-		var leftBefore = __Raw.loadWord(profile, offset: cpuProfileLeftOutOffset)
+		var due = __Raw.loadWord(tickRecordNow(profile), offset: tickNextOffset)
+		var leftBefore = 0 as Count
 		while true 'ticks'
 			let before = monotonicNanos()
 			var waitUnits = 1 as Count
@@ -100,12 +100,10 @@
 			if waited != tickTimerSignalled then panic("waiting on the CPU profile timer failed")
 			if __Raw.loadAcquire(profile, offset: cpuProfileMarkOffset) != mark then break 'ticks'
 			_ = profileHook(profileHookThread, first: testHoldTickWake, second: testTickWakeHeld)
-			// The last of the ticks that have come due is made.
-			let made = __Raw.wrappingSub(tickPassed(profile, due: due, period: period, now: monotonicNanos()), right: period as Count)
-			let leftOut = __Raw.loadWord(profile, offset: cpuProfileLeftOutOffset)
+			let leftOut = ticksLeftOut(profile, period: period)
 			if not profileHeld(testHoldNoProfileSource) then tickThreads(profile, mark: mark, period: period, leftBefore: leftBefore, registers: registers, frames: frames)
 			leftBefore = leftOut
-			due = tickPassed(profile, due: made, period: period, now: monotonicNanos())
+			due = nextTickDue(profile, period: period)
 		end 'ticks'
 	end 'runProfileTicker'
 
