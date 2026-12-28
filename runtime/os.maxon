@@ -1095,7 +1095,7 @@ let nanosPerFileTimeStep = 100 as Count
 	function environmentUnits(name String, unitsAddress Count) returns Count
 		if bytesHoldNul(__Raw.stringBytes(name), length: __Raw.stringLength(name)) then return noBox
 		let wideName = wideOf(name)
-		var capacity = dword(__Raw.callImport3("GetEnvironmentVariableW", arg1: wideName, arg2: noBytes, arg3: 0))
+		var capacity = wideValueRoom(wideName)
 		var reads = 0 as Count
 		while capacity != 0 and reads < maxEnvironmentReads 'read'
 			if capacity >= textUnitLimit then panic("environment variable too long to read")
@@ -1114,6 +1114,11 @@ let nanosPerFileTimeStep = 100 as Count
 		return noBox
 	end 'environmentUnits'
 
+	// wideValueRoom is how many units the value of the variable of a zero-terminated UTF-16 name takes with its zero, and 0 for one that is not set.
+	function wideValueRoom(wideName Count) returns Count
+		return dword(__Raw.callImport3("GetEnvironmentVariableW", arg1: wideName, arg2: noBytes, arg3: 0))
+	end 'wideValueRoom'
+
 	// environmentNameIn writes a variable's name to a frame of environmentNameBytes, as zero-terminated UTF-16, and gives its units.
 	function environmentNameIn(name String, room Count) returns Count
 		let length = __Raw.stringLength(name)
@@ -1127,10 +1132,13 @@ let nanosPerFileTimeStep = 100 as Count
 	// throws for a variable that is not set, and then leaves no copy to give back. The copy is the system's: a page the runtime
 	// took and gave back before main would be a free page of a program that freed nothing, which an-idle-heap-releases-nothing's
 	// second scavenge gives back. GetEnvironmentVariableW would need a room for the whole value. The variable is the first entry
-	// whose name is the name ignoring case, as GetEnvironmentVariableW finds it.
+	// whose name is the name ignoring case, as GetEnvironmentVariableW finds it, which is asked first whether there is one: it
+	// searches in the system, where the walk of the copy costs the program as much as the whole environment is long, and almost
+	// every read finds none.
 	function environmentValueInCopy(name String, sets value Count, sets units Count) returns Count throws EnvironmentValueError
 		let wideName = __Raw.frameBuffer(environmentNameBytes)
 		let nameUnits = environmentNameIn(name, room: wideName)
+		if wideValueRoom(wideName) == 0 then throw EnvironmentValueError.unset
 		let copy = __Raw.callImport0("GetEnvironmentStringsW")
 		if copy == 0 then panic("the environment cannot be read")
 		var at = copy
@@ -1199,7 +1207,7 @@ let nanosPerFileTimeStep = 100 as Count
 	// first of them alone.
 	function wideVariableRemoved(wideName Count) returns bool
 		while dword(__Raw.callImport2("SetEnvironmentVariableW", arg1: wideName, arg2: noBytes)) != 0 or win32Error() == win32EnvvarNotFound 'taken'
-			if dword(__Raw.callImport3("GetEnvironmentVariableW", arg1: wideName, arg2: noBytes, arg3: 0)) == 0 then return true
+			if wideValueRoom(wideName) == 0 then return true
 		end 'taken'
 		return false
 	end 'wideVariableRemoved'
