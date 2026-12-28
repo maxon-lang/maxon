@@ -4,15 +4,28 @@
 // with: runtime/looks
 
 #if os(Windows) or os(Linux) or os(macOS)
-	// startsDeep is how many levels of startsDown pass the middle of a stack of 64 KiB and stay above its limit, and startsShallow how many
-	// stay above the middle.
-	export let startsDeep = 40 as Count
-
-	export let startsShallow = 10 as Count
-
 	let startsRoom = 1024 as Count
 
+	// startsLevelBytes is about what a level of startsDown takes, with the rest of its frame.
+	let startsLevelBytes = startsRoom + 64
+
 	let startsParkNanos = 8000 * nanosPerMilli
+
+	// startsAbove is how much a stack of a class has above its limit. What lies under the limit goes by the host.
+	export function startsAbove(class Count) returns Count
+		let span = stackReserveBytes or class
+		return __Raw.wrappingSub(spanEnd(span), right: stackLimit(span))
+	end 'startsAbove'
+
+	// startsDeep is how many levels of startsDown pass the middle of a stack of a class and stay above its limit, by as much of the stack each
+	// way, and startsShallow how many stay as far above the middle.
+	export function startsDeep(class Count = largestStartClass) returns Count
+		return __Raw.wrappingAdd(startsAbove(class), right: startsAbove(__Raw.wrappingSub(class, right: 1))) / (2 * startsLevelBytes)
+	end 'startsDeep'
+
+	export function startsShallow(class Count = largestStartClass) returns Count
+		return startsAbove(__Raw.wrappingSub(class, right: 1)) / (2 * startsLevelBytes)
+	end 'startsShallow'
 
 	// startsDown takes startsRoom of the stack for each of its levels.
 	export function startsDown(levels Count) returns Count
@@ -51,19 +64,29 @@
 		end 'processors'
 	end 'startsAreOn'
 
-	// startedOn runs a function of the test, given its green thread, on a green thread that starts on a stack of a class, and gives what it
-	// gives. A processor that is made meanwhile may start it on another size: it ends at once then, and another one is started.
-	export function startedOn(class Count, code Count) returns Count
+	// startsWord is the index of the argument that holds the word which startedOn was given for the function.
+	export let startsWord = 2 as Count
+
+	// startedOn runs a function of the test, given its green thread, on a green thread that starts on a stack of a class, whatever ran before,
+	// and gives what it gives. A processor that is made meanwhile may start it on another size: it ends at once then, and another one is started.
+	export function startedOn(class Count, code Count, word Count = 0) returns Count
 		while true 'starts'
 			startsAreOn(class)
 			let g = greenSpawn(__Raw.codeAddress("startsOnClass"))
 			greenSetArgument(g, index: 0, value: code)
 			greenSetArgument(g, index: 1, value: class)
+			greenSetArgument(g, index: startsWord, value: word)
 			greenReady(g)
 			let given = greenAwait(g)
 			if given != startedOnOther then return given
 		end 'starts'
 	end 'startedOn'
+
+	// startsKept has no park shrink the running green thread's stack, also once it has grown. So the stack that it ends on says whether it grew.
+	export function startsKept(g Count)
+		__Raw.storeWord(g, offset: greenShrinkAtOffset, value: neverShrinks)
+		__Raw.storeWord(g, offset: greenShrinkRestOffset, value: neverShrinks)
+	end 'startsKept'
 
 	// startedOnOther is what a green thread gives that started on a stack of another size.
 	let startedOnOther = 0xFFFFFFFFFFFFFFFF as Count
