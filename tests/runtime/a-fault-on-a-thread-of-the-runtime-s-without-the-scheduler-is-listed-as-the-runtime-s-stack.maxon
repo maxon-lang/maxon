@@ -1,6 +1,7 @@
 // In a program without the scheduler the trace of a failure on a thread of the runtime's own is headed `runtime stack:`, as in a program with one:
-// `main thread:` is main's alone. The thread is a CPU profile's writer, which faults at its next wait once the word of its context that names the
-// block it waits on names no memory. Its file is removed while it is open, since the fault leaves it unfinished.
+// `main thread:` is main's alone. The thread is a CPU profile's writer. Main stops the profile as far as the writer's wake, so that no
+// other thread goes through the threads that a profile samples, and has the link from itself to the next name no memory: the writer faults there.
+// The file is removed while it is open, since the fault leaves it unfinished.
 // with: runtime/cpuprofiles
 // with: runtime/looks
 // with: runtime/signals
@@ -19,8 +20,15 @@ function main() returns ExitCode
 		var error as Count
 		print("{startCpuProfile("faulted.mxcpu", rate: 100, osError: error).name}\n")
 		fileRemoved("faulted.mxcpu")
-		let writer = __Raw.loadWord(__Raw.cpuProfileAddress(), offset: cpuProfileWriterOffset)
-		__Raw.storeWord(writer, offset: contextBlockOffset, value: wordBytes)
+		let profile = __Raw.cpuProfileAddress()
+		setProfileRate(profile, rate: noProfileRate)
+		#if os(Windows) or os(macOS)
+			stopProfileTicker(profile)
+			// It comes back once the ticker's thread is gone.
+			_ = profileThread(profile, offset: cpuProfileTickerOffset)
+		#endif
+		__Raw.storeWord(__Raw.threadContext(), offset: contextAllNextOffset, value: wordBytes)
+		notewakeup(profile, offset: cpuProfileWakeOffset)
 		while true 'ends'
 			__Raw.spinPause()
 		end 'ends'

@@ -41,23 +41,6 @@
 	// sampledTicks bounds what a green thread computes for its samples, by its own clock (osThreadCpuTicks): nanoseconds, and cycles on Windows.
 	let sampledTicks = 5000000000 as Count
 
-	// The record of the threads that send SIGPROF without end: whether they are to stop, how many have, how many there are, and the context of the
-	// one thread that they send it to, or noThread for every one.
-	let sendersStopOffset = 0 as Count
-
-	let sendersDoneOffset = 8 as Count
-
-	let sendersCountOffset = 16 as Count
-
-	let sendersTargetOffset = 24 as Count
-
-	// The number of the hold that the senders are under or were under last, odd while one is under way, and how many of them it has.
-	let sendersHoldOffset = 32 as Count
-
-	let sendersHeldOffset = 40 as Count
-
-	let sendersBytes = 48 as Count
-
 	// ringProfileBegun starts a profile that has no file and no writer.
 	export function ringProfileBegun() returns Count
 		profileSourcesHeld()
@@ -622,80 +605,6 @@
 		export function spinPlace(profile Count) returns Count
 			return sampleFrame(spinsSampled(profile), index: 0)
 		end 'spinPlace'
-
-		// sendersStarted has count threads of the test's send SIGPROF to each thread that runs green threads, round after round, until
-		// sendersStopped. None of them may end meanwhile, as one ends whose green thread finishes pinned. A profile has to have been started before,
-		// since a SIGPROF with no handler ends the process. They send none while the profile's ring is half full: they may send faster than a handler
-		// ends, and the thread, which then hardly goes on, would fill the ring before it could come to where the test reads it.
-		export function sendersStarted(count Count) returns Count
-			return sendersAt(noThread, count: count)
-		end 'sendersStarted'
-
-		// sendersAt is sendersStarted for the thread of a context alone. A thread that waits for work has the profile's mark as any other, so a signal
-		// that is sent to it gives a sample of its wait, which no source of the system's own would.
-		export function sendersAt(target Count, count Count) returns Count
-			let senders = keep(sendersBytes)
-			fillWords(senders, bytes: sendersBytes, word: 0)
-			__Raw.storeWord(senders, offset: sendersCountOffset, value: count)
-			__Raw.storeWord(senders, offset: sendersTargetOffset, value: target)
-			for _ in 0 upto count 'senders'
-				_ = startTestThread(schedulerOfThread(), code: __Raw.codeAddress("sendsToEveryThread"), argument: senders)
-			end 'senders'
-			return senders
-		end 'sendersAt'
-
-		// sendersHeld has the senders send nothing from its return until sendersLetGo. The profile runs on meanwhile, so the wait keeps the
-		// processor: a thread that waits for another one is sampled in the scheduler, with none of the test's callers.
-		export function sendersHeld(senders Count)
-			__Raw.storeWord(senders, offset: sendersHeldOffset, value: 0)
-			sendersNextHold(senders)
-			awaitCount(senders, offset: sendersHeldOffset, count: __Raw.loadWord(senders, offset: sendersCountOffset), keepsProc: true)
-		end 'sendersHeld'
-
-		export function sendersLetGo(senders Count)
-			sendersNextHold(senders)
-		end 'sendersLetGo'
-
-		function sendersNextHold(senders Count)
-			__Raw.storeRelease(senders, offset: sendersHoldOffset, value: __Raw.wrappingAdd(__Raw.loadWord(senders, offset: sendersHoldOffset), right: 1))
-		end 'sendersNextHold'
-
-		export function sendersStopped(senders Count)
-			__Raw.storeRelease(senders, offset: sendersStopOffset, value: set)
-			awaitCount(senders, offset: sendersDoneOffset, count: __Raw.loadWord(senders, offset: sendersCountOffset))
-		end 'sendersStopped'
-
-		function sendsToEveryThread(context Count)
-			let senders = testThreadArgument(context)
-			let scheduler = schedulerOf(context)
-			let target = __Raw.loadWord(senders, offset: sendersTargetOffset)
-			// The last hold that this sender counted itself in.
-			var counted = 0 as Count
-			while __Raw.loadAcquire(senders, offset: sendersStopOffset) == unset 'rounds'
-				let hold = __Raw.loadAcquire(senders, offset: sendersHoldOffset)
-				if (hold and 1) != 0 'held'
-					if hold != counted 'new'
-						counted = hold
-						countTold(senders, offset: sendersHeldOffset)
-					end 'new'
-					osyield()
-					continue 'rounds'
-				end 'held'
-				var thread = __Raw.loadAcquire(scheduler, offset: schedAllThreadsOffset) if ringHalfEmpty(__Raw.cpuProfileAddress()) else noThread
-				while thread != noThread 'threads'
-					let named = __Raw.loadAcquire(thread, offset: contextThreadOffset)
-					if named != noThread and thread != context and (target == noThread or thread == target) then threadSignalled(named, signal: profileSignal)
-					thread = __Raw.loadAcquire(thread, offset: contextAllNextOffset)
-				end 'threads'
-				osyield()
-			end 'rounds'
-			countTold(senders, offset: sendersDoneOffset)
-			endTestThread(context)
-		end 'sendsToEveryThread'
-
-		function ringHalfEmpty(profile Count) returns bool
-			return __Raw.wrappingSub(ringWritten(profile), right: __Raw.loadAcquire(profile, offset: cpuProfileTakenOffset)) < profileRingBytes / 2
-		end 'ringHalfEmpty'
 
 		// awaitWritten waits until a handler has written past what the ring had.
 		export function awaitWritten(profile Count, was Count)
