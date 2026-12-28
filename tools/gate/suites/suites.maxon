@@ -123,8 +123,9 @@ let partWasm = "wasm"
 // (Times.budgetText).
 export let capFlag = "--cap-minutes="
 
-// budgetPercent is the share of its job's cap that a part may take before the run warns of it.
-let budgetPercent = 75 as sys.Nanos
+// partBudgetMinutes is the wall time that a part may take before the run warns of it, whatever the cap of its job: a cap is raised
+// for a slow runner, and the budget is what still shows that a part has grown.
+let partBudgetMinutes = 30 as sys.Nanos
 
 // partWhy, hostOnlyWhy, crossBuiltOnlyWhy and crossBuiltWhy are what a run says of each step it leaves out.
 let partWhy = "another part of the gate has this step (--part), and CI runs each part as a job of its own"
@@ -1508,13 +1509,10 @@ let budgetFix = "give the longest lane a part of its own: name it in laneParts (
 
 let minuteNanos = 60000000000 as sys.Nanos
 
-let percentWhole = 100 as sys.Nanos
-
 // everyPart is how a run of every part is named in its budget line.
 let everyPart = "all"
 
-// Budget is the wall time that a part may take: the cap of the CI job that runs it, and the share of it, budgetPercent, that the run
-// says it passed.
+// Budget is a part of the gate and the cap of the CI job that runs it, which the run says beside the part's budget.
 export type Budget
 	var part as String
 	var capMinutes as Count
@@ -1528,8 +1526,7 @@ export type Budget
 
 	// limit is the wall time past which the run warns.
 	function limit() returns sys.Nanos
-		let cap = try (try capMinutes as sys.Nanos otherwise panic("gate: a cap past i64.max minutes")) * minuteNanos otherwise panic("gate: a cap past i64.max nanoseconds")
-		return (try cap * budgetPercent otherwise panic("gate: a budget past i64.max nanoseconds")) / percentWhole
+		return partBudgetMinutes * minuteNanos
 	end 'limit'
 end 'Budget'
 
@@ -1772,7 +1769,7 @@ export type Times
 	export function budgetText(budget Budget, total sys.Nanos) returns String
 		let limit = budget.limit()
 		var lines = StringArray.create(0)
-		lines.push("budget: the part {budget.part} took {minutesText(total)} min of its job's cap of {budget.capMinutes} min, and its budget is {minutesText(limit)} min ({budgetPercent}% of the cap)")
+		lines.push("budget: the part {budget.part} took {minutesText(total)} min of its job's cap of {budget.capMinutes} min, and its budget is {minutesText(limit)} min")
 		if total > limit then lines.push("{budgetWarning}the part {budget.part} took {minutesText(total)} min of its {budget.capMinutes} min cap, over its budget of {minutesText(limit)} min; its lanes by wall: {self.laneWalls()}; {budgetFix}")
 		return lines.joined(separator: "\n")
 	end 'budgetText'

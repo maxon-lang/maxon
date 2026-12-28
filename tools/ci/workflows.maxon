@@ -441,7 +441,7 @@ end 'checkMatrix'
 
 // checkRunLanes holds the names of the lanes of a run of ci.yml to what the verdict can require: a job with a matrix is one of
 // ciMatrices, and GitHub shows each name whole.
-function checkRunLanes(ci Workflow, table TargetTable, lanes WorkflowLanes, cap String, mutates findings Findings) throws CheckHalt
+function checkRunLanes(ci Workflow, table TargetTable, lanes WorkflowLanes, mutates findings Findings) throws CheckHalt
 	var crossed = StringArray.create(0)
 	for matrix in ciMatrices() 'matrices'
 		crossed.push(matrix.job.clone())
@@ -452,7 +452,7 @@ function checkRunLanes(ci Workflow, table TargetTable, lanes WorkflowLanes, cap 
 			if line.startsWith(matrixKey) then findings.fail("the job {id} of {ciWorkflow} has a matrix that ciMatrices (tools/ci) does not make, so the verdict cannot name its lanes")
 		end 'body'
 	end 'jobs'
-	let names = try runLanes(table, lanes: lanes, cap: cap) otherwise (error) 'unmade'
+	let names = try runLanes(table, lanes: lanes) otherwise (error) 'unmade'
 		throw CheckHalt.broken(error.text())
 	end 'unmade'
 	for name in names 'names'
@@ -477,8 +477,26 @@ function checkFreshClone(table TargetTable, mutates findings Findings) throws Ch
 	if actual != "\{\"include\":[{expected}]\}" then findings.fail("fresh-clone must run once per native row: {actual} (expected {expected})")
 end 'checkFreshClone'
 
-// What ci.yml's own jobs must give the verdict: the gate jobs the one cap of the job `lanes`, and the lanes it must not lose.
+// checkCaps holds each row whose lanes run the gate to one cap of its own: a row with none would make no job.
+function checkCaps(table TargetTable, mutates findings Findings) throws CheckHalt
+	for role in ["roles=gate", "roles=cross-built-compiler"] 'roles'
+		let selectors = [nativeSelector.clone(), role.clone()]
+		let targets = try table.cells(targetColumn, selectors: selectors) otherwise (error) 'refused'
+			throw CheckHalt.broken(error.text())
+		end 'refused'
+		let caps = try table.cells(capColumn, selectors: selectors) otherwise (error) 'capless'
+			throw CheckHalt.broken(error.text())
+		end 'capless'
+		for (i, target) in targets.enumerated() 'rows'
+			let cap = try caps.get(i) otherwise panic("workflows: as many caps as targets")
+			if not limitOf(cap).isSome() then findings.fail("{tablePath} gives {target}, whose lanes run the gate, the {capColumn} `{cap}`: give it one whole number of minutes")
+		end 'rows'
+	end 'roles'
+end 'checkCaps'
+
+// What ci.yml's own jobs must give the verdict: each gate job its row's cap, and the lanes it must not lose.
 function checkCiLanes(root String, table TargetTable, mutates findings Findings) throws CheckHalt
+	try checkCaps(table, findings: findings)
 	let lanes = try workflowLanes(root, path: ciWorkflow) otherwise (error) 'unread'
 		throw CheckHalt.broken(error.text())
 	end 'unread'
@@ -490,15 +508,13 @@ function checkCiLanes(root String, table TargetTable, mutates findings Findings)
 		names.push(lane.name.clone())
 	end 'lanes'
 	let shown = rows.joined(separator: "\n")
-	let cap = ci.caps.joined(separator: "\n")
-	if ci.caps.count() != 1 then findings.fail("ci.yml gives the cap of its gate jobs on one line, cap=<minutes>, in the job lanes: {cap}")
 	for job in ["gate-main", "gate-parts", "cross-built-lanes"] 'gates'
-		if not rows.contains("{job}\t{cap}") then findings.fail("the lanes of ci.yml have no '{job}' with the cap of {cap} minutes that the job lanes gives every gate job: {shown}")
+		requireLines(ci.jobBody(job), wanted: ["timeout-minutes: {matrixCapLimit}"], refusal: "{ciWorkflow} job {job} must take the cap of its row as its limit", findings: findings)
 	end 'gates'
 	if not names.contains("cross-built-compiler / build") then findings.fail("the lanes of ci.yml have no 'cross-built-compiler / build', the job of the workflow it calls: {shown}")
 	if not names.contains("fresh-clone") then findings.fail("the lanes of ci.yml have no 'fresh-clone', the job that builds a clone with the latest release alone: {shown}")
 	if not rows.contains("{verdictJob}\t{verdictJobMinutes}") then findings.fail("the lanes of ci.yml have no '{verdictJob}' with its {verdictJobMinutes} minutes: {shown}")
-	if ci.caps.count() == 1 then try checkRunLanes(ci, table: table, lanes: lanes, cap: cap, findings: findings)
+	try checkRunLanes(ci, table: table, lanes: lanes, findings: findings)
 	checkGoStep(ci, findings: findings)
 end 'checkCiLanes'
 

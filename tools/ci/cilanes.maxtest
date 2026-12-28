@@ -44,11 +44,26 @@ test 'a run of ci.yml has a lane for each part of the gate, both halves of the c
 			try Expect.equal(named, expected: 1, message: "{target} {part}")
 		end 'parts'
 	end 'targets'
-	for lane in ["lanes", "scripts", "cross-digests", "cross-built-compiler / build", "fresh-clone (x64-linux, ubuntu-latest)", "gate-parts (arm64-macos, macos-15, gate,nightly-fuzz,vscode-suite, run1+run2, 40)", "gate-parts (arm64-macos, macos-15, gate,nightly-fuzz,vscode-suite, selftest+cross1, 40)", "gate-parts (arm64-macos, macos-15, gate,nightly-fuzz,vscode-suite, cross2, 40)", "cross-built-lanes (arm64-linux, ubuntu-24.04-arm, cross-built-compiler,nightly-fuzz, cross1, 40)", "cross-built-lanes (arm64-linux, ubuntu-24.04-arm, cross-built-compiler,nightly-fuzz, main+fuzz, 40)", "cross-built-lanes (arm64-linux, ubuntu-24.04-arm, cross-built-compiler,nightly-fuzz, selftest, 40)", "gate-parts (x64-windows, windows-latest, gate,host-only,nightly-fuzz,vscode-suite, selftest, 40)", "gate-main (x64-linux, ubuntu-latest, gate,services,nightly-fuzz,vscode-suite, main+selftest, 40)", "gate-main (arm64-macos, macos-15, gate,nightly-fuzz,vscode-suite, main+fuzz, 40)"] 'named'
+	for lane in ["lanes", "scripts", "cross-digests", "cross-built-compiler / build", "fresh-clone (x64-linux, ubuntu-latest)", "gate-parts (arm64-macos, macos-15, gate,nightly-fuzz,vscode-suite, run1+run2, 60)", "gate-parts (arm64-macos, macos-15, gate,nightly-fuzz,vscode-suite, selftest+cross1, 60)", "gate-parts (arm64-macos, macos-15, gate,nightly-fuzz,vscode-suite, cross2, 60)", "cross-built-lanes (arm64-linux, ubuntu-24.04-arm, cross-built-compiler,nightly-fuzz, cross1, 40)", "cross-built-lanes (arm64-linux, ubuntu-24.04-arm, cross-built-compiler,nightly-fuzz, main+fuzz, 40)", "cross-built-lanes (arm64-linux, ubuntu-24.04-arm, cross-built-compiler,nightly-fuzz, selftest, 40)", "gate-parts (x64-windows, windows-latest, gate,host-only,nightly-fuzz,vscode-suite, selftest, 40)", "gate-main (x64-linux, ubuntu-latest, gate,services,nightly-fuzz,vscode-suite, main+selftest, 40)", "gate-main (arm64-macos, macos-15, gate,nightly-fuzz,vscode-suite, main+fuzz, 60)"] 'named'
 		try Expect.isTrue(lanes.contains(lane), message: lane)
 	end 'named'
 	try Expect.isFalse(lanes.contains(verdictJob))
 end 'a run of ci.yml has a lane for each part of the gate, both halves of the corpus and of the compiles among them'
+
+test 'each lane of the gate has the cap of its row as its limit, which is longer on macOS than elsewhere'
+	let lanes = try workflowLanes(checkoutRoot, path: ciWorkflow) otherwise (error) 'unread'
+		panic("{error.text()}")
+	end 'unread'
+	var held = 0 as Count
+	for lane in lanes 'lanes'
+		if not (lane.name.startsWith("gate-main (") or lane.name.startsWith("gate-parts (") or lane.name.startsWith("cross-built-lanes (")) then continue 'lanes'
+		let cap = 60 if lane.name.contains("(arm64-macos, ") else 40
+		try Expect.equal("{lane.name} {lane.limit}", expected: "{lane.name} {cap}")
+		try Expect.isTrue(lane.name.endsWith(", {cap})"), message: lane.name)
+		held = try held + 1 otherwise panic("more lanes than a Count")
+	end 'lanes'
+	try Expect.isTrue(held > 0)
+end 'each lane of the gate has the cap of its row as its limit, which is longer on macOS than elsewhere'
 
 test 'a run whose lanes all passed is green'
 	let lanes = requiredOfCi()
@@ -82,7 +97,7 @@ end 'a workflow other than ci.yml requires no lane'
 function complaintsOfLanes(jobs StringArray, parts String) returns String
 	let root = temporaryRoot()
 	writeUnder(root, name: ciWorkflow, text: "name: ci\n\njobs:\n{jobs.joined(separator: "\n")}\n")
-	let table = tableOf("target\trunner\troles\tgate-main\tgate-parts\nalpha\trun-a\tgate\tmain\t{parts}\nbeta\trun-b\tcross-built-compiler\tmain\tservers\n")
+	let table = tableOf("target\trunner\troles\tgate-main\tgate-parts\tgate-cap\nalpha\trun-a\tgate\tmain\t{parts}\t40\nbeta\trun-b\tcross-built-compiler\tmain\tservers\t60\n")
 	var findings = Findings.empty()
 	let ci = try readWorkflow(root.path, path: ciWorkflow) otherwise (halt) 'unread'
 		panic("{halt.text()}")
@@ -90,7 +105,7 @@ function complaintsOfLanes(jobs StringArray, parts String) returns String
 	let lanes = try workflowLanes(root.path, path: ciWorkflow) otherwise (error) 'unlisted'
 		panic("{error.text()}")
 	end 'unlisted'
-	try checkRunLanes(ci, table: table, lanes: lanes, cap: "40", findings: findings) otherwise (halt) 'halted'
+	try checkRunLanes(ci, table: table, lanes: lanes, findings: findings) otherwise (halt) 'halted'
 		panic("{halt.text()}")
 	end 'halted'
 	removeRoot(root)

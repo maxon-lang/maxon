@@ -15,8 +15,6 @@ let eventBytes = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_"
 
 let jobIdBytes = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-"
 
-let digitBytes = "0123456789"
-
 let jobsSection = "jobs"
 
 let eventsSection = "on"
@@ -37,8 +35,6 @@ let callKey = "    uses:"
 
 let usesWord = "uses:"
 
-let capKey = "cap="
-
 let expressionStart = "$\{\{"
 
 let matrixCapLimit = "$\{\{ fromJSON(matrix.cap) \}\}"
@@ -51,12 +47,18 @@ union WorkflowError implements Error
 	unreadable(path String)
 	jobless(path String)
 	callsItself(path String)
+	// uncapped is a job whose timeout-minutes is the matrix cap and that no matrix gives one.
+	uncapped(job String)
+	// unmade is why the matrix of a capped job cannot be made.
+	unmade(why String)
 
 	function text() returns String
 		return match self 'error'
 			unreadable(path) gives "cannot read the workflow {path}"
 			jobless(path) gives "{path} has no job"
 			callsItself(path) gives "{path} calls itself, or a workflow that calls it"
+			uncapped(job) gives "the timeout-minutes: of the job {job} is the matrix cap, and the matrices of tools/ci give its lanes none"
+			unmade(why) gives why.clone()
 		end 'error'
 	end 'text'
 end 'WorkflowError'
@@ -64,7 +66,7 @@ end 'WorkflowError'
 union JobProperty
 	display(name String)
 	minutes(limit LimitMinutes)
-	// capped is a limit that is the matrix cap, which the workflow's `cap=` line gives.
+	// capped is a limit that is the matrix cap, which each lane of the job has of its own (cappedLanes).
 	capped
 	calls(path String)
 end 'JobProperty'
@@ -119,12 +121,10 @@ type Workflow
 	var actionUses as ActionUses
 	var uploads as UploadSteps
 	var problems as StringArray
-	// caps are the values of the `cap=<minutes>` lines.
-	var caps as StringArray
 
 	static function read(root String, path String) returns Workflow throws WorkflowError
 		let lines = try fileLines(root, path: path)
-		var workflow = Workflow{lines: lines, name: Option.none, triggers: StringArray.create(0), pushFilters: StringArray.create(0), jobs: WorkflowJobs.create(0), rerunList: StringArray.create(0), actionUses: ActionUses.create(0), uploads: UploadSteps.create(0), problems: StringArray.create(0), caps: StringArray.create(0)}
+		var workflow = Workflow{lines: lines, name: Option.none, triggers: StringArray.create(0), pushFilters: StringArray.create(0), jobs: WorkflowJobs.create(0), rerunList: StringArray.create(0), actionUses: ActionUses.create(0), uploads: UploadSteps.create(0), problems: StringArray.create(0)}
 		workflow.scan()
 		return workflow
 	end 'read'
@@ -160,10 +160,6 @@ type Workflow
 				end 'key'
 				if inJob then self.readJobLine(line)
 			end 'jobs'
-			match capOf(line) 'cap'
-				some(cap) then caps.push(cap.clone())
-				none then break
-			end 'cap'
 			let indent = leadingBlanks(line)
 			let dashed = isDashLine(line)
 			let outdented = match stepIndent 'step'
@@ -179,7 +175,6 @@ type Workflow
 			if isOverwriteLine(line) then upload.overwrites = true
 		end 'lines'
 		self.closeStep(upload)
-		self.resolveCaps()
 	end 'scan'
 
 	function readTopKey(mutates self, section String, line String)
@@ -280,29 +275,6 @@ type Workflow
 		upload.overwrites = false
 	end 'closeStep'
 
-	// resolveCaps gives each capped job the workflow's `cap=` line, which may follow the job.
-	function resolveCaps(mutates self)
-		var resolved = WorkflowJobs.create(0)
-		while jobs.count() > 0 'jobs'
-			var job = jobs.remove(0)
-			if job.capped 'capped'
-				let cap = self.lastCap()
-				match cap 'cap'
-					some(value) then job.minutes = limitOf(value)
-					none then problems.push("the timeout-minutes: of the job {job.id} is the matrix cap, and no line of the workflow gives it as cap=<minutes>")
-				end 'cap'
-				if cap.isSome() and not job.minutes.isSome() then problems.push(notMinutes(job.id))
-			end 'capped'
-			resolved.push(job)
-		end 'jobs'
-		jobs = resolved
-	end 'resolveCaps'
-
-	function lastCap() returns Option with String
-		let cap = try caps.last() otherwise return Option.none
-		return Option.some(cap.clone())
-	end 'lastCap'
-
 	function jobIds() returns StringArray
 		var ids = StringArray.create(0)
 		for job in jobs 'jobs'
@@ -382,16 +354,22 @@ function addLanes(root String, path String, prefix String, callers StringArray, 
 			none gives job.id.clone()
 		end 'display'
 		let name = "{prefix}{shown}"
-		let limit = match job.minutes 'minutes'
-			some(minutes) gives minutes
-			none gives unlimitedJobMinutes
-		end 'minutes'
 		match job.calls 'calls'
 			some(called) then try addLanes(root, path: called, prefix: "{name} / ", callers: open, lanes: lanes)
-			none then lanes.push(WorkflowLane.make(name, limit: limit))
+			none then lanes.append(try ownLanes(root, job: job, name: name))
 		end 'calls'
 	end 'jobs'
 end 'addLanes'
+
+// ownLanes are the lanes of a job that calls no workflow: its one, or for a capped job those of its matrix.
+function ownLanes(root String, job WorkflowJob, name String) returns WorkflowLanes throws WorkflowError
+	if job.capped then return try cappedLanes(root, job: name)
+	let limit = match job.minutes 'minutes'
+		some(minutes) gives minutes
+		none gives unlimitedJobMinutes
+	end 'minutes'
+	return [WorkflowLane.make(name.clone(), limit: limit)]
+end 'ownLanes'
 
 // The lanes as they are read from the repository the program runs in.
 type CheckoutWorkflows implements LaneReader
@@ -522,16 +500,6 @@ function jobKeyOf(line String) returns Option with String
 	if id.isEmpty() or not consistsOf(id, allowed: jobIdBytes) then return Option.none
 	return Option.some(id)
 end 'jobKeyOf'
-
-function capOf(line String) returns Option with String
-	let indent = leadingBlanks(line)
-	if indent == 0 then return Option.none
-	let written = withoutTrailingBlanks(afterBlanks(line, start: indent))
-	if not written.startsWith(capKey) then return Option.none
-	let digits = written.sliceBytes(capKey.byteLength(), endPos: written.byteLength()).clone()
-	if digits.isEmpty() or not consistsOf(digits, allowed: digitBytes) then return Option.none
-	return Option.some(digits)
-end 'capOf'
 
 function limitOf(text String) returns Option with LimitMinutes
 	return Option.some(try LimitMinutes.fromDigits(text) otherwise return Option.none)
