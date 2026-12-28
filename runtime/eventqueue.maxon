@@ -21,6 +21,7 @@
 //   the completion gives the entry back, so no poll is left to write into an entry that has another owner.
 // - A user event's (eventUserNew), which eventSignal signals from any thread, as a completion of the system's reaches a green
 //   thread: a packet posted to the port, an eventfd of its own, a user event of the kqueue. Its mode is eventRead.
+// - One that the runtime's own threads alone wake (eventKickedNew), by eventKick or eventEvict, of which the event queue knows nothing.
 // - A process's (eventProcessNew), which an exit of a process the caller started, or on Linux of one that this process traces
 //   (eventTraceeOrphan), readies in the mode eventRead, the kernel telling the event queue, with no thread of the runtime's to wait
 //   on the process: on Linux the process's pidfd
@@ -282,6 +283,27 @@ function eventUserFree(entry Count)
 		runtimeFatal(noSchedulerReason)
 	#endif
 end 'eventUserFree'
+
+// eventKickedNew is the entry of a wait that only eventKick, eventEvict, a deadline or a cancel ends, which eventKickedFree gives back. It
+// takes nothing of the system, so it cannot fail at the process's limit of open files, as a wait of Go's for a word of its own process
+// (gopark and goready) cannot. No eventSignal may name it.
+function eventKickedNew() returns Count
+	#if os(Windows) or os(Linux) or os(macOS)
+		return entryTake(schedulerOf(__Raw.threadContext()), kind: entryKindUser, handle: 0)
+	#endif
+	#if os(Wasi)
+		runtimeFatal(noSchedulerReason)
+	#endif
+end 'eventKickedNew'
+
+function eventKickedFree(entry Count)
+	#if os(Windows) or os(Linux) or os(macOS)
+		entryGive(schedulerOf(__Raw.threadContext()), entry: entry)
+	#endif
+	#if os(Wasi)
+		runtimeFatal(noSchedulerReason)
+	#endif
+end 'eventKickedFree'
 
 #if os(Linux) or os(macOS)
 	// eventProcessNew gives the event entry of a process that the caller started, named by its pid, whose eventWait in the mode

@@ -323,7 +323,9 @@ end 'TreeEnd'
 `ended` means the process and everything it left running are gone. `survived` means part of the tree still ran after the end's bound, with
 an operating-system code. `refused` means part of the tree runs because the system refused the signal that would end it (on Windows,
 the access to end it), with the system's error: a sandbox or a security policy that lets a process be seen and not ended. `unconfirmed`, which only `StreamingSubprocess.endTree`
-gives, means the kill was refused and no wait saw the child end within five seconds, or the handle was released, with the reason.
+gives, means the kill was refused and no wait saw the child end within five seconds, or the handle was released, or, on Linux, the run's
+helper process (`maxon-reaper`) had ended before the end, so that it reached what it could and a process of the tree may run on, with the
+reason.
 
 | Member | Returns | Description |
 |--------|---------|-------------|

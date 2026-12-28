@@ -1,0 +1,25 @@
+// What a coroutine waits on for the loss of a streaming child's status: a value of its own, which names the child, so that the child's
+// owner may use it while the wait is parked. The type is the library tiers' (E3185); a program's `wait()` throws `statusLost`.
+
+/// The watch for the loss of a `StreamingSubprocess`'s status, which shares nothing with the child, so the child may be waited for, ended
+/// and released while a coroutine is parked in it. A child may have any number of watches, each of which hears the one loss.
+public type __RunLossWatch
+	let handle as StreamingHandle
+
+	public static function of(child StreamingSubprocess) returns __RunLossWatch
+		return Self{handle: child.handle}
+	end 'of'
+
+	/// Parks until the child's status is lost, and answers true: on Linux once the process that holds the status, the run's reaper, has
+	/// ended before it told it, at once and though the child runs on. `wait()` throws `statusLost` from then on, once the child has ended,
+	/// and `endTree()` ends the tree from the child down and answers `unconfirmed`, since a process of the tree may run on. A status that the reaper told before its end is no loss, however late anyone asks
+	/// for it, and a loss is final: a watch made after it answers at once.
+	///
+	/// Nothing else completes the wait but the end of the watching itself, which it answers false: a cancel of the coroutine, which loses
+	/// nothing, or the child's `release()`; and at once for a child that is released already. So it stays parked past a normal end of the
+	/// child, and on macOS and Windows, where this process takes the status from the system itself and none is lost, for as long as the
+	/// child is held.
+	public function untilLost() returns bool
+		return __Builtins.subprocessAwaitLoss(try self.handle as FullRangeInt otherwise panic("out of range"))
+	end 'untilLost'
+end '__RunLossWatch'

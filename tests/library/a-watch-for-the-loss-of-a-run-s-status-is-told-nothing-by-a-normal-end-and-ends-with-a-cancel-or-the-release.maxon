@@ -1,0 +1,51 @@
+// A watch for the loss of a run's status (__RunLossWatch) is told of a loss alone. The child of this run, this program run again, ends by
+// itself with its status told, on every host: the watches of it that were parked stay parked past the wait that gave the status. A cancel
+// ends one and the child's release the other, each of which answers that nothing was lost, as a watch of a child that is released already
+// answers at once. On macOS and Windows no status is ever lost, so this is all that a watch does there.
+// unsupported-targets: wasm32-wasi
+// with: parks
+// native-only: streams
+//> the child's wait: exited with 7
+//> the watches are parked: true true
+//> the cancelled watch: false, the other is parked: true
+//> the watch at the child's release: false
+//> a watch of a released child: false
+
+let ChildMode = "child"
+
+let ChildCode = 7 as ExitCode
+
+function lossHeard(consumes watch __RunLossWatch) returns bool
+	return watch.untilLost()
+end 'lossHeard'
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	if args.count() > 1 'child'
+		var input = Console.stdin()
+		_ = try input.readToEnd() otherwise panic("the child could not read its input")
+		return ChildCode
+	end 'child'
+	let own = try Process.executablePath() otherwise panic("this program's path is unknown")
+	var child = try StreamingSubprocess.spawn(Executable.path(own), arguments: [ChildMode.clone()]) otherwise (e) 'unstarted'
+		panic("the child did not start: {e.displayReason()}")
+	end 'unstarted'
+	let before = Scheduler.counters().netpollBlocks
+	let cancelled = async lossHeard(__RunLossWatch.of(child))
+	let released = async lossHeard(__RunLossWatch.of(child))
+	parkedAll(before, waits: 2)
+	child.closeStdin()
+	let status = try child.wait() otherwise (e) 'failed'
+		panic("the wait failed: {e.displayReason()}")
+	end 'failed'
+	print("the child's wait: {status.description()}\n")
+	print("the watches are parked: {not cancelled.isComplete()} {not released.isComplete()}\n")
+	cancelled.requestCancel()
+	let answer = await cancelled
+	print("the cancelled watch: {answer}, the other is parked: {not released.isComplete()}\n")
+	let late = __RunLossWatch.of(child)
+	child.release()
+	print("the watch at the child's release: {await released}\n")
+	print("a watch of a released child: {late.untilLost()}\n")
+	return 0
+end 'main'

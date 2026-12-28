@@ -1289,14 +1289,24 @@ end 'endHold'
 	// finds the record closed when it lists it (waiterAdd).
 	function endWaits(record Count)
 		__Raw.storeRelease(record, offset: openClosingOffset, value: set)
-		lock(record, offset: openLockOffset)
-		var entry = __Raw.loadWord(record, offset: openWaitersOffset)
+		waitersWoken(record, lockOffset: openLockOffset, head: openWaitersOffset, own: noEntry, evicts: true)
+	end 'endWaits'
+
+	// waitersWoken wakes the waits whose entries a record lists at head, linked through entryLinkOffset, under the list's lock: each ends
+	// where evicts, and otherwise asks again, but for the wait whose entry is own (noEntry for none).
+	function waitersWoken(record Count, lockOffset Count, head Count, own Count, evicts bool)
+		lock(record, offset: lockOffset)
+		var entry = __Raw.loadWord(record, offset: head)
 		while entry != noEntry 'waits'
-			eventEvict(entry)
+			if evicts 'ends'
+				eventEvict(entry)
+			end 'ends' else if entry != own 'asks'
+				eventKick(entry)
+			end 'asks'
 			entry = __Raw.loadWord(entry, offset: entryLinkOffset)
 		end 'waits'
-		unlock(record, offset: openLockOffset)
-	end 'endWaits'
+		unlock(record, offset: lockOffset)
+	end 'waitersWoken'
 
 	// waiterAdd lists the event entry of a wait among the record's, which a close ends, and says whether it did: not once the record is
 	// closed. The list is the entries themselves, linked through the word that a free entry holds its successor in.
@@ -1340,15 +1350,10 @@ end 'endHold'
 		kickWaiters(record, own: own)
 	end 'processMarkEnded'
 
-	// kickWaiters wakes the waits that are parked on a record, each to ask again, but for the wait whose entry is own.
+	// kickWaiters wakes the waits that are parked on a record, each to ask again, but for the wait whose entry is own. The link puts
+	// another in its place where nothing reaches waiterAdd.
 	function kickWaiters(record Count, own Count)
-		lock(record, offset: openLockOffset)
-		var entry = __Raw.loadWord(record, offset: openWaitersOffset)
-		while entry != 0 'waits'
-			if entry != own then eventKick(entry)
-			entry = __Raw.loadWord(entry, offset: entryLinkOffset)
-		end 'waits'
-		unlock(record, offset: openLockOffset)
+		waitersWoken(record, lockOffset: openLockOffset, head: openWaitersOffset, own: own, evicts: false)
 	end 'kickWaiters'
 
 	// processRecordsOfSame marks the other open records of the record's process (the same id, start time and identity: a start that the

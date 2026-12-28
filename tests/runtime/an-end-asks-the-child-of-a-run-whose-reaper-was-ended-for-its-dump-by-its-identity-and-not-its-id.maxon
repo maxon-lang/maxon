@@ -1,0 +1,46 @@
+// Once the reaper of a Linux run has been ended from outside, the run's child is another process's to reap, so its id may be a new
+// process's by the time that an end of the run asks the child for its dump (subprocessDumpGrace). The end asks the process that the run
+// holds, by its pidfd, and nobody by the id: here the test gives the run the id of a bystander, a run of its own, in its child's place. The
+// child writes its dump, and the bystander ends as it would have. Once the reaper is gone no end can vouch for the tree, which the end says.
+// model-gap: processes
+// with: runtime/members
+// with: runtime/runs
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// deadline-ms: 60000
+//> the end vouches for the tree: false
+//> the child wrote its dump: true
+//> the bystander exited with 0: true
+
+let ChildLine = "child"
+
+let ChildSteps = "exec \"$0\" await \"$1\" child"
+
+let BystanderLine = "bystander"
+
+// The grace ends as the child does, so it bounds only an end whose child was asked nothing, and lies just inside the test's deadline.
+let GraceMs = 50000 as Count
+
+function main() returns ExitCode
+	if servedAsMember() then return 0
+	let rendezvous = rendezvousOpen()
+	let port = portOfRendezvous(rendezvous)
+	let run = scriptRun(ChildSteps, port: port, output: spawnOutputCollect)
+	let child = heldMember(rendezvous, line: ChildLine, step: "the child")
+	let bystander = memberRun(BystanderLine, port: port)
+	let other = heldMember(rendezvous, line: BystanderLine, step: "the bystander")
+	let wait = runWaitOf(run)
+	reaperEnded(run)
+	__Raw.storeWord(wait, offset: waitPidOffset, value: memberPid(other))
+	subprocessDumpGrace(run, ms: GraceMs)
+	print("the end vouches for the tree: {subprocessEndTree(run) == 0}\n")
+	let result = runCollected(run, ms: noDeadline)
+	print("the child wrote its dump: {takenText(subprocessResultStderr(result)).contains(dumpHeader)}\n")
+	subprocessResultRelease(result)
+	memberLetGo(child)
+	memberLetGo(other)
+	let ended = runCollected(bystander, ms: noDeadline)
+	print("the bystander exited with 0: {subprocessResultStatusKind(ended) == resultExited and subprocessResultStatusCode(ended) == 0}\n")
+	subprocessResultRelease(ended)
+	rendezvousClose(rendezvous)
+	return 0
+end 'main'

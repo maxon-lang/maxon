@@ -787,12 +787,14 @@
 	// (runParkBound).
 	let lostUnwatched = 1 as Count
 
-	// markLost says in the wait that the child's status is lost, and gives the wait for its exit an entry of the child's own pidfd.
+	// markLost says in the wait that the child's status is lost, gives the wait for its exit an entry of the child's own pidfd, and wakes
+	// the waits for the loss (subprocessAwaitLoss), which find it said.
 	// A release that evicted the run's entry before the watch was made would not see the watch, so the watch is evicted here then.
 	function markLost(wait Count, child Count)
 		let watch = hostWatch(child)
 		recordLook(wait, fact: waitLostKeyOffset, value: entryKey(watch) if watch != noEntry else lostUnwatched)
 		if watch != noEntry and evicted(entryOfWord(wait, offset: waitProcessKeyOffset)) then eventEvict(watch)
+		waitersWoken(wait, lockOffset: waitLossLockOffset, head: waitLossWaitersOffset, own: noEntry, evicts: false)
 	end 'markLost'
 
 	// endedNow is whether the child of a wait has ended, a look that never blocks and reaps nothing (childExitSeen). It is the look of a call
@@ -808,11 +810,12 @@
 	// stopped, killed and waited for by that identity (endWalked, leavers false: a detach made inside the tree is the tree's). The
 	// reaper is the walk's root, never stopped or killed: its run's answer is its STATUS. Where the reaper was ended from outside
 	// (statusLost), the end reaches what it can from the child down, the child the root it kills, and what the end before it left running
-	// (waitRemainedOffset), which is below no process of the run's once the child has ended. An end that has neither the reaper, nor a
-	// child that runs, nor such a process to begin at finds nothing, which does not say that nothing runs, so it is unfinished, unless an
-	// end from the reaper found nothing left before. So is one that the end of the reaper overtook, whose children a listing misses then:
-	// a process that ends closes its fds before its children go to another parent, and its pidfd tells of it only after both, so the
-	// relay is asked. What the end's verdict says is kept (waitSweptOffset) for a run whose reaper says nothing of the tree (treeEnded).
+	// (waitRemainedOffset), which is below no process of the run's once the child has ended. Such an end is unfinished though it finds
+	// nothing left: a process of the tree whose own parent had ended was the reaper's child, and is below nothing that the end begins at,
+	// unless an end from the reaper found nothing left before. So is one that the end of the reaper overtook, whose children a listing
+	// misses then: a process that ends closes its fds before its children go to another parent, and its pidfd tells of it only after
+	// both, so the relay is asked after the walk. What the end's verdict says is kept (waitSweptOffset) for a run whose reaper says nothing
+	// of the tree (treeEnded), and apart from it that nothing was found to run on and nothing can say that nothing does (treeUntold).
 	// One that names keeps what it ended in the wait (noteLeft). It gives 0: no signal goes by an id.
 	function endTree(wait Count, names bool) returns Count
 		let deadline = treeEndDeadline()
@@ -826,18 +829,28 @@
 		if lost and reaper != noMember then memberRelease(reaper)
 		let root = wordAt(wait, offset: waitChildOffset) if lost else reaper
 		let kept = wordAt(wait, offset: waitRemainedOffset)
-		let blind = lost and kept == noneKept and wordAt(runOfWait(wait), offset: runTreeWalkedOffset) == unset and hostEnded(root)
 		let found = endBelow(root, kept: kept, leavers: false, killRoot: lost, leads: false, greenThread: greenWalk(), deadline: deadline, verdictAddress: __Raw.addressOf(verdict), unendedAddress: __Raw.addressOf(unended), refusedAddress: __Raw.addressOf(refused))
 		let foundOver = verdict == leftEnded
-		if foundOver and (blind or (not lost and isHungUp(relay))) then verdict = leftUnfinished
+		let untold = wordAt(runOfWait(wait), offset: runTreeWalkedOffset) == unset and (lost or isHungUp(relay))
+		if foundOver and untold then verdict = leftUnfinished
 		__Raw.storeWord(wait, offset: waitRefusedOffset, value: refused)
 		if names then noteLeft(wait, found: found, verdict: verdict, unended: unended)
 		if not lost and verdict == leftEnded then __Raw.storeRelease(runOfWait(wait), offset: runTreeWalkedOffset, value: set)
-		__Raw.storeWord(wait, offset: waitSweptOffset, value: unset if verdict == leftEnded else set)
+		let unswept = sweptUntold if untold and verdict != leftSurvived else set
+		__Raw.storeWord(wait, offset: waitSweptOffset, value: unset if verdict == leftEnded else unswept)
 		__Raw.storeWord(wait, offset: waitRemainedOffset, value: foundKept(found, complete: foundOver))
 		if not lost then memberRelease(reaper)
 		return 0
 	end 'endTree'
+
+	// What waitSweptOffset holds after an end that found nothing running on where the run's reaper, which alone could say that nothing else
+	// of the tree runs, was gone.
+	let sweptUntold = 2 as Count
+
+	// treeUntold is whether the last end of a run left it unknown whether a process of the tree runs on (sweptUntold).
+	function treeUntold(wait Count) returns bool
+		return wordAt(wait, offset: waitSweptOffset) == sweptUntold
+	end 'treeUntold'
 
 	// treeAwaited waits, as long as an end of a tree's bound (treeEndDeadline), until no process of the child's tree runs, ending none,
 	// and says whether it came to. The reaper's children are the tree, and it is asked to say when it has none left (CHILDLESS): the

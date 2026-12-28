@@ -1,0 +1,34 @@
+// On Linux the tree of a run is what descends from the run's reaper. A process of it whose own parent has ended is the reaper's child, and
+// once the reaper is ended by another process it is a child of the system's: nothing links it to the run any more. An end of the run
+// reaches the child and what is below it, and cannot know of such an orphan, so `endTree()` answers `unconfirmed` with what is known, as
+// often as it is asked, and never `ended`. The child, a shell, has a shell of its own start the orphan and end, and then says its own
+// id, its parent's (the reaper) and the orphan's. The test ends the reaper by its own kill, and the orphan by the handle that it holds.
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// with: ends
+// with: lostruns
+// native-only: streams
+//> the end of the tree: unconfirmed: the run's helper process maxon-reaper ended before the run did, so a process of the tree may run on
+//> the child ended: true, the orphan runs on: true
+//> the end asked for again: unconfirmed: the run's helper process maxon-reaper ended before the run did, so a process of the tree may run on
+//> the wait: the child ended, and its exit status is not available: another process took it, or the one that holds it did not report it
+//> the orphan ended by the test: true
+
+let Steps = "orphan=$(sh -c 'sleep 60 >/dev/null 2>&1 & echo $!'); echo $$ $PPID $orphan; read line"
+
+function main() returns ExitCode
+	let shell = Executable.path(try FilePath.from("/bin/sh") otherwise panic("the shell has no path"))
+	var child = try StreamingSubprocess.spawn(shell, arguments: ["-c", Steps.clone()]) otherwise panic("the child did not start")
+	let ids = try idsOfFirstLine(child) otherwise panic("the child said no ids")
+	let member = openProcess(ids.member)
+	let orphan = openProcess(ids.grandchild)
+	if not endsReaper(ids.reaper) then panic("the reaper was not ended")
+	print("the end of the tree: {treeText(child.endTree())}\n")
+	print("the child ended: {hasEnded(member)}, the orphan runs on: {not hasEnded(orphan)}\n")
+	print("the end asked for again: {treeText(child.endTree())}\n")
+	print("the wait: {waitText(child)}\n")
+	child.release()
+	print("the orphan ended by the test: {endedByItsKill(orphan, name: "the orphan")}\n")
+	member.close()
+	orphan.close()
+	return 0
+end 'main'

@@ -808,11 +808,15 @@ release's version as its heading when the release is cut.
   Fix: add a `refused` arm to a match of a `TreeEnd`; compare a `treeNotEnded`'s code with the error of a refusal.
 - On Linux a run whose deadline comes after its child's exit, before the run's `maxon-reaper` has reported that exit, answers
   as the exit does (`outputHeld` where a process still holds the output), where 0.7.0 answered a `timeout`; a reaper that
-  reports nothing for five seconds more makes the answer `statusLost`. Where the reaper was ended or stopped from outside
-  and the child has exited, an end of the run's tree answers `treeNotEnded`, since nothing says that the tree has ended,
-  where 0.7.0 answered that it had. A reaper that is stopped once it has reported the exit holds up no wait and no release
+  reports nothing for five seconds more makes the answer `statusLost`. A reaper that is stopped once it has reported the exit holds up no wait and no release
   for more than five seconds, where 0.7.0 waited until it went on.
   Fix: handle `outputHeld`, `statusLost` and `treeNotEnded` beside `timeout` where a run's deadline is handled.
+- On Linux an end of a run whose `maxon-reaper` was ended from outside never says that the run's tree has ended:
+  `StreamingSubprocess.endTree` and `endAtDeadline` answer `TreeEnd.unconfirmed` with a reason that names the reaper, and
+  a deadline and a `RunEnd` throw `treeNotEnded`, where 0.7.0 answered `ended` and `timeout`. The end still ends the child
+  and what descends from it, but a process of the tree whose own parent had ended may run on, and nothing tells of it.
+  Fix: treat `unconfirmed` and `treeNotEnded` as a tree that may still run, and end by its own handle
+  (`Process.open`) a process that must not.
 - A `RunEnd` that ends a run before the run's deadline is the run's end for a fed run (`runChildFedAfterLine`) and for a
   streaming child that `endAtDeadline` ends, as it is for a collected run: the fed run's `ending` is `deadline`, and a read
   of the child's output reaches its end. 0.7.0 could answer the child's exit, a kill's among them, or `outputHeld` where the

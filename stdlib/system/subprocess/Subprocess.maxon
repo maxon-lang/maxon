@@ -358,7 +358,7 @@ end 'OutputDestination'
 /// collecting output — see `StreamingSubprocess.wait`.
 ///
 /// `treeNotEnded` is an end of the child's process tree that could not fully end
-/// it, and its `cause` says what ended the tree: a deadline, or a start that failed
+/// it, or that cannot be known to have (`TreeEnd.unconfirmed`), and its `cause` says what ended the tree: a deadline, or a start that failed
 /// after the child ran. A deadline's carries the output as `timeout` does; a start's
 /// carries none. `deadlineFired()` is true for a deadline's and false for a start's,
 /// and `timedOut()` is false for both.
@@ -368,8 +368,9 @@ end 'OutputDestination'
 /// that threw was not collecting output. Whether the status is available depends on whether the child
 /// finished dying before the process holding it, such as a debugger's stub, let it go. On Linux it is also a run whose
 /// reaper (the runtime's process that holds the run's tree, named `maxon-reaper`) was ended from outside before it relayed the
-/// child's status: an end of that run's tree then reaches only what descends from the child, and is not
-/// complete where the child has ended before it. A reaper ended from outside after
+/// child's status: an end of that run's tree then reaches only what descends from the child, and nothing says whether that
+/// is the whole tree, so `endTree()` answers `TreeEnd.unconfirmed`, and a deadline or a `RunEnd` throws `treeNotEnded`. A
+/// process of the tree whose own parent had ended is the one that such an end cannot find. A reaper ended from outside after
 /// it relayed the status leaves the run's answer as it was, and the child is reaped by the next subreaper (or init), not by the
 /// run's release. It is also a run whose deadline came after the child's exit while the reaper, stopped from outside or starved of
 /// its processor, did not relay the status within 5 seconds more.
@@ -1815,7 +1816,9 @@ public type StreamingSubprocess is noncopyable
 	/// program makes belongs to none of its runs. The end is the run's: each output stream ends with what its pipe holds, one that a
 	/// process outside the tree still holds included, so a read parked on it returns. An end that left part of the tree running may
 	/// be asked for again: it ends what is left, within a bound of its own, and its answer takes the place of the earlier one. A tree
-	/// that has ended is ended once. A handle `release()` has given back answers `unconfirmed`.
+	/// that has ended is ended once. A handle `release()` has given back answers `unconfirmed`, and so, on Linux, does the end of a run
+	/// whose reaper was ended from outside before it: it ends the child and what descends from it, and a process of the tree whose
+	/// parent had ended may run on.
 	public function endTree() returns process.TreeEnd
 		if released then return process.TreeEnd.unconfirmed("the child was released")
 		return treeEndOf(__Builtins.subprocessEndTree(try handle as FullRangeInt otherwise panic("out of range")))

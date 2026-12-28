@@ -1269,7 +1269,8 @@
   gives, now declared beside `OsErrorCode` in the process module that both modules can name): `ended` for the row's 0,
   `survived(osError)` for -3 and `refused(osError)` for -4 (the system refused a signal of the end), and throws `notPermitted` for -2 (the host refused the end of the root, nothing ended, as `kill`
   and `signal` throw it) and `notFound` for -1 (a handle that no longer names a tree); `unconfirmed(reason)` is
-  `StreamingSubprocess.endTree`'s alone (its kill refused and no wait saw the child end, or the child released), never `killTree`'s. **Linux and macOS: success means that every process FOUND was
+  `StreamingSubprocess.endTree`'s alone (its kill refused and no wait saw the child end, the child released, or a Linux run whose reaper
+  had ended), never `killTree`'s. **Linux and macOS: success means that every process FOUND was
   ended, not that no descendant remains.** On Linux the shape that escapes: root, then a middle process that has exited, then a
   grandchild that was re-parented to init: it is ended only if it is in a process group that the root leads, and otherwise it is
   left running and the answer is still `ended`. Under a root that is the child of a run of a Maxon program that grandchild is
@@ -1754,13 +1755,14 @@
   beside its timer or its note (`WaitForMultipleObjects`, the event first), and a wait that ends on it claims the dump for the
   monitor in `schedDumpOffset` (an ask that finds the fatal door's claim there is let go of), after which the monitor freezes the
   world, writes the dump and exits with 2 by the same routine as the handler. Ctrl-C and Ctrl-Break stay the interrupt they were,
-  and `CTRL_BREAK_EVENT` asks for no dump. `askDump(pid)` is the runtime's one way of asking a child: SIGQUIT to the process alone
-  (`kill`, never its group) on Linux and macOS, `OpenEventW`, `SetEvent` and `CloseHandle` on Windows, where a process with no
-  such event runs no Maxon scheduler and is not asked. On Windows the time-out that the system gives a handler holds only for the
+  and `CTRL_BREAK_EVENT` asks for no dump. `childAsked` is the runtime's one way of asking a run's child: SIGQUIT to the process alone
+  (never its group), by its pidfd on Linux and by its id on macOS (`askDump(pid)`), and `OpenEventW`, `SetEvent` and `CloseHandle` on
+  Windows (`askDump(pid)` there), where a process with no such event runs no Maxon scheduler and is not asked. On Windows the time-out that the system gives a handler holds only for the
   close of the console. The interpreter halts on the rows.
 - **`__Builtins.subprocessDumpGrace(handle, ms)` gives a child a dump grace**, an addition beyond maxon: the deadline of a wait for
   it (`subprocessWaitCollect`, `subprocessWaitExit`) and `subprocessEndTree` first ask it for its dump (`askedForDump`, the one place
-  both come through: a child that has exited is not asked, since its id may be another's by then) and wait up to `ms` for it to
+  both come through: a child that has exited is not asked, nor another process that has its id by then, since a Linux run signals through
+  the child's pidfd and the other systems' under the lock that the reap of the child takes) and wait up to `ms` for it to
   exit, parked on the child's exit, and only then end its tree; the run stays one that the deadline ended. The streams of
   the run read until the deadline and the grace (`streamDeadline`), so the dump the child writes is collected. 0 is no grace, and a
   word that names no live child is skipped. The interpreter keeps the grace, and ends the run at the collect of a child it cuts under one.
@@ -2611,7 +2613,8 @@
   child's pidfd on Linux, its `EVFILT_PROC` on macOS), where no green thread waits on it, which would keep the program from ending while it runs. A wait for a child's exit parks on the event queue until the child's process object says it has ended: its pidfd on Linux, its `EVFILT_PROC` on macOS, and on Windows a wait completion packet that ties the child's process handle to the completion port. The job object that holds a Windows child's tree is never asked for the exit, since Windows does not promise to deliver a job's messages; a Windows whose ntdll lacks the packets (`NtCreateWaitCompletionPacket`, `NtAssociateWaitCompletionPacket` and `NtCancelWaitCompletionPacket`, which Windows 8 has; builds of Wine that do not implement them) stops a program that starts a child it waits for, with a message that says so, as a Linux without `pidfd_open` does. A Windows child is created suspended inside the program's job, which the program put itself in as it started and whose one handle it holds, so that the job ends its members as the program ends; it joins the jobs of its run, which nest inside that job, and only then runs, so no instant passes in which it runs outside them (Go's `syscall/exec_windows.go` creates a child running and its `os/exec` makes no job; `PROC_THREAD_ATTRIBUTE_JOB_LIST`, which would create the child inside the run's jobs, is refused by `CreateProcessW` for some packaged (MSIX) programs, the Store's `pwsh` among them). Windows 10 and later is the floor of a program that runs a child. This program holds the only handle of the run's outer job, which ends its members as the handle closes: a program that ends while a start is in progress, however it ends, leaves no child (`tests/runtime/a-start-that-the-process-s-end-overtakes-leaves-no-child.maxon`), and neither does one that is killed hard while its child runs (`tests/library/a-program-killed-hard-ends-the-tree-of-its-attached-run.maxon`). A POSIX child starts with the default action of every signal but SIGHUP and SIGINT, whatever this process inherited (the Linux child resets them before its `execve`, the macOS spawn has `POSIX_SPAWN_SETSIGDEF`), as Go's `os/exec` children do, so neither an ignore of SIGPIPE or SIGXFSZ that the program was started with nor the runtime's own is handed down (`tests/run/a-child-gets-the-default-action-of-a-signal-that-the-runtime-ignores.maxon`). A deadline ends the child and the tree it started and keeps the
   output it had written (the result's kind is `timedOut`, or `treeNotEnded` when part of the tree still ran five seconds after the
   kill), and `subprocessEndTree` does the same for a child whether or not a wait is parked on it, which sees the child's exit
-  that the end makes (0, -3 for a tree still running after the bound, -1 for a word that names no live child and for an attached
+  that the end makes (0, -3 for a tree still running after the bound, -1 for a word that names no live child, for a Linux run whose
+  reaper had ended, of whose tree a process may run on (`endLeft`), and for an attached
   child whose wait has given its result, so after a collected wait it is -1); it and the deadline make one end of the tree, and
   the second answers what the first left. A deadline that passes after the child's exit ends the tree in the same way, and where part
   of the tree still runs after the bound the run answers `treeNotEnded` (cause a deadline) too, with the streams a process still
@@ -2694,8 +2697,11 @@
   subreaper for its runs, and its own waits are unchanged. The reaper exits once the run is released and has no child left, so a
   program that makes many runs keeps no process for a run whose tree is gone. A reaper ended from outside before it relayed the
   child's status makes the run's answer `statusLost`, deterministically (the order of the relay's records decides), and an end of
-  such a run reaches only what descends from the child, and is not complete where the child has ended before it, since nothing says then
-  that no process of the tree runs. A deadline that finds no status asks the child's own pidfd: a child that had
+  such a run reaches only what descends from the child. A process of the tree whose own parent had ended was the reaper's by then and is
+  the next subreaper's (or init's) now, which such an end neither ends nor names, so the end never says that the tree has ended:
+  `endTree` answers `unconfirmed` with a reason that names the reaper, a deadline and a `RunEnd` `treeNotEnded`, and the end at the
+  child's exit is not complete, unless an end that the living reaper was there for had found nothing left. The run learns of
+  the reaper's end as the relay hangs up, while the child runs on, and wakes the waits for the loss (`subprocessAwaitLoss`). A deadline that finds no status asks the child's own pidfd: a child that had
   exited by then is the run's exit, whose status the run waits for, five seconds at most, and a reaper that relays none by then (one
   stopped from outside) makes the answer `statusLost` too
   (`tests/runtime/a-run-whose-deadline-comes-before-its-child-s-exit-is-relayed-answers-the-exit.maxon`). One ended after it relayed the status leaves the run's answer as it was,
@@ -2766,7 +2772,9 @@
   and the run has not ended (the child's exit alone ends no read, as Go's copying goroutines wait for the pipe's end), empty at the end of the stream, for a count of 0 or less and for a handle that names nothing (`subprocessReadHeld`, an
   addition beyond maxon, gives all that was read and all the pipe holds at the call, and waits for none, ending meanwhile the park of a read of that stream,
   which parks again once it has looked; `subprocessAwaitReadable`, an addition beyond maxon, parks until a stream holds bytes that no
-  read has given, or has ended, and gives none of them), which `subprocessStdoutState`
+  read has given, or has ended, and gives none of them; `subprocessAwaitLoss`, an addition beyond maxon, parks until the child's status
+  is lost, which only a Linux run's is, whether or not the child runs on: true then, and at once for one lost before, and false once the
+  coroutine is cancelled or the child released, or for a handle that names nothing), which `subprocessStdoutState`
   and `subprocessStderrState` tell apart (`__SubprocessStreamState`: `open`, `atEof` and `readFailed` as the reads latched them,
   `noSuchChild`, and `held` for a pipe that a process other than the exited child held when `subprocessEndAtDeadline` ended the
   run after the exit: the runtime settles both pipes there, taking what they hold, and drops what a holder writes after, an
@@ -2851,6 +2859,7 @@
   `nextWithin`, `poll`, `stop`, `release`, `drainAndRelease`) with `PumpEvent`, `ChildLineSink` and `DefaultPumpWaitMs`; `StdinFeed` (`never`, `afterLine`, `offer`), which queues
   its line on the anchor and pushes it as the pipe takes it, the pump watching the child's stdin while a push is blocked;
   `__ReadyPump` (`of`, `look`, `handOut`, `readable`), an addition beyond maxon that only the library tiers name (`E3185`), for an owner that must know, as it looks, all the child had written, as the debugger must at a stop, and `__ReadyWatch` (`untilReadable`), what a coroutine of that owner waits on for more output, which a look beside it neither completes nor ends;
+  `__RunLossWatch` (`of`, `untilLost`), an addition beyond maxon that only the library tiers name, what a coroutine waits on for the loss of a `StreamingSubprocess`'s status while the child runs, as the debugger must between two stops of its program;
   `StreamCapture` with `OutputHealth`; and `awaitChildEnd`, `concludeChild` and `runChildFedAfterLine` with
   `WaitRefusal`, `ChildEnd`, `ChildRunReport` and `FedChildOutcome`, with maxon's names, behaviour and edge cases (next bullet
   for how the pump differs). A run's output is read to its end or to the run's deadline: the pump delivers every byte read and says

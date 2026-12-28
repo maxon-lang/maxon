@@ -166,6 +166,12 @@
 	// of its own in place of the code's.
 	let failureStepRelative = 7 as Count
 
+	// The step of an end of a Linux run's tree whose reaper had ended (treeUntold), whose failure is said in words of its own in place of
+	// the code's.
+	let failureStepUntold = 9 as Count
+
+	let treeUntoldMessage = "the run's helper process maxon-reaper ended before the run did, so a process of the tree may run on"
+
 	// selfImagePath is the program's own image, which the kernel keeps for the life of the process however its file is renamed or
 	// replaced: a Linux run's reaper is executed from it.
 	let selfImagePath = "/proc/self/exe"
@@ -636,6 +642,20 @@
 		return endTreeRefused if refused != 0 else endTreeSurvived
 	end 'treeNotEnded'
 
+	// endLeft is the answer of an end that could not vouch for its run's tree, its error recorded, for every end of a run that answers one:
+	// treeNotEnded's where a process of the tree is known to run on, and on Linux endTreeUnconfirmed where the end found none and the run's
+	// reaper, which alone could say that there is none, had ended (treeUntold).
+	function endLeft(wait Count) returns Count
+		let refused = endRefusalOf(wait)
+		#if os(Linux)
+			if refused == 0 and treeUntold(wait) 'untold'
+				setLastError(systemFailure(failureStepUntold, code: codeGeneralFailure))
+				return endTreeUnconfirmed
+			end 'untold'
+		#endif
+		return treeNotEnded(refused)
+	end 'endLeft'
+
 	// terminatedLength is the length of the zero-terminated bytes at an address.
 	function terminatedLength(address Count) returns Count
 		var length = 0 as Count
@@ -878,7 +898,7 @@
 		__Raw.storeWord(child, offset: childInputOffset, value: held)
 		__Raw.storeWord(child, offset: childModeOffset, value: mode)
 		if mode == childStreaming 'streaming'
-			storeEntryKey(wait, offset: waitProgressKeyOffset, entry: eventUserNew())
+			storeEntryKey(wait, offset: waitProgressKeyOffset, entry: eventKickedNew())
 			__Raw.storeWord(child, offset: childWatcherOffset, value: startHelper(__Raw.codeAddress("exitWatchMain"), argument: child))
 		end 'streaming'
 		return handleInsert(child)
@@ -983,7 +1003,7 @@
 			__Raw.storeWord(result, offset: resultStatusKindOffset, value: resultTimedOut)
 			__Raw.storeWord(result, offset: resultStatusCodeOffset, value: killedCodeOf(status))
 		end 'late' else if verdict == verdictTreeSurvived or verdict == verdictRunEndSurvived 'survived'
-			_ = treeNotEnded(endRefusalOf(wait))
+			_ = endLeft(wait)
 			__Raw.storeWord(result, offset: resultStatusKindOffset, value: resultTreeNotEnded)
 			__Raw.storeWord(result, offset: resultStatusCodeOffset, value: killedCodeOf(status))
 			__Raw.storeWord(result, offset: resultHeldOffset, value: heldStreams(wait))
@@ -1141,17 +1161,20 @@
 	end 'subprocessLauncherRoute'
 
 	// The words that an end of a tree answers for a tree that is still running after it (treeNotEnded): -3, and -4 where the system
-	// refused a signal of the end.
+	// refused a signal of the end; and -1 where nothing says whether a process of the tree still runs (endLeft).
 	let endTreeSurvived = 0xFFFFFFFFFFFFFFFD as Count
 
 	let endTreeRefused = 0xFFFFFFFFFFFFFFFC as Count
+
+	let endTreeUnconfirmed = noHandle
 
 	// The answer of a deadline's end that ended the tree after the child's exit (subprocessEndAtDeadline).
 	let endTreeAfterExit = 1 as Count
 
 	// subprocessEndTree ends the child and every process it started, and gives 0 once none is left running, -3 or -4 when part of the
 	// tree still runs after the bound that the end is given (treeNotEnded), and -1 for a word that names no live
-	// child, for an attached child whose wait has given its result, or for a kill that the system refused (its error recorded). It may
+	// child, for an attached child whose wait has given its result, for a kill that the system refused (its error recorded), or for a tree
+	// that nothing can say has ended (endLeft). It may
 	// come while a wait is parked on the child, which sees the child's exit that the end makes. It and a deadline make one end of the
 	// tree (endClaim): one that finds the tree ended says so, and one that finds that the last end left part of it running makes the end
 	// again (endAttempted) and answers what that one came to. A child whose tree is ended and that is waited for after
@@ -1182,7 +1205,7 @@
 		let finds = deadlineJudged(wait)
 		deadlineEnd(wait, finds: finds)
 		var answer = endTreeAfterExit if finds == DeadlineFinds.childExited else 0
-		if wordAt(wait, offset: waitSurvivedOffset) != 0 then answer = treeNotEnded(endRefusalOf(wait))
+		if wordAt(wait, offset: waitSurvivedOffset) != 0 then answer = endLeft(wait)
 		childDrop(child)
 		return answer
 	end 'subprocessEndAtDeadline'
@@ -1200,8 +1223,8 @@
 	end 'endTreeOfHandle'
 
 	// endTreeOf ends the tree of a child's wait where no end has been made or the last left part of it running (endAttempted), and gives
-	// subprocessEndTree's answer for it: 0, -3 or -4 for a tree still running after the bound, or -1 for a kill that the system refused,
-	// which leaves the end as it was, and for a run whose wait has given its result.
+	// subprocessEndTree's answer for it: 0, -3, -4 or -1 for a tree that it cannot vouch for (endLeft), or -1 for a kill that the system
+	// refused, which leaves the end as it was, and for a run whose wait has given its result.
 	function endTreeOf(wait Count, endsRun bool) returns Count
 		if endsRun then _ = __Raw.compareExchange(wait, offset: waitRunEndedOffset, expected: unset, desired: runEndAsked)
 		let state = endClaim(wait)
@@ -1228,7 +1251,7 @@
 		var answer = 0 as Count
 		let judged = endJudged(wait)
 		if judged != endMade 'survived'
-			answer = treeNotEnded(endRefusalOf(wait))
+			answer = endLeft(wait)
 			if makesRunEnd 'noted'
 				__Raw.storeRelease(wait, offset: waitRunEndedOffset, value: runEndedSurvived)
 				outlivedNoted(wait)
@@ -1325,8 +1348,8 @@
 
 	// subprocessLastErrorMessage is a new byte array of `os error N` for the code of the last failure, after `/proc/self/exe: ` for a
 	// failure of a Linux run's reaper and the name of the null device for one of that, and followed by the limit it names for a directory that Windows refused, or by what a Linux traced
-	// start's tracer was refused, the words of imageReplacedMessage alone for a macOS anchor that could not be this program's image,
-	// and empty when nothing has failed.
+	// start's tracer was refused, the words of imageReplacedMessage alone for a macOS anchor that could not be this program's image, those
+	// of treeUntoldMessage alone for a tree that nothing can say has ended, and empty when nothing has failed.
 	function subprocessLastErrorMessage() returns Count
 		let bytes = bytesWithOwnBox()
 		let word = subprocessLastErrorCode()
@@ -1340,6 +1363,10 @@
 			appendBytesOf(bytes, address: __Raw.stringBytes(foundRelativeMessage), length: __Raw.stringLength(foundRelativeMessage))
 			return bytes
 		end 'relative'
+		if failureStepOf(word) == failureStepUntold 'untold'
+			appendBytesOf(bytes, address: __Raw.stringBytes(treeUntoldMessage), length: __Raw.stringLength(treeUntoldMessage))
+			return bytes
+		end 'untold'
 		if failureStepOf(word) == failureStepReaper then appendFailedPath(bytes, path: selfImagePath)
 		if failureStepOf(word) == failureStepNullDevice then appendFailedPath(bytes, path: nullDeviceName)
 		appendBytesOf(bytes, address: __Raw.stringBytes(errorMessagePrefix), length: __Raw.stringLength(errorMessagePrefix))

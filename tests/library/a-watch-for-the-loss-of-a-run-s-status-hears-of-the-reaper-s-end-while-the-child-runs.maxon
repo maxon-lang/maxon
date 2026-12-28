@@ -1,0 +1,86 @@
+// On Linux the status of a run's child is held by the run's reaper, a process of its own, and is lost where another process ends the
+// reaper before it told it. A watch for that loss (__RunLossWatch) hears of it as the reaper ends, while the child and what it started run
+// on, and so does every watch of the run: two that were parked before, and one that is made after, which answers at once. A watch that was
+// cancelled before the loss answers false, and takes the loss from none. The run is then still the program's to end from the child down,
+// though nothing says that this reaches its whole tree, and a child that ends by itself has its status lost, as the watch said. This program ends the reaper by its own kill, by the id that the
+// child says is its parent's. A watch that hears of no loss is waited for until the runner's deadline.
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// with: ends
+// with: lostruns
+// with: parks
+// native-only: streams
+//> the cancelled watch: false
+//> both parked watches: true true
+//> a watch made after the loss: true
+//> the child runs on: true, the grandchild: true
+//> the end of the tree: unconfirmed: the run's helper process maxon-reaper ended before the run did, so a process of the tree may run on, the child and the grandchild ended: true
+//> a watch made after the end: true
+//> the watch of a child that then ends by itself: true, its wait: the child ended, and its exit status is not available: another process took it, or the one that holds it did not report it
+//> the watch once the child is released: false
+
+function lossHeard(consumes watch __RunLossWatch) returns bool
+	return watch.untilLost()
+end 'lossHeard'
+
+function watched(child StreamingSubprocess) returns Promise with bool
+	return async lossHeard(__RunLossWatch.of(child))
+end 'watched'
+
+function runsYet(child StreamingSubprocess) returns bool
+	return match child.pollExit() 'poll'
+		running gives true
+		reapedElsewhere or
+		ended gives false
+	end 'poll'
+end 'runsYet'
+
+function heardWhileItRuns()
+	var child = try spawnMode(MemberMode) otherwise panic("the child did not start")
+	let ids = try idsOfFirstLine(child) otherwise panic("the child said no ids")
+	let member = openProcess(ids.member)
+	let grandchild = openProcess(ids.grandchild)
+	let before = Scheduler.counters().netpollBlocks
+	let first = watched(child)
+	let second = watched(child)
+	let given = watched(child)
+	parkedAll(before, waits: 3)
+	given.requestCancel()
+	print("the cancelled watch: {await given}\n")
+	if not endsReaper(ids.reaper) then panic("the reaper was not ended")
+	print("both parked watches: {await first} {await second}\n")
+	let late = __RunLossWatch.of(child)
+	print("a watch made after the loss: {late.untilLost()}\n")
+	print("the child runs on: {runsYet(child) and not hasEnded(member)}, the grandchild: {not hasEnded(grandchild)}\n")
+	print("the end of the tree: {treeText(child.endTree())}, the child and the grandchild ended: {hasEnded(member) and hasEnded(grandchild)}\n")
+	print("a watch made after the end: {late.untilLost()}\n")
+	child.release()
+	endsProcess(member)
+	endsProcess(grandchild)
+	member.close()
+	grandchild.close()
+end 'heardWhileItRuns'
+
+function heardBeforeItsEnd()
+	var child = try spawnMode(MemberMode) otherwise panic("the child did not start")
+	let ids = try idsOfFirstLine(child) otherwise panic("the child said no ids")
+	let grandchild = openProcess(ids.grandchild)
+	let before = Scheduler.counters().netpollBlocks
+	let heard = watched(child)
+	parkedAll(before, waits: 1)
+	if not endsReaper(ids.reaper) then panic("the reaper was not ended")
+	let lost = await heard
+	child.closeStdin()
+	print("the watch of a child that then ends by itself: {lost}, its wait: {waitText(child)}\n")
+	let watch = __RunLossWatch.of(child)
+	child.release()
+	print("the watch once the child is released: {watch.untilLost()}\n")
+	endsProcess(grandchild)
+	grandchild.close()
+end 'heardBeforeItsEnd'
+
+function main() returns ExitCode
+	if servedAsRunMember() then return 0
+	heardWhileItRuns()
+	heardBeforeItsEnd()
+	return 0
+end 'main'

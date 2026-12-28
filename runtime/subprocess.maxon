@@ -120,8 +120,8 @@
 
 	let foundRelative = 10
 
-	// runStatusLost is whether the child of a wait has ended with its status lost: a Linux run whose reaper ended before it relayed it, or
-	// had not relayed it by the bound that a deadline waits for it (statusAwaited).
+	// runStatusLost is whether the status of a wait's child is lost, which it stays: a Linux run whose reaper ended before it relayed it,
+	// though the child may run on, or had not relayed that of an ended child by the bound that a deadline waits for it (statusAwaited).
 	function runStatusLost(wait Count) returns bool
 		return wordAt(wait, offset: waitLostKeyOffset) != noEntry and wordAt(wait, offset: waitReapedOffset) == 0
 	end 'runStatusLost'
@@ -244,7 +244,13 @@
 	// where the run's job holds them.
 	let waitRemainedOffset = (waitRefusedOffset + wordBytes) as Count
 
-	let waitBytes = (waitRemainedOffset + wordBytes) as Count
+	// The entries of the waits for the loss of the child's status (subprocessAwaitLoss), linked through entryLinkOffset, and the runtime's
+	// lock that they are listed under: no mutex, whose holder may block in the system.
+	let waitLossLockOffset = (waitRemainedOffset + wordBytes) as Count
+
+	let waitLossWaitersOffset = (waitLossLockOffset + wordBytes) as Count
+
+	let waitBytes = (waitLossWaitersOffset + wordBytes) as Count
 
 	// A usage is what the reap of a child measured of it, five words: which of its figures the system gave (the bits of usageHasMemory,
 	// usageHasTimes and usageHasCommit), then the child's peak memory in bytes, its user CPU time and its system CPU time in
@@ -1017,9 +1023,9 @@
 	let noDumpGrace = 0 as Count
 
 	// askedForDump is where the end of a child's tree at a deadline, and an end of it that the caller asks for (endTreeOf), ask a child
-	// that has a dump grace (subprocessDumpGrace) for the dump of its runtime's state (askDump) and give it that long to exit before the
-	// tree is ended; the run stays one that the deadline ended. A child that has ended is not asked, since its id may be another's by
-	// then, and one that cannot be asked, a Windows process that runs no Maxon scheduler, is given no grace. The wait for the exit parks
+	// that has a dump grace (subprocessDumpGrace) for the dump of its runtime's state (childAsked) and give it that long to exit before the
+	// tree is ended; the run stays one that the deadline ended. A child that has ended is not asked (childAsked), and one that
+	// cannot be asked, a Windows process that runs no Maxon scheduler, is given no grace. The wait for the exit parks
 	// the green thread (exitParked) and then looks, so the run's streams go on reading what the child writes of its dump. A child with a
 	// launcher route is asked through it (routeAsked), the grace starting once the route's program has exited: the child's own process
 	// is no Maxon scheduler, and its program runs where the child's id names nothing.
@@ -1028,7 +1034,7 @@
 		if grace == noDumpGrace or childOver(wait) then return
 		var asked = false
 		if wordAt(wait, offset: waitRouteOffset) == noRoute 'direct'
-			asked = askDump(wordAt(wait, offset: waitPidOffset))
+			asked = childAsked(wait)
 		end 'direct' else 'routed'
 			asked = routeAsked(wait, verb: routeDumpVerb) == routeDone
 		end 'routed'
@@ -1037,6 +1043,21 @@
 		exitParked(wait, deadline: deadline)
 		_ = lookedUntil(__Raw.codeAddress("exitLooked"), subject: wait, deadline: deadline, greenThread: greenWalk())
 	end 'askedForDump'
+
+	// childAsked asks the child of a wait for its dump and says whether it could, never another process that has the child's id by then: by
+	// the child's pidfd on Linux, whose child is another process's to reap, and elsewhere by its id under the look at the child, which
+	// alone takes the child's status and with it lets go of the id. Go's Process.Signal likewise signals through the pidfd
+	// (pidfdSendSignal), or by the id under the mutex that its wait takes to reap (sigMu).
+	function childAsked(wait Count) returns bool
+		#if os(Linux)
+			return hostSignal(wordAt(wait, offset: waitChildOffset), number: dumpSignal) == 0
+		#else
+			mutexLock(wait, offset: waitLookLockOffset)
+			let asked = not isReaped(wait) and askDump(wordAt(wait, offset: waitPidOffset))
+			mutexUnlock(wait, offset: waitLookLockOffset)
+			return asked
+		#endif
+	end 'childAsked'
 
 	function exitLooked(wait Count) returns Count
 		return set if childOver(wait) else unset
@@ -1756,7 +1777,7 @@
 		let outputRecord = fieldAt(wait, offset: waitOutputOffset)
 		let errorRecord = fieldAt(wait, offset: waitErrorOffset)
 		let inputRecord = fieldAt(wait, offset: waitInputOffset)
-		let progress = eventUserNew()
+		let progress = eventKickedNew()
 		storeEntryKey(wait, offset: waitProgressKeyOffset, entry: progress)
 		let exitWaiter = greenSpawn(__Raw.codeAddress("exitWaiterMain"))
 		greenSetArgument(exitWaiter, index: 0, value: wait)
@@ -1783,7 +1804,7 @@
 		if errorReader != noGreen then _ = greenAwait(errorReader)
 		if inputWriter != noGreen then _ = greenAwait(inputWriter)
 		storeEntryKey(wait, offset: waitProgressKeyOffset, entry: noEntry)
-		eventUserFree(progress)
+		eventKickedFree(progress)
 	end 'awaitChild'
 
 	// deadlineEnd is what a run's deadline does, once, by what it found (deadlineJudged): it says in the wait whether the child had

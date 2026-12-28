@@ -590,7 +590,7 @@
 		if verdict == verdictRunEnded then return waitRunEndedAnswer
 		if verdict == verdictCancelled then return waitCancelledAnswer
 		if verdict == verdictTreeSurvived or verdict == verdictRunEndSurvived 'survived'
-			_ = treeNotEnded(endRefusalOf(wait))
+			_ = endLeft(wait)
 			return endTreeSurvived if verdict == verdictTreeSurvived else waitRunEndSurvivedAnswer
 		end 'survived'
 		if verdict == verdictExited or verdict == verdictHeld or verdict == verdictLost then return exitAnswer(wait)
@@ -624,9 +624,48 @@
 		return answer
 	end 'subprocessChildUsage'
 
+	// subprocessAwaitLoss parks the calling green thread until the status of a streaming child is lost (runStatusLost), whether or not the
+	// child runs on, and says whether it is: false where the coroutine was cancelled or the child released first, and at once for a word
+	// that names no live streaming child. Each wait has an entry of its own, so that one loss wakes every one of them, and a status that
+	// was lost before the call ends it at once, as Go's closechan readies every receiver and its chanrecv answers of a closed channel. A
+	// status that came is never lost, so its wait is told nothing: it parks on for as long as one for a child that runs. No status is lost
+	// on macOS and Windows, where this process takes it from the system itself.
+	function subprocessAwaitLoss(handle Count) returns bool
+		let child = streamingHold(handle)
+		if child == 0 then return false
+		let wait = childWait(child)
+		let entry = eventKickedNew()
+		if lossWaiterAdd(wait, entry: entry) 'parks'
+			_ = eventWait(entry, mode: eventRead, deadline: eventNoDeadline)
+			lossWaiterRemove(wait, entry: entry)
+		end 'parks'
+		eventKickedFree(entry)
+		let lost = runStatusLost(wait)
+		childDrop(child)
+		return lost
+	end 'subprocessAwaitLoss'
+
+	// lossWaiterAdd lists the entry of a wait for the loss of a run's status, and says whether it did: not once the status is lost, nor once
+	// the child's release has evicted what its calls park on (releaseStreaming). Each of the two comes before its walk of the list under the
+	// lock (waitersWoken), so a wait that is listed after the walk finds it here.
+	function lossWaiterAdd(wait Count, entry Count) returns bool
+		lock(wait, offset: waitLossLockOffset)
+		let parks = not runStatusLost(wait) and not evicted(entryOfWord(wait, offset: waitProgressKeyOffset))
+		if parks then listPush(wait, head: waitLossWaitersOffset, item: entry, link: entryLinkOffset)
+		unlock(wait, offset: waitLossLockOffset)
+		return parks
+	end 'lossWaiterAdd'
+
+	function lossWaiterRemove(wait Count, entry Count)
+		lock(wait, offset: waitLossLockOffset)
+		let listed = listRemove(wait, head: waitLossWaitersOffset, item: entry, link: entryLinkOffset)
+		unlock(wait, offset: waitLossLockOffset)
+		if not listed then panic("runtime: the entry of a wait for the loss of a status was taken out of a list that did not hold it")
+	end 'lossWaiterRemove'
+
 	// releaseStreaming gives back a streaming child that a release has taken out of the table, so that no call finds it: it ends the
 	// run's output streams with what their pipes hold, a held one no failure (closeRunEnds), and evicts what a call may be parked on (a
-	// read, a write, a wait for the input, for the exit or for the settle), waits for the calls
+	// read, a write, a wait for the input, for the exit, for the settle or for the loss of the status), waits for the calls
 	// that use the child and its exit watcher (exitWatchMain) to have returned, closes its input (inputClose, which ends a write of a queued payload that
 	// is in flight), settles the run of a child that has exited where its run asks for an end of its tree and none was made (settleRun),
 	// closes its pipes and leaves the child where it still runs, as maxon's release does, for the event queue to wait for once it ends
@@ -641,12 +680,13 @@
 		if entryOfKey(lost) != noEntry then eventKeyed(lost, evicts: true)
 		let settledEntry = entryOfWord(wait, offset: waitProgressKeyOffset)
 		eventKeyed(__Raw.loadAcquire(wait, offset: waitProgressKeyOffset), evicts: true)
+		waitersWoken(wait, lockOffset: waitLossLockOffset, head: waitLossWaitersOffset, own: noEntry, evicts: true)
 		awaitNoUsers(child)
 		_ = greenAwait(wordAt(child, offset: childWatcherOffset))
 		inputClose(fieldAt(wait, offset: waitInputOffset))
 		if exitEndAsked(wait) then _ = hasExited(child)
 		storeEntryKey(wait, offset: waitProgressKeyOffset, entry: noEntry)
-		eventUserFree(settledEntry)
+		eventKickedFree(settledEntry)
 		renounceRun(run)
 		freeLeft(wait)
 		freeRoute(wait)

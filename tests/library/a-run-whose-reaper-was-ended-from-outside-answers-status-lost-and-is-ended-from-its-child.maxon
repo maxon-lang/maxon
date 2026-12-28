@@ -1,124 +1,21 @@
 // On Linux a run whose reaper has been ended by another process (the reaper holds the child's exit status, so this one is lost) answers
 // `statusLost` when its child ends, whatever the order of the ends: the child's status went to whoever adopted it, so it is not
 // available. The run is still the program's to end, from the child down: a deadline of a wait and `endTree()` end the child and the
-// grandchild that the child started, which are all that the end can reach once the reaper is gone. The child of the run starts a
-// grandchild, says its own id, its parent's (the reaper) and the grandchild's, and reads its input to the end; both are this program
+// grandchild that the child started. Those are all that the end can reach once the reaper is gone, and nothing says whether they are
+// the whole tree, so the deadline answers `treeNotEnded` and `endTree()` `unconfirmed`. The child of the run starts a grandchild, says its own id, its parent's (the reaper) and the grandchild's, and reads its input to the end; both are this program
 // run again. This program ends the reaper by its own kill, waits for its end, and then lets the child
 // end by its input, ends the run at a deadline and ends it by `endTree()`. Where a run has no reaper of its own (the child's parent is
 // this program) nothing is ended from outside, and the first line says so.
 // unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
 // with: ends
+// with: lostruns
 // native-only: streams
 //> the child's parent is the run's reaper and not this program: true
 //> the child's end after the reaper was ended: statusLost
-//> the deadline ended the run: kind=2, the child and the grandchild ended: true
-//> the end of the tree: ended, the child and the grandchild ended: true
-
-let idleMs = 60000 as Milliseconds
+//> the deadline ended the run: kind=3, the child and the grandchild ended: true
+//> the end of the tree: unconfirmed: the run's helper process maxon-reaper ended before the run did, so a process of the tree may run on, the child and the grandchild ended: true
 
 let deadlineMilliseconds = 300 as WaitDeadlineMs
-
-function selfArguments(mode String) returns StringArray
-	var arguments = StringArray.create(0)
-	arguments.push("child")
-	arguments.push(mode.clone())
-	return arguments
-end 'selfArguments'
-
-function spawnMode(mode String) returns StreamingSubprocess throws MxSubprocessError
-	let own = try Process.executablePath() otherwise throw MxSubprocessError.spawnFailed("this program's path is unknown")
-	return try StreamingSubprocess.spawn(Executable.path(own.clone()), arguments: selfArguments(mode))
-end 'spawnMode'
-
-// idle is the grandchild: it runs until it is ended.
-function idle() returns ExitCode
-	sleep(idleMs)
-	return 0
-end 'idle'
-
-// member is the child of the run: it starts the grandchild, says its id, its parent's and the grandchild's, and reads its input to
-// the end.
-function member() returns ExitCode
-	var grandchild = try spawnMode("idle") otherwise return 2
-	let grandchildId = try grandchild.processId() otherwise return 3
-	let own = Process.id()
-	let entry = try Process.entry(own) otherwise return 4
-	print("{own} {entry.parent.clone().unwrap()} {grandchildId}\n")
-	var input = Console.stdin()
-	_ = try input.readToEnd() otherwise return 5
-	grandchild.release()
-	return 0
-end 'member'
-
-function child(mode String) returns ExitCode
-	if mode == "idle" then return idle()
-	if mode == "member" then return member()
-	return 9
-end 'child'
-
-// The ids that the child of a run said.
-type RunIds
-	let member as Pid
-	let reaper as Pid
-	let grandchild as Pid
-
-	static function create(member Pid, reaper Pid, grandchild Pid) returns RunIds
-		return Self{member: member, reaper: reaper, grandchild: grandchild}
-	end 'create'
-end 'RunIds'
-
-// idsOfFirstLine is the ids that a child said, the first line of its output.
-function idsOfFirstLine(mutates streaming StreamingSubprocess) returns RunIds throws MxSubprocessError
-	var out = try streaming.takeStdout()
-	let said = try out.readLine() otherwise throw MxSubprocessError.ioFailed("a child's output could not be read")
-	let text = match said 'said'
-		line(text) gives text.clone()
-		ended gives ""
-	end 'said'
-	let words = text.trim().split(" ")
-	let member = try pidAt(words, index: 0) otherwise throw MxSubprocessError.ioFailed("the child did not say its id")
-	let reaper = try pidAt(words, index: 1) otherwise throw MxSubprocessError.ioFailed("the child did not say its parent's id")
-	let grandchild = try pidAt(words, index: 2) otherwise throw MxSubprocessError.ioFailed("the child did not say the grandchild's id")
-	return RunIds.create(member, reaper: reaper, grandchild: grandchild)
-end 'idsOfFirstLine'
-
-function pidAt(words StringArray, index Count) returns Pid throws ParseError
-	let word = try words.get(index) otherwise throw ParseError.invalidFormat
-	let number = try int.fromString(word)
-	return try number as Pid otherwise throw ParseError.invalidFormat
-end 'pidAt'
-
-// openProcess opens the process of an id that a child said, which runs when its id is known.
-function openProcess(id Pid) returns ProcessHandle
-	return try Process.open(id) otherwise panic("the process {id} had ended or could not be opened as soon as its id was known")
-end 'openProcess'
-
-function hasEnded(handle ProcessHandle) returns bool
-	return try handle.hasEnded() otherwise panic("the process could not be asked whether it has ended")
-end 'hasEnded'
-
-// endsReaper ends the process of an id by its own kill and says whether it has ended: an id that no process has
-// has ended, and one that is this program's is never ended.
-function endsReaper(id Pid) returns bool
-	if id == Process.id() then return false
-	let handle = try Process.open(id) otherwise (e) 'unopened'
-		return e == ProcessError.notFound
-	end 'unopened'
-	try handle.kill() otherwise (e) 'unkilled'
-		handle.close()
-		return false
-	end 'unkilled'
-	let ended = awaitedEnd(handle, name: "the reaper")
-	handle.close()
-	return ended
-end 'endsReaper'
-
-// endsProcess ends the process of a handle by its own kill if it runs, so that nothing outlives the test.
-function endsProcess(handle ProcessHandle)
-	if hasEnded(handle) then return
-	try handle.kill() otherwise return
-	_ = awaitedEnd(handle, name: "the process that was left")
-end 'endsProcess'
 
 // kindOf is the kind that a wait gave, with the deadline: 2 for timedOut, 3 for treeNotEnded, 4 for statusLost, and 0 for a wait that
 // ended in none of them.
@@ -143,19 +40,9 @@ function kindOf(mutates streaming StreamingSubprocess, deadline WaitDeadline) re
 	end 'ended'
 end 'kindOf'
 
-function treeText(found TreeEnd) returns String
-	return match found 'found'
-		ended gives "ended"
-		survived(code) gives "survived {code}"
-		refused(code) gives "refused {code}"
-		unconfirmed(reason) gives "unconfirmed: {reason}"
-	end 'found'
-end 'treeText'
-
 function main() returns ExitCode
-	let args = CommandLine.args()
-	if args.count() > 2 then return child(args.get(2))
-	var lost = try spawnMode("member") otherwise return 1
+	if servedAsRunMember() then return 0
+	var lost = try spawnMode(MemberMode) otherwise return 1
 	let lostIds = try idsOfFirstLine(lost) otherwise return 1
 	let lostGrandchild = openProcess(lostIds.grandchild)
 	let lostReaperEnded = endsReaper(lostIds.reaper)
@@ -165,7 +52,7 @@ function main() returns ExitCode
 	lost.release()
 	endsProcess(lostGrandchild)
 	lostGrandchild.close()
-	var deadline = try spawnMode("member") otherwise return 1
+	var deadline = try spawnMode(MemberMode) otherwise return 1
 	let deadlineIds = try idsOfFirstLine(deadline) otherwise return 1
 	let deadlineMember = openProcess(deadlineIds.member)
 	let deadlineGrandchild = openProcess(deadlineIds.grandchild)
@@ -177,7 +64,7 @@ function main() returns ExitCode
 	endsProcess(deadlineGrandchild)
 	deadlineMember.close()
 	deadlineGrandchild.close()
-	var ended = try spawnMode("member") otherwise return 1
+	var ended = try spawnMode(MemberMode) otherwise return 1
 	let endedIds = try idsOfFirstLine(ended) otherwise return 1
 	let endedMember = openProcess(endedIds.member)
 	let endedGrandchild = openProcess(endedIds.grandchild)

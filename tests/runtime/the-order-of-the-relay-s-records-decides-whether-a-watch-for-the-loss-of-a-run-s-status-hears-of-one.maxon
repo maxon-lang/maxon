@@ -1,0 +1,252 @@
+// On Linux a run reads its child's status from the relay of the run's reaper, and a wait for the loss of that status (subprocessAwaitLoss)
+// is told of one by the order of the relay's records, not by when anyone reads them. A status that the reaper told before it was killed is
+// the child's own, though the first look comes after both. A reaper that was killed with nothing told loses the status, though the child had
+// ended before it, or though a request of the run's still lay unread at it, which closes the relay with an error ahead of its end. A
+// deadline that gives a stopped reaper up loses the status for good, though the reaper goes on and tells it then. And a wait that comes as
+// the release of the child has evicted what its calls park on does not park. A wait takes nothing of the system, so one that is made
+// while the process can open no more files parks and hears as any. The test holds the look at the child to keep both records of
+// the first case unread, and stops the reaper to have a child end with nothing told.
+// model-gap: processes
+// with: runtime/members
+// with: runtime/runs
+// with: runtime/looks
+// with: runtime/wakes
+// with: runtime/watches
+// with: runtime/denials
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// deadline-ms: 60000
+//> told, then hung up: exited with 7, the watch is parked: true
+//> a watch made after the wait is parked: true
+//> the release ended both: true, none is listed: true
+//> the child ended, then the reaper with nothing told: lost true, the wait lost it: true
+//> the reaper ended with a request unread: both watches heard: true, the child runs: true
+//> the cancel ended a watch: true, none is listed: true
+//> a deadline gave the reaper up: lost true, the wait lost it: true
+//> the reaper told the status after it: lost true, the wait lost it: true
+//> a wait that comes as the child is released parks: false
+//> at the limit of open files: a watch parked: true, and heard of the loss: true, a watch made after the loss: true
+
+let LeavesLine = "leaves"
+
+let LeaverSteps = "\"$0\" await \"$1\" leaves; exit 7"
+
+// The bound of a look for a state whose absence only the runner's deadline is to end.
+let UnboundedNanos = 600000 * nanosPerMilli
+
+let SoonMs = 1 as Count
+
+let LeaverTokens = 5 as Count
+
+let LeaverCode = 7 as Count
+
+function main() returns ExitCode
+	if servedAsMember() then return 0
+	holds(testWatch)
+	let rendezvous = rendezvousOpen()
+	toldThenHungUp(rendezvous)
+	endedThenHungUp(rendezvous)
+	hungUpWithAnError(rendezvous)
+	cancelledBeforeAny(rendezvous)
+	givenUpAtADeadline(rendezvous)
+	releasedAsItComes(rendezvous)
+	atTheLimitOfOpenFiles(rendezvous)
+	rendezvousClose(rendezvous)
+	holds(0)
+	return 0
+end 'main'
+
+function holds(hold Count)
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: hold)
+end 'holds'
+
+function awaitState(state UnsignalledState)
+	_ = lookUntil(state, withinNanos: UnboundedNanos)
+end 'awaitState'
+
+// leaverStarted starts a streaming run of a shell whose child says that it leaves, and gives its handle.
+function leaverStarted(rendezvous Count) returns Count
+	let argv = bytesWithOwnBox()
+	for text in ["sh", "-c", LeaverSteps.clone(), ownPath(), portOfRendezvous(rendezvous)] 'tokens'
+		token(argv, text: text)
+	end 'tokens'
+	let child = subprocessSpawnStreaming(programOf(argv), argv: argv, argc: LeaverTokens, cwd: "", flags: 0, env: 0, envInherit: spawnEnvironmentParent)
+	dropBytes(argv)
+	if child == noHandle then panic("the child did not start")
+	return child
+end 'leaverStarted'
+
+function leaver(rendezvous Count) returns Count
+	return heldMember(rendezvous, line: LeavesLine, step: "the child of the run")
+end 'leaver'
+
+function lossAwaited(handle Count) returns Count
+	return set if subprocessAwaitLoss(handle) else unset
+end 'lossAwaited'
+
+function watchParked(child Count) returns Count
+	return partyStarted(__Raw.codeAddress("lossAwaited"), argument: child, cancelled: false)
+end 'watchParked'
+
+function noneListed(wait Count) returns bool
+	return __Raw.loadAcquire(wait, offset: waitLossWaitersOffset) == noEntry
+end 'noneListed'
+
+function stopReaper(wait Count) returns Count
+	let reaper = wordAt(wait, offset: waitReaperOffset)
+	_ = signalProcess(reaper, signal: stopSignal)
+	awaitState(UnsignalledState.stoppedNotOurs(reaper))
+	return reaper
+end 'stopReaper'
+
+// childLeft lets the child of a run end and waits for its end, which a stopped reaper does not tell.
+function childLeft(wait Count, member Count)
+	let process = osProcessOpen(wordAt(wait, offset: waitPidOffset), start: 0, check: 0)
+	if failed(process) then panic("the child of the run did not open")
+	memberLetGo(member)
+	if osProcessWait(process, ms: memberWithinMs) != processWaitEnded then panic("the child of the run did not end")
+	osProcessClose(process)
+end 'childLeft'
+
+function waitLosesIt(child Count, ms Count) returns bool
+	return subprocessWaitExit(child, ms: ms) == reapedElsewhereAnswer
+end 'waitLosesIt'
+
+function toldThenHungUp(rendezvous Count)
+	let child = leaverStarted(rendezvous)
+	let member = leaver(rendezvous)
+	let wait = runWaitOf(child)
+	let watch = watchParked(child)
+	mutexLock(wait, offset: waitLookLockOffset)
+	memberLetGo(member)
+	awaitState(UnsignalledState.statusRelayed(runOfWait(wait)))
+	reaperEnded(child)
+	mutexUnlock(wait, offset: waitLookLockOffset)
+	print("told, then hung up: exited with {subprocessWaitExit(child, ms: noDeadline)}, the watch is parked: {partyParked(watch) and not hasAnswer(watch)}\n")
+	let later = watchParked(child)
+	print("a watch made after the wait is parked: {partyParked(later)}\n")
+	let record = childHold(child)
+	let release = partyStarted(__Raw.codeAddress("released"), argument: child, cancelled: false)
+	let ended = partyAnswered(watch, step: "the watch of a released child") == unset and partyAnswered(later, step: "the later watch of a released child") == unset
+	print("the release ended both: {ended}, none is listed: {noneListed(wait)}\n")
+	childDrop(record)
+	_ = partyAnswered(release, step: "the release")
+end 'toldThenHungUp'
+
+function released(handle Count) returns Count
+	subprocessReleaseHandle(handle)
+	return unset
+end 'released'
+
+function endedThenHungUp(rendezvous Count)
+	let child = leaverStarted(rendezvous)
+	let member = leaver(rendezvous)
+	let wait = runWaitOf(child)
+	let watch = watchParked(child)
+	_ = stopReaper(wait)
+	childLeft(wait, member: member)
+	reaperEnded(child)
+	let lost = partyAnswered(watch, step: "the watch of a child that ended first") == set
+	print("the child ended, then the reaper with nothing told: lost {lost}, the wait lost it: {waitLosesIt(child, ms: noDeadline)}\n")
+	subprocessReleaseHandle(child)
+end 'endedThenHungUp'
+
+function hungUpWithAnError(rendezvous Count)
+	let child = leaverStarted(rendezvous)
+	let member = leaver(rendezvous)
+	let wait = runWaitOf(child)
+	let watch = watchParked(child)
+	let second = watchParked(child)
+	_ = stopReaper(wait)
+	relayAsk(relayFd(runOfWait(wait), reaperEnd: false), request: relayAskedReap)
+	reaperEnded(child)
+	let lost = partyAnswered(watch, step: "the watch of a reaper that left a request unread") == set and partyAnswered(second, step: "the second watch") == set
+	print("the reaper ended with a request unread: both watches heard: {lost}, the child runs: {not hostEnded(wordAt(wait, offset: waitChildOffset))}\n")
+	memberLetGo(member)
+	_ = subprocessEndTree(child)
+	subprocessReleaseHandle(child)
+end 'hungUpWithAnError'
+
+function cancelledBeforeAny(rendezvous Count)
+	let child = leaverStarted(rendezvous)
+	let member = leaver(rendezvous)
+	let watch = watchParked(child)
+	partyCancel(watch)
+	let ended = partyAnswered(watch, step: "the cancelled watch") == unset
+	print("the cancel ended a watch: {ended}, none is listed: {noneListed(runWaitOf(child))}\n")
+	memberLetGo(member)
+	if subprocessWaitExit(child, ms: noDeadline) != LeaverCode then panic("the child told no exit")
+	subprocessReleaseHandle(child)
+end 'cancelledBeforeAny'
+
+function givenUpAtADeadline(rendezvous Count)
+	let child = leaverStarted(rendezvous)
+	let member = leaver(rendezvous)
+	let wait = runWaitOf(child)
+	let watch = watchParked(child)
+	let reaper = stopReaper(wait)
+	childLeft(wait, member: member)
+	holds(testWatch or testShortTreeEnd)
+	let loses = waitLosesIt(child, ms: SoonMs)
+	holds(testWatch)
+	let lost = partyAnswered(watch, step: "the watch of a reaper given up") == set
+	print("a deadline gave the reaper up: lost {lost}, the wait lost it: {loses}\n")
+	_ = signalProcess(reaper, signal: continueSignal)
+	// The STATUS stays unread, so the relay goes on saying that it is there.
+	awaitState(UnsignalledState.statusRelayed(runOfWait(wait)))
+	print("the reaper told the status after it: lost {subprocessAwaitLoss(child)}, the wait lost it: {waitLosesIt(child, ms: noDeadline)}\n")
+	subprocessReleaseHandle(child)
+end 'givenUpAtADeadline'
+
+// releasedAsItComes holds the child as a call that has found it does, until the release waits for that call and has evicted what it had to.
+function releasedAsItComes(rendezvous Count)
+	let child = leaverStarted(rendezvous)
+	let member = leaver(rendezvous)
+	let record = childHold(child)
+	let wait = childWait(record)
+	let release = partySpawned(__Raw.codeAddress("released"), argument: child, cancelled: false)
+	awaitReading(__Raw.codeAddress("callsEvicted"), subject: wait, value: set)
+	let entry = eventUserNew()
+	print("a wait that comes as the child is released parks: {lossWaiterAdd(wait, entry: entry)}\n")
+	eventUserFree(entry)
+	childDrop(record)
+	_ = partyAnswered(release, step: "the release")
+	memberLetGo(member)
+end 'releasedAsItComes'
+
+// The record of a watch that lowers the limit of open files itself, once what starts it has what it needs: the child's handle, and the limit
+// as it was.
+let limitedChildOffset = 0 as Count
+
+let limitedBeforeOffset = 8 as Count
+
+let limitedBytes = 16 as Count
+
+function atTheLimitOfOpenFiles(rendezvous Count)
+	let child = leaverStarted(rendezvous)
+	let member = leaver(rendezvous)
+	let limited = alloc(limitedBytes)
+	__Raw.storeWord(limited, offset: limitedChildOffset, value: child)
+	let watch = partyStarted(__Raw.codeAddress("lossAwaitedAtTheLimit"), argument: limited, cancelled: false)
+	let parks = partyParked(watch)
+	descriptorsGiven(__Raw.loadWord(limited, offset: limitedBeforeOffset))
+	free(limited)
+	reaperEnded(child)
+	let heard = partyAnswered(watch, step: "the watch made at the limit of open files") == set
+	let before = descriptorsRefused()
+	let late = subprocessAwaitLoss(child)
+	descriptorsGiven(before)
+	print("at the limit of open files: a watch parked: {parks}, and heard of the loss: {heard}, a watch made after the loss: {late}\n")
+	memberLetGo(member)
+	_ = subprocessEndTree(child)
+	subprocessReleaseHandle(child)
+end 'atTheLimitOfOpenFiles'
+
+function lossAwaitedAtTheLimit(limited Count) returns Count
+	let child = __Raw.loadWord(limited, offset: limitedChildOffset)
+	__Raw.storeWord(limited, offset: limitedBeforeOffset, value: descriptorsRefused())
+	return lossAwaited(child)
+end 'lossAwaitedAtTheLimit'
+
+function callsEvicted(wait Count) returns Count
+	return set if evicted(entryOfWord(wait, offset: waitProgressKeyOffset)) else unset
+end 'callsEvicted'
