@@ -2058,6 +2058,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-28 01:04:14 | b4873d3d | The instruction index compares the rows of the self compile times with one row, so the noise of a count does not add up to a rise | 524857 | 9590 | 9502 | 9204 | 25975936 | 1982.2 | 2086.5 | eric-pc x64-windows | Instructions +3.22% since 693b1a0b | 5225 | 121058 | 2.7 | 2.3 | 1.8 | 29427 | — | 259436261141 (index 97.224662, 9d12dc2c) |
 | 2026-12-28 01:09:20 | c006295c | A program that ends while it takes a CPU profile of itself ends the profile: whole at an exit, as aborted at a failure | 524918 | 9447 | 9576 | 9246 | 25978112 | 1995.8 | 2094.7 | eric-pc x64-windows | Instructions +3.00% since 693b1a0b | 5231 | 121143 | 4.3 | 1.3 | 0.8 | 30044 | — | 258936781005 (index 97.015551, per 1000 lines) |
 | 2026-12-28 01:17:48 | 3654c29f | A foreign type allocates memory of its worker that C may keep, and copies to and from it | 525350 | 9428 | 9564 | 9527 | 25996672 | 1995.5 | 2091.7 | eric-pc x64-windows | Instructions +3.07% since 693b1a0b | 5195 | 121288 | 6.8 | 1.3 | 1.7 | 29891 | — | 259364362015 (index 97.089042, per 1000 lines) |
+| 2026-12-28 01:41:21 | 14f974f0 | The test of the stubs of a foreign worker's imports lists calloc and free | 525350 | 9521 | 9096 | 9005 | 25996672 | 1987.5 | 2090.2 | eric-pc x64-windows | Instructions +3.00% since 693b1a0b | 5188 | 121288 | 1.4 | 0.3 | 1.6 | 29635 | — | 259359734220 (index 97.020023, 3654c29f) |
 
 ## Accepted rises
 
@@ -3278,6 +3279,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-28 01:04:14 | b4873d3d | eric-pc x64-windows | 6 | 50638778 | 11276.9 | 15375 | 1172.3 | 1.998 | 2.01 | 1.79 | — | 31649170 | 2.000 |
 | 2026-12-28 01:09:20 | c006295c | eric-pc x64-windows | 6 | 50648893 | 11277.8 | 15218 | 1161.3 | 1.998 | 2.23 | 1.82 | — | 31649170 | 2.000 |
 | 2026-12-28 01:17:48 | 3654c29f | eric-pc x64-windows | 6 | 50670015 | 11279.3 | 16406 | 1164.6 | 1.998 | 2.49 | 1.92 | — | 31649391 | 2.000 |
+| 2026-12-28 01:41:21 | 14f974f0 | eric-pc x64-windows | 6 | 50670015 | 11279.3 | 15468 | 1166.0 | 1.998 | 2.14 | 1.78 | — | 31649391 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
