@@ -8465,7 +8465,8 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   end, which `tools/fuzzshards` reads where it ended the run first ("Continuous integration"). Of a worker that dies or is ended, the supervisor adds those counts, and a new worker goes on after the seed in hand. A
   worker that dies fails that seed. A lane that judges a seed in parts (`--mutants`, a mutant at a time) records the part too,
   and the new worker goes on at the part after it: the seed fails once, and each part that fails is reported. A seed **overruns** where its worker has not ended it within 60 s, which ends
-  the worker, or where an executable of it has run past the 10 s of every program the driver runs; neither is a finding yet,
+  the worker (the end is a deadline of the wait for it, so a worker that had ended by itself is one that died, however late
+  that is seen), or where an executable of it has run past the 10 s of every program the driver runs; neither is a finding yet,
   since a machine that other work keeps full starves a seed past either (`maxon-bin/driver/fuzzalone.maxon`). Once the run's
   other seeds have run, the supervisor runs such a seed again alone, one worker at a time: a second run that fails in any way
   makes it a finding that names both, and a seed that passes three of them is **slow**, which fails nothing, is printed as

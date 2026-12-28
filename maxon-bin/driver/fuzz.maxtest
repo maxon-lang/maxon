@@ -1272,6 +1272,16 @@ function plantedRun(record String, count Count, arguments StringArray, limits Wo
 	return try watchedRun(sleeper, arguments: arguments, record: record, count: count, limits: limits)
 end 'plantedRun'
 
+// A planted worker that is to die has a limit that no death takes, and one that is to hang the short limit that ends it, so what
+// becomes of neither rests on how quick the machine is.
+function dyingRun(record String, count Count) returns WorkerRun throws WorkerRefusal
+	return try plantedRun(record, count: count, arguments: ["-zzz"], limits: WorkerLimits.of(plantedSetupLimitMs, seedMs: plantedSetupLimitMs))
+end 'dyingRun'
+
+function hangingRun(record String, count Count) returns WorkerRun throws WorkerRefusal
+	return try plantedRun(record, count: count, arguments: sleepingFor(hungSeconds), limits: plantedLimits())
+end 'hangingRun'
+
 // noPlantedSeed is a number no planted run has a seed of.
 let noPlantedSeed = 0 as Count
 
@@ -1332,11 +1342,11 @@ type PlantedWorkers implements ChunkWorkers
 		for seed in first upto last 'seeds'
 			if seed == unwritten 'unwritten'
 				recordSeed(options.record, seed: seed, counted: tally, handed: fuzzwalk.SeedSet.empty())
-				return try plantedRun(options.record, count: count, arguments: ["-zzz"], limits: plantedLimits())
+				return try dyingRun(options.record, count: count)
 			end 'unwritten'
 			_ = writtenAndRecorded(options, seed: seed, library: library, counted: tally, handed: fuzzwalk.SeedSet.empty())
-			if seed == hangs or (seed == starves and count > 1) then return try plantedRun(options.record, count: count, arguments: sleepingFor(hungSeconds), limits: plantedLimits())
-			if seed == dies then return try plantedRun(options.record, count: count, arguments: ["-zzz"], limits: plantedLimits())
+			if seed == hangs or (seed == starves and count > 1) then return try hangingRun(options.record, count: count)
+			if seed == dies then return try dyingRun(options.record, count: count)
 			// The race of a watch and a worker that moves on, which no run of a real one can be made to meet.
 			if seed > first and seed == table.successor(overtaken) then return WorkerRun.ofOverrun("", death: "planted", seen: Option.some(overtaken), outlived: "")
 			tally.merge(plantedCounts(seed).line())
@@ -1454,8 +1464,8 @@ type PlantedMutantWorkers implements ChunkWorkers
 		let stops = function(seed Count, number Count) gives seed == plantedMutantSeed and (ending.contains(number) or hanging.contains(number))
 		let stopped = plantedMutantSeeds(options, first: first, count: count, stops: stops, tally: tally)
 		if not stopped.isSome() then return WorkerRun.ofExit("{tally.line()}\n", said: "")
-		if dies.contains(stopped.unwrap()) then return try plantedRun(options.record, count: count, arguments: ["-zzz"], limits: plantedLimits())
-		return try plantedRun(options.record, count: count, arguments: sleepingFor(hungSeconds), limits: plantedLimits())
+		if dies.contains(stopped.unwrap()) then return try dyingRun(options.record, count: count)
+		return try hangingRun(options.record, count: count)
 	end 'ranWorker'
 end 'PlantedMutantWorkers'
 
@@ -1717,6 +1727,17 @@ test 'a worker has the limit of its setup until its record names a seed'
 	let stuck = try plantedRun(record, count: 1, arguments: sleepingFor(hungSeconds), limits: WorkerLimits.of(plantedSeedLimitMs, seedMs: plantedSeedLimitMs)) otherwise panic("fuzz: the sleeper cannot be run")
 	if not stuck.overran or stuck.seen.isSome() or not stuck.death.contains("recorded no seed") then panic("fuzz: a worker that records no seed is not ended at the limit of its setup: {stuck.death}")
 end 'a worker has the limit of its setup until its record names a seed'
+
+#if not os(Windows)
+	test 'a worker that closes its output and goes on is ended'
+		let record = recordDirectory("record-closed")
+		recordSeed(record, seed: 1, counted: FuzzTally.new(), handed: fuzzwalk.SeedSet.empty())
+		let shell = Executable.path(try FilePath.from("/bin/sh") otherwise panic("/bin/sh is not a path"))
+		let run = try watchedRun(shell, arguments: ["-c", "exec >&- 2>&-; exec /bin/sleep {hungSeconds}"], record: record, count: 1, limits: plantedLimits()) otherwise panic("fuzz: the shell cannot be run")
+		if not run.overran then panic("fuzz: a worker that closed its output and went on was taken for one that ended")
+		removeKept(record)
+	end 'a worker that closes its output and goes on is ended'
+#endif
 
 test 'the part a worker goes on at is refused without the record of a worker'
 	let part = "{commandline.fuzzFirstPartFlag}4"
