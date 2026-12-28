@@ -12073,7 +12073,8 @@ writes the ring to a `.mxcpu` file (the `mxcpu` rows of `maxon-bin/backend/abi.t
   waiting, though it ran since the last one, comes to more than the ten periods, and loses one for each such tick at most. No tick samples it, since the sample would give the wait for the place of the work before it.
 - **Ticks left out, on macOS.** The ticker counts them, and each thread's context holds as many as are told of it (`contextLeftOutOffset`). At the second tick after some were left out it asks the
   system about a thread in no call too, which it does otherwise only as it first meets one: the signal of the first has the system know what the thread used. The whole periods that the thread has come to owe since the last
-  question, one for each tick left out at most, are lost samples (`missedPeriods`) and not owed to a later call. A thread that sleeps is asked once it is awake, and one that used nothing has lost none.
+  question, one for each tick left out at most, are lost samples (`missedPeriods`) and not owed to a later call. macOS may take the ticker's processor away anywhere in a tick, so
+  the ticks that come due up to the answer count too, before the ticker has counted them (`ticksLeftOut`), and the first tick is due a period after the start, however late the system first gives the ticker a processor. Both hold on Windows too. A thread that sleeps is asked once it is awake, and one that used nothing has lost none.
 - **A thread in no call, on macOS,** is signalled at each tick without a question, and its handler judges by the time
   that the signal took (`tickCounts`). A thread that has a processor takes it within 0.3 ms, but for a few; one that is ready takes it once it has a processor again,
   milliseconds later, and that is no sample. So on a Mac with more work than processors the total is about the time used, as on Linux.

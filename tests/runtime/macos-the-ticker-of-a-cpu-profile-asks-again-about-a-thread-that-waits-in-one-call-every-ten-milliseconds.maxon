@@ -7,9 +7,12 @@
 // it names, at a thread in a read of an empty pipe. One that computes is asked about once for the ticks that were left out, at the second tick after them, and
 // else never. Of the periods that a thread used while ticks were left out, one in a call keeps one, for the tick that asks to sample, and one that
 // computes keeps none, since that tick signals it whatever it is owed. And the deadlines of the ticks stand a period apart, however late one ends: those that have passed by then are left out.
+// with: runtime/cpuprofiles
 // with: runtime/looks
 // with: runtime/lots
+// with: runtime/signals
 // with: runtime/systempipes
+// with: runtime/threads
 // with: runtime/watches
 // unsupported-targets: x64-windows, x64-linux, arm64-linux, wasm32-wasi
 // expect-scheduler: used
@@ -73,6 +76,7 @@ end 'main'
 	let testPeriod = 1000000 as ProfilePeriod
 
 	function testAsks()
+		ticksCounted(0)
 		let words = pipeReaderMade()
 		let reader = lotStarted(__Raw.codeAddress("pipeReaderMain"), argument: words, count: 1)
 		let thread = awaitWaitingThread(__Raw.wrappingAdd(words, right: pipeReaderContextOffset), withinNanos: testWaitsNanos)
@@ -131,7 +135,7 @@ end 'main'
 			if (i and 1) == 1 then __Raw.storeWord(thread, offset: contextProcOffset, value: noProc if __Raw.loadWord(thread, offset: contextProcOffset) == proc else proc)
 			let until = __Raw.loadWord(thread, offset: contextWaitUntilOffset)
 			var owed as bool
-			_ = usesProcessor(thread, profile: __Raw.cpuProfileAddress(), mark: testMark, due: (14 + i) * testMillis, period: testPeriod, leftOut: 0, leftBefore: 0, owed: owed)
+			_ = usesProcessor(thread, profile: __Raw.cpuProfileAddress(), mark: testMark, due: (14 + i) * testMillis, period: testPeriod, leftBefore: 0, owed: owed)
 			if __Raw.loadWord(thread, offset: contextWaitUntilOffset) != until then asked = __Raw.wrappingAdd(asked, right: 1)
 		end 'ticks'
 		__Raw.storeWord(thread, offset: contextSyscallOffset, value: call)
@@ -149,7 +153,7 @@ end 'main'
 			let used = __Raw.wrappingSub(__Raw.loadWord(thread, offset: contextUsedOffset), right: testMillis)
 			__Raw.storeWord(thread, offset: contextUsedOffset, value: used)
 			var owed as bool
-			_ = usesProcessor(thread, profile: __Raw.cpuProfileAddress(), mark: testMark, due: (23 + i) * testMillis, period: testPeriod, leftOut: 0, leftBefore: 0, owed: owed)
+			_ = usesProcessor(thread, profile: __Raw.cpuProfileAddress(), mark: testMark, due: (23 + i) * testMillis, period: testPeriod, leftBefore: 0, owed: owed)
 			if __Raw.loadWord(thread, offset: contextUsedOffset) != used 'asks'
 				asked = __Raw.wrappingAdd(asked, right: 1)
 				__Raw.storeWord(thread, offset: contextOwedOffset, value: __Raw.wrappingSub(__Raw.loadWord(thread, offset: contextOwedOffset), right: testMillis))
@@ -165,7 +169,8 @@ end 'main'
 
 	// testMissed looks at a thread as if it had used three periods since the last question.
 	function testMissed(name String, thread Count, due Count)
-		_ = meetThread(thread, mark: testMark, leftOut: 0)
+		ticksCounted(0)
+		_ = meetThread(thread, mark: testMark)
 		__Raw.storeWord(thread, offset: contextUsedOffset, value: __Raw.wrappingSub(__Raw.loadWord(thread, offset: contextUsedOffset), right: 3 * testMillis))
 		testLook(name, thread: thread, due: due, leftOut: 3, leftBefore: 3)
 		testOwed(thread)
@@ -178,7 +183,8 @@ end 'main'
 	// testComputes looks at the test's own thread, and says whether the system was asked about it: the thread has used something by then.
 	function testComputes(name String, due Count, leftOut Count, leftBefore Count)
 		let thread = __Raw.threadContext()
-		if leftOut == 0 then _ = meetThread(thread, mark: testMark, leftOut: 0)
+		ticksCounted(leftOut)
+		if leftOut == 0 then _ = meetThread(thread, mark: testMark)
 		__Raw.storeWord(thread, offset: contextUsedOffset, value: 0)
 		testLook(name, thread: thread, due: due, leftOut: leftOut, leftBefore: leftBefore)
 		print("asked: {"yes" if __Raw.loadWord(thread, offset: contextUsedOffset) != 0 else "no"}\n")
@@ -192,14 +198,15 @@ end 'main'
 	// testTick is a whole tick of the profile with the test's mark, which no thread but this one has.
 	function testTick(name String, thread Count)
 		__Raw.storeRelease(__Raw.cpuProfileAddress(), offset: cpuProfileMarkOffset, value: testMark)
-		tickThreads(__Raw.cpuProfileAddress(), mark: testMark, due: 0, period: testPeriod, leftOut: 0, leftBefore: 0)
+		tickThreads(__Raw.cpuProfileAddress(), mark: testMark, due: 0, period: testPeriod, leftBefore: 0)
 		__Raw.storeRelease(__Raw.cpuProfileAddress(), offset: cpuProfileMarkOffset, value: noProfileMark)
 		print("{name}: {"yes" if __Raw.loadWord(thread, offset: contextTickMarkOffset) == testMark else "no"}\n")
 	end 'testTick'
 
 	function testLook(name String, thread Count, due Count, leftOut Count = 0, leftBefore Count = 0)
+		ticksCounted(leftOut)
 		var owed as bool
-		let runs = usesProcessor(thread, profile: __Raw.cpuProfileAddress(), mark: testMark, due: due, period: testPeriod, leftOut: leftOut, leftBefore: leftBefore, owed: owed)
+		let runs = usesProcessor(thread, profile: __Raw.cpuProfileAddress(), mark: testMark, due: due, period: testPeriod, leftBefore: leftBefore, owed: owed)
 		print("{name}: {"runs" if runs else "waits"}, until {__Raw.loadWord(thread, offset: contextWaitUntilOffset)}\n")
 	end 'testLook'
 #endif

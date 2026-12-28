@@ -6,7 +6,7 @@
 // Where the ticker left ticks out, the whole periods that the thread has come to owe since the last question are lost samples too, one for each of those
 // ticks at most and each tick once, but for one period that the tick that asks samples in a call. A tick left out before the last tick is told then,
 // whether the thread used that time or slept; what the system has not said yet of the ones since is told at the next question. What the thread was owed
-// before stays owed.
+// before stays owed. Ticks that have come due by the question count too where the ticker has not counted them yet, and are not told again once it has.
 //
 // The ticker counts the lost ones without the profile's spin word, whose holder may have no processor. Only the profile whose ticker it was takes them,
 // and once.
@@ -15,7 +15,10 @@
 // none where it takes it later, as a thread does that had no processor.
 // One in a call is a sample however late it comes, and one from before the profile began is none at all. The test has the system say what times it likes, in microseconds,
 // at a period of a thousand.
+// with: runtime/cpuprofiles
 // with: runtime/looks
+// with: runtime/signals
+// with: runtime/threads
 // with: runtime/watches
 // unsupported-targets: x64-windows, x64-linux, arm64-linux, wasm32-wasi
 // expect-scheduler: used
@@ -42,7 +45,9 @@
 //> 50000, fifteen left out: owed 10000, sampled 0, lost 95, more
 //> met with twenty left out: owed 0, sampled 0, lost 95
 //> 3000 more, the same twenty: owed 3000, sampled 0, lost 95, more
-//> the next profile takes 0, the ticker's own 95, and then 0
+//> 3000 more, three ticks due since that are not counted: owed 3000, sampled 0, lost 98, more
+//> 2000 more, those three counted: owed 5000, sampled 0, lost 98, more
+//> the next profile takes 0, the ticker's own 98, and then 0
 //> taken at once: a sample, sampled 1000
 //> taken late: no sample, sampled 1000
 //> not the ticker's: a sample, sampled 1000
@@ -75,7 +80,8 @@ end 'main'
 		__Raw.storeWord(used, offset: 0, value: 0)
 		let context = __Raw.threadContext()
 		let profile = __Raw.cpuProfileAddress()
-		_ = meetThread(context, mark: testMark, leftOut: 0)
+		ticksCounted(0)
+		_ = meetThread(context, mark: testMark)
 		__Raw.storeWord(context, offset: contextUsedOffset, value: 0)
 		testUsed("400 used", used: used, samples: 0, micros: 400)
 		testUsed("700 more", used: used, samples: 0, micros: 700)
@@ -90,7 +96,8 @@ end 'main'
 		testUsed("400 past them", used: used, samples: 0, micros: 400)
 		testUsed("999 past them", used: used, samples: 0, micros: 999)
 		testUsed("forty samples", used: used, samples: 40, micros: 0)
-		_ = meetThread(context, mark: testMark, leftOut: 0)
+		ticksCounted(0)
+		_ = meetThread(context, mark: testMark)
 		print("met anew: {testDebts(context)}\n")
 		__Raw.storeWord(context, offset: contextUsedOffset, value: __Raw.loadWord(used, offset: 0))
 		testUsed("5000 and two samples, three ticks left out", used: used, samples: 2, micros: 5000, leftOut: 3, leftBefore: 3)
@@ -102,10 +109,13 @@ end 'main'
 		testUsed("1000, twelve left out, two of them since the last tick", used: used, samples: 0, micros: 1000, leftOut: 12, leftBefore: 10)
 		testUsed("2000 more, the same twelve", used: used, samples: 0, micros: 2000, leftOut: 12, leftBefore: 12)
 		testUsed("50000, fifteen left out", used: used, samples: 0, micros: 50000, leftOut: 15, leftBefore: 15)
-		_ = meetThread(context, mark: testMark, leftOut: 20)
+		ticksCounted(20)
+		_ = meetThread(context, mark: testMark)
 		print("met with twenty left out: {testDebts(context)}\n")
 		__Raw.storeWord(context, offset: contextUsedOffset, value: __Raw.loadWord(used, offset: 0))
 		testUsed("3000 more, the same twenty", used: used, samples: 0, micros: 3000, leftOut: 20, leftBefore: 20)
+		testUsed("3000 more, three ticks due since that are not counted", used: used, samples: 0, micros: 3000, leftOut: 20, leftBefore: 20, dueSince: 2000 * testMicro)
+		testUsed("2000 more, those three counted", used: used, samples: 0, micros: 2000, leftOut: 23, leftBefore: 20)
 		// The mark of the test's ticker is of a profile before the first.
 		__Raw.storeWord(profile, offset: cpuProfileCountOffset, value: 1)
 		let next = ticksLostTaken(profile)
@@ -124,7 +134,7 @@ end 'main'
 
 	// testUsed has the test's own thread take so many samples outside a call, and then the system say that it used so much more, of a ticker that has left
 	// out so many ticks.
-	function testUsed(name String, used Count, samples Count, micros Count, leftOut Count = 0, leftBefore Count = 0, spares Count = 0)
+	function testUsed(name String, used Count, samples Count, micros Count, leftOut Count = 0, leftBefore Count = 0, spares Count = 0, dueSince Count = 0)
 		let context = __Raw.threadContext()
 		for _ in 0 upto samples 'samples'
 			while not tickCounts(context, sent: monotonicNanos() and tickTimeMask, mark: testMark) 'late'
@@ -132,7 +142,8 @@ end 'main'
 			end 'late'
 		end 'samples'
 		let nanos = try micros * testMicro otherwise panic("the test's times are small")
-		let more = settleUse(context, profile: __Raw.cpuProfileAddress(), used: __Raw.wrappingAdd(__Raw.atomicAdd(used, offset: 0, value: nanos), right: nanos), period: tickPeriod(testMark), leftOut: leftOut, leftBefore: leftBefore, spares: spares)
+		ticksCounted(leftOut, dueSince: dueSince)
+		let more = settleUse(context, profile: __Raw.cpuProfileAddress(), used: __Raw.wrappingAdd(__Raw.atomicAdd(used, offset: 0, value: nanos), right: nanos), period: tickPeriod(testMark), leftBefore: leftBefore, spares: spares)
 		print("{name}: {testDebts(context)}, {"more" if more else "no more"}\n")
 	end 'testUsed'
 

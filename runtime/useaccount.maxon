@@ -39,13 +39,17 @@
 	function useMet(context Count, mark Count)
 		let profile = __Raw.cpuProfileAddress()
 		threadHeld(context)
-		if isProfiled(context, profile: profile, mark: mark) and __Raw.loadWord(context, offset: contextTickMarkOffset) != mark then _ = meetThread(context, mark: mark, leftOut: __Raw.loadAcquire(profile, offset: cpuProfileLeftOutOffset))
+		if isProfiled(context, profile: profile, mark: mark) and __Raw.loadWord(context, offset: contextTickMarkOffset) != mark then _ = meetThread(context, mark: mark)
 		threadLetGo(context)
 	end 'useMet'
 
 	// meetThread gives a held thread an account of the profile with a mark, which owes nothing but the part of a period that it takes, also for the ticks that
 	// were left out before, and is whether it did. A thread whose use the system does not tell gets none, and takes nothing from what is untold.
-	function meetThread(context Count, mark Count, leftOut Count) returns bool
+	function meetThread(context Count, mark Count) returns bool
+		#if os(Windows) or os(macOS)
+			// Before the use is asked: the ticks that come due after this are of the account's time. A ticker that sleeps may still make one of those that have.
+			let leftOut = ticksLeftOut(__Raw.cpuProfileAddress(), period: tickPeriod(mark), made: 1)
+		#endif
 		var used as Count
 		if not useOfThread(context, used: used) then return false
 		var taken = 0 as Count
@@ -63,7 +67,9 @@
 		__Raw.storeWord(context, offset: contextUsedOffset, value: used)
 		__Raw.storeWord(context, offset: contextOwedOffset, value: taken)
 		__Raw.storeWord(context, offset: contextSampledOffset, value: 0)
-		__Raw.storeWord(context, offset: contextLeftOutOffset, value: leftOut)
+		#if os(Windows) or os(macOS)
+			__Raw.storeWord(context, offset: contextLeftOutOffset, value: leftOut)
+		#endif
 		#if os(macOS)
 			askNext(context)
 		#endif
@@ -135,10 +141,20 @@
 	function tickPassed(profile Count, due Count, period ProfilePeriod, now Count) returns Count
 		let passed = ticksPassed(due, period: period, now: now)
 		let next = tickPast(due, period: period, ticks: __Raw.wrappingAdd(passed, right: 1))
-		__Raw.storeRelease(profile, offset: cpuProfileLeftOutOffset, value: __Raw.wrappingAdd(__Raw.loadWord(profile, offset: cpuProfileLeftOutOffset), right: passed))
+		// The count comes last, and ticksLeftOut loads it first: between the two stores it finds too few ticks, and none twice.
 		__Raw.storeRelease(profile, offset: cpuProfileNextTickOffset, value: next)
+		__Raw.storeRelease(profile, offset: cpuProfileLeftOutOffset, value: __Raw.wrappingAdd(__Raw.loadWord(profile, offset: cpuProfileLeftOutOffset), right: passed))
 		return next
 	end 'tickPassed'
+
+	// ticksLeftOut is how many ticks have been left out by now, whether the ticker has counted them yet or not. made is how many of those that have come due since
+	// its last count are not left out: none in the middle of a tick.
+	function ticksLeftOut(profile Count, period ProfilePeriod, made Count) returns Count
+		let counted = __Raw.loadAcquire(profile, offset: cpuProfileLeftOutOffset)
+		let last = __Raw.wrappingSub(__Raw.loadAcquire(profile, offset: cpuProfileNextTickOffset), right: period as Count)
+		let due = ticksPassed(last, period: period, now: monotonicNanos())
+		return __Raw.wrappingAdd(counted, right: __Raw.wrappingSub(due, right: lesser(due, right: made)))
+	end 'ticksLeftOut'
 
 	// countTicksLost counts samples that the ticker finds lost, in a word that needs no lock and that it alone adds to (ticksLostTaken).
 	function countTicksLost(profile Count, count Count)
@@ -156,7 +172,9 @@
 	// it has come to owe since the last question, as many as ticks were left out meanwhile (missedPeriods): kept as owed, they would be charged to a
 	// later call. spares is how many of them the tick that asks may still sample, 1 in a call and else 0, since a thread in no call is
 	// signalled whatever it is owed. The other kind is what is past the most that may be owed.
-	function settleUse(context Count, profile Count, used Count, period ProfilePeriod, leftOut Count, leftBefore Count, spares Count) returns bool
+	function settleUse(context Count, profile Count, used Count, period ProfilePeriod, leftBefore Count, spares Count) returns bool
+		// The caller has asked for the use by now, so the ticks of all that time are among these, however late the ticker came to ask.
+		let leftOut = ticksLeftOut(profile, period: period, made: 0)
 		let more = __Raw.wrappingSub(used, right: __Raw.loadWord(context, offset: contextUsedOffset))
 		__Raw.storeWord(context, offset: contextUsedOffset, value: used)
 		let sampled = __Raw.loadAcquire(context, offset: contextSampledOffset)

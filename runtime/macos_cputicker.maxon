@@ -71,8 +71,8 @@
 	// profileTickerMain is the ticker. It waits for each tick's deadline on the note that the stop wakes, and the deadlines are a period apart
 	// whenever it wakes, so that no lateness adds up. It ends as the stop says so or a failed write has taken the profile's mark away.
 	//
-	// It leaves ticks out: of those that have come due as it wakes, all but the last, and those that come due while a tick lasts. The first are counted
-	// before it looks at the threads, since what the threads have used by then has that time in it. A program that macOS holds in the
+	// It leaves ticks out: of those that have come due as it wakes, all but the last, and those that come due while a tick lasts, which a question in that tick
+	// takes into account before they are counted (ticksLeftOut). A program that macOS holds in the
 	// background has its real-time threads run as seldom as its others, so there it leaves out most ticks.
 	function profileTickerMain(context Count)
 		_ = asynchronousSignalsBlocked()
@@ -84,16 +84,15 @@
 		__Raw.storeWord(profile, offset: cpuProfileTickLostOffset, value: 0)
 		__Raw.storeRelease(profile, offset: cpuProfileTickMarkOffset, value: mark)
 		tickInRealTime(period)
-		var due = __Raw.wrappingAdd(nanotime(context), right: period as Count)
+		var due = __Raw.loadWord(profile, offset: cpuProfileNextTickOffset)
 		var leftBefore = __Raw.loadWord(profile, offset: cpuProfileLeftOutOffset)
-		__Raw.storeRelease(profile, offset: cpuProfileNextTickOffset, value: due)
 		while not notetsleep(profile, offset: cpuProfileTickOffset, nanos: leftUntil(due, now: nanotime(context))) 'ticks'
 			if __Raw.loadAcquire(profile, offset: cpuProfileMarkOffset) != mark then return
 			_ = profileHook(profileHookThread, first: testHoldTickWake, second: testTickWakeHeld)
 			// The last of the ticks that have come due is made.
 			let made = __Raw.wrappingSub(tickPassed(profile, due: due, period: period, now: nanotime(context)), right: period as Count)
 			let leftOut = __Raw.loadWord(profile, offset: cpuProfileLeftOutOffset)
-			if not profileHeld(testHoldNoProfileSource) then tickThreads(profile, mark: mark, due: made, period: period, leftOut: leftOut, leftBefore: leftBefore)
+			if not profileHeld(testHoldNoProfileSource) then tickThreads(profile, mark: mark, due: made, period: period, leftBefore: leftBefore)
 			leftBefore = leftOut
 			due = tickPassed(profile, due: made, period: period, now: nanotime(context))
 		end 'ticks'
@@ -119,16 +118,16 @@
 	end 'tickInRealTime'
 
 	// tickThreads is one tick, due at a deadline: each thread that runs green threads, once. It passes over one in a wait of the runtime's own by one
-	// load, without the hold, since it does nothing to that thread: every idle thread has the profile's mark, and a program may have many. leftOut is how
-	// many ticks were left out before this one, and leftBefore how many before the last.
-	function tickThreads(profile Count, mark Count, due Count, period ProfilePeriod, leftOut Count, leftBefore Count)
+	// load, without the hold, since it does nothing to that thread: every idle thread has the profile's mark, and a program may have many. leftBefore is how
+	// many ticks were left out before the last one.
+	function tickThreads(profile Count, mark Count, due Count, period ProfilePeriod, leftBefore Count)
 		var thread = profileThreads()
 		while thread != noThread 'threads'
 			if __Raw.loadAcquire(thread, offset: contextAsleepOffset) != set and __Raw.compareExchange(thread, offset: contextTickHoldOffset, expected: unset, desired: set) == unset 'held'
 				let found = monotonicNanos()
 				if isProfiled(thread, profile: profile, mark: mark) 'sampled'
 					var owed as bool
-					if usesProcessor(thread, profile: profile, mark: mark, due: due, period: period, leftOut: leftOut, leftBefore: leftBefore, owed: owed) 'uses'
+					if usesProcessor(thread, profile: profile, mark: mark, due: due, period: period, leftBefore: leftBefore, owed: owed) 'uses'
 						_ = profileHook(profileHookThread, first: testHoldTick, second: testTickHeld)
 						// Where a signal is on its way already the thread takes the two as one, the first, and its calls stay owed the other.
 						let free = __Raw.compareExchange(thread, offset: contextTickAtOffset, expected: unset, desired: found or tickOwed if owed else found and tickTimeMask) == unset
@@ -148,15 +147,15 @@
 	// calls. In no call the thread is signalled unasked, and says itself whether it ran (tickCounts). The system is asked about it only where ticks were
 	// left out that it has not been asked about yet, and not at the first tick after them: the system may not know yet what a thread uses that makes no
 	// call, and the signal of that tick has it learn it (threadUse).
-	function usesProcessor(context Count, profile Count, mark Count, due Count, period ProfilePeriod, leftOut Count, leftBefore Count, sets owed bool) returns bool
+	function usesProcessor(context Count, profile Count, mark Count, due Count, period ProfilePeriod, leftBefore Count, sets owed bool) returns bool
 		owed = false
 		// One whose use the system does not tell has no account: it is signalled where it computes, and in no call.
 		let computes = not recordedCall(context)
-		if __Raw.loadWord(context, offset: contextTickMarkOffset) != mark and not meetThread(context, mark: mark, leftOut: leftOut) then return computes
+		if __Raw.loadWord(context, offset: contextTickMarkOffset) != mark and not meetThread(context, mark: mark) then return computes
 		if computes 'computes'
 			if __Raw.loadWord(context, offset: contextLeftOutOffset) < leftBefore 'asks'
 				var computed as Count
-				if useOfThread(context, used: computed) then _ = settleUse(context, profile: profile, used: computed, period: period, leftOut: leftOut, leftBefore: leftBefore, spares: 0)
+				if useOfThread(context, used: computed) then _ = settleUse(context, profile: profile, used: computed, period: period, leftBefore: leftBefore, spares: 0)
 			end 'asks'
 			askNext(context)
 			return true
@@ -170,10 +169,11 @@
 		let samePlace = pc == __Raw.loadWord(context, offset: contextWaitPcOffset) and sp == __Raw.loadWord(context, offset: contextWaitSpOffset)
 		let sameCall = call == __Raw.loadWord(context, offset: contextWaitCallOffset) and proc == __Raw.loadWord(context, offset: contextWaitProcOffset)
 		if samePlace and sameCall and due < __Raw.loadWord(context, offset: contextWaitUntilOffset) then return false
+		_ = profileHook(profileHookThread, first: testHoldTickAsk, second: testTickAskHeld)
 		var used as Count
 		var runs as bool
 		if not threadUse(__Raw.loadAcquire(context, offset: contextThreadOffset), used: used, runs: runs) then return false
-		let more = settleUse(context, profile: profile, used: used, period: period, leftOut: leftOut, leftBefore: leftBefore, spares: 1)
+		let more = settleUse(context, profile: profile, used: used, period: period, leftBefore: leftBefore, spares: 1)
 		let left = __Raw.loadWord(context, offset: contextOwedOffset)
 		if left >= (period as Count) 'owed'
 			// A thread that waits is not signalled: that would break its call off, for a sample of what it did before.

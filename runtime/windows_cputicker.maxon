@@ -85,9 +85,8 @@
 		let contextBuf = __Raw.frameBuffer(windowsContextBytes + windowsContextAlignment)
 		let registers = __Raw.wrappingAdd(contextBuf, right: __Raw.wrappingSub(windowsContextAlignment, right: contextBuf mod windowsContextAlignment))
 		let frames = __Raw.frameBuffer(mostFramesBytes)
-		var due = __Raw.wrappingAdd(monotonicNanos(), right: period as Count)
+		var due = __Raw.loadWord(profile, offset: cpuProfileNextTickOffset)
 		var leftBefore = __Raw.loadWord(profile, offset: cpuProfileLeftOutOffset)
-		__Raw.storeRelease(profile, offset: cpuProfileNextTickOffset, value: due)
 		while true 'ticks'
 			let before = monotonicNanos()
 			var waitUnits = 1 as Count
@@ -104,17 +103,17 @@
 			// The last of the ticks that have come due is made.
 			let made = __Raw.wrappingSub(tickPassed(profile, due: due, period: period, now: monotonicNanos()), right: period as Count)
 			let leftOut = __Raw.loadWord(profile, offset: cpuProfileLeftOutOffset)
-			if not profileHeld(testHoldNoProfileSource) then tickThreads(profile, mark: mark, period: period, leftOut: leftOut, leftBefore: leftBefore, registers: registers, frames: frames)
+			if not profileHeld(testHoldNoProfileSource) then tickThreads(profile, mark: mark, period: period, leftBefore: leftBefore, registers: registers, frames: frames)
 			leftBefore = leftOut
 			due = tickPassed(profile, due: made, period: period, now: monotonicNanos())
 		end 'ticks'
 	end 'runProfileTicker'
 
-	function tickThreads(profile Count, mark Count, period ProfilePeriod, leftOut Count, leftBefore Count, registers Count, frames Count)
+	function tickThreads(profile Count, mark Count, period ProfilePeriod, leftBefore Count, registers Count, frames Count)
 		var thread = profileThreads()
 		while thread != noThread 'threads'
 			if __Raw.loadAcquire(thread, offset: contextAsleepOffset) == unset and __Raw.compareExchange(thread, offset: contextTickHoldOffset, expected: unset, desired: set) == unset 'held'
-				if isProfiled(thread, profile: profile, mark: mark) and isDue(thread, profile: profile, mark: mark, period: period, leftOut: leftOut, leftBefore: leftBefore) 'due'
+				if isProfiled(thread, profile: profile, mark: mark) and isDue(thread, profile: profile, mark: mark, period: period, leftBefore: leftBefore) 'due'
 					if sampleTaken(profile, thread: thread, mark: mark, registers: registers, frames: frames) 'taken'
 						countTickDue(profile, count: 1)
 					end 'taken' else 'lost'
@@ -129,11 +128,11 @@
 
 	// isDue is whether a tick is to sample a held thread: one that has run since the last tick and is owed a period by its account, which it is owed no more then, since
 	// the tick tells of it one way or the other. One whose use the system does not tell is due at each tick: nothing says that it did not run.
-	function isDue(thread Count, profile Count, mark Count, period ProfilePeriod, leftOut Count, leftBefore Count) returns bool
-		if __Raw.loadWord(thread, offset: contextTickMarkOffset) != mark and not meetThread(thread, mark: mark, leftOut: leftOut) then return true
+	function isDue(thread Count, profile Count, mark Count, period ProfilePeriod, leftBefore Count) returns bool
+		if __Raw.loadWord(thread, offset: contextTickMarkOffset) != mark and not meetThread(thread, mark: mark) then return true
 		var used as Count
 		if not useOfThread(thread, used: used) then return true
-		let ran = settleUse(thread, profile: profile, used: used, period: period, leftOut: leftOut, leftBefore: leftBefore, spares: 1)
+		let ran = settleUse(thread, profile: profile, used: used, period: period, leftBefore: leftBefore, spares: 1)
 		let left = __Raw.loadWord(thread, offset: contextOwedOffset)
 		if not ran or left < (period as Count) then return false
 		__Raw.storeWord(thread, offset: contextOwedOffset, value: __Raw.wrappingSub(left, right: period as Count))

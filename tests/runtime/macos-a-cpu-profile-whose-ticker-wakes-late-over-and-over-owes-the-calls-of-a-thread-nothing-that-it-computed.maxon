@@ -1,7 +1,11 @@
 // The ticker of a CPU profile on macOS wakes late again and again in a program that macOS holds in the background, by a little and by much. The ticks
-// that it leaves out are counted before it looks at the threads, so each question sets what a thread used while it slept against the ticks of that very time, and
+// that it leaves out count from the start of the profile up to each question, so a question sets what a thread used against the ticks of that very time, and
 // all of it is lost samples: were some of it kept as owed, a later call would be charged for what the thread computed before. The test holds the ticker
 // as it wakes, for times that the thread that computes ends.
+//
+// macOS may also give the ticker's thread its first processor late, while the thread that computes has its account since the profile began, and may take the
+// ticker's processor away anywhere in a tick. So the test holds a second profile's ticker before its first look at anything too, and a third's between its
+// count of the ticks and its question about the thread, by when more have come due.
 // with: runtime/cpuprofiles
 // with: runtime/looks
 // with: runtime/lots
@@ -10,7 +14,13 @@
 // with: runtime/watches
 // unsupported-targets: x64-windows, x64-linux, arm64-linux, wasm32-wasi
 // expect-scheduler: used
-//> what the thread computed while the ticker slept is lost: yes
+//> held as it wakes, what the thread computed meanwhile is lost: yes
+//> its samples and the lost ones are the periods that it used: yes
+//> its calls are owed no more than a period: yes
+//> held as it starts too, what the thread computed meanwhile is lost: yes
+//> its samples and the lost ones are the periods that it used: yes
+//> its calls are owed no more than a period: yes
+//> held before it asks, what the thread computed meanwhile is lost: yes
 //> its samples and the lost ones are the periods that it used: yes
 //> its calls are owed no more than a period: yes
 
@@ -35,23 +45,33 @@ let testContextOffset = 0 as Count
 
 let testUsedOffset = 8 as Count
 
-let testWordsBytes = 16 as Count
+// The bit of the hold set that holds the ticker, and the one that says that it is held.
+let testHoldOffset = 16 as Count
+
+let testMarkOffset = 24 as Count
+
+let testWordsBytes = 32 as Count
 
 function main() returns ExitCode
 	#if os(macOS)
-		testLate()
+		testLate("held as it wakes", hold: testHoldTickWake, mark: testTickWakeHeld)
+		testLate("held as it starts too", hold: testHoldTickWake, mark: testTickWakeHeld, starts: testHoldTickStart)
+		testLate("held before it asks", hold: testHoldTickAsk, mark: testTickAskHeld)
 	#endif
 	return 0
 end 'main'
 
 #if os(macOS)
-	function testLate()
+	function testLate(name String, hold Count, mark Count, starts Count = 0)
 		let scheduler = schedulerOfThread()
 		let words = keep(testWordsBytes)
 		fillWords(words, bytes: testWordsBytes, word: 0)
+		__Raw.storeWord(words, offset: testHoldOffset, value: hold)
+		__Raw.storeWord(words, offset: testMarkOffset, value: mark)
 		ticksTallied()
+		testHoldsChange(scheduler, clear: 0, add: starts)
 		sourcedCpuProfileBegun(testPath, rate: testRate)
-		testHoldsChange(scheduler, clear: 0, add: testHoldTickWake)
+		testHoldsChange(scheduler, clear: 0, add: hold)
 		_ = lotAwaited(lotStarted(__Raw.codeAddress("testComputes"), argument: words, count: 1), count: 1)
 		var length as Count
 		let file = cpuProfileEnded(testPath, length: length)
@@ -64,7 +84,7 @@ end 'main'
 		let together = __Raw.wrappingAdd(samples, right: lost)
 		let whole = __Raw.wrappingAdd(together, right: testSlack) >= used and together <= __Raw.wrappingAdd(used, right: testSlack)
 		let owed = periodsOf(__Raw.loadWord(thread, offset: contextOwedOffset), period: period)
-		reportIs("what the thread computed while the ticker slept is lost", ok: __Raw.wrappingAdd(lost, right: testSlack) >= slept)
+		reportIs("{name}, what the thread computed meanwhile is lost", ok: __Raw.wrappingAdd(lost, right: testSlack) >= slept)
 		reportIs("its samples and the lost ones are the periods that it used", ok: whole)
 		reportIs("its calls are owed no more than a period", ok: owed <= 1)
 		if not whole or owed > 1 'apart'
@@ -74,38 +94,64 @@ end 'main'
 		fileRemoved(testPath)
 	end 'testLate'
 
-	// testComputes lets the ticker have its first look at the thread. Then it computes while the ticker sleeps on, lets it go for a tick, and does so again;
-	// at last it lets it go for good and computes for some ticks more.
+	// testComputes is short, so that samplesThrough finds it in the way to each sample.
 	function testComputes(g Count) returns Count
 		let words = greenArgument(g, index: 0)
-		let scheduler = schedulerOfThread()
 		_ = schedPin()
 		__Raw.storeRelease(words, offset: testContextOffset, value: __Raw.threadContext())
-		testAwaitsWake(scheduler)
-		testHoldsChange(scheduler, clear: testTickWakeHeld, add: 0)
 		let began = threadCpuTime()
-		var works = 0 as Count
-		for i in 0 upto testSleeps 'sleeps'
-			testAwaitsWake(scheduler)
-			let until = __Raw.wrappingAdd(threadCpuTime(), right: testLongNanos if (i and 1) == 0 else testShortNanos)
-			while threadCpuTime() < until 'held'
-				procyield(testWork)
-				works = __Raw.wrappingAdd(works, right: 1)
-			end 'held'
-			testHoldsChange(scheduler, clear: testTickWakeHeld, add: 0)
-		end 'sleeps'
-		testHoldsChange(scheduler, clear: testHoldTickWake or testTickWakeHeld, add: 0)
-		for _ in 0 upto works / testSleeps 'after'
-			procyield(testWork)
-		end 'after'
+		testTurns(words)
 		__Raw.storeRelease(words, offset: testUsedOffset, value: __Raw.wrappingSub(threadCpuTime(), right: began))
 		_ = schedUnpin()
 		return 0
 	end 'testComputes'
 
-	function testAwaitsWake(scheduler Count)
-		while not testHeld(scheduler, bits: testTickWakeHeld) 'ticks'
+	// testTurns lets the ticker have its first look at the thread. Then it computes while the ticker sleeps on, lets it go for a tick, and does so again;
+	// at last it lets it go for good and computes for some ticks more.
+	function testTurns(words Count)
+		let scheduler = schedulerOfThread()
+		let hold = __Raw.loadWord(words, offset: testHoldOffset)
+		let mark = __Raw.loadWord(words, offset: testMarkOffset)
+		if testHeld(scheduler, bits: testHoldTickStart) 'starts'
+			testAwaitsHeld(scheduler, mark: testTickStartHeld)
+			_ = testWorksFor(testLongNanos)
+			testHoldsChange(scheduler, clear: testHoldTickStart or testTickStartHeld, add: 0)
+		end 'starts'
+		testAwaitsHeld(scheduler, mark: mark)
+		testHoldsChange(scheduler, clear: mark, add: 0)
+		var works = 0 as Count
+		for i in 0 upto testSleeps 'sleeps'
+			testAwaitsHeld(scheduler, mark: mark)
+			works = __Raw.wrappingAdd(works, right: testWorksFor(testLongNanos if (i and 1) == 0 else testShortNanos))
+			testHoldsChange(scheduler, clear: mark, add: 0)
+		end 'sleeps'
+		testHoldsChange(scheduler, clear: hold or mark, add: 0)
+		for _ in 0 upto works / testSleeps 'after'
+			procyield(testWork)
+		end 'after'
+	end 'testTurns'
+
+	// testWorksFor computes for so much processor time, and gives how many turns that took.
+	function testWorksFor(nanos Count) returns Count
+		let until = __Raw.wrappingAdd(threadCpuTime(), right: nanos)
+		var works = 0 as Count
+		while threadCpuTime() < until 'works'
+			procyield(testWork)
+			works = __Raw.wrappingAdd(works, right: 1)
+		end 'works'
+		return works
+	end 'testWorksFor'
+
+	// testAwaitsHeld comes back once the ticker is held, before a question about the running thread where it is held there. The thread makes calls meanwhile, since
+	// the ticker asks about one in a call.
+	function testAwaitsHeld(scheduler Count, mark Count)
+		while true 'ticks'
+			if testHeld(scheduler, bits: mark) 'held'
+				if mark != testTickAskHeld or __Raw.loadAcquire(__Raw.threadContext(), offset: contextTickHoldOffset) == set then return
+				testHoldsChange(scheduler, clear: mark, add: 0)
+			end 'held'
+			_ = threadCpuTime()
 			procyield(testWork)
 		end 'ticks'
-	end 'testAwaitsWake'
+	end 'testAwaitsHeld'
 #endif
