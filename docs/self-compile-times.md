@@ -2123,6 +2123,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-28 15:20:10 | c1f25afb | fuzz: a dead worker's counts survive it, and a mutant lane goes on inside a seed | 538209 | 9854 | 9704 | 9359 | 26360320 | 2053.1 | 2156.1 | eric-pc x64-windows | Instructions +3.27% since 693b1a0b | 5247 | 122861 | 1.1 | 0.8 | 3.4 | 31445 | — | 266543968897 (index 97.274955, a121cc42) |
 | 2026-12-28 15:26:13 | c3505738 | The machine model answers loopback TCP | 539904 | 9918 | 9738 | 9422 | 26410176 | 2030.9 | 2137.1 | eric-pc x64-windows | Instructions +3.38% since 693b1a0b | 5268 | 122861 | 2.8 | 1.3 | 1.4 | 31452 | — | 266682232770 (index 97.373910, a121cc42) |
 | 2026-12-28 15:32:44 | ca55fea9 | A nightly fuzz lane that nears its budget ends itself and says what it judged | 540302 | 9932 | 9695 | 9402 | 26410176 | 2033.6 | 2141.6 | eric-pc x64-windows | Instructions +3.30% since 693b1a0b | 5295 | 122861 | 2.6 | 0.7 | 0.6 | 31404 | — | 266424903582 (index 97.297879, a121cc42) |
+| 2026-12-28 16:06:34 | 782fffa5 | fuzz mutants: edits that keep a program typed, and bases that hold the forms of past panics | 540967 | 9854 | 9534 | 9610 | 26446848 | 2041.8 | 2144.9 | eric-pc x64-windows | Instructions +3.43% since 693b1a0b | 5267 | 122861 | 3.9 | 1.4 | 1.9 | 31783 | — | 266893762556 (index 97.428549, a121cc42) |
 
 ## Accepted rises
 
@@ -3410,6 +3411,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-28 15:20:10 | c1f25afb | eric-pc x64-windows | 6 | 51018158 | 11350.7 | 15437 | 1185.0 | 1.998 | 2.17 | 1.78 | — | 31670553 | 2.000 |
 | 2026-12-28 15:26:13 | c3505738 | eric-pc x64-windows | 6 | 51018158 | 11350.7 | 15562 | 1197.9 | 1.998 | 1.96 | 1.78 | — | 31670553 | 2.000 |
 | 2026-12-28 15:32:44 | ca55fea9 | eric-pc x64-windows | 6 | 51018158 | 11350.7 | 15828 | 1198.6 | 1.998 | 2.40 | 1.88 | — | 31670553 | 2.000 |
+| 2026-12-28 16:06:34 | 782fffa5 | eric-pc x64-windows | 6 | 51018158 | 11350.7 | 16218 | 1198.2 | 1.998 | 2.22 | 1.86 | — | 31670553 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
