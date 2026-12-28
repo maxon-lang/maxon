@@ -2143,6 +2143,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-28 20:14:30 | 8189d3ba | The machine model maps any regular file, shared or private, and answers msync | 546796 | 10118 | 10165 | 9630 | 26800512 | 2050.8 | 2161.0 | eric-pc x64-windows | Lint +1.5% since 6fdf2c30, Instructions +3.46% since 693b1a0b | 5319 | 123258 | 2.2 | 1.4 | 1.4 | 32262 | — | 269344713540 (index 97.451423, 6fdf2c30) |
 | 2026-12-28 20:37:15 | 58900a01 | fuzz: a worker that had ended by itself is a death, however late its supervisor sees it | 546945 | 9907 | 9923 | 9948 | 26805440 | 2052.3 | 2163.5 | eric-pc x64-windows | Instructions +3.49% since 693b1a0b | 5313 | 123258 | 4.8 | 2.7 | 1.7 | 32074 | — | 269318581510 (index 97.481431, 6fdf2c30) |
 | 2026-12-28 20:52:50 | f029a1e3 | The language server's relay counts each death by one set of rules, and no message ends it | 547529 | 9977 | 9667 | 9502 | 26828864 | 2062.0 | 2172.2 | eric-pc x64-windows | Instructions +3.39% since 693b1a0b | 5326 | 123265 | 4.6 | 3.0 | 0.6 | 32095 | — | 269768121345 (index 97.386398, 6fdf2c30) |
+| 2026-12-28 21:08:28 | c3c0884e | The 700 Hz CPU profile case on Windows holds its due samples to the use that the accounts measure | 547529 | 9871 | 9778 | 9501 | 26828864 | 2058.2 | 2166.6 | eric-pc x64-windows | Instructions +3.43% since 693b1a0b | 5357 | 123265 | 4.4 | 1.4 | 1.7 | 32150 | — | 269667222035 (index 97.421457, 6fdf2c30) |
 
 ## Accepted rises
 
@@ -3450,6 +3451,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-28 20:14:30 | 8189d3ba | eric-pc x64-windows | 6 | 51087320 | 11357.9 | 15234 | 1198.6 | 1.998 | 2.27 | 1.84 | — | 31682304 | 2.000 |
 | 2026-12-28 20:37:15 | 58900a01 | eric-pc x64-windows | 6 | 51087320 | 11357.9 | 15437 | 1204.9 | 1.998 | 2.25 | 1.83 | — | 31682304 | 2.000 |
 | 2026-12-28 20:52:50 | f029a1e3 | eric-pc x64-windows | 6 | 51087320 | 11357.9 | 15390 | 1192.1 | 1.998 | 2.06 | 1.79 | — | 31682304 | 2.000 |
+| 2026-12-28 21:08:28 | c3c0884e | eric-pc x64-windows | 6 | 51087320 | 11357.9 | 15328 | 1187.4 | 1.998 | 2.22 | 1.83 | — | 31682304 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
