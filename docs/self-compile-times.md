@@ -2099,6 +2099,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-28 09:37:56 | d48a7861 | Every landing runs the lint of maxon-bin, the duplication ledger and the layers test | 530351 | 9698 | 9497 | 9354 | 26171072 | 2005.2 | 2106.3 | eric-pc x64-windows | Lint +2.7% since a8c64c6d, Instructions +3.32% since 693b1a0b | 5397 | 122621 | 3.7 | 4.5 | 0.2 | 31127 | — | 262237772559 (index 97.320224, a121cc42) |
 | 2026-12-28 09:41:37 | aadb57df | The gate's jobs of macOS have 60 minutes, and the cap of a job is its system's in the table of targets | 530351 | 9581 | 9674 | 9195 | 26171072 | 2001.8 | 2107.3 | eric-pc x64-windows | Lint +2.2% since a8c64c6d, Instructions +3.31% since 693b1a0b | 5237 | 122621 | 2.1 | 0.9 | 1.0 | 30963 | — | 262247849129 (index 97.306704, a121cc42) |
 | 2026-12-28 10:12:16 | a1c0c9f8 | The scheduler lane fails a harness whose runs have outgrown the steps of its line | 530435 | 9885 | 9616 | 9073 | 26177088 | 1984.8 | 2089.2 | eric-pc x64-windows | Lint +2.4% since a8c64c6d, Instructions +3.23% since 693b1a0b | 5226 | 122621 | 0.9 | 0.8 | 1.1 | 31024 | — | 262326584249 (index 97.235308, a121cc42) |
+| 2026-12-28 10:23:52 | 7cd7f2d2 | On macOS the loader binds no function that only a CPU profile calls; a start of a profile finds them | 530549 | 9474 | 9579 | 9169 | 26181376 | 2008.9 | 2107.7 | eric-pc x64-windows | Lint +2.2% since a8c64c6d, Instructions +3.34% since 693b1a0b | 5268 | 122740 | 0.7 | 3.3 | 1.4 | 30973 | — | 262433404405 (index 97.337016, a121cc42) |
 
 ## Accepted rises
 
@@ -3360,6 +3361,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-28 09:37:56 | d48a7861 | eric-pc x64-windows | 6 | 51004470 | 11349.4 | 16312 | 1191.7 | 1.998 | 2.02 | 1.81 | — | 31670523 | 2.000 |
 | 2026-12-28 09:41:37 | aadb57df | eric-pc x64-windows | 6 | 51004470 | 11349.4 | 15812 | 1199.4 | 1.998 | 2.00 | 1.77 | — | 31670523 | 2.000 |
 | 2026-12-28 10:12:16 | a1c0c9f8 | eric-pc x64-windows | 6 | 51004498 | 11349.4 | 15968 | 1200.9 | 1.998 | 1.97 | 1.79 | — | 31670539 | 2.000 |
+| 2026-12-28 10:23:52 | 7cd7f2d2 | eric-pc x64-windows | 6 | 51004582 | 11349.5 | 15546 | 1203.4 | 1.998 | 2.02 | 1.80 | — | 31670545 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
