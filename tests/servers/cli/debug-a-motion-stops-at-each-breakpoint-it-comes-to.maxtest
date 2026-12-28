@@ -1,0 +1,65 @@
+// WalksSource calls a function that is inlined twice in a row, and has statements with no code of their own one after another
+// ahead of the code of the next.
+let WalksSource = "tests/check/debug-info-walks.maxon"
+
+// BuildKind is a build whose code for a program is its own.
+enum BuildKind
+	plain
+	sanitize
+	coverage
+
+	function arguments() returns StringArray
+		return match self 'kind'
+			plain gives ["--verify-ir"]
+			sanitize gives ["--verify-ir", "--sanitize"]
+			coverage gives ["--verify-ir", "--coverage"]
+		end 'kind'
+	end 'arguments'
+end 'BuildKind'
+
+test 'breakpoints on two statements that one instruction may hold each stop in every call'
+	if not (try harness.sessionsRun()) then return
+	let source = harness.checkoutDocumentText(StopsSource)
+	let from = sourceLineStarting(source, text: "let joined = a and b")
+	let to = sourceLineStarting(source, text: "if joined or d")
+	var expected = ""
+	for call in 1 to ThreadedCalls 'calls'
+		expected = "{expected}stop {from},{call},stop {to},{call},"
+	end 'calls'
+	for kind in BuildKind.allCases 'builds'
+		let caseName = "cli-debug-both-stops-{kind.name}"
+		let executable = harness.debuggeeIn(caseName, source: source, extraArguments: kind.arguments())
+		let caseDir = harness.testScratchDir().join(caseName)
+		let shown = shownBy(executable, staged: caseDir, commands: "break main.maxon:{from};break main.maxon:{to};run;{"print n;continue;".repeated(ThreadedCalls * 2)}", pastTheEnd: true)
+		harness.discardStagedDir(caseDir)
+		try Expect.equal(shown, expected: expected, message: "the stops on both statements in the build `{kind.name}`")
+	end 'builds'
+end 'breakpoints on two statements that one instruction may hold each stop in every call'
+
+test 'a motion stops at each breakpoint that it comes to, also at the address it sets out from and in an inlined call it steps over'
+	if not (try harness.sessionsRun()) then return
+	let source = harness.checkoutDocumentText(WalksSource)
+	let first = sourceLineStarting(source, text: "let first = scaled")
+	let printed = sourceLineStarting(source, text: "print(\"first")
+	let second = sourceLineStarting(source, text: "let second = scaled")
+	let one = sourceLineStarting(source, text: "let one =")
+	let three = sourceLineStarting(source, text: "let three =")
+	let ahead = sourceLineStarting(source, text: "print(\"ahead")
+	let quiet = sourceLineStarting(source, text: "if quiet")
+	let loud = sourceLineStarting(source, text: "if not quiet")
+	let b = "break main.maxon"
+	let c = "clear main.maxon"
+	let sessions = [("a next over an inlined call", "{b}:{first};{b}:{three};run;next;{c}:{three};continue", "stop {first},stop {three},"), ("a next past a call with no breakpoint in it", "{b}:{first};{b}:{printed};run;next;continue", "stop {first},stop {printed},"), ("a next from a call's line whose copy begins at its address", "{b}:{printed};run;{b}:{one};next;next;{c}:{one};continue", "stop {printed},stop {second},stop {one},"), ("an until with no line", "{b}:{first};{b}:{three};run;until;{c}:{three};continue", "stop {first},stop {three},"), ("a finish of an inlined body", "{b}:{one};run;{b}:{three};finish;{c}:{one};{c}:{three};continue", "stop {one},stop {three},"), ("a next onto code that a statement with none is ahead of", "{b}:{ahead};{b}:{quiet};run;next;continue", "stop {ahead},stop {quiet},"), ("an until from one statement with no code to the next", "{b}:{quiet};run;until main.maxon:{loud};continue", "stop {quiet},stop {loud},"), ("a continue from one statement with no code to the next", "{b}:{quiet};{b}:{loud};run;continue;continue", "stop {quiet},stop {loud},"), ("a breakpoint set at the stop before it", "{b}:{quiet};run;{b}:{loud};continue;continue", "stop {quiet},stop {loud},")]
+	var missed = ""
+	for kind in BuildKind.allCases 'builds'
+		let caseName = "cli-debug-walks-{kind.name}"
+		let executable = harness.debuggeeIn(caseName, source: source, extraArguments: kind.arguments())
+		let caseDir = harness.testScratchDir().join(caseName)
+		for (motion, commands, expected) in sessions 'sessions'
+			let shown = shownBy(executable, staged: caseDir, commands: commands, pastTheEnd: true)
+			if shown != expected then missed = "{missed}\n{motion}, in the build `{kind.name}`: expected {expected} got {shown}"
+		end 'sessions'
+		harness.discardStagedDir(caseDir)
+	end 'builds'
+	try Expect.equal(missed, expected: "", message: "the motions that do not stop at each breakpoint they come to")
+end 'a motion stops at each breakpoint that it comes to, also at the address it sets out from and in an inlined call it steps over'

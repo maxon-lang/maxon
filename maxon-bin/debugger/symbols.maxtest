@@ -50,10 +50,10 @@ function expectFiles(files project.CountList, wanted String)
 	if named != wanted then panic("a spelling names the files '{named}', not '{wanted}'")
 end 'expectFiles'
 
-// nestedCallSidecar is main over 32 bytes of code, line 8 at 0 and line 10 at 24, which inlines outer at line 9, whose body
+// nestedCallWriter is the sidecar of main over 32 bytes of code, line 8 at 0 and line 10 at 24, which inlines outer at line 9, whose body
 // inlines inner at line 2: both copies begin at 8, where the rows are outer's call, inner's call and inner's body (line 5),
 // and outer's body goes on at 16 (line 3).
-function nestedCallSidecar() returns mxdbg.MxdbgReader
+function nestedCallWriter() returns mxdbg.MxdbgWriter
 	var w = mxdbg.MxdbgWriter.create()
 	w.addFile("a.maxon")
 	addFramelessFunction(w, name: "main", displayName: "main", origin: mxdbg.MxdbgOrigin.authored, codeStart: 0, codeEnd: 32)
@@ -68,8 +68,31 @@ function nestedCallSidecar() returns mxdbg.MxdbgReader
 	w.addLine(8, fileId: 0, line: 5, column: 2, flags: entry)
 	w.addLine(16, fileId: 0, line: 3, column: 2, flags: entry)
 	w.addLine(24, fileId: 0, line: 10, column: 2, flags: entry)
+	return w
+end 'nestedCallWriter'
+
+function nestedCallSidecar() returns mxdbg.MxdbgReader
+	var w = nestedCallWriter()
 	return readSidecar(w)
 end 'nestedCallSidecar'
+
+test 'a thread comes to what one address shows in the order it runs: each call and what is ahead of it, the code, and what is past the code'
+	var w = nestedCallWriter()
+	w.addPlace(8, fileId: 0, line: 1, column: 2, site: 0, when: mxdbg.MxdbgPlaceWhen.always, elements: false)
+	w.addPlace(8, fileId: 0, line: 4, column: 2, site: 1, when: mxdbg.MxdbgPlaceWhen.always, elements: false)
+	w.addPlace(8, fileId: 0, line: 6, column: 2, site: 1, when: mxdbg.MxdbgPlaceWhen.behind, elements: false)
+	w.addPlace(8, fileId: 0, line: 7, column: 2, site: 1, when: mxdbg.MxdbgPlaceWhen.taken, elements: false)
+	let r = readSidecar(w)
+	let views = [StopView.hiding(2), StopView.atPlace(0), StopView.hiding(1), StopView.atPlace(1), StopView.hiding(0), StopView.atPlace(2), StopView.atPlace(3)] as StopViews
+	for (i, stopped) in views.enumerated() 'stopped'
+		let goingOn = Standing.make(Option.some(stopped.clone()), upTo: Option.none, within: Option.none)
+		let landing = Standing.make(Option.none, upTo: Option.some(stopped.clone()), within: Option.none)
+		for (j, view) in views.enumerated() 'views'
+			if goingOn.comesTo(r, offset: 8, view: view) != (j > i) then panic("a thread that goes on from a stop at {i} of the order has it wrong of {j}")
+			if landing.comesTo(r, offset: 8, view: view) != (j < i) then panic("a thread that is to stop at {i} of the order has it wrong of {j}")
+		end 'views'
+	end 'stopped'
+end 'a thread comes to what one address shows in the order it runs: each call and what is ahead of it, the code, and what is past the code'
 
 // addCallSite adds an inline site of callee whose call is at a line and column of the sidecar's first file.
 function addCallSite(mutates w mxdbg.MxdbgWriter, callee String, parent mxdbg.MxdbgIndex = mxdbg.MxdbgNoInlineSite, line mxdbg.MxdbgIndex, column mxdbg.MxdbgIndex, origin mxdbg.MxdbgOrigin = mxdbg.MxdbgOrigin.authored)

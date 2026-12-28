@@ -35,6 +35,12 @@ type Presented
 		if position.func.isSome() then return reader.displayNameOf(position.func.clone().unwrap())
 		return ""
 	end 'name'
+
+	// isOn is whether the two show the line of one frame where a statement of it is entered: one run of the line, at one offset or
+	// for as long as control does not leave the line.
+	function isOn(other Self) returns bool
+		return entry and other.entry and depth == other.depth and position.file == other.position.file and position.line == other.position.line
+	end 'isOn'
 end 'Presented'
 
 // StopView is how a stop at a code offset shows itself: with that many of the inlined frames that begin there hidden, or, where
@@ -63,9 +69,71 @@ export type StopView
 			none gives mxdbg.MxdbgPlaceWhen.always
 		end 'place'
 	end 'when'
+
+	// follows is whether control at offset comes to what the view shows only after what the other shows there. The code there runs
+	// after the calls whose copies begin there, outermost first, and after the statements with no code that it is ahead of, each
+	// past the calls of the copies that hold it; the statements behind it, and those one way of its branch reaches, come last. The
+	// sidecar lists the places of one offset in their order.
+	function follows(other Self, reader mxdbg.MxdbgReader, offset Count) returns bool
+		let past = self.isPast(reader)
+		if past != other.isPast(reader) then return past
+		if place.isSome() and other.place.isSome() then return place.clone().unwrap() > other.place.clone().unwrap()
+		return self.turnAt(reader, offset: offset) > other.turnAt(reader, offset: offset)
+	end 'follows'
+
+	// isPast is whether control comes to what the view shows once the code at the offset has run.
+	function isPast(reader mxdbg.MxdbgReader) returns bool
+		return match self.when(reader) 'when'
+			always gives false
+			behind or
+			taken or
+			fallen gives true
+		end 'when'
+	end 'isPast'
+
+	// turnAt is when control at offset comes to what the view shows, for one that is not past the code there: each frame has the
+	// statements ahead of its code there and then its row, whose call begins the next frame.
+	function turnAt(reader mxdbg.MxdbgReader, offset Count) returns Count
+		return match place 'place'
+			some(i) gives try depthAround(reader, place: i, offset: offset) * 2 otherwise panic("debugger: more inline sites than memory")
+			none gives try minus(siteDepth(reader, offset: offset), by: hidden) * 2 + 1 otherwise panic("debugger: more inline sites than memory")
+		end 'place'
+	end 'turnAt'
 end 'StopView'
 
+// depthAround is how many of the inline sites that hold the code at an offset hold the statement of the sidecar's place i too.
+function depthAround(reader mxdbg.MxdbgReader, place Count, offset Count) returns Count
+	let named = reader.word(reader.places, i: place, field: mxdbg.MxdbgPlaceSite)
+	return sharedSites(reader, one: Option.none as Option with Count if named == mxdbg.MxdbgNoInlineSite else Option.some(named as Count), other: reader.siteAt(offset))
+end 'depthAround'
+
 typealias StopViews = Array with StopView
+
+// Standing is what a thread that stands at an offset has still to come to there before it leaves: what follows after, the view
+// of the stop that it sets out from, none for one that no stop has shown there; and what goes before upTo, the view that it is
+// to stop with, none for one that goes on. within is the statement that a walk began in and has not left: the other stops of its
+// line are of the run of it that the walk began in.
+type Standing
+	var after as Option with StopView
+	var upTo as Option with StopView
+	var within as Option with Presented
+
+	static function make(consumes after Option with StopView, consumes upTo Option with StopView, consumes within Option with Presented) returns Standing
+		return Standing{after: after, upTo: upTo, within: within}
+	end 'make'
+
+	// arrived is a thread that has just come to the offset, and goes on.
+	static function arrived() returns Standing
+		return Standing.make(Option.none, upTo: Option.none, within: Option.none)
+	end 'arrived'
+
+	// comesTo is whether the thread at offset has still to come to what a view shows there.
+	function comesTo(reader mxdbg.MxdbgReader, offset Count, view StopView) returns bool
+		if after.isSome() and not view.follows(after.clone().unwrap(), reader: reader, offset: offset) then return false
+		if upTo.isSome() and not upTo.clone().unwrap().follows(view, reader: reader, offset: offset) then return false
+		return not within.isSome() or not presentedBy(reader, offset: offset, view: view).isOn(within.clone().unwrap())
+	end 'comesTo'
+end 'Standing'
 
 // presentedPlace is a code offset as a stop at the statement of the sidecar's place i there shows it.
 function presentedPlace(reader mxdbg.MxdbgReader, i Count, offset Count) returns Presented
@@ -85,6 +153,11 @@ function presentedBy(reader mxdbg.MxdbgReader, offset Count, view StopView) retu
 		none gives presentedAt(reader, offset: offset, hidden: view.hidden)
 	end 'place'
 end 'presentedBy'
+
+// isOneLine is whether two views show an offset on one line of one frame, whose breakpoint stops there once.
+function isOneLine(reader mxdbg.MxdbgReader, offset Count, one StopView, other StopView) returns bool
+	return one.same(other) or presentedBy(reader, offset: offset, view: one).isOn(presentedBy(reader, offset: offset, view: other))
+end 'isOneLine'
 
 // presentedAt is a code offset as a stop there shows it with `hidden` inlined frames hidden, the innermost of those that begin
 // there: with none, the body's row, every call-entry row passed over; and with h, the call-entry row of the h-th innermost site
@@ -168,14 +241,19 @@ end 'parentSite'
 
 // outerSite is the inline site that holds the code offset with the `out` innermost ones that hold it left out, none past them.
 function outerSite(reader mxdbg.MxdbgReader, offset Count, out Count) returns Option with Count
-	var site = reader.siteAt(offset)
+	return siteAround(reader, site: reader.siteAt(offset), out: out)
+end 'outerSite'
+
+// siteAround is the inline site that holds the code of a site, `out` of them out from it, none past them.
+function siteAround(reader mxdbg.MxdbgReader, site Option with Count, out Count) returns Option with Count
+	var held = site.clone()
 	var left = out
 	while left > 0 'out'
-		site = parentSite(reader, site: site.clone().unwrap())
+		held = parentSite(reader, site: held.clone().unwrap())
 		left = left - 1
 	end 'out'
-	return site
-end 'outerSite'
+	return held
+end 'siteAround'
 
 // SourceFiles are the program's files of source by the sidecar's index of each, the one place that names a file for a
 // reply, says where it is read, and resolves a spelling of a break target to files.
@@ -343,18 +421,23 @@ end 'isCompilerCode'
 
 // sharedDepth is how many copies, from the function's own body inwards, hold the code at both offsets.
 function sharedDepth(reader mxdbg.MxdbgReader, one Count, other Count) returns Count
-	let oneDepth = siteDepth(reader, offset: one)
-	let otherDepth = siteDepth(reader, offset: other)
+	return sharedSites(reader, one: reader.siteAt(one), other: reader.siteAt(other))
+end 'sharedDepth'
+
+// sharedSites is how many inline sites hold the code of both sites, themselves among them, each none for a function's own body.
+function sharedSites(reader mxdbg.MxdbgReader, one Option with Count, other Option with Count) returns Count
+	let oneDepth = depthOf(reader, site: one)
+	let otherDepth = depthOf(reader, site: other)
 	var shared = oneDepth if oneDepth < otherDepth else otherDepth
-	var held = outerSite(reader, offset: one, out: minus(oneDepth, by: shared))
-	var beside = outerSite(reader, offset: other, out: minus(otherDepth, by: shared))
+	var held = siteAround(reader, site: one, out: minus(oneDepth, by: shared))
+	var beside = siteAround(reader, site: other, out: minus(otherDepth, by: shared))
 	while shared > 0 and held.clone().unwrap() != beside.clone().unwrap() 'apart'
 		held = parentSite(reader, site: held.unwrap())
 		beside = parentSite(reader, site: beside.unwrap())
 		shared = minus(shared, by: 1)
 	end 'apart'
 	return shared
-end 'sharedDepth'
+end 'sharedSites'
 
 // isRuntimeCode is whether a function is the runtime's or what the compiler synthesized, which a breakpoint refuses.
 function isRuntimeCode(reader mxdbg.MxdbgReader, f Count) returns bool

@@ -2,23 +2,16 @@ let FoldedCase = "cli-debug-folded-statement"
 
 let FoldedSource = "tests/check/debug-info-folded.maxon"
 
-let FoldedUnknown = "unavailable"
-
 let ThreadedCase = "cli-debug-threaded-statement"
 
 // ThreadedSource is a program that jump threading takes ways past the statements of. It calls each of its functions that
 // holds one ThreadedCalls times.
 let ThreadedSource = "tests/check/debug-info-threaded.maxon"
 
-let ThreadedCalls = 12
-
 // Step is how many calls there are for each one that stops.
 typealias Step = int(1 to 2)
 
 let StopsCase = "cli-debug-stops"
-
-// StopsSource holds a shape of statement in each of its functions, each of which it calls ThreadedCalls times.
-let StopsSource = "tests/check/debug-info-stops.maxon"
 
 // Runs is how many times the call of a number runs its statement. A `for` and a `while` run once for each time they test
 // for another round: on the way in and after each round.
@@ -244,26 +237,3 @@ function foldedSession(name String, source String, commands String) returns Stri
 	harness.discardStagedDir(caseDir)
 	return shown
 end 'foldedSession'
-
-// shownBy is what a session of the commands on executable shows, as foldedSession gives it. Where pastTheEnd, the commands
-// that follow the program's end are not held to anything.
-function shownBy(executable FilePath, staged FilePath, commands String, pastTheEnd bool) returns String
-	let session = harness.spawnCompiler([harness.DebugCommandName, "--batch", "--commands={commands}", executable.path.clone()], staged: staged)
-	let said = "stdout: {session.stdout}\nstderr: {session.stderr}"
-	if not session.succeeded() then panic("the session {session.status.description()}. {said}")
-	if eventLines(session.stdout, start: "\{\"event\":\"exit\"").count() != 1 then panic("the program did not run to its end. {said}")
-	var shown = ""
-	for line in session.stdout.split("\n") 'events'
-		if line == "" then continue 'events'
-		let doc = try Json.parse(line) otherwise panic("an event is no JSON: {line}")
-		let event = try doc.getString(doc.root, key: "event") otherwise panic("an event has no name: {line}")
-		if event == "exit" and pastTheEnd then break 'events'
-		if event == "error" then panic("a command failed: {line}")
-		if event == "stop" then shown = "{shown}stop {try doc.getInt(doc.root, key: "line") otherwise panic("a stop has no line: {line}")},"
-		if event != "value" then continue 'events'
-		let value = try doc.getChild(doc.root, key: "value") otherwise panic("a value event has no value: {line}")
-		let unavailable = line.contains("\"unavailable\"")
-		shown = "{shown}{FoldedUnknown if unavailable else try doc.getString(value, key: "display") otherwise panic("a value has no display: {line}")},"
-	end 'events'
-	return shown
-end 'shownBy'

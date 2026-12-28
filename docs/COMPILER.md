@@ -4476,6 +4476,18 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   their breakpoints. A way that goes past a block of the statement and comes into the middle of its code gets a resumed row
   there, so that `next` ends on the statement: after `let c = a or b`, the way on which `a` is true goes from the test of `a`
   into the test of `d` of `if c and d`. No code byte changes.
+- **What stops a thread at an address.** One address may show several stops: on arm64 the branch that ends `let c = a and b`
+  is also the place of the `if c` that the threaded way goes past, a place may stand on the code of the next statement, and the
+  copies of inlined calls may begin there. Control comes to them in an order (`StopView.follows`): for each frame the statements
+  with no code that its code is ahead of and then its row, whose call begins the next frame's; then, once the code there has run,
+  the statements it is ahead of, and those the way of its branch reaches. The sidecar lists the places of one address in that order
+  (`StatementPlaces.orderPlaces`). A stop shows one of them, and what follows it there is still to come (`Standing`).
+  `DebugEngine.stopHere` alone decides what stops a thread at an address: whether it ran into the trap, was stepped onto it by a
+  `step`, `next`, `finish` or `until`, or sets out from a stop on it. So a run from `let c` stops at `if c` though no
+  instruction lies between, and a `next` over an inlined call stops at a breakpoint in its body. Where a branch there has a
+  statement on one way, the thread steps it to learn the way and is put back. A breakpoint judges a thread once for each time it
+  comes to the address (`HoldView.judged`). `break`, `clear` and `until` take the addresses of a line from one function
+  (`lineTarget`).
 - **Statements with no code.** A statement whose code the fold or CSE took, whose only copy allocation removed, or that is a
   jump the layout left out has no row, unless the code that no statement wrote ahead of the next one is its (above), so the
   sidecar gives it *places*, which a breakpoint on its line arms. The lowering
@@ -4484,7 +4496,7 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   to run its block (the fold's join, if-conversion, a chain of tests lowered to a table), it is dropped rather than claimed for
   them. Once the code is laid out, `StatementPlaces` (`backend/statements.maxon`) finds for each statement that has no row the
   code that runs next, where only the paths that reach the statement run it; or else the instruction that ran last before it in
-  its block, where that one neither calls nor stores; or else each branch into its block, with the way the branch goes to reach
+  its block, where that one neither calls nor stores, which the place is *behind*; or else each branch into its block, with the way the branch goes to reach
   it (`mxdbg.MxdbgPlaceWhen`), so that a folded `if` in a loop stops on none of the rounds that pass it by. A place takes no
   instruction and no byte of the executable.
   A statement that has a row needs places too where jump threading takes a way past the block that ran it: after
@@ -4757,7 +4769,7 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   constant as `constant 7`, and with the constant words that hold it, `words [first, end) = ...`, one past its figure, a
   constant address as `constant-address +0x<offset>`, and a split piece marked `+<hex>` before any inline-site mark by `localLine`), the held elements (`held`, each
   `[start, end)  <address of the buffer> +0x<offset> = <word>  in <function>`), the types with their fields, the line table (`lines`, with each row's code offset; `statements`, the same rows without it), the places of statements with no code (`places`, each
-  `0x<offset>  <file:line:column>`, `[branch taken]` or `[branch not taken]` and its unsettled locals), the constant words
+  `0x<offset>  <file:line:column>`, `[behind the instruction]`, `[branch taken]` or `[branch not taken]` and its unsettled locals), the constant words
   (`consts`, each `[i] word=<n>`) and the globals (`globals`, each `[i] <name>  imageOffset=0x<hex>  slotBytes=<n>`). A spec test with `<!-- DebugInfo -->` is built with debug info (as is one that states the calls of a `Stack trace:`, "Tests") and its sidecar walked as
   maxon's runner walks it: it loads, names some type, and gives the functions windows of locals with no gap or overlap.
 - **`debug --symbolize`** takes code offsets, the `image=0x<offset>` of a sampler that counts from the image's start (macOS's

@@ -9,8 +9,9 @@
 // which is
 //
 // - the code that runs next, where only the paths that reach the statement run it;
-// - or else what ran last before it: the instruction ahead of it in its block, or each branch into the block, which reaches
-//   the statement one way alone (mxdbg.MxdbgPlaceWhen), so that a stop there is made only when it goes that way.
+// - or else what ran last before it: the instruction ahead of it in its block, which the statement is behind, or each branch
+//   into the block, which reaches the statement one way alone (mxdbg.MxdbgPlaceWhen), so that a stop there is made only when it
+//   goes that way.
 //
 // Second, a statement often has more stops than one: a row where a block of it starts, or where its code goes on past an
 // inlined call. Those that control is shown to reach only with the statement stopped in already are marked resumed
@@ -152,6 +153,12 @@ type StatementPlaces
 	var anchorLines as project.CountList
 	var priorAnchor as project.CountList
 	var anchorPlaced as BoolList
+	// placing is the entry of the anchor that is given places, and blocksApart how many blocks lie between it and the place that is
+	// tried. placedBy and placedApart say both of each place that the anchors got, in their order.
+	var placing as Count
+	var blocksApart as Count
+	var placedBy as project.CountList
+	var placedApart as project.CountList
 	// entries are the instructions that take an edge into each block, or are past the end of one that runs on into it, of which
 	// entryBlock is the block each leaves, entryAt the instruction and entryTarget the block it goes to; exits are the entries by
 	// the block they leave. entryBack is, by entry, whether it goes back to the head of a loop. Both are found when a line first
@@ -190,7 +197,7 @@ type StatementPlaces
 	var openedSpans as ir.SpanList
 
 	static function new() returns StatementPlaces
-		return StatementPlaces{lines: StatementLines.create(0), lineOf: table.IntMap.new(), lineAt: table.IntMap.new(), bodies: table.IntMap.new(), stopAt: project.CountList.create(0), priorStop: project.CountList.create(0), stopKept: Array.create(0), stopBlock: project.CountList.create(0), stopOffset: project.CountList.create(0), callEntries: CallEntries.new(), anchorAt: project.CountList.create(0), anchorLines: project.CountList.create(0), priorAnchor: project.CountList.create(0), anchorPlaced: BoolList.create(0), entries: table.Csr.new(), entryBlock: project.CountList.create(0), entryAt: project.CountList.create(0), entryTarget: project.CountList.create(0), exits: table.Csr.new(), found: false, entryBack: BoolList.create(0), foundBack: false, flow: ir.Graph.new(), between: project.CountList.create(0), passed: BoolList.create(0), passedBlocks: project.CountList.create(0), askedStops: project.CountList.create(0), marks: table.IntMap.new(), pending: project.CountList.create(0), seen: BoolList.create(0), seenBlocks: project.CountList.create(0), region: project.CountList.create(0), inRegion: BoolList.create(0), waysTo: project.CountList.create(0), entryWays: project.CountList.create(0), openedAt: project.CountList.create(0), openedSpans: ir.SpanList.create(0)}
+		return StatementPlaces{lines: StatementLines.create(0), lineOf: table.IntMap.new(), lineAt: table.IntMap.new(), bodies: table.IntMap.new(), stopAt: project.CountList.create(0), priorStop: project.CountList.create(0), stopKept: Array.create(0), stopBlock: project.CountList.create(0), stopOffset: project.CountList.create(0), callEntries: CallEntries.new(), anchorAt: project.CountList.create(0), anchorLines: project.CountList.create(0), priorAnchor: project.CountList.create(0), anchorPlaced: BoolList.create(0), placing: noItem, blocksApart: 0, placedBy: project.CountList.create(0), placedApart: project.CountList.create(0), entries: table.Csr.new(), entryBlock: project.CountList.create(0), entryAt: project.CountList.create(0), entryTarget: project.CountList.create(0), exits: table.Csr.new(), found: false, entryBack: BoolList.create(0), foundBack: false, flow: ir.Graph.new(), between: project.CountList.create(0), passed: BoolList.create(0), passedBlocks: project.CountList.create(0), askedStops: project.CountList.create(0), marks: table.IntMap.new(), pending: project.CountList.create(0), seen: BoolList.create(0), seenBlocks: project.CountList.create(0), region: project.CountList.create(0), inRegion: BoolList.create(0), waysTo: project.CountList.create(0), entryWays: project.CountList.create(0), openedAt: project.CountList.create(0), openedSpans: ir.SpanList.create(0)}
 	end 'new'
 
 	// describe gives u the places of the statements of f, which was selected into fn, that the rows of the code the encoder has
@@ -206,14 +213,51 @@ type StatementPlaces
 		self.noteAnchors(u, p: p, f: f, fn: fn)
 		if anchorAt.isEmpty() then return
 		self.noteRows(u, p: p)
+		placedBy.clear()
+		placedApart.clear()
 		// The statements that head their lines come first: another needs a place only where its line has no stop at all.
 		for heading in [true, false] 'passes'
 			for n in 0 upto anchorAt.count() 'anchors'
 				if self.beginsLine(u, f: f, n: n) == heading then self.placeAnchor(u, f: f, fn: fn, lay: lay, reach: reach, n: n)
 			end 'anchors'
 		end 'passes'
+		self.orderPlaces(u, fn: fn)
 		self.resumeLines(u, f: f, fn: fn, lay: lay, reach: reach)
 	end 'describe'
+
+	// orderPlaces puts the places that the anchors got by their addresses, and those of one address in the order that control
+	// reaches their statements, which the debugger tells by it what a stop there has still to come to. One that code follows is
+	// the earlier the more blocks lie between, and one that an instruction or a branch goes to the later.
+	function orderPlaces(mutates self, mutates u CodeUnit, fn MirFunction)
+		if placedBy.count() < 2 then return
+		let first = try u.debugPlaces.count() - placedBy.count() otherwise panic("backend: more places of a function than its unit's")
+		var order = project.CountList.create(0)
+		for n in 0 upto placedBy.count() 'places'
+			order.push(n)
+		end 'places'
+		order.sortBy(function(a Count, b Count) gives self.placeOrder(u.debugPlaces, first: first, fn: fn, a: a, b: b))
+		var ordered = DebugPlaceList.create(0)
+		for n in order 'ordered'
+			ordered.push(table.itemAt(u.debugPlaces, at: addCounts(first, b: n)).clone())
+		end 'ordered'
+		u.debugPlaces.truncate(first)
+		u.debugPlaces.append(ordered)
+	end 'orderPlaces'
+
+	// placeOrder is the order of the places a and b of those that the function's anchors got, which are places from first on.
+	function placeOrder(places DebugPlaceList, first Count, fn MirFunction, a Count, b Count) returns Ordering
+		let here = table.itemAt(places, at: addCounts(first, b: a))
+		let there = table.itemAt(places, at: addCounts(first, b: b))
+		let earlier = table.countOrderAfter(table.countOrder(here.at, b: there.at), a: here.when.ordinal, b: there.when.ordinal)
+		if earlier != Ordering.equalTo then return earlier
+		let apart = table.itemAt(placedApart, at: a)
+		let otherApart = table.itemAt(placedApart, at: b)
+		if apart != otherApart then return table.countOrder(otherApart, b: apart) if here.when == mxdbg.MxdbgPlaceWhen.always else table.countOrder(apart, b: otherApart)
+		let anchor = table.itemAt(placedBy, at: a)
+		let other = table.itemAt(placedBy, at: b)
+		if anchor == other then return table.countOrder(a, b: b)
+		return Ordering.lessThan if happensBefore(fn, i: anchor, other: other) else Ordering.greaterThan
+	end 'placeOrder'
 
 	function line(at Count) returns borrowed StatementLine
 		return try lines.get(at) otherwise panic("backend: a line past the function's")
@@ -310,6 +354,8 @@ type StatementPlaces
 		if not heading and self.line(on).placed then return
 		if f.debugAt(i).bypassed and self.landsOnStop(fn, lay: lay, i: i, on: on) then return
 		let before = u.debugPlaces.count()
+		placing = i
+		blocksApart = 0
 		let head = self.line(on).head
 		let all = self.place(u, f: f, fn: fn, lay: lay, reach: reach, i: i, span: head)
 		table.setItemAt(anchorPlaced, at: n, value: all)
@@ -393,6 +439,7 @@ type StatementPlaces
 		self.passUpTo(f, fn: fn, lay: lay, reach: reach, b: b, after: Option.some(i), at: lay.codeEndAt(b))
 		var next = lay.nextOf(positionIn(lay, b: b))
 		while lay.runsOnlyAfter(fn, b: b, next: next) 'onward'
+			blocksApart = table.successor(blocksApart)
 			b = try next as Count otherwise panic("backend: a block that runs on into none")
 			let at = codeFrom(fn, lay: lay, b: b, k: fn.blockFirst(b))
 			self.passUpTo(f, fn: fn, lay: lay, reach: reach, b: b, after: Option.none, at: at)
@@ -402,6 +449,7 @@ type StatementPlaces
 			end 'code'
 			next = lay.nextOf(positionIn(lay, b: b))
 		end 'onward'
+		blocksApart = 0
 		return false
 	end 'placeOnward'
 
@@ -409,6 +457,7 @@ type StatementPlaces
 	// to the block lands, or back through the blocks with none that lead to it, and is whether each way there has one.
 	function placeInto(mutates self, mutates u CodeUnit, f ir.IrFunction, fn MirFunction, lay BlockLayout, reach ReachFlow, b Count, lands ir.Index, span ir.Word) returns bool
 		if not table.markOnce(passed, listed: passedBlocks, at: b) then return true
+		blocksApart = table.successor(blocksApart)
 		let sofar = between.count()
 		var all = b != fn.orderAt(0) as Count
 		for e in entries.rowStart(b) upto entries.rowEnd(b) 'entries'
@@ -416,6 +465,7 @@ type StatementPlaces
 			all = self.placeOnEntry(u, f: f, fn: fn, lay: lay, reach: reach, e: entries.entryAt(e), lands: lands, span: span) and all
 		end 'entries'
 		cutBack(between, count: sofar)
+		blocksApart = table.predecessor(blocksApart)
 		return all
 	end 'placeInto'
 
@@ -445,11 +495,11 @@ type StatementPlaces
 		if not isEdgeTransfer(fn, k: x) 'plain'
 			if fn.kindAt(x) == MKind.target and (writesMemory(fn.formAt(x)) or isCall(fn.formAt(x)) or isTableJump(fn.formAt(x))) then return false
 			if fn.kindAt(x) == MKind.frameSetup or fn.kindAt(x) == MKind.frameTeardown or fn.kindAt(x) == MKind.areaGive or fn.kindAt(x) == MKind.counter then return false
-			self.add(u, f: f, span: span, at: at, when: mxdbg.MxdbgPlaceWhen.always)
+			self.add(u, f: f, span: span, at: at, when: mxdbg.MxdbgPlaceWhen.behind)
 			return true
 		end 'plain'
 		if isJumpAt(fn, k: x) 'jump'
-			self.add(u, f: f, span: span, at: at, when: mxdbg.MxdbgPlaceWhen.always)
+			self.add(u, f: f, span: span, at: at, when: mxdbg.MxdbgPlaceWhen.behind)
 			return true
 		end 'jump'
 		var ways = 0 as Count
@@ -844,6 +894,8 @@ type StatementPlaces
 			end 'local'
 		end 'between'
 		u.debugPlaces.push(place)
+		placedBy.push(placing)
+		placedApart.push(blocksApart)
 	end 'add'
 end 'StatementPlaces'
 

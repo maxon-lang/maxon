@@ -1,0 +1,31 @@
+// FoldedUnknown is what shownBy shows for a value that a stop does not have.
+public let FoldedUnknown = "unavailable"
+
+public let ThreadedCalls = 12
+
+// StopsSource holds a shape of statement in each of its functions, each of which it calls ThreadedCalls times.
+public let StopsSource = "tests/check/debug-info-stops.maxon"
+
+// shownBy is what a session of the commands on executable shows, each part ending in a comma: the line of each stop, and the
+// value of each print, or FoldedUnknown where it has none there. Where pastTheEnd, the commands that follow the program's end
+// are not held to anything.
+public function shownBy(executable FilePath, staged FilePath, commands String, pastTheEnd bool) returns String
+	let session = harness.spawnCompiler([harness.DebugCommandName, "--batch", "--commands={commands}", executable.path.clone()], staged: staged)
+	let said = "stdout: {session.stdout}\nstderr: {session.stderr}"
+	if not session.succeeded() then panic("the session {session.status.description()}. {said}")
+	if eventLines(session.stdout, start: "\{\"event\":\"exit\"").count() != 1 then panic("the program did not run to its end. {said}")
+	var shown = ""
+	for line in session.stdout.split("\n") 'events'
+		if line == "" then continue 'events'
+		let doc = try Json.parse(line) otherwise panic("an event is no JSON: {line}")
+		let event = try doc.getString(doc.root, key: "event") otherwise panic("an event has no name: {line}")
+		if event == "exit" and pastTheEnd then break 'events'
+		if event == "error" then panic("a command failed: {line}")
+		if event == "stop" then shown = "{shown}stop {try doc.getInt(doc.root, key: "line") otherwise panic("a stop has no line: {line}")},"
+		if event != "value" then continue 'events'
+		let value = try doc.getChild(doc.root, key: "value") otherwise panic("a value event has no value: {line}")
+		let unavailable = line.contains("\"unavailable\"")
+		shown = "{shown}{FoldedUnknown if unavailable else try doc.getString(value, key: "display") otherwise panic("a value has no display: {line}")},"
+	end 'events'
+	return shown
+end 'shownBy'
