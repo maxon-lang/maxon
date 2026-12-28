@@ -2282,10 +2282,10 @@ function stageSpecTest(runtimes RunRuntimes, job SpecJob, file SpecFile, index C
 	let runtime = runtimes.plainOf(carriesDirective(job.test, key: asyncTraceDirective))
 	let build = compileSpecSource(runtime, exe: exe, test: job.test, program: program, verifies: options.verifiesIr, errs: errs)
 	var check = AloneCheck.unmade
-	if options.comparesAlone and errs.count() == 0 'compared'
+	if options.comparesAlone 'compared'
 		check = AloneCheck.of(build.onLibrary)
-		let change = specChange(runtime, exe: exe, test: job.test, program: program, verifies: options.verifiesIr, build: build)
-		if change.isSome() then return stagedChecked(doneBuilt(TestResult.rerunnable(change.unwrap()), exe: exe, built: true, debugInfo: buildsWithDebugInfo(job.test, target: options.target)), check: check)
+		let change = specChange(runtime, exe: exe, test: job.test, program: program, verifies: options.verifiesIr, build: build, errs: errs)
+		if change.isSome() then return stagedChecked(doneBuilt(TestResult.rerunnable(change.unwrap()), exe: exe, built: errs.count() == 0, debugInfo: buildsWithDebugInfo(job.test, target: options.target)), check: check)
 	end 'compared'
 	return stagedChecked(stageBuiltSpec(runtimes, job: job, file: file, index: index, exe: exe, program: program, build: build, declaration: declaration, errs: errs, options: options), check: check)
 end 'stageSpecTest'
@@ -2380,13 +2380,13 @@ function compileSpecSource(shared SharedRuntime, exe String, test SpecTest, prog
 end 'compileSpecSource'
 
 // specChange is how the build of a test's program alone differs from build, the one that was made at exe on shared, or none, where
-// they are alike or build was not made on a shared build of the library.
-function specChange(shared SharedRuntime, exe String, test SpecTest, program CaseProgram, verifies bool, build SpecBuild) returns Option with String
+// they are alike or build was not made on a shared build of the library. errs are what build found.
+function specChange(shared SharedRuntime, exe String, test SpecTest, program CaseProgram, verifies bool, build SpecBuild, errs diag.ErrorList) returns Option with String
 	if not build.onLibrary then return Option.none
 	let other = OtherBuild.beside(BuildKind.alone, exe: exe, scratches: shared.scratches)
-	var errs = diag.ErrorList.create(0)
-	_ = compileSpecSource(shared, exe: other.exe, test: test, program: program, verifies: verifies, errs: errs, alone: true)
-	return other.change(exe, errs: errs)
+	var found = diag.ErrorList.create(0)
+	_ = compileSpecSource(shared, exe: other.exe, test: test, program: program, verifies: verifies, errs: found, alone: true)
+	return other.change(exe, said: BuildText.ofErrors(errs), again: BuildText.ofErrors(found))
 end 'specChange'
 
 // specCaseOptions are the options of the compile of the program of test on a runtime prepared with given.
@@ -2403,18 +2403,11 @@ function specCaseOptions(given Options, test SpecTest, verifies bool) returns Op
 	return options
 end 'specCaseOptions'
 
-// compileOnRuntime is compileSpecSource's compile of the program on the runtime of shared, and on the build of the library there that
-// serves it (SharedRuntime.buildFor) unless alone.
+// compileOnRuntime is compileSpecSource's compile of the program on the runtime of shared (compileCase).
 function compileOnRuntime(shared SharedRuntime, exe String, test SpecTest, program CaseProgram, verifies bool, mutates errs diag.ErrorList, alone bool) returns SpecBuild
-	var options = specCaseOptions(shared.blankOptions(), test: test, verifies: verifies)
-	let onLibrary = not alone and shared.buildFor(options).isSome()
-	if onLibrary 'shared'
-		options.sharesLibrary = true
-	end 'shared' else 'cached'
-		takeCache(options, dir: shared.cacheDir, compiler: shared.compiler)
-	end 'cached'
-	if program.sections.count() == 0 then return SpecBuild.of(compileSourceWith(shared, path: fragmentToken, text: fragmentText(test, source: program.source, declaration: program.declaration), output: exe, options: options, errs: errs).generated, onLibrary: onLibrary)
-	return SpecBuild.of(compileFilesWith(shared, path: projectRoot, files: project.SourceFiles.whole(program.files()), output: exe, options: options, errs: errs).generated, onLibrary: onLibrary)
+	let source = CaseSource.held(fragmentToken.clone(), text: fragmentText(test, source: program.source, declaration: program.declaration)) if program.sections.count() == 0 else CaseSource.filed(projectRoot.clone(), files: program.files())
+	let built = compileCase(shared, source: source, output: exe, options: specCaseOptions(shared.blankOptions(), test: test, verifies: verifies), alone: alone, errs: errs)
+	return SpecBuild.of(built.compiled.generated, onLibrary: built.onLibrary)
 end 'compileOnRuntime'
 
 // expectsCompileError is whether the test lists the compile errors it expects (a maxoncstderr block).
@@ -2607,7 +2600,7 @@ function sanitizedSpecRun(runtimes RunRuntimes, test SpecTest, text String, decl
 	let build = compileSpecSource(shared, exe: exe, test: test, program: program, verifies: false, errs: errs)
 	if errs.count() > 0 then return sanitizedUnbuilt(errs)
 	if options.comparesAlone 'compared'
-		let change = specChange(shared, exe: exe, test: test, program: program, verifies: false, build: build)
+		let change = specChange(shared, exe: exe, test: test, program: program, verifies: false, build: build, errs: errs)
 		if change.isSome() 'changed'
 			_ = project.deleteFile(exe)
 			return TestResult.rerunnable(change.unwrap())

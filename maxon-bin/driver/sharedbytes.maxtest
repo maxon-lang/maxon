@@ -142,6 +142,19 @@ test 'a program of several files is the same on a shared library and alone'
 	requireSharedAlike("files", programs: [program])
 end 'a program of several files is the same on a shared library and alone'
 
+// laidOutOtherwise is shared where the units of two modules of its library stand in each other's place.
+function laidOutOtherwise(shared SharedRuntime) returns SharedRuntime
+	var planted = shared.clone()
+	var build = sharedBuild(planted)
+	var ready = thaw(build.ready)
+	var units = thaw(ready.units)
+	units.swap(moduleNamed(build, name: "looping"), j: moduleNamed(build, name: "aside"))
+	ready.units = backend.freezeUnits(units)
+	build.ready = freeze(ready)
+	planted.library = Option.some(build)
+	return planted
+end 'laidOutOtherwise'
+
 // comparedCase stages the program of job on shared as a run given --compare-alone does.
 function comparedCase(made TestDirectory, shared SharedRuntime, job CorpusJob, options CorpusOptions) returns Staged
 	return stageProgram(sharingRuntimes(made, shared: shared.clone()), job: job, index: 0, exe: stagedExecutable(made.path, name: "looped", target: hostTarget()), options: options)
@@ -161,21 +174,14 @@ test 'a run that compares fails its one case where the shared build is laid out 
 	let file = writtenHere(made, name: "looped.maxon", text: "function main() returns ExitCode\n\tif looped(9) != strayed(9) then return 1\n\treturn 0\nend 'main'\n")
 	let job = CorpusJob.make(file, name: "looped", expect: Expectation.new(), leftOut: false, byHand: false, copying: Copies.single(0))
 	var errs = diag.ErrorList.create(0)
-	var shared = comparingRuntime(options, jobs: [Job.corpus(job.clone())], describes: false, errs: errs)
+	let shared = corpusRuntime(options, jobs: [Job.corpus(job.clone())], build: CorpusBuild.judged, errs: errs)
 	requireClean(errs, what: "the runtime of the run")
 	let check = match consumes comparedCase(made, shared: shared, job: job, options: options) 'plain'
 		done(result) gives panic("sharedbytes: a case that is the same both ways ends as it is staged: {result.detail}")
 		needsRun(pending) gives pendingCheck(pending)
 	end 'plain'
 	if check != AloneCheck.compared then panic("sharedbytes: a run that compares compares nothing of its one case")
-	var build = sharedBuild(shared)
-	var ready = thaw(build.ready)
-	var units = thaw(ready.units)
-	units.swap(moduleNamed(build, name: "looping"), j: moduleNamed(build, name: "aside"))
-	ready.units = backend.freezeUnits(units)
-	build.ready = freeze(ready)
-	shared.library = Option.some(build)
-	let failed = match consumes comparedCase(made, shared: shared, job: job, options: options) 'planted'
+	let failed = match consumes comparedCase(made, shared: laidOutOtherwise(shared), job: job, options: options) 'planted'
 		done(result) gives result
 		needsRun(_) gives panic("sharedbytes: a case passes the comparison on a library whose units are laid out in another order")
 	end 'planted'

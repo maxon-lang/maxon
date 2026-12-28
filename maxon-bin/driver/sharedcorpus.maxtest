@@ -1,0 +1,208 @@
+// The programs of a run of the corpus on the run's shared library: which run makes it, what of it the interpreter and the claims of the IR
+// read, and what a program that is refused is held to.
+
+// SharedCorpus is a test's directory, the library of sharedBytesLibrary in it, and the options of a run of the corpus whose programs
+// compile on it: one that compares, which shares the library for one program.
+type SharedCorpus
+	var made as TestDirectory
+	var library as String
+	var options as CorpusOptions
+
+	static function make(of String) returns SharedCorpus
+		var made = TestDirectory.make("shared-corpus", of: of)
+		let library = sharedBytesLibrary(made)
+		var options = CorpusOptions.new(made.process.options(homeOfLibrary(library), cache: TestCache.run))
+		options.comparesAlone = true
+		return SharedCorpus{made: made, library: library, options: options}
+	end 'make'
+
+	// jobOf is the job of a program of the run whose source is source, with what expect says of it.
+	function jobOf(name String, source String, expect Expectation) returns CorpusJob
+		return CorpusJob.make(writtenHere(made, name: "{name}.maxon", text: source), name: name.clone(), expect: expect.clone(), leftOut: false, byHand: false, copying: Copies.single(0))
+	end 'jobOf'
+
+	// planned is what the run that runtimeFor prepares its runtime for makes, which is found without a compile.
+	function planned(jobs Jobs) returns SharedBuilds
+		let build = switchedRuntimeOptions(options, cacheDir: "", tier: diag.CodeTier.build, traces: false, sanitizes: false)
+		return SharedBuilds.planned(build, cases: corpusCases(build, jobs: jobs, build: CorpusBuild.judged, corpus: options), compares: options.comparesAlone)
+	end 'planned'
+
+	function runtimeFor(jobs Jobs) returns SharedRuntime
+		var errs = diag.ErrorList.create(0)
+		let shared = corpusRuntime(options, jobs: jobs, build: CorpusBuild.judged, errs: errs)
+		requireClean(errs, what: "the runtime of the run")
+		return shared
+	end 'runtimeFor'
+
+	// staged is what the run makes of the program of job on shared.
+	function staged(shared SharedRuntime, job CorpusJob) returns Staged
+		return stageProgram(sharingRuntimes(made, shared: shared.clone()), job: job, index: 0, exe: stagedExecutable(made.path, name: job.name, target: hostTarget()), options: options)
+	end 'staged'
+
+	// pendingOf is the run that a program that compiled waits for.
+	function pendingOf(shared SharedRuntime, job CorpusJob) returns CorpusPending
+		return match consumes self.staged(shared, job: job) 'staged'
+			done(result) panic("sharedcorpus: {job.name} ended as it was staged: {result.detail}")
+			needsRun(pending) gives match consumes pending 'pending'
+				corpus(value) gives value
+				spec(_) panic("sharedcorpus: a program of the corpus is staged as a spec test")
+			end 'pending'
+		end 'staged'
+	end 'pendingOf'
+
+	// resultOf is the result of a program that ends as it is staged.
+	function resultOf(shared SharedRuntime, job CorpusJob) returns TestResult
+		return match consumes self.staged(shared, job: job) 'staged'
+			done(result) gives result
+			needsRun(_) panic("sharedcorpus: {job.name} is staged for a run")
+		end 'staged'
+	end 'resultOf'
+end 'SharedCorpus'
+
+// loopedExit is what looped(9) gives.
+let loopedExit = 4 as ExitCode
+
+let loopedExitSource = "function main() returns ExitCode\n\treturn try looped(9) as ExitCode otherwise 1\nend 'main'\n"
+
+function loopedExpectation() returns Expectation
+	var expect = Expectation.new()
+	expect.exit = loopedExit
+	return expect
+end 'loopedExpectation'
+
+// productNamed is the product of the module name of the library that shared holds, and withProduct shared where that module has product.
+function productNamed(shared SharedRuntime, name String) returns Product
+	let build = sharedBuild(shared)
+	return thaw(build.ready.productAt(moduleNamed(build, name: name)))
+end 'productNamed'
+
+function withProduct(shared SharedRuntime, name String, consumes product Product) returns SharedRuntime
+	var planted = shared.clone()
+	var build = sharedBuild(planted)
+	var ready = thaw(build.ready)
+	try ready.products.set(moduleNamed(build, name: name), value: freeze(product)) otherwise panic("sharedcorpus: a module past the products")
+	build.ready = freeze(ready)
+	planted.library = Option.some(build)
+	return planted
+end 'withProduct'
+
+// withoutFunctions is shared where the module looping of its library kept none of its functions as lowered, or, else, none of its code.
+function withoutFunctions(shared SharedRuntime, asLowered bool) returns SharedRuntime
+	var product = productNamed(shared, name: "looping")
+	if asLowered 'lowered'
+		product.lowered = freeze(ir.IrFunctionList.create(0))
+	end 'lowered' else 'code'
+		product.code = freeze(ir.IrFunctionList.create(0))
+	end 'code'
+	return withProduct(shared, name: "looping", product: product)
+end 'withoutFunctions'
+
+// heldShared is the runtime of a run of job alone, which passes as it is staged there, compared with its build alone.
+function heldShared(corpus SharedCorpus, job CorpusJob) returns SharedRuntime
+	let shared = corpus.runtimeFor([Job.corpus(job.clone())])
+	let result = corpus.resultOf(shared, job: job)
+	if result.outcome != TestOutcome.testPassed or result.aloneCheck != AloneCheck.compared then panic("sharedcorpus: {result.detail}")
+	return shared
+end 'heldShared'
+
+// requireDiffers holds job to fail as it is staged on shared, for what its build there and the one alone differ in, and ends the
+// test's directory.
+function requireDiffers(consumes corpus SharedCorpus, shared SharedRuntime, job CorpusJob, what String)
+	let result = corpus.resultOf(shared, job: job)
+	let differs = "the shared build differs from the build alone: {what}"
+	if result.outcome != TestOutcome.testFailed or result.aloneCheck != AloneCheck.compared or not result.detail.contains(differs) then panic("sharedcorpus: the comparison says `{result.detail}`, without `{differs}`")
+	var held = corpus
+	held.made.ended()
+end 'requireDiffers'
+
+// This test comes first, since its second run runs those before it again.
+let unreachedRefusedOption = "a-refused-program-names-a-module-out-of-reach"
+
+test 'a program that a compile error stops, and whose reach leaves out a module that it names, faults and names the module'
+	if table.startedWith(unreachedRefusedOption) 'child'
+		var corpus = SharedCorpus.make("unreached")
+		// The parse finds the error and goes on past it, so the module is broken when the order asks what the program reaches.
+		let job = corpus.jobOf("refused", source: "function kept()\n\treturn\nend 'kept'\n\nfunction kept()\n\treturn\nend 'kept'\n\nfunction main() returns ExitCode\n\tif looped(9) != 5 then return 1\n\treturn 0\nend 'main'\n", expect: Expectation.new())
+		let shared = corpus.runtimeFor([Job.corpus(job.clone())])
+		var product = productNamed(shared, name: "looping")
+		product.named = project.CountList.create(0)
+		_ = corpus.staged(withProduct(shared, name: "looping", product: product), job: job)
+		corpus.made.ended()
+		return
+	end 'child'
+	table.expectPanicOfSecondRun(unreachedRefusedOption, expected: "names the library module measuring, which the reach of the program's words leaves out")
+end 'a program that a compile error stops, and whose reach leaves out a module that it names, faults and names the module'
+
+test 'a run of enough programs compiles the library once, for its first and its last, and a run given --no-shared-library for each'
+	var corpus = SharedCorpus.make("once")
+	corpus.options.comparesAlone = false
+	let job = corpus.jobOf("looped", source: loopedExitSource, expect: loopedExpectation())
+	var jobs = Jobs.create(0)
+	for _ in 0 upto fewerThanEnough() 'few'
+		jobs.push(Job.corpus(job.clone()))
+	end 'few'
+	if corpus.planned(jobs).options.sharesLibrary then panic("sharedcorpus: a run of too few programs shares the library")
+	jobs.push(Job.corpus(job.clone()))
+	let shared = corpus.runtimeFor(jobs)
+	corpus.options.unshared = true
+	if corpus.planned(jobs).options.sharesLibrary then panic("sharedcorpus: a run given --no-shared-library shares the library")
+	var unshared = shared.clone()
+	unshared.library = Option.none
+	_ = corpus.pendingOf(unshared, job: job)
+	// With the library's source gone, whatever still compiles was compiled before.
+	if not Directory.removeTree(try FilePath.from(corpus.library) otherwise panic("sharedcorpus: the library has no path")).isEmpty() then panic("sharedcorpus: the library cannot be deleted")
+	_ = corpus.pendingOf(shared, job: job)
+	_ = corpus.pendingOf(shared, job: job)
+	if corpus.resultOf(unshared, job: job).outcome != TestOutcome.testFailed then panic("sharedcorpus: a run given --no-shared-library compiles a program with no library to read")
+	corpus.made.ended()
+end 'a run of enough programs compiles the library once, for its first and its last, and a run given --no-shared-library for each'
+
+test 'the interpreter runs the functions of the shared library, and a run that compares holds them to those of the build alone'
+	var corpus = SharedCorpus.make("interpreted")
+	let job = corpus.jobOf("looped", source: loopedExitSource, expect: loopedExpectation())
+	let shared = corpus.runtimeFor([Job.corpus(job.clone())])
+	let pending = corpus.pendingOf(shared, job: job)
+	if not pending.interprets or pending.aloneCheck != AloneCheck.compared then panic("sharedcorpus: a program on the shared library is not interpreted")
+	let interpreted = runInterpreted(pending.compiled, expect: pending.expect, pins: corpus.options.pins)
+	if interpreted.outcome != TestOutcome.testPassed then panic("sharedcorpus: {interpreted.detail}")
+	requireDiffers(corpus, shared: withoutFunctions(shared, asLowered: true), job: job, what: "the functions that the interpreter runs")
+end 'the interpreter runs the functions of the shared library, and a run that compares holds them to those of the build alone'
+
+test 'a claim about the IR of a function of the shared library is held to it, and a run that compares holds the text to that of the build alone'
+	var corpus = SharedCorpus.make("claims")
+	var expect = Expectation.new()
+	expect.irTier = true
+	expect.irClaims = ["looped calls tally[String]", "looped has 2 str"]
+	let job = corpus.jobOf("looped", source: loopedExitSource, expect: expect)
+	let shared = heldShared(corpus, job: job)
+	requireDiffers(corpus, shared: withoutFunctions(shared, asLowered: false), job: job, what: "the text of the IR")
+end 'a claim about the IR of a function of the shared library is held to it, and a run that compares holds the text to that of the build alone'
+
+test 'a sanitized build is made on a shared library of its own, and a run that compares holds it to the build alone'
+	var corpus = SharedCorpus.make("sanitized")
+	corpus.options.sanitizes = true
+	let job = corpus.jobOf("looped", source: "function main() returns ExitCode\n\tif looped(9) != strayed(9) then return 1\n\treturn 0\nend 'main'\n", expect: Expectation.new())
+	var errs = diag.ErrorList.create(0)
+	let twin = corpusRuntime(corpus.options, jobs: [Job.corpus(job.clone())], build: CorpusBuild.sanitized, errs: errs)
+	requireClean(errs, what: "the sanitized runtime of the run")
+	if not twin.library.isSome() then panic("sharedcorpus: the sanitized runtime of the run shares no library")
+	let runScratch = try Scratch.make(corpus.made.process.scratches(), store: Option.none, kind: "maxon-shared-corpus", suffix: "") otherwise panic("sharedcorpus: the scratch of a run cannot be made")
+	let exe = stagedExecutable(corpus.made.path, name: "looped", target: hostTarget())
+	let held = sanitizedProgramRun(twin, file: job.file, exe: exe, expect: job.expect, options: corpus.options, serial: 0, runScratch: runScratch)
+	let differs = sanitizedProgramRun(laidOutOtherwise(twin), file: job.file, exe: exe, expect: job.expect, options: corpus.options, serial: 0, runScratch: runScratch)
+	_ = runScratch.finish()
+	corpus.made.ended()
+	if held.outcome != TestOutcome.testPassed then panic("sharedcorpus: {held.detail}")
+	table.assertEqStr(differs.detail, expected: "the build with --sanitize: the shared build differs from the build alone: the executable", label: "what the comparison of the sanitized builds says")
+end 'a sanitized build is made on a shared library of its own, and a run that compares holds it to the build alone'
+
+test 'a run that compares holds the diagnostics of a program that is refused to those of the build alone'
+	var corpus = SharedCorpus.make("refused")
+	var expect = Expectation.new()
+	expect.errors = ["E3005"]
+	let job = corpus.jobOf("refused", source: "function main() returns ExitCode\n\tif clamped(\"text\", limit: 3) != 1 then return 1\n\treturn 0\nend 'main'\n", expect: expect)
+	let shared = heldShared(corpus, job: job)
+	// The build alone reads the library as it is now, and the shared one is of the library as it was.
+	_ = writtenBelow(FilePath.joinedSpelling(corpus.library, name: "measuring"), name: "Measuring.maxon", text: measuringSource.replace("clamped", with: "bounded"))
+	requireDiffers(corpus, shared: shared, job: job, what: "the diagnostics\n--- shared\n")
+end 'a run that compares holds the diagnostics of a program that is refused to those of the build alone'

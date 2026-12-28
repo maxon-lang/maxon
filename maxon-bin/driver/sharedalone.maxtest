@@ -215,12 +215,16 @@ test 'a program with an option no key holds, a report or IR that a shared build 
 	end 'options'
 	var lowered = shared.blankOptions()
 	lowered.keepsLowered = true
+	var text = shared.blankOptions()
+	text.keepsIrText = true
 	if compilesOnBuild(shared, options: lowered) then panic("a program that keeps the lowered IR compiles on a build that kept none")
 	var keepingBase = base.clone()
 	keepingBase.keepsLowered = true
+	keepingBase.keepsIrText = true
 	let keeping = preparedUnstaged(keepingBase)
 	if not compilesOnBuild(keeping, options: lowered) then panic("a program that keeps the lowered IR compiles on no build that kept it")
-	if not compilesOnBuild(keeping, options: shared.blankOptions()) then panic("a program that keeps no lowered IR compiles on no build that kept it")
+	if not compilesOnBuild(keeping, options: text) then panic("a program that keeps the text of its IR compiles on no build that kept what it is written of")
+	if not compilesOnBuild(keeping, options: shared.blankOptions()) then panic("a program that keeps no IR compiles on no build that kept it")
 	var tierCopy = shared.blankOptions()
 	tierCopy.home.library = Option.some(FilePath.joinedSpelling(sharing.made.path, name: "another-library"))
 	if compilesOnBuild(shared, options: tierCopy) then panic("a program with a library of its own compiles on the shared one")
@@ -289,7 +293,12 @@ test 'a run makes each shared build that enough of its cases compile on, and cou
 	var lowered = build.clone()
 	lowered.keepsLowered = true
 	keeping.push(lowered.clone())
-	if not SharedBuilds.planned(build, cases: keeping).options.keepsLowered then panic("the builds of a run that interprets keep no lowered IR")
+	var text = build.clone()
+	text.keepsIrText = true
+	keeping.push(text.clone())
+	let kept = SharedBuilds.planned(build, cases: keeping).options.clone()
+	if not kept.keepsLowered then panic("the builds of a run that interprets keep no lowered IR")
+	if not kept.keepsIrText then panic("the builds of a run with claims of the IR keep nothing that its text is written of")
 	sharing.made.ended()
 end 'a run makes each shared build that enough of its cases compile on, and counts for it no other case'
 
@@ -320,6 +329,7 @@ test 'a run makes a runtime for its images where enough link one on it, and one 
 	let cases = casesOf(image, count: imageBuildFromCases)
 	let described = switchedRuntimeOptions(corpus, cacheDir: "", tier: diag.CodeTier.build, traces: false, sanitizes: false)
 	if not SharedBuilds.planned(described, cases: cases).options.keepsCode then panic("a run for x64 Linux with debug info makes a runtime of its own and one for its images")
+	if SharedBuilds.planned(described, cases: casesOf(image, count: sharedBuildFromCases)).options.sharesLibrary then panic("images, which share no library, count towards the build of one")
 	corpus.base.debugInfo = false
 	let plain = switchedRuntimeOptions(corpus, cacheDir: "", tier: diag.CodeTier.build, traces: false, sanitizes: false)
 	if SharedBuilds.planned(plain, cases: cases).options.keepsCode then panic("a run with no debug info keeps the code of a runtime that no image links on")
@@ -340,6 +350,7 @@ test 'a run keeps the typing of its runtime where one of its tests of the runtim
 	claims.irClaims.push("main has no call")
 	let claiming = runtimeTestOptions(build, expect: claims, corpus: corpus)
 	if not claiming.keepsIrText or not SharedBuilds.planned(build, cases: [claiming.clone()]).options.keepsCode then panic("a run with a test of the runtime that claims its IR keeps no code of its runtime")
+	if SharedBuilds.planned(build, cases: [claiming.clone()]).options.keepsIrText then panic("a run with a test of the runtime that claims its IR keeps the code of its library")
 	if SharedBuilds.planned(build, cases: casesOf(build, count: sharedBuildFromCases)).options.keepsTyping then panic("a run with no test of the runtime keeps its typing")
 	for field in KeyField.allCases 'fields'
 		if SharedKey.of(typed).serves(differingIn(field, base: tested)) or SharedBuilds.planned(build, cases: [differingIn(field, base: tested)]).options.keepsTyping then panic("a test of the runtime that differs in {field.name} compiles on the run's runtime")

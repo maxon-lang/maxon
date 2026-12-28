@@ -493,15 +493,15 @@ function runsLowered(goal Goal) returns bool
 	end 'g'
 end 'runsLowered'
 
-// endsAtProgram is whether the program task is a compile's last, which a check's is: it makes no code to emit or link, and the
-// project keeps the modules' homes from it on.
+// endsAtProgram is whether the program task is a compile's last, which that of a check and of one that lowers for the interpreter is: it
+// makes no code to emit or link, and the project keeps the modules' homes from it on.
 function endsAtProgram(goal Goal) returns bool
 	return match goal 'g'
 		declared gives false
 		checked gives false
 		instances gives true
 		linted gives true
-		lowered gives false
+		lowered gives true
 		units gives false
 		executable gives false
 		image gives false
@@ -515,7 +515,7 @@ function endsInProjectTask(goal Goal) returns bool
 		checked gives false
 		instances gives true
 		linted gives true
-		lowered gives false
+		lowered gives true
 		units gives true
 		executable gives true
 		image gives true
@@ -625,8 +625,10 @@ type Run
 	var image as Option with ModelImage
 	// pending are the files the link made, which the compile's caller places once the measurements have ended (placeLinked).
 	var pending as Option with backend.PendingDelivery
-	// irText is the text of the IR that the program stage kept, when the options keep it (Options.keepsIrText).
+	// irText is the text of the IR that the program stage kept, when the options keep it (Options.keepsIrText), and interpreted the
+	// functions that the interpreter runs, of a compile that keeps them (keepsInterpreted).
 	var irText as String
+	var interpreted as opt.LoweredLists
 	// products are those of the modules of a compile whose goal is the units, by slot, which the programs compiled after it read of
 	// them (Ready.products).
 	var products as KnownProducts
@@ -647,7 +649,9 @@ type Run
 		end 'slots'
 		var scannedTexts as Array with project.SourceFileList
 		scannedTexts = Array.create(0)
-		return Run{compile: compile, graph: graph, work: work, homeOut: Placed.filled(slots, value: false), scannedTexts: scannedTexts, outcomes: Array.create(0), started: Outcome.none(), states: TaskStates.create(0), errors: ErrorLists.create(0), earlierErrors: 0, entryPlan: plan, checksStarted: false, checked: check.Checked.none(), generates: false, timings: Timings.off(), timed: TimingReports.create(0), made: backend.UnitList.create(0), scheduled: false, startsHostProcess: false, code: LinkedCode.none(), image: Option.none, pending: Option.none, irText: "", products: KnownProducts.create(0), effects: opt.ModuleEffectsList.create(0), reached: Option.none}
+		var noLists as opt.LoweredLists
+		noLists = Array.create(0)
+		return Run{compile: compile, graph: graph, work: work, homeOut: Placed.filled(slots, value: false), scannedTexts: scannedTexts, outcomes: Array.create(0), started: Outcome.none(), states: TaskStates.create(0), errors: ErrorLists.create(0), earlierErrors: 0, entryPlan: plan, checksStarted: false, checked: check.Checked.none(), generates: false, timings: Timings.off(), timed: TimingReports.create(0), made: backend.UnitList.create(0), scheduled: false, startsHostProcess: false, code: LinkedCode.none(), image: Option.none, pending: Option.none, irText: "", interpreted: noLists, products: KnownProducts.create(0), effects: opt.ModuleEffectsList.create(0), reached: Option.none}
 	end 'make'
 
 	// doneAgain is whether a module of the run has it done again (ModuleWork.doneAgain), so that it linked nothing.
@@ -662,15 +666,8 @@ type Run
 	// lowered of a compile that keeps it or that makes no code.
 	function generated(mutates self) returns Generated
 		if not generates then return Generated.nothing()
-		var modules = backend.FunctionLists.create(0)
-		for slot in 0 upto work.count() 'modules'
-			if compile.options.keepsLowered or not makesCode(compile.goal) 'ir'
-				modules.push(takeWorkFunctions(work.get(slot), kept: compile.options.keepsLowered))
-			end 'ir' else 'compiled'
-				return Generated.linkedOnly(scheduled, startsHostProcess: startsHostProcess, code: code.clone(), irText: exchange(irText, value: ""))
-			end 'compiled'
-		end 'modules'
-		var linked = Generated.make(checked.entry, modules: modules, scheduled: scheduled, startsHostProcess: startsHostProcess, irText: exchange(irText, value: ""))
+		if makesCode(compile.goal) and not compile.options.keepsLowered then return Generated.linkedOnly(scheduled, startsHostProcess: startsHostProcess, code: code.clone(), irText: exchange(irText, value: ""))
+		var linked = Generated.make(checked.entry, modules: interpreted.clone(), scheduled: scheduled, startsHostProcess: startsHostProcess, irText: exchange(irText, value: ""))
 		linked.code = code.clone()
 		return linked
 	end 'generated'
@@ -836,14 +833,6 @@ function runStages(mutates p ast.Project, from Stage, memory project.SourceFiles
 	endCheck(run)
 	return run
 end 'runStages'
-
-// takeWorkFunctions takes the kept or lowered IR functions out of an optional ModuleWork.
-function takeWorkFunctions(mutates entry Option with ModuleWork, kept bool) returns ir.IrFunctionList
-	return match entry 'held'
-		some(mutates w) gives exchange(w.kept, value: ir.IrFunctionList.create(0)) if kept else exchange(w.lowered, value: ir.IrFunctionList.create(0))
-		none gives ir.IrFunctionList.create(0)
-	end 'held'
-end 'takeWorkFunctions'
 
 // isWorkDoneAgain is whether an optional ModuleWork has doneAgain set.
 function isWorkDoneAgain(entry Option with ModuleWork) returns bool
@@ -1054,7 +1043,7 @@ end 'projectStageOf'
 // order decided and adds the tasks of the check and of what the goal makes after it. A run asks no recheck, so no module is
 // kept with its tasks and none has an order part to change.
 function orderModules(mutates run Run, known Known, earlier diag.ErrorList, mutates errs diag.ErrorList)
-	match consumes orderTask(run.compile, known: known, broken: brokenModules(run.graph, found: run.errors, earlier: earlier), errs: errs) 'ordered'
+	match consumes orderTask(run.compile, known: known, tasks: run.graph, found: run.errors, earlier: earlier, errs: errs) 'ordered'
 		some(ordered) then startChecks(run, ordered: ordered)
 		none then return
 	end 'ordered'
@@ -1084,6 +1073,7 @@ end 'startChecks'
 function programTask(mutates run Run, mutates p ast.Project, known Known, failedBefore bool, mutates errs diag.ErrorList)
 	putHomes(run, p: p)
 	run.irText = holdProgram(run.compile, p: p, known: known, reached: run.reached, failedBefore: failedBefore, errs: errs)
+	if run.compile.goal != Goal.units and keepsInterpreted(run.compile) and not failedBefore then run.interpreted = interpretedModules(run.compile, p: p, known: known, reached: run.reached)
 	if run.compile.goal == Goal.units then run.products = known.products()
 	if run.compile.goal == Goal.units and run.compile.options.checksTier(diag.CodeTier.lint) then run.effects = effectsOf(known)
 	if not endsAtProgram(run.compile.goal) then takeHomes(run, p: p)

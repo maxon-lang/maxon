@@ -331,10 +331,11 @@ end 'runtimeFor'
 // made of, where their compile checked the lint tier, which the lint's verdicts on the program's discarded results read (judgeLint).
 type Ready
 	var units as frozen with backend.UnitList
-	// products are by module: of a module of the library what the inline of a program that names it reads, and the words and the names
-	// that the program's reach reads, with none of its code (Product.restored); of the runtime, whose leaves no program takes, its code
-	// and verdicts where its compile made the reports of every function (freshReports) or keeps its code (Options.keepsCode), and the facts
-	// that the checks of its tests' code ask (runtimeFacts) where it keeps its typing too. They are none where neither has any.
+	// products are by module: of a module of the library what the inline of a program that names it reads, the words and the names
+	// that the program's reach reads, and what its compile kept besides for those programs (KeptParts); of the runtime, whose leaves no
+	// program takes, its code and verdicts where its compile made the reports of every function (freshReports) or kept its code, and the
+	// facts that the checks of its tests' code ask (runtimeFacts) where it kept its typing. One with none of its code says so
+	// (Product.restored). They are none where neither has any.
 	var products as KnownProducts
 	// libraryWords are the names of the words of every module of the library among products (libraryWords).
 	var libraryWords as frozen with WordSet
@@ -364,9 +365,9 @@ type Ready
 		return freeze(Ready{units: share(units), products: products.clone(), libraryWords: share(libraryWords), effects: share(effects), reads: reads.clone(), timed: TimingReports.create(0)})
 	end 'printed'
 
-	// takeLibrary adds to the products, those of the runtime, compiled, those of the modules that the compile of the library made: the
-	// modules of p from first on, whose files' text memory holds.
-	function takeLibrary(mutates self, p ast.Project, first Count, compiled KnownProducts, consumes memory frozen with project.SourceFiles)
+	// takeLibrary adds to the products, those of the runtime, compiled, those of the modules that the compile of the library made, each with
+	// its code where keepsCode: the modules of p from first on, whose files' text memory holds.
+	function takeLibrary(mutates self, p ast.Project, first Count, compiled KnownProducts, keepsCode bool, consumes memory frozen with project.SourceFiles)
 		var ofLibrary = Placed.create(0)
 		for m in 0 upto p.moduleCount() 'modules'
 			ofLibrary.push(m >= first)
@@ -383,7 +384,7 @@ type Ready
 			for word in scan.words 'words'
 				addWord(words, word: project.nameOfWord(word))
 			end 'words'
-			var product = ofModule.readied(p.moduleAt(scan.module.place).id, keepsCode: false)
+			var product = ofModule.readied(p.moduleAt(scan.module.place).id, keepsCode: keepsCode)
 			product.takeScan(scan)
 			made.push(freeze(product))
 		end 'library'
@@ -607,15 +608,17 @@ type LibraryBuild
 		if errs.count() > 0 then return Option.none
 		var units = thaw(runtimeReady.units)
 		units.append(exchange(run.made, value: backend.UnitList.create(0)))
+		let key = SharedKey.of(libraryOptions)
 		var ready = Ready.make(backend.freezeUnits(units), products: runtimeReady.products.clone())
-		ready.takeLibrary(p, first: first, compiled: run.products, memory: freeze(memory))
+		ready.takeLibrary(p, first: first, compiled: run.products, keepsCode: key.kept.libraryCode, memory: freeze(memory))
 		ready.effects = freeze(opt.SettledEffects.of(run.effects))
 		var writesStreamNames = false
 		for m in first upto p.moduleCount() 'named'
 			if not p.resolutionAt(m).debugStreamNames.isEmpty() then writesStreamNames = true
 		end 'named'
+		ast.indexShapes(p)
 		ast.freezePrefix(p)
-		return Option.some(LibraryBuild{module: module.clone(), p: freeze(p), ready: freeze(ready), key: SharedKey.of(libraryOptions), writesStreamNames: writesStreamNames})
+		return Option.some(LibraryBuild{module: module.clone(), p: freeze(p), ready: freeze(ready), key: key, writesStreamNames: writesStreamNames})
 	end 'prepare'
 end 'LibraryBuild'
 
@@ -656,33 +659,52 @@ function libraryOptionsOf(options Options) returns Options
 	carryCompileKeys(libraryOptions, from: options)
 	libraryOptions.keepsLowered = options.keepsLowered
 	libraryOptions.keepsTyping = options.keepsTyping
+	libraryOptions.keepsIrText = options.keepsIrText
 	libraryOptions.holdsTests = options.holdsTests
 	return libraryOptions
 end 'libraryOptionsOf'
 
+// KeptParts are what a build keeps of its modules beside their units and what an inline reads, for the programs that ask it of the build
+// they compile on: of the library's the functions as lowered, which the interpreter runs (Options.keepsLowered), and the code, which the
+// text of a program's IR is written of (Options.keepsIrText); and of the runtime's the declarations and the typing, which a test of the
+// runtime names (Options.keepsTyping), and the code, which an image for the machine model holds and the text of such a test's IR is
+// written of (Options.keepsCode, runtimeNeedsOf). They are apart since each takes memory that a program that asks for another does not
+// need.
+type KeptParts
+	var libraryLowered as bool
+	var libraryCode as bool
+	var runtimeTyping as bool
+	var runtimeCode as bool
+
+	static function of(options Options) returns KeptParts
+		return KeptParts{libraryLowered: options.keepsLowered, libraryCode: options.keepsIrText, runtimeTyping: options.keepsTyping, runtimeCode: options.keepsCode}
+	end 'of'
+
+	// covers is whether a build that keeps these gives a program what it asks.
+	function covers(asked KeptParts) returns bool
+		return (libraryLowered or not asked.libraryLowered) and (libraryCode or not asked.libraryCode) and (runtimeTyping or not asked.runtimeTyping) and (runtimeCode or not asked.runtimeCode)
+	end 'covers'
+end 'KeptParts'
+
 // SharedKey is what a compile must agree in with a shared build to compile on it: the build's compile key, the home whose
-// runtime and library it was made of, and whether it keeps the IR as lowered of its library and the typing and the code of its runtime.
+// runtime and library it was made of, and what it keeps of its modules besides.
 type SharedKey
 	var inputs as CompileKeyInputs
 	var home as ast.Home
-	var keepsLowered as bool
-	var keepsTyping as bool
-	var keepsCode as bool
+	var kept as KeptParts
 
 	// of is the key of the build whose library is compiled with the options library (libraryOptionsOf), or of the runtime alone that is
 	// prepared with them.
 	static function of(library Options) returns SharedKey
-		return SharedKey{inputs: CompileKeyInputs.make(library, target: library.target, runtime: KeyedRuntime.compiled), home: library.home.clone(), keepsLowered: library.keepsLowered, keepsTyping: library.keepsTyping, keepsCode: library.keepsCode}
+		return SharedKey{inputs: CompileKeyInputs.make(library, target: library.target, runtime: KeyedRuntime.compiled), home: library.home.clone(), kept: KeptParts.of(library)}
 	end 'of'
 
 	// serves is whether a program compiled with program compiles on the build: the one predicate of sharing. A build holds of its
-	// modules what a program links and inlines, made with no option that no key holds and with no report: it gives no IR text, as
-	// it keeps no code of the library (Ready.products), their IR as lowered only where it kept it, and the runtime's typing, which a test
-	// of the runtime names, and code, which an image for the machine model holds, only where it kept those. A program on it links the build's runtime, which is the one its own home names where the
+	// modules what a program links and inlines, made with no option that no key holds and with no report, and what else a program asks
+	// for only where it kept that (KeptParts). A program on it links the build's runtime, which is the one its own home names where the
 	// two name one runtime, and a tier copy of its own is another home.
 	function serves(program Options) returns bool
-		if refusesCache(program) or freshReports(program) or program.keepsIrText then return false
-		if (program.keepsLowered and not keepsLowered) or (program.keepsTyping and not keepsTyping) or (program.keepsCode and not keepsCode) then return false
+		if refusesCache(program) or freshReports(program) or not kept.covers(KeptParts.of(program)) then return false
 		if not sameTier(program.home.runtime, other: home.runtime) or not sameTier(program.home.library, other: home.library) then return false
 		return inputs.serves(CompileKeyInputs.make(program, target: program.target, runtime: inputs.runtime.clone()))
 	end 'serves'
@@ -732,9 +754,9 @@ type SharedBuilds
 
 	// planned is the builds of a run that prepares its runtime with options, for the cases whose compiles are given each of
 	// cases: the plain build where at least sharedBuildFromCases of them compile on it (SharedKey.serves), and a module's where
-	// at least sharedStagedBuildFromCases do; each keeps the IR as lowered where one of them does, the runtime, which the run prepares
-	// in any case, its typing where one is a test of it, and its code where one of those keeps the text of its IR or at least imageBuildFromCases of
-	// them link an image on it. A run that compares builds
+	// at least sharedStagedBuildFromCases do. Each keeps what one of those cases asks of its library, and the runtime, which the run
+	// prepares in any case, what one of its tests asks of it: its typing, and its code where the test keeps the text of its IR or where at
+	// least imageBuildFromCases of them link an image on it (KeptParts). A run that compares builds
 	// (compares) makes each for one case: it would otherwise compare nothing of a run of few, and pass.
 	static function planned(options Options, cases CaseOptions, compares bool = false) returns SharedBuilds
 		let plainFrom = 1 as Count if compares else sharedBuildFromCases
@@ -748,8 +770,13 @@ type SharedBuilds
 		var texts = 0 as Count
 		var images = 0 as Count
 		for program in cases 'keeps'
-			if program.keepsLowered then build.keepsLowered = true
-			if not program.keepsTyping or not runtimeKey.serves(runtimeNeedsOf(program)) then continue 'keeps'
+			// What a test of the runtime asks is of the runtime, and no reason for a library to keep more.
+			if not program.keepsTyping 'program'
+				if program.keepsLowered then build.keepsLowered = true
+				if program.keepsIrText then build.keepsIrText = true
+				continue 'keeps'
+			end 'program'
+			if not runtimeKey.serves(runtimeNeedsOf(program)) then continue 'keeps'
 			if program.keepsIrText 'text'
 				texts = table.successor(texts)
 			end 'text' else if program.keepsCode 'image'
@@ -891,12 +918,12 @@ end 'copyOfProject'
 let runtimeModule = 0 as diag.ModuleID
 
 // Generated is what the generate stage lowered, which a compile that makes an executable links and which the interpreter runs
-// as it is: the modules' functions, in the order the check visited the modules, and main; and whether the executable that
+// as it is: the functions of the modules that the program reaches, in output order (interpretedModules), and main; and whether the executable that
 // the compile linked runs the scheduler, whether it starts a process of the host (runDeadlineMs), and what the link says of
 // its code.
 type Generated
 	var entry as ast.FuncID
-	var modules as backend.FunctionLists
+	var modules as opt.LoweredLists
 	var scheduled as bool
 	var startsHostProcess as bool
 	var code as LinkedCode
@@ -907,18 +934,20 @@ type Generated
 	// met is what the compile met of files of tests.
 	var met as MetTests
 
-	static function make(entry ast.FuncID, consumes modules backend.FunctionLists, scheduled bool, startsHostProcess bool, consumes irText String) returns Generated
+	static function make(entry ast.FuncID, consumes modules opt.LoweredLists, scheduled bool, startsHostProcess bool, consumes irText String) returns Generated
 		return Generated{entry: entry, modules: modules, scheduled: scheduled, startsHostProcess: startsHostProcess, code: LinkedCode.none(), irText: irText, targetReads: ast.TargetReads.none(), met: MetTests.none()}
 	end 'make'
 
 	static function nothing() returns Generated
-		return Generated.make(ast.noFunc, modules: backend.FunctionLists.create(0), scheduled: false, startsHostProcess: false, irText: "")
+		return Generated.linkedOnly(false, startsHostProcess: false, code: LinkedCode.none(), irText: "")
 	end 'nothing'
 
 	// linkedOnly is what a compile that kept no IR but linked an executable generated: what the link found of it and the IR's
 	// text, which a compile keeps apart from the IR (Options.keepsIrText).
 	static function linkedOnly(scheduled bool, startsHostProcess bool, consumes code LinkedCode, consumes irText String) returns Generated
-		var made = Generated.make(ast.noFunc, modules: backend.FunctionLists.create(0), scheduled: scheduled, startsHostProcess: startsHostProcess, irText: irText)
+		var none as opt.LoweredLists
+		none = Array.create(0)
+		var made = Generated.make(ast.noFunc, modules: none, scheduled: scheduled, startsHostProcess: startsHostProcess, irText: irText)
 		made.code = code
 		return made
 	end 'linkedOnly'
@@ -1307,11 +1336,15 @@ end 'stageDiscovered'
 
 // stageByOptions stages the program's modules from first on in the library where options ask it (Options.stagesInLibrary): the
 // input of a source at no path of a test of the library, a spec case or a generated program. A test of the library is staged by
-// its discovery (project.tierOf), and options that stage it again are a caller's error.
+// its discovery (project.tierOf), and options that say where, by which its shared build is chosen (SharedRuntime.buildFor), say that place.
 function stageByOptions(mutates p ast.Project, first Count, options Options, memory project.SourceFiles, mutates errs diag.ErrorList)
+	var stagedAlready = false
 	for m in first upto p.moduleCount() 'staged'
-		if p.moduleAt(m).tier.stagedInLibrary then panic("driver: a test of the library, which its discovery stages, is staged again by its options")
+		if not p.moduleAt(m).tier.stagedInLibrary then continue 'staged'
+		if p.moduleAt(m).tier.stagedModule != options.stagedModule then panic("driver: a test of the library, which its discovery stages in '{p.moduleAt(m).tier.stagedModule}', is staged by its options in '{options.stagedModule}'")
+		stagedAlready = true
 	end 'staged'
+	if stagedAlready then return
 	var walk = project.Walk.new()
 	project.stageInLibrary(p, first: first, module: options.stagedModule, memory: memory, walk: walk, errs: errs)
 end 'stageByOptions'
