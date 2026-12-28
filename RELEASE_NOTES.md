@@ -858,6 +858,12 @@ release's version as its heading when the release is cut.
   Fix: match the `Reading` itself and do not decide by the system: another process's peak and every `peakCommit` stay
   `unsupported` there.
 
+- `CappedRetention` keeps the first lines in a quarter of its cap and the last lines in the rest, where 0.7.0 kept the
+  first lines alone. What `take()` leaves out is said between the two as `(<n> lines omitted)`, where 0.7.0 ended the
+  text with `(<n> further lines omitted)`.
+  Fix: where a program compares or reads the text of `take()`, expect the new line and the lines that follow it. `<n>`
+  counts the whole lines left out, and `(part of a line omitted)` stands where there is none.
+
 #### Parsing text
 
 - `float.bitsFromText(text)` returns `FullRangeInt` and throws `ParseError` (`ParseError.invalidFormat` for malformed

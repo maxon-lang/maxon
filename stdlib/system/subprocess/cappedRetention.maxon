@@ -1,30 +1,136 @@
 let RetainedLineEnd = "\n"
 
-typealias OmittedLines = int(0 to u64.max)
+let RetainedLineFeed = 10 as Byte
 
+// The head is one part in this many of the cap, and the tail the rest.
+let CapPartsPerHead = 4
+
+typealias LineTally = int(0 to u64.max)
+
+typealias LostByte = core.Option with Byte
+
+/// The text of a line stream kept within a byte cap: its first lines in a quarter of the cap and its last lines in the
+/// rest, with the count of the whole lines between them that are left out.
 public type CappedRetention
-	let capBytes as Count
-	var retained as String
-	var omitted as OmittedLines
+	let headCap as Count
+	let tailCap as Count
+	// The first bytes of the stream, at most headCap.
+	var head as ByteArray
+	// The last bytes of the stream past the head, at most tailCap: a ring whose oldest byte is at oldest.
+	var ring as ByteArray
+	var oldest as Count
+	var lineEnds as LineTally
+	// The last byte that left the ring, none while every byte is held.
+	var lost as LostByte
 
 	public static function create(capBytes Count) returns CappedRetention
-		return Self{capBytes: capBytes, retained: "", omitted: 0}
+		let headCap = (capBytes / CapPartsPerHead) as Count
+		let tailCap = try (capBytes - headCap) as Count otherwise panic("CappedRetention.create: the head is a part of the cap")
+		return Self{headCap: headCap, tailCap: tailCap, head: ByteArray.create(0), ring: ByteArray.create(0), oldest: 0, lineEnds: 0, lost: LostByte.none}
 	end 'create'
 
 	public function keep(mutates self, line String)
-		let room = try self.capBytes - self.retained.byteLength() otherwise panic("CappedRetention.keep: the retained text never passes the cap")
-		if self.omitted > 0 or line.byteLength() >= room 'full'
-			self.omitted = try self.omitted + 1 otherwise panic("CappedRetention.keep: more omitted lines than a word counts")
-			return
-		end 'full'
-		self.retained = "{self.retained}{line}{RetainedLineEnd}"
+		for byte in line.bytes() 'eachByte'
+			self.add(byte)
+		end 'eachByte'
+		self.add(RetainedLineFeed)
 	end 'keep'
 
 	public function take(mutates self) returns String
-		let text = exchange(self.retained, value: "")
-		let dropped = self.omitted
-		self.omitted = 0
-		if dropped == 0 then return text
-		return "{text}({dropped} further lines omitted){RetainedLineEnd}"
+		var first = exchange(self.head, value: ByteArray.create(0))
+		let last = exchange(self.ring, value: ByteArray.create(0))
+		let tail = unrolled(last, oldest: self.oldest)
+		let lines = self.lineEnds
+		let lostLast = exchange(self.lost, value: LostByte.none)
+		self.oldest = 0
+		self.lineEnds = 0
+		match lostLast 'lost'
+			some(before) then return withLinesOmitted(first, tail: tail, before: before, lines: lines)
+			none then first.append(tail)
+		end 'lost'
+		return String.from(first)
 	end 'take'
+
+	function add(mutates self, byte Byte)
+		if byte == RetainedLineFeed then self.lineEnds = try self.lineEnds + 1 otherwise panic("CappedRetention.add: more lines than a word counts")
+		if self.head.count() < self.headCap 'heading'
+			self.head.push(byte)
+			return
+		end 'heading'
+		if self.ring.count() < self.tailCap 'filling'
+			self.ring.push(byte)
+			return
+		end 'filling'
+		if self.tailCap == 0 'noTail'
+			self.lost = LostByte.some(byte)
+			return
+		end 'noTail'
+		self.lost = LostByte.some(try self.ring.get(self.oldest) otherwise panic("CappedRetention.add: the oldest byte is in the ring"))
+		try self.ring.set(self.oldest, value: byte) otherwise panic("CappedRetention.add: the oldest byte is in the ring")
+		self.oldest = try ((self.oldest + 1) mod self.tailCap) as Count otherwise panic("CappedRetention.add: a place in the ring is a count")
+	end 'add'
 end 'CappedRetention'
+
+// unrolled is the ring's bytes in the order they were written.
+function unrolled(consumes ring ByteArray, oldest Count) returns ByteArray
+	if oldest == 0 then return ring
+	var bytes = bytesBetween(ring, from: oldest, upTo: ring.count())
+	bytes.append(bytesBetween(ring, from: 0, upTo: oldest))
+	return bytes
+end 'unrolled'
+
+function bytesBetween(bytes ByteArray, from Count, upTo Count) returns ByteArray
+	return try bytes.slice(from, endIndex: upTo).toArray() otherwise panic("CappedRetention: a cut is inside what is held")
+end 'bytesBetween'
+
+// withLinesOmitted is the text of a stream that lost bytes between its head and its tail: each end is cut to whole lines, or
+// after a whole character where one line is longer than the end, and the lines of which neither holds anything are counted.
+function withLinesOmitted(head ByteArray, tail ByteArray, before Byte, lines LineTally) returns String
+	let kept = bytesBetween(head, from: 0, upTo: headEnd(head))
+	let rest = bytesBetween(tail, from: tailStart(tail, before: before), upTo: tail.count())
+	var text = String.from(kept)
+	let endsInLine = not text.isEmpty() and not text.endsWith(RetainedLineEnd)
+	var omitted = try lines - lineEndsIn(kept) - lineEndsIn(rest) otherwise panic("CappedRetention: the ends hold no more lines than the stream")
+	// A head that ends within a line holds a part of the first line whose end is lost.
+	if endsInLine and omitted > 0 then omitted = omitted - 1
+	if endsInLine then text = "{text}{RetainedLineEnd}"
+	let leftOut = "part of a line" if omitted == 0 else "{omitted} lines"
+	return "{text}({leftOut} omitted){RetainedLineEnd}{String.from(rest)}"
+end 'withLinesOmitted'
+
+function lineEndsIn(bytes ByteArray) returns LineTally
+	var ends = 0 as LineTally
+	for byte in bytes 'eachByte'
+		if byte == RetainedLineFeed then ends = try ends + 1 otherwise panic("CappedRetention: more lines than a word counts")
+	end 'eachByte'
+	return ends
+end 'lineEndsIn'
+
+// headEnd is where the head is cut: after its last line, and in a first line longer than the head after its last whole
+// character.
+function headEnd(head ByteArray) returns Count
+	var at = head.count()
+	while at > 0 'seekingLineEnd'
+		let byte = try head.get(at - 1) otherwise panic("CappedRetention.headEnd: the place is inside the head")
+		if byte == RetainedLineFeed then return at
+		at = at - 1
+	end 'seekingLineEnd'
+	return wholeCharactersEnd(head)
+end 'headEnd'
+
+// tailStart is where the tail begins, before being the byte ahead of it: at its first line, and within a line longer than
+// the tail at its first whole character. A tail that would hold only that line's end holds nothing of it.
+function tailStart(tail ByteArray, before Byte) returns Count
+	if before == RetainedLineFeed then return 0
+	var at = 0 as Count
+	while at + 1 < tail.count() 'seekingLineEnd'
+		if tail.get(at) == RetainedLineFeed then return at + 1
+		at = at + 1
+	end 'seekingLineEnd'
+	var start = 0 as Count
+	while start + 1 < Utf8WidestCharacter and start < tail.count() 'continuing'
+		if not json.utf8IsContinuation(tail.get(start)) then break
+		start = start + 1
+	end 'continuing'
+	return tail.count() if start + 1 >= tail.count() else start
+end 'tailStart'

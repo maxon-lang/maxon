@@ -1,9 +1,20 @@
+// A cap of 16 gives its first 4 bytes to the head and the last 12 to the tail.
 let SmallCap = 16
+
+let ManyLines = 100000
 
 function show(what String, mutates retention CappedRetention)
 	let taken = retention.take()
 	print("{what}: <{taken.replace("\n", with: "|")}>\n")
 end 'show'
+
+function kept(what String, cap Count, lines StringArray)
+	var retention = CappedRetention.create(cap)
+	for line in lines 'eachLine'
+		retention.keep(line)
+	end 'eachLine'
+	show(what, retention: retention)
+end 'kept'
 
 function main() returns ExitCode
 	var retention = CappedRetention.create(SmallCap)
@@ -12,24 +23,51 @@ function main() returns ExitCode
 	retention.keep("two")
 	show("two short lines", retention: retention)
 	show("taken already", retention: retention)
-	retention.keep("abcdefghijklmno")
-	show("a line that fills the cap exactly", retention: retention)
-	retention.keep("abcdefghijklmnop")
-	show("a line past the cap", retention: retention)
-	retention.keep("first")
-	retention.keep("second")
-	retention.keep("third")
-	retention.keep("x")
-	show("a line that would fit after one past the cap", retention: retention)
+	kept("lines that fill the cap exactly", cap: SmallCap, lines: ["abcdefg", "hijklmn"])
+	kept("one line that fills the cap exactly", cap: SmallCap, lines: ["abcdefghijklmno"])
+	kept("one byte past the cap", cap: SmallCap, lines: ["abcdefghijklmnop"])
+	kept("a tail that starts with a line", cap: SmallCap, lines: ["aaa", "bbb", "ccc", "ddd", "eee"])
+	kept("a head that ends with a line", cap: SmallCap, lines: ["ab", "cdefghijkl", "mnop", "qrst"])
+	kept("a long line among short ones", cap: SmallCap, lines: ["one", "abcdefghijklmnopqrstuvwxyz", "two"])
+	kept("a long first line", cap: SmallCap, lines: ["abcdefghijklmnopqrstuvwxyz", "x"])
+	kept("a long last line", cap: SmallCap, lines: ["one", "panic: abcdefghijklmnop"])
+	kept("characters cut at both edges", cap: SmallCap, lines: ["abc€defgh€123456789"])
+	kept("less than a character left for the tail", cap: 4, lines: ["a😀"])
+	kept("a cap smaller than the message", cap: 1, lines: ["abc"])
+	kept("no cap", cap: 0, lines: ["abc", "def"])
+	kept("an empty line that fits", cap: 1, lines: [""])
+	kept("an empty line that is left out", cap: 1, lines: ["", ""])
+	for line in 0 upto ManyLines 'eachLine'
+		retention.keep("{line}")
+	end 'eachLine'
+	show("a great many lines", retention: retention)
 	retention.keep("after")
 	show("a take starts again", retention: retention)
+	var lines = CappedRetention.create(40)
+	for line in 1 to 100 'eachNumbered'
+		lines.keep("line {line}")
+	end 'eachNumbered'
+	show("the first and the last lines", retention: lines)
 	return 0
 end 'main'
 
 //> nothing kept: <>
 //> two short lines: <one|two|>
 //> taken already: <>
-//> a line that fills the cap exactly: <abcdefghijklmno|>
-//> a line past the cap: <(1 further lines omitted)|>
-//> a line that would fit after one past the cap: <first|second|(2 further lines omitted)|>
+//> lines that fill the cap exactly: <abcdefg|hijklmn|>
+//> one line that fills the cap exactly: <abcdefghijklmno|>
+//> one byte past the cap: <abcd|(part of a line omitted)|fghijklmnop|>
+//> a tail that starts with a line: <aaa|(1 lines omitted)|ccc|ddd|eee|>
+//> a head that ends with a line: <ab|(1 lines omitted)|mnop|qrst|>
+//> a long line among short ones: <one|(1 lines omitted)|two|>
+//> a long first line: <abcd|(part of a line omitted)|x|>
+//> a long last line: <one|(part of a line omitted)|fghijklmnop|>
+//> characters cut at both edges: <abc|(part of a line omitted)|123456789|>
+//> less than a character left for the tail: <a|(part of a line omitted)|>
+//> a cap smaller than the message: <(1 lines omitted)|>
+//> no cap: <(2 lines omitted)|>
+//> an empty line that fits: <|>
+//> an empty line that is left out: <(1 lines omitted)||>
+//> a great many lines: <0|1|(99996 lines omitted)|99998|99999|>
 //> a take starts again: <after|>
+//> the first and the last lines: <line 1|(96 lines omitted)|line 98|line 99|line 100|>

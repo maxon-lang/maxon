@@ -4851,14 +4851,18 @@ What hears a pump's lines.
 
 ### CappedRetention
 
-The text of a line stream kept within a byte cap: `keep(line)` retains a line and its newline while they fit, and counts every line
-from the first one that does not fit, which it drops.
+The text of a line stream kept within a byte cap, so that both how it began and how it ended are kept, such as a
+program's error output and the report of its panic. While the lines and their newlines fit the cap, all of them are
+kept. Once they do not, the first lines are kept in a quarter of the cap and the last lines in the rest, and `take()`
+says `(<n> lines omitted)` between them, `<n>` being the whole lines left out. Each end holds whole lines, but for a line
+longer than that end, which is cut there between two characters and is not counted in `<n>`, so `<n>` is 0 where no other
+line is left out. The line that counts them is beyond the cap.
 
 | Member | Returns | Description |
 |--------|---------|-------------|
 | `CappedRetention.create(capBytes Count)` | `CappedRetention` | An empty retention that holds at most `capBytes` bytes. |
-| `keep(line String)` | — | Retains `line` and a newline, or counts it as omitted once a line has not fit. |
-| `take()` | `String` | The retained text, followed by a line `(<n> further lines omitted)` when any were dropped, and the retention is empty again. |
+| `keep(line String)` | — | Adds `line` and a newline. |
+| `take()` | `String` | The text kept since the last `take()`, with the line `(<n> lines omitted)`, or `(part of a line omitted)`, where any of it is left out, and the retention is empty again. |
 
 ### WaitRefusal
 
