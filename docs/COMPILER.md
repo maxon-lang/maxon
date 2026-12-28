@@ -9447,7 +9447,8 @@ same routines and the same image.
   - **What a signal breaks off** needs no knob. A timed futex wait that goes on after a signal with no handler reads its word again and
     fails with `EAGAIN` where the word changed. A sleep fails with `EINTR` where the signal is pending before the last instant its timer
     may fire at, a thread's timer slack of 50 µs past its end, so one of no time too. A write of a pipe or a socket that has moved a part gives the
-    count of it, whatever the signal's action says. A `connect` that a signal breaks off goes on without its caller, and the next one waits for it. A poll that lets a pending signal through fails with `EINTR`, where it finds nothing, though its time be 0.
+    count of it, whatever the signal's action says. It does so by the rate of the short transfers too, with no signal that the program sees, as on
+    Linux where the process is stopped and goes on, or is frozen, whatever its threads block: a program writes the rest itself. A `connect` that a signal breaks off goes on without its caller, and the next one waits for it. A poll that lets a pending signal through fails with `EINTR`, where it finds nothing, though its time be 0.
 - **The store buffers** (`storebuffer.maxon`). The model's x64 is x86-TSO: a store sits in the buffer of its processor before the other
   processors see it, so a thread may store a word, load another and see the old value there while the thread that stored that one sees
   the old value of the first. A `__Raw.storeRelease` is a plain `mov` on x64 and is what the model holds so; what publishes a word and then
