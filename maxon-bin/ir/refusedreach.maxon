@@ -1,0 +1,133 @@
+// RefusedReach answers, for one module's search of the bodies that are sound to lower, whether a type that code of a module
+// holds reaches one that the check refused (ast.Typing.refusedTypes). The answers rest on the types, the refused ones and what
+// a module sees of the others, none of which changes once the checks that the search's module waited on have ended, so each
+// is found once.
+type RefusedReach
+	// views are found by the module's type slot (ast.moduleSlot), through places.
+	var views as ViewReaches
+	var places as table.IntMap with Count
+	var anyNoted as Option with bool
+
+	static function new() returns RefusedReach
+		return RefusedReach{views: ViewReaches.create(0), places: table.IntMap.new(), anyNoted: Option.none}
+	end 'new'
+
+	function reaches(mutates self, p ast.Project, ms ast.ModuleState, module diag.ModuleID, t ast.TypeID) returns bool
+		if t == ast.noType or not self.notesRefused(p) then return false
+		let at = self.viewOf(p, ms: ms, module: module)
+		return (try views.get(at) otherwise panic("ir: the view of a module that has a place is not held")).reaches(p, ms: ms, t: t)
+	end 'reaches'
+
+	// notesRefused is whether any module notes a refused type: where none does, no type reaches one.
+	function notesRefused(mutates self, p ast.Project) returns bool
+		if not anyNoted.isSome() then anyNoted = Option.some(someModuleNotesRefused(p))
+		return match anyNoted 'asked'
+			some(noted) gives noted
+			none gives panic("ir: the modules were not asked for their refused types")
+		end 'asked'
+	end 'notesRefused'
+
+	function viewOf(mutates self, p ast.Project, ms ast.ModuleState, module diag.ModuleID) returns Count
+		let key = ast.moduleSlot(module)
+		var slot as Count
+		if places.find(key, slot: slot) then return places.valueAt(slot)
+		let at = views.count()
+		views.push(ViewReach.make(module, sources: ast.extensionSources(p, ms: ms, from: module)))
+		places.insert(key, value: at)
+		return at
+	end 'viewOf'
+end 'RefusedReach'
+
+// ViewReach is what RefusedReach holds for the code of one module, since what an extension adds is seen from a module and what
+// is found for one does not answer for another: the extensions it sees, and by type whether it reaches a refused one, for the
+// types whose answer is proven.
+type ViewReach
+	let module as diag.ModuleID
+	let sources as ast.ExtensionSources
+	var found as ast.TypeFlagMap
+
+	static function make(module diag.ModuleID, consumes sources ast.ExtensionSources) returns ViewReach
+		return ViewReach{module: module, sources: sources, found: ast.TypeFlagMap.new()}
+	end 'make'
+
+	// reaches follows each declaration's fields and payloads as written and each instance's arguments, without expanding
+	// recursive types.
+	function reaches(mutates self, p ast.Project, ms ast.ModuleState, t ast.TypeID) returns bool
+		var slot as Count
+		if found.find(t as Count, slot: slot) then return found.valueAt(slot)
+		var walked = ast.TypeFlagMap.new()
+		var partSlot as Count
+		var parts = ast.TypeIDList.create(0)
+		parts.push(t)
+		var next = 0 as Count
+		while next < parts.count() 'types'
+			let part = parts.get(next)
+			next = table.successor(next)
+			if part == ast.noType or walked.has(part as Count) then continue 'types'
+			if found.find(part as Count, slot: partSlot) 'known'
+				if not found.valueAt(partSlot) then continue 'types'
+				found.insert(t as Count, value: true)
+				return true
+			end 'known'
+			walked.insert(part as Count, value: true)
+			let origin = ast.originOf(ms.types, reads: p.types, t: part)
+			let key = ast.extensionKey(p, ms: ms, t: part)
+			if self.sees(p, ms: ms, origin: origin) or (key.isSome() and not key.holds(origin) and self.sees(p, ms: ms, origin: key.unwrap())) 'refused'
+				found.insert(part as Count, value: true)
+				found.insert(t as Count, value: true)
+				return true
+			end 'refused'
+			for arg in ast.typeEntry(ms.types, reads: p.types, t: part).typeArgs 'args'
+				parts.push(arg)
+			end 'args'
+			if part != origin 'instance'
+				parts.push(origin)
+				continue 'types'
+			end 'instance'
+			for field in ast.typeEntry(ms.types, reads: p.types, t: origin).fields 'fields'
+				parts.push(field.ty)
+			end 'fields'
+			for arm in ast.typeEntry(ms.types, reads: p.types, t: origin).cases 'cases'
+				for field in arm.payload 'payload'
+					parts.push(field.ty)
+				end 'payload'
+			end 'cases'
+		end 'types'
+		// Only a walk that met no refused type proves its parts clean, those of a cycle among them: all that each holds was walked.
+		for part in parts 'clean'
+			if part != ast.noType then found.insert(part as Count, value: false)
+		end 'clean'
+		return false
+	end 'reaches'
+
+	// sees is whether code of the module sees the type origin refused (ast.Typing.refusedTypes): by its declaration, which its
+	// declaring module records, or by an extension of it, which the module that writes the extension records, and which code
+	// sees by the rule of the extension's members (ast.extensionSources).
+	function sees(p ast.Project, ms ast.ModuleState, origin ast.TypeID) returns bool
+		if ast.typeEntry(ms.types, reads: p.types, t: origin).hasDecl and refusedIn(p, module: ast.typeEntry(ms.types, reads: p.types, t: origin).decl.module, origin: origin).isSome() then return true
+		if refusedIn(p, module: module, origin: origin).isSome() then return true
+		for source in sources 'sources'
+			let refused = refusedIn(p, module: source.module, origin: origin)
+			if refused.isSome() and source.sees(refused.clone().unwrap()) then return true
+		end 'sources'
+		return false
+	end 'sees'
+end 'ViewReach'
+
+typealias ViewReaches = Array with ViewReach
+
+function someModuleNotesRefused(p ast.Project) returns bool
+	for m in 0 upto p.moduleCount() 'modules'
+		if not p.typingAt(m).refusedTypes.isEmpty() then return true
+	end 'modules'
+	return false
+end 'someModuleNotesRefused'
+
+// refusedIn is, where module notes the type origin refused, whether what it refused is seen wherever the module is reached:
+// an extension at home.
+function refusedIn(p ast.Project, module diag.ModuleID, origin ast.TypeID) returns Option with bool
+	if module == diag.stdlibID then return Option.none
+	var slot as Count
+	if not p.typingAt(ast.modIndex(module)).refusedTypes.find(origin as Count, slot: slot) then return Option.none
+	return Option.some(p.typingAt(ast.modIndex(module)).refusedTypes.valueAt(slot))
+end 'refusedIn'

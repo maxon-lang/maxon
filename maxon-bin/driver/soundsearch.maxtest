@@ -1,0 +1,80 @@
+// What a lint past a failure of the check costs: the search of the bodies that are sound to lower finds once whether a type
+// reaches a refused one (ir.RefusedReach) and whether a body is sound (ir.soundDependencies), so the lint is linear in the
+// count of functions, of types that they reach and of generic functions that call one another.
+
+// smallest is the size of the smallest program that a test lints.
+let smallest = 50 as Count
+
+// reachingProgram is a program of count types, each holding the next, of count functions that each take the first, and of
+// failing, which holds an error.
+function reachingProgram(count Count, failing String) returns String
+	var text = "typealias Tag = int(0 to 1000000)\n"
+	for i in 0 upto count 'types'
+		let held = "Link{i + 1}" if i + 1 < count else "Tag"
+		text = "{text}\ntype Link{i}\n\tvar next as {held}\nend 'Link{i}'\n"
+	end 'types'
+	for i in 0 upto count 'functions'
+		text = "{text}\nfunction use{i}(link Link0) returns Tag\n\treturn {i}\nend 'use{i}'\n"
+	end 'functions'
+	return "{text}\n{failing}\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n"
+end 'reachingProgram'
+
+// chainedCallsProgram is a program of count generic functions, each calling the next, and of failing, which holds an error.
+// Each call leaves a default out: a walk of a body judges the stored code at each of its calls, so a walk of the chain for
+// each of its functions is seen in the allocations.
+function chainedCallsProgram(count Count, failing String) returns String
+	var text = "typealias Tag = int(0 to 1000000)\n"
+	for i in 0 upto count 'functions'
+		var body = "\treturn bump\n"
+		if i + 1 < count then body = "\tif step{i + 1}(x) == bump then return bump\n\treturn step{i + 1}(x)\n"
+		text = "{text}\nfunction step{i}(x T, bump Tag = 1) uses T returns Tag\n{body}end 'step{i}'\n"
+	end 'functions'
+	return "{text}\n{failing}\nfunction main() returns ExitCode\n\tif step0(1 as Tag) == 0 then return 1\n\treturn 0\nend 'main'\n"
+end 'chainedCallsProgram'
+
+// lintAllocations is how many allocations the lint of program, of size count, written in work, made, which reports the error
+// code alone.
+function lintAllocations(work TestDirectory, count Count, program String, code String) returns FullRangeFloat
+	let dir = FilePath.joinedSpelling(work.path, name: "size{count}")
+	try Directory.createAll(FilePath.init(dir)) otherwise panic("the directory {dir} cannot be made")
+	writeSource(FilePath.joinedSpelling(dir, name: "main.maxon"), text: program)
+	var options = work.process.options(checkoutHome(), cache: TestCache.cold)
+	options.checkedTier = diag.CodeTier.lint
+	var errs = diag.ErrorList.create(0)
+	let before = HeapStats.allocationsMade()
+	compileProject(dir, output: "", options: options, errs: errs)
+	let made = allocationsSince(before)
+	if errs.count() != 1 or errs.get(0).code != code then panic("a lint of the program of size {count} says more or less than {code}: {formattedErrors(errs)}")
+	return made as FullRangeFloat
+end 'lintAllocations'
+
+// requireLinearLint holds the growth of the lint's allocations from the program middle, of twice smallest, to large, of four
+// times it, to linearGrowthBound times that from small, of size smallest, to middle.
+function requireLinearLint(name String, small String, middle String, large String, code String)
+	var work = TestDirectory.make("soundsearch", of: name)
+	_ = lintAllocations(work, count: smallest, program: small, code: code)
+	let one = lintAllocations(work, count: smallest, program: small, code: code)
+	let two = lintAllocations(work, count: 2 * smallest, program: middle, code: code)
+	let four = lintAllocations(work, count: 4 * smallest, program: large, code: code)
+	work.ended()
+	let g = growthRatio(one, second: two, third: four, figure: "lint's allocations")
+	if g > linearGrowthBound then panic("soundsearch: with {name} the allocations grow {g:.3} times as fast from {2 * smallest} to {4 * smallest} as from {smallest} to {2 * smallest}, past {linearGrowthBound} ({one}, {two}, {four})")
+end 'requireLinearLint'
+
+// requireLinearReach is requireLinearLint of reachingProgram with failing.
+function requireLinearReach(name String, failing String, code String)
+	requireLinearLint(name, small: reachingProgram(smallest, failing: failing), middle: reachingProgram(2 * smallest, failing: failing), large: reachingProgram(4 * smallest, failing: failing), code: code)
+end 'requireLinearReach'
+
+test 'a lint of a program with an error in a body is linear in the types that its functions reach'
+	requireLinearReach("body", failing: "function broken() returns Tag\n\treturn \"x\"\nend 'broken'\n", code: "E3005")
+end 'a lint of a program with an error in a body is linear in the types that its functions reach'
+
+test 'a lint of a program with a refused type is linear in the types that its functions reach'
+	requireLinearReach("declaration", failing: "type Broken\n\tvar b = \"x\" as Tag\nend 'Broken'\n", code: "E3009")
+end 'a lint of a program with a refused type is linear in the types that its functions reach'
+
+test 'a lint of a program with an error in a body is linear in the generic functions that call one another'
+	let failing = "function broken() returns Tag\n\treturn \"x\"\nend 'broken'\n"
+	requireLinearLint("chain", small: chainedCallsProgram(smallest, failing: failing), middle: chainedCallsProgram(2 * smallest, failing: failing), large: chainedCallsProgram(4 * smallest, failing: failing), code: "E3005")
+end 'a lint of a program with an error in a body is linear in the generic functions that call one another'
