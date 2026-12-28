@@ -135,7 +135,7 @@ end 'a cross-built host reaches what only it runs'
 
 // The parts of the gate (--part) are the whole of it, each lane in exactly one but the corpus, which corpusParts share, and the steps that make CI's jobs long are where
 // the parts put them: `selftest` alone in `selftest`, the fuzz steps and x64 Linux's memcheck in `fuzz`, the compiles for the other targets and what is
-// compiled and not run in `cross1` and `cross2`, the spec tests in `specs`, the corpus in `run1` and `run2`, the server tests and the behaviours in `servers`,
+// compiled and not run in `cross1` and `cross2`, the spec tests in `specs`, the corpus in `run1` and `run2`, the server tests in `servers`, the corpus's reruns in `behaviours`,
 // everything else in `main`.
 test 'the parts of the gate are the whole of it'
 	for h in hostsOf(hosts.fixtureTargets()) 'hosts'
@@ -184,7 +184,8 @@ test 'the parts of the gate are the whole of it'
 		let wantWasm = "{corpusOnWasmStep},{specsOnWasmStep},{wasmRunsStep}" if h.runsLane(wasmLane) else ""
 		if inPart(suite, part: partWasm).joined(separator: ",") != wantWasm then panic("{h.target}: the wasm part is {inPart(suite, part: partWasm).joined(separator: ",")}")
 		let servers = inPart(suite, part: partServers)
-		if not servers.contains(serverTestsStep) or not servers.contains("behaviours") then panic("{h.target}: the servers part is {servers.joined(separator: ",")}")
+		if not servers.contains(serverTestsStep) or servers.contains("behaviours") then panic("{h.target}: the servers part is {servers.joined(separator: ",")}")
+		if inPart(suite, part: partBehaviours) != words("behaviours") then panic("{h.target}: the behaviours part is {inPart(suite, part: partBehaviours).joined(separator: ",")}")
 		let rest = inPart(suite, part: partMain)
 		if not rest.contains("debug info") then panic("{h.target}: the main part has no step debug info")
 		for name in rest 'names'
@@ -221,9 +222,8 @@ test 'a lane is in the part the table names'
 		expectPart(h, lane: crossLane, part: partCrossFirst)
 		expectPart(h, lane: libraryLane, part: partCrossFirst)
 		expectPart(h, lane: buildsLane, part: partCrossSecond)
-		for lane in [serversLane, "{nativeLane}{behavioursSuffix}"] 'servers'
-			expectPart(h, lane: lane, part: partServers)
-		end 'servers'
+		expectPart(h, lane: serversLane, part: partServers)
+		expectPart(h, lane: "{nativeLane}{behavioursSuffix}", part: partBehaviours)
 		for lane in [checksLane, debugInfoLane] 'main'
 			expectPart(h, lane: lane, part: partMain)
 		end 'main'
@@ -255,7 +255,7 @@ test 'a part that is no part fails'
 	if (try checkedPart("") otherwise Option.some("x")).isSome() then panic("no part is refused")
 	for refused in ["main+fast", "fuzz,specs", "run", "cross"] 'refused'
 		_ = try checkedPart(refused) otherwise (error) 'refusal'
-			if not error.text().contains("the parts are main, selftest, servers, fuzz, cross1, cross2, specs, run1, run2, wasm, which a list of them joins with +") then panic("the refusal says {error.text()}")
+			if not error.text().contains("the parts are main, selftest, servers, behaviours, fuzz, cross1, cross2, specs, run1, run2, wasm, which a list of them joins with +") then panic("the refusal says {error.text()}")
 			continue 'refused'
 		end 'refusal'
 		panic("{refused} was accepted")
