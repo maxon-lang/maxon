@@ -75,6 +75,35 @@ test 'a job name that is an expression is refused'
 	try expectWorkflowRefused(["  build:", "    name: Build $\{\{ matrix.os \}\}", "    runs-on: ubuntu-latest"], needs: ["build"], refusal: "the name: of the job build is an expression")
 end 'a job name that is an expression is refused'
 
+// matrixJob are the lines of the job `build`, which has a matrix, with the line that names it, none where it is empty.
+function matrixJob(nameLine String) returns StringArray
+	var lines = ["  build:"]
+	if not nameLine.isEmpty() then lines.push(nameLine.clone())
+	lines.append(["    strategy:", "      matrix:", "        os: [a, b]", "    runs-on: ubuntu-latest"])
+	return lines
+end 'matrixJob'
+
+test 'a job with a matrix that is named by its matrix values is accepted'
+	let root = temporaryRoot()
+	writeRepository(root, jobs: matrixJob("    name: build ($\{\{ matrix.os \}\}, $\{\{ matrix.arch \}\})"), needs: ["build"])
+	let findings = workflowsFindings(root.path, args: [workflowDirectory.clone()])
+	Expect.equal(findings.complaints.joined(separator: "\n"), expected: "")
+	removeRoot(root)
+end 'a job with a matrix that is named by its matrix values is accepted'
+
+// GitHub appends every value of an entry to the name of a matrix's lane, unless the name: itself holds one.
+test 'a job with a matrix and no name of its matrix values is refused'
+	for nameLine in ["", "    name: build"] 'names'
+		try expectWorkflowRefused(matrixJob(nameLine), needs: ["build"], refusal: "the job build has a matrix and no name: of its matrix values")
+	end 'names'
+end 'a job with a matrix and no name of its matrix values is refused'
+
+test 'a name of a matrix job that is not its key and matrix values is refused'
+	for nameLine in ["    name: Build $\{\{ matrix.os \}\}", "    name: other ($\{\{ matrix.os \}\})", "    name: build ($\{\{ github.ref \}\})", "    name: build ($\{\{ matrix.os \}\}) again", "    name: build ($\{\{ matrix.os == 'a' \}\})"] 'names'
+		try expectWorkflowRefused(matrixJob(nameLine), needs: ["build"], refusal: "the name: of the job build is an expression")
+	end 'names'
+end 'a name of a matrix job that is not its key and matrix values is refused'
+
 test 'a job name that another job\'s lanes begin with is refused'
 	try expectWorkflowRefused(["  build:", "    runs-on: ubuntu-latest", "  pinned:", "    name: build (x64)", "    runs-on: ubuntu-latest"], needs: ["build", "pinned"], refusal: "does not map to the job named \"build (x64)\" alone")
 end 'a job name that another job\'s lanes begin with is refused'

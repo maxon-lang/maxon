@@ -300,7 +300,13 @@ The job `lanes` (on the services runner) reads the table with `bin/ci targets` a
 `bin/ci targets json --columns target,runner,roles --each part=gate-main native roles=gate`, one entry for each lane, and the same with `--each part=gate-parts`, one entry for each item of a lane's `gate-parts` cell.
 It also emits one matrix (`crossbuilt`, `--each part=gate-main,gate-parts`) for the `cross-built-compiler` row and a `fresh-clone` matrix of all native rows.
 A job that is no target's lane (`lanes`, `scripts`, `cross-digests`, `cross-built-compiler`, `verdict`) runs on the services runner, and a job that is one has `runs-on: ${{ matrix.runner }}`; a step that depends on a role tests it with
-`contains(format(',{0},', matrix.roles), ',<role>,')`, never by a runner's name. A lane's name in a run is its job's key followed by the matrix's values in parentheses.
+`contains(format(',{0},', matrix.roles), ',<role>,')`, never by a runner's name.
+
+**A lane of a matrix job is named by its job's `name:`**, the job's key and then, in parentheses, the values of the matrix that tell its
+lanes apart: the host and the part of a gate job, as `gate-parts (x64-linux, servers)`, and the host alone of most others, as
+`fuzz (arm64-macos)`. Without a `name:` that holds a value of the matrix, GitHub appends every value of an entry, the cells of its row
+among them, and cuts the name at 100 characters. `tools/ci` asks a job's `name:` for the names of the lanes of `ci.yml`, filling it with
+each entry of the matrix as GitHub does, so the workflow is the one place that makes a name.
 `tools/gate` reads the same table in-process, with the same reader (`tools/gen/targets`, which `gate generate` copies into `tools/gate/hosts`, `tools/ci` and `tools/release`): the native rows have seeds, and the `cross-built-compiler` role selects the target whose CI suites run a cross-built compiler.
 
 The gate of each `gate` row is split in jobs that run at once, each a part of the gate (`--part=` of `gate check` and of `gate suites`, `partFlag` in `tools/gate/suites`). A command that runs several parts
@@ -405,8 +411,8 @@ inside its caller's run, and has neither the job nor a place in `ci-rerun.yml`'s
 
 The job `verdict` also weighs each lane that ran on a runner against its job's `timeout-minutes`, or GitHub's 360 when the job
 has none. It reads the limits from the run's workflow file and each file that one calls, which its sparse checkout holds, and maps
-a lane to its job by the job's key or `name:`, that name followed by a matrix's values in parentheses, or `<caller> / <job>` for a
-job of a called workflow. A lane that GitHub skipped or never placed is not weighed. The log and the run's summary get a table of
+a lane to its job by the job's key or fixed `name:`, that key followed by values of the matrix in parentheses, or `<caller> / <job>`
+for a job of a called workflow. A lane that GitHub skipped or never placed is not weighed. The log and the run's summary get a table of
 each lane's time, limit and share of it, and a lane over 75% of its limit gets the warning `Near its time limit`. A lane that maps
 to no single job gets an error annotation naming it. Neither changes the verdict: a runner's speed is no property of the program.
 On `main`, `ci.yml`'s job opens the issue "A CI lane is near its time limit" when a lane is over that share and no such issue is
@@ -423,8 +429,9 @@ appears, when the publication of a seed would start a workflow (the event `relea
 `on:` is no event the reader knows, when an action is pinned at two versions (every workflow pins `actions/checkout@v5`, `actions/upload-artifact@v6` and
 `actions/download-artifact@v7`, the Node 24 releases), when an `upload-artifact` step does not overwrite, as a re-run of its job
 meets the artifact its first attempt kept, when a script that a workflow or an action runs by its path (`./<path>.sh`) is not
-executable in git, and when a lane of a run could not be mapped to its one job: a job whose `name:` is an expression, or whose
-`timeout-minutes:` is not a number, or a name that another job's lanes begin with. Of `ci.yml` it holds that the job `lanes` makes each matrix as the
+executable in git, when a job with a matrix has no `name:` of its key and matrix values (above), and when a lane of a run could not be
+mapped to its one job: a job whose `name:` is any other expression, or whose `timeout-minutes:` is not a number, a name that another
+job's lanes begin with, or two lanes of one name. Of `ci.yml` it holds that the job `lanes` makes each matrix as the
 verdict does, that no other job has a matrix, that no lane's name passes 100 characters, where GitHub would cut it, and that every gate job takes the step
 that sets Go up for the part `fuzz`.
 
@@ -470,7 +477,7 @@ Windows), with the compiler's path as the host names it (`maxon-bin/.maxon/maxon
 leaves that shard every processor: the scheduler lane's processes keep every harness that they have built, so one has the whole
 night's seeds. A lane that takes no seed runs in one process without `fuzzshards`. A Windows
 job sets git to keep line endings and to take long paths before its checkout, as `ci.yml`'s do. The lanes are jobs of their own,
-since each has a bound of its own and a job's name and `timeout-minutes` are fixed text (`bin/ci workflows`), with
+since each has a bound of its own, which a job's `timeout-minutes` gives as one fixed number (`bin/ci workflows`), with
 a bound on its fuzz step 15 minutes under the job's, so that a night that runs long ends the step as a failure and its artifact
 is still uploaded, where the job's bound would cancel the upload; the generator (`gate generate`) refuses a fuzz step with no
 such bound and a job that uploads less than all that its shards wrote.
@@ -849,12 +856,12 @@ program, and the verdict it gives one, is CI's:
 The focused gate stops at the first step that fails, so it runs the quick steps first: the steps before the suites, the suites' steps but
 `debug info`, the case steps, with `wasm cases` first, then `debug info`, and `compiler reproduces itself` last.
 
-**Three checks run beside the other steps**: `lint maxon-bin`, the duplication ledger and `layers` (`projectWideSteps` in
-`tools/gate/check/focused.maxon`), which every landing runs, an earlier one of a task too, each where the change touches what it
-reads. They start once the compiler is built, run beside each other and beside the steps that follow, and are waited for before
-`debug info` and `compiler reproduces itself`, or at the end. A failure of one stops no step that runs beside it: it is reported with
-those of the other steps, and stops the run before those two. Each prints its time when it ends, and the time of a landing's steps
-counts for it only what the gate waited for it once it had no other step to run.
+**Four project-wide checks** (`projectWideSteps` in `tools/gate/check/focused.maxon`) are of every landing, an earlier one of a task too, each where the change touches
+what it reads: `CI workflows`, `lint maxon-bin`, the duplication ledger and `layers`. `CI workflows` reads files alone and runs in its place, before the compiler is
+built. **The other three run beside the other steps**: they start once the compiler is built, run beside each other and beside the steps that follow, and are waited for
+before `debug info` and `compiler reproduces itself`, or at the end. A failure of one stops no step that runs beside it: it is reported with those of the other steps, and
+stops the run before those two. Each prints its time when it ends, and the time of a landing's steps counts for it only what the gate waited for it once it had no other
+step to run.
 
 Each case step runs its cases in one run however many there are (`test files` in one for each directory, and a run of the corpus split
 only where its paths would pass a command line's length on Windows): `corpus cases` is `corpus <cases> --verify-ir --debug-info` on the host, then
@@ -911,7 +918,7 @@ the step `lint driver files` beside `driver files`: the root's `maxon.maxtasks` 
 | a driver file the repository ships (a `.maxproj` or `.maxtasks` file outside `tests/`) | `lint driver files` |
 | `tools/stress/`, `tools/probes/` | `stress programs` and `lint tools/stress`: every program of `tools/stress/` built, or linted, as `tools/probes/` stages it, and none run |
 | `stdlib/archive/`, `stdlib/compress/`, `tools/probes/` | `archive probe`: `tools/probes/`, built by the compiler of the run, tries the library's tar, tar.gz, zip, DEFLATE, gzip and extraction over a few hundred seeds (`probes archives`, `tools/probes/README.md`), a few seconds on 4 processors; CI's `fuzz archives` runs many more seeds from the same first one, and fails there where it cannot compare with Go's readers |
-| `.github/workflows/`, `.github/actions/`, `tools/ci/`, `tools/scripts/targets/targets.tsv`, a `.sh` file under `tools/`, the seed pin `tools/scripts/seed-tag` or `tools/gate/seed-build-flags` | `CI workflows`: `tools/ci/` built by the seed, then `bin/ci workflows` |
+| `.github/workflows/`, `.github/actions/`, `tools/ci/`, `tools/scripts/targets/targets.tsv`, a `.sh` file anywhere, the seed pin `tools/scripts/seed-tag` or `tools/gate/seed-build-flags` | `CI workflows`: `tools/ci/` built by the seed, then `bin/ci workflows` |
 | `docs/`, `website/`, `maxon-bin/`, `runtime/`, `stdlib/`, `tools/`, `specs/`, `tests/`, `vscode-extension/`, `RELEASE_NOTES.md` (the sources of the site's generated reference pages, the pages, and the trees whose paths the documents cite) | `site pages`: `gate site --check` (`tools/sitesync/`, built by the seed), which fails on a page that differs from what its source generates, printing the page and its source, and on a link of any page of the docs that leads to no page or to no heading of its page, printing the file, the line and the link |
 | `website/public/install.*`, `tools/scripts/fetch-seed.*`, `tools/scripts/lib/` | `release tool's tests`, which run the installers and the fetch of the seed |
 | `vscode-extension/` | `extension types`: `node node_modules/typescript/bin/tsc --noEmit` there (what `npx tsc --noEmit` and the extension's `npm run check-types` run), which fails on any type error of the extension's TypeScript, its tests' included, and prints it |
@@ -984,23 +991,19 @@ are the follow's to write (below), and a landing writes none. A tip that cannot 
 `--dry-run` compares the self compile time, runs the first round up to the push and stops there, pushing nothing to main. A relative path of the arguments is relative to the directory the command was started
 in. The machine's lock of the heavy commands (`tools/gate/sys/machinelock.maxon`) is held only while a step runs.
 
-**A task that lands more than once** says which landing this is (`check.Part`, `tools/gate/check/part.maxon`), and only the last one
-is gated in full. `--earlier` is a landing of a task that lands again: its focused gate, and the recheck of its rounds, run the
-compiler through C1, which builds the compiler from its own sources, what runs the cases that the branch changes (the case steps,
-`stdlib's tests` for a changed file of tests of the library and `debug info` for a changed program of that step), the three checks
-that run beside them (`lint maxon-bin`, the duplication ledger and `layers`, each where the change touches what it reads), `lint
-support files` over the support files that the branch changes, and `server harness` for a change of the server tests' sources. It runs
-neither `layout` nor `single-line ifs`, and the plan names every other step that a rule covers as left to the task's last landing. It compares no self compile time
-(so it refuses `--accept-rise=`), its pass is recorded as none that `--gated` may stand on, and its line reads
-`Landed: <subject> at <sha> (an earlier landing of its task; gate <total>, ...)`. `--completes=<commit>,...` is the last landing, with
-every commit that the task's earlier landings put on `main`, in any order: a commit that `origin/main` does not hold stops it. Its
-focused gate is over the paths that the branch changes and those that each named commit changed against its parent, rows of
-`specs/passed.txt` included, so a path that only other work changed in between is not among them; the rounds recheck what a
-rebase calls for of the branch's own paths. The self compile time and the duplication ledger's causes are compared with the parent of
-the first of those commits. Its pass is recorded with those commits too, so with `--gated` it takes the pass of an earlier
-try of the same landing (one that ran out of rounds, or that stopped at the self compile time) and none of `check --focused`, which holds
-the branch alone, and a landing without the flag does not take its pass. The gate that a landing builds from moved sources keeps
-either flag. A task that lands once takes neither.
+**A task that lands more than once** says which landing this is (`check.Part`, `tools/gate/check/part.maxon`), and only the last one is gated in full. `--earlier` is a
+landing of a task that lands again: its focused gate, and the recheck of its rounds, run the compiler through C1, which builds the compiler from its own sources, what
+runs the cases that the branch changes (the case steps, `stdlib's tests` for a changed file of tests of the library and `debug info` for a changed program of that step),
+the four project-wide checks (`CI workflows`, `lint maxon-bin`, the duplication ledger and `layers`, each where the change touches what it reads), `lint support files`
+over the support files that the branch changes, and `server harness` for a change of the server tests' sources. It runs neither `layout` nor `single-line ifs`, and the
+plan names every other step that a rule covers as left to the task's last landing. It compares no self compile time (so it refuses `--accept-rise=`), its pass is recorded
+as none that `--gated` may stand on, and its line reads `Landed: <subject> at <sha> (an earlier landing of its task; gate <total>, ...)`. `--completes=<commit>,...` is
+the last landing, with every commit that the task's earlier landings put on `main`, in any order: a commit that `origin/main` does not hold stops it. Its focused gate is
+over the paths that the branch changes and those that each named commit changed against its parent, rows of `specs/passed.txt` included, so a path that only other work
+changed in between is not among them; the rounds recheck what a rebase calls for of the branch's own paths. The self compile time and the duplication ledger's causes are
+compared with the parent of the first of those commits. Its pass is recorded with those commits too, so with `--gated` it takes the pass of an earlier try of the same
+landing (one that ran out of rounds, or that stopped at the self compile time) and none of `check --focused`, which holds the branch alone, and a landing without the flag
+does not take its pass. The gate that a landing builds from moved sources keeps either flag. A task that lands once takes neither.
 
 **A landing compares the self compile time** ("The self compile time", above) once, after (a) and before the first round, so that a
 rebase in a round changes none of its figures. It compares only a change whose focused gate runs `compiler reproduces

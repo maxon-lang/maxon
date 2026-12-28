@@ -15,8 +15,6 @@ let jobIndent = "  "
 
 let hyphenByte = 45 as Byte
 
-let jobNameKey = "    name:"
-
 let jobRunnerKey = "    runs-on:"
 
 let jobMinutesKey = "    timeout-minutes:"
@@ -66,11 +64,9 @@ function nightlyTargetsOf(table targets.TargetTable) returns NightlyTargets thro
 	return NightlyTargets.make(matrix.clone(), services: target.clone(), servicesRunner: runner.clone())
 end 'nightlyTargetsOf'
 
-// Job is what the checks read of a job of the workflow: its key, the name of its lane (its `name:`, else its key), and of its
-// fuzz step and its upload what each gives.
+// Job is what the checks read of a job of the workflow: its key, and of its fuzz step and its upload what each gives.
 type Job
 	var key as String
-	var name as String
 	var runner as Option with String
 	var minutes as Option with Count
 	var stepMinutes as Option with Count
@@ -79,7 +75,7 @@ type Job
 	var condition as Option with String
 
 	static function keyed(key String) returns Job
-		return Job{key: key.clone(), name: key.clone(), runner: Option.none, minutes: Option.none, stepMinutes: Option.none, out: Option.none, uploaded: Option.none, condition: Option.none}
+		return Job{key: key.clone(), runner: Option.none, minutes: Option.none, stepMinutes: Option.none, out: Option.none, uploaded: Option.none, condition: Option.none}
 	end 'keyed'
 end 'Job'
 
@@ -121,15 +117,6 @@ function minutesOf(word String) returns Option with Count
 	return Option.some(try ascii.valueOf(word, base: ascii.decimalBase) otherwise return Option.none)
 end 'minutesOf'
 
-// scalarOf is a `name:`'s value without its comment and its quotes.
-function scalarOf(text String) returns String
-	var value = (try text.split(" #").get(0) otherwise panic("fuzzlanes: a split has a first word")).trim().clone()
-	for quote in ["\"", "'"] 'quotes'
-		if value.byteLength() >= 2 and value.startsWith(quote) and value.endsWith(quote) then value = (try (try value.cutPrefix(quote) otherwise panic("fuzzlanes: an opening quote")).cutSuffix(quote) otherwise panic("fuzzlanes: a closing quote")).clone()
-	end 'quotes'
-	return value
-end 'scalarOf'
-
 function stepOf(line String) returns Step
 	if line.endsWith(fuzzStepEnd) then return Step.fuzz
 	if line.contains(uploadStepWord) then return Step.upload
@@ -151,7 +138,6 @@ function jobOf(key String, body StringArray) returns Job
 	var job = Job.keyed(key)
 	var step = Step.other
 	for line in body 'lines'
-		if line.startsWith(jobNameKey) then job.name = scalarOf(valueOf(line, key: jobNameKey))
 		if line.startsWith(jobRunnerKey) then job.runner = Option.some(firstWord(valueOf(line, key: jobRunnerKey)))
 		if line.startsWith(jobMinutesKey) then job.minutes = minutesOf(firstWord(valueOf(line, key: jobMinutesKey)))
 		if line.startsWith(stepStart) then step = stepOf(line)
@@ -270,11 +256,11 @@ function artifactProblems(jobs Jobs, template String, lanes Lanes) returns Strin
 	return problems
 end 'artifactProblems'
 
-// boundOf is the bound in minutes of the fuzz job of the name that runs on the target, none where the nightly has no such job: a
+// boundOf is the bound in minutes of the fuzz job of the key that runs on the target, none where the nightly has no such job: a
 // job on the services runner runs on the services target, and every other one on each target of the matrix.
-function boundOf(jobs Jobs, name String, target String, runners NightlyTargets) returns Option with Count
+function boundOf(jobs Jobs, key String, target String, runners NightlyTargets) returns Option with Count
 	for job in jobs 'jobs'
-		if job.name != name or not isFuzzJobName(name) then continue 'jobs'
+		if job.key != key or not isFuzzJobName(key) then continue 'jobs'
 		let ran = runners.services == target if job.runner.holds(runners.servicesRunner) else runners.matrix.contains(target)
 		if not ran then continue 'jobs'
 		return match job.minutes 'minutes'
@@ -297,7 +283,7 @@ function timeProblems(times String, jobs Jobs, runners NightlyTargets) returns S
 	var problems = StringArray.create(0)
 	var fuzzed = false
 	for job in jobs 'jobs'
-		if isFuzzJobName(job.name) then fuzzed = true
+		if isFuzzJobName(job.key) then fuzzed = true
 	end 'jobs'
 	if not fuzzed then problems.push("{templatePath}: the nightly has no fuzz job: a lane's job is named by @@job@@ in its shape")
 	let lines = times.lines()
@@ -318,7 +304,7 @@ function timeProblems(times String, jobs Jobs, runners NightlyTargets) returns S
 		let job = try cells.get(0) otherwise panic("fuzzlanes: a row of three cells")
 		let target = try cells.get(1) otherwise panic("fuzzlanes: a row of three cells")
 		let name = "{job} on {target}"
-		let found = boundOf(jobs, name: job, target: target, runners: runners)
+		let found = boundOf(jobs, key: job, target: target, runners: runners)
 		if not found.isSome() 'unknown'
 			problems.push("{at}: {name} is no job of the nightly: name a fuzz job and a target it runs on, or remove the row")
 			continue 'rows'

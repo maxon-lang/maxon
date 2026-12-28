@@ -22,6 +22,8 @@ let onlyWord = "--only"
 
 let programExtension = ".maxon"
 
+let scriptExtension = ".sh"
+
 // releaseNotesPath is the document that a generator writes text of the compiler from.
 export let releaseNotesPath = "RELEASE_NOTES.md"
 
@@ -319,7 +321,7 @@ end 'manualListChange'
 // they run by its path and the table of targets, and to what builds it: its own source and the seed.
 function workflowsChange() returns Trigger
 	let read = Trigger.under(".github/workflows/ .github/actions/ tools/scripts/targets/targets.tsv")
-	let scripts = Trigger.within("a shell script under tools/", prefixes: "tools/", suffixes: ".sh")
+	let scripts = Trigger.of("a shell script", kind: Match.suffixed([scriptExtension]))
 	let built = Trigger.under("{programs.ciSource}/ tools/scripts/seed-tag tools/gate/seed-build-flags")
 	return read.plus(scripts).plus(built)
 end 'workflowsChange'
@@ -439,16 +441,17 @@ end 'isLeftToCI'
 let debugInfoStep = "debug info"
 
 // projectWideSteps are the checks of a whole tree or more that every landing runs, an earlier one too, where the change
-// touches what they read. They run beside each other and beside the steps in turn.
+// touches what they read.
 function projectWideSteps() returns StringArray
-	return [suites.compilerTree().lintStep(), suites.duplicationLedgerStep.clone(), suites.layersStep.clone()]
+	return [suites.compilerTree().lintStep(), suites.duplicationLedgerStep.clone(), suites.layersStep.clone(), suites.workflowsStep.clone()]
 end 'projectWideSteps'
 
-// turnOf is when the step of the name runs. The debug info step and the chain take minutes, so a failure beside them stops the run
-// before them.
-function turnOf(name String) returns StepTurn
-	if projectWideSteps().contains(name) then return StepTurn.beside
-	if name == debugInfoStep or name == chainStep().name then return StepTurn.afterBeside
+// turnOf is when the step runs. A project-wide check that needs the compiler runs beside the steps in turn, and one that reads
+// files alone in its place, before the compiler is built. The debug info step and the chain take minutes, so a failure beside them
+// stops the run before them.
+function turnOf(c Candidate) returns StepTurn
+	if projectWideSteps().contains(c.name) and c.phase().rank() >= suites.StepPhase.checksWithCompiler.rank() then return StepTurn.beside
+	if c.name == debugInfoStep or c.name == chainStep().name then return StepTurn.afterBeside
 	return StepTurn.inTurn
 end 'turnOf'
 

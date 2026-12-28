@@ -42,8 +42,6 @@ let versionTagsFilter = "tags: ['v*']"
 
 let verdictJobMinutes = 5
 
-let matrixKey = "matrix:"
-
 // GitHub ends the name of a matrix's lane with `...` at this many characters.
 let longestLaneName = 100 as Count
 
@@ -318,7 +316,7 @@ function checkLanes(root String, path String, mutates findings Findings)
 			for other in lanes 'others'
 				if other.names(run) then hits = try hits + 1 otherwise panic("workflows: more lanes than a Count")
 			end 'others'
-			if hits != 1 then findings.fail("{path}: a run's lane \"{run}\" does not map to the job named \"{lane.name}\" alone, so the verdict cannot weigh its time against a limit: rename one of the jobs")
+			if hits != 1 then findings.fail("{path}: a run's lane \"{run}\" does not map to the job named \"{lane.name}\" alone, so the verdict cannot weigh its time against a limit: rename one of the jobs, or give the name: of a matrix job a value that tells its lanes apart")
 		end 'runs'
 	end 'lanes'
 end 'checkLanes'
@@ -441,22 +439,16 @@ end 'checkMatrix'
 
 // checkRunLanes holds the names of the lanes of a run of ci.yml to what the verdict can require: a job with a matrix is one of
 // ciMatrices, and GitHub shows each name whole.
-function checkRunLanes(ci Workflow, table TargetTable, lanes WorkflowLanes, mutates findings Findings) throws CheckHalt
+function checkRunLanes(ci Workflow, lanes WorkflowLanes, mutates findings Findings)
 	var crossed = StringArray.create(0)
 	for matrix in ciMatrices() 'matrices'
 		crossed.push(matrix.job.clone())
 	end 'matrices'
-	for id in ci.jobIds() 'jobs'
-		if crossed.contains(id) then continue 'jobs'
-		for line in ci.jobBody(id) 'body'
-			if line.startsWith(matrixKey) then findings.fail("the job {id} of {ciWorkflow} has a matrix that ciMatrices (tools/ci) does not make, so the verdict cannot name its lanes")
-		end 'body'
+	for job in ci.jobs 'jobs'
+		if job.matrix and not crossed.contains(job.id) then findings.fail("the job {job.id} of {ciWorkflow} has a matrix that ciMatrices (tools/ci) does not make, so the verdict cannot name its lanes")
 	end 'jobs'
-	let names = try runLanes(table, lanes: lanes) otherwise (error) 'unmade'
-		throw CheckHalt.broken(error.text())
-	end 'unmade'
-	for name in names 'names'
-		if name.byteLength() > longestLaneName then findings.fail("the lane \"{name}\" has a name of {name.byteLength()} characters, and GitHub cuts one at {longestLaneName}, so the verdict could not tell it from a lane that did not run: shorten its cells in {tablePath}")
+	for name in runLanes(lanes) 'names'
+		if name.byteLength() > longestLaneName then findings.fail("the lane \"{name}\" has a name of {name.byteLength()} characters, and GitHub cuts one at {longestLaneName}, so the verdict could not tell it from a lane that did not run: shorten the name: of its job in {ciWorkflow}, or the cells of {tablePath} that it takes")
 	end 'names'
 end 'checkRunLanes'
 
@@ -512,9 +504,14 @@ function checkCiLanes(root String, table TargetTable, mutates findings Findings)
 		requireLines(ci.jobBody(job), wanted: ["timeout-minutes: {matrixCapLimit}"], refusal: "{ciWorkflow} job {job} must take the cap of its row as its limit", findings: findings)
 	end 'gates'
 	if not names.contains("cross-built-compiler / build") then findings.fail("the lanes of ci.yml have no 'cross-built-compiler / build', the job of the workflow it calls: {shown}")
-	if not names.contains("fresh-clone") then findings.fail("the lanes of ci.yml have no 'fresh-clone', the job that builds a clone with the latest release alone: {shown}")
+	let freshClone = WorkflowLane.make(freshCloneJob.clone(), limit: unlimitedJobMinutes)
+	var cloned = false
+	for name in names 'clones'
+		if freshClone.names(name) then cloned = true
+	end 'clones'
+	if not cloned then findings.fail("the lanes of ci.yml have no 'fresh-clone', the job that builds a clone with the latest release alone: {shown}")
 	if not rows.contains("{verdictJob}\t{verdictJobMinutes}") then findings.fail("the lanes of ci.yml have no '{verdictJob}' with its {verdictJobMinutes} minutes: {shown}")
-	try checkRunLanes(ci, table: table, lanes: lanes, findings: findings)
+	checkRunLanes(ci, lanes: lanes, findings: findings)
 	checkGoStep(ci, findings: findings)
 end 'checkCiLanes'
 

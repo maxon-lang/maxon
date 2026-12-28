@@ -39,12 +39,12 @@ test 'a run of ci.yml has a lane for each part of the gate, both halves of the c
 		for part in ["selftest", "fuzz", "cross1", "cross2", "specs", "run1", "run2"] 'parts'
 			var named = 0 as Count
 			for lane in lanes 'lanes'
-				if lane.startsWith("gate-parts ({target}, ") and lane.endsWith(", {part}, 40)") then named = named + 1
+				if lane == "gate-parts ({target}, {part})" then named = named + 1
 			end 'lanes'
 			try Expect.equal(named, expected: 1, message: "{target} {part}")
 		end 'parts'
 	end 'targets'
-	for lane in ["gate-parts (x64-linux, ubuntu-latest, gate,services,nightly-fuzz,vscode-suite, servers, 40)", "gate-parts (x64-linux, ubuntu-latest, gate,services,nightly-fuzz,vscode-suite, behaviours, 40)", "gate-parts (x64-windows, windows-latest, gate,host-only,nightly-fuzz,vscode-suite, servers+behaviours, 40)", "gate-parts (arm64-macos, macos-15, gate,nightly-fuzz,vscode-suite, servers, 60)", "gate-parts (arm64-macos, macos-15, gate,nightly-fuzz,vscode-suite, behaviours, 60)", "lanes", "scripts", "cross-digests", "cross-built-compiler / build", "fresh-clone (x64-linux, ubuntu-latest)", "gate-parts (arm64-macos, macos-15, gate,nightly-fuzz,vscode-suite, run1+run2, 60)", "gate-parts (arm64-macos, macos-15, gate,nightly-fuzz,vscode-suite, selftest+cross1, 60)", "gate-parts (arm64-macos, macos-15, gate,nightly-fuzz,vscode-suite, cross2, 60)", "cross-built-lanes (arm64-linux, ubuntu-24.04-arm, cross-built-compiler,nightly-fuzz, cross1, 40)", "cross-built-lanes (arm64-linux, ubuntu-24.04-arm, cross-built-compiler,nightly-fuzz, main+fuzz, 40)", "cross-built-lanes (arm64-linux, ubuntu-24.04-arm, cross-built-compiler,nightly-fuzz, selftest, 40)", "gate-parts (x64-windows, windows-latest, gate,host-only,nightly-fuzz,vscode-suite, selftest, 40)", "gate-main (x64-linux, ubuntu-latest, gate,services,nightly-fuzz,vscode-suite, main, 40)", "gate-main (arm64-macos, macos-15, gate,nightly-fuzz,vscode-suite, main+fuzz, 60)"] 'named'
+	for lane in ["gate-parts (x64-linux, servers)", "gate-parts (x64-linux, behaviours)", "gate-parts (x64-windows, servers+behaviours)", "gate-parts (arm64-macos, servers)", "gate-parts (arm64-macos, behaviours)", "lanes", "scripts", "cross-digests", "cross-built-compiler / build", "fresh-clone (x64-linux)", "gate-parts (arm64-macos, run1+run2)", "gate-parts (arm64-macos, selftest+cross1)", "gate-parts (arm64-macos, cross2)", "cross-built-lanes (arm64-linux, cross1)", "cross-built-lanes (arm64-linux, main+fuzz)", "cross-built-lanes (arm64-linux, selftest)", "gate-parts (x64-windows, selftest)", "gate-main (x64-linux, main)", "gate-main (arm64-macos, main+fuzz)"] 'named'
 		try Expect.isTrue(lanes.contains(lane), message: lane)
 	end 'named'
 	try Expect.isFalse(lanes.contains(verdictJob))
@@ -59,7 +59,6 @@ test 'each lane of the gate has the cap of its row as its limit, which is longer
 		if not (lane.name.startsWith("gate-main (") or lane.name.startsWith("gate-parts (") or lane.name.startsWith("cross-built-lanes (")) then continue 'lanes'
 		let cap = 60 if lane.name.contains("(arm64-macos, ") else 40
 		try Expect.equal("{lane.name} {lane.limit}", expected: "{lane.name} {cap}")
-		try Expect.isTrue(lane.name.endsWith(", {cap})"), message: lane.name)
 		held = try held + 1 otherwise panic("more lanes than a Count")
 	end 'lanes'
 	try Expect.isTrue(held > 0)
@@ -93,11 +92,18 @@ test 'a workflow other than ci.yml requires no lane'
 	try Expect.equal((try requiredLanesOf(checkoutRoot, path: ".github/workflows/website.yml") otherwise panic("website.yml requires lanes")).count(), expected: 0)
 end 'a workflow other than ci.yml requires no lane'
 
-// complaintsOfLanes are the complaints of checkRunLanes over a ci.yml of the job lines and a row of the table with the parts.
-function complaintsOfLanes(jobs StringArray, parts String) returns String
+// ciRootOf writes a ci.yml of the job lines and a table of a row that runs the gate with the parts and one that runs a cross-built
+// compiler.
+function ciRootOf(jobs StringArray, parts String) returns FilePath
 	let root = temporaryRoot()
 	writeUnder(root, name: ciWorkflow, text: "name: ci\n\njobs:\n{jobs.joined(separator: "\n")}\n")
-	let table = tableOf("target\trunner\troles\tgate-main\tgate-parts\tgate-cap\nalpha\trun-a\tgate\tmain\t{parts}\t40\nbeta\trun-b\tcross-built-compiler\tmain\tservers\t60\n")
+	writeUnder(root, name: tablePath, text: "target\trunner\troles\tgate-main\tgate-parts\tgate-cap\nalpha\trun-a\tgate\tmain\t{parts}\t40\nbeta\trun-b\tcross-built-compiler\tmain\tservers\t60\n")
+	return root
+end 'ciRootOf'
+
+// complaintsOfLanes are the complaints of checkRunLanes and checkLanes over a ci.yml of the job lines and a table with the parts.
+function complaintsOfLanes(jobs StringArray, parts String) returns String
+	let root = ciRootOf(jobs, parts: parts)
 	var findings = Findings.empty()
 	let ci = try readWorkflow(root.path, path: ciWorkflow) otherwise (halt) 'unread'
 		panic("{halt.text()}")
@@ -105,18 +111,54 @@ function complaintsOfLanes(jobs StringArray, parts String) returns String
 	let lanes = try workflowLanes(root.path, path: ciWorkflow) otherwise (error) 'unlisted'
 		panic("{error.text()}")
 	end 'unlisted'
-	try checkRunLanes(ci, table: table, lanes: lanes, findings: findings) otherwise (halt) 'halted'
-		panic("{halt.text()}")
-	end 'halted'
+	checkRunLanes(ci, lanes: lanes, findings: findings)
+	checkLanes(root.path, path: ciWorkflow, findings: findings)
 	removeRoot(root)
 	return findings.complaints.joined(separator: "\n")
 end 'complaintsOfLanes'
 
-test 'a lane whose name GitHub would cut, and a matrix that the verdict does not know, are refused'
-	let job = ["  gate-parts:", "    strategy:", "      matrix: $\{\{ fromJSON(needs.lanes.outputs.parts) \}\}", "    runs-on: ubuntu-latest"]
-	try Expect.equal(complaintsOfLanes(job, parts: "run1,run2"), expected: "")
-	let long = "a-part-of-a-name-that-goes-on+and-on-and-on-and-on-and-on-and-on-and-on"
-	try Expect.isTrue(complaintsOfLanes(job, parts: long).contains("GitHub cuts one at 100"), message: complaintsOfLanes(job, parts: long))
+// partsJob are the lines of ci.yml's job gate-parts, named by the line, none where it is empty.
+function partsJob(nameLine String) returns StringArray
+	var lines = ["  gate-parts:"]
+	if not nameLine.isEmpty() then lines.push(nameLine.clone())
+	lines.append(["    strategy:", "      matrix: $\{\{ fromJSON(needs.lanes.outputs.parts) \}\}", "    runs-on: ubuntu-latest"])
+	return lines
+end 'partsJob'
+
+let partsName = "    name: gate-parts ($\{\{ matrix.target \}\}, $\{\{ matrix.part \}\})"
+
+// refusalOfLanes is why the lanes of such a ci.yml cannot be read, empty where they can.
+function refusalOfLanes(jobs StringArray) returns String
+	let root = ciRootOf(jobs, parts: "run1,run2")
+	let said = lanesRefusal(root.path, path: ciWorkflow)
+	removeRoot(root)
+	return said
+end 'refusalOfLanes'
+
+test 'a lane of a matrix job is named by its name: with the values of its entry'
+	let root = ciRootOf(partsJob(partsName), parts: "run1,run2")
+	let lanes = try workflowLanes(root.path, path: ciWorkflow) otherwise (error) 'unlisted'
+		panic("{error.text()}")
+	end 'unlisted'
+	removeRoot(root)
+	var names = StringArray.create(0)
+	for lane in lanes 'lanes'
+		names.push(lane.name.clone())
+	end 'lanes'
+	try Expect.equal(names.joined(separator: "; "), expected: "gate-parts (alpha, run1); gate-parts (alpha, run2)")
+end 'a lane of a matrix job is named by its name: with the values of its entry'
+
+test 'a matrix job of ci.yml whose name: is missing or names no value of its matrix is why its lanes cannot be read'
+	try Expect.equal(refusalOfLanes(partsJob("")), expected: "the job gate-parts has no name: of its matrix values, so its lanes have no name that ci can give")
+	try Expect.equal(refusalOfLanes(partsJob("    name: gate-parts ($\{\{ matrix.host \}\})")), expected: "the name: of the job gate-parts names a value that its matrix has not: gate-parts ($\{\{ matrix.host \}\})")
+end 'a matrix job of ci.yml whose name: is missing or names no value of its matrix is why its lanes cannot be read'
+
+test 'a lane whose name GitHub would cut, two lanes of one name, and a matrix that the verdict does not know, are refused'
+	try Expect.equal(complaintsOfLanes(partsJob(partsName), parts: "run1,run2"), expected: "")
+	let long = "a-part-of-a-name-that-goes-on+and-on-and-on-and-on-and-on-and-on-and-on-and-on-and-on-and-on-and-on"
+	try Expect.isTrue(complaintsOfLanes(partsJob(partsName), parts: long).contains("GitHub cuts one at 100"), message: complaintsOfLanes(partsJob(partsName), parts: long))
+	let same = complaintsOfLanes(partsJob("    name: gate-parts ($\{\{ matrix.target \}\})"), parts: "run1,run2")
+	try Expect.isTrue(same.contains("a run's lane \"gate-parts (alpha)\" does not map to the job named \"gate-parts (alpha)\" alone"), message: same)
 	let other = ["  more:", "    strategy:", "      matrix:", "        os: [a, b]", "    runs-on: ubuntu-latest"]
 	try Expect.isTrue(complaintsOfLanes(other, parts: "run1").contains("the job more of {ciWorkflow} has a matrix that ciMatrices"), message: complaintsOfLanes(other, parts: "run1"))
-end 'a lane whose name GitHub would cut, and a matrix that the verdict does not know, are refused'
+end 'a lane whose name GitHub would cut, two lanes of one name, and a matrix that the verdict does not know, are refused'

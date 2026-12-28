@@ -21,6 +21,13 @@ let eventsSection = "on"
 
 let jobIndent = "  "
 
+// A job's `strategy:` holds its matrix at this column.
+let matrixLine = "      matrix:"
+
+let matrixOpening = " matrix."
+
+let expressionEnd = " \}\}"
+
 let filterIndent = "    "
 
 let pushTrigger = "push"
@@ -49,7 +56,11 @@ union WorkflowError implements Error
 	callsItself(path String)
 	// uncapped is a job whose timeout-minutes is the matrix cap and that no matrix gives one.
 	uncapped(job String)
-	// unmade is why the matrix of a capped job cannot be made.
+	// unnamed is a job of ciMatrices with no name: that holds its matrix values.
+	unnamed(job String)
+	// unfilled is a name: that holds a value which the job's matrix has no key of.
+	unfilled(job String, name String)
+	// unmade is why the matrix of a job of ciMatrices cannot be made.
 	unmade(why String)
 
 	function text() returns String
@@ -58,6 +69,8 @@ union WorkflowError implements Error
 			jobless(path) gives "{path} has no job"
 			callsItself(path) gives "{path} calls itself, or a workflow that calls it"
 			uncapped(job) gives "the timeout-minutes: of the job {job} is the matrix cap, and the matrices of tools/ci give its lanes none"
+			unnamed(job) gives "the job {job} has no name: of its matrix values, so its lanes have no name that ci can give"
+			unfilled(job, name) gives "the name: of the job {job} names a value that its matrix has not: {name}"
 			unmade(why) gives why.clone()
 		end 'error'
 	end 'text'
@@ -65,23 +78,37 @@ end 'WorkflowError'
 
 union JobProperty
 	display(name String)
+	// matrixName is a name: that holds expressions.
+	matrixName(name String)
+	matrix
 	minutes(limit LimitMinutes)
-	// capped is a limit that is the matrix cap, which each lane of the job has of its own (cappedLanes).
+	// capped is a limit that is the matrix cap, which each lane of the job has of its own (matrixLanes).
 	capped
 	calls(path String)
 end 'JobProperty'
 
 type WorkflowJob
 	var id as String
+	// display is a fixed name:, and matrixName one that holds expressions.
 	var display as Option with String
+	var matrixName as Option with String
+	var matrix as bool
 	var minutes as Option with LimitMinutes
 	var capped as bool
 	// calls is the path of the workflow of this repository that the job runs.
 	var calls as Option with String
 
 	static function make(consumes id String) returns Self
-		return Self{id: id, display: Option.none, minutes: Option.none, capped: false, calls: Option.none}
+		return Self{id: id, display: Option.none, matrixName: Option.none, matrix: false, minutes: Option.none, capped: false, calls: Option.none}
 	end 'make'
+
+	// limit is the job's own timeout-minutes, or GitHub's where it has none.
+	function limit() returns LimitMinutes
+		return match minutes 'minutes'
+			some(given) gives given
+			none gives unlimitedJobMinutes
+		end 'minutes'
+	end 'limit'
 end 'WorkflowJob'
 
 typealias WorkflowJobs = Array with WorkflowJob
@@ -175,7 +202,18 @@ type Workflow
 			if isOverwriteLine(line) then upload.overwrites = true
 		end 'lines'
 		self.closeStep(upload)
+		self.judgeNames()
 	end 'scan'
+
+	// judgeNames holds each job to a name: by which the lanes of its runs can be mapped to it and told apart.
+	function judgeNames(mutates self)
+		for job in jobs 'jobs'
+			match nameProblem(job) 'problem'
+				some(problem) then problems.push(problem.clone())
+				none then continue 'jobs'
+			end 'problem'
+		end 'jobs'
+	end 'judgeNames'
 
 	function readTopKey(mutates self, section String, line String)
 		if section == "name" 'named'
@@ -209,11 +247,12 @@ type Workflow
 		if line.startsWith(nameKey) 'named'
 			let value = scalarOf(line)
 			if value.contains(expressionStart) 'expression'
-				problems.push("the name: of the job {id} is an expression, so its lanes cannot be mapped to it: give it a fixed name")
+				self.describeJob(JobProperty.matrixName(value))
 			end 'expression' else 'fixed'
 				self.describeJob(JobProperty.display(value))
 			end 'fixed'
 		end 'named'
+		if line.startsWith(matrixLine) then self.describeJob(JobProperty.matrix)
 		if line.startsWith(timeoutKey) 'timed'
 			let value = scalarOf(line)
 			if value == matrixCapLimit 'capped'
@@ -244,6 +283,8 @@ type Workflow
 		var job = try jobs.pop() otherwise panic("workflow: a property of a job follows its key")
 		match consumes property 'property'
 			display(value) then job.display = Option.some(value)
+			matrixName(value) then job.matrixName = Option.some(value)
+			matrix then job.matrix = true
 			minutes(limit) then job.minutes = Option.some(limit)
 			capped then job.capped = true
 			calls(path) then job.calls = Option.some(path)
@@ -361,14 +402,14 @@ function addLanes(root String, path String, prefix String, callers StringArray, 
 	end 'jobs'
 end 'addLanes'
 
-// ownLanes are the lanes of a job that calls no workflow: its one, or for a capped job those of its matrix.
+// ownLanes are the lanes of a job that calls no workflow: those of its matrix for a job of ciMatrices, and otherwise the one that
+// stands for each lane it can have (WorkflowLane.names).
 function ownLanes(root String, job WorkflowJob, name String) returns WorkflowLanes throws WorkflowError
-	if job.capped then return try cappedLanes(root, job: name)
-	let limit = match job.minutes 'minutes'
-		some(minutes) gives minutes
-		none gives unlimitedJobMinutes
-	end 'minutes'
-	return [WorkflowLane.make(name.clone(), limit: limit)]
+	for matrix in ciMatrices() 'matrices'
+		if matrix.job == name and job.matrix then return try matrixLanes(root, matrix: matrix, job: job)
+	end 'matrices'
+	if job.capped then throw WorkflowError.uncapped(name.clone())
+	return [WorkflowLane.make(name.clone(), limit: job.limit())]
 end 'ownLanes'
 
 // The lanes as they are read from the repository the program runs in.
@@ -504,6 +545,34 @@ end 'jobKeyOf'
 function limitOf(text String) returns Option with LimitMinutes
 	return Option.some(try LimitMinutes.fromDigits(text) otherwise return Option.none)
 end 'limitOf'
+
+// nameProblem is why the lanes of the job's runs cannot be mapped to it by its name:, none where they can.
+function nameProblem(job WorkflowJob) returns Option with String
+	let wanted = "`name: {job.id} ($\{\{ matrix.<key> \}\})`"
+	let mapped = match job.matrixName 'named'
+		some(given) gives job.matrix and isMatrixName(given, job: job.id)
+		none gives not job.matrix
+	end 'named'
+	if mapped then return Option.none
+	if job.matrixName.isSome() then return Option.some("the name: of the job {job.id} is an expression, so its lanes cannot be mapped to it: give it a fixed name, or, where it has a matrix, {wanted}")
+	return Option.some("the job {job.id} has a matrix and no name: of its matrix values, so GitHub would name its lanes by every value of an entry and cut a long one: give it {wanted}")
+end 'nameProblem'
+
+// isMatrixName is whether a name: is the job's key and then, in parentheses, values of its matrix and the text between them.
+function isMatrixName(name String, job String) returns bool
+	let opened = try name.cutPrefix("{job} (") otherwise return false
+	let inner = try opened.cutSuffix(")") otherwise return false
+	let pieces = inner.split(expressionStart)
+	if pieces.count() < 2 then return false
+	for (i, piece) in pieces.enumerated() 'pieces'
+		if i == 0 then continue 'pieces'
+		let value = try piece.cutPrefix(matrixOpening) otherwise return false
+		if not value.contains(expressionEnd) then return false
+		let key = firstPiece(value.clone(), delimiter: expressionEnd)
+		if key.isEmpty() or not consistsOf(key, allowed: jobIdBytes) then return false
+	end 'pieces'
+	return true
+end 'isMatrixName'
 
 function isDashLine(line String) returns bool
 	return afterBlanks(line, start: 0).startsWith("- ")

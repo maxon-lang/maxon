@@ -30,58 +30,55 @@ function ciMatrices() returns CiMatrices
 	return [CiMatrix.make("gate-main", output: "main", words: "{gateColumns} {eachFlag} part=gate-main {capped} roles=gate"), CiMatrix.make("gate-parts", output: "parts", words: "{gateColumns} {eachFlag} part=gate-parts {capped} roles=gate"), CiMatrix.make("cross-built-lanes", output: "crossbuilt", words: "{gateColumns} {eachFlag} part=gate-main,gate-parts {capped} roles=cross-built-compiler"), CiMatrix.make(freshCloneJob.clone(), output: "fresh", words: "{columnsFlag} {targetColumn},{runnerColumn} {nativeSelector}")]
 end 'ciMatrices'
 
-// laneName is the name that GitHub gives the lane of an entry of a job's matrix: the job's, and the entry's values in parentheses.
-function laneName(job String, entry MatrixEntry) returns String
-	var values = StringArray.create(0)
+// laneName is the name that GitHub gives the lane of an entry of a job's matrix, from the job's name: with the entry's values in it.
+function laneName(name String, entry MatrixEntry) returns String
+	var filled = name.clone()
 	for assigned in entry 'values'
-		values.push(assigned.value.clone())
+		filled = filled.replace("$\{\{ matrix.{assigned.name} \}\}", with: assigned.value)
 	end 'values'
-	return "{job} ({values.joined(separator: ", ")})"
+	return filled
 end 'laneName'
 
-// cappedLanes are the lanes of a job whose timeout-minutes is the matrix cap: one for each entry of its matrix, whose limit is the
-// entry's cap.
-function cappedLanes(root String, job String) returns WorkflowLanes throws WorkflowError
+// matrixLanes are the lanes of a job of ciMatrices, one for each entry of its matrix.
+function matrixLanes(root String, matrix CiMatrix, job WorkflowJob) returns WorkflowLanes throws WorkflowError
+	let name = match job.matrixName 'named'
+		some(given) gives given.clone()
+		none throws WorkflowError.unnamed(matrix.job.clone())
+	end 'named'
+	let table = try TargetTable.read(root) otherwise (error) 'unread'
+		throw WorkflowError.unmade(error.text())
+	end 'unread'
+	let entries = try matrixEntries(table, args: matrix.words.split(" ")) otherwise (error) 'unmade'
+		throw WorkflowError.unmade(error.text())
+	end 'unmade'
 	var lanes = WorkflowLanes.create(0)
-	for matrix in ciMatrices() 'matrices'
-		if matrix.job != job then continue 'matrices'
-		let table = try TargetTable.read(root) otherwise (error) 'unread'
-			throw WorkflowError.unmade(error.text())
-		end 'unread'
-		let entries = try matrixEntries(table, args: matrix.words.split(" ")) otherwise (error) 'unmade'
-			throw WorkflowError.unmade(error.text())
-		end 'unmade'
-		for entry in entries 'entries'
-			for assigned in entry 'values'
-				if assigned.name != capDimension then continue 'values'
-				let limit = match limitOf(assigned.value) 'limit'
-					some(minutes) gives minutes
-					none throws WorkflowError.unmade("the cap `{assigned.value}` of a lane of {job} is not a number of minutes")
-				end 'limit'
-				lanes.push(WorkflowLane.make(laneName(job, entry: entry), limit: limit))
-			end 'values'
-		end 'entries'
-	end 'matrices'
-	if lanes.count() == 0 then throw WorkflowError.uncapped(job.clone())
+	for entry in entries 'entries'
+		let filled = laneName(name, entry: entry)
+		if filled.contains(expressionStart) then throw WorkflowError.unfilled(matrix.job.clone(), name: name.clone())
+		lanes.push(WorkflowLane.make(filled, limit: try laneLimit(job, entry: entry)))
+	end 'entries'
 	return lanes
-end 'cappedLanes'
+end 'matrixLanes'
+
+// laneLimit is the limit of the lane of an entry: the job's own, or the entry's cap where the job's timeout-minutes is that.
+function laneLimit(job WorkflowJob, entry MatrixEntry) returns LimitMinutes throws WorkflowError
+	if not job.capped then return job.limit()
+	for assigned in entry 'values'
+		if assigned.name != capDimension then continue 'values'
+		match limitOf(assigned.value) 'limit'
+			some(minutes) then return minutes
+			none then throw WorkflowError.unmade("the cap `{assigned.value}` of a lane of {job.id} is not a number of minutes")
+		end 'limit'
+	end 'values'
+	throw WorkflowError.uncapped(job.id.clone())
+end 'laneLimit'
 
 // runLanes are the names of the lanes of a run of ci.yml, whose jobs are lanes, but for the job `verdict`, which is no lane of the
-// attempt that it judges. A matrix job with a limit of its own is one of lanes and has a lane of the run for each entry; those of a
-// capped job are among lanes already (cappedLanes).
-function runLanes(table TargetTable, lanes WorkflowLanes) returns StringArray throws Refusal
+// attempt that it judges.
+function runLanes(lanes WorkflowLanes) returns StringArray
 	var names = StringArray.create(0)
 	for lane in lanes 'lanes'
-		if lane.name == verdictJob then continue 'lanes'
-		var crossed = false
-		for matrix in ciMatrices() 'matrices'
-			if matrix.job != lane.name then continue 'matrices'
-			for entry in try matrixEntries(table, args: matrix.words.split(" ")) 'entries'
-				names.push(laneName(matrix.job, entry: entry))
-			end 'entries'
-			crossed = true
-		end 'matrices'
-		if not crossed then names.push(lane.name.clone())
+		if lane.name != verdictJob then names.push(lane.name.clone())
 	end 'lanes'
 	return names
 end 'runLanes'
@@ -90,15 +87,10 @@ end 'runLanes'
 // condition. Any other workflow may skip a job, and requires none.
 function requiredLanesOf(root String, path String) returns StringArray throws CiFault
 	if path != ciWorkflow then return StringArray.create(0)
-	let table = try TargetTable.read(root) otherwise (error) 'unread'
-		throw CiFault.failed(error.text())
-	end 'unread'
 	let lanes = try workflowLanes(root, path: path) otherwise (error) 'unlisted'
 		throw CiFault.failed(error.text())
 	end 'unlisted'
-	return try runLanes(table, lanes: lanes) otherwise (error) 'unmade'
-		throw CiFault.failed(error.text())
-	end 'unmade'
+	return runLanes(lanes)
 end 'requiredLanesOf'
 
 // absentLanes are the required lanes that the jobs do not have as passed: GitHub skipped them, or no job of the run has the name.
