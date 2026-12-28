@@ -448,7 +448,7 @@ end 'divertedWalk'
 // settledLine is the answer of the motion a script settles.
 function settledLine(mutates engine DebugEngine with CodeHost) returns String
 	var unasked = ClientLine.unasked()
-	return match consumes engine.advance(unasked, ask: HostWait.within(1000)) 'progress'
+	return match consumes engine.advance(unasked, ask: HostWait.within(1000), started: Clock.nowMs()) 'progress'
 		settled(reply) gives replyLine(reply)
 		running gives panic("the motion did not settle on its script")
 	end 'progress'
@@ -851,6 +851,51 @@ test 'a next over a call during which the stack moved goes on in the same frame,
 	expectAtCaller(engine, at: workNextLine, steps: 3)
 	if engine.trapAt(recursionReturned).isSome() then panic("the next left a trap at the return of the call it ran over")
 end 'a next over a call during which the stack moved goes on in the same frame, past a deeper return, to its next line'
+
+// returnedAt is the stepper's stop at a return address with a stack pointer, and its step off the trap there.
+function returnedAt(offset Count, sp Count) returns ScriptedEvents
+	var events = ScriptedEvents.create(0)
+	events.push(atStackPointer(HostEvent.breakpoint(stepper, address: offset), pc: offset, sp: sp))
+	events.push(atStackPointer(HostEvent.singleStep(stepper, address: plus(offset, by: 1)), pc: plus(offset, by: 1), sp: sp))
+	return events
+end 'returnedAt'
+
+// isSettledInALateWait is whether a wait that began at the clock's zero, whose bound has passed since, still settles the motion on what
+// is left of its script: only one whose bound is renewed does, and a renewed one lasts as long as the clock has run.
+function isSettledInALateWait(mutates engine DebugEngine with CodeHost) returns bool
+	var unasked = ClientLine.unasked()
+	return match consumes engine.advance(unasked, ask: HostWait.within(Clock.nowMs() as Count), started: 0) 'progress'
+		settled gives true
+		running gives false
+	end 'progress'
+end 'isSettledInALateWait'
+
+test 'each return of a deeper frame renews the bound of the wait for a finish'
+	var events = ScriptedEvents.create(0)
+	for deeper in [3, 2, 1] as project.CountList 'frames'
+		events.append(returnedAt(mainReturned, sp: minus(changedCallerSp, by: deeper * wordBytes)))
+	end 'frames'
+	events.append(returnedAt(mainReturned, sp: changedCallerSp))
+	var engine = onGreenStack(events)
+	if engine.finish(0).isSome() then panic("the finish answered before the program ran")
+	if not isSettledInALateWait(engine) then panic("the wait gave up with {engine.host.events.count()} events of the script left")
+	if engine.programCounter(stepper) != mainReturned or engine.host.stepsBegun != 3 then panic("the finish stands at {engine.programCounter(stepper)} after {engine.host.stepsBegun} steps")
+end 'each return of a deeper frame renews the bound of the wait for a finish'
+
+test 'a return that brings a finish no nearer leaves the bound of its wait as it was'
+	let far = minus(changedCallerSp, by: 2 * wordBytes)
+	for elsewhere in [far, minus(far, by: wordBytes), plus(changedCallerSp, by: wordBytes), otherSp] 'returns'
+		var events = returnedAt(mainReturned, sp: far)
+		events.push(ScriptedEvent.make(HostEvent.timedOut, shows: Option.none))
+		events.append(returnedAt(mainReturned, sp: elsewhere))
+		events.append(returnedAt(mainReturned, sp: changedCallerSp))
+		var engine = onGreenStack(events)
+		if engine.finish(0).isSome() then panic("the finish answered before the program ran")
+		if isSettledInALateWait(engine) or not engine.nearing.at.isSome() then panic("the first return of a deeper frame does not renew the bound")
+		engine.nearing.at = Option.some(0)
+		if isSettledInALateWait(engine) then panic("a return at {elsewhere}, after one at {far}, renews the bound")
+	end 'returns'
+end 'a return that brings a finish no nearer leaves the bound of its wait as it was'
 
 // The thread's own stack in the memory of the cases below, which the context tells.
 let ownStackLow = 0x1400 as Count

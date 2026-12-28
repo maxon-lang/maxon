@@ -16,15 +16,25 @@ let DeepCallsPauses = 4
 
 let DeepCallsStopTimeoutFlag = "--stop-timeout=0.3"
 
+// Each call sleeps after the one that it made, so the calls below frame SlowCallsFrame take longer than SlowCallsStopTimeoutFlag together
+// and each of them a small part of it, and prints, which wakes the session.
+let SlowCallsProgram = "typealias Depth = int(0 to 1000)\n\nfunction sunk(mutates above Depth, depth Depth)\n\tif depth == 0 'bottom'\n\t\tprint(\"bottom\\n\")\n\t\treturn\n\tend 'bottom'\n\tvar kept = depth\n\tsunk(kept, depth: depth - 1)\n\tsleep(50)\n\tprint(\"\{depth\}\\n\")\n\tif above > depth then above = depth + 1\nend 'sunk'\n\nfunction main() returns ExitCode\n\tvar deepest = 0 as Depth\n\tsunk(deepest, depth: 40)\n\treturn 0\nend 'main'\n"
+
+let SlowCallsBottomLine = 5
+
+let SlowCallsFrame = 24
+
+let SlowCallsStopTimeoutFlag = "--stop-timeout=1"
+
 let DeepCallsFrameEventStart = "\{\"event\":\"frame\""
 
 let DeepCallsValueEventStart = "\{\"event\":\"value\""
 
-// deepCallsSession is what a batch session of commands writes over the program, built for a case.
-function deepCallsSession(caseName String, commands String) returns String throws TestFailure
+// deepCallsSession is what a batch session of commands writes over a program, built for a case.
+function deepCallsSession(caseName String, commands String, source String = DeepCallsProgram, stopTimeoutFlag String = DeepCallsStopTimeoutFlag) returns String throws TestFailure
 	let caseDirName = "{DeepCallsCaseDirPrefix}{caseName}"
-	let executable = harness.debuggeeIn(caseDirName, source: DeepCallsProgram)
-	let ran = harness.spawnCompiler([harness.DebugCommandName, "--batch", DeepCallsStopTimeoutFlag, "--commands={commands}", executable.path.clone()], staged: harness.testScratchDir())
+	let executable = harness.debuggeeIn(caseDirName, source: source)
+	let ran = harness.spawnCompiler([harness.DebugCommandName, "--batch", stopTimeoutFlag.clone(), "--commands={commands}", executable.path.clone()], staged: harness.testScratchDir())
 	try Expect.isTrue(ran.succeeded(), message: "the session {ran.status.description()}: {ran.stdout}{ran.stderr}")
 	harness.discardStagedDir(harness.outsideCheckoutPath(caseDirName))
 	return ran.stdout.clone()
@@ -57,6 +67,12 @@ test 'finish of the last frame that a list of a deep stack holds stops in its ca
 	try Expect.isFalse(said.contains("needs a caller frame"), message: "the last frame of the list has a caller: {said}")
 	try Expect.contains(try onlyLine(said, start: DeepCallsValueEventStart), needle: "{DeepCallsListed}", message: "`finish` stops in the call that called the frame: {said}")
 end 'finish of the last frame that a list of a deep stack holds stops in its caller'
+
+test 'a finish is waited for past the stop timeout while the frames below it return'
+	if not (try harness.sessionsRun()) then return
+	let said = try deepCallsSession("slow", commands: "break {SlowCallsBottomLine};run;frame {SlowCallsFrame};finish;print kept", source: SlowCallsProgram, stopTimeoutFlag: SlowCallsStopTimeoutFlag)
+	try Expect.contains(try onlyLine(said, start: DeepCallsValueEventStart), needle: "{SlowCallsFrame + 1}", message: "`finish` stops in the call that called the frame: {said}")
+end 'a finish is waited for past the stop timeout while the frames below it return'
 
 test 'a pause deep in a drop stands in the program that dropped the value'
 	if not (try harness.sessionsRun()) then return

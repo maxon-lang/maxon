@@ -252,6 +252,45 @@ type ReturnPoint
 	end 'make'
 end 'ReturnPoint'
 
+typealias ReturnPoints = Array with ReturnPoint
+
+// Nearing is how near its return point a motion has come. Every frame of a recursion returns to one address, so a thread takes the
+// trap there once for each frame deeper than the one that the motion waits for, and a deep stack outlasts any bound on them all. So the
+// wait's bound counts again from a return nearer than every one before: a stack has only so many, and the bound still ends the wait on a
+// program that goes on without coming nearer.
+type Nearing
+	// nearest are the places nearest the return points that the motion waited at, one for each offset: a loop that makes the same calls again
+	// comes no nearer.
+	var nearest as ReturnPoints
+	var at as Option with InstantMs
+
+	static function new() returns Nearing
+		return Nearing{nearest: ReturnPoints.create(0), at: Option.none}
+	end 'new'
+
+	// take has the return of a deeper frame than the one that a return point waits for, at an instant.
+	function take(mutates self, back ReturnPoint, place StackPlace, now InstantMs)
+		if place.isAtOrAbove(back.place) or not place.isOnStackOf(back.place) then return
+		for i in 0 upto nearest.count() 'nearest'
+			if nearest.get(i).offset != back.offset then continue 'nearest'
+			if nearest.get(i).place.isAtOrAbove(place) then return
+			nearest.set(i, value: ReturnPoint.make(back.offset, place: place.clone()))
+			at = Option.some(now)
+			return
+		end 'nearest'
+		nearest.push(ReturnPoint.make(back.offset, place: place.clone()))
+		at = Option.some(now)
+	end 'take'
+
+	// since is the instant that the bound of a wait begun at an instant counts from.
+	function since(started InstantMs) returns InstantMs
+		return match at 'at'
+			some(instant) gives instant if instant > started else started
+			none gives started
+		end 'at'
+	end 'since'
+end 'Nearing'
+
 // RunTo is a run of every thread to the program's next stop: maxon's run and continue with no targets and no return point,
 // finish's with the stopped frame's return point, and until's with the places it names and that return point.
 type RunTo
@@ -428,6 +467,8 @@ type DebugEngine uses H implements CodeSource where H implements DebugHost
 	// pending is the motion the program makes, from the command that began it until it settles: the program runs while one is
 	// pending, and only then.
 	var pending as Option with PendingMotion
+	// nearing is the pending motion's.
+	var nearing as Nearing
 	// inFlight is the one instruction a thread steps, which the motion's waits carry from one to the next.
 	var inFlight as Option with StepInFlight
 	// owed is where the handler of a signal that diverted the pending motion's step returns to the step's instruction, none
@@ -453,7 +494,7 @@ type DebugEngine uses H implements CodeSource where H implements DebugHost
 	static function make(consumes host H, consumes reader mxdbg.MxdbgReader, textRva Count, budgetMs Count) returns Self
 		let walk = FrameWalk.of(reader, imageBase: host.imageBase(), textRva: textRva)
 		let sources = SourceFiles.of(reader)
-		return Self{host: host, reader: reader, frameWalk: walk, sources: sources, traps: Array.create(0), state: ProgramState.parked, thread: 0, reason: Option.none, faultClass: Option.none, passFault: false, budgetMs: budgetMs, failedSession: false, pending: Option.none, inFlight: Option.none, owed: Option.none, owedAsk: Option.none, breakInPending: false, lifted: project.CountList.create(0), fired: FiredHolds.create(0), holdsPlaced: false, view: StopView.hiding(0), branched: Option.none, asked: Option.none}
+		return Self{host: host, reader: reader, frameWalk: walk, sources: sources, traps: Array.create(0), state: ProgramState.parked, thread: 0, reason: Option.none, faultClass: Option.none, passFault: false, budgetMs: budgetMs, failedSession: false, pending: Option.none, nearing: Nearing.new(), inFlight: Option.none, owed: Option.none, owedAsk: Option.none, breakInPending: false, lifted: project.CountList.create(0), fired: FiredHolds.create(0), holdsPlaced: false, view: StopView.hiding(0), branched: Option.none, asked: Option.none}
 	end 'make'
 
 	// waitLoader runs the launched program to its entry, the offset of its code where its image enters it, and parks it there,
@@ -1027,23 +1068,28 @@ type DebugEngine uses H implements CodeSource where H implements DebugHost
 	end 'waitingFor'
 
 	// advance is the debugger's one wait on the program: the pending motion's. It gives the motion's settlement, or running where the
-	// bound passed first or what the front end waits for beside the program came, which leaves the motion pending and fails nothing.
-	function advance(mutates self, mutates line ClientLine, ask HostWait) returns Progress
+	// bound passed first or what the front end waits for beside the program came, which leaves the motion pending and fails nothing. The
+	// wait began at started, which a front end that goes on with one wait after what woke it gives again.
+	function advance(mutates self, mutates line ClientLine, ask HostWait, started InstantMs) returns Progress
 		if not pending.isSome() then panic("debugger: an advance with no motion pending")
 		if self.isUnmoved() 'unmoved'
 			var p = self.takePending()
 			return Progress.settled(self.settledBy(exchange(p.motion, value: Motion.run(RunTo.free())), outcome: p.unmoved.clone().unwrap()))
 		end 'unmoved'
-		let started = Clock.nowMs()
 		while true 'events'
 			self.releaseFault()
-			let outcome = self.classify(host.wait(line, ask: ask.left(started)))
+			let outcome = self.classify(host.wait(line, ask: self.left(ask, started: started)))
 			let settled = self.heard(outcome)
 			if settled.isSome() then return Progress.settled(settled.unwrap())
-			if kindOf(outcome) == OutcomeKind.timedOut or ask.left(started).isLook() then return Progress.running
+			if kindOf(outcome) == OutcomeKind.timedOut or self.left(ask, started: started).isLook() then return Progress.running
 		end 'events'
 		panic("debugger: the events of a motion ended")
 	end 'advance'
+
+	// left is what a wait on the pending motion that began at an instant has left of its bound (Nearing).
+	function left(ask HostWait, started InstantMs) returns HostWait
+		return ask.left(nearing.since(started))
+	end 'left'
 
 	// heard is what an outcome makes of the pending motion: its settlement, or none where it goes on.
 	function heard(mutates self, outcome Outcome) returns Option with DebugReply
@@ -1125,7 +1171,8 @@ type DebugEngine uses H implements CodeSource where H implements DebugHost
 			let standing = Standing.arrived()
 			let stop = self.stopHere(held, motion: m, t: outcomeThread(outcome), way: mxdbg.MxdbgPlaceWhen.always, standing: standing)
 			if stop.isSome() then return Turn.settled(m, outcome: stop.unwrap())
-			if not self.isReturnOf(outcome, back: m.returnPoint()) and self.asksWay(held, motion: m, standing: standing) 'branch'
+			self.takeNearing(outcome, back: m.returnPoint())
+			if self.asksWay(held, motion: m, standing: standing) and not self.isReturnOf(outcome, back: m.returnPoint()) 'branch'
 				asked = Option.some(BranchAsked.make(outcomeThread(outcome), offset: minus(outcomeAddress(outcome), by: frameWalk.textBase), standing: standing))
 				self.beginStep(outcomeThread(outcome))
 				return Turn.goOn(m)
@@ -1232,6 +1279,13 @@ type DebugEngine uses H implements CodeSource where H implements DebugHost
 			none gives false
 		end 'back'
 	end 'isReturnOf'
+
+	// takeNearing has a stop at the address of a motion's return point bring the motion nearer it, where it does.
+	function takeNearing(mutates self, outcome Outcome, back Option with ReturnPoint)
+		if not back.isSome() or minus(outcomeAddress(outcome), by: frameWalk.textBase) != back.clone().unwrap().offset then return
+		let stands = self.placeOfThread(outcomeThread(outcome))
+		if stands.isSome() then nearing.take(back.clone().unwrap(), place: stands.unwrap(), now: Clock.nowMs())
+	end 'takeNearing'
 
 	// trapOf is the index of the trap a stop is at, none for a stop at no trap of the engine's.
 	function trapOf(outcome Outcome) returns Option with Count
@@ -1341,6 +1395,7 @@ type DebugEngine uses H implements CodeSource where H implements DebugHost
 	// gives no answer of its own.
 	function began(mutates self, consumes motion Motion, consumes unmoved Option with Outcome = Option.none) returns Option with DebugReply
 		state = ProgramState.running
+		nearing = Nearing.new()
 		pending = Option.some(PendingMotion.make(motion, pauseAsked: false, unmoved: unmoved))
 		return Option.none
 	end 'began'
