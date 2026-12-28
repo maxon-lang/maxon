@@ -1198,31 +1198,102 @@ test 'a guard refusal after a cheap failure preserves both the cheap failure and
 	if not text.contains("stopped before site pages") then panic("missing guard summary: {text}")
 end 'a guard refusal after a cheap failure preserves both the cheap failure and the guard refusal'
 
+typealias LatchReplies = Array with Reply with bool
+
+// A Latch holds whoever awaits passed() until it is open.
+service Latch has stopPolicy Drain
+	var isOpen as bool
+	var waiting as LatchReplies
+
+	static function create() returns Self
+		return Self{isOpen: false, waiting: LatchReplies.create(0)}
+	end 'create'
+
+	export function passed(mutates self) returns bool throws ReplyStopped
+		let pending = reply.later()
+		self.waiting.push(pending)
+		self.answerWhereOpen()
+		return
+	end 'passed'
+
+	export function open(mutates self)
+		self.isOpen = true
+		self.answerWhereOpen()
+	end 'open'
+
+	function answerWhereOpen(mutates self)
+		if not self.isOpen then return
+		while self.waiting.count() > 0 'waiters'
+			let pending = self.waiting.pop()
+			pending.answer(true)
+		end 'waiters'
+	end 'answerWhereOpen'
+end 'Latch'
+
+function openLatch(latch Latch.handle)
+	try latch.open() otherwise panic("the latch has stopped")
+end 'openLatch'
+
+function passLatch(latch Latch.handle)
+	_ = try await latch.passed() otherwise panic("the latch has stopped")
+end 'passLatch'
+
+// besideCaseStep is the case step that the step beside, "layers", runs through.
+let besideCaseStep = "corpus cases"
+
 // A step beside runs on a runner of its own, so what a MarkingStepRunner saw is in files of a directory: a step marks its start
-// and its end there, and says which marks of the step beside, "layers", it found on its way out.
+// and its end there, and says which marks of the step beside it found on its way out. The case step looks once that step has
+// started and then lets it go, which it waits for before it marks its end.
 type MarkingStepRunner implements StepRunner
 	var dir as String
 	var failing as StringArray
 	var ran as StringArray
+	var besideStarted as Latch.handle
+	var besideLetGo as Latch.handle
 
-	static function make(dir String, consumes failing StringArray) returns MarkingStepRunner
-		return MarkingStepRunner{dir: dir.clone(), failing: failing, ran: StringArray.create(0)}
+	static function make(dir String, consumes failing StringArray, consumes besideStarted Latch.handle, consumes besideLetGo Latch.handle) returns MarkingStepRunner
+		return MarkingStepRunner{dir: dir.clone(), failing: failing, ran: StringArray.create(0), besideStarted: besideStarted, besideLetGo: besideLetGo}
 	end 'make'
 
 	function runStep(mutates self, step PlanStep, index Count, candidates Candidates, mutates times suites.Times) returns sys.StepVerdict
 		put(dir, path: "{step.name}.started", text: "")
-		sleep(1)
+		if step.name == suites.layersStep 'beside'
+			openLatch(besideStarted)
+			passLatch(besideLetGo)
+		end 'beside'
+		if step.name == besideCaseStep then passLatch(besideStarted)
 		var seen = step.name.clone()
 		for mark in ["started", "ended"] 'marks'
 			let path = try sys.pathOf(sys.inRoot(dir, path: "{suites.layersStep}.{mark}")) otherwise panic("no path")
 			if step.name != suites.layersStep and File.exists(path) then seen = "{seen}+{mark}"
 		end 'marks'
+		if step.name == besideCaseStep then openLatch(besideLetGo)
 		ran.push(seen)
 		put(dir, path: "{step.name}.ended", text: "")
 		if failing.contains(step.name) then return sys.StepVerdict.failed("boom: {step.name}")
 		return sys.StepVerdict.passed
 	end 'runStep'
 end 'MarkingStepRunner'
+
+// A MarkingStepGuard refuses at its call as a ScriptedStepGuard does, once the step beside has started, and lets that go.
+type MarkingStepGuard implements StepGuard
+	var scripted as ScriptedStepGuard
+	var besideStarted as Latch.handle
+	var besideLetGo as Latch.handle
+
+	static function make(consumes scripted ScriptedStepGuard, consumes besideStarted Latch.handle, consumes besideLetGo Latch.handle) returns MarkingStepGuard
+		return MarkingStepGuard{scripted: scripted, besideStarted: besideStarted, besideLetGo: besideLetGo}
+	end 'make'
+
+	function beforeStep(mutates self) returns sys.StepVerdict
+		let verdict = scripted.beforeStep()
+		if not verdict.isPassed() 'refused'
+			passLatch(besideStarted)
+			openLatch(besideLetGo)
+		end 'refused'
+		return verdict
+	end 'beforeStep'
+end 'MarkingStepGuard'
 
 // buildAndBeside is a build and a step beside, the plan of a run with --only= of that step.
 function buildAndBeside() returns PlanSteps
@@ -1235,7 +1306,7 @@ end 'buildAndBeside'
 // besidePlan adds a case step and a step that waits for the one beside.
 function besidePlan() returns PlanSteps
 	var steps = buildAndBeside()
-	steps.push(PlanStep.make("corpus cases", phase: suites.StepPhase.runsPrograms))
+	steps.push(PlanStep.make(besideCaseStep, phase: suites.StepPhase.runsPrograms))
 	steps.push(PlanStep.make("debug info", phase: suites.StepPhase.runsPrograms, turn: StepTurn.afterBeside))
 	return steps
 end 'besidePlan'
@@ -1251,13 +1322,22 @@ type MarkedRun
 
 	static function of(steps PlanSteps, consumes failing StringArray, refusedAt Count) returns MarkedRun
 		let dir = try sys.temporaryDirectory("maxon-beside-") otherwise panic("no directory")
-		var runner = MarkingStepRunner.make(dir, failing: failing)
+		let besideStarted = spawn Latch.create()
+		let besideLetGo = spawn Latch.create()
+		var hasCaseStep = false
+		for step in steps 'steps'
+			if step.name == besideCaseStep then hasCaseStep = true
+		end 'steps'
+		if not hasCaseStep then openLatch(besideLetGo.handle)
+		var runner = MarkingStepRunner.make(dir, failing: failing, besideStarted: besideStarted.handle, besideLetGo: besideLetGo.handle)
 		var times = suites.Times.create()
-		var guard = ScriptedStepGuard.make(refusedAt, refusal: "main moved with a conflict")
+		var guard = MarkingStepGuard.make(ScriptedStepGuard.make(refusedAt, refusal: "main moved with a conflict"), besideStarted: besideStarted.handle, besideLetGo: besideLetGo.handle)
 		let verdict = runStepPlan(steps, candidates: Candidates.create(0), runner: runner, times: times, guard: guard)
 		let mark = try sys.pathOf(sys.inRoot(dir, path: "{suites.layersStep}.ended")) otherwise panic("no path")
 		let ended = File.exists(mark)
 		sys.removeTree(dir)
+		besideLetGo.stop()
+		besideStarted.stop()
 		let failure = "" if verdict.isPassed() else failedText(verdict)
 		return MarkedRun{saw: runner.ran.joined(separator: ", "), besideEnded: ended, failure: failure}
 	end 'of'
