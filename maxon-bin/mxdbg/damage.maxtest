@@ -1,0 +1,164 @@
+// testTargets are the targets these tests read sidecars of, with the sizes of their register files.
+function testTargets() returns MxdbgTargets
+	var targets = Array.create(0) as MxdbgTargets
+	for (triple, registers) in [("x64-windows", 32 as Count), ("x64-linux", 32 as Count), ("arm64-linux", 64 as Count), ("arm64-macos", 64 as Count)] 'targets'
+		targets.push(MxdbgTarget.make(triple.clone(), registers: registers))
+	end 'targets'
+	return targets
+end 'testTargets'
+
+// richWriter is a writer of two functions over 80 bytes of code, with every table holding a record: main, which has a
+// register, a slot and a constant, and helper, into which two bodies are inlined, one inside the other.
+function richWriter() returns MxdbgWriter
+	var w = MxdbgWriter.create()
+	w.addFile("a.maxon")
+	w.addFile("b.maxon")
+	w.addType("int", kind: MxdbgTypeKindIntRanged, size: 8, align: 8, elementTypeId: MxdbgNoElementType, flags: 0)
+	w.addType("Pair", kind: MxdbgTypeKindStruct, size: 16, align: 8, elementTypeId: MxdbgNoElementType, flags: 0)
+	w.addField("first", offset: 0, typeId: 0)
+	w.addField("second", offset: 8, typeId: 0)
+	w.addType("Array with int", kind: MxdbgTypeKindArray, size: 8, align: 8, elementTypeId: 0, flags: 0)
+	let constant = w.addConstantWord(7)
+	_ = w.addConstantWord(9)
+	w.addFunction("main", displayName: "main", origin: MxdbgOrigin.authored, codeStart: 0, codeEnd: 32, prologueOffset: 4, frameSize: 32, paramCount: 0)
+	w.addLocal("x", locKind: MxdbgLocKind.register, locValue: 3, typeId: 0, scopeStart: 0, scopeEnd: 32, flags: 0, site: MxdbgNoInlineSite)
+	w.addLocal("y", locKind: MxdbgLocKind.stackSlot, locValue: -8, typeId: 1, scopeStart: 4, scopeEnd: 32, flags: 0, site: MxdbgNoInlineSite)
+	w.addLocal("c", locKind: MxdbgLocKind.constant, locValue: 7, typeId: 0, scopeStart: 4, scopeEnd: 32, flags: 0, site: MxdbgNoInlineSite)
+	w.addHeld(8, codeEnd: 16, baseKind: MxdbgLocKind.register, baseValue: 3, offset: 0, elementKind: MxdbgLocKind.stackSlot, elementValue: -16, elementFlags: 0)
+	w.addFunction("helper", displayName: "helper", origin: MxdbgOrigin.authored, codeStart: 32, codeEnd: 80, prologueOffset: 4, frameSize: 16, paramCount: 0)
+	w.addLocal("z", locKind: MxdbgLocKind.stackSlot, locValue: -8, typeId: 2, scopeStart: 40, scopeEnd: 56, flags: 0, site: 0)
+	w.addLocal("k", locKind: MxdbgLocKind.constantAddress, locValue: try constant as MxdbgRecordFigure otherwise panic("a figure past 32 bits"), typeId: 0, scopeStart: 36, scopeEnd: 80, flags: MxdbgLocalFlagIndirect, site: MxdbgNoInlineSite)
+	w.addHeld(48, codeEnd: 56, baseKind: MxdbgLocKind.stackSlot, baseValue: -8, offset: 8, elementKind: MxdbgLocKind.register, elementValue: 5, elementFlags: 0)
+	w.addInlineSite("inner", parent: MxdbgNoInlineSite, callFileId: 1, callLine: 5, callColumn: 1, origin: MxdbgOrigin.authored)
+	w.addInlineSite("deeper", parent: 0, callFileId: 0, callLine: 6, callColumn: 1, origin: MxdbgOrigin.authored)
+	w.addLine(0, fileId: 0, line: 1, column: 1, flags: MxdbgLineFlagStatement)
+	w.addLine(4, fileId: 0, line: 2, column: 1, flags: MxdbgLineFlagStatement)
+	w.addLine(8, fileId: 0, line: 3, column: 1, flags: MxdbgLineFlagStatement)
+	w.addLine(32, fileId: 0, line: 10, column: 1, flags: MxdbgLineFlagStatement)
+	w.addLine(36, fileId: 0, line: 11, column: 1, flags: MxdbgLineFlagStatement)
+	w.addLine(40, fileId: 0, line: 12, column: 1, flags: MxdbgLineFlagStatement or MxdbgLineFlagCallEntry)
+	w.addLine(40, fileId: 1, line: 20, column: 1, flags: MxdbgLineFlagStatement)
+	w.addLine(48, fileId: 1, line: 21, column: 1, flags: MxdbgLineFlagStatement or MxdbgLineFlagCallEntry)
+	w.addLine(48, fileId: 0, line: 30, column: 1, flags: MxdbgLineFlagStatement)
+	w.addLine(56, fileId: 0, line: 13, column: 1, flags: MxdbgLineFlagStatement)
+	w.addInlineRange(40, codeEnd: 48, site: 0)
+	w.addInlineRange(48, codeEnd: 56, site: 1)
+	w.addPlace(8, fileId: 0, line: 4, column: 1, site: MxdbgNoInlineSite, when: MxdbgPlaceWhen.always, elements: false)
+	w.addUnsettled("x", site: MxdbgNoInlineSite)
+	w.addCoveragePoint(4, fileId: 0, line: 2, column: 1, branchLine: 0, branchColumn: 0, owner: "main", flags: mxdbgCovKindFlags(MxdbgCovKind.statement))
+	w.addGlobal("g.mainContext", imageOffset: 8192, slotBytes: 192)
+	w.addLayoutFigure(ImageTextBytesFigureName, figure: 80)
+	w.addLayoutFigure(GreenBytesFigureName, figure: 1408)
+	return w
+end 'richWriter'
+
+// richSidecar is the sidecar richWriter writes for a target.
+function richSidecar(targetTriple String = "x64-linux") returns ByteArray
+	var w = richWriter()
+	return w.build(ByteArray.create(0), targetTriple: targetTriple, sourceRoot: "", compilerVersion: "test")
+end 'richSidecar'
+
+// Damage is one word of one record of the rich sidecar set to a value, and why the reader refuses it for that.
+type Damage
+	var table as Count
+	var stride as Count
+	var record as Count
+	var field as Count
+	var value as MxdbgIndex
+	var want as String
+
+	static function make(table Count, stride Count, record Count, field Count, value MxdbgIndex, consumes want String) returns Damage
+		return Damage{table: table, stride: stride, record: record, field: field, value: value, want: want}
+	end 'make'
+
+	function applied() returns ByteArray
+		var image = richSidecar()
+		let base = readDword(image, offset: table) as Count
+		let at = try base + record * stride + field otherwise panic("a damage past memory")
+		patchDword(image, offset: at, value: value)
+		return image
+	end 'applied'
+end 'Damage'
+
+typealias Damages = Array with Damage
+
+// accepted is what the reader says of a damaged sidecar where it is not the reason wanted: that it read it, or the other
+// reason, and nothing where it refused it for the one wanted.
+function accepted(consumes image ByteArray, want String) returns String
+	return match consumes MxdbgReader.parse(image, targets: testTargets()) 'parsed'
+		read(_) gives "read, not refused: {want}\n"
+		refused(reason) gives "" if reason == want else "refused for '{reason}', not for '{want}'\n"
+	end 'parsed'
+end 'accepted'
+
+function expectAll(damages Damages)
+	var wrong = ""
+	for damage in damages 'damages'
+		wrong = "{wrong}{accepted(damage.applied(), want: damage.want)}"
+	end 'damages'
+	if wrong != "" then panic("{wrong}")
+end 'expectAll'
+
+test 'the rich sidecar is read'
+	if accepted(richSidecar(), want: "") != "read, not refused: \n" then panic("the genuine sidecar was refused")
+end 'the rich sidecar is read'
+
+test 'a damaged function record is refused'
+	let t = MxdbgOffFuncTableOff
+	let s = MxdbgFuncEntrySize
+	expectAll([Damage.make(t, stride: s, record: 1, field: MxdbgFuncCodeStart, value: 16, want: "function 1 is [16, 80), inverted or behind 32; the ranges are disjoint and ascending"), Damage.make(t, stride: s, record: 1, field: MxdbgFuncCodeEnd, value: 1000, want: "function 1 reaches 1000, past the 80 bytes of the code"), Damage.make(t, stride: s, record: 0, field: MxdbgFuncPrologueOffset, value: 33, want: "function 0's prologue of 33 bytes is longer than its code"), Damage.make(t, stride: s, record: 0, field: MxdbgFuncLineFirst, value: 100, want: "function 0's rows reach past the line table"), Damage.make(t, stride: s, record: 1, field: MxdbgFuncLineFirst, value: 2, want: "line row 2 is at 8, outside the code of its function, 1"), Damage.make(t, stride: s, record: 0, field: MxdbgFuncLocalCount, value: 100, want: "function 0's locals reach past the local table"), Damage.make(t, stride: s, record: 1, field: MxdbgFuncLocalFirst, value: 2, want: "function 1 opens its locals at 2, where the functions before it end at 3"), Damage.make(t, stride: s, record: 1, field: MxdbgFuncLocalCount, value: 1, want: "local 4 belongs to no function")])
+end 'a damaged function record is refused'
+
+test 'a damaged line row is refused'
+	let t = MxdbgOffLineTableOff
+	let s = MxdbgLineEntrySize
+	expectAll([Damage.make(t, stride: s, record: 1, field: MxdbgLineCodeOffset, value: 40, want: "line row 1 is at 40, outside the code of its function, 0"), Damage.make(t, stride: s, record: 2, field: MxdbgLineCodeOffset, value: 2, want: "line row 2 is at 2, behind the row before it; the table is written in the order of the code"), Damage.make(t, stride: s, record: 0, field: MxdbgLineFileId, value: 7, want: "line row 0 names a file past the file table"), Damage.make(t, stride: s, record: 6, field: MxdbgLineFlags, value: 9, want: "2 inlined calls begin at 40, where fewer inline sites hold the code"), Damage.make(t, stride: s, record: 1, field: MxdbgLineFlags, value: 9, want: "line row 1 begins an inlined call at 4, where no inline range starts")])
+end 'a damaged line row is refused'
+
+test 'a damaged local record is refused'
+	let t = MxdbgOffLocalTableOff
+	let s = MxdbgLocalEntrySize
+	expectAll([Damage.make(t, stride: s, record: 0, field: MxdbgLocalTypeId, value: 9, want: "local 0 names a type past the type table"), Damage.make(t, stride: s, record: 3, field: MxdbgLocalSite, value: 5, want: "local 3 names a site past the table"), Damage.make(t, stride: s, record: 1, field: MxdbgLocalScopeEnd, value: 40, want: "local 1 holds over code that is empty or outside that of its function, 0"), Damage.make(t, stride: s, record: 0, field: MxdbgLocalLocValue, value: 40, want: "local 0 names register 40, which x64-linux does not have"), Damage.make(t, stride: s, record: 0, field: MxdbgLocalLocValue, value: 4294967295, want: "local 0 names register -1, which x64-linux does not have")])
+end 'a damaged local record is refused'
+
+test 'a damaged held element is refused'
+	let t = MxdbgOffHeldTableOff
+	let s = MxdbgHeldEntrySize
+	expectAll([Damage.make(t, stride: s, record: 0, field: MxdbgHeldBaseValue, value: 99, want: "held element 0 names register 99, which x64-linux does not have"), Damage.make(t, stride: s, record: 1, field: MxdbgHeldElementValue, value: 32, want: "held element 1 names register 32, which x64-linux does not have"), Damage.make(t, stride: s, record: 1, field: MxdbgHeldCodeEnd, value: 1000, want: "held element 1 reaches 1000, past the 80 bytes of the code")])
+end 'a damaged held element is refused'
+
+test 'a damaged inline site or range is refused'
+	let t = MxdbgOffInlineSiteTableOff
+	let s = MxdbgInlineSiteEntrySize
+	let r = MxdbgOffInlineRangeTableOff
+	let q = MxdbgInlineRangeEntrySize
+	expectAll([Damage.make(t, stride: s, record: 1, field: MxdbgInlineSiteParent, value: 1, want: "inline site 1 names a parent that is not recorded before it"), Damage.make(t, stride: s, record: 0, field: MxdbgInlineSiteCallFileId, value: 9, want: "inline site 0 is called from a file past the file table"), Damage.make(r, stride: q, record: 0, field: MxdbgInlineRangeCodeEnd, value: 40, want: "inline range 0 is [40, 40), empty or inverted or behind 0; the ranges are disjoint and ascending"), Damage.make(r, stride: q, record: 1, field: MxdbgInlineRangeCodeEnd, value: 1000, want: "inline range 1 reaches 1000, past the 80 bytes of the code"), Damage.make(r, stride: q, record: 1, field: MxdbgInlineRangeSite, value: 9, want: "inline range 1 names a site past the table")])
+end 'a damaged inline site or range is refused'
+
+test 'a damaged type or field is refused'
+	let t = MxdbgOffTypeTableOff
+	let s = MxdbgTypeEntrySize
+	expectAll([Damage.make(t, stride: s, record: 1, field: MxdbgTypeElementTypeId, value: 9, want: "type 1 names an element type past the type table"), Damage.make(t, stride: s, record: 0, field: MxdbgTypeFieldCount, value: 99, want: "type 0's fields reach past the field table"), Damage.make(MxdbgOffFieldTableOff, stride: MxdbgFieldEntrySize, record: 0, field: MxdbgFieldTypeId, value: 9, want: "field 0 names a type past the type table")])
+end 'a damaged type or field is refused'
+
+test 'a damaged statement place or unsettled local is refused'
+	let t = MxdbgOffPlaceTableOff
+	let s = MxdbgPlaceEntrySize
+	expectAll([Damage.make(t, stride: s, record: 0, field: MxdbgPlaceCodeOffset, value: 80, want: "statement place 0 is at 80, in no function"), Damage.make(t, stride: s, record: 0, field: MxdbgPlaceFileId, value: 9, want: "statement place 0 names a file past the file table"), Damage.make(MxdbgOffUnsettledTableOff, stride: MxdbgUnsettledEntrySize, record: 0, field: MxdbgUnsettledSite, value: 9, want: "unsettled local 0 names a site past the table")])
+end 'a damaged statement place or unsettled local is refused'
+
+test 'a damaged coverage point or layout figure is refused'
+	let t = MxdbgOffCovTableOff
+	let s = MxdbgCovEntrySize
+	let f = MxdbgOffLayoutTableOff
+	let l = MxdbgLayoutEntrySize
+	expectAll([Damage.make(t, stride: s, record: 0, field: MxdbgCovFileId, value: 9, want: "coverage point 0 names a file past the file table"), Damage.make(t, stride: s, record: 0, field: MxdbgCovCodeOffset, value: 1000, want: "coverage point 0 reaches 1000, past the 80 bytes of the code"), Damage.make(f, stride: l, record: 0, field: MxdbgLayoutFigure, value: 16, want: "function 0 reaches 32, past the 16 bytes of the code"), Damage.make(f, stride: l, record: 1, field: MxdbgLayoutFigure, value: 2147483647, want: "the figure {GreenBytesFigureName} is 2147483647, past the 65536 bytes a green thread's record takes")])
+end 'a damaged coverage point or layout figure is refused'
+
+test 'a sidecar of a target that writes no debug info, or of none this compiler knows, is refused'
+	var wrong = ""
+	for triple in ["x64-plan9", "wasm32-wasi"] 'triples'
+		wrong = "{wrong}{accepted(richSidecar(triple), want: "it is of the target '{triple}', whose debug info this compiler does not read")}"
+	end 'triples'
+	if wrong != "" then panic("{wrong}")
+end 'a sidecar of a target that writes no debug info, or of none this compiler knows, is refused'

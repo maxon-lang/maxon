@@ -1,0 +1,317 @@
+// What MxdbgReader.parse holds a sidecar to before anything reads one record by the word of another: every index into a
+// table, every file, site, register number and offset into the code, and every order a reader searches by. A panic of an
+// accessor, or of a consumer of one, on a record rests on these.
+
+// MxdbgTarget is a target whose debug info a reader takes: its triple, and how many registers its register file numbers.
+export type MxdbgTarget
+	export var triple as String
+	export var registers as Count
+
+	export static function make(consumes triple String, registers Count) returns MxdbgTarget
+		return MxdbgTarget{triple: triple, registers: registers}
+	end 'make'
+end 'MxdbgTarget'
+
+export typealias MxdbgTargets = Array with MxdbgTarget
+
+// mostCodeBytes bounds an offset into the code of a sidecar that records no size of it: a debugger reads a function's code
+// whole.
+let mostCodeBytes = 0x40000000 as Count
+
+// mostGreenRecordBytes bounds the figure of a green thread's record, which a debugger reads whole.
+let mostGreenRecordBytes = 65536 as Count
+
+// DamageBounds are what the records of one sidecar are held to beside each other's tables.
+type DamageBounds
+	var triple as String
+	var registers as Count
+	var codeBytes as Count
+
+	static function make(consumes triple String, registers Count, codeBytes Count) returns DamageBounds
+		return DamageBounds{triple: triple, registers: registers, codeBytes: codeBytes}
+	end 'make'
+end 'DamageBounds'
+
+// SiteDepths is how many inline sites hold the code of each site, itself among them.
+typealias SiteDepths = Array with Count
+
+// DamageCheck is a table that is checked, in an order in which each rests only on those before it.
+enum DamageCheck
+	types
+	fields
+	sites
+	functions
+	ranges
+	callEntries
+	locals
+	held
+	places
+	unsettled
+	coverage
+	figures
+
+	function refusal(r MxdbgReader, bounds DamageBounds) returns Option with String
+		return match self 'check'
+			types gives typesDamage(r)
+			fields gives fieldsDamage(r)
+			sites gives sitesDamage(r)
+			functions gives functionsDamage(r, bounds: bounds)
+			ranges gives rangesDamage(r, bounds: bounds)
+			callEntries gives callEntriesDamage(r)
+			locals gives localsDamage(r, bounds: bounds)
+			held gives heldDamage(r, bounds: bounds)
+			places gives placesDamage(r)
+			unsettled gives unsettledDamage(r)
+			coverage gives coverageDamage(r, bounds: bounds)
+			figures gives figuresDamage(r)
+		end 'check'
+	end 'refusal'
+end 'DamageCheck'
+
+// mxdbgDamage is why a sidecar whose tables are within its file, of a program of one of the targets, is damaged, or none.
+function mxdbgDamage(r MxdbgReader, targets MxdbgTargets) returns Option with String
+	let triple = r.target()
+	var registers = Option.none as Option with Count
+	for target in targets 'targets'
+		if target.triple == triple then registers = Option.some(target.registers)
+	end 'targets'
+	if not registers.isSome() then return Option.some("it is of the target '{triple}', whose debug info this compiler does not read")
+	let bounds = DamageBounds.make(triple.clone(), registers: registers.unwrap(), codeBytes: codeBytesOf(r))
+	for check in DamageCheck.allCases 'checks'
+		let reason = check.refusal(r, bounds: bounds)
+		if reason.isSome() then return reason
+	end 'checks'
+	return Option.none
+end 'mxdbgDamage'
+
+// codeBytesOf is the size of the code the sidecar describes, as it records it.
+function codeBytesOf(r MxdbgReader) returns Count
+	return match consumes r.figureCountNamed(ImageTextBytesFigureName) 'bytes'
+		some(bytes) gives bytes if bytes < mostCodeBytes else mostCodeBytes
+		none gives mostCodeBytes
+	end 'bytes'
+end 'codeBytesOf'
+
+// codeReach holds an offset that a record names to the code.
+function codeReach(what String, i Count, offset MxdbgIndex, bounds DamageBounds) returns Option with String
+	if offset as Count <= bounds.codeBytes then return Option.none
+	return Option.some("{what} {i} reaches {offset}, past the {bounds.codeBytes} bytes of the code")
+end 'codeReach'
+
+// registerRefusal holds the figure of a register record to the target's register file.
+function registerRefusal(what String, i Count, figure MxdbgIndex, bounds DamageBounds) returns Option with String
+	let number = mxdbgSignedWord(figure)
+	if number >= 0 and (number as Count) < bounds.registers then return Option.none
+	return Option.some("{what} {i} names register {number}, which {bounds.triple} does not have")
+end 'registerRefusal'
+
+function typesDamage(r MxdbgReader) returns Option with String
+	for i in 0 upto r.types.count 'types'
+		if r.windowOf(r.types, i: i, firstField: MxdbgTypeFieldFirst, countField: MxdbgTypeFieldCount).stop > r.fields.count then return Option.some("type {i}'s fields reach past the field table")
+		let element = mxdbgOptionalIndexRefusal("type", i: i, index: r.word(r.types, i: i, field: MxdbgTypeElementTypeId), count: r.types.count, past: "names an element type past the type table")
+		if element.isSome() then return element
+	end 'types'
+	return Option.none
+end 'typesDamage'
+
+function fieldsDamage(r MxdbgReader) returns Option with String
+	for i in 0 upto r.fields.count 'fields'
+		let named = mxdbgIndexRefusal("field", i: i, index: r.word(r.fields, i: i, field: MxdbgFieldTypeId), count: r.types.count, past: "names a type past the type table")
+		if named.isSome() then return named
+	end 'fields'
+	return Option.none
+end 'fieldsDamage'
+
+function sitesDamage(r MxdbgReader) returns Option with String
+	for i in 0 upto r.sites.count 'sites'
+		let site = mxdbgSiteRefusal(i, parent: r.word(r.sites, i: i, field: MxdbgInlineSiteParent), file: r.word(r.sites, i: i, field: MxdbgInlineSiteCallFileId), files: r.files.count)
+		if site.isSome() then return site
+	end 'sites'
+	return Option.none
+end 'sitesDamage'
+
+// functionsDamage holds the functions to the order of the code, their line rows to their code, and their windows of locals
+// to follow each other with no gap or overlap, so that each local is one function's.
+function functionsDamage(r MxdbgReader, bounds DamageBounds) returns Option with String
+	var previousEnd = 0 as MxdbgIndex
+	var nextLocal = 0 as Count
+	for i in 0 upto r.funcs.count 'functions'
+		let start = r.word(r.funcs, i: i, field: MxdbgFuncCodeStart)
+		let stop = r.word(r.funcs, i: i, field: MxdbgFuncCodeEnd)
+		let order = mxdbgOrderRefusal("function", i: i, first: start, stop: stop, previousEnd: previousEnd, emptyHeld: true)
+		if order.isSome() then return order
+		previousEnd = stop
+		let reach = codeReach("function", i: i, offset: stop, bounds: bounds)
+		if reach.isSome() then return reach
+		let prologue = r.word(r.funcs, i: i, field: MxdbgFuncPrologueOffset)
+		if (start as Count) + (prologue as Count) > stop as Count then return Option.some("function {i}'s prologue of {prologue} bytes is longer than its code")
+		let rows = r.windowOf(r.funcs, i: i, firstField: MxdbgFuncLineFirst, countField: MxdbgFuncLineCount)
+		if rows.stop > r.lines.count then return Option.some("function {i}'s rows reach past the line table")
+		let row = rowsDamage(r, f: i, rows: rows, start: start, stop: stop)
+		if row.isSome() then return row
+		let locals = r.windowOf(r.funcs, i: i, firstField: MxdbgFuncLocalFirst, countField: MxdbgFuncLocalCount)
+		if locals.stop > r.locals.count then return Option.some("function {i}'s locals reach past the local table")
+		if locals.first != nextLocal then return Option.some("function {i} opens its locals at {locals.first}, where the functions before it end at {nextLocal}")
+		nextLocal = locals.stop
+	end 'functions'
+	if nextLocal != r.locals.count then return Option.some("local {nextLocal} belongs to no function")
+	return Option.none
+end 'functionsDamage'
+
+// rowsDamage holds the line rows of function f, whose code is [start, stop), to that code, to its order, and to the files.
+function rowsDamage(r MxdbgReader, f Count, rows MxdbgWindow, start MxdbgIndex, stop MxdbgIndex) returns Option with String
+	var before = 0 as MxdbgIndex
+	for row in rows.first upto rows.stop 'rows'
+		let offset = r.word(r.lines, i: row, field: MxdbgLineCodeOffset)
+		let order = mxdbgRowOrderRefusal(row, offset: offset, before: before)
+		if order.isSome() then return order
+		before = offset
+		if offset < start or offset >= stop then return Option.some("line row {row} is at {offset}, outside the code of its function, {f}")
+		let file = mxdbgOptionalIndexRefusal("line row", i: row, index: r.word(r.lines, i: row, field: MxdbgLineFileId), count: r.files.count, past: "names a file past the file table")
+		if file.isSome() then return file
+	end 'rows'
+	return Option.none
+end 'rowsDamage'
+
+function rangesDamage(r MxdbgReader, bounds DamageBounds) returns Option with String
+	var previousEnd = 0 as MxdbgIndex
+	for i in 0 upto r.ranges.count 'ranges'
+		let stop = r.word(r.ranges, i: i, field: MxdbgInlineRangeCodeEnd)
+		let order = mxdbgOrderRefusal("inline range", i: i, first: r.word(r.ranges, i: i, field: MxdbgInlineRangeCodeStart), stop: stop, previousEnd: previousEnd, emptyHeld: false)
+		if order.isSome() then return order
+		previousEnd = stop
+		let reach = codeReach("inline range", i: i, offset: stop, bounds: bounds)
+		if reach.isSome() then return reach
+		let site = mxdbgIndexRefusal("inline range", i: i, index: r.word(r.ranges, i: i, field: MxdbgInlineRangeSite), count: r.sites.count, past: "names a site past the table")
+		if site.isSome() then return site
+	end 'ranges'
+	return Option.none
+end 'rangesDamage'
+
+// callEntriesDamage holds the call-entry rows of each offset to the start of an inline range, and to no more calls than the
+// inline sites that hold the code there, which a stop there may hide.
+function callEntriesDamage(r MxdbgReader) returns Option with String
+	var depths = SiteDepths.create(0)
+	for i in 0 upto r.sites.count 'sites'
+		let parent = r.word(r.sites, i: i, field: MxdbgInlineSiteParent)
+		var depth = 1 as Count
+		if parent != MxdbgNoInlineSite then depth = try (try depths.get(parent as Count) otherwise panic("mxdbg: a site's parent after it")) + 1 otherwise panic("mxdbg: more inline sites than memory")
+		depths.push(depth)
+	end 'sites'
+	var range = 0 as Count
+	var at = 0 as MxdbgIndex
+	var calls = 0 as Count
+	for i in 0 upto r.funcs.count 'functions'
+		let rows = r.windowOf(r.funcs, i: i, firstField: MxdbgFuncLineFirst, countField: MxdbgFuncLineCount)
+		for row in rows.first upto rows.stop 'rows'
+			if (r.word(r.lines, i: row, field: MxdbgLineFlags) and MxdbgLineFlagCallEntry) == 0 then continue 'rows'
+			let offset = r.word(r.lines, i: row, field: MxdbgLineCodeOffset)
+			while range < r.ranges.count and r.word(r.ranges, i: range, field: MxdbgInlineRangeCodeStart) < offset 'ranges'
+				range = range + 1
+			end 'ranges'
+			if range >= r.ranges.count or r.word(r.ranges, i: range, field: MxdbgInlineRangeCodeStart) != offset then return Option.some("line row {row} begins an inlined call at {offset}, where no inline range starts")
+			if offset != at then calls = 0
+			calls = try calls + 1 otherwise panic("mxdbg: more calls than memory")
+			at = offset
+			let site = r.word(r.ranges, i: range, field: MxdbgInlineRangeSite) as Count
+			if calls > (try depths.get(site) otherwise panic("mxdbg: a range in a site past the table")) then return Option.some("{calls} inlined calls begin at {offset}, where fewer inline sites hold the code")
+		end 'rows'
+	end 'functions'
+	return Option.none
+end 'callEntriesDamage'
+
+function localsDamage(r MxdbgReader, bounds DamageBounds) returns Option with String
+	for f in 0 upto r.funcs.count 'functions'
+		let window = r.windowOf(r.funcs, i: f, firstField: MxdbgFuncLocalFirst, countField: MxdbgFuncLocalCount)
+		let codeStart = r.word(r.funcs, i: f, field: MxdbgFuncCodeStart)
+		let codeEnd = r.word(r.funcs, i: f, field: MxdbgFuncCodeEnd)
+		for i in window.first upto window.stop 'locals'
+			let local = localDamage(r, i: i, f: f, codeStart: codeStart, codeEnd: codeEnd, bounds: bounds)
+			if local.isSome() then return local
+		end 'locals'
+	end 'functions'
+	return Option.none
+end 'localsDamage'
+
+// localDamage is why local i, of function f whose code is [codeStart, codeEnd), is damaged, or none.
+function localDamage(r MxdbgReader, i Count, f Count, codeStart MxdbgIndex, codeEnd MxdbgIndex, bounds DamageBounds) returns Option with String
+	let named = mxdbgIndexRefusal("local", i: i, index: r.word(r.locals, i: i, field: MxdbgLocalTypeId), count: r.types.count, past: "names a type past the type table")
+	if named.isSome() then return named
+	let kind = r.word(r.locals, i: i, field: MxdbgLocalLocKind)
+	if not mxdbgLocKindOf(kind).isSome() then return Option.some("local {i} names location kind {kind}, which version {MxdbgFormatVersion} of the format does not have")
+	let flags = r.word(r.locals, i: i, field: MxdbgLocalFlags)
+	let value = r.word(r.locals, i: i, field: MxdbgLocalLocValue)
+	let data = mxdbgConstantRefusal("local", i: i, kindWord: kind, flags: flags, figure: value, words: r.consts.count)
+	if data.isSome() then return data
+	let piece = mxdbgPieceLocalRefusal(i, pieceOffset: r.word(r.locals, i: i, field: MxdbgLocalPieceOffset), kindWord: kind, flags: flags)
+	if piece.isSome() then return piece
+	let site = mxdbgOptionalIndexRefusal("local", i: i, index: r.word(r.locals, i: i, field: MxdbgLocalSite), count: r.sites.count, past: "names a site past the table")
+	if site.isSome() then return site
+	let scope = mxdbgLocalScopeRefusal(i, start: r.word(r.locals, i: i, field: MxdbgLocalScopeStart), stop: r.word(r.locals, i: i, field: MxdbgLocalScopeEnd), codeStart: codeStart, codeEnd: codeEnd, f: f)
+	if scope.isSome() then return scope
+	if kind == mxdbgLocKindWord(MxdbgLocKind.register) then return registerRefusal("local", i: i, figure: value, bounds: bounds)
+	return Option.none
+end 'localDamage'
+
+function heldDamage(r MxdbgReader, bounds DamageBounds) returns Option with String
+	var startBefore = 0 as MxdbgIndex
+	for i in 0 upto r.held.count 'held'
+		let words = MxdbgHeldWords.make(r.word(r.held, i: i, field: MxdbgHeldCodeStart), codeEnd: r.word(r.held, i: i, field: MxdbgHeldCodeEnd), baseKind: r.word(r.held, i: i, field: MxdbgHeldBaseKind), offset: r.word(r.held, i: i, field: MxdbgHeldOffset), elementKind: r.word(r.held, i: i, field: MxdbgHeldElementKind), elementValue: r.word(r.held, i: i, field: MxdbgHeldElementValue), elementFlags: r.word(r.held, i: i, field: MxdbgHeldElementFlags))
+		let record = mxdbgHeldRefusal(i, held: words, startBefore: startBefore, words: r.consts.count)
+		if record.isSome() then return record
+		startBefore = words.codeStart
+		let reach = codeReach("held element", i: i, offset: words.codeEnd, bounds: bounds)
+		if reach.isSome() then return reach
+		if words.baseKind == mxdbgLocKindWord(MxdbgLocKind.register) 'base'
+			let base = registerRefusal("held element", i: i, figure: r.word(r.held, i: i, field: MxdbgHeldBaseValue), bounds: bounds)
+			if base.isSome() then return base
+		end 'base'
+		if words.elementKind == mxdbgLocKindWord(MxdbgLocKind.register) 'element'
+			let element = registerRefusal("held element", i: i, figure: words.elementValue, bounds: bounds)
+			if element.isSome() then return element
+		end 'element'
+	end 'held'
+	return Option.none
+end 'heldDamage'
+
+function placesDamage(r MxdbgReader) returns Option with String
+	for i in 0 upto r.places.count 'places'
+		let file = mxdbgIndexRefusal("statement place", i: i, index: r.word(r.places, i: i, field: MxdbgPlaceFileId), count: r.files.count, past: "names a file past the file table")
+		if file.isSome() then return file
+		let site = mxdbgOptionalIndexRefusal("statement place", i: i, index: r.word(r.places, i: i, field: MxdbgPlaceSite), count: r.sites.count, past: "names a site past the table")
+		if site.isSome() then return site
+		let flags = r.word(r.places, i: i, field: MxdbgPlaceFlags)
+		if not mxdbgPlaceWhenOf(flags).isSome() then return Option.some("statement place {i} has flags {flags}, which this compiler does not read")
+		if r.windowOf(r.places, i: i, firstField: MxdbgPlaceUnsettledFirst, countField: MxdbgPlaceUnsettledCount).stop > r.unsettled.count then return Option.some("statement place {i} has unsettled locals past their table")
+		let offset = r.word(r.places, i: i, field: MxdbgPlaceCodeOffset)
+		if not r.functionAt(offset as Count).isSome() then return Option.some("statement place {i} is at {offset}, in no function")
+	end 'places'
+	return Option.none
+end 'placesDamage'
+
+function unsettledDamage(r MxdbgReader) returns Option with String
+	for i in 0 upto r.unsettled.count 'unsettled'
+		let site = mxdbgOptionalIndexRefusal("unsettled local", i: i, index: r.word(r.unsettled, i: i, field: MxdbgUnsettledSite), count: r.sites.count, past: "names a site past the table")
+		if site.isSome() then return site
+	end 'unsettled'
+	return Option.none
+end 'unsettledDamage'
+
+function coverageDamage(r MxdbgReader, bounds DamageBounds) returns Option with String
+	for i in 0 upto r.coveragePointCount() 'points'
+		let file = mxdbgIndexRefusal("coverage point", i: i, index: r.word(r.coverage, i: i, field: MxdbgCovFileId), count: r.files.count, past: "names a file past the file table")
+		if file.isSome() then return file
+		let flags = r.word(r.coverage, i: i, field: MxdbgCovFlags)
+		if not mxdbgCovKindOf(flags).isSome() then return Option.some("coverage point {i} has flags {flags}, which name no kind of point this compiler reads")
+		let reach = codeReach("coverage point", i: i, offset: r.word(r.coverage, i: i, field: MxdbgCovCodeOffset), bounds: bounds)
+		if reach.isSome() then return reach
+	end 'points'
+	return Option.none
+end 'coverageDamage'
+
+function figuresDamage(r MxdbgReader) returns Option with String
+	return match consumes r.figureCountNamed(GreenBytesFigureName) 'bytes'
+		some(bytes) gives Option.some("the figure {GreenBytesFigureName} is {bytes}, past the {mostGreenRecordBytes} bytes a green thread's record takes") if bytes > mostGreenRecordBytes else Option.none
+		none gives Option.none
+	end 'bytes'
+end 'figuresDamage'

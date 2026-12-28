@@ -1,0 +1,165 @@
+// A sidecar whose words are damaged at random is refused by the reader, or read by everything that reads one: no consumer
+// panics on it.
+
+// damagedRuns is how many damaged sidecars are read, spread over the fixtures.
+let damagedRuns = 2000 as Count
+
+// fewestRead is how many of them the reader takes at least, so that the consumers are read and not only the reader.
+let fewestRead = 200 as Count
+
+// Shuffle is a fixed sequence of pseudo-random words, the minimal standard generator's.
+type Shuffle
+	var state as Count
+
+	static function seeded(seed Count) returns Shuffle
+		return Shuffle{state: seed}
+	end 'seeded'
+
+	// below is the next word of the sequence, below a limit that is not 0.
+	function below(mutates self, limit Count) returns Count
+		state = (try state * 48271 otherwise panic("a state past the generator's")) mod 2147483647
+		if limit == 0 then panic("a choice among nothing")
+		return state mod limit
+	end 'below'
+end 'Shuffle'
+
+// damaged is a sidecar with one to four of its words replaced.
+function damaged(image ByteArray, mutates shuffle Shuffle) returns ByteArray
+	var out = image.clone()
+	let words = try shuffle.below(4) + 1 otherwise panic("more words than memory")
+	for _ in 0 upto words 'words'
+		let at = shuffle.below(try out.count() - 4 otherwise panic("a sidecar of less than a word"))
+		let kind = shuffle.below(6)
+		var value = shuffle.below(2147483646)
+		if kind == 0 then value = 0
+		if kind == 1 then value = shuffle.below(100)
+		if kind == 2 then value = 0xFFFFFFFF
+		if kind == 3 then value = 0x80000000
+		if kind == 4 then value = shuffle.below(2000)
+		let word = try value as Word32 otherwise panic("a value past a word")
+		try out.writeWord32(at, value: word) otherwise panic("a word past the sidecar")
+	end 'words'
+	return out
+end 'damaged'
+
+// damagedFixtures are the genuine sidecars that are damaged, each with the triple it is written for.
+function damagedFixtures() returns Array with ByteArray
+	var nested = nestedCallWriter()
+	nested.addPlace(8, fileId: 0, line: 1, column: 2, site: 0, when: mxdbg.MxdbgPlaceWhen.always, elements: false)
+	nested.addUnsettled("v", site: 0)
+	var held = heldArrays()
+	held.addHeld(4, codeEnd: 8, baseKind: mxdbg.MxdbgLocKind.register, baseValue: 1, offset: 8, elementKind: mxdbg.MxdbgLocKind.register, elementValue: 2, elementFlags: 0)
+	held.addHeld(8, codeEnd: 12, baseKind: mxdbg.MxdbgLocKind.stackSlot, baseValue: -8, offset: 0, elementKind: mxdbg.MxdbgLocKind.lent, elementValue: 0, elementFlags: 0)
+	addLineEntry(held, codeOffset: 0, line: 1)
+	addLineEntry(held, codeOffset: 4, line: 2)
+	held.addFile("a.maxon")
+	var constants = constantWriter()
+	addLineEntry(constants, codeOffset: 0, line: 3)
+	constants.addFile("a.maxon")
+	var walked = walkStartWriter(0x100, prologue: 4)
+	var images = Array.create(0) as Array with ByteArray
+	images.push(damagedFixture(nested, targetTriple: "x64-linux"))
+	images.push(damagedFixture(held, targetTriple: "x64-windows"))
+	images.push(damagedFixture(constants, targetTriple: "arm64-linux"))
+	images.push(damagedFixture(walked, targetTriple: "arm64-macos"))
+	return images
+end 'damagedFixtures'
+
+function damagedFixture(mutates w mxdbg.MxdbgWriter, targetTriple String) returns ByteArray
+	w.addLayoutFigure(mxdbg.ImageTextBytesFigureName, figure: 4096)
+	w.addLayoutFigure(mxdbg.GreenBytesFigureName, figure: 1408)
+	return w.build(ByteArray.create(0), targetTriple: targetTriple, sourceRoot: "", compilerVersion: "test")
+end 'damagedFixture'
+
+// offsetsNamed are the code offsets that the records of a sidecar name, which a stop or a target may be at.
+function offsetsNamed(reader mxdbg.MxdbgReader) returns project.CountList
+	var offsets = project.CountList.create(0)
+	for f in 0 upto reader.functionCount() 'functions'
+		offsets.push(reader.word(reader.funcs, i: f, field: mxdbg.MxdbgFuncCodeStart) as Count)
+		offsets.push(minus(reader.word(reader.funcs, i: f, field: mxdbg.MxdbgFuncCodeEnd) as Count, by: 1))
+	end 'functions'
+	for row in 0 upto reader.lineCount() 'rows'
+		offsets.push(reader.word(reader.lines, i: row, field: mxdbg.MxdbgLineCodeOffset) as Count)
+	end 'rows'
+	for i in 0 upto reader.rangeCount() 'ranges'
+		offsets.push(reader.word(reader.ranges, i: i, field: mxdbg.MxdbgInlineRangeCodeStart) as Count)
+	end 'ranges'
+	for i in 0 upto reader.placeCount() 'places'
+		offsets.push(reader.word(reader.places, i: i, field: mxdbg.MxdbgPlaceCodeOffset) as Count)
+	end 'places'
+	return offsets
+end 'offsetsNamed'
+
+// consumed reads a sidecar by everything that reads one: how a stop at each of its offsets is presented and what its
+// locals show, what a break target and a completion name, what a condition compares, and what a walk goes by. It answers a
+// sum of what the pure readers give.
+function consumed(reader mxdbg.MxdbgReader) returns Count
+	var answered = 0 as Count
+	let arch = programTarget(reader).arch
+	let sources = SourceFiles.of(reader)
+	for offset in offsetsNamed(reader) 'offsets'
+		let calls = callEntriesAt(reader, offset: offset)
+		for hidden in 0 to calls 'hidden'
+			let shown = presentedAt(reader, offset: offset, hidden: hidden)
+			answered = plus(answered, by: sources.label(shown.position.file).byteLength())
+		end 'hidden'
+		for i in 0 upto reader.placeCount() 'places'
+			answered = plus(answered, by: presentedPlace(reader, i: i, offset: offset).depth)
+		end 'places'
+		let found = reader.functionAt(offset)
+		if not found.isSome() then continue 'offsets'
+		let f = found.unwrap()
+		answered = plus(answered, by: reader.heldAt(f, offset: offset).count())
+		var reading = readingOf(Option.some(registersOf(arch, pc: 0, sp: heldBox, fp: heldFramePointer, lr: 0)))
+		var held = HeldElements.none()
+		let memory = WordMemory.of(heldBox, words: [3, 3, heldBuffer, 10, 20, 30])
+		reading.hold(memory, reader: reader, offset: offset, hides: true, view: held)
+		reading.held = held
+		let scope = LocalScope.make(f, offset: offset, site: outerSite(reader, offset: offset, out: 0), place: Option.none)
+		answered = plus(answered, by: renderLocals(memory, reader: reader, scope: scope, reading: reading).roots.count())
+	end 'offsets'
+	for line in 1 to 12 'lines'
+		_ = resolveTarget(reader, sources: sources, spelling: "{line}")
+		_ = resolveTarget(reader, sources: sources, spelling: "a.maxon:{line}")
+	end 'lines'
+	for f in 0 upto reader.functionCount() 'functions'
+		_ = resolveTarget(reader, sources: sources, spelling: reader.nameOf(reader.funcs, i: f))
+		let start = reader.word(reader.funcs, i: f, field: mxdbg.MxdbgFuncCodeStart) as Count
+		let length = minus(reader.word(reader.funcs, i: f, field: mxdbg.MxdbgFuncCodeEnd) as Count, by: start)
+		var code = ByteArray.create(0)
+		for _ in 0 upto length 'bytes'
+			if code.count() == 64 then break 'bytes'
+			code.push(0)
+		end 'bytes'
+		answered = plus(answered, by: registerSaves(arch, code: code, prologue: reader.word(reader.funcs, i: f, field: mxdbg.MxdbgFuncPrologueOffset) as Count).count())
+	end 'functions'
+	answered = plus(answered, by: completionsOf("b ", reader: reader).count())
+	for i in 0 upto reader.typeCount() 'types'
+		if leafOf(reader, typeId: i).isSome() then answered = plus(answered, by: 1)
+	end 'types'
+	for k in 0 upto reader.localCount() 'locals'
+		answered = plus(answered, by: reader.functionOfLocal(k))
+	end 'locals'
+	answered = plus(answered, by: FrameWalk.of(reader, imageBase: 0, textRva: 0).textBase)
+	if GreenLayout.read(reader).isSome() then answered = plus(answered, by: 1)
+	if StackGuards.read(reader).isSome() then answered = plus(answered, by: 1)
+	return answered
+end 'consumed'
+
+test 'no damaged sidecar panics what reads it'
+	var shuffle = Shuffle.seeded(20261228)
+	let images = damagedFixtures()
+	let targets = target.debugInfoTargets()
+	var read = 0 as Count
+	var answered = 0 as Count
+	for i in 0 upto damagedRuns 'runs'
+		let fixture = try i mod images.count() otherwise panic("no fixture")
+		let image = damaged(try images.get(fixture) otherwise panic("a fixture past them"), shuffle: shuffle)
+		match consumes mxdbg.MxdbgReader.parse(image, targets: targets) 'parsed'
+			read(reader) then answered = plus(answered, by: consumed(reader))
+			refused(_) then continue 'runs'
+		end 'parsed'
+		read = read + 1
+	end 'runs'
+	if read < fewestRead or answered == 0 then panic("the reader took only {read} of the {damagedRuns} damaged sidecars, which answered {answered}")
+end 'no damaged sidecar panics what reads it'

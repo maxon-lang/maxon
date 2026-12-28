@@ -1,0 +1,38 @@
+let DamagedSidecarDirName = "cli-debug-refuses-damaged-sidecar"
+
+// Where a `.mxdbg` header holds the slot of the function table (maxon-bin/mxdbg/format.maxon: MxdbgOffFuncTableOff), and
+// where a function's record holds the bytes of its prologue (MxdbgFuncPrologueOffset).
+let SidecarFunctionTableSlot = 48 as SidecarOffset
+
+let SidecarPrologueField = 52 as Count
+
+// A prologue longer than any function's code.
+let DamagedPrologue = 2147483647 as Count
+
+test 'debug refuses a damaged sidecar, saying what is damaged and what to do'
+	let executable = harness.debuggeeIn(DamagedSidecarDirName, source: ForeignSidecarSubjectSource)
+	let caseDir = harness.testScratchDir().join(DamagedSidecarDirName)
+	let sidecar = harness.debugInfoBeside(executable)
+	var bytes = harness.fileBytes(sidecar)
+	let record = readLittleEndian32(bytes, offset: SidecarFunctionTableSlot)
+	let prologue = try (record + SidecarPrologueField) as SidecarOffset otherwise panic("a function table past the sidecar")
+	writeLittleEndian32(bytes, offset: prologue, value: DamagedPrologue)
+	harness.writeStagedBytes(sidecar, content: bytes)
+	let runsSessions = try harness.sessionsRun()
+	try expectSidecarRefused(executable, staged: caseDir, runsSessions: runsSessions, needles: ["{sidecar.path}: function 0's prologue of {DamagedPrologue} bytes is longer than its code: build the executable again"], what: "a damaged sidecar")
+	harness.discardStagedDir(caseDir)
+end 'debug refuses a damaged sidecar, saying what is damaged and what to do'
+
+let SidecarBesideDirName = "cli-debug-reads-sidecar-beside-directory"
+
+test 'debug --dump-info reads a sidecar alone where its name without the suffix is a directory'
+	let executable = harness.debuggeeIn(SidecarBesideDirName, source: ForeignSidecarSubjectSource)
+	let caseDir = harness.testScratchDir().join(SidecarBesideDirName)
+	let alone = caseDir.join("alone")
+	harness.makeDirectory(alone)
+	let sidecar = harness.debugInfoBeside(alone)
+	harness.writeStagedBytes(sidecar, content: harness.fileBytes(harness.debugInfoBeside(executable)))
+	let dumped = harness.spawnCompiler([harness.DebugCommandName, DebugDumpInfoFlag, "{sidecar.path}", "header"], staged: caseDir)
+	try Expect.isTrue(dumped.succeeded(), message: "`debug --dump-info` held a sidecar to a directory: {dumped.stdout}{dumped.stderr}")
+	harness.discardStagedDir(caseDir)
+end 'debug --dump-info reads a sidecar alone where its name without the suffix is a directory'

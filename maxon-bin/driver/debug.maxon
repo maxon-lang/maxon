@@ -284,7 +284,8 @@ function loadReadable(spelled String) returns mxdbg.MxdbgParse
 end 'loadReadable'
 
 function executableExists(exe String) returns bool
-	return File.exists(try FilePath.from(exe) otherwise return false)
+	let path = try FilePath.from(exe) otherwise return false
+	return File.exists(path.clone()) and not Directory.exists(path)
 end 'executableExists'
 
 function parsedOf(consumes load SidecarLoad) returns mxdbg.MxdbgParse
@@ -301,15 +302,14 @@ function parsedSidecar(sidecarPath String) returns mxdbg.MxdbgParse
 		return mxdbg.MxdbgParse.refused("no debug info at {sidecarPath}: build the executable without --no-debug-info, and with debug_info not false in its project file")
 	end 'absent'
 	let text = try File.readText(path) otherwise return mxdbg.MxdbgParse.refused("cannot read {sidecarPath}")
-	return match consumes mxdbg.MxdbgReader.parse(text.toByteArray()) 'parsed'
+	return match consumes mxdbg.MxdbgReader.parse(text.toByteArray(), targets: target.debugInfoTargets()) 'parsed'
 		read(reader) gives mxdbg.MxdbgParse.read(reader)
-		refused(reason) gives mxdbg.MxdbgParse.refused("{sidecarPath}: {reason}")
+		refused(reason) gives mxdbg.MxdbgParse.refused("{sidecarPath}: {reason}: build the executable again")
 	end 'parsed'
 end 'parsedSidecar'
 
 // sidecarWalkFault is what keeps the sidecar beside the executable at exe from being walked, as maxon's runner walks the one a
-// `<!-- DebugInfo -->` case builds, or nothing: it must load (its tables in the file, every type id in the type table), name
-// some type, and give the functions windows of locals that follow each other with no gap or overlap.
+// `<!-- DebugInfo -->` case builds, or nothing: it must load, as the reader holds it (damage.maxon), and name some type.
 function sidecarWalkFault(exe String) returns Option with String
 	return match consumes loadSidecar(exe) 'loaded'
 		loaded(reader, _) gives walkFault(reader)
@@ -319,14 +319,6 @@ end 'sidecarWalkFault'
 
 function walkFault(reader mxdbg.MxdbgReader) returns Option with String
 	if reader.typeCount() == 0 then return Option.some("the sidecar describes no type")
-	var next = 0 as Count
-	for i in 0 upto reader.functionCount() 'functions'
-		let locals = reader.windowOf(reader.funcs, i: i, firstField: mxdbg.MxdbgFuncLocalFirst, countField: mxdbg.MxdbgFuncLocalCount)
-		if locals.first != next 'apart'
-			return Option.some("function {i} ({reader.nameOf(reader.funcs, i: i)}) opens its locals at {locals.first}, where the functions before it end at {next}")
-		end 'apart'
-		next = locals.stop
-	end 'functions'
 	return Option.none
 end 'walkFault'
 

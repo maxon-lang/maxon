@@ -1,0 +1,69 @@
+// A word that the program holds may be any word: the arithmetic on it wraps, as the machine's does, and the read at what
+// it wraps to answers.
+
+// topWord is the last word of the address space.
+let topWord = 0xFFFFFFFFFFFFFFF8 as Count
+
+// wrappingToOne is a number of words whose size in bytes wraps to one word.
+let wrappingToOne = 0x2000000000000001 as Count
+
+// KeyRecorder answers every word with a thread-local key past memory, and keeps the addresses it was asked for.
+type KeyRecorder implements WordRecorder
+	var asked as project.CountList
+
+	static function empty() returns KeyRecorder
+		return KeyRecorder{asked: project.CountList.create(0)}
+	end 'empty'
+
+	function recordWord(mutates self, address Count) returns Count
+		asked.push(address)
+		return wrappingToOne
+	end 'recordWord'
+end 'KeyRecorder'
+
+// expectReturnTo holds the return that is pushes words past a stack pointer in a memory to an address and the stack pointer past it.
+function expectReturnTo(memory WordMemory, sp Count, pushes Count, address Count, past Count)
+	let back = returnAt(memory, sp: sp, pushes: pushes, fp: 0)
+	if not back.isSome() then panic("no return {pushes} words past {sp:x}")
+	let found = back.clone().unwrap()
+	if found.address != address or found.sp != past then panic("the return {pushes} words past {sp:x} is to {found.address:x} with sp {found.sp:x}, not to {address:x} with sp {past:x}")
+end 'expectReturnTo'
+
+test 'a return past a stack pointer at either end of the address space is read where the sum wraps to'
+	let memory = WordMemory.of(0, words: [0x1234, 0x5678])
+	expectReturnTo(memory, sp: topWord, pushes: 1, address: 0x1234, past: wordBytes)
+	expectReturnTo(memory, sp: 0, pushes: 1, address: 0x5678, past: wordBytes * 2)
+	expectReturnTo(memory, sp: 0, pushes: wrappingToOne, address: 0x5678, past: wordBytes * 2)
+	expectReturnTo(memory, sp: topWord, pushes: wrappingToOne, address: 0x1234, past: wordBytes)
+	if returnAt(memory, sp: topWord, pushes: 0, fp: 0).isSome() then panic("a return is read at the last word of the address space")
+end 'a return past a stack pointer at either end of the address space is read where the sum wraps to'
+
+test 'a thread-local slot of a key past memory is read where it wraps to'
+	let memory = WordMemory.of(0, words: [0x1234, 0x5678])
+	let route = ContextRoute.tsdSlot(0)
+	for (base, held) in [(0 as Count, 0x5678 as Count), (topWord, 0x1234 as Count)] 'bases'
+		let context = route.contextAt(memory, base: Option.some(base), imageBase: 0, cachedKey: Option.some(wrappingToOne))
+		if context != held then panic("the context from {base:x} is {context:x}, not {held:x}")
+	end 'bases'
+end 'a thread-local slot of a key past memory is read where it wraps to'
+
+test 'a capture records the thread-local slot of a key past memory where it wraps to'
+	var w = walkStartWriter(0x40, prologue: 4)
+	var walk = FrameWalk.of(readSidecar(w, targetTriple: "arm64-macos"), imageBase: 0, textRva: 0)
+	var recorder = KeyRecorder.empty()
+	_ = walk.recordedContext(recorder, at: topWord, by: ContextRoute.tsdSlot(16))
+	let slot = try recorder.asked.get(1) otherwise panic("the slot was not read")
+	if slot != 0 then panic("the slot was read at {slot:x}, not at 0")
+end 'a capture records the thread-local slot of a key past memory where it wraps to'
+
+test 'an element of an index past memory is where its offset wraps to'
+	let buffer = ArrayBuffer.make(0xFFFFFFFFFFFFFFFF, data: topWord)
+	let address = match consumes buffer.element(wrappingToOne, stride: wordBytes, held: HeldElements.none()) 'source'
+		memory(at) gives at
+		words or
+		byte or
+		split or
+		unavailable gives panic("the element is in no memory")
+	end 'source'
+	if address != 0 then panic("the element is at {address:x}, not at 0")
+end 'an element of an index past memory is where its offset wraps to'

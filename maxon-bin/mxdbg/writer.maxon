@@ -569,23 +569,11 @@ export type MxdbgWriter
 			let stop = windowStop(funcLocalFirsts, i: i, total: self.localCount())
 			for place in table.itemAt(funcLocalFirsts, at: i) as Count upto stop 'locals'
 				let k = try place - locals.base otherwise panic("mxdbg: a local before its part")
-				if locals.localStartAt(k) >= locals.localEndAt(k) or locals.localStartAt(k) < codeStart or locals.localEndAt(k) > codeEnd 'outside'
-					panic("MxdbgWriter: local {place} holds over code that is empty or outside that of its function, {i}")
-				end 'outside'
-				match consumes mxdbgConstantRefusal("local {place}", kindWord: locals.localKindAt(k), flags: locals.localFlagAt(k), figure: mxdbgFigureWord(locals.localValueAt(k)), words: constWords.count()) 'data'
-					some(reason) then panic("MxdbgWriter: {reason}")
-					none then break
-				end 'data'
-				if locals.localTypeAt(k) as Count >= types.typeNames.count() 'type'
-					panic("MxdbgWriter: local {place} names type {locals.localTypeAt(k)}, past the {types.typeNames.count()} types")
-				end 'type'
-				if locals.localSiteAt(k) != MxdbgNoInlineSite and locals.localSiteAt(k) as Count >= siteNames.count() 'site'
-					panic("MxdbgWriter: local {place} is in inline site {locals.localSiteAt(k)}, past the {siteNames.count()} sites")
-				end 'site'
-				match consumes mxdbgPieceLocalRefusal(place, pieceOffset: table.itemAt(locals.localPieces, at: k), kindWord: locals.localKindAt(k), flags: locals.localFlagAt(k)) 'piece'
-					some(reason) then panic("MxdbgWriter: {reason}")
-					none then break
-				end 'piece'
+				requireNone(mxdbgLocalScopeRefusal(place, start: locals.localStartAt(k), stop: locals.localEndAt(k), codeStart: codeStart, codeEnd: codeEnd, f: i))
+				requireNone(mxdbgConstantRefusal("local", i: place, kindWord: locals.localKindAt(k), flags: locals.localFlagAt(k), figure: mxdbgFigureWord(locals.localValueAt(k)), words: constWords.count()))
+				requireNone(mxdbgIndexRefusal("local", i: place, index: locals.localTypeAt(k), count: types.typeNames.count(), past: "names a type past the type table"))
+				requireNone(mxdbgOptionalIndexRefusal("local", i: place, index: locals.localSiteAt(k), count: siteNames.count(), past: "names a site past the table"))
+				requireNone(mxdbgPieceLocalRefusal(place, pieceOffset: table.itemAt(locals.localPieces, at: k), kindWord: locals.localKindAt(k), flags: locals.localFlagAt(k)))
 			end 'locals'
 		end 'functions'
 	end 'requireLocals'
@@ -593,14 +581,10 @@ export type MxdbgWriter
 	// requireTypes holds each element type and field type to a type the file holds.
 	function requireTypes()
 		for i in 0 upto types.typeNames.count() 'types'
-			if types.typeElementAt(i) != MxdbgNoElementType and types.typeElementAt(i) as Count >= types.typeNames.count() 'element'
-				panic("MxdbgWriter: type {i} names element type {types.typeElementAt(i)}, past the {types.typeNames.count()} types")
-			end 'element'
+			requireNone(mxdbgOptionalIndexRefusal("type", i: i, index: types.typeElementAt(i), count: types.typeNames.count(), past: "names an element type past the type table"))
 		end 'types'
 		for i in 0 upto types.fieldNames.count() 'fields'
-			if types.fieldTypeAt(i) as Count >= types.typeNames.count() 'fieldType'
-				panic("MxdbgWriter: field {i} names type {types.fieldTypeAt(i)}, past the {types.typeNames.count()} types")
-			end 'fieldType'
+			requireNone(mxdbgIndexRefusal("field", i: i, index: types.fieldTypeAt(i), count: types.typeNames.count(), past: "names a type past the type table"))
 		end 'fields'
 	end 'requireTypes'
 
@@ -609,10 +593,7 @@ export type MxdbgWriter
 		var start = 0 as MxdbgIndex
 		for i in 0 upto heldStarts.count() 'held'
 			let words = MxdbgHeldWords.make(heldStarts.get(i), codeEnd: try heldEnds.get(i) otherwise panic("heldEnds: index out of range"), baseKind: try heldBaseKinds.get(i) otherwise panic("heldBaseKinds: index out of range"), offset: try heldOffsets.get(i) otherwise panic("heldOffsets: index out of range"), elementKind: try heldElementKinds.get(i) otherwise panic("heldElementKinds: index out of range"), elementValue: mxdbgFigureWord(try heldElementValues.get(i) otherwise panic("heldElementValues: index out of range")), elementFlags: try heldElementFlags.get(i) otherwise panic("heldElementFlags: index out of range"))
-			match consumes mxdbgHeldRefusal(i, held: words, startBefore: start, words: constWords.count()) 'record'
-				some(reason) then panic("MxdbgWriter: {reason}")
-				none then break
-			end 'record'
+			requireNone(mxdbgHeldRefusal(i, held: words, startBefore: start, words: constWords.count()))
 			start = words.codeStart
 		end 'held'
 	end 'requireHeld'
@@ -633,25 +614,16 @@ export type MxdbgWriter
 	// each site's parent to one recorded before it.
 	function requireAscendingTables()
 		for i in 1 upto lineOffsets.count() 'rows'
-			if lineOffsets.get(i) < lineOffsets.get(i - 1) 'rowOutOfOrder'
-				panic("MxdbgWriter: line row {i} is at {lineOffsets.get(i)}, behind the row before it; the table is written in the order of the code")
-			end 'rowOutOfOrder'
+			requireNone(mxdbgRowOrderRefusal(i, offset: lineOffsets.get(i), before: lineOffsets.get(i - 1)))
 		end 'rows'
 		requireDisjoint(funcStarts, ends: funcEnds, what: "function", emptyHeld: true)
 		for i in 0 upto siteParents.count() 'sites'
-			if siteParents.get(i) != MxdbgNoInlineSite and siteParents.get(i) as Count >= i 'notEarlier'
-				panic("MxdbgWriter: inline site {i} names site {siteParents.get(i)} as its parent, which is not recorded before it")
-			end 'notEarlier'
-			if (try siteFiles.get(i) otherwise panic("siteFiles: index out of range")) != MxdbgNoSourceFile and (try siteFiles.get(i) otherwise panic("siteFiles: index out of range")) as Count >= fileNames.count() 'noSuchFile'
-				panic("MxdbgWriter: inline site {i} is called from file {try siteFiles.get(i) otherwise panic("siteFiles: index out of range")}, past the {fileNames.count()} files")
-			end 'noSuchFile'
+			requireNone(mxdbgSiteRefusal(i, parent: siteParents.get(i), file: try siteFiles.get(i) otherwise panic("siteFiles: index out of range"), files: fileNames.count()))
 		end 'sites'
 		self.requireTypes()
 		self.requireHeld()
 		for i in 0 upto covFiles.count() 'points'
-			if covFiles.get(i) as Count >= fileNames.count() 'noSuchFile'
-				panic("MxdbgWriter: coverage point {i} is in file {covFiles.get(i)}, past the {fileNames.count()} files")
-			end 'noSuchFile'
+			requireNone(mxdbgIndexRefusal("coverage point", i: i, index: covFiles.get(i), count: fileNames.count(), past: "names a file past the file table"))
 		end 'points'
 		requireDisjoint(rangeStarts, ends: rangeEnds, what: "inline range", emptyHeld: false)
 		self.requireRangedCallEntries()
@@ -802,17 +774,20 @@ function sumOf(a Count, b Count) returns Count
 	return try a + b otherwise panic("mxdbg: an offset past memory")
 end 'sumOf'
 
-// requireDisjoint holds the code ranges [starts[i], ends[i]) to the order the reader searches them in: ascending and disjoint,
-// none inverted, and none empty unless emptyHeld.
+// requireNone panics on a record that a reader would refuse.
+function requireNone(consumes refusal Option with String)
+	match consumes refusal 'refused'
+		some(reason) then panic("MxdbgWriter: {reason}")
+		none then break
+	end 'refused'
+end 'requireNone'
+
+// requireDisjoint holds the code ranges [starts[i], ends[i]) to mxdbgOrderRefusal.
 function requireDisjoint(starts Words, ends Words, what String, emptyHeld bool)
-	let shape = "inverted" if emptyHeld else "empty or inverted"
 	var previousEnd = 0 as MxdbgIndex
 	for i in 0 upto starts.count() 'ranges'
-		let first = starts.get(i)
 		let stop = table.itemAt(ends, at: i)
-		if first > stop or (first == stop and not emptyHeld) or first < previousEnd 'outOfOrder'
-			panic("MxdbgWriter: {what} {i} is [{first}, {stop}), {shape} or behind {previousEnd}; the ranges are disjoint and ascending")
-		end 'outOfOrder'
+		requireNone(mxdbgOrderRefusal(what, i: i, first: starts.get(i), stop: stop, previousEnd: previousEnd, emptyHeld: emptyHeld))
 		previousEnd = stop
 	end 'ranges'
 end 'requireDisjoint'

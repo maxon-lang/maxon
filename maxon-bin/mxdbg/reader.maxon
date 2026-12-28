@@ -1,6 +1,6 @@
 // The reader of a sidecar, after maxon's MxdbgReader (maxon-bin/Compiler/Debug/MxdbgReader.maxon): parse holds the file to the
-// layout of format.maxon and refuses one whose magic, version or tables are not that, and the accessors read the records
-// where they are, by index.
+// layout of format.maxon and refuses one whose magic, version, tables or records are not that (damage.maxon), and the
+// accessors read the records where they are, by index.
 
 // MxdbgIndexes are records of a table of a sidecar, by their place in it.
 export typealias MxdbgIndexes = Array with Count
@@ -62,8 +62,8 @@ export type MxdbgReader
 	export var unsettled as MxdbgTable
 	var coverage as MxdbgTable
 
-	// parse reads a sidecar's bytes.
-	export static function parse(consumes image ByteArray) returns MxdbgParse
+	// parse reads a sidecar's bytes, of a program of one of the targets.
+	export static function parse(consumes image ByteArray, targets MxdbgTargets) returns MxdbgParse
 		if not mxdbgMagicMatches(image) then return MxdbgParse.refused("it is not a .mxdbg sidecar")
 		let version = readDword(image, offset: MxdbgOffVersion) as Count
 		if version != MxdbgFormatVersion 'version'
@@ -75,87 +75,11 @@ export type MxdbgReader
 			return MxdbgParse.refused("a table reaches past the end of the file")
 		end 'past'
 		r.image = image
-		for i in 0 upto r.funcs.count 'windows'
-			if r.windowOf(r.funcs, i: i, firstField: MxdbgFuncLineFirst, countField: MxdbgFuncLineCount).stop > r.lines.count 'window'
-				return MxdbgParse.refused("function {i}'s rows reach past the line table")
-			end 'window'
-			if r.windowOf(r.funcs, i: i, firstField: MxdbgFuncLocalFirst, countField: MxdbgFuncLocalCount).stop > r.locals.count 'locals'
-				return MxdbgParse.refused("function {i}'s locals reach past the local table")
-			end 'locals'
-		end 'windows'
-		for i in 0 upto r.types.count 'types'
-			if r.windowOf(r.types, i: i, firstField: MxdbgTypeFieldFirst, countField: MxdbgTypeFieldCount).stop > r.fields.count 'fields'
-				return MxdbgParse.refused("type {i}'s fields reach past the field table")
-			end 'fields'
-			let element = r.word(r.types, i: i, field: MxdbgTypeElementTypeId)
-			if element != MxdbgNoElementType and element as Count >= r.types.count 'element'
-				return MxdbgParse.refused("type {i} names an element type past the type table")
-			end 'element'
-		end 'types'
-		for i in 0 upto r.fields.count 'fields'
-			if r.pastTable(r.fields, i: i, field: MxdbgFieldTypeId, other: r.types) 'fieldType'
-				return MxdbgParse.refused("field {i} names a type past the type table")
-			end 'fieldType'
-		end 'fields'
-		for i in 0 upto r.locals.count 'locals'
-			if r.pastTable(r.locals, i: i, field: MxdbgLocalTypeId, other: r.types) 'localType'
-				return MxdbgParse.refused("local {i} names a type past the type table")
-			end 'localType'
-			let kind = r.word(r.locals, i: i, field: MxdbgLocalLocKind)
-			if not mxdbgLocKindOf(kind).isSome() then return MxdbgParse.refused("local {i} names location kind {kind}, which version {MxdbgFormatVersion} of the format does not have")
-			let flags = r.word(r.locals, i: i, field: MxdbgLocalFlags)
-			match consumes mxdbgConstantRefusal("local {i}", kindWord: kind, flags: flags, figure: r.word(r.locals, i: i, field: MxdbgLocalLocValue), words: r.consts.count) 'data'
-				some(reason) then return MxdbgParse.refused(reason)
-				none then break
-			end 'data'
-			match consumes mxdbgPieceLocalRefusal(i, pieceOffset: r.word(r.locals, i: i, field: MxdbgLocalPieceOffset), kindWord: kind, flags: flags) 'piece'
-				some(reason) then return MxdbgParse.refused(reason)
-				none then break
-			end 'piece'
-		end 'locals'
-		var heldStart = 0 as MxdbgIndex
-		for i in 0 upto r.held.count 'held'
-			let words = MxdbgHeldWords.make(r.word(r.held, i: i, field: MxdbgHeldCodeStart), codeEnd: r.word(r.held, i: i, field: MxdbgHeldCodeEnd), baseKind: r.word(r.held, i: i, field: MxdbgHeldBaseKind), offset: r.word(r.held, i: i, field: MxdbgHeldOffset), elementKind: r.word(r.held, i: i, field: MxdbgHeldElementKind), elementValue: r.word(r.held, i: i, field: MxdbgHeldElementValue), elementFlags: r.word(r.held, i: i, field: MxdbgHeldElementFlags))
-			match consumes mxdbgHeldRefusal(i, held: words, startBefore: heldStart, words: r.consts.count) 'record'
-				some(reason) then return MxdbgParse.refused(reason)
-				none then break
-			end 'record'
-			heldStart = words.codeStart
-		end 'held'
-		for i in 0 upto r.sites.count 'sites'
-			let parent = r.word(r.sites, i: i, field: MxdbgInlineSiteParent)
-			if parent != MxdbgNoInlineSite and parent as Count >= i 'parent'
-				return MxdbgParse.refused("inline site {i} names a parent that is not recorded before it")
-			end 'parent'
-		end 'sites'
-		for i in 0 upto r.ranges.count 'ranges'
-			if r.pastTable(r.ranges, i: i, field: MxdbgInlineRangeSite, other: r.sites) 'site'
-				return MxdbgParse.refused("inline range {i} names a site past the table")
-			end 'site'
-		end 'ranges'
-		for i in 0 upto r.places.count 'places'
-			match consumes r.placeRefusal(i) 'place'
-				some(reason) then return MxdbgParse.refused("statement place {i} {reason}")
-				none then break
-			end 'place'
-		end 'places'
-		for i in 0 upto r.coverage.count 'points'
-			if r.pastTable(r.coverage, i: i, field: MxdbgCovFileId, other: r.files) then return MxdbgParse.refused("coverage point {i} names a file past the file table")
-			let flags = r.word(r.coverage, i: i, field: MxdbgCovFlags)
-			if not mxdbgCovKindOf(flags).isSome() then return MxdbgParse.refused("coverage point {i} has flags {flags}, which name no kind of point this compiler reads")
-		end 'points'
-		return MxdbgParse.read(r)
+		return match consumes mxdbgDamage(r, targets: targets) 'damage'
+			some(reason) gives MxdbgParse.refused(reason)
+			none gives MxdbgParse.read(r)
+		end 'damage'
 	end 'parse'
-
-	// placeRefusal is why parse refuses statement place i, or none.
-	function placeRefusal(i Count) returns Option with String
-		if self.pastTable(places, i: i, field: MxdbgPlaceFileId, other: files) then return Option.some("names a file past the file table")
-		if self.word(places, i: i, field: MxdbgPlaceSite) != MxdbgNoInlineSite and self.pastTable(places, i: i, field: MxdbgPlaceSite, other: sites) then return Option.some("names a site past the table")
-		let flags = self.word(places, i: i, field: MxdbgPlaceFlags)
-		if not mxdbgPlaceWhenOf(flags).isSome() then return Option.some("has flags {flags}, which this compiler does not read")
-		if self.windowOf(places, i: i, firstField: MxdbgPlaceUnsettledFirst, countField: MxdbgPlaceUnsettledCount).stop > unsettled.count then return Option.some("has unsettled locals past their table")
-		return Option.none
-	end 'placeRefusal'
 
 	// windowOf is the records that belong to record i of owner in the table that its words at firstField and countField
 	// name: the first, and as many.
@@ -169,11 +93,6 @@ export type MxdbgReader
 	export function word(t MxdbgTable, i Count, field Count) returns MxdbgIndex
 		return readDword(image, offset: try t.offset + t.stride * i + field otherwise panic("mxdbg: a record past memory"))
 	end 'word'
-
-	// pastTable is whether the index at the offset field of record i of the table t is past the records of other.
-	function pastTable(t MxdbgTable, i Count, field Count, other MxdbgTable) returns bool
-		return self.word(t, i: i, field: field) as Count >= other.count
-	end 'pastTable'
 
 	// figureAt is the signed figure that the word at the offset field of record i of the table t stores.
 	export function figureAt(t MxdbgTable, i Count, field Count) returns MxdbgRecordFigure

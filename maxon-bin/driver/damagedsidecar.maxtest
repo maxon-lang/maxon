@@ -1,0 +1,68 @@
+// Every word of a sidecar in turn, replaced, gives a sidecar that the reader refuses or that every form that only reads one
+// prints: none panics.
+
+// quotedMainStart is where export::main of quotedWriter starts, which the records added here belong to.
+let quotedMainStart = 0x40 as mxdbg.MxdbgIndex
+
+// wordValues are what each word of the sidecar is replaced with in turn: the ends of a word's ranges, small indexes of a
+// table, and the word of an absent record.
+let wordValues = [0 as Count, 1, 7, 0x7FFFFFFF, 0x80000000, 0xFFFFFFFF]
+
+// describedImage is quotedSidecar's file with a record in every table its program's tables leave empty.
+function describedImage() returns ByteArray
+	var w = quotedWriter()
+	w.addType("int", kind: mxdbg.MxdbgTypeKindIntRanged, size: 8, align: 8, elementTypeId: mxdbg.MxdbgNoElementType, flags: 0)
+	w.addType("Pair", kind: mxdbg.MxdbgTypeKindStruct, size: 16, align: 8, elementTypeId: mxdbg.MxdbgNoElementType, flags: 0)
+	w.addField("half", offset: 8, typeId: 0)
+	let constant = w.addConstantWord(41)
+	let past = 0x80 as mxdbg.MxdbgIndex
+	w.addLocal("slot", locKind: mxdbg.MxdbgLocKind.stackSlot, locValue: -24, typeId: 1, scopeStart: quotedMainStart, scopeEnd: past, flags: 0, site: mxdbg.MxdbgNoInlineSite)
+	w.addLocal("held", locKind: mxdbg.MxdbgLocKind.register, locValue: 2, typeId: 0, scopeStart: quotedMainStart, scopeEnd: past, flags: mxdbg.MxdbgLocalFlagIndirect, site: mxdbg.MxdbgNoInlineSite)
+	w.addLocal("fixed", locKind: mxdbg.MxdbgLocKind.constant, locValue: 41, typeId: 0, scopeStart: quotedMainStart, scopeEnd: past, flags: 0, site: mxdbg.MxdbgNoInlineSite)
+	w.addLocal("worded", locKind: mxdbg.MxdbgLocKind.constantAddress, locValue: try constant as mxdbg.MxdbgRecordFigure otherwise panic("a figure past 32 bits"), typeId: 1, scopeStart: quotedMainStart, scopeEnd: past, flags: mxdbg.MxdbgLocalFlagConstantWords, site: mxdbg.MxdbgNoInlineSite)
+	w.addHeld(quotedMainStart, codeEnd: past, baseKind: mxdbg.MxdbgLocKind.stackSlot, baseValue: -16, offset: 8, elementKind: mxdbg.MxdbgLocKind.register, elementValue: 3, elementFlags: 0)
+	w.addPlace(quotedMainStart, fileId: 0, line: 12, column: 1, site: mxdbg.MxdbgNoInlineSite, when: mxdbg.MxdbgPlaceWhen.taken, elements: false)
+	w.addUnsettled("slot", site: mxdbg.MxdbgNoInlineSite)
+	w.addCoveragePoint(quotedMainStart, fileId: 0, line: 11, column: 1, branchLine: 0, branchColumn: 0, owner: "main", flags: mxdbg.mxdbgCovKindFlags(mxdbg.MxdbgCovKind.statement))
+	w.addGlobal("g.mainContext", imageOffset: 4096, slotBytes: 64)
+	w.addLayoutFigure(mxdbg.ImageTextBytesFigureName, figure: 0x80)
+	return quotedImage(w)
+end 'describedImage'
+
+// printed prints a sidecar by every form that only reads one, and is how many bytes its dumps and its build take.
+function printed(reader mxdbg.MxdbgReader) returns Count
+	var bytes = describedBuild(reader).byteLength()
+	for section in DumpSection.allCases 'sections'
+		bytes = try bytes + dumpSection(reader, section: section).byteLength() otherwise panic("more bytes than a count")
+	end 'sections'
+	for f in 0 upto reader.functionCount() 'functions'
+		_ = symbolized(reader, offset: reader.word(reader.funcs, i: f, field: mxdbg.MxdbgFuncCodeStart) as Count)
+	end 'functions'
+	for row in 0 upto reader.lineCount() 'rows'
+		_ = symbolized(reader, offset: reader.word(reader.lines, i: row, field: mxdbg.MxdbgLineCodeOffset) as Count)
+	end 'rows'
+	if walkFault(reader).isSome() then bytes = try bytes + 1 otherwise panic("more bytes than a count")
+	return bytes
+end 'printed'
+
+test 'no sidecar with a damaged word panics what prints it'
+	let image = describedImage()
+	let targets = target.debugInfoTargets()
+	var taken = 0 as Count
+	var shown = 0 as Count
+	var at = 0 as Count
+	while try image.count() - at >= 4 otherwise false 'words'
+		for value in wordValues 'values'
+			var damaged = image.clone()
+			let word = try value as Word32 otherwise panic("a value past a word")
+			try damaged.writeWord32(at, value: word) otherwise panic("a word past the sidecar")
+			match consumes mxdbg.MxdbgReader.parse(damaged, targets: targets) 'parsed'
+				read(reader) then shown = try shown + printed(reader) otherwise panic("more bytes than a count")
+				refused(_) then continue 'values'
+			end 'parsed'
+			taken = try taken + 1 otherwise panic("more sidecars than a count")
+		end 'values'
+		at = try at + 4 otherwise panic("a word past memory")
+	end 'words'
+	if taken < 200 or shown == 0 then panic("the reader took only {taken} of the damaged sidecars, which printed {shown} bytes")
+end 'no sidecar with a damaged word panics what prints it'
