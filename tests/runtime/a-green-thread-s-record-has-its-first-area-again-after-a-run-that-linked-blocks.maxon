@@ -3,6 +3,7 @@
 // green threads that run after each other on one record links blocks, ends below frames that lie in them, as the last functions of a
 // green thread end without returning, and leaves the area as the first one found it.
 // unsupported-targets: wasm32-wasi
+// with: runtime/watches
 //> 3 runs on one record yes, each linked a block yes, each ended with the record's own area yes, frames kept their words yes
 
 let testRuns = 3 as Count
@@ -17,6 +18,12 @@ function main() returns ExitCode
 	var linked = true
 	var own = true
 	var kept = true
+	// The monitor is held, so no stop is asked. A green thread stopped between a take and the next spawn may go on on another
+	// processor, whose free records are others. And testFinish runs in the program's code, where a stop takes the result word for its
+	// own, or changes a return that the green thread then never takes, which finished refuses.
+	let scheduler = schedulerOfThread()
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch)
+	holdMonitor(scheduler)
 	for _ in 0 upto testRuns 'runs'
 		let g = greenSpawn(__Raw.codeAddress("testRun"))
 		if record != noGreen and g != record then same = false
@@ -29,6 +36,7 @@ function main() returns ExitCode
 		if (found and testLinkedBit) == 0 then linked = false
 		if (found and testKeptBit) == 0 then kept = false
 	end 'runs'
+	releaseMonitor(scheduler)
 	print("{testRuns} runs on one record {testYesNo(same)}, each linked a block {testYesNo(linked)}, each ended with the record's own area {testYesNo(own)}, frames kept their words {testYesNo(kept)}\n")
 	return 0
 end 'main'
