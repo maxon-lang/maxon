@@ -495,43 +495,66 @@ function forgetLive(mutates links LinkUnitList)
 	end 'units'
 end 'forgetLive'
 
-// LinkUnits are the units of a link in the order it lays them out: the first of the program's own (the entry stub), the
-// ready units, which every program linked with them shares and a link only reads, and then the rest of the program's own.
+// LinkUnits are the units of a link in the order it lays them out: the first of the program's own (the entry stub), then the
+// ready units, which every program linked with them shares and a link only reads, and the rest of the program's own, as
+// added, until arrange puts the modules' units in the order given it.
 type LinkUnits
 	var ready as frozen with UnitList
 	var own as UnitList
+	// sources are, by place of the layout, where the unit at that place is held: among the ready ones by its index, or among
+	// the program's own by its index past theirs.
+	var sources as project.CountList
 
 	static function make(consumes ready frozen with UnitList, consumes own UnitList) returns LinkUnits
 		if own.count() == 0 then panic("link: a program has no entry stub to lay out first")
-		return LinkUnits{ready: ready, own: own}
+		var sources = project.CountList.create(0)
+		sources.push(ready.count())
+		for i in 0 upto ready.count() 'ready'
+			sources.push(i)
+		end 'ready'
+		for i in 1 upto own.count() 'own'
+			sources.push(ready.count() + i)
+		end 'own'
+		return LinkUnits{ready: ready, own: own, sources: sources}
 	end 'make'
 
 	function count() returns Count
-		return ready.count() + own.count()
+		return sources.count()
 	end 'count'
 
 	// at is the unit at place i of the layout.
 	function at(i Count) returns borrowed CodeUnit
-		if i == 0 then return try own.get(0) otherwise panic("own: index out of range")
-		if i <= ready.count() then return ready.get(i - 1)
-		return try own.get(i - ready.count()) otherwise panic("own: index out of range")
+		let source = try sources.get(i) otherwise panic("link: a place past the layout's")
+		if source < ready.count() then return ready.get(source)
+		return try own.get(source - ready.count()) otherwise panic("own: index out of range")
 	end 'at'
 
 	// takeLocals is the locals' records of the unit at place i, which a unit of this program's own then no longer holds. A ready
 	// unit is shared with other links, and keeps its own.
 	function takeLocals(mutates self, i Count) returns DebugLocalList
-		if i > 0 and i <= ready.count() then return ready.get(i - 1).debugLocals.clone()
-		let place = 0 if i == 0 else try i - ready.count() otherwise panic("own: index out of range")
-		return exchange((try own.get(place) otherwise panic("own: index out of range")).debugLocals, value: DebugLocalList.create(0))
+		let source = try sources.get(i) otherwise panic("link: a place past the layout's")
+		if source < ready.count() then return ready.get(source).debugLocals.clone()
+		return exchange((try own.get(source - ready.count()) otherwise panic("own: index out of range")).debugLocals, value: DebugLocalList.create(0))
 	end 'takeLocals'
 
 	// add puts the units at the end of the layout.
 	function add(mutates self, consumes units UnitList)
-		var held = units
-		for i in 0 upto held.count() 'units'
-			own.push(exchange(held.get(i), value: CodeUnit.new()))
+		var added = units
+		for i in 0 upto added.count() 'units'
+			sources.push(ready.count() + own.count())
+			own.push(exchange(added.get(i), value: CodeUnit.new()))
 		end 'units'
 	end 'add'
+
+	// arrange puts the modules' units in the order of modules, which lists every module by its index. The places past the
+	// stub's hold them by that index until then: the ready ones are the first modules', and the added ones the others'.
+	function arrange(mutates self, modules ast.ModuleIndexes)
+		if sources.count() != modules.count() + 1 then panic("link: {sources.count()} places hold the entry stub and the units of {modules.count()} modules")
+		let byIndex = sources.clone()
+		for (place, m) in modules.enumerated() 'modules'
+			try sources.set(table.successor(place as Count), value: try byIndex.get(table.successor(m)) otherwise panic("link: a module past the units")) otherwise panic("link: a place past the layout's")
+		end 'modules'
+	end 'arrange'
 end 'LinkUnits'
 
 // link is the executable of the units for the system, with the code reachable from the entry symbol, and the scheduler

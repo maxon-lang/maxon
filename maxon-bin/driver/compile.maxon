@@ -1314,14 +1314,34 @@ function verifyFunctionsIn(p ast.Project, tt ast.TypeSlot, ft ast.FuncSlot, fns 
 	end 'fault'
 end 'verifyFunctionsIn'
 
-// programIrText is the text of the IR of every module's functions, in module order, as --emit-ir writes it.
+// irModules are the modules of p whose lowered functions a compile lists, in output order (ast.modulesInOutputOrder): the
+// leading modules, which a compile before made, and those that compiled holds.
+function irModules(p ast.Project, compiled ast.CompiledSet, leading Count, lowered opt.LoweredLists) returns ast.ModuleIndexes
+	var listed = ast.ModuleIndexes.create(0)
+	for m in ast.modulesInOutputOrder(p) 'modules'
+		if m < leading or compiled.compiles(m) then listed.push(m)
+	end 'modules'
+	if listed.count() != lowered.count() then panic("driver: {lowered.count()} lists of IR for {listed.count()} modules")
+	return listed
+end 'irModules'
+
+// irListOf is the list of module m, one of irModules', among lowered, which holds those of the leading modules by their
+// index, then those of the compile's by slot.
+function irListOf(lowered opt.LoweredLists, compiled ast.CompiledSet, m Count, leading Count) returns frozen with ir.IrFunctionList
+	var place = m
+	if m >= leading then place = try leading + compiled.slotOf(m) otherwise panic("driver: more lists of IR than memory")
+	return share(try lowered.get(place) otherwise panic("driver: the list of module {m} is past the lists of IR"))
+end 'irListOf'
+
+// programIrText is the text of the IR of every module's functions, in irModules' order, as --emit-ir writes it.
 function programIrText(p ast.Project, compiled ast.CompiledSet, leading Count, lowered opt.LoweredLists) returns String
 	var text = ByteArray.create(0)
-	for m in 0 upto lowered.count() 'modules'
-		if m >= leading and m - leading < compiled.count() 'compiled'
-			text.append(ir.moduleIrText(p, tt: ast.moduleTypeSlot(p, module: compiled.idAt(m - leading)), reads: p.types, ft: ast.FuncSlot.none(), funcReads: p.funcs, functions: lowered.get(m)).toByteArray())
+	for m in irModules(p, compiled: compiled, leading: leading, lowered: lowered) 'modules'
+		let functions = irListOf(lowered, compiled: compiled, m: m, leading: leading)
+		if m >= leading 'compiled'
+			text.append(ir.moduleIrText(p, tt: ast.moduleTypeSlot(p, module: compiled.idAt(compiled.slotOf(m))), reads: p.types, ft: ast.FuncSlot.none(), funcReads: p.funcs, functions: functions).toByteArray())
 		end 'compiled' else 'project'
-			text.append(ir.moduleIrText(p, tt: ast.TypeSlot.none(), reads: p.types, ft: ast.FuncSlot.none(), funcReads: p.funcs, functions: lowered.get(m)).toByteArray())
+			text.append(ir.moduleIrText(p, tt: ast.TypeSlot.none(), reads: p.types, ft: ast.FuncSlot.none(), funcReads: p.funcs, functions: functions).toByteArray())
 		end 'project'
 	end 'modules'
 	return String.from(text)
@@ -1331,7 +1351,7 @@ function namesNoIrFunction(name String) returns String
 	return "{commandline.emitIrFunctionFlag}{name} names no function of this compile's IR: a function has IR only where the compile lowered it, and one that nothing reaches or that inlining replaced at every call has none; build with {commandline.emitIrFlag} to list every function it holds"
 end 'namesNoIrFunction'
 
-// writeIr writes the IR of every module's functions, in module order, as --emit-ir asks, or of the functions that names holds
+// writeIr writes the IR of every module's functions, in irModules' order, as --emit-ir asks, or of the functions that names holds
 // the symbols of (--emit-ir-function=). A name that no function has is an error of errs, one for each such name, and the file is not
 // written.
 function writeIr(p ast.Project, compiled ast.CompiledSet, leading Count, lowered opt.LoweredLists, path String, names ast.StringList, mutates errs diag.ErrorList)
@@ -1344,11 +1364,11 @@ function writeIr(p ast.Project, compiled ast.CompiledSet, leading Count, lowered
 		found.push(false)
 	end 'unfound'
 	var text = ByteArray.create(0)
-	for m in 0 upto lowered.count() 'modules'
-		let functions = lowered.get(m)
+	for m in irModules(p, compiled: compiled, leading: leading, lowered: lowered) 'modules'
+		let functions = irListOf(lowered, compiled: compiled, m: m, leading: leading)
 		for i in 0 upto functions.count() 'functions'
-			if m >= leading and m - leading < compiled.count() 'compiled'
-				namedIr(p, tt: ast.moduleTypeSlot(p, module: compiled.idAt(m - leading)), f: functions.get(i), printed: false, names: names, found: found, out: text)
+			if m >= leading 'compiled'
+				namedIr(p, tt: ast.moduleTypeSlot(p, module: compiled.idAt(compiled.slotOf(m))), f: functions.get(i), printed: false, names: names, found: found, out: text)
 			end 'compiled' else 'project'
 				namedIr(p, tt: ast.TypeSlot.none(), f: functions.get(i), printed: false, names: names, found: found, out: text)
 			end 'project'

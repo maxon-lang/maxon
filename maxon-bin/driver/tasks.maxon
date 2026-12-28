@@ -2275,21 +2275,22 @@ end 'namesMarked'
 // GivenIds are the ids the order gave the names of calls of __DebugStream.nameId, by name.
 typealias GivenIds = table.StringMap with Count
 
-// nameIdsOf is, by module of p, the ids of the names each module's calls of __DebugStream.nameId write: the names of every
-// module are numbered from 1 in the order of the modules, which no schedule changes, and of each module's names, a name that an
-// earlier one wrote keeping its id.
+// nameIdsOf is, by module of p, the ids of the names each module's calls of __DebugStream.nameId write: a name's place,
+// from 1, among the names of every module (debugStreamNamesOf).
 function nameIdsOf(p ast.Project) returns Array with ast.NameIds
 	var given = GivenIds.new()
+	for name in debugStreamNamesOf(p) 'numbered'
+		given.insert(name.clone(), value: table.successor(given.count()))
+	end 'numbered'
 	var nameIds as Array with ast.NameIds
 	nameIds = Array.create(0)
-	for m in 0 upto p.moduleCount() 'numbered'
+	for m in 0 upto p.moduleCount() 'modules'
 		var ids = ast.NameIds.none()
 		for name in p.resolutionAt(m).debugStreamNames 'names'
-			if not given.has(name) then given.insert(name.clone(), value: table.successor(given.count()))
-			ids.add(name, id: given.getOr(name, fallback: 0))
+			ids.add(name, id: try given.get(name) otherwise panic("driver: the name '{name}' of a module has no id"))
 		end 'names'
 		nameIds.push(ids)
-	end 'numbered'
+	end 'modules'
 	return nameIds
 end 'nameIdsOf'
 
@@ -2550,12 +2551,13 @@ function madeCode(known KnownProducts) returns opt.LoweredLists
 	return lowered
 end 'madeCode'
 
-// debugStreamNamesOf is the names of the calls of __DebugStream.nameId of every module of p, by their ids from 1, in the order
-// nameIdsOf numbers them.
+// debugStreamNamesOf is the names of the calls of __DebugStream.nameId of every module of p, each once, in the order their
+// ids count them from 1: that of the modules that write them (ast.modulesInOutputOrder), which neither a schedule nor the
+// modules' numbers change.
 function debugStreamNamesOf(p ast.Project) returns ast.StringList
 	var given = GivenIds.new()
 	var names = ast.StringList.create(0)
-	for m in 0 upto p.moduleCount() 'numbered'
+	for m in ast.modulesInOutputOrder(p) 'numbered'
 		for name in p.resolutionAt(m).debugStreamNames 'names'
 			if given.has(name) then continue 'names'
 			given.insert(name.clone(), value: names.count())
@@ -2607,6 +2609,7 @@ function linkOptionsOf(c Compile, p ast.Project, units backend.UnitList) returns
 	options.honoursHashEnvironment = c.options.honoursHashEnvironment
 	options.attachable = c.options.attachable
 	options.keepsEntryChecks = c.options.runtimeSwitches.keepsEntryChecks
+	options.moduleOrder = ast.modulesInOutputOrder(p)
 	if c.options.debugStream then options.debugStreamNames = ir.debugStreamNameBlob(debugStreamNamesOf(p))
 	options.servesForeign = declaresForeign(p) or testOpensForeign(p, units: units)
 	return options

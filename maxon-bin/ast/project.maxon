@@ -1825,6 +1825,50 @@ export function modulePaths(p Project) returns StringList
 	return paths
 end 'modulePaths'
 
+// OutputLayer is where the output takes the modules of a layer: the runtime's source first, then the program's own modules
+// (a test of the runtime among them), the scriptlib's packages, which are the layer between, and the standard library.
+enum OutputLayer
+	runtime
+	program
+	scriptlib
+	library
+end 'OutputLayer'
+
+typealias OutputLayers = Array with OutputLayer
+
+// modulesInOutputOrder are the modules of p in the one order in which what a compile makes takes them: by layer
+// (OutputLayer), then by path, which no two modules of a project share. It is never by their index, which follows what was
+// added to the project first: a compile on a library made before its program numbers the two the other way, and must give
+// the same bytes.
+export function modulesInOutputOrder(p Project) returns ModuleIndexes
+	var order = ModuleIndexes.create(0)
+	var layers = OutputLayers.create(0)
+	for m in 0 upto p.moduleCount() 'modules'
+		order.push(m)
+		layers.push(outputLayerOf(p.moduleAt(m).tier))
+	end 'modules'
+	let paths = modulePaths(p)
+	order.sortBy(function(a Count, b Count) gives outputOrdering(layers, paths: paths, a: a, b: b))
+	return order
+end 'modulesInOutputOrder'
+
+function outputLayerOf(tier ModuleTier) returns OutputLayer
+	if tier.isRuntimeSource() then return OutputLayer.runtime
+	return match tier.layer() 'layer'
+		runtime or
+		program gives OutputLayer.program
+		scriptlib gives OutputLayer.scriptlib
+		library gives OutputLayer.library
+	end 'layer'
+end 'outputLayerOf'
+
+function outputOrdering(layers OutputLayers, paths StringList, a Count, b Count) returns Ordering
+	let first = try layers.get(a) otherwise panic("layers: a module past the project's")
+	let second = try layers.get(b) otherwise panic("layers: a module past the project's")
+	if first != second then return table.countOrder(first.ordinal, b: second.ordinal)
+	return (try paths.get(a) otherwise panic("paths: a module past the project's")).compare(try paths.get(b) otherwise panic("paths: a module past the project's"))
+end 'outputOrdering'
+
 // dropBody empties what a module holds of its source and of its check: the parts that only a compile of the module itself
 // reads, and that a compile of another module never does.
 export function dropBody(mutates p Project, module diag.ModuleID)

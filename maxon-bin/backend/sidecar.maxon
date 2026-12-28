@@ -10,9 +10,10 @@ let compilerStamp = "maxon"
 function sidecarBytes(p ast.Project, shells ShellSources, consumes lines CodeLines, mutates shares table.Shares) returns ByteArray
 	var w = mxdbg.MxdbgWriter.create()
 	let places = sourcePlacesOf(p)
-	var firstFile = project.CountList.create(0)
-	for m in 0 upto p.moduleCount() 'modules'
-		firstFile.push(w.fileCount())
+	// The files are numbered in output order, and firstFile is by module.
+	var firstFile = project.CountList.filled(p.moduleCount(), value: 0)
+	for m in ast.modulesInOutputOrder(p) 'modules'
+		try firstFile.set(m, value: w.fileCount()) otherwise panic("firstFile: a module past the project's")
 		match shells.slotOf(m) 'shell'
 			some(slot) then addFiles(w, places: places, p: p, m: m, files: shells.filesAt(slot))
 			none then addFiles(w, places: places, p: p, m: m, files: p.moduleAt(m).files)
@@ -672,11 +673,10 @@ function spanKey(m Count, offset Count) returns Count
 	return (try m shl spanKeyModuleShift otherwise panic("backend: a module past a span's key")) or offset
 end 'spanKey'
 
-// writeCoverage writes a record for each point of the counted modules, in module order and each module's in the order of its
-// point table, as the .mxcov image lays out their counters.
+// writeCoverage writes a record for each point of the counted modules, in countedModules' order and each module's in the order
+// of its point table, as the .mxcov image lays out their counters.
 function writeCoverage(mutates w mxdbg.MxdbgWriter, p ast.Project, shells ShellSources, firstFile project.CountList, covered CoveredSpans)
-	for m in 0 upto p.moduleCount() 'modules'
-		if not p.moduleAt(m).tier.isCounted() then continue 'modules'
+	for m in countedModules(p) 'modules'
 		var codes = Array.create(0) as Array with mxdbg.MxdbgIndex
 		var live = Array.create(0) as Array with bool
 		for point in p.moduleAt(m).points.points 'live'

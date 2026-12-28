@@ -2312,7 +2312,7 @@
   live. `--timeout=<ms>` is in milliseconds and its default 120000, where maxon's was in seconds and its default 600; `0` and
   text are refused as `maxon test --timeout=` refuses them. A counter's symbol is of its owner, a function of its module
   (`cov.<module>.<owner>`), where maxon numbered every point of the program, so that an edit of one module renumbered the counters
-  of every other; the `.mxcov` file and the sidecar's records are maxon's formats, with a module's counters in module order. The
+  of every other; the `.mxcov` file and the sidecar's records are maxon's formats, with the modules' counters in output order ("Output order" in COMPILER.md). The
   counts are written at every end of the program by its own exit door (main's return, `Process.exit`, a leak check: completed;
   a panic, a fatal error, a runtime abort and a fault's exit: aborted, reported `PARTIAL`), and not at the end by a signal.
   `--coverage` is a flag of `build` alone, and is refused with `--no-debug-info` and `debug_info: false`.

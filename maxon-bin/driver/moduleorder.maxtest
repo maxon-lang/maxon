@@ -1,0 +1,118 @@
+// What a compile makes does not depend on the numbers its modules got: each program is compiled with its modules added by name
+// before the library, against the name order, and after the library, and the three give the same bytes.
+
+// OrderedModule is a module of a fixture program: its module path, the name of its one file and that file's text.
+type OrderedModule
+	var path as String
+	var file as String
+	var text as String
+
+	static function make(consumes path String, consumes file String, consumes text String) returns OrderedModule
+		return OrderedModule{path: path, file: file, text: text}
+	end 'make'
+end 'OrderedModule'
+
+typealias OrderedModules = Array with OrderedModule
+
+// ModuleOrdering is how a fixture program's modules come into its project.
+enum ModuleOrdering
+	byName
+	againstName
+	afterLibrary
+end 'ModuleOrdering'
+
+// orderedBuild compiles the program of main and modules, written in made, with its modules numbered as ordering says.
+function orderedBuild(made TestDirectory, shared SharedRuntime, main String, modules OrderedModules, ordering ModuleOrdering, options Options, exe String) returns CompiledProgram
+	let root = madeIn(made.path, name: "program")
+	var errs = diag.ErrorList.create(0)
+	var p = shared.projectForProgram(options)
+	let first = p.moduleCount()
+	p.root = root.clone()
+	let library = checkoutHome().library.clone().unwrap()
+	if ordering == ModuleOrdering.afterLibrary then project.addLibraryFiles(p, dir: library, files: project.SourceFiles.disk(), errs: errs)
+	let rootID = project.addFilesModule(p, paths: [writtenBelow(root, name: "main.maxon", text: main)] as ast.StringList, modulePath: "")
+	p.rootModule = try rootID as diag.ModuleID otherwise panic("moduleorder: a module past the handles")
+	var added = OrderedModules.create(0)
+	for module in modules 'modules'
+		added.push(module.clone())
+	end 'modules'
+	if ordering == ModuleOrdering.againstName then table.reverse(added)
+	for module in added 'added'
+		let file = writtenBelow(madeIn(root, name: module.path), name: module.file, text: module.text)
+		let id = project.addFilesModule(p, paths: [file] as ast.StringList, modulePath: module.path)
+		p.moduleToChange(rootID).childNames.push(module.path.clone())
+		p.moduleToChange(rootID).childIDs.push(try id as diag.ModuleID otherwise panic("moduleorder: a module past the handles"))
+	end 'added'
+	if ordering != ModuleOrdering.afterLibrary then project.addLibraryFiles(p, dir: library, files: project.SourceFiles.disk(), errs: errs)
+	let generated = compileDiscovered(p, memory: project.SourceFiles.disk(), first: first, ready: shared.readyFor(options), output: exe, options: options, errs: errs)
+	if errs.count() > 0 then panic("moduleorder: the program does not compile {ordering.name}: {joinErrors(errs)}")
+	return CompiledProgram.make(p, generated: generated)
+end 'orderedBuild'
+
+// OrderedOutput is what one compile made, each part under the name a failure gives it.
+type OrderedOutput
+	var parts as Array with ByteArray
+	var names as ast.StringList
+
+	static function of(made TestDirectory, shared SharedRuntime, main String, modules OrderedModules, ordering ModuleOrdering, options Options) returns OrderedOutput
+		let exe = stagedExecutable(made.path, name: "ordered", target: options.target)
+		let compiled = orderedBuild(made, shared: shared, main: main, modules: modules, ordering: ordering, options: options, exe: exe)
+		var out = OrderedOutput{parts: Array.create(0), names: ast.StringList.create(0)}
+		out.add("the executable", bytes: fileBytes(exe))
+		out.add("the debug info", bytes: fileBytes(mxdbg.sidecarPathOf(exe)))
+		out.add("the kept IR text", bytes: compiled.generated.irText.toByteArray())
+		return out
+	end 'of'
+
+	function add(mutates self, name String, consumes bytes ByteArray)
+		names.push(name.clone())
+		parts.push(bytes)
+	end 'add'
+
+	function requireSame(other OrderedOutput, how String)
+		for (at, part) in parts.enumerated() 'parts'
+			let differs = differingOffset(part, other: try other.parts.get(at) otherwise panic("moduleorder: a compile of fewer parts"))
+			if differs.isSome() then panic("moduleorder: {try names.get(at) otherwise panic("moduleorder: a part with no name")} of the compile with its modules {how} differs at {differs.unwrap()} from the one with them by name")
+		end 'parts'
+	end 'requireSame'
+end 'OrderedOutput'
+
+function requireOrderAlike(of String, main String, modules OrderedModules, coverage bool)
+	var made = TestDirectory.make("module-order", of: of)
+	var options = testOptions(made.process.options(checkoutHome(), cache: TestCache.cold))
+	options.debugInfo = true
+	options.coverage = coverage
+	options.keepsIrText = true
+	let shared = compiledRuntime(options)
+	let byName = OrderedOutput.of(made, shared: shared, main: main, modules: modules, ordering: ModuleOrdering.byName, options: options)
+	byName.requireSame(OrderedOutput.of(made, shared: shared, main: main, modules: modules, ordering: ModuleOrdering.againstName, options: options), how: "against their names")
+	byName.requireSame(OrderedOutput.of(made, shared: shared, main: main, modules: modules, ordering: ModuleOrdering.afterLibrary, options: options), how: "after the library")
+	made.ended()
+end 'requireOrderAlike'
+
+// Each of bb and cc makes its own copy of gen.pick for strings, and the two differ: cc calls it in a loop, which the inliner
+// reads.
+function instanceCopyModules() returns OrderedModules
+	var modules = OrderedModules.create(0)
+	modules.push(OrderedModule.make("gen", file: "Gen.maxon", text: "export typealias Num = int(0 to 1000000)\n\nexport function small(n Num, k Num) returns Num\n\tvar total = n\n\tif n > 10 then total = 10\n\tif n > k then total = total / 2\n\tif n > 700 then total = total / 3\n\tif n mod 7 == 3 then total = total / 5\n\tif n mod 11 == 3 then total = total / 6\n\tif n mod 13 == 3 then total = total / 7\n\tif n mod 17 == 3 then total = total / 9\n\treturn total\nend 'small'\n\nexport function pick(xs Array with T, n Num) uses T returns Num\n\tif xs.count() == 3 then return small(n, k: 5) / 2\n\treturn small(n, k: 5)\nend 'pick'\n"))
+	modules.push(OrderedModule.make("bb", file: "A.maxon", text: "export function once(n gen.Num) returns gen.Num\n\treturn gen.pick([\"a\", \"b\"], n: n)\nend 'once'\n"))
+	modules.push(OrderedModule.make("cc", file: "B.maxon", text: "export function looped(n gen.Num) returns gen.Num\n\tvar t = 0 as gen.Num\n\tfor _ in 0 upto n 'l'\n\t\tt = gen.pick([\"a\", \"b\"], n: n)\n\tend 'l'\n\treturn t\nend 'looped'\n"))
+	return modules
+end 'instanceCopyModules'
+
+let instanceCopyMain = "function main() returns ExitCode\n\tprint(\"\{bb.once(3)\} \{cc.looped(5)\}\\n\")\n\treturn 0\nend 'main'\n"
+
+test 'two modules\' differing copies of one instance give the same program whatever numbers the modules got'
+	requireOrderAlike("copies", main: instanceCopyMain, modules: instanceCopyModules(), coverage: false)
+end 'two modules\' differing copies of one instance give the same program whatever numbers the modules got'
+
+test 'the ids of __DebugStream.nameId do not follow the numbers of the modules that write the names'
+	var modules = OrderedModules.create(0)
+	modules.push(OrderedModule.make("bb", file: "A.maxon", text: "export typealias NameId = int(0 to 65535)\n\nexport function id() returns NameId\n\treturn __DebugStream.nameId(\"first\")\nend 'id'\n"))
+	modules.push(OrderedModule.make("cc", file: "B.maxon", text: "export typealias NameId = int(0 to 65535)\n\nexport function id() returns NameId\n\treturn __DebugStream.nameId(\"second\")\nend 'id'\n"))
+	requireOrderAlike("name-ids", main: "function main() returns ExitCode\n\tprint(\"\{bb.id()\} \{cc.id()\}\\n\")\n\treturn 0\nend 'main'\n", modules: modules, coverage: false)
+end 'the ids of __DebugStream.nameId do not follow the numbers of the modules that write the names'
+
+test 'a coverage build does not number its counters by the numbers of its modules'
+	requireOrderAlike("coverage", main: instanceCopyMain, modules: instanceCopyModules(), coverage: true)
+end 'a coverage build does not number its counters by the numbers of its modules'

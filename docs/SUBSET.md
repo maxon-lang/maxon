@@ -5555,8 +5555,8 @@ end 'load'
 `__DebugStream` is maxon's (`specs/debugstream-name-id.md`, `debugstream-log-events.md`): a built-in type of static
 functions alone, which any program may call, every argument by its place (a label is `E2067`). `nameId("name")` is the id of a
 name, which only a string literal with no hole writes (a value is `E3005` at it, a hole `E2010` at its `{`): the names of the
-whole program are numbered from 1, in the order of its modules and, in each, of the calls (`ast.Resolution.debugStreamNames`,
-recorded by the resolve), so a name written twice, in any module, has one id, and the empty name is 0, maxon's id of no name.
+whole program are numbered from 1, in the output order of its modules ("Output order" in COMPILER.md) and, in each, of the
+calls (`ast.Resolution.debugStreamNames`, recorded by the resolve), so a name written twice, in any module, has one id, and the empty name is 0, maxon's id of no name.
 The order numbers them (`nameIdsOf`, `maxon-bin/driver/tasks.maxon`), since it is the one task that sees every module's resolve, and
 gives each module the ids of its own names, which its cache key holds, as another module's names decide them. No check reads an id:
 `nameId` is an `int(0 to 65535)`, what the 16-bit field of an event holds, so a place that holds fewer of those is reached with
