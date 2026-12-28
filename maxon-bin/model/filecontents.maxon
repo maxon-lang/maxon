@@ -7,17 +7,20 @@
 typealias ContentsIndex = int(0 to 4294967295)
 
 // FileContents is what a file holds: its length; its frames, by their pages, where a page with none is zeros; the pages that it has storage for,
-// which are blocks of its status (stored); how many mappings of it there are, in every address space (views); and its seals, none of a file of a
-// file system that has no seals.
+// which are blocks of its status (stored); how many mappings of it there are, in every address space (views), and whether there ever was one
+// (wasViewed); the first page that each cut took from the views that there were (cuts); and its seals, none of a file of a disk, whose file system
+// has no seals.
 type FileContents
 	var length as Count
 	var frames as table.IntMap with Count
 	var stored as Spans
 	var views as Count
+	var wasViewed as bool
+	var cuts as Counts
 	var seals as Option with Count
 
 	static function empty(seals Option with Count) returns FileContents
-		return FileContents{length: 0, frames: table.IntMap.new(), stored: Spans.new(), views: 0, seals: seals.clone()}
+		return FileContents{length: 0, frames: table.IntMap.new(), stored: Spans.new(), views: 0, wasViewed: false, cuts: Counts.create(0), seals: seals.clone()}
 	end 'empty'
 
 	// holds is whether a page of the file begins before its end.
@@ -42,6 +45,10 @@ type FileContents
 	function stores(mutates self, from Count, past Count)
 		stored.set(from, limit: past, value: Option.some(0), extra: 0)
 	end 'stores'
+
+	function isInMemory() returns bool
+		return seals.isSome()
+	end 'isInMemory'
 
 	function isSealed(seal Count) returns bool
 		return match seals 'seals'
@@ -82,6 +89,7 @@ extension Memory
 		if place >= contents.count() then panic("model: the contents of no file")
 		let before = contents.get(place).views
 		contents.get(place).views = table.successor(before) if isNew else table.predecessor(before)
+		contents.get(place).wasViewed = true
 	end 'countsView'
 
 	// givesStorage gives the pages of a file from one up to another storage, as a write of them does.
@@ -91,7 +99,7 @@ extension Memory
 		contents.get(place).stores(from, past: past)
 	end 'givesStorage'
 
-	// frameOf is the frame of a page of a file, which gets one of zeros, and its storage, where nothing has reached it.
+	// frameOf is the frame of a page of a file, which gets one of zeros where nothing has reached it, and its storage in a file system in memory.
 	function frameOf(mutates self, at ContentsIndex, page Count) returns Count
 		let known = self.contentsAt(at).frameAt(page)
 		if known.isSome() then return known.unwrap()
@@ -99,7 +107,7 @@ extension Memory
 		let place = at as ElementIndex
 		if place >= contents.count() then panic("model: the contents of no file")
 		contents.get(place).frames.insert(page, value: frame)
-		contents.get(place).stores(page, past: table.successor(page))
+		if contents.get(place).isInMemory() then contents.get(place).stores(page, past: table.successor(page))
 		return frame
 	end 'frameOf'
 
@@ -118,7 +126,34 @@ extension Memory
 			if ir.wrapAdd(start, b: linuxPageBytes) <= length then continue 'frames'
 			self.frameCut(at, page: had.keyAt(i), frame: had.valueAt(i), from: length and pageMask if start < length else 0)
 		end 'frames'
+		self.takesFromViews(at, page: pagesOf(length))
 	end 'contentsSized'
+
+	// takesFromViews takes the pages of a file from one on from every view of it, those of another address space's once that runs.
+	function takesFromViews(mutates self, at ContentsIndex, page Count)
+		let place = at as ElementIndex
+		if place >= contents.count() then panic("model: the contents of no file")
+		if contents.get(place).views == 0 then return
+		contents.get(place).cuts.push(page)
+		self.cutsFollowed(true)
+	end 'takesFromViews'
+
+	// isStoredPast is whether the last page of a file has bytes past its end, which only a store through a view puts there.
+	function isStoredPast(at ContentsIndex) returns bool
+		let length = self.contentsAt(at).length
+		if not self.contentsAt(at).wasViewed or pageAligned(length) then return false
+		return match self.contentsAt(at).frameAt(pageOf(length)) 'frame'
+			some(frame) gives self.holdsAny(ir.wrapAdd(pageStart(frame), b: length and pageMask), count: bytesToPageEnd(length))
+			none gives false
+		end 'frame'
+	end 'isStoredPast'
+
+	function holdsAny(from Count, count Count) returns bool
+		for byte in self.arenaBytes(from, count: count) 'bytes'
+			if byte != 0 then return true
+		end 'bytes'
+		return false
+	end 'holdsAny'
 
 	// frameCut makes a frame zero from an offset on, which the kernel writes, and lets go of one that goes whole.
 	function frameCut(mutates self, at ContentsIndex, page Count, frame Count, from Count)

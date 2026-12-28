@@ -142,7 +142,7 @@ end 'pageStart'
 // every address but while a probe runs (confineWrites). Every access of the process goes through touch, which tells the race oracle
 // of it (races), and the calls that take a page's memory through wipe; one of the model's own is a peek, which does neither. What the
 // arena has of a word that a store is held to is what its thread sees (stores), which a peek reads. A mapped range of a file names its view
-// (views), whose pages are the frames of what the file holds (contents) and no slots of the space's own. The arena, what is known of its
+// (views), whose pages are the frames of what the file holds (contents), but for those that a private view has stored to. The arena, what is known of its
 // words and what files hold are the machine's one memory, which every address space has while it runs (takesOver).
 export type Memory
 	var mapped as Spans
@@ -175,8 +175,10 @@ export type Memory
 		var known = exchange(from.races, value: Races.new())
 		known.swapsDiscards(races)
 		from.races = exchange(races, value: known)
+		views.stored = exchange(from.views.stored, value: OpenFileIndexes.create(0))
 		// What a page of a file was may have changed while others ran.
 		cacheHolds = false
+		self.cutsFollowed(false)
 	end 'takesOver'
 
 	// mapProbeStack maps the stack of the probes, past the end of the process's space, so that no call of the process finds it in its
@@ -214,11 +216,12 @@ export type Memory
 		let protection = mapped.valueAt(range.clone().unwrap())
 		if not self.allows(protection, access: access) then throw Fault.of(access, address: address)
 		let view = mapped.extraAt(range.unwrap())
-		let held = self.ownPage(page) if view == noView else try self.frameFor(view, address: address, access: access)
+		var allowed = protection
+		let held = self.ownPage(page) if view == noView else try self.viewPage(view, address: address, access: access, allowed: allowed)
 		cacheHolds = true
 		cachedPage = page
 		cachedBase = pageStart(held)
-		cachedProtection = protection
+		cachedProtection = allowed
 		return cachedBase
 	end 'base'
 
@@ -412,9 +415,10 @@ export type Memory
 
 	// heldPage is the page of the arena that is at an address, which a view has mapped where it is one, none where nothing touched it.
 	function heldPage(address Count, view Count) returns Option with Count
-		if view != noView then return self.contentsAt(views.view(view).contents).frameAt(views.view(view).pageAt(address))
 		var slot as Count
-		return Option.some(slots.valueAt(slot)) if slots.find(pageOf(address), slot: slot) else Option.none
+		if slots.find(pageOf(address), slot: slot) then return Option.some(slots.valueAt(slot))
+		if view == noView then return Option.none
+		return self.contentsAt(views.view(view).contents).frameAt(views.view(view).pageAt(address))
 	end 'heldPage'
 
 	function arenaBytes(from Count, count Count) returns ByteArray
@@ -526,7 +530,7 @@ export type Memory
 	end 'discard'
 
 	// wipe is the write that the kernel makes of a span as it takes its memory, by the calling thread: held against what was done with
-	// each page that was touched, and with the discards of those that were not. The pages of a file, which are none of the space's, stay as they
+	// each page that was touched, and with the discards of those that were not. The frames of a file, which are none of the space's, stay as they
 	// are.
 	function wipe(mutates self, address Count, length Count)
 		if not races.watching then return

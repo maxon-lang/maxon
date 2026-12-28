@@ -117,6 +117,7 @@ extension Machine
 		let count = smaller(asked, b: ir.wrapSub(most, b: from))
 		let past = ir.wrapAdd(from, b: count)
 		if self.passesDisks(file, length: past) then return Room.refused(longGap())
+		if past > contents.length and self.showsStores(file) then return Room.refused(shownGap())
 		if past <= contents.length or not contents.isSealed(linuxSealGrow) then return Room.bytes(count)
 		if ir.wrapAdd(from, b: bytesToPageEnd(from)) <= contents.length then return Room.refused(gapOf(GapKind.unmodelled, what: "a write from one page to another over the end of a file sealed against growth"))
 		return Room.refused(failure(linuxEperm))
@@ -126,6 +127,13 @@ extension Machine
 	function passesDisks(file OpenFileIndex, length Count) returns bool
 		return length > mostDiskBytes and not system.tree.node(self.nodeOf(file).unwrap()).system.isInMemory()
 	end 'passesDisks'
+
+	// showsStores is whether a longer file might have what a mapping stored past the end that it had. In a file system in memory it has it
+	// (shmem_setattr zeroes only what a cut leaves), and on a disk that is the file system's.
+	function showsStores(file OpenFileIndex) returns bool
+		let at = self.contentsOf(file)
+		return not memory.contentsAt(at).isInMemory() and memory.isStoredPast(at)
+	end 'showsStores'
 
 	// ftruncateCall is ftruncate(fd, length).
 	function ftruncateCall(mutates self, args Words) returns SyscallOutcome
@@ -144,6 +152,7 @@ extension Machine
 		let before = memory.contentsAt(at).length
 		if length > before and self.passesFileLimit(length) then return self.tooLong()
 		if self.passesDisks(file, length: length) then return longGap()
+		if length > before and self.showsStores(file) then return shownGap()
 		if memory.contentsAt(at).isSealed(linuxSealShrink if length < before else linuxSealGrow) and length != before then return failure(linuxEperm)
 		memory.contentsSized(at, length: length)
 		self.regularChanged(file)
@@ -266,6 +275,10 @@ function sendEnded(consumes transfer Transfer, sent Count) returns SyscallOutcom
 		unread gives SyscallOutcome.signals(target.linuxSignalNumber("SIGPIPE"), value: sent if sent > 0 else errnoWord(linuxEpipe))
 	end 'transfer'
 end 'sendEnded'
+
+function shownGap() returns SyscallOutcome
+	return gapOf(GapKind.files, what: "a file on a disk that grows over what a mapping stored past its end")
+end 'shownGap'
 
 function longGap() returns SyscallOutcome
 	return gapOf(GapKind.files, what: "a file on a disk of more than {mostDiskBytes} bytes")

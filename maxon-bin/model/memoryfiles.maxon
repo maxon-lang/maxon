@@ -8,8 +8,6 @@ let knownMemoryFlags = linuxMfdCloexec or linuxMfdAllowSealing or linuxMfdNoexec
 
 let knownSeals = linuxSealSeal or linuxSealShrink or linuxSealGrow
 
-let knownSharedFlags = linuxMapShared or linuxMapFixed or linuxMapNoReserve
-
 extension Machine
 	// memfdCreateCall is memfd_create(name, flags): a file of memory of no bytes. One that can never be executed can be sealed too.
 	function memfdCreateCall(mutates self, args Words) returns SyscallOutcome
@@ -86,22 +84,4 @@ extension Machine
 		memory.sealedWith(at, seals: had or argument)
 		return SyscallOutcome.returned(0)
 	end 'sealed'
-
-	// fileMapped is mmap of a file of memory whose writes every mapping of it sees.
-	function fileMapped(mutates self, args Words) returns SyscallOutcome
-		let offset = argumentAt(args, at: mapOffsetArg)
-		if not pageAligned(offset) then return failure(linuxEinval)
-		return match consumes self.memoryFileNamed(argumentAt(args, at: mapFdArg) and intArgumentMask, call: SystemCall.mmap, args: args) 'fd'
-			refused(outcome) gives outcome
-			file(at) gives self.viewMapped(at, first: pageOf(offset), args: args)
-		end 'fd'
-	end 'fileMapped'
-
-	function viewMapped(mutates self, file OpenFileIndex, first Count, args Words) returns SyscallOutcome
-		let flags = argumentAt(args, at: mapFlagsArg)
-		if (flags and linuxMapShared) == 0 then return gapOf(GapKind.files, what: "mmap of a file with the flags {flags:x}, whose writes the file does not get")
-		if (flags and not knownSharedFlags) != 0 then return gapOf(GapKind.unmodelled, what: "mmap of a file with the flags {flags:x}")
-		if (argumentAt(args, at: mapProtectionArg) and linuxProtExec) != 0 then return gapOf(GapKind.unmodelled, what: "mmap of a file of memory to execute it")
-		return self.mapped(args, backing: Backing.file(file, contents: self.contentsOf(file), first: first))
-	end 'viewMapped'
 end 'Machine'

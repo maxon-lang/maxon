@@ -9319,7 +9319,19 @@ same routines and the same image.
     a file with no name are gaps of `files`, a mandatory lock (`LOCK_MAND`) one of `unmodelled`.
   - **What of files is not searched.** A call is one step, so none sees what another thread does in its middle: an unlink or a rename that a
     walk meets half way, or a read that has the first part of a write that goes on. Nor do two `sendfile`s from one open file, which Linux
-    lets read one position and send the same bytes (`do_sendfile` takes no lock of it); the library gives an open file to one of them.
+    lets read one position and send the same bytes (`do_sendfile` takes no lock of it); the library gives an open file to one of them. The copy
+    that the first store to a private mapping's page makes is the kernel's and no access of the thread's, so a load of the copy is held against
+    no store that another thread made to the file before it.
+  - **Mappings of regular files** (`sharedpages.maxon`, `mappings.maxon`), shared and private, reach the frames of the file. A page of a
+    private one is its own from the first store to it on, as `mm/memory.c` copies it, and has what is written into the file until then. A mapping
+    holds the open file that it was made of, so the file outlives its last fd and its name until it is unmapped. A shorter file loses its frames
+    in every mapping, with the private copies of the pages past the one that it ends in, and they read as zeros if it grows again; an access past its last
+    page is the kernel's `SIGBUS`, and `EFAULT` in a call. The first store to a page by a shared mapping moves the times of the file, on a disk after each
+    `msync` of `MS_SYNC` too: Linux may move them at a later store as well, when it has written the page back meanwhile. A page has storage, which
+    `fstat` counts, once it is written or stored to by a shared mapping, in a file system in memory once any mapping reached it. `mprotect`
+    and `madvise` go through a range as far as Linux does, so one that fails may have changed what comes before. What a mapping stored past the
+    end of a file is there when the file grows in memory; on a disk that, and an `msync` of it, is a gap of `files`, since the file system zeroes the
+    page's rest when it writes it. A mapping to execute is a gap of `unmodelled`.
   - **Socket pairs** (`sockets.maxon`) are Linux's `net/unix/af_unix.c`: `socketpair` of `AF_UNIX`, a stream or sequenced packets, each end an
     object that names the other. What one end's call does to the other (`Passed`: packets, room given back, halves ended, an error) is handed
     over in the same step (`FileObject.passes`, `receives`). A send counts against the sender's buffer the memory that its packets take until
@@ -9347,13 +9359,10 @@ same routines and the same image.
     probe is sent. Another option, IPv6, datagrams, another address, a port below 1024, a `connect` to no family, `shutdown` of a socket that
     listens or connects, `accept4` with an address, and `sendmsg` with an address, control data or a flag but `MSG_NOSIGNAL` and `MSG_DONTWAIT`
     are gaps.
-  - **Files of memory** (`memoryfiles.maxon`, `sharedpages.maxon`): `memfd_create`, a regular file with no name, with its seals, `fallocate` of
-    a range, and `mmap` with `MAP_SHARED`. A mapping holds the open file that it was made of, so the file outlives its last fd until it is
-    unmapped. A shorter file loses its frames, which read as zeros if it grows again; an access past its last page is the kernel's `SIGBUS`, and
-    `EFAULT` in a call. Growth past `RLIMIT_FSIZE` fails with `EFBIG` and sends the thread `SIGXFSZ`. A page has storage, which `fstat` counts,
-    once it is written, reached by a mapping or given it. A private mapping of a file, and a mapping or `fallocate` of one with a name, are
-    gaps of `files`; a mapping to execute, `MADV_DONTNEED` of one, the seals of writes, a mode of `fallocate`, and a write from one page to the
-    next over the end of a file sealed against growth are gaps of `unmodelled`.
+  - **Files of memory** (`memoryfiles.maxon`): `memfd_create`, a regular file with no name, with its seals, and `fallocate` of a range, which gives
+    it storage. Growth past `RLIMIT_FSIZE` fails with `EFBIG` and sends the thread `SIGXFSZ`. `fallocate` of a file with a name is a gap of
+    `files`; the seals of writes, a mode of `fallocate`, and a write from one page to the next over the end of a file sealed against growth
+    are gaps of `unmodelled`.
   - **A buffer** of `read`, `write`, `pread64`, `sendto`, `recvfrom` or `sendmsg` that reaches past the part of the address space that a process
     may have is `EFAULT` before the call looks at what the file has, though no byte is asked for; one that is only not mapped is where a
     byte is moved.

@@ -1,5 +1,5 @@
-// The calls of the kernel that change the address space: mmap, munmap, mprotect and madvise, each as the kernel answers it for
-// anonymous private memory and for the shared mappings of a file of memory (memoryfiles.maxon), refusing with the errno it gives.
+// The calls of the kernel that change the address space: mmap, munmap, mprotect, madvise and msync, each as the kernel answers it for
+// anonymous private memory and for the mappings of a regular file (sharedpages.maxon), refusing with the errno it gives.
 
 // The arguments of mmap, by their places.
 let mapProtectionArg = 2 as Count
@@ -13,6 +13,14 @@ let mapOffsetArg = 5 as Count
 // The flags of an mmap that the model knows: a flag outside them is a gap, since it names a kind of mapping the model has none of.
 let knownMapFlags = linuxMapPrivate or linuxMapAnonymous or linuxMapFixed or linuxMapNoReserve
 
+// knownFileFlags are those of a mapping of a file. The two bits of its kind may both be set, which is a shared one (MAP_SHARED_VALIDATE).
+let knownFileFlags = linuxMapShared or linuxMapPrivate or linuxMapFixed or linuxMapNoReserve
+
+// mapKindMask is the bits of a mapping's flags that say of which kind it is (MAP_TYPE).
+let mapKindMask = 15 as Count
+
+let knownSyncs = linuxMsAsync or linuxMsInvalidate or linuxMsSync
+
 let knownProtections = linuxProtRead or linuxProtWrite or linuxProtExec
 
 // MapPlace is where a mapping of a number of bytes, whole pages, goes, or what the call answers where it can go nowhere.
@@ -24,11 +32,11 @@ end 'MapPlace'
 // Backing is what a mapping holds: memory of its own, or an open file's from a page of it on.
 union Backing
 	anonymous
-	file(file OpenFileIndex, contents ContentsIndex, first Count)
+	file(file OpenFileIndex, first Count, isPrivate bool)
 end 'Backing'
 
 extension Machine
-	// mmapCall is mmap(address, length, protection, flags, fd, offset) of anonymous private memory, or of a file of memory.
+	// mmapCall is mmap(address, length, protection, flags, fd, offset) of anonymous private memory, or of a file.
 	function mmapCall(mutates self, args Words) returns SyscallOutcome
 		let flags = argumentAt(args, at: mapFlagsArg)
 		if (flags and linuxMapAnonymous) == 0 then return self.fileMapped(args)
@@ -37,33 +45,87 @@ extension Machine
 		return self.mapped(args, backing: Backing.anonymous)
 	end 'mmapCall'
 
-	// mapped is the mapping that a call asks for, whose flags are known.
-	function mapped(mutates self, args Words, consumes backing Backing) returns SyscallOutcome
-		return match consumes self.mapPlace(args) 'place'
+	// fileMapped is mmap of a file.
+	function fileMapped(mutates self, args Words) returns SyscallOutcome
+		let offset = argumentAt(args, at: mapOffsetArg)
+		if not pageAligned(offset) then return failure(linuxEinval)
+		return match consumes self.fileNamed(argumentAt(args, at: mapFdArg) and intArgumentMask, call: SystemCall.mmap, args: args) 'fd'
 			refused(outcome) gives outcome
-			at(address, bytes) gives self.mappedAt(address, bytes: bytes, protection: argumentAt(args, at: mapProtectionArg), backing: backing)
+			file(at) gives self.viewMapped(at, first: pageOf(offset), args: args)
+		end 'fd'
+	end 'fileMapped'
+
+	function viewMapped(mutates self, file OpenFileIndex, first Count, args Words) returns SyscallOutcome
+		let flags = argumentAt(args, at: mapFlagsArg)
+		if (flags and not (mapKindMask or knownFileFlags)) != 0 then return gapOf(GapKind.unmodelled, what: "mmap of a file with the flags {flags:x}")
+		return self.mapped(args, backing: Backing.file(file, first: first, isPrivate: (flags and linuxMapShared) == 0))
+	end 'viewMapped'
+
+	// mapped is the mapping that a call asks for, whose flags are known. What refuses a file comes after its place, and before the limit of
+	// the address space (do_mmap, mmap_region).
+	function mapped(mutates self, args Words, consumes backing Backing) returns SyscallOutcome
+		var address as Count
+		var bytes as Count
+		match consumes self.mapPlace(args) 'place'
+			refused(outcome) then return outcome
+			at(place, length) then (address, bytes) = (place, length)
 		end 'place'
+		let refusal = self.refusedView(backing, bytes: bytes, args: args)
+		if refusal.isSome() then return refusal.unwrap()
+		if memory.mappedBytesAfter(address, length: bytes, fixed: isFixed(args)) > table.itemAt(process.limits, at: limitsOfAddressSpace) then return failure(linuxEnomem)
+		return self.mappedAt(address, bytes: bytes, protection: argumentAt(args, at: mapProtectionArg), backing: backing)
 	end 'mapped'
+
+	// refusedView is why a file cannot be mapped, none of one that can and of anonymous memory: a place past the longest file, a kind of
+	// mapping that there is none of, an open file that may not be written or read, and a file that has no pages, in this order.
+	function refusedView(backing Backing, bytes Count, args Words) returns Option with SyscallOutcome
+		return match backing 'backing'
+			anonymous gives Option.none
+			file(file, first, isPrivate) gives self.refusedFile(file, offset: pageStart(first), bytes: bytes, isPrivate: isPrivate, args: args)
+		end 'backing'
+	end 'refusedView'
+
+	function refusedFile(file OpenFileIndex, offset Count, bytes Count, isPrivate bool, args Words) returns Option with SyscallOutcome
+		let isRegular = system.files.object(system.files.objectOf(file)).kind() == ObjectKind.regularFile
+		if isRegular and offset > ir.wrapSub(mostFileBytes, b: bytes) then return Option.some(failure(linuxEoverflow))
+		if isRegular and self.passesDisks(file, length: ir.wrapAdd(offset, b: bytes)) then return Option.some(longGap())
+		if not isRegular and offset != 0 then return Option.some(gapOf(GapKind.files, what: "mmap from the offset {offset} of a file that is no regular one"))
+		let kind = argumentAt(args, at: mapFlagsArg) and mapKindMask
+		if kind == 0 or kind > (linuxMapShared or linuxMapPrivate) then return Option.some(failure(linuxEinval))
+		let protection = argumentAt(args, at: mapProtectionArg)
+		let open = system.files.file(file)
+		if not isPrivate and (protection and linuxProtWrite) != 0 and not open.allows(Direction.writes) then return Option.some(failure(linuxEacces))
+		if not open.allows(Direction.reads) then return Option.some(failure(linuxEacces))
+		if not isRegular then return Option.some(self.unmappable(file))
+		if (protection and linuxProtExec) != 0 then return Option.some(gapOf(GapKind.unmodelled, what: "mmap of a file to execute it"))
+		return Option.none
+	end 'refusedFile'
+
+	// unmappable is what mmap of an open file answers that is no regular one.
+	function unmappable(file OpenFileIndex) returns SyscallOutcome
+		let isPipe = system.files.object(system.files.objectOf(file)).kind() == ObjectKind.pipe
+		if isPipe or self.nodeOf(file).isSome() then return failure(linuxEnodev)
+		return gapOf(GapKind.files, what: "mmap of a file that no path led to")
+	end 'unmappable'
 
 	function mappedAt(mutates self, address Count, bytes Count, protection Count, consumes backing Backing) returns SyscallOutcome
 		// Linux takes a protection bit that it does not know, and keeps nothing of it (calc_vm_prot_bits).
 		let kept = protection and knownProtections
 		match consumes backing 'backing'
 			anonymous then memory.map(address, length: bytes, protection: kept)
-			file(file, contents, first) then self.viewMade(address, bytes: bytes, protection: kept, file: file, contents: contents, first: first)
+			file(file, first, isPrivate) then self.viewMade(bytes, protection: kept, view: View.make(file, contents: self.contentsOf(file), address: address, first: first, isPrivate: isPrivate))
 		end 'backing'
 		self.viewsLetGo()
 		return SyscallOutcome.returned(address)
 	end 'mappedAt'
 
-	function viewMade(mutates self, address Count, bytes Count, protection Count, file OpenFileIndex, contents ContentsIndex, first Count)
-		system.files.refer(file)
-		memory.mapView(bytes, protection: protection, view: View.make(file, contents: contents, address: address, first: first))
+	function viewMade(mutates self, bytes Count, protection Count, consumes view View)
+		system.files.refer(view.file)
+		memory.mapView(bytes, protection: protection, view: view)
 	end 'viewMade'
 
 	// mapPlace is where a mapping goes: to the address where the flags say it is fixed, and else to the address given where nothing is mapped
-	// there, and else where the space has room. A map that takes the address space past RLIMIT_AS fails as Linux's may_expand_vm refuses it, a
-	// fixed one counting only the pages it adds.
+	// there, and else where the space has room.
 	function mapPlace(args Words) returns MapPlace
 		let address = argumentAt(args, at: 0)
 		let length = argumentAt(args, at: 1)
@@ -71,10 +133,9 @@ extension Machine
 		let rounded = pagesRoundedUp(length)
 		if not rounded.isSome() then return MapPlace.refused(failure(linuxEnomem))
 		let bytes = rounded.unwrap()
-		let fixed = (argumentAt(args, at: mapFlagsArg) and linuxMapFixed) != 0
+		let fixed = isFixed(args)
 		if fixed and not pageAligned(address) then return MapPlace.refused(failure(linuxEinval))
 		if fixed and (address > userSpaceEnd or bytes > userSpaceEnd - address) then return MapPlace.refused(failure(linuxEnomem))
-		if memory.mappedBytesAfter(address, length: bytes, fixed: fixed) > table.itemAt(process.limits, at: limitsOfAddressSpace) then return MapPlace.refused(failure(linuxEnomem))
 		var placed = address
 		if not fixed and not (pageAligned(address) and address >= mmapFloor and address <= userSpaceEnd and bytes <= userSpaceEnd - address and memory.isFree(address, length: bytes)) 'search'
 			let found = memory.findFree(bytes)
@@ -97,8 +158,8 @@ extension Machine
 		return SyscallOutcome.returned(0)
 	end 'munmapCall'
 
-	// mprotectCall is mprotect(address, length, protection): a range that is all mapped takes the protection. The refusals are in
-	// do_mprotect_pkey's order: a call for no bytes succeeds whatever its protection bits.
+	// mprotectCall is mprotect(address, length, protection). The refusals are in do_mprotect_pkey's order: a call for no bytes succeeds whatever
+	// its protection bits.
 	function mprotectCall(mutates self, args Words) returns SyscallOutcome
 		let address = argumentAt(args, at: 0)
 		let length = argumentAt(args, at: 1)
@@ -115,14 +176,34 @@ extension Machine
 		// No mapping of the model's grows, so a change that asks to reach a mapping's end is refused where it finds one.
 		if grows == linuxProtGrowsDown then return failure(linuxEnomem if memory.mappedBytesIn(address, length: bytes) == 0 else linuxEinval)
 		if grows == linuxProtGrowsUp then return failure(linuxEinval if memory.isMapped(address, length: linuxPageBytes) else linuxEnomem)
-		if not memory.isMapped(address, length: bytes) then return failure(linuxEnomem)
-		if (protection and linuxProtExec) != 0 and not memory.viewsIn(address, length: bytes).isEmpty() then return gapOf(GapKind.unmodelled, what: "mprotect of a file of memory to execute it")
-		memory.protect(address, length: bytes, protection: protection and knownProtections)
-		return SyscallOutcome.returned(0)
+		return self.protected(address, past: ir.wrapAdd(address, b: bytes), protection: protection and knownProtections)
 	end 'mprotectCall'
 
-	// madviseCall is madvise(address, length, advice): DONTNEED makes the pages of a mapped range zero at their next touch, the
-	// other advice that the kernel has changes nothing the model keeps, and advice it has not is a gap.
+	// protected gives a range its protection up to the first page that is not mapped, or that is of a shared view whose file is not open to be
+	// written and is to be stored to.
+	function protected(mutates self, address Count, past Count, protection Count) returns SyscallOutcome
+		var at = address
+		while at < past 'ranges'
+			let range = memory.mapped.find(at)
+			if not range.isSome() then return failure(linuxEnomem)
+			let next = smaller(memory.mapped.upperAt(range.clone().unwrap()), b: past)
+			let name = memory.mapped.extraAt(range.unwrap())
+			if name != noView and (protection and linuxProtExec) != 0 then return gapOf(GapKind.unmodelled, what: "mprotect of a mapping of a file to execute it")
+			if name != noView and (protection and linuxProtWrite) != 0 and not self.mayStore(memory.views.view(name).clone()) then return failure(linuxEacces)
+			memory.protect(at, length: ir.wrapSub(next, b: at), protection: protection)
+			at = next
+		end 'ranges'
+		return SyscallOutcome.returned(0)
+	end 'protected'
+
+	// mayStore is whether a view may be one that is stored to (VM_MAYWRITE).
+	function mayStore(view View) returns bool
+		return view.isPrivate or system.files.file(view.file).allows(Direction.writes)
+	end 'mayStore'
+
+	// madviseCall is madvise(address, length, advice): DONTNEED makes the pages of anonymous memory zero at their next touch, and those of a
+	// view the file's, the other advice that the kernel has changes nothing the model keeps, and advice it has not is a gap. A page that is not
+	// mapped fails the call, once the others were advised of (madvise_walk_vmas).
 	function madviseCall(mutates self, args Words) returns SyscallOutcome
 		let address = argumentAt(args, at: 0)
 		let length = argumentAt(args, at: 1)
@@ -133,12 +214,52 @@ extension Machine
 		let dontNeed = advice == linuxMadvDontNeed
 		if not dontNeed and not keptAdvice(advice) then return gapOf(GapKind.unmodelled, what: "madvise with the advice {advice}")
 		if bytes == 0 then return SyscallOutcome.returned(0)
-		if address > userSpaceEnd or bytes > userSpaceEnd - address or not memory.isMapped(address, length: bytes) then return failure(linuxEnomem)
-		if dontNeed and not memory.viewsIn(address, length: bytes).isEmpty() then return gapOf(GapKind.unmodelled, what: "madvise with MADV_DONTNEED of a file of memory")
-		if dontNeed then memory.discard(address, length: bytes)
-		return SyscallOutcome.returned(0)
+		if address > userSpaceEnd or bytes > userSpaceEnd - address then return failure(linuxEnomem)
+		let isWhole = memory.isMapped(address, length: bytes)
+		for part in memory.partsOf(address, length: bytes) 'parts'
+			if part.view != noView and advice == linuxMadvFree then return failure(linuxEinval)
+			if not dontNeed then continue 'parts'
+			if part.view != noView 'view'
+				memory.viewDiscarded(part.view, address: part.address, length: part.length)
+				continue 'parts'
+			end 'view'
+			memory.discard(part.address, length: part.length)
+		end 'parts'
+		return SyscallOutcome.returned(0) if isWhole else failure(linuxEnomem)
 	end 'madviseCall'
+
+	// msyncCall is msync(address, length, flags). MS_SYNC writes what shared views of a file of a disk hold there, whose pages move the times
+	// of the file at their next store (folio_mkclean), as they do nothing in memory.
+	function msyncCall(mutates self, args Words) returns SyscallOutcome
+		let address = argumentAt(args, at: 0)
+		let flags = argumentAt(args, at: 2) and intArgumentMask
+		if (flags and not knownSyncs) != 0 or not pageAligned(address) then return failure(linuxEinval)
+		if (flags and linuxMsAsync) != 0 and (flags and linuxMsSync) != 0 then return failure(linuxEinval)
+		// The length is rounded up in a word, which wraps to none.
+		let bytes = ir.wrapAdd(argumentAt(args, at: 1), b: pageMask) and not pageMask
+		if ir.wrapAdd(address, b: bytes) < address then return failure(linuxEnomem)
+		if bytes == 0 then return SyscallOutcome.returned(0)
+		for part in memory.partsOf(address, length: bytes) 'parts'
+			if (flags and linuxMsSync) == 0 or part.view == noView then continue 'parts'
+			let refusal = self.synced(part)
+			if refusal.isSome() then return refusal.unwrap()
+		end 'parts'
+		return SyscallOutcome.returned(0) if memory.isMapped(address, length: bytes) else failure(linuxEnomem)
+	end 'msyncCall'
+
+	// synced writes a part of a view to its file. What a page of a disk's then has past the end of the file is the file system's.
+	function synced(mutates self, part MappedPart) returns Option with SyscallOutcome
+		let view = memory.views.view(part.view).clone()
+		if view.isPrivate or memory.contentsAt(view.contents).isInMemory() then return Option.none
+		if memory.isStoredPast(view.contents) then return Option.some(gapOf(GapKind.files, what: "msync of a file that a mapping stored to past its end"))
+		memory.viewLeft(part.view, address: part.address, length: part.length)
+		return Option.none
+	end 'synced'
 end 'Machine'
+
+function isFixed(args Words) returns bool
+	return (argumentAt(args, at: mapFlagsArg) and linuxMapFixed) != 0
+end 'isFixed'
 
 function keptAdvice(advice Count) returns bool
 	return advice == linuxMadvNormal or advice == linuxMadvRandom or advice == linuxMadvSequential or advice == linuxMadvWillNeed or advice == linuxMadvFree or advice == linuxMadvMergeable or advice == linuxMadvUnmergeable or advice == linuxMadvHugePage or advice == linuxMadvNoHugePage or advice == linuxMadvDontDump or advice == linuxMadvDoDump

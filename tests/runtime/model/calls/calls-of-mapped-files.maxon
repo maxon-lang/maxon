@@ -1,0 +1,393 @@
+// The calls of a mapping of a file with a name that the machine model answers, each made by its number: mmap, shared and private, munmap,
+// mprotect, madvise and msync, what each kind of mapping sees of the file, and the file of a mapping. The files are in a directory of the
+// test's in /tmp. The real system and the model must give these lines alike.
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+//> mmap: a file with a flag of no kind, and of a kind that there is none of: EINVAL, EINVAL
+//> mmap: no bytes, of an fd that is not open and of one that only writes: EBADF, EINVAL
+//> mmap: from past every place that a file has, by an fd that only writes too: EOVERFLOW, EOVERFLOW
+//> mmap: by an fd that only writes, shared, private, and at an address off a page: EACCES, EACCES, EINVAL
+//> mmap: by an fd that only reads, shared to read and to write, and private to write: 0, EACCES, 0
+//> mmap: of a pipe, a directory, a FIFO, the null device and a file of /proc: ENODEV, ENODEV, ENODEV, ENODEV, ENODEV
+//> mmap: past the limit of the address space, of a file and by an fd that only writes: ENOMEM, EACCES
+//> mmap: a shared mapping has what a write puts into the file, and the file what is stored there: true, true
+//> mmap: a private one has what a write puts into the file until it is stored to: true, true
+//> mmap: and from then on its page is its own, and the next one the file's: true, true, true
+//> ftruncate: what a file lost is zeros in both kinds once it is longer again: true, true
+//> ftruncate: a private page that the file still has a part of keeps all that it had: true
+//> mmap: a page past the end of the file, shared, private, and private that was stored to: EFAULT, EFAULT, EFAULT
+//> mmap: a private copy that a cut took does not come back as the file grows: true
+//> mmap: both kinds outlast the fd and the name: true, true
+//> munmap: a page of a private mapping leaves the copies beside it: 0, true
+//> mprotect: to be written, shared by an fd that only reads, and private: EACCES, 0
+//> mprotect: a page before one that is refused, and before one that is not mapped, has its protection: EACCES, 1, ENOMEM, 1
+//> madvise: MADV_DONTNEED of a private mapping gives the file's bytes again, and of a shared one takes none: 0, true, 0, true
+//> madvise: MADV_DONTNEED of pages of which one is not mapped, which the others lose their bytes by: ENOMEM, true
+//> madvise: MADV_FREE of a mapping of a file: EINVAL
+//> msync: of a shared mapping, by each of its flags, and of a private one: 0, 0, 0, 0
+//> msync: both ways at once, a flag that there is none of, off a page, and of no bytes: EINVAL, EINVAL, EINVAL, 0
+//> msync: of a page that is not mapped, and of one beside it: ENOMEM, ENOMEM
+//> newfstatat: a first store to a shared mapping moves the time of the file, and one to a private mapping does not: true, true
+//> newfstatat: a store to a shared mapping gives a page storage that had none: true
+// with: runtime/modelcalls
+// with: runtime/modelpaths
+// with: runtime/callfds
+// with: runtime/looks
+// with: runtime/machinemodel
+// with: runtime/rounds
+// with: runtime/signals
+// with: runtime/threads
+
+let directoryMode = 448 as Count
+
+let fifoMode = 4480 as Count
+
+let testWord = 0x5A5A5A5A5A as Count
+
+let otherWord = 0xC3C3C3C3C3 as Count
+
+let thirdWord = 0x1717171717 as Count
+
+// MAP_PRIVATE, and a kind of mapping that there is none of.
+let linuxMapPrivate = 2 as Count
+
+let unknownKind = 4 as Count
+
+// PROT_READ.
+let linuxProtRead = 1 as Count
+
+// MADV_FREE, MS_SYNC and MS_INVALIDATE.
+let linuxMadvFree = 8 as Count
+
+let linuxMsSync = 4 as Count
+
+let linuxMsInvalidate = 2 as Count
+
+let pastEveryPlace = 9223372036854771712 as Count
+
+let unknownSync = 8 as Count
+
+// Longer than a tick of any kernel's clock of files.
+let tickMicros = 100000 as Count
+
+// RLIMIT_AS, a limit of it that no run is near, and a mapping past it.
+let addressSpaceResource = 9 as Count
+
+let testAddressLimit = 1099511627776 as Count
+
+let pastAddressLimit = 2199023255552 as Count
+
+let limitBytes = 16 as Count
+
+let twoPages = 2 * linuxPageBytes
+
+function main() returns ExitCode
+	keepRuntimeSignals()
+	let base = "/tmp/maxon-model-mapped-{__Raw.syscall0(linuxSysGetpid)}"
+	required(pathCall(linuxSysMkdirat, path: base, arg3: directoryMode))
+	refusals("{base}/refused", directory: base)
+	contents("{base}/seen")
+	cuts("{base}/cut")
+	outlives("{base}/gone")
+	protections("{base}/protected")
+	advice("{base}/advised")
+	syncs("{base}/synced")
+	statuses("{base}/told")
+	required(unlinkAt(base, flags: linuxAtRemoveDirectory))
+	return 0
+end 'main'
+
+function mapOf(fd Count, flags Count, bytes Count = twoPages, protection Count = linuxProtReadWrite, address Count = 0, offset Count = 0) returns Count
+	return __Raw.syscall6(linuxSysMmap, arg1: address, arg2: bytes, arg3: protection, arg4: flags, arg5: fd, arg6: offset)
+end 'mapOf'
+
+// mappingOf is a mapping that the test needs.
+function mappingOf(fd Count, flags Count, bytes Count = twoPages, protection Count = linuxProtReadWrite, address Count = 0) returns Count
+	let mapping = mapOf(fd, flags: flags, bytes: bytes, protection: protection, address: address)
+	required(mapping)
+	return mapping
+end 'mappingOf'
+
+function unmap(address Count, bytes Count = twoPages) returns Count
+	return __Raw.syscall2(linuxSysMunmap, arg1: address, arg2: bytes)
+end 'unmap'
+
+// mapName is what an mmap answers, whose mapping is unmapped again.
+function mapName(mapping Count) returns String
+	if failed(mapping) then return answerName(mapping)
+	return answerName(unmap(mapping))
+end 'mapName'
+
+// fileOf is an open file, made anew, of a number of bytes that nothing has written.
+function fileOf(path String, bytes Count = twoPages) returns Count
+	let fd = openAt(path, flags: linuxOpenReadWrite or openCreate or openExclusive)
+	required(fd)
+	required(sized(fd, bytes: bytes))
+	return fd
+end 'fileOf'
+
+function sized(fd Count, bytes Count) returns Count
+	return __Raw.syscall2(linuxSysFtruncate, arg1: fd, arg2: bytes)
+end 'sized'
+
+function removed(path String, fd Count)
+	closeIt(fd)
+	required(unlinkAt(path))
+end 'removed'
+
+// putAt writes a word into a file at a place.
+function putAt(fd Count, place Count, word Count)
+	let room = __Raw.frameBuffer(wordBytes)
+	__Raw.storeWord(room, offset: 0, value: word)
+	required(__Raw.syscall3(linuxSysLseek, arg1: fd, arg2: place, arg3: 0))
+	if writeFrom(fd, buffer: room, count: wordBytes) != wordBytes then panic("a word was not written into a file")
+end 'putAt'
+
+function heldAt(fd Count, place Count) returns Count
+	let room = __Raw.frameBuffer(wordBytes)
+	if __Raw.syscall4(linuxSysPread64, arg1: fd, arg2: room, arg3: wordBytes, arg4: place) != wordBytes then panic("a word was not read from a file")
+	return __Raw.loadWord(room, offset: 0)
+end 'heldAt'
+
+// readable is what a call answers that reads the byte at an address: 1, or its errno.
+function readable(address Count) returns String
+	let pair = __Raw.frameBuffer(pairBytes)
+	required(__Raw.syscall2(linuxSysPipe2, arg1: pair, arg2: linuxOpenCloseOnExec))
+	let answer = answerName(writeFrom(writerOf(pair), buffer: address, count: 1))
+	closeIt(readerOf(pair))
+	closeIt(writerOf(pair))
+	return answer
+end 'readable'
+
+function refusals(path String, directory String)
+	let fd = fileOf(path)
+	let reads = openAt(path, flags: linuxOpenReadOnly)
+	let writes = openAt(path, flags: linuxOpenWriteOnly)
+	let gone = openAt(path, flags: linuxOpenReadOnly)
+	closeAndAsk(gone)
+	print("mmap: a file with a flag of no kind, and of a kind that there is none of: {mapName(mapOf(fd, flags: 0))}, {mapName(mapOf(fd, flags: unknownKind))}\n")
+	print("mmap: no bytes, of an fd that is not open and of one that only writes: {mapName(mapOf(gone, flags: linuxMapShared, bytes: 0))}, {mapName(mapOf(writes, flags: linuxMapShared, bytes: 0))}\n")
+	print("mmap: from past every place that a file has, by an fd that only writes too: {mapName(mapOf(fd, flags: linuxMapShared, offset: pastEveryPlace))}, {mapName(mapOf(writes, flags: linuxMapShared, offset: pastEveryPlace))}\n")
+	print("mmap: by an fd that only writes, shared, private, and at an address off a page: {mapName(mapOf(writes, flags: linuxMapShared))}, {mapName(mapOf(writes, flags: linuxMapPrivate))}, {mapName(mapOf(writes, flags: linuxMapShared or linuxMapFixed, address: 1))}\n")
+	print("mmap: by an fd that only reads, shared to read and to write, and private to write: {mapName(mapOf(reads, flags: linuxMapShared, protection: linuxProtRead))}, {mapName(mapOf(reads, flags: linuxMapShared))}, {mapName(mapOf(reads, flags: linuxMapPrivate))}\n")
+	pageless(directory)
+	print("mmap: past the limit of the address space, of a file and by an fd that only writes: {pastLimit(fd)}, {pastLimit(writes)}\n")
+	closeIt(reads)
+	closeIt(writes)
+	removed(path, fd: fd)
+end 'refusals'
+
+function pageless(directory String)
+	let pair = __Raw.frameBuffer(pairBytes)
+	required(__Raw.syscall2(linuxSysPipe2, arg1: pair, arg2: linuxOpenCloseOnExec))
+	let pipe = mapName(mapOf(readerOf(pair), flags: linuxMapPrivate, protection: linuxProtRead))
+	closeIt(readerOf(pair))
+	closeIt(writerOf(pair))
+	let fifo = "{directory}/fifo"
+	required(pathCall(linuxSysMknodat, path: fifo, arg3: fifoMode))
+	print("mmap: of a pipe, a directory, a FIFO, the null device and a file of /proc: {pipe}, {pathMapped(directory)}, {pathMapped(fifo)}, {pathMapped("/dev/null")}, {pathMapped("/proc/self/comm")}\n")
+	required(unlinkAt(fifo))
+end 'pageless'
+
+function pathMapped(path String) returns String
+	let fd = openAt(path, flags: linuxOpenReadOnly)
+	required(fd)
+	let answer = mapName(mapOf(fd, flags: linuxMapShared, protection: linuxProtRead))
+	closeIt(fd)
+	return answer
+end 'pathMapped'
+
+// addressSpaceLimit reads the limit of the address space to old, or sets it from given, where it is not 0.
+function addressSpaceLimit(given Count, old Count)
+	required(__Raw.syscall4(linuxSysPrlimit64, arg1: 0, arg2: addressSpaceResource, arg3: given, arg4: old))
+end 'addressSpaceLimit'
+
+// pastLimit is what a mapping past the limit of the address space did, the limit put back before anything else maps.
+function pastLimit(fd Count) returns String
+	let kept = __Raw.frameBuffer(limitBytes)
+	let lowered = __Raw.frameBuffer(limitBytes)
+	addressSpaceLimit(0, old: kept)
+	let hard = __Raw.loadWord(kept, offset: wordBytes)
+	__Raw.storeWord(lowered, offset: 0, value: hard if hard < testAddressLimit else testAddressLimit)
+	__Raw.storeWord(lowered, offset: wordBytes, value: hard)
+	addressSpaceLimit(lowered, old: 0)
+	let refused = mapOf(fd, flags: linuxMapShared, bytes: pastAddressLimit)
+	addressSpaceLimit(kept, old: 0)
+	return answerName(refused)
+end 'pastLimit'
+
+function contents(path String)
+	let fd = fileOf(path)
+	let shared = mappingOf(fd, flags: linuxMapShared)
+	let own = mappingOf(fd, flags: linuxMapPrivate)
+	putAt(fd, place: 0, word: testWord)
+	let isSeen = __Raw.loadWord(shared, offset: 0) == testWord
+	__Raw.storeWord(shared, offset: wordBytes, value: otherWord)
+	print("mmap: a shared mapping has what a write puts into the file, and the file what is stored there: {isSeen}, {heldAt(fd, place: wordBytes) == otherWord}\n")
+	let isFirst = __Raw.loadWord(own, offset: 0) == testWord
+	putAt(fd, place: 0, word: thirdWord)
+	print("mmap: a private one has what a write puts into the file until it is stored to: {isFirst}, {__Raw.loadWord(own, offset: 0) == thirdWord}\n")
+	__Raw.storeWord(own, offset: 2 * wordBytes, value: testWord)
+	putAt(fd, place: 0, word: otherWord)
+	putAt(fd, place: linuxPageBytes, word: otherWord)
+	let isKept = __Raw.loadWord(own, offset: 0) == thirdWord and __Raw.loadWord(own, offset: wordBytes) == otherWord
+	print("mmap: and from then on its page is its own, and the next one the file's: {isKept}, {heldAt(fd, place: 2 * wordBytes) == 0 and __Raw.loadWord(shared, offset: 2 * wordBytes) == 0}, {__Raw.loadWord(own, offset: linuxPageBytes) == otherWord}\n")
+	required(unmap(shared))
+	required(unmap(own))
+	removed(path, fd: fd)
+end 'contents'
+
+function cuts(path String)
+	let fd = fileOf(path)
+	let shared = mappingOf(fd, flags: linuxMapShared)
+	let own = mappingOf(fd, flags: linuxMapPrivate)
+	let read = mappingOf(fd, flags: linuxMapPrivate)
+	__Raw.storeWord(shared, offset: linuxPageBytes, value: testWord)
+	__Raw.storeWord(own, offset: linuxPageBytes, value: otherWord)
+	__Raw.storeWord(own, offset: wordBytes, value: otherWord)
+	required(sized(fd, bytes: wordBytes))
+	required(sized(fd, bytes: twoPages))
+	print("ftruncate: what a file lost is zeros in both kinds once it is longer again: {__Raw.loadWord(shared, offset: linuxPageBytes) == 0}, {__Raw.loadWord(own, offset: linuxPageBytes) == 0}\n")
+	print("ftruncate: a private page that the file still has a part of keeps all that it had: {__Raw.loadWord(own, offset: wordBytes) == otherWord}\n")
+	__Raw.storeWord(own, offset: linuxPageBytes, value: otherWord)
+	required(sized(fd, bytes: linuxPageBytes))
+	let past = __Raw.wrappingAdd(own, right: linuxPageBytes)
+	print("mmap: a page past the end of the file, shared, private, and private that was stored to: {readable(__Raw.wrappingAdd(shared, right: linuxPageBytes))}, {readable(__Raw.wrappingAdd(read, right: linuxPageBytes))}, {readable(past)}\n")
+	required(sized(fd, bytes: twoPages))
+	print("mmap: a private copy that a cut took does not come back as the file grows: {__Raw.loadWord(past, offset: 0) == 0}\n")
+	required(unmap(shared))
+	required(unmap(own))
+	required(unmap(read))
+	removed(path, fd: fd)
+end 'cuts'
+
+function outlives(path String)
+	let fd = fileOf(path)
+	putAt(fd, place: 0, word: testWord)
+	let shared = mappingOf(fd, flags: linuxMapShared)
+	let own = mappingOf(fd, flags: linuxMapPrivate)
+	removed(path, fd: fd)
+	__Raw.storeWord(shared, offset: linuxPageBytes, value: otherWord)
+	print("mmap: both kinds outlast the fd and the name: {__Raw.loadWord(shared, offset: 0) == testWord}, {__Raw.loadWord(own, offset: 0) == testWord and __Raw.loadWord(own, offset: linuxPageBytes) == otherWord}\n")
+	required(unmap(shared))
+	__Raw.storeWord(own, offset: linuxPageBytes, value: thirdWord)
+	let part = unmap(own, bytes: linuxPageBytes)
+	print("munmap: a page of a private mapping leaves the copies beside it: {answerName(part)}, {__Raw.loadWord(own, offset: linuxPageBytes) == thirdWord}\n")
+	required(unmap(own))
+end 'outlives'
+
+function protect(address Count, bytes Count, protection Count) returns Count
+	return __Raw.syscall3(linuxSysMprotect, arg1: address, arg2: bytes, arg3: protection)
+end 'protect'
+
+// pagesOfNone are two pages of anonymous memory that nothing may touch.
+function pagesOfNone() returns Count
+	return mappingOf(noFd, flags: linuxMapAnonPrivate, protection: linuxProtNone)
+end 'pagesOfNone'
+
+function protections(path String)
+	let fd = fileOf(path)
+	let reads = openAt(path, flags: linuxOpenReadOnly)
+	required(reads)
+	let shared = mappingOf(reads, flags: linuxMapShared, protection: linuxProtRead)
+	let own = mappingOf(reads, flags: linuxMapPrivate, protection: linuxProtRead)
+	print("mprotect: to be written, shared by an fd that only reads, and private: {answerName(protect(shared, bytes: twoPages, protection: linuxProtReadWrite))}, {answerName(protect(own, bytes: twoPages, protection: linuxProtReadWrite))}\n")
+	let beside = pagesOfNone()
+	_ = mappingOf(reads, flags: linuxMapShared or linuxMapFixed, bytes: linuxPageBytes, protection: linuxProtRead, address: __Raw.wrappingAdd(beside, right: linuxPageBytes))
+	let refused = protect(beside, bytes: twoPages, protection: linuxProtReadWrite)
+	let first = readable(beside)
+	let short = pagesOfNone()
+	required(unmap(__Raw.wrappingAdd(short, right: linuxPageBytes), bytes: linuxPageBytes))
+	let ended = protect(short, bytes: twoPages, protection: linuxProtReadWrite)
+	print("mprotect: a page before one that is refused, and before one that is not mapped, has its protection: {answerName(refused)}, {first}, {answerName(ended)}, {readable(short)}\n")
+	required(unmap(shared))
+	required(unmap(own))
+	required(unmap(beside))
+	required(unmap(short, bytes: linuxPageBytes))
+	closeIt(reads)
+	removed(path, fd: fd)
+end 'protections'
+
+function advise(address Count, bytes Count, advice Count) returns Count
+	return __Raw.syscall3(linuxSysMadvise, arg1: address, arg2: bytes, arg3: advice)
+end 'advise'
+
+function advice(path String)
+	let fd = fileOf(path)
+	putAt(fd, place: 0, word: testWord)
+	let shared = mappingOf(fd, flags: linuxMapShared)
+	let own = mappingOf(fd, flags: linuxMapPrivate)
+	__Raw.storeWord(own, offset: 0, value: otherWord)
+	let ownAnswer = advise(own, bytes: twoPages, advice: linuxMadvDontNeed)
+	let isFiles = __Raw.loadWord(own, offset: 0) == testWord
+	let sharedAnswer = advise(shared, bytes: twoPages, advice: linuxMadvDontNeed)
+	print("madvise: MADV_DONTNEED of a private mapping gives the file's bytes again, and of a shared one takes none: {answerName(ownAnswer)}, {isFiles}, {answerName(sharedAnswer)}, {__Raw.loadWord(shared, offset: 0) == testWord}\n")
+	let holed = mappingOf(noFd, flags: linuxMapAnonPrivate, bytes: 3 * linuxPageBytes)
+	let last = __Raw.wrappingAdd(holed, right: twoPages)
+	__Raw.storeWord(holed, offset: 0, value: testWord)
+	__Raw.storeWord(last, offset: 0, value: testWord)
+	required(unmap(__Raw.wrappingAdd(holed, right: linuxPageBytes), bytes: linuxPageBytes))
+	let holedAnswer = advise(holed, bytes: 3 * linuxPageBytes, advice: linuxMadvDontNeed)
+	print("madvise: MADV_DONTNEED of pages of which one is not mapped, which the others lose their bytes by: {answerName(holedAnswer)}, {__Raw.loadWord(holed, offset: 0) == 0 and __Raw.loadWord(last, offset: 0) == 0}\n")
+	print("madvise: MADV_FREE of a mapping of a file: {answerName(advise(own, bytes: twoPages, advice: linuxMadvFree))}\n")
+	required(unmap(holed, bytes: linuxPageBytes))
+	required(unmap(last, bytes: linuxPageBytes))
+	required(unmap(shared))
+	required(unmap(own))
+	removed(path, fd: fd)
+end 'advice'
+
+function synced(address Count, bytes Count, flags Count) returns String
+	return answerName(__Raw.syscall3(linuxSysMsync, arg1: address, arg2: bytes, arg3: flags))
+end 'synced'
+
+function syncs(path String)
+	let fd = fileOf(path)
+	let shared = mappingOf(fd, flags: linuxMapShared)
+	let own = mappingOf(fd, flags: linuxMapPrivate)
+	__Raw.storeWord(shared, offset: 0, value: testWord)
+	__Raw.storeWord(own, offset: 0, value: testWord)
+	print("msync: of a shared mapping, by each of its flags, and of a private one: {synced(shared, bytes: twoPages, flags: linuxMsSync)}, {synced(shared, bytes: 1, flags: linuxMsAsync)}, {synced(shared, bytes: twoPages, flags: linuxMsInvalidate)}, {synced(own, bytes: twoPages, flags: linuxMsSync)}\n")
+	print("msync: both ways at once, a flag that there is none of, off a page, and of no bytes: {synced(shared, bytes: twoPages, flags: linuxMsSync or linuxMsAsync)}, {synced(shared, bytes: twoPages, flags: unknownSync)}, {synced(__Raw.wrappingAdd(shared, right: 1), bytes: 1, flags: linuxMsSync)}, {synced(shared, bytes: 0, flags: linuxMsSync)}\n")
+	required(unmap(__Raw.wrappingAdd(own, right: linuxPageBytes), bytes: linuxPageBytes))
+	print("msync: of a page that is not mapped, and of one beside it: {synced(__Raw.wrappingAdd(own, right: linuxPageBytes), bytes: linuxPageBytes, flags: linuxMsAsync)}, {synced(own, bytes: twoPages, flags: linuxMsSync)}\n")
+	required(unmap(shared))
+	required(unmap(own, bytes: linuxPageBytes))
+	removed(path, fd: fd)
+end 'syncs'
+
+function modifiedAt(path String) returns Count
+	let status = statOf(path)
+	let time = timeAt(status, offset: linuxStatModifiedOffset)
+	freeUncounted(status)
+	return time
+end 'modifiedAt'
+
+function blocksOf(path String) returns Count
+	let status = statOf(path)
+	let blocks = __Raw.loadWord(status, offset: blocksOffset)
+	freeUncounted(status)
+	return blocks
+end 'blocksOf'
+
+function statuses(path String)
+	let fd = fileOf(path)
+	putAt(fd, place: 0, word: testWord)
+	let shared = mappingOf(fd, flags: linuxMapShared)
+	let own = mappingOf(fd, flags: linuxMapPrivate)
+	let written = modifiedAt(path)
+	sleepMicros(__Raw.threadContext(), micros: tickMicros)
+	__Raw.storeWord(own, offset: 0, value: otherWord)
+	let isKept = modifiedAt(path) == written
+	__Raw.storeWord(shared, offset: 0, value: otherWord)
+	print("newfstatat: a first store to a shared mapping moves the time of the file, and one to a private mapping does not: {modifiedAt(path) > written}, {isKept}\n")
+	required(unmap(shared))
+	required(unmap(own))
+	removed(path, fd: fd)
+	let sparse = fileOf(path)
+	let before = blocksOf(path)
+	let hole = mappingOf(sparse, flags: linuxMapShared)
+	__Raw.storeWord(hole, offset: linuxPageBytes, value: testWord)
+	print("newfstatat: a store to a shared mapping gives a page storage that had none: {blocksOf(path) > before}\n")
+	required(unmap(hole))
+	removed(path, fd: sparse)
+end 'statuses'

@@ -1,0 +1,147 @@
+// privateView is where the tests map the file of the other views of a memory (viewed) with stores of its own.
+let privateView = 0x7e0000200000 as Count
+
+// ownViewed is viewed with a private view of the file besides.
+function ownViewed(consumes memory Memory) returns Memory
+	var its = viewed(memory)
+	its.mapView(viewPages * linuxPageBytes, protection: readWrite, view: View.make(viewedFile, contents: viewedContents, address: privateView, first: 0, isPrivate: true))
+	return its
+end 'ownViewed'
+
+test 'a private view reads the file until it stores to a page, which is its own from then on'
+	var memory = ownViewed(mappedMemory(1))
+	store64(memory, address: firstView, value: 1)
+	Expect.equal(load64(memory, address: privateView), expected: 1)
+	store64(memory, address: firstView, value: 2)
+	Expect.equal(load64(memory, address: privateView), expected: 2)
+	store64(memory, address: privateView + 8, value: 3)
+	store64(memory, address: firstView, value: 4)
+	Expect.equal(load64(memory, address: privateView), expected: 2)
+	Expect.equal(load64(memory, address: firstView + 8), expected: 0)
+	let seen = memory.peekBytes(privateView + 8, count: 1).unwrap()
+	Expect.equal(table.itemAt(seen, at: 0) as Count, expected: 3, message: "by a reader from outside")
+end 'a private view reads the file until it stores to a page, which is its own from then on'
+
+test 'a store that a thread holds to a page of the file has gone out once a private view copies the page'
+	var memory = ownViewed(heldMemory(interp.seedOf(1)))
+	memory.races.runs(worker)
+	litmusStore(memory, op: storesOp(firstView, value: 1), how: AccessClass.release)
+	Expect.isTrue(isHeld(memory, address: firstView), message: "the store is not held")
+	memory.races.runs(other)
+	store64(memory, address: privateView + 8, value: 3)
+	Expect.isTrue(memory.stores.held.isEmpty(), message: "the store is held still")
+	Expect.equal(load64(memory, address: privateView), expected: 1)
+end 'a store that a thread holds to a page of the file has gone out once a private view copies the page'
+
+test 'a word of a private page that was stored to has a history of its own'
+	for copied in [false, true] 'pages'
+		var memory = ownViewed(watchedMemory(RaceMode.ends))
+		memory.races.runs(worker)
+		if copied then store64(memory, address: privateView + 8, value: 1)
+		write(memory, thread: mainThread, address: firstView, how: AccessClass.plain)
+		read(memory, thread: worker, address: privateView, how: AccessClass.plain)
+		try expectRaces(memory, count: 0 if copied else 1, what: "a store to the file and a load by a private view, whose page is its own: {copied}")
+	end 'pages'
+end 'a word of a private page that was stored to has a history of its own'
+
+test 'a cut takes the private copies past the end from every address space, and leaves the one of the page of the end'
+	for elsewhere in [false, true] 'spaces'
+		var first = ownViewed(mappedMemory(1))
+		store64(first, address: privateView + 8, value: 1)
+		store64(first, address: privateView + linuxPageBytes, value: 1)
+		if elsewhere 'elsewhere'
+			var second = Memory.new()
+			second.takesOver(first)
+			second.contentsSized(viewedContents, length: 8)
+			second.contentsSized(viewedContents, length: viewPages * linuxPageBytes)
+			first.takesOver(second)
+		end 'elsewhere' else 'here'
+			first.contentsSized(viewedContents, length: 8)
+			first.contentsSized(viewedContents, length: viewPages * linuxPageBytes)
+		end 'here'
+		Expect.equal(load64(first, address: privateView + linuxPageBytes), expected: 0, message: "past the end, cut by another process: {elsewhere}")
+		Expect.equal(load64(first, address: privateView + 8), expected: 1, message: "in the page of the end, cut by another process: {elsewhere}")
+	end 'spaces'
+end 'a cut takes the private copies past the end from every address space, and leaves the one of the page of the end'
+
+// sizedFile is a new file of the rig of a number of bytes that nothing has written.
+function sizedFile(mutates m Machine, path String, bytes Count) returns Count throws TestFailure
+	let fd = fileMade(m, path: path)
+	try expectDone(m, number: linuxSysFtruncate, args: [fd, bytes] as Words, expected: 0)
+	return fd
+end 'sizedFile'
+
+// mappedFile is the address of a mapping of two pages of a file of the rig.
+function mappedFile(mutates m Machine, fd Count, flags Count) returns Count
+	return callOn(m, number: linuxSysMmap, args: [0, viewPages * linuxPageBytes, readWrite, flags, fd, 0] as Words)
+end 'mappedFile'
+
+// movesTime is whether a word at an address moves the time of the file, stored there a second later or loaded.
+function movesTime(mutates m Machine, address Count, stores bool) returns bool
+	m.system.clock.advance(nanosPerSecond)
+	let before = nodeAt(m, path: filePath).modified
+	if stores then store64(m.memory, address: address, value: 1)
+	if not stores then _ = load64(m.memory, address: address)
+	m.viewsStored()
+	return nodeAt(m, path: filePath).modified > before
+end 'movesTime'
+
+test 'the first store to a page by a shared view moves the time of a file of a disk, and again once the page was written or cut'
+	var m = newRig()
+	let fd = try sizedFile(m, path: filePath, bytes: viewPages * linuxPageBytes)
+	let shared = mappedFile(m, fd: fd, flags: linuxMapShared)
+	let own = mappedFile(m, fd: fd, flags: linuxMapPrivate)
+	for (address, stores, moves) in [(own, true, false), (shared, false, false), (shared, true, true), (shared + 8, true, false), (shared + linuxPageBytes, true, true)] 'words'
+		Expect.equal(movesTime(m, address: address, stores: stores), expected: moves, message: "at {address:x}, a store: {stores}")
+	end 'words'
+	try expectDone(m, number: linuxSysMsync, args: [shared, linuxPageBytes, linuxMsAsync] as Words, expected: 0)
+	Expect.isFalse(movesTime(m, address: shared, stores: true), message: "past MS_ASYNC")
+	try expectDone(m, number: linuxSysMsync, args: [shared, linuxPageBytes, linuxMsSync] as Words, expected: 0)
+	Expect.isTrue(movesTime(m, address: shared, stores: true), message: "past MS_SYNC")
+	for length in [linuxPageBytes, viewPages * linuxPageBytes] 'lengths'
+		try expectDone(m, number: linuxSysFtruncate, args: [fd, length] as Words, expected: 0)
+	end 'lengths'
+	Expect.isFalse(movesTime(m, address: shared, stores: true), message: "of a page that the file kept")
+	Expect.isTrue(movesTime(m, address: shared + linuxPageBytes, stores: true), message: "of a page that the file lost")
+end 'the first store to a page by a shared view moves the time of a file of a disk, and again once the page was written or cut'
+
+test 'a load gives a page storage in a file system in memory and none on a disk, and enters it for the stores after it there alone'
+	for inMemory in [false, true] 'files'
+		let path = "/dev/shm/f" if inMemory else filePath
+		var m = newRig()
+		let fd = try sizedFile(m, path: path, bytes: linuxPageBytes)
+		let shared = mappedFile(m, fd: fd, flags: linuxMapShared)
+		let contents = m.contentsOf(openOf(m, fd: fd))
+		_ = load64(m.memory, address: shared)
+		Expect.equal(m.memory.contentsAt(contents).storedPages(), expected: 1 if inMemory else 0, message: "in memory: {inMemory}, once loaded")
+		store64(m.memory, address: shared, value: 1)
+		Expect.equal(m.memory.contentsAt(contents).storedPages(), expected: 1, message: "in memory: {inMemory}, once stored to")
+		Expect.equal(m.memory.views.stored.count(), expected: 0 if inMemory else 1, message: "in memory: {inMemory}")
+	end 'files'
+end 'a load gives a page storage in a file system in memory and none on a disk, and enters it for the stores after it there alone'
+
+test 'a file on a disk that would show what a mapping stored past its end is a gap, and one in memory shows it'
+	for (number, inMemory) in [(linuxSysFtruncate, false), (linuxSysWrite, false), (linuxSysMsync, false), (linuxSysFtruncate, true)] 'calls'
+		var m = newRig()
+		let fd = try sizedFile(m, path: "/dev/shm/f" if inMemory else filePath, bytes: 8)
+		let shared = mappedFile(m, fd: fd, flags: linuxMapShared)
+		store64(m.memory, address: shared + 16, value: 7)
+		let args = [shared, linuxPageBytes, linuxMsSync] as Words if number == linuxSysMsync else [fd, scratch if number == linuxSysWrite else linuxPageBytes, linuxPageBytes] as Words
+		if inMemory 'memory'
+			try expectDone(m, number: number, args: args, expected: 0)
+			Expect.equal(load64(m.memory, address: shared + 16), expected: 7)
+			continue 'calls'
+		end 'memory'
+		try expectGap(m, number: number, args: args, kind: GapKind.files, what: "the call {number}")
+	end 'calls'
+end 'a file on a disk that would show what a mapping stored past its end is a gap, and one in memory shows it'
+
+test 'what the model has of no mapping of a file is a gap'
+	var m = newRig()
+	let page = linuxPageBytes
+	let fd = try sizedFile(m, path: filePath, bytes: page)
+	let view = mappedFile(m, fd: fd, flags: linuxMapPrivate)
+	for (number, args, kind) in [(linuxSysMmap, [0, page, readWrite or linuxProtExec, linuxMapShared, fd, 0] as Words, GapKind.unmodelled), (linuxSysMmap, [0, page, readWrite, linuxMapShared or 0x8000, fd, 0] as Words, GapKind.unmodelled), (linuxSysMmap, [0, page, readWrite, linuxMapShared, fd, mostDiskBytes] as Words, GapKind.files), (linuxSysMprotect, [view, page, linuxProtExec] as Words, GapKind.unmodelled)] 'calls'
+		try expectGap(m, number: number, args: args, kind: kind, what: "the call {number}")
+	end 'calls'
+end 'what the model has of no mapping of a file is a gap'
