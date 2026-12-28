@@ -455,9 +455,11 @@ function waitsForASignal(context Count) returns Count
 	beginWait(context)
 	takesSignals(context, record: taking, code: __Raw.codeAddress("testTaken"))
 	let word = __Raw.wrappingAdd(record, right: waitWordOffset)
-	let result = __Raw.syscall4(linuxSysFutex, arg1: word, arg2: linuxFutexWait or linuxFutexPrivateFlag, arg3: 0, arg4: 0)
+	while __Raw.loadAcquire(word, offset: 0) == 0 'untilSeen'
+		_ = __Raw.syscall4(linuxSysFutex, arg1: word, arg2: linuxFutexWait or linuxFutexPrivateFlag, arg3: 0, arg4: 0)
+	end 'untilSeen'
 	__Raw.storeWord(context, offset: contextTestArgumentOffset, value: record)
-	endWait(context, result: result)
+	endWait(context, result: 0)
 	return 0
 end 'waitsForASignal'
 
@@ -477,7 +479,7 @@ function sendings(record Count)
 	let thread = startWait(__Raw.codeAddress("waitsForASignal"), record: waiter)
 	_ = tgkill(pid, thread: thread, signal: linuxSigusr2)
 	awaitTaken(others, before: 0)
-	awaitAsleep(thread)
+	__Raw.storeRelease(waiter, offset: waitWordOffset, value: 1)
 	_ = __Raw.syscall3(linuxSysFutex, arg1: __Raw.wrappingAdd(waiter, right: waitWordOffset), arg2: linuxFutexWake or linuxFutexPrivateFlag, arg3: 1)
 	_ = awaitWait(waiter)
 	print("tgkill: a signal to another thread runs its handler on that thread: {taken(others)}, {__Raw.loadWord(others, offset: takenThreadOffset) == thread}\n")

@@ -106,6 +106,7 @@ enum Owed
 	eventIfWaiting
 	nothingIfWaiting
 	nothingIfSpinning
+	nothingIfAlone
 	globalQueue
 	runNext
 	idleRing
@@ -150,6 +151,7 @@ function owedOf(code Count) returns Owed
 	if code == owedEventIfWaiting then return Owed.eventIfWaiting
 	if code == owedNothingIfWaiting then return Owed.nothingIfWaiting
 	if code == owedNothingIfSpinning then return Owed.nothingIfSpinning
+	if code == owedNothingIfAlone then return Owed.nothingIfAlone
 	if code == owedGlobal then return Owed.globalQueue
 	if code == owedRunNext then return Owed.runNext
 	if code == owedIdleRing then return Owed.idleRing
@@ -167,16 +169,18 @@ function owedSymbol() returns String
 end 'owedSymbol'
 
 // Waiters are what the model's threads tell of an instant that the runtime's words cannot: whether one waits in the event queue, and
-// whether one waits there until a deadline; and of the threads but the monitor, whether one waits until a deadline at all, and whether
-// one sleeps, as a spinning thread does before it takes a runnext.
+// whether one waits there until a deadline; and of the threads but the monitor, whether one waits until a deadline at all, whether
+// one sleeps, as a spinning thread does before it takes a runnext, and whether a signal may come to one that the program has asked for or
+// that the monitor sends the holder of a processor.
 type Waiters
 	var inEventQueue as bool
 	var inEventQueueUntil as bool
 	var until as bool
 	var sleeps as bool
+	var signalled as bool
 
 	static function none() returns Waiters
-		return Waiters{inEventQueue: false, inEventQueueUntil: false, until: false, sleeps: false}
+		return Waiters{inEventQueue: false, inEventQueueUntil: false, until: false, sleeps: false, signalled: false}
 	end 'none'
 end 'Waiters'
 
@@ -198,6 +202,7 @@ function lossOf(owed Owed, waiters Waiters) returns Option with Loss
 		eventIfWaiting gives Option.none if waiters.inEventQueue else Option.some(Loss.make(interp.Oracle.timerOwed, seen: "something waits for an event and the event queue's claim is held, but no thread waits in the event queue"))
 		nothingIfWaiting gives Option.none if waiters.until else Option.some(Loss.make(interp.Oracle.hang, seen: "main has not returned, every processor is idle and nothing is queued, armed or in a call; the scheduler counts a thread that runs, but no thread other than the monitor waits until a deadline"))
 		nothingIfSpinning gives Option.some(Loss.make(interp.Oracle.readyOwed, seen: "the scheduler counts a thread that spins, so no wake starts one, but no thread other than the monitor sleeps as a spinning one does"))
+		nothingIfAlone gives Option.none if waiters.until or waiters.signalled else Option.some(Loss.make(interp.Oracle.hang, seen: "main has not returned, nothing is queued, armed or waited for as an event, and no thread other than the monitor waits until a deadline or for a signal that may come: only the monitor goes on"))
 		globalQueue gives Option.some(Loss.make(interp.Oracle.readyOwed, seen: "a green thread waits on the global run queue with a processor idle and no thread spinning"))
 		runNext gives Option.some(Loss.make(interp.Oracle.readyOwed, seen: "a green thread is the next to run of a processor in a blocking call, with another processor idle and no thread spinning"))
 		idleRing gives Option.some(Loss.make(interp.Oracle.readyOwed, seen: "a green thread waits on the run queue of an idle processor"))
@@ -327,6 +332,7 @@ extension Machine
 	function waiters(mutates self) returns Waiters
 		let monitor = self.monitorContext()
 		var found = Waiters.none()
+		found.signalled = process.timers.anyArmed()
 		for at in 0 upto system.threads.count() 'threads'
 			let index = placeOf(at)
 			let timed = self.dueAt(index).isSome()
@@ -336,10 +342,18 @@ extension Machine
 			end 'inQueue'
 			if self.runsWith(index, context: monitor) then continue 'threads'
 			if timed then found.until = true
+			if self.mayBeAsked(index) then found.signalled = true
 			if threadAt(thread, slots: system.threads, current: current, index: index).sleeps() then found.sleeps = true
 		end 'threads'
 		return found
 	end 'waiters'
+
+	// mayBeAsked is whether the monitor may signal the thread at a place to stop, which holds a processor and lets the signal through.
+	function mayBeAsked(mutates self, index ThreadIndex) returns bool
+		if (threadAt(thread, slots: system.threads, current: current, index: index).sigmask and pendingBit(target.linuxSignalNumber(preemptSignalName))) != 0 then return false
+		let context = self.contextOf(index)
+		return context.isSome() and self.addressIn(context.unwrap(), offset: contextProcOffset).isSome()
+	end 'mayBeAsked'
 
 	function dueAt(index ThreadIndex) returns Deadline
 		return threadAt(thread, slots: system.threads, current: current, index: index).dueBy(system.files)
@@ -357,10 +371,15 @@ extension Machine
 		return self.addressIn(self.resolve(ir.rtSymbol(ir.Rt.rtMainContext)), offset: contextSchedulerOffset)
 	end 'schedulerRecord'
 
-	// runsWith is whether the thread at a place has the context given, the word that its thread pointer addresses.
-	function runsWith(mutates self, index ThreadIndex, context Option with Count) returns bool
+	// contextOf is the context of the thread at a place, the word that its thread pointer addresses.
+	function contextOf(mutates self, index ThreadIndex) returns Option with Count
 		let pointer = threadAt(thread, slots: system.threads, current: current, index: index).threadPointer
-		let own = self.addressIn(pointer, offset: 0)
+		return self.addressIn(pointer, offset: 0)
+	end 'contextOf'
+
+	// runsWith is whether the thread at a place has the context given.
+	function runsWith(mutates self, index ThreadIndex, context Option with Count) returns bool
+		let own = self.contextOf(index)
 		return own.isSome() and context.holds(own.unwrap())
 	end 'runsWith'
 

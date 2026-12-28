@@ -57,9 +57,18 @@
 	// How long main looks for a thread to sleep in its call, or for its handler to have run, within the runner's 10 seconds.
 	let asleepNanos = 8000000000 as Count
 
+	// How long main looks for a handler to have run on the machine model, whose clock a search has jump past seconds in a few looks.
+	let modelHandledNanos = 30000000000 as Count
+
 	// How long main sleeps on the machine model for the other threads to sleep: the model's clock moves a little with each step
 	// that any thread takes, so this is long past what a thread needs to reach its call.
 	let modelSettleNanos = 10000000 as Count
+
+	// How long, and how often, main sleeps there before that: a search may have the clock jump past the whole of a sleep in the steps that main
+	// takes to begin it, and then no other thread runs.
+	let modelTurnNanos = 100000 as Count
+
+	let modelTurns = 100 as Count
 
 	// answerName is what a call's result says: the errno's name where it failed, else the number it gave.
 	export function answerName(result Count) returns String
@@ -208,18 +217,20 @@
 		return __Raw.wrappingSub(taken(record), right: before)
 	end 'takenSince'
 
+	function handledNanos() returns Count
+		return modelHandledNanos if onMachineModel() else asleepNanos
+	end 'handledNanos'
+
 	// awaitTaken comes back once the handler has counted a signal past before.
 	export function awaitTaken(record Count, before Count)
-		if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.wrappingAdd(record, right: takenCountOffset), was: before), withinNanos: asleepNanos) then panic("the signal's handler never ran")
+		if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.wrappingAdd(record, right: takenCountOffset), was: before), withinNanos: handledNanos()) then panic("the signal's handler never ran")
 	end 'awaitTaken'
 
 	// uncountedContext is the context of a thread, not yet started, that the scheduler has no count of, so that its code may
 	// end it by exit or never give it back: the drain at main's end would wait for one of the scheduler's that left so.
 	export function uncountedContext(code Count, record Count) returns Count
-		let context = newContext()
+		let context = newRuntimeThread(schedulerOfThread(), code: code)
 		__Raw.storeWord(context, offset: contextTestArgumentOffset, value: record)
-		__Raw.storeWord(context, offset: contextStartCodeOffset, value: code)
-		takesNoSignals(context)
 		return context
 	end 'uncountedContext'
 
@@ -266,9 +277,12 @@
 	end 'startWait'
 
 	// awaitAsleep comes back once the thread of an id sleeps in a system call. The machine model has no file that says so,
-	// and there the sleep of the caller ends with every other thread asleep (modelSettleNanos).
+	// and there the sleeps of the caller end with every other thread asleep (modelSettleNanos).
 	export function awaitAsleep(thread Count)
 		if onMachineModel() 'model'
+			for _ in 0 upto modelTurns 'turns'
+				greenSleep(modelTurnNanos)
+			end 'turns'
 			greenSleep(modelSettleNanos)
 		end 'model' else 'system'
 			if not lookUntil(UnsignalledState.sleepsInCall(thread), withinNanos: asleepNanos) then panic("the thread never slept in its call")
@@ -278,7 +292,7 @@
 	// awaitHandled comes back once the handler of a waiting thread has run and the thread sleeps again, as it does where the
 	// call that the signal broke off is made again.
 	export function awaitHandled(record Count)
-		if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.wrappingAdd(record, right: waitHandledOffset), was: 0), withinNanos: asleepNanos) then panic("the signal's handler never ran")
+		if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.wrappingAdd(record, right: waitHandledOffset), was: 0), withinNanos: handledNanos()) then panic("the signal's handler never ran")
 		awaitAsleep(__Raw.loadWord(record, offset: waitThreadOffset))
 	end 'awaitHandled'
 

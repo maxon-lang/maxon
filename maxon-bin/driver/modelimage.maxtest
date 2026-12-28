@@ -480,6 +480,13 @@ function foundBy(oracle interp.Oracle, run SourceRun) returns String
 	return failure.found.clone()
 end 'foundBy'
 
+// assertFinds runs source, a test of the runtime called name, on the machine model for at most steps steps, which oracle must end
+// with a finding that holds wanted.
+function assertFinds(oracle interp.Oracle, name String, source String, steps Count, wanted String)
+	let found = foundBy(oracle, run: outcomeOfSource(name, source: source, steps: steps, races: model.RaceMode.ends))
+	if not found.contains(wanted) then panic("model run: the finding in {name} says \"{found}\", not \"{wanted}\"")
+end 'assertFinds'
+
 test 'a run that is not over after the steps it was given ends on the machine model as a livelock found in main'
 	let run = outcomeOfSource("spinning", source: spinningSource, steps: spinningSteps, races: model.RaceMode.ends)
 	let found = foundBy(interp.Oracle.livelock, run: run)
@@ -487,6 +494,13 @@ test 'a run that is not over after the steps it was given ends on the machine mo
 	if not found.startsWith(wanted) then panic("model run: the livelock says \"{found}\", which does not begin \"{wanted}\"")
 	if run.outcome.steps != spinningSteps + 1 then panic("model run: the spinning program took {run.outcome.steps} steps, not the {spinningSteps} it was given and the one that passed them")
 end 'a run that is not over after the steps it was given ends on the machine model as a livelock found in main'
+
+// aloneSource is a program whose main keeps the runtime's signal away and waits on a futex that nobody wakes, with its processor held.
+let aloneSource = "function main() returns ExitCode\n\tsleepMs(0)\n\t_ = signalsBlockedWith(signalSetBit(preemptionSignal))\n\tlet word = __Raw.frameBuffer(wordBytes)\n\t__Raw.storeWord(word, offset: 0, value: 0)\n\t_ = __Raw.syscall4(linuxSysFutex, arg1: word, arg2: linuxFutexWait or linuxFutexPrivateFlag, arg3: 0, arg4: 0)\n\treturn 0\nend 'main'\n"
+
+test 'a run in which only the monitor goes on ends on the machine model as a hang, long before its steps are taken'
+	assertFinds(interp.Oracle.hang, name: "alone", source: aloneSource, steps: spinningSteps, wanted: "only the monitor goes on")
+end 'a run in which only the monitor goes on ends on the machine model as a hang, long before its steps are taken'
 
 // heldFreezeSource is a program whose dump waits until every running green thread has stopped (testHoldFreeze), and whose main never
 // ends.

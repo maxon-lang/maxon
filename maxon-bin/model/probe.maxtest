@@ -6,22 +6,23 @@ function lossText(owed Owed, waiters Waiters) returns String
 	end 'loss'
 end 'lossText'
 
-function waitersOf(inEventQueue bool, inEventQueueUntil bool, until bool, sleeps bool) returns Waiters
+function waitersOf(inEventQueue bool, inEventQueueUntil bool, until bool, sleeps bool, signalled bool = false) returns Waiters
 	var waits = Waiters.none()
 	waits.inEventQueue = inEventQueue
 	waits.inEventQueueUntil = inEventQueueUntil
 	waits.until = until
 	waits.sleeps = sleeps
+	waits.signalled = signalled
 	return waits
 end 'waitersOf'
 
 // everyWait is a thread but the monitor in each wait that covers something.
 function everyWait() returns Waiters
-	return waitersOf(true, inEventQueueUntil: true, until: true, sleeps: true)
+	return waitersOf(true, inEventQueueUntil: true, until: true, sleeps: true, signalled: true)
 end 'everyWait'
 
 function everyWaitBut(cover Waiters) returns Waiters
-	return waitersOf(not cover.inEventQueue, inEventQueueUntil: not cover.inEventQueueUntil, until: not cover.until, sleeps: not cover.sleeps)
+	return waitersOf(not cover.inEventQueue, inEventQueueUntil: not cover.inEventQueueUntil, until: not cover.until, sleeps: not cover.sleeps, signalled: not cover.signalled)
 end 'everyWaitBut'
 
 // expectCover holds that an instant judged as owed is a loss of an oracle unless the threads wait as cover, whatever else they wait for.
@@ -61,6 +62,13 @@ end 'a claim held while something waits for an event is a loss unless a thread w
 test 'nothing left to run is a hang unless a thread other than the monitor waits until a deadline'
 	expectCover(Owed.nothingIfWaiting, oracle: "hang", cover: waitersOf(false, inEventQueueUntil: false, until: true, sleeps: false))
 end 'nothing left to run is a hang unless a thread other than the monitor waits until a deadline'
+
+test 'a processor held with nothing for the monitor to find is a hang unless a wait has a deadline or a signal may come'
+	let elsewhere = lossText(Owed.nothingIfAlone, waiters: waitersOf(true, inEventQueueUntil: true, until: false, sleeps: true))
+	if not elsewhere.startsWith("the hang oracle failed: ") or not elsewhere.contains("only the monitor goes on") then panic("it is reported as \"{elsewhere}\"")
+	Expect.equal(lossText(Owed.nothingIfAlone, waiters: waitersOf(false, inEventQueueUntil: false, until: true, sleeps: false)), expected: "")
+	Expect.equal(lossText(Owed.nothingIfAlone, waiters: waitersOf(false, inEventQueueUntil: false, until: false, sleeps: false, signalled: true)), expected: "")
+end 'a processor held with nothing for the monitor to find is a hang unless a wait has a deadline or a signal may come'
 
 test 'a thread counted as spinning is a skip where one other than the monitor sleeps, and a loss where none does'
 	let code = owedNothingIfSpinning or owedPassedOver

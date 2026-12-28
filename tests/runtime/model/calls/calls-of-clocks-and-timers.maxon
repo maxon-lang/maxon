@@ -215,11 +215,11 @@ function tickRecord(signal Count) returns Count
 	return record
 end 'tickRecord'
 
-// computeUntilTaken computes until the handler has counted this many signals.
+// computeUntilTaken computes until the handler has counted this many signals, which come as the thread takes processor time.
 function computeUntilTaken(record Count, count Count)
-	let deadline = __Raw.wrappingAdd(monotonicNanos(), right: mostComputeNanos)
+	let deadline = __Raw.wrappingAdd(readClock(linuxClockThreadCpu), right: mostComputeNanos)
 	while taken(record) < count 'computes'
-		if monotonicNanos() > deadline then panic("the timer's signal did not come")
+		if readClock(linuxClockThreadCpu) > deadline then panic("the timer's signal did not come")
 		__Raw.spinPause()
 	end 'computes'
 end 'computeUntilTaken'
@@ -334,7 +334,9 @@ end 'settings'
 function endsWhenWoken(context Count) returns Count
 	let record = testThreadArgument(context)
 	beginUncounted(record)
-	_ = __Raw.syscall4(linuxSysFutex, arg1: __Raw.wrappingAdd(record, right: waitWordOffset), arg2: linuxFutexWait or linuxFutexPrivateFlag, arg3: 0, arg4: 0)
+	while __Raw.loadAcquire(record, offset: waitWordOffset) == 0 'untilMade'
+		_ = __Raw.syscall4(linuxSysFutex, arg1: __Raw.wrappingAdd(record, right: waitWordOffset), arg2: linuxFutexWait or linuxFutexPrivateFlag, arg3: 0, arg4: 0)
+	end 'untilMade'
 	// The last that the thread does with the record, which main then frees.
 	setAndWake(__Raw.loadWord(record, offset: waitArgumentOffset), round: record, offset: waitDoneOffset)
 	_ = __Raw.syscall1(linuxSysExit, arg1: 0)
