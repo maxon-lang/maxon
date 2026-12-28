@@ -2067,6 +2067,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-28 02:36:14 | f52ba6d2 | A thread stops for everything it comes to at the address it stands on | 525837 | 9419 | 9302 | 9076 | 26045312 | 1988.1 | 2094.9 | eric-pc x64-windows | Instructions +3.00% since 693b1a0b | 5239 | 121567 | 2.2 | 0.5 | 1.7 | 29864 | — | 259523539327 (index 97.017861, d390affe) |
 | 2026-12-28 02:43:24 | 156e1c32 | Two runtime tests hold off stops where they take a freed record for the next one | 525837 | 9719 | 9355 | 9265 | 26045312 | 1991.4 | 2094.6 | eric-pc x64-windows | Instructions +2.98% since 693b1a0b | 5250 | 121567 | 3.0 | 2.3 | 2.1 | 29856 | — | 259452758817 (index 97.004146, d390affe) |
 | 2026-12-28 02:46:17 | b6d368c3 | One table says what each system call of the machine model may do | 526536 | 9715 | 9628 | 9261 | 26055232 | 1965.8 | 2069.0 | eric-pc x64-windows | Lint +45.3%, Instructions +3.01% since 693b1a0b | 5282 | 121575 | 0.5 | 0.8 | 2.0 | 43684 | — | 260124020843 (index 97.024148, d390affe) |
+| 2026-12-28 02:57:28 | 3400b884 | One classification of expressions: ValueSource, read by the two walks of what a value borrows | 526682 | 9661 | 9213 | 9123 | 26057664 | 1991.9 | 2095.2 | eric-pc x64-windows | Lint +46.0% since b6d368c3, Instructions +3.06% since 693b1a0b | 5215 | 121575 | 1.3 | 2.1 | 0.8 | 43907 | — | 259772988460 (index 97.078710, d390affe) |
 
 ## Accepted rises
 
@@ -3296,6 +3297,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-28 02:36:14 | f52ba6d2 | eric-pc x64-windows | 6 | 50812590 | 11289.7 | 15593 | 1170.3 | 1.998 | 2.24 | 1.84 | — | 31649695 | 2.000 |
 | 2026-12-28 02:43:24 | 156e1c32 | eric-pc x64-windows | 6 | 50812590 | 11289.7 | 15375 | 1168.3 | 1.998 | 1.94 | 1.77 | — | 31649695 | 2.000 |
 | 2026-12-28 02:46:17 | b6d368c3 | eric-pc x64-windows | 6 | 50812974 | 11289.7 | 15218 | 1171.0 | 1.998 | 2.10 | 1.82 | — | 31649695 | 2.000 |
+| 2026-12-28 02:57:28 | 3400b884 | eric-pc x64-windows | 6 | 50812967 | 11289.7 | 15984 | 1163.3 | 1.998 | 2.07 | 1.81 | — | 31649688 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
