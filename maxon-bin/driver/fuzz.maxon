@@ -22,12 +22,6 @@ let programsPerWorker = 100 as Count
 // fuzzFailedExitCode is the exit code of a run that could not be carried out: no library of programs to draw on, or a worker that ended before its first program.
 let fuzzFailedExitCode = 2 as ExitCode
 
-// workerTally starts the line that a worker ends with, which is its counts: tallyWords words, the marker and the numbers,
-// then the rejected codes.
-let workerTally = "tally "
-
-let tallyWords = 15 as Count
-
 let defaultGeneratedPrograms = 300 as Count
 
 // defaultSchedulerSeeds is how many seeds a --scheduler run takes unless --count says: each runs the one harness it draws.
@@ -251,10 +245,10 @@ function standardPrograms(seed Count, library String) returns SeedPrograms
 	return SeedPrograms.ofForms(main, others: others)
 end 'standardPrograms'
 
-// writtenAndRecorded starts a worker's record with the seed and what the seeds before it came to, has the lane's generator
-// write its program and records that, before anything judges it.
-function writtenAndRecorded(options FuzzOptions, seed Count, library String, counted FuzzTally) returns SeedPrograms
-	recordSeed(options.record, seed: seed, counted: counted)
+// writtenAndRecorded starts a worker's record with the seed, what the seeds before it came to and those it handed over, has
+// the lane's generator write its program and records that, before anything judges it.
+function writtenAndRecorded(options FuzzOptions, seed Count, library String, counted FuzzTally, handed fuzzwalk.SeedSet) returns SeedPrograms
+	recordSeed(options.record, seed: seed, counted: counted, handed: handed)
 	let written = seedPrograms(options, seed: seed, library: library)
 	keepPrograms(options.record, stem: recordedStem, programs: written.formPrograms())
 	return written
@@ -692,7 +686,7 @@ end 'divisorFlag'
 // fuzzCommand is `fuzz [--seed=N] [--count=N] [--schedules=N] [--awaited=N] [--branched=N] [--keep=DIR] [--native] [--sanitize] [--proofs] [--concurrent] [--services] [--waits] [--ownership] [--modules] [--splits] [--stacks] [--brands] [--joins] [--mutants] [--scheduler] [--harness=NAME] [--list-races] [--dump]`: it runs
 // the programs of the seeds from --seed up, --count of them, and with --dump only prints the program of --seed; with --services
 // it runs the services lane instead.
-function fuzzCommand(args StringArray, given Options) returns ExitCode throws ast.OutputRefusal
+function ranFuzzCommand(args StringArray, given Options) returns ExitCode throws ast.OutputRefusal
 	let read = try readFuzzOptions(args, given: given)
 	if not read.isSome() 'invalid'
 		printError(commandline.usageBlock(commandline.fuzzCommandName))
@@ -724,6 +718,16 @@ function fuzzCommand(args StringArray, given Options) returns ExitCode throws as
 	end 'services'
 	if options.record != "" then return try fuzzWorker(options, library: library)
 	return try fuzzSupervisor(options)
+end 'ranFuzzCommand'
+
+// fuzzCommand runs `maxon fuzz`. It exits 0 where every seed passed and diagnosticsExitCode where one failed and every one has
+// been judged, which tools/fuzzshards reads it as; every other end, of a command line that is refused or an output that cannot
+// be written among them, is another code.
+function fuzzCommand(args StringArray, given Options) returns ExitCode
+	return try ranFuzzCommand(args, given: given) otherwise (refusal) 'unwritable'
+		printError(refusal.line())
+		return fuzzFailedExitCode
+	end 'unwritable'
 end 'fuzzCommand'
 
 // isStaticRefusal is whether the code says that the checker knows an access or a division of the program to be wrong whatever
@@ -1171,14 +1175,33 @@ type FuzzTally
 		proven = try proven + (try counts.get(1) otherwise panic("counts: index out of range")) otherwise panic("fuzz: more accesses than memory")
 	end 'countAccesses'
 
-	// the counts of the worker's line, which ends a worker's output: its numbers in order, then the rejected codes with their counts.
-	function line() returns String
-		var text = "{workerTally}{accepted} {trapped} {timedOut} {failures} {compared} {comparedConcurrent} {concurrent} {behaviours} {accesses} {proven} {judged.units} {judged.refused} {judged.conservative} {warmBuilds}"
-		for i in 0 upto rejectedCodes.count() 'codes'
-			let count = (try rejectedCounts.get(rejectedCodes.get(i)) otherwise panic("table: no value was recorded for the key"))
-			text = "{text} {rejectedCodes.get(i)}:{count}"
+	// asLine is the counts as the line that a worker ends with, the record of a seed in hand and the walk hold them.
+	function asLine() returns fuzzwalk.TallyLine
+		var line = fuzzwalk.TallyLine.empty()
+		line.count(fuzzwalk.TallyField.accepted, more: accepted)
+		line.count(fuzzwalk.TallyField.trapped, more: trapped)
+		line.count(fuzzwalk.TallyField.timedOut, more: timedOut)
+		line.count(fuzzwalk.TallyField.failures, more: failures)
+		line.count(fuzzwalk.TallyField.compared, more: compared)
+		line.count(fuzzwalk.TallyField.comparedConcurrent, more: comparedConcurrent)
+		line.count(fuzzwalk.TallyField.concurrent, more: concurrent)
+		line.count(fuzzwalk.TallyField.behaviours, more: behaviours)
+		line.count(fuzzwalk.TallyField.accesses, more: accesses)
+		line.count(fuzzwalk.TallyField.proven, more: proven)
+		line.count(fuzzwalk.TallyField.units, more: judged.units)
+		line.count(fuzzwalk.TallyField.refused, more: judged.refused)
+		line.count(fuzzwalk.TallyField.conservative, more: judged.conservative)
+		line.count(fuzzwalk.TallyField.warmBuilds, more: warmBuilds)
+		for code in rejectedCodes 'codes'
+			line.reject(code, programs: (try rejectedCounts.get(code) otherwise panic("table: no value was recorded for the key")))
 		end 'codes'
-		return "{text}{joins.words()}"
+		line.words = joins.words().split(spaceText).filter(function(word String) gives word != "")
+		return line
+	end 'asLine'
+
+	// line is the text of asLine.
+	function line() returns String
+		return self.asLine().text()
 	end 'line'
 
 	// merge takes in counts that line wrote.
@@ -1188,45 +1211,36 @@ type FuzzTally
 
 	// add takes in the counts of a worker's line, which says whether it was one.
 	function add(mutates self, tallyLine String) returns bool
-		let words = tallyLine.split(spaceText).filter(function(word String) gives word != "")
-		if words.count() < tallyWords or words.get(0) != "tally" then return false
-		var numbers = project.CountList.create(0)
-		for i in 1 upto tallyWords 'numbers'
-			let n = parseSeed(words.get(i))
-			if not n.isSome() then return false
-			numbers.push(n.unwrap())
-		end 'numbers'
-		accepted = tallied(accepted, numbers: numbers, at: 0)
-		trapped = tallied(trapped, numbers: numbers, at: 1)
-		timedOut = tallied(timedOut, numbers: numbers, at: 2)
-		failures = tallied(failures, numbers: numbers, at: 3)
-		compared = tallied(compared, numbers: numbers, at: 4)
-		comparedConcurrent = tallied(comparedConcurrent, numbers: numbers, at: 5)
-		concurrent = tallied(concurrent, numbers: numbers, at: 6)
-		behaviours = tallied(behaviours, numbers: numbers, at: 7)
-		accesses = tallied(accesses, numbers: numbers, at: 8)
-		proven = tallied(proven, numbers: numbers, at: 9)
-		judged.units = tallied(judged.units, numbers: numbers, at: 10)
-		judged.refused = tallied(judged.refused, numbers: numbers, at: 11)
-		judged.conservative = tallied(judged.conservative, numbers: numbers, at: 12)
-		warmBuilds = tallied(warmBuilds, numbers: numbers, at: 13)
-		for i in tallyWords upto words.count() 'codes'
-			if joins.take(words.get(i)) then continue 'codes'
-			let split = findText(words.get(i), needle: ":")
-			if split.isSome() 'pair'
-				let at = split.unwrap()
-				let code = words.get(i).sliceBytes(0, endPos: at)
-				let count = parseSeed(words.get(i).sliceBytes(table.successor(at), endPos: words.get(i).byteLength()))
-				if count.isSome() then self.reject(code, programs: count.unwrap())
-			end 'pair'
+		let parsed = fuzzwalk.TallyLine.parsed(tallyLine)
+		if not parsed.isSome() then return false
+		let line = parsed.unwrap()
+		accepted = tallied(accepted, line: line, field: fuzzwalk.TallyField.accepted)
+		trapped = tallied(trapped, line: line, field: fuzzwalk.TallyField.trapped)
+		timedOut = tallied(timedOut, line: line, field: fuzzwalk.TallyField.timedOut)
+		failures = tallied(failures, line: line, field: fuzzwalk.TallyField.failures)
+		compared = tallied(compared, line: line, field: fuzzwalk.TallyField.compared)
+		comparedConcurrent = tallied(comparedConcurrent, line: line, field: fuzzwalk.TallyField.comparedConcurrent)
+		concurrent = tallied(concurrent, line: line, field: fuzzwalk.TallyField.concurrent)
+		behaviours = tallied(behaviours, line: line, field: fuzzwalk.TallyField.behaviours)
+		accesses = tallied(accesses, line: line, field: fuzzwalk.TallyField.accesses)
+		proven = tallied(proven, line: line, field: fuzzwalk.TallyField.proven)
+		judged.units = tallied(judged.units, line: line, field: fuzzwalk.TallyField.units)
+		judged.refused = tallied(judged.refused, line: line, field: fuzzwalk.TallyField.refused)
+		judged.conservative = tallied(judged.conservative, line: line, field: fuzzwalk.TallyField.conservative)
+		warmBuilds = tallied(warmBuilds, line: line, field: fuzzwalk.TallyField.warmBuilds)
+		for code in line.refusedCodes() 'codes'
+			self.reject(code, programs: line.refusedWith(code))
 		end 'codes'
+		for word in line.words 'words'
+			_ = joins.take(word)
+		end 'words'
 		return true
 	end 'add'
 end 'FuzzTally'
 
-// tallied is sum with the number at at of a worker's line added.
-function tallied(sum Count, numbers project.CountList, at Count) returns Count
-	return try sum + (try numbers.get(at) otherwise panic("fuzz: a tally line of too few numbers")) otherwise panic("fuzz: more than memory")
+// tallied is sum with the line's number of the field added.
+function tallied(sum Count, line fuzzwalk.TallyLine, field fuzzwalk.TallyField) returns Count
+	return try sum + line.number(field) otherwise panic("fuzz: more than memory")
 end 'tallied'
 
 // fail counts a seed as failed and reports it.
@@ -1415,6 +1429,8 @@ end 'aimedRefusals'
 // generator. The waits generator's programs are judged chain by chain (judgeWaits).
 function fuzzWorker(options FuzzOptions, library String) returns ExitCode throws ast.OutputRefusal
 	var tally = FuzzTally.new()
+	// The seeds handed over to the supervisor as overran, which the tally does not count.
+	var handed = fuzzwalk.SeedSet.empty()
 	var errs = diag.ErrorList.create(0)
 	let shared = nativeRuntime(options, errs: errs)
 	if errs.count() > 0 then return report(errs)
@@ -1425,7 +1441,7 @@ function fuzzWorker(options FuzzOptions, library String) returns ExitCode throws
 	let last = try options.first + options.count otherwise panic("fuzz: the seeds pass the largest number")
 	var seed = options.first
 	while seed < last 'seeds'
-		let written = writtenAndRecorded(options, seed: seed, library: library, counted: tally)
+		let written = writtenAndRecorded(options, seed: seed, library: library, counted: tally, handed: handed)
 		var one = FuzzTally.ofSeed(tally.failures)
 		let firstPart = options.firstPart.clone() if seed == options.first else Option.none as Option with Count
 		match options.lane 'lane'
@@ -1435,7 +1451,7 @@ function fuzzWorker(options FuzzOptions, library String) returns ExitCode throws
 			stacks then try judgeStacks(options, seed: seed, shared: shared, tally: one)
 			brands then judgeBrands(options, seed: seed, library: library, libraries: libraries, tally: one)
 			joins then try judgeJoins(options, seed: seed, library: library, libraries: libraries, shared: shared, tally: one)
-			mutants then judgeMutants(options, seed: seed, library: library, libraries: libraries, counted: tally, firstPart: firstPart, tally: one)
+			mutants then judgeMutants(options, seed: seed, library: library, libraries: libraries, counted: tally, handed: handed, firstPart: firstPart, tally: one)
 			foreign then try judgeForeign(options, seed: seed, library: library, libraries: libraries, shared: shared, tally: one)
 			modules then try judgeModules(options, seed: seed, programs: written, libraries: libraries, shared: covered.clone() if fuzz.coversModules(seed) else shared.clone(), whole: whole, tally: one)
 			standard or
@@ -1450,7 +1466,9 @@ function fuzzWorker(options FuzzOptions, library String) returns ExitCode throws
 				if held.suffix == clean.form().rawValue and one.failures == 0 and (options.native or not clean.endsInPanic()) then try judgeBeside(options, seed: seed, program: held.program.clone(), clean: clean, libraries: libraries, shared: shared, tally: one)
 			end 'kinds'
 		end 'beside'
-		print(settledSeed(options, seed: seed, one: one, tally: tally))
+		let handOver = settledSeed(options, seed: seed, one: one, tally: tally)
+		if handOver != "" then handed.add(seed, last: seed)
+		print(handOver)
 		seed = seed + 1
 	end 'seeds'
 	print("{tally.line()}\n")
@@ -1552,19 +1570,21 @@ end 'supervisedChunks'
 // ranSeeds runs the seeds of a run a chunk at a time and then, alone, those that overran (fuzzalone.maxon). It says whether it
 // could go on.
 function ranSeeds(options FuzzOptions, workers W, mutates tally FuzzTally) uses W returns bool where W implements ChunkWorkers
-	var second = SecondRuns.new()
+	var progress = Progress.of(options.record)
 	let last = try options.first + options.count otherwise panic("fuzz: the seeds pass the largest number")
 	var first = options.first
 	while first < last 'chunks'
 		let room = last - first
 		var size = options.lane.seedsPerWorker()
 		if room < size then size = room
-		second.startChunk()
-		if not runChunk(options, workers: workers, first: first, count: size, tally: tally, second: second) then return false
+		progress.second.startChunk()
+		if not runChunk(options, workers: workers, first: first, count: size, tally: tally, progress: progress) then return false
 		first = try first + size otherwise panic("fuzz: the seeds pass the largest number")
 	end 'chunks'
-	for overrun in second.seeds 'again'
-		if not ranAgain(options, workers: workers, overrun: overrun, tally: tally) then return false
+	let overran = progress.second.seeds.clone()
+	for overrun in overran 'again'
+		if not ranAgain(options, workers: workers, overrun: overrun, tally: tally, progress: progress) then return false
+		progress.settles(tally, seed: overrun.seed)
 	end 'again'
 	return true
 end 'ranSeeds'
@@ -1656,9 +1676,10 @@ end 'madeRecord'
 
 // heardWorker has a worker run the seeds from first, count of them, recorded in options.record, and reads what it wrote: its
 // counts and the seeds it hands over, every other line printed. again is the seed that this is a second run of. A worker that
-// gives its counts and does not exit fails the run. None where no worker could be run.
-function heardWorker(options FuzzOptions, workers W, first Count, count Count, again Option with OverrunSeed, mutates tally FuzzTally) uses W returns Option with WorkerHeard where W implements ChunkWorkers
+// gives its counts and does not exit fails the run. None where no worker could be run. The walk names the worker before it starts.
+function heardWorker(options FuzzOptions, workers W, first Count, count Count, again Option with OverrunSeed, mutates tally FuzzTally, progress Progress) uses W returns Option with WorkerHeard where W implements ChunkWorkers
 	if not madeRecord(options) then return Option.none
+	progress.starts(tally, record: options.record, first: first, count: count)
 	let run = try workers.ranWorker(options, first: first, count: count) otherwise (refusal) 'unrunnable'
 		match refusal 'refusal'
 			unrunnable(reason) then printError("fuzz: cannot run a worker: {reason}\n")
@@ -1678,7 +1699,7 @@ function heardWorker(options FuzzOptions, workers W, first Count, count Count, a
 			let line = output.sliceBytes(start, endPos: i)
 			start = i + 1
 			let overrun = overrunOfLine(line)
-			if line.startsWith(workerTally) 'counts'
+			if line.startsWith(fuzzwalk.tallyStart) 'counts'
 				counted = counts.add(line)
 			end 'counts' else if overrun.isSome() 'handed'
 				overruns.push(overrun.clone().unwrap())
@@ -1702,7 +1723,7 @@ end 'heardWorker'
 
 // seedInHand is what the record of a worker that gave no counts has in hand, or none where the worker ended before its first
 // program, which stops the run.
-function seedInHand(run WorkerRun, options FuzzOptions, first Count, count Count) returns Option with SeedInHand
+function seedInHand(run WorkerRun, options FuzzOptions, first Count, count Count) returns Option with fuzzwalk.InHand
 	let recorded = recordedSeed(options.record)
 	if not recorded.isSome() then printError("fuzz: a worker ended before its first program: {run.death}\n{fuzzRerunNote(options, first: first, count: count)}\n")
 	return recorded
@@ -1719,10 +1740,10 @@ function workerRecordName(first Count, count Count, firstPart Option with Count)
 end 'workerRecordName'
 
 // takeHanded takes the seeds below below that a worker, which recorded in record, handed over as overrun.
-function takeHanded(options FuzzOptions, overruns OverrunSeeds, record String, below Count, mutates tally FuzzTally, mutates second SecondRuns)
+function takeHanded(options FuzzOptions, overruns OverrunSeeds, record String, below Count, mutates tally FuzzTally, mutates progress Progress)
 	for overrun in overruns 'handed'
 		if overrun.seed >= below then continue 'handed'
-		takeOverrun(options, overrun: overrun.clone(), record: overrunDirectory(record, seed: overrun.seed), tally: tally, second: second)
+		takeOverrun(options, overrun: overrun.clone(), record: overrunDirectory(record, seed: overrun.seed), tally: tally, progress: progress)
 	end 'handed'
 end 'takeHanded'
 
@@ -1732,7 +1753,7 @@ end 'takeHanded'
 // out (fuzzalone.maxon), and a new worker goes on after it, or after the part of it that the record names. A seed that has
 // failed is only reported after that. One that was ended for passing a limit just as it got past what it was slow at fails
 // no seed. It says whether it could go on.
-function runChunk(options FuzzOptions, workers W, first Count, count Count, mutates tally FuzzTally, mutates second SecondRuns) uses W returns bool where W implements ChunkWorkers
+function runChunk(options FuzzOptions, workers W, first Count, count Count, mutates tally FuzzTally, mutates progress Progress) uses W returns bool where W implements ChunkWorkers
 	let past = try first + count otherwise panic("fuzz: the seeds pass the largest number")
 	var next = first
 	var firstPart = options.firstPart.clone()
@@ -1742,12 +1763,13 @@ function runChunk(options FuzzOptions, workers W, first Count, count Count, muta
 		var own = options.clone()
 		own.record = FilePath.joinedSpelling(records, name: workerRecordName(next, count: left, firstPart: firstPart))
 		own.firstPart = firstPart.clone()
-		let ran = heardWorker(own, workers: workers, first: next, count: left, again: Option.none as Option with OverrunSeed, tally: tally)
+		let ran = heardWorker(own, workers: workers, first: next, count: left, again: Option.none as Option with OverrunSeed, tally: tally, progress: progress)
 		if not ran.isSome() then return false
 		let heard = ran.clone().unwrap()
 		if heard.counted 'counts'
 			tally.merge(heard.counts.line())
-			takeHanded(options, overruns: heard.overruns, record: own.record, below: past, tally: tally, second: second)
+			takeHanded(options, overruns: heard.overruns, record: own.record, below: past, tally: tally, progress: progress)
+			progress.judges(tally, first: next, last: past - 1)
 			return true
 		end 'counts'
 		let run = heard.run.clone()
@@ -1755,7 +1777,8 @@ function runChunk(options FuzzOptions, workers W, first Count, count Count, muta
 		if not inHand.isSome() then return false
 		let hand = inHand.clone().unwrap()
 		tally.merge(hand.counted)
-		takeHanded(options, overruns: heard.overruns, record: own.record, below: hand.seed, tally: tally, second: second)
+		takeHanded(options, overruns: heard.overruns, record: own.record, below: hand.seed, tally: tally, progress: progress)
+		if hand.seed > next then progress.judges(tally, first: next, last: hand.seed - 1)
 		let alreadyFailed = firstPart.isSome() and hand.seed == next
 		if hand.seed != next then firstPart = Option.none
 		next = hand.seed
@@ -1767,7 +1790,8 @@ function runChunk(options FuzzOptions, workers W, first Count, count Count, muta
 			continue 'workers'
 		end 'movedOn'
 		if run.overran and not alreadyFailed 'overran'
-			takeOverrun(options, overrun: OverrunSeed.make(hand.seed, what: run.death.clone()), record: own.record, tally: tally, second: second)
+			takeOverrun(options, overrun: OverrunSeed.make(hand.seed, what: run.death.clone()), record: own.record, tally: tally, progress: progress)
+			progress.notes(tally)
 			firstPart = Option.none
 			next = table.successor(hand.seed)
 			continue 'workers'
@@ -1779,6 +1803,7 @@ function runChunk(options FuzzOptions, workers W, first Count, count Count, muta
 		end 'again' else 'first'
 			fail(tally, options: own, seed: hand.seed, message: message)
 		end 'first'
+		progress.judges(tally, first: hand.seed, last: hand.seed)
 		firstPart = partAfter(hand)
 		if not firstPart.isSome() then next = table.successor(hand.seed)
 	end 'workers'
@@ -1786,7 +1811,7 @@ function runChunk(options FuzzOptions, workers W, first Count, count Count, muta
 end 'runChunk'
 
 // deathMessage is what the seed that a dead worker had in hand fails with, naming the part of it where the record does.
-function deathMessage(run WorkerRun, hand SeedInHand) returns String
+function deathMessage(run WorkerRun, hand fuzzwalk.InHand) returns String
 	return match hand.part 'part'
 		some(part) gives "{part.name}: {run.death}"
 		none gives run.death.clone()
@@ -1794,7 +1819,7 @@ function deathMessage(run WorkerRun, hand SeedInHand) returns String
 end 'deathMessage'
 
 // partAfter is the part of the seed in hand that is yet to be judged, or none where its lane judges it whole.
-function partAfter(hand SeedInHand) returns Option with Count
+function partAfter(hand fuzzwalk.InHand) returns Option with Count
 	return match hand.part 'part'
 		some(part) gives Option.some(table.successor(part.number))
 		none gives Option.none
@@ -1803,19 +1828,15 @@ end 'partAfter'
 
 // fuzzSummary prints the counts of a run and gives its exit code: 0 for a run with no failure.
 function fuzzSummary(mutates tally FuzzTally, options FuzzOptions) returns ExitCode
-	tally.rejectedCodes.sort()
 	var total = 0 as Count
-	var parts = ast.StringList.create(0)
-	for i in 0 upto tally.rejectedCodes.count() 'codes'
-		let count = (try tally.rejectedCounts.get(tally.rejectedCodes.get(i)) otherwise panic("table: no value was recorded for the key"))
-		total = try total + count otherwise panic("fuzz: more programs than memory")
-		parts.push("{tally.rejectedCodes.get(i)}:{count}")
+	for code in tally.rejectedCodes 'codes'
+		total = try total + (try tally.rejectedCounts.get(code) otherwise panic("table: no value was recorded for the key")) otherwise panic("fuzz: more programs than memory")
 	end 'codes'
 	if tally.compared > 0 'compared'
 		print("{tally.compared} accepted programs also ran as executables with the same output and exit code, {tally.comparedConcurrent} of them scheduling behaviours, each run {nativeBehaviourRuns} times with {workerCountText()}\n")
 		if options.sanitizes then print("each executable was built with {commandline.sanitizeFlag} and ran with no report of the sanitizer\n")
 	end 'compared'
-	if options.lane.printsCounts() then print("{options.count} programs: {tally.accepted} accepted and clean ({tally.trapped} of them with a nonzero exit code, {tally.timedOut} ran out of steps), {total} rejected by the checker [{parts.joined(separator: " ")}], {tally.failures} failed\n")
+	if options.lane.printsCounts() then print("{options.count}{fuzzwalk.countedMark}{tally.asLine().countsWords()}\n")
 	match options.lane 'lane'
 		proofs then print("{tally.accesses} accesses in the accepted programs, {tally.proven} of them proven by the analysis\n")
 		concurrent then print("{tally.accepted} accepted programs ran under {options.schedules} schedules each with one output, under the race oracle and the oracles of backpressure\n")

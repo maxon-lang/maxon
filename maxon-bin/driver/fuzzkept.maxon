@@ -2,19 +2,9 @@
 // and what is kept and printed of a seed that fails is read back from the record alone, by the worker that judged it and by the
 // supervisor of one that died on it: a kept program is one its lane compiled, and the supervisor compiles nothing.
 
-// recordedStem names the seed's programs in a record, recordedHandName the file of the seed in hand (SeedInHand), and
-// recordMarkName the file that a supervisor makes a record with.
+// recordedStem names the seed's programs in a record and recordMarkName the file that a supervisor makes a record with. The
+// seed in hand stands beside them (fuzzwalk.InHand).
 let recordedStem = "seed"
-
-let recordedHandName = "in-hand"
-
-// handMark parts the fields of a line of the file of the seed in hand, of which there are fieldsOfSeed, and fieldsWithPart
-// where the line names a part of the seed.
-let handMark = "\t"
-
-let fieldsOfSeed = 3 as Count
-
-let fieldsWithPart = 5 as Count
 
 let recordMarkName = "supervised"
 
@@ -214,75 +204,29 @@ function isMarkedRecord(record String) returns bool
 	return project.readTextFile(FilePath.joinedSpelling(record, name: recordMarkName)).isSome()
 end 'isMarkedRecord'
 
-// SeedPart is a part of a seed whose lane judges it one part at a time: its number, from 1, and what a report calls it, which
-// is one line.
-type SeedPart
-	var number as Count
-	var name as String
-
-	static function make(number Count, consumes name String) returns SeedPart
-		return SeedPart{number: number, name: name}
-	end 'make'
-end 'SeedPart'
-
-// SeedInHand is what a record says of its worker: the seed that it has in hand, the part of it where the lane judges it in parts,
-// and two lines of counts (FuzzTally.line), of the seeds judged before it and of the parts of it judged before this one. The
-// latter hold no verdict of the seed.
-type SeedInHand
-	var seed as Count
-	var part as Option with SeedPart
-	var counted as String
-	var countedParts as String
-
-	static function make(seed Count, consumes part Option with SeedPart, consumes counted String, consumes countedParts String) returns SeedInHand
-		return SeedInHand{seed: seed, part: part, counted: counted, countedParts: countedParts}
-	end 'make'
-end 'SeedInHand'
-
-// recordSeed starts a worker's record anew for the seed, the seeds before which came to counted.
-function recordSeed(record String, seed Count, counted FuzzTally)
+// recordSeed starts a worker's record anew for the seed, the seeds before which came to counted, but those of handed, which it
+// handed over as overran.
+function recordSeed(record String, seed Count, counted FuzzTally, handed fuzzwalk.SeedSet)
 	forgetPrograms(record, stem: recordedStem)
-	writeInHand(record, hand: SeedInHand.make(seed, part: Option.none, counted: counted.line(), countedParts: FuzzTally.new().line()))
+	recordInHand(record, hand: fuzzwalk.InHand.make(seed, counted: counted.line(), countedParts: FuzzTally.new().line(), handed: handed.clone(), part: Option.none))
 end 'recordSeed'
 
 // recordPart records that part of the seed in hand is about to be judged, the parts before it having come to countedParts.
-function recordPart(record String, seed Count, consumes part SeedPart, counted FuzzTally, countedParts FuzzTally)
-	writeInHand(record, hand: SeedInHand.make(seed, part: Option.some(part), counted: counted.line(), countedParts: countedParts.line()))
+function recordPart(record String, seed Count, consumes part fuzzwalk.Part, counted FuzzTally, countedParts FuzzTally, handed fuzzwalk.SeedSet)
+	recordInHand(record, hand: fuzzwalk.InHand.make(seed, counted: counted.line(), countedParts: countedParts.line(), handed: handed.clone(), part: Option.some(part)))
 end 'recordPart'
 
-// writeInHand appends hand to the record as one line. The reader takes the last line that a newline ends, so a worker that
-// ends at any point, in a write too, leaves a seed beside the counts of exactly what it judged before it.
-function writeInHand(record String, hand SeedInHand)
-	var line = "{hand.seed}{handMark}{hand.counted}{handMark}{hand.countedParts}"
-	match hand.part 'part'
-		some(part) then line = "{line}{handMark}{part.number}{handMark}{part.name}"
-		none then break
-	end 'part'
-	let path = FilePath.joinedSpelling(record, name: recordedHandName)
-	if not madeParent(path) then panic("fuzz: cannot make the record {record}")
-	let file = try FilePath.from(path) otherwise panic("fuzz: {path} is no path")
-	var writer = try FileWriter.openAppend(file) otherwise panic("fuzz: cannot open {path} to record the seed in hand")
-	try writer.writeAllText("{line}\n") otherwise panic("fuzz: cannot record the seed in hand in {path}")
-end 'writeInHand'
+function recordInHand(record String, hand fuzzwalk.InHand)
+	if not fuzzwalk.writeInHand(record, inHand: hand) then panic("fuzz: cannot record the seed in hand in {record}")
+end 'recordInHand'
 
 // recordedSeed is what the record was last told of the seed in hand, or none where no worker started one.
-function recordedSeed(record String) returns Option with SeedInHand
-	let text = project.readTextFile(FilePath.joinedSpelling(record, name: recordedHandName))
-	if not text.isSome() then return Option.none
-	let lines = text.unwrap().split("\n")
-	// What follows the last newline is empty, or what a worker ended in the middle of writing.
-	if lines.count() < 2 then return Option.none
-	let fields = lines.get(lines.count() - 2).split(handMark)
-	if fields.count() < fieldsOfSeed then panic("fuzz: the record {record} holds too few fields of its seed in hand")
-	let seed = parseSeed(fields.get(0))
-	if not seed.isSome() then panic("fuzz: the record {record} names no seed")
-	var part = Option.none as Option with SeedPart
-	if fields.count() >= fieldsWithPart 'parted'
-		let number = parseSeed(fields.get(3))
-		if not number.isSome() then panic("fuzz: the record {record} names no part of its seed")
-		part = Option.some(SeedPart.make(number.unwrap(), name: fields.get(4).clone()))
-	end 'parted'
-	return Option.some(SeedInHand.make(seed.unwrap(), part: part, counted: fields.get(1).clone(), countedParts: fields.get(2).clone()))
+function recordedSeed(record String) returns Option with fuzzwalk.InHand
+	return match consumes fuzzwalk.readInHand(record) 'record'
+		nothing gives Option.none
+		malformed(reason) gives panic("fuzz: the record {record} {reason}")
+		held(inHand) gives Option.some(inHand)
+	end 'record'
 end 'recordedSeed'
 
 // recordStem is the name under which a record takes source, a program of one file that a lane compiles beside the forms of its

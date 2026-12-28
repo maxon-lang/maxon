@@ -59,7 +59,7 @@ function writtenRun(root String) returns String
 	judged.remove(7, last: 7)
 	let walk = Walk.make(WalkKind.chunks, tally: "tally 19", judged: judged, pending: SeedSet.between(7, last: 7), running: Option.some(Running.make(worker.clone(), first: 21, last: 30)))
 	if not writeWalk(record, walk: walk) then panic("the walk was not written")
-	let inHand = InHand.make(25, tally: "tally 3", handed: SeedSet.between(23, last: 23), part: Option.some(Part.make(2, name: "awaited", tally: "tally 1 part")))
+	let inHand = InHand.make(25, counted: "tally 3", countedParts: "tally 1 part", handed: SeedSet.between(23, last: 23), part: Option.some(Part.make(2, name: "awaited")))
 	if not writeInHand(worker, inHand: inHand) then panic("the seed in hand was not written")
 	return worker
 end 'writtenRun'
@@ -76,7 +76,7 @@ test 'a walk and a seed in hand show what was judged, what overran and what is i
 	let seed = try shown.inHand.get(0) otherwise panic("no seed in hand")
 	Expect.equal(seed.seed, expected: 25)
 	let part = seed.part.clone().unwrap()
-	Expect.equal("{part.number} {part.name} {part.tally}", expected: "2 awaited tally 1 part")
+	Expect.equal("{part.number} {part.name} {seed.countedParts}", expected: "2 awaited tally 1 part")
 	removed(root)
 end 'a walk and a seed in hand show what was judged, what overran and what is in hand'
 
@@ -98,23 +98,68 @@ test 'the lane of the scheduler is shown by the names of its files'
 	removed(root)
 end 'the lane of the scheduler is shown by the names of its files'
 
-test 'a missing or torn file reads as none'
+test 'a walk that is missing or not whole reads as none'
 	let root = scratchDirectory()
 	Expect.equal(walkCount(root), expected: 0)
-	let worker = writtenRun(root)
+	_ = writtenRun(root)
 	let record = FilePath.joinedSpelling(root, name: "scratch/record")
-	let at = try FilePath.from(FilePath.joinedSpelling(worker, name: inHandFileName)) otherwise panic("no path")
-	let whole = try File.readText(at) otherwise panic("cannot read {at.path}")
-	let torn = whole.cutSuffix("d\n")
-	try File.writeText(at, content: torn) otherwise panic("cannot write {at.path}")
-	let after = shownOf(root, last: 100)
-	Expect.equal(after.judged.text(), expected: "1-6, 8-20")
-	Expect.equal(after.inHand.count(), expected: 0)
 	let walkAt = try FilePath.from(FilePath.joinedSpelling(record, name: walkFileName)) otherwise panic("no path")
 	try File.writeText(walkAt, content: "maxon fuzz walk\nkind chunks\n") otherwise panic("cannot write {walkAt.path}")
 	Expect.equal(walkCount(root), expected: 0)
 	removed(root)
-end 'a missing or torn file reads as none'
+end 'a walk that is missing or not whole reads as none'
+
+// held is the seed in hand of the record.
+function held(record String) returns InHand
+	return match consumes readInHand(record) 'record'
+		held(inHand) gives inHand
+		nothing gives panic("no seed in hand")
+		malformed(reason) gives panic("{reason}")
+	end 'record'
+end 'held'
+
+function readKind(record String) returns String
+	return match consumes readInHand(record) 'record'
+		nothing gives "nothing"
+		malformed gives "malformed"
+		held gives "held"
+	end 'record'
+end 'readKind'
+
+function appended(record String, text String)
+	let at = try FilePath.from(FilePath.joinedSpelling(record, name: inHandFileName)) otherwise panic("no path")
+	var writer = try FileWriter.openAppend(at) otherwise panic("cannot open {at.path}")
+	try writer.writeAllText(text) otherwise panic("cannot write {at.path}")
+end 'appended'
+
+test 'the seed in hand is that of the last line that a newline ends, with the seeds handed over before it'
+	let root = scratchDirectory()
+	Expect.equal(readKind(root), expected: "nothing")
+	for (seed, handed) in [(3 as Count, SeedSet.empty()), (9 as Count, SeedSet.between(4, last: 5))] 'seeds'
+		if not writeInHand(root, inHand: InHand.make(seed, counted: "tally {seed}", countedParts: "tally 0", handed: handed.clone(), part: Option.none)) then panic("not written")
+	end 'seeds'
+	let cut = "12{handMark}tally 9{handMark}tally 0"
+	appended(root, text: cut)
+	let last = held(root)
+	Expect.equal("{last.seed} {last.counted} {last.handed.text()}", expected: "9 tally 9 4-5")
+	Expect.isFalse(last.part.isSome())
+	appended(root, text: "\n")
+	Expect.equal(readKind(root), expected: "malformed")
+	removed(root)
+end 'the seed in hand is that of the last line that a newline ends, with the seeds handed over before it'
+
+test 'a tally line sums number by number and code by code, and says the counts as a run does'
+	let first = TallyLine.parsed("tally 3 1 0 1 2 0 0 0 0 0 4 1 0 0 E2:1 E10:2 joins=array,1,1")
+	let second = TallyLine.parsed("tally 5 0 2 0 0 0 0 0 0 0 1 0 0 0 E10:1 E3:7")
+	Expect.isTrue(first.isSome() and second.isSome())
+	var sum = first.unwrap()
+	sum.add(second.unwrap())
+	Expect.equal(sum.text(), expected: "tally 8 1 2 1 2 0 0 0 0 0 5 1 0 0 E2:1 E10:3 E3:7 joins=array,1,1")
+	Expect.equal(sum.countsWords(), expected: "8 accepted and clean (1 of them with a nonzero exit code, 2 ran out of steps), 11 rejected by the checker [E10:3 E2:1 E3:7], 1 failed")
+	for text in ["", "tally 1 2 3", "tally 3 1 0 1 2 0 0 0 0 0 4 1 0 x", "counts 3 1 0 1 2 0 0 0 0 0 4 1 0 0"] 'others'
+		Expect.isFalse(TallyLine.parsed(text).isSome(), message: text)
+	end 'others'
+end 'a tally line sums number by number and code by code, and says the counts as a run does'
 
 test 'two walks under one root are refused'
 	let root = scratchDirectory()
@@ -124,11 +169,3 @@ test 'two walks under one root are refused'
 	Expect.equal(walkCount(root), expected: 2)
 	removed(root)
 end 'two walks under one root are refused'
-
-// The names of the files of the scheduler lane are written by the driver.
-test 'the names of the files of the scheduler lane are the ones that its worker writes'
-	let at = try FilePath.from("../driver/fuzzlaneworker.maxon") otherwise panic("no path")
-	let source = try File.readText(at) otherwise panic("cannot read {at.path}")
-	Expect.isTrue(source.contains("\nlet begunPrefix = \"{begunPrefix}\"\n"))
-	Expect.isTrue(source.contains("\nlet endedPrefix = \"{endedPrefix}\"\n"))
-end 'the names of the files of the scheduler lane are the ones that its worker writes'

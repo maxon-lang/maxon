@@ -69,7 +69,7 @@ function margins(workflow String, jobs Jobs, mutates workflows W, mutates log L)
 			annotations.push("::error title=Lane not weighed::the lane \"{job.name}\" matches no single job of {workflow}, so its time is not weighed against a limit")
 			continue 'jobs'
 		end 'unmapped'
-		let seconds = try secondsOf(job)
+		let seconds = try secondsBetween(job.startedAt, completedAt: job.completedAt, owner: "the job {job.name}")
 		let spent = try seconds * percent otherwise throw CiFault.refused("the times of the job {job.name} are too far apart")
 		let share = spent / (limit * secondsPerMinute)
 		table = "{table}\n| {job.name} | {durationText(seconds)} | {limit}m | {share}% |"
@@ -86,12 +86,12 @@ function margins(workflow String, jobs Jobs, mutates workflows W, mutates log L)
 	if not near.isEmpty() then try log.output("{nearLimitOutput}<<{nearLimitDelimiter}\n{near}{nearLimitDelimiter}\n")
 end 'margins'
 
-// How long a completed job ran.
-function secondsOf(job Job) returns LaneSeconds throws CiFault
-	let started = try secondsAt(job.startedAt, field: "the job {job.name}'s started_at")
-	let completed = try secondsAt(job.completedAt, field: "the job {job.name}'s completed_at")
-	return try completed - started otherwise throw CiFault.refused("the times of the job {job.name} are too far apart")
-end 'secondsOf'
+// How long what `owner` names ran.
+function secondsBetween(startedAt Option with String, completedAt Option with String, owner String) returns LaneSeconds throws CiFault
+	let started = try secondsAt(startedAt, field: "{owner}'s started_at")
+	let completed = try secondsAt(completedAt, field: "{owner}'s completed_at")
+	return try completed - started otherwise throw CiFault.refused("the times of {owner} are too far apart")
+end 'secondsBetween'
 
 function secondsAt(time Option with String, field String) returns EpochSeconds throws CiFault
 	match time 'time'

@@ -53,6 +53,59 @@ type SecondRuns
 	end 'add'
 end 'SecondRuns'
 
+// Progress is what a supervisor knows of the seeds of its run beside their counts, which its walk says to a program that may end
+// the run before it has ended (fuzzwalk): those judged, those that overran and have yet to run again, and, as one starts, the
+// worker. The walk is written with the counts as they are then, into the directory where the run's workers record.
+type Progress
+	var directory as String
+	var second as SecondRuns
+	var judged as fuzzwalk.SeedSet
+	var pending as fuzzwalk.SeedSet
+
+	static function of(directory String) returns Progress
+		return Progress{directory: directory.clone(), second: SecondRuns.new(), judged: fuzzwalk.SeedSet.empty(), pending: fuzzwalk.SeedSet.empty()}
+	end 'of'
+
+	// starts writes that a worker, which records in record, is about to take the seeds from first, count of them.
+	function starts(tally FuzzTally, record String, first Count, count Count)
+		let last = try first + count - 1 otherwise panic("fuzz: the seeds pass the largest number")
+		self.writes(tally, running: Option.some(fuzzwalk.Running.make(record.clone(), first: first, last: last)))
+	end 'starts'
+
+	// notes writes what is known, no worker running.
+	function notes(tally FuzzTally)
+		self.writes(tally, running: Option.none)
+	end 'notes'
+
+	// judges takes the seeds from first to last as judged, but those yet to run again, and notes it.
+	function judges(mutates self, tally FuzzTally, first Count, last Count)
+		judged.add(first, last: last)
+		judged.removeAll(pending)
+		self.notes(tally)
+	end 'judges'
+
+	// awaits takes the seed as one to run again, which no verdict has yet.
+	function awaits(mutates self, seed Count)
+		pending.add(seed, last: seed)
+	end 'awaits'
+
+	// settles takes a seed that ran again as judged, and notes it.
+	function settles(mutates self, tally FuzzTally, seed Count)
+		pending.remove(seed, last: seed)
+		self.judges(tally, first: seed, last: seed)
+	end 'settles'
+
+	function writes(tally FuzzTally, consumes running Option with fuzzwalk.Running)
+		writeRunWalk(directory, walk: fuzzwalk.Walk.make(fuzzwalk.WalkKind.chunks, tally: tally.line(), judged: judged.clone(), pending: pending.clone(), running: running))
+	end 'writes'
+end 'Progress'
+
+// writeRunWalk writes the walk of a run into the directory. One that cannot be written leaves the walk before, which shows no
+// more judged than is.
+function writeRunWalk(directory String, walk fuzzwalk.Walk)
+	if not fuzzwalk.writeWalk(directory, walk: walk) then printError("fuzz: cannot record the walk of the run in {directory}\n")
+end 'writeRunWalk'
+
 // overrunDirectory is where the programs of a seed whose executable overran are recorded, apart from those of the seeds its
 // worker goes on to.
 function overrunDirectory(record String, seed Count) returns String
@@ -91,26 +144,28 @@ function secondRunLine(line String, overrun OverrunSeed) returns String
 end 'secondRunLine'
 
 // takeOverrun takes a seed that overran, its programs recorded in record: to be run again, and past the bound a finding.
-function takeOverrun(options FuzzOptions, consumes overrun OverrunSeed, record String, mutates tally FuzzTally, mutates second SecondRuns)
-	if second.ofChunk >= secondRunSeedsPerWorker 'bounded'
+function takeOverrun(options FuzzOptions, consumes overrun OverrunSeed, record String, mutates tally FuzzTally, mutates progress Progress)
+	if progress.second.ofChunk >= secondRunSeedsPerWorker 'bounded'
 		var from = options.clone()
 		from.record = record.clone()
 		fail(tally, options: from, seed: overrun.seed, message: "{overrun.what}, and is not run again alone, as {secondRunSeedsPerWorker} seeds of its worker overran before it")
+		progress.judged.add(overrun.seed, last: overrun.seed)
 		return
 	end 'bounded'
 	keepPrograms(options.keep, stem: "timeout{overrun.seed}", programs: recordedPrograms(record))
 	print("fuzz: seed {overrun.seed}: {overrun.what}; it runs again alone once the other seeds have run\n")
-	second.add(overrun)
+	progress.awaits(overrun.seed)
+	progress.second.add(overrun)
 end 'takeOverrun'
 
 // ranAgain runs a seed that overran again alone and adds what it came to to the tally: a finding that names both ends, or a
 // slow seed. It says whether the run could go on.
-function ranAgain(options FuzzOptions, workers W, overrun OverrunSeed, mutates tally FuzzTally) uses W returns bool where W implements ChunkWorkers
+function ranAgain(options FuzzOptions, workers W, overrun OverrunSeed, mutates tally FuzzTally, mutates progress Progress) uses W returns bool where W implements ChunkWorkers
 	let seed = overrun.seed
 	for attempt in 1 upto table.successor(secondRunsAlone) 'attempts'
 		var own = options.clone()
 		own.record = FilePath.joinedSpelling(options.record, name: "{secondRunRecordName}{seed}-{attempt}")
-		let ran = heardWorker(own, workers: workers, first: seed, count: 1, again: Option.some(overrun.clone()), tally: tally)
+		let ran = heardWorker(own, workers: workers, first: seed, count: 1, again: Option.some(overrun.clone()), tally: tally, progress: progress)
 		if not ran.isSome() then return false
 		let heard = ran.clone().unwrap()
 		if not heard.counted 'died'
@@ -118,7 +173,9 @@ function ranAgain(options FuzzOptions, workers W, overrun OverrunSeed, mutates t
 			if not inHand.isSome() then return false
 			let hand = inHand.clone().unwrap()
 			fail(tally, options: own, seed: seed, message: "{overrun.what}, and run again alone: {deathMessage(heard.run, hand: hand)}")
-			return ranRest(own, workers: workers, hand: hand, tally: tally)
+			// The seed has its verdict, whatever becomes of the parts that it has left.
+			progress.settles(tally, seed: seed)
+			return ranRest(own, workers: workers, hand: hand, tally: tally, progress: progress)
 		end 'died'
 		if heard.overruns.count() > 0 'overranAgain'
 			var from = own.clone()
@@ -143,7 +200,7 @@ end 'ranAgain'
 
 // ranRest judges the parts that a seed has left after a second run of it, which failed it, ended its worker. It says whether
 // the run could go on.
-function ranRest(options FuzzOptions, workers W, hand SeedInHand, mutates tally FuzzTally) uses W returns bool where W implements ChunkWorkers
+function ranRest(options FuzzOptions, workers W, hand fuzzwalk.InHand, mutates tally FuzzTally, mutates progress Progress) uses W returns bool where W implements ChunkWorkers
 	tally.merge(hand.countedParts)
 	let part = partAfter(hand)
 	if not part.isSome() then return true
@@ -151,6 +208,5 @@ function ranRest(options FuzzOptions, workers W, hand SeedInHand, mutates tally 
 	rest.firstPart = part
 	// A seed that has failed is never run again alone, and no lane that judges a seed in parts runs an executable, so none
 	// is taken for a second run here.
-	var second = SecondRuns.new()
-	return runChunk(rest, workers: workers, first: hand.seed, count: 1, tally: tally, second: second)
+	return runChunk(rest, workers: workers, first: hand.seed, count: 1, tally: tally, progress: progress)
 end 'ranRest'

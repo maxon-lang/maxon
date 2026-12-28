@@ -14,10 +14,6 @@
 // laneDeadlineMs ends no lane that anyone waits for: how long a lane may run is its caller's to say.
 let laneDeadlineMs = 30 * 24 * 60 * 60 * 1000 as WaitDeadlineMs
 
-let begunPrefix = "begun-"
-
-let endedPrefix = "ended-"
-
 let buildingPrefix = "building-"
 
 let unsearchedPrefix = "unsearched-"
@@ -53,13 +49,13 @@ type LaneRecord
 
 	// begins has seed in hand from here until ends, with the notice that is given where it has not passed.
 	function begins(seed Count, notice String)
-		self.write("{begunPrefix}{seed}", text: notice)
+		self.write("{fuzzwalk.begunPrefix}{seed}", text: notice)
 	end 'begins'
 
 	function ends(seed Count, run SeedRun)
 		var w = table.CacheWriter.new()
 		storeSeedRun(w, v: run)
-		let name = "{endedPrefix}{seed}"
+		let name = "{fuzzwalk.endedPrefix}{seed}"
 		try File.writeBinary(FilePath.init(self.file(name)), content: w.finish()) otherwise 'unwritten'
 			printError("fuzz: cannot record {name} in {directory}\n")
 		end 'unwritten'
@@ -67,7 +63,7 @@ type LaneRecord
 
 	// ended is what the run of seed came to, or none where none has ended. A worker that dies may leave the file cut.
 	function ended(seed Count) returns Option with SeedRun
-		let bytes = try File.readBinary(FilePath.init(self.file("{endedPrefix}{seed}"))) otherwise return Option.none
+		let bytes = try File.readBinary(FilePath.init(self.file("{fuzzwalk.endedPrefix}{seed}"))) otherwise return Option.none
 		var r = table.CacheReader.of(String.from(bytes))
 		let run = SeedRun.cacheLoad(r)
 		if r.broken or not r.atEnd() then return Option.none
@@ -104,7 +100,7 @@ type LaneRecord
 
 	// inHand are the seeds that a worker began and did not end, in their order.
 	function inHand() returns project.CountList
-		return self.seedsOf(begunPrefix).filter(function(seed Count) gives not self.ended(seed).isSome())
+		return self.seedsOf(fuzzwalk.begunPrefix).filter(function(seed Count) gives not self.ended(seed).isSome())
 	end 'inHand'
 
 	// seedsOf are the seeds of the files whose names are prefix and a seed, in their order.
@@ -203,6 +199,10 @@ end 'laneEnd'
 function supervisedLane(options FuzzOptions, workers W) uses W returns ExitCode where W implements LaneWorkers
 	if not madeRecord(options) then return fuzzFailedExitCode
 	let record = LaneRecord.at(options.record)
+	// The walk of the lane names its record, which says by the names of its files what has ended and what is in hand.
+	let last = try options.first + options.count - 1 otherwise panic("fuzz: the seeds pass the largest number")
+	let running = fuzzwalk.Running.make(options.record.clone(), first: options.first, last: last)
+	writeRunWalk(options.record, walk: fuzzwalk.Walk.make(fuzzwalk.WalkKind.lane, tally: "", judged: fuzzwalk.SeedSet.empty(), pending: fuzzwalk.SeedSet.empty(), running: Option.some(running)))
 	var unblamed = false
 	while true 'workers'
 		let ran = laneEnd(options, workers: workers, hears: false)
@@ -302,7 +302,7 @@ function blamedSeeds(options FuzzOptions, workers W, record LaneRecord, seeds pr
 			continue 'seeds'
 		end 'innocent'
 		scratch.removeEndedScratches()
-		printError(record.noticeOf(seed, prefix: begunPrefix))
+		printError(record.noticeOf(seed, prefix: fuzzwalk.begunPrefix))
 		record.ends(seed, run: SeedRun.ofLostProcess(lostProcessText("run", ended: alone)))
 		if not record.ended(seed).isSome() then return Blame.unrunnable
 		blame = Blame.blamed

@@ -1,0 +1,215 @@
+// How each red lane of an attempt ended. A lane is cut at its time only where GitHub's own record says so; every other red lane is
+// cancelled or failed, as its job's conclusion has it. A job's own programs may write an annotation too, so the words of one are
+// not believed alone: a timeout's need the times of the job or the step to reach the limit they name, and fuzzshards' title needs
+// the annotation of its exit code.
+
+let fuzzCutTitle = "fuzz cut"
+
+let fuzzFailedTitle = "fuzz failed"
+
+// The annotation of a step whose program ended with the code by which fuzzshards says that its budget cut it.
+let fuzzCutExit = "Process completed with exit code 3."
+
+let stepTimeoutStart = "The action '"
+
+let stepTimeoutMiddle = "' has timed out after "
+
+let stepTimeoutEnd = " minutes."
+
+let jobTimeoutStart = "The job has exceeded the maximum execution time of "
+
+// An annotation of the level `failure` of a job's check run.
+type CheckNote
+	let title as String
+	let message as String
+
+	static function make(consumes title String, consumes message String) returns Self
+		return Self{title: title, message: message}
+	end 'make'
+end 'CheckNote'
+
+typealias CheckNotes = Array with CheckNote
+
+function checkNotes(mutates github G, job Job) uses G returns CheckNotes throws CiFault where G implements GitHub
+	var url = ""
+	match job.checkRun 'run'
+		some(given) then url = given.clone()
+		none then throw CiFault.refused("the job {job.name} names no check run")
+	end 'run'
+	let path = try url.cutPrefix("{apiRoot}/") otherwise throw CiFault.refused("the check run of the job {job.name} is outside {apiRoot}: {url}")
+	var notes = CheckNotes.create(0)
+	for page in try github.getPages("{path}/annotations?per_page=100") 'pages'
+		for node in try elementsOf(page, node: page.root, name: "annotations") 'annotations'
+			let level = try textOf(page, node: node, name: "annotation_level")
+			if level != "failure" then continue 'annotations'
+			var title = ""
+			match consumes try optionalTextOf(page, node: node, name: "title") 'title'
+				some(text) then title = text
+				none then break
+			end 'title'
+			var message = ""
+			match consumes try optionalTextOf(page, node: node, name: "message") 'message'
+				some(text) then message = text
+				none then break
+			end 'message'
+			notes.push(CheckNote.make(title, message: message))
+		end 'annotations'
+	end 'pages'
+	return notes
+end 'checkNotes'
+
+// Whether a step or a job with these times ran at least `seconds`, which one with a time missing is not known to have.
+function ranFor(startedAt Option with String, completedAt Option with String, seconds Count) returns bool
+	let ran = try secondsBetween(startedAt, completedAt: completedAt, owner: "a lane") otherwise return false
+	let needed = try seconds as LaneSeconds otherwise return false
+	return ran >= needed
+end 'ranFor'
+
+// The seconds of a duration as GitHub writes a job's limit, such as `1h30m0s`.
+function durationSeconds(text String) returns Option with Count
+	var rest = text.clone()
+	var seconds = 0 as Count
+	var read = false
+	for unit in [("h", secondsPerHour as Count), ("m", secondsPerMinute as Count), ("s", 1 as Count)] 'units'
+		if not rest.contains(unit.0) then continue 'units'
+		let pieces = rest.split(unit.0)
+		if pieces.count() != 2 then return Option.none
+		let number = try Count.fromDigits(pieces.first().clone()) otherwise return Option.none
+		seconds = try seconds + number * unit.1 otherwise return Option.none
+		rest = pieces.last().clone()
+		read = true
+	end 'units'
+	if not read or not rest.isEmpty() then return Option.none
+	return Option.some(seconds)
+end 'durationSeconds'
+
+// What says that the step was ended at its own timeout-minutes, or that fuzzshards ended it with seeds left.
+function stepCutNote(step JobStep, notes CheckNotes) returns Option with String
+	var titledCut = false
+	var exitedCut = false
+	for note in notes 'notes'
+		if note.title == fuzzCutTitle then titledCut = true
+		if note.message == fuzzCutExit then exitedCut = true
+		let named = try note.message.cutPrefix("{stepTimeoutStart}{step.name}{stepTimeoutMiddle}") otherwise continue 'notes'
+		let number = try named.cutSuffix(stepTimeoutEnd) otherwise continue 'notes'
+		let minutes = try Count.fromDigits(number.clone()) otherwise continue 'notes'
+		let seconds = try minutes * secondsPerMinute otherwise continue 'notes'
+		if ranFor(step.startedAt, completedAt: step.completedAt, seconds: seconds) then return Option.some("its step `{step.name}` was ended after {minutes} minutes")
+	end 'notes'
+	if titledCut and exitedCut then return Option.some("fuzzshards ended it at its budget with seeds left")
+	return Option.none
+end 'stepCutNote'
+
+// What says that the job was ended at its timeout-minutes.
+function jobCutNote(job Job, notes CheckNotes) returns Option with String
+	for note in notes 'notes'
+		let limit = try note.message.cutPrefix(jobTimeoutStart) otherwise continue 'notes'
+		let seconds = durationSeconds(limit.clone())
+		if not seconds.isSome() then continue 'notes'
+		if ranFor(job.startedAt, completedAt: job.completedAt, seconds: seconds.unwrap()) then return Option.some("the job was ended at its limit of {limit}")
+	end 'notes'
+	return Option.none
+end 'jobCutNote'
+
+// What can show that a red job was cut at its time.
+union CutSign
+	// concluded is a job that GitHub itself concludes timed out.
+	concluded
+	// annotated is a job whose annotations may show it: of its one failed step, or of the job where no step failed.
+	annotated(failedStep Option with JobStep)
+	nowhere
+end 'CutSign'
+
+function cutSignOf(job Job) returns CutSign
+	if job.conclusion.holds(LaneConclusion.timedOut.rawValue) then return CutSign.concluded
+	var failed = JobSteps.create(0)
+	for step in job.steps 'steps'
+		if step.conclusion.holds(LaneConclusion.failure.rawValue) then failed.push(step.clone())
+	end 'steps'
+	if failed.count() == 1 then return CutSign.annotated(Option.some(failed.first().clone()))
+	if failed.count() == 0 and job.conclusion.holds(LaneConclusion.cancelled.rawValue) then return CutSign.annotated(Option.none)
+	return CutSign.nowhere
+end 'cutSignOf'
+
+// Why the job's annotations show that it was cut at its time, none where they do not. A `fuzz failed` one outweighs every sign of
+// a cut: a run that was also cut has its finding all the same.
+function annotatedCutOf(mutates github G, job Job, consumes failedStep Option with JobStep) uses G returns Option with String throws CiFault where G implements GitHub
+	let notes = try checkNotes(github, job: job)
+	for note in notes 'notes'
+		if note.title == fuzzFailedTitle then return Option.none
+	end 'notes'
+	match consumes failedStep 'step'
+		some(step) then return stepCutNote(step, notes: notes)
+		none then return jobCutNote(job, notes: notes)
+	end 'step'
+end 'annotatedCutOf'
+
+// A red job's lane, in the group it belongs to.
+union RedLane
+	failed(lane NamedLane)
+	cut(lane NamedLane)
+	cancelled(lane NamedLane)
+end 'RedLane'
+
+function cutLane(job Job, consumes note String) returns RedLane
+	return RedLane.cut(NamedLane.make(job.name.clone(), note: note))
+end 'cutLane'
+
+// The lane of a red job that is not known to have been cut.
+function uncutLane(job Job, consumes note String = "") returns RedLane
+	let lane = NamedLane.make(job.name.clone(), note: note)
+	if job.conclusion.holds(LaneConclusion.cancelled.rawValue) then return RedLane.cancelled(lane)
+	return RedLane.failed(lane)
+end 'uncutLane'
+
+// Which group the job's lane belongs to. `readable` turns false at the first annotations that cannot be read, which leaves the lane
+// uncut with a note, and no further lane's are asked for: a request is retried for long, and the verdict job's own time is short.
+function redLaneOf(mutates github G, job Job, mutates readable bool, mutates log L) uses G, L returns RedLane where G implements GitHub, L implements Log
+	match consumes cutSignOf(job) 'sign'
+		concluded then return cutLane(job, note: "GitHub concluded that it timed out")
+		nowhere then return uncutLane(job)
+		annotated(failedStep) then return annotatedLane(github, job: job, failedStep: failedStep, readable: readable, log: log)
+	end 'sign'
+end 'redLaneOf'
+
+function annotatedLane(mutates github G, job Job, consumes failedStep Option with JobStep, mutates readable bool, mutates log L) uses G, L returns RedLane where G implements GitHub, L implements Log
+	let unread = "whether it was cut at its time could not be read"
+	if not readable then return uncutLane(job, note: unread)
+	let why = try annotatedCutOf(github, job: job, failedStep: failedStep) otherwise (fault) 'refused'
+		log.complain("ci verdict: whether the lane \"{job.name}\" was cut at its time cannot be read: {fault.message()}")
+		readable = false
+		return uncutLane(job, note: unread)
+	end 'refused'
+	match consumes why 'why'
+		some(note) then return cutLane(job, note: note)
+		none then return uncutLane(job)
+	end 'why'
+end 'annotatedLane'
+
+// The attempt with its red lanes told apart, the failed ones first.
+function cutsApart(consumes state AttemptState, mutates github G, mutates log L) uses G, L returns AttemptState where G implements GitHub, L implements Log
+	if state.judgement.state() != CommitState.failure then return state
+	var failed = NamedLanes.create(0)
+	var cut = NamedLanes.create(0)
+	var cancelled = NamedLanes.create(0)
+	var readable = true
+	for job in state.jobs 'jobs'
+		if not job.completed then continue 'jobs'
+		match outcomeOf(job) 'outcome'
+			failed then break
+			passed or
+			unplaced or
+			unhandled then continue 'jobs'
+		end 'outcome'
+		match consumes redLaneOf(github, job: job, readable: readable, log: log) 'lane'
+			failed(lane) then failed.push(lane)
+			cut(lane) then cut.push(lane)
+			cancelled(lane) then cancelled.push(lane)
+		end 'lane'
+	end 'jobs'
+	var groups = LaneGroups.create(0)
+	if failed.count() > 0 then groups.push(LaneGroup.make(LaneKind.failed, lanes: failed))
+	if cut.count() > 0 then groups.push(LaneGroup.make(LaneKind.cut, lanes: cut))
+	if cancelled.count() > 0 then groups.push(LaneGroup.make(LaneKind.cancelled, lanes: cancelled))
+	return state.judgedAs(Judgement.red(groups))
+end 'cutsApart'

@@ -230,7 +230,7 @@ test 'a nightly whose prepare was never placed is re-run until the bound, and no
 end 'a nightly whose prepare was never placed is re-run until the bound, and not once a newer night supersedes it'
 
 test 'a red attempt and a green one have their states'
-	try Expect.equal(stateOf(StagedRun.make(), jobs: unplacedAndFailedJobs(), attempt: 1), expected: "failure\tred: gate-main (x64-linux)")
+	try Expect.equal(stateOf(StagedRun.make(), jobs: unplacedAndFailedJobs(), attempt: 1), expected: "failure\tred: failed: gate-main (x64-linux)")
 	try Expect.equal(stateOf(StagedRun.make(), jobs: greenJobs(), attempt: 1), expected: "success\tgreen")
 end 'a red attempt and a green one have their states'
 
@@ -248,19 +248,42 @@ test 'an attempt that ran no job has no verdict and is not re-run'
 	try Expect.equal(stateOf(run, jobs: noJobs(), attempt: 1), expected: "5: the attempt has no lane (its conclusion: startup_failure)")
 end 'an attempt that ran no job has no verdict and is not re-run'
 
-test 'a description is cut where GitHub cuts it'
+// Red lanes of names too long for one status.
+function manyFailedJobs() returns String
 	var jobs = StringArray.create(0)
 	for at in 0 upto 12 'jobs'
 		jobs.push(laneJson("a-lane-with-a-long-name-{at}", conclusion: "failure", runner: 1, steps: 1))
 	end 'jobs'
+	return jobsJson(jobs)
+end 'manyFailedJobs'
+
+test 'a status too short for every lane names whole ones, says how many more and where the list is'
+	let state = stateOf(StagedRun.make(), jobs: manyFailedJobs(), attempt: 1)
+	try Expect.equal(state, expected: "failure\tred: 12 failed: a-lane-with-a-long-name-0, a-lane-with-a-long-name-1 +10 more; whole list in the verdict job's summary")
+	let outcome = try reported("report", run: StagedRun.make(), jobs: manyFailedJobs(), attempt: 1)
+	var names = StringArray.create(0)
+	var listed = "## Lanes of the verdict\n\n12 failed:\n"
+	for at in 0 upto 12 'names'
+		names.push("a-lane-with-a-long-name-{at}")
+		listed = "{listed}\n- `a-lane-with-a-long-name-{at}`"
+	end 'names'
+	try Expect.equal(outcome.log.firstLine(), expected: "::error title=Red::red: failed: {names.joined(separator: ", ")}")
+	try Expect.contains(outcome.log.summaries, needle: listed)
+end 'a status too short for every lane names whole ones, says how many more and where the list is'
+
+test 'a status too short for every unplaced lane still says whether a re-run is due'
+	var jobs = StringArray.create(0)
+	for at in 0 upto 12 'jobs'
+		jobs.push(neverAcquired("a-lane-with-a-long-name-{at}"))
+	end 'jobs'
 	let state = stateOf(StagedRun.make(), jobs: jobsJson(jobs), attempt: 1)
-	try Expect.equal(state, expected: "failure\tred: a-lane-with-a-long-name-0, a-lane-with-a-long-name-1, a-lane-with-a-long-name-2, a-lane-with-a-long-name-3, a-lane-with-a-long-name-4, ")
-end 'a description is cut where GitHub cuts it'
+	try Expect.equal(state, expected: "pending\tundecided: 12 got no runner: a-lane-with-a-long-name-0 +11 more; re-run 1 of 3 is due; whole list in the verdict job's summary")
+end 'a status too short for every unplaced lane still says whether a re-run is due'
 
 test 'the jobs of every page of an attempt are read'
 	var github = fixtureRun(StagedRun.make(), attempt: 1, jobs: greenJobs())
 	github.hold("PAGES {runPath}/attempts/1/jobs?per_page=100", body: jobsJson([laneJson("gate-main (x64-windows)", conclusion: "failure", runner: 1, steps: 1)]))
-	try Expect.equal(outcomeOn(["state", "o/r", "7", "1"], github: github).text(), expected: "failure\tred: gate-main (x64-windows)")
+	try Expect.equal(outcomeOn(["state", "o/r", "7", "1"], github: github).text(), expected: "failure\tred: failed: gate-main (x64-windows)")
 end 'the jobs of every page of an attempt are read'
 
 // `report` or `publish` of attempt `attempt` of the staged run, which stops with no fault.
@@ -281,7 +304,7 @@ function expectReport(run StagedRun, jobs String, attempt Count, annotation Stri
 end 'expectReport'
 
 test 'report annotates the verdict, weighs the lanes and leaves the state as the step output'
-	try expectReport(StagedRun.make(), jobs: unplacedAndFailedJobs(), attempt: 1, annotation: "::error title=Red::red: gate-main (x64-linux)", state: "failure")
+	try expectReport(StagedRun.make(), jobs: unplacedAndFailedJobs(), attempt: 1, annotation: "::error title=Red::red: failed: gate-main (x64-linux)", state: "failure")
 	try expectReport(StagedRun.make(), jobs: unplacedJobs(), attempt: 1, annotation: "::warning title=Never placed::undecided: gate-main (arm64-macos) got no runner; re-run 1 of 3 is due", state: "pending")
 	var spent = StagedRun.make()
 	spent.latest = 4

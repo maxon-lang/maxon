@@ -243,15 +243,15 @@ test 'what a record holds of a seed is its run, and a file that was cut holds no
 	record.begins(9, notice: "seed 9\n")
 	record.ends(8, run: SeedRun.ofLostProcess("two\nlines"))
 	record.ends(9, run: SeedRun.waiting())
-	let whole = try File.readBinary(FilePath.init(record.file("{endedPrefix}8"))) otherwise panic("fuzz scheduler: the end of seed 8 cannot be read")
+	let whole = try File.readBinary(FilePath.init(record.file("{fuzzwalk.endedPrefix}8"))) otherwise panic("fuzz scheduler: the end of seed 8 cannot be read")
 	Expect.equal(record.ended(8).unwrap().ended, expected: "two\nlines")
 	Expect.equal(seedsText(record.inHand()), expected: "seed 7")
 	for length in 0 upto whole.count() 'cuts'
-		try File.writeBinary(FilePath.init(record.file("{endedPrefix}8")), content: whole.slice(0, endIndex: length)) otherwise panic("fuzz scheduler: the end of seed 8 cannot be cut")
+		try File.writeBinary(FilePath.init(record.file("{fuzzwalk.endedPrefix}8")), content: whole.slice(0, endIndex: length)) otherwise panic("fuzz scheduler: the end of seed 8 cannot be cut")
 		Expect.isTrue(not record.ended(8).isSome(), message: "a record cut to {length} bytes")
 	end 'cuts'
 	Expect.equal(seedsText(record.inHand()), expected: "seeds 7 and 8")
-	Expect.equal(record.noticeOf(7, prefix: begunPrefix), expected: "seed 7\n")
+	Expect.equal(record.noticeOf(7, prefix: fuzzwalk.begunPrefix), expected: "seed 7\n")
 	removeKept(record.directory)
 	process.ended()
 end 'what a record holds of a seed is its run, and a file that was cut holds none'
@@ -344,3 +344,39 @@ test 'a harness whose build ends the process of the lane fails by its name, no s
 		Expect.contains(told, needle: "\nred: {failed} runs, {failed} failures, ", message: told)
 	end 'plants'
 end 'a harness whose build ends the process of the lane fails by its name, no seed of it runs, and the other harnesses are searched'
+
+// NotingLane stands for a worker of the lane that ends two seeds of the three it has begun, and then the lane, noting what the
+// walk of the run shows before it gives the lane's end.
+type NotingLane implements LaneWorkers
+	var said as String
+
+	static function at(said String) returns NotingLane
+		return NotingLane{said: said.clone()}
+	end 'at'
+
+	function ranLane(options FuzzOptions, hears bool) returns LaneEnd throws WorkerRefusal
+		let record = LaneRecord.at(options.record)
+		for seed in 1 upto 4 'seeds'
+			record.begins(seed, notice: "")
+			if seed < 3 then record.ends(seed, run: SeedRun.ofLostProcess("planted"))
+		end 'seeds'
+		keepFile(FilePath.joinedSpelling(said, name: "walk"), text: walkSays(options.record, last: 8))
+		record.finishes(0)
+		return LaneEnd.make(TerminationStatus.exited(0), said: "")
+	end 'ranLane'
+end 'NotingLane'
+
+test 'the walk of the scheduler lane shows the seeds that its record says have ended, and those begun in hand'
+	var process = TestProcess.start()
+	var options = FuzzOptions.new(process.options(checkoutHome()))
+	options.lane = FuzzLane.scheduler
+	options.record = recordDirectory("lane-walk")
+	options.count = 8
+	let said = recordDirectory("lane-walk-said")
+	_ = supervisedLane(options, workers: NotingLane.at(said))
+	let noted = keptText(said, name: "walk")
+	removeKept(options.record)
+	removeKept(said)
+	process.ended()
+	if noted != "judged 1-2; again ; in hand 3" then panic("fuzz scheduler: the walk showed {noted}")
+end 'the walk of the scheduler lane shows the seeds that its record says have ended, and those begun in hand'

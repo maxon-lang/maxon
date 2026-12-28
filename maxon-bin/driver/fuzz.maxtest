@@ -1198,7 +1198,7 @@ test 'what is recorded of a seed is what its lane compiled, its variants beside 
 	let library = checkoutLibrary(options)
 	let libraries = prepareFixLibraries(knownTargetFlags(), programs: 1, given: options.base)
 	let seed = needlessTrySeed(options, library: library)
-	let written = writtenAndRecorded(options, seed: seed, library: library, counted: FuzzTally.new())
+	let written = writtenAndRecorded(options, seed: seed, library: library, counted: FuzzTally.new(), handed: fuzzwalk.SeedSet.empty())
 	let judged = judgedProgram(options, program: written.program.clone(), libraries: libraries, runs: false)
 	let numbered = namedSeed(options.record)
 	if not numbered.isSome() or numbered.unwrap() != seed then panic("fuzz: the record does not name seed {seed}")
@@ -1229,7 +1229,7 @@ test 'what is recorded of a seed is what its lane compiled, its variants beside 
 	// A record loses what it holds of a seed when the next one starts, and nothing else of its directory.
 	let foreign = FilePath.joinedSpelling(options.record, name: "notes.txt")
 	keepFile(foreign, text: "")
-	recordSeed(options.record, seed: seed + 1, counted: FuzzTally.new())
+	recordSeed(options.record, seed: seed + 1, counted: FuzzTally.new(), handed: fuzzwalk.SeedSet.empty())
 	if recordedPrograms(options.record).count() != 0 then panic("fuzz: a seed's record starts with programs of the one before")
 	if not project.readTextFile(foreign).isSome() or not project.readTextFile(other).isSome() then panic("fuzz: a file that is no program of a seed is removed")
 	removeKept(options.record)
@@ -1331,10 +1331,10 @@ type PlantedWorkers implements ChunkWorkers
 		let last = try first + count otherwise panic("fuzz: the seeds pass the largest number")
 		for seed in first upto last 'seeds'
 			if seed == unwritten 'unwritten'
-				recordSeed(options.record, seed: seed, counted: tally)
+				recordSeed(options.record, seed: seed, counted: tally, handed: fuzzwalk.SeedSet.empty())
 				return try plantedRun(options.record, count: count, arguments: ["-zzz"], limits: plantedLimits())
 			end 'unwritten'
-			_ = writtenAndRecorded(options, seed: seed, library: library, counted: tally)
+			_ = writtenAndRecorded(options, seed: seed, library: library, counted: tally, handed: fuzzwalk.SeedSet.empty())
 			if seed == hangs or (seed == starves and count > 1) then return try plantedRun(options.record, count: count, arguments: sleepingFor(hungSeconds), limits: plantedLimits())
 			if seed == dies then return try plantedRun(options.record, count: count, arguments: ["-zzz"], limits: plantedLimits())
 			// The race of a watch and a worker that moves on, which no run of a real one can be made to meet.
@@ -1354,7 +1354,7 @@ type LingeringWorkers implements ChunkWorkers
 	end 'of'
 
 	function ranWorker(options FuzzOptions, first Count, count Count) returns WorkerRun throws WorkerRefusal
-		recordSeed(options.record, seed: try first + count - 1 otherwise panic("fuzz: the seeds pass the largest number"), counted: FuzzTally.new())
+		recordSeed(options.record, seed: try first + count - 1 otherwise panic("fuzz: the seeds pass the largest number"), counted: FuzzTally.new(), handed: fuzzwalk.SeedSet.empty())
 		var run = try plantedRun(options.record, count: count, arguments: sleepingFor(seconds), limits: plantedLimits())
 		run.output = countsOf(count)
 		return run
@@ -1415,13 +1415,13 @@ type PlantedMutantWorkers implements ChunkWorkers
 		var tally = FuzzTally.new()
 		let last = try first + count otherwise panic("fuzz: the seeds pass the largest number")
 		for seed in first upto last 'seeds'
-			recordSeed(options.record, seed: seed, counted: tally)
+			recordSeed(options.record, seed: seed, counted: tally, handed: fuzzwalk.SeedSet.empty())
 			let firstPart = options.firstPart.clone() if seed == first else Option.none as Option with Count
 			var one = FuzzTally.new()
 			for number in 1 upto table.successor(plantedMutants) 'mutants'
 				keepProgram(options.record, stem: "{recordedStem}{variantMark}{number}", program: fuzz.GeneratedProgram.oneFile(exitingProgram(number)))
 				if firstPart.isSome() and number < firstPart.clone().unwrap() then continue 'mutants'
-				recordPart(options.record, seed: seed, part: SeedPart.make(number, name: "mutant {number}"), counted: tally, countedParts: one)
+				recordPart(options.record, seed: seed, part: fuzzwalk.Part.make(number, name: "mutant {number}"), counted: tally, countedParts: one, handed: fuzzwalk.SeedSet.empty())
 				if seed == plantedMutantSeed and dies.contains(number) then return try plantedRun(options.record, count: count, arguments: ["-zzz"], limits: plantedLimits())
 				if seed == plantedMutantSeed and hangs.contains(number) then return try plantedRun(options.record, count: count, arguments: sleepingFor(hungSeconds), limits: plantedLimits())
 				one.judged.units = table.successor(one.judged.units)
@@ -1443,25 +1443,28 @@ function keptVariants(dir String) returns Count
 end 'keptVariants'
 
 // PlantedSeeds is a run of the seeds 1 to count of a lane over planted workers: its tally, the code its summary ends it with,
-// and the directory it kept programs in.
+// the directory it kept programs in and what its walk showed after its last seed. record is the directory its workers record
+// in, or empty for one of the run's own.
 type PlantedSeeds
 	export var tally as FuzzTally
 	export var exit as ExitCode
 	export var kept as String
+	export var walked as String
 
-	static function through(workers W, count Count, lane FuzzLane = FuzzLane.standard) uses W returns PlantedSeeds where W implements ChunkWorkers
+	static function through(workers W, count Count, lane FuzzLane = FuzzLane.standard, record String = "") uses W returns PlantedSeeds where W implements ChunkWorkers
 		var process = TestProcess.start()
 		var options = FuzzOptions.new(process.options(checkoutHome()))
 		options.lane = lane
-		options.record = recordDirectory("overrun-record")
+		options.record = recordDirectory("overrun-record") if record == "" else record.clone()
 		options.keep = recordDirectory("overrun-kept")
 		options.count = count
 		var tally = FuzzTally.new()
 		if not ranSeeds(options, workers: workers, tally: tally) then panic("fuzz: the run was given up")
 		let exit = fuzzSummary(tally, options: options)
+		let walked = walkSays(options.record, last: count)
 		removeKept(options.record)
 		process.ended()
-		return PlantedSeeds{tally: tally, exit: exit, kept: options.keep.clone()}
+		return PlantedSeeds{tally: tally, exit: exit, kept: options.keep.clone(), walked: walked}
 	end 'through'
 
 	function has(name String) returns bool
@@ -1550,7 +1553,7 @@ type OverrunningWorkers implements ChunkWorkers
 		var output = ""
 		let past = try first + count otherwise panic("fuzz: the seeds pass the largest number")
 		for seed in first upto past 'seeds'
-			_ = writtenAndRecorded(options, seed: seed, library: library, counted: tally)
+			_ = writtenAndRecorded(options, seed: seed, library: library, counted: tally, handed: fuzzwalk.SeedSet.empty())
 			var one = FuzzTally.ofSeed(tally.failures)
 			if seed == dies then return WorkerRun.ofExit(output.clone(), said: "planted death")
 			if seed >= lowest and seed <= highest and count >= leastCount 'overruns'
@@ -1636,8 +1639,8 @@ test 'a worker that gives its counts and does not exit fails the run and no seed
 	options.record = recordDirectory("lingering-record")
 	options.count = 2
 	var tally = FuzzTally.new()
-	var second = SecondRuns.new()
-	if not runChunk(options, workers: LingeringWorkers.of(hungSeconds), first: 1, count: 2, tally: tally, second: second) then panic("fuzz: the chunk was given up")
+	var progress = Progress.of(options.record)
+	if not runChunk(options, workers: LingeringWorkers.of(hungSeconds), first: 1, count: 2, tally: tally, progress: progress) then panic("fuzz: the chunk was given up")
 	if tally.failures != 0 or tally.accepted != 2 or tally.unexited != 1 then panic("fuzz: {tally.failures} seeds failed, {tally.accepted} ran and {tally.unexited} workers did not exit, of 0, 2 and 1")
 	if fuzzSummary(tally, options: options) == 0 then panic("fuzz: a run whose worker did not exit passes")
 	removeKept(options.record)
@@ -1658,14 +1661,14 @@ let aliveSeedsEnd = 9 as Count
 function namesSeeds(record String) returns Count
 	for seed in 2 upto aliveSeedsEnd 'seeds'
 		sleep(aliveStepMs as Milliseconds)
-		recordSeed(record, seed: seed, counted: FuzzTally.new())
+		recordSeed(record, seed: seed, counted: FuzzTally.new(), handed: fuzzwalk.SeedSet.empty())
 	end 'seeds'
 	return aliveSeedsEnd
 end 'namesSeeds'
 
 test 'a worker that goes on naming seeds runs past the limit of one'
 	let record = recordDirectory("record-alive")
-	recordSeed(record, seed: 1, counted: FuzzTally.new())
+	recordSeed(record, seed: 1, counted: FuzzTally.new(), handed: fuzzwalk.SeedSet.empty())
 	let naming = async namesSeeds(record)
 	let started = Clock.nowMs()
 	let run = try plantedRun(record, count: aliveSeedsEnd, arguments: sleepingFor(aliveRunSeconds), limits: WorkerLimits.of(plantedSetupLimitMs, seedMs: aliveLimitMs)) otherwise panic("fuzz: the sleeper cannot be run")
@@ -1696,7 +1699,7 @@ test 'a worker records in no directory that its run did not make for it'
 	let dir = recordDirectory("record-unmade")
 	let name = "{recordedStem}/{mainFileName}"
 	keepFile(FilePath.joinedSpelling(dir, name: name), text: "theirs")
-	let code = try fuzzCommand(["fuzz", "{commandline.fuzzWorkerFlag}{dir}", "{commandline.fuzzCountFlag}1"], given: given) otherwise panic("fuzz: the command's output cannot be written")
+	let code = fuzzCommand(["fuzz", "{commandline.fuzzWorkerFlag}{dir}", "{commandline.fuzzCountFlag}1"], given: given)
 	if code != commandline.refusedExitCodeOf(commandline.fuzzCommandName) then panic("fuzz: a worker ran in a directory that no run made for it, and ended {code}")
 	if keptText(dir, name: name) != "theirs" then panic("fuzz: a worker changed a file of a directory that no run made for it")
 	removeKept(dir)
@@ -1706,7 +1709,7 @@ end 'a worker records in no directory that its run did not make for it'
 test 'the record of a program of several files is read back file by file, its main file first'
 	let record = recordDirectory("record-modules")
 	let programs = modulesPrograms(fuzz.generateModules(7))
-	recordSeed(record, seed: 7, counted: FuzzTally.new())
+	recordSeed(record, seed: 7, counted: FuzzTally.new(), handed: fuzzwalk.SeedSet.empty())
 	keepPrograms(record, stem: recordedStem, programs: programs.formPrograms())
 	let written = programs.formPrograms()
 	let read = recordedPrograms(record)
@@ -1732,10 +1735,10 @@ test 'a record whose last line was cut as it was written holds the seed and the 
 	let record = recordDirectory("record-cut")
 	var counted = FuzzTally.new()
 	counted.accepted = 2
-	recordSeed(record, seed: 3, counted: counted)
-	let path = try FilePath.from(FilePath.joinedSpelling(record, name: recordedHandName)) otherwise panic("fuzz: {record} holds no paths")
+	recordSeed(record, seed: 3, counted: counted, handed: fuzzwalk.SeedSet.empty())
+	let path = try FilePath.from(FilePath.joinedSpelling(record, name: fuzzwalk.inHandFileName)) otherwise panic("fuzz: {record} holds no paths")
 	var writer = try FileWriter.openAppend(path) otherwise panic("fuzz: the record cannot be opened")
-	try writer.writeAllText("4{handMark}{counted.line()}") otherwise panic("fuzz: the record cannot be written")
+	try writer.writeAllText("4{fuzzwalk.handMark}{counted.line()}") otherwise panic("fuzz: the record cannot be written")
 	let hand = recordedSeed(record)
 	if not hand.isSome() or hand.clone().unwrap().seed != 3 or hand.clone().unwrap().counted != counted.line() then panic("fuzz: a cut line is read as the seed in hand")
 	removeKept(record)
@@ -1761,3 +1764,125 @@ test 'the program that ends in a panic stands beside the main program, which has
 	if found != 1 then panic("fuzz: seed {partedSeed} has {found} programs that end in a panic beside it")
 	process.ended()
 end 'the program that ends in a panic stands beside the main program, which has none of it, and ends with no other fault'
+
+// walkSays is what a program that ended the run of the walk below root there would read of the seeds from 1 to last: those
+// judged, those to be run again alone and those in hand.
+function walkSays(root String, last Count) returns String
+	return match consumes fuzzwalk.readRecord(root, first: 1, last: last) 'record'
+		read(shown) gives shownWords(shown)
+		absent gives "no walk"
+		several gives "several walks"
+	end 'record'
+end 'walkSays'
+
+function shownWords(shown fuzzwalk.Shown) returns String
+	var held = ""
+	for seed in shown.inHand 'held'
+		held = "{held} {seed.seed}"
+		if seed.part.isSome() 'part'
+			let part = seed.part.clone().unwrap()
+			held = "{held} at {part.number} ({part.name})"
+		end 'part'
+	end 'held'
+	return "judged {shown.judged.text()}; again {shown.overran.text()}; in hand{held}"
+end 'shownWords'
+
+// WalkedWorkers stand for workers that run their seeds as a worker does and note, in the keep directory, what the walk of the
+// run below root shows as each starts and as each comes to the seed dies, which it ends with in hand. The executable of the seed
+// overruns runs past its deadline in a worker that has other seeds to run.
+type WalkedWorkers implements ChunkWorkers
+	var library as String
+	var root as String
+	var overruns as Count
+	var dies as Count
+
+	static function of(library String, root String, overruns Count, dies Count) returns WalkedWorkers
+		return WalkedWorkers{library: library.clone(), root: root.clone(), overruns: overruns, dies: dies}
+	end 'of'
+
+	function ranWorker(options FuzzOptions, first Count, count Count) returns WorkerRun throws WorkerRefusal
+		noteStart(options, line: "start {first}: {walkSays(root, last: walkedSeeds)}")
+		var tally = FuzzTally.new()
+		var output = ""
+		var handed = fuzzwalk.SeedSet.empty()
+		let past = try first + count otherwise panic("fuzz: the seeds pass the largest number")
+		for seed in first upto past 'seeds'
+			_ = writtenAndRecorded(options, seed: seed, library: library, counted: tally, handed: handed)
+			var one = FuzzTally.ofSeed(tally.failures)
+			if seed == dies 'dies'
+				noteStart(options, line: "at {seed}: {walkSays(root, last: walkedSeeds)}")
+				return WorkerRun.ofExit(output.clone(), said: "planted death")
+			end 'dies'
+			if seed == overruns and count > 1 'overruns'
+				_ = one.executableOverran("planted: timed out")
+			end 'overruns' else 'clean'
+				one.accepted = 1
+			end 'clean'
+			let handOver = settledSeed(options, seed: seed, one: one, tally: tally)
+			if handOver != "" then handed.add(seed, last: seed)
+			output = "{output}{handOver}"
+		end 'seeds'
+		return WorkerRun.ofExit("{output}{tally.line()}\n", said: "")
+	end 'ranWorker'
+end 'WalkedWorkers'
+
+// walkedSeeds is how many seeds the runs of the walk's tests have.
+let walkedSeeds = 9 as Count
+
+test 'the walk shows at every start of a worker what was judged and what is to run again, and a seed in hand is left'
+	let root = recordDirectory("walk-record")
+	let run = PlantedSeeds.through(WalkedWorkers.of(standardLibrary(), root: root, overruns: 2, dies: 5), count: walkedSeeds, record: root)
+	let noted = keptText(run.kept, name: startsName)
+	// Seed 2 overran and is left until its three runs alone have ended. Seed 5 ended its worker, which judged it failed.
+	let alone = "start 2: judged 1, 3-9; again 2; in hand\n"
+	let wanted = "start 1: judged ; again ; in hand\nat 5: judged 1, 3-4; again 2; in hand 5\nstart 6: judged 1, 3-5; again 2; in hand\n{alone}{alone}{alone}"
+	if noted != wanted then panic("fuzz: the walk showed\n{noted}")
+	// After the last chunk and the runs alone, every seed is judged, whatever the run does before it ends, and its finding is
+	// kept.
+	if run.walked != "judged 1-9; again ; in hand" then panic("fuzz: after the last seed the walk shows {run.walked}")
+	if not run.has("seed5.maxon") then panic("fuzz: the program of the failed seed is not kept")
+	removeKept(run.kept)
+end 'the walk shows at every start of a worker what was judged and what is to run again, and a seed in hand is left'
+
+// PartedWalkWorkers stand for workers of a lane that judges in parts: the first ends at the third part of seed 2, after noting
+// what the walk shows then, and the one that goes on notes it as it starts.
+type PartedWalkWorkers implements ChunkWorkers
+	var root as String
+
+	static function of(root String) returns PartedWalkWorkers
+		return PartedWalkWorkers{root: root.clone()}
+	end 'of'
+
+	function ranWorker(options FuzzOptions, first Count, count Count) returns WorkerRun throws WorkerRefusal
+		var tally = FuzzTally.new()
+		if options.firstPart.isSome() 'goesOn'
+			noteStart(options, line: "start {first}: {walkSays(root, last: walkedSeeds)}")
+			tally.accepted = try count - 1 otherwise panic("fuzz: a worker of no seed")
+			return WorkerRun.ofExit("{tally.line()}\n", said: "")
+		end 'goesOn'
+		recordSeed(options.record, seed: 1, counted: tally, handed: fuzzwalk.SeedSet.empty())
+		tally.accepted = 1
+		recordSeed(options.record, seed: 2, counted: tally, handed: fuzzwalk.SeedSet.empty())
+		var parts = FuzzTally.new()
+		for number in 1 upto 4 'parts'
+			recordPart(options.record, seed: 2, part: fuzzwalk.Part.make(number, name: "mutant {number}"), counted: tally, countedParts: parts, handed: fuzzwalk.SeedSet.empty())
+			parts.judged.units = table.successor(parts.judged.units)
+		end 'parts'
+		noteStart(options, line: "at 2: {walkSays(root, last: walkedSeeds)}")
+		return WorkerRun.ofExit("", said: "planted death")
+	end 'ranWorker'
+end 'PartedWalkWorkers'
+
+test 'a seed judged in parts is in hand with its part, and judged once a part of it has ended its worker'
+	let root = recordDirectory("walk-parts")
+	let run = PlantedSeeds.through(PartedWalkWorkers.of(root), count: walkedSeeds, lane: FuzzLane.mutants, record: root)
+	let noted = keptText(run.kept, name: startsName)
+	if noted != "at 2: judged 1; again ; in hand 2 at 3 (mutant 3)\nstart 2: judged 1-2; again ; in hand\n" then panic("fuzz: the walk showed\n{noted}")
+	if run.walked != "judged 1-9; again ; in hand" then panic("fuzz: after the last seed the walk shows {run.walked}")
+	removeKept(run.kept)
+end 'a seed judged in parts is in hand with its part, and judged once a part of it has ended its worker'
+
+test 'a fuzz command line that is refused is no run that judged its seeds, and exits otherwise than a run with a failed seed'
+	let code = commandline.refusedExitCodeOf(commandline.fuzzCommandName)
+	if code == diagnosticsExitCode or code != fuzzFailedExitCode then panic("fuzz: a refused command line exits {code}, which a failed seed or a pass would")
+end 'a fuzz command line that is refused is no run that judged its seeds, and exits otherwise than a run with a failed seed'

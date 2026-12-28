@@ -55,12 +55,9 @@ let minProgramsForAcceptedShare = 100 as Count
 
 let minAcceptedDivisor = 10 as Count
 
-// The line of counts reads `<count> programs: <accepted> accepted and clean (...), ..., <failures> failed`.
-let countedMark = " programs: "
-
-let acceptedMark = " accepted and clean"
-
-let noneFailedEnd = ", 0 failed"
+// The line of counts reads `<count> programs: <accepted> accepted and clean (...), ..., <failures> failed`, with the marks
+// that fuzz writes it with (walk.TallyLine.countsWords); noneFailedCount stands before the last of them where none failed.
+let noneFailedCount = ", 0"
 
 // Each rule over a whole run's shares says its failure in a line that begins as one of these.
 function shareRefusals() returns StringArray
@@ -389,7 +386,6 @@ type Judgement
 	// words is what a cut run judged and left, in words; verdict is what stands between the two.
 	function words(total Count, verdict String) returns String
 		if shareUnjudged and left.count == 0 then return "every seed judged by its shard; the share over the whole range not judged"
-		if left.unknown then return "at least {judged} of {total} seeds known judged, {verdict}{left.count} left or not known to be judged"
 		return "{judged} of {total} seeds judged, {verdict}{left.count} left"
 	end 'words'
 end 'Judgement'
@@ -474,8 +470,7 @@ end 'writeLeft'
 function reportLeft(judgement Judgement, mutates report Report)
 	let left = judgement.left.clone()
 	if left.count > 0 'left'
-		let unknown = " or not known to be judged" if left.unknown else ""
-		report.say("fuzzshards: seeds left{unknown}: {left.ranges.joined(separator: ", ")} ({left.count} seeds)")
+		report.say("fuzzshards: seeds left: {left.ranges.joined(separator: ", ")} ({left.count} seeds)")
 		for mark in left.marks 'marks'
 			report.say("   {mark}")
 		end 'marks'
@@ -614,9 +609,9 @@ end 'fuzzArguments'
 // acceptedIn is how many programs a log's line of counts says were accepted and clean, or none in a log that has no such line.
 function acceptedIn(log String) returns Option with Count
 	for line in log.lines() 'lines'
-		let halves = line.split(countedMark)
+		let halves = line.split(walk.countedMark)
 		if halves.count() != 2 then continue 'lines'
-		let figures = halves.get(1).split(acceptedMark)
+		let figures = halves.get(1).split(walk.acceptedMark)
 		if figures.count() != 2 then continue 'lines'
 		let accepted = try Count.fromDigits(figures.get(0)) otherwise continue 'lines'
 		return Option.some(accepted)
@@ -648,7 +643,7 @@ function failedByShareAlone(log String) returns bool
 	var share = false
 	for line in log.lines() 'lines'
 		if line.startsWith(workerFaultMark) or seedOfLine(line).isSome() then return false
-		if line.contains(countedMark) and line.endsWith(noneFailedEnd) then noneFailed = true
+		if line.contains(walk.countedMark) and line.endsWith("{noneFailedCount}{walk.failedMark}") then noneFailed = true
 		for refusal in shareRefusals() 'refusals'
 			if line.startsWith(refusal) then share = true
 		end 'refusals'

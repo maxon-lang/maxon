@@ -1,0 +1,150 @@
+// The lanes a verdict names, by what they did: its line, whole and as a commit status holds it, and its whole list.
+
+// What the lanes of a group did, in the words that the line and the list count them by. A `red` one is not told apart by how it
+// ended.
+enum LaneKind
+	red = "lanes"
+	failed = "failed"
+	cut = "cut at time limit"
+	cancelled = "cancelled"
+	absent = "did not run"
+	unplaced = "got no runner"
+end 'LaneKind'
+
+// A lane a verdict names. `note` is what the list says after the name, empty where it says nothing.
+type NamedLane
+	let name as String
+	let note as String
+
+	static function make(consumes name String, consumes note String = "") returns Self
+		return Self{name: name, note: note}
+	end 'make'
+end 'NamedLane'
+
+typealias NamedLanes = Array with NamedLane
+
+type LaneGroup
+	let kind as LaneKind
+	let lanes as NamedLanes
+
+	static function make(kind LaneKind, consumes lanes NamedLanes) returns Self
+		return Self{kind: kind, lanes: lanes}
+	end 'make'
+
+	static function named(kind LaneKind, names StringArray) returns Self
+		var lanes = NamedLanes.create(0)
+		for name in names 'names'
+			lanes.push(NamedLane.make(name.clone()))
+		end 'names'
+		return Self{kind: kind, lanes: lanes}
+	end 'named'
+
+	// The names of the first `most` lanes.
+	function names(most Count) returns String
+		var names = StringArray.create(0)
+		for lane in self.lanes 'lanes'
+			if names.count() == most then break 'lanes'
+			names.push(lane.name.clone())
+		end 'lanes'
+		return names.joined(separator: ", ")
+	end 'names'
+
+	// The group with every lane named.
+	function whole() returns String
+		let names = self.names(self.lanes.count())
+		return match self.kind 'kind'
+			red gives names
+			failed or
+			cut or
+			cancelled or
+			absent gives "{self.kind.rawValue}: {names}"
+			unplaced gives "{names} {self.kind.rawValue}"
+		end 'kind'
+	end 'whole'
+
+	function counting() returns String
+		return "{self.lanes.count()} {self.kind.rawValue}"
+	end 'counting'
+
+	// The group as its count, with its first `shown` lanes named.
+	function counted(shown Count) returns String
+		let count = self.lanes.count()
+		if shown == 0 then return self.counting()
+		let named = "{self.counting()}: {self.names(shown)}"
+		if shown == count then return named
+		let rest = try count - shown otherwise panic("LaneGroup.counted: more lanes shown than there are")
+		return "{named} +{rest} more"
+	end 'counted'
+end 'LaneGroup'
+
+typealias LaneGroups = Array with LaneGroup
+
+typealias ShownLanes = Array with Count
+
+let wholeListPlace = "whole list in the verdict job's summary"
+
+// A verdict's line: its opening, its groups of lanes and its ending.
+type VerdictLine
+	let opening as String
+	let groups as LaneGroups
+	let ending as String
+
+	static function make(consumes opening String, consumes groups LaneGroups = LaneGroups.create(0), consumes ending String = "") returns Self
+		return Self{opening: opening, groups: groups, ending: ending}
+	end 'make'
+
+	function full() returns String
+		var parts = StringArray.create(0)
+		for group in self.groups 'groups'
+			parts.push(group.whole())
+		end 'groups'
+		return "{self.opening}{parts.joined(separator: "; ")}{self.ending}"
+	end 'full'
+
+	// The line in at most `limit` bytes: the full one where it fits, and otherwise one that counts every group's lanes, names as
+	// many whole names as fit, taking the groups in turn, and says where the rest are.
+	function fitted(limit Count) returns String
+		let whole = self.full()
+		if whole.byteLength() <= limit then return whole
+		var shown = ShownLanes.create(0)
+		for _ in self.groups 'groups'
+			shown.push(0)
+		end 'groups'
+		var grew = true
+		while grew 'rounds'
+			grew = false
+			for (at, group) in self.groups.enumerated() 'groups'
+				let named = try shown.get(at) otherwise panic("VerdictLine.fitted: a count for each group")
+				if named == group.lanes.count() then continue 'groups'
+				var longer = shown.clone()
+				let one = try named + 1 otherwise panic("VerdictLine.fitted: a lane past the most")
+				try longer.set(at, value: one) otherwise panic("VerdictLine.fitted: a count for each group")
+				if self.short(longer).byteLength() > limit then continue 'groups'
+				shown = longer
+				grew = true
+			end 'groups'
+		end 'rounds'
+		return self.short(shown)
+	end 'fitted'
+
+	function short(shown ShownLanes) returns String
+		var parts = StringArray.create(0)
+		for (at, group) in self.groups.enumerated() 'groups'
+			parts.push(group.counted(try shown.get(at) otherwise panic("VerdictLine.short: a count for each group")))
+		end 'groups'
+		return "{self.opening}{parts.joined(separator: "; ")}{self.ending}; {wholeListPlace}"
+	end 'short'
+end 'VerdictLine'
+
+// Every lane of the groups, in Markdown.
+function laneList(groups LaneGroups) returns String
+	var list = "## Lanes of the verdict"
+	for group in groups 'groups'
+		list = "{list}\n\n{group.counting()}:\n"
+		for lane in group.lanes 'lanes'
+			let note = "" if lane.note.isEmpty() else ": {lane.note}"
+			list = "{list}\n- `{lane.name}`{note}"
+		end 'lanes'
+	end 'groups'
+	return list
+end 'laneList'

@@ -62,14 +62,6 @@ type Account
 		return rest
 	end 'left'
 
-	function recorded() returns bool
-		return match record 'walk'
-			read gives true
-			absent or
-			several gives false
-		end 'walk'
-	end 'recorded'
-
 	function how() returns String
 		return match ending 'end'
 			exited(status) gives status.description()
@@ -138,8 +130,8 @@ end 'seedOfNotice'
 function reportRecord(account Account, mutates report Report)
 	let number = account.shard.number
 	match account.record 'walk'
-		absent then report.say("fuzzshards: shard {number} wrote no record of its walk: its seeds are not known to be judged")
-		several(paths) then report.say("fuzzshards: shard {number} left walks at {paths.joined(separator: " and ")}, where a run writes one, so none is read: its seeds are not known to be judged")
+		absent then report.say("fuzzshards: shard {number} was cut before it wrote the record of its walk: its seeds are left")
+		several(paths) then report.say("fuzzshards: shard {number} left walks at {paths.joined(separator: " and ")}, where a run writes one, so none is read: its seeds are left")
 		read(shown) then reportShown(account, shown: shown, report: report)
 	end 'walk'
 end 'reportRecord'
@@ -153,27 +145,37 @@ function reportShown(account Account, shown walk.Shown, mutates report Report)
 end 'reportShown'
 
 function reportCounts(account Account, shown walk.Shown, mutates report Report)
-	report.say("   judged {account.judged.count()} of its {account.shard.count} seeds: {account.judged.text()}")
-	report.say("   its supervisor's counts: {shown.tally}")
-	for held in shown.inHand 'held'
-		if shown.workerTally.isSome() then report.say("   its worker's counts before seed {held.seed}: {shown.workerTally.clone().unwrap()}")
-	end 'held'
+	var judged = "   judged {account.judged.count()} of its {account.shard.count} seeds"
+	if account.judged.count() > 0 then judged = "{judged}: {account.judged.text()}"
+	report.say(judged)
+	report.say("   its counts so far: {countedSoFar(shown).countsWords()}")
 end 'reportCounts'
 
+// countedSoFar is the counts of the seeds that the run had counted: its supervisor's, and those of the worker that ran.
+function countedSoFar(shown walk.Shown) returns walk.TallyLine
+	var counted = walk.TallyLine.empty()
+	addCounts(shown.tally, sum: counted)
+	if shown.workerTally.isSome() then addCounts(shown.workerTally.clone().unwrap(), sum: counted)
+	return counted
+end 'countedSoFar'
+
+function addCounts(text String, mutates sum walk.TallyLine)
+	let line = walk.TallyLine.parsed(text)
+	if line.isSome() then sum.add(line.unwrap())
+end 'addCounts'
+
 // Left is what the cut shards of a run left: the ranges of each shard in turn, never merged across two, which have other hash
-// pins; how many seeds they are; whether some are only not known to be judged; and the commands that run them.
+// pins; how many seeds they are; what is said of those that were in hand or had overrun; and the commands that run them.
 type Left
 	var ranges as StringArray
 	var count as Count
-	var unknown as bool
 	var marks as StringArray
 	var commands as StringArray
 
 	static function of(accounts Accounts, compiler String, flags StringArray) returns Self
-		var left = Self{ranges: StringArray.create(0), count: 0, unknown: false, marks: StringArray.create(0), commands: StringArray.create(0)}
+		var left = Self{ranges: StringArray.create(0), count: 0, marks: StringArray.create(0), commands: StringArray.create(0)}
 		for account in accounts 'shards'
 			if not account.isCut() then continue 'shards'
-			if not account.recorded() then left.unknown = true
 			let rest = account.left()
 			left.count = try left.count + rest.count() otherwise panic("fuzzshards: more seeds left than a count holds")
 			for range in rest.ranges 'ranges'
@@ -191,6 +193,14 @@ type Left
 	end 'of'
 end 'Left'
 
+// partsBefore says what the parts of a seed judged before the one in hand came to, which holds no verdict of the seed.
+function partsBefore(countedParts String) returns String
+	let line = walk.TallyLine.parsed(countedParts)
+	if not line.isSome() then return ""
+	let parts = line.unwrap()
+	return ", {parts.number(walk.TallyField.units)} of its parts judged before, {parts.number(walk.TallyField.refused)} of them refused"
+end 'partsBefore'
+
 // addMarks says of each seed left that was in hand, with its parts so far, or that overran.
 function addMarks(shown walk.Shown, rest walk.SeedSet, mutates marks StringArray)
 	for held in shown.inHand 'held'
@@ -198,7 +208,7 @@ function addMarks(shown walk.Shown, rest walk.SeedSet, mutates marks StringArray
 		var mark = "{held.seed} in hand"
 		if held.part.isSome() 'part'
 			let part = held.part.clone().unwrap()
-			mark = "{mark} at part {part.number} ({part.name}), its parts so far: {part.tally}"
+			mark = "{mark} at part {part.number} ({part.name}){partsBefore(held.countedParts)}"
 		end 'part'
 		marks.push(mark)
 	end 'held'
