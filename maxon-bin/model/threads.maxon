@@ -679,14 +679,13 @@ extension Machine
 		return SyscallOutcome.returned(0)
 	end 'archPrctlCall'
 
-	// clockGettimeCall is clock_gettime(clock, timespec): the time of the run's clock, or the calling thread's CPU time.
+	// clockGettimeCall is clock_gettime(clock, timespec): the time of the process's clock, the calling thread's CPU time or that of a thread by its id.
 	function clockGettimeCall(mutates self, args Words) returns SyscallOutcome
 		let which = argumentAt(args, at: 0)
+		if countsThread(which) then return self.threadClockCall(args)
 		let nanos = system.clock.reading(which, threadCpu: thread.cpuNanos())
 		if not nanos.isSome() then return gapOf(GapKind.unmodelled, what: "clock_gettime of the clock {which}")
-		let now = nanos.unwrap()
-		try memory.storeWords(argumentAt(args, at: 1), words: [now / nanosPerSecond, now mod nanosPerSecond] as Words) otherwise return failure(linuxEfault)
-		return SyscallOutcome.returned(0)
+		return timespecStored(memory, address: argumentAt(args, at: 1), nanos: nanos.unwrap())
 	end 'clockGettimeCall'
 
 	// nanosleepCall is nanosleep(timespec, remaining): the calling thread waits until the clock has run the time.

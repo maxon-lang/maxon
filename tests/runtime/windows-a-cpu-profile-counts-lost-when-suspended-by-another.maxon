@@ -19,6 +19,9 @@ let testRate = 500 as Count
 
 let testTimeoutNanos = 5000000000 as Count
 
+// testDuePeriods is how many periods the worker has run in the profile as it is suspended, so that the next tick finds it due.
+let testDuePeriods = 3 as Count
+
 // longTickFactor is how many times as many periods the long tick takes as had gone by before it.
 let longTickFactor = 10 as Count
 
@@ -45,8 +48,6 @@ end 'main'
 		let profile = __Raw.cpuProfileAddress()
 		_ = schedPin()
 		let words = workerStarted(scheduler, code: __Raw.codeAddress("testSuspendedWorker"))
-		let handle = workerSuspended(words)
-		let countBefore = __Raw.loadAcquire(words, offset: testCounterOffset)
 		// Main is out of the profiles until this one has ended, so that no loss of its own passes for the worker's.
 		let context = __Raw.threadContext()
 		leaveProfiles(context)
@@ -56,6 +57,13 @@ end 'main'
 		// The word of the ticker's losses says nothing here, since the next sample of any thread empties it: a tick is over once the ticker
 		// stands at its next wake.
 		awaitTickWake(scheduler)
+		let worker = __Raw.loadAcquire(words, offset: testContextOffset)
+		let used = workerUse(worker)
+		while __Raw.wrappingSub(workerUse(worker), right: used) < testDuePeriods * (nanosPerSecond / testRate) 'runs'
+			procyield(100)
+		end 'runs'
+		let handle = workerSuspended(words)
+		let countBefore = __Raw.loadAcquire(words, offset: testCounterOffset)
 		testHoldsChange(scheduler, clear: testTickWakeHeld, add: 0)
 		awaitTickWake(scheduler)
 		let dueBefore = __Raw.loadAcquire(profile, offset: cpuProfileTickDueOffset)
@@ -111,6 +119,12 @@ end 'main'
 		end 'diag'
 		fileRemoved(testPath)
 	end 'testSecondSuspender'
+
+	function workerUse(worker Count) returns Count
+		var used as Count
+		if not useOfThread(worker, used: used) then panic("the system did not say how long the worker has run")
+		return used
+	end 'workerUse'
 
 	function awaitTickWake(scheduler Count)
 		holdUntil(scheduler, hold: testHoldTickWake, bits: testTickWakeHeld, value: testTickWakeHeld)

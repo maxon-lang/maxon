@@ -1,0 +1,197 @@
+// What each thread of a program has used of a processor while a CPU profile runs, and what of it the profile has told, as samples and as lost ones. The sum
+// of the two is the time that the system says the threads used, however short each lives.
+//
+// - A thread whose use the system does not tell (useOfThread), as a kernel or a filter of its calls may not, has no account. Its samples are taken as a source
+//   gives them, and add nothing to the lost ones and take nothing from them. Where the system stops telling of a thread with an account, a tick leaves the account
+//   as it is, and its end tells what was known.
+// - An account begins as the thread meets the profile (useMet): in the walk of a start for a thread that runs already, and at its birth for one that is
+//   born meanwhile. So nothing that a thread used before is told.
+// - It ends as the thread does, or for every thread as the profile does (useEnded). What the thread has used and nobody has told then goes into
+//   one word of the profile's (cpuProfileUntoldOffset), below zero where its samples are ahead, and the profile's end tells that as lost (useUntold).
+// - Which of the threads that live for less than a period have a sample is chance, by as much as each uses. Go's setThreadCPUProfiler
+//   (runtime/os_linux.go) has a timer first expire within a random part of a period, and so does Linux here. The ticker of macOS and of Windows goes by the
+//   account itself, and there a thread that is born is owed the part of a period that has gone by since the last tick, out of what is untold, as far as that
+//   goes. So one that computes from its birth on has a sample at the first tick that finds it, and one that mostly waits as seldom as it uses little.
+// - A thread's account is touched by who holds the thread (contextTickHoldOffset) alone: the ticker, which leaves out a thread that another holds, the
+//   thread itself at its birth and its end, and the walk of a start or an end, which wait (threadHeld). Who holds it looks for the profile's mark
+//   first (isProfiled). The end takes that mark away before its walk, so behind the walk nobody begins an account of that profile or adds to one:
+//   what the profile's end reads is whole, and the next profile starts at nothing.
+// - Nobody waits for good: a holder makes a few calls that do not wait, for this one thread, and takes no other hold or lock meanwhile that has to be waited for.
+
+#if os(Windows) or os(Linux) or os(macOS)
+	// threadHeld holds a thread once no other does, and threadLetGo lets it go.
+	function threadHeld(context Count)
+		while __Raw.compareExchange(context, offset: contextTickHoldOffset, expected: unset, desired: set) != unset 'held'
+			osyield()
+		end 'held'
+	end 'threadHeld'
+
+	function threadLetGo(context Count)
+		__Raw.storeRelease(context, offset: contextTickHoldOffset, value: unset)
+	end 'threadLetGo'
+
+	// isProfiled is whether a held thread is of the profile with a mark, and that profile has not ended.
+	function isProfiled(context Count, profile Count, mark Count) returns bool
+		return __Raw.loadAcquire(context, offset: contextProfileMarkOffset) == mark and __Raw.loadAcquire(profile, offset: cpuProfileMarkOffset) == mark
+	end 'isProfiled'
+
+	// useMet has a thread that was given the mark of the profile meet it, unless another was first.
+	function useMet(context Count, mark Count)
+		let profile = __Raw.cpuProfileAddress()
+		threadHeld(context)
+		if isProfiled(context, profile: profile, mark: mark) and __Raw.loadWord(context, offset: contextTickMarkOffset) != mark then _ = meetThread(context, mark: mark, leftOut: __Raw.loadAcquire(profile, offset: cpuProfileLeftOutOffset))
+		threadLetGo(context)
+	end 'useMet'
+
+	// meetThread gives a held thread an account of the profile with a mark, which owes nothing but the part of a period that it takes, also for the ticks that
+	// were left out before, and is whether it did. A thread whose use the system does not tell gets none, and takes nothing from what is untold.
+	function meetThread(context Count, mark Count, leftOut Count) returns bool
+		var used as Count
+		if not useOfThread(context, used: used) then return false
+		var taken = 0 as Count
+		#if os(Windows) or os(macOS)
+			let profile = __Raw.cpuProfileAddress()
+			let untold = __Raw.loadAcquire(profile, offset: cpuProfileUntoldOffset)
+			// Two threads that take at once may leave the word below zero, until their accounts end.
+			if not isNegative(untold, unsigned: false) 'some'
+				let period = tickPeriod(mark) as Count
+				let left = leftUntil(__Raw.loadAcquire(profile, offset: cpuProfileNextTickOffset), now: monotonicNanos())
+				taken = lesser(__Raw.wrappingSub(period, right: lesser(left, right: period)), right: untold)
+			end 'some'
+			_ = __Raw.atomicAdd(profile, offset: cpuProfileUntoldOffset, value: __Raw.wrappingSub(0, right: taken))
+		#endif
+		__Raw.storeWord(context, offset: contextUsedOffset, value: used)
+		__Raw.storeWord(context, offset: contextOwedOffset, value: taken)
+		__Raw.storeWord(context, offset: contextSampledOffset, value: 0)
+		__Raw.storeWord(context, offset: contextLeftOutOffset, value: leftOut)
+		#if os(macOS)
+			askNext(context)
+		#endif
+		__Raw.storeWord(context, offset: contextTickMarkOffset, value: mark)
+		return true
+	end 'meetThread'
+
+	// useEnded ends the account of a thread where it has one: of the running one, which ends with every signal blocked and is out of the profiles already, or
+	// of any as the profile ends. The hold keeps a thread that ends there until no ticker and no walk asks about it or signals it any more. Where the system does not
+	// tell the thread's use any more, what is told is what was known at the last question, and none of the samples past it: the time that they stand for never came
+	// into the account.
+	function useEnded(context Count)
+		threadHeld(context)
+		let mark = __Raw.loadWord(context, offset: contextTickMarkOffset)
+		if mark != noProfileMark 'met'
+			let profile = __Raw.cpuProfileAddress()
+			var used as Count
+			// The use is asked before the samples are read, which a handler of the thread's may add to meanwhile.
+			let told = useOfThread(context, used: used)
+			let known = __Raw.wrappingAdd(__Raw.loadWord(context, offset: contextOwedOffset), right: __Raw.wrappingSub(used, right: __Raw.loadWord(context, offset: contextUsedOffset)) if told else 0)
+			let sampled = __Raw.loadAcquire(context, offset: contextSampledOffset)
+			var left = __Raw.wrappingSub(known, right: sampled if told else lesser(sampled, right: known))
+			#if os(macOS)
+				// A signal for the thread's calls that it has not taken gives no sample any more.
+				let sent = __Raw.loadAcquire(context, offset: contextTickAtOffset)
+				if (sent and tickOwed) != 0 and sent > __Raw.loadWord(profile, offset: cpuProfileStartedOffset) then left = __Raw.wrappingAdd(left, right: tickPeriod(mark) as Count)
+			#endif
+			_ = __Raw.atomicAdd(profile, offset: cpuProfileUntoldOffset, value: left)
+			__Raw.storeWord(context, offset: contextTickMarkOffset, value: noProfileMark)
+		end 'met'
+		threadLetGo(context)
+	end 'useEnded'
+
+	// useUntold takes the whole periods that are left untold once every account has ended: samples that are lost. Where the samples are ahead of the use there is
+	// nothing to tell.
+	function useUntold(profile Count) returns Count
+		let untold = __Raw.atomicExchange(profile, offset: cpuProfileUntoldOffset, value: 0)
+		if isNegative(untold, unsigned: false) then return 0
+		let lost = try untold / __Raw.loadWord(profile, offset: cpuProfilePeriodOffset) otherwise panic("a CPU profile has a period above 0")
+		#if os(Windows)
+			countTickDue(profile, count: lost)
+		#endif
+		return lost
+	end 'useUntold'
+#endif
+
+#if os(Windows) or os(macOS)
+	// mostOwedPeriods is the most samples that a thread may be behind, so that no long run of them tells of a call that is over. What is
+	// past them is lost (settleUse). At a thousand samples a second it is the time that a thread runs before macOS must say that it does.
+	let mostOwedPeriods = 10 as Count
+
+	#if os(macOS)
+		// What the ticker tells a test of a thread that it counts for (profileHook), each a kind of its own: the signals sent to the thread outside its
+		// calls and in them, the time of its samples outside calls that settleUse has taken, the samples that it lost, and those among them that it lost by
+		// ticks left out.
+		let tallyOutside = profileHookTally
+
+		let tallyInside = profileHookTally + 1
+
+		let tallySettled = profileHookTally + 2
+
+		let tallyLost = profileHookTally + 3
+
+		let tallyMissed = profileHookTally + 4
+	#endif
+
+	// tickPassed gives when the tick after the one due at due is due, past those that have come due by now, which are left out. The ticker, the only one that
+	// counts them, publishes both for the threads that are born from then on.
+	function tickPassed(profile Count, due Count, period ProfilePeriod, now Count) returns Count
+		let passed = ticksPassed(due, period: period, now: now)
+		let next = tickPast(due, period: period, ticks: __Raw.wrappingAdd(passed, right: 1))
+		__Raw.storeRelease(profile, offset: cpuProfileLeftOutOffset, value: __Raw.wrappingAdd(__Raw.loadWord(profile, offset: cpuProfileLeftOutOffset), right: passed))
+		__Raw.storeRelease(profile, offset: cpuProfileNextTickOffset, value: next)
+		return next
+	end 'tickPassed'
+
+	// countTicksLost counts samples that the ticker finds lost, in a word that needs no lock and that it alone adds to (ticksLostTaken).
+	function countTicksLost(profile Count, count Count)
+		#if os(Windows)
+			countTickDue(profile, count: count)
+		#endif
+		_ = __Raw.atomicAdd(profile, offset: cpuProfileTickLostOffset, value: count)
+	end 'countTicksLost'
+
+	// settleUse takes what the system says that a held thread has used of a processor, and on macOS what the thread has sampled outside its calls since the last
+	// question, into what it is owed, and is whether it has used more than at that question. The samples may be ahead of the use too: they come
+	// a period at a time, wherever a tick finds the thread.
+	//
+	// Two kinds of whole periods are lost samples, since the system said that the thread used that time and nobody saw where. The first are those that
+	// it has come to owe since the last question, as many as ticks were left out meanwhile (missedPeriods): kept as owed, they would be charged to a
+	// later call. spares is how many of them the tick that asks may still sample, 1 in a call and else 0, since a thread in no call is
+	// signalled whatever it is owed. The other kind is what is past the most that may be owed.
+	function settleUse(context Count, profile Count, used Count, period ProfilePeriod, leftOut Count, leftBefore Count, spares Count) returns bool
+		let more = __Raw.wrappingSub(used, right: __Raw.loadWord(context, offset: contextUsedOffset))
+		__Raw.storeWord(context, offset: contextUsedOffset, value: used)
+		let sampled = __Raw.loadAcquire(context, offset: contextSampledOffset)
+		let before = __Raw.loadWord(context, offset: contextOwedOffset)
+		let owed = __Raw.wrappingAdd(before, right: more)
+		let paid = lesser(sampled, right: owed)
+		let most = (period as Count) * mostOwedPeriods
+		// Less what it took: the handler may have added to the word meanwhile.
+		let kept = lesser(__Raw.wrappingSub(sampled, right: paid), right: most)
+		_ = __Raw.atomicAdd(context, offset: contextSampledOffset, value: __Raw.wrappingSub(kept, right: sampled))
+		let left = __Raw.wrappingSub(owed, right: paid)
+		let whole = left / (period as Count)
+		let missed = missedPeriods(context, owed: whole, before: before / (period as Count), leftOut: leftOut, leftBefore: leftBefore, spares: spares)
+		let behind = __Raw.wrappingSub(whole, right: missed)
+		let lost = __Raw.wrappingAdd(missed, right: __Raw.wrappingSub(behind, right: lesser(behind, right: mostOwedPeriods)))
+		let dropped = try lost * (period as Count) otherwise panic("whole periods of a time are no longer than it")
+		__Raw.storeWord(context, offset: contextOwedOffset, value: __Raw.wrappingSub(left, right: dropped))
+		if lost != 0 then countTicksLost(profile, count: lost)
+		#if os(macOS)
+			_ = profileHook(tallySettled, first: context, second: __Raw.wrappingSub(sampled, right: kept))
+			_ = profileHook(tallyLost, first: context, second: lost)
+			_ = profileHook(tallyMissed, first: context, second: missed)
+		#endif
+		return more != 0
+	end 'settleUse'
+
+	// missedPeriods is how many of the periods that a thread is owed, where it was owed before at the last question, fell to ticks that were left out,
+	// and takes those ticks as told. It takes the older ones as told whatever the thread used, and of the ones since the last tick no more than it
+	// has periods for: the system may know the rest of what it used in them only at the next.
+	function missedPeriods(context Count, owed Count, before Count, leftOut Count, leftBefore Count, spares Count) returns Count
+		let told = __Raw.loadWord(context, offset: contextLeftOutOffset)
+		let since = __Raw.wrappingSub(owed, right: lesser(owed, right: before))
+		let missed = lesser(__Raw.wrappingSub(since, right: lesser(since, right: spares)), right: __Raw.wrappingSub(leftOut, right: told))
+		let tells = __Raw.wrappingAdd(told, right: missed)
+		__Raw.storeWord(context, offset: contextLeftOutOffset, value: tells if tells > leftBefore else leftBefore)
+		return missed
+	end 'missedPeriods'
+#endif

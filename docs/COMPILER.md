@@ -11633,7 +11633,7 @@ writes the ring to a `.mxcpu` file (the `mxcpu` rows of `maxon-bin/backend/abi.t
 
 - **What a program pays.** Each thread looks for a profile once as it is born and once as it ends (`joinProfiles`, `leaveProfiles`), and a
   switch of green threads looks at nothing, where Go's `execute` compares `m.profilehz` with `prof.hz`. Every program links the profile, since
-  `MAXON_CPU_PROFILE` may ask any for one. That is 10 to 13 KB of code with the scheduler and 15 to 21 KB without, by the target, in files that are cold
+  `MAXON_CPU_PROFILE` may ask any for one. That is 11 to 14 KB of code with the scheduler and 16 to 22 KB without, by the target, in files that are cold
   (`isColdRuntimeFile`), and a look for the variable in the environment at the start.
 - **The start that `MAXON_CPU_PROFILE` asks for** (`cpuProfileAtStart`) is the runtime's last act before the program's code, on the thread that runs
   main: the end of `aloneAtStart` without the scheduler, and with it the beginning of `mainBody`, main's green thread. Nothing of the program's runs
@@ -11666,8 +11666,18 @@ writes the ring to a `.mxcpu` file (the `mxcpu` rows of `maxon-bin/backend/abi.t
   after; a thread that is born joins the list, opens its word, and reads the threads' mark after. Each stores before it loads, by exchanges in one
   order for all, so at least one of the two sees the other. Where both do, each change is one compare-exchange, and the one that loses deletes
   the timer that it made. Whoever has changed a thread looks at the threads' mark once more, and goes round where another start or stop has
-  come meanwhile. A thread that ends closes its word before it lets its timer go, and none is given to it after. Nobody waits for a thread, which may
-  be stopped, asleep or in a handler.
+  come meanwhile. A thread that ends closes its word before it lets its timer go, and none is given to it after. Nobody waits for what a thread does, which may
+  be stopped, asleep or in a handler: only for its hold (below), which each holder has for a few calls that do not wait.
+- **The account of a thread** (`useaccount.maxon`). All that the system says a thread has used of a processor is told, as samples or as lost ones, however short
+  the thread lives. Its account begins as it meets the profile (`useMet`), at its birth or in the walk of the start, so nothing that it used before is told. It ends
+  with the thread or with the profile (`useEnded`). What the thread used by then and no sample told goes into one word of the profile's, below zero where its samples are
+  ahead, and the end of the profile tells the whole periods in it as lost (`useUntold`). Which of the threads that live for less than a period have a sample is chance. On Linux their timers
+  first expire within a random part of a period, as in Go's `setThreadCPUProfiler`, and the kernel looks at them at its own tick alone, so where threads live for much less than that tick most of their time is lost samples. On
+  macOS and Windows a thread that is born is owed the part of a period that has gone by since the last tick, taken out of that word as far as it goes. The account is touched under the thread's hold (`contextTickHoldOffset`).
+  Its beginning and its end ask the system once each for what the thread used. A program that has never run a profile does nothing of this, and after its first one a thread that ends takes
+  and gives back a hold that is free. A thread whose use the system does not tell, as a kernel or a filter of its calls may not, has no account: the program goes on, its
+  samples are taken as a source gives them, and they change nothing of the lost ones. One that has an account and is told of no longer keeps it through the ticks, and at its
+  end what was known at the last question is told.
 - **What sends SIGPROF on Linux** (`linux_cputimer.maxon`). As Go, each thread has a timer of its own processor time (`timer_create`), at the
   profile's rate, whose signal goes to it alone. Go's thread makes its own; here the start makes it too, on the clock id that names the
   thread's processor time to the whole process. The thread's word holds its id and the timer's, and a timer has one owner at each moment: who
@@ -11707,16 +11717,19 @@ writes the ring to a `.mxcpu` file (the `mxcpu` rows of `maxon-bin/backend/abi.t
   runs on efficiency cores too, but leaves out most of its ticks, and takes less than 1% with those 16 threads at either rate.
 - **A thread that ends beside the ticker.** The ticker holds a thread (`contextTickHoldOffset`) while it reads the mark, asks and signals, and
   passes over one that it finds held. A thread takes its mark away, takes the hold and gives it back before it ends, so whichever of the two had the hold
-  first, no signal and no question goes to a pthread that has ended. A start or a stop that goes over the threads meanwhile takes no hold and
+  first, no signal and no question goes to a pthread that has ended. A start or a stop that goes over the threads meanwhile takes the hold for each account, and
   gives no mark to a thread that has none. The thread waits for a few calls of the ticker's at most, which wait for
   nothing, and the ticker never waits for a thread: it counts lost samples in a word of its own, by an atomic add, and the next record of lost ones takes them in (`ticksLostTaken`), since
-  the thread that holds the profile's spin word may have no processor for a tenth of a second. A system that refuses the ticker one of the calls ends the program, since it would be
-  such a pthread.
-- **The last signal of a ticker.** A stop does not wait for the ticker. The next start does, before it stores its mark or clears the note that the
+  the thread that holds the profile's spin word may have no processor for a tenth of a second. A system that refuses the ticker a signal ends the program, since it would be
+  such a pthread. One that does not say what a thread used leaves the thread's account as it was.
+- **The last signal of a ticker.** A stop waits while the ticker holds a thread whose account it ends, and not for the ticker's end. The next start does, before it stores its mark or clears the note that the
   stop woke: a ticker that found either would tick on, and the start would wait for its end for good. A signal that the ticker sent may still
   come once the next profile has given the thread its mark. Each signal carries the time at which the ticker looked at the thread, and one from before the profile began is no sample (`tickCounts`).
-- **On Windows** (`windows_cputicker.maxon`) the ticker suspends each thread that has run since its last tick, walks its stack and lets it go. It does
-  so under the word of the suspensions (`suspensionBegun`), which every end of the process takes for good ("Green threads"), so no program
+- **On Windows** (`windows_cputicker.maxon`) the ticker suspends each thread that has run since its last tick and is owed a period by its account, walks its stack and lets it go. What a
+  thread used is its cycles (`QueryThreadCycleTime`), set once in a process against the clock (`measureCycles`): over any one short span a busy machine may take a part of
+  the thread's processor away, so the most of many spans is taken. The first start does that before its profile begins, so it takes 10 ms of which the profile tells nothing.
+  A thread whose cycles the system does not count is sampled at every tick. It suspends
+  each under the word of the suspensions (`suspensionBegun`), which every end of the process takes for good ("Green threads"), so no program
   ends with its thread suspended, one without the scheduler either. A tick that finds the word taken counts the thread's sample as lost.
 - **The walk** (`sampleStack`). The place, then the stopped function's own return where no frame record holds it (`stoppedReturn`, as a stack trace asks), then
   the return of each frame record, 64 addresses at most. Returns are written as they lie on the stack, a changed one as the one it had. A thread
@@ -11733,19 +11746,16 @@ writes the ring to a `.mxcpu` file (the `mxcpu` rows of `maxon-bin/backend/abi.t
 - **Lost samples** are those that were due and not taken, whatever the reason, in one count (`samplesLost`): the ring was full, or the system told of several
   periods at once. Linux looks at a thread's timer at its own tick, and sends one signal for all the periods that have gone by. That is one
   sample, as in Go, and the further periods, which the signal of the thread's own timer has in `si_overrun` and which Go ignores, are lost: the time went by, but
-  nobody saw where, so no sample is charged with it. On macOS they are the periods that a thread used while ticks were left out, and those past the ten that a thread's calls may be owed. The report's `samples:` are those
-  taken, and `lost:` stands beside them; the shares are of both, and the row `[lost samples]` is the part that has no place. The count is what the program knows of, and
-  no upper bound. Not told are the periods of a thread that the system refused a timer, since `ITIMER_PROF` gives no count; and on macOS
-  what a thread is still owed as the profile stops, and what it used before the ticker's first question about it and after the last: a period where the ticker comes in time, and up to a few tenths of a second
-  in a program held in the background. So a thread there that ends before it has used a period has no sample of its time in calls and none lost, however many such threads
-  a program has; what it computes outside calls is sampled as chance has a tick find it. Nor is, on Linux, what a thread used since the kernel last looked at its clock, as the thread ends or the
-  profile stops, so many short threads lose a little each: of 50 threads of 4 ms at 1000 samples a second, about 20 of 205 samples due.
+  nobody saw where, so no sample is charged with it. On macOS and Windows they are the periods that a thread used while ticks were left out, and those past the ten that it may be owed. On every system they are the periods that the
+  accounts leave untold as the profile ends. The report's `samples:` are those
+  taken, and `lost:` stands beside them; the shares are of both, and the row `[lost samples]` is the part that has no place. Their sum is right to a period or so,
+  but where samples by chance come to more than the threads used, and for a thread whose use the system does not tell. Not told is what a thread uses between the end of its account and its own.
 - **Work in step with the period is misjudged.** The samples of a thread are a fixed period apart on every system, so where a program repeats itself in that
   period, a whole part of it or a few times it, as a frame or a poll of 10 ms does at 100 samples a second, each sample falls on the same places: a function's share can be far
   off, nothing or all in place of a fifth, while the total is right and no sample is lost. On macOS a thread that waits in a call at every tick has no sample of the work between, and what is past the ten periods that it may be owed is lost.
 - **Work between many short waits is misjudged on Linux.** The kernel looks at a thread's clock at its own tick, so work that many very short waits break off is counted low, and the work
   beside it high: about 10 points high beside reads of a pipe at 100 samples a second, against the thread's own clock, and the same by a bare timer of the kernel's with no profile.
-- **Short work right after a sleep is counted low on Windows.** Because `sleepMs` and the sampling thread both wake on Windows waitable timers, work of about a millisecond that starts right after a sleep is counted too low (about 14 to 17% in place of 20% at 100 and 1000 samples a second, with about 10% of samples in `semawakeup`, matching Go 1.27.4's `runtime/pprof` at 16.3% on the same workload).
+- **Short work right after a sleep is counted low on Windows.** Because `sleepMs` and the sampling thread both wake on Windows waitable timers, work of about a millisecond that starts right after a sleep is counted too low (about 12 to 18% in place of 20% at 100 and 1000 samples a second, with 2 to 5% of the samples in `semawakeup`).
 - **The writer** is on no list of the threads that run green threads, so the deadlock check, the exit and the dump's freeze do not know it. It writes
   every 100 ms and when the stop asks, blocks SIGPROF, and ends with the profile, whose next start uses its record again once the
   thread is gone, as it does the ticker's, for which the stop does not wait. A write that fails ends the profile: the marks go, the file is

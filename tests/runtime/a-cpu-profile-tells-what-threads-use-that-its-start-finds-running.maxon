@@ -1,0 +1,101 @@
+// A CPU profile tells of the threads that its start finds running what they use from then on and until its end, as samples or as lost ones: neither what each used before, nor
+// less for the part of a period that each has used last or since the start. Eight threads compute before the profile starts, work for some periods and a part of one more, and
+// wait as it stops. On Linux and macOS they work in reads.
+//
+// The slack: the last whole period, and one that a sample may be ahead as the profile ends. On Linux chance decides of each thread's last period, and on macOS of the ticks that find a thread between two
+// calls. It can have the profile tell too much alone: six times the root of the mean square at the worst, as in the case of the threads that live a short time.
+// with: runtime/cpuprofiles
+// with: runtime/looks
+// with: runtime/profileduse
+// with: runtime/signals
+// with: runtime/threads
+// with: runtime/watches
+// model-gap: files
+// unsupported-targets: wasm32-wasi
+// expect-scheduler: used
+// deadline-ms: 60000
+//> threads that run already: no less than they used: yes
+//> threads that run already: no more than they used: yes
+
+let testPath = "running.mxcpu"
+
+let testRate = 100 as Count
+
+let testThreads = 8 as Count
+
+// The work of each thread, in tenths of a period.
+let testTenths = 77 as Count
+
+let testSlack = 2 as Count
+
+// testLast is six times half the root of the threads, and testTicks that of the periods that they use, 64.
+let testLast = 9 as Count
+
+let testTicks = 24 as Count
+
+let testBefore = 25 as Count
+
+let testGoOffset = useLivesOffset
+
+function main() returns ExitCode
+	#if os(Windows) or os(Linux) or os(macOS)
+		testRunning()
+	#endif
+	return 0
+end 'main'
+
+#if os(Windows) or os(Linux) or os(macOS)
+	function testRunning()
+		#if os(Windows)
+			let words = useRecord(testRate, lives: unset, reads: false)
+		#else
+			let words = useRecord(testRate, lives: unset, reads: true)
+		#endif
+		_ = schedPin()
+		let scheduler = schedulerOfThread()
+		let context = __Raw.threadContext()
+		// No profile samples main's thread, so that its own use is no part of the sums.
+		leaveProfiles(context)
+		for _ in 0 upto testThreads 'threads'
+			_ = startTestThread(scheduler, code: __Raw.codeAddress("testRuns"), argument: words)
+		end 'threads'
+		awaitCount(words, offset: useHereOffset, count: testThreads)
+		let before = profiledUse(words)
+		sourcedCpuProfileBegun(testPath, rate: testRate)
+		let begun = profiledUse(words)
+		__Raw.storeRelease(words, offset: testGoOffset, value: set)
+		awaitCount(words, offset: useDoneOffset, count: testThreads)
+		let ends = profiledUse(words)
+		var length as Count
+		let file = cpuProfileEnded(testPath, length: length)
+		let ended = profiledUse(words)
+		joinProfiles(context, scheduler: scheduler)
+		_ = schedUnpin()
+		threadsLetGo(words)
+		#if os(Linux)
+			let many = testSlack + testLast
+		#endif
+		#if os(macOS)
+			let many = testSlack + testTicks
+		#endif
+		#if os(Windows)
+			let many = testSlack
+		#endif
+		useTold("threads that run already", words: words, file: file, length: length, moreInside: __Raw.wrappingSub(ends, right: begun), moreOutside: __Raw.wrappingSub(ended, right: before), few: testSlack, many: many)
+		fileRemoved(testPath)
+	end 'testRunning'
+
+	// testRuns uses a processor before the profile, which is not to tell of it, and once that has started for as long as the test says.
+	function testRuns(context Count)
+		let words = testThreadArgument(context)
+		setThreadIdentity(context)
+		joinProfiles(context, scheduler: schedulerOf(context))
+		worksFor(words, tenths: testBefore, from: ownUse(words))
+		countTold(words, offset: useHereOffset)
+		while __Raw.loadAcquire(words, offset: testGoOffset) == unset 'waits'
+			procyield(100)
+		end 'waits'
+		worksFor(words, tenths: testTenths, from: ownUse(words))
+		threadDone(words, context: context)
+	end 'testRuns'
+#endif

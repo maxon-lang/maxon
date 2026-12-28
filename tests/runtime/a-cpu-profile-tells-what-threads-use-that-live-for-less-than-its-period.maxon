@@ -1,0 +1,78 @@
+// A CPU profile tells of a thread that ends before it has used a whole period what the thread used, as samples or as lost ones: over many such threads the
+// two together are the time that the system says they used, whatever part of a period each lives for. Nothing is told of what the record's threads used before. Two
+// threads join the profiles and leave them again and again, as thread after thread on one record does. On Linux and macOS they work in reads too, where macOS samples
+// a thread by another rule.
+//
+// The slack: the last whole period, and one that a sample may be ahead as the profile ends. Where chance decides which of the lives has a sample, on Linux in all of them and on macOS in those that make no call, one life's
+// count is off by a period at most, half of one in the root of the mean square at the worst, so the sum of n lives by the root of n halves: six times that is left, which chance passes once in 500 million.
+// What no sample tells is lost, so chance never has the profile tell too little.
+// with: runtime/cpuprofiles
+// with: runtime/looks
+// with: runtime/profileduse
+// with: runtime/signals
+// with: runtime/threads
+// with: runtime/watches
+// model-gap: files
+// unsupported-targets: wasm32-wasi
+// expect-scheduler: used
+// deadline-ms: 60000
+//> threads that compute: no less than they used: yes
+//> threads that compute: no more than they used: yes
+//> threads that read: no less than they used: yes
+//> threads that read: no more than they used: yes
+
+let testPath = "short.mxcpu"
+
+let testRate = 500 as Count
+
+let testThreads = 2 as Count
+
+let testLives = 800 as Count
+
+// testChance is six times half the root of the lives of both threads, 1600.
+let testChance = 120 as Count
+
+let testSlack = 2 as Count
+
+function main() returns ExitCode
+	#if os(Windows) or os(Linux) or os(macOS)
+		testShort("threads that compute", reads: false)
+		testShort("threads that read", reads: true)
+	#endif
+	return 0
+end 'main'
+
+#if os(Windows) or os(Linux) or os(macOS)
+	function testShort(name String, reads bool)
+		#if os(Windows)
+			let device = false
+		#else
+			let device = reads
+		#endif
+		let words = useRecord(testRate, lives: testLives, reads: device)
+		_ = schedPin()
+		let scheduler = schedulerOfThread()
+		let context = __Raw.threadContext()
+		// No profile samples main's thread, so that its own use is no part of the sums.
+		leaveProfiles(context)
+		let before = profiledUse(words)
+		sourcedCpuProfileBegun(testPath, rate: testRate)
+		for _ in 0 upto testThreads 'threads'
+			_ = startTestThread(scheduler, code: __Raw.codeAddress("livesShort"), argument: words)
+		end 'threads'
+		awaitCount(words, offset: useDoneOffset, count: testThreads)
+		var length as Count
+		let file = cpuProfileEnded(testPath, length: length)
+		let others = __Raw.wrappingSub(profiledUse(words), right: before)
+		joinProfiles(context, scheduler: scheduler)
+		_ = schedUnpin()
+		threadsLetGo(words)
+		#if os(Windows)
+			let many = testSlack
+		#else
+			let many = testSlack + testChance
+		#endif
+		useTold(name, words: words, file: file, length: length, moreInside: 0, moreOutside: others, few: testSlack, many: many)
+		fileRemoved(testPath)
+	end 'testShort'
+#endif

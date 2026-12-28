@@ -1,0 +1,51 @@
+// The first CPU profile of a process tells of the program's own time alone, not of what the start computes to get ready: on Windows it sets a thread's cycles against
+// the clock, which takes it 10 ms, before the profile begins. So a program that computes next to nothing is told of one period at most at 1000 samples a second, as a
+// sample or a lost one. The duration in the file is that of the profile: no less than from the start's return to the stop, and no more than from before the start to
+// after the stop. Nothing here asks what a thread has used, which would have the runtime set its cycles against the clock first.
+// with: runtime/cpuprofiles
+// with: runtime/looks
+// with: runtime/signals
+// with: runtime/threads
+// with: runtime/watches
+// model-gap: files
+// unsupported-targets: wasm32-wasi
+// expect-scheduler: used
+//> the first profile of a process tells one period at most: yes
+//> its duration is no less than the time inside it: yes
+//> its duration is no more than the time around it: yes
+
+let testPath = "first.mxcpu"
+
+let testRate = 1000 as Count
+
+function main() returns ExitCode
+	#if os(Windows) or os(Linux) or os(macOS)
+		testFirst()
+	#endif
+	return 0
+end 'main'
+
+#if os(Windows) or os(Linux) or os(macOS)
+	function testFirst()
+		let before = monotonicNanos()
+		sourcedCpuProfileBegun(testPath, rate: testRate)
+		let begun = monotonicNanos()
+		let ends = monotonicNanos()
+		var length as Count
+		let file = cpuProfileEnded(testPath, length: length)
+		let ended = monotonicNanos()
+		let first = __Raw.wrappingAdd(file, right: mxcpuHeaderBytes)
+		let past = __Raw.wrappingAdd(file, right: length)
+		let samples = recordsOf(first, past: past, tag: mxcpuRecSample)
+		let lost = lostTold(first, past: past)
+		let duration = __Raw.loadWord(__Raw.wrappingSub(past, right: mxcpuEndBytes), offset: mxcpuEndDurationOffset)
+		let few = __Raw.wrappingAdd(samples, right: lost) <= 1
+		let long = duration >= __Raw.wrappingSub(ends, right: begun)
+		let short = duration <= __Raw.wrappingSub(ended, right: before)
+		reportIs("the first profile of a process tells one period at most", ok: few)
+		reportIs("its duration is no less than the time inside it", ok: long)
+		reportIs("its duration is no more than the time around it", ok: short)
+		if not few or not long or not short then print("{samples} samples and {lost} lost, a duration of {duration}, {__Raw.wrappingSub(ends, right: begun)} inside and {__Raw.wrappingSub(ended, right: before)} around\n")
+		fileRemoved(testPath)
+	end 'testFirst'
+#endif

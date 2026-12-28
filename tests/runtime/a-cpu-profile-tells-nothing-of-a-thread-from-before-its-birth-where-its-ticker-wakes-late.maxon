@@ -1,0 +1,98 @@
+// A thread that joins a CPU profile while its ticker, on Windows and macOS, has left ticks out is told of for what it used since its birth, and not for the ticks from before. The test holds the
+// ticker as it wakes until fifty periods have gone by, and only then starts four threads, each of which works for some periods; then it lets one tick look at them.
+//
+// The slack: the last whole period, and one that a sample may be ahead as the profile ends. On macOS that one tick, and the few that come before the threads have left, may each find a thread with a part of a period
+// used, where the profile can tell too much: a period for each thread.
+// with: runtime/cpuprofiles
+// with: runtime/looks
+// with: runtime/profileduse
+// with: runtime/signals
+// with: runtime/threads
+// with: runtime/watches
+// unsupported-targets: x64-linux, arm64-linux, wasm32-wasi
+// expect-scheduler: used
+// deadline-ms: 60000
+//> threads born late: no less than they used: yes
+//> threads born late: no more than they used: yes
+
+let testPath = "late.mxcpu"
+
+let testRate = 500 as Count
+
+let testThreads = 4 as Count
+
+// The work of each thread, in tenths of a period.
+let testTenths = 25 as Count
+
+let testSlack = 2 as Count
+
+let testLatePeriods = 50 as Count
+
+let testGoOffset = useLivesOffset
+
+function main() returns ExitCode
+	#if os(Windows) or os(macOS)
+		testLate()
+	#endif
+	return 0
+end 'main'
+
+#if os(Windows) or os(macOS)
+	function testLate()
+		let words = useRecord(testRate, lives: unset, reads: false)
+		_ = schedPin()
+		let scheduler = schedulerOfThread()
+		let context = __Raw.threadContext()
+		// No profile samples main's thread, so that its own use is no part of the sums.
+		leaveProfiles(context)
+		let before = profiledUse(words)
+		sourcedCpuProfileBegun(testPath, rate: testRate)
+		testHoldsChange(scheduler, clear: 0, add: testHoldTickWake)
+		testAwaitsTick(scheduler)
+		let late = __Raw.wrappingAdd(monotonicNanos(), right: testLatePeriods * (nanosPerSecond / testRate))
+		while monotonicNanos() < late 'late'
+			procyield(100)
+		end 'late'
+		for _ in 0 upto testThreads 'threads'
+			_ = startTestThread(scheduler, code: __Raw.codeAddress("testLives"), argument: words)
+		end 'threads'
+		awaitCount(words, offset: useHereOffset, count: testThreads)
+		testHoldsChange(scheduler, clear: testTickWakeHeld, add: 0)
+		testAwaitsTick(scheduler)
+		__Raw.storeRelease(words, offset: testGoOffset, value: set)
+		awaitCount(words, offset: useDoneOffset, count: testThreads)
+		testHoldsChange(scheduler, clear: testHoldTickWake or testTickWakeHeld, add: 0)
+		var length as Count
+		let file = cpuProfileEnded(testPath, length: length)
+		let others = __Raw.wrappingSub(profiledUse(words), right: before)
+		joinProfiles(context, scheduler: scheduler)
+		_ = schedUnpin()
+		threadsLetGo(words)
+		#if os(Windows)
+			let many = testSlack
+		#else
+			let many = testSlack + testThreads
+		#endif
+		useTold("threads born late", words: words, file: file, length: length, moreInside: 0, moreOutside: others, few: testSlack, many: many)
+		fileRemoved(testPath)
+	end 'testLate'
+
+	function testAwaitsTick(scheduler Count)
+		holdUntil(scheduler, hold: testHoldTickWake, bits: testTickWakeHeld, value: testTickWakeHeld)
+	end 'testAwaitsTick'
+
+	// testLives has a thread live from its join until the ticker has looked at it once it has done its work.
+	function testLives(context Count)
+		let words = testThreadArgument(context)
+		setThreadIdentity(context)
+		var born as Count
+		let before = joinsProfiles(words, context: context, born: born)
+		worksFor(words, tenths: testTenths, from: born)
+		countTold(words, offset: useHereOffset)
+		while __Raw.loadAcquire(words, offset: testGoOffset) == unset 'waits'
+			procyield(100)
+		end 'waits'
+		leavesProfiles(words, context: context, before: before, born: born)
+		threadDone(words, context: context)
+	end 'testLives'
+#endif

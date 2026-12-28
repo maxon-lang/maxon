@@ -1,6 +1,7 @@
-// The stop of a CPU profile on macOS does not wait for a ticker that is about to signal a thread. The next start does, before it gives the thread its
-// mark, and the old profile's last signal, whenever the thread takes it, is no sample of the new one. The start that waits for the old ticker keeps its processor, which may be the program's only one, so a thread of the test's
-// own, which needs none, lets the ticker go.
+// The stop of a CPU profile on macOS ends each thread's account of what it used, so it waits while the ticker holds a thread, for a few calls of the
+// ticker's, and for nothing more: a ticker that is held in the middle of a tick with no thread in its hands does not keep it. The next start waits for that
+// one to end before it gives a thread its mark, and a signal of the old profile's that the thread takes only then is no sample of the new one. A stop and a start that
+// wait keep their processor, which may be the program's only one, so threads of the test's own, which need none, let the ticker go.
 // with: runtime/cpuprofiles
 // with: runtime/looks
 // with: runtime/lots
@@ -9,6 +10,7 @@
 // with: runtime/watches
 // unsupported-targets: x64-windows, x64-linux, arm64-linux, wasm32-wasi
 // expect-scheduler: used
+//> the stop waits while the ticker holds a thread: yes
 //> the profile has stopped while its ticker is held: yes
 //> the thread has no mark of the next one while the ticker is held: yes
 //> the next profile starts once the ticker is let go: yes
@@ -17,7 +19,9 @@
 
 let testFirst = "held.mxcpu"
 
-let testSecond = "next.mxcpu"
+let testSecond = "late.mxcpu"
+
+let testThird = "next.mxcpu"
 
 let testRate = 1000 as Count
 
@@ -27,11 +31,20 @@ let testEndOffset = 8 as Count
 
 let testMetOffset = 16 as Count
 
-let testWordsBytes = 24 as Count
+let testWaitedOffset = 24 as Count
+
+let testMarkOffset = 48 as Count
+
+// Whether the worker is to block SIGPROF, and whether it has.
+let testBlocksOffset = 32 as Count
+
+let testBlockedOffset = 40 as Count
+
+let testWordsBytes = 56 as Count
 
 let testLooksNanos = 8000000000 as Count
 
-// testMarkNanos is how long the test looks for a mark that must not come. A slow machine makes the look weaker, and never wrong.
+// testMarkNanos is how long the test looks for a mark or an end that must not come. A slow machine makes the look weaker, and never wrong.
 let testMarkNanos = 100000000 as Count
 
 function main() returns ExitCode
@@ -52,9 +65,22 @@ end 'main'
 		let thread = __Raw.loadAcquire(words, offset: testContextOffset)
 		testHoldsChange(scheduler, clear: 0, add: testHoldTick)
 		awaitTickHeld(scheduler, thread: thread)
+		__Raw.storeWord(words, offset: testMarkOffset, value: __Raw.loadAcquire(__Raw.cpuProfileAddress(), offset: cpuProfileMarkOffset))
+		_ = startTestThread(scheduler, code: __Raw.codeAddress("testLetsGo"), argument: words)
 		var length as Count
 		_ = cpuProfileEnded(testFirst, length: length)
-		let stopped = testHeld(scheduler, bits: testTickHeld)
+		sourcedCpuProfileBegun(testSecond, rate: testRate)
+		__Raw.storeRelease(words, offset: testBlocksOffset, value: set)
+		if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.wrappingAdd(words, right: testBlockedOffset), was: unset), withinNanos: testLooksNanos) then panic("the green thread never blocked its signal")
+		if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.wrappingAdd(thread, right: contextTickAtOffset), was: unset), withinNanos: testLooksNanos) then panic("the ticker never signalled the thread")
+		// The ticker stores the word before it signals: it has done both once it stands at a wake.
+		testHoldsChange(scheduler, clear: 0, add: testHoldTickWake)
+		enterBlocking()
+		holdUntil(scheduler, hold: testHoldTickWake, bits: testTickWakeHeld, value: testTickWakeHeld)
+		exitBlocking()
+		var lateLength as Count
+		_ = cpuProfileEnded(testSecond, length: lateLength)
+		let stopped = testHeld(scheduler, bits: testTickWakeHeld)
 		_ = startTestThread(scheduler, code: __Raw.codeAddress("testReleases"), argument: words)
 		let starter = lotStarted(__Raw.codeAddress("testStartsNext"), argument: 0, count: 1)
 		let starts = lotAwaited(starter, count: 1) == 1
@@ -63,8 +89,9 @@ end 'main'
 		_ = lotAwaited(worker, count: 1)
 		let ticker = __Raw.loadWord(__Raw.cpuProfileAddress(), offset: cpuProfileTickerOffset)
 		var nextLength as Count
-		let file = cpuProfileEnded(testSecond, length: nextLength)
+		let file = cpuProfileEnded(testThird, length: nextLength)
 		let samples = recordsOf(__Raw.wrappingAdd(file, right: mxcpuHeaderBytes), past: __Raw.wrappingAdd(file, right: nextLength), tag: mxcpuRecSample)
+		reportIs("the stop waits while the ticker holds a thread", ok: __Raw.loadAcquire(words, offset: testWaitedOffset) == set)
 		reportIs("the profile has stopped while its ticker is held", ok: stopped)
 		reportIs("the thread has no mark of the next one while the ticker is held", ok: met)
 		reportIs("the next profile starts once the ticker is let go", ok: starts)
@@ -72,7 +99,19 @@ end 'main'
 		reportIs("the last ticker ends", ok: lookUntil(UnsignalledState.goneFromContext(ticker, number: threadNumber(ticker)), withinNanos: testLooksNanos))
 		fileRemoved(testFirst)
 		fileRemoved(testSecond)
+		fileRemoved(testThird)
 	end 'testStopped'
+
+	// testLetsGo looks whether the stop, which has taken the thread's mark away, ends while the ticker holds the thread, says that it did not, and
+	// lets the ticker go.
+	function testLetsGo(context Count)
+		let words = testThreadArgument(context)
+		let profile = __Raw.cpuProfileAddress()
+		if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.wrappingAdd(profile, right: cpuProfileMarkOffset), was: __Raw.loadWord(words, offset: testMarkOffset)), withinNanos: testLooksNanos) then panic("the stop never began")
+		if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.wrappingAdd(profile, right: cpuProfileEndedOffset), was: 0), withinNanos: testMarkNanos) then __Raw.storeRelease(words, offset: testWaitedOffset, value: set)
+		testHoldsChange(schedulerOf(context), clear: testHoldTick or testTickHeld, add: 0)
+		endTestThread(context)
+	end 'testLetsGo'
 
 	// testReleases looks whether the next start, which has the lock, gives the thread its mark, says that it did not while the ticker was still held, and
 	// lets it go.
@@ -82,25 +121,34 @@ end 'main'
 		let thread = __Raw.loadAcquire(words, offset: testContextOffset)
 		if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.wrappingAdd(__Raw.cpuProfileAddress(), right: cpuProfileMutexOffset), was: 0), withinNanos: testLooksNanos) then panic("the next start never took the lock")
 		let marked = lookUntil(UnsignalledState.storedAtNoCall(__Raw.wrappingAdd(thread, right: contextProfileMarkOffset), was: openToProfiles), withinNanos: testMarkNanos)
-		if not marked and testHeld(scheduler, bits: testTickHeld) then __Raw.storeRelease(words, offset: testMetOffset, value: set)
-		testHoldsChange(scheduler, clear: testHoldTick or testTickHeld, add: 0)
+		if not marked and testHeld(scheduler, bits: testTickWakeHeld) then __Raw.storeRelease(words, offset: testMetOffset, value: set)
+		testHoldsChange(scheduler, clear: testHoldTickWake or testTickWakeHeld, add: 0)
 		endTestThread(context)
 	end 'testReleases'
 
-	// testStartsNext starts the second profile, which has no tick.
+	// testStartsNext starts the third profile, which has no tick.
 	function testStartsNext(g Count) returns Count
-		cpuProfileBegun(testSecond)
+		cpuProfileBegun(testThird)
 		return 0
 	end 'testStartsNext'
 
-	// testWorks computes on a thread of its own.
+	// testWorks computes on a thread of its own, and with SIGPROF blocked from when the test says so to the end.
 	function testWorks(g Count) returns Count
 		let words = greenArgument(g, index: 0)
 		_ = schedPin()
 		__Raw.storeRelease(words, offset: testContextOffset, value: __Raw.threadContext())
+		while __Raw.loadAcquire(words, offset: testBlocksOffset) == unset 'open'
+			procyield(100)
+		end 'open'
+		let before = signalsBlocked()
+		if not changeSignalMask(signalMaskAdds, set: signalSetBit(profileSignal)) then panic("cannot block SIGPROF")
+		// The word tells of a signal that comes from now on alone.
+		__Raw.storeRelease(__Raw.threadContext(), offset: contextTickAtOffset, value: unset)
+		__Raw.storeRelease(words, offset: testBlockedOffset, value: set)
 		while __Raw.loadAcquire(words, offset: testEndOffset) == unset 'works'
 			procyield(100)
 		end 'works'
+		if not changeSignalMask(signalMaskBecomes, set: before) then panic("cannot let SIGPROF through")
 		_ = schedUnpin()
 		return 0
 	end 'testWorks'

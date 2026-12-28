@@ -146,7 +146,7 @@ extension Machine
 	function timerCreateCall(mutates self, args Words) returns SyscallOutcome
 		let clock = argumentAt(args, at: 0)
 		let event = argumentAt(args, at: 1)
-		if clock != linuxClockThreadCpu and (clock and threadClockKindMask) != linuxThreadClockKind then return gapOf(GapKind.unmodelled, what: "timer_create of the clock {clock}")
+		if clock != linuxClockThreadCpu and not countsThread(clock) then return gapOf(GapKind.unmodelled, what: "timer_create of the clock {clock}")
 		if event == 0 then return gapOf(GapKind.unmodelled, what: "timer_create with no sigevent")
 		let signal = try memory.loadWord(ir.wrapAdd(event, b: linuxSigeventSignoOffset), width: ir.RawWidth.width32) otherwise return failure(linuxEfault)
 		let notify = try memory.loadWord(ir.wrapAdd(event, b: linuxSigeventNotifyOffset), width: ir.RawWidth.width32) otherwise return failure(linuxEfault)
@@ -161,6 +161,13 @@ extension Machine
 		try memory.storeWord(argumentAt(args, at: 2), value: id and timerIdMask, width: ir.RawWidth.width32) otherwise return failure(linuxEfault)
 		return SyscallOutcome.returned(0)
 	end 'timerCreateCall'
+
+	// threadClockCall is clock_gettime(clock, timespec) of the processor clock of a thread of the process by its id (clockThread).
+	function threadClockCall(mutates self, args Words) returns SyscallOutcome
+		let counted = liveThreadOf(thread, slots: system.threads, current: current, tid: clockThread(argumentAt(args, at: 0)))
+		if not counted.isSome() then return failure(linuxEinval)
+		return timespecStored(memory, address: argumentAt(args, at: 1), nanos: threadAt(thread, slots: system.threads, current: current, index: counted.unwrap()).cpuNanos())
+	end 'threadClockCall'
 
 	// timerSettimeCall is timer_settime(id, flags, new, old) of a time relative to now, TIMER_ABSTIME being a gap, and ESRCH once the
 	// thread whose time the timer counts has ended. A signal of the timer that waits is taken back, as Linux does from 6.13.
@@ -342,6 +349,11 @@ extension Machine
 end 'Machine'
 
 let threadClockKindMask = (1 shl linuxThreadClockTidShift) - 1
+
+// countsThread is whether a clock id is of the processor time of a thread by its id: a negative int, as no clock of the system's own is.
+function countsThread(clock Count) returns bool
+	return (clock and cIntSignBit) != 0 and (clock and threadClockKindMask) == linuxThreadClockKind
+end 'countsThread'
 
 // clockThread is the id of the thread whose processor time a clock id counts, an int whose bits from linuxThreadClockTidShift up are the
 // complement of the thread's id.

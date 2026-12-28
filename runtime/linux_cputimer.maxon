@@ -69,7 +69,7 @@
 		if failed(__Raw.syscall3(linuxSysTimerCreate, arg1: cpuClockOf(thread), arg2: event, arg3: id)) then return 0
 		let timer = __Raw.wrappingAdd(__Raw.loadWord32(id, offset: 0), right: 1)
 		profileStepped(context, walks: walks, step: testStepUnarmed)
-		let period = try nanosPerSecond / rate otherwise panic("a timer of processor time has a rate above 0")
+		let period = tickPeriod(rate) as Count
 		// Go's cheaprandn: a number below period from one of 32 bits, their product's bits above those 32.
 		let scaled = try nextRandom(__Raw.threadContext()) * period otherwise panic("a period fits 32 bits, so its product with 32 bits fits a word")
 		let random = scaled shr randomShift
@@ -88,6 +88,17 @@
 	function cpuClockOf(thread Count) returns Count
 		return shiftedUp(__Raw.wrappingSub(0, right: __Raw.wrappingAdd(thread, right: 1)), bits: linuxThreadClockTidShift) or linuxThreadClockKind
 	end 'cpuClockOf'
+
+	// useOfThread gives the processor time that the thread of a context, which has not ended, has used, and is whether the system told it.
+	function useOfThread(context Count, sets used Count) returns bool
+		let time = __Raw.frameBuffer(linuxTimespecBytes)
+		if failed(__Raw.syscall2(linuxSysClockGettime, arg1: cpuClockOf(__Raw.loadAcquire(context, offset: contextThreadOffset)), arg2: time)) 'untold'
+			used = 0
+			return false
+		end 'untold'
+		used = timespecNanos(time)
+		return true
+	end 'useOfThread'
 
 	// deleteCpuTimer deletes the timer of an id plus 1, which its caller alone has.
 	function deleteCpuTimer(timer Count)

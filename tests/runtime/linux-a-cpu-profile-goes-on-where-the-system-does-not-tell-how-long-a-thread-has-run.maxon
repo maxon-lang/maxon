@@ -1,0 +1,145 @@
+// A thread whose processor time the system does not tell has no account in a CPU profile: the program goes on, the thread's timer samples it as ever, and what the
+// profile tells of the other threads stays right. A seccomp filter refuses the thread that has it clock_gettime of another processor clock than its own, which is how a
+// thread is asked about.
+//
+// In the first profile a thread computes with SIGPROF blocked, so that all it uses is lost samples, and main refuses itself the question once its account has begun,
+// which then ends with what is known: the samples that main takes from there on stand for time that no account counted, and take nothing from the lost ones of the
+// other thread. In the second profile main has the filter from the start, and so has every thread that it starts: neither the thread that the start finds running
+// nor the one born meanwhile gets an account.
+//
+// The slack: the last whole period and one that a sample may be ahead as the profile ends, and in the second profile a period for each of its threads, of which
+// chance decides whether its last part has a sample.
+// with: runtime/cpuprofiles
+// with: runtime/denials
+// with: runtime/looks
+// with: runtime/profileduse
+// with: runtime/signals
+// with: runtime/threads
+// with: runtime/watches
+// model-gap: files
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// expect-scheduler: used
+// deadline-ms: 60000
+//> the thread that is refused is sampled: yes
+//> a thread is refused the question once its account has begun: no less than they used: yes
+//> a thread is refused the question once its account has begun: no more than they used: yes
+//> they are sampled: yes
+//> threads that are refused the question from the start: no less than they used: yes
+//> threads that are refused the question from the start: no more than they used: yes
+
+let testPath = "untold.mxcpu"
+
+let testRate = 100 as Count
+
+// The work of the thread whose samples are blocked and of main once it is refused, in tenths of a period: main's is the longer, so that a loss of it from
+// what is untold would leave nothing of the other's.
+let testBlockedTenths = 200 as Count
+
+let testRefusedTenths = 400 as Count
+
+let testRefusedThreads = 2 as Count
+
+let testTenths = 100 as Count
+
+let testSlack = 2 as Count
+
+// The least id that cpuClockOf gives, read as the 32 bits that the filter sees: the clocks of the calling thread and of the system are small numbers.
+let testThreadClocks = 0x80000000 as Count
+
+// The record of the thread that runs before the second profile starts: the words of its use, and the note that lets it work.
+let testWordsOffset = 0 as Count
+
+let testGoOffset = 8 as Count
+
+let testRunningBytes = 16 as Count
+
+function main() returns ExitCode
+	#if os(Linux)
+		testRefused()
+	#endif
+	return 0
+end 'main'
+
+#if os(Linux)
+	function testRefused()
+		let words = useRecord(testRate, lives: unset, reads: false)
+		_ = schedPin()
+		let scheduler = schedulerOfThread()
+		let context = __Raw.threadContext()
+		leaveProfiles(context)
+		sourcedCpuProfileBegun(testPath, rate: testRate)
+		_ = startTestThread(scheduler, code: __Raw.codeAddress("testBlocked"), argument: words)
+		awaitCount(words, offset: useDoneOffset, count: 1)
+		var born as Count
+		let before = joinsProfiles(words, context: context, born: born)
+		callRefusedFrom(linuxSysClockGettime, argument: 0, value: testThreadClocks, errno: linuxEperm)
+		worksFor(words, tenths: testRefusedTenths, from: born)
+		leavesProfiles(words, context: context, before: before, born: born)
+		var length as Count
+		let file = cpuProfileEnded(testPath, length: length)
+		threadsLetGo(words)
+		testSampled("the thread that is refused is sampled", file: file, length: length)
+		useTold("a thread is refused the question once its account has begun", words: words, file: file, length: length, moreInside: 0, moreOutside: 0, few: testSlack, many: testSlack)
+		fileRemoved(testPath)
+		// Main has the filter now, and every thread from here on.
+		let later = useRecord(testRate, lives: unset, reads: false)
+		let running = keep(testRunningBytes)
+		__Raw.storeWord(running, offset: testWordsOffset, value: later)
+		noteclear(running, offset: testGoOffset)
+		_ = startTestThread(scheduler, code: __Raw.codeAddress("testRunsAlready"), argument: running)
+		awaitCount(later, offset: useHereOffset, count: 1)
+		sourcedCpuProfileBegun(testPath, rate: testRate)
+		notewakeup(running, offset: testGoOffset)
+		_ = startTestThread(scheduler, code: __Raw.codeAddress("testBorn"), argument: later)
+		awaitCount(later, offset: useDoneOffset, count: testRefusedThreads)
+		var laterLength as Count
+		let laterFile = cpuProfileEnded(testPath, length: laterLength)
+		threadsLetGo(later)
+		_ = schedUnpin()
+		testSampled("they are sampled", file: laterFile, length: laterLength)
+		useTold("threads that are refused the question from the start", words: later, file: laterFile, length: laterLength, moreInside: 0, moreOutside: 0, few: testSlack + testRefusedThreads, many: testSlack + testRefusedThreads)
+		fileRemoved(testPath)
+	end 'testRefused'
+
+	function testSampled(name String, file Count, length Count)
+		let samples = recordsOf(__Raw.wrappingAdd(file, right: mxcpuHeaderBytes), past: __Raw.wrappingAdd(file, right: length), tag: mxcpuRecSample)
+		reportIs(name, ok: samples != 0)
+	end 'testSampled'
+
+	// testBlocked computes where no sample reaches it, and leaves with its account told.
+	function testBlocked(context Count)
+		let words = testThreadArgument(context)
+		setThreadIdentity(context)
+		_ = asynchronousSignalsBlocked()
+		var born as Count
+		let before = joinsProfiles(words, context: context, born: born)
+		worksFor(words, tenths: testBlockedTenths, from: born)
+		leavesProfiles(words, context: context, before: before, born: born)
+		threadDone(words, context: context)
+	end 'testBlocked'
+
+	// testRunsAlready is there as the profile starts, and works once it has, using nothing before that.
+	function testRunsAlready(context Count)
+		let running = testThreadArgument(context)
+		let words = __Raw.loadWord(running, offset: testWordsOffset)
+		setThreadIdentity(context)
+		joinProfiles(context, scheduler: schedulerOf(context))
+		let before = ownUse(words)
+		countTold(words, offset: useHereOffset)
+		notesleep(running, offset: testGoOffset)
+		let begun = ownUse(words)
+		worksFor(words, tenths: testTenths, from: begun)
+		leavesProfiles(words, context: context, before: before, born: begun)
+		threadDone(words, context: context)
+	end 'testRunsAlready'
+
+	function testBorn(context Count)
+		let words = testThreadArgument(context)
+		setThreadIdentity(context)
+		var born as Count
+		let before = joinsProfiles(words, context: context, born: born)
+		worksFor(words, tenths: testTenths, from: born)
+		leavesProfiles(words, context: context, before: before, born: born)
+		threadDone(words, context: context)
+	end 'testBorn'
+#endif

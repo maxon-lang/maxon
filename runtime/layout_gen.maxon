@@ -600,37 +600,37 @@ let contextAsleepOffset = 608 as Count
 // contextCpuTimerOffset is where a thread's context on Linux holds the thread's id in the low half and, in the high half, the id plus 1 of its timer of processor time, 0 where it has none (giveCpuTimer, takeCpuTimer). A thread's birth stores its id (joinProfiles) and its end stores 0 only where a CPU profile has run (endCpuTimer), so until one has, an ended thread's id stays in the word. Between the two it changes by a compare-exchange that names what it found, so that a timer has one owner: the word, or whoever put it in or took it out.
 let contextCpuTimerOffset = 616 as Count
 
-// contextProfileMarkOffset is where a thread's context holds the mark of the CPU profile that samples the thread (Go's m.profilehz), openToProfiles while none does, or 0 where none may: the thread is not born yet or has left (joinProfiles, leaveProfiles), or is the runtime's own. The thread that starts or stops a profile changes it as well as the thread itself (profileMet), but never from 0; its handler reads it, and on macOS the ticker does while it holds the thread (contextTickHoldOffset).
+// contextProfileMarkOffset is where a thread's context holds the mark of the CPU profile that samples the thread (Go's m.profilehz), openToProfiles while none does, or 0 where none may: the thread is not born yet or has left (joinProfiles, leaveProfiles), or is the runtime's own. The thread that starts or stops a profile changes it as well as the thread itself (profileMet), but never from 0; its handler reads it, and so does who holds the thread (contextTickHoldOffset).
 let contextProfileMarkOffset = 624 as Count
 
-// contextTickHoldOffset is where a thread's context on macOS holds 1 while the ticker of the CPU profile looks at the thread or signals it, or while the thread itself, which ends, takes itself out of the ticker's reach (leaveTicker).
+// contextTickHoldOffset is where a thread's context holds 1 while another has the thread's account of processor time in a CPU profile (threadHeld): the ticker of macOS or Windows, which looks at the thread, signals it or samples it meanwhile, the walk of a start or an end of a profile, or the thread itself as it begins or ends.
 let contextTickHoldOffset = 632 as Count
 
-// contextWaitPcOffset is where a thread's context on macOS holds the return address of the call in which the ticker of the CPU profile last asked the system about the thread. The ticker alone writes this word and the next four, and holds the thread meanwhile.
+// contextWaitPcOffset is where a thread's context on macOS holds the return address of the call in which the ticker of the CPU profile last asked the system about the thread. The ticker alone writes this word and contextWaitSpOffset, and holds the thread meanwhile.
 let contextWaitPcOffset = 640 as Count
 
 // contextWaitSpOffset is where a thread's context on macOS holds the stack pointer of that call.
 let contextWaitSpOffset = 648 as Count
 
-// contextWaitUntilOffset is where a thread's context on macOS holds until when the ticker need not ask about the thread again while it stands in that call, and 0 where it is to ask at the next tick.
+// contextWaitUntilOffset is where a thread's context on macOS holds until when the ticker need not ask about the thread again while it stands in that call, and 0 where it is to ask at the next tick. Written by who holds the thread: the ticker, and whoever begins the thread's account (meetThread), which stores 0.
 let contextWaitUntilOffset = 656 as Count
 
-// contextUsedOffset is where a thread's context on macOS holds the processor time, in nanoseconds, that the thread had used when the system was last asked.
+// contextUsedOffset is where a thread's context holds the processor time, in nanoseconds, that the thread had used when the CPU profile last asked the system: on Linux as the thread met the profile. Written by who holds the thread.
 let contextUsedOffset = 664 as Count
 
-// contextOwedOffset is where a thread's context on macOS holds the processor time that it had used by then and had no sample for.
+// contextOwedOffset is where a thread's context holds the processor time that the thread had used by then and that the CPU profile had told nothing of, on Linux 0. Written by who holds the thread.
 let contextOwedOffset = 672 as Count
 
-// contextSampledOffset is where a thread's context on macOS holds the time of the samples that the thread took outside its calls, a period each, and that the ticker has not yet taken from what the thread used. The thread's handler adds to it as the ticker takes from it.
+// contextSampledOffset is where a thread's context holds the time of the samples of the CPU profile that the thread took itself and that are not yet taken from what it used: a period each, on macOS those outside its calls alone and on Linux with the periods that the signal says went by. The thread's handler adds to it, and on macOS the ticker takes from it meanwhile.
 let contextSampledOffset = 680 as Count
 
 // contextTickAtOffset is where a thread's context on macOS holds when the ticker found the thread's mark for the signal of its that is on its way to the thread, with the lowest bit set where the thread was in a call (tickOwed), and 0 where none is. The handler takes it.
 let contextTickAtOffset = 688 as Count
 
-// contextTickMarkOffset is where a thread's context on macOS holds the mark of the profile whose ticker has met the thread (meetThread), and 0 where none has since the thread was born.
+// contextTickMarkOffset is where a thread's context holds the mark of the CPU profile that the thread's account of processor time is of (meetThread), and 0 where it has none: before its first, after its end (useEnded), and where the system does not tell what the thread used.
 let contextTickMarkOffset = 696 as Count
 
-// contextLeftOutOffset is where a thread's context on macOS holds how many of the ticks that the ticker of the CPU profile has left out are told of the thread: it has lost a sample for each, or did not use so much meanwhile (settleUse).
+// contextLeftOutOffset is where a thread's context on macOS and Windows holds how many of the ticks that the ticker of the CPU profile has left out are told of the thread: it has lost a sample for each, or did not use so much meanwhile (settleUse).
 let contextLeftOutOffset = 704 as Count
 
 // contextWaitCallOffset is where a thread's context on macOS holds what contextSyscallOffset did in that call (contextWaitPcOffset), 0 where it is not a blocking one. The ticker alone writes this word and the next, and holds the thread meanwhile. The number is the processor's, so with contextWaitProcOffset it tells the call from every later one of the thread at the same place.
@@ -784,7 +784,7 @@ let environmentCapacityOffset = 16 as Count
 let environmentStoreBytes = 24 as Count
 
 // cpuProfileBytes is the size of the record of the process's CPU profile, g.cpuProfile (runtime/cpuprofile.maxon).
-let cpuProfileBytes = 264 as Count
+let cpuProfileBytes = 304 as Count
 
 // stackRecordLimitOffset is where a stack record holds the address that the stack pointer of a function's frame may not pass, the first word, which a check reads with the shortest load.
 let stackRecordLimitOffset = 0 as Count
@@ -3069,7 +3069,7 @@ let mxcpuSampleExternal = 4 as Count
 // mxcpuMostFrames is the most frame PCs a sample record keeps.
 let mxcpuMostFrames = 64 as Count
 
-// mxcpuLostCountOffset is where a lost-samples record holds how many samples were due and not taken, at least 1: the system looked at the thread's clock too late, or the buffer was full.
+// mxcpuLostCountOffset is where a lost-samples record holds how many samples were due and not taken, at least 1: the system looked at the thread's clock too late, the thread or the profile ended before a sample told of its time, or the buffer was full.
 let mxcpuLostCountOffset = 8 as Count
 
 // mxcpuLostBytes is the size of a lost-samples record.

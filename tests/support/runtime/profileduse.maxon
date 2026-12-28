@@ -1,0 +1,241 @@
+// What a CPU profile tells of the threads of a program, its samples and its lost ones together, against what the system says that they used of a processor
+// meanwhile. Each thread reads its own use as it joins the profiles and as it leaves them, before and after: so what the profile has to tell lies
+// between the use inside and the use outside, however long the host has a thread wait.
+// with: runtime/cpuprofiles
+// with: runtime/looks
+// with: runtime/signals
+// with: runtime/threads
+// with: runtime/watches
+
+#if os(Windows) or os(Linux) or os(macOS)
+	// The record that the threads of a test and its main thread share: the use inside the joins and outside them, in nanoseconds, how many threads are
+	// done and how many are there, how many stand by with their work done, the work of each thread in tenths of a period and how many
+	// lives it has, the period, whether the work is reads of a device, that
+	// device's descriptor and the room that all read into. On Windows the cycles of a thread that runs for cycleSpanNanos follow,
+	// and then the notes that let the threads that stand by go, one for each.
+	let useInsideOffset = 0 as Count
+
+	let useOutsideOffset = 8 as Count
+
+	export let useDoneOffset = 16 as Count
+
+	export let useHereOffset = 24 as Count
+
+	let useStandingOffset = 32 as Count
+
+	export let useLivesOffset = 40 as Count
+
+	let usePeriodOffset = 48 as Count
+
+	let useReadsOffset = 56 as Count
+
+	let useDeviceOffset = 64 as Count
+
+	let useBlockOffset = 72 as Count
+
+	let useCyclesOffset = 80 as Count
+
+	let useNotesOffset = 88 as Count
+
+	let useThreadsMost = 8 as Count
+
+	let useBytes = useNotesOffset + useThreadsMost * wordBytes
+
+	let useReadBytes = 65536 as Count
+
+	let useWork = 20 as Count
+
+	// How many spans of the test's own check the runtime's measure of cycles against the clock. A use is converted by that measure, so that the profile's error in
+	// it is not among what the sums are judged by. A busy host may take a part of the processor away for all the spans of a measure, seldom more than a twentieth, so
+	// it is held to within a half alone, which a wrong unit is not.
+	let useSpans = 50 as Count
+
+	// useRecord is a record for threads that live so many times each while a profile of a rate runs. reads has them work in reads of a device, so in calls,
+	// where the system has one.
+	export function useRecord(rate Count, lives Count, reads bool) returns Count
+		let words = keep(useBytes)
+		fillWords(words, bytes: useBytes, word: 0)
+		for i in 0 upto useThreadsMost 'notes'
+			noteclear(words, offset: noteOffset(i))
+		end 'notes'
+		testHoldsChange(schedulerOfThread(), clear: 0, add: testWatch)
+		__Raw.storeWord(words, offset: useLivesOffset, value: lives)
+		__Raw.storeWord(words, offset: usePeriodOffset, value: try nanosPerSecond / rate otherwise panic("a profile has a rate"))
+		#if os(Linux) or os(macOS)
+			if reads 'device'
+				let path = cStringOf("/dev/zero")
+				let device = openTerminated(path, flags: 0, mode: 0)
+				freeUncounted(path)
+				if failed(device) then panic("the device of zeros was refused")
+				__Raw.storeWord(words, offset: useReadsOffset, value: set)
+				__Raw.storeWord(words, offset: useDeviceOffset, value: device)
+				__Raw.storeWord(words, offset: useBlockOffset, value: keep(useReadBytes))
+			end 'device'
+		#else
+			if reads then panic("no device to read")
+			let profile = __Raw.cpuProfileAddress()
+			measureCycles(profile)
+			__Raw.storeWord(words, offset: useCyclesOffset, value: __Raw.loadWord(profile, offset: cpuProfileCyclesOffset))
+			var most = 0 as Count
+			for _ in 0 upto useSpans 'spans'
+				let cycles = threadCpuTime()
+				let began = monotonicNanos()
+				while __Raw.wrappingSub(monotonicNanos(), right: began) < cycleSpanNanos 'span'
+					procyield(1)
+				end 'span'
+				let ran = __Raw.wrappingSub(threadCpuTime(), right: cycles)
+				if ran > most then most = ran
+			end 'spans'
+			let measured = __Raw.loadWord(words, offset: useCyclesOffset)
+			if most > __Raw.wrappingAdd(measured, right: measured) then panic("the runtime counts {measured} cycles in a span of a thread that ran {most} in one")
+		#endif
+		return words
+	end 'useRecord'
+
+	// ownUse is the processor time that the running thread has used, in nanoseconds.
+	export function ownUse(words Count) returns Count
+		return useNanos(words, reading: threadCpuTime())
+	end 'ownUse'
+
+	#if os(Windows)
+		function useNanos(words Count, reading Count) returns Count
+			let cycles = __Raw.loadWord(words, offset: useCyclesOffset)
+			let spans = try reading / cycles otherwise panic("a thread that computes has cycles")
+			let rest = try reading mod cycles otherwise panic("a thread that computes has cycles")
+			let part = try (try rest * cycleSpanNanos otherwise panic("the use of a span fits")) / cycles otherwise panic("a thread that computes has cycles")
+			return __Raw.wrappingAdd(try spans * cycleSpanNanos otherwise panic("the use fits"), right: part)
+		end 'useNanos'
+	#else
+		function useNanos(words Count, reading Count) returns Count
+			return reading
+		end 'useNanos'
+	#endif
+
+	// profiledUse is what the threads have used by now that a profile may sample, the running one's own not among them where it has left the profiles.
+	export function profiledUse(words Count) returns Count
+		var use = 0 as Count
+		var thread = profileThreads()
+		while thread != noThread 'threads'
+			let named = __Raw.loadAcquire(thread, offset: contextThreadOffset)
+			if named != noThread and __Raw.loadAcquire(thread, offset: contextProfileMarkOffset) != noProfileMark then use = __Raw.wrappingAdd(use, right: useNanos(words, reading: useOf(named)))
+			thread = __Raw.loadAcquire(thread, offset: contextAllNextOffset)
+		end 'threads'
+		return use
+	end 'profiledUse'
+
+	function useOf(thread Count) returns Count
+		#if os(Windows)
+			return threadCycles(thread)
+		#endif
+		#if os(Linux)
+			let time = __Raw.frameBuffer(linuxTimespecBytes)
+			clockSystemCall(cpuClockOf(thread), time: time)
+			return timespecNanos(time)
+		#endif
+		#if os(macOS)
+			var used as Count
+			var runs as bool
+			if not threadUse(thread, used: used, runs: runs) then panic("the system did not say what a thread used")
+			return used
+		#endif
+	end 'useOf'
+
+	// worksFor has the running thread use so many tenths of a period from a reading of its use on.
+	export function worksFor(words Count, tenths Count, from Count)
+		let work = try tenths * __Raw.loadWord(words, offset: usePeriodOffset) otherwise panic("a test's work is short")
+		let until = __Raw.wrappingAdd(from, right: work / 10)
+		let block = __Raw.loadWord(words, offset: useBlockOffset)
+		while ownUse(words) < until 'works'
+			if __Raw.loadWord(words, offset: useReadsOffset) == unset 'computes'
+				procyield(useWork)
+				continue 'works'
+			end 'computes'
+			#if os(Linux)
+				zerosRead(__Raw.syscall3(linuxSysRead, arg1: __Raw.loadWord(words, offset: useDeviceOffset), arg2: block, arg3: useReadBytes))
+			#endif
+			#if os(macOS)
+				zerosRead(checked(__Raw.callImport3("read", arg1: __Raw.loadWord(words, offset: useDeviceOffset), arg2: block, arg3: useReadBytes)))
+			#endif
+		end 'works'
+	end 'worksFor'
+
+	#if os(Linux) or os(macOS)
+		// zerosRead takes what a read of the device gave: fewer than were asked, or none, where a signal came.
+		function zerosRead(got Count)
+			if failed(got) and errnoOf(got) != eintr then panic("a read of zeros gave {got}")
+		end 'zerosRead'
+	#endif
+
+	// joinsProfiles has the running thread be one that a profile samples, as at a thread's birth, and gives its use from before and, at born, from after.
+	export function joinsProfiles(words Count, context Count, sets born Count) returns Count
+		let before = ownUse(words)
+		joinProfiles(context, scheduler: schedulerOf(context))
+		born = ownUse(words)
+		return before
+	end 'joinsProfiles'
+
+	// leavesProfiles has it be none any more, as at a thread's end, with its signals blocked as they are there, and counts what it used since a join.
+	export function leavesProfiles(words Count, context Count, before Count, born Count)
+		let ends = ownUse(words)
+		#if os(Linux) or os(macOS)
+			let blocked = asynchronousSignalsBlocked()
+		#endif
+		leaveProfiles(context)
+		#if os(Linux) or os(macOS)
+			if not changeSignalMask(signalMaskBecomes, set: blocked) then panic("cannot give a thread its signals back")
+		#endif
+		_ = __Raw.atomicAdd(words, offset: useInsideOffset, value: __Raw.wrappingSub(ends, right: born))
+		_ = __Raw.atomicAdd(words, offset: useOutsideOffset, value: __Raw.wrappingSub(ownUse(words), right: before))
+	end 'leavesProfiles'
+
+	// threadDone has a thread of the test's say that its work is done, and stand by until the test lets it go (threadsLetGo).
+	export function threadDone(words Count, context Count)
+		let note = noteOffset(__Raw.atomicAdd(words, offset: useStandingOffset, value: 1))
+		countTold(words, offset: useDoneOffset)
+		notesleep(words, offset: note)
+		endTestThread(context)
+	end 'threadDone'
+
+	// threadsLetGo lets the threads go once all are done.
+	export function threadsLetGo(words Count)
+		for i in 0 upto __Raw.loadWord(words, offset: useStandingOffset) 'threads'
+			notewakeup(words, offset: noteOffset(i))
+		end 'threads'
+	end 'threadsLetGo'
+
+	function noteOffset(thread Count) returns Count
+		return __Raw.wrappingAdd(useNotesOffset, right: frameWordsBytes(thread))
+	end 'noteOffset'
+
+	// livesShort is the code of a thread that joins the profiles and leaves them again and again, on one record, as thread after thread that has it would,
+	// and uses between a tenth and nine of a period each time.
+	export function livesShort(context Count)
+		let words = testThreadArgument(context)
+		setThreadIdentity(context)
+		for i in 0 upto __Raw.loadWord(words, offset: useLivesOffset) 'lives'
+			var born as Count
+			let before = joinsProfiles(words, context: context, born: born)
+			worksFor(words, tenths: 1 + i mod 9, from: born)
+			leavesProfiles(words, context: context, before: before, born: born)
+		end 'lives'
+		threadDone(words, context: context)
+	end 'livesShort'
+
+	// useTold is whether the profile at a path tells what the threads used: at least the use inside the joins and more, and at most the use outside them and more, but
+	// for few periods too few and many too many. It prints every figure where not. The file is gone after it.
+	export function useTold(name String, words Count, file Count, length Count, moreInside Count, moreOutside Count, few Count, many Count)
+		let first = __Raw.wrappingAdd(file, right: mxcpuHeaderBytes)
+		let past = __Raw.wrappingAdd(file, right: length)
+		let samples = recordsOf(first, past: past, tag: mxcpuRecSample)
+		let lost = lostTold(first, past: past)
+		let period = __Raw.loadWord(words, offset: usePeriodOffset)
+		let inside = __Raw.wrappingAdd(__Raw.loadWord(words, offset: useInsideOffset), right: moreInside)
+		let outside = __Raw.wrappingAdd(__Raw.loadWord(words, offset: useOutsideOffset), right: moreOutside)
+		let told = try __Raw.wrappingAdd(samples, right: lost) * period otherwise panic("what a profile tells fits a word")
+		let enough = __Raw.wrappingAdd(told, right: try few * period otherwise panic("the slack fits")) >= inside
+		let within = told <= __Raw.wrappingAdd(outside, right: try many * period otherwise panic("the slack fits"))
+		reportIs("{name}: no less than they used", ok: enough)
+		reportIs("{name}: no more than they used", ok: within)
+		if not enough or not within then print("{samples} samples and {lost} lost, a period of {period}: {told} told for between {inside} and {outside} used, {moreInside} and {moreOutside} of them by threads that are not the test's to count; slack {few} and {many} periods\n")
+	end 'useTold'
+#endif

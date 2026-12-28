@@ -1,14 +1,15 @@
 // What samples the threads of a program while a CPU profile runs on Windows: one thread of the runtime's own at highest priority
 // (startRaisedThread), waiting on a one-shot 100 ns waitable timer armed per tick and a stop event.
 //
-// - Each tick visits every worker thread on schedAllThreadsOffset, deciding by one table (isCandidateDue / sampleCandidate / TickOutcome):
-//     * Not due: asleep (contextAsleepOffset != 0), not marked for this profile (contextProfileMarkOffset != mark), handle gone
-//       (contextThreadOffset == 0), or thread cycle count (QueryThreadCycleTime) unchanged since the previous tick of this profile.
+// - Each tick visits every thread that a profile samples and that no other holds (tickThreads), and leaves out one that is asleep in a wait of the runtime's own
+//   (contextAsleepOffset) or is not of this profile (isProfiled). A thread is due where it has run since the last tick and is owed a period by its
+//   account (useaccount.maxon), in which the system's count of its cycles is its processor time: so nothing is told of a thread that did not run, and of one that ran
+//   for a part of a period no more than that. A thread whose cycles the system does not count for the ticker is due at every tick.
 //     * Due and lost: another suspension under way or the process at its end (suspensionBegun), SuspendThread failed, already suspended by another
 //       suspender (SuspendThread gives a count above 0), GetThreadContext failed, walk found no frame, tryLockSamples failed, or profile mark
 //       changed before the ring write.
 //     * Due and sampled: walk found frames and addSample wrote a sample (or counted a ring-full loss).
-//   The periods that went by before a tick, by a late wake or by a last tick that took long, are lost ones of the threads due in it alone.
+//   What a thread used in the periods that went by before a tick, by a late wake or by a last tick that took long, is lost ones (settleUse).
 // - The word of the suspensions (suspensionBegun) is held for ONE thread at a time, never over the whole tick. Between SuspendThread and ResumeThread
 //   nothing allocates, takes any lock, calls the loader or console, or panics; the 16-byte-aligned CONTEXT buffer and the frames buffer live on
 //   the ticker's own stack. Nothing of the thread is read before GetThreadContext answers, and CONTEXT is zeroed before ResumeThread.
@@ -23,11 +24,11 @@
 	// tickTimerSignalled is WAIT_OBJECT_0 + 1: the timer handle (index 1, after stopEvent at index 0).
 	let tickTimerSignalled = 1 as Count
 
-	enum TickOutcome
-		notDue
-		sampled
-		lost
-	end 'TickOutcome'
+	// cycleSpanNanos is the time over which a thread's cycles are set against the clock (measureCycles), long enough that the calls that read the two are
+	// a small part of it, and cycleSpans how many such times are measured.
+	let cycleSpanNanos = 200000 as Count
+
+	let cycleSpans = 50 as Count
 
 	function startProfileTicker(profile Count, ticker Count)
 		noteclear(profile, offset: cpuProfileTickerDoneOffset)
@@ -85,8 +86,8 @@
 		let registers = __Raw.wrappingAdd(contextBuf, right: __Raw.wrappingSub(windowsContextAlignment, right: contextBuf mod windowsContextAlignment))
 		let frames = __Raw.frameBuffer(mostFramesBytes)
 		var due = __Raw.wrappingAdd(monotonicNanos(), right: period as Count)
-		// passed is how many periods went by while the last tick was made.
-		var passed = 0 as Count
+		var leftBefore = __Raw.loadWord(profile, offset: cpuProfileLeftOutOffset)
+		__Raw.storeRelease(profile, offset: cpuProfileNextTickOffset, value: due)
 		while true 'ticks'
 			let before = monotonicNanos()
 			var waitUnits = 1 as Count
@@ -100,60 +101,88 @@
 			if waited != tickTimerSignalled then panic("waiting on the CPU profile timer failed")
 			if __Raw.loadAcquire(profile, offset: cpuProfileMarkOffset) != mark then break 'ticks'
 			_ = profileHook(profileHookThread, first: testHoldTickWake, second: testTickWakeHeld)
-			let now = monotonicNanos()
-			let skipped = ticksPassed(due, period: period, now: now)
-			if not profileHeld(testHoldNoProfileSource) 'sample'
-				tickThreads(profile, mark: mark, skipped: __Raw.wrappingAdd(passed, right: skipped), registers: registers, frames: frames)
-			end 'sample'
-			let currentDue = tickPast(due, period: period, ticks: skipped)
-			passed = ticksPassed(currentDue, period: period, now: monotonicNanos())
-			due = tickPast(currentDue, period: period, ticks: __Raw.wrappingAdd(passed, right: 1))
+			// The last of the ticks that have come due is made.
+			let made = __Raw.wrappingSub(tickPassed(profile, due: due, period: period, now: monotonicNanos()), right: period as Count)
+			let leftOut = __Raw.loadWord(profile, offset: cpuProfileLeftOutOffset)
+			if not profileHeld(testHoldNoProfileSource) then tickThreads(profile, mark: mark, period: period, leftOut: leftOut, leftBefore: leftBefore, registers: registers, frames: frames)
+			leftBefore = leftOut
+			due = tickPassed(profile, due: made, period: period, now: monotonicNanos())
 		end 'ticks'
 	end 'runProfileTicker'
 
-	function isCandidateDue(thread Count, mark Count) returns bool
-		if __Raw.loadAcquire(thread, offset: contextAsleepOffset) != unset then return false
-		if __Raw.loadAcquire(thread, offset: contextProfileMarkOffset) != mark then return false
-		return __Raw.loadAcquire(thread, offset: contextThreadOffset) != 0
-	end 'isCandidateDue'
-
-	function tickThreads(profile Count, mark Count, skipped Count, registers Count, frames Count)
-		var next = profileThreads()
-		while next != noThread 'threads'
-			let thread = next
-			next = __Raw.loadAcquire(thread, offset: contextAllNextOffset)
-			if not isCandidateDue(thread, mark: mark) then continue 'threads'
-			match sampleCandidate(profile, thread: thread, mark: mark, registers: registers, frames: frames) 'outcome'
-				notDue then continue 'threads'
-				sampled then recordTickSampled(profile, skipped: skipped)
-				lost then recordTickLost(profile, count: __Raw.wrappingAdd(skipped, right: 1))
-			end 'outcome'
+	function tickThreads(profile Count, mark Count, period ProfilePeriod, leftOut Count, leftBefore Count, registers Count, frames Count)
+		var thread = profileThreads()
+		while thread != noThread 'threads'
+			if __Raw.loadAcquire(thread, offset: contextAsleepOffset) == unset and __Raw.compareExchange(thread, offset: contextTickHoldOffset, expected: unset, desired: set) == unset 'held'
+				if isProfiled(thread, profile: profile, mark: mark) and isDue(thread, profile: profile, mark: mark, period: period, leftOut: leftOut, leftBefore: leftBefore) 'due'
+					if sampleTaken(profile, thread: thread, mark: mark, registers: registers, frames: frames) 'taken'
+						countTickDue(profile, count: 1)
+					end 'taken' else 'lost'
+						countTicksLost(profile, count: 1)
+					end 'lost'
+				end 'due'
+				threadLetGo(thread)
+			end 'held'
+			thread = __Raw.loadAcquire(thread, offset: contextAllNextOffset)
 		end 'threads'
 	end 'tickThreads'
 
-	function recordTickSampled(profile Count, skipped Count)
-		if skipped != 0 then recordTickLost(profile, count: skipped)
-		countTickDue(profile, count: 1)
-	end 'recordTickSampled'
+	// isDue is whether a tick is to sample a held thread: one that has run since the last tick and is owed a period by its account, which it is owed no more then, since
+	// the tick tells of it one way or the other. One whose use the system does not tell is due at each tick: nothing says that it did not run.
+	function isDue(thread Count, profile Count, mark Count, period ProfilePeriod, leftOut Count, leftBefore Count) returns bool
+		if __Raw.loadWord(thread, offset: contextTickMarkOffset) != mark and not meetThread(thread, mark: mark, leftOut: leftOut) then return true
+		var used as Count
+		if not useOfThread(thread, used: used) then return true
+		let ran = settleUse(thread, profile: profile, used: used, period: period, leftOut: leftOut, leftBefore: leftBefore, spares: 1)
+		let left = __Raw.loadWord(thread, offset: contextOwedOffset)
+		if not ran or left < (period as Count) then return false
+		__Raw.storeWord(thread, offset: contextOwedOffset, value: __Raw.wrappingSub(left, right: period as Count))
+		return true
+	end 'isDue'
 
-	function sampleCandidate(profile Count, thread Count, mark Count, registers Count, frames Count) returns TickOutcome
-		if not suspensionBegun() then return TickOutcome.lost
+	// useOfThread gives the processor time that the thread of a context has used, which has not ended, and is whether the system told it. The system counts it in cycles,
+	// of which a thread that runs is counted as many in any span, on whichever processor and at whatever frequency that runs. GetThreadTimes would give the time
+	// itself, but in steps of the system's tick.
+	function useOfThread(context Count, sets used Count) returns bool
+		let cycles = threadCycles(__Raw.loadAcquire(context, offset: contextThreadOffset))
+		let span = __Raw.loadWord(__Raw.cpuProfileAddress(), offset: cpuProfileCyclesOffset)
+		if cycles == noCycles or span == 0 'untold'
+			used = 0
+			return false
+		end 'untold'
+		let spans = cycles / span
+		let rest = cycles mod span
+		let part = (try rest * cycleSpanNanos otherwise panic("a span's cycles are few")) / span
+		used = __Raw.wrappingAdd(try spans * cycleSpanNanos otherwise panic("a program's processor time fits a word"), right: part)
+		return true
+	end 'useOfThread'
+
+	// measureCycles sets how many cycles the system counts a thread that runs for cycleSpanNanos, once in a process. A start does it before its profile begins, so
+	// that the time it takes is in no thread's account, and no thread is held meanwhile. The most of some spans is right, since one in which the thread lost its
+	// processor has too few and none too many. One measure holds for the process: by two of them a long use would differ by far more than what is told of it. Where
+	// the system counts no cycles the word stays 0, and no thread's use is told.
+	function measureCycles(profile Count)
+		if __Raw.loadWord(profile, offset: cpuProfileCyclesOffset) != 0 then return
+		var most = 0 as Count
+		for _ in 0 upto cycleSpans 'spans'
+			let began = monotonicNanos()
+			let cycles = threadCpuTime()
+			while __Raw.wrappingSub(monotonicNanos(), right: began) < cycleSpanNanos 'span'
+				procyield(1)
+			end 'span'
+			let ran = __Raw.wrappingSub(threadCpuTime(), right: cycles)
+			// The clock is read outside both readings of the cycles, so no span has too many.
+			let passed = __Raw.wrappingSub(monotonicNanos(), right: began)
+			let scaled = try (try ran * cycleSpanNanos otherwise panic("a span's cycles are few")) / passed otherwise panic("a span takes time")
+			if scaled > most then most = scaled
+		end 'spans'
+		__Raw.storeWord(profile, offset: cpuProfileCyclesOffset, value: most)
+	end 'measureCycles'
+
+	// sampleTaken suspends a held thread, walks its stack and writes the sample, and is whether it did.
+	function sampleTaken(profile Count, thread Count, mark Count, registers Count, frames Count) returns bool
+		if not suspensionBegun() then return false
 		let handle = __Raw.loadAcquire(thread, offset: contextThreadOffset)
-		if handle == 0 'gone'
-			suspensionDone()
-			return TickOutcome.notDue
-		end 'gone'
-		let cycles = threadCycles(handle)
-		if cycles != noCycles 'cyclesRead'
-			let seen = __Raw.loadWord(thread, offset: contextTickMarkOffset) == mark
-			let prevCycles = __Raw.loadWord(thread, offset: contextUsedOffset)
-			__Raw.storeWord(thread, offset: contextTickMarkOffset, value: mark)
-			__Raw.storeWord(thread, offset: contextUsedOffset, value: cycles)
-			if seen and cycles == prevCycles 'idle'
-				suspensionDone()
-				return TickOutcome.notDue
-			end 'idle'
-		end 'cyclesRead'
 		let suspender = __Raw.threadContext()
 		__Raw.storeWord(thread, offset: contextSuspenderOffset, value: suspender)
 		let prev = dword(__Raw.callImport1("SuspendThread", arg1: handle))
@@ -173,23 +202,14 @@
 		end 'suspended'
 		__Raw.storeWord(thread, offset: contextSuspenderOffset, value: noThread)
 		suspensionDone()
-		if count == 0 then return TickOutcome.lost
-		if not tryLockSamples(profile) then return TickOutcome.lost
-		var outcome = TickOutcome.lost
-		if __Raw.loadAcquire(profile, offset: cpuProfileMarkOffset) == mark 'active'
-			addSample(profile, flags: flags, frames: frames, count: count)
-			outcome = TickOutcome.sampled
-		end 'active'
+		if count == 0 or not tryLockSamples(profile) then return false
+		let runs = __Raw.loadAcquire(profile, offset: cpuProfileMarkOffset) == mark
+		if runs then addSample(profile, flags: flags, frames: frames, count: count)
 		unlockSamples(profile)
-		return outcome
-	end 'sampleCandidate'
+		return runs
+	end 'sampleTaken'
 
 	function countTickDue(profile Count, count Count)
 		_ = __Raw.atomicAdd(profile, offset: cpuProfileTickDueOffset, value: count)
 	end 'countTickDue'
-
-	function recordTickLost(profile Count, count Count)
-		_ = __Raw.atomicAdd(profile, offset: cpuProfileTickDueOffset, value: count)
-		_ = __Raw.atomicAdd(profile, offset: cpuProfileTickLostOffset, value: count)
-	end 'recordTickLost'
 #endif

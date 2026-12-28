@@ -125,6 +125,19 @@
 	// cpuProfileAskedOffset is set where MAXON_CPU_PROFILE asked for the profile, which has no stop to tell of a failed write.
 	let cpuProfileAskedOffset = 256 as Count
 
+	// The words of the accounts of what the threads use (useaccount.maxon): what threads whose accounts have ended used and nobody told, by a count
+	// that may stand below zero, a period, and of the tickers of macOS and of Windows how many ticks they have left out in all and when the next is due.
+	let cpuProfileUntoldOffset = 264 as Count
+
+	let cpuProfilePeriodOffset = 272 as Count
+
+	let cpuProfileLeftOutOffset = 280 as Count
+
+	let cpuProfileNextTickOffset = 288 as Count
+
+	// cpuProfileCyclesOffset is on Windows how many cycles a thread that runs is counted in cycleSpanNanos, 0 until a start has measured it (measureCycles).
+	let cpuProfileCyclesOffset = 296 as Count
+
 	let noProfileRate = 0 as Count
 
 	// A mark holds the rate in its low bits, and above them the number of the profile, so that no two profiles of a process share one.
@@ -148,10 +161,8 @@
 
 	let mostFramesBytes = mxcpuMostFrames * wordBytes
 
-	#if os(Windows) or os(macOS)
-		// ProfilePeriod is the time between two ticks of a profile, in nanoseconds: at most the second of the lowest rate.
-		typealias ProfilePeriod = int(1 to 1000000000)
-	#endif
+	// ProfilePeriod is the time that a sample of a profile stands for, in nanoseconds: at most the second of the lowest rate.
+	typealias ProfilePeriod = int(1 to 1000000000)
 
 	#if os(Linux)
 		// profileFileFlags opens a new file for the profile, never one behind a link. What is written goes to its end wherever a failed
@@ -507,7 +518,8 @@
 		return base
 	end 'pagesTaken'
 
-	// emptyRing gives the profile a new ring, which holds the file's header, before any thread is sampled or the writer runs.
+	// emptyRing gives the profile a new ring, which holds the file's header, before any thread is sampled or the writer runs, and on Windows before the profile
+	// begins has the cycles of a thread set against the clock.
 	function emptyRing(profile Count, rate Count)
 		// The system's own pages, not the heap's: a program that ends while a profile runs has leaked nothing.
 		let ring = pagesTaken(profileRingBytes)
@@ -521,6 +533,11 @@
 		__Raw.storeWord(profile, offset: cpuProfileWrittenOffset, value: mxcpuHeaderBytes)
 		__Raw.storeWord(profile, offset: cpuProfileTakenOffset, value: 0)
 		__Raw.storeWord(profile, offset: cpuProfileLostOffset, value: 0)
+		__Raw.storeWord(profile, offset: cpuProfilePeriodOffset, value: tickPeriod(rate) as Count)
+		__Raw.storeWord(profile, offset: cpuProfileUntoldOffset, value: 0)
+		#if os(Windows)
+			measureCycles(profile)
+		#endif
 	end 'emptyRing'
 
 	function unmapRing(profile Count)
@@ -551,8 +568,8 @@
 
 	// everyThreadMeets has every thread go over to the threads' mark, which its caller has stored by an exchange. A thread that this walk
 	// does not find on the list, or finds not born yet, reads the mark itself after it has stored that it is (joinProfiles): each side stores
-	// before it loads, in one order for all, so at least one of the two sees the other. It waits for none of them: a thread may be stopped,
-	// asleep or in a handler.
+	// before it loads, in one order for all, so at least one of the two sees the other. It waits for a thread's hold alone (useaccount.maxon), and for nothing
+	// that the thread does: that may be stopped, asleep or in a handler.
 	function everyThreadMeets()
 		var thread = profileThreads()
 		while thread != noThread 'threads'
@@ -591,14 +608,16 @@
 		#if os(Linux)
 			endCpuTimer(context)
 		#endif
+		useEnded(context)
 		#if os(macOS)
-			leaveTicker(context)
+			// A signal that was sent to this thread and that it never took goes with it.
+			__Raw.storeWord(context, offset: contextTickAtOffset, value: unset)
 		#endif
 	end 'profilesLeft'
 
 	// profileMet is Go's setThreadCPUProfiler: a thread's mark, and on Linux its timer, become what the threads' mark says. The thread itself
-	// may run it, or a start or a stop for it (walks), or both at once. Every change is a compare-exchange, and one that fails has met another that
-	// did, so none waits for another.
+	// may run it, or a start or a stop for it (walks), or both at once. Every change of the two is a compare-exchange, and one that fails has met another that
+	// did, so none waits for another. The thread's account begins and ends with its mark.
 	//
 	// It looks at the threads' mark again after its changes. One that went by an older mark, because a stop came, or a stop and the next start,
 	// may have changed the thread after their walk was past it: it sees that here, takes back the timer that it gave, whose rate was the older
@@ -609,6 +628,10 @@
 			profileStepped(context, walks: walks, step: testStepRead)
 			let open = profileMarkGiven(context, mark: mark if mark != noProfileMark else openToProfiles)
 			profileStepped(context, walks: walks, step: testStepMarked)
+			// Whether it is open or not: one that ends meanwhile may not have ended its account yet.
+			if mark == noProfileMark then useEnded(context)
+			// Before it has a timer, whose samples are taken from the account.
+			if mark != noProfileMark and not profileHeld(testHoldNoProfileSource) then useMet(context, mark: mark)
 			#if os(Linux)
 				var gave = false
 				if mark == noProfileMark 'none'
@@ -705,7 +728,13 @@
 			var count as Count
 			let flags = sampleStack(context, registers: registers, into: frames, count: count)
 			lockSamples(profile)
-			if __Raw.loadAcquire(profile, offset: cpuProfileMarkOffset) == __Raw.loadAcquire(context, offset: contextProfileMarkOffset) 'sampled'
+			let mark = __Raw.loadAcquire(context, offset: contextProfileMarkOffset)
+			if __Raw.loadAcquire(profile, offset: cpuProfileMarkOffset) == mark 'sampled'
+				#if os(Linux)
+					// Under the spin word, which the end of a profile takes before it ends the accounts.
+					let told = try (tickPeriod(mark) as Count) * __Raw.wrappingAdd(missed, right: 1) otherwise panic("a signal stands for less than all the time that a word holds")
+					_ = __Raw.atomicAdd(context, offset: contextSampledOffset, value: told)
+				#endif
 				samplesLost(profile, count: missed)
 				addSample(profile, flags: flags, frames: frames, count: count)
 			end 'sampled'
@@ -739,12 +768,12 @@
 		end 'ticksLostTaken'
 	#endif
 
-	#if os(Windows) or os(macOS)
-		// tickPeriod is the time between two ticks of the profile with a mark.
-		function tickPeriod(mark Count) returns ProfilePeriod
-			return try (try nanosPerSecond / (mark and profileMarkRateMask) otherwise 0) as ProfilePeriod otherwise panic("a CPU profile has a rate from 1 to 1000")
-		end 'tickPeriod'
+	// tickPeriod is the period of the profile with a mark, or of a rate.
+	function tickPeriod(mark Count) returns ProfilePeriod
+		return try (try nanosPerSecond / (mark and profileMarkRateMask) otherwise 0) as ProfilePeriod otherwise panic("a CPU profile has a rate from 1 to 1000")
+	end 'tickPeriod'
 
+	#if os(Windows) or os(macOS)
 		// ticksPassed is how many ticks after the one due at due have come due too.
 		function ticksPassed(due Count, period ProfilePeriod, now Count) returns Count
 			return leftUntil(now, now: due) / (period as Count)
@@ -1047,6 +1076,12 @@
 
 	// endWhole writes the samples that were lost last and the end record after the length that the file has, and gives 0 or the errno.
 	function endWhole(context Count, profile Count, length Count) returns Count
+		// The program's end has taken the profile's mark alone, and leaves the threads to this one (profileEndedAtExit).
+		if __Raw.loadWord(profile, offset: cpuProfileEndedOffset) == 0 'exit'
+			_ = __Raw.atomicExchange(profile, offset: cpuProfileThreadsMarkOffset, value: noProfileMark)
+			everyThreadMeets()
+		end 'exit'
+		samplesLost(profile, count: useUntold(profile))
 		let lost = lostUnrecorded(profile)
 		let records = __Raw.frameBuffer(mxcpuLostBytes + mxcpuEndBytes)
 		var at = 0 as Count

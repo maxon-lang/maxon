@@ -1,0 +1,148 @@
+// A CPU profile goes on where the system does not tell what a thread has used of a processor: the program runs on, and the thread is sampled at each tick, since
+// nothing says that it did not run. The test has the system refuse the question about its worker: it puts in the place of the worker's handle one that may
+// suspend the thread and read its registers, and may not ask what it used. It does so for a thread that runs as the profile starts, for one whose account has
+// begun and that a tick then finds, and for one that leaves the profiles with its account begun.
+// with: runtime/cpuprofiles
+// with: runtime/looks
+// with: runtime/threads
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// expect-scheduler: used
+// deadline-ms: 60000
+//> a thread that is refused from the start is sampled: yes
+//> a thread that is refused once its account has begun is sampled: yes
+//> a thread that leaves while it is refused ends its account: yes
+
+let testRefusedPath = "refused.mxcpu"
+
+let testBegunPath = "begun.mxcpu"
+
+let testLeftPath = "left.mxcpu"
+
+let testRate = 100 as Count
+
+let testTicks = 3 as Count
+
+let testLookNanos = 8000000000 as Count
+
+// THREAD_SUSPEND_RESUME, THREAD_GET_CONTEXT and THREAD_SET_CONTEXT, without any right to ask about the thread.
+let testNarrowRights = 0x1A as Count
+
+let testContextOffset = 0 as Count
+
+let testLeaveOffset = 8 as Count
+
+let testLeftOffset = 16 as Count
+
+let testStopOffset = 24 as Count
+
+let testDoneOffset = 32 as Count
+
+let testWordsBytes = 40 as Count
+
+function main() returns ExitCode
+	#if os(Windows)
+		testUntold()
+	#endif
+	return 0
+end 'main'
+
+#if os(Windows)
+	function testUntold()
+		let scheduler = schedulerOfThread()
+		_ = schedPin()
+		let context = __Raw.threadContext()
+		leaveProfiles(context)
+		let words = keep(testWordsBytes)
+		fillWords(words, bytes: testWordsBytes, word: 0)
+		_ = startTestThread(scheduler, code: __Raw.codeAddress("testWorker"), argument: words)
+		if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.wrappingAdd(words, right: testContextOffset), was: 0), withinNanos: testLookNanos) then panic("the worker never came")
+		let worker = __Raw.loadAcquire(words, offset: testContextOffset)
+		let whole = __Raw.loadAcquire(worker, offset: contextThreadOffset)
+		let narrow = testNarrowHandle(whole)
+		__Raw.storeRelease(worker, offset: contextThreadOffset, value: narrow)
+		sourcedCpuProfileBegun(testRefusedPath, rate: testRate)
+		testHoldsChange(scheduler, clear: 0, add: testHoldTickWake)
+		testTicksPass(scheduler)
+		testHoldsChange(scheduler, clear: testHoldTickWake or testTickWakeHeld, add: 0)
+		testSampled("a thread that is refused from the start is sampled", path: testRefusedPath)
+		// The ticker is held from its first wake on, so that the refusal comes before any tick.
+		__Raw.storeRelease(worker, offset: contextThreadOffset, value: whole)
+		testHoldsChange(scheduler, clear: 0, add: testHoldTickWake)
+		sourcedCpuProfileBegun(testBegunPath, rate: testRate)
+		testAwaitsTick(scheduler)
+		if __Raw.loadWord(worker, offset: contextTickMarkOffset) == noProfileMark then panic("the worker has no account")
+		__Raw.storeRelease(worker, offset: contextThreadOffset, value: narrow)
+		testTicksPass(scheduler)
+		testHoldsChange(scheduler, clear: testHoldTickWake or testTickWakeHeld, add: 0)
+		testSampled("a thread that is refused once its account has begun is sampled", path: testBegunPath)
+		__Raw.storeRelease(worker, offset: contextThreadOffset, value: whole)
+		testHoldsChange(scheduler, clear: 0, add: testHoldTickWake)
+		sourcedCpuProfileBegun(testLeftPath, rate: testRate)
+		testAwaitsTick(scheduler)
+		if __Raw.loadWord(worker, offset: contextTickMarkOffset) == noProfileMark then panic("the worker has no account")
+		__Raw.storeRelease(worker, offset: contextThreadOffset, value: narrow)
+		__Raw.storeRelease(words, offset: testLeaveOffset, value: set)
+		if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.wrappingAdd(words, right: testLeftOffset), was: unset), withinNanos: testLookNanos) then panic("the worker never left")
+		let ended = __Raw.loadWord(worker, offset: contextTickMarkOffset) == noProfileMark
+		__Raw.storeRelease(worker, offset: contextThreadOffset, value: whole)
+		testHoldsChange(scheduler, clear: testHoldTickWake or testTickWakeHeld, add: 0)
+		var length as Count
+		_ = cpuProfileEnded(testLeftPath, length: length)
+		fileRemoved(testLeftPath)
+		reportIs("a thread that leaves while it is refused ends its account", ok: ended)
+		closeHandle(narrow)
+		__Raw.storeRelease(words, offset: testStopOffset, value: set)
+		if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.wrappingAdd(words, right: testDoneOffset), was: unset), withinNanos: testLookNanos) then panic("the worker never stopped")
+		joinProfiles(context, scheduler: scheduler)
+		_ = schedUnpin()
+	end 'testUntold'
+
+	// testNarrowHandle is a second handle of a thread, through which the system does not say what the thread used.
+	function testNarrowHandle(thread Count) returns Count
+		var handle = 0 as Count
+		let process = __Raw.callImport0("GetCurrentProcess")
+		if dword(__Raw.callImport7("DuplicateHandle", arg1: process, arg2: thread, arg3: process, arg4: __Raw.addressOf(handle), arg5: testNarrowRights, arg6: 0, arg7: 0)) == 0 then panic("no second handle")
+		if threadCycles(handle) != noCycles then panic("the system still says what the thread used")
+		return handle
+	end 'testNarrowHandle'
+
+	// testAwaitsTick comes back once the ticker, which the test holds at its wakes, has woken.
+	function testAwaitsTick(scheduler Count)
+		holdUntil(scheduler, hold: testHoldTickWake, bits: testTickWakeHeld, value: testTickWakeHeld)
+	end 'testAwaitsTick'
+
+	// testTicksPass has the ticker make some ticks, and holds it at its next wake.
+	function testTicksPass(scheduler Count)
+		testAwaitsTick(scheduler)
+		for _ in 0 upto testTicks 'ticks'
+			testHoldsChange(scheduler, clear: testTickWakeHeld, add: 0)
+			testAwaitsTick(scheduler)
+		end 'ticks'
+	end 'testTicksPass'
+
+	// testSampled ends the profile at a path, and says whether its worker has samples of more ticks than one.
+	function testSampled(name String, path String)
+		var length as Count
+		let file = cpuProfileEnded(path, length: length)
+		fileRemoved(path)
+		let samples = samplesThrough(__Raw.wrappingAdd(file, right: mxcpuHeaderBytes), past: __Raw.wrappingAdd(file, right: length), code: __Raw.codeAddress("testWorker"))
+		reportIs(name, ok: samples > 1)
+		if samples <= 1 then print("{samples} samples of the worker in {testTicks} ticks\n")
+	end 'testSampled'
+
+	function testWorker(context Count)
+		let words = testThreadArgument(context)
+		setThreadIdentity(context)
+		joinProfiles(context, scheduler: schedulerOf(context))
+		__Raw.storeRelease(words, offset: testContextOffset, value: context)
+		while __Raw.loadAcquire(words, offset: testStopOffset) == unset 'work'
+			if __Raw.loadAcquire(words, offset: testLeaveOffset) == set and __Raw.loadWord(words, offset: testLeftOffset) == unset 'leaves'
+				leaveProfiles(context)
+				__Raw.storeRelease(words, offset: testLeftOffset, value: set)
+			end 'leaves'
+			procyield(20)
+		end 'work'
+		__Raw.storeRelease(words, offset: testDoneOffset, value: set)
+		endTestThread(context)
+	end 'testWorker'
+#endif
