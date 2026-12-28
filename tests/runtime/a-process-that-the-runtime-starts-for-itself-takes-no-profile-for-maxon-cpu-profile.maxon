@@ -12,7 +12,7 @@
 // with: runtime/threads
 // with: runtime/watches
 // unsupported-targets: wasm32-wasi
-// model-gap: files
+// model-gap: processes
 // expect-scheduler: used
 //> the worker finds the variable: yes
 //> it has made the file: no
@@ -42,8 +42,15 @@ function main() returns ExitCode
 end 'main'
 
 #if os(Windows) or os(Linux) or os(macOS)
-	// testForeignFinds is called as C's stub in the worker, whose program's code it is.
+	// testForeignFinds is called as C's stub in the worker, whose program's code it is. On Linux it takes no lock of the runtime's: the word
+	// that names a thread's context is the C library's there, and the count of the locks that a thread holds lies on the C library's rseq area,
+	// for a change of which the kernel ends the process by SIGSEGV as it next stops the thread.
 	function testForeignFinds(call Count) returns Count
-		return 1 if environmentIsSet(cpuProfileVariable) else 0
+		#if os(Windows)
+			let isSet = environmentIsSet(cpuProfileVariable)
+		#else
+			let isSet = heldValue(cpuProfileVariable) != noBox
+		#endif
+		return 1 if isSet else 0
 	end 'testForeignFinds'
 #endif

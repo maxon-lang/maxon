@@ -7,15 +7,6 @@ let pathBytes = 4096 as Count
 // The path that the model's openat answers no such file for: a program asks for its cgroup to find its CPU quota.
 let cgroupName = "cgroup"
 
-// The file that a program reads the longest backlog of a listener from, which is the one file with bytes that the model's openat opens.
-let backlogLimitPath = "/proc/sys/net/core/somaxconn"
-
-// The link of a process's own executable, and the path of the program, which it leads to: the same for every program, on every host. The
-// file is alone in its directory, with no sidecar.
-let executableLink = "/proc/self/exe"
-
-let programPath = "/maxon/program"
-
 // An argument of a call that is an int is its low 32 bits, and negative where the highest of them is set.
 let intArgumentMask = 0xffffffff as Count
 
@@ -196,21 +187,21 @@ extension Machine
 	end 'numberGiven'
 
 	// openedNew is the fd that a call makes of a new open file of a new object, with the access mode and the flags it gave and those that nothing
-	// changes (kept), none where the limit of open files has none.
-	function openedNew(mutates self, consumes object FileObject, access Count, flags Count, kept Count = 0) returns Option with NewFile
+	// changes (kept), and the file of the tree that it is, none where the limit of open files has none.
+	function openedNew(mutates self, consumes object FileObject, access Count, flags Count, kept Count = 0, node Option with NodeIndex = Option.none) returns Option with NewFile
 		let fd = self.numberReserved()
 		if not fd.isSome() then return Option.none
 		let number = fd.unwrap()
 		let made = system.files.made(object)
 		let file = system.files.open(made, access: access, flags: flags)
-		system.files.keeps(file, flags: kept)
+		system.files.keeps(file, flags: kept, node: node)
 		self.numberGiven(number, file: file, flags: flags)
 		return Option.some(NewFile.make(number, object: made))
 	end 'openedNew'
 
 	// opening is the answer of a call that makes such an fd and nothing more.
-	function opening(mutates self, consumes object FileObject, access Count, flags Count) returns SyscallOutcome
-		return match self.openedNew(object, access: access, flags: flags) 'opened'
+	function opening(mutates self, consumes object FileObject, access Count, flags Count, node Option with NodeIndex = Option.none) returns SyscallOutcome
+		return match self.openedNew(object, access: access, flags: flags, node: node) 'opened'
 			some(made) gives SyscallOutcome.returned(made.number)
 			none gives failure(linuxEmfile)
 		end 'opened'
@@ -249,7 +240,9 @@ extension Machine
 		let cut = self.cutBytes(call, direction: direction, cuts: system.files.object(system.files.objectOf(file)).cuts(direction, asked: left))
 		let request = whole.after(before, asked: cut.unwrap() if cut.isSome() else left, waits: thread.waits())
 		let waits = self.mayWait(file) and (whole.flags and linuxMsgDontwait) == 0
-		return match consumes system.files.transfer(direction, at: file, memory: memory, request: request) 'transfer'
+		let transfer = system.files.transfer(direction, at: file, memory: memory, request: request)
+		if direction == Direction.writes and transfer.moved() > 0 then self.nodeWritten(file)
+		return match consumes transfer 'transfer'
 			done(value, _) gives SyscallOutcome.returned(movedInAll(before, value: value))
 			refused(outcome) gives SyscallOutcome.returned(before) if before > 0 else outcome
 			nothing gives self.nothingYet(call, direction: direction, fd: fd, file: file, waits: waits, before: before, more: 0)
@@ -257,6 +250,14 @@ extension Machine
 			unread(more) gives SyscallOutcome.signals(target.linuxSignalNumber("SIGPIPE"), value: movedInAll(before, value: more if more > 0 else errnoWord(linuxEpipe)))
 		end 'transfer'
 	end 'transfers'
+
+	// nodeWritten gives the file of the tree that an open file is the time of a write, which the null device does not keep.
+	function nodeWritten(mutates self, file OpenFileIndex)
+		let node = system.files.file(file).node.clone()
+		if not node.isSome() then return
+		let at = node.unwrap()
+		if system.tree.node(at).body.typeBits() != linuxModeCharacter then system.tree.written(at, now: self.nowOfFiles())
+	end 'nodeWritten'
 
 	// mayWait is whether a call of an open file waits where it finds nothing: Linux's calls read O_NONBLOCK once, before they first wait, but for
 	// those of a pipe, which read it at each look.
@@ -348,6 +349,8 @@ extension Machine
 	end 'fstatCall'
 
 	function statusOf(mutates self, fd Count, file OpenFileIndex, address Count) returns SyscallOutcome
+		let node = system.files.file(file).node.clone()
+		if node.isSome() then return self.nodeStatus(node.unwrap(), address: address, call: SystemCall.fstat)
 		let object = system.files.objectOf(file)
 		var size = 0 as Count
 		if system.files.object(object).kind() == ObjectKind.memoryFile 'memory'
@@ -357,7 +360,7 @@ extension Machine
 			end 'here'
 		end 'memory'
 		return match consumes system.files.object(object).status(object) 'status'
-			some(status) gives statusStored(memory, address: address, status: status, size: size)
+			some(status) gives statusStored(memory, address: address, status: status.sized(size))
 			none gives gapOf(GapKind.unmodelled, what: "fstat of the fd {fd}, a kind of file that the model has no status of")
 		end 'status'
 	end 'statusOf'
@@ -414,59 +417,20 @@ extension Machine
 		try memory.storeWord(argument, value: unread.unwrap(), width: ir.RawWidth.width32) otherwise return failure(linuxEfault)
 		return SyscallOutcome.returned(0)
 	end 'ioctlOf'
-
-	// openatCall is openat(directory, path, flags, mode): the model's files are the FIFOs (fifos.maxon). The path of a cgroup,
-	// which a program reads for its CPU quota, and one beside the program are no such file, and any other is a gap. One that waits for the
-	// other end of a FIFO is made again.
-	function openatCall(mutates self, args Words) returns SyscallOutcome
-		let flags = argumentAt(args, at: openFlagsArg) and intArgumentMask
-		match thread.midway() 'midway'
-			opening(number, others) then return self.openingAgain(number, others: others, flags: flags)
-			start then break
-			part or
-			accepting or
-			polling then panic("model: an open that waits as another call does")
-		end 'midway'
-		return match consumes pathAt(memory, address: argumentAt(args, at: 1)) 'path'
-			refused(outcome) gives outcome
-			path(path) gives self.pathOpened(path, flags: flags)
-		end 'path'
-	end 'openatCall'
-
-	function pathOpened(mutates self, path String, flags Count) returns SyscallOutcome
-		if fifoMayBe(path) then return self.namedOpened(path, flags: flags)
-		if path == backlogLimitPath and (flags and accessModeMask) == linuxAccessReadOnly then return self.opening(FixedFile.of("{largestBacklog}\n"), access: linuxAccessReadOnly, flags: flags)
-		if path.contains(cgroupName) or (besideProgram(path) and (flags and linuxOpenCreate) == 0) then return failure(linuxEnoent)
-		return gapOf(GapKind.files, what: "openat of {path}")
-	end 'pathOpened'
-
-	// readlinkatCall is readlinkat(directory, path, buffer, size), whose size is an int that the system looks at first: the link of the
-	// program's own executable leads to its path. The program is no link, none is beside it, and any other path is a gap.
-	function readlinkatCall(mutates self, args Words) returns SyscallOutcome
-		let size = argumentAt(args, at: 3) and intArgumentMask
-		if size == 0 or isNegativeInt(size) then return failure(linuxEinval)
-		return match consumes pathAt(memory, address: argumentAt(args, at: 1)) 'path'
-			refused(outcome) gives outcome
-			path(path) gives self.linkRead(path, address: argumentAt(args, at: 2), most: size)
-		end 'path'
-	end 'readlinkatCall'
-
-	function linkRead(mutates self, path String, address Count, most Count) returns SyscallOutcome
-		if path == programPath then return failure(linuxEinval)
-		if besideProgram(path) then return failure(linuxEnoent)
-		if path != executableLink then return gapOf(GapKind.files, what: "readlinkat of {path}")
-		var target = Chunk.of(programPath.toByteArray())
-		return SyscallOutcome.returned(try target.readTo(memory, address: address, most: most) otherwise return failure(linuxEfault))
-	end 'linkRead'
 end 'Machine'
 
-function statusStored(mutates memory Memory, address Count, status FileStatus, size Count) returns SyscallOutcome
+function statusStored(mutates memory Memory, address Count, status FileStatus) returns SyscallOutcome
 	var stat = ByteArray.filled(linuxStatBytes, value: 0 as Byte)
-	try stat.writeWord64(linuxStatDeviceOffset, value: status.device as Word64) otherwise panic("model: a stat past its size")
-	try stat.writeWord64(linuxStatInodeOffset, value: status.inode as Word64) otherwise panic("model: a stat past its size")
-	try stat.writeWord64(linuxStatSizeOffset, value: size as Word64) otherwise panic("model: a stat past its size")
-	let mode = try status.mode as Word32 otherwise panic("model: a mode past its word")
-	try stat.writeWord32(linuxStatModeOffset, value: mode) otherwise panic("model: a stat past its size")
+	for (offset, word) in [(linuxStatDeviceOffset, status.device), (linuxStatInodeOffset, status.inode), (linuxStatLinksOffset, status.links), (linuxStatSpecialOffset, status.special), (linuxStatSizeOffset, status.size), (linuxStatUnitOffset, linuxPageBytes), (linuxStatBlocksOffset, status.blocks)] 'words'
+		try stat.writeWord64(offset, value: word as Word64) otherwise panic("model: a stat past its size")
+	end 'words'
+	for (offset, time) in [(linuxStatAccessedOffset, status.accessed), (linuxStatModifiedOffset, status.modified), (linuxStatChangedOffset, status.changed)] 'times'
+		try stat.writeWord64(offset, value: (time / nanosPerSecond) as Word64) otherwise panic("model: a stat past its size")
+		try stat.writeWord64(ir.wrapAdd(offset, b: linuxTimespecNanosOffset), value: (time mod nanosPerSecond) as Word64) otherwise panic("model: a stat past its size")
+	end 'times'
+	for (offset, half) in [(linuxStatModeOffset, status.mode), (linuxStatUidOffset, status.owner), (linuxStatGidOffset, status.owner)] 'halves'
+		try stat.writeWord32(offset, value: try half as Word32 otherwise panic("model: a mode or an id past its word")) otherwise panic("model: a stat past its size")
+	end 'halves'
 	try memory.writeBytes(address, bytes: stat) otherwise return failure(linuxEfault)
 	return SyscallOutcome.returned(0)
 end 'statusStored'
@@ -484,7 +448,16 @@ union NamedPath
 	refused(outcome SyscallOutcome)
 end 'NamedPath'
 
+// pathAt is the path at an address, which ends within the most bytes that the system reads of one (PATH_MAX).
 function pathAt(mutates memory Memory, address Count) returns NamedPath
+	return match consumes wordsAt(memory, address: address) 'text'
+		refused(outcome) gives NamedPath.refused(outcome)
+		path(path) gives NamedPath.refused(failure(linuxEnametoolong)) if path.byteLength() == pathBytes else NamedPath.path(path)
+	end 'text'
+end 'pathAt'
+
+// wordsAt is the text at an address up to its zero, or as many bytes as a path may have.
+function wordsAt(mutates memory Memory, address Count) returns NamedPath
 	var bytes = ByteArray.create(0)
 	var at = address
 	while bytes.count() < pathBytes 'path'
@@ -494,10 +467,4 @@ function pathAt(mutates memory Memory, address Count) returns NamedPath
 		at = ir.wrapAdd(at, b: 1)
 	end 'path'
 	return NamedPath.path(String.from(bytes))
-end 'pathAt'
-
-// besideProgram is whether a path is of a name in the program's directory that begins with the program's own and is not it.
-function besideProgram(path String) returns bool
-	let rest = try path.cutPrefix(programPath) otherwise return false
-	return rest != "" and not rest.contains("/") and path.toByteArray().count() <= longestName
-end 'besideProgram'
+end 'wordsAt'

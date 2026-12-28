@@ -9199,11 +9199,20 @@ same routines and the same image.
     bytes. A write that has moved a part and waits keeps the count, which is its answer where a signal or the last reader's close ends it. A
     write that nobody reads fails with `EPIPE` and sends its thread `SIGPIPE`. Of the reads that wait, and of the
     writes, the first to wait is woken, and it alone ("A wait", below). An open of a FIFO takes its number, then waits for one of the other end, and goes on though that one be closed again
-    by then; with `O_NONBLOCK` one to write fails with `ENXIO` where nobody reads. The names are as many as a FIFO needs: one name in `/tmp` or
-    `/dev/shm`, which hold nothing but the FIFOs that `mknodat` made. The runtime's look at `/proc/sys/net/core/somaxconn` finds a file of one
-    line (`fixedfiles.maxon`). The link `/proc/self/exe` leads to `/maxon/program`, the path of every program on the model (`programPath`),
-    which is alone in its directory. Any other path of a file is a gap of `files`; a pipe of packets
-    (`O_DIRECT`) and one of notifications are gaps of `unmodelled`.
+    by then; with `O_NONBLOCK` one to write fails with `ENXIO` where nobody reads. A pipe of packets (`O_DIRECT`) and one of notifications are
+    gaps of `unmodelled`.
+  - **The tree of files** (`tree.maxon`, `treecalls.maxon`) is one for all processes (`System.tree`): inodes (`Node`), each with its file
+    system, number, permissions, owner, count of names and times, and the directories that name them. A path is walked as `fs/namei.c` walks it,
+    its errors in that order, through symbolic links, `..` and slashes at its end. A run starts with the program, `/maxon/program` on every host
+    (`programPath`), its working directory `/maxon/run`, `/tmp` and `/dev/shm`, all three empty, `/dev/null`, a few programs of the system
+    (`systemPrograms`) with the loader of C, which have a status and may be executed but not read, and of `/proc` the link `self`, the
+    process's `exe` and `sys/net/core/somaxconn` (`fixedfiles.maxon`). `/`, the program's directory, `/tmp`, `/dev/shm` and `/proc` are file
+    systems of their own, each with a device and numbers of inodes of its own, since many hosts have them so and the runtime's locks tell files
+    by both. All are mounted `noatime`, and a file's times are those of a clock that ticks. The user of the program is not root, and owns what it
+    makes and its own two directories. A directory that holds more on a real system than the model gives it is not `whole`: a name that it has
+    not is a gap of `files` there, and `ENOENT` in one that is whole. So are an open that makes a regular file, one of a directory, the status of
+    a directory of `/proc`, and a read of a program. A call is one step, so what another thread may do in the middle of one is not searched: an
+    unlink that a walk meets half way.
   - **Socket pairs** (`sockets.maxon`) are Linux's `net/unix/af_unix.c`: `socketpair` of `AF_UNIX`, a stream or sequenced packets, each end an
     object that names the other. What one end's call does to the other (`Passed`: packets, room given back, halves ended, an error) is handed
     over in the same step (`FileObject.passes`, `receives`). A send counts against the sender's buffer the memory that its packets take until

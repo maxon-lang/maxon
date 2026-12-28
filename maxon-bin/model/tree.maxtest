@@ -1,0 +1,217 @@
+let treePath = scratch + 0x1000
+
+let treeBuffer = scratch + 0x3000
+
+let noErrno = 0 as Count
+
+// treeRig is a rig whose directory of temporary files holds the FIFO `f`, a chain of 41 links, `l0` to it and each other to the one before,
+// and `shut`, a directory that no name can be looked up in.
+function treeRig() returns Machine throws TestFailure
+	var m = newRig()
+	putTreePath(m, path: "/tmp/f")
+	try expectDone(m, number: linuxSysMknodat, args: [currentDirectory, treePath, linuxModeFifo or everyPermission, 0] as Words, expected: 0)
+	let holder = nodeAt(m, path: "/tmp")
+	for at in 0 upto 41 'links'
+		linkMade(m, holder: holder, name: "l{at}", path: "f" if at == 0 else "l{table.predecessor(at)}")
+	end 'links'
+	for (name, path) in [("loop", "loop"), ("to-run", "/maxon/run/"), ("to-file", "f/"), ("to-none", "none")] 'more'
+		linkMade(m, holder: holder, name: name, path: path)
+	end 'more'
+	_ = m.system.tree.directoryIn(holder, name: "shut", permissions: ownerReadWriteMode, owner: modelUserId, whole: true)
+	return m
+end 'treeRig'
+
+function linkMade(mutates m Machine, holder NodeIndex, name String, path String)
+	let node = m.system.tree.made(FileSystem.temporary, body: NodeBody.link(path.clone()), permissions: everyonesMode, owner: modelUserId, now: systemMadeAt)
+	m.system.tree.names(holder, name: name, node: node)
+end 'linkMade'
+
+function nodeAt(m Machine, path String) returns NodeIndex
+	var walk = Walk.make(rootNode, path: path, call: SystemCall.newfstatat)
+	return match consumes m.system.tree.found(walk, follows: true) 'found'
+		node(at) gives at
+		refused(_) gives panic("{path} is not in the tree")
+	end 'found'
+end 'nodeAt'
+
+function putTreePath(mutates m Machine, path String)
+	var bytes = path.toByteArray()
+	bytes.push(0)
+	putBytes(m, address: treePath, text: bytes)
+end 'putTreePath'
+
+// errnoOfStat is the errno of a newfstatat of a path, 0 where there is none.
+function errnoOfStat(mutates m Machine, path String, flags Count, directory Count = currentDirectory) returns Count
+	putTreePath(m, path: path)
+	return failedWith(m, number: linuxSysNewfstatat, args: [directory, treePath, treeBuffer, flags] as Words)
+end 'errnoOfStat'
+
+test 'a walk goes from name to name, and fails by the first that stops it'
+	var m = try treeRig()
+	let long = "n".repeated(longestName)
+	for (path, followed, itself) in [("/", noErrno, noErrno), ("//", noErrno, noErrno), ("/..", noErrno, noErrno), (".", noErrno, noErrno), ("..", noErrno, noErrno), ("../program", noErrno, noErrno), ("./.././run/", noErrno, noErrno), ("", linuxEnoent, linuxEnoent), ("none", linuxEnoent, linuxEnoent), ("none/", linuxEnoent, linuxEnoent), ("none/..", linuxEnoent, linuxEnoent), ("/tmp/f/", linuxEnotdir, linuxEnotdir), ("/tmp/f/.", linuxEnotdir, linuxEnotdir), ("/tmp/f/..", linuxEnotdir, linuxEnotdir), ("/tmp/f/x", linuxEnotdir, linuxEnotdir), ("/tmp/l0", noErrno, noErrno), ("/tmp/l0/", linuxEnotdir, linuxEnotdir), ("/tmp/l39", noErrno, noErrno), ("/tmp/l40", linuxEloop, noErrno), ("/tmp/loop", linuxEloop, noErrno), ("/tmp/loop/x", linuxEloop, linuxEloop), ("/tmp/to-none", linuxEnoent, noErrno), ("/tmp/to-file", linuxEnotdir, noErrno), ("/tmp/to-run", noErrno, noErrno), ("/tmp/to-run/../program", noErrno, noErrno), ("/tmp/shut", noErrno, noErrno), ("/tmp/shut/", noErrno, noErrno), ("/tmp/shut/.", linuxEacces, linuxEacces), ("/tmp/shut/x", linuxEacces, linuxEacces), ("/bin/sh", noErrno, noErrno), ("/proc/self/exe", noErrno, noErrno), ("/proc/self/exe/", linuxEnotdir, linuxEnotdir), ("/proc/self/exe/..", linuxEnotdir, linuxEnotdir), ("{long}", linuxEnoent, linuxEnoent), ("{long}n", linuxEnametoolong, linuxEnametoolong), ("none/{long}n", linuxEnoent, linuxEnoent), ("/tmp/f/{long}n", linuxEnotdir, linuxEnotdir), ("./".repeated(2047), noErrno, noErrno), ("{"./".repeated(2047)}x", linuxEnoent, linuxEnoent), ("./".repeated(2048), linuxEnametoolong, linuxEnametoolong)] 'paths'
+		let shown = path.clone() if path.byteLength() < 40 else "a path of {path.byteLength()} bytes"
+		Expect.equal(errnoOfStat(m, path: path, flags: 0), expected: followed, message: shown)
+		Expect.equal(errnoOfStat(m, path: path, flags: linuxAtSymlinkNoFollow), expected: itself, message: "{shown}, not followed")
+	end 'paths'
+end 'a walk goes from name to name, and fails by the first that stops it'
+
+test 'the directory of a relative path alone is looked at'
+	var m = try treeRig()
+	let fd = newEventfd(m, flags: 0)
+	for (directory, relative, absolute) in [(fd, linuxEnotdir, noErrno), (noFile, linuxEbadf, noErrno), (fileLimitHard, linuxEbadf, noErrno)] 'directories'
+		Expect.equal(errnoOfStat(m, path: "f", flags: 0, directory: directory), expected: relative)
+		Expect.equal(errnoOfStat(m, path: "/tmp/f", flags: 0, directory: directory), expected: absolute)
+		Expect.equal(errnoOfStat(m, path: "", flags: 0, directory: directory), expected: linuxEnoent)
+	end 'directories'
+	putTreePath(m, path: "")
+	try expectErrno(m, number: linuxSysReadlinkat, args: [noFile, treePath, treeBuffer, 8] as Words, errno: linuxEbadf)
+	try expectErrno(m, number: linuxSysReadlinkat, args: [fd, treePath, treeBuffer, 8] as Words, errno: linuxEnoent)
+end 'the directory of a relative path alone is looked at'
+
+test 'a name that the system may have and the model does not is a gap'
+	var m = newRig()
+	for path in ["/etc", "/etc/hosts", "/usr/lib/x", "/proc/meminfo", "/proc/self/maps", "/dev/zero", "/proc", "/proc/self/"] 'paths'
+		putTreePath(m, path: path)
+		try expectGap(m, number: linuxSysNewfstatat, args: [currentDirectory, treePath, treeBuffer, 0] as Words, kind: GapKind.files, what: path)
+	end 'paths'
+	Expect.equal(errnoOfStat(m, path: "/usr/bin/none", flags: 0), expected: linuxEnoent)
+end 'a name that the system may have and the model does not is a gap'
+
+// openedPath is the fd of an open of a path for reading and writing.
+function openedPath(mutates m Machine, path String) returns Count
+	putTreePath(m, path: path)
+	return callOn(m, number: linuxSysOpenat, args: [currentDirectory, treePath, linuxOpenReadWrite, 0] as Words)
+end 'openedPath'
+
+// statWord is a word of the status that the last newfstatat left.
+function statWord(mutates m Machine, offset Count) returns Count
+	return storedWord(m, address: ir.wrapAdd(treeBuffer, b: offset))
+end 'statWord'
+
+test 'a status names the file, its kind, its names, its owner and its times'
+	var m = try treeRig()
+	Expect.equal(errnoOfStat(m, path: "/tmp/f", flags: 0), expected: noErrno)
+	let made = statWord(m, offset: linuxStatInodeOffset)
+	Expect.equal(statWord(m, offset: linuxStatDeviceOffset), expected: FileSystem.temporary.device())
+	Expect.equal(statWord(m, offset: linuxStatLinksOffset), expected: 1)
+	Expect.equal(statWord(m, offset: linuxStatModeOffset), expected: (modelUserId shl 32) or linuxModeFifo or executableMode)
+	Expect.equal(statWord(m, offset: linuxStatGidOffset), expected: modelUserId)
+	for offset in [linuxStatAccessedOffset, linuxStatModifiedOffset, linuxStatChangedOffset] 'times'
+		Expect.equal(statWord(m, offset: offset), expected: realtimeEpochNanos / nanosPerSecond)
+	end 'times'
+	Expect.equal(errnoOfStat(m, path: "/tmp/l0", flags: linuxAtSymlinkNoFollow), expected: noErrno)
+	Expect.isTrue(statWord(m, offset: linuxStatInodeOffset) != made, message: "a link is the file that it leads to")
+	Expect.equal(statWord(m, offset: linuxStatSizeOffset), expected: 1)
+	for (path, links, size, blocks) in [("/tmp", 3 as Count, diskDirectoryBytes, diskDirectoryBytes / statusBlockBytes), ("/dev/shm", 2, 2 * memoryNameBytes, 0)] 'directories'
+		Expect.equal(errnoOfStat(m, path: path, flags: 0), expected: noErrno)
+		Expect.equal(statWord(m, offset: linuxStatLinksOffset), expected: links, message: path)
+		Expect.equal(statWord(m, offset: linuxStatSizeOffset), expected: size, message: path)
+		Expect.equal(statWord(m, offset: linuxStatBlocksOffset), expected: blocks, message: path)
+	end 'directories'
+end 'a status names the file, its kind, its names, its owner and its times'
+
+test 'a write of a FIFO and a name that goes give the file and its directory the time of a tick'
+	var m = try treeRig()
+	let fd = openedPath(m, path: "/tmp/f")
+	m.system.clock.advance(nanosPerSecond + coarseTickNanos + 1)
+	try expectDone(m, number: linuxSysWrite, args: [fd, scratch, 8] as Words, expected: 8)
+	try expectDone(m, number: linuxSysFstat, args: [fd, treeBuffer] as Words, expected: 0)
+	let second = realtimeEpochNanos / nanosPerSecond + 1
+	Expect.equal(statWord(m, offset: linuxStatModifiedOffset), expected: second)
+	Expect.equal(statWord(m, offset: linuxStatModifiedOffset + 8), expected: coarseTickNanos)
+	Expect.equal(statWord(m, offset: linuxStatAccessedOffset), expected: second - 1)
+	try expectDone(m, number: linuxSysUnlinkat, args: [currentDirectory, treePath, 0] as Words, expected: 0)
+	try expectDone(m, number: linuxSysFstat, args: [fd, treeBuffer] as Words, expected: 0)
+	Expect.equal(statWord(m, offset: linuxStatLinksOffset), expected: 0)
+	Expect.equal(errnoOfStat(m, path: "/tmp", flags: 0), expected: noErrno)
+	Expect.equal(statWord(m, offset: linuxStatChangedOffset), expected: second)
+end 'a write of a FIFO and a name that goes give the file and its directory the time of a tick'
+
+// spelled is words in a row.
+function spelled(words Words) returns String
+	var text = ""
+	for word in words 'words'
+		text = "{text} {word}"
+	end 'words'
+	return text
+end 'spelled'
+
+// answersTo are the errnos of a call for each of some paths, whose other arguments are one flag or mode.
+function answersTo(mutates m Machine, number Count, paths Array with String, last Count) returns String
+	var answers = Words.create(0)
+	for path in paths 'paths'
+		putTreePath(m, path: path)
+		answers.push(failedWith(m, number: number, args: [currentDirectory, treePath, last, 0] as Words))
+	end 'paths'
+	return spelled(answers)
+end 'answersTo'
+
+test 'a program may do with a file what its mode lets the owner or the others do'
+	var m = try treeRig()
+	let paths = ["/maxon/program", "/usr/bin/sh", "/usr/bin", "/tmp", "/tmp/shut", "/proc/self/exe"]
+	for (mode, expected) in [(0, [0, 0, 0, 0, 0, 0] as Words), (mayExecute, [0, 0, 0, 0, linuxEacces, 0] as Words), (mayWrite, [0, linuxEacces, linuxEacces, 0, 0, 0] as Words), (mayRead, [0, 0, 0, 0, 0, 0] as Words)] 'modes'
+		Expect.equal(answersTo(m, number: linuxSysFaccessat2, paths: paths, last: mode), expected: spelled(expected))
+	end 'modes'
+	Expect.equal(failedWith(m, number: linuxSysFaccessat2, args: [currentDirectory, 8, 8, 0] as Words), expected: linuxEinval)
+	try expectGap(m, number: linuxSysFaccessat2, args: [currentDirectory, treePath, 0, 0x1000] as Words, kind: GapKind.unmodelled, what: "AT_EMPTY_PATH")
+end 'a program may do with a file what its mode lets the owner or the others do'
+
+// The paths that the calls which make, open and remove a name are held to.
+let hardPaths = ["", ".", "..", "/", "/tmp/shut", "/tmp/shut/", "/tmp/f", "/tmp/f/", "/tmp/f/x", "/tmp/none/", "/tmp/none/x", "/tmp/to-none", "/tmp/to-none/", "/tmp/loop", "/tmp/loop/", "/tmp/shut/x", "/usr/bin/none", "/usr/bin/sh"]
+
+test 'a call that makes, opens or removes a name fails as Linux does by the kind of the name first'
+	var m = try treeRig()
+	let exists = linuxEexist
+	let none = linuxEnoent
+	let folder = linuxEisdir
+	let other = linuxEnotdir
+	let refused = linuxEacces
+	let writes = linuxAccessWriteOnly or linuxOpenNonblock
+	for (number, last, expected) in [(linuxSysMknodat, linuxModeFifo or everyPermission, [none, exists, exists, exists, exists, exists, exists, exists, other, none, none, exists, exists, exists, exists, refused, refused, exists] as Words), (linuxSysOpenat, writes, [none, folder, folder, folder, folder, folder, linuxEnxio, other, other, none, none, none, none, linuxEloop, linuxEloop, refused, none, refused] as Words), (linuxSysOpenat, writes or linuxOpenNoFollow, [none, folder, folder, folder, folder, folder, linuxEnxio, other, other, none, none, linuxEloop, none, linuxEloop, linuxEloop, refused, none, refused] as Words), (linuxSysOpenat, writes or linuxOpenCreate or linuxOpenExclusive, [none, exists, exists, exists, exists, folder, exists, folder, other, folder, none, exists, folder, exists, folder, refused, refused, exists] as Words)] 'calls'
+		Expect.equal(answersTo(m, number: number, paths: hardPaths, last: last), expected: spelled(expected), message: "the call {number} with {last:x}")
+	end 'calls'
+	Expect.equal(answersTo(m, number: linuxSysUnlinkat, paths: ["", ".", "..", "/", "/tmp/shut", "/tmp/shut/", "/tmp/f/", "/tmp/f/x", "/tmp/none/", "/tmp/none/x", "/tmp/to-none/", "/tmp/loop/", "/tmp/shut/x", "/usr/bin/none", "/usr/bin/sh", "/tmp/loop", "/tmp/f", "/tmp/f"], last: 0), expected: spelled([none, folder, folder, folder, folder, folder, other, other, none, none, other, other, refused, none, refused, 0, 0, none] as Words))
+end 'a call that makes, opens or removes a name fails as Linux does by the kind of the name first'
+
+test 'an open for writing of the program that runs fails, and one that has no number left fails before its walk'
+	var m = newRig()
+	putTreePath(m, path: "/proc/self/exe")
+	try expectErrno(m, number: linuxSysOpenat, args: [currentDirectory, treePath, linuxAccessWriteOnly, 0] as Words, errno: linuxEtxtbsy)
+	putWords(m, address: scratch, words: [3, fileLimitHard] as Words)
+	try expectDone(m, number: linuxSysPrlimit64, args: [0, linuxRlimitNofile, scratch, 0] as Words, expected: 0)
+	putTreePath(m, path: "/tmp/none/x")
+	try expectErrno(m, number: linuxSysOpenat, args: [currentDirectory, treePath, 0, 0] as Words, errno: linuxEmfile)
+	var other = newRig()
+	putTreePath(other, path: "/maxon/program.mxdbg")
+	try expectGap(other, number: linuxSysOpenat, args: [currentDirectory, treePath, linuxOpenCreate, 0] as Words, kind: GapKind.files, what: "a file that the open makes")
+end 'an open for writing of the program that runs fails, and one that has no number left fails before its walk'
+
+test 'the null device is at its end and takes any bytes'
+	var m = newRig()
+	let fd = openedPath(m, path: "/dev/null")
+	try expectDone(m, number: linuxSysRead, args: [fd, 8, 8] as Words, expected: 0)
+	try expectDone(m, number: linuxSysWrite, args: [fd, 8, 8] as Words, expected: 8)
+	Expect.equal(errnoOfStat(m, path: "/dev/null", flags: 0), expected: noErrno)
+	Expect.equal(statWord(m, offset: linuxStatModeOffset), expected: linuxModeCharacter or everyReadWriteMode)
+	Expect.equal(statWord(m, offset: linuxStatSpecialOffset), expected: nullDeviceNumber)
+	Expect.equal(statWord(m, offset: linuxStatModifiedOffset), expected: systemMadeAt / nanosPerSecond)
+end 'the null device is at its end and takes any bytes'
+
+test 'the working directory is a path with its zero, for which the room is looked at first'
+	var m = newRig()
+	try expectDone(m, number: linuxSysGetcwd, args: [treeBuffer, 11] as Words, expected: 11)
+	Expect.equal(storedText(m, address: treeBuffer, count: 10), expected: "/maxon/run")
+	try expectErrno(m, number: linuxSysGetcwd, args: [treeBuffer, 10] as Words, errno: linuxErange)
+	try expectErrno(m, number: linuxSysGetcwd, args: [8, 10] as Words, errno: linuxErange)
+	try expectErrno(m, number: linuxSysGetcwd, args: [8, 11] as Words, errno: linuxEfault)
+end 'the working directory is a path with its zero, for which the room is looked at first'
+
+test 'the link of a program that has no name left says so'
+	var m = newRig()
+	putTreePath(m, path: "/maxon/program")
+	try expectDone(m, number: linuxSysUnlinkat, args: [currentDirectory, treePath, 0] as Words, expected: 0)
+	Expect.equal(errnoOfStat(m, path: "/proc/self/exe", flags: 0), expected: noErrno)
+	try expectDone(m, number: linuxSysReadlinkat, args: [currentDirectory, treePath, treeBuffer, 64] as Words, expected: 24)
+	Expect.equal(storedText(m, address: treeBuffer, count: 24), expected: "/maxon/program (deleted)")
+end 'the link of a program that has no name left says so'

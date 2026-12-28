@@ -1,13 +1,9 @@
-// Files of fixed bytes, which stand for those of /proc that a program reads once.
-
-// The mode of a number of the system's is S_IFREG that root writes and everyone reads, and the device and inode name it.
-let systemsPermissions = 0x1a4 as Count
+// The files that do not keep what is written to them: those of fixed bytes, which stand for those of /proc that a program reads once, and the
+// null device.
 
 let procDevice = 21 as Count
 
-let firstProcInode = 1000 as Count
-
-// FixedFile is such a file, with the bytes that no read has taken. Its size is 0, as that of every file of /proc/sys.
+// FixedFile is such a file, with the bytes that no read has taken.
 type FixedFile implements FileObject
 	var bytes as Chunk
 
@@ -41,7 +37,7 @@ type FixedFile implements FileObject
 	end 'clockReached'
 
 	function status(at ObjectIndex) returns Option with FileStatus
-		return Option.some(FileStatus.make(procDevice, inode: ir.wrapAdd(firstProcInode, b: at as Count), mode: linuxModeRegular or systemsPermissions))
+		panic("model: a file of /proc is asked for its status past the tree")
 	end 'status'
 
 	function closed(mutates self, file OpenFile) returns Count
@@ -52,3 +48,46 @@ type FixedFile implements FileObject
 		return 0
 	end 'heldBytes'
 end 'FixedFile'
+
+// NullDevice is /dev/null: a read finds the end, and a write takes any bytes, whose address it does not look at.
+type NullDevice implements FileObject
+	static function new() returns NullDevice
+		return NullDevice{}
+	end 'new'
+
+	function read(mutates self, mutates file OpenFile, mutates memory Memory, request Request) returns Transfer
+		return Transfer.done(0, events: 0)
+	end 'read'
+
+	function write(mutates self, mutates file OpenFile, mutates memory Memory, request Request) returns Transfer
+		return Transfer.done(request.bytes, events: 0)
+	end 'write'
+
+	function ready(mutates self, file OpenFile) returns Count
+		return linuxEpollIn or linuxEpollOut
+	end 'ready'
+
+	function watchPoints(at ObjectIndex, events Count) returns Option with Points
+		return Option.none
+	end 'watchPoints'
+
+	function expiry(files OpenFiles) returns Deadline
+		return Option.none
+	end 'expiry'
+
+	function clockReached(mutates self, now Count) returns Count
+		return 0
+	end 'clockReached'
+
+	function status(at ObjectIndex) returns Option with FileStatus
+		panic("model: the null device is asked for its status past the tree")
+	end 'status'
+
+	function closed(mutates self, file OpenFile) returns Count
+		return 0
+	end 'closed'
+
+	function heldBytes() returns Count
+		return 0
+	end 'heldBytes'
+end 'NullDevice'

@@ -24,18 +24,15 @@ function fifoOpen(mutates m Machine, flags Count) returns Count
 	return callOn(m, number: linuxSysOpenat, args: openArgs(flags or linuxOpenNonblock))
 end 'fifoOpen'
 
-test 'a path is that of a FIFO where it is one name in a directory of temporary files, and any other is a gap'
-	Expect.isTrue(fifoMayBe("/tmp/a") and fifoMayBe("/dev/shm/a.b"))
-	for path in ["/tmp/", "/tmp/.", "/tmp/..", "/tmp/a/b", "/home/a", "a", "/tmp"] 'paths'
-		Expect.isFalse(fifoMayBe(path), message: "{path} may be a FIFO")
-	end 'paths'
+test 'mknodat makes a FIFO in a directory of the tree, and any other file is a gap'
 	var m = newRig()
-	putPath(m, path: "/tmp/a/b")
-	try expectGap(m, number: linuxSysMknodat, args: [anyDirectory, fifoPath, linuxModeFifo or ownerReadWriteMode, 0] as Words, kind: GapKind.files, what: "a FIFO in a directory of its own")
 	putPath(m, path: "/tmp/a")
-	try expectGap(m, number: linuxSysMknodat, args: [anyDirectory, fifoPath, 0x8180, 0] as Words, kind: GapKind.files, what: "a regular file")
-	try expectErrno(m, number: linuxSysOpenat, args: openArgs(0), errno: linuxEnoent)
-end 'a path is that of a FIFO where it is one name in a directory of temporary files, and any other is a gap'
+	try expectGap(m, number: linuxSysMknodat, args: [anyDirectory, fifoPath, linuxModeRegular or ownerReadWriteMode, 0] as Words, kind: GapKind.files, what: "a regular file")
+	Expect.equal(failedWith(m, number: linuxSysMknodat, args: [anyDirectory, fifoPath, linuxModeDirectory, 0] as Words), expected: linuxEperm)
+	Expect.equal(failedWith(m, number: linuxSysOpenat, args: openArgs(0)), expected: linuxEnoent)
+	try expectDone(m, number: linuxSysMknodat, args: [anyDirectory, fifoPath, linuxModeFifo or mayRead shl ownerShift, 0] as Words, expected: 0)
+	try expectErrno(m, number: linuxSysOpenat, args: openArgs(linuxOpenReadWrite), errno: linuxEacces)
+end 'mknodat makes a FIFO in a directory of the tree, and any other file is a gap'
 
 test 'an open that waits holds its number, which no call finds open till the other end is'
 	var m = try fifoRig()
