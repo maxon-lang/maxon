@@ -2075,6 +2075,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-28 03:56:14 | e0f6a5b9 | The machine model's system, its processes and its open files are objects apart | 527298 | 9475 | 9153 | 9046 | 26077440 | 1993.0 | 2098.5 | eric-pc x64-windows | Instructions +2.90% since 693b1a0b | 5238 | 121669 | 2.1 | 1.1 | 1.7 | 29862 | — | 260001006686 (index 96.926893, d390affe) |
 | 2026-12-28 03:57:52 | e1e88e3f | A program compiled on the shared library is byte for byte the program compiled alone | 527686 | 9660 | 9448 | 9095 | 26087488 | 2001.0 | 2101.2 | eric-pc x64-windows | Instructions +3.10% since 693b1a0b | 5258 | 121669 | 0.4 | 1.2 | 0.5 | 30275 | — | 260008674090 (index 97.109135, d390affe) |
 | 2026-12-28 04:05:18 | 45e6dad8 | The walks of the ownership pass over places read ValueSource | 527994 | 9655 | 9447 | 9177 | 26087360 | 1990.1 | 2098.7 | eric-pc x64-windows | Instructions +3.26% since 693b1a0b | 5220 | 121669 | 4.7 | 1.2 | 1.5 | 30373 | — | 261361005994 (index 97.261524, d390affe) |
+| 2026-12-28 04:13:24 | f223ce3f | A test's loop that ends on time alone is refused, and a support name that hides one of the runtime's | 528854 | 9349 | 9189 | 9194 | 26128256 | 1998.6 | 2102.7 | eric-pc x64-windows | Instructions +3.16% since 693b1a0b | 5202 | 121669 | 2.5 | 2.3 | 0.4 | 30393 | — | 260971848702 (index 97.170549, d390affe) |
 
 ## Accepted rises
 
@@ -3312,6 +3313,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-28 03:56:14 | e0f6a5b9 | eric-pc x64-windows | 6 | 50822415 | 11290.5 | 15843 | 1162.1 | 1.998 | 2.00 | 1.79 | — | 31649693 | 2.000 |
 | 2026-12-28 03:57:52 | e1e88e3f | eric-pc x64-windows | 6 | 50822376 | 11290.5 | 15609 | 1165.6 | 1.998 | 1.90 | 1.77 | — | 31649721 | 2.000 |
 | 2026-12-28 04:05:18 | 45e6dad8 | eric-pc x64-windows | 6 | 50823983 | 11290.5 | 15406 | 1166.4 | 1.998 | 2.12 | 1.81 | — | 31651092 | 2.000 |
+| 2026-12-28 04:13:24 | f223ce3f | eric-pc x64-windows | 6 | 50823985 | 11290.5 | 15312 | 1173.3 | 1.998 | 2.12 | 1.81 | — | 31651102 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
