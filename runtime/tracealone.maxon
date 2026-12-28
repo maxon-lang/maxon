@@ -1,0 +1,48 @@
+// The listing of a trace by a thread that has no scheduler, and so no green thread: the calls of the thread that fails (trace.maxon). That is
+// every thread of a program without the scheduler, and in one with it a thread that fails before it has it (fatalTraceback).
+
+// The bytes of `main thread:` (mainThreadHead), those of a word and those of half a word.
+let mainThreadLabel = 0x726874206E69616D as Count
+
+let mainThreadLabelEnd = 0x3A646165 as Count
+
+let mainThreadLabelBytes = 12 as Count
+
+// fatalTracebackAlone is the listing of a program without the scheduler, which the link puts in place of fatalTraceback and
+// so has its signature. It lists the thread's calls as offsets, then again by name. A name's line is made whole before any of it is
+// written, so a thread's head stays in the line until the first one is.
+function fatalTracebackAlone(registers Count) returns Count
+	#if os(Windows) or os(Linux) or os(macOS)
+		return __Raw.onWorkerStack(__Raw.codeAddress("listAlone"), arg1: registers)
+	#endif
+	#if os(Wasi)
+		runtimeFatal(noSchedulerReason)
+	#endif
+end 'fatalTracebackAlone'
+
+// listAlone is fatalTracebackAlone on the worker's stack, given the frame record of fatalTracebackAlone, whose callers it lists.
+function listAlone(registers Count, caller Count) returns Count
+	var first as Count
+	var fp as Count
+	var low as Count
+	var high as Count
+	let live = failingStart(registers, own: caller, first: first, fp: fp)
+	let context = __Raw.threadContext()
+	_ = failedStackHolds(context, g: noGreen, live: live, low: low, high: high)
+	var line = traceLine(__Raw.frameBuffer(traceListBytes))
+	traceHeader(line)
+	while line != noLine 'lists'
+		// A thread of the runtime's is headed as in a program with the scheduler.
+		let past = mainThreadHead(line) if context == __Raw.mainContextAddress() else runtimeStackHead(line)
+		traceFrames(line, at: past, g: noGreen, first: first, registers: registers, fp: fp, low: low, high: high)
+		line = namesLine(line)
+	end 'lists'
+	return 0
+end 'listAlone'
+
+// mainThreadHead is runtimeStackHead of main's stack, which with no scheduler is no green thread's.
+function mainThreadHead(line Count) returns Count
+	__Raw.storeWord(line, offset: 0, value: mainThreadLabel)
+	__Raw.storeWord32(line, offset: wordBytes, value: mainThreadLabelEnd)
+	return mainThreadLabelBytes
+end 'mainThreadHead'

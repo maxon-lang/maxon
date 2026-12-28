@@ -9512,7 +9512,8 @@ on 16 bytes, and moves one to the next line when that has it span one line fewer
 code, on a line, and fills the gaps with `int3`. A section carries the boundary it asks for (`CodeSection.alignment`), which
 the build cache keeps with it. On arm64 each function of the runtime starts on a line of 128 bytes, so that
 a change to one moves no other within its line (`runtimeAlignment`), but for the functions of the runtime's cold files, a CPU
-profile's (`isColdRuntimeFile`), which start as the program's do. Against none of this, the code of `maxon-bin` is 7% larger and the spread of a loop's time over
+profile's and the listing of a program without the scheduler (`isColdRuntimeFile`), which start as the program's do. Against none
+of this, the code of `maxon-bin` is 7% larger and the spread of a loop's time over
 where it lands went from 48 ms to 3 ms.
 
 #### Liveness, spilling and E5001
@@ -11228,9 +11229,9 @@ the check stops the compile where it does not see `collectionMove`'s own stop.
 
 **Stack traces.** A program that ends through the fatal door writes `stack trace, build <id>` and its calls as offsets from
 `rt.codeStart` (the text is described under "Stack traces" in CLI_REFERENCE.md). `runtime/trace.maxon` is the one writer of
-it: for the door's listing (`rt.fatalTraceback`, or `rt.fatalTracebackAlone` in a program without the scheduler), for the
-SIGQUIT dump and for the `freed at` and `allocated at` lines of the sanitizer. Its precedent is Go's `traceback.go`. A
-`wasm32-wasi` program writes no trace.
+it: for the door's listing (`rt.fatalTraceback`, or `rt.fatalTracebackAlone` of `runtime/tracealone.maxon` in a program without
+the scheduler), for the SIGQUIT dump and for the `freed at` and `allocated at` lines of the sanitizer. Its precedent is Go's
+`traceback.go`. A `wasm32-wasi` program writes no trace.
 
 - **What the link tells it.** Where live code names `g.traceFacts`, the link writes it into the read-only data: how far below
   it the listing is, the build ID (the first eight bytes of the SHA-256 of the code, the sidecar's word), and how far below it

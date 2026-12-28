@@ -2093,7 +2093,8 @@ hold:
 
 Calls that were inlined share one offset; each has a [line of names](#names) of its own.
 
-**Threads.** A program without the scheduler writes one list, `main thread:`. A program with it (one that starts a behaviour,
+**Threads.** A program without the scheduler writes one list, of the thread that failed: `main thread:`, or `runtime stack:` where
+the failure is on a thread of the runtime's own, a CPU profile's writer or ticker. A program with it (one that starts a behaviour,
 a green thread, a sleep or any other wait) writes a line for each green thread that has not finished, the failing one first:
 
 ```text

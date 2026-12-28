@@ -7,12 +7,12 @@
 
 let traceHeaderText = "stack trace, build "
 
-// The bytes of `main thread:`, those of a word and those of half a word.
-let mainThreadLabel = 0x726874206E69616D as Count
+// The bytes of `runtime stack:` (runtimeStackHead), those of two words.
+let runtimeStackLabel = 0x20656D69746E7572 as Count
 
-let mainThreadLabelEnd = 0x3A646165 as Count
+let runtimeStackLabelEnd = 0x3A6B63617473 as Count
 
-let mainThreadLabelBytes = 12 as Count
+let runtimeStackLabelBytes = 14 as Count
 
 // outsideText is ` outside` as the bytes of a word.
 let outsideText = 0x6564697374756F20 as Count
@@ -484,36 +484,13 @@ function stoppedStackPointer(registers Count) returns Count
 	return stoppedRegister(registers, register: SignalRegister.sp) if from == notPreempted else from
 end 'stoppedStackPointer'
 
-// fatalTracebackAlone is the listing of a program without the scheduler, which the link puts in place of fatalTraceback and
-// so has its signature. It lists the thread's calls as offsets, then again by name. A name's line is made whole before any of it is
-// written, so a thread's head stays in the line until the first one is.
-function fatalTracebackAlone(registers Count) returns Count
-	#if os(Windows) or os(Linux) or os(macOS)
-		return __Raw.onWorkerStack(__Raw.codeAddress("listAlone"), arg1: registers)
-	#endif
-	#if os(Wasi)
-		runtimeFatal(noSchedulerReason)
-	#endif
-end 'fatalTracebackAlone'
-
-// listAlone is fatalTracebackAlone on the worker's stack, given the frame record of fatalTracebackAlone, whose callers it lists.
-function listAlone(registers Count, caller Count) returns Count
-	var first as Count
-	var fp as Count
-	var low as Count
-	var high as Count
-	let live = failingStart(registers, own: caller, first: first, fp: fp)
-	_ = failedStackHolds(__Raw.threadContext(), g: noGreen, live: live, low: low, high: high)
-	var line = traceLine(__Raw.frameBuffer(traceListBytes))
-	traceHeader(line)
-	while line != noLine 'lists'
-		__Raw.storeWord(line, offset: 0, value: mainThreadLabel)
-		__Raw.storeWord32(line, offset: wordBytes, value: mainThreadLabelEnd)
-		traceFrames(line, at: mainThreadLabelBytes, g: noGreen, first: first, registers: registers, fp: fp, low: low, high: high)
-		line = namesLine(line)
-	end 'lists'
-	return 0
-end 'listAlone'
+// runtimeStackHead begins the line of the list of a stack that is a thread's own, outside any green thread, and gives the place after its
+// head. Every such stack is the runtime's, but main's where it has no scheduler (mainThreadHead).
+function runtimeStackHead(line Count) returns Count
+	__Raw.storeWord(line, offset: 0, value: runtimeStackLabel)
+	__Raw.storeWord(line, offset: wordBytes, value: runtimeStackLabelEnd)
+	return runtimeStackLabelBytes
+end 'runtimeStackHead'
 
 // traceLine is the line for a list of offsets made in a buffer of traceListBytes.
 function traceLine(buffer Count) returns Count

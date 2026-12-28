@@ -1,0 +1,29 @@
+// In a program without the scheduler the trace of a failure on a thread of the runtime's own is headed `runtime stack:`, as in a program with one:
+// `main thread:` is main's alone. The thread is a CPU profile's writer, which faults at its next wait once the word of its context that names the
+// block it waits on names no memory. Its file is removed while it is open, since the fault leaves it unfinished.
+// with: runtime/cpuprofiles
+// with: runtime/looks
+// with: runtime/signals
+// with: runtime/threads
+// with: runtime/watches
+// unsupported-targets: wasm32-wasi
+// model-gap: files
+// expect-scheduler: none
+// expect-exit: 2
+// expect-stderr: panic: nil pointer or invalid memory access at rip=0x
+// expect-stderr: runtime stack:
+//> started
+
+function main() returns ExitCode
+	#if os(Windows) or os(Linux) or os(macOS)
+		var error as Count
+		print("{startCpuProfile("faulted.mxcpu", rate: 100, osError: error).name}\n")
+		fileRemoved("faulted.mxcpu")
+		let writer = __Raw.loadWord(__Raw.cpuProfileAddress(), offset: cpuProfileWriterOffset)
+		__Raw.storeWord(writer, offset: contextBlockOffset, value: wordBytes)
+		while true 'ends'
+			__Raw.spinPause()
+		end 'ends'
+	#endif
+	return 0
+end 'main'

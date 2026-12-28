@@ -626,9 +626,9 @@ function expectColdFile(linked backend.Linked, symbols StringArray, label String
 	if offALine == 0 then panic("{label}: each of {symbols.count()} functions of a cold file starts on a line of 128 bytes")
 end 'expectColdFile'
 
-// A CPU profile's files are cold (isColdRuntimeFile): a program carries no padding to a line for them, and the rest of the
-// runtime keeps still in its lines.
-test 'on arm64 the functions of a CPU profile start on 16 bytes, and the rest of the runtime on lines of 128'
+// A CPU profile's files are cold, and so is the listing of a program without the scheduler (isColdRuntimeFile): a program carries no padding
+// to a line for them, and the rest of the runtime keeps still in its lines.
+test 'on arm64 the functions of a cold file of the runtime start on 16 bytes, and the rest of the runtime on lines of 128'
 	let source = "function main() returns ExitCode\n\tvar osError as Count\n\tif startCpuProfile(\"p.mxcpu\", rate: 100, osError: osError) != CpuProfileStart.started then return 1\n\tvar writeError as Count\n\treturn 0 if stopCpuProfile(writeError) == CpuProfileStop.completed else 2\nend 'main'\n"
 	for system in [ast.TargetSystem.linux, ast.TargetSystem.macos] 'systems'
 		let machine = ast.Target.make(ast.TargetArch.arm64, system: system)
@@ -636,11 +636,12 @@ test 'on arm64 the functions of a CPU profile start on 16 bytes, and the rest of
 		expectColdFile(linked, symbols: ["runtime::startCpuProfile", "runtime::stopCpuProfile", "runtime::sampleStack", "runtime::addSample", "runtime::openProfileFile", "runtime::profileWriterMain"], label: machine.name())
 		let ticker = ["runtime::giveCpuTimer", "runtime::setProcessCpuTimer"] if system == ast.TargetSystem.linux else ["runtime::usesProcessor", "runtime::settleUse", "runtime::threadUse", "runtime::tickThreads"]
 		expectColdFile(linked, symbols: ticker, label: machine.name())
+		expectColdFile(linked, symbols: ["runtime::fatalTracebackAlone", "runtime::listAlone"], label: machine.name())
 		for symbol in ["runtime::writeAll", "runtime::pagesTaken", "runtime::mapRowOf", "runtime::osyield"] 'hot'
 			if not startsOnABoundary(linked, symbol: symbol, boundary: 128) then panic("{machine.name()}: {symbol} does not start on a line of 128 bytes")
 		end 'hot'
 	end 'systems'
-end 'on arm64 the functions of a CPU profile start on 16 bytes, and the rest of the runtime on lines of 128'
+end 'on arm64 the functions of a cold file of the runtime start on 16 bytes, and the rest of the runtime on lines of 128'
 
 function mappedMachines() returns ast.TargetList
 	return [ast.Target.linuxX64(), ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.linux)] as ast.TargetList
