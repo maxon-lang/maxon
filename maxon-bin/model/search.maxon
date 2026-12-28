@@ -2,7 +2,8 @@
 // (Burckhardt et al., "A Randomized Scheduler with Probabilistic Guarantees of Finding Bugs") of a depth, or random preemption
 // at a rate; and the knobs, each on by a fair coin of its own as swarm testing turns a run's features on, which decide whether
 // a wait ends early, the clock jumps, a signal waits for its thread, the system breaks calls off (a wait ends by itself after it began,
-// a transfer moves less than it was asked for), and whether the strategy preempts at all. A coin more says
+// a transfer moves less than it was asked for), a thread that is woken looks late for what it waits for, when another may have had it, and
+// whether the strategy preempts at all. A coin more says
 // whether the store buffers hold the release stores (storebuffer.maxon). Each purpose draws from a stream of its own, apart from one
 // another and from the kernel's (randomStream, auxRandomStream), so that a draw of one never moves another's: turning a knob on leaves
 // every pick of the schedule where it was.
@@ -22,6 +23,8 @@ let breakStream = 0x428a2f98d728ae22 as Count
 let signalDelayStream = 0x629a292a367cd507 as Count
 
 let takeStream = 0x71374491b5c0fbcf as Count
+
+let lookStream = 0x3956c25bf348b538 as Count
 
 let processorStream = 0x9159015a3070dd17 as Count
 
@@ -157,9 +160,10 @@ type Knobs
 	var signalDelay as bool
 	var preemption as bool
 	var brokenCalls as bool
+	var lateLooks as bool
 
-	static function make(clockJumps bool, spuriousFutex bool, spuriousEpoll bool, signalDelay bool, preemption bool, brokenCalls bool) returns Knobs
-		return Knobs{clockJumps: clockJumps, spuriousFutex: spuriousFutex, spuriousEpoll: spuriousEpoll, signalDelay: signalDelay, preemption: preemption, brokenCalls: brokenCalls}
+	static function make(clockJumps bool, spuriousFutex bool, spuriousEpoll bool, signalDelay bool, preemption bool, brokenCalls bool, lateLooks bool) returns Knobs
+		return Knobs{clockJumps: clockJumps, spuriousFutex: spuriousFutex, spuriousEpoll: spuriousEpoll, signalDelay: signalDelay, preemption: preemption, brokenCalls: brokenCalls, lateLooks: lateLooks}
 	end 'make'
 
 	static function drawn(seed ir.Word) returns Knobs
@@ -170,7 +174,8 @@ type Knobs
 		let signalDelay = coin(coins, oneIn: fairOneIn)
 		let preemption = coin(coins, oneIn: fairOneIn)
 		let brokenCalls = coin(coins, oneIn: fairOneIn)
-		return Knobs.make(clockJumps, spuriousFutex: spuriousFutex, spuriousEpoll: spuriousEpoll, signalDelay: signalDelay, preemption: preemption, brokenCalls: brokenCalls)
+		let lateLooks = coin(coins, oneIn: fairOneIn)
+		return Knobs.make(clockJumps, spuriousFutex: spuriousFutex, spuriousEpoll: spuriousEpoll, signalDelay: signalDelay, preemption: preemption, brokenCalls: brokenCalls, lateLooks: lateLooks)
 	end 'drawn'
 
 	function text() returns String
@@ -181,6 +186,7 @@ type Knobs
 		if signalDelay then on = listed(on, name: "signal delay")
 		if preemption then on = listed(on, name: "preemption")
 		if brokenCalls then on = listed(on, name: "broken calls")
+		if lateLooks then on = listed(on, name: "late looks")
 		if on.isEmpty() then return "none"
 		return on
 	end 'text'
@@ -323,6 +329,7 @@ type Search implements Scheduler
 	var breaks as interp.Rng
 	var delays as interp.Rng
 	var takes as interp.Rng
+	var looks as interp.Rng
 	var order as Ranks
 	var step as Count
 	var syncStep as bool
@@ -350,7 +357,7 @@ type Search implements Scheduler
 		let processorCount = processors.drawn(processorDraws)
 		var order = Ranks.create(0)
 		order.push(Ranked.make(mainThread, level: Level.first))
-		return Search{strategy: strategy, knobs: knobs, processorCount: processorCount, jumpRate: jumpRate, futexRate: futexRate, epollRate: epollRate, selfEndRate: selfEndRate, cutRate: cutRate, schedule: interp.Rng.stream(seed, lo: scheduleStream), clock: clock, spuriousDraws: spuriousDraws, breaks: breaks, delays: interp.Rng.stream(seed, lo: signalDelayStream), takes: interp.Rng.stream(seed, lo: takeStream), order: order, step: 0, syncStep: false, gaveUp: Option.none, yielding: false, debts: Debts.create(0)}
+		return Search{strategy: strategy, knobs: knobs, processorCount: processorCount, jumpRate: jumpRate, futexRate: futexRate, epollRate: epollRate, selfEndRate: selfEndRate, cutRate: cutRate, schedule: interp.Rng.stream(seed, lo: scheduleStream), clock: clock, spuriousDraws: spuriousDraws, breaks: breaks, delays: interp.Rng.stream(seed, lo: signalDelayStream), takes: interp.Rng.stream(seed, lo: takeStream), looks: interp.Rng.stream(seed, lo: lookStream), order: order, step: 0, syncStep: false, gaveUp: Option.none, yielding: false, debts: Debts.create(0)}
 	end 'make'
 
 	// describe is the search in a line: its strategy, its processors and the knobs it turns on.
@@ -531,6 +538,10 @@ type Search implements Scheduler
 	function takesFirst(mutates self) returns bool
 		return coin(takes, oneIn: fairOneIn)
 	end 'takesFirst'
+
+	function looksLate(mutates self) returns bool
+		return knobs.lateLooks and coin(looks, oneIn: fairOneIn)
+	end 'looksLate'
 
 	function processors() returns ProcessorCount
 		return processorCount

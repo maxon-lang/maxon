@@ -9152,8 +9152,8 @@ same routines and the same image.
   - **Pipes and FIFOs** (`pipes.maxon`, `fifos.maxon`) are Linux's `fs/pipe.c`: 16 slots of a page of 4,096 bytes, where a write goes to whole
     pages, but for the bytes past them, which go to the last page first where they fit there; so a pipe is full by its slots and not by its
     bytes. A write that has moved a part and waits keeps the count, which is its answer where a signal or the last reader's close ends it. A
-    write that nobody reads fails with `EPIPE` and sends its thread `SIGPIPE`. Waiting reads, and waiting writes, go on in the order in which
-    they began to wait. An open of a FIFO takes its number, then waits for one of the other end, and goes on though that one be closed again
+    write that nobody reads fails with `EPIPE` and sends its thread `SIGPIPE`. Of the reads that wait, and of the
+    writes, the first to wait is woken, and it alone ("A wait", below). An open of a FIFO takes its number, then waits for one of the other end, and goes on though that one be closed again
     by then; with `O_NONBLOCK` one to write fails with `ENXIO` where nobody reads. The names are as many as a FIFO needs: one name in `/tmp` or
     `/dev/shm`, which hold nothing but the FIFOs that `mknodat` made. The runtime's look at `/proc/sys/net/core/somaxconn` finds a file of one
     line (`fixedfiles.maxon`). Any other path of a file is a gap of `files`; a pipe of packets
@@ -9205,7 +9205,18 @@ same routines and the same image.
   - **A wait** (`waits.maxon`) is for a futex word, for a sleep's end, or for a call that is made again whenever something may have changed
     what it waits for. Such a wait names the open files that it began with (`Watched`), and the call finds them there and not in the
     process's table when it is made again: a thread that closes the number, or opens another file under it, changes nothing for the call.
-    What ends a wait gives the files back, and its caller lets go of them.
+    What ends a wait gives the files back, and its caller lets go of them. A call reads `O_NONBLOCK` before it first waits, and waits on though
+    the flag is set meanwhile, but for one of a pipe, which reads it at each look.
+  - **What wakes a call is not yet the call's.** Where something happens to a file that a call waits for, a seed that turns on the knob `late
+    looks` says by a fair coin, for each call and each time, which of two things follows. The call is made again in the same step and has what
+    came; or its thread is woken, and makes the call once it is given the processor (`Machine.looksAgain`). By then a call of a thread that ran
+    may have had it: the woken one then waits on, with its deadline, behind the others that wait. A signal or the deadline that comes to a
+    thread between its wake and its look ends the wait only where the look finds nothing. A run in turn takes the first way always.
+  - **Whom something wakes** (`Turn`) is by the wait of Linux's call. All that wait are woken, and the first to run has it: a read or a write of
+    a stream, a TCP socket, an eventfd, a timerfd or a signalfd, a `connect`, a poll and an open of a FIFO. One alone is woken (an exclusive
+    wait) in a read or a write of a pipe or of sequenced packets and in an `accept4`, the first to wait, and in an `epoll_wait`, the last. That
+    one wakes the next where it leaves something, and until it has looked the model wakes no other of its queue, though a second thing that
+    comes meanwhile would wake a second one on Linux.
   - **A poll** (`ppoll`, `polls.maxon`) is the one call that looks its numbers up anew at each look, as Linux's `do_poll` does. The files that
     its first look found wake it, and it holds them to its end; so it does not see the close of a number until one of them wakes it, and then
     reports `POLLNVAL`. It looks once more at its timeout, and before it says that a signal broke it off. Its mask of signals stands from its
@@ -9233,7 +9244,7 @@ same routines and the same image.
   would hold a second worker and the monitor off for seconds of the model's time while one thread runs. The corpus runs the
   threads in turn; `interp --model`'s seed draws a search (`search.maxon`) over the
   switch points other than the tick that a run in turn counts: a strategy (PCT of depth 1 to 3, or random preemption), the knobs it turns on (clock
-  jumps, spurious futex and event queue wakes, signal delay, preemption, broken calls: "The calls that the system breaks off", below),
+  jumps, spurious futex and event queue wakes, signal delay, preemption, broken calls: "The calls that the system breaks off", below, and late looks: "What wakes a call is not yet the call's", above),
   its processors, 1 to 4 or one of the counts of the
   test's `// model-harness:` line, and whether its store buffers hold stores, each from a stream of its own. `rt.threadStart` makes a
   thread by `clone` with the worker's flags, and before its `exit` stores by release that the thread is off its stack, which another may take from then on; any other flags are a gap of `processes`. A futex's wait compares its 32-bit word as it begins, fails with
@@ -9248,7 +9259,7 @@ same routines and the same image.
   any other are a gap of `files`. An eventfd's counter (`eventcounter.maxon`), a timerfd's expirations on the model's clock
   (`timerfd.maxon`) and an event queue's ready list, level-triggered, edge-triggered or one-shot, as Linux's `ep_poll_callback` keeps it
   (`eventqueue.maxon`), are the objects of their open files; a thread that reads or waits for one that is not ready waits, and a call that
-  makes it ready, or the clock reaching a timer's expiry, ends the wait by making its call again, before a deadline of the
+  makes it ready, or the clock reaching a timer's expiry, ends the wait by making its call again, at once or once the thread runs, before a deadline of the
   same instant ends it. The timers of processor time (`cputimers.maxon`) are `timer_create` of the CPU clock of the calling
   thread or of another of the process, by the clock id that names it (`EINVAL` once it has ended), with `SIGEV_THREAD_ID`, with
   `timer_settime` of a relative time (`ESRCH` once the clock's thread has ended), `timer_gettime` and `timer_delete`, and `setitimer` of

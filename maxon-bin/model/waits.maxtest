@@ -1,0 +1,258 @@
+let wordOfBytes = 8 as Count
+
+function lateKnobs() returns Knobs
+	return Knobs.make(false, spuriousFutex: false, spuriousEpoll: false, signalDelay: false, preemption: false, brokenCalls: false, lateLooks: true)
+end 'lateKnobs'
+
+function lateSearch(seed Count) returns Search
+	return Search.make(interp.seedOf(seed), strategy: Strategy.random(37), knobs: lateKnobs())
+end 'lateSearch'
+
+// looksLate has the next wakes of a rig, some of them, each be one whose call looks once its thread runs.
+function looksLate(mutates m Machine, wakes Count)
+	for seed in 0 upto 4096 'seeds'
+		var search = lateSearch(seed)
+		var late = 0 as Count
+		while late < wakes and search.looksLate() 'late'
+			late = table.successor(late)
+		end 'late'
+		if late == wakes 'found'
+			m.system.scheduler = lateSearch(seed)
+			return
+		end 'found'
+	end 'seeds'
+	panic("no seed has {wakes} late looks in a row")
+end 'looksLate'
+
+function looksAtOnce(mutates m Machine)
+	m.system.scheduler = RoundRobin.new()
+end 'looksAtOnce'
+
+// waitInTurn has threads wait from the places 1 on, each after the one before it.
+function waitInTurn(mutates m Machine, consumes waiters ThreadSlots)
+	var slots = slotsOf(waiters)
+	for at in 1 upto slots.count() 'waiters'
+		var waiter = exchange(try slots.get(at) otherwise panic("a rig has no such thread"), value: ModelThread.vacant())
+		waiter.waitedSince = at
+		table.setItemAt(slots, at: at, value: waiter)
+	end 'waiters'
+	m.system.waitsBegun = slots.count()
+	m.system.threads = slots
+end 'waitInTurn'
+
+// reads is a thread that waits for a word of an fd.
+function reads(mutates m Machine, fd Count) returns ModelThread
+	return blockedIn(m, number: linuxSysRead, args: [fd, reportBuffer, wordOfBytes] as Words)
+end 'reads'
+
+function twoReads(mutates m Machine, fd Count)
+	let first = reads(m, fd: fd)
+	let second = reads(m, fd: fd)
+	waitInTurn(m, waiters: [first, second] as ThreadSlots)
+end 'twoReads'
+
+// sends writes words to an fd, and lets those go on, or wakes them, who wait for them.
+function sends(mutates m Machine, fd Count, words Count = 1) throws TestFailure
+	putWords(m, address: bulk, words: [1, 1] as Words)
+	let bytes = ir.wrapMul(words, b: wordOfBytes)
+	try expectDone(m, number: linuxSysWrite, args: [fd, bulk, bytes] as Words, expected: bytes)
+	m.waitersMoved()
+end 'sends'
+
+function takes(mutates m Machine, fd Count) throws TestFailure
+	try expectDone(m, number: linuxSysRead, args: [fd, valueBuffer, wordOfBytes] as Words, expected: wordOfBytes)
+end 'takes'
+
+// runs gives the processor to the thread at a place, which was woken, until it has looked.
+function runs(mutates m Machine, at Count) throws TestFailure
+	try expectState(m, at: at, state: Sleep.woken)
+	m.switchTo(placeOf(at))
+	m.looksAgain()
+	m.switchTo(mainThread)
+end 'runs'
+
+function expectState(m Machine, at Count, state Sleep) throws TestFailure
+	let t = table.itemAt(m.system.threads, at: at)
+	let sleep = match t.state 'state'
+		blocked(wait) gives Option.some(wait.sleep)
+		runnable or
+		exited gives Option.none
+	end 'state'
+	try Expect.isTrue(sleep.isSome() and sleep.unwrap() == state, message: "the thread at {at}, which {t.stateText()}")
+end 'expectState'
+
+function expectAnswer(m Machine, at Count, answer Count) throws TestFailure
+	let t = table.itemAt(m.system.threads, at: at)
+	try Expect.isTrue(t.runnable() and t.resume == Resume.answered, message: "the thread at {at}, which {t.stateText()}")
+	try Expect.equal(t.regs.word(syscallResult()), expected: answer, message: "the thread at {at}")
+end 'expectAnswer'
+
+test 'of the threads that wait for the same, one of a pipe or of packets is woken, and each of a stream, a connection or an eventfd, and one that finds nothing waits on after the others'
+	for kind in 0 upto 5 'kinds'
+		var m = askedRig()
+		var ends = PipeEnds.make(0, writer: 0)
+		if kind == 0 then ends = newPipe(m, flags: 0)
+		if kind == 1 then ends = newSockets(m, kind: linuxSockSeqpacket)
+		if kind == 2 then ends = newSockets(m, kind: linuxSockStream)
+		if kind == 3 'connection'
+			let talk = newTalk(m)
+			ends = PipeEnds.make(talk.server, writer: talk.client)
+		end 'connection'
+		if kind == 4 'counter'
+			let counter = newEventfd(m, flags: 0)
+			ends = PipeEnds.make(counter, writer: counter)
+		end 'counter'
+		let wakesOne = kind < 2
+		twoReads(m, fd: ends.reader)
+		looksLate(m, wakes: 2)
+		try sends(m, fd: ends.writer)
+		try expectState(m, at: 1, state: Sleep.woken)
+		try expectState(m, at: 2, state: Sleep.asleep if wakesOne else Sleep.woken)
+		try takes(m, fd: ends.reader)
+		try runs(m, at: 1)
+		try expectState(m, at: 1, state: Sleep.asleep)
+		if not wakesOne then try runs(m, at: 2)
+		try expectState(m, at: 2, state: Sleep.asleep)
+		looksAtOnce(m)
+		try sends(m, fd: ends.writer)
+		try expectAnswer(m, at: 2 if wakesOne else 1, answer: wordOfBytes)
+		try expectState(m, at: 1 if wakesOne else 2, state: Sleep.asleep)
+	end 'kinds'
+end 'of the threads that wait for the same, one of a pipe or of packets is woken, and each of a stream, a connection or an eventfd, and one that finds nothing waits on after the others'
+
+test 'one that was woken alone wakes the next once it has looked, where it leaves something'
+	var m = newRig()
+	let pipe = newPipe(m, flags: 0)
+	twoReads(m, fd: pipe.reader)
+	looksLate(m, wakes: 2)
+	try sends(m, fd: pipe.writer, words: 2)
+	try expectState(m, at: 2, state: Sleep.asleep)
+	try runs(m, at: 1)
+	try expectAnswer(m, at: 1, answer: wordOfBytes)
+	try runs(m, at: 2)
+	try expectAnswer(m, at: 2, answer: wordOfBytes)
+end 'one that was woken alone wakes the next once it has looked, where it leaves something'
+
+test 'a connection wakes the first thread that waits in an accept alone'
+	var m = askedRig()
+	let listener = listens(m, backlog: 8)
+	let port = ownPort(m, fd: listener)
+	try expectDone(m, number: linuxSysFcntl, args: [listener, linuxFcntlSetFlags, 0] as Words, expected: 0)
+	let first = blockedIn(m, number: linuxSysAccept4, args: acceptArgs(listener))
+	let second = blockedIn(m, number: linuxSysAccept4, args: acceptArgs(listener))
+	waitInTurn(m, waiters: [first, second] as ThreadSlots)
+	looksLate(m, wakes: 1)
+	Expect.equal(connectsNew(m, port: port), expected: 0)
+	m.waitersMoved()
+	try expectState(m, at: 2, state: Sleep.asleep)
+	try runs(m, at: 1)
+	Expect.isTrue(table.itemAt(m.system.threads, at: 1).resume == Resume.answered)
+	try expectState(m, at: 2, state: Sleep.asleep)
+end 'a connection wakes the first thread that waits in an accept alone'
+
+test 'an event wakes the last thread that waits at an event queue alone, whether it goes on at once or looks once it runs'
+	for late in [false, true] 'ways'
+		var m = newRig()
+		let queue = newQueue(m)
+		let counter = watchedEventfd(m, queue: queue, events: linuxEpollIn or linuxEpollEt, data: 3)
+		let first = blockedInWait(m, queue: queue, timeout: noTimeout)
+		let second = blockedInWait(m, queue: queue, timeout: noTimeout)
+		waitInTurn(m, waiters: [first, second] as ThreadSlots)
+		if late then looksLate(m, wakes: 1)
+		try sends(m, fd: counter)
+		try expectState(m, at: 1, state: Sleep.asleep)
+		if late then try runs(m, at: 2)
+		try expectAnswer(m, at: 2, answer: 1)
+		try expectState(m, at: 1, state: Sleep.asleep)
+	end 'ways'
+end 'an event wakes the last thread that waits at an event queue alone, whether it goes on at once or looks once it runs'
+
+// wokenLate is a rig with a thread that waits at a queue for the fd that it watches, with a deadline, was woken by a write and has yet to look.
+function wokenLate(mutates m Machine) returns Count throws TestFailure
+	let queue = newQueue(m)
+	let counter = watchedEventfd(m, queue: queue, events: linuxEpollIn, data: 3)
+	let waiter = blockedInWait(m, queue: queue, timeout: 5)
+	waitInTurn(m, waiters: [waiter] as ThreadSlots)
+	looksLate(m, wakes: 1)
+	try sends(m, fd: counter)
+	return counter
+end 'wokenLate'
+
+test 'a thread that was woken waits on with its deadline where it finds nothing, ends by it where it has come meanwhile, and has what is there though it has'
+	for passes in [false, true] 'times'
+		for leaves in [false, true] 'takes'
+			var m = newRig()
+			let counter = try wokenLate(m)
+			if not leaves then try takes(m, fd: counter)
+			if passes then m.clockMoved(6 * nanosPerMilli)
+			try runs(m, at: 1)
+			if leaves 'there'
+				try expectAnswer(m, at: 1, answer: 1)
+				continue 'takes'
+			end 'there'
+			if not passes 'waits'
+				try expectState(m, at: 1, state: Sleep.asleep)
+				m.clockMoved(6 * nanosPerMilli)
+			end 'waits'
+			try expectAnswer(m, at: 1, answer: 0)
+		end 'takes'
+	end 'times'
+end 'a thread that was woken waits on with its deadline where it finds nothing, ends by it where it has come meanwhile, and has what is there though it has'
+
+test 'a signal that comes to a thread that was woken breaks its wait off once it has looked, and only where it finds nothing'
+	for leaves in [false, true] 'takes'
+		var m = signalRig()
+		let counter = try wokenLate(m)
+		if not leaves then try takes(m, fd: counter)
+		try expectDone(m, number: linuxSysTgkill, args: [firstProcessId, firstProcessId + 1, usr1()] as Words, expected: 0)
+		try expectState(m, at: 1, state: Sleep.interrupted)
+		m.switchTo(placeOf(1))
+		m.looksAgain()
+		m.switchTo(mainThread)
+		if leaves 'there'
+			try expectAnswer(m, at: 1, answer: 1)
+			continue 'takes'
+		end 'there'
+		let t = table.itemAt(m.system.threads, at: 1)
+		Expect.isTrue(t.broken.isSome() and not t.waits(), message: "the thread {t.stateText()}")
+	end 'takes'
+end 'a signal that comes to a thread that was woken breaks its wait off once it has looked, and only where it finds nothing'
+
+test 'a thread that something wakes goes on at once or once it has looked, as the seed says, and at once where nothing happened to its files'
+	let seeds = 64 as Count
+	var late = 0 as Count
+	for seed in 0 upto seeds 'seeds'
+		var m = newRig()
+		let pipe = newPipe(m, flags: 0)
+		twoReads(m, fd: pipe.reader)
+		m.system.scheduler = lateSearch(seed)
+		m.waitersMoved()
+		try expectState(m, at: 1, state: Sleep.asleep)
+		try sends(m, fd: pipe.writer)
+		if table.itemAt(m.system.threads, at: 1).waits() 'late'
+			late = table.successor(late)
+			try runs(m, at: 1)
+		end 'late'
+		try expectAnswer(m, at: 1, answer: wordOfBytes)
+	end 'seeds'
+	Expect.isTrue(late > 0 and late < seeds, message: "{late} of {seeds} looked late")
+end 'a thread that something wakes goes on at once or once it has looked, as the seed says, and at once where nothing happened to its files'
+
+test 'a call that waits goes on waiting though its open file is told not to, but for one of a pipe'
+	for kind in [0, linuxSockStream, linuxSockSeqpacket] as Words 'kinds'
+		var m = newRig()
+		let ends = newPipe(m, flags: 0) if kind == 0 else newSockets(m, kind: kind)
+		let waiter = reads(m, fd: ends.reader)
+		waitInTurn(m, waiters: [waiter] as ThreadSlots)
+		try expectDone(m, number: linuxSysFcntl, args: [ends.reader, linuxFcntlSetFlags, linuxOpenNonblock] as Words, expected: 0)
+		looksLate(m, wakes: 1)
+		try sends(m, fd: ends.writer)
+		try takes(m, fd: ends.reader)
+		try runs(m, at: 1)
+		if kind == 0 'pipe'
+			try expectAnswer(m, at: 1, answer: errnoWord(linuxEagain))
+		end 'pipe' else 'socket'
+			try expectState(m, at: 1, state: Sleep.asleep)
+		end 'socket'
+	end 'kinds'
+end 'a call that waits goes on waiting though its open file is told not to, but for one of a pipe'

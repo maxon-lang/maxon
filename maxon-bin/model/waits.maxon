@@ -34,19 +34,49 @@ union Midway
 	end 'moved'
 end 'Midway'
 
+// Turn is whom Linux wakes of the threads that wait for the same, as it comes: everyone, of whom the first to run has it; or one alone (an
+// exclusive wait), who hands on what it leaves: the first or the last to begin its wait, of those in a wait queue (waitQueue).
+union Turn
+	everyone
+	oldest(queue Count)
+	newest(queue Count)
+
+	function queue() returns Option with Count
+		return match self 'turn'
+			oldest(queue) gives Option.some(queue)
+			newest(queue) gives Option.some(queue)
+			everyone gives Option.none
+		end 'turn'
+	end 'queue'
+
+	function isNewest() returns bool
+		return match self 'turn'
+			newest gives true
+			oldest or
+			everyone gives false
+		end 'turn'
+	end 'isNewest'
+end 'Turn'
+
+// waitQueue is the wait queue of an object for a direction.
+function waitQueue(at ObjectIndex, direction Direction) returns Count
+	return ((at as Count) shl 1) or (direction.ordinal as Count)
+end 'waitQueue'
+
 // Watched is what a call that is made again waits on: the call; the open files whose change may end the wait, under the numbers that the
 // call named them by; what a report says it waits on; what it answers when its deadline comes first, none for a call that has no
-// deadline; and how far it is. The wait holds a reference to each of the files from its start (Machine.block) to its end, as Linux's fdget does for a call,
+// deadline; whom of those that wait for the same Linux wakes; and how far it is. The wait holds a reference to each of the files from its start (Machine.block) to its end, as Linux's fdget does for a call,
 // so that a close of the number, or a new file under it, changes nothing for the call.
 type Watched
 	var call as SystemCall
 	var files as NumberedFiles
 	var text as String
 	var timedOut as Option with Count
+	var turn as Turn
 	var midway as Midway
 
-	static function make(call SystemCall, consumes files NumberedFiles, consumes text String, consumes timedOut Option with Count, consumes midway Midway = Midway.start) returns Watched
-		return Watched{call: call, files: files, text: text, timedOut: timedOut, midway: midway}
+	static function make(call SystemCall, consumes files NumberedFiles, consumes text String, consumes timedOut Option with Count, consumes turn Turn = Turn.everyone, consumes midway Midway = Midway.start) returns Watched
+		return Watched{call: call, files: files, text: text, timedOut: timedOut, turn: turn, midway: midway}
 	end 'make'
 
 	// file is the open file of a number that the call named, none for a number it did not.
@@ -148,6 +178,14 @@ union WaitOn
 		end 'on'
 	end 'midway'
 
+	function turn() returns Turn
+		return match self 'on'
+			remade(watched) gives watched.turn.clone()
+			futex or
+			sleep gives Turn.everyone
+		end 'on'
+	end 'turn'
+
 	// expiry is the model time of the next expiry that the wait watches, none for a wait that no file's clock ends.
 	function expiry(open OpenFiles) returns Deadline
 		return match self 'on'
@@ -210,16 +248,27 @@ end 'SelfEnd'
 // noSelfEnd is a switch point that no run reaches.
 let noSelfEnd = 0xffffffffffffffff as Count
 
+// Sleep is whether a thread that waits sleeps, or was woken and has yet to run and to look for what it waits for (Machine.looksAgain); and
+// whether a signal that breaks its wait off came to it since it was woken.
+enum Sleep
+	asleep
+	woken
+	interrupted
+end 'Sleep'
+
 // Wait is a thread's wait in a system call: what it waits on, when it ends with timedOut where nothing ends it before, what
-// a signal's handler does to it, and the end that it comes to by itself, which stands where a signal breaks it off and it goes on.
+// a signal's handler does to it, and the end that it comes to by itself, which stands where a signal breaks it off and it goes on; whether the
+// thread sleeps; and how often its files had been told of anything when the call last looked at them (OpenFiles.stirsOf).
 type Wait
 	var on as WaitOn
 	var deadline as Deadline
 	var restart as RestartRule
 	var selfEnd as Option with SelfEnd
+	var sleep as Sleep
+	var seen as Count
 
 	static function make(consumes on WaitOn, consumes deadline Deadline, restart RestartRule) returns Wait
-		return Wait{on: on, deadline: deadline, restart: restart, selfEnd: Option.none}
+		return Wait{on: on, deadline: deadline, restart: restart, selfEnd: Option.none, sleep: Sleep.asleep, seen: 0}
 	end 'make'
 
 	// selfEndPoint is the switch point of its end by itself.
@@ -258,16 +307,24 @@ extension Machine
 		for held in wait.on.files() 'files'
 			system.files.refer(held.file)
 		end 'files'
-		system.nextSelfEnd = smaller(system.nextSelfEnd, b: wait.selfEndPoint())
-		thread.state = ThreadState.blocked(wait)
-		thread.waitedSince = system.waitsBegun
-		system.waitsBegun = try system.waitsBegun + 1 otherwise panic("model: more waits than a word counts")
+		var begun = wait
+		begun.sleep = Sleep.asleep
+		begun.seen = system.files.stirsOf(begun)
+		thread.state = ThreadState.blocked(begun)
 		thread.callPlace = memory.races.place
 		self.stopRunning()
-		thread.sliceFrom = thread.steps
-		system.scheduler.turnEnded(current)
+		self.fallsAsleep()
 		self.dueMoved()
 	end 'block'
+
+	// fallsAsleep has the running thread, which waits, give up the processor, after every thread that waits already.
+	function fallsAsleep(mutates self)
+		system.nextSelfEnd = smaller(system.nextSelfEnd, b: thread.selfEndPoint())
+		thread.waitedSince = system.waitsBegun
+		system.waitsBegun = try system.waitsBegun + 1 otherwise panic("model: more waits than a word counts")
+		thread.sliceFrom = thread.steps
+		system.scheduler.turnEnded(current)
+	end 'fallsAsleep'
 
 	// letGoOf takes back the references of a wait of the thread at a place, which ended, to the open files it watched, and is whether one of
 	// them closed its file.
@@ -300,18 +357,75 @@ extension Machine
 	end 'released'
 
 	// waitersMoved lets each thread that waits for an open file go on that has what it waits for, where a call or the clock has changed
-	// what the files are ready for, until none does: what a thread that goes on takes may make another ready. The first
-	// to wait comes first, as Linux wakes one of those who wait for the same (an exclusive wait), who hands on what it leaves.
+	// what the files are ready for, until none does: what a thread that goes on takes may make another ready. It goes on at once, or is woken
+	// and looks for itself once it runs, when another may have had it (wakesToLook). Whose turn is after one that was woken so waits till that
+	// one has looked: Linux woke that one alone.
 	function waitersMoved(mutates self)
 		system.files.clockReached(system.clock.elapsed)
 		var moved = true
 		while moved 'passes'
 			moved = false
+			var ahead = Counts.create(0)
 			for waiter in remadeWaiters(thread, slots: system.threads, current: current) 'threads'
+				let queue = threadAt(thread, slots: system.threads, current: current, index: waiter).turn().queue()
+				if queue.isSome() and ahead.contains(queue.clone().unwrap()) then continue 'threads'
+				if self.wakesToLook(waiter) 'woken'
+					if queue.isSome() then ahead.push(queue.unwrap())
+					continue 'threads'
+				end 'woken'
 				if self.retried(waiter) then moved = true
 			end 'threads'
 		end 'passes'
 	end 'waitersMoved'
+
+	// wakesToLook is whether the thread at index was woken and has yet to look: before now, or now, where something happened to its files
+	// since its call last looked and the scheduler says that it looks once it runs.
+	function wakesToLook(mutates self, index ThreadIndex) returns bool
+		let t = threadAt(thread, slots: system.threads, current: current, index: index)
+		if not t.waitsRemade() then return false
+		if not t.sleepsOn() then return true
+		let wait = t.waitCopy()
+		if system.files.stirsOf(wait) == wait.seen or not system.scheduler.looksLate() then return false
+		var waiter = self.takeThread(index)
+		waiter.setSleep(Sleep.woken)
+		self.putThread(index, given: waiter)
+		return true
+	end 'wakesToLook'
+
+	// looksAgain is the look of the running thread, which was woken, for what its call waits for: the call ends with it, or waits on where
+	// another had it before, unless a signal or the deadline came meanwhile. Whose turn is after it is woken then, where it left something.
+	function looksAgain(mutates self)
+		let interrupted = thread.isInterrupted()
+		_ = self.retried(current)
+		if thread.waits() 'nothing'
+			let queue = thread.turn().queue()
+			if queue.isSome() then self.wokenForNothing(queue.unwrap())
+			var held = NumberedFiles.create(0)
+			if interrupted or thread.signalPending(process.sharedPending) 'signalled'
+				held = thread.breakWait()
+			end 'signalled' else if hasCome(thread.deadline(), now: system.clock.elapsed) 'late'
+				held = thread.timeUp(system.clock.elapsed)
+			end 'late' else 'on'
+				self.fallsAsleep()
+			end 'on'
+			_ = self.letGoOf(held, by: current)
+		end 'nothing'
+		self.waitersMoved()
+		self.dueMoved()
+	end 'looksAgain'
+
+	// wokenForNothing has the threads that sleep in a wait queue take what happened to their files for seen: the wake was that of one alone,
+	// who found nothing to hand on.
+	function wokenForNothing(mutates self, queue Count)
+		for sleeper in remadeWaiters(thread, slots: system.threads, current: current) 'threads'
+			let t = threadAt(thread, slots: system.threads, current: current, index: sleeper)
+			if not t.sleepsOn() or not t.turn().queue().holds(queue) then continue 'threads'
+			let stirs = system.files.stirsOf(t.waitCopy())
+			var slept = self.takeThread(sleeper)
+			slept.setSeen(stirs)
+			self.putThread(sleeper, given: slept)
+		end 'threads'
+	end 'wokenForNothing'
 
 	// retried makes the call of the thread at index, where it is one that is made again, in the thread's own process, as the kernel's
 	// wakeup does by its waiter running again, and ends the wait with its answer if it does not wait again. The wait it has, and what
@@ -332,7 +446,7 @@ extension Machine
 		match consumes outcome 'outcome'
 			returned(value) then held = waiter.woken(value)
 			signals(signal, value) then (held, sent) = (waiter.woken(value), Option.some(signal))
-			blocked(wait) then moved = waiter.waitsOn(wait)
+			blocked(wait) then moved = waiter.waitsOn(system.files.stirsOf(wait), next: wait)
 			exited or
 			threadEnded or
 			signalled or

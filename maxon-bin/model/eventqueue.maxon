@@ -108,13 +108,22 @@ type EventQueue implements FileObject
 	end 'queue'
 
 	// woke is what something that happened to an object, which the events say, does: each item of it that reports one of them that its open
-	// file hears of is ready.
-	function woke(mutates self, object ObjectIndex, events Count, files OpenFiles)
+	// file hears of is ready. It is the events that who waits in the queue is told of.
+	function woke(mutates self, object ObjectIndex, events Count, files OpenFiles) returns Count
+		var told = 0 as Count
 		for at in 0 upto items.count() 'items'
 			let item = table.itemAt(items, at: at)
-			if item.object == object and (files.file(item.file).heard(events) and item.listensFor()) != 0 then self.queue(at)
+			if item.object != object or (files.file(item.file).heard(events) and item.listensFor()) == 0 then continue 'items'
+			self.queue(at)
+			told = linuxEpollIn
 		end 'items'
+		return told
 	end 'woke'
+
+	// left are the events that who waits in the queue is told of as a call leaves something on the ready list.
+	function left() returns Count
+		return 0 if readyItems.isEmpty() else linuxEpollIn
+	end 'left'
 
 	// remove takes the item at a place off the queue, and off its ready list.
 	function remove(mutates self, at Count)
@@ -243,8 +252,8 @@ extension OpenFiles
 		objects.get(place).wakes.took(events)
 		for watcher in self.watchersOf(at) 'queues'
 			var queue = self.queueTaken(watcher).unwrap()
-			queue.woke(at, events: events, files: self)
-			self.put(watcher, object: queue)
+			let told = queue.woke(at, events: events, files: self)
+			self.put(watcher, object: queue, events: told)
 		end 'queues'
 	end 'woke'
 
@@ -321,7 +330,8 @@ extension Machine
 		if not taken.isSome() then return failure(linuxEinval)
 		var changed = taken.unwrap()
 		let outcome = self.controlled(changed, at: at, file: file, args: args)
-		system.files.put(at, object: changed)
+		let left = changed.left()
+		system.files.put(at, object: changed, events: left)
 		return outcome
 	end 'epollCtlFile'
 
@@ -374,7 +384,8 @@ extension Machine
 		let most = argumentAt(args, at: 2) and intArgumentMask
 		let isAsked = most != 0 and (most and intSignBit) == 0
 		let reports = system.files.harvested(queue, most: most) if isAsked else EventReports.create(0)
-		system.files.put(at, object: queue)
+		let left = queue.left()
+		system.files.put(at, object: queue, events: left)
 		if not isAsked then return failure(linuxEinval)
 		if reports.count() > 0 'reports'
 			for report in reports 'handed'
@@ -385,7 +396,7 @@ extension Machine
 		let timeout = argumentAt(args, at: 3) and intArgumentMask
 		if timeout == 0 then return SyscallOutcome.returned(0)
 		let fd = argumentAt(args, at: 0)
-		let watched = Watched.make(SystemCall.epollWait, files: [NumberedFile.make(fd, file: file)] as NumberedFiles, text: "the event queue {fd}", timedOut: Option.some(0))
+		let watched = Watched.make(SystemCall.epollWait, files: [NumberedFile.make(fd, file: file)] as NumberedFiles, text: "the event queue {fd}", timedOut: Option.some(0), turn: Turn.newest(waitQueue(at, direction: Direction.reads)))
 		if (timeout and intSignBit) != 0 then return remadeWait(watched, deadline: Deadline.none)
 		return remadeWait(watched, deadline: Deadline.some(system.clock.after(timeout * nanosPerMilli)))
 	end 'epollWaitOf'

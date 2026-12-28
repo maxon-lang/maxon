@@ -67,8 +67,10 @@ type OpenFile
 	end 'status'
 
 	// heard are those of the events of its object that the open file's watchers are told of: one that only writes is not on the wait queue
-	// that data wakes, nor one that only reads on that of the room, and an error or a hang-up goes to both queues.
+	// that data wakes, nor one that only reads on that of the room, and an error or a hang-up goes to both queues. An open that waits is on
+	// the first of them, whichever its mode.
 	function heard(events Count) returns Count
+		if not begun then return events
 		var deaf = 0 as Count
 		if not self.allows(Direction.reads) then deaf = deaf or linuxEpollIn or linuxEpollRdhup
 		if not self.allows(Direction.writes) then deaf = deaf or linuxEpollOut
@@ -83,6 +85,7 @@ enum ObjectKind
 	socket
 	connection
 	memoryFile
+	pipe
 	signals
 	other
 end 'ObjectKind'
@@ -249,6 +252,8 @@ interface FileObject
 	function closed(mutates self, file OpenFile) returns Count
 	// endedShort is the events that a write makes that a signal ends short of its bytes.
 	function endedShort() returns Count
+	// turn is whom of those that wait in a read or a write of the object, which stands at the place given, Linux wakes.
+	function turn(at ObjectIndex, direction Direction) returns Turn
 	function kind() returns ObjectKind
 	// passes is what the last change of the object does to another one, none where it does nothing, and receives has the object take in what
 	// another one passed, and is the events that it made.
@@ -278,6 +283,10 @@ extension FileObject
 	function endedShort() returns Count
 		return 0
 	end 'endedShort'
+
+	function turn(at ObjectIndex, direction Direction) returns Turn
+		return Turn.everyone
+	end 'turn'
 
 	function kind() returns ObjectKind
 		return ObjectKind.other
@@ -349,6 +358,10 @@ type AbsentObject implements FileObject
 	function endedShort() returns Count
 		panic("model: a write that ends short of an object that is out of its place")
 	end 'endedShort'
+
+	function turn(at ObjectIndex, direction Direction) returns Turn
+		panic("model: the wait queue of an object that is out of its place")
+	end 'turn'
 
 	function kind() returns ObjectKind
 		panic("model: the kind of an object that is out of its place")
@@ -477,6 +490,15 @@ type OpenFiles
 	function wakesOf(at OpenFileIndex, events Count) returns Count
 		return table.itemAt(objects, at: self.objectOf(at) as Count).wakes.of(self.file(at).heard(events))
 	end 'wakesOf'
+
+	// stirsOf is how often the open files that a wait holds were told of anything.
+	function stirsOf(wait Wait) returns Count
+		var stirs = 0 as Count
+		for numbered in wait.on.files() 'files'
+			stirs = ir.wrapAdd(stirs, b: self.wakesOf(numbered.file, events: reportableEvents()))
+		end 'files'
+		return stirs
+	end 'stirsOf'
 
 	// refer counts one more reference to an open file.
 	function refer(mutates self, at OpenFileIndex)

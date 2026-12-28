@@ -225,10 +225,47 @@ type ModelThread
 	function runnable() returns bool
 		return match state 'state'
 			runnable gives not held
-			blocked or
+			blocked(wait) gives not held and wait.sleep != Sleep.asleep
 			exited gives false
 		end 'state'
 	end 'runnable'
+
+	// sleepsOn is whether the thread waits and was not woken.
+	function sleepsOn() returns bool
+		return match state 'state'
+			blocked(wait) gives wait.sleep == Sleep.asleep
+			runnable or
+			exited gives false
+		end 'state'
+	end 'sleepsOn'
+
+	function isInterrupted() returns bool
+		return match state 'state'
+			blocked(wait) gives wait.sleep == Sleep.interrupted
+			runnable or
+			exited gives false
+		end 'state'
+	end 'isInterrupted'
+
+	function setSleep(mutates self, sleep Sleep)
+		var wait = self.waitEnded()
+		wait.sleep = sleep
+		state = ThreadState.blocked(wait)
+	end 'setSleep'
+
+	function setSeen(mutates self, seen Count)
+		var wait = self.waitEnded()
+		wait.seen = seen
+		state = ThreadState.blocked(wait)
+	end 'setSeen'
+
+	function turn() returns Turn
+		return match state 'state'
+			blocked(wait) gives wait.on.turn()
+			runnable or
+			exited gives Turn.everyone
+		end 'state'
+	end 'turn'
 
 	function waits() returns bool
 		return match state 'state'
@@ -287,6 +324,14 @@ type ModelThread
 		return files
 	end 'breakWait'
 
+	// signalBreaks breaks the wait off for a signal, at once where the thread sleeps, and once it has looked where it was woken: Linux's calls
+	// look for what they wait for before they look whether a signal is pending. Its result is that of breakWait.
+	function signalBreaks(mutates self) returns NumberedFiles
+		if self.sleepsOn() then return self.breakWait()
+		self.setSleep(Sleep.interrupted)
+		return NumberedFiles.create(0)
+	end 'signalBreaks'
+
 	// cpuNanos is the CPU time of the thread: a step of the clock for each visible step it has taken.
 	function cpuNanos() returns Count
 		return try steps * stepNanos otherwise mostElapsedNanos
@@ -303,8 +348,9 @@ type ModelThread
 	end 'deadline'
 
 	// dueBy is the model time at which the thread's wait ends by itself: its deadline, or the next expiry that the wait watches
-	// (WaitOn.expiry), whichever is first; none for a thread that does not wait or whose wait has no end.
+	// (WaitOn.expiry), whichever is first; none for a thread that does not wait, that was woken or whose wait has no end.
 	function dueBy(files OpenFiles) returns Deadline
+		if not self.sleepsOn() then return Option.none
 		return match state 'state'
 			blocked(wait) gives earlier(wait.deadline.clone(), b: wait.on.expiry(files))
 			runnable or
@@ -396,19 +442,21 @@ type ModelThread
 	end 'waitCopy'
 
 	// waitsOn has the thread, whose call was made again and waits still, wait as the call says now, with the deadline, the end by itself and
-	// the files that its wait has, and is whether the call moved bytes before.
-	function waitsOn(mutates self, consumes next Wait) returns bool
+	// the files that its wait has, and is whether the call moved bytes before. seen is what the files had been told of by then.
+	function waitsOn(mutates self, seen Count, consumes next Wait) returns bool
 		let before = self.moved()
 		var wait = self.waitEnded()
 		wait.on = next.on
+		wait.sleep = Sleep.asleep
+		wait.seen = seen
 		state = ThreadState.blocked(wait)
 		return self.moved() != before
 	end 'waitsOn'
 
 	// timeUp ends the thread's wait with what the wait answers at its deadline, where the model time now has reached it, and is the open
-	// files that the wait held, none where it goes on.
+	// files that the wait held, none where it goes on, as that of a thread that was woken does till it has looked.
 	function timeUp(mutates self, now Count) returns NumberedFiles
-		if not hasCome(self.deadline(), now: now) then return NumberedFiles.create(0)
+		if not self.sleepsOn() or not hasCome(self.deadline(), now: now) then return NumberedFiles.create(0)
 		let answer = match state 'state'
 			blocked(wait) gives wait.on.timedOut()
 			runnable or
@@ -417,8 +465,9 @@ type ModelThread
 		return self.woken(answer)
 	end 'timeUp'
 
-	// selfEndPoint is the switch point at which the thread's wait ends by itself.
+	// selfEndPoint is the switch point at which the thread's wait ends by itself, none for a thread that was woken.
 	function selfEndPoint() returns Count
+		if not self.sleepsOn() then return noSelfEnd
 		return match state 'state'
 			blocked(wait) gives wait.selfEndPoint()
 			runnable or
@@ -440,7 +489,7 @@ type ModelThread
 
 	function stateText() returns String
 		return match state 'state'
-			blocked(wait) gives "waits on {wait.on.text()}"
+			blocked(wait) gives "waits on {wait.on.text()}" if self.sleepsOn() else "was woken, and has yet to look at {wait.on.text()}"
 			runnable gives "runs"
 			exited gives "has ended"
 		end 'state'
@@ -1051,14 +1100,24 @@ function futexWaiters(running ModelThread, slots ThreadSlots, current ThreadInde
 	return waiters
 end 'futexWaiters'
 
-// remadeWaiters are the places of the threads that wait in a call that is made again, the first to begin its wait first.
+// remadeWaiters are the places of the threads that wait in a call that is made again, the first to begin its wait first; those of whom Linux
+// wakes the last first (Turn.newest) stand in one another's places for that.
 function remadeWaiters(running ModelThread, slots ThreadSlots, current ThreadIndex) returns ThreadIndexes
 	var waiters = ThreadIndexes.create(0)
 	for at in 0 upto slots.count() 'threads'
 		let index = placeOf(at)
 		if threadAt(running, slots: slots, current: current, index: index).waitsRemade() then addWaiter(waiters, running: running, slots: slots, current: current, index: index)
 	end 'threads'
-	return waiters
+	var newest = Counts.create(0)
+	for (at, index) in waiters.enumerated() 'newest'
+		if threadAt(running, slots: slots, current: current, index: index).turn().isNewest() then newest.push(at as Count)
+	end 'newest'
+	var ordered = waiters.clone()
+	for (rank, at) in newest.enumerated() 'turned'
+		let from = table.itemAt(newest, at: ir.wrapSub(table.predecessor(newest.count()), b: rank as Count))
+		table.setItemAt(ordered, at: at, value: table.itemAt(waiters, at: from))
+	end 'turned'
+	return ordered
 end 'remadeWaiters'
 
 // addWaiter puts the thread at index among waiters, by when each began its wait.

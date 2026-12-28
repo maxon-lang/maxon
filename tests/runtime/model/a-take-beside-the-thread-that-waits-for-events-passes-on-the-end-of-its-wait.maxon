@@ -1,0 +1,53 @@
+// A take of the event queue that does not wait passes on to the thread that waits there what was to end its wait. A search for work and the
+// monitor's round each make such a take, which may still be under way once another thread has claimed the event queue. In each round one
+// green thread sleeps, so that a thread waits in the event queue until the sleep is over, and main makes takes until a little after that
+// time: a take of its own may have the expiry of that thread's wait, though the expiry woke the thread. A take that kept it would leave
+// the thread in a wait with no end, and main's own sleep, which ends the round, to nobody.
+//> 12 sleeps ended beside takes that do not wait
+// model-harness: processors 2 3 4, steps 479690
+
+let testRounds = 12 as Count
+
+// testSleepNanos outlasts the way of the thread that the sleep leaves idle into the event queue.
+let testSleepNanos = 2000000 as Count
+
+// testPastNanos is how long after the end of a sleep main still makes takes.
+let testPastNanos = 100000 as Count
+
+// testRestNanos is how long main sleeps at the end of a round, with every processor idle.
+let testRestNanos = 200000 as Count
+
+function main() returns ExitCode
+	var ended = 0 as Count
+	for _ in 0 upto testRounds 'rounds'
+		let due = eventDeadline(testSleepNanos)
+		let sleeper = greenSpawn(__Raw.codeAddress("testSleeper"))
+		greenSetArgument(sleeper, index: 0, value: due)
+		greenReady(sleeper)
+		testTakesUntil(__Raw.wrappingAdd(due, right: testPastNanos))
+		ended = __Raw.wrappingAdd(ended, right: greenAwait(sleeper))
+		greenSleep(testRestNanos)
+	end 'rounds'
+	print("{ended} sleeps ended beside takes that do not wait\n")
+	return 0
+end 'main'
+
+function testSleeper(g Count) returns Count
+	greenSleepUntil(greenArgument(g, index: 0))
+	return 1
+end 'testSleeper'
+
+// testTakesUntil makes takes until an instant. No stop lands between a read of the thread's context and the end of the take (stopHeldOff):
+// a green thread that is stopped there goes on on another thread, with the context of one that it does not run on.
+function testTakesUntil(instant Count)
+	var now = 0 as Count
+	while now < instant 'takes'
+		locksHeldStep(1)
+		let context = __Raw.threadContext()
+		if takeEvents(context, delay: takeEventsNoWait) != noGreen then panic("a take with no event waited for readied a green thread")
+		now = nanotime(context)
+		locksHeldStep(stepDown)
+	end 'takes'
+end 'testTakesUntil'
+
+// unsupported-targets: wasm32-wasi
