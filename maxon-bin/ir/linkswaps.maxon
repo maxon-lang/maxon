@@ -61,7 +61,8 @@ export function schedulerSwaps() returns LinkSwapList
 	swaps.push(LinkSwap.make(Rt.rtPartReport, alone: unbracketedSymbol))
 	// The fatal door's listing, which no code calls by its name: the link's record of the trace facts stands for it.
 	swaps.push(LinkSwap.make(Rt.rtFatalTraceback, alone: rtSymbol(Rt.rtFatalTracebackAlone)))
-	// It has no map of the code, by which a list of calls finds the caller of a function that was stopped.
+	// Its lists of calls give the likely caller of a function that was stopped, and do not ask the map of the code, which such a program
+	// holds for a CPU profile alone.
 	swaps.push(LinkSwap.make(Rt.rtTraceCaller, alone: rtSymbol(Rt.rtTraceLikely)))
 	// Its one thread takes and gives a semaphore's units with nobody to wait for or to wake.
 	swaps.push(LinkSwap.make(Rt.rtGreenSemAcquire, alone: rtSymbol(Rt.rtSemAcquireAlone)))
@@ -83,7 +84,6 @@ export function schedulerSwaps() returns LinkSwapList
 	swaps.push(LinkSwap.make(Rt.rtMonitorTimerSleep, alone: unbracketedSymbol))
 	// The profile there samples the main thread alone, whose starts and stops wait for no other's, and no test holds it.
 	swaps.push(LinkSwap.make(Rt.rtProfileThreads, alone: rtSymbol(Rt.rtProfileThreadsAlone)))
-	swaps.push(LinkSwap.make(Rt.rtProfileMeetStored, alone: unbracketedSymbol))
 	swaps.push(LinkSwap.make(Rt.rtProfileLock, alone: rtSymbol(Rt.rtProfileLockAlone)))
 	swaps.push(LinkSwap.make(Rt.rtProfileUnlock, alone: rtSymbol(Rt.rtProfileUnlockAlone)))
 	swaps.push(LinkSwap.make(Rt.rtProfileTryLock, alone: rtSymbol(Rt.rtProfileTryLockAlone)))
@@ -270,9 +270,6 @@ export typealias LinkSwapOptionList = Array with LinkSwapOption
 //   drop of a value of a sampler's type gives no program that holds nothing;
 // - the write of the process's hash state before main, which does nothing until the live code reads the state (g.hashState): a
 //   program that never hashes draws no entropy and reads neither hash variable;
-// - on Linux the find of the vDSO's clock before main and the read of a clock through it, which are nothing and the system call until the
-//   live code reads a clock (rt.clockNanosFrom): the names of the calls that a program ends with take a time limit from the clock, which
-//   every program links, and a program that reads no other pays for neither;
 // - what a foreign library's worker and its program do for callbacks, each function of which has a plain form that knows of none, until the live
 //   code gives C a function of the program (rt.foreign.slotTaken): a program that C does not call back has the code that it would have
 //   without any of it;
@@ -292,10 +289,9 @@ export function linkOptions() returns LinkSwapOptionList
 	options.push(emptiedUntil(Rt.rtLaunchServed, emptied: Rt.rtServeLaunch))
 	options.push(LinkSwapOption.make(Rt.rtGreenWalk, swaps: [LinkSwap.make(Rt.rtDescendantGreenPause, alone: rtSymbol(Rt.rtDescendantThreadPause)), LinkSwap.make(Rt.rtRootParked, alone: rtSymbol(Rt.rtRootLooked))] as LinkSwapList))
 	options.push(emptiedUntil(Rt.rtWaiterAdd, emptied: Rt.rtKickWaiters))
-	options.push(emptiedAndReduced(Rt.rtHandleTable, emptied: Rt.rtSetLastError, reduced: Rt.rtProcessRecordsOfSame, form: Rt.rtProcessRecordsNone))
+	options.push(LinkSwapOption.make(Rt.rtHandleTable, swaps: [LinkSwap.make(Rt.rtSetLastError, alone: unbracketedSymbol), LinkSwap.make(Rt.rtProcessRecordsOfSame, alone: rtSymbol(Rt.rtProcessRecordsNone))] as LinkSwapList))
 	options.push(emptiedUntil(Rt.rtProfileHeldAdd, emptied: Rt.rtProfileHeldLetAllGo))
 	options.push(emptiedUntil(Rt.rtHashState, emptied: Rt.rtHashAtStart))
-	options.push(emptiedAndReduced(Rt.rtClockNanosFrom, emptied: Rt.rtVdsoAtStart, reduced: Rt.rtClockGettime, form: Rt.rtClockSystemCall))
 	options.push(LinkSwapOption.make(Rt.rtForeignSlotTaken, swaps: foreignCallbackSwaps()))
 	options.push(LinkSwapOption.make(Rt.rtForeignDeadlineSet, swaps: foreignDeadlineSwaps()))
 	options.push(LinkSwapOption.make(Rt.rtForeignEnderOf, swaps: foreignEnderSwaps()))
@@ -325,11 +321,6 @@ end 'foreignEnderSwaps'
 function emptiedUntil(witness Rt, emptied Rt) returns LinkSwapOption
 	return LinkSwapOption.make(witness, swaps: [LinkSwap.make(emptied, alone: unbracketedSymbol)] as LinkSwapList)
 end 'emptiedUntil'
-
-// emptiedAndReduced is the option of a part of two functions, of which one does nothing without the part and the other has a form of its own.
-function emptiedAndReduced(witness Rt, emptied Rt, reduced Rt, form Rt) returns LinkSwapOption
-	return LinkSwapOption.make(witness, swaps: [LinkSwap.make(emptied, alone: unbracketedSymbol), LinkSwap.make(reduced, alone: rtSymbol(form))] as LinkSwapList)
-end 'emptiedAndReduced'
 
 // foreignStubCaller is the function of the runtime that calls the stub of a C function by its address, and foreignRefusal the one that
 // ends the worker of a foreign library, having said why, by their link names.

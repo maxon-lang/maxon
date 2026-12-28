@@ -1,0 +1,71 @@
+// The file that MAXON_CPU_PROFILE names on Linux and macOS is made for the user alone, and never behind a link, one that leads nowhere among them. The
+// rate ends at the first colon, so the path may hold more. A program that is started with its errors closed writes none of them into the profile,
+// whose file would be the first to take their number.
+// with: runtime/cpuprofiles
+// with: runtime/forks
+// with: runtime/looks
+// with: runtime/members
+// with: runtime/profiledstarts
+// with: runtime/signals
+// with: runtime/threads
+// with: runtime/watches
+// unsupported-targets: x64-windows, wasm32-wasi
+// model-gap: files
+// expect-scheduler: none
+//> the user alone may read the file: yes
+//> a path with colons: as the system has it
+//> a link that leads nowhere: refused
+//> something is made there: no
+//> a panic with the errors closed: code 2, aborted
+
+let testPath = "own.mxcpu"
+
+let testLink = "link.mxcpu"
+
+let testTarget = "target.mxcpu"
+
+let testClosed = "closed.mxcpu"
+
+let testModeBits = 0o777 as Count
+
+let testUserAlone = 0o600 as Count
+
+function main() returns ExitCode
+	#if os(Linux) or os(macOS)
+		let mode = ownArgument(verbArgument)
+		if mode != "" then return startServed(mode, starts: startedBySystem)
+		_ = startedUnder("100:{testPath}", mode: plainMode, starts: startedBySystem)
+		reportIs("the user alone may read the file", ok: testMode(testPath) == testUserAlone)
+		fileRemoved(testPath)
+		pathTold("a path with colons", path: "a:1:b.mxcpu", starts: startedBySystem)
+		testLinkMade()
+		refusedTold("a link that leads nowhere", value: "100:{testLink}", tail: "{cpuProfileFileTail}{eexist}\n", starts: startedBySystem)
+		reportIs("something is made there", ok: osEntryExists(testTarget))
+		fileRemoved(testLink)
+		let closed = startedUnder("1000:{testClosed}", mode: panicsMode, starts: startedWithErrorsClosed)
+		var samples as Count
+		print("a panic with the errors closed: code {closed.code}, {profileEnd(testClosed, samples: samples)}\n")
+	#endif
+	return 0
+end 'main'
+
+#if os(Linux) or os(macOS)
+	function testMode(path String) returns Count
+		let file = openReading(path)
+		if failed(file) then panic("the profile has no file: {errnoOf(file)}")
+		let stat = newStat()
+		if failed(statFd(file, stat: stat)) then panic("the file has no status")
+		let mode = statMode(stat) and testModeBits
+		freeUncounted(stat)
+		closeFd(file)
+		return mode
+	end 'testMode'
+
+	function testLinkMade()
+		let target = cStringOf(testTarget)
+		let link = cStringOf(testLink)
+		if failed(makeLinkAt(target, directory: atCwd(), cPath: link)) then panic("the link could not be made")
+		freeUncounted(target)
+		freeUncounted(link)
+	end 'testLinkMade'
+#endif

@@ -11,9 +11,11 @@ function mappedSource() returns String
 	return "function main() returns ExitCode\n\tlet text = \"a needle in the text, and another needle past it\"\n\tlet bytes = text.replace(\"needle\", with: \"thread\").toByteArray()\n\tif preemptibleAt(__Raw.codeAddress(\"alloc\")) or not text.contains(\"another\") or bytes.count() == 0 then return 1\n\tgreenYield()\n\tvar all = 0 as Count\n\tall = __Raw.wrappingAdd(all, right: __Raw.codeAddress(\"bytesEqual\"))\n\tall = __Raw.wrappingAdd(all, right: __Raw.codeAddress(\"fillBytes\"))\n\tall = __Raw.wrappingAdd(all, right: __Raw.codeAddress(\"bytesAreSimple\"))\n\tall = __Raw.wrappingAdd(all, right: __Raw.codeAddress(\"zeroRange\"))\n\tall = __Raw.wrappingAdd(all, right: __Raw.codeAddress(\"strFindByte\"))\n\tall = __Raw.wrappingAdd(all, right: __Raw.codeAddress(\"hashWords\"))\n\tall = __Raw.wrappingAdd(all, right: __Raw.codeAddress(\"twice\"))\n\tif all == 0 then return 1\n\treturn 0\nend 'main'\n{twiceSource}"
 end 'mappedSource'
 
-// helloMapSource is a program that prints a line, which has no green thread and so no map, and sleepingMapSource one with a green thread
-// that sleeps and a function that calls nothing.
-let helloMapSource = "function main() returns ExitCode\n\tprint(\"hello\\n\")\n\treturn 0\nend 'main'\n"
+// helloMapSource is a program that prints a line, which has no green thread, and sleepingMapSource one with a green thread that sleeps. Each has a
+// function that calls nothing.
+function helloMapSource() returns String
+	return "function main() returns ExitCode\n\tprint(\"hello\\n\")\n\treturn 0 if __Raw.codeAddress(\"twice\") != 0 else 1\nend 'main'\n{twiceSource}"
+end 'helloMapSource'
 
 function sleepingMapSource() returns String
 	return "function main() returns ExitCode\n\tsleep(1)\n\treturn 0 if __Raw.codeAddress(\"twice\") != 0 else 1\nend 'main'\n{twiceSource}"
@@ -626,8 +628,8 @@ function expectColdFile(linked backend.Linked, symbols StringArray, label String
 	if offALine == 0 then panic("{label}: each of {symbols.count()} functions of a cold file starts on a line of 128 bytes")
 end 'expectColdFile'
 
-// A CPU profile's files are cold, and so is the listing of a program without the scheduler (isColdRuntimeFile): a program carries no padding
-// to a line for them, and the rest of the runtime keeps still in its lines.
+// A CPU profile's files are cold, and so are those of a process's start and the listing of a program without the scheduler
+// (isColdRuntimeFile): a program carries no padding to a line for them, and the rest of the runtime keeps still in its lines.
 test 'on arm64 the functions of a cold file of the runtime start on 16 bytes, and the rest of the runtime on lines of 128'
 	let source = "function main() returns ExitCode\n\tvar osError as Count\n\tif startCpuProfile(\"p.mxcpu\", rate: 100, osError: osError) != CpuProfileStart.started then return 1\n\tvar writeError as Count\n\treturn 0 if stopCpuProfile(writeError) == CpuProfileStop.completed else 2\nend 'main'\n"
 	for system in [ast.TargetSystem.linux, ast.TargetSystem.macos] 'systems'
@@ -637,6 +639,7 @@ test 'on arm64 the functions of a cold file of the runtime start on 16 bytes, an
 		let ticker = ["runtime::giveCpuTimer", "runtime::setProcessCpuTimer"] if system == ast.TargetSystem.linux else ["runtime::usesProcessor", "runtime::settleUse", "runtime::threadUse", "runtime::tickThreads"]
 		expectColdFile(linked, symbols: ticker, label: machine.name())
 		expectColdFile(linked, symbols: ["runtime::fatalTracebackAlone", "runtime::listAlone"], label: machine.name())
+		expectColdFile(linked, symbols: ["runtime::reaperAtStart", "runtime::refuseUnserved", "runtime::refuse", "runtime::readFileLimit", "runtime::pastFileSizeLimit"], label: machine.name())
 		for symbol in ["runtime::writeAll", "runtime::pagesTaken", "runtime::mapRowOf", "runtime::osyield"] 'hot'
 			if not startsOnABoundary(linked, symbol: symbol, boundary: 128) then panic("{machine.name()}: {symbol} does not start on a line of 128 bytes")
 		end 'hot'
@@ -647,15 +650,6 @@ function mappedMachines() returns ast.TargetList
 	return [ast.Target.linuxX64(), ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.linux)] as ast.TargetList
 end 'mappedMachines'
 
-// isMapped is whether the image holds a map of the code: the link gives no bytes to the map of a program that names none.
-function isMapped(linked backend.Linked) returns bool
-	let map = resolved(linked, symbol: ir.rtSymbol(ir.Rt.rtCodeMap))
-	for segment in linked.segments() 'segments'
-		if map >= segment.address and map < target.sum(segment.address, b: segment.bytes.count()) then return true
-	end 'segments'
-	return false
-end 'isMapped'
-
 // expectLeafRows holds the map of an image to a row of each of its program functions that are leaves.
 function expectLeafRows(linked backend.Linked, label String)
 	let image = CodeImage.of(linked)
@@ -664,11 +658,11 @@ function expectLeafRows(linked backend.Linked, label String)
 end 'expectLeafRows'
 
 // One machine serves here: the link decides the rows alike for each.
-test 'the map of each program has a row of each program function that is a leaf, and a program without a scheduler has no map'
+test 'the map of each program has a row of each program function that is a leaf, without a scheduler too'
 	let machine = ast.Target.linuxX64()
-	if isMapped(linkedImageOf(helloMapSource, machine: machine, label: "hello")) then panic("a program that prints has a map of the code")
+	expectLeafRows(linkedImageOf(helloMapSource(), machine: machine, label: "hello"), label: "hello")
 	expectLeafRows(linkedImageOf(sleepingMapSource(), machine: machine, label: "sleeping"), label: "sleeping")
-end 'the map of each program has a row of each program function that is a leaf, and a program without a scheduler has no map'
+end 'the map of each program has a row of each program function that is a leaf, without a scheduler too'
 
 // MadeRow is a row that a test gives the writer, and what the search reads of its bytes.
 type MadeRow

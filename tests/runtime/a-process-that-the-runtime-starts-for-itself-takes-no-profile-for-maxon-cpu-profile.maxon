@@ -1,0 +1,49 @@
+// A process that the runtime starts to serve a program of its own accord finds MAXON_CPU_PROFILE in its environment, where the program has set it, and
+// neither profiles itself nor makes the file: the worker of a foreign library here, and the reaper of a run in
+// a-program-started-with-maxon-cpu-profile-profiles-itself-from-its-start-to-its-end. A detached child is a program, and takes the profile.
+// with: runtime/cpuprofiles
+// with: runtime/foreigners
+// with: runtime/forks
+// with: runtime/handcallbacks
+// with: runtime/looks
+// with: runtime/members
+// with: runtime/profiledstarts
+// with: runtime/signals
+// with: runtime/threads
+// with: runtime/watches
+// unsupported-targets: wasm32-wasi
+// model-gap: files
+// expect-scheduler: used
+//> the worker finds the variable: yes
+//> it has made the file: no
+//> a detached child: completed
+
+let testPath = "helper.mxcpu"
+
+let testFinds = 0 as Count
+
+function main() returns ExitCode
+	#if os(Windows) or os(Linux) or os(macOS)
+		if ownArgument(verbArgument) == plainMode then return 0
+		if not osSetEnvironmentVariable(cpuProfileVariable, value: "100:{testPath}") then panic("the variable was not set")
+		let worker = handWorker()
+		handKnown(worker, index: testFinds, code: __Raw.codeAddress("testForeignFinds"))
+		done(worker, status: callOfWords(worker, index: testFinds, words: 1), step: "the call of a function of the test's")
+		reportIs("the worker finds the variable", ok: foreignResult(worker) != 0)
+		foreignClose(worker)
+		reportIs("it has made the file", ok: osEntryExists(testPath))
+		let child = selfStarted(plainMode, second: "", third: "", flags: spawnFlagDetach)
+		if osProcessWait(child, ms: memberWithinMs) != processWaitEnded then panic("the detached child did not end")
+		osProcessClose(child)
+		var samples as Count
+		print("a detached child: {profileEnd(testPath, samples: samples)}\n")
+	#endif
+	return 0
+end 'main'
+
+#if os(Windows) or os(Linux) or os(macOS)
+	// testForeignFinds is called as C's stub in the worker, whose program's code it is.
+	function testForeignFinds(call Count) returns Count
+		return 1 if environmentIsSet(cpuProfileVariable) else 0
+	end 'testForeignFinds'
+#endif

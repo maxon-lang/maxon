@@ -1,0 +1,251 @@
+// The starts of a program that MAXON_CPU_PROFILE asks for a profile of itself. A case runs itself again in a mode, which the run's first argument
+// names, once for each value of the variable:
+//
+//	let mode = ownArgument(verbArgument)
+//	if mode != "" then return startServed(mode, starts: ...) as ExitCode
+//	startsTold(...)
+//
+// The case itself says how a run is started, since a program with the scheduler starts its runs by the runtime's own ways and one without by the system's.
+// with: runtime/cpuprofiles
+// with: runtime/forks
+// with: runtime/looks
+// with: runtime/members
+// with: runtime/signals
+// with: runtime/threads
+// with: runtime/watches
+
+// wasm32-wasi has none of the facilities this file reaches (threads, processes): what follows is compiled for the other systems alone, as the runtime's own files are.
+#if os(Windows) or os(Linux) or os(macOS)
+	// StartEnd is how a run ended: its exit code, and what it wrote to its errors.
+	export type StartEnd
+		export var code as Count
+		export var report as String
+
+		export static function make(code Count, consumes report String) returns StartEnd
+			return StartEnd{code: code, report: report}
+		end 'make'
+	end 'StartEnd'
+
+	// ModeStart runs this program in a mode with this program's environment, and waits for its end.
+	export typealias ModeStart = function(String) returns StartEnd
+
+	let returnsMode = "main returns"
+
+	let exitsMode = "Process.exit"
+
+	export let panicsMode = "a panic"
+
+	// A run of plainMode says by its exit code that its main ran. One of readsMode looks for the variable, and has a run of plainMode of its own.
+	export let plainMode = "main alone"
+
+	let readsMode = "a read"
+
+	let returnsCode = 3 as Count
+
+	let exitsCode = 4 as Count
+
+	export let plainCode = 7 as Count
+
+	let unprofiledCode = 8 as Count
+
+	let foundCode = 9 as Count
+
+	let startRate = 1000 as Count
+
+	// startServed is what a run does in its mode, and gives the code that its main returns.
+	export function startServed(mode String, starts ModeStart) returns ExitCode
+		return try modeServed(mode, starts: starts) as ExitCode otherwise panic("a run in the mode {mode} has no exit code")
+	end 'startServed'
+
+	function modeServed(mode String, starts ModeStart) returns Count
+		if mode == plainMode then return plainCode
+		if __Raw.loadWord(__Raw.cpuProfileAddress(), offset: cpuProfileRunsOffset) == unset then return unprofiledCode
+		if mode == readsMode then return readsServed(starts)
+		startComputes()
+		if mode == exitsMode then osExitAtOnce(exitsCode)
+		if mode == panicsMode then panic("the program panics")
+		return returnsCode
+	end 'modeServed'
+
+	// startComputes is the program's code that the samples are to name.
+	function startComputes()
+		computesUntilSampled(__Raw.codeAddress("startComputes"), samples: 1, beside: [__Raw.codeAddress("modeServed")])
+	end 'startComputes'
+
+	function readsServed(starts ModeStart) returns Count
+		if environmentIsSet(cpuProfileVariable) then return foundCode
+		let entries = try __Builtins.osEnvironmentEntries() otherwise panic("the environment cannot be read")
+		for entry in entries 'each'
+			if entry.startsWith("{cpuProfileVariable}=") then return foundCode
+		end 'each'
+		// A child that was given the variable would find the file of this run there, and be refused.
+		return starts(plainMode).code
+	end 'readsServed'
+
+	// startedBySystem is the start of a run in a program without the scheduler, and startedWithErrorsClosed on Linux and macOS that of one that has no
+	// errors from its start on.
+	export function startedBySystem(mode String) returns StartEnd
+		return startedAlone(mode, errorsClosed: false)
+	end 'startedBySystem'
+
+	export function startedWithErrorsClosed(mode String) returns StartEnd
+		return startedAlone(mode, errorsClosed: true)
+	end 'startedWithErrorsClosed'
+
+	function startedAlone(mode String, errorsClosed bool) returns StartEnd
+		// A run that starts one of its own does so in another mode.
+		let errors = "{mode}.txt"
+		let code = aloneOver(aloneExecuted(mode, errors: errors, errorsClosed: errorsClosed))
+		var length as Count
+		let file = fileRead(errors, length: length)
+		fileRemoved(errors)
+		return StartEnd.make(code, report: stringOfBytes(file, length: length))
+	end 'startedAlone'
+
+	// startedUnder is a run in a mode with a value of the variable.
+	export function startedUnder(value String, mode String, starts ModeStart) returns StartEnd
+		if not osSetEnvironmentVariable(cpuProfileVariable, value: value) then panic("the variable was not set")
+		let ended = starts(mode)
+		if not osRemoveEnvironmentVariable(cpuProfileVariable) then panic("the variable was not removed")
+		return ended
+	end 'startedUnder'
+
+	// startsTold prints how the runs of each value came out.
+	export function startsTold(starts ModeStart)
+		profiledTold(returnsMode, starts: starts)
+		profiledTold(exitsMode, starts: starts)
+		profiledTold(panicsMode, starts: starts)
+		let reads = startedUnder("{startRate}:reads.mxcpu", mode: readsMode, starts: starts)
+		print("its own read, and its child's: {"unset" if reads.code == plainCode else "code {reads.code}, {reads.report}"}\n")
+		fileRemoved("reads.mxcpu")
+		pathTold("a path with a space, in letters of no one code page", path: "a b \u00E9\u0416\u4E2D.mxcpu", starts: starts)
+		pathTold("a full path, which begins with a drive's letter and a colon on Windows", path: "{workingDirectory()}/full.mxcpu", starts: starts)
+		pathTold("a value of the most bytes or units", path: longestPath(cpuProfileLongestValue), starts: starts)
+		plainTold(starts)
+		refusedTold("no rate", value: ":none.mxcpu", tail: cpuProfileFormTail, starts: starts)
+		refusedTold("a rate of 0", value: "0:none.mxcpu", tail: cpuProfileFormTail, starts: starts)
+		refusedTold("a rate of 1001", value: "1001:none.mxcpu", tail: cpuProfileFormTail, starts: starts)
+		refusedTold("a rate past a word", value: "18446744073709551716:none.mxcpu", tail: cpuProfileFormTail, starts: starts)
+		refusedTold("a rate with a sign", value: "+100:none.mxcpu", tail: cpuProfileFormTail, starts: starts)
+		refusedTold("a rate after a space", value: " 100:none.mxcpu", tail: cpuProfileFormTail, starts: starts)
+		refusedTold("a rate that is no number", value: "fast:none.mxcpu", tail: cpuProfileFormTail, starts: starts)
+		refusedTold("no colon", value: "100", tail: cpuProfileFormTail, starts: starts)
+		refusedTold("no path", value: "100:", tail: cpuProfilePathTail, starts: starts)
+		refusedTold("one byte or unit more", value: "100:{longestPath(__Raw.wrappingAdd(cpuProfileLongestValue, right: 2))}", tail: cpuProfileLongTail, starts: starts)
+		refusedTold("a directory that is not there", value: "100:none/none.mxcpu", tail: "{cpuProfileFileTail}{absentError}\n", starts: starts)
+		existingTold(starts)
+		reportIs("a refused start made a file", ok: osEntryExists("none.mxcpu"))
+	end 'startsTold'
+
+	#if os(Windows)
+		let absentError = 3 as Count
+
+		let existsError = 80 as Count
+	#else
+		let absentError = enoent
+
+		let existsError = eexist
+	#endif
+
+	function profiledTold(mode String, starts ModeStart)
+		let path = "{mode}.mxcpu"
+		let ended = startedUnder("{startRate}:{path}", mode: mode, starts: starts)
+		if not osExists(path) 'none'
+			print("{mode}: code {ended.code}, no file, {ended.report}\n")
+			return
+		end 'none'
+		print("{mode}: code {ended.code}, {startProfileTold(path)}\n")
+	end 'profiledTold'
+
+	// startProfileTold is how a run's file ends, and whether a sample names startComputes, whose code lies as far from the start of the run's code as from
+	// that of this program's. The file is gone after it.
+	function startProfileTold(path String) returns String
+		var length as Count
+		let file = fileRead(path, length: length)
+		let moved = __Raw.wrappingSub(__Raw.loadWord(file, offset: mxcpuTextBaseOffset), right: __Raw.codeStartAddress())
+		let code = __Raw.wrappingAdd(__Raw.codeAddress("startComputes"), right: moved)
+		let next = __Raw.wrappingAdd(__Raw.codeAddress("modeServed"), right: moved)
+		let named = samplesThrough(__Raw.wrappingAdd(file, right: mxcpuHeaderBytes), past: __Raw.wrappingAdd(file, right: length), code: code, beside: [next])
+		let rate = __Raw.loadWord(file, offset: mxcpuRateOffset)
+		var samples as Count
+		let told = profileEnd(path, samples: samples)
+		return "{told} at {rate} Hz, {"its samples name the program's function" if named != 0 else "{samples} samples, and none names the program's function"}"
+	end 'startProfileTold'
+
+	// pathTold is a run whose file is to be at a path.
+	export function pathTold(label String, path String, starts ModeStart)
+		let ended = startedUnder("1:{path}", mode: plainMode, starts: starts)
+		#if os(macOS)
+			// A path of macOS's is shorter than the longest value.
+			if __Raw.stringLength(path) > macosPathMost 'long'
+				let refused = ended.code == refusalExitCode and ended.report == refusalOf("1:{path}", tail: "{cpuProfileFileTail}{enametoolong}\n")
+				print("{label}: {"as the system has it" if refused else "code {ended.code}, {ended.report}"}\n")
+				return
+			end 'long'
+		#endif
+		if ended.code != plainCode or not osExists(path) 'refused'
+			print("{label}: code {ended.code}, {"the file is there" if osExists(path) else "no file"}, {ended.report}\n")
+			return
+		end 'refused'
+		var samples as Count
+		let told = profileEnd(path, samples: samples)
+		print("{label}: {"as the system has it" if told == "completed" else told}\n")
+	end 'pathTold'
+
+	#if os(macOS)
+		let macosPathMost = 1023 as Count
+	#endif
+
+	function workingDirectory() returns String
+		var refused = 0 as Count
+		let path = osCurrentPath(__Raw.addressOf(refused))
+		if refused != 0 then panic("the working directory has no path")
+		return path
+	end 'workingDirectory'
+
+	// longestPath is the path of a file that has one with "1:" a value of so many bytes, by way of the working directory's own name.
+	function longestPath(valueLength Count) returns String
+		let name = "longest.mxcpu"
+		var path = ""
+		let wanted = __Raw.wrappingSub(valueLength, right: 2)
+		while __Raw.wrappingAdd(__Raw.stringLength(path), right: __Raw.wrappingAdd(__Raw.stringLength(name), right: 1)) < wanted 'here'
+			path = "{path}./"
+		end 'here'
+		if __Raw.wrappingAdd(__Raw.stringLength(path), right: __Raw.stringLength(name)) < wanted then return "{path}l{name}"
+		return "{path}{name}"
+	end 'longestPath'
+
+	// plainTold is a run under an empty value, which is one without the variable.
+	function plainTold(starts ModeStart)
+		let ended = startedUnder("", mode: plainMode, starts: starts)
+		print("an empty value: {"as without the variable" if ended.code == plainCode and ended.report == "" else "code {ended.code}, {ended.report}"}\n")
+	end 'plainTold'
+
+	// refusalOf is what a run writes over a value that it refuses, whose first bytes it shows.
+	function refusalOf(value String, tail String) returns String
+		let shown = stringOfBytes(__Raw.stringBytes(value), length: lesser(__Raw.stringLength(value), right: refusalShownBytes))
+		return "{cpuProfileVariable}={shown}{tail}"
+	end 'refusalOf'
+
+	export function refusedTold(label String, value String, tail String, starts ModeStart)
+		let ended = startedUnder(value, mode: plainMode, starts: starts)
+		if ended.code == refusalExitCode and ended.report == refusalOf(value, tail: tail) 'refused'
+			print("{label}: refused\n")
+		end 'refused' else 'other'
+			print("{label}: code {ended.code}, {ended.report}\n")
+		end 'other'
+	end 'refusedTold'
+
+	// existingTold is a run whose file is there, and stays as it was.
+	function existingTold(starts ModeStart)
+		let path = "there.mxcpu"
+		_ = startedUnder("1:{path}", mode: plainMode, starts: starts)
+		var before as Count
+		let file = fileRead(path, length: before)
+		refusedTold("a file that is there", value: "1:{path}", tail: "{cpuProfileFileTail}{existsError}\n", starts: starts)
+		var after as Count
+		let again = fileRead(path, length: after)
+		reportIs("it is as it was", ok: before == after and bytesEqual(file, other: again, count: before))
+		fileRemoved(path)
+	end 'existingTold'
+#endif

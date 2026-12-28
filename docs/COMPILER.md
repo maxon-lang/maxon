@@ -9600,7 +9600,7 @@ on 16 bytes, and moves one to the next line when that has it span one line fewer
 code, on a line, and fills the gaps with `int3`. A section carries the boundary it asks for (`CodeSection.alignment`), which
 the build cache keeps with it. On arm64 each function of the runtime starts on a line of 128 bytes, so that
 a change to one moves no other within its line (`runtimeAlignment`), but for the functions of the runtime's cold files, a CPU
-profile's and the listing of a program without the scheduler (`isColdRuntimeFile`), which start as the program's do. Against none
+profile's, those of a process's start and the listing of a program without the scheduler (`isColdRuntimeFile`), which start as the program's do. Against none
 of this, the code of `maxon-bin` is 7% larger and the spread of a loop's time over
 where it lands went from 48 ms to 3 ms.
 
@@ -10054,7 +10054,7 @@ are a `Count`:
 | `__Raw.callCode1(code, arg1: a)` | calls the code at the address `code` with one word by the internal convention, as a behaviour's thunk is called with its record, and gives what it returns |
 | `__Raw.callCode2(code, arg1: a, arg2: b)`, `callCode3(code, arg1: a, arg2: b, arg3: c)` | the same with two and with three words, as the routines and the thunk of a callback of C are called (see "Foreign types") |
 | `__Raw.callHost0(code)` to `__Raw.callHost11(code, arg1: a, ..., arg11: k)` | calls the code at the address `code` with that many words by the host convention, as an import is called: a function of a library that the import table does not name, which the runtime found by its name; on Windows by Win64 (`LoadLibraryExA`, `GetProcAddress`), on arm64 macOS by AAPCS64 (`dlopen`, `dlsym`), and on Linux, by System V on x64 and AAPCS64 on arm64, the vDSO's clock, whose call goes through `rt.hostCall` (see "Green threads"); a call built for wasm32-wasi is E3104; words only, no float argument |
-| `__Raw.vdsoClockAddress()` | the address of `g.vdsoClock`, where a Linux program that reads a clock keeps the address of the vDSO's `clock_gettime`, 0 where the kernel offers none (`runtime/linux_vdso.maxon`); on any other system E3104 |
+| `__Raw.vdsoClockAddress()` | the address of `g.vdsoClock`, where a Linux program keeps the address of the vDSO's `clock_gettime`, 0 where the kernel offers none (`runtime/linux_vdso.maxon`); on any other system E3104 |
 | `__Raw.threadStartAddress()` | the address of `rt.threadStart`: on Windows the code a thread that `CreateThread` makes starts at, and on Linux the routine that clones the worker's thread (see "Threads") |
 | `__Raw.codeAddress(name)` | the address of the code of the function of the module that `name`, a string literal, names (`E2004` otherwise, and `E3004` when there is none): what a `callCode1` calls, as a test of the scheduler builds a behaviour's `run`; of a function that gives words back in registers it is its stub's, which takes the address of each place |
 | `__Raw.stackSwitchAddress()`, `greenStartAddress()`, `asyncPreemptAddress()`, `returnPreemptAddress()` | the address of the entry stub's `rt.stackSwitch`, `rt.greenStart`, `rt.asyncPreempt` and `rt.returnPreempt` (see "Green threads") |
@@ -11012,8 +11012,7 @@ variable. The time that a call of a C function may take is linked only where liv
 the plain forms of the request to a foreign library's worker and of the wait for its reply stand in place of the full ones. The end of such a
 worker by its number is linked only where live code makes an ender (`rt.foreign.enderOf`): until then the close takes the worker off no list, and
 a call that the worker ended in does not ask who ended it. What a Linux run's reaper does more for a foreign library's worker (`rt.foreign.serverWatched`, `rt.foreign.serverLooked`) does nothing
-until live code opens a library (`rt.foreign.open`). On Linux the vDSO's clock is looked for before `main` (`rt.vdsoAtStart`) and read (`rt.clockGettime`) only where live code reads a
-clock (`rt.clockNanosFrom`); the names of the calls that a program ends with read one too, by the system call until then.
+until live code opens a library (`rt.foreign.open`).
 
 **Main with or without the scheduler** (`maxon-bin/backend/start.maxon`). The link decides by reachability, with no flag,
 whether a program runs the scheduler (`SchedulerChoice`): it marks the live code from the entry as for a program of one
@@ -11041,7 +11040,7 @@ bracket costs a call to a `ret` around a write, and the scheduler's code is not 
   `rt.mainGreen` on the main thread's own stack, as the entry did before green threads, and gives its code, or the code
   `Process.setExitCode` set last. The process has one thread, beside which only a CPU profile's writer and ticker run; no scheduler, processor, monitor, event queue or green stack is
   made, the main thread's context never names a scheduler, and a panic, a fault, the leak count (`liveBoxes`) and the exit
-  read nothing of one. An empty program is about 5 KB, its code about 1.3 KB.
+  read nothing of one. A program that prints a line is about 57 KB on x64 Windows, its code about 47 KB.
 - **With it**, `rt.runMain` calls the runtime's `mainRun` with the address of `rt.mainGreen`, and `main` runs as a green
   thread, as Go runs it as a goroutine, so that it can wait: `mainRun` makes the green thread and has the main thread run the
   scheduler as every thread does, and when `main` returns, the thread that ran it ends the process with `main`'s code, or the
@@ -11401,8 +11400,8 @@ the scheduler), for the SIGQUIT dump and for the `freed at` and `allocated at` l
   stopped, and a green thread that the monitor stopped, whose registers the frame of `rt.asyncPreempt` holds), a program with the
   scheduler asks the map of the code (`traceCaller`, `ownReturn`; "Green threads", "Where a stopped function's return lies"). Its answer
   is as certain as a frame record's, so the caller has no mark. A word that it answers is read only where it lies in the stack
-  (`returnReadable`). A program without the scheduler has no map (`traceLikely`, which the link puts in the place of `traceCaller`), and in one
-  that has it the map says nothing of the entry stub's routines and of the system's code. `rt.stackSwitch` has its return at the stack pointer
+  (`returnReadable`). A program without the scheduler does not ask the map (`traceLikely`, which the link puts in the place of `traceCaller`), and in one
+  that does the map says nothing of the entry stub's routines and of the system's code. `rt.stackSwitch` has its return at the stack pointer
   or, on arm64, in the link register (`switchReturn`), as certain as the map's. For the others the likely caller is written with `?`, on x64 the
   first code address in the few words at the stack pointer and on arm64 the link register.
   By name it is left out where the stopped function has its frame record, which `nameFramed` reads from the sidecar and the
@@ -11411,7 +11410,7 @@ the scheduler), for the SIGQUIT dump and for the `freed at` and `allocated at` l
   entry stub's, which may be a guess or none, where the word of the return is not in the stack, and where the frame of a stop is lost. It
   is said as well behind a stop outside the code that has no likely caller and whose frame records do not lead to the call by which the
   thread left for the system's code or for the worker's stack, which the thread's system record holds (`leadsToRecordedCall`): a thread
-  that waits there, whose caller that record gives for certain, says no such thing. A program without the scheduler has no map, which
+  that waits there, whose caller that record gives for certain, says no such thing. A program without the scheduler does not ask the map, which
   would tell such a stop, and says nothing there.
 - **A list that leaves callers out** says so at the place, in the same words. One function decides it for every list, at each step of the walk and at its end,
   whether a panic, a fault, a full stack or a dump asked for it and whichever stack it is of (`leavesOut`). The walk may end with no frame
@@ -11470,9 +11469,17 @@ to a thread that runs green threads, or to the one thread of a program without t
 writes the ring to a `.mxcpu` file (the `mxcpu` rows of `maxon-bin/backend/abi.tsv`; the reader is `maxon-bin/mxdbg/mxcpu.maxon`).
 
 - **What a program pays.** Each thread looks for a profile once as it is born and once as it ends (`joinProfiles`, `leaveProfiles`), and a
-  switch of green threads looks at nothing, where Go's `execute` compares `m.profilehz` with `prof.hz`. The code that a look leads to is
-  called by its address in the profile's record (`g.cpuProfile`, a part of the image's data), so nothing but `startCpuProfile` and
-  `stopCpuProfile` names the rest, and a program that reaches neither links none of it.
+  switch of green threads looks at nothing, where Go's `execute` compares `m.profilehz` with `prof.hz`. Every program links the profile, since
+  `MAXON_CPU_PROFILE` may ask any for one. That is 10 to 12 KB of code with the scheduler and 17 to 22 KB without, by the target, in files that are cold
+  (`isColdRuntimeFile`), and a look for the variable in the environment at the start.
+- **The start that `MAXON_CPU_PROFILE` asks for** (`cpuProfileAtStart`) is the runtime's last act before the program's code, on the thread that runs
+  main: the end of `aloneAtStart` without the scheduler, and with it the beginning of `mainBody`, main's green thread. Nothing of the program's runs
+  before it, and a process that serves a role (a reaper, an anchor, a launcher, a foreign library's worker) never comes there, so it takes no profile
+  and leaves the variable to the program that it starts. The start takes the variable out of the environment with no memory taken: on Linux and macOS
+  each entry of the name is cut to an empty text where the system put it (`takeVariableAtStart`), so that no entry moves and the auxiliary vector stays
+  where it was, and the value is read at its place there; on Windows it is read as UTF-16 in the copy that `GetEnvironmentStringsW` gives, whose units go to
+  `CreateFileW`. In a program with privileges that its starter has not (`secureExecution`: `AT_SECURE`, `issetugid`) the value is not looked at. A value
+  that cannot be obeyed ends the program through `refuseVariable`, on wasm32-wasi each that is not empty (CLI_REFERENCE.md, "Environment Variables").
 - **Without the scheduler** a program of one thread runs the same profile and is given no scheduler for it, no monitor and no heap
   ("Main with or without the scheduler"). The link puts a short form in the place of each routine that would need one: the profile's lock
   (`profileLock`, the runtime's mutex, whose waiters park) is a word that nobody waits for; the threads that a profile samples
@@ -11480,8 +11487,9 @@ writes the ring to a `.mxcpu` file (the `mxcpu` rows of `maxon-bin/backend/abi.t
   name the profile's word that the thread is for in place of the address of its code (`profileThreadMain`): a thread there that names anything
   else ends the program with a fatal error. Such a thread blocks every signal but the synchronous ones from its start on,
   so a signal of the program's comes to its one thread. No code of the profile's is called by an address there, which would leave the stack's
-  area with no bound that the link can tell (`areadepth.maxon`). The path of the file is converted in the ring, which has no record yet, and the ring
-  is pages of the system's own in every program.
+  area with no bound that the link can tell (`areadepth.maxon`). The ring and the room in which `startCpuProfile` converts a path are
+  pages of the system's own in every program. Such a program may have been started with a standard stream closed, so the profile's file never keeps the number
+  of one (`openProfileFile`): what the program writes there would go into the profile.
 - **Whose sample it is.** A mark is the rate and the number of the profile in the process. The handler returns at once on a thread with
   no profile's mark, and adds its sample only where the thread's mark is the profile's, which it asks under the profile's spin word. So a
   signal that comes late, after a stop or in the next profile, is no sample.
@@ -11579,7 +11587,7 @@ writes the ring to a `.mxcpu` file (the `mxcpu` rows of `maxon-bin/backend/abi.t
   record.
 - **The end of the program ends its profile** (`profileEndedAtExit`), where Go's `os.Exit` and a panic lose what was not written. `exitProgram` does it
   first of all, once it has the exit claim, by the address that the first start leaves in the profile's record, so a program that starts no
-  profile pays one load and links none of it. The marks go, the writer is asked, and the exit waits for it. At main's return and at
+  profile pays one load. The marks go, the writer is asked, and the exit waits for it. At main's return and at
   `Process.exit` the end record says completed, and the wait has no bound, as a stop's has none, until a thread that has failed waits for the exit claim:
   that thread may be the writer. After a panic, a fatal error, an abort or a fault the record says aborted, and the end tries: it takes the profile's lock and
   the spin word only where they are free, waits for the writer a second at most, and does nothing on the writer or the ticker. So the

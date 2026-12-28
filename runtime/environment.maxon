@@ -339,26 +339,32 @@ end 'appendBytesOf'
 		return true
 	end 'osRemoveEnvironmentVariable'
 
-	// removeVariableAtStart takes a variable out of the environment before main's code, with no memory taken and no lock, for a
-	// program that has no heap. In the start's own vector, which is libc's environ on macOS, the place of each entry of the name
-	// takes the entry's own end, an empty entry, which is no variable (firstEntries): no entry moves, so the null behind which
-	// Linux's auxiliary vector lies stays where it was (auxiliaryValue). Where a change has made the store's vector before main
-	// (hostSeal), the name's one entry there is cut to an empty text, which the store still owns.
-	function removeVariableAtStart(name String)
+	// takeVariableAtStart takes a variable out of the environment before main's code, with no memory taken and no lock, for a program
+	// that has no heap. It gives the address of the zero-terminated value that the start was given first, which stays as it was, or
+	// noBox for a variable that is not set. Each entry of the name is cut to an empty text, which is no variable (firstEntries), in the
+	// start's vector, which is libc's environ on macOS, and in the store's where a change has made that before main (hostSeal). No
+	// entry moves, so the null behind which Linux's auxiliary vector lies stays where it was (auxiliaryValue).
+	function takeVariableAtStart(name String) returns Count
 		let names = __Raw.stringBytes(name)
 		let length = __Raw.stringLength(name)
+		var value = noBox
 		var place = startEnvironment()
-		while __Raw.loadWord(place, offset: 0) != terminatorWord 'entries'
+		var other = __Raw.loadWord(__Raw.environmentAddress(), offset: environmentEntriesOffset)
+		while true 'entries'
 			let entry = __Raw.loadWord(place, offset: 0)
-			if namesEntry(entry, name: names, length: length) then __Raw.storeWord(place, offset: 0, value: __Raw.wrappingAdd(entry, right: cLength(entry)))
 			place = __Raw.wrappingAdd(place, right: wordBytes)
+			if entry == terminatorWord 'vectorEnded'
+				if other == noBox then break 'entries'
+				place = other
+				other = noBox
+				continue 'entries'
+			end 'vectorEnded'
+			if not namesEntry(entry, name: names, length: length) then continue 'entries'
+			__Raw.storeByte(entry, offset: 0, value: terminatorByte)
+			if value == noBox then value = __Raw.wrappingAdd(entry, right: __Raw.wrappingAdd(length, right: 1))
 		end 'entries'
-		let owned = __Raw.loadWord(__Raw.environmentAddress(), offset: environmentEntriesOffset)
-		if owned != noBox 'owned'
-			let entry = __Raw.loadWord(entryPlace(owned, name: names, length: length), offset: 0)
-			if entry != terminatorWord then __Raw.storeByte(entry, offset: 0, value: terminatorByte)
-		end 'owned'
-	end 'removeVariableAtStart'
+		return value
+	end 'takeVariableAtStart'
 
 	// changeEnvironment is Go's Setenv with an entry of the name, which the store takes in place of the name's entry or last, and Go's
 	// Unsetenv with noBox, after which the rest keep their order. The store's vector holds a name once (ownedEntries).

@@ -21,8 +21,8 @@
 // - A program that ends while its profile runs ends the profile first (profileEndedAtExit). Go loses the profile at any end that does not stop it;
 //   a profile here may be of a program that knows nothing of it.
 //
-// Nothing but startCpuProfile and stopCpuProfile names the rest, so a program that calls neither keeps the looks of a thread's birth and end and of
-// its own end alone.
+// Every program carries this file's start, since MAXON_CPU_PROFILE may ask any for a profile (cpuProfileAtStart). One that takes none runs that look, the
+// looks of a thread's birth and end, and the one of its own end alone.
 
 #if os(Windows) or os(Linux) or os(macOS)
 	// The profile's record is g.cpuProfile, of cpuProfileBytes. The mutex is between starts and stops, and guards the words after
@@ -72,7 +72,7 @@
 	// would end the process by the default one.
 	let cpuProfileHandledOffset = 128 as Count
 
-	// cpuProfileCountOffset is how many profiles were started.
+	// cpuProfileCountOffset is how many profiles were started. It is stored before the threads' mark, so whoever has a profile's mark finds it.
 	let cpuProfileCountOffset = 136 as Count
 
 	// cpuProfileTickerOffset is the context of the ticker's thread on macOS and Windows, noThread before the first, and cpuProfileTickOffset
@@ -102,30 +102,25 @@
 	// that walk (joinProfiles).
 	let cpuProfileThreadsMarkOffset = 208 as Count
 
-	// cpuProfileMeetCodeOffset is the address of the code by which a thread goes over to that mark at its birth, and out of every profile at
-	// its end (threadProfileMet), 0 until the first profile. The code that a program with no profile runs reads it alone, so that such a
-	// program does not carry the profile's.
-	let cpuProfileMeetCodeOffset = 216 as Count
-
 	// cpuProfileHookOffset is the address of the code that a test of the runtime has the profile call where it may be held (profileHook), 0 in
 	// every other program.
-	let cpuProfileHookOffset = 224 as Count
+	let cpuProfileHookOffset = 216 as Count
 
 	// cpuProfileHookWordOffset is a word for that code to keep what it likes in.
-	let cpuProfileHookWordOffset = 232 as Count
+	let cpuProfileHookWordOffset = 224 as Count
 
 	#if os(Windows)
 		// suspensionOffset says whether a thread of the program's is suspended by another of the runtime's, or may be again (suspensionBegun).
 		// It is there without a profile too.
-		let suspensionOffset = 240 as Count
+		let suspensionOffset = 232 as Count
 	#endif
 
 	// cpuProfileEndCodeOffset is the address of the code by which the program's end ends the profile (profileEndedAtExit), 0 until the first
 	// profile. The fatal door calls it so, since that code by its name would be a chain of calls that comes back to the door.
-	let cpuProfileEndCodeOffset = 248 as Count
+	let cpuProfileEndCodeOffset = 240 as Count
 
 	// cpuProfileStatusOffset is the status of the end record, which that code alone changes.
-	let cpuProfileStatusOffset = 256 as Count
+	let cpuProfileStatusOffset = 248 as Count
 
 	let noProfileRate = 0 as Count
 
@@ -139,9 +134,11 @@
 
 	let profileRingMask = profileRingBytes - 1
 
-	// profilePathMost is the most bytes of a path that openProfileFile converts: each gives a unit of UTF-16 at most, and they lie with a zero after them
-	// between the header and the middle of the ring.
-	let profilePathMost = (profileRingBytes / 2 - mxcpuHeaderBytes) / 2 - 1
+	// profilePathBytes is the room for a program's path in the form that the system reads (startCpuProfile), and profilePathMost the most bytes of
+	// the path that go there: each gives a unit of UTF-16 at most, and a zero comes after them.
+	let profilePathBytes = 262144 as Count
+
+	let profilePathMost = profilePathBytes / 2 - 1
 
 	// profileWritePeriod is how long the writer lets the ring fill, in nanoseconds: Go's profileWriter reads it every 100 ms.
 	let profileWritePeriod = 100000000 as Count
@@ -178,10 +175,27 @@
 	end 'CpuProfileStop'
 
 	// startCpuProfile starts a profile of so many samples a second into a new file, Go's pprof.StartCPUProfile. osError is the errno of a
-	// file that the system refused. The file stays off the writers' list as a log's does (openLogFile), since no program is run from it, so
-	// the writer closes it with no fork lock.
+	// file that the system refused. The form of the path that the system reads goes to pages of its own. A path that does not fit there is cut: it
+	// is still longer than any that a system takes, so the refusal is the system's own.
 	function startCpuProfile(path String, rate Count, sets osError Count) returns CpuProfileStart
 		if rate < mxcpuMinRate or rate > mxcpuMaxRate then runtimeFatalNumbered("a CPU profile takes from 1 to 1000 samples a second, not ", n: rate, rest: "")
+		let room = pagesTaken(profilePathBytes)
+		let bytes = __Raw.stringBytes(path)
+		let length = lesser(pathExtentOf(bytes, length: __Raw.stringLength(path)), right: profilePathMost)
+		#if os(Windows)
+			_ = utf16FromUtf8(bytes, byteLength: length, dst: room)
+		#else
+			if length != 0 then copyBytes(bytes, target: room, count: length)
+		#endif
+		let started = startProfileInto(room, rate: rate, osError: osError)
+		pagesRelease(room, bytes: profilePathBytes)
+		return started
+	end 'startCpuProfile'
+
+	// startProfileInto is startCpuProfile at a rate that a profile may have and with a path as the system reads one, zero-terminated: UTF-16 on
+	// Windows, and bytes elsewhere. The file stays off the writers' list as a log's does (openLogFile), since no program is run from it, so the
+	// writer closes it with no fork lock.
+	function startProfileInto(path Count, rate Count, sets osError Count) returns CpuProfileStart
 		osError = 0
 		let profile = __Raw.cpuProfileAddress()
 		if not profileLocked(profile, runs: unset) then return CpuProfileStart.runs
@@ -214,18 +228,13 @@
 		#endif
 		profileUnlock(profile)
 		return CpuProfileStart.started
-	end 'startCpuProfile'
+	end 'startProfileInto'
 
-	// openProfileFile opens a new file for the profile, never following a link, and stores the OS error on refusal. The form of the path that the
-	// system reads goes to the ring, which has no record yet, past its header. A path that does not fit there is cut: it is still longer than
-	// any that a system takes, so the refusal is the system's own.
-	function openProfileFile(path String, ring Count, mutates osError Count) returns Count
-		let room = __Raw.wrappingAdd(ring, right: mxcpuHeaderBytes)
-		let bytes = __Raw.stringBytes(path)
-		let length = lesser(pathExtentOf(bytes, length: __Raw.stringLength(path)), right: profilePathMost)
+	// openProfileFile opens a new file for the profile, never following a link, and stores the OS error on refusal. On Windows a long path's
+	// extended form goes to the ring, past its header, which has no record yet.
+	function openProfileFile(path Count, ring Count, mutates osError Count) returns Count
 		#if os(Windows)
-			_ = utf16FromUtf8(bytes, byteLength: length, dst: room)
-			let system = systemWidePathIn(room, room: __Raw.wrappingAdd(ring, right: profileRingBytes / 2), capacity: profilePathMost)
+			let system = systemWidePathIn(path, room: __Raw.wrappingAdd(ring, right: mxcpuHeaderBytes), capacity: (profileRingBytes - mxcpuHeaderBytes) / 2)
 			var win32 = 0 as Count
 			enterBlocking()
 			let handle = createFile(system, access: genericWrite, security: noSecurity, disposition: createNew, flags: fileAttributeNormal or fileFlagOpenReparsePoint, win32Address: __Raw.addressOf(win32))
@@ -233,8 +242,14 @@
 			osError = win32
 			return handle
 		#else
-			if length != 0 then copyBytes(bytes, target: room, count: length)
-			let fd = openTerminated(room, flags: profileFileFlags, mode: privateFileMode)
+			var fd = openTerminated(path, flags: profileFileFlags, mode: privateFileMode)
+			// A program without the scheduler may have been started with a standard stream closed (reopenStandardFds), and what it writes there is
+			// not to go into the profile.
+			if fd < standardStreams 'standard'
+				let taken = fd
+				fd = fdCopiedFrom(taken, lowest: standardStreams)
+				_ = sysClose(taken)
+			end 'standard'
 			if failed(fd) then osError = errnoOf(fd)
 			return fd
 		#endif
@@ -247,6 +262,95 @@
 			return failed(file)
 		#endif
 	end 'profileOpenFailed'
+
+	// What a refusal of MAXON_CPU_PROFILE says after its value.
+	let cpuProfileFormTail = " does not start with a rate from 1 to 1000 and a colon: expected <rate>:<path>\n"
+
+	let cpuProfilePathTail = " names no file: expected <rate>:<path>, with the path of a new file\n"
+
+	#if os(Windows)
+		let cpuProfileLongTail = " is too long: expected <rate>:<path> of at most 4095 UTF-16 units\n"
+	#else
+		let cpuProfileLongTail = " is too long: expected <rate>:<path> of at most 4095 bytes\n"
+	#endif
+
+	let cpuProfileFileTail = " names a file that cannot be made: expected the path of a new file, in a directory that is there; the system's error is "
+
+	// cpuProfileLongestValue is the most bytes of the variable's value, or units of UTF-16 on Windows.
+	let cpuProfileLongestValue = 4095 as Count
+
+	// cpuProfileAtStart starts the profile that MAXON_CPU_PROFILE asks for, as the last act before the program's own code on the thread that runs
+	// main. The runtime's own processes never come here: each serves its role before (startroles.maxon). The variable is out of the program's
+	// environment first, so that no child has it, and its value is read where the system put it, on Windows in a copy that the system makes.
+	function cpuProfileAtStart()
+		#if os(Windows)
+			var value as Count
+			var units as Count
+			let copy = try environmentValueInCopy(cpuProfileVariable, value: value, units: units) otherwise return
+			removeVariableAtStart(cpuProfileVariable)
+			if units != 0 then profileAsked(value, length: units)
+			_ = __Raw.callImport1("FreeEnvironmentStringsW", arg1: copy)
+		#else
+			let value = takeVariableAtStart(cpuProfileVariable)
+			if value == noBox then return
+			let length = cLength(value)
+			if length != 0 then profileAsked(value, length: length)
+		#endif
+	end 'cpuProfileAtStart'
+
+	// profileAsked starts the profile that a zero-terminated value of the variable asks for, or ends the program over it. One whose starter has
+	// fewer privileges than the program is not obeyed.
+	function profileAsked(value Count, length Count)
+		if secureExecution() then return
+		var rate = 0 as Count
+		var at = value
+		var character = profileCharacter(at)
+		while character >= (digitZero as Count) and character <= (digitNine as Count) and rate <= mxcpuMaxRate 'digits'
+			rate = __Raw.wrappingAdd(rate * decimalBase, right: __Raw.wrappingSub(character, right: digitZero as Count))
+			at = __Raw.wrappingAdd(at, right: profileCharacterBytes)
+			character = profileCharacter(at)
+		end 'digits'
+		let path = __Raw.wrappingAdd(at, right: profileCharacterBytes)
+		var osError = 0 as Count
+		var tail as String
+		if length > cpuProfileLongestValue 'long'
+			tail = cpuProfileLongTail
+		end 'long' else if character != (asciiColon as Count) or rate < mxcpuMinRate or rate > mxcpuMaxRate 'malformed'
+			tail = cpuProfileFormTail
+		end 'malformed' else if profileCharacter(path) == 0 'nameless'
+			tail = cpuProfilePathTail
+		end 'nameless' else 'whole'
+			var refused as Count
+			if startProfileInto(path, rate: rate, osError: refused) == CpuProfileStart.started then return
+			osError = refused
+			tail = cpuProfileFileTail
+		end 'whole'
+		#if os(Windows)
+			let shown = __Raw.frameBuffer(refusalShownBytes * maxUtf8BytesPerUnit)
+			// By no function of the heap's file, which a program without a heap does not link.
+			let shownUnits = length if length < refusalShownBytes else refusalShownBytes
+			let shownBytes = utf8FromUtf16(value, units: shownUnits, dst: shown)
+		#else
+			let shown = value
+			let shownBytes = length
+		#endif
+		refuseVariable(cpuProfileRefusalPrefix, value: shown, length: shownBytes, tail: tail, osError: osError)
+	end 'profileAsked'
+
+	#if os(Windows)
+		let profileCharacterBytes = wideUnitBytes
+	#else
+		let profileCharacterBytes = byteBytes
+	#endif
+
+	// profileCharacter is the byte of the variable's value at an address, or on Windows the unit.
+	function profileCharacter(address Count) returns Count
+		#if os(Windows)
+			return unitAt(address, index: 0)
+		#else
+			return __Raw.loadByte(address, offset: 0) as Count
+		#endif
+	end 'profileCharacter'
 
 	// stopCpuProfile ends the profile that runs, Go's pprof.StopCPUProfile, and comes back once its file has its end and is closed. osError is
 	// the errno of the write that failed. No handler writes to the ring past setProfileRate, so the writer finds it whole and the ring is
@@ -396,8 +500,6 @@
 		setProcessSource(rate)
 		__Raw.storeRelease(profile, offset: cpuProfileMarkOffset, value: mark)
 		unlockSamples(profile)
-		// Before the mark: who finds the mark calls it.
-		profileMeetStored(profile)
 		_ = __Raw.atomicExchange(profile, offset: cpuProfileThreadsMarkOffset, value: mark)
 		#if os(Linux) or os(macOS)
 			if not changeSignalMask(signalMaskBecomes, set: blocked) then panic("cannot give a thread its signals back")
@@ -405,12 +507,6 @@
 		profileStepped(__Raw.threadContext(), walks: true, step: testStepStored)
 		everyThreadMeets()
 	end 'setProfileRate'
-
-	// profileMeetStored stores the code by which a thread that is born or ends meets the profile. The link leaves it out of a program without the
-	// scheduler, whose one thread does neither.
-	function profileMeetStored(profile Count)
-		__Raw.storeRelease(profile, offset: cpuProfileMeetCodeOffset, value: __Raw.codeAddress("threadProfileMet"))
-	end 'profileMeetStored'
 
 	// everyThreadMeets has every thread go over to the threads' mark, which its caller has stored by an exchange. A thread that this walk
 	// does not find on the list, or finds not born yet, reads the mark itself after it has stored that it is (joinProfiles): each side stores
@@ -444,17 +540,12 @@
 	function profileMark(profile Count, rate Count) returns Count
 		if rate == noProfileRate then return noProfileMark
 		let count = __Raw.wrappingAdd(__Raw.loadWord(profile, offset: cpuProfileCountOffset), right: 1)
-		__Raw.storeWord(profile, offset: cpuProfileCountOffset, value: count)
+		__Raw.storeRelease(profile, offset: cpuProfileCountOffset, value: count)
 		return shiftedUp(count, bits: profileMarkCountShift) or rate
 	end 'profileMark'
 
-	// threadProfileMet is what the running thread does at its birth, where a profile runs (joinProfiles), and at its end, where one has run and
-	// the thread's word says already that it is out of them all (leaveProfiles). Both call it by cpuProfileMeetCodeOffset.
-	function threadProfileMet(context Count) returns Count
-		if __Raw.loadAcquire(context, offset: contextProfileMarkOffset) != noProfileMark 'born'
-			profileMet(context, walks: false)
-			return 0
-		end 'born'
+	// profilesLeft is what the running thread does at its end where a profile has run, once its word says that it is out of them all (leaveProfiles).
+	function profilesLeft(context Count)
 		profileStepped(context, walks: false, step: testStepStored)
 		#if os(Linux)
 			endCpuTimer(context)
@@ -462,8 +553,7 @@
 		#if os(macOS)
 			leaveTicker(context)
 		#endif
-		return 0
-	end 'threadProfileMet'
+	end 'profilesLeft'
 
 	// profileMet is Go's setThreadCPUProfiler: a thread's mark, and on Linux its timer, become what the threads' mark says. The thread itself
 	// may run it, or a start or a stop for it (walks), or both at once. Every change is a compare-exchange, and one that fails has met another that
@@ -999,4 +1089,15 @@
 	function profileStepped(context Count, walks bool, step Count)
 		_ = profileHook(profileHookWalkStep if walks else profileHookOwnStep, first: context, second: step)
 	end 'profileStepped'
+#endif
+
+#if os(Wasi)
+	let cpuProfileSystemTail = " asks for a CPU profile, and wasm32-wasi has none: unset it\n"
+
+	// cpuProfileAtStart refuses the variable, since the system has no other thread and no signal that could sample the program.
+	function cpuProfileAtStart()
+		let room = __Raw.frameBuffer(refusalShownBytes)
+		let length = heldValueBytes(cpuProfileVariable, room: room, capacity: refusalShownBytes)
+		if length != 0 then refuseVariable(cpuProfileRefusalPrefix, value: room, length: length, tail: cpuProfileSystemTail)
+	end 'cpuProfileAtStart'
 #endif

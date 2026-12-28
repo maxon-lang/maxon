@@ -38,6 +38,8 @@ let goneName = "MX_DOOR_VARIABLE"
 
 let otherName = "MX_DOOR_OTHER"
 
+let givenValue = "100:profile.mxcpu"
+
 let subjectMode = "subject"
 
 let twiceMode = "twice"
@@ -58,7 +60,7 @@ function main() returns ExitCode
 	if streq(ownArgument(1), right: subjectMode) then return subject()
 	if streq(ownArgument(1), right: twiceMode) then return subjectGivenTwice(true)
 	if streq(ownArgument(1), right: twiceRemovedMode) then return subjectGivenTwice(false)
-	_ = osSetEnvironmentVariable(goneName, value: "100:profile.mxcpu")
+	_ = osSetEnvironmentVariable(goneName, value: givenValue)
 	_ = osSetEnvironmentVariable(otherName, value: "kept")
 	print("tracking not asked for:\n{subjectUnder(inertValue)}")
 	print("tracking armed:\n{subjectUnder(armedValue)}")
@@ -111,7 +113,7 @@ function subject() returns ExitCode
 	print("set at the start: {"yes" if environmentIsSet(goneName) else "no"}\n")
 	print(runOfMode(childMode))
 	let before = entryCount()
-	removeVariableAtStart(goneName)
+	takenOut()
 	print("its own read after the removal: {"set" if environmentIsSet(goneName) else "unset"}\n")
 	print("entries fewer in the whole environment: {__Raw.wrappingSub(before, right: entryCount())}\n")
 	print("the other variable: {"set" if environmentIsSet(otherName) else "unset"}\n")
@@ -124,7 +126,7 @@ function subjectGivenTwice(atStart bool) returns ExitCode
 		if entriesOfTheName() != 2 then panic("the start was not given the name twice")
 	#endif
 	if atStart 'start'
-		removeVariableAtStart(goneName)
+		takenOut()
 	end 'start' else 'program'
 		_ = osRemoveEnvironmentVariable(goneName)
 	end 'program'
@@ -133,6 +135,19 @@ function subjectGivenTwice(atStart bool) returns ExitCode
 	print(runOfMode(childMode))
 	return 0
 end 'subjectGivenTwice'
+
+// takenOut takes the variable out as a start does. On Linux and macOS that gives the value that the start was given, the first of two.
+function takenOut()
+	#if os(Windows)
+		removeVariableAtStart(goneName)
+	#else
+		let value = takeVariableAtStart(goneName)
+		if value == noBox then panic("the start finds no variable")
+		let text = stringOfBytes(value, length: cLength(value))
+		if text != givenValue and text != "1" then panic("the start finds the value {text}")
+		if takeVariableAtStart(goneName) != noBox then panic("the variable is there after it was taken out")
+	#endif
+end 'takenOut'
 
 // entryCount is how many entries the reading of the whole environment gives.
 function entryCount() returns Count

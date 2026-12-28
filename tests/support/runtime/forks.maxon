@@ -103,6 +103,58 @@
 		let aloneErrors = 2 as Count
 	#endif
 
+	// aloneExecuted is aloneStarted of the program afresh, which finds this program's environment and the name in its first argument on every system.
+	// On Linux and macOS it may start with its errors closed.
+	export function aloneExecuted(way String, errors String, errorsClosed bool = false) returns Count
+		#if os(Windows)
+			return aloneStarted(way, errors: errors)
+		#else
+			let path = cStringOf(ownPath())
+			let argument = cStringOf(way)
+			let arguments = __Raw.frameBuffer(aloneArgumentsBytes)
+			fillWords(arguments, bytes: aloneArgumentsBytes, word: 0)
+			__Raw.storeWord(arguments, offset: 0, value: path)
+			__Raw.storeWord(arguments, offset: wordBytes, value: argument)
+			let environment = environmentSnapshot()
+			let child = aloneStarted(way, errors: errors)
+			if child == 0 'copy'
+				// The file of the errors was opened to close as the process becomes a program.
+				if not errorsClosed and failed(fdControl(aloneErrors, command: setExecFlags, argument: 0)) then panic("the errors of a run are not kept")
+				becomesProgram(path, arguments: arguments, environment: environment)
+			end 'copy'
+			freeUncounted(environment)
+			freeUncounted(argument)
+			freeUncounted(path)
+			return child
+		#endif
+	end 'aloneExecuted'
+
+	#if not os(Windows)
+		// The path, one argument, and the null after them.
+		let aloneArgumentsBytes = 24 as Count
+
+		// becomesProgram has this process become a program, and comes back never.
+		function becomesProgram(path Count, arguments Count, environment Count)
+			#if os(Linux)
+				let result = __Raw.syscall3(linuxSysExecve, arg1: path, arg2: arguments, arg3: environment)
+				panic("the copy of the program did not become it: {errnoOf(result)}")
+			#endif
+			#if os(macOS)
+				let attributes = __Raw.frameBuffer(macosSpawnObjectBytes)
+				let pid = __Raw.frameBuffer(wordBytes)
+				if intResult(__Raw.callImport1("posix_spawnattr_init", arg1: attributes)) != 0 then panic("a spawn has no attributes")
+				if intResult(__Raw.callImport2("posix_spawnattr_setflags", arg1: attributes, arg2: macosSpawnSetExec)) != 0 then panic("a spawn takes no flags")
+				let refused = intResult(__Raw.callImport6("posix_spawn", arg1: pid, arg2: path, arg3: 0, arg4: attributes, arg5: arguments, arg6: environment))
+				panic("the copy of the program did not become it: {refused}")
+			#endif
+		end 'becomesProgram'
+	#endif
+
+	#if os(macOS)
+		// POSIX_SPAWN_SETEXEC: the spawn starts no process, and the caller becomes the program.
+		let macosSpawnSetExec = 0x40 as Count
+	#endif
+
 	// aloneOver waits for a run of aloneStarted to end, and gives its exit code.
 	export function aloneOver(run Count) returns Count
 		#if os(Windows)

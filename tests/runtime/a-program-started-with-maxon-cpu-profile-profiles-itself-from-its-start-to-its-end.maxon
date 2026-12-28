@@ -1,0 +1,61 @@
+// A program with the scheduler that is started with MAXON_CPU_PROFILE writes a profile of itself, whole after main's return and Process.exit and
+// marked as aborted after a panic. It finds the variable unset, and so does its child. A value that asks for nothing is as none, and one that
+// asks for what cannot be ends the program before main, with a line that says what is wrong. The runs are the runtime's own, so on Linux a reaper
+// with the variable in its environment starts each of them, and leaves the file to it.
+// with: runtime/cpuprofiles
+// with: runtime/forks
+// with: runtime/looks
+// with: runtime/members
+// with: runtime/profiledstarts
+// with: runtime/runs
+// with: runtime/signals
+// with: runtime/threads
+// with: runtime/watches
+// unsupported-targets: wasm32-wasi
+// model-gap: files
+// expect-scheduler: used
+//> main returns: code 3, completed at 1000 Hz, its samples name the program's function
+//> Process.exit: code 4, completed at 1000 Hz, its samples name the program's function
+//> a panic: code 2, aborted at 1000 Hz, its samples name the program's function
+//> its own read, and its child's: unset
+//> a path with a space, in letters of no one code page: as the system has it
+//> a full path, which begins with a drive's letter and a colon on Windows: as the system has it
+//> a value of the most bytes or units: as the system has it
+//> an empty value: as without the variable
+//> no rate: refused
+//> a rate of 0: refused
+//> a rate of 1001: refused
+//> a rate past a word: refused
+//> a rate with a sign: refused
+//> a rate after a space: refused
+//> a rate that is no number: refused
+//> no colon: refused
+//> no path: refused
+//> one byte or unit more: refused
+//> a directory that is not there: refused
+//> a file that is there: refused
+//> it is as it was: yes
+//> a refused start made a file: no
+
+function main() returns ExitCode
+	#if os(Windows) or os(Linux) or os(macOS)
+		let mode = ownArgument(verbArgument)
+		if mode != "" then return startServed(mode, starts: startedByTheRuntime)
+		startsTold(startedByTheRuntime)
+	#endif
+	return 0
+end 'main'
+
+#if os(Windows) or os(Linux) or os(macOS)
+	function startedByTheRuntime(mode String) returns StartEnd
+		let argv = bytesWithOwnBox()
+		token(argv, text: ownPath())
+		token(argv, text: mode)
+		let result = runCollected(runStarted(argv, argc: 2, output: spawnOutputCollect, flags: 0), ms: memberWithinMs)
+		let kind = subprocessResultStatusKind(result)
+		if kind != resultExited then panic("a run in the mode {mode} ended with the status kind {kind}")
+		let ended = StartEnd.make(subprocessResultStatusCode(result), report: takenText(subprocessResultStderr(result)))
+		subprocessResultRelease(result)
+		return ended
+	end 'startedByTheRuntime'
+#endif
