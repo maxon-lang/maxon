@@ -105,7 +105,8 @@ once, before it fetches, checks or takes the machine's lock, naming which and th
       through C1, `layout` and `single-line ifs` (neither of the two with `--earlier`), and the case steps say they ran no case. **Overlap**: the
       focused gate runs over that set alone, plus `generators` for a generator change. Of the set, documentation (a `.md`
       file outside `specs/` and `tests/`, or `releases_gen.maxon`, which holds the text of the release notes alone) is read
-      by the checks of documents, `site pages` and `samples`: no test and no lint runs for it. The generated files are written again
+      by the checks of documents, `site pages`, `samples`, `canra specs` (a document below `.canra/`) and `layers`
+      (`docs/COMPILER.md`): no other test and no lint runs for it. The generated files are written again
       (`gate generate`) and amended into your commit first when a tool resolved a conflict or a side changed a generator, and
       what the recheck writes again is amended in as in 1. A rebase conflict in a file a tool merges is resolved by it
       (`specs/passed.txt`: the union of the rows, none that a side deleted, the scopes of a row both sides hold
@@ -234,7 +235,7 @@ them, so they check exactly the changed files that the whole-tree run would chec
 |---|---|
 | `tests/check/debug-info-*`, `tools/gate/suites/debuginfo.maxon` | the step `debug info`, and the program as a corpus case |
 | `tests/modules/<case>/…` | the project `tests/modules/<case>` as a corpus case |
-| a `.maxtest` file that declares a test, `.manual.maxtest` included, but one below `stdlib/` that is not manual (held by `stdlib's tests`) and `modelplants.manual.maxtest` (next row) | its tests (`test files`) |
+| a `.maxtest` file that declares a test, `.manual.maxtest` included, but one below `stdlib/` that is not manual (held by `stdlib's tests`), `maxon-bin/resolve/layers.maxtest` (held by `layers`) and `modelplants.manual.maxtest` (next row) | its tests (`test files`) |
 | `maxon-bin/driver/modelplants.manual.maxtest`, a plants file of a harness, a harness that has one, or a support file that such a harness names | the tests of that manual file that plant the rows which the change touches, in a run of their own (`test files`) |
 | `tests/bench/*.maxon` | `corpus <them> --compile-only --verify-ir` for each of the four targets (`benchmark cases`) |
 | any other program of the corpus under `tests/`, `tests/fix/<stem>.fix` or `.fixed` | that program as a corpus case (a fix case by its `.fix` file) |
@@ -267,6 +268,7 @@ step that selects nothing prints `ran no case` and why.
 | a generator change: `tools/gen/`, a generator's input or a `*_gen.*` file | `generators`, which fail on a stale generated file, and `generators' tests` |
 | `stdlib/crypto/`, `tools/gate/library/` | `curve tables` |
 | a `.maxon`, `.maxtest` or `.maxonignore` file under `maxon-bin/`, `runtime/`, `stdlib/` or `tools/`, or `tools/dupes/` | `duplication ledger` |
+| a `.maxon`, `.maxtest` or `.maxonignore` file under `maxon-bin/`, `maxon-bin/resolve/layers.tsv`, `docs/COMPILER.md` | `layers`: `test maxon-bin/resolve --filter=layers.maxtest`, which holds each module of `maxon-bin/` to its row of `layers.tsv`, and the document's table to the same |
 | a source below `tests/`, a spec file, a `.maxtest` or `.maxonignore` file under `maxon-bin/`, `stdlib/` or `tools/`, `tools/waits/`, or the sources of the scan (`maxon-bin/waitscan/`), of the spec runner (`maxon-bin/driver/spec*.maxon`) or of the step (`tools/gate/waits/`) | `waits ledger` |
 | a `.maxtest` file but a manual one, a deleted one too, of a module of `stdlib/` whose directory holds files of tests | `stdlib's tests`, `test stdlib/<module>` for each such module, the library's base (`core`, `_helpers`) as any other; a module whose files of tests declare no test (helpers its spec tests compile with) is named and runs none |
 | `stdlib/` | `stdlib compiles for <target>` for every target (`check stdlib --tests --codegen --verify-ir --target=<target>`, a few seconds in all): a branch of the library or of its files of tests that only another target compiles is met here |
