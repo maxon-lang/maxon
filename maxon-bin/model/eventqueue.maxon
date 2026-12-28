@@ -107,11 +107,12 @@ type EventQueue implements FileObject
 		readyItems.push(table.itemAt(items, at: at).id)
 	end 'queue'
 
-	// woke is what something that happened to an object, which the events say, does: each item of it that reports one of them is ready.
-	function woke(mutates self, object ObjectIndex, events Count)
+	// woke is what something that happened to an object, which the events say, does: each item of it that reports one of them that its open
+	// file hears of is ready.
+	function woke(mutates self, object ObjectIndex, events Count, files OpenFiles)
 		for at in 0 upto items.count() 'items'
 			let item = table.itemAt(items, at: at)
-			if item.object == object and (events and item.listensFor()) != 0 then self.queue(at)
+			if item.object == object and (files.file(item.file).heard(events) and item.listensFor()) != 0 then self.queue(at)
 		end 'items'
 	end 'woke'
 
@@ -166,11 +167,11 @@ type EventQueue implements FileObject
 		return reports
 	end 'reported'
 
-	function read(mutates self, mutates file OpenFile, mutates memory Memory, args Words) returns Transfer
+	function read(mutates self, mutates file OpenFile, mutates memory Memory, request Request) returns Transfer
 		return Transfer.refused(failure(linuxEinval))
 	end 'read'
 
-	function write(mutates self, mutates file OpenFile, mutates memory Memory, args Words) returns Transfer
+	function write(mutates self, mutates file OpenFile, mutates memory Memory, request Request) returns Transfer
 		return Transfer.refused(failure(linuxEinval))
 	end 'write'
 
@@ -178,9 +179,9 @@ type EventQueue implements FileObject
 		return 0
 	end 'ready'
 
-	function watchPoint(at ObjectIndex) returns Option with Point
+	function watchPoints(at ObjectIndex, events Count) returns Option with Points
 		return Option.none
-	end 'watchPoint'
+	end 'watchPoints'
 
 	// expiry is the earliest expiry of an object that the queue reports as readable.
 	function expiry(files OpenFiles) returns Deadline
@@ -195,7 +196,7 @@ type EventQueue implements FileObject
 		return 0
 	end 'clockReached'
 
-	function status() returns Option with FileStatus
+	function status(at ObjectIndex) returns Option with FileStatus
 		return Option.none
 	end 'status'
 
@@ -235,11 +236,14 @@ extension OpenFiles
 	end 'watched'
 
 	// woke is what something that happened to an object, which the events say, does: every event queue that watches it takes it as
-	// ready, whether it was ready already or not.
+	// ready, whether it was ready already or not, and the polls find it in the object's wakes.
 	function woke(mutates self, at ObjectIndex, events Count)
+		let place = at as ElementIndex
+		if place >= objects.count() then panic("model: the object {at}, which the run has not made")
+		objects.get(place).wakes.took(events)
 		for watcher in self.watchersOf(at) 'queues'
 			var queue = self.queueTaken(watcher).unwrap()
-			queue.woke(at, events: events)
+			queue.woke(at, events: events, files: self)
 			self.put(watcher, object: queue)
 		end 'queues'
 	end 'woke'
@@ -297,14 +301,14 @@ extension Machine
 	// epollCtlCall is epoll_ctl(queue, operation, fd, event): the fd is added to what the queue watches, with its events, or
 	// has them replaced, or is taken off. Linux finds both files before it asks whether the first is a queue.
 	function epollCtlCall(mutates self, args Words) returns SyscallOutcome
-		return match consumes self.fileNamed(argumentAt(args, at: 0), call: SystemCall.epollCtl) 'queue'
+		return match consumes self.fileNamed(argumentAt(args, at: 0), call: SystemCall.epollCtl, args: args) 'queue'
 			refused(outcome) gives outcome
 			file(at) gives self.epollCtlOf(at, args: args)
 		end 'queue'
 	end 'epollCtlCall'
 
 	function epollCtlOf(mutates self, queue OpenFileIndex, args Words) returns SyscallOutcome
-		return match consumes self.fileNamed(argumentAt(args, at: 2), call: SystemCall.epollCtl) 'fd'
+		return match consumes self.fileNamed(argumentAt(args, at: 2), call: SystemCall.epollCtl, args: args) 'fd'
 			refused(outcome) gives outcome
 			file(at) gives self.epollCtlFile(queue, file: at, args: args)
 		end 'fd'
@@ -326,7 +330,7 @@ extension Machine
 		let operation = argumentAt(args, at: 1)
 		let fd = argumentAt(args, at: 2)
 		let object = system.files.objectOf(file)
-		if not system.files.object(object).watchPoint(object).isSome() then return gapOf(GapKind.unmodelled, what: "epoll_ctl of the fd {fd}, a kind of file that the model's event queues do not watch")
+		if not system.files.object(object).watchPoints(object, events: 0).isSome() then return gapOf(GapKind.unmodelled, what: "epoll_ctl of the fd {fd}, a kind of file that the model's event queues do not watch")
 		let found = queue.indexOf(file, fd: fd)
 		if operation == linuxEpollCtlDel 'delete'
 			if not found.isSome() then return failure(linuxEnoent)
@@ -356,7 +360,7 @@ extension Machine
 	// epollWaitCall is epoll_wait(queue, events, most, timeout): the events that are ready, or a wait for one for as long as
 	// the timeout in milliseconds says (a negative one is no end, 0 is none at all).
 	function epollWaitCall(mutates self, args Words) returns SyscallOutcome
-		return match consumes self.fileNamed(argumentAt(args, at: 0), call: SystemCall.epollWait) 'queue'
+		return match consumes self.fileNamed(argumentAt(args, at: 0), call: SystemCall.epollWait, args: args) 'queue'
 			refused(outcome) gives outcome
 			file(at) gives self.epollWaitOf(at, args: args)
 		end 'queue'
@@ -390,8 +394,16 @@ extension Machine
 	// what made the file ready.
 	function handsOver(mutates self, queue ObjectIndex, report EventReport)
 		memory.races.takes(Point.watched(queue, fd: report.fd))
-		memory.races.takes(system.files.object(report.object).watchPoint(report.object).unwrap())
+		self.takesReport(report.object, events: report.events)
 	end 'handsOver'
+
+	// takesReport is what a report of events of an object, by an event queue or a poll, orders for the thread that gets it: what made the
+	// events.
+	function takesReport(mutates self, object ObjectIndex, events Count)
+		for point in system.files.object(object).watchPoints(object, events: events).unwrap() 'points'
+			memory.races.takes(point)
+		end 'points'
+	end 'takesReport'
 end 'Machine'
 
 extension OpenFiles

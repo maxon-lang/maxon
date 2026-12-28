@@ -1,0 +1,307 @@
+// Pipes, as Linux v6.12's fs/pipe.c has them: a pipe is a ring of slots, each of a page that a write filled or began to, and its two
+// ends are open files of one object, told apart by their access modes. A FIFO is a pipe that a path names (fifos.maxon).
+
+// pipePageBytes is the size of a slot's page, and pipeSlots how many slots a pipe has (PIPE_DEF_BUFFERS).
+let pipePageBytes = 4096 as CutGrain
+
+let pipeSlots = 16 as Count
+
+// The mode of a pipe is S_IFIFO with the owner's read and write, and the device and inode name it.
+let ownerReadWriteMode = 0x180 as Count
+
+let pipeDevice = 12 as Count
+
+let firstPipeInode = 1000 as Count
+
+// firstOpening is what a pipe's counts of its openings start at, which OpenFile.writersBefore is told apart by.
+let firstOpening = 1 as Count
+
+// secondIntShift is where the second of two ints lies in the word that holds both.
+let secondIntShift = 32 as Count
+
+// pipeStatus is the status of the pipe that is the object at a place.
+function pipeStatus(at ObjectIndex) returns FileStatus
+	return FileStatus.make(pipeDevice, inode: ir.wrapAdd(firstPipeInode, b: at as Count), mode: linuxModeFifo or ownerReadWriteMode)
+end 'pipeStatus'
+
+// PipePage is a slot of a pipe: the bytes that writes put in its page, of which reads have taken those before taken. A read keeps the room
+// of what it took from the writes that fill the page up.
+type PipePage
+	var bytes as ByteArray
+	var taken as Count
+
+	static function of(consumes bytes ByteArray) returns PipePage
+		return PipePage{bytes: bytes, taken: 0}
+	end 'of'
+
+	function left() returns Count
+		return try bytes.count() - taken otherwise panic("model: a page of a pipe is read past its end")
+	end 'left'
+
+	// next is the first of its bytes that no read has taken, at most most of them.
+	function next(most Count) returns ByteArray
+		let stop = ir.wrapAdd(taken, b: smaller(self.left(), b: most))
+		return (try bytes.slice(taken, endIndex: stop) otherwise panic("model: a page of a pipe is read past its end")).toArray() as ByteArray
+	end 'next'
+end 'PipePage'
+
+typealias PipePages = Array with PipePage
+
+// ChannelPart is what of a pipe the kernel hands over at (PointKind.channel): its data, from each write to the read, or the report, that
+// finds some; its room, from each read to the write that waited for it, or the report of it; the end of its writers and of its readers, from
+// each close of one to the read, the write or the report that finds none; and the opening of a FIFO at an end, to the opening at the other.
+enum ChannelPart
+	data
+	room
+	writersGone
+	readersGone
+	readerOpened
+	writerOpened
+end 'ChannelPart'
+
+let channelPartBits = 3 as Count
+
+// channelPoint is the point of a part of the pipe that is the object at a place.
+function channelPoint(at ObjectIndex, part ChannelPart) returns Point
+	return Point.of(PointKind.channel, id: ((at as Count) shl channelPartBits) or (part.ordinal as Count))
+end 'channelPoint'
+
+// Pipe is a pipe: the pages of its slots in use, the first written first; how many open files read it and how many write it, with those that
+// opened a FIFO and wait for its other end; how many times each of its ends was opened since it last had no open file, from firstOpening;
+// and whether a path names it.
+type Pipe implements FileObject
+	var pages as PipePages
+	var readers as Count
+	var writers as Count
+	var readerOpenings as Count
+	var writerOpenings as Count
+	var named as bool
+
+	// ofEnds is a pipe that pipe2 makes, with an open file at each of its ends.
+	static function ofEnds() returns Pipe
+		return Pipe{pages: PipePages.create(0), readers: 1, writers: 1, readerOpenings: firstOpening, writerOpenings: firstOpening, named: false}
+	end 'ofEnds'
+
+	static function ofName() returns Pipe
+		return Pipe{pages: PipePages.create(0), readers: 0, writers: 0, readerOpenings: firstOpening, writerOpenings: firstOpening, named: true}
+	end 'ofName'
+
+	function isFull() returns bool
+		return pages.count() >= pipeSlots
+	end 'isFull'
+
+	// opened counts an open file of a FIFO with an access mode, and is whether it is the first of an end, which the kernel tells the other's.
+	function opened(mutates self, access Count) returns bool
+		var isFirst = false
+		if access != linuxAccessWriteOnly 'reads'
+			isFirst = readers == 0
+			readers = table.successor(readers)
+			readerOpenings = table.successor(readerOpenings)
+		end 'reads'
+		if access != linuxAccessReadOnly 'writes'
+			isFirst = isFirst or writers == 0
+			writers = table.successor(writers)
+			writerOpenings = table.successor(writerOpenings)
+		end 'writes'
+		return isFirst
+	end 'opened'
+
+	// read is of the pages from the first, till what was asked for is there or the pipe is empty.
+	function read(mutates self, mutates file OpenFile, mutates memory Memory, request Request) returns Transfer
+		if request.bytes == 0 then return Transfer.done(0, events: 0)
+		let wasFull = self.isFull()
+		if not pages.isEmpty() then memory.races.takes(channelPoint(file.object, part: ChannelPart.data))
+		var moved = 0 as Count
+		var faulted = false
+		while not pages.isEmpty() and moved < request.bytes 'pages'
+			let chunk = pages.get(0).next(ir.wrapSub(request.bytes, b: moved))
+			try memory.writeBytes(ir.wrapAdd(request.address, b: moved), bytes: chunk) otherwise 'fault'
+				faulted = true
+				break 'pages'
+			end 'fault'
+			moved = ir.wrapAdd(moved, b: chunk.count())
+			pages.get(0).taken = ir.wrapAdd(pages.get(0).taken, b: chunk.count())
+			if pages.get(0).left() == 0 then _ = pages.remove(0)
+		end 'pages'
+		if moved > 0 then memory.races.adds(channelPoint(file.object, part: ChannelPart.room))
+		var events = linuxEpollOut if wasFull else 0
+		// A read that waited was woken alone, and hands on what it left.
+		if request.waited and not pages.isEmpty() then events = events or linuxEpollIn
+		if moved > 0 then return Transfer.done(moved, events: events)
+		if faulted then return Transfer.done(errnoWord(linuxEfault), events: events)
+		if writers > 0 then return Transfer.partly(0, events: events)
+		memory.races.takes(channelPoint(file.object, part: ChannelPart.writersGone))
+		return Transfer.done(0, events: events)
+	end 'read'
+
+	// write is of a page to a slot, before which the bytes past the whole pages go to the last page where they fit: once, as the call
+	// begins. A write of a fault leaves the slot that it took, with nothing in it. Whoever watches the pipe is told of a write that returns
+	// though it was not empty (poll_usage), and of one that waits where it was.
+	function write(mutates self, mutates file OpenFile, mutates memory Memory, request Request) returns Transfer
+		if request.bytes == 0 then return Transfer.done(0, events: 0)
+		if readers == 0 'unread'
+			memory.races.takes(channelPoint(file.object, part: ChannelPart.readersGone))
+			return Transfer.unread(0)
+		end 'unread'
+		if request.waited then memory.races.takes(channelPoint(file.object, part: ChannelPart.room))
+		let wasEmpty = pages.isEmpty()
+		var moved = 0 as Count
+		var faulted = false
+		let ahead = request.bytes mod (pipePageBytes as Count)
+		if not request.waited and ahead > 0 and self.fitsLast(ahead) 'ahead'
+			let chunk = try memory.readBytes(request.address, count: ahead) otherwise return Transfer.done(errnoWord(linuxEfault), events: linuxEpollIn)
+			(try pages.get(table.predecessor(pages.count())) otherwise panic("model: a pipe whose last page is gone")).bytes.append(chunk)
+			moved = ahead
+		end 'ahead'
+		while not self.isFull() and moved < request.bytes 'pages'
+			let count = smaller(pipePageBytes as Count, b: ir.wrapSub(request.bytes, b: moved))
+			let chunk = try memory.readBytes(ir.wrapAdd(request.address, b: moved), count: count) otherwise 'fault'
+				faulted = true
+				pages.push(PipePage.of(ByteArray.create(0)))
+				break 'pages'
+			end 'fault'
+			pages.push(PipePage.of(chunk))
+			moved = ir.wrapAdd(moved, b: count)
+		end 'pages'
+		if moved > 0 then memory.races.adds(channelPoint(file.object, part: ChannelPart.data))
+		if not faulted and moved < request.bytes then return Transfer.partly(moved, events: linuxEpollIn if not file.waits() or (wasEmpty and moved > 0) else 0)
+		// A write that waited was woken alone, and hands on the room that it left.
+		let events = linuxEpollIn or (linuxEpollOut if request.waited and not self.isFull() else 0)
+		return Transfer.done(moved if moved > 0 else errnoWord(linuxEfault), events: events)
+	end 'write'
+
+	// fitsLast is whether bytes go into the page that was written last.
+	function fitsLast(bytes Count) returns bool
+		if pages.isEmpty() then return false
+		return ir.wrapAdd(table.itemAt(pages, at: table.predecessor(pages.count())).bytes.count(), b: bytes) <= pipePageBytes as Count
+	end 'fitsLast'
+
+	function ready(file OpenFile) returns Count
+		var events = 0 as Count
+		if file.allows(Direction.reads) 'reads'
+			if not pages.isEmpty() then events = events or linuxEpollIn
+			if writers == 0 and file.writersBefore != writerOpenings then events = events or linuxEpollHup
+		end 'reads'
+		if file.allows(Direction.writes) 'writes'
+			if not self.isFull() then events = events or linuxEpollOut
+			if readers == 0 then events = events or linuxEpollErr
+		end 'writes'
+		return events
+	end 'ready'
+
+	function watchPoints(at ObjectIndex, events Count) returns Option with Points
+		var points = Points.create(0)
+		if (events and linuxEpollIn) != 0 then points.push(channelPoint(at, part: ChannelPart.data))
+		if (events and linuxEpollOut) != 0 then points.push(channelPoint(at, part: ChannelPart.room))
+		if (events and linuxEpollHup) != 0 then points.push(channelPoint(at, part: ChannelPart.writersGone))
+		if (events and linuxEpollErr) != 0 then points.push(channelPoint(at, part: ChannelPart.readersGone))
+		return Option.some(points)
+	end 'watchPoints'
+
+	function closePoints(at ObjectIndex, file OpenFile) returns Points
+		var points = Points.create(0)
+		if file.allows(Direction.reads) then points.push(channelPoint(at, part: ChannelPart.readersGone))
+		if file.allows(Direction.writes) then points.push(channelPoint(at, part: ChannelPart.writersGone))
+		return points
+	end 'closePoints'
+
+	function expiry(files OpenFiles) returns Deadline
+		return Option.none
+	end 'expiry'
+
+	function clockReached(mutates self, now Count) returns Count
+		return 0
+	end 'clockReached'
+
+	function status(at ObjectIndex) returns Option with FileStatus
+		return Option.none if named else Option.some(pipeStatus(at))
+	end 'status'
+
+	function unread() returns Option with Count
+		var bytes = 0 as Count
+		for page in pages 'pages'
+			bytes = ir.wrapAdd(bytes, b: page.left())
+		end 'pages'
+		return Option.some(bytes)
+	end 'unread'
+
+	// closed tells every watcher of an end that is left alone, and forgets what the pipe held and how often it was opened with its last file.
+	function closed(mutates self, file OpenFile) returns Count
+		if file.allows(Direction.reads) then readers = table.predecessor(readers)
+		if file.allows(Direction.writes) then writers = table.predecessor(writers)
+		if readers == 0 and writers == 0 'unused'
+			pages = PipePages.create(0)
+			readerOpenings = firstOpening
+			writerOpenings = firstOpening
+			return 0
+		end 'unused'
+		return linuxEpollHup or linuxEpollErr if file.begun and (readers == 0 or writers == 0) else 0
+	end 'closed'
+
+	function heldBytes() returns Count
+		var bytes = 0 as Count
+		for page in pages 'pages'
+			bytes = heldSum(bytes, b: byteArrayHeldBytes(page.bytes))
+		end 'pages'
+		return bytes
+	end 'heldBytes'
+end 'Pipe'
+
+extension OpenFiles
+	// pipeTaken takes the pipe that an object is out of its place (taken).
+	function pipeTaken(mutates self, at ObjectIndex) returns Pipe
+		return try self.taken(at) as Pipe otherwise panic("model: the object {at} is no pipe")
+	end 'pipeTaken'
+end 'OpenFiles'
+
+extension Machine
+	// pipe2Call is pipe2(fds, flags): a pipe and its two ends, the one that reads first.
+	function pipe2Call(mutates self, args Words) returns SyscallOutcome
+		let flags = argumentAt(args, at: 1) and intArgumentMask
+		if (flags and not (linuxOpenCloseOnExec or linuxOpenNonblock or linuxOpenDirect or linuxOpenExclusive)) != 0 then return failure(linuxEinval)
+		if (flags and (linuxOpenDirect or linuxOpenExclusive)) != 0 then return gapOf(GapKind.unmodelled, what: "pipe2 with the flags {flags:x}, of packets or of notifications")
+		let reads = self.numberReserved()
+		if not reads.isSome() then return failure(linuxEmfile)
+		let reader = reads.unwrap()
+		let writes = self.numberReserved()
+		if not writes.isSome() 'full'
+			process.fds.free(reader)
+			return failure(linuxEmfile)
+		end 'full'
+		let writer = writes.unwrap()
+		let both = reader or (try writer shl secondIntShift otherwise panic("model: an fd past an int"))
+		try memory.storeWord(argumentAt(args, at: 0), value: both, width: ir.RawWidth.width64) otherwise 'fault'
+			process.fds.free(reader)
+			process.fds.free(writer)
+			return failure(linuxEfault)
+		end 'fault'
+		let pipe = system.files.made(Pipe.ofEnds())
+		let readFile = system.files.open(pipe, access: linuxAccessReadOnly, flags: flags)
+		let writtenFile = system.files.open(pipe, access: linuxAccessWriteOnly, flags: flags)
+		self.numberGiven(reader, file: readFile, flags: flags)
+		self.numberGiven(writer, file: writtenFile, flags: flags)
+		return SyscallOutcome.returned(0)
+	end 'pipe2Call'
+
+	// unreadAnswered is the answer of the running thread's write to a pipe that nobody reads, none where its SIGPIPE ends the process.
+	function unreadAnswered(mutates self, value Count) returns Option with Count
+		return Option.none if self.unreadWritten(current) else self.answered(value)
+	end 'unreadAnswered'
+
+	// unreadWritten sends the thread at a place, which wrote to a pipe that nobody reads, its SIGPIPE, which it takes as the call returns, and
+	// is whether that ended the process.
+	function unreadWritten(mutates self, index ThreadIndex) returns bool
+		let signal = target.linuxSignalNumber("SIGPIPE")
+		let acting = memory.races.actsAs(index, from: memory.races.place)
+		let ends = self.posted(Option.some(index), checked: index, signal: signal, code: linuxSiUser)
+		memory.races.actsAgain(acting)
+		if ends 'ends'
+			self.signalled(signal)
+			return true
+		end 'ends'
+		var writer = self.takeThread(index)
+		writer.deliversAt = smaller(writer.deliversAt, b: writer.steps)
+		self.putThread(index, given: writer)
+		return false
+	end 'unreadWritten'
+end 'Machine'

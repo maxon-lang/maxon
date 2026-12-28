@@ -1,0 +1,155 @@
+// The oracle badDescriptor: the slot of an fd's number is a word to the race oracle, which a call on the number reads and the open and the
+// close of it write. A call that nothing orders after the number's open, or before its close, is one that may reach another file, and one on
+// a number that is closed does so where another open has taken the number by then. The kernel orders a close before the open that gives the
+// number again, so an open begins the word's history anew. A wait goes on with the file that its call began with, whatever becomes of the
+// number.
+//
+// Unlike the words of memory, the numbers are watched from the first thread's start on: a call on a closed number is found in one thread
+// too. A number that no open of the run made, a standard stream's, has no open to come after.
+
+// Asks is whether a call only asks whether a number is open, as the column `asks` of its row says (syscalls.tsv): never, always, or where
+// its argument at a place is a value.
+union Asks
+	never
+	always
+	given(place Count, value Count)
+
+	function holds(args Words) returns bool
+		return match self 'asks'
+			never gives false
+			always gives true
+			given(place, value) gives argumentAt(args, at: place) == value
+		end 'asks'
+	end 'holds'
+end 'Asks'
+
+// NumberHistory is what the calls did with a number since it was opened last: the open, the close and the uses that no later access stands
+// for (SharedWord), and the calls that asked for it once it was closed and were told so.
+type NumberHistory
+	var word as SharedWord
+	var told as Counts
+
+	static function new() returns NumberHistory
+		return NumberHistory{word: SharedWord.new(), told: Counts.create(0)}
+	end 'new'
+end 'NumberHistory'
+
+// BadCall is what the oracle found: the number, the call that stands against second, none where no call of the run closed the number, and
+// second itself; and whether second is of a number that is closed.
+type BadCall
+	var number as Count
+	var first as Option with StampedAccess
+	var second as StampedAccess
+	var closed as bool
+
+	static function make(number Count, consumes first Option with StampedAccess, consumes second StampedAccess, closed bool) returns BadCall
+		return BadCall{number: number, first: first, second: second, closed: closed}
+	end 'make'
+end 'BadCall'
+
+// numberKey is the key of a number of the process at a place.
+function numberKey(process ProcessIndex, number Count) returns Count
+	return ir.wrapAdd(ir.wrapMul(process as Count, b: fileLimitHard), b: number)
+end 'numberKey'
+
+extension Races
+	function numberTaken(mutates self, process ProcessIndex, number Count) returns NumberHistory
+		return match consumes numbers.remove(numberKey(process, number: number)) 'history'
+			some(held) gives held
+			none gives NumberHistory.new()
+		end 'history'
+	end 'numberTaken'
+
+	function putNumber(mutates self, process ProcessIndex, number Count, consumes history NumberHistory)
+		numbers.insert(numberKey(process, number: number), value: history)
+	end 'putNumber'
+
+	// numberCall is the access of a number that the acting thread's call makes now.
+	function numberCall(write bool) returns StampedAccess
+		return StampedAccess.make(stamp or wordMask, site: place or siteKind(write, how: AccessClass.plain, bytes: bytesPerWord))
+	end 'numberCall'
+
+	// foundBad keeps the first thing that the oracle found.
+	function foundBad(mutates self, consumes bad BadCall)
+		if not badCall.isSome() then badCall = Option.some(bad)
+	end 'foundBad'
+
+	// numberOpened is the open that gives a number.
+	function numberOpened(mutates self, process ProcessIndex, number Count)
+		if not asked then return
+		var history = NumberHistory.new()
+		let mine = self.numberCall(true)
+		history.word.add(mine.stamp, site: mine.site)
+		self.putNumber(process, number: number, history: history)
+	end 'numberOpened'
+
+	// numberUsed is a call on a number that is open, and one that closes it where closes says so.
+	function numberUsed(mutates self, process ProcessIndex, number Count, closes bool)
+		if not asked then return
+		var history = self.numberTaken(process, number: number)
+		let mine = self.numberCall(closes)
+		var against = StampedAccesses.create(0)
+		history.word.note(mine.stamp, site: mine.site, has: table.itemAt(known, at: thread), eachPlace: false, racing: against)
+		if closes 'closed'
+			// A close at the time of its thread's own open is one that note takes the open for.
+			history.word.clear()
+			history.word.add(mine.stamp, site: mine.site)
+		end 'closed'
+		self.putNumber(process, number: number, history: history)
+		if not against.isEmpty() then self.foundBad(BadCall.make(number, first: Option.some(table.itemAt(against, at: 0).clone()), second: mine, closed: false))
+	end 'numberUsed'
+
+	// numberAsked is a call that asks whether a number that is open is.
+	function numberAsked(mutates self, process ProcessIndex, number Count)
+		if not asked then return
+		let history = self.numberTaken(process, number: number)
+		let opened = self.lastWrite(history)
+		self.putNumber(process, number: number, history: history)
+		if not opened.isSome() then return
+		let open = opened.unwrap()
+		if not self.before(open.stamp) then self.foundBad(BadCall.make(number, first: Option.some(open), second: self.numberCall(false), closed: false))
+	end 'numberAsked'
+
+	// numberMissed is a call on a number that is closed: one that asks is told so, and one that does not is found, but for a call that comes
+	// after one that was told.
+	function numberMissed(mutates self, process ProcessIndex, number Count, asks bool)
+		if not asked then return
+		var history = self.numberTaken(process, number: number)
+		var wasTold = false
+		for past in history.told 'told'
+			if self.before(past) then wasTold = true
+		end 'told'
+		if asks and not wasTold then history.told.push(stamp or wordMask)
+		let closed = self.lastWrite(history)
+		self.putNumber(process, number: number, history: history)
+		if not asks and not wasTold then self.foundBad(BadCall.make(number, first: closed, second: self.numberCall(false), closed: true))
+	end 'numberMissed'
+
+	// lastWrite is the open or the close of a number that came last, none where the run made neither.
+	function lastWrite(history NumberHistory) returns Option with StampedAccess
+		var last = Option.none as Option with StampedAccess
+		for (at, site) in history.word.sites.enumerated() 'accesses'
+			if siteWrites(site) then last = Option.some(StampedAccess.make(table.itemAt(history.word.stamps, at: at as Count), site: site))
+		end 'accesses'
+		return last
+	end 'lastWrite'
+end 'Races'
+
+// badCallMet ends the run for what the oracle found.
+function badCallMet(mutates m Machine, lowered opt.LoweredLists)
+	let bad = m.memory.races.badCall.clone().unwrap()
+	let second = numberCallText(m, lowered: lowered, access: bad.second)
+	let first = match consumes bad.first 'first'
+		some(access) gives Option.some(numberCallText(m, lowered: lowered, access: access))
+		none gives Option.none as Option with String
+	end 'first'
+	m.memory.races.badCall = Option.none
+	m.ending = Ending.none
+	let before = "nothing that the run did" if not first.isSome() else first.unwrap()
+	m.found(interp.Oracle.badDescriptor, what: "the fd {bad.number} is closed, by {before}, as {second} names it" if bad.closed else "nothing orders two calls on the fd {bad.number}: {before}, and then {second}")
+end 'badCallMet'
+
+// numberCallText is a call on a number as a report names it: "the call close in rt.fdClosed (eventio.maxon:120:3), by thread 1".
+function numberCallText(m Machine, lowered opt.LoweredLists, access StampedAccess) returns String
+	return "the call {callName(ir.wrapSub(siteDoor(access.site), b: firstCallDoor))} in {sitePlace(m, lowered: lowered, site: access.site)}, by thread {stampThread(access.stamp)}"
+end 'numberCallText'

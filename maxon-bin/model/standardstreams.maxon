@@ -4,36 +4,13 @@
 // mostTransferBytes is the most that one read or write moves, as the kernel caps it (MAX_RW_COUNT).
 let mostTransferBytes = 0x7ffff000 as Count
 
-// A standard stream's mode is S_IFIFO with the owner's read and write, and the device and inode name it.
-let ownerReadWriteMode = 0x180 as Count
-
-let standardStreamDevice = 12 as Count
-
 // pipeWholeBytes is the most bytes that a write of a pipe always moves whole (PIPE_BUF). A longer one gives the count so far where the
-// pipe is full, of whole pages (fs/pipe.c, pipe_write). Where the pipe is not empty, Linux first fills its last page with the bytes that
-// are past the whole pages of the write, so a cut may come after those and whole pages too. The model does not know what the reader has
-// left in the pipe, and leaves those cuts out.
+// pipe is full, of whole pages (fs/pipe.c, pipe_write), which the bytes past the whole pages of the write may come before
+// (StandardOutput.cuts).
 let pipeWholeBytes = 4096 as Count
-
-let pipePageBytes = 4096 as CutGrain
-
-let standardStreamInode = 1000 as Count
 
 // standardStreams is how many fds a program starts with: its standard streams, the first of the numbers.
 let standardStreams = backend.linuxStderrFd + 1
-
-function streamStatus(stream Count) returns FileStatus
-	return FileStatus.make(standardStreamDevice, inode: ir.wrapAdd(standardStreamInode, b: stream), mode: linuxModeFifo or ownerReadWriteMode)
-end 'streamStatus'
-
-// streamCuts are the cuts of a transfer of a standard stream that would move a number of bytes. A read of a pipe gives what its writer
-// has written by then.
-function streamCuts(direction Direction, bytes Count) returns Cuts
-	return match direction 'direction'
-		reads gives Cuts.of(bytes, grain: 1)
-		writes gives Cuts.of(bytes, grain: pipePageBytes) if bytes > pipeWholeBytes else Cuts.none()
-	end 'direction'
-end 'streamCuts'
 
 // StandardInput is the bytes of the run's standard input, of which those before taken are read.
 type StandardInput implements FileObject
@@ -47,24 +24,25 @@ type StandardInput implements FileObject
 	// moved is how many of the bytes asked for are left to read.
 	function moved(asked Count) returns Count
 		let left = try input.count() - taken otherwise panic("model: standard input is read past its end")
-		return smaller(smaller(asked, b: mostTransferBytes), b: left)
+		return smaller(asked, b: left)
 	end 'moved'
 
 	function cuts(direction Direction, asked Count) returns Cuts
-		return streamCuts(direction, bytes: self.moved(asked))
+		// A read of a pipe gives what its writer has written by then.
+		return Cuts.of(self.moved(asked), grain: 1)
 	end 'cuts'
 
 	// read is of the bytes the input was given, then 0 at their end.
-	function read(mutates self, mutates file OpenFile, mutates memory Memory, args Words) returns Transfer
-		let count = self.moved(argumentAt(args, at: 2))
+	function read(mutates self, mutates file OpenFile, mutates memory Memory, request Request) returns Transfer
+		let count = self.moved(request.bytes)
 		let stop = try taken + count otherwise panic("model: standard input is read past its end")
 		let chunk = (try input.slice(taken, endIndex: stop) otherwise panic("model: standard input is read past its end")).toArray()
-		try memory.writeBytes(argumentAt(args, at: 1), bytes: chunk as ByteArray) otherwise return Transfer.refused(failure(linuxEfault))
+		try memory.writeBytes(request.address, bytes: chunk as ByteArray) otherwise return Transfer.refused(failure(linuxEfault))
 		taken = stop
 		return Transfer.done(count, events: 0)
 	end 'read'
 
-	function write(mutates self, mutates file OpenFile, mutates memory Memory, args Words) returns Transfer
+	function write(mutates self, mutates file OpenFile, mutates memory Memory, request Request) returns Transfer
 		panic("model: a write of standard input, which its access mode refuses")
 	end 'write'
 
@@ -72,9 +50,9 @@ type StandardInput implements FileObject
 		return linuxEpollIn
 	end 'ready'
 
-	function watchPoint(at ObjectIndex) returns Option with Point
+	function watchPoints(at ObjectIndex, events Count) returns Option with Points
 		return Option.none
-	end 'watchPoint'
+	end 'watchPoints'
 
 	function expiry(files OpenFiles) returns Deadline
 		return Option.none
@@ -84,8 +62,8 @@ type StandardInput implements FileObject
 		return 0
 	end 'clockReached'
 
-	function status() returns Option with FileStatus
-		return Option.some(streamStatus(backend.linuxStdinFd))
+	function status(at ObjectIndex) returns Option with FileStatus
+		return Option.some(pipeStatus(at))
 	end 'status'
 
 	function closed(mutates self, file OpenFile) returns Count
@@ -97,27 +75,34 @@ type StandardInput implements FileObject
 	end 'heldBytes'
 end 'StandardInput'
 
-// StandardOutput is what was written to the run's standard output or error, the stream of the number.
+// StandardOutput is what was written to the run's standard output or error, and how full the last page of the pipe is where its reader has
+// not read since the last write and had read all before it, 0 before the first.
 type StandardOutput implements FileObject
-	var stream as Count
 	var bytes as ByteArray
+	var lastPage as Count
 
-	static function make(stream Count) returns StandardOutput
-		return StandardOutput{stream: stream, bytes: ByteArray.create(0)}
-	end 'make'
+	static function new() returns StandardOutput
+		return StandardOutput{bytes: ByteArray.create(0), lastPage: 0}
+	end 'new'
 
-	function read(mutates self, mutates file OpenFile, mutates memory Memory, args Words) returns Transfer
+	function read(mutates self, mutates file OpenFile, mutates memory Memory, request Request) returns Transfer
 		panic("model: a read of a standard output, which its access mode refuses")
 	end 'read'
 
+	// cuts are those of a write to a pipe whose reader is slow: past each whole page, and, where the reader has left the last write in the
+	// pipe, past the bytes of this one that fill up the page of that one first, and past whole pages after them.
 	function cuts(direction Direction, asked Count) returns Cuts
-		return streamCuts(direction, bytes: smaller(asked, b: mostTransferBytes))
+		if asked <= pipeWholeBytes then return Cuts.none()
+		let ahead = asked mod (pipePageBytes as Count)
+		if ahead == 0 or lastPage == 0 or ir.wrapAdd(lastPage, b: ahead) > pipePageBytes as Count then return Cuts.of(asked, grain: pipePageBytes)
+		return Cuts.withAhead(asked, ahead: ahead, grain: pipePageBytes)
 	end 'cuts'
 
-	function write(mutates self, mutates file OpenFile, mutates memory Memory, args Words) returns Transfer
-		let count = smaller(argumentAt(args, at: 2), b: mostTransferBytes)
-		let written = try memory.readBytes(argumentAt(args, at: 1), count: count) otherwise return Transfer.refused(failure(linuxEfault))
+	function write(mutates self, mutates file OpenFile, mutates memory Memory, request Request) returns Transfer
+		let count = request.bytes
+		let written = try memory.readBytes(request.address, count: count) otherwise return Transfer.refused(failure(linuxEfault))
 		bytes.append(written)
+		if count > 0 then lastPage = table.successor(table.predecessor(count) mod (pipePageBytes as Count))
 		return Transfer.done(count, events: 0)
 	end 'write'
 
@@ -125,9 +110,9 @@ type StandardOutput implements FileObject
 		return linuxEpollOut
 	end 'ready'
 
-	function watchPoint(at ObjectIndex) returns Option with Point
+	function watchPoints(at ObjectIndex, events Count) returns Option with Points
 		return Option.none
-	end 'watchPoint'
+	end 'watchPoints'
 
 	function expiry(files OpenFiles) returns Deadline
 		return Option.none
@@ -137,8 +122,8 @@ type StandardOutput implements FileObject
 		return 0
 	end 'clockReached'
 
-	function status() returns Option with FileStatus
-		return Option.some(streamStatus(stream))
+	function status(at ObjectIndex) returns Option with FileStatus
+		return Option.some(pipeStatus(at))
 	end 'status'
 
 	function closed(mutates self, file OpenFile) returns Count
@@ -157,8 +142,8 @@ extension OpenFiles
 		var files = OpenFiles.new()
 		let stdin = files.made(StandardInput.make(input))
 		_ = files.open(stdin, access: linuxAccessReadOnly, flags: 0)
-		for stream in backend.linuxStdoutFd upto standardStreams 'outputs'
-			let output = files.made(StandardOutput.make(stream))
+		for _ in backend.linuxStdoutFd upto standardStreams 'outputs'
+			let output = files.made(StandardOutput.new())
 			_ = files.open(output, access: linuxAccessWriteOnly, flags: 0)
 		end 'outputs'
 		return files

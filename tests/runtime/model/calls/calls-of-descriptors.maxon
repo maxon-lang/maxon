@@ -1,6 +1,6 @@
 // The calls of descriptors that the machine model answers, each made by its number: read, write, close, fstat, fcntl,
-// openat and readlinkat. The model has no files: an openat of a path of the cgroups and a readlinkat of the program's own
-// link are the only paths that it answers. A blocking read that a handler broke off is made again where the handler was
+// openat and readlinkat. The model has no files but FIFOs (calls-of-fifos): an openat of a path of the cgroups and a readlinkat
+// of the program's own link are the only other paths that it answers. A blocking read that a handler broke off is made again where the handler was
 // set with SA_RESTART and fails with EINTR where not. The real system and the model must give these lines alike.
 // unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
 // stdin: abc
@@ -34,6 +34,8 @@
 //> fcntl: an eventfd that may not wait is open to read and write, and says that it may not: true
 //> fcntl: the flag that it may not wait is taken off: 0, true
 //> fcntl: standard input is open to read, and standard output to write: true
+//> fcntl: a second fd of an open file, from a number up, closes on an exec and has its counter: true, 1, 8
+//> fcntl: a second fd, from a number that no fd may have: EINVAL
 //> fcntl: of an fd that is closed: EBADF
 //> openat: a file of the cgroups that there is none of: ENOENT
 //> openat: a path at an address that is not mapped: EFAULT
@@ -55,6 +57,11 @@ let unmappedAddress = 16 as Count
 let noFdNumber = 18446744073709551615 as Count
 
 let shortBytes = 4 as Count
+
+let copyFrom = 20 as Count
+
+// Past every limit of open files.
+let pastEveryFd = 2147483647 as Count
 
 let inputRoom = 16 as Count
 
@@ -153,7 +160,7 @@ end 'queue'
 
 function closedFd() returns Count
 	let fd = made()
-	_ = sysClose(fd)
+	closeAndAsk(fd)
 	return fd
 end 'closedFd'
 
@@ -208,8 +215,9 @@ function writes()
 end 'writes'
 
 function closes()
-	let fd = made()
-	let first = sysClose(fd)
+	let own = made()
+	let first = sysClose(own)
+	let fd = closedFd()
 	print("close: an fd: {answerName(first)}, and it again: {answerName(sysClose(fd))}\n")
 	let next = made()
 	print("close: the number of a closed fd is the next one given: {next == fd}\n")
@@ -254,8 +262,14 @@ function controls()
 	let status = statusOf(fd)
 	print("fcntl: an eventfd that may not wait is open to read and write, and says that it may not: {(status and accessMode) == bothAccess and (status and linuxOpenNonblock) != 0}\n")
 	let waits = sysFcntl(fd, command: linuxFcntlSetFlags, argument: 0)
+	var one = 1 as Count
 	print("fcntl: the flag that it may not wait is taken off: {answerName(waits)}, {(statusOf(fd) and linuxOpenNonblock) == 0}\n")
 	print("fcntl: standard input is open to read, and standard output to write: {(statusOf(0) and accessMode) == readAccess and (statusOf(1) and accessMode) == writeAccess}\n")
+	let second = sysFcntl(fd, command: linuxFcntlDupCloseOnExec, argument: copyFrom)
+	_ = __Raw.syscall3(linuxSysWrite, arg1: second, arg2: __Raw.addressOf(one), arg3: wordBytes)
+	print("fcntl: a second fd of an open file, from a number up, closes on an exec and has its counter: {second >= copyFrom and not failed(second)}, {answerName(sysFcntl(second, command: linuxFcntlGetDescriptorFlags, argument: 0))}, {answerName(__Raw.syscall3(linuxSysRead, arg1: fd, arg2: __Raw.addressOf(one), arg3: wordBytes))}\n")
+	_ = sysClose(second)
+	print("fcntl: a second fd, from a number that no fd may have: {answerName(sysFcntl(fd, command: linuxFcntlDupCloseOnExec, argument: pastEveryFd))}\n")
 	print("fcntl: of an fd that is closed: {answerName(statusOf(closedFd()))}\n")
 	_ = sysClose(fd)
 end 'controls'

@@ -28,13 +28,13 @@ type TimerFd implements FileObject
 	end 'disarm'
 
 	// read is read(timerfd, buffer, 8): the expirations since the last read or the last arm, which are then none.
-	function read(mutates self, mutates file OpenFile, mutates memory Memory, args Words) returns Transfer
-		let transfer = wordTaken(memory, value: ticks, point: TimerFd.pointOf(file.object), events: 0, args: args)
+	function read(mutates self, mutates file OpenFile, mutates memory Memory, request Request) returns Transfer
+		let transfer = wordTaken(memory, value: ticks, point: TimerFd.pointOf(file.object), events: 0, request: request)
 		if transfer.isDone() then ticks = 0
 		return transfer
 	end 'read'
 
-	function write(mutates self, mutates file OpenFile, mutates memory Memory, args Words) returns Transfer
+	function write(mutates self, mutates file OpenFile, mutates memory Memory, request Request) returns Transfer
 		return Transfer.refused(failure(linuxEinval))
 	end 'write'
 
@@ -46,9 +46,9 @@ type TimerFd implements FileObject
 		return Point.of(PointKind.timer, id: at as Count)
 	end 'pointOf'
 
-	function watchPoint(at ObjectIndex) returns Option with Point
-		return Option.some(TimerFd.pointOf(at))
-	end 'watchPoint'
+	function watchPoints(at ObjectIndex, events Count) returns Option with Points
+		return Option.some([TimerFd.pointOf(at)] as Points)
+	end 'watchPoints'
 
 	function expiry(files OpenFiles) returns Deadline
 		return Option.some(due) if armed else Option.none
@@ -70,7 +70,7 @@ type TimerFd implements FileObject
 		return linuxEpollIn
 	end 'clockReached'
 
-	function status() returns Option with FileStatus
+	function status(at ObjectIndex) returns Option with FileStatus
 		return Option.none
 	end 'status'
 
@@ -109,7 +109,7 @@ extension Machine
 	// time of the monotonic clock with TFD_TIMER_ABSTIME), then every period of it, or is off for a time of 0; the expirations
 	// nobody read are gone. The old call gives back what the timer had left and its period.
 	function timerfdSettimeCall(mutates self, args Words) returns SyscallOutcome
-		return match consumes self.fileNamed(argumentAt(args, at: 0), call: SystemCall.timerfdSettime) 'fd'
+		return match consumes self.fileNamed(argumentAt(args, at: 0), call: SystemCall.timerfdSettime, args: args) 'fd'
 			refused(outcome) gives outcome
 			file(at) gives self.settimeOf(system.files.objectOf(at), args: args)
 		end 'fd'

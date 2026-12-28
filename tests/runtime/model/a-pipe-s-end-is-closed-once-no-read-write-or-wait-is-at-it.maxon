@@ -1,0 +1,123 @@
+// The fd of a pipe's end is closed only once no read, no write and no wait is at it, for its number may be another file's from then on. In
+// each round a run's end meets the reader of its output and the writer of its input, which is longer than the pipe holds, a caller closes
+// that input as well, and a green thread waits for an end that another forgets and closes. Every other round the writer of the output closes
+// it, which its reader finds, before the run's end comes. Main opens a pipe meanwhile, which takes the numbers that are free.
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// model-harness: processors 1 2 3 4, steps 565752
+//> 4 rounds: the reads gave 32 bytes and the pipes' ends, the writes and the waits ended closed
+// with: runtime/pipes
+
+let testRounds = 4 as Count
+
+let testOutputBytes = 8 as Count
+
+let testInputBytes = 70000 as Count
+
+// The words that a green thread of the test is given.
+let testEntryArgument = 0 as Count
+
+let testBytesArgument = 1 as Count
+
+function main() returns ExitCode
+	let bytes = alloc(testInputBytes)
+	fillBytes(bytes, count: testInputBytes, value: 1)
+	var read = 0 as Count
+	for round in 0 upto testRounds 'rounds'
+		read = __Raw.wrappingAdd(read, right: testRound(bytes, writerEnds: round mod 2 == 1))
+	end 'rounds'
+	free(bytes)
+	print("{testRounds} rounds: the reads gave {read} bytes and the pipes' ends, the writes and the waits ended closed\n")
+	return 0
+end 'main'
+
+// testRound is how many bytes the reader of the output took.
+function testRound(bytes Count, writerEnds bool) returns Count
+	let wait = pipelessWait()
+	let output = fieldAt(wait, offset: waitOutputOffset)
+	let input = fieldAt(wait, offset: waitInputOffset)
+	let outputEnds = heldPipe(output, wait: wait)
+	let inputEnds = testInput(input)
+	let waitedEnds = allocUncounted(pipeEndBytes)
+	if not eventPipe(waitedEnds) then panic("cannot make a pipe")
+	let waited = testEntry(endOf(waitedEnds, writeEnd: false))
+	let reader = startHelper(__Raw.codeAddress("streamReaderMain"), argument: output)
+	let writer = testGreen(__Raw.codeAddress("testWrites"), first: input, second: bytes)
+	let waiter = testGreen(__Raw.codeAddress("testWaits"), first: waited, second: 0)
+	if sysWrite(endOf(outputEnds, writeEnd: true), data: bytes, length: testOutputBytes) != testOutputBytes then panic("a write to the output was not whole")
+	if writerEnds 'ended'
+		closeSystemHandle(endOf(outputEnds, writeEnd: true))
+		_ = greenAwait(reader)
+	end 'ended'
+	let ender = testGreen(__Raw.codeAddress("testEnds"), first: wait, second: 0)
+	let closer = testGreen(__Raw.codeAddress("testCloses"), first: input, second: 0)
+	let forgetter = testGreen(__Raw.codeAddress("testForgets"), first: waited, second: 0)
+	let others = allocUncounted(pipeEndBytes)
+	if not eventPipe(others) then panic("cannot make a pipe")
+	for g in [ender, closer, forgetter] 'closers'
+		_ = greenAwait(g)
+	end 'closers'
+	if not writerEnds then _ = greenAwait(reader)
+	if greenAwait(writer) != transferClosed then panic("a write of an input that was closed did not end closed")
+	if greenAwait(waiter) != eventClosed then panic("a wait for an entry that was forgotten did not end closed")
+	if wordAt(output, offset: streamStateOffset) != streamAtEof then panic("the output did not end at its end")
+	if endKeyOf(wait, stream: waitOutputOffset) != noEntry or endKeyOf(wait, stream: waitInputOffset) != noEntry then panic("an end of the run's pipes was not closed")
+	let read = wordAt(output, offset: streamLengthOffset)
+	if not writerEnds then closeSystemHandle(endOf(outputEnds, writeEnd: true))
+	closeSystemHandle(endOf(inputEnds, writeEnd: false))
+	closeSystemHandle(endOf(waitedEnds, writeEnd: true))
+	closeSystemHandle(endOf(others, writeEnd: false))
+	closeSystemHandle(endOf(others, writeEnd: true))
+	freeStream(output)
+	for ends in [outputEnds, inputEnds, waitedEnds, others, wait] 'records'
+		freeUncounted(ends)
+	end 'records'
+	return read
+end 'testRound'
+
+function testEntry(handle Count) returns Count
+	let entry = eventRegister(handle, kind: entryKindHandle)
+	if entry == noEntry then panic("the event queue refused a pipe's end")
+	return entry
+end 'testEntry'
+
+// testInput makes the pipe of a run's input, whose read end the test holds, and is the pipe's ends.
+function testInput(input Count) returns Count
+	let ends = allocUncounted(pipeEndBytes)
+	if eventChildPipe(ends, childWrites: false) != 0 then panic("cannot make a pipe")
+	for offset in [inputUsesOffset, inputRefusedOffset, inputQueuedOffset, inputBlockedOffset] 'fields'
+		__Raw.storeWord(input, offset: offset, value: 0)
+	end 'fields'
+	storeEntryKey(input, offset: endKeyOffset, entry: testEntry(endOf(ends, writeEnd: true)))
+	return ends
+end 'testInput'
+
+function testGreen(code Count, first Count, second Count) returns Count
+	let g = greenSpawn(code)
+	greenSetArgument(g, index: testEntryArgument, value: first)
+	greenSetArgument(g, index: testBytesArgument, value: second)
+	greenReady(g)
+	return g
+end 'testGreen'
+
+function testWrites(g Count) returns Count
+	return inputWritten(greenArgument(g, index: testEntryArgument), address: greenArgument(g, index: testBytesArgument), length: testInputBytes)
+end 'testWrites'
+
+function testWaits(g Count) returns Count
+	return eventWait(greenArgument(g, index: testEntryArgument), mode: eventRead, deadline: eventNoDeadline)
+end 'testWaits'
+
+function testEnds(g Count) returns Count
+	closeRunEnds(greenArgument(g, index: testEntryArgument))
+	return 0
+end 'testEnds'
+
+function testCloses(g Count) returns Count
+	inputClose(greenArgument(g, index: testEntryArgument))
+	return 0
+end 'testCloses'
+
+function testForgets(g Count) returns Count
+	releaseEnd(greenArgument(g, index: testEntryArgument))
+	return 0
+end 'testForgets'

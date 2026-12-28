@@ -159,6 +159,7 @@ function waitOf(consumes outcome SyscallOutcome) returns Wait
 		returned(value) gives panic("the call returned {value}, which is no wait")
 		exited(code) gives panic("the call exited with {code}")
 		threadEnded gives panic("the call ended the thread")
+		unread(value) gives panic("the call returned {value} and sent SIGPIPE, which is no wait")
 		signalled(signal) gives panic("the call sent the signal {signal}")
 		restored gives panic("the call returned to a signal's frame")
 		gap(gap) gives panic("the call is a gap: {gap.what}")
@@ -585,7 +586,7 @@ function selfEnding(mutates m Machine, number Count, args Words) returns Option 
 		let begun = m.waits(number, wait: made)
 		if begun.isSome() then panic("the call ended as it began")
 		let wait = m.thread.waitEnded()
-		_ = m.letGoOf(wait.on.files())
+		_ = m.letGoOf(wait.on.files(), by: m.current)
 		if wait.selfEnd.isSome() then return wait.selfEnd.clone()
 	end 'tries'
 	return Option.none
@@ -643,7 +644,7 @@ end 'a waiting read whose number another thread closes and opens again keeps its
 // secondDescriptor is a second fd of the open file of an fd, as a dup makes one.
 function secondDescriptor(mutates m Machine, fd Count) returns Count
 	let file = m.process.fds.at(fd).unwrap().file
-	let second = m.process.fds.lowestFree(fileLimitSoft).unwrap()
+	let second = m.process.fds.lowestFree(0, limit: fileLimitSoft).unwrap()
 	m.system.files.refer(file)
 	m.process.fds.put(second, descriptor: Descriptor.make(file, closeOnExec: false))
 	return second
@@ -660,6 +661,35 @@ test 'two fds of one open file share its status flags and its counter, and each 
 	try bump(m, fd: first, by: 3)
 	try expectDrained(m, fd: second, count: 3)
 end 'two fds of one open file share its status flags and its counter, and each has a close-on-exec flag of its own'
+
+test 'a second fd of an open file has the lowest number from the one asked for that no fd has, under the limit of open files'
+	var m = newRig()
+	let fd = newEventfd(m, flags: nonblockingEventfd)
+	try expectDone(m, number: linuxSysFcntl, args: [fd, linuxFcntlDupCloseOnExec, 7] as Words, expected: 7)
+	try expectDone(m, number: linuxSysFcntl, args: [fd, linuxFcntlDupCloseOnExec, 7] as Words, expected: 8)
+	try expectDone(m, number: linuxSysFcntl, args: [8, linuxFcntlGetDescriptorFlags, 0] as Words, expected: linuxFdCloseOnExec)
+	try bump(m, fd: 8, by: 2)
+	try expectDrained(m, fd: fd, count: 2)
+	putWords(m, address: scratch, words: [9, fileLimitHard] as Words)
+	try expectDone(m, number: linuxSysPrlimit64, args: [0, linuxRlimitNofile, scratch, 0] as Words, expected: 0)
+	try expectErrno(m, number: linuxSysFcntl, args: [fd, linuxFcntlDupCloseOnExec, 9] as Words, errno: linuxEinval)
+	try expectErrno(m, number: linuxSysFcntl, args: [fd, linuxFcntlDupCloseOnExec, 7] as Words, errno: linuxEmfile)
+end 'a second fd of an open file has the lowest number from the one asked for that no fd has, under the limit of open files'
+
+test 'an fd put in the place of another closes that one, and a number that a call holds for its open is busy'
+	var m = newRig()
+	let fd = newEventfd(m, flags: nonblockingEventfd)
+	let pipe = newPipe(m, flags: linuxOpenNonblock)
+	try expectDone(m, number: linuxSysDup3, args: [fd, pipe.writer, 0] as Words, expected: pipe.writer)
+	try expectDone(m, number: linuxSysFcntl, args: [pipe.writer, linuxFcntlGetDescriptorFlags, 0] as Words, expected: 0)
+	try expectDone(m, number: linuxSysRead, args: [pipe.reader, scratch, 8] as Words, expected: 0)
+	try bump(m, fd: pipe.writer, by: 3)
+	try expectDrained(m, fd: fd, count: 3)
+	m.process.fds.reserve(9)
+	try expectErrno(m, number: linuxSysDup3, args: [fd, 9, 0] as Words, errno: linuxEbusy)
+	try expectDone(m, number: linuxSysDup3, args: [fd, 10, linuxOpenCloseOnExec] as Words, expected: 10)
+	try expectDone(m, number: linuxSysFcntl, args: [10, linuxFcntlGetDescriptorFlags, 0] as Words, expected: linuxFdCloseOnExec)
+end 'an fd put in the place of another closes that one, and a number that a call holds for its open is busy'
 
 test 'an open file is closed with the last of its fds, and an event queue watches it until then'
 	var m = newRig()

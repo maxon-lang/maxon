@@ -25,6 +25,7 @@ end 'BrokenCall'
 function interruptionOf(rule RestartRule, handled bool, restarts bool) returns Interruption
 	return match rule 'rule'
 		byAction gives Interruption.failed if handled and not restarts else Interruption.remade
+		unhandled gives Interruption.failed if handled else Interruption.remade
 		restartBlock gives Interruption.failed if handled else Interruption.resumed
 		never gives Interruption.failed
 	end 'rule'
@@ -120,7 +121,7 @@ extension Machine
 		end 'queued'
 		if code != linuxSiKernel then memory.races.adds(Point.signalled(index, signal: signal))
 		self.putThread(index, given: t)
-		self.released(held)
+		self.released(held, by: index)
 		self.dueMoved()
 	end 'pendingFor'
 
@@ -138,7 +139,7 @@ extension Machine
 		var t = self.takeThread(index)
 		let held = t.breakWait()
 		self.putThread(index, given: t)
-		self.released(held)
+		self.released(held, by: index)
 		self.dueMoved()
 	end 'signalWakes'
 
@@ -174,18 +175,33 @@ extension Machine
 	end 'takenOwn'
 
 	// signalBoundary is the running thread's point of delivery before the instruction of f its frame is at: it takes the signal
-	// it has to take, through the signal's action, and settles the call that a signal broke off the wait of.
+	// it has to take, through the signal's action, and settles the call that a signal broke off the wait of. One whose action drops it is
+	// followed by the next at once, as in Linux's get_signal, so that the call is settled by the signal that is acted on.
 	function signalBoundary(mutates self, f ir.IrFunction)
-		match consumes self.taken() 'taken'
-			some(next) then self.deliverTaken(f, signal: next.signal, cause: next.cause)
+		if self.pollFindsBroken(f) then return
+		var next = self.taken()
+		while next.isSome() and self.isDropped(next.clone().unwrap().signal) 'dropped'
+			next = self.taken()
+		end 'dropped'
+		match consumes next 'taken'
+			some(signal) then self.deliverTaken(f, signal: signal.signal, cause: signal.cause)
 			none then self.settleBroken(f, handled: false, restarts: false)
 		end 'taken'
 	end 'signalBoundary'
 
+	function isDropped(signal Count) returns bool
+		return match dispositionOf(signal, action: process.action(signal)) 'disposition'
+			dropped gives true
+			handled or
+			ends or
+			stops gives false
+		end 'disposition'
+	end 'isDropped'
+
 	function deliverTaken(mutates self, f ir.IrFunction, signal Count, consumes cause SignalCause)
 		match dispositionOf(signal, action: process.action(signal)) 'disposition'
 			handled(action) then self.settleBroken(f, handled: true, restarts: action.has(linuxSaRestart))
-			dropped then self.settleBroken(f, handled: false, restarts: false)
+			dropped or
 			ends or
 			stops then break
 		end 'disposition'
@@ -235,12 +251,14 @@ extension Machine
 	end 'stopped'
 
 	// settleBroken decides the answer of the call that a signal broke off the wait of, where one did, before the signal's frame
-	// saves the registers: the call made again holds its number in the result's register, as Linux's restart leaves it.
+	// saves the registers: the call made again holds its number in the result's register, as Linux's restart leaves it. The mask
+	// of a poll that ends so stands for the handler, whose frame has the thread's own (enterHandler).
 	function settleBroken(mutates self, f ir.IrFunction, handled bool, restarts bool)
 		match consumes exchange(thread.broken, value: BrokenWait.none) 'broken'
 			some(wait) then self.interrupted(f, wait: wait, handled: handled, restarts: restarts)
 			none then return
 		end 'broken'
+		if not handled then self.ownMask()
 	end 'settleBroken'
 
 	function interrupted(mutates self, f ir.IrFunction, consumes wait Wait, handled bool, restarts bool)
@@ -255,8 +273,8 @@ extension Machine
 
 	// brokenOff is what becomes of the running thread's call, whose wait a signal broke off.
 	function brokenOff(mutates self, wait Wait, handled bool, restarts bool) returns BrokenCall
-		let slept = self.sleepEnded(wait)
-		if slept.isSome() then return BrokenCall.ended(slept.unwrap())
+		let ended = self.sleepEnded(wait) if wait.on.sleeps() else self.endedMidway(wait)
+		if ended.isSome() then return BrokenCall.ended(ended.unwrap())
 		return match interruptionOf(wait.restart, handled: handled, restarts: restarts) 'interruption'
 			remade gives BrokenCall.remade
 			failed gives BrokenCall.ended(errnoWord(linuxEintr))
@@ -279,9 +297,8 @@ extension Machine
 
 	// sleepEnded is the answer of a sleep that a signal broke off where the signal ends the call whatever its rule: 0 where the last
 	// instant that its timer may fire at has come (timerSlackNanos), EFAULT where the remaining time cannot be written; nanosleep writes
-	// the time it had left to that instant otherwise, and a wait of another kind has none.
+	// the time it had left to that instant otherwise.
 	function sleepEnded(mutates self, wait Wait) returns Option with Count
-		if not wait.on.sleeps() then return Option.none
 		let fires = ir.wrapAdd(wait.deadline.clone().unwrap(), b: timerSlackNanos)
 		let now = system.clock.elapsed
 		if fires <= now then return Option.some(0)
@@ -323,13 +340,15 @@ extension Machine
 		end 'fits'
 		memory.races.takes(Point.ofProcess(PointKind.action, process: processAt, signal: signal))
 		let info = SignalInfo.some(cause) if action.has(linuxSaSiginfo) else SignalInfo.none
-		let contents = FrameContents.make(thread.regs.clone(), pc: pc, mask: thread.sigmask, alt: thread.altstack.clone(), restorer: action.restorer, signal: signal, cause: info)
+		let own = thread.savedMask.clone().unwrap() if thread.savedMask.isSome() else thread.sigmask
+		let contents = FrameContents.make(thread.regs.clone(), pc: pc, mask: own, alt: thread.altstack.clone(), restorer: action.restorer, signal: signal, cause: info)
 		memory.races.enters(signalDoor)
 		try storeSigframe(memory, place: place, contents: contents) otherwise 'unwritten'
 			self.frameRefused(signal)
 			return
 		end 'unwritten'
 		let deferred = 0 if action.has(linuxSaNodefer) else pendingBit(signal)
+		thread.savedMask = SavedMask.none
 		thread.sigmask = blockable(thread.sigmask or action.mask or deferred)
 		thread.regs.setWord(hostArg(handlerSignalArg), value: signal)
 		thread.regs.setWord(hostArg(handlerInfoArg), value: place.siginfo())

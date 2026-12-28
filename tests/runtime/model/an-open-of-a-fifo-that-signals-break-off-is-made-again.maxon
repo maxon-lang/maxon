@@ -1,0 +1,140 @@
+// An open of a FIFO that waits for its other end, which a signal breaks off, is made again: one to write (openWriterBytes, whose first open
+// does not wait and finds no reader) and one to read. Main sends the thread that opens signals whose handler was set without SA_RESTART,
+// one once the last is handled, before its open, all over its wait and as it ends, and opens the other end after some of them. A byte then
+// goes through.
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// model-harness: processors 1 2, steps 273563
+//> 4 opens of a FIFO that signals broke off, each to write and to read, met the other end's
+// with: runtime/looks
+// with: runtime/rounds
+// with: runtime/signals
+// with: runtime/threads
+
+let testRounds = 4 as Count
+
+// SA_RESTART, which the flags of the runtime's own signal have.
+let testRestartFlag = 268435456 as Count
+
+let testOwnerMode = 384 as Count
+
+let testPauseMicros = 20 as Count
+
+// The words that main and the thread share.
+let testPathOffset = 0 as Count
+
+let testWritesOffset = 8 as Count
+
+let testReadyOffset = 16 as Count
+
+let testThreadOffset = 24 as Count
+
+let testHandledOffset = 32 as Count
+
+let testDoneOffset = 40 as Count
+
+let testFdOffset = 48 as Count
+
+let testQuietOffset = 56 as Count
+
+let testLeftOffset = 64 as Count
+
+let testLengthOffset = 72 as Count
+
+let testRecordBytes = 80 as Count
+
+function main() returns ExitCode
+	if not setAction(linuxSigusr1, handler: __Raw.preemptHandlerAddress(), flags: preemptActionFlags xor testRestartFlag) then panic("the system refused the action of the signal")
+	let path = "/tmp/maxon-model-broken-fifo-{__Raw.syscall0(linuxSysGetpid)}"
+	let cPath = cPathOf(path)
+	let length = __Raw.stringLength(path)
+	if failed(__Raw.syscall4(linuxSysMknodat, arg1: atCwd(), arg2: cPath, arg3: linuxModeFifo or testOwnerMode, arg4: 0)) then panic("a FIFO was not made")
+	for round in 0 upto testRounds 'rounds'
+		testRound(cPath, length: length, signals: round, writes: true)
+		testRound(cPath, length: length, signals: round, writes: false)
+	end 'rounds'
+	if failed(__Raw.syscall3(linuxSysUnlinkat, arg1: atCwd(), arg2: cPath, arg3: 0)) then panic("a FIFO was not removed")
+	freeUncounted(cPath)
+	print("{testRounds} opens of a FIFO that signals broke off, each to write and to read, met the other end's\n")
+	return 0
+end 'main'
+
+// testRound has a thread open the FIFO to write or to read, sends it a number of signals, and opens the other end.
+function testRound(path Count, length Count, signals Count, writes bool)
+	let scheduler = schedulerOfThread()
+	let shared = alloc(testRecordBytes)
+	fillBytes(shared, count: testRecordBytes, value: 0)
+	__Raw.storeWord(shared, offset: testPathOffset, value: path)
+	__Raw.storeWord(shared, offset: testLengthOffset, value: length)
+	__Raw.storeWord(shared, offset: testWritesOffset, value: set if writes else unset)
+	_ = startTestThread(scheduler, code: __Raw.codeAddress("testOpener"), argument: shared)
+	sleepUntil(scheduler, record: shared, offset: testReadyOffset, bits: set, value: set)
+	for sent in 0 upto signals 'signals'
+		threadSignalled(__Raw.loadWord(shared, offset: testThreadOffset), signal: linuxSigusr1)
+		while __Raw.loadAcquire(shared, offset: testHandledOffset) == sent 'handled'
+			enterBlocking()
+			futexWait(__Raw.wrappingAdd(shared, right: testHandledOffset), value: sent)
+			exitBlocking()
+		end 'handled'
+		testPause()
+	end 'signals'
+	let other = testOpened(path, length: length, writes: not writes)
+	sleepUntil(scheduler, record: shared, offset: testDoneOffset, bits: set, value: set)
+	let fd = __Raw.loadWord(shared, offset: testFdOffset)
+	let writer = fd if writes else other
+	let reader = other if writes else fd
+	var byte = 7 as Count
+	if sysWrite(writer, data: __Raw.addressOf(byte), length: 1) != 1 then panic("a FIFO took no byte")
+	byte = 0
+	if sysRead(reader, buffer: __Raw.addressOf(byte), length: 1) != 1 or byte != 7 then panic("a FIFO gave no byte")
+	closeFd(fd)
+	closeFd(other)
+	setAndWake(scheduler, round: shared, offset: testQuietOffset)
+	sleepUntil(scheduler, record: shared, offset: testLeftOffset, bits: set, value: set)
+	free(shared)
+end 'testRound'
+
+// testOpened opens the FIFO at one end, and waits for the other.
+function testOpened(path Count, length Count, writes bool) returns Count
+	if writes 'writes'
+		let fd = openWriterBytes(path, length: length, flags: linuxOpenReplace, mode: testOwnerMode, forkLock: forkLockMade())
+		if failed(fd) then panic("the open of a FIFO to write failed with the errno {errnoOf(fd)}")
+		return fd
+	end 'writes'
+	let fd = openPathBytes(path, length: length, flags: linuxOpenReadOnly, mode: 0)
+	if failed(fd) then panic("the open of a FIFO to read failed with the errno {errnoOf(fd)}")
+	return fd
+end 'testOpened'
+
+function testPause()
+	enterBlocking()
+	sleepMicros(__Raw.threadContext(), micros: testPauseMicros)
+	exitBlocking()
+end 'testPause'
+
+// testOpener is the thread that is signalled. It takes the runtime's own code for its signals back only once main sends no more, as the
+// thread goes to the scheduler when it ends.
+function testOpener(context Count)
+	setThreadIdentity(context)
+	let shared = testThreadArgument(context)
+	let scheduler = schedulerOf(context)
+	__Raw.storeWord(context, offset: contextSignalCodeOffset, value: __Raw.codeAddress("testSignalled"))
+	__Raw.storeWord(shared, offset: testThreadOffset, value: __Raw.syscall0(linuxSysGettid))
+	setAndWake(scheduler, round: shared, offset: testReadyOffset)
+	let fd = testOpened(__Raw.loadWord(shared, offset: testPathOffset), length: __Raw.loadWord(shared, offset: testLengthOffset), writes: __Raw.loadWord(shared, offset: testWritesOffset) == set)
+	__Raw.storeWord(shared, offset: testFdOffset, value: fd)
+	setAndWake(scheduler, round: shared, offset: testDoneOffset)
+	sleepUntil(scheduler, record: shared, offset: testQuietOffset, bits: set, value: set)
+	__Raw.storeWord(context, offset: contextSignalCodeOffset, value: __Raw.codeAddress("preemptSignal"))
+	setAndWake(scheduler, round: shared, offset: testLeftOffset)
+	endTestThread(context)
+end 'testOpener'
+
+function testSignalled(signalContext Count)
+	if __Raw.loadWord32(signalInfoAddress(signalContext), offset: linuxSiginfoSignoOffset) != linuxSigusr1 'runtimes'
+		preemptSignal(signalContext)
+		return
+	end 'runtimes'
+	let shared = testThreadArgument(__Raw.threadContext())
+	_ = __Raw.atomicAdd(shared, offset: testHandledOffset, value: 1)
+	futexWake(__Raw.wrappingAdd(shared, right: testHandledOffset), sleepers: wakeOneSleeper)
+end 'testSignalled'

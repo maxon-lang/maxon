@@ -223,6 +223,8 @@ enum PointKind
 	// delivery.
 	signal
 	processSignal
+	// channel is a part of a pipe (ChannelPart).
+	channel
 end 'PointKind'
 
 let pointKindBits = 3 as Count
@@ -248,6 +250,8 @@ type Point
 		return Point.of(PointKind.signal, id: ir.wrapAdd(ir.wrapMul(thread as Count, b: signalSlots), b: signal))
 	end 'signalled'
 end 'Point'
+
+typealias Points = Array with Point
 
 // sharedWordBytes is what the fields of a SharedWord and of its clock take in their boxes.
 let sharedWordBytes = 40 as Count
@@ -395,7 +399,7 @@ end 'Acting'
 // site of the last plain write, and those of the last plain read; the words shared, and the places of those that no cell names; the
 // discards that stand for pages with no memory, by address; what the histories hold of the host; what each thread has of the
 // others' clocks, and its own clock;
-// what each point of the kernel has; whose accesses these are, by thread, by the stamp of an access of it now and by the place of its
+// what each point of the kernel has; the histories of the fds' numbers and what the oracle badDescriptor found (numbers.maxon); whose accesses these are, by thread, by the stamp of an access of it now and by the place of its
 // code; and the races found, of which the machine has taken the first told, with the place of each by its sites and its word.
 type Races
 	var asked as bool
@@ -415,6 +419,8 @@ type Races
 	var known as KnownList
 	var clocks as Counts
 	var points as table.IntMap with table.Known
+	var numbers as table.IntMap with NumberHistory
+	var badCall as Option with BadCall
 	var thread as Count
 	var stamp as Count
 	var place as Count
@@ -427,7 +433,7 @@ type Races
 	var listed as table.IntMap with Count
 
 	static function new() returns Races
-		return Races{asked: false, started: false, watching: false, listing: false, writes: Counts.create(0), writeSites: Counts.create(0), reads: Counts.create(0), readSites: Counts.create(0), shared: SharedWords.create(0), spare: Counts.create(0), discarded: Spans.new(), cellsHeld: 0, sharedHeld: 0, discardedHeld: 0, known: [table.Known.none()] as KnownList, clocks: [firstClock] as Counts, points: table.IntMap.new(), thread: mainThread as Count, stamp: stampOf(firstClock, thread: mainThread as Count, mask: 0), place: 0, racing: StampedAccesses.create(0), found: RawRaces.create(0), told: 0, siteIds: table.IntMap.new(), pairIds: table.IntMap.new(), listed: table.IntMap.new()}
+		return Races{asked: false, started: false, watching: false, listing: false, writes: Counts.create(0), writeSites: Counts.create(0), reads: Counts.create(0), readSites: Counts.create(0), shared: SharedWords.create(0), spare: Counts.create(0), discarded: Spans.new(), cellsHeld: 0, sharedHeld: 0, discardedHeld: 0, known: [table.Known.none()] as KnownList, clocks: [firstClock] as Counts, points: table.IntMap.new(), numbers: table.IntMap.new(), badCall: Option.none, thread: mainThread as Count, stamp: stampOf(firstClock, thread: mainThread as Count, mask: 0), place: 0, racing: StampedAccesses.create(0), found: RawRaces.create(0), told: 0, siteIds: table.IntMap.new(), pairIds: table.IntMap.new(), listed: table.IntMap.new()}
 	end 'new'
 
 	// ask has the detector do what mode says from the start of the process's second thread on.
@@ -457,6 +463,11 @@ type Races
 	function untold() returns bool
 		return told < found.count()
 	end 'untold'
+
+	// stopsRun is whether something was found that the machine has not taken, a race or a bad call.
+	function stopsRun() returns bool
+		return self.untold() or badCall.isSome()
+	end 'stopsRun'
 
 	// heldBytes is what the histories hold of the host: the cells, the shared words and the discards.
 	function heldBytes() returns Count

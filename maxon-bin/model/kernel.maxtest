@@ -42,6 +42,7 @@ function waitBegun(mutates m Machine, number Count, args Words) returns Wait
 		returned or
 		exited or
 		threadEnded or
+		unread or
 		signalled or
 		restored or
 		gap gives panic("the call does not wait: it {outcomeText(made)}")
@@ -68,6 +69,7 @@ function metGap(mutates m Machine, number Count, args Words) returns Gap
 		blocked or
 		exited or
 		threadEnded or
+		unread or
 		signalled or
 		restored gives panic("the call is no gap: it {outcomeText(made)}")
 	end 'outcome'
@@ -299,6 +301,18 @@ test 'a write of a pipe is whole up to PIPE_BUF, and past it may be cut at a pag
 	Expect.equal(m.system.files.written(backend.linuxStdoutFd).count() as Count, expected: moved)
 end 'a write of a pipe is whole up to PIPE_BUF, and past it may be cut at a page'
 
+test 'a write of a pipe whose reader has left the last one there may be cut past the bytes that fill up the page of that'
+	var ahead = 0 as Count
+	for seed in 0 upto 64 'seeds'
+		var m = breakingRig("", seed: seed)
+		Expect.equal(callOn(m, number: linuxSysWrite, args: [backend.linuxStdoutFd, scratch, 100] as Words), expected: 100)
+		let got = callOn(m, number: linuxSysWrite, args: [backend.linuxStdoutFd, scratch, 9000] as Words)
+		Expect.isTrue(got == 9000 or got == 808 or got == 4096 or got == 4904 or got == 8192, message: "a write of 9000 bytes moved {got}")
+		if got == 808 then ahead = ahead + 1
+	end 'seeds'
+	Expect.isTrue(ahead > 0)
+end 'a write of a pipe whose reader has left the last one there may be cut past the bytes that fill up the page of that'
+
 test 'getrandom is whole up to 256 bytes, and past them may be cut'
 	var m = breakingRig("", seed: 1)
 	_ = try movedInParts(m, number: linuxSysGetrandom, whole: [scratch, 256, 0] as Words, longer: [scratch, 257, 0] as Words, lengthAt: 1, grain: 64)
@@ -393,6 +407,7 @@ test 'exit_group ends the process by the low byte of its code'
 		returned(value) then panic("exit_group returned {value}")
 		blocked(wait) then panic("exit_group waits on {wait.on.text()}")
 		threadEnded then panic("exit_group ended the thread alone")
+		unread(value) then panic("exit_group wrote {value} bytes to nobody")
 		signalled(signal) then panic("exit_group sent the signal {signal}")
 		restored then panic("exit_group returned to a signal's frame")
 		gap(gap) then panic("exit_group is a gap: {gap.what}")
@@ -412,6 +427,7 @@ test 'a futex wait whose word holds another value is EAGAIN, and one that holds 
 		returned or
 		exited or
 		threadEnded or
+		unread or
 		signalled or
 		restored or
 		gap then panic("the futex wait did not wait: it {outcomeText(made)}")
@@ -427,6 +443,7 @@ end 'a futex wait whose word holds another value is EAGAIN, and one that holds i
 function answerOf(outcome SyscallOutcome) returns Count
 	return match outcome 'outcome'
 		returned(value) gives value
+		unread(value) gives value
 		blocked or
 		exited or
 		threadEnded or
@@ -443,6 +460,7 @@ function outcomeText(outcome SyscallOutcome) returns String
 		blocked(wait) gives "waits on {wait.on.text()}"
 		exited(code) gives "exited with {code}"
 		threadEnded gives "ended the thread"
+		unread(value) gives "returned {value} and sent SIGPIPE"
 		signalled(signal) gives "sent the signal {signal}"
 		restored gives "returned to the place of a signal's frame"
 		gap(gap) gives "is a gap: {gap.what}"

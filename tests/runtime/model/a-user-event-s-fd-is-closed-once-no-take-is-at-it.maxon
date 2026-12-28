@@ -1,0 +1,48 @@
+// A user event's eventfd is closed only once no take of the event queue may read it, for its number may be another file's from then on.
+// Several takes at once are told of one signal, and the one that reads the count readies the event's owner, which gives the event back
+// while the others are yet to look. Each green thread makes an event, has another signal it, waits for it, gives it back at once, and opens
+// and closes a pipe, which takes the numbers that are free. The green thread that signals ends then, so that its thread makes a take of
+// its own beside the one that the signal wakes.
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// model-harness: processors 2 3 4, steps 564171
+//> 36 events were each signalled, waited for and given back
+// with: runtime/pipes
+
+let testOwners = 3 as Count
+
+let testRounds = 12 as Count
+
+function main() returns ExitCode
+	let owners = __Raw.frameBuffer(testOwners * wordBytes)
+	for i in 0 upto testOwners 'owners'
+		__Raw.storeWord(owners, offset: i * wordBytes, value: startHelper(__Raw.codeAddress("testOwner"), argument: 0))
+	end 'owners'
+	var events = 0 as Count
+	for i in 0 upto testOwners 'ends'
+		events = __Raw.wrappingAdd(events, right: greenAwait(__Raw.loadWord(owners, offset: i * wordBytes)))
+	end 'ends'
+	print("{events} events were each signalled, waited for and given back\n")
+	return 0
+end 'main'
+
+// testOwner is how many events the green thread had signalled.
+function testOwner(g Count) returns Count
+	let ends = allocUncounted(pipeEndBytes)
+	for _ in 0 upto testRounds 'rounds'
+		let entry = eventUserNew()
+		let signaller = startHelper(__Raw.codeAddress("testSignals"), argument: entry)
+		if eventWait(entry, mode: eventRead, deadline: eventNoDeadline) != eventReady then panic("a wait for a signalled event did not end ready")
+		eventUserFree(entry)
+		_ = greenAwait(signaller)
+		if not eventPipe(ends) then panic("cannot make a pipe")
+		closeSystemHandle(endOf(ends, writeEnd: false))
+		closeSystemHandle(endOf(ends, writeEnd: true))
+	end 'rounds'
+	freeUncounted(ends)
+	return testRounds
+end 'testOwner'
+
+function testSignals(g Count) returns Count
+	eventSignal(greenArgument(g, index: 0))
+	return 0
+end 'testSignals'

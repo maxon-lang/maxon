@@ -1,0 +1,213 @@
+// The calls of a FIFO that the machine model answers, each made by its number: mknodat, unlinkat, and openat of one, which waits for its
+// other end. The model has no files but FIFOs, in /tmp and /dev/shm. The real system and the model must give these lines alike.
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+//> mknodat: a FIFO is made: 0, and again: EEXIST
+//> mknodat: a path at an address that is not mapped: EFAULT
+//> openat: a FIFO with no reader, to write and not to wait: ENXIO
+//> openat: a FIFO with no writer, to read and not to wait, is open to read and hangs up on nobody: true, 0
+//> read: of a FIFO that no writer has opened: 0
+//> openat: a FIFO with a reader, to write and not to wait, is open to write: true
+//> read: of a FIFO whose writer has written nothing: EAGAIN
+//> read: what a writer of a FIFO wrote, and the end once it has closed, which hangs up: 8, 0, true
+//> openat: a FIFO to read and write at once does not wait: true
+//> openat: a FIFO that the open would make: true, and that must not be there: EEXIST
+//> openat: an open to read waits for a writer, whose open ends it: true, 8
+//> openat: an open to write waits for a reader, whose open ends it: true, 8
+//> openat: an open to read whose writer opened and closed before it looked again ends all the same: true, 0
+//> openat: an open that a handler with SA_RESTART broke off is made again: 1 handler, true
+//> openat: an open that a handler without SA_RESTART broke off, which leaves the FIFO no reader: 1 handler, EINTR, ENXIO
+//> unlinkat: the name of a FIFO: 0, and again: ENOENT
+//> unlinkat: a path at an address that is not mapped: EFAULT
+//> openat: a FIFO whose name is gone: ENOENT, and an open file of it goes on: 8, 8
+// with: runtime/modelcalls
+// with: runtime/looks
+// with: runtime/machinemodel
+// with: runtime/rounds
+// with: runtime/signals
+// with: runtime/threads
+
+// An address that no program has mapped.
+let unmappedAddress = 16 as Count
+
+let accessMode = 3 as Count
+
+let readAccess = 0 as Count
+
+let writeAccess = 1 as Count
+
+let bothAccess = 2 as Count
+
+let ownerMode = 384 as Count
+
+let quickly = linuxOpenNonblock or linuxOpenCloseOnExec
+
+// Past a waiting thread's record, the flags of its open.
+let flagsOffset = 64 as Count
+
+let openRecordBytes = 72 as Count
+
+function main() returns ExitCode
+	keepRuntimeSignals()
+	let path = cStringOf("/tmp/maxon-model-fifo-{__Raw.syscall0(linuxSysGetpid)}")
+	creations(path)
+	opens(path)
+	waits(path)
+	handleOnThreads(linuxSigusr1, restarts: true)
+	madeAgain(path)
+	handleOnThreads(linuxSigusr1, restarts: false)
+	broken(path)
+	removals(path)
+	freeUncounted(path)
+	return 0
+end 'main'
+
+function mknodat(path Count) returns Count
+	return __Raw.syscall4(linuxSysMknodat, arg1: atCwd(), arg2: path, arg3: linuxModeFifo or ownerMode, arg4: 0)
+end 'mknodat'
+
+function openat(path Count, flags Count) returns Count
+	return __Raw.syscall4(linuxSysOpenat, arg1: atCwd(), arg2: path, arg3: flags, arg4: 0)
+end 'openat'
+
+function unlinkat(path Count) returns Count
+	return __Raw.syscall3(linuxSysUnlinkat, arg1: atCwd(), arg2: path, arg3: 0)
+end 'unlinkat'
+
+function closeIt(fd Count)
+	if failed(__Raw.syscall1(linuxSysClose, arg1: fd)) then panic("an fd of the test's was not closed")
+end 'closeIt'
+
+function readWord(fd Count) returns Count
+	return __Raw.syscall3(linuxSysRead, arg1: fd, arg2: __Raw.frameBuffer(wordBytes), arg3: wordBytes)
+end 'readWord'
+
+function writeWord(fd Count) returns Count
+	let value = __Raw.frameBuffer(wordBytes)
+	__Raw.storeWord(value, offset: 0, value: 1)
+	return __Raw.syscall3(linuxSysWrite, arg1: fd, arg2: value, arg3: wordBytes)
+end 'writeWord'
+
+function isOpenTo(fd Count, access Count) returns bool
+	if failed(fd) then return false
+	return (__Raw.syscall3(linuxSysFcntl, arg1: fd, arg2: linuxFcntlGetFlags, arg3: 0) and accessMode) == access
+end 'isOpenTo'
+
+// polled is the events of an fd now, of those that a reader waits for.
+function polled(fd Count) returns Count
+	let entry = __Raw.frameBuffer(linuxPollFdBytes)
+	__Raw.storeWord(entry, offset: 0, value: 0)
+	__Raw.storeWord32(entry, offset: 0, value: fd)
+	__Raw.storeWord32(entry, offset: linuxPollFdEventsOffset, value: linuxPollIn)
+	let time = __Raw.frameBuffer(linuxTimespecBytes)
+	storeTimespec(time, nanos: 0)
+	if failed(__Raw.syscall5(linuxSysPpoll, arg1: entry, arg2: 1, arg3: time, arg4: 0, arg5: linuxSignalMaskBytes)) then panic("a FIFO was not polled")
+	return __Raw.loadWord32(entry, offset: linuxPollFdEventsOffset) shr 16
+end 'polled'
+
+function creations(path Count)
+	let first = mknodat(path)
+	print("mknodat: a FIFO is made: {answerName(first)}, and again: {answerName(mknodat(path))}\n")
+	print("mknodat: a path at an address that is not mapped: {answerName(mknodat(unmappedAddress))}\n")
+end 'creations'
+
+function opens(path Count)
+	print("openat: a FIFO with no reader, to write and not to wait: {answerName(openat(path, flags: writeAccess or quickly))}\n")
+	let reader = openat(path, flags: readAccess or quickly)
+	print("openat: a FIFO with no writer, to read and not to wait, is open to read and hangs up on nobody: {isOpenTo(reader, access: readAccess)}, {polled(reader)}\n")
+	print("read: of a FIFO that no writer has opened: {answerName(readWord(reader))}\n")
+	let writer = openat(path, flags: writeAccess or quickly)
+	print("openat: a FIFO with a reader, to write and not to wait, is open to write: {isOpenTo(writer, access: writeAccess)}\n")
+	print("read: of a FIFO whose writer has written nothing: {answerName(readWord(reader))}\n")
+	_ = writeWord(writer)
+	let had = readWord(reader)
+	closeIt(writer)
+	let ended = readWord(reader)
+	print("read: what a writer of a FIFO wrote, and the end once it has closed, which hangs up: {answerName(had)}, {answerName(ended)}, {polled(reader) == linuxPollHup}\n")
+	closeIt(reader)
+	let both = openat(path, flags: bothAccess or linuxOpenCloseOnExec)
+	print("openat: a FIFO to read and write at once does not wait: {isOpenTo(both, access: bothAccess)}\n")
+	closeIt(both)
+	let there = openat(path, flags: linuxOpenLock)
+	print("openat: a FIFO that the open would make: {isOpenTo(there, access: bothAccess)}, and that must not be there: {answerName(openat(path, flags: linuxOpenCreateNew))}\n")
+	closeIt(there)
+end 'opens'
+
+function opening(path Count, flags Count) returns Count
+	let record = alloc(openRecordBytes)
+	__Raw.storeWord(record, offset: waitArgumentOffset, value: path)
+	__Raw.storeWord(record, offset: flagsOffset, value: flags or linuxOpenCloseOnExec)
+	return record
+end 'opening'
+
+function waitsToOpen(context Count) returns Count
+	let record = testThreadArgument(context)
+	let path = __Raw.loadWord(record, offset: waitArgumentOffset)
+	beginWait(context)
+	endWait(context, result: openat(path, flags: __Raw.loadWord(record, offset: flagsOffset)))
+	return 0
+end 'waitsToOpen'
+
+function started(record Count) returns Count
+	return startWait(__Raw.codeAddress("waitsToOpen"), record: record)
+end 'started'
+
+function waits(path Count)
+	let toRead = opening(path, flags: readAccess)
+	_ = started(toRead)
+	let writer = openat(path, flags: writeAccess or quickly)
+	_ = writeWord(writer)
+	let reader = awaitWait(toRead)
+	print("openat: an open to read waits for a writer, whose open ends it: {isOpenTo(reader, access: readAccess)}, {answerName(readWord(reader))}\n")
+	closeIt(reader)
+	closeIt(writer)
+	free(toRead)
+	let toWrite = opening(path, flags: writeAccess)
+	_ = started(toWrite)
+	let other = openat(path, flags: readAccess or quickly)
+	let waited = awaitWait(toWrite)
+	_ = writeWord(waited)
+	print("openat: an open to write waits for a reader, whose open ends it: {isOpenTo(waited, access: writeAccess)}, {answerName(readWord(other))}\n")
+	closeIt(waited)
+	closeIt(other)
+	free(toWrite)
+	let late = opening(path, flags: readAccess)
+	_ = started(late)
+	closeIt(openat(path, flags: writeAccess or quickly))
+	let missed = awaitWait(late)
+	print("openat: an open to read whose writer opened and closed before it looked again ends all the same: {isOpenTo(missed, access: readAccess)}, {answerName(readWord(missed))}\n")
+	closeIt(missed)
+	free(late)
+end 'waits'
+
+function madeAgain(path Count)
+	let record = opening(path, flags: readAccess)
+	let thread = started(record)
+	threadSignalled(thread, signal: linuxSigusr1)
+	awaitHandled(record)
+	let writer = openat(path, flags: writeAccess or quickly)
+	let reader = awaitWait(record)
+	print("openat: an open that a handler with SA_RESTART broke off is made again: {__Raw.loadWord(record, offset: waitHandledOffset)} handler, {isOpenTo(reader, access: readAccess)}\n")
+	closeIt(reader)
+	closeIt(writer)
+	free(record)
+end 'madeAgain'
+
+function broken(path Count)
+	let record = opening(path, flags: readAccess)
+	let thread = started(record)
+	threadSignalled(thread, signal: linuxSigusr1)
+	let result = awaitWait(record)
+	print("openat: an open that a handler without SA_RESTART broke off, which leaves the FIFO no reader: {__Raw.loadWord(record, offset: waitHandledOffset)} handler, {answerName(result)}, {answerName(openat(path, flags: writeAccess or quickly))}\n")
+	free(record)
+end 'broken'
+
+function removals(path Count)
+	let both = openat(path, flags: bothAccess or quickly)
+	let gone = unlinkat(path)
+	print("unlinkat: the name of a FIFO: {answerName(gone)}, and again: {answerName(unlinkat(path))}\n")
+	print("unlinkat: a path at an address that is not mapped: {answerName(unlinkat(unmappedAddress))}\n")
+	let missing = openat(path, flags: readAccess or quickly)
+	let written = writeWord(both)
+	print("openat: a FIFO whose name is gone: {answerName(missing)}, and an open file of it goes on: {answerName(written)}, {answerName(readWord(both))}\n")
+	closeIt(both)
+end 'removals'

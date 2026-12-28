@@ -1,0 +1,168 @@
+// FIFOs, and as much of names as they need: a path of one name in /tmp or in /dev/shm, which are empty as the run starts and hold nothing but
+// the FIFOs that mknodat makes there. Any other path is a gap. The tree of files takes the place of Fifos and of fifoMayBe: what an open of a
+// FIFO does once its object is known is Machine.fifoOpened, whoever finds the object.
+
+let fifoDirectories = ["/tmp/", "/dev/shm/"]
+
+// longestName is the most bytes of a name in a directory (NAME_MAX).
+let longestName = 255 as Count
+
+// Fifo is a FIFO by its path.
+type Fifo
+	var path as String
+	var pipe as ObjectIndex
+
+	static function make(consumes path String, pipe ObjectIndex) returns Fifo
+		return Fifo{path: path, pipe: pipe}
+	end 'make'
+end 'Fifo'
+
+typealias FifoList = Array with Fifo
+
+// Fifos are the FIFOs that a path names now. One whose name is gone lives on in its open files.
+type Fifos
+	var list as FifoList
+
+	static function none() returns Fifos
+		return Fifos{list: FifoList.create(0)}
+	end 'none'
+
+	function at(path String) returns Option with ObjectIndex
+		for fifo in list 'fifos'
+			if fifo.path == path then return Option.some(fifo.pipe)
+		end 'fifos'
+		return Option.none
+	end 'at'
+
+	// removed takes a path off, and is whether it named one.
+	function removed(mutates self, path String) returns bool
+		for at in 0 upto list.count() 'fifos'
+			if table.itemAt(list, at: at).path != path then continue 'fifos'
+			_ = try list.remove(at) otherwise panic("model: a FIFO that is out of its place")
+			return true
+		end 'fifos'
+		return false
+	end 'removed'
+end 'Fifos'
+
+// fifoMayBe is whether a path is of one name in a directory that FIFOs are made in.
+function fifoMayBe(path String) returns bool
+	for directory in fifoDirectories 'directories'
+		let name = try path.cutPrefix(directory) otherwise continue 'directories'
+		return name != "" and name != "." and name != ".." and not name.contains("/") and name.toByteArray().count() <= longestName
+	end 'directories'
+	return false
+end 'fifoMayBe'
+
+extension Machine
+	// mknodatCall is mknodat(directory, path, mode, device) of a FIFO.
+	function mknodatCall(mutates self, args Words) returns SyscallOutcome
+		return match consumes pathAt(memory, address: argumentAt(args, at: 1)) 'path'
+			refused(outcome) gives outcome
+			path(path) gives self.fifoMade(path, mode: argumentAt(args, at: 2) and intArgumentMask)
+		end 'path'
+	end 'mknodatCall'
+
+	function fifoMade(mutates self, consumes path String, mode Count) returns SyscallOutcome
+		if (mode and linuxModeTypeMask) != linuxModeFifo or not fifoMayBe(path) then return gapOf(GapKind.files, what: "mknodat of {path} with the mode {mode:x}")
+		if system.fifos.at(path).isSome() then return failure(linuxEexist)
+		if (mode and ownerReadWriteMode) != ownerReadWriteMode then return gapOf(GapKind.files, what: "mknodat of {path}, which its owner may not both read and write")
+		let pipe = system.files.made(Pipe.ofName())
+		system.fifos.list.push(Fifo.make(path, pipe: pipe))
+		return SyscallOutcome.returned(0)
+	end 'fifoMade'
+
+	// unlinkatCall is unlinkat(directory, path, flags) of a FIFO.
+	function unlinkatCall(mutates self, args Words) returns SyscallOutcome
+		return match consumes pathAt(memory, address: argumentAt(args, at: 1)) 'path'
+			refused(outcome) gives outcome
+			path(path) gives self.fifoUnnamed(path, flags: argumentAt(args, at: 2) and intArgumentMask)
+		end 'path'
+	end 'unlinkatCall'
+
+	function fifoUnnamed(mutates self, path String, flags Count) returns SyscallOutcome
+		if flags != 0 or not fifoMayBe(path) then return gapOf(GapKind.files, what: "unlinkat of {path} with the flags {flags:x}")
+		return SyscallOutcome.returned(0) if system.fifos.removed(path) else failure(linuxEnoent)
+	end 'fifoUnnamed'
+
+	// namedOpened is openat of a path that a FIFO may have (fifoMayBe).
+	function namedOpened(mutates self, path String, flags Count) returns SyscallOutcome
+		let pipe = system.fifos.at(path)
+		let creates = (flags and linuxOpenCreate) != 0
+		if not pipe.isSome() then return gapOf(GapKind.files, what: "openat of {path}, which it makes") if creates else failure(linuxEnoent)
+		if creates and (flags and linuxOpenExclusive) != 0 then return failure(linuxEexist)
+		let access = flags and accessModeMask
+		if (flags and not (accessModeMask or linuxOpenNonblock or linuxOpenCloseOnExec or linuxOpenLargeFile or linuxOpenCreate or linuxOpenTruncate)) != 0 or access == accessModeMask then return gapOf(GapKind.unmodelled, what: "openat of a FIFO with the flags {flags:x}")
+		return self.fifoOpened(pipe.unwrap(), path: path, access: access, flags: flags)
+	end 'namedOpened'
+
+	// fifoOpened is the open of a FIFO, as fs/pipe.c's fifo_open: one for reading waits for a writer and one for writing for a reader, but
+	// that with O_NONBLOCK the first goes on, and hangs up only once a writer has come and gone, and the second fails with ENXIO. One for both
+	// never waits. One that waits is there for those who open the other end.
+	function fifoOpened(mutates self, at ObjectIndex, path String, access Count, flags Count) returns SyscallOutcome
+		let reserved = self.numberReserved()
+		if not reserved.isSome() then return failure(linuxEmfile)
+		let number = reserved.unwrap()
+		let waits = (flags and linuxOpenNonblock) == 0
+		var pipe = system.files.pipeTaken(at)
+		if access == linuxAccessWriteOnly and not waits and pipe.readers == 0 'noReader'
+			system.files.put(at, object: pipe)
+			process.fds.free(number)
+			return failure(linuxEnxio)
+		end 'noReader'
+		let isFirst = pipe.opened(access)
+		let isAlone = pipe.readers == 0 or pipe.writers == 0
+		let others = pipe.writerOpenings if access == linuxAccessReadOnly else pipe.readerOpenings
+		system.files.put(at, object: pipe)
+		let file = system.files.open(at, access: access, flags: flags)
+		system.files.keeps(file, flags: linuxOpenLargeFile, writersBefore: others if isAlone and not waits else 0)
+		if access != linuxAccessWriteOnly then memory.races.adds(channelPoint(at, part: ChannelPart.readerOpened))
+		if access != linuxAccessReadOnly then memory.races.adds(channelPoint(at, part: ChannelPart.writerOpened))
+		// wake_up_partner wakes the queue of the readers alone, whichever end was opened.
+		if isFirst then system.files.woke(at, events: linuxEpollIn)
+		if not isAlone or not waits 'opened'
+			if not isAlone then self.partnerMet(at, access: access)
+			self.numberGiven(number, file: file, flags: flags)
+			return SyscallOutcome.returned(number)
+		end 'opened'
+		system.files.setBegun(file, begun: false)
+		let watched = Watched.make(SystemCall.openat, files: [NumberedFile.make(number, file: file)] as NumberedFiles, text: "the FIFO {path} to be opened at its other end", timedOut: Option.none, midway: Midway.opening(number, others: others))
+		return remadeWait(watched, deadline: Deadline.none)
+	end 'fifoOpened'
+
+	// partnerMet is what the open of a FIFO orders for its thread: the opens at the other end.
+	function partnerMet(mutates self, at ObjectIndex, access Count)
+		memory.races.takes(channelPoint(at, part: ChannelPart.writerOpened if access == linuxAccessReadOnly else ChannelPart.readerOpened))
+	end 'partnerMet'
+
+	// openingMet ends the wait of the open of a FIFO that is to have the number, where the other end was opened since it began, though it be
+	// closed again by now (wait_for_partner), and is whether it did.
+	function openingMet(mutates self, file OpenFileIndex, number Count, others Count, flags Count) returns bool
+		let at = system.files.objectOf(file)
+		let access = system.files.file(file).access
+		let pipe = system.files.pipeTaken(at)
+		let now = pipe.writerOpenings if access == linuxAccessReadOnly else pipe.readerOpenings
+		system.files.put(at, object: pipe)
+		if now == others then return false
+		self.partnerMet(at, access: access)
+		system.files.setBegun(file, begun: true)
+		self.numberGiven(number, file: file, flags: flags)
+		return true
+	end 'openingMet'
+
+	// openingAgain is the open of a FIFO that waits, made again.
+	function openingAgain(mutates self, number Count, others Count, flags Count) returns SyscallOutcome
+		if self.openingMet(thread.heldFile(number).unwrap(), number: number, others: others, flags: flags) then return SyscallOutcome.returned(number)
+		return SyscallOutcome.blocked(thread.waitCopy())
+	end 'openingAgain'
+
+	// openingBroken is the open of a FIFO whose wait a signal broke off: the number where the other end was opened all the same, and none where
+	// it was not, which gives the number and the file up.
+	function openingBroken(mutates self, wait Wait, number Count, others Count) returns Option with Count
+		let file = wait.on.file(number).unwrap()
+		if self.openingMet(file, number: number, others: others, flags: thread.regs.word(syscallArg(openFlagsArg))) then return Option.some(number)
+		process.fds.free(number)
+		_ = self.letsGo(file)
+		return Option.none
+	end 'openingBroken'
+end 'Machine'

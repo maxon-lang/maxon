@@ -32,15 +32,21 @@ enum Direction
 	end 'wanted'
 end 'Direction'
 
-// OpenFile is an open file: its object, its access mode, its status flags, and how many descriptors and calls that wait refer to it.
+// OpenFile is an open file: its object, its access mode, its status flags, those of them that it was opened with and that nothing
+// changes (kept), how many descriptors and calls that wait refer to it; and, of a FIFO, how many openings for writing there had been where
+// it was opened for reading with no writer there, till the next of which it does not hang up (Pipe), 0 of any other file, and whether its
+// open is over, which it is not while it waits for the other end.
 type OpenFile
 	var object as ObjectIndex
 	var access as Count
 	var flags as Count
+	var kept as Count
 	var references as Count
+	var writersBefore as Count
+	var begun as bool
 
 	static function make(object ObjectIndex, access Count, flags Count) returns OpenFile
-		return OpenFile{object: object, access: access, flags: flags and settableFlags, references: 1}
+		return OpenFile{object: object, access: access, flags: flags and settableFlags, kept: 0, references: 1, writersBefore: 0, begun: true}
 	end 'make'
 
 	function allows(direction Direction) returns bool
@@ -57,8 +63,17 @@ type OpenFile
 
 	// status is what F_GETFL gives.
 	function status() returns Count
-		return access or flags
+		return access or flags or kept
 	end 'status'
+
+	// heard are those of the events of its object that the open file's watchers are told of: one that only writes is not on the wait queue
+	// that data wakes, nor one that only reads on that of the room, and an error or a hang-up goes to both queues.
+	function heard(events Count) returns Count
+		var deaf = 0 as Count
+		if not self.allows(Direction.reads) then deaf = deaf or linuxEpollIn or linuxEpollRdhup
+		if not self.allows(Direction.writes) then deaf = deaf or linuxEpollOut
+		return events and not deaf
+	end 'heard'
 end 'OpenFile'
 
 typealias OpenFileList = Array with OpenFile
@@ -77,37 +92,70 @@ end 'FileStatus'
 // CutGrain is how many bytes lie between two places at which a transfer may be cut.
 typealias CutGrain = int(1 to 4096)
 
-// Cuts are the places inside the bytes of a transfer at which it may be cut short, past each grain of them but the last: a transfer
-// moves at least one grain, and one of no place is whole.
+// Cuts are the places inside the bytes of a transfer at which it may be cut short: past each grain of them but the last (grains), and past
+// the first ahead bytes with each count of grains after them, where there are such (aheads). A transfer of no place is whole.
 type Cuts
-	var places as Count
+	var grains as Count
+	var aheads as Count
+	var ahead as Count
 	var grain as CutGrain
 
 	static function none() returns Cuts
-		return Cuts{places: 0, grain: 1}
+		return Cuts{grains: 0, aheads: 0, ahead: 0, grain: 1}
 	end 'none'
 
 	static function of(bytes Count, grain CutGrain) returns Cuts
-		return Cuts{places: 0 if bytes == 0 else (bytes - 1) / grain, grain: grain}
+		return Cuts{grains: 0 if bytes == 0 else (bytes - 1) / grain, aheads: 0, ahead: 0, grain: grain}
 	end 'of'
+
+	// withAhead are the cuts of bytes of which the first ahead, those past the whole grains, may go before the grains.
+	static function withAhead(bytes Count, ahead Count, grain CutGrain) returns Cuts
+		var cuts = Cuts.of(bytes, grain: grain)
+		cuts.ahead = ahead
+		cuts.aheads = (try bytes - ahead otherwise panic("model: more bytes go ahead than a transfer has")) / grain
+		return cuts
+	end 'withAhead'
+
+	function places() returns Count
+		return ir.wrapAdd(grains, b: aheads)
+	end 'places'
 
 	// bytesAt is how many bytes come before a place, counted from 1.
 	function bytesAt(place Count) returns Count
-		return ir.wrapMul(place, b: grain as Count)
+		if place <= grains then return ir.wrapMul(place, b: grain as Count)
+		return ir.wrapAdd(ahead, b: ir.wrapMul(place - grains - 1, b: grain as Count))
 	end 'bytesAt'
 end 'Cuts'
 
+// Request is what a read or a write asks to move: where the bytes go or come from, how many there are, and whether the call has waited, so
+// that what it asked for before the wait is moved already.
+type Request
+	var address as Count
+	var bytes as Count
+	var waited as bool
+
+	static function make(address Count, bytes Count, waited bool = false) returns Request
+		return Request{address: address, bytes: bytes, waited: waited}
+	end 'make'
+end 'Request'
+
 // Transfer is what a read or a write of an object came to: its answer, with the events that it made (EPOLLIN, EPOLLOUT); the answer of
-// a call that changed nothing; or nothing to read or no room to write, for which the call waits or fails with EAGAIN by the open file.
+// a call that changed nothing; nothing to read or no room to write, for which the call waits or fails with EAGAIN by the open file; a part
+// of its bytes, with the events of that, where the rest has to wait; or, past the bytes that it moved, that nobody can read them any more,
+// for which the kernel sends SIGPIPE.
 union Transfer
 	done(value Count, events Count)
 	refused(outcome SyscallOutcome)
 	nothing
+	partly(moved Count, events Count)
+	unread(moved Count)
 
 	function isDone() returns bool
 		return match self 'transfer'
 			done gives true
 			refused or
+			partly or
+			unread or
 			nothing gives false
 		end 'transfer'
 	end 'isDone'
@@ -115,7 +163,9 @@ union Transfer
 	function events() returns Count
 		return match self 'transfer'
 			done(_, events) gives events
+			partly(_, events) gives events
 			refused or
+			unread or
 			nothing gives 0
 		end 'transfer'
 	end 'events'
@@ -125,21 +175,25 @@ end 'Transfer'
 // OpenFiles has every event queue that watches the object take them (woke).
 interface FileObject
 	// read and write are those of an open file of the object, which its access mode allows.
-	function read(mutates self, mutates file OpenFile, mutates memory Memory, args Words) returns Transfer
-	function write(mutates self, mutates file OpenFile, mutates memory Memory, args Words) returns Transfer
+	function read(mutates self, mutates file OpenFile, mutates memory Memory, request Request) returns Transfer
+	function write(mutates self, mutates file OpenFile, mutates memory Memory, request Request) returns Transfer
 	// cuts are where Linux may cut a transfer of the object that asks for a number of bytes, though it had more to move or room for it.
 	function cuts(direction Direction, asked Count) returns Cuts
 	// ready is the events that an open file of the object is ready for now.
 	function ready(file OpenFile) returns Count
-	// watchPoint is what a report of the object, which stands at the place given, hands over to the thread that gets it, none for a
-	// kind that the model's event queues do not watch.
-	function watchPoint(at ObjectIndex) returns Option with Point
+	// watchPoints are what a report of events of the object, which stands at the place given, hands over to the thread that gets it, none
+	// for a kind that the model's event queues and polls do not watch.
+	function watchPoints(at ObjectIndex, events Count) returns Option with Points
+	// closePoints are what the last close of an open file of the object hands over.
+	function closePoints(at ObjectIndex, file OpenFile) returns Points
 	// expiry is the model time at which the clock alone next makes the object ready, none where it does not.
 	function expiry(files OpenFiles) returns Deadline
 	// clockReached is what the clock, which has reached the model time now, does to the object, and the events that it made.
 	function clockReached(mutates self, now Count) returns Count
-	// status is what fstat gives, none for a kind it is a gap of.
-	function status() returns Option with FileStatus
+	// status is what fstat gives of the object at the place given, none for a kind it is a gap of.
+	function status(at ObjectIndex) returns Option with FileStatus
+	// unread is how many bytes the object holds that no read has taken (FIONREAD), none for a kind it is a gap of.
+	function unread() returns Option with Count
 	// closed is the last close of an open file of the object, and the events that it makes for those who watch its others.
 	function closed(mutates self, file OpenFile) returns Count
 	// heldBytes is what the object has taken of the host since it was made.
@@ -151,6 +205,15 @@ extension FileObject
 	function cuts(direction Direction, asked Count) returns Cuts
 		return Cuts.none()
 	end 'cuts'
+
+	// A close hands nothing over where its kind has no other end to hang up on.
+	function closePoints(at ObjectIndex, file OpenFile) returns Points
+		return Points.create(0)
+	end 'closePoints'
+
+	function unread() returns Option with Count
+		return Option.none
+	end 'unread'
 end 'FileObject'
 
 // AbsentObject stands in the place of an object that is out of it (OpenFiles.taken), which nothing reaches there.
@@ -159,11 +222,11 @@ type AbsentObject implements FileObject
 		return AbsentObject{}
 	end 'new'
 
-	function read(mutates self, mutates file OpenFile, mutates memory Memory, args Words) returns Transfer
+	function read(mutates self, mutates file OpenFile, mutates memory Memory, request Request) returns Transfer
 		panic("model: a read of an object that is out of its place")
 	end 'read'
 
-	function write(mutates self, mutates file OpenFile, mutates memory Memory, args Words) returns Transfer
+	function write(mutates self, mutates file OpenFile, mutates memory Memory, request Request) returns Transfer
 		panic("model: a write of an object that is out of its place")
 	end 'write'
 
@@ -175,9 +238,13 @@ type AbsentObject implements FileObject
 		panic("model: what an object that is out of its place is ready for")
 	end 'ready'
 
-	function watchPoint(at ObjectIndex) returns Option with Point
-		panic("model: the point of an object that is out of its place")
-	end 'watchPoint'
+	function watchPoints(at ObjectIndex, events Count) returns Option with Points
+		panic("model: the points of an object that is out of its place")
+	end 'watchPoints'
+
+	function closePoints(at ObjectIndex, file OpenFile) returns Points
+		panic("model: the points of a close of an object that is out of its place")
+	end 'closePoints'
 
 	function expiry(files OpenFiles) returns Deadline
 		panic("model: the expiry of an object that is out of its place")
@@ -187,9 +254,13 @@ type AbsentObject implements FileObject
 		panic("model: the clock moves an object that is out of its place")
 	end 'clockReached'
 
-	function status() returns Option with FileStatus
+	function status(at ObjectIndex) returns Option with FileStatus
 		panic("model: the status of an object that is out of its place")
 	end 'status'
+
+	function unread() returns Option with Count
+		panic("model: the unread bytes of an object that is out of its place")
+	end 'unread'
 
 	function closed(mutates self, file OpenFile) returns Count
 		panic("model: a close of an object that is out of its place")
@@ -200,13 +271,42 @@ type AbsentObject implements FileObject
 	end 'heldBytes'
 end 'AbsentObject'
 
-// PlacedObject is an object in its place, with the event queues, by their places, that were asked to watch an open file of it.
+// Wakes are how often something has happened to an object: how often it got something to read, how often room to write, and how often an
+// end of it went. A poll that waits knows by them whether a file that it began with woke it (Machine.ppollCall).
+type Wakes
+	var readable as Count
+	var writable as Count
+	var ended as Count
+
+	static function none() returns Wakes
+		return Wakes{readable: 0, writable: 0, ended: 0}
+	end 'none'
+
+	function took(mutates self, events Count)
+		if (events and (linuxEpollIn or linuxEpollRdhup)) != 0 then readable = table.successor(readable)
+		if (events and linuxEpollOut) != 0 then writable = table.successor(writable)
+		if (events and (linuxEpollErr or linuxEpollHup)) != 0 then ended = table.successor(ended)
+	end 'took'
+
+	// of is how many of them were of some events.
+	function of(events Count) returns Count
+		var count = 0 as Count
+		if (events and (linuxEpollIn or linuxEpollRdhup)) != 0 then count = ir.wrapAdd(count, b: readable)
+		if (events and linuxEpollOut) != 0 then count = ir.wrapAdd(count, b: writable)
+		if (events and (linuxEpollErr or linuxEpollHup)) != 0 then count = ir.wrapAdd(count, b: ended)
+		return count
+	end 'of'
+end 'Wakes'
+
+// PlacedObject is an object in its place, with the event queues, by their places, that were asked to watch an open file of it, and its
+// wakes.
 type PlacedObject
 	var object as FileObject
 	var watchers as ObjectIndexes
+	var wakes as Wakes
 
 	static function make(consumes object FileObject) returns PlacedObject
-		return PlacedObject{object: object, watchers: ObjectIndexes.create(0)}
+		return PlacedObject{object: object, watchers: ObjectIndexes.create(0), wakes: Wakes.none()}
 	end 'make'
 end 'PlacedObject'
 
@@ -256,6 +356,25 @@ type OpenFiles
 		files.get(slot).flags = flags and settableFlags
 	end 'setFlags'
 
+	// keeps gives a FIFO's open file what stands in it from its opening on: the flags that nothing changes, and writersBefore.
+	function keeps(mutates self, at OpenFileIndex, flags Count, writersBefore Count)
+		let slot = at as ElementIndex
+		if slot >= files.count() then panic("model: the open file {at}, which the run has not made")
+		files.get(slot).kept = flags
+		files.get(slot).writersBefore = writersBefore
+	end 'keeps'
+
+	function setBegun(mutates self, at OpenFileIndex, begun bool)
+		let slot = at as ElementIndex
+		if slot >= files.count() then panic("model: the open file {at}, which the run has not made")
+		files.get(slot).begun = begun
+	end 'setBegun'
+
+	// wakesOf is how often an open file's own watchers were told of some events.
+	function wakesOf(at OpenFileIndex, events Count) returns Count
+		return table.itemAt(objects, at: self.objectOf(at) as Count).wakes.of(self.file(at).heard(events))
+	end 'wakesOf'
+
 	// refer counts one more reference to an open file.
 	function refer(mutates self, at OpenFileIndex)
 		let slot = at as ElementIndex
@@ -286,7 +405,7 @@ type OpenFiles
 
 	// transfer is a read or a write of an open file, which refuses one that its access mode does not allow, as Linux does before its
 	// object's own.
-	function transfer(mutates self, direction Direction, at OpenFileIndex, mutates memory Memory, args Words) returns Transfer
+	function transfer(mutates self, direction Direction, at OpenFileIndex, mutates memory Memory, request Request) returns Transfer
 		if not self.file(at).allows(direction) then return Transfer.refused(failure(linuxEbadf))
 		let object = self.objectOf(at)
 		let slot = at as ElementIndex
@@ -294,8 +413,8 @@ type OpenFiles
 		if slot >= files.count() or place >= objects.count() then panic("model: a transfer of an object that the run has not made")
 		let before = self.object(object).heldBytes()
 		let transfer = match direction 'direction'
-			reads gives objects.get(place).object.read(files.get(slot), memory: memory, args: args)
-			writes gives objects.get(place).object.write(files.get(slot), memory: memory, args: args)
+			reads gives objects.get(place).object.read(files.get(slot), memory: memory, request: request)
+			writes gives objects.get(place).object.write(files.get(slot), memory: memory, request: request)
 		end 'direction'
 		self.changed(object, before: before, events: transfer.events())
 		return transfer

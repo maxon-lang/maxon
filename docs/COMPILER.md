@@ -9032,7 +9032,7 @@ same routines and the same image.
 - **The system calls.** `maxon-bin/model/syscalls.tsv` has a row for each system call that the runtime names (each `linuxSys`
   row of `abi.tsv`), and its header says what each column holds: the part of the model that answers the call, what a signal does
   to its wait, what a wait of it may answer by itself, whether a transfer of it may be short, when it empties the store buffer of
-  its thread, the case that holds the row (in the directory `calls` of `tests/runtime/model/`, whose cases say what a run in turn gives,
+  its thread, when it only asks whether an fd is open ("The oracle of fds", below), the case that holds the row (in the directory `calls` of `tests/runtime/model/`, whose cases say what a run in turn gives,
   as the corpus runs them: under a search a wait may end by itself, as Linux may end it), and the source of what the row
   says of Linux.
   `tools/gen/syscalls` writes `syscalls_gen.maxon` from it: the calls, a function for each column that the model reads, and
@@ -9107,7 +9107,17 @@ same routines and the same image.
     let go of it first, and then the object's own close runs, as in Linux's `__fput`.
   - An object is a value of the interface `FileObject`, which says what a read, a write, the places where one may be cut short, the
     readiness, the next expiry, `fstat` and the last close of its kind are. `OpenFiles` calls it, counts what it holds of the host, and has the event queues told of what happened
-    to it. The two ends of a pipe are two open files of one object, by their access modes.
+    to it. The two ends of a pipe are two open files of one object, by their access modes. An event goes to the queues that watch an open file
+    whose access mode hears it: that bytes came to those that may read, that room came to those that may write, and a hang-up or an error to
+    all.
+  - **Pipes and FIFOs** (`pipes.maxon`, `fifos.maxon`) are Linux's `fs/pipe.c`: 16 slots of a page of 4,096 bytes, where a write goes to whole
+    pages, but for the bytes past them, which go to the last page first where they fit there; so a pipe is full by its slots and not by its
+    bytes. A write that has moved a part and waits keeps the count, which is its answer where a signal or the last reader's close ends it. A
+    write that nobody reads fails with `EPIPE` and sends its thread `SIGPIPE`. Waiting reads, and waiting writes, go on in the order in which
+    they began to wait. An open of a FIFO takes its number, then waits for one of the other end, and goes on though that one be closed again
+    by then; with `O_NONBLOCK` one to write fails with `ENXIO` where nobody reads. The names are as many as a FIFO needs: one name in `/tmp` or
+    `/dev/shm`, which hold nothing but the FIFOs that `mknodat` made. Any other path of a file is a gap of `files`; a pipe of packets
+    (`O_DIRECT`) and one of notifications are gaps of `unmodelled`.
   - **To add a kind of object**, write a file with a type that implements `FileObject`, the functions of the calls that make one
     (`Machine.opening`) and those of the calls that only this kind answers, which take the object out of its place, recover it by a cast
     and put it back (`OpenFiles.taken`, as `timerTaken` does). No list names the kinds, so nothing else changes.
@@ -9115,6 +9125,11 @@ same routines and the same image.
     what it waits for. Such a wait names the open files that it began with (`Watched`), and the call finds them there and not in the
     process's table when it is made again: a thread that closes the number, or opens another file under it, changes nothing for the call.
     What ends a wait gives the files back, and its caller lets go of them.
+  - **A poll** (`ppoll`, `polls.maxon`) is the one call that looks its numbers up anew at each look, as Linux's `do_poll` does. The files that
+    its first look found wake it, and it holds them to its end; so it does not see the close of a number until one of them wakes it, and then
+    reports `POLLNVAL`. It looks once more at its timeout, and before it says that a signal broke it off. Its mask of signals stands from its
+    start until it returns or the handler of the signal is entered. A poll of an event queue or a standard stream is a gap of `files`, since the model
+    does not wake a poll for one.
 - **Threads and time.** The model runs one thread at a time (`threads.maxon`), and the scheduler (`scheduler.maxon`) says which
   runs on at each switch point: an operation that orders memory between threads, a system call, a switch of stacks, the
   start of a thread and the kernel's tick, at which a thread that has run 4 ms of its own steps since its slice began, less up
@@ -9147,8 +9162,8 @@ same routines and the same image.
   steps, and where every thread waits it
   moves to the earliest deadline, or, with none and no signal to deliver, the run ends as the oracle `hang`. The deadlines are
   one set: a futex wait's timeout, a sleep's end, an `epoll_wait`'s timeout and the next expiry of a timerfd that a wait
-  watches. The fds of a process are the standard streams (`standardstreams.maxon`) and the eventfds, timerfds and event queues it makes,
-  numbered from the lowest free one: `read`, `write`, `close`, `fcntl` and `fstat` of an fd the model made are answered, and of
+  watches. The fds of a process are the standard streams (`standardstreams.maxon`) and the pipes, FIFOs, eventfds, timerfds and event queues it
+  makes, numbered from the lowest free one: `read`, `write`, `close`, `fcntl`, `dup3` and `fstat` of an fd the model made are answered, and of
   any other are a gap of `files`. An eventfd's counter (`eventcounter.maxon`), a timerfd's expirations on the model's clock
   (`timerfd.maxon`) and an event queue's ready list, level-triggered, edge-triggered or one-shot, as Linux's `ep_poll_callback` keeps it
   (`eventqueue.maxon`), are the objects of their open files; a thread that reads or waits for one that is not ready waits, and a call that
@@ -9177,12 +9192,13 @@ same routines and the same image.
     and the object says where (`FileObject.cuts`). A read of standard input, a pipe, may give any part of what is there; a write of standard
     output or error, pipes too, above the 4,096 bytes that a pipe takes whole (`PIPE_BUF`) may be cut at each 4,096; `getrandom` above the 256
     that it always gives whole, at each 64, where Linux 5.4 looks for a signal (6.12, which the model is in all else, looks at each 4,096).
-    The 8 bytes of an eventfd and a timerfd always move whole. A cut of a pipe's write that is left out: into a pipe that is not empty Linux
-    first puts the bytes past the write's whole pages, and may stop after those and whole pages too, but the model does not know what the
-    pipe's reader has left in it.
+    Where the bytes of the write before may still be in the pipe, the first cut is where this one's fill up the last page of those, and the
+    next ones are each 4,096 after it. The 8 bytes of an eventfd and a timerfd always move whole, and so does what a pipe of the program's own
+    has or takes: there the model has the other end, and a transfer is as short as that makes it.
   - **What a signal breaks off** needs no knob. A timed futex wait that goes on after a signal with no handler reads its word again and
     fails with `EAGAIN` where the word changed. A sleep fails with `EINTR` where the signal is pending before the last instant its timer
-    may fire at, a thread's timer slack of 50 µs past its end, so one of no time too.
+    may fire at, a thread's timer slack of 50 µs past its end, so one of no time too. A write of a pipe that has moved a part gives the count of
+    it, whatever the signal's action says. A poll that lets a pending signal through fails with `EINTR`, where it finds nothing, though its time be 0.
 - **The store buffers** (`storebuffer.maxon`). The model's x64 is x86-TSO: a store sits in the buffer of its processor before the other
   processors see it, so a thread may store a word, load another and see the old value there while the thread that stored that one sees
   the old value of the first. A `__Raw.storeRelease` is a plain `mov` on x64 and is what the model holds so; what publishes a word and then
@@ -9236,9 +9252,11 @@ same routines and the same image.
   inside a routine or the other intrinsic code, which hold it to the next boundary, that which `rt.fault` lets through with its
   `rt_sigprocmask` too; the search's signal delay holds one sent to
   another thread that many of its own steps more. A wait the signal breaks ends as Linux's: made again under `SA_RESTART` (a futex
-  wait without a timeout, a read of an eventfd or a timerfd) or where no handler runs, `EINTR` otherwise; `epoll_wait` always
-  fails with `EINTR`, and a sleep or a futex wait with a timeout fails with `EINTR` after a handler and waits on to its deadline
-  after none. A handled signal gets the x86-64 frame of the kernel's `rt_sigframe` (`sigframe.maxon`, every offset a row of
+  wait without a timeout, a read of an eventfd, a timerfd or a pipe, a write of a pipe that has moved nothing, an open of a FIFO) or where no
+  handler runs, `EINTR` otherwise; `epoll_wait` always
+  fails with `EINTR`, a `ppoll` does after a handler whatever `SA_RESTART` says and is made again after none, and a sleep or a futex wait with a
+  timeout fails with `EINTR` after a handler and waits on to its deadline
+  after none. A pending signal that the thread's action ignores is passed over, and the next one that it takes settles the call. A handled signal gets the x86-64 frame of the kernel's `rt_sigframe` (`sigframe.maxon`, every offset a row of
   `abi.tsv`): the restorer, the ucontext with the stopped registers, mask and alternate stack, the FXSAVE and XSAVE state, and
   the siginfo, on the alternate stack under `SA_ONSTACK` or below the red zone. Every frame takes the room of the largest that x86-64
   gives without AMX, that of a processor with AVX-512 (`roomiestXstateBytes`), so signals that come in one atop another overflow a signal
@@ -9255,7 +9273,7 @@ same routines and the same image.
   the stubs are written from.
 - **How a run ends.** `ModelEnd` is `exited` with its code; `signal`, a signal whose default action ended the process; `gap`,
   where the program met what the model has no meaning for; or `found`, what an oracle found (`hang`, `readyOwed`, `timerOwed`, `runTwice`,
-  `livelock`, `probe`, `stopOwed`, `holdTrue`, `rawRace`, `stackEnd`, `runtimeState`: see "The oracles"). A `livelock` is the run that took the steps it was given and was not over: the steps
+  `livelock`, `probe`, `stopOwed`, `holdTrue`, `rawRace`, `badDescriptor`, `stackEnd`, `runtimeState`: see "The oracles"). A `livelock` is the run that took the steps it was given and was not over: the steps
   are 4 times the `steps` of the test's `// model-harness:` line, and `model.stepBound`, 4,000,000,000, for a test that states
   none; it names the function the run was in and where in it (the block of a function, the step of a routine, 0 in an
   intrinsic). A signal and a gap name the function they ended in. `ModelOutcome` carries the end, the bytes the process
@@ -9407,6 +9425,10 @@ same routines and the same image.
   | `clone` | the first step of the thread it makes |
   | a futex wake | the return of each wait that it ends, and of no other: not one that ends by its timeout, by a signal, spuriously or because the word differs |
   | a write of an eventfd | a read that takes its count, and an event queue's report of the fd |
+  | a write of a pipe | a read that finds bytes in it, and an event queue's or a poll's report of them |
+  | a read of a pipe | a write that waited for its room, and an event queue's or a poll's report of the room |
+  | the close of a pipe's end | a read that finds no writer or a write that finds no reader, and a report of the hang-up or the error |
+  | an open of a FIFO at one end | the return of an open at the other |
   | `timerfd_settime` | a read of the expirations, and an event queue's report of the fd |
   | an `epoll_ctl` that adds or changes an fd | a report of that fd by the queue |
   | each call that sends a signal, the signal pending already or not | the start of its handler |
@@ -9434,6 +9456,22 @@ same routines and the same image.
   green thread's, a heap's, the central record's stacks and an arena's), by its symbol, or as part of a stack or of the page heap; and
   each access by its class, whether it reads or writes, its width, the thread, the system call that made it, and its function and place
   in the source, through each call that inlining removed.
+- **The oracle of fds.** `badDescriptor` (`numbers.maxon`) finds a call that names an fd by a number that may be another file's by then. To the
+  race oracle's clocks the number is a word: the open that gives it and the close that frees it write it, and each call that names it reads it.
+
+  | What is found | Its report |
+  |---|---|
+  | a call and a close, or a call and the open, of a number that nothing orders | `nothing orders two calls on the fd <n>: <the first>, and then <the second>` |
+  | a call on a number that is closed, by the thread that closed it too | `the fd <n> is closed, by <the close>, as <the call> names it` |
+
+  Each call is said by its name, its function and place, and its thread. An open begins the number's history anew, since the kernel orders the
+  close before the open that gives the number again, so a call on a number that another open took meanwhile is one that nothing orders after that open.
+  A call that waits goes on with the file that it began with, but the close of the number while it waits is found: the call may as well have begun after it.
+
+  **What is not found.** A call that only asks whether a number is open, as the column `asks` of its row says: `fcntl` with `F_GETFD`, and
+  `ppoll`, which reports a closed number. It is still held to come after the number's open. A call on a closed number that follows such an
+  answer in the same order is no finding, so a test may look at `EBADF` once it has asked. A standard stream has no open. A finding is never a gap and no
+  directive excuses it.
 - **The report of a finding.** After an oracle's finding (but `probe`'s) the model sends the process `SIGQUIT`, as `kill -QUIT`
   does, and runs it on under the same schedule, unprobed, for at most 20,000,000 steps, so that the runtime writes its own dump.
   The thread the finding stood still never stops, so the model first clears the test hold `testHoldFreeze`, whose freeze waits until
@@ -11134,7 +11172,8 @@ so the code at `run` must have released and freed what the behaviour holds by th
   completion port on Windows (`GetQueuedCompletionStatusEx`, broken by `PostQueuedCompletionStatus`), epoll with an
   eventfd on Linux and a kqueue on macOS; a completion whose key is an event entry's readies the green thread that
   waits on it. The key holds the entry's address and the low bits of its sequence (`entryKey`, Go's fdseq): a take drops an
-  event whose key an earlier owner of the entry made, and a release waits for the takes delivering to the entry (`entryGive`). A
+  event whose key an earlier owner of the entry made, and a release waits for the takes delivering to the entry (`deliveriesDrained`), which it does before the entry is free and before
+  a user event's eventfd is closed (`eventUserFree`), since several takes may be told of one signal. A
   record holds an entry by the same key (`storeEntryKey`), and a party that is not the entry's owner evicts or kicks it through
   the record only by that key (`eventKeyed`), counted in as a take is, so an end or a look that reads the record before the owner
   gives the entry back never reaches the entry's next owner. An event entry (Go's pollDesc) is a user event's (`eventUserNew`, signalled from any thread) or a handle's

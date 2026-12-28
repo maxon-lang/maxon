@@ -1,0 +1,131 @@
+let handWord = scratch + 0x640
+
+// handOn orders what a thread did before what another does from here on, which runs then.
+function handOn(mutates m Machine, from ThreadIndex, to ThreadIndex)
+	write(m.memory, thread: from, address: handWord, how: AccessClass.release)
+	read(m.memory, thread: to, address: handWord, how: AccessClass.acquire)
+end 'handOn'
+
+// expectBad holds the oracle to have found what is said: "nothing", "two calls" that nothing orders, or a call on a number that is "closed".
+function expectBad(m Machine, found String, what String) throws TestFailure
+	let bad = m.memory.races.badCall.clone()
+	let got = "nothing" if not bad.isSome() else "closed" if bad.unwrap().closed else "two calls"
+	try Expect.equal(got, expected: found, message: what)
+end 'expectBad'
+
+function askIfOpen(mutates m Machine, fd Count) returns Count
+	return callOn(m, number: linuxSysFcntl, args: [fd, linuxFcntlGetDescriptorFlags, 0] as Words)
+end 'askIfOpen'
+
+test 'the calls on a number race with an open or a close that nothing orders before or after them, and not with each other'
+	for (opened, closed) in [(true, true), (true, false), (false, true)] 'ordered'
+		var m = watchedRig()
+		let fd = newEventfd(m, flags: nonblockingEventfd)
+		handOn(m, from: mainThread, to: other)
+		if opened then handOn(m, from: mainThread, to: worker)
+		m.memory.races.runs(other)
+		try bump(m, fd: fd, by: 1)
+		m.memory.races.runs(worker)
+		try bump(m, fd: fd, by: 1)
+		try expectBad(m, found: "nothing" if opened else "two calls", what: "two writes, the open handed over: {opened}")
+		handOn(m, from: other, to: mainThread)
+		if closed then handOn(m, from: worker, to: mainThread)
+		m.memory.races.runs(mainThread)
+		try closeFd(m, fd: fd)
+		try expectBad(m, found: "nothing" if opened and closed else "two calls", what: "a close, the open handed over: {opened}, the uses: {closed}")
+	end 'ordered'
+end 'the calls on a number race with an open or a close that nothing orders before or after them, and not with each other'
+
+test 'a call on a number that is closed is found, though one thread makes every call'
+	for again in [false, true] 'again'
+		var m = watchedRig()
+		let fd = newEventfd(m, flags: nonblockingEventfd)
+		try closeFd(m, fd: fd)
+		try expectBad(m, found: "nothing", what: "an open and a close")
+		try expectErrno(m, number: linuxSysClose if again else linuxSysRead, args: [fd, valueBuffer, 8] as Words, errno: linuxEbadf)
+		try expectBad(m, found: "closed", what: "a call after the close, which closes again: {again}")
+	end 'again'
+end 'a call on a number that is closed is found, though one thread makes every call'
+
+test 'a call on a closed number is found against the close, though the open was at the same time of the thread'
+	var m = watchedRig()
+	let closing = 7 as Count
+	m.memory.races.stands(0, step: 3)
+	let fd = newEventfd(m, flags: nonblockingEventfd)
+	m.memory.races.stands(0, step: closing)
+	try closeFd(m, fd: fd)
+	try expectErrno(m, number: linuxSysRead, args: [fd, valueBuffer, 8] as Words, errno: linuxEbadf)
+	try expectBad(m, found: "closed", what: "a read after the close")
+	let bad = m.memory.races.badCall.clone().unwrap()
+	let first = bad.first.clone().unwrap()
+	try Expect.equal(siteStep(first.site), expected: closing)
+end 'a call on a closed number is found against the close, though the open was at the same time of the thread'
+
+test 'an fd put in the place of another closes the number and opens it'
+	for used in [false, true] 'used'
+		var m = watchedRig()
+		let fd = newEventfd(m, flags: nonblockingEventfd)
+		let place = newEventfd(m, flags: nonblockingEventfd)
+		handOn(m, from: mainThread, to: worker)
+		m.memory.races.runs(worker)
+		if used then try bump(m, fd: place, by: 1)
+		m.memory.races.runs(mainThread)
+		try expectDone(m, number: linuxSysDup3, args: [fd, place, 0] as Words, expected: place)
+		try expectBad(m, found: "two calls" if used else "nothing", what: "the number used by another thread before: {used}")
+	end 'used'
+end 'an fd put in the place of another closes the number and opens it'
+
+test 'a call that asks whether a number is open may meet its close, and one that follows the answer may name it'
+	for told in [mainThread, worker] 'told'
+		var m = watchedRig()
+		let fd = newEventfd(m, flags: nonblockingEventfd)
+		handOn(m, from: mainThread, to: worker)
+		Expect.equal(askIfOpen(m, fd: fd), expected: linuxFdCloseOnExec)
+		m.memory.races.runs(mainThread)
+		try closeFd(m, fd: fd)
+		Expect.equal(askIfOpen(m, fd: fd), expected: errnoWord(linuxEbadf))
+		try expectBad(m, found: "nothing", what: "a close that meets a question")
+		m.memory.races.runs(told)
+		try expectErrno(m, number: linuxSysRead, args: [fd, valueBuffer, 8] as Words, errno: linuxEbadf)
+		try expectBad(m, found: "nothing" if told == mainThread else "closed", what: "a read by the thread {told}, where the main thread was told")
+	end 'told'
+end 'a call that asks whether a number is open may meet its close, and one that follows the answer may name it'
+
+test 'a question is held to come after the open of its number'
+	var m = watchedRig()
+	let fd = newEventfd(m, flags: nonblockingEventfd)
+	m.memory.races.runs(worker)
+	_ = askIfOpen(m, fd: fd)
+	try expectBad(m, found: "two calls", what: "a question that nothing orders after the open")
+end 'a question is held to come after the open of its number'
+
+test 'an open that takes a number again begins it anew, and a standard stream has no open'
+	var m = watchedRig()
+	let fd = newEventfd(m, flags: nonblockingEventfd)
+	try closeFd(m, fd: fd)
+	m.memory.races.runs(worker)
+	Expect.equal(newEventfd(m, flags: nonblockingEventfd), expected: fd)
+	try bump(m, fd: fd, by: 1)
+	try expectDone(m, number: linuxSysWrite, args: [backend.linuxStdoutFd, scratch, 1] as Words, expected: 1)
+	try expectBad(m, found: "nothing", what: "a number that another thread took after its close")
+	m.memory.races.runs(mainThread)
+	try bump(m, fd: fd, by: 1)
+	try expectBad(m, found: "two calls", what: "a use of a number that another open took")
+end 'an open that takes a number again begins it anew, and a standard stream has no open'
+
+test 'a poll asks for its numbers at each look, and is found where it asks for one that another open took meanwhile'
+	for taken in [false, true] 'taken'
+		var m = watchedRig()
+		let pipe = newPipe(m, flags: 0)
+		handOn(m, from: mainThread, to: worker)
+		var waiter = polls(m, fd: pipe.reader, timed: false)
+		m.memory.races.runs(mainThread)
+		try closeFd(m, fd: pipe.reader)
+		if taken then Expect.equal(newEventfd(m, flags: 0), expected: pipe.reader)
+		Expect.equal(pipeWritten(m, pipe: pipe, bytes: 1), expected: 1)
+		try expectBad(m, found: "nothing", what: "a close that meets a poll")
+		m.memory.races.runs(worker)
+		_ = m.outcomeAs(waiter, number: linuxSysPpoll, args: [pollEntry, 1, 0, 0, sigsetBytes] as Words)
+		try expectBad(m, found: "two calls" if taken else "nothing", what: "the next look of the poll, the number taken by another open: {taken}")
+	end 'taken'
+end 'a poll asks for its numbers at each look, and is found where it asks for one that another open took meanwhile'

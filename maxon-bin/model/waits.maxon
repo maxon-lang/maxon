@@ -13,18 +13,37 @@ end 'NumberedFile'
 
 typealias NumberedFiles = Array with NumberedFile
 
+// Midway is how far a call is that waits and is made again: nothing is done (start); a transfer has moved bytes and waits to move the rest; the
+// open of a FIFO is there for the other end, whose openings it counted to be others, and is to have the number; and a poll, with its fds.
+union Midway
+	start
+	part(moved Count)
+	opening(number Count, others Count)
+	polling(poll Poll)
+
+	function moved() returns Count
+		return match self 'midway'
+			part(moved) gives moved
+			start or
+			opening or
+			polling gives 0
+		end 'midway'
+	end 'moved'
+end 'Midway'
+
 // Watched is what a call that is made again waits on: the call; the open files whose change may end the wait, under the numbers that the
-// call named them by; what a report says it waits on; and what it answers when its deadline comes first, none for a call that has no
-// deadline. The wait holds a reference to each of the files from its start (Machine.block) to its end, as Linux's fdget does for a call,
+// call named them by; what a report says it waits on; what it answers when its deadline comes first, none for a call that has no
+// deadline; and how far it is. The wait holds a reference to each of the files from its start (Machine.block) to its end, as Linux's fdget does for a call,
 // so that a close of the number, or a new file under it, changes nothing for the call.
 type Watched
 	var call as SystemCall
 	var files as NumberedFiles
 	var text as String
 	var timedOut as Option with Count
+	var midway as Midway
 
-	static function make(call SystemCall, consumes files NumberedFiles, consumes text String, consumes timedOut Option with Count) returns Watched
-		return Watched{call: call, files: files, text: text, timedOut: timedOut}
+	static function make(call SystemCall, consumes files NumberedFiles, consumes text String, consumes timedOut Option with Count, consumes midway Midway = Midway.start) returns Watched
+		return Watched{call: call, files: files, text: text, timedOut: timedOut, midway: midway}
 	end 'make'
 
 	// file is the open file of a number that the call named, none for a number it did not.
@@ -118,6 +137,14 @@ union WaitOn
 		end 'on'
 	end 'file'
 
+	function midway() returns Midway
+		return match self 'on'
+			remade(watched) gives watched.midway.clone()
+			futex or
+			sleep gives Midway.start
+		end 'on'
+	end 'midway'
+
 	// expiry is the model time of the next expiry that the wait watches, none for a wait that no file's clock ends.
 	function expiry(open OpenFiles) returns Deadline
 		return match self 'on'
@@ -131,10 +158,12 @@ end 'WaitOn'
 // RestartRule is what a signal that broke off a wait does to its call, as the call's errno tells the kernel's return to the
 // program: ERESTARTSYS's call is made again where no handler runs or the handler's action says SA_RESTART, and fails with EINTR
 // where it does not (byAction); ERESTART_RESTARTBLOCK's fails with EINTR where a handler runs and otherwise waits on to its
-// deadline (restartBlock); and EINTR's fails with EINTR whatever runs (never).
+// deadline (restartBlock); ERESTARTNOHAND's fails with EINTR where a handler runs and is made again where none does (unhandled); and
+// EINTR's fails with EINTR whatever runs (never).
 enum RestartRule
 	byAction
 	restartBlock
+	unhandled
 	never
 end 'RestartRule'
 
@@ -144,6 +173,7 @@ enum Breaks
 	noWait
 	action
 	timed
+	unhandled
 	always
 end 'Breaks'
 
@@ -152,6 +182,7 @@ function restartOf(call SystemCall, deadline Deadline) returns RestartRule
 	return match breaksOf(call) 'breaks'
 		action gives RestartRule.byAction
 		timed gives RestartRule.restartBlock if deadline.isSome() else RestartRule.byAction
+		unhandled gives RestartRule.unhandled
 		always gives RestartRule.never
 		noWait gives panic("model: {call.name} waits, and its row says it does not")
 	end 'breaks'
@@ -235,61 +266,79 @@ extension Machine
 		self.dueMoved()
 	end 'block'
 
-	// letGoOf takes back the references of a wait that ended to the open files it watched, and is whether one of them closed its file.
-	function letGoOf(mutates self, files NumberedFiles) returns bool
+	// letGoOf takes back the references of a wait of the thread at a place, which ended, to the open files it watched, and is whether one of
+	// them closed its file.
+	function letGoOf(mutates self, files NumberedFiles, by ThreadIndex) returns bool
+		if files.isEmpty() then return false
 		var closed = false
+		let acting = memory.races.actsAs(by, from: memory.races.place)
 		for held in files 'files'
-			if system.files.letGo(held.file) then closed = true
+			if self.letsGo(held.file) then closed = true
 		end 'files'
+		memory.races.actsAgain(acting)
 		return closed
 	end 'letGoOf'
 
+	// letsGo takes a reference of the acting thread's to an open file back, and is whether it was the last, which closes the file: what the
+	// close hands over is then there for whoever is told of it.
+	function letsGo(mutates self, file OpenFileIndex) returns bool
+		if not system.files.letGo(file) then return false
+		let object = system.files.objectOf(file)
+		for point in system.files.object(object).closePoints(object, file: system.files.file(file)) 'points'
+			memory.races.adds(point)
+		end 'points'
+		return true
+	end 'letsGo'
+
 	// released is letGoOf where no pass over the threads that wait follows by itself: what the close of a file changed may let another go on.
-	function released(mutates self, files NumberedFiles)
-		if self.letGoOf(files) then self.waitersMoved()
+	function released(mutates self, files NumberedFiles, by ThreadIndex)
+		if self.letGoOf(files, by: by) then self.waitersMoved()
 	end 'released'
 
 	// waitersMoved lets each thread that waits for an open file go on that has what it waits for, where a call or the clock has changed
-	// what the files are ready for, until none does: what a thread that goes on takes may make another ready.
+	// what the files are ready for, until none does: what a thread that goes on takes may make another ready. The first
+	// to wait comes first, as Linux wakes one of those who wait for the same (an exclusive wait), who hands on what it leaves.
 	function waitersMoved(mutates self)
 		system.files.clockReached(system.clock.elapsed)
 		var moved = true
 		while moved 'passes'
-			moved = self.retried(current)
-			for at in 0 upto system.threads.count() 'threads'
-				if self.retried(placeOf(at)) then moved = true
+			moved = false
+			for waiter in remadeWaiters(thread, slots: system.threads, current: current) 'threads'
+				if self.retried(waiter) then moved = true
 			end 'threads'
 		end 'passes'
 	end 'waitersMoved'
 
 	// retried makes the call of the thread at index, where it is one that is made again, in the thread's own process, as the kernel's
 	// wakeup does by its waiter running again, and ends the wait with its answer if it does not wait again. The wait it has, and what
-	// that holds, stand until then.
+	// that holds, stand until then, but for how far the call is (Midway). It is whether the call moved anything.
 	function retried(mutates self, index ThreadIndex) returns bool
 		if not threadAt(thread, slots: system.threads, current: current, index: index).waitsRemade() then return false
 		var waiter = self.takeThread(index)
 		let running = processAt
 		self.entersProcess(waiter.process)
-		var args = Words.create(0)
-		for at in 0 upto syscallArgCount() 'args'
-			args.push(waiter.regs.word(syscallArg(at)))
-		end 'args'
+		let args = argsOf(waiter)
 		let number = waiter.regs.word(syscallNumber())
 		let acting = memory.races.actsAs(index, from: waiter.callPlace)
 		let outcome = self.outcomeAs(waiter, number: number, args: args)
 		memory.races.actsAgain(acting)
 		var moved = true
+		var isUnread = false
+		var held = NumberedFiles.create(0)
 		match consumes outcome 'outcome'
-			returned(value) then _ = self.letGoOf(waiter.woken(value))
-			blocked then moved = false
+			returned(value) then held = waiter.woken(value)
+			unread(value) then (held, isUnread) = (waiter.woken(value), true)
+			blocked(wait) then moved = waiter.waitsOn(wait)
 			exited or
 			threadEnded or
 			signalled or
 			restored or
 			gap then panic("model: a call made again to find an open file ready ended the run")
 		end 'outcome'
-		self.entersProcess(running)
 		self.putThread(index, given: waiter)
+		_ = self.letGoOf(held, by: index)
+		if isUnread then _ = self.unreadWritten(index)
+		self.entersProcess(running)
 		return moved
 	end 'retried'
 
@@ -301,4 +350,33 @@ extension Machine
 		acting = exchange(thread, value: running)
 		return outcome
 	end 'outcomeAs'
+
+	// endedMidway is the answer of a call that a signal broke off the wait of where the signal ends it whatever its rule, by how far it is:
+	// the bytes that it moved, or the open of a FIFO whose other end was opened all the same; none where it did nothing that lasts.
+	function endedMidway(mutates self, wait Wait) returns Option with Count
+		return match wait.on.midway() 'midway'
+			start gives Option.none
+			part(moved) gives self.partEnded(wait, moved: moved)
+			opening(number, others) gives self.openingBroken(wait, number: number, others: others)
+			polling(poll) gives self.pollBroken(poll, deadline: wait.deadline)
+		end 'midway'
+	end 'endedMidway'
+
+	// partEnded is the count of a write that ends short of its bytes, of which it tells whoever watches the pipe.
+	function partEnded(mutates self, wait Wait, moved Count) returns Option with Count
+		for held in wait.on.files() 'files'
+			system.files.woke(system.files.objectOf(held.file), events: linuxEpollIn)
+		end 'files'
+		self.waitersMoved()
+		return Option.some(moved)
+	end 'partEnded'
 end 'Machine'
+
+// argsOf is the arguments of the system call that a thread stands at.
+function argsOf(t ModelThread) returns Words
+	var args = Words.create(0)
+	for at in 0 upto syscallArgCount() 'args'
+		args.push(t.regs.word(syscallArg(at)))
+	end 'args'
+	return args
+end 'argsOf'

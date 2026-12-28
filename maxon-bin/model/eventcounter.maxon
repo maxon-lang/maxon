@@ -16,17 +16,17 @@ type EventCounter implements FileObject
 	end 'fits'
 
 	// read is read(eventfd, buffer, 8): the whole counter, which is then 0 and has room to write.
-	function read(mutates self, mutates file OpenFile, mutates memory Memory, args Words) returns Transfer
-		let transfer = wordTaken(memory, value: count, point: EventCounter.pointOf(file.object), events: linuxEpollOut, args: args)
+	function read(mutates self, mutates file OpenFile, mutates memory Memory, request Request) returns Transfer
+		let transfer = wordTaken(memory, value: count, point: EventCounter.pointOf(file.object), events: linuxEpollOut, request: request)
 		if transfer.isDone() then count = 0
 		return transfer
 	end 'read'
 
 	// write is write(eventfd, buffer, 8): the value in the buffer is added to the counter, which makes the eventfd readable, where it
 	// fits.
-	function write(mutates self, mutates file OpenFile, mutates memory Memory, args Words) returns Transfer
-		if argumentAt(args, at: 2) < bytesPerWord then return Transfer.refused(failure(linuxEinval))
-		let value = try memory.loadWord(argumentAt(args, at: 1), width: ir.RawWidth.width64) otherwise return Transfer.refused(failure(linuxEfault))
+	function write(mutates self, mutates file OpenFile, mutates memory Memory, request Request) returns Transfer
+		if request.bytes < bytesPerWord then return Transfer.refused(failure(linuxEinval))
+		let value = try memory.loadWord(request.address, width: ir.RawWidth.width64) otherwise return Transfer.refused(failure(linuxEfault))
 		if value > mostEventCount then return Transfer.refused(failure(linuxEinval))
 		if not self.fits(value) then return Transfer.nothing
 		count = ir.wrapAdd(count, b: value)
@@ -45,9 +45,9 @@ type EventCounter implements FileObject
 		return Point.of(PointKind.counter, id: at as Count)
 	end 'pointOf'
 
-	function watchPoint(at ObjectIndex) returns Option with Point
-		return Option.some(EventCounter.pointOf(at))
-	end 'watchPoint'
+	function watchPoints(at ObjectIndex, events Count) returns Option with Points
+		return Option.some([EventCounter.pointOf(at)] as Points)
+	end 'watchPoints'
 
 	function expiry(files OpenFiles) returns Deadline
 		return Option.none
@@ -57,7 +57,7 @@ type EventCounter implements FileObject
 		return 0
 	end 'clockReached'
 
-	function status() returns Option with FileStatus
+	function status(at ObjectIndex) returns Option with FileStatus
 		return Option.none
 	end 'status'
 
@@ -73,11 +73,11 @@ end 'EventCounter'
 // wordTaken is the read of an eventfd or a timerfd, whose value it takes, with the events that the taking makes; the caller empties
 // what it was of. The kernel takes the value first, so that the write of the buffer comes after what the point of the object hands
 // over.
-function wordTaken(mutates memory Memory, value Count, point Point, events Count, args Words) returns Transfer
-	if argumentAt(args, at: 2) < bytesPerWord then return Transfer.refused(failure(linuxEinval))
+function wordTaken(mutates memory Memory, value Count, point Point, events Count, request Request) returns Transfer
+	if request.bytes < bytesPerWord then return Transfer.refused(failure(linuxEinval))
 	if value == 0 then return Transfer.nothing
 	memory.races.takes(point)
-	try memory.storeWord(argumentAt(args, at: 1), value: value, width: ir.RawWidth.width64) otherwise return Transfer.refused(failure(linuxEfault))
+	try memory.storeWord(request.address, value: value, width: ir.RawWidth.width64) otherwise return Transfer.refused(failure(linuxEfault))
 	return Transfer.done(bytesPerWord, events: events)
 end 'wordTaken'
 

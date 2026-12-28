@@ -21,6 +21,9 @@ export let interruptOffset = 2 as Count
 
 typealias RaisedSignal = Option with Raised
 
+// SavedMask is a thread's own mask of signals, while a poll has put another in its place.
+typealias SavedMask = Option with Count
+
 // ThreadState is whether a thread can run, waits in a system call, or has ended.
 union ThreadState
 	runnable
@@ -163,7 +166,8 @@ end 'switchIn'
 // ask that stood as it was entered (Machine.preemptHandlerEntered), the context of its frame, 0 otherwise; the addresses of the green
 // thread's stack that it runs on (Machine.passesLowEnd), none of any while it runs on another; whether a reader holds it (Holds); how far it
 // is in rt.moveStack, with the address of the pc of its system record while it is there and 0 otherwise; and the record of the green thread
-// that it left last whose code is over, with the address of the word of its context that names it until it lets go of it, and 0 then.
+// that it left last whose code is over, with the address of the word of its context that names it until it lets go of it, and 0 then; and its
+// own mask of signals while a poll has put another in its place (Machine.ppollCall).
 type ModelThread
 	var regs as Registers
 	var pc as Count
@@ -203,9 +207,10 @@ type ModelThread
 	var goingAt as Count
 	var left as Count
 	var leftAt as Count
+	var savedMask as SavedMask
 
 	static function make(tid Count, pc Count, consumes running Running) returns ModelThread
-		return ModelThread{regs: Registers.new(), pc: pc, frames: FrameChain.none(), running: running, step: 0, inFrame: false, resume: Resume.ask, state: ThreadState.runnable, tid: tid, process: firstProcess, threadPointer: 0, sigmask: 0, altstack: AltStack.none(), pending: 0, userSent: 0, kernelSent: 0, timerQueue: Words.create(0), timerBits: 0, cpuDue: noExpiry, deliversAt: 0, broken: BrokenWait.none, raised: RaisedSignal.none, steps: 0, sliceFrom: 0, waitedSince: 0, callPlace: 0, nice: 0, askedContext: 0, codeGiven: false, stack: StackSpan.none(), held: false, going: StackGoing.none, goingAt: 0, left: 0, leftAt: 0}
+		return ModelThread{regs: Registers.new(), pc: pc, frames: FrameChain.none(), running: running, step: 0, inFrame: false, resume: Resume.ask, state: ThreadState.runnable, tid: tid, process: firstProcess, threadPointer: 0, sigmask: 0, altstack: AltStack.none(), pending: 0, userSent: 0, kernelSent: 0, timerQueue: Words.create(0), timerBits: 0, cpuDue: noExpiry, deliversAt: 0, broken: BrokenWait.none, raised: RaisedSignal.none, steps: 0, sliceFrom: 0, waitedSince: 0, callPlace: 0, nice: 0, askedContext: 0, codeGiven: false, stack: StackSpan.none(), held: false, going: StackGoing.none, goingAt: 0, left: 0, leftAt: 0, savedMask: SavedMask.none}
 	end 'make'
 
 	static function vacant() returns ModelThread
@@ -348,6 +353,54 @@ type ModelThread
 			exited gives false
 		end 'state'
 	end 'sleeps'
+
+	// standsAtCall is whether the thread is still in the system call that it made: it waits, a signal broke the wait off, or the wait is
+	// over and the answer not taken.
+	function standsAtCall() returns bool
+		return self.waits() or broken.isSome() or resume == Resume.answered
+	end 'standsAtCall'
+
+	// midway is how far the call is that the thread waits in and that is made again (Midway).
+	function midway() returns Midway
+		return match state 'state'
+			blocked(wait) gives wait.on.midway()
+			runnable or
+			exited gives Midway.start
+		end 'state'
+	end 'midway'
+
+	// moved is how many bytes the call that the thread waits in has moved.
+	function moved() returns Count
+		return self.midway().moved()
+	end 'moved'
+
+	// heldFiles are the open files that the thread's wait holds.
+	function heldFiles() returns NumberedFiles
+		return match state 'state'
+			blocked(wait) gives wait.on.files()
+			runnable or
+			exited gives NumberedFiles.create(0)
+		end 'state'
+	end 'heldFiles'
+
+	// waitCopy is the wait that the thread has, for a call that waits on as it did.
+	function waitCopy() returns Wait
+		return match state 'state'
+			blocked(wait) gives wait.clone()
+			runnable or
+			exited gives panic("model: the wait of a thread that does not wait")
+		end 'state'
+	end 'waitCopy'
+
+	// waitsOn has the thread, whose call was made again and waits still, wait as the call says now, with the deadline, the end by itself and
+	// the files that its wait has, and is whether the call moved bytes before.
+	function waitsOn(mutates self, consumes next Wait) returns bool
+		let before = self.moved()
+		var wait = self.waitEnded()
+		wait.on = next.on
+		state = ThreadState.blocked(wait)
+		return self.moved() != before
+	end 'waitsOn'
 
 	// timeUp ends the thread's wait with what the wait answers at its deadline, where the model time now has reached it, and is the open
 	// files that the wait held, none where it goes on.
@@ -549,6 +602,17 @@ extension Machine
 		return Option.none
 	end 'waits'
 
+	// waitsMidway is waits of a call that may have moved a part of its bytes, which another thread may wait for.
+	function waitsMidway(mutates self, number Count, consumes wait Wait) returns Option with Count
+		let hasMoved = wait.on.midway().moved() > 0
+		let answer = self.waits(number, wait: wait)
+		if hasMoved 'moved'
+			self.waitersMoved()
+			self.dueMoved()
+		end 'moved'
+		return answer
+	end 'waitsMidway'
+
 	// selfEndOf is the end by itself, with the answer, of a wait of the call that begins now, none where the scheduler gives it none.
 	function selfEndOf(mutates self, call SystemCall, answer Count) returns Option with SelfEnd
 		return match system.scheduler.selfEndAfter(call) 'after'
@@ -559,14 +623,18 @@ extension Machine
 
 	// selfEndsCome ends each wait that ends by itself at a switch point which the run has reached.
 	function selfEndsCome(mutates self)
-		var held = NumberedFiles.create(0)
+		var closed = false
 		var next = noSelfEnd
 		for at in 0 upto system.threads.count() 'threads'
-			held.append(system.threads.get(at).endedItself(switchPoints))
-			next = smaller(next, b: system.threads.get(at).selfEndPoint())
+			let index = placeOf(at)
+			var t = self.takeThread(index)
+			let held = t.endedItself(switchPoints)
+			next = smaller(next, b: t.selfEndPoint())
+			self.putThread(index, given: t)
+			if self.letGoOf(held, by: index) then closed = true
 		end 'threads'
 		system.nextSelfEnd = next
-		self.released(held)
+		if closed then self.waitersMoved()
 		self.dueMoved()
 	end 'selfEndsCome'
 
@@ -598,11 +666,15 @@ extension Machine
 		let now = system.clock.elapsed
 		if not hasCome(system.nextDue, now: now) then return
 		self.waitersMoved()
-		var held = thread.timeUp(now)
+		var closed = false
 		for at in 0 upto system.threads.count() 'threads'
-			held.append(system.threads.get(at).timeUp(now))
+			let index = placeOf(at)
+			var t = self.takeThread(index)
+			let held = t.timeUp(now)
+			self.putThread(index, given: t)
+			if self.letGoOf(held, by: index) then closed = true
 		end 'threads'
-		self.released(held)
+		if closed then self.waitersMoved()
 		self.dueMoved()
 	end 'timeReached'
 
@@ -744,19 +816,25 @@ extension Machine
 		return SyscallOutcome.blocked(Wait.make(WaitOn.sleep, deadline: deadline, restart: restart))
 	end 'sleepFor'
 
+	// deadlineAt is the deadline that a timeout at an address gives a call that waits from now, none for the address 0.
+	function deadlineAt(mutates self, address Count) returns AskedDeadline
+		if address == 0 then return AskedDeadline.until(Deadline.none)
+		return match consumes timespecAt(memory, address: address) 'timeout'
+			nanos(span) gives AskedDeadline.until(Deadline.some(system.clock.after(span)))
+			refused(outcome) gives AskedDeadline.refused(outcome)
+		end 'timeout'
+	end 'deadlineAt'
+
 	// futexWaitCall is futex(address, FUTEX_WAIT, value, timeout): the calling thread waits on the word while it holds the
 	// value, which the kernel reads as it begins the wait, so no wake comes between the read and the wait; until a wake, the
 	// timeout or no cause, which Linux allows (Machine.waits). A word that does not hold the value is EAGAIN.
 	function futexWaitCall(mutates self, args Words) returns SyscallOutcome
 		let address = argumentAt(args, at: futexAddressArg)
 		var deadline = Deadline.none
-		let timeout = argumentAt(args, at: futexTimeoutArg)
-		if timeout != 0 'timed'
-			match consumes timespecAt(memory, address: timeout) 'timeout'
-				nanos(span) then deadline = Deadline.some(system.clock.after(span))
-				refused(outcome) then return outcome
-			end 'timeout'
-		end 'timed'
+		match consumes self.deadlineAt(argumentAt(args, at: futexTimeoutArg)) 'timeout'
+			until(asked) then deadline = asked
+			refused(outcome) then return outcome
+		end 'timeout'
 		if address mod futexWordBytes != 0 then return failure(linuxEinval)
 		let refusal = self.futexRefusal(address, value: argumentAt(args, at: futexValueArg))
 		if refusal.isSome() then return failure(refusal.unwrap())
@@ -963,15 +1041,30 @@ function futexWaiters(running ModelThread, slots ThreadSlots, current ThreadInde
 	for at in 0 upto slots.count() 'threads'
 		let index = placeOf(at)
 		let t = threadAt(running, slots: slots, current: current, index: index)
-		if t.process != running.process or not t.waitsOnFutex(address) then continue 'threads'
-		var place = waiters.count()
-		while place > 0 and threadAt(running, slots: slots, current: current, index: table.itemAt(waiters, at: place - 1)).waitedSince > t.waitedSince 'earlier'
-			place = place - 1
-		end 'earlier'
-		waiters.insert(place, value: index)
+		if t.process == running.process and t.waitsOnFutex(address) then addWaiter(waiters, running: running, slots: slots, current: current, index: index)
 	end 'threads'
 	return waiters
 end 'futexWaiters'
+
+// remadeWaiters are the places of the threads that wait in a call that is made again, the first to begin its wait first.
+function remadeWaiters(running ModelThread, slots ThreadSlots, current ThreadIndex) returns ThreadIndexes
+	var waiters = ThreadIndexes.create(0)
+	for at in 0 upto slots.count() 'threads'
+		let index = placeOf(at)
+		if threadAt(running, slots: slots, current: current, index: index).waitsRemade() then addWaiter(waiters, running: running, slots: slots, current: current, index: index)
+	end 'threads'
+	return waiters
+end 'remadeWaiters'
+
+// addWaiter puts the thread at index among waiters, by when each began its wait.
+function addWaiter(mutates waiters ThreadIndexes, running ModelThread, slots ThreadSlots, current ThreadIndex, index ThreadIndex)
+	let since = threadAt(running, slots: slots, current: current, index: index).waitedSince
+	var place = waiters.count()
+	while place > 0 and threadAt(running, slots: slots, current: current, index: table.itemAt(waiters, at: place - 1)).waitedSince > since 'earlier'
+		place = place - 1
+	end 'earlier'
+	waiters.insert(place, value: index)
+end 'addWaiter'
 
 // BlockedStep is what a run in which no thread can run does: it delivers a signal pending for a thread that waits, which the
 // thread does not block; else it moves the clock to the earliest deadline, where the waits that end then end; and with neither,

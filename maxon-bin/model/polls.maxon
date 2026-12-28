@@ -1,0 +1,308 @@
+// ppoll, as Linux v6.12's fs/select.c has it: each look at the fds looks their numbers up anew, and a wait is woken by the files that the first
+// look found, which it holds till its end, whatever becomes of their numbers.
+
+// sigsetBytes is the size of a mask of signals, which a call that takes one says.
+let sigsetBytes = 8 as Count
+
+// The arguments of ppoll, by their places: the fds and how many they are, the timeout, and the mask of signals and its size.
+let pollFdsArg = 0 as Count
+
+let pollCountArg = 1 as Count
+
+let pollTimeoutArg = 2 as Count
+
+let pollMaskArg = 3 as Count
+
+let pollMaskBytesArg = 4 as Count
+
+// pollableEvents are the events that a poll may ask for, the same bits as an event queue's.
+function pollableEvents() returns Count
+	return reportableEvents()
+end 'pollableEvents'
+
+// PollEntry is a struct pollfd as the call took it: its fd, a negative one of which the call passes over, and what it asks for.
+type PollEntry
+	var fd as Count
+	var events as Count
+
+	static function make(fd Count, events Count) returns PollEntry
+		return PollEntry{fd: fd, events: events}
+	end 'make'
+
+	function isPassedOver() returns bool
+		return (fd and intSignBit) != 0
+	end 'isPassedOver'
+
+	// filter are the events that end the wait, an error and a hang-up with those asked for.
+	function filter() returns Count
+		return events or linuxEpollErr or linuxEpollHup
+	end 'filter'
+end 'PollEntry'
+
+typealias PollEntries = Array with PollEntry
+
+// Poll is a poll that waits: its fds; what each of the files that its wait holds, in their order, wakes it for, and how often the file had
+// been told of that at the last look; and whether the time that it has left is written as it returns, which that of a timeout of 0 is not.
+type Poll
+	var entries as PollEntries
+	var filters as Words
+	var seen as Words
+	var timed as bool
+
+	static function make(consumes entries PollEntries, consumes filters Words, consumes seen Words, timed bool) returns Poll
+		return Poll{entries: entries, filters: filters, seen: seen, timed: timed}
+	end 'make'
+end 'Poll'
+
+// PollAsked is the fds of a call, or what it answers where they cannot be taken.
+union PollAsked
+	entries(entries PollEntries)
+	refused(outcome SyscallOutcome)
+end 'PollAsked'
+
+// PolledFd is what a look at one fd found: its events, 0 for none, or the gap of one that the model cannot poll.
+union PolledFd
+	saw(events Count)
+	refused(outcome SyscallOutcome)
+end 'PolledFd'
+
+// PollLook is what a look at the fds found: how many have an event, with what each has, or the gap of one that the model cannot poll.
+union PollLook
+	saw(count Count, revents Words)
+	refused(outcome SyscallOutcome)
+end 'PollLook'
+
+function pollEntryAddress(args Words, at Count) returns Count
+	return ir.wrapAdd(argumentAt(args, at: pollFdsArg), b: ir.wrapMul(at, b: linuxPollFdBytes))
+end 'pollEntryAddress'
+
+function pollEntriesOf(mutates memory Memory, args Words, count Count) returns PollAsked
+	var entries = PollEntries.create(0)
+	for at in 0 upto count 'fds'
+		match consumes loadedAt(memory, address: pollEntryAddress(args, at: at), first: ir.RawWidth.width32, second: ir.RawWidth.width16, secondOffset: linuxPollFdEventsOffset) 'entry'
+			words(fd, events) then entries.push(PollEntry.make(fd, events: events))
+			refused(outcome) then return PollAsked.refused(outcome)
+		end 'entry'
+	end 'fds'
+	for entry in entries 'known'
+		let unknown = entry.events and not pollableEvents()
+		if unknown != 0 and not entry.isPassedOver() then return PollAsked.refused(gapOf(GapKind.unmodelled, what: "ppoll of the events {unknown:x}"))
+	end 'known'
+	return PollAsked.entries(entries)
+end 'pollEntriesOf'
+
+extension Machine
+	// ppollCall is ppoll(fds, count, timeout, mask, mask size): how many of the fds have an event, which it writes to each, or a wait for one
+	// for as long as the timeout says (none is no end), with the thread's mask of signals the one given till it returns.
+	function ppollCall(mutates self, args Words) returns SyscallOutcome
+		system.files.clockReached(system.clock.elapsed)
+		match thread.midway() 'midway'
+			polling(poll) then return self.polledAgain(poll, args: args)
+			start then break
+			part or
+			opening then panic("model: a poll that waits as another call does")
+		end 'midway'
+		var deadline = Deadline.none
+		match consumes self.deadlineAt(argumentAt(args, at: pollTimeoutArg)) 'timeout'
+			until(asked) then deadline = asked
+			refused(outcome) then return outcome
+		end 'timeout'
+		let timed = deadline.isSome() and not hasCome(deadline, now: system.clock.elapsed)
+		let own = thread.sigmask
+		let masked = argumentAt(args, at: pollMaskArg) != 0
+		var mask = own
+		if masked 'mask'
+			if argumentAt(args, at: pollMaskBytesArg) != sigsetBytes then return failure(linuxEinval)
+			mask = blockable(try memory.loadWord(argumentAt(args, at: pollMaskArg), width: ir.RawWidth.width64) otherwise return failure(linuxEfault))
+		end 'mask'
+		let count = argumentAt(args, at: pollCountArg) and intArgumentMask
+		if count > table.itemAt(process.limits, at: limitsOfFiles) then return failure(linuxEinval)
+		var entries = PollEntries.create(0)
+		match consumes pollEntriesOf(memory, args: args, count: count) 'entries'
+			refused(outcome) then return outcome
+			entries(asked) then entries = asked
+		end 'entries'
+		thread.sigmask = mask
+		if masked then thread.savedMask = SavedMask.some(own)
+		let files = self.polledFiles(entries)
+		return match consumes self.lookedAt(entries, args: args) 'look'
+			refused(outcome) gives outcome
+			saw(found, revents) gives self.pollSaw(found, revents: revents, args: args, poll: self.pollOf(entries, files: files, timed: timed), files: files, deadline: deadline)
+		end 'look'
+	end 'ppollCall'
+
+	// polledFiles are the open files of the fds of a poll that it is woken by, each under its number.
+	function polledFiles(entries PollEntries) returns NumberedFiles
+		var files = NumberedFiles.create(0)
+		for entry in entries 'fds'
+			if entry.isPassedOver() then continue 'fds'
+			let found = process.fds.at(entry.fd)
+			if found.isSome() then files.push(NumberedFile.make(entry.fd, file: found.unwrap().file))
+		end 'fds'
+		return files
+	end 'polledFiles'
+
+	// pollOf is a poll as it begins to wait with files.
+	function pollOf(entries PollEntries, files NumberedFiles, timed bool) returns Poll
+		var filters = Words.create(0)
+		for entry in entries 'fds'
+			if not entry.isPassedOver() and process.fds.at(entry.fd).isSome() then filters.push(entry.filter())
+		end 'fds'
+		let seen = self.wakesOf(files, filters: filters)
+		return Poll.make(entries.clone(), filters: filters, seen: seen, timed: timed)
+	end 'pollOf'
+
+	// wakesOf is how often each of a poll's files was told of what the poll is woken for.
+	function wakesOf(files NumberedFiles, filters Words) returns Words
+		var wakes = Words.create(0)
+		for (at, held) in files.enumerated() 'files'
+			wakes.push(system.files.wakesOf(held.file, events: table.itemAt(filters, at: at as Count)))
+		end 'files'
+		return wakes
+	end 'wakesOf'
+
+	// lookedAt is a look at the fds of a poll, whose numbers it looks up as they are now.
+	function lookedAt(mutates self, entries PollEntries, args Words) returns PollLook
+		var revents = Words.create(0)
+		var count = 0 as Count
+		for entry in entries 'fds'
+			var events = 0 as Count
+			match consumes self.fdPolled(entry, args: args) 'fd'
+				refused(outcome) then return PollLook.refused(outcome)
+				saw(found) then events = found
+			end 'fd'
+			revents.push(events)
+			if events != 0 then count = table.successor(count)
+		end 'fds'
+		return PollLook.saw(count, revents: revents)
+	end 'lookedAt'
+
+	function fdPolled(mutates self, entry PollEntry, args Words) returns PolledFd
+		if entry.isPassedOver() then return PolledFd.saw(0)
+		return match consumes self.numbered(entry.fd, call: SystemCall.ppoll, args: args) 'number'
+			unknown(outcome) gives PolledFd.refused(outcome)
+			closed gives PolledFd.saw(linuxPollNval)
+			file(at) gives self.filePolled(at, entry: entry)
+		end 'number'
+	end 'fdPolled'
+
+	function filePolled(mutates self, at OpenFileIndex, entry PollEntry) returns PolledFd
+		let object = system.files.objectOf(at)
+		if not system.files.object(object).watchPoints(object, events: 0).isSome() then return PolledFd.refused(gapOf(GapKind.files, what: "ppoll of the fd {entry.fd}, a kind of file that the model does not poll"))
+		let events = system.files.ready(at) and entry.filter()
+		self.takesReport(object, events: events)
+		return PolledFd.saw(events)
+	end 'filePolled'
+
+	// pollSaw is a poll after its look, which found count of the fds with an event: it returns where there are some or its time is over, and
+	// waits otherwise. A signal that it lets through ends even one that would not wait, once it has found none.
+	function pollSaw(mutates self, count Count, revents Words, args Words, consumes poll Poll, consumes files NumberedFiles, consumes deadline Deadline) returns SyscallOutcome
+		let over = hasCome(deadline, now: system.clock.elapsed)
+		if count > 0 or (over and not thread.signalPending(process.sharedPending)) then return SyscallOutcome.returned(self.pollReturned(count, revents: revents, args: args, timed: poll.timed, deadline: deadline))
+		return remadeWait(Watched.make(SystemCall.ppoll, files: files, text: "a poll of {poll.entries.count()} fds", timedOut: Option.some(0), midway: Midway.polling(poll)), deadline: deadline)
+	end 'pollSaw'
+
+	// polledAgain is a poll that waits, as something may have happened: it looks again where one of its files woke it or its time is over.
+	function polledAgain(mutates self, poll Poll, args Words) returns SyscallOutcome
+		let files = thread.heldFiles()
+		let deadline = thread.deadline()
+		let now = self.wakesOf(files, filters: poll.filters)
+		var next = poll.clone()
+		next.seen = now.clone()
+		if now == poll.seen and not hasCome(deadline, now: system.clock.elapsed) then return self.pollSaw(0, revents: Words.create(0), args: args, poll: next, files: files, deadline: deadline)
+		return match consumes self.lookedAt(poll.entries, args: args) 'look'
+			refused(outcome) gives outcome
+			saw(count, revents) gives self.pollSaw(count, revents: revents, args: args, poll: next, files: files, deadline: deadline)
+		end 'look'
+	end 'polledAgain'
+
+	// pollReturned writes what a poll that returns found, gives the thread its own mask back, and is the call's answer.
+	function pollReturned(mutates self, count Count, revents Words, args Words, timed bool, deadline Deadline) returns Count
+		self.ownMask()
+		let written = self.reventsStored(revents, args: args)
+		_ = self.timeLeftStored(args, timed: timed, deadline: deadline)
+		return count if written else errnoWord(linuxEfault)
+	end 'pollReturned'
+
+	// ownMask gives the running thread the mask of signals back that a poll put another in the place of.
+	function ownMask(mutates self)
+		match exchange(thread.savedMask, value: SavedMask.none) 'saved'
+			some(mask) then thread.sigmask = mask
+			none then return
+		end 'saved'
+	end 'ownMask'
+
+	// reventsStored writes the events of each fd, and is whether it could.
+	function reventsStored(mutates self, revents Words, args Words) returns bool
+		for (at, events) in revents.enumerated() 'fds'
+			try memory.storeWord(ir.wrapAdd(pollEntryAddress(args, at: at as Count), b: linuxPollFdReventsOffset), value: events, width: ir.RawWidth.width16) otherwise return false
+		end 'fds'
+		return true
+	end 'reventsStored'
+
+	// timeLeftStored writes the time that a poll had left in the place of its timeout, and is whether it could: one with none writes nothing.
+	function timeLeftStored(mutates self, args Words, timed bool, deadline Deadline) returns bool
+		if not timed then return true
+		let ends = deadline.clone().unwrap()
+		let now = system.clock.elapsed
+		let left = ends - now if ends > now else 0
+		try memory.storeWords(argumentAt(args, at: pollTimeoutArg), words: [left / nanosPerSecond, left mod nanosPerSecond] as Words) otherwise return false
+		return true
+	end 'timeLeftStored'
+
+	// pollFindsBroken has a poll whose wait a signal broke off look once more, as Linux does before it says that a signal did, and is whether
+	// that ended the call: with what it found, which the signal comes after, by the thread's own mask.
+	function pollFindsBroken(mutates self, f ir.IrFunction) returns bool
+		let broken = thread.broken.clone()
+		if not broken.isSome() then return false
+		let wait = broken.unwrap()
+		match wait.on.midway() 'midway'
+			polling(poll) then return self.pollEndsFound(f, poll: poll, deadline: wait.deadline)
+			start or
+			part or
+			opening then return false
+		end 'midway'
+	end 'pollFindsBroken'
+
+	function pollEndsFound(mutates self, f ir.IrFunction, poll Poll, deadline Deadline) returns bool
+		let args = argsOf(thread)
+		var found = 0 as Count
+		var events = Words.create(0)
+		match consumes self.lookedAt(poll.entries, args: args) 'look'
+			refused(outcome) then return self.pollRefused(outcome)
+			saw(count, revents) then (found, events) = (count, revents)
+		end 'look'
+		if found == 0 then return false
+		thread.broken = BrokenWait.none
+		let answer = self.pollReturned(found, revents: events, args: args, timed: poll.timed, deadline: deadline)
+		self.syscallDone(f.instrAt(thread.frames.atInstr).dst, value: answer)
+		return true
+	end 'pollEndsFound'
+
+	// pollRefused ends the run at the gap that a look at the fds of a poll met.
+	function pollRefused(mutates self, consumes outcome SyscallOutcome) returns bool
+		match consumes outcome 'outcome'
+			gap(met) then self.gap(met.kind, what: met.what.clone())
+			returned or
+			blocked or
+			exited or
+			threadEnded or
+			signalled or
+			unread or
+			restored then panic("model: a poll that a look at its fds refuses with no gap")
+		end 'outcome'
+		return true
+	end 'pollRefused'
+
+	// pollBroken is the answer of a poll that a signal ended with nothing found, where it has one whatever the signal's action: one that
+	// cannot write that nothing happened, or the time that it has left, is not made again.
+	function pollBroken(mutates self, poll Poll, deadline Deadline) returns Option with Count
+		let args = argsOf(thread)
+		var nothing = Words.create(0)
+		for _ in 0 upto poll.entries.count() 'fds'
+			nothing.push(0)
+		end 'fds'
+		if not self.reventsStored(nothing, args: args) then return Option.some(errnoWord(linuxEfault))
+		return Option.none if self.timeLeftStored(args, timed: poll.timed, deadline: deadline) else Option.some(errnoWord(linuxEintr))
+	end 'pollBroken'
+end 'Machine'

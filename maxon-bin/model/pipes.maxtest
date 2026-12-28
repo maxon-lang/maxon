@@ -1,0 +1,197 @@
+let intMask = 0xffffffff as Count
+
+let bulk = scratch + linuxPageBytes
+
+// longWrite is where the bytes of a write that is longer than a pipe are, of twenty pages.
+let longWrite = 0x7f0000100000 as Count
+
+function mapLongWrite(mutates m Machine)
+	m.memory.map(longWrite, length: 20 * linuxPageBytes, protection: linuxProtReadWrite)
+end 'mapLongWrite'
+
+// PipeEnds is the fds of a pipe, the one that reads and the one that writes.
+type PipeEnds
+	var reader as Count
+	var writer as Count
+
+	static function make(reader Count, writer Count) returns PipeEnds
+		return PipeEnds{reader: reader, writer: writer}
+	end 'make'
+end 'PipeEnds'
+
+function newPipe(mutates m Machine, flags Count) returns PipeEnds
+	if callOn(m, number: linuxSysPipe2, args: [valueBuffer, flags] as Words) != 0 then panic("a pipe was not made")
+	let both = storedWord(m, address: valueBuffer)
+	return PipeEnds.make(both and intMask, writer: both shr secondIntShift)
+end 'newPipe'
+
+function pipeWritten(mutates m Machine, pipe PipeEnds, bytes Count) returns Count
+	return callOn(m, number: linuxSysWrite, args: [pipe.writer, bulk, bytes] as Words)
+end 'pipeWritten'
+
+function pipeRead(mutates m Machine, pipe PipeEnds, bytes Count) returns Count
+	return callOn(m, number: linuxSysRead, args: [pipe.reader, bulk, bytes] as Words)
+end 'pipeRead'
+
+function closeFd(mutates m Machine, fd Count) throws TestFailure
+	try expectDone(m, number: linuxSysClose, args: [fd] as Words, expected: 0)
+end 'closeFd'
+
+// readsPipe is a thread that waits for bytes of a pipe.
+function readsPipe(mutates m Machine, pipe PipeEnds, bytes Count) returns ModelThread
+	return blockedIn(m, number: linuxSysRead, args: [pipe.reader, reportBuffer, bytes] as Words)
+end 'readsPipe'
+
+// twoReaders is two threads that each wait for eight bytes of a pipe.
+function twoReaders(mutates m Machine, pipe PipeEnds) returns ThreadSlots
+	var slots = slotsWith(readsPipe(m, pipe: pipe, bytes: 8))
+	slots.push(readsPipe(m, pipe: pipe, bytes: 8))
+	return slots
+end 'twoReaders'
+
+test 'a pipe holds sixteen pages, a slot of which is free once all of its bytes are read'
+	var m = newRig()
+	let pipe = newPipe(m, flags: linuxOpenNonblock)
+	for _ in 0 upto pipeSlots 'slots'
+		Expect.equal(pipeWritten(m, pipe: pipe, bytes: 4096), expected: 4096)
+	end 'slots'
+	Expect.equal(pipeWritten(m, pipe: pipe, bytes: 1), expected: errnoWord(linuxEagain))
+	Expect.equal(pipeRead(m, pipe: pipe, bytes: 4095), expected: 4095)
+	Expect.equal(pipeWritten(m, pipe: pipe, bytes: 1), expected: errnoWord(linuxEagain))
+	Expect.equal(pipeRead(m, pipe: pipe, bytes: 1), expected: 1)
+	Expect.equal(pipeWritten(m, pipe: pipe, bytes: 8192), expected: 4096)
+end 'a pipe holds sixteen pages, a slot of which is free once all of its bytes are read'
+
+test 'the bytes of a write past its whole pages fill up the page that was written last, where all of them fit, and bytes read free no room in it'
+	var m = newRig()
+	let pipe = newPipe(m, flags: linuxOpenNonblock)
+	Expect.equal(pipeWritten(m, pipe: pipe, bytes: 4000), expected: 4000)
+	Expect.equal(pipeRead(m, pipe: pipe, bytes: 3000), expected: 3000)
+	Expect.equal(pipeWritten(m, pipe: pipe, bytes: 96), expected: 96)
+	Expect.equal(pipeWritten(m, pipe: pipe, bytes: 1), expected: 1)
+	for _ in 2 upto pipeSlots 'slots'
+		Expect.equal(pipeWritten(m, pipe: pipe, bytes: 4096), expected: 4096)
+	end 'slots'
+	Expect.equal(pipeWritten(m, pipe: pipe, bytes: 1), expected: errnoWord(linuxEagain), message: "a byte went to a page that is not the last, or a page was free")
+end 'the bytes of a write past its whole pages fill up the page that was written last, where all of them fit, and bytes read free no room in it'
+
+test 'a write wakes one of the threads that read a pipe, the first that waited, and what it leaves the next'
+	for bytes in [8, 16] as Words 'written'
+		var m = newRig()
+		let pipe = newPipe(m, flags: 0)
+		var slots = twoReaders(m, pipe: pipe)
+		Expect.equal(pipeWritten(m, pipe: pipe, bytes: bytes), expected: bytes)
+		try expectGone(m, slots: slots, answer: 8)
+		Expect.isTrue(table.itemAt(slots, at: 2).runnable() == (bytes == 16), message: "the second reader, after a write of {bytes} bytes")
+	end 'written'
+end 'a write wakes one of the threads that read a pipe, the first that waited, and what it leaves the next'
+
+test 'the last close of the writers ends every read that waits, and the last of the readers every write'
+	var m = newRig()
+	let pipe = newPipe(m, flags: 0)
+	let second = secondDescriptor(m, fd: pipe.writer)
+	var slots = twoReaders(m, pipe: pipe)
+	try closeFd(m, fd: pipe.writer)
+	try expectWaiting(m, slots: slots)
+	try closeFd(m, fd: second)
+	try expectGone(m, slots: slots, answer: 0)
+	Expect.isTrue(table.itemAt(slots, at: 2).runnable())
+	let sigpipe = target.linuxSignalNumber("SIGPIPE")
+	putWords(m, address: scratch + 128, words: [0x1234, 4, 0x5678, 0] as Words)
+	try expectDone(m, number: linuxSysRtSigaction, args: [sigpipe, scratch + 128, 0, linuxSignalMaskBytes] as Words, expected: 0)
+	mapLongWrite(m)
+	let other = newPipe(m, flags: 0)
+	var writers = slotsWith(blockedIn(m, number: linuxSysWrite, args: [other.writer, longWrite, 20 * pipeWholeBytes] as Words))
+	try closeFd(m, fd: other.reader)
+	try expectGone(m, slots: writers, answer: 16 * pipeWholeBytes)
+	Expect.isTrue((table.itemAt(writers, at: 1).pending and pendingBit(sigpipe)) != 0, message: "the writer has no SIGPIPE")
+end 'the last close of the writers ends every read that waits, and the last of the readers every write'
+
+test 'a write to a pipe that nobody reads is EPIPE with SIGPIPE, and one of no bytes is not'
+	var m = newRig()
+	let pipe = newPipe(m, flags: 0)
+	try closeFd(m, fd: pipe.reader)
+	Expect.equal(outcomeText(m.outcomeOfCall(linuxSysWrite, args: [pipe.writer, bulk, 1] as Words)), expected: "returned {errnoWord(linuxEpipe)} and sent SIGPIPE")
+	Expect.equal(outcomeText(m.outcomeOfCall(linuxSysWrite, args: [pipe.writer, bulk, 0] as Words)), expected: "returned 0")
+end 'a write to a pipe that nobody reads is EPIPE with SIGPIPE, and one of no bytes is not'
+
+test 'an end watched by its edges is reported at each write, though the pipe held bytes, and at a read of a full pipe alone'
+	var m = newRig()
+	let queue = newQueue(m)
+	let pipe = newPipe(m, flags: linuxOpenNonblock)
+	try watch(m, queue: queue, fd: pipe.reader, events: linuxEpollIn or linuxEpollEt, data: 5)
+	try expectNone(m, queue: queue)
+	for _ in 0 upto 2 'writes'
+		Expect.equal(pipeWritten(m, pipe: pipe, bytes: 4096), expected: 4096)
+		try expectOne(m, queue: queue, data: 5)
+		try expectNone(m, queue: queue)
+	end 'writes'
+	try expectDone(m, number: linuxSysEpollCtl, args: [queue, linuxEpollCtlDel, pipe.reader, 0] as Words, expected: 0)
+	try watch(m, queue: queue, fd: pipe.writer, events: linuxEpollOut or linuxEpollEt, data: 6)
+	try expectOne(m, queue: queue, data: 6)
+	Expect.equal(pipeRead(m, pipe: pipe, bytes: 4096), expected: 4096)
+	try expectNone(m, queue: queue)
+	for _ in 1 upto pipeSlots 'slots'
+		Expect.equal(pipeWritten(m, pipe: pipe, bytes: 4096), expected: 4096)
+	end 'slots'
+	try expectNone(m, queue: queue)
+	Expect.equal(pipeRead(m, pipe: pipe, bytes: 4096), expected: 4096)
+	try expectOne(m, queue: queue, data: 6)
+end 'an end watched by its edges is reported at each write, though the pipe held bytes, and at a read of a full pipe alone'
+
+test 'a write that waits and has moved a part may be broken off with it, and one that has moved none may not'
+	var cuts = 0 as Count
+	for seed in 0 upto 32 'seeds'
+		var m = breakingRig("", seed: seed)
+		let pipe = newPipe(m, flags: 0)
+		mapLongWrite(m)
+		let asked = [pipe.writer, longWrite, 17 * pipeWholeBytes] as Words
+		let isCut = match m.outcomeOfCall(linuxSysWrite, args: asked) 'first'
+			returned(value) gives value == 16 * pipeWholeBytes
+			blocked gives false
+			exited or
+			threadEnded or
+			unread or
+			signalled or
+			restored or
+			gap gives panic("a write to a pipe neither returned nor waited")
+		end 'first'
+		if isCut then cuts = cuts + 1
+		Expect.equal(outcomeText(m.outcomeOfCall(linuxSysWrite, args: asked)), expected: "waits on the fd {pipe.writer} to be writable")
+	end 'seeds'
+	Expect.isTrue(cuts > 0 and cuts < 32, message: "{cuts} of 32 writes were broken off")
+end 'a write that waits and has moved a part may be broken off with it, and one that has moved none may not'
+
+test 'the reads and the writes of a pipe order what each hands over, and a write no read before it'
+	var m = watchedRig()
+	let pipe = newPipe(m, flags: linuxOpenNonblock)
+	write(m.memory, thread: mainThread, address: watchedWord, how: AccessClass.plain)
+	Expect.equal(pipeWritten(m, pipe: pipe, bytes: 1), expected: 1)
+	m.memory.races.runs(worker)
+	m.memory.races.badCall = Option.none
+	Expect.equal(pipeRead(m, pipe: pipe, bytes: 1), expected: 1)
+	expectRigRaces(m, count: 0, what: "a write before the byte that a read takes")
+	write(m.memory, thread: worker, address: watchedWord + bytesPerWord, how: AccessClass.plain)
+	m.memory.races.runs(other)
+	Expect.equal(pipeWritten(m, pipe: pipe, bytes: 1), expected: 1)
+	read(m.memory, thread: other, address: watchedWord + bytesPerWord, how: AccessClass.plain)
+	expectRaces(m.memory, count: 1, what: "a read before a write that did not wait for it")
+end 'the reads and the writes of a pipe order what each hands over, and a write no read before it'
+
+test 'the end of a pipe is ordered after the close of its last writer'
+	for polled in [false, true] 'ways'
+		var m = watchedRig()
+		let queue = newQueue(m)
+		let pipe = newPipe(m, flags: linuxOpenNonblock)
+		try watch(m, queue: queue, fd: pipe.reader, events: linuxEpollIn, data: 7)
+		write(m.memory, thread: mainThread, address: watchedWord, how: AccessClass.plain)
+		try closeFd(m, fd: pipe.writer)
+		m.memory.races.runs(worker)
+		if polled 'polled'
+			try expectOne(m, queue: queue, data: 7)
+		end 'polled' else 'read'
+			Expect.equal(pipeRead(m, pipe: pipe, bytes: 1), expected: 0)
+		end 'read'
+		expectRigRaces(m, count: 0, what: "a write before the close, told by a report: {polled}")
+	end 'ways'
+end 'the end of a pipe is ordered after the close of its last writer'

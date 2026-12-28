@@ -268,11 +268,15 @@ function eventUserNew() returns Count
 	#endif
 end 'eventUserNew'
 
+// eventUserFree gives a user event's entry back. What signals it is closed only once no take is delivering an event of it: several takes
+// may be told of one signal, and one that is yet to read the eventfd would read whichever file has its number by then. Go's poll.FD closes
+// its fd with its last reference so (fdMutex.decref, FD.destroy).
 function eventUserFree(entry Count)
 	#if os(Windows) or os(Linux) or os(macOS)
 		let scheduler = schedulerOf(__Raw.threadContext())
+		deliveriesDrained(scheduler, entry: entry)
 		entryUserFree(scheduler, entry: entry)
-		entryGive(scheduler, entry: entry)
+		entryListed(scheduler, entry: entry)
 	#endif
 	#if os(Wasi)
 		runtimeFatal(noSchedulerReason)
@@ -1008,13 +1012,18 @@ end 'entryOfPage'
 // it once it is free (deliveriesDrained).
 function entryGive(scheduler Count, entry Count)
 	deliveriesDrained(scheduler, entry: entry)
+	entryListed(scheduler, entry: entry)
+end 'entryGive'
+
+// entryListed puts an entry whose deliveries are drained on the free list.
+function entryListed(scheduler Count, entry Count)
 	let list = freeListOf(__Raw.loadWord(entry, offset: entryKindOffset))
 	__Raw.storeRelease(entry, offset: entryKindOffset, value: entryKindFree)
 	lock(scheduler, offset: schedLockOffset)
 	listPush(scheduler, head: list, item: entry, link: entryLinkOffset)
 	unlock(scheduler, offset: schedLockOffset)
 	testStateChanged(scheduler)
-end 'entryGive'
+end 'entryListed'
 
 // deliveriesDrained makes every key of an entry so far an old one: it advances the entry's sequence and then waits until no take is
 // delivering an event of it. A take that counted itself in before the advance has delivered by then, and one after it finds its key

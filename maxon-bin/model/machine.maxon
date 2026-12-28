@@ -537,9 +537,10 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 		end 'buffered'
 		match consumes outcome 'outcome'
 			returned(value) then return self.answered(value)
-			blocked(wait) then return self.waits(number, wait: wait)
+			blocked(wait) then return self.waitsMidway(number, wait: wait)
 			exited(code) then self.exited(code)
 			threadEnded then self.threadEnded()
+			unread(value) then return self.unreadAnswered(value)
 			signalled(signal) then self.signalled(signal)
 			restored then thread.inFrame = false
 			gap(met) then self.gap(met.kind, what: met.what.clone())
@@ -551,7 +552,7 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 	// across a wait.
 	function syscall(mutates self, number Count, args Words) returns Option with Count
 		let answer = self.kernelCall(number, args: args)
-		if thread.waits() or thread.broken.isSome() then self.gap(GapKind.unmodelled, what: "{callName(number)}, which waits, made by {self.placeName()}")
+		if thread.standsAtCall() then self.gap(GapKind.unmodelled, what: "{callName(number)}, which waits, made by {self.placeName()}")
 		return answer
 	end 'syscall'
 
@@ -1278,7 +1279,7 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 			thread.regs.setWord(syscallArg(at as Count), value: word)
 		end 'registers'
 		let answer = self.kernelCall(number, args: args)
-		if not thread.runnable() or thread.broken.isSome() 'waits'
+		if not thread.runnable() or thread.standsAtCall() 'waits'
 			thread.frames.atInstr = table.predecessor(thread.frames.atInstr)
 			return
 		end 'waits'

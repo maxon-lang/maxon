@@ -1,0 +1,81 @@
+let pollEntry = scratch + 0x680
+
+let pollTime = scratch + 0x6c0
+
+// polls is a thread that waits in a ppoll of one fd for something to read, for the nanoseconds that are at pollTime where timed says so.
+function polls(mutates m Machine, fd Count, timed bool) returns ModelThread
+	putWords(m, address: pollEntry, words: [fd or (linuxEpollIn shl secondIntShift)] as Words)
+	return blockedIn(m, number: linuxSysPpoll, args: [pollEntry, 1, pollTime if timed else 0, 0, sigsetBytes] as Words)
+end 'polls'
+
+// expectPolled holds the last ppoll that returned to have told of events.
+function expectPolled(mutates m Machine, events Count) throws TestFailure
+	try Expect.equal(storedWord(m, address: pollEntry) shr 48, expected: events)
+end 'expectPolled'
+
+test 'a poll whose fd is closed as it waits is woken by the file still, and finds the number closed'
+	var m = newRig()
+	let pipe = newPipe(m, flags: 0)
+	let file = m.process.fds.at(pipe.reader).unwrap().file
+	var slots = slotsWith(polls(m, fd: pipe.reader, timed: false))
+	try closeFd(m, fd: pipe.reader)
+	try expectWaiting(m, slots: slots)
+	Expect.equal(m.system.files.file(file).references, expected: 1, message: "the poll holds its file")
+	Expect.equal(pipeWritten(m, pipe: pipe, bytes: 1), expected: 1)
+	try expectGone(m, slots: slots, answer: 1)
+	try expectPolled(m, events: linuxPollNval)
+	Expect.equal(m.system.files.file(file).references, expected: 0, message: "the end of the poll lets go of its file")
+end 'a poll whose fd is closed as it waits is woken by the file still, and finds the number closed'
+
+test 'a poll whose number another file takes as it waits is told of that file once its own wakes it'
+	var m = newRig()
+	let pipe = newPipe(m, flags: 0)
+	var slots = slotsWith(polls(m, fd: pipe.reader, timed: false))
+	try closeFd(m, fd: pipe.reader)
+	Expect.equal(newEventfd(m, flags: 0), expected: pipe.reader)
+	try bump(m, fd: pipe.reader, by: 1)
+	try expectWaiting(m, slots: slots)
+	Expect.equal(pipeWritten(m, pipe: pipe, bytes: 1), expected: 1)
+	try expectGone(m, slots: slots, answer: 1)
+	try expectPolled(m, events: linuxEpollIn)
+end 'a poll whose number another file takes as it waits is told of that file once its own wakes it'
+
+test 'a write wakes every poll of a pipe, and one that finds the byte read by then waits on'
+	var m = newRig()
+	let pipe = newPipe(m, flags: 0)
+	var slots = slotsWith(polls(m, fd: pipe.reader, timed: false))
+	slots.push(polls(m, fd: pipe.reader, timed: false))
+	Expect.equal(pipeWritten(m, pipe: pipe, bytes: 1), expected: 1)
+	Expect.equal(pipeRead(m, pipe: pipe, bytes: 1), expected: 1)
+	try expectWaiting(m, slots: slots)
+	Expect.equal(pipeWritten(m, pipe: pipe, bytes: 1), expected: 1)
+	try expectGone(m, slots: slots, answer: 1)
+	Expect.isTrue(table.itemAt(slots, at: 2).runnable())
+end 'a write wakes every poll of a pipe, and one that finds the byte read by then waits on'
+
+test 'a poll that something ends writes the time that it had left, and one that nothing does ends at its time'
+	for written in [true, false] 'written'
+		var m = newRig()
+		let pipe = newPipe(m, flags: 0)
+		putWords(m, address: pollTime, words: [1, 500] as Words)
+		var slots = slotsWith(polls(m, fd: pipe.reader, timed: true))
+		m.system.clock.advance(200)
+		try expectWaiting(m, slots: slots)
+		if written 'write'
+			_ = pipeWritten(m, pipe: pipe, bytes: 1)
+		end 'write' else 'time'
+			m.system.clock.advance(nanosPerSecond + 300)
+		end 'time'
+		try expectGone(m, slots: slots, answer: 1 if written else 0)
+		Expect.equal(storedWord(m, address: pollTime), expected: 1 if written else 0)
+		Expect.equal(storedWord(m, address: pollTime + bytesPerWord), expected: 300 if written else 0)
+	end 'written'
+end 'a poll that something ends writes the time that it had left, and one that nothing does ends at its time'
+
+test 'a poll of a kind of file that the model does not poll, and one for an event that it does not know, are gaps'
+	var m = newRig()
+	for entry in [0x100000000, 0x10000000001] as Words 'entries'
+		putWords(m, address: pollEntry, words: [entry] as Words)
+		_ = metGap(m, number: linuxSysPpoll, args: [pollEntry, 1, 0, 0, sigsetBytes] as Words)
+	end 'entries'
+end 'a poll of a kind of file that the model does not poll, and one for an event that it does not know, are gaps'

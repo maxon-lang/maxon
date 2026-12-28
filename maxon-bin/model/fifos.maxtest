@@ -1,0 +1,91 @@
+let fifoPath = scratch + 0x700
+
+let anyDirectory = 0xffffff9c as Count
+
+function putPath(mutates m Machine, path String)
+	var bytes = path.toByteArray()
+	bytes.push(0)
+	putBytes(m, address: fifoPath, text: bytes)
+end 'putPath'
+
+// fifoRig is a rig with a FIFO at the path that fifoPath holds.
+function fifoRig() returns Machine throws TestFailure
+	var m = newRig()
+	putPath(m, path: "/tmp/f")
+	try expectDone(m, number: linuxSysMknodat, args: [anyDirectory, fifoPath, linuxModeFifo or ownerReadWriteMode, 0] as Words, expected: 0)
+	return m
+end 'fifoRig'
+
+function openArgs(flags Count) returns Words
+	return [anyDirectory, fifoPath, flags, 0] as Words
+end 'openArgs'
+
+function fifoOpen(mutates m Machine, flags Count) returns Count
+	return callOn(m, number: linuxSysOpenat, args: openArgs(flags or linuxOpenNonblock))
+end 'fifoOpen'
+
+test 'a path is that of a FIFO where it is one name in a directory of temporary files, and any other is a gap'
+	Expect.isTrue(fifoMayBe("/tmp/a") and fifoMayBe("/dev/shm/a.b"))
+	for path in ["/tmp/", "/tmp/.", "/tmp/..", "/tmp/a/b", "/home/a", "a", "/tmp"] 'paths'
+		Expect.isFalse(fifoMayBe(path), message: "{path} may be a FIFO")
+	end 'paths'
+	var m = newRig()
+	putPath(m, path: "/tmp/a/b")
+	try expectGap(m, number: linuxSysMknodat, args: [anyDirectory, fifoPath, linuxModeFifo or ownerReadWriteMode, 0] as Words, kind: GapKind.files, what: "a FIFO in a directory of its own")
+	putPath(m, path: "/tmp/a")
+	try expectGap(m, number: linuxSysMknodat, args: [anyDirectory, fifoPath, 0x8180, 0] as Words, kind: GapKind.files, what: "a regular file")
+	try expectErrno(m, number: linuxSysOpenat, args: openArgs(0), errno: linuxEnoent)
+end 'a path is that of a FIFO where it is one name in a directory of temporary files, and any other is a gap'
+
+test 'an open that waits holds its number, which no call finds open till the other end is'
+	var m = try fifoRig()
+	var slots = slotsWith(blockedIn(m, number: linuxSysOpenat, args: openArgs(linuxAccessReadOnly)))
+	try expectErrno(m, number: linuxSysFcntl, args: [3, linuxFcntlGetDescriptorFlags, 0] as Words, errno: linuxEbadf)
+	Expect.equal(newEventfd(m, flags: 0), expected: 4)
+	try expectWaiting(m, slots: slots)
+	Expect.equal(fifoOpen(m, flags: linuxAccessWriteOnly), expected: 5)
+	try expectGone(m, slots: slots, answer: 3)
+	try expectDone(m, number: linuxSysFcntl, args: [3, linuxFcntlGetDescriptorFlags, 0] as Words, expected: 0)
+end 'an open that waits holds its number, which no call finds open till the other end is'
+
+test 'an open that waits goes on where the other end was opened and closed before it looked'
+	var m = try fifoRig()
+	var slots = slotsWith(blockedIn(m, number: linuxSysOpenat, args: openArgs(linuxAccessReadOnly)))
+	let writer = fifoOpen(m, flags: linuxAccessWriteOnly)
+	try closeFd(m, fd: writer)
+	try expectGone(m, slots: slots, answer: 3)
+	try expectDone(m, number: linuxSysRead, args: [3, valueBuffer, 8] as Words, expected: 0)
+end 'an open that waits goes on where the other end was opened and closed before it looked'
+
+test 'a FIFO forgets its bytes with its last open file, and its name goes before it'
+	var m = try fifoRig()
+	let first = fifoOpen(m, flags: linuxOpenReadWrite)
+	try expectDone(m, number: linuxSysWrite, args: [first, scratch, 8] as Words, expected: 8)
+	try closeFd(m, fd: first)
+	let second = fifoOpen(m, flags: linuxOpenReadWrite)
+	try expectErrno(m, number: linuxSysRead, args: [second, valueBuffer, 8] as Words, errno: linuxEagain)
+	try expectDone(m, number: linuxSysUnlinkat, args: [anyDirectory, fifoPath, 0] as Words, expected: 0)
+	try expectDone(m, number: linuxSysWrite, args: [second, scratch, 8] as Words, expected: 8)
+	try expectErrno(m, number: linuxSysOpenat, args: openArgs(linuxOpenReadWrite), errno: linuxEnoent)
+end 'a FIFO forgets its bytes with its last open file, and its name goes before it'
+
+test 'each of the two opens that meet at a FIFO is ordered after the other'
+	for waited in [false, true] 'waited'
+		var m = watchedRig()
+		putPath(m, path: "/tmp/f")
+		try expectDone(m, number: linuxSysMknodat, args: [anyDirectory, fifoPath, linuxModeFifo or ownerReadWriteMode, 0] as Words, expected: 0)
+		handOn(m, from: mainThread, to: worker)
+		if not waited then write(m.memory, thread: worker, address: watchedWord + bytesPerWord, how: AccessClass.plain)
+		var slots = slotsWith(blockedIn(m, number: linuxSysOpenat, args: openArgs(linuxAccessReadOnly)))
+		m.memory.races.runs(mainThread)
+		if waited then write(m.memory, thread: mainThread, address: watchedWord, how: AccessClass.plain)
+		Expect.equal(fifoOpen(m, flags: linuxAccessWriteOnly), expected: 4)
+		if waited 'woken'
+			try expectGone(m, slots: slots, answer: 3)
+			expectRigRaces(m, count: 0, what: "a write before the open that ends the wait")
+		end 'woken' else 'opener'
+			read(m.memory, thread: mainThread, address: watchedWord + bytesPerWord, how: AccessClass.plain)
+			expectRaces(m.memory, count: 0, what: "a write before the open that waits")
+		end 'opener'
+	end 'waited'
+end 'each of the two opens that meet at a FIFO is ordered after the other'
