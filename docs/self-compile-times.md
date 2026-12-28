@@ -2121,6 +2121,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-28 14:46:37 | eef60714 | A reducer of program text, for the findings of fuzz-mutants | 538041 | 10278 | 10860 | 10796 | 26352320 | 2027.4 | 2132.7 | eric-pc x64-windows | busy machine | 5283 | 122861 | 10.3 | 0.9 | 0.2 | 32272 | — | 265869414018 (index 97.294151, a121cc42) |
 | 2026-12-28 15:09:07 | 8520172b | The follow of the self compile times confirms a rise only where the same figure rose in two measurements | 538041 | 9941 | 9944 | 9384 | 26352320 | 2022.5 | 2132.6 | eric-pc x64-windows | Instructions +3.36% since 693b1a0b | 5258 | 122861 | 6.1 | 1.8 | 0.4 | 31763 | — | 265727333576 (index 97.361630, a121cc42) |
 | 2026-12-28 15:20:10 | c1f25afb | fuzz: a dead worker's counts survive it, and a mutant lane goes on inside a seed | 538209 | 9854 | 9704 | 9359 | 26360320 | 2053.1 | 2156.1 | eric-pc x64-windows | Instructions +3.27% since 693b1a0b | 5247 | 122861 | 1.1 | 0.8 | 3.4 | 31445 | — | 266543968897 (index 97.274955, a121cc42) |
+| 2026-12-28 15:26:13 | c3505738 | The machine model answers loopback TCP | 539904 | 9918 | 9738 | 9422 | 26410176 | 2030.9 | 2137.1 | eric-pc x64-windows | Instructions +3.38% since 693b1a0b | 5268 | 122861 | 2.8 | 1.3 | 1.4 | 31452 | — | 266682232770 (index 97.373910, a121cc42) |
 
 ## Accepted rises
 
@@ -2137,6 +2138,7 @@ its row by hand.
 | 2026-12-27 20:53:52 | 3e87cd83 | eric-pc x64-windows | Lint | the level with the text of the scratch check gone, so that a further rise is seen from here |
 | 2026-12-27 21:00:35 | 6eb1e83a | eric-pc x64-windows | Peak MB | a gain that 2 quiet rows in turn show |
 | 2026-12-28 14:31:01 | dd67d741 | eric-pc x64-windows | Lint | the sources grew where a lint costs most, in driver, objects and model, and no one commit is behind it |
+| 2026-12-28 15:26:13 | c3505738 | eric-pc x64-windows | Lint | a gain that 2 quiet rows in turn show |
 
 ## Controls
 
@@ -3405,6 +3407,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-28 14:46:37 | eef60714 | eric-pc x64-windows | 6 | 51018144 | 11350.7 | 15640 | 1197.2 | 1.998 | 2.24 | 1.83 | — | 31670545 | 2.000 |
 | 2026-12-28 15:09:07 | 8520172b | eric-pc x64-windows | 6 | 51018144 | 11350.7 | 15703 | 1197.1 | 1.998 | 2.00 | 1.79 | — | 31670545 | 2.000 |
 | 2026-12-28 15:20:10 | c1f25afb | eric-pc x64-windows | 6 | 51018158 | 11350.7 | 15437 | 1185.0 | 1.998 | 2.17 | 1.78 | — | 31670553 | 2.000 |
+| 2026-12-28 15:26:13 | c3505738 | eric-pc x64-windows | 6 | 51018158 | 11350.7 | 15562 | 1197.9 | 1.998 | 1.96 | 1.78 | — | 31670553 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
