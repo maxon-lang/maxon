@@ -2131,6 +2131,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-28 16:42:06 | 6fdf2c30 | A foreign type names static C libraries on x64 Windows, and its worker alone runs them | 542468 | 10085 | 9899 | 9535 | 26634048 | 2045.4 | 2150.2 | eric-pc x64-windows | Lint +1.3%, Instructions +3.41% since 693b1a0b | 5330 | 123134 | 4.7 | 0.6 | 1.0 | 31999 | — | 267718468468 (index 97.407462, per 1000 lines) |
 | 2026-12-28 17:19:40 | 1d9c15db | The case of another user's group on macOS takes one that root alone started | 543277 | 10404 | 10005 | 9553 | 26662272 | 2043.8 | 2152.1 | eric-pc x64-windows | Instructions +3.40% since 693b1a0b | 5347 | 123134 | 3.0 | 0.8 | 0.2 | 31929 | — | 267978590140 (index 97.400171, 6fdf2c30) |
 | 2026-12-28 18:16:54 | c398b54e | The machine model has regular files, directories that open, and links | 543850 | 10296 | 9793 | 9687 | 26683904 | 2045.7 | 2154.5 | eric-pc x64-windows | Lint +2.1% since 6fdf2c30, Instructions +3.46% since 693b1a0b | 5314 | 123136 | 2.5 | 0.3 | 0.1 | 32327 | — | 268494088618 (index 97.454165, 6fdf2c30) |
+| 2026-12-28 18:24:57 | eacd8957 | safeffi reads a static library where the link reads it, and the link makes the part tables in every PE image | 543862 | 10137 | 9919 | 9561 | 26684352 | 2047.7 | 2155.5 | eric-pc x64-windows | Instructions +3.38% since 693b1a0b | 5330 | 123136 | 9.3 | 2.1 | 0.6 | 31931 | — | 268271333097 (index 97.374059, 6fdf2c30) |
 
 ## Accepted rises
 
@@ -3426,6 +3427,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-28 16:42:06 | 6fdf2c30 | eric-pc x64-windows | 6 | 51085589 | 11357.9 | 15546 | 1201.8 | 1.998 | 2.19 | 1.82 | — | 31681488 | 2.000 |
 | 2026-12-28 17:19:40 | 1d9c15db | eric-pc x64-windows | 6 | 51085589 | 11357.9 | 15703 | 1195.0 | 1.998 | 2.32 | 1.84 | — | 31681488 | 2.000 |
 | 2026-12-28 18:16:54 | c398b54e | eric-pc x64-windows | 6 | 51085595 | 11357.9 | 15437 | 1196.8 | 1.998 | 2.04 | 1.79 | — | 31681488 | 2.000 |
+| 2026-12-28 18:24:57 | eacd8957 | eric-pc x64-windows | 6 | 51085595 | 11357.9 | 15500 | 1195.9 | 1.998 | 2.30 | 1.85 | — | 31681488 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
