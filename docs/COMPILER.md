@@ -11693,11 +11693,13 @@ the scheduler), for the SIGQUIT dump and for the `freed at` and `allocated at` l
   program's heap nor the failing stack holds it, and it is not mapped, so a file that is cut short or goes away cannot fault
   the program. Its magic, version and build ID are checked, and its last byte, which a whole file has. Every offset, index
   and chain is bounded, and no word of the file is used as an address. A read that fails, is short or is broken off by a
-  signal ends the naming, as does the clock 2 seconds after the open, which is looked at before each read. A name that the
-  line has no room for, over about 3.4 KB, is left out of its line. What is hidden is decided by the function's or the
-  inlined copy's `origin` word: the runtime's and the compiler's own. A fault while naming ends the program with 2 through
-  the door's second ending, with no exit hook run, so a coverage or heap profile file is then not written. On the machine
-  model the path of the executable is no file, and the program ends with its offsets (`maxon-bin/model/fds.maxon`).
+  signal ends the naming, as does the clock 2 seconds after the open, which is looked at before each read. A thread's block that
+  the naming ended before it named a call is not written, so a stop leaves no head with the calls left out alone: the list
+  of offsets before it gives the calls. A name that the line has no room for, over about 3.4 KB, is left out of its line. What is
+  hidden is decided by the function's or the inlined copy's `origin` word: the runtime's and the compiler's own. A fault while
+  naming ends the program with 2 through the door's second ending, with no exit hook run, so a coverage or heap profile file is
+  then not written. On the machine model the path of the executable is no file, and the program ends with its offsets
+  (`maxon-bin/model/fds.maxon`).
 
 **A CPU profile.** `runtime/cpuprofile.maxon` samples a program from inside, after Go's `runtime/pprof`: on Linux and macOS SIGPROF comes
 to a thread that runs green threads, or to the one thread of a program without the scheduler, its handler writes the calls of the code it stopped to a ring, and a thread of the runtime's

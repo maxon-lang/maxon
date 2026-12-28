@@ -2180,7 +2180,8 @@ so a trace written under them holds offsets alone.
 The exit code is that of the ending, whatever the sidecar holds. **Naming stops 2 seconds after the sidecar is opened**, for
 all the threads together, with no message; the offsets above are whole. The clock is looked at between reads, so a read that
 the system never ends, from a disk or a network file system that does not answer, holds the program for as long as it takes,
-with every offset already written.
+with every offset already written. Where naming stops, at that time or at a read that fails, before it has named a call of a
+thread, that thread has no block, so a stop never leaves a head with the number of calls left out alone.
 
 **Shipping a sidecar** is your choice. It holds the names of the program's functions, types, fields, locals and globals, the
 names of its source files, the values of its constant locals, the text of a string that such a local holds among them, and
