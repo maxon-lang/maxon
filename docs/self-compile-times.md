@@ -2085,6 +2085,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-28 05:18:33 | ed762976 | A function of a cold file of the runtime is placed by no line on any architecture | 529449 | 9481 | 9304 | 9302 | 26141120 | 1998.4 | 2101.0 | eric-pc x64-windows | Instructions +3.40% since 693b1a0b | 5279 | 122415 | 3.7 | 4.5 | 1.2 | 30472 | — | 261773327568 (index 97.398989, a121cc42) |
 | 2026-12-28 05:27:31 | 49fb2710 | A runtime case that reads the words of its thread or processor across a call that blocks keeps both | 529449 | 9696 | 9770 | 9274 | 26141120 | 2004.4 | 2107.0 | eric-pc x64-windows | Lint +1.2% since 70e37967, Instructions +3.33% since 693b1a0b | 5223 | 122415 | 6.4 | 2.1 | 1.3 | 30601 | — | 261561658423 (index 97.326345, a121cc42) |
 | 2026-12-28 05:32:35 | c5d888c6 | Two cases of the CPU profile on macOS keep the thread and the processor whose words they read | 529449 | 9356 | 9747 | 9243 | 26141120 | 2002.9 | 2107.4 | eric-pc x64-windows | Lint +1.2% since 70e37967, Instructions +3.29% since 693b1a0b | 5251 | 122415 | 2.7 | 1.4 | 0.5 | 30596 | — | 262142616915 (index 97.289305, a121cc42) |
+| 2026-12-28 05:52:56 | 4365508e | The tests of the runtime of a corpus run compile on the run's one runtime, not on one of their own each | 529543 | 9698 | 9369 | 9177 | 26143296 | 2003.4 | 2106.3 | eric-pc x64-windows | Lint +3.1%, Instructions +3.30% since 693b1a0b | 5280 | 122415 | 0.5 | 1.0 | 0.4 | 31174 | — | 262232683912 (index 97.305736, a121cc42) |
 
 ## Accepted rises
 
@@ -3332,6 +3333,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-28 05:18:33 | ed762976 | eric-pc x64-windows | 6 | 50973760 | 11300.5 | 15484 | 1167.1 | 1.998 | 2.20 | 1.82 | — | 31670162 | 2.000 |
 | 2026-12-28 05:27:31 | 49fb2710 | eric-pc x64-windows | 6 | 50973760 | 11300.5 | 15218 | 1168.7 | 1.998 | 2.00 | 1.77 | — | 31670162 | 2.000 |
 | 2026-12-28 05:32:35 | c5d888c6 | eric-pc x64-windows | 6 | 50973760 | 11300.5 | 15921 | 1168.3 | 1.998 | 2.20 | 1.85 | — | 31670162 | 2.000 |
+| 2026-12-28 05:52:56 | 4365508e | eric-pc x64-windows | 6 | 50973760 | 11300.5 | 15281 | 1172.0 | 1.998 | 1.99 | 1.75 | — | 31670162 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
