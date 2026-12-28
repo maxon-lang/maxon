@@ -2062,6 +2062,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-28 01:47:36 | d390affe | Any green thread ends the worker of a foreign value: ender() gives a ForeignEnder | 525485 | 9369 | 9864 | 8966 | 26000448 | 1998.1 | 2100.6 | eric-pc x64-windows | Instructions +2.96% since 693b1a0b | 5284 | 121467 | 4.2 | 0.6 | 0.3 | 29693 | — | 259378065785 (index 96.979788, per 1000 lines) |
 | 2026-12-28 01:54:55 | 8a584cf8 | The fuzzer's program of empty arrays prints nothing from a parallel loop | 525542 | 9372 | 9437 | 9224 | 26007232 | 1992.0 | 2091.7 | eric-pc x64-windows | Instructions +2.95% since 693b1a0b | 5213 | 121467 | 1.7 | 1.1 | 0.7 | 30226 | — | 259381140058 (index 96.968654, d390affe) |
 | 2026-12-28 02:21:06 | dab0911a | What a compile makes takes the modules in one order, by layer and path, never by their number | 525638 | 9348 | 9244 | 9183 | 26019840 | 1983.4 | 2093.3 | eric-pc x64-windows | Instructions +2.86% since 693b1a0b | 5199 | 121467 | 4.2 | 4.3 | 1.1 | 29793 | — | 259505862404 (index 96.890766, d390affe) |
+| 2026-12-28 02:27:00 | 89e3e03d | MAXON_CPU_PROFILE=<rate>:<path> has a program of an ordinary build take a CPU profile of itself from its start | 525594 | 9585 | 9166 | 9032 | 26028928 | 2009.8 | 2106.9 | eric-pc x64-windows | Instructions +3.06% since 693b1a0b | 5186 | 121567 | 3.3 | 1.5 | 0.9 | 29564 | — | 259247462138 (index 97.078119, d390affe) |
 
 ## Accepted rises
 
@@ -3286,6 +3287,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-28 01:47:36 | d390affe | eric-pc x64-windows | 6 | 50686600 | 11280.9 | 15484 | 1164.1 | 1.998 | 2.44 | 1.86 | — | 31649492 | 2.000 |
 | 2026-12-28 01:54:55 | 8a584cf8 | eric-pc x64-windows | 6 | 50686600 | 11280.9 | 15437 | 1173.3 | 1.998 | 2.00 | 1.80 | — | 31649492 | 2.000 |
 | 2026-12-28 02:21:06 | dab0911a | eric-pc x64-windows | 6 | 50687119 | 11281.1 | 16343 | 1170.1 | 1.998 | 2.47 | 1.91 | — | 31649691 | 2.000 |
+| 2026-12-28 02:27:00 | 89e3e03d | eric-pc x64-windows | 6 | 50716813 | 11284.1 | 15343 | 1166.6 | 1.998 | 2.12 | 1.83 | — | 31649691 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
