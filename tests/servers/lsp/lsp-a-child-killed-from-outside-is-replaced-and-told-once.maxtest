@@ -1,0 +1,76 @@
+let KilledCaseDirName = "lsp-child-killed"
+
+let KilledGatesDirName = "lsp-child-killed-gates"
+
+let KilledFirstName = "missingName"
+
+let KilledSecondName = "otherMissingName"
+
+let KilledStartBoundMs = 60000
+
+let KilledToldOnceNeedle = "the session was replayed in a new compiler, which did not end, so the service goes on"
+
+// What the client saw of the session around the kill of the compiler that served it.
+type AcrossAKill
+	let before as String
+	let warning as String
+	let after as String
+	let laterWarnings as ElementIndex
+	let firstPid as Pid
+	let secondPid as Pid
+
+	static function of(before String, warning String, after String, laterWarnings ElementIndex, firstPid Pid, secondPid Pid) returns AcrossAKill
+		return Self{before: before.clone(), warning: warning.clone(), after: after.clone(), laterWarnings: laterWarnings, firstPid: firstPid, secondPid: secondPid}
+	end 'of'
+end 'AcrossAKill'
+
+// Something else ends the compiler the relay started: TerminateProcess on Windows, SIGKILL elsewhere.
+test 'lsp: a compiler killed from outside is replaced and told of once, and the session is served again'
+	let root = harness.freshOutsideCheckoutDir(KilledCaseDirName)
+	var gate = WorkGate.openOnSpawnOf(harness.testedCompilerPath(), gatesDirName: KilledGatesDirName)
+	var starts = gate.listenedToSpawns()
+	var client = LspClient.start(environment: gate.environment(), routing: SessionRouting.routedOnInitialize)
+	if let seen = try servedAcrossAKill(client, root: root, starts: starts) 'seen'
+		client.release()
+		starts.close()
+		gate.discard()
+		harness.discardStagedDir(root)
+		try Expect.contains(seen.before, needle: KilledFirstName, message: "the compiler the relay started did not check the document.")
+		try Expect.contains(seen.warning, needle: KilledToldOnceNeedle, message: "the user was not told that the compiler ended and was replaced.")
+		try Expect.contains(seen.after, needle: KilledSecondName, message: "a change after the kill was not checked.")
+		try Expect.equal(seen.laterWarnings, expected: 0, message: "one death was told of more than once.")
+		try Expect.notEqual(seen.firstPid, expected: seen.secondPid, message: "the compiler that replaced the killed one was not another process.")
+	end 'seen' else (e) 'failed'
+		starts.close()
+		try abandonedStagedSession(client, staged: root, failure: e, doing: IncompleteSessionDoing)
+	end 'failed'
+end 'lsp: a compiler killed from outside is replaced and told of once, and the session is served again'
+
+function servedAcrossAKill(mutates client LspClient, root FilePath, mutates starts harness.Rendezvous) returns AcrossAKill throws LspClientError
+	let uri = fileUriOf(root.join(harness.OneFileName))
+	_ = try client.initializeAtRoot(root)
+	try client.initialized()
+	try client.openDocument(uri, content: missingNameProgram(KilledFirstName))
+	let before = firstMessageOf(try client.awaitPublishedDiagnostics(uri))
+	let firstPid = try startedPid(starts, boundMs: KilledStartBoundMs)
+	killedProcess(firstPid)
+	let warning = try client.awaitWarning()
+	let secondPid = try startedPid(starts, boundMs: KilledStartBoundMs)
+	try client.changeDocument(uri, content: missingNameProgram(KilledSecondName), version: 2)
+	let after = match try client.awaitPublishWhere(uri, wanted: function(published) gives firstMessageOf(published).contains(KilledSecondName)) 'publish'
+		found(published) gives firstMessageOf(published)
+		none gives ""
+	end 'publish'
+	_ = try client.documentSymbols(uri)
+	let later = (try client.takeWarnings()).count()
+	return AcrossAKill.of(before, warning: warning, after: after, laterWarnings: later, firstPid: firstPid, secondPid: secondPid)
+end 'servedAcrossAKill'
+
+function missingNameProgram(name String) returns String
+	return "function main() returns ExitCode\n\treturn {name}\nend 'main'\n"
+end 'missingNameProgram'
+
+function firstMessageOf(published PublishedDiagnostics) returns String
+	let first = try published.items.get(0) otherwise return ""
+	return first.message.clone()
+end 'firstMessageOf'

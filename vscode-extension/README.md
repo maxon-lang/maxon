@@ -78,12 +78,15 @@ then shows one message naming that compiler, saying it is older than the extensi
 **Install**; the server stays stopped, and no other compiler is started in its place. The status bar
 tooltip says the same. A debug adapter that ends before its first message and a `maxon test` that exits with 2 say so too.
 
+The `maxon lsp` that the extension starts passes the session to a compiler that it starts and watches.
+A compiler that fails is replaced and the session goes on, and `maxon upgrade` hands the running
+session over to the new compiler, with no restart of the server or of VS Code.
+
 **In a Maxon source checkout** (a workspace folder holding `stdlib/`, `runtime/` and `maxon-bin/`),
-the compiler the extension starts passes the session to the checkout's own build,
-`maxon-bin/.maxon/maxon`, and passes it again whenever that build is replaced, so the checkout is
-served by the compiler built from it. That is the compiler's decision, not the extension's: the
-extension asks the server which compiler answers the session (the `maxon/compiler` request) and runs
-`maxon test` and `maxon spec-test` with that one. See
+that compiler is the checkout's own build, `maxon-bin/.maxon/maxon`, and the session is passed again
+whenever that build is replaced, so the checkout is served by the compiler built from it. That is the
+compiler's decision, not the extension's: the extension asks the server which compiler answers the
+session (the `maxon/compiler` request) and runs `maxon test` and `maxon spec-test` with that one. See
 [The language server](https://maxon.dev/docs/cli/#the-language-server).
 
 ### From source (for working on the extension)

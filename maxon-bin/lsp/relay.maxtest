@@ -6,13 +6,18 @@ function expectTrue(holds bool, what String)
 	if not holds then panic("{what} does not hold")
 end 'expectTrue'
 
-function routeText(route SessionRoute) returns String
-	return match route 'route'
-		unrouted gives "running"
-		selfServed(root) gives "self {FilePath.toSlash(root.path)}"
-		relayed(root, slot) gives "slot {FilePath.toSlash(slot.path)} of {FilePath.toSlash(root.path)}"
-	end 'route'
-end 'routeText'
+let ImageText = "image"
+
+function sourceText(source ChildSource) returns String
+	return match source 'source'
+		slot(root, path) gives "slot {FilePath.toSlash(path.path)} of {FilePath.toSlash(root.path)}"
+		image gives ImageText
+	end 'source'
+end 'sourceText'
+
+function runningImage() returns FilePath
+	return try Process.executablePath() otherwise panic("the running test has no path")
+end 'runningImage'
 
 function initializeWith(params String) returns String
 	return "\{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{params}\}"
@@ -26,9 +31,12 @@ function initializeDocOf(params String) returns JsonDoc
 	end 'parsed'
 end 'initializeDocOf'
 
-function expectRoute(params String, expected String, what String)
-	expectText(routeText(relayRouteOf(initializeDocOf(params))), expected: expected, what: what)
-end 'expectRoute'
+function expectSource(params String, expected String, what String)
+	match childSourceOf(initializeDocOf(params), image: Option.some(runningImage())) 'source'
+		some(source) then expectText(sourceText(source), expected: expected, what: what)
+		none panic("{what}: no source, though the image has a path")
+	end 'source'
+end 'expectSource'
 
 function folderParams(uri String) returns String
 	return "\"workspaceFolders\":[\{\"uri\":\"{uri}\",\"name\":\"w\"\}]"
@@ -61,9 +69,9 @@ function watchOf(capabilities String) returns WatchSupport
 	return watchSupportOf(initializeDocOf("\{\"capabilities\":{capabilities}\}"))
 end 'watchOf'
 
-function compilerAnswerText(route SessionRoute) returns String
+function compilerAnswerText(source ChildSource) returns String
 	var doc = JsonDoc.create()
-	let answer = route.compilerNode(doc)
+	let answer = source.compilerNode(doc)
 	let path = try doc.getString(answer, key: CompilerPathKey) otherwise panic("the answer names no path")
 	let named = try doc.getChild(answer, key: CompilerCheckoutKey) otherwise panic("the answer holds no checkout member")
 	if doc.get(named).kind == JsonKind.jsonNull then return "{path} for no checkout"
@@ -71,48 +79,47 @@ function compilerAnswerText(route SessionRoute) returns String
 	return "{path} for {root}"
 end 'compilerAnswerText'
 
-test 'a trusted workspace whose root is a checkout is relayed to the checkout slot'
+test 'a trusted workspace whose root is a checkout is served from the checkout slot'
 	let tree = checkoutIn("folder")
-	expectRoute("\{{folderParams(fileUriOf(tree))}\}", expected: slotText(tree), what: "a workspace folder")
-	expectRoute("\{{rootParams(fileUriOf(tree))}\}", expected: slotText(tree), what: "a root uri")
-	expectRoute("\{\"initializationOptions\":\{\"trustedWorkspace\":true\},{rootParams(fileUriOf(tree))}\}", expected: slotText(tree), what: "a workspace said to be trusted")
+	expectSource("\{{folderParams(fileUriOf(tree))}\}", expected: slotText(tree), what: "a workspace folder")
+	expectSource("\{{rootParams(fileUriOf(tree))}\}", expected: slotText(tree), what: "a root uri")
+	expectSource("\{\"initializationOptions\":\{\"trustedWorkspace\":true\},{rootParams(fileUriOf(tree))}\}", expected: slotText(tree), what: "a workspace said to be trusted")
 	_ = Directory.removeTree(tree)
-end 'a trusted workspace whose root is a checkout is relayed to the checkout slot'
+end 'a trusted workspace whose root is a checkout is served from the checkout slot'
 
-test 'an untrusted workspace, or one with no checkout among its roots, stays in process'
+test 'an untrusted workspace, or one with no checkout among its roots, is served from the image'
 	let tree = checkoutIn("untrusted")
-	expectRoute("\{\"initializationOptions\":\{\"trustedWorkspace\":false\},{rootParams(fileUriOf(tree))}\}", expected: "running", what: "an untrusted checkout")
-	expectRoute("\{\}", expected: "running", what: "no roots")
-	expectRoute("\{\"rootUri\":null\}", expected: "running", what: "a null root")
+	expectSource("\{\"initializationOptions\":\{\"trustedWorkspace\":false\},{rootParams(fileUriOf(tree))}\}", expected: ImageText, what: "an untrusted checkout")
+	expectSource("\{\}", expected: ImageText, what: "no roots")
+	expectSource("\{\"rootUri\":null\}", expected: ImageText, what: "a null root")
 	let plain = scratchRoot("plain")
 	table.madeDirectory(plain.join(project.libraryDirName))
 	table.madeDirectory(plain.join(project.runtimeDirName))
-	expectRoute("\{{rootParams(fileUriOf(plain))}\}", expected: "running", what: "a directory with no compiler")
+	expectSource("\{{rootParams(fileUriOf(plain))}\}", expected: ImageText, what: "a directory with no compiler")
 	_ = Directory.removeTree(plain)
 	_ = Directory.removeTree(tree)
-end 'an untrusted workspace, or one with no checkout among its roots, stays in process'
+end 'an untrusted workspace, or one with no checkout among its roots, is served from the image'
 
 test 'the workspace folders are asked before the root uri and the first checkout among them wins'
 	let tree = checkoutIn("first")
 	let other = checkoutIn("second")
 	let plain = scratchRoot("neither")
 	let folders = "\"workspaceFolders\":[\{\"uri\":\"{fileUriOf(plain)}\",\"name\":\"a\"\},\{\"uri\":\"{fileUriOf(tree)}\",\"name\":\"b\"\},\{\"uri\":\"{fileUriOf(other)}\",\"name\":\"c\"\}]"
-	expectRoute("\{{folders},{rootParams(fileUriOf(other))}\}", expected: slotText(tree), what: "folders before the root")
-	expectRoute("\{\"workspaceFolders\":[],{rootParams(fileUriOf(other))}\}", expected: slotText(other), what: "no folders")
-	expectRoute("\{\"workspaceFolders\":null,{rootParams(fileUriOf(other))}\}", expected: slotText(other), what: "null folders")
+	expectSource("\{{folders},{rootParams(fileUriOf(other))}\}", expected: slotText(tree), what: "folders before the root")
+	expectSource("\{\"workspaceFolders\":[],{rootParams(fileUriOf(other))}\}", expected: slotText(other), what: "no folders")
+	expectSource("\{\"workspaceFolders\":null,{rootParams(fileUriOf(other))}\}", expected: slotText(other), what: "null folders")
 	_ = Directory.removeTree(plain)
 	_ = Directory.removeTree(other)
 	_ = Directory.removeTree(tree)
 end 'the workspace folders are asked before the root uri and the first checkout among them wins'
 
-test 'the compiler answer names the executable a route runs, and its checkout or null'
+test 'the compiler answer names the executable a source runs, and its checkout or null'
 	let root = try ast.outputPathOf(try ast.temporaryPath("lsp-compiler-answer")) otherwise panic("the scratch path is not a path")
 	let slot = checkout.slotOf(root)
-	let running = try Process.executablePath() otherwise panic("the running test has no path")
-	expectText(compilerAnswerText(SessionRoute.unrouted), expected: "{running.path} for no checkout", what: "an unrouted session")
-	expectText(compilerAnswerText(SessionRoute.selfServed(root.clone())), expected: "{running.path} for {root.path}", what: "a session its checkout's own build serves")
-	expectText(compilerAnswerText(SessionRoute.relayed(root.clone(), slot: slot.clone())), expected: "{slot.path} for {root.path}", what: "a relayed session")
-end 'the compiler answer names the executable a route runs, and its checkout or null'
+	let running = runningImage()
+	expectText(compilerAnswerText(ChildSource.image(running.clone())), expected: "{running.path} for no checkout", what: "a session served from the image")
+	expectText(compilerAnswerText(ChildSource.slot(root.clone(), path: slot.clone())), expected: "{slot.path} for {root.path}", what: "a session served from a slot")
+end 'the compiler answer names the executable a source runs, and its checkout or null'
 
 test 'a file uri encodes what a uri path cannot hold'
 	let path = try FilePath.from("/a b/c%d/#e") otherwise panic("not a path")
@@ -175,7 +182,7 @@ test 'the relay replays one document through changes of case on a disk that igno
 	let first = fileUriOf(file)
 	let second = fileUriOf(other)
 	let input = spawn jsonrpc.ClientInput.create(jsonrpc.Framing.contentLength)
-	var relay = Relay.make(input.handle, route: SessionRoute.unrouted, slot: root, childArguments: StringArray.create(0), initializeBody: "", initializeId: jsonrpc.RequestId.number("1"), inProcessAnswer: "", watch: WatchSupport.unsupported, gates: project.WorkGates.ofEnvironment())
+	var relay = Relay.make(input.handle, source: ChildSource.image(root.clone()), childArguments: StringArray.create(0), initializeBody: "", initializeId: jsonrpc.RequestId.number("1"), inProcessAnswer: "", watch: WatchSupport.unsupported, gates: project.WorkGates.ofEnvironment())
 	for uri in [first.clone(), second] 'open'
 		remembered(relay, method: MethodDidOpen, params: "\{\"textDocument\":\{\"uri\":\"{uri}\",\"languageId\":\"maxon\",\"version\":1,\"text\":\"one\"\}\}")
 	end 'open'
@@ -200,7 +207,7 @@ end 'a drive letter has either case and an untitled uri keeps its case'
 let SlotFileName = "maxon-slot"
 
 function relayAt(input jsonrpc.ClientInput.handle, slot FilePath) returns Relay
-	return Relay.make(input, route: SessionRoute.unrouted, slot: slot, childArguments: StringArray.create(0), initializeBody: "", initializeId: jsonrpc.RequestId.number("1"), inProcessAnswer: "", watch: WatchSupport.unsupported, gates: project.WorkGates.ofEnvironment())
+	return Relay.make(input, source: ChildSource.image(slot.clone()), childArguments: StringArray.create(0), initializeBody: "", initializeId: jsonrpc.RequestId.number("1"), inProcessAnswer: "", watch: WatchSupport.unsupported, gates: project.WorkGates.ofEnvironment())
 end 'relayAt'
 
 // compilerOf is the record of a compiler that is no process.
@@ -316,3 +323,45 @@ test 'the end of a compiler from outside is told apart where the system tells it
 	killed.child.isKilled = true
 	expectTrue(not killed.mannerOf(toolchild.ChildEnd.ended(target.signalledBy(9))).isFromOutside, what: "a kill of the relay's own")
 end 'the end of a compiler from outside is told apart where the system tells it'
+
+// spentEpisode has made each start it has: its own and the one beside it, and holds nothing.
+function spentEpisode() returns Episode
+	var episode = Episode.begun(Option.some(DeathNote.of(DeathManner.of("exited with 101", isFromOutside: false), work: Option.none)), cacheless: false, holds: 0)
+	episode.started()
+	episode.started()
+	return episode
+end 'spentEpisode'
+
+test 'a bound on the compilers that one start more would pass is named'
+	let none = HeldEpisode.none
+	expectTrue(not boundPassed(2, ending: 1, episode: none).isSome(), what: "one serving, one trying and one ending")
+	expectText(boundPassed(3, ending: 0, episode: none).unwrap(), expected: "3 compilers are running already", what: "the bound of those alive")
+	expectText(boundPassed(2, ending: 2, episode: none).unwrap(), expected: "2 compilers are still ending", what: "the bound of those ending")
+	expectText(boundPassed(0, ending: 0, episode: Option.some(spentEpisode())).unwrap(), expected: "2 compilers were started for one death, and it allows no more", what: "the bound of an episode")
+	var fresh = Episode.begun(Option.none, cacheless: false, holds: 1)
+	fresh.started()
+	fresh.started()
+	expectTrue(not boundPassed(0, ending: 0, episode: Option.some(fresh)).isSome(), what: "an episode that holds a piece of work has a start more")
+end 'a bound on the compilers that one start more would pass is named'
+
+test 'a start past the bound of an episode is not made: everything is held, and a change begins one new episode'
+	let root = scratchRoot("relay-bound")
+	let image = root.join("maxon")
+	writtenFile(image, text: "no program")
+	let input = spawn jsonrpc.ClientInput.create(jsonrpc.Framing.contentLength)
+	var relay = relayAt(input.handle, slot: image)
+	relay.episode = Option.some(spentEpisode())
+	let stamp = try FileStamp.of(image) otherwise panic("the file just written has no stamp")
+	relay.attached = stamp.clone()
+	_ = relay.attach(stamp, initial: false)
+	expectTrue(relay.compilers.isEmpty(), what: "no compiler was started")
+	expectTrue(relay.heldAll.isSome(), what: "everything is held")
+	expectTrue(not relay.episode.isSome(), what: "the episode is over")
+	remembered(relay, method: MethodDidOpen, params: "\{\"textDocument\":\{\"uri\":\"file:///a.maxon\",\"languageId\":\"maxon\",\"version\":1,\"text\":\"one\"\}\}")
+	_ = relay.nextChange()
+	relay.tryAll(false)
+	expectTrue(relay.episode.isSome(), what: "a change begins one new episode")
+	relay.releaseCompilers()
+	input.stop()
+	_ = Directory.removeTree(root)
+end 'a start past the bound of an episode is not made: everything is held, and a change begins one new episode'

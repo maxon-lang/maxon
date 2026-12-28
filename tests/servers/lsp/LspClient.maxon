@@ -588,13 +588,24 @@ public type WatchRegistration
 	end 'create'
 end 'WatchRegistration'
 
-// Who answers a session. These tests run inside a checkout of the compiler, and a server that is not that checkout's own
-// build hands every session whose client names the checkout to the compiler the checkout's slot holds: another build than
-// the one under test, or none at all on a lane that runs a compiler built elsewhere. Only the relay's own cases are routed.
+// Who answers a session. An editor starts `maxon lsp`, which relays the session to a compiler it starts. These tests run
+// inside a checkout of the compiler, and a session whose client names the checkout is served by the compiler its slot holds:
+// another build than the one under test, or none at all on a lane that runs a compiler built elsewhere (routingFor).
 public enum SessionRouting
 	answeredByTheSpawnedServer
 	routedOnInitialize
 end 'SessionRouting'
+
+public function routingFor(root FilePath) returns SessionRouting
+	if root.path == harness.checkoutRoot().path then return SessionRouting.answeredByTheSpawnedServer
+	return SessionRouting.routedOnInitialize
+end 'routingFor'
+
+// Who asked for a watch: the server that serves the session, or the relay in front of it, which watches the executable it starts.
+public enum WatchAsker
+	server
+	relay
+end 'WatchAsker'
 
 public enum WatchedFileChange
 	created = 1
@@ -626,7 +637,7 @@ public type LspClient
 	//
 	// ⛔ Everything that would stop the session happening at all PANICS rather than throwing: neither a
 	// missing binary nor a refused spawn is the server answering wrongly.
-	public static function start(binary FilePath = harness.testedCompilerPath(), environment Environment = Environment.inherit, routing SessionRouting = SessionRouting.answeredByTheSpawnedServer) returns LspClient
+	public static function start(binary FilePath = harness.testedCompilerPath(), environment Environment = Environment.inherit, routing SessionRouting = SessionRouting.routedOnInitialize) returns LspClient
 		var argv = StringArray.create(0)
 		argv.push(LspServerCommandName)
 		match routing 'routing'
@@ -1620,10 +1631,10 @@ public type LspClient
 		try self.writeFrame(harness.jsonText(reply))
 	end 'answerServerRequest'
 
-	public function awaitWatchRegistration(mutates self) returns WatchRegistration throws LspClientError
+	public function awaitWatchRegistration(mutates self, asker WatchAsker = WatchAsker.server) returns WatchRegistration throws LspClientError
 		var waited = 0 as harness.SkippedMessageTally
 		while waited < harness.UnaddressedMessageBudget 'untilRegistered'
-			match try self.takeWatchRegistration() 'search'
+			match try self.takeWatchRegistration(asker) 'search'
 				found(registration) then return registration.clone()
 				none then break
 			end 'search'
@@ -1634,11 +1645,15 @@ public type LspClient
 		throw LspClientError.transportFailed("no client/registerCapability request for a file watcher arrived within {harness.UnaddressedMessageBudget} messages")
 	end 'awaitWatchRegistration'
 
-	function takeWatchRegistration(mutates self) returns WatchRegistrationSearch throws LspClientError
-		match try self.takeServerRequest(MethodRegisterCapability) 'request'
-			some(body) then return WatchRegistrationSearch.found(try readWatchRegistration(try parsedMessage(body)))
-			none then return WatchRegistrationSearch.none
-		end 'request'
+	function takeWatchRegistration(mutates self, asker WatchAsker) returns WatchRegistrationSearch throws LspClientError
+		for position in 0 upto self.serverRequests.count() 'eachRequest'
+			let doc = try parsedMessage(try self.serverRequests.get(position) otherwise panic("LspClient.takeWatchRegistration: a position below the count"))
+			if (try stringMember(doc, of: doc.root, key: JsonRpcMethodKey)) != MethodRegisterCapability then continue 'eachRequest'
+			if (try watchAskerOf(doc)) != asker then continue 'eachRequest'
+			_ = try self.serverRequests.remove(position) otherwise panic("LspClient.takeWatchRegistration: a position below the count")
+			return WatchRegistrationSearch.found(try readWatchRegistration(doc))
+		end 'eachRequest'
+		return WatchRegistrationSearch.none
 	end 'takeWatchRegistration'
 
 	// takeServerRequest is the first request of method that the server has made and that is not taken yet, as it came.
@@ -1709,10 +1724,19 @@ union WatchRegistrationSearch
 	none
 end 'WatchRegistrationSearch'
 
-function readWatchRegistration(doc JsonDoc) returns WatchRegistration throws LspClientError
+function firstRegistrationOf(doc JsonDoc) returns JsonNodeId throws LspClientError
 	let params = try memberNode(doc, of: doc.root, key: JsonRpcParamsKey)
 	let registrations = try memberNode(doc, of: params, key: RegistrationsKey)
-	let registration = try arrayMember(doc, of: registrations, index: 0)
+	return try arrayMember(doc, of: registrations, index: 0)
+end 'firstRegistrationOf'
+
+function watchAskerOf(doc JsonDoc) returns WatchAsker throws LspClientError
+	let id = try stringMember(doc, of: try firstRegistrationOf(doc), key: RegistrationIdKey)
+	return WatchAsker.relay if id == RelayWatchRegistrationId else WatchAsker.server
+end 'watchAskerOf'
+
+function readWatchRegistration(doc JsonDoc) returns WatchRegistration throws LspClientError
+	let registration = try firstRegistrationOf(doc)
 	let options = try memberNode(doc, of: registration, key: RegisterOptionsKey)
 	let watchers = try memberNode(doc, of: options, key: WatchersKey)
 	let watcher = try arrayMember(doc, of: watchers, index: 0)
@@ -2620,6 +2644,10 @@ let RelativePatternSupportKey = "relativePatternSupport"
 let DidChangeWatchedFilesKey = "didChangeWatchedFiles"
 
 let MethodRegisterCapability = "client/registerCapability"
+
+let RegistrationIdKey = "id"
+
+let RelayWatchRegistrationId = "maxon-relay-slot"
 
 let MethodDidChangeWatchedFiles = "workspace/didChangeWatchedFiles"
 

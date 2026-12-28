@@ -1,0 +1,42 @@
+let SelfRelayedCaseDirName = "relay-self-relayed"
+
+let SelfRelayedDocumentName = "served.maxon"
+
+let SelfRelayedSymbolName = "selfRelayed"
+
+let SelfRelayedSource = "function selfRelayed() returns ExitCode\n\treturn 0\nend 'selfRelayed'\n"
+
+let SelfRelayedStartBoundMs = 60000
+
+test 'relay: a server that is its checkouts own slot compiler is relayed to itself, and a rebuild of the slot hands over'
+	let caseDir = stagedRelayCase(SelfRelayedCaseDirName)
+	let slot = installRealCompilerAsRelaySlot(caseDir)
+	var gate = WorkGate.openOnSpawnOf(slot, gatesDirName: "{SelfRelayedCaseDirName}-gates")
+	var starts = gate.listenedToSpawns()
+	var client = LspClient.start(slot, environment: gate.environment(), routing: SessionRouting.routedOnInitialize)
+	if let seen = try relayedAcrossARebuild(client, caseDir: caseDir, slot: slot, starts: starts) 'served'
+		client.release()
+		starts.close()
+		gate.discard()
+		harness.discardStagedDir(caseDir)
+		try Expect.isTrue(seen.0, message: "the compiler the relay started from the slot did not outline `{SelfRelayedSymbolName}`.")
+		try Expect.isTrue(seen.1, message: "the compiler the relay started was not the slot's image, or the server answered in its own process.")
+		try Expect.equal(seen.2, expected: "generation 1 saw: {SelfRelayedSource}", message: "a rebuild of the slot was not handed the session.")
+	end 'served' else (e) 'failed'
+		starts.close()
+		try abandonedStagedSession(client, staged: caseDir, failure: e, doing: IncompleteSessionDoing)
+	end 'failed'
+end 'relay: a server that is its checkouts own slot compiler is relayed to itself, and a rebuild of the slot hands over'
+
+function relayedAcrossARebuild(mutates client LspClient, caseDir FilePath, slot FilePath, mutates starts harness.Rendezvous) returns (bool, bool, String) throws LspClientError
+	let uri = fileUriOf(relayCheckout(caseDir).join(SelfRelayedDocumentName))
+	try relayBegun(client, caseDir: caseDir)
+	try client.openDocument(uri, content: SelfRelayedSource)
+	let outline = try client.documentSymbols(uri)
+	let child = try startedPid(starts, boundMs: SelfRelayedStartBoundMs)
+	let fromTheSlot = processRunsImage(child, image: slot)
+	replaceRelaySlot(caseDir, generation: 1)
+	try relaySlotChanged(client, caseDir: caseDir)
+	let published = relayFirstMessage(try awaitFakePublish(client, uri: uri, generation: 1, text: SelfRelayedSource))
+	return (outlineNames(outline.symbols, symbol: SelfRelayedSymbolName), fromTheSlot, published)
+end 'relayedAcrossARebuild'

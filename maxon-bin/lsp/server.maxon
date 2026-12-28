@@ -85,15 +85,14 @@ let OutcomeAbandoned = "abandoned"
 let OutcomeUnloadable = "unloadable"
 
 // serve runs a session of the language server over standard input and output until the client ends it, and is the exit code
-// the protocol asks for: 0 after `shutdown` then `exit`, and 1 otherwise. A relayed session (the child a relay spawns) answers
-// for itself; any other decides on `initialize` whether to relay to the compiler its client's checkout builds (relayRouteOf).
-export function serve(consumes compiler Compiler, relayed bool) returns ExitCode
+// the protocol asks for: 0 after `shutdown` then `exit`, and 1 otherwise. It is the session of a relay's child (relay).
+export function serve(consumes compiler Compiler) returns ExitCode
 	let methods = sessionMethods()
 	let gates = project.WorkGates.ofEnvironment()
 	let records = spawn DiskRecords.create(gates.clone(), home: compiler.home())
 	var session = Session.make(compiler, capabilities: capabilitiesText(methods), records: records.handle, gates: gates)
 	let input = spawn jsonrpc.ClientInput.create(jsonrpc.Framing.contentLength)
-	let code = served(session, methods: methods, input: input.handle, relayed: relayed)
+	let code = served(session, methods: methods, input: input.handle)
 	// Every way a session ends comes here: its checks message the record until stopWork has taken in their ends, so the record
 	// is asked to stop only after it.
 	endReplay(session)
@@ -107,20 +106,7 @@ export function serve(consumes compiler Compiler, relayed bool) returns ExitCode
 end 'serve'
 
 // served answers the client that input reads until it ends the session, and is the exit code the session ended with.
-function served(mutates session Session, methods SessionMethods, input jsonrpc.ClientInput.handle, relayed bool) returns ExitCode
-	if not relayed 'routed'
-		var first = ""
-		match consumes await jsonrpc.askNext(input) 'first'
-			message(body) then first = body
-			ended then return AbnormalExitCode
-			broken(detail) then return jsonrpc.brokenSession(commandLead(), detail: detail)
-		end 'first'
-		session.route = relayRouteOfFrame(first)
-		match consumes session.route.relayedSlot() 'relay'
-			some(slot) then return relayedSession(session, methods: methods, input: input, slot: slot, initializeBody: first)
-			none then frameArrived(session, methods: methods, body: first)
-		end 'relay'
-	end 'routed'
+function served(mutates session Session, methods SessionMethods, input jsonrpc.ClientInput.handle) returns ExitCode
 	session.listen(input)
 	while not session.exited 'events'
 		var ending = Option.none as Option with ExitCode
@@ -231,32 +217,6 @@ end 'exitCodeOf'
 function commandLead() returns String
 	return "{commandline.programName} {commandline.lspCommandName}"
 end 'commandLead'
-
-// relayRouteOfFrame is where the session whose first frame is body is answered: in this process, unless it is an `initialize`
-// whose client's checkout builds another compiler.
-function relayRouteOfFrame(body String) returns SessionRoute
-	match consumes jsonrpc.parse(body) 'parsed'
-		accepted(doc, message) then return routeOfFirst(doc, message: message)
-		refused then return SessionRoute.unrouted
-	end 'parsed'
-end 'relayRouteOfFrame'
-
-function routeOfFirst(doc JsonDoc, consumes message jsonrpc.Message) returns SessionRoute
-	match consumes message 'message'
-		request(_, method, _) then return relayRouteOf(doc) if method == jsonrpc.InitializeMethod else SessionRoute.unrouted
-		notification or
-		result or
-		failure then return SessionRoute.unrouted
-	end 'message'
-end 'routeOfFirst'
-
-function relayedSession(mutates session Session, methods SessionMethods, input jsonrpc.ClientInput.handle, slot FilePath, initializeBody String) returns ExitCode
-	let inProcessAnswer = answerFrame(session, methods: methods, body: initializeBody)
-	return match consumes relaySession(input, route: session.route, slot: slot, initializeBody: initializeBody, inProcessAnswer: inProcessAnswer, childArguments: relayedArguments()) 'end'
-		ended(shutdownRequested) gives exitCodeOf(shutdownRequested)
-		broken(detail) gives jsonrpc.brokenSession(commandLead(), detail: detail)
-	end 'end'
-end 'relayedSession'
 
 typealias SessionMethods = jsonrpc.Registry with Session
 
@@ -699,7 +659,6 @@ type Session
 	var symbolWarning as Option with String
 	var projectFiles as ProjectFiles
 	var loads as Loads
-	var route as SessionRoute
 	// places holds the identities read while the session takes one event (takeEvent), so a link retargeted between two events
 	// is seen at the second.
 	var places as project.Places
@@ -733,7 +692,7 @@ type Session
 	var heldBack as HeldEvents
 
 	static function make(consumes compiler Compiler, consumes capabilities String, records DiskRecords.handle, consumes gates project.WorkGates) returns Session
-		return Session{compiler: compiler, capabilities: capabilities, documents: Documents.create(0), projects: ProjectEntries.create(0), nextIdent: 0, folders: Folders.create(0), events: SessionEvents.create(0), sources: EventSources.create(0), shutdownRequested: false, exited: false, trusted: true, editor: true, symbolWarning: Option.none, projectFiles: ProjectFiles.create(0), loads: Loads.none(), route: SessionRoute.unrouted, places: project.Places.new(), records: records.clone(), eventNumber: 0, keptPrompt: HeldPrompt.none, climbs: Climbs.create(0), recordWatches: RecordWatches.create(0), parked: Parkeds.create(0), speculations: Speculations.create(0), gates: gates, taskFiles: TaskFiles.create(0), judges: RelayChildren.create(0), watches: WatchSupport.unsupported, watched: ast.StringList.create(0), pace: RelayedPace.unasked, inHand: HeldWork.none, workNumber: 0, heldBack: HeldEvents.create(0)}
+		return Session{compiler: compiler, capabilities: capabilities, documents: Documents.create(0), projects: ProjectEntries.create(0), nextIdent: 0, folders: Folders.create(0), events: SessionEvents.create(0), sources: EventSources.create(0), shutdownRequested: false, exited: false, trusted: true, editor: true, symbolWarning: Option.none, projectFiles: ProjectFiles.create(0), loads: Loads.none(), places: project.Places.new(), records: records.clone(), eventNumber: 0, keptPrompt: HeldPrompt.none, climbs: Climbs.create(0), recordWatches: RecordWatches.create(0), parked: Parkeds.create(0), speculations: Speculations.create(0), gates: gates, taskFiles: TaskFiles.create(0), judges: RelayChildren.create(0), watches: WatchSupport.unsupported, watched: ast.StringList.create(0), pace: RelayedPace.unasked, inHand: HeldWork.none, workNumber: 0, heldBack: HeldEvents.create(0)}
 	end 'make'
 
 	function newIdent(mutates self) returns ProjectIdent
@@ -2527,16 +2486,6 @@ function publishFindings(uri String, findings Findings, lines LineIndex)
 	writeContentLengthFrame(jsonrpc.notificationText(MethodPublishDiagnostics, doc: doc, params: node))
 end 'publishFindings'
 
-// answerFrame is what the session answers the frame body with, which is a request.
-function answerFrame(mutates session Session, methods SessionMethods, body String) returns String
-	match consumes methods.handle(session, text: body) 'handled'
-		reply(text) then return text
-		deferred or
-		silent or
-		peerResponse panic("answerFrame: only a request is answered, and the frame routed is an initialize request")
-	end 'handled'
-end 'answerFrame'
-
 // publish sends the diagnostics of the document where its version or what they say changed since its last publish, and
 // reports the outcome of each version the check covers.
 function publish(mutates document Document, findings Findings, unloadable bool, reports bool)
@@ -2601,18 +2550,24 @@ function answerInitialize(mutates session Session, call jsonrpc.Call) returns js
 	session.watches = watchSupportOf(call.doc)
 	session.pace = RelayedPace.askedBy(relayAskIn(call.doc, params: call.params))
 	var doc = JsonDoc.create()
-	let parsed = try Json.parse(session.capabilities) otherwise panic("Session: the capabilities are the registry's own JSON")
-	let capabilities = jsonrpc.copyNode(parsed, node: parsed.root, into: doc)
+	let resultNode = initializeResult(doc, capabilities: session.capabilities)
+	return jsonrpc.Reply.answered(doc, result: resultNode)
+end 'answerInitialize'
+
+// initializeResult is what `initialize` answers, into doc: the capabilities the roster advertises (capabilitiesText) and the
+// server's name and version.
+function initializeResult(mutates doc JsonDoc, capabilities String) returns JsonNodeId
+	let parsed = try Json.parse(capabilities) otherwise panic("initializeResult: the capabilities are the registry's own JSON")
+	let advertised = jsonrpc.copyNode(parsed, node: parsed.root, into: doc)
 	var info = jsonrpc.ObjectBuilder.create()
 	info.putText(doc, key: NameKey, text: ServerName)
 	info.putText(doc, key: VersionKey, text: commandline.versionLine(ast.Target.host().name()))
 	let infoNode = info.finish(doc)
 	var result = jsonrpc.ObjectBuilder.create()
-	result.putNode(CapabilitiesKey, node: capabilities)
+	result.putNode(CapabilitiesKey, node: advertised)
 	result.putNode(ServerInfoKey, node: infoNode)
-	let resultNode = result.finish(doc)
-	return jsonrpc.Reply.answered(doc, result: resultNode)
-end 'answerInitialize'
+	return result.finish(doc)
+end 'initializeResult'
 
 function answerShutdown(mutates session Session, call jsonrpc.Call) returns jsonrpc.Reply
 	session.shutdownRequested = true
@@ -2719,7 +2674,8 @@ end 'noticeCancelled'
 
 function answerCompiler(mutates session Session, call jsonrpc.Call) returns jsonrpc.Reply
 	var doc = JsonDoc.create()
-	let result = session.route.compilerNode(doc)
+	// A relay answers the client's own; a session asked directly is the running server's.
+	let result = compilerNodeOf(doc, path: ownImage(), root: Option.none)
 	return jsonrpc.Reply.answered(doc, result: result)
 end 'answerCompiler'
 

@@ -1,0 +1,197 @@
+let HandedDocumentText = "function served() returns ExitCode\n\treturn 0\nend 'served'\n"
+
+let HandedSymbolName = "served"
+
+let HandedNowServedNeedle = "now served by the compiler at"
+
+let HandedWorkspaceDirName = "workspace"
+
+let HandedStartBoundMs = 60000
+
+let HandedStartsUntilThePauseIsLong = 8 as Count
+
+// An upgrade moves the running file aside and writes another in its place, as install.ps1 and install.sh do. The relay holds the path
+// it read as it started, which the new file is at.
+test 'relay: the image replaced during a session is handed over to the new compiler, which replays the session'
+	let caseDir = stagedRelayCase("relay-image-handed-over")
+	let image = installedImage(caseDir)
+	let root = harness.stagingDir("{caseDir.join(HandedWorkspaceDirName).path}")
+	var client = LspClient.start(image, routing: SessionRouting.routedOnInitialize)
+	if let seen = try handedOver(client, caseDir: caseDir, image: image, root: root) 'seen'
+		client.release()
+		harness.discardStagedDir(caseDir)
+		try Expect.isTrue(seen.0, message: "the compiler the relay started from its own image did not outline the document.")
+		try Expect.equal(seen.1, expected: "generation 2 saw: {HandedDocumentText}", message: "the new compiler was not given the open document.")
+		try Expect.contains(seen.2, needle: HandedNowServedNeedle, message: "the client was not told that another compiler serves it.")
+		try requireCompilerAnswer(seen.3, executable: image, checkout: Option.none, session: "before the upgrade, the session")
+		try requireCompilerAnswer(seen.4, executable: image, checkout: Option.none, session: "after the upgrade, the session")
+		try Expect.equal(seen.5, expected: 0, message: "the session did not end clean after the handover.")
+	end 'seen' else (e) 'failed'
+		try abandonedStagedSession(client, staged: caseDir, failure: e, doing: IncompleteSessionDoing)
+	end 'failed'
+end 'relay: the image replaced during a session is handed over to the new compiler, which replays the session'
+
+function handedOver(mutates client LspClient, caseDir FilePath, image FilePath, root FilePath) returns (bool, String, String, CompilerAnswer, CompilerAnswer, ProcessExitCode) throws LspClientError
+	let uri = fileUriOf(root.join(harness.OneFileName))
+	_ = try client.initializeAtRoot(root)
+	try client.initialized()
+	try client.openDocument(uri, content: HandedDocumentText)
+	let outline = try client.documentSymbols(uri)
+	let outlined = outlineNames(outline.symbols, symbol: HandedSymbolName)
+	let before = try client.compiler()
+	upgradedImage(caseDir, image: image, generation: 2)
+	try client.notifyWatchedFileChanged(fileUriOf(image), change: WatchedFileChange.changed)
+	let published = relayFirstMessage(try awaitFakePublish(client, uri: uri, generation: 2, text: HandedDocumentText))
+	let report = try client.awaitLogMessage(HandedNowServedNeedle)
+	let after = try client.compiler()
+	try client.shutdown()
+	try client.exit()
+	return (outlined, published, report, before, after, try client.waitForExit())
+end 'handedOver'
+
+// A compiler that speaks no relay protocol, as one a downgrade leaves, is replayed and taken to have settled once it published.
+test 'relay: a new image that speaks no relay protocol is handed the session too'
+	let caseDir = stagedRelayCase("relay-image-silent")
+	let image = installedImage(caseDir)
+	let root = harness.stagingDir("{caseDir.join(HandedWorkspaceDirName).path}")
+	var client = LspClient.start(image, routing: SessionRouting.routedOnInitialize)
+	if let seen = try handedToSilent(client, caseDir: caseDir, image: image, root: root) 'seen'
+		client.release()
+		harness.discardStagedDir(caseDir)
+		try Expect.equal(seen.0, expected: "generation 2 saw: {HandedDocumentText}", message: "the silent compiler was not given the open document.")
+		try Expect.equal(seen.1, expected: AnsweredText, message: "the silent compiler answered no request after the handover.")
+	end 'seen' else (e) 'failed'
+		try abandonedStagedSession(client, staged: caseDir, failure: e, doing: IncompleteSessionDoing)
+	end 'failed'
+end 'relay: a new image that speaks no relay protocol is handed the session too'
+
+function handedToSilent(mutates client LspClient, caseDir FilePath, image FilePath, root FilePath) returns (String, String) throws LspClientError
+	let uri = fileUriOf(root.join(harness.OneFileName))
+	_ = try client.initializeAtRoot(root)
+	try client.initialized()
+	try client.openDocument(uri, content: HandedDocumentText)
+	_ = try client.documentSymbols(uri)
+	armSilentBeside(image)
+	upgradedImage(caseDir, image: image, generation: 2)
+	try client.notifyWatchedFileChanged(fileUriOf(image), change: WatchedFileChange.changed)
+	let published = relayFirstMessage(try awaitFakePublish(client, uri: uri, generation: 2, text: HandedDocumentText))
+	return (published, try awaitRelayAnswer(client, uri: uri))
+end 'handedToSilent'
+
+// The new version is refused by the system, so the compiler that serves goes on and the start is made again on the relay's pause, with
+// no further change of the file.
+test 'relay: a new image that cannot be started leaves the old compiler serving, is told of once and is handed the session once it can'
+	let caseDir = stagedRelayCase("relay-image-unstartable")
+	let image = installedImage(caseDir)
+	let root = harness.stagingDir("{caseDir.join(HandedWorkspaceDirName).path}")
+	var gate = WorkGate.openOnSpawnOf(image, gatesDirName: "relay-image-unstartable-gates")
+	var client = LspClient.start(image, environment: gate.environment(), routing: SessionRouting.routedOnInitialize)
+	if let seen = try refusedThenHandedOver(client, caseDir: caseDir, image: image, root: root, gate: gate) 'seen'
+		client.release()
+		gate.discard()
+		harness.discardStagedDir(caseDir)
+		try Expect.isTrue(seen.0, message: "the old compiler did not go on serving while the new one could not be started.")
+		try Expect.equal(seen.1, expected: 0, message: "a start of one version that stays refused was told of more than once.")
+		try Expect.equal(seen.2, expected: "generation 2 saw: {HandedDocumentText}", message: "the new compiler was not handed the session once the system let it start.")
+	end 'seen' else (e) 'failed'
+		gate.discard()
+		try abandonedStagedSession(client, staged: caseDir, failure: e, doing: IncompleteSessionDoing)
+	end 'failed'
+end 'relay: a new image that cannot be started leaves the old compiler serving, is told of once and is handed the session once it can'
+
+function refusedThenHandedOver(mutates client LspClient, caseDir FilePath, image FilePath, root FilePath, gate WorkGate) returns (bool, ElementIndex, String) throws LspClientError
+	let uri = fileUriOf(root.join(harness.OneFileName))
+	_ = try client.initializeAtRoot(root)
+	try client.initialized()
+	try client.openDocument(uri, content: HandedDocumentText)
+	_ = try client.documentSymbols(uri)
+	upgradedImage(caseDir, image: image, generation: 2, runnable: false)
+	try client.notifyWatchedFileChanged(fileUriOf(image), change: WatchedFileChange.changed)
+	_ = try client.awaitLogMessage(RelayUnstartedNeedle)
+	try relayStartsTried(client, gate: gate, tried: RelayRetriedStarts, uri: uri)
+	let outlined = outlineNames((try client.documentSymbols(uri)).symbols, symbol: HandedSymbolName)
+	let again = (try client.takeLogMessages(RelayUnstartedNeedle)).count()
+	executionAllowed(image, allowed: true)
+	let published = relayFirstMessage(try awaitFakePublish(client, uri: uri, generation: 2, text: HandedDocumentText))
+	return (outlined, again, published)
+end 'refusedThenHandedOver'
+
+// Nothing is at the path when the compiler that serves ends, as between an installer's two steps.
+test 'relay: an image that is gone when its compiler ends is told of once and started once it is back'
+	let caseDir = stagedRelayCase("relay-image-gone")
+	let image = installedImage(caseDir)
+	let root = harness.stagingDir("{caseDir.join(HandedWorkspaceDirName).path}")
+	var gate = WorkGate.openOnSpawnOf(image, gatesDirName: "relay-image-gone-gates")
+	var starts = gate.listenedToSpawns()
+	var client = LspClient.start(image, environment: gate.environment(), routing: SessionRouting.routedOnInitialize)
+	if let seen = try startedOnceBack(client, caseDir: caseDir, image: image, root: root, gate: gate, starts: starts) 'seen'
+		starts.close()
+		client.release()
+		gate.discard()
+		harness.discardStagedDir(caseDir)
+		try Expect.equal(seen.0, expected: RelayEndedRefusal, message: "a request while nothing is at the image's path was not refused as ended.")
+		try Expect.equal(seen.1, expected: 0, message: "the absent image was told of more than once.")
+		try Expect.equal(seen.2, expected: "generation 2 saw: {HandedDocumentText}", message: "the image written back was not started with the session.")
+	end 'seen' else (e) 'failed'
+		starts.close()
+		gate.discard()
+		try abandonedStagedSession(client, staged: caseDir, failure: e, doing: IncompleteSessionDoing)
+	end 'failed'
+end 'relay: an image that is gone when its compiler ends is told of once and started once it is back'
+
+function startedOnceBack(mutates client LspClient, caseDir FilePath, image FilePath, root FilePath, gate WorkGate, mutates starts harness.Rendezvous) returns (String, ElementIndex, String) throws LspClientError
+	let uri = fileUriOf(root.join(harness.OneFileName))
+	_ = try client.initializeAtRoot(root)
+	try client.initialized()
+	try client.openDocument(uri, content: HandedDocumentText)
+	_ = try client.documentSymbols(uri)
+	let first = try startedPid(starts, boundMs: HandedStartBoundMs)
+	movedAside(image)
+	killedProcess(first)
+	_ = try client.awaitLogMessage(RelayUnstartedNeedle)
+	try relayStartsTried(client, gate: gate, tried: RelayRetriedStarts, uri: uri)
+	let refusal = try relayHoverText(client, uri: uri)
+	let again = (try client.takeLogMessages(RelayUnstartedNeedle)).count()
+	upgradedInto(caseDir, image: image, generation: 2)
+	let published = relayFirstMessage(try awaitFakePublish(client, uri: uri, generation: 2, text: HandedDocumentText))
+	return (refusal, again, published)
+end 'startedOnceBack'
+
+// Enough starts are refused that the pause between them is near its longest, so a request that is answered waited for none.
+test 'relay: a request starts an image that is back again without waiting for the pause'
+	let caseDir = stagedRelayCase("relay-image-asked-for")
+	let image = installedImage(caseDir)
+	let root = harness.stagingDir("{caseDir.join(HandedWorkspaceDirName).path}")
+	var gate = WorkGate.openOnSpawnOf(image, gatesDirName: "relay-image-asked-for-gates")
+	var starts = gate.listenedToSpawns()
+	var client = LspClient.start(image, environment: gate.environment(), routing: SessionRouting.routedOnInitialize)
+	if let answer = try askedOnceBack(client, caseDir: caseDir, image: image, root: root, starts: starts) 'seen'
+		starts.close()
+		client.release()
+		gate.discard()
+		harness.discardStagedDir(caseDir)
+		try Expect.equal(answer, expected: AnsweredText, message: "a request for an image that is back was not served by it at once.")
+	end 'seen' else (e) 'failed'
+		starts.close()
+		gate.discard()
+		try abandonedStagedSession(client, staged: caseDir, failure: e, doing: IncompleteSessionDoing)
+	end 'failed'
+end 'relay: a request starts an image that is back again without waiting for the pause'
+
+function askedOnceBack(mutates client LspClient, caseDir FilePath, image FilePath, root FilePath, mutates starts harness.Rendezvous) returns String throws LspClientError
+	let uri = fileUriOf(root.join(harness.OneFileName))
+	_ = try client.initializeAtRoot(root)
+	try client.initialized()
+	try client.openDocument(uri, content: HandedDocumentText)
+	_ = try client.documentSymbols(uri)
+	let first = try startedPid(starts, boundMs: HandedStartBoundMs)
+	movedAside(image)
+	killedProcess(first)
+	for _ in 0 upto HandedStartsUntilThePauseIsLong 'refused'
+		_ = try starts.heard(HandedStartBoundMs) otherwise (e) 'nobody'
+			throw LspClientError.transportFailed("no start of a compiler was told: {e.explained()}")
+		end 'nobody'
+	end 'refused'
+	upgradedInto(caseDir, image: image, generation: 2)
+	return try relayHoverText(client, uri: uri)
+end 'askedOnceBack'

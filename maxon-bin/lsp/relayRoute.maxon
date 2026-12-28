@@ -42,47 +42,52 @@ let CompilerCheckoutKey = "checkout"
 
 typealias ClientRoots = Array with FilePath
 
-// SessionRoute is who answers a session and the checkout it is routed for: the running image for an unrouted one, the running
-// image that is also its checkout's slot, or the compiler in the slot of the checkout a relay spawns. A session's route is decided
-// once, from its `initialize`: a later change of trust routes it again neither in the relay nor in process.
-union SessionRoute
-	unrouted
-	selfServed(root FilePath)
-	relayed(root FilePath, slot FilePath)
+// ChildSource is where the compilers that answer a session come from, decided once, from its `initialize`: the slot of the first
+// checkout among a trusted client's roots, or else the image of the running server, by the path the relay read as it started, at
+// which an upgrade writes the next. A later change of trust decides it no other way.
+union ChildSource
+	slot(root FilePath, path FilePath)
+	image(path FilePath)
 
-	function relayedSlot() returns Option with FilePath
-		return match self 'route'
-			relayed(_, slot) gives Option.some(slot.clone())
-			unrouted or
-			selfServed gives Option.none
-		end 'route'
-	end 'relayedSlot'
+	// executable is the file the source's compilers are started from.
+	function executable() returns FilePath
+		return match self 'source'
+			slot(_, path) gives path.clone()
+			image(path) gives path.clone()
+		end 'source'
+	end 'executable'
 
-	// compilerNode is the result of `maxon/compiler` for the session this route decides.
+	// checkoutRoot is the checkout whose slot the source is, none for the image.
+	function checkoutRoot() returns Option with FilePath
+		return match self 'source'
+			slot(root, _) gives Option.some(root.clone())
+			image gives Option.none
+		end 'source'
+	end 'checkoutRoot'
+
+	function isSlot() returns bool
+		return self.checkoutRoot().isSome()
+	end 'isSlot'
+
+	// compilerNode is the result of `maxon/compiler` for a session of this source.
 	function compilerNode(mutates doc JsonDoc) returns JsonNodeId
-		match self 'route'
-			unrouted then return compilerNodeOf(doc, path: ownImage(), root: Option.none)
-			selfServed(root) then return compilerNodeOf(doc, path: ownImage(), root: Option.some(root.clone()))
-			relayed(root, slot) then return compilerNodeOf(doc, path: Option.some(slot.clone()), root: Option.some(root.clone()))
-		end 'route'
+		return compilerNodeOf(doc, path: Option.some(self.executable()), root: self.checkoutRoot())
 	end 'compilerNode'
-end 'SessionRoute'
+end 'ChildSource'
 
-// relayRouteOf is the route of a session whose `initialize` is doc: the first checkout among a trusted client's roots decides it.
-function relayRouteOf(doc JsonDoc) returns SessionRoute
-	if not isTrusted(doc) then return SessionRoute.unrouted
-	for root in clientRootsOf(doc) 'eachRoot'
-		if checkout.isCheckout(root) then return routeAt(root)
-	end 'eachRoot'
-	return SessionRoute.unrouted
-end 'relayRouteOf'
-
-function routeAt(root FilePath) returns SessionRoute
-	match checkout.answererOf(root) 'answerer'
-		running then return SessionRoute.selfServed(root.clone())
-		slot(path) then return SessionRoute.relayed(root.clone(), slot: path.clone())
-	end 'answerer'
-end 'routeAt'
+// childSourceOf is the source of a session whose `initialize` is doc and whose running image is image, none where the source is the
+// image and its file has no path left.
+function childSourceOf(doc JsonDoc, image Option with FilePath) returns Option with ChildSource
+	if isTrusted(doc) 'trusted'
+		for root in clientRootsOf(doc) 'eachRoot'
+			if checkout.isCheckout(root) then return Option.some(ChildSource.slot(root.clone(), path: checkout.slotOf(root)))
+		end 'eachRoot'
+	end 'trusted'
+	return match image 'image'
+		some(own) gives Option.some(ChildSource.image(own.clone()))
+		none gives Option.none
+	end 'image'
+end 'childSourceOf'
 
 // ownImage is the path of the running image, none where its file was replaced or deleted since it started.
 function ownImage() returns Option with FilePath

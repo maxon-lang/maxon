@@ -1,0 +1,51 @@
+let PauseAgainDocumentText = "served"
+
+// The relay's longest pause between starts of a compiler, about 1 s (the CLI reference's "Serving a checkout"), and the starts that,
+// refused one after another from the first 10 ms pause, take the pause there.
+let PauseAgainLongestMs = 1000 as DurationMs
+
+let PauseAgainRefusals = 7 as Count
+
+// The relay counts how long a compiler has served from its first message, which came before the publish it is waited from.
+let PauseAgainServedMs = 1100
+
+let PauseAgainBoundMs = 60000 as SocketDeadlineMs
+
+// The pause has grown to its longest by refused starts when a compiler at last serves, and past the longest pause it ends. That end is
+// another incident, so the next start comes after the first pause again and not after the longest one: a bound that no load here
+// reaches, and that the longest pause would.
+test 'relay: the pause between starts begins again after a compiler has served past the longest one'
+	let caseDir = stagedRelayCase("relay-pause-again")
+	installRelaySlot(caseDir, generation: 1)
+	var gate = WorkGate.closedOnSpawnOf(relaySlotPath(caseDir), gatesDirName: "relay-pause-again-gates")
+	var client = LspClient.start(environment: gate.environment(), routing: SessionRouting.routedOnInitialize)
+	if let seen = try endedAfterServingLong(client, caseDir: caseDir, gate: gate) 'seen'
+		client.release()
+		gate.discard()
+		harness.discardStagedDir(caseDir)
+		try Expect.equal(seen.0, expected: "generation 2 saw: {PauseAgainDocumentText}", message: "the compiler that ended after it served was not started again.")
+		try Expect.isTrue(seen.1 < PauseAgainLongestMs, message: "the start after a compiler that had served for long came {seen.1} ms after it ended, past the pause the refused starts had grown to.")
+	end 'seen' else (e) 'failed'
+		gate.discard()
+		try abandonedStagedSession(client, staged: caseDir, failure: e, doing: IncompleteSessionDoing)
+	end 'failed'
+end 'relay: the pause between starts begins again after a compiler has served past the longest one'
+
+function endedAfterServingLong(mutates client LspClient, caseDir FilePath, gate WorkGate) returns (String, DurationMs) throws LspClientError
+	let uri = relayUri(caseDir, document: harness.OneFileName)
+	try relayBegun(client, caseDir: caseDir)
+	try client.openDocument(uri, content: PauseAgainDocumentText)
+	try gate.awaitWork(PauseAgainRefusals, boundMs: PauseAgainBoundMs)
+	gate.open()
+	_ = try awaitFakePublish(client, uri: uri, generation: 1, text: PauseAgainDocumentText)
+	sleep(PauseAgainServedMs)
+	writeRelayGeneration(caseDir, generation: 2)
+	armRelayKillOnHover(caseDir)
+	let ended = Clock.nowMs()
+	_ = try relayHoverRefusal(client, uri: uri)
+	let published = relayFirstMessage(try awaitFakePublish(client, uri: uri, generation: 2, text: PauseAgainDocumentText))
+	let starts = relayStarts(caseDir)
+	let last = try starts.get(starts.count() - 1) otherwise panic("the gate could not run — the fake slot compiler recorded no start.")
+	let gap = try (last.began - ended) as DurationMs otherwise panic("the gate could not run — a start was recorded before the hover that ended the compiler.")
+	return (published, gap)
+end 'endedAfterServingLong'

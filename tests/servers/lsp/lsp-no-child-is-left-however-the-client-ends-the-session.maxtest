@@ -1,0 +1,66 @@
+let EndedStartBoundMs = 60000
+
+// How the client ends a session whose compiler serves.
+enum ClientEnd
+	shutdownThenExit
+	exitAlone
+	inputClosed
+end 'ClientEnd'
+
+test 'lsp: a shutdown and an exit leave no compiler of the session'
+	try requireNoChildAfter(ClientEnd.shutdownThenExit, name: "lsp-end-shutdown", expected: 0)
+end 'lsp: a shutdown and an exit leave no compiler of the session'
+
+test 'lsp: an exit with no shutdown leaves no compiler of the session'
+	try requireNoChildAfter(ClientEnd.exitAlone, name: "lsp-end-exit", expected: 1)
+end 'lsp: an exit with no shutdown leaves no compiler of the session'
+
+test 'lsp: the end of the input leaves no compiler of the session'
+	try requireNoChildAfter(ClientEnd.inputClosed, name: "lsp-end-input", expected: 1)
+end 'lsp: the end of the input leaves no compiler of the session'
+
+function requireNoChildAfter(ending ClientEnd, name String, expected ProcessExitCode) throws TestFailure
+	let root = harness.freshOutsideCheckoutDir(name)
+	var gate = WorkGate.openOnSpawnOf(harness.testedCompilerPath(), gatesDirName: "{name}-gates")
+	var starts = gate.listenedToSpawns()
+	var client = LspClient.start(environment: gate.environment(), routing: SessionRouting.routedOnInitialize)
+	if let seen = try endedSessionOf(client, root: root, starts: starts, ending: ending) 'seen'
+		client.release()
+		starts.close()
+		gate.discard()
+		harness.discardStagedDir(root)
+		try Expect.equal(seen.0, expected: expected, message: "the session did not end with the exit code of the protocol.")
+		try Expect.isTrue(seen.1, message: "the compiler the relay started was still running once the relay had exited.")
+	end 'seen' else (e) 'failed'
+		starts.close()
+		try abandonedStagedSession(client, staged: root, failure: e, doing: IncompleteSessionDoing)
+	end 'failed'
+end 'requireNoChildAfter'
+
+// endedSessionOf is the exit code of a session ended as ending says, and whether its compiler had ended when the relay had.
+function endedSessionOf(mutates client LspClient, root FilePath, mutates starts harness.Rendezvous, ending ClientEnd) returns (ProcessExitCode, bool) throws LspClientError
+	let uri = fileUriOf(root.join(harness.OneFileName))
+	_ = try client.initializeAtRoot(root)
+	try client.initialized()
+	try client.openDocument(uri, content: "function main() returns ExitCode\n\treturn 0\nend 'main'\n")
+	_ = try client.awaitPublishedDiagnostics(uri)
+	let pid = try startedPid(starts, boundMs: EndedStartBoundMs)
+	let child = try Process.open(pid) otherwise throw LspClientError.transportFailed("the compiler the relay started cannot be opened")
+	let code = try endedAs(client, ending: ending) otherwise (e) 'unended'
+		child.close()
+		throw e
+	end 'unended'
+	let ended = try child.hasEnded() otherwise false
+	child.close()
+	return (code, ended)
+end 'endedSessionOf'
+
+function endedAs(mutates client LspClient, ending ClientEnd) returns ProcessExitCode throws LspClientError
+	if ending == ClientEnd.shutdownThenExit then try client.shutdown()
+	match ending 'ending'
+		shutdownThenExit or
+		exitAlone then try client.exit()
+		inputClosed then client.closeInput()
+	end 'ending'
+	return try client.waitForExit()
+end 'endedAs'

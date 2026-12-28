@@ -30,6 +30,10 @@ let RelayPreviousImageName = "previous.image"
 
 let RelayStagedImageName = "staged.image"
 
+let RelayInstallDirName = "install"
+
+let RelayInstalledStem = "maxon"
+
 let RelaySwapMarkerName = "swap-on-hover"
 
 let RelaySwapOnShutdownMarkerName = "swap-on-shutdown"
@@ -394,7 +398,7 @@ end 'runsTheSlot'
 
 public function installUnrunnableRelaySlot(caseDir FilePath)
 	installRelaySlot(caseDir, generation: 1)
-	relaySlotExecutionAllowed(caseDir, allowed: false)
+	executionAllowed(relaySlotPath(caseDir), allowed: false)
 end 'installUnrunnableRelaySlot'
 
 // installPartialRelaySlot puts the first half of a compiler into the slot: Windows refuses to start it, and Linux starts it and it dies.
@@ -538,21 +542,92 @@ public function relayHoverText(mutates client LspClient, uri String) returns Str
 end 'relayHoverText'
 
 public function makeRelaySlotRunnable(caseDir FilePath)
-	relaySlotExecutionAllowed(caseDir, allowed: true)
+	executionAllowed(relaySlotPath(caseDir), allowed: true)
 end 'makeRelaySlotRunnable'
 
-function relaySlotExecutionAllowed(caseDir FilePath, allowed bool)
-	let slot = "{relaySlotPath(caseDir).path}"
+public function executionAllowed(executable FilePath, allowed bool)
+	let target = "{executable.path}"
 	#if os(Windows)
 		if allowed 'allow'
-			_ = harness.runSystemTool(WindowsAclCommand, arguments: [slot.clone(), WindowsAclRemoveDenyFlag, RelayWindowsEveryoneSid], what: "allowing {slot} to run")
+			_ = harness.runSystemTool(WindowsAclCommand, arguments: [target.clone(), WindowsAclRemoveDenyFlag, RelayWindowsEveryoneSid], what: "allowing {target} to run")
 		end 'allow' else 'deny'
-			_ = harness.runSystemTool(WindowsAclCommand, arguments: [slot.clone(), WindowsAclDenyFlag, RelayWindowsEveryoneDeniedExecute], what: "denying {slot} the right to run")
+			_ = harness.runSystemTool(WindowsAclCommand, arguments: [target.clone(), WindowsAclDenyFlag, RelayWindowsEveryoneDeniedExecute], what: "denying {target} the right to run")
 		end 'deny'
 	#else
-		_ = harness.runSystemTool(RelayPosixModeToolName, arguments: [RelayPosixRunnableMode if allowed else RelayPosixUnrunnableMode, slot.clone()], what: "setting the mode of {slot}")
+		_ = harness.runSystemTool(RelayPosixModeToolName, arguments: [RelayPosixRunnableMode if allowed else RelayPosixUnrunnableMode, target.clone()], what: "setting the mode of {target}")
 	#endif
-end 'relaySlotExecutionAllowed'
+end 'executionAllowed'
+
+// installedImage is a copy of the tested compiler in an install of its own in the case's directory, which a session is started
+// from and an upgrade then replaces. What the fake compiler reads beside its image is read from that directory.
+public function installedImage(caseDir FilePath) returns FilePath
+	let bin = harness.stagingDir("{caseDir.join(RelayInstallDirName).path}")
+	let image = harness.executableIn(bin, stem: RelayInstalledStem)
+	harness.copyTestedCompilerTo(image)
+	return image
+end 'installedImage'
+
+// upgradedImage replaces image with the fake slot compiler, as an installer does: the file that runs is moved aside, and the new one
+// is written where it was. The fake that serves then answers as generation.
+public function upgradedImage(caseDir FilePath, image FilePath, generation RelayGeneration, runnable bool = true)
+	movedAside(image)
+	upgradedInto(caseDir, image: image, generation: generation)
+	if not runnable then executionAllowed(image, allowed: false)
+end 'upgradedImage'
+
+public function movedAside(image FilePath)
+	movedImage(image, to: besideImage(image, name: RelayPreviousImageName))
+end 'movedAside'
+
+public function upgradedInto(caseDir FilePath, image FilePath, generation RelayGeneration)
+	harness.writeStagedFile(besideImage(image, name: RelayGenerationFileName), content: "{generation}")
+	harness.writeStagedBytes(image, content: relayFakeImage(caseDir), mode: FilePermission.executable)
+end 'upgradedInto'
+
+function besideImage(image FilePath, name String) returns FilePath
+	let dir = try image.parent() otherwise panic("the gate could not run — {image.path} lies in no directory.")
+	return dir.join(name)
+end 'besideImage'
+
+// killedProcess ends the process pid from outside, as a watchdog or an out-of-memory killer does: TerminateProcess on Windows, SIGKILL
+// elsewhere.
+public function killedProcess(pid Pid)
+	let opened = try Process.open(pid) otherwise (e) 'unopened'
+		panic("the gate could not run — the compiler the relay started cannot be opened: {e.name}.")
+	end 'unopened'
+	try opened.kill() otherwise (e) 'unkilled'
+		panic("the gate could not run — the compiler the relay started cannot be killed: {e.name}.")
+	end 'unkilled'
+	opened.close()
+end 'killedProcess'
+
+// processRunsImage is whether the process pid, which runs, was started from the file image.
+public function processRunsImage(pid Pid, image FilePath) returns bool
+	let opened = try Process.open(pid) otherwise return false
+	let details = try opened.details() otherwise 'untold'
+		opened.close()
+		return false
+	end 'untold'
+	opened.close()
+	return match details.path 'image'
+		value(path) gives namesTheSameFile("{path.path}", expected: image)
+		unsupported or
+		denied or
+		ended gives false
+	end 'image'
+end 'processRunsImage'
+
+public function outlineNames(symbols DocumentSymbolArray, symbol String) returns bool
+	for candidate in symbols 'eachSymbol'
+		if candidate.name == symbol then return true
+	end 'eachSymbol'
+	return false
+end 'outlineNames'
+
+// armSilentBeside has the fake compiler beside image speak no relay protocol.
+public function armSilentBeside(image FilePath)
+	harness.writeStagedFile(besideImage(image, name: RelaySilentMarkerName), content: "")
+end 'armSilentBeside'
 
 public function installRealCompilerAsRelaySlot(caseDir FilePath) returns FilePath
 	return harness.installTestedCompiler(relayCheckout(caseDir))

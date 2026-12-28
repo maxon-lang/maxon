@@ -1,0 +1,66 @@
+let ReplacedTrialHeldDocument = "other/two.maxon"
+
+let ReplacedTrialNowServedNeedle = "now served by the compiler at"
+
+test 'relay: a slot replaced while a compiler tries what is held ends the trial, and the new one serves every document'
+	let caseDir = stagedRelayCase("relay-trial-replaced")
+	installRelaySlot(caseDir, generation: 1)
+	var client = LspClient.start(routing: SessionRouting.routedOnInitialize)
+	var waiting = harness.Rendezvous.open()
+	if let seen = try replacedDuringATrial(client, caseDir: caseDir, waiting: waiting) 'seen'
+		let left = relayCompilersLeft(caseDir)
+		waiting.close()
+		client.release()
+		harness.discardStagedDir(caseDir)
+		try Expect.equal(seen.0, expected: "generation 2 saw: fixed", message: "the held document was not given to the compiler that replaced the slot's.")
+		try Expect.equal(seen.1, expected: "generation 2 saw: fine", message: "the other document was not given to the new compiler.")
+		try Expect.equal(seen.2, expected: 0, message: "the trial of the replaced compiler still spoke of the held document.")
+		try Expect.equal(left, expected: 0, message: "a compiler was left running after the session ended.")
+	end 'seen' else (e) 'failed'
+		waiting.close()
+		try abandonedStagedSession(client, staged: caseDir, failure: e, doing: IncompleteSessionDoing)
+	end 'failed'
+end 'relay: a slot replaced while a compiler tries what is held ends the trial, and the new one serves every document'
+
+function replacedDuringATrial(mutates client LspClient, caseDir FilePath, mutates waiting harness.Rendezvous) returns (String, String, ElementIndex) throws LspClientError
+	let other = try openedOnTheFirstSlot(client, caseDir: caseDir, document: harness.OneFileName, text: "fine")
+	let uri = relayUri(caseDir, document: ReplacedTrialHeldDocument)
+	try client.openDocument(uri, content: RelayPanicOnCheckText)
+	_ = try awaitRelayOnly(client, uri: uri, message: relayHeldText(relayRoot(caseDir, document: ReplacedTrialHeldDocument)))
+	_ = try awaitRelayAnswer(client, uri: other)
+	armRelayWaitInReplay(caseDir, waiting: waiting)
+	try client.changeDocument(uri, content: "fixed", version: 2)
+	try awaitRelayReplay(waiting)
+	replaceRelaySlot(caseDir, generation: 2)
+	try relaySlotChanged(client, caseDir: caseDir)
+	_ = try client.awaitLogMessage(ReplacedTrialNowServedNeedle)
+	waiting.letGo()
+	let held = relayFirstMessage(try awaitFakePublish(client, uri: uri, generation: 2, text: "fixed"))
+	let served = relayFirstMessage(try awaitFakePublish(client, uri: other, generation: 2, text: "fine"))
+	try client.shutdown()
+	try client.exit()
+	_ = try client.waitForExit()
+	var stale = 0 as ElementIndex
+	for message in try publishedMessages(client, uri: uri) 'eachMessage'
+		if message.contains("generation 1 saw") then stale = try stale + 1 otherwise panic("more publishes than an index counts")
+	end 'eachMessage'
+	return (held, served, stale)
+end 'replacedDuringATrial'
+
+function addMessages(mutates messages StringArray, published PublishedDiagnostics)
+	for item in published.items 'items'
+		messages.push(item.message.clone())
+	end 'items'
+end 'addMessages'
+
+// publishedMessages are the messages of every publish for uri that has arrived and is not taken yet.
+function publishedMessages(mutates client LspClient, uri String) returns StringArray throws LspClientError
+	var messages = StringArray.create(0)
+	while true 'eachPublish'
+		match try client.takeStashedPublish(uri) 'arrived'
+			found(published) then addMessages(messages, published: published)
+			none then break 'eachPublish'
+		end 'arrived'
+	end 'eachPublish'
+	return messages
+end 'publishedMessages'

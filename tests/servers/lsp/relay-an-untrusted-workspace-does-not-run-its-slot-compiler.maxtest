@@ -1,19 +1,31 @@
 let UntrustedCaseDirName = "relay-untrusted"
 
-test 'relay: a workspace the client states untrusted is not served by the binary its checkout holds'
+let UntrustedStartBoundMs = 60000
+
+test 'relay: a workspace the client states untrusted is served by the relays own image and not by the binary its checkout holds'
 	let caseDir = stagedRelayCase(UntrustedCaseDirName)
 	installRelaySlot(caseDir, generation: 1)
-	var client = LspClient.start(routing: SessionRouting.routedOnInitialize)
-	if let served = try servedWithoutTrust(client, caseDir: caseDir) 'served'
+	var gate = WorkGate.openOnSpawnOf(harness.testedCompilerPath(), gatesDirName: "{UntrustedCaseDirName}-gates")
+	var starts = gate.listenedToSpawns()
+	var client = LspClient.start(environment: gate.environment(), routing: SessionRouting.routedOnInitialize)
+	if let seen = try servedWithoutTrust(client, caseDir: caseDir, starts: starts) 'served'
+		let slotStarts = relayStarts(caseDir).count()
 		client.release()
+		starts.close()
+		gate.discard()
 		harness.discardStagedDir(caseDir)
-		try Expect.notEqual(served, expected: RelayFakeServerName, message: "an untrusted workspace's slot compiler was run by the server the client launched.")
+		try Expect.notEqual(seen.0, expected: RelayFakeServerName, message: "an untrusted workspace's slot compiler was run by the server the client launched.")
+		try Expect.isTrue(seen.1, message: "the compiler the relay started for an untrusted workspace was not its own image.")
+		try Expect.equal(slotStarts, expected: 0, message: "the slot's compiler was started for an untrusted workspace.")
 	end 'served' else (e) 'failed'
-		abandonedStagedSession(client, staged: caseDir, failure: e, doing: IncompleteSessionDoing)
+		starts.close()
+		try abandonedStagedSession(client, staged: caseDir, failure: e, doing: IncompleteSessionDoing)
 	end 'failed'
-end 'relay: a workspace the client states untrusted is not served by the binary its checkout holds'
+end 'relay: a workspace the client states untrusted is served by the relays own image and not by the binary its checkout holds'
 
-function servedWithoutTrust(mutates client LspClient, caseDir FilePath) returns String throws LspClientError
+function servedWithoutTrust(mutates client LspClient, caseDir FilePath, mutates starts harness.Rendezvous) returns (String, bool) throws LspClientError
 	let advertised = try client.initializeAtRootWithTrust(relayCheckout(caseDir), trusted: false)
-	return try advertised.serverIdentity.serverName()
+	try client.initialized()
+	let child = try startedPid(starts, boundMs: UntrustedStartBoundMs)
+	return (try advertised.serverIdentity.serverName(), processRunsImage(child, image: harness.testedCompilerPath()))
 end 'servedWithoutTrust'
