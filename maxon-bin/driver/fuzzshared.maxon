@@ -1,0 +1,202 @@
+// What a worker's interpreter checks of generated programs start from (runGenerated): one build of the standard library,
+// made before its first seed, on which every check compiles, and, for one seed in comparedSeedsIn, a check made beside it
+// from nothing, which holds the whole library and whose diagnostics and lowered functions the check on the build is held to
+// (BuildText.differenceFromWhole). Where no check of such a seed finds no error, the comparison is owed, and the worker
+// compares the checks that find none of the seeds after it, until it has compared one. A run of one seed compares it, so that
+// the second run of a seed that overran and the rerun line of a failed one make the comparison that the first run made.
+
+// comparedSeedsIn is how many seeds there are for each one whose checks are compared.
+let comparedSeedsIn = 8
+
+// comparesAlone is whether the checks of seed are compared. The seed is mixed first, since a modulo of the seed itself would
+// fall on the residues that a lane's own draws of its forms take, and never compare some of them.
+function comparesAlone(seed Count) returns bool
+	return spreadHash((seed mod 0x100000000) as HashValue) mod comparedSeedsIn == 0
+end 'comparesAlone'
+
+// ComparedChecks are which checks of the seed in hand are compared: none, every one, or those that find no error.
+enum ComparedChecks
+	nothing
+	every
+	accepted
+end 'ComparedChecks'
+
+// SeedComparisons is what the compared checks of one seed came to: how many there were, how many of them found no error,
+// and how each that differed differed, in the order of the places of their forms.
+type SeedComparisons
+	var checks as Count
+	var accepted as Count
+	var differences as ast.StringList
+	var places as project.CountList
+
+	static function none() returns SeedComparisons
+		return SeedComparisons{checks: 0, accepted: 0, differences: ast.StringList.create(0), places: project.CountList.create(0)}
+	end 'none'
+end 'SeedComparisons'
+
+// SharedDifferences collects, in a worker, what the compared checks of the seed in hand found, which the forms of a program
+// that are checked at once add to.
+service SharedDifferences has stopPolicy Drain
+	var found as SeedComparisons
+
+	static function create() returns Self
+		return Self{found: SeedComparisons.none()}
+	end 'create'
+
+	// compared takes what one compared check came to, of the form at place among those of its program.
+	export function compared(mutates self, consumes difference Option with String, accepted bool, place Count)
+		self.found.checks = table.successor(self.found.checks)
+		if accepted then self.found.accepted = table.successor(self.found.accepted)
+		if not difference.isSome() then return
+		var at = self.found.places.count()
+		while at > 0 and (try self.found.places.get(at - 1) otherwise panic("fuzz: a difference of no place")) > place 'later'
+			at = at - 1
+		end 'later'
+		self.found.places.insert(at, value: place)
+		self.found.differences.insert(at, value: difference.clone().unwrap())
+	end 'compared'
+
+	// taken is what has been found since the last time it was taken.
+	export function taken(mutates self) returns SeedComparisons
+		return exchange(self.found, value: SeedComparisons.none())
+	end 'taken'
+end 'SharedDifferences'
+
+// interpreterOptions are the options of a check for the interpreter of a program of a run whose options given are: none of a
+// run's own reach them, so that one build of the library serves the checks of every lane. missesLetFields is a test's alone.
+function interpreterOptions(given Options) returns Options
+	var options = Options.new(given.home.clone(), scratches: given.scratches)
+	options.keepsLowered = true
+	options.missesLetFields = given.missesLetFields
+	return options
+end 'interpreterOptions'
+
+// InterpreterChecks is how the programs of a run are checked for the interpreter.
+type InterpreterChecks
+	// build is the worker's build of the library. It is none where a program is judged by no worker of a chunk of seeds, as
+	// the services lane and a test judge one, whose checks are then made from nothing, holding every module of the library as
+	// the check that a compared one is held to does.
+	var build as Option with SharedRuntime
+	// found is where the worker's compared checks say what they found.
+	var found as Option with SharedDifferences.handle
+	// compared is which checks of the seed in hand are compared (startSeed).
+	var compared as ComparedChecks
+	// owedSince is the last seed drawn to be compared (comparesAlone) that is still owed the comparison of a check that
+	// finds no error, none where nothing is owed.
+	var owedSince as Option with Count
+	// plant is a test's, planted in the check made beside that of a compared seed.
+	var plant as Option with Plant
+
+	static function unprepared() returns InterpreterChecks
+		return InterpreterChecks{build: Option.none, found: Option.none, compared: ComparedChecks.nothing, owedSince: Option.none, plant: Option.none}
+	end 'unprepared'
+
+	// ofWorker are the checks of a worker of lane: prepared, where the lane checks a program for the interpreter.
+	static function ofWorker(lane FuzzLane, given Options, found SharedDifferences.handle, mutates errs diag.ErrorList) returns InterpreterChecks
+		if not lane.checksForInterpreter() then return InterpreterChecks.unprepared()
+		return InterpreterChecks.prepared(given, found: found, errs: errs)
+	end 'ofWorker'
+
+	// prepared are the checks of a worker of a run whose options given are, on a build of the library made now, whose compared
+	// ones say what they found to found.
+	static function prepared(given Options, found SharedDifferences.handle, mutates errs diag.ErrorList) returns InterpreterChecks
+		var asked = interpreterOptions(given)
+		asked.sharesLibrary = true
+		let shared = SharedRuntime.prepare(asked, errs: errs)
+		if errs.count() == 0 and not shared.buildFor(interpreterOptions(given)).isSome() 'unserved'
+			panic("fuzz: the build of the library serves no check for the interpreter: {shared.plan.unmade.joined(separator: newlineText)}")
+		end 'unserved'
+		var checks = InterpreterChecks.unprepared()
+		checks.build = Option.some(shared)
+		checks.found = Option.some(found.clone())
+		return checks
+	end 'prepared'
+
+	// startSeed says which checks of seed, one of a run of count seeds, are compared: every one where it is drawn
+	// (comparesAlone) or the run is of it alone, and, where a drawn seed before it is owed, those that find no error. Checks
+	// with no one to say what they find to compare none.
+	function startSeed(mutates self, seed Count, count Count)
+		if not found.isSome() then return
+		if comparesAlone(seed) or count == 1 'drawn'
+			self.owedSince = Option.some(seed)
+			self.compared = ComparedChecks.every
+		end 'drawn' else 'undrawn'
+			self.compared = ComparedChecks.accepted if owedSince.isSome() else ComparedChecks.nothing
+		end 'undrawn'
+	end 'startSeed'
+
+	// rerunFirst is the first seed of a run that compares seed as this one does: the drawn seed that is owed, or seed.
+	function rerunFirst(seed Count) returns Count
+		return match owedSince.clone() 'owed'
+			some(drawn) gives drawn
+			none gives seed
+		end 'owed'
+	end 'rerunFirst'
+
+	// paid says that the comparison that was owed has been made and counted.
+	function paid(mutates self)
+		self.owedSince = Option.none
+	end 'paid'
+
+	// taken is what the compared checks since the last time found.
+	function taken() returns SeedComparisons
+		return match found.clone() 'found'
+			some(differences) gives try await differences.taken() otherwise panic("fuzz: the differences of the compared checks are lost")
+			none gives SeedComparisons.none()
+		end 'found'
+	end 'taken'
+
+	// checked is program, checked and lowered for the interpreter as lane compiles it, on the build, and held to a check made
+	// beside it where it is one that is compared (compared). form names the check in what a difference says, and place orders
+	// what is said of the forms that are checked at once.
+	function checked(program fuzz.GeneratedProgram, lane FuzzLane, given Options, form String, mutates errs diag.ErrorList, place Count = 0) returns CompiledProgram
+		if not lane.checksForInterpreter() then panic("fuzz: the {lane.name} lane says that it checks nothing for the interpreter, and checks a program for it")
+		var options = interpreterOptions(given)
+		options.stagesInLibrary = lane.stagesInLibrary()
+		options.holdsWholeLibrary = not build.isSome()
+		var start = match build.clone() 'build'
+			some(shared) gives CompileStart.on(shared, options: options, alone: false, errs: errs)
+			none gives CompileStart.fromNothing(options)
+		end 'build'
+		let compiled = start.lowered(generatedSource(program), errs: errs)
+		if build.isSome() and not compiled.onBuild then panic("fuzz: a check for the interpreter is not compiled on the worker's build of the library")
+		if compared == ComparedChecks.every or (compared == ComparedChecks.accepted and errs.count() == 0) then self.compare(compiled, program: program, options: options, form: form, errs: errs, place: place)
+		return compiled
+	end 'checked'
+
+	// compare checks program again from nothing, holding the whole library, and says how compiled, whose diagnostics are errs,
+	// differs from that.
+	function compare(compiled CompiledProgram, program fuzz.GeneratedProgram, options Options, form String, errs diag.ErrorList, place Count)
+		var whole = options.clone()
+		whole.holdsWholeLibrary = true
+		whole.plant = plant.clone()
+		var wholeErrors = diag.ErrorList.create(0)
+		let alone = CompileStart.fromNothing(whole).lowered(generatedSource(program), errs: wholeErrors)
+		let change = BuildText.of(compiled, errs: errs).differenceFromWhole(BuildText.of(alone, errs: wholeErrors))
+		let difference = match change 'change'
+			some(what) gives Option.some("{form}: {sharedDifference(what)}")
+			none gives Option.none as Option with String
+		end 'change'
+		match found.clone() 'found'
+			some(differences) then try differences.compared(difference, accepted: errs.count() == 0, place: place) otherwise panic("fuzz: the difference of a compared check is lost")
+			none then panic("fuzz: a check is compared with no worker to say what it found to")
+		end 'found'
+	end 'compare'
+end 'InterpreterChecks'
+
+// judgeComparisons adds to the tally of a seed whether its checks were compared, and fails it where one differed, giving what
+// it printed of that. A comparison that is owed is paid by a check that found no error, whatever else the seed came to: a
+// rerun must find the same seed owed, and what a seed overran depends on the load of the host.
+function judgeComparisons(mutates options FuzzOptions, seed Count, mutates tally FuzzTally) returns Option with String
+	let comparisons = options.interpreter.taken()
+	let rerunFirst = options.interpreter.rerunFirst(seed)
+	var report = Option.none as Option with String
+	if comparisons.checks > 0 then tally.countSharedCompared()
+	if not comparisons.differences.isEmpty() 'differing'
+		let message = comparisons.differences.joined(separator: newlineText)
+		report = Option.some(reportSeed(options, seed: seed, message: message, whole: tally.failures == 0 and tally.printsNextWhole(), rerunFirst: rerunFirst))
+		if tally.failures == 0 then tally.failures = 1
+	end 'differing'
+	if comparisons.accepted > 0 then options.interpreter.paid()
+	return report
+end 'judgeComparisons'

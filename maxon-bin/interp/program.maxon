@@ -206,17 +206,7 @@ function reachesHashState(f ir.IrFunction, prog Program, mutates seen project.Co
 	for k in 0 upto f.instrs.count() 'instrs'
 		let x = f.instrAt(k)
 		if readsHashState(x) then return true
-		var callee = ast.noFunc
-		if x.op == ir.Opcode.opCallRuntime 'runtime'
-			callee = match consumes ir.callRuntimeRoutine(f, x: x) 'routine'
-				some(routine) gives routine
-				none gives ast.noFunc
-			end 'routine'
-		end 'runtime'
-		if x.op == ir.Opcode.opCall then callee = ir.callCallee(f, x: x)
-		if x.op == ir.Opcode.opCodeAddress then callee = ir.codeAddressCallee(f, x: x)
-		if x.op == ir.Opcode.opAsync then callee = ir.asyncCallee(f, x: x)
-		if x.op == ir.Opcode.opFuncValue then callee = ir.funcValueCallee(f, x: x)
+		let callee = namedCallee(f, x: x)
 		if callee != ast.noFunc then reach(prog, decl: callee, seen: seen, pending: pending)
 	end 'instrs'
 	for i in 0 upto f.tables.count() 'tables'
@@ -229,6 +219,22 @@ function reachesHashState(f ir.IrFunction, prog Program, mutates seen project.Co
 	end 'bodies'
 	return false
 end 'reachesHashState'
+
+// namedCallee is the declaration of the function that the instruction x of f calls, takes the code of, starts, makes a value
+// of or gives a runtime entry, ast.noFunc where it names none.
+export function namedCallee(f ir.IrFunction, x ir.Instr) returns ast.FuncID
+	if x.op == ir.Opcode.opCallRuntime 'runtime'
+		return match consumes ir.callRuntimeRoutine(f, x: x) 'routine'
+			some(routine) gives routine
+			none gives ast.noFunc
+		end 'routine'
+	end 'runtime'
+	if x.op == ir.Opcode.opCall then return ir.callCallee(f, x: x)
+	if x.op == ir.Opcode.opCodeAddress then return ir.codeAddressCallee(f, x: x)
+	if x.op == ir.Opcode.opAsync then return ir.asyncCallee(f, x: x)
+	if x.op == ir.Opcode.opFuncValue then return ir.funcValueCallee(f, x: x)
+	return ast.noFunc
+end 'namedCallee'
 
 // reach puts the function of a declaration on pending the first time the walk meets it. A declaration with no entry of its
 // own is a body written in a function, which is walked with that function.

@@ -629,6 +629,8 @@ type Run
 	// functions that the interpreter runs, of a compile that keeps them (keepsInterpreted).
 	var irText as String
 	var interpreted as opt.LoweredLists
+	// interpretedPlaces is the module of each list of interpreted.
+	var interpretedPlaces as ast.ModuleIndexes
 	// products are those of the modules of a compile whose goal is the units, by slot, which the programs compiled after it read of
 	// them (Ready.products).
 	var products as KnownProducts
@@ -653,7 +655,7 @@ type Run
 		scannedTexts = Array.create(0)
 		var noLists as opt.LoweredLists
 		noLists = Array.create(0)
-		return Run{compile: compile, graph: graph, work: work, homeOut: Placed.filled(slots, value: false), scannedTexts: scannedTexts, outcomes: Array.create(0), started: Outcome.none(), states: TaskStates.create(0), errors: ErrorLists.create(0), earlierErrors: 0, entryPlan: plan, checksStarted: false, checked: check.Checked.none(), generates: false, timings: Timings.off(), timed: TimingReports.create(0), made: backend.UnitList.create(0), scheduled: false, startsHostProcess: false, code: LinkedCode.none(), image: Option.none, pending: Option.none, irText: "", interpreted: noLists, products: KnownProducts.create(0), effects: opt.ModuleEffectsList.create(0), reached: Option.none, statics: StaticLibraries.none()}
+		return Run{compile: compile, graph: graph, work: work, homeOut: Placed.filled(slots, value: false), scannedTexts: scannedTexts, outcomes: Array.create(0), started: Outcome.none(), states: TaskStates.create(0), errors: ErrorLists.create(0), earlierErrors: 0, entryPlan: plan, checksStarted: false, checked: check.Checked.none(), generates: false, timings: Timings.off(), timed: TimingReports.create(0), made: backend.UnitList.create(0), scheduled: false, startsHostProcess: false, code: LinkedCode.none(), image: Option.none, pending: Option.none, irText: "", interpreted: noLists, interpretedPlaces: ast.ModuleIndexes.create(0), products: KnownProducts.create(0), effects: opt.ModuleEffectsList.create(0), reached: Option.none, statics: StaticLibraries.none()}
 	end 'make'
 
 	// doneAgain is whether a module of the run has it done again (ModuleWork.doneAgain), so that it linked nothing.
@@ -670,6 +672,7 @@ type Run
 		if not generates then return Generated.nothing()
 		if makesCode(compile.goal) and not compile.options.keepsLowered then return Generated.linkedOnly(scheduled, startsHostProcess: startsHostProcess, code: code.clone(), irText: exchange(irText, value: ""))
 		var linked = Generated.make(checked.entry, modules: interpreted.clone(), scheduled: scheduled, startsHostProcess: startsHostProcess, irText: exchange(irText, value: ""))
+		linked.places = interpretedPlaces.clone()
 		linked.code = code.clone()
 		return linked
 	end 'generated'
@@ -1075,7 +1078,7 @@ end 'startChecks'
 function programTask(mutates run Run, mutates p ast.Project, known Known, failedBefore bool, mutates errs diag.ErrorList)
 	putHomes(run, p: p)
 	run.irText = holdProgram(run.compile, p: p, known: known, reached: run.reached, failedBefore: failedBefore, statics: run.statics, errs: errs)
-	if run.compile.goal != Goal.units and keepsInterpreted(run.compile) and not failedBefore then run.interpreted = interpretedModules(run.compile, p: p, known: known, reached: run.reached)
+	if run.compile.goal != Goal.units and keepsInterpreted(run.compile) and not failedBefore then run.interpreted = interpretedModules(run.compile, p: p, known: known, reached: run.reached, places: run.interpretedPlaces)
 	if run.compile.goal == Goal.units then run.products = known.products()
 	if run.compile.goal == Goal.units and run.compile.options.checksTier(diag.CodeTier.lint) then run.effects = effectsOf(known)
 	if not endsAtProgram(run.compile.goal) then takeHomes(run, p: p)

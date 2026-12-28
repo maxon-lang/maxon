@@ -1999,12 +1999,63 @@ enum BuildKind
 	alone
 end 'BuildKind'
 
+// LoweredModule is what the interpreter runs of one module of a build: the module's path, whether it is one of the standard
+// library's rather than the program's, and the text of each of its functions, which its first line names by link name.
+type LoweredModule
+	var path as String
+	var library as bool
+	var functions as ast.StringList
+	// defines are the link names of the functions, and calls those that they call, take the code of or put in a table.
+	var defines as ast.StringList
+	var calls as ast.StringList
+
+	static function make(consumes path String, library bool, consumes functions ast.StringList) returns LoweredModule
+		return LoweredModule{path: path, library: library, functions: functions, defines: ast.StringList.create(0), calls: ast.StringList.create(0)}
+	end 'make'
+
+	// differenceOfFunctions is the first function that this module and other, of another build, do not both lower with one text,
+	// or none.
+	function differenceOfFunctions(other LoweredModule) returns Option with String
+		for (i, text) in functions.enumerated() 'functions'
+			let again = try other.functions.get(i as Count) otherwise return Option.some("{path} lowers '{functionLineOf(text)}' in the shared check alone")
+			if text != again then return Option.some("{path} lowers '{functionLineOf(text)}' and '{functionLineOf(again)}' differently\n--- shared\n{text}\n--- alone\n{again}")
+		end 'functions'
+		let extra = try other.functions.get(functions.count()) otherwise return Option.none
+		return Option.some("{path} lowers '{functionLineOf(extra)}' in the check alone only")
+	end 'differenceOfFunctions'
+end 'LoweredModule'
+
+typealias LoweredModules = Array with LoweredModule
+
+// addNamed adds to names the link names of the functions that f, or a body written in it, names: those of its instructions
+// (interp.namedCallee) and the methods of the tables that it builds.
+function addNamed(f ir.IrFunction, p ast.Project, mutates names ast.StringList)
+	for x in f.instrs 'instrs'
+		let callee = interp.namedCallee(f, x: x)
+		if callee != ast.noFunc then names.push(ast.funcLinkName(p, fid: callee))
+	end 'instrs'
+	for i in 0 upto f.tables.count() 'tables'
+		for method in f.tables.get(i).methods 'methods'
+			names.push(ast.funcLinkName(p, fid: method))
+		end 'methods'
+	end 'tables'
+	for b in 0 upto f.bodies.count() 'bodies'
+		addNamed(f.bodies.get(b), p: p, names: names)
+	end 'bodies'
+end 'addNamed'
+
+function functionLineOf(functionText String) returns String
+	return (try functionText.split(newlineText).get(0) otherwise panic("test: a function of no text")).clone()
+end 'functionLineOf'
+
 // BuildText is what a build of a program says beside the files it makes: its diagnostics, in the order that a command prints them, the
-// text of its IR where it kept that (Options.keepsIrText), and the text of the functions that the interpreter runs.
+// text of its IR where it kept that (Options.keepsIrText), and the functions that the interpreter runs, by module.
 type BuildText
 	var diagnostics as String
 	var irText as String
-	var interpreted as String
+	var interpreted as LoweredModules
+	// entry is the link name of the function that the interpreter starts at, "" where none was lowered.
+	var entry as String
 
 	// ofErrors is what a build that found errs, and kept nothing, says.
 	static function ofErrors(errs diag.ErrorList) returns BuildText
@@ -2014,27 +2065,104 @@ type BuildText
 		for error in sorted 'errors'
 			lines.push(error.format())
 		end 'errors'
-		return BuildText{diagnostics: lines.joined(separator: newlineText), irText: "", interpreted: ""}
+		return BuildText{diagnostics: lines.joined(separator: newlineText), irText: "", interpreted: LoweredModules.create(0), entry: ""}
 	end 'ofErrors'
 
 	static function of(compiled CompiledProgram, errs diag.ErrorList) returns BuildText
 		var said = BuildText.ofErrors(errs)
 		said.irText = compiled.generated.irText.clone()
-		var lowered = ByteArray.create(0)
-		for functions in compiled.generated.modules 'modules'
-			lowered.append(ir.moduleIrText(compiled.p, tt: ast.TypeSlot.none(), reads: compiled.p.types, ft: ast.FuncSlot.none(), funcReads: compiled.p.funcs, functions: functions).toByteArray())
+		let entry = compiled.generated.entry
+		if entry != ast.noFunc then said.entry = ast.funcLinkName(compiled.p, fid: entry)
+		for (i, functions) in compiled.generated.modules.enumerated() 'modules'
+			let place = try compiled.generated.places.get(i as Count) otherwise panic("test: a list of lowered functions of no module")
+			let module = compiled.p.moduleAt(place)
+			var lowered = LoweredModule.make(module.path.clone(), library: module.tier.isLibrary and not module.tier.stagedInLibrary, functions: ast.StringList.create(0))
+			for k in 0 upto functions.count() 'functions'
+				lowered.functions.push(ir.irText(compiled.p, tt: ast.TypeSlot.none(), reads: compiled.p.types, ft: ast.FuncSlot.none(), funcReads: compiled.p.funcs, f: functions.get(k)))
+				if not functions.get(k).declIsEnclosing then lowered.defines.push(ast.funcLinkName(compiled.p, fid: functions.get(k).decl))
+				addNamed(functions.get(k), p: compiled.p, names: lowered.calls)
+			end 'functions'
+			said.interpreted.push(lowered)
 		end 'modules'
-		said.interpreted = String.from(lowered)
 		return said
 	end 'of'
 
+	// differenceOfDiagnostics is how the diagnostics of the build alone, which says other, differ from those of this one, the
+	// shared, or none.
+	function differenceOfDiagnostics(other BuildText) returns Option with String
+		if diagnostics == other.diagnostics then return Option.none
+		return Option.some("the diagnostics\n--- shared\n{diagnostics}\n--- alone\n{other.diagnostics}")
+	end 'differenceOfDiagnostics'
+
 	// difference is what the build alone, which says other, differs from this one, the shared, in, or none.
 	function difference(other BuildText) returns Option with String
-		if diagnostics != other.diagnostics then return Option.some("the diagnostics\n--- shared\n{diagnostics}\n--- alone\n{other.diagnostics}")
+		let said = self.differenceOfDiagnostics(other)
+		if said.isSome() then return said
 		if irText != other.irText then return Option.some("the text of the IR")
-		if interpreted != other.interpreted then return Option.some("the functions that the interpreter runs")
+		if not self.lowersAs(other) then return Option.some("the functions that the interpreter runs")
 		return Option.none
 	end 'difference'
+
+	// lowersAs is whether this build and other lower the same modules into the same functions, in one order.
+	function lowersAs(other BuildText) returns bool
+		if interpreted.count() != other.interpreted.count() then return false
+		for (i, module) in interpreted.enumerated() 'modules'
+			let again = try other.interpreted.get(i as Count) otherwise panic("test: a build of fewer modules")
+			if module.path != again.path or module.differenceOfFunctions(again).isSome() then return false
+		end 'modules'
+		return true
+	end 'lowersAs'
+
+	// moduleAt is the module of the path that this build lowers, or none.
+	function moduleAt(path String) returns Option with LoweredModule
+		let at = try interpreted.findFirstWhere(function(module LoweredModule) gives module.path == path) otherwise return Option.none
+		return Option.some((try interpreted.get(at) otherwise panic("test: a module past a build's last")).clone())
+	end 'moduleAt'
+
+	// differenceFromWhole is how whole, a check of the program that holds the whole standard library and so may lower more of
+	// it, differs from this one, made on a shared library for the interpreter, which keeps no text of its IR, or none. The two
+	// give the same diagnostics and start at the same function, and whole lowers every function that this one lowers, in the
+	// same module, with the same text. A function that whole alone lowers is one of a module of the library that this one lowers
+	// nothing of since the program does not reach it: no module of the program, and no module that this one lowers, may differ
+	// by a function, and no function that this one lowers may name one of those.
+	function differenceFromWhole(whole BuildText) returns Option with String
+		let said = self.differenceOfDiagnostics(whole)
+		if said.isSome() then return said
+		if entry != whole.entry then return Option.some("the interpreter starts at '{entry}' on the shared check and at '{whole.entry}' on the check alone")
+		for module in interpreted 'shared'
+			let change = match consumes whole.moduleAt(module.path) 'found'
+				some(again) gives module.differenceOfFunctions(again)
+				none gives module.differenceOfFunctions(LoweredModule.make(module.path.clone(), library: module.library, functions: ast.StringList.create(0)))
+			end 'found'
+			if change.isSome() then return change
+		end 'shared'
+		var unreached = NameSet.new()
+		for module in whole.interpreted 'alone'
+			if self.moduleAt(module.path).isSome() then continue 'alone'
+			if not module.library then return Option.some("{module.path}, a module of the program, is lowered in the check alone only")
+			for name in module.defines 'unreachedNames'
+				unreached.insert(name.clone(), value: true)
+			end 'unreachedNames'
+		end 'alone'
+		return self.differenceOfCalls(unreached)
+	end 'differenceFromWhole'
+
+	// differenceOfCalls is the first function of unreached that a function this build lowers names and this build does not
+	// lower, or none. An instance that several modules need is lowered by each, so one of unreached may be lowered here too.
+	function differenceOfCalls(unreached NameSet) returns Option with String
+		var here = NameSet.new()
+		for module in interpreted 'lowering'
+			for name in module.defines 'definedHere'
+				here.insert(name.clone(), value: true)
+			end 'definedHere'
+		end 'lowering'
+		for module in interpreted 'calling'
+			for name in module.calls 'called'
+				if unreached.has(name) and not here.has(name) then return Option.some("{module.path} names '{name}', which only the check alone lowers")
+			end 'called'
+		end 'calling'
+		return Option.none
+	end 'differenceOfCalls'
 end 'BuildText'
 
 // OtherBuild is where a second build of a program is made, to be held to the first byte for byte (change): exe, which has the first

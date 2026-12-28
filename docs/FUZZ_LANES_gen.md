@@ -41,7 +41,7 @@ No night runs `proofs`.
 | services | `fuzz-services` | `fuzz --services` | none | one | the services runner | 60, 45 | `fuzz-services-failures` |
 | waits | `fuzz-waits` | `fuzz --waits` | 20000 | one each processor | each of the role `nightly-fuzz` | 180, 165 | `fuzz-waits-failures-<target>` |
 | ownership | `fuzz-ownership` | `fuzz --ownership --native --sanitize --awaited=2 --branched=16` | 20000 | one each processor | each of the role `nightly-fuzz` | 240, 225 | `fuzz-ownership-failures-<target>` |
-| modules | `fuzz-modules` | `fuzz --modules --native` | 5000 | one each processor | each of the role `nightly-fuzz` | 120, 105 | `fuzz-modules-failures-<target>` |
+| modules | `fuzz-modules` | `fuzz --modules --native` | 5000 | one each processor | each of the role `nightly-fuzz` | 180, 165 | `fuzz-modules-failures-<target>` |
 | splits | `fuzz-splits` | `fuzz --splits` | 20000 | one each processor, `MAXON_MAX_PROCS=1` | each of the role `nightly-fuzz` | 180, 165 | `fuzz-splits-failures-<target>` |
 | brands | `fuzz-brands` | `fuzz --brands` | 20000 | one each processor | the services runner | 60, 45 | `fuzz-brands-failures` |
 | mutants | `fuzz-mutants` | `fuzz --mutants --every-target` | 20000 | one each processor | the services runner | 60, 45 | `fuzz-mutants-failures` |

@@ -1,0 +1,251 @@
+// Programs that change what the standard library means, each checked for the interpreter on a worker's build of the library
+// and from nothing (fuzzshared.maxon), staged in the library and not: the two give one verdict, and one text of every
+// function that the check on the build lowers. Run by hand where the sharing, the reach of the library or the rule of
+// BuildText.differenceFromWhole changes: `maxon test maxon-bin/driver --filter=maxon-bin/driver/fuzzshared.manual.maxtest --manual`.
+
+// handFile is the file path of a program, of its lines.
+function handFile(path String, lines StringArray) returns fuzz.GeneratedFile
+	return fuzz.GeneratedFile.make(path.clone(), text: "{lines.joined(separator: newlineText)}{newlineText}")
+end 'handFile'
+
+// handProgram is the program of one file, of its lines.
+function handProgram(lines StringArray) returns fuzz.GeneratedProgram
+	return fuzz.GeneratedProgram.oneFile("{lines.joined(separator: newlineText)}{newlineText}")
+end 'handProgram'
+
+// mainProgram is the program of a main alone, of the lines of its body before its return.
+function mainProgram(body StringArray) returns fuzz.GeneratedProgram
+	var lines = ["function main() returns ExitCode"] as StringArray
+	lines.append(body.clone())
+	lines.push("\treturn 0")
+	lines.push("end 'main'")
+	return handProgram(lines)
+end 'mainProgram'
+
+// expectSameBothWays checks program on the build as lane compiles it, with its diagnostics in errs, and panics, naming it by
+// what, unless that check is compared with one from nothing and the two are alike.
+function expectSameBothWays(checks InterpreterChecks, given Options, what String, program fuzz.GeneratedProgram, lane FuzzLane, mutates errs diag.ErrorList)
+	var comparing = checks.clone()
+	comparing.compared = ComparedChecks.every
+	_ = comparing.checked(program, lane: lane, given: given, form: "the program", errs: errs)
+	let found = comparing.taken()
+	if found.checks != 1 or not found.differences.isEmpty() then panic("fuzz: {what}: {found.checks} checks are compared\n{found.differences.joined(separator: newlineText)}")
+end 'expectSameBothWays'
+
+// expectAlike holds program to one verdict and one text both ways, staged in the library, where it is refused with the code
+// staged or accepted where that is "", and not staged, where plain says so.
+function expectAlike(checks InterpreterChecks, given Options, name String, program fuzz.GeneratedProgram, staged String, plain String)
+	for lane in [FuzzLane.standard, FuzzLane.modules] as ComparedLanes 'lanes'
+		let code = staged.clone() if lane.stagesInLibrary() else plain.clone()
+		var errs = diag.ErrorList.create(0)
+		let tier = "staged in the library" if lane.stagesInLibrary() else "not staged"
+		expectSameBothWays(checks, given: given, what: "{name}, {tier}", program: program, lane: lane, errs: errs)
+		if code == "" 'accepted'
+			if errs.count() > 0 then panic("fuzz: {name}, {tier}, is refused: {joinErrors(errs)}")
+			continue 'lanes'
+		end 'accepted'
+		var refused = false
+		for error in errs 'errors'
+			if error.code == code then refused = true
+		end 'errors'
+		if not refused then panic("fuzz: {name}, {tier}, is not refused with {code}: {joinErrors(errs)}")
+	end 'lanes'
+end 'expectAlike'
+
+typealias ComparedLanes = Array with FuzzLane
+
+function extendedLibraryType() returns fuzz.GeneratedProgram
+	return handProgram(["typealias Size = int(0 to 1000000)", "", "typealias Letters = Array with String", "", "extension String", "\tstatic function dash() returns String", "\t\treturn \"-\"", "\tend 'dash'", "", "\tfunction doubled() returns String", "\t\treturn \"\{self\}\{self\}\"", "\tend 'doubled'", "", "\tfunction tag() returns Size", "\t\treturn 77", "\tend 'tag'", "end 'String'", "", "extension Array", "\tfunction firstTwice() returns Size where Element implements Copyable", "\t\treturn 2", "\tend 'firstTwice'", "end 'Array'", "", "extension Ordering", "\tfunction word() returns String", "\t\treturn \"ord\"", "\tend 'word'", "end 'Ordering'", "", "function main() returns ExitCode", "\tvar letters = Letters.create(0)", "\tletters.push(\"ab\".doubled())", "\tletters.push(String.dash())", "\tfor l in letters 'each'", "\t\tprint(\"\{l\} \{l.tag()\}\\n\")", "\tend 'each'", "\tprint(\"\{letters.firstTwice()\} \{Ordering.equalTo.word()\}\\n\")", "\treturn 0", "end 'main'"])
+end 'extendedLibraryType'
+
+function libraryTypeConforming() returns fuzz.GeneratedProgram
+	return handProgram(["interface Labelled", "\tfunction label() returns String", "end 'Labelled'", "", "extension String implements Labelled", "\tfunction label() returns String", "\t\treturn \"[\{self\}]\"", "\tend 'label'", "end 'String'", "", "extension Array implements Labelled where Element implements Labelled", "\tfunction label() returns String", "\t\tvar out = \"a:\"", "\t\tfor x in self 'each'", "\t\t\tout = \"\{out\}\{x.label()\}\"", "\t\tend 'each'", "\t\treturn out", "\tend 'label'", "end 'Array'", "", "typealias Words = Array with String", "", "function shown(x T) uses T returns String where T implements Labelled", "\treturn x.label()", "end 'shown'", "", "function main() returns ExitCode", "\tlet words = Words from [\"a\", \"b\"]", "\tprint(\"\{shown(\"q\")\} \{shown(words)\}\\n\")", "\tlet boxed = \"z\" as Labelled", "\tprint(\"\{boxed.label()\}\\n\")", "\treturn 0", "end 'main'"])
+end 'libraryTypeConforming'
+
+function programTypeConforming() returns fuzz.GeneratedProgram
+	return handProgram(["typealias Coordinate = int(0 to 1000)", "", "type Point implements Hashable, Equatable, Comparable, Stringable", "\texport let x as Coordinate", "", "\tstatic function make(x Coordinate) returns Self", "\t\treturn Self\{x: x\}", "\tend 'make'", "", "\texport function hash() returns HashValue", "\t\treturn x as HashValue", "\tend 'hash'", "", "\texport function equals(other Self) returns bool", "\t\treturn x == other.x", "\tend 'equals'", "", "\texport function compare(other Self) returns Ordering", "\t\tif x < other.x then return Ordering.lessThan", "\t\tif x == other.x then return Ordering.equalTo", "\t\treturn Ordering.greaterThan", "\tend 'compare'", "", "\texport function toString() returns String", "\t\treturn \"p\{x\}\"", "\tend 'toString'", "end 'Point'", "", "typealias Points = Array with Point", "", "typealias Names = Map with (Point, String)", "", "typealias Seen = Set with Point", "", "function main() returns ExitCode", "\tvar points = Points.create(0)", "\tpoints.push(Point.make(3))", "\tpoints.push(Point.make(1))", "\tpoints.push(Point.make(2))", "\tpoints.sort()", "\tfor p in points 'each'", "\t\tprint(\"\{p\} \")", "\tend 'each'", "\tprint(\"\\n\{points.contains(Point.make(2))\}\\n\")", "\tvar names = Names.create()", "\tnames.upsert(Point.make(1), value: \"one\")", "\tlet found = try names.get(Point.make(1)) otherwise \"none\"", "\tprint(\"\{found\}\\n\")", "\tvar seen = Seen.create()", "\tseen.insert(Point.make(4))", "\tprint(\"\{seen.contains(Point.make(4))\} \{seen.contains(Point.make(5))\}\\n\")", "\tprint(\"\{points.joined(separator: \", \")\}\\n\")", "\treturn 0", "end 'main'"])
+end 'programTypeConforming'
+
+function libraryOrphan() returns fuzz.GeneratedProgram
+	return handProgram(["extension Ordering implements Stringable", "\tfunction toString() returns String", "\t\treturn \"an ordering\"", "\tend 'toString'", "end 'Ordering'", "", "typealias Orderings = Array with Ordering", "", "function main() returns ExitCode", "\tvar all = Orderings.create(0)", "\tall.push(Ordering.lessThan)", "\tall.push(Ordering.greaterThan)", "\tprint(\"\{Ordering.equalTo\}\\n\")", "\tprint(\"\{all.joined(separator: \"; \")\}\\n\")", "\treturn 0", "end 'main'"])
+end 'libraryOrphan'
+
+function conformanceCarried() returns fuzz.GeneratedProgram
+	return handProgram(["extension Ordering implements Comparable", "\tfunction compare(other Self) returns Ordering", "\t\tif self == other then return Ordering.equalTo", "\t\tif other == Ordering.greaterThan then return Ordering.lessThan", "\t\treturn Ordering.greaterThan", "\tend 'compare'", "end 'Ordering'", "", "typealias Orderings = Array with Ordering", "", "function main() returns ExitCode", "\tvar all = Orderings.create(0)", "\tall.push(Ordering.greaterThan)", "\tall.push(Ordering.equalTo)", "\tall.push(Ordering.lessThan)", "\tall.sort()", "\tfor o in all 'each'", "\t\tprint(\"\{o.name\} \")", "\tend 'each'", "\tprint(\"\\n\")", "\treturn 0", "end 'main'"])
+end 'conformanceCarried'
+
+function libraryNamesDeclared() returns fuzz.GeneratedProgram
+	return handProgram(["typealias Small = int(0 to 100)", "", "enum Ordering", "\tfirst", "\tsecond", "end 'Ordering'", "", "type Set", "\texport var size as Small", "", "\tstatic function create() returns Self", "\t\treturn Self\{size: 9\}", "\tend 'create'", "end 'Set'", "", "typealias HashValue = int(0 to 7)", "", "typealias IterStep = int(0 to 7)", "", "interface Stringable", "\tfunction show() returns String", "end 'Stringable'", "", "function spreadHash(hash HashValue) returns HashValue", "\treturn hash", "end 'spreadHash'", "", "type Hasher", "\texport var n as Small", "", "\tstatic function make() returns Self", "\t\treturn Self\{n: 5\}", "\tend 'make'", "end 'Hasher'", "", "typealias Words = Array with String", "", "typealias ByName = Map with (String, Small)", "", "function main() returns ExitCode", "\tlet s = Set.create()", "\tprint(\"\{s.size\} \{Ordering.second.name\} \{spreadHash(3)\} \{Hasher.make().n\}\\n\")", "\tvar words = Words from [\"b\", \"a\"]", "\twords.sort()", "\tvar byName = ByName.create()", "\tbyName.upsert(\"k\", value: 4)", "\tlet found = try byName.get(\"k\") otherwise 0", "\tprint(\"\{words.joined(separator: \",\")\} \{found\}\\n\")", "\treturn 0", "end 'main'"])
+end 'libraryNamesDeclared'
+
+function libraryGenericInstances() returns fuzz.GeneratedProgram
+	return handProgram(["typealias Count = int(0 to 1000)", "", "type Tag", "\texport var n as Count", "", "\tstatic function make(n Count) returns Self", "\t\treturn Self\{n: n\}", "\tend 'make'", "end 'Tag'", "", "typealias Tags = Array with Tag", "", "typealias Texts = Array with String", "", "typealias ByText = Map with (String, String)", "", "typealias ByTag = Map with (String, Tag)", "", "typealias Letters = Set with String", "", "function main() returns ExitCode", "\tvar tags = Tags.create(0)", "\ttags.push(Tag.make(1))", "\ttags.push(Tag.make(2))", "\tvar texts = Texts.create(0)", "\ttexts.push(\"x y z\")", "\tfor part in \"x y z\".split(\" \") 'parts'", "\t\ttexts.push(\"\{part\}\")", "\tend 'parts'", "\tvar byText = ByText.create()", "\tbyText.upsert(\"a\", value: \"b\")", "\tvar byTag = ByTag.create()", "\tbyTag.upsert(\"a\", value: Tag.make(7))", "\tvar letters = Letters.create()", "\tfor c in \"hello\" 'chars'", "\t\tletters.insert(\"\{c\}\")", "\tend 'chars'", "\tvar total = 0 as Count", "\tfor t in tags 'sum'", "\t\ttotal = try total + t.n otherwise 0", "\tend 'sum'", "\tlet found = try byText.get(\"a\") otherwise \"none\"", "\tprint(\"\{total\} \{texts.joined(separator: \"|\")\} \{found\} \{letters.count()\}\\n\")", "\tlet got = try byTag.get(\"a\") otherwise panic(\"no tag\")", "\tprint(\"\{got.n\}\\n\")", "\treturn 0", "end 'main'"])
+end 'libraryGenericInstances'
+
+function threeModules() returns fuzz.GeneratedProgram
+	return fuzz.GeneratedProgram.make([handFile("main.maxon", lines: ["typealias Parts = Array with String", "", "typealias Squares = Array with shapes.Square", "", "function main() returns ExitCode", "\tvar squares = Squares.create(0)", "\tsquares.push(shapes.Square.make(2))", "\tsquares.push(shapes.Square.make(3))", "\tvar parts = Parts.create(0)", "\tfor s in squares 'each'", "\t\tparts.push(\"\{s.measure()\}\".starred())", "\tend 'each'", "\tprint(\"\{text.joinedAll(parts)\}\\n\")", "\treturn 0", "end 'main'"]), handFile("shapes/shapes.maxon", lines: ["export typealias Side = int(0 to 1000)", "", "export type Square", "\texport var side as Side", "", "\texport static function make(side Side) returns Self", "\t\treturn Self\{side: side\}", "\tend 'make'", "end 'Square'", "", "export interface Measured", "\tfunction measure() returns Side", "end 'Measured'", "", "export extension Square implements Measured", "\texport function measure() returns shapes.Side", "\t\treturn side", "\tend 'measure'", "end 'Square'"]), handFile("text/text.maxon", lines: ["export extension String", "\texport function starred() returns String", "\t\treturn \"*\{self\}*\"", "\tend 'starred'", "end 'String'", "", "export function joinedAll(parts Array with String) returns String", "\treturn parts.joined(separator: \"/\")", "end 'joinedAll'"])] as fuzz.GeneratedFileList)
+end 'threeModules'
+
+function threeModulesTwin() returns fuzz.GeneratedProgram
+	return handProgram(["typealias Side = int(0 to 1000)", "", "type Square", "\texport var side as Side", "", "\tstatic function make(side Side) returns Self", "\t\treturn Self\{side: side\}", "\tend 'make'", "end 'Square'", "", "interface Measured", "\tfunction measure() returns Side", "end 'Measured'", "", "extension Square implements Measured", "\tfunction measure() returns Side", "\t\treturn side", "\tend 'measure'", "end 'Square'", "", "extension String", "\tfunction starred() returns String", "\t\treturn \"*\{self\}*\"", "\tend 'starred'", "end 'String'", "", "typealias Parts = Array with String", "", "typealias Squares = Array with Square", "", "function joinedAll(parts Parts) returns String", "\treturn parts.joined(separator: \"/\")", "end 'joinedAll'", "", "function main() returns ExitCode", "\tvar squares = Squares.create(0)", "\tsquares.push(Square.make(2))", "\tsquares.push(Square.make(3))", "\tvar parts = Parts.create(0)", "\tfor s in squares 'each'", "\t\tparts.push(\"\{s.measure()\}\".starred())", "\tend 'each'", "\tprint(\"\{joinedAll(parts)\}\\n\")", "\treturn 0", "end 'main'"])
+end 'threeModulesTwin'
+
+function twoModulesOrphans() returns fuzz.GeneratedProgram
+	return fuzz.GeneratedProgram.make([handFile("left/left.maxon", lines: ["extension String implements shared.Labelled", "\texport function label() returns String", "\t\treturn \"left \{self\}\"", "\tend 'label'", "end 'String'", "", "export function fromLeft() returns String", "\treturn shared.shown(\"x\")", "end 'fromLeft'"]), handFile("main.maxon", lines: ["function main() returns ExitCode", "\tprint(\"\{left.fromLeft()\} \{right.fromRight()\}\\n\")", "\treturn 0", "end 'main'"]), handFile("right/right.maxon", lines: ["extension String implements shared.Labelled", "\texport function label() returns String", "\t\treturn \"right \{self\}\"", "\tend 'label'", "end 'String'", "", "export function fromRight() returns String", "\treturn shared.shown(\"y\")", "end 'fromRight'"]), handFile("shared/shared.maxon", lines: ["export interface Labelled", "\tfunction label() returns String", "end 'Labelled'", "", "export function shown(x T) uses T returns String where T implements shared.Labelled", "\treturn x.label()", "end 'shown'"])] as fuzz.GeneratedFileList)
+end 'twoModulesOrphans'
+
+function libraryBorrow() returns fuzz.GeneratedProgram
+	return handProgram(["typealias Texts = Array with String", "", "function main() returns ExitCode", "\tvar texts = Texts.create(0)", "\ttexts.push(\"one\")", "\ttexts.push(\"two\")", "\tlet first = texts.get(0)", "\tprint(\"\{first\} \{texts.count()\}\\n\")", "\ttexts.push(\"three\")", "\tfor t in texts 'each'", "\t\tprint(\"\{t\}\\n\")", "\tend 'each'", "\treturn 0", "end 'main'"])
+end 'libraryBorrow'
+
+function libraryBorrowChanged() returns fuzz.GeneratedProgram
+	return handProgram(["typealias Texts = Array with String", "", "function main() returns ExitCode", "\tvar texts = Texts.create(0)", "\ttexts.push(\"one\")", "\tfor t in texts 'each'", "\t\ttexts.push(\"three\")", "\t\tprint(\"\{t\}\\n\")", "\tend 'each'", "\treturn 0", "end 'main'"])
+end 'libraryBorrowChanged'
+
+function libraryAwaits() returns fuzz.GeneratedProgram
+	return handProgram(["typealias N = int(0 to 1000000)", "", "typealias Numbers = Array with N", "", "function slow(n N) returns N", "\tsleep(1)", "\treturn try n + 1 otherwise 0", "end 'slow'", "", "function main() returns ExitCode", "\tlet numbers = Numbers from [1, 2, 3]", "\tlet mapped = numbers.map(function(n N) gives await async slow(n))", "\tfor m in mapped 'each'", "\t\tprint(\"\{m\} \")", "\tend 'each'", "\tprint(\"\\n\")", "\treturn 0", "end 'main'"])
+end 'libraryAwaits'
+
+function serviceProgram() returns fuzz.GeneratedProgram
+	return handProgram(["typealias Amount = int(0 to 1000000)", "", "service Counter has stopPolicy Drain", "\tvar total as Amount", "", "\tstatic function create() returns Self", "\t\treturn Self\{total: 0\}", "\tend 'create'", "", "\texport function add(mutates self, n Amount)", "\t\ttotal = try total + n otherwise 0", "\tend 'add'", "", "\texport function read() returns Amount", "\t\treturn total", "\tend 'read'", "end 'Counter'", "", "function main() returns ExitCode", "\tlet counter = spawn Counter.create()", "\ttry counter.add(2) otherwise panic(\"add\")", "\ttry counter.add(3) otherwise panic(\"add\")", "\tlet total = try await counter.read() otherwise panic(\"read\")", "\tprint(\"\{total\}\\n\")", "\tcounter.stop()", "\treturn 0", "end 'main'"])
+end 'serviceProgram'
+
+function refusedUseAfterMove() returns fuzz.GeneratedProgram
+	return handProgram(["typealias Texts = Array with String", "", "function take(consumes t Texts)", "\tprint(\"\{t.count()\}\\n\")", "end 'take'", "", "function main() returns ExitCode", "\tvar texts = Texts.create(0)", "\ttexts.push(\"one\")", "\ttake(texts)", "\tprint(\"\{texts.count()\}\\n\")", "\treturn 0", "end 'main'"])
+end 'refusedUseAfterMove'
+
+function refusedOverlap() returns fuzz.GeneratedProgram
+	return handProgram(["typealias Texts = Array with String", "", "function both(mutates a Texts, b Texts)", "\ta.push(\"x\")", "\tprint(\"\{b.count()\}\\n\")", "end 'both'", "", "function main() returns ExitCode", "\tvar texts = Texts.create(0)", "\tboth(texts, b: texts)", "\treturn 0", "end 'main'"])
+end 'refusedOverlap'
+
+function refusedUnknownName() returns fuzz.GeneratedProgram
+	return handProgram(["function main() returns ExitCode", "\tlet s = Stringbuilder.create()", "\tprint(\"\{s.nothing()\}\\n\")", "\tmissingFunction()", "\treturn 0", "end 'main'"])
+end 'refusedUnknownName'
+
+function refusedTypes() returns fuzz.GeneratedProgram
+	return handProgram(["typealias Texts = Array with String", "", "function main() returns ExitCode", "\tvar texts = Texts.create(0)", "\ttexts.push(3)", "\tlet n = \"a\" + 1", "\tprint(\"\{n\}\\n\")", "\treturn 0", "end 'main'"])
+end 'refusedTypes'
+
+function refusedBound() returns fuzz.GeneratedProgram
+	return handProgram(["typealias N = int(0 to 10)", "", "type Plain", "\texport var n as N", "", "\tstatic function make() returns Self", "\t\treturn Self\{n: 1\}", "\tend 'make'", "end 'Plain'", "", "typealias Plains = Array with Plain", "", "function main() returns ExitCode", "\tvar plains = Plains.create(0)", "\tplains.push(Plain.make())", "\tplains.sort()", "\tprint(\"\{plains.contains(Plain.make())\}\\n\")", "\treturn 0", "end 'main'"])
+end 'refusedBound'
+
+function refusedGenericBody() returns fuzz.GeneratedProgram
+	return handProgram(["typealias N = int(0 to 10)", "", "type Box uses T", "\texport var item as T", "", "\tstatic function make(consumes item T) returns Self", "\t\treturn Self\{item: item\}", "\tend 'make'", "", "\tfunction twice() returns String", "\t\treturn \"\{item\}\{item\}\"", "\tend 'twice'", "end 'Box'", "", "type Plain", "\texport var n as N", "", "\tstatic function make() returns Self", "\t\treturn Self\{n: 1\}", "\tend 'make'", "end 'Plain'", "", "typealias PlainBox = Box with Plain", "", "function main() returns ExitCode", "\tlet b = PlainBox.make(Plain.make())", "\tprint(\"\{b.twice()\}\\n\")", "\treturn 0", "end 'main'"])
+end 'refusedGenericBody'
+
+function listOnlyNamed() returns fuzz.GeneratedProgram
+	return handProgram(["typealias N = int(0 to 10)", "", "typealias Rs = List with N", "", "function unused(mutates rs Rs) returns N", "\treturn 0", "end 'unused'", "", "function main() returns ExitCode", "\treturn 0", "end 'main'"])
+end 'listOnlyNamed'
+
+// stagedCalm are the numbers of the refused cases of program that are refused at another stage than stage.
+function stagedCalm(program fuzz.OwnershipProgram, stage fuzz.RefusalStage) returns project.CountList
+	var calmed = project.CountList.create(0)
+	for unit in program.cases 'cases'
+		if unit.refused() and unit.refusalStage() != stage then calmed.push(unit.unitNumber())
+	end 'cases'
+	return calmed
+end 'stagedCalm'
+
+// ownershipSeedRefusedAt is the first seed of the ownership generator that has a case refused at stage.
+function ownershipSeedRefusedAt(library String, stage fuzz.RefusalStage) returns Count
+	for seed in 1 upto 400 'seeds'
+		for unit in fuzz.generateOwnership(seed, library: library, calmed: project.CountList.create(0)).cases 'cases'
+			if unit.refused() and unit.refusalStage() == stage then return seed
+		end 'cases'
+	end 'seeds'
+	panic("fuzz: no seed of the ownership generator has a case refused at {stage.name}")
+end 'ownershipSeedRefusedAt'
+
+test 'a program refused at each stage of the check, and a program of modules and its one-module twin, are alike both ways'
+	var process = TestProcess.start()
+	let differences = spawn SharedDifferences.create()
+	let given = process.options(checkoutHome())
+	let checks = preparedChecks(process, found: differences.handle)
+	var options = FuzzOptions.new(process.options(checkoutHome()))
+	options.lane = FuzzLane.ownership
+	let library = checkoutLibrary(options)
+	for stage in fuzz.RefusalStage.allCases 'stages'
+		let seed = ownershipSeedRefusedAt(library, stage: stage)
+		let calmed = stagedCalm(fuzz.generateOwnership(seed, library: library, calmed: project.CountList.create(0)), stage: stage)
+		let program = fuzz.generateOwnership(seed, library: library, calmed: calmed)
+		var refused = diag.ErrorList.create(0)
+		expectSameBothWays(checks, given: given, what: "seed {seed}, refused at {stage.name}", program: fuzz.GeneratedProgram.oneFile(program.source.clone()), lane: FuzzLane.ownership, errs: refused)
+		if refused.count() == 0 then panic("fuzz: seed {seed} is not refused at {stage.name}")
+	end 'stages'
+	options.lane = FuzzLane.modules
+	let written = seedPrograms(options, seed: 1, library: checkoutLibrary(options))
+	for program in [written.program.clone(), written.twin.clone().unwrap()] as TwinPrograms 'forms'
+		var refused = diag.ErrorList.create(0)
+		expectSameBothWays(checks, given: given, what: "seed 1 of the modules lane", program: program, lane: FuzzLane.modules, errs: refused)
+		if refused.count() > 0 then panic("fuzz: seed 1 of the modules lane is refused: {joinErrors(refused)}")
+	end 'forms'
+	differences.stop()
+	process.ended()
+end 'a program refused at each stage of the check, and a program of modules and its one-module twin, are alike both ways'
+
+typealias TwinPrograms = Array with fuzz.GeneratedProgram
+
+// seedText is what the check of the program of seed says on checks, the verdict of its run after it.
+function seedText(options FuzzOptions, seed Count, library String) returns String
+	let program = seedPrograms(options, seed: seed, library: library).program.clone()
+	var errs = diag.ErrorList.create(0)
+	let compiled = options.interpreter.checked(program, lane: options.lane, given: options.base, form: "the program", errs: errs)
+	let said = BuildText.of(compiled, errs: errs)
+	let outcome = runGenerated(program, options: options, schedules: options.schedules, everySchedule: false, runs: true, form: "the program")
+	var lowered = ast.StringList.create(0)
+	for module in said.interpreted 'modules'
+		lowered.push("{module.path}{newlineText}{module.functions.joined(separator: newlineText)}")
+	end 'modules'
+	return "{said.diagnostics}{lowered.joined(separator: newlineText)}{outcome.rejectedText} exit {outcome.exitCode}{newlineText}{outcome.stdout}"
+end 'seedText'
+
+test 'a seed checked after others on one build gives what it gives on a build of its own'
+	var process = TestProcess.start()
+	let differences = spawn SharedDifferences.create()
+	var options = checkingOptions(process, lane: FuzzLane.ownership, found: differences.handle)
+	let library = checkoutLibrary(options)
+	let seed = 20 as Count
+	for before in 15 upto seed 'before'
+		_ = seedText(options, seed: before, library: library)
+	end 'before'
+	let after = seedText(options, seed: seed, library: library)
+	options.interpreter = preparedChecks(process, found: differences.handle)
+	let alone = seedText(options, seed: seed, library: library)
+	if after != alone then panic("fuzz: seed {seed} after other seeds gives:\n{after}\nwhere alone it gives:\n{alone}")
+	differences.stop()
+	process.ended()
+end 'a seed checked after others on one build gives what it gives on a build of its own'
+
+test 'each program that changes what the library means is checked alike on the build and from nothing, staged in the library and not'
+	var process = TestProcess.start()
+	let differences = spawn SharedDifferences.create()
+	let given = process.options(checkoutHome())
+	let checks = preparedChecks(process, found: differences.handle)
+	expectAlike(checks, given: given, name: "an extension of a library type, of methods and a static", program: extendedLibraryType(), staged: "", plain: "")
+	expectAlike(checks, given: given, name: "a conformance of a library type to an interface of the program", program: libraryTypeConforming(), staged: "", plain: "")
+	expectAlike(checks, given: given, name: "conformances of a type of the program to interfaces of the library", program: programTypeConforming(), staged: "", plain: "")
+	expectAlike(checks, given: given, name: "an orphan conformance of a library type to a library interface", program: libraryOrphan(), staged: "", plain: "")
+	expectAlike(checks, given: given, name: "a conformance carried into the bound of a library generic", program: conformanceCarried(), staged: "", plain: "")
+	expectAlike(checks, given: given, name: "library names declared again", program: libraryNamesDeclared(), staged: "", plain: "")
+	expectAlike(checks, given: given, name: "a library generic at types of the program and at the library's own", program: libraryGenericInstances(), staged: "", plain: "")
+	expectAlike(checks, given: given, name: "three modules", program: threeModules(), staged: "", plain: "")
+	expectAlike(checks, given: given, name: "the one-module twin of three modules", program: threeModulesTwin(), staged: "", plain: "")
+	expectAlike(checks, given: given, name: "two modules with a conformance each for one library type", program: twoModulesOrphans(), staged: "", plain: "")
+	expectAlike(checks, given: given, name: "a borrow through what a library function lends", program: libraryBorrow(), staged: "", plain: "")
+	expectAlike(checks, given: given, name: "a change of what a library loop borrows", program: libraryBorrowChanged(), staged: "E3186", plain: "E3186")
+	expectAlike(checks, given: given, name: "a library function that awaits a closure of the program", program: libraryAwaits(), staged: "", plain: "")
+	expectAlike(checks, given: given, name: "a program with a service", program: serviceProgram(), staged: "", plain: "")
+	expectAlike(checks, given: given, name: "a use after a move, which stands", program: refusedUseAfterMove(), staged: "E3102", plain: "E3102")
+	expectAlike(checks, given: given, name: "two names of one place, one of them mutated", program: refusedOverlap(), staged: "E3186", plain: "E3186")
+	expectAlike(checks, given: given, name: "names that nothing declares", program: refusedUnknownName(), staged: "E2004", plain: "E2004")
+	expectAlike(checks, given: given, name: "arguments of other types", program: refusedTypes(), staged: "E3005", plain: "E3005")
+	expectAlike(checks, given: given, name: "a method of a library type under a bound its element does not meet", program: refusedBound(), staged: "E4006", plain: "E4006")
+	expectAlike(checks, given: given, name: "a generic body that asks more of its parameter than its bound", program: refusedGenericBody(), staged: "E3016", plain: "E3016")
+	expectAlike(checks, given: given, name: "a name that the library hides", program: mainProgram(["\tlet a = HashMixMultiplierA", "\tprint(\"\{a\}\\n\")"]), staged: "E3008", plain: "E2004")
+	expectAlike(checks, given: given, name: "a function that the library hides", program: mainProgram(["\tvar t = \"abc\".toByteArray()", "\tprint(\"\{t.count()\} \{hashText(\"abc\")\}\\n\")"]), staged: "E3004", plain: "E3004")
+	expectAlike(checks, given: given, name: "the raw surface", program: mainProgram(["\tlet h = __Builtins.hashText(\"abc\", 7)", "\tprint(\"\{h > 0\}\\n\")"]), staged: "", plain: "E3185")
+	expectAlike(checks, given: given, name: "a list that only a parameter names, whose slots only the interpreter makes", program: listOnlyNamed(), staged: "", plain: "")
+	differences.stop()
+	process.ended()
+end 'each program that changes what the library means is checked alike on the build and from nothing, staged in the library and not'

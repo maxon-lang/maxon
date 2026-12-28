@@ -3511,6 +3511,25 @@ machine model each for itself, how many it compiled alone only, and how many cas
 The run fails, whatever its cases came to, where a build that it planned does not compile, or where it compared none of the builds that it planned
 for its cases to share; a line of its summary then starts `the comparison with the build alone fails`. The command that a failure names keeps the flag.
 
+A worker of `maxon fuzz` makes one such build before its first seed, with the options of a check for the interpreter, and
+compiles every check of a program for the interpreter on it (`InterpreterChecks` in `maxon-bin/driver/fuzzshared.maxon`). None
+of a run's flags reach that check, so one build serves every lane, and a check on it lowers what the program reaches of the
+library. A lane whose programs no interpreter checks, `--brands`, `--mutants`, `--stacks` or `--foreign`, makes no build
+(`FuzzLane.checksForInterpreter`). One seed in eight, drawn by a mix of the seed (`comparesAlone`), has each of its checks
+made again from nothing, with every module of the library parsed and resolved (`Options.holdsWholeLibrary`), which checks
+and lowers the modules that the program's names then lead to, more than a compile on the build reaches. The two give the
+same diagnostics, and the check from nothing lowers every function that the check on the build lowers, in the same module,
+with the same text; a function that it alone lowers is one of a library module that the program does not reach, which no
+function that the check on the build lowers names (`BuildText.differenceFromWhole`). Where no check of a drawn seed is accepted, what is compared is its diagnostics, and the
+seed is still owed a comparison of what is lowered: the worker compares the accepted checks of the seeds after it, until a
+seed has one (`InterpreterChecks.startSeed`). A seed of `--splits` that runs no form has its one-module form checked for
+this. A run of one seed compares it, drawn or not, so that the second run of a seed that overran, and the rerun line of a
+failed one, make the comparisons of that seed. What is owed stays in one worker, so the end of its chunk of seeds, or its death, drops it. A difference fails the
+seed with `the shared build differs from the build alone:` and a rerun line, which runs that seed alone, or, for a seed
+compared because it was owed, the seeds from the drawn one to it. The run's summary says how many seeds it compared,
+`N shared builds compared with the build alone`, `0 shared builds compared with the build alone` included; a lane that makes
+no build has no such line. The build itself lowers every module of the library, once a worker.
+
 ### Link names
 
 A code unit names the functions it defines and calls, the data it defines, and the routines it asks for by text, never by an
@@ -8519,8 +8538,8 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   chunk or alone, and a new worker goes on from the seed it had started; where that seed has failed already, from the part it
   had in hand. Three in a row that were to be followed at the same place give the run up. A worker that gave its counts and
   does not exit fails the run and no seed. A generated program is its files
-  (`fuzz.GeneratedProgram`), which one function loads from memory for the interpreter and for the native build alike (`discoverGenerated`): one file as a
-  single-file program, several as a project directory. With `--native` it also builds each accepted program that has an executable, with its
+  (`fuzz.GeneratedProgram`), which the check for the interpreter and the native build alike load from memory, one file as a
+  single-file program and several as a project directory (`generatedSource`). With `--native` it also builds each accepted program that has an executable, with its
   allocations counted, and compares it with the interpreter's: the same output and exit code, and no box left live. Every
   native compile of a run, the runtime's included, verifies the IR (`--verify-ir`), since a program may run right while its
   IR breaks a rule that a pass of the optimizer trusts; a function that breaks one stops the compile and fails the seed. With

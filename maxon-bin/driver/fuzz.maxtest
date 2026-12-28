@@ -588,12 +588,12 @@ test 'a change through a let field that the checker accepts is a hole of the own
 			if not hole.expectedKinds().contains(ir.letFieldViolation) then continue 'cases'
 			var process = TestProcess.start()
 			let alone = fuzz.generateOwnership(seed, library: library, calmed: everyCaseBut(program.cases, number: hole.unitNumber()))
-			var errs = diag.ErrorList.create(0)
-			var p = loadedGenerated(fuzz.GeneratedProgram.oneFile(alone.source.clone()), lane: FuzzLane.ownership, home: checkoutHome(), errs: errs)
+			var options = FuzzOptions.new(process.options(checkoutHome()))
+			options.lane = FuzzLane.ownership
+			options.pins = interpreterPins()
 			// The checker that misses the change is the one that takes every let field for a var.
-			p.missesLetFields = true
-			var outcome = GeneratedRun.new()
-			runLoaded(p, schedules: 1, runs: true, options: process.options(checkoutHome()), pins: interpreterPins(), outcome: outcome, errs: errs)
+			options.base.missesLetFields = true
+			let outcome = runGenerated(fuzz.GeneratedProgram.oneFile(alone.source.clone()), options: options, schedules: 1, everySchedule: false, runs: true, form: "the calmed program")
 			process.ended()
 			waitsFaultSays("a change through a let field", fault: Option.some(holeVerdictOf(outcome, hole: hole, seed: seed)), fragment: "the interpreter confirms it")
 			return
@@ -673,9 +673,12 @@ test 'the supervisor reads back each count of a worker line, and the rejected co
 	worker.judged.refused = 22
 	worker.judged.conservative = 23
 	worker.reject(diag.errExclusivity, programs: 24)
+	worker.warmBuilds = 25
+	worker.sharedCompared = 26
 	var supervisor = FuzzTally.new()
 	if not supervisor.add(worker.line()) then panic("fuzz: a worker's line is not read")
 	if supervisor.line() != worker.line() then panic("fuzz: the supervisor reads {supervisor.line()} of {worker.line()}")
+	if supervisor.warmBuilds != 25 or supervisor.sharedCompared != 26 then panic("fuzz: the counts of warm builds or compared seeds of a worker's line are lost")
 	if supervisor.judged.conservative != 23 or supervisor.rejectedCounts.copied(diag.errExclusivity).unwrap() != 24 then panic("fuzz: the last count or the rejected codes of a worker's line are lost")
 end 'the supervisor reads back each count of a worker line, and the rejected codes after them'
 
@@ -1166,7 +1169,7 @@ end 'the lane of the checkout runs its tests of the scheduler'
 function needlessTrySeed(options FuzzOptions, library String) returns Count
 	for seed in 1 upto 100 'seeds'
 		let program = seedPrograms(options, seed: seed, library: library).program.clone()
-		let checked = runGenerated(program, lane: options.lane, schedules: 1, everySchedule: false, runs: false, given: options.base, pins: options.pins)
+		let checked = runGenerated(program, options: options, schedules: 1, everySchedule: false, runs: false, form: "the written program")
 		if checked.rejected and checked.rejectedCode == diag.errNeedlessTry then return seed
 	end 'seeds'
 	panic("fuzz: no seed of the main generator writes a needless try")
@@ -1205,7 +1208,7 @@ test 'what is recorded of a seed is what its lane compiled, its variants beside 
 	let alone = recordedTexts(recordedPrograms(options.record))
 	if alone.count() != 1 then panic("fuzz: the record holds {alone.count()} programs of seed {seed}")
 	let kept = alone.get(0).clone()
-	let checked = runGenerated(fuzz.GeneratedProgram.oneFile(kept.clone()), lane: options.lane, schedules: 1, everySchedule: false, runs: false, given: options.base, pins: options.pins)
+	let checked = runGenerated(fuzz.GeneratedProgram.oneFile(kept.clone()), options: options, schedules: 1, everySchedule: false, runs: false, form: "the kept program")
 	if checked.rejected then panic("fuzz: what is kept of seed {seed} is refused: {checked.rejectedText}")
 	if kept != judged.program.onlyText() then panic("fuzz: the record of seed {seed} holds another text than its lane compiled")
 	_ = unitsRun(options, source: exitingProgram(0), runs: false)

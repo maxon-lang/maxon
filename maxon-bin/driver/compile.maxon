@@ -307,7 +307,7 @@ function compileProject(path String, output String, options Options, mutates err
 		let first = p.moduleCount()
 		let testsRoot = testsRootOf(path, decided: options.testsRoot)
 		match consumes project.discoverProjectInto(p, rootPath: path, testsRoot: testsRoot, files: project.SourceFiles.disk(), walk: walk, errs: errs) 'found'
-			some(memory) then _ = compileDiscovered(p, memory: memory, first: first, ready: ready, output: output, options: options, errs: errs)
+			some(memory) then _ = compileDiscovered(p, memory: memory, first: first, ready: ready, goal: goalOf(output, options: options), output: output, options: options, errs: errs)
 			none then reportTimings(ready.timed, errs: errs)
 		end 'found'
 	end 'program' else 'refused'
@@ -995,7 +995,7 @@ end 'SharedLibrary'
 function compileLibrary(mutates p ast.Project, dir String, options Options, mutates errs diag.ErrorList) returns Generated
 	var walk = project.Walk.new()
 	match consumes project.discoverProjectInto(p, rootPath: dir, testsRoot: Option.none, files: project.SourceFiles.disk(), walk: walk, errs: errs) 'found'
-		some(memory) then return compileDiscovered(p, memory: memory, first: 0, ready: Ready.none(), output: "", options: options, errs: errs)
+		some(memory) then return compileDiscovered(p, memory: memory, first: 0, ready: Ready.none(), goal: goalOf("", options: options), output: "", options: options, errs: errs)
 		none then return Generated.nothing()
 	end 'found'
 end 'compileLibrary'
@@ -1064,6 +1064,8 @@ let runtimeModule = 0 as diag.ModuleID
 type Generated
 	var entry as ast.FuncID
 	var modules as opt.LoweredLists
+	// places is the module, among those of the project, of each list of modules.
+	var places as ast.ModuleIndexes
 	var scheduled as bool
 	var startsHostProcess as bool
 	var code as LinkedCode
@@ -1075,7 +1077,7 @@ type Generated
 	var met as MetTests
 
 	static function make(entry ast.FuncID, consumes modules opt.LoweredLists, scheduled bool, startsHostProcess bool, consumes irText String) returns Generated
-		return Generated{entry: entry, modules: modules, scheduled: scheduled, startsHostProcess: startsHostProcess, code: LinkedCode.none(), irText: irText, targetReads: ast.TargetReads.none(), met: MetTests.none()}
+		return Generated{entry: entry, modules: modules, places: ast.ModuleIndexes.create(0), scheduled: scheduled, startsHostProcess: startsHostProcess, code: LinkedCode.none(), irText: irText, targetReads: ast.TargetReads.none(), met: MetTests.none()}
 	end 'make'
 
 	static function nothing() returns Generated
@@ -1306,8 +1308,8 @@ type CompileStart
 	// alone begins with the runtime that the options ask for, compiled, or, with compilesRuntime, with nothing: a test of the runtime, which
 	// names its declarations, brings the runtime and compiles it with its own module.
 	static function alone(options Options, compilesRuntime bool, mutates errs diag.ErrorList) returns CompileStart
+		if compilesRuntime then return CompileStart.fromNothing(options)
 		var p = projectFor(options)
-		if compilesRuntime then return CompileStart.of(p, ready: Ready.none(), options: options.clone(), onBuild: false)
 		let found = errs.count()
 		var walk = project.Walk.new()
 		let ready = freeze(prepareRuntime(p, options: options, walk: walk, errs: errs))
@@ -1315,6 +1317,12 @@ type CompileStart
 		start.refused = errs.count() > found
 		return start
 	end 'alone'
+
+	// fromNothing begins with no module: a test of the runtime, which compiles the runtime it names with its own module, and a
+	// program compiled for the interpreter on nothing shared, which runs none.
+	static function fromNothing(options Options) returns CompileStart
+		return CompileStart.of(projectFor(options), ready: Ready.none(), options: options.clone(), onBuild: false)
+	end 'fromNothing'
 
 	static function of(consumes p ast.Project, consumes ready frozen with Ready, consumes options Options, onBuild bool) returns CompileStart
 		let first = p.moduleCount()
@@ -1350,9 +1358,21 @@ type CompileStart
 		return CompiledProgram.make(start.p, generated: generated, onBuild: start.onBuild)
 	end 'compiled'
 
+	// lowered is the program of source checked and lowered for the interpreter, as a build lowers it and with no backend: the
+	// functions it runs are those of its generated modules, and what it cannot run is among errs.
+	function lowered(consumes self, source ProgramSource, mutates errs diag.ErrorList) returns CompiledProgram
+		var start = self
+		var generated = match consumes start.add(source, errs: errs) 'added'
+			some(memory) gives compileDiscovered(start.p, memory: memory, first: start.first, ready: share(start.ready), goal: Goal.lowered, output: "", options: start.options, errs: errs)
+			none gives Generated.nothing()
+		end 'added'
+		generated = interpretable(start.p, generated: generated, errs: errs)
+		return CompiledProgram.make(start.p, generated: generated, onBuild: start.onBuild)
+	end 'lowered'
+
 	// generated is what the compile of a program that a discovery added, with the files memory, lowered.
 	function generated(mutates self, consumes memory project.SourceFiles, output String, mutates errs diag.ErrorList, settles StoreWait = awaitKept) returns Generated
-		return compileDiscovered(p, memory: memory, first: first, ready: share(ready), output: output, options: options, errs: errs, settles: settles)
+		return compileDiscovered(p, memory: memory, first: first, ready: share(ready), goal: goalOf(output, options: options), output: output, options: options, errs: errs, settles: settles)
 	end 'generated'
 
 	// image is the program of source, compiled and linked in memory with its parts described (linkImage), and none where it does not
@@ -1479,11 +1499,11 @@ end 'runtimeUnits'
 // compileDiscovered compiles the modules of p from the one at index first on, which a project discovered after the modules
 // that p started with, from their parse, and gives back what the generate stage lowered. memory holds the files that the
 // parse reads from memory rather than disk; ready are the units the program is linked with.
-function compileDiscovered(mutates p ast.Project, consumes memory project.SourceFiles, first Count, ready frozen with Ready, output String, options Options, mutates errs diag.ErrorList, settles StoreWait = awaitKept) returns Generated
+function compileDiscovered(mutates p ast.Project, consumes memory project.SourceFiles, first Count, ready frozen with Ready, goal Goal, output String, options Options, mutates errs diag.ErrorList, settles StoreWait = awaitKept) returns Generated
 	var files = memory
 	var walk = project.Walk.new()
-	stageDiscovered(p, first: first, goal: goalOf(output, options: options), options: options, memory: files, walk: walk, errs: errs)
-	return compileFrom(p, memory: files, first: first, ready: ready, output: output, options: options, errs: errs, settles: settles)
+	stageDiscovered(p, first: first, goal: goal, options: options, memory: files, walk: walk, errs: errs)
+	return compileFrom(p, memory: files, first: first, ready: ready, goal: goal, output: output, options: options, errs: errs, settles: settles)
 end 'compileDiscovered'
 
 // stageDiscovered readies the modules of p from first on, which a discovery added, for their parse by a compile for goal: staged
@@ -1525,9 +1545,9 @@ function holdsStagedTests(library ast.Project, module String) returns bool
 end 'holdsStagedTests'
 
 // compileFrom is the compile of compileDiscovered: compileTimed, whose timings it reports once the compile ends.
-function compileFrom(mutates p ast.Project, memory project.SourceFiles, first Count, ready frozen with Ready, output String, options Options, mutates errs diag.ErrorList, settles StoreWait = awaitKept) returns Generated
+function compileFrom(mutates p ast.Project, memory project.SourceFiles, first Count, ready frozen with Ready, goal Goal, output String, options Options, mutates errs diag.ErrorList, settles StoreWait = awaitKept) returns Generated
 	var timed = TimingReports.create(0)
-	let generated = compileTimed(p, memory: memory, first: first, ready: ready, output: output, options: options, timed: timed, errs: errs, settles: settles)
+	let generated = compileTimed(p, memory: memory, first: first, ready: ready, goal: goal, output: output, options: options, timed: timed, errs: errs, settles: settles)
 	reportTimings(timed, errs: errs)
 	return generated
 end 'compileFrom'
@@ -1539,7 +1559,7 @@ end 'compileFrom'
 // timed takes the reports of the compiles whose units it links with, then its own. A compile made once more starts only when the
 // store has written every record of the one before it, since it reads those written as it begins (StoreIndex.load) and would make
 // again each module whose record comes later.
-function compileTimed(mutates p ast.Project, memory project.SourceFiles, first Count, ready frozen with Ready, output String, options Options, mutates timed TimingReports, mutates errs diag.ErrorList, settles StoreWait = awaitKept) returns Generated
+function compileTimed(mutates p ast.Project, memory project.SourceFiles, first Count, ready frozen with Ready, goal Goal, output String, options Options, mutates timed TimingReports, mutates errs diag.ErrorList, settles StoreWait = awaitKept) returns Generated
 	// A compile that fails may be compiled once more, from the project as it was (hiddenModules), where it left a library module
 	// unparsed.
 	let retries = options.reachesAlso.isEmpty() and errs.count() == 0 and holdsUnparsedLibrary(p)
@@ -1548,7 +1568,7 @@ function compileTimed(mutates p ast.Project, memory project.SourceFiles, first C
 	if retries or redoes then pristine = copyOfProject(p)
 	var earlier = diag.ErrorList.create(0)
 	if redoes then earlier = errs.clone()
-	var run = runStages(p, from: Stage.parse, memory: memory, compiled: ast.CompiledSet.from(first, count: p.moduleCount()), goal: goalOf(output, options: options), makesProgram: output != "", output: output, options: options, ready: ready, errs: errs)
+	var run = runStages(p, from: Stage.parse, memory: memory, compiled: ast.CompiledSet.from(first, count: p.moduleCount()), goal: goal, makesProgram: output != "" or runsLowered(goal), output: output, options: options, ready: ready, errs: errs)
 	placeLinked(run.compile, pending: run.pending, errs: errs)
 	timed.append(ready.timed.clone())
 	timed.append(exchange(run.timed, value: TimingReports.create(0)))
@@ -1570,7 +1590,7 @@ function compileTimed(mutates p ast.Project, memory project.SourceFiles, first C
 	if again.isSome() 'again'
 		settles(options.store)
 		p = exchange(pristine, value: ast.Project.new("", home: ast.Home.none(), target: options.target.clone()))
-		return compileTimed(p, memory: memory, first: first, ready: ready.printed(), output: output, options: again.unwrap(), timed: timed, errs: errs, settles: settles)
+		return compileTimed(p, memory: memory, first: first, ready: ready.printed(), goal: goal, output: output, options: again.unwrap(), timed: timed, errs: errs, settles: settles)
 	end 'again'
 	var generated = run.generated()
 	generated.targetReads = targetReadsOf(p, reached: run.reached)
@@ -1586,7 +1606,7 @@ end 'compileTimed'
 function laneVerdict(mutates p ast.Project, memory project.SourceFiles, first Count, options Options, consumes errs diag.ErrorList) returns CompileVerdict
 	var found = errs
 	var timed = TimingReports.create(0)
-	let generated = compileTimed(p, memory: memory, first: first, ready: Ready.none(), output: "", options: options, timed: timed, errs: found)
+	let generated = compileTimed(p, memory: memory, first: first, ready: Ready.none(), goal: goalOf("", options: options), output: "", options: options, timed: timed, errs: found)
 	return CompileVerdict.of(found, reads: generated.targetReads.clone(), met: generated.met.clone(), timed: timed)
 end 'laneVerdict'
 
