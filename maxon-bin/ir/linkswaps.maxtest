@@ -9,7 +9,7 @@ function swapsOfHeapProfile(swaps LinkSwapList) returns Count
 	var found = 0 as Count
 	for swap in swaps 'swaps'
 		for hook in heapProfileHooks 'hooks'
-			if swap.replaced == hook then found = table.successor(found)
+			if swap.replaced == rtSymbol(hook) then found = table.successor(found)
 		end 'hooks'
 	end 'swaps'
 	return found
@@ -30,7 +30,7 @@ test 'a plain build settles no heap profile hook and a profiled build settles th
 	for i in 0 upto heapProfileHooks.count() 'hooks'
 		var settled = false
 		for swap in profiled 'swaps'
-			if swap.replaced != heapProfileHooks.get(i) then continue 'swaps'
+			if swap.replaced != rtSymbol(heapProfileHooks.get(i)) then continue 'swaps'
 			table.assertEqStr(swap.alone, expected: rtSymbol(heapProfileForms.get(i)), label: "the form of {rtSymbol(heapProfileHooks.get(i))}")
 			settled = true
 		end 'swaps'
@@ -39,11 +39,11 @@ test 'a plain build settles no heap profile hook and a profiled build settles th
 end 'a plain build settles no heap profile hook and a profiled build settles the four'
 
 test 'only the build of an executable of tests settles the hooks of its end'
-	let hooks = [Rt.rtTestEndAtStart, Rt.rtTestEndAtExit]
+	let hooks = [rtSymbol(Rt.rtTestEndAtStart).clone(), rtSymbol(Rt.rtTestEndAtExit).clone()]
 	var switches = ast.RuntimeSwitches.none()
 	switches.profilesHeap = true
 	for swap in settledSwaps(switches) 'plain'
-		if hooks.contains(swap.replaced) then panic("a build of no tests settles {rtSymbol(swap.replaced)}")
+		if hooks.contains(swap.replaced) then panic("a build of no tests settles {swap.replaced}")
 	end 'plain'
 	switches.recordsTestEnd = true
 	var settled = 0 as Count
@@ -67,21 +67,24 @@ test 'a hook of the bounds count or of coverage is replaced by the link only of 
 	if not symbolsFoundByName(false, covers: false).contains(rtSymbol(Rt.rtExitClaim)) then panic("a plain build does not leave the exit claim to the link")
 end 'a hook of the bounds count or of coverage is replaced by the link only of a build given its option'
 
-// A copy of the witness would hide that the program gives C a function, and a copy of a full form would link the callbacks where there are none. A
-// form in place of itself, or in place of two, would leave the callbacks out where there are some.
-test 'no build copies a function that differs with callbacks of C into its caller and each has a form of its own without'
+// A copy of a witness would hide that the program gives C a function or sets a deadline, and a copy of a full form would link what there
+// is no use of. A form in place of itself, or a function in two options, would leave a part out where there is a use of it.
+test 'no build copies a function that differs with a part of foreign libraries into its caller and each has a form of its own without'
 	let replaced = symbolsFoundByName(false, covers: false)
-	let witness = rtSymbol(Rt.rtForeignSlotTaken)
-	if not replaced.contains(witness) then panic("a plain build may copy {witness}")
+	for witness in [Rt.rtForeignSlotTaken, Rt.rtForeignDeadlineSet] 'witnesses'
+		if not replaced.contains(rtSymbol(witness)) then panic("a plain build may copy {rtSymbol(witness)}")
+	end 'witnesses'
+	var swaps = foreignCallbackSwaps()
+	swaps.append(foreignDeadlineSwaps())
 	var seen = ast.StringList.create(0)
-	for swap in foreignCallbackSwaps() 'swaps'
-		let full = rtSymbol(swap.replaced)
+	for swap in swaps 'swaps'
+		let full = swap.replaced.clone()
 		if not replaced.contains(full) then panic("a plain build may copy {full}")
 		if seen.contains(full) or seen.contains(swap.alone) or swap.alone == full then panic("{full} and {swap.alone} are not two forms of one function alone")
-		seen.push(full)
+		seen.push(full.clone())
 		seen.push(swap.alone.clone())
 	end 'swaps'
-end 'no build copies a function that differs with callbacks of C into its caller and each has a form of its own without'
+end 'no build copies a function that differs with a part of foreign libraries into its caller and each has a form of its own without'
 
 // The link's walk of a role ends at such a function, and knows where its call through a register goes, by its name alone. A copy puts the
 // code of the function in a caller that the role reaches, where the walk refuses it, and whether there is one hangs on the function's size.

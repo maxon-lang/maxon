@@ -1,0 +1,115 @@
+// What a test of the time that a call of a C function may take (runtime/foreign.maxon) has as C: a worker with the system's
+// own function that sleeps, and functions of the test that the worker calls as its stubs, which rest, call back and give a word. A test
+// names the files below too.
+// with: runtime/foreigners
+// with: runtime/handcallbacks
+// with: runtime/members
+
+#if os(Windows) or os(Linux) or os(macOS)
+	// The indices that the C functions are known by.
+	export let sleepIndex = 0 as Count
+
+	export let restsIndex = 1 as Count
+
+	export let callsBackIndex = 2 as Count
+
+	// A time that no test waits out: the C function that rests for it is ended with its worker.
+	export let forGoodMs = 60000 as Count
+
+	// The argument words of restsAroundACallback.
+	let beforeArgument = 0 as Count
+
+	let addressArgument = 1 as Count
+
+	let afterArgument = 2 as Count
+
+	let aroundArguments = 3 as Count
+
+	// sleepingWorker is a worker that knows the C function of the system that sleeps.
+	export function sleepingWorker() returns Count
+		#if os(Windows)
+			let worker = workerOf("kernel32.dll")
+			known(worker, index: sleepIndex, name: "Sleep", words: 1)
+		#elseif os(macOS)
+			let worker = workerOf("/usr/lib/libSystem.B.dylib")
+			known(worker, index: sleepIndex, name: "usleep", words: 1)
+		#else
+			let worker = clibrary()
+			known(worker, index: sleepIndex, name: "usleep", words: 1)
+		#endif
+		return worker
+	end 'sleepingWorker'
+
+	// sleptInC calls the system's sleep for a time and gives the status.
+	export function sleptInC(worker Count, ms Count) returns Count
+		#if os(Windows)
+			return callOfWords(worker, index: sleepIndex, words: 1, first: ms)
+		#else
+			return callOfWords(worker, index: sleepIndex, words: 1, first: try ms * microsOfAMilli otherwise panic("a sleep of the test is past a word of microseconds"))
+		#endif
+	end 'sleptInC'
+
+	#if os(Linux) or os(macOS)
+		let microsOfAMilli = 1000 as Count
+	#endif
+
+	// restingWorker is a worker that knows restsThenGives and restsAroundACallback.
+	export function restingWorker() returns Count
+		let worker = handWorker()
+		handKnown(worker, index: restsIndex, code: __Raw.codeAddress("restsThenGives"))
+		handKnown(worker, index: callsBackIndex, code: __Raw.codeAddress("restsAroundACallback"))
+		return worker
+	end 'restingWorker'
+
+	// restedThenGiven makes a call of a C function that rests for a time and gives a word, and says how the call ended.
+	export function restedThenGiven(worker Count, ms Count, word Count) returns String
+		foreignEnter(worker, request: __Raw.frameBuffer(foreignRequestBytes))
+		let outcome = outcomeName(worker, status: callOfWords(worker, index: restsIndex, words: 2, first: ms, second: word))
+		foreignLeave(worker)
+		return outcome
+	end 'restedThenGiven'
+
+	// calledBack makes a call of a C function that rests, calls a function of the test, which gets bench as its library value, and rests
+	// again, and says how the call ended.
+	export function calledBack(worker Count, bench Count, callbackType Count, before Count, after Count) returns String
+		let box = boxOf(0, captured: 0)
+		foreignEnter(worker, request: __Raw.frameBuffer(foreignRequestBytes))
+		done(worker, status: foreignBegin(worker, arguments: aroundArguments, places: 0), step: "the begin of a call")
+		done(worker, status: foreignCallbackLent(worker, at: argumentAt(addressArgument), box: box, library: bench, callbackType: callbackType), step: "the binding of a callback")
+		foreignWord(worker, at: argumentAt(beforeArgument), value: before)
+		foreignWord(worker, at: argumentAt(afterArgument), value: after)
+		let outcome = outcomeName(worker, status: foreignCall(worker, index: callsBackIndex, givesText: 0))
+		foreignLeave(worker)
+		freeUncounted(box)
+		return outcome
+	end 'calledBack'
+
+	// restedInWorker rests the thread that C runs on.
+	export function restedInWorker(ms Count)
+		if ms == 0 then return
+		#if os(Windows)
+			_ = __Raw.callImport1("Sleep", arg1: ms)
+		#else
+			let time = __Raw.frameBuffer(timespecBytes)
+			storeTimespec(time, nanos: sleepNanos(ms))
+			_ = sysNanosleep(time, remaining: 0)
+		#endif
+	end 'restedInWorker'
+
+	function restsThenGives(call Count) returns Count
+		restedInWorker(handArgument(call, index: 0))
+		return handArgument(call, index: 1)
+	end 'restsThenGives'
+
+	function restsAroundACallback(call Count) returns Count
+		restedInWorker(handArgument(call, index: beforeArgument))
+		let given = handCalled(handArgument(call, index: addressArgument), words: 0, count: 0)
+		restedInWorker(handArgument(call, index: afterArgument))
+		return given
+	end 'restsAroundACallback'
+
+	// millisSince is how long ago a reading of the monotonic clock was.
+	export function millisSince(begun Count) returns Count
+		return __Raw.wrappingSub(monotonicNanos(), right: begun) / nanosPerMilli
+	end 'millisSince'
+#endif

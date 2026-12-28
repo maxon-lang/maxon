@@ -67,6 +67,7 @@ function lowerForeignMember(p ast.Project, mutates ms ast.ModuleState, fn ast.Fu
 		close then lowerForeignClose(l, p: p, ms: ms, fn: fn)
 		lastError then lowerForeignLastError(l, p: p, ms: ms, fn: fn)
 		missingFunctions then lowerForeignMissing(l, p: p, ms: ms, fn: fn)
+		setDeadline then lowerForeignSetDeadline(l, p: p, ms: ms, fn: fn)
 		abandon then lowerForeignAbandon(l, p: p, ms: ms, fn: fn)
 		pointer then lowerForeignAddress(l, p: p, ms: ms, fn: fn)
 		equality then lowerForeignEquality(l, p: p, ms: ms, fn: fn)
@@ -169,11 +170,24 @@ function lowerForeignMissing(mutates l Lowerer, p ast.Project, mutates ms ast.Mo
 	leaveGiving(l, p: p, ms: ms, v: names, t: entry.retTy)
 end 'lowerForeignMissing'
 
+function lowerForeignSetDeadline(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, fn ast.FuncID)
+	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).clone()
+	let args = argsOf2(workerOfSelf(l, p: p, ms: ms, entry: entry), b: firstArgument(l, p: p, ms: ms, entry: entry))
+	_ = workerCall(l, p: p, ms: ms, member: ast.ForeignWorkerMember.deadlineSet, args: args)
+	leaveGiving(l, p: p, ms: ms, v: noReg, t: p.builtins.voidTy)
+end 'lowerForeignSetDeadline'
+
 // workerOfSelf is the word of the worker of the receiver of the member entry, which the caller keeps.
 function workerOfSelf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, entry ast.FuncEntry) returns Reg
 	let value = selfOf(l, p: p, ms: ms, entry: entry)
 	return readField(l, obj: value, offset: foreignWordsOffset, kind: IrKind.kindScalar)
 end 'workerOfSelf'
+
+// firstArgument is what the member entry is given after its receiver.
+function firstArgument(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, entry ast.FuncEntry) returns Reg
+	let param = entry.paramAt(0).clone()
+	return passedParam(l, p: p, ms: ms, index: 1, conv: param.conv, byAddress: false, t: param.ty)
+end 'firstArgument'
 
 // selfOf is the box of the receiver of the member entry, which the caller keeps.
 function selfOf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, entry ast.FuncEntry) returns Reg

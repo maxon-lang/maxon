@@ -1,0 +1,71 @@
+// A side of a foreign library whose time is up takes its sleep back and looks for the message once more (foreignSleepGivenUp), at
+// whatever step of the other side that falls: before the message is written, between the message and the writer's look at the word,
+// and after the writer has taken the word and so owes a wake. A wake is owed exactly where the message is there and the writer sends
+// one, and a word that says so with no message there is one that a library wrote. One thread is both sides, so no wake is sent.
+// with: runtime/foreigners
+// with: runtime/members
+// unsupported-targets: wasm32-wasi
+// model-gap: files
+//> before the message: missing, then the writer sends a wake: false
+//> between the message and the look at the word: there, then the writer sends a wake: false
+//> after the writer took the word: owed
+//> a word that was written over, with no message there: missing
+
+#if os(Windows) or os(Linux) or os(macOS)
+	// The number of the request that the program waits for the reply to.
+	let number = 1 as Count
+
+	// asleep has a section be that of a program that sleeps for the reply, which has not been written.
+	function asleep(view Count)
+		__Raw.storeWord(view, offset: foreignReplyNumberOffset, value: 0)
+		__Raw.storeWord(view, offset: foreignProgramSleepOffset, value: foreignSideAwake)
+		if foreignSleepBegun(view, sleeper: foreignProgramSleepOffset, number: number) then panic("a wake was sent to a side that was awake")
+	end 'asleep'
+
+	function written(view Count)
+		__Raw.storeRelease(view, offset: foreignReplyNumberOffset, value: number)
+	end 'written'
+
+	function wakeSentNow(view Count) returns bool
+		return foreignWakeOwed(view, sleeper: foreignProgramSleepOffset, number: number)
+	end 'wakeSentNow'
+
+	function givenUp(view Count) returns String
+		return match foreignSleepGivenUp(view, sleeper: foreignProgramSleepOffset, message: foreignReplyNumberOffset, number: number) 'look'
+			missing gives "missing"
+			there gives "there"
+			owed gives "owed"
+		end 'look'
+	end 'givenUp'
+
+	function harness() returns ExitCode
+		let record = sectionMade()
+		let view = wordAt(record, offset: foreignView)
+		foreignDeadlineSet(record, millis: 0)
+		asleep(view)
+		let before = givenUp(view)
+		written(view)
+		print("before the message: {before}, then the writer sends a wake: {wakeSentNow(view)}\n")
+		asleep(view)
+		written(view)
+		let between = givenUp(view)
+		print("between the message and the look at the word: {between}, then the writer sends a wake: {wakeSentNow(view)}\n")
+		asleep(view)
+		written(view)
+		if not wakeSentNow(view) then panic("the writer sends no wake to a side that sleeps")
+		print("after the writer took the word: {givenUp(view)}\n")
+		asleep(view)
+		__Raw.storeWord(view, offset: foreignProgramSleepOffset, value: foreignSideWoken)
+		print("a word that was written over, with no message there: {givenUp(view)}\n")
+		sectionReleased(record)
+		return 0
+	end 'harness'
+#else
+	function harness() returns ExitCode
+		panic("this target has no worker of a foreign library")
+	end 'harness'
+#endif
+
+function main() returns ExitCode
+	return harness()
+end 'main'

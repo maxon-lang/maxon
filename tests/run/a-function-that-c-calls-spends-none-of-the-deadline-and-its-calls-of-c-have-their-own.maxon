@@ -1,0 +1,110 @@
+// The deadline of a call of C runs while the call waits for its worker, and not while a function of the program that C called runs.
+// A call of C that such a function makes has the whole of the time that is set as it begins, for itself: one that passes it fails with
+// deadlinePassed, and the call around it with ended.
+// with: foreigners
+// unsupported-targets: wasm32-wasi
+// native-only: foreignLibrary
+//> a slow function and two calls in it: 1 2 3 4, rested rested
+//> a call in a function past its time: deadlinePassed
+//> the call around it: ended
+
+#if os(Windows)
+	let libraries = ["ucrtbase.dll", "kernel32.dll"]
+#elseif os(macOS)
+	let libraries = ["/usr/lib/libSystem.B.dylib"]
+#else
+	let libraries = ["libc.so.6"]
+#endif
+
+typealias Millis = int(0 to 600000)
+
+typealias CIntArray = Array with CInt
+
+// The layout of a C int behind a pointer.
+type Cell
+	export let value as CInt
+end 'Cell'
+
+typealias Compare = function(mutates Sorting, Cell, Cell) returns CInt
+
+foreign type Sorting has library libraries
+	export var seen as String
+	foreign function qsort(mutates values CIntArray, count CSize, width CSize, compare Compare)
+	#if os(Windows)
+		foreign function Sleep(milliseconds CUint32)
+	#else
+		foreign function usleep(microseconds CUint32) returns CInt
+	#endif
+
+	function rested(mutates self, ms Millis) returns String
+		#if os(Windows)
+			try self.Sleep(ms as CUint32) otherwise (e) 'failed'
+				return callText(e)
+			end 'failed'
+		#else
+			_ = try self.usleep(ms * 1000) otherwise (e) 'failed'
+				return callText(e)
+			end 'failed'
+		#endif
+		return "rested"
+	end 'rested'
+end 'Sorting'
+
+let deadline = 600 as WaitDeadlineMs
+
+// Longer than the deadline.
+let slow = 700 as Milliseconds
+
+// Within the deadline, and two of them past it.
+let partOfIt = 350 as Millis
+
+// A time that no call here waits out.
+let forGood = 600000 as Millis
+
+let short = 100 as WaitDeadlineMs
+
+function order(a Cell, b Cell) returns CInt
+	if a.value < b.value then return -1
+	return 1 if a.value > b.value else 0
+end 'order'
+
+function slowly(mutates c Sorting, a Cell, b Cell) returns CInt
+	if c.seen.isEmpty() 'first'
+		sleep(slow)
+		let one = c.rested(partOfIt)
+		let two = c.rested(partOfIt)
+		c.seen = "{one} {two}"
+	end 'first'
+	return order(a, b: b)
+end 'slowly'
+
+function outlasted(mutates c Sorting, a Cell, b Cell) returns CInt
+	if c.seen.isEmpty() 'first'
+		c.setDeadline(WaitDeadline.within(short))
+		let outcome = c.rested(forGood)
+		c.seen = outcome
+	end 'first'
+	return order(a, b: b)
+end 'outlasted'
+
+function sorted(mutates c Sorting, compare Compare) returns String
+	var values = [4, 2, 3, 1] as CIntArray
+	try c.qsort(values, count: 4, width: 4, compare: compare) otherwise (e) 'failed'
+		return callText(e)
+	end 'failed'
+	return values.joined(" ")
+end 'sorted'
+
+function main() returns ExitCode
+	var c = try Sorting.open("") otherwise panic("a worker did not start")
+	c.setDeadline(WaitDeadline.within(deadline))
+	let values = sorted(c, compare: slowly)
+	print("a slow function and two calls in it: {values}, {c.seen}\n")
+	c.close()
+	var d = try Sorting.open("") otherwise panic("a worker did not start")
+	let around = sorted(d, compare: outlasted)
+	print("a call in a function past its time: {d.seen}\n")
+	print("the call around it: {around}\n")
+	d.close()
+	return 0
+end 'main'

@@ -225,9 +225,7 @@
 	// foreignWakeAwaited waits for a wake of the worker's or its end, or that of the thread that serves, the wake first where more than one have come.
 	function foreignWakeAwaited(worker Count) returns ForeignWait
 		let handles = __Raw.frameBuffer(foreignWaitBytes)
-		__Raw.storeWord(handles, offset: 0, value: wordAt(worker, offset: foreignReplyEvent))
-		__Raw.storeWord(handles, offset: wordBytes, value: wordAt(worker, offset: foreignProcess))
-		__Raw.storeWord(handles, offset: 2 * wordBytes, value: wordAt(worker, offset: foreignServingThread))
+		foreignWaitHandlesStored(worker, handles: handles)
 		enterBlocking()
 		let ended = dword(__Raw.callImport4("WaitForMultipleObjects", arg1: foreignWaitHandles, arg2: handles, arg3: waitAny, arg4: waitForever))
 		exitBlocking()
@@ -237,6 +235,33 @@
 		foreignServerLost(worker)
 		return ForeignWait.ended
 	end 'foreignWakeAwaited'
+
+	// foreignWakeAwaitedUntil is foreignWakeAwaited that gives up at a deadline of monotonicNanos' clock. The handles of a process and of a
+	// thread that have ended stay signalled, so it leaves what their end says to foreignWakeAwaited, which then returns at once.
+	function foreignWakeAwaitedUntil(worker Count, deadline Count) returns ForeignWait
+		let handles = __Raw.frameBuffer(foreignWaitBytes)
+		foreignWaitHandlesStored(worker, handles: handles)
+		while true 'wait'
+			let left = timeLeft(__Raw.threadContext(), deadline: deadline)
+			let millis = waitMillis(left)
+			let asked = millis if millis < longestPortWaitMillis else longestPortWaitMillis
+			enterBlocking()
+			let ended = dword(__Raw.callImport4("WaitForMultipleObjects", arg1: foreignWaitHandles, arg2: handles, arg3: waitAny, arg4: asked))
+			exitBlocking()
+			if ended == waitObjectSignalled then return ForeignWait.replied
+			if ended == waitObjectSignalled + 1 or ended == waitObjectSignalled + 2 then return foreignWakeAwaited(worker)
+			if ended != waitTimeout then return ForeignWait.failed
+			if left == 0 then return ForeignWait.timedOut
+		end 'wait'
+		panic("a timed wait for a foreign library's worker left its loop")
+	end 'foreignWakeAwaitedUntil'
+
+	// The reply's event, the worker's process and the thread that serves, in this order, by which the first that came is told.
+	function foreignWaitHandlesStored(worker Count, handles Count)
+		__Raw.storeWord(handles, offset: 0, value: wordAt(worker, offset: foreignReplyEvent))
+		__Raw.storeWord(handles, offset: wordBytes, value: wordAt(worker, offset: foreignProcess))
+		__Raw.storeWord(handles, offset: 2 * wordBytes, value: wordAt(worker, offset: foreignServingThread))
+	end 'foreignWaitHandlesStored'
 
 	let foreignWaitHandles = 3 as Count
 

@@ -20,11 +20,18 @@
 //
 // The open of a worker is a handshake: a new section reads as the request numbered 0, which the worker answers once it has found the
 // section to be of its own layout and of its own image's build. One that refuses its program writes why where a reply has its text.
-// A function named Plain is the form of one of foreigncallbacks.maxon in a program that C does not call back (ir.linkOptions).
+// A function named Plain is the form of one of foreigncallbacks.maxon in a program that C does not call back, or of one here in a
+// program that sets no deadline (ir.linkOptions).
+//
+// A call of a C function may have a deadline, which the program says for a worker (foreignDeadlineSet) and each later call keeps to
+// by itself: the time runs while that call waits for the worker, and not while a function of the program that C called back is run and
+// answered, whose own calls have their own. A call whose time is spent ends its worker, as Go's os/exec kills the process of a
+// CommandContext whose context is done (Cmd.watchCtx, os/exec/exec.go).
+//
 // This file is the same on every system that calls C. What differs is in the files of the system (windows_foreign.maxon, and
 // posix_foreign.maxon with linux_foreign.maxon or macos_foreign.maxon), which define, besides what the whole runtime asks of a system:
-//   - in the program: foreignStarted, foreignWoken, foreignWakeAwaited, foreignEndAwaited, foreignEndedByForce, foreignEndCode,
-//     foreignEndingOf, foreignGivenBack, and foreignReplyMalformed;
+//   - in the program: foreignStarted, foreignWoken, foreignWakeAwaited, foreignWakeAwaitedUntil, foreignEndAwaited, foreignEndedByForce,
+//     foreignEndCode, foreignEndingOf, foreignGivenBack, and foreignReplyMalformed;
 //   - in the worker: serveForeign, which starts the role and calls servedChecked and then serveRequests, requestAwaited, programWoken,
 //     servedUnlessForked, servedSection, foreignLibraryIn, foreignFunctionIn, notFoundTold, servedRefusalWritten and servedEnded;
 //   - in both: foreignBacked, servedPages and servedPagesFreed;
@@ -65,7 +72,16 @@
 	// The record of every request that is no call of a C function: none of them is made while another runs.
 	let foreignOwnRequest = 128 as Count
 
-	let foreignWorkerBytes = foreignOwnRequest + foreignRequestBytes
+	// The time that each later call of a C function may wait for the worker, 0 for as long as it takes, and what is left of the running
+	// request's, both in nanoseconds.
+	let foreignBudget = foreignOwnRequest + foreignRequestBytes
+
+	let foreignLeft = foreignBudget + wordBytes
+
+	let foreignWorkerBytes = foreignLeft + wordBytes
+
+	// How long a wake that is owed for a message is waited for (foreignOwedWakeTaken).
+	let foreignOwedWakeMillis = 5000 as Count
 
 	// The least that is committed at once, so that a call with more to pass than the one before seldom asks the system.
 	let foreignCommitStep = 0x10000 as Count
@@ -118,7 +134,7 @@
 		end 'unstarted'
 		let wait = foreignWakeAwaited(worker)
 		foreignWakeTaken(wordAt(worker, offset: foreignView), sleeper: foreignProgramSleepOffset)
-		if wait == ForeignWait.failed then panic("the wait for the start of a foreign library's worker failed")
+		if wait == ForeignWait.failed or wait == ForeignWait.timedOut then panic("the wait for the start of a foreign library's worker failed")
 		let status = foreignReplyOf(worker, kind: foreignKindStarted)
 		let ended = wait == ForeignWait.ended
 		if status == foreignOk and not ended then return
@@ -516,27 +532,28 @@
 		return __Raw.wrappingAdd(foreignSideAsleep, right: number)
 	end 'foreignAsleepFor'
 
-	// ForeignWait is how the wait for a reply ended.
+	// ForeignWait is how the wait for a reply ended: timedOut where its deadline passed.
 	enum ForeignWait
 		replied
 		ended
 		failed
+		timedOut
 	end 'ForeignWait'
 
-	// foreignAwaited waits for the reply to the running request or the end of the worker, the reply first where both have come.
-	function foreignAwaited(worker Count) returns ForeignWait
+	// foreignAwaitedPlain waits for the reply to the running request or the end of the worker, the reply first where both have come.
+	function foreignAwaitedPlain(worker Count) returns ForeignWait
 		let view = wordAt(worker, offset: foreignView)
 		if not foreignSleeps(view, sleeper: foreignProgramSleepOffset, message: foreignReplyNumberOffset, number: foreignRequestWord(worker, offset: foreignRequestNumberOffset)) then return ForeignWait.replied
 		let wait = foreignWakeAwaited(worker)
 		if wait == ForeignWait.replied then foreignWakeTaken(view, sleeper: foreignProgramSleepOffset)
 		return wait
-	end 'foreignAwaited'
+	end 'foreignAwaitedPlain'
 
-	// foreignAsked makes a request and waits for its reply or the end of the worker, the reply first, so that a call which returned is
+	// foreignAskedPlain makes a request and waits for its reply or the end of the worker, the reply first, so that a call which returned is
 	// answered though the library ended the process after it. The wait is Go's cgocall under entersyscall (runtime/cgocall.go): each
 	// system's foreignWakeAwaited waits in the system between enterBlocking and exitBlocking, so that the thread's processor is handed on,
 	// since the time C takes is a call's and not a wait that a park ends.
-	function foreignAsked(worker Count, kind Count, index Count) returns Count
+	function foreignAskedPlain(worker Count, kind Count, index Count) returns Count
 		let state = wordAt(worker, offset: foreignState)
 		if state != foreignOk then return state
 		foreignTextLetGo(worker)
@@ -547,11 +564,92 @@
 				replied then break 'wait'
 				ended then return foreignDied(worker)
 				failed panic("the wait for a foreign library's worker failed")
+				timedOut then return foreignDeadlinePassed
 			end 'wait'
 			if not foreignCalledBack(worker) then return foreignReplied(worker, kind: kind)
 		end 'messages'
 		return wordAt(worker, offset: foreignState)
+	end 'foreignAskedPlain'
+
+	// foreignDeadlineSet sets how long each later call of the worker's C functions may wait for the worker, in milliseconds, 0 for as long
+	// as it takes.
+	function foreignDeadlineSet(worker Count, millis Count)
+		__Raw.storeWord(worker, offset: foreignBudget, value: sleepNanos(millis))
+	end 'foreignDeadlineSet'
+
+	// foreignAsked is foreignAskedPlain with a time for the request, which only a call of a C function has a budget of. What is left of the
+	// call around this one, during whose callback it is made, lies in this frame until this one is done.
+	function foreignAsked(worker Count, kind Count, index Count) returns Count
+		let budget = wordAt(worker, offset: foreignBudget)
+		let around = wordAt(worker, offset: foreignLeft)
+		__Raw.storeWord(worker, offset: foreignLeft, value: budget if budget != 0 and isForeignCall(kind) else longestSleepNanos)
+		let status = foreignAskedPlain(worker, kind: kind, index: index)
+		__Raw.storeWord(worker, offset: foreignLeft, value: around)
+		return status
 	end 'foreignAsked'
+
+	// foreignAwaited is foreignAwaitedPlain within what is left of the request's time, which the wait takes from.
+	function foreignAwaited(worker Count) returns ForeignWait
+		let view = wordAt(worker, offset: foreignView)
+		let number = foreignRequestWord(worker, offset: foreignRequestNumberOffset)
+		if not foreignSleeps(view, sleeper: foreignProgramSleepOffset, message: foreignReplyNumberOffset, number: number) then return ForeignWait.replied
+		// A message that is there by now has its wake here or on the way, and the program's word may have been taken back for it already
+		// (foreignSleeps), from which a last look could not tell that one is owed: so the time says nothing of this wait.
+		if __Raw.loadAcquire(view, offset: foreignReplyNumberOffset) == number then return foreignOwedWakeTaken(worker)
+		let deadline = __Raw.wrappingAdd(monotonicNanos(), right: wordAt(worker, offset: foreignLeft))
+		let wait = foreignWakeAwaitedUntil(worker, deadline: deadline)
+		__Raw.storeWord(worker, offset: foreignLeft, value: leftUntil(deadline, now: monotonicNanos()))
+		if wait == ForeignWait.replied then foreignWakeTaken(view, sleeper: foreignProgramSleepOffset)
+		if wait != ForeignWait.timedOut then return wait
+		return foreignTimeUp(worker, view: view, number: number)
+	end 'foreignAwaited'
+
+	// foreignTimeUp is the end of a wait whose time is up. A message that has come all the same is taken as one that came in time, and else
+	// the worker is ended.
+	function foreignTimeUp(worker Count, view Count, number Count) returns ForeignWait
+		endHold(true, hold: testHoldForeignDeadline)
+		return match foreignSleepGivenUp(view, sleeper: foreignProgramSleepOffset, message: foreignReplyNumberOffset, number: number) 'look'
+			there gives ForeignWait.replied
+			owed gives foreignOwedWakeTaken(worker)
+			missing gives foreignOutOfTime(worker)
+		end 'look'
+	end 'foreignTimeUp'
+
+	// foreignOwedWakeTaken takes the wake of a message that is there, so that it is none of a later one. A library can write the word that
+	// says that a wake is owed, so it is not waited for without end.
+	function foreignOwedWakeTaken(worker Count) returns ForeignWait
+		let wake = foreignWakeAwaitedUntil(worker, deadline: __Raw.wrappingAdd(monotonicNanos(), right: foreignOwedWakeMillis * nanosPerMilli))
+		if wake == ForeignWait.timedOut then return foreignOutOfTime(worker)
+		if wake == ForeignWait.failed then return wake
+		foreignWakeTaken(wordAt(worker, offset: foreignView), sleeper: foreignProgramSleepOffset)
+		return ForeignWait.replied
+	end 'foreignOwedWakeTaken'
+
+	// foreignOutOfTime ends the worker by force and gives timedOut, or gives ended where it has ended by itself, whose own end the call then
+	// says.
+	function foreignOutOfTime(worker Count) returns ForeignWait
+		if foreignEndAwaited(worker, millis: 0) then return ForeignWait.ended
+		foreignEndedByForce(worker)
+		foreignEndedAs(worker, state: foreignEnded, detail: 0)
+		return ForeignWait.timedOut
+	end 'foreignOutOfTime'
+
+	// ForeignLastLook is what a side that gives up its sleep finds of the message that it slept for: owed where it is there and a wake was
+	// sent for it, which the side has yet to take.
+	enum ForeignLastLook
+		missing
+		there
+		owed
+	end 'ForeignLastLook'
+
+	// foreignSleepGivenUp ends the sleep of a side whose time is up, as Go's notetsleep_internal does (runtime/lock_sema.go): it takes its
+	// word back first and then looks for the message, so that the other side, which writes the message and then looks at the word, either
+	// finds the side awake and sends nothing, or has its wake counted as one that is owed.
+	function foreignSleepGivenUp(view Count, sleeper Count, message Count, number Count) returns ForeignLastLook
+		let woken = foreignSleepEnded(view, sleeper: sleeper)
+		if __Raw.loadAcquire(view, offset: message) != number then return ForeignLastLook.missing
+		return ForeignLastLook.owed if woken else ForeignLastLook.there
+	end 'foreignSleepGivenUp'
 
 	// foreignCalledBack is whether the worker's message is no reply but a callback, which is then answered.
 	function foreignCalledBack(worker Count) returns bool

@@ -1,0 +1,55 @@
+// A call of a C function that returns within its deadline is as one without: it gives its result, and the next call has the whole
+// deadline again, however many went before it. A deadline that is taken back is none for the calls after.
+// with: runtime/deadlines
+// with: runtime/foreigners
+// with: runtime/handcallbacks
+// with: runtime/members
+// unsupported-targets: wasm32-wasi
+// model-gap: files
+//> sleeps of 10 ms with 500 ms each: 60 of 60 done, past that together: true
+//> a sleep of 300 ms once a deadline of 100 ms is taken back: done
+//> a function with a deadline: returned 42
+//> and one without: returned 43
+
+#if os(Windows) or os(Linux) or os(macOS)
+	let deadlineMs = 500 as Count
+
+	let sleeps = 60 as Count
+
+	let sleepMsEach = 10 as Count
+
+	let shortDeadlineMs = 100 as Count
+
+	let longSleepMs = 300 as Count
+
+	function harness() returns ExitCode
+		let worker = sleepingWorker()
+		foreignDeadlineSet(worker, millis: deadlineMs)
+		let begun = monotonicNanos()
+		var slept = 0 as Count
+		for _ in 0 upto sleeps 'sleeps'
+			if sleptInC(worker, ms: sleepMsEach) == foreignOk then slept = __Raw.wrappingAdd(slept, right: 1)
+		end 'sleeps'
+		print("sleeps of {sleepMsEach} ms with {deadlineMs} ms each: {slept} of {sleeps} done, past that together: {millisSince(begun) > deadlineMs}\n")
+		foreignDeadlineSet(worker, millis: shortDeadlineMs)
+		foreignDeadlineSet(worker, millis: 0)
+		let status = sleptInC(worker, ms: longSleepMs)
+		print("a sleep of {longSleepMs} ms once a deadline of {shortDeadlineMs} ms is taken back: {"done" if status == foreignOk else endingName(worker, status: status)}\n")
+		foreignClose(worker)
+		let resting = restingWorker()
+		foreignDeadlineSet(resting, millis: deadlineMs)
+		print("a function with a deadline: {restedThenGiven(resting, ms: sleepMsEach, word: 42)}\n")
+		foreignDeadlineSet(resting, millis: 0)
+		print("and one without: {restedThenGiven(resting, ms: sleepMsEach, word: 43)}\n")
+		foreignClose(resting)
+		return 0
+	end 'harness'
+#else
+	function harness() returns ExitCode
+		panic("this target has no worker of a foreign library")
+	end 'harness'
+#endif
+
+function main() returns ExitCode
+	return harness()
+end 'main'

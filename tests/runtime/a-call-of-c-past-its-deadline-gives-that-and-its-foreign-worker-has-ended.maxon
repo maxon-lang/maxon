@@ -1,0 +1,42 @@
+// A call of a C function that has a deadline (foreignDeadlineSet) and has not returned by then ends its worker and says that the
+// deadline passed: here the system's own sleep, for a minute. The worker has ended when the call returns, every later call is told that,
+// and the close goes on.
+// with: runtime/deadlines
+// with: runtime/foreigners
+// with: runtime/handcallbacks
+// with: runtime/members
+// unsupported-targets: wasm32-wasi
+// model-gap: files
+//> a sleep of a minute with 100 ms: deadline passed, no sooner than that and soon after: true
+//> the worker has ended: true
+//> the call after: ended
+//> closed
+
+#if os(Windows) or os(Linux) or os(macOS)
+	let deadlineMs = 100 as Count
+
+	// Far below the sleep, and far above what a loaded machine holds a program up for.
+	let soonMs = 20000 as Count
+
+	function harness() returns ExitCode
+		let worker = sleepingWorker()
+		foreignDeadlineSet(worker, millis: deadlineMs)
+		let begun = monotonicNanos()
+		let status = sleptInC(worker, ms: forGoodMs)
+		let took = millisSince(begun)
+		print("a sleep of a minute with {deadlineMs} ms: {endingName(worker, status: status)}, no sooner than that and soon after: {took >= deadlineMs and took < soonMs}\n")
+		print("the worker has ended: {foreignEndAwaited(worker, millis: 0)}\n")
+		print("the call after: {endingName(worker, status: sleptInC(worker, ms: 0))}\n")
+		foreignClose(worker)
+		print("closed\n")
+		return 0
+	end 'harness'
+#else
+	function harness() returns ExitCode
+		panic("this target has no worker of a foreign library")
+	end 'harness'
+#endif
+
+function main() returns ExitCode
+	return harness()
+end 'main'

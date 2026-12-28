@@ -1,0 +1,74 @@
+// The deadline of a worker is that of its calls of C functions alone: a load of a library and a look up of a function take as long as
+// they take. Each is made while the worker is stopped, for far longer than the deadline, so that a wait that kept to it would end the
+// worker. The test stops a process, which Windows has no signal for.
+// with: runtime/deadlines
+// with: runtime/foreigners
+// with: runtime/handcallbacks
+// with: runtime/members
+// unsupported-targets: x64-windows, wasm32-wasi
+// model-gap: files
+//> a load that waits for 100 ms, with a deadline of 1 ms: done
+//> a look up that waits for 100 ms: done
+
+#if os(Linux) or os(macOS)
+	let deadlineMs = 1 as Count
+
+	let stoppedMs = 100 as Count
+
+	#if os(Linux)
+		let library = "libm.so.6"
+
+		let stopSignal = linuxSigstop
+
+		let goOnSignal = linuxSigcont
+	#else
+		let library = "/usr/lib/libSystem.B.dylib"
+
+		let stopSignal = macosSigstop
+
+		let goOnSignal = macosSigcont
+	#endif
+
+	// goesOnLater lets a stopped process go on after a time.
+	function goesOnLater(g Count) returns Count
+		greenSleep(sleepNanos(stoppedMs))
+		return signalProcess(greenArgument(g, index: 0), signal: goOnSignal)
+	end 'goesOnLater'
+
+	// stopped stops the worker and gives the green thread that lets it go on.
+	function stopped(worker Count) returns Count
+		let pid = workerPid(worker)
+		if failed(signalProcess(pid, signal: stopSignal)) then panic("the worker was not stopped")
+		let later = greenSpawn(__Raw.codeAddress("goesOnLater"))
+		greenSetArgument(later, index: 0, value: pid)
+		greenReady(later)
+		return later
+	end 'stopped'
+
+	function doneOrEnded(worker Count, status Count) returns String
+		return "done" if status == foreignOk else endingName(worker, status: status)
+	end 'doneOrEnded'
+
+	function harness() returns ExitCode
+		let worker = sleepingWorker()
+		foreignDeadlineSet(worker, millis: deadlineMs)
+		var later = stopped(worker)
+		let loaded = foreignLoad(worker, library: library)
+		print("a load that waits for {stoppedMs} ms, with a deadline of {deadlineMs} ms: {doneOrEnded(worker, status: loaded)}\n")
+		_ = greenAwait(later)
+		later = stopped(worker)
+		let looked = lookUpNamed(worker, index: restsIndex, name: "getpid", stub: stubOf(0))
+		print("a look up that waits for {stoppedMs} ms: {doneOrEnded(worker, status: looked)}\n")
+		_ = greenAwait(later)
+		foreignClose(worker)
+		return 0
+	end 'harness'
+#else
+	function harness() returns ExitCode
+		panic("the test stops its worker by a signal")
+	end 'harness'
+#endif
+
+function main() returns ExitCode
+	return harness()
+end 'main'

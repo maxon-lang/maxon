@@ -1,0 +1,109 @@
+// A call of a C function may take as long as the deadline of its value says (setDeadline): one that takes longer fails with
+// deadlinePassed, its worker is ended, and the calls after it say ended. The deadline holds for each call that begins after it is set,
+// until none takes it away. Setting it asks the worker nothing.
+// with: foreigners
+// unsupported-targets: wasm32-wasi
+// native-only: foreignLibrary
+//> within its time: rested
+//> none again: rested
+//> another value: rested
+//> past it: deadlinePassed
+//> the call after it: ended
+//> set again on an ended value: ended
+//> an instance through an interface: deadlinePassed
+
+#if os(Windows)
+	let library = "kernel32.dll"
+#elseif os(macOS)
+	let library = "/usr/lib/libSystem.B.dylib"
+#else
+	let library = "libc.so.6"
+#endif
+
+typealias Millis = int(0 to 600000)
+
+interface Resting
+	function setDeadline(mutates self, deadline WaitDeadline)
+	function rest(mutates self, ms Millis) throws ForeignError
+end 'Resting'
+
+foreign type Rests has library library
+	#if os(Windows)
+		foreign function Sleep(milliseconds CUint32)
+	#else
+		foreign function usleep(microseconds CUint32) returns CInt
+	#endif
+end 'Rests'
+
+foreign type Labelled uses Label has library library
+	export var label as Label
+	#if os(Windows)
+		foreign function Sleep(milliseconds CUint32)
+	#else
+		foreign function usleep(microseconds CUint32) returns CInt
+	#endif
+end 'Labelled'
+
+extension Rests implements Resting
+	function rest(mutates self, ms Millis) throws ForeignError
+		#if os(Windows)
+			try self.Sleep(ms as CUint32)
+		#else
+			_ = try self.usleep(ms * 1000)
+		#endif
+	end 'rest'
+end 'Rests'
+
+extension Labelled implements Resting
+	function rest(mutates self, ms Millis) throws ForeignError
+		#if os(Windows)
+			try self.Sleep(ms as CUint32)
+		#else
+			_ = try self.usleep(ms * 1000)
+		#endif
+	end 'rest'
+end 'Labelled'
+
+// A time that no call here waits out.
+let forGood = 600000 as Millis
+
+let ample = 30000 as WaitDeadlineMs
+
+let short = 100 as WaitDeadlineMs
+
+// Longer than the short deadline.
+let longer = 300 as Millis
+
+function rested(mutates c T, ms Millis) uses T returns String where T implements Resting
+	try c.rest(ms) otherwise (e) 'failed'
+		return callText(e)
+	end 'failed'
+	return "rested"
+end 'rested'
+
+function pastShort(mutates c T) uses T returns String where T implements Resting
+	c.setDeadline(WaitDeadline.within(short))
+	return rested(c, ms: forGood)
+end 'pastShort'
+
+function main() returns ExitCode
+	var c = try Rests.open() otherwise panic("a worker did not start")
+	var other = try Rests.open() otherwise panic("a worker did not start")
+	c.setDeadline(WaitDeadline.within(ample))
+	print("within its time: {rested(c, ms: 1)}\n")
+	c.setDeadline(WaitDeadline.within(short))
+	c.setDeadline(WaitDeadline.none)
+	print("none again: {rested(c, ms: longer)}\n")
+	c.setDeadline(WaitDeadline.within(short))
+	print("another value: {rested(other, ms: longer)}\n")
+	print("past it: {rested(c, ms: forGood)}\n")
+	print("the call after it: {rested(c, ms: 1)}\n")
+	c.setDeadline(WaitDeadline.none)
+	print("set again on an ended value: {rested(c, ms: 1)}\n")
+	c.close()
+	other.close()
+	var labelled = try Labelled.open("generic") otherwise panic("a worker did not start")
+	print("an instance through an interface: {pastShort(labelled)}\n")
+	labelled.close()
+	return 0
+end 'main'

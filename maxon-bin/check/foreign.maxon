@@ -32,6 +32,7 @@ enum TakenType
 	openFailure
 	callFailure
 	lastFailure
+	deadline
 
 	// declared is the type that a declaration of the library has where it writes this one, noType where the library lacks it.
 	function declared(p ast.Project, mutates ms ast.ModuleState) returns ast.TypeID
@@ -47,6 +48,7 @@ enum TakenType
 			openFailure gives ast.libraryTypeNamed(p, ms: ms, module: ast.libraryForeignModule, name: ast.foreignOpenErrorName)
 			callFailure gives ast.libraryTypeNamed(p, ms: ms, module: ast.libraryForeignModule, name: ast.foreignErrorName)
 			lastFailure gives ast.libraryTypeNamed(p, ms: ms, module: ast.libraryForeignModule, name: ast.foreignLastErrorName)
+			deadline gives p.builtins.waitDeadlineTy
 		end 'type'
 	end 'declared'
 
@@ -71,6 +73,7 @@ enum TakenType
 			openFailure gives ast.foreignOpenErrorName
 			callFailure gives ast.foreignErrorName
 			lastFailure gives ast.foreignLastErrorName
+			deadline gives "WaitDeadline"
 		end 'type'
 	end 'spelled'
 end 'TakenType'
@@ -119,6 +122,7 @@ type TakenShape
 			pointerOfAnother gives Self.make([TakenType.text], ret: TakenType.callFailure, err: TakenType.nothing)
 			missing gives Self.make([TakenType.count, TakenType.text, TakenType.text], ret: TakenType.names, err: TakenType.callFailure)
 			lastCall gives Self.make([TakenType.count], ret: TakenType.lastFailure, err: TakenType.nothing)
+			deadlineSet gives Self.make([TakenType.count, TakenType.deadline], ret: TakenType.nothing, err: TakenType.nothing)
 		end 'member'
 	end 'of'
 
@@ -259,14 +263,30 @@ function libraryFileStart(c Checker, p ast.Project, file String) returns diag.U3
 end 'libraryFileStart'
 
 // supplyForeignEnd gives the foreign type tid its `close`, which ends its worker and is its destructor, its `lastError`, its
-// `keep` and `release`, and its `missingFunctions`. They stand before the other types' declarations ask what a value of it lacks.
+// `keep` and `release`, its `missingFunctions` and its `setDeadline`. They stand before the other types' declarations ask what a value of it lacks.
 function supplyForeignEnd(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, td ast.TypeDecl, tid ast.TypeID, mutates declared ast.FuncIDList)
 	supplyForeignDestructor(c, p: p, ms: ms, td: td, tid: tid, member: ast.ForeignMember.close, waits: true, declared: declared)
 	supplyForeignReader(c, p: p, ms: ms, td: td, tid: tid, member: ast.ForeignMember.lastError, gives: ast.foreignLastErrorName, declared: declared)
 	supplyForeignKeeper(c, p: p, ms: ms, td: td, tid: tid, keeps: true, declared: declared)
 	supplyForeignKeeper(c, p: p, ms: ms, td: td, tid: tid, keeps: false, declared: declared)
 	supplyForeignMissing(c, p: p, ms: ms, td: td, tid: tid, declared: declared)
+	supplyForeignDeadline(c, p: p, ms: ms, td: td, tid: tid, declared: declared)
 end 'supplyForeignEnd'
+
+// supplyForeignDeadline gives the foreign type tid its `setDeadline(mutates self, deadline WaitDeadline)`.
+function supplyForeignDeadline(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, td ast.TypeDecl, tid ast.TypeID, mutates declared ast.FuncIDList)
+	var entry = foreignMethod(c, p: p, ms: ms, td: td, tid: tid, member: ast.ForeignMember.setDeadline, ret: p.builtins.voidTy)
+	entry.selfConv = ast.Convention.convMutates
+	keepForeignTaker(c, ms: ms, tid: tid, entry: entry, param: deadlineParam, ty: p.builtins.waitDeadlineTy, declared: declared)
+end 'supplyForeignDeadline'
+
+// keepForeignTaker gives the foreign type tid the member entry with a parameter that it borrows, which does not wait.
+function keepForeignTaker(mutates c Checker, mutates ms ast.ModuleState, tid ast.TypeID, consumes entry ast.FuncEntry, param String, ty ast.TypeID, mutates declared ast.FuncIDList)
+	var taking = entry
+	taking.paramTypes.push(ty)
+	taking.addParam(ast.ParamSpec.make(param.clone(), ty: ty, conv: ast.Convention.convLet))
+	_ = keepForeignEntry(c, ms: ms, tid: tid, entry: taking, waits: false, declared: declared)
+end 'keepForeignTaker'
 
 // supplyForeignMissing gives the foreign type tid its `missingFunctions(mutates self) returns Array with String throws ForeignError`. It has no
 // type parameter, as no C function has: every instance calls the one function, whose code being live is what the link reads
@@ -299,15 +319,16 @@ let keptValueParam = "kept"
 
 let keeperTypeParamName = "F"
 
+// deadlineParam names what `setDeadline` takes.
+let deadlineParam = "deadline"
+
 // supplyForeignPointer gives the foreign pointer tid its `abandon`, which is its destructor, its `pointer`, and an `equals`,
 // by which it is Equatable.
 function supplyForeignPointer(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, td ast.TypeDecl, tid ast.TypeID, mutates declared ast.FuncIDList)
 	supplyForeignDestructor(c, p: p, ms: ms, td: td, tid: tid, member: ast.ForeignMember.abandon, waits: false, declared: declared)
 	supplyForeignReader(c, p: p, ms: ms, td: td, tid: tid, member: ast.ForeignMember.pointer, gives: ast.foreignPointerName, declared: declared)
-	var equals = foreignMethod(c, p: p, ms: ms, td: td, tid: tid, member: ast.ForeignMember.equality, ret: p.builtins.boolTy)
-	equals.paramTypes.push(tid)
-	equals.addParam(ast.ParamSpec.make(otherParam.clone(), ty: tid, conv: ast.Convention.convLet))
-	_ = keepForeignEntry(c, ms: ms, tid: tid, entry: equals, waits: false, declared: declared)
+	let equals = foreignMethod(c, p: p, ms: ms, td: td, tid: tid, member: ast.ForeignMember.equality, ret: p.builtins.boolTy)
+	keepForeignTaker(c, ms: ms, tid: tid, entry: equals, param: otherParam, ty: tid, declared: declared)
 	let equatable = ast.libraryTypeNamed(p, ms: ms, module: ast.libraryCoreModule, name: equatableName)
 	if equatable != ast.noType then ms.types.openEntry(tid).conforms.push(equatable)
 end 'supplyForeignPointer'

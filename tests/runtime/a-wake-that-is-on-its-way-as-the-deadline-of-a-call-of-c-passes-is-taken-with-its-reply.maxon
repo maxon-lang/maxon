@@ -1,0 +1,79 @@
+// A reply that is there when the program looks may still have its wake on the way. A call whose time is up takes that wake with the
+// reply, whatever the clock says, so that it is none of a later message.
+//
+// C stands in for a worker that is held up between its two steps: it says in the program's word that it sends a wake and writes the
+// reply, and sends the wake only after a rest. The program, with no time left, comes to wait once the reply is there.
+// with: runtime/deadlines
+// with: runtime/foreigners
+// with: runtime/handcallbacks
+// with: runtime/members
+// unsupported-targets: wasm32-wasi
+// model-gap: files
+//> the reply is taken: true
+//> a wake left: false
+
+#if os(Windows) or os(Linux) or os(macOS)
+	let aheadIndex = 3 as Count
+
+	let restMs = 200 as Count
+
+	// What C writes where a reply has the length of its text, once the wake is sent.
+	let wakeSentMark = 1 as Count
+
+	function repliesAheadOfItsWake(call Count) returns Count
+		let served = wordAt(__Raw.foreignWorkersAddress(), offset: 0)
+		let view = wordAt(served, offset: servedView)
+		__Raw.storeWord(view, offset: foreignProgramSleepOffset, value: foreignSideWoken)
+		__Raw.storeWord(view, offset: foreignStatusOffset, value: foreignOk)
+		__Raw.storeRelease(view, offset: foreignReplyNumberOffset, value: wordAt(served, offset: servedLastNumber))
+		restedInWorker(restMs)
+		programWoken(served)
+		__Raw.storeRelease(view, offset: foreignTextBytesOffset, value: wakeSentMark)
+		restedInWorker(forGoodMs)
+		return 0
+	end 'repliesAheadOfItsWake'
+
+	function awaitWritten(view Count, offset Count, value Count)
+		while __Raw.loadAcquire(view, offset: offset) != value 'writes'
+			__Raw.spinPause()
+		end 'writes'
+	end 'awaitWritten'
+
+	// wakeTaken is whether a wake of the worker's lies there for the program, which this takes.
+	function wakeTaken(worker Count) returns bool
+		#if os(Windows)
+			return dword(__Raw.callImport2("WaitForSingleObject", arg1: wordAt(worker, offset: foreignReplyEvent), arg2: 0)) == waitObjectSignalled
+		#else
+			let got = foreignWakesTaken(wordAt(worker, offset: foreignSocket), waits: false)
+			return not failed(got) and got != 0
+		#endif
+	end 'wakeTaken'
+
+	function harness() returns ExitCode
+		let worker = handWorker()
+		handKnown(worker, index: aheadIndex, code: __Raw.codeAddress("repliesAheadOfItsWake"))
+		foreignDeadlineSet(worker, millis: 1)
+		let view = wordAt(worker, offset: foreignView)
+		__Raw.storeWord(view, offset: foreignTextBytesOffset, value: 0)
+		done(worker, status: foreignBegin(worker, arguments: 0, places: 0), step: "the begin of a call")
+		foreignPosted(worker, kind: foreignKindCallWord, index: aheadIndex)
+		awaitWritten(view, offset: foreignReplyNumberOffset, value: foreignRequestWord(worker, offset: foreignRequestNumberOffset))
+		__Raw.storeWord(worker, offset: foreignLeft, value: 0)
+		let wait = foreignAwaited(worker)
+		print("the reply is taken: {wait == ForeignWait.replied}\n")
+		awaitWritten(view, offset: foreignTextBytesOffset, value: wakeSentMark)
+		print("a wake left: {wakeTaken(worker)}\n")
+		foreignEndedByForce(worker)
+		foreignEndedAs(worker, state: foreignEnded, detail: 0)
+		foreignClose(worker)
+		return 0
+	end 'harness'
+#else
+	function harness() returns ExitCode
+		panic("this target has no worker of a foreign library")
+	end 'harness'
+#endif
+
+function main() returns ExitCode
+	return harness()
+end 'main'

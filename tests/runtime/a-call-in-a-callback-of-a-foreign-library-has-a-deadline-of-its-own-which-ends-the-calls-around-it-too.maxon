@@ -1,0 +1,84 @@
+// A call of a C function that is made while a callback is answered keeps to a deadline of its own. Where that passes, the worker is
+// ended, so the call around it is told that the worker has ended, as every later one is. A deadline that is set during a callback holds
+// for the calls that begin after it: for the one in the callback, and not for the one around it, which has its deadline from its start,
+// none or some.
+// with: runtime/deadlines
+// with: runtime/foreigners
+// with: runtime/handcallbacks
+// with: runtime/members
+// unsupported-targets: wasm32-wasi
+// model-gap: files
+//>   the call in the callback: deadline passed
+//> the call around it, with 500 ms: ended
+//> and the call after: ended
+//>   the call in the callback: deadline passed
+//> the call around it, with no deadline as it began: ended
+//> C rests for 700 ms after a callback that takes the deadline back, with 500 ms: deadline passed
+
+#if os(Windows) or os(Linux) or os(macOS)
+	let deadlineMs = 500 as Count
+
+	let setInCallbackMs = 100 as Count
+
+	let longerMs = 700 as Count
+
+	// What the callbacks get as the library value: the worker, and the deadline that one is to set, past any for none.
+	let benchWorker = 0 as Count
+
+	let benchSet = 8 as Count
+
+	let benchBytes = 16 as Count
+
+	let setsNone = 0xFFFFFFFF as Count
+
+	function callsForGood(box Count, library Count, area Count) returns Count
+		let bench = wordAt(library, offset: 0)
+		let worker = wordAt(bench, offset: benchWorker)
+		let set = wordAt(bench, offset: benchSet)
+		if set != setsNone then foreignDeadlineSet(worker, millis: set)
+		print("  the call in the callback: {restedThenGiven(worker, ms: forGoodMs, word: 5)}\n")
+		gives(area, result: 7)
+		return foreignOk
+	end 'callsForGood'
+
+	function takesBack(box Count, library Count, area Count) returns Count
+		foreignDeadlineSet(wordAt(wordAt(library, offset: 0), offset: benchWorker), millis: 0)
+		gives(area, result: 7)
+		return foreignOk
+	end 'takesBack'
+
+	// calledWith makes a worker with a deadline, has C call a thunk of the test in a call of it, and says how that call ended and, where
+	// asked, the call after it.
+	function calledWith(thunk Count, ms Count, set Count, after Count, asksAgain bool) returns String
+		let worker = restingWorker()
+		foreignDeadlineSet(worker, millis: ms)
+		let bench = allocUncounted(benchBytes)
+		__Raw.storeWord(bench, offset: benchWorker, value: worker)
+		__Raw.storeWord(bench, offset: benchSet, value: set)
+		let callbackType = callbackTypeOf(thunk, name: "Called")
+		var outcome = calledBack(worker, bench: bench, callbackType: callbackType, before: 0, after: after)
+		if asksAgain then outcome = "{outcome}\nand the call after: {restedThenGiven(worker, ms: 0, word: 1)}"
+		foreignClose(worker)
+		callbackTypeDropped(callbackType)
+		freeUncounted(bench)
+		return outcome
+	end 'calledWith'
+
+	function harness() returns ExitCode
+		let own = calledWith(__Raw.codeAddress("callsForGood"), ms: deadlineMs, set: setsNone, after: 0, asksAgain: true)
+		print("the call around it, with {deadlineMs} ms: {own}\n")
+		let set = calledWith(__Raw.codeAddress("callsForGood"), ms: 0, set: setInCallbackMs, after: 0, asksAgain: false)
+		print("the call around it, with no deadline as it began: {set}\n")
+		let taken = calledWith(__Raw.codeAddress("takesBack"), ms: deadlineMs, set: setsNone, after: longerMs, asksAgain: false)
+		print("C rests for {longerMs} ms after a callback that takes the deadline back, with {deadlineMs} ms: {taken}\n")
+		return 0
+	end 'harness'
+#else
+	function harness() returns ExitCode
+		panic("this target has no worker of a foreign library")
+	end 'harness'
+#endif
+
+function main() returns ExitCode
+	return harness()
+end 'main'

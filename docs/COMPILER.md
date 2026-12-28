@@ -6777,9 +6777,9 @@ use after free.
 ### Foreign types
 
 No source writes the members of a `foreign type`: `lowerForeignMember` (`maxon-bin/ir/foreign.maxon`) makes the code of `open`, of
-`close`, of `lastError`, of `missingFunctions` and of each C function, and dispatches on `ast.ForeignMember`. The value is a record of the type's fields with one
+`close`, of `lastError`, of `missingFunctions`, of `setDeadline` and of each C function, and dispatches on `ast.ForeignMember`. The value is a record of the type's fields with one
 word more before them (`foreignWordsOffset`): the worker that `rt.foreign.open` gave. A C function names no type parameter, so it,
-`lastError` and `missingFunctions` have none either: the declaring module lowers each once, every instance of a generic foreign type calls that one copy,
+`lastError`, `missingFunctions` and `setDeadline` have none either: the declaring module lowers each once, every instance of a generic foreign type calls that one copy,
 and the link has at most one row for a C function in its table of them. `open` and `close` are lowered at each instance, whose fields they store
 and drop. The box of a `foreign pointer` holds two words and no field: the number of the worker that gave the pointer, and C's address. The word map of a box has these words as
 opaque, and the debugger does not name them.
@@ -6946,14 +6946,26 @@ request too. A library may write over the words. Any other value reads as asleep
 is a wake too many, which may end the worker; a library that writes that a side is awake may leave the call without an end, as one whose
 function never returns does.
 
-A message of the worker with the status `foreignCallbackAsked` is no reply but a call of the program by C. `foreignAsked`, the one
-place that waits for a reply, gives it to `rt.foreign.callbackMet` and waits on where that has answered it. All that the two sides do for
+A message of the worker with the status `foreignCallbackAsked` is no reply but a call of the program by C. `foreignAskedPlain`, the one
+loop that waits for a reply, gives it to `rt.foreign.callbackMet` and waits on where that has answered it. All that the two sides do for
 callbacks is in `runtime/foreigncallbacks.maxon`, and is linked only where the live code binds a function to a slot (`rt.foreign.slotTaken`, the
 witness of an option of `ir.linkOptions`). A function of `runtime/foreign.maxon` that does more with callbacks has two forms: the full one
 under the name that its callers use, and one whose name ends in `Plain`, which knows of none and which the full one calls. A link without the
 witness puts the plain form in the place of the full one (`foreignCallbackSwaps`, `maxon-bin/ir/linkswaps.maxon`), so a program that gives C
 no function has the code that it would have if there were no callbacks, and a message that asks for one is a malformed reply there. The inliner
 copies none of these functions into a caller (`symbolsFoundByName`).
+
+A call of a C function may have a **deadline**, a time that the worker's record holds for each later call (`rt.foreign.deadlineSet`, 0
+for none). It is the time of one call and of no open, load, look up or close, and it runs while that call waits for the worker and not
+while a function that C called back runs: the full `foreignAsked` keeps what was left of the call around in its frame, so a call made
+during a callback has a whole one, and the full `foreignAwaited` takes each wait from what is left. The clock is that of the runtime's
+other deadlines (`monotonicNanos`). A wait whose time is up takes its sleep back and looks for the message a last time, as Go's
+`notetsleep_internal` does (`lock_sema.go`): a message that is there is taken as one that came in time, with the wake that is owed for
+it. Else the worker is ended by force, as Go's `os/exec` kills the process of a `CommandContext` whose context is done, and the call
+gives the status `foreignDeadlinePassed`; a worker that has ended by itself meanwhile is told by its own end. All of it is linked only
+where the live code sets a deadline (an option of `ir.linkOptions` whose witness is `rt.foreign.deadlineSet`), so a program that sets
+none runs the instructions that it would run if there were no deadlines. `setDeadline` sets one, by `__ForeignWorker.deadlineSet`,
+which calls `rt.foreign.deadlineSet` and asks the worker nothing.
 
 The program has a **table** of 1,024 **slots** (`foreignSlots`) for each worker, made at the first binding, which is `tooLarge` where the system has no memory for it. A slot is a number that a stub of
 the program's image has, whose address in the worker is what C is given: the worker says at the start where its code lies. Binding a function value to a slot
@@ -10943,7 +10955,8 @@ is not given one. The let-go of what a sampler's or a debugger's held table hold
 live code reaches `rt.profile.heldAdd`, which alone fills a table: on Linux it may leave a process to the event queue, which only
 the scheduler has. The write of the process's hash state before `main` (`rt.hashAtStart`) does nothing until live code reads the
 state (`g.hashState`, the witness that is data), so a program that never hashes draws no entropy and reads neither hash
-variable. What a Linux run's reaper does more for a foreign library's worker (`rt.foreign.serverWatched`, `rt.foreign.serverLooked`) does nothing
+variable. The time that a call of a C function may take is linked only where live code sets one (`rt.foreign.deadlineSet`): until then
+the plain forms of the request to a foreign library's worker and of the wait for its reply stand in place of the full ones. What a Linux run's reaper does more for a foreign library's worker (`rt.foreign.serverWatched`, `rt.foreign.serverLooked`) does nothing
 until live code opens a library (`rt.foreign.open`). On Linux the vDSO's clock is looked for before `main` (`rt.vdsoAtStart`) and read (`rt.clockGettime`) only where live code reads a
 clock (`rt.clockNanosFrom`); the names of the calls that a program ends with read one too, by the system call until then.
 

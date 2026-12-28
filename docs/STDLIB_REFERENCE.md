@@ -3955,7 +3955,8 @@ end 'WaitDeadline'
 
 How long a `StreamingSubprocess.wait` or a `waitExit` waits: `none` until the process ends, `within(timeoutMs)` at most
 `timeoutMs` milliseconds, which is at least one (`WaitDeadlineMs` is `int(1 to u64.max)`, so a `Count` takes `as WaitDeadlineMs`
-to be one). A run that collects a child's output takes the `WaitDeadlineMs` itself, never `none`. A deadline that passes on a run
+to be one). `setDeadline` of a foreign value takes one too, the [time that each later call of a C function may
+take](LANGUAGE_REFERENCE.md#deadlines). A run that collects a child's output takes the `WaitDeadlineMs` itself, never `none`. A deadline that passes on a run
 or on `StreamingSubprocess.wait` kills the child's whole process tree and throws `timeout`, or `treeNotEnded` when that tree cannot
 be fully ended ([MxSubprocessError](#mxsubprocesserror)). `Directory.removeTree` and `Directory.removeContents` take
 one as `waitForBusy`, the time they wait for an entry another process holds ([Directory](#directory)).
@@ -11005,13 +11006,14 @@ union ForeignError implements Error
 	callbackEnded(function String)
 	protocolBroken
 	callbacksFull(function String)
+	deadlinePassed
 end 'ForeignError'
 ```
 
 Every call of a C function of a foreign type can fail with it. `crashed`: the worker died of a fault during the call, or on Linux and macOS of any signal, or answered it as no worker does and was ended for that; the code is
 the exception's on Windows and the signal's number on Linux and macOS, where such an answer gives 9.
 `exited`: the library ended the worker during the call; on Linux and macOS the code is 0 to 255. `ended`: the worker had already died, so no
-call was made. `nullPointer`: the function returned null, or set a foreign pointer to null, where the type is no `Option`, or gave null to a function of
+call was made, or a call that a function of the program's made during this one ended it. `nullPointer`: the function returned null, or set a foreign pointer to null, where the type is no `Option`, or gave null to a function of
 the program's that it calls. `textHoldsZero`: a text the
 call lends holds a zero, so C was not called. `tooLarge`: the call needs more of the shared section than it can hold, or
 than the system had the memory for; where it is the text that C returned, or what it gave a function of the program's, C has already run.
@@ -11023,7 +11025,8 @@ program's that was released, or that was given for one call that has returned, a
 from a thread of its own, left a function of the program's by a `longjmp` or an exception, ended a call while a function that was called later
 waited on another fiber, or on another thread than it was called on, or called one that changes what it captured while it ran. Each of these two ends the worker, and so does each of the others where it is of
 what C gave a function of the program's or got from it: the name is then that of the function's type, but in `tooLarge`, which names the C function. `callbacksFull`: the value has given C 1,024 functions, as many as it
-can, so C was not called. `keep` and `release` of a foreign value fail with `ForeignError` too.
+can, so C was not called. `deadlinePassed`: the call spent the [deadline](LANGUAGE_REFERENCE.md#deadlines) of its value waiting for C, and the
+worker was ended. `keep` and `release` of a foreign value fail with `ForeignError` too.
 
 ### ForeignPointer
 

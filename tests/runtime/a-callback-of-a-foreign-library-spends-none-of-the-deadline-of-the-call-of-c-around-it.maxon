@@ -1,0 +1,71 @@
+// The deadline of a call of a C function runs while that call waits for C, and stands still while a function of the program that C
+// called back runs: here one that takes longer than the whole deadline. A call that is made in the callback has a whole deadline of its
+// own, also where less than it took is left of the one around it. What is left of a call is kept across its callback, so C that rests
+// before and after it is held to one deadline.
+// with: runtime/deadlines
+// with: runtime/foreigners
+// with: runtime/handcallbacks
+// with: runtime/members
+// unsupported-targets: wasm32-wasi
+// model-gap: files
+//> a callback of 700 ms in a call with 500 ms: returned 7
+//>   the call in the callback, which rests for 300 ms: returned 5
+//> C rests for 300 ms and calls back, where the callback's call rests for 300 ms: returned 7
+//> C rests for 300 ms before a callback and 300 ms after it: deadline passed
+
+#if os(Windows) or os(Linux) or os(macOS)
+	let deadlineMs = 500 as Count
+
+	let longerMs = 700 as Count
+
+	let restMs = 300 as Count
+
+	// What the callbacks get as the library value: the worker.
+	let benchBytes = 8 as Count
+
+	function takesLong(box Count, library Count, area Count) returns Count
+		greenSleep(sleepNanos(longerMs))
+		gives(area, result: 7)
+		return foreignOk
+	end 'takesLong'
+
+	function callsAgain(box Count, library Count, area Count) returns Count
+		let worker = wordAt(wordAt(library, offset: 0), offset: 0)
+		print("  the call in the callback, which rests for {restMs} ms: {restedThenGiven(worker, ms: restMs, word: 5)}\n")
+		gives(area, result: 7)
+		return foreignOk
+	end 'callsAgain'
+
+	function returnsAtOnce(box Count, library Count, area Count) returns Count
+		gives(area, result: 7)
+		return foreignOk
+	end 'returnsAtOnce'
+
+	function harness() returns ExitCode
+		let worker = restingWorker()
+		foreignDeadlineSet(worker, millis: deadlineMs)
+		let bench = allocUncounted(benchBytes)
+		__Raw.storeWord(bench, offset: 0, value: worker)
+		let long = callbackTypeOf(__Raw.codeAddress("takesLong"), name: "Long")
+		let again = callbackTypeOf(__Raw.codeAddress("callsAgain"), name: "Again")
+		let once = callbackTypeOf(__Raw.codeAddress("returnsAtOnce"), name: "Once")
+		print("a callback of {longerMs} ms in a call with {deadlineMs} ms: {calledBack(worker, bench: bench, callbackType: long, before: 0, after: 0)}\n")
+		let nested = calledBack(worker, bench: bench, callbackType: again, before: restMs, after: 0)
+		print("C rests for {restMs} ms and calls back, where the callback's call rests for {restMs} ms: {nested}\n")
+		print("C rests for {restMs} ms before a callback and {restMs} ms after it: {calledBack(worker, bench: bench, callbackType: once, before: restMs, after: restMs)}\n")
+		foreignClose(worker)
+		callbackTypeDropped(long)
+		callbackTypeDropped(again)
+		callbackTypeDropped(once)
+		freeUncounted(bench)
+		return 0
+	end 'harness'
+#else
+	function harness() returns ExitCode
+		panic("this target has no worker of a foreign library")
+	end 'harness'
+#endif
+
+function main() returns ExitCode
+	return harness()
+end 'main'
