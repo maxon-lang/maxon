@@ -2097,6 +2097,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-28 08:55:33 | fc7ea8e4 | The machine model breaks a call off wherever Linux may, and a signal's frame takes its real room | 530160 | 9451 | 9345 | 9064 | 26163072 | 1979.9 | 2081.0 | eric-pc x64-windows | Lint +1.3% since 70e37967, Instructions +3.25% since 693b1a0b | 5248 | 122621 | 0.2 | 0.4 | 1.4 | 30680 | — | 261935468599 (index 97.256607, a121cc42) |
 | 2026-12-28 09:00:28 | a8c64c6d | A shared build is taken by its key alone, a comparison that compares nothing fails, and the nightly run compares | 530351 | 9793 | 9438 | 9256 | 26171072 | 1999.3 | 2108.0 | eric-pc x64-windows | Lint +2.5%, Instructions +3.32% since 693b1a0b | 5261 | 122621 | 1.7 | 1.8 | 1.4 | 31053 | — | 262490532649 (index 97.321669, a121cc42) |
 | 2026-12-28 09:37:56 | d48a7861 | Every landing runs the lint of maxon-bin, the duplication ledger and the layers test | 530351 | 9698 | 9497 | 9354 | 26171072 | 2005.2 | 2106.3 | eric-pc x64-windows | Lint +2.7% since a8c64c6d, Instructions +3.32% since 693b1a0b | 5397 | 122621 | 3.7 | 4.5 | 0.2 | 31127 | — | 262237772559 (index 97.320224, a121cc42) |
+| 2026-12-28 09:41:37 | aadb57df | The gate's jobs of macOS have 60 minutes, and the cap of a job is its system's in the table of targets | 530351 | 9581 | 9674 | 9195 | 26171072 | 2001.8 | 2107.3 | eric-pc x64-windows | Lint +2.2% since a8c64c6d, Instructions +3.31% since 693b1a0b | 5237 | 122621 | 2.1 | 0.9 | 1.0 | 30963 | — | 262247849129 (index 97.306704, a121cc42) |
 
 ## Accepted rises
 
@@ -3356,6 +3357,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-28 08:55:33 | fc7ea8e4 | eric-pc x64-windows | 6 | 51004463 | 11349.4 | 15906 | 1196.8 | 1.998 | 2.43 | 1.86 | — | 31670516 | 2.000 |
 | 2026-12-28 09:00:28 | a8c64c6d | eric-pc x64-windows | 6 | 51004470 | 11349.4 | 15671 | 1203.2 | 1.998 | 2.26 | 1.86 | — | 31670523 | 2.000 |
 | 2026-12-28 09:37:56 | d48a7861 | eric-pc x64-windows | 6 | 51004470 | 11349.4 | 16312 | 1191.7 | 1.998 | 2.02 | 1.81 | — | 31670523 | 2.000 |
+| 2026-12-28 09:41:37 | aadb57df | eric-pc x64-windows | 6 | 51004470 | 11349.4 | 15812 | 1199.4 | 1.998 | 2.00 | 1.77 | — | 31670523 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
