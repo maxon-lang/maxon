@@ -34,11 +34,16 @@ test 'the build and control tables read rows ending at lint and after'
 	if not build.fullWidth or build.instructions.raw != 0 or control.instructions.raw != 0 or control.after != "aa112233" then panic("the end of a row changed in {old}")
 end 'the build and control tables read rows ending at lint and after'
 
-function instructionBasis(text String, record Record, control bool) returns Option with Row
-	return try previousInstructions(text, record: record, control: control) otherwise (error) 'failed'
+function instructionBases(text String, record Record, control bool) returns String
+	let rows = try countedAgainst(text, record: record, control: control) otherwise (error) 'failed'
 		panic("no table of counts: {error.text()}")
 	end 'failed'
-end 'instructionBasis'
+	var names = StringArray.create(0)
+	for row in rows 'rows'
+		names.push(row.commit.clone())
+	end 'rows'
+	return names.joined(" ")
+end 'instructionBases'
 
 test 'a count compares with the preceding quiet count on its host and a control with its own commit'
 	var counted = flat(1000)
@@ -49,10 +54,28 @@ test 'a count compares with the preceding quiet count on its host and a control 
 	other.host = pc.clone()
 	let history = tableOf([counted.clone(), busy, other, flat(1000), counted.clone(), counted.clone()])
 	let replaced = named(counted, commit: "c4")
-	if instructionBasis(history, record: replaced, control: false).unwrap().commit != "c0" then panic("a replacement skipped its position")
-	if instructionBasis(history, record: replaced, control: true).unwrap().commit != "c4" then panic("a control chose another commit")
-	if instructionBasis(history, record: named(counted, commit: "c3"), control: true).isSome() then panic("a control took a missing count")
-	if instructionBasis(history, record: counted, control: false).unwrap().commit != "c5" then panic("a new count skipped a row of the same time")
+	if instructionBases(history, record: replaced, control: false) != "c0" then panic("a replacement skipped its position")
+	if instructionBases(history, record: replaced, control: true) != "c4" then panic("a control chose another commit")
+	if instructionBases(history, record: named(counted, commit: "c3"), control: true) != "" then panic("a control took a missing count")
+	if instructionBases(history, record: counted, control: false) != "c5" then panic("a new count skipped a row of the same time")
 	counted.date = "2026-10-31"
-	if instructionBasis(history, record: counted, control: false).isSome() then panic("a count took a future base")
+	if instructionBases(history, record: counted, control: false) != "" then panic("a count took a future base")
 end 'a count compares with the preceding quiet count on its host and a control with its own commit'
+
+function comparedWith(basis String) returns Record
+	var record = flat(1000)
+	record.instructions = InstructionCount.make(183086748487, index: 100.0, basis: basis)
+	return record
+end 'comparedWith'
+
+test 'counts in turn are compared with one row, so that their noise does not add up'
+	let next = comparedWith("")
+	let history = tableOf([comparedWith(""), comparedWith("c0"), comparedWith("c0"), comparedWith("c0")])
+	if instructionBases(history, record: next, control: false) != "c0 c3" then panic("the row that the last was compared with is not first, and the last after it")
+	let refused = tableOf([comparedWith(""), comparedWith("c0"), comparedWith("per 1000 lines")])
+	if instructionBases(refused, record: next, control: false) != "c2" then panic("a row compared by its lines handed on another row than itself")
+	let gone = tableOf([comparedWith("0a0a0a0a"), comparedWith("0a0a0a0a")])
+	if instructionBases(gone, record: next, control: false) != "c1" then panic("a row that the table lacks was chosen")
+	let own = tableOf([comparedWith(""), comparedWith("c0")])
+	if instructionBases(own, record: named(next, commit: "c1"), control: true) != "c1" then panic("a control was compared with another commit than its own")
+end 'counts in turn are compared with one row, so that their noise does not add up'

@@ -568,21 +568,32 @@ function readRows(text String) returns Rows throws sys.Failure
 	return try (try Table.find(text, kind: Kind.builds)).parsed()
 end 'readRows'
 
-// A control compares its commit with itself. A replacement keeps the row's position even when commits share a timestamp.
-function previousInstructions(text String, record Record, control bool = false) returns Option with Row throws sys.Failure
-	var previous = Option.none as Option with Row
+// countedAgainst is the rows whose sources the new compiler is to build for the index, in the order to try them: the row that the
+// last quiet count was itself compared with, then that last one, for where the compiler refuses the first one's sources. Two counts of
+// one compiler on one tree differ by some tenths of a percent, so an index linked to the row before it at each row would add
+// up those differences until they read as a rise. A control compares its commit with itself. A replacement keeps the row's
+// position even when commits share a timestamp.
+function countedAgainst(text String, record Record, control bool = false) returns Rows throws sys.Failure
+	var counted = Rows.create(0)
 	for row in try readRows(text) 'rows'
 		if row.host != record.host then continue 'rows'
 		if sameCommit(row.commit, b: record.commit) 'same'
-			if control and row.instructions.raw > 0 then return Option.some(row.clone())
+			if control and row.instructions.raw > 0 then counted.push(row.clone())
 			break 'rows'
 		end 'same'
 		if control then continue 'rows'
 		if row.date > record.date then break 'rows'
-		if row.state == RowState.quietHost and row.instructions.raw > 0 then previous = Option.some(row.clone())
+		if row.state == RowState.quietHost and row.instructions.raw > 0 then counted.push(row.clone())
 	end 'rows'
-	return previous
-end 'previousInstructions'
+	if counted.isEmpty() then return counted
+	let last = counted.get(counted.count() - 1)
+	var against = Rows.create(0)
+	for row in counted 'anchor'
+		if sameCommit(row.commit, b: last.instructions.basis) and against.isEmpty() then against.push(row.clone())
+	end 'anchor'
+	against.push(last.clone())
+	return against
+end 'countedAgainst'
 
 // checkTables fails when the text cannot take the rows of its tables: one is missing, has a row that is not read, or names what no row
 // of the builds holds.

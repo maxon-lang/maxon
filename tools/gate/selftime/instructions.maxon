@@ -10,9 +10,9 @@ let instructionTarget = "--target=x64-linux"
 
 let instructionFallback = "per 1000 lines"
 
-// The previous compiler's count of its own build is already in the table. Multiplying the previous index by the ratio on
-// those very inputs keeps source growth out of each link, without having to keep a previous compiler. Only a compiler
-// refusal on the old sources takes the comparison per thousand lines.
+// The earlier compiler's count of its own build is already in the table. Multiplying its index by the ratio on
+// those very inputs keeps source growth out of the index, without having to keep that compiler. Only a compiler
+// refusal of the sources of every row to compare with (countedAgainst) takes the comparison per thousand lines.
 function instructionLink(raw Count, lines Count, previous Row, onPrevious Option with Count) returns InstructionCount throws sys.Failure
 	let before = previous.instructions.clone()
 	if raw == 0 or before.raw == 0 or before.index <= 0.0 then throw sys.fail("no instruction count to compare")
@@ -66,12 +66,15 @@ function countInstructions(root String, tree String, work String, options Option
 	if not own.isSome() then throw sys.fail("the Linux compiler refused its own tree")
 	let raw = own.unwrap()
 	let text = try sys.readText(try sys.absolute(root, path: options.table))
-	let prior = try previousInstructions(text, record: record, control: options.control)
-	if not prior.isSome() then return InstructionCount.make(raw, index: 100.0, basis: "")
-	let previous = prior.unwrap()
-	var compared = Option.some(raw)
-	if not sameCommit(record.commit, b: previous.commit) then compared = try countedInput(root, tree: root, work: work, revision: previous.commit, spelling: spelling)
-	return try instructionLink(raw, lines: compiledLines(record.lines, library: record.library), previous: previous, onPrevious: compared)
+	let against = try countedAgainst(text, record: record, control: options.control)
+	if against.isEmpty() then return InstructionCount.make(raw, index: 100.0, basis: "")
+	let lines = compiledLines(record.lines, library: record.library)
+	for previous in against 'against'
+		var compared = Option.some(raw)
+		if not sameCommit(record.commit, b: previous.commit) then compared = try countedInput(root, tree: root, work: work, revision: previous.commit, spelling: spelling)
+		if compared.isSome() then return try instructionLink(raw, lines: lines, previous: previous, onPrevious: compared)
+	end 'against'
+	return try instructionLink(raw, lines: lines, previous: against.get(against.count() - 1), onPrevious: Option.none)
 end 'countInstructions'
 
 function noteInstructions(root String, tree String, work String, options Options, mutates record Record)

@@ -1021,9 +1021,12 @@ no system settings. A missing tool, a counter that ran for only part of the buil
 `—` in the cell and one reason in Stage. The native timings stand. Older rows without the column still supply their other figures.
 
 The index starts at 100. To separate a change in compiler work from growth of the sources, the new Linux compiler also builds
-the sources of the last quiet row with a count on this host. That row already gives the old compiler's count on those sources.
-The gate multiplies the old index by the new count on that tree divided by the old count, and names the input commit in the cell.
-If the new compiler refuses that tree, the cell says `per 1000 lines` and the ratio uses each compiler's count per thousand
+the sources of an earlier quiet row with a count on this host. That row already gives the old compiler's count on those sources.
+The gate multiplies that row's index by the new count on that tree divided by the old count, and names the input commit in the cell.
+The earlier row is the one that the last quiet row was compared with, so rows in turn are compared with one row and the noise of
+a count (some tenths of a percent between two counts of one compiler on one tree) does not add up from row to row. If the new
+compiler refuses that tree, it builds the sources of the last quiet row, which the rows after it are then compared with. If it
+refuses those too, the cell says `per 1000 lines` and the ratio uses each compiler's count per thousand
 lines of its own build. A control compares against its own commit's count. The index can miss time spent waiting for memory
 or a change in how much work runs in parallel. The landing's 20% wall-time check is unchanged.
 
