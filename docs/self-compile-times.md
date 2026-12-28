@@ -2087,6 +2087,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-28 05:32:35 | c5d888c6 | Two cases of the CPU profile on macOS keep the thread and the processor whose words they read | 529449 | 9356 | 9747 | 9243 | 26141120 | 2002.9 | 2107.4 | eric-pc x64-windows | Lint +1.2% since 70e37967, Instructions +3.29% since 693b1a0b | 5251 | 122415 | 2.7 | 1.4 | 0.5 | 30596 | — | 262142616915 (index 97.289305, a121cc42) |
 | 2026-12-28 05:52:56 | 4365508e | The tests of the runtime of a corpus run compile on the run's one runtime, not on one of their own each | 529543 | 9698 | 9369 | 9177 | 26143296 | 2003.4 | 2106.3 | eric-pc x64-windows | Lint +3.1%, Instructions +3.30% since 693b1a0b | 5280 | 122415 | 0.5 | 1.0 | 0.4 | 31174 | — | 262232683912 (index 97.305736, a121cc42) |
 | 2026-12-28 06:02:48 | e0fce83a | A timed futex wait of the model reads its word again after a signal that no handler takes, and a sleep has its timer's slack | 529576 | 10258 | 10916 | 10140 | 26144384 | 2000.8 | 2106.3 | eric-pc x64-windows | Lint +3.2% since 4365508e, Instructions +3.38% since 693b1a0b | 5426 | 122415 | 11.1 | 3.9 | 0.3 | 31212 | — | 262255986102 (index 97.378834, a121cc42) |
+| 2026-12-28 06:13:35 | e15f4557 | The corpus compiles the library once and links every program that can share it | 529728 | 9631 | 9353 | 9158 | 26149056 | 2001.2 | 2105.1 | eric-pc x64-windows | Lint +2.1% since 4365508e, Instructions +3.40% since 693b1a0b | 5312 | 122415 | 0.6 | 1.2 | 0.0 | 30905 | — | 261845244275 (index 97.398458, a121cc42) |
 
 ## Accepted rises
 
@@ -3336,6 +3337,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-28 05:32:35 | c5d888c6 | eric-pc x64-windows | 6 | 50973760 | 11300.5 | 15921 | 1168.3 | 1.998 | 2.20 | 1.85 | — | 31670162 | 2.000 |
 | 2026-12-28 05:52:56 | 4365508e | eric-pc x64-windows | 6 | 50973760 | 11300.5 | 15281 | 1172.0 | 1.998 | 1.99 | 1.75 | — | 31670162 | 2.000 |
 | 2026-12-28 06:02:48 | e0fce83a | eric-pc x64-windows | 6 | 50973760 | 11300.5 | 15875 | 1172.7 | 1.998 | 1.89 | 1.77 | — | 31670162 | 2.000 |
+| 2026-12-28 06:13:35 | e15f4557 | eric-pc x64-windows | 6 | 50974115 | 11300.5 | 16328 | 1171.6 | 1.998 | 2.01 | 1.80 | — | 31670516 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
