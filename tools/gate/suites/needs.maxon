@@ -96,7 +96,8 @@ function taskShell() returns String throws sys.Failure
 	return "{system}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"
 end 'taskShell'
 
-let probeDeadlineMs = 15000 as WaitDeadlineMs
+// probeDeadlineMs guards against a probe that hangs alone: a program's first start on a cold machine takes tens of seconds.
+let probeDeadlineMs = 300000 as WaitDeadlineMs
 
 function probeProgram(root String, name String, args StringArray) throws sys.Failure
 	let out = try sys.ranWithin(root, env: sys.noEnvironment(), name: name, args: args, deadline: probeDeadlineMs)
@@ -124,6 +125,20 @@ function requireValgrind(root String, host Host, mutates notes StringArray) thro
 	if not out.succeeded then throw sys.fail("{memcheckVersion}: {out.endText()}\n{out.output}")
 end 'requireValgrind'
 
+// unready is why the need is not ready, with the command that mends it. A probe ended at its deadline shows a slow or hanging
+// program and never a missing one, so it names no command.
+function unready(need Need, host Host, error sys.Failure) returns String
+	let slow = match error 'error'
+		overran gives true
+		failed or
+		unstarted gives false
+	end 'error'
+	if slow then return "{error.text()}\nit is slow or hangs, which does not show that it is missing: run the gate again"
+	let command = need.remedy(host)
+	if command == "" then return error.text()
+	return "{error.text()}: run `{command}`"
+end 'unready'
+
 export type Missing
 	export let absent as Needs
 	let lines as StringArray
@@ -141,19 +156,17 @@ export type Missing
 			if need == Need.valgrind and absent.contains(Need.wsl) then continue 'needs'
 			try need.probe(root, host: host, notes: lines) otherwise (error) 'absent'
 				absent.push(need)
-				let why = error.text()
-				let command = need.remedy(host)
-				let fix = ": run `{command}`" if command != "" else ""
+				let why = unready(need, host: host, error: error)
 				if need == Need.linuxRecording 'recording'
-					lines.push("left to CI: Linux recording of any scoped specs: {why}{fix}")
+					lines.push("left to CI: Linux recording of any scoped specs: {why}")
 					continue 'needs'
 				end 'recording'
 				if need == Need.gh 'note'
-					lines.push("main's CI verdict unavailable: {why}{fix}")
+					lines.push("main's CI verdict unavailable: {why}")
 					continue 'needs'
 				end 'note'
 				refused = true
-				lines.push("{why}{fix}")
+				lines.push(why)
 			end 'absent'
 		end 'needs'
 		return Missing{absent: absent, lines: lines, refused: refused}
@@ -161,7 +174,7 @@ export type Missing
 
 	export function require() throws sys.Failure
 		if lines.count() == 0 then return
-		let report = "gate: missing prerequisites:\n  {lines.joined(separator: "\n  ")}"
+		let report = "gate: prerequisites not ready:\n  {lines.joined(separator: "\n  ")}"
 		if refused then throw sys.fail(report)
 		print("{report}\n")
 	end 'require'
