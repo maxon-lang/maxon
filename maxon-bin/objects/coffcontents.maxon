@@ -88,6 +88,15 @@ let coffRelocationSecrel = 11 as Count
 // The symbol of the slot by which the threads' data is found.
 let tlsIndexSymbol = "_tls_index"
 
+// The symbol of the image's first byte, which every linker defines.
+let imageBaseSymbol = "__ImageBase"
+
+// What the name of a word that holds a function's address starts with, before the function's own name.
+let importPointerPrefix = "__imp_"
+
+// The tables that a compiler writes for a linker that guards control flow (/guard:cf), which no code reads.
+let guardTableGroups = [".gfids", ".giats", ".gljmp", ".gehcont"]
+
 // The member's records are walked once each but where its headers name one table many times.
 let stepsPerMemberByte = 2 as Count
 
@@ -218,6 +227,7 @@ function sectionKindOf(name String, group String, characteristics Count) returns
 	// Thread-local storage is refused whatever its flags say.
 	if group == ".tls" or name.startsWith(".CRT$XL") or name.startsWith(".CRT$XD") then return SectionKind.threadLocal
 	if group.startsWith(".debug") or (characteristics and (coffSectionRemove or coffSectionInfo)) != 0 then return SectionKind.discarded
+	if guardTableGroups.contains(group) then return SectionKind.discarded
 	if name.startsWith(".CRT$XI") then return SectionKind.statusInitializers
 	if name.startsWith(".CRT$XC") then return SectionKind.initializers
 	if group == ".ctors" then return SectionKind.reversedInitializers
@@ -273,7 +283,7 @@ function readSections(file ByteArray, image target.FileSpan, header CoffHeader, 
 		end 'refusal'
 		let alignment = try coffAlignmentOf(section.characteristics, at: section.header.start)
 		let contents = try sectionContents(file, image: image, section: section, kind: kind, steps: steps)
-		parts.sections.push(ObjectSection.make(name.clone(), orderKey: name.clone(), kind: kind, alignment: alignment, size: section.rawBytes, contents: contents))
+		parts.sections.push(ObjectSection.make(name.clone(), family: group.clone(), orderKey: name.clone(), kind: kind, alignment: alignment, size: section.rawBytes, contents: contents))
 	end 'sections'
 end 'readSections'
 
@@ -348,9 +358,16 @@ end 'coffCommonAlignment'
 
 function undefinedBinding(record CoffSymbolRecord, name String) returns Bound
 	if name == tlsIndexSymbol then return Bound.refused(MemberRefusal.threadLocal(name.clone()))
-	if record.value == 0 then return Bound.bound(SymbolBinding.undefined)
+	if record.value == 0 then return Bound.bound(undefinedNamed(name))
 	return Bound.bound(SymbolBinding.common(record.value, alignment: coffCommonAlignment(record.value)))
 end 'undefinedBinding'
+
+// undefinedNamed is what an undefined name stands for by its spelling.
+function undefinedNamed(name String) returns SymbolBinding
+	if name == imageBaseSymbol then return SymbolBinding.imageStart
+	let to = try name.cutPrefix(importPointerPrefix) otherwise return SymbolBinding.undefined
+	return SymbolBinding.pointer(to.clone())
+end 'undefinedNamed'
 
 function bindingOf(file ByteArray, image target.FileSpan, header CoffHeader, record CoffSymbolRecord, name String, parts CoffParts) returns Bound throws target.FieldError
 	if record.class == coffClassWeakExternal then return try weakBinding(file, image: image, header: header, record: record, name: name, parts: parts)
@@ -425,7 +442,9 @@ function fallbackOf(binding SymbolBinding) returns Option with SymbolIndex
 		weak or
 		local or
 		common or
-		undefined gives Option.none
+		undefined or
+		pointer or
+		imageStart gives Option.none
 	end 'binding'
 end 'fallbackOf'
 
@@ -528,7 +547,9 @@ function linkLeaderOf(definition Definition, parts CoffParts) returns Option wit
 		local or
 		weakExternal or
 		common or
-		undefined gives Option.none
+		undefined or
+		pointer or
+		imageStart gives Option.none
 	end 'binding'
 end 'linkLeaderOf'
 
@@ -718,7 +739,9 @@ function sectionOf(binding SymbolBinding) returns Option with SectionIndex
 		local(at) then place = at.clone()
 		weakExternal or
 		common or
-		undefined then return Option.none
+		undefined or
+		pointer or
+		imageStart then return Option.none
 	end 'binding'
 	return match place 'place'
 		inSection(section, _) gives Option.some(section)

@@ -1,0 +1,367 @@
+// Where each piece of a part stands: its sections, common symbols, jumps and words in four segments, each of one protection.
+// All of it is known before the image gives the segments their places.
+
+// partMostBytes is the most memory that a part takes, its zeros included.
+let partMostBytes = 1073741824 as Count
+
+// The strictest alignment of a section: a segment starts at a page.
+let mostPartAlignment = 4096 as Count
+
+// A row of the system's unwind table: where the code starts and ends, and where its unwind data is.
+let unwindRowBytes = 12 as Count
+
+// What the pieces of a part may leave empty between them past one byte for each of its members' own.
+let partPaddingBytes = 1048576 as Count
+
+// A jump through a word of the part, jmp [rip + distance], and the room that it takes.
+let jumpOpcode = 0x25FF as Count
+
+let jumpOpcodeBytes = 2 as Count
+
+let jumpBytes = 6 as Count
+
+let jumpRoomBytes = 8 as Count
+
+let codeAlignment = 16 as Count
+
+// What stands between pieces of code: int3.
+let codePadding = 0xCC as Byte
+
+// PartSegment is a run of a part's memory of one protection once the part is open: code that runs, constants, constants that
+// the open writes addresses into first, and data.
+enum PartSegment
+	code
+	constants
+	relocatedConstants
+	data
+end 'PartSegment'
+
+// SegmentSize is how many bytes a segment holds, and how much memory it takes with the zeros past them.
+type SegmentSize
+	var held as Count
+	var size as Count
+
+	static function make(held Count, size Count) returns SegmentSize
+		return SegmentSize{held: held, size: size}
+	end 'make'
+end 'SegmentSize'
+
+// TableRange is a table of entries of one size in a segment.
+type TableRange
+	var at as Count
+	var count as Count
+
+	static function make(at Count, count Count) returns TableRange
+		return TableRange{at: at, count: count}
+	end 'make'
+end 'TableRange'
+
+// PieceOrder is where a section goes: its segment and its place among the kinds there.
+type PieceOrder
+	var segment as PartSegment
+	var rank as Count
+
+	static function make(segment PartSegment, rank Count) returns PieceOrder
+		return PieceOrder{segment: segment, rank: rank}
+	end 'make'
+end 'PieceOrder'
+
+typealias PieceOrders = table.IntMap with PieceOrder
+
+// PartLayout is a part whose pieces have their places. A section's is its segment's and its offset there, by its link number.
+type PartLayout
+	var reach as PartReach
+	// The sections of the part, segment after segment, each in its order there.
+	var order as table.Places
+	var pieces as PieceOrders
+	var offsets as table.IntMap with Count
+	// The offset in the data of each common symbol, in the reach's order.
+	var commons as table.Places
+	// The offset in the code of the jump of each word that is jumped through, by the place of the word.
+	var jumps as table.IntMap with Count
+	// The words of the dynamic libraries' names, in order: those of each of the system's libraries, then the type's own.
+	var slots as table.Places
+	// The offset of the word of each name, by its place in the reach, and of each name that the part itself defines.
+	var slotOffsets as table.IntMap with Count
+	var wordOffsets as table.Places
+	var rows as TableRange
+	var statusInitializers as TableRange
+	var initializers as TableRange
+	// These run from the last to the first.
+	var reversedInitializers as TableRange
+	var sizes as Array with SegmentSize
+	// The words that the open adds the image's base to.
+	var addresses as Count
+
+	static function of(consumes reach PartReach, consumes order table.Places, consumes pieces PieceOrders) returns PartLayout
+		return PartLayout{reach: reach, order: order, pieces: pieces, offsets: table.IntMap.new(), commons: table.Places.create(0), jumps: table.IntMap.new(), slots: table.Places.create(0), slotOffsets: table.IntMap.new(), wordOffsets: table.Places.create(0), rows: TableRange.make(0, count: 0), statusInitializers: TableRange.make(0, count: 0), initializers: TableRange.make(0, count: 0), reversedInitializers: TableRange.make(0, count: 0), sizes: Array.create(0), addresses: 0}
+	end 'of'
+
+	function sizeOf(segment PartSegment) returns borrowed SegmentSize
+		return table.itemAt(sizes, at: segment.ordinal as Count)
+	end 'sizeOf'
+
+	function segmentOf(section Count) returns PartSegment
+		return (try pieces.get(section) otherwise panic("objects: a section without a place")).segment
+	end 'segmentOf'
+
+	function offsetOf(section Count) returns Count
+		return try offsets.get(section) otherwise panic("objects: a section without an offset")
+	end 'offsetOf'
+end 'PartLayout'
+
+// SegmentCursor is a segment as it is laid.
+type SegmentCursor
+	var at as Count
+	// Where the bytes that are held end: past them are zeros alone.
+	var held as Count
+
+	static function start() returns SegmentCursor
+		return SegmentCursor{at: 0, held: 0}
+	end 'start'
+end 'SegmentCursor'
+
+// PartRoom is the memory and the empty bytes that a part may still take.
+type PartRoom
+	var memory as Count
+	var padding as Count
+
+	static function forFiles(bytes Count) returns PartRoom
+		return PartRoom{memory: partMostBytes, padding: target.sum(bytes, b: partPaddingBytes)}
+	end 'forFiles'
+
+	// place gives a piece the next aligned place of a segment, none where the part has no more room for it.
+	function place(mutates self, cursor SegmentCursor, alignment Count, size Count) returns Option with Count
+		let at = target.alignUp(cursor.at, alignment: alignment)
+		let gap = try at - cursor.at otherwise panic("objects: a place before its segment's end")
+		if gap > padding or size > memory then return Option.none
+		padding = padding - gap
+		memory = try memory - size - gap otherwise return Option.none
+		return Option.some(at)
+	end 'place'
+end 'PartRoom'
+
+function laidPart(consumes reach PartReach) returns PartLayout throws PartRefusal
+	let addressed = addressedFamilies(reach)
+	var pieces = table.IntMap.new() as PieceOrders
+	for section in reach.sections 'pieces'
+		pieces.insert(section, value: pieceOrder(reach.sectionAt(section), addressed: addressed))
+	end 'pieces'
+	let order = sectionsInOrder(reach, pieces: pieces)
+	var layout = PartLayout.of(reach, order: order, pieces: pieces)
+	var cursors = Array.create(0) as Array with SegmentCursor
+	for _ in PartSegment.allCases 'cursors'
+		cursors.push(SegmentCursor.start())
+	end 'cursors'
+	var room = PartRoom.forFiles(memberBytes(layout.reach.selection))
+	for section in layout.order.clone() 'sections'
+		try laySection(layout, section: section, cursors: cursors, room: room)
+	end 'sections'
+	try layCommons(layout, cursors: cursors, room: room)
+	try layJumps(layout, cursors: cursors, room: room)
+	try layWords(layout, cursors: cursors, room: room)
+	for cursor in cursors 'sizes'
+		layout.sizes.push(SegmentSize.make(cursor.held, size: cursor.at))
+	end 'sizes'
+	return layout
+end 'laidPart'
+
+// memberBytes is how long the members taken are together.
+function memberBytes(selection PartSelection) returns Count
+	var total = 0 as Count
+	for member in selection.members 'members'
+		total = target.sum(total, b: table.itemAt(table.itemAt(selection.request.archives, at: member.archive).archive.members, at: member.at).span.length)
+	end 'members'
+	return total
+end 'memberBytes'
+
+// isRunTimeAddress is whether a relocation of a section writes an address that is known only where the image runs.
+function isRunTimeAddress(reach PartReach, section Count, relocation Relocation) returns bool
+	return isAbsolute(relocation.kind) and not isFixed(knownTarget(reach, m: table.itemAt(reach.selection.names.memberOf, at: section), symbol: relocation.symbol as Count))
+end 'isRunTimeAddress'
+
+// isFixed is whether a target is one address wherever the image runs.
+function isFixed(leads LinkTarget) returns bool
+	return match leads 'leads'
+		absolute gives true
+		section or
+		common or
+		imageStart or
+		imported or
+		importedWord or
+		word gives false
+		missing gives panic("objects: a missing name in a part that is laid")
+	end 'leads'
+end 'isFixed'
+
+// addressedFamilies are the families of constants of which a section holds an address: they stay side by side, so every
+// section of one goes to the constants that the open writes.
+function addressedFamilies(reach PartReach) returns table.StringMap with bool
+	var families = table.StringMap.new() as table.StringMap with bool
+	for section in reach.sections 'sections'
+		let held = reach.sectionAt(section)
+		if families.has(held.family) then continue 'sections'
+		for relocation in held.relocations 'relocations'
+			if not isRunTimeAddress(reach, section: section, relocation: relocation) then continue 'relocations'
+			families.insert(held.family.clone(), value: true)
+			break 'relocations'
+		end 'relocations'
+	end 'sections'
+	return families
+end 'addressedFamilies'
+
+function pieceOrder(section ObjectSection, addressed table.StringMap with bool) returns PieceOrder
+	let constants = PartSegment.relocatedConstants if addressed.has(section.family) else PartSegment.constants
+	return match section.kind 'kind'
+		code gives PieceOrder.make(PartSegment.code, rank: 0)
+		unwindRows gives PieceOrder.make(PartSegment.constants, rank: 0)
+		statusInitializers gives PieceOrder.make(PartSegment.relocatedConstants, rank: 0)
+		initializers gives PieceOrder.make(PartSegment.relocatedConstants, rank: 1)
+		reversedInitializers gives PieceOrder.make(PartSegment.relocatedConstants, rank: 2)
+		constants gives PieceOrder.make(constants, rank: 3)
+		unwindData gives PieceOrder.make(constants, rank: 4)
+		data gives PieceOrder.make(PartSegment.data, rank: 0)
+		// Zeros come last, so that no byte of theirs is held.
+		zero gives PieceOrder.make(PartSegment.data, rank: 1)
+		threadLocal or
+		discarded or
+		directives gives panic("objects: a section of {section.name} in a part")
+	end 'kind'
+end 'pieceOrder'
+
+function sectionsInOrder(reach PartReach, pieces PieceOrders) returns table.Places
+	var order = reach.sections.clone()
+	order.sortBy(function(a Count, b Count) gives sectionOrdering(reach, pieces: pieces, a: a, b: b))
+	return order
+end 'sectionsInOrder'
+
+// sectionOrdering orders the sections of a part by segment, kind, family and key, and then as their members were taken.
+function sectionOrdering(reach PartReach, pieces PieceOrders, a Count, b Count) returns Ordering
+	let first = try pieces.get(a) otherwise panic("objects: a section without a place")
+	let second = try pieces.get(b) otherwise panic("objects: a section without a place")
+	let kinds = table.countOrderAfter(table.countOrder(first.segment.ordinal as Count, b: second.segment.ordinal as Count), a: first.rank, b: second.rank)
+	if kinds != Ordering.equalTo then return kinds
+	let families = reach.sectionAt(a).family.compare(reach.sectionAt(b).family)
+	if families != Ordering.equalTo then return families
+	return table.countOrderAfter(reach.sectionAt(a).orderKey.compare(reach.sectionAt(b).orderKey), a: a, b: b)
+end 'sectionOrdering'
+
+function laySection(mutates layout PartLayout, section Count, mutates cursors Array with SegmentCursor, mutates room PartRoom) throws PartRefusal
+	let held = layout.reach.sectionAt(section).clone()
+	let segment = layout.segmentOf(section).ordinal as Count
+	// A table's sections follow one another without a gap, whatever each asks.
+	let entry = tableEntryBytes(held.kind)
+	let alignment = fieldAlignment(held.kind) if entry.isSome() else held.alignment
+	let cursor = table.itemAt(cursors, at: segment).clone()
+	let given = room.place(cursor, alignment: alignment, size: held.size)
+	if not given.isSome() then throw layout.reach.memberFault(section, why: PartFault.tooLarge)
+	let at = given.unwrap()
+	layout.offsets.insert(section, value: at)
+	let finish = target.sum(at, b: held.size)
+	(try cursors.get(segment) otherwise panic("objects: a segment past the last")).at = finish
+	if held.contents.isSome() then (try cursors.get(segment) otherwise panic("objects: a segment past the last")).held = finish
+	if entry.isSome() then countEntries(layout, kind: held.kind, at: at, count: try held.size / entry.unwrap() otherwise panic("objects: a table of entries of no size"))
+	for relocation in held.relocations 'relocations'
+		if isRunTimeAddress(layout.reach, section: section, relocation: relocation) then layout.addresses = table.successor(layout.addresses)
+	end 'relocations'
+end 'laySection'
+
+// fieldAlignment is what the fields of a table that the system or the open reads are aligned to.
+function fieldAlignment(kind SectionKind) returns Count
+	return target.u32FieldBytes as Count if kind == SectionKind.unwindRows else ast.wordBytes
+end 'fieldAlignment'
+
+function countEntries(mutates layout PartLayout, kind SectionKind, at Count, count Count)
+	match kind 'kind'
+		unwindRows then layout.rows = extended(layout.rows, at: at, count: count)
+		statusInitializers then layout.statusInitializers = extended(layout.statusInitializers, at: at, count: count)
+		initializers then layout.initializers = extended(layout.initializers, at: at, count: count)
+		reversedInitializers then layout.reversedInitializers = extended(layout.reversedInitializers, at: at, count: count)
+		code or
+		constants or
+		data or
+		zero or
+		unwindData or
+		threadLocal or
+		discarded or
+		directives then panic("objects: a table of no kind that has one")
+	end 'kind'
+end 'countEntries'
+
+function extended(range TableRange, at Count, count Count) returns TableRange
+	return TableRange.make(at if range.count == 0 else range.at, count: target.sum(range.count, b: count))
+end 'extended'
+
+function layCommons(mutates layout PartLayout, mutates cursors Array with SegmentCursor, mutates room PartRoom) throws PartRefusal
+	let data = PartSegment.data.ordinal as Count
+	for name in layout.reach.commons 'commons'
+		let common = commonHomeOf(layout.reach.selection.names.at(name).home)
+		let place = memberPlaceOf(layout.reach.selection.request.archives, member: table.itemAt(layout.reach.selection.members, at: common.member))
+		if common.alignment > mostPartAlignment then throw PartRefusal.member(place, why: PartFault.alignment(layout.reach.selection.names.at(name).text.clone(), bytes: common.alignment))
+		let given = room.place(table.itemAt(cursors, at: data).clone(), alignment: common.alignment, size: common.size)
+		if not given.isSome() then throw PartRefusal.member(place, why: PartFault.tooLarge)
+		let at = given.unwrap()
+		layout.commons.push(at)
+		(try cursors.get(data) otherwise panic("objects: a segment past the last")).at = target.sum(at, b: common.size)
+	end 'commons'
+end 'layCommons'
+
+function commonHomeOf(home NameHome) returns CommonHome
+	match home 'home'
+		common(symbols) then return symbols.clone()
+		nowhere or
+		strong or
+		weak then panic("objects: a common symbol that something else defines")
+	end 'home'
+end 'commonHomeOf'
+
+// layPiece gives a piece of the link's own its place in a segment whose bytes are all held.
+function layPiece(segment PartSegment, alignment Count, size Count, mutates cursors Array with SegmentCursor, mutates room PartRoom) returns Count throws PartRefusal
+	let place = segment.ordinal as Count
+	let given = room.place(table.itemAt(cursors, at: place).clone(), alignment: alignment, size: size)
+	if not given.isSome() then throw PartRefusal.tooLarge
+	let at = given.unwrap()
+	let finish = target.sum(at, b: size)
+	(try cursors.get(place) otherwise panic("objects: a segment past the last")).at = finish
+	(try cursors.get(place) otherwise panic("objects: a segment past the last")).held = finish
+	return at
+end 'layPiece'
+
+function layJumps(mutates layout PartLayout, mutates cursors Array with SegmentCursor, mutates room PartRoom) throws PartRefusal
+	var alignment = codeAlignment
+	for slot in 0 upto layout.reach.slots.count() 'slots'
+		if not layout.reach.slots.get(slot).called then continue 'slots'
+		layout.jumps.insert(slot, value: try layPiece(PartSegment.code, alignment: alignment, size: jumpRoomBytes, cursors: cursors, room: room))
+		alignment = jumpRoomBytes
+	end 'slots'
+end 'layJumps'
+
+// slotOrdering orders the words of dynamic libraries' names by library, the type's own after the system's, and by name.
+function slotOrdering(slots ImportSlots, a Count, b Count) returns Ordering
+	let first = table.itemAt(slots, at: a)
+	let second = table.itemAt(slots, at: b)
+	if first.library.isSome() != second.library.isSome() then return Ordering.lessThan if first.library.isSome() else Ordering.greaterThan
+	if first.library.isSome() 'system'
+		let libraries = table.countOrder(first.library.clone().unwrap(), b: second.library.clone().unwrap())
+		if libraries != Ordering.equalTo then return libraries
+	end 'system'
+	return first.name.compare(second.name)
+end 'slotOrdering'
+
+function slotsInOrder(slots ImportSlots) returns table.Places
+	var order = table.placesUpTo(slots.count())
+	order.sortBy(function(a Count, b Count) gives slotOrdering(slots, a: a, b: b))
+	return order
+end 'slotsInOrder'
+
+function layWords(mutates layout PartLayout, mutates cursors Array with SegmentCursor, mutates room PartRoom) throws PartRefusal
+	let slots = slotsInOrder(layout.reach.slots)
+	for slot in slots 'slots'
+		layout.slotOffsets.insert(slot, value: try layPiece(PartSegment.relocatedConstants, alignment: ast.wordBytes, size: ast.wordBytes, cursors: cursors, room: room))
+	end 'slots'
+	layout.slots = slots
+	for name in layout.reach.words 'words'
+		layout.wordOffsets.push(try layPiece(PartSegment.relocatedConstants, alignment: ast.wordBytes, size: ast.wordBytes, cursors: cursors, room: room))
+		if not isFixed(knownThroughWord(layout.reach, name: name)) then layout.addresses = table.successor(layout.addresses)
+	end 'words'
+end 'layWords'

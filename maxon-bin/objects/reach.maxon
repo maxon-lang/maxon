@@ -1,0 +1,589 @@
+// What of the members taken is in the part: the sections that belong to no group, those that hold the declared functions and
+// what directives include, and every section that one of these refers to. A name is missing only where one of them wants it.
+
+// mostMissingListed is how many names that nobody has a refusal lists, and how many members that are not read.
+let mostMissingListed = 20 as Count
+
+// LinkTarget is what a reference leads to.
+union LinkTarget
+	// A place in a section, by the section's link number.
+	section(number Count, at Count)
+	absolute(value Count)
+	common(name Count)
+	imageStart
+	// A name of a dynamic library: its code, by a jump of the part's own, or the word that holds its address.
+	imported(name Count)
+	importedWord(name Count)
+	// The word that holds the address of a name that the link itself places.
+	word(name Count)
+	missing(name Count)
+end 'LinkTarget'
+
+// ResolveStep is a name's target, or the name that stands for it.
+union ResolveStep
+	ends(target LinkTarget)
+	goes(name Count)
+end 'ResolveStep'
+
+// ImportSlot is a word that the open of the type fills with the address of a name of a dynamic library: the place of the
+// library among the system's, none for one of the type's own, and whether the part jumps through the word.
+type ImportSlot
+	var name as String
+	var library as Option with Count
+	var called as bool
+
+	static function make(consumes name String, consumes library Option with Count) returns ImportSlot
+		return ImportSlot{name: name, library: library, called: false}
+	end 'make'
+end 'ImportSlot'
+
+typealias ImportSlots = Array with ImportSlot
+
+typealias KnownTargets = Array with Option with LinkTarget
+
+// PartReach is the sections, common symbols and words that a part holds, each in the order it was reached.
+type PartReach
+	var selection as PartSelection
+	var targets as KnownTargets
+	var live as Array with bool
+	var sections as table.Places
+	var commons as table.Places
+	var commonAt as table.IntMap with Count
+	var slots as ImportSlots
+	var slotAt as table.IntMap with Count
+	var words as table.Places
+	var wordAt as table.IntMap with Count
+	// The names that nobody has, no more than are listed, and how many there are.
+	var missing as MissingNames
+	var missingCount as Count
+	var missed as table.IntMap with bool
+
+	static function of(consumes selection PartSelection) returns PartReach
+		var targets = KnownTargets.create(0)
+		for _ in 0 upto selection.names.names.count() 'names'
+			targets.push(Option.none)
+		end 'names'
+		var live = Array.create(0) as Array with bool
+		live.resize(selection.names.memberOf.count())
+		return PartReach{selection: selection, targets: targets, live: live, sections: table.Places.create(0), commons: table.Places.create(0), commonAt: table.IntMap.new(), slots: ImportSlots.create(0), slotAt: table.IntMap.new(), words: table.Places.create(0), wordAt: table.IntMap.new(), missing: MissingNames.create(0), missingCount: 0, missed: table.IntMap.new()}
+	end 'of'
+
+	function markSection(mutates self, number Count)
+		if table.itemAt(live, at: number) then return
+		table.setItemAt(live, at: number, value: true)
+		sections.push(number)
+	end 'markSection'
+
+	function markCommon(mutates self, name Count)
+		if commonAt.has(name) then return
+		commonAt.insert(name, value: commons.count())
+		commons.push(name)
+	end 'markCommon'
+
+	function markSlot(mutates self, name Count, called bool)
+		if not slotAt.has(name) 'fresh'
+			slotAt.insert(name, value: slots.count())
+			let text = selection.names.at(name).text.clone()
+			let listed = selection.request.system.placeOf(text)
+			var library = Option.none as Option with Count
+			if listed.isSome() then library = Option.some(listed.unwrap().library)
+			slots.push(ImportSlot.make(text, library: library))
+		end 'fresh'
+		if not called then return
+		let at = try slotAt.get(name) otherwise panic("objects: a slot that the map does not give")
+		(try slots.get(at) otherwise panic("objects: a slot past the last")).called = true
+	end 'markSlot'
+
+	function memberHolding(section Count) returns borrowed LinkMember
+		return table.itemAt(selection.members, at: table.itemAt(selection.names.memberOf, at: section))
+	end 'memberHolding'
+
+	function sectionAt(number Count) returns borrowed ObjectSection
+		let member = self.memberHolding(number)
+		return table.itemAt(member.model.sections, at: try number - member.firstSection otherwise panic("objects: a section before its member's first"))
+	end 'sectionAt'
+
+	function memberFault(section Count, consumes why PartFault) returns PartRefusal
+		return PartRefusal.member(memberPlaceOf(selection.request.archives, member: self.memberHolding(section)), why: why)
+	end 'memberFault'
+
+	// known is the target of a name that was resolved.
+	function known(name Count) returns borrowed LinkTarget
+		return match table.itemAt(targets, at: name) 'answered'
+			some(target) gives target
+			none gives panic("objects: a name that was never resolved")
+		end 'answered'
+	end 'known'
+end 'PartReach'
+
+// reachedPart follows the references from what a part keeps for its own sake.
+function reachedPart(consumes selection PartSelection) returns PartReach throws PartRefusal
+	var reach = PartReach.of(selection)
+	for name in reach.selection.functions.clone() 'functions'
+		let found = try declaredTarget(reach, name: name)
+		if found.isSome() then reach.markSection(found.unwrap())
+	end 'functions'
+	for asked in reach.selection.names.included.clone() 'included'
+		let target = try targetOf(reach, name: table.pairValue(asked))
+		if isPlaceable(reach, target: target) then try reachTarget(reach, target: target, by: Option.some(table.pairFirst(asked)))
+	end 'included'
+	markKept(reach)
+	var next = 0 as Count
+	while next < reach.sections.count() 'sections'
+		let section = table.itemAt(reach.sections, at: next)
+		next = table.successor(next)
+		try followSection(reach, section: section)
+	end 'sections'
+	if reach.missingCount > 0 then throw missingRefusal(reach)
+	return reach
+end 'reachedPart'
+
+function missingRefusal(reach PartReach) returns PartRefusal
+	var unread = UnreadMembers.create(0)
+	var count = 0 as Count
+	for held in reach.selection.request.archives 'archives'
+		for i in 0 upto held.archive.memberCount() 'members'
+			let why = held.archive.whyUnread(i)
+			if not why.isSome() then continue 'members'
+			count = table.successor(count)
+			if unread.count() < mostMissingListed then unread.push(UnreadMember.make(MemberPlace.make(held.name.clone(), member: held.archive.memberName(i)), why: why.unwrap()))
+		end 'members'
+	end 'archives'
+	return PartRefusal.missing(reach.missing.clone(), count: reach.missingCount, unread: unread, unreadCount: count)
+end 'missingRefusal'
+
+// isPlaceable is whether a name that a directive includes leads to what an image holds.
+function isPlaceable(reach PartReach, target LinkTarget) returns bool
+	return match target 'target'
+		section(number, _) gives isCarried(reach.sectionAt(number).kind)
+		absolute or
+		common or
+		imageStart or
+		imported or
+		importedWord or
+		word or
+		missing gives true
+	end 'target'
+end 'isPlaceable'
+
+// isCarried is whether a section of a kind is ever in an image.
+function isCarried(kind SectionKind) returns bool
+	return match kind 'kind'
+		discarded or
+		directives gives false
+		code or
+		constants or
+		data or
+		zero or
+		unwindRows or
+		unwindData or
+		statusInitializers or
+		initializers or
+		reversedInitializers or
+		threadLocal gives true
+	end 'kind'
+end 'isCarried'
+
+function markKept(mutates reach PartReach)
+	for m in 0 upto reach.selection.members.count() 'members'
+		let first = table.itemAt(reach.selection.members, at: m).firstSection
+		for i in 0 upto table.itemAt(reach.selection.members, at: m).model.sections.count() 'sections'
+			let member = table.itemAt(reach.selection.members, at: m)
+			if not table.itemAt(member.grouped, at: i) and isCarried(table.itemAt(member.model.sections, at: i).kind) then reach.markSection(target.sum(first, b: i))
+		end 'sections'
+	end 'members'
+end 'markKept'
+
+// declaredTarget is the section that holds a declared function, none where the function is left to the type's dynamic
+// libraries. What the support archive or the system has under its name is no function of the type's archives.
+function declaredTarget(mutates reach PartReach, name Count) returns Option with Count throws PartRefusal
+	let text = reach.selection.names.at(name).text.clone()
+	match try targetOf(reach, name: name) 'target'
+		section(number, _) then return try declaredSection(reach, name: name, section: number)
+		imported or
+		missing then break
+		absolute or
+		common or
+		imageStart or
+		importedWord or
+		word then throw PartRefusal.notCode(text)
+	end 'target'
+	if not reach.selection.request.opensLibraries then noteMissing(reach, name: name, by: Option.none)
+	return Option.none
+end 'declaredTarget'
+
+function declaredSection(mutates reach PartReach, name Count, section Count) returns Option with Count throws PartRefusal
+	if reach.memberHolding(section).archive == reach.selection.request.supportPlace() 'support'
+		if not reach.selection.request.opensLibraries then noteMissing(reach, name: name, by: Option.none)
+		return Option.none
+	end 'support'
+	if reach.sectionAt(section).kind != SectionKind.code then throw PartRefusal.notCode(reach.selection.names.at(name).text.clone())
+	return Option.some(section)
+end 'declaredSection'
+
+// targetOf resolves a name, and keeps the answer for every name on the way to it.
+function targetOf(mutates reach PartReach, name Count) returns LinkTarget throws PartRefusal
+	var walked = table.Places.create(0)
+	var met = table.IntMap.new() as table.IntMap with bool
+	var at = name
+	while true 'walk'
+		let answered = table.itemAt(reach.targets, at: at).clone()
+		if answered.isSome() then return kept(reach, names: walked, target: answered.unwrap())
+		if met.has(at) then throw PartRefusal.fallbackCycle(reach.selection.names.at(at).text.clone())
+		met.insert(at, value: true)
+		walked.push(at)
+		match stepFrom(reach.selection, name: at) 'step'
+			ends(target) then return kept(reach, names: walked, target: target.clone())
+			goes(to) then at = to
+		end 'step'
+	end 'walk'
+end 'targetOf'
+
+function kept(mutates reach PartReach, names table.Places, consumes target LinkTarget) returns LinkTarget
+	for name in names 'names'
+		table.setItemAt(reach.targets, at: name, value: Option.some(target.clone()))
+	end 'names'
+	return target
+end 'kept'
+
+function stepFrom(selection PartSelection, name Count) returns ResolveStep
+	let asked = selection.names.at(name)
+	let system = selection.request.system.has(asked.text)
+	let home = homeSymbol(asked.home)
+	if home.isSome() then return ResolveStep.ends(targetOfSymbol(selection, symbol: home.unwrap()))
+	match asked.home 'home'
+		common then return ResolveStep.ends(LinkTarget.common(name))
+		nowhere or
+		strong or
+		weak then break
+	end 'home'
+	if asked.fallback.isSome() 'weak'
+		if system and asked.searched and not asked.aliased then return ResolveStep.ends(LinkTarget.imported(name))
+		return stepToSymbol(selection, symbol: asked.fallback.clone().unwrap())
+	end 'weak'
+	if asked.pointerTo.isSome() 'pointer'
+		let to = asked.pointerTo.clone().unwrap()
+		return ResolveStep.ends(LinkTarget.importedWord(to) if selection.request.system.has(selection.names.at(to).text) else LinkTarget.word(to))
+	end 'pointer'
+	if system then return ResolveStep.ends(LinkTarget.imported(name))
+	if asked.alternate.isSome() 'alternate'
+		// What stands for a name is a name that something has, and none that another stands for.
+		let said = table.pairValue(asked.alternate.clone().unwrap())
+		let other = selection.names.at(said)
+		if other.isDefined() or other.fallback.isSome() or selection.request.system.has(other.text) then return ResolveStep.goes(said)
+	end 'alternate'
+	return ResolveStep.ends(LinkTarget.imported(name) if selection.request.opensLibraries else LinkTarget.missing(name))
+end 'stepFrom'
+
+// stepToSymbol is where a symbol of a member leads, by its name where the link sees it.
+function stepToSymbol(selection PartSelection, symbol Count) returns ResolveStep
+	let member = table.itemAt(selection.members, at: table.pairFirst(symbol))
+	return match symbolAt(selection.members, pair: symbol).binding 'binding'
+		local or
+		imageStart gives ResolveStep.ends(targetOfSymbol(selection, symbol: symbol))
+		strong or
+		weak or
+		weakExternal or
+		common or
+		undefined or
+		pointer gives ResolveStep.goes(table.itemAt(member.names, at: table.pairValue(symbol)))
+	end 'binding'
+end 'stepToSymbol'
+
+// targetOfSymbol is where a symbol that its own member places stands.
+function targetOfSymbol(selection PartSelection, symbol Count) returns LinkTarget
+	let first = table.itemAt(selection.members, at: table.pairFirst(symbol)).firstSection
+	return match symbolAt(selection.members, pair: symbol).binding 'binding'
+		strong(place) gives targetOfPlace(place, firstSection: first)
+		weak(place) gives targetOfPlace(place, firstSection: first)
+		local(place) gives targetOfPlace(place, firstSection: first)
+		imageStart gives LinkTarget.imageStart
+		weakExternal or
+		common or
+		undefined or
+		pointer gives panic("objects: the place of a symbol that its member does not place")
+	end 'binding'
+end 'targetOfSymbol'
+
+function targetOfPlace(place SymbolPlace, firstSection Count) returns LinkTarget
+	return match place 'place'
+		inSection(section, at) gives LinkTarget.section(target.sum(firstSection, b: section as Count), at: at as Count)
+		absolute(value) gives LinkTarget.absolute(value)
+	end 'place'
+end 'targetOfPlace'
+
+// referenceTarget is where the symbol of a relocation of a member leads.
+function referenceTarget(mutates reach PartReach, m Count, symbol Count) returns LinkTarget throws PartRefusal
+	match stepToSymbol(reach.selection, symbol: table.pairKey(m, value: symbol)) 'step'
+		ends(target) then return target.clone()
+		goes(name) then return try nameTarget(reach, name: name)
+	end 'step'
+end 'referenceTarget'
+
+// nameTarget is what a name leads to. The word of a name that the link does not place is a dynamic library's, or the name is
+// missing.
+function nameTarget(mutates reach PartReach, name Count) returns LinkTarget throws PartRefusal
+	let target = try targetOf(reach, name: name)
+	match target 'target'
+		word(to) then return wordTarget(to, pointed: try targetOf(reach, name: to))
+		section or
+		absolute or
+		common or
+		imageStart or
+		imported or
+		importedWord or
+		missing then return target.clone()
+	end 'target'
+end 'nameTarget'
+
+function wordTarget(name Count, pointed LinkTarget) returns LinkTarget
+	return match pointed 'pointed'
+		imported(to) gives LinkTarget.importedWord(to)
+		missing(to) gives LinkTarget.missing(to)
+		section or
+		absolute or
+		common or
+		imageStart or
+		importedWord or
+		word gives LinkTarget.word(name)
+	end 'pointed'
+end 'wordTarget'
+
+// knownTarget is referenceTarget of a reference that was followed.
+function knownTarget(reach PartReach, m Count, symbol Count) returns LinkTarget
+	match stepToSymbol(reach.selection, symbol: table.pairKey(m, value: symbol)) 'step'
+		ends(target) then return target.clone()
+		goes(name) then return knownThroughWord(reach, name: name)
+	end 'step'
+end 'knownTarget'
+
+function knownThroughWord(reach PartReach, name Count) returns LinkTarget
+	let target = reach.known(name)
+	return match target 'target'
+		word(to) gives wordTarget(to, pointed: reach.known(to))
+		section or
+		absolute or
+		common or
+		imageStart or
+		imported or
+		importedWord or
+		missing gives target.clone()
+	end 'target'
+end 'knownThroughWord'
+
+// followSection reaches what a section refers to, and the sections that live with it.
+function followSection(mutates reach PartReach, section Count) throws PartRefusal
+	let m = table.itemAt(reach.selection.names.memberOf, at: section)
+	let first = reach.memberHolding(section).firstSection
+	let own = try section - first otherwise panic("objects: a section before its member's first")
+	try checkShape(reach, section: section)
+	var children = table.Places.create(0)
+	for i in reach.memberHolding(section).children.rowStart(own) upto reach.memberHolding(section).children.rowEnd(own) 'children'
+		children.push(reach.memberHolding(section).children.entryAt(i))
+	end 'children'
+	for child in children 'marked'
+		let number = target.sum(first, b: child)
+		if isCarried(reach.sectionAt(number).kind) then reach.markSection(number)
+	end 'marked'
+	for i in 0 upto reach.sectionAt(section).relocations.count() 'relocations'
+		let relocation = table.itemAt(reach.sectionAt(section).relocations, at: i).clone()
+		let leads = try referenceTarget(reach, m: m, symbol: relocation.symbol as Count)
+		try checkReference(reach, section: section, relocation: relocation, leads: leads)
+		try reachTarget(reach, target: leads, by: Option.some(m))
+	end 'relocations'
+end 'followSection'
+
+// reachTarget puts what a reference leads to in the part. The word of a name leads on to what the name is.
+function reachTarget(mutates reach PartReach, target LinkTarget, by Option with Count) throws PartRefusal
+	var leads = target.clone()
+	var word = wordOf(leads)
+	while word.isSome() 'words'
+		let name = word.clone().unwrap()
+		if reach.wordAt.has(name) then return
+		reach.wordAt.insert(name, value: reach.words.count())
+		reach.words.push(name)
+		leads = try nameTarget(reach, name: name)
+		word = wordOf(leads)
+	end 'words'
+	match leads 'leads'
+		section(number, _) then reach.markSection(number)
+		common(name) then reach.markCommon(name)
+		imported(name) then reach.markSlot(name, called: true)
+		importedWord(name) then reach.markSlot(name, called: false)
+		missing(name) then noteMissing(reach, name: name, by: by)
+		absolute or
+		imageStart then return
+		word then panic("objects: a word past the last of a name's")
+	end 'leads'
+end 'reachTarget'
+
+function wordOf(target LinkTarget) returns Option with Count
+	return match target 'target'
+		word(name) gives Option.some(name)
+		section or
+		absolute or
+		common or
+		imageStart or
+		imported or
+		importedWord or
+		missing gives Option.none
+	end 'target'
+end 'wordOf'
+
+// noteMissing takes a name that nobody has, once, with the member that wants it.
+function noteMissing(mutates reach PartReach, name Count, by Option with Count)
+	if reach.missed.has(name) then return
+	reach.missed.insert(name, value: true)
+	reach.missingCount = table.successor(reach.missingCount)
+	if reach.missing.count() >= mostMissingListed then return
+	let text = reach.selection.names.at(name).text.clone()
+	if not by.isSome() 'declared'
+		reach.missing.push(MissingName.make(text, wantedBy: Option.none, wishes: ast.StringList.create(0)))
+		return
+	end 'declared'
+	let m = by.clone().unwrap()
+	let place = memberPlaceOf(reach.selection.request.archives, member: table.itemAt(reach.selection.members, at: m))
+	reach.missing.push(MissingName.make(text, wantedBy: Option.some(place), wishes: wishesOf(reach.selection.members, archive: table.itemAt(reach.selection.members, at: m).archive)))
+end 'noteMissing'
+
+// wishesOf are the libraries that the members taken of an archive would have a linker search, each once.
+function wishesOf(members LinkMembers, archive Count) returns ast.StringList
+	var wishes = ast.StringList.create(0)
+	var known = table.StringMap.new() as table.StringMap with bool
+	for member in members 'members'
+		if member.archive != archive then continue 'members'
+		for directive in member.model.directives 'directives'
+			var wish = ""
+			match directive 'directive'
+				libraryWish(text) then wish = text.clone()
+				include or
+				alternateName then continue 'directives'
+			end 'directive'
+			if known.has(wish) then continue 'directives'
+			known.insert(wish.clone(), value: true)
+			wishes.push(wish)
+		end 'directives'
+	end 'members'
+	return wishes
+end 'wishesOf'
+
+// checkShape holds a section to what the layout and the tables that the system reads need of it.
+function checkShape(reach PartReach, section Count) throws PartRefusal
+	let held = reach.sectionAt(section)
+	if held.alignment > mostPartAlignment then throw reach.memberFault(section, why: PartFault.alignment(held.name.clone(), bytes: held.alignment))
+	let entry = tableEntryBytes(held.kind)
+	if not entry.isSome() then return
+	let bytes = entry.unwrap()
+	let whole = try held.size mod bytes == 0 otherwise panic("objects: a table of entries of no size")
+	var fits = whole and (held.size == 0 or held.contents.isSome())
+	for relocation in held.relocations 'relocations'
+		if not fitsTable(relocation, kind: held.kind) then fits = false
+	end 'relocations'
+	if not fits then throw reach.memberFault(section, why: PartFault.misshapen(held.name.clone()))
+end 'checkShape'
+
+// tableEntryBytes is the size of an entry of a section that is a table for the system or of initializers, none for another.
+function tableEntryBytes(kind SectionKind) returns Option with Count
+	return match kind 'kind'
+		unwindRows gives Option.some(unwindRowBytes)
+		statusInitializers or
+		initializers or
+		reversedInitializers gives Option.some(ast.wordBytes)
+		code or
+		constants or
+		data or
+		zero or
+		unwindData or
+		threadLocal or
+		discarded or
+		directives gives Option.none
+	end 'kind'
+end 'tableEntryBytes'
+
+// fitsTable is whether a relocation writes a whole field of a table's entry: the rows' are relative to the image, and an
+// initializer is an address.
+function fitsTable(relocation Relocation, kind SectionKind) returns bool
+	let aligned = relocation.at as Count and table.predecessor(relocation.kind.width() as Count)
+	let wanted = match relocation.kind 'field'
+		imageRelative32 gives kind == SectionKind.unwindRows
+		absolute64 gives kind != SectionKind.unwindRows
+		pcRelative32 or
+		sectionRelative32 or
+		sectionIndex16 gives false
+	end 'field'
+	return wanted and aligned == 0
+end 'fitsTable'
+
+// checkReference refuses a relocation whose target is in no image, or has nothing of what the relocation computes.
+function checkReference(reach PartReach, section Count, relocation Relocation, leads LinkTarget) throws PartRefusal
+	let placed = match leads 'placed'
+		section(number, _) gives not table.itemAt(reach.selection.names.dropped, at: number) and isReferable(reach.sectionAt(number).kind)
+		absolute or
+		common or
+		imageStart or
+		imported or
+		importedWord or
+		word or
+		missing gives true
+	end 'placed'
+	if not placed then throw reach.memberFault(section, why: PartFault.unplaced(reach.sectionAt(section).name.clone(), symbol: referenceName(reach, section: section, relocation: relocation)))
+	let computable = match leads 'computable'
+		absolute gives isAbsolute(relocation.kind)
+		imageStart gives not isOfSection(relocation.kind)
+		section or
+		common or
+		imported or
+		importedWord or
+		word or
+		missing gives true
+	end 'computable'
+	if not computable then throw reach.memberFault(section, why: PartFault.absoluteTarget(reach.sectionAt(section).name.clone(), symbol: referenceName(reach, section: section, relocation: relocation)))
+	match leads 'data'
+		imported(name) then try checkImported(reach, section: section, name: name)
+		section or
+		absolute or
+		common or
+		imageStart or
+		importedWord or
+		word or
+		missing then return
+	end 'data'
+end 'checkReference'
+
+// checkImported refuses a plain reference to a variable of a dynamic library, which only its word leads to.
+function checkImported(reach PartReach, section Count, name Count) throws PartRefusal
+	let text = reach.selection.names.at(name).text.clone()
+	let listed = reach.selection.request.system.placeOf(text)
+	if not listed.isSome() then return
+	let place = listed.unwrap()
+	if place.data then throw reach.memberFault(section, why: PartFault.importedData(reach.sectionAt(section).name.clone(), name: text, dll: table.itemAt(reach.selection.request.system.libraries, at: place.library).clone()))
+end 'checkImported'
+
+function referenceName(reach PartReach, section Count, relocation Relocation) returns String
+	return table.itemAt(reach.memberHolding(section).model.symbols, at: relocation.symbol as Count).name.clone()
+end 'referenceName'
+
+// isReferable is whether a section of a kind stands in the image as its member wrote it: the unwind rows are sorted.
+function isReferable(kind SectionKind) returns bool
+	return isCarried(kind) and kind != SectionKind.unwindRows
+end 'isReferable'
+
+function isAbsolute(kind RelocationKind) returns bool
+	return match kind 'kind'
+		absolute64 gives true
+		imageRelative32 or
+		pcRelative32 or
+		sectionRelative32 or
+		sectionIndex16 gives false
+	end 'kind'
+end 'isAbsolute'
+
+function isOfSection(kind RelocationKind) returns bool
+	return match kind 'kind'
+		sectionRelative32 or
+		sectionIndex16 gives true
+		absolute64 or
+		imageRelative32 or
+		pcRelative32 gives false
+	end 'kind'
+end 'isOfSection'

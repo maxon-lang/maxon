@@ -1,0 +1,1128 @@
+// What a link makes of the archives under tests/support/objects/static and of crafted ones, at a fixed place and without an
+// image: against link.facts, which two linkers say, and by rule.
+
+// Where the image puts the four segments in these tests, and which of its sections they are.
+let codeStart = 0x100000 as Count
+
+let constantsStart = 0x200000 as Count
+
+let relocatedStart = 0x300000 as Count
+
+let dataStart = 0x400000 as Count
+
+let tableStart = 0x8000 as Count
+
+let ownerKey = "tests.Library"
+
+function testPlacement() returns PartPlacement
+	return PartPlacement.make([codeStart, constantsStart, relocatedStart, dataStart], sections: [7 as Count, 8, 9, 10])
+end 'testPlacement'
+
+function systemIndex() returns SystemNameIndex
+	let text = try File.readText(FilePath.init(systemListPath)) otherwise panic("part test: {systemListPath} cannot be read")
+	return SystemNameIndex.of(try readSystemNames(text) otherwise panic("part test: the list of the system's names is not read"))
+end 'systemIndex'
+
+function openedArchive(name String, consumes file ByteArray) returns LinkArchive
+	return LinkArchive.make(name.clone(), archive: try readObjectArchive(file) otherwise (refusal) 'refused'
+		panic("part test: {name} is refused: {refusalText(refusal)}")
+	end 'refused')
+end 'openedArchive'
+
+function supportLink() returns LinkArchive
+	return openedArchive("support", file: supportArchive())
+end 'supportLink'
+
+function placeWords(place MemberPlace) returns String
+	return "{place.archive}({place.member})"
+end 'placeWords'
+
+function faultText(why PartFault) returns String
+	return match why 'why'
+		alignment(section, bytes) gives "alignment {bytes} of {section}"
+		misshapen(section) gives "misshapen {section}"
+		importedData(section, name, dll) gives "data {name} of {dll} in {section}"
+		unplaced(section, symbol) gives "unplaced {symbol} in {section}"
+		absoluteTarget(section, symbol) gives "absolute {symbol} in {section}"
+		pastReach(section, symbol) gives "past reach {symbol} in {section}"
+		tooLarge gives "too large"
+	end 'why'
+end 'faultText'
+
+function missingText(names MissingNames, count Count) returns String
+	var texts = ast.StringList.create(0)
+	for missing in names 'names'
+		let by = match missing.wantedBy 'by'
+			some(place) gives placeWords(place)
+			none gives "the type"
+		end 'by'
+		let wishes = "" if missing.wishes.isEmpty() else " wishes {missing.wishes.joined(separator: ",")}"
+		texts.push("{missing.name} by {by}{wishes}")
+	end 'names'
+	return "{count} missing: {texts.joined(separator: "; ")}"
+end 'missingText'
+
+function unreadText(unread UnreadMembers, count Count) returns String
+	if count == 0 then return ""
+	var texts = ast.StringList.create(0)
+	for member in unread 'members'
+		texts.push("{placeWords(member.place)} {memberRefusalText(member.why)}")
+	end 'members'
+	return "; {count} unread: {texts.joined(separator: "; ")}"
+end 'unreadText'
+
+function partRefusalText(refusal PartRefusal) returns String
+	return match refusal 'refusal'
+		archive(name, why) gives "{name}: {refusalText(why)}"
+		member(place, why) gives "{placeWords(place)}: {faultText(why)}"
+		duplicate(name, first, second) gives "two {name}: {placeWords(first)} {placeWords(second)}"
+		fallbacks(name, first, second) gives "two stand for {name}: {placeWords(first)} {placeWords(second)}"
+		fallbackCycle(name) gives "{name} stands for itself"
+		missing(names, count, unread, unreadCount) gives "{missingText(names, count: count)}{unreadText(unread, count: unreadCount)}"
+		notCode(declared) gives "{declared} is no function"
+		tooLarge gives "too large"
+	end 'refusal'
+end 'partRefusalText'
+
+// Making is a part at its place with its table, or the words of why there is none.
+type Making
+	var part as Option with PlacedPart
+	var tableBytes as ByteArray
+	var refusal as String
+
+	function placed() returns borrowed PlacedPart
+		return match part 'part'
+			some(made) gives made
+			none gives panic("part test: no part: {refusal}")
+		end 'part'
+	end 'placed'
+
+	static function made(consumes part PlacedPart) returns Making
+		let bytes = partTableOf(part, owner: ownerKey, start: tableStart)
+		return Making{part: Option.some(part), tableBytes: bytes, refusal: ""}
+	end 'made'
+
+	static function refused(consumes refusal String) returns Making
+		return Making{part: Option.none, tableBytes: ByteArray.create(0), refusal: refusal}
+	end 'refused'
+end 'Making'
+
+function linkedPart(consumes request PartRequest) returns PlacedPart throws PartRefusal
+	let layout = try laidPart(try reachedPart(try selectedPart(request)))
+	return try placedPart(layout, placement: testPlacement())
+end 'linkedPart'
+
+function makingOf(consumes request PartRequest) returns Making
+	return Making.made(try linkedPart(request) otherwise (refusal) 'refused'
+		return Making.refused(partRefusalText(refusal))
+	end 'refused')
+end 'makingOf'
+
+function requestOf(consumes archives LinkArchives, consumes functions ast.StringList, opens bool) returns PartRequest
+	return PartRequest.make(functions, own: archives, support: supportLink(), system: systemIndex(), opensLibraries: opens)
+end 'requestOf'
+
+// wordIn is a word of a part's table.
+function wordIn(bytes ByteArray, at Count) returns Count
+	return target.readLittle(bytes, at: at, width: ast.wordBytes)
+end 'wordIn'
+
+function tableText(bytes ByteArray, row Count) returns String
+	let start = wordIn(bytes, at: row)
+	let past = target.sum(start, b: wordIn(bytes, at: target.sum(row, b: ast.wordBytes)))
+	if table.itemAt(bytes, at: past) != 0 then panic("part test: a text without its NUL")
+	return String.from((try bytes.slice(start, endIndex: past) otherwise panic("part test: a text past the table")).toArray())
+end 'tableText'
+
+// tableRow is where a row of a table is, by the table's range at a word of the header.
+function tableRow(bytes ByteArray, range Count, index Count, rowBytes Count) returns Count
+	return target.sum(wordIn(bytes, at: range), b: target.product(index, b: rowBytes))
+end 'tableRow'
+
+function rowCount(bytes ByteArray, range Count) returns Count
+	return wordIn(bytes, at: target.sum(range, b: ast.wordBytes))
+end 'rowCount'
+
+// slotAddress is where the word of a name of a dynamic library is, by the table.
+function slotAddress(bytes ByteArray, name String) returns Count
+	for i in 0 upto rowCount(bytes, range: target.partTableSlotsOffset) 'slots'
+		if tableText(bytes, row: tableRow(bytes, range: target.partTableSlotsOffset, index: i, rowBytes: target.partTableSlotBytes)) == name then return target.sum(wordIn(bytes, at: target.partTableWordsOffset), b: target.product(i, b: ast.wordBytes))
+	end 'slots'
+	panic("part test: no word of {name}")
+end 'slotAddress'
+
+function libraryOfSlot(bytes ByteArray, slot Count) returns String
+	for i in 0 upto rowCount(bytes, range: target.partTableLibrariesOffset) 'libraries'
+		let row = tableRow(bytes, range: target.partTableLibrariesOffset, index: i, rowBytes: target.partTableLibraryBytes)
+		let first = wordIn(bytes, at: target.sum(row, b: 2 * ast.wordBytes))
+		let count = wordIn(bytes, at: target.sum(row, b: 3 * ast.wordBytes))
+		if slot >= first and slot < target.sum(first, b: count) then return tableText(bytes, row: row)
+	end 'libraries'
+	return "own"
+end 'libraryOfSlot'
+
+// tableLines are the rows of a part's table as text, its words from the image's start.
+function tableLines(bytes ByteArray) returns ast.StringList
+	var lines = ast.StringList.create(0)
+	lines.push("owner {tableText(bytes, row: target.partTableOwnerOffset)} at {wordIn(bytes, at: target.partTableStartOffset)}")
+	for i in 0 upto rowCount(bytes, range: target.partTableSlotsOffset) 'slots'
+		let row = tableRow(bytes, range: target.partTableSlotsOffset, index: i, rowBytes: target.partTableSlotBytes)
+		let called = " called" if wordIn(bytes, at: target.sum(row, b: 2 * ast.wordBytes)) == 1 else ""
+		lines.push("slot {libraryOfSlot(bytes, slot: i)} {tableText(bytes, row: row)}{called}")
+	end 'slots'
+	for i in 0 upto rowCount(bytes, range: target.partTableFunctionsOffset) 'functions'
+		let row = tableRow(bytes, range: target.partTableFunctionsOffset, index: i, rowBytes: target.partTableFunctionBytes)
+		lines.push("function {tableText(bytes, row: row)} {farther(wordIn(bytes, at: target.sum(row, b: 2 * ast.wordBytes)), distance: 0x100000000 - codeStart)}")
+	end 'functions'
+	return lines
+end 'tableLines'
+
+function listedAddresses(bytes ByteArray) returns table.IntMap with bool
+	var listed = table.IntMap.new() as table.IntMap with bool
+	for i in 0 upto rowCount(bytes, range: target.partTableAddressesOffset) 'addresses'
+		listed.insert(target.readLittle(bytes, at: tableRow(bytes, range: target.partTableAddressesOffset, index: i, rowBytes: target.partTableAddressBytes), width: target.partTableAddressBytes), value: true)
+	end 'addresses'
+	return listed
+end 'listedAddresses'
+
+function segmentAt(address Count) returns PartSegment
+	if address >= dataStart then return PartSegment.data
+	if address >= relocatedStart then return PartSegment.relocatedConstants
+	return PartSegment.constants if address >= constantsStart else PartSegment.code
+end 'segmentAt'
+
+// numberAt is the unsigned number that a part holds at an address from the image's start.
+function numberAt(part PlacedPart, address Count, width Count) returns Count
+	let segment = segmentAt(address)
+	let at = try address - part.placement.startOf(segment) otherwise panic("part test: an address before the part")
+	return target.readLittle(table.itemAt(part.segments, at: segment.ordinal as Count), at: at, width: width)
+end 'numberAt'
+
+// farther is the address that a signed 32-bit distance leads to.
+function farther(from Count, distance Count) returns Count
+	return wrappingSum(from, b: target.signExtended(distance, bits: 32))
+end 'farther'
+
+function hexOf(part PlacedPart, segment PartSegment) returns String
+	return Hex.encode(table.itemAt(part.segments, at: segment.ordinal as Count))
+end 'hexOf'
+
+// linkNumbers are the link numbers of the sections of the members taken, by the member's name and the section's number.
+function linkNumbers(part PlacedPart) returns table.StringMap with Count
+	var numbers = table.StringMap.new() as table.StringMap with Count
+	for member in part.layout.reach.selection.members 'members'
+		let name = memberPlaceOf(part.layout.reach.selection.request.archives, member: member).member.clone()
+		for i in 0 upto member.model.sections.count() 'sections'
+			numbers.insert("{name} {table.successor(i)}", value: target.sum(member.firstSection, b: i))
+		end 'sections'
+	end 'members'
+	return numbers
+end 'linkNumbers'
+
+function sectionAddress(part PlacedPart, numbers table.StringMap with Count, member String, section String) returns Count
+	let number = try numbers.get("{member} {section}") otherwise panic("part test: no section {section} of {member}")
+	return target.sum(part.placement.startOf(part.layout.segmentOf(number)), b: part.layout.offsetOf(number))
+end 'sectionAddress'
+
+function decimal(digits String) returns Count
+	return try Count.fromString(digits) otherwise panic("part test: {digits} is no number")
+end 'decimal'
+
+function signedWord(text String) returns Count
+	if text.startsWith("-") then return target.sum(0xFFFFFFFFFFFFFFFF - decimal(text.sliceBytes(1, endPos: text.byteLength())), b: 1)
+	return decimal(text.sliceBytes(1 if text.startsWith("+") else 0, endPos: text.byteLength()))
+end 'signedWord'
+
+// factPlace is the address of the place that a fact says in three words: the member, the number of its section, and the offset.
+function factPlace(part PlacedPart, numbers table.StringMap with Count, words ast.StringList, at Count) returns Count
+	return wrappingSum(sectionAddress(part, numbers: numbers, member: table.itemAt(words, at: at), section: table.itemAt(words, at: target.sum(at, b: 1))), b: signedWord(table.itemAt(words, at: target.sum(at, b: 2))))
+end 'factPlace'
+
+// expectedTarget is the address of what a fact says that a relocation leads to, by the words from the fifth on.
+function expectedTarget(making Making, numbers table.StringMap with Count, words ast.StringList) returns Count
+	let part = making.placed()
+	let what = table.itemAt(words, at: 5)
+	if what == "zero" then return 0
+	if what == "image" then return signedWord(table.itemAt(words, at: 6))
+	let name = table.itemAt(words, at: 6)
+	if what == "in" then return factPlace(part, numbers: numbers, words: words, at: 6)
+	if what == "slot" then return slotAddress(making.tableBytes, name: name)
+	if what == "common" 'common'
+		let place = try part.layout.reach.commonAt.get(try part.layout.reach.selection.names.places.get(name) otherwise panic("part test: no name {name}")) otherwise panic("part test: {name} is no common symbol")
+		return wrappingSum(target.sum(dataStart, b: table.itemAt(part.layout.commons, at: place)), b: signedWord(table.itemAt(words, at: 7)))
+	end 'common'
+	panic("part test: a fact of no known target: {words.joined(separator: " ")}")
+end 'expectedTarget'
+
+// leadsTo is what the field of a relocation at an address leads to, as the processor or the system takes it. A place within a
+// section leads nowhere without the section.
+function leadsTo(part PlacedPart, address Count, kind String) returns Count
+	if kind == "absolute64" then return numberAt(part, address: address, width: ast.wordBytes)
+	let field = numberAt(part, address: address, width: target.u32FieldBytes as Count)
+	if kind == "imageRelative32" then return field
+	let bias = try kind.cutPrefix("pcRelative32/") otherwise panic("part test: a relocation of {kind}")
+	return farther(target.sum(address, b: target.sum(target.u32FieldBytes as Count, b: signedWord(bias))), distance: field)
+end 'leadsTo'
+
+// checkRelocation holds the bytes at one relocation to a fact: `at member section offset kind what...`.
+function checkRelocation(making Making, numbers table.StringMap with Count, listed table.IntMap with bool, words ast.StringList) throws TestFailure
+	let part = making.placed()
+	let fact = words.joined(separator: " ")
+	let kind = table.itemAt(words, at: 4)
+	let what = table.itemAt(words, at: 5)
+	let address = factPlace(part, numbers: numbers, words: words, at: 1)
+	if what == "index" 'index'
+		let holder = segmentAt(sectionAddress(part, numbers: numbers, member: table.itemAt(words, at: 6), section: table.itemAt(words, at: 7)))
+		try Expect.equal("{fact}: {numberAt(part, address: address, width: 2)}", expected: "{fact}: {part.placement.sectionOf(holder)}")
+		return
+	end 'index'
+	if kind == "sectionRelative32" 'within'
+		let expected = expectedTarget(making, numbers: numbers, words: words)
+		let start = part.placement.startOf(segmentAt(expected))
+		try Expect.equal("{fact}: {farther(start, distance: numberAt(part, address: address, width: 4))}", expected: "{fact}: {expected}")
+		return
+	end 'within'
+	if kind == "absolute64" then try Expect.equal("{fact}: listed {listed.has(address)}", expected: "{fact}: listed {what != "zero"}")
+	let led = leadsTo(part, address: address, kind: kind)
+	if what == "jump" 'jump'
+		let word = farther(target.sum(led, b: 6), distance: numberAt(part, address: target.sum(led, b: 2), width: 4))
+		try Expect.equal("{fact}: {numberAt(part, address: led, width: 2)} {word}", expected: "{fact}: {0x25FF as Count} {slotAddress(making.tableBytes, name: table.itemAt(words, at: 6))}")
+		return
+	end 'jump'
+	if what == "pointer" 'pointer'
+		let pointed = factPlace(part, numbers: numbers, words: words, at: 6)
+		try Expect.equal("{fact}: {numberAt(part, address: led, width: 8)} listed {listed.has(led)}", expected: "{fact}: {pointed} listed true")
+		return
+	end 'pointer'
+	try Expect.equal("{fact}: {led}", expected: "{fact}: {expectedTarget(making, numbers: numbers, words: words)}")
+end 'checkRelocation'
+
+function isRowSection(part PlacedPart, numbers table.StringMap with Count, words ast.StringList) returns bool
+	let number = try numbers.get("{table.itemAt(words, at: 1)} {table.itemAt(words, at: 2)}") otherwise panic("part test: no such section")
+	return part.layout.reach.sectionAt(number).kind == SectionKind.unwindRows
+end 'isRowSection'
+
+// checkRows holds the unwind rows of a part to those of its sections, each as its three addresses, in the order of their code.
+function checkRows(making Making, consumes expected ast.StringList) throws TestFailure
+	var sorted = expected
+	sorted.sort()
+	var rows = ast.StringList.create(0)
+	let start = wordIn(making.tableBytes, at: target.partTableRowsOffset)
+	for i in 0 upto rowCount(making.tableBytes, range: target.partTableRowsOffset) 'rows'
+		let row = target.sum(start, b: target.product(i, b: 12))
+		var fields = ast.StringList.create(0)
+		for at in [0 as Count, 4, 8] 'fields'
+			fields.push("{numberAt(making.placed(), address: target.sum(row, b: at), width: 4)}")
+		end 'fields'
+		rows.push(fields.joined(separator: " "))
+	end 'rows'
+	// Every address here has seven digits, so the order of the texts is that of the numbers.
+	try Expect.equal(rows.joined(separator: "\n"), expected: sorted.joined(separator: "\n"))
+end 'checkRows'
+
+typealias FactCases = Array with ast.StringList
+
+function factCases() returns FactCases
+	var cases = FactCases.create(0)
+	for line in factLines("link") 'lines'
+		if line.startsWith("case ") 'case'
+			cases.push(ast.StringList.create(0))
+			continue 'lines'
+		end 'case'
+		(try cases.get(table.predecessor(cases.count())) otherwise panic("part test: a fact before the first case")).push(line.clone())
+	end 'lines'
+	return cases
+end 'factCases'
+
+// wordsAfter are the words of the first line that starts with a word, that word left out.
+function wordsAfter(lines ast.StringList, word String) returns ast.StringList
+	var words = ast.StringList.create(0)
+	for line in lines 'lines'
+		if not line.startsWith("{word} ") then continue 'lines'
+		for part in (try line.cutPrefix("{word} ") otherwise panic("part test: a line without its start")).split(" ") 'words'
+			words.push(part.clone())
+		end 'words'
+		return words
+	end 'lines'
+	return words
+end 'wordsAfter'
+
+// The archive of an object that asks for data: a declared function is code.
+let askerName = "asker"
+
+function including(names ast.StringList) returns Crafting
+	var object = definer("main", size: 1, fill: 1)
+	var words = ast.StringList.create(0)
+	for name in names 'names'
+		words.push("/INCLUDE:{name}")
+	end 'names'
+	object.directive(words.joined(separator: " "))
+	return object
+end 'including'
+
+function takenOf(taken ast.StringList, archive String) returns String
+	var lines = ast.StringList.create(0)
+	for line in taken 'lines'
+		if line.startsWith("take {archive} ") then lines.push(line.clone())
+	end 'lines'
+	return lines.joined(separator: "\n")
+end 'takenOf'
+
+function checkCase(facts ast.StringList) throws TestFailure
+	var archives = LinkArchives.create(0)
+	for name in wordsAfter(facts, word: "archives") 'archives'
+		archives.push(openedArchive(name, file: staticFixture(name)))
+	end 'archives'
+	var functions = wordsAfter(facts, word: "functions")
+	let data = wordsAfter(facts, word: "data")
+	if not data.isEmpty() 'asked'
+		archives.push(craftedLink(askerName, objects: [including(data)]))
+		functions.push("main")
+	end 'asked'
+	let making = makingOf(requestOf(archives, functions: functions, opens: facts.contains("dll")))
+	try Expect.equal(making.refusal, expected: "")
+	let part = making.placed()
+	var taken = ast.StringList.create(0)
+	for member in part.layout.reach.selection.members 'members'
+		let place = memberPlaceOf(part.layout.reach.selection.request.archives, member: member)
+		if place.archive == askerName then continue 'members'
+		taken.push("take {"x64-windows-support.lib" if place.archive == "support" else place.archive} {place.member}")
+	end 'members'
+	var live = ast.StringList.create(0)
+	for section in part.layout.order 'sections'
+		// The linkers leave empty sections out.
+		if part.layout.reach.sectionAt(section).size == 0 then continue 'sections'
+		let member = part.layout.reach.memberHolding(section)
+		let place = memberPlaceOf(part.layout.reach.selection.request.archives, member: member)
+		if place.archive == askerName then continue 'sections'
+		live.push("live {place.member} {table.successor(try section - member.firstSection otherwise panic("part test: a section before its member's"))}")
+	end 'sections'
+	live.sort()
+	var taking = ast.StringList.create(0)
+	var living = ast.StringList.create(0)
+	for fact in facts 'facts'
+		if fact.startsWith("take ") then taking.push(fact.clone())
+		if fact.startsWith("live ") then living.push(fact.clone())
+	end 'facts'
+	living.sort()
+	// link.exe asks one archive for all that it lacks before the next, so members are in one order within an archive alone.
+	var names = wordsAfter(facts, word: "archives")
+	names.push("x64-windows-support.lib")
+	for name in names 'archives'
+		try Expect.equal(takenOf(taken, archive: name), expected: takenOf(taking, archive: name))
+	end 'archives'
+	try Expect.equal(taken.count(), expected: taking.count())
+	try Expect.equal(live.joined(separator: "\n"), expected: living.joined(separator: "\n"))
+	let numbers = linkNumbers(part)
+	let listed = listedAddresses(making.tableBytes)
+	var rows = ast.StringList.create(0)
+	var fields = ast.StringList.create(0)
+	for fact in facts 'relocations'
+		if not fact.startsWith("at ") then continue 'relocations'
+		var words = ast.StringList.create(0)
+		for word in fact.split(" ") 'words'
+			words.push(word.clone())
+		end 'words'
+		if not isRowSection(part, numbers: numbers, words: words) 'plain'
+			try checkRelocation(making, numbers: numbers, listed: listed, words: words)
+			continue 'relocations'
+		end 'plain'
+		fields.push("{expectedTarget(making, numbers: numbers, words: words)}")
+		if fields.count() < 3 then continue 'relocations'
+		rows.push(fields.joined(separator: " "))
+		fields.clear()
+	end 'relocations'
+	try checkRows(making, expected: rows)
+end 'checkCase'
+
+test 'a part takes the members and sections that two linkers do, and its relocations lead where theirs do'
+	let cases = factCases()
+	Expect.equal(cases.count(), expected: 8)
+	for facts in cases 'cases'
+		try checkCase(facts)
+	end 'cases'
+end 'a part takes the members and sections that two linkers do, and its relocations lead where theirs do'
+
+// Crafting is an object of x64 as it is written, section by section and symbol by symbol. The numbers that it gives are those
+// of the file: a section's from 1, and a symbol's place in the table, the entries after a symbol counted.
+type Crafting
+	var sections as CraftedObjectSections
+	var symbols as CraftedObjectSymbols
+	var entries as Count
+	var strings as ByteArray
+
+	static function start() returns Crafting
+		return Crafting{sections: CraftedObjectSections.create(0), symbols: CraftedObjectSymbols.create(0), entries: 0, strings: ByteArray.create(0)}
+	end 'start'
+
+	function section(mutates self, name String, characteristics Count, consumes bytes ByteArray) returns Count
+		sections.push(CraftedObjectSection.make(name, characteristics: characteristics, bytes: bytes))
+		return sections.count()
+	end 'section'
+
+	function symbol(mutates self, name String, value Count, section Count, class Count, consumes own ByteArray) returns Count
+		let at = entries
+		entries = target.sum(entries, b: target.sum(1, b: own.count() / coffSymbolBytes))
+		var made = CraftedObjectSymbol.make(self.symbolField(name), value: value, section: section, class: class)
+		made.own = own
+		symbols.push(made)
+		return at
+	end 'symbol'
+
+	// symbolField is what a symbol's name field holds: a name past eight bytes stands among the strings, by a word of zero and
+	// its place there, the table's own size counted.
+	function symbolField(mutates self, name String) returns String
+		if name.byteLength() <= coffSectionNameBytes then return name.clone()
+		var field = zeros(4)
+		target.pushU32(field, v: target.sum(strings.count(), b: 4))
+		strings.append(name.toByteArray())
+		strings.push(0)
+		return String.from(field)
+	end 'symbolField'
+
+	function defined(mutates self, name String, section Count) returns Count
+		return self.symbol(name, value: 0, section: section, class: craftedExternal, own: ByteArray.create(0))
+	end 'defined'
+
+	// definedIn and localIn define a name at the start of a section that they make.
+	function definedIn(mutates self, sectionName String, name String, characteristics Count, consumes bytes ByteArray) returns Count
+		let number = self.section(sectionName, characteristics: characteristics, bytes: bytes)
+		return self.defined(name, section: number)
+	end 'definedIn'
+
+	function localIn(mutates self, sectionName String, name String, characteristics Count, consumes bytes ByteArray) returns Count
+		let number = self.section(sectionName, characteristics: characteristics, bytes: bytes)
+		return self.symbol(name, value: 0, section: number, class: craftedStatic, own: ByteArray.create(0))
+	end 'localIn'
+
+	function wanted(mutates self, name String) returns Count
+		return self.symbol(name, value: 0, section: 0, class: craftedExternal, own: ByteArray.create(0))
+	end 'wanted'
+
+	function common(mutates self, name String, size Count) returns Count
+		return self.symbol(name, value: size, section: 0, class: craftedExternal, own: ByteArray.create(0))
+	end 'common'
+
+	function weak(mutates self, name String, fallback Count, search Count) returns Count
+		return self.symbol(name, value: 0, section: 0, class: craftedWeakExternal, own: weakFallback(fallback, search: search))
+	end 'weak'
+
+	// copy is a COMDAT section of bytes, chosen by the name leader.
+	function copy(mutates self, name String, selection Count, leader String, consumes bytes ByteArray) returns Count
+		let number = self.section(name, characteristics: craftedCode or craftedComdat, bytes: bytes)
+		_ = self.symbol(name, value: 0, section: number, class: craftedStatic, own: sectionDefinition(0, selection: selection))
+		_ = self.defined(leader, section: number)
+		return number
+	end 'copy'
+
+	// child is a COMDAT section that goes where its parent goes.
+	function child(mutates self, name String, characteristics Count, parent Count, consumes bytes ByteArray) returns Count
+		let number = self.section(name, characteristics: characteristics or craftedComdat, bytes: bytes)
+		_ = self.symbol(name, value: 0, section: number, class: craftedStatic, own: sectionDefinition(parent, selection: selectAssociative))
+		return number
+	end 'child'
+
+	function relocate(mutates self, section Count, at Count, symbol Count, relocationType Count)
+		(try sections.get(table.predecessor(section)) otherwise panic("part test: no such section")).relocations.push(CraftedRelocation.make(at, symbol: symbol, relocationType: relocationType))
+	end 'relocate'
+
+	function refer(mutates self, section Count, at Count, name String, relocationType Count)
+		let symbol = self.wanted(name)
+		self.relocate(section, at: at, symbol: symbol, relocationType: relocationType)
+	end 'refer'
+
+	function directive(mutates self, text String)
+		_ = self.section(".drectve", characteristics: craftedDirective, bytes: text.toByteArray())
+	end 'directive'
+
+	function bytes() returns ByteArray
+		return craftedObject(sections, symbols: symbols, strings: strings)
+	end 'bytes'
+end 'Crafting'
+
+// The flags of a section of directives, of constants, of constants of 16 bytes' alignment, and of unwind rows.
+let craftedDirective = 0x00100A00 as Count
+
+let craftedConstants = 0x40400040 as Count
+
+let craftedAligned = 0x40500040 as Count
+
+let craftedRows = 0x40300040 as Count
+
+typealias Craftings = Array with Crafting
+
+// caller is an object whose function main calls names.
+function caller(names ast.StringList) returns Crafting
+	var object = Crafting.start()
+	let code = object.section(".text", characteristics: craftedCode, bytes: zeros(target.sum(8, b: target.product(names.count(), b: 8))))
+	_ = object.defined("main", section: code)
+	for i in 0 upto names.count() 'calls'
+		object.refer(code, at: target.product(i, b: 8), name: names.get(i), relocationType: coffRelocationRel32)
+	end 'calls'
+	return object
+end 'caller'
+
+// definer is an object that defines name in code of size bytes that are fill.
+function definer(name String, size Count, fill Byte) returns Crafting
+	var object = Crafting.start()
+	_ = object.definedIn(".text", name: name, characteristics: craftedCode, bytes: filled(size, fill: fill))
+	return object
+end 'definer'
+
+function filled(size Count, fill Byte) returns ByteArray
+	var bytes = ByteArray.create(0)
+	for _ in 0 upto size 'bytes'
+		bytes.push(fill)
+	end 'bytes'
+	return bytes
+end 'filled'
+
+// chosen is an object that has a copy of name, of size bytes that are fill, chosen by a selection.
+function chosen(name String, selection Count, size Count, fill Byte) returns Crafting
+	var object = Crafting.start()
+	_ = object.copy(".text$x", selection: selection, leader: name, bytes: filled(size, fill: fill))
+	return object
+end 'chosen'
+
+function craftedLink(name String, objects Craftings) returns LinkArchive
+	var files = DamagedFiles.create(0)
+	for object in objects 'objects'
+		files.push(object.bytes())
+	end 'objects'
+	return openedArchive(name, file: craftedArchive(files))
+end 'craftedLink'
+
+function oneLink(objects Craftings) returns LinkArchives
+	var archives = LinkArchives.create(0)
+	archives.push(craftedLink("a", objects: objects))
+	return archives
+end 'oneLink'
+
+function craftedMaking(objects Craftings, opens bool = false) returns Making
+	return makingOf(requestOf(oneLink(objects), functions: ["main"], opens: opens))
+end 'craftedMaking'
+
+// takenText are the members of a part in the order they were taken, or why there is none.
+function takenText(making Making) returns String
+	if not making.part.isSome() then return making.refusal.clone()
+	var texts = ast.StringList.create(0)
+	for member in making.placed().layout.reach.selection.members 'members'
+		texts.push(placeWords(memberPlaceOf(making.placed().layout.reach.selection.request.archives, member: member)))
+	end 'members'
+	return texts.joined(separator: " ")
+end 'takenText'
+
+// calledByte is the first byte of what the call of main at a place leads to.
+function calledByte(making Making, call Count) returns Count
+	let part = making.placed()
+	let at = target.sum(codeStart, b: mainOffset(part))
+	return numberAt(part, address: leadsTo(part, address: target.sum(at, b: target.product(call, b: 8)), kind: "pcRelative32/0"), width: 1)
+end 'calledByte'
+
+// expectTaken holds a part to the members it takes and the first byte of what main's first call leads to.
+function expectTaken(making Making, members String, first Count) throws TestFailure
+	try Expect.equal(takenText(making), expected: members)
+	try Expect.equal(calledByte(making, call: 0), expected: first)
+end 'expectTaken'
+
+function mainOffset(part PlacedPart) returns Count
+	for defined in functionsOf(part.layout.reach) 'functions'
+		if defined.name == "main" then return target.sum(part.layout.offsetOf(defined.section), b: defined.at)
+	end 'functions'
+	panic("part test: no main")
+end 'mainOffset'
+
+function expectRefusal(objects Craftings, expected String) throws TestFailure
+	try Expect.equal(takenText(craftedMaking(objects)), expected: expected)
+end 'expectRefusal'
+
+test 'each relocation is written as its kind computes, in the bytes of its field alone'
+	var object = Crafting.start()
+	let code = object.section(".text", characteristics: craftedCode, bytes: zeros(16))
+	let main = object.defined("main", section: code)
+	// The addend of the last is -2.
+	var constants = zeros(36)
+	target.writeLittle(constants, at: 28, width: 4, value: 0xFFFFFFFE)
+	let held = object.section(".rdata", characteristics: craftedConstants, bytes: constants)
+	let cell = object.symbol("cell", value: 4, section: held, class: craftedStatic, own: ByteArray.create(0))
+	object.relocate(held, at: 0, symbol: main, relocationType: coffRelocationAddr32Nb)
+	object.relocate(held, at: 4, symbol: main, relocationType: coffRelocationRel32)
+	object.relocate(held, at: 8, symbol: main, relocationType: coffRelocationRel32Last)
+	object.relocate(held, at: 12, symbol: cell, relocationType: coffRelocationSecrel)
+	object.relocate(held, at: 16, symbol: cell, relocationType: coffRelocationSection)
+	object.relocate(held, at: 20, symbol: cell, relocationType: coffRelocationAddr32Nb)
+	object.relocate(held, at: 28, symbol: main, relocationType: coffRelocationAddr32Nb)
+	object.relocate(code, at: 1, symbol: cell, relocationType: coffRelocationRel32)
+	let making = craftedMaking([object])
+	try Expect.equal(making.refusal, expected: "")
+	// 0x100000; 0x100000 - 0x200008; 0x100000 - 0x200011; 4; the section 8; 0x200004; 0x100000 - 2.
+	try Expect.equal(hexOf(making.placed(), segment: PartSegment.constants), expected: "00001000f8ffefffefffefff04000000080000000400200000000000feff0f0000000000")
+	try Expect.equal(hexOf(making.placed(), segment: PartSegment.code), expected: "00ffff0f000000000000000000000000")
+end 'each relocation is written as its kind computes, in the bytes of its field alone'
+
+test 'the first archive that has a name gives it, and members are taken until none is asked for'
+	var archives = LinkArchives.create(0)
+	archives.push(craftedLink("a", objects: [caller(["one", "two"]), definingCaller("back", call: "last")]))
+	archives.push(craftedLink("b", objects: [definingCaller("two", call: "back"), definer("one", size: 4, fill: 0x0B), definer("never", size: 1, fill: 1)]))
+	archives.push(craftedLink("c", objects: [definer("one", size: 4, fill: 0x0C), definer("last", size: 4, fill: 0x0D)]))
+	let making = makingOf(requestOf(archives, functions: ["main"], opens: false))
+	try expectTaken(making, members: "a(0.obj) b(1.obj) b(0.obj) a(1.obj) c(1.obj)", first: 0x0B)
+end 'the first archive that has a name gives it, and members are taken until none is asked for'
+
+// definingCaller is an object that defines name in code that calls another.
+function definingCaller(name String, call String) returns Crafting
+	var object = Crafting.start()
+	let code = object.section(".text", characteristics: craftedCode, bytes: zeros(8))
+	_ = object.defined(name, section: code)
+	object.refer(code, at: 0, name: call, relocationType: coffRelocationRel32)
+	return object
+end 'definingCaller'
+
+// copiesOf are main, which calls x and wants what brings each copy, and the copies.
+function copiesOf(copies Craftings) returns Craftings
+	var names = ["x"]
+	var objects = Craftings.create(0)
+	for i in 1 upto copies.count() 'names'
+		names.push("get{i}")
+	end 'names'
+	objects.push(caller(names))
+	for i in 0 upto copies.count() 'copies'
+		var copy = copies.get(i).clone()
+		if i > 0 then _ = copy.definedIn(".text", name: "get{i}", characteristics: craftedCode, bytes: zeros(1))
+		objects.push(copy)
+	end 'copies'
+	return objects
+end 'copiesOf'
+
+function expectCopy(copies Craftings, first Count) throws TestFailure
+	let making = craftedMaking(copiesOf(copies))
+	try Expect.equal(making.refusal, expected: "")
+	try Expect.equal(calledByte(making, call: 0), expected: first)
+end 'expectCopy'
+
+test 'a selection keeps the copy that its rule says, or refuses both by their members'
+	let twice = "two x: a(1.obj) a(2.obj)"
+	try expectCopy([chosen("x", selection: selectAny, size: 4, fill: 1), chosen("x", selection: selectAny, size: 8, fill: 2)], first: 1)
+	try expectCopy([chosen("x", selection: selectLargest, size: 4, fill: 1), chosen("x", selection: selectLargest, size: 8, fill: 2), chosen("x", selection: selectLargest, size: 8, fill: 3)], first: 2)
+	try expectCopy([chosen("x", selection: selectLargest, size: 8, fill: 1), chosen("x", selection: selectLargest, size: 4, fill: 2)], first: 1)
+	try expectCopy([chosen("x", selection: selectAny, size: 4, fill: 1), chosen("x", selection: selectLargest, size: 8, fill: 2)], first: 2)
+	try expectCopy([chosen("x", selection: selectSameSize, size: 4, fill: 1), chosen("x", selection: selectSameSize, size: 4, fill: 2)], first: 1)
+	try expectCopy([chosen("x", selection: selectExactMatch, size: 4, fill: 1), chosen("x", selection: selectExactMatch, size: 4, fill: 1)], first: 1)
+	try expectRefusal(copiesOf([chosen("x", selection: selectSameSize, size: 4, fill: 1), chosen("x", selection: selectSameSize, size: 5, fill: 1)]), expected: twice)
+	try expectRefusal(copiesOf([chosen("x", selection: selectExactMatch, size: 4, fill: 1), chosen("x", selection: selectExactMatch, size: 4, fill: 2)]), expected: twice)
+	try expectRefusal(copiesOf([chosen("x", selection: selectNoDuplicates, size: 4, fill: 1), chosen("x", selection: selectNoDuplicates, size: 4, fill: 1)]), expected: twice)
+	try expectRefusal(copiesOf([chosen("x", selection: selectAny, size: 4, fill: 1), chosen("x", selection: selectSameSize, size: 4, fill: 1)]), expected: twice)
+	try expectRefusal(copiesOf([chosen("x", selection: selectAny, size: 4, fill: 1), definer("x", size: 4, fill: 1)]), expected: twice)
+	try expectRefusal(copiesOf([definer("x", size: 4, fill: 1), chosen("x", selection: selectAny, size: 4, fill: 1)]), expected: twice)
+end 'a selection keeps the copy that its rule says, or refuses both by their members'
+
+test 'what goes with a copy that is not kept goes with it, and a name in it is asked for again'
+	var small = Crafting.start()
+	let first = small.copy(".text$x", selection: selectLargest, leader: "x", bytes: filled(4, fill: 1))
+	let beside = small.child(".rdata$x", characteristics: craftedConstants, parent: first, bytes: filled(4, fill: 0xAA))
+	_ = small.defined("inside", section: beside)
+	var large = chosen("x", selection: selectLargest, size: 8, fill: 2)
+	_ = large.child(".rdata$x", characteristics: craftedConstants, parent: 1, bytes: filled(4, fill: 0xBB))
+	_ = large.definedIn(".text", name: "get", characteristics: craftedCode, bytes: zeros(1))
+	var archives = oneLink([caller(["x", "other", "get"]), small, definingCaller("other", call: "inside"), large])
+	try Expect.equal(makingOf(requestOf(archives.clone(), functions: ["main"], opens: false)).refusal, expected: "1 missing: inside by a(2.obj)")
+	archives.push(craftedLink("b", objects: [definer("inside", size: 4, fill: 3)]))
+	let making = makingOf(requestOf(archives, functions: ["main"], opens: false))
+	try Expect.equal(takenText(making), expected: "a(0.obj) a(1.obj) a(2.obj) a(3.obj) b(0.obj)")
+	Expect.equal(hexOf(making.placed(), segment: PartSegment.constants), expected: "bbbbbbbb")
+end 'what goes with a copy that is not kept goes with it, and a name in it is asked for again'
+
+test 'a COMDAT section that nothing live refers to is no part of the image, nor is what only it wants'
+	var object = caller(["used"])
+	_ = object.copy(".text$u", selection: selectAny, leader: "used", bytes: filled(4, fill: 5))
+	let dead = object.copy(".text$d", selection: selectNoDuplicates, leader: "dead", bytes: zeros(4))
+	object.refer(dead, at: 0, name: "nobody", relocationType: coffRelocationRel32)
+	let making = craftedMaking([object])
+	try Expect.equal(making.refusal, expected: "")
+	Expect.equal(making.placed().layout.order.count(), expected: 2)
+end 'a COMDAT section that nothing live refers to is no part of the image, nor is what only it wants'
+
+test 'a directive includes a name, and another gives one that nothing defines a name that stands for it'
+	var object = caller(["x"])
+	object.directive("/INCLUDE:more /ALTERNATENAME:x=y")
+	let making = craftedMaking([object.clone(), definer("more", size: 1, fill: 1), definer("y", size: 4, fill: 7)])
+	try expectTaken(making, members: "a(0.obj) a(1.obj) a(2.obj)", first: 7)
+	// What an archive defines comes first.
+	try Expect.equal(takenText(craftedMaking([object, definer("more", size: 1, fill: 1), definer("y", size: 4, fill: 7), definer("x", size: 4, fill: 8)])), expected: "a(0.obj) a(3.obj) a(1.obj)")
+	// A name that stands for one has none that stands for it.
+	var chained = caller(["x"])
+	chained.directive("/ALTERNATENAME:x=y /ALTERNATENAME:y=z")
+	try expectRefusal([chained, definer("z", size: 1, fill: 1)], expected: "1 missing: x by a(0.obj)")
+	var other = definer("x2", size: 1, fill: 1)
+	other.directive("/ALTERNATENAME:x=z")
+	var both = caller(["x", "x2"])
+	both.directive("/ALTERNATENAME:x=y")
+	try expectRefusal([both, other, definer("y", size: 1, fill: 1)], expected: "two stand for x: a(0.obj) a(1.obj)")
+end 'a directive includes a name, and another gives one that nothing defines a name that stands for it'
+
+test 'the largest common symbol of a name is the one, in memory that the file does not hold, unless something defines it'
+	var object = caller(["c", "get"])
+	_ = object.common("c", size: 4)
+	var other = definer("get", size: 1, fill: 1)
+	_ = other.common("c", size: 40)
+	let making = craftedMaking([object.clone(), other])
+	try Expect.equal(making.refusal, expected: "")
+	let size = making.placed().layout.sizeOf(PartSegment.data).clone()
+	Expect.equal("{size.held} {size.size}", expected: "0 40")
+	var aligned = definer("get", size: 1, fill: 1)
+	_ = aligned.common("b", size: 1)
+	_ = aligned.common("c", size: 1)
+	aligned.directive("-aligncomm:c,8")
+	var asking = caller(["b", "get", "c"])
+	_ = asking.common("c", size: 1)
+	let strict = craftedMaking([asking, aligned]).placed().layout.sizeOf(PartSegment.data).clone()
+	Expect.equal("{strict.held} {strict.size}", expected: "0 257")
+	var strong = definer("get", size: 1, fill: 1)
+	_ = strong.definedIn(".data", name: "c", characteristics: craftedData, bytes: filled(8, fill: 9))
+	Expect.equal(hexOf(craftedMaking([object, strong]).placed(), segment: PartSegment.data), expected: "0909090909090909")
+end 'the largest common symbol of a name is the one, in memory that the file does not hold, unless something defines it'
+
+// weakCaller is main, which calls x by a weak external that falls back to code of main's own object.
+function weakCaller(name String, search Count) returns Crafting
+	var object = Crafting.start()
+	let code = object.section(".text", characteristics: craftedCode, bytes: zeros(16))
+	_ = object.defined("main", section: code)
+	let own = object.localIn(".text", name: "own", characteristics: craftedCode, bytes: filled(4, fill: 1))
+	let weak = object.weak(name, fallback: own, search: search)
+	object.relocate(code, at: 0, symbol: weak, relocationType: coffRelocationRel32)
+	return object
+end 'weakCaller'
+
+test 'a weak name asks the libraries where it says so, and falls back where they have nothing'
+	let has = definer("x", size: 4, fill: 2)
+	Expect.equal(calledByte(craftedMaking([weakCaller("x", search: weakSearchNoLibrary), has.clone()]), call: 0), expected: 1)
+	Expect.equal(calledByte(craftedMaking([weakCaller("x", search: weakSearchLibrary), has.clone()]), call: 0), expected: 2)
+	Expect.equal(calledByte(craftedMaking([weakCaller("x", search: weakSearchAlias), has.clone()]), call: 0), expected: 1)
+	Expect.equal(calledByte(craftedMaking([weakCaller("x", search: weakSearchLibrary)]), call: 0), expected: 1)
+	// The system's function comes before the fallback.
+	Expect.equal(calledByte(craftedMaking([weakCaller("qsort", search: weakSearchLibrary)]), call: 0), expected: 0xFF)
+	Expect.equal(calledByte(craftedMaking([weakCaller("qsort", search: weakSearchNoLibrary)]), call: 0), expected: 1)
+end 'a weak name asks the libraries where it says so, and falls back where they have nothing'
+
+test 'an object of no processor gives a name another one'
+	var alias = Crafting.start()
+	let own = alias.wanted("own")
+	_ = alias.weak("old", fallback: own, search: weakSearchAlias)
+	var bytes = alias.bytes()
+	target.writeLittle(bytes, at: 0, width: 2, value: 0)
+	var files = DamagedFiles.create(0)
+	files.push(caller(["old"]).bytes())
+	files.push(bytes)
+	files.push(definer("own", size: 1, fill: 5).bytes())
+	var archives = LinkArchives.create(0)
+	archives.push(openedArchive("a", file: craftedArchive(files)))
+	let making = makingOf(requestOf(archives, functions: ["main"], opens: false))
+	try expectTaken(making, members: "a(0.obj) a(1.obj) a(2.obj)", first: 5)
+end 'an object of no processor gives a name another one'
+
+test 'weak names of two members that fall back on each other are refused'
+	var first = caller(["x", "get"])
+	let y = first.wanted("y")
+	_ = first.weak("x", fallback: y, search: weakSearchNoLibrary)
+	var second = definer("get", size: 1, fill: 1)
+	let x = second.wanted("x")
+	_ = second.weak("y", fallback: x, search: weakSearchNoLibrary)
+	try expectRefusal([first, second], expected: "x stands for itself")
+end 'weak names of two members that fall back on each other are refused'
+
+test 'a name of the system is reached by its word, and a call of it by a jump through the word'
+	var object = caller(["qsort", "__imp_free", "Sleep", "qsort"])
+	let making = craftedMaking([object])
+	try Expect.equal(making.refusal, expected: "")
+	Expect.equal(tableLines(making.tableBytes).joined(separator: "; "), expected: "owner tests.Library at 32768; slot ucrtbase.dll free; slot ucrtbase.dll qsort called; slot kernel32.dll Sleep called; function main 0")
+	Expect.equal(rowCount(making.tableBytes, range: target.partTableLibrariesOffset), expected: 2)
+	Expect.equal(leadsTo(making.placed(), address: codeStart + 8, kind: "pcRelative32/0"), expected: slotAddress(making.tableBytes, name: "free"))
+end 'a name of the system is reached by its word, and a call of it by a jump through the word'
+
+test 'the word of a name that an archive alone has holds its address, which the open adds the start of the image to'
+	let making = craftedMaking([caller(["__imp_x"]), definer("x", size: 4, fill: 6)])
+	try Expect.equal(making.refusal, expected: "")
+	let word = leadsTo(making.placed(), address: codeStart, kind: "pcRelative32/0")
+	Expect.equal(numberAt(making.placed(), address: numberAt(making.placed(), address: word, width: 8), width: 1), expected: 6)
+	Expect.equal(listedAddresses(making.tableBytes).has(word), expected: true)
+end 'the word of a name that an archive alone has holds its address, which the open adds the start of the image to'
+
+test 'a variable of the system is reached by its word alone'
+	var archives = LinkArchives.create(0)
+	archives.push(openedArchive("dataimport.lib", file: staticFixture("dataimport.lib")))
+	try Expect.equal(makingOf(requestOf(archives, functions: ["code_page_tag"], opens: false)).refusal, expected: "dataimport.lib(dataimport.obj): data NlsMbCodePageTag of ntdll.dll in .text$mn")
+	Expect.equal(craftedMaking([definingCaller("main", call: "__imp_z")]).refusal, expected: "1 missing: z by a(0.obj)")
+end 'a variable of the system is reached by its word alone'
+
+test 'the support archive is taken from where its routines are named, and answers for no declared function'
+	try Expect.equal(takenText(craftedMaking([caller(["qsort"])])), expected: "a(0.obj)")
+	try Expect.equal(takenText(craftedMaking([caller(["__chkstk"])])), expected: "a(0.obj) support(chkstk.obj)")
+	try Expect.equal(makingOf(requestOf(oneLink([caller(["qsort"])]), functions: ["main", "atexit"], opens: false)).refusal, expected: "1 missing: atexit by the type")
+	try Expect.equal(takenText(makingOf(requestOf(oneLink([caller(["qsort"])]), functions: ["main", "atexit"], opens: true))), expected: "a(0.obj)")
+	try Expect.equal(makingOf(requestOf(oneLink([caller(["atexit"])]), functions: ["main", "atexit"], opens: false)).refusal, expected: "1 missing: atexit by the type")
+	// A static name in a copy that is not kept asks for nothing.
+	try Expect.equal(takenText(makingOf(requestOf(oneLink(copiesOf([chosen("x", selection: selectAny, size: 4, fill: 1), chosen("x", selection: selectAny, size: 4, fill: 1)])), functions: ["atexit", "main"], opens: true))), expected: "a(0.obj) a(1.obj) a(2.obj)")
+	// The type's own archive comes before it, and it before the system.
+	try Expect.equal(takenText(craftedMaking([caller(["__chkstk"]), definer("__chkstk", size: 1, fill: 1)])), expected: "a(0.obj) a(1.obj)")
+end 'the support archive is taken from where its routines are named, and answers for no declared function'
+
+test 'the names that nobody has are refused together, each with the member that wants it and what its archive wishes'
+	var object = caller(["one", "two", "__imp_six", "one"])
+	object.directive("/DEFAULTLIB:first /INCLUDE:three")
+	try expectRefusal([object], expected: "4 missing: three by a(0.obj) wishes /DEFAULTLIB:first; one by a(0.obj) wishes /DEFAULTLIB:first; two by a(0.obj) wishes /DEFAULTLIB:first; six by a(0.obj) wishes /DEFAULTLIB:first")
+	// A member that is not read may be the one that has the name.
+	var files = DamagedFiles.create(0)
+	files.push(bitcodeMember())
+	files.push(caller(["one"]).bytes())
+	var archives = LinkArchives.create(0)
+	archives.push(openedArchive("a", file: craftedArchive(files)))
+	try Expect.equal(makingOf(requestOf(archives, functions: ["main"], opens: false)).refusal, expected: "1 missing: one by a(1.obj); 1 unread: a(0.obj) link-time code of llvm")
+	var many = ast.StringList.create(0)
+	for i in 0 upto 30 'names'
+		many.push("n{i}")
+	end 'names'
+	let refusal = craftedMaking([caller(many)]).refusal.clone()
+	Expect.equal(refusal.startsWith("30 missing: n0 by"), expected: true)
+	Expect.equal(refusal.contains("n19 by") and not refusal.contains("n20 by"), expected: true)
+end 'the names that nobody has are refused together, each with the member that wants it and what its archive wishes'
+
+test 'where the type names dynamic libraries the names that nobody here has are left to its open'
+	let making = makingOf(requestOf(oneLink([caller(["total", "__imp_rows", "free"])]), functions: ["main", "elsewhere"], opens: true))
+	Expect.equal(tableLines(making.tableBytes).joined(separator: "; "), expected: "owner tests.Library at 32768; slot ucrtbase.dll free called; slot own rows; slot own total called; function main 0")
+end 'where the type names dynamic libraries the names that nobody here has are left to its open'
+
+test 'two strong definitions of a name are refused with both members, but for one absolute value'
+	try Expect.equal(makingOf(requestOf(oneLink([caller(["x", "y"]), definer2("x", other: "z"), definer2("y", other: "z")]), functions: ["main"], opens: false)).refusal, expected: "two z: a(1.obj) a(2.obj)")
+	var first = definer("x", size: 1, fill: 1)
+	_ = first.symbol("abs", value: 5, section: craftedAbsolute, class: craftedExternal, own: ByteArray.create(0))
+	var second = definer("y", size: 1, fill: 1)
+	_ = second.symbol("abs", value: 5, section: craftedAbsolute, class: craftedExternal, own: ByteArray.create(0))
+	try Expect.equal(craftedMaking([caller(["x", "y"]), first, second]).refusal, expected: "")
+end 'two strong definitions of a name are refused with both members, but for one absolute value'
+
+// The section number of a symbol whose value is its address.
+let craftedAbsolute = 0xFFFF as Count
+
+function definer2(name String, other String) returns Crafting
+	var object = definer(name, size: 4, fill: 1)
+	_ = object.defined(other, section: 1)
+	return object
+end 'definer2'
+
+test 'a declared function that is not code is refused'
+	var object = Crafting.start()
+	_ = object.definedIn(".data", name: "main", characteristics: craftedData, bytes: zeros(8))
+	try expectRefusal([object], expected: "main is no function")
+end 'a declared function that is not code is refused'
+
+test 'a reference to what no image holds, or that no field of its kind holds, is refused with its member'
+	var debugged = caller(["x"])
+	_ = debugged.definedIn(".debug$S", name: "x", characteristics: craftedConstants, bytes: zeros(8))
+	try expectRefusal([debugged], expected: "a(0.obj): unplaced x in .text")
+	var directed = caller(["x"])
+	_ = directed.definedIn(".drectve", name: "x", characteristics: craftedDirective, bytes: zeros(0))
+	try expectRefusal([directed], expected: "a(0.obj): unplaced x in .text")
+	// A section that is not live itself may refer to such a one.
+	var debugging = Crafting.start()
+	_ = debugging.definedIn(".text", name: "main", characteristics: craftedCode, bytes: zeros(8))
+	let dead = debugging.copy(".text$d", selection: selectAny, leader: "dead", bytes: zeros(4))
+	let records = debugging.localIn(".debug$S", name: "records", characteristics: craftedConstants, bytes: zeros(8))
+	debugging.relocate(dead, at: 0, symbol: records, relocationType: coffRelocationRel32)
+	try Expect.equal(craftedMaking([debugging]).refusal, expected: "")
+	var lost = caller(["get", "x"])
+	let copy = lost.copy(".text$x", selection: selectLargest, leader: "x", bytes: zeros(4))
+	let local = lost.symbol("local", value: 0, section: copy, class: craftedStatic, own: ByteArray.create(0))
+	lost.relocate(1, at: 16, symbol: local, relocationType: coffRelocationRel32)
+	var larger = chosen("x", selection: selectLargest, size: 8, fill: 1)
+	_ = larger.defined("get", section: 1)
+	try expectRefusal([lost, larger], expected: "a(0.obj): unplaced local in .text")
+	var fixed = Crafting.start()
+	let code = fixed.section(".text", characteristics: craftedCode, bytes: zeros(8))
+	_ = fixed.defined("main", section: code)
+	let absolute = fixed.symbol("abs", value: 5, section: craftedAbsolute, class: craftedExternal, own: ByteArray.create(0))
+	fixed.relocate(code, at: 0, symbol: absolute, relocationType: coffRelocationRel32)
+	try expectRefusal([fixed], expected: "a(0.obj): absolute abs in .text")
+	let far = PartPlacement.make([codeStart, 0x90000000, relocatedStart, dataStart], sections: [7 as Count, 8, 9, 10])
+	var reaching = caller(["x"])
+	_ = reaching.definedIn(".rdata", name: "x", characteristics: craftedConstants, bytes: zeros(8))
+	_ = try placedPart(try laidPart(try reachedPart(try selectedPart(requestOf(oneLink([reaching]), functions: ["main"], opens: false)))), placement: far) otherwise (refusal) 'refused'
+		Expect.equal(partRefusalText(refusal), expected: "a(0.obj): past reach x in .text")
+		return
+	end 'refused'
+	Expect.equal("a part", expected: "a refusal")
+end 'a reference to what no image holds, or that no field of its kind holds, is refused with its member'
+
+test 'a part past what it may take is refused with the member that asks, and before any of it is made'
+	var object = caller(["c"])
+	_ = object.common("c", size: target.sum(partMostBytes, b: 1))
+	try expectRefusal([object], expected: "a(0.obj): too large")
+	var second = caller(["c", "d"])
+	_ = second.common("c", size: partMostBytes / 2)
+	_ = second.common("d", size: partMostBytes / 2)
+	try expectRefusal([second], expected: "a(0.obj): too large")
+	var strict = caller(["x"])
+	_ = strict.definedIn(".text", name: "x", characteristics: 0x60E00020, bytes: zeros(1))
+	try expectRefusal([strict], expected: "a(0.obj): alignment 8192 of .text")
+	// Each section leaves nearly a page empty before it.
+	var sparse = caller(ast.StringList.create(0))
+	for _ in 0 upto 300 'pages'
+		_ = sparse.section(".text", characteristics: 0x60D00020, bytes: zeros(1))
+	end 'pages'
+	try expectRefusal([sparse], expected: "a(0.obj): too large")
+end 'a part past what it may take is refused with the member that asks, and before any of it is made'
+
+// rowsFor is an object of functions, in code of 16 bytes each, whose unwind rows come from the last function to the first.
+function rowsFor(functions Count) returns Crafting
+	var object = Crafting.start()
+	let code = object.section(".text", characteristics: craftedCode, bytes: zeros(target.product(functions, b: 16)))
+	_ = object.defined("main", section: code)
+	let unwind = object.localIn(".xdata", name: "unwind", characteristics: craftedConstants, bytes: zeros(4))
+	let rows = object.section(".pdata", characteristics: craftedRows, bytes: zeros(target.product(functions, b: 12)))
+	for i in 0 upto functions 'rows'
+		let from = target.product(table.predecessor(functions - i), b: 16)
+		let row = target.product(i, b: 12)
+		let begin = object.symbol("from{i}", value: from, section: code, class: craftedStatic, own: ByteArray.create(0))
+		let finish = object.symbol("to{i}", value: target.sum(from, b: 16), section: code, class: craftedStatic, own: ByteArray.create(0))
+		object.relocate(rows, at: row, symbol: begin, relocationType: coffRelocationAddr32Nb)
+		object.relocate(rows, at: target.sum(row, b: 4), symbol: finish, relocationType: coffRelocationAddr32Nb)
+		object.relocate(rows, at: target.sum(row, b: 8), symbol: unwind, relocationType: coffRelocationAddr32Nb)
+	end 'rows'
+	return object
+end 'rowsFor'
+
+test 'the unwind rows are one table in the order of their code, and a section of a part of a row is refused'
+	let making = craftedMaking([rowsFor(3)])
+	try Expect.equal(making.refusal, expected: "")
+	try checkRows(making, expected: ["1048576 1048592 2097192", "1048592 1048608 2097192", "1048608 1048624 2097192"])
+	var short = caller(ast.StringList.create(0))
+	_ = short.section(".pdata", characteristics: craftedRows, bytes: zeros(8))
+	try expectRefusal([short], expected: "a(0.obj): misshapen .pdata")
+	var initializer = caller(ast.StringList.create(0))
+	_ = initializer.section(".CRT$XCU", characteristics: craftedConstants, bytes: zeros(12))
+	try expectRefusal([initializer], expected: "a(0.obj): misshapen .CRT$XCU")
+end 'the unwind rows are one table in the order of their code, and a section of a part of a row is refused'
+
+// initialized is an object with initializers of a section's name that lead to code which starts with fill.
+function initialized(name String, section String, fill Byte) returns Crafting
+	var object = definer(name, size: 4, fill: fill)
+	// What it asks of the alignment would leave a gap in the table.
+	let words = object.section(section, characteristics: craftedAligned, bytes: zeros(8))
+	object.relocate(words, at: 0, symbol: 0, relocationType: coffRelocationAddr64)
+	return object
+end 'initialized'
+
+// initializerBytes are the first bytes of the code that the initializers of a range of a part's table lead to, 0 for a null.
+function initializerBytes(making Making, range Count) returns String
+	var firsts = ast.StringList.create(0)
+	for i in 0 upto rowCount(making.tableBytes, range: range) 'initializers'
+		let address = target.sum(wordIn(making.tableBytes, at: range), b: target.product(i, b: 8))
+		let to = numberAt(making.placed(), address: address, width: 8)
+		firsts.push("0" if to == 0 else "{numberAt(making.placed(), address: to, width: 1)}")
+	end 'initializers'
+	return firsts.joined(separator: " ")
+end 'initializerBytes'
+
+test 'initializers run in the order of their sections, whatever that of their members, those of a status in a table of their own'
+	var last = initialized("get", section: ".CRT$XCZ", fill: 4)
+	_ = last.section(".CRT$XCA", characteristics: craftedConstants, bytes: zeros(8))
+	let making = craftedMaking([caller(["get", "x", "s"]), last, initialized("x", section: ".CRT$XCU", fill: 3), initialized("s", section: ".CRT$XIC", fill: 2)])
+	try Expect.equal(making.refusal, expected: "")
+	Expect.equal(initializerBytes(making, range: target.partTableInitializersOffset), expected: "0 3 4")
+	Expect.equal(initializerBytes(making, range: target.partTableStatusInitializersOffset), expected: "2")
+	Expect.equal(initializerBytes(making, range: target.partTableReversedInitializersOffset), expected: "")
+	// These run from the last to the first, sections of one name too.
+	let reversed = craftedMaking([caller(["x", "y", "z"]), initialized("x", section: ".ctors.2", fill: 1), initialized("y", section: ".ctors", fill: 2), initialized("z", section: ".ctors", fill: 3)])
+	try Expect.equal(reversed.refusal, expected: "")
+	Expect.equal(initializerBytes(reversed, range: target.partTableReversedInitializersOffset), expected: "2 3 1")
+end 'initializers run in the order of their sections, whatever that of their members, those of a status in a table of their own'
+
+test 'the table is as long as is known before the part has its place, and one request makes the same bytes each time'
+	let first = makingOf(requestOf(glueArchives(), functions: ["glue_sort", "glue_switch"], opens: false))
+	let second = makingOf(requestOf(glueArchives(), functions: ["glue_sort", "glue_switch"], opens: false))
+	Expect.equal(first.tableBytes.count(), expected: partTableSize(first.placed().layout, owner: ownerKey))
+	Expect.equal(wordIn(first.tableBytes, at: target.partTableBytesOffset), expected: first.tableBytes.count())
+	Expect.equal(Hex.encode(first.tableBytes), expected: Hex.encode(second.tableBytes))
+	for segment in PartSegment.allCases 'segments'
+		Expect.equal(hexOf(first.placed(), segment: segment) == hexOf(second.placed(), segment: segment), expected: true)
+		Expect.equal(table.itemAt(first.placed().segments, at: segment.ordinal as Count).count(), expected: first.placed().layout.sizeOf(segment).held)
+	end 'segments'
+end 'the table is as long as is known before the part has its place, and one request makes the same bytes each time'
+
+function glueArchives() returns LinkArchives
+	var archives = LinkArchives.create(0)
+	archives.push(openedArchive("glue_md.lib", file: staticFixture("glue_md.lib")))
+	return archives
+end 'glueArchives'
+
+// Damaged copies of the archives that link, each through the whole pass: every name that a copy still has is a declared
+// function of it, or is included.
+
+let damagedPartArchives = ["glue_md.lib", "glue_mt.lib", "glue_clang.lib", "prices_all.lib", "legacy_prices.lib", "hand_rel.lib", "hand_rel35.lib", "hand_link.lib", "bigobj.lib", "nomap.lib"]
+
+let damagedPartCopies = 2000 as Count
+
+let partDamageSeed = 1019 as Count
+
+// askingFor is an archive of one object whose directives include every name of another archive.
+function askingFor(archive ObjectArchive) returns LinkArchive
+	var names = ast.StringList.create(0)
+	for slot in archive.definers.inKeyOrder() 'names'
+		let name = archive.definers.keyAt(slot)
+		if not (name.contains(" ") or name.contains("\"") or name.contains("\t") or name.contains("\0")) then names.push(name.clone())
+	end 'names'
+	return craftedLink(askerName, objects: [including(names)])
+end 'askingFor'
+
+// bodyDamaged is a copy of an archive with bytes of its members changed, and none of its container's.
+function bodyDamaged(file ByteArray, mutates random table.DamageRandom) returns ByteArray
+	let archive = try readObjectArchive(file.clone()) otherwise panic("part test: an archive that links is refused")
+	var copy = file.clone()
+	for _ in 0 upto table.successor(random.below(4)) 'changes'
+		let span = table.itemAt(archive.members, at: random.below(archive.memberCount())).span.clone()
+		let at = target.sum(span.start, b: random.below(span.length))
+		try copy.set(at, value: try random.below(256) as Byte otherwise panic("part test: a byte past its range")) otherwise panic("part test: a change past the file")
+	end 'changes'
+	return copy
+end 'bodyDamaged'
+
+test 'every damaged copy of an archive makes a part or is refused, within what its bytes allow'
+	var archives = DamagedFiles.create(0)
+	for name in damagedPartArchives 'archives'
+		archives.push(staticFixture(name))
+	end 'archives'
+	let system = systemIndex()
+	let support = supportArchive()
+	var random = table.DamageRandom.seeded(partDamageSeed)
+	var made = 0 as Count
+	var refused = 0 as Count
+	var outgrown = 0 as Count
+	for i in 0 upto damagedPartCopies 'copies'
+		let copy = damagedCopy(archives, turn: i, random: random) if i mod 4 == 0 else bodyDamaged(table.itemAt(archives, at: i mod archives.count()), random: random)
+		let bytes = copy.count()
+		let archive = try readObjectArchive(copy) otherwise 'unread'
+			refused = refused + 1
+			continue 'copies'
+		end 'unread'
+		var own = LinkArchives.create(0)
+		own.push(askingFor(archive))
+		own.push(LinkArchive.make("damaged", archive: archive))
+		let request = PartRequest.make(["main"], own: own, support: openedArchive("support", file: support.clone()), system: system.clone(), opensLibraries: i mod 2 == 0)
+		let part = try linkedPart(request) otherwise 'refusal'
+			refused = refused + 1
+			continue 'copies'
+		end 'refusal'
+		made = made + 1
+		var held = 0 as Count
+		var size = 0 as Count
+		for segment in PartSegment.allCases 'segments'
+			held = target.sum(held, b: table.itemAt(part.segments, at: segment.ordinal as Count).count())
+			size = target.sum(size, b: part.layout.sizeOf(segment).size)
+		end 'segments'
+		let tableBytes = partTableOf(part, owner: ownerKey, start: tableStart).count()
+		if target.sum(held, b: tableBytes) > target.sum(target.product(bytes, b: 2), b: partPaddingBytes) or size > partMostBytes then outgrown = outgrown + 1
+		if tableBytes != partTableSize(part.layout, owner: ownerKey) then outgrown = outgrown + 1
+	end 'copies'
+	Expect.equal(outgrown, expected: 0)
+	Expect.equal(target.sum(made, b: refused), expected: damagedPartCopies)
+	Expect.equal(made > 200 and refused > 200, expected: true)
+end 'every damaged copy of an archive makes a part or is refused, within what its bytes allow'

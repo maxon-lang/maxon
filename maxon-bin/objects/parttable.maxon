@@ -1,0 +1,193 @@
+// The table by which the worker of a foreign type opens the type's part: one form for every system, whose layout the rows
+// partTable* of the ABI table give. Tables stand one after another, and a word of zero ends them. A place in a table counts
+// from its own start, and a place in the part from the image's. A text ends in a NUL that its length leaves out.
+
+// TableTexts are the texts of a table, laid one after another past its rows.
+type TableTexts
+	var start as Count
+	var bytes as ByteArray
+
+	static function at(start Count) returns TableTexts
+		return TableTexts{start: start, bytes: ByteArray.create(0)}
+	end 'at'
+
+	// place writes the two words of a text, where it stands and its length.
+	function place(mutates self, text String, mutates rows ByteArray)
+		target.pushU64(rows, v: target.sum(start, b: bytes.count()))
+		target.pushU64(rows, v: text.byteLength())
+		bytes.append(text.toByteArray())
+		bytes.push(0)
+	end 'place'
+end 'TableTexts'
+
+// PartFunction is a declared function that a part defines, and where.
+type PartFunction
+	var name as String
+	var section as Count
+	var at as Count
+
+	static function make(consumes name String, section Count, at Count) returns PartFunction
+		return PartFunction{name: name, section: section, at: at}
+	end 'make'
+end 'PartFunction'
+
+typealias PartFunctions = Array with PartFunction
+
+function functionsOf(reach PartReach) returns PartFunctions
+	var functions = PartFunctions.create(0)
+	for name in reach.selection.functions 'functions'
+		match reach.known(name) 'target'
+			section(number, at) then pushFunction(functions, reach: reach, name: name, section: number, at: at)
+			absolute or
+			common or
+			imageStart or
+			imported or
+			importedWord or
+			word or
+			missing then continue 'functions'
+		end 'target'
+	end 'functions'
+	return functions
+end 'functionsOf'
+
+// pushFunction leaves out what the support archive defines, which is no function of the type's.
+function pushFunction(mutates functions PartFunctions, reach PartReach, name Count, section Count, at Count)
+	if reach.memberHolding(section).archive == reach.selection.request.supportPlace() then return
+	functions.push(PartFunction.make(reach.selection.names.at(name).text.clone(), section: section, at: at))
+end 'pushFunction'
+
+// LibrarySlots is a library of the system's that a part names, and the run of the words that are looked up in it.
+type LibrarySlots
+	var name as String
+	var first as Count
+	var count as Count
+
+	static function make(consumes name String, first Count) returns LibrarySlots
+		return LibrarySlots{name: name, first: first, count: 1}
+	end 'make'
+end 'LibrarySlots'
+
+typealias LibraryRuns = Array with LibrarySlots
+
+// librariesOf are the runs of a part's words by library, those of the type's own libraries left over at the end.
+function librariesOf(layout PartLayout) returns LibraryRuns
+	var runs = LibraryRuns.create(0)
+	var last = Option.none as Option with Count
+	for i in 0 upto layout.slots.count() 'slots'
+		let slot = table.itemAt(layout.reach.slots, at: layout.slots.get(i))
+		if not slot.library.isSome() then break 'slots'
+		let library = slot.library.clone().unwrap()
+		if last.holds(library) 'same'
+			let run = table.predecessor(runs.count())
+			(try runs.get(run) otherwise panic("objects: a run past the last")).count = table.successor(table.itemAt(runs, at: run).count)
+			continue 'slots'
+		end 'same'
+		last = Option.some(library)
+		runs.push(LibrarySlots.make(table.itemAt(layout.reach.selection.request.system.libraries, at: library).clone(), first: i))
+	end 'slots'
+	return runs
+end 'librariesOf'
+
+// partTableSize is how long the table of a part is, which its places do not change.
+function partTableSize(layout PartLayout, owner String) returns Count
+	var texts = textBytes(owner)
+	let libraries = librariesOf(layout)
+	for library in libraries 'libraries'
+		texts = target.sum(texts, b: textBytes(library.name))
+	end 'libraries'
+	for slot in layout.reach.slots 'slots'
+		texts = target.sum(texts, b: textBytes(slot.name))
+	end 'slots'
+	let functions = functionsOf(layout.reach)
+	for defined in functions 'functions'
+		texts = target.sum(texts, b: textBytes(defined.name))
+	end 'functions'
+	return target.alignUp(target.sum(textsAt(libraries.count(), slots: layout.slots.count(), functions: functions.count(), addresses: layout.addresses), b: texts), alignment: ast.wordBytes)
+end 'partTableSize'
+
+function textBytes(text String) returns Count
+	return table.successor(text.byteLength())
+end 'textBytes'
+
+// textsAt is where the texts of a table start: past its rows, the addresses last.
+function textsAt(libraries Count, slots Count, functions Count, addresses Count) returns Count
+	return target.sum(addressesAt(libraries, slots: slots, functions: functions), b: target.product(addresses, b: target.partTableAddressBytes))
+end 'textsAt'
+
+function slotsAt(libraries Count) returns Count
+	return target.sum(target.partTableHeaderBytes, b: target.product(libraries, b: target.partTableLibraryBytes))
+end 'slotsAt'
+
+function functionsAt(libraries Count, slots Count) returns Count
+	return target.sum(slotsAt(libraries), b: target.product(slots, b: target.partTableSlotBytes))
+end 'functionsAt'
+
+function addressesAt(libraries Count, slots Count, functions Count) returns Count
+	return target.sum(functionsAt(libraries, slots: slots), b: target.product(functions, b: target.partTableFunctionBytes))
+end 'addressesAt'
+
+// partTableOf is the table of a placed part, for the type whose key is owner, where the table stands at start from the
+// image's.
+function partTableOf(part PlacedPart, owner String, start Count) returns ByteArray
+	let libraries = librariesOf(part.layout)
+	let functions = functionsOf(part.layout.reach)
+	let slots = part.layout.slots.count()
+	let relocated = part.placement.startOf(PartSegment.relocatedConstants)
+	var texts = TableTexts.at(textsAt(libraries.count(), slots: slots, functions: functions.count(), addresses: part.addresses.count()))
+	var bytes = ByteArray.create(0)
+	var header = ByteArray.create(0)
+	header.resize(target.partTableHeaderBytes)
+	var named = ByteArray.create(0)
+	texts.place(owner, rows: named)
+	target.copyInto(header, at: target.partTableOwnerOffset, src: named)
+	for library in libraries 'libraries'
+		texts.place(library.name, rows: bytes)
+		target.pushU64(bytes, v: library.first)
+		target.pushU64(bytes, v: library.count)
+	end 'libraries'
+	for slot in part.layout.slots 'slots'
+		let held = table.itemAt(part.layout.reach.slots, at: slot)
+		texts.place(held.name, rows: bytes)
+		target.pushU64(bytes, v: 1 if held.called else 0)
+	end 'slots'
+	for defined in functions 'functions'
+		texts.place(defined.name, rows: bytes)
+		target.pushU64(bytes, v: valueOf(part, leads: LinkTarget.section(defined.section, at: defined.at)))
+	end 'functions'
+	for address in part.addresses 'addresses'
+		target.pushU32(bytes, v: address)
+	end 'addresses'
+	for segment in PartSegment.allCases 'segments'
+		let at = target.sum(target.partTableSegmentsOffset, b: target.product(segment.ordinal as Count, b: 2 * ast.wordBytes))
+		setRange(header, at: at, start: part.placement.startOf(segment), count: part.layout.sizeOf(segment).size)
+	end 'segments'
+	setRange(header, at: target.partTableRowsOffset, start: target.sum(part.placement.startOf(PartSegment.constants), b: part.layout.rows.at), count: part.layout.rows.count)
+	setRange(header, at: target.partTableStatusInitializersOffset, start: target.sum(relocated, b: part.layout.statusInitializers.at), count: part.layout.statusInitializers.count)
+	setRange(header, at: target.partTableInitializersOffset, start: target.sum(relocated, b: part.layout.initializers.at), count: part.layout.initializers.count)
+	setRange(header, at: target.partTableReversedInitializersOffset, start: target.sum(relocated, b: part.layout.reversedInitializers.at), count: part.layout.reversedInitializers.count)
+	setRange(header, at: target.partTableLibrariesOffset, start: target.partTableHeaderBytes, count: libraries.count())
+	setRange(header, at: target.partTableSlotsOffset, start: slotsAt(libraries.count()), count: slots)
+	setRange(header, at: target.partTableFunctionsOffset, start: functionsAt(libraries.count(), slots: slots), count: functions.count())
+	setRange(header, at: target.partTableAddressesOffset, start: addressesAt(libraries.count(), slots: slots, functions: functions.count()), count: part.addresses.count())
+	setWord(header, at: target.partTableStartOffset, value: start)
+	setWord(header, at: target.partTableWordsOffset, value: target.sum(relocated, b: firstWordAt(part.layout)))
+	header.append(bytes)
+	header.append(texts.bytes.clone())
+	header.resize(target.alignUp(header.count(), alignment: ast.wordBytes))
+	setWord(header, at: target.partTableBytesOffset, value: header.count())
+	return header
+end 'partTableOf'
+
+// firstWordAt is where the word of the first name of a dynamic library stands, which the others follow.
+function firstWordAt(layout PartLayout) returns Count
+	return placeIn(layout.slotOffsets, key: layout.slots.get(0)) if layout.slots.count() > 0 else 0
+end 'firstWordAt'
+
+function setWord(mutates bytes ByteArray, at Count, value Count)
+	target.writeLittle(bytes, at: at, width: ast.wordBytes, value: value)
+end 'setWord'
+
+function setRange(mutates bytes ByteArray, at Count, start Count, count Count)
+	setWord(bytes, at: at, value: start)
+	setWord(bytes, at: target.sum(at, b: ast.wordBytes), value: count)
+end 'setRange'
