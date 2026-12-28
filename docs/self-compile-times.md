@@ -2113,6 +2113,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-28 13:01:19 | 5b98ac7a | A heading's version in the list of system names is read by a single-line if | 534767 | 9479 | 9318 | 9457 | 26278784 | 2019.8 | 2124.5 | eric-pc x64-windows | Lint +3.1% since a8c64c6d, Instructions +3.50% since 693b1a0b | 5313 | 122757 | 5.3 | 1.4 | 0.3 | 31456 | — | 263943247882 (index 97.493309, a121cc42) |
 | 2026-12-28 13:06:57 | d25a30d8 | The reader of COFF objects takes names, sections and members as a link for x64 does | 535192 | 9521 | 9486 | 9154 | 26285376 | 2014.6 | 2119.2 | eric-pc x64-windows | Lint +2.6% since a8c64c6d, Instructions +3.43% since 693b1a0b | 5303 | 122757 | 2.3 | 0.5 | 1.3 | 31328 | — | 264303266736 (index 97.426258, a121cc42) |
 | 2026-12-28 13:08:53 | fe5b2983 | The machine model ends a run in which only the monitor goes on as a hang | 535221 | 9551 | 9544 | 9585 | 26286144 | 2016.0 | 2122.2 | eric-pc x64-windows | Lint +3.3% since a8c64c6d, Instructions +3.30% since 693b1a0b | 5270 | 122761 | 4.5 | 1.9 | 0.2 | 31520 | — | 264172780642 (index 97.297881, a121cc42) |
+| 2026-12-28 13:17:17 | ec9a11c5 | The archives of a foreign type link into one part with a table for its worker | 537231 | 9577 | 10039 | 9135 | 26286144 | 2022.4 | 2129.5 | eric-pc x64-windows | Lint +1.9% since a8c64c6d, Instructions +3.34% since 693b1a0b | 5232 | 122797 | 0.9 | 1.6 | 0.1 | 31212 | — | 265006591301 (index 97.341308, a121cc42) |
 
 ## Accepted rises
 
@@ -3388,6 +3389,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-28 13:01:19 | 5b98ac7a | eric-pc x64-windows | 6 | 51005753 | 11349.7 | 15609 | 1195.0 | 1.998 | 2.00 | 1.78 | — | 31670545 | 2.000 |
 | 2026-12-28 13:06:57 | d25a30d8 | eric-pc x64-windows | 6 | 51005753 | 11349.7 | 15718 | 1197.3 | 1.998 | 2.12 | 1.82 | — | 31670545 | 2.000 |
 | 2026-12-28 13:08:53 | fe5b2983 | eric-pc x64-windows | 6 | 51006503 | 11349.8 | 15593 | 1201.0 | 1.998 | 1.98 | 1.78 | — | 31670545 | 2.000 |
+| 2026-12-28 13:17:17 | ec9a11c5 | eric-pc x64-windows | 6 | 51008862 | 11349.9 | 15562 | 1195.6 | 1.998 | 2.35 | 1.86 | — | 31670545 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
