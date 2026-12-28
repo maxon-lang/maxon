@@ -1,12 +1,27 @@
-// tools/fuzzshards reads what `maxon fuzz` records of its walk, so it holds the module that writes it: each file of
-// maxon-bin/fuzzwalk, with the names that its own files read.
+// tools/fuzzshards reads what `maxon fuzz` records of its walk, so it holds the module that writes it: the files of
+// maxon-bin/fuzzwalk, with the names that its own files read. What it tells CI of its run is there too, which tools/ci reads
+// back.
 
-let sourceNames = ["tally", "walk"]
+// Source is a file of maxon-bin/fuzzwalk and the files that are copies of it.
+type Source
+	let name as String
+	let destinations as StringArray
+
+	static function make(consumes name String, consumes destinations StringArray) returns Self
+		return Self{name: name, destinations: destinations}
+	end 'make'
+end 'Source'
+
+typealias Sources = Array with Source
+
+function sources() returns Sources
+	return [Source.make("tally", destinations: ["tools/fuzzshards/walk/tally_gen.maxon"]), Source.make("walk", destinations: ["tools/fuzzshards/walk/walk_gen.maxon"]), Source.make("annotations", destinations: ["tools/fuzzshards/walk/annotations_gen.maxon", "tools/ci/annotations_gen.maxon"])]
+end 'sources'
 
 export function run(root String) returns output.Outputs throws output.OutsideError
 	var outs = output.Outputs.create(0)
-	for name in sourceNames 'sources'
-		let copies = try output.unmarkedCopiesOf(root, generator: "fuzzwalk", source: "maxon-bin/fuzzwalk/{name}.maxon", destinations: ["tools/fuzzshards/walk/{name}_gen.maxon"]) otherwise (error) 'unread'
+	for source in sources() 'sources'
+		let copies = try output.unmarkedCopiesOf(root, generator: "fuzzwalk", source: "maxon-bin/fuzzwalk/{source.name}.maxon", destinations: source.destinations.clone()) otherwise (error) 'unread'
 			throw output.OutsideError.file(error)
 		end 'unread'
 		outs.append(copies)

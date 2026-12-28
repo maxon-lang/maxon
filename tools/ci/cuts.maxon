@@ -1,14 +1,10 @@
 // How each red lane of an attempt ended. A lane is cut at its time only where GitHub's own record says so; every other red lane is
-// cancelled or failed, as its job's conclusion has it. A job's own programs may write an annotation too, so the words of one are
-// not believed alone: a timeout's need the times of the job or the step to reach the limit they name, and fuzzshards' title needs
-// the annotation of its exit code.
+// cancelled or failed: failed where a step of it failed or fuzzshards says that its run did, whatever became of its job. A job's
+// own programs may write an annotation too, so the words of one are not believed alone: a timeout's must name the limit that the
+// workflow gives the step or the job, which must have run that long, and be of a step that ended with no exit code; fuzzshards'
+// title needs the annotation of its exit code.
 
-let fuzzCutTitle = "fuzz cut"
-
-let fuzzFailedTitle = "fuzz failed"
-
-// The annotation of a step whose program ended with the code by which fuzzshards says that its budget cut it.
-let fuzzCutExit = "Process completed with exit code 3."
+let exitStart = "Process completed with exit code "
 
 let stepTimeoutStart = "The action '"
 
@@ -17,6 +13,14 @@ let stepTimeoutMiddle = "' has timed out after "
 let stepTimeoutEnd = " minutes."
 
 let jobTimeoutStart = "The job has exceeded the maximum execution time of "
+
+// What is said of a lane whose annotations name a timeout and whose limit the workflow does not give.
+let unknownLimit = "its limit is not known, so it is not taken to have been cut at its time"
+
+// The annotation of a step whose program ended with the code.
+function exitAnnotation(code ExitCode) returns String
+	return "{exitStart}{code}."
+end 'exitAnnotation'
 
 // An annotation of the level `failure` of a job's check run.
 type CheckNote
@@ -83,33 +87,69 @@ function durationSeconds(text String) returns Option with Count
 	return Option.some(seconds)
 end 'durationSeconds'
 
-// What says that the step was ended at its own timeout-minutes, or that fuzzshards ended it with seeds left.
-function stepCutNote(step JobStep, notes CheckNotes) returns Option with String
+// What a red job's annotations say of how it ended.
+union CutReading
+	cut(note String)
+	// failure is what shows that the lane failed, whatever became of its job.
+	failure(note String)
+	silent
+end 'CutReading'
+
+// What says of a step that failed that it was ended at its own timeout-minutes, `limit`, or that fuzzshards ended it with
+// seeds left.
+function stepCutReading(step JobStep, notes CheckNotes, limit Option with LimitMinutes) returns CutReading
 	var titledCut = false
 	var exitedCut = false
+	var exited = false
+	var claimed = Option.none as Option with Count
 	for note in notes 'notes'
-		if note.title == fuzzCutTitle then titledCut = true
-		if note.message == fuzzCutExit then exitedCut = true
+		if note.title == cutTitle then titledCut = true
+		if note.message == exitAnnotation(cutExitCode) then exitedCut = true
+		if note.message.startsWith(exitStart) then exited = true
 		let named = try note.message.cutPrefix("{stepTimeoutStart}{step.name}{stepTimeoutMiddle}") otherwise continue 'notes'
 		let number = try named.cutSuffix(stepTimeoutEnd) otherwise continue 'notes'
-		let minutes = try Count.fromDigits(number.clone()) otherwise continue 'notes'
-		let seconds = try minutes * secondsPerMinute otherwise continue 'notes'
-		if ranFor(step.startedAt, completedAt: step.completedAt, seconds: seconds) then return Option.some("its step `{step.name}` was ended after {minutes} minutes")
+		claimed = Option.some(try Count.fromDigits(number.clone()) otherwise continue 'notes')
 	end 'notes'
-	if titledCut and exitedCut then return Option.some("fuzzshards ended it at its budget with seeds left")
-	return Option.none
-end 'stepCutNote'
+	// A step that GitHub ended at its limit has no exit code.
+	if claimed.isSome() and not exited 'timeout'
+		if not limit.isSome() then return CutReading.failure(unknownLimit.clone())
+		let minutes = limit.clone().unwrap()
+		if claimed.unwrap() == minutes as Count and ranFor(step.startedAt, completedAt: step.completedAt, seconds: (minutes * secondsPerMinute) as Count) then return CutReading.cut("its step `{step.name}` was ended after {minutes} minutes")
+	end 'timeout'
+	if titledCut and exitedCut then return CutReading.cut("fuzzshards ended it at its budget with seeds left")
+	return CutReading.silent
+end 'stepCutReading'
 
-// What says that the job was ended at its timeout-minutes.
-function jobCutNote(job Job, notes CheckNotes) returns Option with String
+// What says that the job was ended at its timeout-minutes, `limit`.
+function jobCutReading(job Job, notes CheckNotes, limit Option with LimitMinutes) returns CutReading
 	for note in notes 'notes'
-		let limit = try note.message.cutPrefix(jobTimeoutStart) otherwise continue 'notes'
-		let seconds = durationSeconds(limit.clone())
-		if not seconds.isSome() then continue 'notes'
-		if ranFor(job.startedAt, completedAt: job.completedAt, seconds: seconds.unwrap()) then return Option.some("the job was ended at its limit of {limit}")
+		let named = try note.message.cutPrefix(jobTimeoutStart) otherwise continue 'notes'
+		let claimed = durationSeconds(named.clone())
+		if not claimed.isSome() then continue 'notes'
+		if not limit.isSome() then return CutReading.failure(unknownLimit.clone())
+		let seconds = claimed.unwrap()
+		if seconds == (limit.clone().unwrap() * secondsPerMinute) as Count and ranFor(job.startedAt, completedAt: job.completedAt, seconds: seconds) then return CutReading.cut("the job was ended at its limit of {named}")
 	end 'notes'
-	return Option.none
-end 'jobCutNote'
+	return CutReading.silent
+end 'jobCutReading'
+
+// The job's timeout-minutes by `naming`, the lanes that its name matches: none where they are not one.
+function jobLimitOf(naming WorkflowLanes) returns Option with LimitMinutes
+	if naming.count() != 1 then return Option.none
+	return Option.some(naming.first().limit)
+end 'jobLimitOf'
+
+// The timeout-minutes that the workflow gives the step, none where it gives no step of that name one, or several.
+function stepLimitOf(naming WorkflowLanes, step String) returns Option with LimitMinutes
+	var found = Option.none as Option with LimitMinutes
+	if naming.count() != 1 then return found
+	for own in naming.first().steps 'steps'
+		if own.name != step then continue 'steps'
+		if found.isSome() then return Option.none
+		found = Option.some(own.limit)
+	end 'steps'
+	return found
+end 'stepLimitOf'
 
 // What can show that a red job was cut at its time.
 union CutSign
@@ -122,27 +162,32 @@ end 'CutSign'
 
 function cutSignOf(job Job) returns CutSign
 	if job.conclusion.holds(LaneConclusion.timedOut.rawValue) then return CutSign.concluded
-	var failed = JobSteps.create(0)
-	for step in job.steps 'steps'
-		if step.conclusion.holds(LaneConclusion.failure.rawValue) then failed.push(step.clone())
-	end 'steps'
+	let failed = failedSteps(job)
 	if failed.count() == 1 then return CutSign.annotated(Option.some(failed.first().clone()))
 	if failed.count() == 0 and job.conclusion.holds(LaneConclusion.cancelled.rawValue) then return CutSign.annotated(Option.none)
 	return CutSign.nowhere
 end 'cutSignOf'
 
-// Why the job's annotations show that it was cut at its time, none where they do not. A `fuzz failed` one outweighs every sign of
-// a cut: a run that was also cut has its finding all the same.
-function annotatedCutOf(mutates github G, job Job, consumes failedStep Option with JobStep) uses G returns Option with String throws CiFault where G implements GitHub
+function failedSteps(job Job) returns JobSteps
+	var failed = JobSteps.create(0)
+	for step in job.steps 'steps'
+		if step.conclusion.holds(LaneConclusion.failure.rawValue) then failed.push(step.clone())
+	end 'steps'
+	return failed
+end 'failedSteps'
+
+// What the job's annotations say of how it ended, its limits those of the one lane of `naming`. A `fuzz failed` one outweighs
+// every sign of a cut: a run that was also cut has its finding all the same.
+function annotatedReadingOf(mutates github G, job Job, consumes failedStep Option with JobStep, naming WorkflowLanes) uses G returns CutReading throws CiFault where G implements GitHub
 	let notes = try checkNotes(github, job: job)
 	for note in notes 'notes'
-		if note.title == fuzzFailedTitle then return Option.none
+		if note.title == failedTitle then return CutReading.failure("")
 	end 'notes'
 	match consumes failedStep 'step'
-		some(step) then return stepCutNote(step, notes: notes)
-		none then return jobCutNote(job, notes: notes)
+		some(step) then return stepCutReading(step, notes: notes, limit: stepLimitOf(naming, step: step.name))
+		none then return jobCutReading(job, notes: notes, limit: jobLimitOf(naming))
 	end 'step'
-end 'annotatedCutOf'
+end 'annotatedReadingOf'
 
 // A red job's lane, in the group it belongs to.
 union RedLane
@@ -155,40 +200,49 @@ function cutLane(job Job, consumes note String) returns RedLane
 	return RedLane.cut(NamedLane.make(job.name.clone(), note: note))
 end 'cutLane'
 
-// The lane of a red job that is not known to have been cut.
+function failedLane(job Job, consumes note String) returns RedLane
+	return RedLane.failed(NamedLane.make(job.name.clone(), note: note))
+end 'failedLane'
+
+// The lane of a red job that nothing else is known of: cancelled where its job was and no step of it had failed.
 function uncutLane(job Job, consumes note String = "") returns RedLane
-	let lane = NamedLane.make(job.name.clone(), note: note)
-	if job.conclusion.holds(LaneConclusion.cancelled.rawValue) then return RedLane.cancelled(lane)
-	return RedLane.failed(lane)
+	if not job.conclusion.holds(LaneConclusion.cancelled.rawValue) or failedSteps(job).count() > 0 then return failedLane(job, note: note)
+	return RedLane.cancelled(NamedLane.make(job.name.clone(), note: note))
 end 'uncutLane'
 
 // Which group the job's lane belongs to. `readable` turns false at the first annotations that cannot be read, which leaves the lane
 // uncut with a note, and no further lane's are asked for: a request is retried for long, and the verdict job's own time is short.
-function redLaneOf(mutates github G, job Job, mutates readable bool, mutates log L) uses G, L returns RedLane where G implements GitHub, L implements Log
+function redLaneOf(mutates github G, job Job, lanes WorkflowLanes, mutates readable bool, mutates log L) uses G, L returns RedLane where G implements GitHub, L implements Log
 	match consumes cutSignOf(job) 'sign'
 		concluded then return cutLane(job, note: "GitHub concluded that it timed out")
 		nowhere then return uncutLane(job)
-		annotated(failedStep) then return annotatedLane(github, job: job, failedStep: failedStep, readable: readable, log: log)
+		annotated(failedStep) then return annotatedLane(github, job: job, failedStep: failedStep, naming: lanesNaming(lanes, job: job.name), readable: readable, log: log)
 	end 'sign'
 end 'redLaneOf'
 
-function annotatedLane(mutates github G, job Job, consumes failedStep Option with JobStep, mutates readable bool, mutates log L) uses G, L returns RedLane where G implements GitHub, L implements Log
+function annotatedLane(mutates github G, job Job, consumes failedStep Option with JobStep, naming WorkflowLanes, mutates readable bool, mutates log L) uses G, L returns RedLane where G implements GitHub, L implements Log
 	let unread = "whether it was cut at its time could not be read"
 	if not readable then return uncutLane(job, note: unread)
-	let why = try annotatedCutOf(github, job: job, failedStep: failedStep) otherwise (fault) 'refused'
+	let reading = try annotatedReadingOf(github, job: job, failedStep: failedStep, naming: naming) otherwise (fault) 'refused'
 		log.complain("ci verdict: whether the lane \"{job.name}\" was cut at its time cannot be read: {fault.message()}")
 		readable = false
 		return uncutLane(job, note: unread)
 	end 'refused'
-	match consumes why 'why'
-		some(note) then return cutLane(job, note: note)
-		none then return uncutLane(job)
+	match consumes reading 'why'
+		cut(note) then return cutLane(job, note: note)
+		failure(note) then return failedLane(job, note: note)
+		silent then return uncutLane(job)
 	end 'why'
 end 'annotatedLane'
 
-// The attempt with its red lanes told apart, the failed ones first.
-function cutsApart(consumes state AttemptState, mutates github G, mutates log L) uses G, L returns AttemptState where G implements GitHub, L implements Log
+// The attempt with its red lanes told apart, the failed ones first. A workflow that cannot be read gives no lane a limit.
+function cutsApart(consumes state AttemptState, mutates github G, mutates workflows W, mutates log L) uses G, W, L returns AttemptState where G implements GitHub, W implements LaneReader, L implements Log
 	if state.judgement.state() != CommitState.failure then return state
+	var lanes = WorkflowLanes.create(0)
+	match consumes workflowLimits(state.workflow, workflows: workflows) 'limits'
+		read(found) then lanes = found
+		unread(why) then log.complain("ci verdict: no lane of the run is taken to have been cut by a timeout: {why}")
+	end 'limits'
 	var failed = NamedLanes.create(0)
 	var cut = NamedLanes.create(0)
 	var cancelled = NamedLanes.create(0)
@@ -201,7 +255,7 @@ function cutsApart(consumes state AttemptState, mutates github G, mutates log L)
 			unplaced or
 			unhandled then continue 'jobs'
 		end 'outcome'
-		match consumes redLaneOf(github, job: job, readable: readable, log: log) 'lane'
+		match consumes redLaneOf(github, job: job, lanes: lanes, readable: readable, log: log) 'lane'
 			failed(lane) then failed.push(lane)
 			cut(lane) then cut.push(lane)
 			cancelled(lane) then cancelled.push(lane)
@@ -213,3 +267,16 @@ function cutsApart(consumes state AttemptState, mutates github G, mutates log L)
 	if cancelled.count() > 0 then groups.push(LaneGroup.make(LaneKind.cancelled, lanes: cancelled))
 	return state.judgedAs(Judgement.red(groups))
 end 'cutsApart'
+
+// The lanes of a workflow with their limits, or why they cannot be read.
+union WorkflowLimits
+	read(lanes WorkflowLanes)
+	unread(why String)
+end 'WorkflowLimits'
+
+function workflowLimits(path String, mutates workflows W) uses W returns WorkflowLimits where W implements LaneReader
+	let lanes = try workflows.lanesOf(path) otherwise (fault) 'unread'
+		return WorkflowLimits.unread(fault.message())
+	end 'unread'
+	return WorkflowLimits.read(lanes)
+end 'workflowLimits'

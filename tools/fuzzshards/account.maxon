@@ -13,7 +13,8 @@ function temporaryPath(out String, shard Count) returns String
 end 'temporaryPath'
 
 // Account is one shard after its run: how it ended, its two outputs, the seeds that it found failing, those that it judged,
-// those that it says it left, its time being spent, and, for a cut one, what it recorded of its walk.
+// those that it says it left, its time being spent, and, for a cut one, what it recorded of its walk, with why it has failed
+// where that names no seed.
 type Account
 	var shard as Shard
 	var ending as ShardEnd
@@ -35,6 +36,11 @@ type Account
 		return outcome == ShardOutcome.cut or (said.ranges.count() > 0 and outcome == ShardOutcome.failed)
 	end 'isCut'
 
+	// endedItself is whether the shard's fuzz came to its own end, leaving the seeds that it says.
+	function endedItself() returns bool
+		return self.isCut() and said.ranges.count() > 0
+	end 'endedItself'
+
 	function passed() returns bool
 		return ending.outcome() == ShardOutcome.passed
 	end 'passed'
@@ -51,23 +57,44 @@ type Account
 		return not self.passed() and self.ranThrough() and found.ranges.count() == 0 and failedByShareAlone("{log}\n{errors}")
 	end 'failedByShare'
 
-	// failed is whether the shard fails the run: it found a failing seed, or fuzz could not go on. A rule over shares alone
-	// judges the whole range, which the run does after.
+	// failed is whether the shard fails the run: it found a failing seed, its cut run had failed for a reason that names no
+	// seed, or fuzz could not go on. A rule over shares alone judges the whole range, which the run does after.
 	function failed() returns bool
-		if found.ranges.count() > 0 then return true
-		// A shard that ended itself may have failed by what names no seed.
-		if self.isCut() then return ending.outcome() == ShardOutcome.failed
+		if found.ranges.count() > 0 or self.faults().count() > 0 then return true
+		// A shard that ended itself with findings may have failed by what names no seed, or by a rule over shares alone, which a cut
+		// run does not judge.
+		if self.isCut() then return ending.outcome() == ShardOutcome.failed and not failedByShareAlone("{log}\n{errors}")
 		if self.passed() then return false
 		return not self.failedByShare()
 	end 'failed'
 
-	function left() returns walk.SeedSet
+	// faults is why the walk of a cut shard says that its run has failed for a reason that names no seed, a line each.
+	function faults() returns StringArray
+		match record 'walk'
+			read(shown) then return shown.faults.clone()
+			absent or
+			several then return StringArray.create(0)
+		end 'walk'
+	end 'faults'
+
+	// brokenShares are the lines of the shard's log in which a rule over the shares of its counts says that it is broken.
+	function brokenShares() returns StringArray
+		var broken = StringArray.create(0)
+		for line in log.lines() 'lines'
+			if saysBrokenShare(line) then broken.push(line.clone())
+		end 'lines'
+		return broken
+	end 'brokenShares'
+
+	// unjudged are the seeds that a shard whose fuzz did not run to its end has no verdict of: those left of a cut one, and
+	// those neither judged nor left of one that could not go on.
+	function unjudged() returns walk.SeedSet
 		var rest = walk.SeedSet.empty()
-		if not self.isCut() then return rest
+		if self.ranThrough() then return rest
 		rest = shard.range()
 		rest.removeAll(judged)
 		return rest
-	end 'left'
+	end 'unjudged'
 
 	function how() returns String
 		return match ending 'end'
@@ -95,6 +122,11 @@ function accountOf(consumes shard Shard, consumes ending ShardEnd, out String) r
 			unknown then continue 'kept'
 		end 'what'
 	end 'kept'
+	match record 'walk'
+		read(shown) then found.addAll(shown.found)
+		absent or
+		several then break
+	end 'walk'
 	let log = readOrEmpty(logPath(out, shard: shard.number))
 	let errors = readOrEmpty(errorPath(out, shard: shard.number))
 	for text in [log.clone(), errors.clone()] 'outputs'
@@ -177,19 +209,20 @@ function addCounts(text String, mutates sum walk.TallyLine)
 	if line.isSome() then sum.add(line.unwrap())
 end 'addCounts'
 
-// Left is what the cut shards of a run left: the ranges of each shard in turn, never merged across two, which have other hash
-// pins; how many seeds they are; what is said of those that were in hand or had overrun; and the commands that run them.
+// Left is the seeds with no verdict of the cut shards of a run, which they left, or of those whose fuzz could not go on: the
+// ranges of each shard in turn, never merged across two, which have other hash pins; how many seeds they are; what is said of
+// those that were in hand or had overrun; and the commands that run them.
 type Left
 	var ranges as StringArray
 	var count as Count
 	var marks as StringArray
 	var commands as StringArray
 
-	static function of(accounts Accounts, compiler String, flags StringArray) returns Self
+	static function of(accounts Accounts, cut bool, compiler String, flags StringArray) returns Self
 		var left = Self{ranges: StringArray.create(0), count: 0, marks: StringArray.create(0), commands: StringArray.create(0)}
 		for account in accounts 'shards'
-			if not account.isCut() then continue 'shards'
-			let rest = account.left()
+			if account.isCut() != cut then continue 'shards'
+			let rest = account.unjudged()
 			left.count = try left.count + rest.count() otherwise panic("fuzzshards: more seeds left than a count holds")
 			for range in rest.ranges 'ranges'
 				left.ranges.push(range.text())

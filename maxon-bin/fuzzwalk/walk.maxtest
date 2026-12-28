@@ -50,6 +50,13 @@ function makeDirectory(path String) returns String
 	return path.clone()
 end 'makeDirectory'
 
+function makeEmptyFiles(directory String, names StringArray)
+	for name in names 'files'
+		let at = try FilePath.from(FilePath.joinedSpelling(directory, name: name)) otherwise panic("no path")
+		try File.writeText(at, content: "") otherwise panic("cannot write {at.path}")
+	end 'files'
+end 'makeEmptyFiles'
+
 // A walk of the chunk lanes over 1 to 100: two chunks judged but for seed 7, which overran, and a worker on 21 to 30 with seed
 // 25 in hand, which has handed over 23.
 function writtenRun(root String) returns String
@@ -84,10 +91,7 @@ test 'the lane of the scheduler is shown by the names of its files'
 	let root = scratchDirectory()
 	let record = makeDirectory(FilePath.joinedSpelling(root, name: "record"))
 	let lane = makeDirectory(FilePath.joinedSpelling(record, name: "lane"))
-	for name in ["begun-1", "ended-1", "begun-2", "begun-3", "ended-3", "reported"] 'files'
-		let at = try FilePath.from(FilePath.joinedSpelling(lane, name: name)) otherwise panic("no path")
-		try File.writeText(at, content: "") otherwise panic("cannot write {at.path}")
-	end 'files'
+	makeEmptyFiles(lane, names: ["begun-1", "ended-1", "begun-2", "begun-3", "ended-3", "reported"])
 	let walk = Walk.make(WalkKind.lane, tally: "", judged: SeedSet.empty(), pending: SeedSet.empty(), running: Option.some(Running.make(lane.clone(), first: 1, last: 8)))
 	if not writeWalk(record, walk: walk) then panic("the walk was not written")
 	let shown = shownOf(root, last: 8)
@@ -109,6 +113,37 @@ test 'a walk that is missing or not whole reads as none'
 	removed(root)
 end 'a walk that is missing or not whole reads as none'
 
+test 'why a run failed that names no seed is shown beside its walk, the lines that a newline ends'
+	let root = scratchDirectory()
+	let worker = writtenRun(root)
+	let record = FilePath.joinedSpelling(root, name: "scratch/record")
+	Expect.equal(shownOf(root, last: 100).faults.count(), expected: 0)
+	if not writeFault(record, why: "a worker did not exit\nrun it again") or not writeFault(record, why: "a second fault") then panic("not written")
+	// A worker's record is no walk's directory, and a line that its writer did not end is none.
+	if not writeFault(worker, why: "not read") then panic("not written")
+	appended(record, name: faultsFileName, text: "cut in the wri")
+	Expect.equal(shownOf(root, last: 100).faults.joined(separator: "|"), expected: "a worker did not exit|run it again|a second fault")
+	removed(root)
+end 'why a run failed that names no seed is shown beside its walk, the lines that a newline ends'
+
+test 'the annotations and the code that CI is told a run by are the ones that docs/COMPILER.md names'
+	let at = try FilePath.from("../../docs/COMPILER.md") otherwise panic("no path")
+	let docs = try File.readText(at) otherwise panic("cannot read {at.path}")
+	Expect.contains(docs, needle: "titled `{failedTitle}` or `{cutTitle}`")
+	Expect.contains(docs, needle: "and {cutExitCode} when the budget cut it")
+end 'the annotations and the code that CI is told a run by are the ones that docs/COMPILER.md names'
+
+test 'the seeds of the findings that the running worker has recorded are shown, though its supervisor has not taken them'
+	let root = scratchDirectory()
+	let worker = writtenRun(root)
+	Expect.equal(shownOf(root, last: 100).found.text(), expected: "")
+	let found = makeDirectory(FilePath.joinedSpelling(worker, name: foundDirName))
+	// A program with no finding beside it is one that its worker ended in writing: the seed is in hand then.
+	makeEmptyFiles(found, names: ["22-3", "22-3.maxon", "24-1", "26-2.maxon", "200-1"])
+	Expect.equal(shownOf(root, last: 100).found.text(), expected: "22, 24")
+	removed(root)
+end 'the seeds of the findings that the running worker has recorded are shown, though its supervisor has not taken them'
+
 // held is the seed in hand of the record.
 function held(record String) returns InHand
 	return match consumes readInHand(record) 'record'
@@ -126,8 +161,8 @@ function readKind(record String) returns String
 	end 'record'
 end 'readKind'
 
-function appended(record String, text String)
-	let at = try FilePath.from(FilePath.joinedSpelling(record, name: inHandFileName)) otherwise panic("no path")
+function appended(record String, name String, text String)
+	let at = try FilePath.from(FilePath.joinedSpelling(record, name: name)) otherwise panic("no path")
 	var writer = try FileWriter.openAppend(at) otherwise panic("cannot open {at.path}")
 	try writer.writeAllText(text) otherwise panic("cannot write {at.path}")
 end 'appended'
@@ -139,11 +174,11 @@ test 'the seed in hand is that of the last line that a newline ends, with the se
 		if not writeInHand(root, inHand: InHand.make(seed, counted: "tally {seed}", countedParts: "tally 0", handed: handed.clone(), part: Option.none)) then panic("not written")
 	end 'seeds'
 	let cut = "12{handMark}tally 9{handMark}tally 0"
-	appended(root, text: cut)
+	appended(root, name: inHandFileName, text: cut)
 	let last = held(root)
 	Expect.equal("{last.seed} {last.counted} {last.handed.text()}", expected: "9 tally 9 4-5")
 	Expect.isFalse(last.part.isSome())
-	appended(root, text: "\n")
+	appended(root, name: inHandFileName, text: "\n")
 	Expect.equal(readKind(root), expected: "malformed")
 	removed(root)
 end 'the seed in hand is that of the last line that a newline ends, with the seeds handed over before it'

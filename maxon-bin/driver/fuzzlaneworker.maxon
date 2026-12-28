@@ -186,7 +186,7 @@ end 'CompilerWorkers'
 function laneEnd(options FuzzOptions, workers W, hears bool) uses W returns Option with LaneEnd where W implements LaneWorkers
 	let ended = try workers.ranLane(options, hears: hears) otherwise (refusal) 'unrunnable'
 		match refusal 'refusal'
-			unrunnable(reason) then printError("fuzz: cannot run a worker: {reason}\n")
+			unrunnable(reason) then failsRun(options.record, why: "fuzz: cannot run a worker: {reason}")
 		end 'refusal'
 		return Option.none
 	end 'unrunnable'
@@ -197,7 +197,7 @@ end 'laneEnd'
 
 // supervisedLane runs the lane in workers, one after the other, until one ends with every seed's run made or taken.
 function supervisedLane(options FuzzOptions, workers W) uses W returns ExitCode where W implements LaneWorkers
-	if not madeRecord(options) then return fuzzFailedExitCode
+	if not madeRecord(options, walkDirectory: options.record) then return fuzzFailedExitCode
 	let record = LaneRecord.at(options.record)
 	// The walk of the lane names its record, which says by the names of its files what has ended and what is in hand.
 	let last = try options.first + options.count - 1 otherwise panic("fuzz: the seeds pass the largest number")
@@ -212,7 +212,7 @@ function supervisedLane(options FuzzOptions, workers W) uses W returns ExitCode 
 		if finished.isSome() 'finished'
 			let code = target.shellExitCodeOf(status)
 			if code as Count != finished.unwrap() 'unended'
-				printError("fuzz: the lane was over, and its process {target.endWords(status)}\n")
+				failsRun(options.record, why: "fuzz: the lane was over, and its process {target.endWords(status)}")
 				return fuzzFailedExitCode
 			end 'unended'
 			return diagnosticsExitCode if code == 0 and unblamed else code
@@ -225,7 +225,7 @@ function supervisedLane(options FuzzOptions, workers W) uses W returns ExitCode 
 		end 'building'
 		let seeds = record.inHand()
 		if seeds.isEmpty() 'none'
-			printError("fuzz: the lane's process {target.endWords(status)} with no seed in hand, so there is none to pass over\n")
+			failsRun(options.record, why: "fuzz: the lane's process {target.endWords(status)} with no seed in hand, so there is none to pass over")
 			return fuzzFailedExitCode
 		end 'none'
 		let named = "the lane's process {target.endWords(status)} with {seedsText(seeds)} in hand"
@@ -233,7 +233,9 @@ function supervisedLane(options FuzzOptions, workers W) uses W returns ExitCode 
 		let blame = blamedSeeds(options, workers: workers, record: record, seeds: seeds)
 		if blame == Blame.unrunnable then return fuzzFailedExitCode
 		if blame == Blame.unfound 'unfound'
-			print("fuzz: {named}, and none of them ends one alone: the fault is of runs that go on at once, or of the host\n")
+			let why = "fuzz: {named}, and none of them ends one alone: the fault is of runs that go on at once, or of the host"
+			print("{why}\n")
+			recordFault(options.record, why: why)
 			unblamed = true
 		end 'unfound'
 	end 'workers'
@@ -263,7 +265,11 @@ function blamedBuild(options FuzzOptions, workers W, record LaneRecord, seed Cou
 		if alone.said != "" then printError(alone.said)
 		record.losesHarness(seed, why: "the lane's process {target.endWords(ended)} at its build, and its build alone ended none: the fault is of the lane's process, or of the host")
 	end 'unfound'
-	return record.unsearched(seed).isSome() and project.deleteFile(record.file(aloneName))
+	let why = record.unsearched(seed)
+	if not why.isSome() then return false
+	// The lane goes on, and its summary names the harness again: one that is ended before it has that here.
+	recordFault(options.record, why: "{trimSpace(notice)}\n{why.unwrap()}")
+	return project.deleteFile(record.file(aloneName))
 end 'blamedBuild'
 
 // seedsText names seeds in a line.

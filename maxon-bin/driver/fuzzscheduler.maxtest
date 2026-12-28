@@ -184,6 +184,7 @@ type PlantedEnd
 	var code as ExitCode
 	var failed as project.CountList
 	var texts as RunTexts
+	var faults as String
 
 	static function of(workers PlantedLane, seeds Count) returns PlantedEnd
 		var process = TestProcess.start()
@@ -205,9 +206,10 @@ type PlantedEnd
 			failed.push(seed)
 			texts.push(run.unwrap().ended.clone())
 		end 'seeds'
+		let faults = walkFaults(options.record)
 		removeKept(options.record)
 		process.ended()
-		return PlantedEnd{code: code, failed: failed, texts: texts}
+		return PlantedEnd{code: code, failed: failed, texts: texts, faults: faults}
 	end 'of'
 end 'PlantedEnd'
 
@@ -227,11 +229,13 @@ test 'an end of the lane that no seed gives alone fails the lane and no seed'
 	let came = PlantedEnd.of(PlantedLane.of(project.CountList.create(0), crowded: [4] as project.CountList), seeds: plantedLaneSeeds)
 	Expect.equal(came.code, expected: diagnosticsExitCode)
 	Expect.equal(came.failed.count(), expected: 0)
+	Expect.contains(came.faults, needle: "in hand, and none of them ends one alone: the fault is of runs that go on at once, or of the host")
 end 'an end of the lane that no seed gives alone fails the lane and no seed'
 
 test 'a lane whose process ends with no seed in hand ends there'
 	let came = PlantedEnd.of(PlantedLane.of(project.CountList.create(0), crowded: project.CountList.create(0), starts: false), seeds: plantedLaneSeeds)
 	Expect.equal(came.code, expected: fuzzFailedExitCode)
+	Expect.contains(came.faults, needle: "with no seed in hand, so there is none to pass over")
 end 'a lane whose process ends with no seed in hand ends there'
 
 test 'what a record holds of a seed is its run, and a file that was cut holds none'
@@ -327,8 +331,12 @@ test 'a harness whose build ends the process of the lane fails by its name, no s
 		options.record = recordDirectory("lane-build")
 		options.count = buildLaneSeeds
 		let code = supervisedLane(options, workers: workers)
+		let faults = walkFaults(options.record)
 		removeKept(options.record)
 		process.ended()
+		Expect.contains(faults, needle: "fuzz: green is not searched: the lane's process ended as it was built; replay: maxon --hash-seed=")
+		// What the lane's end says of a harness as a whole, which no seed names, is recorded as it is printed.
+		Expect.contains(faults, needle: "\ngreen{unjudgedMark}the harness was not searched: ")
 		let told = project.readTextFile(workers.told).unwrap()
 		removeStage(stage)
 		Expect.equal(code, expected: diagnosticsExitCode, message: told)
@@ -344,6 +352,32 @@ test 'a harness whose build ends the process of the lane fails by its name, no s
 		Expect.contains(told, needle: "\nred: {failed} runs, {failed} failures, ", message: told)
 	end 'plants'
 end 'a harness whose build ends the process of the lane fails by its name, no seed of it runs, and the other harnesses are searched'
+
+// OwnWorkerLane stands for a worker of the lane by being one, in the supervisor's own process.
+type OwnWorkerLane implements LaneWorkers
+	static function of() returns OwnWorkerLane
+		return OwnWorkerLane{}
+	end 'of'
+
+	function ranLane(options FuzzOptions, hears bool) returns LaneEnd throws WorkerRefusal
+		return LaneEnd.make(TerminationStatus.exited(schedulerLane(options) as ExitInt), said: "")
+	end 'ranLane'
+end 'OwnWorkerLane'
+
+test 'a lane whose worker cannot take the harnesses says why in its walk'
+	var process = TestProcess.start()
+	var options = FuzzOptions.new(process.options(checkoutHome()))
+	options.lane = FuzzLane.scheduler
+	options.record = recordDirectory("lane-refused")
+	options.harness = Option.some("nothing-of-this-name")
+	options.count = 2
+	let code = supervisedLane(options, workers: OwnWorkerLane.of())
+	let faults = walkFaults(options.record)
+	removeKept(options.record)
+	process.ended()
+	Expect.equal(code, expected: fuzzFailedExitCode)
+	Expect.contains(faults, needle: "fuzz: no harness is named `nothing-of-this-name`")
+end 'a lane whose worker cannot take the harnesses says why in its walk'
 
 // NotingLane stands for a worker of the lane that ends two seeds of the three it has begun, and then the lane, noting what the
 // walk of the run shows before it gives the lane's end.

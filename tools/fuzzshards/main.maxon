@@ -8,13 +8,15 @@
 // which runs `<compiler> fuzz <flags> --seed=S --count=M --keep=DIR`. The shards are FUZZ_SHARDS processes (default: the number
 // of the machine's processors). What they write goes under FUZZ_OUT (default: a new temporary directory): shard<k>.log and
 // shard<k>.err, the two outputs of a shard as it writes them, keep<k>/, the programs it kept, and tmp<k>/, its directory of
-// temporary files, which is removed once it has been read. failures/ holds the failing programs and the outputs of the shards
+// temporary files, which is removed once the run has reported. failures/ holds the failing programs and the outputs of the shards
 // that failed or were cut. A seed that fuzz found slow fails nothing and is named in the report. When GITHUB_STEP_SUMMARY names
 // a file, the report is appended to it too.
 //
 // FUZZ_BUDGET_SECONDS is the time that the whole run has, the bound of the step of CI that runs it. The shards are ended
 // before it, and the report says how many seeds were judged, what was found and which seeds are left, with a command for each
-// range of them, which left holds too. It is read from what the shards wrote, however they ended (account.maxon).
+// range of them. left holds the commands for the seeds that were not judged, or, where every seed was and a rule over the
+// whole range was not, the command of the whole range. It is read from what the shards wrote, however they ended
+// (account.maxon).
 //
 // It exits 0 when every seed was judged and every shard passed, 1 when one failed, 2 when its arguments are wrong, and 3 when
 // the budget cut the run and nothing failed.
@@ -64,6 +66,14 @@ function shareRefusals() returns StringArray
 	return ["the checker accepted ", "the checker refused ", "the analysis proved "]
 end 'shareRefusals'
 
+// saysBrokenShare is whether the line is one of a rule over shares that is broken.
+function saysBrokenShare(line String) returns bool
+	for refusal in shareRefusals() 'refusals'
+		if line.startsWith(refusal) then return true
+	end 'refusals'
+	return false
+end 'saysBrokenShare'
+
 // What fuzz says of a worker that ended or hung, which fails the run and no seed, begins with this.
 let workerFaultMark = "fuzz: "
 
@@ -72,9 +82,6 @@ let workerFaultMark = "fuzz: "
 let schedulerFlag = "--scheduler"
 
 let replayMark = "; replay: "
-
-// slowMark follows the seed in the fuzz command's line of a slow one.
-let slowMark = "slow: "
 
 let zeroByte = 48 as Byte
 
@@ -288,10 +295,6 @@ function run(runner R, settings Settings, mutates report Report) uses R returns 
 		let ending = try endings.remove(0) otherwise panic("fuzzshards: a shard with no end")
 		accounts.push(accountOf(shard.clone(), ending: ending, out: out))
 	end 'accounts'
-	// Only once every shard has been read: what a shard recorded is below its directory.
-	for account in accounts 'temporaries'
-		removeTemporary(out, shard: account.shard.number, report: report)
-	end 'temporaries'
 	let scheduler = settings.flags.contains(schedulerFlag)
 	var slow = StringArray.create(0)
 	for account in accounts 'reports'
@@ -300,7 +303,13 @@ function run(runner R, settings Settings, mutates report Report) uses R returns 
 		reportShard(account, settings: settings, scheduler: scheduler, report: report)
 	end 'reports'
 	try reportSlow(slow, summary: settings.summary, report: report)
-	return try conclude(runner, settings: settings, accounts: accounts, report: report)
+	let code = try conclude(runner, settings: settings, accounts: accounts, report: report)
+	// Removed last: the report does not wait for trees that may take long, and what a shard recorded is below its directory.
+	// The number after the shards' is that of the run of the whole range.
+	for shard in 0 upto accounts.count() + 1 'temporaries'
+		removeTemporary(out, shard: shard, report: report)
+	end 'temporaries'
+	return code
 end 'run'
 
 typealias ShardEnds = Array with ShardEnd
@@ -333,9 +342,10 @@ function absolutePath(path String) returns String throws Failure
 	return at.resolve(here).path.clone()
 end 'absolutePath'
 
-// removeTemporary removes a shard's directory of temporary files. One that stays changes no verdict.
+// removeTemporary removes a shard's directory of temporary files, where there is one. One that stays changes no verdict.
 function removeTemporary(out String, shard Count, mutates report Report)
 	let at = try FilePath.from(temporaryPath(out, shard: shard)) otherwise return
+	if not Directory.isDirectory(at) then return
 	for left in Directory.removeTree(at) 'left'
 		report.say("fuzzshards: cannot remove {left.path}")
 	end 'left'
@@ -355,21 +365,38 @@ function reportShard(account Account, settings Settings, scheduler bool, mutates
 	if account.errors != "" then report.say(account.errors)
 	let number = account.shard.number
 	if account.isCut() 'cut'
-		reportRecord(account, report: report)
+		if account.endedItself() 'itself'
+			report.say("fuzzshards: shard {number} ended itself for its time, and left seeds {account.said.text()}")
+		end 'itself' else 'ended'
+			reportRecord(account, report: report)
+		end 'ended'
+		reportFaults(account, report: report)
 	end 'cut' else if not account.ranThrough() 'stopped'
 		report.say("fuzzshards: shard {number}, seeds {account.shard.first} to {account.shard.last()}, not judged: its fuzz could not go on")
 	end 'stopped'
 	if account.failed() then report.say("fuzzshards: shard {number}; reproduce with: {account.shard.command(settings.compiler, flags: settings.flags, out: settings.out)}")
 end 'reportShard'
 
-// Judgement is what the run came to beside its failures: whether it was cut, how many seeds it judged and left, the commands
-// that judge what is left, and whether a rule over shares is not judged.
+// reportFaults says what the walk of a cut shard records of why it has failed.
+function reportFaults(account Account, mutates report Report)
+	let faults = account.faults()
+	if faults.count() == 0 then return
+	report.say("fuzzshards: shard {account.shard.number} has failed, as the walk of its fuzz records:")
+	for line in faults 'faults'
+		report.say("   {line}")
+	end 'faults'
+end 'reportFaults'
+
+// Judgement is what the run came to beside its failures: whether it was cut, how many seeds it judged, those left and those
+// that a shard which could not go on neither judged nor left, what is not judged of the rules over the whole range, a line
+// each, and, where that is anything, the command of the whole range.
 type Judgement
 	var cut as bool
 	var judged as Count
 	var left as Left
-	var shareUnjudged as bool
-	var commands as StringArray
+	var stranded as Left
+	var shares as StringArray
+	var whole as StringArray
 
 	static function of(settings Settings, accounts Accounts) returns Self
 		var judged = 0 as Count
@@ -378,17 +405,54 @@ type Judgement
 			judged = try judged + account.judged.count() otherwise panic("fuzzshards: more seeds judged than a count holds")
 			if account.isCut() then cut = true
 		end 'shards'
-		var left = Left.of(accounts, compiler: settings.compiler, flags: settings.flags)
-		let commands = left.commands.clone()
-		return Self{cut: cut, judged: judged, left: left, shareUnjudged: false, commands: commands}
+		let left = Left.of(accounts, cut: true, compiler: settings.compiler, flags: settings.flags)
+		let stranded = Left.of(accounts, cut: false, compiler: settings.compiler, flags: settings.flags)
+		return Self{cut: cut, judged: judged, left: left, stranded: stranded, shares: StringArray.create(0), whole: StringArray.create(0)}
 	end 'of'
 
 	// words is what a cut run judged and left, in words; verdict is what stands between the two.
 	function words(total Count, verdict String) returns String
-		if shareUnjudged and left.count == 0 then return "every seed judged by its shard; the share over the whole range not judged"
-		return "{judged} of {total} seeds judged, {verdict}{left.count} left"
+		if shares.count() > 0 and left.count == 0 and stranded.count == 0 then return "every seed judged by its shard; the share over the whole range not judged"
+		var text = "{judged} of {total} seeds judged, {verdict}{left.count} left"
+		if stranded.count > 0 then text = "{text}, {stranded.count} neither judged nor left"
+		return text
 	end 'words'
+
+	// seedCommands are those that judge the seeds with no verdict.
+	function seedCommands() returns StringArray
+		var commands = left.commands.clone()
+		commands.append(stranded.commands.clone())
+		return commands
+	end 'seedCommands'
+
+	// leftCommands are those of the file left: the seeds', or, where every seed has its verdict, the whole range's.
+	function leftCommands() returns StringArray
+		let commands = self.seedCommands()
+		return whole.clone() if commands.count() == 0 else commands
+	end 'leftCommands'
+
+	// allCommands are every command that the run names, for the summary.
+	function allCommands() returns StringArray
+		var commands = self.seedCommands()
+		commands.append(whole.clone())
+		return commands
+	end 'allCommands'
 end 'Judgement'
+
+// unjudgedShares says what the shards of a cut run leave unjudged of the rules over the whole range, a line each: a rule that
+// a shard broke, and the closing rules of one that was cut after its last seed.
+function unjudgedShares(accounts Accounts) returns StringArray
+	var lines = StringArray.create(0)
+	for account in accounts 'shards'
+		if not account.isCut() and not account.failedByShare() then continue 'shards'
+		let broken = account.brokenShares()
+		for share in broken 'broken'
+			lines.push("shard {account.shard.number} broke a rule over shares: {share}; it is not judged, as the run was cut")
+		end 'broken'
+		if broken.count() == 0 and account.isCut() and account.unjudged().count() == 0 then lines.push("shard {account.shard.number} was cut after its last seed, so its closing rules never ran")
+	end 'shards'
+	return lines
+end 'unjudgedShares'
 
 // conclude runs the whole range where a share is to be judged over it, and gives the run's verdict.
 function conclude(runner R, settings Settings, accounts Accounts, mutates report Report) uses R returns ExitCode throws Failure where R implements ShardRunner and Copyable
@@ -399,7 +463,7 @@ function conclude(runner R, settings Settings, accounts Accounts, mutates report
 		if account.failed() then failed.push(account.clone())
 		if account.failedByShare() then shareFailed = true
 	end 'shards'
-	if judgement.cut and shareFailed then judgement.shareUnjudged = true
+	if judgement.cut then judgement.shares = unjudgedShares(accounts)
 	if failed.count() == 0 and not judgement.cut 'whole'
 		var logs = StringArray.create(0)
 		for account in accounts 'logs'
@@ -409,7 +473,7 @@ function conclude(runner R, settings Settings, accounts Accounts, mutates report
 			try judgeWhole(runner, settings: settings, accounts: accounts, judgement: judgement, failed: failed, report: report)
 		end 'judged'
 	end 'whole'
-	if judgement.shareUnjudged and judgement.left.count == 0 then judgement.commands = wholeCommand(settings, accounts: accounts)
+	if judgement.shares.count() > 0 then judgement.whole = [wholeShard(settings, accounts: accounts).command(settings.compiler, flags: settings.flags, out: settings.out)]
 	if judgement.cut then try writeLeft(settings, judgement: judgement)
 	if judgement.cut then reportLeft(judgement, report: report)
 	for account in accounts 'gathered'
@@ -433,10 +497,6 @@ function wholeShard(settings Settings, accounts Accounts) returns Shard
 	return Shard.make(accounts.count(), first: settings.first, count: settings.count, hashSeed: opening.shard.hashSeed.clone(), hashTier: settings.tier)
 end 'wholeShard'
 
-function wholeCommand(settings Settings, accounts Accounts) returns StringArray
-	return [wholeShard(settings, accounts: accounts).command(settings.compiler, flags: settings.flags, out: settings.out)]
-end 'wholeCommand'
-
 // judgeWhole runs the whole range in one process on what is left of the budget, whose verdict is the run's: every seed has
 // been judged by its shard, and a run that is cut judges no share.
 function judgeWhole(runner R, settings Settings, accounts Accounts, mutates judgement Judgement, mutates failed Accounts, mutates report Report) uses R throws Failure where R implements ShardRunner and Copyable
@@ -446,14 +506,15 @@ function judgeWhole(runner R, settings Settings, accounts Accounts, mutates judg
 	let job = try shardJob(settings, shard: whole)
 	let ending = runShard(runner.clone(), job: job, budget: settings.budget.clone())
 	let account = accountOf(whole.clone(), ending: ending, out: settings.out)
-	removeTemporary(settings.out, shard: whole.number, report: report)
 	report.say("== shard {whole.number}, the whole range: seeds {settings.first} to {whole.last()}, {account.how()}")
 	report.say(account.log)
 	if account.errors != "" then report.say(account.errors)
 	if not account.passed() then try gather(account, out: settings.out, report: report)
 	if account.isCut() 'cut'
+		reportFaults(account, report: report)
 		judgement.cut = true
-		judgement.shareUnjudged = true
+		judgement.shares = unjudgedShares(accounts)
+		if judgement.shares.count() == 0 then judgement.shares.push("the range accepts fewer than 1 in {minAcceptedDivisor} of its programs; it is not judged, as the run was cut")
 		if account.failed() then failed.push(account)
 		return
 	end 'cut'
@@ -462,29 +523,37 @@ end 'judgeWhole'
 
 // writeLeft writes the commands that judge what is left into left of the output directory.
 function writeLeft(settings Settings, judgement Judgement) throws Failure
-	if judgement.commands.count() == 0 then return
+	let commands = judgement.leftCommands()
+	if commands.count() == 0 then return
 	let at = try pathOf(FilePath.joinedSpelling(settings.out, name: leftName))
-	try File.writeText(at, content: "{judgement.commands.joined(separator: "\n")}\n") otherwise throw fail("cannot write {at.path}")
+	try File.writeText(at, content: "{commands.joined(separator: "\n")}\n") otherwise throw fail("cannot write {at.path}")
 end 'writeLeft'
 
 function reportLeft(judgement Judgement, mutates report Report)
-	let left = judgement.left.clone()
-	if left.count > 0 'left'
-		report.say("fuzzshards: seeds left: {left.ranges.joined(separator: ", ")} ({left.count} seeds)")
-		for mark in left.marks 'marks'
-			report.say("   {mark}")
-		end 'marks'
-	end 'left'
-	if judgement.commands.count() == 0 then return
-	if left.count > 0 'run'
-		report.say("fuzzshards: run them, a range at a time, with:")
-	end 'run' else 'whole'
-		report.say("fuzzshards: judge the share over the whole range with:")
-	end 'whole'
-	for command in judgement.commands 'commands'
+	reportSeeds("seeds left", seeds: judgement.left, report: report)
+	reportSeeds("seeds neither judged nor left", seeds: judgement.stranded, report: report)
+	if judgement.whole.count() == 0 then return
+	for line in judgement.shares 'shares'
+		report.say("fuzzshards: {line}")
+	end 'shares'
+	report.say("fuzzshards: judge the share over the whole range with:")
+	for command in judgement.whole 'commands'
 		report.say(command)
 	end 'commands'
 end 'reportLeft'
+
+// reportSeeds names the seeds that have no verdict, under what, and gives their commands.
+function reportSeeds(what String, seeds Left, mutates report Report)
+	if seeds.count == 0 then return
+	report.say("fuzzshards: {what}: {seeds.ranges.joined(separator: ", ")} ({seeds.count} seeds)")
+	for mark in seeds.marks 'marks'
+		report.say("   {mark}")
+	end 'marks'
+	report.say("fuzzshards: run them, a range at a time, with:")
+	for command in seeds.commands 'commands'
+		report.say(command)
+	end 'commands'
+end 'reportSeeds'
 
 // gather copies the failing programs and the outputs of a shard that failed or was cut into failures/.
 function gather(account Account, out String, mutates report Report) throws Failure
@@ -507,11 +576,11 @@ end 'annotate'
 function reportCut(settings Settings, judgement Judgement, mutates report Report) throws Failure
 	let budget = settings.budget.clone().unwrap().seconds
 	let what = judgement.words(settings.count, verdict: "none failed, ")
-	let commands = "```\n{judgement.commands.joined(separator: "\n")}\n```\n"
-	annotate(settings.summary, title: "fuzz cut", message: "{settings.lane()}: {what}", report: report)
+	annotate(settings.summary, title: walk.cutTitle, message: "{settings.lane()}: {what}", report: report)
 	report.say("fuzzshards: CUT at its budget of {budget} s: {what}")
-	var text = "**CUT**, nothing failed: {what}, at its budget of {budget} s.\n"
-	if judgement.commands.count() > 0 then text = "{text}\nFrom the root of a checkout of this commit, with the compiler built from it:\n\n{commands}"
+	var text = "**CUT**, nothing failed: {what}, at its budget of {budget} s.\n{summaryShares(judgement)}"
+	let commands = judgement.allCommands()
+	if commands.count() > 0 then text = "{text}\nFrom the root of a checkout of this commit, with the compiler built from it:\n\n{fenced(commands)}"
 	try appendSummary(settings.summary, text: text)
 end 'reportCut'
 
@@ -520,16 +589,38 @@ function reportVerdictFailed(settings Settings, failed Accounts, judgement Judge
 	let named = namedSeeds(failed)
 	var message = "no failing seed named"
 	if named.count() > 0 then message = "failing seeds: {seedList(named)}"
-	annotate(settings.summary, title: "fuzz failed", message: "{settings.lane()}: {message}", report: report)
+	for account in failed 'faults'
+		let faults = account.faults()
+		if faults.count() == 0 then continue 'faults'
+		if named.count() == 0 then message = "{message}: {faults.get(0)}"
+		try appendSummary(settings.summary, text: "Shard {account.shard.number} has failed, as the walk of its fuzz records:\n\n{fenced(faults)}\n")
+		break 'faults'
+	end 'faults'
+	annotate(settings.summary, title: walk.failedTitle, message: "{settings.lane()}: {message}", report: report)
 	try reportFailures(settings, failed: failed, report: report)
 	if not judgement.cut then return
 	let budget = settings.budget.clone().unwrap().seconds
 	let what = judgement.words(settings.count, verdict: "")
 	report.say("fuzzshards: the run was also cut: {what}")
-	var text = "\nThe run was also **cut** at its budget of {budget} s: {what}.\n"
-	if judgement.commands.count() > 0 then text = "{text}\n```\n{judgement.commands.joined(separator: "\n")}\n```\n"
+	var text = "\nThe run was also **cut** at its budget of {budget} s: {what}.\n{summaryShares(judgement)}"
+	let commands = judgement.allCommands()
+	if commands.count() > 0 then text = "{text}\n{fenced(commands)}"
 	try appendSummary(settings.summary, text: text)
 end 'reportVerdictFailed'
+
+// fenced is the lines as a block of code of the summary.
+function fenced(lines StringArray) returns String
+	return "```\n{lines.joined(separator: "\n")}\n```\n"
+end 'fenced'
+
+// summaryShares lists for the summary what is not judged of the rules over the whole range.
+function summaryShares(judgement Judgement) returns String
+	var text = ""
+	for line in judgement.shares 'shares'
+		text = "{text}\n- {line}"
+	end 'shares'
+	return text if text == "" else "{text}\n"
+end 'summaryShares'
 
 // namedSeeds are the failing seeds that the shards name, each once, in their order.
 function namedSeeds(failed Accounts) returns Seeds
@@ -642,11 +733,11 @@ function failedByShareAlone(log String) returns bool
 	var noneFailed = false
 	var share = false
 	for line in log.lines() 'lines'
+		// The line of the seeds that a fuzz left says of no fault.
+		if line.startsWith(walk.seedsLeftStart) then continue 'lines'
 		if line.startsWith(workerFaultMark) or seedOfLine(line).isSome() then return false
 		if line.contains(walk.countedMark) and line.endsWith("{noneFailedCount}{walk.failedMark}") then noneFailed = true
-		for refusal in shareRefusals() 'refusals'
-			if line.startsWith(refusal) then share = true
-		end 'refusals'
+		if saysBrokenShare(line) then share = true
 	end 'lines'
 	return noneFailed and share
 end 'failedByShareAlone'
@@ -727,7 +818,7 @@ function seedNamed(name String, prefix String) returns Option with Count
 end 'seedNamed'
 
 // SeedLine is what a line of a shard's log `seed <N>: ...` says of its seed: that it failed, or that it was slow (the fuzz
-// command's slowMark), which fails nothing.
+// command's walk.slowMark), which fails nothing.
 type SeedLine
 	var seed as Count
 	var slow as bool
@@ -758,7 +849,7 @@ function seedLine(line String) returns Option with SeedLine
 	if line.sliceBytes(stop, endPos: stop + 2) != ": " then return Option.none
 	let seed = try Count.fromDigits(line.sliceBytes(prefix.byteLength(), endPos: stop)) otherwise return Option.none
 	let said = line.sliceBytes(stop + 2, endPos: line.byteLength())
-	return Option.some(SeedLine.make(seed, slow: said.startsWith(slowMark)))
+	return Option.some(SeedLine.make(seed, slow: said.startsWith(walk.slowMark)))
 end 'seedLine'
 
 // slowLines are the lines of a log that name a slow seed.

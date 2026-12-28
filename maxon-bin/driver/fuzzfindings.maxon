@@ -42,9 +42,6 @@ let foundMessageAt = 4 as Count
 // shownSeeds is how many seeds of a finding its report names.
 let shownSeeds = 20 as Count
 
-// foundDirName is the directory of a worker's record that holds what it found and lived to say.
-let foundDirName = "found"
-
 let identitiesFileName = "found-identities"
 
 // FindingEvidence is what showed a finding: how a worker that it ended ended, or what a compile or the formatter said.
@@ -387,7 +384,7 @@ end 'foundInWorker'
 
 // recordFinding writes finding into a worker's record, which its supervisor reads (recordedFindings).
 function recordFinding(record String, consumes finding Finding)
-	let stem = FilePath.joinedSpelling(FilePath.joinedSpelling(record, name: foundDirName), name: "{finding.seed}-{finding.part}")
+	let stem = FilePath.joinedSpelling(FilePath.joinedSpelling(record, name: fuzzwalk.foundDirName), name: "{finding.seed}{fuzzwalk.findingNameMark}{finding.part}")
 	var strayed = "\n"
 	if finding.strayed.isSome() then strayed = finding.strayed.clone().unwrap().written()
 	keepFile("{stem}.maxon", text: finding.program)
@@ -446,12 +443,12 @@ end 'takeFindings'
 // recordedFindings are those that the worker that recorded in record wrote whole, in the order of the seeds and their parts.
 function recordedFindings(record String) returns FindingList
 	var read = FindingList.create(0)
-	let dir = FilePath.joinedSpelling(record, name: foundDirName)
+	let dir = FilePath.joinedSpelling(record, name: fuzzwalk.foundDirName)
 	let path = try FilePath.from(dir) otherwise panic("fuzz: {dir} is no path")
 	if not Directory.isDirectory(path) then return read
 	var names = FoundNames.create(0)
 	for entry in (try Directory.list(path) otherwise panic("fuzz: the record {dir} cannot be listed")) 'entries'
-		let parts = entry.filename().split("-")
+		let parts = entry.filename().split(fuzzwalk.findingNameMark)
 		// The programs stand beside their findings, under their names.
 		if parts.count() != 2 or entry.filename().endsWith(".maxon") then continue 'entries'
 		let seed = parseSeed(parts.get(0))
@@ -461,7 +458,7 @@ function recordedFindings(record String) returns FindingList
 	end 'entries'
 	names.sortBy(function(a FoundName, b FoundName) gives foundNameOrder(a, b: b))
 	for name in names 'found'
-		let stem = FilePath.joinedSpelling(dir, name: "{name.seed}-{name.part}")
+		let stem = FilePath.joinedSpelling(dir, name: "{name.seed}{fuzzwalk.findingNameMark}{name.part}")
 		let said = project.readTextFile(stem)
 		let program = project.readTextFile("{stem}.maxon")
 		// A worker that ended as it wrote leaves no finding: its death is one.
@@ -555,7 +552,8 @@ function secondsOf(ms Count) returns Count
 	return ms / msPerSecond
 end 'secondsOf'
 
-// listFindings prints each finding of the run once, the most often found first, with the first program that showed it.
+// listFindings prints each finding of the run once, the most often found first, with the first program that showed it, and
+// records each beside the walk of the run: one that is ended in the reductions has its list there.
 function listFindings(options FuzzOptions, findings Findings)
 	let ranked = findings.ranked()
 	for (i, group) in ranked.enumerated() 'groups'
@@ -567,7 +565,9 @@ function listFindings(options FuzzOptions, findings Findings)
 			unnamed = " and {shown.count() - shownSeeds} more"
 			shown.truncate(shownSeeds)
 		end 'many'
-		print("\nfinding {table.successor(i as Count)} of {ranked.count()}: {found.identity}\n")
+		let place = "{table.successor(i as Count)} of {ranked.count()}"
+		recordFault(options.record, why: "fuzz: finding {place}, which fails the run: {found.identity}, first in seed {found.seed}")
+		print("\nfinding {place}: {found.identity}\n")
 		let times = "once" if group.times == 1 else "{group.times} times"
 		print("  found {times}, in {seedsText(shown)}{unnamed}\n")
 		print("  first in seed {found.seed}, {found.name}: {found.message}\n{fuzzRerunNote(options, first: found.seed, count: 1)}\n{numbered(found.program)}\n")
@@ -627,6 +627,7 @@ function reducedFinding(options FuzzOptions, finding Finding, stem String, findi
 	let candidateMs = candidateLimitMs(finding.identity)
 	let job = ReductionJob.make(finding.program.clone(), identity: finding.identity.clone(), trial: trial.clone(), candidateMs: candidateMs, reduces: true, stage: stage.label())
 	let reduced = reducedProgram(options, job: job, directory: directory, budgetMs: budgetMs, workers: workers)
+	noteBrokenReduction(options, ending: reduced.ending.clone())
 	// The formatter is what fails a finding of its own stage.
 	let writable = match stage 'stage'
 		formats gives false
@@ -649,9 +650,16 @@ function reducedFinding(options FuzzOptions, finding Finding, stem String, findi
 	if reduced.ending.holdsFinding() then keepProgram(options.keep, stem: stem, program: fuzz.GeneratedProgram.oneFile(written.text.clone()))
 	for other in others.ranked() 'others'
 		let known = ", which the run found too" if findings.holds(other.first.identity) else ""
+		if known == "" then recordFault(options.record, why: "fuzz: another finding seen while reducing: {other.first.identity}")
 		print("  another finding seen while reducing{known}: {other.first.identity}\n{numbered(other.first.program)}\n")
 	end 'others'
 end 'reducedFinding'
+
+// noteBrokenReduction records beside the walk of the run why a reduction could not go on, where something kept it from that.
+function noteBrokenReduction(options FuzzOptions, consumes ending ReductionEnd)
+	let why = ending.failure()
+	if why.isSome() then recordFault(options.record, why: "fuzz: the reduction of a finding could not go on: {why.unwrap()}")
+end 'noteBrokenReduction'
 
 // WrittenResult is the text that a report prints of a finished reduction, and what it says of that.
 type WrittenResult
@@ -695,6 +703,7 @@ function formattedResult(options FuzzOptions, reduced ReducedProgram, job Reduct
 	left = left - spent
 	let check = ReductionJob.make(once.clone(), identity: job.identity.clone(), trial: job.trial.clone(), candidateMs: job.candidateMs, reduces: false, stage: job.stage.clone())
 	let checked = reducedProgram(options, job: check, directory: "{directory}-formatted", budgetMs: left, workers: workers)
+	noteBrokenReduction(options, ending: checked.ending.clone())
 	for seen in checked.others.ranked() 'seen'
 		_ = others.add(seen.first.clone())
 	end 'seen'

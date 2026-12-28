@@ -16,9 +16,6 @@ let secondRunSeedsPerWorker = 5 as Count
 // what overran.
 let workerOverran = "overran "
 
-// slowMark follows the seed in the line of a slow one, which tools/fuzzshards reads as no failure.
-let slowMark = "slow: "
-
 let overrunRecordName = "overran"
 
 let secondRunRecordName = "again"
@@ -74,6 +71,11 @@ type Progress
 		let last = try first + count - 1 otherwise panic("fuzz: the seeds pass the largest number")
 		self.writes(tally, running: Option.some(fuzzwalk.Running.make(record.clone(), first: first, last: last)))
 	end 'starts'
+
+	// fails says why the run fails for a reason that names no seed, and records it (failsRun).
+	function fails(why String)
+		failsRun(directory, why: why)
+	end 'fails'
 
 	// notes writes what is known, no worker running.
 	function notes(tally FuzzTally)
@@ -175,13 +177,13 @@ type MovedOns
 
 	// goesOn takes a worker that was ended as it moved on, the next to start at seed, from firstPart where that is given. It says
 	// what it makes of it, and whether the run goes on.
-	function goesOn(mutates self, options FuzzOptions, run WorkerRun, seed Count, firstPart Option with Count) returns bool
+	function goesOn(mutates self, options FuzzOptions, run WorkerRun, seed Count, firstPart Option with Count, progress Progress) returns bool
 		let at = match firstPart 'part'
 			some(part) gives "{seed} {part}"
 			none gives "{seed}"
 		end 'part'
 		if self.stuck(at) 'stuck'
-			printError("fuzz: {times} workers in a row were ended as they started seed {seed}, none getting further: the run is given up\n{fuzzRerunNote(options, first: seed, count: 1)}\n")
+			progress.fails("fuzz: {times} workers in a row were ended as they started seed {seed}, none getting further: the run is given up\n{fuzzRerunNote(options, first: seed, count: 1)}")
 			return false
 		end 'stuck'
 		let slow = "seed {run.seen.clone().unwrap()}" if run.seen.isSome() else "its setup"
@@ -242,10 +244,10 @@ function heardAlone(options FuzzOptions, workers W, overrun OverrunSeed, attempt
 		if not ran.isSome() then return Option.none
 		let heard = ran.clone().unwrap()
 		if heard.counted then return Option.some(AloneRun.make(own, heard: heard, hand: Option.none))
-		let inHand = seedInHand(heard.run, options: own, first: overrun.seed, count: 1)
+		let inHand = seedInHand(heard.run, options: own, first: overrun.seed, count: 1, progress: progress)
 		if not inHand.isSome() then return Option.none
 		if not endedAsItMovedOn(heard.run, hand: inHand.clone().unwrap()) then return Option.some(AloneRun.make(own, heard: heard, hand: inHand))
-		if not movedOns.goesOn(own, run: heard.run, seed: overrun.seed, firstPart: Option.none) then return Option.none
+		if not movedOns.goesOn(own, run: heard.run, seed: overrun.seed, firstPart: Option.none, progress: progress) then return Option.none
 		records = own.record.clone()
 	end 'workers'
 	panic("fuzz: the run of a seed alone has no end")
@@ -282,7 +284,7 @@ function ranAgain(options FuzzOptions, workers W, overrun OverrunSeed, mutates t
 		if attempt == secondRunsAlone 'slow'
 			tally.merge(heard.counts.line())
 			tally.slow = table.successor(tally.slow)
-			print("seed {seed}: {slowMark}{overrun.what}, and passed {secondRunsAlone} times alone\n")
+			print("seed {seed}: {fuzzwalk.slowMark}{overrun.what}, and passed {secondRunsAlone} times alone\n")
 		end 'slow'
 	end 'attempts'
 	return true
@@ -300,3 +302,15 @@ function ranRest(options FuzzOptions, workers W, hand fuzzwalk.InHand, mutates t
 	// is taken for a second run here.
 	return runChunk(rest, workers: workers, first: hand.seed, count: 1, tally: tally, progress: progress)
 end 'ranRest'
+
+// failsRun says on standard error why the run fails for a reason that names no seed, and records it beside the walk of the
+// run in directory as it happens: a program that ends the run before its summary reads it there (fuzzwalk).
+function failsRun(directory String, why String)
+	printError("{why}\n")
+	recordFault(directory, why: why)
+end 'failsRun'
+
+// recordFault records why the run of the walk in directory has failed, where it has been said already.
+function recordFault(directory String, why String)
+	if not fuzzwalk.writeFault(directory, why: why) then printError("fuzz: cannot record why the run failed in {directory}\n")
+end 'recordFault'

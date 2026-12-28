@@ -41,8 +41,21 @@ end 'endedJob'
 function oneLane(job String, notes StringArray) returns String
 	var github = fixtureRun(StagedRun.make(), attempt: 1, jobs: jobsJson([job.clone(), verdictRunning()]))
 	github.hold(notesRequest(1), body: "[{notes.joined(separator: ",")}]")
-	return outcomeOn(["state", "o/r", "7", "1"], github: github).text()
+	return cutOutcomeOn(["state", "o/r", "7", "1"], github: github).text()
 end 'oneLane'
+
+// The lanes of the workflow of these tests: `a`, `b` and `h` have the step `Fuzz` of 105 minutes.
+function cutLanes() returns FixtureLanes
+	var lanes = WorkflowLanes.create(0)
+	for (name, limit) in [("a", 40 as LimitMinutes), ("b", 40), ("h", 60)] 'jobs'
+		lanes.push(WorkflowLane.make(name.clone(), limit: limit).stepped([StepLimit.make("Fuzz", limit: 105)]))
+	end 'jobs'
+	return FixtureLanes.make(".github/workflows/ci.yml", lanes: lanes)
+end 'cutLanes'
+
+function cutOutcomeOn(words StringArray, consumes github FixtureGitHub) returns CommandOutcome
+	return commandOutcome(words, github: github, workflows: cutLanes())
+end 'cutOutcomeOn'
 
 let failedA = "failure\tred: failed: a"
 
@@ -55,7 +68,7 @@ test 'a step ended at its timeout-minutes is a cut lane, apart from a failed one
 	var github = fixtureRun(StagedRun.make(), attempt: 1, jobs: jobsJson([fuzzJob("a", id: 1, seconds: fuzzSeconds), failed, verdictRunning()]))
 	github.hold(notesRequest(1), body: "[{failureNote(stepTimedOut)}]")
 	github.hold(notesRequest(2), body: "[{failureNote("Process completed with exit code 1.")}]")
-	try Expect.equal(outcomeOn(["state", "o/r", "7", "1"], github: github).text(), expected: "failure\tred: failed: b; cut at time limit: a")
+	try Expect.equal(cutOutcomeOn(["state", "o/r", "7", "1"], github: github).text(), expected: "failure\tred: failed: b; cut at time limit: a")
 end 'a step ended at its timeout-minutes is a cut lane, apart from a failed one'
 
 test 'a fuzz run that fuzzshards cut is a cut lane, and one with a finding failed'
@@ -70,7 +83,7 @@ end 'a fuzz run that fuzzshards cut is a cut lane, and one with a finding failed
 
 test 'a job ended at its timeout-minutes is a cut lane, and one stopped by hand is not'
 	try Expect.equal(oneLane(endedJob("a", id: 1, seconds: 2418), notes: [failureNote(jobTimedOut), failureNote("The operation was canceled.")]), expected: cutA)
-	try Expect.equal(oneLane(endedJob("a", id: 1, seconds: 3600), notes: [failureNote("The job has exceeded the maximum execution time of 1h0m0s")]), expected: cutA)
+	try Expect.equal(oneLane(endedJob("h", id: 1, seconds: 3600), notes: [failureNote("The job has exceeded the maximum execution time of 1h0m0s")]), expected: "failure\tred: cut at time limit: h")
 	try Expect.equal(oneLane(endedJob("a", id: 1, seconds: 8), notes: [failureNote("The run was canceled by @someone."), failureNote("The operation was canceled.")]), expected: cancelledA)
 end 'a job ended at its timeout-minutes is a cut lane, and one stopped by hand is not'
 
@@ -88,12 +101,48 @@ test 'a timeout`s words are not believed where the jobs API does not bear them o
 	// A step failed beside the one that was ended, or before the job was.
 	let steps = [stepJson("Fuzz", conclusion: "failure", seconds: fuzzSeconds), stepJson("Upload", conclusion: "failure", seconds: 1)]
 	try expectUncut(redJson("a", id: 1, conclusion: "failure", steps: steps, seconds: fuzzSeconds), message: stepTimedOut, line: failedA)
-	try expectUncut(redJson("a", id: 1, conclusion: "cancelled", steps: [stepJson("Gate", conclusion: "failure", seconds: 60)], seconds: 2460), message: jobTimedOut, line: cancelledA)
+	try expectUncut(redJson("a", id: 1, conclusion: "cancelled", steps: [stepJson("Gate", conclusion: "failure", seconds: 60)], seconds: 2460), message: jobTimedOut, line: failedA)
 end 'a timeout`s words are not believed where the jobs API does not bear them out'
+
+// A program of a job may write the words of a timeout with whatever limit it likes.
+test 'a timeout`s words are not believed against the limit of the workflow'
+	try expectUncut(fuzzJob("a", id: 1, seconds: 600), message: "The action 'Fuzz' has timed out after 1 minutes.", line: failedA)
+	try expectUncut(endedJob("a", id: 1, seconds: 600), message: "The job has exceeded the maximum execution time of 1m0s", line: cancelledA)
+end 'a timeout`s words are not believed against the limit of the workflow'
+
+test 'a step that ended with an exit code did not time out'
+	try Expect.equal(oneLane(fuzzJob("a", id: 1, seconds: fuzzSeconds), notes: [failureNote(stepTimedOut), failureNote("Process completed with exit code 1.")]), expected: failedA)
+end 'a step that ended with an exit code did not time out'
+
+test 'a lane whose limit is not known has failed, whatever its annotations say of a timeout'
+	try expectUncut(fuzzJob("z", id: 1, seconds: fuzzSeconds), message: stepTimedOut, line: "failure\tred: failed: z")
+	try expectUncut(endedJob("z", id: 1, seconds: 2418), message: jobTimedOut, line: "failure\tred: failed: z")
+end 'a lane whose limit is not known has failed, whatever its annotations say of a timeout'
+
+test 'a lane with a finding that was then cancelled has failed, and one with none was cancelled'
+	let ran = redJson("a", id: 1, conclusion: "cancelled", steps: [stepJson("Fuzz", conclusion: "failure", seconds: 60), stepJson("Upload", conclusion: "cancelled", seconds: 1)], seconds: 61)
+	try Expect.equal(oneLane(ran, notes: [failureNote("The operation was canceled.")]), expected: failedA)
+	try Expect.equal(oneLane(endedJob("a", id: 1, seconds: 60), notes: [failureNote("fuzz: seed 7 failed", title: "fuzz failed")]), expected: failedA)
+	try Expect.equal(oneLane(endedJob("a", id: 1, seconds: 60), notes: [failureNote("The operation was canceled.")]), expected: cancelledA)
+end 'a lane with a finding that was then cancelled has failed, and one with none was cancelled'
+
+test 'the limit of a step is the one that its workflow gives it'
+	let lanes = try workflowLanes("../..", path: ".github/workflows/nightly-fuzz.yml") otherwise (error) 'unread'
+		panic("{error.text()}")
+	end 'unread'
+	var limits = ""
+	for lane in lanes 'lanes'
+		if lane.name != "fuzz-services" then continue 'lanes'
+		for step in lane.steps 'steps'
+			limits = "{limits}{step.name} {step.limit}; "
+		end 'steps'
+	end 'lanes'
+	Expect.equal(limits, expected: "Fuzz 45; ")
+end 'the limit of a step is the one that its workflow gives it'
 
 test 'a lane that GitHub concludes timed out is cut, and its annotations are not asked for'
 	let job = redJson("a", id: 1, conclusion: "timed_out", steps: [stepJson("Gate", conclusion: "cancelled", seconds: 60)], seconds: 60)
-	try Expect.equal(outcomeOn(["state", "o/r", "7", "1"], github: fixtureRun(StagedRun.make(), attempt: 1, jobs: jobsJson([job, verdictRunning()]))).text(), expected: cutA)
+	try Expect.equal(cutOutcomeOn(["state", "o/r", "7", "1"], github: fixtureRun(StagedRun.make(), attempt: 1, jobs: jobsJson([job, verdictRunning()]))).text(), expected: cutA)
 end 'a lane that GitHub concludes timed out is cut, and its annotations are not asked for'
 
 // A run cancelled by hand once a runner had taken some of its jobs, as GitHub answers it: the jobs on a runner are red, and the
@@ -110,7 +159,7 @@ test 'a lane cancelled and not cut at its time is said to be cancelled, not to h
 	for id in 1 upto 4 'notes'
 		github.hold(notesRequest(id), body: "[{failureNote("The run was canceled by @someone.")},{failureNote("The operation was canceled.")}]")
 	end 'notes'
-	let outcome = outcomeOn(["publish", "o/r", "7", "1"], github: github)
+	let outcome = cutOutcomeOn(["publish", "o/r", "7", "1"], github: github)
 	try Expect.equal(outcome.log.firstLine(), expected: "::error title=Red::red: cancelled: scripts, lanes, cross-built-compiler / build")
 	try Expect.contains(outcome.posts, needle: "\"description\":\"red: cancelled: scripts, lanes, cross-built-compiler / build\"")
 	try Expect.contains(outcome.log.summaries, needle: "## Lanes of the verdict\n\n3 cancelled:\n\n- `scripts`\n- `lanes`\n- `cross-built-compiler / build`")
@@ -121,7 +170,7 @@ test 'a failed lane is named first, then a cut one, then a cancelled one'
 	github.hold(notesRequest(1), body: "[{failureNote(stepTimedOut)}]")
 	github.hold(notesRequest(2), body: "[]")
 	github.hold(notesRequest(3), body: "[]")
-	try Expect.equal(outcomeOn(["state", "o/r", "7", "1"], github: github).text(), expected: "failure\tred: failed: b; cut at time limit: a; cancelled: c")
+	try Expect.equal(cutOutcomeOn(["state", "o/r", "7", "1"], github: github).text(), expected: "failure\tred: failed: b; cut at time limit: a; cancelled: c")
 end 'a failed lane is named first, then a cut one, then a cancelled one'
 
 // The jobs of an attempt of which `a` was cut, `b` failed and `c` never got a runner.
@@ -136,18 +185,18 @@ let cutAndFailedList = "## Lanes of the verdict\n\n1 failed:\n\n- `b`\n\n1 cut a
 
 test 'report and publish print every lane in the log and the summary'
 	for command in ["report", "publish"] 'commands'
-		let outcome = outcomeOn([command.clone(), "o/r", "7", "1"], github: cutAndFailedRun())
+		let outcome = cutOutcomeOn([command.clone(), "o/r", "7", "1"], github: cutAndFailedRun())
 		try Expect.equal(outcome.fault, expected: "")
 		try Expect.equal(outcome.log.firstLine(), expected: "::error title=Red::red: failed: b; cut at time limit: a")
 		try Expect.contains(outcome.log.text(), needle: cutAndFailedList)
 		try Expect.contains(outcome.log.summaries, needle: cutAndFailedList)
 	end 'commands'
-	try Expect.contains(outcomeOn(["publish", "o/r", "7", "1"], github: cutAndFailedRun()).posts, needle: "\"state\":\"failure\",\"context\":\"ci/main-verdict\",\"target_url\":\"{runUrl}\",\"description\":\"red: failed: b; cut at time limit: a\"")
+	try Expect.contains(cutOutcomeOn(["publish", "o/r", "7", "1"], github: cutAndFailedRun()).posts, needle: "\"state\":\"failure\",\"context\":\"ci/main-verdict\",\"target_url\":\"{runUrl}\",\"description\":\"red: failed: b; cut at time limit: a\"")
 end 'report and publish print every lane in the log and the summary'
 
 test 'annotations that cannot be read leave a lane as its conclusion has it, and say that they were not read'
 	let jobs = jobsJson([fuzzJob("a", id: 1, seconds: fuzzSeconds), fuzzJob("b", id: 2, seconds: fuzzSeconds), endedJob("c", id: 3, seconds: 8), verdictRunning()])
-	let outcome = outcomeOn(["report", "o/r", "7", "1"], github: fixtureRun(StagedRun.make(), attempt: 1, jobs: jobs))
+	let outcome = cutOutcomeOn(["report", "o/r", "7", "1"], github: fixtureRun(StagedRun.make(), attempt: 1, jobs: jobs))
 	try Expect.equal(outcome.fault, expected: "")
 	try Expect.equal(outcome.log.firstLine(), expected: "::error title=Red::red: failed: a, b; cancelled: c")
 	try Expect.contains(outcome.log.summaries, needle: "- `a`: whether it was cut at its time could not be read\n- `b`: whether it was cut at its time could not be read")
@@ -159,8 +208,8 @@ test 'annotations that cannot be read leave a lane as its conclusion has it, and
 end 'annotations that cannot be read leave a lane as its conclusion has it, and say that they were not read'
 
 test 'a run with no red lane asks for no annotation and lists only lanes without a runner'
-	let green = outcomeOn(["report", "o/r", "7", "1"], github: fixtureRun(StagedRun.make(), attempt: 1, jobs: greenJobs()))
+	let green = cutOutcomeOn(["report", "o/r", "7", "1"], github: fixtureRun(StagedRun.make(), attempt: 1, jobs: greenJobs()))
 	try Expect.isFalse(green.log.text().contains("## Lanes of the verdict"))
-	let unplaced = outcomeOn(["report", "o/r", "7", "1"], github: fixtureRun(StagedRun.make(), attempt: 1, jobs: unplacedJobs()))
+	let unplaced = cutOutcomeOn(["report", "o/r", "7", "1"], github: fixtureRun(StagedRun.make(), attempt: 1, jobs: unplacedJobs()))
 	try Expect.contains(unplaced.log.summaries, needle: "## Lanes of the verdict\n\n1 got no runner:\n\n- `gate-main (arm64-macos)`")
 end 'a run with no red lane asks for no annotation and lists only lanes without a runner'

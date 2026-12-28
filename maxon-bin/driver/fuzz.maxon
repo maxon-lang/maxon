@@ -1813,11 +1813,11 @@ type WorkerHeard
 end 'WorkerHeard'
 
 // madeRecord makes the directory of options.record for a worker to record in, and says whether it could.
-function madeRecord(options FuzzOptions) returns bool
+function madeRecord(options FuzzOptions, walkDirectory String) returns bool
 	scratch.writingBegun(options.base.scratches)
 	let marked = markRecord(options.record)
 	scratch.placingEnded(options.base.scratches)
-	if not marked then printError("fuzz: cannot make a worker's record directory {options.record}\n")
+	if not marked then failsRun(walkDirectory, why: "fuzz: cannot make a worker's record directory {options.record}")
 	return marked
 end 'madeRecord'
 
@@ -1825,11 +1825,11 @@ end 'madeRecord'
 // counts and the seeds it hands over, every other line printed. again is the seed that this is a second run of. A worker that
 // gives its counts and does not exit fails the run. None where no worker could be run. The walk names the worker before it starts.
 function heardWorker(options FuzzOptions, workers W, first Count, count Count, again Option with OverrunSeed, mutates tally FuzzTally, progress Progress) uses W returns Option with WorkerHeard where W implements ChunkWorkers
-	if not madeRecord(options) then return Option.none
+	if not madeRecord(options, walkDirectory: progress.directory) then return Option.none
 	progress.starts(tally, record: options.record, first: first, count: count)
 	let run = try workers.ranWorker(options, first: first, count: count) otherwise (refusal) 'unrunnable'
 		match refusal 'refusal'
-			unrunnable(reason) then printError("fuzz: cannot run a worker: {reason}\n")
+			unrunnable(reason) then progress.fails("fuzz: cannot run a worker: {reason}")
 		end 'refusal'
 		return Option.none
 	end 'unrunnable'
@@ -1867,16 +1867,16 @@ function heardWorker(options FuzzOptions, workers W, first Count, count Count, a
 	if counted and run.overran 'unexited'
 		tally.unexited = table.successor(tally.unexited)
 		let last = try first + count - 1 otherwise panic("fuzz: the seeds pass the largest number")
-		printError("fuzz: the worker of seeds {first} to {last} printed its counts and did not exit, and was ended{run.outlived}: a compiler that hangs at its exit is a defect\n{fuzzRerunNote(options, first: first, count: count)}\n")
+		progress.fails("fuzz: the worker of seeds {first} to {last} printed its counts and did not exit, and was ended{run.outlived}: a compiler that hangs at its exit is a defect\n{fuzzRerunNote(options, first: first, count: count)}")
 	end 'unexited'
 	return Option.some(WorkerHeard.make(run, counted: counted, counts: counts, overruns: overruns, left: left))
 end 'heardWorker'
 
 // seedInHand is what the record of a worker that gave no counts has in hand, or none where the worker ended before its first
 // program, which stops the run.
-function seedInHand(run WorkerRun, options FuzzOptions, first Count, count Count) returns Option with fuzzwalk.InHand
+function seedInHand(run WorkerRun, options FuzzOptions, first Count, count Count, progress Progress) returns Option with fuzzwalk.InHand
 	let recorded = recordedSeed(options.record)
-	if not recorded.isSome() then printError("fuzz: a worker ended before its first program: {run.death}\n{fuzzRerunNote(options, first: first, count: count)}\n")
+	if not recorded.isSome() then progress.fails("fuzz: a worker ended before its first program: {run.death}\n{fuzzRerunNote(options, first: first, count: count)}")
 	return recorded
 end 'seedInHand'
 
@@ -1947,7 +1947,7 @@ function runChunk(options FuzzOptions, workers W, first Count, count Count, muta
 			return true
 		end 'counts'
 		let run = heard.run.clone()
-		let inHand = seedInHand(run, options: own, first: next, count: left)
+		let inHand = seedInHand(run, options: own, first: next, count: left, progress: progress)
 		if not inHand.isSome() then return false
 		let hand = inHand.clone().unwrap()
 		tally.merge(hand.counted)
@@ -1959,7 +1959,7 @@ function runChunk(options FuzzOptions, workers W, first Count, count Count, muta
 			// One that the watch ended is not at fault: it was ended for a limit that it had got past (endedAsItMovedOn).
 			if not run.overran 'died'
 				tally.unexited = table.successor(tally.unexited)
-				printError("fuzz: a worker that had handed seed {hand.seed} over as overran ended with no counts: {run.death}\n{fuzzRerunNote(options, first: next, count: left)}\n")
+				progress.fails("fuzz: a worker that had handed seed {hand.seed} over as overran ended with no counts: {run.death}\n{fuzzRerunNote(options, first: next, count: left)}")
 			end 'died'
 			firstPart = Option.none
 			next = table.successor(hand.seed)
@@ -1981,7 +1981,7 @@ function runChunk(options FuzzOptions, workers W, first Count, count Count, muta
 				end 'counted'
 				firstPart = Option.some(hand.part.clone().unwrap().number)
 			end 'inside'
-			if not movedOns.goesOn(own, run: run, seed: hand.seed, firstPart: firstPart) then return false
+			if not movedOns.goesOn(own, run: run, seed: hand.seed, firstPart: firstPart, progress: progress) then return false
 			// It may have the first seed and the count of the one that was ended, so it records inside that one's directory.
 			records = own.record.clone()
 			continue 'workers'

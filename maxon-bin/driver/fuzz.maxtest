@@ -1489,6 +1489,7 @@ type PlantedSeeds
 	export var exit as ExitCode
 	export var kept as String
 	export var walked as String
+	export var faults as String
 
 	static function through(workers W, count Count, lane FuzzLane = FuzzLane.standard, record String = "") uses W returns PlantedSeeds where W implements ChunkWorkers
 		var process = TestProcess.start()
@@ -1501,9 +1502,10 @@ type PlantedSeeds
 		if not ranSeeds(options, workers: workers, tally: tally) then panic("fuzz: the run was given up")
 		let exit = fuzzSummary(tally, options: options)
 		let walked = walkSays(options.record, last: count)
+		let faults = walkFaults(options.record)
 		removeKept(options.record)
 		process.ended()
-		return PlantedSeeds{tally: tally, exit: exit, kept: options.keep.clone(), walked: walked}
+		return PlantedSeeds{tally: tally, exit: exit, kept: options.keep.clone(), walked: walked, faults: faults}
 	end 'through'
 
 	function has(name String) returns bool
@@ -1622,27 +1624,32 @@ end 'OverrunningWorkers'
 // expectHandedRunsAgain runs 8 seeds whose worker hands the seed handed over as overran and ends right after it, the watch
 // having seen seen last where that names a seed, and panics unless the seed runs again alone and the run fails only where
 // the worker ended by itself.
-function expectHandedRunsAgain(handed Count, seen Count)
+function expectHandedRunsAgain(handed Count, seen Count) throws TestFailure
 	var run = PlantedSeeds.through(OverrunningWorkers.of(standardLibrary(), lowest: handed, highest: handed, leastCount: 8, endsAfter: handed, seen: seen), count: 8)
 	let unexited = 1 if seen == noPlantedSeed else 0
 	let what = "seed {handed} handed over, the watch having seen {seen}"
 	if run.tally.failures != 0 or run.tally.accepted != 8 or run.tally.slow != 1 or run.tally.unexited != unexited then panic("fuzz: {what}: {run.tally.failures} seeds failed, {run.tally.accepted} ran, {run.tally.slow} were slow and {run.tally.unexited} workers ended wrongly, of 0, 8, 1 and {unexited}")
 	if (run.exit == 0) != (unexited == 0) then panic("fuzz: {what}: the run ends {run.exit}")
 	if run.walked != "judged 1-8; again ; in hand" then panic("fuzz: {what}: after the last seed the walk shows {run.walked}")
+	if unexited == 0 and run.faults != "" then panic("fuzz: {what}: the run holds the fault {run.faults}")
+	if unexited == 1 'recorded'
+		try Expect.contains(run.faults, needle: "fuzz: a worker that had handed seed {handed} over as overran ended with no counts: ")
+		try Expect.contains(run.faults, needle: "rerun: maxon ")
+	end 'recorded'
 	if not run.has("timeout{handed}.maxon") or run.has("seed{handed}.maxon") then panic("fuzz: {what}: the program of the seed is not kept as a timeout alone")
 	removeKept(run.kept)
 end 'expectHandedRunsAgain'
 
 test 'a worker that hands a seed over as overran and ends with no counts leaves that seed to run again'
 	for handed in [5, 8] as project.CountList 'handedSeeds'
-		expectHandedRunsAgain(handed, seen: noPlantedSeed)
+		try expectHandedRunsAgain(handed, seen: noPlantedSeed)
 	end 'handedSeeds'
 end 'a worker that hands a seed over as overran and ends with no counts leaves that seed to run again'
 
 test 'a worker that the watch ends after it has handed a seed over fails no seed and no run'
 	for handed in [5, 8] as project.CountList 'handedSeeds'
-		expectHandedRunsAgain(handed, seen: handed)
-		expectHandedRunsAgain(handed, seen: 4)
+		try expectHandedRunsAgain(handed, seen: handed)
+		try expectHandedRunsAgain(handed, seen: 4)
 	end 'handedSeeds'
 end 'a worker that the watch ends after it has handed a seed over fails no seed and no run'
 
@@ -1722,6 +1729,10 @@ test 'a worker that gives its counts and does not exit fails the run and no seed
 	if not runChunk(options, workers: LingeringWorkers.of(hungSeconds), first: 1, count: 2, tally: tally, progress: progress) then panic("fuzz: the chunk was given up")
 	if tally.failures != 0 or tally.accepted != 2 or tally.unexited != 1 then panic("fuzz: {tally.failures} seeds failed, {tally.accepted} ran and {tally.unexited} workers did not exit, of 0, 2 and 1")
 	if fuzzSummary(tally, options: options) == 0 then panic("fuzz: a run whose worker did not exit passes")
+	// A program that ends the run before it has ended reads why it has failed, though no seed did.
+	let faults = walkFaults(options.record)
+	Expect.contains(faults, needle: "fuzz: the worker of seeds 1 to 2 printed its counts and did not exit, and was ended")
+	Expect.contains(faults, needle: "rerun: maxon ")
 	removeKept(options.record)
 	process.ended()
 end 'a worker that gives its counts and does not exit fails the run and no seed'
@@ -1854,6 +1865,38 @@ test 'the program that ends in a panic stands beside the main program, which has
 	if found != 1 then panic("fuzz: seed {partedSeed} has {found} programs that end in a panic beside it")
 	process.ended()
 end 'the program that ends in a panic stands beside the main program, which has none of it, and ends with no other fault'
+
+// walkFaults is why the walk below root says that its run has failed for a reason that names no seed.
+function walkFaults(root String) returns String
+	return match consumes fuzzwalk.readRecord(root, first: 1, last: 1) 'record'
+		read(shown) gives shown.faults.joined(separator: "\n")
+		absent gives "no walk"
+		several gives "several walks"
+	end 'record'
+end 'walkFaults'
+
+// MuteWorkers stand for workers that die before they record a seed.
+type MuteWorkers implements ChunkWorkers
+	static function of() returns MuteWorkers
+		return MuteWorkers{}
+	end 'of'
+
+	function ranWorker(options FuzzOptions, first Count, count Count) returns WorkerRun throws WorkerRefusal
+		return WorkerRun.ofExit("", said: "planted death")
+	end 'ranWorker'
+end 'MuteWorkers'
+
+test 'a worker that ends before its first program stops the run, and the walk says why'
+	var process = TestProcess.start()
+	var options = FuzzOptions.new(process.options(checkoutHome()))
+	options.record = recordDirectory("mute-record")
+	options.count = 2
+	var tally = FuzzTally.new()
+	if ranSeeds(options, workers: MuteWorkers.of(), tally: tally) then panic("fuzz: the run goes on")
+	Expect.contains(walkFaults(options.record), needle: "fuzz: a worker ended before its first program: ")
+	removeKept(options.record)
+	process.ended()
+end 'a worker that ends before its first program stops the run, and the walk says why'
 
 // walkSays is what a program that ended the run of the walk below root there would read of the seeds from 1 to last: those
 // judged, those to be run again alone and those in hand.

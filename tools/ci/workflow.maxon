@@ -40,6 +40,13 @@ let timeoutKey = "    timeout-minutes:"
 
 let callKey = "    uses:"
 
+// A step of a job opens with its dash at this column, and its keys stand two further in.
+let stepDash = "      - "
+
+let stepNameKeys = ["      - name:", "        name:"]
+
+let stepTimeoutKey = "        timeout-minutes:"
+
 let usesWord = "uses:"
 
 let expressionStart = "$\{\{"
@@ -85,7 +92,23 @@ union JobProperty
 	// capped is a limit that is the matrix cap, which each lane of the job has of its own (matrixLanes).
 	capped
 	calls(path String)
+	stepOpened
+	stepNamed(name String)
+	// stepMinutes is the timeout-minutes of the open step, none where it is no number.
+	stepMinutes(limit Option with LimitMinutes)
 end 'JobProperty'
+
+// A step of a job as far as its lines have been read.
+type WorkflowStep
+	var name as Option with String
+	var minutes as Option with LimitMinutes
+
+	static function make() returns Self
+		return Self{name: Option.none, minutes: Option.none}
+	end 'make'
+end 'WorkflowStep'
+
+typealias WorkflowSteps = Array with WorkflowStep
 
 type WorkflowJob
 	var id as String
@@ -97,10 +120,37 @@ type WorkflowJob
 	var capped as bool
 	// calls is the path of the workflow of this repository that the job runs.
 	var calls as Option with String
+	var steps as WorkflowSteps
 
 	static function make(consumes id String) returns Self
-		return Self{id: id, display: Option.none, matrixName: Option.none, matrix: false, minutes: Option.none, capped: false, calls: Option.none}
+		return Self{id: id, display: Option.none, matrixName: Option.none, matrix: false, minutes: Option.none, capped: false, calls: Option.none, steps: WorkflowSteps.create(0)}
 	end 'make'
+
+	// stepLimits are those of the job's steps that have a name and a timeout-minutes of their own.
+	function stepLimits() returns StepLimits
+		var limits = StepLimits.create(0)
+		for step in steps 'steps'
+			if step.name.isSome() and step.minutes.isSome() then limits.push(StepLimit.make(step.name.clone().unwrap(), limit: step.minutes.clone().unwrap()))
+		end 'steps'
+		return limits
+	end 'stepLimits'
+
+	// lastStep takes the open step to say more of it.
+	function lastStep(mutates self) returns WorkflowStep
+		return try steps.pop() otherwise panic("workflow: a key of a step follows its dash")
+	end 'lastStep'
+
+	function nameStep(mutates self, consumes named String)
+		var step = self.lastStep()
+		step.name = Option.some(named)
+		steps.push(step)
+	end 'nameStep'
+
+	function timeStep(mutates self, limit Option with LimitMinutes)
+		var step = self.lastStep()
+		step.minutes = limit.clone()
+		steps.push(step)
+	end 'timeStep'
 
 	// limit is the job's own timeout-minutes, or GitHub's where it has none.
 	function limit() returns LimitMinutes
@@ -244,6 +294,7 @@ type Workflow
 	// readJobLine reads a line of the job that is open, the last one.
 	function readJobLine(mutates self, line String)
 		let id = self.lastJobId()
+		self.readStepLine(line)
 		if line.startsWith(nameKey) 'named'
 			let value = scalarOf(line)
 			if value.contains(expressionStart) 'expression'
@@ -274,6 +325,15 @@ type Workflow
 		end 'calling'
 	end 'readJobLine'
 
+	// readStepLine reads what a line of the open job says of one of its steps.
+	function readStepLine(mutates self, line String)
+		if line.startsWith(stepDash) then self.describeJob(JobProperty.stepOpened)
+		for key in stepNameKeys 'keys'
+			if line.startsWith(key) then self.describeJob(JobProperty.stepNamed(scalarOf(line)))
+		end 'keys'
+		if line.startsWith(stepTimeoutKey) then self.describeJob(JobProperty.stepMinutes(limitOf(scalarOf(line))))
+	end 'readStepLine'
+
 	function lastJobId() returns String
 		let job = try jobs.last() otherwise panic("workflow: a line of a job follows its key")
 		return job.id.clone()
@@ -288,6 +348,9 @@ type Workflow
 			minutes(limit) then job.minutes = Option.some(limit)
 			capped then job.capped = true
 			calls(path) then job.calls = Option.some(path)
+			stepOpened then job.steps.push(WorkflowStep.make())
+			stepNamed(named) then job.nameStep(named)
+			stepMinutes(limit) then job.timeStep(limit)
 		end 'property'
 		jobs.push(job)
 	end 'describeJob'
@@ -409,7 +472,7 @@ function ownLanes(root String, job WorkflowJob, name String) returns WorkflowLan
 		if matrix.job == name and job.matrix then return try matrixLanes(root, matrix: matrix, job: job)
 	end 'matrices'
 	if job.capped then throw WorkflowError.uncapped(name.clone())
-	return [WorkflowLane.make(name.clone(), limit: job.limit())]
+	return [WorkflowLane.make(name.clone(), limit: job.limit()).stepped(job.stepLimits())]
 end 'ownLanes'
 
 // The lanes as they are read from the repository the program runs in.

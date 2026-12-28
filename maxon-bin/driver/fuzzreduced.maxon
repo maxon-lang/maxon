@@ -238,6 +238,17 @@ union ReductionEnd
 		end 'end'
 	end 'isNotShown'
 
+	// failure is why the reduction could not go on, none where nothing kept it from that.
+	function failure() returns Option with String
+		return match self 'end'
+			cutShort(why) gives Option.some(why.clone())
+			failed(why) gives Option.some(why.clone())
+			finished or
+			outOfTime or
+			notShown gives Option.none
+		end 'end'
+	end 'failure'
+
 	// holdsFinding is whether the reduction's text is one that showed the finding.
 	function holdsFinding() returns bool
 		return match self 'end'
@@ -286,19 +297,26 @@ union WorkerFormat
 	failed(why String)
 end 'WorkerFormat'
 
+// unrunFormatting is that no formatting worker could be run, which it records beside the walk of the run.
+function unrunFormatting(options FuzzOptions, reason String) returns WorkerFormat
+	let why = "cannot run a formatting worker: {reason}"
+	recordFault(options.record, why: "fuzz: {why}")
+	return WorkerFormat.failed(why)
+end 'unrunFormatting'
+
 // formattedByWorker has a worker of its own format the program of job, its record at directory: the supervisor runs nothing of
 // the compiler's on a program, since a fault there would end the run.
 function formattedByWorker(options FuzzOptions, job ReductionJob, directory String, budgetMs Count, workers W) uses W returns WorkerFormat where W implements ReducerWorkers
 	var own = options.clone()
 	own.record = directory.clone()
-	if not madeRecord(own) then return WorkerFormat.failed("a formatting worker has no record")
+	if not madeRecord(own, walkDirectory: options.record) then return WorkerFormat.failed("a formatting worker has no record")
 	writeJob(own.record, job: job, budgetMs: budgetMs)
 	ReducerState.start(job.program.clone()).save(own.record)
 	// It records no candidate, so the limit of its setup is that of all that it does.
 	let limits = WorkerLimits.of(job.candidateMs, seedMs: job.candidateMs)
 	let run = try workers.ranReducer(own, count: 1, limits: limits) otherwise (refusal) 'unrunnable'
 		return match refusal 'refusal'
-			unrunnable(reason) gives WorkerFormat.failed("cannot run a formatting worker: {reason}")
+			unrunnable(reason) gives unrunFormatting(options, reason: reason)
 		end 'refusal'
 	end 'unrunnable'
 	// An order ends the worker too: nothing is made of how it ended then.
@@ -343,7 +361,7 @@ function reducedProgram(options FuzzOptions, job ReductionJob, directory String,
 		worker = table.successor(worker)
 		var own = options.clone()
 		own.record = FilePath.joinedSpelling(directory, name: "{worker}")
-		if not madeRecord(own) 'unrecorded'
+		if not madeRecord(own, walkDirectory: options.record) 'unrecorded'
 			failure = "a reducing worker has no record"
 			break 'workers'
 		end 'unrecorded'

@@ -408,14 +408,21 @@ end 'TimedRunner'
 type SelfEndingRunner implements ShardRunner
 	var failing as bool
 	var exits as ExitInt
+	// after is what the log of one that ends itself holds after the line of the seeds that it left.
+	var after as String
 
 	static function of(failing bool) returns Self
-		return Self{failing: failing, exits: 1 if failing else walk.cutExitCode as ExitInt}
+		return Self{failing: failing, exits: 1 if failing else walk.cutExitCode as ExitInt, after: ""}
 	end 'of'
 
 	static function exiting(exits ExitInt) returns Self
-		return Self{failing: false, exits: exits}
+		return Self{failing: false, exits: exits, after: ""}
 	end 'exiting'
+
+	// sharing ends with the code of a finding by a rule over shares alone.
+	static function sharing() returns Self
+		return Self{failing: false, exits: 1, after: "10 programs: 0 accepted and clean (0 of them), 10 rejected by the checker [E1:10], 0 failed\nthe checker accepted 0 of 10 programs, fewer than 1 in 10: x\n"}
+	end 'sharing'
 
 	function run(consumes job ShardJob) returns ShardEnd
 		let first = argumentOf(job, flag: "--seed=")
@@ -423,7 +430,7 @@ type SelfEndingRunner implements ShardRunner
 		let from = try first + 10 otherwise panic("no seed")
 		let last = try first + argumentOf(job, flag: "--count=") - 1 otherwise panic("no seed")
 		if failing then write(keepOf(job), path: "seed{first}.maxon")
-		writeAt(job.log, text: "{walk.seedsLeftStart}{walk.SeedSet.between(from, last: last).text()}\n")
+		writeAt(job.log, text: "{walk.seedsLeftStart}{walk.SeedSet.between(from, last: last).text()}\n{after}")
 		writeAt(job.errors, text: "")
 		return exitedWith(exits)
 	end 'run'
@@ -438,11 +445,20 @@ test 'a shard that ended itself for its time leaves the seeds that it says, and 
 	clean.left("31-40")
 	clean.saysEach(["fuzzshards: seeds left: 31-40 (10 seeds)", "fuzzshards: CUT at its budget of 3600 s: 30 of 40 seeds judged, none failed, 10 left"])
 	clean.remove()
+	if clean.said.contains("before it wrote the record of its walk") then panic("a shard that ended itself is said to have been cut at its start: {clean.said}")
+	clean.saysEach(["fuzzshards: shard 1 ended itself for its time, and left seeds 31-40"])
 	let found = ranOver(SelfEndingRunner.of(true), flags: ["--mutants"], count: 40, shards: 2, budget: budgetOf(3600), exits: exitFailed)
 	found.left("31-40")
 	found.saysEach(["fuzzshards: the run was also cut: 30 of 40 seeds judged, 10 left"])
 	found.remove()
 end 'a shard that ended itself for its time leaves the seeds that it says, and fails where it found something'
+
+test 'a shard that ended itself with nothing but a broken share is cut, and the share is named'
+	let ran = ranOver(SelfEndingRunner.sharing(), flags: ["--mutants"], count: 40, shards: 2, budget: budgetOf(3600), exits: exitCut)
+	ran.saysEach(["fuzzshards: shard 1 broke a rule over shares: the checker accepted 0 of 10 programs", "; it is not judged, as the run was cut", "fuzzshards: judge the share over the whole range with:", "--seed=1 --count=40"])
+	ran.left("31-40")
+	ran.remove()
+end 'a shard that ended itself with nothing but a broken share is cut, and the share is named'
 
 test 'a shard whose fuzz could not go on after it said what it left is stopped, and no cut'
 	let ran = ranOver(SelfEndingRunner.exiting(2), flags: ["--mutants"], count: 40, shards: 2, budget: budgetOf(3600), exits: exitFailed)
@@ -501,6 +517,18 @@ test 'a cut run with no finding exits 3 and never says passed'
 	ran.remove()
 end 'a cut run with no finding exits 3 and never says passed'
 
+// temporariesBeside says, of each of the shards of the output that holds the log, whether its directory of temporary files
+// is there.
+function temporariesBeside(log String, shards Count) returns String
+	let out = try FilePath.from(log).parent() otherwise panic("{log} has no directory")
+	var there = ""
+	for shard in 0 upto shards 'shards'
+		let at = try FilePath.from(temporaryPath(out.path, shard: shard)) otherwise panic("no path")
+		there = "{there} {Directory.isDirectory(at)}"
+	end 'shards'
+	return there
+end 'temporariesBeside'
+
 // ShareRunner fails each shard by a rule over its shares alone, but the one that starts at cut, which is cut. The run of the
 // whole range, of total seeds, notes its deadline and is cut. Its clock stays at now.
 type ShareRunner implements ShardRunner
@@ -517,6 +545,7 @@ type ShareRunner implements ShardRunner
 		writeAt(job.errors, text: "")
 		if count == total 'whole'
 			writeAt("{job.log}.deadline", text: "{job.deadlineMs}")
+			writeAt("{job.log}.temporaries", text: temporariesBeside(job.log, shards: 3))
 			writeAt(job.log, text: "")
 			return ShardEnd.cut
 		end 'whole'
@@ -536,12 +565,21 @@ end 'ShareRunner'
 test 'no rule over shares judges a cut run, and the whole range runs in one process only on what is left of the budget'
 	let cut = ranOver(ShareRunner.make(101, total: 200, now: budgetStart), flags: ["--proofs"], count: 200, shards: 2, budget: budgetOf(3600), exits: exitCut)
 	if cut.said.contains("FAILED") or cut.said.contains("whole range, which runs") then panic("a share judged a cut run: {cut.said}")
+	// The broken rule is named, with the command that judges it, though seeds are left too.
+	cut.saysEach(["fuzzshards: shard 0 broke a rule over shares: the analysis proved 1 of 90 accesses", "; it is not judged, as the run was cut", "fuzzshards: judge the share over the whole range with:", "--seed=1 --count=200"])
+	Expect.contains(cut.summary, needle: "the analysis proved 1 of 90 accesses")
+	Expect.contains(cut.summary, needle: "--seed=1 --count=200")
+	cut.left("101-200")
 	// Of a thousand seconds six hundred are gone and three hundred are the margin's.
 	let ran = ranOver(ShareRunner.make(0, total: 200, now: 601000), flags: ["--proofs"], count: 200, shards: 2, budget: budgetOf(1000), exits: exitCut)
 	let deadline = try Count.fromDigits(readOrEmpty("{logPath(ran.settings.out, shard: 2)}.deadline")) otherwise panic("the whole range did not run: {ran.said}")
 	Expect.equal(deadline, expected: 100000)
 	Expect.equal(ran.said.lines().last(), expected: "fuzzshards: CUT at its budget of 1000 s: every seed judged by its shard; the share over the whole range not judged")
+	ran.saysEach(["fuzzshards: shard 0 broke a rule over shares: the analysis proved 1 of 90", "fuzzshards: shard 1 broke a rule over shares: "])
 	ran.left("1-200")
+	// The shards' temporary files are removed once the run has reported, not before the whole range is judged.
+	Expect.equal(readOrEmpty("{logPath(ran.settings.out, shard: 2)}.temporaries"), expected: " true true true")
+	Expect.equal(temporariesBeside(logPath(ran.settings.out, shard: 0), shards: 3), expected: " false false false")
 	cut.remove()
 	ran.remove()
 end 'no rule over shares judges a cut run, and the whole range runs in one process only on what is left of the budget'
@@ -558,12 +596,16 @@ function shellJob(root String, script String, deadlineMs WaitDeadlineMs) returns
 	return ShardJob.make(program, arguments: arguments, environment: EnvMap.create(), log: logPath(root, shard: 0), errors: errorPath(root, shard: 0), deadlineMs: deadlineMs)
 end 'shellJob'
 
-// hangScript says a word on standard error and then stays for a minute, far past the deadline of the test.
-function hangScript() returns String
+// mostHungSeconds is the longest budget that a hung shell is given to say its word in.
+let mostHungSeconds = 512 as Count
+
+// hangScript says a word on standard error and then stays for a minute and the seconds, far past the deadline of the test.
+function hangScript(seconds Count) returns String
+	let stays = try seconds + 60 otherwise panic("no seconds")
 	#if os(Windows)
-		return "echo noted>&2 && ping -n 60 127.0.0.1 >NUL"
+		return "echo noted>&2 && ping -n {stays} 127.0.0.1 >NUL"
 	#else
-		return "echo noted >&2; sleep 60"
+		return "echo noted >&2; sleep {stays}"
 	#endif
 end 'hangScript'
 
@@ -584,11 +626,17 @@ test 'a shard\'s standard error is in its own file however it ended'
 		Expect.equal(readOrEmpty(errorPath(root, shard: 0)).trim(), expected: "noted")
 		if readOrEmpty(logPath(root, shard: 0)).contains("noted") then panic("the log holds the standard error")
 	end 'codes'
-	// The one second of the deadline is what the budget has left.
-	var job = shellJob(root, script: hangScript(), deadlineMs: 60000)
-	let hung = runShard(ProcessRunner.make(), job: job, budget: Option.some(Budget.make(301, started: Clock.nowMs())))
-	Expect.equal(howEnded(hung), expected: "cut")
-	if not readOrEmpty(errorPath(root, shard: 0)).contains("noted") then panic("the standard error of the cut shard is \"{readOrEmpty(errorPath(root, shard: 0))}\"")
+	// The budget has so many seconds left. A machine under load may end the shell before it has said its word, so it is given
+	// twice as long until it has.
+	var seconds = 1 as Count
+	while true 'loads'
+		let budget = Budget.make(try seconds + 300 otherwise panic("no budget"), started: Clock.nowMs())
+		let hung = runShard(ProcessRunner.make(), job: shellJob(root, script: hangScript(seconds * 2), deadlineMs: 3600000), budget: Option.some(budget))
+		Expect.equal(howEnded(hung), expected: "cut")
+		if readOrEmpty(errorPath(root, shard: 0)).contains("noted") then break 'loads'
+		if seconds >= mostHungSeconds then panic("the standard error of the cut shard is \"{readOrEmpty(errorPath(root, shard: 0))}\"")
+		seconds = seconds * 2
+	end 'loads'
 	let timeout = MxSubprocessError.timeout(5, stdout: "", stderr: "")
 	Expect.equal(howEnded(endOfFailure(timeout, endsAtBudget: false)), expected: "broke")
 	Expect.equal(howEnded(endOfFailure(timeout, endsAtBudget: true)), expected: "cut")
@@ -724,6 +772,14 @@ test 'the notice of the scheduler lane that is read is the one that fuzz writes'
 	if not source.contains("\"{noticeStart}\{seed\} of \{name\}{noticeMark}") then panic("fuzz notices a failing seed with another line")
 end 'the notice of the scheduler lane that is read is the one that fuzz writes'
 
+// failedWaits is a run of the waits lane over two shards of twenty seeds that a budget cuts and that fails, having said each
+// of wanted.
+function failedWaits(runner R, wanted StringArray) uses R returns Ran where R implements ShardRunner and Copyable
+	let ran = ranOver(runner, flags: ["--waits"], count: 40, shards: 2, budget: budgetOf(3600), exits: exitFailed)
+	ran.saysEach(wanted)
+	return ran
+end 'failedWaits'
+
 // BrokenRunner passes no shard: the first ends as a fuzz that could not go on, and every other is cut with nothing recorded.
 type BrokenRunner implements ShardRunner
 	static function make() returns Self
@@ -743,28 +799,37 @@ type BrokenRunner implements ShardRunner
 end 'BrokenRunner'
 
 test 'a shard whose fuzz could not go on fails a cut run, and its seeds are neither judged nor left'
-	let ran = ranOver(BrokenRunner.make(), flags: ["--waits"], count: 40, shards: 2, budget: budgetOf(3600), exits: exitFailed)
-	ran.saysEach(["fuzzshards: shard 0, seeds 1 to 20, not judged: its fuzz could not go on", "fuzzshards: FAILED, with no failing seed named, in shards: 0", "fuzzshards: the run was also cut: 0 of 40 seeds judged, 20 left"])
-	ran.left("21-40")
+	let ran = failedWaits(BrokenRunner.make(), wanted: ["fuzzshards: shard 0, seeds 1 to 20, not judged: its fuzz could not go on", "fuzzshards: FAILED, with no failing seed named, in shards: 0", "fuzzshards: the run was also cut: 0 of 40 seeds judged, 20 left, 20 neither judged nor left", "fuzzshards: seeds neither judged nor left: 1-20 (20 seeds)", "--seed=1 --count=20"])
+	ran.left("1-40")
 	ran.remove()
 end 'a shard whose fuzz could not go on fails a cut run, and its seeds are neither judged nor left'
 
+// judgedWalk writes, below the job's directory of temporary files, the walk of a run of chunks that has judged the seeds from
+// first to last and has no worker, and gives the directory of the walk.
+function judgedWalk(job ShardJob, first Count, last Count) returns String
+	let record = recordOf(job)
+	let whole = walk.Walk.make(walk.WalkKind.chunks, tally: countedLine(walk.SeedSet.between(first, last: last).count(), refused: 0), judged: walk.SeedSet.between(first, last: last), pending: walk.SeedSet.empty(), running: Option.none)
+	if not walk.writeWalk(record, walk: whole) then panic("the walk was not written")
+	return record
+end 'judgedWalk'
+
 // EndedRunner passes the first shard. Every other has run its last chunk, so its walk shows every seed judged and no worker,
-// and is cut before it ends, a failing program kept where finds.
+// and is cut before it ends, a failing program kept where finds and printed in its log.
 type EndedRunner implements ShardRunner
 	var finds as bool
+	var printed as String
 
-	static function make(finds bool) returns Self
-		return Self{finds: finds}
+	static function make(finds bool, consumes printed String = "") returns Self
+		return Self{finds: finds, printed: printed}
 	end 'make'
 
 	function run(consumes job ShardJob) returns ShardEnd
 		let first = argumentOf(job, flag: "--seed=")
 		if first == 1 then return passing(job)
 		silentWith(job, finds: finds, at: 3)
+		writeAt(job.log, text: printed)
 		let last = try first + argumentOf(job, flag: "--count=") - 1 otherwise panic("no seed")
-		let whole = walk.Walk.make(walk.WalkKind.chunks, tally: countedLine(20, refused: 0), judged: walk.SeedSet.between(first, last: last), pending: walk.SeedSet.empty(), running: Option.none)
-		if not walk.writeWalk(recordOf(job), walk: whole) then panic("the walk was not written")
+		_ = judgedWalk(job, first: first, last: last)
 		return ShardEnd.cut
 	end 'run'
 
@@ -773,13 +838,80 @@ type EndedRunner implements ShardRunner
 	end 'nowMs'
 end 'EndedRunner'
 
+// lingeringFault is what a fuzz records of a worker that fails its run and names no seed.
+let lingeringFault = "fuzz: the worker of seeds 21 to 30 printed its counts and did not exit, and was ended\nfuzz: replay: maxon fuzz --seed=21 --count=10"
+
+// FaultingRunner passes the first shard. Every other records ten seeds judged and lingeringFault, and is cut.
+type FaultingRunner implements ShardRunner
+	static function make() returns Self
+		return Self{}
+	end 'make'
+
+	function run(consumes job ShardJob) returns ShardEnd
+		let first = argumentOf(job, flag: "--seed=")
+		if first == 1 then return passing(job)
+		silentWith(job, finds: false, at: 0)
+		let last = try first + 9 otherwise panic("no seed")
+		if not walk.writeFault(judgedWalk(job, first: first, last: last), why: lingeringFault) then panic("the fault was not written")
+		return ShardEnd.cut
+	end 'run'
+
+	function nowMs() returns InstantMs
+		return budgetStart
+	end 'nowMs'
+end 'FaultingRunner'
+
+test 'a cut run in which a shard failed for a reason that names no seed has failed, and says why'
+	let ran = failedWaits(FaultingRunner.make(), wanted: ["::error title=fuzz failed::fuzz --waits: no failing seed named: fuzz: the worker of seeds 21 to 30", "printed its counts and did not exit", "fuzz: replay: maxon fuzz --seed=21 --count=10", "fuzzshards: shard 1; reproduce with: ", "fuzzshards: FAILED, with no failing seed named, in shards: 1", "fuzzshards: the run was also cut: 30 of 40 seeds judged, 10 left"])
+	if ran.said.contains("title=fuzz cut::") then panic("a failed run is annotated as cut: {ran.said}")
+	Expect.contains(ran.summary, needle: lingeringFault)
+	ran.left("31-40")
+	ran.remove()
+end 'a cut run in which a shard failed for a reason that names no seed has failed, and says why'
+
+// FindingRunner passes the first shard. Every other is cut with a worker on its first ten seeds, the sixth of them in hand,
+// which has recorded a finding of its third and not ended.
+type FindingRunner implements ShardRunner
+	static function make() returns Self
+		return Self{}
+	end 'make'
+
+	function run(consumes job ShardJob) returns ShardEnd
+		let first = argumentOf(job, flag: "--seed=")
+		if first == 1 then return passing(job)
+		silentWith(job, finds: false, at: 0)
+		walkedWorker(job, at: 5)
+		let seed = try first + 2 otherwise panic("no seed")
+		let last = try first + 9 otherwise panic("no seed")
+		let found = FilePath.joinedSpelling(recordOf(job), name: "{first}-{last}/{walk.foundDirName}")
+		try makeDirectories(found) otherwise panic("cannot create {found}")
+		writeAt(FilePath.joinedSpelling(found, name: "{seed}-1"), text: "")
+		return ShardEnd.cut
+	end 'run'
+
+	function nowMs() returns InstantMs
+		return budgetStart
+	end 'nowMs'
+end 'FindingRunner'
+
+test 'a finding that a cut shard`s worker had recorded and not handed on fails the run'
+	let ran = ranOver(FindingRunner.make(), flags: ["--mutants", "--every-target"], count: 40, shards: 2, budget: budgetOf(3600), exits: exitFailed)
+	ran.saysEach(["fuzzshards: FAILED, failing seeds: 23"])
+	ran.remove()
+end 'a finding that a cut shard`s worker had recorded and not handed on fails the run'
+
 test 'a shard ended after its last chunk has judged every seed, and loses no finding'
 	let found = ranOver(EndedRunner.make(true), flags: ["--mutants"], count: 40, shards: 2, budget: budgetOf(3600), exits: exitFailed)
-	found.saysEach(["fuzzshards: FAILED, failing seeds: 24", "fuzzshards: the run was also cut: 40 of 40 seeds judged, 0 left"])
-	found.left("")
+	found.saysEach(["fuzzshards: FAILED, failing seeds: 24", "fuzzshards: the run was also cut: every seed judged by its shard; the share over the whole range not judged"])
+	found.left("1-40")
 	found.remove()
 	let clean = ranOver(EndedRunner.make(false), flags: ["--mutants"], count: 40, shards: 2, budget: budgetOf(3600), exits: exitCut)
-	Expect.equal(clean.said.lines().last(), expected: "fuzzshards: CUT at its budget of 3600 s: 40 of 40 seeds judged, none failed, 0 left")
-	clean.left("")
+	clean.saysEach(["fuzzshards: shard 1 was cut after its last seed, so its closing rules never ran", "fuzzshards: judge the share over the whole range with:", "--seed=1 --count=40"])
+	Expect.equal(clean.said.lines().last(), expected: "fuzzshards: CUT at its budget of 3600 s: every seed judged by its shard; the share over the whole range not judged")
+	clean.left("1-40")
 	clean.remove()
+	// One that printed its broken rule and was cut before it ended has that rule named.
+	let refused = ranOver(EndedRunner.make(false, printed: "{countsLine(20)}the checker refused 9 of 20 programs for what it knows of their code\n"), flags: ["--proofs"], count: 40, shards: 2, budget: budgetOf(3600), exits: exitCut)
+	refused.saysEach(["fuzzshards: shard 1 broke a rule over shares: the checker refused 9 of 20 programs for what it knows of their code; it is not judged, as the run was cut"])
+	refused.remove()
 end 'a shard ended after its last chunk has judged every seed, and loses no finding'

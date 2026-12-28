@@ -34,7 +34,19 @@ export let shardSecondsVariable = "FUZZ_SHARD_SECONDS"
 // writes them, and ends with cutExitCode where nothing failed.
 export let seedsLeftStart = "fuzz: the time for seeds is spent, and these are left: "
 
-export let cutExitCode = 3 as ExitCode
+// faultsFileName is the file beside the walk that says why the run has failed for a reason that names no seed, appended to a
+// line at a time as it happens, by the supervisor and, in the scheduler lane, by its worker, which records where the walk is.
+let faultsFileName = "fuzz-faults"
+
+// foundDirName is the directory of a worker's record that holds what it found and lived to say, in a lane that lists its
+// findings: a file for each, named by its seed and the part of it, written after the program beside it.
+export let foundDirName = "found"
+
+// findingNameMark stands between the seed and the part in the name of a finding's file.
+let findingNameMark = "-"
+
+// slowMark follows the seed in the line of a seed that was slow, which is no failure.
+export let slowMark = "slow: "
 
 // The scheduler lane records a file for each seed whose run has begun and one for each that has ended, each named by its seed
 // after one of these.
@@ -265,13 +277,37 @@ export function writeInHand(record String, inHand InHand) returns bool
 		let part = inHand.part.clone().unwrap()
 		line = "{line}{handMark}{part.number}{handMark}{part.name}"
 	end 'judged'
-	let path = pathMadeIn(record, name: inHandFileName)
+	return appendedIn(record, name: inHandFileName, text: line)
+end 'writeInHand'
+
+// writeFault appends the lines of why the run of the walk in the directory has failed for a reason that names no seed, and says
+// whether it could.
+export function writeFault(directory String, why String) returns bool
+	return appendedIn(directory, name: faultsFileName, text: why)
+end 'writeFault'
+
+// appendedIn appends the text and a newline to the file name in the directory, and says whether it could.
+function appendedIn(directory String, name String, text String) returns bool
+	let path = pathMadeIn(directory, name: name)
 	if not path.isSome() then return false
 	let file = try FilePath.from(path.unwrap()) otherwise return false
 	var writer = try FileWriter.openAppend(file) otherwise return false
-	try writer.writeAllText("{line}\n") otherwise return false
+	try writer.writeAllText("{text}\n") otherwise return false
 	return true
-end 'writeInHand'
+end 'appendedIn'
+
+// appendedLines are the whole lines of a file that is appended to, none where it is not there. What follows the last newline is
+// empty, or what its writer was ended in the middle of writing.
+function appendedLines(directory String, name String) returns StringArray
+	var lines = StringArray.create(0)
+	let at = try FilePath.from(FilePath.joinedSpelling(directory, name: name)) otherwise return lines
+	let text = try File.readText(at) otherwise return lines
+	for line in text.split("\n") 'lines'
+		lines.push(line.clone())
+	end 'lines'
+	_ = try lines.pop() otherwise return lines
+	return lines
+end 'appendedLines'
 
 // pathMadeIn is the path of the file name in the directory, which is made where it is not there, none where it cannot be.
 function pathMadeIn(directory String, name String) returns Option with String
@@ -371,12 +407,8 @@ union InHandRead
 end 'InHandRead'
 
 function readInHand(record String) returns InHandRead
-	let at = try FilePath.from(FilePath.joinedSpelling(record, name: inHandFileName)) otherwise return InHandRead.nothing
-	let text = try File.readText(at) otherwise return InHandRead.nothing
-	let lines = text.split("\n")
-	// What follows the last newline is empty, or what a worker ended in the middle of writing.
-	if lines.count() < 2 then return InHandRead.nothing
-	let line = lines.get(lines.count() - 2)
+	let whole = appendedLines(record, name: inHandFileName)
+	let line = try whole.last() otherwise return InHandRead.nothing
 	let fields = line.split(handMark)
 	let namesPart = fields.count() == InHandField.allCases.count()
 	if not namesPart and fields.count() != InHandField.partNumber.ordinal then return InHandRead.malformed("holds {fields.count()} fields of its seed in hand")
@@ -410,7 +442,7 @@ export typealias SeedsInHand = Array with SeedInHand
 
 // Shown is what the record of a run shows of a range of seeds: those that it judged, those that it had in hand, those that
 // overran and have no verdict, the supervisor's tally and, in a lane of chunks, the tally of the worker that ran, of its seeds
-// before the one in hand.
+// before the one in hand. faults is why the run has failed for a reason that names no seed, a line at a time.
 export type Shown
 	export var kind as WalkKind
 	export var judged as SeedSet
@@ -418,9 +450,11 @@ export type Shown
 	export var overran as SeedSet
 	export var tally as String
 	export var workerTally as Option with String
+	export var faults as StringArray
+	export var found as SeedSet
 
 	export static function make(kind WalkKind, consumes judged SeedSet, consumes overran SeedSet, consumes tally String) returns Shown
-		return Shown{kind: kind, judged: judged, inHand: SeedsInHand.create(0), overran: overran, tally: tally, workerTally: Option.none}
+		return Shown{kind: kind, judged: judged, inHand: SeedsInHand.create(0), overran: overran, tally: tally, workerTally: Option.none, faults: StringArray.create(0), found: SeedSet.empty()}
 	end 'make'
 end 'Shown'
 
@@ -450,10 +484,13 @@ export function readRecord(root String, first Count, last Count) returns Record
 			lane then readLane(running.record, shown: shown)
 		end 'kind'
 	end 'running'
+	let directory = try FilePath.from(path).parent() otherwise panic("fuzzwalk: the walk {path} has no directory")
+	shown.faults = appendedLines(directory.path, name: faultsFileName)
 	shown.judged.removeAll(shown.overran)
 	let range = SeedSet.between(first, last: last)
 	clip(shown.judged, range: range)
 	clip(shown.overran, range: range)
+	clip(shown.found, range: range)
 	return Record.read(shown)
 end 'readRecord'
 
@@ -473,6 +510,7 @@ end 'findWalks'
 // readWorker adds what the record of a worker of a lane of chunks shows: the seeds before the one in hand are judged, but those
 // that it handed over. A seed in hand that is not one of the worker's is another worker's and says nothing.
 function readWorker(running Running, mutates shown Shown)
+	addFound(running.record, seeds: shown.found)
 	match consumes readInHand(running.record) 'record'
 		held(inHand) then addHeld(inHand, running: running, shown: shown)
 		nothing or
@@ -487,6 +525,17 @@ function addHeld(consumes inHand InHand, running Running, mutates shown Shown)
 	shown.workerTally = Option.some(inHand.counted.clone())
 	shown.inHand.push(SeedInHand.make(inHand.seed, part: inHand.part.clone(), countedParts: inHand.countedParts.clone()))
 end 'addHeld'
+
+// addFound adds the seeds of the findings in the worker's record, which its supervisor takes only as the worker ends.
+function addFound(record String, mutates seeds SeedSet)
+	let at = try FilePath.from(FilePath.joinedSpelling(record, name: foundDirName)) otherwise return
+	let entries = try Directory.list(at) otherwise return
+	for entry in entries 'entries'
+		let parts = entry.filename().split(findingNameMark)
+		if parts.count() != 2 or entry.filename().endsWith(".maxon") then continue 'entries'
+		addNamed(parts.get(0).clone(), prefix: "", seeds: seeds)
+	end 'entries'
+end 'addFound'
 
 // readLane adds what the record of the scheduler lane shows, by the names of its files: a seed with an ended file is judged, and
 // one that has only begun is in hand.

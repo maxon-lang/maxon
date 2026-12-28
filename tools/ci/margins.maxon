@@ -4,15 +4,33 @@ typealias LimitMinutes = int(1 to u32.max)
 
 typealias LaneSeconds = int(i64.min to i64.max)
 
-// A lane a run of a workflow can have, and its limit: a lane of a job of ciMatrices by the name GitHub gives it, and any other job
-// by its fixed `name:`, else its key (`<caller> / <job>` for a job of a called workflow).
-type WorkflowLane
+// A step of a job that has a `timeout-minutes` of its own.
+type StepLimit
 	let name as String
 	let limit as LimitMinutes
 
 	static function make(consumes name String, limit LimitMinutes) returns Self
 		return Self{name: name, limit: limit}
 	end 'make'
+end 'StepLimit'
+
+typealias StepLimits = Array with StepLimit
+
+// A lane a run of a workflow can have, and its limit: a lane of a job of ciMatrices by the name GitHub gives it, and any other job
+// by its fixed `name:`, else its key (`<caller> / <job>` for a job of a called workflow).
+type WorkflowLane
+	let name as String
+	let limit as LimitMinutes
+	var steps as StepLimits
+
+	static function make(consumes name String, limit LimitMinutes) returns Self
+		return Self{name: name, limit: limit, steps: StepLimits.create(0)}
+	end 'make'
+
+	// stepped is the lane whose job gives these steps a limit of their own.
+	function stepped(consumes self, consumes limits StepLimits) returns Self
+		return Self{name: name, limit: limit, steps: limits}
+	end 'stepped'
 
 	// A matrix's lane is named by its job's key and, in parentheses, values of the matrix (`ci workflows`).
 	function names(lane String) returns bool
@@ -21,6 +39,15 @@ type WorkflowLane
 end 'WorkflowLane'
 
 typealias WorkflowLanes = Array with WorkflowLane
+
+// The lanes that a job's name matches: one, where its limit is known.
+function lanesNaming(lanes WorkflowLanes, job String) returns WorkflowLanes
+	var naming = WorkflowLanes.create(0)
+	for lane in lanes 'lanes'
+		if lane.names(job) then naming.push(lane.clone())
+	end 'lanes'
+	return naming
+end 'lanesNaming'
 
 // What the workflow file at `path`, a path under the current directory, says of its runs. Throws where a file cannot be read.
 interface LaneReader
@@ -56,19 +83,13 @@ function margins(workflow String, jobs Jobs, mutates workflows W, mutates log L)
 	var near = ""
 	for job in jobs 'jobs'
 		if not job.completed or not job.ran then continue 'jobs'
-		var hits = 0 as Count
-		var limit = 1 as LimitMinutes
-		for lane in lanes 'lanes'
-			if lane.names(job.name) 'hit'
-				hits = try hits + 1 otherwise panic("margins: a hit past the most")
-				limit = lane.limit
-			end 'hit'
-		end 'lanes'
-		if hits != 1 'unmapped'
-			log.complain("ci verdict: the lane \"{job.name}\" matches {hits} of the workflow's jobs, not one")
+		let naming = lanesNaming(lanes, job: job.name)
+		if naming.count() != 1 'unmapped'
+			log.complain("ci verdict: the lane \"{job.name}\" matches {naming.count()} of the workflow's jobs, not one")
 			annotations.push("::error title=Lane not weighed::the lane \"{job.name}\" matches no single job of {workflow}, so its time is not weighed against a limit")
 			continue 'jobs'
 		end 'unmapped'
+		let limit = naming.first().limit
 		let seconds = try secondsBetween(job.startedAt, completedAt: job.completedAt, owner: "the job {job.name}")
 		let spent = try seconds * percent otherwise throw CiFault.refused("the times of the job {job.name} are too far apart")
 		let share = spent / (limit * secondsPerMinute)
