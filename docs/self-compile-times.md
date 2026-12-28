@@ -2104,6 +2104,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-28 10:46:24 | 4337d909 | A list of a trace's names that the naming ended before it named a call is not written | 530549 | 9449 | 9349 | 9234 | 26181376 | 2006.7 | 2109.2 | eric-pc x64-windows | Lint +3.1% since a8c64c6d, Instructions +3.21% since 693b1a0b | 5251 | 122743 | 2.3 | 2.5 | 0.6 | 31251 | — | 262666999239 (index 97.214780, a121cc42) |
 | 2026-12-28 10:51:29 | 632e699c | The cases of a variadic function of macOS call openat, since open has no row in the ABI table | 530549 | 9445 | 9381 | 9431 | 26181376 | 2010.3 | 2114.9 | eric-pc x64-windows | Lint +2.4% since a8c64c6d, Instructions +3.30% since 693b1a0b | 5250 | 122743 | 3.3 | 0.7 | 0.3 | 31047 | — | 262184930870 (index 97.302399, a121cc42) |
 | 2026-12-28 11:18:58 | 31ac24c3 | The tests of the steps beside order them by events, not by who is faster | 530549 | 9519 | 9553 | 9060 | 26181376 | 2008.5 | 2111.5 | eric-pc x64-windows | Lint +3.0% since a8c64c6d, Instructions +3.35% since 693b1a0b | 5334 | 122743 | 5.5 | 2.8 | 0.7 | 31215 | — | 262895542770 (index 97.349721, a121cc42) |
+| 2026-12-28 11:26:46 | a67c26ed | The machine model answers pipes, FIFOs and ppoll, and finds a call on an fd that is closed | 531975 | 9501 | 9432 | 9136 | 26231104 | 2007.2 | 2110.7 | eric-pc x64-windows | Lint +2.1% since a8c64c6d, Instructions +3.30% since 693b1a0b | 5265 | 122757 | 3.5 | 1.0 | 0.2 | 31004 | — | 262869786721 (index 97.302911, a121cc42) |
 
 ## Accepted rises
 
@@ -3370,6 +3371,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-28 10:46:24 | 4337d909 | eric-pc x64-windows | 6 | 51004872 | 11349.6 | 15640 | 1184.9 | 1.998 | 2.12 | 1.80 | — | 31670545 | 2.000 |
 | 2026-12-28 10:51:29 | 632e699c | eric-pc x64-windows | 6 | 51004872 | 11349.6 | 15921 | 1199.0 | 1.998 | 2.12 | 1.80 | — | 31670545 | 2.000 |
 | 2026-12-28 11:18:58 | 31ac24c3 | eric-pc x64-windows | 6 | 51004872 | 11349.6 | 15453 | 1197.5 | 1.998 | 1.97 | 1.75 | — | 31670545 | 2.000 |
+| 2026-12-28 11:26:46 | a67c26ed | eric-pc x64-windows | 6 | 51005738 | 11349.7 | 15703 | 1203.2 | 1.998 | 2.40 | 1.86 | — | 31670545 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
