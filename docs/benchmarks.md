@@ -191,8 +191,8 @@ failed build. `--note=<text>` appends rows to the harness's log in `docs/`; a ru
   is at least a millisecond for both: shorter phases are decided by the clocks' granularity (Go's runtime clock on Windows ticks at a
   fraction of a millisecond), and are listed but not counted.
 - Peak memory is the child's peak resident set (peak working set on Windows) in KiB, when available from
-  `Subprocess` usage. On Linux it is the largest of the program's own and of each process it waited for, and it has a
-  floor: it is at least what the small process of the runtime that starts the program held (a few hundred KB), since the
+  `Subprocess` usage. On Linux and macOS it is the largest of the program's own and of each process it waited for. On
+  Linux it also has a floor: it is at least what the small process of the runtime that starts the program held (a few hundred KB), since the
   kernel carries that figure into the program it runs. The comparison lists whole executable sizes, including Go's
   runtime and symbol tables.
 

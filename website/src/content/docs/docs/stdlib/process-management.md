@@ -105,6 +105,9 @@ rather than 0 where the host does not give it.
 | `cpu` | `Reading with CpuTime` | The processor time the process used. |
 | `peakResident`, `peakCommit` | `Reading with ByteCount` | The most memory the process held resident at once, and the most it had committed at once. |
 
+On Linux and macOS a child's `peakResident` is the largest of its own and of each process it waited for. A program that is to
+know what it held itself asks `details()` of its own [ProcessHandle](#processhandle).
+
 | Type | Definition |
 |------|------------|
 | `ByteCount` | `int(0 to u64.max)` — a count of bytes of memory |
@@ -272,7 +275,7 @@ What the host said of a process at the moment `details()` asked: a value, never 
 | `startTime` | `Reading with Timestamp` | When the process started. |
 | `cpu` | `Reading with CpuTime` | The processor time it has used. |
 | `resident` | `Reading with ByteCount` | The memory it holds resident. |
-| `peakResident` | `Reading with ByteCount` | The most memory it has held resident. |
+| `peakResident` | `Reading with ByteCount` | The most memory it has held resident. macOS gives it for this program's own process alone. |
 | `virtualSize` | `Reading with ByteCount` | The size of its address space. |
 | `peakCommit` | `Reading with ByteCount` | The most memory it has had committed. |
 | `owner` | `Reading with ProcessOwner` | The user that owns it. |
@@ -379,6 +382,6 @@ end 'Signal'
 - **Signals.** Windows signals only `kill`, with the exit code 1; every other `Signal` is `unsupported` there.
 - **Listing.** On Linux the resident memory of a listing's entry is the kernel's approximate figure and can read low, even 0, for a small process,
   while `details()` of an opened process gives the exact one: open the process when the true figure matters. `peakCommit` is Windows's peak
-  pagefile usage and Linux's `VmPeak`. macOS keeps no peak for a live process, and Windows has no `virtualSize`.
+  pagefile usage and Linux's `VmPeak`. macOS gives `peakResident` for this program's own process alone and no `peakCommit`, and Windows has no `virtualSize`.
 - **Open.** On Linux and macOS any process whose identity the host gives opens, another user's and a setuid one included, and a refusal comes at the
   signal (`notPermitted`). On Windows a process of another user, or a protected one, is `notPermitted` at the open.

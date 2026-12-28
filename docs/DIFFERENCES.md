@@ -1169,7 +1169,7 @@
   `owner` (a `Reading with ProcessOwner`: `uid(id)` on Linux and macOS, `sid(text)` on Windows, the text of the SID of the user of the
   process token) and `path` (a `Reading with FilePath`), each the figure where the row gave it and otherwise `ended` where the process
   has ended, else `denied` where the host keeps it from this user, else `unsupported` (never 0): the Windows counters have no
-  `virtualSize`, macOS keeps no peak for a live process, and `peakCommit` is Windows's peak pagefile usage and Linux's `VmPeak`, the
+  `virtualSize`, macOS gives the peak resident memory of this program's own process alone and no peak commit, and `peakCommit` is Windows's peak pagefile usage and Linux's `VmPeak`, the
   closest the kernel keeps. The start is converted as a listing's is, so on Linux two reads of one process may differ by the few
   milliseconds that the boot time (the clock less the uptime) varies by. `hasEnded()` is the row's ended word: true once the process
   has, whether or not its parent has waited for it, and for an id that another process has taken since the open (every read is

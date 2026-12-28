@@ -6050,8 +6050,8 @@ end 'endHold'
 
 		// detailsFromTask notes the memory and CPU figures that PROC_PIDTASKINFO gives, or that the system refused them: the call is
 		// refused for a process of another user, which is then no more than denied, where the process still runs, and for one whose exit
-		// has begun since the caller looked, which a second look notes. The peak of the resident memory is not in it, nor is there a peak
-		// commit: they stay absent, as unsupported.
+		// has begun since the caller looked, which a second look notes. The peak of the resident memory is not in it: the process's own
+		// comes from detailsOwnPeak, and another's stays absent, as unsupported, as every peak commit does.
 		function detailsFromTask(work Count, pid Count, taskInfo Count)
 			if intResult(__Raw.callImport5("proc_pidinfo", arg1: pid, arg2: macosProcPidTaskInfo, arg3: 0, arg4: taskInfo, arg5: macosProcTaskInfoBytes)) != macosProcTaskInfoBytes 'refused'
 				if detailsLive(work, pid: pid, look: taskInfo) then detailsDeny(work, figure: detailsTaskFigures)
@@ -6069,7 +6069,27 @@ end 'endHold'
 			end 'addressSpace'
 			let frequency = tickFrequency(__Raw.wrappingAdd(taskInfo, right: macosProcTaskInfoBytes))
 			if taskTimes(taskInfo, frequency: frequency, userAddress: fieldAt(work, offset: processDetailsUserNanosOffset), systemAddress: fieldAt(work, offset: processDetailsSystemNanosOffset)) then detailsKnow(work, figure: processDetailTimes)
+			if pid == currentProcessId() as Count then detailsOwnPeak(work)
 		end 'detailsFromTask'
+
+		// Where the answer of detailsOwnPeak's task_info holds, after the struct, the count of words it has room for.
+		let ownTaskCountOffset = macosMachTaskBasicInfoBytes
+
+		let ownTaskAnswerBytes = (ownTaskCountOffset + wordBytes) as Count
+
+		// detailsOwnPeak notes the most memory that this process has held resident, which its own task port alone gives.
+		function detailsOwnPeak(work Count)
+			let answer = __Raw.frameBuffer(ownTaskAnswerBytes)
+			let countAt = __Raw.wrappingAdd(answer, right: ownTaskCountOffset)
+			__Raw.storeWord(countAt, offset: 0, value: macosMachTaskBasicInfoCount)
+			let task = __Raw.callImport0("mach_task_self") and machWordMask
+			if (__Raw.callImport4("task_info", arg1: task, arg2: macosMachTaskBasicInfo, arg3: answer, arg4: countAt) and machWordMask) != machSuccess then return
+			let peak = __Raw.loadWord(answer, offset: macosTaskBasicInfoResidentMaxOffset)
+			if peak >= 0 'peak'
+				__Raw.storeWord(work, offset: processDetailsPeakResidentOffset, value: peak)
+				detailsKnow(work, figure: processDetailPeakResident)
+			end 'peak'
+		end 'detailsOwnPeak'
 
 		// detailsLive looks at the process, into a buffer of stopLookBytes, notes in the details an exit that is under way
 		// (processDetailExiting) or an end, and is whether the process still runs. A figure that the system did not give is absent for one of

@@ -49,11 +49,15 @@ const (
 // A sparse entry of a damaged archive can claim far more content than any case here holds.
 const mostContent = 64 << 20
 
+// An archive of many entries reads each through contentOf: a buffer of each one's own makes garbage faster than it is collected.
+// io.CopyBuffer uses it because neither a LimitedReader nor the hash offers to copy by itself.
+var copyBuffer = make([]byte, 32<<10)
+
 var errHuge = errors.New("more content than any case holds")
 
 func contentOf(r io.Reader) (int64, uint32, error) {
 	sum := crc32.NewIEEE()
-	length, err := io.Copy(sum, io.LimitReader(r, mostContent+1))
+	length, err := io.CopyBuffer(sum, io.LimitReader(r, mostContent+1), copyBuffer)
 	if err == nil && length > mostContent {
 		err = errHuge
 	}

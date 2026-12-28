@@ -853,6 +853,11 @@ release's version as its heading when the release is cut.
   the child ended although nobody has read the trace's reports, where 0.7.0 ran to its deadline and threw `timeout`.
   Fix: none.
 
+- On macOS, `details()` of the program's own process gives `peakResident` as a value, where it was `unsupported`. A
+  program that took the absence as given for every live process on macOS takes another arm.
+  Fix: match the `Reading` itself and do not decide by the system: another process's peak and every `peakCommit` stay
+  `unsupported` there.
+
 #### Parsing text
 
 - `float.bitsFromText(text)` returns `FullRangeInt` and throws `ParseError` (`ParseError.invalidFormat` for malformed

@@ -28,7 +28,8 @@ let childDeadlineBaseMs = 60000 as Count
 
 let childDeadlinePerSeedMs = 1000 as Count
 
-// The most memory that a process of a run may hold.
+// The most memory that a process of a run may hold itself: it is the library's bound, so Go's program, which the process runs, is
+// not in it.
 let childPeakMost = 268435456 as Count
 
 // The seeds whose cases go to Go together, which bounds what a process holds for it.
@@ -40,6 +41,8 @@ let seedWord = "seed"
 let faultWord = "fail"
 
 let tallyWord = "tally"
+
+let heldWord = "held"
 
 let doneWord = "done"
 
@@ -110,6 +113,7 @@ function runSeeds(first Count, count Count, consumes reference Option with FileP
 	for line in run.tally.lines() 'counts'
 		print("{tallyWord} {line}\n")
 	end 'counts'
+	print("{heldWord} {try ownPeakResident()}\n")
 	print("{doneWord}\n")
 	return exitFailed if found else exitPassed
 end 'runSeeds'
@@ -203,30 +207,25 @@ type ChildRead
 	var stdout as String
 	var stderr as String
 	var how as String
-	// exited is whether the process ran to an exit, with the most memory it held in bytes.
+	// exited is whether the process ran to an exit.
 	var exited as bool
-	var peak as Count
 
-	static function of(consumes ending ChildEnd) returns Self throws Failure
+	static function of(consumes ending ChildEnd) returns Self
 		match consumes ending 'ending'
-			finished(output) then return try Self.finished(output)
-			unfinished(reason, stdout, stderr) then return Self{stdout: stdout, stderr: stderr, how: reason, exited: false, peak: 0}
+			finished(output) then return Self{stdout: output.stdout.clone(), stderr: output.stderr.clone(), how: endingOf(output.status), exited: true}
+			unfinished(reason, stdout, stderr) then return Self{stdout: stdout, stderr: stderr, how: reason, exited: false}
 		end 'ending'
 	end 'of'
-
-	static function finished(output MxCollectedOutput) returns Self throws Failure
-		let peak = try peakOf(output.usage)
-		return Self{stdout: output.stdout.clone(), stderr: output.stderr.clone(), how: endingOf(output.status), exited: true, peak: peak.resident as Count}
-	end 'finished'
 end 'ChildRead'
 
 // takeChild reports what a process of a run found, adds its counts, and names the seed it was at where it did not end as
 // it should.
 function takeChild(consumes ending ChildEnd, launch Launch, number Count, mutates work Work, mutates tally Tally) throws Failure
-	let read = try ChildRead.of(ending)
+	let read = ChildRead.of(ending)
 	var seed = Option.none as Option with String
 	var done = false
 	var faults = 0 as Count
+	var held = Option.none as Option with Count
 	for line in read.stdout.lines() 'lines'
 		if line.startsWith("{seedWord} ") 'at'
 			seed = Option.some(line.sliceBytes(seedWord.byteLength() + 1, endPos: line.byteLength()).clone())
@@ -238,17 +237,30 @@ function takeChild(consumes ending ChildEnd, launch Launch, number Count, mutate
 			printRepeat(named)
 		end 'fault' else if line.startsWith("{tallyWord} ") 'tally'
 			tally.merge(line.sliceBytes(tallyWord.byteLength() + 1, endPos: line.byteLength()).clone())
-		end 'tally' else if line == doneWord 'done'
+		end 'tally' else if line.startsWith("{heldWord} ") 'held'
+			let bytes = line.sliceBytes(heldWord.byteLength() + 1, endPos: line.byteLength()).clone()
+			held = Option.some(try Count.fromDigits(bytes) otherwise throw fail("{launch.commandText()}: printed {line:q}, which names no number of bytes"))
+		end 'held' else if line == doneWord 'done'
 			done = true
 		end 'done'
 	end 'lines'
-	if read.peak > childPeakMost then work.report.fail("{launch.commandText()}: held {read.peak / bytesPerMebibyte} MiB, past the bound of {childPeakMost / bytesPerMebibyte}")
+	judgeHeld(held, done: done, launch: launch, work: work)
 	// A process ends by itself with a status that its faults, or their lack, account for.
 	let expected = endingOf(TerminationStatus.exited((exitFailed if faults > 0 else exitPassed) as ExitInt))
 	if done and read.exited and read.how == expected then return
 	let kept = try work.keepStreams("{Verb.archives.rawValue}-{number}", command: launch.commandText(), stdout: read.stdout, stderr: read.stderr)
 	reportStopped(work, seed: seed, why: "the process did not go on: {read.how}\n{kept}")
 end 'takeChild'
+
+// judgeHeld fails a process that held past the bound, or that came to its end and did not say what it held.
+function judgeHeld(consumes held Option with Count, done bool, launch Launch, mutates work Work)
+	if not held.isSome() 'silent'
+		if done then work.report.fail("{launch.commandText()}: came to its end and did not say what it held")
+		return
+	end 'silent'
+	let bytes = held.unwrap()
+	if bytes > childPeakMost then work.report.fail("{launch.commandText()}: held {bytes / bytesPerMebibyte} MiB, past the bound of {childPeakMost / bytesPerMebibyte}")
+end 'judgeHeld'
 
 // The seed that a fault begins with. A comparison with Go's comes with its batch, after later seeds have begun.
 function seedNamedBy(fault String) returns Option with String
