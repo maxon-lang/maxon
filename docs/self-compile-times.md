@@ -2108,6 +2108,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-28 11:30:19 | 98b48073 | runtime/foreign holds what a static C library of x64 Windows needs from elsewhere | 532280 | 9603 | 9518 | 9349 | 26231424 | 2012.3 | 2115.0 | eric-pc x64-windows | Lint +2.6% since a8c64c6d, Instructions +3.27% since 693b1a0b | 5227 | 122757 | 0.6 | 1.2 | 0.3 | 31178 | — | 263156144102 (index 97.270730, a121cc42) |
 | 2026-12-28 11:44:35 | fee97ec0 | The objects of a COFF x64 archive read into a model that fits every format | 533462 | 9430 | 9422 | 9453 | 26235392 | 2006.3 | 2116.6 | eric-pc x64-windows | Lint +2.1% since a8c64c6d, Instructions +3.34% since 693b1a0b | 5273 | 122757 | 2.9 | 0.6 | 1.3 | 31088 | — | 263196369299 (index 97.336273, a121cc42) |
 | 2026-12-28 11:52:09 | aae7c0a8 | CI's lanes have short names, and every landing holds the workflows to their rule | 533462 | 9468 | 9450 | 9203 | 26235392 | 2012.6 | 2119.2 | eric-pc x64-windows | Lint +2.3% since a8c64c6d, Instructions +3.38% since 693b1a0b | 5269 | 122757 | 3.3 | 1.3 | 1.1 | 31136 | — | 263932454946 (index 97.378051, a121cc42) |
+| 2026-12-28 11:58:28 | 24e76a8c | The land skill says when the layers test runs | 533462 | 9523 | 9283 | 9207 | 26235392 | 2010.8 | 2116.6 | eric-pc x64-windows | Lint +2.5% since a8c64c6d, Instructions +3.42% since 693b1a0b | 5276 | 122757 | 2.1 | 1.2 | 0.5 | 31193 | — | 263802699099 (index 97.413522, a121cc42) |
 
 ## Accepted rises
 
@@ -3378,6 +3379,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-28 11:30:19 | 98b48073 | eric-pc x64-windows | 6 | 51005753 | 11349.7 | 15875 | 1203.3 | 1.998 | 2.13 | 1.83 | — | 31670545 | 2.000 |
 | 2026-12-28 11:44:35 | fee97ec0 | eric-pc x64-windows | 6 | 51005753 | 11349.7 | 16328 | 1191.8 | 1.998 | 2.05 | 1.83 | — | 31670545 | 2.000 |
 | 2026-12-28 11:52:09 | aae7c0a8 | eric-pc x64-windows | 6 | 51005753 | 11349.7 | 15453 | 1197.7 | 1.998 | 1.83 | 1.74 | — | 31670545 | 2.000 |
+| 2026-12-28 11:58:28 | 24e76a8c | eric-pc x64-windows | 6 | 51005753 | 11349.7 | 15531 | 1195.6 | 1.998 | 2.26 | 1.82 | — | 31670545 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
