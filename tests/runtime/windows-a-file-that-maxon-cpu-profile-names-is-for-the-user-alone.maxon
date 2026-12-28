@@ -1,0 +1,101 @@
+// The file that MAXON_CPU_PROFILE names on Windows is for the user alone, whatever its directory gives others: its list of access is its own,
+// protected, so that nothing is inherited, with one entry that allows the file's owner (OWNER RIGHTS, S-1-3-4) all access. The user still reads,
+// moves and removes it.
+// with: runtime/cpuprofiles
+// with: runtime/forks
+// with: runtime/looks
+// with: runtime/members
+// with: runtime/profiledstarts
+// with: runtime/signals
+// with: runtime/threads
+// with: runtime/watches
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// model-gap: files
+// expect-scheduler: none
+//> its list of access: protected, 1 entry: type 0, flags 0, rights 0x1f01ff, of OWNER RIGHTS
+//> read: completed
+//> moved: yes
+//> the moved file: completed
+//> removed: yes
+
+function main() returns ExitCode
+	#if os(Windows)
+		let mode = ownArgument(verbArgument)
+		if mode != "" then return startServed(mode, starts: startedBySystem)
+		let made = startedUnder("1:own.mxcpu", mode: plainMode, starts: startedBySystem)
+		if made.code != plainCode then panic("the run ended with {made.code}: {made.report}")
+		print("its list of access: {accessTold("own.mxcpu")}\n")
+		var length as Count
+		let file = fileRead("own.mxcpu", length: length)
+		let ended = __Raw.loadWord(__Raw.wrappingAdd(file, right: __Raw.wrappingSub(length, right: mxcpuEndBytes)), offset: mxcpuEndStatusOffset)
+		print("read: {"completed" if ended == mxcpuStatusCompleted else "no completed end"}\n")
+		let refused = __Raw.frameBuffer(wordBytes)
+		__Raw.storeWord(refused, offset: 0, value: 0)
+		osRename("own.mxcpu", destination: "moved.mxcpu", through: 0, errorAddress: refused)
+		reportIs("moved", ok: __Raw.loadWord(refused, offset: 0) == 0 and osExists("moved.mxcpu") and not osExists("own.mxcpu"))
+		var samples as Count
+		print("the moved file: {profileEnd("moved.mxcpu", samples: samples)}\n")
+		reportIs("removed", ok: not osExists("moved.mxcpu"))
+	#endif
+	return 0
+end 'main'
+
+#if os(Windows)
+	// DACL_SECURITY_INFORMATION asks for a list of access, and SE_DACL_PROTECTED is the bit of a descriptor whose list inherits nothing.
+	let daclSecurityInformation = 4 as Count
+
+	let daclProtected = 0x1000 as Count
+
+	let descriptorRoom = 1024 as Count
+
+	// The offsets of SECURITY_DESCRIPTOR_RELATIVE's Control and Dacl, of ACL's AceCount and first entry, and of ACCESS_ALLOWED_ACE's fields.
+	let descriptorControlOffset = 2 as Count
+
+	let descriptorDaclOffset = 16 as Count
+
+	let listCountOffset = 4 as Count
+
+	let listEntriesOffset = 8 as Count
+
+	let entryFlagsOffset = 1 as Count
+
+	let entryRightsOffset = 4 as Count
+
+	let entrySidOffset = 8 as Count
+
+	// S-1-3-4 as a SID holds it: a revision of 1, one sub-authority, the authority 3 and the sub-authority 4.
+	let ownerRightsSidStart = 0x0300000000000101 as Count
+
+	let ownerRightsSubAuthority = 4 as Count
+
+	function accessTold(path String) returns String
+		var win32 = 0 as Count
+		let file = openFile(path, access: genericRead, disposition: openExisting, win32Address: __Raw.addressOf(win32))
+		if file == invalidHandle then panic("the profile's file did not open: {win32}")
+		let descriptor = __Raw.frameBuffer(descriptorRoom)
+		var needed = 0 as Count
+		let status = dword(__Raw.callHost5(ntdllFunction("NtQuerySecurityObject"), arg1: file, arg2: daclSecurityInformation, arg3: descriptor, arg4: descriptorRoom, arg5: __Raw.addressOf(needed)))
+		closeHandle(file)
+		if not ntSuccess(status) then panic("the file's list of access was not read: {status}")
+		let guarded = "protected" if (__Raw.loadWord16(descriptor, offset: descriptorControlOffset) and daclProtected) != 0 else "not protected"
+		let list = __Raw.wrappingAdd(descriptor, right: __Raw.loadWord32(descriptor, offset: descriptorDaclOffset))
+		let entries = __Raw.loadWord16(list, offset: listCountOffset)
+		if entries != 1 then return "{guarded}, {entries} entries"
+		let entry = __Raw.wrappingAdd(list, right: listEntriesOffset)
+		let sid = __Raw.wrappingAdd(entry, right: entrySidOffset)
+		let owner = __Raw.loadWord(sid, offset: 0) == ownerRightsSidStart and __Raw.loadWord32(sid, offset: wordBytes) == ownerRightsSubAuthority
+		let who = "OWNER RIGHTS" if owner else "another"
+		return "{guarded}, 1 entry: type {__Raw.loadByte(entry, offset: 0)}, flags {__Raw.loadByte(entry, offset: entryFlagsOffset)}, rights 0x{hexOf(__Raw.loadWord32(entry, offset: entryRightsOffset))}, of {who}"
+	end 'accessTold'
+
+	function hexOf(n Count) returns String
+		let digits = "0123456789abcdef"
+		var text = ""
+		var rest = n
+		while true 'digits'
+			text = "{stringOfBytes(__Raw.wrappingAdd(__Raw.stringBytes(digits), right: rest and 15), length: 1)}{text}"
+			rest = rest shr 4
+			if rest == 0 then return text
+		end 'digits'
+	end 'hexOf'
+#endif

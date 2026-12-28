@@ -90,6 +90,9 @@ let osArrayLimit = 0x100000000
 
 	let win32FileExists = 80
 
+	// win32InvalidName is ERROR_INVALID_NAME, which a name that no file may have gets.
+	let win32InvalidName = 123
+
 	let win32DirNotEmpty = 145
 
 	// win32AlreadyExists is ERROR_ALREADY_EXISTS, which MoveFileExW without MOVEFILE_REPLACE_EXISTING fails with where the
@@ -577,8 +580,11 @@ let infoNotReportedFlag = 4
 	// win32ReparseTagInvalid is ERROR_REPARSE_TAG_INVALID, which linkTextOfHandle gives for a link that holds no text it knows.
 	let win32ReparseTagInvalid = 4393
 
-	// GetFileType's answers for a handle whose type it does not know, for a character device, NUL among them, and for a named pipe.
+	// GetFileType's answers for a handle whose type it does not know, for a file of a disk, for a character device, NUL among them, and
+	// for a named pipe.
 	let fileTypeUnknown = 0
+
+	let fileTypeDisk = 1
 
 	let fileTypeChar = 2
 
@@ -1896,6 +1902,62 @@ let nanosPerFileTimeStep = 100 as Count
 		__Raw.storeWord(win32Address, offset: 0, value: win32)
 		return invalidHandle
 	end 'createFile'
+
+	// createOwnerFile is createFile of a new file on a disk for the user alone, as mode 0600 makes one on Linux and macOS, to be written: whose
+	// handle it gives, or invalidHandle with the Win32 error at win32Address. A name with a colon past a drive's is one of a stream of a file and
+	// is not opened. CREATE_NEW succeeds of a device and of a pipe, which are there already and are refused so.
+	function createOwnerFile(widePath Count, win32Address Count) returns Count
+		if namesStream(widePath) 'stream'
+			__Raw.storeWord(win32Address, offset: 0, value: win32InvalidName)
+			return invalidHandle
+		end 'stream'
+		let security = __Raw.frameBuffer(ownerSecurityBytes)
+		__Raw.storeWord(security, offset: 0, value: securityAttributesBytes)
+		__Raw.storeWord(security, offset: wordBytes, value: __Raw.wrappingAdd(security, right: securityAttributesBytes))
+		__Raw.storeWord(security, offset: 2 * wordBytes, value: 0)
+		__Raw.storeWord(security, offset: 3 * wordBytes, value: protectedDescriptorHead)
+		__Raw.storeWord(security, offset: 4 * wordBytes, value: 0)
+		__Raw.storeWord(security, offset: 5 * wordBytes, value: descriptorListHead)
+		__Raw.storeWord(security, offset: 6 * wordBytes, value: listEntryHead)
+		__Raw.storeWord(security, offset: 7 * wordBytes, value: entryAllowsAll)
+		__Raw.storeWord(security, offset: 8 * wordBytes, value: entryOfOwnerRights)
+		let file = createFile(widePath, access: genericWrite, security: security, disposition: createNew, flags: fileAttributeNormal or fileFlagOpenReparsePoint, win32Address: win32Address)
+		if file == invalidHandle or dword(__Raw.callImport1("GetFileType", arg1: file)) == fileTypeDisk then return file
+		closeHandle(file)
+		__Raw.storeWord(win32Address, offset: 0, value: win32FileExists)
+		return invalidHandle
+	end 'createOwnerFile'
+
+	// namesStream is whether a zero-terminated UTF-16 path has a colon in its last component, past a drive's letter and colon.
+	function namesStream(widePath Count) returns bool
+		var at = 2 as Count if isDrivePrefix(unitAt(widePath, index: 0), colon: unitAt(widePath, index: 1)) else 0 as Count
+		var stream = false
+		while true 'units'
+			let unit = unitAt(widePath, index: at)
+			if unit == 0 then return stream
+			if isPathSeparator(unit) then stream = false
+			if unit == driveColonByte then stream = true
+			at = __Raw.wrappingAdd(at, right: 1)
+		end 'units'
+	end 'namesStream'
+
+	// A SECURITY_ATTRIBUTES of securityAttributesBytes and, after it, the self-relative security descriptor that it points to, in words: the
+	// revision 1 with SE_DACL_PRESENT, SE_DACL_PROTECTED (nothing is inherited) and SE_SELF_RELATIVE, and no owner or group, which the
+	// system takes from the token; no system list; the list of access 20 bytes in, of revision 2 and 28 bytes; one entry in it, which
+	// allows (type 0, no flags, 20 bytes) FILE_ALL_ACCESS to the SID S-1-3-4, OWNER RIGHTS.
+	let ownerSecurityBytes = 72 as Count
+
+	let securityAttributesBytes = 24 as Count
+
+	let protectedDescriptorHead = 0x0000000090040001 as Count
+
+	let descriptorListHead = 0x001C000200000014 as Count
+
+	let listEntryHead = 0x0014000000000001 as Count
+
+	let entryAllowsAll = 0x00000101001F01FF as Count
+
+	let entryOfOwnerRights = 0x0000000403000000 as Count
 
 	// emptyFile sets the size of an open file to 0, as Go's syscall.Ftruncate does, and gives the Win32 error or 0. A named pipe and a
 	// character device have no size to set, which is no failure, as in Go's syscall.Open.

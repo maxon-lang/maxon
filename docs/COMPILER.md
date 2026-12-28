@@ -11518,6 +11518,10 @@ writes the ring to a `.mxcpu` file (the `mxcpu` rows of `maxon-bin/backend/abi.t
   area with no bound that the link can tell (`areadepth.maxon`). The ring and the room in which `startCpuProfile` converts a path are
   pages of the system's own in every program. Such a program may have been started with a standard stream closed, so the profile's file never keeps the number
   of one (`openProfileFile`): what the program writes there would go into the profile.
+- **The file** is new and for the user alone (`openProfileFile`), and a start that is refused after it was made takes it away. On Linux and macOS its
+  mode is 0600 and no link is followed. On Windows (`createOwnerFile`) its list of access is protected, so nothing is inherited from the directory,
+  with one entry that allows OWNER RIGHTS all access, in a security descriptor of constant words built in the frame; a name with a colon past a
+  drive's, a stream of a file, is not opened, and what `CREATE_NEW` opens that is no file of a disk, a device or a pipe, is refused.
 - **Whose sample it is.** A mark is the rate and the number of the profile in the process. The handler returns at once on a thread with
   no profile's mark, and adds its sample only where the thread's mark is the profile's, which it asks under the profile's spin word. So a
   signal that comes late, after a stop or in the next profile, is no sample.
@@ -11612,7 +11616,8 @@ writes the ring to a `.mxcpu` file (the `mxcpu` rows of `maxon-bin/backend/abi.t
   thread is gone, as it does the ticker's, for which the stop does not wait. A write that fails ends the profile: the marks go, the file is
   cut to its whole records with an end that says aborted where
   the system takes one, and the stop gives the error. A close that a signal breaks off is no failure, since the file is closed and has every
-  record.
+  record. The profile that `MAXON_CPU_PROFILE` asked for has no stop, so the program's end writes the error in a line on standard error
+  (`profileEndedAtExit`, where the record says that the variable asked), after the report of a failure, which the fatal door wrote before it.
 - **The end of the program ends its profile** (`profileEndedAtExit`), where Go's `os.Exit` and a panic lose what was not written. `exitProgram` does it
   first of all, once it has the exit claim, by the address that the first start leaves in the profile's record, so a program that starts no
   profile pays one load. The marks go, the writer is asked, and the exit waits for it. At main's return and at

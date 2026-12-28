@@ -122,6 +122,9 @@
 	// cpuProfileStatusOffset is the status of the end record, which that code alone changes.
 	let cpuProfileStatusOffset = 248 as Count
 
+	// cpuProfileAskedOffset is set where MAXON_CPU_PROFILE asked for the profile, which has no stop to tell of a failed write.
+	let cpuProfileAskedOffset = 256 as Count
+
 	let noProfileRate = 0 as Count
 
 	// A mark holds the rate in its low bits, and above them the number of the profile, so that no two profiles of a process share one.
@@ -230,14 +233,14 @@
 		return CpuProfileStart.started
 	end 'startProfileInto'
 
-	// openProfileFile opens a new file for the profile, never following a link, and stores the OS error on refusal. On Windows a long path's
-	// extended form goes to the ring, past its header, which has no record yet.
+	// openProfileFile opens a new file for the profile, for the user alone and never following a link, and stores the OS error on refusal, which
+	// leaves no file. On Windows a long path's extended form goes to the ring, past its header, which has no record yet.
 	function openProfileFile(path Count, ring Count, mutates osError Count) returns Count
 		#if os(Windows)
 			let system = systemWidePathIn(path, room: __Raw.wrappingAdd(ring, right: mxcpuHeaderBytes), capacity: (profileRingBytes - mxcpuHeaderBytes) / 2)
 			var win32 = 0 as Count
 			enterBlocking()
-			let handle = createFile(system, access: genericWrite, security: noSecurity, disposition: createNew, flags: fileAttributeNormal or fileFlagOpenReparsePoint, win32Address: __Raw.addressOf(win32))
+			let handle = createOwnerFile(system, win32Address: __Raw.addressOf(win32))
 			exitBlocking()
 			osError = win32
 			return handle
@@ -249,6 +252,8 @@
 				let taken = fd
 				fd = fdCopiedFrom(taken, lowest: standardStreams)
 				_ = sysClose(taken)
+				// The open made the file.
+				if failed(fd) then _ = unlinkPath(path, flags: 0)
 			end 'standard'
 			if failed(fd) then osError = errnoOf(fd)
 			return fd
@@ -275,6 +280,9 @@
 	#endif
 
 	let cpuProfileFileTail = " names a file that cannot be made: expected the path of a new file, in a directory that is there; the system's error is "
+
+	// The line of a profile that a failed write cut short, but for the error at its end.
+	let cpuProfileUnwholeLine = "MAXON_CPU_PROFILE: the profile is not whole, since a write to its file failed; the system's error is "
 
 	// cpuProfileLongestValue is the most bytes of the variable's value, or units of UTF-16 on Windows.
 	let cpuProfileLongestValue = 4095 as Count
@@ -321,6 +329,8 @@
 			tail = cpuProfilePathTail
 		end 'nameless' else 'whole'
 			var refused as Count
+			// Before the start, which ends the program or leaves this profile running: none of the program's own runs before main.
+			__Raw.storeWord(__Raw.cpuProfileAddress(), offset: cpuProfileAskedOffset, value: set)
 			if startProfileInto(path, rate: rate, osError: refused) == CpuProfileStart.started then return
 			osError = refused
 			tail = cpuProfileFileTail
@@ -371,6 +381,7 @@
 		osError = __Raw.loadWord(profile, offset: cpuProfileErrorOffset)
 		unmapRing(profile)
 		__Raw.storeWord(profile, offset: cpuProfileRunsOffset, value: unset)
+		__Raw.storeWord(profile, offset: cpuProfileAskedOffset, value: unset)
 		profileUnlock(profile)
 		return CpuProfileStop.completed if osError == 0 else CpuProfileStop.failed
 	end 'stopCpuProfile'
@@ -380,7 +391,8 @@
 	// end needs. So does another end once a thread waits for the claim, which may be the writer, that failed (profileEndTries). Nor does it wait where
 	// it is on the writer or on the ticker. Where it cannot go on, the file stays without an end record.
 	//
-	// It never gives the lock back, so that a failure of what the exit still does finds the profile's end made.
+	// It never gives the lock back, so that a failure of what the exit still does finds the profile's end made. Where a write failed in the profile
+	// that MAXON_CPU_PROFILE asked for, it says so on standard error, past the report of a failure, which the fatal door wrote before it came here.
 	//
 	// The thread leaves the profile before it takes the spin word, for no handler on it may wait for that. The other threads keep their marks and
 	// the ticker is not waited for: none finds the profile's mark any more. Nothing here has a path to the fatal door, which would be a chain of
@@ -413,6 +425,13 @@
 			end 'bound'
 			threadNap(endingNapNanos)
 		end 'writes'
+		let error = __Raw.loadWord(profile, offset: cpuProfileErrorOffset)
+		if error != 0 and __Raw.loadWord(profile, offset: cpuProfileAskedOffset) == set 'told'
+			let slot = standardError()
+			writeText(slot, text: cpuProfileUnwholeLine)
+			writeNumber(slot, n: error, unsigned: true)
+			writeText(slot, text: lineEnd)
+		end 'told'
 		return 0
 	end 'profileEndedAtExit'
 

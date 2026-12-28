@@ -104,8 +104,8 @@
 	#endif
 
 	// aloneExecuted is aloneStarted of the program afresh, which finds this program's environment and the name in its first argument on every system.
-	// On Linux and macOS it may start with its errors closed.
-	export function aloneExecuted(way String, errors String, errorsClosed bool = false) returns Count
+	// On Linux and macOS it may start with its errors closed, or with its input closed and no fd to be had but the three standard ones (filesFew).
+	export function aloneExecuted(way String, errors String, errorsClosed bool = false, filesFew bool = false) returns Count
 		#if os(Windows)
 			return aloneStarted(way, errors: errors)
 		#else
@@ -120,6 +120,7 @@
 			if child == 0 'copy'
 				// The file of the errors was opened to close as the process becomes a program.
 				if not errorsClosed and failed(fdControl(aloneErrors, command: setExecFlags, argument: 0)) then panic("the errors of a run are not kept")
+				if filesFew then leaveNoFile()
 				becomesProgram(path, arguments: arguments, environment: environment)
 			end 'copy'
 			freeUncounted(environment)
@@ -132,6 +133,14 @@
 	#if not os(Windows)
 		// The path, one argument, and the null after them.
 		let aloneArgumentsBytes = 24 as Count
+
+		// leaveNoFile closes standard input and lets the process open no fd from standardStreams on.
+		function leaveNoFile()
+			let limit = __Raw.frameBuffer(fileLimitBytes)
+			if failed(sysClose(0)) or failed(readFileLimit(limit)) then panic("the input of a run is not closed, or its limit of files not read")
+			__Raw.storeWord(limit, offset: 0, value: standardStreams)
+			if failed(writeFileLimit(limit)) then panic("the limit of the files of a run is not set")
+		end 'leaveNoFile'
 
 		// becomesProgram has this process become a program, and comes back never.
 		function becomesProgram(path Count, arguments Count, environment Count)

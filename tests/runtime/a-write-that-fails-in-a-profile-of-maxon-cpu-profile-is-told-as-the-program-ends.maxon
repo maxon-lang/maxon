@@ -1,0 +1,117 @@
+// A write that failed, in a profile that MAXON_CPU_PROFILE asked for, is told by one line on standard error as the program ends, at a whole end and at
+// an aborted one, after the report of the failure. The exit code and the report are those of the program. A profile that the program started itself tells
+// its stop alone, and one whose writes go well tells nothing. A run makes its writes fail by putting a file that it may only read in the place of the
+// profile's.
+// with: runtime/cpuprofiles
+// with: runtime/forks
+// with: runtime/looks
+// with: runtime/members
+// with: runtime/profiledstarts
+// with: runtime/signals
+// with: runtime/threads
+// with: runtime/watches
+// unsupported-targets: wasm32-wasi
+// model-gap: files
+// expect-scheduler: none
+//> main returns: code 3, the line
+//> Process.exit: code 4, the line
+//> a panic: code 2, its report as without a profile, then the line
+//> writes that go well: code 3, nothing
+//> a profile that the program started itself: code 3, nothing
+
+let returnsWay = "returns"
+
+let exitsWay = "exits"
+
+let panicsWay = "panics"
+
+let wholeWay = "whole"
+
+let ownWay = "own"
+
+let testPath = "told.mxcpu"
+
+function main() returns ExitCode
+	#if os(Windows) or os(Linux) or os(macOS)
+		let mode = ownArgument(verbArgument)
+		if mode != "" then return endsServed(mode)
+		endTold("main returns", way: returnsWay)
+		endTold("Process.exit", way: exitsWay)
+		panicTold()
+		silentTold("writes that go well", ended: startedUnder("1:{testPath}", mode: wholeWay, starts: startedBySystem))
+		silentTold("a profile that the program started itself", ended: startedBySystem(ownWay))
+	#endif
+	return 0
+end 'main'
+
+#if os(Windows) or os(Linux) or os(macOS)
+	// The system's error of a write to a file that was opened to be read: ERROR_ACCESS_DENIED, or EBADF.
+	#if os(Windows)
+		let readOnlyError = 5 as Count
+	#else
+		let readOnlyError = 9 as Count
+	#endif
+
+	function toldLine() returns String
+		return "MAXON_CPU_PROFILE: the profile is not whole, since a write to its file failed; the system's error is {readOnlyError}\n"
+	end 'toldLine'
+
+	function endsServed(mode String) returns ExitCode
+		if mode == ownWay 'own'
+			var osError as Count
+			if startCpuProfile(testPath, rate: 1000, osError: osError) != CpuProfileStart.started then panic("no profile started: {osError}")
+		end 'own'
+		if mode != wholeWay then writesBroken()
+		if mode == exitsWay then osExitAtOnce(exitsCode)
+		if mode == panicsWay 'panics'
+			// An end by a failure waits for the writer within a bound, so the failure of the write comes first.
+			writerAwaited()
+			panic("the program panics")
+		end 'panics'
+		return returnsCode as ExitCode
+	end 'endsServed'
+
+	// writesBroken puts a file that may only be read in the place of the profile's, where a profile runs.
+	function writesBroken()
+		let profile = __Raw.cpuProfileAddress()
+		if __Raw.loadWord(profile, offset: cpuProfileRunsOffset) == unset then return
+		#if os(Windows)
+			var win32 = 0 as Count
+			let reading = openFile(testPath, access: genericRead, disposition: openExisting, win32Address: __Raw.addressOf(win32))
+			if reading == invalidHandle then panic("the profile's file did not open: {win32}")
+		#else
+			let reading = openReading(testPath)
+			if failed(reading) then panic("the profile's file did not open: {errnoOf(reading)}")
+		#endif
+		__Raw.storeWord(profile, offset: cpuProfileFileOffset, value: reading)
+	end 'writesBroken'
+
+	// writerAwaited computes, so that there are samples to write, until the writer of a profile that runs is done.
+	function writerAwaited()
+		let profile = __Raw.cpuProfileAddress()
+		if __Raw.loadWord(profile, offset: cpuProfileRunsOffset) == unset then return
+		while __Raw.loadAcquire(profile, offset: cpuProfileDoneOffset) == 0 'computes'
+			procyield(1000)
+		end 'computes'
+	end 'writerAwaited'
+
+	function endTold(label String, way String)
+		let ended = startedUnder("1000:{testPath}", mode: way, starts: startedBySystem)
+		fileRemoved(testPath)
+		print("{label}: code {ended.code}, {"the line" if ended.report == toldLine() else ended.report.clone()}\n")
+	end 'endTold'
+
+	function panicTold()
+		let plain = startedBySystem(panicsWay)
+		let ended = startedUnder("1000:{testPath}", mode: panicsWay, starts: startedBySystem)
+		fileRemoved(testPath)
+		let parts = ended.report.split(toldLine())
+		let told = parts.count() == 2 and parts.get(1) == "" and plain.code == ended.code and sameReport(parts.first(), other: plain.report)
+		print("a panic: code {ended.code}, {"its report as without a profile, then the line" if told else "{ended.report}, and without a profile: {plain.report}"}\n")
+	end 'panicTold'
+
+	function silentTold(label String, ended StartEnd)
+		fileRemoved(testPath)
+		print("{label}: code {ended.code}, {"nothing" if ended.report == "" else ended.report.clone()}\n")
+	end 'silentTold'
+#endif
