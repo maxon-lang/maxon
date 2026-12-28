@@ -2081,6 +2081,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-28 04:50:32 | a121cc42 | A calls case keeps the runtime's signal from its calls and gives back no thread that it changed | 529063 | 9469 | 9403 | 9210 | 26136128 | 2001.5 | 2104.1 | eric-pc x64-windows | Instructions +3.44% since 693b1a0b | 5192 | 122415 | 0.7 | 2.9 | 0.6 | 30456 | — | 262001368781 (index 97.433300, per 1000 lines) |
 | 2026-12-28 04:59:44 | 71aecc4c | A calls case takes no answer that a kernel's version decides | 529066 | 9413 | 9271 | 9129 | 26136320 | 1995.4 | 2103.6 | eric-pc x64-windows | Instructions +3.43% since 693b1a0b | 5236 | 122415 | 2.1 | 1.8 | 0.3 | 30318 | — | 261352247111 (index 97.421656, a121cc42) |
 | 2026-12-28 05:08:24 | 34dc3add | The walks of function values read ValueSource, and a test holds the ownership pass to it | 529236 | 9350 | 9234 | 9046 | 26138240 | 1999.3 | 2104.4 | eric-pc x64-windows | Instructions +3.26% since 693b1a0b | 5262 | 122415 | 0.4 | 0.6 | 1.3 | 30424 | — | 261675711197 (index 97.268507, a121cc42) |
+| 2026-12-28 05:08:46 | 314c8ad7 | The machine model's runs of a corpus run compile the runtime once, not once for each test | 529415 | 9639 | 9604 | 9287 | 26143552 | 2003.4 | 2102.8 | eric-pc x64-windows | Lint +2.2% since 70e37967, Instructions +3.18% since 693b1a0b | 5257 | 122415 | 2.0 | 1.8 | 0.4 | 30902 | — | 261979789111 (index 97.190698, a121cc42) |
 
 ## Accepted rises
 
@@ -3324,6 +3325,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-28 04:50:32 | a121cc42 | eric-pc x64-windows | 6 | 50915412 | 11298.2 | 15546 | 1165.3 | 1.998 | 2.26 | 1.83 | — | 31651128 | 2.000 |
 | 2026-12-28 04:59:44 | 71aecc4c | eric-pc x64-windows | 6 | 50915412 | 11298.2 | 16203 | 1170.9 | 1.998 | 2.38 | 1.89 | — | 31651128 | 2.000 |
 | 2026-12-28 05:08:24 | 34dc3add | eric-pc x64-windows | 6 | 50977557 | 11299.8 | 15703 | 1164.6 | 1.998 | 2.02 | 1.81 | — | 31670162 | 2.000 |
+| 2026-12-28 05:08:46 | 314c8ad7 | eric-pc x64-windows | 6 | 50977557 | 11299.8 | 15687 | 1176.5 | 1.998 | 2.29 | 1.85 | — | 31670162 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
