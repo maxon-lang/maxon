@@ -2090,6 +2090,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-28 06:13:35 | e15f4557 | The corpus compiles the library once and links every program that can share it | 529728 | 9631 | 9353 | 9158 | 26149056 | 2001.2 | 2105.1 | eric-pc x64-windows | Lint +2.1% since 4365508e, Instructions +3.40% since 693b1a0b | 5312 | 122415 | 0.6 | 1.2 | 0.0 | 30905 | — | 261845244275 (index 97.398458, a121cc42) |
 | 2026-12-28 06:21:02 | f63781de | A case of the CPU profile that holds its senders keeps its processor for the wait | 529728 | 9947 | 9430 | 9418 | 26149056 | 1998.8 | 2105.3 | eric-pc x64-windows | Lint +3.2% since 4365508e, Instructions +3.47% since 693b1a0b | 5252 | 122415 | 0.8 | 1.0 | 0.5 | 31217 | — | 261830243296 (index 97.460746, a121cc42) |
 | 2026-12-28 06:50:11 | c1ea8038 | A start on Windows walks no copy of the environment for a variable that is not set | 529728 | 9459 | 9197 | 9352 | 26149184 | 2001.0 | 2102.9 | eric-pc x64-windows | Lint +2.1% since 4365508e, Instructions +3.34% since 693b1a0b | 5317 | 122422 | 3.5 | 2.2 | 0.3 | 30897 | — | 261918019482 (index 97.341487, a121cc42) |
+| 2026-12-28 07:21:13 | ea59ef52 | The set of the caught signals is the back end's own, and the model gets no signal set that it does not read | 529779 | 9387 | 9314 | 9121 | 26150016 | 2017.0 | 2118.5 | eric-pc x64-windows | Lint +2.2% since 4365508e, Instructions +3.31% since 693b1a0b | 5278 | 122454 | 3.8 | 2.1 | 0.9 | 30934 | — | 262093095099 (index 97.311778, a121cc42) |
 
 ## Accepted rises
 
@@ -3342,6 +3343,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-28 06:13:35 | e15f4557 | eric-pc x64-windows | 6 | 50974115 | 11300.5 | 16328 | 1171.6 | 1.998 | 2.01 | 1.80 | — | 31670516 | 2.000 |
 | 2026-12-28 06:21:02 | f63781de | eric-pc x64-windows | 6 | 50974115 | 11300.5 | 15828 | 1167.4 | 1.998 | 1.99 | 1.80 | — | 31670516 | 2.000 |
 | 2026-12-28 06:50:11 | c1ea8038 | eric-pc x64-windows | 6 | 50974720 | 11300.5 | 15484 | 1169.3 | 1.998 | 2.06 | 1.79 | — | 31670516 | 2.000 |
+| 2026-12-28 07:21:13 | ea59ef52 | eric-pc x64-windows | 6 | 50975128 | 11300.6 | 15093 | 1164.6 | 1.998 | 1.98 | 1.74 | — | 31670516 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
