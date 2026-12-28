@@ -1,0 +1,93 @@
+// A message that does not fit the requirement it would meet is refused at the conformance alone: where the service's handle
+// becomes the interface's, nothing of the message is read as the requirement's. Such a message may take a value that cannot be
+// dropped where the requirement has no such parameter, take another type or receiver, or reply where the requirement does not.
+// expect-error: E3016 at 28:9 containing stored(n Count, consumes t Token) returns void (expected stored(n Count) returns void)
+// expect-error: E3016 at 50:11 containing stored(text String, consumes t Token)
+// expect-error: E3016 at 53:9 containing expected changed(mutates self, n Count)
+// expect-error: E3016 at 64:9 containing stored(n Count) returns Count (expected stored(n Count) returns void)
+typealias Count = int(0 to 100)
+
+type Token
+	static function make() returns Self
+		return Self{}
+	end 'make'
+
+	function end(destructs self)
+		print("end\n")
+	end 'end'
+end 'Token'
+
+interface Stores
+	function stored(n Count)
+end 'Stores'
+
+interface Changes
+	function changed(mutates self, n Count)
+end 'Changes'
+
+service Longer implements Stores has stopPolicy Drain
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function stored(n Count, consumes t Token)
+		print("{n}\n")
+		t.end()
+	end 'stored'
+end 'Longer'
+
+service Retyped has stopPolicy Drain
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function stored(text String, consumes t Token)
+		print(text)
+		t.end()
+	end 'stored'
+end 'Retyped'
+
+extension Retyped implements Stores
+end 'Retyped'
+
+service Reader implements Changes has stopPolicy Drain
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function changed(n Count, consumes t Token)
+		print("{n}\n")
+		t.end()
+	end 'changed'
+end 'Reader'
+
+service Replying implements Stores has stopPolicy Discard
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function stored(n Count) returns Count
+		return n
+	end 'stored'
+end 'Replying'
+
+function give(s Stores.handle)
+	try s.stored(1) otherwise ignore
+end 'give'
+
+function change(c Changes.handle)
+	try c.changed(1) otherwise ignore
+end 'change'
+
+function use(longer Longer.handle, retyped Retyped.handle, reader Reader.handle, replying Replying.handle)
+	give(longer)
+	give(retyped)
+	change(reader)
+	give(replying)
+end 'use'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

@@ -406,13 +406,15 @@ function requireCapabilities(mutates c Checker, p ast.Project, mutates ms ast.Mo
 	return true
 end 'requireCapabilities'
 
-// refusesAParameter is whether an error refused one of the parameters specs (ast.ParamSpec.refused).
-function refusesAParameter(specs ast.ParamSpecList) returns bool
-	for spec in specs 'each'
+// refusedAsDeclared is whether an error refused the method m or one of its parameters: it may meet a requirement once it is
+// mended, so that error is the one reported, and nothing is judged of it as a requirement's.
+function refusedAsDeclared(p ast.Project, ms ast.ModuleState, m ast.FuncID) returns bool
+	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).refused then return true
+	for spec in ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).params 'each'
 		if spec.has(ast.ParamFlag.refused) then return true
 	end 'each'
 	return false
-end 'refusesAParameter'
+end 'refusedAsDeclared'
 
 // requireImplements files what an implementation lacks of one requirement: the requirement when the method is missing,
 // with the interface it comes from when it is inherited, and the method beside the requirement when its signature differs.
@@ -438,9 +440,7 @@ function requireImplements(mutates c Checker, p ast.Project, mutates ms ast.Modu
 	end 'declared' else if not requiredMethodOf(c, p: p, ms: ms, t: nt, name: sigName, node: site, method: m, errs: errs) 'ambiguous'
 		return false
 	end 'ambiguous'
-	// A method a parameter of which an error refused may meet the requirement once it is mended: its error is the one
-	// reported.
-	if m != ast.noFunc and (ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).refused or refusesAParameter(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).params)) then return true
+	if m != ast.noFunc and refusedAsDeclared(p, ms: ms, m: m) then return true
 	// The instance a conformance is met for carries the conformances its conditions name and no others (ir.meetCarried), so
 	// the method's 'where' may ask no more than they and the type's declaration give: a call through the bound sees the
 	// requirement alone.
@@ -455,21 +455,19 @@ function requireImplements(mutates c Checker, p ast.Project, mutates ms ast.Modu
 			return false
 		end 'conditional'
 	end 'extended'
-	if m != ast.noFunc and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).throwsUndeclared 'undeclaredThrows'
-		lacks.addWrong("{sigName}() cannot meet {ifaceName}'s requirement, whose 'throws' names no declared enum or union: name the error enum or union in {ifaceName}", fix: diag.Fix.none())
+	if m == ast.noFunc 'absent'
+		let from = " (from {ifaceName})" if inherited else ""
+		if refusalMayGive(c, p: p, ms: ms, t: nt, wanted: ast.Wanted.member(sigName.clone())) 'excused'
+			lacks.excused = table.successor(lacks.excused)
+			return true
+		end 'excused'
+		lacks.missing.push("{witnessSignatures(c, p: p, ms: ms, m: m, sig: sig, want: want).second}{from}{missingNote(c, p: p, ms: ms, t: nt, name: sigName, typeName: typeName, declaredOnly: declaredOnly)}")
 		return true
-	end 'undeclaredThrows'
-	if m != ast.noFunc and ast.hasOwnTypeParams(p, ms: ms, fid: m) 'ownParams'
-		lacks.addWrong("{sigName}() declares type parameters of its own, which only a call written in the source gives, so it cannot meet {ifaceName}'s requirement", fix: diag.Fix.none())
-		return true
-	end 'ownParams'
+	end 'absent'
 	let sigConv = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).selfConv
 	let sigStatic = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).isStatic
 	let sigResult = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).result
-	var fit = WitnessFit.otherSignature
-	if m != ast.noFunc and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).isStatic == sigStatic and (sigStatic or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).selfConv == sigConv) 'alike'
-		fit = witnessMatches(c, p: p, ms: ms, m: m, sig: sig, own: own, at: WitnessAt.declaration, want: want, wantResult: sigResult, wantConv: sigConv)
-	end 'alike'
+	let fit = declaredFit(c, p: p, ms: ms, m: m, sig: sig, own: own, want: want)
 	if fit == WitnessFit.fits 'matches'
 		noteLendRequired(c, p: p, ms: ms, site: site, own: own, sig: sig, method: m)
 		if refusesUnjudgedWitness(c, p: p, ms: ms, site: site, own: own, m: m, conditions: conditions, typeName: typeName, ifaceName: ifaceName, errs: errs) then return false
@@ -478,16 +476,15 @@ function requireImplements(mutates c Checker, p ast.Project, mutates ms ast.Modu
 		noteRequirementMet(c, p: p, ms: ms, site: site, own: own, req: req, method: m)
 		return true
 	end 'matches'
-	let pair = witnessSignatures(c, p: p, ms: ms, m: m, sig: req.sig, want: want)
-	if m == ast.noFunc 'absent'
-		let from = " (from {ifaceName})" if inherited else ""
-		if refusalMayGive(c, p: p, ms: ms, t: nt, wanted: ast.Wanted.member(sigName.clone())) 'excused'
-			lacks.excused = table.successor(lacks.excused)
-			return true
-		end 'excused'
-		lacks.missing.push("{pair.second}{from}{missingNote(c, p: p, ms: ms, t: nt, name: sigName, typeName: typeName, declaredOnly: declaredOnly)}")
+	if fit == WitnessFit.undeclaredThrows 'throws'
+		lacks.addWrong("{sigName}() cannot meet {ifaceName}'s requirement, whose 'throws' names no declared enum or union: name the error enum or union in {ifaceName}", fix: diag.Fix.none())
 		return true
-	end 'absent'
+	end 'throws'
+	if fit == WitnessFit.ownTypeParams 'ownParams'
+		lacks.addWrong("{sigName}() declares type parameters of its own, which only a call written in the source gives, so it cannot meet {ifaceName}'s requirement", fix: diag.Fix.none())
+		return true
+	end 'ownParams'
+	let pair = witnessSignatures(c, p: p, ms: ms, m: m, sig: req.sig, want: want)
 	// A method that meets the requirement but for a receiver it does not declare mutable is mended by declaring it so, as
 	// a body that changes its receiver is: the requirement says the caller lends the receiver to be changed.
 	let mStatic = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).isStatic
@@ -678,14 +675,29 @@ function signaturePair(c Checker, p ast.Project, ms ast.ModuleState, actual ast.
 	return ClashNames.make(first, second: second, apart: not q.isEmpty())
 end 'signaturePair'
 
-// WitnessFit is whether a method meets a requirement: it does, it takes or gives something else, it differs in brands
-// alone, or it may keep a function value that the requirement only lends it (keptLentAt).
+// WitnessFit is whether a method meets a requirement: it does, the requirement throws what no declaration names, the method
+// declares type parameters of its own, it takes or gives something else, it differs in brands alone, or it may keep a
+// function value that the requirement only lends it (keptLentAt).
 enum WitnessFit
 	fits
+	undeclaredThrows
+	ownTypeParams
 	otherSignature
 	otherBrands
 	keepsLent
 end 'WitnessFit'
+
+// declaredFit is how the method m meets the requirement sig, which is want for the type own that declares it implements the
+// interface: all that a use of the conformance passes to the method and takes from it. A method that does not fit is refused at
+// the conformance (E3016), so nothing else may read it as the requirement's.
+function declaredFit(c Checker, p ast.Project, mutates ms ast.ModuleState, m ast.FuncID, sig ast.FuncID, own ast.TypeID, want ast.RequirementAt) returns WitnessFit
+	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).throwsUndeclared then return WitnessFit.undeclaredThrows
+	if ast.hasOwnTypeParams(p, ms: ms, fid: m) then return WitnessFit.ownTypeParams
+	let sigStatic = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).isStatic
+	let sigConv = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).selfConv
+	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).isStatic != sigStatic or (not sigStatic and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).selfConv != sigConv) then return WitnessFit.otherSignature
+	return witnessMatches(c, p: p, ms: ms, m: m, sig: sig, own: own, at: WitnessAt.declaration, want: want, wantResult: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).result, wantConv: sigConv)
+end 'declaredFit'
 
 // witnessMatches is how the method m, which meets the requirement sig for the type own, fits want, the requirement as it is there:
 // what it takes and gives. A method that an extension of an interface adds does at its instance for own, and one that an extension of the

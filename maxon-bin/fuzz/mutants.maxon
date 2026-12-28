@@ -37,6 +37,9 @@ let soundMark = "sound"
 
 let commentStartText = "//"
 
+// directiveMark begins a line of an `#if`.
+let directiveMark = "#"
+
 // strayToken ends no line of a program.
 let strayToken = ")"
 
@@ -140,7 +143,11 @@ end 'ProgramLine'
 
 typealias ProgramLines = Array with ProgramLine
 
+typealias LineTest = function(ProgramLine) returns bool
+
 let tabByte = 9 as Byte
+
+let newlineByte = 10 as Byte
 
 let quoteByte = 34 as Byte
 
@@ -154,8 +161,30 @@ let openBraceByte = 123 as Byte
 
 let closeBraceByte = 125 as Byte
 
+let underscoreByte = 95 as Byte
+
+let digitZero = 48 as Byte
+
+let digitNine = 57 as Byte
+
+let upperFirst = 65 as Byte
+
+let upperLast = 90 as Byte
+
+let lowerFirst = 97 as Byte
+
+let lowerLast = 122 as Byte
+
+function isDigitByte(byte Byte) returns bool
+	return byte >= digitZero and byte <= digitNine
+end 'isDigitByte'
+
+function isUpperByte(byte Byte) returns bool
+	return byte >= upperFirst and byte <= upperLast
+end 'isUpperByte'
+
 function isWordByte(byte Byte) returns bool
-	return byte == 95 or (byte >= 48 and byte <= 57) or (byte >= 65 and byte <= 90) or (byte >= 97 and byte <= 122)
+	return byte == underscoreByte or isDigitByte(byte) or isUpperByte(byte) or (byte >= lowerFirst and byte <= lowerLast)
 end 'isWordByte'
 
 // tokensOf are the pieces of a line, which make it again one after the other: words, a comment, the text of a string up to and from each
@@ -240,7 +269,7 @@ end 'isName'
 // isTypeName says whether the word names a type where a name is followed by one.
 function isTypeName(word String) returns bool
 	if word == rangeType or word == boolType then return true
-	return not word.isEmpty() and word.byteAt(0) >= 65 and word.byteAt(0) <= 90
+	return not word.isEmpty() and isUpperByte(word.byteAt(0))
 end 'isTypeName'
 
 // wordAt is the token at at without the spaces before it, and the empty text past the last.
@@ -333,7 +362,7 @@ function opensBody(tokens StringList) returns bool
 	if declaresFunction(tokens) then return true
 	let head = wordAt(tokens, at: 0)
 	if head == kwEnd then return not placesOf(tokens, wanted: function(token String) gives [kwElse, kwOtherwise, kwReturns].contains(wordOf(token))).isEmpty()
-	return head != "#" and wordAt(tokens, at: table.predecessor(tokens.count())) == "'"
+	return head != directiveMark and wordAt(tokens, at: table.predecessor(tokens.count())) == "'"
 end 'opensBody'
 
 // valueStart is where the value of a binding or a return that one line holds starts.
@@ -491,13 +520,19 @@ type Mutator
 		return tokensOf(self.lineAt(at).text)
 	end 'tokensAt'
 
-	// filled is a line that holds code.
-	function filled(mutates self) returns Count
-		while true 'draws'
-			let at = rng.pick(lines.count())
-			if self.lineAt(at).holdsCode() then return at
-		end 'draws'
-		panic("fuzz: a mutant of blank lines")
+	// drawn is one of the lines that are wanted, or none where no line is.
+	function drawn(mutates self, wanted LineTest) returns Option with Count
+		var places = project.CountList.create(0)
+		for (i, line) in lines.enumerated() 'lines'
+			if wanted(line) then places.push(i as Count)
+		end 'lines'
+		if places.isEmpty() then return Option.none
+		return Option.some(chosen(rng, from: places))
+	end 'drawn'
+
+	// filled is a line that holds code, or none where the edits have left no such line.
+	function filled(mutates self) returns Option with Count
+		return self.drawn(function(line ProgramLine) gives line.holdsCode())
 	end 'filled'
 
 	// runEnd is past a run of lines from at.
@@ -537,7 +572,9 @@ type Mutator
 
 	// made makes one edit of the kind and says at which line, or none where the program holds nothing that the edit works on.
 	function made(mutates self, kind MutantEdit) returns Option with Count
-		let at = self.filled()
+		let drawnLine = self.filled()
+		if not drawnLine.isSome() then return Option.none
+		let at = drawnLine.unwrap()
 		match kind 'kind'
 			dropTokens then self.dropTokens(at)
 			copyTokens then self.copyTokens(at)
@@ -575,7 +612,7 @@ type Mutator
 	end 'dropTokens'
 
 	function copyTokens(mutates self, at Count)
-		let source = self.tokensAt(self.filled())
+		let source = self.tokensAt(self.filled().unwrap())
 		let (first, past) = self.runOf(source.count())
 		var tokens = self.tokensAt(at)
 		var place = rng.pick(tokens.count())
@@ -622,7 +659,7 @@ type Mutator
 	// word is a word of the program, or a name that nothing declares.
 	function word(mutates self) returns String
 		if rng.chance(30) then return unknownName.clone()
-		let words = self.tokensAt(self.filled()).filter(function(token String) gives isName(token))
+		let words = self.tokensAt(self.filled().unwrap()).filter(function(token String) gives isName(token))
 		if words.isEmpty() then return unknownName.clone()
 		return wordOf(chosen(rng, from: words))
 	end 'word'
@@ -707,7 +744,7 @@ type Mutator
 	function startsStatement(at Count, depth Count) returns bool
 		if self.lineAt(at).depth != depth or not self.lineAt(at).holdsCode() then return false
 		let head = wordAt(self.tokensAt(at), at: 0)
-		return head != "#" and head != kwRequires and not continuesStatement(head)
+		return head != directiveMark and head != kwRequires and not continuesStatement(head)
 	end 'startsStatement'
 
 	// goesOn says whether the line at at belongs to the statement above it that starts at depth.
@@ -1026,8 +1063,9 @@ type Mutator
 	end 'text'
 end 'Mutator'
 
+// isNumber is whether a word is a number written as one, which starts with a digit.
 function isNumber(word String) returns bool
-	return not word.isEmpty() and word.byteAt(0) >= 48 and word.byteAt(0) <= 57
+	return not word.isEmpty() and isDigitByte(word.byteAt(0))
 end 'isNumber'
 
 // sharedStart is how many tokens the two lines start with alike.
@@ -1054,10 +1092,9 @@ end 'pastGroup'
 // strayed is a mutant of the lines with a stray token at the end of one of them that holds no directive.
 function strayed(consumes rng Rand, consumes lines ProgramLines) returns Mutant
 	var m = Mutator.new(rng, lines: lines)
-	var at = m.filled()
-	while m.lineAt(at).text.startsWith("#") 'directives'
-		at = m.filled()
-	end 'directives'
+	let drawnLine = m.drawn(function(line ProgramLine) gives line.holdsCode() and not line.text.startsWith(directiveMark))
+	if not drawnLine.isSome() then panic("fuzz: a program of directives and blank lines")
+	let at = drawnLine.unwrap()
 	m.rewrite(at, tokens: ["{m.lineAt(at).text} {strayToken}"])
 	return Mutant.make(m.text(), changed: "a stray token at the end of line {table.successor(at)}", strays: true)
 end 'strayed'

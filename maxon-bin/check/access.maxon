@@ -498,6 +498,8 @@ function checkTypeMember(mutates c Checker, p ast.Project, mutates ms ast.Module
 			none then break
 		end 'static'
 		if failedSince(errs, mark: mark) then return ast.noType
+		// A member that an error may have taken from the type is that error's: naming an instance would not give it.
+		if lacksMember(c, p: p, ms: ms, t: named, member: member) and refusesTakenMember(c, p: p, ms: ms, off: off, t: named, member: member, errs: errs) then return ast.noType
 	end 'notCase'
 	_ = requireInstance(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: obj), nt: named, errs: errs)
 	if failedSince(errs, mark: mark) then return ast.noType
@@ -537,16 +539,29 @@ end 'checkTypeMember'
 
 // refuseAbsentStatic refuses, at off, the static member read after the name obj of the type t, which has none of the name.
 function refuseAbsentStatic(c Checker, p ast.Project, ms ast.ModuleState, off diag.U32, t ast.TypeID, obj ast.NodeID, member String, mutates errs diag.ErrorList) returns ast.TypeID
-	if refusalMayGive(c, p: p, ms: ms, t: t, wanted: ast.Wanted.member(member.clone())) 'refused'
-		// An error refused what may have given the type the member, which its own error reported.
-		diag.pushConsequence(errs, code: diag.errUnknownStaticMember, message: diag.noStaticMember(nameOfExtended(p, ms: ms, t: t), member: member), module: c.modID, offset: off)
-		return ast.noType
-	end 'refused'
+	if refusesTakenMember(c, p: p, ms: ms, off: off, t: t, member: member, errs: errs) then return ast.noType
 	if refuseMissingStatic(c, p: p, ms: ms, off: off, t: t, spelled: writtenType(c, p: p, ms: ms, obj: obj), member: member, errs: errs) then return ast.noType
 	checkFail(c.modID, off: off, code: diag.errUnknownStaticMember, msg: diag.noStaticMember(nameOfExtended(p, ms: ms, t: t), member: member), errs: errs)
 	noteLacking(c, p: p, ms: ms, t: t, member: member, isStatic: true, errs: errs)
 	return ast.noType
 end 'refuseAbsentStatic'
+
+// refusesTakenMember is whether an error refused what may have given the type t the member, which it lacks: the read of it, at
+// off, is then filed as a consequence of that error.
+function refusesTakenMember(c Checker, p ast.Project, ms ast.ModuleState, off diag.U32, t ast.TypeID, member String, mutates errs diag.ErrorList) returns bool
+	if not refusalMayGive(c, p: p, ms: ms, t: t, wanted: ast.Wanted.member(member.clone())) then return false
+	diag.pushConsequence(errs, code: diag.errUnknownStaticMember, message: diag.noStaticMember(nameOfExtended(p, ms: ms, t: t), member: member), module: c.modID, offset: off)
+	return true
+end 'refusesTakenMember'
+
+// lacksMember is whether the type t, which declares no case and no static let of the name member, has no method and no supplied
+// member of that name either.
+function lacksMember(c Checker, p ast.Project, ms ast.ModuleState, t ast.TypeID, member String) returns bool
+	let k = kindOfType(p, ms: ms, t: t)
+	// A union is asked for the members that an enum is supplied (checkTypeMember).
+	if ast.suppliedMember(ast.TypeKind.enumTy if k == ast.TypeKind.unionTy else k, name: member).isSome() then return false
+	return ast.methodLookup(p, ms: ms, from: c.modID, t: t, name: member).isAbsent()
+end 'lacksMember'
 
 // typeStaticOf is the static let that the type nt has under the name member, in its body or in an extension seen from the
 // module, or none. Two such extensions are ambiguous, which it refuses at e.

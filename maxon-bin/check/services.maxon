@@ -108,12 +108,8 @@ function callSend(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 	if not methodOf(c, p: p, ms: ms, t: state, name: name, node: call, method: method, errs: errs) then return ast.noType
 	if not isMessage(p, ms: ms, method: method) 'notMessage'
 		let refusal = "'{name}' is not a message of '{nameOfType(p, ms: ms, t: handle)}': a handle reaches the export and public instance methods of '{nameOfType(p, ms: ms, t: state)}' that declare no type parameters of their own, each a message; export it, or call it inside a message"
-		if method == ast.noFunc 'lacked'
-			refuseLackedMessage(c, p: p, ms: ms, t: state, name: name, call: call, msg: refusal, errs: errs)
-			return ast.noType
-		end 'lacked'
-		failAt(c, p: p, ms: ms, node: call, code: diag.errNotAMessage, msg: refusal, errs: errs)
-		callsRefused(c, p: p, ms: ms, call: call, target: method, mark: mark, errs: errs)
+		refuseNoMessage(c, p: p, ms: ms, state: state, name: name, off: offsetOf(c, p: p, ms: ms, node: call), msg: refusal, errs: errs)
+		if method != ast.noFunc then callsRefused(c, p: p, ms: ms, call: call, target: method, mark: mark, errs: errs)
 		return ast.noType
 	end 'notMessage'
 	// A message of a generic service runs at the instance the handle is of.
@@ -153,11 +149,16 @@ function callSend(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 	return replyGiven(c, p: p, ms: ms, call: call, reply: reply, thrown: awaited, kept: kept, errs: errs)
 end 'callSend'
 
-// refuseLackedMessage refuses the send at call of name, which t, a service's state type or a handle's interface, lacks: a name
-// that a syntax error may have taken from t is a consequence of that error.
-function refuseLackedMessage(c Checker, p ast.Project, ms ast.ModuleState, t ast.TypeID, name String, call ast.NodeID, consumes msg String, mutates errs diag.ErrorList)
-	failAtUnlessRefused(c, p: p, ms: ms, t: t, wanted: ast.Wanted.member(name.clone()), node: call, code: diag.errNotAMessage, msg: msg, errs: errs)
-end 'refuseLackedMessage'
+// refuseNoMessage refuses at off the use of name as a message of the state type state, which has no message of that name. Where
+// the declaration of state has no method of the name, a syntax error may have taken one that would be the message, even from
+// behind a method that an extension adds, and the use is that error's.
+function refuseNoMessage(c Checker, p ast.Project, ms ast.ModuleState, state ast.TypeID, name String, off diag.U32, consumes msg String, mutates errs diag.ErrorList)
+	if not bodyDeclares(p, ms: ms, owner: state, name: name) and refusalMayGive(c, p: p, ms: ms, t: state, wanted: ast.Wanted.member(name.clone())) 'lost'
+		diag.pushConsequence(errs, code: diag.errNotAMessage, message: msg, module: c.modID, offset: off)
+		return
+	end 'lost'
+	checkFail(c.modID, off: off, code: diag.errNotAMessage, msg: msg, errs: errs)
+end 'refuseNoMessage'
 
 // callOwner types a call through the owner of a service: `stop`, its end, which consumes it, or else a call through it as
 // through a handle, a message or a handle's own call (a service may not declare a method named `stop`, E3973). `stop` waits
