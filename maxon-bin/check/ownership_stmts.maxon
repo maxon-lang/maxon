@@ -509,15 +509,34 @@ end 'temporaryValue'
 // too where it is a raw value laid out there.
 function outlivesStatement(o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns bool
 	let n = placeThrough(o, ms: ms, e: e)
-	let k = ms.tree().kindOf(n)
-	if k == ast.NodeKind.nameExpr then return not builtAtRead(o.c, p: p, ms: ms, e: n, t: ownType(o, node: n), judging: o.judging)
-	if k == ast.NodeKind.selfExpr then return true
-	if k == ast.NodeKind.memberExpr 'member'
-		if isPlaceMember(ownMember(o, node: n).kind) then return outlivesStatement(o, p: p, ms: ms, e: ast.memberExprObj(ms.tree(), id: n))
-		return o.judging and readsRawDatum(o, p: p, ms: ms, e: n)
-	end 'member'
-	return isStaticString(ms, e: n)
+	return match ast.valueSource(ms.tree(), typing: o.c.typing, e: n) 'source'
+		// 'self' is no name that is built where it is read.
+		named gives not builtAtRead(o.c, p: p, ms: ms, e: n, t: ownType(o, node: n), judging: o.judging)
+		view or
+		part or
+		computed gives memberOutlivesStatement(o, p: p, ms: ms, e: n)
+		constant gives isStaticString(ms, e: n)
+		samePlace or
+		converted or
+		chosen or
+		matched or
+		tried or
+		called or
+		awaited or
+		parts or
+		closure or
+		started or
+		never gives false
+	end 'source'
 end 'outlivesStatement'
+
+// memberOutlivesStatement is outlivesStatement of e, a member or a computed value: a field or a view lives as long as what
+// holds it, and a raw value that a default being judged reads as long as the data it is laid out in.
+function memberOutlivesStatement(o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns bool
+	let holder = placeHolder(o, ms: ms, e: e)
+	if holder != 0 then return outlivesStatement(o, p: p, ms: ms, e: holder)
+	return o.judging and o.c.typing.members.has(e as Count) and readsRawDatum(o, p: p, ms: ms, e: e)
+end 'memberOutlivesStatement'
 
 // readsRawDatum is whether the member e reads a raw value that lies in the executable's data, as lowering reads it
 // (ast.readsDatum).
@@ -535,8 +554,7 @@ end 'readsRawDatum'
 // isStaticString is whether e is a String literal with nothing interpolated, also in parentheses: its bytes are in the
 // executable's data for the whole run, so a borrow of it is a borrow of nothing that ends.
 function isStaticString(ms ast.ModuleState, e ast.NodeID) returns bool
-	let n = ast.through(ms.tree(), e: e)
-	return ms.tree().kindOf(n) == ast.NodeKind.strLit and ms.tree().strIsPlain(ast.strLitPartsRef(ms.tree(), id: n))
+	return ast.isPlainString(ms.tree(), e: ast.through(ms.tree(), e: e))
 end 'isStaticString'
 
 function assignStmtOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, st ast.NodeID, consumes s OwnState) returns OwnState
@@ -1176,7 +1194,7 @@ end 'triedReturnOwn'
 function lentValueOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, at ReturnAt, e ast.NodeID, consumes s OwnState)
 	if refusesBranchesUnderTry(o, p: p, ms: ms, e: e) then return
 	let flight = o.inFlight.count()
-	if ms.tree().kindOf(e) == ast.NodeKind.tupleExpr 'tuple'
+	if writesTuple(o, p: p, ms: ms, e: e) 'tuple'
 		let walk = returnWalk(o, p: p, ms: ms, value: e)
 		if walk.changing and refusesForm(o, p: p, ms: ms, e: e, walk: walk) then return
 		let lent = lentTupleOwn(o, p: p, ms: ms, e: e, s: s)
@@ -1201,22 +1219,22 @@ end 'lentValueOwn'
 // fallback would then be lowered once for each branch. A scalar that such a try gives is a value however it is written.
 function refusesBranchesUnderTry(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID) returns bool
 	let at = ast.throughPlace(ms.tree(), typing: o.c.typing, e: e)
-	if ms.tree().kindOf(at) != ast.NodeKind.tryExpr or not ast.lendsPlace(ms.types, reads: p.types, t: ownType(o, node: at)) then return false
+	if ast.valueSource(ms.tree(), typing: o.c.typing, e: at) != ast.ValueSource.tried or not ast.lendsPlace(ms.types, reads: p.types, t: ownType(o, node: at)) then return false
 	var given = ast.NodeIDList.create(0)
 	given.push(ast.tryExprE(ms.tree(), id: at))
 	let fallback = ast.tryFallback(ms.tree(), e: at)
 	if fallback != 0 then given.push(fallback)
 	for value in given 'given'
 		let branches = ast.throughPlace(ms.tree(), typing: o.c.typing, e: value)
-		let kind = ms.tree().kindOf(branches)
-		if kind == ast.NodeKind.condExpr or kind == ast.NodeKind.matchExpr 'branches'
+		let source = ast.valueSource(ms.tree(), typing: o.c.typing, e: branches)
+		if source == ast.ValueSource.chosen or source == ast.ValueSource.matched 'branches'
 			let walk = returnWalk(o, p: p, ms: ms, value: e)
 			let site = offsetOfOwn(o, p: p, ms: ms, node: branches)
 			if walk.changing 'toChange'
 				failTryLentToRead(o, p: p, walk: walk, site: site)
 				return true
 			end 'toChange'
-			let name = "conditional" if kind == ast.NodeKind.condExpr else "'match'"
+			let name = "conditional" if source == ast.ValueSource.chosen else "'match'"
 			refuseReturn(o, p: p, walk: walk, site: site, code: walk.code, msg: "'{walk.fnName}' returns a borrowed place, and this {name} is in a 'try' that gives a value on a failure, so its branches are not each returned by themselves; write the {name} outside the 'try', and give each branch that can fail a 'try' of its own, or declare 'returns T' to give a value")
 			return true
 		end 'branches'
@@ -1602,7 +1620,7 @@ end 'lentTupleOwn'
 // refusesForm refuses e, a place returned to be changed, where the form it is written in gives no place that a change could
 // reach, and says whether it did: a tuple literal, a value put in a box, and a try that gives a value on a failure.
 function refusesForm(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, walk LentWalk) returns bool
-	if ms.tree().kindOf(e) == ast.NodeKind.tupleExpr 'tuple'
+	if writesTuple(o, p: p, ms: ms, e: e) 'tuple'
 		let others = "lend each item from a method of its own, or take 'self' as a let to lend it to be read" if letSelfCompiles(o, p: p, ms: ms, lender: 0 as ast.NodeID) else "or lend each item from a method of its own"
 		refuseReturn(o, p: p, walk: walk, site: offsetOfOwn(o, p: p, ms: ms, node: e), code: walk.code, msg: "'{walk.fnName}' lends a place to be changed, and this tuple is made here, a box of borrows with no place of its own that a change could reach; return a tuple that lies in 'self', {others}")
 		return true
@@ -2370,10 +2388,8 @@ end 'markedStaysHeld'
 // usesAny is whether the code at e uses a place that overlaps one of paths: by a name, a member or self, through a let bound
 // to what one lends, or in a closure that captures one.
 function usesAny(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, paths AccessPaths) returns bool
-	let k = ms.tree().kindOf(e)
-	if k == ast.NodeKind.closureExpr 'closure'
-		var slot as Count
-		if not o.c.typing.closures.find(e as Count, slot: slot) then return false
+	var slot as Count
+	if o.c.typing.closures.find(e as Count, slot: slot) 'closure'
 		for capture in o.c.typing.closures.valueAt(slot).captures.clone() 'captures'
 			for reached in reachedPlaces(o, p: p, ms: ms, closure: e, capture: capture) 'reached'
 				for path in paths 'captured'

@@ -30,13 +30,15 @@ export enum ValueSource
 	// computed is a value that no walk sees into: an operator, a range, an interpolated text, a collection literal, and a
 	// member of a type that is made where it is read.
 	computed
-	// constant is a literal, a type query or a union case with no payload: it holds nothing.
+	// constant is a literal, a type query, a union case with no payload, or the node 0, where nothing is written: it holds
+	// nothing.
 	constant
 	// never is a panic, which gives no value.
 	never
 end 'ValueSource'
 
-// valueSource is the class of the expression e, which typing has typed.
+// valueSource is the class of the expression e. A member or a call that typing has no record of, as one that was refused
+// has none, is a part or a call.
 export function valueSource(tree Tree, typing Typing, e NodeID) returns ValueSource
 	let k = tree.kindOf(e)
 	return match k 'kind'
@@ -46,7 +48,7 @@ export function valueSource(tree Tree, typing Typing, e NodeID) returns ValueSou
 		// An array written `T from [...]` is its literal, which records no call.
 		fromExpr gives ValueSource.called if typing.calls.has(e as Count) else ValueSource.computed
 		tryExpr gives ValueSource.samePlace if tryFailure(tree, e: e).transparent(tree) else ValueSource.tried
-		strLit gives ValueSource.constant if tree.strIsPlain(strLitPartsRef(tree, id: e)) else ValueSource.computed
+		strLit gives ValueSource.constant if isPlainString(tree, e: e) else ValueSource.computed
 		condExpr gives ValueSource.chosen
 		matchExpr gives ValueSource.matched
 		nameExpr or
@@ -66,9 +68,9 @@ export function valueSource(tree Tree, typing Typing, e NodeID) returns ValueSou
 		byteStrLit or
 		boolLit or
 		charLit or
-		typeQueryExpr gives ValueSource.constant
+		typeQueryExpr or
+		none gives ValueSource.constant
 		panicExpr gives ValueSource.never
-		none or
 		blockEnd or
 		funcDecl or
 		param or
@@ -124,7 +126,9 @@ end 'valueSource'
 
 function memberSource(tree Tree, typing Typing, e NodeID) returns ValueSource
 	if isNameRead(tree, typing: typing, e: e) then return ValueSource.named
-	return match typing.members.expect(e as Count, what: "member").kind 'member'
+	var slot as Count
+	if not typing.members.find(e as Count, slot: slot) then return ValueSource.part
+	return match typing.members.valueAt(slot).kind 'member'
 		memberUnionCase gives ValueSource.constant
 		memberEnumCase or
 		memberAllCases or
@@ -152,7 +156,9 @@ end 'memberSource'
 
 function callSource(tree Tree, typing Typing, e NodeID) returns ValueSource
 	if rebrandsPlace(tree, typing: typing, e: e) then return ValueSource.samePlace
-	return match typing.calls.expect(e as Count, what: "call").kind 'call'
+	var slot as Count
+	if not typing.calls.find(e as Count, slot: slot) then return ValueSource.called
+	return match typing.calls.valueAt(slot).kind 'call'
 		callUnionCtor gives ValueSource.parts
 		callUnresolved or
 		callFunction or
@@ -172,3 +178,9 @@ export function passedOperand(tree Tree, e NodeID) returns NodeID
 	if tree.kindOf(e) == NodeKind.tryExpr then return tryExprE(tree, id: e)
 	return rebrandedOperand(tree, e: e)
 end 'passedOperand'
+
+// isPlainString is whether e is a String literal with nothing interpolated, which is the one String literal that is a
+// constant (ValueSource.constant).
+export function isPlainString(tree Tree, e NodeID) returns bool
+	return tree.kindOf(e) == NodeKind.strLit and tree.strIsPlain(strLitPartsRef(tree, id: e))
+end 'isPlainString'

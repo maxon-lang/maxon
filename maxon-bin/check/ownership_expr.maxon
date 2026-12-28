@@ -267,9 +267,14 @@ function consumeThrough(mutates o Ownership, p ast.Project, mutates ms ast.Modul
 end 'consumeThrough'
 
 // isViewOfBoxes is whether e gives an array of boxes seen as words.
-function isViewOfBoxes(o Ownership, ms ast.ModuleState, e ast.NodeID) returns bool
-	return ms.tree().kindOf(e) == ast.NodeKind.callExpr and ownCall(o, node: e).intrinsic == ast.Intrinsic.intrBoxesAsWords
+function isViewOfBoxes(o Ownership, e ast.NodeID) returns bool
+	return o.c.typing.calls.has(e as Count) and ownCall(o, node: e).intrinsic == ast.Intrinsic.intrBoxesAsWords
 end 'isViewOfBoxes'
+
+// startsPromise is whether e is an async call, which starts a coroutine as a spawn does and gives its promise.
+function startsPromise(o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns bool
+	return ast.hasTypeKind(ms.types, reads: p.types, t: ownType(o, node: e), kind: ast.TypeKind.builtinPromise) and ast.valueSource(ms.tree(), typing: o.c.typing, e: e) == ast.ValueSource.started
+end 'startsPromise'
 
 // refuseView refuses a move of e, a view of an array of boxes as words, into an owner: it would drop the array as one of words, and
 // free no box.
@@ -279,39 +284,43 @@ function refuseView(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSta
 	return refusedMove(o, e: e, s: out)
 end 'refuseView'
 
+// consumeGiven is consume of e, which gives the value of inner on as it is (ast.givenStep): a cast or a built-in call that
+// re-brands, a view, or a transparent try, whose failure goes where it says.
+function consumeGiven(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, inner ast.NodeID, consumes dest OwnDest, consumes s OwnState) returns OwnState
+	if ast.rebrandsPlace(ms.tree(), typing: o.c.typing, e: e) 'rebrand'
+		var through = dest
+		// A re-brand that records no call is a cast.
+		if not o.c.typing.calls.has(e as Count) then through.viaCast = true
+		return consumeThrough(o, p: p, ms: ms, e: e, inner: inner, dest: through, s: s)
+	end 'rebrand'
+	if isView(o, ms: ms, e: e) then return consumeThrough(o, p: p, ms: ms, e: e, inner: inner, dest: dest, s: s)
+	let failure = ast.tryFailure(ms.tree(), e: e)
+	refuseInLazyArgument(o, p: p, ms: ms, e: e, k: ast.NodeKind.tryExpr)
+	let mark = o.inFlight.count()
+	let added = enterTryExpr(o, p: p, ms: ms, e: e, failure: failure)
+	let after = consumeThrough(o, p: p, ms: ms, e: e, inner: inner, dest: dest, s: s)
+	_ = failedTryOwn(o, p: p, ms: ms, e: e, failure: failure, mark: mark, added: added)
+	return after
+end 'consumeGiven'
+
 // consume is an expression whose value is stored, passed to a consumes parameter or returned. Code that can run marks
 // the expression consumed, which is how lowering learns where a value changes owner. A scalar is copied, and a fresh
 // value needs nothing. A place holding a managed value is moved out of, which only a whole local that owns its value
 // allows; everything else is refused and says to copy.
 function consume(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, consumes dest OwnDest, consumes s OwnState) returns OwnState
 	if wasRefused(o, e: e) then o.refusedValue = Option.none
-	if ms.tree().kindOf(e) == ast.NodeKind.tryExpr 'try'
-		let failure = ast.tryFailure(ms.tree(), e: e)
-		if failure.transparent(ms.tree()) 'transparent'
-			refuseInLazyArgument(o, p: p, ms: ms, e: e, k: ast.NodeKind.tryExpr)
-			let mark = o.inFlight.count()
-			let added = enterTryExpr(o, p: p, ms: ms, e: e, failure: failure)
-			let after = consumeThrough(o, p: p, ms: ms, e: e, inner: ast.tryExprE(ms.tree(), id: e), dest: dest, s: s)
-			_ = failedTryOwn(o, p: p, ms: ms, e: e, failure: failure, mark: mark, added: added)
-			return after
-		end 'transparent'
-	end 'try'
-	if isView(o, ms: ms, e: e) 'view'
-		return consumeThrough(o, p: p, ms: ms, e: e, inner: ast.memberExprObj(ms.tree(), id: e), dest: dest, s: s)
-	end 'view'
-	if isViewOfBoxes(o, ms: ms, e: e) then return refuseView(o, p: p, ms: ms, e: e, into: dest.text(), s: s)
-	if ast.rebrandsPlace(ms.tree(), typing: o.c.typing, e: e) 'rebrand'
-		var through = dest
-		if ms.tree().kindOf(e) == ast.NodeKind.castExpr then through.viaCast = true
-		return consumeThrough(o, p: p, ms: ms, e: e, inner: ast.rebrandedOperand(ms.tree(), e: e), dest: through, s: s)
-	end 'rebrand'
-	if ms.tree().kindOf(e) == ast.NodeKind.asyncExpr and dest.kind == OwnDestKind.destAwait 'ended'
+	// Before the step through: a built-in that re-brands is one, and what it sees as words is not taken.
+	if isViewOfBoxes(o, e: e) then return refuseView(o, p: p, ms: ms, e: e, into: dest.text(), s: s)
+	let inner = ast.givenStep(ms.tree(), typing: o.c.typing, e: e)
+	if inner != 0 then return consumeGiven(o, p: p, ms: ms, e: e, inner: inner, dest: dest, s: s)
+	let starts = startsPromise(o, p: p, ms: ms, e: e)
+	if starts and dest.kind == OwnDestKind.destAwait 'ended'
 		o.awaitedStart = e
 		o.cancelsStart = dest.name == cancelDoor
 	end 'ended'
 	var out = eval(o, p: p, ms: ms, e: e, s: s)
 	if out.dead then return out
-	if ms.tree().kindOf(e) == ast.NodeKind.asyncExpr 'started'
+	if starts 'started'
 		if dest.kind != OwnDestKind.destAwait then out = lendDefaults(o, p: p, ms: ms, e: e, s: out)
 		out = takePending(o, p: p, ms: ms, e: e, dest: dest, s: out)
 	end 'started'
@@ -465,7 +474,7 @@ function rereadConstantPart(mutates o Ownership, p ast.Project, ms ast.ModuleSta
 end 'rereadConstantPart'
 
 // copiedOnConsume is whether consuming a value of type t copies it, leaving the place it was read from as it was: a
-// scalar, or a frozen value or a service, whose copy is another owner.
+// scalar or a view, whose words are all of it, or a frozen value or a service, whose copy is another owner.
 function copiedOnConsume(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns bool
 	return not ast.isManagedType(ms.types, reads: p.types, t: t) or ast.sharesOnCopy(ms.types, reads: p.types, t: t)
 end 'copiedOnConsume'
@@ -647,6 +656,7 @@ function mayChangeReceiver(mutates o Ownership, p ast.Project, mutates ms ast.Mo
 		if path.crossesFrozen() or firstLetField(p, ms: ms, steps: path.steps).isSome() then return false
 		return not readsLentTry(o, ms: ms, e: receiver) and lendsWritably(o, p: p, ms: ms, call: call)
 	end 'lent'
+	// A receiver that is no managed value is a copy of its words, or a view, which is read-only.
 	if not path.isPlace() or not ast.isManagedType(ms.types, reads: p.types, t: ownType(o, node: receiver)) then return false
 	return mayChange(o, p: p, ms: ms, path: path)
 end 'mayChangeReceiver'
@@ -1055,7 +1065,7 @@ end 'lenderOf'
 // what the call it is bound to lends, and any other is a binding of a match.
 function lenderName(o Ownership, p ast.Project, ms ast.ModuleState, root ast.LocalEntry) returns String
 	if isForVariable(ms.tree(), l: root) then return "the collection the loop walks"
-	if isLentConstant(ms.tree(), l: root) then return "the constant it is bound to"
+	if isLentConstant(ms.tree(), typing: o.c.typing, l: root) then return "the constant it is bound to"
 	if isLentLet(ms.tree(), l: root) then return "what the call it is bound to lends from"
 	return "the match subject"
 end 'lenderName'
@@ -1076,10 +1086,10 @@ function isLentLet(tree ast.Tree, l ast.LocalEntry) returns bool
 end 'isLentLet'
 
 // isLentConstant is whether a local that borrows is a let bound to a constant laid out in the data (check.lendsConstant).
-function isLentConstant(tree ast.Tree, l ast.LocalEntry) returns bool
+function isLentConstant(tree ast.Tree, typing ast.Typing, l ast.LocalEntry) returns bool
 	if not isLentLet(tree, l: l) then return false
 	let init = ast.letStmtInit(tree, id: l.definedAt)
-	return init != 0 and tree.kindOf(ast.through(tree, e: init)) == ast.NodeKind.nameExpr
+	return init != 0 and ast.isNameRead(tree, typing: typing, e: ast.through(tree, e: init))
 end 'isLentConstant'
 
 // mutatesLoopHolder names, as the holder of a loop's hold, a `for mutates`, whose array a copy would not stand in for.
@@ -1336,7 +1346,11 @@ end 'capturedBy'
 function passesLent(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, args ast.NodeIDList, local ast.LocalID) returns bool
 	for arg in args 'each'
 		if arg == 0 then continue 'each'
-		for path in lentPaths(o, p: p, ms: ms, e: arg) 'paths'
+		var paths = AccessPaths.create(0)
+		var reads = Marks.create(0)
+		// One whose places are not all that it borrows may take the let.
+		if addLentPaths(o, p: p, ms: ms, e: arg, paths: paths, reads: reads) then return true
+		for path in paths 'paths'
 			if path.root == local then return true
 		end 'paths'
 		if capturedBy(o, p: p, ms: ms, e: arg, local: local) then return true
@@ -1794,9 +1808,8 @@ end 'eval'
 
 function visitExprOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, consumes s OwnState) returns OwnState
 	let k = ms.tree().kindOf(e)
-	let isPlace = k == ast.NodeKind.nameExpr or k == ast.NodeKind.selfExpr or k == ast.NodeKind.memberExpr
 	let refuses = o.closed > 0 or o.mutableHeld or s.lends.count() > 0 or not o.parallels.isEmpty()
-	if not isPlace or not (refuses or s.emptied.count() > 0) then return visitKindOwn(o, p: p, ms: ms, e: e, k: k, s: s)
+	if not (refuses or s.emptied.count() > 0) or not writesPlace(o, ms: ms, e: e) then return visitKindOwn(o, p: p, ms: ms, e: e, k: k, s: s)
 	let used = usedAt(o, p: p, ms: ms, e: e)
 	if not used.isPlace() then return visitKindOwn(o, p: p, ms: ms, e: e, k: k, s: s)
 	if refuses then requireReadable(o, p: p, ms: ms, path: used, e: e, s: s)
@@ -1849,7 +1862,7 @@ function visitKindOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleS
 	if k == ast.NodeKind.callExpr 'call'
 		if ast.rebrandsPlace(ms.tree(), typing: o.c.typing, e: e) then return expr(o, p: p, ms: ms, e: ast.rebrandedOperand(ms.tree(), e: e), s: s)
 		// An interface value owns the box that a value written where it stands is put in.
-		if isViewOfBoxes(o, ms: ms, e: e) then return refuseView(o, p: p, ms: ms, e: e, into: "an interface value", s: s)
+		if isViewOfBoxes(o, e: e) then return refuseView(o, p: p, ms: ms, e: e, into: "an interface value", s: s)
 		return callExprOwn(o, p: p, ms: ms, e: e, s: s)
 	end 'call'
 	if k == ast.NodeKind.memberExpr then return memberExprOwn(o, p: p, ms: ms, e: e, s: s)
@@ -2691,7 +2704,7 @@ function initialise(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSta
 	let site = offsetOfOwn(o, p: p, ms: ms, node: e)
 	if refusedLazyChange(o, p: p, ms: ms, e: e, how: "passes", to: " to the 'sets' parameter '{dest.name}'") then return s
 	var local = ast.noLocal
-	if ms.tree().kindOf(written) == ast.NodeKind.nameExpr 'name'
+	if ast.isNameRead(ms.tree(), typing: o.c.typing, e: written) 'name'
 		let name = ownName(o, node: written)
 		if name.kind == ast.NameKind.nameLocal then local = name.local
 	end 'name'
@@ -2856,8 +2869,9 @@ function functionText(tree ast.Tree, e ast.NodeID, written bool, closure String)
 end 'functionText'
 
 function addAccess(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, conv ast.Convention, receiver bool = false, readFirst bool = false)
+	var lent = AccessPaths.create(0)
 	var reads = Marks.create(0)
-	let lent = markedLentPaths(o, p: p, ms: ms, e: e, reads: reads)
+	addEveryLentPath(o, p: p, ms: ms, e: e, paths: lent, reads: reads)
 	let scalar = lent.count() > 0 and readsScalar(o, p: p, ms: ms, e: e)
 	for i in 0 upto lent.count() 'each'
 		let read = try reads.get(i) otherwise panic("ownership: a place lentPaths gave without its mark")

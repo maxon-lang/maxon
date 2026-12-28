@@ -207,26 +207,48 @@ end 'withContents'
 // field name selects from the receiver of the function being checked.
 function pathOf(o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns AccessPath
 	let n = placeThrough(o, ms: ms, e: e)
-	let k = ms.tree().kindOf(n)
-	if k == ast.NodeKind.nameExpr 'name'
-		let name = ownName(o, node: n)
-		if name.kind == ast.NameKind.nameLocal and name.refit == 0 then return AccessPath.at(name.local)
-		if name.kind == ast.NameKind.nameSelfField 'selfField'
-			let receiver = fieldHolderOf(o, p: p, ms: ms, name: name)
-			var path = AccessPath.at(receiver)
-			path.steps.push(PathStep.fieldOf(o.c.typing.localAt(receiver as Count).ty, field: name.fieldIndex))
-			return path
-		end 'selfField'
-		return AccessPath.none()
-	end 'name'
-	if k == ast.NodeKind.selfExpr then return AccessPath.at(selfLocalOf(o, p: p, ms: ms))
-	if k == ast.NodeKind.memberExpr and isPlaceMember(ownMember(o, node: n).kind) 'member'
-		var path = pathOf(o, p: p, ms: ms, e: ast.memberExprObj(ms.tree(), id: n))
-		if path.isPlace() then appendMember(o, p: p, ms: ms, n: n, steps: path.steps)
-		return path
-	end 'member'
-	return AccessPath.none()
+	return match ast.valueSource(ms.tree(), typing: o.c.typing, e: n) 'source'
+		named gives namedPath(o, p: p, ms: ms, e: n)
+		view or
+		part gives memberPath(o, p: p, ms: ms, n: n)
+		samePlace or
+		converted or
+		chosen or
+		matched or
+		tried or
+		called or
+		awaited or
+		parts or
+		closure or
+		started or
+		computed or
+		constant or
+		never gives AccessPath.none()
+	end 'source'
 end 'pathOf'
+
+// namedPath is pathOf of a name, or of 'self', which has no entry among the names.
+function namedPath(o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns AccessPath
+	if not o.c.typing.names.has(e as Count) then return AccessPath.at(selfLocalOf(o, p: p, ms: ms))
+	let name = ownName(o, node: e)
+	if name.kind == ast.NameKind.nameLocal and name.refit == 0 then return AccessPath.at(name.local)
+	if name.kind == ast.NameKind.nameSelfField 'selfField'
+		let receiver = fieldHolderOf(o, p: p, ms: ms, name: name)
+		var path = AccessPath.at(receiver)
+		path.steps.push(PathStep.fieldOf(o.c.typing.localAt(receiver as Count).ty, field: name.fieldIndex))
+		return path
+	end 'selfField'
+	return AccessPath.none()
+end 'namedPath'
+
+// memberPath is pathOf of the member n of a value.
+function memberPath(o Ownership, p ast.Project, ms ast.ModuleState, n ast.NodeID) returns AccessPath
+	let holder = placeHolder(o, ms: ms, e: n)
+	if holder == 0 then return AccessPath.none()
+	var path = pathOf(o, p: p, ms: ms, e: holder)
+	if path.isPlace() then appendMember(o, p: p, ms: ms, n: n, steps: path.steps)
+	return path
+end 'memberPath'
 
 // appendMember appends to steps, which reach the object of n, what n selects from it: n is a place inside the object, or a
 // view, which is the object and appends nothing (isPlaceMember).
@@ -241,8 +263,9 @@ end 'appendMember'
 // root.
 function lentTail(o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns AccessPath
 	let n = placeThrough(o, ms: ms, e: e)
-	if ms.tree().kindOf(n) != ast.NodeKind.memberExpr or not isPlaceMember(ownMember(o, node: n).kind) then return AccessPath.none()
-	var tail = lentTail(o, p: p, ms: ms, e: ast.memberExprObj(ms.tree(), id: n))
+	let holder = placeHolder(o, ms: ms, e: n)
+	if holder == 0 then return AccessPath.none()
+	var tail = lentTail(o, p: p, ms: ms, e: holder)
 	appendMember(o, p: p, ms: ms, n: n, steps: tail.steps)
 	return tail
 end 'lentTail'
@@ -277,8 +300,31 @@ end 'isPlaceMember'
 // isView is whether an expression is a view of a value (`xs.managed`), which is the value, so it is owned, moved and borrowed
 // as its object is.
 function isView(o Ownership, ms ast.ModuleState, e ast.NodeID) returns bool
-	return ms.tree().kindOf(e) == ast.NodeKind.memberExpr and ownMember(o, node: e).kind == ast.MemberKind.memberView
+	return ast.valueSource(ms.tree(), typing: o.c.typing, e: e) == ast.ValueSource.view
 end 'isView'
+
+// placeHolder is the value that e is a field of, or that it views, through whose place the place of e is reached, and 0
+// for any other expression.
+function placeHolder(o Ownership, ms ast.ModuleState, e ast.NodeID) returns ast.NodeID
+	return match ast.valueSource(ms.tree(), typing: o.c.typing, e: e) 'source'
+		view or
+		part gives ast.memberExprObj(ms.tree(), id: e) if isPlaceMember(ownMember(o, node: e).kind) else 0 as ast.NodeID
+		samePlace or
+		converted or
+		chosen or
+		matched or
+		tried or
+		named or
+		called or
+		awaited or
+		parts or
+		closure or
+		started or
+		computed or
+		constant or
+		never gives 0 as ast.NodeID
+	end 'source'
+end 'placeHolder'
 
 // projectionOf is the call of a function that returns a borrowed place (ast.lendingCall) which e is, or selects a field or an element of, or
 // 0 where e is no part of such a place. Such a place is a projection as an element is: it is read where it stands, and
@@ -301,27 +347,43 @@ function lendingChain(o Ownership, ms ast.ModuleState, call ast.NodeID) returns 
 	return chain
 end 'lendingChain'
 
-// functionOperands are the values at whose places the function value e stands: the operand of a cast to a function type,
-// and each branch of a conditional, which copy the reference to a closure that its place keeps alive. A value of a type that
-// mutates its captures has one owner, which a cast and a conditional take over, so theirs is a value of its own. It is empty
-// for that and for any other expression.
-function functionOperands(o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns ast.NodeIDList
-	var out = ast.NodeIDList.create(0)
-	let given = ast.givesAnother(ms.tree(), typing: o.c.typing, e: e)
-	if not given.isSome() and ms.tree().kindOf(e) != ast.NodeKind.condExpr then return out
-	let t = ownType(o, node: e)
-	if not ast.hasTypeKind(ms.types, reads: p.types, t: t, kind: ast.TypeKind.funcTy) or ast.isMutatingFunction(ms.types, reads: p.types, t: t) then return out
-	if not given.isSome() then return ast.branchValues(ms.tree(), e: e)
-	out.push(given.unwrap())
-	return out
+// functionOperands are the values at whose places the function value e, of the class source, stands: the operand of a cast to
+// a function type, and each branch of a conditional, which copy the reference to a closure that its place keeps alive. A
+// value of a type that mutates its captures has one owner, which a cast and a conditional take over, so theirs is a value of
+// its own. It is empty for that and for any other expression.
+function functionOperands(o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID, source ast.ValueSource) returns ast.NodeIDList
+	return match source 'source'
+		samePlace or
+		converted gives sharedOperands(o, p: p, ms: ms, e: e, operands: ast.NodeIDList from [ast.passedOperand(ms.tree(), e: e)])
+		chosen gives sharedOperands(o, p: p, ms: ms, e: e, operands: ast.branchValues(ms.tree(), e: e))
+		// A match of function values gives a counted share of its own, where a conditional copies the reference.
+		matched gives ast.NodeIDList.create(0)
+		view or
+		tried or
+		named or
+		part or
+		called or
+		awaited or
+		parts or
+		closure or
+		started or
+		computed or
+		constant or
+		never gives ast.NodeIDList.create(0)
+	end 'source'
 end 'functionOperands'
+
+// sharedOperands are operands where e, which passes their value on, is a function value that every taker shares, and none
+// otherwise.
+function sharedOperands(o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID, consumes operands ast.NodeIDList) returns ast.NodeIDList
+	return operands if ast.sharesOnCopy(ms.types, reads: p.types, t: ownType(o, node: e)) else ast.NodeIDList.create(0)
+end 'sharedOperands'
 
 // lentBase is the expression whose place e is, or selects a field, an element or a view of.
 function lentBase(o Ownership, ms ast.ModuleState, e ast.NodeID) returns ast.NodeID
 	let n = placeThrough(o, ms: ms, e: e)
-	let k = ms.tree().kindOf(n)
-	if k == ast.NodeKind.memberExpr and isPlaceMember(ownMember(o, node: n).kind) then return lentBase(o, ms: ms, e: ast.memberExprObj(ms.tree(), id: n))
-	return n
+	let holder = placeHolder(o, ms: ms, e: n)
+	return n if holder == 0 else lentBase(o, ms: ms, e: holder)
 end 'lentBase'
 
 // isLentTryOwn is ast.isLentTry for the ownership pass.
@@ -366,41 +428,67 @@ end 'placeBases'
 
 function addPlaceBases(o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID, fallback bool, byAddress bool, mutates out PlaceBases)
 	let n = lentBase(o, ms: ms, e: e)
-	if not byAddress 'read'
-		let operands = functionOperands(o, p: p, ms: ms, e: n)
-		if operands.count() > 0 'passedOn'
-			for operand in operands 'operands'
-				addPlaceBases(o, p: p, ms: ms, e: operand, fallback: fallback, byAddress: false, out: out)
-			end 'operands'
-			return
-		end 'passedOn'
-	end 'read'
-	if isLentTryOwn(o, ms: ms, e: n) 'lentTry'
-		let failure = ast.tryFallback(ms.tree(), e: n)
-		for tried in triedValues(o, p: p, ms: ms, e: n) 'tried'
-			if isCopiedIntoBox(o, p: p, ms: ms, e: tried) then continue 'tried'
-			if tried != failure 'success'
-				addPlaceBases(o, p: p, ms: ms, e: tried, fallback: fallback, byAddress: byAddress, out: out)
-				continue 'tried'
-			end 'success'
-			match ast.fallbackHold(o.c.typing, e: n) 'hold'
-				// A fallback that leaves with a coroutine is a temporary of the argument, which the block holds nothing of.
-				some(local) then out.push(PlaceBase.own(tried, fallback: false) if ast.fallbackLeaves(o.c.typing, e: n) else PlaceBase.held(tried, local: local))
-				none then addPlaceBases(o, p: p, ms: ms, e: tried, fallback: true, byAddress: byAddress, out: out)
-			end 'hold'
-		end 'tried'
-		return
-	end 'lentTry'
-	let call = ast.lendingCall(ms.tree(), typing: o.c.typing, e: n)
-	if call != 0 'call'
-		out.push(PlaceBase.lent(e, call: call, fallback: fallback))
-		return
-	end 'call'
+	let source = ast.valueSource(ms.tree(), typing: o.c.typing, e: n)
+	// Whether the form of n says what its place lies in, so that n itself is no base.
+	let answered = match source 'source'
+		samePlace or
+		converted or
+		chosen or
+		matched gives not byAddress and addOperandBases(o, p: p, ms: ms, e: n, source: source, fallback: fallback, out: out)
+		tried gives isLentTryOwn(o, ms: ms, e: n) and addLentTryBases(o, p: p, ms: ms, e: n, fallback: fallback, byAddress: byAddress, out: out)
+		called or
+		awaited gives addCallBase(o, ms: ms, e: e, n: n, fallback: fallback, out: out)
+		view or
+		named or
+		part or
+		parts or
+		closure or
+		started or
+		computed or
+		constant or
+		never gives false
+	end 'source'
+	if answered then return
 	match ast.keptValue(o.c.typing, e: n) 'kept'
 		some(local) then out.push(PlaceBase.held(e, local: local))
 		none then out.push(PlaceBase.own(e, fallback: fallback))
 	end 'kept'
 end 'addPlaceBases'
+
+// addOperandBases adds the bases of the operands of e (functionOperands), and is whether it has any.
+function addOperandBases(o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID, source ast.ValueSource, fallback bool, mutates out PlaceBases) returns bool
+	let operands = functionOperands(o, p: p, ms: ms, e: e, source: source)
+	for operand in operands 'operands'
+		addPlaceBases(o, p: p, ms: ms, e: operand, fallback: fallback, byAddress: false, out: out)
+	end 'operands'
+	return not operands.isEmpty()
+end 'addOperandBases'
+
+// addLentTryBases adds the bases of each value that the lent try e gives, and is true.
+function addLentTryBases(o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID, fallback bool, byAddress bool, mutates out PlaceBases) returns bool
+	let failure = ast.tryFallback(ms.tree(), e: e)
+	for tried in triedValues(o, p: p, ms: ms, e: e) 'tried'
+		if isCopiedIntoBox(o, p: p, ms: ms, e: tried) then continue 'tried'
+		if tried != failure 'success'
+			addPlaceBases(o, p: p, ms: ms, e: tried, fallback: fallback, byAddress: byAddress, out: out)
+			continue 'tried'
+		end 'success'
+		match ast.fallbackHold(o.c.typing, e: e) 'hold'
+			// A fallback that leaves with a coroutine is a temporary of the argument, which the block holds nothing of.
+			some(local) then out.push(PlaceBase.own(tried, fallback: false) if ast.fallbackLeaves(o.c.typing, e: e) else PlaceBase.held(tried, local: local))
+			none then addPlaceBases(o, p: p, ms: ms, e: tried, fallback: true, byAddress: byAddress, out: out)
+		end 'hold'
+	end 'tried'
+	return true
+end 'addLentTryBases'
+
+// addCallBase adds what e lies in where n, the value it is a part of, is a place that a call lends, and is whether it is one.
+function addCallBase(o Ownership, ms ast.ModuleState, e ast.NodeID, n ast.NodeID, fallback bool, mutates out PlaceBases) returns bool
+	let call = ast.lendingCall(ms.tree(), typing: o.c.typing, e: n)
+	if call == 0 then return false
+	out.push(PlaceBase.lent(e, call: call, fallback: fallback))
+	return true
+end 'addCallBase'
 
 // isCopiedIntoBox is whether e is a number or a case that an interface takes: its box holds a copy, which lies in nothing that e reads.
 function isCopiedIntoBox(o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns bool
@@ -576,8 +664,9 @@ function isUnmanagedView(mutates o Ownership, p ast.Project, mutates ms ast.Modu
 end 'isUnmanagedView'
 
 // addBorrowedPaths adds the places that e, a value that holds a borrow, holds: each local it borrows, and each whose borrows
-// it carries.
-function addBorrowedPaths(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates paths AccessPaths)
+// it carries. It is whether these may not be all that e borrows of the function's (Unfollowed.anything); what only a caller
+// holds is no place of the function's.
+function addBorrowedPaths(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates paths AccessPaths) returns bool
 	let b = valueBorrows(o, p: p, ms: ms, e: e, fallback: false)
 	for root in b.roots 'roots'
 		paths.push(AccessPath.at(root))
@@ -585,6 +674,7 @@ function addBorrowedPaths(mutates o Ownership, p ast.Project, mutates ms ast.Mod
 	for local in b.inherits 'inherits'
 		paths.push(AccessPath.at(local))
 	end 'inherits'
+	return b.unfollowed == Unfollowed.anything
 end 'addBorrowedPaths'
 
 // lends is whether a parameter of a convention borrows its argument for the call, so that a place the callee returns may
@@ -606,18 +696,11 @@ end 'lendsFor'
 // from, through the calls nested in those, a view or a cursor among them standing for what it borrows (standsForBorrows).
 // Any other fresh value among the lenders is a temporary of the statement, which nothing else can reach.
 function lentPaths(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID) returns AccessPaths
-	var reads = Marks.create(0)
-	return markedLentPaths(o, p: p, ms: ms, e: e, reads: reads)
-end 'lentPaths'
-
-// markedLentPaths is lentPaths, with each place marked in reads where e reaches it through a borrow it holds
-// (addBorrowedPaths): e only reads such a place, since what a call changes or moves is the place e names or the place a call
-// lends it, never what a view or a value holding a borrow borrows.
-function markedLentPaths(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates reads Marks) returns AccessPaths
 	var out = AccessPaths.create(0)
-	addLentPaths(o, p: p, ms: ms, e: e, paths: out, reads: reads)
+	var reads = Marks.create(0)
+	_ = addLentPaths(o, p: p, ms: ms, e: e, paths: out, reads: reads)
 	return out
-end 'markedLentPaths'
+end 'lentPaths'
 
 // hookLentPaths are the places that the text a part of an interpolation gives holds, where the toString() of hook, called on
 // the part, lends it: those that the written call's result would.
@@ -626,70 +709,76 @@ function hookLentPaths(mutates o Ownership, p ast.Project, mutates ms ast.Module
 	var reads = Marks.create(0)
 	let result = p.builtins.stringTy
 	let from = lendersOf(o, p: p, ms: ms, e: part, info: hook, receiver: part, result: result)
-	addPathsFrom(o, p: p, ms: ms, from: from, info: hook, result: result, paths: out, reads: reads)
+	_ = addPathsFrom(o, p: p, ms: ms, from: from, info: hook, result: result, paths: out, reads: reads)
 	return out
 end 'hookLentPaths'
 
-function addLentPaths(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates paths AccessPaths, mutates reads Marks)
+// addLentPaths adds lentPaths of e, each marked in reads where e reaches it through a borrow it holds (addBorrowedPaths): e
+// only reads such a place, since what a call changes or moves is the place e names or the place a call lends it, never what a
+// view or a value holding a borrow borrows. It is whether these may not be all that e borrows (addBorrowedPaths), which a
+// rule that would take them for all of it refuses.
+function addLentPaths(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates paths AccessPaths, mutates reads Marks) returns bool
+	var lost = false
 	for base in placeBases(o, p: p, ms: ms, e: e) 'bases'
 		match base 'base'
-			lent(_, call, _) then addLenderPaths(o, p: p, ms: ms, call: call, paths: paths, reads: reads)
-			own(value, _) then addValuePaths(o, p: p, ms: ms, e: value, paths: paths, reads: reads)
-			held(value, local) then addHeldPaths(o, p: p, ms: ms, e: value, local: local, paths: paths, reads: reads)
+			lent(_, call, _) then lost = addLenderPaths(o, p: p, ms: ms, call: call, paths: paths, reads: reads) or lost
+			own(value, _) then lost = addValuePaths(o, p: p, ms: ms, e: value, paths: paths, reads: reads) or lost
+			held(value, local) then lost = addHeldPaths(o, p: p, ms: ms, e: value, local: local, paths: paths, reads: reads) or lost
 		end 'base'
 	end 'bases'
+	return lost
 end 'addLentPaths'
 
 // addLenderPaths adds what the place a call lends holds (addPathsFrom).
-function addLenderPaths(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, mutates paths AccessPaths, mutates reads Marks)
+function addLenderPaths(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, mutates paths AccessPaths, mutates reads Marks) returns bool
 	let from = lenders(o, p: p, ms: ms, call: call)
 	let info = sharedCall(o, node: call)
-	addPathsFrom(o, p: p, ms: ms, from: from, info: info, result: ownType(o, node: call), paths: paths, reads: reads)
+	return addPathsFrom(o, p: p, ms: ms, from: from, info: info, result: ownType(o, node: call), paths: paths, reads: reads)
 end 'addLenderPaths'
 
 // addPathsFrom adds what a place of the type result that the call of info lends holds, from being its lenders: every place
 // it may lend it from, a view or a cursor among them standing for what it borrows (standsForBorrows), and the default of an
 // argument it leaves out for the locals that hold it.
-function addPathsFrom(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, from CallLenders, info ast.CallInfo, result ast.TypeID, mutates paths AccessPaths, mutates reads Marks)
+function addPathsFrom(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, from CallLenders, info ast.CallInfo, result ast.TypeID, mutates paths AccessPaths, mutates reads Marks) returns bool
+	var lost = false
 	for lender in from 'each'
 		let view = standsForBorrows(o, p: p, ms: ms, info: info, result: result, passed: lender)
 		match lender.lender 'lender'
-			written(value) then addWrittenPaths(o, p: p, ms: ms, e: value, view: view, paths: paths, reads: reads)
+			written(value) then lost = addWrittenPaths(o, p: p, ms: ms, e: value, view: view, paths: paths, reads: reads) or lost
 			omitted(at, place) then addDefaultPaths(o, p: p, ms: ms, site: at, place: place, view: view, paths: paths, reads: reads)
 		end 'lender'
 	end 'each'
+	return lost
 end 'addPathsFrom'
 
 // addWrittenPaths is addPathsFrom of the argument e, which view says stands for what it borrows.
-function addWrittenPaths(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, view bool, mutates paths AccessPaths, mutates reads Marks)
-	if not view 'place'
-		addLentPaths(o, p: p, ms: ms, e: e, paths: paths, reads: reads)
-		return
-	end 'place'
-	addBorrowedPaths(o, p: p, ms: ms, e: e, paths: paths)
+function addWrittenPaths(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, view bool, mutates paths AccessPaths, mutates reads Marks) returns bool
+	if not view then return addLentPaths(o, p: p, ms: ms, e: e, paths: paths, reads: reads)
+	let lost = addBorrowedPaths(o, p: p, ms: ms, e: e, paths: paths)
 	markAdded(paths, reads: reads, read: true)
+	return lost
 end 'addWrittenPaths'
 
 // addValuePaths adds what e, which no call lends, holds: the place it names, or what a value made here that holds a borrow
 // borrows.
-function addValuePaths(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates paths AccessPaths, mutates reads Marks)
+function addValuePaths(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates paths AccessPaths, mutates reads Marks) returns bool
 	let path = pathOf(o, p: p, ms: ms, e: e)
 	if path.isPlace() 'named'
 		paths.push(path)
 		markAdded(paths, reads: reads, read: false)
-		return
+		return false
 	end 'named'
-	if holdsBorrowOf(o, p: p, ms: ms, t: ownType(o, node: e)) 'borrows'
-		addBorrowedPaths(o, p: p, ms: ms, e: e, paths: paths)
-		markAdded(paths, reads: reads, read: true)
-	end 'borrows'
+	if not holdsBorrowOf(o, p: p, ms: ms, t: ownType(o, node: e)) then return false
+	let lost = addBorrowedPaths(o, p: p, ms: ms, e: e, paths: paths)
+	markAdded(paths, reads: reads, read: true)
+	return lost
 end 'addValuePaths'
 
 // addHeldPaths adds what a fallback held in local holds: the local, and what the value in it borrows.
-function addHeldPaths(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, local ast.LocalID, mutates paths AccessPaths, mutates reads Marks)
+function addHeldPaths(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, local ast.LocalID, mutates paths AccessPaths, mutates reads Marks) returns bool
 	paths.push(AccessPath.at(local))
 	markAdded(paths, reads: reads, read: false)
-	addValuePaths(o, p: p, ms: ms, e: e, paths: paths, reads: reads)
+	return addValuePaths(o, p: p, ms: ms, e: e, paths: paths, reads: reads)
 end 'addHeldPaths'
 
 // markAdded marks read in reads for each place added to paths since reads was last brought level with it.

@@ -91,7 +91,8 @@ end 'addUnseenBorrows'
 
 // addNameBorrows adds what the value of e, a name or 'self', borrows.
 function addNameBorrows(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates out OwnBorrows)
-	if ms.tree().kindOf(e) == ast.NodeKind.selfExpr 'self'
+	// 'self' has no entry among the names.
+	if not o.c.typing.names.has(e as Count) 'self'
 		addLocalBorrows(o, local: selfLocalOf(o, p: p, ms: ms), out: out)
 		return
 	end 'self'
@@ -163,7 +164,7 @@ end 'addCallBorrows'
 
 // addAwaitedBorrows adds what the value that the await e gives, or the error it fails with, borrows, where the type of either holds
 // a borrow: what the call its promise started would give. A promise that no async call of this function made borrows what is not
-// known here.
+// known here, which only a caller holds (Unfollowed.callers).
 function addAwaitedBorrows(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, fallback bool, mutates out OwnBorrows, gives CallGift = CallGift.result)
 	if gives == CallGift.result and not holdsBorrowOf(o, p: p, ms: ms, t: ownType(o, node: e)) then return
 	let promise = ast.throughPlace(ms.tree(), typing: o.c.typing, e: ast.awaitExprE(ms.tree(), id: e))
@@ -172,15 +173,20 @@ function addAwaitedBorrows(mutates o Ownership, p ast.Project, mutates ms ast.Mo
 		addCallBorrows(o, p: p, ms: ms, e: call, fallback: fallback, out: out, gives: gives)
 		return
 	end 'started'
-	if ms.tree().kindOf(promise) == ast.NodeKind.nameExpr and ownName(o, node: promise).kind == ast.NameKind.nameLocal 'named'
-		var slot as Count
-		if o.promised.find(ownName(o, node: promise).local as Count, slot: slot) 'bound'
-			out.addAll(o.promised.valueAt(slot))
-			return
-		end 'bound'
-	end 'named'
-	out.unfollow()
+	match consumes promisedOutcome(o, ms: ms, promise: promise) 'outcome'
+		some(bound) then out.addAll(bound)
+		none then out.markUnfollowed(Unfollowed.callers)
+	end 'outcome'
 end 'addAwaitedBorrows'
+
+// promisedOutcome is what the outcome of the coroutine borrows whose promise is the local that promise names, as its
+// declaration recorded it (bindPromised), and none where promise names no such local.
+function promisedOutcome(o Ownership, ms ast.ModuleState, promise ast.NodeID) returns Option with OwnBorrows
+	if not ast.isNameRead(ms.tree(), typing: o.c.typing, e: promise) then return Option.none
+	let name = ownName(o, node: promise)
+	if name.kind != ast.NameKind.nameLocal then return Option.none
+	return o.promised.copied(name.local as Count)
+end 'promisedOutcome'
 
 function addLenderBorrows(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, from CallLender, fallback bool, mutates out OwnBorrows)
 	match from.lender 'lender'
@@ -345,41 +351,53 @@ end 'addArgumentBorrows'
 // addPlaceBorrows adds what a value that may point into the place borrows: each place that it is or is lent from (lentPaths), and
 // the temporaries it lies in. What no path names and is no temporary lies in the data, which lasts the whole run.
 function addPlaceBorrows(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, place ast.NodeID, fallback bool, mutates out OwnBorrows)
-	for path in lentPaths(o, p: p, ms: ms, e: place) 'lent'
+	var paths = AccessPaths.create(0)
+	var reads = Marks.create(0)
+	if addLentPaths(o, p: p, ms: ms, e: place, paths: paths, reads: reads) then out.unfollow()
+	for path in paths 'lent'
 		out.add(o.c.typing.localAt(path.root as Count).name, path: path.clone(), changes: false)
 	end 'lent'
 	if out.lasting or not temporaryIn(o, p: p, ms: ms, e: place, fallback: fallback).isSome() then return
 	out.untracked = true
-	if liesUnfollowed(o, p: p, ms: ms, e: place) then out.unfollow()
+	out.markUnfollowed(liesUnfollowed(o, p: p, ms: ms, e: place))
 end 'addPlaceBorrows'
 
-// liesUnfollowed is whether e, which lies in a value that ends with the statement, may lie in what such a value borrows that the
-// pass cannot follow (OwnBorrows.unfollowed), through the calls that lend it.
-function liesUnfollowed(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID) returns bool
+// addEveryLentPath is addLentPaths for a rule that takes the places for all that e borrows, which refuses e where they may
+// not be.
+function addEveryLentPath(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates paths AccessPaths, mutates reads Marks)
+	if addLentPaths(o, p: p, ms: ms, e: e, paths: paths, reads: reads) 'lost'
+		fail(o, p: p, site: offsetOfOwn(o, p: p, ms: ms, node: e), code: diag.errBorrowEscapes, msg: "this value holds a borrow that the compiler cannot follow here; bind what it borrows to a variable first, and make the value from that variable")
+	end 'lost'
+end 'addEveryLentPath'
+
+// liesUnfollowed is what e, which lies in a value that ends with the statement, may lie in of what such a value borrows that
+// the pass cannot follow (OwnBorrows.unfollowed), through the calls that lend it.
+function liesUnfollowed(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID) returns Unfollowed
+	var found = Unfollowed.nothing
 	for base in placeBases(o, p: p, ms: ms, e: e) 'bases'
-		let found = match base 'base'
+		found = found.joined(match base 'base'
 			lent(_, call, _) gives lentUnfollowed(o, p: p, ms: ms, call: call)
 			own(value, _) gives borrowsUnfollowed(o, p: p, ms: ms, e: value)
 			held(value, _) gives borrowsUnfollowed(o, p: p, ms: ms, e: value)
-		end 'base'
-		if found then return true
+		end 'base')
 	end 'bases'
-	return false
+	return found
 end 'liesUnfollowed'
 
-function lentUnfollowed(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID) returns bool
+function lentUnfollowed(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID) returns Unfollowed
+	var found = Unfollowed.nothing
 	for lender in lenders(o, p: p, ms: ms, call: call) 'lenders'
-		let found = match lender.lender 'lender'
+		found = found.joined(match lender.lender 'lender'
 			written(value) gives liesUnfollowed(o, p: p, ms: ms, e: value)
-			omitted(_, _) gives false
-		end 'lender'
-		if found then return true
+			omitted(_, _) gives Unfollowed.nothing
+		end 'lender')
 	end 'lenders'
-	return false
+	return found
 end 'lentUnfollowed'
 
-function borrowsUnfollowed(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID) returns bool
-	return holdsBorrowOf(o, p: p, ms: ms, t: ownType(o, node: e)) and valueBorrows(o, p: p, ms: ms, e: e, fallback: false).unfollowed
+function borrowsUnfollowed(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID) returns Unfollowed
+	if not holdsBorrowOf(o, p: p, ms: ms, t: ownType(o, node: e)) then return Unfollowed.nothing
+	return valueBorrows(o, p: p, ms: ms, e: e, fallback: false).unfollowed
 end 'borrowsUnfollowed'
 
 // addCarriedBorrows adds what the value of e borrows, where its type holds a borrow, and is whether what is made from e
@@ -431,8 +449,7 @@ function addMatchBorrows(mutates o Ownership, p ast.Project, mutates ms ast.Modu
 			end 'carried'
 			out.inherit(local)
 		end 'inherits'
-		out.untracked = out.untracked or given.untracked
-		out.unfollowed = out.unfollowed or given.unfollowed
+		out.carryMarks(given)
 	end 'arms'
 end 'addMatchBorrows'
 
@@ -648,7 +665,10 @@ end 'requireStoredBorrows'
 function storedRoots(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, typed ast.NodeID, target ast.NodeID) returns ast.LocalIDList
 	var out = ast.LocalIDList.create(0)
 	if not holdsBorrowOf(o, p: p, ms: ms, t: ownType(o, node: typed)) then return out
-	for path in lentPaths(o, p: p, ms: ms, e: target) 'paths'
+	var paths = AccessPaths.create(0)
+	var reads = Marks.create(0)
+	addEveryLentPath(o, p: p, ms: ms, e: target, paths: paths, reads: reads)
+	for path in paths 'paths'
 		if not out.contains(path.root) then out.push(path.root)
 	end 'paths'
 	return out
@@ -882,8 +902,7 @@ end 'StandingBorrows'
 // what it stands for (standsFor), a place it borrows and what it carries alike.
 function standingBorrows(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, b OwnBorrows, from diag.U32, s OwnState) returns StandingBorrows
 	var out = OwnBorrows.new()
-	out.untracked = b.untracked
-	out.unfollowed = b.unfollowed
+	out.carryMarks(b)
 	var places = b.roots.clone()
 	var carried = b.inherits.clone()
 	var placesMet = ast.LocalIDList.create(0)
@@ -905,8 +924,7 @@ function standingBorrows(mutates o Ownership, p ast.Project, mutates ms ast.Modu
 			let source = stands.unwrap()
 			places.append(source.roots.clone())
 			carried.append(source.inherits.clone())
-			out.untracked = out.untracked or source.untracked
-			out.unfollowed = out.unfollowed or source.unfollowed
+			out.carryMarks(source)
 		end 'other' else if place 'borrowed'
 			out.add(o.c.typing.localAt(local as Count).name, path: AccessPath.at(local), changes: false)
 		end 'borrowed' else 'carries'

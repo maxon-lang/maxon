@@ -9064,3 +9064,111 @@ end 'main'
 ```maxoncstderr
 error E3186: specs/borrow-liveness/error.a-converting-cast-of-a-tuple-passes-on-what-it-borrows.maxon:21:2: 'values' is borrowed by 'wide', which holds a borrow of it until its scope ends, so 'values' cannot be changed or moved here; change it after that scope, or end the borrowing value in a block of its own
 ```
+
+<!-- test: error.a-let-of-a-view-that-any-form-chooses-holds-the-arrays-it-may-see -->
+A `let` of a conditional, a match, a cast or a `try` of views holds every array that the view may see until its scope ends.
+```maxon
+typealias Integer = int(i64.min to i64.max)
+typealias Ints = Array with Integer
+typealias IntView = ArrayView with Integer
+
+function first(from Ints) returns IntView
+	return try from.slice(0, endIndex: 2) otherwise panic("short")
+end 'first'
+
+function pick(from Ints) returns IntView throws ArrayError
+	return try from.slice(0, endIndex: 2)
+end 'pick'
+
+function byConditional(mutates xs Ints, ys Ints, c bool)
+	let held = first(xs) if c else first(ys)
+	xs.push(9)
+	print("{held.count()}")
+end 'byConditional'
+
+function byMatch(mutates xs Ints, ys Ints, c bool)
+	let held = match c 'm'
+		true gives first(xs)
+		false gives first(ys)
+	end 'm'
+	xs.push(9)
+	print("{held.count()}")
+end 'byMatch'
+
+function byCast(mutates xs Ints, ys Ints, c bool)
+	let held = (first(xs) if c else first(ys)) as IntView
+	xs.push(9)
+	print("{held.count()}")
+end 'byCast'
+
+function byTry(mutates xs Ints, ys Ints)
+	let held = try pick(xs) otherwise first(ys)
+	xs.push(9)
+	print("{held.count()}")
+end 'byTry'
+
+function main() returns ExitCode
+	var xs = Ints from [1, 2, 3]
+	let ys = Ints from [4, 5]
+	byConditional(xs, ys: ys, c: true)
+	byMatch(xs, ys: ys, c: true)
+	byCast(xs, ys: ys, c: true)
+	byTry(xs, ys: ys)
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3186: specs/borrow-liveness/error.a-let-of-a-view-that-any-form-chooses-holds-the-arrays-it-may-see.maxon:16:2: 'xs' is borrowed by 'held', which holds a borrow of it until its scope ends, so 'xs' cannot be changed or moved here; change it after that scope, or end the borrowing value in a block of its own
+error E3186: specs/borrow-liveness/error.a-let-of-a-view-that-any-form-chooses-holds-the-arrays-it-may-see.maxon:25:2: 'xs' is borrowed by 'held', which holds a borrow of it until its scope ends, so 'xs' cannot be changed or moved here; change it after that scope, or end the borrowing value in a block of its own
+error E3186: specs/borrow-liveness/error.a-let-of-a-view-that-any-form-chooses-holds-the-arrays-it-may-see.maxon:31:2: 'xs' is borrowed by 'held', which holds a borrow of it until its scope ends, so 'xs' cannot be changed or moved here; change it after that scope, or end the borrowing value in a block of its own
+error E3186: specs/borrow-liveness/error.a-let-of-a-view-that-any-form-chooses-holds-the-arrays-it-may-see.maxon:37:2: 'xs' is borrowed by 'held', which holds a borrow of it until its scope ends, so 'xs' cannot be changed or moved here; change it after that scope, or end the borrowing value in a block of its own
+```
+
+<!-- test: a-view-that-any-form-chooses-of-parameters-is-returned -->
+A conditional, a match, a cast and a `try` of views that the caller lent are each returned.
+```maxon
+typealias Integer = int(i64.min to i64.max)
+typealias Ints = Array with Integer
+typealias IntView = ArrayView with Integer
+
+enum Missing implements Error
+	gone
+end 'Missing'
+
+function pick(v IntView) returns IntView throws Missing
+	if v.count() == 0 then throw Missing.gone
+	return v
+end 'pick'
+
+function byConditional(va IntView, vb IntView, c bool) returns IntView
+	return va if c else vb
+end 'byConditional'
+
+function byMatch(va IntView, vb IntView, c bool) returns IntView
+	return match c 'm'
+		true gives va
+		false gives vb
+	end 'm'
+end 'byMatch'
+
+function byCast(va IntView, vb IntView, c bool) returns IntView
+	return (va if c else vb) as IntView
+end 'byCast'
+
+function byTry(va IntView, vb IntView) returns IntView
+	return try pick(va) otherwise vb
+end 'byTry'
+
+function main() returns ExitCode
+	let xs = Ints from [1, 2, 3]
+	let ys = Ints from [4, 5]
+	let va = try xs.slice(0, endIndex: 3) otherwise panic("short")
+	let vb = try ys.slice(0, endIndex: 2) otherwise panic("short")
+	print("{byConditional(va, vb: vb, c: true).count()} {byMatch(va, vb: vb, c: false).count()} ")
+	print("{byCast(va, vb: vb, c: true).count()} {byTry(va, vb: vb).count()}")
+	return 0
+end 'main'
+```
+```stdout
+3 2 3 3
+```

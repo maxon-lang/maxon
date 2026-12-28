@@ -3682,7 +3682,7 @@ end 'constIntCastFits'
 // (docs/SUBSET.md, "Interface values", "Getting the value back"). It is noLocal for any other cast.
 export function recoveredLocal(tt TypeSlot, reads TypeTable, tree Tree, typing Typing, e NodeID) returns LocalID
 	let operand = through(tree, e: castExprE(tree, id: e))
-	if tree.kindOf(operand) != NodeKind.nameExpr then return noLocal
+	if not isNameRead(tree, typing: typing, e: operand) then return noLocal
 	if not castForm(tt, reads: reads, src: nodeType(typing, node: operand), target: nodeType(typing, node: e)).canFail() then return noLocal
 	let name = typing.names.expect(operand as Count, what: "name")
 	if name.kind != NameKind.nameLocal or name.refit != 0 or typing.localAt(name.local as Count).isCapture then return noLocal
@@ -5191,19 +5191,33 @@ end 'isNameRead'
 // and so borrows it, as opposed to making a new value. typing is the module's, as far as the check has typed it.
 export function isStorage(tree Tree, typing Typing, node NodeID) returns bool
 	let e = throughPlace(tree, typing: typing, e: node)
-	let k = tree.kindOf(e)
-	if isNameRead(tree, typing: typing, e: e) 'name'
-		let name = typing.names.expect(e as Count, what: "name")
-		return (name.kind == NameKind.nameLocal and name.refit == 0) or name.kind == NameKind.nameSelfField
-	end 'name'
-	if k == NodeKind.selfExpr then return true
-	if k == NodeKind.memberExpr 'member'
+	return match valueSource(tree, typing: typing, e: e) 'source'
+		named gives namesStorage(typing, e: e)
 		// A view of a value (`xs.managed`) is the value itself, so it is storage where the value is.
-		let kind = typing.members.expect(e as Count, what: "member").kind
-		return kind == MemberKind.memberField or (kind == MemberKind.memberView and isStorage(tree, typing: typing, node: memberExprObj(tree, id: e)))
-	end 'member'
-	return lendingCall(tree, typing: typing, e: e) != 0 or isLentTry(typing, e: e)
+		view gives isStorage(tree, typing: typing, node: memberExprObj(tree, id: e))
+		part gives typing.members.expect(e as Count, what: "member").kind == MemberKind.memberField
+		called or
+		awaited gives lendingCall(tree, typing: typing, e: e) != 0
+		tried gives isLentTry(typing, e: e)
+		samePlace or
+		converted or
+		chosen or
+		matched or
+		parts or
+		closure or
+		started or
+		computed or
+		constant or
+		never gives false
+	end 'source'
 end 'isStorage'
+
+// namesStorage is isStorage of a name, or of 'self', which has no entry among the names.
+function namesStorage(typing Typing, e NodeID) returns bool
+	if not typing.names.has(e as Count) then return true
+	let name = typing.names.expect(e as Count, what: "name")
+	return (name.kind == NameKind.nameLocal and name.refit == 0) or name.kind == NameKind.nameSelfField
+end 'namesStorage'
 
 // rebrandsPlace is whether e is a cast that re-brands its operand, or a call of a built-in that gives its argument seen as another
 // type (__Builtins.boxesAsWords, boxComparatorAsWords), either marked in Typing.rebrands: the place or value of the operand under
@@ -5224,8 +5238,25 @@ end 'rebrandedOperand'
 // or the argument that a built-in gives seen as another type (rebrandsPlace); none for any other e. Every walk that follows a
 // value to where it was made asks it, or valueSource, so that no form of e hides what the value borrows.
 export function givesAnother(tree Tree, typing Typing, e NodeID) returns Option with NodeID
-	if tree.kindOf(e) != NodeKind.castExpr and not rebrandsPlace(tree, typing: typing, e: e) then return Option.none
-	return Option.some(rebrandedOperand(tree, e: e))
+	return match valueSource(tree, typing: typing, e: e) 'source'
+		converted gives Option.some(passedOperand(tree, e: e))
+		// Of this class a re-brand gives another type's value, and a try that gives no value of its own does not.
+		samePlace gives Option.some(rebrandedOperand(tree, e: e)) if rebrandsPlace(tree, typing: typing, e: e) else Option.none
+		view or
+		chosen or
+		matched or
+		tried or
+		named or
+		part or
+		called or
+		awaited or
+		parts or
+		closure or
+		started or
+		computed or
+		constant or
+		never gives Option.none
+	end 'source'
 end 'givesAnother'
 
 // throughPlace is the expression whose place or value e is: e itself, or what the transparent tries (through) and the casts
@@ -5238,13 +5269,38 @@ export function throughPlace(tree Tree, typing Typing, e NodeID) returns NodeID
 	return cur
 end 'throughPlace'
 
-// givenBy is the expression whose value e gives on to what takes it: throughPlace, and through the views of a value
-// (`xs.managed`), which are the value. It is what the ownership pass marks consumed where e is taken (check.consume).
+// givenStep is the expression whose value e gives on as it is to what takes it: what a transparent try covers, what a cast
+// or a built-in call re-brands, or what a view (`xs.managed`) views; 0 where e gives no other's value.
+export function givenStep(tree Tree, typing Typing, e NodeID) returns NodeID
+	return match valueSource(tree, typing: typing, e: e) 'source'
+		samePlace gives passedOperand(tree, e: e)
+		view gives memberExprObj(tree, id: e)
+		converted or
+		chosen or
+		matched or
+		tried or
+		named or
+		part or
+		called or
+		awaited or
+		parts or
+		closure or
+		started or
+		computed or
+		constant or
+		never gives 0 as NodeID
+	end 'source'
+end 'givenStep'
+
+// givenBy is the expression whose value e gives on to what takes it, through every step of givenStep. It is what the
+// ownership pass marks consumed where e is taken (check.consume).
 export function givenBy(tree Tree, typing Typing, e NodeID) returns NodeID
-	var cur = throughPlace(tree, typing: typing, e: e)
-	while tree.kindOf(cur) == NodeKind.memberExpr and typing.members.has(cur as Count) and typing.members.expect(cur as Count, what: "member").kind == MemberKind.memberView 'views'
-		cur = throughPlace(tree, typing: typing, e: memberExprObj(tree, id: cur))
-	end 'views'
+	var cur = e
+	var next = givenStep(tree, typing: typing, e: cur)
+	while next != 0 'steps'
+		cur = next
+		next = givenStep(tree, typing: typing, e: cur)
+	end 'steps'
 	return cur
 end 'givenBy'
 
@@ -5265,13 +5321,29 @@ end 'ReturnedForm'
 // ask it.
 export function returnedForm(tree Tree, typing Typing, e NodeID) returns ReturnedForm
 	let at = throughPlace(tree, typing: typing, e: e)
-	let k = tree.kindOf(at)
-	if k == NodeKind.panicExpr then return ReturnedForm.never
-	if k != NodeKind.condExpr and k != NodeKind.matchExpr then return ReturnedForm.value
+	let source = valueSource(tree, typing: typing, e: at)
+	match source 'source'
+		never then return ReturnedForm.never
+		chosen or
+		matched then break
+		samePlace or
+		view or
+		converted or
+		tried or
+		named or
+		part or
+		called or
+		awaited or
+		parts or
+		closure or
+		started or
+		computed or
+		constant then return ReturnedForm.value
+	end 'source'
 	// What e is converted to where it stands is a value made there, whichever branch it comes from.
 	if typing.boxes.has(e as Count) or typing.ownerHandles.has(e as Count) or typing.rawReads.has(e as Count) or typing.returnedNumbers.has(e as Count) then return ReturnedForm.value
-	if e != at then return ReturnedForm.tried(tryExprE(tree, id: e)) if tree.kindOf(e) == NodeKind.tryExpr else ReturnedForm.rebranded(rebrandedOperand(tree, e: e))
-	return ReturnedForm.conditional if k == NodeKind.condExpr else ReturnedForm.matched(matchExprMatch(tree, id: e))
+	if e != at then return ReturnedForm.rebranded(rebrandedOperand(tree, e: e)) if rebrandsPlace(tree, typing: typing, e: e) else ReturnedForm.tried(tryExprE(tree, id: e))
+	return ReturnedForm.conditional if source == ValueSource.chosen else ReturnedForm.matched(matchExprMatch(tree, id: e))
 end 'returnedForm'
 
 // ReturnedValue is a value that a return may give, and the node whose type it is returned as: its own, or the outermost cast
@@ -5386,12 +5458,31 @@ end 'placeLocal'
 // place its callee borrows from the arguments, as a get gives an element of its collection, and for an await the call that the
 // coroutine it awaits makes (awaitedLend). Every rule of a borrowed result asks it, so an await is held to what its call is.
 export function lendingCall(tree Tree, typing Typing, e NodeID) returns NodeID
-	let k = tree.kindOf(e)
-	if k == NodeKind.awaitExpr then return awaitedLend(typing, at: e)
-	if k != NodeKind.callExpr then return 0 as NodeID
+	return match valueSource(tree, typing: typing, e: e) 'source'
+		called gives borrowedCall(typing, e: e)
+		awaited gives awaitedLend(typing, at: e)
+		samePlace or
+		view or
+		converted or
+		chosen or
+		matched or
+		tried or
+		named or
+		part or
+		parts or
+		closure or
+		started or
+		computed or
+		constant or
+		never gives 0 as NodeID
+	end 'source'
+end 'lendingCall'
+
+// borrowedCall is lendingCall of the call e.
+function borrowedCall(typing Typing, e NodeID) returns NodeID
 	let call = try typing.calls.get(e as Count) otherwise return 0 as NodeID
 	return e if call.result == ResultConv.resultBorrowed else 0 as NodeID
-end 'lendingCall'
+end 'borrowedCall'
 
 // awaitGivesPlace is whether an await of a call that lends a place of the type t gives the place: a managed value's or a view's,
 // which is no managed value. A scalar's is read as a value.

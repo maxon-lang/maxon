@@ -962,6 +962,20 @@ end 'HeldPlace'
 
 typealias HeldPlaces = Array with HeldPlace
 
+// Unfollowed is what a value borrows that the pass cannot follow, besides temporaries of the statement: nothing; only what a
+// caller of the function holds, as what an await gives of a promise that no async call of the function made, which lends
+// nothing of the function's, since a promise that borrows of it is not passed on (E3212); or what may be the function's own.
+enum Unfollowed
+	nothing
+	callers
+	anything
+
+	// joined is what a value borrows that borrows both.
+	function joined(other Unfollowed) returns Unfollowed
+		return other if other.ordinal > self.ordinal else self
+	end 'joined'
+end 'Unfollowed'
+
 // OwnBorrows is what a value borrows, which it may not outlive: for the function values that it is or, for a tuple, holds
 // (lentBorrows), the places their closures reach of the variables they captured as borrows, or, for a borrowed one of unknown
 // origin, the parameter or the capture it is (param or capture), which is assumed to hold borrows of its own; and for a value
@@ -981,17 +995,17 @@ type OwnBorrows
 	// once, or a chain of such values would hold twice as many at each.
 	var places as HeldPlaces
 	// inherits are the parameters and bindings whose values it carries what they borrow, which is not known here;
-	// untracked is whether it borrows what cannot be followed, a temporary among it, and unfollowed whether it borrows
-	// anything of that but temporaries of the statement.
+	// untracked is whether it borrows what cannot be followed, a temporary among it, and unfollowed what it borrows of that
+	// besides temporaries of the statement.
 	var inherits as ast.LocalIDList
 	var untracked as bool
-	var unfollowed as bool
+	var unfollowed as Unfollowed
 	// lasting is whether a temporary of the statement outlives the use these are gathered for, as one in the source of a
 	// for outlives the walk.
 	var lasting as bool
 
 	static function new() returns OwnBorrows
-		return OwnBorrows{name: "", mutableName: "", param: ast.noLocal, capture: ast.noLocal, lentBy: 0 as ast.NodeID, closure: 0 as ast.NodeID, roots: ast.LocalIDList.create(0), places: HeldPlaces.create(0), inherits: ast.LocalIDList.create(0), untracked: false, unfollowed: false, lasting: false}
+		return OwnBorrows{name: "", mutableName: "", param: ast.noLocal, capture: ast.noLocal, lentBy: 0 as ast.NodeID, closure: 0 as ast.NodeID, roots: ast.LocalIDList.create(0), places: HeldPlaces.create(0), inherits: ast.LocalIDList.create(0), untracked: false, unfollowed: Unfollowed.nothing, lasting: false}
 	end 'new'
 
 	function any() returns bool
@@ -1043,14 +1057,25 @@ type OwnBorrows
 		for local in other.inherits 'inherits'
 			self.inherit(local)
 		end 'inherits'
-		untracked = untracked or other.untracked
-		unfollowed = unfollowed or other.unfollowed
+		self.carryMarks(other)
 	end 'addAll'
 
-	// unfollow records that the value borrows what the pass cannot follow.
-	function unfollow(mutates self)
+	// carryMarks records that the value borrows what other borrows that cannot be followed.
+	function carryMarks(mutates self, other OwnBorrows)
+		untracked = untracked or other.untracked
+		unfollowed = unfollowed.joined(other.unfollowed)
+	end 'carryMarks'
+
+	// markUnfollowed records that the value borrows what the pass cannot follow, which what says.
+	function markUnfollowed(mutates self, what Unfollowed)
+		if what == Unfollowed.nothing then return
 		untracked = true
-		unfollowed = true
+		unfollowed = unfollowed.joined(what)
+	end 'markUnfollowed'
+
+	// unfollow records that the value borrows what the pass cannot follow, which may be the function's own.
+	function unfollow(mutates self)
+		self.markUnfollowed(Unfollowed.anything)
 	end 'unfollow'
 
 	function placeAt(at Count) returns borrowed HeldPlace
@@ -2010,37 +2035,60 @@ end 'endingOf'
 function holdsNothingToEnd(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID) returns bool
 	if e == 0 then return false
 	let value = ast.through(ms.tree(), e: e)
-	let k = ms.tree().kindOf(value)
-	if k == ast.NodeKind.panicExpr then return true
-	if k == ast.NodeKind.castExpr then return holdsNothingToEnd(o, p: p, ms: ms, e: ast.castExprE(ms.tree(), id: value))
-	if k == ast.NodeKind.condExpr or k == ast.NodeKind.matchExpr 'branching'
-		for branch in ast.branchValues(ms.tree(), e: value) 'branches'
-			if not holdsNothingToEnd(o, p: p, ms: ms, e: branch) then return false
-		end 'branches'
-		return true
-	end 'branching'
-	let isCall = k == ast.NodeKind.callExpr
-	let isLiteral = k == ast.NodeKind.structLitExpr or k == ast.NodeKind.tupleExpr
-	if not isCall and not isLiteral and k != ast.NodeKind.memberExpr then return false
-	let t = ownType(o, node: value)
-	// A type's own destructor ends each of its values, and a type that nests without end has no drop routine.
-	if ast.hasDestructor(ms.types, reads: p.types, t: t) or droppableLack(o, p: p, ms: ms, t: t).nests() then return false
-	if isLiteral 'fields'
-		for (i, part) in partsOf(o, literal: value).enumerated() 'each'
+	return match ast.valueSource(ms.tree(), typing: o.c.typing, e: value) 'source'
+		never gives true
+		samePlace or
+		converted gives holdsNothingToEnd(o, p: p, ms: ms, e: ast.passedOperand(ms.tree(), e: value))
+		chosen or
+		matched gives branchesHoldNothingToEnd(o, p: p, ms: ms, e: value)
+		parts gives partsHoldNothingToEnd(o, p: p, ms: ms, e: value)
+		// Of the constants only a union's case is a member, and it has no payload.
+		constant gives o.c.typing.members.has(value as Count) and dropsByParts(o, p: p, ms: ms, e: value)
+		view or
+		named or
+		part or
+		tried or
+		called or
+		awaited or
+		closure or
+		started or
+		computed gives false
+	end 'source'
+end 'holdsNothingToEnd'
+
+function branchesHoldNothingToEnd(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID) returns bool
+	for branch in ast.branchValues(ms.tree(), e: e) 'branches'
+		if not holdsNothingToEnd(o, p: p, ms: ms, e: branch) then return false
+	end 'branches'
+	return true
+end 'branchesHoldNothingToEnd'
+
+// dropsByParts is whether the drop of the value e is that of its parts: its type has no destructor of its own, which ends
+// each of its values, and does not nest without end, which has no drop routine.
+function dropsByParts(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID) returns bool
+	let t = ownType(o, node: e)
+	return not ast.hasDestructor(ms.types, reads: p.types, t: t) and not droppableLack(o, p: p, ms: ms, t: t).nests()
+end 'dropsByParts'
+
+// partsHoldNothingToEnd is holdsNothingToEnd of e, a record or a tuple literal or a union's case made with its payload, by
+// what it writes.
+function partsHoldNothingToEnd(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID) returns bool
+	if not dropsByParts(o, p: p, ms: ms, e: e) then return false
+	let t = ownType(o, node: e)
+	if o.c.typing.structLits.has(e as Count) 'fields'
+		for (i, part) in partsOf(o, literal: e).enumerated() 'each'
 			let slot = ast.fieldType(ms.types, reads: p.types, owner: t, index: i as Count)
 			if not slotHoldsNothingToEnd(o, p: p, ms: ms, part: part, slot: slot) then return false
 		end 'each'
 		return true
 	end 'fields'
-	if not isCall then return ownMember(o, node: value).kind == ast.MemberKind.memberUnionCase
-	let call = sharedCall(o, node: value)
-	if call.kind != ast.CallKind.callUnionCtor then return false
+	let call = sharedCall(o, node: e)
 	for (i, part) in call.ordered.enumerated() 'payload'
 		let slot = ast.payloadType(ms.types, reads: p.types, owner: t, caseIndex: call.unionCase, index: i as Count)
 		if not slotHoldsNothingToEnd(o, p: p, ms: ms, part: part, slot: slot) then return false
 	end 'payload'
 	return true
-end 'holdsNothingToEnd'
+end 'partsHoldNothingToEnd'
 
 // slotHoldsNothingToEnd is holdsNothingToEnd of the field or payload of the type slot that part fills.
 function slotHoldsNothingToEnd(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, part ast.NodeID, slot ast.TypeID) returns bool
@@ -2384,7 +2432,7 @@ function copySource(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSta
 		return copySource(o, p: p, ms: ms, e: receiver)
 	end 'lent'
 	let path = pathOf(o, p: p, ms: ms, e: e)
-	if not path.isPlace() or path.crossesFrozen() or isLentConstant(ms.tree(), l: o.c.typing.localAt(path.root as Count)) then return CopySource.unseen
+	if not path.isPlace() or path.crossesFrozen() or isLentConstant(ms.tree(), typing: o.c.typing, l: o.c.typing.localAt(path.root as Count)) then return CopySource.unseen
 	return CopySource.place
 end 'copySource'
 

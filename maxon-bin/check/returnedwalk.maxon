@@ -28,7 +28,7 @@ function followReturned(mutates o Ownership, p ast.Project, mutates ms ast.Modul
 end 'followReturned'
 
 function followReturnedValue(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates walk ReturnedWalk)
-	if ms.tree().kindOf(e) != ast.NodeKind.tupleExpr 'place'
+	if not writesTuple(o, p: p, ms: ms, e: e) 'place'
 		followPlace(o, p: p, ms: ms, e: e, walk: walk)
 		return
 	end 'place'
@@ -36,6 +36,11 @@ function followReturnedValue(mutates o Ownership, p ast.Project, mutates ms ast.
 		followItem(o, p: p, ms: ms, e: item, walk: walk)
 	end 'items'
 end 'followReturnedValue'
+
+// writesTuple is whether e is a tuple literal: of the values made of their parts, the one of a tuple's type.
+function writesTuple(o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns bool
+	return ast.valueSource(ms.tree(), typing: o.c.typing, e: e) == ast.ValueSource.parts and ast.isTupleType(ms.types, reads: p.types, t: ownType(o, node: e))
+end 'writesTuple'
 
 // partsOf are the parts of the record or tuple literal, 0 for a field that it leaves to its default.
 function partsOf(o Ownership, literal ast.NodeID) returns ast.NodeIDList
@@ -395,14 +400,11 @@ function followAwaited(mutates o Ownership, p ast.Project, mutates ms ast.Module
 		followMadeByCall(o, p: p, ms: ms, e: call, site: site, walk: walk)
 		return
 	end 'started'
-	if walk.judges and ms.tree().kindOf(promise) == ast.NodeKind.nameExpr and ownName(o, node: promise).kind == ast.NameKind.nameLocal 'named'
-		var slot as Count
-		if o.promised.find(ownName(o, node: promise).local as Count, slot: slot) 'bound'
-			let lent = o.promised.valueAt(slot).clone()
-			followFound(o, p: p, ms: ms, e: e, found: lent, site: site, walk: walk)
-			return
-		end 'bound'
-	end 'named'
+	let outcome = promisedOutcome(o, ms: ms, promise: promise)
+	if walk.judges and outcome.isSome() 'bound'
+		followFound(o, p: p, ms: ms, e: e, found: outcome.unwrap(), site: site, walk: walk)
+		return
+	end 'bound'
 	walk.found.apart = true
 	meetMadeValue(o, p: p, site: site, fallback: false, walk: walk)
 end 'followAwaited'

@@ -7588,3 +7588,53 @@ end 'main'
 ```exitcode
 5
 ```
+
+<!-- test: error.a-function-value-that-any-form-chooses-of-borrowed-parameters-is-not-returned -->
+A conditional, a match, a cast and a `try` of borrowed function values may each give one of them, so none is returned.
+```maxon
+typealias Integer = int(i64.min to i64.max)
+typealias Read = function() returns Integer
+
+enum Missing implements Error
+	gone
+end 'Missing'
+
+function seven() returns Integer
+	return 7
+end 'seven'
+
+function pick(f Read) returns Read throws Missing
+	throw Missing.gone
+end 'pick'
+
+function byConditional(f Read, g Read, c bool) returns Read
+	return f if c else g
+end 'byConditional'
+
+function byMatch(f Read, g Read, c bool) returns Read
+	return match c 'm'
+		true gives f
+		false gives g
+	end 'm'
+end 'byMatch'
+
+function byCast(f Read, g Read, c bool) returns Read
+	return (f if c else g) as Read
+end 'byCast'
+
+function byTry(f Read, g Read) returns Read
+	return try pick(f) otherwise g
+end 'byTry'
+
+function main() returns ExitCode
+	print("{byConditional(seven, g: seven, c: true)()} {byMatch(seven, g: seven, c: true)()}")
+	print("{byCast(seven, g: seven, c: true)()} {byTry(seven, g: seven)()}")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3925: specs/first-class-functions/error.a-function-value-that-any-form-chooses-of-borrowed-parameters-is-not-returned.maxon:18:11: 'f if c else g' may be 'f', a borrowed function value, which may hold borrows of its caller's values, so it cannot be moved into the return value; take the parameter with 'consumes f' to own it, or use it only within this call
+error E3925: specs/first-class-functions/error.a-function-value-that-any-form-chooses-of-borrowed-parameters-is-not-returned.maxon:22:9: the function value may be 'f', a borrowed function value, which may hold borrows of its caller's values, so it cannot be moved into the return value; take the parameter with 'consumes f' to own it, or use it only within this call
+error E3925: specs/first-class-functions/error.a-function-value-that-any-form-chooses-of-borrowed-parameters-is-not-returned.maxon:29:25: '(f if c else g) as Read' may be 'f', a borrowed function value, which may hold borrows of its caller's values, so it cannot be moved into the return value; take the parameter with 'consumes f' to own it, or use it only within this call
+error E3925: specs/first-class-functions/error.a-function-value-that-any-form-chooses-of-borrowed-parameters-is-not-returned.maxon:33:9: 'try pick(f) otherwise g' may be 'g', a borrowed function value, which may hold borrows of its caller's values, so it cannot be moved into the return value; take the parameter with 'consumes g' to own it, or use it only within this call
+```

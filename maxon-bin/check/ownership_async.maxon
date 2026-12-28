@@ -286,21 +286,46 @@ end 'liesInFrameWords'
 // included. A function that lends by address leaves its area as it is, and a built-in lends an element where it lies.
 function liesInCallArea(o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns bool
 	let n = placeThrough(o, ms: ms, e: e)
-	if isLentTryOwn(o, ms: ms, e: n) 'lentTry'
-		for tried in triedValues(o, p: p, ms: ms, e: n) 'tried'
-			if liesInCallArea(o, p: p, ms: ms, e: tried) then return true
-		end 'tried'
-		return false
-	end 'lentTry'
-	if ms.tree().kindOf(n) == ast.NodeKind.memberExpr and isPlaceMember(ownMember(o, node: n).kind) 'item'
-		let holder = ast.memberExprObj(ms.tree(), id: n)
-		return ast.isTupleType(ms.types, reads: p.types, t: ownType(o, node: holder)) and liesInCallArea(o, p: p, ms: ms, e: holder)
-	end 'item'
-	let call = ast.lendingCall(ms.tree(), typing: o.c.typing, e: n)
+	return match ast.valueSource(ms.tree(), typing: o.c.typing, e: n) 'source'
+		view or
+		part gives liesInHoldersArea(o, p: p, ms: ms, e: n)
+		tried gives isLentTryOwn(o, ms: ms, e: n) and anyTriedLiesInCallArea(o, p: p, ms: ms, e: n)
+		called or
+		awaited gives givenLiesInCallArea(o, p: p, ms: ms, e: n)
+		samePlace or
+		converted or
+		chosen or
+		matched or
+		named or
+		parts or
+		closure or
+		started or
+		computed or
+		constant or
+		never gives false
+	end 'source'
+end 'liesInCallArea'
+
+// liesInHoldersArea is liesInCallArea of e, a member of a value, which lies where its holder does where that is a tuple.
+function liesInHoldersArea(o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns bool
+	let holder = placeHolder(o, ms: ms, e: e)
+	return holder != 0 and ast.isTupleType(ms.types, reads: p.types, t: ownType(o, node: holder)) and liesInCallArea(o, p: p, ms: ms, e: holder)
+end 'liesInHoldersArea'
+
+function anyTriedLiesInCallArea(o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns bool
+	for tried in triedValues(o, p: p, ms: ms, e: e) 'tried'
+		if liesInCallArea(o, p: p, ms: ms, e: tried) then return true
+	end 'tried'
+	return false
+end 'anyTriedLiesInCallArea'
+
+// givenLiesInCallArea is liesInCallArea of e, what a call or an await gives.
+function givenLiesInCallArea(o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns bool
+	let call = ast.lendingCall(ms.tree(), typing: o.c.typing, e: e)
 	if call == 0 then return false
 	let info = sharedCall(o, node: call)
 	return info.intrinsic == ast.Intrinsic.intrNone and not ast.lendsByAddress(p, typing: o.c.typing, module: o.c.modID, ft: ms.funcs, funcReads: p.funcs, f: info.signature())
-end 'liesInCallArea'
+end 'givenLiesInCallArea'
 
 // isStartOwned is whether the coroutine of the async call e owns the value that its call passes at place (ast.Typing.asyncOwned), and
 // isStartHeld whether it owns a temporary that the value lies in or borrows (ast.Typing.asyncHeld).
@@ -476,13 +501,9 @@ function movesIntoCoroutine(mutates o Ownership, p ast.Project, mutates ms ast.M
 	if arg == 0 then return ast.isManagedType(ms.types, reads: p.types, t: spec.ty) and givesDefault(o, p: p, ms: ms, site: call, place: place)
 	let t = ownType(o, node: arg)
 	if not ast.isManagedType(ms.types, reads: p.types, t: t) or ast.hasTypeKind(ms.types, reads: p.types, t: t, kind: ast.TypeKind.builtinPromise) then return false
-	if isPlainLiteral(ms.tree(), e: placeThrough(o, ms: ms, e: arg)) or projectionOf(o, ms: ms, e: arg) != 0 or pathOf(o, p: p, ms: ms, e: arg).isPlace() then return false
+	if isStaticString(ms, e: placeThrough(o, ms: ms, e: arg)) or projectionOf(o, ms: ms, e: arg) != 0 or pathOf(o, p: p, ms: ms, e: arg).isPlace() then return false
 	return not ast.isStorage(ms.tree(), typing: o.c.typing, node: arg)
 end 'movesIntoCoroutine'
-
-function isPlainLiteral(tree ast.Tree, e ast.NodeID) returns bool
-	return tree.kindOf(e) == ast.NodeKind.strLit and not hasInterpolation(tree, e: e)
-end 'isPlainLiteral'
 
 // lendArgument lends the coroutine of the async call at site, whose promise a later statement awaits, the argument arg of the
 // parameter spec: what a value that holds a borrow borrows, whatever spec's convention, and then the argument as spec takes it.
@@ -510,7 +531,7 @@ function lendFunctionPlaces(mutates o Ownership, p ast.Project, mutates ms ast.M
 	var named = ast.LocalIDList.create(0)
 	addNamedFunctions(o, p: p, ms: ms, e: arg, out: named)
 	let argSite = offsetOfOwn(o, p: p, ms: ms, node: arg)
-	if b.unfollowed 'unfollowed'
+	if b.unfollowed != Unfollowed.nothing 'unfollowed'
 		failUnfollowed(o, p: p, site: argSite)
 		return s
 	end 'unfollowed'
@@ -546,7 +567,7 @@ end 'lendBorrowed'
 // an argument borrows moves into the coroutine (readsTemporary), and a borrow the pass cannot follow is refused.
 function lendWhatItBorrows(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, site diag.U32, argSite diag.U32, consumes s OwnState) returns OwnState
 	let b = valueBorrows(o, p: p, ms: ms, e: e, fallback: false)
-	if b.unfollowed 'unfollowed'
+	if b.unfollowed != Unfollowed.nothing 'unfollowed'
 		failUnfollowed(o, p: p, site: argSite)
 		return s
 	end 'unfollowed'
@@ -578,8 +599,14 @@ end 'refuseSetsArguments'
 // lendPlacesToRead lends the coroutine, to read, each place that arg lies in: the place it names, or what a borrowed
 // result or an element may be lent from.
 function lendPlacesToRead(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, arg ast.NodeID, site diag.U32, argSite diag.U32, consumes s OwnState) returns OwnState
+	var paths = AccessPaths.create(0)
+	var reads = Marks.create(0)
+	if addLentPaths(o, p: p, ms: ms, e: arg, paths: paths, reads: reads) 'lost'
+		failUnfollowed(o, p: p, site: argSite)
+		return s
+	end 'lost'
 	var out = s
-	for path in lentPaths(o, p: p, ms: ms, e: arg) 'places'
+	for path in paths 'places'
 		out = lend(o, p: p, ms: ms, path: path, exclusive: false, site: site, argSite: argSite, s: out)
 	end 'places'
 	return out
@@ -590,23 +617,14 @@ end 'lendPlacesToRead'
 // passes it to a consumes parameter, or the statement's, which ends after the await (refuseTemporaryPromised). A promise is a place as
 // any other: an await of it before the coroutine has read it is a move of what is lent.
 function lendToRead(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, arg ast.NodeID, t ast.TypeID, site diag.U32, consumes s OwnState) returns OwnState
-	if not ast.isManagedType(ms.types, reads: p.types, t: t) or isPlainLiteral(ms.tree(), e: placeThrough(o, ms: ms, e: arg)) then return s
+	if not ast.isManagedType(ms.types, reads: p.types, t: t) or isStaticString(ms, e: placeThrough(o, ms: ms, e: arg)) then return s
 	let argSite = offsetOfOwn(o, p: p, ms: ms, node: arg)
-	if projectionOf(o, ms: ms, e: arg) != 0 and liesUnfollowed(o, p: p, ms: ms, e: arg) 'unfollowed'
+	if projectionOf(o, ms: ms, e: arg) != 0 and liesUnfollowed(o, p: p, ms: ms, e: arg) != Unfollowed.nothing 'unfollowed'
 		failUnfollowed(o, p: p, site: argSite)
 		return s
 	end 'unfollowed'
 	return lendPlacesToRead(o, p: p, ms: ms, arg: arg, site: site, argSite: argSite, s: s)
 end 'lendToRead'
-
-// hasInterpolation is whether a string literal has a part that is an expression, which makes it a new string.
-function hasInterpolation(tree ast.Tree, e ast.NodeID) returns bool
-	let parts = ast.strLitPartsRef(tree, id: e)
-	for i in 0 upto tree.strPartCount(parts) 'each'
-		if tree.strPartIsExpr(parts, index: i) then return true
-	end 'each'
-	return false
-end 'hasInterpolation'
 
 // lendToChange lends the coroutine the place that arg names, passed to a mutates parameter or called to change it, by the variable
 // that the place is rooted at, which nothing uses until the await: an element's collection does not grow meanwhile, and the place
@@ -827,7 +845,26 @@ end 'lentFail'
 // holds, which the door at site consumes whole, and says whether it refused it: each arm's place keeps its own drop, so the
 // merged promise has no single owner to give away, as maxon refuses a promise that reached a door through a join.
 function refusesMergedPromise(mutates o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID, door String, site diag.U32) returns bool
-	if e == 0 or ms.tree().kindOf(e) != ast.NodeKind.condExpr or not ast.hasTypeKind(ms.types, reads: p.types, t: ownType(o, node: e), kind: ast.TypeKind.builtinPromise) then return false
+	match ast.valueSource(ms.tree(), typing: o.c.typing, e: e) 'source'
+		chosen then break
+		// Of the forms that give a promise a place holds, a conditional alone is refused.
+		matched or
+		converted or
+		tried then return false
+		samePlace or
+		view or
+		named or
+		part or
+		called or
+		awaited or
+		parts or
+		closure or
+		started or
+		computed or
+		constant or
+		never then return false
+	end 'source'
+	if not ast.hasTypeKind(ms.types, reads: p.types, t: ownType(o, node: e), kind: ast.TypeKind.builtinPromise) then return false
 	let held = pathOf(o, p: p, ms: ms, e: ast.condExprThen(ms.tree(), id: e)).isPlace() or pathOf(o, p: p, ms: ms, e: ast.condExprElse(ms.tree(), id: e)).isPlace()
 	if not held then return false
 	fail(o, p: p, site: site, code: diag.errPromiseBorrowed, msg: "a promise cannot be borrowed through '{door}': it owns a green thread, and a green thread has exactly one owner — so reading one out of the thing that holds it MOVES it. No frame owns this one: either the slot it was read from has already been consumed by another read of it, or it reached here through a branch or loop join — and a merge has no single slot to empty, because the paths can name different ones. Consume each read once, and do it before the paths join")

@@ -4254,3 +4254,112 @@ end 'main'
 ```maxoncstderr
 error E3102: specs/async-promise-drop/async-promise-drop.error.an-alias-of-a-promise-given-away-cannot-be-awaited.maxon:19:15: use of moved value 'p': its ownership moved to another binding at an earlier bind or assignment
 ```
+
+<!-- test: async-promise-drop.a-promise-that-a-record-holds-is-taken-through-a-match-a-cast-or-a-try -->
+A match, a cast and a `try` each give the one promise that they take out of a record this function owns, which is returned, passed to a parameter that consumes it or bound, and awaited.
+```maxon
+typealias Integer = int(i64.min to i64.max)
+typealias P = Promise with Integer
+
+enum Missing implements Error
+	gone
+end 'Missing'
+
+function work(n Integer) returns Integer
+	Scheduler.yield()
+	return n
+end 'work'
+
+type H
+	export var first as P
+	export var second as P
+
+	static function make() returns Self
+		return Self{first: async work(1), second: async work(2)}
+	end 'make'
+end 'H'
+
+function pick(consumes p P) returns P throws Missing
+	return p
+end 'pick'
+
+function byMatch(c bool) returns P
+	var h = H.make()
+	return match c 'm'
+		true gives h.first
+		false gives h.second
+	end 'm'
+end 'byMatch'
+
+function byCast(c bool) returns P
+	var h = H.make()
+	return (h.first if c else h.second) as P
+end 'byCast'
+
+function byTry() returns P
+	var h = H.make()
+	return try pick(h.first) otherwise h.second
+end 'byTry'
+
+function take(consumes p P, mutates other H) returns Integer
+	other = H.make()
+	return await p
+end 'take'
+
+function beside(c bool) returns Integer
+	var h = H.make()
+	var k = H.make()
+	return take(h.first if c else h.second, other: k)
+end 'beside'
+
+function kept(c bool) returns Integer
+	var h = H.make()
+	let held = match c 'm'
+		true gives h.first
+		false gives h.second
+	end 'm'
+	return await held
+end 'kept'
+
+function main() returns ExitCode
+	print("{await byMatch(true)} {await byCast(false)} {await byTry()} {beside(true)} {kept(false)}")
+	return 0
+end 'main'
+```
+```stdout
+1 2 1 1 2
+```
+
+<!-- test: async-promise-drop.error.a-ternary-of-the-promises-a-record-holds-is-returned -->
+A conditional of the same two promises is refused where it is returned.
+```maxon
+typealias Integer = int(i64.min to i64.max)
+typealias P = Promise with Integer
+
+function work(n Integer) returns Integer
+	Scheduler.yield()
+	return n
+end 'work'
+
+type H
+	export var first as P
+	export var second as P
+
+	static function make() returns Self
+		return Self{first: async work(1), second: async work(2)}
+	end 'make'
+end 'H'
+
+function byConditional(c bool) returns P
+	var h = H.make()
+	return h.first if c else h.second
+end 'byConditional'
+
+function main() returns ExitCode
+	print("{await byConditional(true)}")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3141: specs/async-promise-drop/async-promise-drop.error.a-ternary-of-the-promises-a-record-holds-is-returned.maxon:21:2: a promise cannot be borrowed through 'return': it owns a green thread, and a green thread has exactly one owner — so reading one out of the thing that holds it MOVES it. No frame owns this one: either the slot it was read from has already been consumed by another read of it, or it reached here through a branch or loop join — and a merge has no single slot to empty, because the paths can name different ones. Consume each read once, and do it before the paths join
+```

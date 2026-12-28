@@ -1108,3 +1108,152 @@ first first first first first first
 first first
 1 second
 ```
+
+<!-- test: error.a-view-that-any-form-chooses-is-held-beside-the-array-passed-mutates -->
+A conditional, a match, a cast and a `try` of views each hold what every view they may give does, so none is passed beside one of those arrays passed `mutates`.
+```maxon
+typealias Integer = int(i64.min to i64.max)
+typealias Ints = Array with Integer
+typealias IntView = ArrayView with Integer
+
+function first(from Ints) returns IntView
+	return try from.slice(0, endIndex: 2) otherwise panic("short")
+end 'first'
+
+function pick(from Ints) returns IntView throws ArrayError
+	return try from.slice(0, endIndex: 2)
+end 'pick'
+
+function take(v IntView, mutates xs Ints)
+	xs.push(9)
+	print("{v.count()}")
+end 'take'
+
+function byConditional(mutates xs Ints, ys Ints, c bool)
+	take(first(xs) if c else first(ys), xs: xs)
+end 'byConditional'
+
+function byMatch(mutates xs Ints, ys Ints, c bool)
+	take(match c 'm'
+		true gives first(xs)
+		false gives first(ys)
+	end 'm', xs: xs)
+end 'byMatch'
+
+function byCast(mutates xs Ints, ys Ints, c bool)
+	take((first(xs) if c else first(ys)) as IntView, xs: xs)
+end 'byCast'
+
+function byTry(mutates xs Ints, ys Ints)
+	take(try pick(xs) otherwise first(ys), xs: xs)
+end 'byTry'
+
+function main() returns ExitCode
+	var xs = Ints from [1, 2, 3]
+	let ys = Ints from [4, 5]
+	byConditional(xs, ys: ys, c: true)
+	byMatch(xs, ys: ys, c: true)
+	byCast(xs, ys: ys, c: true)
+	byTry(xs, ys: ys)
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3186: specs/argument-overlap/error.a-view-that-any-form-chooses-is-held-beside-the-array-passed-mutates.maxon:20:42: 'xs' is passed mutates to this call, and 'xs' is borrowed by the argument 'first(xs) if c else first(ys)' of this call, which overlaps it, so the callee would reach one place through two names; build the argument from a copy of 'xs' made before the call, or pass separate values
+error E3186: specs/argument-overlap/error.a-view-that-any-form-chooses-is-held-beside-the-array-passed-mutates.maxon:27:15: 'xs' is passed mutates to this call, and 'xs' is borrowed by the argument 'match c 'm'
+		true gives first(xs)
+		false gives first(ys)
+	end 'm'' of this call, which overlaps it, so the callee would reach one place through two names; build the argument from a copy of 'xs' made before the call, or pass separate values
+error E3186: specs/argument-overlap/error.a-view-that-any-form-chooses-is-held-beside-the-array-passed-mutates.maxon:31:55: 'xs' is passed mutates to this call, and 'xs' is borrowed by the argument '(first(xs) if c else first(ys)) as IntView' of this call, which overlaps it, so the callee would reach one place through two names; build the argument from a copy of 'xs' made before the call, or pass separate values
+error E3186: specs/argument-overlap/error.a-view-that-any-form-chooses-is-held-beside-the-array-passed-mutates.maxon:35:45: 'xs' is passed mutates to this call, and 'xs' is borrowed by the argument 'try pick(xs) otherwise first(ys)' of this call, which overlaps it, so the callee would reach one place through two names; build the argument from a copy of 'xs' made before the call, or pass separate values
+```
+
+<!-- test: error.a-function-value-chosen-by-a-conditional-or-a-cast-stands-at-its-place -->
+A conditional of function values, and a cast of one, copy the reference to a closure that its place keeps alive, so neither is passed beside that place passed `mutates`.
+```maxon
+typealias Integer = int(i64.min to i64.max)
+typealias Read = function() returns Integer
+
+function seven() returns Integer
+	return 7
+end 'seven'
+
+function take(op Read, mutates slot Read) returns Integer
+	slot = seven
+	return op()
+end 'take'
+
+function byConditional(c bool) returns Integer
+	let bump = 20
+	var f = function() gives bump
+	return take(f if c else seven, slot: f)
+end 'byConditional'
+
+function byCast(c bool) returns Integer
+	let bump = 20
+	var f = function() gives bump
+	return take((f if c else seven) as Read, slot: f)
+end 'byCast'
+
+function main() returns ExitCode
+	print("{byConditional(true)} {byCast(true)}")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3186: specs/argument-overlap/error.a-function-value-chosen-by-a-conditional-or-a-cast-stands-at-its-place.maxon:17:39: 'f' is passed mutates to this call, and 'f' is borrowed by the argument 'f if c else seven' of this call, which overlaps it, so the callee would reach one place through two names; build the argument from a copy of 'f' made before the call, or pass separate values
+error E3186: specs/argument-overlap/error.a-function-value-chosen-by-a-conditional-or-a-cast-stands-at-its-place.maxon:23:49: 'f' is passed mutates to this call, and 'f' is borrowed by the argument '(f if c else seven) as Read' of this call, which overlaps it, so the callee would reach one place through two names; build the argument from a copy of 'f' made before the call, or pass separate values
+```
+
+<!-- test: a-function-value-that-a-match-or-a-try-gives-is-a-share-of-its-own -->
+A match of function values, a cast of one and a `try` that gives a value on a failure each give a counted share of their own, so the place of the closure may be given another while the callee calls it.
+```maxon
+typealias Integer = int(i64.min to i64.max)
+typealias Read = function() returns Integer
+
+enum Missing implements Error
+	gone
+end 'Missing'
+
+function seven() returns Integer
+	return 7
+end 'seven'
+
+function pick(f Read) returns Read throws Missing
+	throw Missing.gone
+end 'pick'
+
+function take(op Read, mutates slot Read) returns Integer
+	slot = seven
+	return op()
+end 'take'
+
+function byMatch(bump Integer, c bool) returns Integer
+	var f = function() gives bump
+	return take(match c 'm'
+		true gives f
+		false gives seven
+	end 'm', slot: f)
+end 'byMatch'
+
+function byCastOfMatch(bump Integer, c bool) returns Integer
+	var f = function() gives bump
+	return take((match c 'm'
+		true gives f
+		false gives seven
+	end 'm') as Read, slot: f)
+end 'byCastOfMatch'
+
+function byTry(bump Integer) returns Integer
+	var f = function() gives bump
+	return take(try pick(f) otherwise f, slot: f)
+end 'byTry'
+
+function main() returns ExitCode
+	print("{byMatch(20, c: true)} {byCastOfMatch(30, c: true)} {byTry(40)}")
+	return 0
+end 'main'
+```
+```stdout
+20 30 40
+```
