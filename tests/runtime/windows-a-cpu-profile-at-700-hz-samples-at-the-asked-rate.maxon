@@ -1,10 +1,25 @@
-// On Windows a CPU profile asked for 700 Hz samples at the asked rate (using exact 100 ns one-shot timer periods rather than
-// rounding down to 1 ms / 1000 Hz) and accounts for every due sample as taken or lost.
+// On Windows a CPU profile asked for 700 Hz tells of the time that the threads use of a processor, a sample or a lost one for each 1/700 s of it, and takes
+// its samples no faster. Each thread's use is read before and after the profile's start and end, by the measure that its account goes by, so that the bounds
+// hold however little of a processor the host gives.
+//
+// - The due samples stand for no less than the pinned thread used between the inner reads, but for a period: what is left of one at the end is not
+//   told (useUntold).
+// - And for no more than all threads used between the outer ones. A preemption of the pinned green thread has a second thread run the scheduler, whose
+//   use is told too.
+// - A tick gives a thread one sample at most. None is due at the start, and the one at the end may be made a little before it is due. Each sample of
+//   another thread takes a period of what that one used.
 // with: runtime/cpuprofiles
+// with: runtime/looks
+// with: runtime/profileduse
+// with: runtime/signals
+// with: runtime/threads
+// with: runtime/watches
 // unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
 // expect-scheduler: used
 //> taken plus lost equals due: yes
-//> rate is close to 700 Hz: yes
+//> due is no less than the thread used: yes
+//> due is no more than the threads used: yes
+//> samples are taken no faster than 700 Hz: yes
 
 let testPath = "win-700hz.mxcpu"
 
@@ -12,9 +27,8 @@ let testRate = 700 as Count
 
 let testComputeNanos = 500000000 as Count
 
-let testLowRate = 550 as Count
-
-let testHighRate = 850 as Count
+// What the thread uses at least, in tenths of a period, so that a busy host leaves the profile something to tell.
+let testLeastTenths = 100 as Count
 
 function main() returns ExitCode
 	#if os(Windows)
@@ -26,15 +40,22 @@ end 'main'
 #if os(Windows)
 	function testRate700Hz()
 		let profile = __Raw.cpuProfileAddress()
+		// Before the profile, so that its start has no cycles to measure.
+		let words = useRecord(testRate, lives: unset, reads: false)
 		_ = schedPin()
 		let started = monotonicNanos()
-		let cpuStarted = threadCpuNanos()
+		let allBefore = profiledUse(words)
+		let before = ownUse(words)
 		sourcedCpuProfileBegun(testPath, rate: testRate)
+		let begun = ownUse(words)
 		computeFor(testComputeNanos)
+		worksFor(words, tenths: testLeastTenths, from: begun)
+		let ending = ownUse(words)
 		var length as Count
 		let file = cpuProfileEnded(testPath, length: length)
+		let after = ownUse(words)
+		let allAfter = profiledUse(words)
 		let elapsed = __Raw.wrappingSub(monotonicNanos(), right: started)
-		let cpuUsed = __Raw.wrappingSub(threadCpuNanos(), right: cpuStarted)
 		_ = schedUnpin()
 		let first = __Raw.wrappingAdd(file, right: mxcpuHeaderBytes)
 		let past = __Raw.wrappingAdd(file, right: length)
@@ -42,26 +63,24 @@ end 'main'
 		let lost = lostTold(first, past: past)
 		let due = __Raw.loadWord(profile, offset: cpuProfileTickDueOffset)
 		let total = __Raw.wrappingAdd(taken, right: lost)
-		let minDue = (try testLowRate * cpuUsed otherwise panic("cpuUsed fits")) / nanosPerSecond
-		let maxDue = (try testHighRate * elapsed otherwise panic("elapsed fits")) / nanosPerSecond
-		let accounted = total == due and due > 0
-		let rateOk = due >= minDue and due <= maxDue
+		let period = nanosPerSecond / testRate
+		let inside = __Raw.wrappingSub(ending, right: begun)
+		let outside = __Raw.wrappingSub(after, right: before)
+		let all = __Raw.wrappingSub(allAfter, right: allBefore)
+		let others = __Raw.wrappingSub(all, right: outside)
+		let told = try due * period otherwise panic("what a profile tells fits a word")
+		let paced = try taken * period otherwise panic("what a profile samples fits a word")
+		let accounted = total == due
+		let enough = __Raw.wrappingAdd(told, right: period) >= inside
+		let within = told <= all
+		let unhurried = paced <= __Raw.wrappingAdd(__Raw.wrappingAdd(elapsed, right: period), right: others)
 		reportIs("taken plus lost equals due", ok: accounted)
-		reportIs("rate is close to 700 Hz", ok: rateOk)
-		if not accounted or not rateOk then print("taken {taken}, lost {lost}, due {due}, elapsed {elapsed}, cpuUsed {cpuUsed}, bounds [{minDue}, {maxDue}]\n")
+		reportIs("due is no less than the thread used", ok: enough)
+		reportIs("due is no more than the threads used", ok: within)
+		reportIs("samples are taken no faster than 700 Hz", ok: unhurried)
+		if not accounted or not enough or not within or not unhurried then print("taken {taken}, lost {lost}, due {due}, period {period}, elapsed {elapsed}, the thread used {inside} inside the profile and {outside} around it, all threads {all}\n")
 		fileRemoved(testPath)
 	end 'testRate700Hz'
-
-	function threadCpuNanos() returns Count
-		let kernel = libraryLoaded("kernel32.dll")
-		let fn = libraryFunction(kernel, name: "GetThreadTimes")
-		if fn == 0 then panic("GetThreadTimes not found")
-		let times = __Raw.frameBuffer(processTimesBytes)
-		let ok = dword(__Raw.callHost5(fn, arg1: __Raw.callImport0("GetCurrentThread"), arg2: times, arg3: __Raw.wrappingAdd(times, right: wordBytes), arg4: __Raw.wrappingAdd(times, right: processTimesKernelOffset), arg5: __Raw.wrappingAdd(times, right: processTimesUserOffset)))
-		if ok == 0 then panic("GetThreadTimes failed")
-		let totalTicks = __Raw.wrappingAdd(__Raw.loadWord(times, offset: processTimesKernelOffset), right: __Raw.loadWord(times, offset: processTimesUserOffset))
-		return try totalTicks * windowsFiletimeNanos otherwise panic("thread CPU time fits")
-	end 'threadCpuNanos'
 
 	function computeFor(nanos Count)
 		let until = __Raw.wrappingAdd(monotonicNanos(), right: nanos)
