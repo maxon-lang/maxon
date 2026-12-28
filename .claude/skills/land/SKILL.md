@@ -102,7 +102,7 @@ once, before it fetches, checks or takes the machine's lock, naming which and th
       rechecked over what the rebase calls for (`check.rebasedPaths`): the exact paths that both your commits and main's
       change, the files whose conflict a tool resolved, and whether either side changed a generator, a file one reads or a
       `*_gen.*` file. **Disjoint**, no shared path and no generator change: the focused gate runs over no path, so the compiler
-      through C1, `layout` and `single-line ifs` (neither of the two with `--earlier`), and the case steps say they ran no case. **Overlap**: the
+      through C1, `single-line ifs`, `layout` (not with `--earlier`), and the case steps say they ran no case. **Overlap**: the
       focused gate runs over that set alone, plus `generators` for a generator change. Of the set, documentation (a `.md`
       file outside `specs/` and `tests/`, or `releases_gen.maxon`, which holds the text of the release notes alone) is read
       by the checks of documents, `site pages`, `samples`, `canra specs` (a document below `.canra/`) and `layers`
@@ -184,12 +184,12 @@ rebase over rows alone is tier `none`, and a conflict in the table is resolved b
 Only its last landing is a substantial one:
 
 - **An earlier landing is `gate land --earlier`.** It runs the least that keeps main usable: the compiler is built from its own sources
-  (`compiler through C1`), the cases that the diff changes pass (the case steps, and `stdlib's tests` and `debug info` for a changed
+  (`compiler through C1`), `single-line ifs` runs over the changed files, the cases that the diff changes pass (the case steps, and `stdlib's tests` and `debug info` for a changed
   test of theirs) and the support files that it changes are linted (`lint support files`), which no case step does for every
   target, and `server harness` runs for a changed source of the server tests. Four checks of the project run too, as on every
   landing, each where the change touches what it reads: `CI workflows`, before the compiler is built, then `lint maxon-bin` (with
   its tests), `duplication ledger` and `layers` (`maxon-bin/resolve/layers.maxtest`), beside each other and beside the case steps.
-  It runs no `layout`, `single-line ifs`, other lint, the waits ledger, page or other step, compares no self compile time, and gets
+  It runs no `layout`, other lint, the waits ledger, page or other step, compares no self compile time, and gets
   no review. Its line says `an earlier landing of its task`: keep the commit it names.
 - **The last landing is `gate land --completes=<commit>,...`**, with every commit that the task's earlier landings put on main. Its
   focused gate is over the paths that they and the branch change, and not over what only other work changed in between; the self
@@ -225,8 +225,8 @@ job of CI's gate as the rows of `tools/scripts/targets/targets.tsv` make them, s
 **The rule: a landing runs the files of tests, the cases and the spec files that the diff itself changes, and nothing because it lies
 beside a changed file, names it or reads it.**
 
-**Always**, on every landing but an `--earlier` one and in every round: the compiler through C1, `layout` (`fmt --check`) and `single-line ifs` over the changed
-files that are still there, and the case steps below. The two read a scratch tree of those files and the `.maxonignore` files above
+**Always**, on every landing and in every round: the compiler through C1, `single-line ifs` over the changed files that are still there,
+`layout` (`fmt --check`) over those files on every landing but an `--earlier` one, and the case steps below. The two read a scratch tree of those files and the `.maxonignore` files above
 them, so they check exactly the changed files that the whole-tree run would check.
 
 **The change's own cases** (`Selection`, `tools/gate/check/selection.maxon`: one closed table, each path of the first row that holds it):

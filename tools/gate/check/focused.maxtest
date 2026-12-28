@@ -82,7 +82,7 @@ test 'every rule names a step'
 		if not names.contains(name) then panic("no step {name}")
 	end 'names'
 	if not names.contains("{suites.stdlibCompilesStep}{hosts.target()}") then panic("no step {suites.stdlibCompilesStep}{hosts.target()}")
-	for name in ["real git tests", compilerThroughC1Step, "single-line ifs", "nightly fuzz runner", "bench runner", "probes' tests", "generators' tests", "gate's tests", "benchmarks compile", suites.examplesStep, suites.stressProgramsStep, "specs unshared", chainStep().name.clone(), "debug info", curveTablesStep, suites.samplesStep, suites.canraSpecsStep, suites.sitePagesStep, suites.extensionTypesStep, suites.driverTasksStep, suites.duplicationLedgerStep, suites.waitsLedgerStep, suites.serverTestsStep, suites.libraryTestsCompileStep, suites.interpRootsStep, suites.cliLintStep, suites.serverHarnessStep, suites.manualListStep, suites.archiveProbeStep, suites.archiveFuzzStep, "release tool's tests", "corpus cases", "benchmark cases", "test files", "spec cases", "other targets", "wasm cases"] 'named'
+	for name in ["real git tests", compilerThroughC1Step, suites.singleLineIfStep, "nightly fuzz runner", "bench runner", "probes' tests", "generators' tests", "gate's tests", "benchmarks compile", suites.examplesStep, suites.stressProgramsStep, "specs unshared", chainStep().name.clone(), "debug info", curveTablesStep, suites.samplesStep, suites.canraSpecsStep, suites.sitePagesStep, suites.extensionTypesStep, suites.driverTasksStep, suites.duplicationLedgerStep, suites.waitsLedgerStep, suites.serverTestsStep, suites.libraryTestsCompileStep, suites.interpRootsStep, suites.cliLintStep, suites.serverHarnessStep, suites.manualListStep, suites.archiveProbeStep, suites.archiveFuzzStep, "release tool's tests", "corpus cases", "benchmark cases", "test files", "spec cases", "other targets", "wasm cases"] 'named'
 		if not names.contains(name) then panic("no step {name}")
 	end 'named'
 end 'every rule names a step'
@@ -769,11 +769,11 @@ function committed(root String) returns String
 	return gitAt(root, args: ["rev-parse", "HEAD"])
 end 'committed'
 
-let landedSteps = "compiler through C1, wasm cases, corpus cases, benchmark cases, test files, spec cases, other targets"
+let landedSteps = "compiler through C1, single-line ifs, wasm cases, corpus cases, benchmark cases, test files, spec cases, other targets"
 
 // landedWith are the steps of an earlier landing that runs the steps too, after the build and before the cases.
 function landedWith(steps String) returns String
-	return landedSteps.replace("{compilerThroughC1Step}, ", with: "{compilerThroughC1Step}, {steps}, ")
+	return landedSteps.replace("{compilerThroughC1Step}, {suites.singleLineIfStep}, ", with: "{compilerThroughC1Step}, {steps}, ")
 end 'landedWith'
 
 // The task's first landing changes a source, a program and the row of a spec file that it leaves alone, another task's then changes a
@@ -797,7 +797,7 @@ test 'an earlier landing builds the compiler and runs its own cases, and the las
 	put(root, path: "tests/run/last.maxon", text: "c\n")
 	_ = committed(root)
 	let (earlierSteps, earlierCases) = stepsOfPart(root, part: Part.earlier, since: between)
-	if earlierSteps != landedWith(suites.duplicationLedgerStep) then panic("an earlier landing runs {earlierSteps}")
+	if earlierSteps != landedWith("{suites.singleLineIfStep}, {suites.duplicationLedgerStep}") then panic("an earlier landing runs {earlierSteps}")
 	if earlierCases != "corpus tests/run/last.maxon; corpus tests/run/second.maxon" then panic("an earlier landing's cases are {earlierCases}")
 	let (onlySteps, onlyCases) = stepsOfPart(root, part: Part.only, since: second)
 	if onlySteps.contains(chainStep().name) or onlyCases != "corpus tests/run/last.maxon" then panic("the only landing runs {onlySteps} over {onlyCases}")
@@ -819,7 +819,7 @@ test 'a round of an earlier landing leaves out what the landing itself does'
 	let r = sharedRebase("maxon-bin/ir/ops_gen.maxon")
 	let run = try rebasedRun(repositoryRoot, r: r, part: Part.earlier, since: since, table: hosts.fixtureTargets()) otherwise panic("no focused gate")
 	let steps = plannedNames(run).joined(separator: ", ")
-	if steps != landedWith("lint maxon-bin, {suites.duplicationLedgerStep}, {suites.layersStep}") then panic("a round of an earlier landing runs {steps}")
+	if steps != landedWith("lint maxon-bin, {suites.singleLineIfStep}, {suites.duplicationLedgerStep}, {suites.layersStep}") then panic("a round of an earlier landing runs {steps}")
 	let disjoint = rebasedPaths(repositoryRoot, own: changedOf("maxon-bin/check/access.maxon"), over: changedOf("runtime/sched.maxon"), resolved: StringArray.create(0))
 	let unshared = try rebasedRun(repositoryRoot, r: disjoint, part: Part.earlier, since: since, table: hosts.fixtureTargets()) otherwise panic("no focused gate")
 	let unsharedSteps = plannedNames(unshared).joined(separator: ", ")
@@ -830,7 +830,7 @@ test 'an earlier landing runs the changed tests of the library and programs of t
 	var run = focusedOn("stdlib/net/net/LoopbackPorts.maxtest tests/check/debug-info-locals.maxon")
 	run.earlier = true
 	let steps = plannedNames(run).joined(separator: ", ")
-	if steps != "{landedWith("{suites.duplicationLedgerStep}, {suites.libraryTestsStep}")}, debug info" then panic("an earlier landing runs {steps}")
+	if steps != "{landedWith("{suites.singleLineIfStep}, {suites.duplicationLedgerStep}, {suites.libraryTestsStep}")}, debug info" then panic("an earlier landing runs {steps}")
 end 'an earlier landing runs the changed tests of the library and programs of the debug info step'
 
 // expectEarlier holds an earlier landing of a change of the paths to the project-wide checks of projectWide, "" for none, and its
@@ -856,9 +856,9 @@ end 'expectEarlier'
 
 // The project-wide checks are of every landing, an earlier one too, each where the change touches what it reads.
 test 'an earlier landing runs the project-wide checks of what its change touches'
-	expectEarlier("maxon-bin/check/access.maxon", projectWide: "lint maxon-bin, {suites.duplicationLedgerStep}, {suites.layersStep}")
-	expectEarlier("runtime/sched.maxon", projectWide: suites.duplicationLedgerStep)
-	expectEarlier("docs/COMPILER.md", projectWide: suites.layersStep)
+	expectEarlier("maxon-bin/check/access.maxon", projectWide: "lint maxon-bin, {suites.singleLineIfStep}, {suites.duplicationLedgerStep}, {suites.layersStep}")
+	expectEarlier("runtime/sched.maxon", projectWide: "{suites.singleLineIfStep}, {suites.duplicationLedgerStep}")
+	expectEarlier("docs/COMPILER.md", projectWide: "{suites.singleLineIfStep}, {suites.layersStep}")
 	expectEarlier("tests/runtime/green-timers.maxon", projectWide: "")
 	expectEarlier("README.md", projectWide: "")
 end 'an earlier landing runs the project-wide checks of what its change touches'
@@ -892,7 +892,7 @@ test 'an earlier landing that changes a source of the server tests runs the harn
 	var run = focusedOn("tests/servers/lsp/WorkGate.maxon")
 	run.earlier = true
 	let steps = plannedNames(run).joined(separator: ", ")
-	if steps != "compiler through C1, {suites.serverHarnessStep}, {landedSteps.replace("compiler through C1, ", with: "")}" then panic("an earlier landing runs {steps}")
+	if steps != landedWith("{suites.singleLineIfStep}, {suites.serverHarnessStep}") then panic("an earlier landing runs {steps}")
 end 'an earlier landing that changes a source of the server tests runs the harness'
 
 // supportLinted are the support files that the plan of the run lints, none where it plans no lint of them.
@@ -1497,3 +1497,35 @@ test 'actual landings ad119e4c and fb5eecb4 choose both interp roots and cli lin
 	let neither = chosen("maxon-bin/check/access.maxon maxon-bin/interp/files.maxtest stdlib/system/file/linkTarget.maxtest docs/COMPILER.md")
 	if neither.contains(suites.interpRootsStep) or neither.contains(suites.cliLintStep) then panic("unrelated landing chose {neither.joined(separator: ", ")}")
 end 'actual landings ad119e4c and fb5eecb4 choose both interp roots and cli lint, and unrelated landings choose neither'
+
+test 'an earlier landing refuses a single-statement block if in a changed compiler file and passes the single-line form'
+	let root = try sys.scratchDirectory("maxon-earlier-single-line-if-") otherwise panic("no scratch directory")
+	let path = "maxon-bin/objects/systemnames.maxon"
+	put(root, path: path, text: "function parseVersion(field String) returns Option with String\n\tvar version = Option.none as Option with String\n\tif field != \"-\" 'stated'\n\t\tversion = Option.some(field.clone())\n\tend 'stated'\n\treturn version\nend 'parseVersion'\n")
+	var run = focusedAt(root, paths: [path.clone()], generatorPaths: StringArray.create(0))
+	run.earlier = true
+	let compiler = try TestCompiler.path() otherwise panic("the test runs under no maxon test")
+	run.suite.compiler = compiler.path.clone()
+	var notNeeded = StringArray.create(0)
+	var leftOut = StringArray.create(0)
+	var planned = Option.none as Option with suites.Step
+	for p in run.plan(notNeeded, leftOut: leftOut) 'plan'
+		if p.candidate.name == suites.singleLineIfStep 'found'
+			match p.candidate.doing 'doing'
+				suite(s) then planned = Option.some(s.clone())
+				gate or
+				cases then panic("{suites.singleLineIfStep} is not a suite step")
+			end 'doing'
+		end 'found'
+	end 'plan'
+	let step = match planned 'step'
+		some(s) gives s.clone()
+		none gives panic("an earlier landing did not plan {suites.singleLineIfStep}")
+	end 'step'
+	let refused = failedText(run.suite.failureOfStep(step))
+	if not refused.replace("\\", with: "/").contains(path) then panic("the refusal did not name {path}:\n{refused}")
+	put(root, path: path, text: "function parseVersion(field String) returns Option with String\n\tvar version = Option.none as Option with String\n\tif field != \"-\" then version = Option.some(field.clone())\n\treturn version\nend 'parseVersion'\n")
+	let after = run.suite.failureOfStep(step)
+	sys.removeTree(root)
+	if not after.isPassed() then panic("the single-line form failed:\n{failedText(after)}")
+end 'an earlier landing refuses a single-statement block if in a changed compiler file and passes the single-line form'
