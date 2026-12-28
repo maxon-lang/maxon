@@ -1,0 +1,33 @@
+let EndedServingCaseDirName = "relay-ended-while-serving"
+
+let EndedServingToldNeedle = "the session was replayed in a new compiler, which did not end, so the service goes on"
+
+test 'relay: a compiler ended from outside while it serves is replayed, and told of each time'
+	let caseDir = stagedRelayCase(EndedServingCaseDirName)
+	installRelaySlot(caseDir, generation: 1)
+	var client = LspClient.start(routing: SessionRouting.routedOnInitialize)
+	if let observed = try startedAgainAfterEachKill(client, caseDir: caseDir) 'observed'
+		client.release()
+		harness.discardStagedDir(caseDir)
+		try Expect.equal(observed.0, expected: "{ContentModifiedCode}", message: "a hover whose compiler was ended was not refused with the LSP ContentModified code.")
+		try Expect.contains(observed.1, needle: EndedServingToldNeedle, message: "the user was not told of the first end from outside.")
+		try Expect.equal(observed.2, expected: "generation 2 saw: again", message: "the compiler ended while it served was not started again, with its file unchanged and no notification of it.")
+		try Expect.contains(observed.3, needle: EndedServingToldNeedle, message: "the user was not told of the second end from outside.")
+		try Expect.equal(observed.4, expected: 3, message: "two ends from outside did not start two compilers beside the first.")
+	end 'observed' else (e) 'failed'
+		try abandonedStagedSession(client, staged: caseDir, failure: e, doing: IncompleteSessionDoing)
+	end 'failed'
+end 'relay: a compiler ended from outside while it serves is replayed, and told of each time'
+
+function startedAgainAfterEachKill(mutates client LspClient, caseDir FilePath) returns (String, String, String, String, ElementIndex) throws LspClientError
+	let uri = try openedOnTheFirstSlot(client, caseDir: caseDir, document: harness.OneFileName, text: "served")
+	writeRelayGeneration(caseDir, generation: 2)
+	armRelayKillOnHover(caseDir)
+	let refusal = try relayHoverRefusal(client, uri: uri)
+	let first = try client.awaitWarning()
+	try client.changeDocument(uri, content: "again", version: 2)
+	let published = relayFirstMessage(try awaitFakePublish(client, uri: uri, generation: 2, text: "again"))
+	armRelayKillOnHover(caseDir)
+	_ = try relayHoverRefusal(client, uri: uri)
+	return (refusal, first, published, try client.awaitWarning(), relayStarts(caseDir).count())
+end 'startedAgainAfterEachKill'

@@ -1,0 +1,35 @@
+let HoverCaseDirName = "relay-panic-on-hover"
+
+let HoveredDocument = "other/two.maxon"
+
+test 'relay: a hover that always panics is held on its document until that changes, and no other request is'
+	let caseDir = stagedRelayCase(HoverCaseDirName)
+	installRelaySlot(caseDir, generation: 1)
+	var client = LspClient.start(routing: SessionRouting.routedOnInitialize)
+	if let observed = try hoveredToDeath(client, caseDir: caseDir) 'observed'
+		let uri = relayUri(caseDir, document: HoveredDocument)
+		client.release()
+		harness.discardStagedDir(caseDir)
+		try Expect.equal(observed.0, expected: RelayEndedRefusal, message: "the hover in flight when the compiler panicked was not refused with why.")
+		try Expect.equal(observed.1, expected: relayHeldRequestText("textDocument/hover"), message: "the hover that panics was asked again on the same text.")
+		try Expect.equal(observed.2, expected: AnsweredText, message: "a hover on another document was not answered.")
+		try Expect.equal(observed.3, expected: relayToldOnceText("answering textDocument/hover on {uri}"), message: "the user was not told that a hover ended the compiler.")
+		try Expect.equal(observed.4, expected: AnsweredText, message: "a hover was not answered after its document changed.")
+		try Expect.equal(observed.5, expected: "cached cached", message: "a hover that panics did not start one compiler for the session and one for its replay.")
+	end 'observed' else (e) 'failed'
+		try abandonedStagedSession(client, staged: caseDir, failure: e, doing: IncompleteSessionDoing)
+	end 'failed'
+end 'relay: a hover that always panics is held on its document until that changes, and no other request is'
+
+function hoveredToDeath(mutates client LspClient, caseDir FilePath) returns (String, String, String, String, String, String) throws LspClientError
+	let other = try openedOnTheFirstSlot(client, caseDir: caseDir, document: harness.OneFileName, text: "fine")
+	let uri = relayUri(caseDir, document: HoveredDocument)
+	try client.openDocument(uri, content: RelayPanicOnHoverText)
+	let inFlight = try relayHoverText(client, uri: uri)
+	let told = try client.awaitWarning()
+	let held = try relayHoverText(client, uri: uri)
+	let elsewhere = try relayHoverText(client, uri: other)
+	try client.changeDocument(uri, content: "fixed", version: 2)
+	let answered = try relayHoverText(client, uri: uri)
+	return (inFlight, held, elsewhere, told, answered, relayStartsText(caseDir))
+end 'hoveredToDeath'

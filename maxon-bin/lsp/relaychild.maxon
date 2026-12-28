@@ -1,0 +1,275 @@
+// A running `maxon lsp --relayed` that this process started: the relay's compiler, or a pinned release that judges a checkout's file
+// of tasks. Nothing done to it parks its owner: a write, a wait for its exit and its end each run beside the owner's strand and come
+// back as an arrival, since a child that writes more than its owner reads does not read either.
+
+let ChildOutputClosedReason = "its output closed"
+
+let StderrRetentionBytes = 16384 as Count
+
+// StuckWriteMs is what a write to a child that is to end may still take: past it the child, which does not read, is killed.
+let StuckWriteMs = 1000 as DurationMs
+
+typealias Generation = int(0 to u64.max)
+
+typealias IdKeys = Array with String
+
+typealias RelayArrivals = Array with Promise with RelayArrival
+
+typealias RelayChildren = Array with RelayChild
+
+typealias HeldTool = Option with toolchild.ToolChild
+
+typealias NamedProcess = Option with ProcessIdentity
+
+typealias Position = Option with ElementIndex
+
+union ChildRead
+	framed(body String)
+	outputEnded
+	outputBroken(detail String)
+	errors(read jsonrpc.OutputLine)
+
+	static function ofOutput(consumes failure FrameError) returns ChildRead
+		return match consumes failure 'failure'
+			ended gives ChildRead.outputEnded
+			malformed(detail) gives ChildRead.outputBroken(detail)
+		end 'failure'
+	end 'ofOutput'
+end 'ChildRead'
+
+// RelayArrival is what the pump of a session awaits. What comes of a child names the child's generation, so that what comes late of
+// one that is gone is told from what comes of its successor.
+union RelayArrival
+	client(read jsonrpc.ClientRead)
+	child(generation Generation, reader ChildOutputReader, read ChildRead)
+	wrote(generation Generation, tool toolchild.ToolChild)
+	exited(generation Generation)
+	unwatched(generation Generation)
+	writeStuck(generation Generation)
+	ended(generation Generation, tool toolchild.ToolChild, ending toolchild.ChildEnd)
+	recheck
+	trialDue
+	reapDeadline
+end 'RelayArrival'
+
+// ChildEnding is how far the end of a child is: not asked for; asked for while a write is under way, whose end it follows; under
+// way; or over.
+union ChildEnding
+	none
+	followsTheWrite
+	underWay
+	over(ending toolchild.ChildEnd)
+end 'ChildEnding'
+
+function readChildFrame(consumes reader ChildOutputReader, generation Generation) returns RelayArrival
+	var owned = reader
+	let body = try owned.readContentLengthFrame() otherwise (failure) 'unframed'
+		return RelayArrival.child(generation, reader: owned, read: ChildRead.ofOutput(failure))
+	end 'unframed'
+	return RelayArrival.child(generation, reader: owned, read: ChildRead.framed(body))
+end 'readChildFrame'
+
+function readChildLine(consumes reader ChildOutputReader, generation Generation) returns RelayArrival
+	var owned = reader
+	let read = jsonrpc.readOutputLine(owned)
+	return RelayArrival.child(generation, reader: owned, read: ChildRead.errors(read))
+end 'readChildLine'
+
+function writtenToChild(consumes tool toolchild.ToolChild, consumes text String, generation Generation) returns RelayArrival
+	// A write to a child that has ended is lost, and its owner acts on the end of the child's output.
+	try tool.process.writeStdin(text) otherwise ignore
+	return RelayArrival.wrote(generation, tool: tool)
+end 'writtenToChild'
+
+function childEndArrival(consumes tool toolchild.ToolChild, generation Generation) returns RelayArrival
+	var owned = tool
+	let ending = owned.end()
+	return RelayArrival.ended(generation, tool: owned, ending: ending)
+end 'childEndArrival'
+
+// childExitArrival tells of the exit of the child, whose output a program it left running may hold open.
+function childExitArrival(consumes child ProcessIdentity, generation Generation) returns RelayArrival
+	let opened = try child.open() otherwise return RelayArrival.unwatched(generation)
+	var arrival = RelayArrival.exited(generation)
+	try opened.waitExit() otherwise 'unwaited'
+		arrival = RelayArrival.unwatched(generation)
+	end 'unwaited'
+	opened.close()
+	return arrival
+end 'childExitArrival'
+
+function arrivalAfter(pauseMs DurationMs, consumes arrival RelayArrival) returns RelayArrival
+	sleep(pauseMs as Milliseconds)
+	return arrival
+end 'arrivalAfter'
+
+function keyPosition(keys IdKeys, key String) returns Position
+	for (at, held) in keys.enumerated() 'eachKey'
+		if held == key then return Position.some(at)
+	end 'eachKey'
+	return Position.none
+end 'keyPosition'
+
+// processOf names the child's process, none where the system does not open it.
+function processOf(tool toolchild.ToolChild) returns NamedProcess
+	let opened = try tool.process.openProcess() otherwise return NamedProcess.none
+	let identity = opened.identity()
+	opened.close()
+	return NamedProcess.some(identity)
+end 'processOf'
+
+function killProcess(identity ProcessIdentity)
+	// One that has ended takes no kill.
+	let opened = try identity.open() otherwise return
+	try opened.kill() otherwise ignore
+	opened.close()
+end 'killProcess'
+
+type RelayChild
+	let generation as Generation
+	// The child while no write to it and no end of it is under way, either of which holds it.
+	var idle as HeldTool
+	var identity as NamedProcess
+	var stdoutOpen as bool
+	var stderrOpen as bool
+	var stderr as CappedRetention
+	var swallowed as IdKeys
+	var outbox as StringArray
+	var stage as ChildEnding
+
+	// started is the child that tool runs, whose output and exit arrivals awaits from now on.
+	static function started(generation Generation, consumes tool toolchild.ToolChild, mutates arrivals RelayArrivals) returns RelayChild
+		var owned = tool
+		let stdout = try owned.process.takeStdout() otherwise panic("RelayChild.started: the output of a child just spawned is not taken yet")
+		let stderr = try owned.process.takeStderr() otherwise panic("RelayChild.started: the error output of a child just spawned is not taken yet")
+		arrivals.push(async readChildFrame(stdout, generation: generation))
+		arrivals.push(async readChildLine(stderr, generation: generation))
+		// The exit of a child that is not opened again is told by the end of its output alone.
+		let named = processOf(owned)
+		match named 'watched'
+			some(watched) then arrivals.push(async childExitArrival(watched.clone(), generation: generation))
+			none then break
+		end 'watched'
+		return Self{generation: generation, idle: HeldTool.some(owned), identity: named, stdoutOpen: true, stderrOpen: true, stderr: CappedRetention.create(StderrRetentionBytes), swallowed: IdKeys.create(0), outbox: StringArray.create(0), stage: ChildEnding.none}
+	end 'started'
+
+	// write sends body once every write before it is over. One to a child that is to end is dropped, since its input closes.
+	function write(mutates self, body String, mutates arrivals RelayArrivals)
+		if self.ends() then return
+		self.outbox.push(contentLengthFrame(body))
+		self.writeOutbox(arrivals)
+	end 'write'
+
+	function writeOutbox(mutates self, mutates arrivals RelayArrivals)
+		if self.outbox.isEmpty() then return
+		match consumes exchange(self.idle, value: HeldTool.none) 'tool'
+			some(tool) then arrivals.push(async writtenToChild(tool, text: exchange(self.outbox, value: StringArray.create(0)).joined(), generation: self.generation))
+			none then return
+		end 'tool'
+	end 'writeOutbox'
+
+	// wrote takes back the tool of a write that is over.
+	function wrote(mutates self, consumes tool toolchild.ToolChild, mutates arrivals RelayArrivals)
+		match self.stage 'ending'
+			followsTheWrite then self.beginEnd(tool, arrivals: arrivals)
+			none then self.takeBack(tool, arrivals: arrivals)
+			underWay or
+			over panic("RelayChild.wrote: a child's end follows its last write")
+		end 'ending'
+	end 'wrote'
+
+	function takeBack(mutates self, consumes tool toolchild.ToolChild, mutates arrivals RelayArrivals)
+		self.idle = HeldTool.some(tool)
+		self.writeOutbox(arrivals)
+	end 'takeBack'
+
+	function beginEnd(mutates self, consumes tool toolchild.ToolChild, mutates arrivals RelayArrivals)
+		self.stage = ChildEnding.underWay
+		arrivals.push(async childEndArrival(tool, generation: self.generation))
+	end 'beginEnd'
+
+	// end has the child ended by the order (toolchild.ToolChild.end), once.
+	function end(mutates self, mutates arrivals RelayArrivals)
+		if self.ends() then return
+		self.outbox = StringArray.create(0)
+		match consumes exchange(self.idle, value: HeldTool.none) 'tool'
+			some(tool) then self.beginEnd(tool, arrivals: arrivals)
+			none then self.endAfterTheWrite(arrivals)
+		end 'tool'
+	end 'end'
+
+	function endAfterTheWrite(mutates self, mutates arrivals RelayArrivals)
+		self.stage = ChildEnding.followsTheWrite
+		arrivals.push(async arrivalAfter(StuckWriteMs, arrival: RelayArrival.writeStuck(self.generation)))
+	end 'endAfterTheWrite'
+
+	// unstick kills a child that is to end and has still not read what was written to it, which ends the write.
+	function unstick(mutates self)
+		match self.stage 'ending'
+			followsTheWrite then break
+			none or
+			underWay or
+			over then return
+		end 'ending'
+		match self.identity 'process'
+			some(process) then killProcess(process)
+			none then return
+		end 'process'
+	end 'unstick'
+
+	function ended(mutates self, consumes tool toolchild.ToolChild, consumes ending toolchild.ChildEnd)
+		self.idle = HeldTool.some(tool)
+		self.stage = ChildEnding.over(ending)
+	end 'ended'
+
+	// ends is whether the child's end was asked for.
+	function ends() returns bool
+		return match self.stage 'ending'
+			none gives false
+			followsTheWrite or
+			underWay or
+			over gives true
+		end 'ending'
+	end 'ends'
+
+	function isOver() returns bool
+		return match self.stage 'ending'
+			over gives true
+			none or
+			followsTheWrite or
+			underWay gives false
+		end 'ending'
+	end 'isOver'
+
+	// over is how the child ended, once it has and all it wrote was read.
+	function over() returns Option with toolchild.ChildEnd
+		if self.stdoutOpen or self.stderrOpen then return Option.none
+		return match self.stage 'ending'
+			over(ending) gives Option.some(ending.clone())
+			none or
+			followsTheWrite or
+			underWay gives Option.none
+		end 'ending'
+	end 'over'
+
+	function takeSwallowed(mutates self, key String) returns bool
+		let found = keyPosition(self.swallowed, key: key)
+		match found 'found'
+			some(at) then _ = try self.swallowed.remove(at) otherwise panic("RelayChild.takeSwallowed: the id was just found")
+			none then return false
+		end 'found'
+		return true
+	end 'takeSwallowed'
+
+	function release(mutates self)
+		match consumes exchange(self.idle, value: HeldTool.none) 'tool'
+			some(tool) then releaseTool(tool)
+			none then return
+		end 'tool'
+	end 'release'
+end 'RelayChild'
+
+function releaseTool(consumes tool toolchild.ToolChild)
+	var owned = tool
+	owned.process.release()
+end 'releaseTool'

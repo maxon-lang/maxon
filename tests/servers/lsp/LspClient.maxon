@@ -655,6 +655,11 @@ public type LspClient
 	// Closing stdin is what lets a server still in its read loop finish; the deadline then force-
 	// terminates one that does not, because a survivor holds the pipe and every later spawn in the run
 	// inherits a machine with one more orphan on it.
+	// closeInput ends the client's side of the session with no word of it, as an editor that is killed does.
+	public function closeInput(mutates self)
+		self.server.closeStdin()
+	end 'closeInput'
+
 	public function release(mutates self)
 		self.server.closeStdin()
 		try self.server.wait(WaitDeadline.within(ServerExitDeadlineMs)) otherwise (failure) 'notExited'
@@ -1231,6 +1236,18 @@ public type LspClient
 		return entries
 	end 'hierarchyCalls'
 
+	// awaitWarning is the first warning shown to the user that has arrived or arrives, however many others are kept.
+	public function awaitWarning(mutates self) returns String throws LspClientError
+		let started = Clock.nowMs()
+		while true 'untilWarned'
+			for doc in try self.takeStashedWhere(function(candidate JsonDoc) gives isNotificationOf(candidate, method: "window/showMessage"), take: StashTake.first) 'notices'
+				return try logMessageText(doc)
+			end 'notices'
+			if not try self.admittedBefore(started, boundMs: ProjectCheckPublishFailureBoundMs) then throw LspClientError.transportFailed("no window/showMessage arrived within {ProjectCheckPublishFailureBoundMs} ms")
+		end 'untilWarned'
+		panic("LspClient.awaitWarning: the wait ends at a message or at its bound")
+	end 'awaitWarning'
+
 	function takeWarnings(mutates self) returns StringArray throws LspClientError
 		var warnings = StringArray.create(0)
 		for doc in try self.takeStashedWhere(function(candidate JsonDoc) gives isNotificationOf(candidate, method: "window/showMessage"), take: StashTake.every) 'notices'
@@ -1618,19 +1635,33 @@ public type LspClient
 	end 'awaitWatchRegistration'
 
 	function takeWatchRegistration(mutates self) returns WatchRegistrationSearch throws LspClientError
-		for position in 0 upto self.serverRequests.count() 'eachRequest'
-			let body = try self.serverRequests.get(position) otherwise panic("LspClient.takeWatchRegistration: a position below the count")
-			var doc = try Json.parse(body) otherwise 'notJson'
-				throw LspClientError.malformedResponse("a stashed request is not valid JSON: {body}")
-			end 'notJson'
-			let method = try stringMember(doc, of: doc.root, key: JsonRpcMethodKey)
-			if method == MethodRegisterCapability 'aRegistration'
-				_ = try self.serverRequests.remove(position) otherwise panic("LspClient.takeWatchRegistration: a position below the count")
-				return WatchRegistrationSearch.found(try readWatchRegistration(doc))
-			end 'aRegistration'
-		end 'eachRequest'
-		return WatchRegistrationSearch.none
+		match try self.takeServerRequest(MethodRegisterCapability) 'request'
+			some(body) then return WatchRegistrationSearch.found(try readWatchRegistration(try parsedMessage(body)))
+			none then return WatchRegistrationSearch.none
+		end 'request'
 	end 'takeWatchRegistration'
+
+	// takeServerRequest is the first request of method that the server has made and that is not taken yet, as it came.
+	function takeServerRequest(mutates self, method String) returns Option with String throws LspClientError
+		for position in 0 upto self.serverRequests.count() 'eachRequest'
+			let doc = try parsedMessage(try self.serverRequests.get(position) otherwise panic("LspClient.takeServerRequest: a position below the count"))
+			if (try stringMember(doc, of: doc.root, key: JsonRpcMethodKey)) != method then continue 'eachRequest'
+			return Option.some(try self.serverRequests.remove(position) otherwise panic("LspClient.takeServerRequest: a position below the count"))
+		end 'eachRequest'
+		return Option.none
+	end 'takeServerRequest'
+
+	public function awaitServerRequest(mutates self, method String) returns String throws LspClientError
+		let started = Clock.nowMs()
+		while true 'untilAsked'
+			match consumes try self.takeServerRequest(method) 'request'
+				some(body) then return body
+				none then break
+			end 'request'
+			if not try self.admittedBefore(started, boundMs: ProjectCheckPublishFailureBoundMs) then throw LspClientError.transportFailed("the server asked for no {method} within {ProjectCheckPublishFailureBoundMs} ms")
+		end 'untilAsked'
+		panic("LspClient.awaitServerRequest: the wait ends at a request or at its bound")
+	end 'awaitServerRequest'
 
 	public function notifyWatchedFileChanged(uri String, change WatchedFileChange) throws LspClientError
 		var doc = JsonDoc.create()

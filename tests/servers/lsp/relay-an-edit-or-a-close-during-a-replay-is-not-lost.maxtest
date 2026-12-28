@@ -1,0 +1,192 @@
+let EditedReplayCaseDirName = "relay-edited-replay"
+
+let ClosedReplayCaseDirName = "relay-closed-replay"
+
+let ReplacedReplayCaseDirName = "relay-replaced-replay"
+
+let MendedTrialCaseDirName = "relay-mended-trial"
+
+let BrokenTrialCaseDirName = "relay-broken-trial"
+
+let TriedDocument = "other/two.maxon"
+
+// StartsToHold are the starts that a session with one project held has made: the first, two replays, and one without the project.
+let StartsToHold = 4 as ElementIndex
+
+test 'relay: an edit that comes during a replay is served by the next, and holds nothing'
+	let caseDir = stagedRelayCase(EditedReplayCaseDirName)
+	installRelaySlot(caseDir, generation: 1)
+	var client = LspClient.start(routing: SessionRouting.routedOnInitialize)
+	if let observed = try editedDuringAReplay(client, caseDir: caseDir) 'observed'
+		let root = relayRoot(caseDir, document: harness.OneFileName)
+		client.release()
+		harness.discardStagedDir(caseDir)
+		try Expect.equal(observed.0, expected: "generation 1 saw: fixed", message: "the edit that came during a replay was not served.")
+		try Expect.equal(observed.1, expected: "cached cached cached", message: "a replay whose text was edited did not lead to one more replay, with the disk cache as before.")
+		try Expect.equal(observed.2, expected: relayToldOnceText("checking {root}"), message: "the user was not told, once, of the panic that the edit ended.")
+	end 'observed' else (e) 'failed'
+		try abandonedStagedSession(client, staged: caseDir, failure: e, doing: IncompleteSessionDoing)
+	end 'failed'
+end 'relay: an edit that comes during a replay is served by the next, and holds nothing'
+
+function editedDuringAReplay(mutates client LspClient, caseDir FilePath) returns (String, String, String) throws LspClientError
+	var waiting = harness.Rendezvous.open()
+	if let observed = try editedWhileItWaits(client, caseDir: caseDir, waiting: waiting) 'observed'
+		waiting.close()
+		return observed
+	end 'observed' else (e) 'failed'
+		waiting.close()
+		throw e
+	end 'failed'
+end 'editedDuringAReplay'
+
+function editedWhileItWaits(mutates client LspClient, caseDir FilePath, mutates waiting harness.Rendezvous) returns (String, String, String) throws LspClientError
+	let uri = try diedAndReplaying(client, caseDir: caseDir, waiting: waiting)
+	try client.changeDocument(uri, content: "fixed", version: 2)
+	_ = try client.compiler()
+	waiting.letGo()
+	let served = relayFirstMessage(try awaitFakePublish(client, uri: uri, generation: 1, text: "fixed"))
+	return (served, relayStartsText(caseDir), try client.awaitWarning())
+end 'editedWhileItWaits'
+
+// diedAndReplaying opens a document whose check panics and waits until the replay that follows is about to check it again.
+function diedAndReplaying(mutates client LspClient, caseDir FilePath, mutates waiting harness.Rendezvous) returns String throws LspClientError
+	try relayBegun(client, caseDir: caseDir)
+	let uri = relayUri(caseDir, document: harness.OneFileName)
+	armRelayWaitInReplay(caseDir, waiting: waiting)
+	try client.openDocument(uri, content: RelayPanicOnCheckText)
+	try awaitRelayReplay(waiting)
+	return uri
+end 'diedAndReplaying'
+
+test 'relay: a document closed during a replay that it ends is held by nothing'
+	let caseDir = stagedRelayCase(ClosedReplayCaseDirName)
+	installRelaySlot(caseDir, generation: 1)
+	var client = LspClient.start(routing: SessionRouting.routedOnInitialize)
+	if let observed = try closedDuringAReplay(client, caseDir: caseDir) 'observed'
+		client.release()
+		harness.discardStagedDir(caseDir)
+		try Expect.equal(observed.0, expected: 0, message: "a document closed during a replay was left with something shown on it.")
+		try Expect.equal(observed.1, expected: AnsweredText, message: "the session is not served after the document that ended its compilers closed.")
+		try Expect.equal(observed.2, expected: "cached cached cached", message: "a replay whose document closed did not lead to one more replay, with the disk cache as before.")
+	end 'observed' else (e) 'failed'
+		try abandonedStagedSession(client, staged: caseDir, failure: e, doing: IncompleteSessionDoing)
+	end 'failed'
+end 'relay: a document closed during a replay that it ends is held by nothing'
+
+function closedDuringAReplay(mutates client LspClient, caseDir FilePath) returns (ElementIndex, String, String) throws LspClientError
+	var waiting = harness.Rendezvous.open()
+	if let observed = try closedWhileItWaits(client, caseDir: caseDir, waiting: waiting) 'observed'
+		waiting.close()
+		return observed
+	end 'observed' else (e) 'failed'
+		waiting.close()
+		throw e
+	end 'failed'
+end 'closedDuringAReplay'
+
+function closedWhileItWaits(mutates client LspClient, caseDir FilePath, mutates waiting harness.Rendezvous) returns (ElementIndex, String, String) throws LspClientError
+	let uri = try diedAndReplaying(client, caseDir: caseDir, waiting: waiting)
+	try client.closeDocument(uri)
+	_ = try client.compiler()
+	waiting.letGo()
+	let answered = try awaitRelayAnswer(client, uri: uri)
+	var shown = 0 as ElementIndex
+	match try client.takeLastStashedPublish(uri) 'last'
+		found(published) then shown = published.items.count()
+		none then break
+	end 'last'
+	return (shown, answered, relayStartsText(caseDir))
+end 'closedWhileItWaits'
+
+test 'relay: a compiler replaced during a replay serves the session, and the end of the one before it holds nothing'
+	let caseDir = stagedRelayCase(ReplacedReplayCaseDirName)
+	installRelaySlot(caseDir, generation: 1)
+	var client = LspClient.start(routing: SessionRouting.routedOnInitialize)
+	if let observed = try replacedDuringAReplay(client, caseDir: caseDir) 'observed'
+		client.release()
+		harness.discardStagedDir(caseDir)
+		try Expect.equal(observed.0, expected: "generation 2 saw: {RelayExitOnCheckText}", message: "the compiler that replaced one in a replay did not take over the open document.")
+		try Expect.equal(observed.1, expected: AnsweredText, message: "a request on the document was not answered by the compiler that replaced one in a replay.")
+		try Expect.equal(observed.2, expected: 0, message: "the user was told of a death that a later compiler made void.")
+	end 'observed' else (e) 'failed'
+		try abandonedStagedSession(client, staged: caseDir, failure: e, doing: IncompleteSessionDoing)
+	end 'failed'
+end 'relay: a compiler replaced during a replay serves the session, and the end of the one before it holds nothing'
+
+function replacedDuringAReplay(mutates client LspClient, caseDir FilePath) returns (String, String, ElementIndex) throws LspClientError
+	var waiting = harness.Rendezvous.open()
+	if let observed = try replacedWhileItWaits(client, caseDir: caseDir, waiting: waiting) 'observed'
+		waiting.close()
+		return observed
+	end 'observed' else (e) 'failed'
+		waiting.close()
+		throw e
+	end 'failed'
+end 'replacedDuringAReplay'
+
+function replacedWhileItWaits(mutates client LspClient, caseDir FilePath, mutates waiting harness.Rendezvous) returns (String, String, ElementIndex) throws LspClientError
+	try relayBegun(client, caseDir: caseDir)
+	let uri = relayUri(caseDir, document: harness.OneFileName)
+	armRelayWaitInReplay(caseDir, waiting: waiting)
+	try client.openDocument(uri, content: RelayExitOnCheckText)
+	try awaitRelayReplay(waiting)
+	replaceRelaySlot(caseDir, generation: 2)
+	try relaySlotChanged(client, caseDir: caseDir)
+	_ = try client.compiler()
+	waiting.letGo()
+	let served = relayFirstMessage(try awaitFakePublish(client, uri: uri, generation: 2, text: RelayExitOnCheckText))
+	return (served, try relayHoverText(client, uri: uri), (try client.takeWarnings()).count())
+end 'replacedWhileItWaits'
+
+test 'relay: an edit that comes while the one before it is tried is tried after it, and served'
+	let caseDir = stagedRelayCase(MendedTrialCaseDirName)
+	installRelaySlot(caseDir, generation: 1)
+	var client = LspClient.start(routing: SessionRouting.routedOnInitialize)
+	var waiting = harness.Rendezvous.open()
+	if let observed = try editedDuringATrial(client, caseDir: caseDir, waiting: waiting, tried: "still {RelayPanicOnCheckText}", next: "fixed", shows: "generation 1 saw: fixed") 'observed'
+		waiting.close()
+		client.release()
+		harness.discardStagedDir(caseDir)
+		try Expect.equal(observed, expected: StartsToHold + 2, message: "two edits did not start one compiler each.")
+	end 'observed' else (e) 'failed'
+		waiting.close()
+		try abandonedStagedSession(client, staged: caseDir, failure: e, doing: IncompleteSessionDoing)
+	end 'failed'
+end 'relay: an edit that comes while the one before it is tried is tried after it, and served'
+
+test 'relay: an edit that panics and comes while the one before it is tried does not reach the compiler that serves'
+	let caseDir = stagedRelayCase(BrokenTrialCaseDirName)
+	installRelaySlot(caseDir, generation: 1)
+	var client = LspClient.start(routing: SessionRouting.routedOnInitialize)
+	var waiting = harness.Rendezvous.open()
+	if let observed = try editedDuringATrial(client, caseDir: caseDir, waiting: waiting, tried: "fixed", next: "again {RelayPanicOnCheckText}", shows: relayHeldText(relayRoot(caseDir, document: TriedDocument))) 'observed'
+		waiting.close()
+		client.release()
+		harness.discardStagedDir(caseDir)
+		try Expect.equal(observed, expected: StartsToHold + 2, message: "two edits did not start one compiler each.")
+	end 'observed' else (e) 'failed'
+		waiting.close()
+		try abandonedStagedSession(client, staged: caseDir, failure: e, doing: IncompleteSessionDoing)
+	end 'failed'
+end 'relay: an edit that panics and comes while the one before it is tried does not reach the compiler that serves'
+
+// editedDuringATrial has the project of a document held, edits it to tried, and to next while a compiler tries that, and is how
+// many compilers have started once the document shows what shows says.
+function editedDuringATrial(mutates client LspClient, caseDir FilePath, mutates waiting harness.Rendezvous, tried String, next String, shows String) returns ElementIndex throws LspClientError
+	let other = try openedOnTheFirstSlot(client, caseDir: caseDir, document: harness.OneFileName, text: "fine")
+	let uri = relayUri(caseDir, document: TriedDocument)
+	let held = relayHeldText(relayRoot(caseDir, document: TriedDocument))
+	try client.openDocument(uri, content: RelayPanicOnCheckText)
+	_ = try awaitRelayOnly(client, uri: uri, message: held)
+	_ = try awaitRelayAnswer(client, uri: other)
+	try client.discardPublishes(uri)
+	armRelayWaitInReplay(caseDir, waiting: waiting)
+	try client.changeDocument(uri, content: tried, version: 2)
+	try awaitRelayReplay(waiting)
+	try client.changeDocument(uri, content: next, version: 3)
+	_ = try client.compiler()
+	waiting.letGo()
+	_ = try awaitFakeMessage(client, uri: uri, message: shows)
+	return relayStarts(caseDir).count()
+end 'editedDuringATrial'

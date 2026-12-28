@@ -1,0 +1,86 @@
+let HeldUri = "file:///w/a.maxon"
+
+let OtherUri = "file:///w/b.maxon"
+
+let PanicWords = "exited with 101"
+
+function heldAs(consumes root Option with String, byEdit bool) returns Hold
+	return Hold.of(1, root: root, documents: [HeldUri], manner: PanicWords, byEdit: byEdit, triedAt: 1, changedAt: 1)
+end 'heldAs'
+
+function toldWhile(consumes work Option with RelayedWork) returns String
+	return toldOnceText(DeathNote.of(PanicWords, work: work))
+end 'toldWhile'
+
+test 'a held project says why it is not checked'
+	let tail = " so that project is not checked until one of its files changes. This is a defect of the compiler; its report is in the language server's log."
+	expectText(heldAs(Option.some("/w"), byEdit: false).text(), expected: "maxon's compiler ended (exited with 101) each time it checked /w,{tail}", what: "a project")
+	expectText(heldAs(Option.some("/w"), byEdit: true).text(), expected: "maxon's compiler ended (exited with 101) each time it checked an edit of /w,{tail}", what: "a project whose edits alone kill")
+	expectText(heldAs(Option.none, byEdit: false).text(), expected: "maxon's compiler ended (exited with 101) each time it checked {documentPathOf(HeldUri)},{tail}", what: "a document of no project")
+end 'a held project says why it is not checked'
+
+test 'a session that no compiler survives says why nothing is checked'
+	expectText(HeldAll.of(PanicWords, taken: 1).text(), expected: "maxon's compiler ended (exited with 101) each time it started on this session, so nothing is checked until a file changes. This is a defect of the compiler; its report is in the language server's log.", what: "the diagnostic")
+end 'a session that no compiler survives says why nothing is checked'
+
+test 'a death that does not come again is told of with what the compiler was at'
+	let tail = "; the session was replayed in a new compiler, which did not end, so the service goes on. This is a defect of the compiler; its report is in the language server's log."
+	let check = RelayedWork.of(WorkKind.check, root: Option.some("/w"), documents: [HeldUri])
+	let hover = RelayedWork.of(WorkKind.request, root: Option.none, documents: [HeldUri], method: Option.some("textDocument/hover"))
+	let symbols = RelayedWork.of(WorkKind.request, root: Option.none, documents: StringArray.create(0), method: Option.some("workspace/symbol"))
+	let placed = RelayedWork.of(WorkKind.place, root: Option.none, documents: [HeldUri])
+	expectText(toldWhile(Option.some(check)), expected: "maxon lsp: the compiler ended (exited with 101) while checking /w{tail}", what: "a check")
+	expectText(toldWhile(Option.some(hover)), expected: "maxon lsp: the compiler ended (exited with 101) while answering textDocument/hover on {HeldUri}{tail}", what: "a request on a document")
+	expectText(toldWhile(Option.some(symbols)), expected: "maxon lsp: the compiler ended (exited with 101) while answering workspace/symbol{tail}", what: "a request on none")
+	expectText(toldWhile(Option.some(placed)), expected: "maxon lsp: the compiler ended (exited with 101) while serving{tail}", what: "a notice")
+	expectText(toldWhile(Option.none), expected: "maxon lsp: the compiler ended (exited with 101) while serving{tail}", what: "work that is not known")
+end 'a death that does not come again is told of with what the compiler was at'
+
+test 'a session that goes on without the disk cache says so'
+	let tail = " with maxon's disk cache, and not without it, so this session runs without the cache: project files' runs are not kept and projects' release records are not read. `maxon cache clear` empties the cache."
+	let check = RelayedWork.of(WorkKind.check, root: Option.some("/w"), documents: [HeldUri])
+	expectText(cacheText(DeathNote.of(PanicWords, work: Option.some(check))), expected: "maxon lsp: the compiler ended (exited with 101) each time it checked /w{tail}", what: "a check")
+	expectText(cacheText(DeathNote.of(PanicWords, work: Option.none)), expected: "maxon lsp: the compiler ended (exited with 101) each time it started on this session{tail}", what: "work that is not known")
+end 'a session that goes on without the disk cache says so'
+
+test 'a request that killed a compiler is held on its document alone'
+	let onOne = RequestHold.of("textDocument/hover", document: Option.some(HeldUri))
+	expectText(onOne.text(), expected: "the compiler ended while answering textDocument/hover on this document; it is not asked again until the document changes", what: "the answer")
+	expectTrue(onOne.isOf("textDocument/hover", uri: Option.some(HeldUri)), what: "the same request")
+	expectTrue(not onOne.isOf("textDocument/hover", uri: Option.some(OtherUri)), what: "another document")
+	expectTrue(not onOne.isOf("textDocument/definition", uri: Option.some(HeldUri)), what: "another method")
+	expectTrue(not onOne.isOf("textDocument/hover", uri: Option.none), what: "a request on no open document")
+	expectTrue(onOne.endsAt(HeldUri) and not onOne.endsAt(OtherUri), what: "the end at a change of the document alone")
+	let onNone = RequestHold.of("workspace/symbol", document: Option.none)
+	expectText(onNone.text(), expected: "the compiler ended while answering workspace/symbol; it is not asked again until a document changes", what: "the answer of a request on no document")
+	expectTrue(onNone.isOf("workspace/symbol", uri: Option.none) and onNone.endsAt(OtherUri), what: "a request on no document ends at any change")
+end 'a request that killed a compiler is held on its document alone'
+
+test 'a request of a compiler goes to the client under an id of the relay'
+	expectText(relayedIdOf(3, id: jsonrpc.RequestId.number("7")), expected: "maxon-relay-3-n7", what: "a number")
+	expectText(relayedIdOf(3, id: jsonrpc.RequestId.text("7")), expected: "maxon-relay-3-s7", what: "a text")
+	expectText(relayedIdOf(4, id: jsonrpc.RequestId.text("7")), expected: "maxon-relay-4-s7", what: "another compiler's")
+end 'a request of a compiler goes to the client under an id of the relay'
+
+test 'the last piece of work that is of a project or a document is what a death is attributed to'
+	let check = RelayedWork.of(WorkKind.check, root: Option.some("/w"), documents: [HeldUri])
+	let settle = RelayedWork.of(WorkKind.request, root: Option.none, documents: StringArray.create(0), method: Option.some(MethodRelaySettled))
+	let upkeep = RelayedWork.of(WorkKind.place, root: Option.none, documents: StringArray.create(0))
+	var works = BegunWorks.create(0)
+	works.push(BegunWork.of(1, work: check, taken: 1))
+	works.push(BegunWork.of(2, work: settle, taken: 1))
+	works.push(BegunWork.of(3, work: upkeep, taken: 1))
+	match lastWork(works) 'last'
+		some(begun) then expectTrue(begun.number == 1, what: "the check is the last")
+		none panic("no work is the last")
+	end 'last'
+end 'the last piece of work that is of a project or a document is what a death is attributed to'
+
+test 'a count of deaths ends at a settled edit made since the compiler started'
+	var count = EditDeaths.of("/w")
+	expectTrue(not count.isSettledBy(9, given: 0), what: "no edit settles nothing")
+	count.editedAt = Option.some(5)
+	expectTrue(count.isSettledBy(5, given: 4), what: "an edit asked about")
+	expectTrue(not count.isSettledBy(4, given: 3), what: "an edit after the question")
+	expectTrue(not count.isSettledBy(9, given: 5), what: "an edit that the replay gave")
+end 'a count of deaths ends at a settled edit made since the compiler started'

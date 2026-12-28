@@ -1,0 +1,34 @@
+let UnreadCaseDirName = "relay-unread"
+
+// UnreadBytes is more than any system holds of what a process has not read yet.
+let UnreadBytes = 4000000 as Count
+
+test 'relay: a compiler that stops reading does not stop the relay, which ends it with the session'
+	let caseDir = stagedRelayCase(UnreadCaseDirName)
+	installRelaySlot(caseDir, generation: 1)
+	var client = LspClient.start(routing: SessionRouting.routedOnInitialize)
+	if let observed = try servedWhileUnread(client, caseDir: caseDir) 'observed'
+		client.release()
+		harness.discardStagedDir(caseDir)
+		try Expect.equal(observed.0, expected: true, message: "the relay did not answer a request of its own while its compiler read nothing.")
+		try Expect.equal(observed.1, expected: 0, message: "a compiler that read nothing was left running after the session ended.")
+	end 'observed' else (e) 'failed'
+		try abandonedStagedSession(client, staged: caseDir, failure: e, doing: IncompleteSessionDoing)
+	end 'failed'
+end 'relay: a compiler that stops reading does not stop the relay, which ends it with the session'
+
+function servedWhileUnread(mutates client LspClient, caseDir FilePath) returns (bool, ElementIndex) throws LspClientError
+	let uri = try openedOnTheFirstSlot(client, caseDir: caseDir, document: harness.OneFileName, text: "fine")
+	armRelayStopReadingOnHover(caseDir)
+	_ = try client.startHover(uri, line: RelayHoverLine, character: RelayHoverCharacter)
+	var large = "0123456789abcdef"
+	while large.byteLength() < UnreadBytes 'grown'
+		large = "{large}{large}"
+	end 'grown'
+	try client.changeDocument(uri, content: large, version: 2)
+	try client.changeDocument(uri, content: "small", version: 3)
+	let answer = try client.compiler()
+	try client.exit()
+	_ = try client.waitForExit()
+	return (namesTheSameFile(answer.path, expected: relaySlotPath(caseDir)), relayCompilersLeft(caseDir))
+end 'servedWhileUnread'

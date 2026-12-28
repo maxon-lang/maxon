@@ -1,0 +1,70 @@
+let EditCaseDirName = "relay-panic-on-edit"
+
+let EditBetweenCaseDirName = "relay-panic-on-edit-between"
+
+// EditsThatPanic is more panics than hold a project where no edit between them is checked.
+let EditsThatPanic = 4 as Count
+
+test 'relay: a panic that only an edit brings holds the project at the third in a row'
+	let caseDir = stagedRelayCase(EditCaseDirName)
+	installRelaySlot(caseDir, generation: 1)
+	var client = LspClient.start(routing: SessionRouting.routedOnInitialize)
+	if let observed = try editedToDeath(client, caseDir: caseDir) 'observed'
+		let root = relayRoot(caseDir, document: harness.OneFileName)
+		client.release()
+		harness.discardStagedDir(caseDir)
+		try Expect.equal(observed.0, expected: relayToldOnceText("checking {root}"), message: "the user was not told of the first panic at an edit.")
+		try Expect.equal(observed.1, expected: relayToldOnceText("checking {root}"), message: "the user was not told of the second panic at an edit.")
+		try Expect.equal(observed.2, expected: relayHeldText("an edit of {root}"), message: "the project is not held at the third panic in a row that an edit brings.")
+		try Expect.equal(observed.3, expected: "generation 1 saw: fixed", message: "the next edit was not tried and served.")
+		try Expect.equal(observed.4, expected: "cached cached cached cached cached", message: "three panics at edits did not start one compiler each beside the first, and the edit after them one more.")
+	end 'observed' else (e) 'failed'
+		try abandonedStagedSession(client, staged: caseDir, failure: e, doing: IncompleteSessionDoing)
+	end 'failed'
+end 'relay: a panic that only an edit brings holds the project at the third in a row'
+
+function editedToDeath(mutates client LspClient, caseDir FilePath) returns (String, String, String, String, String) throws LspClientError
+	let uri = try openedOnTheFirstSlot(client, caseDir: caseDir, document: harness.OneFileName, text: "fine")
+	let root = relayRoot(caseDir, document: harness.OneFileName)
+	try client.changeDocument(uri, content: "one {RelayPanicOnEditText}", version: 2)
+	let first = try client.awaitWarning()
+	try client.changeDocument(uri, content: "two {RelayPanicOnEditText}", version: 3)
+	let second = try client.awaitWarning()
+	try client.changeDocument(uri, content: "three {RelayPanicOnEditText}", version: 4)
+	let held = try awaitRelayOnly(client, uri: uri, message: relayHeldText("an edit of {root}"))
+	try client.changeDocument(uri, content: "fixed", version: 5)
+	let served = relayFirstMessage(try awaitFakePublish(client, uri: uri, generation: 1, text: "fixed"))
+	return (first, second, held, served, relayStartsText(caseDir))
+end 'editedToDeath'
+
+test 'relay: an edit that is checked between two panics begins their count again'
+	let caseDir = stagedRelayCase(EditBetweenCaseDirName)
+	installRelaySlot(caseDir, generation: 1)
+	var client = LspClient.start(routing: SessionRouting.routedOnInitialize)
+	if let observed = try editedBetween(client, caseDir: caseDir) 'observed'
+		client.release()
+		harness.discardStagedDir(caseDir)
+		try Expect.equal(observed, expected: EditsThatPanic, message: "an edit that was checked between panics did not begin their count again, so that the project was held.")
+	end 'observed' else (e) 'failed'
+		try abandonedStagedSession(client, staged: caseDir, failure: e, doing: IncompleteSessionDoing)
+	end 'failed'
+end 'relay: an edit that is checked between two panics begins their count again'
+
+// editedBetween panics at an edit time after time, each after one that was checked, and is how many of them the user was told of. A
+// project that is held is told of by its diagnostic, and no message.
+function editedBetween(mutates client LspClient, caseDir FilePath) returns ElementIndex throws LspClientError
+	let uri = try openedOnTheFirstSlot(client, caseDir: caseDir, document: harness.OneFileName, text: "fine")
+	var version = 2 as DocumentVersion
+	var told = 0 as Count
+	for _ in 0 upto EditsThatPanic 'edits'
+		try client.changeDocument(uri, content: "fine again {version}", version: version)
+		_ = try awaitFakePublish(client, uri: uri, generation: 1, text: "fine again {version}")
+		// The answer follows the relay's own question, which it asked at the edit.
+		_ = try relayHoverText(client, uri: uri)
+		try client.changeDocument(uri, content: "{RelayPanicOnEditText} {version}", version: version + 1)
+		_ = try client.awaitWarning()
+		told = told + 1
+		version = version + 2
+	end 'edits'
+	return told
+end 'editedBetween'

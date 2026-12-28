@@ -1,0 +1,27 @@
+let CancelledCaseDirName = "relay-cancelled"
+
+let NeverAskedRequest = 1000000 as LspRequestIdNumber
+
+test 'relay: a cancel of an answered request, or of one never asked, reaches no compiler and is not answered'
+	let caseDir = stagedRelayCase(CancelledCaseDirName)
+	installRelaySlot(caseDir, generation: 1)
+	var client = LspClient.start(routing: SessionRouting.routedOnInitialize)
+	if let observed = try cancelledLate(client, caseDir: caseDir) 'observed'
+		client.release()
+		harness.discardStagedDir(caseDir)
+		try Expect.equal(observed, expected: 0, message: "the compiler was told of the cancel of a request that it does not have.")
+	end 'observed' else (e) 'failed'
+		try abandonedStagedSession(client, staged: caseDir, failure: e, doing: IncompleteSessionDoing)
+	end 'failed'
+end 'relay: a cancel of an answered request, or of one never asked, reaches no compiler and is not answered'
+
+function cancelledLate(mutates client LspClient, caseDir FilePath) returns ElementIndex throws LspClientError
+	let uri = try openedOnTheFirstSlot(client, caseDir: caseDir, document: harness.OneFileName, text: "fine")
+	let answered = try client.startHover(uri, line: RelayHoverLine, character: RelayHoverCharacter)
+	try client.awaitReplyTo(answered)
+	try client.cancelRequest(answered)
+	try client.cancelRequest(NeverAskedRequest)
+	// A second answer, or one to the request never asked, is an answer that the client refuses.
+	_ = try client.documentSymbols(uri)
+	return (try client.takeLogMessages("was told of a cancel")).count()
+end 'cancelledLate'

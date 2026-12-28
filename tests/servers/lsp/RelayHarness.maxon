@@ -2,7 +2,7 @@ public typealias RelayGeneration = int(0 to u64.max)
 
 public typealias RelayDocumentVersion = int(0 to i64.max)
 
-public typealias RelayStartTimes = Array with InstantMs
+public typealias RelayStarts = Array with RelayStart
 
 public let RelayFakeServerName = "fake-slot-compiler"
 
@@ -15,6 +15,14 @@ let RelaySourceDirName = "source"
 let RelayBuildDirName = "build"
 
 let RelayCameToFileName = "cameTo.maxon"
+
+let RelayProtocolFilePath = "maxon-bin/lsp/relayprotocol.maxon"
+
+let RelayMessagesDirPath = "maxon-bin/jsonrpc"
+
+let RelayMessagesDirName = "jsonrpc"
+
+let RelaySourceExtension = ".maxon"
 
 let RelayGenerationFileName = "generation"
 
@@ -40,7 +48,59 @@ let RelayKillAfterAnswerMarkerName = "kill-after-answer"
 
 let RelayKillOnHoverMarkerName = "kill-on-hover"
 
+let RelaySilentMarkerName = "silent"
+
+let RelayRegisterMarkerName = "register-a-watch"
+
+let RelayRegisterOnHoverMarkerName = "register-and-panic-on-hover"
+
+let RelayStopReadingMarkerName = "stop-reading-on-hover"
+
+let RelayWaitInReplayMarkerName = "wait-in-replay"
+
 let RelayStartsRecordName = "starts"
+
+let RelayStartWords = 3 as Count
+
+let RelayCachedStart = "cached"
+
+let RelayUncachedStart = "uncached"
+
+// Each of these in a document's text has the fake slot compiler do what it says when it checks the document, or at a hover on it.
+let RelayPanicOnCheckText = "panic-on-check"
+
+let RelayPanicOnceText = "panic-once"
+
+let RelayPanicWithCacheText = "panic-with-cache"
+
+let RelayPanicOnEditText = "panic-on-edit"
+
+let RelayPanicOnHoverText = "panic-on-hover"
+
+let RelayPanicLaterText = "panic-in-generation-2"
+
+let RelayExitOnCheckText = "exit-on-check"
+
+let RelayLoadsText = "loads"
+
+// RelayPanicEnd and RelayCrashEnd are how a compiler ended that panicked, and one that exited by itself with no word of why.
+let RelayPanicEnd = "exited with 2"
+
+let RelayCrashEnd = "exited with 3"
+
+let RelayDefectSentence = "This is a defect of the compiler; its report is in the language server's log."
+
+let RelayEndedRefusal = "the compiler serving this session ended; ask again"
+
+// RelayDeathNeedle is in the log's line of each compiler that ended, and RelayUnstartedNeedle in that of one that could not start.
+let RelayDeathNeedle = " ended ("
+
+let RelayUnstartedNeedle = "could not start the compiler at"
+
+let RelayHeldAllNeedle = "so nothing is checked until a file changes"
+
+// RelayDeathsToHoldAll is how many starts die, at no work the relay knows of, before it starts no more until a file changes.
+let RelayDeathsToHoldAll = 3 as Count
 
 #if os(Windows)
 	let RelayWindowsEveryoneSid = "*S-1-1-0"
@@ -89,11 +149,22 @@ public function stagedRelayCase(caseDirName String) returns FilePath
 	let source = harness.stagingDir("{caseDir.join(RelaySourceDirName).path}")
 	harness.stageStoredTree(harness.fixtureDir("{RelayFixturesDirName}/{RelayFixtureName}"), into: source)
 	harness.writeStagedFile(source.join(RelayCameToFileName), content: harness.cameToSource())
+	stageRelayProtocol(source)
 	let build = harness.stagingDir("{caseDir.join(RelayBuildDirName).path}")
 	_ = harness.buildStagedSource(source, staged: build, what: "the fake slot compiler")
 	_ = harness.stagedCheckoutIn(caseDir)
 	return caseDir
 end 'stagedRelayCase'
+
+// stageRelayProtocol gives the fake slot compiler the compiler's own writer and reader of the relay protocol.
+function stageRelayProtocol(source FilePath)
+	let protocol = harness.checkoutFile(RelayProtocolFilePath)
+	harness.writeStagedFile(source.join(protocol.filename()), content: harness.fileText(protocol))
+	let messages = harness.stagingDir(source.join(RelayMessagesDirName).path)
+	for file in harness.listing(harness.checkoutFile(RelayMessagesDirPath)) 'files'
+		if file.path.endsWith(RelaySourceExtension) then harness.writeStagedFile(messages.join(file.filename()), content: harness.fileText(file))
+	end 'files'
+end 'stageRelayProtocol'
 
 function writtenRelayImageAside(caseDir FilePath) returns FilePath
 	let aside = relaySlotDirectory(caseDir).join(RelayStagedImageName)
@@ -176,8 +247,7 @@ public function armRelayKillAtStart(caseDir FilePath)
 end 'armRelayKillAtStart'
 
 // armRelayKillAfterAnswer has each of the next starts of the slot compiler, as many as killed, end by a kill once it has answered
-// initialize, as something else ends a process; the start after them serves. Each start from now on until then adds the time it
-// began to the record that relayStartTimes reads.
+// initialize, as something else ends a process; the start after them serves.
 public function armRelayKillAfterAnswer(caseDir FilePath, killed Count)
 	armRelayMarker(caseDir, marker: RelayKillAfterAnswerMarkerName, content: "{killed}")
 end 'armRelayKillAfterAnswer'
@@ -187,20 +257,101 @@ public function armRelayKillOnHover(caseDir FilePath)
 	armRelayMarker(caseDir, marker: RelayKillOnHoverMarkerName)
 end 'armRelayKillOnHover'
 
-// relayStartTimes is when each start of the slot compiler that armRelayKillAfterAnswer recorded began, in order, as Clock.nowMs read
-// them: one clock of the machine's, which every process reads alike.
-public function relayStartTimes(caseDir FilePath) returns RelayStartTimes
+// armRelaySilent has every start from now on speak no relay protocol, as an older compiler does.
+public function armRelaySilent(caseDir FilePath)
+	armRelayMarker(caseDir, marker: RelaySilentMarkerName)
+end 'armRelaySilent'
+
+// armRelayPanicOnce has the next check of a text that names the marker panic, and none after it.
+public function armRelayPanicOnce(caseDir FilePath)
+	armRelayMarker(caseDir, marker: RelayPanicOnceText)
+end 'armRelayPanicOnce'
+
+// armRelayRegistration has the next start of the slot compiler register a watch once the session is initialized.
+public function armRelayRegistration(caseDir FilePath)
+	armRelayMarker(caseDir, marker: RelayRegisterMarkerName)
+end 'armRelayRegistration'
+
+// armRelayRegisterOnHover has the slot compiler register a watch at the next hover and panic, the client's answer still to come.
+public function armRelayRegisterOnHover(caseDir FilePath)
+	armRelayMarker(caseDir, marker: RelayRegisterOnHoverMarkerName)
+end 'armRelayRegisterOnHover'
+
+// armRelayStopReadingOnHover has the slot compiler read nothing from the next hover on.
+public function armRelayStopReadingOnHover(caseDir FilePath)
+	armRelayMarker(caseDir, marker: RelayStopReadingMarkerName)
+end 'armRelayStopReadingOnHover'
+
+// armRelayWaitInReplay has the next replay come to waiting before it checks anything, and wait there to be let go.
+public function armRelayWaitInReplay(caseDir FilePath, waiting harness.Rendezvous)
+	armRelayMarker(caseDir, marker: RelayWaitInReplayMarkerName, content: "{waiting.port()}")
+end 'armRelayWaitInReplay'
+
+public function awaitRelayReplay(mutates waiting harness.Rendezvous) throws LspClientError
+	_ = try waiting.heard(RelayWaitBoundMs) otherwise (e) 'unmet'
+		throw LspClientError.transportFailed("no replay of the fake slot compiler began: {e.explained()}")
+	end 'unmet'
+end 'awaitRelayReplay'
+
+// RelayStart is one start of the slot compiler, as it recorded it: when it began, as Clock.nowMs read it, one clock of the machine's,
+// which every process reads alike; whether it used the disk cache; and its process.
+public type RelayStart
+	public var began as InstantMs
+	public var cached as bool
+	public var pid as Pid
+
+	static function read(line String) returns RelayStart
+		let words = line.trim().split(" ")
+		if words.count() != RelayStartWords then panic("the gate could not run — a line of the record of starts is not one: {line}.")
+		let began = try int.fromString(words.get(0)) otherwise panic("the gate could not run — a line of the record of starts has no time: {line}.")
+		let instant = try began as InstantMs otherwise panic("the gate could not run — a time of the record of starts is not an instant: {line}.")
+		let pid = try Process.idFromName(words.get(2)) otherwise panic("the gate could not run — a line of the record of starts names no process: {line}.")
+		return Self{began: instant, cached: words.get(1) == RelayCachedStart, pid: pid}
+	end 'read'
+end 'RelayStart'
+
+// relayStarts is every start of the slot compiler so far, in order.
+public function relayStarts(caseDir FilePath) returns RelayStarts
 	let record = relaySlotDirectory(caseDir).join(RelayStartsRecordName)
-	let text = try File.readText(record) otherwise (e) 'unread'
-		panic("the gate could not run — could not read the record of the slot compiler's starts: {e.name}.")
-	end 'unread'
-	var times = RelayStartTimes.create(0)
-	for line in text.trim().split("\n") 'eachLine'
-		let read = try int.fromString(line.trim()) otherwise panic("the gate could not run — a line of the record of starts is not a time: {line}.")
-		times.push(try read as InstantMs otherwise panic("the gate could not run — a time of the record of starts is not an instant: {line}."))
+	var starts = RelayStarts.create(0)
+	if not File.exists(record) then return starts
+	for line in harness.fileText(record).trim().split("\n") 'eachLine'
+		starts.push(RelayStart.read(line))
 	end 'eachLine'
-	return times
-end 'relayStartTimes'
+	return starts
+end 'relayStarts'
+
+// relayStartsText is how each start so far used the disk cache, in order.
+public function relayStartsText(caseDir FilePath) returns String
+	var words = StringArray.create(0)
+	for start in relayStarts(caseDir) 'eachStart'
+		words.push(RelayCachedStart if start.cached else RelayUncachedStart)
+	end 'eachStart'
+	return words.joined(separator: " ")
+end 'relayStartsText'
+
+// relayCompilersLeft is how many of the slot compilers that started still run.
+public function relayCompilersLeft(caseDir FilePath) returns ElementIndex
+	return relayStarts(caseDir).filter(function(start RelayStart) gives runsTheSlot(start.pid, caseDir: caseDir)).count()
+end 'relayCompilersLeft'
+
+// runsTheSlot is whether the process pid is a compiler of the case, and not a later process given its id.
+function runsTheSlot(pid Pid, caseDir FilePath) returns bool
+	let opened = try Process.open(pid) otherwise return false
+	let ended = try opened.hasEnded() otherwise true
+	let details = try opened.details() otherwise 'untold'
+		opened.close()
+		return false
+	end 'untold'
+	opened.close()
+	if ended then return false
+	return match details.path 'image'
+		value(path) gives path.path.contains(caseDir.filename())
+		unsupported or
+		denied or
+		ended gives false
+	end 'image'
+end 'runsTheSlot'
 
 public function installUnrunnableRelaySlot(caseDir FilePath)
 	installRelaySlot(caseDir, generation: 1)
@@ -226,17 +377,86 @@ public function holdRelaySlotOpen(caseDir FilePath, generation RelayGeneration) 
 end 'holdRelaySlotOpen'
 
 // completeRelaySlotInPlace writes the whole image, with the generation it serves, over one that cannot serve. The system refuses a write
-// to an image that it is starting or running, so gate refuses every start from now on, and the relay then answers a request: it starts
-// a compiler, and waits for the exit of one that died, between two requests, so by that answer no start made before is under way. No
-// further start is waited for, since the relay tries again only one that was refused or ended from outside, and none where the image
-// started and ended by itself.
+// to an image that it is starting or running, so gate refuses every start from now on, and the relay is asked until it says that its
+// last start was refused or that every one died: it starts the next only once the last has ended, so none is under way then.
 function completeRelaySlotInPlace(mutates client LspClient, caseDir FilePath, gate WorkGate, uri String, generation RelayGeneration) throws LspClientError
 	gate.close()
-	_ = try relayHoverRefusal(client, uri: uri)
-	writeRelayGeneration(caseDir, generation: generation)
-	harness.writeStagedBytes(relaySlotPath(caseDir), content: relayFakeImage(caseDir), mode: FilePermission.executable)
+	while (try client.takeLogMessages(RelayUnstartedNeedle)).isEmpty() 'untilNoneRuns'
+		if (try relayHoverText(client, uri: uri)).contains(RelayHeldAllNeedle) then break 'untilNoneRuns'
+	end 'untilNoneRuns'
+	writeWholeRelaySlot(caseDir, generation: generation)
 	gate.open()
 end 'completeRelaySlotInPlace'
+
+// writeWholeRelaySlot writes the whole image, with the generation it serves, over the one in the slot, which nothing starts or runs.
+public function writeWholeRelaySlot(caseDir FilePath, generation RelayGeneration)
+	writeRelayGeneration(caseDir, generation: generation)
+	harness.writeStagedBytes(relaySlotPath(caseDir), content: relayFakeImage(caseDir), mode: FilePermission.executable)
+end 'writeWholeRelaySlot'
+
+// relayHeldText is what a document says while its project, at root, is held for compilers that ended as manner says.
+public function relayHeldText(root String, manner String = RelayPanicEnd) returns String
+	return "maxon's compiler ended ({manner}) each time it checked {root}, so that project is not checked until one of its files changes. {RelayDefectSentence}"
+end 'relayHeldText'
+
+public function relayHeldAllText(manner String) returns String
+	return "maxon's compiler ended ({manner}) each time it started on this session, so nothing is checked until a file changes. {RelayDefectSentence}"
+end 'relayHeldAllText'
+
+// relayHeldRequestText is the answer of a request of method that killed a compiler.
+public function relayHeldRequestText(method String) returns String
+	return "the compiler ended while answering {method} on this document; it is not asked again until the document changes"
+end 'relayHeldRequestText'
+
+// relayToldOnceText is the message of a death at doing that did not come again.
+public function relayToldOnceText(doing String, manner String = RelayPanicEnd) returns String
+	return "maxon lsp: the compiler ended ({manner}) while {doing}; the session was replayed in a new compiler, which did not end, so the service goes on. {RelayDefectSentence}"
+end 'relayToldOnceText'
+
+// relayBegun begins a session at the case's checkout.
+public function relayBegun(mutates client LspClient, caseDir FilePath) throws LspClientError
+	_ = try client.initializeAtRoot(relayCheckout(caseDir))
+	try client.initialized()
+end 'relayBegun'
+
+public function relayUri(caseDir FilePath, document String) returns String
+	return fileUriOf(relayCheckout(caseDir).join(FilePath.fromSlash(document)))
+end 'relayUri'
+
+// relayRoot is the root of the project of document, as the fake slot compiler names it.
+public function relayRoot(caseDir FilePath, document String) returns String
+	let file = try FilePath.from(relayUri(caseDir, document: document)) otherwise panic("the gate could not run — {document} is no path.")
+	return (try file.parent() otherwise panic("the gate could not run — {document} lies in no directory.")).path.clone()
+end 'relayRoot'
+
+// awaitRelayOnly waits for a publish for uri that holds the one diagnostic message, and is that message.
+public function awaitRelayOnly(mutates client LspClient, uri String, message String) returns String throws LspClientError
+	let published = try awaitFakeMessage(client, uri: uri, message: message)
+	if published.items.count() != 1 then throw LspClientError.malformedResponse("{published.items.count()} diagnostics of {uri} were shown where `{message}` was to be the only one")
+	return relayFirstMessage(published)
+end 'awaitRelayOnly'
+
+// awaitRelayAnswer asks for hovers on uri until a compiler answers one, which is once the relay has replayed the session, and is that
+// answer.
+public function awaitRelayAnswer(mutates client LspClient, uri String) returns String throws LspClientError
+	let started = Clock.nowMs()
+	while Clock.remainingMs(started, deadlineMs: RelayWaitBoundMs) > 0 'untilAnswered'
+		if (try relayHoverText(client, uri: uri)) == AnsweredText then return AnsweredText.clone()
+	end 'untilAnswered'
+	throw LspClientError.transportFailed("no compiler answered a hover on {uri} within {RelayWaitBoundMs} ms")
+end 'awaitRelayAnswer'
+
+// relayHoverText is the message that refuses a hover on uri, or that it was answered.
+public function relayHoverText(mutates client LspClient, uri String) returns String throws LspClientError
+	_ = try client.hover(uri, line: RelayHoverLine, character: RelayHoverCharacter) otherwise (e) 'refused'
+		match e 'reason'
+			serverRefused(_, message) then return message.clone()
+			transportFailed or
+			malformedResponse then throw e
+		end 'reason'
+	end 'refused'
+	return AnsweredText
+end 'relayHoverText'
 
 public function makeRelaySlotRunnable(caseDir FilePath)
 	relaySlotExecutionAllowed(caseDir, allowed: true)
@@ -296,9 +516,8 @@ end 'namesTheCheckout'
 // openedOnTheFirstSlot begins a session at the case's checkout and opens the document named in it holding text, and is its uri once
 // the first slot compiler has published for it, so the relay is attached to that compiler.
 public function openedOnTheFirstSlot(mutates client LspClient, caseDir FilePath, document String, text String) returns String throws LspClientError
-	let uri = fileUriOf(relayCheckout(caseDir).join(document))
-	_ = try client.initializeAtRoot(relayCheckout(caseDir))
-	try client.initialized()
+	let uri = relayUri(caseDir, document: document)
+	try relayBegun(client, caseDir: caseDir)
 	try client.openDocument(uri, content: text)
 	_ = try awaitFakePublish(client, uri: uri, generation: 1, text: text)
 	return uri

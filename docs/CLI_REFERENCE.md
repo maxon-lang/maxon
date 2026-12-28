@@ -1536,25 +1536,47 @@ own file was replaced or deleted since it started, as after an upgrade. The sess
 **Serving a checkout.** When `initialize` names a workspace folder that is a checkout of the compiler (it holds `stdlib/`, `runtime/`
 and `maxon-bin/`) and the workspace is trusted, any server other than that checkout's own build passes the session to it: it starts
 `maxon-bin/.maxon/maxon --exit-on-stdin-eof lsp --relayed`, relays every message both ways and replays the session (`initialize`, `initialized`, the
-workspace notifications and every open document at the version the client last sent) whenever the compiler there is replaced. After
-`initialized` the server asks the client to watch that binary, with a `client/registerCapability` request for
+workspace notifications and every open document at the version the client last sent) whenever the compiler there is
+replaced or ends. After `initialized` the server asks the client to watch that binary, with a `client/registerCapability` request for
 `workspace/didChangeWatchedFiles` (a relative pattern where the client declares `relativePatternSupport`, an absolute one
 otherwise). A client that does not declare dynamic registration of file watchers gets no hot reload, and is told so once, in a
 `window/logMessage`. Each request still waiting when the compiler is replaced is answered with error `-32801` (ContentModified), and while
 no compiler is built into the checkout every request but `maxon/compiler` is, and the server answers `initialize` itself. A compiler still open for writing
 when the server starts it is awaited, not reported as unstartable: the binary is checked again on a pause that doubles from about 10 ms
 to about 1 s, with no bound on the wait, and a wait of about 30 s is reported once in a `window/logMessage`. A compiler that cannot be
-started, one that something else ends at any time (a signal sent to end a process: the kill with which macOS ends the start of a binary
-written in place over one that ran, until the write settles, an out-of-memory killer's, a `kill`), or a binary that cannot be read, is
+started, one that something else ends before its first message (the kill with which macOS ends the start of a binary
+written in place over one that ran, until the write settles), or a binary that cannot be read, is
 tried again on the same doubling pause, since what refused or ended it (a scanner holding a binary just written, a permission) can
-clear with no change to the file. A compiler that something else ended is started again only when its pause ends, never sooner at a
+clear with no change to the file. It is started again only when its pause ends, never sooner at a
 notification of a binary that has not changed. The failure is reported once for each version of the binary (a binary that cannot be
-read, once for each failure until it is read), and only then does the pause begin again at about 10 ms: a compiler ended each time it
-starts, or each time just after it answers, is reported once and tried about once a second. A compiler that something else ends after it
-has served for longer than the longest pause is reported again and started again on the first pause. A compiler that ends by itself is
-started again only when its binary changes. What the relayed compiler writes to
-its standard error, up to a cap, is reported in a `window/logMessage` with the next message either side sends. Messages of the relay
-itself start `maxon lsp: `.
+read, once for each failure until it is read), and only then does the pause begin again at about 10 ms. What the relayed compiler
+writes to its standard error, up to a cap, is reported in a `window/logMessage` with the next message either side sends. Messages of
+the relay itself start `maxon lsp: `.
+
+**When the compiler ends.** A compiler that ends in any other way, by itself (a panic is the usual one) or by something else, does not
+end the session. Each request it had not answered is answered with error `-32801` (ContentModified), what it had the client show or
+register is taken back unless the next compiler shows it again, and the session is replayed in a new one, on the same doubling pause.
+Each end is reported in a `window/logMessage`, with all the compiler wrote to its standard error. What follows depends on the replay:
+
+- **It does not end.** The service goes on, and the user is told once, in a `window/showMessage`, with what the compiler was at.
+- **It ends, and a second one without maxon's disk cache does not.** The session goes on without the cache
+  (`MAXON_RUN_CACHE_ROOT=off`), and a `window/showMessage` says so. `maxon cache clear` empties the cache.
+- **Both end.** The project that the compiler was checking is held: it is not checked until one of its files changes, each of its open
+  documents shows one diagnostic that says why, and each request on them is answered with the same words and error `-32801`. The
+  session is replayed without it, so every other project is served as before. A document always held this way costs four starts of the
+  compiler, and each further project that ends it one more.
+- **Both end while they check no project that the relay knows of.** This is also so for a compiler too old to say what it is at.
+  Nothing is checked until a file changes, and every open document says so.
+
+A change of a held document, of a file of its project on the disk, or of which of its documents are open starts one more compiler, which
+is given that project alone, beside the one that serves. If it does not end, the project is served again; if it does, the project stays
+held. A document opened in a held project is held until it was tried so.
+
+A request that ends the compiler is not asked again on the same document until that changes, and is answered with error `-32801` that
+names it. An edit that ends the compiler where the replay, which is given the last text, does not is told of twice; at the third such
+end in a row for one project, with no edit of it checked between them, the project is held.
+
+A new version of the binary begins anew, with nothing held.
 
 ### The MCP server
 

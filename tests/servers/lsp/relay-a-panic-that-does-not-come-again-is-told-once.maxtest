@@ -1,0 +1,72 @@
+let ToldOnceCaseDirName = "relay-panic-once"
+
+let ReportCaseDirName = "relay-panic-report"
+
+let PanicReportNeedle = "a check of "
+
+// DeathsOfOneText is how many compilers a text ends before its project is held: the session's, and those of two replays.
+let DeathsOfOneText = 3 as Count
+
+test 'relay: a panic that does not come again is told once, and its project is not left loading'
+	let caseDir = stagedRelayCase(ToldOnceCaseDirName)
+	installRelaySlot(caseDir, generation: 1)
+	var client = LspClient.start(routing: SessionRouting.routedOnInitialize)
+	if let observed = try panickedOnce(client, caseDir: caseDir) 'observed'
+		let root = relayRoot(caseDir, document: harness.OneFileName)
+		client.release()
+		harness.discardStagedDir(caseDir)
+		try Expect.equal(observed.0, expected: relayToldOnceText("checking {root}"), message: "the user was not told that the compiler ended and that the service goes on.")
+		try Expect.equal(observed.1, expected: 0, message: "the user was told more than once of one panic.")
+		try Expect.equal(observed.2, expected: "true false true false", message: "the client was not told that the project which the dead compiler was loading loads no more.")
+		try Expect.equal(observed.3, expected: "cached cached", message: "the compiler was not started once for the session and once for its replay.")
+		try Expect.equal(observed.4, expected: AnsweredText, message: "a request after the replay was not answered.")
+	end 'observed' else (e) 'failed'
+		try abandonedStagedSession(client, staged: caseDir, failure: e, doing: IncompleteSessionDoing)
+	end 'failed'
+end 'relay: a panic that does not come again is told once, and its project is not left loading'
+
+function panickedOnce(mutates client LspClient, caseDir FilePath) returns (String, ElementIndex, String, String, String) throws LspClientError
+	try relayBegun(client, caseDir: caseDir)
+	armRelayPanicOnce(caseDir)
+	let uri = relayUri(caseDir, document: harness.OneFileName)
+	try client.openDocument(uri, content: "{RelayLoadsText} {RelayPanicOnceText}")
+	let told = try client.awaitWarning()
+	let answered = try relayHoverText(client, uri: uri)
+	var loading = StringArray.create(0)
+	for notice in try client.takeProjectLoadingNotices() 'notices'
+		loading.push("{notice.loading}")
+	end 'notices'
+	return (told, (try client.takeWarnings()).count(), loading.joined(separator: " "), relayStartsText(caseDir), answered)
+end 'panickedOnce'
+
+test 'relay: the report of each death is in the log whole, with what came before it'
+	let caseDir = stagedRelayCase(ReportCaseDirName)
+	installRelaySlot(caseDir, generation: 1)
+	var client = LspClient.start(routing: SessionRouting.routedOnInitialize)
+	if let observed = try reportedEachDeath(client, caseDir: caseDir) 'observed'
+		client.release()
+		harness.discardStagedDir(caseDir)
+		try Expect.equal(observed.0, expected: DeathsOfOneText, message: "the log does not hold what each compiler wrote to its error output ahead of its panic.")
+		try Expect.equal(observed.1, expected: DeathsOfOneText, message: "the log does not hold the panic of each compiler that died.")
+		try Expect.equal(observed.2, expected: DeathsOfOneText, message: "the log does not say of each compiler that it ended, and at what.")
+	end 'observed' else (e) 'failed'
+		try abandonedStagedSession(client, staged: caseDir, failure: e, doing: IncompleteSessionDoing)
+	end 'failed'
+end 'relay: the report of each death is in the log whole, with what came before it'
+
+// reportedEachDeath counts in the log what each of the compilers wrote before its panic, its panic, and the relay's word of its end. The
+// relay may forward the first two in one message or in two.
+function reportedEachDeath(mutates client LspClient, caseDir FilePath) returns (ElementIndex, ElementIndex, ElementIndex) throws LspClientError
+	try relayBegun(client, caseDir: caseDir)
+	let uri = relayUri(caseDir, document: harness.OneFileName)
+	let root = relayRoot(caseDir, document: harness.OneFileName)
+	try client.openDocument(uri, content: RelayPanicOnCheckText)
+	_ = try awaitRelayOnly(client, uri: uri, message: relayHeldText(root))
+	let ends = (try client.takeLogMessages("ended ({RelayPanicEnd}) while checking {root}.")).count()
+	let log = (try client.takeLogMessages("wrote to its error output")).joined(separator: "")
+	return (occurrences(log, needle: "words before the panic"), occurrences(log, needle: "{PanicReportNeedle}{uri}"), ends)
+end 'reportedEachDeath'
+
+function occurrences(text String, needle String) returns ElementIndex
+	return try text.split(needle).count() - 1 otherwise panic("a text splits into one part at least")
+end 'occurrences'

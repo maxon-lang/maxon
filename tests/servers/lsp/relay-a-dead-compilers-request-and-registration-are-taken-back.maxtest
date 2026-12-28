@@ -1,0 +1,35 @@
+let TakenBackCaseDirName = "relay-taken-back"
+
+let UnregisterMethod = "client/unregisterCapability"
+
+let OwnWatchRequestText = "\"own-watch-request\""
+
+let OwnWatchRegistrationText = "\"own-watch\""
+
+test 'relay: the answer to a request of a compiler that died reaches no other, and what it registered is taken back'
+	let caseDir = stagedRelayCase(TakenBackCaseDirName)
+	installRelaySlot(caseDir, generation: 1)
+	var client = LspClient.start(routing: SessionRouting.routedOnInitialize)
+	if let observed = try registeredThenDied(client, caseDir: caseDir) 'observed'
+		client.release()
+		harness.discardStagedDir(caseDir)
+		try Expect.equal(observed.0, expected: true, message: "the registration of the compiler that died was not taken back from the client.")
+		try Expect.equal(observed.1, expected: 0, message: "the answer to a request of a compiler that died reached the one after it.")
+	end 'observed' else (e) 'failed'
+		try abandonedStagedSession(client, staged: caseDir, failure: e, doing: IncompleteSessionDoing)
+	end 'failed'
+end 'relay: the answer to a request of a compiler that died reaches no other, and what it registered is taken back'
+
+function registeredThenDied(mutates client LspClient, caseDir FilePath) returns (bool, ElementIndex) throws LspClientError
+	armRelayRegistration(caseDir)
+	let uri = try openedOnTheFirstSlot(client, caseDir: caseDir, document: harness.OneFileName, text: "fine")
+	_ = try client.awaitLogMessage("generation 1 was answered {OwnWatchRequestText}")
+	writeRelayGeneration(caseDir, generation: 2)
+	armRelayRegisterOnHover(caseDir)
+	_ = try relayHoverText(client, uri: uri)
+	let takenBack = (try client.awaitServerRequest(UnregisterMethod)).contains(OwnWatchRegistrationText)
+	_ = try awaitFakePublish(client, uri: uri, generation: 2, text: "fine")
+	_ = try client.documentSymbols(uri)
+	let stray = (try client.takeLogMessages("generation 2 was answered")).count()
+	return (takenBack, stray)
+end 'registeredThenDied'

@@ -1,0 +1,36 @@
+let CrashCaseDirName = "relay-crash"
+
+// CrashesOfOneText is how many compilers a text ends before its project is held: the session's, and those of two replays.
+let CrashesOfOneText = 3 as Count
+
+test 'relay: a compiler that crashes is replayed, its project held where it crashes again, and a later one in its slot begins anew'
+	let caseDir = stagedRelayCase(CrashCaseDirName)
+	installRelaySlot(caseDir, generation: 1)
+	var client = LspClient.start(routing: SessionRouting.routedOnInitialize)
+	if let observed = try crashedThenReplaced(client, caseDir: caseDir) 'observed'
+		let root = relayRoot(caseDir, document: harness.OneFileName)
+		client.release()
+		harness.discardStagedDir(caseDir)
+		try Expect.equal(observed.0, expected: relayHeldText(root, manner: RelayCrashEnd), message: "the document whose check ends the compiler does not say, alone, that its project is held.")
+		try Expect.equal(observed.1, expected: CrashesOfOneText, message: "the log does not tell of each compiler that ended, and at what.")
+		try Expect.equal(observed.2, expected: "{ContentModifiedCode}", message: "a request on the held document was not refused with the LSP ContentModified code.")
+		try Expect.equal(observed.3, expected: "generation 2 saw: {RelayExitOnCheckText}", message: "the compiler put in the slot after the crash did not take over the held document.")
+		try Expect.equal(observed.4, expected: AnsweredText, message: "the held document is held still after a later compiler took its slot.")
+	end 'observed' else (e) 'failed'
+		try abandonedStagedSession(client, staged: caseDir, failure: e, doing: IncompleteSessionDoing)
+	end 'failed'
+end 'relay: a compiler that crashes is replayed, its project held where it crashes again, and a later one in its slot begins anew'
+
+function crashedThenReplaced(mutates client LspClient, caseDir FilePath) returns (String, ElementIndex, String, String, String) throws LspClientError
+	try relayBegun(client, caseDir: caseDir)
+	let uri = relayUri(caseDir, document: harness.OneFileName)
+	let root = relayRoot(caseDir, document: harness.OneFileName)
+	try client.openDocument(uri, content: RelayExitOnCheckText)
+	let held = try awaitRelayOnly(client, uri: uri, message: relayHeldText(root, manner: RelayCrashEnd))
+	let ends = (try client.takeLogMessages("ended ({RelayCrashEnd}) while checking {root}.")).count()
+	let refused = try relayHoverRefusal(client, uri: uri)
+	replaceRelaySlot(caseDir, generation: 2)
+	try relaySlotChanged(client, caseDir: caseDir)
+	let recovered = relayFirstMessage(try awaitFakePublish(client, uri: uri, generation: 2, text: RelayExitOnCheckText))
+	return (held, ends, refused, recovered, try relayHoverText(client, uri: uri))
+end 'crashedThenReplaced'

@@ -1,0 +1,102 @@
+let HeldDocument = "other/two.maxon"
+
+// SessionEnding is a way for the client to end a session, and what the relay's compilers are at then.
+enum SessionEnding
+	shutdownThenExit
+	exitDuringATrial
+	inputClosedDuringAReplay
+	shutdownDuringAReplay
+end 'SessionEnding'
+
+test 'relay: a shutdown and an exit leave no compiler'
+	try requireNoneLeft("relay-shutdown-leaves-none", ending: SessionEnding.shutdownThenExit)
+end 'relay: a shutdown and an exit leave no compiler'
+
+test 'relay: an exit alone leaves no compiler, though one tries what is held'
+	try requireNoneLeft("relay-exit-leaves-none", ending: SessionEnding.exitDuringATrial)
+end 'relay: an exit alone leaves no compiler, though one tries what is held'
+
+test 'relay: the end of the input leaves no compiler, though one replays the session'
+	try requireNoneLeft("relay-input-end-leaves-none", ending: SessionEnding.inputClosedDuringAReplay)
+end 'relay: the end of the input leaves no compiler, though one replays the session'
+
+test 'relay: a shutdown during a replay leaves no compiler'
+	try requireNoneLeft("relay-replay-shutdown-leaves-none", ending: SessionEnding.shutdownDuringAReplay)
+end 'relay: a shutdown during a replay leaves no compiler'
+
+function requireNoneLeft(caseDirName String, ending SessionEnding) throws TestFailure
+	let caseDir = stagedRelayCase(caseDirName)
+	installRelaySlot(caseDir, generation: 1)
+	var client = LspClient.start(routing: SessionRouting.routedOnInitialize)
+	var waiting = harness.Rendezvous.open()
+	if let started = try endedSession(client, caseDir: caseDir, ending: ending, waiting: waiting) 'ended'
+		let left = relayCompilersLeft(caseDir)
+		waiting.close()
+		client.release()
+		harness.discardStagedDir(caseDir)
+		try Expect.atLeast(started, than: 2, message: "the session ended before the relay had started a second compiler.")
+		try Expect.equal(left, expected: 0, message: "a compiler was left running after the session ended.")
+	end 'ended' else (e) 'failed'
+		waiting.close()
+		try abandonedStagedSession(client, staged: caseDir, failure: e, doing: IncompleteSessionDoing)
+	end 'failed'
+end 'requireNoneLeft'
+
+// endedSession ends a session as ending says once the relay's compilers are at what it says, waits for the relay's exit, and is how many
+// compilers it started.
+function endedSession(mutates client LspClient, caseDir FilePath, ending SessionEnding, mutates waiting harness.Rendezvous) returns ElementIndex throws LspClientError
+	match ending 'ending'
+		shutdownThenExit then try shutDownThenExited(client, caseDir: caseDir)
+		exitDuringATrial then try exitedDuringATrial(client, caseDir: caseDir, waiting: waiting)
+		inputClosedDuringAReplay then try inputClosedInAReplay(client, caseDir: caseDir, waiting: waiting)
+		shutdownDuringAReplay then try shutDownInAReplay(client, caseDir: caseDir, waiting: waiting)
+	end 'ending'
+	_ = try client.waitForExit()
+	return relayStarts(caseDir).count()
+end 'endedSession'
+
+// heldBesideAServed has the project of HeldDocument held while another document is served, and is the held document.
+function heldBesideAServed(mutates client LspClient, caseDir FilePath) returns String throws LspClientError
+	let other = try openedOnTheFirstSlot(client, caseDir: caseDir, document: harness.OneFileName, text: "fine")
+	let uri = relayUri(caseDir, document: HeldDocument)
+	try client.openDocument(uri, content: RelayPanicOnCheckText)
+	_ = try awaitRelayOnly(client, uri: uri, message: relayHeldText(relayRoot(caseDir, document: HeldDocument)))
+	_ = try awaitRelayAnswer(client, uri: other)
+	return uri
+end 'heldBesideAServed'
+
+function shutDownThenExited(mutates client LspClient, caseDir FilePath) throws LspClientError
+	_ = try heldBesideAServed(client, caseDir: caseDir)
+	try client.shutdown()
+	try client.exit()
+end 'shutDownThenExited'
+
+function exitedDuringATrial(mutates client LspClient, caseDir FilePath, mutates waiting harness.Rendezvous) throws LspClientError
+	let uri = try heldBesideAServed(client, caseDir: caseDir)
+	armRelayWaitInReplay(caseDir, waiting: waiting)
+	try client.changeDocument(uri, content: "fixed", version: 2)
+	try awaitRelayReplay(waiting)
+	try client.exit()
+	waiting.letGo()
+end 'exitedDuringATrial'
+
+function heldInAReplay(mutates client LspClient, caseDir FilePath, mutates waiting harness.Rendezvous) throws LspClientError
+	try relayBegun(client, caseDir: caseDir)
+	armRelayWaitInReplay(caseDir, waiting: waiting)
+	try client.openDocument(relayUri(caseDir, document: HeldDocument), content: RelayPanicOnCheckText)
+	try awaitRelayReplay(waiting)
+end 'heldInAReplay'
+
+function inputClosedInAReplay(mutates client LspClient, caseDir FilePath, mutates waiting harness.Rendezvous) throws LspClientError
+	try heldInAReplay(client, caseDir: caseDir, waiting: waiting)
+	client.closeInput()
+	waiting.letGo()
+end 'inputClosedInAReplay'
+
+function shutDownInAReplay(mutates client LspClient, caseDir FilePath, mutates waiting harness.Rendezvous) throws LspClientError
+	try heldInAReplay(client, caseDir: caseDir, waiting: waiting)
+	let shutdown = try client.startShutdown()
+	waiting.letGo()
+	try client.awaitReplyTo(shutdown)
+	try client.exit()
+end 'shutDownInAReplay'

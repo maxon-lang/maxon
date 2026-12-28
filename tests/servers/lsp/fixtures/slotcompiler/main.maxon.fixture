@@ -1,3 +1,6 @@
+// The fake compiler of the relay's tests, which speaks the relay protocol as the compiler does (relayprotocol.maxon, the compiler's own
+// file): a check reads every open document of one directory, and a text among them may ask for a panic.
+
 typealias Generation = int(0 to u64.max)
 
 typealias DocumentTexts = Map with (String, String)
@@ -26,7 +29,55 @@ let KillAfterAnswerMarkerName = "kill-after-answer"
 
 let KillOnHoverMarkerName = "kill-on-hover"
 
+// SilentMarkerName has each start speak no relay protocol, as an older compiler does.
+let SilentMarkerName = "silent"
+
+// RegisterMarkerName has the next start register a watch of its own once the session is initialized.
+let RegisterMarkerName = "register-a-watch"
+
+// RegisterOnHoverMarkerName has the next hover register a watch and panic, the client's answer still to come.
+let RegisterOnHoverMarkerName = "register-and-panic-on-hover"
+
+// WaitInReplayMarkerName has the next replay come to the port it holds before it checks anything, and wait there to be let go.
+let WaitInReplayMarkerName = "wait-in-replay"
+
+// StopReadingMarkerName has the next hover leave everything after it unread.
+let StopReadingMarkerName = "stop-reading-on-hover"
+
 let StartsRecordName = "starts"
+
+let UncachedStart = "uncached"
+
+let CachedStart = "cached"
+
+let CacheRootVariable = "MAXON_RUN_CACHE_ROOT"
+
+let CacheOff = "off"
+
+// Each of these in a document's text ends the compiler that comes to it: at each check, at the one that the marker of that name is
+// armed for, at a check of a compiler that uses the disk cache, at a check that an edit brings, or at a hover.
+let PanicOnCheckText = "panic-on-check"
+
+let PanicOnceText = "panic-once"
+
+let PanicWithCacheText = "panic-with-cache"
+
+let PanicOnEditText = "panic-on-edit"
+
+let PanicOnHoverText = "panic-on-hover"
+
+// PanicLaterText ends the second generation at each check.
+let PanicLaterText = "panic-in-generation-2"
+
+// ExitOnCheckText ends the first generation at each check with no word of why.
+let ExitOnCheckText = "exit-on-check"
+
+// LoadsText has a check tell the client that it loads the project, and at its end that it does not any more.
+let LoadsText = "loads"
+
+let OwnWatchRequestId = "own-watch-request"
+
+let OwnWatchRegistrationId = "own-watch"
 
 let RelayedFlag = "--relayed"
 
@@ -37,6 +88,9 @@ let CrashExit = 3
 let FloodLineCount = 400
 
 let FloodPaddingBytes = 4000
+
+// UnreadMs is longer than any test runs.
+let UnreadMs = 600000
 
 let OversizeHeader = "Content-Length: 4294967296\r\n\r\n"
 
@@ -54,6 +108,8 @@ let MethodShutdown = "shutdown"
 
 let MethodExit = "exit"
 
+let MethodInitialized = "initialized"
+
 let MethodDidOpen = "textDocument/didOpen"
 
 let MethodDidChange = "textDocument/didChange"
@@ -63,6 +119,8 @@ let MethodDidClose = "textDocument/didClose"
 let MethodWatchedFilesChanged = "workspace/didChangeWatchedFiles"
 
 let MethodHover = "textDocument/hover"
+
+let MethodCancelRequest = "$/cancelRequest"
 
 let MethodDocumentSymbol = "textDocument/documentSymbol"
 
@@ -87,13 +145,28 @@ function quoted(text String) returns String
 	return try Json.stringify(doc) otherwise panic("a text of the test is UTF-8")
 end 'quoted'
 
-function respond(id JsonInt, result String)
-	send("\{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{result}\}")
+function respond(id jsonrpc.RequestId, result String)
+	send("\{\"jsonrpc\":\"2.0\",\"id\":{id.written()},\"result\":{result}\}")
 end 'respond'
 
-function refuse(id JsonInt, code JsonInt, text String)
-	send("\{\"jsonrpc\":\"2.0\",\"id\":{id},\"error\":\{\"code\":{code},\"message\":{quoted(text)}\}\}")
+function refuse(id jsonrpc.RequestId, code JsonInt, text String)
+	send("\{\"jsonrpc\":\"2.0\",\"id\":{id.written()},\"error\":\{\"code\":{code},\"message\":{quoted(text)}\}\}")
 end 'refuse'
+
+function registerOwnWatch()
+	send("\{\"jsonrpc\":\"2.0\",\"id\":{quoted(OwnWatchRequestId)},\"method\":\"client/registerCapability\",\"params\":\{\"registrations\":[\{\"id\":{quoted(OwnWatchRegistrationId)},\"method\":\"workspace/didChangeWatchedFiles\",\"registerOptions\":\{\"watchers\":[]\}\}]\}\}")
+end 'registerOwnWatch'
+
+function tellLoading(root String, loading bool)
+	send("\{\"jsonrpc\":\"2.0\",\"method\":\"maxon/projectLoading\",\"params\":\{\"rootPath\":{quoted(root)},\"loading\":{loading}\}\}")
+end 'tellLoading'
+
+// directoryOf is the directory of the document at uri, which is its project's root here.
+function directoryOf(uri String) returns String
+	let file = try FilePath.from(uri) otherwise return ""
+	let directory = try file.parent() otherwise return ""
+	return directory.path.clone()
+end 'directoryOf'
 
 function publish(uri String, diagnostics String)
 	send("\{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":\{\"uri\":{quoted(uri)},\"diagnostics\":{diagnostics}\}\}")
@@ -112,14 +185,19 @@ type FakeSlot
 	let directory as FilePath
 	let relayed as bool
 	let killedAfterAnswer as bool
+	let silent as bool
+	// What the relay asked for in initialize, none where it asked for nothing or this start is silent.
+	var ask as Option with RelayAsk
+	var replays as bool
+	var works as WorkNumber
 	var documents as DocumentTexts
 	var versions as DocumentVersions
 	var shutdownSeen = false
 	var crashed = false
 	var stopped = false
 
-	static function create(generation Generation, directory FilePath, relayed bool, killedAfterAnswer bool) returns FakeSlot
-		return Self{generation: generation, directory: directory.clone(), relayed: relayed, killedAfterAnswer: killedAfterAnswer, documents: DocumentTexts.create(), versions: DocumentVersions.create()}
+	static function create(generation Generation, directory FilePath, relayed bool, killedAfterAnswer bool, silent bool) returns FakeSlot
+		return Self{generation: generation, directory: directory.clone(), relayed: relayed, killedAfterAnswer: killedAfterAnswer, silent: silent, ask: Option.none, replays: false, works: 1, documents: DocumentTexts.create(), versions: DocumentVersions.create()}
 	end 'create'
 
 	function exitCode() returns ExitCode
@@ -145,22 +223,40 @@ type FakeSlot
 	end 'stop'
 
 	function handle(mutates self, text String)
-		let doc = try Json.parse(text) otherwise return
-		let method = try doc.getString(doc.root, key: "method") otherwise return
-		let id = try doc.getInt(doc.root, key: "id") otherwise 'notification'
-			self.notified(method, doc: doc)
-			return
-		end 'notification'
-		self.requested(method, id: id, doc: doc)
+		match consumes jsonrpc.parse(text) 'parsed'
+			accepted(doc, message) then self.taken(doc, message: message)
+			refused then return
+		end 'parsed'
 	end 'handle'
 
-	function requested(mutates self, method String, id JsonInt, doc JsonDoc)
+	function taken(mutates self, doc JsonDoc, consumes message jsonrpc.Message)
+		match consumes message 'message'
+			request(id, method, params) then self.requested(method, id: id, doc: doc, params: params)
+			notification(method, _) then self.notified(method, doc: doc)
+			result(id, _) then log("generation {self.generation} was answered {id.written()}")
+			failure(id, _) then log("generation {self.generation} was refused {id.written()}")
+		end 'message'
+	end 'taken'
+
+	// begins tells the relay of a piece of work about to begin, and ends that the last that began has ended.
+	function begins(kind WorkKind, root Option with String, of StringArray, method Option with String = Option.none)
+		if self.ask.isSome() then send(WorkNotice.begins(self.works, work: RelayedWork.of(kind, root: root.clone(), documents: of.clone(), method: method.clone())).text())
+	end 'begins'
+
+	function ends(mutates self)
+		if self.ask.isSome() then send(WorkNotice.ends(self.works).text())
+		self.works = try self.works + 1 otherwise panic("the fake slot compiler counts no further")
+	end 'ends'
+
+	function requested(mutates self, method String, id jsonrpc.RequestId, doc JsonDoc, params JsonNodeId)
 		if method == MethodInitialize 'initialize'
-			self.initialized(id)
+			self.initialized(id, doc: doc, params: params)
 		end 'initialize' else if method == MethodShutdown 'shutdown'
 			self.shutDown(id)
-		end 'shutdown' else if method == MethodHover 'hover'
-			self.hovered(id)
+		end 'shutdown' else if method == MethodRelaySettled and not self.silent 'settled'
+			self.settled(id)
+		end 'settled' else if method == MethodHover 'hover'
+			self.hovered(id, doc: doc, params: params)
 		end 'hover' else if method == MethodDocumentSymbol 'symbols'
 			self.documentSymbolled(id, doc: doc)
 		end 'symbols' else 'unknown'
@@ -168,14 +264,80 @@ type FakeSlot
 		end 'unknown'
 	end 'requested'
 
-	function initialized(id JsonInt)
+	function initialized(mutates self, id jsonrpc.RequestId, doc JsonDoc, params JsonNodeId)
+		if not self.silent then self.ask = relayAskIn(doc, params: params)
+		self.replays = self.ask.holds(RelayAsk.replay)
 		if consumedMarker(self.directory, name: SwapOnInitializeMarkerName) then self.replaceOwnImage()
 		let version = "generation {self.generation}{RelayedVersionSuffix if self.relayed else ""}"
 		respond(id, result: "\{\"capabilities\":\{\"textDocumentSync\":1,\"hoverProvider\":true,\"documentSymbolProvider\":true\},\"serverInfo\":\{\"name\":{quoted(FakeServerName)},\"version\":{quoted(version)}\}\}")
 		if self.killedAfterAnswer then killed()
 	end 'initialized'
 
-	function shutDown(mutates self, id JsonInt)
+	// settled checks what a replay put off, directory by directory, before it answers.
+	function settled(mutates self, id jsonrpc.RequestId)
+		if self.replays 'replay'
+			let port = try File.readText(self.directory.join(WaitInReplayMarkerName)) otherwise ""
+			if consumedMarker(self.directory, name: WaitInReplayMarkerName) and not cameTo(port, said: "replaying", held: true) then panic("the fake slot compiler was not let go of its replay")
+			var roots = StringArray.create(0)
+			for (uri, _) in self.documents.clone() 'documents'
+				let root = directoryOf(uri)
+				if roots.contains(root) then continue 'documents'
+				roots.push(root.clone())
+				self.checked(uri, edited: false, published: self.openedIn(root))
+			end 'documents'
+			self.replays = false
+		end 'replay'
+		respond(id, result: "null")
+	end 'settled'
+
+	function openedIn(root String) returns StringArray
+		var uris = StringArray.create(0)
+		for (uri, _) in self.documents.clone() 'documents'
+			if directoryOf(uri) == root then uris.push(uri.clone())
+		end 'documents'
+		return uris
+	end 'openedIn'
+
+	// tookIn places a document that a notice named, and checks its project unless a replay does so later.
+	function tookIn(mutates self, uri String, edited bool)
+		self.begins(WorkKind.place, root: Option.none, of: [uri.clone()])
+		self.ends()
+		if not self.replays then self.checked(uri, edited: edited, published: [uri.clone()])
+	end 'tookIn'
+
+	function checked(mutates self, uri String, edited bool, published StringArray)
+		let root = directoryOf(uri)
+		let uris = self.openedIn(root)
+		self.begins(WorkKind.check, root: Option.some(root.clone()), of: uris)
+		var loads = false
+		for each in uris 'documents'
+			let text = try self.documents.get(each) otherwise panic("the document was just listed")
+			if text.contains(LoadsText) then loads = true
+			if loads then tellLoading(root, loading: true)
+			self.diesAt(text, uri: each, edited: edited)
+		end 'documents'
+		for each in published 'publishes'
+			self.publishFor(each)
+		end 'publishes'
+		if loads then tellLoading(root, loading: false)
+		self.ends()
+	end 'checked'
+
+	// diesAt panics where the text asks for it. It writes to its error output first, and then to the client, so that the relay forwards
+	// what it holds of the error output before the panic.
+	function diesAt(text String, uri String, edited bool)
+		if text.contains(ExitOnCheckText) and self.generation == 1 then Process.exit(CrashExit)
+		if text.contains(PanicLaterText) and self.generation == 2 then panic("a check of {uri} by the later compiler")
+		if text.contains(PanicWithCacheText) and usesTheCache() then panic("a check of {uri} with the cache")
+		if text.contains(PanicOnEditText) and edited then panic("a check of an edit of {uri}")
+		if text.contains(PanicOnceText) and consumedMarker(self.directory, name: PanicOnceText) then panic("the one check of {uri}")
+		if not text.contains(PanicOnCheckText) then return
+		printError("words before the panic\n")
+		log("generation {self.generation} is about to panic")
+		panic("a check of {uri}")
+	end 'diesAt'
+
+	function shutDown(mutates self, id jsonrpc.RequestId)
 		if self.swapsAt(SwapOnShutdownMarkerName) then return
 		self.shutdownSeen = true
 		log("generation {self.generation} shut down")
@@ -191,9 +353,13 @@ type FakeSlot
 			self.changed(doc)
 		end 'change' else if method == MethodDidClose 'close'
 			self.closed(doc)
-		end 'close' else if method == MethodWatchedFilesChanged 'watched'
+		end 'close' else if method == MethodInitialized 'initialized'
+			if consumedMarker(self.directory, name: RegisterMarkerName) then registerOwnWatch()
+		end 'initialized' else if method == MethodWatchedFilesChanged 'watched'
 			log("generation {self.generation} was told of watched files")
-		end 'watched'
+		end 'watched' else if method == MethodCancelRequest 'cancelled'
+			log("generation {self.generation} was told of a cancel")
+		end 'cancelled'
 	end 'notified'
 
 	function opened(mutates self, doc JsonDoc)
@@ -203,7 +369,7 @@ type FakeSlot
 		let text = try doc.getString(item, key: "text") otherwise return
 		self.documents.upsert(uri.clone(), value: text)
 		self.recordVersion(uri, item: item, doc: doc)
-		self.publishFor(uri)
+		self.tookIn(uri, edited: false)
 	end 'opened'
 
 	function recordVersion(mutates self, uri String, item JsonNodeId, doc JsonDoc)
@@ -222,7 +388,7 @@ type FakeSlot
 		let text = try doc.getString(latest, key: "text") otherwise return
 		self.documents.upsert(uri.clone(), value: text)
 		self.recordVersion(uri, item: item, doc: doc)
-		self.publishFor(uri)
+		self.tookIn(uri, edited: true)
 	end 'changed'
 
 	function closed(mutates self, doc JsonDoc)
@@ -231,10 +397,12 @@ type FakeSlot
 		let uri = try doc.getString(item, key: "uri") otherwise return
 		_ = self.documents.remove(uri)
 		_ = self.versions.remove(uri)
+		self.begins(WorkKind.place, root: Option.none, of: [uri.clone()])
+		self.ends()
 		publish(uri, diagnostics: "[]")
 	end 'closed'
 
-	function documentSymbolled(id JsonInt, doc JsonDoc)
+	function documentSymbolled(id jsonrpc.RequestId, doc JsonDoc)
 		let params = try doc.getChild(doc.root, key: "params") otherwise return
 		let item = try doc.getChild(params, key: "textDocument") otherwise return
 		let uri = try doc.getString(item, key: "uri") otherwise return
@@ -251,9 +419,19 @@ type FakeSlot
 		publish(uri, diagnostics: "[{diagnostic("generation {self.generation} saw: {text}")},{diagnostic("generation {self.generation} version {version}")}]")
 	end 'publishFor'
 
-	function hovered(mutates self, id JsonInt)
+	function hovered(mutates self, id jsonrpc.RequestId, doc JsonDoc, params JsonNodeId)
 		if self.swapsAt(SwapMarkerName) then return
+		let item = try doc.getChild(params, key: "textDocument") otherwise return
+		let uri = try doc.getString(item, key: "uri") otherwise return
+		self.begins(WorkKind.request, root: Option.none, of: [uri.clone()], method: Option.some(MethodHover.clone()))
+		let text = try self.documents.get(uri) otherwise ""
+		if text.contains(PanicOnHoverText) then panic("a hover on {uri}")
+		if consumedMarker(self.directory, name: RegisterOnHoverMarkerName) 'registering'
+			registerOwnWatch()
+			panic("a hover on {uri} that left a request behind")
+		end 'registering'
 		if consumedMarker(self.directory, name: KillOnHoverMarkerName) then killed()
+		if consumedMarker(self.directory, name: StopReadingMarkerName) then sleep(UnreadMs)
 		if consumedMarker(self.directory, name: CrashMarkerName) 'crashing'
 			self.crashed = true
 			self.stop()
@@ -264,6 +442,7 @@ type FakeSlot
 			print(OversizeHeader)
 			return
 		end 'oversize'
+		self.ends()
 		respond(id, result: "null")
 	end 'hovered'
 
@@ -324,11 +503,10 @@ function killedAsItStarts(directory FilePath)
 end 'killedAsItStarts'
 
 // killedAfterItsAnswer is whether this start is to end by a kill once it has answered initialize: its marker counts the starts that
-// are, and the start after them serves. Each start while the marker is there adds the time it began to the record of starts.
+// are, and the start after them serves.
 function killedAfterItsAnswer(directory FilePath) returns bool
 	let marker = directory.join(KillAfterAnswerMarkerName)
 	let counted = try File.readText(marker) otherwise return false
-	recordStart(directory)
 	let left = try int.fromString(counted.trim()) otherwise panic("the fake slot compiler cannot read the starts its marker counts")
 	if left == 0 'serves'
 		_ = consumedMarker(directory, name: KillAfterAnswerMarkerName)
@@ -341,10 +519,16 @@ function killedAfterItsAnswer(directory FilePath) returns bool
 	return true
 end 'killedAfterItsAnswer'
 
+function usesTheCache() returns bool
+	return (try Process.environmentVariable(CacheRootVariable) otherwise "") != CacheOff
+end 'usesTheCache'
+
+// recordStart adds the time this start began, whether it uses the disk cache, and its process, to the record of starts.
 function recordStart(directory FilePath)
-	let record = directory.join(StartsRecordName)
-	let before = try File.readText(record) otherwise ""
-	try File.writeText(record, content: "{before}{Clock.nowMs()}\n") otherwise (e) 'unrecorded'
+	let record = try FileWriter.openAppend(directory.join(StartsRecordName)) otherwise (e) 'unopened'
+		panic("the fake slot compiler cannot open its record of starts: {e.name}")
+	end 'unopened'
+	try record.writeAllText("{Clock.nowMs()} {CachedStart if usesTheCache() else UncachedStart} {Process.idForName(Process.id())}\n") otherwise (e) 'unrecorded'
 		panic("the fake slot compiler cannot record its start: {e.name}")
 	end 'unrecorded'
 end 'recordStart'
@@ -352,13 +536,14 @@ end 'recordStart'
 function main() returns ExitCode
 	let image = try Process.executablePath() otherwise return SetupFailedExit
 	let directory = try image.parent() otherwise return SetupFailedExit
+	recordStart(directory)
 	killedAsItStarts(directory)
 	let killedAfterAnswer = killedAfterItsAnswer(directory)
 	let stated = try File.readText(directory.join(GenerationFileName)) otherwise return SetupFailedExit
 	let parsed = try int.fromString(stated.trim()) otherwise return SetupFailedExit
 	let generation = try parsed as Generation otherwise return SetupFailedExit
 	var stdin = Console.stdin()
-	var slot = FakeSlot.create(generation, directory: directory, relayed: CommandLine.args().contains(RelayedFlag), killedAfterAnswer: killedAfterAnswer)
+	var slot = FakeSlot.create(generation, directory: directory, relayed: CommandLine.args().contains(RelayedFlag), killedAfterAnswer: killedAfterAnswer, silent: File.exists(directory.join(SilentMarkerName)))
 	while not slot.isStopped() 'serve'
 		match readFrame(stdin) 'frame'
 			ended then slot.stop()

@@ -127,18 +127,20 @@ function cancelsTaskFileRequest(mutates session Session, body String, doc JsonDo
 		some(id) then key = idKey(id)
 		none then return false
 	end 'id'
-	for file in session.taskFiles 'files'
-		for request in file.inFlight 'requests'
-			if request.key != key then continue 'requests'
-			match file.judge 'judge'
-				some(generation) then sendToJudge(session, generation: generation, body: body)
-				none panic("cancelsTaskFileRequest: a request is in flight to no judge")
-			end 'judge'
-			return true
-		end 'requests'
-	end 'files'
-	return false
+	match judgeAsked(session.taskFiles, key: key) 'asked'
+		some(generation) then sendToJudge(session, generation: generation, body: body)
+		none then return false
+	end 'asked'
+	return true
 end 'cancelsTaskFileRequest'
+
+// judgeAsked is the judge that still has to answer the request of key, none where none was asked it.
+function judgeAsked(files TaskFiles, key String) returns HeldJudge
+	for file in files 'files'
+		if file.inFlight.containsWhere(function(request InFlightRequest) gives request.key == key) then return file.judge.clone()
+	end 'files'
+	return HeldJudge.none
+end 'judgeAsked'
 
 // opensTaskFile takes the document a didOpen names where a pinned release judges it.
 function opensTaskFile(mutates session Session, doc JsonDoc, named NamedDocument) returns bool
@@ -203,17 +205,15 @@ function withoutJudge(mutates session Session, at Count, consumes reason String)
 end 'withoutJudge'
 
 function startJudge(mutates session Session, at Count, release checkout.PinnedRelease) returns JudgeState
-	var tool = try toolchild.ToolChild.spawn(release.compiler, arguments: relayedArguments()) otherwise (failure) 'unspawned'
+	let tool = try toolchild.ToolChild.spawn(release.compiler, arguments: relayedArguments()) otherwise (failure) 'unspawned'
 		return withoutJudge(session, at: at, reason: "could not start {release.tag} at {release.compiler.path}: {failure.displayReason()}")
 	end 'unspawned'
-	let stdout = try tool.process.takeStdout() otherwise panic("startJudge: the output of a child just spawned is not taken yet")
-	let stderr = try tool.process.takeStderr() otherwise panic("startJudge: the error output of a child just spawned is not taken yet")
 	let generation = session.newIdent() as Generation
-	var child = RelayChild.make(generation, tool: tool)
+	var arrivals = RelayArrivals.create(0)
+	var child = RelayChild.started(generation, tool: tool, arrivals: arrivals)
 	child.swallowed.push(idKey(jsonrpc.RequestId.number(JudgeInitializeId)))
 	session.judges.push(child)
-	listenToJudge(session, arrival: async readChildFrame(stdout, generation: generation))
-	listenToJudge(session, arrival: async readChildLine(stderr, generation: generation))
+	listenToJudges(session, arrivals: arrivals)
 	if at >= session.taskFiles.count() then panic("startJudge: no file of tasks is at the place")
 	session.taskFiles.get(at).judge = Option.some(generation)
 	session.taskFiles.get(at).tag = release.tag.clone()
@@ -247,6 +247,13 @@ function listenToJudge(mutates session Session, consumes arrival Promise with Re
 	session.sources.push(EventSource.judge)
 end 'listenToJudge'
 
+function listenToJudges(mutates session Session, consumes arrivals RelayArrivals)
+	var pending = arrivals
+	while not pending.isEmpty() 'arrivals'
+		listenToJudge(session, arrival: pending.remove(0))
+	end 'arrivals'
+end 'listenToJudges'
+
 // judgePlace is the place of the child of the generation among the session's, which holds each until its output has ended.
 function judgePlace(judges RelayChildren, generation Generation) returns Count
 	for (at, child) in judges.enumerated() 'children'
@@ -255,10 +262,12 @@ function judgePlace(judges RelayChildren, generation Generation) returns Count
 	panic("judgePlace: the session holds every judge until its output ends")
 end 'judgePlace'
 
-function sendToJudge(session Session, generation Generation, body String)
-	let judge = try session.judges.get(judgePlace(session.judges, generation: generation)) otherwise panic("sendToJudge: the judge was just found")
-	// A write to a judge that has ended is lost, and the end of its output is what the session acts on.
-	try judge.tool.process.writeStdin(contentLengthFrame(body)) otherwise return
+function sendToJudge(mutates session Session, generation Generation, body String)
+	let place = judgePlace(session.judges, generation: generation)
+	if place >= session.judges.count() then panic("sendToJudge: no judge is at the place")
+	var arrivals = RelayArrivals.create(0)
+	session.judges.get(place).write(body, arrivals: arrivals)
+	listenToJudges(session, arrivals: arrivals)
 end 'sendToJudge'
 
 // retireJudge ends the judge of the document at `at`, where one serves it, and refuses the requests it had not answered with text.
@@ -276,11 +285,9 @@ end 'retireJudge'
 function endJudge(mutates session Session, generation Generation)
 	let place = judgePlace(session.judges, generation: generation)
 	if place >= session.judges.count() then panic("endJudge: no judge is at the place")
-	match session.judges.get(place).tool.end() 'ending'
-		notEnded(reason) then reportJudge("could not be ended: {reason}")
-		ended or
-		lost then break
-	end 'ending'
+	var arrivals = RelayArrivals.create(0)
+	session.judges.get(place).end(arrivals)
+	listenToJudges(session, arrivals: arrivals)
 end 'endJudge'
 
 function reportJudge(what String)
@@ -300,11 +307,52 @@ end 'judgeArrived'
 function judgeRead(mutates session Session, consumes arrival RelayArrival)
 	match consumes arrival 'arrival'
 		child(generation, reader, read) then judgeOutput(session, generation: generation, reader: reader, read: read)
+		wrote(generation, tool) then judgeWrote(session, generation: generation, tool: tool)
+		exited(generation) then judgeExited(session, generation: generation)
+		unwatched then break
+		writeStuck(generation) then judgeStuck(session, generation: generation)
+		ended(generation, tool, ending) then judgeOver(session, generation: generation, tool: tool, ending: ending)
 		client or
 		recheck or
-		reapDeadline panic("judgeRead: a judge's streams give only its reads")
+		trialDue or
+		reapDeadline panic("judgeRead: a judge gives only what comes of a child")
 	end 'arrival'
 end 'judgeRead'
+
+function judgeWrote(mutates session Session, generation Generation, consumes tool toolchild.ToolChild)
+	let place = judgePlace(session.judges, generation: generation)
+	if place >= session.judges.count() then panic("judgeWrote: no judge is at the place")
+	var arrivals = RelayArrivals.create(0)
+	session.judges.get(place).wrote(tool, arrivals: arrivals)
+	listenToJudges(session, arrivals: arrivals)
+end 'judgeWrote'
+
+function judgeExited(mutates session Session, generation Generation)
+	if holdsJudge(session.judges, generation: generation) then endJudge(session, generation: generation)
+end 'judgeExited'
+
+function judgeStuck(mutates session Session, generation Generation)
+	if not holdsJudge(session.judges, generation: generation) then return
+	let place = judgePlace(session.judges, generation: generation)
+	if place >= session.judges.count() then panic("judgeStuck: no judge is at the place")
+	session.judges.get(place).unstick()
+end 'judgeStuck'
+
+function holdsJudge(judges RelayChildren, generation Generation) returns bool
+	return judges.containsWhere(function(judge RelayChild) gives judge.generation == generation)
+end 'holdsJudge'
+
+function judgeOver(mutates session Session, generation Generation, consumes tool toolchild.ToolChild, consumes ending toolchild.ChildEnd)
+	match ending 'ending'
+		notEnded(reason) then reportJudge("could not be ended: {reason}")
+		ended or
+		lost then break
+	end 'ending'
+	let place = judgePlace(session.judges, generation: generation)
+	if place >= session.judges.count() then panic("judgeOver: no judge is at the place")
+	session.judges.get(place).ended(tool, ending: ending)
+	releaseJudgeIfOver(session, generation: generation)
+end 'judgeOver'
 
 function judgeOutput(mutates session Session, generation Generation, consumes reader ChildOutputReader, consumes read ChildRead)
 	let place = judgePlace(session.judges, generation: generation)
@@ -315,7 +363,7 @@ function judgeOutput(mutates session Session, generation Generation, consumes re
 		outputBroken(detail) then judgeEnded(session, generation: generation, reason: detail)
 		errors(line) then judgeErrors(session, place: place, reader: reader, line: line)
 	end 'read'
-	releaseDrainedJudge(session, generation: generation)
+	releaseJudgeIfOver(session, generation: generation)
 	session.workEnds()
 end 'judgeOutput'
 
@@ -390,21 +438,22 @@ function judgeEnded(mutates session Session, generation Generation, reason Strin
 	let place = judgePlace(session.judges, generation: generation)
 	if place >= session.judges.count() then panic("judgeEnded: no judge is at the place")
 	session.judges.get(place).stdoutOpen = false
+	endJudge(session, generation: generation)
 	match judgedPlace(session.taskFiles, generation: generation) 'judged'
 		some(at) then _ = withoutJudge(session, at: at, reason: "the release that checks this file ended ({reason}); a change of the file starts it again")
 		none then return
 	end 'judged'
 end 'judgeEnded'
 
-function releaseDrainedJudge(mutates session Session, generation Generation)
+function releaseJudgeIfOver(mutates session Session, generation Generation)
 	let place = judgePlace(session.judges, generation: generation)
-	if place >= session.judges.count() then panic("releaseDrainedJudge: no judge is at the place")
-	if not session.judges.get(place).drained() then return
+	if place >= session.judges.count() then panic("releaseJudgeIfOver: no judge is at the place")
+	if not session.judges.get(place).over().isSome() then return
 	var gone = session.judges.remove(place)
 	let said = gone.stderr.take()
 	if not said.isEmpty() then reportJudge("wrote to its error output:\n{said}")
-	gone.tool.process.release()
-end 'releaseDrainedJudge'
+	gone.release()
+end 'releaseJudgeIfOver'
 
 // endJudges ends every judge at the session's end and takes in what is left of their output.
 function endJudges(mutates session Session)

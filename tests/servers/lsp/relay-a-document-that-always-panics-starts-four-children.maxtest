@@ -1,0 +1,72 @@
+let FourCaseDirName = "relay-panic-four"
+
+let FiveCaseDirName = "relay-panic-two-projects"
+
+let FirstDocument = "first/one.maxon"
+
+let SecondDocument = "second/two.maxon"
+
+test 'relay: a document that always panics starts four compilers, and one more at each change of it'
+	let caseDir = stagedRelayCase(FourCaseDirName)
+	installRelaySlot(caseDir, generation: 1)
+	var client = LspClient.start(routing: SessionRouting.routedOnInitialize)
+	if let observed = try triedAtEachChange(client, caseDir: caseDir) 'observed'
+		client.release()
+		harness.discardStagedDir(caseDir)
+		try Expect.equal(observed.0, expected: "cached cached uncached cached", message: "a document that always panics did not start one compiler for the session, two for its replays and one without it.")
+		try Expect.equal(observed.1, expected: 5, message: "a change that still panics did not start one compiler to try it.")
+		try Expect.equal(observed.2, expected: 6, message: "the next change that still panics did not start one compiler to try it.")
+		try Expect.equal(observed.3, expected: 1, message: "a compiler other than the one that serves was left running.")
+	end 'observed' else (e) 'failed'
+		try abandonedStagedSession(client, staged: caseDir, failure: e, doing: IncompleteSessionDoing)
+	end 'failed'
+end 'relay: a document that always panics starts four compilers, and one more at each change of it'
+
+function triedAtEachChange(mutates client LspClient, caseDir FilePath) returns (String, ElementIndex, ElementIndex, ElementIndex) throws LspClientError
+	let other = try openedOnTheFirstSlot(client, caseDir: caseDir, document: FirstDocument, text: "fine")
+	let uri = relayUri(caseDir, document: SecondDocument)
+	let held = relayHeldText(relayRoot(caseDir, document: SecondDocument))
+	try client.openDocument(uri, content: RelayPanicOnCheckText)
+	_ = try awaitRelayOnly(client, uri: uri, message: held)
+	_ = try awaitRelayAnswer(client, uri: other)
+	let atFirst = relayStartsText(caseDir)
+	try client.changeDocument(uri, content: "still {RelayPanicOnCheckText}", version: 2)
+	_ = try awaitRelayOnly(client, uri: uri, message: held)
+	let afterOne = relayStarts(caseDir).count()
+	try client.changeDocument(uri, content: "again {RelayPanicOnCheckText}", version: 3)
+	_ = try awaitRelayOnly(client, uri: uri, message: held)
+	let afterTwo = relayStarts(caseDir).count()
+	return (atFirst, afterOne, afterTwo, relayCompilersLeft(caseDir))
+end 'triedAtEachChange'
+
+test 'relay: two projects that both panic are both held after five compilers'
+	let caseDir = stagedRelayCase(FiveCaseDirName)
+	installRelaySlot(caseDir, generation: 1)
+	var client = LspClient.start(routing: SessionRouting.routedOnInitialize)
+	if let observed = try bothHeld(client, caseDir: caseDir) 'observed'
+		let first = relayRoot(caseDir, document: FirstDocument)
+		let second = relayRoot(caseDir, document: SecondDocument)
+		client.release()
+		harness.discardStagedDir(caseDir)
+		try Expect.equal(observed.0, expected: relayHeldText(first), message: "the first project that panics is not held.")
+		try Expect.equal(observed.1, expected: relayHeldText(second), message: "the second project that panics is not held.")
+		try Expect.equal(observed.2, expected: "cached cached cached uncached cached cached", message: "two projects that panic in a new compiler did not start it once, twice for its replays and once after each hold.")
+	end 'observed' else (e) 'failed'
+		try abandonedStagedSession(client, staged: caseDir, failure: e, doing: IncompleteSessionDoing)
+	end 'failed'
+end 'relay: two projects that both panic are both held after five compilers'
+
+function bothHeld(mutates client LspClient, caseDir FilePath) returns (String, String, String) throws LspClientError
+	let third = try openedOnTheFirstSlot(client, caseDir: caseDir, document: harness.OneFileName, text: "fine")
+	let first = relayUri(caseDir, document: FirstDocument)
+	let second = relayUri(caseDir, document: SecondDocument)
+	try client.openDocument(first, content: RelayPanicLaterText)
+	try client.openDocument(second, content: RelayPanicLaterText)
+	_ = try awaitFakePublish(client, uri: second, generation: 1, text: RelayPanicLaterText)
+	replaceRelaySlot(caseDir, generation: 2)
+	try relaySlotChanged(client, caseDir: caseDir)
+	let firstHeld = try awaitRelayOnly(client, uri: first, message: relayHeldText(relayRoot(caseDir, document: FirstDocument)))
+	let secondHeld = try awaitRelayOnly(client, uri: second, message: relayHeldText(relayRoot(caseDir, document: SecondDocument)))
+	_ = try awaitRelayAnswer(client, uri: third)
+	return (firstHeld, secondHeld, relayStartsText(caseDir))
+end 'bothHeld'

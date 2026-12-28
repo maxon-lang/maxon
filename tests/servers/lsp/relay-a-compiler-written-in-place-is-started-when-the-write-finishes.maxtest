@@ -6,8 +6,6 @@ let PartialWriteDocumentText = "partial"
 
 let DyingImageCaseDirName = "relay-dying-image"
 
-let DyingImageGatesDirName = "relay-dying-image-gates"
-
 test 'relay: a compiler written in place is started when the write finishes'
 	let caseDir = stagedRelayCase(PartialWriteCaseDirName)
 	installPartialRelaySlot(caseDir)
@@ -28,16 +26,13 @@ end 'relay: a compiler written in place is started when the write finishes'
 test 'relay: a compiler written in place over one that started and died is started when the write finishes'
 	let caseDir = stagedRelayCase(DyingImageCaseDirName)
 	installRelayImage(caseDir)
-	let gate = WorkGate.openOnSpawnOf(relaySlotPath(caseDir), gatesDirName: DyingImageGatesDirName)
-	var client = LspClient.start(environment: gate.environment(), routing: SessionRouting.routedOnInitialize)
-	if let observed = try startedOverADeadCompiler(client, caseDir: caseDir, gate: gate) 'observed'
+	var client = LspClient.start(routing: SessionRouting.routedOnInitialize)
+	if let observed = try startedOverADeadCompiler(client, caseDir: caseDir) 'observed'
 		client.release()
-		gate.discard()
 		harness.discardStagedDir(caseDir)
-		try Expect.equal(observed.0, expected: 1, message: "the compiler that started and died was not reported ended, once, ahead of the first request after initialize.")
+		try Expect.contains(observed.0, needle: RelayHeldAllNeedle, message: "a request was not refused with why nothing is served after each start of the compiler ended.")
 		try Expect.equal(observed.1, expected: "generation 1 saw: {PartialWriteDocumentText}", message: "the compiler written over the one that had died did not take over the open document.")
 	end 'observed' else (e) 'failed'
-		gate.discard()
 		abandonedStagedSession(client, staged: caseDir, failure: e, doing: IncompleteSessionDoing)
 	end 'failed'
 end 'relay: a compiler written in place over one that started and died is started when the write finishes'
@@ -47,10 +42,19 @@ function startedAfterTheWriteFinishes(mutates client LspClient, caseDir FilePath
 	return (served, try completedAndServed(client, caseDir: caseDir, gate: gate, uri: uri))
 end 'startedAfterTheWriteFinishes'
 
-function startedOverADeadCompiler(mutates client LspClient, caseDir FilePath, gate WorkGate) returns (ElementIndex, String) throws LspClientError
-	let (uri, _) = try openedOnAnUnfinishedSlot(client, caseDir: caseDir)
-	let died = (try client.takeLogMessages(CrashReportNeedle)).count()
-	return (died, try completedAndServed(client, caseDir: caseDir, gate: gate, uri: uri))
+// startedOverADeadCompiler writes the compiler whole once each start of the one in the slot has died, after which none is started until
+// something changes.
+function startedOverADeadCompiler(mutates client LspClient, caseDir FilePath) returns (String, String) throws LspClientError
+	let uri = relayUri(caseDir, document: harness.OneFileName)
+	try relayBegun(client, caseDir: caseDir)
+	for _ in 0 upto RelayDeathsToHoldAll 'deaths'
+		_ = try client.awaitLogMessage(RelayDeathNeedle)
+	end 'deaths'
+	let refused = try relayHoverText(client, uri: uri)
+	writeWholeRelaySlot(caseDir, generation: 1)
+	try relaySlotChanged(client, caseDir: caseDir)
+	try client.openDocument(uri, content: PartialWriteDocumentText)
+	return (refused, relayFirstMessage(try awaitFakePublish(client, uri: uri, generation: 1, text: PartialWriteDocumentText)))
 end 'startedOverADeadCompiler'
 
 // openedOnAnUnfinishedSlot begins a session at a checkout whose slot holds a compiler that cannot serve, opens a document in it and has

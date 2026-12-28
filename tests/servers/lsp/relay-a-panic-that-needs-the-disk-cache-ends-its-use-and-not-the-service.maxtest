@@ -1,0 +1,31 @@
+let CacheCaseDirName = "relay-panic-with-cache"
+
+test 'relay: a compiler that panics with the disk cache alone goes on without it, and so does each later one'
+	let caseDir = stagedRelayCase(CacheCaseDirName)
+	installRelaySlot(caseDir, generation: 1)
+	var client = LspClient.start(routing: SessionRouting.routedOnInitialize)
+	if let observed = try servedWithoutTheCache(client, caseDir: caseDir) 'observed'
+		let root = relayRoot(caseDir, document: harness.OneFileName)
+		client.release()
+		harness.discardStagedDir(caseDir)
+		try Expect.equal(observed.0, expected: "maxon lsp: the compiler ended ({RelayPanicEnd}) each time it checked {root} with maxon's disk cache, and not without it, so this session runs without the cache: project files' runs are not kept and projects' release records are not read. `maxon cache clear` empties the cache.", message: "the user was not told that the session goes on without the disk cache.")
+		try Expect.equal(observed.1, expected: "generation 1 saw: {RelayPanicWithCacheText}", message: "the document was not served without the disk cache.")
+		try Expect.equal(observed.2, expected: "cached cached uncached uncached", message: "the compiler did not end twice with the disk cache, serve without it, and start without it after a later panic.")
+		try Expect.equal(observed.3, expected: 1, message: "the user was told more than once that the session runs without the cache, or not told of the later panic.")
+	end 'observed' else (e) 'failed'
+		try abandonedStagedSession(client, staged: caseDir, failure: e, doing: IncompleteSessionDoing)
+	end 'failed'
+end 'relay: a compiler that panics with the disk cache alone goes on without it, and so does each later one'
+
+function servedWithoutTheCache(mutates client LspClient, caseDir FilePath) returns (String, String, String, ElementIndex) throws LspClientError
+	try relayBegun(client, caseDir: caseDir)
+	let uri = relayUri(caseDir, document: harness.OneFileName)
+	try client.openDocument(uri, content: RelayPanicWithCacheText)
+	let told = try client.awaitWarning()
+	let served = relayFirstMessage(try awaitFakePublish(client, uri: uri, generation: 1, text: RelayPanicWithCacheText))
+	armRelayPanicOnce(caseDir)
+	try client.changeDocument(uri, content: "{RelayPanicWithCacheText} {RelayPanicOnceText}", version: 2)
+	_ = try awaitFakePublish(client, uri: uri, generation: 1, text: "{RelayPanicWithCacheText} {RelayPanicOnceText}")
+	_ = try relayHoverText(client, uri: uri)
+	return (told, served, relayStartsText(caseDir), (try client.takeWarnings()).count())
+end 'servedWithoutTheCache'
