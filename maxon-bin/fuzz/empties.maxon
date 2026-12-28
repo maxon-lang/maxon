@@ -232,10 +232,40 @@ enum EmptiesCase
 	end 'seen'
 end 'EmptiesCase'
 
-// EmptiesPlace is one array of a scene: what a statement on it names, the lines and the arm's head that such a statement
-// stands between and after, and the text around the new empty array that a renewal gives the place.
+// EmptiesStatement is a statement on an array of a scene: code that prints nothing, or an expression that gives the text of
+// what it read, which whoever writes the statement prints.
+union EmptiesStatement
+	changes(code String)
+	reads(text String)
+
+	// inOrder is the statement for what runs it in a fixed order, where a text that is read is printed at once.
+	function inOrder() returns String
+		return match self 'statement'
+			changes(code) gives code.clone()
+			reads(text) gives printed(text)
+		end 'statement'
+	end 'inOrder'
+
+	function awaited() returns EmptiesStatement
+		return match self 'statement'
+			changes(code) gives EmptiesStatement.changes("{kwAwait} {kwAsync} {code}")
+			reads(text) gives EmptiesStatement.reads("{kwAwait} {kwAsync} {text}")
+		end 'statement'
+	end 'awaited'
+end 'EmptiesStatement'
+
+// EmptiesRun is what runs a statement on a place: one thread, or the parts of a parallel loop over the rows, which end in no
+// fixed order.
+union EmptiesRun
+	inOrder
+	parallelLoop(rows String, label String)
+end 'EmptiesRun'
+
+// EmptiesPlace is one array of a scene: what a statement on it names, what runs one, the lines and the arm's head that such a
+// statement stands between and after, and the text around the new empty array that a renewal gives the place.
 type EmptiesPlace
 	var subject as String
+	var run as EmptiesRun
 	var before as StringList
 	var lead as String
 	var after as StringList
@@ -249,21 +279,26 @@ type EmptiesPlace
 
 	static function plain(consumes subject String, takes bool, drains bool) returns EmptiesPlace
 		let head = "{subject} = "
-		return EmptiesPlace{subject: subject, before: StringList.create(0), lead: "", after: StringList.create(0), renewalHead: head, renewalTail: "", renewsTwice: false, takes: takes, drains: drains}
+		var place = EmptiesPlace.lent(subject, renewalHead: head, renewalTail: "")
+		place.takes = takes
+		place.drains = drains
+		return place
 	end 'plain'
 
 	static function lent(consumes subject String, consumes renewalHead String, consumes renewalTail String) returns EmptiesPlace
-		return EmptiesPlace{subject: subject, before: StringList.create(0), lead: "", after: StringList.create(0), renewalHead: renewalHead, renewalTail: renewalTail, renewsTwice: false, takes: false, drains: false}
+		return EmptiesPlace.framed(subject, before: StringList.create(0), lead: "", after: StringList.create(0), renewalHead: renewalHead, renewalTail: renewalTail)
 	end 'lent'
 
 	static function framed(consumes subject String, consumes before StringList, consumes lead String, consumes after StringList, consumes renewalHead String, consumes renewalTail String) returns EmptiesPlace
-		return EmptiesPlace{subject: subject, before: before, lead: lead, after: after, renewalHead: renewalHead, renewalTail: renewalTail, renewsTwice: false, takes: false, drains: false}
+		return EmptiesPlace{subject: subject, run: EmptiesRun.inOrder, before: before, lead: lead, after: after, renewalHead: renewalHead, renewalTail: renewalTail, renewsTwice: false, takes: false, drains: false}
 	end 'framed'
 
-	function around(statement String) returns StringList
+	// around is the code between and after the lines of the place. A parallel loop's body is such a line, so code that prints
+	// comes here only for a place that one thread runs.
+	function around(code String) returns StringList
 		var out = before.clone()
 		let depth = 1 if before.count() > 0 else 0
-		out.push("{tabs(depth)}{lead}{statement}")
+		out.push("{tabs(depth)}{lead}{code}")
 		out.append(after.clone())
 		return out
 	end 'around'
@@ -310,9 +345,11 @@ type EmptiesWriter
 	var scenes as StringList
 	var calls as StringList
 	var numbers as Count
+	// givens numbers the arrays of texts read by row, apart from numbers, whose values the program's elements are made of.
+	var givens as Count
 
 	static function new(consumes rng Rand) returns EmptiesWriter
-		return EmptiesWriter{rng: rng, declarations: StringList.create(0), declared: StringList.create(0), scenes: StringList.create(0), calls: StringList.create(0), numbers: 0}
+		return EmptiesWriter{rng: rng, declarations: StringList.create(0), declared: StringList.create(0), scenes: StringList.create(0), calls: StringList.create(0), numbers: 0, givens: 0}
 	end 'new'
 
 	function next(mutates self) returns Count
@@ -558,23 +595,23 @@ type EmptiesWriter
 	end 'otherArray'
 
 	// growth is the statement that grows the array at x, of the element, in the dialect.
-	function growth(mutates self, growth EmptiesGrowth, dialect EmptiesDialect, element EmptiesElement, x String) returns String
+	function growth(mutates self, growth EmptiesGrowth, dialect EmptiesDialect, element EmptiesElement, x String) returns EmptiesStatement
 		if dialect == EmptiesDialect.method or dialect == EmptiesDialect.required then return self.methodGrowth(growth, element: element, x: x)
 		let value = self.value(element)
-		if dialect == EmptiesDialect.table and growth == EmptiesGrowth.push then return "_ = {x}.push({value})"
+		if dialect == EmptiesDialect.table and growth == EmptiesGrowth.push then return EmptiesStatement.changes("_ = {x}.push({value})")
 		return match growth 'named'
-			push gives "{x}.push({value})"
-			insert gives "{x}.insert({chosen(rng, from: ["0", "1", "9"])}, value: {value})"
-			appended gives "{x}.append({self.otherArray(element)})"
-			appendedSlice gives self.sliceAppend(element, x: x)
-			grownFilled gives "{x}.growFilled({rng.pick(5)}, value: {value})"
-			refilled gives "{x}.refill({rng.pick(4)}, value: {value})"
-			resized gives "{x}.resize({rng.pick(5)})"
-			reserved gives "{x}.reserve({chosen(rng, from: ["0", "1", "5", "40"])})"
-			put gives "zPut({x}, item: {value})"
-			appendedText gives "{x}.append({quoted("text {self.next()}")}.toByteArray())"
-			appendedWord gives "{x}.appendWord{chosen(rng, from: ["16", "32", "64"])}({self.next()})"
-			appendedOrdered gives "__Builtins.append{chosen(rng, from: ["Big", "Little"])}Endian({x}, {self.next()}, {chosen(rng, from: ["2", "4", "8"])})"
+			push gives EmptiesStatement.changes("{x}.push({value})")
+			insert gives EmptiesStatement.changes("{x}.insert({chosen(rng, from: ["0", "1", "9"])}, value: {value})")
+			appended gives EmptiesStatement.changes("{x}.append({self.otherArray(element)})")
+			appendedSlice gives EmptiesStatement.changes(self.sliceAppend(element, x: x))
+			grownFilled gives EmptiesStatement.changes("{x}.growFilled({rng.pick(5)}, value: {value})")
+			refilled gives EmptiesStatement.changes("{x}.refill({rng.pick(4)}, value: {value})")
+			resized gives EmptiesStatement.changes("{x}.resize({rng.pick(5)})")
+			reserved gives EmptiesStatement.changes("{x}.reserve({chosen(rng, from: ["0", "1", "5", "40"])})")
+			put gives EmptiesStatement.changes("zPut({x}, item: {value})")
+			appendedText gives EmptiesStatement.changes("{x}.append({quoted("text {self.next()}")}.toByteArray())")
+			appendedWord gives EmptiesStatement.changes("{x}.appendWord{chosen(rng, from: ["16", "32", "64"])}({self.next()})")
+			appendedOrdered gives EmptiesStatement.changes("__Builtins.append{chosen(rng, from: ["Big", "Little"])}Endian({x}, {self.next()}, {chosen(rng, from: ["2", "4", "8"])})")
 			frozenRead gives self.frozenReading(element, x: x)
 			pushedTwice or
 			pushedMany or
@@ -588,22 +625,22 @@ type EmptiesWriter
 	end 'growth'
 
 	// methodGrowth is growth through a method of ZGrows, or through a bound that names it.
-	function methodGrowth(mutates self, growth EmptiesGrowth, element EmptiesElement, x String) returns String
+	function methodGrowth(mutates self, growth EmptiesGrowth, element EmptiesElement, x String) returns EmptiesStatement
 		let k = element.rawValue
 		let value = self.value(element)
 		return match growth 'called'
-			push gives "{x}.zPush({value})"
-			insert gives "{x}.zInsert({value})"
-			appended gives "{x}.zAppend({self.otherArray(element)})"
-			appendedSlice gives "{x}.zAppendSlice(zFull{k}(s))"
-			grownFilled gives "{x}.zGrow({value})"
-			refilled gives "{x}.zRefill({value})"
-			reserved gives "{x}.zReserve()"
-			pushedTwice gives "{x}.zTwice({value})"
-			pushedMany gives "{x}.zMany({value}, times: s {kwAnd} {rng.pick(4)})"
-			bound gives "zBound{k}({x}, x: {value})"
-			grown gives "{x}.{chosen(rng, from: ["zPushGrown", "zPushBare", "zInsertGrown", "zSetGrown", "zTruncateGrown"])}({value})"
-			boundGrown gives "zBoundGrown{k}({x}, x: {value})"
+			push gives EmptiesStatement.changes("{x}.zPush({value})")
+			insert gives EmptiesStatement.changes("{x}.zInsert({value})")
+			appended gives EmptiesStatement.changes("{x}.zAppend({self.otherArray(element)})")
+			appendedSlice gives EmptiesStatement.changes("{x}.zAppendSlice(zFull{k}(s))")
+			grownFilled gives EmptiesStatement.changes("{x}.zGrow({value})")
+			refilled gives EmptiesStatement.changes("{x}.zRefill({value})")
+			reserved gives EmptiesStatement.changes("{x}.zReserve()")
+			pushedTwice gives EmptiesStatement.changes("{x}.zTwice({value})")
+			pushedMany gives EmptiesStatement.changes("{x}.zMany({value}, times: s {kwAnd} {rng.pick(4)})")
+			bound gives EmptiesStatement.changes("zBound{k}({x}, x: {value})")
+			grown gives EmptiesStatement.changes("{x}.{chosen(rng, from: ["zPushGrown", "zPushBare", "zInsertGrown", "zSetGrown", "zTruncateGrown"])}({value})")
+			boundGrown gives EmptiesStatement.changes("zBoundGrown{k}({x}, x: {value})")
 			scanned gives self.reading("zScan", element: element, x: x, label: "probe", argument: "zOdd")
 			aroundTwice gives self.reading("zAroundTwice", element: element, x: x, label: "x", argument: value)
 			aroundDeep gives self.reading("zAroundDeep", element: element, x: x, label: "x", argument: value)
@@ -616,15 +653,15 @@ type EmptiesWriter
 		end 'called'
 	end 'methodGrowth'
 
-	// reading prints what a method that reads 'self' gives, called on the array or through a bound that names it.
-	function reading(mutates self, method String, element EmptiesElement, x String, label String, argument String) returns String
+	// reading is what a method that reads 'self' gives, called on the array or through a bound that names it.
+	function reading(mutates self, method String, element EmptiesElement, x String, label String, argument String) returns EmptiesStatement
 		let call = "{method}Bound{element.rawValue}({x}, {label}: {argument})" if rng.chance(emptiesBoundReadChance) else "{x}.{method}({argument})"
-		return printed(call)
+		return EmptiesStatement.reads(call)
 	end 'reading'
 
-	// frozenReading prints what generic code reads of frozen copies of the array and of another.
-	function frozenReading(mutates self, element EmptiesElement, x String) returns String
-		return printed("zFrozen{element.rawValue}({x}, ys: {self.otherArray(element)})")
+	// frozenReading is what generic code reads of frozen copies of the array and of another.
+	function frozenReading(mutates self, element EmptiesElement, x String) returns EmptiesStatement
+		return EmptiesStatement.reads("zFrozen{element.rawValue}({x}, ys: {self.otherArray(element)})")
 	end 'frozenReading'
 
 	// sliceAppend appends a run of a full array, which the call copies from the array with none made for the slice.
@@ -641,15 +678,39 @@ type EmptiesWriter
 		let subject = "xs" if dialect == EmptiesDialect.helper else place.subject.clone()
 		let statement = self.growth(growth, dialect: dialect, element: element, x: subject)
 		return match dialect 'dialect'
-			helper gives self.helperStep(flow, element: element, place: place, statement: statement)
-			captured gives self.closureRun(flow, call: statement)
-			flight gives self.flowed(flow, lines: place.around("{kwAwait} {kwAsync} {statement}"))
+			helper gives self.helperStep(flow, element: element, place: place, statement: statement.inOrder())
+			captured gives self.closureRun(flow, call: statement.inOrder())
+			flight gives self.flowed(flow, lines: self.inPlace(place, statement: statement.awaited()))
 			direct or
 			method or
 			required or
-			table gives self.flowed(flow, lines: place.around(statement))
+			table gives self.flowed(flow, lines: self.inPlace(place, statement: statement))
 		end 'dialect'
 	end 'stepLines'
+
+	// inPlace is the lines of the statement on the place.
+	function inPlace(mutates self, place EmptiesPlace, statement EmptiesStatement) returns StringList
+		return match statement 'statement'
+			changes(code) gives place.around(code)
+			reads(text) gives self.readOn(place, text: text)
+		end 'statement'
+	end 'inPlace'
+
+	// readOn is the lines that read a text on the place. The parts of a parallel loop end in no fixed order, so none prints:
+	// each keeps what it read by its row, and the rows are printed in order after the loop.
+	function readOn(mutates self, place EmptiesPlace, text String) returns StringList
+		return match place.run 'run'
+			inOrder gives place.around(printed(text))
+			parallelLoop(rows, label) gives self.readByRow(place.subject, rows: rows, label: label, text: text)
+		end 'run'
+	end 'readOn'
+
+	function readByRow(mutates self, subject String, rows String, label String, text String) returns StringList
+		if self.once("given") then declarations.push("{kwTypealias} ZGiven = Array {kwWith} String")
+		givens = table.successor(givens)
+		let given = "given{givens}"
+		return ["{kwVar} {given} = ZGiven.filled({rows}.count(), value: {quoted("")})", "{kwParallel} (row, text) {kwIn} {given}.enumerated() '{label}'", "{tabs(1)}{kwLet} {subject} = {kwTry} {rows}.get(row) {kwOtherwise} panic({quoted("row")})", "{tabs(1)}text = {text}", "{kwEnd} '{label}'", "{kwFor} one {kwIn} {given} '{given}'", "{tabs(1)}{printed("one")}", "{kwEnd} '{given}'"]
+	end 'readByRow'
 
 	function helperStep(mutates self, flow EmptiesFlow, element EmptiesElement, place EmptiesPlace, statement String) returns StringList
 		let name = "zStep{self.next()}"
@@ -700,7 +761,7 @@ type EmptiesWriter
 	end 'emptied'
 
 	function renewal(mutates self, dialect EmptiesDialect, element EmptiesElement, place EmptiesPlace) returns StringList
-		if dialect == EmptiesDialect.table then return self.flowed(self.drawFlow(), lines: place.around("{place.renewalHead}ZTable{element.rawValue}.create(){place.renewalTail}"))
+		if dialect == EmptiesDialect.table then return self.flowed(self.drawFlow(), lines: self.inPlace(place, statement: EmptiesStatement.changes("{place.renewalHead}ZTable{element.rawValue}.create(){place.renewalTail}")))
 		let first = self.maker(element, kept: Option.some("zKept"))
 		let second = ", b: {self.maker(element, kept: Option.some("zKept"))}" if place.renewsTwice else ""
 		return self.flowed(self.drawFlow(), lines: ["{place.renewalHead}{first}{second}{place.renewalTail}"])
@@ -709,7 +770,7 @@ type EmptiesWriter
 	function emptyingCall(mutates self, dialect EmptiesDialect, place EmptiesPlace, call String) returns StringList
 		let flow = self.drawFlow()
 		if dialect == EmptiesDialect.captured then return self.closureRun(flow, call: call)
-		return self.flowed(flow, lines: place.around(call))
+		return self.flowed(flow, lines: self.inPlace(place, statement: EmptiesStatement.changes(call.clone())))
 	end 'emptyingCall'
 
 	// taking exchanges the array of the place for a new one, and the scene keeps what it took as an array of its own.
@@ -912,9 +973,12 @@ type EmptiesWriter
 				place.takes = true
 				scene.places.push(place)
 			end 'lentRow' else 'walkedRow'
-				let n = self.next()
-				let opening = "{kwFor} {kwMutates} line {kwIn} rows 'r{n}'" if scene.holder == EmptiesHolder.walked else "{kwParallel} (_, line) {kwIn} rows.enumerated() 'r{n}'"
-				scene.places.push(EmptiesPlace.framed("line", before: [opening.clone()], lead: "", after: ["{kwEnd} 'r{n}'"], renewalHead: head.clone(), renewalTail: tail.clone()))
+				let label = "r{self.next()}"
+				let walks = scene.holder == EmptiesHolder.walked
+				let opening = "{kwFor} {kwMutates} line {kwIn} rows '{label}'" if walks else "{kwParallel} (_, line) {kwIn} rows.enumerated() '{label}'"
+				var place = EmptiesPlace.framed("line", before: [opening.clone()], lead: "", after: ["{kwEnd} '{label}'"], renewalHead: head.clone(), renewalTail: tail.clone())
+				if not walks then place.run = EmptiesRun.parallelLoop("rows", label: label.clone())
+				scene.places.push(place)
 			end 'walkedRow'
 		end 'indexes'
 	end 'rowHolders'
@@ -951,12 +1015,12 @@ type EmptiesWriter
 			scene.body.push("{tabs(1)}{printedText("owned {n} {growth.rawValue}")}")
 			scene.body.push("{tabs(1)}{kwLet} c{n} = {held}")
 			if rng.chance(50) 'direct'
-				let statement = self.growth(growth, dialect: EmptiesDialect.direct, element: element, x: "c{n}")
+				let statement = self.growth(growth, dialect: EmptiesDialect.direct, element: element, x: "c{n}").inOrder()
 				scene.body.push("{tabs(1)}{kwVar} g{n} = ({kwFunction}() {kwGives} {statement}) {kwAs} ZGrow")
 				scene.body.append(indented(self.flowed(self.drawFlow(), lines: ["g{n}()"])))
 				scene.body.push("{tabs(1)}g{n}()")
 			end 'direct' else 'lentOn'
-				let statement = self.growth(growth, dialect: EmptiesDialect.direct, element: element, x: "xs")
+				let statement = self.growth(growth, dialect: EmptiesDialect.direct, element: element, x: "xs").inOrder()
 				scenes.push("{kwFunction} zOwned{n}({kwMutates} xs {element.arrayName()}, s Count) {kwReturns} String")
 				scenes.append(indented([statement.clone()]))
 				scenes.append(["{tabs(1)}{kwReturn} zShow{k}(xs)", "{kwEnd} 'zOwned{n}'", ""])
@@ -1079,7 +1143,7 @@ type EmptiesWriter
 	function watchedParameter(mutates self, n Count, element EmptiesElement)
 		let k = element.rawValue
 		let array = element.arrayName()
-		let statement = self.growth(chosen(rng, from: self.growths(EmptiesDialect.direct, element: element)), dialect: EmptiesDialect.direct, element: element, x: "xs")
+		let statement = self.growth(chosen(rng, from: self.growths(EmptiesDialect.direct, element: element)), dialect: EmptiesDialect.direct, element: element, x: "xs").inOrder()
 		scenes.push("{kwFunction} zGrowShown{n}({kwMutates} xs {array}, s Count) {kwReturns} String")
 		scenes.append(indented(["{kwLet} before = zShow{k}(xs)", statement.clone(), "{kwReturn} \"{braced("before")} > {braced("zShow{k}(xs)")}\""]))
 		scenes.append(["{kwEnd} 'zGrowShown{n}'", ""])
@@ -1250,7 +1314,7 @@ type EmptiesWriter
 			return chosen(rng, from: ["p.push({index})", "p.push({index})", "p.insert(0, value: {index})", "p.reserve({index} {kwAnd} 31)"])
 		end 'plain'
 		let growth = chosen(rng, from: self.growths(EmptiesDialect.direct, element: element))
-		return self.growth(growth, dialect: EmptiesDialect.direct, element: element, x: "p")
+		return self.growth(growth, dialect: EmptiesDialect.direct, element: element, x: "p").inOrder()
 	end 'carriedArm'
 
 	// payloadRead adds the count of the payload p, or a number of it, to the total.
@@ -1374,7 +1438,7 @@ type EmptiesWriter
 			let kind = rng.pick(4)
 			scene.body.push("{tabs(1)}{printedText("service {n} {growth.rawValue} {kind}")}")
 			if kind == 0 'stepped'
-				let statement = self.growth(growth, dialect: EmptiesDialect.direct, element: element, x: target)
+				let statement = self.growth(growth, dialect: EmptiesDialect.direct, element: element, x: target).inOrder()
 				methods.append(self.growingMessage("zStep{n}", signature: "({kwMutates} {kwSelf}, s Count)", before: StringList.create(0), statement: statement, after: StringList.create(0)))
 				scene.body.push("{tabs(1)}{kwTry} keeper.zStep{n}(s) {kwOtherwise} panic({quoted("sent")})")
 			end 'stepped' else if kind == 1 'given'
@@ -1412,7 +1476,7 @@ type EmptiesWriter
 
 	// takingMessage is a message that takes an array, grows it in a variable of its own and ends with last.
 	function takingMessage(mutates self, name String, element EmptiesElement, result String, growth EmptiesGrowth, last String) returns StringList
-		let statement = self.growth(growth, dialect: EmptiesDialect.direct, element: element, x: "mine")
+		let statement = self.growth(growth, dialect: EmptiesDialect.direct, element: element, x: "mine").inOrder()
 		let signature = "({kwMutates} {kwSelf}, {kwConsumes} xs {element.arrayName()}, s Count){result}"
 		return self.growingMessage(name, signature: signature, before: ["{tabs(2)}{kwVar} mine = xs"], statement: statement, after: [last.clone()])
 	end 'takingMessage'

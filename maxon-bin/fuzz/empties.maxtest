@@ -1,0 +1,41 @@
+// The programs of empty arrays print in an order that is fixed, so that the interpreter and the executable can be compared.
+
+// drawnPrograms is how many seeds are enough for parallel loops over the rows that read frozen copies of them.
+let drawnPrograms = 400 as Count
+
+// parallelLines are the lines of text that stand in the body of a parallel loop.
+function parallelLines(text String) returns StringList
+	var inside = StringList.create(0)
+	var ends = StringList.create(0)
+	for line in text.split("\n") 'lines'
+		let statement = line.trim()
+		if statement.startsWith("{kwParallel} ") 'opens'
+			let words = statement.split(" ")
+			let label = try words.last() otherwise panic("fuzz: a parallel loop with no label: {statement}")
+			ends.push("{kwEnd} {label}")
+			continue 'lines'
+		end 'opens'
+		if ends.count() == 0 then continue 'lines'
+		if statement == ends.last() 'closes'
+			_ = ends.pop()
+			continue 'lines'
+		end 'closes'
+		inside.push(line.clone())
+	end 'lines'
+	return inside
+end 'parallelLines'
+
+test 'no statement in a parallel loop of a program of empty arrays prints'
+	var reads = false
+	for seed in 0 upto drawnPrograms 'seeds'
+		let text = match consumes generateEmpties(seed) 'program'
+			some(program) gives program.onlyText()
+			none gives ""
+		end 'program'
+		for line in parallelLines(text) 'lines'
+			if containsText(line, needle: printCall) then panic("fuzz: seed {seed} prints in a parallel loop: {line}")
+			if containsText(line, needle: "zFrozen") then reads = true
+		end 'lines'
+	end 'seeds'
+	if not reads then panic("fuzz: no parallel loop of {drawnPrograms} seeds reads frozen copies")
+end 'no statement in a parallel loop of a program of empty arrays prints'
