@@ -10,14 +10,21 @@
 let walkFileName = "fuzz-walk"
 
 // inHandFileName is the seed in hand of a worker, in the directory where it records, and handMark parts the fields of a line of
-// it, of which there are fieldsOfSeed, and fieldsWithPart where the line names a part of the seed.
+// it (InHandField).
 let inHandFileName = "in-hand"
 
 let handMark = "\t"
 
-let fieldsOfSeed = 4 as Count
-
-let fieldsWithPart = 6 as Count
+// InHandField is a field of a line of the seed in hand, in the order they stand. A line that names no part ends before
+// partNumber.
+enum InHandField
+	seed
+	counted
+	countedParts
+	handed
+	partNumber
+	partName
+end 'InHandField'
 
 // The scheduler lane records a file for each seed whose run has begun and one for each that has ended, each named by its seed
 // after one of these.
@@ -345,16 +352,18 @@ function readInHand(record String) returns InHandRead
 	if lines.count() < 2 then return InHandRead.nothing
 	let line = lines.get(lines.count() - 2)
 	let fields = line.split(handMark)
-	if fields.count() != fieldsOfSeed and fields.count() != fieldsWithPart then return InHandRead.malformed("holds {fields.count()} fields of its seed in hand")
-	let seed = try Count.fromDigits(try fields.get(0) otherwise return InHandRead.nothing) otherwise return InHandRead.malformed("names no seed")
-	let counted = try fields.get(1) otherwise return InHandRead.nothing
-	let countedParts = try fields.get(2) otherwise return InHandRead.nothing
-	let handed = SeedSet.parsed(try fields.get(3) otherwise return InHandRead.nothing)
+	let namesPart = fields.count() == InHandField.allCases.count()
+	if not namesPart and fields.count() != InHandField.partNumber.ordinal then return InHandRead.malformed("holds {fields.count()} fields of its seed in hand")
+	let seed = try Count.fromDigits(try fields.get(InHandField.seed.ordinal) otherwise return InHandRead.nothing) otherwise return InHandRead.malformed("names no seed")
+	let counted = try fields.get(InHandField.counted.ordinal) otherwise return InHandRead.nothing
+	let countedParts = try fields.get(InHandField.countedParts.ordinal) otherwise return InHandRead.nothing
+	let handed = SeedSet.parsed(try fields.get(InHandField.handed.ordinal) otherwise return InHandRead.nothing)
 	if not handed.isSome() then return InHandRead.malformed("names no seeds that were handed over")
 	var part = Option.none as Option with Part
-	if fields.count() == fieldsWithPart 'parted'
-		let number = try Count.fromDigits(fields.get(4)) otherwise return InHandRead.malformed("names no part of its seed")
-		let name = fields.get(5)
+	if namesPart 'parted'
+		let digits = try fields.get(InHandField.partNumber.ordinal) otherwise return InHandRead.nothing
+		let number = try Count.fromDigits(digits) otherwise return InHandRead.malformed("names no part of its seed")
+		let name = try fields.get(InHandField.partName.ordinal) otherwise return InHandRead.nothing
 		part = Option.some(Part.make(number, name: name.clone()))
 	end 'parted'
 	return InHandRead.held(InHand.make(seed, counted: counted.clone(), countedParts: countedParts.clone(), handed: handed.unwrap(), part: part))

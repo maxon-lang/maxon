@@ -1397,6 +1397,42 @@ let plantedMutants = 8 as Count
 // plantedMutantSeed is the seed whose mutants end planted workers.
 let plantedMutantSeed = 2 as Count
 
+typealias PlantedStops = function(Count, Count) returns bool
+
+// plantedMutantSeeds records the seeds from first, count of them, and their mutants as a worker of the mutants lane does, from
+// the part that it is given on, and stops at the first mutant of a seed that stops says, mutant 0 being the seed before any of
+// its mutants. It gives that mutant, or, where it got through, none, with tally holding its counts.
+function plantedMutantSeeds(options FuzzOptions, first Count, count Count, stops PlantedStops, mutates tally FuzzTally) returns Option with Count
+	let last = try first + count otherwise panic("fuzz: the seeds pass the largest number")
+	for seed in first upto last 'seeds'
+		recordSeed(options.record, seed: seed, counted: tally, handed: fuzzwalk.SeedSet.empty())
+		if stops(seed, 0) then return Option.some(0)
+		let firstPart = options.firstPart.clone() if seed == first else Option.none as Option with Count
+		var one = FuzzTally.new()
+		for number in 1 upto table.successor(plantedMutants) 'mutants'
+			keepProgram(options.record, stem: "{recordedStem}{variantMark}{number}", program: fuzz.GeneratedProgram.oneFile(exitingProgram(number)))
+			if firstPart.isSome() and number < firstPart.clone().unwrap() then continue 'mutants'
+			recordPart(options.record, seed: seed, part: fuzzwalk.Part.make(number, name: "mutant {number}"), counted: tally, countedParts: one, handed: fuzzwalk.SeedSet.empty())
+			if stops(seed, number) then return Option.some(number)
+			one.judged.units = table.successor(one.judged.units)
+		end 'mutants'
+		if not firstPart.isSome() then one.accepted = 1
+		tally.merge(one.line())
+	end 'seeds'
+	return Option.none
+end 'plantedMutantSeeds'
+
+// mutantRunOptions are the options of a run of count seeds of the mutants lane over planted workers, with directories of its
+// own for use.
+function mutantRunOptions(process TestProcess, use String, count Count) returns FuzzOptions
+	var options = FuzzOptions.new(process.options(checkoutHome()))
+	options.lane = FuzzLane.mutants
+	options.record = recordDirectory("{use}-record")
+	options.keep = recordDirectory("{use}-kept")
+	options.count = count
+	return options
+end 'mutantRunOptions'
+
 // PlantedMutantWorkers stand for workers of the mutants lane. Each records the mutants of its seeds as a worker does, and at
 // those planted of one seed runs a program of the system that dies or hangs. Each notes its first seed, the mutant of it that it
 // is given and the last variant of plantedMutantSeed that is kept as it starts.
@@ -1413,23 +1449,13 @@ type PlantedMutantWorkers implements ChunkWorkers
 		if options.firstPart.isSome() then from = options.firstPart.clone().unwrap()
 		noteStart(options, line: "{first} {from} {keptVariants(options.keep)}")
 		var tally = FuzzTally.new()
-		let last = try first + count otherwise panic("fuzz: the seeds pass the largest number")
-		for seed in first upto last 'seeds'
-			recordSeed(options.record, seed: seed, counted: tally, handed: fuzzwalk.SeedSet.empty())
-			let firstPart = options.firstPart.clone() if seed == first else Option.none as Option with Count
-			var one = FuzzTally.new()
-			for number in 1 upto table.successor(plantedMutants) 'mutants'
-				keepProgram(options.record, stem: "{recordedStem}{variantMark}{number}", program: fuzz.GeneratedProgram.oneFile(exitingProgram(number)))
-				if firstPart.isSome() and number < firstPart.clone().unwrap() then continue 'mutants'
-				recordPart(options.record, seed: seed, part: fuzzwalk.Part.make(number, name: "mutant {number}"), counted: tally, countedParts: one, handed: fuzzwalk.SeedSet.empty())
-				if seed == plantedMutantSeed and dies.contains(number) then return try plantedRun(options.record, count: count, arguments: ["-zzz"], limits: plantedLimits())
-				if seed == plantedMutantSeed and hangs.contains(number) then return try plantedRun(options.record, count: count, arguments: sleepingFor(hungSeconds), limits: plantedLimits())
-				one.judged.units = table.successor(one.judged.units)
-			end 'mutants'
-			if not firstPart.isSome() then one.accepted = 1
-			tally.merge(one.line())
-		end 'seeds'
-		return WorkerRun.ofExit("{tally.line()}\n", said: "")
+		let ending = dies.clone()
+		let hanging = hangs.clone()
+		let stops = function(seed Count, number Count) gives seed == plantedMutantSeed and (ending.contains(number) or hanging.contains(number))
+		let stopped = plantedMutantSeeds(options, first: first, count: count, stops: stops, tally: tally)
+		if not stopped.isSome() then return WorkerRun.ofExit("{tally.line()}\n", said: "")
+		if dies.contains(stopped.unwrap()) then return try plantedRun(options.record, count: count, arguments: ["-zzz"], limits: plantedLimits())
+		return try plantedRun(options.record, count: count, arguments: sleepingFor(hungSeconds), limits: plantedLimits())
 	end 'ranWorker'
 end 'PlantedMutantWorkers'
 
@@ -1471,6 +1497,14 @@ type PlantedSeeds
 		return project.readTextFile(FilePath.joinedSpelling(kept, name: name)).isSome()
 	end 'has'
 
+	// requireJudged holds the run to units mutants judged by workers that started as starts says, and removes what it kept.
+	function requireJudged(units Count, starts String)
+		if tally.judged.units != units then panic("fuzz: {tally.judged.units} mutants were judged of {units}")
+		let started = keptText(kept, name: startsName)
+		if started != starts then panic("fuzz: the workers started as\n{started}")
+		removeKept(kept)
+	end 'requireJudged'
+
 	function requireCounts(failures Count, accepted Count, slow Count)
 		if tally.failures != failures or tally.accepted != accepted or tally.slow != slow then panic("fuzz: {tally.failures} seeds failed, {tally.accepted} ran and {tally.slow} were slow, of {failures}, {accepted} and {slow}")
 		if (exit == 0) != (failures == 0) then panic("fuzz: a run of {failures} failed seeds ends {exit}")
@@ -1494,11 +1528,8 @@ end 'a worker that dies in the middle of its chunk loses no count, and no seed b
 test 'two mutants of one seed that end their workers are both reported, the seed failing once and no mutant judged twice'
 	var run = PlantedSeeds.through(PlantedMutantWorkers.of([3, 6], hangs: project.CountList.create(0)), count: 3, lane: FuzzLane.mutants)
 	run.requireCounts(1, accepted: 2, slow: 0)
-	if run.tally.judged.units != 22 then panic("fuzz: {run.tally.judged.units} mutants were judged of 22")
 	// The report of a death keeps the variants up to its mutant, so the next worker finds those kept: both were reported.
-	let starts = keptText(run.kept, name: startsName)
-	if starts != "1 1 0\n2 4 3\n2 7 6\n" then panic("fuzz: the workers started as\n{starts}")
-	removeKept(run.kept)
+	run.requireJudged(22, starts: "1 1 0\n2 4 3\n2 7 6\n")
 end 'two mutants of one seed that end their workers are both reported, the seed failing once and no mutant judged twice'
 
 test 'a seed whose mutant hangs runs again alone whole, and its later mutants are judged after that run'

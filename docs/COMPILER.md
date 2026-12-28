@@ -8471,13 +8471,16 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   makes it a finding that names both, and a seed that passes three of them is **slow**, which fails nothing, is printed as
   `seed <N>: slow: <what overran>, and passed 3 times alone`, is counted beside the run's counts, and has its program kept as
   `timeout<N>`. At most five seeds of one worker's chunk are run again and a further one that overran is a finding at once,
-  so that the second runs of many real hangs do not take hours. A worker hands a seed whose executable overran to its
+  so that the second runs of many real hangs do not take hours; where its lane judges it in parts, the parts after the one that
+  hung are judged. A worker hands a seed whose executable overran to its
   supervisor in a line of its output, and only where the seed has no other failure: every failure but an overrun is reported
   at once, with no second run. Before its first seed a worker has 5 minutes, and one past them ends the run. Each worker
   records in a directory that its supervisor makes for it and marks, and reads which seed it is on there: `--worker=DIR` is
   refused for a directory with no mark, and `--first-part=N`, the part that the first seed of a worker goes on at, without
-  `--worker`. A worker ended for a seed that it got past as it was ended fails no seed, and a new worker goes on from the
-  seed it had started; one that gave its counts and does not exit fails the run and no seed. A generated program is its files
+  `--worker`. A worker ended for a seed, or for its setup, that it got past as it was ended fails no seed, in the run of a
+  chunk or alone, and a new worker goes on from the seed it had started; where that seed has failed already, from the part it
+  had in hand. Three in a row that were to be followed at the same place give the run up. A worker that gave its counts and
+  does not exit fails the run and no seed. A generated program is its files
   (`fuzz.GeneratedProgram`), which one function loads from memory for the interpreter and for the native build alike (`discoverGenerated`): one file as a
   single-file program, several as a project directory. With `--native` it also builds each accepted program that has an executable, with its
   allocations counted, and compares it with the interpreter's: the same output and exit code, and no box left live. Every

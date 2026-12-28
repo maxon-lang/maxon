@@ -2,7 +2,8 @@
 // A machine that other work keeps full starves a seed past either, so neither is a finding until the seed has been run again
 // alone, once the run's other seeds have run and one worker at a time. A second run that fails in any way makes it a finding;
 // one that passes secondRunsAlone of them makes it slow, which fails nothing and is never silent, since it may be a rare hang.
-// Every other failure is a finding at once.
+// Every other failure is a finding at once. A worker that was ended just as it got past what it was slow at fails no seed
+// (endedAsItMovedOn), in the run of a chunk or alone.
 
 // secondRunsAlone is how many second runs in a row a seed that overran must pass to be slow.
 let secondRunsAlone = 3 as Count
@@ -143,35 +144,114 @@ function secondRunLine(line String, overrun OverrunSeed) returns String
 	return "{failing}{overrun.what}, and run again alone: {rest}"
 end 'secondRunLine'
 
-// takeOverrun takes a seed that overran, its programs recorded in record: to be run again, and past the bound a finding.
-function takeOverrun(options FuzzOptions, consumes overrun OverrunSeed, record String, mutates tally FuzzTally, mutates progress Progress)
+// mostWorkersEndedAsTheyMovedOn is how many workers in a row may be ended as each gets past what it was slow at, all of them to
+// be followed by one that starts at the same place: the run is then given up, since no worker may ever get further.
+let mostWorkersEndedAsTheyMovedOn = 3 as Count
+
+// endedAsItMovedOn is whether a worker that gave no counts was ended for a limit that it had got past: its record names a seed
+// that the watch had not seen as it ended it.
+function endedAsItMovedOn(run WorkerRun, hand fuzzwalk.InHand) returns bool
+	return run.overran and (not run.seen.isSome() or run.seen.clone().unwrap() != hand.seed)
+end 'endedAsItMovedOn'
+
+// MovedOns are the workers in a row that were ended as they moved on, and where the one after each was to start.
+type MovedOns
+	var place as String
+	var times as Count
+
+	static function none() returns MovedOns
+		return MovedOns{place: "", times: 0}
+	end 'none'
+
+	// goesOn takes a worker that was ended as it moved on, the next to start at seed, from firstPart where that is given. It says
+	// what it makes of it, and whether the run goes on.
+	function goesOn(mutates self, options FuzzOptions, run WorkerRun, seed Count, firstPart Option with Count) returns bool
+		let at = match firstPart 'part'
+			some(part) gives "{seed} {part}"
+			none gives "{seed}"
+		end 'part'
+		times = table.successor(times) if at == place else 1
+		place = at
+		if times >= mostWorkersEndedAsTheyMovedOn 'stuck'
+			printError("fuzz: {times} workers in a row were ended as they started seed {seed}, none getting further: the run is given up\n{fuzzRerunNote(options, first: seed, count: 1)}\n")
+			return false
+		end 'stuck'
+		let slow = "seed {run.seen.clone().unwrap()}" if run.seen.isSome() else "its setup"
+		print("fuzz: a worker was past the limit of {slow} and had started seed {seed} when it was ended: no seed is blamed, and a new worker goes on from seed {seed}\n")
+		return true
+	end 'goesOn'
+end 'MovedOns'
+
+// saysSeedFailed is whether a worker's output reports a failure of the seed.
+function saysSeedFailed(output String, seed Count) returns bool
+	for line in output.split("\n") 'lines'
+		if line.startsWith("seed {seed}: ") then return true
+	end 'lines'
+	return false
+end 'saysSeedFailed'
+
+// takeOverrun takes a seed that overran, its programs recorded in record: to be run again, and past the bound a finding. It says
+// whether the seed is to run again.
+function takeOverrun(options FuzzOptions, consumes overrun OverrunSeed, record String, mutates tally FuzzTally, mutates progress Progress) returns bool
 	if progress.second.ofChunk >= secondRunSeedsPerWorker 'bounded'
 		var from = options.clone()
 		from.record = record.clone()
 		fail(tally, options: from, seed: overrun.seed, message: "{overrun.what}, and is not run again alone, as {secondRunSeedsPerWorker} seeds of its worker overran before it")
 		progress.judged.add(overrun.seed, last: overrun.seed)
-		return
+		return false
 	end 'bounded'
 	keepPrograms(options.keep, stem: "timeout{overrun.seed}", programs: recordedPrograms(record))
 	print("fuzz: seed {overrun.seed}: {overrun.what}; it runs again alone once the other seeds have run\n")
 	progress.awaits(overrun.seed)
 	progress.second.add(overrun)
+	return true
 end 'takeOverrun'
+
+// AloneRun is a worker that ran a seed alone and was not ended as it moved on: where it recorded, what it came to and, where
+// it gave no counts, what it had in hand.
+type AloneRun
+	var options as FuzzOptions
+	var heard as WorkerHeard
+	var hand as Option with fuzzwalk.InHand
+
+	static function make(consumes options FuzzOptions, consumes heard WorkerHeard, consumes hand Option with fuzzwalk.InHand) returns AloneRun
+		return AloneRun{options: options, heard: heard, hand: hand}
+	end 'make'
+end 'AloneRun'
+
+// heardAlone has a worker run the seed that overran alone, the attempt-th time, and another after each that was ended as it moved
+// on. None where the run cannot go on.
+function heardAlone(options FuzzOptions, workers W, overrun OverrunSeed, attempt Count, mutates tally FuzzTally, mutates progress Progress) uses W returns Option with AloneRun where W implements ChunkWorkers
+	var movedOns = MovedOns.none()
+	var records = options.record.clone()
+	while true 'workers'
+		var own = options.clone()
+		// One that follows a worker records inside that one's directory, as in a chunk.
+		own.record = FilePath.joinedSpelling(records, name: "{secondRunRecordName}{overrun.seed}-{attempt}")
+		let ran = heardWorker(own, workers: workers, first: overrun.seed, count: 1, again: Option.some(overrun.clone()), tally: tally, progress: progress)
+		if not ran.isSome() then return Option.none
+		let heard = ran.clone().unwrap()
+		if heard.counted then return Option.some(AloneRun.make(own, heard: heard, hand: Option.none))
+		let inHand = seedInHand(heard.run, options: own, first: overrun.seed, count: 1)
+		if not inHand.isSome() then return Option.none
+		if not endedAsItMovedOn(heard.run, hand: inHand.clone().unwrap()) then return Option.some(AloneRun.make(own, heard: heard, hand: inHand))
+		if not movedOns.goesOn(own, run: heard.run, seed: overrun.seed, firstPart: Option.none) then return Option.none
+		records = own.record.clone()
+	end 'workers'
+	panic("fuzz: the run of a seed alone has no end")
+end 'heardAlone'
 
 // ranAgain runs a seed that overran again alone and adds what it came to to the tally: a finding that names both ends, or a
 // slow seed. It says whether the run could go on.
 function ranAgain(options FuzzOptions, workers W, overrun OverrunSeed, mutates tally FuzzTally, mutates progress Progress) uses W returns bool where W implements ChunkWorkers
 	let seed = overrun.seed
 	for attempt in 1 upto table.successor(secondRunsAlone) 'attempts'
-		var own = options.clone()
-		own.record = FilePath.joinedSpelling(options.record, name: "{secondRunRecordName}{seed}-{attempt}")
-		let ran = heardWorker(own, workers: workers, first: seed, count: 1, again: Option.some(overrun.clone()), tally: tally, progress: progress)
-		if not ran.isSome() then return false
-		let heard = ran.clone().unwrap()
+		let alone = heardAlone(options, workers: workers, overrun: overrun, attempt: attempt, tally: tally, progress: progress)
+		if not alone.isSome() then return false
+		let own = alone.clone().unwrap().options.clone()
+		let heard = alone.clone().unwrap().heard.clone()
 		if not heard.counted 'died'
-			let inHand = seedInHand(heard.run, options: own, first: seed, count: 1)
-			if not inHand.isSome() then return false
-			let hand = inHand.clone().unwrap()
+			let hand = alone.clone().unwrap().hand.clone().unwrap()
 			fail(tally, options: own, seed: seed, message: "{overrun.what}, and run again alone: {deathMessage(heard.run, hand: hand)}")
 			// The seed has its verdict, whatever becomes of the parts that it has left.
 			progress.settles(tally, seed: seed)

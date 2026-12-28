@@ -1,0 +1,93 @@
+// What the supervisor makes of a worker that it ended for its time where the seed has parts left, or where the worker had got
+// past what it was slow at.
+
+// EndedWorker is where a planted worker is ended: at the hung mutant of a seed, or as it starts the first seed that it has.
+enum EndedWorker
+	// hangsAtMutant is every worker at the hung mutant of each seed, run alone or not.
+	hangsAtMutant
+	// endedInSetupAlone hangs at the hung mutant of the first seed beside others, and the first worker of each run of it alone is
+	// ended for its setup as it has recorded the seed.
+	endedInSetupAlone
+	// alwaysInSetup ends every worker as it has recorded its first seed, until mostPlantedWorkers have started.
+	alwaysInSetup
+	// movedOnWithAFault has the first worker of the run fail the first mutant of the second seed and be ended at its second,
+	// for the time of the first seed.
+	movedOnWithAFault
+end 'EndedWorker'
+
+let hungMutant = 3 as Count
+
+let mostPlantedWorkers = 20 as Count
+
+// startedWorkers notes that a worker was started, and says how many have been.
+function startedWorkers(options FuzzOptions, first Count) returns Count
+	let part = options.firstPart.clone().unwrap() if options.firstPart.isSome() else 1
+	noteStart(options, line: "{first} from {part}")
+	return try keptText(options.keep, name: startsName).split("\n").count() - 1 otherwise panic("fuzz: no worker is noted")
+end 'startedWorkers'
+
+// endsAt is whether a worker planted as how says is ended at the mutant numbered number of seed, 0 being the seed before any:
+// count is how many seeds it has, firstAlone whether it is the first of a run of one alone, and started how many have started.
+function endsAt(how EndedWorker, seed Count, number Count, count Count, firstAlone bool, started Count) returns bool
+	return match how 'how'
+		hangsAtMutant gives number == hungMutant
+		endedInSetupAlone gives (number == 0 and firstAlone) or (number == hungMutant and seed == 1 and count > 1)
+		alwaysInSetup gives number == 0 and started <= mostPlantedWorkers
+		movedOnWithAFault gives started == 1 and seed == 2 and number == 2
+	end 'how'
+end 'endsAt'
+
+// EndedMutantWorkers stand for workers of the mutants lane, which are ended as how says.
+type EndedMutantWorkers implements ChunkWorkers
+	var how as EndedWorker
+
+	static function of(how EndedWorker) returns EndedMutantWorkers
+		return EndedMutantWorkers{how: how}
+	end 'of'
+
+	function ranWorker(options FuzzOptions, first Count, count Count) returns WorkerRun throws WorkerRefusal
+		let started = startedWorkers(options, first: first)
+		var tally = FuzzTally.new()
+		let ended = how
+		// The first worker of each run alone records in a directory that no other run's is in.
+		let firstAlone = count == 1 and options.record.split("again").count() == 2
+		let stops = function(seed Count, number Count) gives endsAt(ended, seed: seed, number: number, count: count, firstAlone: firstAlone, started: started)
+		let stopped = plantedMutantSeeds(options, first: first, count: count, stops: stops, tally: tally)
+		if not stopped.isSome() then return WorkerRun.ofExit("{tally.line()}\n", said: "")
+		if stopped.unwrap() == 0 then return WorkerRun.ofOverrun("", death: "the worker recorded no seed in its setup", seen: Option.none, outlived: "")
+		if how == EndedWorker.movedOnWithAFault then return WorkerRun.ofOverrun("seed 2: mutant 1: planted\n", death: "planted", seen: Option.some(1), outlived: "")
+		return WorkerRun.ofOverrun("", death: "planted", seen: Option.some(recordedSeed(options.record).clone().unwrap().seed), outlived: "")
+	end 'ranWorker'
+end 'EndedMutantWorkers'
+
+test 'a seed past the bound of second runs is judged at the mutants after its hung one'
+	var run = PlantedSeeds.through(EndedMutantWorkers.of(EndedWorker.hangsAtMutant), count: 7, lane: FuzzLane.mutants)
+	run.requireCounts(7, accepted: 0, slow: 0)
+	// Every mutant of each seed but the hung one. Five seeds run again alone, and the two past the bound go on at once.
+	if run.tally.judged.units != 49 then panic("fuzz: {run.tally.judged.units} mutants were judged of 49")
+	removeKept(run.kept)
+end 'a seed past the bound of second runs is judged at the mutants after its hung one'
+
+test 'a run alone that is ended for its setup just as it records the seed fails nothing'
+	var run = PlantedSeeds.through(EndedMutantWorkers.of(EndedWorker.endedInSetupAlone), count: 2, lane: FuzzLane.mutants)
+	run.requireCounts(0, accepted: 2, slow: 1)
+	removeKept(run.kept)
+end 'a run alone that is ended for its setup just as it records the seed fails nothing'
+
+test 'a run is given up where workers in a row are ended as they start one seed'
+	var process = TestProcess.start()
+	let options = mutantRunOptions(process, use: "movedon", count: 3)
+	var tally = FuzzTally.new()
+	if ranSeeds(options, workers: EndedMutantWorkers.of(EndedWorker.alwaysInSetup), tally: tally) then panic("fuzz: a run whose workers never leave their setup goes on")
+	let starts = keptText(options.keep, name: startsName)
+	if starts != "1 from 1\n1 from 1\n1 from 1\n" then panic("fuzz: the workers started as\n{starts}")
+	removeKept(options.record)
+	removeKept(options.keep)
+	process.ended()
+end 'a run is given up where workers in a row are ended as they start one seed'
+
+test 'a seed that had failed when its worker was ended for the seed before goes on at the part in hand'
+	var run = PlantedSeeds.through(EndedMutantWorkers.of(EndedWorker.movedOnWithAFault), count: 3, lane: FuzzLane.mutants)
+	run.requireCounts(1, accepted: 2, slow: 0)
+	run.requireJudged(24, starts: "1 from 1\n2 from 2\n")
+end 'a seed that had failed when its worker was ended for the seed before goes on at the part in hand'

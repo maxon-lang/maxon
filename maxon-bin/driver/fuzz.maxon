@@ -1743,7 +1743,7 @@ end 'workerRecordName'
 function takeHanded(options FuzzOptions, overruns OverrunSeeds, record String, below Count, mutates tally FuzzTally, mutates progress Progress)
 	for overrun in overruns 'handed'
 		if overrun.seed >= below then continue 'handed'
-		takeOverrun(options, overrun: overrun.clone(), record: overrunDirectory(record, seed: overrun.seed), tally: tally, progress: progress)
+		_ = takeOverrun(options, overrun: overrun.clone(), record: overrunDirectory(record, seed: overrun.seed), tally: tally, progress: progress)
 	end 'handed'
 end 'takeHanded'
 
@@ -1758,6 +1758,7 @@ function runChunk(options FuzzOptions, workers W, first Count, count Count, muta
 	var next = first
 	var firstPart = options.firstPart.clone()
 	var records = options.record.clone()
+	var movedOns = MovedOns.none()
 	while next < past 'workers'
 		let left = past - next
 		var own = options.clone()
@@ -1782,18 +1783,33 @@ function runChunk(options FuzzOptions, workers W, first Count, count Count, muta
 		let alreadyFailed = firstPart.isSome() and hand.seed == next
 		if hand.seed != next then firstPart = Option.none
 		next = hand.seed
-		if run.overran and (not run.seen.isSome() or run.seen.clone().unwrap() != hand.seed) 'movedOn'
-			let slow = "seed {run.seen.clone().unwrap()}" if run.seen.isSome() else "its setup"
-			print("fuzz: a worker was past the limit of {slow} and had started seed {hand.seed} when it was ended: no seed is blamed, and a new worker goes on from seed {hand.seed}\n")
+		if endedAsItMovedOn(run, hand: hand) 'movedOn'
+			// A seed that has failed goes on at the part in hand, which no worker has judged, so that no fault of a part before it is
+			// told twice. One that has not is judged whole again, since a worker that goes on inside a seed gives it no verdict.
+			if hand.part.isSome() and (alreadyFailed or saysSeedFailed(run.output, seed: hand.seed)) 'inside'
+				tally.merge(hand.countedParts)
+				if not alreadyFailed 'counted'
+					tally.failures = table.successor(tally.failures)
+					progress.judges(tally, first: hand.seed, last: hand.seed)
+				end 'counted'
+				firstPart = Option.some(hand.part.clone().unwrap().number)
+			end 'inside'
+			if not movedOns.goesOn(own, run: run, seed: hand.seed, firstPart: firstPart) then return false
 			// It may have the first seed and the count of the one that was ended, so it records inside that one's directory.
 			records = own.record.clone()
 			continue 'workers'
 		end 'movedOn'
 		if run.overran and not alreadyFailed 'overran'
-			takeOverrun(options, overrun: OverrunSeed.make(hand.seed, what: run.death.clone()), record: own.record, tally: tally, progress: progress)
+			let runsAgain = takeOverrun(options, overrun: OverrunSeed.make(hand.seed, what: run.death.clone()), record: own.record, tally: tally, progress: progress)
 			progress.notes(tally)
-			firstPart = Option.none
-			next = table.successor(hand.seed)
+			if runsAgain or not hand.part.isSome() 'whole'
+				firstPart = Option.none
+				next = table.successor(hand.seed)
+				continue 'workers'
+			end 'whole'
+			// It has failed at once, and has the parts after the one that hung yet to be judged.
+			tally.merge(hand.countedParts)
+			firstPart = partAfter(hand)
 			continue 'workers'
 		end 'overran'
 		tally.merge(hand.countedParts)
