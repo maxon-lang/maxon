@@ -2080,6 +2080,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-28 04:43:11 | 70e37967 | An async call may write a type in an argument: check no longer panics on its sizeof | 528865 | 9699 | 9692 | 9355 | 26128512 | 2008.0 | 2107.1 | eric-pc x64-windows | Lint +1.3%, Instructions +3.36% since 693b1a0b | 5223 | 121671 | 1.0 | 0.7 | 0.8 | 30583 | — | 261425787480 (index 97.360029, d390affe) |
 | 2026-12-28 04:50:32 | a121cc42 | A calls case keeps the runtime's signal from its calls and gives back no thread that it changed | 529063 | 9469 | 9403 | 9210 | 26136128 | 2001.5 | 2104.1 | eric-pc x64-windows | Instructions +3.44% since 693b1a0b | 5192 | 122415 | 0.7 | 2.9 | 0.6 | 30456 | — | 262001368781 (index 97.433300, per 1000 lines) |
 | 2026-12-28 04:59:44 | 71aecc4c | A calls case takes no answer that a kernel's version decides | 529066 | 9413 | 9271 | 9129 | 26136320 | 1995.4 | 2103.6 | eric-pc x64-windows | Instructions +3.43% since 693b1a0b | 5236 | 122415 | 2.1 | 1.8 | 0.3 | 30318 | — | 261352247111 (index 97.421656, a121cc42) |
+| 2026-12-28 05:08:24 | 34dc3add | The walks of function values read ValueSource, and a test holds the ownership pass to it | 529236 | 9350 | 9234 | 9046 | 26138240 | 1999.3 | 2104.4 | eric-pc x64-windows | Instructions +3.26% since 693b1a0b | 5262 | 122415 | 0.4 | 0.6 | 1.3 | 30424 | — | 261675711197 (index 97.268507, a121cc42) |
 
 ## Accepted rises
 
@@ -3322,6 +3323,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-28 04:43:11 | 70e37967 | eric-pc x64-windows | 6 | 50824167 | 11290.4 | 15531 | 1167.0 | 1.998 | 2.18 | 1.83 | — | 31651102 | 2.000 |
 | 2026-12-28 04:50:32 | a121cc42 | eric-pc x64-windows | 6 | 50915412 | 11298.2 | 15546 | 1165.3 | 1.998 | 2.26 | 1.83 | — | 31651128 | 2.000 |
 | 2026-12-28 04:59:44 | 71aecc4c | eric-pc x64-windows | 6 | 50915412 | 11298.2 | 16203 | 1170.9 | 1.998 | 2.38 | 1.89 | — | 31651128 | 2.000 |
+| 2026-12-28 05:08:24 | 34dc3add | eric-pc x64-windows | 6 | 50977557 | 11299.8 | 15703 | 1164.6 | 1.998 | 2.02 | 1.81 | — | 31670162 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
