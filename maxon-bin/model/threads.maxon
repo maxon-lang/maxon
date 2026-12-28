@@ -720,11 +720,19 @@ extension Machine
 			end 'timeout'
 		end 'timed'
 		if address mod futexWordBytes != 0 then return failure(linuxEinval)
-		let word = try memory.loadWordAs(address, width: ir.RawWidth.width32, how: AccessClass.relaxed) otherwise return failure(linuxEfault)
-		if word != (argumentAt(args, at: futexValueArg) and cIntMask) then return failure(linuxEagain)
+		let refusal = self.futexRefusal(address, value: argumentAt(args, at: futexValueArg))
+		if refusal.isSome() then return failure(refusal.unwrap())
 		let restart = restartOf(SystemCall.futex, deadline: deadline)
 		return SyscallOutcome.blocked(Wait.make(WaitOn.futex(address), deadline: deadline, restart: restart))
 	end 'futexWaitCall'
+
+	// futexRefusal is the errno of a wait on the futex word at an address as it begins: EFAULT where the word cannot be read, EAGAIN
+	// where it does not hold the value.
+	function futexRefusal(mutates self, address Count, value Count) returns Option with Count
+		let word = try memory.loadWordAs(address, width: ir.RawWidth.width32, how: AccessClass.relaxed) otherwise return Option.some(linuxEfault)
+		if word != (value and cIntMask) then return Option.some(linuxEagain)
+		return Option.none
+	end 'futexRefusal'
 
 	// tgkillCall is tgkill(process id, thread id, signal): a signal to one thread, SI_TKILL.
 	function tgkillCall(mutates self, args Words) returns SyscallOutcome

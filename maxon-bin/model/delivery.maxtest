@@ -148,6 +148,51 @@ test 'a call a signal broke off is made again, fails with EINTR or waits on, as 
 	Expect.isTrue(interruptionOf(RestartRule.never, handled: false, restarts: false) == Interruption.failed)
 end 'a call a signal broke off is made again, fails with EINTR or waits on, as its restart rule and the action say'
 
+// brokenText is what becomes of a wait of the rig's thread that a signal with no handler, or with one, breaks off now.
+function brokenText(mutates m Machine, wait Wait, handled bool) returns String
+	return match consumes m.brokenOff(wait, handled: handled, restarts: true) 'call'
+		remade gives "made again"
+		ended(answer) gives "ended with {answer:x}"
+		resumed gives "waits on"
+	end 'call'
+end 'brokenText'
+
+function endedWith(errno Count) returns String
+	return "ended with {errnoWord(errno):x}"
+end 'endedWith'
+
+test 'a timed futex wait that goes on after a signal with no handler reads its word again'
+	var m = kernelRig(ByteArray.create(0), seed: 0)
+	putWords(m, address: scratch, words: [7] as Words)
+	putWords(m, address: scratch + 64, words: [1, 0] as Words)
+	let args = [scratch, linuxFutexWait, 7, scratch + 64] as Words
+	let wait = waitBegun(m, number: linuxSysFutex, args: args)
+	for (at, word) in args.enumerated() 'args'
+		m.thread.regs.setWord(syscallArg(at as Count), value: word)
+	end 'args'
+	Expect.equal(brokenText(m, wait: wait, handled: false), expected: "waits on")
+	putWords(m, address: scratch, words: [8] as Words)
+	Expect.equal(brokenText(m, wait: wait, handled: false), expected: endedWith(linuxEagain))
+	Expect.equal(brokenText(m, wait: wait, handled: true), expected: endedWith(linuxEintr))
+	m.memory.unmap(scratch, length: linuxPageBytes)
+	Expect.equal(brokenText(m, wait: wait, handled: false), expected: endedWith(linuxEfault))
+end 'a timed futex wait that goes on after a signal with no handler reads its word again'
+
+test 'a signal breaks off a sleep of no time, and any other until the last instant its timer may fire at'
+	var m = kernelRig(ByteArray.create(0), seed: 0)
+	let left = scratch + 32
+	putWords(m, address: scratch, words: [0, 0] as Words)
+	let wait = waitBegun(m, number: linuxSysNanosleep, args: [scratch, left] as Words)
+	m.thread.regs.setWord(syscallArg(1), value: left)
+	Expect.equal(brokenText(m, wait: wait, handled: true), expected: endedWith(linuxEintr))
+	Expect.equal(storedWord(m, address: left + 8), expected: timerSlackNanos)
+	m.system.clock.advance(timerSlackNanos - 1)
+	Expect.equal(brokenText(m, wait: wait, handled: true), expected: endedWith(linuxEintr))
+	Expect.equal(storedWord(m, address: left + 8), expected: 1)
+	m.system.clock.advance(1)
+	Expect.equal(brokenText(m, wait: wait, handled: true), expected: "ended with 0")
+end 'a signal breaks off a sleep of no time, and any other until the last instant its timer may fire at'
+
 test 'a thread takes a synchronous signal first and then the lowest, holds one it blocks, and blocks none that no program may catch'
 	let usr1 = pendingBit(target.linuxSignalNumber("SIGUSR1"))
 	let segv = pendingBit(target.linuxSignalNumber("SIGSEGV"))

@@ -13,6 +13,13 @@ enum Interruption
 	resumed
 end 'Interruption'
 
+// BrokenCall is what becomes of the call that such a wait is of: it is made again, it ends with an answer, or it waits on.
+union BrokenCall
+	remade
+	ended(answer Count)
+	resumed
+end 'BrokenCall'
+
 // interruptionOf is the Interruption of a wait whose call has the rule, where a handler runs (handled) whose action says
 // SA_RESTART (restarts) or none does.
 function interruptionOf(rule RestartRule, handled bool, restarts bool) returns Interruption
@@ -239,29 +246,48 @@ extension Machine
 	function interrupted(mutates self, f ir.IrFunction, consumes wait Wait, handled bool, restarts bool)
 		let x = f.instrAt(thread.frames.atInstr)
 		if x.op != ir.Opcode.opSyscall then panic("model: a broken wait whose frame is not at a system call")
-		let slept = self.sleepEnded(wait)
-		if slept.isSome() 'slept'
-			self.syscallDone(x.dst, value: slept.unwrap())
-			return
-		end 'slept'
-		match interruptionOf(wait.restart, handled: handled, restarts: restarts) 'interruption'
+		match consumes self.brokenOff(wait, handled: handled, restarts: restarts) 'call'
 			remade then return
-			failed then self.syscallDone(x.dst, value: errnoWord(linuxEintr))
+			ended(answer) then self.syscallDone(x.dst, value: answer)
 			resumed then self.block(wait)
-		end 'interruption'
+		end 'call'
 	end 'interrupted'
 
-	// sleepEnded is the answer of a sleep that a signal broke off where the signal ends the call whatever its rule: 0 where its
-	// deadline has come, EFAULT where the remaining time cannot be written; nanosleep writes the time it had left otherwise, and
-	// a wait of another kind has none.
+	// brokenOff is what becomes of the running thread's call, whose wait a signal broke off.
+	function brokenOff(mutates self, wait Wait, handled bool, restarts bool) returns BrokenCall
+		let slept = self.sleepEnded(wait)
+		if slept.isSome() then return BrokenCall.ended(slept.unwrap())
+		return match interruptionOf(wait.restart, handled: handled, restarts: restarts) 'interruption'
+			remade gives BrokenCall.remade
+			failed gives BrokenCall.ended(errnoWord(linuxEintr))
+			resumed gives self.waitsOn(wait)
+		end 'interruption'
+	end 'brokenOff'
+
+	// waitsOn is what becomes of a call whose wait goes on to its deadline. A futex's reads its word again, as Linux's futex_wait_restart
+	// does: a wake that came after the signal found the thread no longer waiting on the word.
+	function waitsOn(mutates self, wait Wait) returns BrokenCall
+		return match wait.on 'on'
+			futex(address) gives match consumes self.futexRefusal(address, value: thread.regs.word(syscallArg(futexValueArg))) 'refusal'
+				some(errno) gives BrokenCall.ended(errnoWord(errno))
+				none gives BrokenCall.resumed
+			end 'refusal'
+			sleep or
+			remade gives BrokenCall.resumed
+		end 'on'
+	end 'waitsOn'
+
+	// sleepEnded is the answer of a sleep that a signal broke off where the signal ends the call whatever its rule: 0 where the last
+	// instant that its timer may fire at has come (timerSlackNanos), EFAULT where the remaining time cannot be written; nanosleep writes
+	// the time it had left to that instant otherwise, and a wait of another kind has none.
 	function sleepEnded(mutates self, wait Wait) returns Option with Count
 		if not wait.on.sleeps() then return Option.none
-		let deadline = wait.deadline.clone().unwrap()
+		let fires = ir.wrapAdd(wait.deadline.clone().unwrap(), b: timerSlackNanos)
 		let now = system.clock.elapsed
-		if deadline <= now then return Option.some(0)
+		if fires <= now then return Option.some(0)
 		let remaining = thread.regs.word(syscallArg(1))
 		if remaining == 0 then return Option.none
-		let left = deadline - now
+		let left = fires - now
 		try memory.storeWords(remaining, words: [left / nanosPerSecond, left mod nanosPerSecond] as Words) otherwise return Option.some(errnoWord(linuxEfault))
 		return Option.none
 	end 'sleepEnded'
