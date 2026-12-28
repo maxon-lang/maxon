@@ -1421,6 +1421,22 @@ The compiler reports it as:
 
 'share' or 'thaw' is given a value that is not frozen.
 
+### E3912 — `staticLibraryRefused`
+
+The file of a static library that a `foreign type` names for x64-windows is not one that can be linked. It is no archive at all, as a DLL with another extension is; a thin archive, which holds the names of its members' files in place of the members (make it without `--thin`); an import library, which only says what a DLL exports (name the `.dll`, which the message gives); or damaged, at the offset that the message gives (make it again). `build`, `check`, `lint` and the language server all read the file.
+
+### E3913 — `staticLibraryMember`
+
+A member of a static library that a `foreign type` names cannot be linked into an x64-windows program. The message names the member and its library, says what the member is, and what makes it one that can be linked: it is compiled for another processor and yet has a name that is needed, with link-time code generation (`/GL`, `-flto`) or for .NET (`/clr`), it has thread-local variables (a local `static` of C++ has one unless compiled with `/Zc:threadSafeInit-`), an address or a directive that cannot be linked, or uses a variable of a DLL that it does not declare `__declspec(dllimport)`. A library that you cannot compile again can be linked into a DLL, and the type names that. Only a member that the declared functions need is looked at.
+
+### E3914 — `staticLibraryMissing`
+
+A static library that a `foreign type` names for x64-windows needs a name that nothing defines: no library that the type names, none of the C runtime and the system's `kernel32.dll` and `ntdll.dll`. Or the type declares a function that none of its static libraries has. The message lists the names, each with the member that uses it, and the libraries that the static library asks a linker for: those are not looked for, so name the one that has the names, a static library or a DLL, in the same `has library`. It also lists the members whose names cannot be read, such as those compiled for 32-bit x86, since they may have the names. A name that the source never wrote comes of a switch of the C compiler, as `/RTC1`, `/openmp` or `/fsanitize=address`, or of C++, whose runtime is not supplied: the message says what to compile without. It says, too, where a library has a name near the missing one, as a C++ function of that name, which `extern "C"` gives its C name. No library of a C compiler's runtime, as `msvcrt.lib` or `libcmt.lib`, is one to name: the C runtime is Windows' own. Where a type names a DLL as well, what its static libraries lack is looked up in the DLL when the program opens the type.
+
+### E3915 — `staticLibraryDuplicate`
+
+Two members of the static libraries that a `foreign type` names define the same name, and both are needed, so that which of them is meant is not known. The message names both members and their libraries. Take one of them out of its library, or rename what it defines. One of the two may be of the C support library that comes with Maxon, whose own names, as `atexit`, `_onexit` and those of the security cookie, a member of yours cannot define too.
+
 ### E3916 — `unknownTypeParam`
 
 A constraint names a type parameter its declaration does not have.
@@ -1471,7 +1487,11 @@ A call, or a value put in an interface, starts a chain of types that calls throu
 
 ### E3931 — `staticForeignLibrary`
 
-The `has library` clause of a `foreign type` names a static library, a file ending in `.lib` or `.a` in any case, which is not supported yet. Name the dynamic library, a `.dll` on Windows, a `.so` on Linux and a `.dylib` on macOS.
+The `has library` clause of a `foreign type` names a static library, a file ending in `.lib` or `.a` in any case, and the target is not x64-windows, the one whose programs a static library is linked into so far. Name a dynamic library for the target, a `.so` on Linux and a `.dylib` on macOS; an `#if` can choose between the names.
+
+### E3932 — `staticLibraryUnread`
+
+A static library that a `foreign type` names for x64-windows is not there or cannot be read. The message gives the path that was looked at in full. A static library is a file that the link reads, so its name is a path from the directory of the source file that declares the type, also where a constant of another file gives it, or an absolute path, which begins with a drive or names a share; a path that rests on the working directory or the current drive, as `C:x.lib` or `/x.lib`, is refused. No directory of the system is searched for it. In a package the path has to stay inside the package.
 
 ### E3933 — `foreignLibraryName`
 

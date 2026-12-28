@@ -154,10 +154,19 @@ function readObjectMember(file ByteArray, image target.FileSpan) returns ObjectR
 		object(found) then header = found.clone()
 		unread(why) then return ObjectRead.refused(why.clone())
 	end 'form'
-	// An object for no machine has its relocations read as x64's, as link.exe reads them in a link for x64.
-	if header.machine != target.peMachineX64 and header.machine != coffMachineUnknown then return ObjectRead.refused(MemberRefusal.otherProcessor(coffProcessorOf(header.machine).name()))
+	if not isLinkedMachine(header) then return ObjectRead.refused(otherProcessorOf(header))
 	return try readCoffObject(file, image: image, header: header, names: names)
 end 'readObjectMember'
+
+// isLinkedMachine is whether an object is for the processor that is linked for. One for no machine has its relocations read as
+// x64's, as link.exe reads them in a link for x64.
+function isLinkedMachine(header CoffHeader) returns bool
+	return header.machine == target.peMachineX64 or header.machine == coffMachineUnknown
+end 'isLinkedMachine'
+
+function otherProcessorOf(header CoffHeader) returns MemberRefusal
+	return MemberRefusal.otherProcessor(coffProcessorOf(header.machine).name())
+end 'otherProcessorOf'
 
 // CoffParts is what of an object is gathered for its model, and the first reason to refuse it. A step that meets a reason
 // goes on, and `finished` alone makes a model, so no refused object becomes one.
@@ -184,11 +193,9 @@ type CoffParts
 		return refusal.isSome()
 	end 'refused'
 
-	function finished() returns ObjectRead
-		match refusal 'refusal'
-			some(why) then return ObjectRead.refused(why.clone())
-			none then return ObjectRead.read(ObjectFile.make(ast.TargetArch.x64, sections: sections.clone(), symbols: symbols.clone(), groups: groups.clone(), directives: directives.clone()))
-		end 'refusal'
+	function finished(consumes self) returns ObjectRead
+		if refusal.isSome() then return ObjectRead.refused(refusal.unwrap().clone())
+		return ObjectRead.read(ObjectFile.make(ast.TargetArch.x64, sections: self.sections, symbols: self.symbols, groups: self.groups, directives: self.directives))
 	end 'finished'
 end 'CoffParts'
 

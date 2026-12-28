@@ -1,0 +1,66 @@
+// `check`, `lint` and `build` read the static libraries that a program names and say the same of them, at the library's name.
+
+let StaticChecks = [["check", X64WindowsFlag, "src"], ["lint", "src"]]
+
+let UnfitLibrarySays = "error E3912: src/clib/Sum.maxon:1:31: '../../libs/glue.lib' cannot be linked: it is not an archive: name a static library, "
+
+function saidOf(build ForeignBuild, words StringArray, code ExitInt) returns String throws TestFailure
+	let ran = build.command(words)
+	let what = "`maxon {words.joined(separator: " ")}`"
+	try Expect.isTrue(ran.status.exitCode().holds(code), message: "{what} {ran.status.description()}:\n{ran.stdout}{ran.stderr}")
+	return harness.normalizedOutput(ran.stderr, staged: build.staged.tree)
+end 'saidOf'
+
+test 'check, lint and build refuse a static library in the same words'
+	let build = staticLibraryBuild("refused", fixture: UnfitLibrary)
+	var commands = StaticChecks.clone()
+	commands.push(["build", X64WindowsFlag])
+	for words in commands 'commands'
+		let said = try saidOf(build, words: words, code: 1)
+		try Expect.isTrue(said.startsWith(UnfitLibrarySays), message: "`maxon {words.joined(separator: " ")}` says otherwise:\n{said}")
+		try Expect.equal(said.split("error ").count(), expected: PiecesAroundOneMention, message: "`maxon {words.joined(separator: " ")}` says more than one error:\n{said}")
+	end 'commands'
+	build.discard()
+end 'check, lint and build refuse a static library in the same words'
+
+test 'check and lint accept a static library alone, beside a dynamic one, and named by a constant of a file elsewhere'
+	let named = harness.TreeFile.make("src/names/deep/names.maxon", content: "public let GlueLibrary = {StaticLibraryClause}\n")
+	for (name, libraries) in [("alone", StaticLibraryClause.clone()), ("beside", "[{StaticLibraryClause}, \"ucrtbase.dll\"]"), ("constant", "names.deep.GlueLibrary")] 'clauses'
+		var more = harness.TreeFileArray.create(0)
+		if name == "constant" then more.push(named.clone())
+		let build = staticLibraryBuild("accepted-{name}", fixture: WholeLibrary, libraries: libraries, more: more)
+		for words in StaticChecks 'commands'
+			try Expect.equal(try saidOf(build, words: words, code: 0), expected: "", message: "a static library {name}")
+		end 'commands'
+		build.discard()
+	end 'clauses'
+end 'check and lint accept a static library alone, beside a dynamic one, and named by a constant of a file elsewhere'
+
+test 'a second check says of a static library what the first said, whatever the build cache holds'
+	let build = staticLibraryBuild("cached", fixture: WholeLibrary)
+	for fixture in [WholeLibrary, UnfitLibrary, WholeLibrary] 'fixtures'
+		placeStaticLibrary(build, fixture: fixture)
+		_ = try saidOf(build, words: ["check", X64WindowsFlag, "src"], code: 0 if fixture == WholeLibrary else 1)
+	end 'fixtures'
+	build.discard()
+end 'a second check says of a static library what the first said, whatever the build cache holds'
+
+let StaticPackageFile = "Pkg.maxon"
+
+function packageDeclaring(library String) returns String
+	return "foreign type Glue has library \"{library}\"\n\tforeign function glue_sort(n CInt) returns CInt\nend 'Glue'\n\npublic function answer() returns String\n\tvar glue = try Glue.open() otherwise panic(\"the library does not open\")\n\tlet made = try glue.glue_sort(3) otherwise panic(\"glue_sort failed\")\n\tglue.close()\n\treturn \"\{made\}\"\nend 'answer'\n"
+end 'packageDeclaring'
+
+test 'a package names a static library within itself, and one outside it is refused with the name of the package'
+	let package = scriptlibPackageFile(ScriptlibProbePackageName, fileName: StaticPackageFile, content: packageDeclaring("glue.lib"))
+	let staged = ScriptlibCase.staged("cli-a-static-library-of-a-package", program: [scriptlibScriptFile(scriptlibPrintingMainSource("answer"))], packages: [package])
+	let library = checkedLibraryBytes("static/{WholeLibrary}")
+	harness.writeStagedBytes(staged.scriptlib.join("{ScriptlibProbePackageName}/glue.lib"), content: library)
+	harness.writeStagedBytes(staged.scriptlib.join("glue.lib"), content: library)
+	let words = ["check", X64WindowsFlag, ScriptlibScriptFileName]
+	let within = staged.run(words)
+	try Expect.isTrue(within.succeeded(), message: "a package with a static library of its own {within.status.description()}:\n{within.stderr}")
+	staged.writePackage(scriptlibPackageFile(ScriptlibProbePackageName, fileName: StaticPackageFile, content: packageDeclaring("../glue.lib")))
+	try staged.expectRefused(staged.run(words), code: "E3932", mentioning: "scriptlib.{ScriptlibProbePackageName}", what: "a package with a static library of another directory")
+	staged.discard()
+end 'a package names a static library within itself, and one outside it is refused with the name of the package'

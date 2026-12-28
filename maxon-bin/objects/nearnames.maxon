@@ -1,0 +1,396 @@
+// The names that a library has in the place of one that it lacks: the one search for `safeffi check` and for the link of
+// static libraries, so that both say the same of a name.
+
+// NearestNames are what a library has in the place of a name that it has not: names that it exports, and the symbol of a C++
+// function of the name.
+export type NearestNames
+	export var exported as ast.StringList
+	export var cppSymbol as Option with String
+
+	static function make(consumes exported ast.StringList, consumes cppSymbol Option with String) returns Self
+		return Self{exported: exported, cppSymbol: cppSymbol}
+	end 'make'
+end 'NearestNames'
+
+// offeredText is what a text adds, after lead, of the names that the libraries have in the place of name.
+export function offeredText(name String, lead String, nearest NearestNames) returns String
+	var has = ast.StringList.create(0)
+	for exported in nearest.exported 'exported'
+		has.push("'{exported}'")
+	end 'exported'
+	if nearest.cppSymbol.isSome() then has.push("a C++ function '{name}'")
+	if has.isEmpty() then return ""
+	let offered = "{lead} {has.joined(separator: ", ")}"
+	if not nearest.cppSymbol.isSome() then return offered
+	return "{offered}; declare it extern \"C\" in the library"
+end 'offeredText'
+
+let mostNearestNames = 3 as Count
+
+// A name is near by its letters where they differ by no more than this part of the wanted name's length.
+let lettersPerChange = 3 as Count
+
+// The names that Windows gives the narrow and the wide form of a function.
+let characterSetSuffixes = ["A", "W"]
+
+let linkerUnderscore = "_"
+
+// A decorated name of Windows x86's stdcall ends in this and the bytes of its parameters.
+let decorationMark = "@"
+
+// nearestNames are the names of known that are offered in the place of wanted, which it does not hold.
+export function nearestNames(wanted String, known ast.StringList) returns NearestNames
+	var near = ast.StringList.create(0)
+	for suffix in characterSetSuffixes 'suffixes'
+		let suffixed = "{wanted}{suffix}"
+		if known.contains(suffixed) then near.push(suffixed)
+	end 'suffixes'
+	let underscored = "{linkerUnderscore}{wanted}"
+	if known.contains(underscored) then near.push(underscored)
+	if wanted.startsWith(linkerUnderscore) 'bare'
+		let bare = pastPrefix(wanted, prefix: linkerUnderscore)
+		if known.contains(bare) then near.push(bare.clone())
+	end 'bare'
+	var decorated = ast.StringList.create(0)
+	var cpp = ast.StringList.create(0)
+	for name in known 'names'
+		if isDecorationOf(name, wanted: wanted) then decorated.push(name.clone())
+		if name.contains(wanted) and cppFunctionName(name).holds(wanted) then cpp.push(name.clone())
+	end 'names'
+	decorated.sort()
+	near.append(decorated)
+	if near.isEmpty() and cpp.isEmpty() then near = closestNames(wanted, names: known)
+	while near.count() > mostNearestNames 'most'
+		_ = near.pop()
+	end 'most'
+	var symbol = Option.none as Option with String
+	cpp.sort()
+	for first in cpp 'symbols'
+		if near.count() < mostNearestNames then symbol = Option.some(first.clone())
+		break 'symbols'
+	end 'symbols'
+	return NearestNames.make(near, cppSymbol: symbol)
+end 'nearestNames'
+
+// pastPrefix is what follows prefix in text, which starts with it.
+function pastPrefix(text String, prefix String) returns String
+	return (try text.cutPrefix(prefix) otherwise panic("objects: a text without the prefix that was found in it")).clone()
+end 'pastPrefix'
+
+function isDecorationOf(name String, wanted String) returns bool
+	let rest = try name.cutPrefix(wanted) otherwise return false
+	let digits = try rest.cutPrefix(decorationMark) otherwise return false
+	if digits == "" then return false
+	for i in 0 upto digits.byteLength() 'digits'
+		if not isDigitByte(digits.byteAt(i)) then return false
+	end 'digits'
+	return true
+end 'isDecorationOf'
+
+function isDigitByte(b Byte) returns bool
+	return b >= '0' and b <= '9'
+end 'isDigitByte'
+
+// NearName is a name and how many letters it is from the wanted one.
+type NearName
+	var name as String
+	var changes as Count
+
+	static function make(consumes name String, changes Count) returns Self
+		return Self{name: name, changes: changes}
+	end 'make'
+end 'NearName'
+
+typealias NearNames = Array with NearName
+
+// LetterRow is one row of the count of the letters between two names.
+typealias LetterRow = Array with Count
+
+function nearer(a NearName, changes Count, name String) returns bool
+	if a.changes != changes then return a.changes < changes
+	return diag.stringLess(a.name, b: name)
+end 'nearer'
+
+// closestNames are the names, at most mostNearestNames, that are fewest letters from wanted and no more than a part of its
+// length, the nearer first and names as near in their order. A C++ symbol is none of them.
+function closestNames(wanted String, names ast.StringList) returns ast.StringList
+	var closest = NearNames.create(0)
+	var limit = wanted.byteLength() / lettersPerChange
+	var row = LetterRow.create(0)
+	for name in names 'names'
+		if isMangled(name) then continue 'names'
+		let within = changesWithin(wanted, b: name, limit: limit, row: row)
+		if not within.isSome() then continue 'names'
+		let changes = within.unwrap()
+		var at = 0 as Count
+		while at < closest.count() and nearer(closest.get(at), changes: changes, name: name) 'place'
+			at = table.successor(at)
+		end 'place'
+		closest.insert(at, value: NearName.make(name.clone(), changes: changes))
+		if closest.count() > mostNearestNames then _ = closest.pop()
+		if closest.count() == mostNearestNames then limit = closest.last().changes
+	end 'names'
+	var listed = ast.StringList.create(0)
+	for near in closest 'closest'
+		listed.push(near.name.clone())
+	end 'closest'
+	return listed
+end 'closestNames'
+
+// changesWithin is how many letters are added, dropped or changed to make b of a, or none where that is more than limit. row is
+// the room of the work, kept from one name to the next.
+function changesWithin(a String, b String, limit Count, mutates row LetterRow) returns Option with Count
+	let lengthA = a.byteLength()
+	let lengthB = b.byteLength()
+	let apart = try lengthA - lengthB otherwise try lengthB - lengthA otherwise panic("objects: two counts of which neither is the greater")
+	if apart > limit then return Option.none
+	row.clear()
+	for j in 0 to lengthB 'first'
+		row.push(j)
+	end 'first'
+	for i in 1 to lengthA 'rows'
+		let letter = a.byteAt(table.predecessor(i))
+		var diagonal = table.predecessor(i)
+		var left = i
+		var least = i
+		for j in 1 to lengthB 'columns'
+			let above = try row.get(j) otherwise panic("objects: a column past the row")
+			var best = diagonal if letter == b.byteAt(table.predecessor(j)) else table.successor(diagonal)
+			if table.successor(above) < best then best = table.successor(above)
+			if table.successor(left) < best then best = table.successor(left)
+			try row.set(j, value: best) otherwise panic("objects: a column past the row")
+			diagonal = above
+			left = best
+			if best < least then least = best
+		end 'columns'
+		if least > limit then return Option.none
+	end 'rows'
+	let changes = try row.last() otherwise panic("objects: a row that holds no column")
+	if changes > limit then return Option.none
+	return Option.some(changes)
+end 'changesWithin'
+
+let itaniumPrefix = "_Z"
+
+let microsoftPrefix = "?"
+
+// After the prefix, `?$` starts a template's name.
+let microsoftTemplateMark = "$"
+
+let microsoftNameEnd = "@"
+
+let microsoftScopeEnd = "@@"
+
+function isMangled(symbol String) returns bool
+	return symbol.startsWith(itaniumPrefix) or symbol.startsWith(microsoftPrefix)
+end 'isMangled'
+
+// cppFunctionName is the name of the function that a C++ symbol names, or none for a symbol of data, of an operator, of a
+// constructor or of a destructor, and for one that is not C++.
+function cppFunctionName(symbol String) returns Option with String
+	if symbol.startsWith(itaniumPrefix) then return itaniumFunctionName(symbol)
+	if symbol.startsWith(microsoftPrefix) then return microsoftFunctionName(symbol)
+	return Option.none
+end 'cppFunctionName'
+
+// microsoftFunctionName reads `?name@scope@@<code>`: the code of a function is a capital letter, and of data a digit. A
+// template's name follows `??$`, and its arguments stand before the end of its scope.
+function microsoftFunctionName(symbol String) returns Option with String
+	var rest = pastPrefix(symbol, prefix: microsoftPrefix)
+	var template = false
+	if rest.startsWith(microsoftPrefix) 'special'
+		let after = pastPrefix(rest, prefix: microsoftPrefix)
+		if not after.startsWith(microsoftTemplateMark) then return Option.none
+		rest = pastPrefix(after, prefix: microsoftTemplateMark)
+		template = true
+	end 'special'
+	let parts = rest.split(microsoftNameEnd)
+	let name = (try parts.first() otherwise return Option.none).clone()
+	if name == "" then return Option.none
+	let scopes = rest.split(microsoftScopeEnd)
+	for (i, piece) in scopes.enumerated() 'pieces'
+		if i == 0 then continue 'pieces'
+		if piece.byteLength() > 0 and piece.byteAt(0) >= 'A' and piece.byteAt(0) <= 'Z' then return Option.some(name)
+		if not template then return Option.none
+	end 'pieces'
+	return Option.none
+end 'microsoftFunctionName'
+
+// `_` ends an index of the Itanium C++ ABI, and `E` a part that holds others.
+let indexEndByte = 95 as Byte
+
+let partEndByte = 69 as Byte
+
+// Mangled reads a name of the Itanium C++ ABI from a place in it.
+type Mangled
+	var text as String
+	var at as Count
+
+	static function make(consumes text String, at Count) returns Self
+		return Self{text: text, at: at}
+	end 'make'
+
+	// peek is the byte at the place, or 0 past the end.
+	function peek() returns Byte
+		if at >= text.byteLength() then return 0
+		return text.byteAt(at)
+	end 'peek'
+
+	function ended() returns bool
+		return at >= text.byteLength()
+	end 'ended'
+
+	function advance(mutates self)
+		at = table.successor(at)
+	end 'advance'
+
+	// number is the decimal number at the place. It grows no further than the length of the text, past which no name's length is.
+	function number(mutates self) returns Count
+		var value = 0 as Count
+		while isDigitByte(self.peek()) 'digits'
+			if value <= text.byteLength() then value = try value * 10 + (self.peek() - '0') as Count otherwise panic("objects: a length past a Count")
+			self.advance()
+		end 'digits'
+		return value
+	end 'number'
+
+	// sourceName is `<length><name>`, or none where the length runs past the end. A number that `_` ends is no name's length.
+	function sourceName(mutates self) returns Option with String
+		let length = self.number()
+		if self.peek() == '_' 'index'
+			self.advance()
+			return Option.some("")
+		end 'index'
+		let finish = try at + length otherwise panic("objects: a name past a Count")
+		if finish > text.byteLength() then return Option.none
+		let name = text.sliceBytes(at, endPos: finish).clone()
+		at = finish
+		return Option.some(name)
+	end 'sourceName'
+
+	function skipPast(mutates self, last Byte)
+		while not self.ended() 'skip'
+			let b = self.peek()
+			self.advance()
+			if b == last then return
+		end 'skip'
+	end 'skipPast'
+
+	// skipSubstitution passes `S_`, `S<seq>_` or the two letters of a standard one.
+	function skipSubstitution(mutates self)
+		self.advance()
+		let b = self.peek()
+		if b == '_' or isDigitByte(b) or (b >= 'A' and b <= 'Z') 'numbered'
+			self.skipPast(indexEndByte)
+			return
+		end 'numbered'
+		self.advance()
+	end 'skipSubstitution'
+
+	// skipArguments passes the template arguments that open at the place, with all that they hold, and is false where they do not
+	// close.
+	function skipArguments(mutates self) returns bool
+		var depth = 0 as Count
+		while not self.ended() 'arguments'
+			let b = self.peek()
+			if isDigitByte(b) 'named'
+				if not self.sourceName().isSome() then return false
+				continue 'arguments'
+			end 'named'
+			if b == 'S' 'substitution'
+				self.skipSubstitution()
+				continue 'arguments'
+			end 'substitution'
+			self.advance()
+			if b == 'T' 'parameter'
+				self.skipPast(indexEndByte)
+			end 'parameter' else if b == 'L' 'literal'
+				// `L_Z` holds a whole name, which `E` closes.
+				if self.peek() == '_' 'external'
+					depth = table.successor(depth)
+					continue 'arguments'
+				end 'external'
+				if isDigitByte(self.peek()) and not self.sourceName().isSome() then return false
+				self.skipPast(partEndByte)
+			end 'literal' else if b == 'D' 'builtin'
+				// `Dt` and `DT` open a `decltype` that `E` closes; every other letter after `D` names a type.
+				if self.peek() == 't' or self.peek() == 'T' then depth = table.successor(depth)
+				self.advance()
+			end 'builtin' else if opensToE(b) 'opens'
+				depth = table.successor(depth)
+			end 'opens' else if b == 'E' 'closes'
+				depth = try depth - 1 otherwise return false
+				if depth == 0 then return true
+			end 'closes'
+		end 'arguments'
+		return false
+	end 'skipArguments'
+end 'Mangled'
+
+// opensToE is whether the letter opens a part of a mangled name that `E` closes.
+function opensToE(b Byte) returns bool
+	return b == 'I' or b == 'N' or b == 'X' or b == 'J' or b == 'F' or b == 'Z'
+end 'opensToE'
+
+// itaniumFunctionName reads the name of `_Z<name><parameters>`, whose parameters only a function has: the last name of a nested
+// one, `_ZN<scopes><name>E`.
+function itaniumFunctionName(symbol String) returns Option with String
+	var read = Mangled.make(symbol.clone(), at: itaniumPrefix.byteLength())
+	// `L` marks a name of one translation unit.
+	if read.peek() == 'L' then read.advance()
+	if read.peek() == 'N' then return nestedFunctionName(read)
+	if read.peek() == 'S' 'standard'
+		read.advance()
+		if read.peek() != 't' then return Option.none
+		read.advance()
+	end 'standard'
+	if not isDigitByte(read.peek()) then return Option.none
+	var name as String
+	match consumes read.sourceName() 'name'
+		some(found) then name = found
+		none then return Option.none
+	end 'name'
+	while read.peek() == 'B' 'tags'
+		read.advance()
+		if not read.sourceName().isSome() then return Option.none
+	end 'tags'
+	if read.peek() == 'I' and not read.skipArguments() then return Option.none
+	if read.ended() then return Option.none
+	return Option.some(name)
+end 'itaniumFunctionName'
+
+function nestedFunctionName(consumes reading Mangled) returns Option with String
+	var read = reading
+	read.advance()
+	// The qualifiers of a member function.
+	while read.peek() == 'r' or read.peek() == 'V' or read.peek() == 'K' or read.peek() == 'R' or read.peek() == 'O' 'qualifiers'
+		read.advance()
+	end 'qualifiers'
+	var last = Option.none as Option with String
+	while not read.ended() 'parts'
+		let b = read.peek()
+		if b == 'E' 'closes'
+			read.advance()
+			if read.ended() then return Option.none
+			return last
+		end 'closes'
+		if isDigitByte(b) 'named'
+			last = read.sourceName()
+			if not last.isSome() then return Option.none
+		end 'named' else if b == 'I' 'arguments'
+			if not read.skipArguments() then return Option.none
+		end 'arguments' else if b == 'B' 'tag'
+			read.advance()
+			if not read.sourceName().isSome() then return Option.none
+		end 'tag' else if b == 'S' 'substitution'
+			read.skipSubstitution()
+			last = Option.none as Option with String
+		end 'substitution' else if b == 'T' 'parameter'
+			read.skipPast(indexEndByte)
+			last = Option.none as Option with String
+		end 'parameter' else 'other'
+			return Option.none
+		end 'other'
+	end 'parts'
+	return Option.none
+end 'nestedFunctionName'

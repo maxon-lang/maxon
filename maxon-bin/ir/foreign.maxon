@@ -29,7 +29,7 @@ export function foreignFunctionRow(p ast.Project, mutates ms ast.ModuleState, fn
 end 'foreignFunctionRow'
 
 // foreignTypeKey names the foreign type t among the program's: the link name of its `open`, which no other type's has.
-function foreignTypeKey(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns String
+export function foreignTypeKey(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns String
 	return memberLinkName(p, ms: ms, t: t, member: ast.ForeignMember.open)
 end 'foreignTypeKey'
 
@@ -108,11 +108,18 @@ function lowerForeignOpen(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 		owned.push(adoptOwned(l, p: p, ms: ms, index: i as Count, t: param.ty) if ast.ownsValue(param.conv) else noSlot)
 	end 'params'
 	let worker = workerCall(l, p: p, ms: ms, member: ast.ForeignWorkerMember.opened, args: RegList.create(0))
+	var hasPart = false
 	for library in declaredLibraries(p, ms: ms, owner: owner) 'libraries'
+		if library.isStatic 'static'
+			hasPart = true
+			continue 'libraries'
+		end 'static'
 		let name = strReg(l, value: library.name.clone().unwrap())
 		_ = workerCall(l, p: p, ms: ms, member: ast.ForeignWorkerMember.loaded, args: argsOf2(worker, b: name))
 	end 'libraries'
 	let key = strReg(l, value: foreignTypeKey(p, ms: ms, t: owner))
+	// After the libraries, in which the part looks up names, and before the look ups, which find its functions first.
+	if hasPart then _ = workerCall(l, p: p, ms: ms, member: ast.ForeignWorkerMember.partOpened, args: argsOf2(worker, b: key))
 	_ = workerCall(l, p: p, ms: ms, member: ast.ForeignWorkerMember.lookedUp, args: argsOf2(worker, b: key))
 	let box = recordAlloc(l, p: p, ms: ms, t: made)
 	emit(l, i: newStoreField(box, offset: foreignWordsOffset, src: worker, borrow: false))

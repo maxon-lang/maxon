@@ -1,0 +1,198 @@
+// What a user is told of the static libraries of a foreign type: the code, the library that it stands at, and the text.
+
+function namedFixture(name String) returns NamedArchive
+	return NamedArchive.make("lib/{name}", path: "C:/app/lib/{name}", content: ArchiveContent.read(staticFixture(name)))
+end 'namedFixture'
+
+function unreadArchive(name String, reason String) returns NamedArchive
+	return NamedArchive.make(name.clone(), path: "C:/app/{name}", content: ArchiveContent.unread(reason.clone()))
+end 'unreadArchive'
+
+function absentArchive(name String) returns NamedArchive
+	return NamedArchive.make(name.clone(), path: "C:/app/{name}", content: ArchiveContent.absent)
+end 'absentArchive'
+
+function namedSupport() returns NamedArchive
+	return NamedArchive.make("support", path: "C:/maxon/support", content: ArchiveContent.read(supportArchive()))
+end 'namedSupport'
+
+function namedSystem() returns NamedArchive
+	return NamedArchive.make("names", path: "C:/maxon/names", content: ArchiveContent.read(try File.readBinary(FilePath.init(systemListPath)) otherwise panic("foreign part test: {systemListPath} cannot be read")))
+end 'namedSystem'
+
+function findingLines(findings LibraryFindings) returns String
+	var lines = ast.StringList.create(0)
+	for finding in findings 'findings'
+		lines.push("{finding.library} {finding.code}: {finding.message}")
+	end 'findings'
+	return lines.joined(separator: "\n")
+end 'findingLines'
+
+// saidOf is what is said of a type that names archives and declares functions, and `laid` where they make a part.
+function saidOf(consumes archives NamedArchives, functions ast.StringList, opens bool = false, support NamedArchive = namedSupport(), system NamedArchive = namedSystem()) returns String
+	return match consumes foreignPartOf(functions.clone(), archives: archives, opensLibraries: opens, support: support.clone(), systemNames: system.clone()) 'part'
+		laid(_) gives "laid"
+		refused(findings) gives findingLines(findings)
+	end 'part'
+end 'saidOf'
+
+test 'the archives of a type make a part where nothing is lacking'
+	Expect.equal(saidOf([namedFixture("glue_md.lib")], functions: ["glue_sort"]), expected: "laid")
+	Expect.equal(saidOf([namedFixture("missing.lib")], functions: ["wants_missing", "elsewhere"], opens: true), expected: "laid")
+end 'the archives of a type make a part where nothing is lacking'
+
+test 'every file that is refused is told of at its own library'
+	let outside = NamedArchive.make("../x.lib", path: "C:/lib/x.lib", content: ArchiveContent.outside("scriptlib.app"))
+	let said = saidOf([absentArchive("a.lib"), namedFixture("glue_md.lib"), namedFixture("thin.a"), outside], functions: ["glue_sort"])
+	Expect.equal(said, expected: ["0 E3932: 'a.lib' cannot be read: there is no file at that path (C:/app/a.lib); a static library is named by its path from the file that declares the foreign type", "2 E3912: 'lib/thin.a' cannot be linked: it is a thin archive, which holds no members but names their files: make it without `--thin`", "3 E3932: '../x.lib' leads out of the package 'scriptlib.app' (C:/lib/x.lib), whose build reads its own files alone: name a library in the package"].joined(separator: "\n"))
+end 'every file that is refused is told of at its own library'
+
+test 'a damaged archive is told of by the place of the damage'
+	var cut = staticFixture("glue_md.lib")
+	cut.truncate(200)
+	Expect.contains(saidOf([NamedArchive.make("cut.lib", path: "cut.lib", content: ArchiveContent.read(cut))], functions: ["glue_sort"]), needle: "0 E3912: 'cut.lib' cannot be linked: it is damaged: ")
+end 'a damaged archive is told of by the place of the damage'
+
+test 'a member for another processor, whose names are no names of C for x64, is told of beside the name that is lacking'
+	Expect.equal(saidOf([namedFixture("glue_md.lib"), namedFixture("x86.lib")], functions: ["x86_only"]), expected: "0 E3914: nothing defines 'x86_only', which the foreign type declares: name the library that has it. The names of these members are not read, and may be among them: the member 'x86.obj' of 'lib/x86.lib' is an object for x86: compile it for x64")
+end 'a member for another processor, whose names are no names of C for x64, is told of beside the name that is lacking'
+
+test 'a name of the math that cl calls of its own accord is told of with the flag that has it call none'
+	let wanted = MissingName.make("__vdecl_ceil2", wantedBy: Option.some(MemberPlace.make("a.lib", member: "one.obj")), wishes: ast.StringList.create(0))
+	let other = MissingName.make("absent", wantedBy: Option.none, wishes: ast.StringList.create(0))
+	let said = refusalFinding(PartRefusal.missing([other, wanted], count: 2, unread: UnreadMembers.create(0), unreadCount: 0), archives: ["a.lib"])
+	Expect.isTrue(said.message.endsWith("name the library that has them; for '__vdecl_ceil2', compile with `/Oi-` after `/O2`"), message: said.message)
+end 'a name of the math that cl calls of its own accord is told of with the flag that has it call none'
+
+test 'a file of the compiler that is not there or is damaged is told of as its own'
+	Expect.equal(saidOf([namedFixture("glue_md.lib")], functions: ["glue_sort"], support: unreadArchive("support", reason: "there is no file at that path"), system: unreadArchive("names", reason: "it is a directory")), expected: "0 E3932: 'support' cannot be read: there is no file at that path (C:/app/support); it is a file of the compiler's own: install Maxon again\n0 E3932: 'names' cannot be read: it is a directory (C:/app/names); it is a file of the compiler's own: install Maxon again")
+	let empty = NamedArchive.make("names", path: "names", content: ArchiveContent.read("none".toByteArray()))
+	Expect.contains(saidOf([namedFixture("glue_md.lib")], functions: ["glue_sort"], system: empty), needle: "install Maxon again")
+end 'a file of the compiler that is not there or is damaged is told of as its own'
+
+// endlessName is a name that fills no line of a terminal well: endless, and with bytes that would move its cursor.
+function endlessName(first String) returns String
+	return "{first}\x1b[2J{"n".repeated(100000)}"
+end 'endlessName'
+
+function everyPartRefusal() returns Array with PartRefusal
+	let place = MemberPlace.make(endlessName("a"), member: endlessName("m"))
+	let other = MemberPlace.make(endlessName("b"), member: endlessName("o"))
+	var refusals = Array.create(0) as Array with PartRefusal
+	for why in everyMemberRefusal() 'members'
+		refusals.push(PartRefusal.archive(endlessName("a"), why: ObjectRefusal.member(endlessName("m"), why: why.clone())))
+	end 'members'
+	refusals.push(PartRefusal.archive(endlessName("a"), why: ObjectRefusal.importLibrary([endlessName("d"), endlessName("e")])))
+	refusals.push(PartRefusal.archive(endlessName("a"), why: ObjectRefusal.staleSymbolMap(endlessName("m"), name: endlessName("s"))))
+	let faults = [PartFault.alignment(endlessName("s"), bytes: 8192), PartFault.misshapen(endlessName("s")), PartFault.importedData(endlessName("s"), name: endlessName("v"), dll: endlessName("d")), PartFault.unplaced(endlessName("s"), symbol: endlessName("v")), PartFault.absoluteTarget(endlessName("s"), symbol: endlessName("v")), PartFault.pastReach(endlessName("s"), symbol: endlessName("v")), PartFault.tooLarge]
+	for why in faults 'faults'
+		refusals.push(PartRefusal.member(place.clone(), why: why.clone()))
+	end 'faults'
+	refusals.push(PartRefusal.duplicate(endlessName("x"), first: place.clone(), second: other.clone()))
+	refusals.push(PartRefusal.fallbacks(endlessName("x"), first: place.clone(), second: other.clone()))
+	refusals.push(PartRefusal.fallbackCycle(endlessName("x")))
+	var names = MissingNames.create(0)
+	var unread = UnreadMembers.create(0)
+	for _ in 0 upto mostMissingListed 'listed'
+		names.push(MissingName.make(endlessName("x"), wantedBy: Option.some(place.clone()), wishes: [endlessName("w"), endlessName("w")]))
+		unread.push(UnreadMember.make(place.clone(), why: MemberRefusal.unknownDirective(endlessName("d"))))
+	end 'listed'
+	refusals.push(PartRefusal.missing(names, count: 1000, unread: unread, unreadCount: 1000))
+	refusals.push(PartRefusal.notCode(endlessName("x")))
+	refusals.push(PartRefusal.tooLarge)
+	return refusals
+end 'everyPartRefusal'
+
+function everyMemberRefusal() returns Array with MemberRefusal
+	let section = endlessName("s")
+	return [MemberRefusal.otherProcessor("ARM64"), MemberRefusal.otherFormat("an ELF object"), MemberRefusal.linkTimeCode(LinkTimeCompiler.msvc), MemberRefusal.linkTimeCode(LinkTimeCompiler.llvm), MemberRefusal.linkTimeCode(LinkTimeCompiler.gcc), MemberRefusal.dotNet, MemberRefusal.importMember(endlessName("d")), MemberRefusal.importTable, MemberRefusal.threadLocal(section.clone()), MemberRefusal.absolute32(section.clone(), symbol: section.clone()), MemberRefusal.absoluteInCode(section.clone(), symbol: section.clone()), MemberRefusal.unknownRelocation(200, section: section.clone()), MemberRefusal.unknownDirective(section.clone()), MemberRefusal.unknownSelection(9, section: section.clone()), MemberRefusal.unknownWeakSearch(9, symbol: section.clone()), MemberRefusal.writableCode(section.clone()), MemberRefusal.terminators(section.clone()), MemberRefusal.unboundUnwindRows(section.clone())]
+end 'everyMemberRefusal'
+
+// The most bytes of the text of an error that names two members and their libraries, and of one that lists as many names and
+// members as are listed.
+let mostTextBytes = 4096 as Count
+
+let mostListBytes = 160000 as Count
+
+test 'no text of a refusal holds a byte that moves a cursor, or grows with the names it shows'
+	let archives = ["a.lib", "b.lib"] as ast.StringList
+	for refusal in everyPartRefusal() 'refusals'
+		let text = refusalFinding(refusal, archives: archives).message.clone()
+		for b in text.toByteArray() 'bytes'
+			if b < ' ' then try Expect.fail("a control byte in: {table.shownText(text, most: 400)}")
+		end 'bytes'
+		let most = match refusal 'most'
+			missing gives mostListBytes
+			archive or
+			member or
+			duplicate or
+			fallbacks or
+			fallbackCycle or
+			notCode or
+			tooLarge gives mostTextBytes
+		end 'most'
+		if text.byteLength() > most then try Expect.fail("{text.byteLength()} bytes: {text.sliceBytes(0, endPos: 400)}")
+	end 'refusals'
+end 'no text of a refusal holds a byte that moves a cursor, or grows with the names it shows'
+
+test 'an error of two libraries stands at the second, and at the first of the type where that is the support archive'
+	let archives = ["a.lib", "b.lib"] as ast.StringList
+	let first = MemberPlace.make("a.lib", member: "one.obj")
+	let second = MemberPlace.make("b.lib", member: "two.obj")
+	Expect.equal(refusalFinding(PartRefusal.duplicate("x", first: first.clone(), second: second.clone()), archives: archives).library, expected: 1)
+	Expect.equal(refusalFinding(PartRefusal.duplicate("x", first: first.clone(), second: MemberPlace.make("support", member: "chkstk.obj")), archives: archives).library, expected: 0)
+	Expect.equal(refusalFinding(PartRefusal.duplicate("x", first: MemberPlace.make("support", member: "chkstk.obj"), second: second.clone()), archives: archives).library, expected: 1)
+end 'an error of two libraries stands at the second, and at the first of the type where that is the support archive'
+
+let cppAdvice = "C++'s runtime is not supplied: keep the library to C, or name a dynamic library made of it"
+
+// wantedByOne is the name as one member wants it, with what that member's library asks a linker for.
+function wantedByOne(name String, wishes ast.StringList = ast.StringList.create(0), library String = "a.lib") returns MissingName
+	return MissingName.make(name.clone(), wantedBy: Option.some(MemberPlace.make(library.clone(), member: "one.obj")), wishes: wishes.clone())
+end 'wantedByOne'
+
+// saidMissing is what is said of the names, all of count that are missing, where the type names one library.
+function saidMissing(consumes names MissingNames) returns String
+	let count = names.count()
+	return refusalFinding(PartRefusal.missing(names, count: count, unread: UnreadMembers.create(0), unreadCount: 0), archives: ["a.lib"]).message.clone()
+end 'saidMissing'
+
+test 'a name that a switch of the compiler makes is told of with the switch to leave out'
+	for (name, advice) in [("__vdecl_ceil2", "compile with `/Oi-` after `/O2`"), ("__libm_sse2_pow", "compile with `/Oi-` after `/O2`"), ("_RTC_CheckStackVars", "compile without `/RTC1`, `/RTCs` and `/RTCc`"), ("_CrtDbgReport", "compile without `/MDd`, `/MTd` and `/D_DEBUG`"), ("__asan_report_load4", "compile without `/fsanitize=address`"), ("__ubsan_handle_add_overflow", "compile without `-fsanitize=undefined`"), ("__sanitizer_cov_trace_cmp4", "compile without `/fsanitize=fuzzer`"), ("__start___sancov_cntrs", "compile without `/fsanitize=fuzzer`"), ("llvm_gcda_start_file", "compile without `--coverage`"), ("__cyg_profile_func_enter", "compile without `-finstrument-functions`"), ("_penter", "compile without `/Gh` and `/GH`"), ("_vcomp_fork", "compile without `/openmp`, or name `vcomp140.dll` too"), ("__kmpc_fork_call", "compile without `/openmp`"), ("_Init_thread_header", "compile with `/Zc:threadSafeInit-`"), ("??2@YAPEAX_K@Z", cppAdvice), ("??_7type_info@@6B@", cppAdvice), ("_CxxThrowException", cppAdvice), ("?_Xlength_error@std@@YAXPEBD@Z", cppAdvice)] 'switches'
+		Expect.equal(saidMissing([wantedByOne(name)]), expected: "nothing defines '{name}', which the member 'one.obj' of 'a.lib' uses: for '{name}', {advice}")
+	end 'switches'
+end 'a name that a switch of the compiler makes is told of with the switch to leave out'
+
+test 'a switch is said once, and a member once for all that it wants'
+	Expect.equal(saidMissing([wantedByOne("_RTC_one"), wantedByOne("_RTC_two"), wantedByOne("absent")]), expected: "nothing defines '_RTC_one', '_RTC_two' and 'absent', which the member 'one.obj' of 'a.lib' uses: name the library that has them; for '_RTC_one', compile without `/RTC1`, `/RTCs` and `/RTCc`")
+	Expect.equal(saidMissing([wantedByOne("one", library: "a.lib"), wantedByOne("two", library: "b.lib"), wantedByOne("three", library: "a.lib")]), expected: "nothing defines 'one' and 'three', which the member 'one.obj' of 'a.lib' uses; 'two', which the member 'one.obj' of 'b.lib' uses: name the library that has them")
+end 'a switch is said once, and a member once for all that it wants'
+
+test 'the C runtime of a compiler is offered as no library to name'
+	let wishes = ["/DEFAULTLIB:MSVCRT", "/DEFAULTLIB:uuid.lib", "-defaultlib:libucrt.lib", "/NODEFAULTLIB:libcmt"] as ast.StringList
+	Expect.equal(saidMissing([wantedByOne("absent", wishes: wishes)]), expected: "nothing defines 'absent', which the member 'one.obj' of 'a.lib' uses (its library asks a linker for /DEFAULTLIB:uuid.lib): name the library that has it; the C runtime is Windows' own, so name no library of a compiler's for it, as `msvcrt.lib` or `libcmt.lib`")
+	let own = saidMissing([wantedByOne("__security_thing", library: "lib/MSVCRTd.lib")])
+	Expect.equal(own, expected: "nothing defines '__security_thing', which the member 'one.obj' of 'lib/MSVCRTd.lib' uses: for '__security_thing', take 'lib/MSVCRTd.lib' out of the type's libraries: the C runtime is Windows' own, and a compiler's is never started here")
+end 'the C runtime of a compiler is offered as no library to name'
+
+// definingOne is an archive of one object that defines name, of at most eight bytes.
+function definingOne(name String) returns NamedArchive
+	let object = coffObjectOf([CraftedSection.make(".text", bytes: [0xC3] as ByteArray)], symbols: [CraftedSymbol.make(name, section: 1)])
+	return NamedArchive.make("x.lib", path: "C:/app/x.lib", content: ArchiveContent.read(archiveOf(object)))
+end 'definingOne'
+
+test 'a name near a missing one is said as `safeffi check` says it'
+	Expect.equal(saidOf([definingOne("?f@@YAHH")], functions: ["f"]), expected: "0 E3914: nothing defines 'f', which the foreign type declares: for 'f', the static libraries have a C++ function 'f'; declare it extern \"C\" in the library")
+	Expect.equal(saidOf([definingOne("_total")], functions: ["total"]), expected: "0 E3914: nothing defines 'total', which the foreign type declares: for 'total', the static libraries have '_total'")
+end 'a name near a missing one is said as `safeffi check` says it'
+
+test 'a refusal of a member says which switch made it'
+	let asan = PartRefusal.archive("a.lib", why: ObjectRefusal.member("m.obj", why: MemberRefusal.unknownDirective("/InferAsanLibs")))
+	Expect.contains(refusalFinding(asan, archives: ["a.lib"]).message, needle: ": compile without `/fsanitize=address`")
+	let local = PartRefusal.archive("a.lib", why: ObjectRefusal.member("m.obj", why: MemberRefusal.threadLocal(".tls$")))
+	Expect.contains(refusalFinding(local, archives: ["a.lib"]).message, needle: "`/Zc:threadSafeInit-`")
+end 'a refusal of a member says which switch made it'
+
+test 'only a file that is not there is told where its path is read from'
+	Expect.equal(saidOf([unreadArchive("a.lib", reason: "it is a directory")], functions: ["f"]), expected: "0 E3932: 'a.lib' cannot be read: it is a directory (C:/app/a.lib)")
+end 'only a file that is not there is told where its path is read from'

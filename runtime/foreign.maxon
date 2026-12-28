@@ -39,7 +39,7 @@
 //     foreignEndCode, foreignEndingOf, foreignGivenBack, foreignReplyMalformed, and of an ender foreignKillKept, foreignKillSent,
 //     foreignKillBytes and foreignKillEnding;
 //   - in the worker: serveForeign, which starts the role and calls servedChecked and then serveRequests, requestAwaited, programWoken,
-//     servedUnlessForked, servedSection, foreignLibraryIn, foreignFunctionIn, notFoundTold, servedRefusalWritten, servedEnded,
+//     servedUnlessForked, servedSection, foreignLibraryIn, foreignFunctionIn, partServed, notFoundTold, servedRefusalWritten, servedEnded,
 //     foreignMemoryTaken and foreignMemoryGiven;
 //   - in both: foreignBacked, servedPages and servedPagesFreed;
 //   - the words of the two records that come before the shared ones, the section first.
@@ -438,6 +438,18 @@
 		if status != foreignOk then return status
 		return foreignAsked(worker, kind: foreignKindLoad, index: 0)
 	end 'foreignLoad'
+
+	// foreignPartOpen says by its status what the worker says by a word of the reply, since a reply of any request but a call says foreignNotFound
+	// alone for what was not done (foreignReplyRead).
+	function foreignPartOpen(worker Count, owner String) returns Count
+		var status = foreignBegin(worker, arguments: 1, places: 1)
+		if status != foreignOk then return status
+		status = foreignText(worker, at: 0, text: owner)
+		if status != foreignOk then return status
+		status = foreignAsked(worker, kind: foreignKindPart, index: 0)
+		if status == foreignNotFound and wordAt(wordAt(worker, offset: foreignView), offset: foreignResultOffset) == foreignNotStarted then return foreignNotStarted
+		return status
+	end 'foreignPartOpen'
 
 	// foreignLookUp names the stub by its offset in the program's code, which the worker has the same of: its image may lie elsewhere.
 	function foreignLookUp(worker Count, index Count, name Count, length Count, stub Count) returns Count
@@ -1143,7 +1155,7 @@
 		// C's exit runs what the libraries registered and writes out the buffers of C's streams; it does not return.
 		if wordAt(serving, offset: servingKind) == foreignKindClose then _ = roleCalled(served, kind: workerImportExit, address: wordAt(served, offset: servedExit), first: 0, second: 0)
 		argumentsTaken(served, serving: serving, room: __Raw.frameBuffer(servingCallRoom))
-		let status = requestDone(served, serving: serving)
+		let status = requestDoneWithPart(served, serving: serving)
 		let pages = wordAt(serving, offset: servingCallPages)
 		if pages != 0 then _ = servedPagesFreed(wordAt(serving, offset: servingCall), bytes: pages)
 		requestReplied(served, number: wordAt(serving, offset: servingNumber), status: status)
@@ -1185,7 +1197,7 @@
 	function requestDone(served Count, serving Count) returns Count
 		let kind = wordAt(serving, offset: servingKind)
 		if kind == foreignKindLoad then return libraryServed(served, serving: serving)
-		if kind == foreignKindLookUp then return functionServed(served, serving: serving)
+		if kind == foreignKindLookUp then return functionServedWithPart(served, serving: serving)
 		if kind == foreignKindCallWord 'word'
 			let result = callServed(served, serving: serving)
 			__Raw.storeWord(wordAt(served, offset: servedView), offset: foreignResultOffset, value: result)
@@ -1195,6 +1207,11 @@
 		if kind == foreignKindServe then return callbacksServed(served, serving: serving)
 		return memoryServed(served, serving: serving)
 	end 'requestDone'
+
+	// requestDoneWithPart is requestDone in the worker of a program that has a foreign type with a static library.
+	function requestDoneWithPart(served Count, serving Count) returns Count
+		return partServed(served, serving: serving) if wordAt(serving, offset: servingKind) == foreignKindPart else requestDone(served, serving: serving)
+	end 'requestDoneWithPart'
 
 	// callbacksServedPlain refuses a request to serve, which the program of a worker that has no function of the program's does not make.
 	function callbacksServedPlain(served Count, serving Count) returns Count
@@ -1323,6 +1340,14 @@
 		__Raw.storeWord(functions, offset: __Raw.wrappingAdd(entry, right: servedStubOffset), value: __Raw.wrappingAdd(__Raw.codeStartAddress(), right: servedArgument(serving, index: foreignLookUpStub)))
 		return foreignOk
 	end 'functionServed'
+
+	// functionServedWithPart is functionServed in the worker of a program that has a foreign type with a static library. A function that the
+	// part defines is bound since the part was opened (partServed), and a dynamic library that has one of its name is not asked.
+	function functionServedWithPart(served Count, serving Count) returns Count
+		let entry = servedEntries(wordAt(serving, offset: servingIndex), each: servedFunctionBytes)
+		if entry < wordAt(served, offset: servedFunctions + wordBytes) and wordAt(wordAt(served, offset: servedFunctions), offset: entry) != 0 then return foreignOk
+		return functionServed(served, serving: serving)
+	end 'functionServedWithPart'
 
 	// callServedPlain calls the function of the request's index through its stub, which reads the arguments in the record of the call, and gives
 	// the result word.

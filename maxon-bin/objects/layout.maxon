@@ -229,22 +229,48 @@ function pieceOrder(section ObjectSection, addressed table.StringMap with bool) 
 	end 'kind'
 end 'pieceOrder'
 
+// sectionsInOrder orders the sections of a part by segment, kind, family and key, and then as their members were taken. A big member has
+// thousands of sections and hardly any families, so the sorted things are the groups of the sections that none of these tells apart.
 function sectionsInOrder(reach PartReach, pieces PieceOrders) returns table.Places
-	var order = reach.sections.clone()
-	order.sortBy(function(a Count, b Count) gives sectionOrdering(reach, pieces: pieces, a: a, b: b))
+	var taken = reach.sections.clone()
+	taken.sort()
+	var groups = SectionGroups.create(0)
+	var found = table.StringMap.new() as table.StringMap with Count
+	for section in taken 'sections'
+		let piece = pieceOf(pieces, section: section)
+		let name = "{piece.segment.ordinal} {piece.rank} {reach.sectionAt(section).family}${reach.sectionAt(section).orderKey}"
+		var at as Count
+		if found.find(name, slot: at) 'known'
+			(try groups.get(found.valueAt(at)) otherwise panic("objects: a group past the last")).push(section)
+			continue 'sections'
+		end 'known'
+		found.insert(name, value: groups.count())
+		groups.push(table.Places from [section])
+	end 'sections'
+	groups.sortBy(function(a table.Places, b table.Places) gives groupOrdering(reach, pieces: pieces, a: table.itemAt(a, at: 0), b: table.itemAt(b, at: 0)))
+	var order = table.Places.create(0)
+	for group in groups.drain() 'groups'
+		order.append(group)
+	end 'groups'
 	return order
 end 'sectionsInOrder'
 
-// sectionOrdering orders the sections of a part by segment, kind, family and key, and then as their members were taken.
-function sectionOrdering(reach PartReach, pieces PieceOrders, a Count, b Count) returns Ordering
-	let first = try pieces.get(a) otherwise panic("objects: a section without a place")
-	let second = try pieces.get(b) otherwise panic("objects: a section without a place")
+typealias SectionGroups = Array with table.Places
+
+function pieceOf(pieces PieceOrders, section Count) returns borrowed PieceOrder
+	return try pieces.get(section) otherwise panic("objects: a section without a place")
+end 'pieceOf'
+
+// groupOrdering orders two groups by a section of each.
+function groupOrdering(reach PartReach, pieces PieceOrders, a Count, b Count) returns Ordering
+	let first = pieceOf(pieces, section: a)
+	let second = pieceOf(pieces, section: b)
 	let kinds = table.countOrderAfter(table.countOrder(first.segment.ordinal as Count, b: second.segment.ordinal as Count), a: first.rank, b: second.rank)
 	if kinds != Ordering.equalTo then return kinds
 	let families = reach.sectionAt(a).family.compare(reach.sectionAt(b).family)
 	if families != Ordering.equalTo then return families
-	return table.countOrderAfter(reach.sectionAt(a).orderKey.compare(reach.sectionAt(b).orderKey), a: a, b: b)
-end 'sectionOrdering'
+	return reach.sectionAt(a).orderKey.compare(reach.sectionAt(b).orderKey)
+end 'groupOrdering'
 
 function laySection(mutates layout PartLayout, section Count, mutates cursors Array with SegmentCursor, mutates room PartRoom) throws PartRefusal
 	let held = layout.reach.sectionAt(section).clone()

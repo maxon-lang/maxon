@@ -51,19 +51,27 @@ export type ForeignEntry
 	static function read(view Description) returns ForeignEntry throws FieldFault
 		let name = try view.required(ForeignField.name.rawValue)
 		if not syntax.takesName(syntax.NamedPlace.typeName, name: name) then throw FieldFault.malformed(ForeignField.name.rawValue, error: FieldError.notATypeName(name.clone()))
-		let header = try view.requiredPath(ForeignField.header.rawValue)
-		let library = try view.requiredPath(ForeignField.library.rawValue)
-		let output = try view.requiredPath(ForeignField.output.rawValue)
-		let only = try view.strings(ForeignField.only.rawValue, required: false)
-		let includes = try view.paths(ForeignField.includes.rawValue, required: false)
-		let macros = try view.strings(ForeignField.macros.rawValue, required: false)
-		try requireMacros(macros)
 		let word = match consumes try view.text(ForeignField.target.rawValue, allowsEmpty: true) 'target'
 			some(stated) gives stated
 			none gives ""
 		end 'target'
 		var target = Option.none as Option with ast.Target
 		if not word.isEmpty() then target = Option.some(try targetStated(word))
+		// The target that the entry is for, the host's where it names none, says which rules its paths are spelled by.
+		let windows = (match target 'rules'
+			some(named) gives named.system
+			none gives ast.Target.host().system
+		end 'rules') == ast.TargetSystem.windows
+		let header = try view.wholePath(ForeignField.header.rawValue, spelling: try view.required(ForeignField.header.rawValue), windows: windows)
+		let library = try view.wholePath(ForeignField.library.rawValue, spelling: try view.required(ForeignField.library.rawValue), windows: windows)
+		let output = try view.wholePath(ForeignField.output.rawValue, spelling: try view.required(ForeignField.output.rawValue), windows: windows)
+		let only = try view.strings(ForeignField.only.rawValue, required: false)
+		var includes = ast.StringList.create(0)
+		for directory in try view.strings(ForeignField.includes.rawValue, required: false) 'includes'
+			includes.push(try view.wholePath(ForeignField.includes.rawValue, spelling: directory, windows: windows))
+		end 'includes'
+		let macros = try view.strings(ForeignField.macros.rawValue, required: false)
+		try requireMacros(macros)
 		return ForeignEntry.make(name, header: header, library: library, output: output, only: only, includes: includes, macros: macros, target: target, projectFile: view.manifest.clone())
 	end 'read'
 

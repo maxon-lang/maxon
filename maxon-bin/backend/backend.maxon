@@ -20,18 +20,18 @@ function buildProgram(mutates p ast.Project, modules FunctionLists, ready frozen
 	end 'modules'
 	ast.giveBack(p, ms: ms)
 	if errs.count() > 0 then panic("backend: a program built without the driver is refused: {errs.get(0).message}")
-	return linkProgram(p, modules: units, ready: ready, entry: entry, options: options, mapsSymbols: mapsSymbols, describes: false)
+	return linkProgram(p, modules: units, ready: ready, entry: entry, options: options, mapsSymbols: mapsSymbols, describes: false, foreignParts: ForeignParts.create(0))
 end 'buildProgram'
 
 // linkProgram is the executable image of the units of every module, in module order, with entry as the function that main
 // is, in memory, with its parts where describes asks for them (Linked). The units are in the order the link lays them out in:
 // the entry stub, the ready-made units (the ones that the build cache has, and any that are not made from IR), the modules,
 // and the routines. The ready units are frozen and only read, so that many programs, at once, can be linked with the same ones.
-export function linkProgram(mutates p ast.Project, consumes modules UnitList, ready frozen with UnitList, entry ast.FuncID, options RuntimeOptions, mapsSymbols bool, describes bool) returns Linked
+export function linkProgram(mutates p ast.Project, consumes modules UnitList, ready frozen with UnitList, entry ast.FuncID, options RuntimeOptions, mapsSymbols bool, describes bool, consumes foreignParts ForeignParts) returns Linked
 	if p.coverage then panic("backend: a coverage build is linked by compileProgram, which names the file of its counts")
 	if p.switches.profilesHeap then panic("backend: a build given --heap-profile is linked by compileProgram, which names its .mxheap file")
 	var shares = table.Shares.make(options.forcedSharing)
-	return linkStamped(p, modules: modules, ready: ready, entry: entry, options: options, stamp: ImageStamp.unnamed(), coverage: Option.none, heapProfile: Option.none, shares: shares, mapsSymbols: mapsSymbols, describes: describes, foreignParts: ForeignParts.create(0))
+	return linkStamped(p, modules: modules, ready: ready, entry: entry, options: options, stamp: ImageStamp.unnamed(), coverage: Option.none, heapProfile: Option.none, shares: shares, mapsSymbols: mapsSymbols, describes: describes, foreignParts: foreignParts)
 end 'linkProgram'
 
 // linkStamped is linkProgram of an image stamped with stamp, which lays out coverage's .mxcov image when there is one.
@@ -41,7 +41,7 @@ function linkStamped(mutates p ast.Project, consumes modules UnitList, ready fro
 	var stub = UnitList.create(0)
 	let covers = coverage.isSome()
 	var unrecorded = ast.TargetReads.none()
-	stub.push(emitRuntime(EntryCalls.make(symbol, reportsBoundsTests: options.countsBoundsTests, coverage: coverage, heapProfile: heapProfile), options: options, target: p.targetReadBy(unrecorded)))
+	stub.push(emitRuntime(EntryCalls.make(symbol, reportsBoundsTests: options.countsBoundsTests, coverage: coverage, heapProfile: heapProfile, closesParts: foreignParts.count() > 0), options: options, target: p.targetReadBy(unrecorded)))
 	var units = LinkUnits.make(share(ready), own: stub)
 	units.add(modules)
 	// Before the routines, which are made in the order the units first ask for them.

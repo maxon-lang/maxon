@@ -1,11 +1,36 @@
-// The checked-in support archive of x64 Windows (runtime/foreign/x64-windows-support): the names that it defines and
-// those that a link must find for it elsewhere.
+// The checked-in support archive of x64 Windows (runtime/foreign/x64-windows-support): the names that it defines, those that
+// it has as another name of something, and those that a link must find for it elsewhere.
 
 let supportArchivePath = "../../runtime/foreign/x64-windows-support.lib"
+
+let oldNamesPath = "../../runtime/foreign/x64-windows-support/oldnames.txt"
 
 function supportArchive() returns ByteArray
 	return try File.readBinary(FilePath.init(supportArchivePath)) otherwise panic("objects test: {supportArchivePath} cannot be read")
 end 'supportArchive'
+
+// OldName is a line of oldnames.txt: a name and the function of the system that it is another name of.
+type OldName
+	var name as String
+	var target as String
+
+	static function make(consumes name String, consumes target String) returns OldName
+		return OldName{name: name, target: target}
+	end 'make'
+end 'OldName'
+
+typealias OldNames = Array with OldName
+
+function oldNames() returns OldNames
+	let text = try File.readText(FilePath.init(oldNamesPath)) otherwise panic("objects test: {oldNamesPath} cannot be read")
+	var names = OldNames.create(0)
+	for line in text.lines() 'lines'
+		let words = line.split(" ")
+		if words.count() != 2 then panic("objects test: '{line}' is no line of {oldNamesPath}")
+		names.push(OldName.make(table.itemAt(words, at: 0).clone(), target: table.itemAt(words, at: 1).clone()))
+	end 'lines'
+	return names
+end 'oldNames'
 
 // sortedNames are the names, each once, in the order of their bytes.
 function sortedNames(names ast.StringList) returns String
@@ -20,22 +45,50 @@ function sortedNames(names ast.StringList) returns String
 	return once.joined(separator: " ")
 end 'sortedNames'
 
-test 'the support archive defines and needs these names'
+test 'the support archive defines, stands in for and needs these names'
 	let externals = try archiveExternals(supportArchive()) otherwise panic("objects test: the support archive is not read")
 	var defined = ast.StringList.create(0)
+	var standing = ast.StringList.create(0)
 	var defines = table.StringMap.new() as table.StringMap with bool
 	for symbol in externals 'definitions'
-		if symbol.definition.isSome() 'defined'
+		if not symbol.definition.isSome() then continue 'definitions'
+		defines.insert(symbol.name.clone(), value: true)
+		if symbol.definition.clone().unwrap() == DefinitionRank.weakAlias 'alias'
+			standing.push(symbol.name.clone())
+		end 'alias' else 'own'
 			defined.push(symbol.name.clone())
-			defines.insert(symbol.name.clone(), value: true)
-		end 'defined'
+		end 'own'
 	end 'definitions'
 	var needed = ast.StringList.create(0)
 	for symbol in externals 'references'
 		if not symbol.definition.isSome() and not defines.has(symbol.name) then needed.push(symbol.name.clone())
 	end 'references'
 	// The division and conversions of 128-bit integers and the product and quotient of _Complex numbers, the constants
-	// that they read, what /GS and the stack's growth call, and atexit.
-	try Expect.equal(sortedNames(defined), expected: "__GSHandlerCheck __GSHandlerCheck_SEH __chkstk __divdc3 __divsc3 __divti3 __fixdfti __fixsfti __fixunsdfti __fixunssfti __floattidf __floattisf __floatuntidf __floatuntisf __modti3 __muldc3 __mulsc3 __real@0370000000000000 __real@7f800000 __real@7fc0000000000000 __real@7ff0000000000000 __report_rangecheckfailure __security_check_cookie __security_cookie __security_cookie_initializer __udivti3 __umodti3 _fltused atexit")
-	try Expect.equal(sortedNames(needed), expected: "__C_specific_handler __imp_GetCurrentProcessId __imp_GetCurrentThreadId __imp_GetSystemTimeAsFileTime __imp_QueryPerformanceCounter __imp__crt_atexit __imp_logb __imp_scalbn")
-end 'the support archive defines and needs these names'
+	// that they read, what /GS and the stack's growth call, the pointers of /guard:cf and /guard:xfg, atexit, at_quick_exit and
+	// _onexit, and the symbols that _fltused and __chkstk are other names of.
+	try Expect.equal(sortedNames(defined), expected: "__GSHandlerCheck __GSHandlerCheck_SEH __divdc3 __divsc3 __divti3 __fixdfti __fixsfti __fixunsdfti __fixunssfti __floattidf __floattisf __floatuntidf __floatuntisf __guard_check_icall_fptr __guard_dispatch_icall_fptr __guard_xfg_check_icall_fptr __guard_xfg_dispatch_icall_fptr __guard_xfg_table_dispatch_icall_fptr __maxon_chkstk __maxon_fltused __modti3 __muldc3 __mulsc3 __real@0370000000000000 __real@7f800000 __real@7fc0000000000000 __real@7ff0000000000000 __report_rangecheckfailure __security_check_cookie __security_cookie __security_cookie_initializer __udivti3 __umodti3 _onexit at_quick_exit atexit")
+	var others = ["__chkstk", "_fltused"] as ast.StringList
+	var wanted = ["__C_specific_handler", "__imp_GetCurrentProcessId", "__imp_GetCurrentThreadId", "__imp_GetSystemTimeAsFileTime", "__imp_QueryPerformanceCounter", "__imp__crt_at_quick_exit", "__imp__crt_atexit", "__imp_logb", "__imp_scalbn"] as ast.StringList
+	for old in oldNames() 'old'
+		others.push(old.name.clone())
+		others.push("__imp_{old.name}")
+		wanted.push(old.target.clone())
+		wanted.push("__imp_{old.target}")
+	end 'old'
+	try Expect.equal(sortedNames(standing), expected: sortedNames(others))
+	try Expect.equal(sortedNames(needed), expected: sortedNames(wanted))
+end 'the support archive defines, stands in for and needs these names'
+
+test 'each old name stands for a function of the system, which has no name of its own like it'
+	let system = systemIndex()
+	var wrong = ast.StringList.create(0)
+	for old in oldNames() 'old'
+		let calls = match system.placeOf(old.target) 'place'
+			some(found) gives not found.data
+			none gives false
+		end 'place'
+		if not calls or system.has(old.name) then wrong.push(old.name.clone())
+	end 'old'
+	Expect.equal(wrong.joined(separator: " "), expected: "")
+	Expect.equal(oldNames().count(), expected: 103)
+end 'each old name stands for a function of the system, which has no name of its own like it'

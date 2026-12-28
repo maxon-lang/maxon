@@ -1,0 +1,159 @@
+// The code, the constants and the data of a static library lie in the program's own image, and only the worker of the library's type opens
+// them. A program that has just called the library, whose worker still runs, faults as it reads, writes or jumps to a byte of each, and its
+// report names the instruction: its own, or for a jump the byte that it jumped to. So does a program started from the same file after the
+// worker opened them, and the workers of other types, one with a static library of its own and one with a DLL, cannot read a byte of them. None
+// of these takes them from the worker that has them open, nor from the next one.
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+//> the program that called it
+//> read of the code: a fault of the program's code
+//> write of the code: a fault of the program's code
+//> jump of the code: a fault at the byte
+//> read of the constants: a fault of the program's code
+//> read of the constants with addresses: a fault of the program's code
+//> write of the constants with addresses: a fault of the program's code
+//> read of the data: a fault of the program's code
+//> write of the data: a fault of the program's code
+//> jump of the data: a fault at the byte
+//> read of the zeros: a fault of the program's code
+//> a program started after it opened
+//> read of the code: a fault of the program's code
+//> write of the code: a fault of the program's code
+//> jump of the code: a fault at the byte
+//> read of the constants: a fault of the program's code
+//> read of the constants with addresses: a fault of the program's code
+//> write of the constants with addresses: a fault of the program's code
+//> read of the data: a fault of the program's code
+//> write of the data: a fault of the program's code
+//> jump of the data: a fault at the byte
+//> read of the zeros: a fault of the program's code
+//> a worker with a static library: 42, the image false
+//> the code true, the constants true, the constants with addresses true, the data true, the zeros true
+//> a worker with a DLL: the image false
+//> the code true, the constants true, the constants with addresses true, the data true, the zeros true
+//> the worker still: 4, 2
+//> the next one: 4, 1
+
+foreign type Opened has library "../support/objects/static/opened.lib"
+	foreign function opened_count() returns CInt
+	foreign function opened_place(what CInt) returns CInt
+	foreign function opened_table(i CInt) returns CInt
+	foreign function opened_zero(i CInt) returns CInt
+end 'Opened'
+
+foreign type Beside has library ["kernel32.dll", "../support/objects/static/total_too.lib"]
+	foreign function total(a CInt, b CInt) returns CInt
+	foreign function IsBadReadPtr(place CSize, bytes CSize) returns CInt
+end 'Beside'
+
+foreign type Loaded has library "kernel32.dll"
+	foreign function IsBadReadPtr(place CSize, bytes CSize) returns CInt
+end 'Loaded'
+
+let childDeadline = 60000 as WaitDeadlineMs
+
+// The image starts a page below its code.
+let pageBytes = 4096 as Count
+
+let zeroPages = 3 as Count
+
+let places = ["the code", "the constants", "the constants with addresses", "the data", "the zeros"]
+
+function imageStart() returns Count
+	return __Raw.wrappingSub(__Raw.codeStartAddress(), right: pageBytes)
+end 'imageStart'
+
+function opened() returns Opened
+	return try Opened.open() otherwise panic("the library did not open")
+end 'opened'
+
+// used has the worker of a library read, write or run a byte of each of its places, so that it has their pages in memory.
+function used(mutates library Opened) returns String
+	for page in 0 upto zeroPages 'zeros'
+		if (try library.opened_zero((page * pageBytes) as CInt) otherwise panic("no zero")) != 0 then panic("a zero is not one")
+	end 'zeros'
+	let read = try library.opened_table(0) otherwise panic("the library was not called")
+	let count = try library.opened_count() otherwise panic("the library was not called")
+	return "{read}, {count}"
+end 'used'
+
+// placeOf is where in this process a place of the library is, which the library itself gives from the start of the image.
+function placeOf(mutates library Opened, what Count) returns Count
+	let place = try library.opened_place(try what as CInt otherwise panic("a place past an int")) otherwise panic("the library was not called")
+	return __Raw.wrappingAdd(imageStart(), right: try place as Count otherwise panic("a place below the image"))
+end 'placeOf'
+
+function touches(action String, address Count)
+	print("{address:016x}\n")
+	if action == "read" then print("read {__Raw.loadByte(address, offset: 0)}\n")
+	if action == "write" then __Raw.storeByte(address, offset: 0, value: 0)
+	if action == "jump" then print("jumped {__Raw.callCode1(address, arg1: 0)}\n")
+end 'touches'
+
+function numberIn(text String) returns Count
+	let number = try int.fromString(text) otherwise panic("no number: {text}")
+	return try number as Count otherwise panic("a number below zero: {text}")
+end 'numberIn'
+
+// touched starts the program again to touch a place, given from the start of the image, or by its number for the program to ask its own library.
+function touched(own FilePath, starts String, action String, what Count, given Count)
+	let out = try MxSubprocess.run(Executable.path(own.clone()), arguments: [starts.clone(), action.clone(), "{given}"], deadline: childDeadline) otherwise panic("the program was not run")
+	let address = out.stdout.trim()
+	var how = "{out.stdout}{out.stderr}"
+	if out.stderr.startsWith("fatal error: exception 0xc0000005 at rip=0x{address} ") then how = "a fault at the byte"
+	if out.stderr.startsWith("panic: nil pointer or invalid memory access at rip=0x") then how = "a fault of the program's code"
+	print("{action} of {try places.get(what) otherwise panic("no place")}: {how}\n")
+end 'touched'
+
+function allTouched(own FilePath, starts String, mutates library Opened)
+	for (action, place) in [("read", 0), ("write", 0), ("jump", 0), ("read", 1), ("read", 2), ("write", 2), ("read", 3), ("write", 3), ("jump", 3), ("read", 4)] 'touches'
+		let what = try place as Count otherwise panic("no place")
+		let given = what if starts == "calls" else __Raw.wrappingSub(placeOf(library, what: what), right: imageStart())
+		touched(own, starts: starts, action: action, what: what, given: given)
+	end 'touches'
+end 'allTouched'
+
+function main() returns ExitCode
+	let arguments = CommandLine.args()
+	if arguments.count() > 3 'started'
+		let given = numberIn(arguments.get(3))
+		if arguments.get(1) == "after" 'after'
+			touches(arguments.get(2), address: __Raw.wrappingAdd(imageStart(), right: given))
+			return 0
+		end 'after'
+		var called = opened()
+		_ = used(called)
+		touches(arguments.get(2), address: placeOf(called, what: given))
+		called.close()
+		return 0
+	end 'started'
+	let own = try Process.executablePath() otherwise panic("this program's own path is unknown")
+	var library = opened()
+	_ = used(library)
+	print("the program that called it\n")
+	allTouched(own, starts: "calls", library: library)
+	print("a program started after it opened\n")
+	allTouched(own, starts: "after", library: library)
+	var beside = try Beside.open() otherwise panic("the second library did not open")
+	let total = try beside.total(6, b: 7) otherwise panic("the second library was not called")
+	print("a worker with a static library: {total}, the image {(try beside.IsBadReadPtr(imageStart() as CSize, bytes: 1) otherwise panic("not asked")) != 0}\n")
+	var said = StringArray.create(0)
+	for (what, name) in places.enumerated() 'besides'
+		said.push("{name} {(try beside.IsBadReadPtr(placeOf(library, what: what as Count) as CSize, bytes: 1) otherwise panic("not asked")) != 0}")
+	end 'besides'
+	print("{said.joined(separator: ", ")}\n")
+	beside.close()
+	var loaded = try Loaded.open() otherwise panic("the DLL did not open")
+	print("a worker with a DLL: the image {(try loaded.IsBadReadPtr(imageStart() as CSize, bytes: 1) otherwise panic("not asked")) != 0}\n")
+	var told = StringArray.create(0)
+	for (what, name) in places.enumerated() 'loads'
+		told.push("{name} {(try loaded.IsBadReadPtr(placeOf(library, what: what as Count) as CSize, bytes: 1) otherwise panic("not asked")) != 0}")
+	end 'loads'
+	print("{told.joined(separator: ", ")}\n")
+	loaded.close()
+	print("the worker still: {used(library)}\n")
+	var next = opened()
+	print("the next one: {used(next)}\n")
+	next.close()
+	library.close()
+	return 0
+end 'main'

@@ -1327,6 +1327,7 @@ union FieldError
 	notAString
 	notAListOfStrings
 	notAPath(entry String)
+	unanchoredPath(entry String, why String)
 	isADirectory(entry String)
 	notStampable(problem String)
 	notADefinePair(entry String)
@@ -1344,6 +1345,7 @@ union FieldError
 			notAString gives "is not a string"
 			notAListOfStrings gives "is not a list of strings"
 			notAPath(entry) gives "holds `{entry}`, which is not a path"
+			unanchoredPath(entry, why) gives "holds `{entry}`, which {why}"
 			isADirectory(entry) gives "holds `{entry}`, which is a directory, not a file"
 			notStampable(problem) gives problem.clone()
 			notADefinePair(entry) gives "holds `{entry}`, which is not a `<name>{defineSeparator}<value>` pair"
@@ -1466,10 +1468,16 @@ type Description
 		end 'stated'
 	end 'required'
 
-	// requiredPath is the path that a field that is stated and not empty names.
-	function requiredPath(key String) returns String throws FieldFault
-		return try stated(key, spelling: try required(key))
-	end 'requiredPath'
+	// wholePath is stated for a path that may not rest on the working directory or the current drive, by the rules of windows.
+	// A whole path of Windows is kept as it is written on every host.
+	function wholePath(key String, spelling String, windows bool) returns String throws FieldFault
+		match consumes project.writtenPathOf(spelling, windows: windows) 'written'
+			fromItsFile or
+			whole then return try stated(key, spelling: spelling)
+			wholeElsewhere then return spelling.clone()
+			unanchored(why) then throw FieldFault.malformed(key.clone(), error: FieldError.unanchoredPath(spelling.clone(), why: why))
+		end 'written'
+	end 'wholePath'
 
 	// within is this description read at object, one that a field holds.
 	function within(object JsonNodeId) returns Description

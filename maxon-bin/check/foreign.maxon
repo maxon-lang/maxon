@@ -114,6 +114,7 @@ type TakenShape
 		return match member 'member'
 			opened gives Self.make(TakenTypes.create(0), ret: TakenType.count, err: TakenType.openFailure)
 			loaded or
+			partOpened or
 			lookedUp gives Self.make([TakenType.count, TakenType.text], ret: TakenType.nothing, err: TakenType.openFailure)
 			begin gives Self.make([TakenType.count, TakenType.count, TakenType.count, TakenType.text], ret: TakenType.nothing, err: TakenType.callFailure)
 			block gives Self.make([TakenType.count, TakenType.count, TakenType.count, TakenType.count, TakenType.text], ret: TakenType.count, err: TakenType.callFailure)
@@ -738,8 +739,8 @@ function checkForeignLibraries(mutates c Checker, p ast.Project, mutates ms ast.
 			failForeignLibraryName(c, p: p, ms: ms, at: library.at, errs: errs)
 			continue 'libraries'
 		end 'unnamed'
-		if isStaticLibraryName(name) 'static'
-			checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: library.at), code: diag.errStaticForeignLibrary, msg: "'{name}' is a static library, which is not supported yet: name a dynamic library, a '.dll' on Windows, a '.so' on Linux and a '.dylib' on macOS", errs: errs)
+		if library.isStatic and not ast.staticLibrariesLinked(p, reads: c.reads) 'static'
+			checkFailCaused(c.modID, off: offsetOf(c, p: p, ms: ms, node: library.at), code: diag.errStaticForeignLibrary, cause: diag.ErrorCause.targetLacksEntry, msg: "'{name}' is a static library, which the link reads for x64-windows alone so far: name a dynamic library on {p.targetReadBy(c.reads).name()}", errs: errs)
 		end 'static'
 	end 'libraries'
 end 'checkForeignLibraries'
@@ -747,14 +748,3 @@ end 'checkForeignLibraries'
 function failForeignLibraryName(c Checker, p ast.Project, ms ast.ModuleState, at ast.NodeID, mutates errs diag.ErrorList)
 	checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: at), code: diag.errForeignLibraryName, msg: "the library of a foreign type is a String known at compile time, or an array of them: a literal or a constant, with at least one name and no empty one", errs: errs)
 end 'failForeignLibraryName'
-
-// The extensions of the static libraries of the target's linker and of the other systems', which no worker can load.
-let staticLibraryExtensions = [".lib", ".a"]
-
-function isStaticLibraryName(name String) returns bool
-	let lowered = name.toLower()
-	for suffix in staticLibraryExtensions 'extensions'
-		if lowered.endsWith(suffix) then return true
-	end 'extensions'
-	return false
-end 'isStaticLibraryName'

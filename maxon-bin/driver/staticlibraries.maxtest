@@ -1,0 +1,29 @@
+// What a compile holds of the static libraries that it reads.
+
+// The test holds the compile between its read of a library and its link, where a file that changes would be taken twice.
+test 'a static library that changes while a compile holds it is linked as it was read, and the compile knows that it moved'
+	var made = TestDirectory.make("static-libraries", of: "changed")
+	let path = FilePath.joinedSpelling(made.path, name: "glue.lib")
+	let asRead = "as it was".toByteArray()
+	writeLibrary(path, content: asRead)
+	var files = StaticLibraryFiles.make(true)
+	_ = files.contentAt(path)
+	writeLibrary(path, content: "as it is now, and longer".toByteArray())
+	let held = match consumes files.contentAt(path) 'held'
+		read(bytes) gives bytes.equals(asRead)
+		absent or
+		unread or
+		unanchored or
+		outside gives false
+	end 'held'
+	Expect.isTrue(held, message: "the compile reads the library a second time")
+	Expect.equal(files.found.reads.count(), expected: 1)
+	Expect.isTrue((try files.found.reads.get(0) otherwise panic("no read is recorded")).digest == cheader.fileDigest(asRead), message: "the record holds other bytes than those linked")
+	var walk = project.Walk.recording()
+	Expect.isTrue(files.found.places.moved(walk), message: "the compile does not see that its library moved")
+	made.ended()
+end 'a static library that changes while a compile holds it is linked as it was read, and the compile knows that it moved'
+
+function writeLibrary(path String, content ByteArray)
+	try File.writeBinary(try FilePath.from(path) otherwise panic("{path} is not a path"), content: content) otherwise panic("{path} cannot be written")
+end 'writeLibrary'

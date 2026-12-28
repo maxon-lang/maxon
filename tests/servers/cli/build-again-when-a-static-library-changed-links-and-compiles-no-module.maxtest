@@ -1,0 +1,75 @@
+// A build records each static library by the bytes that it linked: one that is as it was leaves the output up to date, and one that is
+// not is linked again, over the modules that the build cache holds.
+
+function expectStaticUpToDate(build ForeignBuild, what String) throws TestFailure
+	let ran = build.build([X64WindowsFlag])
+	try Expect.isTrue(reports(ran, prefix: UpToDateReportPrefix), message: "{what} compiles again:\n{ran.stdout}{ran.stderr}")
+end 'expectStaticUpToDate'
+
+// expectLinkedAlone holds the next build to compile and to lower no module.
+function expectLinkedAlone(build ForeignBuild, what String) throws TestFailure
+	let metrics = build.staged.root.join("metrics.tsv")
+	_ = try build.built(what, more: [X64WindowsFlag, "{harness.MetricsFlagPrefix}{metrics.path}"])
+	let lowered = try harness.goalsThatLowered(metrics, what: what)
+	try Expect.isTrue(lowered.isEmpty(), message: "{what} compiled modules for {lowered.joined(separator: ", ")}")
+end 'expectLinkedAlone'
+
+test 'a build links a static library again where its bytes changed, and compiles no module for it'
+	let build = staticLibraryBuild("record", fixture: WholeLibrary)
+	_ = try build.built("the first build with a static library", more: [X64WindowsFlag])
+	try expectStaticUpToDate(build, what: "a build after the first")
+	placeStaticLibrary(build, fixture: OtherWholeLibrary)
+	let changed = try build.built("a build after the static library changed", more: [X64WindowsFlag])
+	try Expect.contains(changed, needle: "{ReasonAttribute}sourceChanged{pathDetail(build.path(StaticLibraryFile))}\n")
+	try expectStaticUpToDate(build, what: "a build after the one that linked the changed library")
+	placeStaticLibrary(build, fixture: WholeLibrary)
+	try expectLinkedAlone(build, what: "a build after the static library was put back")
+	try expectStaticUpToDate(build, what: "a build after the one that linked the library that was put back")
+	build.discard()
+end 'a build links a static library again where its bytes changed, and compiles no module for it'
+
+test 'a build is refused where its static library is gone, and links it where it is there again'
+	let build = staticLibraryBuild("gone", fixture: WholeLibrary)
+	_ = try build.built("the first build with a static library", more: [X64WindowsFlag])
+	harness.removeFile(build.path(StaticLibraryFile))
+	let gone = try build.expectRefused(build.build([X64WindowsFlag]), code: "E3932", wanted: ["there is no file at that path", build.path(StaticLibraryFile).path.clone()], what: "a build whose static library is gone")
+	try Expect.contains(gone, needle: "{ReasonAttribute}sourceMissing{pathDetail(build.path(StaticLibraryFile))}\n")
+	placeStaticLibrary(build, fixture: WholeLibrary)
+	try expectLinkedAlone(build, what: "a build whose static library is there again")
+	try expectStaticUpToDate(build, what: "a build after the one that linked the library that is there again")
+	build.discard()
+end 'a build is refused where its static library is gone, and links it where it is there again'
+
+test 'a build links again where the names of the system\'s libraries that the compiler ships changed'
+	let sources = [harness.TreeFile.make("src/clib/Sum.maxon", content: staticCaller(StaticLibraryClause)), harness.TreeFile.make("src/main.maxon", content: printingSum())]
+	let installed = harness.installedWithLibrary("cli-static-library-names", layout: harness.InstallLayout.scriptInstall, files: sources)
+	let library = installed.commands.tree.join(StaticLibraryFile)
+	_ = harness.stagingDir("{installed.commands.tree.join("libs").path}")
+	harness.writeStagedBytes(library, content: checkedLibraryBytes("static/{WholeLibrary}"))
+	let words = [harness.BuildCommandName, "src", X64WindowsFlag, BuildInfoLogFlag, "{harness.OutputOptionPrefix}program"]
+	_ = try compiledSaying(installed.run(words), what: "the first build of an installed compiler")
+	let second = installed.run(words)
+	try Expect.isTrue(reports(second, prefix: UpToDateReportPrefix), message: "a second build compiles again:\n{second.stdout}{second.stderr}")
+	let names = harness.runtimeTierIn(installed.root).join("foreign/x64-windows-system-names.txt")
+	harness.writeStagedFile(names, content: "{harness.fileText(names)}\n")
+	let changed = try compiledSaying(installed.run(words), what: "a build after the names changed")
+	try Expect.contains(changed, needle: "{ReasonAttribute}sourceChanged{pathDetail(names)}\n")
+	installed.discard()
+end 'a build links again where the names of the system\'s libraries that the compiler ships changed'
+
+let StaticProjectHeader = "int glue_sort(int n);\n"
+
+test 'a build writes the declarations of a static library that the project lists, named from the file that it writes'
+	let entry = "ForeignLibrary.create(\"Glue\", header: \"{ForeignHeaderName}\", library: \"{StaticLibraryFile}\", output: \"{ForeignDeclarationsName}\")"
+	let caller = "export function sum() returns String\n\tvar glue = try Glue.open() otherwise panic(\"the library does not open\")\n\tlet made = try glue.glue_sort(3) otherwise panic(\"glue_sort failed\")\n\tglue.close()\n\treturn \"\{made\}\"\nend 'sum'\n"
+	let build = ForeignBuild.stagedIn("static-project", header: StaticProjectHeader, project: foreignProject(entry), more: [harness.TreeFile.make(ForeignCallerName, content: caller), harness.TreeFile.make("libs/README", content: "The library's directory.\n")])
+	placeStaticLibrary(build, fixture: WholeLibrary)
+	_ = try build.built("a build that writes the declarations of a static library", more: [X64WindowsFlag])
+	let written = build.declarations()
+	try Expect.contains(written, needle: StaticLibraryClause)
+	try Expect.contains(written, needle: "\tforeign function glue_sort(n CInt) returns CInt\n")
+	try expectStaticUpToDate(build, what: "a build after the one that wrote the declarations")
+	let checked = build.command([SafeffiCommandWord, SafeffiVerb, X64WindowsFlag, "src"])
+	try Expect.isTrue(checked.succeeded(), message: "safeffi check of the declarations {checked.status.description()}:\n{checked.stdout}{checked.stderr}")
+	build.discard()
+end 'a build writes the declarations of a static library that the project lists, named from the file that it writes'

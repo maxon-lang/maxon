@@ -637,6 +637,8 @@ type Run
 	var effects as opt.ModuleEffectsList
 	// reached is, by module, whether the compile reaches it, as its order decided (Ordered.reached), and none before the order.
 	var reached as ReachedModules
+	// statics is what the program stage read of the static libraries that the program names, whose parts the link takes.
+	var statics as StaticLibraries
 
 	static function make(consumes compile Compile, from Stage) returns Run
 		let plan = check.EntryPlan.none(compile.makesProgram)
@@ -651,7 +653,7 @@ type Run
 		scannedTexts = Array.create(0)
 		var noLists as opt.LoweredLists
 		noLists = Array.create(0)
-		return Run{compile: compile, graph: graph, work: work, homeOut: Placed.filled(slots, value: false), scannedTexts: scannedTexts, outcomes: Array.create(0), started: Outcome.none(), states: TaskStates.create(0), errors: ErrorLists.create(0), earlierErrors: 0, entryPlan: plan, checksStarted: false, checked: check.Checked.none(), generates: false, timings: Timings.off(), timed: TimingReports.create(0), made: backend.UnitList.create(0), scheduled: false, startsHostProcess: false, code: LinkedCode.none(), image: Option.none, pending: Option.none, irText: "", interpreted: noLists, products: KnownProducts.create(0), effects: opt.ModuleEffectsList.create(0), reached: Option.none}
+		return Run{compile: compile, graph: graph, work: work, homeOut: Placed.filled(slots, value: false), scannedTexts: scannedTexts, outcomes: Array.create(0), started: Outcome.none(), states: TaskStates.create(0), errors: ErrorLists.create(0), earlierErrors: 0, entryPlan: plan, checksStarted: false, checked: check.Checked.none(), generates: false, timings: Timings.off(), timed: TimingReports.create(0), made: backend.UnitList.create(0), scheduled: false, startsHostProcess: false, code: LinkedCode.none(), image: Option.none, pending: Option.none, irText: "", interpreted: noLists, products: KnownProducts.create(0), effects: opt.ModuleEffectsList.create(0), reached: Option.none, statics: StaticLibraries.none()}
 	end 'make'
 
 	// doneAgain is whether a module of the run has it done again (ModuleWork.doneAgain), so that it linked nothing.
@@ -1072,7 +1074,7 @@ end 'startChecks'
 // programTask is holdProgram on the project, which holds the modules' homes while it runs.
 function programTask(mutates run Run, mutates p ast.Project, known Known, failedBefore bool, mutates errs diag.ErrorList)
 	putHomes(run, p: p)
-	run.irText = holdProgram(run.compile, p: p, known: known, reached: run.reached, failedBefore: failedBefore, errs: errs)
+	run.irText = holdProgram(run.compile, p: p, known: known, reached: run.reached, failedBefore: failedBefore, statics: run.statics, errs: errs)
 	if run.compile.goal != Goal.units and keepsInterpreted(run.compile) and not failedBefore then run.interpreted = interpretedModules(run.compile, p: p, known: known, reached: run.reached)
 	if run.compile.goal == Goal.units then run.products = known.products()
 	if run.compile.goal == Goal.units and run.compile.options.checksTier(diag.CodeTier.lint) then run.effects = effectsOf(known)
@@ -1103,14 +1105,14 @@ function linkTask(mutates run Run, mutates p ast.Project, known Known, mutates e
 		return
 	end 'units'
 	if run.compile.goal == Goal.image 'image'
-		match consumes linkImage(run.compile, p: p, units: units, known: known, reached: run.reached, errs: errs) 'linked'
+		match consumes linkImage(run.compile, p: p, units: units, known: known, reached: run.reached, statics: run.statics, errs: errs) 'linked'
 			some(image) then keepImage(run, image: image)
 			none then return
 		end 'linked'
 		return
 	end 'image'
 	var delivered as Option with ast.Delivery
-	var linked = linkUnits(run.compile, p: p, units: units, known: known, reached: run.reached, delivered: delivered, errs: errs)
+	var linked = linkUnits(run.compile, p: p, units: units, known: known, reached: run.reached, statics: run.statics, delivered: delivered, errs: errs)
 	run.scheduled = linked.scheduled
 	run.startsHostProcess = linked.startsHostProcess
 	run.code = LinkedCode.make(Hex.encode(linked.buildId), bytes: linked.codeBytes)

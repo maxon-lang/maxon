@@ -16,8 +16,6 @@ let MethodWorkspaceTrust = "maxon/workspaceTrust"
 
 let MethodWatchedFilesChanged = "workspace/didChangeWatchedFiles"
 
-let MethodRegisterCapability = "client/registerCapability"
-
 let MethodLogMessage = "window/logMessage"
 
 let LogTypeKey = "type"
@@ -42,41 +40,9 @@ let CapabilitiesKey = "capabilities"
 
 let WorkspaceKey = "workspace"
 
-let DidChangeWatchedFilesKey = "didChangeWatchedFiles"
-
-let DynamicRegistrationKey = "dynamicRegistration"
-
-let RelativePatternSupportKey = "relativePatternSupport"
-
-let RegistrationsKey = "registrations"
-
-let RegistrationIdKey = "id"
-
-let RegistrationMethodKey = "method"
-
-let RegisterOptionsKey = "registerOptions"
-
-let WatchersKey = "watchers"
-
-let GlobPatternKey = "globPattern"
-
-let BaseUriKey = "baseUri"
-
-let PatternKey = "pattern"
-
-let WatchKindKey = "kind"
-
-let WatchCreateOrChange = 3 as JsonInt
-
 let WatchRequestId = "maxon-relay-watch"
 
 let WatchRegistrationId = "maxon-relay-slot"
-
-let GlobMetacharacters = "[]\{\}*?"
-
-let GlobOpenByte = 91 as Byte
-
-let GlobCloseByte = 93 as Byte
 
 let NumberIdLead = "n"
 
@@ -155,12 +121,6 @@ union AttachOutcome
 	failed(reason String)
 	refusedAgain
 end 'AttachOutcome'
-
-enum WatchSupport
-	unsupported
-	absolute
-	relative
-end 'WatchSupport'
 
 // Serving is whether the current compiler serves, which it does from its first message on (since): a start that the system ends
 // before then served nothing. The client is told that a version of the binary started after the session began (replacing) serves
@@ -247,45 +207,6 @@ end 'nullResultText'
 function contentModifiedText(id jsonrpc.RequestId, text String) returns String
 	return jsonrpc.errorResponseText(id, failure: jsonrpc.Failure.of(jsonrpc.ErrorCode.contentModified, text: text))
 end 'contentModifiedText'
-
-function listedAlone(mutates doc JsonDoc, key String, item JsonNodeId) returns JsonNodeId
-	var items = JsonNodeIdArray.create(0)
-	items.push(item)
-	var object = jsonrpc.ObjectBuilder.create()
-	object.put(doc, key: key, node: JsonNode.arrayNode(items))
-	return object.finish(doc)
-end 'listedAlone'
-
-function watchSupportOf(doc JsonDoc) returns WatchSupport
-	let params = try doc.getChild(doc.root, key: ParamsKey) otherwise return WatchSupport.unsupported
-	let capabilities = try doc.getChild(params, key: CapabilitiesKey) otherwise return WatchSupport.unsupported
-	let workspace = try doc.getChild(capabilities, key: WorkspaceKey) otherwise return WatchSupport.unsupported
-	let watched = try doc.getChild(workspace, key: DidChangeWatchedFilesKey) otherwise return WatchSupport.unsupported
-	let dynamic = try doc.getBool(watched, key: DynamicRegistrationKey) otherwise false
-	if not dynamic then return WatchSupport.unsupported
-	let relative = try doc.getBool(watched, key: RelativePatternSupportKey) otherwise false
-	return WatchSupport.relative if relative else WatchSupport.absolute
-end 'watchSupportOf'
-
-// absoluteGlobOf is the glob of the one file at path, which a glob pattern spells with `/` on every host.
-function absoluteGlobOf(path FilePath) returns String
-	return globEscaped(FilePath.toSlash(path.path))
-end 'absoluteGlobOf'
-
-function globEscaped(text String) returns String
-	let metacharacters = GlobMetacharacters.toByteArray()
-	var escaped = ByteArray.create(0)
-	for textByte in text.toByteArray() 'eachByte'
-		if metacharacters.contains(textByte) 'metacharacter'
-			escaped.push(GlobOpenByte)
-			escaped.push(textByte)
-			escaped.push(GlobCloseByte)
-			continue
-		end 'metacharacter'
-		escaped.push(textByte)
-	end 'eachByte'
-	return String.from(escaped)
-end 'globEscaped'
 
 function keyPosition(keys IdKeys, key String) returns Position
 	for (at, held) in keys.enumerated() 'eachKey'
@@ -574,10 +495,8 @@ type Relay
 	end 'refusedByClient'
 
 	function notified(mutates self, body String, doc JsonDoc, method String, params JsonNodeId) returns bool
-		if method == MethodWatchedFilesChanged 'watched'
-			self.slotChanged(false)
-			return true
-		end 'watched'
+		// The compiler watches files of its own too, so it is told of what the client saw.
+		if method == MethodWatchedFilesChanged then self.slotChanged(false)
 		self.remember(body, doc: doc, method: method, params: params)
 		self.forward(body)
 		if method == MethodExit then return false
@@ -695,42 +614,9 @@ type Relay
 		match self.watch 'support'
 			unsupported then self.report("the client does not support dynamic registration of file watchers, so a compiler built into {self.slot.path} after this session began is not picked up until the session restarts.")
 			absolute or
-			relative then self.send(self.watchRequestText())
+			relative then self.send(watchRequestText(self.watch, path: self.slot, requestId: WatchRequestId, registrationId: WatchRegistrationId, events: WatchCreateOrChange))
 		end 'support'
 	end 'watchTheSlot'
-
-	function watchRequestText() returns String
-		var doc = JsonDoc.create()
-		let pattern = self.slotGlob(doc)
-		var watcher = jsonrpc.ObjectBuilder.create()
-		watcher.putNode(GlobPatternKey, node: pattern)
-		watcher.putNumber(doc, key: WatchKindKey, number: WatchCreateOrChange)
-		let watcherNode = watcher.finish(doc)
-		let optionsNode = listedAlone(doc, key: WatchersKey, item: watcherNode)
-		var registration = jsonrpc.ObjectBuilder.create()
-		registration.putText(doc, key: RegistrationIdKey, text: WatchRegistrationId)
-		registration.putText(doc, key: RegistrationMethodKey, text: MethodWatchedFilesChanged)
-		registration.putNode(RegisterOptionsKey, node: optionsNode)
-		let registrationNode = registration.finish(doc)
-		let paramsNode = listedAlone(doc, key: RegistrationsKey, item: registrationNode)
-		return jsonrpc.requestText(jsonrpc.RequestId.text(WatchRequestId), method: MethodRegisterCapability, doc: doc, params: paramsNode)
-	end 'watchRequestText'
-
-	function slotGlob(mutates doc JsonDoc) returns JsonNodeId
-		match self.watch 'support'
-			relative then return self.relativeSlotGlob(doc)
-			absolute then return doc.add(jsonrpc.textNode(absoluteGlobOf(self.slot)))
-			unsupported panic("Relay.slotGlob: a client that cannot register a watcher is sent no registration")
-		end 'support'
-	end 'slotGlob'
-
-	function relativeSlotGlob(mutates doc JsonDoc) returns JsonNodeId
-		let directory = try self.slot.parent() otherwise panic("Relay.relativeSlotGlob: a slot is a file inside a checkout, so it has a parent directory")
-		var pattern = jsonrpc.ObjectBuilder.create()
-		pattern.putText(doc, key: BaseUriKey, text: fileUriOf(directory))
-		pattern.putText(doc, key: PatternKey, text: globEscaped(self.slot.filename()))
-		return pattern.finish(doc)
-	end 'relativeSlotGlob'
 
 	// slotChanged looks at the slot, at a notice of it or where a pause ended (pauseEnded), and starts a new version of its compiler.
 	// One that something else ended (restartDue) is started again only where a pause ended, so that no notice starts it before the

@@ -235,6 +235,8 @@ service ProjectStation has stopPolicy Drain
 	var delivered as Option with ast.Delivery
 	// pending are the files the link made, which finishCompile places once the compile's measurements have ended.
 	var pending as Option with backend.PendingDelivery
+	// statics is what the program stage read of the static libraries that the program names, whose parts the link takes.
+	var statics as StaticLibraries
 
 	static function create(consumes p ast.Project, consumes errs diag.ErrorList, makesProgram bool, modules Count, consumes homeOut Placed, consumes activeStations Array with Station.handle, consumes wake Signal.handle, consumes timings Timings) returns Self
 		var units = backend.UnitList.create(0)
@@ -246,7 +248,7 @@ service ProjectStation has stopPolicy Drain
 		scannedTexts = Array.create(0)
 		var pendingRequests as Array with StationRequest
 		pendingRequests = Array.create(0)
-		return Self{p: p, errs: errs, earlier: earlier, gates: Gates.create(0), states: TaskStates.create(0), errors: ErrorLists.create(0), entryPlan: check.EntryPlan.none(makesProgram), units: units, homeOut: homeOut, scannedTexts: scannedTexts, activeStations: activeStations, wake: wake, pendingRequests: pendingRequests, paused: Option.none, timings: timings, orderParts: OrderParts.create(0), stale: project.CountList.create(0), endedAtOrder: false, reached: Option.none, ended: CompileEnd.of(PathBuild.ended(0), tests: 0), answered: false, stopped: false, delivered: Option.none, pending: Option.none}
+		return Self{p: p, errs: errs, earlier: earlier, gates: Gates.create(0), states: TaskStates.create(0), errors: ErrorLists.create(0), entryPlan: check.EntryPlan.none(makesProgram), units: units, homeOut: homeOut, scannedTexts: scannedTexts, activeStations: activeStations, wake: wake, pendingRequests: pendingRequests, paused: Option.none, timings: timings, orderParts: OrderParts.create(0), stale: project.CountList.create(0), endedAtOrder: false, reached: Option.none, ended: CompileEnd.of(PathBuild.ended(0), tests: 0), answered: false, stopped: false, delivered: Option.none, pending: Option.none, statics: StaticLibraries.none()}
 	end 'create'
 
 	// arrive takes in what an input gave task, and runs the task once every input of it arrived.
@@ -478,7 +480,7 @@ service ProjectStation has stopPolicy Drain
 			order then panic("driver: the order is run by orderProject")
 			entry then check.projectEntry(entryPlan, errs: found)
 			endCheck then return
-			program then _ = holdProgram(ctx.compile, p: p, known: known, reached: reached, failedBefore: failedBefore, errs: found)
+			program then _ = holdProgram(ctx.compile, p: p, known: known, reached: reached, failedBefore: failedBefore, statics: statics, errs: found)
 			link then self.linkOrDrop(ctx.compile, known: known, found: found)
 			kept then return
 		end 's'
@@ -490,7 +492,7 @@ service ProjectStation has stopPolicy Drain
 		let made = exchange(units, value: backend.UnitList.create(0))
 		if c.goal == Goal.units then return
 		var placed as Option with ast.Delivery
-		var linked = linkUnits(c, p: p, units: made, known: known, reached: reached, delivered: placed, errs: found)
+		var linked = linkUnits(c, p: p, units: made, known: known, reached: reached, statics: statics, delivered: placed, errs: found)
 		self.delivered = placed
 		self.pending = backend.takePending(linked.pending)
 		timings.addLink(linked)
@@ -600,7 +602,7 @@ service ProjectStation has stopPolicy Drain
 		diag.sortErrors(errs)
 		let code = exitCodeOf(errs)
 		let found = exchange(errs, value: diag.ErrorList.create(0))
-		let run = CheckedRun.make(ctx.compile.version(), errors: found, state: stateLeft(ctx, kept: kept, products: KnownProducts.create(0)))
+		let run = CheckedRun.make(ctx.compile.version(), errors: found, state: stateLeft(ctx, kept: kept, products: KnownProducts.create(0)), places: exchange(statics.places, value: project.RestedPlaces.new()))
 		answer(ctx, given: CompileEnd.ofCheck(code, run: run))
 	end 'answerCheck'
 
@@ -614,7 +616,7 @@ service ProjectStation has stopPolicy Drain
 			boundWhenWritten(ctx.compile.cache)
 		end 'cache'
 		recordAfter(ctx.compile.options.recordedProject, code: built.code)
-		deliverBuild(ctx.compile, delivered: delivered, known: known, foreign: foreign, code: built.code)
+		deliverBuild(ctx.compile, delivered: delivered, known: known, statics: statics.reads, foreign: foreign, code: built.code)
 		// A traced compile answers: its build writes its trace (buildWith), since a message can await no reply.
 		if not ctx.compile.options.countAllocations and not ctx.compile.options.runsTests and not ctx.compile.options.keepsRunning and not ctx.compile.options.answersErrors and ctx.compile.options.trace == "" 'atOnce'
 			// Every output is written and every diagnostic printed: dropping the compile's data would only cost time. The registry

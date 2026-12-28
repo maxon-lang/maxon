@@ -5,6 +5,8 @@ export type GenerationRequest implements Cloneable
 	// header and libraryFile are the names of the files, without their directories: the text is the same wherever they are.
 	let header as String
 	let libraryFile as String
+	// libraryPath is the path from the file that is written to the library, by which a static library is named.
+	export var libraryPath as String
 	let typeName as String
 	// defines are the macros as the command line writes them, and only the patterns of the names that are asked for, or nothing
 	// for all: `*` is any run of characters, and every other character itself. They decide the functions, and the constants of
@@ -19,7 +21,7 @@ export type GenerationRequest implements Cloneable
 	export var isForSharedFile as bool
 
 	export static function make(consumes header String, consumes libraryFile String, consumes typeName String, asker cheader.Asker) returns GenerationRequest
-		return GenerationRequest{header: header, libraryFile: libraryFile, typeName: typeName, defines: StringArray.create(0), only: StringArray.create(0), asker: asker, sharing: SharingEntries.create(0), isForSharedFile: false}
+		return GenerationRequest{header: header, libraryFile: libraryFile.clone(), libraryPath: libraryFile, typeName: typeName, defines: StringArray.create(0), only: StringArray.create(0), asker: asker, sharing: SharingEntries.create(0), isForSharedFile: false}
 	end 'make'
 
 	export function wants(name String) returns bool
@@ -93,7 +95,7 @@ end 'namingWriter'
 function preparedWriter(consumes listing cheader.HeaderWithMacros, library objects.LibraryFile, request GenerationRequest, bare ast.Project, consumes present DirectoryDeclarations, isAdding bool) returns PreparedWriter
 	if listing.declarations.refusal.isSome() then return PreparedWriter.refused(listing.declarations.refusal.clone().unwrap().describe())
 	if not takesTopName(bare, place: syntax.NamedPlace.typeName, name: request.typeName) then return PreparedWriter.refused("'{request.typeName}' cannot be the name of the foreign type: it is no name of a type, or it is one that every program sees")
-	let found = try libraryFor(library, fileName: request.libraryFile, target: listing.declarations.cTarget.rawValue) otherwise (none) 'noLibrary'
+	let found = try libraryFor(library, fileName: request.libraryFile, path: request.libraryPath, target: listing.declarations.cTarget.rawValue) otherwise (none) 'noLibrary'
 		return match none 'why'
 			because(why) gives PreparedWriter.refused(why.clone())
 		end 'why'
@@ -103,7 +105,7 @@ function preparedWriter(consumes listing cheader.HeaderWithMacros, library objec
 		if isAdding then break
 		if not other.library.isSome() then panic("safeffigen: a file written anew for {other.cTarget.rawValue} too, without its library")
 		let named = other.library.clone().unwrap()
-		let theirs = try libraryFor(named.file, fileName: named.fileName, target: other.cTarget.rawValue) otherwise (none) 'noOtherLibrary'
+		let theirs = try libraryFor(named.file, fileName: named.fileName, path: named.path, target: other.cTarget.rawValue) otherwise (none) 'noOtherLibrary'
 			return match none 'why'
 				because(why) gives PreparedWriter.refused(why.clone())
 			end 'why'

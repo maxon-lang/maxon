@@ -1,0 +1,33 @@
+// A static library is a file at a path from the source, so `safeffi check` reads it with no `--library=`, on any host, and `safeffi
+// generate` writes that path.
+
+let StaticSafeffiCaseDirName = "cli-safeffi-reads-a-static-library"
+
+let StaticBeside = "glue.lib"
+
+let StaticHeader = "int glue_sort(int n);\nint glue_nowhere(int n);\n"
+
+test 'safeffi check looks a function up in the static library that the type names'
+	let types = foreignTypeLines("Glue", libraries: "\"../glue.lib\"", functions: ["glue_sort", "glue_sorts"])
+	let checking = SafeffiCase.staged("{StaticSafeffiCaseDirName}-check", program: safeffiProgram(types), libraries: StringArray.create(0))
+	checking.expect(checking.run(StringArray.create(0)), exitCode: 1, stdout: "window.maxon:2:2: 'glue_sort' is not checked: ../glue.lib was not read\nwindow.maxon:3:2: 'glue_sorts' is not checked: ../glue.lib was not read\n../glue.lib (../glue.lib): not checked: there is no file at that path; a static library is named by its path from the file that declares the foreign type\n2 not checked; 1 declared library not read\n", stderr: "", what: "safeffi check of a static library that is not there")
+	checking.stageBeside(StaticBeside, content: checkedLibraryBytes("static/{WholeLibrary}"))
+	checking.expect(checking.run(StringArray.create(0)), exitCode: 1, stdout: "window.maxon:3:2: ../glue.lib has no 'glue_sorts'; it has 'glue_sort'\n../glue.lib (../glue.lib): 1 of 2 functions found\n1 missing\n", stderr: "", what: "safeffi check of a static library")
+	checking.treeCase.discard()
+end 'safeffi check looks a function up in the static library that the type names'
+
+test 'safeffi generate declares the functions that a static library defines, and names it from the output'
+	let files = [harness.TreeFile.make("glue.h", content: StaticHeader), harness.TreeFile.make("src/main.maxon", content: safeffiProgram(StringArray.create(0)))]
+	let generating = SafeffiCase.stagedAlone("{StaticSafeffiCaseDirName}-generate", files: files, libraries: StringArray.create(0))
+	generating.stageBeside(StaticBeside, content: checkedLibraryBytes("static/{WholeLibrary}"))
+	let ran = generating.generate("glue.h", flags: ["--library=../glue.lib", "--type=Glue", "--output=src/decls.maxon"])
+	try Expect.isTrue(ran.succeeded(), message: "`maxon safeffi generate` of a static library {ran.status.description()}: {ran.stderr}")
+	let written = harness.fileText(generating.treeCase.tree.join("src/decls.maxon"))
+	try Expect.contains(written, needle: "= \"../../glue.lib\"\n")
+	try Expect.contains(written, needle: "\tforeign function glue_sort(n CInt) returns CInt\n")
+	try Expect.isFalse(written.contains("foreign function glue_nowhere"), message: "a function that the library does not define is declared:\n{written}")
+	let checked = harness.spawnCompiler([SafeffiCommandWord, SafeffiVerb, "src", X64WindowsFlag], staged: generating.treeCase.tree)
+	try Expect.isTrue(checked.succeeded(), message: "safeffi check of the declarations {checked.status.description()}:\n{checked.stdout}{checked.stderr}")
+	try Expect.contains(harness.normalizedOutput(checked.stdout, staged: generating.treeCase.tree), needle: "../../glue.lib (src/../../glue.lib): 1 of 1 function found\n")
+	generating.treeCase.discard()
+end 'safeffi generate declares the functions that a static library defines, and names it from the output'

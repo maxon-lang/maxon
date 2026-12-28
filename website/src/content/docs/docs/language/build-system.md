@@ -206,7 +206,9 @@ headers that the header includes), `macros:` (C macros to read it with) and `tar
 ([`ForeignLibrary`](/docs/stdlib/build/#foreignlibrary)).
 
 - `header`, `library`, `output` and `includes` are read against the project file's directory, as is every relative path the
-  project file itself opens. `header` is a path, and is not searched for in `includes`.
+  project file itself opens. `header` is a path, and is not searched for in `includes`. None of them may rest on the working
+  directory or the current drive, by the rules of the entry's target, or of the host's where it names none: for Windows
+  `C:sqlite3.h` and `/sqlite3.h` are refused. A path that begins with a drive, as `C:/sdk`, is whole on every host.
 - `output` is a `.maxon` file below the source root that the build compiles, in a directory that the build reads.
 - **A target takes one entry for each output.** An entry with `target:` is for that target alone, and one without is for
   every target. Entries of different targets may name one `output:` under one name, which is then

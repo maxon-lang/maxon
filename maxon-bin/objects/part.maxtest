@@ -33,6 +33,12 @@ function supportLink() returns LinkArchive
 	return openedArchive("support", file: supportArchive())
 end 'supportLink'
 
+// supportMember is the member of the support archive that a name is taken from.
+function supportMember(name String) returns String
+	let support = supportLink()
+	return support.archive.memberName(support.archive.definerOf(name).unwrap())
+end 'supportMember'
+
 function placeWords(place MemberPlace) returns String
 	return "{place.archive}({place.member})"
 end 'placeWords'
@@ -386,7 +392,7 @@ function checkCase(facts ast.StringList) throws TestFailure
 	for member in part.layout.reach.selection.members 'members'
 		let place = memberPlaceOf(part.layout.reach.selection.request.archives, member: member)
 		if place.archive == askerName then continue 'members'
-		taken.push("take {"x64-windows-support.lib" if place.archive == "support" else place.archive} {place.member}")
+		taken.push("take {"x64-windows-support.lib" if place.archive == supportShownName else place.archive} {place.member}")
 	end 'members'
 	var live = ast.StringList.create(0)
 	for section in part.layout.order 'sections'
@@ -860,15 +866,37 @@ end 'a variable of the system is reached by its word alone'
 
 test 'the support archive is taken from where its routines are named, and answers for no declared function'
 	try Expect.equal(takenText(craftedMaking([caller(["qsort"])])), expected: "a(0.obj)")
-	try Expect.equal(takenText(craftedMaking([caller(["__chkstk"])])), expected: "a(0.obj) support(chkstk.obj)")
+	try Expect.equal(takenText(craftedMaking([caller(["__chkstk"])])), expected: "a(0.obj) {supportShownName}(chkstk.obj)")
 	try Expect.equal(makingOf(requestOf(oneLink([caller(["qsort"])]), functions: ["main", "atexit"], opens: false)).refusal, expected: "1 missing: atexit by the type")
 	try Expect.equal(takenText(makingOf(requestOf(oneLink([caller(["qsort"])]), functions: ["main", "atexit"], opens: true))), expected: "a(0.obj)")
 	try Expect.equal(makingOf(requestOf(oneLink([caller(["atexit"])]), functions: ["main", "atexit"], opens: false)).refusal, expected: "1 missing: atexit by the type")
 	// A static name in a copy that is not kept asks for nothing.
 	try Expect.equal(takenText(makingOf(requestOf(oneLink(copiesOf([chosen("x", selection: selectAny, size: 4, fill: 1), chosen("x", selection: selectAny, size: 4, fill: 1)])), functions: ["atexit", "main"], opens: true))), expected: "a(0.obj) a(1.obj) a(2.obj)")
-	// The type's own archive comes before it, and it before the system.
-	try Expect.equal(takenText(craftedMaking([caller(["__chkstk"]), definer("__chkstk", size: 1, fill: 1)])), expected: "a(0.obj) a(1.obj)")
 end 'the support archive is taken from where its routines are named, and answers for no declared function'
+
+test 'what the support archive defines comes before the archives of the type, and a member of theirs that defines it too is refused'
+	try Expect.equal(takenText(craftedMaking([caller(["atexit"]), definer("atexit", size: 1, fill: 1)])), expected: "a(0.obj) {supportShownName}(atexit.obj)")
+	// Whether or not anything has asked for the name by then, a member that is taken for another one makes it two.
+	for name in ["atexit", "_onexit", "__security_cookie", "__guard_dispatch_icall_fptr"] 'names'
+		try expectRefusal([caller(["other"]), definer2("other", other: name)], expected: "two {name}: {supportShownName}({supportMember(name)}) a(1.obj)")
+		try expectRefusal([caller([name.clone(), "other"]), definer2("other", other: name)], expected: "two {name}: {supportShownName}({supportMember(name)}) a(1.obj)")
+	end 'names'
+	// A constant that any object may define is no second one.
+	var constant = definer("x", size: 1, fill: 1)
+	_ = constant.copy(".rdata", selection: selectAny, leader: "__real@7ff0000000000000", bytes: zeros(8))
+	try Expect.equal(takenText(craftedMaking([caller(["x"]), constant])), expected: "a(0.obj) a(1.obj)")
+end 'what the support archive defines comes before the archives of the type, and a member of theirs that defines it too is refused'
+
+test 'a name that the support archive only stands in for is that of the type where its archives have it'
+	// As link.exe takes them: a library's own before those of the compiler's libraries, in its own member or in another.
+	for name in ["__chkstk", "_fltused", "strdup"] 'names'
+		try Expect.equal(takenText(craftedMaking([caller([name.clone()]), definer(name, size: 1, fill: 1)])), expected: "a(0.obj) a(1.obj)")
+		try Expect.equal(takenText(craftedMaking([caller([name.clone(), "other"]), definer2("other", other: name)])), expected: "a(0.obj) a(1.obj)")
+		try Expect.equal(takenText(craftedMaking([caller(["other", name.clone()]), definer2("other", other: name)])), expected: "a(0.obj) a(1.obj)")
+		try Expect.equal(takenText(craftedMaking([caller([name.clone()])])), expected: "a(0.obj) {supportShownName}({supportMember(name)})")
+	end 'names'
+	try Expect.equal(takenText(craftedMaking([caller(["__imp_strdup"])])), expected: "a(0.obj) {supportShownName}(__imp_strdup.obj)")
+end 'a name that the support archive only stands in for is that of the type where its archives have it'
 
 test 'the names that nobody has are refused together, each with the member that wants it and what its archive wishes'
 	var object = caller(["one", "two", "__imp_six", "one"])

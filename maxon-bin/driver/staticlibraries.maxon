@@ -1,0 +1,242 @@
+// The static libraries that the foreign types of a program name, whose files the link reads: found and read here once for each
+// compile, and laid by the one door of `objects`, so that every command that compiles says the same of them.
+
+let foreignSupportDirectory = "foreign"
+
+let foreignSupportArchive = "x64-windows-support.lib"
+
+let foreignSystemNames = "x64-windows-system-names.txt"
+
+// LibraryPlaces are the names of static libraries in a clause.
+typealias LibraryPlaces = Array with ast.NodeID
+
+// PartClause is where a foreign type whose part the link takes names its static libraries, in their order.
+type PartClause
+	var owner as String
+	var module as diag.ModuleID
+	var names as ast.StringList
+	var places as LibraryPlaces
+
+	static function make(consumes owner String, module diag.ModuleID, consumes names ast.StringList, consumes places LibraryPlaces) returns PartClause
+		return PartClause{owner: owner, module: module, names: names, places: places}
+	end 'make'
+end 'PartClause'
+
+typealias PartClauses = Array with PartClause
+
+// StaticLibraries is what a compile read of the static libraries that its program names.
+type StaticLibraries
+	// reads are the files read, each by the digest of the bytes that were linked.
+	var reads as SourceReads
+	// places are the files asked for, those that are not there among them, of a compile that a later check follows
+	// (EndTaker.rechecks), and none of another.
+	var places as project.RestedPlaces
+	// parts are those of a compile that links, one for each foreign type that names a static library, until the link takes them.
+	var parts as backend.ForeignParts
+	// clauses are the clauses of the types of the parts.
+	var clauses as PartClauses
+
+	static function none() returns StaticLibraries
+		return StaticLibraries{reads: SourceReads.create(0), places: project.RestedPlaces.new(), parts: backend.ForeignParts.create(0), clauses: PartClauses.create(0)}
+	end 'none'
+end 'StaticLibraries'
+
+// StaticLibraryFiles reads each file of a compile once.
+type StaticLibraryFiles
+	var keepsPlaces as bool
+	var walk as project.Walk
+	var held as table.StringMap with objects.ArchiveContent
+	var found as StaticLibraries
+
+	static function make(keepsPlaces bool) returns StaticLibraryFiles
+		return StaticLibraryFiles{keepsPlaces: keepsPlaces, walk: project.Walk.recording(), held: table.StringMap.new(), found: StaticLibraries.none()}
+	end 'make'
+
+	function contentAt(mutates self, path String) returns objects.ArchiveContent
+		match consumes held.copied(path) 'held'
+			some(content) then return content
+			none then break
+		end 'held'
+		// The place is kept before the bytes are read: a file that changes as it is read has then moved.
+		if keepsPlaces then found.places.keepFile(path, walk: walk)
+		let content = match consumes HostLibraryFileSystem.make().bytesAt(path) 'bytes'
+			read(bytes) gives self.contentRead(path, bytes: bytes)
+			absent gives objects.ArchiveContent.absent
+			unread(reason) gives objects.ArchiveContent.unread(reason)
+		end 'bytes'
+		held.insert(path.clone(), value: content.clone())
+		return content
+	end 'contentAt'
+
+	function contentRead(mutates self, path String, consumes bytes ByteArray) returns objects.ArchiveContent
+		found.reads.push(SourceRead.make(path.clone(), digest: cheader.fileDigest(bytes)))
+		return objects.ArchiveContent.read(bytes)
+	end 'contentRead'
+
+	// supportFile is the file of the name that the runtime of home holds for the parts of an image.
+	function supportFile(mutates self, home ast.Home, name String) returns objects.NamedArchive
+		match home.runtime 'runtime'
+			some(dir) then return self.archiveAt(name, path: project.absolutePath(FilePath.joinedSpelling(FilePath.joinedSpelling(dir, name: foreignSupportDirectory), name: name)))
+			none then return objects.NamedArchive.make(name.clone(), path: name.clone(), content: objects.ArchiveContent.unread("the compiler found no source of its runtime"))
+		end 'runtime'
+	end 'supportFile'
+
+	function archiveAt(mutates self, name String, path String) returns objects.NamedArchive
+		return objects.NamedArchive.make(name.clone(), path: path.clone(), content: self.contentAt(path))
+	end 'archiveAt'
+
+	// archiveNamed is the static library that a foreign type in the file declaring names by name.
+	function archiveNamed(mutates self, name String, declaring String, home ast.Home) returns objects.NamedArchive
+		var path = ""
+		match consumes staticLibraryPlace(name, directory: project.parentDir(declaring)) 'place'
+			at(spelled) then path = project.absolutePath(spelled)
+			elsewhere(spelled) then return objects.NamedArchive.make(name.clone(), path: spelled, content: objects.ArchiveContent.absent)
+			nowhere(why) then return objects.NamedArchive.make(name.clone(), path: name.clone(), content: objects.ArchiveContent.unanchored(why))
+		end 'place'
+		match consumes packageLeft(path, declaring: declaring, home: home) 'left'
+			some(package) then return objects.NamedArchive.make(name.clone(), path: path, content: objects.ArchiveContent.outside(package))
+			none then return self.archiveAt(name, path: path)
+		end 'left'
+	end 'archiveNamed'
+end 'StaticLibraryFiles'
+
+// StaticLibraryPlace is where the name of a static library leads.
+union StaticLibraryPlace
+	at(path String)
+	// A whole path of Windows, which this host has no file at.
+	elsewhere(path String)
+	nowhere(why String)
+end 'StaticLibraryPlace'
+
+// staticLibraryPlace is where the static library name leads, whose foreign type a source file in directory declares. A name is
+// a path of Windows on every host, since its program is for Windows.
+function staticLibraryPlace(name String, directory String) returns StaticLibraryPlace
+	let spelled = name.replace(windowsOtherSeparator, with: portableSeparator)
+	return match consumes project.writtenPathOf(spelled, windows: true) 'written'
+		fromItsFile gives StaticLibraryPlace.at(pathIn(directory, name: spelled))
+		whole gives StaticLibraryPlace.at(spelled)
+		wholeElsewhere gives StaticLibraryPlace.elsewhere(spelled)
+		unanchored(why) gives StaticLibraryPlace.nowhere(why)
+	end 'written'
+end 'staticLibraryPlace'
+
+// staticLibraryName is the name by which a foreign type in a source file at output names the static library at path: its path from
+// the file's directory, or its absolute path where no such path leads to it, as to another drive.
+function staticLibraryName(path String, output String) returns String
+	var base = project.parentDir(project.absolutePath(output))
+	var up = ""
+	while true 'directories'
+		match consumes project.pathBelow(path, dir: base) 'below'
+			some(rest) then return "{up}{FilePath.toSlash(rest)}"
+			none then break
+		end 'below'
+		let above = project.parentDir(base)
+		if above == base then return FilePath.toSlash(project.absolutePath(path))
+		base = above
+		up = "{up}../"
+	end 'directories'
+	panic("driver: the directories above {output} have no end")
+end 'staticLibraryName'
+
+// packageLeft is the scriptlib package that holds the file declaring and does not hold path, or none.
+function packageLeft(path String, declaring String, home ast.Home) returns Option with String
+	match consumes project.tierHolding(home, path: declaring) 'held'
+		some(held) then return Option.some("{ast.scriptlibQualifier}.{ast.lastComponent(held.root)}") if held.tier == project.HomeTier.scriptlib and not project.pathBelow(path, dir: held.root).isSome() else Option.none
+		none then return Option.none
+	end 'held'
+end 'packageLeft'
+
+// staticLibrariesOf reads the static libraries that the foreign types of the modules reached name, and has each type's made a
+// part. errs takes what is wrong with them, each at the library's name in its type's clause.
+function staticLibrariesOf(c Compile, p ast.Project, reached ReachedModules, mutates errs diag.ErrorList) returns StaticLibraries
+	if c.options.declarationsOnly or not ast.linksStaticLibraries(c.options.target) then return StaticLibraries.none()
+	var files = StaticLibraryFiles.make(c.taker.rechecks())
+	for m in 0 upto p.moduleCount() 'modules'
+		if not isReached(reached, m: m) then continue 'modules'
+		for ref in libraryTypesOf(p, m: m) 'types'
+			readForeignType(c, p: p, ref: ref, td: ast.moduleDecl(p, ref: ref).record().unwrap(), files: files, errs: errs)
+		end 'types'
+	end 'modules'
+	return exchange(files.found, value: StaticLibraries.none())
+end 'staticLibrariesOf'
+
+// readForeignType makes the part of the foreign type td, which names a static library, and nothing of one that names none. A
+// clause that the check refuses names nothing here.
+function readForeignType(c Compile, p ast.Project, ref ast.DeclRef, td ast.TypeDecl, mutates files StaticLibraryFiles, mutates errs diag.ErrorList)
+	let m = ast.modIndex(ref.module)
+	let clause = ast.foreignLibraries(p, ms: ast.ModuleState.idle(ref.module), module: ref.module, td: td)
+	if not clause.isSome() then return
+	let declaring = declaredAt(p, m: m, node: td.id).file.clone()
+	var archives = objects.NamedArchives.create(0)
+	var names = ast.StringList.create(0)
+	var places = LibraryPlaces.create(0)
+	var opensLibraries = false
+	for library in clause.unwrap() 'libraries'
+		if not library.name.isSome() then return
+		if not library.isStatic 'dynamic'
+			opensLibraries = true
+			continue 'libraries'
+		end 'dynamic'
+		archives.push(files.archiveNamed(library.name.clone().unwrap(), declaring: declaring, home: p.home))
+		names.push(library.name.clone().unwrap())
+		places.push(library.at)
+	end 'libraries'
+	if archives.isEmpty() then return
+	var functions = ast.StringList.create(0)
+	for f in td.methods 'methods'
+		if safeffigen.isForeignFunction(f) then functions.push(f.name.clone())
+	end 'methods'
+	let part = objects.foreignPartOf(functions, archives: archives, opensLibraries: opensLibraries, support: files.supportFile(p.home, name: foreignSupportArchive), systemNames: files.supportFile(p.home, name: foreignSystemNames))
+	match consumes part 'part'
+		laid(layout) then keepPart(c, clause: PartClause.make(foreignKeyOf(p, ref: ref), module: ref.module, names: names, places: places), layout: layout, found: files.found)
+		refused(findings) then pushFindings(errs, p: p, module: ref.module, findings: findings, places: places)
+	end 'part'
+end 'readForeignType'
+
+// keepPart keeps a part for the link, which a compile that ends before it has no use of.
+function keepPart(c Compile, consumes clause PartClause, consumes layout objects.PartLayout, mutates found StaticLibraries)
+	if not linksProgram(c.goal) then return
+	found.parts.push(backend.ForeignPart.make(clause.owner.clone(), layout: layout))
+	found.clauses.push(clause)
+end 'keepPart'
+
+// pushRefusedPart reports, at the libraries of its type, a part that the link could not place in the image.
+function pushRefusedPart(mutates errs diag.ErrorList, p ast.Project, statics StaticLibraries, refused Option with backend.RefusedPart)
+	if not refused.isSome() then return
+	let part = refused.clone().unwrap()
+	for clause in statics.clauses 'clauses'
+		if clause.owner != part.owner then continue 'clauses'
+		pushFindings(errs, p: p, module: clause.module, findings: [objects.refusalFinding(part.why, archives: clause.names)], places: clause.places)
+		return
+	end 'clauses'
+	panic("driver: the part of {part.owner}, which no type of the program has, cannot be placed in the image")
+end 'pushRefusedPart'
+
+// pushFindings pushes findings of the static libraries that a clause of module names at places.
+function pushFindings(mutates errs diag.ErrorList, p ast.Project, module diag.ModuleID, findings objects.LibraryFindings, places LibraryPlaces)
+	for finding in findings 'findings'
+		let at = p.moduleAt(ast.modIndex(module)).tree.reportStartOf(table.itemAt(places, at: finding.library))
+		diag.pushSiteError(errs, code: finding.code.clone(), message: finding.message.clone(), module: module, offset: at)
+	end 'findings'
+end 'pushFindings'
+
+function foreignKeyOf(p ast.Project, ref ast.DeclRef) returns String
+	var ms = ast.ModuleState.ofProject()
+	let declared = ast.declType(p, ms: ms, ref: ref)
+	if not declared.isSome() then panic("driver: a foreign type of a program that is linked has no type")
+	return ir.foreignTypeKey(p, ms: ms, t: declared.unwrap())
+end 'foreignKeyOf'
+
+// linksProgram is whether a compile for goal links its program.
+function linksProgram(goal Goal) returns bool
+	return match goal 'goal'
+		executable or
+		image gives true
+		declared or
+		checked or
+		instances or
+		linted or
+		lowered or
+		units gives false
+	end 'goal'
+end 'linksProgram'

@@ -2618,13 +2618,16 @@ end 'modulesMarked'
 // homes while it runs, and the code of each module, which it knows, but a restored module's: its emit links the unit the
 // cache holds, made, verified and held so with its code, which the cache keeps the leaves of alone. It gives the text of the IR when the options keep it
 // (keepsIrText), and nothing otherwise. The reports of every function (freshReports) write the runtime's too, where its compile made
-// them. reached is what the order decided.
-function holdProgram(c Compile, p ast.Project, known Known, reached ReachedModules, failedBefore bool, mutates errs diag.ErrorList) returns String
+// them. reached is what the order decided. statics is set to what the compile read of the static libraries that the program names,
+// whose errors stand beside the check's.
+function holdProgram(c Compile, p ast.Project, known Known, reached ReachedModules, failedBefore bool, mutates statics StaticLibraries, mutates errs diag.ErrorList) returns String
 	let mark = errs.count()
 	if not failedBefore then checkRuntimeFunctions(p, compiled: remadeModules(c, known: known), system: c.options.target.system, errs: errs)
 	let refused = failedBefore or errs.count() > mark
 	judgeLint(c, p: p, known: known, reached: reached, earlier: c.ready.effects, refused: refused, errs: errs)
-	if endsAtProgram(c.goal) or refused then return ""
+	let judged = errs.count()
+	statics = staticLibrariesOf(c, p: p, reached: reached, errs: errs)
+	if endsAtProgram(c.goal) or refused or errs.count() > judged then return ""
 	let lowered = madeCode(known.products())
 	var irText = ""
 	if c.goal == Goal.executable and c.options.emitIr then writeIr(c, p: p, known: known, reached: reached, path: "{c.output}{irExtension}", names: c.options.irFunctions, errs: errs)
@@ -2738,7 +2741,7 @@ end 'debugStreamNamesOf'
 // name, and a source the debug info finds no longer as it was read, are errors of errs. It reads the project whole, which
 // holds the modules' homes. A compile that is done again (doneAgain) links nothing, and only the compile that is not writes
 // the executable, so one that then fails leaves the last one where it was.
-function linkUnits(c Compile, mutates p ast.Project, consumes units backend.UnitList, known Known, reached ReachedModules, sets delivered Option with ast.Delivery, mutates errs diag.ErrorList) returns backend.LinkFacts
+function linkUnits(c Compile, mutates p ast.Project, consumes units backend.UnitList, known Known, reached ReachedModules, mutates statics StaticLibraries, sets delivered Option with ast.Delivery, mutates errs diag.ErrorList) returns backend.LinkFacts
 	delivered = Option.none
 	if c.goal != Goal.executable then panic("driver: a compile whose goal is {c.goal} links no executable")
 	if doneAgain(known) then return backend.LinkFacts.none()
@@ -2748,11 +2751,8 @@ function linkUnits(c Compile, mutates p ast.Project, consumes units backend.Unit
 	end 'unnamed'
 	let delivery = c.options.deliveryTo(c.output)
 	let options = linkOptionsOf(c, p: p, units: units, known: known, reached: reached)
-	var parts = backend.ForeignParts.create(0)
-	if c.options.foreignParts.isSome() then parts = c.options.foreignParts.clone().unwrap()
-	let facts = backend.compileProgram(p, modules: units, ready: c.ready.units, entry: entryOf(known), options: options, delivery: delivery, version: c.options.productVersion, foreignParts: parts)
-	// Only a test gives a compile a part, and no diagnostic says why one cannot be placed.
-	if facts.refusedPart.isSome() then panic("driver: the part of {facts.refusedPart.clone().unwrap().owner} cannot be placed in the image")
+	let facts = backend.compileProgram(p, modules: units, ready: c.ready.units, entry: entryOf(known), options: options, delivery: delivery, version: c.options.productVersion, foreignParts: takenParts(c, statics: statics))
+	pushRefusedPart(errs, p: p, statics: statics, refused: facts.refusedPart)
 	delivered = Option.some(delivery)
 	pushLinkRefusals(errs, refused: facts.refused)
 	for path in facts.changedSources 'changed'
@@ -2760,6 +2760,14 @@ function linkUnits(c Compile, mutates p ast.Project, consumes units backend.Unit
 	end 'changed'
 	return facts
 end 'linkUnits'
+
+// takenParts are the parts that the program's static libraries make, which the link takes for its own, or a test's of the image.
+function takenParts(c Compile, mutates statics StaticLibraries) returns backend.ForeignParts
+	return match c.options.foreignParts 'given'
+		some(parts) gives parts.clone()
+		none gives exchange(statics.parts, value: backend.ForeignParts.create(0))
+	end 'given'
+end 'takenParts'
 
 // pushLinkRefusals reports what the link found that the runtime of the target cannot give the program (backend.Linked's refused).
 function pushLinkRefusals(mutates errs diag.ErrorList, refused ast.StringList)
@@ -2828,14 +2836,15 @@ end 'testOpensForeign'
 // linkImage links the modules' units with the ready ones in memory, as the machine model runs the program, beside the code that
 // each module's unit was made of (productOf), in module order, or none, with the errors in errs, of a program that the link refuses. A module that the build
 // cache restored has none, so the compile uses no cache.
-function linkImage(c Compile, mutates p ast.Project, consumes units backend.UnitList, known Known, reached ReachedModules, mutates errs diag.ErrorList) returns Option with ModelImage
+function linkImage(c Compile, mutates p ast.Project, consumes units backend.UnitList, known Known, reached ReachedModules, mutates statics StaticLibraries, mutates errs diag.ErrorList) returns Option with ModelImage
 	if c.goal != Goal.image then panic("driver: a compile whose goal is {c.goal} links no image for the model")
 	if c.cache.enabled() then panic("driver: an image for the model is linked by a compile that uses the build cache, whose restored modules hold no code")
 	var options = linkOptionsOf(c, p: p, units: units, known: known, reached: reached)
 	options.forModel = true
-	let linked = backend.linkProgram(p, modules: units, ready: c.ready.units, entry: entryOf(known), options: options, mapsSymbols: false, describes: true)
+	let linked = backend.linkProgram(p, modules: units, ready: c.ready.units, entry: entryOf(known), options: options, mapsSymbols: false, describes: true, foreignParts: takenParts(c, statics: statics))
+	pushRefusedPart(errs, p: p, statics: statics, refused: linked.refusedPart)
 	pushLinkRefusals(errs, refused: linked.refused)
-	if linked.refused.count() > 0 then return Option.none
+	if linked.refused.count() > 0 or linked.refusedPart.isSome() then return Option.none
 	var lowered as opt.LoweredLists
 	lowered = Array.create(0)
 	for m in 0 upto p.moduleCount() 'modules'

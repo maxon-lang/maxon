@@ -16,6 +16,9 @@ C never runs in the program's own process: the library runs in a **worker**, a s
 executable. This is a rule of the language, and nothing turns it off. Foreign types are for
 [x64-windows, x64-linux, arm64-linux and arm64-macos](#targets-of-a-foreign-type).
 
+A library is a dynamic library, which the worker loads, or, for x64-windows, a [static library](#static-libraries), which
+is linked into the program's executable. Both are used and isolated alike.
+
 ## Declaring a Foreign Type
 
 ```maxon
@@ -52,9 +55,12 @@ has no body and no `end`. The type may also hold what a `type` does: fields, typ
 A foreign type takes no `implements`, `where` or `is noncopyable`.
 
 The constant after `library` is a `String` literal, a constant that is one, or an array of them, with at least one name
-and none empty (**E3933**). The libraries of an array are loaded in order into the one worker, and a function is taken
-from the first of them that has it. On Linux and macOS a library also has the functions of the libraries that it needs.
-A library's file has another name on each system, so a program for more than one chooses the name under `#if`, as above.
+and none empty (**E3933**). A name that ends in `.lib` or `.a`, whatever the case of its letters, is a
+[static library](#static-libraries), and any other name is a dynamic one. The dynamic libraries of an array are loaded in
+order into the one worker. A function is taken from a static library of the array where one has it, wherever it stands,
+and else from the first dynamic library that has it. On Linux and macOS a library also has the functions of the libraries
+that it needs. A library's file has another name on each system, so a program for more than one chooses the name under
+`#if`, as above.
 
 The compiler cannot check a declaration against the C code. A `foreign function` that differs from the C function it
 names gives wrong values or crashes the worker.
@@ -1217,8 +1223,8 @@ never started again: the value still has to be closed, and `open` makes another.
 | `ForeignOpenError` | When |
 |--------------------|------|
 | `libraryNotFound(name, reason)` | a library of the type could not be loaded; `name` is as the program wrote it, and `reason` is the loader's own text on Linux and macOS and the system's error code on Windows |
-| `symbolNotFound(name)` | no library of the type has a function of this name |
-| `workerNotStarted(reason)` | the worker could not be started, or it died while it loaded a library or looked up a function |
+| `symbolNotFound(name)` | no library of the type has a function of this name, or, where a static library of the type uses the name, neither one of the type's dynamic libraries nor Windows has it |
+| `workerNotStarted(reason)` | the worker could not be started, it died while it loaded a library, looked up a function or started the static libraries of the type, or Windows refused it their memory |
 
 A failed `open` gives no value, so there is nothing to close.
 
@@ -1472,10 +1478,11 @@ end 'main'
 
 ## How a Library Is Found
 
-The worker gives each name to the system's loader, so a library is found as any program of the system finds one, save that
-on macOS the worker looks in the program's directory itself. The current directory and the environment are those that the
-program has at `open`, a `PATH`, an `LD_LIBRARY_PATH` or a `DYLD_LIBRARY_PATH` that the program has changed among them. A
-later change does not reach the worker.
+The worker gives the name of each dynamic library to the system's loader, so a library is found as any program of the
+system finds one, save that on macOS the worker looks in the program's directory itself. The current directory and the
+environment are those that the program has at `open`, a `PATH`, an `LD_LIBRARY_PATH` or a `DYLD_LIBRARY_PATH` that the
+program has changed among them. A later change does not reach the worker. A [static library](#static-libraries) is not
+looked for so: the build reads its file.
 
 **On Windows** the loader is `LoadLibraryExW`, with no flags, so a library is found as `LoadLibraryW` finds it. Windows
 looks in the program's directory, the system directories, the Windows directory, the current directory and the
@@ -1552,6 +1559,114 @@ its worker takes no `DYLD_` variable and no relative path, so it searches no cur
 	end 'Sqlite'
 #endif
 ```
+
+## Static Libraries
+
+A library's name that ends in `.lib` or `.a` is a static library: an archive of COFF objects for x64, as `lib` and
+`llvm-lib` make one of the objects of `cl`, `clang-cl` and `ml64`. The build reads it and links what the program needs of
+it into the program's executable, so that nothing more is shipped. No C compiler and no other linker is needed. Static
+libraries are for x64-windows programs, which every host can build; for another target such a name is **E3931**. It is
+the way to ship C of your own, as the C that makes [many small calls](#many-small-calls-made-one).
+
+An array may name several static libraries, and dynamic ones beside them, as `["glue.lib", "legacy.lib", "legacy.dll"]`.
+The static libraries of one type are linked as one: a member of one may use what another defines and what a DLL exports.
+
+**The file.** The name is a path from the directory of the source file that declares the type, also where a constant of
+another file gives it, or an absolute path, which begins with a drive as `C:/` does or names a share. A `\` parts names
+as `/` does. A path whose meaning rests on the working directory or the current drive, as `C:glue.lib` or `/glue.lib`, is
+**E3932**. No directory is searched for the file. A foreign type of a scriptlib package names a library inside its
+package. A file that is not there or cannot be read is **E3932**, which gives the full path. `build`, `check`, `lint` and
+the language server read the file and give the same errors, and
+[`maxon safeffi check`](/docs/cli/#checking-foreign-declarations) looks the declared functions up in it. A build
+records the bytes that it read: a library that changed links the program again, compiling no Maxon module.
+
+**What is linked.** A member of a library is taken when it defines a name that is wanted: a declared function, or a name
+that a member already taken uses or asks for by `#pragma comment(linker, "/include:...")`. Of a member that is taken, a
+function that nothing refers to is left out where the compiler gave it a section of its own, as `cl /O2` does. A name that
+only code which is left out uses is not looked for. Where two static libraries of an array define a name, the first of
+them gives it. The libraries of a foreign type that no code opens are linked into the executable too.
+
+**What the C code gets.** A name that the code uses is looked for in this order:
+
+1. what the C support library that comes with the compiler defines itself: the security cookie and the checks of `/GS`,
+   `atexit`, `at_quick_exit` and `_onexit`, the pointers that `/guard:cf` and `/guard:xfg` call through (they pass each call on: the worker
+   has no table of guarded calls), and clang's helpers for 128-bit integers and `_Complex` numbers;
+2. the static libraries of the type, in their order;
+3. what the C support library has as another name of something: `__chkstk`, `_fltused`, and the old names of Microsoft's
+   `oldnames.lib` whose function `ucrtbase.dll` has with an underscore, as `strdup`, `stricmp`, `access` or `fileno`;
+4. what `ucrtbase.dll`, `kernel32.dll` and `ntdll.dll` export, by a list of their names that ships with the compiler: the C
+   standard library, and the functions of Windows that these have;
+5. the dynamic libraries that the type names, which are asked when the program opens the type: a name that none of them
+   has fails `open` with `symbolNotFound`.
+
+So the program has one of each of the first: a member of a library of the type that is taken and defines one of them too is
+**E3915**, and a library of a C runtime that is named beside your C, as `msvcrt.lib`, gives no `atexit` of its own. Of the
+others, a library's own comes first.
+
+So a library compiled with `/MD` and one compiled with `/MT` work alike: the functions of the C runtime are the system's.
+Any other library that the code needs, as `user32.dll`, is named in the array. A library that an object asks a linker for,
+as by `#pragma comment(lib, "user32")`, is not looked for; the error for a name that is missing quotes what is asked for. A
+variable of a DLL is declared `__declspec(dllimport)`, as the DLL's header declares it. A function of the three DLLs that
+the user's Windows lacks fails `open` with `symbolNotFound`.
+
+**Switches that add names.** Some switches of a C compiler put calls in the code to routines of its own runtime, which no
+DLL exports and the compiler does not supply. The build fails with **E3914**, and for a directive with **E3913**, and the
+error says what to compile without:
+
+| Compiled with | Names | What to do |
+|---------------|-------|------------|
+| `cl /O2`, where a loop of calls such as `ceil`, or with `/fp:fast` of `sin`, works on several numbers at once | `__vdecl_*`, `__libm_*` | compile with `/Oi-` after `/O2` |
+| `/RTC1`, `/RTCs`, `/RTCc` | `_RTC_*` | compile without them |
+| `/MDd` or `/MTd`, where the code reports through `<crtdbg.h>`, as C++'s containers do | `_CrtDbgReport*` | compile without `/MDd`, `/MTd` and `/D_DEBUG` |
+| `/fsanitize=address` | `__asan_*`, and the directive `/InferAsanLibs` | compile without it |
+| `-fsanitize=undefined` | `__ubsan_*` | compile without it |
+| `/fsanitize=fuzzer` | `__sanitizer_cov_*` | compile without it |
+| `--coverage` | `llvm_gcov_*`, `llvm_gcda_*` | compile without it |
+| `-finstrument-functions` | `__cyg_profile_func_*` | compile without it |
+| `/Gh`, `/GH` | `_penter`, `_pexit` | compile without them |
+| `cl /openmp` | `_vcomp_*` | compile without it, or name `vcomp140.dll` in the array too |
+| `/openmp:llvm`, or clang's `/openmp` | `__kmpc_*` | compile without it |
+
+A library of Visual Studio's Debug configuration links once its *Basic Runtime Checks* are at their default, which is no
+`/RTC1`: `/ZI`, `/JMC`, `/sdl` and `/MDd` need no change in C that reports nothing through `<crtdbg.h>`.
+
+**What is refused.** Each error names the library, the member where there is one, and what to do. Only a member that is
+taken is judged.
+
+| Refused | Code |
+|---------|------|
+| a static library for a target other than x64-windows | **E3931** |
+| a file that cannot be read, or that lies outside its scriptlib package; a name that rests on the working directory or the current drive | **E3932** |
+| a file that is no static library: not an archive, a thin archive, a damaged one, or an import library, where the DLL is what to name | **E3912** |
+| a member compiled with `/GL`, `-flto` or `/clr`, or for another processor | **E3913** |
+| a member with thread-local variables (`thread_local`, `__declspec(thread)`) | **E3913** |
+| a member with code that may be written to, or with an address that an image which moves cannot hold, as a 32-bit one | **E3913** |
+| a member with a section of functions to run as the program ends (`.CRT$XT*`): register them with `atexit` | **E3913** |
+| a member that uses a variable of a DLL of Windows without `__declspec(dllimport)` | **E3913** |
+| a member with anything else that the link does not know, as a relocation or a directive | **E3913** |
+| a name that nothing defines, where the type names no dynamic library, a declared function among them; a declared name that is a variable. The functions of a library for x86 are among them, since its names are others, and the error says which processor it is for | **E3914** |
+| a name that two of the members that are taken define | **E3915** |
+
+A static library is for C. C++ works in it only as far as it needs nothing of C++'s own runtime, which is not supplied:
+`new`, `delete`, `throw`, a virtual destructor and, unless its file is compiled with `/GR-`, a class with virtual functions
+use names that neither the DLLs nor the C support library has (**E3914**). A local `static` with a constructor uses
+thread-local storage (**E3913**) unless the file is compiled with `/Zc:threadSafeInit-`. A missing function that a library
+defines as a C++ function is said to be one: declare it `extern "C"`. Other C++ goes in a dynamic library.
+
+**Isolation.** A static library is as isolated as a dynamic one. Its code and data are sections of the executable without any
+access, which the program and every worker close as they start, before anything else of theirs runs: the program cannot read,
+write or run them, so a jump into them faults. Where Windows refuses to close them, the process ends and says so. Only the
+worker of the type opens them. It fills in the addresses and the names, makes the code executable and never writable and the
+constants read-only, and runs the initializers. So none of the C runs in the program's process. Where the program's process
+may run no code but that of its files (`ProhibitDynamicCode`), Windows refuses the worker the code, and `open` fails with
+`workerNotStarted`, which says so.
+
+**Initializers and ends.** The initializers that the library has for C's start (`.CRT$XI*`, then `.CRT$XC*`, as
+`#pragma section` writes them) run in the worker before `open` returns. One of `.CRT$XI*` that returns other than 0 ends
+the worker, and `open` fails with `workerNotStarted`. What the C registers with `atexit` runs at `close`.
+
+C's `__try`, and `setjmp` with `longjmp`, work inside the library. A stack that C asks for itself, as with
+`CaptureStackBackTrace`, ends after one frame.
 
 ## What Is Isolated
 
@@ -1677,7 +1792,7 @@ EXPORT int device_close(void) { return close(); }
 ```
 
 A foreign type declares a name once, as any type does. Of two libraries of one type that have a function of the same name,
-the first in the array is called.
+the first in the array is called, save that a [static library](#static-libraries) comes before every dynamic one.
 
 ## What Does Not Cross
 
@@ -1714,8 +1829,7 @@ Also refused:
 - an argument for `mutates` or `sets` that is a part of the foreign value itself, which the call already changes, a function
   that lies in a field of it, and a closure that captures it (**E3186**);
 - `consumes` on a foreign pointer that is only borrowed (**E3900**), a foreign pointer left over (**E3919**), and its
-  `clone()` (**E3918**);
-- a static library, a name that ends in `.lib` or `.a` (**E3931**).
+  `clone()` (**E3918**).
 
 A variadic function, as `printf`, is not refused: nothing in a declaration tells one. Do not declare one, and wrap it in a
 C function of your own. On macOS such a function does not even find its variadic arguments, which Apple passes on the
@@ -1727,6 +1841,11 @@ A foreign type is for x64-windows, x64-linux, arm64-linux and arm64-macos. Decla
 target is **E3104**, so a program that is built for more targets declares it, and uses it, inside
 `#if os(Windows) or os(Linux) or os(macOS)`. A [`foreign pointer`](#foreign-pointers) and `ForeignPointer` may be named
 on every target. `maxon interp` runs no C: a program it runs stops at `open`.
+
+| Target | Dynamic libraries | [Static libraries](#static-libraries) |
+|--------|-------------------|------------------------------------|
+| x64-windows | yes | yes |
+| x64-linux, arm64-linux, arm64-macos | yes | not yet (**E3931**) |
 
 On Linux a program is one executable with no C library in it, which the kernel starts as a static one. Only its worker has
 a C library: the worker is the same file, started by the loader of the system's C library. `open` fails with
@@ -1800,6 +1919,58 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
+
+For x64-windows the user's library can be a [static one](#static-libraries), which is linked into the program: no DLL of
+its own is written or shipped, and the C needs no `__declspec(dllexport)`. Here is a whole one, whose C reads a file of
+prices and adds them up:
+
+```c
+/* prices.c: the program's own C, which makes the many small calls */
+#include <stdio.h>
+
+double total_of_file(const char *path) {
+	double sum = 0, price;
+	FILE *file;
+	if (fopen_s(&file, path, "r") != 0) return -1;
+	while (fscanf_s(file, "%lf", &price) == 1) sum += price;
+	fclose(file);
+	return sum;
+}
+```
+
+Compile it and put the object into a library, in a developer prompt of Visual Studio, with `cl`:
+
+```powershell
+cl /c /O2 prices.c
+lib /OUT:prices.lib prices.obj
+```
+
+or with `clang-cl`:
+
+```powershell
+clang-cl /c /O2 prices.c
+llvm-lib /OUT:prices.lib prices.obj
+```
+
+With `prices.lib` beside the program's source file, the program declares `let pricesLibrary = "prices.lib"`, the
+library's path from the directory of that file, and then:
+
+```maxon fragment
+foreign type Prices has library pricesLibrary
+	foreign function total_of_file(path String) returns CDouble
+end 'Prices'
+
+function main() returns ExitCode
+	var prices = try Prices.open() otherwise return 1
+	let total = try prices.total_of_file("prices.dat") otherwise 0.0
+	print("{total}\n")
+	prices.close()
+	return 0
+end 'main'
+```
+
+A legacy library that is itself a static one stands beside the user's in the array, as
+`["prices_all.lib", "legacy_prices.lib"]`, with the DLLs that the two need after them.
 
 ## Testing Code That Uses a Library
 

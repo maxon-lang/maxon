@@ -1,0 +1,189 @@
+// A static library is linked into the program and its functions run in the worker of its type: those that cl makes for a C runtime in a DLL and
+// for one in the program, those of clang, and those of an assembler with each way to write an address. What a compiler takes for granted
+// works: a frame of 20 KB, a checked buffer, a fault that the code itself takes, a division of 128 bits and what runs before the first call.
+// with: foreigners
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// native-only: foreignLibrary
+//> first 205
+//> cl /MD: sorted 205, switched 64 345 69, by a table 21 -7, a large frame 32, a fault taken -1, a checked buffer 78, a text past its buffer crashed(3221226505)
+//> first 205
+//> cl /MT: sorted 205, switched 64 345 69, by a table 21 -7, a large frame 32, a fault taken -1, a checked buffer 78, a text past its buffer crashed(3221226505)
+//> clang: 2^64 / 3 is 6148914691236517205, counted 2 3 from a start that had run
+//> gcc's constructors in their order: 1123
+//> each kind of a relocation: stored 1, an address and its distance from the image: true, a section and a place in it: true
+//> the kinds that no assembler writes: true
+//> each choice between copies: 1 2 3 4 5 6 7, a name that nothing defines is null: true
+
+// A text longer than the buffer of 64 bytes that the library copies it to.
+let longText = "0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789"
+
+typealias Word = bits(64)
+
+typealias Shift = int(0 to 63)
+
+// GlueCalls is what the libraries of cl have.
+interface GlueCalls
+	function glue_sort(mutates self, n CInt) returns CInt throws ForeignError
+	function glue_switch(mutates self, k CInt, x CInt) returns CInt throws ForeignError
+	function glue_table(mutates self, i CInt, x CInt) returns CInt throws ForeignError
+	function glue_frame(mutates self, x CInt) returns CInt throws ForeignError
+	function glue_guarded(mutates self, address CSize) returns CInt throws ForeignError
+	function glue_cookie(mutates self, text String) returns CInt throws ForeignError
+end 'GlueCalls'
+
+foreign type GlueOfDll has library "../support/objects/static/glue_md.lib"
+	foreign function glue_sort(n CInt) returns CInt
+	foreign function glue_switch(k CInt, x CInt) returns CInt
+	foreign function glue_table(i CInt, x CInt) returns CInt
+	foreign function glue_frame(x CInt) returns CInt
+	foreign function glue_guarded(address CSize) returns CInt
+	foreign function glue_cookie(text String) returns CInt
+end 'GlueOfDll'
+
+extension GlueOfDll implements GlueCalls
+end 'GlueOfDll'
+
+foreign type GlueWithin has library "../support/objects/static/glue_mt.lib"
+	foreign function glue_sort(n CInt) returns CInt
+	foreign function glue_switch(k CInt, x CInt) returns CInt
+	foreign function glue_table(i CInt, x CInt) returns CInt
+	foreign function glue_frame(x CInt) returns CInt
+	foreign function glue_guarded(address CSize) returns CInt
+	foreign function glue_cookie(text String) returns CInt
+end 'GlueWithin'
+
+extension GlueWithin implements GlueCalls
+end 'GlueWithin'
+
+foreign type OfClang has library "../support/objects/static/glue_clang.lib"
+	foreign function clang_divide(high CUint64, low CUint64, by CUint64) returns CUint64
+	foreign function clang_bump(i CInt) returns CInt
+end 'OfClang'
+
+foreign type OfGcc has library "../support/objects/static/gnu_order.lib"
+	foreign function gnu_order(text String) returns CInt
+end 'OfGcc'
+
+foreign type Relocated has library "../support/objects/static/hand_rel.lib"
+	foreign function rel_user() returns ForeignPointer
+end 'Relocated'
+
+foreign type Patched has library "../support/objects/static/hand_rel35.lib"
+	foreign function rel35_user() returns CSize
+end 'Patched'
+
+foreign type Selected has library "../support/objects/static/picks.lib"
+	foreign function pick_own() returns CInt
+	foreign function pick_any() returns CInt
+	foreign function pick_size() returns CInt
+	foreign function pick_exact() returns CInt
+	foreign function pick_largest() returns CInt
+	foreign function pick_associated() returns CInt
+	foreign function pick_past_the_first_size() returns CInt
+	foreign function pick_missing_is_null() returns CInt
+end 'Selected'
+
+function glueText(mutates glue Glue) uses Glue returns String throws ForeignError where Glue implements GlueCalls
+	let sorted = try glue.glue_sort(5)
+	let switched = "{try glue.glue_switch(0, x: 2)} {try glue.glue_switch(4, x: 2)} {try glue.glue_switch(6, x: 2)}"
+	let tabled = "{try glue.glue_table(1, x: 7)} {try glue.glue_table(2, x: 7)}"
+	return "sorted {sorted}, switched {switched}, by a table {tabled}, a large frame {try glue.glue_frame(24096)}, a fault taken {try glue.glue_guarded(0)}, a checked buffer {try glue.glue_cookie("Maxon")}"
+end 'glueText'
+
+// overflowed says how a text longer than the buffer that the library copies it to ends the worker.
+function overflowed(mutates glue Glue) uses Glue returns String where Glue implements GlueCalls
+	let letter = try glue.glue_cookie(longText) otherwise (e) 'failed'
+		return callText(e)
+	end 'failed'
+	return "{letter}"
+end 'overflowed'
+
+// wordAt is the little-endian number of four bytes from a place.
+function wordAt(bytes ByteArray, at Count) returns Word
+	var word = 0 as Word
+	for i in 0 upto 4 'bytes'
+		let byte = try bytes.get(try at + i otherwise panic("a place past every byte")) otherwise panic("the bytes end")
+		word = word or (byte as Word) shl (i * 8 as Shift)
+	end 'bytes'
+	return word
+end 'wordAt'
+
+// relocatedText reads the data of the library: a word that code stored by each width, the address of a function, its place in the image and its
+// place in its section.
+function relocatedText(mutates library Relocated) returns String throws ForeignError
+	let cell = try library.rel_user()
+	let bytes = try library.readMemory(cell, count: 20)
+	let address = wordAt(bytes, at: 4) or wordAt(bytes, at: 8) shl 32
+	let base = address - wordAt(bytes, at: 12)
+	let section = address - wordAt(bytes, at: 16)
+	return "stored {wordAt(bytes, at: 0)}, an address and its distance from the image: {(base and 0xFFFF) == 0}, a section and a place in it: {(section and 0xFFF) == 0 and section != base}"
+end 'relocatedText'
+
+function selectedText(mutates library Selected) returns String throws ForeignError
+	let copies = "{try library.pick_own()} {try library.pick_any()} {try library.pick_size()} {try library.pick_exact()} {try library.pick_largest()} {try library.pick_associated()} {try library.pick_past_the_first_size()}"
+	return "{copies}, a name that nothing defines is null: {try library.pick_missing_is_null() == 1}"
+end 'selectedText'
+
+function main() returns ExitCode
+	var dynamic = try GlueOfDll.open() otherwise (e) 'refused'
+		panic("{openText(e)}")
+	end 'refused'
+	let first = try glueText(dynamic) otherwise (e) 'failed'
+		panic("{callText(e)}")
+	end 'failed'
+	dynamic.close()
+	// A worker of its own, since what C has not written yet is lost with one that crashes.
+	var dynamicEnding = try GlueOfDll.open() otherwise (e) 'refused'
+		panic("{openText(e)}")
+	end 'refused'
+	let dynamicEnd = overflowed(dynamicEnding)
+	dynamicEnding.close()
+	print("cl /MD: {first}, a text past its buffer {dynamicEnd}\n")
+	var within = try GlueWithin.open() otherwise (e) 'refused'
+		panic("{openText(e)}")
+	end 'refused'
+	let second = try glueText(within) otherwise (e) 'failed'
+		panic("{callText(e)}")
+	end 'failed'
+	within.close()
+	// A worker of its own, since what C has not written yet is lost with one that crashes.
+	var withinEnding = try GlueWithin.open() otherwise (e) 'refused'
+		panic("{openText(e)}")
+	end 'refused'
+	let withinEnd = overflowed(withinEnding)
+	withinEnding.close()
+	print("cl /MT: {second}, a text past its buffer {withinEnd}\n")
+	var clang = try OfClang.open() otherwise (e) 'refused'
+		panic("{openText(e)}")
+	end 'refused'
+	print("clang: 2^64 / 3 is {try clang.clang_divide(1, low: 0, by: 3) otherwise 0}, counted {try clang.clang_bump(5) otherwise 0} {try clang.clang_bump(5) otherwise 0} from a start that had run\n")
+	clang.close()
+	var gcc = try OfGcc.open() otherwise (e) 'refused'
+		panic("{openText(e)}")
+	end 'refused'
+	print("gcc's constructors in their order: {try gcc.gnu_order("1000") otherwise 0}\n")
+	gcc.close()
+	var relocated = try Relocated.open() otherwise (e) 'refused'
+		panic("{openText(e)}")
+	end 'refused'
+	let third = try relocatedText(relocated) otherwise (e) 'failed'
+		panic("{callText(e)}")
+	end 'failed'
+	print("each kind of a relocation: {third}\n")
+	relocated.close()
+	var patched = try Patched.open() otherwise (e) 'refused'
+		panic("{openText(e)}")
+	end 'refused'
+	// The instruction ends three bytes before the place that its relocation counts from, and the word that it names is aligned.
+	print("the kinds that no assembler writes: {((try patched.rel35_user() otherwise 0) as Word + 3 and 15) == 0}\n")
+	patched.close()
+	var selected = try Selected.open() otherwise (e) 'refused'
+		panic("{openText(e)}")
+	end 'refused'
+	let chosen = try selectedText(selected) otherwise (e) 'failed'
+		panic("{callText(e)}")
+	end 'failed'
+	print("each choice between copies: {chosen}\n")
+	selected.close()
+	return 0
+end 'main'

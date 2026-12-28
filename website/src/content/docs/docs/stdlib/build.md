@@ -95,7 +95,7 @@ end 'app'
 |-------|------|-------------|
 | `name` | `String` | The name of the foreign type. |
 | `header` | `String` | The C header that declares the functions. It is a path, and is not searched for in `includes`. |
-| `library` | `String` | The library's file, which decides what is declared and gives the name that `has library` takes: a DLL, an import library, an ELF shared object or a Mach-O dynamic library or `.tbd`. A static library is refused. |
+| `library` | `String` | The library's file, which decides what is declared and gives the name that `has library` takes: a DLL, an import library, an ELF shared object or a Mach-O dynamic library or `.tbd`, or, for `x64-windows` alone, a static library, which `has library` takes by its path from the directory of `output`. |
 | `output` | `String` | The `.maxon` file of the declarations. |
 | `only` | `StringArray` | Patterns of C names, where `*` is any run of characters: only the functions that one gives are declared, and of the constants of the headers that `header` includes [only those asked for](/docs/cli/#what-only-asks-for). Empty for every function and constant that can be written. |
 | `includes` | `StringArray` | Directories to search for the headers that `header` includes. |

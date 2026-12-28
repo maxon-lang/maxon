@@ -1,0 +1,57 @@
+// A foreign type that names a static library is laid and linked whatever shape its program has.
+
+#if os(Windows) and arch(x64)
+	let TaggedCaller = "type Tag\n\texport var n as Count\n\n\tstatic function create() returns Self\n\t\treturn Self\{n: 1\}\n\tend 'create'\nend 'Tag'\n\ntypealias Count = int(0 to 1000)\n\nforeign type Glue uses Label has library \"../../libs/glue.lib\"\n\texport var label as Label\n\tforeign function glue_sort(n CInt) returns CInt\nend 'Glue'\n\ntypealias TaggedGlue = Glue with Tag\n\nexport function sum() returns String\n\tvar glue = try TaggedGlue.open(Tag.create()) otherwise panic(\"the library does not open\")\n\tlet made = try glue.glue_sort(3) otherwise panic(\"glue_sort failed\")\n\tglue.close()\n\treturn \"\{made\}\"\nend 'sum'\n"
+
+	let StaticTest = "test 'the static library is in the program of tests'\n\tExpect.isTrue(sum().byteLength() > 0)\nend 'the static library is in the program of tests'\n"
+
+	// Two digits, of which the swapped file holds another than the library has.
+	let Digit = 55 as Byte
+
+	let OtherDigit = 56 as Byte
+
+	// The byte at which the first member of an archive states the time it was made, which no linker reads.
+	let ArchiveDateByte = 24
+
+	function ranProgram(build ForeignBuild, what String) returns String throws TestFailure
+		let ran = harness.spawnIn(Executable.path(build.executable()), arguments: StringArray.create(0), staged: build.staged.tree, what: what, environment: build.staged.environmentWith(EnvMap.create()))
+		try Expect.isTrue(ran.succeeded(), message: "{what} {ran.status.description()}:\n{ran.stdout}{ran.stderr}")
+		return harness.withoutCarriageReturns(ran.stdout)
+	end 'ranProgram'
+
+	test 'a generic foreign type calls a static library, and the tests of its module do'
+		let build = ForeignBuild.stagedIn("static-generic", project: NoForeignProject, more: [harness.TreeFile.make(ForeignCallerName, content: TaggedCaller), harness.TreeFile.make("libs/README", content: "The library's directory.\n")])
+		placeStaticLibrary(build, fixture: WholeLibrary)
+		_ = try build.built("the build of a generic foreign type")
+		_ = try ranProgram(build, what: "the program of a generic foreign type")
+		build.write("src/clib/Sum.maxtest", content: StaticTest)
+		_ = try build.tested("the tests of a module with a static library")
+		build.discard()
+	end 'a generic foreign type calls a static library, and the tests of its module do'
+
+	test 'two types of one name in two modules each link their own static library'
+		let main = "function main() returns ExitCode\n\tprint(\"\{clib.sum()\} \{other.sum()\}\\n\")\n\treturn 0\nend 'main'\n"
+		let build = ForeignBuild.stagedIn("static-two-modules", project: NoForeignProject, more: [harness.TreeFile.make(ForeignCallerName, content: staticCaller(StaticLibraryClause)), harness.TreeFile.make("src/other/Other.maxon", content: staticCaller("\"../../libs/other.lib\"")), harness.TreeFile.make(ForeignMainName, content: main), harness.TreeFile.make("libs/README", content: "The libraries' directory.\n")])
+		placeStaticLibrary(build, fixture: WholeLibrary)
+		harness.writeStagedBytes(build.path("libs/other.lib"), content: checkedLibraryBytes("static/{OtherWholeLibrary}"))
+		_ = try build.built("the build of two modules")
+		let printed = try ranProgram(build, what: "the program of two modules")
+		try Expect.equal(printed.split("first ").count(), expected: 3, message: "each module's C prints once:\n{printed}")
+		build.discard()
+	end 'two types of one name in two modules each link their own static library'
+
+	test 'a static library swapped for one of the same size and time is linked again'
+		let build = staticLibraryBuild("swapped", fixture: WholeLibrary)
+		let library = build.path(StaticLibraryFile)
+		_ = try build.built("the first build")
+		let made = try File.info(library) otherwise panic("{library.path} cannot be read")
+		var bytes = checkedLibraryBytes("static/{WholeLibrary}")
+		let date = try bytes.get(ArchiveDateByte) otherwise panic("the library is shorter than its first header")
+		try bytes.set(ArchiveDateByte, value: OtherDigit if date == Digit else Digit) otherwise panic("the library is shorter than its first header")
+		harness.writeStagedBytes(library, content: bytes)
+		harness.setFileTimes(library, to: made.modifiedTime.clone())
+		let again = try build.built("a build after the library was swapped")
+		try Expect.contains(again, needle: "{ReasonAttribute}sourceChanged{pathDetail(library)}\n")
+		build.discard()
+	end 'a static library swapped for one of the same size and time is linked again'
+#endif

@@ -45,12 +45,23 @@ export type ObjectArchive
 		return member.name.clone()
 	end 'memberName'
 
-	// definerOf is the member that a name is taken from.
-	function definerOf(name String) returns Option with Count
+	// definerOf is the member that a name is taken from, and with outright none where the archive has the name only as another
+	// name of something.
+	function definerOf(name String, outright bool = false) returns Option with Count
 		var found as Count
 		if not definers.find(name, slot: found) then return Option.none
+		if outright and definers.valueAt(found).rank == DefinitionRank.weakAlias then return Option.none
 		return Option.some(definers.valueAt(found).member)
 	end 'definerOf'
+
+	// addDefinedNames adds to names what a member whose own names are read defines. Another member's may be no names of C for
+	// x64.
+	function addDefinedNames(mutates names ast.StringList)
+		for slot in definers.inTableOrder() 'definers'
+			var found as Count
+			if not unread.find(definers.valueAt(slot).member, slot: found) then names.push(definers.keyAt(slot).clone())
+		end 'definers'
+	end 'addDefinedNames'
 
 	// whyUnread is why a member's own names are not read, none where they are. Such a member defines what the symbol map says,
 	// so without a map nothing leads to it: a name that no member defines may be one of theirs.
@@ -212,6 +223,8 @@ function definedNamesOf(file ByteArray, image target.FileSpan, mutates budget Na
 		object(found) then header = found.clone()
 		unread(why) then return MemberNames.unread(why.clone())
 	end 'form'
+	// Names for another processor may be decorated as no C name for x64 is, so none of them is taken for one.
+	if not isLinkedMachine(header) then return MemberNames.unread(otherProcessorOf(header))
 	let sections = try coffSectionsOf(file, image: image, header: header)
 	let ofLinkTime = try isForLinkTime(file, image: image, header: header, sections: sections)
 	if ofLinkTime then return MemberNames.unread(MemberRefusal.linkTimeCode(LinkTimeCompiler.gcc))

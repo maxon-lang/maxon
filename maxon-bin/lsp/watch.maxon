@@ -1,0 +1,118 @@
+// What the client is asked to watch: the relay its compiler's slot, and a session the static libraries that its checks read,
+// which no editor says a word of unasked.
+
+let MethodRegisterCapability = "client/registerCapability"
+
+let DidChangeWatchedFilesKey = "didChangeWatchedFiles"
+
+let DynamicRegistrationKey = "dynamicRegistration"
+
+let RelativePatternSupportKey = "relativePatternSupport"
+
+let RegistrationsKey = "registrations"
+
+let RegistrationIdKey = "id"
+
+let RegistrationMethodKey = "method"
+
+let RegisterOptionsKey = "registerOptions"
+
+let WatchersKey = "watchers"
+
+let GlobPatternKey = "globPattern"
+
+let BaseUriKey = "baseUri"
+
+let PatternKey = "pattern"
+
+let WatchKindKey = "kind"
+
+// The events of a watcher, as the protocol numbers them: a file made and changed, and one deleted too.
+let WatchCreateOrChange = 3 as JsonInt
+
+let WatchEveryChange = 7 as JsonInt
+
+let GlobMetacharacters = "[]\{\}*?"
+
+let GlobOpenByte = 91 as Byte
+
+let GlobCloseByte = 93 as Byte
+
+enum WatchSupport
+	unsupported
+	absolute
+	relative
+end 'WatchSupport'
+
+function watchSupportOf(doc JsonDoc) returns WatchSupport
+	let params = try doc.getChild(doc.root, key: ParamsKey) otherwise return WatchSupport.unsupported
+	let capabilities = try doc.getChild(params, key: CapabilitiesKey) otherwise return WatchSupport.unsupported
+	let workspace = try doc.getChild(capabilities, key: WorkspaceKey) otherwise return WatchSupport.unsupported
+	let watched = try doc.getChild(workspace, key: DidChangeWatchedFilesKey) otherwise return WatchSupport.unsupported
+	let dynamic = try doc.getBool(watched, key: DynamicRegistrationKey) otherwise false
+	if not dynamic then return WatchSupport.unsupported
+	let relative = try doc.getBool(watched, key: RelativePatternSupportKey) otherwise false
+	return WatchSupport.relative if relative else WatchSupport.absolute
+end 'watchSupportOf'
+
+// watchRequestText is the request, of the id requestId, that registers under registrationId a watcher of the one file at path.
+function watchRequestText(support WatchSupport, path FilePath, requestId String, registrationId String, events JsonInt) returns String
+	var doc = JsonDoc.create()
+	let pattern = globOf(support, doc: doc, path: path)
+	var watcher = jsonrpc.ObjectBuilder.create()
+	watcher.putNode(GlobPatternKey, node: pattern)
+	watcher.putNumber(doc, key: WatchKindKey, number: events)
+	let watcherNode = watcher.finish(doc)
+	let optionsNode = listedAlone(doc, key: WatchersKey, item: watcherNode)
+	var registration = jsonrpc.ObjectBuilder.create()
+	registration.putText(doc, key: RegistrationIdKey, text: registrationId)
+	registration.putText(doc, key: RegistrationMethodKey, text: MethodWatchedFilesChanged)
+	registration.putNode(RegisterOptionsKey, node: optionsNode)
+	let registrationNode = registration.finish(doc)
+	let paramsNode = listedAlone(doc, key: RegistrationsKey, item: registrationNode)
+	return jsonrpc.requestText(jsonrpc.RequestId.text(requestId.clone()), method: MethodRegisterCapability, doc: doc, params: paramsNode)
+end 'watchRequestText'
+
+function listedAlone(mutates doc JsonDoc, key String, item JsonNodeId) returns JsonNodeId
+	var items = JsonNodeIdArray.create(0)
+	items.push(item)
+	var object = jsonrpc.ObjectBuilder.create()
+	object.put(doc, key: key, node: JsonNode.arrayNode(items))
+	return object.finish(doc)
+end 'listedAlone'
+
+function globOf(support WatchSupport, mutates doc JsonDoc, path FilePath) returns JsonNodeId
+	match support 'support'
+		relative then return relativeGlobOf(doc, path: path)
+		absolute then return doc.add(jsonrpc.textNode(absoluteGlobOf(path)))
+		unsupported panic("lsp: a client that cannot register a watcher is sent no registration")
+	end 'support'
+end 'globOf'
+
+function relativeGlobOf(mutates doc JsonDoc, path FilePath) returns JsonNodeId
+	let directory = try path.parent() otherwise panic("lsp: a watched file has a parent directory")
+	var pattern = jsonrpc.ObjectBuilder.create()
+	pattern.putText(doc, key: BaseUriKey, text: fileUriOf(directory))
+	pattern.putText(doc, key: PatternKey, text: globEscaped(path.filename()))
+	return pattern.finish(doc)
+end 'relativeGlobOf'
+
+// absoluteGlobOf is the glob of the one file at path, which a glob pattern spells with `/` on every host.
+function absoluteGlobOf(path FilePath) returns String
+	return globEscaped(FilePath.toSlash(path.path))
+end 'absoluteGlobOf'
+
+function globEscaped(text String) returns String
+	let metacharacters = GlobMetacharacters.toByteArray()
+	var escaped = ByteArray.create(0)
+	for textByte in text.toByteArray() 'eachByte'
+		if metacharacters.contains(textByte) 'metacharacter'
+			escaped.push(GlobOpenByte)
+			escaped.push(textByte)
+			escaped.push(GlobCloseByte)
+			continue
+		end 'metacharacter'
+		escaped.push(textByte)
+	end 'eachByte'
+	return String.from(escaped)
+end 'globEscaped'

@@ -371,6 +371,8 @@ union ProgramPath
 	program
 	tests
 	inTier(held project.HeldTier)
+	// The system can name no file by it, nor any output that would be named after it.
+	unnameable
 end 'ProgramPath'
 
 // programPathOf is the one decision of what a path given to a command that takes a program names: a file of tests, which `test`
@@ -379,7 +381,7 @@ end 'ProgramPath'
 // load refuses.
 function programPathOf(path String, home ast.Home) returns ProgramPath
 	if ast.endsWithMaxtest(path) then return ProgramPath.tests
-	let named = try FilePath.from(path) otherwise return ProgramPath.program
+	let named = try FilePath.from(path) otherwise return ProgramPath.unnameable
 	if not File.exists(named) then return ProgramPath.program
 	return match consumes project.tierHolding(home, path: project.absolutePath(path)) 'tier'
 		some(held) gives ProgramPath.program if held.tier.isProgram() else ProgramPath.inTier(held)
@@ -394,6 +396,7 @@ function programPathRefusal(command String, path String, home ast.Home) returns 
 		program gives Option.none
 		tests gives Option.some("{command}: '{path}' is a file of tests, not a program: `{commandline.programName} {commandline.testCommandName} {path}` builds and runs its tests")
 		inTier(held) gives Option.some(tierRefusal(command, path: path, held: held))
+		unnameable gives Option.some("{command}: cannot read {path}: {ast.notAPathReason}")
 	end 'path'
 end 'programPathRefusal'
 
@@ -429,7 +432,8 @@ end 'PlacedPath'
 
 function placedPathOf(path String, options Options) returns PlacedPath
 	return match consumes programPathOf(path, home: options.home) 'path'
-		program gives programPlaced(path, options: options)
+		program or
+		unnameable gives programPlaced(path, options: options)
 		tests gives testsPlaced(path, options: options)
 		inTier(held) gives PlacedPath.found(ProgramPlace.make(held.dir, testsRoot: Option.none, settings: projectfile.Settings.undescribed()))
 	end 'path'

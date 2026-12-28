@@ -149,6 +149,22 @@ test 'hiddenInLibrary and nameUnnamedModules find hidden and unnamed library mod
 	made.ended()
 end 'hiddenInLibrary and nameUnnamedModules find hidden and unnamed library modules on SharedRuntime'
 
+test 'a type that the program alone holds is found, past the frozen library, by work that holds no slot'
+	var made = TestDirectory.make("shared-prefix", of: "program-shape")
+	let shared = prepareSharedPrefixRuntime(made, extraUnused: 0, verifies: false)
+	let options = sharedProgramOptions(shared, stagesInLibrary: false, verifies: false)
+	var errs = diag.ErrorList.create(0)
+	let start = startedOn(shared, options: options)
+	let source = "type Mine\n\texport var n as Count\n\n\tstatic function make() returns Mine\n\t\treturn Mine\{n: 1\}\n\tend 'make'\nend 'Mine'\n\ntypealias Mines = Array with Mine\n\nfunction takes(list Mines) returns Count\n\treturn list.count()\nend 'takes'\n\nfunction main() returns ExitCode\n\treturn 0 if takes([Mine.make()]) == 1 else 1\nend 'main'\n"
+	var (p, memory, compiled) = discoverSharedProgram(start, path: FilePath.joinedSpelling(made.path, name: "mine.maxon"), source: source, errs: errs)
+	_ = runStages(p, from: Stage.parse, memory: memory, compiled: compiled, goal: Goal.instances, makesProgram: false, output: "", options: options, ready: share(start.ready), errs: errs)
+	made.ended()
+	requireClean(errs, what: "sharedprefix program shape")
+	let takes = ast.functionNamed(p, ms: ast.ModuleState.ofProject(), module: p.moduleAt(start.first).id, name: "takes")
+	let listed = ast.funcEntry(ast.FuncSlot.none(), funcReads: p.funcs, f: takes).paramTypes.get(0)
+	Expect.contains(ast.typeName(ast.TypeSlot.none(), reads: p.types, t: listed), needle: "Mine")
+end 'a type that the program alone holds is found, past the frozen library, by work that holds no slot'
+
 test '4-counter work-invariance holds on SharedRuntime with 100 unused library modules'
 	var made = TestDirectory.make("shared-prefix", of: "work-invariance")
 	var madeGrown = TestDirectory.make("shared-prefix", of: "work-invariance-grown")

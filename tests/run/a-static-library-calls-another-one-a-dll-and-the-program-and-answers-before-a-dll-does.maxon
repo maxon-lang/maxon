@@ -1,0 +1,148 @@
+// The glue that a type names calls a second static library of the type and a function of its DLL. A function that both a static library and the
+// DLL have is the static library's, however the type orders them, and one that the DLL alone has is found there. C calls functions of the
+// program back, itself and out of the system's qsort, and one of those may call the library again. Such types work beside one of a DLL alone, each
+// with a worker of its own, and a fault in the call of a callback ends that worker and no other.
+// with: foreigners
+// with: dlls
+// with: library_search
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// native-only: foreignLibrary
+//> a thousand prices by the DLL's sum: 509500.0
+//> the static library's total before the DLL's: 12 12, the DLL's own: 9
+//> the DLL alone: 7
+//> squares of the program: 385, which called back into the library 10 times
+//> sorted by the program: 9 7 5 3 1
+//> a fault in a call that a callback makes: crashed(3221225477)
+//> the call around it: ended, then ended
+//> the others go on: 12 7
+//> left behind: 0
+
+let sumsName = "mx-sums.dll"
+
+foreign type Prices
+	has library ["../support/objects/static/prices_all.lib", "../support/objects/static/legacy_prices.lib", sumsName]
+
+	foreign function total_of_file(path String) returns CDouble
+end 'Prices'
+
+foreign type StaticFirst has library ["../support/objects/static/total_too.lib", sumsName]
+	foreign function total(a CInt, b CInt) returns CInt
+	foreign function total_of_every_row(a CInt) returns CInt
+end 'StaticFirst'
+
+foreign type DllFirst has library [sumsName, "../support/objects/static/total_too.lib"]
+	foreign function total(a CInt, b CInt) returns CInt
+end 'DllFirst'
+
+foreign type DllAlone has library sumsName
+	foreign function total(a CInt, b CInt) returns CInt
+end 'DllAlone'
+
+typealias CIntArray = Array with CInt
+
+type Cell
+	export let value as CInt
+end 'Cell'
+
+typealias OfNumber = function(mutates Opened, CInt) returns CInt
+
+typealias Compare = function(mutates Opened, Cell, Cell) returns CInt
+
+foreign type Opened has library "../support/objects/static/opened.lib"
+	export var calls as CInt
+	foreign function opened_sum(n CInt, of OfNumber) returns CInt
+	foreign function opened_sort(mutates values CIntArray, count CSize, by Compare)
+	foreign function opened_count() returns CInt
+	foreign function opened_write(what CInt)
+end 'Opened'
+
+// square counts the calls by the library's own counter.
+function square(mutates library Opened, n CInt) returns CInt
+	let count = try library.opened_count() otherwise 0
+	library.calls = count
+	return try n * n otherwise 0
+end 'square'
+
+function breaks(mutates library Opened, n CInt) returns CInt
+	if n == 3 'third'
+		try library.opened_write(0) otherwise (e) 'failed'
+			print("a fault in a call that a callback makes: {callText(e)}\n")
+		end 'failed'
+	end 'third'
+	return n
+end 'breaks'
+
+function descending(mutates library Opened, a Cell, b Cell) returns CInt
+	return 1 if a.value < b.value else -1
+end 'descending'
+
+// sumsDll exports total, which adds, and total_of_every_row, which gives its argument.
+function sumsDll() returns ByteArray
+	// lea eax, [rcx + rdx]; ret; mov eax, ecx; ret
+	let code = [0x8D, 0x04, 0x11, 0xC3, 0x89, 0xC8, 0xC3] as ByteArray
+	return dllExporting(code, exported: [DllExport.of("total", at: 0), DllExport.of("total_of_every_row", at: 4)])
+end 'sumsDll'
+
+function sums()
+	var prices = try Prices.open() otherwise (e) 'refused'
+		panic("{openText(e)}")
+	end 'refused'
+	print("a thousand prices by the DLL's sum: {try prices.total_of_file("prices.txt") otherwise 0.0}\n")
+	prices.close()
+end 'sums'
+
+function sorted(mutates library Opened) returns String
+	var values = [5, 1, 9, 3, 7] as CIntArray
+	try library.opened_sort(values, count: 5, by: descending) otherwise (e) 'failed'
+		return callText(e)
+	end 'failed'
+	var text = ""
+	for value in values 'values'
+		text = "{value}" if text.isEmpty() else "{text} {value}"
+	end 'values'
+	return text
+end 'sorted'
+
+function broken(mutates library Opened) returns String
+	let sum = try library.opened_sum(10, of: breaks) otherwise (e) 'failed'
+		return callText(e)
+	end 'failed'
+	return "{sum}"
+end 'broken'
+
+function counted(mutates library Opened) returns String
+	let count = try library.opened_count() otherwise (e) 'failed'
+		return callText(e)
+	end 'failed'
+	return "{count}"
+end 'counted'
+
+function main() returns ExitCode
+	let top = libraryPlaced(sumsName, image: sumsDll())
+	sums()
+	var first = try StaticFirst.open() otherwise (e) 'refused'
+		panic("{openText(e)}")
+	end 'refused'
+	var second = try DllFirst.open() otherwise (e) 'refused'
+		panic("{openText(e)}")
+	end 'refused'
+	print("the static library's total before the DLL's: {try first.total(3, b: 4) otherwise 0} {try second.total(3, b: 4) otherwise 0}, the DLL's own: {try first.total_of_every_row(9) otherwise 0}\n")
+	var alone = try DllAlone.open() otherwise (e) 'refused'
+		panic("{openText(e)}")
+	end 'refused'
+	print("the DLL alone: {try alone.total(3, b: 4) otherwise 0}\n")
+	var library = try Opened.open(0) otherwise (e) 'refused'
+		panic("{openText(e)}")
+	end 'refused'
+	let squares = try library.opened_sum(10, of: square) otherwise 0
+	print("squares of the program: {squares}, which called back into the library {library.calls} times\n")
+	print("sorted by the program: {sorted(library)}\n")
+	print("the call around it: {broken(library)}, then {counted(library)}\n")
+	library.close()
+	print("the others go on: {try first.total(3, b: 4) otherwise 0} {try alone.total(3, b: 4) otherwise 0}\n")
+	first.close()
+	second.close()
+	alone.close()
+	print("left behind: {Directory.removeTree(top).count()}\n")
+	return 0
+end 'main'

@@ -96,32 +96,6 @@ test 'a C++ function of the name is said to be one, in either mangling'
 	mustRead(microsoft, wanted: "{declaringFile}:2:2: total.dll has no 'scale'; it has a C++ function 'scale'; declare it extern \"C\" in the library\ntotal.dll ({checkedLibraries}/total.dll): 0 of 1 function found\n1 missing\n")
 end
 
-test 'a C++ symbol gives the name of the function that it names, and of data none'
-	for symbol in ["_Z5totalii", "_ZN4rows5totalEii", "_ZNK4rows3Row5totalEv", "_ZL5totali", "_Z5totalIiET_S0_", "_ZN4rows5totalIiEEvT_", "_ZSt5totali", "_Z5totalB5cxx11v", "?total@@YAHHH@Z", "?total@rows@@QEAAHXZ", "??$total@H@@YAHH@Z", "??$total@H@rows@@YAHH@Z"] 'functions'
-		mustHold(cppFunctionName(symbol).holds("total"), what: "'{symbol}' names the function total")
-	end 'functions'
-	for symbol in ["total", "_total", "_ZN4rows5totalE", "?total@@3HA", "??0total@@QEAA@XZ", "??_7total@@6B@", "_ZN5totalC1Ev", "_ZTV5total", "_Z99totali", "_ZN", "_Z", "?", "_ZN4rows5totalI"] 'others'
-		mustHold(not cppFunctionName(symbol).holds("total"), what: "'{symbol}' names no function total")
-	end 'others'
-end
-
-test 'the near misses of a name are said in their order, and the names fewest letters apart where there is none'
-	let known = exporting(["Open", "OpenA", "OpenW", "_Open", "Open@8", "Opem", "Close", "Spell", "Spelt", "Shell", "Spa"])
-	mustRead(nearestNames("Open", known: known).exported.joined(separator: " "), wanted: "OpenA OpenW _Open")
-	mustRead(nearestNames("Spel", known: known).exported.joined(separator: " "), wanted: "Spell Spelt")
-	mustRead(nearestNames("Spellbound", known: known).exported.joined(separator: " "), wanted: "")
-end
-
-function exporting(names StringArray) returns ExportedNames
-	var listed = ast.StringList.create(0)
-	for name in names 'names'
-		listed.push(name.clone())
-	end 'names'
-	var exported = ExportedNames.new()
-	exported.add(listed)
-	return exported
-end 'exporting'
-
 test 'the system is searched for the host target alone, and a Linux search goes past a library of another processor'
 	let elsewhere = declaring(["libtotal-elf-arm64.so"], functions: ["total"], file: farFile)
 	let places = [checkedLibraries.clone()]
@@ -182,6 +156,46 @@ test 'an archive answers for the DLLs that it imports and not for its objects'
 	mustRead(findings.optionErrors.joined(separator: "; "), wanted: "safeffi check: --library={checkedLibraries}/total_big.lib fits no library that the program declares")
 	mustHold(not findings.complete(), what: "a library that no file answers for is not checked")
 end
+
+// staticFrom is a type that names a static library of the fixtures and declares functions, in a source file below them.
+function staticFrom(library String, functions StringArray) returns DeclaredLibraryTypes
+	return declaring([library.clone()], functions: functions, file: "{checkedLibraries}/sources/app.maxon")
+end 'staticFrom'
+
+test 'a static library is read at its path from the source, on any host and with no --library=, and has what its members define'
+	let none = StringArray.create(0)
+	let found = checkedFor(ast.Target.windowsX64(), types: staticFrom("..\\static/glue_md.lib", functions: ["glue_sort", "glue_sorts"]), named: none, places: none)
+	Expect.contains(found, needle: "glue_md.lib has no 'glue_sorts'; it has 'glue_sort'")
+	Expect.contains(found, needle: "/sources/../static/glue_md.lib): 1 of 2 functions found\n")
+	for (library, reason) in [("../static/absent.lib", "there is no file at that path; a static library is named by its path from the file that declares the foreign type"), ("../total.lib", "it is an import library: the type names total.dll\n"), ("../static/x86.lib", "it is for x86-windows, not x64-windows\n"), ("../libtotal-elf.a", "it is for x64-linux, not x64-windows\n"), ("C:glue_md.lib", "it names a drive and no folder of it"), ("/glue_md.lib", "it starts at the root of whichever drive is current")] 'unfit'
+		Expect.contains(checkedFor(ast.Target.windowsX64(), types: staticFrom(library, functions: ["total"]), named: none, places: [checkedLibraries.clone()]), needle: "not checked: {reason}")
+	end 'unfit'
+end 'a static library is read at its path from the source, on any host and with no --library=, and has what its members define'
+
+test 'a static library has a function before a dynamic one that the type names first'
+	let declared = declaring(["nowhere.dll", "../static/glue_md.lib"], functions: ["glue_sort", "nowhere_at_all"], file: "{checkedLibraries}/sources/app.maxon")
+	let found = checkedFor(ast.Target.windowsX64(), types: declared, named: StringArray.create(0), places: StringArray.create(0))
+	Expect.contains(found, needle: "../static/glue_md.lib ({checkedLibraries}/sources/../static/glue_md.lib): 1 of 2 functions found\n")
+	Expect.contains(found, needle: "'nowhere_at_all' is not checked: it is not in ../static/glue_md.lib, and nowhere.dll was not read")
+	Expect.equal(found.contains("'glue_sort' is not checked"), expected: false)
+end 'a static library has a function before a dynamic one that the type names first'
+
+test 'a static library is named from the directory of the file that is written, and in full where no path leads there'
+	Expect.equal(staticLibraryName("libs/one.lib", output: "src/clib/decls.maxon"), expected: "../../libs/one.lib")
+	Expect.equal(staticLibraryName("src/clib/one.lib", output: "src/clib/decls.maxon"), expected: "one.lib")
+	Expect.equal(staticLibraryName("src/clib/deep/one.lib", output: "src/clib/decls.maxon"), expected: "deep/one.lib")
+	#if os(Windows)
+		Expect.equal(staticLibraryName("Q:\\libs\\one.lib", output: "R:\\src\\decls.maxon"), expected: "Q:/libs/one.lib")
+	#endif
+end 'a static library is named from the directory of the file that is written, and in full where no path leads there'
+
+test 'a --library= file of objects answers for the static library of its file name'
+	let types = staticFrom("no/such/glue_md.lib", functions: ["glue_sort"])
+	let given = checkedFor(ast.Target.windowsX64(), types: types, named: ["{checkedLibraries}/static/glue_md.lib"], places: StringArray.create(0))
+	mustRead(given, wanted: "no/such/glue_md.lib ({checkedLibraries}/static/glue_md.lib): 1 of 1 function found\n")
+	let other = checkDeclarations(types, named: ["{checkedLibraries}/static/glue_mt.lib"], target: ast.Target.windowsX64(), host: ast.Target.linuxX64(), places: StringArray.create(0), overrides: StringArray.create(0))
+	mustRead(other.optionErrors.joined(separator: "; "), wanted: "safeffi check: --library={checkedLibraries}/static/glue_mt.lib fits no library that the program declares")
+end 'a --library= file of objects answers for the static library of its file name'
 
 test 'on macOS a file of DYLD_LIBRARY_PATH stands before the one beside the source and before a declared path, on the host alone'
 	let macos = macosOn(ast.TargetArch.arm64)
@@ -675,7 +689,7 @@ end
 		_ = copyOf(machoNeededByForward, directory: good, name: machoNeededByForward)
 		let loop = FilePath.joinedSpelling(app, name: machoNeededByForward)
 		toolRan("ln", arguments: ["-s", machoNeededByForward, loop.clone()])
-		mustRefuse(onMacFrom(app, current: good), saying: "({loop}): not checked: it could not be read: ")
+		mustRefuse(onMacFrom(app, current: good), saying: "({loop}): not checked: the system refused it: ")
 		// A link to nothing is passed over, as one that is not there.
 		let dangling = made.madeBelow("dangling")
 		toolRan("ln", arguments: ["-s", "/nothing/there", FilePath.joinedSpelling(dangling, name: machoNeededByForward)])
@@ -792,14 +806,6 @@ test 'on macOS a lookup gives the needed and the re-exported libraries where a r
 	_ = libraryWritten(alone, name: machoForwardLibrary, bytes: withRunPath("@loader_path"))
 	expectAskedOnMac(alone, expected: ["read {machoForwardLibrary}", "absent {machoRowLibrary}", "absent {machoNeededByForward}"])
 	made.ended()
-end
-
-test 'the letters between two names are counted up to the limit'
-	var row = project.CountList.create(0)
-	mustHold(changesWithin("kitten", b: "sitting", limit: 3, row: row).holds(3), what: "three changes")
-	mustHold(not changesWithin("kitten", b: "sitting", limit: 2, row: row).isSome(), what: "past the limit")
-	mustHold(changesWithin("total", b: "total", limit: 0, row: row).holds(0), what: "the same name")
-	mustHold(changesWithin("total", b: "totl", limit: 1, row: row).holds(1), what: "one dropped")
 end
 
 let elfX64Total = "libtotal-elf-x64.so"

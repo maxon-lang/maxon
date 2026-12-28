@@ -643,6 +643,8 @@ function headersEvent(ident ProjectIdent, consumes reading HeaderReading, consum
 	return SessionEvent.headersRead(ident, isFound: isFound)
 end 'headersEvent'
 
+let StaticLibraryWatchLead = "maxon-static-library:"
+
 type Session
 	var compiler as Compiler
 	var capabilities as String
@@ -683,9 +685,12 @@ type Session
 	// taskFiles are the open documents that a release judges, and judges the servers of those releases whose output has not ended.
 	var taskFiles as TaskFiles
 	var judges as RelayChildren
+	// watches is how the client lets a file be watched, and watched the static libraries that it was asked to watch.
+	var watches as WatchSupport
+	var watched as ast.StringList
 
 	static function make(consumes compiler Compiler, consumes capabilities String, records DiskRecords.handle, consumes gates project.WorkGates) returns Session
-		return Session{compiler: compiler, capabilities: capabilities, documents: Documents.create(0), projects: ProjectEntries.create(0), nextIdent: 0, folders: Folders.create(0), events: SessionEvents.create(0), sources: EventSources.create(0), shutdownRequested: false, exited: false, trusted: true, editor: true, symbolWarning: Option.none, projectFiles: ProjectFiles.create(0), loads: Loads.none(), route: SessionRoute.unrouted, places: project.Places.new(), records: records.clone(), eventNumber: 0, keptPrompt: HeldPrompt.none, climbs: Climbs.create(0), recordWatches: RecordWatches.create(0), parked: Parkeds.create(0), speculations: Speculations.create(0), gates: gates, taskFiles: TaskFiles.create(0), judges: RelayChildren.create(0)}
+		return Session{compiler: compiler, capabilities: capabilities, documents: Documents.create(0), projects: ProjectEntries.create(0), nextIdent: 0, folders: Folders.create(0), events: SessionEvents.create(0), sources: EventSources.create(0), shutdownRequested: false, exited: false, trusted: true, editor: true, symbolWarning: Option.none, projectFiles: ProjectFiles.create(0), loads: Loads.none(), route: SessionRoute.unrouted, places: project.Places.new(), records: records.clone(), eventNumber: 0, keptPrompt: HeldPrompt.none, climbs: Climbs.create(0), recordWatches: RecordWatches.create(0), parked: Parkeds.create(0), speculations: Speculations.create(0), gates: gates, taskFiles: TaskFiles.create(0), judges: RelayChildren.create(0), watches: WatchSupport.unsupported, watched: ast.StringList.create(0)}
 	end 'make'
 
 	function newIdent(mutates self) returns ProjectIdent
@@ -1870,7 +1875,21 @@ type Session
 		self.publishOutside(at, snapshot: snapshot)
 		self.startOwedReading(at)
 		self.publishProjectFilesOf(touched)
+		self.watchStaticLibraries(read)
 	end 'checkEnded'
+
+	// watchStaticLibraries asks the client to watch each static library that a check read or looked for and that it was not
+	// asked to watch.
+	function watchStaticLibraries(mutates self, read project.RestedPlaces)
+		if watches == WatchSupport.unsupported then return
+		for path in read.staticLibraryFiles() 'libraries'
+			if watched.contains(path) then continue 'libraries'
+			watched.push(path.clone())
+			let file = try FilePath.from(path) otherwise continue 'libraries'
+			let id = "{StaticLibraryWatchLead}{path}"
+			writeContentLengthFrame(watchRequestText(watches, path: file, requestId: id, registrationId: id, events: WatchEveryChange))
+		end 'libraries'
+	end 'watchStaticLibraries'
 
 	// publishOutside publishes the snapshot's diagnostics on each file they lie in that no document holds, placed in the text
 	// its check read, and clears those of the files its last publish reached that they no longer lie in. A project that only
@@ -2475,6 +2494,7 @@ function answerInitialize(mutates session Session, call jsonrpc.Call) returns js
 	session.folders = folders
 	session.climbs = Climbs.create(0)
 	session.trusted = isTrusted(call.doc)
+	session.watches = watchSupportOf(call.doc)
 	var doc = JsonDoc.create()
 	let parsed = try Json.parse(session.capabilities) otherwise panic("Session: the capabilities are the registry's own JSON")
 	let capabilities = jsonrpc.copyNode(parsed, node: parsed.root, into: doc)

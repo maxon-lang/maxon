@@ -691,6 +691,39 @@ export function isAbsolutePath(path String) returns bool
 	return FilePath.rootLengthOf(path) > 0
 end 'isAbsolutePath'
 
+// WrittenPath is where a path that a file states leads from, so that it says the same from whatever directory a command runs.
+export union WrittenPath
+	fromItsFile
+	whole
+	// A whole path of Windows on a host that has no drive, so that no file of this host is at it.
+	wholeElsewhere
+	// It hangs on the working directory or the current drive; why says which, and what to write.
+	unanchored(why String)
+end 'WrittenPath'
+
+// writtenPathOf is where spelled leads from, by the rules of Windows, where `\` parts names and a root without a drive hangs
+// on the current one, or by those of the other systems.
+export function writtenPathOf(spelled String, windows bool) returns WrittenPath
+	if spelled.byteLength() > 1 and spelled.byteAt(1) == ':' 'drive'
+		if spelled.byteLength() > 2 and isWrittenSeparator(spelled.byteAt(2), windows: true) 'rooted'
+			return wholeOnThisHost(spelled)
+		end 'rooted'
+		if windows then return WrittenPath.unanchored("names a drive and no folder of it, so where it leads hangs on the current folder of that drive; write a path from the folder of the file that states it, or a whole one, as `C:/folder/name`")
+	end 'drive'
+	if spelled == "" or not isWrittenSeparator(spelled.byteAt(0), windows: windows) then return WrittenPath.fromItsFile
+	if not windows or (spelled.byteLength() > 1 and isWrittenSeparator(spelled.byteAt(1), windows: windows)) then return wholeOnThisHost(spelled)
+	return WrittenPath.unanchored("starts at the root of whichever drive is current; name the drive, as `C:/folder/name`, or write a path from the folder of the file that states it")
+end 'writtenPathOf'
+
+function wholeOnThisHost(spelled String) returns WrittenPath
+	if isAbsolutePath(spelled) then return WrittenPath.whole
+	return WrittenPath.wholeElsewhere
+end 'wholeOnThisHost'
+
+function isWrittenSeparator(b Byte, windows bool) returns bool
+	return b == '/' or (windows and b == '\\')
+end 'isWrittenSeparator'
+
 // absolutePath is a path from the working directory's, with the host's separator, without '.' and '..' and without a
 // separator after its last name, as Go's filepath.Abs gives it: a root alone is written whole.
 export function absolutePath(path String) returns String

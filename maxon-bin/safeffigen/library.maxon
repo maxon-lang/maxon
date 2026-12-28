@@ -36,14 +36,14 @@ union NoLibrary implements Error
 	because(why String)
 end 'NoLibrary'
 
-// libraryFor reads what file, called fileName, gives for the target.
-function libraryFor(file objects.LibraryFile, fileName String, target String) returns FoundLibrary throws NoLibrary
+// libraryFor reads what file, called fileName and at path from the file that is written, gives for the target.
+function libraryFor(file objects.LibraryFile, fileName String, path String, target String) returns FoundLibrary throws NoLibrary
 	var images = objects.LibraryImages.create(0)
 	for image in file.images 'images'
 		if image.targetName() == target then images.push(image.clone())
 	end 'images'
 	if images.isEmpty() then throw NoLibrary.because("'{fileName}' holds no library for {target}")
-	if file.format == objects.LibraryFormat.archive then return try archivedLibraries(images, fileName: fileName)
+	if file.format == objects.LibraryFormat.archive then return try archivedLibraries(images, fileName: fileName, path: path, target: target)
 	var found = FoundLibrary.new()
 	let first = table.itemAt(images, at: 0)
 	match file.format 'format'
@@ -72,14 +72,24 @@ function nameInstalled(mutates found FoundLibrary, installName Option with Strin
 	found.names.push(fileName.clone())
 end 'nameInstalled'
 
-// archivedLibraries are the DLLs that an import library is of. An archive of objects alone is a static library.
-function archivedLibraries(images objects.LibraryImages, fileName String) returns FoundLibrary throws NoLibrary
+// archivedLibraries are the DLLs that an import library is of. An archive of objects alone is a static library, itself.
+function archivedLibraries(images objects.LibraryImages, fileName String, path String, target String) returns FoundLibrary throws NoLibrary
 	var found = FoundLibrary.new()
 	for image in images 'images'
 		if not image.ownName.isSome() then continue 'images'
 		found.names.push(image.ownName.clone().unwrap())
 		found.take(image.names, from: table.predecessor(found.names.count()))
 	end 'images'
-	if found.names.isEmpty() then throw NoLibrary.because("'{fileName}' is a static library, which `has library` cannot name yet (E3931): give the dynamic library")
+	if not found.names.isEmpty() then return found
+	let linked = match ast.targetNamed(target) 'target'
+		some(named) gives ast.linksStaticLibraries(named)
+		none panic("safeffigen: declarations for {target}, which is no target")
+	end 'target'
+	if not linked then throw NoLibrary.because("'{fileName}' is a static library, which the link reads for x64-windows alone so far (E3931): give the dynamic library")
+	if not ast.namesStaticLibrary(path) then throw NoLibrary.because("'{fileName}' is a static library, which `has library` knows by a name that ends in `.lib` or `.a`: give the file such a name")
+	found.names.push(path.clone())
+	for image in images 'objects'
+		found.take(image.names, from: 0)
+	end 'objects'
 	return found
 end 'archivedLibraries'

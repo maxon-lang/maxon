@@ -1,0 +1,121 @@
+// A worker that cannot open the static library of its type starts none of it, and the open says why: a name that no library of the type has, or that
+// one has as a variable where C calls it, and a system that lets the process make no page executable. An initializer that gives another status than 0
+// ends the worker with it by C's exit, so what it printed is written and no later one runs, and one that crashes ends it as a crash of a call does.
+// with: foreigners
+// with: dlls
+// with: library_search
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// native-only: foreignLibrary
+//> a name that no library has: symbolNotFound(nobody_has_this)
+//> a call of a variable: symbolNotFound(_acmdln)
+//> no page may be made executable: workerNotStarted(Windows refused to make the code of its static libraries executable: os error 1655)
+//> left behind: 0
+//> the library will not start
+//> an initializer with the status 7: workerNotStarted(the worker process exited with code 7 while it started the static libraries of the type)
+//> an initializer that crashes: workerNotStarted(the worker process crashed with code 3221225477 while it started the static libraries of the type)
+//> another type opens: abcd
+
+foreign type Lacks has library ["version.dll", "../support/objects/static/missing.lib"]
+	foreign function wants_missing(x CInt) returns CInt
+end 'Lacks'
+
+foreign type CallsData has library ["msvcrt.dll", "../support/objects/static/calls_data.lib"]
+	foreign function calls_data() returns CInt
+end 'CallsData'
+
+let forbiddingName = "mx-forbids-code.dll"
+
+foreign type Forbidden has library [forbiddingName, "../support/objects/static/opened.lib"]
+	foreign function opened_count() returns CInt
+end 'Forbidden'
+
+foreign type Refuses has library "../support/objects/static/refuses.lib"
+	foreign function ends_never() returns CInt
+end 'Refuses'
+
+foreign type Faults has library "../support/objects/static/faults.lib"
+	foreign function ends_never() returns CInt
+end 'Faults'
+
+foreign type Opened has library "../support/objects/static/opened.lib"
+	foreign function opened_order() returns String
+end 'Opened'
+
+// forbiddingDll is a DLL that as it is loaded has Windows let its process make no page executable, by SetProcessMitigationPolicy with
+// ProcessDynamicCodePolicy.
+function forbiddingDll() returns ByteArray
+	var code = [0x83, 0xFA, 0x01, 0x75, 0x26, 0x48, 0x83, 0xEC, 0x28, 0xB9, 2, 0, 0, 0, 0xC7, 0x44, 0x24, 0x20, 1, 0, 0, 0, 0x48, 0x8D, 0x54, 0x24, 0x20, 0x41, 0xB8, 4, 0, 0, 0, 0xFF, 0x15, 0, 0, 0, 0, 0x48, 0x83, 0xC4, 0x28, 0xB8, 1, 0, 0, 0, 0xC3] as ByteArray // cmp edx, 1; jne past the call // sub rsp, 0x28; mov ecx, 2; mov dword [rsp + 0x20], 1; lea rdx, [rsp + 0x20]; mov r8d, 4 // call [rip + the word of the import] // add rsp, 0x28; mov eax, 1; ret
+	let field = 35
+	// The word lies close past the code, so the lowest byte of the distance is all of it.
+	let distance = try (dllImportWords(code.count()) - (field + 4)) as Byte otherwise panic("the word of the import is too far")
+	try code.set(field, value: distance) otherwise panic("the code has no such place")
+	return dllExporting(code, exported: DllExports.create(0), imports: ["SetProcessMitigationPolicy"], start: Option.some(0))
+end 'forbiddingDll'
+
+function lacks() returns String
+	var library = try Lacks.open() otherwise (e) 'refused'
+		return openText(e)
+	end 'refused'
+	let given = try library.wants_missing(1) otherwise 0
+	library.close()
+	return "opened, {given}"
+end 'lacks'
+
+function callsData() returns String
+	var library = try CallsData.open() otherwise (e) 'refused'
+		return openText(e)
+	end 'refused'
+	let given = try library.calls_data() otherwise 0
+	library.close()
+	return "opened, {given}"
+end 'callsData'
+
+function refuses() returns String
+	var library = try Refuses.open() otherwise (e) 'refused'
+		return openText(e)
+	end 'refused'
+	let given = try library.ends_never() otherwise 0
+	library.close()
+	return "opened, {given}"
+end 'refuses'
+
+function faults() returns String
+	var library = try Faults.open() otherwise (e) 'refused'
+		return openText(e)
+	end 'refused'
+	let given = try library.ends_never() otherwise 0
+	library.close()
+	return "opened, {given}"
+end 'faults'
+
+function forbidden() returns String
+	var library = try Forbidden.open() otherwise (e) 'refused'
+		return openText(e)
+	end 'refused'
+	let given = try library.opened_count() otherwise 0
+	library.close()
+	return "opened, {given}"
+end 'forbidden'
+
+function order() returns String
+	var library = try Opened.open() otherwise (e) 'refused'
+		return openText(e)
+	end 'refused'
+	let given = try library.opened_order() otherwise (e) 'failed'
+		panic("{callText(e)}")
+	end 'failed'
+	library.close()
+	return given
+end 'order'
+
+function main() returns ExitCode
+	print("a name that no library has: {lacks()}\n")
+	print("a call of a variable: {callsData()}\n")
+	let top = libraryPlaced(forbiddingName, image: forbiddingDll())
+	print("no page may be made executable: {forbidden()}\n")
+	print("left behind: {Directory.removeTree(top).count()}\n")
+	print("an initializer with the status 7: {refuses()}\n")
+	print("an initializer that crashes: {faults()}\n")
+	print("another type opens: {order()}\n")
+	return 0
+end 'main'

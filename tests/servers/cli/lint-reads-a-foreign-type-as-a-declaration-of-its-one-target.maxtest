@@ -5,6 +5,9 @@ let LintForeignUnusedMain = "foreign type Unused has library \"ucrtbase.dll\"\n\
 
 let LintForeignUnusedReport = "error E3219: app/main.maxon:1:14: unused type: 'Unused' is not exported and nothing live in its directory names it; delete it\n"
 
+// The library is one that no path leads to, so what is left of its program is what the one target whose link reads it says.
+let LintForeignStaticMain = "foreign type Crt has library \"no-such.lib\"\n\tforeign function abs(n CInt) returns CInt\nend 'Crt'\n\nfunction main() returns ExitCode\n\tvar crt = try Crt.open() otherwise return 1\n\tcrt.close()\n\treturn 0\nend 'main'\n"
+
 let LintForeignExportMain = "function main() returns ExitCode\n\tvar crt = try c.Crt.open() otherwise return 1\n\tcrt.close()\n\treturn 0\nend 'main'\n"
 
 let LintForeignExportModule = "export typealias Handle = int(-1 to 1000) implements CInt\n\nexport foreign type Crt has library \"ucrtbase.dll\"\n\tforeign function abs(n Handle) returns CInt\nend 'Crt'\n"
@@ -21,6 +24,13 @@ let LintForeignExportReport = "error E3092: app/c/c.maxon:1:18: exported typeali
 	test 'lint reports an unused foreign type at its name, and no refusal of another target'
 		requireForeignLinted("unused", files: [harness.TreeFile.make("app/main.maxon", content: LintForeignUnusedMain)], report: LintForeignUnusedReport)
 	end 'lint reports an unused foreign type at its name, and no refusal of another target'
+
+	test 'lint reports a static library as the one target whose link reads it does, and no refusal of another target'
+		let files = [harness.TreeFile.make("app/main.maxon", content: LintForeignStaticMain)]
+		let treeCase = harness.TreeCase.staged("cli-lint-reads-a-foreign-type-static", files: files)
+		treeCase.expectRun(["lint", "app"], exitCode: 1, stdout: "", stderr: "error E3932: app/main.maxon:1:30: 'no-such.lib' cannot be read: there is no file at that path (<TREE>/app/no-such.lib); a static library is named by its path from the file that declares the foreign type\n", left: files, what: "`maxon lint` of a program with a static library")
+		treeCase.discard()
+	end 'lint reports a static library as the one target whose link reads it does, and no refusal of another target'
 
 	test 'lint reads a name of an unmarked foreign function as none that another directory sees'
 		requireForeignLinted("export", files: [harness.TreeFile.make("app/main.maxon", content: LintForeignExportMain), harness.TreeFile.make("app/c/c.maxon", content: LintForeignExportModule)], report: LintForeignExportReport)

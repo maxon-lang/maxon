@@ -283,14 +283,15 @@ type CheckedState
 end 'CheckedState'
 
 // CheckedRun is what a check of the store ended with (CompileEnd.checked): the version it checked, its errors as `maxon lint`
-// prints them, and what it left.
+// prints them, what it left, and the places of the disk that it read beside the sources (StaticLibraries.places).
 type CheckedRun
 	var version as Count
 	var errors as diag.ErrorList
 	var state as CheckedState
+	var places as project.RestedPlaces
 
-	static function make(version Count, consumes errors diag.ErrorList, consumes state CheckedState) returns CheckedRun
-		return CheckedRun{version: version, errors: errors, state: state}
+	static function make(version Count, consumes errors diag.ErrorList, consumes state CheckedState, consumes places project.RestedPlaces) returns CheckedRun
+		return CheckedRun{version: version, errors: errors, state: state, places: places}
 	end 'make'
 end 'CheckedRun'
 
@@ -633,10 +634,10 @@ type CheckStore implements lsp.Checker
 			var p = exchange(load.p, value: ast.Project.new("", home: ast.Home.none(), target: options.target.clone()))
 			let errs = exchange(load.errs, value: diag.ErrorList.create(0))
 			let absent = exchange(load.absent, value: lsp.AbsentPlaces.new())
-			let used = freeze(project.RestedPlaces.readBy(load.walk.view))
+			var used = project.RestedPlaces.readBy(load.walk.view)
 			if p.moduleCount() == 0 'unloadable'
 				// A root that names no source, as `maxon check` of it does, stops at discovery's errors: there is no module to compile.
-				read = used
+				read = freeze(used)
 				return lsp.CheckAnswer.checked(freeze(lsp.Snapshot.make(version, project: freeze(p), errors: errs, rechecked: ast.SlotList.create(0), absent: absent)))
 			end 'unloadable'
 			var runOptions = options.clone()
@@ -669,7 +670,8 @@ type CheckStore implements lsp.Checker
 				let concluded = try work.conclude(load, checked: share(snapshotProject), kept: exchange(run.state.kept, value: KeptChecks.none())) otherwise panic("driver: the store's service ended before its check")
 				stored = Option.some(await concluded)
 			end 'keep'
-			read = used
+			used.add(run.places)
+			read = freeze(used)
 			return lsp.CheckAnswer.checked(freeze(lsp.Snapshot.make(version, project: snapshotProject, errors: exchange(run.errors, value: diag.ErrorList.create(0)), rechecked: rechecked, absent: absent)))
 		end 'runs'
 		panic("driver: the store's checks ended without a snapshot")

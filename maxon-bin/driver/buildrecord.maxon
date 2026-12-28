@@ -240,7 +240,7 @@ end 'planWithReads'
 // record, so that an entry added or removed is seen.
 function discoveryWalk(recording BuildRecording) returns project.Walk
 	return match recording 'recording'
-		kept gives project.Walk.over(project.DiskView.over(freeze(project.DiskRecord.new()), gates: project.WorkGates.none()))
+		kept gives project.Walk.recording()
 		unkept gives project.Walk.new()
 	end 'recording'
 end 'discoveryWalk'
@@ -504,27 +504,28 @@ end 'CompileReason'
 
 // deliverBuild ends a delivered build that succeeded: it keeps the build's record of the files its link placed (delivered)
 // where the build plans one and foreign, what it read for its C libraries, tells a later one what changes, then says Compiled.
+// statics are the files of the static libraries that its link read.
 // Every file is placed by then, and their digests are read back as placed.
-function deliverBuild(c Compile, delivered Option with ast.Delivery, known Known, foreign ForeignInputs, code ExitCode)
+function deliverBuild(c Compile, delivered Option with ast.Delivery, known Known, statics SourceReads, foreign ForeignInputs, code ExitCode)
 	if code != 0 or not c.options.deliversBuild then return
 	match c.options.buildRecord 'recording'
-		kept(plan) then keepRecordOf(plan, c: c, written: placedFiles(delivered), known: known, foreign: foreign)
+		kept(plan) then keepRecordOf(plan, c: c, written: placedFiles(delivered), known: known, statics: statics, foreign: foreign)
 		unkept then break
 	end 'recording'
 	print("{compiledReport}{c.output}\n")
 end 'deliverBuild'
 
-function keepRecordOf(plan BuildPlan, c Compile, written ast.StringList, known Known, foreign ForeignInputs)
+function keepRecordOf(plan BuildPlan, c Compile, written ast.StringList, known Known, statics SourceReads, foreign ForeignInputs)
 	match foreign 'foreign'
-		read(paths) then keepBuildRecord(plan, output: c.output, written: written, inputs: inputsOf(plan, c: c, known: known, foreign: paths))
+		read(paths) then keepBuildRecord(plan, output: c.output, written: written, inputs: inputsOf(plan, c: c, known: known, statics: statics, foreign: paths))
 		untold then return
 	end 'foreign'
 end 'keepRecordOf'
 
 // inputsOf are the inputs the build of the compile c read, which its record holds in one list: the runtime's files, which it
-// read before its compile, those of each module its compile parsed, each directory its discovery listed, the words of the
+// read before its compile, those of each module its compile parsed, statics, those its link read, each directory its discovery listed, the words of the
 // library's modules where it compiled the library, and foreign, what was asked for its C libraries.
-function inputsOf(plan BuildPlan, c Compile, known Known, foreign cheader.AskedPaths) returns RecordedInputs
+function inputsOf(plan BuildPlan, c Compile, known Known, statics SourceReads, foreign cheader.AskedPaths) returns RecordedInputs
 	var inputs = RecordedInputs.create(0)
 	for read in plan.runtime 'runtime'
 		inputs.push(RecordedInput.file(read.clone()))
@@ -534,6 +535,9 @@ function inputsOf(plan BuildPlan, c Compile, known Known, foreign cheader.AskedP
 			inputs.push(RecordedInput.file(read.clone()))
 		end 'files'
 	end 'modules'
+	for read in statics 'statics'
+		inputs.push(RecordedInput.file(read.clone()))
+	end 'statics'
 	for listed in plan.listings 'listings'
 		inputs.push(RecordedInput.listing(listed.clone()))
 	end 'listings'

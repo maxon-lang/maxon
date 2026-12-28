@@ -41,10 +41,18 @@ type PartFixture
 	var archives as StringArray
 	var functions as ast.StringList
 	var opensLibraries as bool
+	// The list of the names that the system's libraries export.
+	var systemNames as String
 
 	static function make(consumes owner String, consumes archives StringArray, consumes functions ast.StringList, opensLibraries bool) returns PartFixture
-		return PartFixture{owner: owner, archives: archives, functions: functions, opensLibraries: opensLibraries}
+		let listed = try File.readText(FilePath.init(partSystemList)) otherwise panic("foreign parts: cannot read {partSystemList}")
+		return PartFixture{owner: owner, archives: archives, functions: functions, opensLibraries: opensLibraries, systemNames: listed}
 	end 'make'
+
+	// madeFor is the part of missing.lib as a compiler makes it for a system one of whose libraries has the name that the member lacks.
+	static function madeFor(consumes owner String, library String) returns PartFixture
+		return PartFixture{owner: owner, archives: ["missing.lib"] as StringArray, functions: ["wants_missing"] as ast.StringList, opensLibraries: false, systemNames: "[{library} - sha256 0]\nnobody_has_this\n"}
+	end 'madeFor'
 end 'PartFixture'
 
 typealias PartFixtures = Array with PartFixture
@@ -78,7 +86,7 @@ function laidFixture(fixture PartFixture) returns objects.PartLayout
 	for name in fixture.archives 'archives'
 		archives.push(linkArchive("{partFixtureDirectory}/{name}", name: name))
 	end 'archives'
-	let text = try File.readText(FilePath.init(partSystemList)) otherwise panic("foreign parts: cannot read {partSystemList}")
+	let text = fixture.systemNames.clone()
 	let system = objects.SystemNameIndex.of(try objects.readSystemNames(text) otherwise panic("foreign parts: the list of the system's names is not read"))
 	let request = objects.PartRequest.make(fixture.functions.clone(), own: archives, support: linkArchive(partSupportArchive, name: "support"), system: system, opensLibraries: fixture.opensLibraries)
 	let selection = try objects.selectedPart(request) otherwise panic("foreign parts: no members are selected for {fixture.owner}")
@@ -336,3 +344,49 @@ test 'a program that reads, writes or jumps into a part of its image faults'
 	end 'touches'
 	made.ended()
 end 'a program that reads, writes or jumps into a part of its image faults'
+
+// lackingSource opens two types, whose parts are made for a system that has more than this one, and then calls a function of a third type.
+let lackingSource = "foreign type Older has library [\"version.dll\", \"../../tests/support/objects/static/missing.lib\"]\n\tforeign function wants_missing(x CInt) returns CInt\nend 'Older'\n\nforeign type Without has library [\"version.dll\", \"../../tests/support/objects/static/missing.lib\"]\n\tforeign function wants_missing(x CInt) returns CInt\nend 'Without'\n\nfunction said(error ForeignOpenError) returns String\n\treturn match error 'error'\n\t\tlibraryNotFound(name, reason) gives \"no library \{name\}: \{reason\}\"\n\t\tsymbolNotFound(name) gives \"no function \{name\}\"\n\t\tworkerNotStarted(reason) gives \"no worker: \{reason\}\"\n\tend 'error'\nend 'said'\n\nfunction main() returns ExitCode\n\tvar older = try Older.open() otherwise (e) 'refused'\n\t\tprint(\"\{said(e)\}\\n\")\n\t\tvar without = try Without.open() otherwise (f) 'gone'\n\t\t\tprint(\"\{said(f)\}\\n\")\n\t\t\treturn 0\n\t\tend 'gone'\n\t\twithout.close()\n\t\treturn 1\n\tend 'refused'\n\tolder.close()\n\treturn 2\nend 'main'\n"
+
+test 'a type whose static library needs a function or a library that this Windows lacks fails to open with its name'
+	if hostTarget().system != ast.TargetSystem.windows then return
+	var made = TestDirectory.make("images", of: "parts")
+	let fixtures = [PartFixture.madeFor("export::Older.open", library: "ucrtbase.dll"), PartFixture.madeFor("export::Without.open", library: "mx-of-a-newer-windows.dll")] as PartFixtures
+	let out = windowsRunOf(builtImage(made, fixtures: fixtures, name: "lacking", source: lackingSource), arguments: StringArray.create(0))
+	made.ended()
+	Expect.equal(out.stderr, expected: "")
+	Expect.equal(out.stdout, expected: "no function nobody_has_this\nno library mx-of-a-newer-windows.dll: os error 126\n")
+	Expect.equal(target.shellExitCodeOf(out.status), expected: 0)
+end 'a type whose static library needs a function or a library that this Windows lacks fails to open with its name'
+
+// What a process that cannot start as what it is exits with.
+let refusedStartExitCode = 127
+
+// codeSegmentBytesAt is where in an image with a part its table says how much memory the part's code takes: past the two words that say where
+// the code starts, which the section of it says too, and before those of the constants.
+function codeSegmentBytesAt(image ByteArray) returns Count
+	let sections = peHeaders(image)
+	let code = sectionNamed(sections, name: ".ctext").address
+	let constants = sectionNamed(sections, name: ".crdata").address
+	for i in 0 upto image.count() / 8 - 2 'words'
+		let at = target.product(i, b: 8)
+		if target.readLittle(image, at: at, width: 8) == code and target.readLittle(image, at: target.sum(at, b: 16), width: 8) == constants then return target.sum(at, b: 8)
+	end 'words'
+	panic("foreign parts: the image has no table of a part")
+end 'codeSegmentBytesAt'
+
+test 'a program whose static library Windows does not close ends before its own code with what Windows said'
+	if hostTarget().system != ast.TargetSystem.windows then return
+	var made = TestDirectory.make("images", of: "parts")
+	let exe = builtImage(made, fixtures: [glueFixture()] as PartFixtures, name: "refused", source: partProgramSource)
+	var image = fileBytesAt(exe)
+	// More memory than the image has, which the system protects none of.
+	let sizeAt = codeSegmentBytesAt(image)
+	target.writeLittle(image, at: sizeAt, width: 8, value: 0x10000000000)
+	try File.writeBinary(FilePath.init(exe), content: image, mode: FilePermission.executable) otherwise panic("foreign parts: {exe} cannot be written")
+	let out = windowsRunOf(exe, arguments: StringArray.create(0))
+	made.ended()
+	Expect.equal(out.stdout, expected: "")
+	Expect.equal(out.stderr, expected: "maxon: Windows refused to close the memory of the program's static libraries: os error 87\n")
+	Expect.equal(target.shellExitCodeOf(out.status), expected: refusedStartExitCode)
+end 'a program whose static library Windows does not close ends before its own code with what Windows said'

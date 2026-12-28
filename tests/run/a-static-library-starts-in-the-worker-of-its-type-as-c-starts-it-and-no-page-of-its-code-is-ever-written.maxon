@@ -1,0 +1,114 @@
+// The open of a foreign type gives the pages of its static library their protection, as Windows says of each to an initializer of the
+// library and to a call after the open: the code runs and is never writable, the constants and those that hold addresses are read only, and the data
+// is written. The initializers run in the order that C gives them before the open returns, a longjmp leaves the frames of C above it, and what
+// the library registers with atexit runs at the close. A write of the code or of a constant is a crash of the worker, and another open starts the
+// library anew: a second worker of the type, one after a crash, and one of another type that names the same library each has its own data.
+// with: foreigners
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// native-only: foreignLibrary
+//> to an initializer: run read read writable
+//> after the open: run read read writable
+//> the initializers: abcd
+//> a table that holds addresses: 4 7
+//> a longjmp over 200 frames: 42
+//> counted: 1 2, a second worker: 1, another type: 1, the first again: 3
+//> registered: 0
+//> what the library registered runs as its worker closes
+//> closed
+//> a write of the code: crashed(3221225477), then ended
+//> a write of a constant: crashed(3221225477), then ended
+//> a write of a constant that holds an address: crashed(3221225477), then ended
+//> a write of the data: 0, then 1
+//> after the crashes: 1
+
+foreign type Opened has library "../support/objects/static/opened.lib"
+	foreign function opened_protection(what CInt) returns CInt
+	foreign function opened_protection_at_start(what CInt) returns CInt
+	foreign function opened_order() returns String
+	foreign function opened_table(i CInt) returns CInt
+	foreign function opened_count() returns CInt
+	foreign function opened_jump(depth CInt) returns CInt
+	foreign function opened_at_the_close() returns CInt
+	foreign function opened_write(what CInt)
+end 'Opened'
+
+foreign type Beside has library "../support/objects/static/opened.lib"
+	foreign function opened_count() returns CInt
+end 'Beside'
+
+function opened() returns Opened
+	return try Opened.open() otherwise (e) 'refused'
+		panic("{openText(e)}")
+	end 'refused'
+end 'opened'
+
+// protectionText names the protections of Win32 that a page of a library can have, PAGE_READONLY, PAGE_READWRITE, PAGE_WRITECOPY of one
+// that nothing has written yet, and PAGE_EXECUTE_READ.
+function protectionText(protection CInt) returns String
+	return match protection 'protection'
+		2 gives "read"
+		4 or
+		8 gives "writable"
+		32 gives "run"
+		default gives "the protection {protection}"
+	end 'protection'
+end 'protectionText'
+
+function counted(mutates library Opened) returns String
+	let count = try library.opened_count() otherwise (e) 'failed'
+		return callText(e)
+	end 'failed'
+	return "{count}"
+end 'counted'
+
+// written says how a write ends a worker of its own: a write of the data sets the count to 0.
+function written(what CInt) returns String
+	var library = opened()
+	var first = ""
+	try library.opened_write(what) otherwise (e) 'failed'
+		first = callText(e)
+	end 'failed'
+	if first.isEmpty() then first = counted(library)
+	let after = counted(library)
+	library.close()
+	return "{first}, then {after}"
+end 'written'
+
+function calls(mutates library Opened) throws ForeignError
+	print("to an initializer:")
+	for what in 0 upto 4 'before'
+		print(" {protectionText(try library.opened_protection_at_start(what))}")
+	end 'before'
+	print("\nafter the open:")
+	for what in 0 upto 4 'now'
+		print(" {protectionText(try library.opened_protection(what))}")
+	end 'now'
+	print("\nthe initializers: {try library.opened_order()}\n")
+	print("a table that holds addresses: {try library.opened_table(0)} {try library.opened_table(1)}\n")
+	print("a longjmp over 200 frames: {try library.opened_jump(200)}\n")
+end 'calls'
+
+function main() returns ExitCode
+	var library = opened()
+	try calls(library) otherwise (e) 'failed'
+		panic("{callText(e)}")
+	end 'failed'
+	var second = opened()
+	var beside = try Beside.open() otherwise (e) 'refused'
+		panic("{openText(e)}")
+	end 'refused'
+	print("counted: {counted(library)} {counted(library)}, a second worker: {counted(second)}, another type: {try beside.opened_count() otherwise 0}, the first again: {counted(library)}\n")
+	beside.close()
+	second.close()
+	print("registered: {try library.opened_at_the_close() otherwise -1}\n")
+	library.close()
+	print("closed\n")
+	print("a write of the code: {written(0)}\n")
+	print("a write of a constant: {written(1)}\n")
+	print("a write of a constant that holds an address: {written(2)}\n")
+	print("a write of the data: {written(3)}\n")
+	var again = opened()
+	print("after the crashes: {counted(again)}\n")
+	again.close()
+	return 0
+end 'main'

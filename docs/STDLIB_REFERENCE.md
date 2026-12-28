@@ -11089,9 +11089,10 @@ end 'ForeignOpenError'
 
 The `open` of a foreign type fails with it. `libraryNotFound`: a library of the type could not be loaded; the reason is
 the loader's text on Linux and macOS and the system's error code on Windows, or says what is wrong with the name.
-`symbolNotFound`: no library of the type has a function of this name. `workerNotStarted`: no worker process could be
-started, or it died while it loaded a library or looked up a function; the reason says how, and names the library that it
-was loading.
+`symbolNotFound`: no library of the type has a function of this name, or, where a static library of the type uses the
+name, neither one of the type's dynamic libraries nor Windows has it. `workerNotStarted`: no worker process could be
+started, or it died while it loaded a library, looked up a function or started the static libraries of the type, or
+Windows refused it the pages of those; the reason says how, and names the library that it was loading or what was refused.
 
 ### ForeignLastError
 
@@ -11722,7 +11723,7 @@ end 'app'
 |-------|------|-------------|
 | `name` | `String` | The name of the foreign type. |
 | `header` | `String` | The C header that declares the functions. It is a path, and is not searched for in `includes`. |
-| `library` | `String` | The library's file, which decides what is declared and gives the name that `has library` takes: a DLL, an import library, an ELF shared object or a Mach-O dynamic library or `.tbd`. A static library is refused. |
+| `library` | `String` | The library's file, which decides what is declared and gives the name that `has library` takes: a DLL, an import library, an ELF shared object or a Mach-O dynamic library or `.tbd`, or, for `x64-windows` alone, a static library, which `has library` takes by its path from the directory of `output`. |
 | `output` | `String` | The `.maxon` file of the declarations. |
 | `only` | `StringArray` | Patterns of C names, where `*` is any run of characters: only the functions that one gives are declared, and of the constants of the headers that `header` includes [only those asked for](CLI_REFERENCE.md#what-only-asks-for). Empty for every function and constant that can be written. |
 | `includes` | `StringArray` | Directories to search for the headers that `header` includes. |

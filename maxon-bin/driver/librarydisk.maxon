@@ -5,6 +5,8 @@
 // LibraryBytes are the bytes of a file that may be a library, or why it is not read.
 union LibraryBytes
 	read(bytes ByteArray)
+	// Nothing is at the path.
+	absent
 	unread(reason String)
 end 'LibraryBytes'
 
@@ -47,12 +49,12 @@ type HostLibraryFileSystem implements LibraryFileSystem
 	function bytesAt(path String) returns LibraryBytes
 		let named = try FilePath.from(path) otherwise return LibraryBytes.unread("it is no path of this system")
 		let info = try File.info(named) otherwise (e) 'unseen'
-			return LibraryBytes.unread(unreadableReason(e))
+			return unreadBytes(e)
 		end 'unseen'
 		if info.isDirectory then return LibraryBytes.unread("it is a directory")
 		if info.size == 0 then return LibraryBytes.unread("it is empty or no ordinary file")
 		let bytes = try File.readRange(named, offset: 0, length: info.size as Count) otherwise (e) 'unread'
-			return LibraryBytes.unread(unreadableReason(e))
+			return unreadBytes(e)
 		end 'unread'
 		return LibraryBytes.read(bytes)
 	end 'bytesAt'
@@ -90,6 +92,12 @@ type HostLibraryFileSystem implements LibraryFileSystem
 	end 'isLinkAt'
 end 'HostLibraryFileSystem'
 
+// unreadBytes is what a failure of the system says of a file that was asked for.
+function unreadBytes(failure FileAccessError) returns LibraryBytes
+	if failure == FileAccessError.notFound then return LibraryBytes.absent
+	return LibraryBytes.unread(unreadableReason(failure))
+end 'unreadBytes'
+
 // heldFile is what a path holds whose file has these bytes. Bytes of a file that the system does not name are taken for the library
 // all the same, so such a path is unsettled, and not unread.
 function heldFile(system LibraryFileSystem, path String, bytes ByteArray) returns cheader.PathHeld
@@ -104,6 +112,7 @@ end 'heldFile'
 function libraryHeldIn(system LibraryFileSystem, path String, found LibraryBytes) returns cheader.PathHeld
 	return match found 'found'
 		read(bytes) gives heldFile(system, path: path, bytes: bytes)
+		absent gives heldForNoFile(system, path: path)
 		unread(reason) gives cheader.PathHeld.unread(reason.clone()) if system.isAnythingAt(path) else heldForNoFile(system, path: path)
 	end 'found'
 end 'libraryHeldIn'
@@ -151,6 +160,7 @@ type LibraryDisk
 	function content(mutates self, path String) returns LibraryContent
 		return match self.bytes(path) 'bytes'
 			read(bytes) gives libraryContentIn(bytes)
+			absent gives refusedContent(objects.noFileThere)
 			unread(reason) gives refusedContent(reason)
 		end 'bytes'
 	end 'content'

@@ -1,0 +1,275 @@
+// The one door from the static libraries of a foreign type to the part that the link makes of them: a part laid out, or what is
+// wrong with it as the diagnostics that every tool gives.
+
+// ArchiveContent is what the driver found of a static library that a foreign type names.
+export union ArchiveContent
+	read(bytes ByteArray)
+	// Nothing is at the path.
+	absent
+	// Something is there and its bytes are not had.
+	unread(reason String)
+	// The name says no one place, so no path is looked at.
+	unanchored(why String)
+	// The path leads out of the package that declares the type.
+	outside(package String)
+end 'ArchiveContent'
+
+// NamedArchive is a static library by the name that the type gives it and by its path in full.
+export type NamedArchive
+	var name as String
+	var path as String
+	var content as ArchiveContent
+
+	export static function make(consumes name String, consumes path String, consumes content ArchiveContent) returns NamedArchive
+		return NamedArchive{name: name, path: path, content: content}
+	end 'make'
+end 'NamedArchive'
+
+export typealias NamedArchives = Array with NamedArchive
+
+// LibraryFinding is an error of a foreign type's static libraries: the place among them of the one that it stands at, its code
+// and its text.
+export type LibraryFinding
+	export var library as Count
+	export var code as String
+	export var message as String
+
+	static function make(library Count, code String, consumes message String) returns LibraryFinding
+		return LibraryFinding{library: library, code: code.clone(), message: message}
+	end 'make'
+end 'LibraryFinding'
+
+export typealias LibraryFindings = Array with LibraryFinding
+
+export union ForeignPart
+	laid(part PartLayout)
+	refused(findings LibraryFindings)
+end 'ForeignPart'
+
+// foreignPartOf is the part of a foreign type that declares functions and names the static libraries archives, which are one or
+// more, in its order. support is the archive of the compiler's own routines and systemNames the list of the system's.
+// opensLibraries is whether the type names dynamic libraries too. Every file that is refused is told of, and otherwise the first
+// thing that the link refuses.
+export function foreignPartOf(consumes functions ast.StringList, consumes archives NamedArchives, opensLibraries bool, consumes support NamedArchive, consumes systemNames NamedArchive) returns ForeignPart
+	var findings = LibraryFindings.create(0)
+	var opened = LinkArchives.create(0)
+	var names = ast.StringList.create(0)
+	for (at, archive) in archives.enumerated() 'archives'
+		names.push(archive.name.clone())
+		match consumes archiveOpened(archive, at: at as Count, keeper: FileKeeper.program, findings: findings) 'opened'
+			some(link) then opened.push(link)
+			none then continue 'archives'
+		end 'opened'
+	end 'archives'
+	if not findings.isEmpty() then return ForeignPart.refused(findings)
+	let routines = archiveOpened(support, at: 0, keeper: FileKeeper.compiler, findings: findings)
+	let system = openedNames(systemNames, findings: findings)
+	if not routines.isSome() or not system.isSome() then return ForeignPart.refused(findings)
+	let request = PartRequest.make(functions, own: opened, support: routines.unwrap(), system: system.unwrap(), opensLibraries: opensLibraries)
+	let layout = try laidPart(try reachedPart(try selectedPart(request))) otherwise (refusal) 'refused'
+		return ForeignPart.refused([refusalFinding(refusal, archives: names, linked: archives)])
+	end 'refused'
+	return ForeignPart.laid(layout)
+end 'foreignPartOf'
+
+export let noFileThere = "there is no file at that path"
+
+// What ends the text of a static library of a program's that is not at its path.
+export let ownPathFix = "a static library is named by its path from the file that declares the foreign type"
+
+let installAgain = "it is a file of the compiler's own: install Maxon again"
+
+// FileKeeper is whose file a link reads: the program's, or the compiler's own.
+enum FileKeeper
+	program
+	compiler
+
+	// absentFix ends the text of a file that is not at its path.
+	function absentFix() returns String
+		return match self 'keeper'
+			program gives ownPathFix.clone()
+			compiler gives installAgain.clone()
+		end 'keeper'
+	end 'absentFix'
+
+	// unreadFix ends the text of a file that is there and is not read, which for a program's needs no advice of its path.
+	function unreadFix() returns String
+		return match self 'keeper'
+			program gives ""
+			compiler gives "; {installAgain}"
+		end 'keeper'
+	end 'unreadFix'
+end 'FileKeeper'
+
+// bytesOf are the bytes of a file that was read, none with a finding at a place where it was not.
+function bytesOf(archive NamedArchive, at Count, keeper FileKeeper, mutates findings LibraryFindings) returns Option with ByteArray
+	var message = ""
+	match archive.content 'content'
+		read(bytes) then return Option.some(bytes.clone())
+		absent then message = "'{shownPath(archive.name)}' cannot be read: {noFileThere} ({shownPath(archive.path)}); {keeper.absentFix()}"
+		unread(reason) then message = "'{shownPath(archive.name)}' cannot be read: {reason} ({shownPath(archive.path)}){keeper.unreadFix()}"
+		unanchored(why) then message = "'{shownPath(archive.name)}' {why}"
+		outside(package) then message = "'{shownPath(archive.name)}' leads out of the package '{shownName(package)}' ({shownPath(archive.path)}), whose build reads its own files alone: name a library in the package"
+	end 'content'
+	findings.push(LibraryFinding.make(at, code: diag.errStaticLibraryUnread, message: message))
+	return Option.none
+end 'bytesOf'
+
+function archiveOpened(archive NamedArchive, at Count, keeper FileKeeper, mutates findings LibraryFindings) returns Option with LinkArchive
+	match consumes bytesOf(archive, at: at, keeper: keeper, findings: findings) 'bytes'
+		some(bytes) then return Option.some(LinkArchive.make(archive.name.clone(), archive: try readObjectArchive(bytes) otherwise (why) 'refused'
+			findings.push(archiveFinding(archive.name, at: at, why: why))
+			return Option.none
+		end 'refused'))
+		none then return Option.none
+	end 'bytes'
+end 'archiveOpened'
+
+function openedNames(list NamedArchive, mutates findings LibraryFindings) returns Option with SystemNameIndex
+	match consumes bytesOf(list, at: 0, keeper: FileKeeper.compiler, findings: findings) 'bytes'
+		some(bytes) then return Option.some(SystemNameIndex.of(try readSystemNames(String.from(bytes)) otherwise (why) 'refused'
+			findings.push(LibraryFinding.make(0, code: diag.errStaticLibraryRefused, message: "'{shownPath(list.name)}' is not used: {why.describe()}; {installAgain}"))
+			return Option.none
+		end 'refused'))
+		none then return Option.none
+	end 'bytes'
+end 'openedNames'
+
+// mostShownPathBytes is how much of a path a finding shows, which is as long as the system's own bound on one of a common length.
+let mostShownPathBytes = 1024 as Count
+
+function shownPath(path String) returns String
+	return table.shownText(path, most: mostShownPathBytes)
+end 'shownPath'
+
+function shownPlace(place MemberPlace) returns String
+	return "the member '{shownName(place.member)}' of '{shownPath(place.archive)}'"
+end 'shownPlace'
+
+// placeAmong is the place among a type's archives of the one of a name, and the first's where the name is the support archive's.
+function placeAmong(archives ast.StringList, name String) returns Count
+	for (at, archive) in archives.enumerated() 'archives'
+		if archive == name then return at as Count
+	end 'archives'
+	return 0
+end 'placeAmong'
+
+function addNamesDefinedIn(consumes bytes ByteArray, mutates names ast.StringList)
+	let opened = try readObjectArchive(bytes) otherwise panic("objects: an archive that was opened does not open again")
+	opened.addDefinedNames(names)
+end 'addNamesDefinedIn'
+
+// definedNames are the names that the members of static libraries define, which are those that a missing name is held
+// against.
+function definedNames(linked NamedArchives) returns ast.StringList
+	var names = ast.StringList.create(0)
+	for archive in linked 'archives'
+		match archive.content 'content'
+			read(bytes) then addNamesDefinedIn(bytes.clone(), names: names)
+			absent or
+			unread or
+			unanchored or
+			outside then panic("objects: a part was linked from a file that was not read")
+		end 'content'
+	end 'archives'
+	return names
+end 'definedNames'
+
+// refusalFinding is what a link refuses of a part whose type names the static libraries archives, in its order, which linked
+// are where the refusal can be of a name that nothing defines.
+export function refusalFinding(refusal PartRefusal, archives ast.StringList, linked NamedArchives = NamedArchives.create(0)) returns LibraryFinding
+	return match refusal 'refusal'
+		archive(name, why) gives archiveFinding(name, at: placeAmong(archives, name: name), why: why)
+		member(place, why) gives LibraryFinding.make(placeAmong(archives, name: place.archive), code: diag.errStaticLibraryMember, message: "{shownPlace(place)} cannot be linked: {partFaultText(why)}")
+		duplicate(name, first, second) gives LibraryFinding.make(placeAmong(archives, name: second.archive), code: diag.errStaticLibraryDuplicate, message: "'{shownName(name)}' is defined twice, by {shownPlace(first)} and by {shownPlace(second)}: take one of them out of its library")
+		fallbacks(name, first, second) gives LibraryFinding.make(placeAmong(archives, name: second.archive), code: diag.errStaticLibraryDuplicate, message: "two different names stand for '{shownName(name)}', which nothing defines: {shownPlace(first)} gives one and {shownPlace(second)} the other; define it, or have both give the same name")
+		fallbackCycle(name) gives LibraryFinding.make(0, code: diag.errStaticLibraryMissing, message: "nothing defines '{shownName(name)}', whose own stand-in leads back to it: name the library that has it")
+		missing(names, count, unread, unreadCount) gives LibraryFinding.make(missingPlace(archives, names: names), code: diag.errStaticLibraryMissing, message: missingNamesText(names, count: count, unread: unread, unreadCount: unreadCount, defined: definedNames(linked)))
+		notCode(name) gives LibraryFinding.make(0, code: diag.errStaticLibraryMissing, message: "the C function '{shownName(name)}' that the foreign type declares is data in its static library, and no function: take its declaration out")
+		tooLarge gives LibraryFinding.make(0, code: diag.errStaticLibraryMember, message: "with the static libraries of this foreign type those of the program make {tooLargeText}: name a dynamic library in their place")
+	end 'refusal'
+end 'refusalFinding'
+
+let tooLargeText = "more than the 1 GiB of memory that a program's static libraries may take"
+
+let orDynamic = ", or name a dynamic library made of it"
+
+function archiveFinding(name String, at Count, why ObjectRefusal) returns LibraryFinding
+	return match why 'why'
+		member(member, reason) gives LibraryFinding.make(at, code: diag.errStaticLibraryMember, message: "{shownPlace(MemberPlace.make(name.clone(), member: member.clone()))} cannot be linked: it is {reason.describe()}{memberFix(reason)}")
+		notAnArchive gives fileFinding(name, at: at, why: why, fix: "name a static library, as `lib` or `llvm-lib` makes one, or, for a DLL, the '.dll' itself")
+		thinArchive gives fileFinding(name, at: at, why: why, fix: "make it without `--thin`")
+		importLibrary(dlls) gives fileFinding(name, at: at, why: why, fix: importFix(dlls))
+		damaged gives fileFinding(name, at: at, why: why, fix: "make it again")
+		staleSymbolMap gives fileFinding(name, at: at, why: why, fix: "make it again")
+	end 'why'
+end 'archiveFinding'
+
+function fileFinding(name String, at Count, why ObjectRefusal, fix String) returns LibraryFinding
+	return LibraryFinding.make(at, code: diag.errStaticLibraryRefused, message: "'{shownPath(name)}' cannot be linked: {why.describe()}: {fix}")
+end 'fileFinding'
+
+function importFix(dlls ast.StringList) returns String
+	if dlls.count() == 1 then return "name '{shownName(table.itemAt(dlls, at: 0))}' in its place"
+	return "name those DLLs in its place"
+end 'importFix'
+
+// memberFix is what to do about a member that is refused, as what ends the sentence that says why.
+function memberFix(why MemberRefusal) returns String
+	return match why 'why'
+		damaged gives ": make the library again"
+		otherProcessor gives ": compile it for x64"
+		otherFormat gives ": a static library for x64-windows holds COFF objects alone"
+		linkTimeCode(compiler) gives linkTimeFix(compiler)
+		dotNet gives ": compile it without `/clr`"
+		importMember gives ""
+		importTable gives ": name the DLL that it is of"
+		threadLocal gives " so far: compile it without `thread_local` and `__declspec(thread)`, a local `static` of C++ with `/Zc:threadSafeInit-`{orDynamic}"
+		absolute32 gives ": give the address 64 bits, or take it with `lea`{orDynamic}"
+		absoluteInCode gives ": compile it without `-mcmodel=large`, or take the address with `lea`{orDynamic}"
+		unknownDirective(word) gives directiveFix(word)
+		writableCode gives ": make the section read-only{orDynamic}"
+		terminators gives ": register them with `atexit`{orDynamic}"
+		unboundUnwindRows gives ": compile it with MSVC or clang{orDynamic}"
+		unknownRelocation or
+		unknownSelection or
+		unknownWeakSearch gives ": compile it with MSVC, clang or GCC{orDynamic}"
+	end 'why'
+end 'memberFix'
+
+// The directive that an object of `/fsanitize=address` holds.
+let addressSanitizerDirective = "/inferasanlibs"
+
+// directiveFix is what to do about a directive that is not known, which for one of a switch is to compile without it.
+function directiveFix(word String) returns String
+	if word.toLower() == addressSanitizerDirective then return ": {NameSource.addressSanitizer.advice()}{orDynamic}"
+	return ": take the directive out{orDynamic}"
+end 'directiveFix'
+
+function linkTimeFix(compiler LinkTimeCompiler) returns String
+	return match compiler 'compiler'
+		msvc gives ": compile it without `/GL`"
+		llvm or
+		gcc gives ": compile it without `-flto`"
+	end 'compiler'
+end 'linkTimeFix'
+
+function partFaultText(why PartFault) returns String
+	return match why 'why'
+		alignment(section, bytes) gives "'{shownName(section)}' is to start at a multiple of {bytes} bytes, and {mostPartAlignment} is the most that a part of the image gives: ask for less"
+		misshapen(section) gives "its section '{shownName(section)}' is a table that the system reads, and is not one of whole entries: compile it again{orDynamic}"
+		importedData(section, name, dll) gives "its section '{shownName(section)}' uses the variable '{shownName(name)}' of {shownName(dll)} as if it were its own: declare the variable `__declspec(dllimport)`"
+		unplaced(section, symbol) gives "its section '{shownName(section)}' refers to '{shownName(symbol)}' in a section that no image holds: compile it again{orDynamic}"
+		absoluteTarget(section, symbol) gives "its section '{shownName(section)}' measures from itself to '{shownName(symbol)}', a fixed address, and the image moves: read the address from a word of 64 bits{orDynamic}"
+		pastReach(section, symbol) gives "its section '{shownName(section)}' refers to '{shownName(symbol)}' farther off than 32 bits reach{orDynamic}"
+		tooLarge gives "it makes {tooLargeText}: name a dynamic library in its place"
+	end 'why'
+end 'partFaultText'
+
+// missingPlace is the library that wants the first of the names that nobody has.
+function missingPlace(archives ast.StringList, names MissingNames) returns Count
+	return match table.itemAt(names, at: 0).wantedBy 'by'
+		some(place) gives placeAmong(archives, name: place.archive)
+		none gives 0
+	end 'by'
+end 'missingPlace'

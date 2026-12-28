@@ -209,6 +209,16 @@ export function foreignCallsAvailable(p Project, mutates reads TargetReads) retu
 	return p.targetAnswerBy(reads, test: function(target Target) gives takesForeignTypes(target))
 end 'foreignCallsAvailable'
 
+// linksStaticLibraries is whether the link for the target reads the static libraries that a foreign type names.
+export function linksStaticLibraries(target Target) returns bool
+	return target.name() == Target.windowsX64().name()
+end 'linksStaticLibraries'
+
+// staticLibrariesLinked is linksStaticLibraries of the target of p, read by the module whose record reads is.
+export function staticLibrariesLinked(p Project, mutates reads TargetReads) returns bool
+	return p.targetAnswerBy(reads, test: function(target Target) gives linksStaticLibraries(target))
+end 'staticLibrariesLinked'
+
 export function foreignKindOf(p Project, ms ModuleState, t TypeID) returns ForeignKind
 	return typeEntry(ms.types, reads: p.types, t: originOf(ms.types, reads: p.types, t: t)).foreignKind
 end 'foreignKindOf'
@@ -250,6 +260,18 @@ function isForeignPointer(p Project, ms ModuleState, t TypeID) returns bool
 	return foreignKindOf(p, ms: ms, t: t) == ForeignKind.pointer
 end 'isForeignPointer'
 
+// The extensions of the static libraries of every system's linker, which are never a dynamic library's.
+let staticLibraryExtensions = [".lib", ".a"]
+
+// namesStaticLibrary is whether a library of the name is one that the link reads, and not one that the worker loads.
+export function namesStaticLibrary(name String) returns bool
+	let lowered = name.toLower()
+	for suffix in staticLibraryExtensions 'extensions'
+		if lowered.endsWith(suffix) then return true
+	end 'extensions'
+	return false
+end 'namesStaticLibrary'
+
 // ForeignLibrary is a library that the clause of a foreign type names at the node `at` of the declaring module, or none where
 // that element is no text the compile knows. through are the constants that the clause reads it by, the one that the text stands
 // in last, and none where the clause writes it.
@@ -257,9 +279,14 @@ export type ForeignLibrary
 	export var at as NodeID
 	export var name as Option with String
 	export var through as DeclRefList
+	export var isStatic as bool
 
 	static function make(at NodeID, consumes name Option with String, consumes through DeclRefList) returns ForeignLibrary
-		return ForeignLibrary{at: at, name: name, through: through}
+		let isStatic = match name 'name'
+			some(text) gives namesStaticLibrary(text)
+			none gives false
+		end 'name'
+		return ForeignLibrary{at: at, name: name, through: through, isStatic: isStatic}
 	end 'make'
 end 'ForeignLibrary'
 

@@ -68,15 +68,17 @@ end 'RuntimeOptions'
 // EntryCalls is the function the entry calls, by symbol: the program's entry, main or an executable of tests'
 // __maxon_test_main, whose result is the exit code. reportsBoundsTests has main's green thread write the count of the bounds
 // tests run after it (RuntimeOptions.countsBoundsTests). coverage is the .mxcov image of a coverage build, and heapProfile the
-// absolute path of the .mxheap file of a build given --heap-profile.
+// absolute path of the .mxheap file of a build given --heap-profile. closesParts has the entry close the parts of static libraries that the
+// image holds (ir.Rt.rtForeignPartsClosed).
 type EntryCalls
 	var symbol as String
 	var reportsBoundsTests as bool
 	var coverage as Option with CoverageImage
 	var heapProfile as Option with String
+	var closesParts as bool
 
-	static function make(consumes symbol String, reportsBoundsTests bool, consumes coverage Option with CoverageImage, consumes heapProfile Option with String) returns EntryCalls
-		return EntryCalls{symbol: symbol, reportsBoundsTests: reportsBoundsTests, coverage: coverage, heapProfile: heapProfile}
+	static function make(consumes symbol String, reportsBoundsTests bool, consumes coverage Option with CoverageImage, consumes heapProfile Option with String, closesParts bool = false) returns EntryCalls
+		return EntryCalls{symbol: symbol, reportsBoundsTests: reportsBoundsTests, coverage: coverage, heapProfile: heapProfile, closesParts: closesParts}
 	end 'make'
 end 'EntryCalls'
 
@@ -176,7 +178,7 @@ function emitRuntime(calls EntryCalls, options RuntimeOptions, target ast.Target
 	let entryStart = u.asm.pos()
 	keepDebugStreamNames(u, options: options, a: target.arch)
 	match stub 'entry'
-		x64Windows then emitEntry(u, start: entryStart, options: options)
+		x64Windows then emitEntry(u, start: entryStart, options: options, closesParts: calls.closesParts)
 		x64Linux then emitLinuxEntry(u, count: count, servesForeign: options.servesForeign)
 		arm64Linux then emitArm64LinuxEntry(u, count: count, servesForeign: options.servesForeign)
 		arm64Macos then emitArm64MacosEntry(u, count: count, servesForeign: options.servesForeign)
@@ -299,7 +301,7 @@ end 'callRuntime'
 // into the system, ends a walk of the main thread's frames there. start is where the entry starts: the instruction of
 // keepDebugStreamNames may come before the record. The context comes first, so that TlsAlloc's are the only calls the thread
 // makes with no record of them (callHostImport).
-function emitEntry(mutates u CodeUnit, start Count, options RuntimeOptions)
+function emitEntry(mutates u CodeUnit, start Count, options RuntimeOptions, closesParts bool)
 	x64EnterFrame(u, start: start, below: windowsStubFrameBytes(x64FrameRecordPushes))
 	let pastTheTeb = u.asm.newLabel()
 	emitTlsSetup(u, pastTheTeb: pastTheTeb)
@@ -315,6 +317,7 @@ function emitEntry(mutates u CodeUnit, start Count, options RuntimeOptions)
 	callHostImport(u, host: ast.HostImport.getStdHandle, stackWords: 0)
 	u.asm.storeSymbol(ir.rtSymbol(ir.Rt.rtStderr), src: rax)
 	emitPreventErrorDialogs(u)
+	if closesParts then u.asm.callSymbol(ir.rtSymbol(ir.Rt.rtForeignPartsClosed))
 	if options.servesForeign then emitForeignRole(u)
 	emitFaultHandlerSetup(u)
 	emitX64HandlerAddresses(u, context: rax, handler: rcx, system: ast.TargetSystem.windows)

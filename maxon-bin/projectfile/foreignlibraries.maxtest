@@ -193,3 +193,25 @@ test 'a macro with a value and one without are taken'
 		table.assertEqStr(entry.macros.joined(separator: listSeparator), expected: "N{listSeparator}{macro}", label: macro)
 	end 'macros'
 end 'a macro with a value and one without are taken'
+
+// entryReading is the entry whose library is spelled library and that reads the headers of includes, for target.
+function entryReading(library String, includes String, target String) returns String
+	return describedEntries("\{\"name\": \"Sqlite\", \"header\": \"vendor/sqlite3.h\", \"library\": \"{library}\", \"output\": \"src/db.maxon\", \"includes\": [\"{includes}\"], \"target\": \"{target}\"\}", source: "src")
+end 'entryReading'
+
+test 'a path of an entry that rests on the working directory or the current drive is refused by the rules of its target'
+	let noFolder = "names a drive and no folder of it, so where it leads hangs on the current folder of that drive; write a path from the folder of the file that states it, or a whole one, as `C:/folder/name`"
+	let noDrive = "starts at the root of whichever drive is current; name the drive, as `C:/folder/name`, or write a path from the folder of the file that states it"
+	for (spelling, why) in [("C:sqlite3.dll", noFolder.clone()), ("/sqlite3.dll", noDrive)] 'libraries'
+		requireRefused(entryReading(spelling, includes: "vendor", target: "x64-windows"), message: "{entryPrefix}`Sqlite`'s `library` holds `{spelling}`, which {why}: give the path of the library's file\n", label: spelling)
+	end 'libraries'
+	requireRefused(entryReading("z.dll", includes: "C:include", target: "x64-windows"), message: "{entryPrefix}`Sqlite`'s `includes` holds `C:include`, which {noFolder}: give a list of directories to search for included headers\n", label: "a directory of headers")
+end 'a path of an entry that rests on the working directory or the current drive is refused by the rules of its target'
+
+test 'a whole path of an entry is kept as it is on every host'
+	for (library, includes, target) in [("C:/sdk/sqlite3.dll", "C:/sdk/include", "x64-windows"), ("/usr/lib/libsqlite3.so", "/usr/include", "x64-linux")] 'entries'
+		let entry = entryAt(settingsReadFrom(entryReading(library, includes: includes, target: target), request: requestInProject()), at: 0)
+		table.assertEqStr(entry.library, expected: library, label: "the library")
+		table.assertEqStr(entry.includes.joined(separator: listSeparator), expected: includes, label: "the headers' directory")
+	end 'entries'
+end 'a whole path of an entry is kept as it is on every host'

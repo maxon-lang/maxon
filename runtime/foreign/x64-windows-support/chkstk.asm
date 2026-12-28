@@ -1,14 +1,16 @@
 ; __chkstk: before a function takes more than a page of stack, touch each page between the lowest committed one and
 ; the new stack pointer, highest first, so that the guard page is always the next one touched. RAX holds the bytes and
 ; is kept, as is every register but the flags; R10 and R11 are saved, since the caller may hold arguments nowhere else
-; but the registers.
+; but the registers. __chkstk is another name of the routine here, so that a library's own comes before it.
 
 stack_limit EQU 10h             ; The TEB's field with the lowest committed address of the stack.
 page_bytes  EQU 1000h
 
 .code
 
-__chkstk PROC FRAME
+ALIAS <__chkstk> = <__maxon_chkstk>
+
+__maxon_chkstk PROC FRAME
         sub     rsp, 16
         .allocstack 16
         .endprolog
@@ -35,6 +37,6 @@ probed:
         mov     r11, [rsp+8]
         add     rsp, 16
         ret
-__chkstk ENDP
+__maxon_chkstk ENDP
 
 END

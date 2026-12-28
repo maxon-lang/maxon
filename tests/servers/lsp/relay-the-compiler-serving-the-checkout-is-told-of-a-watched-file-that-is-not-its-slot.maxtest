@@ -1,0 +1,28 @@
+let ToldCaseDirName = "relay-told"
+
+let ToldFileName = "glue.lib"
+
+let ToldNeedle = "generation 1 was told of watched files"
+
+test 'relay: the compiler serving the checkout is told of a watched file that changed, which it may have asked for'
+	let caseDir = stagedRelayCase(ToldCaseDirName)
+	installRelaySlot(caseDir, generation: 1)
+	var client = LspClient.start(routing: SessionRouting.routedOnInitialize)
+	if let told = try toldOfAWatchedFile(client, caseDir: caseDir) 'told'
+		client.release()
+		harness.discardStagedDir(caseDir)
+		Expect.contains(told, needle: ToldNeedle)
+	end 'told' else (e) 'failed'
+		abandonedStagedSession(client, staged: caseDir, failure: e, doing: IncompleteSessionDoing)
+	end 'failed'
+end 'relay: the compiler serving the checkout is told of a watched file that changed, which it may have asked for'
+
+function toldOfAWatchedFile(mutates client LspClient, caseDir FilePath) returns String throws LspClientError
+	let uri = fileUriOf(relayCheckout(caseDir).join(harness.OneFileName))
+	_ = try client.initializeAtRoot(relayCheckout(caseDir))
+	try client.initialized()
+	try client.openDocument(uri, content: FirstDocumentText)
+	_ = try awaitFakePublish(client, uri: uri, generation: 1, text: FirstDocumentText)
+	try client.notifyWatchedFileChanged(fileUriOf(relayCheckout(caseDir).join(ToldFileName)), change: WatchedFileChange.changed)
+	return try client.awaitLogMessage(ToldNeedle)
+end 'toldOfAWatchedFile'

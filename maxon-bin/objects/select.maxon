@@ -1,6 +1,7 @@
-// Which members of a type's archives a link takes, and what defines each name among them. The first archive in the type's
-// order that has a name gives it, the support archive after the type's own, and what no archive has is looked up in the
-// system's libraries. Members are taken until none is asked for.
+// Which members of a type's archives a link takes, and what defines each name among them. The support archive gives what it
+// defines itself; any other name is the first's of the type's archives that have it, then what the support archive has as
+// another name of something, and what no archive has is looked up in the system's libraries. Members are taken until none
+// is asked for.
 
 // LinkArchive is an archive and the name by which the type names it.
 export type LinkArchive
@@ -14,6 +15,9 @@ end 'LinkArchive'
 
 export typealias LinkArchives = Array with LinkArchive
 
+// What every text calls the support archive, which is no file of the type's.
+let supportShownName = "the C support library that comes with Maxon"
+
 // PartRequest is what a part is made from: the C functions that the type declares, its archives in its order with the
 // support archive after them, the system's names, and whether the type names dynamic libraries too, in which its open looks
 // for the names that nobody here has.
@@ -24,14 +28,44 @@ export type PartRequest
 	var opensLibraries as bool
 
 	export static function make(consumes functions ast.StringList, consumes own LinkArchives, consumes support LinkArchive, consumes system SystemNameIndex, opensLibraries bool) returns PartRequest
+		var routines = support
+		routines.name = supportShownName.clone()
 		var archives = own
-		archives.push(support)
+		archives.push(routines)
 		return PartRequest{functions: functions, archives: archives, system: system, opensLibraries: opensLibraries}
 	end 'make'
 
 	function supportPlace() returns Count
 		return table.predecessor(archives.count())
 	end 'supportPlace'
+
+	// turns is how often the search for a name asks an archive: the support archive, the type's in their order, and the
+	// support archive again.
+	function turns() returns Count
+		return table.successor(archives.count())
+	end 'turns'
+
+	function archiveAsked(turn Count) returns Count
+		return supportPlace() if turn == 0 or turn == archives.count() else table.predecessor(turn)
+	end 'archiveAsked'
+
+	// definerAt is the member that a turn takes for a name, none where it has none for it. The first turn leaves a name that
+	// the support archive has as another name of something to the type's archives where one of them has it, so that a
+	// library's own comes before it. The support archive is no library of the type's, so it answers for no name that the type
+	// alone declares.
+	function definerAt(turn Count, name String, searched bool) returns Option with Count
+		let place = self.archiveAsked(turn)
+		let supported = place == self.supportPlace()
+		if supported and not searched then return Option.none
+		return table.itemAt(archives, at: place).archive.definerOf(name, outright: supported and turn == 0 and self.typeHas(name))
+	end 'definerAt'
+
+	function typeHas(name String) returns bool
+		for place in 0 upto self.supportPlace() 'archives'
+			if table.itemAt(archives, at: place).archive.definerOf(name).isSome() then return true
+		end 'archives'
+		return false
+	end 'typeHas'
 end 'PartRequest'
 
 // MemberPlace names a member of an archive.
@@ -239,6 +273,9 @@ end 'NameQueue'
 
 typealias NameQueues = Array with NameQueue
 
+// The members that are taken, by the pair of the archive and the place there.
+typealias TakenMembers = table.IntMap with bool
+
 // NameTable is the names of a link, the sections that a choice dropped, and which archive each name that is asked for and not
 // yet defined is to be looked for in.
 type NameTable
@@ -247,18 +284,23 @@ type NameTable
 	// By the link's number of each section: the member that it is of, and whether another's copy stands for it.
 	var memberOf as table.Places
 	var dropped as Array with bool
-	// A queue for each archive, and the last for the names that no archive has.
+	// A queue for each turn of the search, and the last for the names that no archive has.
 	var queues as NameQueues
 	// The names that directives include, each as the pair of the member that asks and the name.
 	var included as table.Places
 
-	static function forArchives(count Count) returns NameTable
+	static function forTurns(turns Count) returns NameTable
 		var queues = NameQueues.create(0)
-		for _ in 0 upto table.successor(count) 'queues'
+		for _ in 0 upto table.successor(turns) 'queues'
 			queues.push(NameQueue.empty())
 		end 'queues'
 		return NameTable{names: LinkNames.create(0), places: table.StringMap.new(), memberOf: table.Places.create(0), dropped: Array.create(0), queues: queues, included: table.Places.create(0)}
-	end 'forArchives'
+	end 'forTurns'
+
+	// unfound is the queue of the names that no turn has.
+	function unfound() returns Count
+		return table.predecessor(queues.count())
+	end 'unfound'
 
 	function placeOf(mutates self, text String) returns Count
 		var slot as Count
@@ -335,7 +377,7 @@ type NameTable
 	end 'lose'
 
 	// firstPending is the first queue that holds a name, so that a name that an archive asks for is looked for from the first
-	// archive on before the search goes on.
+	// turn on before the search goes on.
 	function firstPending() returns Option with Count
 		for i in 0 upto queues.count() 'queues'
 			if not queues.get(i).isEmpty() then return Option.some(i)
@@ -358,17 +400,16 @@ export type PartSelection
 end 'PartSelection'
 
 export function selectedPart(consumes request PartRequest) returns PartSelection throws PartRefusal
-	var names = NameTable.forArchives(request.archives.count())
+	var names = NameTable.forTurns(request.turns())
 	var members = LinkMembers.create(0)
-	// The members taken, by the pair of the archive and the place there.
-	var taken = table.IntMap.new() as table.IntMap with bool
+	var taken = table.IntMap.new() as TakenMembers
 	var functions = table.Places.create(0)
 	for declared in request.functions 'functions'
 		let name = names.placeOf(declared)
 		functions.push(name)
 		if not names.at(name).queued then names.queueIn(name, queue: 0)
 	end 'functions'
-	let unfound = request.archives.count()
+	let unfound = names.unfound()
 	while true 'rounds'
 		var queue as Count
 		match names.firstPending() 'pending'
@@ -384,19 +425,15 @@ export function selectedPart(consumes request PartRequest) returns PartSelection
 			settle(request, name: name, names: names)
 			continue 'rounds'
 		end 'nowhere'
-		// The support archive is no library of the type's, so it answers for no function that the type alone names.
-		if queue == request.supportPlace() and not names.at(name).searched 'declared'
+		let searched = names.at(name).searched
+		// A function that the type alone declares is one of its archives' or of none, so nothing stands for it.
+		if queue == table.predecessor(unfound) and not searched 'declared'
 			names.setQueued(name, queued: false)
 			continue 'rounds'
 		end 'declared'
-		let definer = table.itemAt(request.archives, at: queue).archive.definerOf(names.at(name).text)
+		let definer = request.definerAt(queue, name: names.at(name).text, searched: searched)
 		if definer.isSome() 'had'
-			let at = definer.unwrap()
-			let key = table.pairKey(queue, value: at)
-			if not taken.has(key) 'fresh'
-				taken.insert(key, value: true)
-				try takeMember(request.archives, archive: queue, at: at, members: members, names: names)
-			end 'fresh'
+			try takeOnce(request, archive: request.archiveAsked(queue), at: definer.unwrap(), members: members, names: names, taken: taken)
 		end 'had'
 		// A member may have the name in a section alone that another's copy stands for.
 		if names.at(name).isDefined() 'defined'
@@ -426,11 +463,20 @@ function settle(request PartRequest, name Count, mutates names NameTable)
 	end 'alternate'
 end 'settle'
 
-function takeMember(archives LinkArchives, archive Count, at Count, mutates members LinkMembers, mutates names NameTable) throws PartRefusal
-	let holder = table.itemAt(archives, at: archive)
+// takeOnce takes a member unless it is taken.
+function takeOnce(request PartRequest, archive Count, at Count, mutates members LinkMembers, mutates names NameTable, mutates taken TakenMembers) throws PartRefusal
+	let key = table.pairKey(archive, value: at)
+	if taken.has(key) then return
+	taken.insert(key, value: true)
+	try takeMember(request, archive: archive, at: at, members: members, names: names, taken: taken)
+end 'takeOnce'
+
+function takeMember(request PartRequest, archive Count, at Count, mutates members LinkMembers, mutates names NameTable, mutates taken TakenMembers) throws PartRefusal
+	let holder = table.itemAt(request.archives, at: archive)
 	let model = try holder.archive.object(at) otherwise (why) 'unread'
 		throw PartRefusal.archive(holder.name.clone(), why: why)
 	end 'unread'
+	if archive != request.supportPlace() then try takeSupplied(request, model: model, members: members, names: names, taken: taken)
 	let m = members.count()
 	let firstSection = names.memberOf.count()
 	for _ in 0 upto model.sections.count() 'sections'
@@ -445,17 +491,53 @@ function takeMember(archives LinkArchives, archive Count, at Count, mutates memb
 	let member = table.itemAt(members, at: m)
 	for g in 0 upto member.model.groups.count() 'groups'
 		match member.model.groups.get(g).leader 'leader'
-			some(leader) then try choose(archives, members: members, m: m, g: g, name: table.itemAt(member.names, at: leader as Count), names: names)
+			some(leader) then try choose(request.archives, members: members, m: m, g: g, name: table.itemAt(member.names, at: leader as Count), names: names)
 			none then continue 'groups'
 		end 'leader'
 	end 'groups'
 	for i in 0 upto member.model.symbols.count() 'bindings'
-		try bind(archives, members: members, m: m, i: i, names: names)
+		try bind(request.archives, members: members, m: m, i: i, names: names)
 	end 'bindings'
 	for directive in member.model.directives 'directives'
-		try obey(archives, members: members, m: m, directive: directive, names: names)
+		try obey(request.archives, members: members, m: m, directive: directive, names: names)
 	end 'directives'
 end 'takeMember'
+
+// takeSupplied takes the members of the support archive that define what a member of the type's is about to define, so
+// that a part never has another one of those in place of the support archive's: the second is refused as any other is. A
+// definition that any copy may stand for, as of a constant, is no second one.
+function takeSupplied(request PartRequest, model ObjectFile, mutates members LinkMembers, mutates names NameTable, mutates taken TakenMembers) throws PartRefusal
+	var shared = table.IntMap.new() as table.IntMap with bool
+	for group in model.groups 'groups'
+		if copyRuleOf(group.selection) != CopyRule.any then continue 'groups'
+		match group.leader 'leader'
+			some(leader) then shared.insert(leader as Count, value: true)
+			none then continue 'groups'
+		end 'leader'
+	end 'groups'
+	for i in 0 upto model.symbols.count() 'symbols'
+		if shared.has(i) then continue 'symbols'
+		match model.symbols.get(i).binding 'binding'
+			strong or
+			common then try takeSupplier(request, text: model.symbols.get(i).name, members: members, names: names, taken: taken)
+			local or
+			weak or
+			weakExternal or
+			undefined or
+			pointer or
+			imageStart then continue 'symbols'
+		end 'binding'
+	end 'symbols'
+end 'takeSupplied'
+
+// takeSupplier takes the member of the support archive that defines a name itself, where one does.
+function takeSupplier(request PartRequest, text String, mutates members LinkMembers, mutates names NameTable, mutates taken TakenMembers) throws PartRefusal
+	let place = request.supportPlace()
+	match table.itemAt(request.archives, at: place).archive.definerOf(text, outright: true) 'supplier'
+		some(at) then try takeOnce(request, archive: place, at: at, members: members, names: names, taken: taken)
+		none then return
+	end 'supplier'
+end 'takeSupplier'
 
 function isLocal(binding SymbolBinding) returns bool
 	return match binding 'binding'
@@ -740,5 +822,5 @@ function standFor(archives LinkArchives, members LinkMembers, m Count, text Stri
 	names.setAlternate(name, said: said)
 	// A name that no archive has is settled again, now that one stands for it.
 	let asked = names.at(name)
-	if asked.exhausted and not asked.isDefined() and not asked.queued then names.queueIn(name, queue: archives.count())
+	if asked.exhausted and not asked.isDefined() and not asked.queued then names.queueIn(name, queue: names.unfound())
 end 'standFor'

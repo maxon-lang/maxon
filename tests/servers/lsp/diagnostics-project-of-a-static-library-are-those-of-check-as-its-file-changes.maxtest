@@ -1,0 +1,56 @@
+// The server judges a program for its host, whose link reads static libraries on x64 Windows alone. An editor says nothing of a library
+// that changes unless it is asked to watch it, and the check of the next change of a source sees it either way.
+
+let UnreadAtTheLibrary = "E3932@0"
+
+let UnfitAtTheLibrary = "E3912@0"
+
+let CleanStaticCaller = ""
+
+// The events of a watcher, as the protocol numbers them: a file made, changed and deleted.
+let EveryFileEvent = 7
+
+#if os(Windows) and arch(x64)
+	test 'a static library is judged again as its file comes, changes and goes'
+		let build = cli.staticLibraryBuild("lsp", fixture: cli.WholeLibrary)
+		let library = build.path(cli.StaticLibraryFile)
+		harness.removeFile(library)
+		let caller = build.path(cli.ForeignCallerName)
+		let source = build.text(cli.ForeignCallerName)
+		var session = try ForeignSession.over([build.clone()], what: "the session whose static library changes")
+		try session.opens(caller)
+		let said = try session.publishes(caller, codes: UnreadAtTheLibrary)
+		cli.placeStaticLibrary(build, fixture: cli.WholeLibrary)
+		try session.types(caller, content: "{source}// The library is there.\n")
+		_ = try session.publishes(caller, codes: CleanStaticCaller)
+		cli.placeStaticLibrary(build, fixture: cli.UnfitLibrary)
+		try session.types(caller, content: "{source}// The library is no library.\n")
+		let unfit = try session.publishes(caller, codes: UnfitAtTheLibrary)
+		harness.removeFile(library)
+		try session.types(caller, content: "{source}// The library is gone.\n")
+		_ = try session.publishes(caller, codes: UnreadAtTheLibrary)
+		try session.ends()
+		try Expect.contains(said, needle: "there is no file at that path ({library.path})")
+		try Expect.contains(unfit, needle: "it is not an archive")
+		build.discard()
+	end 'a static library is judged again as its file comes, changes and goes'
+
+	test 'the server asks the client to watch a static library, and judges it again on the notice alone'
+		let build = cli.staticLibraryBuild("lsp-watched", fixture: cli.WholeLibrary)
+		let library = build.path(cli.StaticLibraryFile)
+		harness.removeFile(library)
+		let caller = build.path(cli.ForeignCallerName)
+		var session = try ForeignSession.over([build.clone()], what: "the session whose client watches a static library")
+		try session.opens(caller)
+		_ = try session.publishes(caller, codes: UnreadAtTheLibrary)
+		let asked = try session.watched()
+		cli.placeStaticLibrary(build, fixture: cli.WholeLibrary)
+		try session.notices(library, change: WatchedFileChange.created)
+		_ = try session.publishes(caller, codes: CleanStaticCaller)
+		try session.ends()
+		try Expect.equal(asked.pattern, expected: "glue.lib")
+		try Expect.isTrue(asked.baseUri.endsWith("/libs"), message: asked.baseUri)
+		try Expect.equal(asked.kind, expected: EveryFileEvent)
+		build.discard()
+	end 'the server asks the client to watch a static library, and judges it again on the notice alone'
+#endif

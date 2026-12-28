@@ -38,15 +38,17 @@ export let u64FieldBytes = 8 as FieldBytes
 
 // readNumber is the unsigned number that width bytes at an offset hold in a byte order.
 export function readNumber(file ByteArray, at Count, width FieldBytes, order ByteOrder, what String) returns Count throws FieldError
+	let finish = try pastOffset(at, bytes: width as Count, what: what)
+	if finish > file.count() then throw FieldError.pastEnd(what.clone(), at: at)
 	var value = 0 as Count
-	for i in 0 upto width as Count 'bytes'
-		let significance = match order 'order'
-			little gives try width - 1 - i otherwise panic("target: a byte past its field's width")
-			big gives i
+	var shift = 0 as Count
+	for place in at upto finish 'bytes'
+		let b = file.get(place) as Count
+		value = match order 'order'
+			little gives value or (try b shl shift otherwise panic("target: a field past 64 bits"))
+			big gives (try value shl bitsPerByte otherwise panic("target: a field past 64 bits")) or b
 		end 'order'
-		let place = try pastOffset(at, bytes: significance, what: what)
-		let b = try file.get(place) otherwise throw FieldError.pastEnd(what.clone(), at: at)
-		value = (try value shl bitsPerByte otherwise panic("target: a field past 64 bits")) or (b as Count)
+		shift = sum(shift, b: bitsPerByte)
 	end 'bytes'
 	return value
 end 'readNumber'
@@ -97,13 +99,9 @@ end 'readWithin'
 
 // readText is the text that starts at an offset of the file and ends at a NUL before bound.
 export function readText(file ByteArray, at Count, bound Count, what String) returns String throws FieldError
-	var i = at
-	var text = ByteArray.create(0)
-	while i < bound 'bytes'
+	for i in at upto bound 'bytes'
 		let b = try file.get(i) otherwise throw FieldError.pastEnd(what.clone(), at: at)
-		if b == 0 then return String.from(text)
-		text.push(b)
-		i = table.successor(i)
+		if b == 0 then return String.from(try file.slice(at, endIndex: i) otherwise panic("target: a text past the file that held it"))
 	end 'bytes'
 	throw FieldError.unended(what.clone(), at: at)
 end 'readText'

@@ -1,0 +1,237 @@
+// What a user is told of the names that the static libraries of a foreign type lack.
+
+// NameSource is what makes C code need a name that no library of the system has: a switch of its compiler, or C++. Each is
+// known by the starts of its names and says what does without them.
+enum NameSource
+	vectorMath
+	runtimeChecks
+	debugRuntime
+	addressSanitizer
+	undefinedSanitizer
+	fuzzer
+	coverage
+	instrumentedFunctions
+	hookedFunctions
+	openMp
+	llvmOpenMp
+	threadSafeStatics
+	cppRuntime
+
+	function prefixes() returns ast.StringList
+		return match self 'source'
+			vectorMath gives ["__vdecl_", "__libm_"] as ast.StringList
+			runtimeChecks gives ["_RTC_"] as ast.StringList
+			debugRuntime gives ["_CrtDbgReport"] as ast.StringList
+			addressSanitizer gives ["__asan_"] as ast.StringList
+			undefinedSanitizer gives ["__ubsan_"] as ast.StringList
+			fuzzer gives ["__sanitizer_cov_", "__start___sancov_", "__stop___sancov_"] as ast.StringList
+			coverage gives ["llvm_gcov_", "llvm_gcda_"] as ast.StringList
+			instrumentedFunctions gives ["__cyg_profile_func_"] as ast.StringList
+			hookedFunctions gives ["_penter", "_pexit"] as ast.StringList
+			openMp gives ["_vcomp_"] as ast.StringList
+			llvmOpenMp gives ["__kmpc_"] as ast.StringList
+			threadSafeStatics gives ["_Init_thread_"] as ast.StringList
+			// `new`, `new[]`, `delete`, `delete[]`, the tables of types, and what a `throw` and its handlers call.
+			cppRuntime gives ["??2@", "??3@", "??_U@", "??_V@", "??_7type_info@@", "_CxxThrowException", "__CxxFrameHandler"] as ast.StringList
+		end 'source'
+	end 'prefixes'
+
+	function advice() returns String
+		return match self 'source'
+			vectorMath gives "compile with `/Oi-` after `/O2`"
+			runtimeChecks gives "compile without `/RTC1`, `/RTCs` and `/RTCc`"
+			debugRuntime gives "compile without `/MDd`, `/MTd` and `/D_DEBUG`"
+			addressSanitizer gives "compile without `/fsanitize=address`"
+			undefinedSanitizer gives "compile without `-fsanitize=undefined`"
+			fuzzer gives "compile without `/fsanitize=fuzzer`"
+			coverage gives "compile without `--coverage`"
+			instrumentedFunctions gives "compile without `-finstrument-functions`"
+			hookedFunctions gives "compile without `/Gh` and `/GH`"
+			openMp gives "compile without `/openmp`, or name `vcomp140.dll` too"
+			llvmOpenMp gives "compile without `/openmp`"
+			threadSafeStatics gives "compile with `/Zc:threadSafeInit-`"
+			cppRuntime gives "C++'s runtime is not supplied: keep the library to C, or name a dynamic library made of it"
+		end 'source'
+	end 'advice'
+end 'NameSource'
+
+// What every name of C++'s standard library holds, which its prefix does not tell.
+let cppStandardScope = "@std@@"
+
+// sourceOf is what makes code need name, none for a name of the library's own.
+function sourceOf(name String) returns Option with NameSource
+	if name.startsWith("?") and name.contains(cppStandardScope) then return Option.some(NameSource.cppRuntime)
+	for source in NameSource.allCases 'sources'
+		for prefix in source.prefixes() 'prefixes'
+			if name.startsWith(prefix) then return Option.some(source)
+		end 'prefixes'
+	end 'sources'
+	return Option.none
+end 'sourceOf'
+
+// The libraries of a compiler's C runtime, by their names. Their start never runs in a part of an image, so a program that
+// names one breaks where the C uses what that start sets up.
+let compilerRuntimes = ["msvcrt", "msvcrtd", "libcmt", "libcmtd", "ucrt", "ucrtd", "libucrt", "libucrtd", "vcruntime", "vcruntimed", "libvcruntime", "libvcruntimed"] as ast.StringList
+
+let staticLibraryEnd = ".lib"
+
+// The words of a COFF object that ask a linker for a library start with this, behind a slash or a dash.
+let defaultLibraryOption = "defaultlib:"
+
+function isCompilerRuntime(library String) returns bool
+	var name = ast.lastComponent(library).toLower()
+	if name.endsWith(staticLibraryEnd) then name = name.sliceBytes(0, endPos: try name.byteLength() - staticLibraryEnd.byteLength() otherwise panic("objects: a name shorter than its own end")).clone()
+	return compilerRuntimes.contains(name)
+end 'isCompilerRuntime'
+
+// askedLibrary is the library that a word of a member's directives asks for, none for one that asks for no library.
+function askedLibrary(wish String) returns Option with String
+	let lowered = wish.toLower()
+	if lowered.byteLength() <= defaultLibraryOption.byteLength() then return Option.none
+	let option = lowered.sliceBytes(1, endPos: lowered.byteLength())
+	if not option.startsWith(defaultLibraryOption) then return Option.none
+	return Option.some(option.sliceBytes(defaultLibraryOption.byteLength(), endPos: option.byteLength()).clone())
+end 'askedLibrary'
+
+function asksForCompilerRuntime(wish String) returns bool
+	return match consumes askedLibrary(wish) 'asked'
+		some(library) gives isCompilerRuntime(library)
+		none gives false
+	end 'asked'
+end 'asksForCompilerRuntime'
+
+// compilerArchiveWanting is the library of a compiler's C runtime whose member wants the name, none for any other.
+function compilerArchiveWanting(missing MissingName) returns Option with String
+	return match missing.wantedBy 'by'
+		some(place) gives Option.some(place.archive.clone()) if isCompilerRuntime(place.archive) else Option.none
+		none gives Option.none
+	end 'by'
+end 'compilerArchiveWanting'
+
+// Remedies are what a finding of missing names says to do.
+type Remedies
+	var texts as ast.StringList
+	// unexplained is whether some name is left that only another library can give.
+	var unexplained as bool
+	var sourcesSaid as NameSources
+	var runtimeAsked as bool
+
+	static function new() returns Self
+		return Self{texts: ast.StringList.create(0), unexplained: false, sourcesSaid: NameSources.create(0), runtimeAsked: false}
+	end 'new'
+
+	function note(mutates self, missing MissingName, defined ast.StringList)
+		for wish in missing.wishes 'wishes'
+			runtimeAsked = runtimeAsked or asksForCompilerRuntime(wish)
+		end 'wishes'
+		match consumes compilerArchiveWanting(missing) 'runtime'
+			some(archive) then texts.push("for '{shownName(missing.name)}', take '{shownPath(archive)}' out of the type's libraries: the C runtime is Windows' own, and a compiler's is never started here")
+			none then self.sayOfName(missing.name, defined: defined)
+		end 'runtime'
+	end 'note'
+
+	function sayOfName(mutates self, name String, defined ast.StringList)
+		match sourceOf(name) 'source'
+			some(source) then self.sayOfSource(source, name: name)
+			none then self.sayNearest(name, defined: defined)
+		end 'source'
+	end 'sayOfName'
+
+	function sayOfSource(mutates self, source NameSource, name String)
+		if sourcesSaid.contains(source) then return
+		sourcesSaid.push(source)
+		texts.push("for '{shownName(name)}', {source.advice()}")
+	end 'sayOfSource'
+
+	function sayNearest(mutates self, name String, defined ast.StringList)
+		let shown = shownName(name)
+		let offered = offeredText(shown, lead: "for '{shown}', the static libraries have", nearest: nearestNames(name, known: defined))
+		if offered == "" 'nothing'
+			unexplained = true
+			return
+		end 'nothing'
+		texts.push(offered)
+	end 'sayNearest'
+end 'Remedies'
+
+typealias NameSources = Array with NameSource
+
+// missingNamesText is the text of the finding of the names that nobody has, the first of count, where the static libraries
+// of the type define the names defined.
+function missingNamesText(names MissingNames, count Count, unread UnreadMembers, unreadCount Count, defined ast.StringList) returns String
+	var remedies = Remedies.new()
+	for missing in names 'names'
+		remedies.note(missing, defined: defined)
+	end 'names'
+	var said = ast.StringList.create(0)
+	let listedNames = names.count()
+	if remedies.unexplained or count > listedNames then said.push("name the library that has {"it" if count == 1 else "them"}")
+	said.append(remedies.texts)
+	if remedies.unexplained and remedies.runtimeAsked then said.push("the C runtime is Windows' own, so name no library of a compiler's for it, as `msvcrt.lib` or `libcmt.lib`")
+	let text = "nothing defines {wantedList(names, count: count)}: {said.joined(separator: "; ")}"
+	if unreadCount == 0 then return text
+	var members = ast.StringList.create(0)
+	for member in unread 'members'
+		members.push("{shownPlace(member.place)} is {member.why.describe()}{memberFix(member.why)}")
+	end 'members'
+	return "{text}. The names of these members are not read, and may be among them: {listedText(members, more: try unreadCount - members.count() otherwise panic("objects: fewer members are counted than are listed"))}"
+end 'missingNamesText'
+
+// Wanter is the names that one member, or the declaration, wants.
+type Wanter
+	var wanted as String
+	var names as ast.StringList
+
+	static function make(consumes wanted String) returns Self
+		return Self{wanted: wanted, names: ast.StringList.create(0)}
+	end 'make'
+end 'Wanter'
+
+typealias Wanters = Array with Wanter
+
+// wantedList names each member once, with all the listed names that it wants.
+function wantedList(names MissingNames, count Count) returns String
+	var wanters = Wanters.create(0)
+	var places = table.StringMap.new() as table.StringMap with Count
+	for missing in names 'names'
+		let wanted = wantedText(missing)
+		var slot as Count
+		var wanter = wanters.count()
+		if places.find(wanted, slot: slot) 'held'
+			wanter = places.valueAt(slot)
+		end 'held' else 'first'
+			places.insert(wanted.clone(), value: wanter)
+			wanters.push(Wanter.make(wanted.clone()))
+		end 'first'
+		(try wanters.get(wanter) otherwise panic("objects: a member past the last")).names.push("'{shownName(missing.name)}'")
+	end 'names'
+	var texts = ast.StringList.create(0)
+	for wanter in wanters 'wanters'
+		texts.push("{table.joinedWords(wanter.names)}, which {wanter.wanted}")
+	end 'wanters'
+	return listedText(texts, more: try count - names.count() otherwise panic("objects: fewer names are counted than are listed"))
+end 'wantedList'
+
+// listedText is texts in one line that says how many more there are.
+function listedText(texts ast.StringList, more Count) returns String
+	let listed = texts.joined(separator: "; ")
+	return listed if more == 0 else "{listed}; {more} more"
+end 'listedText'
+
+function wantedText(missing MissingName) returns String
+	return match missing.wantedBy 'by'
+		some(place) gives "{shownPlace(place)} uses{wishText(missing.wishes)}"
+		none gives "the foreign type declares"
+	end 'by'
+end 'wantedText'
+
+// wishText quotes the libraries that a member asks a linker for, which are not looked for, but those of a compiler's C
+// runtime, which are not to be named.
+function wishText(wishes ast.StringList) returns String
+	var asked = ast.StringList.create(0)
+	for wish in wishes 'wishes'
+		if askedLibrary(wish).isSome() and not asksForCompilerRuntime(wish) then asked.push(wish.clone())
+	end 'wishes'
+	if asked.isEmpty() then return ""
+	return " (its library asks a linker for {table.shownText(asked.joined(separator: " "), most: mostShownListBytes)})"
+end 'wishText'

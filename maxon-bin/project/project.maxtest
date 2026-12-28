@@ -852,3 +852,31 @@ test 'entriesDigest ignores dot-prefixed files and changes when a source is rena
 	if initial.equals(afterHide) then panic("renaming a.maxon to .a.maxon did not change entriesDigest")
 	if not initial.equals(afterRestore) then panic("renaming .a.maxon back to a.maxon did not restore entriesDigest")
 end 'entriesDigest ignores dot-prefixed files and changes when a source is renamed to or from a dot-prefixed name'
+
+// writtenWord names how writtenPathOf reads spelled, for a system that is Windows or not.
+function writtenWord(spelled String, windows bool) returns String
+	return match writtenPathOf(spelled, windows: windows) 'written'
+		fromItsFile gives "from its file"
+		whole gives "whole"
+		wholeElsewhere gives "whole elsewhere"
+		unanchored(_) gives "unanchored"
+	end 'written'
+end 'writtenWord'
+
+test 'a written path is read from its file, is whole, or rests on where the program runs'
+	for spelled in ["glue.lib", "libs/glue.lib", "libs\\glue.lib", "../glue.lib", "./C:glue.lib"] 'relative'
+		Expect.equal(writtenWord(spelled, windows: true), expected: "from its file")
+	end 'relative'
+	for spelled in ["C:glue.lib", "c:", "/glue.lib", "\\glue.lib"] 'unanchored'
+		Expect.equal(writtenWord(spelled, windows: true), expected: "unanchored")
+	end 'unanchored'
+	// No `#if`, by which the whole module would differ by target.
+	let ofTheHost = "whole" if ast.Target.host().system == ast.TargetSystem.windows else "whole elsewhere"
+	for spelled in ["C:/glue.lib", "c:\\glue.lib", "\\\\server\\share\\glue.lib"] 'absolute'
+		Expect.equal(writtenWord(spelled, windows: true), expected: ofTheHost)
+	end 'absolute'
+	Expect.equal(writtenWord("//server/share/glue.lib", windows: true), expected: "whole")
+	Expect.equal(writtenWord("\\glue.so", windows: false), expected: "from its file")
+	Expect.equal(writtenWord("C:glue.so", windows: false), expected: "from its file")
+	Expect.equal(writtenWord("/usr/lib/glue.so", windows: false), expected: "whole")
+end 'a written path is read from its file, is whole, or rests on where the program runs'
