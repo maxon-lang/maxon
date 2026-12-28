@@ -2140,6 +2140,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-28 19:53:37 | ab41464d | The machine model answers flock and fstatfs, and three harnesses search a file's locks and a profile's writer | 546426 | 10017 | 10214 | 9848 | 26786304 | 2048.0 | 2161.2 | eric-pc x64-windows | Instructions +3.58% since 693b1a0b | 5337 | 123258 | 1.1 | 1.4 | 0.9 | 32116 | — | 269814538085 (index 97.563170, 6fdf2c30) |
 | 2026-12-28 19:58:40 | f2722756 | A lint past a failed check finds once whether a type or a body is sound | 546491 | 10337 | 10203 | 9699 | 26788736 | 2064.7 | 2169.6 | eric-pc x64-windows | Instructions +3.42% since 693b1a0b | 5327 | 123258 | 4.9 | 0.9 | 0.6 | 32033 | — | 269200362939 (index 97.413263, 6fdf2c30) |
 | 2026-12-28 20:11:30 | 11a01d23 | The manual test of the lint's later targets knows fuzzwalk | 546491 | 9864 | 10251 | 9458 | 26788736 | 2063.1 | 2168.8 | eric-pc x64-windows | Instructions +3.47% since 693b1a0b | 5319 | 123258 | 3.2 | 2.1 | 0.9 | 32128 | — | 269266137502 (index 97.460879, 6fdf2c30) |
+| 2026-12-28 20:14:30 | 8189d3ba | The machine model maps any regular file, shared or private, and answers msync | 546796 | 10118 | 10165 | 9630 | 26800512 | 2050.8 | 2161.0 | eric-pc x64-windows | Lint +1.5% since 6fdf2c30, Instructions +3.46% since 693b1a0b | 5319 | 123258 | 2.2 | 1.4 | 1.4 | 32262 | — | 269344713540 (index 97.451423, 6fdf2c30) |
 
 ## Accepted rises
 
@@ -3444,6 +3445,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-28 19:53:37 | ab41464d | eric-pc x64-windows | 6 | 51086519 | 11357.9 | 15359 | 1203.1 | 1.998 | 2.39 | 1.83 | — | 31681509 | 2.000 |
 | 2026-12-28 19:58:40 | f2722756 | eric-pc x64-windows | 6 | 51087320 | 11357.9 | 15421 | 1203.4 | 1.998 | 2.26 | 1.84 | — | 31682304 | 2.000 |
 | 2026-12-28 20:11:30 | 11a01d23 | eric-pc x64-windows | 6 | 51087320 | 11357.9 | 15468 | 1199.1 | 1.998 | 2.20 | 1.82 | — | 31682304 | 2.000 |
+| 2026-12-28 20:14:30 | 8189d3ba | eric-pc x64-windows | 6 | 51087320 | 11357.9 | 15234 | 1198.6 | 1.998 | 2.27 | 1.84 | — | 31682304 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
