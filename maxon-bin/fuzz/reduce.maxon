@@ -1,0 +1,556 @@
+// The reducer makes a program text small while the same thing still happens to it. It runs nothing: whoever holds it tries each candidate
+// and answers for it.
+//
+// A candidate that answers yes may end the process that tried it, and another process costs far more than a candidate that answers no.
+// So long runs are tried first, and a reduction is written to a text before a candidate is tried: the process that reads the text is
+// given the same candidate to answer.
+
+// reduceWindow is the run up to which every start of one is tried; a longer run starts only where the one before it ended.
+let reduceWindow = 4 as Count
+
+let reductionMark = "maxon-reduction"
+
+let newlineByte = 10 as Byte
+
+let commentStart = "//"
+
+let labelQuote = "'"
+
+let directiveMark = "#"
+
+let lastDirective = "endif"
+
+enum ReduceStage
+	// declarations takes out what stands in nothing else, and blocks what stands one level deeper, then two, and so on.
+	declarations
+	blocks
+	// lines takes out a line, or the lines that open and close a block and not what it holds.
+	lines
+	tokens
+end 'ReduceStage'
+
+// ReductionField is a field of the line that heads a written reduction, in the order they stand.
+enum ReductionField
+	mark
+	stage
+	place
+	size
+	start
+	removedInRound
+	failures
+	textBytes
+end 'ReductionField'
+
+// ReduceCursor is where a reduction stands: the run of size units at start, of the units of a place of a stage.
+type ReduceCursor
+	var stage as ReduceStage
+	var place as Count
+	var size as Count
+	var start as Count
+	var removedInRound as bool
+
+	static function make(stage ReduceStage, place Count, size Count, start Count, removedInRound bool) returns ReduceCursor
+		return ReduceCursor{stage: stage, place: place, size: size, start: start, removedInRound: removedInRound}
+	end 'make'
+end 'ReduceCursor'
+
+// OutlineNode is what stands or goes as one line: a line, or one that opens a block together with the lines that close it. It holds
+// the lines from head to last. The blank lines and comments from lead up to head go out with it.
+type OutlineNode
+	var lead as Count
+	var head as Count
+	var last as Count
+	var closers as project.CountList
+	var level as Count
+	var trivia as bool
+
+	static function make(lead Count, head Count, trivia bool) returns OutlineNode
+		return OutlineNode{lead: lead, head: head, last: head, closers: project.CountList.create(0), level: 0, trivia: trivia}
+	end 'make'
+end 'OutlineNode'
+
+typealias OutlineNodes = Array with OutlineNode
+
+typealias LineFlags = Array with bool
+
+function isTrivia(line ProgramLine) returns bool
+	return line.text.isEmpty() or line.text.startsWith(commentStart)
+end 'isTrivia'
+
+function wordAt(tokens StringList, at Count) returns String
+	let token = try tokens.get(at) otherwise return ""
+	return token.trim().clone()
+end 'wordAt'
+
+function mentions(line ProgramLine, word String) returns bool
+	for token in tokensOf(line.text) 'tokens'
+		if token.trim() == word then return true
+	end 'tokens'
+	return false
+end 'mentions'
+
+// closes is whether line may stand below the block that opening opens, at the same depth: a closing bracket, or an `end` whose label,
+// where it has one, the opening line or an earlier closing line names.
+function closes(line ProgramLine, lines ProgramLines, opening OutlineNode) returns bool
+	let tokens = tokensOf(line.text)
+	let first = wordAt(tokens, at: 0)
+	if first == ")" or first == "]" or first == "\}" then return true
+	if first != kwEnd then return false
+	if wordAt(tokens, at: 1) != labelQuote then return true
+	let label = wordAt(tokens, at: 2)
+	if mentions(lineOf(lines, at: opening.head), word: label) then return true
+	for at in opening.closers 'closers'
+		if mentions(lineOf(lines, at: at), word: label) then return true
+	end 'closers'
+	return false
+end 'closes'
+
+function lineOf(lines ProgramLines, at Count) returns borrowed ProgramLine
+	return try lines.get(at) otherwise panic("reduce: past the lines of a text")
+end 'lineOf'
+
+function nodeOf(nodes OutlineNodes, at Count) returns borrowed OutlineNode
+	return try nodes.get(at) otherwise panic("reduce: past the nodes of an outline")
+end 'nodeOf'
+
+// pairedNodes are the nodes of the lines, in the order of their heads: a line closes the nearest line above it at its depth with no
+// shallower one between. A further line of an `#if` goes with that `#if` at any depth, since the lines of a branch need not be indented.
+function pairedNodes(lines ProgramLines) returns OutlineNodes
+	var nodes = OutlineNodes.create(0)
+	var open = project.CountList.create(0)
+	var conditions = project.CountList.create(0)
+	var lead = 0 as Count
+	for (i, line) in lines.enumerated() 'lines'
+		let at = i as Count
+		if isTrivia(line) 'trivia'
+			nodes.push(OutlineNode.make(at, head: at, trivia: true))
+			continue 'lines'
+		end 'trivia'
+		while not open.isEmpty() 'deeper'
+			let top = open.last()
+			if lineOf(lines, at: nodeOf(nodes, at: top).head).depth <= line.depth then break 'deeper'
+			_ = open.pop()
+		end 'deeper'
+		let tokens = tokensOf(line.text)
+		let directs = wordAt(tokens, at: 0) == directiveMark
+		let word = wordAt(tokens, at: 1)
+		if directs and word != kwIf and not conditions.isEmpty() 'branch'
+			let top = conditions.last()
+			pushCloser(nodes, at: top, closer: at)
+			if word == lastDirective then _ = conditions.pop()
+			lead = table.successor(at)
+			continue 'lines'
+		end 'branch'
+		if not open.isEmpty() 'sibling'
+			let top = open.last()
+			if lineOf(lines, at: nodeOf(nodes, at: top).head).depth == line.depth 'level'
+				if closes(line, lines: lines, opening: nodeOf(nodes, at: top)) 'closer'
+					pushCloser(nodes, at: top, closer: at)
+					lead = table.successor(at)
+					continue 'lines'
+				end 'closer'
+				_ = open.pop()
+			end 'level'
+		end 'sibling'
+		open.push(nodes.count())
+		if directs and word == kwIf then conditions.push(nodes.count())
+		nodes.push(OutlineNode.make(leadOf(lines, head: at, from: lead), head: at, trivia: false))
+		lead = table.successor(at)
+	end 'lines'
+	return nodes
+end 'pairedNodes'
+
+function pushCloser(mutates nodes OutlineNodes, at Count, closer Count)
+	var node = nodeOf(nodes, at: at).clone()
+	node.closers.push(closer)
+	try nodes.set(at, value: node) otherwise panic("reduce: past the nodes of an outline")
+end 'pushCloser'
+
+// leadOf is the first of the blank lines and comments that stand right above head, none of them before from.
+function leadOf(lines ProgramLines, head Count, from Count) returns Count
+	var lead = head
+	while lead > from and isTrivia(lineOf(lines, at: table.predecessor(lead))) 'above'
+		lead = table.predecessor(lead)
+	end 'above'
+	return lead
+end 'leadOf'
+
+// lastOf is the last line that node holds: its last closing line, and the deeper lines below that and below its head.
+function lastOf(lines ProgramLines, node OutlineNode) returns Count
+	let depth = lineOf(lines, at: node.head).depth
+	var last = node.head
+	if not node.closers.isEmpty() then last = node.closers.last()
+	var at = table.successor(last)
+	while at < lines.count() 'below'
+		let line = lineOf(lines, at: at)
+		if not isTrivia(line) 'code'
+			if line.depth <= depth then break 'below'
+			last = at
+		end 'code'
+		at = table.successor(at)
+	end 'below'
+	return last
+end 'lastOf'
+
+// Outline is a text as the reducer takes it apart.
+type Outline
+	var lines as ProgramLines
+	var nodes as OutlineNodes
+	var deepest as Count
+	var terminated as bool
+
+	static function of(text String) returns Outline
+		var lines = ProgramLines.create(0)
+		for line in text.split("\n") 'lines'
+			lines.push(ProgramLine.read(line))
+		end 'lines'
+		let terminated = text.endsWith("\n")
+		// What follows the last newline is no line, and an empty text has none.
+		if terminated or text.isEmpty() then _ = try lines.pop() otherwise panic("reduce: a text of no line")
+		var nodes = pairedNodes(lines)
+		for i in 0 upto nodes.count() 'spans'
+			var node = nodeOf(nodes, at: i).clone()
+			if node.trivia then continue 'spans'
+			node.last = lastOf(lines, node: node)
+			nodes.set(i, value: node)
+		end 'spans'
+		var deepest = 0 as Count
+		for i in 0 upto nodes.count() 'levels'
+			var node = nodeOf(nodes, at: i).clone()
+			var level = 0 as Count
+			for j in 0 upto i 'around'
+				let other = nodeOf(nodes, at: j)
+				if not other.trivia and other.last >= node.head then level = table.successor(level)
+			end 'around'
+			node.level = level
+			nodes.set(i, value: node)
+			if level > deepest then deepest = level
+		end 'levels'
+		return Outline{lines: lines, nodes: nodes, deepest: deepest, terminated: terminated}
+	end 'of'
+
+	function places(stage ReduceStage) returns Count
+		return match stage 'stage'
+			declarations or
+			lines gives 1
+			blocks gives deepest
+			tokens gives self.lines.count()
+		end 'stage'
+	end 'places'
+
+	// units are what a run of a place of stage is taken of: nodes, or the tokens of a line.
+	function units(stage ReduceStage, place Count) returns project.CountList
+		var units = project.CountList.create(0)
+		match stage 'stage'
+			declarations then self.pushLevel(units, level: 0)
+			blocks then self.pushLevel(units, level: table.successor(place))
+			lines then pushAll(units, count: nodes.count())
+			tokens then pushAll(units, count: tokensOf(lineOf(self.lines, at: place).text).count())
+		end 'stage'
+		return units
+	end 'units'
+
+	function pushLevel(mutates units project.CountList, level Count)
+		for (i, node) in nodes.enumerated() 'nodes'
+			if not node.trivia and node.level == level then units.push(i as Count)
+		end 'nodes'
+	end 'pushLevel'
+
+	// without is the text with the chosen units of a place of stage taken out.
+	function without(stage ReduceStage, place Count, chosen project.CountList) returns String
+		return match stage 'stage'
+			declarations or
+			blocks gives self.withoutBlocks(chosen)
+			lines gives self.withoutLines(chosen)
+			tokens gives self.withoutTokens(place, chosen: chosen)
+		end 'stage'
+	end 'without'
+
+	function withoutBlocks(chosen project.CountList) returns String
+		var dropped = self.noLines()
+		for i in chosen 'nodes'
+			let node = nodeOf(nodes, at: i)
+			for at in node.lead upto table.successor(node.last) 'held'
+				try dropped.set(at, value: true) otherwise panic("reduce: past the lines of a text")
+			end 'held'
+		end 'nodes'
+		return self.written(dropped, outdents: self.noOutdents())
+	end 'withoutBlocks'
+
+	// withoutLines takes out the heads of the chosen nodes with their closing lines, and moves what stood in them a tab out.
+	function withoutLines(chosen project.CountList) returns String
+		var dropped = self.noLines()
+		var outdents = self.noOutdents()
+		for i in chosen 'nodes'
+			let node = nodeOf(nodes, at: i)
+			let depth = lineOf(lines, at: node.head).depth
+			for at in node.lead upto table.successor(node.head) 'above'
+				try dropped.set(at, value: true) otherwise panic("reduce: past the lines of a text")
+			end 'above'
+			for at in node.closers 'closers'
+				try dropped.set(at, value: true) otherwise panic("reduce: past the lines of a text")
+			end 'closers'
+			for at in table.successor(node.head) upto table.successor(node.last) 'held'
+				if lineOf(lines, at: at).depth <= depth then continue 'held'
+				let outdent = try outdents.get(at) otherwise panic("reduce: past the lines of a text")
+				try outdents.set(at, value: table.successor(outdent)) otherwise panic("reduce: past the lines of a text")
+			end 'held'
+		end 'nodes'
+		return self.written(dropped, outdents: outdents)
+	end 'withoutLines'
+
+	// withoutTokens takes a run of tokens out of a line, and the line where none is left.
+	function withoutTokens(place Count, chosen project.CountList) returns String
+		let line = lineOf(lines, at: place)
+		var kept = ""
+		for (i, token) in tokensOf(line.text).enumerated() 'tokens'
+			if chosen.contains(i as Count) then continue 'tokens'
+			// Two words that come to stand side by side would read as one.
+			let glued = not kept.isEmpty() and isWordByte(kept.byteAt(table.predecessor(kept.byteLength()))) and isWordByte(token.byteAt(0))
+			kept = "{kept}{" " if glued else ""}{token}"
+		end 'tokens'
+		let text = table.blankTrimmed(kept, fromStart: true, fromEnd: true)
+		var dropped = self.noLines()
+		if text.isEmpty() then try dropped.set(place, value: true) otherwise panic("reduce: past the lines of a text")
+		var out = StringList.create(0)
+		for (at, other) in lines.enumerated() 'lines'
+			let gone = try dropped.get(at as Count) otherwise panic("reduce: past the lines of a text")
+			if gone then continue 'lines'
+			out.push(ProgramLine.make(line.depth, text: text.clone()).written() if at as Count == place else other.written())
+		end 'lines'
+		return self.joined(out)
+	end 'withoutTokens'
+
+	function noLines() returns LineFlags
+		var flags = LineFlags.create(0)
+		for _ in 0 upto lines.count() 'lines'
+			flags.push(false)
+		end 'lines'
+		return flags
+	end 'noLines'
+
+	function noOutdents() returns project.CountList
+		var outdents = project.CountList.create(0)
+		for _ in 0 upto lines.count() 'lines'
+			outdents.push(0)
+		end 'lines'
+		return outdents
+	end 'noOutdents'
+
+	function written(dropped LineFlags, outdents project.CountList) returns String
+		var out = StringList.create(0)
+		for (at, line) in lines.enumerated() 'lines'
+			let gone = try dropped.get(at as Count) otherwise panic("reduce: past the lines of a text")
+			if gone then continue 'lines'
+			let outdent = try outdents.get(at as Count) otherwise panic("reduce: past the lines of a text")
+			let depth = line.depth - outdent if line.depth > outdent else 0
+			out.push(ProgramLine.make(depth, text: line.text.clone()).written())
+		end 'lines'
+		return self.joined(out)
+	end 'written'
+
+	function joined(out StringList) returns String
+		if out.isEmpty() then return ""
+		return "{out.joined(separator: "\n")}{"\n" if terminated else ""}"
+	end 'joined'
+end 'Outline'
+
+function pushAll(mutates units project.CountList, count Count)
+	for i in 0 upto count 'units'
+		units.push(i)
+	end 'units'
+end 'pushAll'
+
+function halved(n Count) returns Count
+	return wrapAdd(n / 2, b: n mod 2)
+end 'halved'
+
+// firstRun is the length of the first runs of count units.
+function firstRun(count Count) returns Count
+	return halved(count) if count > 1 else 1
+end 'firstRun'
+
+// shorterRun is the length after size, which is more than one.
+function shorterRun(size Count) returns Count
+	if size <= reduceWindow then return table.predecessor(size)
+	let half = halved(size)
+	return half if half > reduceWindow else reduceWindow
+end 'shorterRun'
+
+// ReductionFault is why a text is not a written reduction.
+enum ReductionFault implements Error
+	noHeader
+	badHeader
+	otherLength
+	tooManyAnswers
+end 'ReductionFault'
+
+// Reduction is a reduction under way: the smallest text so far, and the candidate that waits for its answer.
+type Reduction
+	var current as String
+	var outline as Outline
+	var cursor as ReduceCursor
+	// anchor is the cursor as the last removal left it, and failures the candidates that were refused since: with the text they are
+	// all of the reduction, since the refused candidates come again in the same order from there.
+	var anchor as ReduceCursor
+	var failures as Count
+	var tried as NameSet
+	var pending as Option with String
+
+	// resumed is the reduction of text from cursor on, as a removal leaves it.
+	static function resumed(consumes text String, consumes cursor ReduceCursor) returns Reduction
+		let outline = Outline.of(text)
+		let anchor = cursor.clone()
+		var reduction = Reduction{current: text, outline: outline, cursor: cursor, anchor: anchor, failures: 0, tried: NameSet.new(), pending: Option.none}
+		reduction.seek()
+		return reduction
+	end 'resumed'
+
+	static function start(consumes text String) returns Reduction
+		let outline = Outline.of(text)
+		let units = outline.units(ReduceStage.declarations, place: 0)
+		let cursor = ReduceCursor.make(ReduceStage.declarations, place: 0, size: firstRun(units.count()), start: 0, removedInRound: false)
+		return Reduction.resumed(text, cursor: cursor)
+	end 'start'
+
+	// read is the reduction that written wrote.
+	static function read(state String) returns Reduction throws ReductionFault
+		let cut = match consumes table.cutAtByte(state, byte: newlineByte, from: 0) 'cut'
+			some(c) gives c
+			none throws ReductionFault.noHeader
+		end 'cut'
+		var fields = StringList.create(0)
+		for field in cut.before.split(" ") 'fields'
+			fields.push(field.clone())
+		end 'fields'
+		if fields.count() != ReductionField.allCases.count() or headerField(fields, field: ReductionField.mark) != reductionMark then throw ReductionFault.noHeader
+		let stage = try stageNamed(headerField(fields, field: ReductionField.stage))
+		let place = try headerNumber(fields, field: ReductionField.place)
+		let size = try headerNumber(fields, field: ReductionField.size)
+		let start = try headerNumber(fields, field: ReductionField.start)
+		let removed = headerField(fields, field: ReductionField.removedInRound)
+		if size == 0 or (removed != kwTrue and removed != kwFalse) then throw ReductionFault.badHeader
+		let failures = try headerNumber(fields, field: ReductionField.failures)
+		let bytes = try headerNumber(fields, field: ReductionField.textBytes)
+		if bytes != cut.after.byteLength() then throw ReductionFault.otherLength
+		var reduction = Reduction.resumed(cut.after.clone(), cursor: ReduceCursor.make(stage, place: place, size: size, start: start, removedInRound: removed == kwTrue))
+		for _ in 0 upto failures 'refused'
+			if not reduction.pending.isSome() then throw ReductionFault.tooManyAnswers
+			reduction.answer(false)
+		end 'refused'
+		return reduction
+	end 'read'
+
+	function written() returns String
+		return "{reductionMark} {anchor.stage.name} {anchor.place} {anchor.size} {anchor.start} {anchor.removedInRound} {failures} {current.byteLength()}\n{current}"
+	end 'written'
+
+	// text is the smallest text so far that was answered yes, or the one that the reduction started from.
+	function text() returns borrowed String
+		return current
+	end 'text'
+
+	// candidate is the text to try next, or none where the reduction has ended.
+	function candidate() returns Option with String
+		return pending.clone()
+	end 'candidate'
+
+	// answer says whether the same thing still happens to the candidate.
+	function answer(mutates self, stillHappens bool)
+		let candidate = match consumes pending.clone() 'pending'
+			some(c) gives c
+			none gives panic("reduce: an answer to no candidate")
+		end 'pending'
+		if not stillHappens 'refused'
+			tried.insert(candidate, value: true)
+			failures = table.successor(failures)
+			cursor.start = wrapAdd(cursor.start, b: self.stride())
+			self.seek()
+			return
+		end 'refused'
+		let linesBefore = outline.lines.count()
+		current = candidate
+		outline = Outline.of(current)
+		cursor.removedInRound = true
+		// The line that now stands at the place of one that went is a new one.
+		if cursor.stage == ReduceStage.tokens and outline.lines.count() != linesBefore then self.enter(cursor.place)
+		anchor = cursor.clone()
+		failures = 0
+		tried = NameSet.new()
+		self.seek()
+	end 'answer'
+
+	function stride() returns Count
+		return cursor.size if cursor.size > reduceWindow else 1
+	end 'stride'
+
+	function enter(mutates self, place Count)
+		cursor.place = place
+		cursor.start = 0
+		cursor.size = 1
+		if place >= outline.places(cursor.stage) then return
+		cursor.size = firstRun(outline.units(cursor.stage, place: place).count())
+	end 'enter'
+
+	// nextStage is whether there is another stage to search: after the last, a round that took something out is followed by another.
+	function nextStage(mutates self) returns bool
+		if cursor.stage == ReduceStage.tokens 'round'
+			if not cursor.removedInRound then return false
+			cursor.removedInRound = false
+		end 'round'
+		cursor.stage = match cursor.stage 'stage'
+			declarations gives ReduceStage.blocks
+			blocks gives ReduceStage.lines
+			lines gives ReduceStage.tokens
+			tokens gives ReduceStage.declarations
+		end 'stage'
+		self.enter(0)
+		return true
+	end 'nextStage'
+
+	// seek sets the next candidate from the cursor on, one that was not refused since the last removal.
+	function seek(mutates self)
+		pending = Option.none
+		while true 'places'
+			if cursor.place >= outline.places(cursor.stage) 'stageEnd'
+				if not self.nextStage() then return
+				continue 'places'
+			end 'stageEnd'
+			let units = outline.units(cursor.stage, place: cursor.place)
+			while cursor.start < units.count() 'runs'
+				var chosen = project.CountList.create(0)
+				for i in cursor.start upto wrapAdd(cursor.start, b: cursor.size) 'run'
+					if i >= units.count() then break 'run'
+					chosen.push(units.get(i))
+				end 'run'
+				let candidate = outline.without(cursor.stage, place: cursor.place, chosen: chosen)
+				if not tried.has(candidate) 'new'
+					pending = Option.some(candidate)
+					return
+				end 'new'
+				cursor.start = wrapAdd(cursor.start, b: self.stride())
+			end 'runs'
+			if cursor.size > 1 'shorter'
+				cursor.size = shorterRun(cursor.size)
+				cursor.start = 0
+			end 'shorter' else 'next'
+				self.enter(table.successor(cursor.place))
+			end 'next'
+		end 'places'
+	end 'seek'
+end 'Reduction'
+
+function stageNamed(name String) returns ReduceStage throws ReductionFault
+	for stage in ReduceStage.allCases 'stages'
+		if stage.name == name then return stage
+	end 'stages'
+	throw ReductionFault.badHeader
+end 'stageNamed'
+
+function headerField(fields StringList, field ReductionField) returns String
+	return wordAt(fields, at: field.ordinal)
+end 'headerField'
+
+function headerNumber(fields StringList, field ReductionField) returns Count throws ReductionFault
+	return try Count.fromString(headerField(fields, field: field)) otherwise throw ReductionFault.badHeader
+end 'headerNumber'

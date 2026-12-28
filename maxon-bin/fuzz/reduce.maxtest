@@ -1,0 +1,225 @@
+// The reducer over texts whose fault is known: a predicate over the text stands for the compiler.
+
+typealias ReducePredicate = function(String) returns bool
+
+// reduceStepLimit is past the steps of every reduction here.
+let reduceStepLimit = 100000 as Count
+
+// Reduced is what a reduction came to: the text, the candidates in the order they were given, and how many happened and did not.
+type Reduced
+	var text as String
+	var candidates as StringList
+	var succeeding as Count
+	var failing as Count
+
+	static function make(consumes text String, consumes candidates StringList, succeeding Count, failing Count) returns Reduced
+		return Reduced{text: text, candidates: candidates, succeeding: succeeding, failing: failing}
+	end 'make'
+end 'Reduced'
+
+// reducedOf runs the reduction of text to its end, with reread through a written state before every candidate is answered.
+function reducedOf(text String, happens ReducePredicate, reread bool) returns Reduced
+	var reduction = Reduction.start(text.clone())
+	var candidates = StringList.create(0)
+	var refused = NameSet.new()
+	var succeeding = 0 as Count
+	var failing = 0 as Count
+	while reduction.candidate().isSome() and candidates.count() < reduceStepLimit 'steps'
+		if reread then reduction = try Reduction.read(reduction.written()) otherwise panic("reduce: a written reduction is not read")
+		let candidate = reduction.candidate().unwrap()
+		if refused.has(candidate) then panic("reduce: a text is tried again with nothing taken out between:\n{candidate}")
+		candidates.push(candidate.clone())
+		let still = happens(candidate)
+		if still 'kept'
+			succeeding = table.successor(succeeding)
+			refused = NameSet.new()
+		end 'kept' else 'gone'
+			failing = table.successor(failing)
+			refused.insert(candidate.clone(), value: true)
+		end 'gone'
+		reduction.answer(still)
+		if still and reduction.text() != candidate then panic("reduce: a candidate that happens is not the text")
+	end 'steps'
+	if reduction.candidate().isSome() then panic("reduce: no end after {reduceStepLimit} candidates")
+	return Reduced.make(reduction.text().clone(), candidates: candidates, succeeding: succeeding, failing: failing)
+end 'reducedOf'
+
+// requireReduced reduces text to wanted, in no more than succeedingLimit steps that happen, since those are the dear ones.
+function requireReduced(text String, happens ReducePredicate, wanted String, succeedingLimit Count)
+	if not happens(text) then panic("reduce: nothing happens to the text to start with:\n{text}")
+	let reduced = reducedOf(text, happens: happens, reread: false)
+	if reduced.text != wanted then panic("reduce: the text comes to\n{reduced.text}\nnot\n{wanted}")
+	if reduced.succeeding > succeedingLimit then panic("reduce: {reduced.succeeding} steps that happen and {reduced.failing} that do not")
+end 'requireReduced'
+
+function parses(text String) returns bool
+	return match consumes syntax.parseFile(0 as diag.ModuleID, path: "reduced.maxon", text: text.clone(), everyBranch: true) 'parsed'
+		ok(_) gives true
+		recovered(_, _) gives false
+		err(_, _) gives false
+	end 'parsed'
+end 'parses'
+
+// quietFunctions are count functions of nested blocks, with planted[i] a further line in the innermost block of the i-th.
+// isProgram stands for a compiler that reads a program whole: the text parses, and every `end` names a block that a line above it
+// names, which the parser alone does not ask.
+function isProgram(text String) returns bool
+	var named = NameSet.new()
+	for line in text.split("\n") 'lines'
+		let words = tokensOf(ProgramLine.read(line).text)
+		if words.count() > 0 and words.get(0) == kwEnd 'end'
+			if words.count() < 4 or not named.has(words.get(2).trim().clone()) then return false
+		end 'end'
+		for word in words 'words'
+			named.insert(word.trim().clone(), value: true)
+		end 'words'
+	end 'lines'
+	return parses(text)
+end 'isProgram'
+
+function quietFunctions(planted StringList) returns String
+	var text = ""
+	for (i, line) in planted.enumerated() 'functions'
+		text = "{text}// A function of blocks.\nfunction quiet{i}(n Count) returns Count\n\tvar total = n\n\twhile total < 10 'grow'\n\t\tif total > 2 'big'\n\t\t\ttotal = total + 1\n"
+		if not line.isEmpty() then text = "{text}\t\t\t{line}\n"
+		text = "{text}\t\tend 'big'\n\tend 'grow'\n\treturn total\nend 'quiet{i}'\n\n"
+	end 'functions'
+	return text
+end 'quietFunctions'
+
+function oneDeepLine() returns String
+	return quietFunctions(["", "", "", "", "", "", "", "boom()", "", "", "", ""])
+end 'oneDeepLine'
+
+function twoFarApart() returns String
+	return quietFunctions(["", "alpha()", "", "", "", "", "", "", "", "", "omega()", ""])
+end 'twoFarApart'
+
+let nestedBlocks = "function f()\n\tif a 'one'\n\t\tboom()\n\tend 'one' else 'two'\n\t\tskip()\n\tend 'two'\n\t#if os(linux)\n\t\tfor i in 0 upto 3 'each'\n\t\t\tkeep()\n\t\tend 'each'\n\t#else\n\t\tskip()\n\t#endif\nend 'f'\n"
+
+// flatBranch is an `#if` whose branch stands at the depth of its directives.
+let flatBranch = "function f()\n\t#if os(linux)\n\tboom()\n\t#endif\nend 'f'\n"
+
+function boomParses(text String) returns bool
+	return containsText(text, needle: "boom()") and isProgram(text)
+end 'boomParses'
+
+function alphaOmegaParses(text String) returns bool
+	return containsText(text, needle: "alpha()") and containsText(text, needle: "omega()") and isProgram(text)
+end 'alphaOmegaParses'
+
+function boomKeepParses(text String) returns bool
+	return containsText(text, needle: "boom()") and containsText(text, needle: "keep()") and isProgram(text)
+end 'boomKeepParses'
+
+// threeWords is whether one line has the three words, wherever they stand in it.
+function threeWords(text String) returns bool
+	for line in text.split("\n") 'lines'
+		let words = tokensOf(line)
+		if hasWord(words, word: "combine") and hasWord(words, word: "left") and hasWord(words, word: "tail") then return true
+	end 'lines'
+	return false
+end 'threeWords'
+
+function hasWord(tokens StringList, word String) returns bool
+	for token in tokens 'tokens'
+		if token.trim() == word then return true
+	end 'tokens'
+	return false
+end 'hasWord'
+
+test 'a fault of one line deep in one of many declarations is left that line and what holds it'
+	requireReduced(oneDeepLine(), happens: boomParses, wanted: "function quiet7()\n\tboom()\nend 'quiet7'\n", succeedingLimit: 12)
+end 'a fault of one line deep in one of many declarations is left that line and what holds it'
+
+test 'a fault of two declarations far apart is left both'
+	requireReduced(twoFarApart(), happens: alphaOmegaParses, wanted: "function quiet1()\n\talpha()\nend 'quiet1'\nfunction quiet10()\n\tomega()\nend 'quiet10'\n", succeedingLimit: 24)
+end 'a fault of two declarations far apart is left both'
+
+test 'a fault of three tokens of a line is left those'
+	requireReduced(quietFunctions(["", "", "", "", "let x = combine(left, right: other) + tail", "", ""]), happens: threeWords, wanted: "combine left tail\n", succeedingLimit: 12)
+end 'a fault of three tokens of a line is left those'
+
+test 'a block goes with its opener and its end, and leaves what it held'
+	requireReduced(nestedBlocks, happens: boomKeepParses, wanted: "function f()\n\tboom()\n\tkeep()\nend 'f'\n", succeedingLimit: 8)
+	requireReduced(flatBranch, happens: boomParses, wanted: "function f()\n\tboom()\nend 'f'\n", succeedingLimit: 1)
+end 'a block goes with its opener and its end, and leaves what it held'
+
+test 'a reduction written and read back before every answer is the same reduction'
+	requireSameReread(oneDeepLine(), happens: boomParses)
+	requireSameReread(twoFarApart(), happens: alphaOmegaParses)
+	requireSameReread(nestedBlocks, happens: boomKeepParses)
+end 'a reduction written and read back before every answer is the same reduction'
+
+function requireSameReread(text String, happens ReducePredicate)
+	let unbroken = reducedOf(text, happens: happens, reread: false)
+	let reread = reducedOf(text, happens: happens, reread: true)
+	if unbroken.text != reread.text then panic("reduce: read back, the text comes to\n{reread.text}")
+	if unbroken.candidates.count() != reread.candidates.count() then panic("reduce: {unbroken.candidates.count()} candidates and {reread.candidates.count()} read back")
+	for (i, candidate) in unbroken.candidates.enumerated() 'candidates'
+		if candidate != (try reread.candidates.get(i) otherwise panic("reduce: fewer candidates")) then panic("reduce: read back, candidate {i} is another")
+	end 'candidates'
+end 'requireSameReread'
+
+function requireNotARead(state String, wanted ReductionFault)
+	let read = try Reduction.read(state) otherwise (fault) 'refused'
+		if fault != wanted then panic("reduce: '{state}' is {fault.name}, not {wanted.name}")
+		return
+	end 'refused'
+	panic("reduce: '{state}' is read as a reduction of '{read.text()}'")
+end 'requireNotARead'
+
+test 'a text that is no written reduction is refused'
+	let written = Reduction.start(nestedBlocks.clone()).written()
+	requireNotARead("", wanted: ReductionFault.noHeader)
+	requireNotARead("function f()\nend 'f'\n", wanted: ReductionFault.noHeader)
+	requireNotARead("maxon-reduction nowhere 0 1 0 false 0 0\n", wanted: ReductionFault.badHeader)
+	requireNotARead("maxon-reduction lines 0 0 0 false 0 0\n", wanted: ReductionFault.badHeader)
+	requireNotARead("maxon-reduction lines 0 one 0 false 0 0\n", wanted: ReductionFault.badHeader)
+	requireNotARead(written.sliceBytes(0, endPos: written.byteLength() - 1).clone(), wanted: ReductionFault.otherLength)
+	requireNotARead("maxon-reduction declarations 0 1 0 false 9 2\na\n", wanted: ReductionFault.tooManyAnswers)
+end 'a text that is no written reduction is refused'
+
+function mutantsBase() returns String
+	let compiler = match consumes project.findHome().compiler.clone() 'compiler'
+		some(dir) gives dir
+		none gives panic("reduce: the compiler finds no sources of its own")
+	end 'compiler'
+	let library = match consumes project.readTextFile(FilePath.joinedSpelling(FilePath.joinedSpelling(compiler, name: "fuzz"), name: "mutants.txt")) 'library'
+		some(text) gives text
+		none gives panic("reduce: no mutants.txt")
+	end 'library'
+	return generateMutants(1, library: library).whole.clone()
+end 'mutantsBase'
+
+test 'a base program of the mutants with a planted line comes to a few lines'
+	let lines = mutantsBase().split("\n")
+	var planted = StringList.create(0)
+	var done = false
+	for line in lines 'lines'
+		let read = ProgramLine.read(line)
+		if not done and read.depth > 1 'deep'
+			planted.push(ProgramLine.make(read.depth, text: "boom()").written())
+			done = true
+		end 'deep'
+		planted.push(line.clone())
+	end 'lines'
+	let text = planted.joined(separator: "\n")
+	if not boomParses(text) then panic("reduce: the planted program does not parse:\n{text}")
+	let reduced = reducedOf(text, happens: boomParses, reread: false)
+	if reduced.text.split("\n").count() > 4 or reduced.succeeding > 16 then panic("reduce: {reduced.succeeding} steps that happen and {reduced.failing} that do not leave\n{reduced.text}")
+end 'a base program of the mutants with a planted line comes to a few lines'
+
+function onlyNestedBlocks(text String) returns bool
+	return text == nestedBlocks
+end 'onlyNestedBlocks'
+
+function always(text String) returns bool
+	return text.byteLength() >= 0
+end 'always'
+
+test 'a reduction ends where nothing can be taken out and where everything can'
+	requireReduced(nestedBlocks, happens: onlyNestedBlocks, wanted: nestedBlocks, succeedingLimit: 0)
+	requireReduced(oneDeepLine(), happens: always, wanted: "", succeedingLimit: 12)
+	requireReduced("", happens: always, wanted: "", succeedingLimit: 0)
+end 'a reduction ends where nothing can be taken out and where everything can'
