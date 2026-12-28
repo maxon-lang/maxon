@@ -14,7 +14,7 @@ is rewritten from; where a rule differs from the old compiler, `DIFFERENCES.md` 
   and a method of either can be a destructor (`function commit(destructs self)`), which takes both (see "Capabilities and
   destructors"). A `service` is a `type` written with `service` in place of `type`
   (see "Services"). A `foreign type`, on x64-windows, x64-linux, arm64-linux and arm64-macos, is a C library that a worker process
-  runs: its `foreign function`s have no body, the compiler supplies its `open`, `close`, `lastError`, `keep`, `release`, `missingFunctions`, `setDeadline`, `allocate`, `freeBlock`, `writeBlock`, `readBlock` and `readMemory`, and
+  runs: its `foreign function`s have no body, the compiler supplies its `open`, `close`, `lastError`, `keep`, `release`, `missingFunctions`, `setDeadline`, `ender`, `allocate`, `freeBlock`, `writeBlock`, `readBlock` and `readMemory`, and
   every call of C waits (LANGUAGE_REFERENCE.md, "Foreign Libraries"). A C function may take a function that C calls, whose first
   parameter is the library value, for one call or kept until `release`. A `ForeignBlock` of `allocate` is memory of the worker that C may keep, ended by `freeBlock` alone. A `foreign pointer Name`, one line at the top level, is an address that C alone makes: it is moved and
   never copied, a C function that `consumes` it or its `abandon()` ends it, and one left over is refused (`E3919`).

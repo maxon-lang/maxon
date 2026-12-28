@@ -34,6 +34,7 @@ enum TakenType
 	callFailure
 	lastFailure
 	deadline
+	ender
 
 	// declared is the type that a declaration of the library has where it writes this one, noType where the library lacks it.
 	function declared(p ast.Project, mutates ms ast.ModuleState) returns ast.TypeID
@@ -51,6 +52,7 @@ enum TakenType
 			callFailure gives ast.libraryTypeNamed(p, ms: ms, module: ast.libraryForeignModule, name: ast.foreignErrorName)
 			lastFailure gives ast.libraryTypeNamed(p, ms: ms, module: ast.libraryForeignModule, name: ast.foreignLastErrorName)
 			deadline gives p.builtins.waitDeadlineTy
+			ender gives ast.libraryTypeNamed(p, ms: ms, module: ast.libraryForeignModule, name: ast.foreignEnderName)
 		end 'type'
 	end 'declared'
 
@@ -77,6 +79,7 @@ enum TakenType
 			callFailure gives ast.foreignErrorName
 			lastFailure gives ast.foreignLastErrorName
 			deadline gives "WaitDeadline"
+			ender gives ast.foreignEnderName
 		end 'type'
 	end 'spelled'
 end 'TakenType'
@@ -131,6 +134,7 @@ type TakenShape
 			readBlock gives Self.make([TakenType.count, TakenType.word, TakenType.count, TakenType.count, TakenType.count, TakenType.text], ret: TakenType.bytes, err: TakenType.callFailure)
 			readMemory gives Self.make([TakenType.count, TakenType.word, TakenType.count, TakenType.text], ret: TakenType.bytes, err: TakenType.callFailure)
 			deadlineSet gives Self.make([TakenType.count, TakenType.deadline], ret: TakenType.nothing, err: TakenType.nothing)
+			ender gives Self.make([TakenType.count], ret: TakenType.ender, err: TakenType.nothing)
 		end 'member'
 	end 'of'
 
@@ -310,7 +314,7 @@ function libraryFileStart(c Checker, p ast.Project, file String) returns diag.U3
 end 'libraryFileStart'
 
 // supplyForeignEnd gives the foreign type tid its `close`, which ends its worker and is its destructor, its `lastError`, its
-// `keep` and `release`, its `missingFunctions`, its `setDeadline`, and its members about memory that C may keep. They stand before
+// `keep` and `release`, its `missingFunctions`, its `setDeadline`, its `ender`, and its members about memory that C may keep. They stand before
 // the other types' declarations ask what a value of it lacks.
 function supplyForeignEnd(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, td ast.TypeDecl, tid ast.TypeID, mutates declared ast.FuncIDList)
 	supplyForeignDestructor(c, p: p, ms: ms, td: td, tid: tid, member: ast.ForeignMember.close, waits: true, declared: declared)
@@ -320,6 +324,7 @@ function supplyForeignEnd(mutates c Checker, p ast.Project, mutates ms ast.Modul
 	supplyForeignMissing(c, p: p, ms: ms, td: td, tid: tid, declared: declared)
 	supplyForeignDeadline(c, p: p, ms: ms, td: td, tid: tid, declared: declared)
 	supplyForeignMemory(c, p: p, ms: ms, td: td, tid: tid, declared: declared)
+	supplyForeignReader(c, p: p, ms: ms, td: td, tid: tid, member: ast.ForeignMember.ender, gives: ast.foreignEnderName, declared: declared)
 end 'supplyForeignEnd'
 
 // supplyForeignDeadline gives the foreign type tid its `setDeadline(mutates self, deadline WaitDeadline)`.
@@ -611,6 +616,7 @@ function crossingAdvice(c Checker, p ast.Project, ms ast.ModuleState, from ast.F
 		functionHeld gives "a function crosses only as a parameter of a C function, by itself and lent for the one call: write 'ForeignPointer', which takes 'pointer()' of a function that 'keep' keeps, 'ForeignPointer.none' for C's null and 'ForeignPointer.constant' for a constant of C's"
 		keptItself gives "C calls a kept function by its address: write 'ForeignPointer', which 'pointer()' of the 'Kept' gives"
 		blockItself gives "C reads and writes a block by its address: write 'ForeignPointer', which 'pointer()' of the '{ast.foreignBlockName}' gives"
+		enderItself gives "an ender ends a worker of this program's, which C cannot do with it: give C no ender"
 		callbackReceiver gives callbackReceiverAdvice(p, ms: ms, library: fault.library)
 		callbackWritten gives "a callback is lent what C gives it, and gives C its result alone: write no convention"
 		callbackArray gives "C would give an address and no length: take a 'ForeignPointer', or a 'type' with a 'FixedArray' of as many elements as its field"

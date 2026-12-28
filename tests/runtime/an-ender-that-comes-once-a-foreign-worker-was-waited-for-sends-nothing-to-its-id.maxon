@@ -1,0 +1,30 @@
+// The close of a foreign library is held once it has waited for the worker (testHoldForeignReaped), from when on the system may give the worker's id
+// to another process. An ender that comes then finds no worker on the list and sends nothing. The list is looked at too, since a kill sent to an
+// id that no process has yet is refused as well.
+// with: runtime/deadlines
+// with: runtime/enders
+// with: runtime/foreigners
+// with: runtime/handcallbacks
+// with: runtime/members
+// unsupported-targets: x64-windows, wasm32-wasi
+// model-gap: files
+//> the worker's id names a process: false
+//> the list has the worker: false, an ender sends: false
+//> closed
+
+function main() returns ExitCode
+	let worker = sleepingWorker()
+	let number = foreignEnderOf(worker)
+	let pid = workerPid(worker)
+	let closer = startHeld(__Raw.codeAddress("closesWorker"), argument: worker, holds: testHoldForeignReaped, step: "the close")
+	print("the worker's id names a process: {stillNamed(pid)}\n")
+	let enders = __Raw.foreignEndersAddress()
+	lock(enders, offset: endersLock)
+	let listed = foreignEnderAt(enders, number: number) != listEnd
+	unlock(enders, offset: endersLock)
+	print("the list has the worker: {listed}, an ender sends: {foreignEnderEnds(number)}\n")
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
+	_ = greenAwait(closer)
+	print("closed\n")
+	return 0
+end 'main'

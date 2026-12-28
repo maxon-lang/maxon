@@ -1,0 +1,142 @@
+// What a test of the ender of a foreign library's worker (runtime/foreign.maxon) has as C: a function of the test that says in the section
+// that C runs and then does not return, and the green threads that end a worker by its number or close one. A test names the files below too.
+// with: runtime/deadlines
+// with: runtime/foreigners
+// with: runtime/handcallbacks
+// with: runtime/members
+
+#if os(Windows) or os(Linux) or os(macOS)
+	// The index that staysInC is known by, past those of runtime/deadlines.
+	let staysIndex = 10 as Count
+
+	// What a call of staysInC gives the green thread that ends it: the worker's number, and where the program has the word by which C says that it
+	// runs.
+	let stayNumber = 0 as Count
+
+	let stayWord = 8 as Count
+
+	let stayBytes = 16 as Count
+
+	// What the word holds once C runs.
+	let runsInC = 1 as Count
+
+	// The end that a test gives a worker itself, as a crash of C's: SIGSEGV, and on Windows an access violation.
+	#if os(Windows)
+		export let crashCode = 0xC0000005 as Count
+	#else
+		export let crashCode = 11 as Count
+	#endif
+
+	// stayingWorker is a worker that knows staysInC.
+	export function stayingWorker() returns Count
+		let worker = handWorker()
+		handKnown(worker, index: staysIndex, code: __Raw.codeAddress("staysInC"))
+		return worker
+	end 'stayingWorker'
+
+	// staysInC says that C runs and returns long after any test has ended.
+	function staysInC(call Count) returns Count
+		__Raw.storeRelease(handArgument(call, index: 0), offset: 0, value: runsInC)
+		restedInWorker(forGoodMs)
+		return 0
+	end 'staysInC'
+
+	// endedInC makes a call of staysInC of a worker that has an ender, which another green thread ends once C runs, and says whether that sent
+	// the kill and how the call ended.
+	export function endedInC(worker Count) returns String
+		let stay = allocUncounted(stayBytes)
+		__Raw.storeWord(stay, offset: stayNumber, value: foreignEnderOf(worker))
+		done(worker, status: foreignBegin(worker, arguments: 1, places: 1), step: "the begin of a call")
+		done(worker, status: foreignBlockLent(worker, at: argumentAt(0), count: 1, each: wordBytes), step: "the word by which C says that it runs")
+		let word = fieldAt(foreignAreaOf(worker), offset: foreignBlock(worker))
+		__Raw.storeWord(word, offset: 0, value: 0)
+		__Raw.storeWord(stay, offset: stayWord, value: word)
+		let ender = started(__Raw.codeAddress("endsOnceInC"), argument: stay)
+		let status = foreignCall(worker, index: staysIndex, givesText: 0)
+		let sent = greenAwait(ender) != 0
+		freeUncounted(stay)
+		return "sent {sent}, the call {endingName(worker, status: status)}"
+	end 'endedInC'
+
+	function endsOnceInC(g Count) returns Count
+		let stay = greenArgument(g, index: 0)
+		while __Raw.loadAcquire(wordAt(stay, offset: stayWord), offset: 0) != runsInC 'runs'
+			__Raw.spinPause()
+		end 'runs'
+		return 1 if foreignEnderEnds(wordAt(stay, offset: stayNumber)) else 0
+	end 'endsOnceInC'
+
+	// endsNumber and closesWorker are the code of a green thread that ends the worker of a number, and gives 1 where it sent the kill, or closes
+	// a worker.
+	export function endsNumber(g Count) returns Count
+		return 1 if foreignEnderEnds(greenArgument(g, index: 0)) else 0
+	end 'endsNumber'
+
+	export function closesWorker(g Count) returns Count
+		foreignClose(greenArgument(g, index: 0))
+		return 0
+	end 'closesWorker'
+
+	// started is a green thread of a code and an argument that is ready to run.
+	export function started(code Count, argument Count) returns Count
+		let g = greenSpawn(code)
+		greenSetArgument(g, index: 0, value: argument)
+		greenReady(g)
+		return g
+	end 'started'
+
+	// endedByNumber ends a worker by an ender, which waits for nothing, says whether that sent the kill, and returns once the worker has ended.
+	export function endedByNumber(worker Count, number Count) returns bool
+		let sent = foreignEnderEnds(number)
+		if sent and not foreignEndAwaited(worker, millis: memberWithinMs) then panic("the worker did not end")
+		return sent
+	end 'endedByNumber'
+
+	// crashed ends a worker as a crash of C's would, and returns once it has ended. The record's own state is as before.
+	export function crashed(worker Count)
+		#if os(Windows)
+			_ = __Raw.callImport2("TerminateProcess", arg1: wordAt(worker, offset: foreignProcess), arg2: crashCode)
+		#else
+			_ = signalProcess(workerPid(worker), signal: crashCode)
+		#endif
+		if not foreignEndAwaited(worker, millis: memberWithinMs) then panic("the worker did not end")
+	end 'crashed'
+
+	// The system takes a signal of a process that has ended until its parent has waited for it. Windows refuses the end of one.
+	#if os(Windows)
+		export let endOfEndedSent = false
+	#else
+		export let endOfEndedSent = true
+	#endif
+
+	// identityOf is what names a worker's process to the system: its id, or on Windows its handle. stillNamed is whether that names a process.
+	export function identityOf(worker Count) returns Count
+		#if os(Windows)
+			return wordAt(worker, offset: foreignProcess)
+		#else
+			return workerPid(worker)
+		#endif
+	end 'identityOf'
+
+	export function stillNamed(identity Count) returns bool
+		#if os(Windows)
+			return dword(__Raw.callImport2("WaitForSingleObject", arg1: identity, arg2: 0)) == waitObjectSignalled
+		#else
+			return not noSuchProcess(signalProcess(identity, signal: noSignal))
+		#endif
+	end 'stillNamed'
+
+	#if os(Linux)
+		// endedFromOutside kills a process that another one may be the parent of, and returns once it has ended and the children that it had have
+		// another parent. Nobody has waited for it by this.
+		export function endedFromOutside(pid Count)
+			let process = pidfdOpened(pid)
+			if failed(process) or failed(signalProcess(pid, signal: killSignal)) then panic("the process {pid} was not killed")
+			enterBlocking()
+			let ended = readableBy(process, bound: boundAfter(monotonicNanos(), ms: memberWithinMs))
+			exitBlocking()
+			closeFd(process)
+			if not ended then panic("the process {pid} did not end")
+		end 'endedFromOutside'
+	#endif
+#endif

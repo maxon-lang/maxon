@@ -5,7 +5,7 @@
 // What is the system's own is in the file of the system (linux_foreign.maxon and macos_foreign.maxon), which defines, besides what
 // foreign.maxon asks of it:
 //   - in the program: foreignImageLost, foreignStartedAs, foreignPolled, foreignKilled,
-//     foreignMade and foreignProcessLimits;
+//     foreignMade, foreignProcessLimits and foreignChildSignal;
 //   - in the worker: loaderReason and servedSection, and foreignThread for callbacks;
 //   - in both: foreignSized, foreignSectionMapped, foreignByteSent and foreignBytesReceived, and foreignTicks, in nanoseconds, for callbacks.
 
@@ -23,6 +23,9 @@
 
 	// What a worker whose reply is none that a worker writes is said to have crashed with: SIGKILL, by which the program ends it.
 	let foreignReplyMalformed = 9 as Count
+
+	// The wait status of a worker that a kill ended.
+	let foreignKillEnding = killSignal as Count
 
 	// The places of the two descriptors among the program's own arguments, after its name and the marker.
 	let foreignSectionIndex = 2 as Count
@@ -101,7 +104,11 @@
 	// program closes, and gives 0, or the failure of the start. The start is startRequest's but that it is counted as a worker's, only once
 	// it is about to make a process (startChild), and puts the worker on the tracking's list before it is over (workerListed). It reads the
 	// tracking by descendantTracking, as every start of a child does, whose reach links the tracking's decision and the exit's gate.
+	//
+	// SIGCHLD has its default action from before the first worker on. A program may be started with the signal ignored, and the system then
+	// reaps its children as they end: an ender would send its kill to the id of a process that is gone (foreignKillKept).
 	function foreignRunStarted(worker Count, run Count, request Count, socket Count) returns Count
+		if not setAction(foreignChildSignal, handler: signalDefault, flags: noFlags) then panic("the system refused SIGCHLD its default action")
 		let kept = allocUncounted(foreignKeptBytes)
 		__Raw.storeWord(kept, offset: 0, value: foreignKeptFds)
 		__Raw.storeWord(kept, offset: wordBytes, value: wordAt(worker, offset: foreignSection))
@@ -287,6 +294,7 @@
 			_ = foreignTerminalBack(worker, made: made)
 			let ended = treeEnded(wait)
 			finishRun(run)
+			endHold(true, hold: testHoldForeignReaped)
 			// The worker is reaped by here, where it ended: an entry that went before would leave it to an end of the descendants.
 			workersLeft(trackingAtHand(), run: run, ended: ended)
 			freeStreams(run)

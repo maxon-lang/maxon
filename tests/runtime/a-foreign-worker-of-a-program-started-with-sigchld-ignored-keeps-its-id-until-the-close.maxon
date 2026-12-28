@@ -1,0 +1,40 @@
+// Where a process ignores SIGCHLD the system reaps its children as they end, and their ids are free. A program may be started so, which main
+// does here itself, since a shell keeps that signal from what it starts. The program has the signal's default action from its first foreign
+// library on: the call in which the worker ends is told how, and the id by which an ender goes, the worker's on macOS and that of the worker's
+// reaper on Linux, names the process that it was given to until the close.
+// with: runtime/deadlines
+// with: runtime/enders
+// with: runtime/foreigners
+// with: runtime/handcallbacks
+// with: runtime/members
+// unsupported-targets: x64-windows, wasm32-wasi
+// model-gap: files
+//> SIGCHLD ignored at the start: true
+//> the call in which the worker ends: crashed 11
+//> its id is its own: true, and after the close: false
+//> an id that an ender goes by, once its process was killed: its own: true
+
+function main() returns ExitCode
+	leaveNoCore()
+	_ = setAction(foreignChildSignal, handler: signalIgnore, flags: noFlags)
+	print("SIGCHLD ignored at the start: {osInterruptIgnored(foreignChildSignal)}\n")
+	let worker = stayingWorker()
+	let number = foreignEnderOf(worker)
+	let pid = workerPid(worker)
+	print("the call in which the worker ends: {endingName(worker, status: calledOf(worker, name: "raise", words: 1, first: crashCode))}\n")
+	let own = stillNamed(pid)
+	_ = foreignEnderEnds(number)
+	foreignClose(worker)
+	print("its id is its own: {own}, and after the close: {stillNamed(pid)}\n")
+	let other = stayingWorker()
+	#if os(Linux)
+		let asked = workerReaper(other)
+		endedFromOutside(asked)
+	#else
+		let asked = workerPid(other)
+		crashed(other)
+	#endif
+	print("an id that an ender goes by, once its process was killed: its own: {stillNamed(asked)}\n")
+	foreignClose(other)
+	return 0
+end 'main'

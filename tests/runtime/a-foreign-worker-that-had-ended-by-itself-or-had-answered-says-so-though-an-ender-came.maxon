@@ -1,0 +1,126 @@
+// An ender sends its kill to a worker that has ended by itself, which its owner has not noticed: between two calls the next one, and in a call
+// that one, is told how the worker ended by itself, and the calls after it that it has ended. A worker that was ended between the number of its
+// reply and the wake for it has answered: the call returns what the reply says, and the next one finds the end. Here C writes the reply itself
+// and no wake is ever sent.
+// with: runtime/deadlines
+// with: runtime/enders
+// with: runtime/foreigners
+// with: runtime/handcallbacks
+// with: runtime/members
+// unsupported-targets: wasm32-wasi
+// model-gap: files
+//> a crash between two calls, then an end: the next call crashed as it did: true, then ended
+//> a crash in a call, then an end: the call crashed as it did: true, then ended
+//> an exit in a call, then an end: exited 7, then ended
+//> an end once the reply is there and its wake is not: sent true, the call returned 42, then ended
+
+#if os(Windows) or os(Linux) or os(macOS)
+	let repliesIndex = 20 as Count
+
+	let exitsIndex = 21 as Count
+
+	let repliedWord = 42 as Count
+
+	let exitCodeOfC = 7 as Count
+
+	// repliesUnwoken writes the reply to the running call as the worker would (requestRepliedPlain), its number last, and sends no wake.
+	function repliesUnwoken(call Count) returns Count
+		let served = wordAt(__Raw.foreignWorkersAddress(), offset: 0)
+		let view = wordAt(served, offset: servedView)
+		__Raw.storeWord(view, offset: foreignResultOffset, value: repliedWord)
+		__Raw.storeWord(view, offset: foreignStatusOffset, value: foreignOk)
+		__Raw.storeRelease(view, offset: foreignReplyNumberOffset, value: wordAt(served, offset: servedLastNumber))
+		restedInWorker(forGoodMs)
+		return 0
+	end 'repliesUnwoken'
+
+	function exitsInC(call Count) returns Count
+		__Raw.exitProcess(exitCodeOfC)
+	end 'exitsInC'
+
+	// endsOnceReplied ends the worker once the reply to a request that is still to be made is there.
+	function endsOnceReplied(g Count) returns Count
+		let worker = greenArgument(g, index: 0)
+		let number = greenArgument(g, index: 1)
+		while __Raw.loadAcquire(wordAt(worker, offset: foreignView), offset: foreignReplyNumberOffset) != number 'unreplied'
+			__Raw.spinPause()
+		end 'unreplied'
+		return 1 if foreignEnderEnds(foreignNumberOf(worker)) else 0
+	end 'endsOnceReplied'
+
+	function next(worker Count) returns Count
+		return callOfWords(worker, index: exitsIndex, words: 0)
+	end 'next'
+
+	// closedAfter closes a worker and says what a call before that is told.
+	function closedAfter(worker Count) returns String
+		let last = endingName(worker, status: next(worker))
+		foreignClose(worker)
+		return last
+	end 'closedAfter'
+
+	function asItCrashed(worker Count, status Count) returns bool
+		return status == foreignCrashed and foreignDetail(worker) == crashCode
+	end 'asItCrashed'
+
+	function endedAsSystemTakes(worker Count)
+		if foreignEnderEnds(foreignNumberOf(worker)) != endOfEndedSent then panic("the end of a worker that has ended was not as the system takes it")
+	end 'endedAsSystemTakes'
+
+	function exitingWorker() returns Count
+		let worker = stayingWorker()
+		handKnown(worker, index: exitsIndex, code: __Raw.codeAddress("exitsInC"))
+		_ = foreignEnderOf(worker)
+		return worker
+	end 'exitingWorker'
+
+	// overInCall posts a call of a C function that stays or exits, has the worker end, and gives the status that the call's own steps come to where an
+	// ender comes between the wait and the look at the end.
+	function overInCall(worker Count, index Count, crashes bool) returns Count
+		done(worker, status: foreignBegin(worker, arguments: 0, places: 0), step: "the begin of a call")
+		foreignPosted(worker, kind: foreignKindCallWord, index: index)
+		if crashes then crashed(worker)
+		if foreignAwaited(worker) != ForeignWait.ended then panic("the wait for the worker did not find its end")
+		endedAsSystemTakes(worker)
+		return foreignEndMet(worker)
+	end 'overInCall'
+
+	function harness() returns ExitCode
+		leaveNoCore()
+		let idle = exitingWorker()
+		crashed(idle)
+		endedAsSystemTakes(idle)
+		let idles = asItCrashed(idle, status: next(idle))
+		print("a crash between two calls, then an end: the next call crashed as it did: {idles}, then {closedAfter(idle)}\n")
+		let busy = exitingWorker()
+		handKnown(busy, index: repliesIndex, code: __Raw.codeAddress("restsUntilCrashed"))
+		let busys = asItCrashed(busy, status: overInCall(busy, index: repliesIndex, crashes: true))
+		print("a crash in a call, then an end: the call crashed as it did: {busys}, then {closedAfter(busy)}\n")
+		let exiting = exitingWorker()
+		let exited = endingName(exiting, status: overInCall(exiting, index: exitsIndex, crashes: false))
+		print("an exit in a call, then an end: {exited}, then {closedAfter(exiting)}\n")
+		let replying = exitingWorker()
+		handKnown(replying, index: repliesIndex, code: __Raw.codeAddress("repliesUnwoken"))
+		let ender = greenSpawn(__Raw.codeAddress("endsOnceReplied"))
+		greenSetArgument(ender, index: 0, value: replying)
+		greenSetArgument(ender, index: 1, value: __Raw.wrappingAdd(wordAt(replying, offset: foreignLastNumber), right: 1))
+		greenReady(ender)
+		let status = callOfWords(replying, index: repliesIndex, words: 0)
+		let replied = outcomeName(replying, status: status)
+		print("an end once the reply is there and its wake is not: sent {greenAwait(ender) != 0}, the call {replied}, then {closedAfter(replying)}\n")
+		return 0
+	end 'harness'
+
+	function restsUntilCrashed(call Count) returns Count
+		restedInWorker(forGoodMs)
+		return 0
+	end 'restsUntilCrashed'
+#else
+	function harness() returns ExitCode
+		panic("this target has no worker of a foreign library")
+	end 'harness'
+#endif
+
+function main() returns ExitCode
+	return harness()
+end 'main'

@@ -1,0 +1,171 @@
+// `value.ender()` gives a ForeignEnder, a small value that goes to any green thread. Its `end()` ends the value's worker, waits for
+// nothing and cannot fail: a call that C runs then fails with ended, and so does each later call of the value. A second `end()`, and one
+// after the close, does nothing. A worker that had ended by itself says how it did.
+// with: foreigners
+// unsupported-targets: wasm32-wasi
+// native-only: foreignLibrary
+//> while C sleeps, ended from a message: ended
+//> the call after it: ended
+//> after the close, another value: rested
+//> between two calls: ended
+//> an ender made once the end is known: ended
+//> an instance through an interface: ended
+//> a worker that had ended by itself: its own end, then ended
+
+#if os(Windows)
+	let libraries = ["ucrtbase.dll", "kernel32.dll"]
+
+	// What a worker that another process ended ends with: on Windows the code that the kill gave it, elsewhere the signal.
+	let terminatedEnd = "exited(1)"
+#else
+	#if os(macOS)
+		let libraries = ["/usr/lib/libSystem.B.dylib"]
+	#else
+		let libraries = ["libc.so.6"]
+	#endif
+
+	let terminatedEnd = "crashed(15)"
+#endif
+
+typealias Millis = int(0 to 600000)
+
+typealias Borrower = int(1 to 4)
+
+typealias Borrowers = Array with Borrower
+
+interface Endable
+	function ender() returns ForeignEnder
+	function rest(mutates self, ms Millis) throws ForeignError
+end 'Endable'
+
+foreign type Rests has library libraries
+	#if os(Windows)
+		foreign function Sleep(milliseconds CUint32)
+		foreign function GetCurrentProcessId() returns CUint32
+	#else
+		foreign function usleep(microseconds CUint32) returns CInt
+		foreign function getpid() returns CInt
+	#endif
+end 'Rests'
+
+foreign type Labelled uses Label has library libraries
+	export var label as Label
+	#if os(Windows)
+		foreign function Sleep(milliseconds CUint32)
+	#else
+		foreign function usleep(microseconds CUint32) returns CInt
+	#endif
+end 'Labelled'
+
+extension Rests implements Endable
+	function rest(mutates self, ms Millis) throws ForeignError
+		#if os(Windows)
+			try self.Sleep(ms as CUint32)
+		#else
+			_ = try self.usleep(ms * 1000)
+		#endif
+	end 'rest'
+end 'Rests'
+
+extension Labelled implements Endable
+	function rest(mutates self, ms Millis) throws ForeignError
+		#if os(Windows)
+			try self.Sleep(ms as CUint32)
+		#else
+			_ = try self.usleep(ms * 1000)
+		#endif
+	end 'rest'
+end 'Labelled'
+
+// A time that no call here waits out: only the end of the worker ends such a call, so a test that gets past one has waited for that end.
+let forGood = 600000 as Millis
+
+// Long enough that C is in its sleep as the end comes, on all but a machine that is far behind. The call fails the same where the end
+// comes first.
+let pause = 100 as Milliseconds
+
+let boundMs = 30000 as WaitDeadlineMs
+
+service Stopper has stopPolicy Drain
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function finish(consumes ender ForeignEnder)
+		sleep(pause)
+		ender.end()
+		ender.end()
+	end 'finish'
+end 'Stopper'
+
+function rested(mutates c T, ms Millis) uses T returns String where T implements Endable
+	try c.rest(ms) otherwise (e) 'failed'
+		return callText(e)
+	end 'failed'
+	return "rested"
+end 'rested'
+
+function endedThrough(c T) uses T where T implements Endable
+	c.ender().end()
+end 'endedThrough'
+
+function workerId(mutates c Rests) returns String
+	#if os(Windows)
+		let id = try c.GetCurrentProcessId() otherwise panic("the worker has no id")
+	#else
+		let id = try c.getpid() otherwise panic("the worker has no id")
+	#endif
+	return "{id}"
+end 'workerId'
+
+// endedFromOutside ends the worker of a value by another's signal and waits until it has ended, which the value has not noticed.
+function endedFromOutside(mutates c Rests)
+	let id = workerId(c)
+	let pid = try Pid.fromString(id) otherwise panic("the worker's id is none: {id}")
+	var worker = try Process.open(pid) otherwise panic("the worker does not run")
+	#if os(Windows)
+		try worker.kill() otherwise panic("the worker was not ended")
+	#else
+		try worker.signal(Signal.terminate) otherwise panic("the worker was not ended")
+	#endif
+	_ = try worker.waitExit(WaitDeadline.within(boundMs)) otherwise panic("the worker cannot be waited for")
+	if not (try worker.hasEnded() otherwise false) then panic("the worker did not end")
+	worker.close()
+end 'endedFromOutside'
+
+function main() returns ExitCode
+	let stopper = spawn Stopper.create()
+	var c = try Rests.open() otherwise panic("a worker did not start")
+	var other = try Rests.open() otherwise panic("a worker did not start")
+	let ender = c.ender()
+	try stopper.finish(ender.clone()) otherwise panic("the service has stopped")
+	print("while C sleeps, ended from a message: {rested(c, ms: forGood)}\n")
+	print("the call after it: {rested(c, ms: 1)}\n")
+	ender.end()
+	c.close()
+	ender.end()
+	print("after the close, another value: {rested(other, ms: 1)}\n")
+	// Green threads that borrow one value at once each make an ender of its worker.
+	let borrowers = [1, 2, 3, 4] as Borrowers
+	parallel borrower in borrowers 'atOnce'
+		if borrower > 0 then other.ender().end()
+	end 'atOnce'
+	// `end()` waits for nothing, so a call made right after it may still be answered: only one that waits for the end says ended for sure.
+	print("between two calls: {rested(other, ms: forGood)}\n")
+	other.ender().end()
+	print("an ender made once the end is known: {rested(other, ms: 1)}\n")
+	other.close()
+	var labelled = try Labelled.open("generic") otherwise panic("a worker did not start")
+	endedThrough(labelled)
+	print("an instance through an interface: {rested(labelled, ms: forGood)}\n")
+	labelled.close()
+	var dying = try Rests.open() otherwise panic("a worker did not start")
+	let late = dying.ender()
+	endedFromOutside(dying)
+	late.end()
+	let first = asExpected(rested(dying, ms: 1), expected: terminatedEnd, word: "its own end")
+	print("a worker that had ended by itself: {first}, then {rested(dying, ms: 1)}\n")
+	dying.close()
+	stopper.stop()
+	return 0
+end 'main'

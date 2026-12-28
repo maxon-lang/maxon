@@ -873,7 +873,7 @@ end 'ForeignError'
 Every call of a C function of a foreign type can fail with it. `crashed`: the worker died of a fault during the call, or on Linux and macOS of any signal, or answered it as no worker does and was ended for that; the code is
 the exception's on Windows and the signal's number on Linux and macOS, where such an answer gives 9.
 `exited`: the library ended the worker during the call; on Linux and macOS the code is 0 to 255. `ended`: the worker had already died, so no
-call was made, or a call that a function of the program's made during this one ended it. `nullPointer`: the function returned null, or set a foreign pointer to null, where the type is no `Option`, or gave null to a function of
+call was made, or during the call a [`ForeignEnder`](#foreignender) ended it, or a call that a function of the program's made did. `nullPointer`: the function returned null, or set a foreign pointer to null, where the type is no `Option`, or gave null to a function of
 the program's that it calls, or `readMemory` was given `ForeignPointer.none`. `textHoldsZero`: a text the
 call lends holds a zero, so C was not called. `tooLarge`: the call needs more of the shared section than it can hold, or
 than the system had the memory for; where it is the text that C returned, or what it gave a function of the program's, C has already run; `allocate` and the members that copy bytes fail with it where the number of bytes is past what a call can pass, or the worker has no memory for them.
@@ -887,6 +887,16 @@ waited on another fiber, or on another thread than it was called on, or called o
 what C gave a function of the program's or got from it: the name is then that of the function's type, but in `tooLarge`, which names the C function. `callbacksFull`: the value has given C 1,024 functions, as many as it
 can, so C was not called. `deadlinePassed`: the call spent the [deadline](/docs/language/foreign-libraries/#deadlines) of its value waiting for C, and the
 worker was ended. `keep`, `release` and the members about [memory that C keeps](/docs/language/foreign-libraries/#memory-that-c-keeps) of a foreign value fail with `ForeignError` too.
+
+### ForeignEnder
+
+By which any green thread ends the worker of a foreign value: the value's `ender()` gives one, and
+[Enders](/docs/language/foreign-libraries/#enders) says what becomes of its calls. It holds nothing of the value, `clone()` copies it, a message of a
+service may carry it, and it is no argument or field of what C is given (`E3934`).
+
+| Method | Returns | Description |
+|--------|---------|-------------|
+| `end()` | — | Ends the worker, without a wait, and cannot fail. It does nothing where an ender has ended the worker already, and after the value's `close`. |
 
 ### ForeignPointer
 

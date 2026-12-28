@@ -1,0 +1,73 @@
+// A program that gives C a function, sets a deadline and makes an ender has the full form of each. An end during a callback ends the call around
+// it, whose deadline has not passed. A deadline that passes in a call that the function makes ends that one with the deadline and the one
+// around it with the end of the worker, and an end that comes between the two changes neither.
+// with: runtime/deadlines
+// with: runtime/enders
+// with: runtime/foreigners
+// with: runtime/handcallbacks
+// with: runtime/members
+// unsupported-targets: wasm32-wasi
+// model-gap: files
+//> an end during a callback: ended
+//>   the call in the callback: deadline passed
+//> an end after the deadline of a call in a callback: ended
+//> neither: returned 7
+
+#if os(Windows) or os(Linux) or os(macOS)
+	let shortMs = 1 as Count
+
+	// What the function gets as the library value: the worker, its number, whether it makes a call that outlasts its deadline, and whether it ends
+	// the worker.
+	let benchWorker = 0 as Count
+
+	let benchNumber = 8 as Count
+
+	let benchOutlasts = 16 as Count
+
+	let benchEnds = 24 as Count
+
+	let benchBytes = 32 as Count
+
+	function calledInC(box Count, library Count, area Count) returns Count
+		let bench = wordAt(library, offset: 0)
+		let worker = wordAt(bench, offset: benchWorker)
+		if wordAt(bench, offset: benchOutlasts) != 0 'outlasts'
+			foreignDeadlineSet(worker, millis: shortMs)
+			print("  the call in the callback: {restedThenGiven(worker, ms: forGoodMs, word: 5)}\n")
+		end 'outlasts'
+		if wordAt(bench, offset: benchEnds) != 0 then _ = endedByNumber(worker, number: wordAt(bench, offset: benchNumber))
+		gives(area, result: 7)
+		return foreignOk
+	end 'calledInC'
+
+	function calledWith(outlasts bool, ends bool) returns String
+		let bench = allocUncounted(benchBytes)
+		let callbackType = callbackTypeOf(__Raw.codeAddress("calledInC"), name: "Called")
+		let worker = restingWorker()
+		foreignDeadlineSet(worker, millis: forGoodMs)
+		__Raw.storeWord(bench, offset: benchWorker, value: worker)
+		__Raw.storeWord(bench, offset: benchNumber, value: foreignEnderOf(worker))
+		__Raw.storeWord(bench, offset: benchOutlasts, value: 1 if outlasts else 0)
+		__Raw.storeWord(bench, offset: benchEnds, value: 1 if ends else 0)
+		let outcome = calledBack(worker, bench: bench, callbackType: callbackType, before: 0, after: 0)
+		foreignClose(worker)
+		callbackTypeDropped(callbackType)
+		freeUncounted(bench)
+		return outcome
+	end 'calledWith'
+
+	function harness() returns ExitCode
+		print("an end during a callback: {calledWith(false, ends: true)}\n")
+		print("an end after the deadline of a call in a callback: {calledWith(true, ends: true)}\n")
+		print("neither: {calledWith(false, ends: false)}\n")
+		return 0
+	end 'harness'
+#else
+	function harness() returns ExitCode
+		panic("this target has no worker of a foreign library")
+	end 'harness'
+#endif
+
+function main() returns ExitCode
+	return harness()
+end 'main'

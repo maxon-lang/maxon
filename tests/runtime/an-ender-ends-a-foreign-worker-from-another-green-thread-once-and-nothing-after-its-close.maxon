@@ -1,0 +1,69 @@
+// Any green thread ends a foreign library's worker by its number (foreignEnderEnds): the call that C runs in, or the next one, is told that the
+// worker has ended, and so is every later one. A second end sends nothing, nor does one of a worker that has been closed or had ended before
+// its ender was made. No other worker is touched. The program sets no deadline and gives C no function, so it has the plain forms of both.
+// with: runtime/deadlines
+// with: runtime/enders
+// with: runtime/foreigners
+// with: runtime/handcallbacks
+// with: runtime/members
+// unsupported-targets: wasm32-wasi
+// model-gap: files
+//> while C runs: sent true, the call ended
+//> once more: sent false
+//> the call after: ended
+//> after the close: sent false
+//> between two calls: sent true, the call after ended
+//> an ender of a worker that is known to have ended: sent false
+//> beside a close that has asked for the end: closed
+//> a number that no worker has: sent false
+//> the other worker: returned 7
+
+#if os(Windows) or os(Linux) or os(macOS)
+	let noWorkersNumber = 1000 as Count
+
+	function harness() returns ExitCode
+		let other = restingWorker()
+		let othersNumber = foreignEnderOf(other)
+		let worker = stayingWorker()
+		print("while C runs: {endedInC(worker)}\n")
+		let number = foreignEnderOf(worker)
+		print("once more: sent {foreignEnderEnds(number)}\n")
+		print("the call after: {next(worker)}\n")
+		foreignClose(worker)
+		print("after the close: sent {foreignEnderEnds(number)}\n")
+		let idle = stayingWorker()
+		// A second ender of a worker is the same.
+		_ = foreignEnderOf(idle)
+		let idlesNumber = foreignEnderOf(idle)
+		print("between two calls: sent {endedByNumber(idle, number: idlesNumber)}, the call after {next(idle)}\n")
+		foreignClose(idle)
+		if foreignEnderEnds(idlesNumber) then panic("a closed worker that had two enders is still on the list")
+		let dead = stayingWorker()
+		crashed(dead)
+		_ = next(dead)
+		print("an ender of a worker that is known to have ended: sent {foreignEnderEnds(foreignEnderOf(dead))}\n")
+		foreignClose(dead)
+		let closing = stayingWorker()
+		let ender = started(__Raw.codeAddress("endsNumber"), argument: foreignEnderOf(closing))
+		foreignClose(closing)
+		_ = greenAwait(ender)
+		print("beside a close that has asked for the end: closed\n")
+		print("a number that no worker has: sent {foreignEnderEnds(noWorkersNumber)}\n")
+		print("the other worker: {restedThenGiven(other, ms: 0, word: 7)}\n")
+		foreignClose(other)
+		if foreignEnderEnds(othersNumber) then panic("a closed worker is still on the list")
+		return 0
+	end 'harness'
+
+	function next(worker Count) returns String
+		return endingName(worker, status: callOfWords(worker, index: restsIndex, words: 0))
+	end 'next'
+#else
+	function harness() returns ExitCode
+		panic("this target has no worker of a foreign library")
+	end 'harness'
+#endif
+
+function main() returns ExitCode
+	return harness()
+end 'main'

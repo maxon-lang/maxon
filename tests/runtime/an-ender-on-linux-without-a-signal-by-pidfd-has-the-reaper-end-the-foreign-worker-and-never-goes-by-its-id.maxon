@@ -1,0 +1,55 @@
+// A Linux sandbox that refuses pidfd_send_signal leaves an ender the ids alone. The worker's own is no use: whoever is the worker's parent may wait
+// for it at any time once its reaper was killed from outside. So the ender asks the reaper, whose id is its own until the close, and which kills
+// the worker while it has not waited for it. Where the reaper is gone the worker runs on, unharmed. A worker that ended by itself says how, as
+// ever. A test of the runtime has the call refused as such a sandbox does (testRefusePidfdSignals), before the first probe of it, which is made
+// once in a process.
+//
+// The signal by which the reaper is asked may wait for it from before there was an ender, sent to the program's group. The reaper forgets that.
+// with: runtime/deadlines
+// with: runtime/enders
+// with: runtime/foreigners
+// with: runtime/handcallbacks
+// with: runtime/members
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// model-gap: processes
+//> while C runs: sent true, the call ended
+//> between two calls: sent true, the next call ended
+//> after a crash of its own: sent true, the next call crashed 11
+//> its reaper killed: the worker goes on: returned 7
+//> two signals from before the start wait: true, and after the reaper has forgotten them: false
+
+function main() returns ExitCode
+	leaveNoCore()
+	testHoldsChange(schedulerOfThread(), clear: 0, add: testRefusePidfdSignals)
+	if (pidfdProbe() and pidfdSendRefused) == 0 then panic("the probe found the signals by a pidfd allowed")
+	let busy = stayingWorker()
+	print("while C runs: {endedInC(busy)}\n")
+	foreignClose(busy)
+	let idle = restingWorker()
+	print("between two calls: sent {endedByNumber(idle, number: foreignEnderOf(idle))}, the next call {restedThenGiven(idle, ms: 0, word: 1)}\n")
+	foreignClose(idle)
+	let dead = restingWorker()
+	let number = foreignEnderOf(dead)
+	crashed(dead)
+	print("after a crash of its own: sent {foreignEnderEnds(number)}, the next call {restedThenGiven(dead, ms: 0, word: 1)}\n")
+	foreignClose(dead)
+	let orphaned = restingWorker()
+	let orphans = foreignEnderOf(orphaned)
+	endedFromOutside(workerReaper(orphaned))
+	_ = foreignEnderEnds(orphans)
+	print("its reaper killed: the worker goes on: {restedThenGiven(orphaned, ms: 0, word: 7)}\n")
+	foreignClose(orphaned)
+	forgotten()
+	return 0
+end 'main'
+
+function forgotten()
+	if not schedPin() then panic("main cannot keep its thread")
+	if not changeSignalMask(linuxSigBlock, set: foreignKillAsked) then panic("the signal was not blocked")
+	for _ in 0 upto 2 'sent'
+		_ = __Raw.syscall3(linuxSysTgkill, arg1: osProcessId(), arg2: foreignThread(), arg3: foreignKillAskedSignal)
+	end 'sent'
+	let waits = (signalsWaiting() and foreignKillAsked) != 0
+	foreignKillsForgotten()
+	print("two signals from before the start wait: {waits}, and after the reaper has forgotten them: {(signalsWaiting() and foreignKillAsked) != 0}\n")
+end 'forgotten'

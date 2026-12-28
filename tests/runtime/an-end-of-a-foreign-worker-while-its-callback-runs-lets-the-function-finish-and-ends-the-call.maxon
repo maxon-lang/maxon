@@ -1,0 +1,62 @@
+// The worker of a foreign library is ended while a function of the program runs that C called. The function runs to its end. A call that it
+// makes is told that the worker has ended, its own answer goes nowhere, and the call that C called it in is told the same, whether the
+// function made one or not. The program sets no deadline.
+// with: runtime/deadlines
+// with: runtime/enders
+// with: runtime/foreigners
+// with: runtime/handcallbacks
+// with: runtime/members
+// unsupported-targets: wasm32-wasi
+// model-gap: files
+//>   the function sends the end: true, and again: false
+//>   its own call: ended
+//> the call around it: ended
+//>   the function sends the end: true, and again: false
+//> the call around it: ended
+//> the call after: ended
+
+#if os(Windows) or os(Linux) or os(macOS)
+	// What the function gets as the library value: the worker, its number, and whether it makes a call of its own.
+	let benchWorker = 0 as Count
+
+	let benchNumber = 8 as Count
+
+	let benchCalls = 16 as Count
+
+	let benchBytes = 24 as Count
+
+	function endsWhileCalled(box Count, library Count, area Count) returns Count
+		let bench = wordAt(library, offset: 0)
+		let number = wordAt(bench, offset: benchNumber)
+		let first = endedByNumber(wordAt(bench, offset: benchWorker), number: number)
+		print("  the function sends the end: {first}, and again: {foreignEnderEnds(number)}\n")
+		if wordAt(bench, offset: benchCalls) != 0 then print("  its own call: {restedThenGiven(wordAt(bench, offset: benchWorker), ms: 0, word: 5)}\n")
+		gives(area, result: 7)
+		return foreignOk
+	end 'endsWhileCalled'
+
+	function harness() returns ExitCode
+		let bench = allocUncounted(benchBytes)
+		let callbackType = callbackTypeOf(__Raw.codeAddress("endsWhileCalled"), name: "Called")
+		for calls in [1 as Count, 0] 'calls'
+			let worker = restingWorker()
+			__Raw.storeWord(bench, offset: benchWorker, value: worker)
+			__Raw.storeWord(bench, offset: benchNumber, value: foreignEnderOf(worker))
+			__Raw.storeWord(bench, offset: benchCalls, value: calls)
+			print("the call around it: {calledBack(worker, bench: bench, callbackType: callbackType, before: 0, after: forGoodMs)}\n")
+			if calls == 0 then print("the call after: {restedThenGiven(worker, ms: 0, word: 1)}\n")
+			foreignClose(worker)
+		end 'calls'
+		callbackTypeDropped(callbackType)
+		freeUncounted(bench)
+		return 0
+	end 'harness'
+#else
+	function harness() returns ExitCode
+		panic("this target has no worker of a foreign library")
+	end 'harness'
+#endif
+
+function main() returns ExitCode
+	return harness()
+end 'main'

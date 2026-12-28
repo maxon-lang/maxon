@@ -22,17 +22,22 @@
 // The open of a worker is a handshake: a new section reads as the request numbered 0, which the worker answers once it has found the
 // section to be of its own layout and of its own image's build. One that refuses its program writes why where a reply has its text.
 // A function named Plain is the form of one of foreigncallbacks.maxon in a program that C does not call back, or of one here in a
-// program that sets no deadline (ir.linkOptions).
+// program that sets no deadline or makes no ender (ir.linkOptions).
 //
 // A call of a C function may have a deadline, which the program says for a worker (foreignDeadlineSet) and each later call keeps to
 // by itself: the time runs while that call waits for the worker, and not while a function of the program that C called back is run and
 // answered, whose own calls have their own. A call whose time is spent ends its worker, as Go's os/exec kills the process of a
 // CommandContext whose context is done (Cmd.watchCtx, os/exec/exec.go).
 //
+// Any green thread may end a worker by its number (foreignEnderOf, foreignEnderEnds), as Go's Process.Signal and Wait work on a process
+// that has no handle (os/exec_unix.go): the kill goes out under a lock by which the close first takes the worker off a list, and only
+// then lets anything go that names the process, so no kill meets an id or a handle that is another's by then.
+//
 // This file is the same on every system that calls C. What differs is in the files of the system (windows_foreign.maxon, and
 // posix_foreign.maxon with linux_foreign.maxon or macos_foreign.maxon), which define, besides what the whole runtime asks of a system:
 //   - in the program: foreignStarted, foreignWoken, foreignWakeAwaited, foreignWakeAwaitedUntil, foreignEndAwaited, foreignEndedByForce,
-//     foreignEndCode, foreignEndingOf, foreignGivenBack, and foreignReplyMalformed;
+//     foreignEndCode, foreignEndingOf, foreignGivenBack, foreignReplyMalformed, and of an ender foreignKillKept, foreignKillSent,
+//     foreignKillBytes and foreignKillEnding;
 //   - in the worker: serveForeign, which starts the role and calls servedChecked and then serveRequests, requestAwaited, programWoken,
 //     servedUnlessForked, servedSection, foreignLibraryIn, foreignFunctionIn, notFoundTold, servedRefusalWritten, servedEnded,
 //     foreignMemoryTaken and foreignMemoryGiven;
@@ -562,16 +567,124 @@
 		foreignPosted(worker, kind: kind, index: index)
 		// A callback that is answered may have ended the worker by a call of its own.
 		while wordAt(worker, offset: foreignState) == foreignOk 'messages'
-			match foreignAwaited(worker) 'wait'
-				replied then break 'wait'
-				ended then return foreignDied(worker)
-				failed panic("the wait for a foreign library's worker failed")
-				timedOut then return foreignDeadlinePassed
-			end 'wait'
+			let wait = foreignAwaited(worker)
+			if wait != ForeignWait.replied 'unreplied'
+				let status = match wait 'wait'
+					ended gives foreignEndMet(worker)
+					timedOut gives foreignDeadlinePassed
+					failed or
+					replied gives panic("the wait for a foreign library's worker failed")
+				end 'wait'
+				if status != foreignOk then return status
+			end 'unreplied'
 			if not foreignCalledBack(worker) then return foreignReplied(worker, kind: kind)
 		end 'messages'
 		return wordAt(worker, offset: foreignState)
 	end 'foreignAskedPlain'
+
+	// The words of g.foreignEnders (foreignEndersBytes of abi.tsv), which all are 0 at the start: the lock of the list of the workers that an ender
+	// can end, and its first entry.
+	let endersLock = 0 as Count
+
+	let endersFirst = 8 as Count
+
+	// An entry of the list of the workers that an ender can end: its link, the worker's number, whether an ender has ended the worker, and what
+	// the system's kill needs (foreignKillKept).
+	let enderNext = 0 as Count
+
+	let enderNumber = 8 as Count
+
+	let enderEnded = 16 as Count
+
+	let enderKill = 24 as Count
+
+	let enderBytes = enderKill + foreignKillBytes
+
+	// foreignEnderOf is the number of a worker, by which foreignEnderEnds ends it from any green thread until its close. Its caller borrows the
+	// value that has the worker, so no close runs beside it, and green threads that borrow one value at once list its worker once. A worker that
+	// has ended already gets no entry, so that its number ends nothing.
+	function foreignEnderOf(worker Count) returns Count
+		let number = foreignNumberOf(worker)
+		if wordAt(worker, offset: foreignState) != foreignOk then return number
+		let ender = allocUncounted(enderBytes)
+		__Raw.storeWord(ender, offset: enderNumber, value: number)
+		foreignKillKept(worker, kill: fieldAt(ender, offset: enderKill))
+		let enders = __Raw.foreignEndersAddress()
+		lock(enders, offset: endersLock)
+		let listed = foreignEnderAt(enders, number: number) != listEnd
+		if not listed then listPush(enders, head: endersFirst, item: ender, link: enderNext)
+		unlock(enders, offset: endersLock)
+		if listed then freeUncounted(ender)
+		return number
+	end 'foreignEnderOf'
+
+	// foreignEnderAt is the entry of a worker's number, or listEnd. The caller holds the list's lock.
+	function foreignEnderAt(enders Count, number Count) returns Count
+		var ender = __Raw.loadWord(enders, offset: endersFirst)
+		while ender != listEnd and wordAt(ender, offset: enderNumber) != number 'enders'
+			ender = wordAt(ender, offset: enderNext)
+		end 'enders'
+		return ender
+	end 'foreignEnderAt'
+
+	// foreignEnderEnds sends the worker of a number its kill, and says whether it did: not where the worker is closed or an ender has ended it.
+	// It waits for nothing. It is Go's pidSignal (os/exec_unix.go), which sends under sigMu too, so that no wait lets the id go meanwhile. Here
+	// that is a lock of the runtime's (lock2): its holder is neither parked nor preempted, so it does no more than this under it.
+	function foreignEnderEnds(number Count) returns bool
+		let enders = __Raw.foreignEndersAddress()
+		lock(enders, offset: endersLock)
+		let ender = foreignEnderAt(enders, number: number)
+		var sent = false
+		if ender != listEnd and wordAt(ender, offset: enderEnded) == unset 'open'
+			endHold(false, hold: testHoldEnderFound)
+			sent = foreignKillSent(fieldAt(ender, offset: enderKill))
+			if sent then __Raw.storeWord(ender, offset: enderEnded, value: set)
+		end 'open'
+		unlock(enders, offset: endersLock)
+		return sent
+	end 'foreignEnderEnds'
+
+	// foreignUnlisted takes a worker off the list, after which no ender knows it. It comes before anything of the worker is given back or waited
+	// for, as Go's pidWait passes through sigMu before its wait4 (os/exec_unix.go).
+	function foreignUnlisted(worker Count)
+		let enders = __Raw.foreignEndersAddress()
+		if holdStands(testHoldEnderFound) then testHoldsChange(schedulerOfThread(), clear: 0, add: testUnlistReached)
+		lock(enders, offset: endersLock)
+		let ender = foreignEnderAt(enders, number: foreignNumberOf(worker))
+		if ender != listEnd then _ = listRemove(enders, head: endersFirst, item: ender, link: enderNext)
+		unlock(enders, offset: endersLock)
+		if ender != listEnd then freeUncounted(ender)
+		endHold(true, hold: testHoldUnlisted)
+	end 'foreignUnlisted'
+
+	// foreignEndMet is the status of a request whose wait found the worker ended, or foreignOk where an ender's kill came between the number of the
+	// worker's message and its wake: the message is whole then, and is taken as one whose wake came. The next request finds the end.
+	//
+	// The mark of the ender alone does not say that the kill ended the worker, since one that has ended by itself takes a signal too on POSIX until
+	// it is waited for, and the code of the kill alone does not say whose the kill was.
+	function foreignEndMet(worker Count) returns Count
+		if not foreignEnderCame(worker) then return foreignDied(worker)
+		if __Raw.loadAcquire(wordAt(worker, offset: foreignView), offset: foreignReplyNumberOffset) == foreignRequestWord(worker, offset: foreignRequestNumberOffset) then return foreignOk
+		let ending = foreignEndCode(worker)
+		let status = foreignDied(worker)
+		if ending != foreignKillEnding then return status
+		foreignAnswerSet(worker, offset: foreignAnswerDetailOffset, value: 0)
+		return foreignEnded
+	end 'foreignEndMet'
+
+	function foreignEndMetPlain(worker Count) returns Count
+		return foreignDied(worker)
+	end 'foreignEndMetPlain'
+
+	// foreignEnderCame is whether an ender has sent the worker its kill.
+	function foreignEnderCame(worker Count) returns bool
+		let enders = __Raw.foreignEndersAddress()
+		lock(enders, offset: endersLock)
+		let ender = foreignEnderAt(enders, number: foreignNumberOf(worker))
+		let came = ender != listEnd and wordAt(ender, offset: enderEnded) != unset
+		unlock(enders, offset: endersLock)
+		return came
+	end 'foreignEnderCame'
 
 	// foreignDeadlineSet sets how long each later call of the worker's C functions may wait for the worker, in milliseconds, 0 for as long
 	// as it takes.
@@ -799,6 +912,7 @@
 	// foreignClosePlain ends the worker and gives back all that its record holds, of which a start that failed made only a part.
 	function foreignClosePlain(worker Count)
 		if wordAt(worker, offset: foreignState) == foreignOk then foreignLetEnd(worker, millis: foreignCloseMillis)
+		foreignUnlisted(worker)
 		foreignTextLetGo(worker)
 		foreignRoomLetGo(fieldAt(worker, offset: foreignSpareRoom))
 		foreignGivenBack(worker)

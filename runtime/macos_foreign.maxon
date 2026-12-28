@@ -10,6 +10,9 @@
 	// The program's kqueue for the worker, plus one, or 0 for none: it is closed once it has told of the worker's end, which it tells once.
 	let foreignQueue = 32 as Count
 
+	// What the system sends a process as a child of it ends.
+	let foreignChildSignal = macosSigchld
+
 	// foreignImageReplaced says that the program's file is not the one that it runs, by the path that the file had, and gives the errno.
 	function foreignImageReplaced(worker Count, path Count, length Count) returns Count
 		foreignSaid(worker, text: "the program's file was replaced or removed while it ran: ")
@@ -295,6 +298,18 @@
 	function foreignKilled(wait Count)
 		if not isReaped(wait) then _ = signalProcess(wordAt(wait, offset: waitChildOffset), signal: killSignal)
 	end 'foreignKilled'
+
+	// What an ender's kill needs: the worker's id, which is its own while the worker is on the list of the enders, since only its close waits for
+	// it and the system itself reaps no child of a program that has started one (foreignRunStarted).
+	let foreignKillBytes = wordBytes
+
+	function foreignKillKept(worker Count, kill Count)
+		__Raw.storeWord(kill, offset: 0, value: wordAt(waitOf(wordAt(worker, offset: foreignRun)), offset: waitChildOffset))
+	end 'foreignKillKept'
+
+	function foreignKillSent(kill Count) returns bool
+		return not failed(signalProcess(wordAt(kill, offset: 0), signal: killSignal))
+	end 'foreignKillSent'
 
 	// foreignOwnGroupEnded ends the group that a worker leads, where a library had it leave its run's (setsid, setpgid): the processes that it
 	// started since are in that one, and no end of the run finds them. The worker has ended or been killed, and its zombie holds the group's

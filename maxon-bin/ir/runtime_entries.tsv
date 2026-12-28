@@ -257,6 +257,7 @@ entry	CodeMap	g.codeMap	Linker	global	change	-	other	-	-	-	-	the map of the code
 entry	WaitNames	g.waitNames	Linker	global	change	-	other	-	-	-	-	the table of the names of the green threads by the code they start in (Go's pclntab, narrowed to green entries): how many rows, then each row's code as how far below the table it is, where its name's bytes are as how far above the table, and the name's length, then the bytes of the names (docs/COMPILER.md, "Green threads")
 entry	ForeignFunctionsTable	g.foreignFunctions	Linker	global	change	-	other	-	-	-	-	the table of the C functions of the program's foreign types, those that its code can reach and all of a type whose missingFunctions it can reach: how many rows, then each row (abi.tsv, foreignRow...), then the bytes of its texts (docs/COMPILER.md, "Foreign types")
 entry	ForeignWorkers	g.foreignWorkers	Runtime	global	change	-	other	-	-	-	-	how many workers of foreign types a program that serves them has started, which numbers them from 1 (__Raw.foreignWorkersAddress)
+entry	ForeignEnders	g.foreignEnders	Runtime	global	change	-	other	-	-	-	-	the lock of the list of the workers of foreign types that an ender can end, then the list's first entry (__Raw.foreignEndersAddress), of a program whose live code makes an ender
 entry	ForeignRoleStubs	g.foreignRoleStubs	Linker	global	change	-	other	-	-	-	-	the table of the stubs that the worker of a foreign library calls C through itself, in a program that serves foreign types: a word for each workerImport row of abi.tsv in their order, how far below the table the stub's code is, as foreignRowStubOffset of a row of g.foreignFunctions says it, or 0 where the worker of the system calls the function through no stub (__Raw.foreignRoleStubsAddress)
 entry	ForeignImports	g.foreignImports	Linker	global	change	-	other	-	-	-	-	the words that the system's loader fills in with the addresses of the C functions that the worker of a foreign library imports on Linux, one for each workerImport row of abi.tsv in their order, 0 in a process that no loader started (__Raw.foreignImportsAddress)
 entry	ForeignSlots	rt.foreign.slots	Runtime	internal	change	-	other	-	-	-	wasi	by C's convention: the code of the functions of the program that C calls, in the worker of a foreign library: a stub for each slot, foreignSlotStubBytes apart, which goes to the entry past the last one (abi.tsv, foreignSlot...); the entry gives rt.foreign.entered the slot and the record of C's registers, and C the answer (__Raw.foreignSlotsAddress)
@@ -675,6 +676,8 @@ entry	ForeignFree	rt.foreign.free	Os	call	change	-	other	-	-	-	wasi	(worker, add
 entry	ForeignMemoryWrite	rt.foreign.memoryWrite	Os	call	change	-	other	-	-	-	wasi	(worker, address, at, bytes ByteArray) -> status: has the worker copy the bytes of an array to the place at bytes past an address
 entry	ForeignMemoryRead	rt.foreign.memoryRead	Os	call	change	-	other	-	-	-	wasi	(worker, address, at, count) -> status: has the worker copy count bytes at bytes past an address to where the area of the running request ends, and commits the program's view of them
 entry	ForeignMemoryBytes	rt.foreign.memoryBytes	Os	call	change	-	other	fresh	-	-	wasi	(worker, count) -> ByteArray: copies the bytes that the last rt.foreign.memoryRead of the running request brought, as many as it asked for
+entry	ForeignEnderOf	rt.foreign.enderOf	Os	call	change	-	other	-	-	-	wasi	(worker) -> number: the number of a worker, by which any green thread can end it from then on until its close (foreignEnderEnds); its reach is what links that
+entry	ForeignEnderEnds	rt.foreign.enderEnds	Os	call	change	-	other	-	-	-	wasi	(number) -> bool: ends the worker of a number where its record is on the list of rt.foreign.enderOf, without a wait, and says whether it sent the kill
 entry	ForeignCallbackMet	rt.foreign.callbackMet	Os	internal	change	-	other	-	-	-	wasi	(worker) -> met: answers the callback that the worker's last message asks for and gives 1, or 0 where nothing answers it, which makes the message a malformed reply
 entry	ForeignCallbackUnmet	rt.foreign.callbackUnmet	Os	internal	change	-	other	-	-	-	wasi	(worker) -> 0: the form of rt.foreign.callbackMet of a program that C does not call back
 entry	ForeignResult	rt.foreign.result	Os	call	change	-	other	-	-	-	wasi	(worker) -> word: the result of the last call that was done, a float as the bits of its double, which only its type bounds
@@ -1466,6 +1469,8 @@ function	ForeignFree	foreignFree(worker Count, address Count) Count
 function	ForeignMemoryWrite	foreignMemoryWrite(worker Count, address Count, at Count, bytes Count) Count
 function	ForeignMemoryRead	foreignMemoryRead(worker Count, address Count, at Count, count Count) Count
 function	ForeignMemoryBytes	foreignMemoryBytes(worker Count, count Count) Count
+function	ForeignEnderOf	foreignEnderOf(worker Count) Count
+function	ForeignEnderEnds	foreignEnderEnds(number Count) Bool
 function	ForeignCallbackMet	foreignCallbackMet(worker Count) Count
 function	ForeignCallbackUnmet	foreignCallbackUnmet(worker Count) Count
 function	ForeignResult	foreignResult(worker Count) Count
@@ -2060,6 +2065,8 @@ interp	ForeignFree	run=ForeignLibrary
 interp	ForeignMemoryWrite	run=ForeignLibrary
 interp	ForeignMemoryRead	run=ForeignLibrary
 interp	ForeignMemoryBytes	run=ForeignLibrary
+interp	ForeignEnderOf	run=ForeignLibrary
+interp	ForeignEnderEnds	run=ForeignLibrary
 interp	ForeignResult	run=ForeignLibrary
 interp	ForeignResultText	run=ForeignLibrary
 interp	ForeignDetail	run=ForeignLibrary

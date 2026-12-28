@@ -6780,9 +6780,9 @@ use after free.
 ### Foreign types
 
 No source writes the members of a `foreign type`: `lowerForeignMember` (`maxon-bin/ir/foreign.maxon`) makes the code of `open`, of
-`close`, of `lastError`, of `missingFunctions`, of `setDeadline`, of the members about memory that C keeps and of each C function, and dispatches on
+`close`, of `lastError`, of `missingFunctions`, of `setDeadline`, of `ender`, of the members about memory that C keeps and of each C function, and dispatches on
 `ast.ForeignMember`. The value is a record of the type's fields with one word more before them (`foreignWordsOffset`): the worker
-that `rt.foreign.open` gave. A C function names no type parameter, so it, `lastError`, `missingFunctions`, `setDeadline` and the members about
+that `rt.foreign.open` gave. A C function names no type parameter, so it, `lastError`, `missingFunctions`, `setDeadline`, `ender` and the members about
 memory have none either: the declaring module lowers each once, every instance of a generic foreign type calls that one copy, and
 the link has at most one row for a C function in its table of them. `open` and `close` are lowered at each instance, whose fields
 they store and drop. The box of a `foreign pointer` holds two words and no field: the number of the worker that gave the pointer,
@@ -6983,6 +6983,31 @@ by the `workerImport` rows on Linux and by the system's imports on macOS, and th
 section and the source of a write to the request's area, and follows an address where it says, so a wrong one is a fault of its own. Of
 the reply the program reads the status and, of an allocation, the address, which only the worker follows; what a read brings lies where
 the request's area ends, and the program copies from there as many bytes as it asked for.
+
+Any green thread may end a worker by its **number** (`rt.foreign.enderOf`, `rt.foreign.enderEnds`), and the call that it runs then, or the next one,
+gives the status `foreignEnded`. The program keeps a list of the workers that have an ender, with its lock, in `g.foreignEnders`. The end looks
+the number up and sends the kill under that lock, waits for nothing, and sends nothing for a number that is not there or that was ended by
+an ender before. The close takes the worker off the list under the same lock (`foreignUnlisted`) once the worker has ended and before
+anything goes that names its process: the handle on Windows, the pidfd on Linux, the id on macOS, where the close alone waits for the worker.
+This is Go's rule for a process that it has no handle of (`pidSignal` and `pidWait`, `os/exec_unix.go`), whose lock is `sigMu`. No kill goes to
+an id that may be another process's:
+
+- On **Linux** the kill goes by the pidfd that the run opened. Where the system gives the program none or refuses `pidfd_send_signal`, a kill by the
+  worker's id would not do: the reaper is its parent, and where that was killed from outside, whoever adopts the worker may wait for it at any time.
+  The program asks the reaper instead, whose id is its own until the close: by a real-time signal, which the reaper keeps blocked and finds
+  pending as the SIGCHLD that follows wakes it (`foreignServerLooked`), and it kills the worker while it has not waited for it. Where the
+  reaper is gone nothing is killed. One that came to the reaper before its program's start of the worker was over is dropped (`foreignKillsForgotten`).
+- On Linux and **macOS** the program has SIGCHLD's default action from before its first worker on (`foreignRunStarted`). In a program that was
+  started with the signal ignored the system would reap the worker, or its reaper, as it ends.
+
+The end that a call's wait finds first is the one it tells of: its own deadline if that passed first, else the ender. A worker that had ended by
+itself takes a signal too on Linux and macOS until it is waited for, so the call says `foreignEnded` only where the end has the code of the kill
+too, and says how the worker ended by itself otherwise (`foreignEndMet`). A kill that came between the number of the worker's reply and
+its wake leaves a whole reply, which is the call's result, and the next call finds the end. A function of the program's that runs meanwhile runs to
+its end, and its answer goes nowhere. All of it is linked only where the live code makes an ender (an option of `ir.linkOptions` whose witness is
+`rt.foreign.enderOf`). The `ender` of a foreign value makes one, by `__ForeignWorker.ender`, which calls `rt.foreign.enderOf` and asks
+the worker nothing: the `ForeignEnder` that it gives holds the number alone, and its `end` calls `rt.foreign.enderEnds`. No record
+of C's holds one (`ForeignFaultKind.enderItself`).
 
 The program has a **table** of 1,024 **slots** (`foreignSlots`) for each worker, made at the first binding, which is `tooLarge` where the system has no memory for it. A slot is a number that a stub of
 the program's image has, whose address in the worker is what C is given: the worker says at the start where its code lies. Binding a function value to a slot
@@ -10039,6 +10064,7 @@ are a `Count`:
 | `__Raw.traceFactsAddress()` | the address of the link's record `g.traceFacts`, which the link lays out where live code names it (see "Stack traces") |
 | `__Raw.fatalBegunAddress()` | the address of `g.fatalBegun`, the word that says the program's ending has begun (see "Stack traces") |
 | `__Raw.foreignWorkersAddress()` | the address of `g.foreignWorkers`, the word that counts the workers of foreign types that the program has started, each of which has its number from it (see "Foreign types"); a program without a foreign type has no such word |
+| `__Raw.foreignEndersAddress()` | the address of `g.foreignEnders`, the lock and the first entry of the list of the workers that an ender can end (see "Foreign types"); only a program whose live code makes an ender has them |
 | `__Raw.foreignRoleStubsAddress()` | the address of `g.foreignRoleStubs`, the link's table of the stubs that the worker of a foreign library calls C through itself (see "Foreign types"), of a program that serves foreign types |
 | `__Raw.foreignImportsAddress()` | the address of `g.foreignImports`, the words that Linux's loader fills in with the addresses of the C functions of the `workerImport` rows of `abi.tsv`, one for each in their order; 0 in a process that no loader started |
 | `__Raw.foreignSlotsAddress()` | the address of `rt.foreign.slots`, the stubs that C calls the functions of the program by (see "Foreign types"), on x64-windows, x64-linux, arm64-linux and arm64-macos |
@@ -10973,7 +10999,9 @@ live code reaches `rt.profile.heldAdd`, which alone fills a table: on Linux it m
 the scheduler has. The write of the process's hash state before `main` (`rt.hashAtStart`) does nothing until live code reads the
 state (`g.hashState`, the witness that is data), so a program that never hashes draws no entropy and reads neither hash
 variable. The time that a call of a C function may take is linked only where live code sets one (`rt.foreign.deadlineSet`): until then
-the plain forms of the request to a foreign library's worker and of the wait for its reply stand in place of the full ones. What a Linux run's reaper does more for a foreign library's worker (`rt.foreign.serverWatched`, `rt.foreign.serverLooked`) does nothing
+the plain forms of the request to a foreign library's worker and of the wait for its reply stand in place of the full ones. The end of such a
+worker by its number is linked only where live code makes an ender (`rt.foreign.enderOf`): until then the close takes the worker off no list, and
+a call that the worker ended in does not ask who ended it. What a Linux run's reaper does more for a foreign library's worker (`rt.foreign.serverWatched`, `rt.foreign.serverLooked`) does nothing
 until live code opens a library (`rt.foreign.open`). On Linux the vDSO's clock is looked for before `main` (`rt.vdsoAtStart`) and read (`rt.clockGettime`) only where live code reads a
 clock (`rt.clockNanosFrom`); the names of the calls that a program ends with read one too, by the system call until then.
 

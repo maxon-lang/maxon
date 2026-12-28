@@ -25,6 +25,9 @@
 
 	let fileSystemRoot = "/"
 
+	// What the system sends a process as a child of it ends.
+	let foreignChildSignal = linuxSigchld
+
 	// foreignImageLost says why the program's file has no path (presentImagePath), and gives the errno. room holds a path.
 	function foreignImageLost(worker Count, room Count) returns Count
 		let link = cStringOf(selfImagePath)
@@ -112,18 +115,21 @@
 		if not changeSignalMask(linuxSigBlock, set: fileSizeSignal) then panic("cannot block the signal of a file that is too long")
 		let waited = signalsWaiting()
 		let sized = sysFtruncate(section, bytes: foreignSectionBytes)
-		if sized == sizeLimitError() and (waited and fileSizeSignal) == 0 'signalled'
-			var taken = fileSizeSignal
-			let atOnce = __Raw.frameBuffer(linuxTimespecBytes)
-			__Raw.storeWord(atOnce, offset: 0, value: 0)
-			__Raw.storeWord(atOnce, offset: wordBytes, value: 0)
-			_ = __Raw.syscall4(linuxSysRtSigtimedwait, arg1: __Raw.addressOf(taken), arg2: 0, arg3: atOnce, arg4: linuxSignalMaskBytes)
-		end 'signalled'
+		if sized == sizeLimitError() and (waited and fileSizeSignal) == 0 then _ = signalTakenAtOnce(fileSizeSignal)
 		if not changeSignalMask(linuxSigSetMask, set: mask) then panic("cannot give a thread its signals back")
 		return sized
 	end 'foreignSized'
 
 	let fileSizeSignal = (1 as Count) shl (linuxSigxfsz - 1)
+
+	// signalTakenAtOnce takes one signal of a set, which the running thread blocks, where one waits for it, and gives its number or -errno.
+	function signalTakenAtOnce(signals Count) returns Count
+		var wanted = signals
+		let atOnce = __Raw.frameBuffer(linuxTimespecBytes)
+		__Raw.storeWord(atOnce, offset: 0, value: 0)
+		__Raw.storeWord(atOnce, offset: wordBytes, value: 0)
+		return __Raw.syscall4(linuxSysRtSigtimedwait, arg1: __Raw.addressOf(wanted), arg2: 0, arg3: atOnce, arg4: linuxSignalMaskBytes)
+	end 'signalTakenAtOnce'
 
 	// signalsWaiting is the set of the signals that wait for the running thread to unblock them, the process's among them.
 	function signalsWaiting() returns Count
@@ -189,6 +195,7 @@
 	// process of its own serves a library.
 	function foreignServerWatched(run Count, relay Count, child Count) returns Count
 		if not servesForeignRun() then return noServerWatch
+		foreignKillsForgotten()
 		foreignExecuted(child)
 		let watch = allocUncounted(serverWatchBytes)
 		__Raw.storeWord(watch, offset: 0, value: child)
@@ -224,12 +231,26 @@
 
 	let serverWatchBytes = serverWatchEndedOffset + wordBytes
 
-	// foreignServerLooked, once the watch has ended, ends a worker whose first thread has ended by itself, and with it the library's other threads,
+	// foreignKillsForgotten takes the ender's signal where one waits for the reaper already. No ender knows the worker before its start is over,
+	// and once the reaper has left the program's group none but an ender's comes: it was sent to that group.
+	function foreignKillsForgotten()
+		while true 'waiting'
+			let taken = signalTakenAtOnce(foreignKillAsked)
+			if failed(taken) and not interrupted(taken) then return
+		end 'waiting'
+	end 'foreignKillsForgotten'
+
+	// foreignServerLooked ends the worker where an ender has asked for it (foreignKillSent). Its id is its own here: this reaper has not relayed its
+	// status, and so has not waited for it.
+	//
+	// Once the watch has ended it ends a worker whose first thread has ended by itself, and with it the library's other threads,
 	// and stores at an address the wait status that the thread's own end gives, which is the worker's. Any other end is left alone: a signal ends the
 	// process, which may be writing a core that the kill would cut short, and an execve, by whichever thread, makes the process another program's.
 	// A stat that was read settles it, so that the first thread of that program may end as it likes.
 	function foreignServerLooked(watch Count, child Count, statusAddress Count)
-		if watch == noServerWatch or __Raw.loadWord(watch, offset: serverWatchEndedOffset) == unset then return
+		if watch == noServerWatch then return
+		if (signalsWaiting() and foreignKillAsked) != 0 then _ = signalProcess(child, signal: killSignal)
+		if __Raw.loadWord(watch, offset: serverWatchEndedOffset) == unset then return
 		let scratch = allocUncounted(statScratchBytes)
 		let numbers = fieldAt(scratch, offset: detailsStatBytes)
 		let read = statRead(child, scratch: scratch)
@@ -359,6 +380,37 @@
 	function foreignKilled(wait Count)
 		_ = hostSignal(wordAt(wait, offset: waitChildOffset), number: killSignal)
 	end 'foreignKilled'
+
+	// What an ender's kill needs: the pidfd by which the worker's run knows it, or noPidfd where the system gives the program none or refuses a
+	// signal by one (pidfdProbe), and the id of the run's reaper.
+	let killReaper = wordBytes
+
+	let foreignKillBytes = 2 * wordBytes
+
+	function foreignKillKept(worker Count, kill Count)
+		let wait = waitOf(wordAt(worker, offset: foreignRun))
+		let pidfd = wordAt(wordAt(wait, offset: waitChildOffset), offset: openHostOffset)
+		__Raw.storeWord(kill, offset: 0, value: pidfd if (pidfdProbe() and pidfdSendRefused) == 0 else noPidfd)
+		__Raw.storeWord(kill, offset: killReaper, value: wordAt(wait, offset: waitReaperOffset))
+	end 'foreignKillKept'
+
+	// foreignKillSent kills the worker by its pidfd, which names it for as long as the descriptor is open. Without one it asks the run's reaper to,
+	// where Go signals by the id: not the program but the reaper waits for the worker, and another process does where the reaper was ended from
+	// outside, so the worker's id may be another's at any time. The reaper's is its own, since only the close waits for it (foreignRunStarted).
+	// One that was ended does nothing, and the worker runs on. The SIGCHLD comes second: it has the reaper look for the other signal
+	// (foreignServerLooked), which waits for it by then.
+	function foreignKillSent(kill Count) returns bool
+		let pidfd = wordAt(kill, offset: 0)
+		if pidfd != noPidfd then return not failed(pidfdSendSignal(pidfd, number: killSignal))
+		let reaper = wordAt(kill, offset: killReaper)
+		return not failed(signalProcess(reaper, signal: foreignKillAskedSignal)) and not failed(signalProcess(reaper, signal: foreignChildSignal))
+	end 'foreignKillSent'
+
+	// The signal by which an ender asks the reaper for the worker's end: the first that is no standard one, since the reaper hands the standard
+	// ones that wait for it to the worker (handedSignals).
+	let foreignKillAskedSignal = standardSignalCount
+
+	let foreignKillAsked = (1 as Count) shl (foreignKillAskedSignal - 1)
 
 	// foreignEndCode is the wait status that a worker which has ended did so with. Where the reaper was ended from outside before it relayed
 	// the status, none can be had, and the worker reads as killed, as the reaper was.

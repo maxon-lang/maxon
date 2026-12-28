@@ -1,0 +1,115 @@
+// A foreign value's worker may be ended while C waits for a function of the program that it called, by the function itself or by another
+// green thread. The function runs to its end, the calls of C that it makes fail with ended, and so does the call that C runs in.
+// with: foreigners
+// unsupported-targets: wasm32-wasi
+// native-only: foreignLibrary
+//> ended by the function: a call in it ended, the call around it ended, after it ended
+//> ended from a message: a call in it ended, the call around it ended, after it ended
+
+#if os(Windows)
+	let libraries = ["ucrtbase.dll", "kernel32.dll"]
+#elseif os(macOS)
+	let libraries = ["/usr/lib/libSystem.B.dylib"]
+#else
+	let libraries = ["libc.so.6"]
+#endif
+
+typealias Millis = int(0 to 600000)
+
+typealias CIntArray = Array with CInt
+
+// The layout of a C int behind a pointer.
+type Cell
+	export let value as CInt
+end 'Cell'
+
+typealias Compare = function(mutates Sorting, Cell, Cell) returns CInt
+
+foreign type Sorting has library libraries
+	export var seen as String
+	foreign function qsort(mutates values CIntArray, count CSize, width CSize, compare Compare)
+	#if os(Windows)
+		foreign function Sleep(milliseconds CUint32)
+	#else
+		foreign function usleep(microseconds CUint32) returns CInt
+	#endif
+
+	function rested(mutates self, ms Millis) returns String
+		#if os(Windows)
+			try self.Sleep(ms as CUint32) otherwise (e) 'failed'
+				return callText(e)
+			end 'failed'
+		#else
+			_ = try self.usleep(ms * 1000) otherwise (e) 'failed'
+				return callText(e)
+			end 'failed'
+		#endif
+		return "rested"
+	end 'rested'
+end 'Sorting'
+
+// A time that no call here waits out: only the end of the worker ends such a call, so a test that gets past one has waited for that end.
+let forGood = 600000 as Millis
+
+service Stopper has stopPolicy Drain
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function finish(consumes ender ForeignEnder) returns bool
+		ender.end()
+		return true
+	end 'finish'
+end 'Stopper'
+
+function order(a Cell, b Cell) returns CInt
+	if a.value < b.value then return -1
+	return 1 if a.value > b.value else 0
+end 'order'
+
+function endsItself(mutates c Sorting, ender ForeignEnder, a Cell, b Cell) returns CInt
+	if c.seen.isEmpty() 'first'
+		ender.end()
+		ender.end()
+		let inside = c.rested(forGood)
+		c.seen = inside
+	end 'first'
+	return order(a, b: b)
+end 'endsItself'
+
+function endedMeanwhile(mutates c Sorting, stopper Stopper.handle, ender ForeignEnder, a Cell, b Cell) returns CInt
+	if c.seen.isEmpty() 'first'
+		_ = try await stopper.finish(ender.clone()) otherwise panic("the service has stopped")
+		let inside = c.rested(forGood)
+		c.seen = inside
+	end 'first'
+	return order(a, b: b)
+end 'endedMeanwhile'
+
+// sortedAs sorts by compare and says what became of the call, of one that its function made and of one after it.
+function sortedAs(mutates c Sorting, compare Compare) returns String
+	var values = [4, 2, 3, 1] as CIntArray
+	var around = "sorted"
+	try c.qsort(values, count: 4, width: 4, compare: compare) otherwise (e) 'failed'
+		around = callText(e)
+	end 'failed'
+	let after = c.rested(1)
+	return "a call in it {c.seen}, the call around it {around}, after it {after}"
+end 'sortedAs'
+
+function main() returns ExitCode
+	var c = try Sorting.open("") otherwise panic("a worker did not start")
+	let own = c.ender()
+	let itself = sortedAs(c, compare: function(to, a, b) gives endsItself(to, ender: own, a: a, b: b))
+	print("ended by the function: {itself}\n")
+	c.close()
+	let stopper = spawn Stopper.create()
+	var d = try Sorting.open("") otherwise panic("a worker did not start")
+	let others = d.ender()
+	let sending = stopper.handle
+	let meanwhile = sortedAs(d, compare: function(to, a, b) gives endedMeanwhile(to, stopper: sending, ender: others, a: a, b: b))
+	print("ended from a message: {meanwhile}\n")
+	d.close()
+	stopper.stop()
+	return 0
+end 'main'

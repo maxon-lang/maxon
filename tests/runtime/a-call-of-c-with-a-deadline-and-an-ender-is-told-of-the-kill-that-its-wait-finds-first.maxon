@@ -1,0 +1,69 @@
+// A call of a C function may have a deadline and its worker an ender, and the first end that the waiting call finds is the one it tells of. An
+// end that comes before the time is up ends the call as that of a worker that has ended, and so does one that comes as the time is up, before
+// the call has looked a last time (testHoldForeignDeadline). A deadline that passes first is what the call says though an end comes after it.
+// Each later call is told that the worker has ended.
+// with: runtime/deadlines
+// with: runtime/enders
+// with: runtime/foreigners
+// with: runtime/handcallbacks
+// with: runtime/members
+// unsupported-targets: wasm32-wasi
+// model-gap: files
+//> an end within the deadline: sent true, the call ended
+//> an end as the deadline passes: sent true, the call ended
+//> the call after: ended
+//> an end after the deadline: the call deadline passed
+//> the call after: ended
+//> a call within its deadline: returned 3
+
+#if os(Windows) or os(Linux) or os(macOS)
+	let shortMs = 1 as Count
+
+	// heldCall makes a call that C holds past its deadline, and gives its status.
+	function heldCall(g Count) returns Count
+		return callOfWords(greenArgument(g, index: 0), index: restsIndex, words: 2, first: forGoodMs, second: 0)
+	end 'heldCall'
+
+	function next(worker Count) returns String
+		return endingName(worker, status: callOfWords(worker, index: restsIndex, words: 2, first: 0, second: 3))
+	end 'next'
+
+	function harness() returns ExitCode
+		let soon = stayingWorker()
+		foreignDeadlineSet(soon, millis: forGoodMs)
+		print("an end within the deadline: {endedInC(soon)}\n")
+		foreignClose(soon)
+		let late = restingWorker()
+		foreignDeadlineSet(late, millis: shortMs)
+		let lateNumber = foreignEnderOf(late)
+		let call = startHeld(__Raw.codeAddress("heldCall"), argument: late, holds: testHoldForeignDeadline, step: "the call of C")
+		let sent = foreignEnderEnds(lateNumber)
+		if not foreignEndAwaited(late, millis: memberWithinMs) then panic("the worker did not end")
+		testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
+		print("an end as the deadline passes: sent {sent}, the call {endingName(late, status: greenAwait(call))}\n")
+		print("the call after: {next(late)}\n")
+		foreignClose(late)
+		let passed = restingWorker()
+		foreignDeadlineSet(passed, millis: shortMs)
+		let passedNumber = foreignEnderOf(passed)
+		let status = callOfWords(passed, index: restsIndex, words: 2, first: forGoodMs, second: 0)
+		_ = foreignEnderEnds(passedNumber)
+		print("an end after the deadline: the call {endingName(passed, status: status)}\n")
+		print("the call after: {next(passed)}\n")
+		foreignClose(passed)
+		let kept = restingWorker()
+		foreignDeadlineSet(kept, millis: forGoodMs)
+		_ = foreignEnderOf(kept)
+		print("a call within its deadline: {restedThenGiven(kept, ms: 0, word: 3)}\n")
+		foreignClose(kept)
+		return 0
+	end 'harness'
+#else
+	function harness() returns ExitCode
+		panic("this target has no worker of a foreign library")
+	end 'harness'
+#endif
+
+function main() returns ExitCode
+	return harness()
+end 'main'

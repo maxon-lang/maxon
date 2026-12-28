@@ -1,0 +1,71 @@
+// An ender that has found a worker on the list and has not sent its kill (testHoldEnderFound) keeps the close from the list: the owner stands at
+// its lock (testUnlistReached) with nothing of the worker waited for or given back, so that the kill meets the worker's process and no other.
+// Once the close has the worker off the list (testHoldUnlisted) an ender knows it no more, though its process is there still.
+//
+// The ender sleeps with its processor, and the close waits for the lock with one of its own. On one processor the first case is the same with
+// no thread held.
+// with: runtime/deadlines
+// with: runtime/enders
+// with: runtime/foreigners
+// with: runtime/handcallbacks
+// with: runtime/members
+// unsupported-targets: wasm32-wasi
+// model-gap: files
+//> while the ender holds the list: the close waits for it, the worker's process is its own: true
+//> the end was sent as the system takes one of a process that has ended: true
+//> once the worker is off the list: its process is its own still: true, sent false
+//> closed
+
+#if os(Windows) or os(Linux) or os(macOS)
+	function harness() returns ExitCode
+		enderFirst()
+		closeFirst()
+		print("closed\n")
+		return 0
+	end 'harness'
+
+	function enderFirst()
+		let scheduler = schedulerOfThread()
+		let worker = sleepingWorker()
+		let number = foreignEnderOf(worker)
+		let identity = identityOf(worker)
+		var named = true
+		var sent = endOfEndedSent
+		if procCount(scheduler) >= 2 'held'
+			let ender = startHeld(__Raw.codeAddress("endsNumber"), argument: number, holds: testHoldEnderFound, step: "the ender")
+			let closer = started(__Raw.codeAddress("closesWorker"), argument: worker)
+			// The two threads may have every processor, so the test looks and lets the ender go without one.
+			enterBlocking()
+			holdUntil(scheduler, hold: testHoldEnderFound, bits: testUnlistReached, value: testUnlistReached)
+			named = testHeld(scheduler, bits: testUnlistReached) and stillNamed(identity)
+			testHoldsChange(scheduler, clear: everyHold, add: 0)
+			exitBlocking()
+			sent = greenAwait(ender) != 0
+			_ = greenAwait(closer)
+		end 'held' else 'alone'
+			foreignClose(worker)
+		end 'alone'
+		print("while the ender holds the list: the close waits for it, the worker's process is its own: {named}\n")
+		print("the end was sent as the system takes one of a process that has ended: {sent == endOfEndedSent}\n")
+	end 'enderFirst'
+
+	function closeFirst()
+		let worker = sleepingWorker()
+		let number = foreignEnderOf(worker)
+		let identity = identityOf(worker)
+		let closer = startHeld(__Raw.codeAddress("closesWorker"), argument: worker, holds: testHoldUnlisted, step: "the close")
+		let named = stillNamed(identity)
+		let sent = foreignEnderEnds(number)
+		testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
+		_ = greenAwait(closer)
+		print("once the worker is off the list: its process is its own still: {named}, sent {sent}\n")
+	end 'closeFirst'
+#else
+	function harness() returns ExitCode
+		panic("this target has no worker of a foreign library")
+	end 'harness'
+#endif
+
+function main() returns ExitCode
+	return harness()
+end 'main'
