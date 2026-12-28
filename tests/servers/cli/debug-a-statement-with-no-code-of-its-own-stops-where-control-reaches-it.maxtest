@@ -15,6 +15,47 @@ let ThreadedCalls = 12
 // Step is how many calls there are for each one that stops.
 typealias Step = int(1 to 2)
 
+let StopsCase = "cli-debug-stops"
+
+// StopsSource holds a shape of statement in each of its functions, each of which it calls ThreadedCalls times.
+let StopsSource = "tests/check/debug-info-stops.maxon"
+
+// Runs is how many times the call of a number runs its statement. A `for` and a `while` run once for each time they test
+// for another round: on the way in and after each round.
+enum Runs
+	once
+	// The first statement of a function that calls itself once, or an unrolled loop of 2 rounds, which has a stop ahead of each.
+	twice
+	// Reached by the last call alone.
+	last
+	// An unrolled loop of 3 rounds, each of which runs it.
+	thrice
+	// A loop of n mod 4 rounds.
+	rounds
+	// A loop of n mod 5 rounds.
+	fives
+	// The same, but of at least 2 rounds where n is a multiple of 5.
+	heldRounds
+	// The same loop, left in its first round by the odd calls.
+	left
+	// min(n + 1, 10) rounds where n is odd, 10 where it is even.
+	spun
+
+	function of(call Count) returns Count
+		return match self 'runs'
+			once gives 1
+			twice gives 2
+			last gives 1 if call == ThreadedCalls else 0
+			thrice gives 3
+			rounds gives 1 + call mod 4
+			fives gives 1 + call mod 5
+			heldRounds gives 3 if call mod 5 == 0 else 1 + call mod 4
+			left gives 1 if call mod 2 == 1 else 2
+			spun gives call + 1 if call mod 2 == 1 and call < 9 else 10
+		end 'runs'
+	end 'of'
+end 'Runs'
+
 test 'a folded statement in a loop stops each time control reaches it and at no other'
 	if not (try harness.sessionsRun()) then return
 	let source = harness.checkoutDocumentText(FoldedSource)
@@ -60,15 +101,12 @@ test 'a statement that control still reaches the code of has no second stop on a
 	let caseName = "{ThreadedCase}-once"
 	let executable = harness.debuggeeIn(caseName, source: source, extraArguments: ["--verify-ir"])
 	let caseDir = harness.testScratchDir().join(caseName)
-	// Its own first branch, a read of a lazy argument ahead of its code, and a loop's body ahead of its step.
-	for statement in ["if a and b", "return n if", "for _ in 0"] 'statements'
+	// Its own first branch, a read of a lazy argument ahead of its code, and a loop of 2 rounds whose test for the first is
+	// what the way goes past.
+	for (statement, runs) in [("if a and b", 1), ("return n if", 1), ("for _ in 0", 2)] 'statements'
 		let line = sourceLineStarting(source, text: statement)
 		let shown = stopsOfTheRun(executable, staged: caseDir, line: line, atEach: "continue")
-		var expected = ""
-		for _ in 0 upto ThreadedCalls 'calls'
-			expected = "{expected}stop {line},"
-		end 'calls'
-		try Expect.equal(shown, expected: expected, message: "the stops on `{statement}`")
+		try Expect.equal(shown, expected: "stop {line},".repeated(ThreadedCalls * runs), message: "the stops on `{statement}`")
 	end 'statements'
 	harness.discardStagedDir(caseDir)
 end 'a statement that control still reaches the code of has no second stop on a way threaded past a branch'
@@ -85,6 +123,97 @@ test 'a way past a statement that has no instruction of its own makes no stop on
 	try Expect.equal(shown, expected: onceForEachCall(line, step: 2), message: "the stops on the test that the odd calls pass")
 end 'a way past a statement that has no instruction of its own makes no stop on it'
 
+test 'a breakpoint stops once for each time a call runs its statement'
+	if not (try harness.sessionsRun()) then return
+	let source = harness.checkoutDocumentText(StopsSource)
+	let executable = harness.debuggeeIn(StopsCase, source: source, extraArguments: ["--verify-ir"])
+	let caseDir = harness.testScratchDir().join(StopsCase)
+	let shapes = [("if joined or d", Runs.once), ("if c or d or b", Runs.once), ("if both(a, y: b) 'inlinedTest", Runs.once), ("if both(a, y: b) or d", Runs.once), ("let z = 7 if both", Runs.once), ("if both(c, y: a) or d", Runs.once), ("if both(a, y: b) or both", Runs.once), ("if guarded and d", Runs.once), ("if a and b or d", Runs.once), ("while i < n mod 4", Runs.heldRounds), ("for i in 0 upto n mod 4", Runs.rounds), ("'guardedForBody'", Runs.twice), ("'leftForBody'", Runs.left), ("let r = (n mod 50)", Runs.once), ("if c or i > 9", Runs.spun), ("let v = try risky", Runs.once), ("return n if c", Runs.once), ("if odd(n) and c", Runs.once), ("then return 2", Runs.once), ("then return lineReturn", Runs.twice), ("then noted(n", Runs.once), ("let words = Words.filled", Runs.once), ("match e 'why'", Runs.last)]
+	var missed = ""
+	for (statement, runs) in shapes 'shapes'
+		missed = "{missed}{missedStops(executable, staged: caseDir, source: source, statement: statement, runs: runs)}"
+	end 'shapes'
+	// The inner of the two runs in each call shows no `n`.
+	let nested = sourceLineStarting(source, text: "return self.item.level")
+	let shown = stopsOfTheRun(executable, staged: caseDir, line: nested, atEach: "continue", atMost: ThreadedCalls * 3)
+	harness.discardStagedDir(caseDir)
+	try Expect.equal(missed, expected: "", message: "the statements whose stops are not the runs of them")
+	try Expect.equal(shown, expected: "stop {nested},".repeated(ThreadedCalls * 2), message: "the stops on a line that is inlined in itself")
+end 'a breakpoint stops once for each time a call runs its statement'
+
+test 'a step from the line before a statement ends on it, by whichever way the call reaches it'
+	if not (try harness.sessionsRun()) then return
+	let source = harness.checkoutDocumentText(StopsSource)
+	let caseName = "{StopsCase}-next"
+	let executable = harness.debuggeeIn(caseName, source: source, extraArguments: ["--verify-ir"])
+	let caseDir = harness.testScratchDir().join(caseName)
+	for (before, statement) in [("let joined = a and b", "if joined or d"), ("let guarded = a or b", "if guarded and d")] 'statements'
+		let from = sourceLineStarting(source, text: before)
+		let to = sourceLineStarting(source, text: statement)
+		let shown = stopsOfTheRun(executable, staged: caseDir, line: from, atEach: "print n;next;continue", atMost: ThreadedCalls)
+		var expected = ""
+		for call in 1 to ThreadedCalls 'calls'
+			expected = "{expected}stop {from},{call},stop {to},"
+		end 'calls'
+		try Expect.equal(shown, expected: expected, message: "the steps onto `{statement}`")
+	end 'statements'
+	harness.discardStagedDir(caseDir)
+end 'a step from the line before a statement ends on it, by whichever way the call reaches it'
+
+test 'a step out of an inlined call and a run until a line reach a statement with more rows than one'
+	if not (try harness.sessionsRun()) then return
+	let source = harness.checkoutDocumentText(StopsSource)
+	let caseName = "{StopsCase}-until"
+	let executable = harness.debuggeeIn(caseName, source: source, extraArguments: ["--verify-ir"])
+	let caseDir = harness.testScratchDir().join(caseName)
+	let inlined = sourceLineStarting(source, text: "if both(a, y: b) 'inlinedTest")
+	let returned = sourceLineStarting(source, text: "return x and y")
+	// The first call has nothing left of the `if` to come back to: the way on which `x` is false goes past its test.
+	let stepped = shownBy(executable, staged: caseDir, commands: "break main.maxon:{inlined};run;continue;clear main.maxon:{inlined};step;next;print n;continue", pastTheEnd: true)
+	try Expect.equal(stepped, expected: "stop {inlined},stop {inlined},stop {returned},stop {inlined},2,", message: "the step out of the inlined call")
+	let from = sourceLineStarting(source, text: "let joined = a and b")
+	let to = sourceLineStarting(source, text: "if joined or d")
+	for call in [1, 2] 'ways'
+		let skipped = "continue;".repeated(call - 1)
+		let ran = shownBy(executable, staged: caseDir, commands: "break main.maxon:{from};run;{skipped}clear main.maxon:{from};until main.maxon:{to};print n;continue", pastTheEnd: true)
+		let arrived = "stop {from},".repeated(call)
+		try Expect.equal(ran, expected: "{arrived}stop {to},{call},", message: "the run until `if joined or d` in call {call}")
+	end 'ways'
+	harness.discardStagedDir(caseDir)
+end 'a step out of an inlined call and a run until a line reach a statement with more rows than one'
+
+test 'a breakpoint of a build that counts coverage stops once for each run of the statements whose code is counters'
+	if not (try harness.sessionsRun()) then return
+	let source = harness.checkoutDocumentText(StopsSource)
+	let caseName = "{StopsCase}-coverage"
+	let executable = harness.debuggeeIn(caseName, source: source, extraArguments: ["--verify-ir", "--coverage"])
+	let caseDir = harness.testScratchDir().join(caseName)
+	let shapes = [("if n == 100 then return 1", Runs.thrice), ("let same = n != n", Runs.thrice), ("for i in 0 upto n mod 5", Runs.fives)]
+	var missed = ""
+	for (statement, runs) in shapes 'shapes'
+		missed = "{missed}{missedStops(executable, staged: caseDir, source: source, statement: statement, runs: runs)}"
+	end 'shapes'
+	harness.discardStagedDir(caseDir)
+	try Expect.equal(missed, expected: "", message: "the statements whose stops are not the runs of them")
+end 'a breakpoint of a build that counts coverage stops once for each run of the statements whose code is counters'
+
+// missedStops is nothing where a breakpoint on the line of StopsSource that holds statement stops, in each call, once for
+// each run of it, and otherwise a line that names the statement, the stops that are expected and those that were made, each
+// as the number of its call.
+function missedStops(executable FilePath, staged FilePath, source String, statement String, runs Runs) returns String
+	let line = sourceLineStarting(source, text: statement)
+	var expected = ""
+	var total = 0 as Count
+	for call in 1 to ThreadedCalls 'calls'
+		expected = "{expected}{"stop {line},{call},".repeated(runs.of(call))}"
+		total = try total + runs.of(call) otherwise panic("more stops than a count holds")
+	end 'calls'
+	let shown = stopsOfTheRun(executable, staged: staged, line: line, atEach: "print n;continue", atMost: try total * 3 otherwise panic("more stops than a count holds"))
+	if shown == expected then return ""
+	let stops = "stop {line},"
+	return "\n{statement}: expected the calls {expected.replace(stops, with: "")} and stopped in {shown.replace(stops, with: "")}"
+end 'missedStops'
+
 // onceForEachCall is what a session shows that stops on line once in every step-th call of ThreadedCalls and prints the
 // call's number there.
 function onceForEachCall(line Count, step Step) returns String
@@ -96,10 +225,10 @@ function onceForEachCall(line Count, step Step) returns String
 end 'onceForEachCall'
 
 // stopsOfTheRun is what a session of executable shows that breaks on line and gives the commands of atEach at each stop up
-// to the program's end, with commands to spare for twice as many stops as there are calls.
-function stopsOfTheRun(executable FilePath, staged FilePath, line Count, atEach String) returns String
+// to the program's end, with commands for atMost stops.
+function stopsOfTheRun(executable FilePath, staged FilePath, line Count, atEach String, atMost Count = ThreadedCalls * 2) returns String
 	var commands = "break main.maxon:{line};run"
-	for _ in 0 upto ThreadedCalls * 2 'stops'
+	for _ in 0 upto atMost 'stops'
 		commands = "{commands};{atEach}"
 	end 'stops'
 	return shownBy(executable, staged: staged, commands: commands, pastTheEnd: true)

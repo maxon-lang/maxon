@@ -4430,10 +4430,10 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   of its own, which `joinUnits` moves past those of the units before it, and the functions with their locals, the places of the
   spans, the checks and the runs of the tables are made apart and joined in the order of the code, so the bytes do not depend on the workers. A row
   whose span is not its own code's but that of the statement whose branch enters it (the copies of an edge, or code after a
-  jump table with no span) continues that statement (`CodeUnit.lineContinues`) and is no line entry, so a breakpoint on the
-  line stops once each time control passes it.
-  A line entry, where a breakpoint on the line is planted and a step ends, is only on code that runs when its statement
-  does, and a statement with code of its own keeps one, where an instruction is its own: arm64 writes two loads or stores
+  jump table with no span) continues that statement (`RowArrival.continues`, of `CodeUnit.lineArrivals`) and is no line
+  entry.
+  A line entry, where a step ends and, unless the row resumes its statement (see "One stop for each run"), a breakpoint on
+  the line is planted, is only on code that runs when its statement does, and a statement with code of its own keeps one, where an instruction is its own: arm64 writes two loads or stores
   of two statements as one `ldp` or `stp`, whose one row is the first statement's where only that one has no other code,
   and the second's else. What writes no byte opens no row over other code: a jump written as one with the branch before
   it notes none, and a row at the end of a block is dropped
@@ -4445,6 +4445,24 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   ahead of its statement holds its line for a backtrace and the profiler, but is neither a statement nor a line entry,
   begins no inline frame (an inline range starts where the code not moved does), and is passed over when the row after it
   is compared with the one before: that row continues its statement where it is the one the moved code interrupted.
+- **One stop for each run.** A breakpoint on a line stops once for each run of the statement that starts on it. A `for` or a
+  `while` runs once for each test for another round, on the way in and after each round. The statements that start on one
+  line in one body are one, the first of them (`StatementLine`), so `if c then return` stops once; a line of the runtime, whose
+  text not every build holds, groups none and resumes none. A statement's rows often start more than once: at a block that
+  another statement's branch enters, and past an inlined call. So once the places of "Statements with no code" are made, the
+  back end walks back from each stop of a line that has several, or a way past a branch (`StatementPlaces.resumeStops`),
+  through the line's own code, that of the copies inlined for its calls, that of the call whose copy holds it and of the lazy
+  arguments read there, and code of no statement. In a build that counts coverage a statement's counter is code of its
+  line, as its row is, and an arm's counter is code of no statement. Another stop of the line, or a place, says that the way
+  has stopped; an anchor of the line, code of another, the function's start or the way back to the head of a loop says that
+  it has not, but for a loop that one run of the line holds. A stop loses its breakpoint only where the walk has shown that
+  every way into it has stopped, since a stop too few is worse than one too many: it is *resumed* (`RowArrival.resumes`,
+  `CodeUnit.siteResumed`), and the sidecar writes it as a line entry without the `statement` flag, where a step ends and no
+  breakpoint is planted (`mxdbg.mxdbgBreaksOnLine`). Where ways that have stopped join ways that have not, each of these gets
+  a place on its edge first; where one of them has no address for a place, none gets one and the stops past the join keep
+  their breakpoints. A way that goes past a block of the statement and comes into the middle of its code gets a resumed row
+  there, so that `next` ends on the statement: after `let c = a or b`, the way on which `a` is true goes from the test of `a`
+  into the test of `d` of `if c and d`. No code byte changes.
 - **Statements with no code.** A statement whose code the fold or CSE took, whose only copy allocation removed, or that is a
   jump the layout left out has no row, unless the code that no statement wrote ahead of the next one is its (above), so the
   sidecar gives it *places*, which a breakpoint on its line arms. The lowering
@@ -4458,23 +4476,27 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   instruction and no byte of the executable.
   A statement that has a row needs places too where jump threading takes a way past the block that ran it: after
   `let c = a and b`, the way on which `a` is false goes past the branch of `if c`. The anchors that move to such a way are marked
-  (`ir.DebugEntry.bypassed`), and each gets a place unless a run from it reaches, before it reaches an anchor of the statement
-  again, where a breakpoint on the statement stops: a row that starts it, or the call-entry row of a call it makes. The run may
-  go through other statements' code first, as that of a lazy argument or of a loop's body.
+  (`ir.DebugEntry.bypassed`), and each gets a place, unless the code that its way runs next is a stop of the statement; which of
+  the statement's rows the way comes to later is for "One stop for each run" to find. So a `for _ in 0 upto 2` past a guard that is threaded stops on the way in and again at its step.
   What the locals' records say of a place's address is what holds there, not at the
   statement, so a place names the locals that a definition, an end or the end of a scope between the two concerns: they are
-  *unsettled*, and shown as optimized out. The sidecar's writer drops the places of a line that a line entry of the same body in
-  the same function cancels, and keeps those of the line's first such statement alone (`UnenteredLines`): any entry of the line
-  cancels a place, but for a place on a way past a branch only an entry of an earlier statement of the line does, so that
-  `if c then break` stops once. Go marks another value of the block where a statement's value goes
-  (`cmd/compile/internal/ssa/numberlines.go`) and loses the statement where there is none.
+  *unsettled*, and shown as optimized out. A place is made only where the statement's line has no row in that body, but for a
+  place on a way past a branch, and of the statements of a line the first alone has places unless none of its own can be made.
+  Go marks another value of the block where a statement's value goes (`cmd/compile/internal/ssa/numberlines.go`) and loses the
+  statement where there is none.
   A statement of an inlined copy that folds away whole goes with the copy (`ir.BodyTrim`), whose records would else double at
   every link of a chain of functions that each call the one before twice.
   A statement keeps no place where no address says that it is reached: in an arm that if-conversion made a select, a test past
   the first of a chain of `if`s that a jump table answers, whose table goes straight to the answer, and one between a call or a
   store and a join of paths. A way threaded past a branch has no stop either where its last instruction calls or stores and runs
   straight into the join, or where it takes a far arm64 branch of two instructions; and a statement that one way runs twice, as
-  in unrolled copies, stops once there. In the compiler's own build the statements with no place are about one in seventy-five,
+  in unrolled copies, stops once there. An unrolled loop whose first test folded has no stop ahead of its first round, since
+  its anchor there is on no way past a branch and its line has a row elsewhere, so a run that leaves it in that round does not
+  stop; and an inlined call whose copy the unrolled rounds share has its call-entry row in the first alone. A statement may stop
+  twice in one run: where a way into its code that has not stopped has no address for a place, where a place on one way stands
+  on code that other runs take too, and on the first line of one written over several lines, where code of its other lines runs
+  between two parts of its code there, as where an `if`'s block ends by dropping what it declared. In
+  the compiler's own build the statements with no place are about one in seventy-five,
   most of them such tests.
 - **Names in the IR.** A build that writes debug info gives a function the list of the locals and parameters of its source,
   in the one debug list that holds its inline sites too (`IrFunction.debug`, `maxon-bin/ir/bindings.maxon`), so a build without
@@ -4683,7 +4705,8 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   for a root that is one `.maxon`, `.maxtest`, `.maxproj` or `.maxtasks` file, the directory that holds it; a file of a staged copy by the file it was copied
   from; and any other by its absolute path), the functions with their code ranges, frames, windows of rows and of
   locals, origin (`authored`, `library`, `runtime`, `synthesized`, `stub`; code with no span and code that the compiler writes into a file of tests it stages are `synthesized`, and the latter has no place in any file: `Project.compilerWrote`; a function that the compiler makes to call another in its place, all of whose code stands for no declaration, is a `stub`, which a trace, the profiler's program frames and a breakpoint leave out as they do the runtime's) and display name (the name every surface shows a user for it: its link name, and for a test its module and its declaration, `export::test 'zero is zero'`, since the symbol its prose compiles to cannot be read back; a reader identifies a function by its link name and names it by this; an inline site holds its callee's display name), the line table (20-byte rows with the `statement`,
-  `coverage`, `line-entry` and `call-entry` flags: where an inline site's copy begins, before the row of the body there, each
+  `coverage`, `line-entry` and `call-entry` flags, a line entry without `statement` being one that resumes its statement and
+  has no breakpoint: where an inline site's copy begins, before the row of the body there, each
   site that begins at that offset has a `call-entry` row at the place of its call, outermost first, one in no file and on line
   0 for a call with no place, and the writer holds each to the start of an inline range; `--dump-info` tags them `call-entry`),
   the types and their fields, the locals (40-byte records with `MxdbgLocalPieceOffset`: a register by its number in the target's register file, a slot by its
@@ -4812,7 +4835,7 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
     a separator; files that several such ends name are `ambiguous`), a bare `LINE` in the file of
     `main`, `*0x<offset>` or a function's name (its symbol, the symbol past its module such as `Pair.make`, its last name, or a
     prefix, the first that answers; several are `ambiguous` with the candidates, none `no-match`); a line arms its
-    `line-entry` rows, past the frame setup of a function whose first row it is, where the parameters are still as they were
+    `line-entry` rows that have the `statement` flag, past the frame setup of a function whose first row it is, where the parameters are still as they were
     passed, and the places of its statements that have no code
     (a stop at one shows the statement's line and body, and one on a branch comes only where the branch goes the statement's way,
     which the engine learns by stepping the branch and putting the thread back on it, `BranchAsked`; a `next` or `step` from
@@ -5164,8 +5187,9 @@ misread. The flag is part of the build cache's key (`Project.coverage`, `Compile
   counter from a path that ran it, the pass copies the counters onto the path, each dynamic path running each once: an edge
   threaded past a block takes that block's counters (in its predecessor when that has no other edge, else in an edge block; a
   block that holds only counters is not threaded through on one edge of a branch), a branch that is copied into its predecessor
-  (`hoist`) takes the counters before it along, and a switch chain's arm reached through counted compare blocks is written through a block that holds the
-  copies. Where the decision cannot be the plain build's, it is made the safe way: an `if`-conversion's side that counts keeps
+  (`hoist`) takes the counters before it along (in a build with debug info each anchor of the block keeps its place among
+  the counters that go, `ir.amongCopies`, so that it stays ahead of its statement's), and a switch chain's arm reached
+  through counted compare blocks is written through a block that holds the copies. Where the decision cannot be the plain build's, it is made the safe way: an `if`-conversion's side that counts keeps
   its branch, a switch's arm shared by values that reach it through different counts is several arms, and an arm whose path
   counts is no yield.
 - **The image** is the `.mxcov` file of the run, laid out by the start unit (`emitCoverageImage`) in one piece of the data: a

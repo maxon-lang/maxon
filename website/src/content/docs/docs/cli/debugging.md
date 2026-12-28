@@ -15,9 +15,11 @@ sidebar:
   `print` and `locals` show a value's parts to a bounded depth and mark a deeper one `too-deep`; `print` of its path shows it.
 - **The session's commands** set breakpoints (`break <target> [if <condition>]`, `clear`), move the program (`continue`, `step`,
   `next`, `finish`, `until`, `pause`), read it (`backtrace`, `frame`, `locals`, `print`) and follow its green threads (`threads`,
-  `gt`, `gt-backtrace`, `gt-park`, `gt-resume`). `help` lists them all. A breakpoint on a line is not hit on a way that the
+  `gt`, `gt-backtrace`, `gt-park`, `gt-resume`). `help` lists them all. A breakpoint on a line is hit once each time the
+  statement that starts on it runs, and a loop's header once for each test for another round. It is not hit on a way that the
   optimizer left without an instruction to stop at, such as one where a call runs straight into the code after an `if` whose
-  answer is already known.
+  answer is already known, and a loop that the compiler unrolled may miss a round. Where the compiler cannot show that a run has
+  stopped already, it keeps the breakpoint, so a run may be hit twice.
 - **The debug adapter.** `maxon dap` serves the Debug Adapter Protocol over standard input and output, launching an executable,
   a `.maxon` source, a project directory or a selected test (`test: {path, select}`) on the same session as `maxon debug`.
 - **The debug stream in a session.** `maxon debug --trace <exe>` runs a program built with `--debugstream` with its debug stream on,

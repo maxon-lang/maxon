@@ -60,8 +60,9 @@ end 'DebugKind'
 // as it is held: the address of an array's buffer (piece noPiece), or an element of it piece bytes past it, of the buffer's
 // entry (binding), in the slot it is held in until SSA construction, and so a word of any place that a call has (holdLent). It is defined and ended as a local is, and its memory
 // is not current from its first definition or end until it is released (a debugEnd with released), whatever its definitions
-// say in between. For debugStatement, the span of the statement (call), the anchor, and whether the anchor is on a way that
-// goes past a block that ran the statement (bypassed), which needs a place though another way has the statement's code; for debugLent, the binding, the anchor and
+// say in between. For debugStatement, the span of the statement (call), the anchor, whether the statement is a loop (loops), whose way back to its head
+// runs it again, and whether the anchor is on a way that goes past a block that ran the statement (bypassed), which needs a
+// place though another way has the statement's code; for debugLent, the binding, the anchor and
 // which of the words that the callee gives back is the binding's (param), and byRef where the call passes the address of the binding's
 // slot, so that only a stub (ast.addressStub) has the word apart from it. A debugLocal's given is, from 1, which of the words that the
 // function gives back the local is, or 0.
@@ -88,10 +89,11 @@ export type DebugEntry
 	export var lost as bool
 	export var bypassed as bool
 	export var given as Count
+	export var loops as bool
 
 	// unset is an entry of the kind whose fields say nothing, which each kind's constructor sets its own of.
 	static function unset(kind DebugKind) returns DebugEntry
-		return DebugEntry{kind: kind, callee: ast.noFunc, call: noSpan, name: "", ty: ast.noType, binding: noBinding, param: noBinding, slot: noBinding, reg: noReg, byRef: false, body: ownBody, block: noAnchor, offset: 0, edge: noAnchor, depth: noBinding, piece: noPiece, joined: false, awaiting: false, released: false, lost: false, bypassed: false, given: 0}
+		return DebugEntry{kind: kind, callee: ast.noFunc, call: noSpan, name: "", ty: ast.noType, binding: noBinding, param: noBinding, slot: noBinding, reg: noReg, byRef: false, body: ownBody, block: noAnchor, offset: 0, edge: noAnchor, depth: noBinding, piece: noPiece, joined: false, awaiting: false, released: false, lost: false, bypassed: false, given: 0, loops: false}
 	end 'unset'
 
 	export function anchored() returns bool
@@ -785,13 +787,14 @@ export type PastAnchors
 	// is for an edge that ran that way and runs through that place instead, on every path through it (edge noAnchor) or, at
 	// the end of a block, on the edge in slot edge (DebugEntry.edge) alone, once the block's terminator has run; the edge
 	// passed past the argsCount arguments of f.args from argsStart, so a definition gives what the edge passes for each of
-	// past's parameters its register is.
-	export function carryPast(mutates self, mutates f IrFunction, past Count, leftBy Count, block Count, offset Count, edge Count, argsStart Count, argsCount Count)
+	// past's parameters its register is. copied are the places in past, in order, of the instructions whose copies block has
+	// from offset on.
+	export function carryPast(mutates self, mutates f IrFunction, past Count, leftBy Count, block Count, offset Count, copied Array with Count, edge Count, argsStart Count, argsCount Count)
 		for onTheEdge in [false, true] 'parts'
 			var i = self.firstIn(past)
 			while i != noDefinition 'entries'
 				if f.debugAt(i).edge == (leftBy if onTheEdge else noAnchor) 'ran'
-					self.carry(f, i: i, block: block, offset: offset, edge: edge, exact: true, reg: passedFor(f, past: past, r: f.debugAt(i).reg, argsStart: argsStart, argsCount: argsCount), joined: false)
+					self.carry(f, i: i, block: block, offset: amongCopies(f.debugAt(i), offset: offset, copied: copied), edge: edge, exact: true, reg: passedFor(f, past: past, r: f.debugAt(i).reg, argsStart: argsStart, argsCount: argsCount), joined: false)
 					if f.debugAt(i).kind == DebugKind.debugStatement then bypass(f, i: table.predecessor(f.debug.count()))
 				end 'ran'
 				i = table.itemAt(next, at: i)
@@ -800,11 +803,11 @@ export type PastAnchors
 	end 'carryPast'
 
 	// carryWithTerm anchors at offset of block, which takes a copy of the terminator of the block past, a copy of each entry
-	// anchored in past, in their order: one of an edge stays on the edge in the same slot.
-	export function carryWithTerm(mutates self, mutates f IrFunction, past Count, block Count, offset Count)
+	// anchored in past, in their order: one of an edge stays on the edge in the same slot. copied is as carryPast's.
+	export function carryWithTerm(mutates self, mutates f IrFunction, past Count, block Count, offset Count, copied Array with Count)
 		var i = self.firstIn(past)
 		while i != noDefinition 'entries'
-			self.carry(f, i: i, block: block, offset: offset, edge: f.debugAt(i).edge, exact: true, reg: f.debugAt(i).reg, joined: false)
+			self.carry(f, i: i, block: block, offset: amongCopies(f.debugAt(i), offset: offset, copied: copied), edge: f.debugAt(i).edge, exact: true, reg: f.debugAt(i).reg, joined: false)
 			i = table.itemAt(next, at: i)
 		end 'entries'
 	end 'carryWithTerm'
@@ -1427,6 +1430,17 @@ function passedFor(f IrFunction, past Count, r Reg, argsStart Count, argsCount C
 	end 'params'
 	return r
 end 'passedFor'
+
+// amongCopies is where entry goes in the block that has, from offset on, the copies of its block's instructions at copied:
+// behind the copy of each that ran before it, so that it stays ahead of the counter of its statement. What happens on an
+// edge is behind them all.
+function amongCopies(entry DebugEntry, offset Count, copied Array with Count) returns Count
+	var at = offset
+	for k in copied 'copies'
+		if entry.edge != noAnchor or k < entry.offset then at = table.successor(at)
+	end 'copies'
+	return at
+end 'amongCopies'
 
 // moveAnchors anchors in block `to` each entry anchored in block `from`, whose instructions it now holds.
 export function moveAnchors(mutates f IrFunction, from Count, to Count)

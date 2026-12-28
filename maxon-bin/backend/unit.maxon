@@ -698,6 +698,19 @@ export type DataSection
 	end 'codePointerAt'
 end 'DataSection'
 
+// RowArrival is what a row of the line table is to the statement whose span it has.
+export enum RowArrival
+	// starts is a row that starts its statement.
+	starts
+	// continues only goes on with a statement entered by the code that enters it, or around moved code: no line entry is one.
+	continues
+	// resumes is a line entry that control reaches, on every way, with the statement stopped in already, or with a place on
+	// each way where it is not (statements.maxon): a step ends there, and no breakpoint is planted on it.
+	resumes
+end 'RowArrival'
+
+typealias RowArrivalList = Array with RowArrival
+
 // CodeUnit is the code and data of one module, of the routines of some types, or of the entry, with the symbols it defines.
 // TypeSymbols are the symbols of the data that names each type (typeNameOf), by the type.
 typealias TypeSymbols = table.IntMap with String
@@ -738,15 +751,16 @@ export type CodeUnit
 	export var system as Option with ast.TargetSystem
 	// lines are where the code of each statement starts, of the functions whose IR kept spans (docs/COMPILER.md, "Debug info"): a row
 	// is an offset of the code, in lineOffsets, and the span there, in lineSpans, whose origin among lineOrigins names a site
-	// among the unit's inline sites, siteCallees and siteCalls, as an IR function's names its own, and in lineContinues whether it
-	// only goes on with a statement already entered, by the code that enters it or around moved code, which no line entry is.
-	// A row holds until the next; code that no statement made, such as a spill, is the code of the row before it.
+	// among the unit's inline sites, siteCallees and siteCalls, as an IR function's names its own, and in lineArrivals what it is
+	// to that statement. A row holds until the next; code that no statement made, such as a spill, is the code of the row
+	// before it. siteResumed is whether the call-entry row of each site is one that resumes its statement (RowArrival).
 	export var lineOffsets as project.CountList
 	export var lineSpans as ir.SpanList
-	export var lineContinues as Array with bool
+	export var lineArrivals as Array with RowArrival
 	export var lineOrigins as ir.SpanOrigins
 	export var siteCallees as ast.StringList
 	export var siteCalls as ir.SpanList
+	export var siteResumed as Array with bool
 	// debugFrames, debugLocals and debugHeld are, of the same functions, the frame of each, where each of their locals is
 	// over the stretches of their code (locals.maxon), and the elements of arrays held out of memory there (heldwords.maxon),
 	// in the order the functions were written.
@@ -793,7 +807,7 @@ export type CodeUnit
 	var typeSymbols as TypeSymbols
 
 	export static function new() returns CodeUnit
-		return CodeUnit{origin: "", asm: Asm.new(), data: DataSection.new(), codeSymbols: SymbolDefList.create(0), dataSymbols: SymbolDefList.create(0), waitNames: WaitNameList.create(0), foreignFunctions: ForeignFunctionList.create(0), sections: CodeSectionList.create(0), linkSections: Option.none, areas: SectionAreas.create(0), steps: RoutineSteps.create(0), wasmFunctions: WasmFunctionList.create(0), needed: RoutineSet.new(), preemptible: false, system: Option.none, lineOffsets: project.CountList.create(0), lineSpans: ir.SpanList.create(0), lineContinues: Array.create(0), lineOrigins: ir.SpanOrigins.create(0), siteCallees: ast.StringList.create(0), siteCalls: ir.SpanList.create(0), debugFrames: DebugFrameList.create(0), debugLocals: DebugLocalList.create(0), debugHeld: DebugHeldList.create(0), debugPlaces: DebugPlaceList.create(0), debugTypeRoots: ast.TypeIDList.create(0), debugRootAt: table.IntMap.new(), debugTypes: UnitDebugTypes.new(), debugData: DataSection.new(), debugDatumAt: StringOffsets.new(), shellAnchors: ast.U32List.create(0), originBase: 0, siteBase: 0, opensRows: false, rowStart: 0, firstRow: 0, blockOpens: false, lead: ir.noSpan, leadFrom: 0, tableEnd: 0, tableEnds: false, definedOnce: table.StringMap.new(), typeSymbols: TypeSymbols.new()}
+		return CodeUnit{origin: "", asm: Asm.new(), data: DataSection.new(), codeSymbols: SymbolDefList.create(0), dataSymbols: SymbolDefList.create(0), waitNames: WaitNameList.create(0), foreignFunctions: ForeignFunctionList.create(0), sections: CodeSectionList.create(0), linkSections: Option.none, areas: SectionAreas.create(0), steps: RoutineSteps.create(0), wasmFunctions: WasmFunctionList.create(0), needed: RoutineSet.new(), preemptible: false, system: Option.none, lineOffsets: project.CountList.create(0), lineSpans: ir.SpanList.create(0), lineArrivals: RowArrivalList.create(0), lineOrigins: ir.SpanOrigins.create(0), siteCallees: ast.StringList.create(0), siteCalls: ir.SpanList.create(0), siteResumed: Array.create(0), debugFrames: DebugFrameList.create(0), debugLocals: DebugLocalList.create(0), debugHeld: DebugHeldList.create(0), debugPlaces: DebugPlaceList.create(0), debugTypeRoots: ast.TypeIDList.create(0), debugRootAt: table.IntMap.new(), debugTypes: UnitDebugTypes.new(), debugData: DataSection.new(), debugDatumAt: StringOffsets.new(), shellAnchors: ast.U32List.create(0), originBase: 0, siteBase: 0, opensRows: false, rowStart: 0, firstRow: 0, blockOpens: false, lead: ir.noSpan, leadFrom: 0, tableEnd: 0, tableEnds: false, definedOnce: table.StringMap.new(), typeSymbols: TypeSymbols.new()}
 	end 'new'
 
 	// joined is whole with next, the unit of the functions after whole's, past it (UnitJoin.append): moves is where next's code goes and
@@ -823,8 +837,9 @@ export type CodeUnit
 		end 'rows'
 		appendSpans(w.lineSpans, next: n.lineSpans, originBase: originBase)
 		appendSpans(w.siteCalls, next: n.siteCalls, originBase: originBase)
-		w.lineContinues.append(exchange(n.lineContinues, value: BoolList.create(0)))
+		w.lineArrivals.append(exchange(n.lineArrivals, value: RowArrivalList.create(0)))
 		w.siteCallees.append(exchange(n.siteCallees, value: ast.StringList.create(0)))
+		w.siteResumed.append(exchange(n.siteResumed, value: BoolList.create(0)))
 		var typePlaces = project.CountList.create(0)
 		for t in n.debugTypeRoots 'types'
 			typePlaces.push(w.debugTypeOf(t))
@@ -843,7 +858,7 @@ export type CodeUnit
 		addSymbols(n.typeSymbols, into: w.typeSymbols)
 		// The fields from originBase on are of a function being written, of which a joined unit has none: startRows and addSites set
 		// them for the next.
-		return CodeUnit{origin: w.origin.clone(), asm: exchange(w.asm, value: Asm.new()), data: exchange(w.data, value: DataSection.new()), codeSymbols: exchange(w.codeSymbols, value: SymbolDefList.create(0)), dataSymbols: exchange(w.dataSymbols, value: SymbolDefList.create(0)), waitNames: exchange(w.waitNames, value: WaitNameList.create(0)), foreignFunctions: exchange(w.foreignFunctions, value: ForeignFunctionList.create(0)), sections: exchange(w.sections, value: CodeSectionList.create(0)), linkSections: Option.none, areas: exchange(w.areas, value: SectionAreas.create(0)), steps: exchange(w.steps, value: RoutineSteps.create(0)), wasmFunctions: WasmFunctionList.create(0), needed: exchange(w.needed, value: RoutineSet.new()), preemptible: n.preemptible, system: n.system, lineOffsets: exchange(w.lineOffsets, value: project.CountList.create(0)), lineSpans: exchange(w.lineSpans, value: ir.SpanList.create(0)), lineContinues: exchange(w.lineContinues, value: BoolList.create(0)), lineOrigins: exchange(w.lineOrigins, value: ir.SpanOrigins.create(0)), siteCallees: exchange(w.siteCallees, value: ast.StringList.create(0)), siteCalls: exchange(w.siteCalls, value: ir.SpanList.create(0)), debugFrames: exchange(w.debugFrames, value: DebugFrameList.create(0)), debugLocals: exchange(w.debugLocals, value: DebugLocalList.create(0)), debugHeld: exchange(w.debugHeld, value: DebugHeldList.create(0)), debugPlaces: exchange(w.debugPlaces, value: DebugPlaceList.create(0)), debugTypeRoots: exchange(w.debugTypeRoots, value: ast.TypeIDList.create(0)), debugRootAt: exchange(w.debugRootAt, value: table.IntMap.new()), debugTypes: UnitDebugTypes.new(), debugData: exchange(w.debugData, value: DataSection.new()), debugDatumAt: exchange(w.debugDatumAt, value: StringOffsets.new()), shellAnchors: ast.U32List.create(0), originBase: 0, siteBase: 0, opensRows: false, rowStart: 0, firstRow: 0, blockOpens: false, lead: ir.noSpan, leadFrom: 0, tableEnd: 0, tableEnds: false, definedOnce: exchange(w.definedOnce, value: table.StringMap.new()), typeSymbols: exchange(w.typeSymbols, value: TypeSymbols.new())}
+		return CodeUnit{origin: w.origin.clone(), asm: exchange(w.asm, value: Asm.new()), data: exchange(w.data, value: DataSection.new()), codeSymbols: exchange(w.codeSymbols, value: SymbolDefList.create(0)), dataSymbols: exchange(w.dataSymbols, value: SymbolDefList.create(0)), waitNames: exchange(w.waitNames, value: WaitNameList.create(0)), foreignFunctions: exchange(w.foreignFunctions, value: ForeignFunctionList.create(0)), sections: exchange(w.sections, value: CodeSectionList.create(0)), linkSections: Option.none, areas: exchange(w.areas, value: SectionAreas.create(0)), steps: exchange(w.steps, value: RoutineSteps.create(0)), wasmFunctions: WasmFunctionList.create(0), needed: exchange(w.needed, value: RoutineSet.new()), preemptible: n.preemptible, system: n.system, lineOffsets: exchange(w.lineOffsets, value: project.CountList.create(0)), lineSpans: exchange(w.lineSpans, value: ir.SpanList.create(0)), lineArrivals: exchange(w.lineArrivals, value: RowArrivalList.create(0)), lineOrigins: exchange(w.lineOrigins, value: ir.SpanOrigins.create(0)), siteCallees: exchange(w.siteCallees, value: ast.StringList.create(0)), siteCalls: exchange(w.siteCalls, value: ir.SpanList.create(0)), siteResumed: exchange(w.siteResumed, value: BoolList.create(0)), debugFrames: exchange(w.debugFrames, value: DebugFrameList.create(0)), debugLocals: exchange(w.debugLocals, value: DebugLocalList.create(0)), debugHeld: exchange(w.debugHeld, value: DebugHeldList.create(0)), debugPlaces: exchange(w.debugPlaces, value: DebugPlaceList.create(0)), debugTypeRoots: exchange(w.debugTypeRoots, value: ast.TypeIDList.create(0)), debugRootAt: exchange(w.debugRootAt, value: table.IntMap.new()), debugTypes: UnitDebugTypes.new(), debugData: exchange(w.debugData, value: DataSection.new()), debugDatumAt: exchange(w.debugDatumAt, value: StringOffsets.new()), shellAnchors: ast.U32List.create(0), originBase: 0, siteBase: 0, opensRows: false, rowStart: 0, firstRow: 0, blockOpens: false, lead: ir.noSpan, leadFrom: 0, tableEnd: 0, tableEnds: false, definedOnce: exchange(w.definedOnce, value: table.StringMap.new()), typeSymbols: exchange(w.typeSymbols, value: TypeSymbols.new())}
 	end 'joined'
 
 	// debugDatumOffset is where the value of the datum d is in debugData, where it is laid out once however many functions of
@@ -864,6 +879,7 @@ export type CodeUnit
 		for s in 0 upto sites.count() 'sites'
 			siteCallees.push((try callees.get(s) otherwise panic("callees: index out of range")).clone())
 			siteCalls.push(ir.movedSpan(sites.get(s).call, base: originBase))
+			siteResumed.push(false)
 		end 'sites'
 	end 'addSites'
 
@@ -912,14 +928,38 @@ export type CodeUnit
 	function pushRow(mutates self, at Count, span ir.Word, continues bool)
 		lineOffsets.push(at)
 		lineSpans.push(span)
-		lineContinues.push(continues)
+		lineArrivals.push(RowArrival.continues if continues else RowArrival.starts)
 	end 'pushRow'
 
 	function popRow(mutates self)
 		_ = try lineOffsets.pop() otherwise panic("backend: a row after none")
 		_ = try lineSpans.pop() otherwise panic("backend: a row after none")
-		_ = try lineContinues.pop() otherwise panic("backend: a row after none")
+		_ = try lineArrivals.pop() otherwise panic("backend: a row after none")
 	end 'popRow'
+
+	// resumeRow says that the row r only resumes its statement (RowArrival.resumes), and resumeSite that the call-entry row of
+	// the inline site s does.
+	export function resumeRow(mutates self, r Count)
+		try lineArrivals.set(r, value: RowArrival.resumes) otherwise panic("backend: a row past the unit's")
+	end 'resumeRow'
+
+	export function resumeSite(mutates self, s Count)
+		try siteResumed.set(s, value: true) otherwise panic("backend: a site past the unit's")
+	end 'resumeSite'
+
+	// resumeAt gives the code at at, of the statement of span s, a row that resumes it, in the rows of the function written last,
+	// where the row that holds that code is of the statement and starts before at, or starts there and only continues it.
+	export function resumeAt(mutates self, at Count, s ir.Word)
+		let r = table.firstPlace(lineOffsets, key: at)
+		if r < lineOffsets.count() and table.itemAt(lineOffsets, at: r) == at 'here'
+			if self.lineSpanAt(r) == s and self.lineArrivalAt(r) == RowArrival.continues then self.resumeRow(r)
+			return
+		end 'here'
+		if r == firstRow or self.lineSpanAt(table.predecessor(r)) != s then return
+		lineOffsets.insert(r, value: at)
+		lineSpans.insert(r, value: s)
+		lineArrivals.insert(r, value: RowArrival.resumes)
+	end 'resumeAt'
 
 	// noteBlockStart says that a block begins here that the code before it does not fall into and a branch from another
 	// statement's code enters, so that the first span noted in it gets a row of its own even where the span is the one of
@@ -1419,9 +1459,13 @@ export type CodeUnit
 		return try lineSpans.get(at) otherwise panic("CodeUnit.lineSpans: an index past the end")
 	end 'lineSpanAt'
 
-	function lineContinuesAt(at Count) returns bool
-		return try lineContinues.get(at) otherwise panic("CodeUnit.lineContinues: an index past the end")
-	end 'lineContinuesAt'
+	function lineArrivalAt(at Count) returns RowArrival
+		return try lineArrivals.get(at) otherwise panic("CodeUnit.lineArrivals: an index past the end")
+	end 'lineArrivalAt'
+
+	function siteResumedAt(at Count) returns bool
+		return try siteResumed.get(at) otherwise panic("CodeUnit.siteResumed: an index past the end")
+	end 'siteResumedAt'
 
 	function siteCalleeAt(at Count) returns borrowed String
 		return try siteCallees.get(at) otherwise panic("CodeUnit.siteCallees: an index past the end")

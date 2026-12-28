@@ -398,19 +398,18 @@ end 'isShell'
 
 // writeRows writes the line table: a row where control enters a line is a line entry, the first of each function's too, and
 // a row that repeats the span of the row before: the unit writes one where a block that only jumps enter, one of them from
-// another statement, begins. A row that continues the statement of the code that enters it is none. A row that carries a
+// another statement, begins. A row that continues the statement of the code that enters it is none, and a line entry that
+// resumes its statement (RowArrival) is no statement's row, which no breakpoint is planted on. A row that carries a
 // coverage point's span is a coverage row, and the first is that point's code (covered). An arm's row is a coverage row
 // alone, no statement and no line entry, and the row after it is compared with the row before it, so an arm's counter adds
 // no step or stop for a debugger. At the first row of an inline site's code, before the body's row, each site that begins
-// there, outermost first, has a call-entry row at its call's place, where a stop shows the caller's line. Then come the places of the statements
-// that no line entry of their function stands for (UnenteredLines).
-function writeRows(mutates w mxdbg.MxdbgWriter, p ast.Project, lines CodeLines, consumes rowPlaces PlacedSpans, callPlaces PlacedSpans, consumes statementPlaces PlacedSpans, mutates covered CoveredSpans)
+// there, outermost first, has a call-entry row at its call's place, where a stop shows the caller's line. Then come the places of the statements.
+function writeRows(mutates w mxdbg.MxdbgWriter, p ast.Project, lines CodeLines, consumes rowPlaces PlacedSpans, callPlaces PlacedSpans, statementPlaces PlacedSpans, mutates covered CoveredSpans)
 	var f = 0 as Count
 	var lastFunction = lines.functions.count()
 	var rule = LineEntryRule.new()
-	var begun = Array.filled(lines.siteCallees.count(), value: false)
-	var begunSites = project.CountList.create(0)
-	var unentered = UnenteredLines.of(lines, at: statementPlaces)
+	var callEntries = CallEntries.new()
+	callEntries.reset(lines.siteCallees.count())
 	for r in 0 upto lines.rowOffsets.count() 'rows'
 		let offset = lines.rowOffsets.get(r)
 		while f < lines.functions.count() and lines.endAt(f) <= offset 'function'
@@ -419,25 +418,20 @@ function writeRows(mutates w mxdbg.MxdbgWriter, p ast.Project, lines CodeLines, 
 		let span = try lines.rowSpans.get(r) otherwise panic("backend: a row without a span")
 		let role = covered.noteRow(p, span: span, origins: lines.origins, offset: offset)
 		let ahead = ir.isAheadSpan(span)
-		let before = begunSites.count()
-		// A call begins where the callee's code runs with it, not where some of it was moved ahead.
-		if not ahead then markSitesUp(begun, marked: begunSites, origins: lines.origins, calls: lines.siteCalls, field: ir.spanSite(lines.origins, s: span))
+		callEntries.atRow(span, origins: lines.origins, calls: lines.siteCalls)
 		if role != ast.SpanRole.arm and not ahead 'statement'
 			rule.entersFunction = f != lastFunction
 			lastFunction = f
 		end 'statement'
-		var i = begunSites.count()
-		while i > before 'calls'
-			i = i - 1
-			let site = try begunSites.get(i) otherwise panic("begunSites: index out of range")
+		for i in 0 upto callEntries.opened.count() 'calls'
+			let site = table.itemAt(callEntries.opened, at: i)
 			let call = lines.siteCallAt(site)
 			let at = callPlaces.placeAt(site)
 			if at.file == mxdbg.MxdbgNoSourceFile 'unplaced'
 				w.addLine(mxdbg.mxdbgWord(offset), fileId: at.file, line: 0, column: 0, flags: mxdbg.MxdbgLineFlagStatement or mxdbg.MxdbgLineFlagCallEntry)
 				continue 'calls'
 			end 'unplaced'
-			let flags = rule.flagsOf(at, span: call, isCallEntry: true)
-			if (flags and mxdbg.MxdbgLineFlagLineEntry) != 0 then unentered.enter(lines, f: f, span: call, place: at)
+			let flags = rule.flagsOf(at, span: call, isCallEntry: true, arrival: RowArrival.resumes if lines.siteResumedAt(site) else RowArrival.starts)
 			writePlacedLine(w, offset: offset, place: at, flags: flags or mxdbg.MxdbgLineFlagCallEntry)
 		end 'calls'
 		let place = rowPlaces.placeAt(r)
@@ -456,93 +450,24 @@ function writeRows(mutates w mxdbg.MxdbgWriter, p ast.Project, lines CodeLines, 
 			writePlacedLine(w, offset: offset, place: place, flags: coverageBit)
 			continue 'rows'
 		end 'moved'
-		let flags = rule.flagsOf(place, span: span, continues: lines.rowContinuesAt(r))
-		if (flags and mxdbg.MxdbgLineFlagLineEntry) != 0 then unentered.enter(lines, f: f, span: span, place: place)
+		let flags = rule.flagsOf(place, span: span, arrival: lines.rowArrivalAt(r))
 		writePlacedLine(w, offset: offset, place: place, flags: flags or coverageBit)
 	end 'rows'
-	unentered.write(w, lines: lines)
+	writePlaces(w, lines: lines, at: statementPlaces)
 end 'writeRows'
 
-// UnenteredLines are the places of the statements (CodeLines.places), by the line each is on, of which only those are
-// written that no line entry of the same body of their function cancels: any entry of the line, since a breakpoint there has
-// it, and for a place on a way past the statement's block (DebugPlace.bypassed) only one of an earlier statement of the line,
-// whose stop that way has made. Of the statements of a line, the first in the text alone keeps its places, so that a stop
-// comes once.
-type UnenteredLines
-	var at as PlacedSpans
-	var functions as project.CountList
-	var entered as Array with bool
-	// byLine is the last place of each line, keyed by its file and line, and next the one of its line before each, or noPlace.
-	var byLine as table.IntMap with Count
-	var next as project.CountList
-
-	static function of(lines CodeLines, consumes at PlacedSpans) returns UnenteredLines
-		var made = UnenteredLines{at: at, functions: project.CountList.create(0), entered: Array.create(0), byLine: table.IntMap.new(), next: project.CountList.create(0)}
-		for i in 0 upto lines.places.count() 'places'
-			let held = lines.places.get(i)
-			let place = made.at.placeAt(i)
-			let sourceless = place.file == mxdbg.MxdbgNoSourceFile
-			made.functions.push(containing(lines.starts, offset: held.at))
-			made.entered.push(sourceless)
-			made.next.push(noPlace)
-			if not sourceless 'line'
-				let key = lineKey(place)
-				var slot as Count
-				if made.byLine.find(key, slot: slot) then table.setItemAt(made.next, at: i, value: made.byLine.valueAt(slot))
-				made.byLine.insert(key, value: i)
-			end 'line'
-		end 'places'
-		return made
-	end 'of'
-
-	// enter says that a line entry of span, at place, is in the code of function f.
-	function enter(mutates self, lines CodeLines, f Count, span ir.Word, place SourcePlace)
-		var slot as Count
-		if not byLine.find(lineKey(place), slot: slot) then return
-		var i = byLine.valueAt(slot)
-		while i != noPlace 'chain'
-			let bypassed = (try lines.places.get(i) otherwise panic("backend: a place past the list")).bypassed
-			if table.itemAt(functions, at: i) == f and siteOfPlace(lines, i: i) == ir.spanSite(lines.origins, s: span) and (not bypassed or place.column < at.placeAt(i).column) then table.setItemAt(entered, at: i, value: true)
-			i = table.itemAt(next, at: i)
-		end 'chain'
-	end 'enter'
-
-	// isFirst is whether no statement of the line of place i, in the same body of its function, is before it in the text.
-	function isFirst(lines CodeLines, i Count) returns bool
+// writePlaces writes the places of the statements (CodeLines.places) that are in a file.
+function writePlaces(mutates w mxdbg.MxdbgWriter, lines CodeLines, at PlacedSpans)
+	for i in 0 upto lines.places.count() 'places'
 		let place = at.placeAt(i)
-		var j = byLine.getOr(lineKey(place), fallback: noPlace)
-		while j != noPlace 'chain'
-			let other = at.placeAt(j)
-			if table.itemAt(functions, at: j) == table.itemAt(functions, at: i) and siteOfPlace(lines, i: j) == siteOfPlace(lines, i: i) and other.column < place.column then return false
-			j = table.itemAt(next, at: j)
-		end 'chain'
-		return true
-	end 'isFirst'
-
-	function write(mutates w mxdbg.MxdbgWriter, lines CodeLines)
-		for i in 0 upto entered.count() 'places'
-			if table.itemAt(entered, at: i) or not self.isFirst(lines, i: i) then continue 'places'
-			let place = at.placeAt(i)
-			let held = try lines.places.get(i) otherwise panic("backend: a place past the list")
-			w.addPlace(mxdbg.mxdbgWord(held.at), fileId: place.file, line: place.line, column: place.column, site: sidecarSite(siteOfPlace(lines, i: i)), when: held.when, elements: held.elements)
-			for n in 0 upto held.names.count() 'unsettled'
-				w.addUnsettled(held.names.get(n), site: sidecarSite(table.itemAt(held.bodies, at: n)))
-			end 'unsettled'
-		end 'places'
-	end 'write'
-end 'UnenteredLines'
-
-let noPlace = 4294967295 as Count
-
-let lineKeyFileShift = 32 as Count
-
-function lineKey(place SourcePlace) returns Count
-	return (place.file as Count shl lineKeyFileShift) or place.line as Count
-end 'lineKey'
-
-function siteOfPlace(lines CodeLines, i Count) returns Count
-	return ir.spanSite(lines.origins, s: (try lines.places.get(i) otherwise panic("backend: a place past the list")).span)
-end 'siteOfPlace'
+		if place.file == mxdbg.MxdbgNoSourceFile then continue 'places'
+		let held = lines.places.get(i)
+		w.addPlace(mxdbg.mxdbgWord(held.at), fileId: place.file, line: place.line, column: place.column, site: sidecarSite(ir.spanSite(lines.origins, s: held.span)), when: held.when, elements: held.elements)
+		for n in 0 upto held.names.count() 'unsettled'
+			w.addUnsettled(held.names.get(n), site: sidecarSite(table.itemAt(held.bodies, at: n)))
+		end 'unsettled'
+	end 'places'
+end 'writePlaces'
 
 function writePlacedLine(mutates w mxdbg.MxdbgWriter, offset Count, place SourcePlace, flags mxdbg.MxdbgIndex)
 	w.addLine(mxdbg.mxdbgWord(offset), fileId: place.file, line: place.line, column: place.column, flags: flags)
@@ -562,10 +487,16 @@ type LineEntryRule
 
 	// flagsOf is the flags of a placed row of a span, which becomes the row before the next. A call-entry row is never a
 	// jump-target block repeating the row before, so it is a line entry only where control enters the function or a new line,
-	// and a row that continues the statement of the code that enters it is never one.
-	function flagsOf(mutates self, place SourcePlace, span ir.Word, isCallEntry bool = false, continues bool = false) returns mxdbg.MxdbgIndex
-		var flags = mxdbg.MxdbgLineFlagStatement
-		if not continues and (entersFunction or place.file != lastFile or place.line != lastLine or (not isCallEntry and span == lastSpan)) then flags = flags or mxdbg.MxdbgLineFlagLineEntry
+	// a row that continues the statement of the code that enters it is never one, and one that resumes its statement is a
+	// line entry without the statement flag.
+	function flagsOf(mutates self, place SourcePlace, span ir.Word, isCallEntry bool = false, arrival RowArrival = RowArrival.starts) returns mxdbg.MxdbgIndex
+		let entered = entersFunction or place.file != lastFile or place.line != lastLine or (not isCallEntry and span == lastSpan)
+		let starting = mxdbg.MxdbgLineFlagStatement or mxdbg.MxdbgLineFlagLineEntry if entered else mxdbg.MxdbgLineFlagStatement
+		let flags = match arrival 'arrival'
+			starts gives starting
+			continues gives mxdbg.MxdbgLineFlagStatement
+			resumes gives mxdbg.MxdbgLineFlagLineEntry if entered else mxdbg.MxdbgLineFlagStatement
+		end 'arrival'
 		lastFile = place.file
 		lastLine = place.line
 		lastSpan = span
@@ -709,14 +640,9 @@ type CoveredSpans
 
 	// noteRow is what the span of the row at offset is to coverage; the first row of a point's span is that point's code.
 	function noteRow(mutates self, p ast.Project, span ir.Word, origins ir.SpanOrigins, offset Count) returns ast.SpanRole
-		if span == ir.noSpan then return ast.SpanRole.plain
-		let m = ast.modIndex(ir.spanModule(origins, s: span))
-		if m >= p.moduleCount() then return ast.SpanRole.plain
-		if p.moduleAt(m).points.points.isEmpty() then return ast.SpanRole.plain
-		let place = ir.spanPlace(p, origins: origins, s: span)
-		let role = p.moduleAt(m).points.roleOf(place)
+		let role = spanRoleOf(p, origins: origins, span: span)
 		if role == ast.SpanRole.plain then return role
-		let key = spanKey(m, offset: place as Count)
+		let key = spanKey(ast.modIndex(ir.spanModule(origins, s: span)), offset: ir.spanPlace(p, origins: origins, s: span) as Count)
 		if not firstRows.has(key) then firstRows.insert(key, value: offset)
 		return role
 	end 'noteRow'
@@ -728,6 +654,14 @@ type CoveredSpans
 		return Option.some(firstRows.valueAt(slot))
 	end 'firstRowOf'
 end 'CoveredSpans'
+
+// spanRoleOf is what span is to coverage.
+function spanRoleOf(p ast.Project, origins ir.SpanOrigins, span ir.Word) returns ast.SpanRole
+	if span == ir.noSpan then return ast.SpanRole.plain
+	let m = ast.modIndex(ir.spanModule(origins, s: span))
+	if m >= p.moduleCount() or p.moduleAt(m).points.points.isEmpty() then return ast.SpanRole.plain
+	return p.moduleAt(m).points.roleOf(ir.spanPlace(p, origins: origins, s: span))
+end 'spanRoleOf'
 
 // pointKey is the key of the span that point, of module m, carries on its counter.
 function pointKey(m Count, point ast.Point) returns Count

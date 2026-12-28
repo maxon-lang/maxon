@@ -28,6 +28,17 @@ let maxForwarded = 8 as Count
 // noDefinition is the instruction plus 1, and the block plus 1, of a register that no instruction defines.
 let noDefinition = 0 as Count
 
+// CountersAlong is where, in the block that an edge threaded past another runs through, the counters of the block it was
+// threaded past start, and those of the side it entered.
+type CountersAlong
+	var passed as Count
+	var side as Count
+
+	static function make(passed Count, side Count) returns Self
+		return Self{passed: passed, side: side}
+	end 'make'
+end 'CountersAlong'
+
 export type Threader
 	// threaded is how many edges the pass moved, over every function it was given.
 	export var threaded as Count
@@ -83,6 +94,9 @@ export type Threader
 	var madeEdge as Array with bool
 	var counted as bool
 	var anchors as ir.PastAnchors
+	// Where each counter that the last threading copied was, in the block it was threaded past and in the side it entered.
+	var passedCopied as Array with Count
+	var sideCopied as Array with Count
 	// By block, whether an edge went past it, and what edges pass such a block's parameters; and by register, the first
 	// constant an edge was seen to pass for it, which another edge's chain may say what it passes equals.
 	var bypassed as Array with bool
@@ -90,7 +104,7 @@ export type Threader
 	var constantPassed as ir.RegList
 
 	export static function new() returns Threader
-		return Threader{threaded: 0, editor: Editor.new(), reads: Array.create(0), isConst: Array.create(0), value: ir.WordList.create(0), defAt: Array.create(0), defBlock: Array.create(0), paramOf: Array.create(0), paramAt: Array.create(0), forwards: Array.create(0), passes: Array.create(0), tests: Array.create(0), inCount: Array.create(0), inFrom: Array.create(0), inEdge: Array.create(0), walkable: Array.create(0), shaped: Array.create(0), mergeWith: ir.RegList.create(0), mergeOther: Array.create(0), names: ir.RegList.create(0), mergedInto: Array.create(0), anyMerged: false, cond: Condition.new(), fact: Condition.new(), regs: ir.RegList.create(0), moved: ir.RegList.create(0), graph: ir.Graph.new(), successors: ir.SuccessorVisitor.new(), isHeader: Array.create(0), headersKnown: false, madeEdge: Array.create(0), counted: false, anchors: ir.PastAnchors.new(), bypassed: Array.create(0), passed: PassedValues.new(), constantPassed: ir.RegList.create(0)}
+		return Threader{threaded: 0, editor: Editor.new(), reads: Array.create(0), isConst: Array.create(0), value: ir.WordList.create(0), defAt: Array.create(0), defBlock: Array.create(0), paramOf: Array.create(0), paramAt: Array.create(0), forwards: Array.create(0), passes: Array.create(0), tests: Array.create(0), inCount: Array.create(0), inFrom: Array.create(0), inEdge: Array.create(0), walkable: Array.create(0), shaped: Array.create(0), mergeWith: ir.RegList.create(0), mergeOther: Array.create(0), names: ir.RegList.create(0), mergedInto: Array.create(0), anyMerged: false, cond: Condition.new(), fact: Condition.new(), regs: ir.RegList.create(0), moved: ir.RegList.create(0), graph: ir.Graph.new(), successors: ir.SuccessorVisitor.new(), isHeader: Array.create(0), headersKnown: false, madeEdge: Array.create(0), counted: false, anchors: ir.PastAnchors.new(), passedCopied: Array.create(0), sideCopied: Array.create(0), bypassed: Array.create(0), passed: PassedValues.new(), constantPassed: ir.RegList.create(0)}
 	end 'new'
 
 	// thread moves the edges of f and of the bodies of its closures and behaviours that pass a constant to a branch on it,
@@ -219,12 +233,14 @@ export type Threader
 		if f.blockAt(p).term.kind != ir.TermKind.termJump or ir.jumpArgsCount(f.blockAt(p).term) != 0 then return false
 		let u = ir.blockIndex(ir.jumpTarget(f.blockAt(p).term))
 		if u == p or not table.itemAt(tests, at: u) or not self.headerFree(f, b: u) then return false
+		let ahead = self.endOf(f, b: p)
+		passedCopied.clear()
 		if self.holdsCounter(f, b: u) 'counted'
 			self.editing(f)
-			editor.appendCounters(f, from: u, into: p)
+			editor.appendCounters(f, from: u, into: p, copied: passedCopied)
 		end 'counted'
 		ir.replaceTerm(f, b: p, t: f.blockAt(u).term.clone(), edges: ir.TermEdges.byTarget, keepSpan: false)
-		if f.keepsSpans then anchors.carryWithTerm(f, past: u, block: p, offset: ir.ownCount(f, b: p))
+		if f.keepsSpans then anchors.carryWithTerm(f, past: u, block: p, offset: ahead, copied: passedCopied)
 		// The facts of p were found for its jump, and an edge threaded through p as a block that passes would take the
 		// branch's first target as its jump's. p is no block to thread through until the next round finds its facts again.
 		table.setItemAt(forwards, at: p, value: false)
@@ -637,8 +653,8 @@ export type Threader
 				table.setItemAt(editor.edges.argsStart, at: e, value: f.args.count())
 				table.setItemAt(editor.edges.argsCount, at: e, value: moved.count())
 				f.args.append(moved.clone())
-				self.countAlong(f, p: p, e: e, t: t, side: ir.jumpTarget(f.blockAt(t).term))
-				self.carryAnchors(f, p: p, e: e, t: t, leftBy: ir.jumpSlot, side: ir.jumpTarget(f.blockAt(t).term), argsStart: enteredStart, argsCount: enteredCount)
+				let ahead = self.countAlong(f, p: p, e: e, t: t, side: ir.jumpTarget(f.blockAt(t).term))
+				self.carryAnchors(f, p: p, e: e, t: t, leftBy: ir.jumpSlot, side: ir.jumpTarget(f.blockAt(t).term), argsStart: enteredStart, argsCount: enteredCount, ahead: ahead)
 				changed = true
 				continue 'edges'
 			end 'passes'
@@ -677,9 +693,9 @@ export type Threader
 			self.moveEdge(e, from: t, target: target)
 			table.setItemAt(editor.edges.argsStart, at: e, value: first)
 			table.setItemAt(editor.edges.argsCount, at: e, value: count)
-			self.countAlong(f, p: p, e: e, t: t, side: side)
+			let ahead = self.countAlong(f, p: p, e: e, t: t, side: side)
 			let leftBy = ir.trueSlot if decided == Decided.holds else ir.falseSlot
-			self.carryAnchors(f, p: p, e: e, t: t, leftBy: leftBy, side: side, argsStart: enteredStart, argsCount: enteredCount)
+			self.carryAnchors(f, p: p, e: e, t: t, leftBy: leftBy, side: side, argsStart: enteredStart, argsCount: enteredCount, ahead: ahead)
 			changed = true
 		end 'edges'
 		if changed then editor.storeEdges(f, b: p)
@@ -710,13 +726,24 @@ export type Threader
 		return heldIn(f, b: b) == 0 and self.holdsCounter(f, b: b)
 	end 'countsEdge'
 
+	// endOf is the offset past what block b holds, the counters appended to it in this run of the pass among them.
+	function endOf(f ir.IrFunction, b Count) returns Count
+		return editor.appendedEnd(f, b: b) if counted else ir.ownCount(f, b: b)
+	end 'endOf'
+
 	// countAlong keeps on edge e of block p, threaded past block t and the side of t it entered, the counters of t and, where
 	// the pass added side for counters, of side, which the edge no longer runs: appended to p where the edge is its only one,
-	// and otherwise in a block added on the edge, which passes on what the edge passed.
-	function countAlong(mutates self, mutates f ir.IrFunction, p Count, e Count, t Count, side ir.BlockID)
+	// and otherwise in a block added on the edge, which passes on what the edge passed. It gives where in that block the
+	// counters of t and of side start, and leaves in passedCopied and sideCopied where each was.
+	function countAlong(mutates self, mutates f ir.IrFunction, p Count, e Count, t Count, side ir.BlockID) returns CountersAlong
 		let past = ir.blockIndex(side)
 		let pastMade = table.itemAt(madeEdge, at: past)
-		if not pastMade and not self.holdsCounter(f, b: t) then return
+		passedCopied.clear()
+		sideCopied.clear()
+		if not pastMade and not self.holdsCounter(f, b: t) 'uncounted'
+			let now = self.endOf(f, b: p)
+			return CountersAlong.make(now, side: now)
+		end 'uncounted'
 		self.editing(f)
 		var into = p
 		if editor.edges.out.count() > 1 'edge'
@@ -728,31 +755,35 @@ export type Threader
 			table.setItemAt(editor.edges.argsStart, at: e, value: 0)
 			table.setItemAt(editor.edges.argsCount, at: e, value: 0)
 		end 'edge'
-		editor.appendCounters(f, from: t, into: into)
-		if pastMade then editor.appendCounters(f, from: past, into: into)
+		let passedAt = self.endOf(f, b: into)
+		editor.appendCounters(f, from: t, into: into, copied: passedCopied)
+		let sideAt = self.endOf(f, b: into)
+		if pastMade then editor.appendCounters(f, from: past, into: into, copied: sideCopied)
+		return CountersAlong.make(passedAt, side: sideAt)
 	end 'countAlong'
 
 	// carryAnchors puts on edge e of block p, threaded past block t and the side of t it entered by the edge in slot leftBy,
 	// what t and, where the pass added side for counters, side define and end on the paths through them (ir.PastAnchors),
 	// which the edge no longer runs:
-	// at the start of the block countAlong added on the edge, and otherwise on the edge of p's terminator alone, since p's
-	// other edges never ran t, and p's jump, where the edge is its only one, ran before t.
-	function carryAnchors(mutates self, mutates f ir.IrFunction, p Count, e Count, t Count, leftBy Count, side ir.BlockID, argsStart Count, argsCount Count)
+	// in the block countAlong added on the edge, among the counters it put there; otherwise on the edge of p's terminator
+	// alone, since p's other edges never ran t; and where the counters went to p, whose one edge it is, among those, p's jump
+	// having run before t.
+	function carryAnchors(mutates self, mutates f ir.IrFunction, p Count, e Count, t Count, leftBy Count, side ir.BlockID, argsStart Count, argsCount Count, ahead CountersAlong)
 		if not f.keepsSpans then return
 		var block = p
-		var offset = ir.ownCount(f, b: p)
 		var edge = e
 		let dest = ir.blockIndex(editor.edges.outAt(e))
 		if table.itemAt(madeEdge, at: dest) 'made'
 			block = dest
-			offset = 0
 			edge = ir.noAnchor
-		end 'made'
-		anchors.carryPast(f, past: t, leftBy: leftBy, block: block, offset: offset, edge: edge, argsStart: argsStart, argsCount: argsCount)
+		end 'made' else if passedCopied.count() + sideCopied.count() > 0 'behind'
+			edge = ir.noAnchor
+		end 'behind'
+		anchors.carryPast(f, past: t, leftBy: leftBy, block: block, offset: ahead.passed, copied: passedCopied, edge: edge, argsStart: argsStart, argsCount: argsCount)
 		table.setItemAt(bypassed, at: t, value: true)
 		self.tellPassed(f, p: p, e: e, t: t, argsStart: argsStart, into: dest)
 		let past = ir.blockIndex(side)
-		if past != dest and table.itemAt(madeEdge, at: past) then anchors.carryPast(f, past: past, leftBy: ir.jumpSlot, block: block, offset: offset, edge: edge, argsStart: 0, argsCount: 0)
+		if past != dest and table.itemAt(madeEdge, at: past) then anchors.carryPast(f, past: past, leftBy: ir.jumpSlot, block: block, offset: ahead.side, copied: sideCopied, edge: edge, argsStart: 0, argsCount: 0)
 	end 'carryAnchors'
 
 	// madeFacts gives the block countAlong added on edge e of block p its facts in every list by block: the rest of the round

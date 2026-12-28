@@ -16,14 +16,15 @@ type CodeLines
 	var starts as project.CountList
 	var ends as project.CountList
 	// rows are the offset of each row, its span, whose origin among origins names a site among sites as an IR function's
-	// names its own, and whether it continues the statement of the code that enters it (CodeUnit.lineContinues).
+	// names its own, and what it is to that statement (CodeUnit.lineArrivals).
 	var rowOffsets as project.CountList
 	var rowSpans as ir.SpanList
-	var rowContinues as Array with bool
+	var rowArrivals as RowArrivalList
 	var origins as ir.SpanOrigins
 	// sites are the inline sites that a row, or a site a row is in, names: the callee's symbol and the call's span.
 	var siteCallees as ast.StringList
 	var siteCalls as ir.SpanList
+	var siteResumed as Array with bool
 	// A function without a frame description has zero frame size and prologue length. locals are the locals
 	// of the functions at their places in the code, a function's after those of the ones before it, and localFunctions the
 	// function of each, whose ty is its type's place among types, those of the units' locals merged; held are their held
@@ -46,7 +47,7 @@ type CodeLines
 	var globalBytes as project.CountList
 
 	static function new(base Count, textRva Count, codeSize Count, consumes buildId ByteArray) returns CodeLines
-		return CodeLines{base: base, textRva: textRva, codeSize: codeSize, buildId: buildId, functions: ast.StringList.create(0), starts: project.CountList.create(0), ends: project.CountList.create(0), rowOffsets: project.CountList.create(0), rowSpans: ir.SpanList.create(0), rowContinues: Array.create(0), origins: ir.SpanOrigins.create(0), siteCallees: ast.StringList.create(0), siteCalls: ir.SpanList.create(0), frames: DebugFrameList.create(0), locals: DebugLocalList.create(0), localFunctions: project.CountList.create(0), held: DebugHeldList.create(0), places: DebugPlaceList.create(0), types: DebugTypeMerge.new(), constData: ByteArray.create(0), globalNames: ast.StringList.create(0), globalOffsets: project.CountList.create(0), globalBytes: project.CountList.create(0)}
+		return CodeLines{base: base, textRva: textRva, codeSize: codeSize, buildId: buildId, functions: ast.StringList.create(0), starts: project.CountList.create(0), ends: project.CountList.create(0), rowOffsets: project.CountList.create(0), rowSpans: ir.SpanList.create(0), rowArrivals: RowArrivalList.create(0), origins: ir.SpanOrigins.create(0), siteCallees: ast.StringList.create(0), siteCalls: ir.SpanList.create(0), siteResumed: Array.create(0), frames: DebugFrameList.create(0), locals: DebugLocalList.create(0), localFunctions: project.CountList.create(0), held: DebugHeldList.create(0), places: DebugPlaceList.create(0), types: DebugTypeMerge.new(), constData: ByteArray.create(0), globalNames: ast.StringList.create(0), globalOffsets: project.CountList.create(0), globalBytes: project.CountList.create(0)}
 	end 'new'
 
 	static function none() returns CodeLines
@@ -62,10 +63,11 @@ type CodeLines
 		frames.append(exchange(from.frames, value: DebugFrameList.create(0)))
 		siteCallees.append(exchange(from.siteCallees, value: ast.StringList.create(0)))
 		siteCalls.append(exchange(from.siteCalls, value: ir.SpanList.create(0)))
+		siteResumed.append(exchange(from.siteResumed, value: Array.create(0)))
 		origins.append(exchange(from.origins, value: ir.SpanOrigins.create(0)))
 		rowOffsets.append(exchange(from.rowOffsets, value: project.CountList.create(0)))
 		rowSpans.append(exchange(from.rowSpans, value: ir.SpanList.create(0)))
-		rowContinues.append(exchange(from.rowContinues, value: Array.create(0)))
+		rowArrivals.append(exchange(from.rowArrivals, value: RowArrivalList.create(0)))
 		locals.append(exchange(from.locals, value: DebugLocalList.create(0)))
 		localFunctions.append(exchange(from.localFunctions, value: project.CountList.create(0)))
 		held.append(exchange(from.held, value: DebugHeldList.create(0)))
@@ -84,9 +86,9 @@ type CodeLines
 		return try localFunctions.get(at) otherwise panic("CodeLines.localFunctions: an index past the end")
 	end 'localFunctionAt'
 
-	function rowContinuesAt(at Count) returns bool
-		return try rowContinues.get(at) otherwise panic("CodeLines.rowContinues: an index past the end")
-	end 'rowContinuesAt'
+	function rowArrivalAt(at Count) returns RowArrival
+		return try rowArrivals.get(at) otherwise panic("CodeLines.rowArrivals: an index past the end")
+	end 'rowArrivalAt'
 
 	function rowSpanAt(at Count) returns borrowed ir.Word
 		return try rowSpans.get(at) otherwise panic("CodeLines.rowSpans: an index past the end")
@@ -95,6 +97,10 @@ type CodeLines
 	function siteCallAt(at Count) returns borrowed ir.Word
 		return try siteCalls.get(at) otherwise panic("CodeLines.siteCalls: an index past the end")
 	end 'siteCallAt'
+
+	function siteResumedAt(at Count) returns bool
+		return try siteResumed.get(at) otherwise panic("CodeLines.siteResumed: an index past the end")
+	end 'siteResumedAt'
 
 	function startAt(at Count) returns borrowed Count
 		return try starts.get(at) otherwise panic("CodeLines.starts: an index past the end")
@@ -234,10 +240,11 @@ function joinUnits(mutates lines CodeLines, mutates described UnitLinesList, uni
 	lines.frames.reserve(functions)
 	lines.siteCallees.reserve(sites)
 	lines.siteCalls.reserve(sites)
+	lines.siteResumed.reserve(sites)
 	lines.origins.reserve(origins)
 	lines.rowOffsets.reserve(rows)
 	lines.rowSpans.reserve(rows)
-	lines.rowContinues.reserve(rows)
+	lines.rowArrivals.reserve(rows)
 	lines.locals.reserve(locals)
 	lines.localFunctions.reserve(locals)
 	for mutates unit in described 'join'
@@ -299,6 +306,7 @@ function describeUnit(mutates unit UnitLines, l LinkUnit, u CodeUnit)
 			unit.lines.siteCallees.push(u.siteCalleeAt(t).clone())
 			let call = globalSpan(unit.lines, originAt: originAt, siteAt: siteAt, u: u, span: u.siteCallAt(t))
 			unit.lines.siteCalls.push(call)
+			unit.lines.siteResumed.push(u.siteResumedAt(t))
 		end 'kept'
 	end 'sites'
 	for s in 0 upto sectionCount 'sections'
@@ -365,14 +373,13 @@ function describeUnit(mutates unit UnitLines, l LinkUnit, u CodeUnit)
 			unit.lines.rowOffsets.push(at)
 			let span = globalSpan(unit.lines, originAt: originAt, siteAt: siteAt, u: u, span: u.lineSpanAt(r))
 			unit.lines.rowSpans.push(span)
-			unit.lines.rowContinues.push(u.lineContinuesAt(r))
+			unit.lines.rowArrivals.push(u.lineArrivalAt(r))
 		end 'live'
 	end 'rows'
 	for place in u.debugPlaces 'placed'
 		if not section.standing(l, offset: place.at, at: at) then continue 'placed'
 		var placed = DebugPlace.make(at, span: globalSpan(unit.lines, originAt: originAt, siteAt: siteAt, u: u, span: place.span), when: place.when)
 		placed.elements = place.elements
-		placed.bypassed = place.bypassed
 		for i in 0 upto place.names.count() 'unsettled'
 			match consumes describedSite(siteAt, site: table.itemAt(place.bodies, at: i)) 'body'
 				some(body) then placed.unsettle(place.names.get(i), body: body)
@@ -431,6 +438,45 @@ function pointConstants(mutates lines CodeLines, rebased table.IntMap with Count
 		target.writeLittle(lines.constData, at: at, width: wordBytes, value: address)
 	end 'pointers'
 end 'pointConstants'
+
+// CallEntries finds, as the rows of a function's code are gone through in their order, the inline sites that begin at each,
+// where their call-entry rows go: a site at the first row with code of its copy that was not moved ahead of its statement,
+// an arm's row among them. The sidecar's rows and the stops of the statements (StatementPlaces) are both found by it.
+type CallEntries
+	// begun is, by inline site, whether a row so far has code of it, and listed those that have.
+	var begun as Array with bool
+	var listed as project.CountList
+	// opened are the sites that begin at the last row, outermost first.
+	var opened as project.CountList
+
+	static function new() returns CallEntries
+		return CallEntries{begun: Array.create(0), listed: project.CountList.create(0), opened: project.CountList.create(0)}
+	end 'new'
+
+	// reset readies for the rows of a function whose inline sites are fewer than sites.
+	function reset(mutates self, sites Count)
+		for site in listed 'listed'
+			table.setItemAt(begun, at: site, value: false)
+		end 'listed'
+		listed.clear()
+		while begun.count() < sites 'grow'
+			begun.push(false)
+		end 'grow'
+	end 'reset'
+
+	// atRow finds the sites that begin at a row of span, whose origin among origins names one among those that calls has.
+	function atRow(mutates self, span ir.Word, origins ir.SpanOrigins, calls ir.SpanList)
+		opened.clear()
+		if ir.isAheadSpan(span) then return
+		let before = listed.count()
+		markSitesUp(begun, marked: listed, origins: origins, calls: calls, field: ir.spanSite(origins, s: span))
+		var n = listed.count()
+		while n > before 'innermost'
+			n = table.predecessor(n)
+			opened.push(table.itemAt(listed, at: n))
+		end 'innermost'
+	end 'atRow'
+end 'CallEntries'
 
 // markSitesUp marks seen the inline site that a site field names and the sites its call is in, pushing each it marks to
 // marked, innermost first. It stops at a site already seen, since every site holding that one was marked with it.
