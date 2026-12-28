@@ -20,9 +20,13 @@ enum SectionKind
 	zero
 	unwindRows
 	unwindData
-	// statusInitializers return a status that stops the start where it is not zero; initializers return nothing.
+	// statusInitializers return a status that stops the start where it is not zero; initializers return nothing. Both run from
+	// the first section to the last in the order of their keys.
 	statusInitializers
 	initializers
+	// reversedInitializers return nothing and run from the last section to the first in the order of their keys, sections of one
+	// key in the reverse of their input order: GCC's `.ctors`, whose names order them by priority.
+	reversedInitializers
 	threadLocal
 	// discarded sections are no part of an image: debug information and notes to the linker.
 	discarded
@@ -53,6 +57,8 @@ union RelocationKind
 	end 'width'
 end 'RelocationKind'
 
+// Relocation may name a symbol of a section that no image holds, a discarded one or one of directives: a link that takes the
+// relocation's own section refuses it.
 type Relocation
 	var at as SectionOffset
 	var symbol as SymbolIndex
@@ -128,8 +134,10 @@ union Selection
 	associative(parent SectionIndex)
 end 'Selection'
 
-// ObjectGroup is sections that are kept or discarded together, and the symbol by whose name they are chosen, which an
-// associative group has none of.
+// ObjectGroup is sections that are kept or discarded together, and the symbol by whose name they are chosen. The leader is
+// none where no name that the link sees chooses the group: an associative group, which goes with its parent, and a group whose
+// symbol is local or that has none, which is compared with no other group and lives when something live refers to it.
+// Nothing refers to unwind rows, so a group of them is always associative, with the code that they describe.
 type ObjectGroup
 	var selection as Selection
 	var leader as Option with SymbolIndex
@@ -172,7 +180,18 @@ enum LinkTimeCompiler
 	gcc
 end 'LinkTimeCompiler'
 
-// MemberRefusal is why a member of an archive is not taken into a link.
+// mostShownNameBytes is how much of a name that a file states a refusal shows, and mostShownListBytes of a list of them.
+let mostShownNameBytes = 200 as Count
+
+let mostShownListBytes = 600 as Count
+
+// shownName is a name that a file states, as a refusal shows it.
+function shownName(name String) returns String
+	return table.shownText(name, most: mostShownNameBytes)
+end 'shownName'
+
+// MemberRefusal is why a member of an archive is not taken into a link. Its names are as the file has them: `describe` gives
+// the text for a person.
 union MemberRefusal
 	damaged(fault target.FieldError)
 	otherProcessor(processor String)
@@ -192,7 +211,40 @@ union MemberRefusal
 	unknownWeakSearch(number Count, symbol String)
 	writableCode(section String)
 	terminators(section String)
+	// Unwind rows in a group of their own that no one section of code can be found for.
+	unboundUnwindRows(section String)
+
+	// describe says what the member is.
+	function describe() returns String
+		return match self 'why'
+			damaged(fault) gives "damaged: {fault.describe()}"
+			otherProcessor(processor) gives "an object for {processor}"
+			otherFormat(what) gives what.clone()
+			linkTimeCode(compiler) gives linkTimeText(compiler)
+			dotNet gives "a .NET object, whose functions are no C functions"
+			importMember(dll) gives "a member of the import library of {shownName(dll)}: name {shownName(dll)} instead"
+			importTable gives "an object of an import library's tables"
+			threadLocal(what) gives "an object with thread-local storage ({shownName(what)}), which is not linked"
+			absolute32(section, symbol) gives "an object with a 32-bit address of {shownName(symbol)} in {shownName(section)}, which an image that moves cannot hold"
+			absoluteInCode(section, symbol) gives "an object with an absolute address of {shownName(symbol)} in the code of {shownName(section)}"
+			unknownRelocation(number, section) gives "an object with a relocation of type {number} in {shownName(section)}, which is not known"
+			unknownDirective(text) gives "an object with a directive that is not known: {shownName(text)}"
+			unknownSelection(number, section) gives "an object whose section {shownName(section)} has the selection {number}, which is not known"
+			unknownWeakSearch(number, symbol) gives "an object whose weak external {shownName(symbol)} is searched for in the way {number}, which is not known"
+			writableCode(section) gives "an object whose code in {shownName(section)} may be written to"
+			terminators(section) gives "an object with functions that run when the program ends ({shownName(section)}), which are not linked"
+			unboundUnwindRows(section) gives "an object of GCC's C++ whose unwind rows in {shownName(section)} do not name one section of code that they describe"
+		end 'why'
+	end 'describe'
 end 'MemberRefusal'
+
+function linkTimeText(compiler LinkTimeCompiler) returns String
+	return match compiler 'compiler'
+		msvc gives "an object that MSVC compiled for link-time code generation (/GL)"
+		llvm gives bitcodeRefusal
+		gcc gives "an object that GCC compiled for link-time optimisation"
+	end 'compiler'
+end 'linkTimeText'
 
 // ObjectRefusal is why an archive, or a member of it, is not taken into a link.
 union ObjectRefusal implements Error
@@ -200,5 +252,19 @@ union ObjectRefusal implements Error
 	thinArchive
 	importLibrary(dlls ast.StringList)
 	damaged(fault target.FieldError)
+	// The symbol map names a name in a member whose own symbols do not have it.
+	staleSymbolMap(member String, name String)
 	member(name String, why MemberRefusal)
+
+	// describe says why, as what follows the library's name.
+	function describe() returns String
+		return match self 'refusal'
+			notAnArchive gives "it is not an archive"
+			thinArchive gives "it is a thin archive, which holds no members but names their files"
+			importLibrary(dlls) gives "it is an import library of {table.shownText(dlls.joined(separator: " "), most: mostShownListBytes)}"
+			damaged(fault) gives "it is damaged: {fault.describe()}"
+			staleSymbolMap(member, name) gives "its symbol map names {shownName(name)} in the member {shownName(member)}, which does not define it"
+			member(name, why) gives "its member {shownName(name)} is {why.describe()}"
+		end 'refusal'
+	end 'describe'
 end 'ObjectRefusal'

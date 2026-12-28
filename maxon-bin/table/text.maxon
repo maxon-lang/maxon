@@ -91,3 +91,33 @@ export function joinedWords(words Array with String) returns String
 	end 'words'
 	return joined
 end 'joinedWords'
+
+// shownText is text from outside as a line may show it: well-formed UTF-8 with no control character, a `?` in the place of
+// each byte or character that is not, and cut where it is longer than most bytes.
+export function shownText(text String, most Count) returns String
+	var out = ByteArray.create(0)
+	var at = 0 as Count
+	while at < text.byteLength() 'characters'
+		let width = utf8SequenceWidth(text, pos: at as BytePos) as Count
+		let isShown = width > 0 and isShownCharacter(utf8DecodeAt(text, pos: at as BytePos) as Count)
+		if out.count() + (width if isShown else 1) > most then return "{String.from(out)}..."
+		if isShown 'whole'
+			for next in at upto at + width 'bytes'
+				out.push(text.byteAt(next))
+			end 'bytes'
+		end 'whole' else 'hidden'
+			out.push('?')
+		end 'hidden'
+		at = try at + max(width, 1) otherwise panic("table: a count past its range")
+	end 'characters'
+	return String.from(out)
+end 'shownText'
+
+// isShownCharacter is whether a character stands for itself on a line: no control, no end of a line, and none that turns the
+// direction of those around it.
+function isShownCharacter(codepoint Count) returns bool
+	let isControl = codepoint < 0x20 or (codepoint >= 0x7F and codepoint < 0xA0)
+	let isLineEnd = codepoint == 0x2028 or codepoint == 0x2029
+	let isTurn = codepoint == 0x061C or codepoint == 0x200E or codepoint == 0x200F or (codepoint >= 0x202A and codepoint <= 0x202E) or (codepoint >= 0x2066 and codepoint <= 0x2069)
+	return not isControl and not isLineEnd and not isTurn
+end 'isShownCharacter'

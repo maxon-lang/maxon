@@ -10,6 +10,29 @@ let passedDirectives = ["export", "merge", "failifmismatch", "manifestdependency
 
 let libraryDirectives = ["defaultlib", "nodefaultlib", "disallowlib"]
 
+// The most that an alignment of a common symbol is raised to, as a power of two: no section asks more than 8192.
+let commonAlignmentPowerMost = 13 as Count
+
+// CommonAlignment is what a word asks of a common symbol's alignment.
+type CommonAlignment
+	var name as String
+	var alignment as Count
+	var word as String
+
+	static function make(consumes name String, alignment Count, consumes word String) returns CommonAlignment
+		return CommonAlignment{name: name, alignment: alignment, word: word}
+	end 'make'
+end 'CommonAlignment'
+
+typealias CommonAlignments = Array with CommonAlignment
+
+// alignmentOfPower is the alignment that a word says as a power of two, none where it says none that is read.
+function alignmentOfPower(written String) returns Option with Count
+	let power = try decimalNumber(written, what: "an alignment", at: 0) otherwise return Option.none
+	if power > commonAlignmentPowerMost then return Option.none
+	return Option.some((1 as Count) shl power)
+end 'alignmentOfPower'
+
 function separatesWords(b Byte) returns bool
 	return b == spaceByte or b == tabByte or b == carriageReturnByte or b == lineFeedByte or b == 0
 end 'separatesWords'
@@ -37,46 +60,96 @@ function directiveWords(file ByteArray, span target.FileSpan) returns ast.String
 	return words
 end 'directiveWords'
 
-// directiveOf adds what a word asks of the link, and is why it is refused where it is not read.
-function addDirective(word String, mutates directives Directives) returns Option with MemberRefusal
-	let refused = Option.some(MemberRefusal.unknownDirective(word.clone()))
-	if not word.startsWith("/") and not word.startsWith("-") then return refused
+// addDirective adds what a word asks of the link, and refuses the object where the word is not read.
+function addDirective(word String, mutates parts CoffParts)
+	let unknown = MemberRefusal.unknownDirective(word.clone())
+	if not word.startsWith("/") and not word.startsWith("-") 'bare'
+		parts.refuse(unknown)
+		return
+	end 'bare'
 	let option = withoutFirstByte(word)
 	let pieces = option.split(":")
 	let written = try pieces.get(0) otherwise panic("objects: a split with no part")
 	let value = "" if pieces.count() == 1 else option.sliceBytes(written.byteLength() + 1, endPos: option.byteLength()).clone()
 	// Lower case can take other bytes than the word as written, so the value is cut by the word.
 	let name = written.toLower()
-	if passedDirectives.contains(name) then return Option.none
+	if passedDirectives.contains(name) then return
 	if libraryDirectives.contains(name) 'library'
-		directives.push(Directive.libraryWish(word.clone()))
-		return Option.none
+		parts.directives.push(Directive.libraryWish(word.clone()))
+		return
 	end 'library'
 	if name == "include" and value.byteLength() > 0 'include'
-		directives.push(Directive.include(value))
-		return Option.none
+		parts.directives.push(Directive.include(value))
+		return
 	end 'include'
-	if name != "alternatename" then return refused
-	let names = value.split("=")
-	if names.count() != 2 then return refused
-	let from = names.get(0)
-	let to = names.get(1)
-	if from.byteLength() == 0 or to.byteLength() == 0 then return refused
-	directives.push(Directive.alternateName(from.clone(), fallback: to.clone()))
-	return Option.none
+	if name == "alternatename" 'alternate'
+		let names = value.split("=")
+		if names.count() == 2 'pair'
+			let from = names.get(0)
+			let to = names.get(1)
+			if from.byteLength() > 0 and to.byteLength() > 0 'named'
+				parts.directives.push(Directive.alternateName(from.clone(), fallback: to.clone()))
+				return
+			end 'named'
+		end 'pair'
+	end 'alternate'
+	// `-aligncomm:name,power` says the alignment of a common symbol.
+	if name == "aligncomm" 'common'
+		let fields = value.split(",")
+		if fields.count() == 2 'two'
+			let symbol = fields.get(0)
+			let alignment = alignmentOfPower(fields.get(1))
+			if symbol.byteLength() > 0 and alignment.isSome() 'read'
+				parts.alignments.push(CommonAlignment.make(symbol.clone(), alignment: alignment.unwrap(), word: word.clone()))
+				return
+			end 'read'
+		end 'two'
+	end 'common'
+	parts.refuse(unknown)
 end 'addDirective'
 
 function readDirectives(file ByteArray, mutates parts CoffParts) throws target.FieldError
-	for section in parts.sections 'sections'
+	for i in 0 upto parts.sections.count() 'sections'
+		let section = table.itemAt(parts.sections, at: i).clone()
 		if section.kind != SectionKind.directives then continue 'sections'
-		var span as target.FileSpan
-		match section.contents 'contents'
-			some(found) then span = found.clone()
-			none then continue 'sections'
-		end 'contents'
-		for word in try directiveWords(file, span: span) 'words'
-			parts.refusal = addDirective(word, directives: parts.directives)
-			if parts.refusal.isSome() then return
+		if not section.contents.isSome() then panic("objects: directives without their bytes")
+		for word in try directiveWords(file, span: section.contents.unwrap()) 'words'
+			addDirective(word, parts: parts)
 		end 'words'
 	end 'sections'
 end 'readDirectives'
+
+// applyCommonAlignments raises each common symbol that a word names to the alignment the word says. A word that names no
+// common symbol of the object asks what is not read.
+function applyCommonAlignments(mutates parts CoffParts)
+	if parts.alignments.isEmpty() then return
+	var commons = table.StringMap.new() as table.StringMap with Count
+	for i in 0 upto parts.symbols.count() 'symbols'
+		let symbol = parts.symbols.get(i)
+		match symbol.binding 'binding'
+			common then commons.insert(symbol.name.clone(), value: i)
+			strong or
+			weak or
+			local or
+			weakExternal or
+			undefined then continue 'symbols'
+		end 'binding'
+	end 'symbols'
+	for asked in parts.alignments.clone() 'asked'
+		if not commons.has(asked.name) 'unnamed'
+			parts.refuse(MemberRefusal.unknownDirective(asked.word.clone()))
+			continue 'asked'
+		end 'unnamed'
+		let at = try commons.get(asked.name) otherwise panic("objects: a common symbol that the map does not give")
+		var held = table.itemAt(parts.symbols, at: at).clone()
+		match held.binding 'held'
+			common(size, alignment) then held.binding = SymbolBinding.common(size, alignment: max(alignment, asked.alignment))
+			strong or
+			weak or
+			local or
+			weakExternal or
+			undefined then panic("objects: a common symbol that is none")
+		end 'held'
+		table.setItemAt(parts.symbols, at: at, value: held)
+	end 'asked'
+end 'applyCommonAlignments'

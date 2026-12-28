@@ -94,15 +94,31 @@ function damagedCopy(files DamagedFiles, turn Count, mutates random table.Damage
 	return extremeSet(whole, random: random)
 end 'damagedCopy'
 
-// Damaged copies of the archives of objects: reading each member ends in a model or a refusal, and a model holds no more
-// than the bytes of its file allow.
+// Damaged copies of archives of objects: reading each member ends in a model or a refusal, and a model holds no more than
+// the bytes of its file allow. Some copies damage an archive whole, which mostly ends at its container. The others write
+// into the fields of one member of an archive that reads, and give that member to the reader of objects: each field of the
+// members of a few archives takes each of a few values in turn, and then members of every archive that reads take several
+// writes at once.
 
-// Every archive of objects that is damaged. The copies are spread evenly over this list.
-let damagedObjectArchives = ["abscode.lib", "addr32.lib", "badreloc.lib", "bigobj.lib", "bitcode.lib", "clr.lib", "dataimport.lib", "directive.lib", "gl.lib", "glue_clang.lib", "glue_md.lib", "glue_mt.lib", "hand_rel.lib", "hand_rel35.lib", "hand_sel.lib", "legacy_prices.lib", "missing.lib", "nomap.lib", "prices_all.lib", "thin.a", "tls.lib", "twice.lib", "x86.lib"]
+// Every archive of objects that is damaged whole. Those copies are spread evenly over this list.
+let damagedObjectArchives = ["abscode.lib", "addr32.lib", "badreloc.lib", "bigobj.lib", "bitcode.lib", "clr.lib", "dataimport.lib", "directive.lib", "gl.lib", "glue_clang.lib", "glue_md.lib", "glue_mt.lib", "gnu_ctors.lib", "hand_rel.lib", "hand_rel35.lib", "hand_sel.lib", "legacy_prices.lib", "missing.lib", "nomap.lib", "prices_all.lib", "shapes.lib", "thin.a", "tls.lib", "twice.lib", "twins.lib", "x86.lib"]
 
-let damagedObjectCopies = 2000 as Count
+// The archives in whose members every field is written by itself, which between them hold each shape that is read.
+let sweptArchives = ["gnu_ctors", "hand_sel", "shapes", "twins"]
+
+// The reasons of damage that only a reading past what a member's headers say can give: of a count of relocations held in the
+// first of them, of a name of a section in base 64, of a weak external's fallback, of associative sections in a chain, and of
+// relocations that lie on each other.
+let reachedDamage = ["the count of a section's relocations", "a long section name", "the fallback of a weak external", "associative sections that hang on each other", "two relocations of the same bytes"]
+
+let damagedWholeCopies = 2000 as Count
+
+let damagedSeveralCopies = 4000 as Count
 
 let objectDamageSeed = 1013 as Count
+
+// The most relocations of a section whose fields are written.
+let damagedRelocations = 8 as Count
 
 // outgrows is whether a model holds more than the bytes of the file it was read from allow.
 function outgrows(model ObjectFile, fileBytes Count) returns bool
@@ -120,35 +136,225 @@ function outgrows(model ObjectFile, fileBytes Count) returns bool
 	for symbol in model.symbols 'symbols'
 		names = target.sum(names, b: symbol.name.byteLength())
 	end 'symbols'
-	return contents > target.product(fileBytes, b: 2) or relocations > fileBytes or model.symbols.count() > fileBytes or names > target.product(fileBytes, b: nameBytesPerFileByte)
+	return contents > target.product(fileBytes, b: 2) or relocations > fileBytes or model.symbols.count() > fileBytes or names > target.product(fileBytes, b: objectNameBytesPerFileByte)
 end 'outgrows'
+
+// MemberField is a place of a member that holds a number, and how many bytes wide it is.
+type MemberField
+	var at as Count
+	var width as Count
+
+	static function make(at Count, width Count) returns MemberField
+		return MemberField{at: at, width: width}
+	end 'make'
+end 'MemberField'
+
+typealias MemberFields = Array with MemberField
+
+function pushField(mutates fields MemberFields, member ByteArray, at Count, width Count)
+	if target.sum(at, b: width) <= member.count() then fields.push(MemberField.make(at, width: width))
+end 'pushField'
+
+// Each field of a record of a layout, by where it stands in the record and its width.
+typealias LayoutField = (Count, Count)
+
+typealias RecordLayout = Array with LayoutField
+
+function pushRecord(mutates fields MemberFields, member ByteArray, at Count, layout RecordLayout)
+	for (offset, width) in layout 'fields'
+		pushField(fields, member: member, at: target.sum(at, b: offset), width: width)
+	end 'fields'
+end 'pushRecord'
+
+// pushRecords pushes the fields of each record of a table.
+function pushRecords(mutates fields MemberFields, member ByteArray, at Count, count Count, stride Count, layout RecordLayout)
+	for n in 0 upto count 'records'
+		pushRecord(fields, member: member, at: target.sum(at, b: target.product(n, b: stride)), layout: layout)
+	end 'records'
+end 'pushRecords'
+
+// memberFields are where a member that is an object, in either form of its header, holds what is read.
+function memberFields(member ByteArray) returns MemberFields throws target.FieldError
+	let image = target.wholeFile(member)
+	var fields = MemberFields.create(0)
+	var header as CoffHeader
+	match try coffFormOf(member, image: image) 'form'
+		object(found) then header = found.clone()
+		shortImport or
+		linkTimeObject or
+		unknownForm or
+		notCoff then return fields
+	end 'form'
+	let isBig = header.symbolBytes == bigObjectSymbolBytes
+	let ofHeader = [(4 as Count, 2 as Count), (6, 2), (44, 4), (48, 4), (52, 4)] if isBig else [(0 as Count, 2 as Count), (2, 2), (8, 4), (12, 4), (16, 2)]
+	pushRecord(fields, member: member, at: 0, layout: ofHeader)
+	for section in try coffSectionsOf(member, image: image, header: header) 'sections'
+		let start = section.header.start
+		for byte in 0 upto coffSectionNameBytes 'name'
+			pushField(fields, member: member, at: target.sum(start, b: byte), width: 1)
+		end 'name'
+		pushRecord(fields, member: member, at: start, layout: [(12 as Count, 4 as Count), (16, 4), (20, 4), (24, 4), (32, 2), (36, 4)])
+		let relocationsAt = target.readLittle(member, at: target.sum(start, b: 24), width: 4)
+		let count = min(target.readLittle(member, at: target.sum(start, b: 32), width: 2), damagedRelocations)
+		pushRecords(fields, member: member, at: relocationsAt, count: count, stride: 10, layout: [(0 as Count, 4 as Count), (4, 4), (8, 2)])
+	end 'sections'
+	let section = 4 as Count if isBig else 2
+	let last = try header.symbolBytes - 1 otherwise panic("damage test: a symbol of no byte")
+	let class = try header.symbolBytes - 2 otherwise panic("damage test: a symbol of one byte")
+	pushRecords(fields, member: member, at: header.symbolsAt, count: header.symbolCount, stride: header.symbolBytes, layout: [(0 as Count, 4 as Count), (4, 4), (8, 4), (12, section), (14, 1), (class, 1), (last, 1)])
+	pushField(fields, member: member, at: target.sum(header.symbolsAt, b: target.product(header.symbolCount, b: header.symbolBytes)), width: 4)
+	return fields
+end 'memberFields'
+
+// writtenField is a member with one field written, cut to the field's width.
+function writeField(mutates member ByteArray, field MemberField, value Count)
+	let past = try (1 as Count) shl target.product(field.width, b: 8) otherwise panic("damage test: a field past a word")
+	target.writeLittle(member, at: field.at, width: field.width, value: value and table.predecessor(past))
+end 'writeField'
+
+// sweptValues are what each field takes by itself: nothing, one, a small number, all its bits, and one past what it held.
+function sweptValues(member ByteArray, field MemberField) returns table.Places
+	let held = target.readLittle(member, at: field.at, width: field.width)
+	return [0 as Count, 1, 3, 0xFFFFFFFF, table.successor(held)]
+end 'sweptValues'
+
+// damagedValue is what a field of a copy with several writes is made: an extreme, a number near what it held or near the
+// member's size, or one bit of it turned.
+function damagedValue(held Count, width Count, bytes Count, mutates random table.DamageRandom) returns Count
+	let extremes = [0 as Count, 1, 2, 3, 4, 0x7FFF, 0x8000, 0xFFFE, 0xFFFF, 0x10000, 0x7FFFFFFF, 0x80000000, 0xFFFFFFFE, 0xFFFFFFFF]
+	let steps = [1 as Count, 2, 10, 18, 40]
+	let kind = random.below(4)
+	if kind == 0 then return table.itemAt(extremes, at: random.below(extremes.count()))
+	if kind == 3 'turned'
+		let bit = try (1 as Count) shl random.below(target.product(width, b: 8)) otherwise panic("damage test: a bit past a word")
+		return held xor bit
+	end 'turned'
+	let near = held if kind == 1 else bytes
+	let step = table.itemAt(steps, at: random.below(steps.count()))
+	return target.sum(near, b: step) if random.below(2) == 0 or near < step else near - step
+end 'damagedValue'
+
+function damagedMember(member ByteArray, fields MemberFields, mutates random table.DamageRandom) returns ByteArray
+	var copy = member.clone()
+	for _ in 0 upto target.sum(2, b: random.below(3)) 'writes'
+		let field = table.itemAt(fields, at: random.below(fields.count())).clone()
+		let held = target.readLittle(copy, at: field.at, width: field.width)
+		writeField(copy, field: field, value: damagedValue(held, width: field.width, bytes: copy.count(), random: random))
+	end 'writes'
+	return copy
+end 'damagedMember'
+
+// pushMembers adds the members of a fixture, each as a file of its own.
+function pushMembers(mutates members DamagedFiles, name String)
+	let file = staticFixture("{name}.lib")
+	var budget = NameBudget.forFile(file.count())
+	for member in try archiveMembersOf(file, image: target.wholeFile(file), budget: budget) otherwise panic("damage test: {name} is not read") 'members'
+		var bytes = ByteArray.create(0)
+		for at in member.span.start upto member.span.finish() 'bytes'
+			bytes.push(try file.get(at) otherwise panic("damage test: a member past its archive"))
+		end 'bytes'
+		members.push(bytes)
+	end 'members'
+end 'pushMembers'
+
+// DamageTally is what a run of damaged copies came to.
+type DamageTally
+	var models as Count
+	var refusals as Count
+	var outgrown as Count
+	var pastContainer as Count
+	var reached as table.StringMap with bool
+
+	static function new() returns DamageTally
+		return DamageTally{models: 0, refusals: 0, outgrown: 0, pastContainer: 0, reached: table.StringMap.new() as table.StringMap with bool}
+	end 'new'
+
+	function refused(mutates self, why String)
+		refusals = table.successor(refusals)
+		for reason in reachedDamage 'reasons'
+			if why.endsWith(": {reason}") then reached.insert(reason.clone(), value: true)
+		end 'reasons'
+	end 'refused'
+
+	function modelled(mutates self, model ObjectFile, fileBytes Count)
+		models = table.successor(models)
+		if outgrows(model, fileBytes: fileBytes) then outgrown = table.successor(outgrown)
+	end 'modelled'
+end 'DamageTally'
+
+// readWhole reads every member of an archive, past those that are refused.
+function readWhole(consumes file ByteArray, mutates tally DamageTally)
+	let bytes = file.count()
+	var archive = try readObjectArchive(file) otherwise (refusal) 'refused'
+		tally.refused(refusalText(refusal))
+		return
+	end 'refused'
+	tally.pastContainer = table.successor(tally.pastContainer)
+	for at in 0 upto archive.memberCount() 'members'
+		var model = try archive.object(at) otherwise (refusal) 'unread'
+			tally.refused(refusalText(refusal))
+			continue 'members'
+		end 'unread'
+		tally.modelled(model, fileBytes: bytes)
+	end 'members'
+end 'readWhole'
+
+// readAlone gives a member to the reader of objects, whatever the reader of the archive's names makes of it.
+function readAlone(member ByteArray, mutates tally DamageTally)
+	tally.pastContainer = table.successor(tally.pastContainer)
+	var read = try readObjectMember(member, image: target.wholeFile(member)) otherwise (fault) 'damaged'
+		tally.refused("damaged: {fault.describe()}")
+		return
+	end 'damaged'
+	match consumes read 'read'
+		read(model) then tally.modelled(model, fileBytes: member.count())
+		refused(why) then tally.refused(memberRefusalText(why))
+	end 'read'
+end 'readAlone'
 
 test 'every damaged copy of an archive of objects reads into models or is refused, within what its bytes allow'
 	var archives = DamagedFiles.create(0)
 	for name in damagedObjectArchives 'archives'
 		archives.push(staticFixture(name))
 	end 'archives'
+	var members = DamagedFiles.create(0)
+	for name in modelledArchives 'seeds'
+		pushMembers(members, name: name)
+	end 'seeds'
+	var swept = DamagedFiles.create(0)
+	for name in sweptArchives 'chosen'
+		pushMembers(swept, name: name)
+	end 'chosen'
 	var random = table.DamageRandom.seeded(objectDamageSeed)
-	var modelled = 0 as Count
-	var refused = 0 as Count
-	var outgrown = 0 as Count
-	for i in 0 upto damagedObjectCopies 'copies'
-		var copy = damagedCopy(archives, turn: i, random: random)
-		let bytes = copy.count()
-		var archive = try readObjectArchive(copy) otherwise 'refusal'
-			refused = target.sum(refused, b: 1)
-			continue 'copies'
-		end 'refusal'
-		for at in 0 upto archive.memberCount() 'members'
-			var model = try archive.object(at) otherwise 'unread'
-				refused = target.sum(refused, b: 1)
-				continue 'copies'
-			end 'unread'
-			if outgrows(model, fileBytes: bytes) then outgrown = target.sum(outgrown, b: 1)
-		end 'members'
-		modelled = target.sum(modelled, b: 1)
-	end 'copies'
-	Expect.equal(outgrown, expected: 0)
-	Expect.equal(target.sum(modelled, b: refused), expected: damagedObjectCopies)
-	Expect.equal(modelled > 0 and refused > 0, expected: true)
+	var tally = DamageTally.new()
+	for i in 0 upto damagedWholeCopies 'whole'
+		readWhole(damagedCopy(archives, turn: i, random: random), tally: tally)
+	end 'whole'
+	var alone = 0 as Count
+	for seed in swept 'swept'
+		for field in try memberFields(seed) otherwise panic("damage test: a member of a fixture is not read") 'fields'
+			for value in sweptValues(seed, field: field) 'values'
+				var damaged = seed.clone()
+				writeField(damaged, field: field, value: value)
+				alone = table.successor(alone)
+				readAlone(damaged, tally: tally)
+				readWhole(archiveOfOne(damaged), tally: tally)
+			end 'values'
+		end 'fields'
+	end 'swept'
+	for _ in 0 upto damagedSeveralCopies 'several'
+		let seed = table.itemAt(members, at: random.below(members.count()))
+		let fields = try memberFields(seed) otherwise panic("damage test: a member of a fixture is not read")
+		let damaged = damagedMember(seed, fields: fields, random: random)
+		alone = table.successor(alone)
+		readAlone(damaged, tally: tally)
+		readWhole(archiveOfOne(damaged), tally: tally)
+	end 'several'
+	Expect.equal(tally.outgrown, expected: 0)
+	Expect.equal(tally.models > 0 and tally.refusals > 0, expected: true)
+	// Most copies are of one member, which the reader of objects takes past its container.
+	Expect.equal(alone > target.product(damagedWholeCopies, b: 3) and tally.pastContainer > alone, expected: true)
+	for reason in reachedDamage 'reasons'
+		Expect.equal("{reason}: {tally.reached.has(reason)}", expected: "{reason}: true")
+	end 'reasons'
 end 'every damaged copy of an archive of objects reads into models or is refused, within what its bytes allow'

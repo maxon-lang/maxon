@@ -131,21 +131,42 @@ end 'ImageRead'
 // than itself: the names of a file together may be this many times its size.
 let nameBytesPerFileByte = 16 as Count
 
+// An object spells a name that it shares between entries no more than a few times over, and its model keeps each spelling.
+let objectNameBytesPerFileByte = 4 as Count
+
 // What a file is refused with that spells more bytes of names than the budget holds.
 let namesTooLong = "a name that makes the file's names longer than the file allows"
 
 // NameBudget is how many more bytes of names a file may give.
 type NameBudget
 	var left as Count
+	// Whether a name was asked for that there was no room left for.
+	var spent as bool
 
 	static function forFile(bytes Count) returns NameBudget
-		return NameBudget{left: try bytes * nameBytesPerFileByte otherwise panic("objects: a file too long to hold in memory")}
+		return NameBudget.times(bytes, factor: nameBytesPerFileByte)
 	end 'forFile'
+
+	// forObjects is the budget of an archive of objects, and of one of them.
+	static function forObjects(bytes Count) returns NameBudget
+		return NameBudget.times(bytes, factor: objectNameBytesPerFileByte)
+	end 'forObjects'
+
+	static function times(bytes Count, factor Count) returns NameBudget
+		return NameBudget{left: try bytes * factor otherwise panic("objects: a file too long to hold in memory"), spent: false}
+	end 'times'
+
+	function isSpent() returns bool
+		return spent
+	end 'isSpent'
 
 	// take takes a name, with the NUL that ends it, and is false where less is left than that.
 	function take(mutates self, name String) returns bool
 		let length = name.byteLength()
-		if length >= left then return false
+		if length >= left 'short'
+			spent = true
+			return false
+		end 'short'
 		left = left - length - 1
 		return true
 	end 'take'
@@ -321,6 +342,11 @@ let bitcodeMagic = 0xDEC04342 as Count
 let bitcodeWrapperMagic = 0x0B17C0DE as Count
 
 let bitcodeRefusal = "LLVM bitcode, an object for link-time optimisation"
+
+// What a member of COFF that is read by neither reader is said to be.
+let unreadFormRefusal = "an object of a form that is not read"
+
+let noObjectRefusal = "in no format of an object that is read"
 
 // readLibrary is what a library's file says of itself, by the format its first bytes show.
 export function readLibrary(file ByteArray) returns LibraryFile throws LibraryRefusal

@@ -41,32 +41,19 @@ let coffAlignmentInvalid = 0xF as Count
 
 let coffCommonAlignmentMost = 32 as Count
 
-// The classes of a symbol, beside the external one.
+// The classes of a symbol, beside the external ones.
 let coffClassStatic = 3 as Count
 
 let coffClassFunction = 101 as Count
 
 let coffClassFile = 103 as Count
 
-let coffClassWeakExternal = 105 as Count
-
-// The fields of the entries after a symbol: a section's definition, and a weak external's fallback.
+// The fields of the entry after a section's own symbol: its definition.
 let definitionNumberAt = 12 as Count
 
 let definitionSelectionAt = 14 as Count
 
 let definitionHighNumberAt = 16 as Count
-
-let weakSymbolAt = 0 as Count
-
-let weakSearchAt = 4 as Count
-
-// How a weak external is searched for, by number.
-let weakSearchNoLibrary = 1 as Count
-
-let weakSearchLibrary = 2 as Count
-
-let weakSearchAlias = 3 as Count
 
 // The selections of a COMDAT, by number.
 let selectNoDuplicates = 1 as Count
@@ -124,32 +111,47 @@ union ObjectRead
 	refused(why MemberRefusal)
 end 'ObjectRead'
 
-// readObjectMember reads a member of an archive by the form its first bytes show.
-function readObjectMember(file ByteArray, image target.FileSpan) returns ObjectRead throws target.FieldError
-	var names = NameBudget.forFile(image.length)
+// MemberForm is what a member of an archive is, as its first bytes show it.
+union MemberForm
+	// A member of an import library in the short form.
+	shortImport
+	object(header CoffHeader)
+	// A member that is no object whose symbols are read.
+	unread(why MemberRefusal)
+end 'MemberForm'
+
+function memberFormOf(file ByteArray, image target.FileSpan) returns MemberForm throws target.FieldError
 	if image.length >= magicBytes 'magic'
 		let magic = try littleWithin(file, span: image, at: 0, width: target.u32FieldBytes, what: "a member's magic number")
-		if magic == target.elfMagic then return ObjectRead.refused(MemberRefusal.otherFormat("an ELF object"))
-		if magic == target.mhMagic64 or otherMachoMagics.contains(magic) then return ObjectRead.refused(MemberRefusal.otherFormat("a Mach-O object"))
-		if magic == bitcodeMagic or magic == bitcodeWrapperMagic then return ObjectRead.refused(MemberRefusal.linkTimeCode(LinkTimeCompiler.llvm))
+		if magic == target.elfMagic then return MemberForm.unread(MemberRefusal.otherFormat("an ELF object"))
+		if magic == target.mhMagic64 or otherMachoMagics.contains(magic) then return MemberForm.unread(MemberRefusal.otherFormat("a Mach-O object"))
+		if magic == bitcodeMagic or magic == bitcodeWrapperMagic then return MemberForm.unread(MemberRefusal.linkTimeCode(LinkTimeCompiler.llvm))
 	end 'magic'
-	if not isCoffObject(file, image: image) then return ObjectRead.refused(MemberRefusal.otherFormat("in no format of an object that is read"))
+	match try coffFormOf(file, image: image) 'form'
+		shortImport then return MemberForm.shortImport
+		object(header) then return MemberForm.object(header.clone())
+		linkTimeObject then return MemberForm.unread(MemberRefusal.linkTimeCode(LinkTimeCompiler.msvc))
+		unknownForm then return MemberForm.unread(MemberRefusal.otherFormat(unreadFormRefusal))
+		notCoff then return MemberForm.unread(MemberRefusal.otherFormat(noObjectRefusal))
+	end 'form'
+end 'memberFormOf'
+
+// readObjectMember reads a member of an archive by the form its first bytes show.
+function readObjectMember(file ByteArray, image target.FileSpan) returns ObjectRead throws target.FieldError
+	var names = NameBudget.forObjects(image.length)
 	var header as CoffHeader
-	if isAnonymous(file, image: image) 'anonymous'
-		match try anonymousKindOf(file, image: image) 'kind'
-			importMember then return ObjectRead.refused(MemberRefusal.importMember((try shortImportOf(file, image: image, budget: names)).dll.clone()))
-			bigObject then header = try bigObjectHeaderOf(file, image: image)
-			linkTimeObject then return ObjectRead.refused(MemberRefusal.linkTimeCode(LinkTimeCompiler.msvc))
-			unknown then return ObjectRead.refused(MemberRefusal.otherFormat("an object of a form that is not read"))
-		end 'kind'
-	end 'anonymous' else 'plain'
-		header = try coffHeaderOf(file, at: image)
-	end 'plain'
-	if header.machine != target.peMachineX64 then return ObjectRead.refused(MemberRefusal.otherProcessor(coffProcessorOf(header.machine).name()))
+	match try memberFormOf(file, image: image) 'form'
+		shortImport then return ObjectRead.refused(MemberRefusal.importMember((try shortImportOf(file, image: image, budget: names)).dll.clone()))
+		object(found) then header = found.clone()
+		unread(why) then return ObjectRead.refused(why.clone())
+	end 'form'
+	// An object for no machine has its relocations read as x64's, as link.exe reads them in a link for x64.
+	if header.machine != target.peMachineX64 and header.machine != coffMachineUnknown then return ObjectRead.refused(MemberRefusal.otherProcessor(coffProcessorOf(header.machine).name()))
 	return try readCoffObject(file, image: image, header: header, names: names)
 end 'readObjectMember'
 
-// CoffParts is what of an object is gathered for its model, and the first reason to refuse it.
+// CoffParts is what of an object is gathered for its model, and the first reason to refuse it. A step that meets a reason
+// goes on, and `finished` alone makes a model, so no refused object becomes one.
 type CoffParts
 	var headers as CoffSections
 	var sections as ObjectSections
@@ -158,35 +160,69 @@ type CoffParts
 	var places as table.IntMap with SymbolIndex
 	var groups as ObjectGroups
 	var directives as Directives
+	var alignments as CommonAlignments
 	var refusal as Option with MemberRefusal
 
 	static function of(consumes headers CoffSections) returns CoffParts
-		return CoffParts{headers: headers, sections: ObjectSections.create(0), symbols: ObjectSymbols.create(0), places: table.IntMap.new(), groups: ObjectGroups.create(0), directives: Directives.create(0), refusal: Option.none}
+		return CoffParts{headers: headers, sections: ObjectSections.create(0), symbols: ObjectSymbols.create(0), places: table.IntMap.new(), groups: ObjectGroups.create(0), directives: Directives.create(0), alignments: CommonAlignments.create(0), refusal: Option.none}
 	end 'of'
+
+	function refuse(mutates self, consumes why MemberRefusal)
+		if not refusal.isSome() then refusal = Option.some(why)
+	end 'refuse'
+
+	function refused() returns bool
+		return refusal.isSome()
+	end 'refused'
+
+	function finished() returns ObjectRead
+		match refusal 'refusal'
+			some(why) then return ObjectRead.refused(why.clone())
+			none then return ObjectRead.read(ObjectFile.make(ast.TargetArch.x64, sections: sections.clone(), symbols: symbols.clone(), groups: groups.clone(), directives: directives.clone()))
+		end 'refusal'
+	end 'finished'
 end 'CoffParts'
 
 function readCoffObject(file ByteArray, image target.FileSpan, header CoffHeader, mutates names NameBudget) returns ObjectRead throws target.FieldError
 	var steps = StepBudget.forMember(image.length)
 	try steps.charge(header.sectionCount, at: image.start)
 	var parts = CoffParts.of(try coffSectionsOf(file, image: image, header: header))
-	try readSections(file, image: image, header: header, parts: parts, names: names, steps: steps)
-	if not parts.refusal.isSome() then try readSymbols(file, image: image, header: header, parts: parts, names: names, steps: steps)
-	if not parts.refusal.isSome() then try readRelocations(file, image: image, parts: parts, steps: steps)
-	if not parts.refusal.isSome() then try readDirectives(file, parts: parts)
-	match parts.refusal 'refusal'
-		some(why) then return ObjectRead.refused(why.clone())
-		none then return ObjectRead.read(ObjectFile.make(ast.TargetArch.x64, sections: parts.sections.clone(), symbols: parts.symbols.clone(), groups: parts.groups.clone(), directives: parts.directives.clone()))
-	end 'refusal'
+	try readParts(file, image: image, header: header, parts: parts, names: names, steps: steps) otherwise (fault) 'damaged'
+		// What was met first says why.
+		if not parts.refused() then throw fault
+	end 'damaged'
+	return parts.finished()
 end 'readCoffObject'
 
-function sectionKindOf(name String, characteristics Count) returns SectionKind
-	if name == ".drectve" then return SectionKind.directives
-	if name.startsWith(".debug") or (characteristics and (coffSectionRemove or coffSectionInfo)) != 0 then return SectionKind.discarded
-	if name == ".tls" or name.startsWith(".tls$") or name.startsWith(".CRT$XL") or name.startsWith(".CRT$XD") then return SectionKind.threadLocal
+function readParts(file ByteArray, image target.FileSpan, header CoffHeader, mutates parts CoffParts, mutates names NameBudget, mutates steps StepBudget) throws target.FieldError
+	try readSections(file, image: image, header: header, parts: parts, names: names, steps: steps)
+	try readSymbols(file, image: image, header: header, parts: parts, names: names, steps: steps)
+	try readRelocations(file, image: image, header: header, parts: parts, steps: steps)
+	bindUnwindRows(parts)
+	if not parentsEnd(parts.groups, sections: parts.headers.count()) then throw target.FieldError.impossible("associative sections that hang on each other", at: image.start)
+	try readDirectives(file, parts: parts)
+	applyCommonAlignments(parts)
+end 'readParts'
+
+// sectionGroupName is a section's name up to its first `$` or its second `.`, which says what the section is for: what
+// stands after orders or names its part of the group.
+function sectionGroupName(name String) returns String
+	let undollared = (try name.split("$").get(0) otherwise panic("objects: a split with no part")).clone()
+	let pieces = undollared.split(".")
+	if pieces.count() <= 2 then return undollared.clone()
+	return "{pieces.get(0)}.{pieces.get(1)}"
+end 'sectionGroupName'
+
+function sectionKindOf(name String, group String, characteristics Count) returns SectionKind
+	if group == ".drectve" then return SectionKind.directives
+	// Thread-local storage is refused whatever its flags say.
+	if group == ".tls" or name.startsWith(".CRT$XL") or name.startsWith(".CRT$XD") then return SectionKind.threadLocal
+	if group.startsWith(".debug") or (characteristics and (coffSectionRemove or coffSectionInfo)) != 0 then return SectionKind.discarded
 	if name.startsWith(".CRT$XI") then return SectionKind.statusInitializers
 	if name.startsWith(".CRT$XC") then return SectionKind.initializers
-	if name == ".pdata" or name.startsWith(".pdata$") then return SectionKind.unwindRows
-	if name == ".xdata" or name.startsWith(".xdata$") then return SectionKind.unwindData
+	if group == ".ctors" then return SectionKind.reversedInitializers
+	if group == ".pdata" then return SectionKind.unwindRows
+	if group == ".xdata" then return SectionKind.unwindData
 	if (characteristics and (coffSectionCode or coffSectionExecutes)) != 0 then return SectionKind.code
 	if (characteristics and coffSectionUninitialized) != 0 then return SectionKind.zero
 	if (characteristics and coffSectionWritable) != 0 then return SectionKind.data
@@ -194,12 +230,12 @@ function sectionKindOf(name String, characteristics Count) returns SectionKind
 end 'sectionKindOf'
 
 // sectionRefusalOf is why the object of a section is refused, none where the section is taken.
-function sectionRefusalOf(name String, kind SectionKind, characteristics Count) returns Option with MemberRefusal
-	if name == ".cormeta" then return Option.some(MemberRefusal.dotNet)
-	if name.startsWith(importSectionPrefix) then return Option.some(MemberRefusal.importTable)
+function sectionRefusalOf(name String, group String, kind SectionKind, characteristics Count) returns Option with MemberRefusal
+	if group == ".cormeta" then return Option.some(MemberRefusal.dotNet)
+	if group == ".idata" then return Option.some(MemberRefusal.importTable)
 	if name.startsWith(coffLinkTimePrefix) then return Option.some(MemberRefusal.linkTimeCode(LinkTimeCompiler.gcc))
 	// The tables of functions that run when the program ends.
-	if name.startsWith(".CRT$XP") or name.startsWith(".CRT$XT") then return Option.some(MemberRefusal.terminators(name.clone()))
+	if group == ".dtors" or name.startsWith(".CRT$XP") or name.startsWith(".CRT$XT") then return Option.some(MemberRefusal.terminators(name.clone()))
 	if kind == SectionKind.threadLocal then return Option.some(MemberRefusal.threadLocal(name.clone()))
 	if kind == SectionKind.code and (characteristics and coffSectionWritable) != 0 then return Option.some(MemberRefusal.writableCode(name.clone()))
 	return Option.none
@@ -213,18 +249,30 @@ function coffAlignmentOf(characteristics Count, at Count) returns Count throws t
 	return try 1 shl table.predecessor(power) otherwise panic("objects: an alignment past a word")
 end 'coffAlignmentOf'
 
+// sectionContents are the bytes of the file that hold a section, none for one that takes none. Directives are read whatever
+// their flags say, and a section of any other kind but zeros holds its bytes unless it is discarded.
+function sectionContents(file ByteArray, image target.FileSpan, section CoffSection, kind SectionKind, mutates steps StepBudget) returns Option with target.FileSpan throws target.FieldError
+	if (section.characteristics and coffSectionUninitialized) != 0 and kind != SectionKind.directives 'uninitialized'
+		if section.rawBytes > 0 and kind != SectionKind.zero and kind != SectionKind.discarded then throw target.FieldError.impossible("a section without the bytes that its kind takes", at: section.header.start)
+		return Option.none
+	end 'uninitialized'
+	if section.rawBytes > 0 and section.rawAt == 0 then throw target.FieldError.impossible("a section's bytes where its object's header stands", at: section.header.start)
+	try steps.charge(section.rawBytes, at: section.header.start)
+	return Option.some(try coffSectionBytes(file, image: image, section: section))
+end 'sectionContents'
+
 function readSections(file ByteArray, image target.FileSpan, header CoffHeader, mutates parts CoffParts, mutates names NameBudget, mutates steps StepBudget) throws target.FieldError
-	for section in parts.headers 'sections'
+	for i in 0 upto parts.headers.count() 'sections'
+		let section = table.itemAt(parts.headers, at: i).clone()
 		let name = try coffSectionName(file, image: image, header: header, section: section, budget: names)
-		let kind = sectionKindOf(name, characteristics: section.characteristics)
-		parts.refusal = sectionRefusalOf(name, kind: kind, characteristics: section.characteristics)
-		if parts.refusal.isSome() then return
+		let group = sectionGroupName(name)
+		let kind = sectionKindOf(name, group: group, characteristics: section.characteristics)
+		match sectionRefusalOf(name, group: group, kind: kind, characteristics: section.characteristics) 'refusal'
+			some(why) then parts.refuse(why.clone())
+			none then break
+		end 'refusal'
 		let alignment = try coffAlignmentOf(section.characteristics, at: section.header.start)
-		var contents = Option.none as Option with target.FileSpan
-		if (section.characteristics and coffSectionUninitialized) == 0 'held'
-			try steps.charge(section.rawBytes, at: section.header.start)
-			contents = Option.some(try coffSectionBytes(file, image: image, section: section))
-		end 'held'
+		let contents = try sectionContents(file, image: image, section: section, kind: kind, steps: steps)
 		parts.sections.push(ObjectSection.make(name.clone(), orderKey: name.clone(), kind: kind, alignment: alignment, size: section.rawBytes, contents: contents))
 	end 'sections'
 end 'readSections'
@@ -241,14 +289,6 @@ function modelled(record CoffSymbolRecord) returns bool
 	end 'home'
 end 'modelled'
 
-// ownEntry is the first of the entries after a symbol that are its own.
-function ownEntry(file ByteArray, image target.FileSpan, header CoffHeader, record CoffSymbolRecord) returns target.FileSpan throws target.FieldError
-	let what = "the entry after a symbol"
-	if record.own == 0 then throw target.FieldError.impossible(what, at: record.entry.start)
-	let after = try record.entry.finish() - image.start otherwise panic("objects: an entry before its member")
-	return try target.spanWithin(image, at: after, length: header.symbolBytes, what: what)
-end 'ownEntry'
-
 function readSymbols(file ByteArray, image target.FileSpan, header CoffHeader, mutates parts CoffParts, mutates names NameBudget, mutates steps StepBudget) throws target.FieldError
 	try steps.charge(header.symbolCount, at: image.start)
 	let records = try coffSymbolRecordsOf(file, image: image, header: header)
@@ -264,11 +304,12 @@ function readSymbols(file ByteArray, image target.FileSpan, header CoffHeader, m
 		let strings = try coffStringsOf(file, image: image, header: header)
 		for record in held 'symbols'
 			let name = try coffSymbolName(file, symbol: record.entry, strings: strings, budget: names)
+			var binding = SymbolBinding.undefined
 			match try bindingOf(file, image: image, header: header, record: record, name: name, parts: parts) 'binding'
-				bound(binding) then parts.symbols.push(ObjectSymbol.make(name, binding: binding.clone()))
-				refused(why) then parts.refusal = Option.some(why.clone())
+				bound(found) then binding = found.clone()
+				refused(why) then parts.refuse(why.clone())
 			end 'binding'
-			if parts.refusal.isSome() then return
+			parts.symbols.push(ObjectSymbol.make(name, binding: binding))
 		end 'symbols'
 	end 'named'
 	if not fallbacksEnd(parts.symbols) then throw target.FieldError.impossible("weak externals that fall back on each other", at: image.start)
@@ -323,27 +364,18 @@ function bindingOf(file ByteArray, image target.FileSpan, header CoffHeader, rec
 end 'bindingOf'
 
 function weakBinding(file ByteArray, image target.FileSpan, header CoffHeader, record CoffSymbolRecord, name String, parts CoffParts) returns Bound throws target.FieldError
-	let what = "a weak external"
-	match record.home 'home'
-		undefined then break
-		absolute or
-		debug or
-		section then throw target.FieldError.impossible(what, at: record.entry.start)
-	end 'home'
-	let entry = try ownEntry(file, image: image, header: header, record: record)
-	let tag = try littleWithin(file, span: entry, at: weakSymbolAt, width: target.u32FieldBytes, what: what)
-	let number = try littleWithin(file, span: entry, at: weakSearchAt, width: target.u32FieldBytes, what: what)
+	let weak = try coffWeakExternalOf(file, image: image, header: header, record: record)
 	var search as WeakSearch
-	if number == weakSearchNoLibrary 'no'
+	if weak.search == weakSearchNoLibrary 'no'
 		search = WeakSearch.noLibrary
-	end 'no' else if number == weakSearchLibrary 'library'
+	end 'no' else if weak.search == weakSearchLibrary 'library'
 		search = WeakSearch.library
-	end 'library' else if number == weakSearchAlias 'alias'
+	end 'library' else if weak.search == weakSearchAlias 'alias'
 		search = WeakSearch.alias
 	end 'alias' else 'other'
-		return Bound.refused(MemberRefusal.unknownWeakSearch(number, symbol: name.clone()))
+		return Bound.refused(MemberRefusal.unknownWeakSearch(weak.search, symbol: name.clone()))
 	end 'other'
-	let fallback = try parts.places.get(tag) otherwise throw target.FieldError.impossible("the fallback of a weak external", at: entry.start)
+	let fallback = try parts.places.get(weak.fallback) otherwise throw target.FieldError.impossible("the fallback of a weak external", at: weak.at)
 	return Bound.bound(SymbolBinding.weakExternal(Option.some(fallback), search: search))
 end 'weakBinding'
 
@@ -439,17 +471,15 @@ function readGroups(file ByteArray, image target.FileSpan, header CoffHeader, re
 		definitions.insert(number, value: try definitionOf(file, header: header, entry: entry, number: number))
 	end 'records'
 	for i in 0 upto parts.headers.count() 'sections'
-		let section = parts.headers.get(i)
+		let section = table.itemAt(parts.headers, at: i)
 		if (section.characteristics and coffSectionComdat) == 0 then continue 'sections'
 		var found as Count
 		if not definitions.find(table.successor(i), slot: found) then throw target.FieldError.impossible("a COMDAT section without its definition", at: section.header.start)
 		match try groupOf(definitions.valueAt(found).clone(), section: i, parts: parts) 'group'
 			grouped(group) then parts.groups.push(group.clone())
-			refused(why) then parts.refusal = Option.some(why.clone())
+			refused(why) then parts.refuse(why.clone())
 		end 'group'
-		if parts.refusal.isSome() then return
 	end 'sections'
-	if not parentsEnd(parts.groups, sections: parts.headers.count()) then throw target.FieldError.impossible("associative sections that hang on each other", at: image.start)
 end 'readGroups'
 
 union Grouped
@@ -476,12 +506,31 @@ function groupOf(definition Definition, section Count, parts CoffParts) returns 
 		any or
 		sameSize or
 		exactMatch or
-		largest then leader = try leaderOf(definition)
+		largest then leader = linkLeaderOf(definition, parts: parts)
 	end 'kind'
 	var sections = SectionIndices.create(0)
 	sections.push(section as SectionIndex)
 	return Grouped.grouped(ObjectGroup.make(selection, leader: leader, sections: sections))
 end 'groupOf'
+
+// linkLeaderOf is the symbol of a definition's group where the link sees its name: a local one names nothing outside its
+// object, so another object's symbol of its spelling is no copy of its group.
+function linkLeaderOf(definition Definition, parts CoffParts) returns Option with SymbolIndex
+	var place as SymbolIndex
+	match definition.leader 'leader'
+		some(found) then place = found
+		none then return Option.none
+	end 'leader'
+	let symbol = try parts.symbols.get(place as Count) otherwise panic("objects: a place without its symbol")
+	return match symbol.binding 'binding'
+		strong or
+		weak gives Option.some(place)
+		local or
+		weakExternal or
+		common or
+		undefined gives Option.none
+	end 'binding'
+end 'linkLeaderOf'
 
 function checkParent(parent Count, child Count, sections Count, at Count) throws target.FieldError
 	if parent >= sections or parent == child then throw target.FieldError.impossible("the parent of an associative section", at: at)
@@ -535,13 +584,6 @@ function selectionOf(definition Definition, parts CoffParts) returns Option with
 	return Option.some(Selection.associative(parent))
 end 'selectionOf'
 
-function leaderOf(definition Definition) returns Option with SymbolIndex throws target.FieldError
-	match definition.leader 'leader'
-		some(place) then return Option.some(place)
-		none then throw target.FieldError.impossible("a COMDAT section without the symbol it is chosen by", at: definition.at)
-	end 'leader'
-end 'leaderOf'
-
 // relocationTableOf is the entries of a section's relocations.
 function relocationTableOf(file ByteArray, image target.FileSpan, section CoffSection) returns target.FileSpan throws target.FieldError
 	let what = "a section's relocations"
@@ -557,30 +599,51 @@ function relocationTableOf(file ByteArray, image target.FileSpan, section CoffSe
 	return try target.tableWithin(image, at: at, count: count, entryBytes: coffRelocationBytes, what: what)
 end 'relocationTableOf'
 
-function readRelocations(file ByteArray, image target.FileSpan, mutates parts CoffParts, mutates steps StepBudget) throws target.FieldError
+// Sections may name one table of relocations, so the bytes of each table that is read are charged.
+function readRelocations(file ByteArray, image target.FileSpan, header CoffHeader, mutates parts CoffParts, mutates steps StepBudget) throws target.FieldError
 	for i in 0 upto parts.sections.count() 'sections'
-		var section = parts.sections.get(i).clone()
+		var section = table.itemAt(parts.sections, at: i).clone()
 		if section.kind == SectionKind.discarded or section.kind == SectionKind.directives then continue 'sections'
-		let header = try parts.headers.get(i) otherwise panic("objects: a section without its header")
-		let entries = try relocationTableOf(file, image: image, section: header)
+		let sectionHeader = table.itemAt(parts.headers, at: i).clone()
+		let entries = try relocationTableOf(file, image: image, section: sectionHeader)
 		let count = entries.length / coffRelocationBytes
 		if count == 0 then continue 'sections'
-		try steps.charge(count, at: header.header.start)
+		try steps.charge(entries.length, at: sectionHeader.header.start)
 		var relocations = Relocations.create(0)
 		for n in 0 upto count 'relocations'
 			let entry = try target.entryWithin(entries, index: n, entryBytes: coffRelocationBytes, what: "a relocation")
 			let relocationType = try littleWithin(file, span: entry, at: coffRelocationTypeAt, width: target.u16FieldBytes, what: "a relocation's type")
 			if relocationType == coffRelocationNone then continue 'relocations'
-			match try relocationOf(file, entry: entry, relocationType: relocationType, section: section, address: header.address, parts: parts) 'relocation'
+			match try relocationOf(file, entry: entry, relocationType: relocationType, section: section, address: sectionHeader.address, parts: parts) 'relocation'
 				placed(relocation) then relocations.push(relocation.clone())
-				refused(why) then parts.refusal = Option.some(why.clone())
+				refused(why) then parts.refuse(why.clone())
 			end 'relocation'
-			if parts.refusal.isSome() then return
 		end 'relocations'
+		try requireApart(relocations, at: sectionHeader.header.start)
 		section.relocations = relocations
-		parts.sections.set(i, value: section)
+		table.setItemAt(parts.sections, at: i, value: section)
 	end 'sections'
 end 'readRelocations'
+
+// RelocatedBytes are the fields that a section's relocations write, each as its start times relocationKeyScale plus its width.
+typealias RelocatedBytes = Array with Count
+
+let relocationKeyScale = 16 as Count
+
+// requireApart holds each byte of a section to one relocation, since two would each write it.
+function requireApart(relocations Relocations, at Count) throws target.FieldError
+	var fields = RelocatedBytes.create(0)
+	for relocation in relocations 'relocations'
+		fields.push(target.sum(target.product(relocation.at as Count, b: relocationKeyScale), b: relocation.kind.width() as Count))
+	end 'relocations'
+	fields.sort()
+	var reached = 0 as Count
+	for field in fields 'fields'
+		let start = field / relocationKeyScale
+		if start < reached then throw target.FieldError.impossible("two relocations of the same bytes", at: at)
+		reached = target.sum(start, b: field mod relocationKeyScale)
+	end 'fields'
+end 'requireApart'
 
 union Placed
 	placed(relocation Relocation)
@@ -625,3 +688,60 @@ function relocationOf(file ByteArray, entry target.FileSpan, relocationType Coun
 	let addend = ast.u64BitsToSigned(target.signExtended(field, bits: target.product(width as Count, b: target.bitsPerByte)))
 	return Placed.placed(Relocation.make(at as SectionOffset, symbol: symbol, kind: kind, addend: addend))
 end 'relocationOf'
+
+// bindUnwindRows makes each group of unwind rows that goes with no parent associative with the section of code that its rows
+// describe, which its relocations point at: GCC writes such a group for a function of C++ that the link may keep one copy of.
+function bindUnwindRows(mutates parts CoffParts)
+	for i in 0 upto parts.groups.count() 'groups'
+		var group = table.itemAt(parts.groups, at: i).clone()
+		if parentOf(group.selection).isSome() then continue 'groups'
+		let at = try group.sections.first() otherwise panic("objects: a group of no section")
+		let section = try parts.sections.get(at as Count) otherwise panic("objects: a group of a section without its model")
+		if section.kind != SectionKind.unwindRows then continue 'groups'
+		let described = describedCodeOf(section, parts: parts)
+		if not described.isSome() 'unbound'
+			parts.refuse(MemberRefusal.unboundUnwindRows(section.name.clone()))
+			continue 'groups'
+		end 'unbound'
+		group.selection = Selection.associative(described.unwrap())
+		group.leader = Option.none
+		table.setItemAt(parts.groups, at: i, value: group)
+	end 'groups'
+end 'bindUnwindRows'
+
+// sectionOf is the section that a symbol which the object defines stands in.
+function sectionOf(binding SymbolBinding) returns Option with SectionIndex
+	var place as SymbolPlace
+	match binding 'binding'
+		strong(at) then place = at.clone()
+		weak(at) then place = at.clone()
+		local(at) then place = at.clone()
+		weakExternal or
+		common or
+		undefined then return Option.none
+	end 'binding'
+	return match place 'place'
+		inSection(section, _) gives Option.some(section)
+		absolute gives Option.none
+	end 'place'
+end 'sectionOf'
+
+// describedCodeOf is the one section of code that a section's relocations point into, none where they point into none or
+// into several.
+function describedCodeOf(section ObjectSection, parts CoffParts) returns Option with SectionIndex
+	var isFound = false
+	var found = 0 as SectionIndex
+	for relocation in section.relocations 'relocations'
+		let symbol = try parts.symbols.get(relocation.symbol as Count) otherwise panic("objects: a relocation against no symbol")
+		let into = sectionOf(symbol.binding)
+		if not into.isSome() then continue 'relocations'
+		let pointed = into.unwrap()
+		let code = try parts.sections.get(pointed as Count) otherwise panic("objects: a symbol in a section without its model")
+		if code.kind != SectionKind.code then continue 'relocations'
+		if isFound and found != pointed then return Option.none
+		isFound = true
+		found = pointed
+	end 'relocations'
+	if not isFound then return Option.none
+	return Option.some(found)
+end 'describedCodeOf'

@@ -69,19 +69,18 @@ end 'GnuImportPart'
 
 typealias GnuImportParts = Array with GnuImportPart
 
-// coffMember adds what a COFF member gives: an object's names, or a part of an import library.
+// coffMember adds what a member that is neither ELF nor Mach-O gives: an object's names, or a part of an import library.
 function coffMember(file ByteArray, image target.FileSpan, mutates budget NameBudget, mutates set ImageSet, mutates parts GnuImportParts) returns MemberRead throws target.FieldError
 	var header as CoffHeader
-	if isAnonymous(file, image: image) 'anonymous'
-		match try anonymousKindOf(file, image: image) 'kind'
-			importMember then return try shortImportMember(file, image: image, budget: budget, set: set)
-			bigObject then header = try bigObjectHeaderOf(file, image: image)
-			linkTimeObject then return MemberRead.notALibrary("an object that MSVC compiled for link-time code generation (/GL)")
-			unknown then return MemberRead.notALibrary("an object of a form that is not read")
-		end 'kind'
-	end 'anonymous' else 'plain'
-		header = try coffHeaderOf(file, at: image)
-	end 'plain'
+	match try coffFormOf(file, image: image) 'form'
+		shortImport then return try shortImportMember(file, image: image, budget: budget, set: set)
+		object(found) then header = found.clone()
+		linkTimeObject then return MemberRead.notALibrary(MemberRefusal.linkTimeCode(LinkTimeCompiler.msvc).describe())
+		unknownForm then return MemberRead.notALibrary(MemberRefusal.otherFormat(unreadFormRefusal).describe())
+		notCoff then return MemberRead.notALibrary(MemberRefusal.otherFormat(noObjectRefusal).describe())
+	end 'form'
+	// An object for no machine holds no code of any: its names are aliases of what other members define.
+	if header.machine == coffMachineUnknown then return MemberRead.read
 	return try coffObject(file, image: image, header: header, budget: budget, set: set, parts: parts)
 end 'coffMember'
 
@@ -91,9 +90,9 @@ function coffObject(file ByteArray, image target.FileSpan, header CoffHeader, mu
 	var importName = Option.none as Option with target.FileSpan
 	var dllName = Option.none as Option with target.FileSpan
 	let sections = try coffSectionsOf(file, image: image, header: header)
+	let ofLinkTime = try isForLinkTime(file, image: image, header: header, sections: sections)
+	if ofLinkTime then return MemberRead.notALibrary(MemberRefusal.linkTimeCode(LinkTimeCompiler.gcc).describe())
 	for section in sections 'sections'
-		let ofLinkTime = try coffSectionNameStartsWith(file, image: image, header: header, section: section, prefix: coffLinkTimePrefix)
-		if ofLinkTime then return MemberRead.notALibrary("an object that GCC compiled for link-time optimisation")
 		if not try coffSectionNameStartsWith(file, image: image, header: header, section: section, prefix: importSectionPrefix) then continue 'sections'
 		imports = true
 		let ofDescriptor = try coffSectionNameStartsWith(file, image: image, header: header, section: section, prefix: descriptorSection)
@@ -109,7 +108,7 @@ function coffObject(file ByteArray, image target.FileSpan, header CoffHeader, mu
 		var defined = ast.StringList.create(0)
 		var undefined = ast.StringList.create(0)
 		for symbol in externals 'symbols'
-			if symbol.defined 'defined'
+			if symbol.definition.isSome() 'defined'
 				defined.push(symbol.name.clone())
 			end 'defined' else 'undefined'
 				undefined.push(symbol.name.clone())
@@ -131,6 +130,15 @@ function coffObject(file ByteArray, image target.FileSpan, header CoffHeader, mu
 	end 'names'
 	return MemberRead.read
 end 'coffObject'
+
+// isForLinkTime is whether an object holds what GCC compiles when it is to compile again at the link, in the place of code.
+function isForLinkTime(file ByteArray, image target.FileSpan, header CoffHeader, sections CoffSections) returns bool throws target.FieldError
+	for section in sections 'sections'
+		let ofLinkTime = try coffSectionNameStartsWith(file, image: image, header: header, section: section, prefix: coffLinkTimePrefix)
+		if ofLinkTime then return true
+	end 'sections'
+	return false
+end 'isForLinkTime'
 
 function executesAt(sections CoffSections, number Count) returns bool
 	let at = try number - 1 otherwise return false

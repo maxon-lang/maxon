@@ -117,8 +117,14 @@ function archiveExternals(file ByteArray) returns CoffSymbols throws target.Fiel
 	var budget = NameBudget.forFile(file.count())
 	var externals = CoffSymbols.create(0)
 	for member in try archiveMembersOf(file, image: target.wholeFile(file), budget: budget) 'members'
-		if not isCoffObject(file, image: member.span) then throw target.FieldError.impossible("a member that is no object", at: member.span.start)
-		let header = try coffHeaderOf(file, at: member.span)
+		var header as CoffHeader
+		match try coffFormOf(file, image: member.span) 'form'
+			object(found) then header = found.clone()
+			shortImport or
+			linkTimeObject or
+			unknownForm or
+			notCoff then throw target.FieldError.impossible("a member that is no object", at: member.span.start)
+		end 'form'
 		for symbol in try coffExternalsOf(file, image: member.span, header: header, budget: budget) 'symbols'
 			externals.push(symbol.clone())
 		end 'symbols'
@@ -139,7 +145,7 @@ function systemNamesText(dlls SystemDlls, support ByteArray) returns String thro
 		throw LibraryRefusal.damaged(fault)
 	end 'unreadable'
 	for symbol in externals 'supplied'
-		if symbol.defined then taken.insert(symbol.name.clone(), value: true)
+		if symbol.definition.isSome() then taken.insert(symbol.name.clone(), value: true)
 	end 'supplied'
 	var lines = ast.StringList.create(0)
 	for dll in listed 'parts'

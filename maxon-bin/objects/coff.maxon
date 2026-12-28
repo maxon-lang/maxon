@@ -85,6 +85,22 @@ let bigObjectSectionDebug = 0xFFFFFFFE as Count
 
 let coffClassExternal = 2 as Count
 
+let coffClassWeakExternal = 105 as Count
+
+// The fields of the entry after a weak external, and how one is searched for, by number.
+let weakSymbolAt = 0 as Count
+
+let weakSearchAt = 4 as Count
+
+let weakSearchNoLibrary = 1 as Count
+
+let weakSearchLibrary = 2 as Count
+
+let weakSearchAlias = 3 as Count
+
+// The string table starts with its own size, so no name stands before the end of that field.
+let coffStringsSizeBytes = 4 as Count
+
 // The base-64 digits of a long section name: the upper case letters from 0, then these.
 let base64Lower = 26 as Count
 
@@ -107,6 +123,9 @@ let coffMachineIa64 = 0x200 as Count
 let coffMachineArm64Ec = 0xA641 as Count
 
 let coffMachineArm64X = 0xA64E as Count
+
+// IMAGE_FILE_MACHINE_UNKNOWN: an object that is for every machine, as the weak aliases of MSVC's libraries are.
+let coffMachineUnknown = 0 as Count
 
 // The machines by which an object file, which has no magic number, is known.
 let coffObjectMachines = [coffMachineX86, target.peMachineX64, target.peMachineArm64, coffMachineThumb, coffMachineArm, coffMachineArm64Ec, coffMachineArm64X, coffMachineIa64]
@@ -165,37 +184,46 @@ function bigObjectHeaderOf(file ByteArray, image target.FileSpan) returns CoffHe
 	return CoffHeader.make(machine, optionalBytes: 0, sectionsAt: bigObjectHeaderBytes, sectionCount: sectionCount, symbolsAt: symbolsAt, symbolCount: symbolCount, symbolBytes: bigObjectSymbolBytes, characteristics: 0)
 end 'bigObjectHeaderOf'
 
-// AnonymousKind is what a file that starts as the anonymous header does is.
-enum AnonymousKind
-	importMember
-	bigObject
-	linkTimeObject
-	unknown
-end 'AnonymousKind'
-
 function isAnonymous(file ByteArray, image target.FileSpan) returns bool
 	if image.length < anonymousHeaderBytes then return false
 	let mark = try littleWithin(file, span: image, at: 0, width: target.u32FieldBytes, what: "the anonymous header") otherwise panic("objects: a header its image was measured to hold")
 	return mark == anonymousMark
 end 'isAnonymous'
 
-function anonymousKindOf(file ByteArray, image target.FileSpan) returns AnonymousKind throws target.FieldError
+// CoffForm is what the first bytes of a file show of COFF, the forms behind the anonymous header among them.
+union CoffForm
+	// A member of an import library in the short form.
+	shortImport
+	object(header CoffHeader)
+	// An object that MSVC compiled for link-time code generation (/GL).
+	linkTimeObject
+	unknownForm
+	notCoff
+end 'CoffForm'
+
+// coffFormOf is the one reading of those first bytes, which every reader of a COFF file asks.
+function coffFormOf(file ByteArray, image target.FileSpan) returns CoffForm throws target.FieldError
+	if not isCoffObject(file, image: image) then return CoffForm.notCoff
+	if not isAnonymous(file, image: image) then return CoffForm.object(try coffHeaderOf(file, at: image))
 	let what = "the anonymous header"
-	if (try littleWithin(file, span: image, at: anonymousVersionAt, width: target.u16FieldBytes, what: what)) == 0 then return AnonymousKind.importMember
+	if (try littleWithin(file, span: image, at: anonymousVersionAt, width: target.u16FieldBytes, what: what)) == 0 then return CoffForm.shortImport
 	let identifier = try target.spanWithin(image, at: anonymousClassAt, length: classIdentifierBytes, what: "the class identifier of an object")
 	let low = try littleWithin(file, span: identifier, at: 0, width: target.u64FieldBytes, what: what)
 	let high = try littleWithin(file, span: identifier, at: 8, width: target.u64FieldBytes, what: what)
-	if low == bigObjectClassLow and high == bigObjectClassHigh then return AnonymousKind.bigObject
-	if low == linkTimeClassLow and high == linkTimeClassHigh then return AnonymousKind.linkTimeObject
-	return AnonymousKind.unknown
-end 'anonymousKindOf'
+	if low == bigObjectClassLow and high == bigObjectClassHigh then return CoffForm.object(try bigObjectHeaderOf(file, image: image))
+	if low == linkTimeClassLow and high == linkTimeClassHigh then return CoffForm.linkTimeObject
+	return CoffForm.unknownForm
+end 'coffFormOf'
 
-// isCoffObject is whether a span starts as an object file of a machine that is known, or as one of the anonymous forms.
+// isCoffObject is whether a span starts as an object file of a machine that is known, or as one of the anonymous forms. A
+// file that says it is for no machine is known by holding sections or symbols, since a file of zeros says the same.
 function isCoffObject(file ByteArray, image target.FileSpan) returns bool
 	if isAnonymous(file, image: image) then return true
 	if image.length < coffHeaderBytes then return false
 	let header = try coffHeaderOf(file, at: image) otherwise return false
-	return coffObjectMachines.contains(header.machine) and header.sectionsAt == coffHeaderBytes
+	if header.sectionsAt != coffHeaderBytes then return false
+	if header.machine == coffMachineUnknown then return header.sectionCount > 0 or header.symbolCount > 0
+	return coffObjectMachines.contains(header.machine)
 end 'isCoffObject'
 
 // CoffSection is a section's header: where its name is, the address it is loaded at with the bytes it then takes, the bytes
@@ -246,7 +274,7 @@ function coffStringsOf(file ByteArray, image target.FileSpan, header CoffHeader)
 	let what = "the string table"
 	let symbols = try target.tableWithin(image, at: header.symbolsAt, count: header.symbolCount, entryBytes: header.symbolBytes, what: "the symbol table")
 	let after = try target.pastOffset(header.symbolsAt, bytes: symbols.length, what: what)
-	let sizeField = try target.spanWithin(image, at: after, length: 4, what: what)
+	let sizeField = try target.spanWithin(image, at: after, length: coffStringsSizeBytes, what: what)
 	let size = try littleWithin(file, span: sizeField, at: 0, width: target.u32FieldBytes, what: what)
 	return try target.spanWithin(image, at: after, length: size, what: what)
 end 'coffStringsOf'
@@ -289,7 +317,7 @@ end 'coffSectionNameField'
 function coffSectionNameStartsWith(file ByteArray, image target.FileSpan, header CoffHeader, section CoffSection, prefix String) returns bool throws target.FieldError
 	let field = try coffSectionNameField(file, section: section)
 	match try coffLongNameAt(field, at: section.header.start) 'long'
-		some(offset) then return startsAt(file, span: try coffStringsOf(file, image: image, header: header), at: offset, prefix: prefix)
+		some(offset) then return try coffStringStartsWith(file, strings: try coffStringsOf(file, image: image, header: header), at: offset, prefix: prefix)
 		none then return field.startsWith(prefix)
 	end 'long'
 end 'coffSectionNameStartsWith'
@@ -298,7 +326,7 @@ end 'coffSectionNameStartsWith'
 function coffSectionName(file ByteArray, image target.FileSpan, header CoffHeader, section CoffSection, mutates budget NameBudget) returns String throws target.FieldError
 	let field = try coffSectionNameField(file, section: section)
 	match try coffLongNameAt(field, at: section.header.start) 'long'
-		some(offset) then return try stringTableName(file, strings: try coffStringsOf(file, image: image, header: header), at: offset, budget: budget)
+		some(offset) then return try coffStringAt(file, strings: try coffStringsOf(file, image: image, header: header), at: offset, budget: budget)
 		none then try budget.charge(field, at: section.header.start)
 	end 'long'
 	return field
@@ -360,55 +388,141 @@ function coffSymbolRecordsOf(file ByteArray, image target.FileSpan, header CoffH
 	return records
 end 'coffSymbolRecordsOf'
 
-// coffDefines is whether a symbol in this home with this value is defined: one in no section with a value is a common one.
-function coffDefines(home CoffSymbolHome, value Count) returns bool
-	return match home 'home'
-		undefined gives value != 0
-		absolute or
-		section gives true
-		debug gives false
-	end 'home'
-end 'coffDefines'
+// ownEntry is the first of the entries after a symbol that are its own.
+function ownEntry(file ByteArray, image target.FileSpan, header CoffHeader, record CoffSymbolRecord) returns target.FileSpan throws target.FieldError
+	let what = "the entry after a symbol"
+	if record.own == 0 then throw target.FieldError.impossible(what, at: record.entry.start)
+	let after = try record.entry.finish() - image.start otherwise panic("objects: an entry before its member")
+	return try target.spanWithin(image, at: after, length: header.symbolBytes, what: what)
+end 'ownEntry'
 
-// CoffSymbol is an external symbol of an object: its name, its home and whether the object defines it.
+// CoffWeakExternal is what the entry after a weak external says: the symbol it falls back to, by its place in the table, and
+// the number of how it is searched for, with where the entry stands.
+type CoffWeakExternal
+	var fallback as Count
+	var search as Count
+	var at as Count
+
+	static function make(fallback Count, search Count, at Count) returns CoffWeakExternal
+		return CoffWeakExternal{fallback: fallback, search: search, at: at}
+	end 'make'
+end 'CoffWeakExternal'
+
+function coffWeakExternalOf(file ByteArray, image target.FileSpan, header CoffHeader, record CoffSymbolRecord) returns CoffWeakExternal throws target.FieldError
+	let what = "a weak external"
+	match record.home 'home'
+		undefined then break
+		absolute or
+		debug or
+		section then throw target.FieldError.impossible(what, at: record.entry.start)
+	end 'home'
+	let entry = try ownEntry(file, image: image, header: header, record: record)
+	let fallback = try littleWithin(file, span: entry, at: weakSymbolAt, width: target.u32FieldBytes, what: what)
+	let search = try littleWithin(file, span: entry, at: weakSearchAt, width: target.u32FieldBytes, what: what)
+	return CoffWeakExternal.make(fallback, search: search, at: entry.start)
+end 'coffWeakExternalOf'
+
+// homeAt is the home of the symbol at a place of the table, whose records stand in the order of their places.
+function homeAt(records CoffSymbolRecords, place Count, at Count) returns CoffSymbolHome throws target.FieldError
+	var low = 0 as Count
+	var high = records.count()
+	while low < high 'halves'
+		let middle = target.sum(low, b: high) / 2
+		let record = try records.get(middle) otherwise panic("objects: a record past the last")
+		if record.index == place then return record.home.clone()
+		if record.index < place 'after'
+			low = table.successor(middle)
+		end 'after' else 'before'
+			high = middle
+		end 'before'
+	end 'halves'
+	throw target.FieldError.impossible("the fallback of a weak external", at: at)
+end 'homeAt'
+
+// DefinitionRank orders the definitions that objects give one name, the least first. A link that has several members to
+// take for a name takes one of the highest rank: that is the member that lib.exe names in its symbol map.
+enum DefinitionRank
+	weakAlias
+	common
+	definite
+end 'DefinitionRank'
+
+// CoffSymbol is a name of an object that the link sees: an external symbol, or a weak external that is a name of its fallback,
+// with the home of what it names, and the rank of the object's definition where it defines it.
 type CoffSymbol
 	var name as String
 	var home as CoffSymbolHome
-	var defined as bool
+	var definition as Option with DefinitionRank
 
-	static function make(consumes name String, consumes home CoffSymbolHome, defined bool) returns CoffSymbol
-		return CoffSymbol{name: name, home: home, defined: defined}
+	static function make(consumes name String, consumes home CoffSymbolHome, consumes definition Option with DefinitionRank) returns CoffSymbol
+		return CoffSymbol{name: name, home: home, definition: definition}
 	end 'make'
 end 'CoffSymbol'
 
 typealias CoffSymbols = Array with CoffSymbol
 
-// coffExternalsOf are the external symbols of an object, whose names are taken from the budget.
+// coffExternalsOf are the names of an object that the link sees, whose names are taken from the budget: the one walk that
+// says what an object defines.
 function coffExternalsOf(file ByteArray, image target.FileSpan, header CoffHeader, mutates budget NameBudget) returns CoffSymbols throws target.FieldError
 	var externals = CoffSymbols.create(0)
 	let records = try coffSymbolRecordsOf(file, image: image, header: header)
 	if records.isEmpty() then return externals
 	let strings = try coffStringsOf(file, image: image, header: header)
 	for record in records 'records'
-		if record.class != coffClassExternal then continue 'records'
-		match record.home 'home'
-			debug then continue 'records'
-			undefined or
-			absolute or
-			section then break
-		end 'home'
+		var home = record.home.clone()
+		var definition = Option.some(DefinitionRank.definite)
+		if record.class == coffClassExternal 'external'
+			match record.home 'home'
+				debug then continue 'records'
+				// A symbol in no section is a common one where it has a value, and is not defined where it has none.
+				undefined then definition = Option.none if record.value == 0 else Option.some(DefinitionRank.common)
+				absolute or
+				section then break
+			end 'home'
+		end 'external' else if record.class == coffClassWeakExternal 'weak'
+			let weak = try coffWeakExternalOf(file, image: image, header: header, record: record)
+			if weak.search != weakSearchAlias then continue 'records'
+			home = try homeAt(records, place: weak.fallback, at: weak.at)
+			definition = Option.some(DefinitionRank.weakAlias)
+		end 'weak' else 'other'
+			continue 'records'
+		end 'other'
 		let name = try coffSymbolName(file, symbol: record.entry, strings: strings, budget: budget)
-		externals.push(CoffSymbol.make(name, home: record.home.clone(), defined: coffDefines(record.home, value: record.value)))
+		externals.push(CoffSymbol.make(name, home: home, definition: definition))
 	end 'records'
 	return externals
 end 'coffExternalsOf'
 
+function coffStringStartsWith(file ByteArray, strings target.FileSpan, at Count, prefix String) returns bool throws target.FieldError
+	try requirePastSize(strings, at: at)
+	return startsAt(file, span: strings, at: at, prefix: prefix)
+end 'coffStringStartsWith'
+
+function requirePastSize(strings target.FileSpan, at Count) throws target.FieldError
+	if at < coffStringsSizeBytes then throw target.FieldError.impossible("a name inside the size of the string table", at: strings.start)
+end 'requirePastSize'
+
+// coffStringAt is the name at an offset into the string table.
+function coffStringAt(file ByteArray, strings target.FileSpan, at Count, mutates budget NameBudget) returns String throws target.FieldError
+	try requirePastSize(strings, at: at)
+	return try stringTableName(file, strings: strings, at: at, budget: budget)
+end 'coffStringAt'
+
 // coffSymbolName is a symbol's name: in its field, or where the field starts with four zero bytes at an offset into the string
-// table.
+// table. A name that the link sees is not empty.
 function coffSymbolName(file ByteArray, symbol target.FileSpan, strings target.FileSpan, mutates budget NameBudget) returns String throws target.FieldError
 	let what = "a symbol's name"
-	if (try littleWithin(file, span: symbol, at: 0, width: target.u32FieldBytes, what: what)) == 0 then return try stringTableName(file, strings: strings, at: try littleWithin(file, span: symbol, at: 4, width: target.u32FieldBytes, what: what), budget: budget)
-	let name = try fixedText(file, field: try target.spanWithin(symbol, at: 0, length: coffSectionNameBytes, what: what))
-	try budget.charge(name, at: symbol.start)
+	var name as String
+	if (try littleWithin(file, span: symbol, at: 0, width: target.u32FieldBytes, what: what)) == 0 'long'
+		name = try coffStringAt(file, strings: strings, at: try littleWithin(file, span: symbol, at: 4, width: target.u32FieldBytes, what: what), budget: budget)
+	end 'long' else 'short'
+		name = try fixedText(file, field: try target.spanWithin(symbol, at: 0, length: coffSectionNameBytes, what: what))
+		try budget.charge(name, at: symbol.start)
+	end 'short'
+	if name.byteLength() == 0 'empty'
+		let classAt = bigObjectSymbolClassAt if symbol.length == bigObjectSymbolBytes else coffSymbolClassAt
+		let class = try littleWithin(file, span: symbol, at: classAt, width: target.u8FieldBytes, what: what)
+		if class == coffClassExternal or class == coffClassWeakExternal then throw target.FieldError.impossible("an empty name that the link sees", at: symbol.start)
+	end 'empty'
 	return name
 end 'coffSymbolName'
