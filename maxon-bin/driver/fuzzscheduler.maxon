@@ -42,6 +42,16 @@ type JudgedTally
 	end 'text'
 end 'JudgedTally'
 
+// RunLength is how many steps the run of a seed took.
+type RunLength
+	var seed as Count
+	var steps as Count
+
+	static function make(seed Count, steps Count) returns RunLength
+		return RunLength{seed: seed, steps: steps}
+	end 'make'
+end 'RunLength'
+
 // HarnessTally is what the runs of one harness came to.
 type HarnessTally
 	var runs as Count
@@ -49,6 +59,12 @@ type HarnessTally
 	var gaps as Count
 	var totalSteps as Count
 	var largestSteps as Count
+	// longestPassed is the longest of the runs that passed, baselineRan and baselinePassed how many seeds of the baseline
+	// (baselineSeeds) ran and passed, and baselineSteps the most steps one that passed took.
+	var longestPassed as Option with RunLength
+	var baselineRan as Count
+	var baselinePassed as Count
+	var baselineSteps as Count
 	var totalNanos as Count
 	var probes as model.ProbeTally
 	var stops as model.StopTally
@@ -58,12 +74,12 @@ type HarnessTally
 	var forcedMoves as Count
 
 	static function new() returns HarnessTally
-		return HarnessTally{runs: 0, failures: 0, gaps: 0, totalSteps: 0, largestSteps: 0, totalNanos: 0, probes: model.ProbeTally.none(), stops: model.StopTally.none(), holds: model.HoldTally.none(), checks: JudgedTally.none(), moves: 0, forcedMoves: 0}
+		return HarnessTally{runs: 0, failures: 0, gaps: 0, totalSteps: 0, largestSteps: 0, longestPassed: Option.none, baselineRan: 0, baselinePassed: 0, baselineSteps: 0, totalNanos: 0, probes: model.ProbeTally.none(), stops: model.StopTally.none(), holds: model.HoldTally.none(), checks: JudgedTally.none(), moves: 0, forcedMoves: 0}
 	end 'new'
 
-	// add counts a run that took steps steps and nanos nanoseconds, whose probes came to probed, whose stop oracle came to stopped,
-	// whose holds came to held and which told of the checks made, and in which a stack moved moved times, forced of them to one of the same size, a gap apart from a failure.
-	function add(mutates self, kind ModelVerdictKind, steps Count, nanos Count, probed model.ProbeTally, stopped model.StopTally, held model.HoldTally, made ast.StringList, moved Count, forced Count)
+	// add counts the run of seed, which took steps steps and nanos nanoseconds, whose probes came to probed, whose stop oracle
+	// came to stopped, whose holds came to held and which told of the checks made, and in which a stack moved moved times, forced of them to one of the same size, a gap apart from a failure.
+	function add(mutates self, kind ModelVerdictKind, seed Count, steps Count, nanos Count, probed model.ProbeTally, stopped model.StopTally, held model.HoldTally, made ast.StringList, moved Count, forced Count)
 		probes.add(probed)
 		stops.add(stopped)
 		holds.add(held)
@@ -71,15 +87,48 @@ type HarnessTally
 		moves = target.sum(moves, b: moved)
 		forcedMoves = target.sum(forcedMoves, b: forced)
 		runs = table.successor(runs)
+		if seed < baselineSeeds then baselineRan = table.successor(baselineRan)
 		totalSteps = try totalSteps + steps otherwise panic("fuzz: more steps than a word counts")
 		if steps > largestSteps then largestSteps = steps
 		totalNanos = try totalNanos + nanos otherwise panic("fuzz: more nanoseconds than a word counts")
 		match kind 'kind'
-			passed then return
+			passed then self.measure(seed, steps: steps)
 			gapped then gaps = table.successor(gaps)
 			failed then failures = table.successor(failures)
 		end 'kind'
 	end 'add'
+
+	// measure holds the length of a run that passed against those of the others.
+	function measure(mutates self, seed Count, steps Count)
+		if seed < baselineSeeds 'baseline'
+			baselinePassed = table.successor(baselinePassed)
+			if steps > baselineSteps then baselineSteps = steps
+		end 'baseline'
+		if not longestPassed.isSome() or steps > longestPassed.clone().unwrap().steps then longestPassed = Option.some(RunLength.make(seed, steps: steps))
+	end 'measure'
+
+	// outgrown is why the harness name, of a lane of seeds seeds, fails because a run that passed took more than half of the steps
+	// that a run of it may take: the steps of its line are stale, or its runs have grown toward a false livelock. It names the
+	// figure to write where every seed of the baseline passed here, and the command that measures it where not every one ran. A
+	// run that did not pass keeps its own verdict and says nothing of the line, and a lane of one seed replays a run and judges no
+	// line.
+	function outgrown(name String, directive ModelHarness, seeds Count) returns Option with String
+		if seeds == 1 or not longestPassed.isSome() then return Option.none
+		let longest = longestPassed.clone().unwrap()
+		if longest.steps <= directive.halfLimit() then return Option.none
+		let stated = match directive.largestSteps 'line'
+			some(steps) gives "its line says `steps {steps}`"
+			none gives "its line says no `steps`"
+		end 'line'
+		let grown = "seed {longest.seed} took {longest.steps} steps, past half of the {directive.stepLimit()} that a run may take ({stated})"
+		let lastOfBaseline = baselineSeeds - 1
+		if baselineRan < baselineSeeds then return Option.some("{grown}; write in its line the most steps of a run over the seeds 0 to {lastOfBaseline}, the `largest` that `maxon {commandline.fuzzCommandName} {commandline.fuzzSchedulerFlag} {commandline.fuzzHarnessFlag}{name} {commandline.fuzzSeedFlag}0 {commandline.fuzzCountFlag}{baselineSeeds}` prints")
+		if baselinePassed < baselineRan then return Option.some("{grown}; {baselineRan - baselinePassed} of the seeds 0 to {lastOfBaseline} did not pass, so this run gives no figure for the line: see to those seeds first, and measure again")
+		var written = directive.clone()
+		written.largestSteps = Option.some(baselineSteps)
+		if longest.steps > written.halfLimit() then return Option.some("{grown}; the most over the seeds 0 to {lastOfBaseline} is {baselineSteps}, and a line that says so does not hold this run: make the harness's runs vary less")
+		return Option.some("{grown}; write `steps {baselineSteps}`, the most over the seeds 0 to {lastOfBaseline}")
+	end 'outgrown'
 
 	function failed() returns bool
 		return failures > 0 or gaps > 0
@@ -428,7 +477,8 @@ function searchedSeeds(mutates harnesses SchedulerHarnesses, options FuzzOptions
 		var tallied = 0 as Count
 		for mutates harness in harnesses 'tallies'
 			for (i, run) in runs.enumerated() 'own'
-				if table.itemAt(drawn, at: i as Count) == tallied and not harness.unsearched.isSome() then harness.tally.add(run.kind, steps: run.steps, nanos: run.nanos, probed: run.probes, stopped: run.stops, held: run.holds, made: run.checks, moved: run.moves, forced: run.forcedMoves)
+				let seed = try first + (i as Count) otherwise panic("fuzz: the seeds pass the largest number")
+				if table.itemAt(drawn, at: i as Count) == tallied and not harness.unsearched.isSome() then harness.tally.add(run.kind, seed: seed, steps: run.steps, nanos: run.nanos, probed: run.probes, stopped: run.stops, held: run.holds, made: run.checks, moved: run.moves, forced: run.forcedMoves)
 			end 'own'
 			tallied = table.successor(tallied)
 		end 'tallies'
@@ -447,11 +497,15 @@ end 'judgedNothing'
 // SchedulerHarness.unsearched).
 let unjudgedMark = ": failure: "
 
-// printedUnjudged prints why the harness name fails though no run of it did, and is true.
-function printedUnjudged(name String, why String) returns bool
-	print("{name}{unjudgedMark}{why}\n")
+// outgrownMark stands between the name of a harness whose runs have outgrown the steps of its line and why
+// (HarnessTally.outgrown). No run is red of it, so what reads the reds of a lane passes over it (LaneReds).
+let outgrownMark = ": outgrown: "
+
+// printedHarnessFailure prints why the harness name fails though no run of it did, after mark, and is true.
+function printedHarnessFailure(name String, mark String, why String) returns bool
+	print("{name}{mark}{why}\n")
 	return true
-end 'printedUnjudged'
+end 'printedHarnessFailure'
 
 // laneHarnesses are the harnesses of the checkout that the compiler is of, or none, said, where the lane cannot take them.
 function laneHarnesses(options FuzzOptions) returns Option with SchedulerHarnesses
@@ -461,11 +515,26 @@ function laneHarnesses(options FuzzOptions) returns Option with SchedulerHarness
 		return Option.none
 	end 'untested'
 	match consumes foundHarnesses(tests.unwrap()) 'found'
-		found(read) then return Option.some(read)
+		found(read) then return askedHarnesses(read, asked: options.harness)
 		refused(reason) then _ = printedRefusal(reason, code: fuzzFailedExitCode)
 	end 'found'
 	return Option.none
 end 'laneHarnesses'
+
+// askedHarnesses are the harnesses that a lane runs: all of them, or, where one is asked for by its name, that one alone, so that
+// every seed runs it, whatever its share of a whole set is. None, said, where no harness has the name.
+function askedHarnesses(consumes harnesses SchedulerHarnesses, asked Option with String) returns Option with SchedulerHarnesses
+	if not asked.isSome() then return Option.some(harnesses)
+	let name = asked.clone().unwrap()
+	for harness in harnesses 'harnesses'
+		if harness.name != name then continue 'harnesses'
+		var alone = harness.clone()
+		alone.directive.share = Option.none
+		return Option.some([alone] as SchedulerHarnesses)
+	end 'harnesses'
+	_ = printedRefusal("fuzz: no harness is named `{name}`: name one by its place below {project.testsDirName}/{project.runtimeDirName} without {sourceExtension}", code: fuzzFailedExitCode)
+	return Option.none
+end 'askedHarnesses'
 
 // schedulerLane is a worker of the lane (supervisedLane), which records in options.record: it runs the one seed that the record names, or
 // every seed.
@@ -496,7 +565,7 @@ function ranAlone(options FuzzOptions, record LaneRecord, seed Count) returns Ex
 end 'ranAlone'
 
 // searchedLane runs each seed on the harness it draws, under the search of the seed, and prints each harness's counts. It fails
-// when any run is a failure or a gap, or lists a race, or a harness is not searched, and with fuzzFailedExitCode where the harnesses cannot be found or one cannot be run at all.
+// when any run is a failure or a gap, or lists a race, or a harness is not searched or fails as a whole, and with fuzzFailedExitCode where the harnesses cannot be found or one cannot be run at all.
 function searchedLane(options FuzzOptions, record LaneRecord) returns ExitCode
 	let found = laneHarnesses(options)
 	if not found.isSome() then return fuzzFailedExitCode
@@ -513,7 +582,7 @@ function searchedLane(options FuzzOptions, record LaneRecord) returns ExitCode
 	var forcedMoves = 0 as Count
 	for harness in harnesses 'harnesses'
 		if harness.unsearched.isSome() 'unsearched'
-			failed = printedUnjudged(harness.name, why: harness.unsearched.clone().unwrap())
+			failed = printedHarnessFailure(harness.name, mark: unjudgedMark, why: harness.unsearched.clone().unwrap())
 			continue 'harnesses'
 		end 'unsearched'
 		probes.add(harness.tally.probes)
@@ -524,9 +593,13 @@ function searchedLane(options FuzzOptions, record LaneRecord) returns ExitCode
 		print("{harness.tally.summary(harness.name, directive: harness.directive)}\n")
 		if harness.tally.failed() then failed = true
 		match harness.tally.unjudged(harness.directive) 'unjudged'
-			some(why) then failed = printedUnjudged(harness.name, why: why)
+			some(why) then failed = printedHarnessFailure(harness.name, mark: unjudgedMark, why: why)
 			none then break
 		end 'unjudged'
+		match harness.tally.outgrown(harness.name, directive: harness.directive, seeds: options.count) 'outgrown'
+			some(why) then failed = printedHarnessFailure(harness.name, mark: outgrownMark, why: why)
+			none then break
+		end 'outgrown'
 	end 'harnesses'
 	print("every harness: {probes.text()}; {stops.text()}; {model.movesText(moves, forced: forcedMoves)}{holds.text()}\n")
 	if options.listsRaces then print("{listed.races.count()} races listed\n")

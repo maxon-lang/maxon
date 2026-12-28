@@ -206,10 +206,15 @@ type LaneReds
 		return LaneReds{red: red, passedOver: 0, texts: ast.StringList.create(0), lines: ast.StringList.create(0)}
 	end 'make'
 
-	// take reads the output of the next red batch, up to the seed that says what the batch is.
+	// take reads the output of the next red batch, up to the seed that says what the batch is. A harness whose runs have outgrown
+	// the steps of its line is no red of a fault's, which may make runs longer: a batch that fails for that alone is unfound.
 	function take(mutates self, output String) returns BatchRed
 		var named = false
 		for line in output.split("\n") 'lines'
+			if line.contains(outgrownMark) 'grown'
+				named = true
+				continue 'lines'
+			end 'grown'
 			let ofSeed = line.startsWith("seed ")
 			if not ofSeed and not line.contains(unjudgedMark) then continue 'lines'
 			named = true
@@ -413,6 +418,14 @@ test 'a row is found by the first seed with its text, past the reds of other tex
 		gapped or
 		unfound then panic("modelplants: a failed batch with no seed is taken for one with")
 	end 'unnamed'
+	var grown = LaneReds.make("steps")
+	match consumes grown.take("model/a: 32 runs, 0 failures\nmodel/a{outgrownMark}seed 3 took 9 steps") 'grown'
+		unfound then break
+		found or
+		gapped or
+		unnamed then panic("modelplants: a harness that has outgrown its steps is taken for a red of the fault, or for no harness")
+	end 'grown'
+	if grown.passedOver != 0 then panic("modelplants: a harness that has outgrown its steps is counted as a red")
 end 'a row is found by the first seed with its text, past the reds of other texts, whose first lines are kept, and by no gap'
 
 test 'a figure of the layout in a new line is the sum in bytes of its constants of the ABI table'
