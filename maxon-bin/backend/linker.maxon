@@ -22,6 +22,7 @@ enum LinkTargetKind
 	linkImportWords
 	linkForeignRoleStubs
 	linkLateFunctions
+	linkForeignPartTables
 end 'LinkTargetKind'
 
 // LinkTarget is where a symbol is defined: a section of code or a piece of data of a unit, and its offset in the unit, the
@@ -468,7 +469,8 @@ function reaches(links LinkUnitList, symbols SymbolIds, defined LinkTargetList, 
 		linkForeignFunctions or
 		linkImportWords or
 		linkForeignRoleStubs or
-		linkLateFunctions gives false
+		linkLateFunctions or
+		linkForeignPartTables gives false
 	end 'kind'
 end 'reaches'
 
@@ -562,7 +564,10 @@ end 'LinkUnits'
 // link is the executable of the units for the system, with the code reachable from the entry symbol, and the scheduler
 // only when the program needs it (choice). With mapsSymbols it also gives the map of the code's symbols (see
 // symbolMapText), with describesLines the lines of its code (describeLines), and with describes its parts (describeParts).
-function link(consumes laid LinkUnits, entry String, choice SchedulerChoice, platform ast.Target, stamp ImageStamp, mutates shares table.Shares, mapsSymbols bool, describesLines bool, describes bool, countsCopies bool) returns Linked
+// Each of foreignParts is placed in the image (placeParts), which only a PE takes.
+function link(consumes laid LinkUnits, entry String, choice SchedulerChoice, platform ast.Target, stamp ImageStamp, mutates shares table.Shares, mapsSymbols bool, describesLines bool, describes bool, countsCopies bool, consumes foreignParts ForeignParts = ForeignParts.create(0)) returns Linked
+	// The language refuses a static library on every target (E3931), so only a test makes a part.
+	if foreignParts.count() > 0 and ast.imageFormatOf(platform.system) != ast.ImageFormat.pe then panic("link: a part of a static library in an image for {platform.name()}, which is no PE")
 	var units = laid
 	var copies = InstanceCopies.make(countsCopies)
 	var links = LinkUnitList.create(0)
@@ -571,7 +576,7 @@ function link(consumes laid LinkUnits, entry String, choice SchedulerChoice, pla
 	end 'units'
 	// Ids count from 1, so that 0 is no definition, and end with the map of the code, the table of wait names, the
 	// code's start and end, the record of the trace facts, the table of foreign functions, the words of the imports, the table of a
-	// foreign worker's stubs and that of the late functions.
+	// foreign worker's stubs, that of the late functions and the tables of the parts.
 	var next = 1 as Count
 	for i in 0 upto links.count() 'ids'
 		links.get(i).firstID = next
@@ -586,8 +591,9 @@ function link(consumes laid LinkUnits, entry String, choice SchedulerChoice, pla
 	let importWords = table.successor(foreignFunctions)
 	let foreignRoleStubs = table.successor(importWords)
 	let lateFunctions = table.successor(foreignRoleStubs)
+	let partTables = table.successor(lateFunctions)
 	var symbols = SymbolIds.new()
-	var defined = LinkTargetList.filled(table.successor(lateFunctions), value: LinkTarget.make(LinkTargetKind.linkUndefined, unit: 0, part: 0, offset: 0))
+	var defined = LinkTargetList.filled(table.successor(partTables), value: LinkTarget.make(LinkTargetKind.linkUndefined, unit: 0, part: 0, offset: 0))
 	for i in 0 upto links.count() 'define'
 		defineSymbols(links, units: units, index: i, symbols: symbols, defined: defined, copies: copies)
 	end 'define'
@@ -606,6 +612,7 @@ function link(consumes laid LinkUnits, entry String, choice SchedulerChoice, pla
 	if ast.imageFormatOf(platform.system) == ast.ImageFormat.machO 'late'
 		defineMade(symbols, defined: defined, id: lateFunctions, kind: LinkTargetKind.linkLateFunctions, rt: ir.Rt.rtLateFunctions)
 	end 'late'
+	if foreignParts.count() > 0 then defineMade(symbols, defined: defined, id: partTables, kind: LinkTargetKind.linkForeignPartTables, rt: ir.Rt.rtForeignPartTables)
 	let start = codeTarget(symbols, defined: defined, symbol: entry)
 	let settled = substitute(defined, symbols: symbols, substitutes: choice.settled)
 	let saved = substitute(defined, symbols: symbols, substitutes: choice.substitutes)
@@ -706,10 +713,21 @@ function link(consumes laid LinkUnits, entry String, choice SchedulerChoice, pla
 	let roleWanted = namedByLiveCode(links, id: foreignRoleStubs)
 	let roleAt = target.alignUp(constSize, alignment: linkDataAlignment)
 	if roleWanted then constSize = try roleAt + WorkerImport.allCases.count() * wordBytes otherwise panic("link: data past memory")
+	let partsAt = target.alignUp(constSize, alignment: linkDataAlignment)
+	var partRooms = SectionRooms.create(0)
+	if foreignParts.count() > 0 'libraries'
+		let shapes = shapesOf(foreignParts)
+		let past = firstPartPast(shapes, most: objects.partMostBytes)
+		if past.isSome() then return Linked.refusingPart(RefusedPart.make(table.itemAt(foreignParts, at: past.unwrap()).owner.clone(), why: objects.PartRefusal.tooLarge), copies: copies, format: ast.imageFormatOf(platform.system))
+		partRooms = roomsOf(shapes)
+		constSize = try partsAt + partTablesBytes(foreignParts) otherwise panic("link: data past memory")
+	end 'libraries'
 	let live = livePointers(links, units: units, defined: defined)
 	let positions = dataPositions(links, live: live)
 	let trampoline = liveCodeOffset(links, symbols: symbols, defined: defined, symbol: ir.rtSymbol(ir.Rt.rtSigreturn))
-	var image = buildImage(platform, layout: ImageLayout.make(sizes.code, constSize: constSize, dataSize: dataSize, entryOffset: codeOffset(links, t: start), relocated: positions.clone(), signalTrampoline: trampoline, frames: slotFrames(links, symbols: symbols, defined: defined, platform: platform, codeBytes: sizes.code)), imports: imports.names, stamp: stamp)
+	var imageLayout = ImageLayout.make(sizes.code, constSize: constSize, dataSize: dataSize, entryOffset: codeOffset(links, t: start), relocated: positions.clone(), signalTrampoline: trampoline, frames: slotFrames(links, symbols: symbols, defined: defined, platform: platform, codeBytes: sizes.code))
+	imageLayout.partRooms = partRooms.clone()
+	var image = buildImage(platform, layout: imageLayout, imports: imports.names, stamp: stamp)
 	var code = ByteArray.create(sizes.code, zeroed: false)
 	var parts = ImageParts.make(ByteArray.create(constSize), data: ByteArray.create(dataSize))
 	requireAsyncPreemptRoom(links, units: units, symbols: symbols, defined: defined)
@@ -718,7 +736,7 @@ function link(consumes laid LinkUnits, entry String, choice SchedulerChoice, pla
 	requireThreadEndReach(links, units: units, symbols: symbols, defined: defined)
 	// The words of a stack depth are what a wipe reaches down to, under calls that have all come back.
 	var depths = StackDepths.of(links, kind: StackDepthKind.returningChains)
-	let places = TablePlaces.make(tableAt, waitsAt: waitsAt, factsAt: factsAt, foreignAt: foreignAt, roleAt: roleAt, lateAt: lateAt, codeSize: sizes.code)
+	let places = TablePlaces.make(tableAt, waitsAt: waitsAt, factsAt: factsAt, foreignAt: foreignAt, roleAt: roleAt, lateAt: lateAt, partsAt: partsAt, codeSize: sizes.code)
 	for i in 0 upto links.count() 'copy'
 		copyAndPatch(code, parts: parts, links: links, unit: i, u: units.at(i), defined: defined, image: image, imports: imports, places: places, arch: platform.arch, depths: depths, units: units, symbols: symbols)
 	end 'copy'
@@ -740,6 +758,10 @@ function link(consumes laid LinkUnits, entry String, choice SchedulerChoice, pla
 	var lines = CodeLines.none()
 	if describesLines then lines = describeLines(links, units: units, code: code, buildId: buildId, image: image, symbols: symbols, defined: defined, target: platform, shares: shares)
 	stampBuildIds(parts.data, links: links, symbols: symbols, defined: defined, buildId: buildId)
+	if foreignParts.count() > 0 'placed'
+		let refusedPart = placeParts(image, parts: foreignParts, rooms: partRooms, constants: parts.constants, tablesAt: partsAt)
+		if refusedPart.isSome() then return Linked.refusingPart(refusedPart.unwrap(), copies: copies, format: ast.imageFormatOf(platform.system))
+	end 'placed'
 	placeCode(image, at: 0, bytes: code)
 	placeConstants(image, bytes: parts.constants)
 	placeData(image, at: 0, bytes: parts.data)
@@ -1082,7 +1104,8 @@ function markSection(mutates links LinkUnitList, units LinkUnits, symbols Symbol
 			linkCodeStart or
 			linkCodeEnd or
 			linkImportWords or
-			linkLateFunctions then continue 'symbols'
+			linkLateFunctions or
+			linkForeignPartTables then continue 'symbols'
 		end 'kind'
 	end 'symbols'
 end 'markSection'
@@ -1124,7 +1147,8 @@ function reachPiece(mutates links LinkUnitList, units LinkUnits, symbols SymbolI
 			linkForeignFunctions or
 			linkImportWords or
 			linkForeignRoleStubs or
-			linkLateFunctions then panic("link: a word of data holds the address of {u.data.codePointerAt(i).symbol}, which is not code")
+			linkLateFunctions or
+			linkForeignPartTables then panic("link: a word of data holds the address of {u.data.codePointerAt(i).symbol}, which is not code")
 		end 'kind'
 	end 'words'
 end 'reachPiece'
@@ -1672,10 +1696,11 @@ type TablePlaces
 	var foreignAt as Count
 	var roleAt as Count
 	var lateAt as Count
+	var partsAt as Count
 	var codeSize as Count
 
-	static function make(tableAt Count, waitsAt Count, factsAt Count, foreignAt Count, roleAt Count, lateAt Count, codeSize Count) returns TablePlaces
-		return TablePlaces{tableAt: tableAt, waitsAt: waitsAt, factsAt: factsAt, foreignAt: foreignAt, roleAt: roleAt, lateAt: lateAt, codeSize: codeSize}
+	static function make(tableAt Count, waitsAt Count, factsAt Count, foreignAt Count, roleAt Count, lateAt Count, partsAt Count, codeSize Count) returns TablePlaces
+		return TablePlaces{tableAt: tableAt, waitsAt: waitsAt, factsAt: factsAt, foreignAt: foreignAt, roleAt: roleAt, lateAt: lateAt, partsAt: partsAt, codeSize: codeSize}
 	end 'make'
 end 'TablePlaces'
 
@@ -1694,6 +1719,7 @@ function targetRva(links LinkUnitList, t LinkTarget, image Image, places TablePl
 		linkImportWords gives image.iatRva
 		linkForeignRoleStubs gives target.sum(image.constRva, b: places.roleAt)
 		linkLateFunctions gives target.sum(image.dataRva, b: places.lateAt)
+		linkForeignPartTables gives target.sum(image.constRva, b: places.partsAt)
 	end 'kind'
 end 'targetRva'
 
@@ -1712,7 +1738,8 @@ function isLiveTarget(links LinkUnitList, t LinkTarget) returns bool
 		linkForeignFunctions or
 		linkImportWords or
 		linkForeignRoleStubs or
-		linkLateFunctions gives true
+		linkLateFunctions or
+		linkForeignPartTables gives true
 	end 'kind'
 end 'isLiveTarget'
 

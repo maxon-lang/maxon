@@ -61,16 +61,18 @@ function linkedImagesOf(names StringArray, sources StringArray, platform ast.Tar
 	return linked
 end 'linkedImagesOf'
 
-function linkedImage(made TestDirectory, shared SharedRuntime, platform ast.Target, name String, source String) returns LinkedImage
-	let exe = stagedExecutable(made.path, name: name, target: platform)
+function linkedImage(made TestDirectory, shared SharedRuntime, platform ast.Target, name String, source String, consumes parts backend.ForeignParts = backend.ForeignParts.create(0)) returns LinkedImage
+	return imageRead(linkedExecutable(made, shared: shared, platform: platform, name: name, source: source, parts: parts), name: name)
+end 'linkedImage'
+
+// linkedExecutable builds the program of source, linked with parts, and gives the executable's path.
+function linkedExecutable(made TestDirectory, shared SharedRuntime, platform ast.Target, name String, source String, consumes parts backend.ForeignParts = backend.ForeignParts.create(0)) returns String
 	var options = testOptions(shared.blankOptions())
 	options.target = platform.clone()
 	options.emitMap = true
-	var errs = diag.ErrorList.create(0)
-	_ = compileOn(shared, source: ProgramSource.held("{name}{sourceExtension}", text: source.clone()), output: exe, options: options, errs: errs)
-	if errs.count() > 0 then panic("foreign images: {name} does not compile: {joinErrors(errs)}")
-	return imageRead(exe, name: name)
-end 'linkedImage'
+	options.foreignParts = Option.some(parts)
+	return builtOn(shared, made: made, source: source, of: name, options: options)
+end 'linkedExecutable'
 
 // runtimeTestImage is linkedImage of a test of the runtime, which may open a foreign library on a target that has no foreign type.
 function runtimeTestImage(made TestDirectory, platform ast.Target, name String, source String) returns LinkedImage
@@ -422,16 +424,28 @@ let peSectionNameBytes = 8 as Count
 
 let machoImageSegments = 4 as Count
 
-// peSectionsOf are the names of a PE image's sections, and requires its exception directory to be empty.
-function peSectionsOf(bytes ByteArray, of String) returns String
-	let signature = target.readLittle(bytes, at: peHeaderOffsetAt, width: 4)
-	let coff = target.sum(signature, b: target.peSignatureSize)
+// peOptionalHeader is where a PE image's optional header starts.
+function peOptionalHeader(bytes ByteArray) returns Count
+	return target.sum(target.readLittle(bytes, at: peHeaderOffsetAt, width: 4), b: target.peOptionalHeaderAt)
+end 'peOptionalHeader'
+
+// PeSectionHeader is where the header of a section of a PE image starts, and the section's name.
+type PeSectionHeader
+	export var name as String
+	export var at as Count
+
+	static function make(consumes name String, at Count) returns PeSectionHeader
+		return PeSectionHeader{name: name, at: at}
+	end 'make'
+end 'PeSectionHeader'
+
+typealias PeSectionHeaders = Array with PeSectionHeader
+
+function peSectionHeaders(bytes ByteArray, of String) returns PeSectionHeaders
+	let coff = target.sum(target.readLittle(bytes, at: peHeaderOffsetAt, width: 4), b: target.peSignatureSize)
 	let count = target.readLittle(bytes, at: target.sum(coff, b: peSectionCountAt), width: 2)
-	let optional = target.sum(signature, b: target.peOptionalHeaderAt)
-	let exception = target.sum(optional, b: target.sum(peDirectoriesAt, b: target.product(peExceptionDirectory, b: peDirectoryBytes)))
-	if target.readLittle(bytes, at: exception, width: 8) != 0 then panic("foreign images: {of} has an exception table")
-	let table = target.sum(optional, b: target.readLittle(bytes, at: target.sum(coff, b: peOptionalSizeAt), width: 2))
-	var names = StringArray.create(0)
+	let table = target.sum(peOptionalHeader(bytes), b: target.readLittle(bytes, at: target.sum(coff, b: peOptionalSizeAt), width: 2))
+	var headers = PeSectionHeaders.create(0)
 	for i in 0 upto count 'sections'
 		let header = target.sum(table, b: target.product(i, b: target.peSectionHeaderSize))
 		var name = ByteArray.create(0)
@@ -440,7 +454,18 @@ function peSectionsOf(bytes ByteArray, of String) returns String
 			if b == 0 then break 'bytes'
 			name.push(b)
 		end 'bytes'
-		names.push(String.from(name))
+		headers.push(PeSectionHeader.make(String.from(name), at: header))
+	end 'sections'
+	return headers
+end 'peSectionHeaders'
+
+// peSectionsOf are the names of a PE image's sections, and requires its exception directory to be empty.
+function peSectionsOf(bytes ByteArray, of String) returns String
+	let exception = target.sum(peOptionalHeader(bytes), b: target.sum(peDirectoriesAt, b: target.product(peExceptionDirectory, b: peDirectoryBytes)))
+	if target.readLittle(bytes, at: exception, width: 8) != 0 then panic("foreign images: {of} has an exception table")
+	var names = StringArray.create(0)
+	for header in peSectionHeaders(bytes, of: of) 'sections'
+		names.push(header.name.clone())
 	end 'sections'
 	return names.joined(separator: " ")
 end 'peSectionsOf'

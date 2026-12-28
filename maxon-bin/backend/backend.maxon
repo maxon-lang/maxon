@@ -31,11 +31,11 @@ export function linkProgram(mutates p ast.Project, consumes modules UnitList, re
 	if p.coverage then panic("backend: a coverage build is linked by compileProgram, which names the file of its counts")
 	if p.switches.profilesHeap then panic("backend: a build given --heap-profile is linked by compileProgram, which names its .mxheap file")
 	var shares = table.Shares.make(options.forcedSharing)
-	return linkStamped(p, modules: modules, ready: ready, entry: entry, options: options, stamp: ImageStamp.unnamed(), coverage: Option.none, heapProfile: Option.none, shares: shares, mapsSymbols: mapsSymbols, describes: describes)
+	return linkStamped(p, modules: modules, ready: ready, entry: entry, options: options, stamp: ImageStamp.unnamed(), coverage: Option.none, heapProfile: Option.none, shares: shares, mapsSymbols: mapsSymbols, describes: describes, foreignParts: ForeignParts.create(0))
 end 'linkProgram'
 
 // linkStamped is linkProgram of an image stamped with stamp, which lays out coverage's .mxcov image when there is one.
-function linkStamped(mutates p ast.Project, consumes modules UnitList, ready frozen with UnitList, entry ast.FuncID, options RuntimeOptions, stamp ImageStamp, consumes coverage Option with CoverageImage, consumes heapProfile Option with String, mutates shares table.Shares, mapsSymbols bool, describes bool) returns Linked
+function linkStamped(mutates p ast.Project, consumes modules UnitList, ready frozen with UnitList, entry ast.FuncID, options RuntimeOptions, stamp ImageStamp, consumes coverage Option with CoverageImage, consumes heapProfile Option with String, mutates shares table.Shares, mapsSymbols bool, describes bool, consumes foreignParts ForeignParts) returns Linked
 	var ms = ast.lendProject(p)
 	let symbol = ast.funcLinkNameIn(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, fid: entry)
 	var stub = UnitList.create(0)
@@ -61,7 +61,7 @@ function linkStamped(mutates p ast.Project, consumes modules UnitList, ready fro
 		_ = emitForeignSlots(slots, platform: p.targetReadBy(unrecorded))
 		units.add([slots] as UnitList)
 	end 'foreign'
-	var linked = link(units, entry: ir.rtSymbol(ir.Rt.rtEntry), choice: schedulerChoice(options.honoursHashEnvironment, countsBoundsTests: options.countsBoundsTests, covers: covers, forModel: options.forModel, keepsEntryChecks: options.keepsEntryChecks), platform: p.targetReadBy(unrecorded), stamp: stamp, shares: shares, mapsSymbols: mapsSymbols, describesLines: p.keepsSpans, describes: describes, countsCopies: options.countsInstanceCopies)
+	var linked = link(units, entry: ir.rtSymbol(ir.Rt.rtEntry), choice: schedulerChoice(options.honoursHashEnvironment, countsBoundsTests: options.countsBoundsTests, covers: covers, forModel: options.forModel, keepsEntryChecks: options.keepsEntryChecks), platform: p.targetReadBy(unrecorded), stamp: stamp, shares: shares, mapsSymbols: mapsSymbols, describesLines: p.keepsSpans, describes: describes, countsCopies: options.countsInstanceCopies, foreignParts: foreignParts)
 	linked.countsAllocations = options.countAllocations
 	return linked
 end 'linkStamped'
@@ -71,7 +71,7 @@ end 'linkStamped'
 // (sidecarBytes). It places nothing: it gives what the link found of it, whether it runs the scheduler, and the files to place
 // (place), and none where a source the debug info reads again is not as it was (ShellSources). An executable of tests starts
 // in the __maxon_test_main of its staged tree (driver/testrun.maxon).
-export function compileProgram(mutates p ast.Project, consumes modules UnitList, ready frozen with UnitList, entry ast.FuncID, options RuntimeOptions, delivery ast.Delivery, version project.CountList) returns LinkFacts
+export function compileProgram(mutates p ast.Project, consumes modules UnitList, ready frozen with UnitList, entry ast.FuncID, options RuntimeOptions, delivery ast.Delivery, version project.CountList, consumes foreignParts ForeignParts) returns LinkFacts
 	// Read before the link, so that a source changed since it was read leaves nothing linked.
 	var shells = ShellSources.none()
 	if delivery.sidecar.isSome() 'described'
@@ -85,8 +85,9 @@ export function compileProgram(mutates p ast.Project, consumes modules UnitList,
 	var heapProfile = Option.none as Option with String
 	if p.switches.profilesHeap then heapProfile = Option.some(mxdbg.mxheapPathOf(project.absolutePath(delivery.executable)))
 	var shares = table.Shares.make(options.forcedSharing)
-	var linked = linkStamped(p, modules: modules, ready: ready, entry: entry, options: options, stamp: ImageStamp.of(delivery.executable, version: version), coverage: coverage, heapProfile: heapProfile, shares: shares, mapsSymbols: delivery.symbolMap.isSome(), describes: false)
+	var linked = linkStamped(p, modules: modules, ready: ready, entry: entry, options: options, stamp: ImageStamp.of(delivery.executable, version: version), coverage: coverage, heapProfile: heapProfile, shares: shares, mapsSymbols: delivery.symbolMap.isSome(), describes: false, foreignParts: foreignParts)
 	if linked.refused.count() > 0 then return LinkFacts.refusing(exchange(linked.refused, value: ast.StringList.create(0)), copies: exchange(linked.copies, value: InstanceCopies.make(false)))
+	if linked.refusedPart.isSome() then return LinkFacts.refusingPart(linked.refusedPart.clone().unwrap(), copies: exchange(linked.copies, value: InstanceCopies.make(false)))
 	stampBuildId(linked.image.file)
 	var sidecar = Option.none as Option with ByteArray
 	if delivery.sidecar.isSome() then sidecar = Option.some(sidecarBytes(p, modules: options.parsedModules, shells: shells, lines: exchange(linked.lines, value: CodeLines.none()), shares: shares))
@@ -135,18 +136,26 @@ export type LinkFacts
 	export var changedSources as ast.StringList
 	// shares counts the runs of the link's work that were split.
 	export var shares as table.Shares
+	// refusedPart is the part that the link could not place (Linked.refusedPart): no file is made then.
+	export var refusedPart as Option with RefusedPart
 
 	export static function make(consumes buildId ByteArray, codeBytes Count, scheduled bool, startsHostProcess bool, consumes copies InstanceCopies, consumes pending Option with PendingDelivery, consumes shares table.Shares) returns LinkFacts
-		return LinkFacts{buildId: buildId, codeBytes: codeBytes, scheduled: scheduled, startsHostProcess: startsHostProcess, copies: copies, pending: pending, refused: ast.StringList.create(0), changedSources: ast.StringList.create(0), shares: shares}
+		return LinkFacts{buildId: buildId, codeBytes: codeBytes, scheduled: scheduled, startsHostProcess: startsHostProcess, copies: copies, pending: pending, refused: ast.StringList.create(0), changedSources: ast.StringList.create(0), shares: shares, refusedPart: Option.none}
 	end 'make'
 
 	export static function none() returns LinkFacts
-		return LinkFacts{buildId: ByteArray.create(0), codeBytes: 0, scheduled: false, startsHostProcess: false, copies: InstanceCopies.make(false), pending: Option.none, refused: ast.StringList.create(0), changedSources: ast.StringList.create(0), shares: table.Shares.make(Option.none)}
+		return LinkFacts{buildId: ByteArray.create(0), codeBytes: 0, scheduled: false, startsHostProcess: false, copies: InstanceCopies.make(false), pending: Option.none, refused: ast.StringList.create(0), changedSources: ast.StringList.create(0), shares: table.Shares.make(Option.none), refusedPart: Option.none}
 	end 'none'
 
 	export static function refusing(consumes refused ast.StringList, consumes copies InstanceCopies) returns LinkFacts
-		return LinkFacts{buildId: ByteArray.create(0), codeBytes: 0, scheduled: false, startsHostProcess: false, copies: copies, pending: Option.none, refused: refused, changedSources: ast.StringList.create(0), shares: table.Shares.make(Option.none)}
+		return LinkFacts{buildId: ByteArray.create(0), codeBytes: 0, scheduled: false, startsHostProcess: false, copies: copies, pending: Option.none, refused: refused, changedSources: ast.StringList.create(0), shares: table.Shares.make(Option.none), refusedPart: Option.none}
 	end 'refusing'
+
+	static function refusingPart(consumes refused RefusedPart, consumes copies InstanceCopies) returns LinkFacts
+		var facts = LinkFacts.refusing(ast.StringList.create(0), copies: copies)
+		facts.refusedPart = Option.some(refused)
+		return facts
+	end 'refusingPart'
 
 	static function stale(consumes paths ast.StringList) returns LinkFacts
 		var facts = LinkFacts.none()

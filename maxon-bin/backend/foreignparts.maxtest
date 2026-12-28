@@ -1,0 +1,49 @@
+// Where the four sections of the parts put each part's piece, over sizes written by hand.
+
+// dataPart is a part with data alone, of which the file holds held bytes of size.
+function dataPart(held Count, size Count) returns SegmentSizes
+	var sizes = SegmentSizes.create(0)
+	for segment in objects.PartSegment.allCases 'segments'
+		if segment == objects.PartSegment.data 'data'
+			sizes.push(objects.SegmentSize.make(held, size: size))
+			continue 'segments'
+		end 'data'
+		sizes.push(objects.SegmentSize.make(0, size: 0))
+	end 'segments'
+	return sizes
+end 'dataPart'
+
+function fourParts() returns PartShapes
+	var shapes = PartShapes.create(0)
+	shapes.push(dataPart(10, size: 9000))
+	shapes.push(dataPart(100, size: 100))
+	shapes.push(dataPart(0, size: 0))
+	shapes.push(dataPart(5000, size: 5000))
+	return shapes
+end 'fourParts'
+
+function placesText(places table.Places) returns String
+	var parts = StringArray.create(0)
+	for place in places 'places'
+		parts.push("{place}")
+	end 'places'
+	return parts.joined(separator: " ")
+end 'placesText'
+
+test 'each part has its own pages of a section, the longest run of zeros last, so that the file holds none of it'
+	let room = sectionRoom(fourParts(), segment: objects.PartSegment.data)
+	Expect.equal(placesText(room.starts), expected: "12288 0 0 4096")
+	Expect.equal(room.size, expected: 21288 as Count)
+	Expect.equal(room.held, expected: 12298 as Count)
+	let none = sectionRoom(fourParts(), segment: objects.PartSegment.code)
+	Expect.equal(placesText(none.starts), expected: "0 0 0 0")
+	Expect.equal(none.size, expected: 0 as Count)
+	Expect.equal(none.held, expected: 0 as Count)
+end 'each part has its own pages of a section, the longest run of zeros last, so that the file holds none of it'
+
+test 'the first part whose pages take the parts together past the most that they may take is named'
+	Expect.isFalse(firstPartPast(fourParts(), most: 24576).isSome(), message: "six pages hold the four")
+	Expect.isTrue(firstPartPast(fourParts(), most: 24575).holds(3))
+	Expect.isTrue(firstPartPast(fourParts(), most: 12288).holds(1))
+	Expect.isTrue(firstPartPast(fourParts(), most: 100).holds(0))
+end 'the first part whose pages take the parts together past the most that they may take is named'

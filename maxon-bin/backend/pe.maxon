@@ -98,16 +98,48 @@ let peHintSize = 2 as Count
 
 let peEmptyDataSize = 8 as Count
 
+// What a section of a part says it holds, IMAGE_SCN_CNT_CODE or IMAGE_SCN_CNT_INITIALIZED_DATA, with no protection: the loader
+// maps it with no access, and the worker of its type opens its part.
+let peCodeContent = 0x20 as Count
+
+let peDataContent = 0x40 as Count
+
+// Section is a section header: the memory the section takes, and how much of it the file holds.
 type Section
 	var name as String
 	var size as Count
+	var held as Count
 	var rva as Count
 	var flags as Count
 
 	static function make(consumes name String, size Count, rva Count, flags Count) returns Section
-		return Section{name: name, size: size, rva: rva, flags: flags}
+		return Section{name: name, size: size, held: size, rva: rva, flags: flags}
 	end 'make'
+
+	// partial is a section whose memory past what the file holds is zeros.
+	static function partial(consumes name String, size Count, held Count, rva Count, flags Count) returns Section
+		return Section{name: name, size: size, held: held, rva: rva, flags: flags}
+	end 'partial'
 end 'Section'
+
+// partSection is the section of the parts' pieces of a segment, at rva, which takes room. One that no part has a byte of still
+// stands, so that the sections of a segment have the same numbers in every image with parts.
+function partSection(segment objects.PartSegment, room SectionRoom, rva Count) returns Section
+	let name = match segment 'name'
+		code gives ".ctext"
+		constants gives ".crdata"
+		relocatedConstants gives ".crelro"
+		data gives ".cdata"
+	end 'name'
+	let content = match segment 'content'
+		code gives peCodeContent
+		constants or
+		relocatedConstants or
+		data gives peDataContent
+	end 'content'
+	if room.size == 0 then return Section.make(name, size: peEmptyDataSize, rva: rva, flags: content)
+	return Section.partial(name, size: room.size, held: room.held, rva: rva, flags: content)
+end 'partSection'
 
 type ImportTable
 	var bytes as ByteArray
@@ -164,8 +196,8 @@ function pushSectionHeader(mutates w ByteArray, s Section, fileOffset Count)
 	w.append(nameBytes)
 	target.pushU32(w, v: s.size)
 	target.pushU32(w, v: s.rva)
-	target.pushU32(w, v: target.alignUp(s.size, alignment: peFileAlignment))
-	target.pushU32(w, v: fileOffset)
+	target.pushU32(w, v: target.alignUp(s.held, alignment: peFileAlignment))
+	target.pushU32(w, v: fileOffset if s.held > 0 else 0)
 	target.pushU32(w, v: 0)
 	target.pushU32(w, v: 0)
 	target.pushU16(w, v: 0)
@@ -202,8 +234,9 @@ function buildRelocations(dataRva Count, relocated project.CountList) returns By
 	return w
 end 'buildRelocations'
 
-// buildPeImage lays out the file for the sections of the layout, .text, .rdata, .data, .idata, .reloc and .rsrc (peresources.maxon,
-// what stamp says of the executable), with its headers and imports written and the entry point at its offset in the code. The import slot of the i-th name is at
+// buildPeImage lays out the file for the sections of the layout, .text, .rdata, .data, .idata, .reloc, .rsrc (peresources.maxon,
+// what stamp says of the executable) and, where the layout has parts, their four, with its headers and imports written and
+// the entry point at its offset in the code. The import slot of the i-th name is at
 // importSlotRva(image, index: i). The layout's pointers are the words of the data that hold addresses of the image, which a
 // base relocation table lets the loader move with it.
 function buildPeImage(layout ImageLayout, dll String, imports NameList, stamp ImageStamp) returns Image
@@ -237,14 +270,30 @@ function buildPeImage(layout ImageLayout, dll String, imports NameList, stamp Im
 	let rsrcSize = resources.count()
 	let rsrcSection = sections.count()
 	sections.push(Section.make(".rsrc", size: rsrcSize, rva: rsrcRva, flags: peConstFlags))
+	var imageSize = target.sum(rsrcRva, b: target.alignUp(rsrcSize, alignment: peSectionAlignment))
+	let firstPartSection = sections.count()
+	var partCodeSize = 0 as Count
+	var partDataSize = 0 as Count
+	if layout.partRooms.count() > 0 'parts'
+		for segment in objects.PartSegment.allCases 'segments'
+			let section = partSection(segment, room: try layout.partRooms.get(segment.ordinal as Count) otherwise panic("pe: a segment with no room"), rva: imageSize)
+			imageSize = target.sum(imageSize, b: target.alignUp(section.size, alignment: peSectionAlignment))
+			let held = target.alignUp(section.held, alignment: peFileAlignment)
+			if section.flags == peCodeContent 'code'
+				partCodeSize = target.sum(partCodeSize, b: held)
+			end 'code' else 'data'
+				partDataSize = target.sum(partDataSize, b: held)
+			end 'data'
+			sections.push(section)
+		end 'segments'
+	end 'parts'
 	let headerBytes = target.sum(peDosHeaderSize, b: target.sum(target.peOptionalHeaderAt, b: peOptionalSize))
 	let headersSize = target.alignUp(target.sum(headerBytes, b: target.product(target.peSectionHeaderSize, b: sections.count())), alignment: peFileAlignment)
-	let imageSize = target.sum(rsrcRva, b: target.alignUp(rsrcSize, alignment: peSectionAlignment))
 	var fileSize = headersSize
 	var fileOffsets = project.CountList.create(0)
 	for i in 0 upto sections.count() 'offsets'
 		fileOffsets.push(fileSize)
-		fileSize = target.sum(fileSize, b: target.alignUp(sections.get(i).size, alignment: peFileAlignment))
+		fileSize = target.sum(fileSize, b: target.alignUp(sections.get(i).held, alignment: peFileAlignment))
 	end 'offsets'
 	var w = ByteArray.create(0)
 	target.pushU16(w, v: target.peDosMagic)
@@ -261,9 +310,10 @@ function buildPeImage(layout ImageLayout, dll String, imports NameList, stamp Im
 	target.pushU16(w, v: peOptionalMagic)
 	target.pushU8(w, v: peLinkerMajor)
 	target.pushU8(w, v: 0)
-	target.pushU32(w, v: target.alignUp(codeSize, alignment: peFileAlignment))
+	target.pushU32(w, v: target.sum(target.alignUp(codeSize, alignment: peFileAlignment), b: partCodeSize))
 	let constFileSize = target.alignUp(constLength, alignment: peFileAlignment)
-	target.pushU32(w, v: target.sum(constFileSize, b: target.sum(target.sum(target.alignUp(dataSize, alignment: peFileAlignment), b: target.alignUp(idataSize, alignment: peFileAlignment)), b: target.sum(target.alignUp(relocSize, alignment: peFileAlignment), b: target.alignUp(rsrcSize, alignment: peFileAlignment)))))
+	let programDataSize = target.sum(constFileSize, b: target.sum(target.sum(target.alignUp(dataSize, alignment: peFileAlignment), b: target.alignUp(idataSize, alignment: peFileAlignment)), b: target.sum(target.alignUp(relocSize, alignment: peFileAlignment), b: target.alignUp(rsrcSize, alignment: peFileAlignment))))
+	target.pushU32(w, v: target.sum(programDataSize, b: partDataSize))
 	target.pushU32(w, v: 0)
 	target.pushU32(w, v: target.sum(peTextRva, b: entryOffset))
 	target.pushU32(w, v: peTextRva)
@@ -314,7 +364,11 @@ function buildPeImage(layout ImageLayout, dll String, imports NameList, stamp Im
 	target.copyInto(file, at: try fileOffsets.get(peIdataSection) otherwise panic("fileOffsets: index out of range"), src: table.bytes)
 	if relocSize > 0 then target.copyInto(file, at: try fileOffsets.get(peRelocSection) otherwise panic("fileOffsets: index out of range"), src: relocations)
 	target.copyInto(file, at: try fileOffsets.get(rsrcSection) otherwise panic("pe: the resources have no section"), src: resources)
-	return Image.make(file, format: ast.ImageFormat.pe, base: peImageBase, textRva: peTextRva, constRva: constRva, dataRva: dataRva, iatRva: target.sum(idataRva, b: table.iatOffset), importSlots: imports.count(), codeOffset: try fileOffsets.get(peTextSection) otherwise panic("fileOffsets: index out of range"), constOffset: try fileOffsets.get(peConstSection) otherwise panic("fileOffsets: index out of range"), dataOffset: try fileOffsets.get(peDataSection) otherwise panic("fileOffsets: index out of range"))
+	var image = Image.make(file, format: ast.ImageFormat.pe, base: peImageBase, textRva: peTextRva, constRva: constRva, dataRva: dataRva, iatRva: target.sum(idataRva, b: table.iatOffset), importSlots: imports.count(), codeOffset: try fileOffsets.get(peTextSection) otherwise panic("fileOffsets: index out of range"), constOffset: try fileOffsets.get(peConstSection) otherwise panic("fileOffsets: index out of range"), dataOffset: try fileOffsets.get(peDataSection) otherwise panic("fileOffsets: index out of range"))
+	for i in firstPartSection upto sections.count() 'partPlaces'
+		image.partSections.push(ImageSection.make(sections.get(i).rva, fileOffset: (try fileOffsets.get(i) otherwise panic("pe: a section with no place")) if sections.get(i).held > 0 else 0, number: target.sum(i, b: 1)))
+	end 'partPlaces'
+	return image
 end 'buildPeImage'
 
 // importSlotRva is the address of the slot the loader fills with the index-th imported function, which code calls

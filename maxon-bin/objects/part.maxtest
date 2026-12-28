@@ -14,8 +14,8 @@ let tableStart = 0x8000 as Count
 
 let ownerKey = "tests.Library"
 
-function testPlacement() returns PartPlacement
-	return PartPlacement.make([codeStart, constantsStart, relocatedStart, dataStart], sections: [7 as Count, 8, 9, 10])
+function testPlacement(constantsAt Count = constantsStart, constantsSectionAt Count = constantsStart) returns PartPlacement
+	return PartPlacement.make([codeStart, constantsAt, relocatedStart, dataStart], sections: [7 as Count, 8, 9, 10], sectionStarts: [codeStart, constantsSectionAt, relocatedStart, dataStart])
 end 'testPlacement'
 
 function systemIndex() returns SystemNameIndex
@@ -107,9 +107,9 @@ type Making
 	end 'refused'
 end 'Making'
 
-function linkedPart(consumes request PartRequest) returns PlacedPart throws PartRefusal
+function linkedPart(consumes request PartRequest, consumes placement PartPlacement = testPlacement()) returns PlacedPart throws PartRefusal
 	let layout = try laidPart(try reachedPart(try selectedPart(request)))
-	return try placedPart(layout, placement: testPlacement())
+	return try placedPart(layout, placement: placement)
 end 'linkedPart'
 
 function makingOf(consumes request PartRequest) returns Making
@@ -278,7 +278,7 @@ function checkRelocation(making Making, numbers table.StringMap with Count, list
 	end 'index'
 	if kind == "sectionRelative32" 'within'
 		let expected = expectedTarget(making, numbers: numbers, words: words)
-		let start = part.placement.startOf(segmentAt(expected))
+		let start = part.placement.sectionStartOf(segmentAt(expected))
 		try Expect.equal("{fact}: {farther(start, distance: numberAt(part, address: address, width: 4))}", expected: "{fact}: {expected}")
 		return
 	end 'within'
@@ -653,6 +653,10 @@ test 'each relocation is written as its kind computes, in the bytes of its field
 	object.relocate(held, at: 20, symbol: cell, relocationType: coffRelocationAddr32Nb)
 	object.relocate(held, at: 28, symbol: main, relocationType: coffRelocationAddr32Nb)
 	object.relocate(code, at: 1, symbol: cell, relocationType: coffRelocationRel32)
+	// Several parts share a section of the image, and a distance within one counts from where it starts: here three pages
+	// before this part's constants.
+	let shared = try linkedPart(requestOf(oneLink([object.clone()]), functions: ["main"], opens: false), placement: testPlacement(constantsSectionAt: 0x1FD000)) otherwise panic("part test: the part is not placed")
+	try Expect.equal(hexOf(shared, segment: PartSegment.constants), expected: "00001000f8ffefffefffefff04300000080000000400200000000000feff0f0000000000")
 	let making = craftedMaking([object])
 	try Expect.equal(making.refusal, expected: "")
 	// 0x100000; 0x100000 - 0x200008; 0x100000 - 0x200011; 4; the section 8; 0x200004; 0x100000 - 2.
@@ -942,10 +946,10 @@ test 'a reference to what no image holds, or that no field of its kind holds, is
 	let absolute = fixed.symbol("abs", value: 5, section: craftedAbsolute, class: craftedExternal, own: ByteArray.create(0))
 	fixed.relocate(code, at: 0, symbol: absolute, relocationType: coffRelocationRel32)
 	try expectRefusal([fixed], expected: "a(0.obj): absolute abs in .text")
-	let far = PartPlacement.make([codeStart, 0x90000000, relocatedStart, dataStart], sections: [7 as Count, 8, 9, 10])
+	let far = testPlacement(constantsAt: 0x90000000, constantsSectionAt: 0x90000000)
 	var reaching = caller(["x"])
 	_ = reaching.definedIn(".rdata", name: "x", characteristics: craftedConstants, bytes: zeros(8))
-	_ = try placedPart(try laidPart(try reachedPart(try selectedPart(requestOf(oneLink([reaching]), functions: ["main"], opens: false)))), placement: far) otherwise (refusal) 'refused'
+	_ = try linkedPart(requestOf(oneLink([reaching]), functions: ["main"], opens: false), placement: far) otherwise (refusal) 'refused'
 		Expect.equal(partRefusalText(refusal), expected: "a(0.obj): past reach x in .text")
 		return
 	end 'refused'

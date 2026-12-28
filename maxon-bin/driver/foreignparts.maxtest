@@ -1,0 +1,338 @@
+// The parts of static libraries in a Windows image: linked on every host from static archives kept as support files, by
+// the test's own call (Options.foreignParts), which no command sets, and read back. On Windows the images run too.
+
+let partFixtureDirectory = "../../tests/support/objects/static"
+
+let partSupportArchive = "../../runtime/foreign/x64-windows-support.lib"
+
+let partSystemList = "../../runtime/foreign/x64-windows-system-names.txt"
+
+let partProgramSource = "function main() returns ExitCode\n\tprint(\"hello\\n\")\n\treturn 0\nend 'main'\n"
+
+// The owners of the parts, as the key of a foreign type, in the order the parts are linked in.
+let glueOwner = "app::Glue.open"
+
+let pricesOwner = "app::Prices.open"
+
+let relativeOwner = "app::Relative.open"
+
+let clangOwner = "app::Clang.open"
+
+let peCodeSizeAt = 4 as Count
+
+let peDataSizeAt = 8 as Count
+
+let peImageSizeAt = 56 as Count
+
+// IMAGE_SCN_CNT_CODE, IMAGE_SCN_CNT_INITIALIZED_DATA and the three protections of a section header's flags.
+let peCodeContent = 0x20 as Count
+
+let peDataContent = 0x40 as Count
+
+let peProtections = 0xE0000000 as Count
+
+let peFileAlignmentBytes = 512 as Count
+
+let pePageBytes = 4096 as Count
+
+// PartFixture is a part to link: the key of its type, its archives in order, and what the type declares.
+type PartFixture
+	var owner as String
+	var archives as StringArray
+	var functions as ast.StringList
+	var opensLibraries as bool
+
+	static function make(consumes owner String, consumes archives StringArray, consumes functions ast.StringList, opensLibraries bool) returns PartFixture
+		return PartFixture{owner: owner, archives: archives, functions: functions, opensLibraries: opensLibraries}
+	end 'make'
+end 'PartFixture'
+
+typealias PartFixtures = Array with PartFixture
+
+function glueFixture() returns PartFixture
+	return PartFixture.make(glueOwner, archives: ["glue_md.lib"] as StringArray, functions: ["glue_sort", "glue_switch", "glue_table", "glue_frame", "glue_cookie"] as ast.StringList, opensLibraries: false)
+end 'glueFixture'
+
+// fixtureParts are the four parts, two of which hold distances from the start of their section.
+function fixtureParts() returns PartFixtures
+	var parts = PartFixtures.create(0)
+	parts.push(glueFixture())
+	parts.push(PartFixture.make(pricesOwner, archives: ["prices_all.lib", "legacy_prices.lib"] as StringArray, functions: ["total_of_file"] as ast.StringList, opensLibraries: true))
+	parts.push(PartFixture.make(relativeOwner, archives: ["hand_rel.lib", "hand_rel35.lib"] as StringArray, functions: ["rel_user", "rel35_user"] as ast.StringList, opensLibraries: false))
+	parts.push(PartFixture.make(clangOwner, archives: ["glue_clang.lib"] as StringArray, functions: ["clang_divide", "clang_bump"] as ast.StringList, opensLibraries: false))
+	return parts
+end 'fixtureParts'
+
+function fileBytesAt(path String) returns ByteArray
+	return try File.readBinary(try FilePath.from(path) otherwise panic("foreign parts: {path} is not a path")) otherwise panic("foreign parts: cannot read {path}")
+end 'fileBytesAt'
+
+function linkArchive(path String, name String) returns objects.LinkArchive
+	let archive = try objects.readObjectArchive(fileBytesAt(path)) otherwise panic("foreign parts: {path} is refused")
+	return objects.LinkArchive.make(name.clone(), archive: archive)
+end 'linkArchive'
+
+// laidFixture is a fixture's part, laid out by the pass of objects.
+function laidFixture(fixture PartFixture) returns objects.PartLayout
+	var archives = objects.LinkArchives.create(0)
+	for name in fixture.archives 'archives'
+		archives.push(linkArchive("{partFixtureDirectory}/{name}", name: name))
+	end 'archives'
+	let text = try File.readText(FilePath.init(partSystemList)) otherwise panic("foreign parts: cannot read {partSystemList}")
+	let system = objects.SystemNameIndex.of(try objects.readSystemNames(text) otherwise panic("foreign parts: the list of the system's names is not read"))
+	let request = objects.PartRequest.make(fixture.functions.clone(), own: archives, support: linkArchive(partSupportArchive, name: "support"), system: system, opensLibraries: fixture.opensLibraries)
+	let selection = try objects.selectedPart(request) otherwise panic("foreign parts: no members are selected for {fixture.owner}")
+	let reach = try objects.reachedPart(selection) otherwise panic("foreign parts: nothing is reached for {fixture.owner}")
+	return try objects.laidPart(reach) otherwise panic("foreign parts: {fixture.owner} is not laid")
+end 'laidFixture'
+
+function linkedParts(fixtures PartFixtures) returns backend.ForeignParts
+	var parts = backend.ForeignParts.create(0)
+	for fixture in fixtures 'fixtures'
+		parts.push(backend.ForeignPart.make(fixture.owner.clone(), layout: laidFixture(fixture)))
+	end 'fixtures'
+	return parts
+end 'linkedParts'
+
+// PeSection is one section header of an image.
+type PeSection
+	export var name as String
+	export var address as Count
+	export var size as Count
+	export var held as Count
+	export var offset as Count
+	export var flags as Count
+
+	static function make(consumes name String, address Count, size Count, held Count, offset Count, flags Count) returns PeSection
+		return PeSection{name: name, address: address, size: size, held: held, offset: offset, flags: flags}
+	end 'make'
+end 'PeSection'
+
+typealias PeSections = Array with PeSection
+
+function peWord(image ByteArray, at Count) returns Count
+	return target.readLittle(image, at: at, width: 4)
+end 'peWord'
+
+function peHeaders(image ByteArray) returns PeSections
+	var sections = PeSections.create(0)
+	for header in peSectionHeaders(image, of: "an image with parts") 'headers'
+		sections.push(PeSection.make(header.name.clone(), address: peWord(image, at: target.sum(header.at, b: 12)), size: peWord(image, at: target.sum(header.at, b: 8)), held: peWord(image, at: target.sum(header.at, b: 16)), offset: peWord(image, at: target.sum(header.at, b: 20)), flags: peWord(image, at: target.sum(header.at, b: 36))))
+	end 'headers'
+	return sections
+end 'peHeaders'
+
+function sectionNamed(sections PeSections, name String) returns PeSection
+	for section in sections 'sections'
+		if section.name == name then return section.clone()
+	end 'sections'
+	panic("foreign parts: the image has no section {name}")
+end 'sectionNamed'
+
+function segmentSectionName(segment objects.PartSegment) returns String
+	return match segment 'segment'
+		code gives ".ctext"
+		constants gives ".crdata"
+		relocatedConstants gives ".crelro"
+		data gives ".cdata"
+	end 'segment'
+end 'segmentSectionName'
+
+function alignedTo(value Count, alignment Count) returns Count
+	return target.alignUp(value, alignment: alignment)
+end 'alignedTo'
+
+// partImage is the image for Windows of a program that does nothing with them, linked with the parts of fixtures.
+function partImage(made TestDirectory, fixtures PartFixtures, name String) returns ByteArray
+	let platform = ast.Target.windowsX64()
+	return linkedImage(made, shared: sharedFor(made, platform: platform), platform: platform, name: name, source: partProgramSource, parts: linkedParts(fixtures)).bytes.clone()
+end 'partImage'
+
+// builtImage links a program with the parts of fixtures, for Windows, and gives the executable's path.
+function builtImage(made TestDirectory, fixtures PartFixtures, name String, source String) returns String
+	let platform = ast.Target.windowsX64()
+	return linkedExecutable(made, shared: sharedFor(made, platform: platform), platform: platform, name: name, source: source, parts: linkedParts(fixtures))
+end 'builtImage'
+
+test 'an image with a part has four sections after the resources, of no access, sized by what the part holds'
+	var made = TestDirectory.make("images", of: "parts")
+	var fixtures = PartFixtures.create(0)
+	fixtures.push(glueFixture())
+	let image = partImage(made, fixtures: fixtures, name: "one-part")
+	made.ended()
+	let sections = peHeaders(image)
+	var names = StringArray.create(0)
+	for section in sections 'names'
+		names.push(section.name.clone())
+	end 'names'
+	let listed = names.joined(separator: " ")
+	Expect.isTrue(listed.endsWith(".rsrc .ctext .crdata .crelro .cdata"), message: listed)
+	let layout = laidFixture(glueFixture())
+	for segment in objects.PartSegment.allCases 'segments'
+		let name = segmentSectionName(segment)
+		let section = sectionNamed(sections, name: name)
+		Expect.equal(section.flags and peProtections, expected: 0 as Count, message: name)
+		Expect.equal(section.flags, expected: peCodeContent if segment == objects.PartSegment.code else peDataContent, message: name)
+		Expect.equal(section.size, expected: layout.sizeOf(segment).size, message: "{name} takes in memory")
+		Expect.equal(section.held, expected: alignedTo(layout.sizeOf(segment).held, alignment: peFileAlignmentBytes), message: "{name} takes in the file")
+	end 'segments'
+	var code = 0 as Count
+	var data = 0 as Count
+	var previousEnd = pePageBytes
+	for section in sections 'sums'
+		if (section.flags and peCodeContent) != 0 then code = target.sum(code, b: section.held)
+		if (section.flags and peDataContent) != 0 then data = target.sum(data, b: section.held)
+		// Sections stand one after another in memory, each from a page.
+		Expect.equal(section.address, expected: previousEnd, message: section.name)
+		previousEnd = target.sum(section.address, b: alignedTo(section.size, alignment: pePageBytes))
+		if section.held > 0 then Expect.isTrue(target.sum(section.offset, b: section.held) <= image.count(), message: "{section.name} lies in the file")
+	end 'sums'
+	let optional = peOptionalHeader(image)
+	Expect.equal(peWord(image, at: target.sum(optional, b: peCodeSizeAt)), expected: code, message: "SizeOfCode")
+	Expect.equal(peWord(image, at: target.sum(optional, b: peDataSizeAt)), expected: data, message: "SizeOfInitializedData")
+	Expect.equal(peWord(image, at: target.sum(optional, b: peImageSizeAt)), expected: previousEnd, message: "SizeOfImage")
+	try requireNoRelocationInParts(image, sections: sections)
+	// The debugger reads every section of an image: the code still ends where the first does, before the parts'.
+	let places = debugger.imagePlacesOf(image).unwrap()
+	let text = sectionNamed(sections, name: ".text")
+	Expect.equal(places.codeEnd, expected: target.sum(text.address, b: text.size), message: "the end of the code")
+	for segment in objects.PartSegment.allCases 'read'
+		let section = sectionNamed(sections, name: segmentSectionName(segment))
+		if section.held == 0 then continue 'read'
+		Expect.equal(places.fileOffsetOf(section.address, count: section.held).unwrap(), expected: section.offset, message: section.name)
+	end 'read'
+end 'an image with a part has four sections after the resources, of no access, sized by what the part holds'
+
+// requireNoRelocationInParts holds the image's base relocations to name no page of a part: the worker writes the part's addresses.
+function requireNoRelocationInParts(image ByteArray, sections PeSections) throws TestFailure
+	let first = sectionNamed(sections, name: ".ctext").address
+	for section in sections 'sections'
+		if section.name != ".reloc" then continue 'sections'
+		var at = section.offset
+		let finish = target.sum(section.offset, b: section.size)
+		while at < finish 'blocks'
+			try Expect.isTrue(peWord(image, at: at) < first, message: "a base relocation in a part, at {peWord(image, at: at)}")
+			at = target.sum(at, b: peWord(image, at: target.sum(at, b: 4)))
+		end 'blocks'
+	end 'sections'
+end 'requireNoRelocationInParts'
+
+// firstPartTable is the offset in the file of the first part's table, which the text of its owner and the word of its own address
+// name, in the program's read-only data.
+function firstPartTable(image ByteArray, sections PeSections, owner String) returns Count
+	let constants = sectionNamed(sections, name: ".rdata")
+	let text = owner.toByteArray()
+	var at = constants.offset
+	let finish = target.sum(constants.offset, b: constants.size)
+	while target.sum(at, b: target.partTableHeaderBytes) < finish 'places'
+		let address = target.sum(constants.address, b: try at - constants.offset otherwise panic("foreign parts: a place before .rdata"))
+		if target.readLittle(image, at: target.sum(at, b: target.partTableStartOffset), width: ast.wordBytes) == address 'here'
+			let ownerAt = target.sum(at, b: target.readLittle(image, at: target.sum(at, b: target.partTableOwnerOffset), width: ast.wordBytes))
+			if target.sum(ownerAt, b: text.count()) <= image.count() and String.from((try image.slice(ownerAt, endIndex: target.sum(ownerAt, b: text.count())) otherwise panic("foreign parts: a text past the image")).toArray()) == owner then return at
+		end 'here'
+		at = target.sum(at, b: ast.wordBytes)
+	end 'places'
+	panic("foreign parts: the image holds no table of {owner}")
+end 'firstPartTable'
+
+// placementOfTable is where the image puts the segments of the part whose table stands at an offset of the file.
+function placementOfTable(image ByteArray, tableAt Count, sections PeSections) returns objects.PartPlacement
+	var starts = table.Places.create(0)
+	var numbers = table.Places.create(0)
+	var sectionStarts = table.Places.create(0)
+	for segment in objects.PartSegment.allCases 'segments'
+		let name = segmentSectionName(segment)
+		let section = sectionNamed(sections, name: name)
+		let at = target.sum(target.partTableSegmentsOffset, b: target.product(segment.ordinal as Count, b: 2 * ast.wordBytes))
+		let start = target.readLittle(image, at: target.sum(tableAt, b: at), width: ast.wordBytes)
+		let count = target.readLittle(image, at: target.sum(tableAt, b: target.sum(at, b: ast.wordBytes)), width: ast.wordBytes)
+		if start < section.address or target.sum(start, b: count) > target.sum(section.address, b: section.size) or start mod pePageBytes != 0 then panic("foreign parts: the segment {name} at {start} of {count} bytes is not a page of its section")
+		starts.push(start)
+		sectionStarts.push(section.address)
+		for (number, other) in sections.enumerated() 'numbers'
+			if other.name == name then numbers.push(table.successor(number as Count))
+		end 'numbers'
+	end 'segments'
+	return objects.PartPlacement.make(starts, sections: numbers, sectionStarts: sectionStarts)
+end 'placementOfTable'
+
+test 'the bytes of each part and its table are those that the pass makes at the places of the image, two parts sharing each section'
+	var made = TestDirectory.make("images", of: "parts")
+	let fixtures = fixtureParts()
+	let image = partImage(made, fixtures: fixtures.clone(), name: "four-parts")
+	made.ended()
+	let sections = peHeaders(image)
+	var at = firstPartTable(image, sections: sections, owner: glueOwner)
+	let constants = sectionNamed(sections, name: ".rdata")
+	var held = table.IntMap.new() as table.IntMap with bool
+	for fixture in fixtures 'fixtures'
+		let length = target.readLittle(image, at: at, width: ast.wordBytes)
+		let address = target.sum(constants.address, b: try at - constants.offset otherwise panic("foreign parts: a table before .rdata"))
+		let placement = placementOfTable(image, tableAt: at, sections: sections)
+		let part = try objects.placedPart(laidFixture(fixture), placement: placement.clone()) otherwise panic("foreign parts: {fixture.owner} is not placed")
+		let expected = objects.partTableOf(part, owner: fixture.owner, start: address)
+		let found = (try image.slice(at, endIndex: target.sum(at, b: length)) otherwise panic("foreign parts: a table past the image")).toArray()
+		Expect.equal(Hex.encode(found), expected: Hex.encode(expected), message: "the table of {fixture.owner}")
+		for segment in objects.PartSegment.allCases 'segments'
+			let section = sectionNamed(sections, name: segmentSectionName(segment))
+			let start = placement.startOf(segment)
+			// No two parts share a page.
+			if part.layout.sizeOf(segment).size > 0 then Expect.isFalse(held.has(start), message: "{fixture.owner} {segment.ordinal} on a page of another's")
+			held.insert(start, value: true)
+			let bytes = try part.segments.get(segment.ordinal as Count) otherwise panic("foreign parts: a segment past the last")
+			if bytes.count() == 0 then continue 'segments'
+			let from = target.sum(section.offset, b: try start - section.address otherwise panic("foreign parts: a segment before its section"))
+			let placed = (try image.slice(from, endIndex: target.sum(from, b: bytes.count())) otherwise panic("foreign parts: a segment past the image")).toArray()
+			Expect.equal(Hex.encode(placed), expected: Hex.encode(bytes), message: "{segmentSectionName(segment)} of {fixture.owner}")
+		end 'segments'
+		at = target.sum(at, b: length)
+	end 'fixtures'
+	Expect.equal(target.readLittle(image, at: at, width: ast.wordBytes), expected: 0 as Count, message: "the word that ends the tables")
+end 'the bytes of each part and its table are those that the pass makes at the places of the image, two parts sharing each section'
+
+// windowsRunOf is what a program linked with the parts of the fixtures does where it is run with arguments.
+function windowsRunOf(exe String, arguments StringArray) returns ProgramOutput
+	return ranProgram(exe, environment: StringArray.create(0), arguments: arguments, what: "foreign parts: {exe}")
+end 'windowsRunOf'
+
+test 'an image whose program never touches its parts runs to its end'
+	if hostTarget().system != ast.TargetSystem.windows then return
+	var made = TestDirectory.make("images", of: "parts")
+	let out = windowsRunOf(builtImage(made, fixtures: fixtureParts(), name: "untouched", source: partProgramSource), arguments: StringArray.create(0))
+	made.ended()
+	Expect.equal(out.stderr, expected: "")
+	Expect.equal(out.stdout, expected: "hello\n")
+	Expect.equal(target.shellExitCodeOf(out.status), expected: 0)
+end 'an image whose program never touches its parts runs to its end'
+
+// touchingSource reads, writes or jumps into the section of a part that its argument names, having printed the address: the image's
+// base is a page below its code, and its section headers name the parts' sections.
+let touchingSource = "let pageBytes = 4096 as Count\n\nlet headerNameAt = 0 as Count\n\nlet headerAddressAt = 12 as Count\n\nlet headerBytes = 40 as Count\n\n// The section names, each the first eight bytes of its header as one word.\nlet codeName = 0x000074786574632E as Count\n\nlet constantsName = 0x006174616472632E as Count\n\nlet relocatedName = 0x006F726C6572632E as Count\n\nlet dataName = 0x000061746164632E as Count\n\nfunction sectionNamed(name Count) returns Count\n\tlet base = __Raw.wrappingSub(__Raw.codeStartAddress(), right: pageBytes)\n\tlet coff = __Raw.wrappingAdd(base, right: __Raw.wrappingAdd(__Raw.loadWord32(base, offset: 0x3C), right: 4))\n\tlet sections = __Raw.loadWord16(coff, offset: 2)\n\tvar at = __Raw.wrappingAdd(coff, right: __Raw.wrappingAdd(__Raw.loadWord16(coff, offset: 16), right: 20))\n\tfor _ in 0 upto sections 'sections'\n\t\tif __Raw.loadWord(at, offset: headerNameAt) == name then return __Raw.wrappingAdd(base, right: __Raw.loadWord32(at, offset: headerAddressAt))\n\t\tat = __Raw.wrappingAdd(at, right: headerBytes)\n\tend 'sections'\n\treturn 0\nend 'sectionNamed'\n\nfunction main() returns ExitCode\n\tlet args = CommandLine.args()\n\tlet action = try args.get(1) otherwise \"\"\n\tlet section = try args.get(2) otherwise \"\"\n\tvar name = codeName\n\tif section == \".crdata\" then name = constantsName\n\tif section == \".crelro\" then name = relocatedName\n\tif section == \".cdata\" then name = dataName\n\tlet address = sectionNamed(name)\n\tif address == 0 then return 3\n\tprint(\"\{address:016x\}\\n\")\n\t// What a touch gives is printed, so that none is dropped as unused.\n\tif action == \"read\" 'read'\n\t\tprint(\"\{__Raw.loadByte(address, offset: 0)\}\\n\")\n\t\treturn 0\n\tend 'read'\n\tif action == \"write\" 'write'\n\t\t__Raw.storeByte(address, offset: 0, value: 0)\n\t\treturn 0\n\tend 'write'\n\tif action == \"jump\" 'jump'\n\t\tprint(\"\{__Raw.callCode1(address, arg1: 0)\}\\n\")\n\t\treturn 0\n\tend 'jump'\n\treturn 4\nend 'main'\n"
+
+// requireTouchFault runs the touching program to read, write or jump into a section, which must end it with a fault: a read or a write
+// at an instruction of the program, a jump at the address itself.
+function requireTouchFault(exe String, action String, section String) throws TestFailure
+	let out = windowsRunOf(exe, arguments: [action.clone(), section.clone()] as StringArray)
+	let what = "{action} of {section}: {out.stdout}{out.stderr}"
+	try Expect.isTrue(target.shellExitCodeOf(out.status) != 0, message: what)
+	if action != "jump" 'access'
+		try Expect.isTrue(out.stderr.startsWith("panic: nil pointer or invalid memory access at rip=0x"), message: what)
+		return
+	end 'access'
+	let lines = out.stdout.split("\n")
+	let address = try lines.get(0) otherwise panic("foreign parts: no address: {what}")
+	try Expect.isTrue(out.stderr.startsWith("fatal error: exception 0xc0000005 at rip=0x{address} "), message: what)
+end 'requireTouchFault'
+
+test 'a program that reads, writes or jumps into a part of its image faults'
+	if hostTarget().system != ast.TargetSystem.windows then return
+	var made = TestDirectory.make("images", of: "parts")
+	// A test of the runtime, which alone may read, write and jump at an address.
+	let file = FilePath.joinedSpelling(made.path, name: "touching{sourceExtension}")
+	writeSource(file, text: touchingSource)
+	let exe = compileRuntimeTestAt(file, made: made, name: "touching", target: ast.Target.windowsX64(), countAllocations: false, parts: Option.some(linkedParts(fixtureParts())))
+	for (action, section) in [("read", ".ctext"), ("write", ".ctext"), ("jump", ".ctext"), ("read", ".crdata"), ("write", ".crelro"), ("write", ".cdata"), ("jump", ".cdata")] 'touches'
+		try requireTouchFault(exe, action: action, section: section)
+	end 'touches'
+	made.ended()
+end 'a program that reads, writes or jumps into a part of its image faults'
