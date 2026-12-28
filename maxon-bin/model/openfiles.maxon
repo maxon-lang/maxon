@@ -33,23 +33,23 @@ enum Direction
 end 'Direction'
 
 // OpenFile is an open file: its object, its access mode, its status flags, those of them that it was opened with and that nothing
-// changes (kept), how many descriptors and calls that wait refer to it, the file of the tree that a path led to, if one did, and its position,
-// which only a file that has places moves; and, of a
-// FIFO, how many openings for writing there had been where it was opened for reading with no writer there, till the next of which it does not
-// hang up (Pipe), 0 of any other file, and whether its open is over, which it is not while it waits for the other end.
+// changes (kept), how many descriptors, mappings and calls that wait refer to it, its entry in the tree, which only a file with an inode of
+// its own has, and its position, which only a file that has places moves; and, of a FIFO, how many openings for writing there had been where
+// it was opened for reading with no writer there, till the next of which it does not hang up (Pipe), 0 of any other file, and whether its open
+// is over, which it is not while it waits for the other end.
 type OpenFile
 	var object as ObjectIndex
 	var access as Count
 	var flags as Count
 	var kept as Count
-	var node as Option with NodeIndex
+	var entry as Option with EntryIndex
 	var position as Count
 	var references as Count
 	var writersBefore as Count
 	var begun as bool
 
 	static function make(object ObjectIndex, access Count, flags Count) returns OpenFile
-		return OpenFile{object: object, access: access, flags: flags and settableFlags, kept: 0, node: Option.none, position: 0, references: 1, writersBefore: 0, begun: true}
+		return OpenFile{object: object, access: access, flags: flags and settableFlags, kept: 0, entry: Option.none, position: 0, references: 1, writersBefore: 0, begun: true}
 	end 'make'
 
 	function allows(direction Direction) returns bool
@@ -92,7 +92,6 @@ typealias OpenFileList = Array with OpenFile
 enum ObjectKind
 	socket
 	connection
-	memoryFile
 	regularFile
 	pipe
 	signals
@@ -103,8 +102,8 @@ end 'ObjectKind'
 let statusBlockBytes = 512 as Count
 
 // FileStatus is what fstat gives of a file: the device and the inode that name it, its mode, how many names it has, the number of its owner
-// and of that one's group, the device that it stands for, 0 of any other file, its bytes, how many blocks they take, and when it was last read,
-// written and changed, which only a file of the tree has.
+// and of that one's group, the device that it stands for, 0 of any other file, its bytes, how many a transfer of it best moves (unit), how many
+// blocks they take, and when it was last read, written and changed, which only a file of the tree has.
 type FileStatus
 	var device as Count
 	var inode as Count
@@ -113,26 +112,25 @@ type FileStatus
 	var owner as Count
 	var special as Count
 	var size as Count
+	var unit as Count
 	var blocks as Count
 	var accessed as Count
 	var modified as Count
 	var changed as Count
 
 	static function make(device Count, inode Count, mode Count) returns FileStatus
-		return FileStatus{device: device, inode: inode, mode: mode, links: 1, owner: modelUserId, special: 0, size: 0, blocks: 0, accessed: 0, modified: 0, changed: 0}
+		return FileStatus{device: device, inode: inode, mode: mode, links: 1, owner: modelUserId, special: 0, size: 0, unit: linuxPageBytes, blocks: 0, accessed: 0, modified: 0, changed: 0}
 	end 'make'
 
-	// takes gives it the size of a file whose bytes lie in whole pages.
+	// takes gives it the size of a file that every page of has storage, and takesIn that of one with storage for some.
 	function takes(mutates self, bytes Count)
-		size = bytes
-		blocks = ir.wrapMul(target.alignUp(bytes, alignment: linuxPageBytes) / linuxPageBytes, b: linuxPageBytes / statusBlockBytes)
+		self.takesIn(bytes, pages: pagesOf(bytes))
 	end 'takes'
 
-	function sized(bytes Count) returns FileStatus
-		var status = self.clone()
-		status.size = bytes
-		return status
-	end 'sized'
+	function takesIn(mutates self, bytes Count, pages Count)
+		size = bytes
+		blocks = ir.wrapMul(pages, b: linuxPageBytes / statusBlockBytes)
+	end 'takesIn'
 end 'FileStatus'
 
 // CutGrain is how many bytes lie between two places at which a transfer may be cut.
@@ -557,12 +555,12 @@ type OpenFiles
 		files.get(slot).flags = flags and settableFlags
 	end 'setFlags'
 
-	// keeps gives an open file what stands in it from its opening on: the flags that nothing changes, its file of the tree, and writersBefore.
-	function keeps(mutates self, at OpenFileIndex, flags Count, node Option with NodeIndex = Option.none, writersBefore Count = 0)
+	// keeps gives an open file what stands in it from its opening on: the flags that nothing changes, its entry in the tree, and writersBefore.
+	function keeps(mutates self, at OpenFileIndex, flags Count, entry Option with EntryIndex, writersBefore Count)
 		let slot = at as ElementIndex
 		if slot >= files.count() then panic("model: the open file {at}, which the run has not made")
 		files.get(slot).kept = flags
-		files.get(slot).node = node.clone()
+		files.get(slot).entry = entry.clone()
 		files.get(slot).writersBefore = writersBefore
 	end 'keeps'
 
@@ -592,14 +590,6 @@ type OpenFiles
 		end 'files'
 		return stirs
 	end 'stirsOf'
-
-	// hasOpen is whether an open file is a file of the tree.
-	function hasOpen(node NodeIndex) returns bool
-		for file in files 'files'
-			if file.references > 0 and file.node.holds(node) then return true
-		end 'files'
-		return false
-	end 'hasOpen'
 
 	// refer counts one more reference to an open file.
 	function refer(mutates self, at OpenFileIndex)

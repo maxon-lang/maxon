@@ -21,10 +21,10 @@ union MapPlace
 	refused(outcome SyscallOutcome)
 end 'MapPlace'
 
-// Backing is what a mapping holds: memory of its own, or a file's from a page of it on.
+// Backing is what a mapping holds: memory of its own, or an open file's from a page of it on.
 union Backing
 	anonymous
-	file(object ObjectIndex, first Count)
+	file(file OpenFileIndex, contents ContentsIndex, first Count)
 end 'Backing'
 
 extension Machine
@@ -50,10 +50,16 @@ extension Machine
 		let kept = protection and knownProtections
 		match consumes backing 'backing'
 			anonymous then memory.map(address, length: bytes, protection: kept)
-			file(object, first) then memory.mapView(address, length: bytes, protection: kept, file: object, first: first)
+			file(file, contents, first) then self.viewMade(address, bytes: bytes, protection: kept, file: file, contents: contents, first: first)
 		end 'backing'
+		self.viewsLetGo()
 		return SyscallOutcome.returned(address)
 	end 'mappedAt'
+
+	function viewMade(mutates self, address Count, bytes Count, protection Count, file OpenFileIndex, contents ContentsIndex, first Count)
+		system.files.refer(file)
+		memory.mapView(bytes, protection: protection, view: View.make(file, contents: contents, address: address, first: first))
+	end 'viewMade'
 
 	// mapPlace is where a mapping goes: to the address where the flags say it is fixed, and else to the address given where nothing is mapped
 	// there, and else where the space has room. A map that takes the address space past RLIMIT_AS fails as Linux's may_expand_vm refuses it, a
@@ -87,6 +93,7 @@ extension Machine
 		let bytes = rounded.unwrap()
 		if address > userSpaceEnd or bytes > userSpaceEnd - address then return failure(linuxEinval)
 		memory.unmap(address, length: bytes)
+		self.viewsLetGo()
 		return SyscallOutcome.returned(0)
 	end 'munmapCall'
 
@@ -109,7 +116,7 @@ extension Machine
 		if grows == linuxProtGrowsDown then return failure(linuxEnomem if memory.mappedBytesIn(address, length: bytes) == 0 else linuxEinval)
 		if grows == linuxProtGrowsUp then return failure(linuxEinval if memory.isMapped(address, length: linuxPageBytes) else linuxEnomem)
 		if not memory.isMapped(address, length: bytes) then return failure(linuxEnomem)
-		if (protection and linuxProtExec) != 0 and memory.viewsWithin(address, length: bytes) then return gapOf(GapKind.unmodelled, what: "mprotect of a file of memory to execute it")
+		if (protection and linuxProtExec) != 0 and not memory.viewsIn(address, length: bytes).isEmpty() then return gapOf(GapKind.unmodelled, what: "mprotect of a file of memory to execute it")
 		memory.protect(address, length: bytes, protection: protection and knownProtections)
 		return SyscallOutcome.returned(0)
 	end 'mprotectCall'
@@ -127,7 +134,7 @@ extension Machine
 		if not dontNeed and not keptAdvice(advice) then return gapOf(GapKind.unmodelled, what: "madvise with the advice {advice}")
 		if bytes == 0 then return SyscallOutcome.returned(0)
 		if address > userSpaceEnd or bytes > userSpaceEnd - address or not memory.isMapped(address, length: bytes) then return failure(linuxEnomem)
-		if dontNeed and memory.viewsWithin(address, length: bytes) then return gapOf(GapKind.unmodelled, what: "madvise with MADV_DONTNEED of a file of memory")
+		if dontNeed and not memory.viewsIn(address, length: bytes).isEmpty() then return gapOf(GapKind.unmodelled, what: "madvise with MADV_DONTNEED of a file of memory")
 		if dontNeed then memory.discard(address, length: bytes)
 		return SyscallOutcome.returned(0)
 	end 'madviseCall'

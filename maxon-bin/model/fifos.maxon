@@ -4,7 +4,7 @@ extension Machine
 	// fifoOpened is the open of a FIFO, as fs/pipe.c's fifo_open: one for reading waits for a writer and one for writing for a reader, but
 	// that with O_NONBLOCK the first goes on, and hangs up only once a writer has come and gone, and the second fails with ENXIO. One for both
 	// never waits. One that waits is there for those who open the other end.
-	function fifoOpened(mutates self, at ObjectIndex, node NodeIndex, path String, access Count, flags Count) returns SyscallOutcome
+	function fifoOpened(mutates self, at ObjectIndex, entry EntryIndex, path String, access Count, flags Count) returns SyscallOutcome
 		let reserved = self.numberReserved()
 		if not reserved.isSome() then return failure(linuxEmfile)
 		let number = reserved.unwrap()
@@ -20,7 +20,7 @@ extension Machine
 		let others = pipe.writerOpenings if access == linuxAccessReadOnly else pipe.readerOpenings
 		system.files.put(at, object: pipe)
 		let file = system.files.open(at, access: access, flags: flags)
-		system.files.keeps(file, flags: keptOfOpen(flags), node: Option.some(node), writersBefore: others if isAlone and not waits else 0)
+		self.fileEntered(file, entry: Option.some(entry), flags: keptOfOpen(flags), writersBefore: others if isAlone and not waits else 0)
 		if access != linuxAccessWriteOnly then memory.races.adds(channelPoint(at, part: ChannelPart.readerOpened))
 		if access != linuxAccessReadOnly then memory.races.adds(channelPoint(at, part: ChannelPart.writerOpened))
 		// wake_up_partner wakes the queue of the readers alone, whichever end was opened.

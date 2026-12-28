@@ -1,5 +1,8 @@
 // The calls that name a file by a path of the tree (tree.maxon), each in the order in which Linux v6.12's fs/namei.c, fs/open.c and fs/stat.c
 // look at what they were given. A call is one step: no unlink of another thread meets a walk half way.
+//
+// A call that changes the names of a directory comes after every one before it that did, and what its thread did before it is ordered so: each
+// holds the directory's lock as it does it (inode_lock). One that fails, or only looks a name up, may take no lock, and orders nothing.
 
 // coarseTickNanos is how far apart the times are that a file gets, those of the clock that ticks (ktime_get_coarse_real_ts64).
 let coarseTickNanos = 4000000 as Count
@@ -20,7 +23,7 @@ let openModeArg = 3 as Count
 
 // Start is the directory that a call's path starts in, or what the call answers where it names none.
 union Start
-	directory(at NodeIndex)
+	directory(at EntryIndex)
 	refused(outcome SyscallOutcome)
 end 'Start'
 
@@ -47,11 +50,11 @@ function isCurrentDirectory(fd Count) returns bool
 end 'isCurrentDirectory'
 
 // startAt is where a path starts that a call has begin at an open file, whose file of the tree is given.
-function startAt(node Option with NodeIndex, tree Tree) returns Start
-	return match node 'node'
+function startAt(entry Option with EntryIndex, tree Tree) returns Start
+	return match entry 'entry'
 		some(at) gives Start.directory(at) if tree.isDirectory(at) else Start.refused(failure(linuxEnotdir))
 		none gives Start.refused(failure(linuxEnotdir))
-	end 'node'
+	end 'entry'
 end 'startAt'
 
 extension Machine
@@ -63,11 +66,11 @@ extension Machine
 
 	// startOf is where the path of a call that names a directory by an fd starts.
 	function startOf(mutates self, fd Count, path String, call SystemCall, args Words) returns Start
-		if path.startsWith("/") then return Start.directory(rootNode)
+		if path.startsWith("/") then return Start.directory(rootEntry)
 		if isCurrentDirectory(fd) then return Start.directory(process.working)
 		return match consumes self.fileNamed(fd and intArgumentMask, call: call, args: args) 'fd'
 			refused(outcome) gives Start.refused(outcome)
-			file(at) gives startAt(system.files.file(at).node, tree: system.tree)
+			file(at) gives startAt(system.files.file(at).entry, tree: system.tree)
 		end 'fd'
 	end 'startOf'
 
@@ -95,7 +98,7 @@ extension Machine
 		if path == "" then return Asked.refused(failure(linuxEnoent))
 		return match consumes self.startOf(fd, path: path, call: call, args: args) 'start'
 			refused(outcome) gives Asked.refused(outcome)
-			directory(at) gives Asked.walk(Walk.make(at, path: path, call: call))
+			directory(at) gives Asked.walk(Walk.make(at, path: path, call: call, asker: process.asker()))
 		end 'start'
 	end 'walkFrom'
 
@@ -105,7 +108,7 @@ extension Machine
 		if (flags and not linuxAtSymlinkNoFollow) != 0 then return gapOf(GapKind.unmodelled, what: "newfstatat with the flags {flags:x}")
 		match consumes self.nodeAsked(SystemCall.newfstatat, args: args, follows: flags == 0) 'found'
 			refused(outcome) then return outcome
-			node(at) then return self.nodeStatus(at, address: argumentAt(args, at: 2), call: SystemCall.newfstatat)
+			entry(at) then return self.nodeStatus(at, address: argumentAt(args, at: 2), call: SystemCall.newfstatat)
 		end 'found'
 	end 'newfstatatCall'
 
@@ -130,7 +133,7 @@ extension Machine
 	end 'walkedTo'
 
 	// nodeStatus writes the status of a file of the tree.
-	function nodeStatus(mutates self, at NodeIndex, address Count, call SystemCall) returns SyscallOutcome
+	function nodeStatus(mutates self, at EntryIndex, address Count, call SystemCall) returns SyscallOutcome
 		return match consumes system.tree.status(at) 'status'
 			some(status) gives self.measuredStatus(at, status: status, address: address)
 			none gives gapOf(GapKind.files, what: "{callName(call.rawValue)} of {system.tree.pathOf(at)}")
@@ -138,10 +141,12 @@ extension Machine
 	end 'nodeStatus'
 
 	// measuredStatus writes a status, that of a regular file with the bytes that it has.
-	function measuredStatus(mutates self, at NodeIndex, status FileStatus, address Count) returns SyscallOutcome
+	function measuredStatus(mutates self, at EntryIndex, status FileStatus, address Count) returns SyscallOutcome
+		let contents = system.tree.contentsOf(system.tree.entry(at).node)
+		if not contents.isSome() then return statusStored(memory, address: address, status: status)
 		var whole = status.clone()
-		let contents = system.tree.contentsOf(at)
-		if contents.isSome() then whole.takes(system.files.lengthOf(contents.unwrap()))
+		let holds = memory.contentsAt(contents.unwrap())
+		whole.takesIn(holds.length, pages: holds.storedPages())
 		return statusStored(memory, address: address, status: whole)
 	end 'measuredStatus'
 
@@ -153,7 +158,7 @@ extension Machine
 		if (flags and not (linuxAtEaccess or linuxAtSymlinkNoFollow)) != 0 then return gapOf(GapKind.unmodelled, what: "faccessat2 with the flags {flags:x}")
 		match consumes self.nodeAsked(SystemCall.faccessat2, args: args, follows: (flags and linuxAtSymlinkNoFollow) == 0) 'found'
 			refused(outcome) then return outcome
-			node(at) then return SyscallOutcome.returned(0) if system.tree.node(at).allows(mode) else failure(linuxEacces)
+			entry(at) then return SyscallOutcome.returned(0) if system.tree.nodeAt(at).allows(mode) else failure(linuxEacces)
 		end 'found'
 	end 'faccessat2Call'
 
@@ -180,20 +185,24 @@ extension Machine
 	end 'ownFileRead'
 
 	function linkRead(mutates self, consumes found Found, address Count, most Count) returns SyscallOutcome
-		var at as NodeIndex
+		var at as EntryIndex
 		match consumes found 'found'
 			refused(outcome) then return outcome
-			node(link) then at = link
+			entry(link) then at = link
 		end 'found'
-		let text = system.tree.linkText(at)
-		if not text.isSome() then return failure(linuxEinval)
-		var bytes = Chunk.of(text.unwrap().toByteArray())
+		var text as String
+		match consumes system.tree.linkText(at, asker: process.asker()) 'text'
+			refused(outcome) then return outcome
+			noLink then return failure(linuxEinval)
+			text(path) then text = path
+		end 'text'
+		var bytes = Chunk.of(text.toByteArray())
 		return SyscallOutcome.returned(try bytes.readTo(memory, address: address, most: most) otherwise return failure(linuxEfault))
 	end 'linkRead'
 
 	// getcwdCall is getcwd(buffer, size), whose answer counts the zero behind the path.
 	function getcwdCall(mutates self, args Words) returns SyscallOutcome
-		if not system.tree.isNamed(process.working) then return failure(linuxEnoent)
+		if not system.tree.entry(process.working).isNamed then return failure(linuxEnoent)
 		var path = system.tree.pathOf(process.working).toByteArray()
 		path.push(0 as Byte)
 		if path.count() > argumentAt(args, at: 1) then return failure(linuxErange)
@@ -218,7 +227,7 @@ extension Machine
 	function refusedName(walk Walk, last LastName, slashes bool) returns Option with SyscallOutcome
 		if not last.isOrdinary() then return Option.some(failure(linuxEexist))
 		match consumes system.tree.named(walk, name: last.name) 'named'
-			node(_) then return Option.some(failure(linuxEexist))
+			entry(_) then return Option.some(failure(linuxEexist))
 			refused(outcome) then return Option.some(outcome)
 			missing then break
 		end 'named'
@@ -226,9 +235,9 @@ extension Machine
 	end 'refusedName'
 
 	// refusedIn is what a call answers that cannot make a name in a directory, one that is gone or that the program may not write (may_create).
-	function refusedIn(directory NodeIndex) returns Option with SyscallOutcome
-		if not system.tree.isNamed(directory) then return Option.some(failure(linuxEnoent))
-		return Option.none if system.tree.node(directory).allows(mayWrite or mayExecute) else Option.some(failure(linuxEacces))
+	function refusedIn(directory EntryIndex) returns Option with SyscallOutcome
+		if not system.tree.entry(directory).isNamed then return Option.some(failure(linuxEnoent))
+		return Option.none if system.tree.nodeAt(directory).allows(mayWrite or mayExecute) else Option.some(failure(linuxEacces))
 	end 'refusedIn'
 
 	function refusedNew(walk Walk, last LastName, slashes bool = false) returns Option with SyscallOutcome
@@ -245,9 +254,9 @@ extension Machine
 	end 'fifoNamed'
 
 	// nodeMade is a new file with a name in the directory of a walk. Its number may be that of a file of the same system that is gone.
-	function nodeMade(mutates self, walk Walk, name String, consumes body NodeBody, permissions Count) returns NodeIndex
+	function nodeMade(mutates self, walk Walk, name String, consumes body NodeBody, permissions Count) returns EntryIndex
 		let now = self.nowOfFiles()
-		let files = system.tree.node(walk.at).system
+		let files = system.tree.nodeAt(walk.at).system
 		let node = system.tree.made(files, body: body, permissions: permissions, owner: modelUserId, now: now)
 		let freed = system.tree.freedIn(files)
 		if not freed.isEmpty() 'freed'
@@ -256,9 +265,16 @@ extension Machine
 				none then break
 			end 'again'
 		end 'freed'
-		system.tree.linked(walk.at, name: name, node: node, now: now)
-		return node
+		self.namesOrdered(walk.at)
+		return system.tree.linked(walk.at, name: name, node: node, now: now)
 	end 'nodeMade'
+
+	// namesOrdered is that the names of a directory change.
+	function namesOrdered(mutates self, directory EntryIndex)
+		let point = Point.of(PointKind.directory, id: system.tree.entry(directory).node as Count)
+		memory.races.takes(point)
+		memory.races.adds(point)
+	end 'namesOrdered'
 
 	// mkdirCall is mkdir(path, mode), and mkdiratCall mkdirat(directory, path, mode).
 	function mkdirCall(mutates self, args Words) returns SyscallOutcome
@@ -281,7 +297,7 @@ extension Machine
 	function directoryMade(mutates self, walk Walk, last LastName, permissions Count) returns SyscallOutcome
 		let refusal = self.refusedNew(walk, last: last, slashes: true)
 		if refusal.isSome() then return refusal.unwrap()
-		_ = self.nodeMade(walk, name: last.name, body: system.tree.directoryBody(walk.at, whole: true), permissions: permissions)
+		_ = self.nodeMade(walk, name: last.name, body: system.tree.directoryBody(true), permissions: permissions)
 		return SyscallOutcome.returned(0)
 	end 'directoryMade'
 
@@ -310,10 +326,10 @@ extension Machine
 	function linkatCall(mutates self, args Words) returns SyscallOutcome
 		let flags = argumentAt(args, at: 4) and intArgumentMask
 		if flags != 0 then return gapOf(GapKind.unmodelled, what: "linkat with the flags {flags:x}")
-		var file as NodeIndex
+		var file as EntryIndex
 		match consumes self.nodeAsked(SystemCall.linkat, args: args, follows: false) 'old'
 			refused(outcome) then return outcome
-			node(at) then file = at
+			entry(at) then file = at
 		end 'old'
 		return match consumes self.placeAsked(argumentAt(args, at: 2), address: argumentAt(args, at: 3), call: SystemCall.linkat, args: args) 'new'
 			refused(outcome) gives outcome
@@ -322,16 +338,17 @@ extension Machine
 	end 'linkatCall'
 
 	// namedAgain gives a file one more name (do_linkat, vfs_link).
-	function namedAgain(mutates self, file NodeIndex, walk Walk, last LastName) returns SyscallOutcome
+	function namedAgain(mutates self, file EntryIndex, walk Walk, last LastName) returns SyscallOutcome
 		let refusal = self.refusedName(walk, last: last, slashes: false)
 		if refusal.isSome() then return refusal.unwrap()
-		let node = system.tree.node(file)
-		if node.system != system.tree.node(walk.at).system then return failure(linuxExdev)
+		let node = system.tree.nodeAt(file)
+		if node.system != system.tree.nodeAt(walk.at).system then return failure(linuxExdev)
 		if node.owner != modelUserId and not system.tree.isDirectory(file) then return gapOf(GapKind.files, what: "linkat of a file of another user's")
 		let refusalThere = self.refusedIn(walk.at)
 		if refusalThere.isSome() then return refusalThere.unwrap()
 		if system.tree.isDirectory(file) then return failure(linuxEperm)
-		system.tree.linked(walk.at, name: last.name, node: file, now: self.nowOfFiles())
+		self.namesOrdered(walk.at)
+		_ = system.tree.linked(walk.at, name: last.name, node: system.tree.entry(file).node, now: self.nowOfFiles())
 		return SyscallOutcome.returned(0)
 	end 'namedAgain'
 
@@ -347,44 +364,44 @@ extension Machine
 
 	function unnamed(mutates self, walk Walk, last LastName, asDirectory bool) returns SyscallOutcome
 		if not last.isOrdinary() then return failure(refusalOfRmdir(last) if asDirectory else linuxEisdir)
-		var at as NodeIndex
+		var at as EntryIndex
 		match consumes system.tree.named(walk, name: last.name) 'named'
 			missing then return failure(linuxEnoent)
 			refused(outcome) then return outcome
-			node(named) then at = named
+			entry(named) then at = named
 		end 'named'
 		let isDirectory = system.tree.isDirectory(at)
 		if last.slashed and not asDirectory then return failure(linuxEisdir if isDirectory else linuxEnotdir)
-		if system.tree.node(at).system == FileSystem.processes then return walk.gap()
+		if system.tree.nodeAt(at).system == FileSystem.processes then return walk.gap()
 		let refusal = self.removalRefused(walk.at, at: at)
 		if refusal.isSome() then return failure(refusal.unwrap())
 		if isDirectory != asDirectory then return failure(linuxEisdir if isDirectory else linuxEnotdir)
 		if asDirectory and not system.tree.directory(at).names.isEmpty() then return failure(linuxEnotempty)
-		system.tree.unnames(walk.at, name: last.name, now: self.nowOfFiles())
-		self.leaves(at)
+		self.namesOrdered(walk.at)
+		self.leaves(system.tree.unnames(at, now: self.nowOfFiles()))
 		return SyscallOutcome.returned(0)
 	end 'unnamed'
 
-	// leaves is that a name or an open file of a file is gone: its number is free again, and its bytes, once no name, no open file and no
-	// process has it any more (iput_final). The program's is the running image's.
-	function leaves(mutates self, at NodeIndex)
-		if system.tree.isNamed(at) or at == system.tree.program or system.files.hasOpen(at) or system.isWorkedIn(at, running: process, at: processAt) then return
-		system.tree.frees(at)
-		let contents = system.tree.contentsOf(at)
-		if contents.isSome() then system.files.regularSized(contents.unwrap(), length: 0)
+	// leaves is that some files are gone: their numbers are free again, and their bytes.
+	function leaves(mutates self, gone NodeIndexes)
+		for at in gone 'gone'
+			system.tree.frees(at)
+			let contents = system.tree.contentsOf(at)
+			if contents.isSome() then memory.contentsSized(contents.unwrap(), length: 0)
+		end 'gone'
 	end 'leaves'
 
 	// removalRefused is the errno of a removal of a name that the directory which holds it does not let the program make (may_delete): of one
 	// with the sticky bit, the owner of the file or of the directory may.
-	function removalRefused(holder NodeIndex, at NodeIndex) returns Option with Count
-		let directory = system.tree.node(holder)
+	function removalRefused(holder EntryIndex, at EntryIndex) returns Option with Count
+		let directory = system.tree.nodeAt(holder)
 		if not directory.allows(mayWrite or mayExecute) then return Option.some(linuxEacces)
-		if (directory.permissions and stickyBit) == 0 or directory.owner == modelUserId or system.tree.node(at).owner == modelUserId then return Option.none
+		if (directory.permissions and stickyBit) == 0 or directory.owner == modelUserId or system.tree.nodeAt(at).owner == modelUserId then return Option.none
 		return Option.some(linuxEperm)
 	end 'removalRefused'
 
-	// openatCall is openat(directory, path, flags, mode). A path of a cgroup, which a program reads for its CPU quota, is no such file. One that
-	// waits for the other end of a FIFO is made again.
+	// openatCall is openat(directory, path, flags, mode), which looks at its flags before the path (build_open_flags). One that waits for the
+	// other end of a FIFO is made again.
 	function openatCall(mutates self, args Words) returns SyscallOutcome
 		let flags = argumentAt(args, at: openFlagsArg) and intArgumentMask
 		match thread.midway() 'midway'
@@ -394,6 +411,7 @@ extension Machine
 			accepting or
 			polling then panic("model: an open that waits as another call does")
 		end 'midway'
+		if (flags and onlyDirectory) != 0 and (flags and linuxOpenCreate) != 0 then return failure(linuxEinval)
 		return match consumes pathAt(memory, address: argumentAt(args, at: 1)) 'path'
 			refused(outcome) gives outcome
 			path(path) gives self.pathOpened(path, flags: flags, args: args)
@@ -403,9 +421,7 @@ extension Machine
 	// pathOpened is the open of a path, which takes its number before the walk (do_sys_openat2).
 	function pathOpened(mutates self, path String, flags Count, args Words) returns SyscallOutcome
 		if path == "" then return failure(linuxEnoent)
-		if path.contains(cgroupName) then return failure(linuxEnoent)
 		if (flags and not knownOpenFlags) != 0 or (flags and accessModeMask) == accessModeMask then return gapOf(GapKind.files, what: "openat of {path} with the flags {flags:x}")
-		if (flags and onlyDirectory) != 0 and (flags and linuxOpenCreate) != 0 then return failure(linuxEinval)
 		if not process.fds.lowestFree(0, limit: table.itemAt(process.limits, at: limitsOfFiles)).isSome() then return failure(linuxEmfile)
 		var walk as Walk
 		match consumes self.walkFrom(argumentAt(args, at: 0), path: path, call: SystemCall.openat, args: args) 'asked'
@@ -430,16 +446,16 @@ extension Machine
 				if creates and last.isOrdinary() then return failure(linuxEisdir)
 				walk.toDirectory = true
 			end 'slashed'
-			var at as NodeIndex
+			var at as EntryIndex
 			match consumes system.tree.named(walk, name: last.name) 'named'
 				missing then return self.madeOpened(walk, name: last.name, flags: flags, permissions: permissions) if creates else failure(linuxEnoent)
 				refused(outcome) then return outcome
-				node(named) then at = named
+				entry(named) then at = named
 			end 'named'
 			if system.tree.isLink(at) and (follows or walk.toDirectory) 'link'
 				match consumes system.tree.follows(walk, link: at, after: "") 'followed'
 					path then continue 'links'
-					node(jumped) then at = jumped
+					entry(jumped) then at = jumped
 					refused(outcome) then return outcome
 				end 'followed'
 			end 'link'
@@ -451,24 +467,20 @@ extension Machine
 	function madeOpened(mutates self, walk Walk, name String, flags Count, permissions Count) returns SyscallOutcome
 		let refusal = self.refusedIn(walk.at)
 		if refusal.isSome() then return refusal.unwrap()
-		let contents = system.files.made(RegularFile.of(ByteArray.create(0)))
-		let node = self.nodeMade(walk, name: name, body: NodeBody.regular(contents), permissions: permissions)
-		return self.treeOpened(contents, node: node, flags: flags)
+		let isInMemory = system.tree.nodeAt(walk.at).system.isInMemory()
+		// A file that no memfd_create made has every seal that keeps others off (shmem_get_inode).
+		let contents = memory.contentsMade(Option.some(linuxSealSeal) if isInMemory else Option.none)
+		let entry = self.nodeMade(walk, name: name, body: NodeBody.regular(contents), permissions: permissions)
+		return self.treeOpened(RegularFile.of(contents), entry: entry, flags: flags)
 	end 'madeOpened'
 
-	// treeOpened is a new open file of a file of the tree, whose object has its bytes.
-	function treeOpened(mutates self, object ObjectIndex, node NodeIndex, flags Count) returns SyscallOutcome
-		let fd = self.numberReserved()
-		if not fd.isSome() then return failure(linuxEmfile)
-		let number = fd.unwrap()
-		let file = system.files.open(object, access: flags and accessModeMask, flags: flags)
-		system.files.keeps(file, flags: keptOfOpen(flags), node: Option.some(node))
-		self.numberGiven(number, file: file, flags: flags)
-		return SyscallOutcome.returned(number)
+	// treeOpened is a new open file of a file of the tree, with an object of its own.
+	function treeOpened(mutates self, consumes object FileObject, entry EntryIndex, flags Count) returns SyscallOutcome
+		return self.opening(object, access: flags and accessModeMask, flags: flags, kept: keptOfOpen(flags), entry: Option.some(entry))
 	end 'treeOpened'
 
 	// nodeOpened is the open of a file that is there (do_open, may_open).
-	function nodeOpened(mutates self, at NodeIndex, walk Walk, flags Count) returns SyscallOutcome
+	function nodeOpened(mutates self, at EntryIndex, walk Walk, flags Count) returns SyscallOutcome
 		let creates = (flags and linuxOpenCreate) != 0
 		if creates and (flags and linuxOpenExclusive) != 0 then return failure(linuxEexist)
 		let isDirectory = system.tree.isDirectory(at)
@@ -479,37 +491,40 @@ extension Machine
 		var wanted = mayWrite if access == linuxAccessWriteOnly else mayRead
 		if access == linuxOpenReadWrite or (flags and linuxOpenTruncate) != 0 then wanted = wanted or mayWrite
 		if isDirectory and (wanted and mayWrite) != 0 then return failure(linuxEisdir)
-		if not system.tree.node(at).allows(wanted) then return failure(linuxEacces)
-		if at == system.tree.program and (wanted and mayWrite) != 0 then return failure(linuxEtxtbsy)
-		let body = system.tree.node(at).body.clone()
+		if not system.tree.nodeAt(at).allows(wanted) then return failure(linuxEacces)
+		if system.tree.nodeAt(at).runs > 0 and (wanted and mayWrite) != 0 then return failure(linuxEtxtbsy)
+		let body = system.tree.nodeAt(at).body.clone()
 		return match consumes body 'body'
-			fifo(pipe) gives self.fifoOpened(pipe, node: at, path: walk.path, access: access, flags: flags)
-			nullDevice gives self.treeOpened(system.files.made(NullDevice.new()), node: at, flags: flags)
-			fixed(text) gives self.treeOpened(system.files.made(FixedFile.of(text)), node: at, flags: flags)
-			program(_) gives self.programOpened(at, walk: walk, flags: flags)
-			regular(contents) gives self.regularOpened(contents, node: at, flags: flags)
-			directory(_) gives self.treeOpened(system.files.made(DirectoryFile.new()), node: at, flags: flags)
+			fifo(pipe) gives self.fifoOpened(pipe, entry: at, path: walk.path, access: access, flags: flags)
+			nullDevice gives self.treeOpened(NullDevice.new(), entry: at, flags: flags)
+			fixed(text) gives self.treeOpened(FixedFile.of(text), entry: at, flags: flags)
+			program(_) gives self.programOpened(at, flags: flags)
+			systemProgram gives walk.gap()
+			regular(contents) gives self.regularOpened(contents, entry: at, flags: flags)
+			directory(_) gives self.treeOpened(DirectoryFile.new(), entry: at, flags: flags)
 			link or
-			ownImage or
+			image or
 			ownProcess gives panic("model: an open of a link that was not followed")
 		end 'body'
 	end 'nodeOpened'
 
-	// programOpened opens the program, whose bytes are the image's from then on. Those of a program of the system are not the model's.
-	function programOpened(mutates self, at NodeIndex, walk Walk, flags Count) returns SyscallOutcome
-		if at != system.tree.program then return walk.gap()
-		let contents = system.files.made(RegularFile.of(linked.fileImage()))
-		system.tree.bodied(at, body: NodeBody.regular(contents))
-		return self.treeOpened(contents, node: at, flags: flags)
+	// programOpened opens the program of the run, whose bytes are the image's from then on.
+	function programOpened(mutates self, at EntryIndex, flags Count) returns SyscallOutcome
+		let contents = memory.contentsMade()
+		memory.takesBytes(contents, place: 0, part: linked.fileImage())
+		system.tree.bodied(system.tree.entry(at).node, body: NodeBody.regular(contents))
+		return self.treeOpened(RegularFile.of(contents), entry: at, flags: flags)
 	end 'programOpened'
 
 	// regularOpened opens a regular file, which O_TRUNC empties.
-	function regularOpened(mutates self, contents ObjectIndex, node NodeIndex, flags Count) returns SyscallOutcome
+	function regularOpened(mutates self, contents ContentsIndex, entry EntryIndex, flags Count) returns SyscallOutcome
 		if (flags and linuxOpenTruncate) != 0 'empties'
-			system.files.regularSized(contents, length: 0)
+			let node = system.tree.entry(entry).node
+			memory.contentsSized(contents, length: 0)
+			system.tree.losesPrivileges(node)
 			system.tree.written(node, now: self.nowOfFiles())
 		end 'empties'
-		return self.treeOpened(contents, node: node, flags: flags)
+		return self.treeOpened(RegularFile.of(contents), entry: entry, flags: flags)
 	end 'regularOpened'
 end 'Machine'
 

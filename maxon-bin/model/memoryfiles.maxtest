@@ -1,5 +1,7 @@
 // A file of memory that the tests map twice, at addresses that lie past the pages of the other tests.
-let viewedFile = 9 as ObjectIndex
+let viewedFile = 9 as OpenFileIndex
+
+let viewedContents = 0 as ContentsIndex
 
 let firstView = 0x7e0000000000 as Count
 
@@ -10,10 +12,10 @@ let viewPages = 2 as Count
 // viewed maps the file twice in a memory, whose length is that of both views.
 function viewed(consumes memory Memory) returns Memory
 	var its = memory
-	its.fileMade(viewedFile)
-	its.fileSized(viewedFile, bytes: viewPages * linuxPageBytes)
+	if its.contentsMade() != viewedContents then panic("the memory has a file already")
+	its.contentsSized(viewedContents, length: viewPages * linuxPageBytes)
 	for address in [firstView, secondView] as Counts 'views'
-		its.mapView(address, length: viewPages * linuxPageBytes, protection: readWrite, file: viewedFile, first: 0)
+		its.mapView(viewPages * linuxPageBytes, protection: readWrite, view: View.make(viewedFile, contents: viewedContents, address: address, first: 0))
 	end 'views'
 	return its
 end 'viewed'
@@ -57,27 +59,90 @@ test 'a view that is unmapped or protected has the stores to it go out, and the 
 	end 'ways'
 end 'a view that is unmapped or protected has the stores to it go out, and the other view reads them'
 
-test 'the frames of a file go with the last of its views and its open file'
+test 'a view ends with the last page of it that is mapped'
+	var memory = viewed(mappedMemory(1))
+	memory.unmap(firstView, length: linuxPageBytes)
+	Expect.isTrue(memory.views.ended.isEmpty(), message: "a page of the view is mapped still")
+	memory.map(firstView + linuxPageBytes, length: linuxPageBytes, protection: readWrite)
+	Expect.equal(memory.views.ended.count(), expected: 1)
+	Expect.equal(memory.contentsAt(viewedContents).views, expected: 1)
+	memory.unmap(secondView, length: viewPages * linuxPageBytes)
+	Expect.equal(memory.views.ended.count(), expected: 2)
+	Expect.equal(memory.contentsAt(viewedContents).views, expected: 0)
+end 'a view ends with the last page of it that is mapped'
+
+// openOf is the open file of an fd.
+function openOf(m Machine, fd Count) returns OpenFileIndex
+	return m.process.fds.at(fd).unwrap().file
+end 'openOf'
+
+test 'the bytes of a file of memory go with the last of its mappings and its fds'
 	for closedFirst in [true, false] 'orders'
-		var memory = viewed(mappedMemory(1))
-		store64(memory, address: firstView, value: 1)
-		store64(memory, address: firstView + linuxPageBytes, value: 1)
-		Expect.equal(memory.shared.frames.count(), expected: viewPages)
-		if closedFirst then memory.fileClosed(viewedFile)
-		memory.unmap(firstView, length: viewPages * linuxPageBytes)
-		Expect.equal(memory.shared.frames.count(), expected: viewPages, message: "with a view left")
-		memory.unmap(secondView, length: viewPages * linuxPageBytes)
-		Expect.equal(memory.shared.frames.count(), expected: 0 if closedFirst else viewPages, message: "with no view left, closed: {closedFirst}")
-		if not closedFirst then memory.fileClosed(viewedFile)
-		Expect.equal(memory.shared.frames.count(), expected: 0)
-		Expect.isFalse(memory.hasFile(viewedFile))
+		var m = newRig()
+		let fd = newMemoryFile(m)
+		let contents = m.contentsOf(openOf(m, fd: fd))
+		try expectDone(m, number: linuxSysFtruncate, args: [fd, linuxPageBytes] as Words, expected: 0)
+		let view = callOn(m, number: linuxSysMmap, args: [0, linuxPageBytes, readWrite, linuxMapShared, fd, 0] as Words)
+		store64(m.memory, address: view, value: 1)
+		for (at, closes) in [closedFirst, not closedFirst].enumerated() 'halves'
+			Expect.equal(m.memory.contentsAt(contents).frames.count(), expected: 1, message: "with {at} of the two gone, the fd first: {closedFirst}")
+			if closes 'closes'
+				try closeFd(m, fd: fd)
+				continue 'halves'
+			end 'closes'
+			try expectDone(m, number: linuxSysMunmap, args: [view, linuxPageBytes] as Words, expected: 0)
+		end 'halves'
+		Expect.equal(m.memory.contentsAt(contents).frames.count(), expected: 0, message: "with both gone, the fd first: {closedFirst}")
 	end 'orders'
-end 'the frames of a file go with the last of its views and its open file'
+end 'the bytes of a file of memory go with the last of its mappings and its fds'
+
+test 'a read or a write of a file races with a plain access of a mapping of it that nothing orders, and with no other call'
+	for (access, by, races) in [(Access.write, AccessClass.plain, 1 as Count), (Access.write, AccessClass.relaxed, 0), (Access.read, AccessClass.plain, 0)] 'accesses'
+		var memory = viewed(watchedMemory(RaceMode.ends))
+		match access 'access'
+			read then read(memory, thread: mainThread, address: firstView, how: by)
+			write then write(memory, thread: mainThread, address: firstView, how: by)
+		end 'access'
+		memory.races.runs(worker)
+		_ = memory.bytesOf(viewedContents, from: 0, count: 8)
+		try expectRaces(memory, count: races, what: "a read by a call past a {access.name} of the class {by.name}")
+	end 'accesses'
+	var memory = viewed(watchedMemory(RaceMode.ends))
+	for thread in [mainThread, worker] 'threads'
+		memory.races.runs(thread)
+		memory.takesBytes(viewedContents, place: 0, part: "12345678".toByteArray())
+	end 'threads'
+	try expectRaces(memory, count: 0, what: "two writes by calls")
+	read(memory, thread: mainThread, address: secondView, how: AccessClass.plain)
+	try expectRaces(memory, count: 1, what: "a load past a write by a call of another thread")
+end 'a read or a write of a file races with a plain access of a mapping of it that nothing orders, and with no other call'
+
+test 'two address spaces have a file in the same frames, whose races and orders are between the threads of both'
+	for handed in [false, true] 'orders'
+		var first = viewed(watchedMemory(RaceMode.ends))
+		var second = Memory.new()
+		write(first, thread: mainThread, address: firstView, how: AccessClass.plain)
+		store64(first, address: firstView, value: 7)
+		first.races.runs(mainThread)
+		let point = Point.of(PointKind.counter, id: 1)
+		if handed then first.races.adds(point)
+		second.takesOver(first)
+		second.mapView(linuxPageBytes, protection: readWrite, view: View.make(viewedFile, contents: viewedContents, address: secondView, first: 0))
+		second.races.runs(worker)
+		if handed then second.races.takes(point)
+		Expect.equal(load64(second, address: secondView), expected: 7)
+		read(second, thread: worker, address: secondView, how: AccessClass.plain)
+		try expectRaces(second, count: 0 if handed else 1, what: "a store of one space and a load of the other, handed over: {handed}")
+		second.contentsSized(viewedContents, length: 0)
+		first.takesOver(second)
+		Expect.isTrue(loadFault(first, address: firstView).isSome(), message: "the first space has a page that the file has lost")
+	end 'orders'
+end 'two address spaces have a file in the same frames, whose races and orders are between the threads of both'
 
 test 'an access past the end of a file is refused as one that its protection would allow'
 	var memory = viewed(mappedMemory(1))
 	store64(memory, address: firstView + linuxPageBytes, value: 1)
-	memory.fileSized(viewedFile, bytes: 1)
+	memory.contentsSized(viewedContents, length: 1)
 	Expect.equal(load64(memory, address: firstView), expected: 0)
 	let past = secondView + linuxPageBytes
 	let found = loadFault(memory, address: past)
@@ -121,7 +186,7 @@ test 'a fallocate that a signal waits for may be broken off, with nothing given'
 		let answer = callOn(m, number: linuxSysFallocate, args: args)
 		if answer == errnoWord(linuxEintr) 'broken'
 			broken = table.successor(broken)
-			Expect.equal(table.itemAt(m.memory.shared.files, at: 0).bytes, expected: 0)
+			Expect.equal(m.memory.contentsAt(m.contentsOf(openOf(m, fd: fd))).length, expected: 0)
 		end 'broken' else 'whole'
 			Expect.equal(answer, expected: 0)
 		end 'whole'
@@ -132,8 +197,9 @@ end 'a fallocate that a signal waits for may be broken off, with nothing given'
 test 'what the model has of no file of memory is a gap'
 	var m = newRig()
 	let fd = newMemoryFile(m)
-	try expectGap(m, number: linuxSysRead, args: [fd, valueBuffer, 8] as Words, kind: GapKind.files, what: "a read by the fd")
-	try expectGap(m, number: linuxSysWrite, args: [fd, valueBuffer, 8] as Words, kind: GapKind.files, what: "a write by the fd")
+	m.memory.contentsSized(0, length: linuxPageBytes)
+	m.memory.sealedWith(0, seals: linuxSealGrow)
+	try expectGap(m, number: linuxSysWrite, args: [fd, scratch, linuxPageBytes + 1] as Words, kind: GapKind.unmodelled, what: "a write over the end from one page to the next")
 	try expectGap(m, number: linuxSysMmap, args: [0, linuxPageBytes, readWrite, linuxMapPrivate, fd, 0] as Words, kind: GapKind.files, what: "a private mapping")
 	try expectGap(m, number: linuxSysMmap, args: [0, linuxPageBytes, readWrite or linuxProtExec, linuxMapShared, fd, 0] as Words, kind: GapKind.unmodelled, what: "a mapping to execute")
 	try expectGap(m, number: linuxSysFallocate, args: [fd, 1, 0, linuxPageBytes] as Words, kind: GapKind.unmodelled, what: "a mode of fallocate")

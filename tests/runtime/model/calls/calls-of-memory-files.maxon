@@ -28,6 +28,14 @@
 //> munmap: a part of a mapping leaves the rest, and the file, as they were: 0, true
 //> mprotect: a mapping made inaccessible and writable again keeps its words: 0, 0, true
 //> madvise: MADV_DONTDUMP of a mapping of a file: 0
+//> write: a file of memory has the bytes, and its position moves on: 16, 16, 16
+//> read: at the end, and from a place: 0, 8, true
+//> pread64: what a mapping stored, and a mapping what a write wrote: true, true
+//> read: a store of a mapping past the end is not in the file: 0, 16
+//> fstat: the blocks of a file of memory that only has a length, once it was read, and once it was written: 0, 0, true
+//> fstat: and once it is empty, and was given storage: 0, true
+//> write: past the last byte that a file may have, a read there, no bytes there, and the last byte: true, EINVAL, EINVAL, 0, 1, true
+//> write: past the end of a file sealed against growth, whole, and within it: EPERM, 8, EPERM, 8
 // with: runtime/modelcalls
 // with: runtime/callfds
 // with: runtime/looks
@@ -49,6 +57,8 @@ let mostName = 249 as Count
 
 let everyBit = 18446744073709551615 as Count
 
+let lastOffset = 9223372036854775807 as Count
+
 let testWord = 0x5A5A5A5A5A as Count
 
 let otherWord = 0xC3C3C3C3C3 as Count
@@ -61,6 +71,9 @@ let pastFileLimit = 2097152 as Count
 // The words of a struct rlimit: the soft limit, then the hard one.
 let limitBytes = 16 as Count
 
+// Where a struct stat holds how many blocks of 512 bytes the file has.
+let blocksOffset = 64 as Count
+
 function main() returns ExitCode
 	keepRuntimeSignals()
 	_ = signalsBlockedWith(signalSetBit(linuxSigxfsz))
@@ -71,6 +84,8 @@ function main() returns ExitCode
 	views()
 	losses()
 	parts()
+	transfers()
+	sealedWrites()
 	return 0
 end 'main'
 
@@ -295,3 +310,77 @@ function parts()
 	_ = unmapped(again, bytes: linuxPageBytes)
 	closeIt(fd)
 end 'parts'
+
+function blocksOf(fd Count) returns Count
+	let status = __Raw.frameBuffer(linuxStatBytes)
+	if failed(__Raw.syscall2(linuxSysFstat, arg1: fd, arg2: status)) then panic("a file of memory gave no status")
+	return __Raw.loadWord(status, offset: blocksOffset)
+end 'blocksOf'
+
+function lseek(fd Count, by Count, whence Count) returns Count
+	return __Raw.syscall3(linuxSysLseek, arg1: fd, arg2: by, arg3: whence)
+end 'lseek'
+
+function pread(fd Count, buffer Count, count Count, place Count) returns Count
+	return __Raw.syscall4(linuxSysPread64, arg1: fd, arg2: buffer, arg3: count, arg4: place)
+end 'pread'
+
+function transfers()
+	let fd = made(0)
+	let words = __Raw.frameBuffer(2 * wordBytes)
+	fillWords(words, bytes: 2 * wordBytes, word: testWord)
+	let sent = writeFrom(fd, buffer: words, count: 2 * wordBytes)
+	print("write: a file of memory has the bytes, and its position moves on: {answerName(sent)}, {answerName(lseek(fd, by: 0, whence: linuxSeekCur))}, {lengthOf(fd)}\n")
+	fillWords(words, bytes: 2 * wordBytes, word: 0)
+	let atEnd = readTo(fd, buffer: words, count: wordBytes)
+	_ = lseek(fd, by: wordBytes, whence: 0)
+	let read = readTo(fd, buffer: words, count: 2 * wordBytes)
+	print("read: at the end, and from a place: {answerName(atEnd)}, {answerName(read)}, {__Raw.loadWord(words, offset: 0) == testWord}\n")
+	let view = viewOf(fd, offset: 0, bytes: linuxPageBytes)
+	__Raw.storeWord(view, offset: 0, value: otherWord)
+	_ = pread(fd, buffer: words, count: wordBytes, place: 0)
+	let isRead = __Raw.loadWord(words, offset: 0) == otherWord
+	_ = lseek(fd, by: wordBytes, whence: 0)
+	_ = writeFrom(fd, buffer: words, count: wordBytes)
+	print("pread64: what a mapping stored, and a mapping what a write wrote: {isRead}, {__Raw.loadWord(view, offset: wordBytes) == otherWord}\n")
+	__Raw.storeWord(view, offset: 2 * wordBytes, value: testWord)
+	print("read: a store of a mapping past the end is not in the file: {answerName(pread(fd, buffer: words, count: wordBytes, place: 2 * wordBytes))}, {lengthOf(fd)}\n")
+	_ = unmapped(view, bytes: linuxPageBytes)
+	closeIt(fd)
+	let sparse = made(2 * linuxPageBytes)
+	let none = blocksOf(sparse)
+	_ = pread(sparse, buffer: words, count: wordBytes, place: 0)
+	let whenRead = blocksOf(sparse)
+	_ = writeFrom(sparse, buffer: words, count: wordBytes)
+	print("fstat: the blocks of a file of memory that only has a length, once it was read, and once it was written: {none}, {whenRead}, {blocksOf(sparse) > 0}\n")
+	_ = ftruncate(sparse, bytes: 0)
+	let cut = blocksOf(sparse)
+	_ = fallocate(sparse, offset: 0, bytes: linuxPageBytes)
+	print("fstat: and once it is empty, and was given storage: {cut}, {blocksOf(sparse) > 0}\n")
+	closeIt(sparse)
+	lastPlaces(words)
+end 'transfers'
+
+// lastPlaces are transfers at the last bytes that a file may have, for which a file of memory has places.
+function lastPlaces(words Count)
+	let fd = made(0)
+	let last = lseek(fd, by: lastOffset, whence: 0)
+	let past = writeFrom(fd, buffer: words, count: 1)
+	let read = readTo(fd, buffer: words, count: 1)
+	let none = writeFrom(fd, buffer: words, count: 0)
+	_ = lseek(fd, by: lastOffset - 1, whence: 0)
+	let fits = writeFrom(fd, buffer: words, count: 1)
+	print("write: past the last byte that a file may have, a read there, no bytes there, and the last byte: {last == lastOffset}, {answerName(past)}, {answerName(read)}, {answerName(none)}, {answerName(fits)}, {lengthOf(fd) == lastOffset}\n")
+	closeIt(fd)
+end 'lastPlaces'
+
+function sealedWrites()
+	let fd = made(wordBytes)
+	_ = addSeals(fd, seals: linuxSealGrow or linuxSealShrink)
+	let words = __Raw.frameBuffer(2 * wordBytes)
+	fillWords(words, bytes: 2 * wordBytes, word: testWord)
+	let past = writeFrom(fd, buffer: words, count: 2 * wordBytes)
+	let within = writeFrom(fd, buffer: words, count: wordBytes)
+	print("write: past the end of a file sealed against growth, whole, and within it: {answerName(past)}, {answerName(within)}, {answerName(writeFrom(fd, buffer: words, count: 1))}, {lengthOf(fd)}\n")
+	closeIt(fd)
+end 'sealedWrites'

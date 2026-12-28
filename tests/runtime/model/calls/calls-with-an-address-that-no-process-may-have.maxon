@@ -1,0 +1,177 @@
+// What the calls that move bytes say of a buffer past the part of the address space that a process may have, each made by its number: it is a
+// fault before the call looks at what the file has, where the same call with a buffer that is only not mapped finds nothing to move. The real
+// system and the model must give these lines alike.
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+//> write: to a file, of bytes, of none, and of none from an address that is not mapped: EFAULT, EFAULT, 0
+//> read: of a file at its end: EFAULT, EFAULT, 0, and to an address that is not mapped: 0
+//> read: more bytes than a process may have, though the file has none: EFAULT
+//> read: of a directory: EFAULT, and to an address that is not mapped: EISDIR
+//> write: to the null device: EFAULT, EFAULT, 0
+//> read: of the null device: EFAULT, EFAULT, 0
+//> write: to a file that may grow no more: EFAULT, EFAULT, 0, and from an address that is not mapped: EFBIG
+//> write: to a file of memory: EFAULT, EFAULT, 0
+//> read: of a file of memory at its end: EFAULT, EFAULT, 0
+//> read: of an empty pipe: EFAULT, EFAULT, 0, and to an address that is not mapped: EAGAIN
+//> write: to a pipe: EFAULT, EFAULT, 0
+//> pread64: of a pipe: ESPIPE
+//> read: of an eventfd, of bytes, and of too few: EFAULT, EFAULT, and to an address that is not mapped, of too few: EINVAL
+//> read: of a connection with nothing to read: EFAULT, EFAULT, 0
+//> recvfrom: of one, and of an fd that is not open, of it too to an address that is not mapped: EFAULT, EFAULT, EBADF
+//> sendto: to one, and to an fd that is not open, to it too from an address that is not mapped: EFAULT, EFAULT, EBADF
+//> sendmsg: a buffer of no bytes, of an fd that is not open, and of one that is: EBADF, EFAULT
+//> read: by an fd that only writes, and by one that is not open: EBADF, EBADF
+//> pread64: by one that only writes, and from before the start: EBADF, EINVAL
+//> pread64: of a file at its end, and to an address that is not mapped: EFAULT, 0
+// with: runtime/modelcalls
+// with: runtime/modelpaths
+// with: runtime/callfds
+// with: runtime/calltcp
+// with: runtime/looks
+// with: runtime/machinemodel
+// with: runtime/rounds
+// with: runtime/signals
+// with: runtime/threads
+
+// The first address of the upper half of all of them. Some systems look at no more than that an address is below it.
+let systemAddress = 0x8000000000000000 as Count
+
+let someBytes = 8 as Count
+
+let directoryMode = 448 as Count
+
+let descriptorNobodyHas = 2147483647 as Count
+
+let negative = u64.max as Count
+
+// As many bytes as reach into that half from any address but the first.
+let everyByte = 0x7FFFFFFFFFFFFFFF as Count
+
+function main() returns ExitCode
+	keepRuntimeSignals()
+	let base = "/tmp/maxon-model-address-{__Raw.syscall0(linuxSysGetpid)}"
+	required(pathCall(linuxSysMkdirat, path: base, arg3: directoryMode))
+	regular("{base}/file", directory: base)
+	limited("{base}/limited")
+	memory()
+	others()
+	sockets()
+	refusals("{base}/refused")
+	required(unlinkAt(base, flags: linuxAtRemoveDirectory))
+	return 0
+end 'main'
+
+// reads and writes are what an fd says of some bytes, of none, and of none at an address that is only not mapped.
+function reads(fd Count) returns String
+	return "{answerName(readTo(fd, buffer: systemAddress, count: someBytes))}, {answerName(readTo(fd, buffer: systemAddress, count: 0))}, {answerName(readTo(fd, buffer: faultingAddress, count: 0))}"
+end 'reads'
+
+function writes(fd Count) returns String
+	return "{answerName(writeFrom(fd, buffer: systemAddress, count: someBytes))}, {answerName(writeFrom(fd, buffer: systemAddress, count: 0))}, {answerName(writeFrom(fd, buffer: faultingAddress, count: 0))}"
+end 'writes'
+
+function fileMade(path String, flags Count = linuxOpenReadWrite) returns Count
+	let fd = openAt(path, flags: flags or openCreate or openExclusive)
+	required(fd)
+	return fd
+end 'fileMade'
+
+function regular(path String, directory String)
+	let fd = fileMade(path)
+	print("write: to a file, of bytes, of none, and of none from an address that is not mapped: {writes(fd)}\n")
+	print("read: of a file at its end: {reads(fd)}, and to an address that is not mapped: {answerName(readTo(fd, buffer: faultingAddress, count: someBytes))}\n")
+	print("read: more bytes than a process may have, though the file has none: {answerName(readTo(fd, buffer: __Raw.frameBuffer(wordBytes), count: everyByte))}\n")
+	closeIt(fd)
+	required(unlinkAt(path))
+	let holder = openAt(directory, flags: linuxOpenDirectory)
+	required(holder)
+	print("read: of a directory: {answerName(readTo(holder, buffer: systemAddress, count: someBytes))}, and to an address that is not mapped: {answerName(readTo(holder, buffer: faultingAddress, count: someBytes))}\n")
+	closeIt(holder)
+	let null = openAt("/dev/null", flags: linuxOpenReadWrite)
+	required(null)
+	print("write: to the null device: {writes(null)}\n")
+	print("read: of the null device: {reads(null)}\n")
+	closeIt(null)
+end 'regular'
+
+// limited is a write at RLIMIT_FSIZE, past which the thread gets SIGXFSZ, which the runtime ignores.
+function limited(path String)
+	let fd = fileMade(path)
+	let limit = __Raw.frameBuffer(fileLimitBytes)
+	required(readFileLimit(limit, resource: fileSizeResource))
+	let before = __Raw.loadWord(limit, offset: 0)
+	__Raw.storeWord(limit, offset: 0, value: 0)
+	required(writeFileLimit(limit, resource: fileSizeResource))
+	print("write: to a file that may grow no more: {writes(fd)}, and from an address that is not mapped: {answerName(writeFrom(fd, buffer: faultingAddress, count: someBytes))}\n")
+	__Raw.storeWord(limit, offset: 0, value: before)
+	required(writeFileLimit(limit, resource: fileSizeResource))
+	closeIt(fd)
+	required(unlinkAt(path))
+end 'limited'
+
+function memory()
+	let name = cStringOf("a")
+	let fd = __Raw.syscall2(linuxSysMemfdCreate, arg1: name, arg2: linuxMfdCloexec)
+	required(fd)
+	freeUncounted(name)
+	print("write: to a file of memory: {writes(fd)}\n")
+	print("read: of a file of memory at its end: {reads(fd)}\n")
+	closeIt(fd)
+end 'memory'
+
+function others()
+	let pair = __Raw.frameBuffer(pairBytes)
+	required(__Raw.syscall2(linuxSysPipe2, arg1: pair, arg2: linuxOpenNonblock or linuxOpenCloseOnExec))
+	print("read: of an empty pipe: {reads(readerOf(pair))}, and to an address that is not mapped: {answerName(readTo(readerOf(pair), buffer: faultingAddress, count: someBytes))}\n")
+	print("write: to a pipe: {writes(writerOf(pair))}\n")
+	print("pread64: of a pipe: {answerName(__Raw.syscall4(linuxSysPread64, arg1: readerOf(pair), arg2: systemAddress, arg3: someBytes, arg4: 0))}\n")
+	closeIt(readerOf(pair))
+	closeIt(writerOf(pair))
+	let counter = __Raw.syscall2(linuxSysEventfd2, arg1: 0, arg2: linuxEventfdFlags)
+	required(counter)
+	print("read: of an eventfd, of bytes, and of too few: {answerName(readTo(counter, buffer: systemAddress, count: someBytes))}, {answerName(readTo(counter, buffer: systemAddress, count: 1))}, and to an address that is not mapped, of too few: {answerName(readTo(counter, buffer: faultingAddress, count: 1))}\n")
+	closeIt(counter)
+end 'others'
+
+function send(fd Count, buffer Count) returns String
+	return answerName(sendFrom(fd, buffer: buffer, count: someBytes))
+end 'send'
+
+function receive(fd Count, buffer Count) returns String
+	return answerName(__Raw.syscall6(linuxSysRecvfrom, arg1: fd, arg2: buffer, arg3: someBytes, arg4: 0, arg5: 0, arg6: 0))
+end 'receive'
+
+function sockets()
+	let (client, server) = connection()
+	required(__Raw.syscall3(linuxSysFcntl, arg1: client, arg2: linuxFcntlSetFlags, arg3: linuxOpenNonblock))
+	print("read: of a connection with nothing to read: {reads(client)}\n")
+	print("recvfrom: of one, and of an fd that is not open, of it too to an address that is not mapped: {receive(client, buffer: systemAddress)}, {receive(descriptorNobodyHas, buffer: systemAddress)}, {receive(descriptorNobodyHas, buffer: faultingAddress)}\n")
+	print("sendto: to one, and to an fd that is not open, to it too from an address that is not mapped: {send(client, buffer: systemAddress)}, {send(descriptorNobodyHas, buffer: systemAddress)}, {send(descriptorNobodyHas, buffer: faultingAddress)}\n")
+	print("sendmsg: a buffer of no bytes, of an fd that is not open, and of one that is: {message(descriptorNobodyHas)}, {message(client)}\n")
+	closeIt(client)
+	closeIt(server)
+end 'sockets'
+
+// message is sendmsg of one buffer of no bytes at an address of the system's.
+function message(fd Count) returns String
+	let vector = __Raw.frameBuffer(linuxIovecBytes)
+	__Raw.storeWord(vector, offset: 0, value: systemAddress)
+	__Raw.storeWord(vector, offset: linuxIovecLengthOffset, value: 0)
+	let header = __Raw.frameBuffer(linuxMsghdrBytes)
+	fillWords(header, bytes: linuxMsghdrBytes, word: 0)
+	__Raw.storeWord(header, offset: linuxMsghdrIovOffset, value: vector)
+	__Raw.storeWord(header, offset: linuxMsghdrIovlenOffset, value: 1)
+	return answerName(__Raw.syscall3(linuxSysSendmsg, arg1: fd, arg2: header, arg3: linuxMsgNosignal))
+end 'message'
+
+// refusals are what is wrong with a call besides, which it says first.
+function refusals(path String)
+	let fd = fileMade(path, flags: linuxOpenWriteOnly)
+	print("read: by an fd that only writes, and by one that is not open: {answerName(readTo(fd, buffer: systemAddress, count: someBytes))}, {answerName(readTo(descriptorNobodyHas, buffer: systemAddress, count: someBytes))}\n")
+	print("pread64: by one that only writes, and from before the start: {answerName(__Raw.syscall4(linuxSysPread64, arg1: fd, arg2: systemAddress, arg3: someBytes, arg4: 0))}, {answerName(__Raw.syscall4(linuxSysPread64, arg1: fd, arg2: systemAddress, arg3: someBytes, arg4: negative))}\n")
+	closeIt(fd)
+	let again = openAt(path, flags: 0)
+	required(again)
+	print("pread64: of a file at its end, and to an address that is not mapped: {answerName(__Raw.syscall4(linuxSysPread64, arg1: again, arg2: systemAddress, arg3: 0, arg4: 0))}, {answerName(__Raw.syscall4(linuxSysPread64, arg1: again, arg2: faultingAddress, arg3: someBytes, arg4: 0))}\n")
+	closeIt(again)
+	required(unlinkAt(path))
+end 'refusals'

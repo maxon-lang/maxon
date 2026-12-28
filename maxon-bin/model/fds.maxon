@@ -4,9 +4,6 @@
 
 let pathBytes = 4096 as Count
 
-// The path that the model's openat answers no such file for: a program asks for its cgroup to find its CPU quota.
-let cgroupName = "cgroup"
-
 // An argument of a call that is an int is its low 32 bits, and negative where the highest of them is set.
 let intArgumentMask = 0xffffffff as Count
 
@@ -186,22 +183,28 @@ extension Machine
 		memory.races.numberOpened(processAt, number: number)
 	end 'numberGiven'
 
-	// openedNew is the fd that a call makes of a new open file of a new object, with the access mode and the flags it gave and those that nothing
-	// changes (kept), none where the limit of open files has none.
-	function openedNew(mutates self, consumes object FileObject, access Count, flags Count, kept Count = 0) returns Option with NewFile
+	// openedNew is the fd that a call makes of a new open file of a new object, with the access mode and the flags it gave, those that nothing
+	// changes (kept) and its entry in the tree, if it has one, none where the limit of open files has none.
+	function openedNew(mutates self, consumes object FileObject, access Count, flags Count, kept Count = 0, entry Option with EntryIndex = Option.none) returns Option with NewFile
 		let fd = self.numberReserved()
 		if not fd.isSome() then return Option.none
 		let number = fd.unwrap()
 		let made = system.files.made(object)
 		let file = system.files.open(made, access: access, flags: flags)
-		system.files.keeps(file, flags: kept)
+		self.fileEntered(file, entry: entry, flags: kept)
 		self.numberGiven(number, file: file, flags: flags)
 		return Option.some(NewFile.make(number, object: made))
 	end 'openedNew'
 
+	// fileEntered has a new open file hold its entry in the tree, if it has one, with what else stands in it (OpenFiles.keeps).
+	function fileEntered(mutates self, file OpenFileIndex, entry Option with EntryIndex, flags Count, writersBefore Count = 0)
+		if entry.isSome() then system.tree.holds(entry.clone().unwrap())
+		system.files.keeps(file, flags: flags, entry: entry, writersBefore: writersBefore)
+	end 'fileEntered'
+
 	// opening is the answer of a call that makes such an fd and nothing more.
-	function opening(mutates self, consumes object FileObject, access Count, flags Count) returns SyscallOutcome
-		return match self.openedNew(object, access: access, flags: flags) 'opened'
+	function opening(mutates self, consumes object FileObject, access Count, flags Count, kept Count = 0, entry Option with EntryIndex = Option.none) returns SyscallOutcome
+		return match self.openedNew(object, access: access, flags: flags, kept: kept, entry: entry) 'opened'
 			some(made) gives SyscallOutcome.returned(made.number)
 			none gives failure(linuxEmfile)
 		end 'opened'
@@ -228,12 +231,24 @@ extension Machine
 
 	// transferred is a transfer of an open file, by the flags of a send or a receive (MSG_).
 	function transferred(mutates self, call SystemCall, direction Direction, fd Count, file OpenFileIndex, args Words, flags Count = 0) returns SyscallOutcome
+		let refusal = self.refusedRoom(file, direction: direction, place: system.files.file(file).position, args: args)
+		if refusal.isSome() then return refusal.unwrap()
 		let asked = smaller(argumentAt(args, at: 2), b: mostTransferBytes)
 		let kind = system.files.object(system.files.objectOf(file)).kind()
-		if direction == Direction.writes and kind == ObjectKind.regularFile and system.files.file(file).allows(direction) then return self.regularWritten(call, fd: fd, file: file, address: argumentAt(args, at: 1), asked: asked)
+		if direction == Direction.writes and kind == ObjectKind.regularFile then return self.regularWritten(call, fd: fd, file: file, address: argumentAt(args, at: 1), asked: asked)
 		if direction == Direction.reads and kind == ObjectKind.signals then return self.signalsRead(fd, file: file, address: argumentAt(args, at: 1), bytes: asked)
 		return self.transfers(call, direction: direction, fd: fd, file: file, whole: Request.make(argumentAt(args, at: 1), bytes: asked, flags: flags))
 	end 'transferred'
+
+	// refusedRoom is what a call at a place of an open file answers before it looks at what that has, whose second argument and third are its
+	// buffer: one that its access mode does not allow, a buffer that is not all of it the process's (access_ok), though no byte is moved, or
+	// one that reaches from the place past the last that a file may have (rw_verify_area).
+	function refusedRoom(file OpenFileIndex, direction Direction, place Count, args Words) returns Option with SyscallOutcome
+		if not system.files.file(file).allows(direction) then return Option.some(failure(linuxEbadf))
+		let bytes = argumentAt(args, at: 2)
+		if not isOfUser(argumentAt(args, at: 1), bytes: bytes) then return Option.some(failure(linuxEfault))
+		return Option.some(failure(linuxEinval)) if bytes > bytesPast(place, length: mostFileBytes) else Option.none
+	end 'refusedRoom'
 
 	// transfers is the transfer that a call asked for as a whole, or the rest of it where the call waited with a part moved.
 	function transfers(mutates self, call SystemCall, direction Direction, fd Count, file OpenFileIndex, consumes whole Request) returns SyscallOutcome
@@ -253,9 +268,17 @@ extension Machine
 		end 'transfer'
 	end 'transfers'
 
+	// nodeOf is the file of the tree that an open file is, none of one that is no such file.
+	function nodeOf(file OpenFileIndex) returns Option with NodeIndex
+		return match system.files.file(file).entry 'entry'
+			some(at) gives Option.some(system.tree.entry(at).node)
+			none gives Option.none
+		end 'entry'
+	end 'nodeOf'
+
 	// nodeWritten gives the file of the tree that an open file is the time of a write, which the null device does not keep.
 	function nodeWritten(mutates self, file OpenFileIndex)
-		let node = system.files.file(file).node.clone()
+		let node = self.nodeOf(file)
 		if not node.isSome() then return
 		let at = node.unwrap()
 		if system.tree.node(at).body.typeBits() != linuxModeCharacter then system.tree.written(at, now: self.nowOfFiles())
@@ -351,18 +374,11 @@ extension Machine
 	end 'fstatCall'
 
 	function statusOf(mutates self, fd Count, file OpenFileIndex, address Count) returns SyscallOutcome
-		let node = system.files.file(file).node.clone()
-		if node.isSome() then return self.nodeStatus(node.unwrap(), address: address, call: SystemCall.fstat)
+		let entry = system.files.file(file).entry.clone()
+		if entry.isSome() then return self.nodeStatus(entry.unwrap(), address: address, call: SystemCall.fstat)
 		let object = system.files.objectOf(file)
-		var size = 0 as Count
-		if system.files.object(object).kind() == ObjectKind.memoryFile 'memory'
-			match consumes self.memoryFileAt(file, fd: fd, call: SystemCall.fstat) 'here'
-				refused(outcome) then return outcome
-				file(_) then size = memory.fileBytes(object)
-			end 'here'
-		end 'memory'
 		return match consumes system.files.object(object).status(object) 'status'
-			some(status) gives statusStored(memory, address: address, status: status.sized(size))
+			some(status) gives statusStored(memory, address: address, status: status)
 			none gives gapOf(GapKind.unmodelled, what: "fstat of the fd {fd}, a kind of file that the model has no status of")
 		end 'status'
 	end 'statusOf'
@@ -423,7 +439,7 @@ end 'Machine'
 
 function statusStored(mutates memory Memory, address Count, status FileStatus) returns SyscallOutcome
 	var stat = ByteArray.filled(linuxStatBytes, value: 0 as Byte)
-	for (offset, word) in [(linuxStatDeviceOffset, status.device), (linuxStatInodeOffset, status.inode), (linuxStatLinksOffset, status.links), (linuxStatSpecialOffset, status.special), (linuxStatSizeOffset, status.size), (linuxStatUnitOffset, linuxPageBytes), (linuxStatBlocksOffset, status.blocks)] 'words'
+	for (offset, word) in [(linuxStatDeviceOffset, status.device), (linuxStatInodeOffset, status.inode), (linuxStatLinksOffset, status.links), (linuxStatSpecialOffset, status.special), (linuxStatSizeOffset, status.size), (linuxStatUnitOffset, status.unit), (linuxStatBlocksOffset, status.blocks)] 'words'
 		try stat.writeWord64(offset, value: word as Word64) otherwise panic("model: a stat past its size")
 	end 'words'
 	for (offset, time) in [(linuxStatAccessedOffset, status.accessed), (linuxStatModifiedOffset, status.modified), (linuxStatChangedOffset, status.changed)] 'times'
@@ -436,6 +452,11 @@ function statusStored(mutates memory Memory, address Count, status FileStatus) r
 	try memory.writeBytes(address, bytes: stat) otherwise return failure(linuxEfault)
 	return SyscallOutcome.returned(0)
 end 'statusStored'
+
+// isOfUser is whether bytes from an address on lie in the part of the address space that a process may have (access_ok), mapped or not.
+function isOfUser(address Count, bytes Count) returns bool
+	return bytes <= userSpaceEnd and address <= userSpaceEnd - bytes
+end 'isOfUser'
 
 // movedInAll is the answer of a transfer that moved before bytes and then came to a value: the count of all, which an error does not take
 // back.

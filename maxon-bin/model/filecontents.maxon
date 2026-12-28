@@ -1,0 +1,189 @@
+// What files hold: the bytes of each regular file and of each file of memory lie in frames, pages of the arena, by their place in the file. The
+// calls that move a file's bytes and every mapping of it (sharedpages.maxon) reach the same frames, so the race oracle and the store buffers,
+// which go by the arena, know a word of a file by one history whoever reached it and whatever address at. The arena, and the contents with it,
+// are the system's, and lie in the address space that runs (Memory.takesOver).
+
+// ContentsIndex is the place of a file's contents in their list, which is never given again.
+typealias ContentsIndex = int(0 to 4294967295)
+
+// FileContents is what a file holds: its length; its frames, by their pages, where a page with none is zeros; the pages that it has storage for,
+// which are blocks of its status (stored); how many mappings of it there are, in every address space (views); and its seals, none of a file of a
+// file system that has no seals.
+type FileContents
+	var length as Count
+	var frames as table.IntMap with Count
+	var stored as Spans
+	var views as Count
+	var seals as Option with Count
+
+	static function empty(seals Option with Count) returns FileContents
+		return FileContents{length: 0, frames: table.IntMap.new(), stored: Spans.new(), views: 0, seals: seals.clone()}
+	end 'empty'
+
+	// holds is whether a page of the file begins before its end.
+	function holds(page Count) returns bool
+		return page < pagesOf(length)
+	end 'holds'
+
+	// frameAt is the frame of a page, none for one that nothing has reached.
+	function frameAt(page Count) returns Option with Count
+		var slot as Count
+		return Option.some(frames.valueAt(slot)) if frames.find(page, slot: slot) else Option.none
+	end 'frameAt'
+
+	function storedPages() returns Count
+		var pages = 0 as Count
+		for at in 0 upto stored.count() 'spans'
+			pages = ir.wrapAdd(pages, b: ir.wrapSub(stored.upperAt(at), b: stored.lowerAt(at)))
+		end 'spans'
+		return pages
+	end 'storedPages'
+
+	function stores(mutates self, from Count, past Count)
+		stored.set(from, limit: past, value: Option.some(0), extra: 0)
+	end 'stores'
+
+	function isSealed(seal Count) returns bool
+		return match seals 'seals'
+			some(has) gives (has and seal) != 0
+			none gives false
+		end 'seals'
+	end 'isSealed'
+end 'FileContents'
+
+typealias ContentsList = Array with FileContents
+
+// pagesOf is how many pages a number of bytes lies in.
+function pagesOf(bytes Count) returns Count
+	return pageOf(target.alignUp(bytes, alignment: linuxPageBytes))
+end 'pagesOf'
+
+extension Memory
+	// contentsMade is the contents of a new file, of no bytes.
+	function contentsMade(mutates self, seals Option with Count = Option.none) returns ContentsIndex
+		let at = try contents.count() as ContentsIndex otherwise panic("model: more files than a run makes")
+		contents.push(FileContents.empty(seals))
+		return at
+	end 'contentsMade'
+
+	function contentsAt(at ContentsIndex) returns borrowed FileContents
+		return table.itemAt(contents, at: at as Count)
+	end 'contentsAt'
+
+	function sealedWith(mutates self, at ContentsIndex, seals Count)
+		let place = at as ElementIndex
+		if place >= contents.count() then panic("model: the contents of no file")
+		contents.get(place).seals = Option.some(seals)
+	end 'sealedWith'
+
+	// countsView has a file have one more mapping, or one fewer.
+	function countsView(mutates self, at ContentsIndex, isNew bool)
+		let place = at as ElementIndex
+		if place >= contents.count() then panic("model: the contents of no file")
+		let before = contents.get(place).views
+		contents.get(place).views = table.successor(before) if isNew else table.predecessor(before)
+	end 'countsView'
+
+	// givesStorage gives the pages of a file from one up to another storage, as a write of them does.
+	function givesStorage(mutates self, at ContentsIndex, from Count, past Count)
+		let place = at as ElementIndex
+		if place >= contents.count() then panic("model: the contents of no file")
+		contents.get(place).stores(from, past: past)
+	end 'givesStorage'
+
+	// frameOf is the frame of a page of a file, which gets one of zeros, and its storage, where nothing has reached it.
+	function frameOf(mutates self, at ContentsIndex, page Count) returns Count
+		let known = self.contentsAt(at).frameAt(page)
+		if known.isSome() then return known.unwrap()
+		let frame = self.newPage()
+		let place = at as ElementIndex
+		if place >= contents.count() then panic("model: the contents of no file")
+		contents.get(place).frames.insert(page, value: frame)
+		contents.get(place).stores(page, past: table.successor(page))
+		return frame
+	end 'frameOf'
+
+	// contentsSized gives a file a length. What a shorter one loses is gone from every mapping, and reads as zeros if the file grows again.
+	function contentsSized(mutates self, at ContentsIndex, length Count)
+		let place = at as ElementIndex
+		if place >= contents.count() then panic("model: the contents of no file")
+		let before = contents.get(place).length
+		contents.get(place).length = length
+		if length >= before then return
+		contents.get(place).stored.set(pagesOf(length), limit: highestAddress, value: Option.none, extra: 0)
+		let had = contents.get(place).frames.clone()
+		cacheHolds = false
+		for i in had.inKeyOrder() 'frames'
+			let start = pageStart(had.keyAt(i))
+			if ir.wrapAdd(start, b: linuxPageBytes) <= length then continue 'frames'
+			self.frameCut(at, page: had.keyAt(i), frame: had.valueAt(i), from: length and pageMask if start < length else 0)
+		end 'frames'
+	end 'contentsSized'
+
+	// frameCut makes a frame zero from an offset on, which the kernel writes, and lets go of one that goes whole.
+	function frameCut(mutates self, at ContentsIndex, page Count, frame Count, from Count)
+		self.reachedByCall(at, place: ir.wrapAdd(pageStart(page), b: from), frame: frame, count: ir.wrapSub(linuxPageBytes, b: from), access: Access.write, how: AccessClass.plain)
+		if from == 0 'whole'
+			let place = at as ElementIndex
+			if place >= contents.count() then panic("model: the contents of no file")
+			_ = contents.get(place).frames.remove(page)
+			self.release(frame)
+			return
+		end 'whole'
+		for offset in from upto linuxPageBytes 'zero'
+			try arena.set(ir.wrapAdd(pageStart(frame), b: offset as Count), value: 0) otherwise panic("model: a page past the arena")
+		end 'zero'
+	end 'frameCut'
+
+	// reachedByCall is an access of a call to a part of one page of a file, from a place in the file on. It counts against those of the mappings
+	// alone: Linux orders nothing between two calls of a file, and no program reads one of memory of its own.
+	function reachedByCall(mutates self, at ContentsIndex, place Count, frame Count, count Count, access Access, how AccessClass)
+		if self.contentsAt(at).views == 0 then return
+		let from = ir.wrapAdd(pageStart(frame), b: place and pageMask)
+		self.drainsWithin(from, length: count, by: SpanOf.place)
+		if not races.watching then return
+		// Where another address space alone has it mapped, a report shows the place in the file.
+		let address = match self.mappedAt(at, page: pageOf(place)) 'mapped'
+			some(start) gives ir.wrapAdd(start, b: place and pageMask)
+			none gives place
+		end 'mapped'
+		races.note(from, address: address, count: count, access: access, how: how)
+	end 'reachedByCall'
+
+	// bytesOf are bytes of a file, from a place on, all of them before its end.
+	function bytesOf(mutates self, at ContentsIndex, from Count, count Count) returns ByteArray
+		var bytes = ByteArray.create(0)
+		while bytes.count() < count 'pages'
+			let place = ir.wrapAdd(from, b: bytes.count())
+			let part = smaller(ir.wrapSub(count, b: bytes.count()), b: bytesToPageEnd(place))
+			let held = self.contentsAt(at).frameAt(pageOf(place))
+			if not held.isSome() 'zeros'
+				bytes.growFilled(ir.wrapAdd(bytes.count(), b: part), value: 0 as Byte)
+				continue 'pages'
+			end 'zeros'
+			let frame = held.unwrap()
+			self.reachedByCall(at, place: place, frame: frame, count: part, access: Access.read, how: AccessClass.relaxed)
+			bytes.append(self.arenaBytes(ir.wrapAdd(pageStart(frame), b: place and pageMask), count: part))
+		end 'pages'
+		return bytes
+	end 'bytesOf'
+
+	// takesBytes puts bytes into a file at a place, past zeros where that is past its end.
+	function takesBytes(mutates self, at ContentsIndex, place Count, part ByteArray)
+		let past = ir.wrapAdd(place, b: part.count())
+		if part.isEmpty() then return
+		if past > self.contentsAt(at).length then self.contentsSized(at, length: past)
+		self.givesStorage(at, from: pageOf(place), past: pagesOf(past))
+		var moved = 0 as Count
+		while moved < part.count() 'pages'
+			let to = ir.wrapAdd(place, b: moved)
+			let count = smaller(ir.wrapSub(part.count(), b: moved), b: bytesToPageEnd(to))
+			let frame = self.frameOf(at, page: pageOf(to))
+			self.reachedByCall(at, place: to, frame: frame, count: count, access: Access.write, how: AccessClass.relaxed)
+			for k in 0 upto count 'bytes'
+				try arena.set(ir.wrapAdd(ir.wrapAdd(pageStart(frame), b: to and pageMask), b: k as Count), value: table.itemAt(part, at: ir.wrapAdd(moved, b: k as Count))) otherwise panic("model: a page past the arena")
+			end 'bytes'
+			moved = ir.wrapAdd(moved, b: count)
+		end 'pages'
+	end 'takesBytes'
+end 'Memory'

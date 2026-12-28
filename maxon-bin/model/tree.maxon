@@ -1,12 +1,15 @@
-// The tree of files, one for all processes, as Linux v6.12's fs/namei.c walks it: nodes, which are inodes, and the directories that name them.
+// The tree of files, one for all processes, as Linux v6.12's fs/namei.c walks it: nodes, which are inodes, and entries, the names that
+// directories have for them. A node is there as long as a name leads to it or something holds an entry of it.
 // A run starts with the program and its empty working directory, empty directories of temporary files, and a few programs of the system.
 
-// NodeIndex is a node's place, and DirectoryIndex that of a directory's names. Neither is ever given again.
+// NodeIndex is a node's place, EntryIndex an entry's, and DirectoryIndex that of a directory's names. None is ever given again.
 typealias NodeIndex = int(0 to 4294967295)
+
+typealias EntryIndex = int(0 to 4294967295)
 
 typealias DirectoryIndex = int(0 to 4294967295)
 
-let rootNode = 0 as NodeIndex
+let rootEntry = 0 as EntryIndex
 
 // The program's path, the same for every program, on every host, and the name of its working directory beside it.
 let programDirectory = "maxon"
@@ -16,6 +19,10 @@ let programName = "program"
 let programPath = "/maxon/program"
 
 let workingName = "run"
+
+let workingPath = "/maxon/run"
+
+let processesName = "proc"
 
 // The programs of the system, whose bytes a run may not ask for.
 let systemPrograms = ["sh", "sleep", "true", "perl", "setsid"]
@@ -55,6 +62,13 @@ let ownerShift = 6 as Count
 
 let rootUserId = 0 as Count
 
+// The bits of a mode that have a program run as the file's owner or group (S_ISUID, S_ISGID), and the one that lets the group run it.
+let setUserIdBit = 0x800 as Count
+
+let setGroupIdBit = 0x400 as Count
+
+let groupExecuteBit = 0x8 as Count
+
 // systemMadeAt is when what a run starts with was made, an hour before.
 let systemMadeAt = realtimeEpochNanos - 3600 * nanosPerSecond
 
@@ -64,6 +78,11 @@ let diskDirectoryBytes = 4096 as Count
 let memoryNameBytes = 20 as Count
 
 let firstTreeInode = 100 as Count
+
+let memoryDevice = 1 as Count
+
+// procUnitBytes is the st_blksize of a file of /proc (PROC_BLOCK_SIZE).
+let procUnitBytes = 1024 as Count
 
 // nullDeviceNumber is the device that /dev/null is of, the third of the memory devices (MEM_MAJOR).
 let nullDeviceNumber = 0x103 as Count
@@ -75,6 +94,8 @@ enum FileSystem
 	temporary
 	sharedMemory
 	processes
+	// memory is that of the files of memfd_create, which no path leads to.
+	memory
 
 	function device() returns Count
 		return match self 'system'
@@ -83,33 +104,47 @@ enum FileSystem
 			temporary gives 2051
 			sharedMemory gives 25
 			processes gives procDevice
+			memory gives memoryDevice
 		end 'system'
 	end 'device'
+
+	// isInMemory is whether its files lie in memory alone (mm/shmem.c), which counts the numbers of its files up (get_next_ino) and takes a file
+	// of any length.
+	function isInMemory() returns bool
+		return self == FileSystem.sharedMemory or self == FileSystem.memory
+	end 'isInMemory'
+
+	// unit is the st_blksize of its files.
+	function unit() returns Count
+		return procUnitBytes if self == FileSystem.processes else linuxPageBytes
+	end 'unit'
 end 'FileSystem'
 
-// NodeBody is what a node is: a directory; a symbolic link; the links of /proc to the executable of the process and to its directory; a FIFO,
-// whose pipe its open files share; the null device; a program, by its size, till its bytes are asked for; a regular file, whose bytes its open
-// files share; and a file of /proc, by its text.
+// NodeBody is what a node is: a directory; a symbolic link; the links of /proc to the executable of a process, by its id, and to the directory
+// of the process that asks; a FIFO, whose pipe its open files share; the null device; the program of the run, by its size, till its bytes are
+// asked for; a program of the system; a regular file, whose bytes its open files share; and a file of /proc, by its text.
 union NodeBody
 	directory(at DirectoryIndex)
 	link(path String)
-	ownImage
+	image(process Count)
 	ownProcess
 	fifo(pipe ObjectIndex)
 	nullDevice
 	program(bytes Count)
-	regular(contents ObjectIndex)
+	systemProgram
+	regular(contents ContentsIndex)
 	fixed(text String)
 
 	function typeBits() returns Count
 		return match self 'body'
 			directory gives linuxModeDirectory
 			link or
-			ownImage or
+			image or
 			ownProcess gives linuxModeLink
 			fifo gives linuxModeFifo
 			nullDevice gives linuxModeCharacter
 			program or
+			systemProgram or
 			regular or
 			fixed gives linuxModeRegular
 		end 'body'
@@ -117,8 +152,8 @@ union NodeBody
 end 'NodeBody'
 
 // Node is an inode: its file system and its number there, its permissions, its owner, whose group has the same number, how many names it has,
-// when its bytes and when it itself last changed, by CLOCK_REALTIME, and when it was made, which is its last access too: every file system is
-// mounted noatime.
+// how many of its entries something holds (holders), how many processes run it, when its bytes and when it itself last changed, by
+// CLOCK_REALTIME, and when it was made, which is its last access too: every file system is mounted noatime.
 type Node
 	var system as FileSystem
 	var inode as Count
@@ -126,12 +161,14 @@ type Node
 	var permissions as Count
 	var owner as Count
 	var links as Count
+	var holders as Count
+	var runs as Count
 	var made as Count
 	var modified as Count
 	var changed as Count
 
 	static function make(system FileSystem, inode Count, consumes body NodeBody, permissions Count, owner Count, made Count) returns Node
-		return Node{system: system, inode: inode, body: body, permissions: permissions, owner: owner, links: 0, made: made, modified: made, changed: made}
+		return Node{system: system, inode: inode, body: body, permissions: permissions, owner: owner, links: 0, holders: 0, runs: 0, made: made, modified: made, changed: made}
 	end 'make'
 
 	// allows is whether the program's user may do with it what wanted says.
@@ -139,48 +176,78 @@ type Node
 		let bits = permissions shr ownerShift if owner == modelUserId else permissions
 		return (bits and wanted) == wanted
 	end 'allows'
+
+	// isGone is whether no name leads to it and nothing holds it (iput_final).
+	function isGone() returns bool
+		return links == 0 and holders == 0
+	end 'isGone'
 end 'Node'
 
 typealias Nodes = Array with Node
 
-// NamedNode is a name in a directory and what it names.
-type NamedNode
+typealias NodeIndexes = Array with NodeIndex
+
+// Entry is a name of a node in a directory, Linux's struct dentry: the entry of the directory (above), which of the root is its own, whether the
+// directory has the name still, and how many hold it: open files, processes that work in it or run it, and the entries below it that are held
+// themselves.
+type Entry
+	var above as EntryIndex
 	var name as String
 	var node as NodeIndex
+	var isNamed as bool
+	var holders as Count
 
-	static function make(consumes name String, node NodeIndex) returns NamedNode
-		return NamedNode{name: name, node: node}
+	static function make(above EntryIndex, consumes name String, node NodeIndex, isNamed bool) returns Entry
+		return Entry{above: above, name: name, node: node, isNamed: isNamed, holders: 0}
 	end 'make'
-end 'NamedNode'
+end 'Entry'
 
-typealias NamedNodes = Array with NamedNode
+typealias EntryList = Array with Entry
 
-// Directory is the names in a directory, the directory it is in, and whether the names are all there are (whole): of one of the system's, a name
-// that the model gives none of is a gap.
+typealias EntryIndexes = Array with EntryIndex
+
+// Directory is the names in a directory, and whether they are all there are (whole): of one of the system's, a name that the model gives none
+// of is a gap, but for those that the system has not (absent).
 type Directory
-	var names as NamedNodes
-	var parent as NodeIndex
+	var names as EntryIndexes
 	var whole as bool
+	var absent as ast.StringList
 
-	static function make(parent NodeIndex, whole bool) returns Directory
-		return Directory{names: NamedNodes.create(0), parent: parent, whole: whole}
+	static function make(whole bool) returns Directory
+		return Directory{names: EntryIndexes.create(0), whole: whole, absent: ast.StringList.create(0)}
 	end 'make'
+
+	function loses(mutates self, at EntryIndex)
+		let found = try names.findFirst(at) otherwise panic("model: a name that its directory does not have")
+		_ = try names.remove(found) otherwise panic("model: a name past its directory's")
+	end 'loses'
 end 'Directory'
 
 typealias Directories = Array with Directory
 
+// Asker is the process that asks for a path, by its id, and the entry of the program that it runs.
+type Asker
+	var process as Count
+	var image as EntryIndex
+
+	static function make(process Count, image EntryIndex) returns Asker
+		return Asker{process: process, image: image}
+	end 'make'
+end 'Asker'
+
 // Walk is a path on its way: the directory where the rest of it starts, how many links it has followed, whether what it leads to must be a
-// directory, as one before a slash must, and the call that asks, for the text of a gap.
+// directory, as one before a slash must, the process that asks, and the call, for the text of a gap.
 type Walk
-	var at as NodeIndex
+	var at as EntryIndex
 	var rest as String
 	var followed as Count
 	var toDirectory as bool
 	var path as String
 	var call as SystemCall
+	var asker as Asker
 
-	static function make(from NodeIndex, path String, call SystemCall) returns Walk
-		return Walk{at: from, rest: path.clone(), followed: 0, toDirectory: false, path: path.clone(), call: call}
+	static function make(from EntryIndex, path String, call SystemCall, asker Asker) returns Walk
+		return Walk{at: from, rest: path.clone(), followed: 0, toDirectory: false, path: path.clone(), call: call, asker: asker.clone()}
 	end 'make'
 
 	function gap() returns SyscallOutcome
@@ -211,23 +278,30 @@ end 'LedTo'
 
 // Named is what a name names in a directory.
 union Named
-	node(at NodeIndex)
+	entry(at EntryIndex)
 	missing
 	refused(outcome SyscallOutcome)
 end 'Named'
 
-// Followed is where a link leads: to the rest of the walk, or at once to a node, as those of /proc do.
+// Followed is where a link leads: to the rest of the walk, or at once to an entry, as those of /proc do.
 union Followed
 	path
-	node(at NodeIndex)
+	entry(at EntryIndex)
 	refused(outcome SyscallOutcome)
 end 'Followed'
 
-// Found is the node that a whole path names, or what the call answers.
+// Found is the entry that a whole path names, or what the call answers.
 union Found
-	node(at NodeIndex)
+	entry(at EntryIndex)
 	refused(outcome SyscallOutcome)
 end 'Found'
+
+// LinkText is what a link says, which one of /proc says of a process, or that a file is no link.
+union LinkText
+	text(path String)
+	noLink
+	refused(outcome SyscallOutcome)
+end 'LinkText'
 
 // FreedInode is the number of a file that is gone, which a new one of its file system may get.
 type FreedInode
@@ -241,21 +315,20 @@ end 'FreedInode'
 
 typealias FreedInodes = Array with FreedInode
 
-// Tree is the nodes, the names of the directories among them, the next inode number of each file system and those that are free again, the node
-// of the program and the directory it starts in, and the id of the process whose directory /proc has.
+// Tree is the nodes, their entries, the names of the directories among them, the next inode number of each file system, and those numbers that
+// are free again.
 type Tree
 	var nodes as Nodes
+	var entries as EntryList
 	var directories as Directories
 	var nextInodes as Words
 	var freed as FreedInodes
-	var program as NodeIndex
-	var working as NodeIndex
-	var process as Count
 
 	static function new() returns Tree
-		var tree = Tree{nodes: Nodes.create(0), directories: Directories.create(0), nextInodes: Words.filled(FileSystem.allCases.count(), value: firstTreeInode), freed: FreedInodes.create(0), program: rootNode, working: rootNode, process: firstProcessId}
-		let root = tree.directoryMade(FileSystem.root, parent: rootNode, permissions: executableMode, owner: rootUserId, whole: false)
-		if root != rootNode then panic("model: the root of the tree is not its first node")
+		var tree = Tree{nodes: Nodes.create(0), entries: EntryList.create(0), directories: Directories.create(0), nextInodes: Words.filled(FileSystem.allCases.count(), value: firstTreeInode), freed: FreedInodes.create(0)}
+		let root = tree.directoryMade(FileSystem.root, permissions: executableMode, owner: rootUserId, whole: false)
+		_ = tree.entryMade(Entry.make(rootEntry, name: "", node: root, isNamed: true))
+		tree.countsName(root)
 		tree.namesProgram()
 		tree.namesSystem()
 		tree.namesProcesses()
@@ -263,61 +336,89 @@ type Tree
 	end 'new'
 
 	function namesProgram(mutates self)
-		let home = self.directoryMade(FileSystem.program, parent: rootNode, permissions: executableMode, owner: modelUserId, whole: true)
-		self.names(rootNode, name: programDirectory, node: home)
-		program = self.madeIn(home, name: programName, body: NodeBody.program(0), permissions: executableMode, owner: modelUserId, now: systemMadeAt)
-		working = self.directoryIn(home, name: workingName, permissions: executableMode, owner: modelUserId, whole: true)
-		let temporary = self.directoryMade(FileSystem.temporary, parent: rootNode, permissions: everyonesMode or stickyBit, owner: rootUserId, whole: true)
-		self.names(rootNode, name: "tmp", node: temporary)
-		let devices = self.directoryIn(rootNode, name: "dev", permissions: executableMode, owner: rootUserId, whole: false)
+		let home = self.mounted(rootEntry, name: programDirectory, system: FileSystem.program, permissions: executableMode, owner: modelUserId)
+		_ = self.madeIn(home, name: programName, body: NodeBody.program(0), permissions: executableMode, owner: modelUserId, now: systemMadeAt)
+		_ = self.directoryIn(home, name: workingName, permissions: executableMode, owner: modelUserId, whole: true)
+		_ = self.mounted(rootEntry, name: "tmp", system: FileSystem.temporary, permissions: everyonesMode or stickyBit, owner: rootUserId)
+		let devices = self.directoryIn(rootEntry, name: "dev", permissions: executableMode, owner: rootUserId, whole: false)
 		_ = self.madeIn(devices, name: "null", body: NodeBody.nullDevice, permissions: everyReadWriteMode, owner: rootUserId, now: systemMadeAt)
-		let shared = self.directoryMade(FileSystem.sharedMemory, parent: devices, permissions: everyonesMode or stickyBit, owner: rootUserId, whole: true)
-		self.names(devices, name: "shm", node: shared)
+		_ = self.mounted(devices, name: "shm", system: FileSystem.sharedMemory, permissions: everyonesMode or stickyBit, owner: rootUserId)
 	end 'namesProgram'
 
 	function namesSystem(mutates self)
-		let usr = self.directoryIn(rootNode, name: "usr", permissions: executableMode, owner: rootUserId, whole: false)
+		let usr = self.directoryIn(rootEntry, name: "usr", permissions: executableMode, owner: rootUserId, whole: false)
 		let programs = self.directoryIn(usr, name: "bin", permissions: executableMode, owner: rootUserId, whole: true)
 		for name in systemPrograms 'programs'
 			self.namesSystemProgram(programs, name: name)
 		end 'programs'
-		_ = self.madeIn(rootNode, name: "bin", body: NodeBody.link("usr/bin"), permissions: everyonesMode, owner: rootUserId, now: systemMadeAt)
-		let libraries = self.directoryIn(rootNode, name: "lib64", permissions: executableMode, owner: rootUserId, whole: false)
+		_ = self.madeIn(rootEntry, name: "bin", body: NodeBody.link("usr/bin"), permissions: everyonesMode, owner: rootUserId, now: systemMadeAt)
+		let libraries = self.directoryIn(rootEntry, name: "lib64", permissions: executableMode, owner: rootUserId, whole: false)
 		self.namesSystemProgram(libraries, name: systemLoader)
 	end 'namesSystem'
 
-	function namesSystemProgram(mutates self, holder NodeIndex, name String)
-		_ = self.madeIn(holder, name: name, body: NodeBody.program(systemProgramBytes), permissions: executableMode, owner: rootUserId, now: systemMadeAt)
+	function namesSystemProgram(mutates self, holder EntryIndex, name String)
+		_ = self.madeIn(holder, name: name, body: NodeBody.systemProgram, permissions: executableMode, owner: rootUserId, now: systemMadeAt)
 	end 'namesSystemProgram'
 
 	function namesProcesses(mutates self)
-		let processes = self.directoryMade(FileSystem.processes, parent: rootNode, permissions: listedMode, owner: rootUserId, whole: false)
-		self.names(rootNode, name: "proc", node: processes)
-		let own = self.directoryIn(processes, name: "{process}", permissions: listedMode, owner: modelUserId, whole: false)
+		let processes = self.names(rootEntry, name: processesName, node: self.directoryMade(FileSystem.processes, permissions: listedMode, owner: rootUserId, whole: false))
 		_ = self.madeIn(processes, name: "self", body: NodeBody.ownProcess, permissions: everyonesMode, owner: rootUserId, now: realtimeEpochNanos)
-		_ = self.madeIn(own, name: "exe", body: NodeBody.ownImage, permissions: everyonesMode, owner: modelUserId, now: realtimeEpochNanos)
+		self.namesProcess(firstProcessId)
 		var at = processes
 		for name in ["sys", "net", "core"] 'settings'
 			at = self.directoryIn(at, name: name, permissions: listedMode, owner: rootUserId, whole: false)
 		end 'settings'
 		_ = self.madeIn(at, name: "somaxconn", body: NodeBody.fixed("{largestBacklog}\n"), permissions: readableMode, owner: rootUserId, now: realtimeEpochNanos)
+		let devices = self.names(rootEntry, name: "sys", node: self.directoryMade(FileSystem.processes, permissions: executableMode, owner: rootUserId, whole: false))
+		_ = self.directoryIn(self.directoryIn(devices, name: "fs", permissions: executableMode, owner: rootUserId, whole: false), name: "cgroup", permissions: executableMode, owner: rootUserId, whole: true)
 	end 'namesProcesses'
 
-	// directoryIn is a new directory in one of the same file system, with its name there.
-	function directoryIn(mutates self, holder NodeIndex, name String, permissions Count, owner Count, whole bool) returns NodeIndex
-		let at = self.directoryMade(self.node(holder).system, parent: holder, permissions: permissions, owner: owner, whole: whole)
-		self.names(holder, name: name, node: at)
+	// namesProcess gives /proc the directory of a process, on a kernel that has no control groups.
+	function namesProcess(mutates self, process Count)
+		let own = self.directoryIn(self.entryAt("/{processesName}"), name: "{process}", permissions: listedMode, owner: modelUserId, whole: false)
+		_ = self.madeIn(own, name: "exe", body: NodeBody.image(process), permissions: everyonesMode, owner: modelUserId, now: realtimeEpochNanos)
+		let names = self.namesOf(self.entry(own).node).unwrap() as ElementIndex
+		if names >= directories.count() then panic("model: a directory that the run has not made")
+		directories.get(names).absent.push("cgroup")
+	end 'namesProcess'
+
+	// entryAt is the entry at a path with no link in it, which the tree has.
+	function entryAt(path String) returns EntryIndex
+		var at = rootEntry
+		var rest = withoutSlashes(path, from: 0)
+		while rest != "" 'names'
+			let cut = nameEnd(rest)
+			at = self.childOf(at, name: rest.sliceBytes(0, endPos: cut).clone()).unwrap()
+			rest = withoutSlashes(rest, from: cut)
+		end 'names'
 		return at
+	end 'entryAt'
+
+	function childOf(holder EntryIndex, name String) returns Option with EntryIndex
+		for at in self.directory(holder).names 'names'
+			if self.entry(at).name == name then return Option.some(at)
+		end 'names'
+		return Option.none
+	end 'childOf'
+
+	// directoryIn is a new directory in one of the same file system, with its name there.
+	function directoryIn(mutates self, holder EntryIndex, name String, permissions Count, owner Count, whole bool) returns EntryIndex
+		return self.names(holder, name: name, node: self.directoryMade(self.nodeAt(holder).system, permissions: permissions, owner: owner, whole: whole))
 	end 'directoryIn'
 
-	function directoryMade(mutates self, system FileSystem, parent NodeIndex, permissions Count, owner Count, whole bool) returns NodeIndex
-		return self.made(system, body: self.directoryBody(parent, whole: whole), permissions: permissions, owner: owner, now: systemMadeAt)
+	// mounted is a new directory whose names are all there are, that of a file system of its own.
+	function mounted(mutates self, holder EntryIndex, name String, system FileSystem, permissions Count, owner Count) returns EntryIndex
+		return self.names(holder, name: name, node: self.directoryMade(system, permissions: permissions, owner: owner, whole: true))
+	end 'mounted'
+
+	function directoryMade(mutates self, system FileSystem, permissions Count, owner Count, whole bool) returns NodeIndex
+		return self.made(system, body: self.directoryBody(whole), permissions: permissions, owner: owner, now: systemMadeAt)
 	end 'directoryMade'
 
 	// directoryBody is the body of a new directory, with no name in it.
-	function directoryBody(mutates self, parent NodeIndex, whole bool) returns NodeBody
+	function directoryBody(mutates self, whole bool) returns NodeBody
 		let names = try directories.count() as DirectoryIndex otherwise panic("model: more directories than a run makes")
-		directories.push(Directory.make(parent, whole: whole))
+		directories.push(Directory.make(whole))
 		return NodeBody.directory(names)
 	end 'directoryBody'
 
@@ -330,44 +431,60 @@ type Tree
 		return at
 	end 'made'
 
-	// madeIn is a new node of the file system of a directory, with its name there.
-	function madeIn(mutates self, holder NodeIndex, name String, consumes body NodeBody, permissions Count, owner Count, now Count) returns NodeIndex
-		let at = self.made(self.node(holder).system, body: body, permissions: permissions, owner: owner, now: now)
-		self.names(holder, name: name, node: at)
-		return at
+	// madeIn is the entry of a new node of the file system of a directory, with its name there.
+	function madeIn(mutates self, holder EntryIndex, name String, consumes body NodeBody, permissions Count, owner Count, now Count) returns EntryIndex
+		return self.names(holder, name: name, node: self.made(self.nodeAt(holder).system, body: body, permissions: permissions, owner: owner, now: now))
 	end 'madeIn'
 
-	// names gives a node one more name, in a directory.
-	function names(mutates self, holder NodeIndex, name String, node NodeIndex)
-		let place = self.namesOf(holder).unwrap() as ElementIndex
+	// names gives a node one more name, in a directory, and is its entry.
+	function names(mutates self, holder EntryIndex, name String, node NodeIndex) returns EntryIndex
+		let at = self.entryMade(Entry.make(holder, name: name.clone(), node: node, isNamed: true))
+		let place = self.namesOf(self.entry(holder).node).unwrap() as ElementIndex
 		if place >= directories.count() then panic("model: a directory that the run has not made")
-		directories.get(place).names.push(NamedNode.make(name.clone(), node: node))
+		directories.get(place).names.push(at)
+		self.countsName(node)
+		return at
+	end 'names'
+
+	function countsName(mutates self, node NodeIndex)
 		let slot = node as ElementIndex
 		if slot >= nodes.count() then panic("model: a file that the run has not made")
 		nodes.get(slot).links = table.successor(nodes.get(slot).links)
-	end 'names'
+	end 'countsName'
 
-	// unnames takes a name of a directory off, which the directory has, at a time.
-	function unnames(mutates self, holder NodeIndex, name String, now Count)
+	function entryMade(mutates self, consumes entry Entry) returns EntryIndex
+		let at = try entries.count() as EntryIndex otherwise panic("model: more names than a run makes")
+		entries.push(entry)
+		return at
+	end 'entryMade'
+
+	// unnames takes a name off its directory at a time, and is the files that are gone by it.
+	function unnames(mutates self, at EntryIndex, now Count) returns NodeIndexes
+		let slot = at as ElementIndex
+		if slot >= entries.count() then panic("model: a name that the run has not made")
+		entries.get(slot).isNamed = false
+		let holder = self.entry(self.entry(at).above).node
 		let place = self.namesOf(holder).unwrap() as ElementIndex
 		if place >= directories.count() then panic("model: a directory that the run has not made")
-		var found = directories.get(place).names.count() as ElementIndex
-		for (at, entry) in directories.get(place).names.enumerated() 'names'
-			if entry.name == name then found = at
-		end 'names'
-		let gone = try directories.get(place).names.remove(found) otherwise panic("model: the name {name}, which its directory does not have")
-		let slot = gone.node as ElementIndex
+		directories.get(place).loses(at)
+		self.written(holder, now: now)
+		self.losesName(self.entry(at).node, now: now)
+		return [self.entry(at).node] as NodeIndexes if self.nodeAt(at).isGone() else NodeIndexes.create(0)
+	end 'unnames'
+
+	function losesName(mutates self, node NodeIndex, now Count)
+		let slot = node as ElementIndex
 		if slot >= nodes.count() then panic("model: a file that the run has not made")
 		nodes.get(slot).links = table.predecessor(nodes.get(slot).links)
 		nodes.get(slot).changed = now
-		self.written(holder, now: now)
-	end 'unnames'
+	end 'losesName'
 
 	// linked gives a node one more name, in a directory, at a time.
-	function linked(mutates self, holder NodeIndex, name String, node NodeIndex, now Count)
-		self.names(holder, name: name, node: node)
+	function linked(mutates self, holder EntryIndex, name String, node NodeIndex, now Count) returns EntryIndex
+		let at = self.names(holder, name: name, node: node)
 		self.changes(node, now: now)
-		self.written(holder, now: now)
+		self.written(self.entry(holder).node, now: now)
+		return at
 	end 'linked'
 
 	// changes gives a node the time of a change of its status alone.
@@ -377,10 +494,55 @@ type Tree
 		nodes.get(slot).changed = now
 	end 'changes'
 
-	// frees gives the number of a file that is gone back, but in a file system of memory, which counts its numbers up (get_next_ino).
+	// holds has one more hold an entry, which holds its node, and the entry above it, from the first on (d_parent).
+	function holds(mutates self, at EntryIndex)
+		let slot = at as ElementIndex
+		if slot >= entries.count() then panic("model: a name that the run has not made")
+		let before = entries.get(slot).holders
+		entries.get(slot).holders = table.successor(before)
+		if before > 0 then return
+		let node = entries.get(slot).node as ElementIndex
+		if node >= nodes.count() then panic("model: a file that the run has not made")
+		nodes.get(node).holders = table.successor(nodes.get(node).holders)
+		if at != rootEntry then self.holds(self.entry(at).above)
+	end 'holds'
+
+	// letsGo takes one that holds an entry back, and is the files that are gone by it.
+	function letsGo(mutates self, at EntryIndex) returns NodeIndexes
+		var gone = NodeIndexes.create(0)
+		var below = at
+		while true 'up'
+			if self.isHeldStill(below) then return gone
+			if self.nodeAt(below).isGone() then gone.push(self.entry(below).node)
+			if below == rootEntry then return gone
+			below = self.entry(below).above
+		end 'up'
+	end 'letsGo'
+
+	// isHeldStill takes one that holds an entry back, and with the last its hold of the node, and is whether others are left.
+	function isHeldStill(mutates self, at EntryIndex) returns bool
+		let slot = at as ElementIndex
+		if slot >= entries.count() then panic("model: a name that the run has not made")
+		entries.get(slot).holders = table.predecessor(entries.get(slot).holders)
+		if entries.get(slot).holders > 0 then return true
+		let node = entries.get(slot).node as ElementIndex
+		if node >= nodes.count() then panic("model: a file that the run has not made")
+		nodes.get(node).holders = table.predecessor(nodes.get(node).holders)
+		return false
+	end 'isHeldStill'
+
+	// runs has one more process run the program of an entry, which nobody may open to write as long as one does (deny_write_access).
+	function runs(mutates self, at EntryIndex)
+		self.holds(at)
+		let slot = self.entry(at).node as ElementIndex
+		if slot >= nodes.count() then panic("model: a file that the run has not made")
+		nodes.get(slot).runs = table.successor(nodes.get(slot).runs)
+	end 'runs'
+
+	// frees gives the number of a file that is gone back, but in a file system in memory.
 	function frees(mutates self, at NodeIndex)
 		let node = self.node(at)
-		if node.system != FileSystem.sharedMemory then freed.push(FreedInode.make(node.system, inode: node.inode))
+		if not node.system.isInMemory() then freed.push(FreedInode.make(node.system, inode: node.inode))
 	end 'frees'
 
 	// freedIn are the places of the numbers of a file system that are free again, and takesFreed gives a node one of them.
@@ -399,21 +561,26 @@ type Tree
 		nodes.get(slot).inode = again.inode
 	end 'takesFreed'
 
-	// isNamed is whether a path leads to a node: the root has no name, and a directory that was removed has none left.
-	function isNamed(at NodeIndex) returns bool
-		return at == rootNode or self.node(at).links > 0
-	end 'isNamed'
-
 	// written is that the bytes of a node, the names of a directory among them, changed at a time.
 	function written(mutates self, at NodeIndex, now Count)
+		self.changes(at, now: now)
 		let slot = at as ElementIndex
 		if slot >= nodes.count() then panic("model: a file that the run has not made")
 		nodes.get(slot).modified = now
-		nodes.get(slot).changed = now
 	end 'written'
 
+	// losesPrivileges takes the set-user-ID bit of a file off, and the set-group-ID bit of one that its group may execute, as a change of its
+	// bytes does (file_remove_privs, setattr_should_drop_suidgid): the program's user has no privilege, and is of the file's group.
+	function losesPrivileges(mutates self, at NodeIndex)
+		let slot = at as ElementIndex
+		if slot >= nodes.count() then panic("model: a file that the run has not made")
+		let had = nodes.get(slot).permissions
+		let lost = setUserIdBit or setGroupIdBit if (had and groupExecuteBit) != 0 else setUserIdBit
+		nodes.get(slot).permissions = had and not lost
+	end 'losesPrivileges'
+
 	function programSized(mutates self, bytes Count)
-		self.bodied(program, body: NodeBody.program(bytes))
+		self.bodied(self.entry(self.entryAt(programPath)).node, body: NodeBody.program(bytes))
 	end 'programSized'
 
 	function bodied(mutates self, at NodeIndex, consumes body NodeBody)
@@ -422,17 +589,18 @@ type Tree
 		_ = exchange(nodes.get(slot).body, value: body)
 	end 'bodied'
 
-	// contentsOf is the object that has the bytes of a regular file, none of another.
-	function contentsOf(at NodeIndex) returns Option with ObjectIndex
+	// contentsOf is what has the bytes of a regular file, none of another.
+	function contentsOf(at NodeIndex) returns Option with ContentsIndex
 		return match self.node(at).body 'body'
 			regular(contents) gives Option.some(contents)
 			directory or
 			link or
-			ownImage or
+			image or
 			ownProcess or
 			fifo or
 			nullDevice or
 			program or
+			systemProgram or
 			fixed gives Option.none
 		end 'body'
 	end 'contentsOf'
@@ -441,55 +609,65 @@ type Tree
 		return table.itemAt(nodes, at: at as Count)
 	end 'node'
 
+	function entry(at EntryIndex) returns borrowed Entry
+		return table.itemAt(entries, at: at as Count)
+	end 'entry'
+
+	// nodeAt is the node that an entry names.
+	function nodeAt(at EntryIndex) returns borrowed Node
+		return self.node(self.entry(at).node)
+	end 'nodeAt'
+
 	// namesOf is the place of a directory's names, none of another file.
 	function namesOf(at NodeIndex) returns Option with DirectoryIndex
 		return match self.node(at).body 'body'
 			directory(names) gives Option.some(names)
 			link or
-			ownImage or
+			image or
 			ownProcess or
 			fifo or
 			nullDevice or
 			program or
+			systemProgram or
 			regular or
 			fixed gives Option.none
 		end 'body'
 	end 'namesOf'
 
-	function isDirectory(at NodeIndex) returns bool
-		return self.namesOf(at).isSome()
+	function isDirectory(at EntryIndex) returns bool
+		return self.namesOf(self.entry(at).node).isSome()
 	end 'isDirectory'
 
-	function isLink(at NodeIndex) returns bool
-		return self.node(at).body.typeBits() == linuxModeLink
+	function isLink(at EntryIndex) returns bool
+		return self.nodeAt(at).body.typeBits() == linuxModeLink
 	end 'isLink'
 
-	function directory(at NodeIndex) returns borrowed Directory
-		return table.itemAt(directories, at: self.namesOf(at).unwrap() as Count)
+	function directory(at EntryIndex) returns borrowed Directory
+		return table.itemAt(directories, at: self.namesOf(self.entry(at).node).unwrap() as Count)
 	end 'directory'
 
 	// lastOf walks a path but for its last name (link_path_walk), and leaves the walk at the directory that is to hold that.
 	function lastOf(mutates walk Walk) returns LedTo
 		while true 'names'
-			if walk.rest.startsWith("/") then walk.at = rootNode
+			if walk.rest.startsWith("/") then walk.at = rootEntry
 			walk.rest = withoutSlashes(walk.rest, from: 0)
 			if walk.rest == "" then return LedTo.last(LastName.make("", slashed: false))
-			if not self.node(walk.at).allows(mayExecute) then return LedTo.refused(failure(linuxEacces))
+			if not self.nodeAt(walk.at).allows(mayExecute) then return LedTo.refused(failure(linuxEacces))
 			let cut = nameEnd(walk.rest)
 			let name = walk.rest.sliceBytes(0, endPos: cut).clone()
 			let after = withoutSlashes(walk.rest, from: cut)
 			if after == "" then return LedTo.last(LastName.make(name, slashed: cut < walk.rest.byteLength()))
-			var next as NodeIndex
+			var next as EntryIndex
 			match consumes self.named(walk, name: name) 'named'
 				missing then return LedTo.refused(failure(linuxEnoent))
 				refused(outcome) then return LedTo.refused(outcome)
-				node(at) then next = at
+				entry(at) then next = at
 			end 'named'
 			walk.rest = after.clone()
 			if self.isLink(next) 'link'
 				match consumes self.follows(walk, link: next, after: after) 'followed'
 					path then continue 'names'
-					node(jumped) then next = jumped
+					entry(jumped) then next = jumped
 					refused(outcome) then return LedTo.refused(outcome)
 				end 'followed'
 			end 'link'
@@ -500,55 +678,63 @@ type Tree
 
 	// named is what a name names in the directory of a walk.
 	function named(walk Walk, name String) returns Named
-		if name == "" or name == "." then return Named.node(walk.at)
-		if name == ".." then return Named.node(self.directory(walk.at).parent)
-		for entry in self.directory(walk.at).names 'entries'
-			if entry.name == name then return Named.node(entry.node)
-		end 'entries'
-		if not self.directory(walk.at).whole then return Named.refused(walk.gap())
+		if name == "" or name == "." then return Named.entry(walk.at)
+		if name == ".." then return Named.entry(self.entry(walk.at).above)
+		let found = self.childOf(walk.at, name: name)
+		if found.isSome() then return Named.entry(found.unwrap())
+		let directory = self.directory(walk.at)
+		if not directory.whole and not directory.absent.contains(name) then return Named.refused(walk.gap())
 		return Named.refused(failure(linuxEnametoolong)) if name.byteLength() > longestName else Named.missing
 	end 'named'
 
 	// follows goes the way of a link that the directory of a walk holds, and then on by what is after it.
-	function follows(mutates walk Walk, link NodeIndex, after String) returns Followed
+	function follows(mutates walk Walk, link EntryIndex, after String) returns Followed
 		if walk.followed >= mostLinks then return Followed.refused(failure(linuxEloop))
 		walk.followed = table.successor(walk.followed)
-		if self.isImage(link) then return Followed.node(program)
-		let path = self.linkText(link).unwrap()
-		walk.rest = path if after == "" else "{path}/{after}"
-		return Followed.path
+		return match consumes self.linkText(link, asker: walk.asker) 'text'
+			refused(outcome) gives Followed.refused(outcome)
+			noLink gives panic("model: a file that is no link is followed")
+			text(path) gives Followed.entry(walk.asker.image) if self.isImage(link) else goesBy(walk, path: path, after: after)
+		end 'text'
 	end 'follows'
 
-	function isImage(at NodeIndex) returns bool
-		return match self.node(at).body 'body'
-			ownImage gives true
+	function isImage(at EntryIndex) returns bool
+		return match self.nodeAt(at).body 'body'
+			image gives true
 			directory or
 			link or
 			ownProcess or
 			fifo or
 			nullDevice or
 			program or
+			systemProgram or
 			regular or
 			fixed gives false
 		end 'body'
 	end 'isImage'
 
-	// linkText is what a readlink of a node gives, none of one that is no link. That of the program ends so once it has no name (d_path).
-	function linkText(at NodeIndex) returns Option with String
-		return match self.node(at).body 'body'
-			link(path) gives Option.some(path.clone())
-			ownImage gives Option.some(programPath if self.node(program).links > 0 else "{programPath} (deleted)")
-			ownProcess gives Option.some("{process}")
+	// linkText is what a readlink of a file gives a process.
+	function linkText(at EntryIndex, asker Asker) returns LinkText
+		return match self.nodeAt(at).body 'body'
+			link(path) gives LinkText.text(path.clone())
+			image(process) gives LinkText.text(self.shownPath(asker.image)) if process == asker.process else LinkText.refused(gapOf(GapKind.processes, what: "the program of the process {process}"))
+			ownProcess gives LinkText.text("{asker.process}")
 			directory or
 			fifo or
 			nullDevice or
 			program or
+			systemProgram or
 			regular or
-			fixed gives Option.none
+			fixed gives LinkText.noLink
 		end 'body'
 	end 'linkText'
 
-	// found is the node that a walk's path names, the link itself where the last name is one and follows does not say to go its way.
+	// shownPath is the path of an entry as the system shows it (d_path), which says so where its directory has the name no more.
+	function shownPath(at EntryIndex) returns String
+		return "{self.pathOf(at)}{"" if self.entry(at).isNamed else " (deleted)"}"
+	end 'shownPath'
+
+	// found is the entry that a walk's path names, the link itself where the last name is one and follows does not say to go its way.
 	function found(mutates walk Walk, follows bool) returns Found
 		while true 'links'
 			var last as LastName
@@ -557,54 +743,51 @@ type Tree
 				last(name) then last = name
 			end 'last'
 			if last.slashed then walk.toDirectory = true
-			var at as NodeIndex
+			var at as EntryIndex
 			match consumes self.named(walk, name: last.name) 'named'
 				missing then return Found.refused(failure(linuxEnoent))
 				refused(outcome) then return Found.refused(outcome)
-				node(named) then at = named
+				entry(named) then at = named
 			end 'named'
 			if self.isLink(at) and (follows or walk.toDirectory) 'link'
 				match consumes self.follows(walk, link: at, after: "") 'followed'
 					path then continue 'links'
-					node(jumped) then at = jumped
+					entry(jumped) then at = jumped
 					refused(outcome) then return Found.refused(outcome)
 				end 'followed'
 			end 'link'
 			if walk.toDirectory and not self.isDirectory(at) then return Found.refused(failure(linuxEnotdir))
-			return Found.node(at)
+			return Found.entry(at)
 		end 'links'
 	end 'found'
 
-	// pathOf is the path of a directory from the root.
-	function pathOf(at NodeIndex) returns String
+	// pathOf is the path of an entry from the root, by the names that it and those above it have or had last.
+	function pathOf(at EntryIndex) returns String
 		var path = ""
 		var below = at
-		while below != rootNode 'up'
-			let above = self.directory(below).parent
-			for entry in self.directory(above).names 'entries'
-				if entry.node != below then continue 'entries'
-				path = "/{entry.name}{path}"
-				break 'entries'
-			end 'entries'
-			below = above
+		while below != rootEntry 'up'
+			path = "/{self.entry(below).name}{path}"
+			below = self.entry(below).above
 		end 'up'
 		return "/" if path == "" else path
 	end 'pathOf'
 
-	// status is the status of a node, none of a directory of /proc, whose links are as many as the entries that its kernel has.
-	function status(at NodeIndex) returns Option with FileStatus
-		let node = self.node(at)
+	// status is the status of a file, none of a directory of /proc, whose links are as many as the entries that its kernel has.
+	function status(at EntryIndex) returns Option with FileStatus
+		let node = self.nodeAt(at)
 		var status = FileStatus.make(node.system.device(), inode: node.inode, mode: node.body.typeBits() or node.permissions)
 		status.links = node.links
 		status.owner = node.owner
+		status.unit = node.system.unit()
 		status.accessed = node.made
 		status.modified = node.modified
 		status.changed = node.changed
 		match node.body 'body'
 			directory(_) then return self.directoryStatus(at, status: status)
 			program(bytes) then status.takes(bytes)
+			systemProgram then status.takes(systemProgramBytes)
 			link(path) then status.size = path.byteLength()
-			ownImage or
+			image or
 			ownProcess or
 			fifo or
 			regular or
@@ -614,20 +797,17 @@ type Tree
 		return Option.some(status)
 	end 'status'
 
-	// directoryStatus is the status of a directory, whose links are its own two and one of each directory in it.
-	function directoryStatus(at NodeIndex, status FileStatus) returns Option with FileStatus
-		let system = self.node(at).system
+	// directoryStatus is the status of a directory, whose links are its own two and one of each directory in it, and none once it was removed.
+	function directoryStatus(at EntryIndex, status FileStatus) returns Option with FileStatus
+		let system = self.nodeAt(at).system
 		if system == FileSystem.processes then return Option.none
 		var whole = status.clone()
-		if not self.isNamed(at) 'removed'
-			whole.links = 0
-			return Option.some(whole)
-		end 'removed'
+		if not self.entry(at).isNamed then return Option.some(whole)
 		whole.links = 2
-		for entry in self.directory(at).names 'entries'
-			if self.isDirectory(entry.node) then whole.links = table.successor(whole.links)
+		for below in self.directory(at).names 'entries'
+			if self.isDirectory(below) then whole.links = table.successor(whole.links)
 		end 'entries'
-		if system == FileSystem.sharedMemory 'inMemory'
+		if system.isInMemory() 'inMemory'
 			whole.size = ir.wrapMul(ir.wrapAdd(self.directory(at).names.count(), b: 2), b: memoryNameBytes)
 			return Option.some(whole)
 		end 'inMemory'
@@ -635,6 +815,12 @@ type Tree
 		return Option.some(whole)
 	end 'directoryStatus'
 end 'Tree'
+
+// goesBy has a walk go on by the path of a link, and then by what is after it.
+function goesBy(mutates walk Walk, path String, after String) returns Followed
+	walk.rest = path.clone() if after == "" else "{path}/{after}"
+	return Followed.path
+end 'goesBy'
 
 // withoutSlashes is the path from a byte on, past the slashes there.
 function withoutSlashes(path String, from Count) returns String

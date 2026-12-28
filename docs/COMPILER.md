@@ -9251,7 +9251,9 @@ same routines and the same image.
     by then; with `O_NONBLOCK` one to write fails with `ENXIO` where nobody reads. A pipe of packets (`O_DIRECT`) and one of notifications are
     gaps of `unmodelled`.
   - **The tree of files** (`tree.maxon`, `treecalls.maxon`) is one for all processes (`System.tree`): inodes (`Node`), each with its file
-    system, number, permissions, owner, count of names and times, and the directories that name them. A path is walked as `fs/namei.c` walks it,
+    system, number, permissions, owner, count of names and times. A name is an entry (`Entry`) below another, up to the root, and a walk,
+    an open file, a process's working directory and its program are each at an entry, so `/proc/self/exe` and `..` go by the name that was
+    used, whatever other names the file has. What `/proc/self` is goes by the process that asks (`Asker`). A path is walked as `fs/namei.c` walks it,
     its errors in that order, through symbolic links, `..` and slashes at its end. A run starts with the program, `/maxon/program` on every host
     (`programPath`), its working directory `/maxon/run`, `/tmp` and `/dev/shm`, all three empty, `/dev/null`, a few programs of the system
     (`systemPrograms`) with the loader of C, which have a status and may be executed but not read, and of `/proc` the link `self`, the
@@ -9260,16 +9262,26 @@ same routines and the same image.
     by both. All are mounted `noatime`, and a file's times are those of a clock that ticks. The user of the program is not root, and owns what it
     makes and its own two directories. A directory that holds more on a real system than the model gives it is not `whole`: a name that it has
     not is a gap of `files` there, and `ENOENT` in one that is whole. So are the status of a directory of `/proc` and a read of a program of the
-    system. An open directory has no bytes to read, and a path may start at it. A file whose last name goes lives on while an open file or a
-    process's working directory holds it. Its inode number is free again only then, and in a searched run a new file of the same file system
-    may get it, but for `/dev/shm`, which counts on.
-  - **Regular files** (`regularfiles.maxon`) are one object of bytes each, which every open file of the file shares, each at a position of its own.
+    system. An open directory has no bytes to read, and a path may start at it. A node counts who holds it (`Node.holders`): its names, and
+    each entry of it that an open file, a mapping, a working directory, a running program or a held entry below holds. One that nothing holds
+    any more is gone: its inode number is free again only then, and in a searched run a new file of the same file system may get it, but for
+    `/dev/shm`, which counts on. Two calls that change the names of one directory are ordered by its lock (`PointKind.directory`): what a
+    thread did before the first comes before what another does after the second. A call that finds a name, or that fails, orders nothing.
+  - **What files hold** (`filecontents.maxon`): the bytes of a regular file and of a file of memory lie in frames, pages of the model's memory,
+    which the calls and each mapping of the file reach alike. The race oracle and the store buffers go by the frame, so a word has one history
+    whatever address or call it is reached by. The model's memory with its clocks, its held stores and the files' frames is one for all
+    processes: the address space that runs has it (`Memory.takesOver`), so two of them may map one frame, and an order that one process's
+    thread gives another's holds. A read or a write by a call is relaxed: it races with a plain access of a mapping that nothing orders, and with
+    no other call.
+  - **Regular files** (`regularfiles.maxon`), those of memory among them, have open files at positions of their own.
     `read`, `write`, `lseek`, `pread64`, `ftruncate`, `O_TRUNC`, `O_APPEND` and `RLIMIT_FSIZE` go as `mm/filemap.c` and `fs/read_write.c` have them,
     and `sendfile` goes to a TCP socket that does not wait. The program itself may be read, the image that was linked. A transfer is
-    short at the end of the file, at the limit and at an address that is not mapped, and nowhere else. Two threads that write and read one file
-    have no order by it, since Linux promises none. A file of more than 128 MiB (`mostKeptBytes`) is a gap of `files`.
+    short at the end of the file, at the limit and at an address that is not mapped, and nowhere else. A write, `ftruncate` and `O_TRUNC` take the set-user-ID and
+    set-group-ID bits off. Two threads that write and read one file have no order by it, since Linux promises none. A file on a disk of
+    more than 8 TiB (`mostDiskBytes`) is a gap of `files`.
   - **What of files is not searched.** A call is one step, so none sees what another thread does in its middle: an unlink or a rename that a
-    walk meets half way, or a read that has the first part of a write that goes on.
+    walk meets half way, or a read that has the first part of a write that goes on. Nor do two `sendfile`s from one open file, which Linux
+    lets read one position and send the same bytes (`do_sendfile` takes no lock of it); the library gives an open file to one of them.
   - **Socket pairs** (`sockets.maxon`) are Linux's `net/unix/af_unix.c`: `socketpair` of `AF_UNIX`, a stream or sequenced packets, each end an
     object that names the other. What one end's call does to the other (`Passed`: packets, room given back, halves ended, an error) is handed
     over in the same step (`FileObject.passes`, `receives`). A send counts against the sender's buffer the memory that its packets take until
@@ -9297,13 +9309,16 @@ same routines and the same image.
     probe is sent. Another option, IPv6, datagrams, another address, a port below 1024, a `connect` to no family, `shutdown` of a socket that
     listens or connects, `accept4` with an address, and `sendmsg` with an address, control data or a flag but `MSG_NOSIGNAL` and `MSG_DONTWAIT`
     are gaps.
-  - **Files of memory** (`memoryfiles.maxon`, `sharedpages.maxon`): `memfd_create` with its seals, `ftruncate`, `fallocate` of a range, and
-    `mmap` with `MAP_SHARED`, whose mappings of one page of the file are one frame of the model's memory. The race oracle and the store buffers
-    go by the frame, so a word has one history whatever address it is reached at. A shorter file loses its frames, which read as zeros if it grows
-    again; an access past its last page is the kernel's `SIGBUS`, and `EFAULT` in a call. Growth past `RLIMIT_FSIZE` fails with `EFBIG` and
-    sends the thread `SIGXFSZ`. The frames belong to the address space that made the file. A read or a write by the fd, a private mapping of a
-    file and a file with a name are gaps of `files`; a mapping to execute, `MADV_DONTNEED` of one, the seals of writes and a mode of
-    `fallocate` are gaps of `unmodelled`.
+  - **Files of memory** (`memoryfiles.maxon`, `sharedpages.maxon`): `memfd_create`, a regular file with no name, with its seals, `fallocate` of
+    a range, and `mmap` with `MAP_SHARED`. A mapping holds the open file that it was made of, so the file outlives its last fd until it is
+    unmapped. A shorter file loses its frames, which read as zeros if it grows again; an access past its last page is the kernel's `SIGBUS`, and
+    `EFAULT` in a call. Growth past `RLIMIT_FSIZE` fails with `EFBIG` and sends the thread `SIGXFSZ`. A page has storage, which `fstat` counts,
+    once it is written, reached by a mapping or given it. A private mapping of a file, and a mapping or `fallocate` of one with a name, are
+    gaps of `files`; a mapping to execute, `MADV_DONTNEED` of one, the seals of writes, a mode of `fallocate`, and a write from one page to the
+    next over the end of a file sealed against growth are gaps of `unmodelled`.
+  - **A buffer** of `read`, `write`, `pread64`, `sendto`, `recvfrom` or `sendmsg` that reaches past the part of the address space that a process
+    may have is `EFAULT` before the call looks at what the file has, though no byte is asked for; one that is only not mapped is where a
+    byte is moved.
   - **Signalfds** (`signalfds.maxon`) are Linux's `fs/signalfd.c`: a mask alone. A read takes the signals of the thread that asks, its own before
     the process's and the lowest first, whether it blocks them or not, and an event queue or a poll reports for the thread that waits in it. A
     signal of the process that was given to a thread is the process's until that thread takes it, so another's read may have it first: where

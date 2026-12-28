@@ -4,6 +4,7 @@
 // unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
 //> newfstatat: the link of the program and the path that it leads to are one regular file: true, true
 //> newfstatat: a link that is not followed is itself, whose mode is a link's: true, true
+//> newfstatat: the link's own file system has a unit of 1024 bytes: true
 //> newfstatat: a file with a slash behind it, and a name in it: ENOTDIR, ENOTDIR, ENOTDIR
 //> newfstatat: a name that nothing has, one with a slash behind it, and the one above it: ENOENT, ENOENT, ENOENT
 //> newfstatat: an empty path, of an fd that is not open too: ENOENT, ENOENT
@@ -35,6 +36,8 @@
 //> openat: a file with a slash behind it, to read and to make: ENOTDIR, EISDIR
 //> openat: a directory to write, to make, and to make where nothing is: EISDIR, EISDIR, EEXIST
 //> openat: to make a file in a name that nothing has: ENOENT
+//> openat: to make a directory, of a path that is not mapped, and of an empty one: EINVAL, EINVAL
+//> openat: to make a file with the word cgroup in its name: true, 0
 //> openat: the null device is at its end, and takes the bytes of an address that is not mapped: 0, 8, true
 //> unlinkat: a directory by `.`, and the root: EISDIR, EISDIR
 //> unlinkat: a file with a slash behind it, a name in it, and flags that there are none of: ENOTDIR, ENOTDIR, EINVAL
@@ -52,6 +55,11 @@ let ownLink = "/proc/self/exe"
 let pastEveryFd = 2147483647 as Count
 
 let pathRoom = 4096 as Count
+
+// Where a struct stat holds the unit that a file is best read by, and that of the files of /proc.
+let unitOffset = 56 as Count
+
+let processUnit = 1024 as Count
 
 // What a newer kernel has: the call is Linux 5.8's.
 let missingCall = 38 as Count
@@ -85,6 +93,7 @@ function walks(base String)
 	let itself = statOf(ownLink, flags: noFollow)
 	print("newfstatat: the link of the program and the path that it leads to are one regular file: {areOneFile(ownLink, other: program)}, {typeOf(followed) == regularType}\n")
 	print("newfstatat: a link that is not followed is itself, whose mode is a link's: {not isOneFile(followed, other: itself)}, {typeOf(itself) == linkType}\n")
+	print("newfstatat: the link's own file system has a unit of 1024 bytes: {__Raw.loadWord32(itself, offset: unitOffset) as Count == processUnit}\n")
 	freeUncounted(followed)
 	freeUncounted(itself)
 	print("newfstatat: a file with a slash behind it, and a name in it: {statName("{program}/")}, {statName("{ownLink}/", flags: noFollow)}, {statName("{program}/x")}\n")
@@ -216,8 +225,16 @@ function readLink(path String, directory Count = atCwd()) returns String
 	return answerName(result)
 end 'readLink'
 
+// madeDirectory is the answer of an open that is to make a directory of the path at an address, which a Linux from 6.4 on refuses whatever the
+// path is. An older one looks at the path first.
+function madeDirectory(address Count, older String) returns String
+	let answer = answerName(__Raw.syscall4(linuxSysOpenat, arg1: atCwd(), arg2: address, arg3: openCreate or linuxOpenDirectory, arg4: ownerMode))
+	return "EINVAL" if answer == older and kernelBefore(6, minor: 4) else answer
+end 'madeDirectory'
+
 function refusals(base String)
 	let missing = "{base}-missing"
+	let emptyPath = cStringOf("")
 	print("readlinkat: a link with a slash behind it, and an empty path: {readLink("{ownLink}/")}, {readLink("")}\n")
 	let fd = newCounter()
 	print("readlinkat: an empty path of an fd that is not open, and of one that is: {readLink("", directory: pastEveryFd)}, {readLink("", directory: fd)}\n")
@@ -229,6 +246,12 @@ function refusals(base String)
 	print("openat: a file with a slash behind it, to read and to make: {answerName(openAt("{base}/", flags: 0))}, {answerName(openAt("{base}/", flags: linuxOpenWriteOnly or openCreate or openExclusive))}\n")
 	print("openat: a directory to write, to make, and to make where nothing is: {answerName(openAt("/tmp", flags: linuxOpenWriteOnly))}, {answerName(openAt("/tmp/.", flags: linuxOpenWriteOnly or openCreate))}, {exclusiveAnswer(answerName(openAt("/tmp/.", flags: linuxOpenWriteOnly or openCreate or openExclusive)), path: "/tmp/.")}\n")
 	print("openat: to make a file in a name that nothing has: {answerName(openAt("{missing}/x", flags: linuxOpenWriteOnly or openCreate or openExclusive))}\n")
+	print("openat: to make a directory, of a path that is not mapped, and of an empty one: {madeDirectory(faultingAddress, older: "EFAULT")}, {madeDirectory(emptyPath, older: "ENOENT")}\n")
+	freeUncounted(emptyPath)
+	let cgroup = "{base}-cgroup"
+	let named = openAt(cgroup, flags: linuxOpenWriteOnly or openCreate or openExclusive)
+	print("openat: to make a file with the word cgroup in its name: {not failed(named)}, {answerName(unlinkAt(cgroup))}\n")
+	if not failed(named) then closeIt(named)
 	let null = openAt("/dev/null", flags: linuxOpenReadWrite)
 	let read = __Raw.syscall3(linuxSysRead, arg1: null, arg2: faultingAddress, arg3: wordBytes)
 	let written = __Raw.syscall3(linuxSysWrite, arg1: null, arg2: faultingAddress, arg3: wordBytes)

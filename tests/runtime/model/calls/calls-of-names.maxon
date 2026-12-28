@@ -23,6 +23,7 @@
 //> symlinkat: in a directory that was removed: ENOENT
 //> linkat: in a directory that was removed: ENOENT
 //> openat: to make a file in a directory that was removed, and the directory above it: ENOENT, 0
+//> unlinkat: no new file is the directory that `..` of an open one that was removed leads to: true
 //> unlinkat: the root as a directory: EBUSY
 //> symlinkat: an empty target, for a name that is there too: ENOENT, ENOENT
 //> symlinkat: a target of 4096 bytes, and one that is not mapped, for a name that is there too: ENAMETOOLONG, EFAULT
@@ -63,6 +64,9 @@ enum Asked
 end 'Asked'
 
 let directoryMode = 448 as Count
+
+// How many new files are made to see whether one has the number of a file that is gone.
+let newFiles = 20 as Count
 
 // The most bytes of a path with its zero (PATH_MAX).
 let pathBytes = 4096 as Count
@@ -218,8 +222,35 @@ function directories(base String)
 	print("openat: to make a file in a directory that was removed, and the directory above it: {opened("x", flags: linuxOpenWriteOnly or openCreate, top: inside)}, {opened("..", flags: linuxOpenDirectory, top: inside)}\n")
 	closeIt(inside)
 	required(unlinkAt("{base}/file"))
+	print("unlinkat: no new file is the directory that `..` of an open one that was removed leads to: {newOnesAreOthers(base)}\n")
 	print("unlinkat: the root as a directory: {answerName(unlinkAt("/", flags: linuxAtRemoveDirectory))}\n")
 end 'directories'
+
+// newOnesAreOthers is whether the number of a directory that was removed is not given to a new file while one that was removed from it is open.
+function newOnesAreOthers(base String) returns bool
+	let outer = "{base}/outer"
+	required(makeDirectory(outer))
+	required(makeDirectory("{outer}/inner"))
+	let inner = openAt("{outer}/inner", flags: linuxOpenDirectory)
+	required(inner)
+	let status = statOf(outer)
+	removedDirectory("{outer}/inner")
+	removedDirectory(outer)
+	var areOthers = true
+	for at in 0 upto newFiles 'files'
+		let path = "{base}/new-{at}"
+		fileMade(path)
+		let made = statOf(path)
+		areOthers = areOthers and not isOneFile(made, other: status)
+		freeUncounted(made)
+	end 'files'
+	for at in 0 upto newFiles 'made'
+		required(unlinkAt("{base}/new-{at}"))
+	end 'made'
+	freeUncounted(status)
+	closeIt(inner)
+	return areOthers
+end 'newOnesAreOthers'
 
 function links(base String)
 	let path = "{base}/link"

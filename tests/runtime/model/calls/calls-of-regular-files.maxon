@@ -48,6 +48,13 @@
 //> write: of 60 bytes to a file that may have 100, twice, and past them: 60, 40, EFBIG
 //> write: past them, from an address that is not mapped, and of nothing: EFBIG, 0, 100
 //> ftruncate: to a length past them: EFBIG, 100
+//> geteuid: a file that the process made is its user's: true
+//> newfstatat: a file that was only made longer has its length, and no blocks: true, 0
+//> read: of where nothing was written: 4, 0
+//> pread64: over the last byte that a file may have, up to it, of nothing past it, and to an address that is not mapped: EINVAL, 0, 0, EINVAL
+//> newfstatat: whether a set-user-ID file is one still after a change: nothing true, byte false, fault false, length false, empties false
+//> newfstatat: whether a set-group-ID file that its group may execute is one still after a change: nothing true, byte false, fault false, length false, empties false
+//> newfstatat: whether a set-group-ID file that its group may not is one still after a change: nothing true, byte true, fault true, length true, empties true
 // with: runtime/modelcalls
 // with: runtime/modelpaths
 // with: runtime/callfds
@@ -64,6 +71,25 @@ let directoryMode = 448 as Count
 let sideBytes = 65536 as Count
 
 let roomBytes = 256 as Count
+
+// Where a struct stat holds the user that a file belongs to.
+#if arch(x64)
+	let ownerOffset = 28 as Count
+#else
+	let ownerOffset = 24 as Count
+#endif
+
+// A length that every file system has more than one block for.
+let sparseBytes = 1048576 as Count
+
+// The set-user-ID bit, the set-group-ID bit, and with them the bits that let the owner and his group execute a file.
+let userBit = 2048 as Count
+
+let groupBit = 1024 as Count
+
+let ownerExecutes = 64 as Count
+
+let groupExecutes = 8 as Count
 
 let negative = u64.max as Count
 
@@ -100,6 +126,9 @@ function main() returns ExitCode
 	opens("{base}/opened", directory: base, room: room)
 	sends("{base}/sent", room: room)
 	limited("{base}/limited", room: room)
+	storage("{base}/stored", room: room)
+	lastPlaces("{base}/last", room: room)
+	privileges("{base}/privileged")
 	freeUncounted(room)
 	pagesRelease(edge, bytes: sideBytes)
 	required(unlinkAt(base, flags: linuxAtRemoveDirectory))
@@ -284,6 +313,79 @@ function opens(path String, directory String, room Count)
 	print("fcntl: an open directory has the flag of its open: {(statusOf(holder) and linuxOpenDirectory) == (linuxOpenDirectory and not linuxOpenCloseOnExec)}\n")
 	closeIt(holder)
 end 'opens'
+
+// storage is what a file has of its file system's blocks.
+function storage(path String, room Count)
+	let fd = fileOf(path)
+	required(sysFtruncate(fd, bytes: 0))
+	required(sysFtruncate(fd, bytes: sparseBytes))
+	let status = statOf(path)
+	print("geteuid: a file that the process made is its user's: {__Raw.loadWord32(status, offset: ownerOffset) as Count == ownUser()}\n")
+	print("newfstatat: a file that was only made longer has its length, and no blocks: {__Raw.loadWord(status, offset: linuxStatSizeOffset) == sparseBytes}, {__Raw.loadWord(status, offset: blocksOffset)}\n")
+	freeUncounted(status)
+	print("read: of where nothing was written: {answerName(pread(fd, buffer: room, count: 4, place: sparseBytes - 4))}, {__Raw.loadWord32(room, offset: 0)}\n")
+	removed(path, fd: fd)
+end 'storage'
+
+// lastPlaces are transfers that reach past the last byte that a file may have. How long the file system lets one be is not asked.
+function lastPlaces(path String, room Count)
+	let fd = fileOf(path)
+	let place = largestOffset - 4
+	print("pread64: over the last byte that a file may have, up to it, of nothing past it, and to an address that is not mapped: {answerName(pread(fd, buffer: room, count: 5, place: place))}, {answerName(pread(fd, buffer: room, count: 4, place: place))}, {answerName(pread(fd, buffer: room, count: 0, place: largestOffset))}, {answerName(pread(fd, buffer: faultingAddress, count: 5, place: place))}\n")
+	removed(path, fd: fd)
+end 'lastPlaces'
+
+// privileges is what a change of a file leaves of the bits that have it executed as its owner or his group. A process that may keep them (root,
+// by CAP_FSETID) does.
+function privileges(path String)
+	for (name, bits) in [("a set-user-ID file", userBit), ("a set-group-ID file that its group may execute", groupBit or groupExecutes), ("a set-group-ID file that its group may not", groupBit)] 'modes'
+		var answers = StringArray.create(0)
+		for change in [Change.nothing, Change.byte, Change.fault, Change.length, Change.empties] 'changes'
+			answers.push("{change.name} {left(change, path: path, mode: ownerMode or ownerExecutes or bits)}")
+		end 'changes'
+		print("newfstatat: whether {name} is one still after a change: {answers.joined(separator: ", ")}\n")
+	end 'modes'
+end 'privileges'
+
+// What is done to a file of no bytes: a write of none, of one, and of one that is not mapped, an ftruncate, and an open with O_TRUNC.
+enum Change
+	nothing
+	byte
+	fault
+	length
+	empties
+end 'Change'
+
+// left is whether a new file of a mode has its bits after a change. The process's umask may have taken the group's.
+function left(change Change, path String, mode Count) returns String
+	let fd = pathCall(linuxSysOpenat, path: path, arg3: linuxOpenWriteOnly or openCreate or openExclusive, arg4: mode)
+	required(fd)
+	let before = permissionsAt(path)
+	match change 'change'
+		nothing then required(writeFrom(fd, buffer: faultingAddress, count: 0))
+		byte then required(written(fd, text: "z"))
+		fault then _ = writeFrom(fd, buffer: faultingAddress, count: 1)
+		length then required(sysFtruncate(fd, bytes: 0))
+		empties then closeIt(openAt(path, flags: linuxOpenWriteOnly or openTruncate))
+	end 'change'
+	let after = permissionsAt(path)
+	removed(path, fd: fd)
+	let privileges = userBit or groupBit
+	if (before and not privileges) != (after and not privileges) then return "changed"
+	let isLost = (after and privileges) != (mode and privileges)
+	return "{not isLost and not (ownUser() == 0 and change != Change.nothing and (mode and (userBit or groupExecutes)) != 0)}"
+end 'left'
+
+function permissionsAt(path String) returns Count
+	let status = statOf(path)
+	let permissions = permissionsOf(status)
+	freeUncounted(status)
+	return permissions
+end 'permissionsAt'
+
+function ownUser() returns Count
+	return __Raw.syscall0(linuxSysGeteuid)
+end 'ownUser'
 
 function opened(path String, flags Count) returns String
 	let fd = openAt(path, flags: flags)
