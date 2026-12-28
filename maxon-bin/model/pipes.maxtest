@@ -20,10 +20,15 @@ type PipeEnds
 end 'PipeEnds'
 
 function newPipe(mutates m Machine, flags Count) returns PipeEnds
-	if callOn(m, number: linuxSysPipe2, args: [valueBuffer, flags] as Words) != 0 then panic("a pipe was not made")
+	return endsOf(m, number: linuxSysPipe2, args: [valueBuffer, flags] as Words)
+end 'newPipe'
+
+// endsOf is the two fds that a call makes, which it stores at valueBuffer.
+function endsOf(mutates m Machine, number Count, args Words) returns PipeEnds
+	if callOn(m, number: number, args: args) != 0 then panic("two ends were not made")
 	let both = storedWord(m, address: valueBuffer)
 	return PipeEnds.make(both and intMask, writer: both shr secondIntShift)
-end 'newPipe'
+end 'endsOf'
 
 function pipeWritten(mutates m Machine, pipe PipeEnds, bytes Count) returns Count
 	return callOn(m, number: linuxSysWrite, args: [pipe.writer, bulk, bytes] as Words)
@@ -111,7 +116,7 @@ test 'a write to a pipe that nobody reads is EPIPE with SIGPIPE, and one of no b
 	var m = newRig()
 	let pipe = newPipe(m, flags: 0)
 	try closeFd(m, fd: pipe.reader)
-	Expect.equal(outcomeText(m.outcomeOfCall(linuxSysWrite, args: [pipe.writer, bulk, 1] as Words)), expected: "returned {errnoWord(linuxEpipe)} and sent SIGPIPE")
+	Expect.equal(outcomeText(m.outcomeOfCall(linuxSysWrite, args: [pipe.writer, bulk, 1] as Words)), expected: "returned {errnoWord(linuxEpipe)} and sent its thread the signal {target.linuxSignalNumber("SIGPIPE")}")
 	Expect.equal(outcomeText(m.outcomeOfCall(linuxSysWrite, args: [pipe.writer, bulk, 0] as Words)), expected: "returned 0")
 end 'a write to a pipe that nobody reads is EPIPE with SIGPIPE, and one of no bytes is not'
 
@@ -123,8 +128,7 @@ test 'an end watched by its edges is reported at each write, though the pipe hel
 	try expectNone(m, queue: queue)
 	for _ in 0 upto 2 'writes'
 		Expect.equal(pipeWritten(m, pipe: pipe, bytes: 4096), expected: 4096)
-		try expectOne(m, queue: queue, data: 5)
-		try expectNone(m, queue: queue)
+		try expectOnce(m, queue: queue, data: 5)
 	end 'writes'
 	try expectDone(m, number: linuxSysEpollCtl, args: [queue, linuxEpollCtlDel, pipe.reader, 0] as Words, expected: 0)
 	try watch(m, queue: queue, fd: pipe.writer, events: linuxEpollOut or linuxEpollEt, data: 6)
@@ -151,7 +155,7 @@ test 'a write that waits and has moved a part may be broken off with it, and one
 			blocked gives false
 			exited or
 			threadEnded or
-			unread or
+			signals or
 			signalled or
 			restored or
 			gap gives panic("a write to a pipe neither returned nor waited")

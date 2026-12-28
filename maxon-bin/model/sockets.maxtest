@@ -1,0 +1,171 @@
+let bothKinds = [linuxSockStream, linuxSockSeqpacket] as Words
+
+// newSockets is a pair of sockets of a kind, as the ends of a pipe: what the writer sends the reader gets, and the other way round.
+function newSockets(mutates m Machine, kind Count) returns PipeEnds
+	return endsOf(m, number: linuxSysSocketpair, args: [linuxAfUnix, kind, 0, valueBuffer] as Words)
+end 'newSockets'
+
+function sent(mutates m Machine, sockets PipeEnds, bytes Count) returns Count
+	return callOn(m, number: linuxSysSendto, args: [sockets.writer, bulk, bytes, linuxMsgNosignal or linuxMsgDontwait, 0, 0] as Words)
+end 'sent'
+
+// sentUntilFull is how many bytes a socket sends, one in each packet, until its buffer has no room.
+function sentUntilFull(mutates m Machine, sockets PipeEnds) returns Count
+	var count = 0 as Count
+	while sent(m, sockets: sockets, bytes: 1) == 1 'packets'
+		count = table.successor(count)
+	end 'packets'
+	return count
+end 'sentUntilFull'
+
+// expectCost holds what bytes hold of a buffer, of which at most headBytes lie in one piece of memory.
+function expectCost(bytes Count, headBytes Count, cost Count) throws TestFailure
+	try Expect.equal(packetCost(bytes, headBytes: headBytes), expected: cost, message: "{bytes} bytes")
+end 'expectCost'
+
+test 'a packet costs its memory in one piece, a power of two past the smallest, its pages and its struct'
+	try expectCost(0, headBytes: streamHeadBytes, cost: 896)
+	try expectCost(1, headBytes: streamHeadBytes, cost: 896)
+	try expectCost(320, headBytes: streamHeadBytes, cost: 896)
+	try expectCost(321, headBytes: streamHeadBytes, cost: 1280)
+	try expectCost(704, headBytes: streamHeadBytes, cost: 1280)
+	try expectCost(705, headBytes: streamHeadBytes, cost: 2304)
+	try expectCost(3776, headBytes: streamHeadBytes, cost: 4352)
+	try expectCost(3777, headBytes: streamHeadBytes, cost: 4992)
+	try expectCost(4096, headBytes: streamHeadBytes, cost: 4992)
+	try expectCost(7872, headBytes: streamHeadBytes, cost: 8448)
+	try expectCost(7873, headBytes: streamHeadBytes, cost: 9088)
+	try expectCost(3777, headBytes: packetHeadBytes, cost: 8448)
+	try expectCost(16064, headBytes: packetHeadBytes, cost: 16640)
+	try expectCost(16065, headBytes: packetHeadBytes, cost: 20736)
+	try expectCost(20160, headBytes: packetHeadBytes, cost: 20736)
+end 'a packet costs its memory in one piece, a power of two past the smallest, its pages and its struct'
+
+test 'a send that waits for room goes on once its packets hold a quarter of the buffer, and one that does not wait once the buffer is not full'
+	var m = newRig()
+	let sockets = newSockets(m, kind: linuxSockSeqpacket)
+	let count = sentUntilFull(m, sockets: sockets)
+	Expect.equal(count, expected: 238)
+	var slots = slotsWith(blockedIn(m, number: linuxSysWrite, args: [sockets.writer, bulk, 1] as Words))
+	Expect.equal(pipeRead(m, pipe: sockets, bytes: 1), expected: 1)
+	Expect.equal(sent(m, sockets: sockets, bytes: 1), expected: 1)
+	let stillHeld = sendBufferBytes / writableShare / packetCost(1, headBytes: packetHeadBytes)
+	for _ in 0 upto count - stillHeld - 1 'reads'
+		Expect.equal(pipeRead(m, pipe: sockets, bytes: 1), expected: 1)
+	end 'reads'
+	try expectWaiting(m, slots: slots)
+	Expect.equal(pipeRead(m, pipe: sockets, bytes: 1), expected: 1)
+	try expectGone(m, slots: slots, answer: 1)
+end 'a send that waits for room goes on once its packets hold a quarter of the buffer, and one that does not wait once the buffer is not full'
+
+test 'the end of what a socket sends and its close wake the threads that read the other one, and a close or the end of what it takes those that send to it'
+	for kind in bothKinds 'kinds'
+		for closes in [false, true] 'ways'
+			var m = newRig()
+			let sockets = newSockets(m, kind: kind)
+			var readers = twoReaders(m, pipe: sockets)
+			try expectWaiting(m, slots: readers)
+			if closes 'closed'
+				try closeFd(m, fd: sockets.writer)
+			end 'closed' else 'shut'
+				try expectDone(m, number: linuxSysShutdown, args: [sockets.writer, linuxShutWrite] as Words, expected: 0)
+			end 'shut'
+			try expectGone(m, slots: readers, answer: 0)
+			Expect.isTrue(table.itemAt(readers, at: 2).runnable(), message: "the second reader")
+			let other = newSockets(m, kind: kind)
+			_ = sentUntilFull(m, sockets: other)
+			var writers = slotsWith(blockedIn(m, number: linuxSysWrite, args: [other.writer, bulk, 1] as Words))
+			if closes 'gone'
+				try closeFd(m, fd: other.reader)
+			end 'gone' else 'deaf'
+				try expectDone(m, number: linuxSysShutdown, args: [other.reader, 0] as Words, expected: 0)
+			end 'deaf'
+			try expectGone(m, slots: writers, answer: errnoWord(linuxEconnreset if closes else linuxEpipe))
+			Expect.equal(table.itemAt(writers, at: 1).pending, expected: 0, message: "a send that waited gets no SIGPIPE")
+		end 'ways'
+	end 'kinds'
+end 'the end of what a socket sends and its close wake the threads that read the other one, and a close or the end of what it takes those that send to it'
+
+// expectWoken holds a send to wake the first of two threads that each read eight bytes, and the second one where both says so.
+function expectWoken(kind Count, bytes Count, both bool) throws TestFailure
+	var m = newRig()
+	let sockets = newSockets(m, kind: kind)
+	var slots = twoReaders(m, pipe: sockets)
+	try Expect.equal(sent(m, sockets: sockets, bytes: bytes), expected: bytes)
+	try expectGone(m, slots: slots, answer: 8)
+	try Expect.isTrue(table.itemAt(slots, at: 2).runnable() == both, message: "the second reader of the kind {kind}, after a send of {bytes} bytes")
+end 'expectWoken'
+
+test 'a send wakes one of the threads that read a stream, and what it leaves the next, and each packet one'
+	try expectWoken(linuxSockStream, bytes: 8, both: false)
+	try expectWoken(linuxSockStream, bytes: 16, both: true)
+	try expectWoken(linuxSockSeqpacket, bytes: 16, both: false)
+end 'a send wakes one of the threads that read a stream, and what it leaves the next, and each packet one'
+
+test 'a socket watched by its edges is reported at each send, and for room only at a read that leaves it a quarter of its buffer'
+	var m = newRig()
+	let queue = newQueue(m)
+	let sockets = newSockets(m, kind: linuxSockSeqpacket)
+	try watch(m, queue: queue, fd: sockets.reader, events: linuxEpollIn or linuxEpollEt, data: 5)
+	try expectNone(m, queue: queue)
+	for _ in 0 upto 2 'sends'
+		Expect.equal(sent(m, sockets: sockets, bytes: 1), expected: 1)
+		try expectOnce(m, queue: queue, data: 5)
+	end 'sends'
+	try expectDone(m, number: linuxSysEpollCtl, args: [queue, linuxEpollCtlDel, sockets.reader, 0] as Words, expected: 0)
+	let count = sentUntilFull(m, sockets: sockets) + 2
+	try watch(m, queue: queue, fd: sockets.writer, events: linuxEpollOut or linuxEpollEt, data: 6)
+	try expectNone(m, queue: queue)
+	for _ in 1 upto count 'reads'
+		Expect.equal(pipeRead(m, pipe: sockets, bytes: 1), expected: 1)
+	end 'reads'
+	try expectOnce(m, queue: queue, data: 6)
+end 'a socket watched by its edges is reported at each send, and for room only at a read that leaves it a quarter of its buffer'
+
+test 'a socket watched by its edges is reported as the other one ends what it sends, and again as it closes'
+	for kind in bothKinds 'kinds'
+		var m = newRig()
+		let queue = newQueue(m)
+		let sockets = newSockets(m, kind: kind)
+		try watch(m, queue: queue, fd: sockets.reader, events: linuxEpollIn or linuxEpollEt, data: 5)
+		try expectNone(m, queue: queue)
+		try expectDone(m, number: linuxSysShutdown, args: [sockets.writer, linuxShutWrite] as Words, expected: 0)
+		try expectOnce(m, queue: queue, data: 5)
+		closeFd(m, fd: sockets.writer)
+		try expectOnce(m, queue: queue, data: 5)
+	end 'kinds'
+end 'a socket watched by its edges is reported as the other one ends what it sends, and again as it closes'
+
+test 'the sends and the reads of a socket order what each hands over, and its end what came before that'
+	for kind in bothKinds 'kinds'
+		var m = watchedRig()
+		let sockets = newSockets(m, kind: kind)
+		write(m.memory, thread: mainThread, address: watchedWord, how: AccessClass.plain)
+		Expect.equal(sent(m, sockets: sockets, bytes: 1), expected: 1)
+		m.memory.races.runs(worker)
+		Expect.equal(pipeRead(m, pipe: sockets, bytes: 1), expected: 1)
+		expectRigRaces(m, count: 0, what: "a write before the byte that a read takes")
+		write(m.memory, thread: worker, address: watchedWord + bytesPerWord, how: AccessClass.plain)
+		try expectDone(m, number: linuxSysShutdown, args: [sockets.reader, linuxShutWrite] as Words, expected: 0)
+		m.memory.races.runs(mainThread)
+		try expectDone(m, number: linuxSysRead, args: [sockets.writer, bulk, 1] as Words, expected: 0)
+		read(m.memory, thread: mainThread, address: watchedWord + bytesPerWord, how: AccessClass.plain)
+		expectRaces(m.memory, count: 0, what: "a write before the end that a read finds")
+		write(m.memory, thread: worker, address: watchedWord + 2 * bytesPerWord, how: AccessClass.plain)
+		read(m.memory, thread: mainThread, address: watchedWord + 2 * bytesPerWord, how: AccessClass.plain)
+		expectRaces(m.memory, count: 1, what: "a write after the end")
+	end 'kinds'
+end 'the sends and the reads of a socket order what each hands over, and its end what came before that'
+
+test 'a pair of another family, type or protocol is a gap, and so are a message with an address or a flag that the model has no meaning for and a receive of no bytes'
+	var m = newRig()
+	for asked in [[2, linuxSockStream, 0, valueBuffer], [linuxAfUnix, 2, 0, valueBuffer], [linuxAfUnix, linuxSockStream, 1, valueBuffer]] 'pairs'
+		try expectGap(m, number: linuxSysSocketpair, args: asked, kind: GapKind.unmodelled, what: "a pair that is no stream and no packets of the family AF_UNIX")
+	end 'pairs'
+	let sockets = newSockets(m, kind: linuxSockStream)
+	for number in [linuxSysSendto, linuxSysRecvfrom] as Words 'calls'
+		try expectGap(m, number: number, args: [sockets.writer, bulk, 1, 2, 0, 0] as Words, kind: GapKind.unmodelled, what: "a message with MSG_PEEK")
+		try expectGap(m, number: number, args: [sockets.writer, bulk, 1, 0, bulk, 16] as Words, kind: GapKind.unmodelled, what: "a message with an address")
+	end 'calls'
+	try expectGap(m, number: linuxSysRecvfrom, args: [sockets.writer, bulk, 0, 0, 0, 0] as Words, kind: GapKind.unmodelled, what: "a receive of no bytes")
+end 'a pair of another family, type or protocol is a gap, and so are a message with an address or a flag that the model has no meaning for and a receive of no bytes'

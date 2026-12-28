@@ -199,6 +199,11 @@ function storedBy(words Counts) returns Memory
 	return memory
 end 'storedBy'
 
+function isHeld(mutates memory Memory, address Count) returns bool
+	let place = try memory.byteIndex(address, access: Access.read) otherwise panic("a mapped page faulted")
+	return memory.stores.wordOf(place).isSome()
+end 'isHeld'
+
 test 'a thread reads its plain store over its own held release store'
 	var memory = storedBy([litmusX] as Counts)
 	store64(memory, address: litmusX, value: 2)
@@ -221,9 +226,9 @@ test 'the store that a full buffer has no room for has the oldest go out'
 	for at in 0 to mostHeld 'words'
 		words.push(wordsPast(base, words: at as Count))
 	end 'words'
-	let memory = storedBy(words)
+	var memory = storedBy(words)
 	Expect.equal(memory.stores.held.count(), expected: mostHeld)
-	Expect.isFalse(memory.stores.wordOf(base).isSome())
+	Expect.isFalse(isHeld(memory, address: base))
 end 'the store that a full buffer has no room for has the oldest go out'
 
 test 'memory that is unmapped, protected or discarded has the stores to it go out first, with those before them and no other'
@@ -235,7 +240,7 @@ test 'memory that is unmapped, protected or discarded has the stores to it go ou
 		if taken == 1 then memory.protect(base, length: linuxPageBytes, protection: linuxProtRead)
 		if taken == 2 then memory.discard(base, length: linuxPageBytes)
 		Expect.equal(memory.stores.held.count(), expected: 1)
-		Expect.isTrue(memory.stores.wordOf(elsewhere + bytesPerWord).isSome())
+		Expect.isTrue(isHeld(memory, address: elsewhere + bytesPerWord))
 	end 'takes'
 end 'memory that is unmapped, protected or discarded has the stores to it go out first, with those before them and no other'
 

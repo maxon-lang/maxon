@@ -58,6 +58,16 @@ union Numbered
 	unknown(outcome SyscallOutcome)
 end 'Numbered'
 
+// NewFile is an open file that a call made with its object, under the number of its fd.
+type NewFile
+	var number as Count
+	var object as ObjectIndex
+
+	static function make(number Count, object ObjectIndex) returns NewFile
+		return NewFile{number: number, object: object}
+	end 'make'
+end 'NewFile'
+
 // Opened is the open file of the fd that a call names, or what the call answers where there is none.
 union Opened
 	file(at OpenFileIndex)
@@ -133,10 +143,10 @@ end 'FdTable'
 extension Machine
 	// fileNamed is the open file of the fd that a call names by a number. A call that is made again finds the files that it
 	// waits on where its thread began the wait, whatever the process has done with their numbers since (Watched); one that looks its
-	// numbers up anew asks numbered. The objects take the clock in first, so that the call sees what its file holds by then, and a queue
+	// numbers up anew asks numbered. The objects take the clock and the thread's signals in first, so that the call sees what its file holds by then, and a queue
 	// reports expiries in the order in which they came, also where the call goes on to wait.
 	function fileNamed(mutates self, fd Count, call SystemCall, args Words) returns Opened
-		system.files.clockReached(system.clock.elapsed)
+		self.looksAtFiles()
 		let held = thread.heldFile(fd)
 		if held.isSome() then return Opened.file(held.unwrap())
 		return match consumes self.numbered(fd, call: call, args: args) 'number'
@@ -181,16 +191,25 @@ extension Machine
 		memory.races.numberOpened(processAt, number: number)
 	end 'numberGiven'
 
-	// opening is the fd that a call makes of a new open file of a new object, with the access mode and the flags it gave: its number, or
-	// EMFILE where the limit of open files has none.
-	function opening(mutates self, consumes object FileObject, access Count, flags Count) returns SyscallOutcome
+	// openedNew is the fd that a call makes of a new open file of a new object, with the access mode and the flags it gave and those that nothing
+	// changes (kept), none where the limit of open files has none.
+	function openedNew(mutates self, consumes object FileObject, access Count, flags Count, kept Count = 0) returns Option with NewFile
 		let fd = self.numberReserved()
-		if not fd.isSome() then return failure(linuxEmfile)
+		if not fd.isSome() then return Option.none
 		let number = fd.unwrap()
 		let made = system.files.made(object)
 		let file = system.files.open(made, access: access, flags: flags)
+		system.files.keeps(file, flags: kept)
 		self.numberGiven(number, file: file, flags: flags)
-		return SyscallOutcome.returned(number)
+		return Option.some(NewFile.make(number, object: made))
+	end 'openedNew'
+
+	// opening is the answer of a call that makes such an fd and nothing more.
+	function opening(mutates self, consumes object FileObject, access Count, flags Count) returns SyscallOutcome
+		return match self.openedNew(object, access: access, flags: flags) 'opened'
+			some(made) gives SyscallOutcome.returned(made.number)
+			none gives failure(linuxEmfile)
+		end 'opened'
 	end 'opening'
 
 	// writeCall is write(fd, buffer, count).
@@ -212,18 +231,21 @@ extension Machine
 		end 'fd'
 	end 'transferCall'
 
-	function transferred(mutates self, call SystemCall, direction Direction, fd Count, file OpenFileIndex, args Words) returns SyscallOutcome
+	// transferred is a transfer of an open file, by the flags of a send or a receive (MSG_).
+	function transferred(mutates self, call SystemCall, direction Direction, fd Count, file OpenFileIndex, args Words, flags Count = 0) returns SyscallOutcome
 		let before = thread.moved()
 		let asked = smaller(argumentAt(args, at: 2), b: mostTransferBytes)
+		if direction == Direction.reads and system.files.object(system.files.objectOf(file)).kind() == ObjectKind.signals then return self.signalsRead(fd, file: file, address: argumentAt(args, at: 1), bytes: asked)
 		let left = try asked - before otherwise panic("model: a transfer moved more than it was asked to")
 		let cut = self.cutBytes(call, direction: direction, cuts: system.files.object(system.files.objectOf(file)).cuts(direction, asked: left))
-		let request = Request.make(ir.wrapAdd(argumentAt(args, at: 1), b: before), bytes: cut.unwrap() if cut.isSome() else left, waited: thread.waits())
+		let request = Request.make(ir.wrapAdd(argumentAt(args, at: 1), b: before), bytes: cut.unwrap() if cut.isSome() else left, flags: flags, waited: thread.waits())
+		let waits = system.files.file(file).waits() and (flags and linuxMsgDontwait) == 0
 		return match consumes system.files.transfer(direction, at: file, memory: memory, request: request) 'transfer'
 			done(value, _) gives SyscallOutcome.returned(movedInAll(before, value: value))
 			refused(outcome) gives SyscallOutcome.returned(before) if before > 0 else outcome
-			nothing gives self.nothingYet(call, direction: direction, fd: fd, file: file, before: before, more: 0)
-			partly(more, _) gives self.nothingYet(call, direction: direction, fd: fd, file: file, before: before, more: more)
-			unread(more) gives SyscallOutcome.unread(movedInAll(before, value: more if more > 0 else errnoWord(linuxEpipe)))
+			nothing gives self.nothingYet(call, direction: direction, fd: fd, file: file, waits: waits, before: before, more: 0)
+			partly(more, _) gives self.nothingYet(call, direction: direction, fd: fd, file: file, waits: waits, before: before, more: more)
+			unread(more) gives SyscallOutcome.signals(target.linuxSignalNumber("SIGPIPE"), value: movedInAll(before, value: more if more > 0 else errnoWord(linuxEpipe)))
 		end 'transfer'
 	end 'transferred'
 
@@ -240,18 +262,25 @@ extension Machine
 	end 'cutBytes'
 
 	// nothingYet is the answer of a call that found nothing to read or no room to write once it had moved before bytes and more now: it gives
-	// the count of them, or fails with EAGAIN where there are none, where its open file does not wait, and waits with no end where it does. A
+	// the count of them, or fails with EAGAIN where there are none, where it does not wait, and waits with no end where it does. A
 	// signal that is pending as the wait begins ends a write that has moved some with the count, though no handler of the program's runs for it.
-	function nothingYet(mutates self, call SystemCall, direction Direction, fd Count, file OpenFileIndex, before Count, more Count) returns SyscallOutcome
+	function nothingYet(mutates self, call SystemCall, direction Direction, fd Count, file OpenFileIndex, waits bool, before Count, more Count) returns SyscallOutcome
 		let moved = ir.wrapAdd(before, b: more)
-		if not system.files.file(file).waits() then return SyscallOutcome.returned(moved) if moved > 0 else failure(linuxEagain)
+		if not waits then return SyscallOutcome.returned(moved) if moved > 0 else failure(linuxEagain)
 		if more > 0 and system.scheduler.cutAt(1).isSome() 'cut'
-			system.files.woke(system.files.objectOf(file), events: linuxEpollIn)
+			self.endsShort(file)
 			return SyscallOutcome.returned(moved)
 		end 'cut'
 		let watched = Watched.make(call, files: [NumberedFile.make(fd, file: file)] as NumberedFiles, text: "the fd {fd} to be {direction.wanted()}", timedOut: Option.none, midway: Midway.part(moved) if moved > 0 else Midway.start)
 		return remadeWait(watched, deadline: Deadline.none)
 	end 'nothingYet'
+
+	// endsShort has whoever watches an open file be told of a write of it that a signal ends short of its bytes.
+	function endsShort(mutates self, file OpenFileIndex)
+		let object = system.files.objectOf(file)
+		let events = system.files.object(object).endedShort()
+		if events != 0 then system.files.woke(object, events: events)
+	end 'endsShort'
 
 	// closeCall is close(fd): the number is free, and its open file is closed where nothing else refers to it.
 	function closeCall(mutates self, args Words) returns SyscallOutcome
@@ -302,14 +331,21 @@ extension Machine
 
 	function statusOf(mutates self, fd Count, file OpenFileIndex, address Count) returns SyscallOutcome
 		let object = system.files.objectOf(file)
+		var size = 0 as Count
+		if system.files.object(object).kind() == ObjectKind.memoryFile 'memory'
+			match consumes self.memoryFileAt(file, fd: fd, call: SystemCall.fstat) 'here'
+				refused(outcome) then return outcome
+				file(_) then size = memory.fileBytes(object)
+			end 'here'
+		end 'memory'
 		return match consumes system.files.object(object).status(object) 'status'
-			some(status) gives statusStored(memory, address: address, status: status)
-			none gives gapOf(GapKind.unmodelled, what: "fstat of the fd {fd}, which is neither a standard stream nor of a pipe with no name")
+			some(status) gives statusStored(memory, address: address, status: status, size: size)
+			none gives gapOf(GapKind.unmodelled, what: "fstat of the fd {fd}, a kind of file that the model has no status of")
 		end 'status'
 	end 'statusOf'
 
 	// fcntlCall is fcntl(fd, command, argument): the close-on-exec flag of an fd, the status flags of its open file, which every fd of the
-	// file has, and one more fd of that.
+	// file has, one more fd of that, and the seals of a file of memory.
 	function fcntlCall(mutates self, args Words) returns SyscallOutcome
 		let fd = argumentAt(args, at: 0)
 		return match consumes self.fileNamed(fd, call: SystemCall.fcntl, args: args) 'fd'
@@ -330,6 +366,7 @@ extension Machine
 			return SyscallOutcome.returned(0)
 		end 'status'
 		if command == linuxFcntlDupCloseOnExec then return self.duplicated(file, from: argument)
+		if command == linuxFcntlAddSeals or command == linuxFcntlGetSeals then return self.sealed(file, command: command, argument: argument and intArgumentMask)
 		return gapOf(GapKind.files, what: "fcntl of the command {command}")
 	end 'fcntlOf'
 
@@ -344,7 +381,7 @@ extension Machine
 		return SyscallOutcome.returned(number)
 	end 'duplicated'
 
-	// ioctlCall is ioctl(fd, request, argument) of a pipe: how many bytes it holds that no read has taken (FIONREAD), an int.
+	// ioctlCall is ioctl(fd, request, argument) of a pipe or a socket: how many bytes it holds that no read has taken (FIONREAD), an int.
 	function ioctlCall(mutates self, args Words) returns SyscallOutcome
 		return match consumes self.fileNamed(argumentAt(args, at: 0), call: SystemCall.ioctl, args: args) 'fd'
 			refused(outcome) gives outcome
@@ -355,7 +392,7 @@ extension Machine
 	function ioctlOf(mutates self, file OpenFileIndex, request Count, argument Count) returns SyscallOutcome
 		if request != linuxFionread then return gapOf(GapKind.files, what: "ioctl of the request {request:x}")
 		let unread = system.files.object(system.files.objectOf(file)).unread()
-		if not unread.isSome() then return gapOf(GapKind.files, what: "ioctl of the request FIONREAD of a file that is no pipe of the program's")
+		if not unread.isSome() then return gapOf(GapKind.files, what: "ioctl of the request FIONREAD of a file that is neither a pipe nor a socket")
 		try memory.storeWord(argument, value: unread.unwrap(), width: ir.RawWidth.width32) otherwise return failure(linuxEfault)
 		return SyscallOutcome.returned(0)
 	end 'ioctlOf'
@@ -388,10 +425,11 @@ extension Machine
 	end 'readlinkatCall'
 end 'Machine'
 
-function statusStored(mutates memory Memory, address Count, status FileStatus) returns SyscallOutcome
+function statusStored(mutates memory Memory, address Count, status FileStatus, size Count) returns SyscallOutcome
 	var stat = ByteArray.filled(linuxStatBytes, value: 0 as Byte)
 	try stat.writeWord64(linuxStatDeviceOffset, value: status.device as Word64) otherwise panic("model: a stat past its size")
 	try stat.writeWord64(linuxStatInodeOffset, value: status.inode as Word64) otherwise panic("model: a stat past its size")
+	try stat.writeWord64(linuxStatSizeOffset, value: size as Word64) otherwise panic("model: a stat past its size")
 	let mode = try status.mode as Word32 otherwise panic("model: a mode past its word")
 	try stat.writeWord32(linuxStatModeOffset, value: mode) otherwise panic("model: a stat past its size")
 	try memory.writeBytes(address, bytes: stat) otherwise return failure(linuxEfault)

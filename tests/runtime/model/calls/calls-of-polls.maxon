@@ -24,14 +24,12 @@
 //> ppoll: a wait that a handler without SA_RESTART broke off: 1 handler, EINTR
 //> ppoll: a wait that an ignored signal was sent to goes on to what is written: 1, true
 // with: runtime/modelcalls
+// with: runtime/callfds
 // with: runtime/looks
 // with: runtime/machinemodel
 // with: runtime/rounds
 // with: runtime/signals
 // with: runtime/threads
-
-// An address that no program has mapped.
-let unmappedAddress = 16 as Count
 
 let shortMaskBytes = 4 as Count
 
@@ -43,8 +41,6 @@ let negativeFd = 4294967295 as Count
 let shortWaitNanos = 20000000 as Count
 
 let longNanos = 100000000000 as Count
-
-let pairBytes = 8 as Count
 
 function main() returns ExitCode
 	keepRuntimeSignals()
@@ -70,18 +66,6 @@ function made() returns Count
 	if failed(__Raw.syscall2(linuxSysPipe2, arg1: pair, arg2: linuxOpenCloseOnExec)) then panic("a pipe was not made")
 	return pair
 end 'made'
-
-function readerOf(pair Count) returns Count
-	return __Raw.loadWord32(pair, offset: 0)
-end 'readerOf'
-
-function writerOf(pair Count) returns Count
-	return __Raw.loadWord32(pair, offset: 4)
-end 'writerOf'
-
-function closeIt(fd Count)
-	if failed(__Raw.syscall1(linuxSysClose, arg1: fd)) then panic("an fd of the test's was not closed")
-end 'closeIt'
 
 function dropped(pair Count)
 	closeIt(readerOf(pair))
@@ -174,11 +158,11 @@ function refusals()
 	let time = noTime()
 	let entries = __Raw.frameBuffer(linuxPollFdBytes)
 	asked(entries, index: 0, fd: negativeFd, events: linuxPollIn)
-	print("ppoll: a time, and fds, at an address that is not mapped: {answerName(ppoll(entries, count: 1, time: unmappedAddress))}, {answerName(ppoll(unmappedAddress, count: 1, time: time))}\n")
+	print("ppoll: a time, and fds, at an address that is not mapped: {answerName(ppoll(entries, count: 1, time: faultingAddress))}, {answerName(ppoll(faultingAddress, count: 1, time: time))}\n")
 	let mask = __Raw.frameBuffer(linuxSignalMaskBytes)
 	__Raw.storeWord(mask, offset: 0, value: 0)
 	let short = __Raw.syscall5(linuxSysPpoll, arg1: entries, arg2: 1, arg3: time, arg4: mask, arg5: shortMaskBytes)
-	print("ppoll: a mask of a size other than 8, and one at an address that is not mapped: {answerName(short)}, {answerName(__Raw.syscall5(linuxSysPpoll, arg1: entries, arg2: 1, arg3: time, arg4: unmappedAddress, arg5: linuxSignalMaskBytes))}\n")
+	print("ppoll: a mask of a size other than 8, and one at an address that is not mapped: {answerName(short)}, {answerName(__Raw.syscall5(linuxSysPpoll, arg1: entries, arg2: 1, arg3: time, arg4: faultingAddress, arg5: linuxSignalMaskBytes))}\n")
 	print("ppoll: more fds than the process may have: {answerName(ppoll(entries, count: tooManyFds, time: time))}\n")
 	free(time)
 end 'refusals'

@@ -1,0 +1,143 @@
+// A file of memory that the tests map twice, at addresses that lie past the pages of the other tests.
+let viewedFile = 9 as ObjectIndex
+
+let firstView = 0x7e0000000000 as Count
+
+let secondView = 0x7e0000100000 as Count
+
+let viewPages = 2 as Count
+
+// viewed maps the file twice in a memory, whose length is that of both views.
+function viewed(consumes memory Memory) returns Memory
+	var its = memory
+	its.fileMade(viewedFile)
+	its.fileSized(viewedFile, bytes: viewPages * linuxPageBytes)
+	for address in [firstView, secondView] as Counts 'views'
+		its.mapView(address, length: viewPages * linuxPageBytes, protection: readWrite, file: viewedFile, first: 0)
+	end 'views'
+	return its
+end 'viewed'
+
+test 'a word of a file has one race history whatever address it is reached at'
+	for handed in [false, true] 'orders'
+		var memory = viewed(watchedMemory(RaceMode.ends))
+		write(memory, thread: mainThread, address: firstView + 0x40, how: AccessClass.plain)
+		write(memory, thread: mainThread, address: firstView + 0x80, how: AccessClass.release)
+		if handed then read(memory, thread: worker, address: secondView + 0x80, how: AccessClass.acquire)
+		read(memory, thread: worker, address: secondView + 0x40, how: AccessClass.plain)
+		try expectRaces(memory, count: 0 if handed else 1, what: "a write at one address and a read at the other, handed over: {handed}")
+	end 'orders'
+end 'a word of a file has one race history whatever address it is reached at'
+
+test 'a store that a thread holds is its own at each address of the word, and no other thread s at any'
+	var memory = viewed(heldMemory(interp.seedOf(1)))
+	memory.races.runs(worker)
+	litmusStore(memory, op: storesOp(firstView, value: 1), how: AccessClass.release)
+	Expect.isTrue(isHeld(memory, address: secondView), message: "the store is not held")
+	Expect.equal(litmusLoad(memory, word: secondView), expected: 1, message: "by the thread that stored it")
+	memory.races.runs(other)
+	Expect.equal(litmusLoad(memory, word: secondView), expected: 0, message: "by another at the second address")
+	Expect.equal(litmusLoad(memory, word: firstView), expected: 0, message: "by another at the first address")
+	memory.drains(worker as Count)
+	Expect.equal(litmusLoad(memory, word: secondView), expected: 1, message: "once it went out")
+end 'a store that a thread holds is its own at each address of the word, and no other thread s at any'
+
+test 'a view that is unmapped or protected has the stores to it go out, and the other view reads them'
+	for unmaps in [true, false] 'ways'
+		var memory = viewed(heldMemory(interp.seedOf(1)))
+		memory.races.runs(worker)
+		litmusStore(memory, op: storesOp(firstView, value: 1), how: AccessClass.release)
+		if unmaps 'unmaps'
+			memory.unmap(firstView, length: linuxPageBytes)
+		end 'unmaps' else 'protects'
+			memory.protect(firstView, length: linuxPageBytes, protection: linuxProtRead)
+		end 'protects'
+		Expect.isTrue(memory.stores.held.isEmpty(), message: "a store is held still, unmapped: {unmaps}")
+		Expect.equal(load64(memory, address: secondView), expected: 1)
+	end 'ways'
+end 'a view that is unmapped or protected has the stores to it go out, and the other view reads them'
+
+test 'the frames of a file go with the last of its views and its open file'
+	for closedFirst in [true, false] 'orders'
+		var memory = viewed(mappedMemory(1))
+		store64(memory, address: firstView, value: 1)
+		store64(memory, address: firstView + linuxPageBytes, value: 1)
+		Expect.equal(memory.shared.frames.count(), expected: viewPages)
+		if closedFirst then memory.fileClosed(viewedFile)
+		memory.unmap(firstView, length: viewPages * linuxPageBytes)
+		Expect.equal(memory.shared.frames.count(), expected: viewPages, message: "with a view left")
+		memory.unmap(secondView, length: viewPages * linuxPageBytes)
+		Expect.equal(memory.shared.frames.count(), expected: 0 if closedFirst else viewPages, message: "with no view left, closed: {closedFirst}")
+		if not closedFirst then memory.fileClosed(viewedFile)
+		Expect.equal(memory.shared.frames.count(), expected: 0)
+		Expect.isFalse(memory.hasFile(viewedFile))
+	end 'orders'
+end 'the frames of a file go with the last of its views and its open file'
+
+test 'an access past the end of a file is refused as one that its protection would allow'
+	var memory = viewed(mappedMemory(1))
+	store64(memory, address: firstView + linuxPageBytes, value: 1)
+	memory.fileSized(viewedFile, bytes: 1)
+	Expect.equal(load64(memory, address: firstView), expected: 0)
+	let past = secondView + linuxPageBytes
+	let found = loadFault(memory, address: past)
+	expectFault(found, access: Access.read, address: past, what: "a load past the end")
+	Expect.isTrue(memory.faultsPast(found.unwrap()))
+	memory.protect(secondView, length: viewPages * linuxPageBytes, protection: linuxProtNone)
+	let closed = loadFault(memory, address: past).unwrap()
+	Expect.isFalse(memory.faultsPast(closed), message: "of a page that lets nothing read it")
+	let unmapped = loadFault(memory, address: base + linuxPageBytes).unwrap()
+	Expect.isFalse(memory.faultsPast(unmapped), message: "of an address that nothing maps")
+end 'an access past the end of a file is refused as one that its protection would allow'
+
+// newMemoryFile is a file of memory of the rig that can be sealed.
+function newMemoryFile(mutates m Machine) returns Count
+	putWords(m, address: valueBuffer, words: [0x61] as Words)
+	return callOn(m, number: linuxSysMemfdCreate, args: [valueBuffer, linuxMfdAllowSealing] as Words)
+end 'newMemoryFile'
+
+test 'a call past the limit of a file s length answers EFBIG and gives its thread SIGXFSZ'
+	for allocates in [true, false] 'calls'
+		var m = newRig()
+		let fd = newMemoryFile(m)
+		table.setItemAt(m.process.limits, at: limitsOfFileSize, value: linuxPageBytes)
+		let past = linuxPageBytes + 1
+		let made = m.outcomeOfCall(linuxSysFallocate, args: [fd, 0, 0, past] as Words) if allocates else m.outcomeOfCall(linuxSysFtruncate, args: [fd, past] as Words)
+		Expect.equal(outcomeText(made), expected: outcomeText(SyscallOutcome.signals(target.linuxSignalNumber("SIGXFSZ"), value: errnoWord(linuxEfbig))))
+		try expectDone(m, number: linuxSysFtruncate, args: [fd, linuxPageBytes] as Words, expected: 0)
+	end 'calls'
+end 'a call past the limit of a file s length answers EFBIG and gives its thread SIGXFSZ'
+
+test 'a fallocate that a signal waits for may be broken off, with nothing given'
+	var broken = 0 as Count
+	let seeds = 32 as Count
+	for seed in 0 upto seeds 'seeds'
+		var m = breakingRig("", seed: seed)
+		let fd = newMemoryFile(m)
+		let args = [fd, 0, 0, linuxPageBytes] as Words
+		Expect.equal(callOn(m, number: linuxSysFallocate, args: args), expected: 0, message: "with no signal")
+		try expectDone(m, number: linuxSysFtruncate, args: [fd, 0] as Words, expected: 0)
+		m.thread.pending = pendingBit(target.linuxSignalNumber("SIGUSR1"))
+		let answer = callOn(m, number: linuxSysFallocate, args: args)
+		if answer == errnoWord(linuxEintr) 'broken'
+			broken = table.successor(broken)
+			Expect.equal(table.itemAt(m.memory.shared.files, at: 0).bytes, expected: 0)
+		end 'broken' else 'whole'
+			Expect.equal(answer, expected: 0)
+		end 'whole'
+	end 'seeds'
+	Expect.isTrue(broken > 0 and broken < seeds, message: "{broken} of {seeds} calls were broken off")
+end 'a fallocate that a signal waits for may be broken off, with nothing given'
+
+test 'what the model has of no file of memory is a gap'
+	var m = newRig()
+	let fd = newMemoryFile(m)
+	try expectGap(m, number: linuxSysRead, args: [fd, valueBuffer, 8] as Words, kind: GapKind.files, what: "a read by the fd")
+	try expectGap(m, number: linuxSysWrite, args: [fd, valueBuffer, 8] as Words, kind: GapKind.files, what: "a write by the fd")
+	try expectGap(m, number: linuxSysMmap, args: [0, linuxPageBytes, readWrite, linuxMapPrivate, fd, 0] as Words, kind: GapKind.files, what: "a private mapping")
+	try expectGap(m, number: linuxSysMmap, args: [0, linuxPageBytes, readWrite or linuxProtExec, linuxMapShared, fd, 0] as Words, kind: GapKind.unmodelled, what: "a mapping to execute")
+	try expectGap(m, number: linuxSysFallocate, args: [fd, 1, 0, linuxPageBytes] as Words, kind: GapKind.unmodelled, what: "a mode of fallocate")
+	let view = callOn(m, number: linuxSysMmap, args: [0, linuxPageBytes, readWrite, linuxMapShared, fd, 0] as Words)
+	try expectGap(m, number: linuxSysMadvise, args: [view, linuxPageBytes, linuxMadvDontNeed] as Words, kind: GapKind.unmodelled, what: "MADV_DONTNEED")
+	try expectGap(m, number: linuxSysMprotect, args: [view, linuxPageBytes, linuxProtExec] as Words, kind: GapKind.unmodelled, what: "a mapping made one to execute")
+end 'what the model has of no file of memory is a gap'

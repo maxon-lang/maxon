@@ -1,0 +1,122 @@
+// What the tests of the calls on pipes, sockets and files of signals share (tests/runtime/model/calls): the two fds that one call makes,
+// reads and writes, an event queue that watches one fd, and a thread that waits in a read or a write.
+// with: runtime/looks
+// with: runtime/machinemodel
+// with: runtime/modelcalls
+// with: runtime/rounds
+// with: runtime/threads
+
+// Linux alone: every call is Linux's.
+#if os(Linux)
+	// The room for the two fds that pipe2 or socketpair stores.
+	export let pairBytes = 8 as Count
+
+	let watchKey = 0x6B6579 as Count
+
+	// The record of a thread that waits in a read or a write, past that of every wait: where its bytes are, and how many it asks for.
+	let bufferOffset = 64 as Count
+
+	let countOffset = 72 as Count
+
+	let transferRecordBytes = 80 as Count
+
+	export function readerOf(pair Count) returns Count
+		return __Raw.loadWord32(pair, offset: 0)
+	end 'readerOf'
+
+	export function writerOf(pair Count) returns Count
+		return __Raw.loadWord32(pair, offset: 4)
+	end 'writerOf'
+
+	export function statusOf(fd Count) returns Count
+		return __Raw.syscall3(linuxSysFcntl, arg1: fd, arg2: linuxFcntlGetFlags, arg3: 0)
+	end 'statusOf'
+
+	export function readTo(fd Count, buffer Count, count Count) returns Count
+		return __Raw.syscall3(linuxSysRead, arg1: fd, arg2: buffer, arg3: count)
+	end 'readTo'
+
+	export function writeFrom(fd Count, buffer Count, count Count) returns Count
+		return __Raw.syscall3(linuxSysWrite, arg1: fd, arg2: buffer, arg3: count)
+	end 'writeFrom'
+
+	// readWhole reads count bytes of an fd, and is whether they came.
+	export function readWhole(fd Count, count Count) returns bool
+		let bytes = keep(count)
+		var had = 0 as Count
+		while had < count 'more'
+			let read = readTo(fd, buffer: bytes, count: __Raw.wrappingSub(count, right: had))
+			if failed(read) or read == 0 then return false
+			had = __Raw.wrappingAdd(had, right: read)
+		end 'more'
+		return true
+	end 'readWhole'
+
+	// queueOf is an event queue that watches one fd.
+	export function queueOf(fd Count, events Count) returns Count
+		let queue = __Raw.syscall1(linuxSysEpollCreate1, arg1: linuxEpollCloexec)
+		if failed(queue) then panic("an event queue was not made")
+		let event = __Raw.frameBuffer(linuxEpollEventBytes)
+		__Raw.storeWord32(event, offset: 0, value: events)
+		__Raw.storeWord(event, offset: linuxEpollEventDataOffset, value: watchKey)
+		if failed(__Raw.syscall4(linuxSysEpollCtl, arg1: queue, arg2: linuxEpollCtlAdd, arg3: fd, arg4: event)) then panic("an fd was not watched")
+		return queue
+	end 'queueOf'
+
+	// epollWait waits for one event for so many milliseconds, with no end where they are -1.
+	export function epollWait(queue Count, events Count, millis Count) returns Count
+		#if arch(arm64)
+			return __Raw.syscall6(linuxSysEpollPwait, arg1: queue, arg2: events, arg3: 1, arg4: millis, arg5: 0, arg6: linuxSignalMaskBytes)
+		#else
+			return __Raw.syscall4(linuxSysEpollWait, arg1: queue, arg2: events, arg3: 1, arg4: millis)
+		#endif
+	end 'epollWait'
+
+	// reported is the events that a queue of one watched fd reports, 0 for none.
+	export function reported(queue Count) returns Count
+		let events = __Raw.frameBuffer(linuxEpollEventBytes)
+		return __Raw.loadWord32(events, offset: 0) if epollWait(queue, events: events, millis: 0) == 1 else 0
+	end 'reported'
+
+	// takenAtOnce is whether a signal waits for the running thread, which blocks it, and takes it.
+	export function takenAtOnce(signal Count) returns bool
+		let set = __Raw.frameBuffer(linuxSignalMaskBytes)
+		let time = __Raw.frameBuffer(linuxTimespecBytes)
+		__Raw.storeWord(set, offset: 0, value: signalSetBit(signal))
+		storeTimespec(time, nanos: 0)
+		return __Raw.syscall4(linuxSysRtSigtimedwait, arg1: set, arg2: 0, arg3: time, arg4: linuxSignalMaskBytes) == signal
+	end 'takenAtOnce'
+
+	export function transferRecord(fd Count, buffer Count, count Count) returns Count
+		let record = alloc(transferRecordBytes)
+		__Raw.storeWord(record, offset: waitArgumentOffset, value: fd)
+		__Raw.storeWord(record, offset: bufferOffset, value: buffer)
+		__Raw.storeWord(record, offset: countOffset, value: count)
+		return record
+	end 'transferRecord'
+
+	function waitsToRead(context Count) returns Count
+		let record = testThreadArgument(context)
+		let fd = __Raw.loadWord(record, offset: waitArgumentOffset)
+		beginWait(context)
+		endWait(context, result: readTo(fd, buffer: __Raw.loadWord(record, offset: bufferOffset), count: __Raw.loadWord(record, offset: countOffset)))
+		return 0
+	end 'waitsToRead'
+
+	function waitsToWrite(context Count) returns Count
+		let record = testThreadArgument(context)
+		let fd = __Raw.loadWord(record, offset: waitArgumentOffset)
+		beginWait(context)
+		endWait(context, result: writeFrom(fd, buffer: __Raw.loadWord(record, offset: bufferOffset), count: __Raw.loadWord(record, offset: countOffset)))
+		return 0
+	end 'waitsToWrite'
+
+	// reading and writing are the code of a thread for startWait, whose record is transferRecord's.
+	export function reading() returns Count
+		return __Raw.codeAddress("waitsToRead")
+	end 'reading'
+
+	export function writing() returns Count
+		return __Raw.codeAddress("waitsToWrite")
+	end 'writing'
+#endif

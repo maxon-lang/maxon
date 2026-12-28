@@ -1,0 +1,262 @@
+// signalfds, as Linux v6.12's fs/signalfd.c has them, and the other calls that take or tell of signals with no delivery: rt_sigpending
+// and rt_sigtimedwait. A signalfd is a mask alone. What a read of it takes, and whether it is ready, is of the thread that asks: that
+// thread's own signals, and those of the process, among them one that was given to a thread to deliver and that the thread has not taken.
+
+// SignalFd is a signalfd: its mask, and the signals that the thread whose call looks at the files may take (OpenFiles.signalsSeen).
+type SignalFd implements FileObject
+	var mask as Count
+	var seen as Count
+
+	static function make(mask Count) returns SignalFd
+		return SignalFd{mask: mask, seen: 0}
+	end 'make'
+
+	function read(mutates self, mutates file OpenFile, mutates memory Memory, request Request) returns Transfer
+		panic("model: a read of a signalfd that takes bytes (Machine.signalsRead)")
+	end 'read'
+
+	function write(mutates self, mutates file OpenFile, mutates memory Memory, request Request) returns Transfer
+		return Transfer.refused(failure(linuxEinval))
+	end 'write'
+
+	function ready(file OpenFile) returns Count
+		return linuxEpollIn if (seen and mask) != 0 else 0
+	end 'ready'
+
+	function watchPoints(at ObjectIndex, events Count) returns Option with Points
+		return Option.some([channelPoint(at, part: ChannelPart.data)] as Points if (events and linuxEpollIn) != 0 else Points.create(0))
+	end 'watchPoints'
+
+	function expiry(files OpenFiles) returns Deadline
+		return Option.none
+	end 'expiry'
+
+	function clockReached(mutates self, now Count) returns Count
+		return 0
+	end 'clockReached'
+
+	function status(at ObjectIndex) returns Option with FileStatus
+		return Option.none
+	end 'status'
+
+	function kind() returns ObjectKind
+		return ObjectKind.signals
+	end 'kind'
+
+	function closed(mutates self, file OpenFile) returns Count
+		return 0
+	end 'closed'
+
+	function heldBytes() returns Count
+		return 0
+	end 'heldBytes'
+end 'SignalFd'
+
+extension OpenFiles
+	function signalsTaken(mutates self, at ObjectIndex) returns SignalFd
+		return try self.taken(at) as SignalFd otherwise panic("model: the object {at} is no signalfd")
+	end 'signalsTaken'
+
+	// signalsSeen has every signalfd know the signals that the thread whose call looks at the files may take.
+	function signalsSeen(mutates self, signals Count)
+		for at in signalfds.clone() 'signalfds'
+			var signalfd = self.signalsTaken(at)
+			signalfd.seen = signals
+			self.put(at, object: signalfd)
+		end 'signalfds'
+	end 'signalsSeen'
+
+	function signalsMaskOf(mutates self, at ObjectIndex) returns Count
+		let signalfd = self.signalsTaken(at)
+		let mask = signalfd.mask
+		self.put(at, object: signalfd)
+		return mask
+	end 'signalsMaskOf'
+
+	// signalsMasked gives the signalfd that an object is another mask.
+	function signalsMasked(mutates self, at ObjectIndex, mask Count)
+		var signalfd = self.signalsTaken(at)
+		signalfd.mask = mask
+		self.put(at, object: signalfd)
+	end 'signalsMasked'
+
+	// signalfdsWoke has whoever watches a signalfd look at it, whatever its mask.
+	function signalfdsWoke(mutates self)
+		for at in signalfds.clone() 'signalfds'
+			self.woke(at, events: linuxEpollIn)
+		end 'signalfds'
+	end 'signalfdsWoke'
+end 'OpenFiles'
+
+extension Machine
+	// looksAtFiles is what a call does before it asks what a file is ready for: the objects take the clock in, and the signalfds the signals
+	// of the thread that makes the call.
+	function looksAtFiles(mutates self)
+		system.files.clockReached(system.clock.elapsed)
+		self.looksAtSignals()
+	end 'looksAtFiles'
+
+	function looksAtSignals(mutates self)
+		if not system.files.signalfds.isEmpty() then system.files.signalsSeen(thread.allPending() or self.processSignals())
+	end 'looksAtSignals'
+
+	// signalQueued has who waits for a signalfd look at it, now that a signal was queued for whichever thread. The thread that sent it orders
+	// what it did before what they are told where ordered says so.
+	function signalQueued(mutates self, ordered bool)
+		if system.files.signalfds.isEmpty() then return
+		if ordered 'ordered'
+			for at in system.files.signalfds 'signalfds'
+				memory.races.adds(channelPoint(at, part: ChannelPart.data))
+			end 'signalfds'
+		end 'ordered'
+		system.files.signalfdsWoke()
+		self.waitersMoved()
+	end 'signalQueued'
+
+	// processSignals are the signals of the process that the running thread may take whatever its mask, among them those that were given to
+	// a thread that has not taken them. A thread that waits does not get one that the search says the other takes first (ModelThread.keeps),
+	// for as long as that one may.
+	function processSignals() returns Count
+		var signals = process.sharedPending
+		for index in liveInProcess(thread, slots: system.threads, current: current) 'threads'
+			let t = threadAt(thread, slots: system.threads, current: current, index: index)
+			let kept = t.keeps and not t.sigmask if thread.waits() and index != current else 0
+			signals = signals or (t.forProcess and not kept)
+		end 'threads'
+		return signals
+	end 'processSignals'
+
+	// takenAmong takes the first signal of a set that the running thread may, its own before the process's, whether it blocks it or not; none
+	// where none of them is pending.
+	function takenAmong(mutates self, set Count) returns Option with Taken
+		let sent = thread.pending and not thread.forProcess
+		match nextSignal((sent or thread.timerBits) and set) 'own'
+			some(signal) then return Option.some(self.takenSent(current, signal: signal) if (sent and pendingBit(signal)) != 0 else self.takenTimer(signal))
+			none then break
+		end 'own'
+		return match nextSignal(self.processSignals() and set) 'process'
+			some(signal) gives Option.some(self.takenFromProcess(signal))
+			none gives Option.none
+		end 'process'
+	end 'takenAmong'
+
+	// takenFromProcess takes a signal of the process, from the thread too that it was given to.
+	function takenFromProcess(mutates self, signal Count) returns Taken
+		let bit = pendingBit(signal)
+		var taken = Option.none as Option with Taken
+		if (process.sharedPending and bit) != 0 then taken = Option.some(self.takenShared(signal))
+		for index in liveInProcess(thread, slots: system.threads, current: current) 'threads'
+			if (threadAt(thread, slots: system.threads, current: current, index: index).forProcess and bit) == 0 then continue 'threads'
+			let given = self.takenSent(index, signal: signal)
+			if not taken.isSome() then taken = Option.some(given)
+		end 'threads'
+		return match consumes taken 'taken'
+			some(found) gives found
+			none gives panic("model: the process takes the signal {signal}, which is not pending for it")
+		end 'taken'
+	end 'takenFromProcess'
+
+	// signalfd4Call is signalfd4(fd, mask, mask size, flags): a signalfd, or another mask for the one that the fd is.
+	function signalfd4Call(mutates self, args Words) returns SyscallOutcome
+		let fd = argumentAt(args, at: 0) and intArgumentMask
+		let flags = argumentAt(args, at: 3) and intArgumentMask
+		if argumentAt(args, at: 2) != linuxSignalMaskBytes then return failure(linuxEinval)
+		let mask = try maskAt(memory, address: argumentAt(args, at: 1)) otherwise return failure(linuxEfault)
+		if (flags and not (linuxOpenCloseOnExec or linuxOpenNonblock)) != 0 then return failure(linuxEinval)
+		if fd != intArgumentMask then return self.signalfdMasked(fd, mask: mask, args: args)
+		let opened = self.openedNew(SignalFd.make(mask), access: linuxOpenReadWrite, flags: flags)
+		if not opened.isSome() then return failure(linuxEmfile)
+		let made = opened.unwrap()
+		system.files.signalfds.push(made.object)
+		return SyscallOutcome.returned(made.number)
+	end 'signalfd4Call'
+
+	function signalfdMasked(mutates self, fd Count, mask Count, args Words) returns SyscallOutcome
+		return match consumes self.fileNamed(fd, call: SystemCall.signalfd4, args: args) 'fd'
+			refused(outcome) gives outcome
+			file(at) gives self.signalfdMaskedAt(system.files.objectOf(at), fd: fd, mask: mask)
+		end 'fd'
+	end 'signalfdMasked'
+
+	function signalfdMaskedAt(mutates self, at ObjectIndex, fd Count, mask Count) returns SyscallOutcome
+		if system.files.object(at).kind() != ObjectKind.signals then return failure(linuxEinval)
+		system.files.signalsMasked(at, mask: mask)
+		system.files.signalfdsWoke()
+		return SyscallOutcome.returned(fd)
+	end 'signalfdMaskedAt'
+
+	// signalsRead is a read of a signalfd: a record for each signal of its mask that the thread may take, while they fit. A signal whose
+	// record cannot be written is lost.
+	function signalsRead(mutates self, fd Count, file OpenFileIndex, address Count, bytes Count) returns SyscallOutcome
+		let mask = system.files.signalsMaskOf(system.files.objectOf(file))
+		let most = bytes / linuxSiginfoBytes
+		if most == 0 then return failure(linuxEinval)
+		var moved = 0 as Count
+		for _ in 0 upto most 'records'
+			let next = self.takenAmong(mask)
+			if not next.isSome() then break 'records'
+			let taken = next.unwrap()
+			try storeSignalRecord(memory, at: ir.wrapAdd(address, b: moved), taken: taken) otherwise return SyscallOutcome.returned(moved if moved > 0 else errnoWord(linuxEfault))
+			moved = ir.wrapAdd(moved, b: linuxSiginfoBytes)
+		end 'records'
+		if moved > 0 then return SyscallOutcome.returned(moved)
+		return self.nothingYet(SystemCall.read, direction: Direction.reads, fd: fd, file: file, waits: system.files.file(file).waits(), before: 0, more: 0)
+	end 'signalsRead'
+
+	// rtSigpendingCall is rt_sigpending(set, size): the signals that wait for the calling thread to let them through.
+	function rtSigpendingCall(mutates self, args Words) returns SyscallOutcome
+		let bytes = argumentAt(args, at: 1)
+		if bytes > linuxSignalMaskBytes then return failure(linuxEinval)
+		if bytes != linuxSignalMaskBytes then return gapOf(GapKind.unmodelled, what: "rt_sigpending of a set of {bytes} bytes")
+		let waiting = (thread.allPending() or self.processSignals()) and thread.sigmask
+		try memory.storeWord(argumentAt(args, at: 0), value: waiting, width: ir.RawWidth.width64) otherwise return failure(linuxEfault)
+		return SyscallOutcome.returned(0)
+	end 'rtSigpendingCall'
+
+	// rtSigtimedwaitCall is rt_sigtimedwait(set, siginfo, timeout, size) that finds a signal of the set, or has no time to wait for one.
+	function rtSigtimedwaitCall(mutates self, args Words) returns SyscallOutcome
+		if argumentAt(args, at: 3) != linuxSignalMaskBytes then return failure(linuxEinval)
+		let set = try maskAt(memory, address: argumentAt(args, at: 0)) otherwise return failure(linuxEfault)
+		var deadline = Deadline.none
+		match consumes self.deadlineAt(argumentAt(args, at: 2)) 'timeout'
+			until(asked) then deadline = asked
+			refused(outcome) then return outcome
+		end 'timeout'
+		let found = self.takenAmong(set)
+		if not found.isSome() then return failure(linuxEagain) if hasCome(deadline, now: system.clock.elapsed) else gapOf(GapKind.unmodelled, what: "a wait of rt_sigtimedwait")
+		let taken = found.unwrap()
+		let info = argumentAt(args, at: 1)
+		if info == 0 then return SyscallOutcome.returned(taken.signal)
+		try memory.writeBytes(info, bytes: ByteArray.filled(linuxSiginfoBytes, value: 0 as Byte)) otherwise return failure(linuxEfault)
+		try storeSiginfo(memory, at: info, signal: taken.signal, cause: taken.cause) otherwise return failure(linuxEfault)
+		return SyscallOutcome.returned(taken.signal)
+	end 'rtSigtimedwaitCall'
+end 'Machine'
+
+// storeSignalRecord writes the struct signalfd_siginfo of a signal.
+function storeSignalRecord(mutates memory Memory, at Count, taken Taken) throws Fault
+	var record = ByteArray.filled(linuxSiginfoBytes, value: 0 as Byte)
+	recordInt(record, at: linuxSignalfdSignoOffset, value: taken.signal)
+	match taken.cause 'cause'
+		sent(code, by) then recordSent(record, code: code, by: by)
+		fromKernel then recordInt(record, at: linuxSignalfdCodeOffset, value: linuxSiKernel)
+		timer(id, overrun) then recordTimer(record, id: id, overrun: overrun)
+		fault then panic("model: a signalfd takes a signal that a thread's own instruction raised")
+	end 'cause'
+	try memory.writeBytes(at, bytes: record)
+end 'storeSignalRecord'
+
+function recordInt(mutates record ByteArray, at Count, value Count)
+	try record.writeWord32(at, value: (value and cIntMask) as Word32) otherwise panic("model: a record of a signal past its size")
+end 'recordInt'
+
+function recordSent(mutates record ByteArray, code Count, by Count)
+	recordInt(record, at: linuxSignalfdCodeOffset, value: code)
+	recordInt(record, at: linuxSignalfdPidOffset, value: by)
+end 'recordSent'
+
+function recordTimer(mutates record ByteArray, id Count, overrun Count)
+	recordInt(record, at: linuxSignalfdCodeOffset, value: linuxSiTimer)
+	recordInt(record, at: linuxSignalfdTimerIdOffset, value: id and timerIdMask)
+	recordInt(record, at: linuxSignalfdOverrunOffset, value: overrun and timerIdMask)
+end 'recordTimer'

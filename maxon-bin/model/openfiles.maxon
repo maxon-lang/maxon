@@ -78,6 +78,14 @@ end 'OpenFile'
 
 typealias OpenFileList = Array with OpenFile
 
+// ObjectKind is what an object is to the calls that only one kind of file has.
+enum ObjectKind
+	socket
+	memoryFile
+	signals
+	other
+end 'ObjectKind'
+
 // FileStatus is what fstat gives of an object: the device and the inode that name it, and its mode.
 type FileStatus
 	var device as Count
@@ -127,15 +135,16 @@ type Cuts
 	end 'bytesAt'
 end 'Cuts'
 
-// Request is what a read or a write asks to move: where the bytes go or come from, how many there are, and whether the call has waited, so
-// that what it asked for before the wait is moved already.
+// Request is what a read or a write asks to move: where the bytes go or come from, how many there are, the flags of a send or a receive
+// (MSG_), and whether the call has waited, so that what it asked for before the wait is moved already.
 type Request
 	var address as Count
 	var bytes as Count
+	var flags as Count
 	var waited as bool
 
-	static function make(address Count, bytes Count, waited bool = false) returns Request
-		return Request{address: address, bytes: bytes, waited: waited}
+	static function make(address Count, bytes Count, flags Count = 0, waited bool = false) returns Request
+		return Request{address: address, bytes: bytes, flags: flags, waited: waited}
 	end 'make'
 end 'Request'
 
@@ -196,6 +205,13 @@ interface FileObject
 	function unread() returns Option with Count
 	// closed is the last close of an open file of the object, and the events that it makes for those who watch its others.
 	function closed(mutates self, file OpenFile) returns Count
+	// endedShort is the events that a write makes that a signal ends short of its bytes.
+	function endedShort() returns Count
+	function kind() returns ObjectKind
+	// passes is what the last change of the object does to another one, none where it does nothing, and receives has the object take in what
+	// another one passed, and is the events that it made.
+	function passes(mutates self) returns Option with Passed
+	function receives(mutates self, consumes passed Passed) returns Count
 	// heldBytes is what the object has taken of the host since it was made.
 	function heldBytes() returns Count
 end 'FileObject'
@@ -214,6 +230,22 @@ extension FileObject
 	function unread() returns Option with Count
 		return Option.none
 	end 'unread'
+
+	function endedShort() returns Count
+		return 0
+	end 'endedShort'
+
+	function kind() returns ObjectKind
+		return ObjectKind.other
+	end 'kind'
+
+	function passes(mutates self) returns Option with Passed
+		return Option.none
+	end 'passes'
+
+	function receives(mutates self, consumes passed Passed) returns Count
+		panic("model: something is passed to an object that has no peer")
+	end 'receives'
 end 'FileObject'
 
 // AbsentObject stands in the place of an object that is out of it (OpenFiles.taken), which nothing reaches there.
@@ -266,6 +298,22 @@ type AbsentObject implements FileObject
 		panic("model: a close of an object that is out of its place")
 	end 'closed'
 
+	function endedShort() returns Count
+		panic("model: a write that ends short of an object that is out of its place")
+	end 'endedShort'
+
+	function kind() returns ObjectKind
+		panic("model: the kind of an object that is out of its place")
+	end 'kind'
+
+	function passes(mutates self) returns Option with Passed
+		panic("model: what an object that is out of its place passes")
+	end 'passes'
+
+	function receives(mutates self, consumes passed Passed) returns Count
+		panic("model: something is passed to an object that is out of its place")
+	end 'receives'
+
 	function heldBytes() returns Count
 		panic("model: the size of an object that is out of its place")
 	end 'heldBytes'
@@ -312,16 +360,17 @@ end 'PlacedObject'
 
 typealias PlacedObjects = Array with PlacedObject
 
-// OpenFiles is every open file and object of the run, what the objects hold of the host (FileObject.heldBytes), and a model time
-// that no expiry of an object comes before (nextExpiry), none where no object has one.
+// OpenFiles is every open file and object of the run, what the objects hold of the host (FileObject.heldBytes), a model time
+// that no expiry of an object comes before (nextExpiry), none where no object has one, and the signalfds among the objects.
 type OpenFiles
 	var files as OpenFileList
 	var objects as PlacedObjects
 	var held as Count
 	var nextExpiry as Deadline
+	var signalfds as ObjectIndexes
 
 	static function new() returns OpenFiles
-		return OpenFiles{files: OpenFileList.create(0), objects: PlacedObjects.create(0), held: 0, nextExpiry: Deadline.none}
+		return OpenFiles{files: OpenFileList.create(0), objects: PlacedObjects.create(0), held: 0, nextExpiry: Deadline.none, signalfds: ObjectIndexes.create(0)}
 	end 'new'
 
 	function made(mutates self, consumes object FileObject) returns ObjectIndex
@@ -356,8 +405,8 @@ type OpenFiles
 		files.get(slot).flags = flags and settableFlags
 	end 'setFlags'
 
-	// keeps gives a FIFO's open file what stands in it from its opening on: the flags that nothing changes, and writersBefore.
-	function keeps(mutates self, at OpenFileIndex, flags Count, writersBefore Count)
+	// keeps gives an open file what stands in it from its opening on: the flags that nothing changes, and writersBefore.
+	function keeps(mutates self, at OpenFileIndex, flags Count, writersBefore Count = 0)
 		let slot = at as ElementIndex
 		if slot >= files.count() then panic("model: the open file {at}, which the run has not made")
 		files.get(slot).kept = flags
@@ -429,19 +478,35 @@ type OpenFiles
 		return exchange(objects.get(place).object, value: AbsentObject.new())
 	end 'taken'
 
-	function put(mutates self, at ObjectIndex, consumes object FileObject)
+	function put(mutates self, at ObjectIndex, consumes object FileObject, events Count = 0)
 		let place = at as ElementIndex
 		if place >= objects.count() then panic("model: the object {at}, which the run has not made")
 		_ = exchange(objects.get(place).object, value: object)
-		self.changed(at, before: 0, events: 0)
+		self.changed(at, before: 0, events: events)
 	end 'put'
 
-	// changed takes in what a change of an object, which held before bytes of the host until then, came to.
+	// changed takes in what a change of an object, which held before bytes of the host until then, came to, and has it reach the object that
+	// it passes something to.
 	function changed(mutates self, at ObjectIndex, before Count, events Count)
 		held = heldSum(ir.wrapSub(held, b: before), b: self.object(at).heldBytes())
 		nextExpiry = earlier(nextExpiry.clone(), b: self.object(at).expiry(self))
 		if events != 0 then self.woke(at, events: events)
+		let place = at as ElementIndex
+		if place >= objects.count() then panic("model: the object {at}, which the run has not made")
+		match consumes objects.get(place).object.passes() 'passes'
+			some(passed) then self.passedOn(passed)
+			none then return
+		end 'passes'
 	end 'changed'
+
+	function passedOn(mutates self, consumes passed Passed)
+		let to = passed.to
+		let place = to as ElementIndex
+		if place >= objects.count() then panic("model: the object {to}, which the run has not made")
+		let before = self.object(to).heldBytes()
+		let events = objects.get(place).object.receives(passed)
+		self.changed(to, before: before, events: events)
+	end 'passedOn'
 
 	// ready is the events that an open file is ready for now.
 	function ready(at OpenFileIndex) returns Count

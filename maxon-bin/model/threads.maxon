@@ -159,7 +159,8 @@ end 'switchIn'
 // run; the visible steps it has taken, and those it had taken when its slice began (Machine.ticked); and what the kernel keeps
 // of it: its id, its process, its thread pointer (fs), its mask of blocked signals, its alternate signal stack, the signals pending for it,
 // a bit for each, signal n's at n - 1, of which those kill sent are in userSent and those the kernel sent of its own accord in
-// kernelSent, the ids of the timers whose signals wait for it, the oldest first, with the bits of those signals, the step of its
+// kernelSent, those that the process was sent in forProcess, and those of them that the thread takes before a reader of a signalfd that waits
+// in keeps (Scheduler.takesFirst), the ids of the timers whose signals wait for it, the oldest first, with the bits of those signals, the step of its
 // own at which the first of the timers of its processor time expires, and the step of its own from which pending signals are
 // delivered (Scheduler.signalDelay), the wait a signal broke off, whose call it stands at, the signal its step raised, when its
 // wait began among the run's waits (Machine.block), the place its call is made from (Races.place), its nice value, and, while the preemption signal's handler runs for an
@@ -185,6 +186,8 @@ type ModelThread
 	var pending as Count
 	var userSent as Count
 	var kernelSent as Count
+	var forProcess as Count
+	var keeps as Count
 	var timerQueue as Words
 	var timerBits as Count
 	var cpuDue as Count
@@ -210,7 +213,7 @@ type ModelThread
 	var savedMask as SavedMask
 
 	static function make(tid Count, pc Count, consumes running Running) returns ModelThread
-		return ModelThread{regs: Registers.new(), pc: pc, frames: FrameChain.none(), running: running, step: 0, inFrame: false, resume: Resume.ask, state: ThreadState.runnable, tid: tid, process: firstProcess, threadPointer: 0, sigmask: 0, altstack: AltStack.none(), pending: 0, userSent: 0, kernelSent: 0, timerQueue: Words.create(0), timerBits: 0, cpuDue: noExpiry, deliversAt: 0, broken: BrokenWait.none, raised: RaisedSignal.none, steps: 0, sliceFrom: 0, waitedSince: 0, callPlace: 0, nice: 0, askedContext: 0, codeGiven: false, stack: StackSpan.none(), held: false, going: StackGoing.none, goingAt: 0, left: 0, leftAt: 0, savedMask: SavedMask.none}
+		return ModelThread{regs: Registers.new(), pc: pc, frames: FrameChain.none(), running: running, step: 0, inFrame: false, resume: Resume.ask, state: ThreadState.runnable, tid: tid, process: firstProcess, threadPointer: 0, sigmask: 0, altstack: AltStack.none(), pending: 0, userSent: 0, kernelSent: 0, forProcess: 0, keeps: 0, timerQueue: Words.create(0), timerBits: 0, cpuDue: noExpiry, deliversAt: 0, broken: BrokenWait.none, raised: RaisedSignal.none, steps: 0, sliceFrom: 0, waitedSince: 0, callPlace: 0, nice: 0, askedContext: 0, codeGiven: false, stack: StackSpan.none(), held: false, going: StackGoing.none, goingAt: 0, left: 0, leftAt: 0, savedMask: SavedMask.none}
 	end 'make'
 
 	static function vacant() returns ModelThread
@@ -738,6 +741,8 @@ extension Machine
 	// futexCall is futex(address, operation, value, timeout) of a wait or a wake, the process's own word or not alike.
 	function futexCall(mutates self, args Words) returns SyscallOutcome
 		let operation = argumentAt(args, at: futexOperationArg) and not linuxFutexPrivateFlag
+		// The kernel knows such a word by its file, whatever address it is mapped at.
+		if operation == argumentAt(args, at: futexOperationArg) and memory.viewsWithin(argumentAt(args, at: futexAddressArg), length: futexWordBytes) then return gapOf(GapKind.unmodelled, what: "futex of a word that processes share")
 		if operation == linuxFutexWait then return self.futexWaitCall(args)
 		if operation == linuxFutexWake then return self.futexWakeCall(args)
 		return gapOf(GapKind.unmodelled, what: "futex of the operation {argumentAt(args, at: futexOperationArg)}")

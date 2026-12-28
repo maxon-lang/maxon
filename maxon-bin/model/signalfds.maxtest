@@ -1,0 +1,148 @@
+function usr1() returns Count
+	return target.linuxSignalNumber("SIGUSR1")
+end 'usr1'
+
+// askedSignals is the mask that a test's signalfd is made with, which is SIGUSR1.
+function askedSignals() returns Count
+	return pendingBit(usr1())
+end 'askedSignals'
+
+function newSignalfd(mutates m Machine, flags Count) returns Count
+	putWords(m, address: valueBuffer, words: [askedSignals()] as Words)
+	return callOn(m, number: linuxSysSignalfd4, args: [intMask, valueBuffer, linuxSignalMaskBytes, flags] as Words)
+end 'newSignalfd'
+
+// signalRig is a rig with a handler of SIGUSR1, which its running thread blocks.
+function signalRig() returns Machine
+	return blockingSignals(newRig())
+end 'signalRig'
+
+function blockingSignals(consumes rig Machine) returns Machine
+	var m = rig
+	putWords(m, address: scratch + 128, words: [0x1234, linuxSaRestorer, 0x5678, 0] as Words)
+	if callOn(m, number: linuxSysRtSigaction, args: [usr1(), scratch + 128, 0, linuxSignalMaskBytes] as Words) != 0 then panic("the action of a signal was not set")
+	m.thread.sigmask = askedSignals()
+	return m
+end 'blockingSignals'
+
+function killed(mutates m Machine) throws TestFailure
+	try expectDone(m, number: linuxSysKill, args: [firstProcessId, usr1()] as Words, expected: 0)
+end 'killed'
+
+function signalRead(mutates m Machine, fd Count) returns Count
+	return callOn(m, number: linuxSysRead, args: [fd, reportBuffer, linuxSiginfoBytes] as Words)
+end 'signalRead'
+
+// readerBeside has a thread wait at place 1 in a read of a signalfd, which blocks the signal, and one at place 2 that does not.
+function readerBeside(mutates m Machine, fd Count)
+	var reader = blockedIn(m, number: linuxSysRead, args: [fd, reportBuffer, linuxSiginfoBytes] as Words)
+	reader.sigmask = askedSignals()
+	var slots = slotsWith(reader)
+	slots.push(runner(firstProcessId + 2))
+	m.system.threads = slots
+end 'readerBeside'
+
+function isPendingAt(m Machine, index Count) returns bool
+	return table.itemAt(m.system.threads, at: index).pending != 0
+end 'isPendingAt'
+
+test 'a signal of the process that a thread was given is still the process s, and a read of a signalfd by another takes it from that one'
+	var m = signalRig()
+	let fd = newSignalfd(m, flags: linuxOpenNonblock)
+	m.system.threads = slotsOf([runner(firstProcessId + 1)] as ThreadSlots)
+	try killed(m)
+	Expect.isTrue(isPendingAt(m, index: 1), message: "the thread that does not block the signal was not given it")
+	Expect.equal(signalRead(m, fd: fd), expected: linuxSiginfoBytes)
+	Expect.isFalse(isPendingAt(m, index: 1), message: "the thread has a signal that another took")
+	Expect.equal(signalRead(m, fd: fd), expected: errnoWord(linuxEagain))
+end 'a signal of the process that a thread was given is still the process s, and a read of a signalfd by another takes it from that one'
+
+test 'a signal of the thread s own is no other thread s, neither for a read nor for a report'
+	var m = signalRig()
+	let fd = newSignalfd(m, flags: linuxOpenNonblock)
+	let queue = newQueue(m)
+	try watch(m, queue: queue, fd: fd, events: linuxEpollIn, data: 3)
+	var blocking = runner(firstProcessId + 1)
+	blocking.sigmask = askedSignals()
+	m.system.threads = slotsOf([blocking] as ThreadSlots)
+	try expectDone(m, number: linuxSysTgkill, args: [firstProcessId, firstProcessId + 1, usr1()] as Words, expected: 0)
+	try expectNone(m, queue: queue)
+	Expect.equal(signalRead(m, fd: fd), expected: errnoWord(linuxEagain))
+	try killed(m)
+	try expectOne(m, queue: queue, data: 3)
+	Expect.equal(signalRead(m, fd: fd), expected: linuxSiginfoBytes)
+	Expect.isTrue(isPendingAt(m, index: 1), message: "the signal of the other thread is gone")
+	try expectNone(m, queue: queue)
+end 'a signal of the thread s own is no other thread s, neither for a read nor for a report'
+
+test 'a signal that the process gives a thread is taken by a waiting read of another, or by the thread, as the seed says'
+	var taken = 0 as Count
+	let seeds = 32 as Count
+	for seed in 0 upto seeds 'seeds'
+		var m = blockingSignals(breakingRig("", seed: seed))
+		let fd = newSignalfd(m, flags: 0)
+		readerBeside(m, fd: fd)
+		try killed(m)
+		let isRead = table.itemAt(m.system.threads, at: 1).runnable()
+		Expect.isTrue(isRead != isPendingAt(m, index: 2), message: "the signal went to both threads, or to none")
+		if isRead then taken = table.successor(taken)
+	end 'seeds'
+	Expect.isTrue(taken > 0 and taken < seeds, message: "the read took {taken} of {seeds} signals")
+end 'a signal that the process gives a thread is taken by a waiting read of another, or by the thread, as the seed says'
+
+test 'a run in turn has the waiting read take a signal of the process first'
+	var m = signalRig()
+	let fd = newSignalfd(m, flags: 0)
+	readerBeside(m, fd: fd)
+	try killed(m)
+	try expectGoneOn(m.system.threads, answer: linuxSiginfoBytes)
+	Expect.isFalse(isPendingAt(m, index: 2))
+end 'a run in turn has the waiting read take a signal of the process first'
+
+// recordOf is the record of a signalfd for a signal with a cause, as words.
+function recordOf(consumes cause SignalCause) returns Words
+	var m = newRig()
+	try storeSignalRecord(m.memory, at: reportBuffer, taken: Taken.make(usr1(), cause: cause)) otherwise panic("a store to the scratch page faulted")
+	var words = Words.create(0)
+	for at in 0 upto linuxSiginfoBytes / bytesPerWord 'words'
+		words.push(storedWord(m, address: reportBuffer + (at as Count) * bytesPerWord))
+	end 'words'
+	return words
+end 'recordOf'
+
+test 'the record of a signal has its number, and its code with the sender, or the timer and what it overran'
+	let sent = recordOf(SignalCause.sent(linuxSiTkill, by: firstProcessId))
+	Expect.equal(table.itemAt(sent, at: 0), expected: usr1())
+	Expect.equal(table.itemAt(sent, at: 1), expected: (linuxSiTkill and intMask) or (firstProcessId shl secondIntShift))
+	let timer = recordOf(SignalCause.timer(5, overrun: 7))
+	Expect.equal(table.itemAt(timer, at: 1) and intMask, expected: linuxSiTimer)
+	Expect.equal(table.itemAt(timer, at: 3), expected: 5)
+	Expect.equal(table.itemAt(timer, at: 4), expected: 7)
+	Expect.equal(table.itemAt(recordOf(SignalCause.fromKernel), at: 1), expected: linuxSiKernel)
+end 'the record of a signal has its number, and its code with the sender, or the timer and what it overran'
+
+test 'a read of a signalfd and a report of it come after the kill that they tell of'
+	for reported in [false, true] 'ways'
+		var m = signalRig()
+		watchRaces(m.memory, mode: RaceMode.ends)
+		let fd = newSignalfd(m, flags: linuxOpenNonblock)
+		let queue = newQueue(m)
+		try watch(m, queue: queue, fd: fd, events: linuxEpollIn, data: 3)
+		write(m.memory, thread: mainThread, address: watchedWord, how: AccessClass.plain)
+		try killed(m)
+		m.memory.races.runs(worker)
+		if reported 'reported'
+			try expectOne(m, queue: queue, data: 3)
+		end 'reported' else 'read'
+			Expect.equal(signalRead(m, fd: fd), expected: linuxSiginfoBytes)
+		end 'read'
+		expectRigRaces(m, count: 0, what: "a write before the kill, told by a report: {reported}")
+	end 'ways'
+end 'a read of a signalfd and a report of it come after the kill that they tell of'
+
+test 'a wait of rt_sigtimedwait is a gap, and so is rt_sigpending of a part of a set'
+	var m = signalRig()
+	putWords(m, address: valueBuffer, words: [askedSignals()] as Words)
+	try expectGap(m, number: linuxSysRtSigtimedwait, args: [valueBuffer, 0, 0, linuxSignalMaskBytes] as Words, kind: GapKind.unmodelled, what: "a wait with no end")
+	try expectGap(m, number: linuxSysRtSigpending, args: [valueBuffer, 4] as Words, kind: GapKind.unmodelled, what: "a set of four bytes")
+end 'a wait of rt_sigtimedwait is a gap, and so is rt_sigpending of a part of a set'

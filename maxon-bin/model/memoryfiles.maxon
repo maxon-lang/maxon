@@ -1,0 +1,211 @@
+// The files of memory, as Linux v6.12's mm/memfd.c and mm/shmem.c have them: a memfd's length, its seals and its shared mappings. What it
+// holds lies in the address space that made it (sharedpages.maxon). Its contents through an fd (read, write and the positions), and its
+// private mappings, are those of any file, which the model has none of yet.
+
+// The mode of a file of memory is S_IFREG with every permission, or with none to execute; the device and inode name it.
+let readWritePermissions = 0x1b6 as Count
+
+let memoryDevice = 1 as Count
+
+let firstMemoryInode = 1000 as Count
+
+// mostMemoryName is the longest name of a file of memory.
+let mostMemoryName = 249 as Count
+
+// mostFileBytes is the longest a file may be, an off_t.
+let mostFileBytes = 0x7fffffffffffffff as Count
+
+let knownMemoryFlags = linuxMfdCloexec or linuxMfdAllowSealing or linuxMfdNoexecSeal or linuxMfdExec
+
+let knownSeals = linuxSealSeal or linuxSealShrink or linuxSealGrow
+
+let knownSharedFlags = linuxMapShared or linuxMapFixed or linuxMapNoReserve
+
+// MemoryFile is a file of memory: its seals and its mode.
+type MemoryFile implements FileObject
+	var seals as Count
+	var mode as Count
+
+	static function make(seals Count, mode Count) returns MemoryFile
+		return MemoryFile{seals: seals, mode: mode}
+	end 'make'
+
+	function read(mutates self, mutates file OpenFile, mutates memory Memory, request Request) returns Transfer
+		return Transfer.refused(gapOf(GapKind.files, what: "a read of a file of memory by its fd"))
+	end 'read'
+
+	function write(mutates self, mutates file OpenFile, mutates memory Memory, request Request) returns Transfer
+		return Transfer.refused(gapOf(GapKind.files, what: "a write of a file of memory by its fd"))
+	end 'write'
+
+	function ready(file OpenFile) returns Count
+		return 0
+	end 'ready'
+
+	function watchPoints(at ObjectIndex, events Count) returns Option with Points
+		return Option.none
+	end 'watchPoints'
+
+	function expiry(files OpenFiles) returns Deadline
+		return Option.none
+	end 'expiry'
+
+	function clockReached(mutates self, now Count) returns Count
+		return 0
+	end 'clockReached'
+
+	function status(at ObjectIndex) returns Option with FileStatus
+		return Option.some(FileStatus.make(memoryDevice, inode: ir.wrapAdd(firstMemoryInode, b: at as Count), mode: linuxModeRegular or mode))
+	end 'status'
+
+	function kind() returns ObjectKind
+		return ObjectKind.memoryFile
+	end 'kind'
+
+	function closed(mutates self, file OpenFile) returns Count
+		return 0
+	end 'closed'
+
+	function heldBytes() returns Count
+		return 0
+	end 'heldBytes'
+end 'MemoryFile'
+
+extension OpenFiles
+	// sealsWith gives the file of memory that an object is more seals, and is all that it has.
+	function sealsWith(mutates self, at ObjectIndex, seals Count) returns Count
+		var file = try self.taken(at) as MemoryFile otherwise panic("model: the object {at} is no file of memory")
+		file.seals = file.seals or seals
+		let all = file.seals
+		self.put(at, object: file)
+		return all
+	end 'sealsWith'
+
+	function sealsOf(mutates self, at ObjectIndex) returns Count
+		return self.sealsWith(at, seals: 0)
+	end 'sealsOf'
+end 'OpenFiles'
+
+extension Machine
+	// memfdCreateCall is memfd_create(name, flags): a file of memory of no bytes. One that can never be executed can be sealed too.
+	function memfdCreateCall(mutates self, args Words) returns SyscallOutcome
+		let flags = argumentAt(args, at: 1) and intArgumentMask
+		if (flags and linuxMfdHugePages) != 0 then return gapOf(GapKind.unmodelled, what: "memfd_create with the flags {flags:x}, of huge pages")
+		if (flags and not knownMemoryFlags) != 0 then return failure(linuxEinval)
+		let unexecuted = (flags and linuxMfdNoexecSeal) != 0
+		if unexecuted and (flags and linuxMfdExec) != 0 then return failure(linuxEinval)
+		var length = 0 as Count
+		match consumes pathAt(memory, address: argumentAt(args, at: 0)) 'name'
+			refused(outcome) then return outcome
+			path(name) then length = name.byteLength()
+		end 'name'
+		if length > mostMemoryName then return failure(linuxEinval)
+		var seals = 0 if (flags and linuxMfdAllowSealing) != 0 else linuxSealSeal
+		if unexecuted then seals = linuxSealExec
+		let file = MemoryFile.make(seals, mode: readWritePermissions if unexecuted else everyPermission)
+		let opened = self.openedNew(file, access: linuxOpenReadWrite, flags: linuxOpenCloseOnExec if (flags and linuxMfdCloexec) != 0 else 0, kept: linuxOpenLargeFile)
+		if not opened.isSome() then return failure(linuxEmfile)
+		let made = opened.unwrap()
+		memory.fileMade(made.object)
+		return SyscallOutcome.returned(made.number)
+	end 'memfdCreateCall'
+
+	// memoryFileNamed is fileNamed of a call that the model answers of a file of memory alone, of those that this address space made.
+	function memoryFileNamed(mutates self, fd Count, call SystemCall, args Words) returns Opened
+		return match consumes self.fileNamed(fd, call: call, args: args) 'fd'
+			refused(outcome) gives Opened.refused(outcome)
+			file(at) gives self.memoryFileAt(at, fd: fd, call: call)
+		end 'fd'
+	end 'memoryFileNamed'
+
+	function memoryFileAt(at OpenFileIndex, fd Count, call SystemCall) returns Opened
+		let object = system.files.objectOf(at)
+		if system.files.object(object).kind() != ObjectKind.memoryFile then return Opened.refused(gapOf(GapKind.files, what: "{callName(call.rawValue)} of the fd {fd}, which is no file of memory"))
+		if not memory.hasFile(object) then return Opened.refused(gapOf(GapKind.processes, what: "{callName(call.rawValue)} of a file of memory that another address space made"))
+		return Opened.file(at)
+	end 'memoryFileAt'
+
+	// ftruncateCall is ftruncate(fd, length).
+	function ftruncateCall(mutates self, args Words) returns SyscallOutcome
+		let length = argumentAt(args, at: 1)
+		if length > mostFileBytes then return failure(linuxEinval)
+		return match consumes self.memoryFileNamed(argumentAt(args, at: 0), call: SystemCall.ftruncate, args: args) 'fd'
+			refused(outcome) gives outcome
+			file(at) gives self.truncated(system.files.objectOf(at), length: length)
+		end 'fd'
+	end 'ftruncateCall'
+
+	function truncated(mutates self, object ObjectIndex, length Count) returns SyscallOutcome
+		let before = memory.fileBytes(object)
+		if length > before and self.passesFileLimit(length) then return self.tooLong()
+		let seals = system.files.sealsOf(object)
+		if length < before and (seals and linuxSealShrink) != 0 or length > before and (seals and linuxSealGrow) != 0 then return failure(linuxEperm)
+		memory.fileSized(object, bytes: length)
+		return SyscallOutcome.returned(0)
+	end 'truncated'
+
+	// passesFileLimit is whether a file that grows to a length passes RLIMIT_FSIZE.
+	function passesFileLimit(length Count) returns bool
+		let most = table.itemAt(process.limits, at: limitsOfFileSize)
+		return most != linuxRlimitInfinity and length > most
+	end 'passesFileLimit'
+
+	function tooLong() returns SyscallOutcome
+		return SyscallOutcome.signals(target.linuxSignalNumber("SIGXFSZ"), value: errnoWord(linuxEfbig))
+	end 'tooLong'
+
+	// fallocateCall is fallocate(fd, mode, offset, length) that gives a range its storage, and the file the length of it.
+	function fallocateCall(mutates self, args Words) returns SyscallOutcome
+		return match consumes self.memoryFileNamed(argumentAt(args, at: 0), call: SystemCall.fallocate, args: args) 'fd'
+			refused(outcome) gives outcome
+			file(at) gives self.allocated(system.files.objectOf(at), args: args)
+		end 'fd'
+	end 'fallocateCall'
+
+	function allocated(mutates self, object ObjectIndex, args Words) returns SyscallOutcome
+		let mode = argumentAt(args, at: 1) and intArgumentMask
+		let offset = argumentAt(args, at: 2)
+		let length = argumentAt(args, at: 3)
+		if offset > mostFileBytes or length > mostFileBytes or length == 0 then return failure(linuxEinval)
+		if mode != linuxFallocAllocateRange then return gapOf(GapKind.unmodelled, what: "fallocate with the mode {mode:x}")
+		let past = ir.wrapAdd(offset, b: length)
+		if past > mostFileBytes then return failure(linuxEfbig)
+		let grows = past > memory.fileBytes(object)
+		if grows and self.passesFileLimit(past) then return self.tooLong()
+		if grows and (system.files.sealsOf(object) and linuxSealGrow) != 0 then return failure(linuxEperm)
+		// A signal that waits breaks the call off, which takes back what it gave.
+		if thread.signalPending(process.sharedPending) and system.scheduler.cutAt(1).isSome() then return failure(linuxEintr)
+		if grows then memory.fileSized(object, bytes: past)
+		return SyscallOutcome.returned(0)
+	end 'allocated'
+
+	// sealed is fcntl's F_ADD_SEALS and F_GET_SEALS.
+	function sealed(mutates self, file OpenFileIndex, command Count, argument Count) returns SyscallOutcome
+		let object = system.files.objectOf(file)
+		if system.files.object(object).kind() != ObjectKind.memoryFile then return failure(linuxEinval)
+		let had = system.files.sealsOf(object)
+		if command == linuxFcntlGetSeals then return SyscallOutcome.returned(had)
+		if (argument and not knownSeals) != 0 then return gapOf(GapKind.unmodelled, what: "fcntl of the seals {argument:x}")
+		if (had and linuxSealSeal) != 0 then return failure(linuxEperm)
+		_ = system.files.sealsWith(object, seals: argument)
+		return SyscallOutcome.returned(0)
+	end 'sealed'
+
+	// fileMapped is mmap of a file of memory whose writes every mapping of it sees.
+	function fileMapped(mutates self, args Words) returns SyscallOutcome
+		let offset = argumentAt(args, at: mapOffsetArg)
+		if not pageAligned(offset) then return failure(linuxEinval)
+		return match consumes self.memoryFileNamed(argumentAt(args, at: mapFdArg) and intArgumentMask, call: SystemCall.mmap, args: args) 'fd'
+			refused(outcome) gives outcome
+			file(at) gives self.viewMapped(system.files.objectOf(at), first: pageOf(offset), args: args)
+		end 'fd'
+	end 'fileMapped'
+
+	function viewMapped(mutates self, object ObjectIndex, first Count, args Words) returns SyscallOutcome
+		let flags = argumentAt(args, at: mapFlagsArg)
+		if (flags and linuxMapShared) == 0 then return gapOf(GapKind.files, what: "mmap of a file with the flags {flags:x}, whose writes the file does not get")
+		if (flags and not knownSharedFlags) != 0 then return gapOf(GapKind.unmodelled, what: "mmap of a file with the flags {flags:x}")
+		if (argumentAt(args, at: mapProtectionArg) and linuxProtExec) != 0 then return gapOf(GapKind.unmodelled, what: "mmap of a file of memory to execute it")
+		return self.mapped(args, backing: Backing.file(object, first: first))
+	end 'viewMapped'
+end 'Machine'

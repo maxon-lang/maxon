@@ -11,6 +11,49 @@
 
 	export let wakeEndsBytes = 16 as Count
 
+	// A side as sideOf makes one: the section at the side's address, its word and the other's, where it reads the number of a message and where it
+	// writes one, the ends of its wakes, and two words that are the test's own.
+	export let sideView = 0 as Count
+
+	export let sideOwn = 8 as Count
+
+	let sideOther = 16 as Count
+
+	export let sideReads = 24 as Count
+
+	export let sideWrites = 32 as Count
+
+	export let sideEnds = 40 as Count
+
+	export let sideFirst = 56 as Count
+
+	export let sideSecond = 64 as Count
+
+	let sideBytes = 72 as Count
+
+	// sideOf is the program or its worker at a view of a section, which the caller frees, with no ends and its own words 0.
+	export function sideOf(view Count, isProgram bool) returns Count
+		let side = allocUncounted(sideBytes)
+		fillWords(side, bytes: sideBytes, word: 0)
+		__Raw.storeWord(side, offset: sideView, value: view)
+		__Raw.storeWord(side, offset: sideOwn, value: foreignProgramSleepOffset if isProgram else foreignWorkerSleepOffset)
+		__Raw.storeWord(side, offset: sideOther, value: foreignWorkerSleepOffset if isProgram else foreignProgramSleepOffset)
+		__Raw.storeWord(side, offset: sideReads, value: foreignReplyNumberOffset if isProgram else foreignNumberOffset)
+		__Raw.storeWord(side, offset: sideWrites, value: foreignNumberOffset if isProgram else foreignReplyNumberOffset)
+		return side
+	end 'sideOf'
+
+	// sideTakesWake waits for a wake of a side and says that it is taken.
+	export function sideTakesWake(side Count)
+		wakeAwaited(fieldAt(side, offset: sideEnds))
+		foreignWakeTaken(wordAt(side, offset: sideView), sleeper: wordAt(side, offset: sideOwn))
+	end 'sideTakesWake'
+
+	// sideWakesOther wakes the other side for the message of a number, which this one has written, where that is owed.
+	export function sideWakesOther(side Count, number Count)
+		if foreignWakeOwed(wordAt(side, offset: sideView), sleeper: wordAt(side, offset: sideOther), number: number) then wakeSent(fieldAt(side, offset: sideEnds))
+	end 'sideWakesOther'
+
 	// servedBy is a worker's record of itself that has taken the request of a number and answers the program of a section by requestReplied, which
 	// the caller frees.
 	export function servedBy(view Count, taken Count, wakes Count) returns Count

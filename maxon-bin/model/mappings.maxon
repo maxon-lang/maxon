@@ -1,42 +1,82 @@
 // The calls of the kernel that change the address space: mmap, munmap, mprotect and madvise, each as the kernel answers it for
-// anonymous private memory and refusing with the errno it gives.
+// anonymous private memory and for the shared mappings of a file of memory (memoryfiles.maxon), refusing with the errno it gives.
+
+// The arguments of mmap, by their places.
+let mapProtectionArg = 2 as Count
+
+let mapFlagsArg = 3 as Count
+
+let mapFdArg = 4 as Count
+
+let mapOffsetArg = 5 as Count
 
 // The flags of an mmap that the model knows: a flag outside them is a gap, since it names a kind of mapping the model has none of.
 let knownMapFlags = linuxMapPrivate or linuxMapAnonymous or linuxMapFixed or linuxMapNoReserve
 
 let knownProtections = linuxProtRead or linuxProtWrite or linuxProtExec
 
+// MapPlace is where a mapping of a number of bytes, whole pages, goes, or what the call answers where it can go nowhere.
+union MapPlace
+	at(address Count, bytes Count)
+	refused(outcome SyscallOutcome)
+end 'MapPlace'
+
+// Backing is what a mapping holds: memory of its own, or a file's from a page of it on.
+union Backing
+	anonymous
+	file(object ObjectIndex, first Count)
+end 'Backing'
+
 extension Machine
-	// mmapCall is mmap(address, length, protection, flags, fd, offset) of anonymous private memory: at the address where the
-	// flags say it is fixed, and else at the address given where nothing is mapped there, and else where the space has room. A map
-	// that takes the address space past RLIMIT_AS fails as Linux's may_expand_vm refuses it, a fixed one counting only the pages it
-	// adds.
+	// mmapCall is mmap(address, length, protection, flags, fd, offset) of anonymous private memory, or of a file of memory.
 	function mmapCall(mutates self, args Words) returns SyscallOutcome
-		let address = argumentAt(args, at: 0)
-		let length = argumentAt(args, at: 1)
-		let protection = argumentAt(args, at: 2)
-		let flags = argumentAt(args, at: 3)
-		if (flags and linuxMapAnonymous) == 0 then return gapOf(GapKind.files, what: "mmap of a file")
+		let flags = argumentAt(args, at: mapFlagsArg)
+		if (flags and linuxMapAnonymous) == 0 then return self.fileMapped(args)
 		if (flags and not knownMapFlags) != 0 then return gapOf(GapKind.unmodelled, what: "mmap with the flags {flags}")
 		if (flags and linuxMapPrivate) == 0 then return gapOf(GapKind.unmodelled, what: "mmap of shared memory")
-		if length == 0 then return failure(linuxEinval)
+		return self.mapped(args, backing: Backing.anonymous)
+	end 'mmapCall'
+
+	// mapped is the mapping that a call asks for, whose flags are known.
+	function mapped(mutates self, args Words, consumes backing Backing) returns SyscallOutcome
+		return match consumes self.mapPlace(args) 'place'
+			refused(outcome) gives outcome
+			at(address, bytes) gives self.mappedAt(address, bytes: bytes, protection: argumentAt(args, at: mapProtectionArg), backing: backing)
+		end 'place'
+	end 'mapped'
+
+	function mappedAt(mutates self, address Count, bytes Count, protection Count, consumes backing Backing) returns SyscallOutcome
+		// Linux takes a protection bit that it does not know, and keeps nothing of it (calc_vm_prot_bits).
+		let kept = protection and knownProtections
+		match consumes backing 'backing'
+			anonymous then memory.map(address, length: bytes, protection: kept)
+			file(object, first) then memory.mapView(address, length: bytes, protection: kept, file: object, first: first)
+		end 'backing'
+		return SyscallOutcome.returned(address)
+	end 'mappedAt'
+
+	// mapPlace is where a mapping goes: to the address where the flags say it is fixed, and else to the address given where nothing is mapped
+	// there, and else where the space has room. A map that takes the address space past RLIMIT_AS fails as Linux's may_expand_vm refuses it, a
+	// fixed one counting only the pages it adds.
+	function mapPlace(args Words) returns MapPlace
+		let address = argumentAt(args, at: 0)
+		let length = argumentAt(args, at: 1)
+		if length == 0 then return MapPlace.refused(failure(linuxEinval))
 		let rounded = pagesRoundedUp(length)
-		if not rounded.isSome() then return failure(linuxEnomem)
+		if not rounded.isSome() then return MapPlace.refused(failure(linuxEnomem))
 		let bytes = rounded.unwrap()
-		let fixed = (flags and linuxMapFixed) != 0
-		if fixed and not pageAligned(address) then return failure(linuxEinval)
-		if fixed and (address > userSpaceEnd or bytes > userSpaceEnd - address) then return failure(linuxEnomem)
-		if memory.mappedBytesAfter(address, length: bytes, fixed: fixed) > table.itemAt(process.limits, at: limitsOfAddressSpace) then return failure(linuxEnomem)
+		let fixed = (argumentAt(args, at: mapFlagsArg) and linuxMapFixed) != 0
+		if fixed and not pageAligned(address) then return MapPlace.refused(failure(linuxEinval))
+		if fixed and (address > userSpaceEnd or bytes > userSpaceEnd - address) then return MapPlace.refused(failure(linuxEnomem))
+		if memory.mappedBytesAfter(address, length: bytes, fixed: fixed) > table.itemAt(process.limits, at: limitsOfAddressSpace) then return MapPlace.refused(failure(linuxEnomem))
 		var placed = address
 		if not fixed and not (pageAligned(address) and address >= mmapFloor and address <= userSpaceEnd and bytes <= userSpaceEnd - address and memory.isFree(address, length: bytes)) 'search'
 			let found = memory.findFree(bytes)
-			if not found.isSome() then return failure(linuxEnomem)
+			if not found.isSome() then return MapPlace.refused(failure(linuxEnomem))
 			placed = found.unwrap()
 		end 'search'
-		// Linux takes a protection bit that it does not know, and keeps nothing of it (calc_vm_prot_bits).
-		memory.map(placed, length: bytes, protection: protection and knownProtections)
-		return SyscallOutcome.returned(placed)
-	end 'mmapCall'
+		return MapPlace.at(placed, bytes: bytes)
+	end 'mapPlace'
 
 	// munmapCall is munmap(address, length): the pages of the range are gone, whether or not they were mapped.
 	function munmapCall(mutates self, args Words) returns SyscallOutcome
@@ -69,6 +109,7 @@ extension Machine
 		if grows == linuxProtGrowsDown then return failure(linuxEnomem if memory.mappedBytesIn(address, length: bytes) == 0 else linuxEinval)
 		if grows == linuxProtGrowsUp then return failure(linuxEinval if memory.isMapped(address, length: linuxPageBytes) else linuxEnomem)
 		if not memory.isMapped(address, length: bytes) then return failure(linuxEnomem)
+		if (protection and linuxProtExec) != 0 and memory.viewsWithin(address, length: bytes) then return gapOf(GapKind.unmodelled, what: "mprotect of a file of memory to execute it")
 		memory.protect(address, length: bytes, protection: protection and knownProtections)
 		return SyscallOutcome.returned(0)
 	end 'mprotectCall'
@@ -86,6 +127,7 @@ extension Machine
 		if not dontNeed and not keptAdvice(advice) then return gapOf(GapKind.unmodelled, what: "madvise with the advice {advice}")
 		if bytes == 0 then return SyscallOutcome.returned(0)
 		if address > userSpaceEnd or bytes > userSpaceEnd - address or not memory.isMapped(address, length: bytes) then return failure(linuxEnomem)
+		if dontNeed and memory.viewsWithin(address, length: bytes) then return gapOf(GapKind.unmodelled, what: "madvise with MADV_DONTNEED of a file of memory")
 		if dontNeed then memory.discard(address, length: bytes)
 		return SyscallOutcome.returned(0)
 	end 'madviseCall'

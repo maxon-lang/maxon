@@ -287,6 +287,7 @@ extension Machine
 		for point in system.files.object(object).closePoints(object, file: system.files.file(file)) 'points'
 			memory.races.adds(point)
 		end 'points'
+		if system.files.object(object).kind() == ObjectKind.memoryFile then memory.fileClosed(object)
 		return true
 	end 'letsGo'
 
@@ -320,14 +321,14 @@ extension Machine
 		let args = argsOf(waiter)
 		let number = waiter.regs.word(syscallNumber())
 		let acting = memory.races.actsAs(index, from: waiter.callPlace)
-		let outcome = self.outcomeAs(waiter, number: number, args: args)
+		let outcome = self.outcomeAs(waiter, index: index, number: number, args: args)
 		memory.races.actsAgain(acting)
 		var moved = true
-		var isUnread = false
+		var sent = Option.none as Option with Count
 		var held = NumberedFiles.create(0)
 		match consumes outcome 'outcome'
 			returned(value) then held = waiter.woken(value)
-			unread(value) then (held, isUnread) = (waiter.woken(value), true)
+			signals(signal, value) then (held, sent) = (waiter.woken(value), Option.some(signal))
 			blocked(wait) then moved = waiter.waitsOn(wait)
 			exited or
 			threadEnded or
@@ -337,17 +338,20 @@ extension Machine
 		end 'outcome'
 		self.putThread(index, given: waiter)
 		_ = self.letGoOf(held, by: index)
-		if isUnread then _ = self.unreadWritten(index)
+		if sent.isSome() then _ = self.sentOwn(index, signal: sent.unwrap())
 		self.entersProcess(running)
 		return moved
 	end 'retried'
 
-	// outcomeAs is how a system call of the thread acting ends, which stands as the machine's thread while its call's function runs:
-	// no switch is made to it.
-	function outcomeAs(mutates self, mutates acting ModelThread, number Count, args Words) returns SyscallOutcome
-		let running = exchange(thread, value: exchange(acting, value: ModelThread.vacant()))
+	// outcomeAs is how a system call of the thread acting ends, which was taken from the place index and stands as the machine's thread
+	// while its call's function runs: no switch is made to it.
+	function outcomeAs(mutates self, mutates acting ModelThread, index ThreadIndex, number Count, args Words) returns SyscallOutcome
+		let running = current
+		table.setItemAt(system.threads, at: running as Count, value: exchange(thread, value: exchange(acting, value: ModelThread.vacant())))
+		current = index
 		let outcome = self.outcomeOfCall(number, args: args)
-		acting = exchange(thread, value: running)
+		current = running
+		acting = exchange(thread, value: exchange(try system.threads.get(running as ElementIndex) otherwise panic("model: thread {running}, which the run has not made"), value: ModelThread.vacant()))
 		return outcome
 	end 'outcomeAs'
 
@@ -362,10 +366,10 @@ extension Machine
 		end 'midway'
 	end 'endedMidway'
 
-	// partEnded is the count of a write that ends short of its bytes, of which it tells whoever watches the pipe.
+	// partEnded is the count of a write that ends short of its bytes.
 	function partEnded(mutates self, wait Wait, moved Count) returns Option with Count
 		for held in wait.on.files() 'files'
-			system.files.woke(system.files.objectOf(held.file), events: linuxEpollIn)
+			self.endsShort(held.file)
 		end 'files'
 		self.waitersMoved()
 		return Option.some(moved)

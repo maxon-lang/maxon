@@ -12,6 +12,8 @@
 // still see of the word: its value, and in the race oracle its clock, as the last store that has gone out left them. All of them see that
 // one value, which is x64's one order of all stores.
 //
+// A word is known by its place in the arena, which is one whatever address a view of a file has it at.
+//
 // A reader from outside, a debugger or a profiler that holds a thread, empties no buffer, though the stop that it makes does natively: a
 // hold changes neither the steps of a run nor its draws. It reads memory as it is with every buffer empty.
 
@@ -25,18 +27,32 @@ let shortestAge = 256 as LogBound
 
 let longestAge = 65536 as LogBound
 
-// HeldStore is a release store that has not gone out: its thread, its word and value, what it hands over once it does, and the step by
-// which it does.
+// SpanOf is what a span names the words of held stores by: the address that each store was made at, or the word's place in the arena.
+enum SpanOf
+	address
+	place
+end 'SpanOf'
+
+// HeldStore is a release store that has not gone out: its thread, the address that it was made at, its word's place (at) and value, what it
+// hands over once it does go out, and the step by which it does.
 type HeldStore
 	var thread as Count
 	var address as Count
+	var at as Count
 	var value as Count
 	var hands as table.Known
 	var due as Count
 
-	static function make(thread Count, address Count, value Count, consumes hands table.Known, due Count) returns HeldStore
-		return HeldStore{thread: thread, address: address, value: value, hands: hands, due: due}
+	static function make(thread Count, address Count, at Count, value Count, consumes hands table.Known, due Count) returns HeldStore
+		return HeldStore{thread: thread, address: address, at: at, value: value, hands: hands, due: due}
 	end 'make'
+
+	function word(by SpanOf) returns Count
+		return match by 'by'
+			address gives address
+			place gives at
+		end 'by'
+	end 'word'
 end 'HeldStore'
 
 typealias HeldStores = Array with HeldStore
@@ -44,12 +60,12 @@ typealias HeldStores = Array with HeldStore
 // HeldWord is a word that a store is held to: the value that the threads with none of their own see, and whether several threads have held
 // one to it at a time.
 type HeldWord
-	var address as Count
+	var at as Count
 	var seen as Count
 	var contended as bool
 
-	static function make(address Count, seen Count) returns HeldWord
-		return HeldWord{address: address, seen: seen, contended: false}
+	static function make(at Count, seen Count) returns HeldWord
+		return HeldWord{at: at, seen: seen, contended: false}
 	end 'make'
 end 'HeldWord'
 
@@ -99,29 +115,30 @@ type StoreBuffers
 		return ", release stores held for up to {longest} steps, 1 in {outRate} let out by a load of their word"
 	end 'note'
 
-	function wordOf(address Count) returns Option with Count
+	// wordOf is where the held word at a place of the arena is among the held ones.
+	function wordOf(place Count) returns Option with Count
 		for at in 0 upto words.count() 'words'
-			if table.itemAt(words, at: at).address == address then return Option.some(at)
+			if table.itemAt(words, at: at).at == place then return Option.some(at)
 		end 'words'
 		return Option.none
 	end 'wordOf'
 
 	// ownOf is the value of the last store that a thread holds to a word.
-	function ownOf(thread Count, address Count) returns Option with Count
+	function ownOf(thread Count, place Count) returns Option with Count
 		var found = Option.none as Option with Count
 		for store in held 'stores'
-			if store.thread == thread and store.address == address then found = Option.some(store.value)
+			if store.thread == thread and store.at == place then found = Option.some(store.value)
 		end 'stores'
 		return found
 	end 'ownOf'
 
 	// firstsOf are the places of the first store that each thread holds to a word.
-	function firstsOf(address Count) returns Counts
+	function firstsOf(place Count) returns Counts
 		var firsts = Counts.create(0)
 		var holders = Counts.create(0)
 		for at in 0 upto held.count() 'stores'
 			let holder = table.itemAt(held, at: at).thread
-			if table.itemAt(held, at: at).address != address or holders.contains(holder) then continue 'stores'
+			if table.itemAt(held, at: at).at != place or holders.contains(holder) then continue 'stores'
 			holders.push(holder)
 			firsts.push(at)
 		end 'stores'
@@ -187,16 +204,30 @@ extension Memory
 	end 'drains'
 
 	// drainsWithin has the stores to the words of a span go out, whoever holds them, each after those before it.
-	function drainsWithin(mutates self, address Count, length Count)
+	function drainsWithin(mutates self, start Count, length Count, by SpanOf = SpanOf.address)
 		var at = stores.held.count()
 		while at > 0 'stores'
 			at = at - 1
-			let word = table.itemAt(stores.held, at: at).address
-			if ir.wrapSub(word, b: address) >= length and ir.wrapSub(address, b: word) >= bytesPerWord then continue 'stores'
+			let word = table.itemAt(stores.held, at: at).word(by)
+			if ir.wrapSub(word, b: start) >= length and ir.wrapSub(start, b: word) >= bytesPerWord then continue 'stores'
 			self.letOut(at)
 			at = stores.held.count()
 		end 'stores'
 	end 'drainsWithin'
+
+	// drainsPart has the stores to the words that an access of count bytes, no whole word, reaches go out.
+	function drainsPart(mutates self, address Count, count Count, access Access) throws Fault
+		if stores.held.isEmpty() then return
+		var at = address
+		var left = count
+		while left > 0 'pages'
+			let taken = smaller(left, b: bytesToPageEnd(at))
+			let place = try self.byteIndex(at, access: access)
+			self.drainsWithin(place, length: taken, by: SpanOf.place)
+			at = ir.wrapAdd(at, b: taken)
+			left = ir.wrapSub(left, b: taken)
+		end 'pages'
+	end 'drainsPart'
 
 	// endRaces ends the race oracle for good. Nothing is held from there on, since only a run that is held to have no race is one of x64's
 	// with its plain stores seen at once.
@@ -226,10 +257,9 @@ extension Memory
 
 	function goesOut(mutates self, place Count)
 		let store = try stores.held.remove(place) otherwise panic("model: a held store past the list")
-		let at = stores.wordOf(store.address).unwrap()
-		let index = self.heldIndex(store.address)
-		races.handsOver(index, clock: store.hands)
-		let firsts = stores.firstsOf(store.address)
+		let at = stores.wordOf(store.at).unwrap()
+		races.handsOver(store.at, clock: store.hands)
+		let firsts = stores.firstsOf(store.at)
 		if firsts.isEmpty() 'last'
 			_ = try stores.words.remove(at) otherwise panic("model: a held word past the list")
 			return
@@ -240,22 +270,17 @@ extension Memory
 			// The one that went out may be the last made, which memory holds, and those of the other threads go over it.
 			var newest = store.value
 			for other in stores.held 'stores'
-				if other.address == store.address then newest = other.value
+				if other.at == store.at then newest = other.value
 			end 'stores'
-			self.setHeldWord(store.address, value: newest)
+			self.setHeldWord(store.at, value: newest)
 			word.contended = firsts.count() > 1
 		end 'contended'
 		table.setItemAt(stores.words, at: at, value: word)
 	end 'goesOut'
 
-	// heldIndex is where a word that a store is held to is in the arena. Its page can be written: a call that takes the page, or its
+	// setHeldWord writes a word that a store is held to, at its place. The place is the word's still: a call that takes its page, or the
 	// protection, has the store go out first (drainsWithin).
-	function heldIndex(mutates self, address Count) returns Count
-		return try self.byteIndex(address, access: Access.write) otherwise panic("model: a held store to memory that is gone")
-	end 'heldIndex'
-
-	function setHeldWord(mutates self, address Count, value Count)
-		let at = self.heldIndex(address)
+	function setHeldWord(mutates self, at Count, value Count)
 		try arena.writeWord64(at, value: value as Word64) otherwise panic("model: a word past the arena")
 	end 'setHeldWord'
 
@@ -265,7 +290,7 @@ extension Memory
 		if not inOneWord(address, count: count) or count != bytesPerWord 'part'
 			// Only whole words are held: it goes out at once, after what comes before it.
 			self.drains(races.thread)
-			self.drainsWithin(address, length: count)
+			try self.drainsPart(address, count: count, access: Access.write)
 			return false
 		end 'part'
 		if how == AccessClass.release and races.severalThreads() 'held'
@@ -273,7 +298,9 @@ extension Memory
 			return true
 		end 'held'
 		self.drains(races.thread)
-		let found = stores.wordOf(address)
+		if stores.words.isEmpty() then return false
+		let place = try self.byteIndex(address, access: Access.write)
+		let found = stores.wordOf(place)
 		if not found.isSome() then return false
 		let at = found.unwrap()
 		// What others hold goes over it as it goes out, and in memory has gone over it already.
@@ -293,25 +320,25 @@ extension Memory
 		// is the oldest.
 		if mine.isEmpty() and stores.holders() >= stores.processors as Count then self.drains(table.itemAt(stores.held, at: 0).thread)
 		if mine.count() >= mostHeld then self.letOut(table.itemAt(mine, at: 0))
-		let index = self.heldIndex(address)
+		let index = try self.byteIndex(address, access: Access.write)
 		let handed = races.handedAt(index)
 		try self.touch(address, count: bytesPerWord, access: Access.write, how: AccessClass.release)
 		let hands = races.handedAt(index)
 		races.handsOver(index, clock: handed)
-		match stores.wordOf(address) 'word'
+		match stores.wordOf(index) 'word'
 			some(at) then self.contends(at, thread: thread)
-			none then stores.words.push(HeldWord.make(address, seen: (try arena.readWord64(index) otherwise panic("model: a word past the arena")) as Count))
+			none then stores.words.push(HeldWord.make(index, seen: (try arena.readWord64(index) otherwise panic("model: a word past the arena")) as Count))
 		end 'word'
-		self.setHeldWord(address, value: value)
+		self.setHeldWord(index, value: value)
 		let due = ir.wrapAdd(stores.step, b: table.successor(stores.draws.intN(stores.longest)))
-		stores.held.push(HeldStore.make(thread, address: address, value: value, hands: hands, due: due))
+		stores.held.push(HeldStore.make(thread, address: address, at: index, value: value, hands: hands, due: due))
 		if due < stores.due then stores.due = due
 	end 'holdsRelease'
 
 	// contends notes that a thread is to hold a store to the held word at a place, where another holds one.
 	function contends(mutates self, at Count, thread Count)
 		var word = table.itemAt(stores.words, at: at).clone()
-		for first in stores.firstsOf(word.address) 'holders'
+		for first in stores.firstsOf(word.at) 'holders'
 			if table.itemAt(stores.held, at: first).thread != thread then word.contended = true
 		end 'holders'
 		table.setItemAt(stores.words, at: at, value: word)
@@ -321,11 +348,11 @@ extension Memory
 	// wrote last where its thread holds a store to the word, or else what has gone out, once the seed has said which go out first.
 	function loadsHeld(mutates self, address Count, count Count, how AccessClass) returns Option with Count throws Fault
 		if not inOneWord(address, count: count) 'part'
-			self.drainsWithin(address, length: count)
+			try self.drainsPart(address, count: count, access: Access.read)
 			return Option.none
 		end 'part'
-		let word = wordStart(address)
-		let own = stores.ownOf(races.thread, address: word)
+		let word = try self.byteIndex(wordStart(address), access: Access.read)
+		let own = stores.ownOf(races.thread, place: word)
 		if own.isSome() 'own'
 			// What another handed over by the word it does not read, and has nothing of.
 			try self.touch(address, count: count, access: Access.read, how: AccessClass.relaxed)
@@ -397,7 +424,7 @@ function callEmpties(number Count, args Words, outcome SyscallOutcome) returns b
 		blocked or
 		exited or
 		threadEnded or
-		unread or
+		signals or
 		signalled gives true
 		// rt_sigreturn takes no lock where the frame's mask is the thread's.
 		restored or

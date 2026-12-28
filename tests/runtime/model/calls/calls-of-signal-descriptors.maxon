@@ -1,0 +1,376 @@
+// The calls that take or tell of a signal with no handler, each made by its number: signalfd4, a read of its fd, an event queue's report of
+// it, rt_sigpending and rt_sigtimedwait. Every thread blocks the signals that the test sends. The real system and the model must give these
+// lines alike.
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+//> signalfd4: an fd for the signals of a mask is made, which an exec closes: true
+//> signalfd4: a size of the mask other than 8, and a flag that the kernel does not know: EINVAL, EINVAL
+//> signalfd4: a mask at an address that is not mapped: EFAULT
+//> signalfd4: of an fd that is no signalfd, and of one that is closed: EINVAL, EBADF
+//> signalfd4: another mask is given to the fd that has one, which is read for the signals of that one alone: true, EAGAIN, 128
+//> read: with no signal of the mask pending, one that is not pending among them: EAGAIN, EAGAIN
+//> read: a signal sent to the thread, which says who sent it, is read once: 128, true, EAGAIN
+//> read: a signal sent to the process: 128, true
+//> read: a signal sent twice is read once: 128, EAGAIN
+//> read: two signals are two records, the lowest first: 256, true
+//> read: room for a record and a half takes one, and for less than one: 128, EINVAL
+//> read: the thread's own come before the process's: true, true
+//> read: a signal sent to the thread and to the process is read twice: 256
+//> read: to an address that is not mapped loses the signal: EFAULT, EAGAIN
+//> write: to a signalfd: EINVAL
+//> epoll_wait: a signalfd is readable while a signal of its mask waits for the thread that asks: 0, true, 0
+//> rt_sigpending: what waits for the thread, its own and the process's: 0, true
+//> rt_sigpending: a set of more than 8 bytes, and one at an address that is not mapped: EINVAL, EFAULT
+//> rt_sigtimedwait: the signal that waits is taken, with who sent it: true, true, EAGAIN
+//> rt_sigtimedwait: the thread's own comes before the process's: true, true
+//> rt_sigtimedwait: a size of the set other than 8, and a time whose nanoseconds are a second: EINVAL, EINVAL
+//> rt_sigtimedwait: a set, and a time, at an address that is not mapped: EFAULT, EFAULT
+//> read: a read that waits ends with a signal sent to its thread: 128, true
+//> read: a read that waits ends with a signal sent to the process: 128, true
+//> read: a read that waits goes on where a signal is another thread's, which reads it: 128, 128
+//> epoll_wait: a wait ends with a signal sent to its thread, and to the process: 1, 1
+//> epoll_wait: a wait goes on where a signal is another thread's, till one is its own: 1
+//> read: a read that waits is made again after a handler with SA_RESTART: 128
+//> read: a read that waits and that a handler without SA_RESTART broke off: 1 handler, EINTR
+// with: runtime/modelcalls
+// with: runtime/callfds
+// with: runtime/looks
+// with: runtime/machinemodel
+// with: runtime/rounds
+// with: runtime/signals
+// with: runtime/threads
+
+let unknownFlag = 1 as Count
+
+let longMaskSize = 16 as Count
+
+let shortMaskSize = 4 as Count
+
+// Where a record that a signalfd gives has the si_code and the sender's process of its signal.
+let recordCodeOffset = 8 as Count
+
+let recordPidOffset = 12 as Count
+
+// The si_code of a signal that tgkill sent, SI_TKILL, -6 in 32 bits.
+let sentByTgkill = 4294967290 as Count
+
+let sentByKill = 0 as Count
+
+let roomRecords = 4 as Count
+
+#if arch(arm64)
+	// Where a ucontext_t holds uc_sigmask, the mask that the handler's return restores.
+	let ucontextMaskOffset = 40 as Count
+#else
+	let ucontextMaskOffset = 296 as Count
+#endif
+
+function main() returns ExitCode
+	blockedEverywhere()
+	creations()
+	reads()
+	orders()
+	reports()
+	pendings()
+	takings()
+	waits()
+	apart()
+	queueWaits()
+	brokenReads()
+	return 0
+end 'main'
+
+function sentSignals() returns Count
+	return signalSetBit(linuxSigusr1) or signalSetBit(linuxSigusr2)
+end 'sentSignals'
+
+// blockedEverywhere has every thread block the test's signals. The threads that there are as main is pinned block them in a handler of
+// SIGWINCH, which they block too then: so the system gives each of them one, of as many as there are threads. Main blocks them before the
+// runtime's template thread starts, which has the mask of the thread that starts it and starts every other from there on. Main does not
+// sleep meanwhile, or the monitor would start a thread for its timer.
+function blockedEverywhere()
+	let scheduler = schedulerOfThread()
+	if __Raw.compareExchange(scheduler, offset: schedTemplateOffset, expected: unset, desired: set) != unset then panic("the template thread was started before main")
+	keepRuntimeSignals()
+	let monitor = __Raw.loadWord(scheduler, offset: schedMonitorOffset)
+	let record = alloc(takenRecordBytes)
+	__Raw.storeWord(record, offset: takenCountOffset, value: 0)
+	__Raw.storeWord(record, offset: takenOwnSignalOffset, value: linuxSigwinch)
+	let code = __Raw.codeAddress("blocksTheSignals")
+	takesSignalsEverywhere(record, code: code)
+	takesSignals(monitor, record: record, code: code)
+	var others = 1 as Count
+	var context = __Raw.loadAcquire(scheduler, offset: schedAllThreadsOffset)
+	while context != noThread 'threads'
+		if context != __Raw.threadContext() then others = __Raw.wrappingAdd(others, right: 1)
+		context = __Raw.loadAcquire(context, offset: contextAllNextOffset)
+	end 'threads'
+	handleOnThreads(linuxSigwinch, restarts: true)
+	_ = signalsBlockedWith(sentSignals() or signalSetBit(linuxSigwinch))
+	startThread(newRuntimeThread(scheduler, code: __Raw.codeAddress("templateMain")))
+	for before in 0 upto others 'signals'
+		sendProcess(linuxSigwinch)
+		while taken(record) == before 'handled'
+			__Raw.spinPause()
+		end 'handled'
+	end 'signals'
+	takesNoSignals(monitor)
+	takesNoSignalsEverywhere()
+	if not unblockSignals(signalSetBit(linuxSigwinch)) then panic("a signal was not let through again")
+	free(record)
+end 'blockedEverywhere'
+
+function blocksTheSignals(signalContext Count)
+	let record = testThreadArgument(__Raw.threadContext())
+	if not ownSignal(signalContext, record: record) then return
+	let blocked = __Raw.loadWord(signalContext, offset: ucontextMaskOffset)
+	__Raw.storeWord(signalContext, offset: ucontextMaskOffset, value: blocked or sentSignals() or signalSetBit(linuxSigwinch))
+	countTaken(record)
+end 'blocksTheSignals'
+
+function signalfd4(fd Count, mask Count, size Count, flags Count) returns Count
+	return __Raw.syscall4(linuxSysSignalfd4, arg1: fd, arg2: mask, arg3: size, arg4: flags)
+end 'signalfd4'
+
+function maskOf(signals Count) returns Count
+	let mask = keep(linuxSignalMaskBytes)
+	__Raw.storeWord(mask, offset: 0, value: signals)
+	return mask
+end 'maskOf'
+
+function signalfdFor(signals Count, flags Count) returns Count
+	let fd = signalfd4(noFd, mask: maskOf(signals), size: linuxSignalMaskBytes, flags: flags or linuxOpenCloseOnExec)
+	if failed(fd) then panic("a signalfd was not made")
+	return fd
+end 'signalfdFor'
+
+function sendThread(signal Count)
+	threadSignalled(__Raw.syscall0(linuxSysGettid), signal: signal)
+end 'sendThread'
+
+function sendProcess(signal Count)
+	if failed(__Raw.syscall2(linuxSysKill, arg1: __Raw.syscall0(linuxSysGetpid), arg2: signal)) then panic("a signal was not sent to the process")
+end 'sendProcess'
+
+function roomBytes() returns Count
+	return entriesBytes(roomRecords, each: linuxSiginfoBytes)
+end 'roomBytes'
+
+// isRecord is whether the record at an index of room says that this process sent a signal so.
+function isRecord(room Count, index Count, signal Count, code Count) returns bool
+	let record = __Raw.wrappingAdd(room, right: entriesBytes(index, each: linuxSiginfoBytes))
+	return __Raw.loadWord32(record, offset: linuxSignalfdSignoOffset) == signal and __Raw.loadWord32(record, offset: recordCodeOffset) == code and __Raw.loadWord32(record, offset: recordPidOffset) == __Raw.syscall0(linuxSysGetpid)
+end 'isRecord'
+
+function creations()
+	let mask = maskOf(sentSignals())
+	let fd = signalfd4(noFd, mask: mask, size: linuxSignalMaskBytes, flags: linuxOpenCloseOnExec or linuxOpenNonblock)
+	print("signalfd4: an fd for the signals of a mask is made, which an exec closes: {not failed(fd) and closedOnExec(fd)}\n")
+	print("signalfd4: a size of the mask other than 8, and a flag that the kernel does not know: {answerName(signalfd4(noFd, mask: mask, size: shortMaskSize, flags: 0))}, {answerName(signalfd4(noFd, mask: mask, size: linuxSignalMaskBytes, flags: unknownFlag))}\n")
+	print("signalfd4: a mask at an address that is not mapped: {answerName(signalfd4(noFd, mask: faultingAddress, size: linuxSignalMaskBytes, flags: 0))}\n")
+	let counter = __Raw.syscall2(linuxSysEventfd2, arg1: 0, arg2: linuxEventfdFlags)
+	let other = signalfd4(counter, mask: mask, size: linuxSignalMaskBytes, flags: 0)
+	closeAndAsk(counter)
+	print("signalfd4: of an fd that is no signalfd, and of one that is closed: {answerName(other)}, {answerName(signalfd4(counter, mask: mask, size: linuxSignalMaskBytes, flags: 0))}\n")
+	let room = keep(roomBytes())
+	let same = signalfd4(fd, mask: maskOf(signalSetBit(linuxSigusr2)), size: linuxSignalMaskBytes, flags: 0)
+	sendThread(linuxSigusr1)
+	let none = readTo(fd, buffer: room, count: roomBytes())
+	sendThread(linuxSigusr2)
+	print("signalfd4: another mask is given to the fd that has one, which is read for the signals of that one alone: {same == fd}, {answerName(none)}, {answerName(readTo(fd, buffer: room, count: roomBytes()))}\n")
+	if not takenAtOnce(linuxSigusr1) then panic("the signal that the fd was not for is gone")
+	closeIt(fd)
+end 'creations'
+
+function reads()
+	let room = keep(roomBytes())
+	let fd = signalfdFor(sentSignals(), flags: linuxOpenNonblock)
+	let one = signalfdFor(signalSetBit(linuxSigusr1), flags: linuxOpenNonblock)
+	let none = readTo(fd, buffer: room, count: roomBytes())
+	sendThread(linuxSigusr2)
+	print("read: with no signal of the mask pending, one that is not pending among them: {answerName(none)}, {answerName(readTo(one, buffer: room, count: roomBytes()))}\n")
+	let read = readTo(fd, buffer: room, count: roomBytes())
+	let own = isRecord(room, index: 0, signal: linuxSigusr2, code: sentByTgkill)
+	print("read: a signal sent to the thread, which says who sent it, is read once: {answerName(read)}, {own}, {answerName(readTo(fd, buffer: room, count: roomBytes()))}\n")
+	sendProcess(linuxSigusr2)
+	let shared = readTo(fd, buffer: room, count: roomBytes())
+	print("read: a signal sent to the process: {answerName(shared)}, {isRecord(room, index: 0, signal: linuxSigusr2, code: sentByKill)}\n")
+	sendThread(linuxSigusr1)
+	sendThread(linuxSigusr1)
+	let twice = readTo(fd, buffer: room, count: linuxSiginfoBytes)
+	print("read: a signal sent twice is read once: {answerName(twice)}, {answerName(readTo(fd, buffer: room, count: roomBytes()))}\n")
+	closeIt(one)
+	closeIt(fd)
+end 'reads'
+
+function orders()
+	let room = keep(roomBytes())
+	let fd = signalfdFor(sentSignals(), flags: linuxOpenNonblock)
+	sendThread(linuxSigusr2)
+	sendThread(linuxSigusr1)
+	let both = readTo(fd, buffer: room, count: roomBytes())
+	print("read: two signals are two records, the lowest first: {answerName(both)}, {isRecord(room, index: 0, signal: linuxSigusr1, code: sentByTgkill) and isRecord(room, index: 1, signal: linuxSigusr2, code: sentByTgkill)}\n")
+	sendThread(linuxSigusr2)
+	sendThread(linuxSigusr1)
+	let half = readTo(fd, buffer: room, count: linuxSiginfoBytes + linuxSiginfoBytes / 2)
+	print("read: room for a record and a half takes one, and for less than one: {answerName(half)}, {answerName(readTo(fd, buffer: room, count: linuxSiginfoBytes - 1))}\n")
+	_ = readTo(fd, buffer: room, count: roomBytes())
+	sendProcess(linuxSigusr1)
+	sendThread(linuxSigusr2)
+	_ = readTo(fd, buffer: room, count: roomBytes())
+	print("read: the thread's own come before the process's: {isRecord(room, index: 0, signal: linuxSigusr2, code: sentByTgkill)}, {isRecord(room, index: 1, signal: linuxSigusr1, code: sentByKill)}\n")
+	sendProcess(linuxSigusr1)
+	sendThread(linuxSigusr1)
+	print("read: a signal sent to the thread and to the process is read twice: {answerName(readTo(fd, buffer: room, count: roomBytes()))}\n")
+	sendThread(linuxSigusr1)
+	let lost = readTo(fd, buffer: faultingAddress, count: roomBytes())
+	print("read: to an address that is not mapped loses the signal: {answerName(lost)}, {answerName(readTo(fd, buffer: room, count: roomBytes()))}\n")
+	print("write: to a signalfd: {answerName(writeFrom(fd, buffer: room, count: linuxSiginfoBytes))}\n")
+	closeIt(fd)
+end 'orders'
+
+function reports()
+	let room = keep(roomBytes())
+	let fd = signalfdFor(signalSetBit(linuxSigusr1), flags: linuxOpenNonblock)
+	let queue = queueOf(fd, events: linuxEpollIn)
+	sendThread(linuxSigusr2)
+	let none = reported(queue)
+	sendThread(linuxSigusr1)
+	let some = reported(queue) == linuxEpollIn
+	_ = readTo(fd, buffer: room, count: roomBytes())
+	print("epoll_wait: a signalfd is readable while a signal of its mask waits for the thread that asks: {none}, {some}, {reported(queue)}\n")
+	_ = takenAtOnce(linuxSigusr2)
+	closeIt(queue)
+	closeIt(fd)
+end 'reports'
+
+function pending(set Count, size Count) returns Count
+	return __Raw.syscall2(linuxSysRtSigpending, arg1: set, arg2: size)
+end 'pending'
+
+function pendings()
+	let set = maskOf(0)
+	sendThread(linuxSigusr1)
+	sendProcess(linuxSigusr2)
+	let answer = pending(set, size: linuxSignalMaskBytes)
+	print("rt_sigpending: what waits for the thread, its own and the process's: {answerName(answer)}, {__Raw.loadWord(set, offset: 0) == sentSignals()}\n")
+	_ = takenAtOnce(linuxSigusr1)
+	_ = takenAtOnce(linuxSigusr2)
+	print("rt_sigpending: a set of more than 8 bytes, and one at an address that is not mapped: {answerName(pending(set, size: longMaskSize))}, {answerName(pending(faultingAddress, size: linuxSignalMaskBytes))}\n")
+end 'pendings'
+
+function timedwait(set Count, info Count, time Count, size Count) returns Count
+	return __Raw.syscall4(linuxSysRtSigtimedwait, arg1: set, arg2: info, arg3: time, arg4: size)
+end 'timedwait'
+
+// saysSender is whether a siginfo says that this process sent it so.
+function saysSender(info Count, code Count) returns bool
+	return __Raw.loadWord32(info, offset: linuxSiginfoCodeOffset) == code and __Raw.loadWord32(info, offset: linuxSiginfoPidOffset) == __Raw.syscall0(linuxSysGetpid)
+end 'saysSender'
+
+function takings()
+	let set = maskOf(sentSignals())
+	let info = keep(linuxSiginfoBytes)
+	let time = keep(linuxTimespecBytes)
+	storeTimespec(time, nanos: 0)
+	sendThread(linuxSigusr2)
+	let first = timedwait(set, info: info, time: time, size: linuxSignalMaskBytes)
+	print("rt_sigtimedwait: the signal that waits is taken, with who sent it: {first == linuxSigusr2}, {saysSender(info, code: sentByTgkill)}, {answerName(timedwait(set, info: 0, time: time, size: linuxSignalMaskBytes))}\n")
+	sendProcess(linuxSigusr1)
+	sendThread(linuxSigusr2)
+	let own = timedwait(set, info: info, time: time, size: linuxSignalMaskBytes)
+	let shared = timedwait(set, info: info, time: time, size: linuxSignalMaskBytes)
+	print("rt_sigtimedwait: the thread's own comes before the process's: {own == linuxSigusr2}, {shared == linuxSigusr1 and saysSender(info, code: sentByKill)}\n")
+	let short = timedwait(set, info: 0, time: time, size: shortMaskSize)
+	__Raw.storeWord(time, offset: linuxTimespecNanosOffset, value: nanosPerSecond)
+	print("rt_sigtimedwait: a size of the set other than 8, and a time whose nanoseconds are a second: {answerName(short)}, {answerName(timedwait(set, info: 0, time: time, size: linuxSignalMaskBytes))}\n")
+	print("rt_sigtimedwait: a set, and a time, at an address that is not mapped: {answerName(timedwait(faultingAddress, info: 0, time: time, size: linuxSignalMaskBytes))}, {answerName(timedwait(set, info: 0, time: faultingAddress, size: linuxSignalMaskBytes))}\n")
+end 'takings'
+
+function readsSignal(fd Count, room Count) returns Count
+	return transferRecord(fd, buffer: room, count: roomBytes())
+end 'readsSignal'
+
+function waits()
+	let room = keep(roomBytes())
+	let fd = signalfdFor(sentSignals(), flags: 0)
+	let first = readsSignal(fd, room: room)
+	threadSignalled(startWait(reading(), record: first), signal: linuxSigusr1)
+	print("read: a read that waits ends with a signal sent to its thread: {answerName(awaitWait(first))}, {isRecord(room, index: 0, signal: linuxSigusr1, code: sentByTgkill)}\n")
+	free(first)
+	let second = readsSignal(fd, room: room)
+	_ = startWait(reading(), record: second)
+	sendProcess(linuxSigusr2)
+	print("read: a read that waits ends with a signal sent to the process: {answerName(awaitWait(second))}, {isRecord(room, index: 0, signal: linuxSigusr2, code: sentByKill)}\n")
+	free(second)
+	closeIt(fd)
+end 'waits'
+
+function apart()
+	let fd = signalfdFor(sentSignals(), flags: 0)
+	let record = readsSignal(fd, room: keep(roomBytes()))
+	let thread = startWait(reading(), record: record)
+	sendThread(linuxSigusr1)
+	awaitAsleep(thread)
+	let own = readTo(fd, buffer: keep(roomBytes()), count: roomBytes())
+	threadSignalled(thread, signal: linuxSigusr1)
+	print("read: a read that waits goes on where a signal is another thread's, which reads it: {answerName(own)}, {answerName(awaitWait(record))}\n")
+	free(record)
+	closeIt(fd)
+end 'apart'
+
+// waitsOnQueue waits, with no end, on the event queue of its record's argument.
+function waitsOnQueue(context Count) returns Count
+	let queue = __Raw.loadWord(testThreadArgument(context), offset: waitArgumentOffset)
+	let events = __Raw.frameBuffer(linuxEpollEventBytes)
+	beginWait(context)
+	endWait(context, result: epollWait(queue, events: events, millis: __Raw.wrappingSub(0, right: 1)))
+	return 0
+end 'waitsOnQueue'
+
+// queueWaiter starts a thread that waits on a queue, and gives its id.
+function queueWaiter(queue Count, record Count) returns Count
+	__Raw.storeWord(record, offset: waitArgumentOffset, value: queue)
+	return startWait(__Raw.codeAddress("waitsOnQueue"), record: record)
+end 'queueWaiter'
+
+// queueWaits sends the threads that wait signals that no read takes: one sent to a thread ends with it, and the process's main takes itself.
+function queueWaits()
+	let fd = signalfdFor(sentSignals(), flags: linuxOpenNonblock)
+	let queue = queueOf(fd, events: linuxEpollIn)
+	let record = alloc(waitRecordBytes)
+	threadSignalled(queueWaiter(queue, record: record), signal: linuxSigusr1)
+	let own = awaitWait(record)
+	_ = queueWaiter(queue, record: record)
+	sendProcess(linuxSigusr2)
+	let shared = awaitWait(record)
+	_ = takenAtOnce(linuxSigusr2)
+	print("epoll_wait: a wait ends with a signal sent to its thread, and to the process: {answerName(own)}, {answerName(shared)}\n")
+	let thread = queueWaiter(queue, record: record)
+	sendThread(linuxSigusr1)
+	awaitAsleep(thread)
+	threadSignalled(thread, signal: linuxSigusr2)
+	print("epoll_wait: a wait goes on where a signal is another thread's, till one is its own: {answerName(awaitWait(record))}\n")
+	_ = takenAtOnce(linuxSigusr1)
+	free(record)
+	closeIt(queue)
+	closeIt(fd)
+end 'queueWaits'
+
+function brokenReads()
+	let fd = signalfdFor(sentSignals(), flags: 0)
+	handleOnThreads(linuxSigwinch, restarts: true)
+	let first = readsSignal(fd, room: keep(roomBytes()))
+	let thread = startWait(reading(), record: first)
+	threadSignalled(thread, signal: linuxSigwinch)
+	awaitHandled(first)
+	threadSignalled(thread, signal: linuxSigusr1)
+	print("read: a read that waits is made again after a handler with SA_RESTART: {answerName(awaitWait(first))}\n")
+	free(first)
+	handleOnThreads(linuxSigwinch, restarts: false)
+	let second = readsSignal(fd, room: keep(roomBytes()))
+	threadSignalled(startWait(reading(), record: second), signal: linuxSigwinch)
+	let result = awaitWait(second)
+	print("read: a read that waits and that a handler without SA_RESTART broke off: {__Raw.loadWord(second, offset: waitHandledOffset)} handler, {answerName(result)}\n")
+	free(second)
+	closeIt(fd)
+end 'brokenReads'

@@ -21,6 +21,8 @@ let breakStream = 0x428a2f98d728ae22 as Count
 
 let signalDelayStream = 0x629a292a367cd507 as Count
 
+let takeStream = 0x71374491b5c0fbcf as Count
+
 let processorStream = 0x9159015a3070dd17 as Count
 
 let harnessStream = 0x152fecd8f70e5939 as Count
@@ -320,6 +322,7 @@ type Search implements Scheduler
 	var spuriousDraws as interp.Rng
 	var breaks as interp.Rng
 	var delays as interp.Rng
+	var takes as interp.Rng
 	var order as Ranks
 	var step as Count
 	var syncStep as bool
@@ -347,7 +350,7 @@ type Search implements Scheduler
 		let processorCount = processors.drawn(processorDraws)
 		var order = Ranks.create(0)
 		order.push(Ranked.make(mainThread, level: Level.first))
-		return Search{strategy: strategy, knobs: knobs, processorCount: processorCount, jumpRate: jumpRate, futexRate: futexRate, epollRate: epollRate, selfEndRate: selfEndRate, cutRate: cutRate, schedule: interp.Rng.stream(seed, lo: scheduleStream), clock: clock, spuriousDraws: spuriousDraws, breaks: breaks, delays: interp.Rng.stream(seed, lo: signalDelayStream), order: order, step: 0, syncStep: false, gaveUp: Option.none, yielding: false, debts: Debts.create(0)}
+		return Search{strategy: strategy, knobs: knobs, processorCount: processorCount, jumpRate: jumpRate, futexRate: futexRate, epollRate: epollRate, selfEndRate: selfEndRate, cutRate: cutRate, schedule: interp.Rng.stream(seed, lo: scheduleStream), clock: clock, spuriousDraws: spuriousDraws, breaks: breaks, delays: interp.Rng.stream(seed, lo: signalDelayStream), takes: interp.Rng.stream(seed, lo: takeStream), order: order, step: 0, syncStep: false, gaveUp: Option.none, yielding: false, debts: Debts.create(0)}
 	end 'make'
 
 	// describe is the search in a line: its strategy, its processors and the knobs it turns on.
@@ -524,6 +527,10 @@ type Search implements Scheduler
 		if not knobs.signalDelay then return 0
 		return logUniform(delays, least: shortestSignalDelay, most: longestSignalDelay)
 	end 'signalDelay'
+
+	function takesFirst(mutates self) returns bool
+		return coin(takes, oneIn: fairOneIn)
+	end 'takesFirst'
 
 	function processors() returns ProcessorCount
 		return processorCount

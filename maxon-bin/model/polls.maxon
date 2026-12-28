@@ -1,9 +1,6 @@
 // ppoll, as Linux v6.12's fs/select.c has it: each look at the fds looks their numbers up anew, and a wait is woken by the files that the first
 // look found, which it holds till its end, whatever becomes of their numbers.
 
-// sigsetBytes is the size of a mask of signals, which a call that takes one says.
-let sigsetBytes = 8 as Count
-
 // The arguments of ppoll, by their places: the fds and how many they are, the timeout, and the mask of signals and its size.
 let pollFdsArg = 0 as Count
 
@@ -95,7 +92,7 @@ extension Machine
 	// ppollCall is ppoll(fds, count, timeout, mask, mask size): how many of the fds have an event, which it writes to each, or a wait for one
 	// for as long as the timeout says (none is no end), with the thread's mask of signals the one given till it returns.
 	function ppollCall(mutates self, args Words) returns SyscallOutcome
-		system.files.clockReached(system.clock.elapsed)
+		self.looksAtFiles()
 		match thread.midway() 'midway'
 			polling(poll) then return self.polledAgain(poll, args: args)
 			start then break
@@ -112,8 +109,8 @@ extension Machine
 		let masked = argumentAt(args, at: pollMaskArg) != 0
 		var mask = own
 		if masked 'mask'
-			if argumentAt(args, at: pollMaskBytesArg) != sigsetBytes then return failure(linuxEinval)
-			mask = blockable(try memory.loadWord(argumentAt(args, at: pollMaskArg), width: ir.RawWidth.width64) otherwise return failure(linuxEfault))
+			if argumentAt(args, at: pollMaskBytesArg) != linuxSignalMaskBytes then return failure(linuxEinval)
+			mask = try maskAt(memory, address: argumentAt(args, at: pollMaskArg)) otherwise return failure(linuxEfault)
 		end 'mask'
 		let count = argumentAt(args, at: pollCountArg) and intArgumentMask
 		if count > table.itemAt(process.limits, at: limitsOfFiles) then return failure(linuxEinval)
@@ -265,6 +262,7 @@ extension Machine
 	end 'pollFindsBroken'
 
 	function pollEndsFound(mutates self, f ir.IrFunction, poll Poll, deadline Deadline) returns bool
+		self.looksAtSignals()
 		let args = argsOf(thread)
 		var found = 0 as Count
 		var events = Words.create(0)
@@ -288,7 +286,7 @@ extension Machine
 			exited or
 			threadEnded or
 			signalled or
-			unread or
+			signals or
 			restored then panic("model: a poll that a look at its fds refuses with no gap")
 		end 'outcome'
 		return true

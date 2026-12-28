@@ -9,6 +9,16 @@
 #if os(Linux)
 	export let linuxEtimedout = 110 as Count
 
+	export let linuxEmsgsize = 90 as Count
+
+	// An address that no program has mapped.
+	export let faultingAddress = 16 as Count
+
+	// The bits of an open file's status that say how it was opened (O_ACCMODE), and those of a file's mode that say what it is (S_IFMT).
+	export let accessMode = 3 as Count
+
+	export let fileTypeMask = 61440 as Count
+
 	// The flags of an action that a test chooses among, beside linuxSaResethand.
 	export let saSiginfo = 4 as Count
 
@@ -69,13 +79,25 @@
 		if errno == linuxEinval then return "EINVAL"
 		if errno == linuxEpipe then return "EPIPE"
 		if errno == linuxEtimedout then return "ETIMEDOUT"
+		if errno == linuxEfbig then return "EFBIG"
+		if errno == linuxEnotsock then return "ENOTSOCK"
+		if errno == linuxEmsgsize then return "EMSGSIZE"
+		if errno == linuxEconnreset then return "ECONNRESET"
 		return "errno {errno}"
 	end 'answerName'
+
+	export function closeIt(fd Count)
+		if failed(__Raw.syscall1(linuxSysClose, arg1: fd)) then panic("an fd of the test's was not closed")
+	end 'closeIt'
+
+	export function closedOnExec(fd Count) returns bool
+		return __Raw.syscall3(linuxSysFcntl, arg1: fd, arg2: linuxFcntlGetDescriptorFlags, arg3: 0) == 1
+	end 'closedOnExec'
 
 	// closeAndAsk closes an fd that the test is to name again, and asks whether it is open: the model takes a call on a number that is
 	// closed for a fault of the program (the oracle badDescriptor) where nobody was told so.
 	export function closeAndAsk(fd Count)
-		if failed(__Raw.syscall1(linuxSysClose, arg1: fd)) then panic("an fd of the test's was not closed")
+		closeIt(fd)
 		if not failed(__Raw.syscall3(linuxSysFcntl, arg1: fd, arg2: linuxFcntlGetDescriptorFlags, arg3: 0)) then panic("an fd that was closed is open")
 	end 'closeAndAsk'
 
@@ -179,7 +201,7 @@
 	end 'countTaken'
 
 	export function taken(record Count) returns Count
-		return __Raw.loadWord(record, offset: takenCountOffset)
+		return __Raw.loadAcquire(record, offset: takenCountOffset)
 	end 'taken'
 
 	export function takenSince(record Count, before Count) returns Count

@@ -152,23 +152,23 @@ extension Machine
 			pipe2 gives self.pipe2Call(args)
 			dup3 gives self.dup3Call(args)
 			ppoll gives self.ppollCall(args)
-			socketpair or
-			memfdCreate or
-			signalfd4 gives gapInPart(call, kind: GapKind.files, part: "channels")
+			socketpair gives self.socketpairCall(args)
+			memfdCreate gives self.memfdCreateCall(args)
+			signalfd4 gives self.signalfd4Call(args)
 			mknodat gives self.mknodatCall(args)
 			socket or
 			connect or
 			accept4 or
-			sendto or
-			recvfrom or
 			sendmsg or
-			shutdown or
 			bind or
 			listen or
 			getsockname or
 			getpeername or
 			setsockopt or
 			getsockopt gives gapInPart(call, kind: GapKind.files, part: "sockets")
+			sendto gives self.sendtoCall(args)
+			recvfrom gives self.recvfromCall(args)
+			shutdown gives self.shutdownCall(args)
 			read gives self.readCall(args)
 			write gives self.writeCall(args)
 			close gives self.closeCall(args)
@@ -194,15 +194,15 @@ extension Machine
 			fchmod or
 			fchown or
 			flock or
-			ftruncate or
 			linkat or
 			renameat2 or
 			msync or
 			sendfile or
-			fallocate or
 			closeRange gives gapInPart(call, kind: GapKind.files, part: "files")
 			ioctl gives self.ioctlCall(args)
 			unlinkat gives self.unlinkatCall(args)
+			ftruncate gives self.ftruncateCall(args)
+			fallocate gives self.fallocateCall(args)
 			getpid gives self.getpidCall(args)
 			uname gives self.unameCall(args)
 			getrandom gives self.getrandomCall(args)
@@ -220,8 +220,8 @@ extension Machine
 			getsid gives gapInPart(call, kind: GapKind.processes, part: "processes")
 			ptrace or
 			processVmReadv gives gapInPart(call, kind: GapKind.processes, part: "trace")
-			rtSigpending or
-			rtSigtimedwait gives gapInPart(call, kind: GapKind.unmodelled, part: "foreign")
+			rtSigpending gives self.rtSigpendingCall(args)
+			rtSigtimedwait gives self.rtSigtimedwaitCall(args)
 			prlimit64 gives self.prlimit64Call(args)
 			schedGetaffinity gives self.schedGetaffinityCall(args)
 			geteuid or
@@ -270,8 +270,6 @@ function breaksOf(call SystemCall) returns Breaks
 		socket or
 		connect or
 		accept4 or
-		sendto or
-		recvfrom or
 		sendmsg or
 		shutdown or
 		bind or
@@ -338,6 +336,8 @@ function breaksOf(call SystemCall) returns Breaks
 		nanosleep gives Breaks.timed
 		epollWait gives Breaks.always
 		ppoll gives Breaks.unhandled
+		sendto or
+		recvfrom or
 		read or
 		write or
 		openat gives Breaks.action
@@ -591,10 +591,14 @@ function emptiesOf(call SystemCall) returns Emptying
 		timerfdSettime or
 		pipe2 or
 		dup3 or
+		socketpair or
+		memfdCreate or
+		signalfd4 or
 		mknodat or
 		openat or
 		readlinkat or
 		unlinkat or
+		rtSigpending or
 		prlimit64 or
 		schedGetaffinity gives Emptying.succeeds
 		munmap or
@@ -608,11 +612,17 @@ function emptiesOf(call SystemCall) returns Emptying
 		kill gives Emptying.succeedsGiven(1)
 		futex or
 		epollWait or
+		sendto or
+		recvfrom or
+		shutdown or
 		read or
 		write or
 		fstat or
 		fcntl or
-		ioctl gives Emptying.reached
+		ioctl or
+		ftruncate or
+		fallocate or
+		rtSigtimedwait gives Emptying.reached
 		archPrctl or
 		gettid or
 		getpriority or
@@ -622,16 +632,10 @@ function emptiesOf(call SystemCall) returns Emptying
 		rtSigreturn or
 		clockGettime or
 		ppoll or
-		socketpair or
-		memfdCreate or
-		signalfd4 or
 		socket or
 		connect or
 		accept4 or
-		sendto or
-		recvfrom or
 		sendmsg or
-		shutdown or
 		bind or
 		listen or
 		getsockname or
@@ -656,12 +660,10 @@ function emptiesOf(call SystemCall) returns Emptying
 		fchmod or
 		fchown or
 		flock or
-		ftruncate or
 		linkat or
 		renameat2 or
 		msync or
 		sendfile or
-		fallocate or
 		closeRange or
 		getpid or
 		getrandom or
@@ -678,8 +680,6 @@ function emptiesOf(call SystemCall) returns Emptying
 		getsid or
 		ptrace or
 		processVmReadv or
-		rtSigpending or
-		rtSigtimedwait or
 		geteuid or
 		getcpu gives Emptying.never
 		tgkill gives Emptying.succeedsGiven(2)
@@ -839,15 +839,22 @@ function heldBy(call SystemCall) returns Option with String
 		ioctl gives Option.some("calls-of-pipes")
 		ppoll gives Option.some("calls-of-polls")
 		socketpair or
+		sendto or
+		recvfrom or
+		shutdown gives Option.some("calls-of-socket-pairs")
 		memfdCreate or
+		ftruncate or
+		fallocate gives Option.some("calls-of-memory-files")
 		signalfd4 or
+		rtSigpending or
+		rtSigtimedwait gives Option.some("calls-of-signal-descriptors")
+		mknodat or
+		openat or
+		unlinkat gives Option.some("calls-of-fifos")
 		socket or
 		connect or
 		accept4 or
-		sendto or
-		recvfrom or
 		sendmsg or
-		shutdown or
 		bind or
 		listen or
 		getsockname or
@@ -872,12 +879,10 @@ function heldBy(call SystemCall) returns Option with String
 		fchmod or
 		fchown or
 		flock or
-		ftruncate or
 		linkat or
 		renameat2 or
 		msync or
 		sendfile or
-		fallocate or
 		closeRange or
 		execve or
 		wait4 or
@@ -892,13 +897,8 @@ function heldBy(call SystemCall) returns Option with String
 		getsid or
 		ptrace or
 		processVmReadv or
-		rtSigpending or
-		rtSigtimedwait or
 		geteuid or
 		getcpu gives Option.none
-		mknodat or
-		openat or
-		unlinkat gives Option.some("calls-of-fifos")
 		read or
 		write or
 		close or

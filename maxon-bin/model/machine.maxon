@@ -286,8 +286,8 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 		self.finish(ModelEnd.gap(kind, what: what, symbol: symbol))
 	end 'gapIn'
 
-	// faulted raises the SIGSEGV of a load or a store that memory refused: SEGV_ACCERR where a mapping holds the address and
-	// SEGV_MAPERR where none does, with the address.
+	// faulted raises the signal of a load or a store that memory refused, with the address: SIGSEGV, SEGV_ACCERR where a mapping holds the
+	// address and SEGV_MAPERR where none does; or SIGBUS, BUS_ADRERR, past the end of the file that is mapped there.
 	function faulted(mutates self, fault Fault)
 		let address = fault.address()
 		if probing 'probe'
@@ -295,6 +295,10 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 			self.probeFailed(did)
 			return
 		end 'probe'
+		if memory.faultsPast(fault) 'past'
+			self.raise(Raised.make(target.linuxSignalNumber("SIGBUS"), code: linuxBusAddressError, address: address))
+			return
+		end 'past'
 		let code = linuxSegvAccErr if memory.isMapped(address, length: 1) else linuxSegvMapErr
 		self.raise(Raised.make(target.linuxSignalNumber("SIGSEGV"), code: code, address: address))
 	end 'faulted'
@@ -540,7 +544,7 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 			blocked(wait) then return self.waitsMidway(number, wait: wait)
 			exited(code) then self.exited(code)
 			threadEnded then self.threadEnded()
-			unread(value) then return self.unreadAnswered(value)
+			signals(signal, value) then return self.signalAnswered(signal, value: value)
 			signalled(signal) then self.signalled(signal)
 			restored then thread.inFrame = false
 			gap(met) then self.gap(met.kind, what: met.what.clone())

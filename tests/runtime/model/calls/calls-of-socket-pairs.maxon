@@ -1,0 +1,488 @@
+// The calls of a pair of sockets that the machine model answers, each made by its number: socketpair, sendto, recvfrom, shutdown, and read,
+// write, ioctl, fstat and an event queue's of a socket. How much a socket's buffer takes is the system's. The real system and the model must
+// give these lines alike.
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+//> socketpair: two sockets are made, each open to read and to write: 0, true
+//> socketpair: their flags are those asked for: true
+//> socketpair: a flag that the kernel does not know: EINVAL
+//> socketpair: fds to an address that is not mapped: EFAULT, and they are the next ones given: true
+//> fstat: each is a socket, and another one: true, true
+//> sendto: what one sends the other gets, both ways: 8, 8, true
+//> sendto: of an fd that is no socket, and of one that is closed: ENOTSOCK, EBADF
+//> sendto: from an address that is not mapped, to a stream and as a packet: EFAULT, EFAULT
+//> sendto: no bytes are a packet, and nothing to a stream: 0, 0 and EAGAIN, 0 and EAGAIN
+//> sendto: a packet longer than the buffer: EMSGSIZE
+//> sendto: packets to a full buffer that may not wait, and once one of them is read: EAGAIN, true
+//> sendto: a stream takes a part of what is too much for its buffer: true, EAGAIN
+//> sendto: an equal pair takes as much: true, true
+//> recvfrom: of a socket with nothing, which may not wait, or is told not to: EAGAIN, EAGAIN
+//> recvfrom: of an fd that is no socket: ENOTSOCK
+//> recvfrom: a stream keeps no bounds of what was sent: 5, 3
+//> recvfrom: a read ends with the packet, and what it had no room for is lost: 3, 2, EAGAIN
+//> recvfrom: to an address that is not mapped, which a stream's bytes outlast and a packet does not: EFAULT, 8, EFAULT, EAGAIN
+//> read: no bytes, of a packet, take nothing of it: 0, 8
+//> ioctl: FIONREAD gives the bytes that no read has taken, of a stream and of packets: 5, 8
+//> shutdown: the other one reads what was sent and then the end, and may send still: 0, 8, 0, 8
+//> shutdown: a send of one that has ended its sending, and its SIGPIPE: stream: EPIPE, true, told to send none: EPIPE, false
+//> shutdown: a send of one that has ended its sending, and its SIGPIPE: packets: EPIPE, false, told to send none: EPIPE, false
+//> shutdown: of the receiving ends the other one's sending: EPIPE, and a read finds the end: 0
+//> shutdown: again, and in a way that the kernel does not know: 0, EINVAL
+//> shutdown: of an fd that is no socket: ENOTSOCK
+//> close: with all of it read, the other one reads the end, and cannot send: 0, EPIPE
+//> close: with something that nobody read, a stream gives what it has, then the error once, and then the end: 8, ECONNRESET, 0
+//> close: with something that nobody read, packets come after the error: ECONNRESET, 8, 0
+//> epoll_wait: a socket is writable, and readable once it has something: true, true
+//> epoll_wait: one whose buffer is full is not writable, nor once one of its packets is read, and is once all are: true, true, true
+//> epoll_wait: the end of what the other one sends, and the other one's close, and one that lost something: true, true, true
+//> epoll_wait: watched by its edges a socket is reported once, and again after a send: true, 0, true
+//> read: a read that waits ends with what is sent: 8, true
+//> read: a read that waits ends with the end of the other one's sending: 0
+//> read: a read that waits ends with the other one's close, which lost something: ECONNRESET
+//> write: a write to a stream that waits goes on as the other one reads, to its last byte: true
+//> write: a packet that waits for room is sent once there is some: 8
+//> write: a write to a stream that waits as the other one closes ends with the part that went, and then EPIPE: true, EPIPE
+//> write: a write to a stream that waits, of which a part went, ends with the part where a handler with SA_RESTART breaks it off: true
+//> read: a read that waits is made again after a handler with SA_RESTART: 8
+//> read: a read that waits and that a handler without SA_RESTART broke off: 1 handler, EINTR
+// with: runtime/modelcalls
+// with: runtime/callfds
+// with: runtime/looks
+// with: runtime/machinemodel
+// with: runtime/rounds
+// with: runtime/signals
+// with: runtime/threads
+
+let unknownFlag = 16 as Count
+
+let socketType = 49152 as Count
+
+let readsAndWrites = 2 as Count
+
+let shutRead = 0 as Count
+
+let unknownWay = 3 as Count
+
+// Past what a system gives any socket's buffer.
+let tooManyBytes = 268435456 as Count
+
+let shortBytes = 3 as Count
+
+let restBytes = 5 as Count
+
+let testWord = 0x0807060504030201 as Count
+
+// What a write sends that is more than a buffer takes at once and than two do.
+let longBytes = 4194304 as Count
+
+function main() returns ExitCode
+	keepRuntimeSignals()
+	_ = signalsBlockedWith(signalSetBit(linuxSigpipe))
+	creations()
+	sends()
+	rooms()
+	receives()
+	ends()
+	losses()
+	reports()
+	waits()
+	handleOnThreads(linuxSigusr1, restarts: true)
+	brokenPart()
+	brokenWhole()
+	handleOnThreads(linuxSigusr1, restarts: false)
+	brokenRead()
+	return 0
+end 'main'
+
+function socketpair(pair Count, kind Count) returns Count
+	return __Raw.syscall4(linuxSysSocketpair, arg1: linuxAfUnix, arg2: kind, arg3: 0, arg4: pair)
+end 'socketpair'
+
+// paired is two sockets, of a kind and with the flags of its word.
+function paired(kind Count) returns (Count, Count)
+	let pair = __Raw.frameBuffer(pairBytes)
+	if failed(socketpair(pair, kind: kind or linuxSockCloexec)) then panic("a pair of sockets was not made")
+	return (readerOf(pair), writerOf(pair))
+end 'paired'
+
+function quickStreams() returns (Count, Count)
+	return paired(linuxSockStream or linuxSockNonblock)
+end 'quickStreams'
+
+function quickPackets() returns (Count, Count)
+	return paired(linuxSockSeqpacket or linuxSockNonblock)
+end 'quickPackets'
+
+function sendFrom(fd Count, buffer Count, count Count) returns Count
+	return __Raw.syscall6(linuxSysSendto, arg1: fd, arg2: buffer, arg3: count, arg4: linuxMsgNosignal, arg5: 0, arg6: 0)
+end 'sendFrom'
+
+function receiveTo(fd Count, buffer Count, count Count, flags Count) returns Count
+	return __Raw.syscall6(linuxSysRecvfrom, arg1: fd, arg2: buffer, arg3: count, arg4: flags, arg5: 0, arg6: 0)
+end 'receiveTo'
+
+function shut(fd Count, how Count) returns Count
+	return __Raw.syscall2(linuxSysShutdown, arg1: fd, arg2: how)
+end 'shut'
+
+function sendWord(fd Count) returns Count
+	let value = __Raw.frameBuffer(wordBytes)
+	__Raw.storeWord(value, offset: 0, value: testWord)
+	return sendFrom(fd, buffer: value, count: wordBytes)
+end 'sendWord'
+
+function receiveWord(fd Count) returns Count
+	return receiveTo(fd, buffer: __Raw.frameBuffer(wordBytes), count: wordBytes, flags: 0)
+end 'receiveWord'
+
+function creations()
+	let pair = __Raw.frameBuffer(pairBytes)
+	let answer = socketpair(pair, kind: linuxSockStream)
+	let first = readerOf(pair)
+	let second = writerOf(pair)
+	let isPlain = not closedOnExec(first) and (statusOf(first) and linuxOpenNonblock) == 0
+	print("socketpair: two sockets are made, each open to read and to write: {answerName(answer)}, {isPlain and (statusOf(first) and accessMode) == readsAndWrites and (statusOf(second) and accessMode) == readsAndWrites}\n")
+	let (quick, other) = quickPackets()
+	print("socketpair: their flags are those asked for: {closedOnExec(quick) and closedOnExec(other) and (statusOf(quick) and linuxOpenNonblock) != 0 and (statusOf(other) and linuxOpenNonblock) != 0}\n")
+	print("socketpair: a flag that the kernel does not know: {answerName(socketpair(pair, kind: linuxSockStream or unknownFlag))}\n")
+	closeIt(quick)
+	closeIt(other)
+	let refused = socketpair(faultingAddress, kind: linuxSockStream)
+	let (next, last) = quickPackets()
+	print("socketpair: fds to an address that is not mapped: {answerName(refused)}, and they are the next ones given: {next == quick and last == other}\n")
+	closeIt(next)
+	closeIt(last)
+	let status = __Raw.frameBuffer(linuxStatBytes)
+	_ = __Raw.syscall2(linuxSysFstat, arg1: first, arg2: status)
+	let inode = __Raw.loadWord(status, offset: linuxStatInodeOffset)
+	let isSocket = (__Raw.loadWord32(status, offset: linuxStatModeOffset) and fileTypeMask) == socketType
+	_ = __Raw.syscall2(linuxSysFstat, arg1: second, arg2: status)
+	print("fstat: each is a socket, and another one: {isSocket and (__Raw.loadWord32(status, offset: linuxStatModeOffset) and fileTypeMask) == socketType}, {__Raw.loadWord(status, offset: linuxStatInodeOffset) != inode}\n")
+	closeIt(first)
+	closeIt(second)
+end 'creations'
+
+function sends()
+	let value = __Raw.frameBuffer(wordBytes)
+	let (one, other) = quickStreams()
+	let (packets, peer) = quickPackets()
+	_ = sendWord(one)
+	let there = receiveTo(other, buffer: value, count: wordBytes, flags: 0)
+	let came = __Raw.loadWord(value, offset: 0) == testWord
+	_ = sendWord(other)
+	print("sendto: what one sends the other gets, both ways: {answerName(there)}, {answerName(receiveWord(one))}, {came}\n")
+	let counter = __Raw.syscall2(linuxSysEventfd2, arg1: 0, arg2: linuxEventfdFlags)
+	let notSocket = sendWord(counter)
+	closeAndAsk(counter)
+	print("sendto: of an fd that is no socket, and of one that is closed: {answerName(notSocket)}, {answerName(sendWord(counter))}\n")
+	print("sendto: from an address that is not mapped, to a stream and as a packet: {answerName(sendFrom(one, buffer: faultingAddress, count: wordBytes))}, {answerName(sendFrom(packets, buffer: faultingAddress, count: wordBytes))}\n")
+	let empty = sendFrom(packets, buffer: value, count: 0)
+	let emptied = receiveWord(peer)
+	let after = receiveWord(peer)
+	let nothing = sendFrom(one, buffer: value, count: 0)
+	print("sendto: no bytes are a packet, and nothing to a stream: {answerName(empty)}, {answerName(emptied)} and {answerName(after)}, {answerName(nothing)} and {answerName(receiveWord(other))}\n")
+	print("sendto: a packet longer than the buffer: {answerName(sendFrom(packets, buffer: value, count: tooManyBytes))}\n")
+	closeIt(one)
+	closeIt(other)
+	closeIt(packets)
+	closeIt(peer)
+end 'sends'
+
+// filled sends words to a socket of packets that may not wait until its buffer is full, and is how many went.
+function filled(fd Count) returns Count
+	var sent = 0 as Count
+	while not failed(sendWord(fd)) 'packets'
+		sent = __Raw.wrappingAdd(sent, right: 1)
+	end 'packets'
+	return sent
+end 'filled'
+
+function rooms()
+	let (packets, peer) = quickPackets()
+	let count = filled(packets)
+	let full = sendWord(packets)
+	_ = receiveWord(peer)
+	print("sendto: packets to a full buffer that may not wait, and once one of them is read: {answerName(full)}, {filled(packets) == 1}\n")
+	let buffer = keep(longBytes)
+	let (one, other) = quickStreams()
+	let part = sendFrom(one, buffer: buffer, count: longBytes)
+	print("sendto: a stream takes a part of what is too much for its buffer: {part > 0 and part < longBytes}, {answerName(sendWord(one))}\n")
+	let (again, reader) = quickPackets()
+	print("sendto: an equal pair takes as much: {filled(again) == count}, {streamRoom(buffer) == part}\n")
+	closeIt(packets)
+	closeIt(peer)
+	closeIt(one)
+	closeIt(other)
+	closeIt(again)
+	closeIt(reader)
+end 'rooms'
+
+// streamRoom is how much a new stream takes at once of a long send from buffer.
+function streamRoom(buffer Count) returns Count
+	let (one, other) = quickStreams()
+	let part = sendFrom(one, buffer: buffer, count: longBytes)
+	closeIt(one)
+	closeIt(other)
+	return part
+end 'streamRoom'
+
+// sentInTwo sends three bytes and then five.
+function sentInTwo(fd Count)
+	let value = __Raw.frameBuffer(wordBytes)
+	__Raw.storeWord(value, offset: 0, value: testWord)
+	_ = sendFrom(fd, buffer: value, count: shortBytes)
+	_ = sendFrom(fd, buffer: value, count: restBytes)
+end 'sentInTwo'
+
+function receives()
+	let value = __Raw.frameBuffer(wordBytes)
+	let (one, other) = quickStreams()
+	let (waiting, sender) = paired(linuxSockStream)
+	print("recvfrom: of a socket with nothing, which may not wait, or is told not to: {answerName(receiveWord(one))}, {answerName(receiveTo(waiting, buffer: value, count: wordBytes, flags: linuxMsgDontwait))}\n")
+	closeIt(waiting)
+	closeIt(sender)
+	let counter = __Raw.syscall2(linuxSysEventfd2, arg1: 0, arg2: linuxEventfdFlags)
+	print("recvfrom: of an fd that is no socket: {answerName(receiveWord(counter))}\n")
+	sentInTwo(one)
+	let first = receiveTo(other, buffer: value, count: restBytes, flags: 0)
+	print("recvfrom: a stream keeps no bounds of what was sent: {answerName(first)}, {answerName(receiveWord(other))}\n")
+	let (packets, peer) = quickPackets()
+	sentInTwo(packets)
+	let whole = receiveWord(peer)
+	let cut = receiveTo(peer, buffer: value, count: 2, flags: 0)
+	print("recvfrom: a read ends with the packet, and what it had no room for is lost: {answerName(whole)}, {answerName(cut)}, {answerName(receiveWord(peer))}\n")
+	_ = sendWord(one)
+	_ = sendWord(packets)
+	let kept = receiveTo(other, buffer: faultingAddress, count: wordBytes, flags: 0)
+	let left = receiveWord(other)
+	let lost = receiveTo(peer, buffer: faultingAddress, count: wordBytes, flags: 0)
+	print("recvfrom: to an address that is not mapped, which a stream's bytes outlast and a packet does not: {answerName(kept)}, {answerName(left)}, {answerName(lost)}, {answerName(receiveWord(peer))}\n")
+	_ = sendWord(packets)
+	let none = readTo(peer, buffer: value, count: 0)
+	print("read: no bytes, of a packet, take nothing of it: {answerName(none)}, {answerName(receiveWord(peer))}\n")
+	sentInTwo(one)
+	_ = receiveTo(other, buffer: value, count: shortBytes, flags: 0)
+	sentInTwo(packets)
+	print("ioctl: FIONREAD gives the bytes that no read has taken, of a stream and of packets: {unread(other)}, {unread(peer)}\n")
+	closeIt(counter)
+	closeIt(one)
+	closeIt(other)
+	closeIt(packets)
+	closeIt(peer)
+end 'receives'
+
+function unread(fd Count) returns Count
+	let value = __Raw.frameBuffer(wordBytes)
+	__Raw.storeWord(value, offset: 0, value: 0)
+	if failed(__Raw.syscall3(linuxSysIoctl, arg1: fd, arg2: linuxFionread, arg3: value)) then panic("FIONREAD of a socket failed")
+	return __Raw.loadWord(value, offset: 0)
+end 'unread'
+
+function endedSending(kind String, fd Count)
+	let value = __Raw.frameBuffer(wordBytes)
+	let loud = writeFrom(fd, buffer: value, count: wordBytes)
+	let told = takenAtOnce(linuxSigpipe)
+	let quiet = sendWord(fd)
+	print("shutdown: a send of one that has ended its sending, and its SIGPIPE: {kind}: {answerName(loud)}, {told}, told to send none: {answerName(quiet)}, {takenAtOnce(linuxSigpipe)}\n")
+end 'endedSending'
+
+function ends()
+	let (one, other) = quickStreams()
+	_ = sendWord(one)
+	let ended = shut(one, how: linuxShutWrite)
+	let rest = receiveWord(other)
+	let last = receiveWord(other)
+	_ = sendWord(other)
+	print("shutdown: the other one reads what was sent and then the end, and may send still: {answerName(ended)}, {answerName(rest)}, {answerName(last)}, {answerName(receiveWord(one))}\n")
+	endedSending("stream", fd: one)
+	let (packets, peer) = quickPackets()
+	_ = shut(packets, how: linuxShutWrite)
+	endedSending("packets", fd: packets)
+	let (deaf, sender) = quickStreams()
+	_ = shut(deaf, how: shutRead)
+	print("shutdown: of the receiving ends the other one's sending: {answerName(sendWord(sender))}, and a read finds the end: {answerName(receiveWord(deaf))}\n")
+	print("shutdown: again, and in a way that the kernel does not know: {answerName(shut(one, how: linuxShutWrite))}, {answerName(shut(one, how: unknownWay))}\n")
+	let counter = __Raw.syscall2(linuxSysEventfd2, arg1: 0, arg2: linuxEventfdFlags)
+	print("shutdown: of an fd that is no socket: {answerName(shut(counter, how: linuxShutWrite))}\n")
+	closeIt(counter)
+	closeIt(one)
+	closeIt(other)
+	closeIt(packets)
+	closeIt(peer)
+	closeIt(deaf)
+	closeIt(sender)
+end 'ends'
+
+// lost closes the second of a pair that has a word which nobody read, after it has sent one itself.
+function lost(one Count, other Count)
+	_ = sendWord(one)
+	_ = sendWord(other)
+	closeIt(other)
+end 'lost'
+
+function losses()
+	let (left, gone) = quickStreams()
+	closeIt(gone)
+	print("close: with all of it read, the other one reads the end, and cannot send: {answerName(receiveWord(left))}, {answerName(sendWord(left))}\n")
+	closeIt(left)
+	let (one, other) = quickStreams()
+	lost(one, other: other)
+	let first = receiveWord(one)
+	let second = receiveWord(one)
+	print("close: with something that nobody read, a stream gives what it has, then the error once, and then the end: {answerName(first)}, {answerName(second)}, {answerName(receiveWord(one))}\n")
+	closeIt(one)
+	let (packets, peer) = quickPackets()
+	lost(packets, other: peer)
+	let error = receiveWord(packets)
+	let packet = receiveWord(packets)
+	print("close: with something that nobody read, packets come after the error: {answerName(error)}, {answerName(packet)}, {answerName(receiveWord(packets))}\n")
+	closeIt(packets)
+end 'losses'
+
+function watchedFor(fd Count) returns Count
+	return queueOf(fd, events: linuxEpollIn or linuxEpollOut or linuxEpollRdhup)
+end 'watchedFor'
+
+function reports()
+	let (one, other) = quickPackets()
+	let queue = watchedFor(one)
+	let isWritable = reported(queue) == linuxEpollOut
+	_ = sendWord(other)
+	print("epoll_wait: a socket is writable, and readable once it has something: {isWritable}, {reported(queue) == (linuxEpollIn or linuxEpollOut)}\n")
+	_ = receiveWord(one)
+	_ = filled(one)
+	let isFull = reported(queue) == 0
+	_ = receiveWord(other)
+	let isStill = reported(queue) == 0
+	while not failed(receiveWord(other)) 'packets'
+		__Raw.spinPause()
+	end 'packets'
+	print("epoll_wait: one whose buffer is full is not writable, nor once one of its packets is read, and is once all are: {isFull}, {isStill}, {reported(queue) == linuxEpollOut}\n")
+	_ = shut(other, how: linuxShutWrite)
+	let hasEnd = reported(queue) == (linuxEpollIn or linuxEpollOut or linuxEpollRdhup)
+	closeIt(other)
+	let isClosed = reported(queue) == (linuxEpollIn or linuxEpollOut or linuxEpollRdhup or linuxEpollHup)
+	let (loser, closer) = quickStreams()
+	let failing = watchedFor(loser)
+	_ = sendWord(loser)
+	closeIt(closer)
+	let hasLost = reported(failing) == (linuxEpollIn or linuxEpollOut or linuxEpollRdhup or linuxEpollHup or linuxEpollErr)
+	print("epoll_wait: the end of what the other one sends, and the other one's close, and one that lost something: {hasEnd}, {isClosed}, {hasLost}\n")
+	let (reader, sender) = quickStreams()
+	let edges = queueOf(reader, events: linuxEpollIn or linuxEpollEt)
+	_ = sendWord(sender)
+	let edge = reported(edges) == linuxEpollIn
+	let quiet = reported(edges)
+	_ = sendWord(sender)
+	print("epoll_wait: watched by its edges a socket is reported once, and again after a send: {edge}, {quiet}, {reported(edges) == linuxEpollIn}\n")
+	closeIt(queue)
+	closeIt(one)
+	closeIt(failing)
+	closeIt(loser)
+	closeIt(edges)
+	closeIt(reader)
+	closeIt(sender)
+end 'reports'
+
+function readsWord(fd Count, buffer Count) returns Count
+	let record = transferRecord(fd, buffer: buffer, count: wordBytes)
+	_ = startWait(reading(), record: record)
+	return record
+end 'readsWord'
+
+function answered(record Count) returns Count
+	let answer = awaitWait(record)
+	free(record)
+	return answer
+end 'answered'
+
+function waits()
+	let value = keep(wordBytes)
+	let (one, other) = paired(linuxSockStream)
+	let first = readsWord(one, buffer: value)
+	_ = sendWord(other)
+	print("read: a read that waits ends with what is sent: {answerName(answered(first))}, {__Raw.loadWord(value, offset: 0) == testWord}\n")
+	let second = readsWord(one, buffer: value)
+	_ = shut(other, how: linuxShutWrite)
+	print("read: a read that waits ends with the end of the other one's sending: {answerName(answered(second))}\n")
+	let (left, gone) = paired(linuxSockSeqpacket)
+	_ = sendWord(left)
+	let third = readsWord(left, buffer: value)
+	closeIt(gone)
+	print("read: a read that waits ends with the other one's close, which lost something: {answerName(answered(third))}\n")
+	let (writer, reader) = paired(linuxSockStream)
+	let long = transferRecord(writer, buffer: keep(longBytes), count: longBytes)
+	_ = startWait(writing(), record: long)
+	let came = readWhole(reader, count: longBytes)
+	print("write: a write to a stream that waits goes on as the other one reads, to its last byte: {came and answered(long) == longBytes}\n")
+	packetWaits(value)
+	leftByItsReader()
+	closeIt(one)
+	closeIt(other)
+	closeIt(left)
+	closeIt(writer)
+	closeIt(reader)
+end 'waits'
+
+function packetWaits(value Count)
+	let (quick, room) = quickPackets()
+	let count = filled(quick)
+	closeIt(quick)
+	closeIt(room)
+	let (writer, reader) = paired(linuxSockSeqpacket)
+	for _ in 0 upto count 'packets'
+		_ = sendWord(writer)
+	end 'packets'
+	let record = transferRecord(writer, buffer: value, count: wordBytes)
+	_ = startWait(writing(), record: record)
+	for _ in 0 upto count 'packets'
+		_ = receiveWord(reader)
+	end 'packets'
+	print("write: a packet that waits for room is sent once there is some: {answerName(answered(record))}\n")
+	closeIt(writer)
+	closeIt(reader)
+end 'packetWaits'
+
+function leftByItsReader()
+	let buffer = keep(longBytes)
+	let room = streamRoom(buffer)
+	let (writer, reader) = paired(linuxSockStream)
+	let record = transferRecord(writer, buffer: buffer, count: longBytes)
+	_ = startWait(writing(), record: record)
+	closeIt(reader)
+	let part = answered(record)
+	print("write: a write to a stream that waits as the other one closes ends with the part that went, and then EPIPE: {part == room}, {answerName(sendWord(writer))}\n")
+	closeIt(writer)
+end 'leftByItsReader'
+
+function brokenPart()
+	let buffer = keep(longBytes)
+	let room = streamRoom(buffer)
+	let (writer, reader) = paired(linuxSockStream)
+	let record = transferRecord(writer, buffer: buffer, count: longBytes)
+	threadSignalled(startWait(writing(), record: record), signal: linuxSigusr1)
+	print("write: a write to a stream that waits, of which a part went, ends with the part where a handler with SA_RESTART breaks it off: {answered(record) == room}\n")
+	closeIt(writer)
+	closeIt(reader)
+end 'brokenPart'
+
+function brokenWhole()
+	let (reader, writer) = paired(linuxSockSeqpacket)
+	let record = transferRecord(reader, buffer: keep(wordBytes), count: wordBytes)
+	threadSignalled(startWait(reading(), record: record), signal: linuxSigusr1)
+	awaitHandled(record)
+	_ = sendWord(writer)
+	print("read: a read that waits is made again after a handler with SA_RESTART: {answerName(answered(record))}\n")
+	closeIt(writer)
+	closeIt(reader)
+end 'brokenWhole'
+
+function brokenRead()
+	let (reader, writer) = paired(linuxSockStream)
+	let record = transferRecord(reader, buffer: keep(wordBytes), count: wordBytes)
+	threadSignalled(startWait(reading(), record: record), signal: linuxSigusr1)
+	let result = awaitWait(record)
+	print("read: a read that waits and that a handler without SA_RESTART broke off: {__Raw.loadWord(record, offset: waitHandledOffset)} handler, {answerName(result)}\n")
+	free(record)
+	closeIt(writer)
+	closeIt(reader)
+end 'brokenRead'

@@ -1,0 +1,104 @@
+// The two sides of a foreign library, a program and its worker, each a green thread that reads and writes the section at an address of its
+// own, answer each other by the functions that both have for it: the one that sleeps says for which message, and the one that writes it
+// wakes the other only where that is owed. The program waits for some of its answers for a time alone, takes back that it sleeps then and
+// looks once more, and waits again where the answer is missing, at last with no end. A wake that is lost leaves both asleep, and one that
+// comes with no message is counted. The worker's last wait is for the program to close its end.
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// model-harness: processors 2 3 4, steps 1114169
+//> 100 messages each way, and wakes with no message: 0
+// with: runtime/foreigners
+// with: runtime/foreignwakes
+// with: runtime/members
+
+let messages = 100 as Count
+
+// Of so many of its answers the program waits for one with a deadline, by each of these times in turn and then with none.
+let timedOf = 2 as Count
+
+let waitsNanos = [1, 2000, 20000] as Counts
+
+typealias Counts = Array with Count
+
+let onePoll = 1 as Count
+
+function main() returns ExitCode
+	let record = sectionMade()
+	let theirs = foreignSectionMapped(wordAt(record, offset: foreignSection))
+	if failed(theirs) then panic("the section was not mapped a second time")
+	let program = sideOf(wordAt(record, offset: foreignView), isProgram: true)
+	let worker = sideOf(theirs, isProgram: false)
+	wakesJoined(record, program: fieldAt(program, offset: sideEnds), worker: fieldAt(worker, offset: sideEnds))
+	let answering = startHelper(__Raw.codeAddress("answers"), argument: worker)
+	var empty = 0 as Count
+	for number in 1 to messages 'messages'
+		writes(program, number: number)
+		empty = __Raw.wrappingAdd(empty, right: readsNext(program, number: number, timed: number mod timedOf == 0))
+	end 'messages'
+	closeFd(wordAt(fieldAt(program, offset: sideEnds), offset: endAwaits))
+	empty = __Raw.wrappingAdd(empty, right: greenAwait(answering))
+	print("{messages} messages each way, and wakes with no message: {empty}\n")
+	if not servedPagesFreed(theirs, bytes: foreignSectionBytes) then panic("the second mapping of the section was not given back")
+	freeUncounted(program)
+	freeUncounted(worker)
+	sectionReleased(record)
+	return 0
+end 'main'
+
+// answers is the worker's side until the program's end is closed, and gives how many wakes came to it with no message.
+function answers(g Count) returns Count
+	let side = greenArgument(g, index: 0)
+	var empty = 0 as Count
+	for number in 1 to messages 'messages'
+		empty = __Raw.wrappingAdd(empty, right: readsNext(side, number: number, timed: false))
+		writes(side, number: number)
+	end 'messages'
+	let mine = wordAt(fieldAt(side, offset: sideEnds), offset: endAwaits)
+	enterBlocking()
+	let last = foreignWakesTaken(mine, waits: true)
+	exitBlocking()
+	if last != 0 then panic("the wait for the program's end ended with {last}")
+	closeFd(mine)
+	return empty
+end 'answers'
+
+function writes(side Count, number Count)
+	__Raw.storeRelease(wordAt(side, offset: sideView), offset: wordAt(side, offset: sideWrites), value: number)
+	sideWakesOther(side, number: number)
+end 'writes'
+
+// readsNext waits for the message of a number, and gives how many wakes came without it. As in foreignAwaitedUntil, the time says nothing of
+// a message that is there already, whose wake is on its way.
+function readsNext(side Count, number Count, timed bool) returns Count
+	let view = wordAt(side, offset: sideView)
+	let own = wordAt(side, offset: sideOwn)
+	let reads = wordAt(side, offset: sideReads)
+	var empty = 0 as Count
+	var waited = 0 as Count
+	while foreignSleeps(view, sleeper: own, message: reads, number: number) 'asleep'
+		let gaveUp = timed and waited < waitsNanos.count() and __Raw.loadAcquire(view, offset: reads) != number and not wakeIn(side, nanos: try waitsNanos.get(waited) otherwise panic("no such time"))
+		waited = __Raw.wrappingAdd(waited, right: 1)
+		if gaveUp 'time'
+			let looked = foreignSleepGivenUp(view, sleeper: own, message: reads, number: number)
+			if looked == ForeignLastLook.missing then continue 'asleep'
+			if looked == ForeignLastLook.owed then sideTakesWake(side)
+			return empty
+		end 'time'
+		sideTakesWake(side)
+		if __Raw.loadAcquire(view, offset: reads) == number then return empty
+		empty = __Raw.wrappingAdd(empty, right: 1)
+	end 'asleep'
+	return empty
+end 'readsNext'
+
+// wakeIn is whether a wake lies there for a side within a time.
+function wakeIn(side Count, nanos Count) returns bool
+	let polls = __Raw.frameBuffer(linuxPollFdBytes)
+	let time = __Raw.frameBuffer(linuxTimespecBytes)
+	pollSet(polls, index: 0, fd: wordAt(fieldAt(side, offset: sideEnds), offset: endAwaits))
+	storeTimespec(time, nanos: nanos)
+	enterBlocking()
+	let ready = __Raw.syscall5(linuxSysPpoll, arg1: polls, arg2: onePoll, arg3: time, arg4: 0, arg5: linuxSignalMaskBytes)
+	exitBlocking()
+	if failed(ready) and not interrupted(ready) then panic("the poll for a wake failed")
+	return ready == onePoll
+end 'wakeIn'

@@ -141,7 +141,8 @@ end 'pageStart'
 // the arena. The writes that a page's protection allows are held besides to the addresses from writesFrom up to writesTo, which are
 // every address but while a probe runs (confineWrites). Every access of the process goes through touch, which tells the race oracle
 // of it (races), and the calls that take a page's memory through wipe; one of the model's own is a peek, which does neither. What the
-// arena has of a word that a store is held to is what its thread sees (stores), which a peek reads.
+// arena has of a word that a store is held to is what its thread sees (stores), which a peek reads. A mapped range of a file of memory names
+// its view, whose pages are the file's (shared).
 export type Memory
 	var mapped as Spans
 	var slots as table.IntMap with Count
@@ -156,15 +157,16 @@ export type Memory
 	var writesTo as Count
 	var races as Races
 	var stores as StoreBuffers
+	var shared as SharedPages
 
 	export static function new() returns Memory
-		return Memory{mapped: Spans.new(), slots: table.IntMap.new(), arena: ByteArray.create(0), arenaHeld: 0, spare: Counts.create(0), cacheHolds: false, cachedPage: 0, cachedBase: 0, cachedProtection: 0, writesFrom: 0, writesTo: highestAddress, races: Races.new(), stores: StoreBuffers.none()}
+		return Memory{mapped: Spans.new(), slots: table.IntMap.new(), arena: ByteArray.create(0), arenaHeld: 0, spare: Counts.create(0), cacheHolds: false, cachedPage: 0, cachedBase: 0, cachedProtection: 0, writesFrom: 0, writesTo: highestAddress, races: Races.new(), stores: StoreBuffers.none(), shared: SharedPages.none()}
 	end 'new'
 
 	// mapProbeStack maps the stack of the probes, past the end of the process's space, so that no call of the process finds it in its
 	// way and no limit of the process counts it.
 	function mapProbeStack(mutates self)
-		mapped.set(probeStackLow, limit: probeStackTop, value: Option.some(linuxProtReadWrite), extra: 0)
+		mapped.set(probeStackLow, limit: probeStackTop, value: Option.some(linuxProtReadWrite), extra: noView)
 		cacheHolds = false
 	end 'mapProbeStack'
 
@@ -193,16 +195,21 @@ export type Memory
 		if cacheHolds and cachedPage == page and self.allows(cachedProtection, access: access) then return cachedBase
 		let range = mapped.find(address)
 		if not range.isSome() then throw Fault.of(access, address: address)
-		let protection = mapped.valueAt(range.unwrap())
+		let protection = mapped.valueAt(range.clone().unwrap())
 		if not self.allows(protection, access: access) then throw Fault.of(access, address: address)
 		var slot as Count
 		var held as Count
 		if slots.find(page, slot: slot) 'known'
 			held = slots.valueAt(slot)
 		end 'known' else 'fresh'
-			held = self.newPage()
+			let view = mapped.extraAt(range.unwrap())
+			if view == noView 'own'
+				held = self.newPage()
+				if races.started then races.pageMade(pageStart(held), address: pageStart(page))
+			end 'own' else 'file'
+				held = try self.frameFor(view, address: address, access: access)
+			end 'file'
 			slots.insert(page, value: held)
-			if races.started then races.pageMade(pageStart(held), address: pageStart(page))
 		end 'fresh'
 		cacheHolds = true
 		cachedPage = page
@@ -372,22 +379,33 @@ export type Memory
 		var at = address
 		var left = count
 		while left > 0 'pages'
-			let range = mapped.find(at)
-			if not range.isSome() or not self.allows(mapped.valueAt(range.unwrap()), access: Access.read) then return Option.none
+			let found = mapped.find(at)
+			if not found.isSome() then return Option.none
+			let range = found.unwrap()
+			let view = mapped.extraAt(range)
+			if not self.allows(mapped.valueAt(range), access: Access.read) or (view != noView and shared.isPast(view, address: at)) then return Option.none
 			let room = bytesToPageEnd(at)
 			let taken = left if left < room else room
-			var slot as Count
-			if slots.find(pageOf(at), slot: slot) 'touched'
-				let from = heldSum(pageStart(slots.valueAt(slot)), b: at and pageMask)
-				bytes.append((try arena.slice(from, endIndex: heldSum(from, b: taken)) otherwise panic("model: a page past the arena")).toArray())
-			end 'touched' else 'untouched'
-				bytes.growFilled(heldSum(bytes.count(), b: taken), value: 0 as Byte)
-			end 'untouched'
+			match self.heldPage(at, view: view) 'page'
+				some(page) then bytes.append(self.arenaBytes(heldSum(pageStart(page), b: at and pageMask), count: taken))
+				none then bytes.growFilled(heldSum(bytes.count(), b: taken), value: 0 as Byte)
+			end 'page'
 			at = ir.wrapAdd(at, b: taken)
 			left = ir.wrapSub(left, b: taken)
 		end 'pages'
 		return Option.some(bytes)
 	end 'peekBytes'
+
+	// heldPage is the page of the arena that is at an address, which a view has mapped where it is one, none where nothing touched it.
+	function heldPage(address Count, view Count) returns Option with Count
+		var slot as Count
+		if slots.find(pageOf(address), slot: slot) then return Option.some(slots.valueAt(slot))
+		return Option.none if view == noView else shared.frameAt(view, address: address)
+	end 'heldPage'
+
+	function arenaBytes(from Count, count Count) returns ByteArray
+		return (try arena.slice(from, endIndex: heldSum(from, b: count)) otherwise panic("model: a page past the arena")).toArray()
+	end 'arenaBytes'
 
 	function isMapped(address Count, length Count) returns bool
 		var at = address
@@ -459,19 +477,27 @@ export type Memory
 	// the address, so what was done with the span has no history past it. No processor reaches the span any more
 	// when the kernel gives the memory away (its TLB flush), so the stores to it that any thread holds go out first, as they do where a
 	// span is protected or discarded.
-	function replace(mutates self, address Count, length Count, protection Option with Count)
+	function replace(mutates self, address Count, length Count, protection Option with Count, view Count = noView)
 		self.drainsWithin(address, length: length)
 		self.wipe(address, length: length)
-		self.place(address, length: length, protection: protection)
+		self.place(address, length: length, protection: protection, view: view)
 		self.drop(address, length: length)
 		if races.started then races.forgetDiscards(address, length: length)
+		self.unusedLeft()
 	end 'replace'
 
 	// protect gives a range that is mapped a protection, which its pages keep what they hold under.
 	function protect(mutates self, address Count, length Count, protection Count)
 		self.drainsWithin(address, length: length)
 		if not self.isMapped(address, length: length) then panic("model: a protection of a range that is not mapped")
-		self.place(address, length: length, protection: Option.some(protection))
+		let limit = ir.wrapAdd(address, b: length)
+		var at = address
+		while at < limit 'ranges'
+			let range = mapped.find(at).unwrap()
+			let past = smaller(mapped.upperAt(range), b: limit)
+			self.place(at, length: ir.wrapSub(past, b: at), protection: Option.some(protection), view: mapped.extraAt(range))
+			at = past
+		end 'ranges'
 	end 'protect'
 
 	// discard makes the pages of a range that is mapped zero again, as MADV_DONTNEED does: each is made at its next touch. It stands
@@ -485,22 +511,24 @@ export type Memory
 	end 'discard'
 
 	// wipe is the write that the kernel makes of a span as it takes its memory, by the calling thread: held against what was done with
-	// each page that was touched, and with the discards of those that were not.
+	// each page that was touched, and with the discards of those that were not. The pages of a file stay as they are.
 	function wipe(mutates self, address Count, length Count)
 		if not races.watching then return
 		for page in self.touchedPages(address, length: length) 'pages'
 			var slot as Count
 			if not slots.find(page, slot: slot) then panic("model: a touched page with no memory")
+			if shared.isFrame(slots.valueAt(slot)) then continue 'pages'
 			races.note(pageStart(slots.valueAt(slot)), address: pageStart(page), count: linuxPageBytes, access: Access.write, how: AccessClass.plain)
 		end 'pages'
 		races.wipesDiscarded(address, length: length)
 	end 'wipe'
 
-	// place sets the mapped ranges over an aligned span: it holds a protection where there is one, and is unmapped otherwise.
-	function place(mutates self, address Count, length Count, protection Option with Count)
+	// place sets the mapped ranges over an aligned span: it holds a protection where there is one, with the view of a file that it is of, and
+	// is unmapped otherwise.
+	function place(mutates self, address Count, length Count, protection Option with Count, view Count)
 		if not pageAligned(address) or not pageAligned(length) or length == 0 or length > userSpaceEnd or address > userSpaceEnd - length then panic("model: a range that no mapping can be")
 		let limit = try address + length otherwise panic("model: a range past the address space")
-		mapped.set(address, limit: limit, value: protection, extra: 0)
+		mapped.set(address, limit: limit, value: protection, extra: view)
 		cacheHolds = false
 	end 'place'
 
@@ -533,8 +561,13 @@ export type Memory
 
 	function free(mutates self, page Count)
 		match slots.remove(page) 'freed'
-			some(slot) then self.release(slot)
+			some(slot) then self.unmapped(slot)
 			none then return
 		end 'freed'
 	end 'free'
+
+	// unmapped lets go of a page of the arena that an address no longer has, but for one that is a file's.
+	function unmapped(mutates self, slot Count)
+		if not shared.isFrame(slot) then self.release(slot)
+	end 'unmapped'
 end 'Memory'

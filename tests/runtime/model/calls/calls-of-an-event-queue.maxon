@@ -45,9 +45,6 @@
 // with: runtime/signals
 // with: runtime/threads
 
-// An address that no program has mapped.
-let unmappedAddress = 16 as Count
-
 let unknownFlag = 1 as Count
 
 let epollCtlMod = 3 as Count
@@ -95,14 +92,6 @@ end 'eventfd'
 function timerfdCreate(flags Count) returns Count
 	return __Raw.syscall2(linuxSysTimerfdCreate, arg1: linuxClockMonotonic, arg2: flags)
 end 'timerfdCreate'
-
-function closeIt(fd Count)
-	if failed(__Raw.syscall1(linuxSysClose, arg1: fd)) then panic("an fd of the test's was not closed")
-end 'closeIt'
-
-function closedOnExec(fd Count) returns bool
-	return __Raw.syscall3(linuxSysFcntl, arg1: fd, arg2: linuxFcntlGetDescriptorFlags, arg3: 0) == 1
-end 'closedOnExec'
 
 function readCount(fd Count, value Count) returns Count
 	return __Raw.syscall3(linuxSysRead, arg1: fd, arg2: value, arg3: wordBytes)
@@ -163,7 +152,7 @@ function controls()
 	print("epoll_ctl: of a queue that is no event queue, and of the queue itself: {answerName(control(other, operation: linuxEpollCtlAdd, fd: counter, events: linuxEpollIn))}, {answerName(control(queue, operation: linuxEpollCtlAdd, fd: queue, events: linuxEpollIn))}\n")
 	closeAndAsk(other)
 	print("epoll_ctl: of an fd that is closed: {answerName(control(queue, operation: linuxEpollCtlAdd, fd: other, events: linuxEpollIn))}\n")
-	print("epoll_ctl: an event at an address that is not mapped: {answerName(__Raw.syscall4(linuxSysEpollCtl, arg1: queue, arg2: linuxEpollCtlAdd, arg3: counter, arg4: unmappedAddress))}\n")
+	print("epoll_ctl: an event at an address that is not mapped: {answerName(__Raw.syscall4(linuxSysEpollCtl, arg1: queue, arg2: linuxEpollCtlAdd, arg3: counter, arg4: faultingAddress))}\n")
 	closeIt(counter)
 	closeIt(queue)
 end 'controls'
@@ -212,7 +201,7 @@ function reports()
 	let closed = queueMade()
 	closeAndAsk(closed)
 	print("epoll_wait: of a queue that is no event queue, and of one that is closed: {answerName(ready(counter, events: events))}, {answerName(ready(closed, events: events))}\n")
-	print("epoll_wait: room for events at an address that is not mapped: {answerName(ready(queue, events: unmappedAddress))}\n")
+	print("epoll_wait: room for events at an address that is not mapped: {answerName(ready(queue, events: faultingAddress))}\n")
 	_ = control(queue, operation: linuxEpollCtlDel, fd: counter, events: 0)
 	let record = waiterOn(queue, millis: shortWaitMillis)
 	_ = startWait(__Raw.codeAddress("waitsOnQueue"), record: record)
@@ -327,7 +316,7 @@ function timers()
 	print("timerfd_settime: a flag that the kernel does not know: {answerName(setTimer(timer, flags: unknownTimerFlag, given: given, old: 0))}\n")
 	let counter = made()
 	print("timerfd_settime: of an fd that is no timer: {answerName(setTimer(counter, flags: 0, given: given, old: 0))}\n")
-	print("timerfd_settime: a setting at an address that is not mapped: {answerName(setTimer(timer, flags: 0, given: unmappedAddress, old: 0))}\n")
+	print("timerfd_settime: a setting at an address that is not mapped: {answerName(setTimer(timer, flags: 0, given: faultingAddress, old: 0))}\n")
 	closeIt(counter)
 	closeIt(timer)
 	closeIt(queue)

@@ -1,0 +1,297 @@
+// The calls of a file of memory that the machine model answers, each made by its number: memfd_create, ftruncate, fallocate, and fcntl's of
+// its seals, fstat, and mmap, munmap and mprotect of its shared mappings. The real system and the model must give these lines alike.
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+//> memfd_create: a file of no bytes is made, open to read and to write, which an exec closes: true, true
+//> memfd_create: a flag that the kernel does not know: EINVAL
+//> memfd_create: a name of 249 bytes, and one of 250: true, EINVAL
+//> memfd_create: a name at an address that is not mapped: EFAULT
+//> memfd_create: one that is never to be executed can be sealed, from Linux 6.3 on: true
+//> fcntl: a file has the seals that it was given, one after the other: 0, 0, 0, true
+//> fcntl: no seal is added after the one that says so: EPERM
+//> fcntl: the seals of an fd that is no such file: EINVAL, EINVAL
+//> ftruncate: a file gets the length asked for, longer and shorter: 0, true, 0, true
+//> ftruncate: a length below 0, and an fd that is closed: EINVAL, EBADF
+//> ftruncate: a file sealed so grows no more, and gets no shorter, and keeps its length: EPERM, EPERM, 0
+//> ftruncate: past the limit of a file's length the thread gets SIGXFSZ, though the file is sealed: EFBIG, true, true
+//> fallocate: a range past the end gives the file its length, and one within it none: 0, true, 0, true
+//> fallocate: no bytes, and a range that begins below 0: EINVAL, EINVAL
+//> fallocate: of an fd that is closed: EBADF
+//> fallocate: a file sealed so gets storage within its length alone: 0, EPERM
+//> fallocate: past the limit of a file's length: EFBIG, SIGXFSZ: true
+//> mmap: a file of memory reads as zeros, and what is written at one address is read at another: true, true
+//> mmap: a mapping from the second page of the file: true
+//> mmap: an offset off a page, and an fd that is closed: EINVAL, EBADF
+//> mmap: the file keeps what was written while nothing maps it: true
+//> mmap: a mapping outlasts the fd: true
+//> mmap: what a shorter file lost reads as zeros once it is longer again, and what it kept is there: true, true
+//> mmap: a call that is given an address past the end of the file: EFAULT, and before it: 8
+//> munmap: a part of a mapping leaves the rest, and the file, as they were: 0, true
+//> mprotect: a mapping made inaccessible and writable again keeps its words: 0, 0, true
+//> madvise: MADV_DONTDUMP of a mapping of a file: 0
+// with: runtime/modelcalls
+// with: runtime/callfds
+// with: runtime/looks
+// with: runtime/machinemodel
+// with: runtime/rounds
+// with: runtime/signals
+// with: runtime/threads
+
+let unknownFlag = 0x100 as Count
+
+// The bits that hold MFD_NOEXEC_SEAL's mark among the seals (F_SEAL_EXEC), and those that let a file be executed among its mode.
+let neverExecuted = 32 as Count
+
+let executeMode = 73 as Count
+
+let regularFile = 32768 as Count
+
+let mostName = 249 as Count
+
+let everyBit = 18446744073709551615 as Count
+
+let testWord = 0x5A5A5A5A5A as Count
+
+let otherWord = 0xC3C3C3C3C3 as Count
+
+// The limit of a file's length that the test sets, and a length past it.
+let testFileLimit = 1048576 as Count
+
+let pastFileLimit = 2097152 as Count
+
+// The words of a struct rlimit: the soft limit, then the hard one.
+let limitBytes = 16 as Count
+
+function main() returns ExitCode
+	keepRuntimeSignals()
+	_ = signalsBlockedWith(signalSetBit(linuxSigxfsz))
+	creations()
+	seals()
+	lengths()
+	storage()
+	views()
+	losses()
+	parts()
+	return 0
+end 'main'
+
+function memfdCreate(name Count, flags Count) returns Count
+	return __Raw.syscall2(linuxSysMemfdCreate, arg1: name, arg2: flags)
+end 'memfdCreate'
+
+// nameOf is a name of a number of bytes.
+function nameOf(bytes Count) returns Count
+	let name = keep(__Raw.wrappingAdd(bytes, right: 1))
+	for at in 0 upto bytes 'letters'
+		__Raw.storeByte(name, offset: at, value: 0x61 as Byte)
+	end 'letters'
+	__Raw.storeByte(name, offset: bytes, value: 0 as Byte)
+	return name
+end 'nameOf'
+
+// made is a file of memory of a number of bytes, which can be sealed.
+function made(bytes Count) returns Count
+	let fd = memfdCreate(nameOf(1), flags: linuxMfdCloexec or linuxMfdAllowSealing)
+	if failed(fd) then panic("a file of memory was not made")
+	if failed(ftruncate(fd, bytes: bytes)) then panic("a file of memory did not get its length")
+	return fd
+end 'made'
+
+function ftruncate(fd Count, bytes Count) returns Count
+	return __Raw.syscall2(linuxSysFtruncate, arg1: fd, arg2: bytes)
+end 'ftruncate'
+
+function fallocate(fd Count, offset Count, bytes Count) returns Count
+	return __Raw.syscall4(linuxSysFallocate, arg1: fd, arg2: 0, arg3: offset, arg4: bytes)
+end 'fallocate'
+
+function addSeals(fd Count, seals Count) returns Count
+	return __Raw.syscall3(linuxSysFcntl, arg1: fd, arg2: linuxFcntlAddSeals, arg3: seals)
+end 'addSeals'
+
+function sealsOf(fd Count) returns Count
+	return __Raw.syscall3(linuxSysFcntl, arg1: fd, arg2: linuxFcntlGetSeals, arg3: 0)
+end 'sealsOf'
+
+function modeOf(fd Count) returns Count
+	let status = __Raw.frameBuffer(linuxStatBytes)
+	if failed(__Raw.syscall2(linuxSysFstat, arg1: fd, arg2: status)) then panic("a file of memory gave no status")
+	return __Raw.loadWord32(status, offset: linuxStatModeOffset)
+end 'modeOf'
+
+function lengthOf(fd Count) returns Count
+	let status = __Raw.frameBuffer(linuxStatBytes)
+	if failed(__Raw.syscall2(linuxSysFstat, arg1: fd, arg2: status)) then panic("a file of memory gave no status")
+	return __Raw.loadWord(status, offset: linuxStatSizeOffset)
+end 'lengthOf'
+
+function creations()
+	let fd = memfdCreate(nameOf(1), flags: linuxMfdCloexec or linuxMfdAllowSealing)
+	print("memfd_create: a file of no bytes is made, open to read and to write, which an exec closes: {not failed(fd) and closedOnExec(fd) and (statusOf(fd) and accessMode) == 2}, {(modeOf(fd) and fileTypeMask) == regularFile and lengthOf(fd) == 0}\n")
+	print("memfd_create: a flag that the kernel does not know: {answerName(memfdCreate(nameOf(1), flags: unknownFlag))}\n")
+	let long = memfdCreate(nameOf(mostName), flags: linuxMfdCloexec)
+	print("memfd_create: a name of 249 bytes, and one of 250: {not failed(long)}, {answerName(memfdCreate(nameOf(mostName + 1), flags: linuxMfdCloexec))}\n")
+	print("memfd_create: a name at an address that is not mapped: {answerName(memfdCreate(faultingAddress, flags: linuxMfdCloexec))}\n")
+	let never = memfdCreate(nameOf(1), flags: linuxMfdCloexec or linuxMfdNoexecSeal)
+	print("memfd_create: one that is never to be executed can be sealed, from Linux 6.3 on: {isNeverExecuted(never)}\n")
+	if not failed(never) then closeIt(never)
+	closeIt(long)
+	closeIt(fd)
+end 'creations'
+
+// isNeverExecuted is whether MFD_NOEXEC_SEAL did what the kernel's version says.
+function isNeverExecuted(fd Count) returns bool
+	if kernelBefore(6, minor: 3) then return failed(fd) and errnoOf(fd) == linuxEinval
+	return not failed(fd) and (modeOf(fd) and executeMode) == 0 and sealsOf(fd) == neverExecuted and addSeals(fd, seals: linuxSealShrink) == 0
+end 'isNeverExecuted'
+
+function seals()
+	let fd = made(linuxPageBytes)
+	// A system may make every such file one that is never executed, which is a seal that the test asked for none of.
+	let first = sealsOf(fd) and not neverExecuted
+	let shrink = addSeals(fd, seals: linuxSealShrink)
+	let grow = addSeals(fd, seals: linuxSealGrow or linuxSealSeal)
+	print("fcntl: a file has the seals that it was given, one after the other: {answerName(first)}, {answerName(shrink)}, {answerName(grow)}, {(sealsOf(fd) and not neverExecuted) == (linuxSealShrink or linuxSealGrow or linuxSealSeal)}\n")
+	print("fcntl: no seal is added after the one that says so: {answerName(addSeals(fd, seals: linuxSealGrow))}\n")
+	let counter = __Raw.syscall2(linuxSysEventfd2, arg1: 0, arg2: linuxEventfdFlags)
+	print("fcntl: the seals of an fd that is no such file: {answerName(addSeals(counter, seals: linuxSealGrow))}, {answerName(sealsOf(counter))}\n")
+	closeIt(counter)
+	closeIt(fd)
+end 'seals'
+
+function lengths()
+	let fd = made(0)
+	let longer = ftruncate(fd, bytes: 3 * linuxPageBytes)
+	let isLonger = lengthOf(fd) == 3 * linuxPageBytes
+	let shorter = ftruncate(fd, bytes: 5)
+	print("ftruncate: a file gets the length asked for, longer and shorter: {answerName(longer)}, {isLonger}, {answerName(shorter)}, {lengthOf(fd) == 5}\n")
+	let below = ftruncate(fd, bytes: everyBit)
+	closeAndAsk(fd)
+	print("ftruncate: a length below 0, and an fd that is closed: {answerName(below)}, {answerName(ftruncate(fd, bytes: 0))}\n")
+	let sealed = made(linuxPageBytes)
+	_ = addSeals(sealed, seals: linuxSealShrink or linuxSealGrow)
+	print("ftruncate: a file sealed so grows no more, and gets no shorter, and keeps its length: {answerName(ftruncate(sealed, bytes: 2 * linuxPageBytes))}, {answerName(ftruncate(sealed, bytes: 0))}, {answerName(ftruncate(sealed, bytes: linuxPageBytes))}\n")
+	let kept = fileLimitLowered()
+	let past = ftruncate(sealed, bytes: pastFileLimit)
+	fileLimitBack(kept)
+	print("ftruncate: past the limit of a file's length the thread gets SIGXFSZ, though the file is sealed: {answerName(past)}, {takenAtOnce(linuxSigxfsz)}, {lengthOf(sealed) == linuxPageBytes}\n")
+	closeIt(sealed)
+end 'lengths'
+
+function fileLimit(given Count, old Count)
+	if failed(__Raw.syscall4(linuxSysPrlimit64, arg1: 0, arg2: linuxRlimitFsize, arg3: given, arg4: old)) then panic("the limit of a file's length was not read or set")
+end 'fileLimit'
+
+// fileLimitLowered sets the limit of a file's length, and gives what it was, for fileLimitBack.
+function fileLimitLowered() returns Count
+	let kept = alloc(limitBytes)
+	let lowered = __Raw.frameBuffer(limitBytes)
+	fileLimit(0, old: kept)
+	__Raw.storeWord(lowered, offset: 0, value: testFileLimit)
+	__Raw.storeWord(lowered, offset: wordBytes, value: __Raw.loadWord(kept, offset: wordBytes))
+	fileLimit(lowered, old: 0)
+	return kept
+end 'fileLimitLowered'
+
+function fileLimitBack(kept Count)
+	fileLimit(kept, old: 0)
+	free(kept)
+end 'fileLimitBack'
+
+function storage()
+	let fd = made(0)
+	let grown = fallocate(fd, offset: linuxPageBytes, bytes: linuxPageBytes)
+	let isGrown = lengthOf(fd) == 2 * linuxPageBytes
+	let within = fallocate(fd, offset: 0, bytes: linuxPageBytes)
+	print("fallocate: a range past the end gives the file its length, and one within it none: {answerName(grown)}, {isGrown}, {answerName(within)}, {lengthOf(fd) == 2 * linuxPageBytes}\n")
+	print("fallocate: no bytes, and a range that begins below 0: {answerName(fallocate(fd, offset: 0, bytes: 0))}, {answerName(fallocate(fd, offset: everyBit, bytes: linuxPageBytes))}\n")
+	closeAndAsk(fd)
+	print("fallocate: of an fd that is closed: {answerName(fallocate(fd, offset: 0, bytes: linuxPageBytes))}\n")
+	let sealed = made(linuxPageBytes)
+	_ = addSeals(sealed, seals: linuxSealGrow)
+	print("fallocate: a file sealed so gets storage within its length alone: {answerName(fallocate(sealed, offset: 0, bytes: linuxPageBytes))}, {answerName(fallocate(sealed, offset: 0, bytes: 2 * linuxPageBytes))}\n")
+	closeIt(sealed)
+	let open = made(0)
+	let kept = fileLimitLowered()
+	let past = fallocate(open, offset: testFileLimit, bytes: linuxPageBytes)
+	fileLimitBack(kept)
+	print("fallocate: past the limit of a file's length: {answerName(past)}, SIGXFSZ: {takenAtOnce(linuxSigxfsz)}\n")
+	closeIt(open)
+end 'storage'
+
+function mapFile(fd Count, offset Count, bytes Count) returns Count
+	return __Raw.syscall6(linuxSysMmap, arg1: 0, arg2: bytes, arg3: linuxProtReadWrite, arg4: linuxMapShared, arg5: fd, arg6: offset)
+end 'mapFile'
+
+function viewOf(fd Count, offset Count, bytes Count) returns Count
+	let view = mapFile(fd, offset: offset, bytes: bytes)
+	if failed(view) then panic("a file of memory was not mapped: {answerName(view)}")
+	return view
+end 'viewOf'
+
+function unmapped(view Count, bytes Count) returns Count
+	return __Raw.syscall2(linuxSysMunmap, arg1: view, arg2: bytes)
+end 'unmapped'
+
+function views()
+	let fd = made(2 * linuxPageBytes)
+	let first = viewOf(fd, offset: 0, bytes: 2 * linuxPageBytes)
+	let second = viewOf(fd, offset: 0, bytes: 2 * linuxPageBytes)
+	let isZero = __Raw.loadWord(first, offset: linuxPageBytes) == 0
+	__Raw.storeWord(first, offset: linuxPageBytes, value: testWord)
+	print("mmap: a file of memory reads as zeros, and what is written at one address is read at another: {isZero}, {__Raw.loadWord(second, offset: linuxPageBytes) == testWord}\n")
+	let last = viewOf(fd, offset: linuxPageBytes, bytes: linuxPageBytes)
+	print("mmap: a mapping from the second page of the file: {__Raw.loadWord(last, offset: 0) == testWord}\n")
+	let off = mapFile(fd, offset: 1, bytes: linuxPageBytes)
+	let gone = made(0)
+	closeAndAsk(gone)
+	print("mmap: an offset off a page, and an fd that is closed: {answerName(off)}, {answerName(mapFile(gone, offset: 0, bytes: linuxPageBytes))}\n")
+	_ = unmapped(first, bytes: 2 * linuxPageBytes)
+	_ = unmapped(second, bytes: 2 * linuxPageBytes)
+	_ = unmapped(last, bytes: linuxPageBytes)
+	let again = viewOf(fd, offset: 0, bytes: 2 * linuxPageBytes)
+	print("mmap: the file keeps what was written while nothing maps it: {__Raw.loadWord(again, offset: linuxPageBytes) == testWord}\n")
+	closeIt(fd)
+	__Raw.storeWord(again, offset: 0, value: otherWord)
+	print("mmap: a mapping outlasts the fd: {__Raw.loadWord(again, offset: linuxPageBytes) == testWord and __Raw.loadWord(again, offset: 0) == otherWord}\n")
+	_ = unmapped(again, bytes: 2 * linuxPageBytes)
+end 'views'
+
+function losses()
+	let fd = made(2 * linuxPageBytes)
+	let view = viewOf(fd, offset: 0, bytes: 2 * linuxPageBytes)
+	__Raw.storeWord(view, offset: 0, value: testWord)
+	__Raw.storeWord(view, offset: wordBytes, value: testWord)
+	__Raw.storeWord(view, offset: linuxPageBytes, value: testWord)
+	_ = ftruncate(fd, bytes: wordBytes)
+	_ = ftruncate(fd, bytes: 2 * linuxPageBytes)
+	let isLost = __Raw.loadWord(view, offset: wordBytes) == 0 and __Raw.loadWord(view, offset: linuxPageBytes) == 0
+	print("mmap: what a shorter file lost reads as zeros once it is longer again, and what it kept is there: {isLost}, {__Raw.loadWord(view, offset: 0) == testWord}\n")
+	_ = ftruncate(fd, bytes: linuxPageBytes)
+	let pair = __Raw.frameBuffer(pairBytes)
+	if failed(__Raw.syscall2(linuxSysPipe2, arg1: pair, arg2: linuxOpenCloseOnExec)) then panic("a pipe was not made")
+	let past = writeFrom(writerOf(pair), buffer: __Raw.wrappingAdd(view, right: linuxPageBytes), count: wordBytes)
+	print("mmap: a call that is given an address past the end of the file: {answerName(past)}, and before it: {answerName(writeFrom(writerOf(pair), buffer: view, count: wordBytes))}\n")
+	closeIt(readerOf(pair))
+	closeIt(writerOf(pair))
+	_ = unmapped(view, bytes: 2 * linuxPageBytes)
+	closeIt(fd)
+end 'losses'
+
+function parts()
+	let fd = made(2 * linuxPageBytes)
+	let view = viewOf(fd, offset: 0, bytes: 2 * linuxPageBytes)
+	__Raw.storeWord(view, offset: 0, value: testWord)
+	__Raw.storeWord(view, offset: linuxPageBytes, value: otherWord)
+	let rest = __Raw.wrappingAdd(view, right: linuxPageBytes)
+	let left = unmapped(view, bytes: linuxPageBytes)
+	let again = viewOf(fd, offset: 0, bytes: linuxPageBytes)
+	print("munmap: a part of a mapping leaves the rest, and the file, as they were: {answerName(left)}, {__Raw.loadWord(rest, offset: 0) == otherWord and __Raw.loadWord(again, offset: 0) == testWord}\n")
+	let closed = __Raw.syscall3(linuxSysMprotect, arg1: rest, arg2: linuxPageBytes, arg3: linuxProtNone)
+	let opened = __Raw.syscall3(linuxSysMprotect, arg1: rest, arg2: linuxPageBytes, arg3: linuxProtReadWrite)
+	__Raw.storeWord(rest, offset: wordBytes, value: testWord)
+	print("mprotect: a mapping made inaccessible and writable again keeps its words: {answerName(closed)}, {answerName(opened)}, {__Raw.loadWord(rest, offset: 0) == otherWord}\n")
+	print("madvise: MADV_DONTDUMP of a mapping of a file: {answerName(__Raw.syscall3(linuxSysMadvise, arg1: rest, arg2: linuxPageBytes, arg3: linuxMadvDontDump))}\n")
+	_ = unmapped(rest, bytes: linuxPageBytes)
+	_ = unmapped(again, bytes: linuxPageBytes)
+	closeIt(fd)
+end 'parts'
