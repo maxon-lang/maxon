@@ -2070,6 +2070,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-28 02:57:28 | 3400b884 | One classification of expressions: ValueSource, read by the two walks of what a value borrows | 526682 | 9661 | 9213 | 9123 | 26057664 | 1991.9 | 2095.2 | eric-pc x64-windows | Lint +46.0% since b6d368c3, Instructions +3.06% since 693b1a0b | 5215 | 121575 | 1.3 | 2.1 | 0.8 | 43907 | — | 259772988460 (index 97.078710, d390affe) |
 | 2026-12-28 03:07:44 | 0be9b81b | The model's tests ask their rig by functions of their own, not by an extension of Machine | 526683 | 9558 | 9645 | 9132 | 26057792 | 1968.5 | 2070.0 | eric-pc x64-windows | Instructions +3.11% since 693b1a0b | 5179 | 121601 | 1.9 | 3.8 | 1.9 | 29907 | — | 260201959813 (index 97.122091, d390affe) |
 | 2026-12-28 03:16:21 | e18e4147 | The runtime test of a trim's segments counts those of every class, not of its own class alone | 526683 | 9448 | 9451 | 9338 | 26057792 | 1987.5 | 2095.4 | eric-pc x64-windows | Instructions +3.05% since 693b1a0b | 5230 | 121601 | 3.5 | 0.8 | 1.6 | 29968 | — | 259696642618 (index 97.068444, d390affe) |
+| 2026-12-28 03:25:57 | 593b6973 | One rule decides whether a case compiles on the shared library: its compile key is the library's | 526862 | 9610 | 9264 | 8973 | 26063808 | 1989.7 | 2096.6 | eric-pc x64-windows | Instructions +3.10% since 693b1a0b | 5246 | 121601 | 3.7 | 1.2 | 0.2 | 29898 | — | 259949075100 (index 97.117662, d390affe) |
 
 ## Accepted rises
 
@@ -3302,6 +3303,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-28 02:57:28 | 3400b884 | eric-pc x64-windows | 6 | 50812967 | 11289.7 | 15984 | 1163.3 | 1.998 | 2.07 | 1.81 | — | 31649688 | 2.000 |
 | 2026-12-28 03:07:44 | 0be9b81b | eric-pc x64-windows | 6 | 50813504 | 11289.8 | 15703 | 1164.2 | 1.998 | 2.40 | 1.89 | — | 31649689 | 2.000 |
 | 2026-12-28 03:16:21 | e18e4147 | eric-pc x64-windows | 6 | 50813504 | 11289.8 | 15171 | 1168.2 | 1.998 | 2.01 | 1.77 | — | 31649689 | 2.000 |
+| 2026-12-28 03:25:57 | 593b6973 | eric-pc x64-windows | 6 | 50813511 | 11289.8 | 15312 | 1164.3 | 1.998 | 2.30 | 1.84 | — | 31649693 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
