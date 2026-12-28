@@ -347,6 +347,21 @@
 		refuseVariable(cpuProfileRefusalPrefix, value: shown, length: shownBytes, tail: tail, osError: osError)
 	end 'profileAsked'
 
+	// secureExecution is whether the system says that the process has privileges that its starter has not, as of a set-user-id or
+	// set-group-id file, so that the starter's variables are not to be obeyed: Go's initSecureMode (security_linux.go, AT_SECURE;
+	// security_issetugid.go). Windows has no such start.
+	function secureExecution() returns bool
+		#if os(Linux)
+			return auxiliaryValue(linuxAtSecure) != 0
+		#endif
+		#if os(macOS)
+			return intResult(__Raw.callImport0("issetugid")) != 0
+		#endif
+		#if os(Windows)
+			return false
+		#endif
+	end 'secureExecution'
+
 	#if os(Windows)
 		let profileCharacterBytes = wideUnitBytes
 	#else
@@ -484,6 +499,13 @@
 			if not setAction(profileSignal, handler: __Raw.profileHandlerAddress(), flags: preemptActionFlags, blocked: everySignal xor synchronousSignals) then panic("cannot set the action of SIGPROF")
 		#endif
 	end 'handleProfileSignal'
+
+	// pagesTaken is pagesReserve for the runtime's own use, to which a refusal is fatal.
+	function pagesTaken(bytes Count) returns Count
+		let base = pagesReserve(bytes)
+		if base == 0 then runtimeFatal(outOfMemory)
+		return base
+	end 'pagesTaken'
 
 	// emptyRing gives the profile a new ring, which holds the file's header, before any thread is sampled or the writer runs.
 	function emptyRing(profile Count, rate Count)

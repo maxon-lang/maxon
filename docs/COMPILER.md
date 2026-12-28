@@ -9680,7 +9680,7 @@ on 16 bytes, and moves one to the next line when that has it span one line fewer
 code, on a line, and fills the gaps with `int3`. A section carries the boundary it asks for (`CodeSection.alignment`), which
 the build cache keeps with it. On arm64 each function of the runtime starts on a line of 128 bytes, so that
 a change to one moves no other within its line (`runtimeAlignment`), but for the functions of the runtime's cold files, a CPU
-profile's, those of a process's start and the listing of a program without the scheduler (`isColdRuntimeFile`), which start as the program's do. Against none
+profile's, those of a process's start and those of what a program writes as it fails, deadlocks or dumps its state (`isColdRuntimeFile`), which start as the program's do. Against none
 of this, the code of `maxon-bin` is 7% larger and the spread of a loop's time over
 where it lands went from 48 ms to 3 ms.
 

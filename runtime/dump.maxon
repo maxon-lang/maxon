@@ -70,45 +70,6 @@ let noSignalContext = 0 as Count
 // lists a stack from a signal's registers or not at all.
 let noListingFrame = 0 as Count
 
-// schedDumpOffset holds unset, or what froze the world: the context of the thread that lists the stacks of the fatal door
-// (fatalTraceback), or the dump, a word with the bit set beside the context of the thread that writes it, none for a thread that is
-// not the runtime's.
-
-// isFrozen is whether the dump or the fatal door's listing is under way (schedDumpOffset), Go's freezing.
-function isFrozen(scheduler Count) returns bool
-	return __Raw.loadAcquire(scheduler, offset: schedDumpOffset) != unset
-end 'isFrozen'
-
-// stopsAtFreeze is whether a thread stops for good at a schedule point (freezeStop): the world is frozen, and not by the thread's
-// own listing of the fatal door, whose exit hooks may still make a blocking call (worldKept).
-function stopsAtFreeze(scheduler Count, context Count) returns bool
-	return frozenByAnother(__Raw.loadAcquire(scheduler, offset: schedDumpOffset), context: context)
-end 'stopsAtFreeze'
-
-function frozenByAnother(word Count, context Count) returns bool
-	return word != unset and not frozeWorld(word, context: context)
-end 'frozenByAnother'
-
-// frozeWorld is whether a word of schedDumpOffset names the thread of a context, which then ends the process: every other waits for it.
-function frozeWorld(word Count, context Count) returns bool
-	return (word and not set) == context
-end 'frozeWorld'
-
-function isDump(word Count) returns bool
-	return (word and set) != unset
-end 'isDump'
-
-// writesDump is whether the thread of a context writes the dump.
-function writesDump(scheduler Count, context Count) returns bool
-	let word = __Raw.loadAcquire(scheduler, offset: schedDumpOffset)
-	return isDump(word) and frozeWorld(word, context: context)
-end 'writesDump'
-
-// dumpAsked is whether the dump is under way, which on Windows the monitor writes.
-function dumpAsked(scheduler Count) returns bool
-	return isDump(__Raw.loadAcquire(scheduler, offset: schedDumpOffset))
-end 'dumpAsked'
-
 // fatalTraceback is what Go's dopanic_m does of traceback and tracebackothers, on the thread that holds the exit claim: it freezes the
 // world as the dump does (freezeWorld, Go's freezetheworld in startpanic_m) and writes the trace, the failing stack first, from the
 // fault's registers or else from its own caller, as Go's fatalpanic hands dopanic_m its getcallerpc and getcallersp, none for
