@@ -1580,16 +1580,20 @@ test 'a seed whose worker overran and then dies alone is a finding, and its prog
 end 'a seed whose worker overran and then dies alone is a finding, and its program is kept'
 
 // OverrunningWorkers stand for workers that run their seeds as a worker does, the executables of those from lowest to highest
-// running past their deadline in a worker of leastCount seeds or more. The worker of the seed dies ends with that seed in hand.
+// running past their deadline in a worker of leastCount seeds or more. The worker of the seed dies ends with that seed in hand,
+// and a worker of leastCount seeds or more ends after the seed endsAfter, with no counts: ended by the watch, which had seen seen
+// last, where that names a seed, and by itself where it names none.
 type OverrunningWorkers implements ChunkWorkers
 	var library as String
 	var lowest as Count
 	var highest as Count
 	var leastCount as Count
 	var dies as Count
+	var endsAfter as Count
+	var seen as Count
 
-	static function of(library String, lowest Count, highest Count, leastCount Count, dies Count = noPlantedSeed) returns OverrunningWorkers
-		return OverrunningWorkers{library: library.clone(), lowest: lowest, highest: highest, leastCount: leastCount, dies: dies}
+	static function of(library String, lowest Count, highest Count, leastCount Count, dies Count = noPlantedSeed, endsAfter Count = noPlantedSeed, seen Count = noPlantedSeed) returns OverrunningWorkers
+		return OverrunningWorkers{library: library.clone(), lowest: lowest, highest: highest, leastCount: leastCount, dies: dies, endsAfter: endsAfter, seen: seen}
 	end 'of'
 
 	function ranWorker(options FuzzOptions, first Count, count Count) returns WorkerRun throws WorkerRefusal
@@ -1606,10 +1610,41 @@ type OverrunningWorkers implements ChunkWorkers
 				one.accepted = 1
 			end 'clean'
 			output = "{output}{settledSeed(options, seed: seed, one: one, tally: tally)}"
+			if seed == endsAfter and count >= leastCount 'ends'
+				if seen == noPlantedSeed then return WorkerRun.ofExit(output.clone(), said: "planted death")
+				return WorkerRun.ofOverrun(output.clone(), death: "planted limit", seen: Option.some(seen), outlived: "")
+			end 'ends'
 		end 'seeds'
 		return WorkerRun.ofExit("{output}{tally.line()}\n", said: "")
 	end 'ranWorker'
 end 'OverrunningWorkers'
+
+// expectHandedRunsAgain runs 8 seeds whose worker hands the seed handed over as overran and ends right after it, the watch
+// having seen seen last where that names a seed, and panics unless the seed runs again alone and the run fails only where
+// the worker ended by itself.
+function expectHandedRunsAgain(handed Count, seen Count)
+	var run = PlantedSeeds.through(OverrunningWorkers.of(standardLibrary(), lowest: handed, highest: handed, leastCount: 8, endsAfter: handed, seen: seen), count: 8)
+	let unexited = 1 if seen == noPlantedSeed else 0
+	let what = "seed {handed} handed over, the watch having seen {seen}"
+	if run.tally.failures != 0 or run.tally.accepted != 8 or run.tally.slow != 1 or run.tally.unexited != unexited then panic("fuzz: {what}: {run.tally.failures} seeds failed, {run.tally.accepted} ran, {run.tally.slow} were slow and {run.tally.unexited} workers ended wrongly, of 0, 8, 1 and {unexited}")
+	if (run.exit == 0) != (unexited == 0) then panic("fuzz: {what}: the run ends {run.exit}")
+	if run.walked != "judged 1-8; again ; in hand" then panic("fuzz: {what}: after the last seed the walk shows {run.walked}")
+	if not run.has("timeout{handed}.maxon") or run.has("seed{handed}.maxon") then panic("fuzz: {what}: the program of the seed is not kept as a timeout alone")
+	removeKept(run.kept)
+end 'expectHandedRunsAgain'
+
+test 'a worker that hands a seed over as overran and ends with no counts leaves that seed to run again'
+	for handed in [5, 8] as project.CountList 'handedSeeds'
+		expectHandedRunsAgain(handed, seen: noPlantedSeed)
+	end 'handedSeeds'
+end 'a worker that hands a seed over as overran and ends with no counts leaves that seed to run again'
+
+test 'a worker that the watch ends after it has handed a seed over fails no seed and no run'
+	for handed in [5, 8] as project.CountList 'handedSeeds'
+		expectHandedRunsAgain(handed, seen: handed)
+		expectHandedRunsAgain(handed, seen: 4)
+	end 'handedSeeds'
+end 'a worker that the watch ends after it has handed a seed over fails no seed and no run'
 
 test 'a seed whose executable overran and passes alone is slow, and one that overruns again is a finding'
 	let library = standardLibrary()

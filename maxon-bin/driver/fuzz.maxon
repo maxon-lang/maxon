@@ -1148,7 +1148,8 @@ type FuzzTally
 	var trapped as Count
 	var timedOut as Count
 	var failures as Count
-	// unexited is how many workers gave their counts and did not exit, which fails the run and no seed.
+	// unexited is how many workers ended wrongly in a way that fails the run and no seed: one that gave its counts and did not
+	// exit, or one that died with none after it had handed over the seed that its record names (runChunk).
 	var unexited as Count
 	var compared as Count
 	// comparedConcurrent is how many of the compared programs scheduled behaviours.
@@ -1889,6 +1890,14 @@ function workerRecordName(first Count, count Count, firstPart Option with Count)
 	end 'part'
 end 'workerRecordName'
 
+// handedOver is whether a worker handed seed over as overran.
+function handedOver(overruns OverrunSeeds, seed Count) returns bool
+	for overrun in overruns 'handed'
+		if overrun.seed == seed then return true
+	end 'handed'
+	return false
+end 'handedOver'
+
 // takeHanded takes the seeds below below that a worker, which recorded in record, handed over as overrun.
 function takeHanded(options FuzzOptions, overruns OverrunSeeds, record String, below Count, mutates tally FuzzTally, mutates progress Progress)
 	for overrun in overruns 'handed'
@@ -1942,6 +1951,20 @@ function runChunk(options FuzzOptions, workers W, first Count, count Count, muta
 		if not inHand.isSome() then return false
 		let hand = inHand.clone().unwrap()
 		tally.merge(hand.counted)
+		if handedOver(heard.overruns, seed: hand.seed) 'handedLast'
+			// The worker ended between handing over the seed that its record names and recording another, so what ended it is
+			// of no seed.
+			takeHanded(options, overruns: heard.overruns, record: own.record, below: table.successor(hand.seed), tally: tally, progress: progress)
+			progress.judges(tally, first: next, last: hand.seed)
+			// One that the watch ended is not at fault: it was ended for a limit that it had got past (endedAsItMovedOn).
+			if not run.overran 'died'
+				tally.unexited = table.successor(tally.unexited)
+				printError("fuzz: a worker that had handed seed {hand.seed} over as overran ended with no counts: {run.death}\n{fuzzRerunNote(options, first: next, count: left)}\n")
+			end 'died'
+			firstPart = Option.none
+			next = table.successor(hand.seed)
+			continue 'workers'
+		end 'handedLast'
 		takeHanded(options, overruns: heard.overruns, record: own.record, below: hand.seed, tally: tally, progress: progress)
 		if hand.seed > next then progress.judges(tally, first: next, last: hand.seed - 1)
 		let alreadyFailed = firstPart.isSome() and hand.seed == next

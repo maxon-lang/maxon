@@ -8537,7 +8537,8 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   `--worker`, as is `--run-time=`, the time that a worker's run has. A worker ended for a seed, or for its setup, that it got past as it was ended fails no seed, in the run of a
   chunk or alone, and a new worker goes on from the seed it had started; where that seed has failed already, from the part it
   had in hand. Three in a row that were to be followed at the same place give the run up. A worker that gave its counts and
-  does not exit fails the run and no seed. A generated program is its files
+  does not exit fails the run and no seed, as does one that dies with no counts after it has handed over the seed that its
+  record names; that seed is run again alone. A generated program is its files
   (`fuzz.GeneratedProgram`), which the check for the interpreter and the native build alike load from memory, one file as a
   single-file program and several as a project directory (`generatedSource`). With `--native` it also builds each accepted program that has an executable, with its
   allocations counted, and compares it with the interpreter's: the same output and exit code, and no box left live. Every
