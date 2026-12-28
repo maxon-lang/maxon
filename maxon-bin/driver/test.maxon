@@ -1544,6 +1544,7 @@ function runSelected(consumes jobs Jobs, options CorpusOptions, width RunWidth) 
 	var runtimes = RunRuntimes.make(shared, host: SharedRuntime.none(options.base.scratches), traced: SharedRuntime.none(options.base.scratches), sanitized: sanitized, sanitizedTraced: SharedRuntime.none(options.base.scratches))
 	// The second builds of commandline.compareDebugInfoFlag, with debug info, on a library compiled once for them.
 	if options.comparesDebugInfo then runtimes.described = comparingRuntime(options, jobs: jobs, describes: true, errs: errs)
+	runtimes.modelled = modelBuildFor(runtimes.shared, jobs: jobs, options: options, errs: errs)
 	if errs.count() > 0 'unprepared'
 		_ = runScratch.finish()
 		return report(errs)
@@ -1695,11 +1696,14 @@ function comparesBuilds(expect Expectation) returns bool
 end 'comparesBuilds'
 
 // comparingRuntime is the runtime of a run of the corpus over jobs, with debug info where it describes: it has a shared library
-// for the programs whose builds the run compares.
+// for the programs whose builds the run compares, and is the one that the programs for the machine model compile on where its key is
+// theirs (modelBuildFor).
 function comparingRuntime(options CorpusOptions, jobs Jobs, describes bool, mutates errs diag.ErrorList) returns SharedRuntime
 	var build = switchedRuntimeOptions(options, cacheDir: "", tier: diag.CodeTier.build, traces: false, sanitizes: false)
 	if describes then build.debugInfo = true
-	return SharedRuntime.prepareFor(build, cases: comparedCases(build, jobs: jobs, corpus: options), compares: true, errs: errs)
+	var cases = comparedCases(build, jobs: jobs, corpus: options)
+	if not describes then cases.append(modelCases(jobs, options: options))
+	return SharedRuntime.prepareFor(build, cases: cases, compares: options.comparesDebugInfo or options.comparesAlone, errs: errs)
 end 'comparingRuntime'
 
 // comparedCases are the options of the compiles on a shared library that a run which compares builds makes of the programs of
@@ -1792,7 +1796,7 @@ end 'stagingOf'
 function stageProgram(runtimes RunRuntimes, job CorpusJob, index Count, exe String, options CorpusOptions) returns Staged
 	match consumes stagingOf(job, options: options) 'staging'
 		refused(detail) then return Staged.done(TestResult.failed(detail))
-		modelled then return stageModelRun(runtimes.shared, job: job, options: options)
+		modelled then return stageModelRun(runtimes, job: job, options: options)
 		unsupported(reason) then return Staged.done(TestResult.unsupported(reason))
 		skippedForRunOrHost(reason) then return Staged.done(TestResult.skippedForRunOrHost(reason))
 		fixCase then return Staged.done(fixCaseResult(job.file, exe: exe, target: options.target, given: runtimes.shared.blankOptions()))
@@ -1896,7 +1900,7 @@ type OtherBuild
 	function change(first String, errs diag.ErrorList) returns Option with String
 		var changed = Option.none as Option with String
 		if errs.count() > 0 'refused'
-			changed = Option.some("{kind.how()}, the program is refused:\n{joinErrors(errs)}")
+			changed = Option.some(refusedBuild(kind, errs: errs))
 		end 'refused' else if not executableBytes(first).equals(executableBytes(exe)) 'executable'
 			changed = Option.some(kind.difference("the executable"))
 		end 'executable' else if kind != BuildKind.withDebugInfo and not sidecarBytesAt(first).equals(sidecarBytesAt(exe)) 'debugInfo'
@@ -1906,6 +1910,11 @@ type OtherBuild
 		return changed
 	end 'change'
 end 'OtherBuild'
+
+// refusedBuild is what a run says where the second build of kind of a program that compiled found errs.
+function refusedBuild(kind BuildKind, errs diag.ErrorList) returns String
+	return "{kind.how()}, the program is refused:\n{joinErrors(errs)}"
+end 'refusedBuild'
 
 // programChange is how other, a second build of the program of job made on shared, differs from the first, which is at exe, or
 // none.

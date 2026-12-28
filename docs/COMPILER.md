@@ -1299,7 +1299,7 @@ exit code to `// expect-exit:`, standard output to the `//>` lines (in which `<e
 `// expect-stdout:` line (where `<case-json>` stands for the directory the case runs in as a JSON string spells it, quotes included), standard error to hold the text of each `// expect-stderr:` line, and each `// expect-file: <path>` to name an executable the build wrote (the host's extension added). The runner (`maxon-bin/driver/test.maxon`) compiles every program to an executable, a program that
 must fail included, because some errors come after type checking (lowering refuses what has no native code yet), in
 the same process; the runtime is loaded, checked and compiled once per run and frozen, and each test is added to a copy of
-that project and linked with its code, which every compile only reads (`SharedRuntime` in `maxon-bin/driver/compile.maxon`, which a run of many spec tests, and a corpus run that compares builds (`--compare-debug-info`, `--compare-alone`), extends with the standard library, see `maxon spec-test <specs-dir>`; the
+that project and linked with its code, which every compile only reads (`SharedRuntime` in `maxon-bin/driver/compile.maxon`, which a run of many spec tests, and a corpus run that compares builds (`--compare-debug-info`, `--compare-alone`), extends with the standard library, see `maxon spec-test <specs-dir>`, and beside which a corpus run has one for the machine model, see "A program on a shared library"; the
 link lays the frozen units out among the program's own in output order, "Output order"). The corpus and the spec tests run on
 the lanes of a parallel loop, on every core (`maxon-bin/driver/runner.maxon`): a lane asks the board, a service, for work and is
 given a test to compile, one execute of the task graph per test, or a compiled test whose executable it runs, and rests on a
@@ -3384,7 +3384,7 @@ it. Such a program is byte for byte the program compiled alone: the executable a
 - **A ready module has its product.** Beside the units, the build keeps of each module what the build cache keeps of one so that
   its dependents inline from it: its leaves and the bodies another module may copy (`Ready.products`, `Product.readied`). Every
   reader of the program's modules asks one place for a module, compiled or ready (`productOf`): the inliner, whose fence passes
-  the modules whose product is known, the reports of the IR and of the inlining, and the machine model's image. A report or an image that needs the
+  the modules whose product is known, the reports of the IR and of the inlining, and the machine model's image. A report that needs the
   code of a ready module that kept none stops the compiler. The runtime is outside the fence, as it is alone.
 - **The reach is the program's own.** The build scans its modules' files for the words that reach each, and the program's compile
   applies the one rule (`reachedLibrary`) to them. The members that a module gives the others without being named (an
@@ -3393,10 +3393,21 @@ it. Such a program is byte for byte the program compiled alone: the executable a
 - **A miss is a fault.** A name is looked up among every module of the library, so a module that is named and not reached, which the
   program compiled alone would not have, stops the compiler, naming it (`holdToReach`).
 
+A test of the runtime compiles for the machine model on a runtime compiled once for the run, which holds its declarations, its
+typing and its code besides its unit (`Options.keepsCode`), and never the library: `ImageStart` makes such a compile, of a runtime
+whose key serves it (`SharedRuntime.imageBuildFor`) or of nothing, with the runtime in the program's own compile. The image, and the
+code of each module that the model runs, are those of the program compiled alone. The run makes that runtime where at least three of
+its tests compile on it (`imageBuildFromCases`): it costs what one of them does alone and is made before they start, so two are done
+sooner beside each other. A run whose own runtime has the same key, as one on x64 Linux with `--debug-info` and no runtime switch has,
+uses that. It takes some 110 MiB of the one worker
+process, whose lanes all read it, where each compile of the runtime takes some 200 MiB for as long as it runs: 23 model jobs on 4
+processors peak at some 300 MiB on it and at some 950 MiB each alone.
+
 `--compare-alone`, a flag of `spec-test` and `corpus` for the development of the compiler, holds this over the programs of a run:
 each that a shared build serves (`SharedRuntime.buildFor` in `maxon-bin/driver/compile.maxon`) is compiled on it and alone, and
 one whose executables or sidecars differ fails as `the shared build differs from the build alone: <what>` (`OtherBuild` in
-`maxon-bin/driver/test.maxon`, which `--compare-debug-info` compares with too). A run that compares makes a shared build where one
+`maxon-bin/driver/test.maxon`, which `--compare-debug-info` compares with too). A test of the runtime is compared as the machine model
+runs it, by the digests of its linked bytes and of its modules' code (`ModelDigests`), before its run there. A run that compares makes a shared build where one
 of its programs compiles on it (`SharedBuilds.planned`), where another run makes one for many only. A program that no build serves
 is compiled alone and compared with nothing, and the run's last lines say how many builds it compared and how many programs it
 compiled alone only, so a run that compared none says so. The command that a failure names keeps the flag.
@@ -9174,7 +9185,7 @@ same routines and the same image.
   directive excuses.
 - **In the corpus.** In a run for the host's own target without `--no-model` (of CI's jobs, those of `x64-linux` alone, "Continuous integration"), each test of the runtime whose targets include x64 Linux gets a second
   job, `<name> [model]` (a run for another target makes none, since the job's program is the same whatever the run's target is),
-  which compiles it for x64 Linux (on any host), runs it on the model with its `// stdin:` text, the seed 0 and the pins of that
+  which compiles it for x64 Linux (on any host) on the runtime that the run compiled once for such jobs ("A program on a shared library"), runs it on the model with its `// stdin:` text, the seed 0 and the pins of that
   seed (see "The program's inputs"), and judges its standard output,
   its standard error and its exit code, or the signal that ended it, by the directives that the native run is judged by, or,
   for a test with `// model-gap:`, requires the run to end in exactly that gap. That is one function, `judgedModelRun`

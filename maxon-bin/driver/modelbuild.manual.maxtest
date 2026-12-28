@@ -1,0 +1,112 @@
+// A run compiles its tests of the runtime for the machine model on one runtime, and each is the program compiled alone. Each test
+// compiles the runtime more than once, which takes seconds.
+
+// writingSource is a test of the runtime that writes through one of its functions.
+let writingSource = "//> ran\n\nfunction main() returns ExitCode\n\twrite(standardOutputStream, text: \"ran\\n\")\n\treturn 0\nend 'main'\n"
+
+// modelledJob is the job of a run that runs the test of the runtime at file on the machine model.
+function modelledJob(file String) returns CorpusJob
+	var errs = diag.ErrorList.create(0)
+	let expect = readExpectation(file, errs: errs)
+	requireClean(errs, what: file)
+	return modelJobOf(file, name: file, expect: expect, index: 0)
+end 'modelledJob'
+
+// comparingOptions are the options of a run that compares each shared build with the build alone.
+function comparingOptions(made TestDirectory) returns CorpusOptions
+	var options = CorpusOptions.new(made.process.options(project.findHome(), cache: TestCache.cold))
+	options.comparesAlone = true
+	return options
+end 'comparingOptions'
+
+// modelRuntimes are the runtimes of a run of job, with the one that it makes for the machine model.
+function modelRuntimes(made TestDirectory, job CorpusJob, options CorpusOptions) returns RunRuntimes
+	var errs = diag.ErrorList.create(0)
+	var runtimes = sharingRuntimes(made, shared: SharedRuntime.none(made.process.registry.handle))
+	runtimes.modelled = modelBuildFor(runtimes.shared, jobs: [Job.corpus(job.clone())], options: options, errs: errs)
+	requireClean(errs, what: "the runtime for the machine model")
+	return runtimes
+end 'modelRuntimes'
+
+// withOtherCode is shared, a runtime made for the machine model, whose kept code holds its first two functions each in the other's place.
+function withOtherCode(shared SharedRuntime) returns SharedRuntime
+	var planted = shared.clone()
+	var ready = thaw(planted.ready)
+	var product = thaw(ready.productAt(ast.modIndex(runtimeModule)))
+	var code = thaw(product.code)
+	code.swap(0, j: 1)
+	product.code = freeze(code)
+	ready.products = KnownProducts from [freeze(product)]
+	planted.ready = freeze(ready)
+	return planted
+end 'withOtherCode'
+
+// modelledResult is the result of job, which ends as it is staged.
+function modelledResult(runtimes RunRuntimes, job CorpusJob, options CorpusOptions) returns TestResult
+	return match consumes stageModelRun(runtimes, job: job, options: options) 'staged'
+		done(result) gives result
+		needsRun(_) gives panic("modelbuild: a run on the machine model waits for an executable")
+	end 'staged'
+end 'modelledResult'
+
+// requireComparedAlike holds a run that compares to pass job, whose build it compared.
+function requireComparedAlike(runtimes RunRuntimes, job CorpusJob, options CorpusOptions)
+	let result = modelledResult(runtimes, job: job, options: options)
+	if result.outcome != TestOutcome.testPassed then panic("modelbuild: {job.file}: {result.detail}")
+	if result.aloneCheck != AloneCheck.compared then panic("modelbuild: {job.file} is compared with no build alone: {result.aloneCheck.name}")
+end 'requireComparedAlike'
+
+test 'a test of the runtime on the runtime that a run makes for the machine model is the one compiled alone, and code kept otherwise shows'
+	var made = TestDirectory.make("model-build", of: "alike")
+	let options = comparingOptions(made)
+	let job = modelledJob(writtenHere(made, name: "writing.maxon", text: writingSource))
+	let runtimes = modelRuntimes(made, job: job, options: options)
+	requireComparedAlike(runtimes, job: job, options: options)
+	let shared = runtimes.modelled.clone().unwrap()
+	var digests as Array with ModelDigests
+	digests = Array.create(0)
+	for build in [shared.clone(), withOtherCode(shared)] 'builds'
+		var errs = diag.ErrorList.create(0)
+		let program = compileForModel(job.file, expect: job.expect, given: modelGiven(options), reader: ModelReader.compares, errs: errs, build: Option.some(build.clone()))
+		requireClean(errs, what: "the program on the runtime made for the machine model")
+		digests.push(program.unwrap().digests.clone().unwrap())
+	end 'builds'
+	made.ended()
+	let kept = try digests.get(0) otherwise panic("modelbuild: no digests of the program")
+	let planted = try digests.get(1) otherwise panic("modelbuild: no digests of the planted one")
+	table.assertEqStr(match kept.difference(planted) 'differs'
+		some(what) gives what.clone()
+		none gives "nothing"
+	end 'differs', expected: "the code that the machine model runs", label: "what differs where the kept code does")
+end 'a test of the runtime on the runtime that a run makes for the machine model is the one compiled alone, and code kept otherwise shows'
+
+// libraryCallingTest reaches the library, which the runtime made for the machine model does not hold.
+let libraryCallingTest = "a-test-of-the-runtime-calls-what-the-library-adds-to-a-built-in-type.maxon"
+
+// movingTest keeps every entry check, by the switch that the link alone settles.
+let movingTest = "model/a-handler-on-a-green-thread-that-moves-its-stack-finds-it-whole.maxon"
+
+test 'a test of the runtime that runs threads, reaches the library or keeps its entry checks is the one compiled alone'
+	var made = TestDirectory.make("model-build", of: "wide")
+	for verifies in [false, true] 'runs'
+		var options = comparingOptions(made)
+		options.verifiesIr = verifies
+		let runtimes = modelRuntimes(made, job: modelledJob(runtimeTestFile(threadedTest)), options: options)
+		for name in [threadedTest, libraryCallingTest, movingTest] 'tests'
+			requireComparedAlike(runtimes, job: modelledJob(runtimeTestFile(name)), options: options)
+		end 'tests'
+	end 'runs'
+	made.ended()
+end 'a test of the runtime that runs threads, reaches the library or keeps its entry checks is the one compiled alone'
+
+test 'a run that compares fails a test of the runtime whose code for the machine model differs from the one compiled alone'
+	var made = TestDirectory.make("model-build", of: "failing")
+	let options = comparingOptions(made)
+	let job = modelledJob(writtenHere(made, name: "writing.maxon", text: writingSource))
+	var runtimes = modelRuntimes(made, job: job, options: options)
+	runtimes.modelled = Option.some(withOtherCode(runtimes.modelled.clone().unwrap()))
+	let failed = modelledResult(runtimes, job: job, options: options)
+	made.ended()
+	table.assertEqStr(failed.detail, expected: "the shared build differs from the build alone: the code that the machine model runs", label: "what the comparison says")
+	if failed.outcome != TestOutcome.testFailed or failed.aloneCheck != AloneCheck.compared or failed.failedRun != FailedRun.native then panic("modelbuild: a test that differs does not fail as one that was compared, whose rerun compares it again")
+end 'a run that compares fails a test of the runtime whose code for the machine model differs from the one compiled alone'

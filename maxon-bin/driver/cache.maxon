@@ -356,7 +356,7 @@ end 'contentsIn'
 
 // usesBuildCache is whether a compile with options uses the build cache, which every site that could use it asks: one that names
 // the cache's directory and keeps nothing that a module the cache holds does not make again, since such a module runs no stage
-// after its constants. That is its IR (emitIr, keepsIrText, keepsLowered), the verdicts of its inline (explainsInline), and every
+// after its constants. That is its IR (emitIr, keepsIrText, keepsLowered, keepsCode), the verdicts of its inline (explainsInline), and every
 // error of its check (reportsAll), which an entry, made by a compile that found no error, never holds. The effect facts that the
 // lint tier's rules read are in its checked state, and its debug info is in the units an entry holds. No key holds an uncached
 // option (refusesCache), so a compile with one that names the cache, or takes it, would meet the modules compiled without it. A
@@ -364,7 +364,7 @@ end 'contentsIn'
 // which no entry stores.
 function usesBuildCache(options Options) returns bool
 	if refusesCache(options) and (options.cacheDir != "" or options.cacheUse != CacheUse.none) then panic("driver: a compile with an option that no key holds (an uncached row of cache.tsv) names the build cache")
-	return options.cacheDir != "" and not (options.target.isWasm() or freshReports(options) or options.keepsIrText or options.keepsLowered or options.reportsAll)
+	return options.cacheDir != "" and not (options.target.isWasm() or freshReports(options) or options.keepsIrText or options.keepsLowered or options.keepsCode or options.reportsAll)
 end 'usesBuildCache'
 
 // takeCache gives options the build cache at dir, whose keys hold the compiler of the digest compiler, for the compile to use
@@ -652,6 +652,19 @@ function addCopied(mutates h table.Hasher, p ast.Project, ms ast.ModuleState, f 
 	ir.addFunction(h, p: p, ms: ms, f: f)
 	if p.keepsSpans then addLeafDebug(h, p: p, ms: ms, f: f)
 end 'addCopied'
+
+// addWholeCode adds to h what decides what f and the bodies in it do, and, where the compile keeps spans, the debug info of each.
+function addWholeCode(mutates h table.Hasher, p ast.Project, ms ast.ModuleState, f ir.IrFunction)
+	ir.addFunction(h, p: p, ms: ms, f: f)
+	if p.keepsSpans then addTreeDebug(h, p: p, ms: ms, f: f)
+end 'addWholeCode'
+
+function addTreeDebug(mutates h table.Hasher, p ast.Project, ms ast.ModuleState, f ir.IrFunction)
+	addLeafDebug(h, p: p, ms: ms, f: f)
+	for body in f.bodies 'bodies'
+		addTreeDebug(h, p: p, ms: ms, f: body)
+	end 'bodies'
+end 'addTreeDebug'
 
 // addSignature adds to h how the function fid is called, which the code of a call in another module is made by and no public
 // text shows.

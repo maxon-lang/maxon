@@ -293,6 +293,39 @@ test 'a run makes each shared build that enough of its cases compile on, and cou
 	sharing.made.ended()
 end 'a run makes each shared build that enough of its cases compile on, and counts for it no other case'
 
+test 'a run makes a runtime for its images where enough link one on it, and one that differs in a key field links on none'
+	var process = TestProcess.start()
+	var corpus = CorpusOptions.new(process.options(project.findHome(), cache: TestCache.cold))
+	let build = modelBuildOptions(modelGiven(corpus))
+	let key = SharedKey.of(build)
+	let image = modelOptions(modelGiven(corpus), expect: Expectation.new())
+	let moving = modelOptions(modelGiven(corpus), expect: expectationOfLine("// model-harness: processors 1, moves 1"))
+	if not moving.runtimeSwitches.keepsEntryChecks or not key.serves(moving) then panic("a test that moves its stacks links on no runtime made for images")
+	if SharedBuilds.planned(build, cases: casesOf(image, count: imageBuildFromCases - 1)).options.keepsCode then panic("a run makes a runtime for fewer images than it takes")
+	if not SharedBuilds.planned(build, cases: casesOf(image, count: imageBuildFromCases)).options.keepsCode then panic("a run of enough images makes no runtime for them")
+	if not SharedBuilds.planned(build, cases: [moving.clone()], compares: true).options.keepsCode then panic("a run that compares makes no runtime for its one image")
+	var served = ast.StringList.create(0)
+	for field in KeyField.allCases 'fields'
+		var differing = differingIn(field, base: image)
+		if field == KeyField.target then differing.target = ast.Target.windowsX64()
+		if key.serves(differing) or SharedBuilds.planned(build, cases: casesOf(differing, count: imageBuildFromCases)).options.keepsCode then served.push(field.name.clone())
+	end 'fields'
+	if not served.isEmpty() then panic("a test that differs in one of these fields links on the runtime made for the others: {served.joined(separator: " ")}")
+	var uncoded = build.clone()
+	uncoded.keepsCode = false
+	if SharedKey.of(uncoded).serves(image) then panic("an image links on a runtime that kept no code")
+	// The run's own runtime is the images' too where it has their target and debug info.
+	corpus.target = ast.Target.linuxX64()
+	corpus.base.debugInfo = true
+	let cases = casesOf(image, count: imageBuildFromCases)
+	let described = switchedRuntimeOptions(corpus, cacheDir: "", tier: diag.CodeTier.build, traces: false, sanitizes: false)
+	if not SharedBuilds.planned(described, cases: cases).options.keepsCode then panic("a run for x64 Linux with debug info makes a runtime of its own and one for its images")
+	corpus.base.debugInfo = false
+	let plain = switchedRuntimeOptions(corpus, cacheDir: "", tier: diag.CodeTier.build, traces: false, sanitizes: false)
+	if SharedBuilds.planned(plain, cases: cases).options.keepsCode then panic("a run with no debug info keeps the code of a runtime that no image links on")
+	process.ended()
+end 'a run makes a runtime for its images where enough link one on it, and one that differs in a key field links on none'
+
 test 'a module with as many staged cases as its build takes gets it while the plain library, below its own count, gets none'
 	var sharing = SharingTest.make("staged-threshold")
 	var build = sharing.options.clone()

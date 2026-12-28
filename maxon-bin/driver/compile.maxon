@@ -333,7 +333,8 @@ type Ready
 	var units as frozen with backend.UnitList
 	// products are by module: of a module of the library what the inline of a program that names it reads, and the words and the names
 	// that the program's reach reads, with none of its code (Product.restored); of the runtime, whose leaves no program takes, its code
-	// and verdicts where its compile made the reports of every function (freshReports). They are none where neither has any.
+	// and verdicts where its compile made the reports of every function (freshReports) or keeps its code (Options.keepsCode). They are
+	// none where neither has any.
 	var products as KnownProducts
 	// libraryWords are the names of the words of every module of the library among products (libraryWords).
 	var libraryWords as frozen with WordSet
@@ -363,9 +364,9 @@ type Ready
 		return freeze(Ready{units: share(units), products: products.clone(), libraryWords: share(libraryWords), effects: share(effects), reads: reads.clone(), timed: TimingReports.create(0)})
 	end 'printed'
 
-	// takeLibrary makes the products, one for each module that the compile of the library made, those of every module of p, whose
-	// modules from first on are the library's and whose files' text memory holds.
-	function takeLibrary(mutates self, p ast.Project, first Count, consumes memory frozen with project.SourceFiles)
+	// takeLibrary adds to the products, those of the runtime, compiled, those of the modules that the compile of the library made: the
+	// modules of p from first on, whose files' text memory holds.
+	function takeLibrary(mutates self, p ast.Project, first Count, compiled KnownProducts, consumes memory frozen with project.SourceFiles)
 		var ofLibrary = Placed.create(0)
 		for m in 0 upto p.moduleCount() 'modules'
 			ofLibrary.push(m >= first)
@@ -374,15 +375,15 @@ type Ready
 		var words = WordSet.new()
 		var made = KnownProducts.create(0)
 		for m in 0 upto first 'runtime'
-			made.push(freeze(Product.unmade(p.moduleAt(m).id)))
+			made.push(share(products.get(m)) if m < products.count() else freeze(Product.unmade(p.moduleAt(m).id)))
 		end 'runtime'
 		for scan in scans.drain() 'library'
 			let slot = try scan.module.place - first otherwise panic("driver: a module of the library ahead of it")
-			let compiled = try products.get(slot) otherwise panic("driver: a module of the library without its product")
+			let ofModule = try compiled.get(slot) otherwise panic("driver: a module of the library without its product")
 			for word in scan.words 'words'
 				addWord(words, word: project.nameOfWord(word))
 			end 'words'
-			var product = compiled.readied(p.moduleAt(scan.module.place).id, keepsCode: false)
+			var product = ofModule.readied(p.moduleAt(scan.module.place).id, keepsCode: false)
 			product.takeScan(scan)
 			made.push(freeze(product))
 		end 'library'
@@ -394,7 +395,7 @@ type Ready
 		return try products.get(m) otherwise panic("driver: module {m} is none of those compiled before the program")
 	end 'productAt'
 
-	// reports is whether the compile of module m made its reports, which its code stands beside (Product.readied).
+	// reports is whether the compile of module m kept its code, which the reports of its functions are made of (Product.readied).
 	function reports(m Count) returns bool
 		return m < products.count() and not self.productAt(m).restored
 	end 'reports'
@@ -432,7 +433,9 @@ end 'carryFreshReports'
 // by every program whose key is the build's (buildFor).
 type SharedRuntime
 	var p as frozen with ast.Project
-	var ready as frozen with backend.UnitList
+	var ready as frozen with Ready
+	// key is what a compile on the runtime alone must match, one that shares no library (imageBuildFor).
+	var key as SharedKey
 	// cacheDir and compiler are the build cache that the programs compiled on the runtime use, or none, and the digest of
 	// the compiler that its keys hold, which the run reads once.
 	var cacheDir as String
@@ -452,14 +455,15 @@ type SharedRuntime
 
 	// prepare is the runtime of the options' target, with the library where options.sharesLibrary asks for it, and with the
 	// library of each module of staging. With keepsTyping its module holds what its check published, as in a build
-	// that compiles the runtime with its program and takes nothing from the build cache.
+	// that compiles the runtime with its program and takes nothing from the build cache, and so it does where the options keep
+	// its code, since the tests of the runtime, which name its declarations, are what an image is made of.
 	static function prepare(options Options, staging ast.StringList, mutates errs diag.ErrorList, keepsTyping bool = false) returns SharedRuntime
 		var p = projectFor(options)
 		var walk = project.Walk.new()
 		var prepared = prepareRuntime(p, options: options, walk: walk, errs: errs)
-		let ready = share(prepared.units)
 		var timed = exchange(prepared.timed, value: TimingReports.create(0))
-		if not keepsTyping then ast.dropBody(p, module: runtimeModule)
+		let ready = freeze(prepared)
+		if not (keepsTyping or options.keepsCode) then ast.dropBody(p, module: runtimeModule)
 		var library = Option.none as Option with LibraryBuild
 		var staged = LibraryBuilds.create(0)
 		if errs.count() == 0 'builds'
@@ -474,7 +478,7 @@ type SharedRuntime
 		end 'builds'
 		reportTimings(timed, errs: errs)
 		ast.freezePrefix(p)
-		return SharedRuntime{p: freeze(p), ready: ready, cacheDir: options.cacheDir.clone(), compiler: options.compiler.clone(), library: library, staged: staged, verifiesIr: options.verifyIr, scratches: options.scratches.clone(), store: options.store.clone()}
+		return SharedRuntime{p: freeze(p), ready: ready, key: SharedKey.of(options), cacheDir: options.cacheDir.clone(), compiler: options.compiler.clone(), library: library, staged: staged, verifiesIr: options.verifyIr, scratches: options.scratches.clone(), store: options.store.clone()}
 	end 'prepare'
 
 	// prepareFor is prepare with the builds of the library that enough of cases, the options of a run's compiles on the runtime,
@@ -487,7 +491,7 @@ type SharedRuntime
 	// none is the runtime of a run that compiles no executable, in the process whose registry is scratches: nothing is loaded or
 	// checked.
 	static function none(scratches scratch.Registry.handle) returns SharedRuntime
-		return SharedRuntime{p: freeze(ast.Project.new("", home: ast.Home.none(), target: ast.Target.host())), ready: noReadyUnits(), cacheDir: "", compiler: table.Digest.none(), library: Option.none, staged: LibraryBuilds.create(0), verifiesIr: false, scratches: scratches.clone(), store: Option.none}
+		return SharedRuntime{p: freeze(ast.Project.new("", home: ast.Home.none(), target: ast.Target.host())), ready: Ready.none(), key: SharedKey.of(Options.new(ast.Home.none(), scratches: scratches)), cacheDir: "", compiler: table.Digest.none(), library: Option.none, staged: LibraryBuilds.create(0), verifiesIr: false, scratches: scratches.clone(), store: Option.none}
 	end 'none'
 
 	// atHome is this runtime for programs whose library is the one at home's and is not shared, as a spec test that stages a
@@ -495,7 +499,9 @@ type SharedRuntime
 	function atHome(home ast.Home) returns SharedRuntime
 		var held = copyOfProject(p)
 		held.home = home.clone()
-		return SharedRuntime{p: freeze(held), ready: share(ready), cacheDir: cacheDir.clone(), compiler: compiler.clone(), library: Option.none, staged: LibraryBuilds.create(0), verifiesIr: verifiesIr, scratches: scratches.clone(), store: store.clone()}
+		var atHome = key.clone()
+		atHome.home = home.clone()
+		return SharedRuntime{p: freeze(held), ready: share(ready), key: atHome, cacheDir: cacheDir.clone(), compiler: compiler.clone(), library: Option.none, staged: LibraryBuilds.create(0), verifiesIr: verifiesIr, scratches: scratches.clone(), store: store.clone()}
 	end 'atHome'
 
 	// blankOptions are the options of a compile at this runtime's home in the process that prepared it (Options.blank), for the
@@ -541,6 +547,13 @@ type SharedRuntime
 		end 'build'
 	end 'sharedBuildOf'
 
+	// imageBuildFor is this runtime for a program compiled with options for an image for the machine model, which shares no library, or
+	// none, where the program compiles alone (SharedKey.serves).
+	function imageBuildFor(options Options) returns Option with SharedRuntime
+		if not key.serves(options) then return Option.none
+		return Option.some(self.clone())
+	end 'imageBuildFor'
+
 	// projectForProgram is a copy of the project for one program to be added to: the runtime's, or the runtime's and the
 	// library's where the program's options ask for the library (Options.sharesLibrary). The shared project was made for no build
 	// in particular (programProjectFrom).
@@ -557,7 +570,7 @@ type SharedRuntime
 
 	// readyFor is the code that a program compiled on projectForProgram(options) is linked with.
 	function readyFor(options Options) returns frozen with Ready
-		if not options.sharesLibrary then return Ready.linking(share(ready))
+		if not options.sharesLibrary then return share(ready)
 		return share(self.sharedBuildOf(options).ready)
 	end 'readyFor'
 end 'SharedRuntime'
@@ -574,11 +587,11 @@ type LibraryBuild
 	var key as SharedKey
 	var writesStreamNames as bool
 
-	// prepare is the library compiled on the project of the runtime alone, runtime, whose code is runtimeReady, with the files of
+	// prepare is the library compiled on the project of the runtime alone, runtime, whose compile left runtimeReady, with the files of
 	// tests of module where it is not "", or none where it was not found or does not compile. A library that does not compile is no
 	// error of this: the programs that name its broken module meet the error in their own compile, as they would without it.
 	// Its timings are added to timed.
-	static function prepare(runtime ast.Project, runtimeReady frozen with backend.UnitList, module String, options Options, mutates timed TimingReports) returns Option with LibraryBuild
+	static function prepare(runtime ast.Project, runtimeReady frozen with Ready, module String, options Options, mutates timed TimingReports) returns Option with LibraryBuild
 		let dir = match consumes runtime.home.library.clone() 'found'
 			some(found) gives found
 			none gives ""
@@ -591,13 +604,13 @@ type LibraryBuild
 		let memory = discoverLibraryInto(p, dir: dir, walk: walk, errs: errs)
 		_ = project.addStagedTestFiles(p, module: module, files: memory, walk: walk, errs: errs)
 		let libraryOptions = libraryOptionsOf(options)
-		var run = runStages(p, from: Stage.parse, memory: memory, compiled: ast.CompiledSet.from(first, count: p.moduleCount()), goal: Goal.units, makesProgram: false, output: "", options: libraryOptions, ready: Ready.linking(share(runtimeReady)), errs: errs)
+		var run = runStages(p, from: Stage.parse, memory: memory, compiled: ast.CompiledSet.from(first, count: p.moduleCount()), goal: Goal.units, makesProgram: false, output: "", options: libraryOptions, ready: share(runtimeReady), errs: errs)
 		timed.append(exchange(run.timed, value: TimingReports.create(0)))
 		if errs.count() > 0 then return Option.none
-		var units = thaw(runtimeReady)
+		var units = thaw(runtimeReady.units)
 		units.append(exchange(run.made, value: backend.UnitList.create(0)))
-		var ready = Ready.make(backend.freezeUnits(units), products: exchange(run.products, value: KnownProducts.create(0)))
-		ready.takeLibrary(p, first: first, memory: freeze(memory))
+		var ready = Ready.make(backend.freezeUnits(units), products: runtimeReady.products.clone())
+		ready.takeLibrary(p, first: first, compiled: run.products, memory: freeze(memory))
 		ready.effects = freeze(opt.SettledEffects.of(run.effects))
 		var writesStreamNames = false
 		for m in first upto p.moduleCount() 'named'
@@ -649,24 +662,27 @@ function libraryOptionsOf(options Options) returns Options
 end 'libraryOptionsOf'
 
 // SharedKey is what a compile must agree in with a shared build to compile on it: the build's compile key, the home whose
-// runtime and library it was made of, and whether it keeps the IR as lowered.
+// runtime and library it was made of, and whether it keeps the IR as lowered of its library and the code of its runtime.
 type SharedKey
 	var inputs as CompileKeyInputs
 	var home as ast.Home
 	var keepsLowered as bool
+	var keepsCode as bool
 
-	// of is the key of the build whose library is compiled with the options library (libraryOptionsOf).
+	// of is the key of the build whose library is compiled with the options library (libraryOptionsOf), or of the runtime alone that is
+	// prepared with them.
 	static function of(library Options) returns SharedKey
-		return SharedKey{inputs: CompileKeyInputs.make(library, target: library.target, runtime: KeyedRuntime.compiled), home: library.home.clone(), keepsLowered: library.keepsLowered}
+		return SharedKey{inputs: CompileKeyInputs.make(library, target: library.target, runtime: KeyedRuntime.compiled), home: library.home.clone(), keepsLowered: library.keepsLowered, keepsCode: library.keepsCode}
 	end 'of'
 
 	// serves is whether a program compiled with program compiles on the build: the one predicate of sharing. A build holds of its
 	// modules what a program links and inlines, made with no option that no key holds and with no report: it gives no IR text, as
-	// it keeps no code (Ready.products), and their IR as lowered only where it kept it. A program on it links the build's runtime, which is the one its own home names where the
+	// it keeps no code of the library (Ready.products), their IR as lowered only where it kept it, and the runtime's code, which an image
+	// for the machine model holds, only where it kept that. A program on it links the build's runtime, which is the one its own home names where the
 	// two name one runtime, and a tier copy of its own is another home.
 	function serves(program Options) returns bool
 		if refusesCache(program) or freshReports(program) or program.keepsIrText then return false
-		if program.keepsLowered and not keepsLowered then return false
+		if (program.keepsLowered and not keepsLowered) or (program.keepsCode and not keepsCode) then return false
 		if not sameTier(program.home.runtime, other: home.runtime) or not sameTier(program.home.library, other: home.library) then return false
 		return inputs.serves(CompileKeyInputs.make(program, target: program.target, runtime: inputs.runtime.clone()))
 	end 'serves'
@@ -694,23 +710,35 @@ typealias CaseOptions = Array with Options
 
 typealias ModuleCaseCounts = table.StringMap with Count
 
+// imageBuildFromCases is how many images for the machine model that are linked on a runtime a run needs for that runtime to be made for
+// them: it costs what one of them does that compiles the runtime with its program, and is made before any of them starts, so that two, which
+// would run beside each other, are done sooner alone.
+let imageBuildFromCases = 3 as Count
+
 // SharedBuilds are what a run prepares its runtime with (SharedRuntime.prepare): the options, which ask for the library where
-// enough of its cases compile on it, and the modules whose files of tests the library is compiled with again.
+// enough of its cases compile on it and for the runtime's code where enough link an image on it, and the modules whose files of tests the library is compiled with again.
 type SharedBuilds
 	var options as Options
 	var staging as ast.StringList
 
 	// planned is the builds of a run that prepares its runtime with options, for the cases whose compiles are given each of
 	// cases: the plain build where at least sharedBuildFromCases of them compile on it (SharedKey.serves), and a module's where
-	// at least sharedStagedBuildFromCases do; each keeps the IR as lowered where one of them does. A run that compares builds
+	// at least sharedStagedBuildFromCases do; each keeps the IR as lowered where one of them does, and the runtime its code where at least
+	// imageBuildFromCases of them link an image on it. A run that compares builds
 	// (compares) makes each for one case: it would otherwise compare nothing of a run of few, and pass.
 	static function planned(options Options, cases CaseOptions, compares bool = false) returns SharedBuilds
 		let plainFrom = 1 as Count if compares else sharedBuildFromCases
 		let stagedFrom = 1 as Count if compares else sharedStagedBuildFromCases
+		let imagesFrom = 1 as Count if compares else imageBuildFromCases
 		var build = options.clone()
+		build.keepsCode = true
+		let imageKey = SharedKey.of(build)
+		var images = 0 as Count
 		for program in cases 'keeps'
 			if program.keepsLowered then build.keepsLowered = true
+			if program.keepsCode and imageKey.serves(program) then images = table.successor(images)
 		end 'keeps'
+		build.keepsCode = images >= imagesFrom
 		let key = SharedKey.of(libraryOptionsOf(build))
 		var plain = 0 as Count
 		var modules = ast.StringList.create(0)
@@ -953,19 +981,56 @@ type ModelImage
 	end 'make'
 end 'ModelImage'
 
-// ModelProgram is a program compiled for the machine model: its image, the index that its runs share, and what a reader that holds its
-// threads goes by, for a program that is compiled to be held. It keeps no project, whose trees and tables a lane would else hold for
-// each of its harnesses.
+// ModelDigests are what a run that compares each shared build with the build alone compares of a program for the machine model: the digest
+// of its linked bytes and that of the code of its modules.
+type ModelDigests
+	var image as table.Digest
+	var code as table.Digest
+
+	static function of(p ast.Project, image ModelImage) returns ModelDigests
+		var bytes = table.Hasher.new()
+		for segment in image.linked.segments() 'segments'
+			bytes.addCount(segment.address)
+			bytes.addCount(segment.size)
+			bytes.addBytes(segment.bytes)
+		end 'segments'
+		var code = table.Hasher.new()
+		let ms = ast.ModuleState.ofProject()
+		for m in ast.modulesInOutputOrder(p) 'modules'
+			let functions = try image.lowered.get(m) otherwise panic("driver: module {m} of an image has no list of its code")
+			code.addCount(functions.count())
+			for f in functions 'functions'
+				addWholeCode(code, p: p, ms: ms, f: f)
+			end 'functions'
+		end 'modules'
+		return ModelDigests{image: bytes.digest(), code: code.digest()}
+	end 'of'
+
+	// difference is what of a program differs between two builds of it, or none.
+	function difference(other ModelDigests) returns Option with String
+		if not image.equals(other.image) then return Option.some("the machine model's image")
+		if not code.equals(other.code) then return Option.some("the code that the machine model runs")
+		return Option.none
+	end 'difference'
+end 'ModelDigests'
+
+// ModelProgram is a program compiled for the machine model: its image, the index that its runs share, what a reader that holds its
+// threads goes by, for a program that is compiled to be held, whether it was compiled on a build that others share, and what a run that
+// compares builds compares of it, for one. It keeps no project, whose trees and tables a lane would else hold for each of its harnesses.
 type ModelProgram
 	var image as ModelImage
 	var index as frozen with model.ProgramIndex
 	var held as Option with frozen with HeldImage
+	var onBuild as bool
+	var digests as Option with ModelDigests
 
-	static function make(p ast.Project, consumes image ModelImage, isHeld bool) returns ModelProgram
+	static function make(p ast.Project, consumes image ModelImage, onBuild bool, reader ModelReader) returns ModelProgram
 		let index = freeze(model.ProgramIndex.of(p, lowered: image.lowered, linked: image.linked))
 		var held = Option.none as Option with frozen with HeldImage
-		if isHeld then held = Option.some(freeze(HeldImage.of(p, linked: image.linked)))
-		return ModelProgram{image: image, index: index, held: held}
+		if reader == ModelReader.holds then held = Option.some(freeze(HeldImage.of(p, linked: image.linked)))
+		var digests = Option.none as Option with ModelDigests
+		if reader == ModelReader.compares then digests = Option.some(ModelDigests.of(p, image: image))
+		return ModelProgram{image: image, index: index, held: held, onBuild: onBuild, digests: digests}
 	end 'make'
 
 	// run runs the program on the machine model with args as its arguments, the first the name of its executable, env as its
@@ -982,44 +1047,93 @@ type ModelProgram
 	end 'calibrated'
 end 'ModelProgram'
 
+// ModelReader is what is done with a program compiled for the machine model besides running it: nothing, holding its threads
+// (ModelProgram.held), or comparing it with another build of it (ModelProgram.digests).
+enum ModelReader
+	runs
+	holds
+	compares
+end 'ModelReader'
+
 // compileForModel is the test of the runtime at file compiled for the machine model, as the corpus compiles a test of the runtime
-// for the target it runs, and none where it does not compile, with its errors, sorted, in errs. expect is the test's directives, and
-// isHeld whether a reader holds runs of it (ModelProgram.held).
-function compileForModel(file String, expect Expectation, given Options, isHeld bool, mutates errs diag.ErrorList) returns Option with ModelProgram
+// for the target it runs, and none where it does not compile, with its errors, sorted, in errs. expect is the test's directives. It is
+// compiled on build, a runtime that others of a run share, where there is one that serves it, and with the runtime otherwise, as a
+// replay is (ImageStart).
+function compileForModel(file String, expect Expectation, given Options, reader ModelReader, mutates errs diag.ErrorList, build Option with SharedRuntime = Option.none) returns Option with ModelProgram
+	let options = modelOptions(given, expect: expect)
+	var start = ImageStart.make(options, build: build)
+	let compiled = imageOfRuntimeTest(start, file: file, options: options, errs: errs)
+	diag.sortErrors(errs)
+	return match consumes compiled 'image'
+		some(image) gives Option.some(ModelProgram.make(start.p, image: image, onBuild: start.onBuild, reader: reader))
+		none gives Option.none
+	end 'image'
+end 'compileForModel'
+
+// modelOptions are the options of the compile for the machine model of a test of the runtime whose directives are expect.
+function modelOptions(given Options, expect Expectation) returns Options
+	var options = modelBuildOptions(given)
+	// Under `moves` every function keeps its entry check, so that a stack moves at any.
+	options.runtimeSwitches.keepsEntryChecks = modelStackMoves(expect).isSome()
+	return options
+end 'modelOptions'
+
+// modelBuildOptions are the options of the runtime that the programs of a run for the machine model are compiled on, and of each program
+// but for what its harness asks (modelOptions).
+function modelBuildOptions(given Options) returns Options
 	var options = testOptions(given)
 	options.target = targetOrPanic(commandline.modelTargetName)
 	// A report of a race names the places of its accesses by the spans that only a build with debug info keeps.
 	options.debugInfo = true
 	options.verifyIr = given.verifyIr
+	options.keepsCode = true
 	// A replay (modelReplayCommand) is given no runtime switch, so a run on the model takes none of a command's: a corpus's do not
-	// reach it. The one it takes is the harness's: under `moves` every function keeps its entry check, so that a stack moves at any.
+	// reach it.
 	options.runtimeSwitches = ast.RuntimeSwitches.none()
-	options.runtimeSwitches.keepsEntryChecks = modelStackMoves(expect).isSome()
-	let program = modelProgramOfRuntimeTest(file, options: options, isHeld: isHeld, errs: errs)
-	diag.sortErrors(errs)
-	return program
-end 'compileForModel'
+	return options
+end 'modelBuildOptions'
 
-// modelProgramOfRuntimeTest is the test of the runtime at file compiled as compileRuntimeTest compiles it and linked in memory for
-// the machine model, which runs x64-linux code alone, and none where it does not compile, with its errors in errs.
-function modelProgramOfRuntimeTest(file String, options Options, isHeld bool, mutates errs diag.ErrorList) returns Option with ModelProgram
-	if options.target.arch != ast.TargetArch.x64 or options.target.system != ast.TargetSystem.linux then panic("driver: an image for the model of a compile for {options.target.name()}, which it does not run")
-	var p = projectFor(options)
-	return match consumes imageOfRuntimeTest(p, file: file, options: options, errs: errs) 'image'
-		some(image) gives Option.some(ModelProgram.make(p, image: image, isHeld: isHeld))
-		none gives Option.none
-	end 'image'
-end 'modelProgramOfRuntimeTest'
+// ImageStart is what the compile of a program for an image for the machine model begins with: the project that the program is added to
+// and what the compile of the modules in it already left. An image holds the code of every module, so this is made only of nothing, for a
+// program compiled with its runtime, or of a runtime whose compile kept its code (SharedRuntime.imageBuildFor).
+type ImageStart
+	var p as ast.Project
+	var ready as frozen with Ready
+	// onBuild is whether the program is compiled on such a runtime.
+	var onBuild as bool
 
-// imageOfRuntimeTest is the test of the runtime at file, compiled into p for its target and linked in memory with its parts described
-// (linkImage), and none where it does not compile, with its errors in errs.
-function imageOfRuntimeTest(mutates p ast.Project, file String, options Options, mutates errs diag.ErrorList) returns Option with ModelImage
+	static function make(options Options, build Option with SharedRuntime) returns ImageStart
+		let serving = match build 'build'
+			some(shared) gives shared.imageBuildFor(options)
+			none gives Option.none as Option with SharedRuntime
+		end 'build'
+		return match serving 'serving'
+			some(shared) gives ImageStart{p: shared.projectForProgram(options), ready: shared.readyFor(options), onBuild: true}
+			none gives ImageStart{p: projectFor(options), ready: Ready.none(), onBuild: false}
+		end 'serving'
+	end 'make'
+end 'ImageStart'
+
+// imageOfRuntimeTest is the test of the runtime at file, compiled into start's project for its target and linked in memory with its parts
+// described (linkImage), and none where it does not compile, with its errors in errs.
+function imageOfRuntimeTest(mutates start ImageStart, file String, options Options, mutates errs diag.ErrorList) returns Option with ModelImage
+	let first = start.p.moduleCount()
 	var walk = project.Walk.new()
-	var memory = project.discoverRuntimeTest(p, path: file, text: readText(file), walk: walk, errs: errs)
-	stageDiscovered(p, first: 0, goal: Goal.image, options: options, memory: memory, walk: walk, errs: errs)
-	var run = runStages(p, from: Stage.parse, memory: memory, compiled: ast.CompiledSet.from(0, count: p.moduleCount()), goal: Goal.image, makesProgram: true, output: "", options: options, ready: Ready.none(), errs: errs)
-	return exchange(run.image, value: Option.none as Option with ModelImage)
+	let memory = project.discoverRuntimeTest(start.p, path: file, text: readText(file), walk: walk, errs: errs)
+	return imageOfDiscovered(start, first: first, memory: memory, walk: walk, options: options, errs: errs)
 end 'imageOfRuntimeTest'
+
+// imageOfDiscovered is the program whose modules start's project holds from first on, as a discovery gave them with the files memory,
+// compiled from their parse and linked in memory, and none where it does not compile, with its errors in errs. It is the one compile whose
+// goal is the image.
+function imageOfDiscovered(mutates start ImageStart, first Count, consumes memory project.SourceFiles, mutates walk project.Walk, options Options, mutates errs diag.ErrorList) returns Option with ModelImage
+	var files = memory
+	stageDiscovered(start.p, first: first, goal: Goal.image, options: options, memory: files, walk: walk, errs: errs)
+	let compiled = ast.CompiledSet.from(first, count: start.p.moduleCount())
+	let ready = share(start.ready)
+	var run = runStages(start.p, from: Stage.parse, memory: files, compiled: compiled, goal: Goal.image, makesProgram: true, output: "", options: options, ready: ready, errs: errs)
+	return exchange(run.image, value: Option.none as Option with ModelImage)
+end 'imageOfDiscovered'
 
 // prepareRuntime makes p the project of the runtime alone, checked, and gives the runtime's code, so that a program is
 // compiled by adding it to a copy of p and linking it with that code, which is the same for every program: the runtime's own
@@ -1088,17 +1202,18 @@ function runtimeOptionsOf(options Options) returns Options
 	runtimeOptions.cacheTemporary = options.cacheTemporary.clone()
 	runtimeOptions.verifiesCache = options.verifiesCache
 	runtimeOptions.forcedSharing = options.forcedSharing.clone()
+	runtimeOptions.keepsCode = options.keepsCode
 	carryFreshReports(runtimeOptions, from: options)
 	return runtimeOptions
 end 'runtimeOptionsOf'
 
 // runtimeUnits is prepareRuntime's compile of the runtime, which discoverRuntime put in p as the module at first, from its parse,
-// with its products where the options ask for the reports of every function.
+// with its products where the options ask for the reports of every function or keep the code.
 function runtimeUnits(mutates p ast.Project, first Count, options Options, mutates errs diag.ErrorList) returns Ready
 	var run = runStages(p, from: Stage.parse, memory: project.SourceFiles.disk(), compiled: ast.CompiledSet.from(first, count: p.moduleCount()), goal: Goal.units, makesProgram: false, output: "", options: runtimeOptionsOf(options), ready: Ready.none(), errs: errs)
 	if errs.count() > 0 then locateAuthoredErrors(p, errs: errs)
 	var products = KnownProducts.create(0)
-	if freshReports(options) 'reports'
+	if freshReports(options) or options.keepsCode 'reports'
 		for product in run.products 'modules'
 			products.push(freeze(product.readied(p.moduleAt(products.count()).id, keepsCode: true)))
 		end 'modules'

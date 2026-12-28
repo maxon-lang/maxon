@@ -543,6 +543,7 @@ type Product
 		var ready = Product.unmade(id)
 		ready.leaves = share(leaves)
 		ready.verdicts = share(verdicts)
+		ready.runtimeFacts = share(runtimeFacts)
 		ready.restored = not keepsCode
 		ready.inlineSource = share(inlineSource) if keepsCode else freeze(copiedBodies(inlineSource, leaves: leaves))
 		ready.code = share(code) if keepsCode else share(ready.inlineSource)
@@ -2616,13 +2617,13 @@ function holdProgram(c Compile, p ast.Project, known Known, reached ReachedModul
 	return irText
 end 'holdProgram'
 
-// holdRuntimeTier is checkRuntimeCode on the modules of the compile, with the facts known has of the runtime's module where
-// the compile compiles it. A compile that is done again for an entry that failed holds nothing here.
+// holdRuntimeTier is checkRuntimeCode on the modules of the compile, with the facts of the runtime's module where the compile
+// compiles it or the one before it kept its code. A compile that is done again for an entry that failed holds nothing here.
 function holdRuntimeTier(c Compile, p ast.Project, known Known, lowered opt.LoweredLists, mutates errs diag.ErrorList)
 	var runtime = RuntimeFacts.none()
-	for slot in 0 upto c.compiled.count() 'modules'
-		if not p.moduleAt(c.compiled.moduleAt(slot)).tier.isRuntimeSource() then continue 'modules'
-		let taken = thaw(known.at(slot).runtimeFacts)
+	for m in 0 upto p.moduleCount() 'modules'
+		if not p.moduleAt(m).tier.isRuntimeSource() or not (c.compiled.compiles(m) or c.ready.reports(m)) then continue 'modules'
+		let taken = thaw(productOf(c, known: known, m: m).runtimeFacts)
 		if not taken.isSome() 'untaken'
 			if doneAgain(known) then return
 			panic("driver: the runtime's module has no facts of its functions for the check of its tests")
