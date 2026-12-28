@@ -12,6 +12,11 @@ function kernelRig(input ByteArray, seed ir.Word) returns Machine
 	let p = ir.irProject(target: ast.Target.linuxX64())
 	let take = backend.AreaTake.make(backend.AreaTakePlace.prologue, objects: backend.AreaObjects.create(0))
 	let linked = backend.linkOfTake("idle", start: oneFunctionStart, stackBytes: frameRecordBytes, areaBytes: 0, take: take)
+	return rigOf(p, linked: linked, input: input, seed: seed)
+end 'kernelRig'
+
+// rigOf is a machine of the code that a link says, with one thread and four pages at scratch.
+function rigOf(p ast.Project, consumes linked backend.Linked, input ByteArray, seed ir.Word) returns Machine
 	var lowered = opt.LoweredLists.create(0)
 	for _ in 0 upto p.moduleCount() 'modules'
 		lowered.push(freeze(ir.IrFunctionList.create(0)))
@@ -22,7 +27,7 @@ function kernelRig(input ByteArray, seed ir.Word) returns Machine
 	var m = Machine.make(memory, kernel: Kernel.new(input.clone(), seed: seed), program: program, linked: linked, scheduler: Schedule.roundRobin.scheduler(0), pc: oneFunctionStart, limit: stepBound)
 	m.thread = ModelThread.make(modelProcessId, pc: 0, running: Running.irRunning)
 	return m
-end 'kernelRig'
+end 'rigOf'
 
 // The calls a test makes on the rig, and what it reads of them.
 function callOn(mutates m Machine, number Count, args Words) returns Count
@@ -370,6 +375,35 @@ test 'a signal stack under the MINSIGSTKSZ of x86-64 is refused, and one that is
 	let disarmed = metGap(m, number: linuxSysSigaltstack, args: disarming)
 	Expect.isTrue(disarmed.kind == GapKind.unmodelled, message: "SS_AUTODISARM is a gap")
 end 'a signal stack under the MINSIGSTKSZ of x86-64 is refused, and one that is to be disarmed is a gap'
+
+// returnedFrom has the rig's thread, whose alternate stack is mine, make rt_sigreturn from a frame in the lower half of
+// scratch, of code stopped at the top of scratch, the frame asking for the stack asked, and answers the base of the
+// alternate stack that the thread then has.
+function returnedFrom(mutates m Machine, asked AltStack, mine AltStack) returns Count
+	let stoppedSp = scratch + 4 * linuxPageBytes
+	let place = framePlace(scratch + 2 * linuxPageBytes, onstack: false, alt: AltStack.none())
+	var stopped = Registers.new()
+	stopped.setSp(stoppedSp)
+	let contents = FrameContents.make(stopped.clone(), pc: oneFunctionStart, mask: 0, alt: asked.clone(), restorer: 0x401000, signal: 10, cause: SignalInfo.none)
+	try storeSigframe(m.memory, place: place, contents: contents) otherwise panic("the frame faulted")
+	m.thread.altstack = mine.clone()
+	m.thread.regs.setSp(place.ucontext())
+	_ = m.outcomeOfCall(linuxSysRtSigreturn, args: Words.create(0))
+	if m.thread.regs.sp() != stoppedSp then panic("rt_sigreturn did not go back to the code that the signal stopped")
+	return m.thread.altstack.base
+end 'returnedFrom'
+
+// What a case cannot print: arm64, and x86-64 before Linux 6.12, judge the frame's stack by the stack pointer of the code that the signal
+// stopped.
+test 'rt_sigreturn refuses the stack of its frame to a handler on the alternate stack, and takes it from one off that stack'
+	let p = ir.irProject(target: ast.Target.linuxX64())
+	let linked = backend.linkOfIntrinsic(ir.rtSymbol(ir.Rt.rtAsyncPreempt), start: oneFunctionStart)
+	var m = rigOf(p, linked: linked, input: ByteArray.create(0), seed: 0)
+	let asked = AltStack.make(0x1000, size: faultStackGuarantee)
+	let halfBytes = 2 * linuxPageBytes
+	Expect.equal(returnedFrom(m, asked: asked, mine: AltStack.make(scratch, size: halfBytes)), expected: scratch)
+	Expect.equal(returnedFrom(m, asked: asked, mine: AltStack.make(scratch + halfBytes, size: halfBytes)), expected: 0x1000)
+end 'rt_sigreturn refuses the stack of its frame to a handler on the alternate stack, and takes it from one off that stack'
 
 // A process with CAP_SYS_RESOURCE may raise one, so no case prints it.
 test 'a hard limit is not raised, as of a process without CAP_SYS_RESOURCE'

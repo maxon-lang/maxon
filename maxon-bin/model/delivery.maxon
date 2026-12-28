@@ -353,7 +353,7 @@ extension Machine
 	end 'deliverRaised'
 
 	// rtSigreturnCall is rt_sigreturn(): the running thread goes on with the registers, the mask and the alternate stack of the frame
-	// whose ucontext is at its stack pointer (the alternate stack only where sigaltstack would take it), from the address the
+	// whose ucontext is at its stack pointer, from the address the
 	// frame holds: a function of the IR, which goes on at one of its two points (resumeFrame), or the start of intrinsic code, such as
 	// rt.asyncPreempt, the code that an entry check calls or another signal's handler; any other is a gap. A frame it cannot read is the
 	// kernel's SIGSEGV.
@@ -367,7 +367,9 @@ extension Machine
 		if not self.resumable(restored.pc) then return gapOf(GapKind.unmodelled, what: "a return from a signal's handler to {restored.pc:x}, where no function of the IR stopped and no code that a handler goes back to starts")
 		thread.sigmask = blockable(restored.mask)
 		if stackDisarms(restored.stack) then return gapOf(GapKind.unmodelled, what: "a return from a signal's handler to a stack with SS_AUTODISARM")
-		_ = self.changeStack(restored.stack, sp: restored.regs.sp())
+		// x86-64 restores the alternate stack before the registers from Linux 6.12 on, after them up to 6.11, so sigaltstack's
+		// refusal is of the frame's stack pointer: a handler that runs on the alternate stack leaves it as it is.
+		_ = self.changeStack(restored.stack, sp: thread.regs.sp())
 		thread.regs = restored.regs.clone()
 		thread.pc = restored.pc
 		thread.codeGiven = true

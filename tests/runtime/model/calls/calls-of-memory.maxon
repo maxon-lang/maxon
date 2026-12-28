@@ -59,7 +59,7 @@ let everyByte = 18446744073709551615 as Count
 // A length past every address space.
 let pastAddressSpace = 1152921504606846976 as Count
 
-// RLIMIT_AS, a soft limit of it that no run is near, and a map past it.
+// RLIMIT_AS, a soft limit of it that no run is near, or the hard one where that is lower, and a map past it.
 let addressSpaceResource = 9 as Count
 
 let testAddressLimit = 1099511627776 as Count
@@ -135,8 +135,9 @@ function mapPastLimit() returns String
 	let kept = __Raw.frameBuffer(limitBytes)
 	let lowered = __Raw.frameBuffer(limitBytes)
 	if failed(__Raw.syscall4(linuxSysPrlimit64, arg1: 0, arg2: addressSpaceResource, arg3: 0, arg4: kept)) then panic("the limit of the address space was not read")
-	__Raw.storeWord(lowered, offset: 0, value: testAddressLimit)
-	__Raw.storeWord(lowered, offset: wordBytes, value: __Raw.loadWord(kept, offset: wordBytes))
+	let hard = __Raw.loadWord(kept, offset: wordBytes)
+	__Raw.storeWord(lowered, offset: 0, value: hard if hard < testAddressLimit else testAddressLimit)
+	__Raw.storeWord(lowered, offset: wordBytes, value: hard)
 	if failed(__Raw.syscall4(linuxSysPrlimit64, arg1: 0, arg2: addressSpaceResource, arg3: lowered, arg4: 0)) then panic("the limit of the address space was not lowered")
 	let refused = mapAt(0, bytes: pastAddressLimit, protection: linuxProtNone, flags: linuxMapAnonPrivate or linuxMapNoReserve)
 	if failed(__Raw.syscall4(linuxSysPrlimit64, arg1: 0, arg2: addressSpaceResource, arg3: kept, arg4: 0)) then panic("the limit of the address space was not put back")
@@ -144,7 +145,7 @@ function mapPastLimit() returns String
 end 'mapPastLimit'
 
 function unmaps()
-	let block = mapBytes(3 * 4096)
+	let block = mapBytes(3 * linuxPageBytes)
 	let last = mapped(mapped(block))
 	__Raw.storeWord(block, offset: 0, value: testWritten)
 	__Raw.storeWord(last, offset: 0, value: testWritten)

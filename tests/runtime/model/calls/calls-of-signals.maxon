@@ -39,8 +39,8 @@
 //> sigaltstack: a change of the stack that the thread runs on: EPERM
 //> sigaltstack: a signal's context holds the stack's flags as they were set, with 0 and with SS_ONSTACK: 0, 1
 //> sigaltstack: a stack, and room for the old one, at an address that is not mapped: EFAULT, EFAULT
-//> rt_sigreturn: an alternate stack that the handler leaves in its context is the thread's after it returns: true
-//> rt_sigreturn: a stack too small that the handler leaves in its context is not taken: true
+//> rt_sigreturn: an alternate stack that a handler off the thread's leaves in its context is the thread's after it returns: true
+//> rt_sigreturn: a stack too small that such a handler leaves is not taken: true
 //> tgkill: signal 0 to a thread of the process: 0
 //> tgkill: a signal that there is none of: EINVAL
 //> tgkill: a thread, and a process, that there is none of: ESRCH, ESRCH
@@ -93,7 +93,10 @@ let pastCInt = 4294967296 as Count
 
 let everyIntBit = 18446744073709551615 as Count
 
+// Under every machine's MINSIGSTKSZ, and over every processor's least size of a signal stack.
 let tooSmallStackBytes = 1024 as Count
+
+let largeStackBytes = 1048576 as Count
 
 // The si_code of a signal that tgkill sent, SI_TKILL, -6 in 32 bits.
 let sentByTgkill = 4294967290 as Count
@@ -119,13 +122,22 @@ let takenThreadOffset = 56 as Count
 
 let takenBlockOffset = 64 as Count
 
-// The size the handler is to leave in its context as the alternate stack's, 0 for none.
-let takenStackSizeAskedOffset = 72 as Count
-
 // The ss_flags that the handler finds in its context's alternate stack.
-let takenContextFlagsOffset = 80 as Count
+let takenContextFlagsOffset = 72 as Count
 
-let recordBytes = 88 as Count
+let recordBytes = 80 as Count
+
+// The record of the thread whose handler leaves a stack in its context: past the counted signal's words, the stack_t to leave,
+// whether each of the two stacks left there did as it should, and the word that says both are there.
+let leftAskedOffset = 32 as Count
+
+let leftTakenOffset = 40 as Count
+
+let leftRefusedOffset = 48 as Count
+
+let leftDoneOffset = 56 as Count
+
+let leftRecordBytes = 64 as Count
 
 function main() returns ExitCode
 	_ = schedPin()
@@ -135,6 +147,7 @@ function main() returns ExitCode
 	returns(record)
 	masks(record)
 	alternateStacks(record)
+	leftStacks()
 	sendings(record)
 	free(record)
 	return 0
@@ -146,7 +159,6 @@ function countedRecord() returns Count
 	__Raw.storeWord(record, offset: takenCountOffset, value: 0)
 	__Raw.storeWord(record, offset: takenOwnSignalOffset, value: linuxSigusr2)
 	__Raw.storeWord(record, offset: takenBlockOffset, value: 0)
-	__Raw.storeWord(record, offset: takenStackSizeAskedOffset, value: 0)
 	return record
 end 'countedRecord'
 
@@ -163,8 +175,6 @@ function testTaken(signalContext Count)
 	let blocked = __Raw.loadWord(signalContext, offset: ucontextMaskOffset)
 	__Raw.storeWord(signalContext, offset: ucontextMaskOffset, value: blocked or __Raw.loadWord(record, offset: takenBlockOffset))
 	__Raw.storeWord(record, offset: takenContextFlagsOffset, value: __Raw.loadWord32(signalContext, offset: ucontextStackOffset + stackFlagsAt))
-	let asked = __Raw.loadWord(record, offset: takenStackSizeAskedOffset)
-	if asked != 0 then __Raw.storeWord(signalContext, offset: ucontextStackOffset + linuxStackSizeOffset, value: asked)
 	countTaken(record)
 end 'testTaken'
 
@@ -362,18 +372,66 @@ function alternateStacks(record Count)
 	_ = alternateStack(original, old: 0)
 	print("sigaltstack: a signal's context holds the stack's flags as they were set, with 0 and with SS_ONSTACK: {keptPlain}, {keptOnstack}\n")
 	print("sigaltstack: a stack, and room for the old one, at an address that is not mapped: {answerName(away)}, {answerName(lost)}\n")
-	let smaller = __Raw.wrappingSub(size, right: linuxPageBytes)
-	__Raw.storeWord(record, offset: takenStackSizeAskedOffset, value: smaller)
-	_ = sendOwn(linuxSigusr2)
-	_ = alternateStack(0, old: found)
-	print("rt_sigreturn: an alternate stack that the handler leaves in its context is the thread's after it returns: {__Raw.loadWord(found, offset: linuxStackSizeOffset) == smaller}\n")
-	_ = alternateStack(original, old: 0)
-	__Raw.storeWord(record, offset: takenStackSizeAskedOffset, value: tooSmallStackBytes)
-	_ = sendOwn(linuxSigusr2)
-	__Raw.storeWord(record, offset: takenStackSizeAskedOffset, value: 0)
-	_ = alternateStack(0, old: found)
-	print("rt_sigreturn: a stack too small that the handler leaves in its context is not taken: {__Raw.loadWord(found, offset: linuxStackSizeOffset) == size}\n")
 end 'alternateStacks'
+
+// leftStacks has a thread of the test's take SIGUSR2 by an action without SA_ONSTACK. A handler on the alternate stack would
+// show what the machine decides: x86-64 takes the context's stack while the thread is still on the frame's, and refuses the
+// change, where arm64 takes it on the stack of the code that the signal stopped.
+function leftStacks()
+	setSignal(linuxSigusr2, handler: __Raw.preemptHandlerAddress(), flags: __Raw.wrappingSub(preemptActionFlags, right: saOnstack))
+	let record = alloc(leftRecordBytes)
+	__Raw.storeWord(record, offset: takenCountOffset, value: 0)
+	__Raw.storeWord(record, offset: takenOwnSignalOffset, value: linuxSigusr2)
+	__Raw.storeWord(record, offset: leftDoneOffset, value: unset)
+	let scheduler = schedulerOfThread()
+	_ = startTestThread(scheduler, code: __Raw.codeAddress("leavesStacks"), argument: record)
+	sleepUntil(scheduler, record: record, offset: leftDoneOffset, bits: set, value: set)
+	handleOnThreads(linuxSigusr2, restarts: true)
+	print("rt_sigreturn: an alternate stack that a handler off the thread's leaves in its context is the thread's after it returns: {__Raw.loadWord(record, offset: leftTakenOffset) == set}\n")
+	print("rt_sigreturn: a stack too small that such a handler leaves is not taken: {__Raw.loadWord(record, offset: leftRefusedOffset) == set}\n")
+	free(record)
+end 'leftStacks'
+
+// leavesStacks sends itself the signal twice, its handler leaving a stack of the thread's own mapping and then one too small.
+function leavesStacks(context Count) returns Count
+	setThreadIdentity(context)
+	let record = testThreadArgument(context)
+	takesSignals(context, record: record, code: __Raw.codeAddress("leavesAStack"))
+	let original = __Raw.frameBuffer(linuxStackRecordBytes)
+	let given = __Raw.frameBuffer(linuxStackRecordBytes)
+	if failed(alternateStack(0, old: original)) then panic("the alternate stack of the thread was not read")
+	let large = __Raw.syscall6(linuxSysMmap, arg1: 0, arg2: largeStackBytes, arg3: linuxProtReadWrite, arg4: linuxMapAnonPrivate, arg5: noFd, arg6: noMappingOffset)
+	if failed(large) then panic("a stack was not mapped")
+	__Raw.storeWord(record, offset: leftAskedOffset, value: given)
+	storeStack(given, base: large, flags: 0, size: largeStackBytes)
+	_ = sendOwn(linuxSigusr2)
+	__Raw.storeWord(record, offset: leftTakenOffset, value: set if hasStack(large, size: largeStackBytes) else unset)
+	storeStack(given, base: large, flags: 0, size: tooSmallStackBytes)
+	_ = sendOwn(linuxSigusr2)
+	__Raw.storeWord(record, offset: leftRefusedOffset, value: set if hasStack(large, size: largeStackBytes) else unset)
+	if failed(alternateStack(original, old: 0)) then panic("the alternate stack of the thread was not put back")
+	_ = __Raw.syscall2(linuxSysMunmap, arg1: large, arg2: largeStackBytes)
+	setAndWake(schedulerOf(context), round: record, offset: leftDoneOffset)
+	endTestThread(context)
+	return 0
+end 'leavesStacks'
+
+function leavesAStack(signalContext Count)
+	let record = testThreadArgument(__Raw.threadContext())
+	if not ownSignal(signalContext, record: record) then return
+	let asked = __Raw.loadWord(record, offset: leftAskedOffset)
+	for at in 0 upto linuxStackRecordBytes / wordBytes 'words'
+		__Raw.storeWord(signalContext, offset: ucontextStackOffset + at * wordBytes, value: __Raw.loadWord(asked, offset: at * wordBytes))
+	end 'words'
+	countTaken(record)
+end 'leavesAStack'
+
+// hasStack is whether the running thread's alternate stack is the one given, which it is not on.
+function hasStack(base Count, size Count) returns bool
+	let found = __Raw.frameBuffer(linuxStackRecordBytes)
+	if failed(alternateStack(0, old: found)) then panic("the alternate stack of the thread was not read")
+	return __Raw.loadWord(found, offset: linuxStackSpOffset) == base and __Raw.loadWord(found, offset: linuxStackSizeOffset) == size and __Raw.loadWord32(found, offset: stackFlagsAt) == 0
+end 'hasStack'
 
 function storeStack(record Count, base Count, flags Count, size Count)
 	__Raw.storeWord(record, offset: linuxStackSpOffset, value: base)
