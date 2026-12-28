@@ -1,0 +1,156 @@
+// The standard streams that a run's first process starts with, each a pipe whose other end is the run: its standard input holds the
+// bytes that the run was given, and what is written to its standard output and error is kept for the outcome.
+
+// mostTransferBytes is the most that one read or write moves, as the kernel caps it (MAX_RW_COUNT).
+let mostTransferBytes = 0x7ffff000 as Count
+
+// A standard stream's mode is S_IFIFO with the owner's read and write, and the device and inode name it.
+let ownerReadWriteMode = 0x180 as Count
+
+let standardStreamDevice = 12 as Count
+
+let standardStreamInode = 1000 as Count
+
+// standardStreams is how many fds a program starts with: its standard streams, the first of the numbers.
+let standardStreams = backend.linuxStderrFd + 1
+
+function streamStatus(stream Count) returns FileStatus
+	return FileStatus.make(standardStreamDevice, inode: ir.wrapAdd(standardStreamInode, b: stream), mode: linuxModeFifo or ownerReadWriteMode)
+end 'streamStatus'
+
+// StandardInput is the bytes of the run's standard input, of which those before taken are read.
+type StandardInput implements FileObject
+	var input as ByteArray
+	var taken as Count
+
+	static function make(consumes input ByteArray) returns StandardInput
+		return StandardInput{input: input, taken: 0}
+	end 'make'
+
+	// read is of the bytes the input was given, then 0 at their end.
+	function read(mutates self, mutates file OpenFile, mutates memory Memory, args Words) returns Transfer
+		let left = try input.count() - taken otherwise panic("model: standard input is read past its end")
+		let count = smaller(smaller(argumentAt(args, at: 2), b: mostTransferBytes), b: left)
+		let stop = try taken + count otherwise panic("model: standard input is read past its end")
+		let chunk = (try input.slice(taken, endIndex: stop) otherwise panic("model: standard input is read past its end")).toArray()
+		try memory.writeBytes(argumentAt(args, at: 1), bytes: chunk as ByteArray) otherwise return Transfer.refused(failure(linuxEfault))
+		taken = stop
+		return Transfer.done(count, events: 0)
+	end 'read'
+
+	function write(mutates self, mutates file OpenFile, mutates memory Memory, args Words) returns Transfer
+		panic("model: a write of standard input, which its access mode refuses")
+	end 'write'
+
+	function ready(file OpenFile) returns Count
+		return linuxEpollIn
+	end 'ready'
+
+	function watchPoint(at ObjectIndex) returns Option with Point
+		return Option.none
+	end 'watchPoint'
+
+	function expiry(files OpenFiles) returns Deadline
+		return Option.none
+	end 'expiry'
+
+	function clockReached(mutates self, now Count) returns Count
+		return 0
+	end 'clockReached'
+
+	function status() returns Option with FileStatus
+		return Option.some(streamStatus(backend.linuxStdinFd))
+	end 'status'
+
+	function closed(mutates self, file OpenFile) returns Count
+		return 0
+	end 'closed'
+
+	function heldBytes() returns Count
+		return 0
+	end 'heldBytes'
+end 'StandardInput'
+
+// StandardOutput is what was written to the run's standard output or error, the stream of the number.
+type StandardOutput implements FileObject
+	var stream as Count
+	var bytes as ByteArray
+
+	static function make(stream Count) returns StandardOutput
+		return StandardOutput{stream: stream, bytes: ByteArray.create(0)}
+	end 'make'
+
+	function read(mutates self, mutates file OpenFile, mutates memory Memory, args Words) returns Transfer
+		panic("model: a read of a standard output, which its access mode refuses")
+	end 'read'
+
+	function write(mutates self, mutates file OpenFile, mutates memory Memory, args Words) returns Transfer
+		let count = smaller(argumentAt(args, at: 2), b: mostTransferBytes)
+		let written = try memory.readBytes(argumentAt(args, at: 1), count: count) otherwise return Transfer.refused(failure(linuxEfault))
+		bytes.append(written)
+		return Transfer.done(count, events: 0)
+	end 'write'
+
+	function ready(file OpenFile) returns Count
+		return linuxEpollOut
+	end 'ready'
+
+	function watchPoint(at ObjectIndex) returns Option with Point
+		return Option.none
+	end 'watchPoint'
+
+	function expiry(files OpenFiles) returns Deadline
+		return Option.none
+	end 'expiry'
+
+	function clockReached(mutates self, now Count) returns Count
+		return 0
+	end 'clockReached'
+
+	function status() returns Option with FileStatus
+		return Option.some(streamStatus(stream))
+	end 'status'
+
+	function closed(mutates self, file OpenFile) returns Count
+		return 0
+	end 'closed'
+
+	function heldBytes() returns Count
+		return byteArrayHeldBytes(bytes)
+	end 'heldBytes'
+end 'StandardOutput'
+
+extension OpenFiles
+	// ofStreams is the open files of a run at its start, its standard streams, whose places, as those of their objects, are the
+	// streams' numbers.
+	static function ofStreams(consumes input ByteArray) returns OpenFiles
+		var files = OpenFiles.new()
+		let stdin = files.made(StandardInput.make(input))
+		_ = files.open(stdin, access: linuxAccessReadOnly, flags: 0)
+		for stream in backend.linuxStdoutFd upto standardStreams 'outputs'
+			let output = files.made(StandardOutput.make(stream))
+			_ = files.open(output, access: linuxAccessWriteOnly, flags: 0)
+		end 'outputs'
+		return files
+	end 'ofStreams'
+
+	// written is what was written to the standard output or error of a number.
+	function written(mutates self, stream Count) returns ByteArray
+		let at = objectPlace(stream)
+		let output = try self.taken(at) as StandardOutput otherwise panic("model: the stream {stream} is no standard output")
+		let bytes = output.bytes.clone()
+		self.put(at, object: output)
+		return bytes
+	end 'written'
+end 'OpenFiles'
+
+extension FdTable
+	// ofStreams is the table of a run's first process, whose descriptors are the standard streams (OpenFiles.ofStreams).
+	static function ofStreams() returns FdTable
+		var fds = FdTable.new()
+		for stream in 0 upto standardStreams 'streams'
+			fds.put(stream, descriptor: Descriptor.make(stream as OpenFileIndex, closeOnExec: false))
+		end 'streams'
+		return fds
+	end 'ofStreams'
+end 'FdTable'

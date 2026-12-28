@@ -1,0 +1,92 @@
+// The eventfd: a counter that a write adds to and a read takes whole.
+
+// mostEventCount is the most an eventfd's counter holds: 2^64 - 2.
+let mostEventCount = 18446744073709551614 as Count
+
+// EventCounter is an eventfd's counter: readable while it is above 0, writable while a write of 1 fits.
+type EventCounter implements FileObject
+	var count as Count
+
+	static function make(count Count) returns EventCounter
+		return EventCounter{count: count}
+	end 'make'
+
+	function fits(value Count) returns bool
+		return count <= ir.wrapSub(mostEventCount, b: value)
+	end 'fits'
+
+	// read is read(eventfd, buffer, 8): the whole counter, which is then 0 and has room to write.
+	function read(mutates self, mutates file OpenFile, mutates memory Memory, args Words) returns Transfer
+		let transfer = wordTaken(memory, value: count, point: EventCounter.pointOf(file.object), events: linuxEpollOut, args: args)
+		if transfer.isDone() then count = 0
+		return transfer
+	end 'read'
+
+	// write is write(eventfd, buffer, 8): the value in the buffer is added to the counter, which makes the eventfd readable, where it
+	// fits.
+	function write(mutates self, mutates file OpenFile, mutates memory Memory, args Words) returns Transfer
+		if argumentAt(args, at: 2) < bytesPerWord then return Transfer.refused(failure(linuxEinval))
+		let value = try memory.loadWord(argumentAt(args, at: 1), width: ir.RawWidth.width64) otherwise return Transfer.refused(failure(linuxEfault))
+		if value > mostEventCount then return Transfer.refused(failure(linuxEinval))
+		if not self.fits(value) then return Transfer.nothing
+		count = ir.wrapAdd(count, b: value)
+		memory.races.adds(EventCounter.pointOf(file.object))
+		return Transfer.done(bytesPerWord, events: linuxEpollIn)
+	end 'write'
+
+	function ready(file OpenFile) returns Count
+		var events = 0 as Count
+		if count > 0 then events = events or linuxEpollIn
+		if count < mostEventCount then events = events or linuxEpollOut
+		return events
+	end 'ready'
+
+	static function pointOf(at ObjectIndex) returns Point
+		return Point.of(PointKind.counter, id: at as Count)
+	end 'pointOf'
+
+	function watchPoint(at ObjectIndex) returns Option with Point
+		return Option.some(EventCounter.pointOf(at))
+	end 'watchPoint'
+
+	function expiry(files OpenFiles) returns Deadline
+		return Option.none
+	end 'expiry'
+
+	function clockReached(mutates self, now Count) returns Count
+		return 0
+	end 'clockReached'
+
+	function status() returns Option with FileStatus
+		return Option.none
+	end 'status'
+
+	function closed(mutates self, file OpenFile) returns Count
+		return 0
+	end 'closed'
+
+	function heldBytes() returns Count
+		return 0
+	end 'heldBytes'
+end 'EventCounter'
+
+// wordTaken is the read of an eventfd or a timerfd, whose value it takes, with the events that the taking makes; the caller empties
+// what it was of. The kernel takes the value first, so that the write of the buffer comes after what the point of the object hands
+// over.
+function wordTaken(mutates memory Memory, value Count, point Point, events Count, args Words) returns Transfer
+	if argumentAt(args, at: 2) < bytesPerWord then return Transfer.refused(failure(linuxEinval))
+	if value == 0 then return Transfer.nothing
+	memory.races.takes(point)
+	try memory.storeWord(argumentAt(args, at: 1), value: value, width: ir.RawWidth.width64) otherwise return Transfer.refused(failure(linuxEfault))
+	return Transfer.done(bytesPerWord, events: events)
+end 'wordTaken'
+
+extension Machine
+	// eventfd2Call is eventfd2(count, flags): a counter that starts at count, whose low 32 bits are all that the call takes.
+	function eventfd2Call(mutates self, args Words) returns SyscallOutcome
+		let flags = argumentAt(args, at: 1)
+		if (flags and not (linuxOpenNonblock or linuxOpenCloseOnExec or linuxEfdSemaphore)) != 0 then return failure(linuxEinval)
+		if (flags and linuxEfdSemaphore) != 0 then return gapOf(GapKind.unmodelled, what: "eventfd2 with EFD_SEMAPHORE")
+		return self.opening(EventCounter.make(argumentAt(args, at: 0) and intArgumentMask), access: linuxOpenReadWrite, flags: flags)
+	end 'eventfd2Call'
+end 'Machine'

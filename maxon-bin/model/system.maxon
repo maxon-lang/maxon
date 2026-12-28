@@ -1,0 +1,89 @@
+// The simulated system, one a run: what is not of one process. A call reaches it as Machine.system.
+
+// firstProcessId is the id of the process that a run starts, whose main thread is the run's first.
+let firstProcessId = 4242 as Count
+
+// randomStream is the second word of the state of the generator that getrandom draws from, apart from every stream of the
+// interpreter, so that a seed alone names the bytes.
+let randomStream = 0x2545f4914f6cdd1d as Count
+
+typealias ProcessSlot = Option with Process
+
+typealias ProcessSlots = Array with ProcessSlot
+
+typealias MemorySlot = Option with Memory
+
+typealias MemorySlots = Array with MemorySlot
+
+// idOfThread is the id of the thread at a place, which a process has of its main thread: Linux numbers both from one set of ids.
+function idOfThread(index ThreadIndex) returns Count
+	return ir.wrapAdd(firstProcessId, b: index as Count)
+end 'idOfThread'
+
+// System is the run's clock and entropy; the scheduler, and the threads of every process, in one table, which it picks from, by their
+// places; the processes and their address spaces, of which the running thread's lie in the machine and leave their slots empty; the open
+// files; the earliest deadline of all (Machine.dueMoved) and how many waits began; and what the address spaces in their slots hold of
+// the host.
+type System
+	var clock as MachineClock
+	var random as interp.Rng
+	var scheduler as Scheduler
+	var threads as ThreadSlots
+	var processes as ProcessSlots
+	var memories as MemorySlots
+	var files as OpenFiles
+	var nextDue as Deadline
+	var waitsBegun as Count
+	var memoriesHeld as Count
+
+	// new is the system at the start of a run, whose first thread, process and address space the machine has.
+	static function new(consumes input ByteArray, seed ir.Word, consumes scheduler Scheduler) returns System
+		var threads = ThreadSlots.create(0)
+		threads.push(ModelThread.vacant())
+		var processes = ProcessSlots.create(0)
+		processes.push(ProcessSlot.none)
+		var memories = MemorySlots.create(0)
+		memories.push(MemorySlot.none)
+		return System{clock: MachineClock.new(), random: interp.Rng.stream(seed, lo: randomStream), scheduler: scheduler, threads: threads, processes: processes, memories: memories, files: OpenFiles.ofStreams(input), nextDue: Deadline.none, waitsBegun: 0, memoriesHeld: 0}
+	end 'new'
+
+	function processTaken(mutates self, at ProcessIndex) returns Process
+		let slot = at as ElementIndex
+		if slot >= processes.count() then panic("model: the process {at}, which the run has not made")
+		return exchange(processes.get(slot), value: ProcessSlot.none).unwrap()
+	end 'processTaken'
+
+	function putProcess(mutates self, at ProcessIndex, consumes process Process)
+		table.setItemAt(processes, at: at as Count, value: ProcessSlot.some(process))
+	end 'putProcess'
+
+	function memoryTaken(mutates self, at MemoryIndex) returns Memory
+		let slot = at as ElementIndex
+		if slot >= memories.count() then panic("model: the address space {at}, which the run has not made")
+		let memory = exchange(memories.get(slot), value: MemorySlot.none).unwrap()
+		memoriesHeld = ir.wrapSub(memoriesHeld, b: memory.heldBytes())
+		return memory
+	end 'memoryTaken'
+
+	function putMemory(mutates self, at MemoryIndex, consumes memory Memory)
+		memoriesHeld = heldSum(memoriesHeld, b: memory.heldBytes())
+		table.setItemAt(memories, at: at as Count, value: MemorySlot.some(memory))
+	end 'putMemory'
+
+	// pendingShared is the signals pending for each process that its threads block, by its place, where running, of the place at, lies out
+	// of its slot.
+	function pendingShared(running Process, at ProcessIndex) returns Words
+		var pending = Words.create(0)
+		for (place, slot) in processes.enumerated() 'processes'
+			if place == at as ElementIndex 'running'
+				pending.push(running.sharedPending)
+				continue 'processes'
+			end 'running'
+			pending.push(match slot 'slot'
+				some(process) gives process.sharedPending
+				none gives panic("model: a process that does not run is out of its slot")
+			end 'slot')
+		end 'processes'
+		return pending
+	end 'pendingShared'
+end 'System'

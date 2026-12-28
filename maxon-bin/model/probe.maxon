@@ -258,9 +258,10 @@ end 'ProbeStack'
 // probed calls the function of the runtime at entry with one word on the probe's thread and gives its result, which means nothing
 // where the probe ended the run.
 function probed(mutates m Machine, entry Count, argument Count, lowered opt.LoweredLists) returns Count
-	let context = m.loadWord(threadAt(m.thread, slots: m.threads, current: m.current, index: mainThread).threadPointer)
+	let context = m.loadWord(threadAt(m.thread, slots: m.system.threads, current: m.current, index: m.process.main).threadPointer)
 	let stack = ProbeStack.made(m, context: context)
 	var caller = ModelThread.make(noThreadId, pc: entry, running: Running.irRunning)
+	caller.process = m.processAt
 	caller.threadPointer = stack.threadPointer
 	caller.regs.setSp(stack.record)
 	caller.regs.setFp(deepestFrame)
@@ -326,22 +327,22 @@ extension Machine
 	function waiters(mutates self) returns Waiters
 		let monitor = self.monitorContext()
 		var found = Waiters.none()
-		for at in 0 upto threads.count() 'threads'
+		for at in 0 upto system.threads.count() 'threads'
 			let index = placeOf(at)
 			let timed = self.dueAt(index).isSome()
-			if threadAt(thread, slots: threads, current: current, index: index).waitsInEventQueue() 'inQueue'
+			if threadAt(thread, slots: system.threads, current: current, index: index).waitsInEventQueue() 'inQueue'
 				found.inEventQueue = true
 				if timed then found.inEventQueueUntil = true
 			end 'inQueue'
 			if self.runsWith(index, context: monitor) then continue 'threads'
 			if timed then found.until = true
-			if threadAt(thread, slots: threads, current: current, index: index).sleeps() then found.sleeps = true
+			if threadAt(thread, slots: system.threads, current: current, index: index).sleeps() then found.sleeps = true
 		end 'threads'
 		return found
 	end 'waiters'
 
 	function dueAt(index ThreadIndex) returns Deadline
-		return threadAt(thread, slots: threads, current: current, index: index).dueBy(kernel.files)
+		return threadAt(thread, slots: system.threads, current: current, index: index).dueBy(system.files)
 	end 'dueAt'
 
 	// monitorContext is the context of the runtime's monitor, none before the scheduler has started it.
@@ -358,7 +359,7 @@ extension Machine
 
 	// runsWith is whether the thread at a place has the context given, the word that its thread pointer addresses.
 	function runsWith(mutates self, index ThreadIndex, context Option with Count) returns bool
-		let pointer = threadAt(thread, slots: threads, current: current, index: index).threadPointer
+		let pointer = threadAt(thread, slots: system.threads, current: current, index: index).threadPointer
 		let own = self.addressIn(pointer, offset: 0)
 		return own.isSome() and context.holds(own.unwrap())
 	end 'runsWith'

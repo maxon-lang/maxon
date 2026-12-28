@@ -1,0 +1,93 @@
+// HangingUp is a kind of object whose last close of one open file hangs up on the others, as a pipe's does, and that counts its closes
+// in the bytes that it says it holds.
+type HangingUp implements FileObject
+	var closes as Count
+
+	static function new() returns HangingUp
+		return HangingUp{closes: 0}
+	end 'new'
+
+	function read(mutates self, mutates file OpenFile, mutates memory Memory, args Words) returns Transfer
+		return Transfer.nothing
+	end 'read'
+
+	function write(mutates self, mutates file OpenFile, mutates memory Memory, args Words) returns Transfer
+		return Transfer.done(argumentAt(args, at: 2), events: linuxEpollIn)
+	end 'write'
+
+	function ready(file OpenFile) returns Count
+		return linuxEpollHup if closes > 0 else 0
+	end 'ready'
+
+	function watchPoint(at ObjectIndex) returns Option with Point
+		return Option.some(EventCounter.pointOf(at))
+	end 'watchPoint'
+
+	function expiry(files OpenFiles) returns Deadline
+		return Option.none
+	end 'expiry'
+
+	function clockReached(mutates self, now Count) returns Count
+		return 0
+	end 'clockReached'
+
+	function status() returns Option with FileStatus
+		return Option.none
+	end 'status'
+
+	function closed(mutates self, file OpenFile) returns Count
+		closes = table.successor(closes)
+		return linuxEpollHup
+	end 'closed'
+
+	function heldBytes() returns Count
+		return closes
+	end 'heldBytes'
+end 'HangingUp'
+
+// EndsRig is a rig with two open files of one HangingUp object, the first only read and the second only written, each of an fd that one
+// event queue watches with the fd as its word.
+type EndsRig
+	var m as Machine
+	var queue as Count
+	var reader as Count
+	var writer as Count
+
+	static function new() returns EndsRig throws TestFailure
+		var m = newRig()
+		let queue = newQueue(m)
+		let object = m.system.files.made(HangingUp.new())
+		let read = m.system.files.open(object, access: linuxAccessReadOnly, flags: 0)
+		let written = m.system.files.open(object, access: linuxAccessWriteOnly, flags: linuxOpenNonblock)
+		let reader = fdOf(m, file: read)
+		let writer = fdOf(m, file: written)
+		try watch(m, queue: queue, fd: reader, events: linuxEpollIn, data: reader)
+		try watch(m, queue: queue, fd: writer, events: linuxEpollIn, data: writer)
+		return EndsRig{m: m, queue: queue, reader: reader, writer: writer}
+	end 'new'
+end 'EndsRig'
+
+function fdOf(mutates m Machine, file OpenFileIndex) returns Count
+	let fd = m.process.fds.lowestFree(fileLimitSoft).unwrap()
+	m.process.fds.put(fd, descriptor: Descriptor.make(file, closeOnExec: false))
+	return fd
+end 'fdOf'
+
+test 'the last close of an open file is told to the queues that watch the others of its object, and of the closed one to none'
+	var rig = try EndsRig.new()
+	let held = rig.m.system.files.held
+	try expectNone(rig.m, queue: rig.queue)
+	try expectDone(rig.m, number: linuxSysClose, args: [rig.writer] as Words, expected: 0)
+	try expectOne(rig.m, queue: rig.queue, data: rig.reader)
+	Expect.equal(reportedEvents(rig.m, at: 0), expected: linuxEpollHup)
+	Expect.equal(rig.m.system.files.held, expected: held + 1, message: "what an object holds after its close is not counted")
+end 'the last close of an open file is told to the queues that watch the others of its object, and of the closed one to none'
+
+test 'the open files of one object differ by their access modes and their status flags'
+	var rig = try EndsRig.new()
+	try expectErrno(rig.m, number: linuxSysWrite, args: [rig.reader, valueBuffer, 8] as Words, errno: linuxEbadf)
+	try expectErrno(rig.m, number: linuxSysRead, args: [rig.writer, valueBuffer, 8] as Words, errno: linuxEbadf)
+	try expectDone(rig.m, number: linuxSysFcntl, args: [rig.reader, linuxFcntlGetFlags, 0] as Words, expected: linuxAccessReadOnly)
+	try expectDone(rig.m, number: linuxSysFcntl, args: [rig.writer, linuxFcntlGetFlags, 0] as Words, expected: linuxAccessWriteOnly or linuxOpenNonblock)
+	Expect.isTrue(waitOf(rig.m.outcomeOfCall(linuxSysRead, args: [rig.reader, valueBuffer, 8] as Words)).on.isRemade())
+end 'the open files of one object differ by their access modes and their status flags'

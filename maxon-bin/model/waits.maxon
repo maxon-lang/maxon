@@ -1,0 +1,280 @@
+// The waits of the model's threads: what a system call that waits is blocked on, how the wait ends, and the calls that are made again
+// as what they wait for may have come.
+
+// NumberedFile is an open file under the number that a call named it by.
+type NumberedFile
+	var fd as Count
+	var file as OpenFileIndex
+
+	static function make(fd Count, file OpenFileIndex) returns NumberedFile
+		return NumberedFile{fd: fd, file: file}
+	end 'make'
+end 'NumberedFile'
+
+typealias NumberedFiles = Array with NumberedFile
+
+// Watched is what a call that is made again waits on: the call; the open files whose change may end the wait, under the numbers that the
+// call named them by; what a report says it waits on; and what it answers when its deadline comes first, none for a call that has no
+// deadline. The wait holds a reference to each of the files from its start (Machine.block) to its end, as Linux's fdget does for a call,
+// so that a close of the number, or a new file under it, changes nothing for the call.
+type Watched
+	var call as SystemCall
+	var files as NumberedFiles
+	var text as String
+	var timedOut as Option with Count
+
+	static function make(call SystemCall, consumes files NumberedFiles, consumes text String, consumes timedOut Option with Count) returns Watched
+		return Watched{call: call, files: files, text: text, timedOut: timedOut}
+	end 'make'
+
+	// file is the open file of a number that the call named, none for a number it did not.
+	function file(fd Count) returns Option with OpenFileIndex
+		for held in files 'files'
+			if held.fd == fd then return Option.some(held.file)
+		end 'files'
+		return Option.none
+	end 'file'
+
+	// expiry is the earliest model time at which the clock alone makes one of the files ready.
+	function expiry(open OpenFiles) returns Deadline
+		var earliest = Deadline.none
+		for held in files 'files'
+			earliest = earlier(earliest, b: open.expiry(held.file))
+		end 'files'
+		return earliest
+	end 'expiry'
+end 'Watched'
+
+// WaitOn is what a thread's wait in a system call waits for: the futex word at an address, the end of a sleep, or an open file to be
+// ready for the call, which is made again to find whether it is (Machine.retried).
+union WaitOn
+	futex(address Count)
+	sleep
+	remade(watched Watched)
+
+	// timedOut is what the call answers when its deadline comes first: ETIMEDOUT of a futex's wait, and 0 of a sleep, which is whole.
+	function timedOut() returns Count
+		return match self 'on'
+			futex gives errnoWord(linuxEtimedout)
+			sleep gives 0
+			remade(watched) gives watched.timedOut.clone().unwrap()
+		end 'on'
+	end 'timedOut'
+
+	function text() returns String
+		return match self 'on'
+			futex(address) gives "the futex at {address:x}"
+			sleep gives "a sleep"
+			remade(watched) gives watched.text.clone()
+		end 'on'
+	end 'text'
+
+	function isFutexAt(address Count) returns bool
+		return match self 'on'
+			futex(at) gives at == address
+			remade or
+			sleep gives false
+		end 'on'
+	end 'isFutexAt'
+
+	function isRemade() returns bool
+		return match self 'on'
+			remade gives true
+			futex or
+			sleep gives false
+		end 'on'
+	end 'isRemade'
+
+	function isEventQueue() returns bool
+		return match self 'on'
+			remade(watched) gives watched.call == SystemCall.epollWait
+			futex or
+			sleep gives false
+		end 'on'
+	end 'isEventQueue'
+
+	function sleeps() returns bool
+		return match self 'on'
+			sleep gives true
+			futex or
+			remade gives false
+		end 'on'
+	end 'sleeps'
+
+	// files are the open files that the wait holds.
+	function files() returns NumberedFiles
+		return match self 'on'
+			remade(watched) gives watched.files.clone()
+			futex or
+			sleep gives NumberedFiles.create(0)
+		end 'on'
+	end 'files'
+
+	function file(fd Count) returns Option with OpenFileIndex
+		return match self 'on'
+			remade(watched) gives watched.file(fd)
+			futex or
+			sleep gives Option.none
+		end 'on'
+	end 'file'
+
+	// expiry is the model time of the next expiry that the wait watches, none for a wait that no file's clock ends.
+	function expiry(open OpenFiles) returns Deadline
+		return match self 'on'
+			remade(watched) gives watched.expiry(open)
+			futex or
+			sleep gives Option.none
+		end 'on'
+	end 'expiry'
+end 'WaitOn'
+
+// RestartRule is what a signal that broke off a wait does to its call, as the call's errno tells the kernel's return to the
+// program: ERESTARTSYS's call is made again where no handler runs or the handler's action says SA_RESTART, and fails with EINTR
+// where it does not (byAction); ERESTART_RESTARTBLOCK's fails with EINTR where a handler runs and otherwise waits on to its
+// deadline (restartBlock); and EINTR's fails with EINTR whatever runs (never).
+enum RestartRule
+	byAction
+	restartBlock
+	never
+end 'RestartRule'
+
+// Breaks is what a signal does to a call's wait, as the column `breaks` of the table of calls says (syscalls.tsv): noWait for a
+// call that does not wait.
+enum Breaks
+	noWait
+	action
+	timed
+	always
+end 'Breaks'
+
+// restartOf is the rule of a wait that a call begins, with its deadline.
+function restartOf(call SystemCall, deadline Deadline) returns RestartRule
+	return match breaksOf(call) 'breaks'
+		action gives RestartRule.byAction
+		timed gives RestartRule.restartBlock if deadline.isSome() else RestartRule.byAction
+		always gives RestartRule.never
+		noWait gives panic("model: {call.name} waits, and its row says it does not")
+	end 'breaks'
+end 'restartOf'
+
+// Deadline is the model time (MachineClock.elapsed) at which a wait ends by itself, none for a wait with no end.
+typealias Deadline = Option with Count
+
+typealias BrokenWait = Option with Wait
+
+// Wait is a thread's wait in a system call: what it waits on, when it ends with timedOut where nothing ends it before, and what
+// a signal's handler does to it.
+type Wait
+	var on as WaitOn
+	var deadline as Deadline
+	var restart as RestartRule
+
+	static function make(consumes on WaitOn, consumes deadline Deadline, restart RestartRule) returns Wait
+		return Wait{on: on, deadline: deadline, restart: restart}
+	end 'make'
+end 'Wait'
+
+// remadeWait is the answer of a call that finds nothing to do and is made again when what it watches may have changed.
+function remadeWait(consumes watched Watched, consumes deadline Deadline) returns SyscallOutcome
+	let restart = restartOf(watched.call, deadline: deadline)
+	return SyscallOutcome.blocked(Wait.make(WaitOn.remade(watched), deadline: deadline, restart: restart))
+end 'remadeWait'
+
+function earlier(consumes a Deadline, consumes b Deadline) returns Deadline
+	if not a.isSome() then return b
+	if not b.isSome() then return a
+	return a if a.clone().unwrap() <= b.clone().unwrap() else b
+end 'earlier'
+
+// hasCome is whether the model time now has reached a deadline.
+function hasCome(deadline Deadline, now Count) returns bool
+	return match deadline 'deadline'
+		some(at) gives at <= now
+		none gives false
+	end 'deadline'
+end 'hasCome'
+
+extension Machine
+	// block makes the running thread wait in the system call it stands at, after every wait the run began before it, with a reference to
+	// each open file that the wait watches.
+	function block(mutates self, consumes wait Wait)
+		for held in wait.on.files() 'files'
+			system.files.refer(held.file)
+		end 'files'
+		thread.state = ThreadState.blocked(wait)
+		thread.waitedSince = system.waitsBegun
+		system.waitsBegun = try system.waitsBegun + 1 otherwise panic("model: more waits than a word counts")
+		thread.callPlace = memory.races.place
+		self.stopRunning()
+		thread.sliceFrom = thread.steps
+		system.scheduler.turnEnded(current)
+		self.dueMoved()
+	end 'block'
+
+	// letGoOf takes back the references of a wait that ended to the open files it watched, and is whether one of them closed its file.
+	function letGoOf(mutates self, files NumberedFiles) returns bool
+		var closed = false
+		for held in files 'files'
+			if system.files.letGo(held.file) then closed = true
+		end 'files'
+		return closed
+	end 'letGoOf'
+
+	// released is letGoOf where no pass over the threads that wait follows by itself: what the close of a file changed may let another go on.
+	function released(mutates self, files NumberedFiles)
+		if self.letGoOf(files) then self.waitersMoved()
+	end 'released'
+
+	// waitersMoved lets each thread that waits for an open file go on that has what it waits for, where a call or the clock has changed
+	// what the files are ready for, until none does: what a thread that goes on takes may make another ready.
+	function waitersMoved(mutates self)
+		system.files.clockReached(system.clock.elapsed)
+		var moved = true
+		while moved 'passes'
+			moved = self.retried(current)
+			for at in 0 upto system.threads.count() 'threads'
+				if self.retried(placeOf(at)) then moved = true
+			end 'threads'
+		end 'passes'
+	end 'waitersMoved'
+
+	// retried makes the call of the thread at index, where it is one that is made again, in the thread's own process, as the kernel's
+	// wakeup does by its waiter running again, and ends the wait with its answer if it does not wait again. The wait it has, and what
+	// that holds, stand until then.
+	function retried(mutates self, index ThreadIndex) returns bool
+		if not threadAt(thread, slots: system.threads, current: current, index: index).waitsRemade() then return false
+		var waiter = self.takeThread(index)
+		let running = processAt
+		self.entersProcess(waiter.process)
+		var args = Words.create(0)
+		for at in 0 upto syscallArgCount() 'args'
+			args.push(waiter.regs.word(syscallArg(at)))
+		end 'args'
+		let number = waiter.regs.word(syscallNumber())
+		let acting = memory.races.actsAs(index, from: waiter.callPlace)
+		let outcome = self.outcomeAs(waiter, number: number, args: args)
+		memory.races.actsAgain(acting)
+		var moved = true
+		match consumes outcome 'outcome'
+			returned(value) then _ = self.letGoOf(waiter.woken(value))
+			blocked then moved = false
+			exited or
+			threadEnded or
+			signalled or
+			restored or
+			gap then panic("model: a call made again to find an open file ready ended the run")
+		end 'outcome'
+		self.entersProcess(running)
+		self.putThread(index, given: waiter)
+		return moved
+	end 'retried'
+
+	// outcomeAs is how a system call of the thread acting ends, which stands as the machine's thread while its call's function runs:
+	// no switch is made to it.
+	function outcomeAs(mutates self, mutates acting ModelThread, number Count, args Words) returns SyscallOutcome
+		let running = exchange(thread, value: exchange(acting, value: ModelThread.vacant()))
+		let outcome = self.outcomeOfCall(number, args: args)
+		acting = exchange(thread, value: running)
+		return outcome
+	end 'outcomeAs'
+end 'Machine'

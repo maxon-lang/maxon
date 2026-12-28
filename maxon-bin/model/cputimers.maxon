@@ -1,8 +1,9 @@
 // The timers of processor time that timer_create and setitimer make, as Linux keeps them. A timer of timer_create counts the
 // processor time of the thread that its clock names, here that thread's steps, and signals the one thread that its sigevent names;
-// ITIMER_PROF counts the process's, here the run's steps, and signals the process. Each is looked at where its clock moves
-// (Machine.stepped), so a thread that waits is charged nothing. An execve deletes the timers of timer_create and a fork's child
-// gets none of either, which the model has nothing to do for: it makes neither call (GapKind.processes).
+// ITIMER_PROF counts the process's, here the steps of its threads, and signals the process. Each is looked at where its clock moves
+// (Machine.stepped), so a thread that waits is charged nothing, nor a process that does not run (stoodBy). An execve deletes the timers
+// of timer_create and a fork's child gets none of either, which the model has nothing to do for: it makes neither call
+// (GapKind.processes).
 
 // noExpiry is the step of an expiry that never comes, a count of steps that no run reaches.
 let noExpiry = 0xFFFFFFFFFFFFFFFF as Count
@@ -91,6 +92,11 @@ type CpuTimers
 		return list.count()
 	end 'count'
 
+	// stoodBy moves ITIMER_PROF's expiry on by the steps of the run that were none of the process's.
+	function stoodBy(mutates self, steps Count)
+		if profDue != noExpiry then profDue = ir.wrapAdd(profDue, b: steps)
+	end 'stoodBy'
+
 	// create is a new timer's id.
 	function create(mutates self, clock ThreadIndex, target ThreadIndex, signal Count) returns Count
 		let id = made
@@ -147,11 +153,11 @@ extension Machine
 		let tid = try memory.loadWord(ir.wrapAdd(event, b: linuxSigeventThreadIdOffset), width: ir.RawWidth.width32) otherwise return failure(linuxEfault)
 		if notify != linuxSigevThreadId then return gapOf(GapKind.unmodelled, what: "timer_create with the notification {notify}")
 		if not target.signalNumbered(signal, linuxSystem: true).isSome() then return failure(linuxEinval)
-		let found = liveThreadOf(thread, slots: threads, current: current, tid: tid)
-		let counted = Option.some(current) if clock == linuxClockThreadCpu else liveThreadOf(thread, slots: threads, current: current, tid: clockThread(clock))
+		let found = liveThreadOf(thread, slots: system.threads, current: current, tid: tid)
+		let counted = Option.some(current) if clock == linuxClockThreadCpu else liveThreadOf(thread, slots: system.threads, current: current, tid: clockThread(clock))
 		if not found.isSome() or not counted.isSome() then return failure(linuxEinval)
-		if kernel.timers.count() >= table.itemAt(kernel.limits, at: limitsOfQueuedSignals) then return failure(linuxEagain)
-		let id = kernel.timers.create(counted.unwrap(), target: found.unwrap(), signal: signal)
+		if process.timers.count() >= table.itemAt(process.limits, at: limitsOfQueuedSignals) then return failure(linuxEagain)
+		let id = process.timers.create(counted.unwrap(), target: found.unwrap(), signal: signal)
 		try memory.storeWord(argumentAt(args, at: 2), value: id and timerIdMask, width: ir.RawWidth.width32) otherwise return failure(linuxEfault)
 		return SyscallOutcome.returned(0)
 	end 'timerCreateCall'
@@ -161,7 +167,7 @@ extension Machine
 	function timerSettimeCall(mutates self, args Words) returns SyscallOutcome
 		let flags = argumentAt(args, at: 1)
 		if flags != 0 then return gapOf(GapKind.unmodelled, what: "timer_settime with the flags {flags}")
-		let found = kernel.timers.placeOfId(argumentAt(args, at: 0) and timerIdMask)
+		let found = process.timers.placeOfId(argumentAt(args, at: 0) and timerIdMask)
 		let given = argumentAt(args, at: 2)
 		if not found.isSome() or given == 0 then return failure(linuxEinval)
 		let at = found.unwrap()
@@ -175,25 +181,25 @@ extension Machine
 			nanos(span) then value = stepsOf(span)
 			refused(outcome) then return outcome
 		end 'value'
-		var timer = kernel.timers.timer(at).clone()
-		if not threadAt(thread, slots: threads, current: current, index: timer.clock).live() then return failure(linuxEsrch)
-		let now = threadAt(thread, slots: threads, current: current, index: timer.clock).steps
+		var timer = process.timers.timer(at).clone()
+		if not threadAt(thread, slots: system.threads, current: current, index: timer.clock).live() then return failure(linuxEsrch)
+		let now = threadAt(thread, slots: system.threads, current: current, index: timer.clock).steps
 		let old = argumentAt(args, at: 3)
 		if old != 0 then try memory.storeWords(old, words: itimerspecWords(timer.period, left: timer.left(now))) otherwise return failure(linuxEfault)
 		if timer.queued then self.unqueue(timer.target, id: timer.id)
 		let clock = timer.clock
 		timer.arm(expiryAfter(now, span: value), every: period)
-		kernel.timers.replace(at, timer: timer)
+		process.timers.replace(at, timer: timer)
 		self.cpuDueMoved(clock)
 		return SyscallOutcome.returned(0)
 	end 'timerSettimeCall'
 
 	// timerGettimeCall is timer_gettime(id, value): the timer's period and what is left until it expires, 0 once its thread has ended.
 	function timerGettimeCall(mutates self, args Words) returns SyscallOutcome
-		let found = kernel.timers.placeOfId(argumentAt(args, at: 0) and timerIdMask)
+		let found = process.timers.placeOfId(argumentAt(args, at: 0) and timerIdMask)
 		if not found.isSome() then return failure(linuxEinval)
-		let timer = kernel.timers.timer(found.unwrap()).clone()
-		let counted = threadAt(thread, slots: threads, current: current, index: timer.clock)
+		let timer = process.timers.timer(found.unwrap()).clone()
+		let counted = threadAt(thread, slots: system.threads, current: current, index: timer.clock)
 		let left = timer.left(counted.steps) if counted.live() else 0
 		try memory.storeWords(argumentAt(args, at: 1), words: itimerspecWords(timer.period, left: left)) otherwise return failure(linuxEfault)
 		return SyscallOutcome.returned(0)
@@ -201,13 +207,13 @@ extension Machine
 
 	// timerDeleteCall is timer_delete(id), which takes back a signal of the timer that waits, as Linux does from 6.13.
 	function timerDeleteCall(mutates self, args Words) returns SyscallOutcome
-		let found = kernel.timers.placeOfId(argumentAt(args, at: 0) and timerIdMask)
+		let found = process.timers.placeOfId(argumentAt(args, at: 0) and timerIdMask)
 		if not found.isSome() then return failure(linuxEinval)
 		let at = found.unwrap()
-		let timer = kernel.timers.timer(at).clone()
+		let timer = process.timers.timer(at).clone()
 		if timer.queued then self.unqueue(timer.target, id: timer.id)
 		let clock = timer.clock
-		_ = try kernel.timers.list.remove(at) otherwise panic("model: the timer at {at}, which the list does not hold")
+		_ = try process.timers.list.remove(at) otherwise panic("model: the timer at {at}, which the list does not hold")
 		self.cpuDueMoved(clock)
 		return SyscallOutcome.returned(0)
 	end 'timerDeleteCall'
@@ -231,26 +237,26 @@ extension Machine
 		end 'given'
 		let old = argumentAt(args, at: 2)
 		if old != 0 'old'
-			let left = 0 if kernel.timers.profDue == noExpiry else ir.wrapSub(kernel.timers.profDue, b: retired)
-			try memory.storeWords(old, words: itimervalWords(kernel.timers.profPeriod, left: left)) otherwise return failure(linuxEfault)
+			let left = 0 if process.timers.profDue == noExpiry else ir.wrapSub(process.timers.profDue, b: retired)
+			try memory.storeWords(old, words: itimervalWords(process.timers.profPeriod, left: left)) otherwise return failure(linuxEfault)
 		end 'old'
-		kernel.timers.profDue = expiryAfter(retired, span: value)
-		kernel.timers.profPeriod = period
+		process.timers.profDue = expiryAfter(retired, span: value)
+		process.timers.profPeriod = period
 		return SyscallOutcome.returned(0)
 	end 'setitimerCall'
 
 	// cpuDueMoved makes the thread at clock look for its timers' first expiry again, after one of them changed.
 	function cpuDueMoved(mutates self, clock ThreadIndex)
 		var t = self.takeThread(clock)
-		t.cpuDue = kernel.timers.earliest(clock)
+		t.cpuDue = process.timers.earliest(clock)
 		self.putThread(clock, given: t)
 	end 'cpuDueMoved'
 
 	// threadTimersExpired expires the timers of the running thread's processor time that its steps have reached.
 	function threadTimersExpired(mutates self)
 		let now = thread.steps
-		for at in 0 upto kernel.timers.count() 'timers'
-			let timer = kernel.timers.timer(at)
+		for at in 0 upto process.timers.count() 'timers'
+			let timer = process.timers.timer(at)
 			if timer.clock == current and timer.due <= now then self.timerExpired(at as Count, now: now)
 		end 'timers'
 		self.cpuDueMoved(current)
@@ -260,18 +266,18 @@ extension Machine
 	// number, as send_sigqueue does with a timer's own entry; dropped where the action drops it and the thread does not block it,
 	// or where the thread has ended; and the end of the process where the action's default ends it.
 	function timerExpired(mutates self, at Count, now Count)
-		var timer = kernel.timers.timer(at).clone()
+		var timer = process.timers.timer(at).clone()
 		let signal = timer.signal
 		let id = timer.id
 		let to = timer.target
 		let expiry = timer.due
 		let bit = pendingBit(signal)
-		let rule = dispositionOf(signal, action: kernel.action(signal)).atSend()
-		let receiver = threadAt(thread, slots: threads, current: current, index: to)
+		let rule = dispositionOf(signal, action: process.action(signal)).atSend()
+		let receiver = threadAt(thread, slots: system.threads, current: current, index: to)
 		let blocks = (receiver.sigmask and bit) != 0
 		if not receiver.live() or (rule == SendRule.drops and not blocks) 'dropped'
 			_ = timer.rearm(expiry, now: now)
-			kernel.timers.replace(at, timer: timer)
+			process.timers.replace(at, timer: timer)
 			return
 		end 'dropped'
 		if rule == SendRule.ends and not blocks 'ends'
@@ -279,13 +285,14 @@ extension Machine
 			return
 		end 'ends'
 		timer.expire()
-		kernel.timers.replace(at, timer: timer)
+		process.timers.replace(at, timer: timer)
 		var t = self.takeThread(to)
 		self.delayDelivery(t, index: to)
 		t.timerQueue.push(id)
 		t.timerBits = t.timerBits or bit
-		if t.waitsSignalled(sharedPending) then t.breakWait()
+		let held = t.breakWait() if t.waitsSignalled(process.sharedPending) else NumberedFiles.create(0)
 		self.putThread(to, given: t)
+		self.released(held)
 		self.dueMoved()
 	end 'timerExpired'
 
@@ -293,9 +300,9 @@ extension Machine
 	// does not block it, as Linux's complete_signal picks the thread whose tick found the expiry.
 	function profTimerExpired(mutates self)
 		let signal = target.linuxSignalNumber("SIGPROF")
-		kernel.timers.profDue = expiryAfter(kernel.timers.profDue, span: kernel.timers.profPeriod)
+		process.timers.profDue = expiryAfter(process.timers.profDue, span: process.timers.profPeriod)
 		var to = Option.some(current)
-		if (thread.sigmask and pendingBit(signal)) != 0 then to = processTarget(thread, slots: threads, current: current, signal: signal)
+		if (thread.sigmask and pendingBit(signal)) != 0 then to = processTarget(thread, slots: system.threads, current: current, main: process.main, signal: signal)
 		if self.posted(to, checked: current, signal: signal, code: linuxSiKernel) then self.signalled(signal)
 	end 'profTimerExpired'
 
@@ -307,7 +314,7 @@ extension Machine
 		for queued in t.timerQueue 'queued'
 			if queued == id then continue 'queued'
 			kept.push(queued)
-			bits = bits or pendingBit(kernel.timers.timer(kernel.timers.placeOfQueued(queued)).signal)
+			bits = bits or pendingBit(process.timers.timer(process.timers.placeOfQueued(queued)).signal)
 		end 'queued'
 		t.timerQueue = kept
 		t.timerBits = bits
@@ -318,14 +325,14 @@ extension Machine
 	// rearmed then.
 	function takenTimer(mutates self, signal Count) returns Taken
 		for id in thread.timerQueue.clone() 'queued'
-			let at = kernel.timers.placeOfQueued(id)
-			var timer = kernel.timers.timer(at).clone()
+			let at = process.timers.placeOfQueued(id)
+			var timer = process.timers.timer(at).clone()
 			if timer.signal != signal then continue 'queued'
 			let from = timer.expired
 			let clock = timer.clock
-			let now = threadAt(thread, slots: threads, current: current, index: clock).steps
+			let now = threadAt(thread, slots: system.threads, current: current, index: clock).steps
 			let overrun = timer.rearm(from, now: now)
-			kernel.timers.replace(at, timer: timer)
+			process.timers.replace(at, timer: timer)
 			self.unqueue(current, id: id)
 			self.cpuDueMoved(clock)
 			return Taken.make(signal, cause: SignalCause.timer(id, overrun: overrun))

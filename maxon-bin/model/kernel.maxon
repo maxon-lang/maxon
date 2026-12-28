@@ -1,19 +1,12 @@
 // The model's kernel: the system calls of x86-64 Linux, answered with the kernel's results and errnos and none of its time or
 // entropy. The table of the calls (syscalls.tsv) says which the model answers, each by its function `<call>Call`; every other
-// is a gap, named by its number's name. Kernel is the state they share.
-
-// modelProcessId is the id of the process the model runs, which is its main thread's id too.
-let modelProcessId = 4242 as Count
+// is a gap, named by its number's name. What they answer from is the caller's process (process.maxon) and the system (system.maxon).
 
 // modelNodename is the name of the machine the model runs on, which uname gives.
 let modelNodename = "model"
 
 // mostRandomBytes is the most that one getrandom gives.
 let mostRandomBytes = 33554431 as Count
-
-// randomStream is the second word of the state of the generator that getrandom draws from, apart from every stream of the
-// interpreter, so that a seed alone names the bytes.
-let randomStream = 0x2545f4914f6cdd1d as Count
 
 // The limits of a process of the model: the open files and the core file, soft then hard.
 let fileLimitSoft = 1024 as Count
@@ -46,27 +39,6 @@ function limitsOf(resource Count) returns Option with Count
 	return Option.none
 end 'limitsOf'
 
-// Kernel is the state of the process that the system keeps, which its threads share: what it wrote, what it may read, its fds,
-// the clock, the entropy, the actions it set with rt_sigaction, its limits and its timers of processor time.
-type Kernel
-	var stdout as ByteArray
-	var stderr as ByteArray
-	// outputHeld is what the two outputs hold of the host, taken at each write.
-	var outputHeld as Count
-	var clock as MachineClock
-	var input as ByteArray
-	var inputAt as Count
-	var files as FdTable
-	var random as interp.Rng
-	var actions as SignalActions
-	var limits as Words
-	var timers as CpuTimers
-
-	static function new(consumes input ByteArray, seed ir.Word) returns Kernel
-		return Kernel{stdout: ByteArray.create(0), stderr: ByteArray.create(0), outputHeld: 0, clock: MachineClock.new(), input: input, inputAt: 0, files: FdTable.new(), random: interp.Rng.stream(seed, lo: randomStream), actions: SignalActions.filled(signalSlots, value: SignalAction.unset()), limits: [fileLimitSoft, fileLimitHard, coreLimitSoft, linuxRlimitInfinity, linuxRlimitInfinity, linuxRlimitInfinity, queuedSignalLimit, queuedSignalLimit] as Words, timers: CpuTimers.new()}
-	end 'new'
-end 'Kernel'
-
 extension Machine
 	// prlimit64Call is prlimit64(pid, resource, new, old) of the open files, the core file, the address space and the queued
 	// signals of the process, which is one without CAP_SYS_RESOURCE: it may not raise a hard limit, so that of the open files,
@@ -83,14 +55,14 @@ extension Machine
 		let slot = limitsOf(resource)
 		if not slot.isSome() then return gapOf(GapKind.unmodelled, what: "prlimit64 of the resource {resource}")
 		let at = slot.unwrap()
-		let kept = [table.itemAt(kernel.limits, at: at), table.itemAt(kernel.limits, at: table.successor(at))] as Words
+		let kept = [table.itemAt(process.limits, at: at), table.itemAt(process.limits, at: table.successor(at))] as Words
 		if given != 0 'set'
 			let soft = table.itemAt(asked, at: 0)
 			let hard = table.itemAt(asked, at: 1)
 			if soft > hard then return failure(linuxEinval)
 			if hard > table.itemAt(kept, at: 1) then return failure(linuxEperm)
-			table.setItemAt(kernel.limits, at: at, value: soft)
-			table.setItemAt(kernel.limits, at: table.successor(at), value: hard)
+			table.setItemAt(process.limits, at: at, value: soft)
+			table.setItemAt(process.limits, at: table.successor(at), value: hard)
 		end 'set'
 		if old != 0 then try memory.storeWords(old, words: kept) otherwise return failure(linuxEfault)
 		return SyscallOutcome.returned(0)
@@ -104,7 +76,7 @@ extension Machine
 		let count = smaller(argumentAt(args, at: 1), b: mostRandomBytes)
 		var bytes = ByteArray.create(0)
 		while bytes.count() < count 'draw'
-			var word = kernel.random.uint64() as Word64
+			var word = system.random.uint64() as Word64
 			for _ in 0 upto bytesPerWord 'taken'
 				bytes.push((word and byteMask) as Byte)
 				word = word shr bitsPerByte
@@ -122,7 +94,7 @@ extension Machine
 
 	// getpidCall is getpid().
 	function getpidCall(args Words) returns SyscallOutcome
-		return SyscallOutcome.returned(modelProcessId)
+		return SyscallOutcome.returned(process.id)
 	end 'getpidCall'
 
 	// unameCall is uname(buffer). Its sysname is the model's own (ir.modelSysname), by which a test of the runtime knows that
@@ -145,7 +117,7 @@ extension Machine
 		if size < affinityBytes or size mod affinityBytes != 0 then return failure(linuxEinval)
 		if not self.namesProcess(pid) then return failure(linuxEsrch)
 		var mask = 0 as Count
-		for processor in 0 upto scheduler.processors() as Count 'processors'
+		for processor in 0 upto system.scheduler.processors() as Count 'processors'
 			mask = mask or (1 as Count) shl processor as Count
 		end 'processors'
 		try memory.storeWords(argumentAt(args, at: 2), words: [mask] as Words) otherwise return failure(linuxEfault)

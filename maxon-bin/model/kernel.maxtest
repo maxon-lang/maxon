@@ -24,8 +24,8 @@ function rigOf(p ast.Project, consumes linked backend.Linked, input ByteArray, s
 	let program = freeze(ProgramIndex.of(p, lowered: lowered, linked: linked))
 	var memory = Memory.new()
 	memory.map(scratch, length: 4 * linuxPageBytes, protection: linuxProtReadWrite)
-	var m = Machine.make(memory, kernel: Kernel.new(input.clone(), seed: seed), program: program, linked: linked, scheduler: Schedule.roundRobin.scheduler(0), pc: oneFunctionStart, limit: stepBound)
-	m.thread = ModelThread.make(modelProcessId, pc: 0, running: Running.irRunning)
+	var m = Machine.make(memory, system: System.new(input.clone(), seed: seed, scheduler: Schedule.roundRobin.scheduler(0)), program: program, linked: linked, pc: oneFunctionStart, limit: stepBound)
+	m.thread = ModelThread.make(firstProcessId, pc: 0, running: Running.irRunning)
 	return m
 end 'rigOf'
 
@@ -97,8 +97,8 @@ test 'a write to standard output or error is kept, and a write to an fd the tabl
 	Expect.equal(toOutput + toError, expected: 5)
 	Expect.isTrue(metGap(m, number: linuxSysWrite, args: [3, scratch, 2] as Words).kind == GapKind.files, message: "an fd the table never held is a file the model has no answer for")
 	Expect.equal(failedWith(m, number: linuxSysWrite, args: [1, 0x1000, 2] as Words), expected: linuxEfault)
-	Expect.equal(String.from(m.kernel.stdout), expected: "hi\n")
-	Expect.equal(String.from(m.kernel.stderr), expected: "hi")
+	Expect.equal(String.from(m.system.files.written(backend.linuxStdoutFd)), expected: "hi\n")
+	Expect.equal(String.from(m.system.files.written(backend.linuxStderrFd)), expected: "hi")
 end 'a write to standard output or error is kept, and a write to an fd the table has not made is a gap'
 
 test 'a read of standard input gives the bytes it was given and then nothing'
@@ -195,11 +195,11 @@ test 'a limit, the processors and the process ids are the model fixed ones'
 	Expect.equal(affinityOf(m), expected: 1)
 	var three = ProcessorChoices.empty()
 	_ = three.add(3)
-	m.scheduler = Search.make(interp.seedOf(1), strategy: Strategy.random(37), knobs: Knobs.make(false, spuriousFutex: false, spuriousEpoll: false, signalDelay: false, preemption: false), processors: three)
+	m.system.scheduler = Search.make(interp.seedOf(1), strategy: Strategy.random(37), knobs: Knobs.make(false, spuriousFutex: false, spuriousEpoll: false, signalDelay: false, preemption: false), processors: three)
 	Expect.equal(affinityOf(m), expected: 7)
 	Expect.equal(failedWith(m, number: linuxSysSchedGetaffinity, args: [0, 4, scratch] as Words), expected: linuxEinval)
-	Expect.equal(callOn(m, number: linuxSysGetpid, args: Words.create(0)), expected: modelProcessId)
-	Expect.equal(callOn(m, number: linuxSysGettid, args: Words.create(0)), expected: modelProcessId)
+	Expect.equal(callOn(m, number: linuxSysGetpid, args: Words.create(0)), expected: firstProcessId)
+	Expect.equal(callOn(m, number: linuxSysGettid, args: Words.create(0)), expected: firstProcessId)
 end 'a limit, the processors and the process ids are the model fixed ones'
 
 test 'uname names the model as its system, which a test of the runtime asks, and faults where it cannot write'
@@ -243,15 +243,15 @@ end 'getrandom gives the bytes that the seed names'
 
 test 'a sleep waits until the clock reaches its end, and the CPU clock of a thread is its own steps'
 	var m = kernelRig(ByteArray.create(0), seed: 0)
-	m.kernel.clock.tick()
+	m.system.clock.tick()
 	putWords(m, address: scratch + 32, words: [2, 500] as Words)
 	let wait = waitBegun(m, number: linuxSysNanosleep, args: [scratch + 32, 0] as Words)
 	let sleepEnd = stepNanos + 2000000500
 	Expect.isTrue(wait.deadline.holds(sleepEnd), message: "the sleep ends {wait.deadline.clone().unwrap()}, not {sleepEnd}")
 	Expect.isTrue(wait.restart == RestartRule.restartBlock, message: "a sleep a signal breaks does not fail with EINTR after a handler and wait on to its end after none")
-	m.thread.timeUp(sleepEnd - 1)
+	_ = m.thread.timeUp(sleepEnd - 1)
 	Expect.isFalse(m.thread.runnable(), message: "the sleep goes on before its end")
-	m.thread.timeUp(sleepEnd)
+	_ = m.thread.timeUp(sleepEnd)
 	Expect.isTrue(m.thread.runnable(), message: "the sleep ends at its end")
 	Expect.equal(m.thread.regs.word(syscallResult()), expected: 0)
 	putWords(m, address: scratch + 32, words: [0, nanosPerSecond] as Words)
@@ -279,7 +279,7 @@ test 'a futex wait whose word holds another value is EAGAIN, and one that holds 
 	putWords(m, address: scratch, words: [0x500000007] as Words)
 	Expect.equal(answerOf(m.futexWaitCall([scratch, linuxFutexWait or linuxFutexPrivateFlag, 8, 0] as Words)), expected: ir.wrapSub(0, b: linuxEagain))
 	Expect.equal(answerOf(m.futexWaitCall([scratch + 2, linuxFutexWait, 7, 0] as Words)), expected: ir.wrapSub(0, b: linuxEinval))
-	m.kernel.clock.tick()
+	m.system.clock.tick()
 	putWords(m, address: scratch + 64, words: [1, 5] as Words)
 	let made = m.futexWaitCall([scratch, linuxFutexWait, 0xffffffff00000007, scratch + 64] as Words)
 	match made 'waits'
@@ -294,7 +294,7 @@ test 'a futex wait whose word holds another value is EAGAIN, and one that holds 
 	let timeoutAt = stepNanos + nanosPerSecond + 5
 	Expect.isTrue(m.thread.deadline().holds(timeoutAt), message: "the wait ends at its timeout from the call")
 	Expect.isTrue(m.thread.waitsOnFutex(scratch), message: "the thread waits on the word")
-	m.thread.timeUp(timeoutAt)
+	_ = m.thread.timeUp(timeoutAt)
 	Expect.equal(m.thread.regs.word(syscallResult()), expected: ir.wrapSub(0, b: linuxEtimedout))
 end 'a futex wait whose word holds another value is EAGAIN, and one that holds it waits until its timeout'
 
@@ -341,8 +341,8 @@ test 'the action of a signal and the mask of the thread are recorded'
 	let size = linuxSignalMaskBytes
 	putWords(m, address: scratch + 128, words: [0x1234, 4, 0x5678, 0] as Words)
 	Expect.equal(callOn(m, number: linuxSysRtSigaction, args: [11, scratch + 128, 0, size] as Words), expected: 0)
-	Expect.equal(m.kernel.action(11).handler, expected: 0x1234)
-	Expect.equal(m.kernel.action(11).restorer, expected: 0x5678)
+	Expect.equal(m.process.action(11).handler, expected: 0x1234)
+	Expect.equal(m.process.action(11).restorer, expected: 0x5678)
 	Expect.equal(callOn(m, number: linuxSysRtSigaction, args: [11, 0, scratch + 192, size] as Words), expected: 0)
 	Expect.equal(storedWord(m, address: scratch + 192), expected: 0x1234)
 	Expect.equal(failedWith(m, number: linuxSysRtSigaction, args: [9, scratch + 128, 0, size] as Words), expected: linuxEinval)

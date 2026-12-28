@@ -1,0 +1,65 @@
+// A process of the simulated system: what Linux keeps for one, which its threads share. A call reaches the process of its thread as
+// Machine.process, and what a run has one of as Machine.system (system.maxon).
+
+// ProcessIndex is a process's place among those of the run, and MemoryIndex an address space's, which more than one process may run
+// in. A run makes no more of either than of threads.
+typealias ProcessIndex = int(0 to 4194303)
+
+typealias MemoryIndex = int(0 to 4194303)
+
+let firstProcess = 0 as ProcessIndex
+
+let firstMemory = 0 as MemoryIndex
+
+// Process is its id, which is its main thread's too, and that thread; the address space it runs in; its fds; the actions it set with
+// rt_sigaction; its limits; its timers of processor time; the signals pending for it that every thread blocks, and those of them that
+// the kernel sent of its own accord (sharedKernel); the frame chains of its stacks that no thread runs on; and the run's steps when it
+// last left the processor (Machine.entersProcess).
+type Process
+	var id as Count
+	var main as ThreadIndex
+	var memory as MemoryIndex
+	var fds as FdTable
+	var actions as SignalActions
+	var limits as Words
+	var timers as CpuTimers
+	var sharedPending as Count
+	var sharedKernel as Count
+	var parked as ParkedTable
+	var leftAt as Count
+
+	static function make(id Count, main ThreadIndex, memory MemoryIndex, consumes fds FdTable) returns Process
+		return Process{id: id, main: main, memory: memory, fds: fds, actions: SignalActions.filled(signalSlots, value: SignalAction.unset()), limits: [fileLimitSoft, fileLimitHard, coreLimitSoft, linuxRlimitInfinity, linuxRlimitInfinity, linuxRlimitInfinity, queuedSignalLimit, queuedSignalLimit] as Words, timers: CpuTimers.new(), sharedPending: 0, sharedKernel: 0, parked: ParkedTable.new(), leftAt: 0}
+	end 'make'
+
+	function action(signal Count) returns SignalAction
+		return table.itemAt(actions, at: signal).clone()
+	end 'action'
+
+	function setAction(mutates self, signal Count, consumes action SignalAction)
+		table.setItemAt(actions, at: signal, value: action)
+	end 'setAction'
+
+	// isNamedBy is whether a call's word for a process, 0 for the calling one, names it.
+	function isNamedBy(pid Count) returns bool
+		return pid == 0 or pid == id
+	end 'isNamedBy'
+end 'Process'
+
+extension Machine
+	// entersProcess makes the process at a place the one that the machine runs, with its address space, and is the one place that
+	// changes either. The two lie out of their tables while they run, as the running thread does, so that no instruction, load or store
+	// looks one up. ITIMER_PROF counts the steps of its own process alone, so its expiry moves on by those that others have run.
+	function entersProcess(mutates self, to ProcessIndex)
+		if to == processAt then return
+		process.leftAt = retired
+		let left = exchange(process, value: system.processTaken(to))
+		let from = left.memory
+		system.putProcess(processAt, process: left)
+		processAt = to
+		process.timers.stoodBy(ir.wrapSub(retired, b: process.leftAt))
+		if process.memory == from then return
+		let leftMemory = exchange(memory, value: system.memoryTaken(process.memory))
+		system.putMemory(from, memory: leftMemory)
+	end 'entersProcess'
+end 'Machine'

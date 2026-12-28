@@ -1,9 +1,9 @@
-// The threads of the model's process. The machine runs one thread at a time, the running one, and keeps the others in their
-// slots; it asks the scheduler at each switch point which runs on, and runs the clock to the next deadline when every thread
-// waits. A thread stopped anywhere but at a call of its own resumes where it stopped: its pc says how (resumeFrame).
+// The threads of the simulated system, those of every process in one table. The machine runs one thread at a time, the running one, and
+// keeps the others in their slots; it asks the scheduler at each switch point which runs on, and runs the clock to the next deadline when
+// every thread waits. A thread stopped anywhere but at a call of its own resumes where it stopped: its pc says how (resumeFrame).
 
-// ThreadIndex is a thread's place among the process's threads, in the order the run made them, the main thread's 0: at most
-// one for each thread id Linux has (PID_MAX_LIMIT).
+// ThreadIndex is a thread's place among the threads of the run, in the order it made them, the first process's main thread's 0: at
+// most one for each thread id Linux has (PID_MAX_LIMIT).
 typealias ThreadIndex = int(0 to 4194303)
 
 typealias ThreadIndexes = Array with ThreadIndex
@@ -19,126 +19,7 @@ let mostSeconds = 9223372036854775807 as Count
 // is: an address inside its code apart from returnOffset, which the loader holds every function's code to be longer than.
 export let interruptOffset = 2 as Count
 
-// WaitOn is what a thread's wait in a system call waits for: the futex word at an address, an event queue by its fd, an fd to
-// have something to read or room to write, or the end of a sleep.
-union WaitOn
-	futex(address Count)
-	epoll(fd Count)
-	readable(fd Count)
-	writable(fd Count)
-	sleep
-
-	// timedOut is what the call answers when its deadline comes first: ETIMEDOUT of a futex's wait, and 0 of an event queue's,
-	// which found no event, and of a sleep, which is whole. A wait for an fd has no deadline.
-	function timedOut() returns Count
-		return match self 'on'
-			futex gives errnoWord(linuxEtimedout)
-			epoll or
-			sleep gives 0
-			readable or
-			writable gives panic("model: the wait for an fd has no deadline")
-		end 'on'
-	end 'timedOut'
-
-	// onFd is whether the wait is for the state of an fd, which its call is made again to find (Machine.retried).
-	function onFd() returns bool
-		return match self 'on'
-			epoll or
-			readable or
-			writable gives true
-			futex or
-			sleep gives false
-		end 'on'
-	end 'onFd'
-
-	function text() returns String
-		return match self 'on'
-			futex(address) gives "the futex at {address:x}"
-			epoll(fd) gives "the event queue {fd}"
-			readable(fd) gives "the fd {fd} to be readable"
-			writable(fd) gives "the fd {fd} to be writable"
-			sleep gives "a sleep"
-		end 'on'
-	end 'text'
-
-	function isFutexAt(address Count) returns bool
-		return match self 'on'
-			futex(at) gives at == address
-			epoll or
-			readable or
-			writable or
-			sleep gives false
-		end 'on'
-	end 'isFutexAt'
-
-	function isEventQueue() returns bool
-		return match self 'on'
-			epoll gives true
-			futex or
-			readable or
-			writable or
-			sleep gives false
-		end 'on'
-	end 'isEventQueue'
-
-	function sleeps() returns bool
-		return match self 'on'
-			sleep gives true
-			futex or
-			epoll or
-			readable or
-			writable gives false
-		end 'on'
-	end 'sleeps'
-end 'WaitOn'
-
-// RestartRule is what a signal that broke off a wait does to its call, as the call's errno tells the kernel's return to the
-// program: ERESTARTSYS's call is made again where no handler runs or the handler's action says SA_RESTART, and fails with EINTR
-// where it does not (byAction); ERESTART_RESTARTBLOCK's fails with EINTR where a handler runs and otherwise waits on to its
-// deadline (restartBlock); and EINTR's fails with EINTR whatever runs (never).
-enum RestartRule
-	byAction
-	restartBlock
-	never
-end 'RestartRule'
-
-// Breaks is what a signal does to a call's wait, as the column `breaks` of the table of calls says (syscalls.tsv): noWait for a
-// call that does not wait.
-enum Breaks
-	noWait
-	action
-	timed
-	always
-end 'Breaks'
-
-// restartOf is the rule of a wait that a call begins, with its deadline.
-function restartOf(call SystemCall, deadline Deadline) returns RestartRule
-	return match breaksOf(call) 'breaks'
-		action gives RestartRule.byAction
-		timed gives RestartRule.restartBlock if deadline.isSome() else RestartRule.byAction
-		always gives RestartRule.never
-		noWait gives panic("model: {call.name} waits, and its row says it does not")
-	end 'breaks'
-end 'restartOf'
-
-// Deadline is the model time (MachineClock.elapsed) at which a wait ends by itself, none for a wait with no end.
-typealias Deadline = Option with Count
-
-typealias BrokenWait = Option with Wait
-
 typealias RaisedSignal = Option with Raised
-
-// Wait is a thread's wait in a system call: what it waits on, when it ends with timedOut where nothing ends it before, and what
-// a signal's handler does to it.
-type Wait
-	var on as WaitOn
-	var deadline as Deadline
-	var restart as RestartRule
-
-	static function make(consumes on WaitOn, consumes deadline Deadline, restart RestartRule) returns Wait
-		return Wait{on: on, deadline: deadline, restart: restart}
-	end 'make'
-end 'Wait'
 
 // ThreadState is whether a thread can run, waits in a system call, or has ended.
 union ThreadState
@@ -273,12 +154,12 @@ end 'switchIn'
 // ModelThread is a thread of the process: its registers; where it runs (pc, the address of the code it runs), what it runs and
 // at which step of a routine; the frames of the functions of the IR on its stack; what it does when it runs again; whether it can
 // run; the visible steps it has taken, and those it had taken when its slice began (Machine.ticked); and what the kernel keeps
-// of it: its id, its thread pointer (fs), its mask of blocked signals, its alternate signal stack, the signals pending for it,
+// of it: its id, its process, its thread pointer (fs), its mask of blocked signals, its alternate signal stack, the signals pending for it,
 // a bit for each, signal n's at n - 1, of which those kill sent are in userSent and those the kernel sent of its own accord in
 // kernelSent, the ids of the timers whose signals wait for it, the oldest first, with the bits of those signals, the step of its
 // own at which the first of the timers of its processor time expires, and the step of its own from which pending signals are
 // delivered (Scheduler.signalDelay), the wait a signal broke off, whose call it stands at, the signal its step raised, when its
-// wait began among the process's waits (Machine.block), the place its call is made from (Races.place), its nice value, and, while the preemption signal's handler runs for an
+// wait began among the run's waits (Machine.block), the place its call is made from (Races.place), its nice value, and, while the preemption signal's handler runs for an
 // ask that stood as it was entered (Machine.preemptHandlerEntered), the context of its frame, 0 otherwise; the addresses of the green
 // thread's stack that it runs on (Machine.passesLowEnd), none of any while it runs on another; whether a reader holds it (Holds); how far it
 // is in rt.moveStack, with the address of the pc of its system record while it is there and 0 otherwise; and the record of the green thread
@@ -293,6 +174,7 @@ type ModelThread
 	var resume as Resume
 	var state as ThreadState
 	var tid as Count
+	var process as ProcessIndex
 	var threadPointer as Count
 	var sigmask as Count
 	var altstack as AltStack
@@ -323,7 +205,7 @@ type ModelThread
 	var leftAt as Count
 
 	static function make(tid Count, pc Count, consumes running Running) returns ModelThread
-		return ModelThread{regs: Registers.new(), pc: pc, frames: FrameChain.none(), running: running, step: 0, inFrame: false, resume: Resume.ask, state: ThreadState.runnable, tid: tid, threadPointer: 0, sigmask: 0, altstack: AltStack.none(), pending: 0, userSent: 0, kernelSent: 0, timerQueue: Words.create(0), timerBits: 0, cpuDue: noExpiry, deliversAt: 0, broken: BrokenWait.none, raised: RaisedSignal.none, steps: 0, sliceFrom: 0, waitedSince: 0, callPlace: 0, nice: 0, askedContext: 0, codeGiven: false, stack: StackSpan.none(), held: false, going: StackGoing.none, goingAt: 0, left: 0, leftAt: 0}
+		return ModelThread{regs: Registers.new(), pc: pc, frames: FrameChain.none(), running: running, step: 0, inFrame: false, resume: Resume.ask, state: ThreadState.runnable, tid: tid, process: firstProcess, threadPointer: 0, sigmask: 0, altstack: AltStack.none(), pending: 0, userSent: 0, kernelSent: 0, timerQueue: Words.create(0), timerBits: 0, cpuDue: noExpiry, deliversAt: 0, broken: BrokenWait.none, raised: RaisedSignal.none, steps: 0, sliceFrom: 0, waitedSince: 0, callPlace: 0, nice: 0, askedContext: 0, codeGiven: false, stack: StackSpan.none(), held: false, going: StackGoing.none, goingAt: 0, left: 0, leftAt: 0}
 	end 'make'
 
 	static function vacant() returns ModelThread
@@ -377,16 +259,24 @@ type ModelThread
 		return (own or shared) and not sigmask
 	end 'deliverable'
 
-	// breakWait ends the thread's wait for a signal pending for it, which it takes at once: it stands at the call of the wait
-	// (broken), whose answer the delivery decides.
-	function breakWait(mutates self)
-		let wait = match consumes exchange(state, value: ThreadState.runnable) 'state'
-			blocked(w) gives w
+	// waitEnded makes a thread that waits runnable, and is the wait that it had.
+	function waitEnded(mutates self) returns Wait
+		return match consumes exchange(state, value: ThreadState.runnable) 'state'
+			blocked(wait) gives wait
 			runnable or
-			exited gives panic("model: a signal broke off the wait of a thread that does not wait")
+			exited gives panic("model: the end of a wait of a thread that does not wait")
 		end 'state'
+	end 'waitEnded'
+
+	// breakWait ends the thread's wait for a signal pending for it, which it takes at once: it stands at the call of the wait
+	// (broken), whose answer the delivery decides. As of every end of a wait, its result is the open files that the wait held, which the
+	// caller lets go of (Machine.letGoOf).
+	function breakWait(mutates self) returns NumberedFiles
+		let wait = self.waitEnded()
+		let files = wait.on.files()
 		broken = Option.some(wait)
 		deliversAt = steps
+		return files
 	end 'breakWait'
 
 	// cpuNanos is the CPU time of the thread: a step of the clock for each visible step it has taken.
@@ -404,24 +294,33 @@ type ModelThread
 		end 'state'
 	end 'deadline'
 
-	// dueBy is the model time at which the thread's wait ends by itself: its deadline, or the next expiry of a timer that the wait
-	// watches (FdTable.expiryWatched), whichever is first; none for a thread that does not wait or whose wait has no end.
-	function dueBy(files FdTable) returns Deadline
+	// dueBy is the model time at which the thread's wait ends by itself: its deadline, or the next expiry that the wait watches
+	// (WaitOn.expiry), whichever is first; none for a thread that does not wait or whose wait has no end.
+	function dueBy(files OpenFiles) returns Deadline
 		return match state 'state'
-			blocked(wait) gives earlier(wait.deadline.clone(), b: files.expiryWatched(wait.on))
+			blocked(wait) gives earlier(wait.deadline.clone(), b: wait.on.expiry(files))
 			runnable or
 			exited gives Option.none
 		end 'state'
 	end 'dueBy'
 
-	// waitsOnFd is whether the thread waits for the state of an fd.
-	function waitsOnFd() returns bool
+	// waitsRemade is whether the thread waits in a call that is made again as an open file changes.
+	function waitsRemade() returns bool
 		return match state 'state'
-			blocked(wait) gives wait.on.onFd()
+			blocked(wait) gives wait.on.isRemade()
 			runnable or
 			exited gives false
 		end 'state'
-	end 'waitsOnFd'
+	end 'waitsRemade'
+
+	// heldFile is the open file that the thread's wait holds under a number, none for a number that it holds none under.
+	function heldFile(fd Count) returns Option with OpenFileIndex
+		return match state 'state'
+			blocked(wait) gives wait.on.file(fd)
+			runnable or
+			exited gives Option.none
+		end 'state'
+	end 'heldFile'
 
 	// signalPending is whether a signal is pending for the thread or, in shared, for its process, that it does not block, however
 	// long its delay: one that a wait of the thread does not begin with, or that breaks it off, as Linux's TIF_SIGPENDING.
@@ -450,16 +349,16 @@ type ModelThread
 		end 'state'
 	end 'sleeps'
 
-	// timeUp ends the thread's wait with what the wait answers at its deadline, where the model time now has reached it.
-	function timeUp(mutates self, now Count)
-		let deadline = self.deadline()
-		if not deadline.isSome() or deadline.clone().unwrap() > now then return
+	// timeUp ends the thread's wait with what the wait answers at its deadline, where the model time now has reached it, and is the open
+	// files that the wait held, none where it goes on.
+	function timeUp(mutates self, now Count) returns NumberedFiles
+		if not hasCome(self.deadline(), now: now) then return NumberedFiles.create(0)
 		let answer = match state 'state'
 			blocked(wait) gives wait.on.timedOut()
 			runnable or
 			exited gives panic("model: the deadline of a thread that does not wait")
 		end 'state'
-		self.woken(answer)
+		return self.woken(answer)
 	end 'timeUp'
 
 	function stateText() returns String
@@ -480,15 +379,17 @@ type ModelThread
 		frames = chain
 	end 'giveChain'
 
-	// woken ends the thread's wait with an answer, in the result register of the system call it stands at.
-	function woken(mutates self, answer Count)
+	// woken ends the thread's wait with an answer, in the result register of the system call it stands at, and is the open files that the
+	// wait held.
+	function woken(mutates self, answer Count) returns NumberedFiles
+		let files = self.waitEnded().on.files()
 		regs.setWord(syscallResult(), value: answer)
 		resume = Resume.answered
-		state = ThreadState.runnable
+		return files
 	end 'woken'
 end 'ModelThread'
 
-// ThreadSlots are the process's threads by their places. The running thread is Machine.thread, and its slot holds a vacant
+// ThreadSlots are the run's threads by their places. The running thread is Machine.thread, and its slot holds a vacant
 // thread (ModelThread.vacant), which nothing reads.
 typealias ThreadSlots = Array with ModelThread
 
@@ -534,8 +435,8 @@ extension Machine
 			switchPoints = try switchPoints + 1 otherwise panic("model: more switch points than a word counts")
 			if switchPoints >= holding.point then holding.passed(retired)
 		end 'counted'
-		scheduler.beforeSwitchPoint(point, running: current)
-		let jump = scheduler.clockJump()
+		system.scheduler.beforeSwitchPoint(point, running: current)
+		let jump = system.scheduler.clockJump()
 		if jump != 0 then self.clockMoved(jump)
 		let next = self.picked()
 		if next == current then return false
@@ -556,11 +457,11 @@ extension Machine
 	// picked is the thread that runs from here: the running one where it is the only one that can run, the one other that can,
 	// and the scheduler's pick where there are more.
 	function picked(mutates self) returns ThreadIndex
-		if threads.count() == 1 then return current
-		let runnable = runnableOf(thread, slots: threads, current: current)
+		if system.threads.count() == 1 then return current
+		let runnable = runnableOf(thread, slots: system.threads, current: current)
 		if runnable.isEmpty() then return current
 		if runnable.count() == 1 then return table.itemAt(runnable, at: 0)
-		let pick = scheduler.pick(runnable, running: current)
+		let pick = system.scheduler.pick(runnable, running: current)
 		if not runnable.contains(pick) then panic("model: the scheduler picked thread {pick}, which cannot run")
 		return pick
 	end 'picked'
@@ -571,15 +472,16 @@ extension Machine
 	function switchTo(mutates self, to ThreadIndex)
 		if to != current 'other'
 			let slot = to as ElementIndex
-			if slot >= threads.count() then panic("model: a switch to thread {to}, which the process has not made")
-			let next = exchange(threads.get(slot), value: ModelThread.vacant())
+			if slot >= system.threads.count() then panic("model: a switch to thread {to}, which the run has not made")
+			let next = exchange(system.threads.get(slot), value: ModelThread.vacant())
 			let ran = exchange(thread, value: next)
-			table.setItemAt(threads, at: current as Count, value: ran)
+			table.setItemAt(system.threads, at: current as Count, value: ran)
 			current = to
 			schedule.switched(to, step: retired)
+			self.entersProcess(thread.process)
 			memory.races.runs(to)
 		end 'other'
-		if not scheduler.slicesSpanSwitches() then thread.sliceFrom = thread.steps
+		if not system.scheduler.slicesSpanSwitches() then thread.sliceFrom = thread.steps
 	end 'switchTo'
 
 	// ticked is whether the kernel's tick took the processor from the running thread at the boundary of an instruction, once it
@@ -593,11 +495,11 @@ extension Machine
 		let ran = ir.wrapSub(thread.steps, b: thread.sliceFrom)
 		if thread.resume != Resume.ask or ran < longestSliceSteps - mostTickLead or ran < sliceSteps(thread.sliceFrom) then return false
 		thread.sliceFrom = thread.steps
-		scheduler.ticked(current, runnable: runnableOf(thread, slots: threads, current: current))
+		system.scheduler.ticked(current, runnable: runnableOf(thread, slots: system.threads, current: current))
 		return self.gaveWayAt(SwitchPoint.tick, resume: Resume.ask)
 	end 'ticked'
 
-	// answered is the answer of a call that returned, after which a thread that waits for an fd may have what it waits for, and
+	// answered is the answer of a call that returned, after which a thread that waits for an open file may have what it waits for, and
 	// a timer that such a wait watches may have been armed.
 	function answered(mutates self, value Count) returns Option with Count
 		self.waitersMoved()
@@ -609,7 +511,7 @@ extension Machine
 	// is one that may end by itself (endedEarly) and does now. A thread with a signal to take does not wait: the signal breaks the
 	// wait off as it begins, as Linux's wait loops find it pending.
 	function waits(mutates self, number Count, consumes wait Wait) returns Option with Count
-		if thread.signalPending(sharedPending) 'signalled'
+		if thread.signalPending(process.sharedPending) 'signalled'
 			thread.broken = Option.some(wait)
 			thread.deliversAt = thread.steps
 			return Option.none
@@ -625,66 +527,55 @@ extension Machine
 	function endedEarly(mutates self, number Count) returns Option with Count
 		let call = try SystemCall.fromRawValue(number) otherwise panic("model: a wait in the call {number}, which the table has no row of")
 		let answer = itselfOf(call)
-		if not answer.isSome() or not scheduler.spurious(call) then return Option.none
+		if not answer.isSome() or not system.scheduler.spurious(call) then return Option.none
 		return answer
 	end 'endedEarly'
-
-	// block makes the running thread wait in the system call it stands at, after every wait the process began before it.
-	function block(mutates self, consumes wait Wait)
-		thread.state = ThreadState.blocked(wait)
-		thread.waitedSince = waitsBegun
-		waitsBegun = try waitsBegun + 1 otherwise panic("model: more waits than a word counts")
-		thread.callPlace = memory.races.place
-		self.stopRunning()
-		thread.sliceFrom = thread.steps
-		scheduler.turnEnded(current)
-		self.dueMoved()
-	end 'block'
 
 	// threadEnded ends the running thread, which others of the process outlive.
 	function threadEnded(mutates self)
 		thread.state = ThreadState.exited
 		self.stopRunning()
-		scheduler.turnEnded(current)
+		system.scheduler.turnEnded(current)
 	end 'threadEnded'
 
 	// clockMoved moves the clock on by nanos, past the deadlines it reaches.
 	function clockMoved(mutates self, nanos Count)
-		kernel.clock.advance(nanos)
+		system.clock.advance(nanos)
 		self.timeReached()
 	end 'clockMoved'
 
-	// Every deadline of the process, a wait's (Machine.block) and the next expiry of a timer that a wait watches, is one that
-	// earliestDue gives. Whatever sets one makes nextDue the earliest again (dueMoved), so that it is never later than the
-	// earliest: the clock reaching it costs a step one compare.
+	// Every deadline of the run, a wait's (Machine.block) and the next expiry that a wait watches, is one that earliestDue gives. Whatever
+	// sets one makes nextDue the earliest again (dueMoved), so that it is never later than the earliest: the clock reaching it costs a step
+	// one compare.
 
-	// dueMoved makes nextDue the earliest deadline of the process, after a wait or a call that may have set one.
+	// dueMoved makes nextDue the earliest deadline of the run, after a wait or a call that may have set one.
 	function dueMoved(mutates self)
-		nextDue = self.earliestDue()
+		system.nextDue = self.earliestDue()
 	end 'dueMoved'
 
-	// timeReached ends, once the clock has reached the earliest deadline, each wait for an fd that the clock gave what it waits
+	// timeReached ends, once the clock has reached the earliest deadline, each wait for an open file that the clock gave what it waits
 	// for, then each wait whose deadline it reached with what the wait answers then: an event wins over a deadline.
 	function timeReached(mutates self)
-		let now = kernel.clock.elapsed
-		if not nextDue.isSome() or nextDue.clone().unwrap() > now then return
+		let now = system.clock.elapsed
+		if not hasCome(system.nextDue, now: now) then return
 		self.waitersMoved()
-		thread.timeUp(now)
-		for at in 0 upto threads.count() 'threads'
-			threads.get(at).timeUp(now)
+		var held = thread.timeUp(now)
+		for at in 0 upto system.threads.count() 'threads'
+			held.append(system.threads.get(at).timeUp(now))
 		end 'threads'
+		self.released(held)
 		self.dueMoved()
 	end 'timeReached'
 
-	// earliestDue is the earliest deadline of the process, none where nothing has one.
+	// earliestDue is the earliest deadline of the run, none where nothing has one.
 	function earliestDue() returns Deadline
-		return earliestDeadline(thread, slots: threads, current: current, files: kernel.files)
+		return earliestDeadline(thread, slots: system.threads, current: current, files: system.files)
 	end 'earliestDue'
 
 	// takeThread takes the thread at a place out of it, which holds a vacant thread until putThread gives it back.
 	function takeThread(mutates self, at ThreadIndex) returns ModelThread
 		if at == current then return exchange(thread, value: ModelThread.vacant())
-		return exchange(try threads.get(at as ElementIndex) otherwise panic("model: thread {at}, which the process has not made"), value: ModelThread.vacant())
+		return exchange(try system.threads.get(at as ElementIndex) otherwise panic("model: thread {at}, which the run has not made"), value: ModelThread.vacant())
 	end 'takeThread'
 
 	function putThread(mutates self, at ThreadIndex, consumes given ModelThread)
@@ -692,15 +583,15 @@ extension Machine
 			thread = given
 			return
 		end 'running'
-		table.setItemAt(threads, at: at as Count, value: given)
+		table.setItemAt(system.threads, at: at as Count, value: given)
 	end 'putThread'
 
-	// liveStackPointers are the stack pointers of the threads that have not ended, the running one's among them.
+	// liveStackPointers are the stack pointers of the threads of the running process that have not ended, the running one's among them.
 	function liveStackPointers() returns Words
 		var sps = Words.create(0)
-		for at in 0 upto threads.count() 'threads'
-			let t = threadAt(thread, slots: threads, current: current, index: placeOf(at))
-			if t.live() then sps.push(t.regs.sp())
+		for at in 0 upto system.threads.count() 'threads'
+			let t = threadAt(thread, slots: system.threads, current: current, index: placeOf(at))
+			if t.live() and t.process == processAt then sps.push(t.regs.sp())
 		end 'threads'
 		return sps
 	end 'liveStackPointers'
@@ -717,18 +608,19 @@ extension Machine
 			intrinsicRunning gives false
 		end 'running'
 		if ofIr then return gapOf(GapKind.unmodelled, what: "clone of a thread made by a function of the IR, whose frames no other thread runs")
-		let index = placeOf(threads.count())
-		let tid = ir.wrapAdd(modelProcessId, b: index as Count)
+		let index = placeOf(system.threads.count())
+		let tid = idOfThread(index)
 		var child = ModelThread.make(tid, pc: thread.pc, running: thread.running.clone())
 		child.regs = thread.regs.clone()
 		child.regs.setSp(argumentAt(args, at: backend.cloneStackArg))
 		child.regs.setWord(syscallResult(), value: 0)
 		child.threadPointer = argumentAt(args, at: backend.cloneTlsArg)
+		child.process = processAt
 		child.sigmask = thread.sigmask
 		child.nice = thread.nice
-		threads.push(child)
+		system.threads.push(child)
 		memory.startRacer(index)
-		scheduler.created(index)
+		system.scheduler.created(index)
 		return SyscallOutcome.returned(tid)
 	end 'cloneCall'
 
@@ -748,9 +640,9 @@ extension Machine
 		let asked = argumentAt(args, at: futexValueArg) and cIntMask
 		let most = 0 if asked >= cIntSignBit else asked
 		var woken = 0 as Count
-		for waiter in futexWaiters(thread, slots: threads, current: current, address: address) 'waiters'
+		for waiter in futexWaiters(thread, slots: system.threads, current: current, address: address) 'waiters'
 			var t = self.takeThread(waiter)
-			t.woken(0)
+			_ = t.woken(0)
 			self.putThread(waiter, given: t)
 			memory.races.wakes(waiter)
 			woken = table.successor(woken)
@@ -762,14 +654,14 @@ extension Machine
 	// schedYieldCall is sched_yield(): the scheduler is told, which a fair one runs the others first after, and the thread's turn
 	// ends, since it gives up the processor.
 	function schedYieldCall(mutates self, args Words) returns SyscallOutcome
-		scheduler.turnEnded(current)
-		scheduler.yielded(current)
+		system.scheduler.turnEnded(current)
+		system.scheduler.yielded(current)
 		return SyscallOutcome.returned(0)
 	end 'schedYieldCall'
 
 	// exitCall is exit(code): the calling thread ends, and the process with it, with the code, where it is the last.
 	function exitCall(args Words) returns SyscallOutcome
-		if othersLive(thread, slots: threads, current: current) then return SyscallOutcome.threadEnded
+		if othersLive(thread, slots: system.threads, current: current) then return SyscallOutcome.threadEnded
 		return self.exitGroupCall(args)
 	end 'exitCall'
 
@@ -787,10 +679,10 @@ extension Machine
 		return SyscallOutcome.returned(0)
 	end 'archPrctlCall'
 
-	// clockGettimeCall is clock_gettime(clock, timespec): the time of the process's clock, or the calling thread's CPU time.
+	// clockGettimeCall is clock_gettime(clock, timespec): the time of the run's clock, or the calling thread's CPU time.
 	function clockGettimeCall(mutates self, args Words) returns SyscallOutcome
 		let which = argumentAt(args, at: 0)
-		let nanos = kernel.clock.reading(which, threadCpu: thread.cpuNanos())
+		let nanos = system.clock.reading(which, threadCpu: thread.cpuNanos())
 		if not nanos.isSome() then return gapOf(GapKind.unmodelled, what: "clock_gettime of the clock {which}")
 		let now = nanos.unwrap()
 		try memory.storeWords(argumentAt(args, at: 1), words: [now / nanosPerSecond, now mod nanosPerSecond] as Words) otherwise return failure(linuxEfault)
@@ -799,9 +691,9 @@ extension Machine
 
 	// nanosleepCall is nanosleep(timespec, remaining): the calling thread waits until the clock has run the time.
 	function nanosleepCall(mutates self, args Words) returns SyscallOutcome
-		// A call that returns has the timers counted after it (answered), one that waits does not: a queue reports expiries in the
-		// order in which they were counted.
-		kernel.files.timeMoved(kernel.clock.elapsed)
+		// A call that returns has the objects take the clock in after it (answered), one that waits does not: a queue reports expiries in
+		// the order in which they were taken in.
+		system.files.clockReached(system.clock.elapsed)
 		return match consumes timespecAt(memory, address: argumentAt(args, at: 0)) 'timeout'
 			nanos(span) gives self.sleepFor(span)
 			refused(outcome) gives outcome
@@ -809,7 +701,7 @@ extension Machine
 	end 'nanosleepCall'
 
 	function sleepFor(span Count) returns SyscallOutcome
-		let deadline = Deadline.some(kernel.clock.after(span))
+		let deadline = Deadline.some(system.clock.after(span))
 		let restart = restartOf(SystemCall.nanosleep, deadline: deadline)
 		return SyscallOutcome.blocked(Wait.make(WaitOn.sleep, deadline: deadline, restart: restart))
 	end 'sleepFor'
@@ -823,7 +715,7 @@ extension Machine
 		let timeout = argumentAt(args, at: futexTimeoutArg)
 		if timeout != 0 'timed'
 			match consumes timespecAt(memory, address: timeout) 'timeout'
-				nanos(span) then deadline = Deadline.some(kernel.clock.after(span))
+				nanos(span) then deadline = Deadline.some(system.clock.after(span))
 				refused(outcome) then return outcome
 			end 'timeout'
 		end 'timed'
@@ -836,17 +728,17 @@ extension Machine
 
 	// tgkillCall is tgkill(process id, thread id, signal): a signal to one thread, SI_TKILL.
 	function tgkillCall(mutates self, args Words) returns SyscallOutcome
-		return match consumes signalSent(thread, slots: threads, current: current, args: args) 'sent'
+		return match consumes signalSent(thread, slots: system.threads, current: current, process: process.id, args: args) 'sent'
 			refused(errno) gives failure(errno)
 			probed gives SyscallOutcome.returned(0)
 			to(index, signal) gives self.sent(Option.some(index), checked: index, signal: signal, code: linuxSiTkill)
 		end 'sent'
 	end 'tgkillCall'
 
-	// namesProcess is whether a call's pid_t names the model's process: by 0, by its id, or by the id of one of its threads, each a
+	// namesProcess is whether a call's pid_t names the running process: by 0, by its id, or by the id of one of its threads, each a
 	// task that find_task_by_vpid finds.
 	function namesProcess(pid Count) returns bool
-		return pid == 0 or pid == modelProcessId or liveThreadOf(thread, slots: threads, current: current, tid: pid).isSome()
+		return process.isNamedBy(pid) or liveThreadOf(thread, slots: system.threads, current: current, tid: pid).isSome()
 	end 'namesProcess'
 
 	// priorityTarget is the thread that getpriority or setpriority (call) of PRIO_PROCESS names by who: the calling thread by 0,
@@ -856,7 +748,7 @@ extension Machine
 		if which != linuxPrioProcess then return PriorityTarget.refused(gapOf(GapKind.unmodelled, what: "{callName(call)} of the kind {which}"))
 		let who = argumentAt(args, at: 1)
 		if who == 0 then return PriorityTarget.thread(current)
-		return match consumes liveThreadOf(thread, slots: threads, current: current, tid: who) 'found'
+		return match consumes liveThreadOf(thread, slots: system.threads, current: current, tid: who) 'found'
 			some(index) gives PriorityTarget.thread(index)
 			none gives PriorityTarget.refused(failure(linuxEsrch))
 		end 'found'
@@ -865,7 +757,7 @@ extension Machine
 	// getpriorityCall is getpriority(which, who) of a thread: linuxNiceBias less its nice value.
 	function getpriorityCall(mutates self, args Words) returns SyscallOutcome
 		return match consumes self.priorityTarget(args, call: linuxSysGetpriority) 'target'
-			thread(index) gives SyscallOutcome.returned(ir.wrapSub(linuxNiceBias, b: ir.bitsOfWord(threadAt(thread, slots: threads, current: current, index: index).nice)))
+			thread(index) gives SyscallOutcome.returned(ir.wrapSub(linuxNiceBias, b: ir.bitsOfWord(threadAt(thread, slots: system.threads, current: current, index: index).nice)))
 			refused(outcome) gives outcome
 		end 'target'
 	end 'getpriorityCall'
@@ -908,14 +800,14 @@ end 'rescheduled'
 // owes is asked before the clock moves: a thread whose deadline has come is no longer the cover that its wait was.
 function allBlocked(mutates m Machine, lowered opt.LoweredLists)
 	m.waitersMoved()
-	if not runnableOf(m.thread, slots: m.threads, current: m.current).isEmpty() then return
+	if not runnableOf(m.thread, slots: m.system.threads, current: m.current).isEmpty() then return
 	let earliest = m.earliestDue()
-	let step = blockedStep(m.thread, slots: m.threads, current: m.current, shared: m.sharedPending, earliest: earliest)
+	let step = blockedStep(m.thread, slots: m.system.threads, current: m.current, shared: m.system.pendingShared(m.process, at: m.processAt), earliest: earliest)
 	if step.probes() then probeOwed(m, lowered: lowered)
 	if m.ended() then return
 	match consumes step 'step'
 		deliver(waiter) then m.signalWakes(waiter)
-		wake(at) then m.clockMoved(ir.wrapSub(at, b: m.kernel.clock.elapsed) if at > m.kernel.clock.elapsed else 0)
+		wake(at) then m.clockMoved(ir.wrapSub(at, b: m.system.clock.elapsed) if at > m.system.clock.elapsed else 0)
 		hang then m.found(interp.Oracle.hang, what: "every thread waits with no end")
 	end 'step'
 end 'allBlocked'
@@ -976,13 +868,14 @@ function aboveZero(bits Count) returns bool
 	return bits != 0 and (bits and cIntSignBit) == 0
 end 'aboveZero'
 
-// signalSent is what tgkill(process id, thread id, signal) does: Linux finds the thread before it looks at the signal.
-function signalSent(running ModelThread, slots ThreadSlots, current ThreadIndex, args Words) returns SignalSent
+// signalSent is what tgkill(process id, thread id, signal) does in the process of the id process: Linux finds the thread before it looks
+// at the signal.
+function signalSent(running ModelThread, slots ThreadSlots, current ThreadIndex, process Count, args Words) returns SignalSent
 	let signal = argumentAt(args, at: 2)
-	let process = argumentAt(args, at: 0) and cIntMask
+	let group = argumentAt(args, at: 0) and cIntMask
 	let tid = argumentAt(args, at: 1) and cIntMask
-	if not aboveZero(process) or not aboveZero(tid) then return SignalSent.refused(linuxEinval)
-	if process != modelProcessId then return SignalSent.refused(linuxEsrch)
+	if not aboveZero(group) or not aboveZero(tid) then return SignalSent.refused(linuxEinval)
+	if group != process then return SignalSent.refused(linuxEsrch)
 	let found = liveThreadOf(running, slots: slots, current: current, tid: tid)
 	if not found.isSome() then return SignalSent.refused(linuxEsrch)
 	if signal == noSignal then return SignalSent.probed
@@ -990,32 +883,41 @@ function signalSent(running ModelThread, slots ThreadSlots, current ThreadIndex,
 	return SignalSent.to(found.unwrap(), signal: signal)
 end 'signalSent'
 
-// liveThreadOf is the place of the thread whose id is tid, none where no thread of the process that has not ended has it.
-function liveThreadOf(running ModelThread, slots ThreadSlots, current ThreadIndex, tid Count) returns Option with ThreadIndex
+// liveInProcess is the places of the threads of the running one's process that have not ended.
+function liveInProcess(running ModelThread, slots ThreadSlots, current ThreadIndex) returns ThreadIndexes
+	var live = ThreadIndexes.create(0)
 	for at in 0 upto slots.count() 'threads'
 		let index = placeOf(at)
 		let t = threadAt(running, slots: slots, current: current, index: index)
-		if t.tid == tid and t.live() then return Option.some(index)
+		if t.live() and t.process == running.process then live.push(index)
+	end 'threads'
+	return live
+end 'liveInProcess'
+
+// liveThreadOf is the place of the thread whose id is tid, none where no thread of the running one's process that has not ended has it.
+function liveThreadOf(running ModelThread, slots ThreadSlots, current ThreadIndex, tid Count) returns Option with ThreadIndex
+	for index in liveInProcess(running, slots: slots, current: current) 'threads'
+		if threadAt(running, slots: slots, current: current, index: index).tid == tid then return Option.some(index)
 	end 'threads'
 	return Option.none
 end 'liveThreadOf'
 
-// othersLive is whether a thread of the process but the running one has not ended.
+// othersLive is whether a thread of the running one's process but itself has not ended.
 function othersLive(running ModelThread, slots ThreadSlots, current ThreadIndex) returns bool
-	for at in 0 upto slots.count() 'threads'
-		let index = placeOf(at)
-		if index != current and threadAt(running, slots: slots, current: current, index: index).live() then return true
+	for index in liveInProcess(running, slots: slots, current: current) 'threads'
+		if index != current then return true
 	end 'threads'
 	return false
 end 'othersLive'
 
-// futexWaiters are the places of the threads that wait on the futex word at an address, the first to begin its wait first.
+// futexWaiters are the places of the threads of the running one's process that wait on the futex word at an address, the first to begin
+// its wait first.
 function futexWaiters(running ModelThread, slots ThreadSlots, current ThreadIndex, address Count) returns ThreadIndexes
 	var waiters = ThreadIndexes.create(0)
 	for at in 0 upto slots.count() 'threads'
 		let index = placeOf(at)
 		let t = threadAt(running, slots: slots, current: current, index: index)
-		if not t.waitsOnFutex(address) then continue 'threads'
+		if t.process != running.process or not t.waitsOnFutex(address) then continue 'threads'
 		var place = waiters.count()
 		while place > 0 and threadAt(running, slots: slots, current: current, index: table.itemAt(waiters, at: place - 1)).waitedSince > t.waitedSince 'earlier'
 			place = place - 1
@@ -1044,8 +946,9 @@ union BlockedStep
 end 'BlockedStep'
 
 // blockedStep is what a run does where none of its threads can run, whose earliest deadline is earliest (Machine.earliestDue).
-// Here and in the functions below, running is the thread at the place current, and slots hold the others.
-function blockedStep(running ModelThread, slots ThreadSlots, current ThreadIndex, shared Count, consumes earliest Deadline) returns BlockedStep
+// Here and in the functions below, running is the thread at the place current, and slots hold the others; shared are the signals
+// pending for each process, by its place.
+function blockedStep(running ModelThread, slots ThreadSlots, current ThreadIndex, shared Words, consumes earliest Deadline) returns BlockedStep
 	let signalled = signalledWaiter(running, slots: slots, current: current, shared: shared)
 	if signalled.isSome() then return BlockedStep.deliver(signalled.unwrap())
 	match consumes earliest 'earliest'
@@ -1071,17 +974,18 @@ function runnableOf(running ModelThread, slots ThreadSlots, current ThreadIndex)
 end 'runnableOf'
 
 // signalledWaiter is the first thread, by its place, that waits with a signal pending that it does not block.
-function signalledWaiter(running ModelThread, slots ThreadSlots, current ThreadIndex, shared Count) returns Option with ThreadIndex
+function signalledWaiter(running ModelThread, slots ThreadSlots, current ThreadIndex, shared Words) returns Option with ThreadIndex
 	for at in 0 upto slots.count() 'threads'
 		let index = placeOf(at)
-		if threadAt(running, slots: slots, current: current, index: index).waitsSignalled(shared) then return Option.some(index)
+		let t = threadAt(running, slots: slots, current: current, index: index)
+		if t.waitsSignalled(table.itemAt(shared, at: t.process as Count)) then return Option.some(index)
 	end 'threads'
 	return Option.none
 end 'signalledWaiter'
 
 // earliestDeadline is the earliest model time at which a wait of a thread ends by itself, none where no wait has an end: its
-// deadline, or the expiry of a timer that it waits on, which files know.
-function earliestDeadline(running ModelThread, slots ThreadSlots, current ThreadIndex, files FdTable) returns Deadline
+// deadline, or an expiry that it watches, which files know.
+function earliestDeadline(running ModelThread, slots ThreadSlots, current ThreadIndex, files OpenFiles) returns Deadline
 	var earliest = Deadline.none
 	for at in 0 upto slots.count() 'threads'
 		earliest = earlier(earliest, b: threadAt(running, slots: slots, current: current, index: placeOf(at)).dueBy(files))
@@ -1092,9 +996,3 @@ end 'earliestDeadline'
 function placeOf(at Count) returns ThreadIndex
 	return try at as ThreadIndex otherwise panic("model: a thread past the most Linux makes")
 end 'placeOf'
-
-function earlier(consumes a Deadline, consumes b Deadline) returns Deadline
-	if not a.isSome() then return b
-	if not b.isSome() then return a
-	return a if a.clone().unwrap() <= b.clone().unwrap() else b
-end 'earlier'

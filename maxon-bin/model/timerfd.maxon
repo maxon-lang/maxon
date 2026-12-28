@@ -1,0 +1,160 @@
+// The timerfd: a timer on the model's monotonic clock whose expirations a read takes.
+
+// TimerFd is a timerfd's timer: armed to expire at a model time (MachineClock.elapsed), then every interval of nanoseconds after it
+// where there is one. Its expirations count up unread until a read takes them.
+type TimerFd implements FileObject
+	var armed as bool
+	var due as Count
+	var interval as Count
+	var ticks as Count
+
+	static function new() returns TimerFd
+		return TimerFd{armed: false, due: 0, interval: 0, ticks: 0}
+	end 'new'
+
+	// arm has the timer expire at a model time, with a period, taking back the expirations nobody has read.
+	function arm(mutates self, at Count, period Count)
+		self.disarm()
+		armed = true
+		due = at
+		interval = period
+	end 'arm'
+
+	function disarm(mutates self)
+		armed = false
+		due = 0
+		interval = 0
+		ticks = 0
+	end 'disarm'
+
+	// read is read(timerfd, buffer, 8): the expirations since the last read or the last arm, which are then none.
+	function read(mutates self, mutates file OpenFile, mutates memory Memory, args Words) returns Transfer
+		let transfer = wordTaken(memory, value: ticks, point: TimerFd.pointOf(file.object), events: 0, args: args)
+		if transfer.isDone() then ticks = 0
+		return transfer
+	end 'read'
+
+	function write(mutates self, mutates file OpenFile, mutates memory Memory, args Words) returns Transfer
+		return Transfer.refused(failure(linuxEinval))
+	end 'write'
+
+	function ready(file OpenFile) returns Count
+		return linuxEpollIn if ticks > 0 else 0
+	end 'ready'
+
+	static function pointOf(at ObjectIndex) returns Point
+		return Point.of(PointKind.timer, id: at as Count)
+	end 'pointOf'
+
+	function watchPoint(at ObjectIndex) returns Option with Point
+		return Option.some(TimerFd.pointOf(at))
+	end 'watchPoint'
+
+	function expiry(files OpenFiles) returns Deadline
+		return Option.some(due) if armed else Option.none
+	end 'expiry'
+
+	// clockReached counts the expirations that the model time now has reached: however many there were, they are one event.
+	function clockReached(mutates self, now Count) returns Count
+		if not armed or now < due then return 0
+		var passed = 1 as Count
+		if interval == 0 'once'
+			armed = false
+		end 'once' else 'periodic'
+			let late = ir.wrapSub(now, b: due) / interval
+			passed = try late + 1 otherwise panic("model: more expirations than a word counts")
+			let span = try passed * interval otherwise mostElapsedNanos
+			due = try due + span otherwise mostElapsedNanos
+		end 'periodic'
+		ticks = ir.wrapAdd(ticks, b: passed)
+		return linuxEpollIn
+	end 'clockReached'
+
+	function status() returns Option with FileStatus
+		return Option.none
+	end 'status'
+
+	function closed(mutates self, file OpenFile) returns Count
+		self.disarm()
+		return 0
+	end 'closed'
+
+	function heldBytes() returns Count
+		return 0
+	end 'heldBytes'
+end 'TimerFd'
+
+extension OpenFiles
+	// timerTaken takes the timer that an object is out of its place (taken), none for an object that is no timer, which stays.
+	function timerTaken(mutates self, at ObjectIndex) returns Option with TimerFd
+		let object = self.taken(at)
+		let timer = try object as TimerFd otherwise 'other'
+			self.put(at, object: object)
+			return Option.none
+		end 'other'
+		return Option.some(timer)
+	end 'timerTaken'
+end 'OpenFiles'
+
+extension Machine
+	// timerfdCreateCall is timerfd_create(clock, flags) of the monotonic clock: a timer that is off.
+	function timerfdCreateCall(mutates self, args Words) returns SyscallOutcome
+		let flags = argumentAt(args, at: 1)
+		if (flags and not (linuxOpenNonblock or linuxOpenCloseOnExec)) != 0 then return failure(linuxEinval)
+		if argumentAt(args, at: 0) != linuxClockMonotonic then return gapOf(GapKind.unmodelled, what: "timerfd_create of the clock {argumentAt(args, at: 0)}")
+		return self.opening(TimerFd.new(), access: linuxOpenReadWrite, flags: flags)
+	end 'timerfdCreateCall'
+
+	// timerfdSettimeCall is timerfd_settime(fd, flags, new, old): the timer expires at the time in new (a delay from now, or a
+	// time of the monotonic clock with TFD_TIMER_ABSTIME), then every period of it, or is off for a time of 0; the expirations
+	// nobody read are gone. The old call gives back what the timer had left and its period.
+	function timerfdSettimeCall(mutates self, args Words) returns SyscallOutcome
+		return match consumes self.fileNamed(argumentAt(args, at: 0), call: SystemCall.timerfdSettime) 'fd'
+			refused(outcome) gives outcome
+			file(at) gives self.settimeOf(system.files.objectOf(at), args: args)
+		end 'fd'
+	end 'timerfdSettimeCall'
+
+	function settimeOf(mutates self, at ObjectIndex, args Words) returns SyscallOutcome
+		let taken = system.files.timerTaken(at)
+		if not taken.isSome() then return failure(linuxEinval)
+		var timer = taken.unwrap()
+		let outcome = self.settime(timer, at: at, args: args)
+		system.files.put(at, object: timer)
+		return outcome
+	end 'settimeOf'
+
+	function settime(mutates self, mutates timer TimerFd, at ObjectIndex, args Words) returns SyscallOutcome
+		let flags = argumentAt(args, at: 1)
+		if (flags and not (linuxTfdTimerAbstime or linuxTfdTimerCancelOnSet)) != 0 then return failure(linuxEinval)
+		if (flags and linuxTfdTimerCancelOnSet) != 0 then return gapOf(GapKind.unmodelled, what: "timerfd_settime with TFD_TIMER_CANCEL_ON_SET")
+		let spec = argumentAt(args, at: 2)
+		var period = 0 as Count
+		match consumes timespecAt(memory, address: ir.wrapAdd(spec, b: linuxItimerspecIntervalOffset)) 'interval'
+			nanos(span) then period = span
+			refused(outcome) then return outcome
+		end 'interval'
+		var value = 0 as Count
+		match consumes timespecAt(memory, address: ir.wrapAdd(spec, b: linuxItimerspecValueOffset)) 'value'
+			nanos(span) then value = span
+			refused(outcome) then return outcome
+		end 'value'
+		let now = system.clock.elapsed
+		let old = argumentAt(args, at: 3)
+		if old != 0 'old'
+			let left = ir.wrapSub(timer.due, b: now) if timer.armed and timer.due > now else 0
+			let was = timer.interval if timer.armed else 0
+			try memory.storeWords(ir.wrapAdd(old, b: linuxItimerspecIntervalOffset), words: [was / nanosPerSecond, was mod nanosPerSecond] as Words) otherwise return failure(linuxEfault)
+			try memory.storeWords(ir.wrapAdd(old, b: linuxItimerspecValueOffset), words: [left / nanosPerSecond, left mod nanosPerSecond] as Words) otherwise return failure(linuxEfault)
+		end 'old'
+		if value == 0 'off'
+			timer.disarm()
+		end 'off' else 'on'
+			let absolute = (flags and linuxTfdTimerAbstime) != 0
+			let reading = ir.wrapSub(value, b: monotonicStartNanos) if value > monotonicStartNanos else 0
+			timer.arm(reading if absolute else system.clock.after(value), period: period)
+		end 'on'
+		memory.races.sets(TimerFd.pointOf(at))
+		return SyscallOutcome.returned(0)
+	end 'settime'
+end 'Machine'

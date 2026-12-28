@@ -35,8 +35,8 @@ function dumped(mutates m Machine, lowered opt.LoweredLists) returns String
 	m.memory.endRaces()
 	m.dropFreezeHold()
 	m.limit = heldSum(m.retired, b: dumpSteps)
-	let before = m.kernel.stderr.count()
-	match consumes m.killCall([modelProcessId, target.linuxSignalNumber("SIGQUIT")] as Words) 'sent'
+	let before = m.system.files.written(backend.linuxStderrFd).count()
+	match consumes m.killCall([m.process.id, target.linuxSignalNumber("SIGQUIT")] as Words) 'sent'
 		returned then execute(m, lowered: lowered)
 		signalled(signal) then m.signalled(signal)
 		blocked or
@@ -45,7 +45,8 @@ function dumped(mutates m Machine, lowered opt.LoweredLists) returns String
 		restored or
 		gap then panic("model: a signal sent to the model's process did more than send it")
 	end 'sent'
-	let written = String.from((try m.kernel.stderr.slice(before, endIndex: m.kernel.stderr.count()) otherwise panic("model: the process took back what it wrote")).toArray())
+	let errors = m.system.files.written(backend.linuxStderrFd)
+	let written = String.from((try errors.slice(before, endIndex: errors.count()) otherwise panic("model: the process took back what it wrote")).toArray())
 	let how = m.takeEnding()
 	if how.exitCode().holds(dumpExitCode) then return written.trimEnd().clone()
 	return "{written}the dump of the runtime's state did not end: after SIGQUIT and at most {dumpSteps} steps the process ended as {firstLine(how.text())}"
@@ -64,10 +65,10 @@ extension Machine
 	function threadsText(mutates self) returns String
 		let monitor = self.monitorContext()
 		var text = ""
-		for at in 0 upto threads.count() 'threads'
+		for at in 0 upto system.threads.count() 'threads'
 			let index = placeOf(at)
 			let role = ", the monitor," if self.runsWith(index, context: monitor) else ""
-			let tid = threadAt(thread, slots: threads, current: current, index: index).tid
+			let tid = threadAt(thread, slots: system.threads, current: current, index: index).tid
 			text = "{text}\n  thread {index} (tid {tid}){role} {self.threadText(index)}"
 		end 'threads'
 		return text
@@ -75,14 +76,14 @@ extension Machine
 
 	function threadText(index ThreadIndex) returns String
 		let calls = self.callsText(index)
-		let t = threadAt(thread, slots: threads, current: current, index: index)
+		let t = threadAt(thread, slots: system.threads, current: current, index: index)
 		if not t.waits() then return "{t.stateText()}{calls}"
-		return "{t.stateText()}{dueText(self.dueAt(index), now: kernel.clock.elapsed)}{calls}"
+		return "{t.stateText()}{dueText(self.dueAt(index), now: system.clock.elapsed)}{calls}"
 	end 'threadText'
 
 	function callsText(index ThreadIndex) returns String
 		var text = ""
-		let places = threadAt(thread, slots: threads, current: current, index: index).frames.innermost(framesNamed)
+		let places = threadAt(thread, slots: system.threads, current: current, index: index).frames.innermost(framesNamed)
 		for place in places 'frames'
 			let name = program.symbolOf(layouts.at(place).code)
 			text = ": in {name}" if text == "" else "{text} < {name}"

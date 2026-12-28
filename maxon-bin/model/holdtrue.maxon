@@ -198,7 +198,7 @@ type Stand
 	var walk as TrueWalk
 
 	static function of(m Machine, index ThreadIndex) returns Stand
-		let t = threadAt(m.thread, slots: m.threads, current: m.current, index: index)
+		let t = threadAt(m.thread, slots: m.system.threads, current: m.current, index: index)
 		let green = t.frames.note.clone().unwrap().green if t.frames.note.isSome() else 0
 		let walk = walkOf(m, t: t, pc: standingPc(m, index: index))
 		return match t.going 'going'
@@ -288,8 +288,8 @@ function greenFault(mutates m Machine, seen SeenGreen) returns Option with Strin
 	let runner = m.runnerOf(seen.record, number: seen.id)
 	if runner.isSome() != seen.runner.isSome() or (runner.isSome() and not seen.runner.holds(runner.clone().unwrap())) then return Option.some("that {runnerText(seen.runner)} runs it, where {runnerText(runner)} does")
 	if runner.isSome() then return Option.none
-	let parked = m.parked.on(seen.record, number: seen.id)
-	if parked.isSome() then return walkFault(m, seen: seen.frames, walk: TrueWalk.of(m, chain: m.parked.chainAt(parked.unwrap()), standing: Option.none))
+	let parked = m.process.parked.on(seen.record, number: seen.id)
+	if parked.isSome() then return walkFault(m, seen: seen.frames, walk: TrueWalk.of(m, chain: m.process.parked.chainAt(parked.unwrap()), standing: Option.none))
 	let fault = walkFault(m, seen: seen.frames, walk: TrueWalk.none())
 	if not fault.isSome() or walkFault(m, seen: seen.frames, walk: unbegunWalk(m, green: seen.record)).isSome() then return fault
 	m.holding.tally.met(HoldMoment.greenBegins)
@@ -315,9 +315,9 @@ end 'runnerText'
 // processFault is the first thing wrong with what a reader says of the process, of whose stand, none where all of it is right.
 function processFault(mutates m Machine, seen SeenProcess) returns Option with String
 	var live = 0 as Count
-	for at in 0 upto m.threads.count() 'threads'
+	for at in 0 upto m.system.threads.count() 'threads'
 		let index = placeOf(at)
-		if not threadAt(m.thread, slots: m.threads, current: m.current, index: index).live() then continue 'threads'
+		if not threadAt(m.thread, slots: m.system.threads, current: m.current, index: index).live() then continue 'threads'
 		live = table.successor(live)
 		let stand = Stand.of(m, index: index)
 		var said = false
@@ -390,8 +390,8 @@ extension Machine
 
 	// runnerOf is the id of the thread whose frames are on the stack that a note names by green and number, none where no thread's are.
 	function runnerOf(green Count, number Count) returns Option with Count
-		for at in 0 upto threads.count() 'threads'
-			let t = threadAt(thread, slots: threads, current: current, index: placeOf(at))
+		for at in 0 upto system.threads.count() 'threads'
+			let t = threadAt(thread, slots: system.threads, current: current, index: placeOf(at))
 			if t.live() and t.frames.isOn(green, number: number) then return Option.some(t.tid)
 		end 'threads'
 		return Option.none

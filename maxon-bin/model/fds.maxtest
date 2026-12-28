@@ -113,7 +113,7 @@ end 'expectGone'
 // expectTicks holds a timerfd to have count expirations to read once the model time has moved on by after nanoseconds, and
 // none to read where count is 0.
 function expectTicks(mutates m Machine, fd Count, after Count, count Count) throws TestFailure
-	m.kernel.clock.advance(after)
+	m.system.clock.advance(after)
 	if count == 0 'none'
 		try expectEmpty(m, fd: fd)
 		return
@@ -177,14 +177,18 @@ function expectArmed(mutates m Machine, fd Count, flags Count, interval Count, f
 	try Expect.equal(armTimer(m, fd: fd, flags: flags, interval: interval, first: first, old: 0), expected: 0)
 end 'expectArmed'
 
-// blockedIn is a thread, besides the running one, that waits in a call made as the thread's registers say.
+// blockedIn is a thread, besides the running one, that waits in a call made as the thread's registers say, with the references that its
+// wait holds (Machine.block).
 function blockedIn(mutates m Machine, number Count, args Words) returns ModelThread
-	var waiter = ModelThread.make(modelProcessId + 1, pc: 0, running: Running.irRunning)
+	var waiter = ModelThread.make(firstProcessId + 1, pc: 0, running: Running.irRunning)
 	waiter.regs.setWord(syscallNumber(), value: number)
 	for (at, word) in args.enumerated() 'args'
 		waiter.regs.setWord(syscallArg(at as Count), value: word)
 	end 'args'
 	let wait = waitOf(m.outcomeAs(waiter, number: number, args: args))
+	for held in wait.on.files() 'files'
+		m.system.files.refer(held.file)
+	end 'files'
 	waiter.state = ThreadState.blocked(wait)
 	return waiter
 end 'blockedIn'
@@ -203,9 +207,9 @@ end 'slotsWith'
 
 // moveWaiters lets the waiting thread of slots go on where what it waits for has come.
 function moveWaiters(mutates m Machine, mutates slots ThreadSlots)
-	let own = exchange(m.threads, value: exchange(slots, value: ThreadSlots.create(0)))
+	let own = exchange(m.system.threads, value: exchange(slots, value: ThreadSlots.create(0)))
 	m.waitersMoved()
-	slots = exchange(m.threads, value: own)
+	slots = exchange(m.system.threads, value: own)
 end 'moveWaiters'
 
 // expectGoneOn holds the waiter of slots to have gone on with an answer.
@@ -371,7 +375,7 @@ test 'a wait with nothing to report returns at once for a timeout of 0, and wait
 	var m = newRig()
 	let queue = newQueue(m)
 	try expectEvents(m, queue: queue, count: 0)
-	m.kernel.clock.advance(250)
+	m.system.clock.advance(250)
 	let timed = waitOf(m.outcomeOfCall(linuxSysEpollWait, args: [queue, reportBuffer, 8, 5] as Words))
 	Expect.equal(timed.on.text(), expected: "the event queue {queue}")
 	Expect.equal(timed.deadline.clone().unwrap(), expected: 250 + 5 * nanosPerMilli)
@@ -380,9 +384,9 @@ test 'a wait with nothing to report returns at once for a timeout of 0, and wait
 	Expect.isFalse(endless.deadline.isSome())
 	try expectErrno(m, number: linuxSysEpollWait, args: [queue, reportBuffer, 0, 0] as Words, errno: linuxEinval)
 	var waiter = blockedInWait(m, queue: queue, timeout: 5)
-	waiter.timeUp(250 + 5 * nanosPerMilli - 1)
+	_ = waiter.timeUp(250 + 5 * nanosPerMilli - 1)
 	Expect.isFalse(waiter.runnable())
-	waiter.timeUp(250 + 5 * nanosPerMilli)
+	_ = waiter.timeUp(250 + 5 * nanosPerMilli)
 	Expect.isTrue(waiter.runnable())
 	Expect.equal(waiter.regs.word(syscallResult()), expected: 0)
 end 'a wait with nothing to report returns at once for a timeout of 0, and waits to a deadline in milliseconds for a positive one'
@@ -443,7 +447,7 @@ end 'a timerfd with a period expires again at each of its multiples'
 test 'an arm takes back the expirations nobody read, and gives back what the timer had left'
 	var m = newRig()
 	let fd = armedTimerfd(m, interval: 0, first: 1000)
-	m.kernel.clock.advance(1500)
+	m.system.clock.advance(1500)
 	try expectArmed(m, fd: fd, flags: 0, interval: 0, first: 5000)
 	try expectTicks(m, fd: fd, after: 1000, count: 0)
 	Expect.equal(armTimer(m, fd: fd, flags: 0, interval: 700, first: 9000, old: oldBuffer), expected: 0)
@@ -475,30 +479,30 @@ end 'timerWaiter'
 
 // dueOf is the earliest model time at which a wait of slots ends by itself, which the test holds there to be.
 function dueOf(m Machine, slots ThreadSlots) returns Count
-	return earliestDeadline(m.thread, slots: slots, current: mainThread, files: m.kernel.files).clone().unwrap()
+	return earliestDeadline(m.thread, slots: slots, current: mainThread, files: m.system.files).clone().unwrap()
 end 'dueOf'
 
 test 'an event queue reports an edge-triggered timer once at its expiry, and a thread waiting on it goes on then'
 	var m = newRig()
 	var slots = try timerWaiter(m, events: linuxEpollIn or linuxEpollEt, first: 4000)
 	Expect.equal(dueOf(m, slots: slots), expected: 4000)
-	m.kernel.clock.advance(3999)
+	m.system.clock.advance(3999)
 	try expectWaiting(m, slots: slots)
-	m.kernel.clock.advance(1)
+	m.system.clock.advance(1)
 	try expectGone(m, slots: slots, answer: 1)
 	Expect.equal(reportedData(m, at: 0), expected: 3)
 	try expectNone(m, queue: standardStreams)
-	Expect.isFalse(earliestDeadline(m.thread, slots: slots, current: mainThread, files: m.kernel.files).isSome())
+	Expect.isFalse(earliestDeadline(m.thread, slots: slots, current: mainThread, files: m.system.files).isSome())
 end 'an event queue reports an edge-triggered timer once at its expiry, and a thread waiting on it goes on then'
 
 test 'the deadline of a wait and the expiry of a timer that another wait watches are one set, of which the earliest comes first'
 	var m = newRig()
 	var slots = try timerWaiter(m, events: linuxEpollIn, first: 8000)
 	slots.push(waiting(9, deadline: Deadline.some(6000)))
-	m.kernel.clock.advance(6000)
+	m.system.clock.advance(6000)
 	Expect.equal(dueOf(m, slots: slots), expected: 6000)
 	moveWaiters(m, slots: slots)
-	slots.get(2).timeUp(6000)
+	_ = slots.get(2).timeUp(6000)
 	Expect.isTrue(table.itemAt(slots, at: 2).runnable())
 	Expect.isFalse(table.itemAt(slots, at: 1).runnable())
 	Expect.equal(dueOf(m, slots: slots), expected: 8000)
@@ -513,7 +517,7 @@ test 'the status flags and the close-on-exec flag of an fd are read and set by f
 	try expectDone(m, number: linuxSysFcntl, args: [fd, linuxFcntlGetDescriptorFlags, 0] as Words, expected: linuxFdCloseOnExec)
 	try expectDone(m, number: linuxSysFcntl, args: [fd, linuxFcntlSetFlags, 0] as Words, expected: 0)
 	try expectDone(m, number: linuxSysFcntl, args: [fd, linuxFcntlGetFlags, 0] as Words, expected: linuxOpenReadWrite)
-	Expect.isTrue(waitOf(m.outcomeOfCall(linuxSysRead, args: [fd, valueBuffer, 8] as Words)).on.onFd(), message: "a read that is no longer nonblocking waits")
+	Expect.isTrue(waitOf(m.outcomeOfCall(linuxSysRead, args: [fd, valueBuffer, 8] as Words)).on.isRemade(), message: "a read that is no longer nonblocking waits")
 end 'the status flags and the close-on-exec flag of an fd are read and set by fcntl'
 
 test 'a call or a flag the model has no meaning for is a gap, and an invalid flag fails with EINVAL'
@@ -560,3 +564,93 @@ test 'a wait a signal breaks off restarts by the errno Linux gives its call'
 	Expect.isTrue(waitBegun(m, number: linuxSysNanosleep, args: [specBuffer, 0] as Words).restart == RestartRule.restartBlock, message: "a sleep is not ERESTART_RESTARTBLOCK")
 	Expect.isTrue(waitBegun(m, number: linuxSysEpollWait, args: [queue, reportBuffer, 8, noTimeout] as Words).restart == RestartRule.never, message: "an event queue's wait is not EINTR")
 end 'a wait a signal breaks off restarts by the errno Linux gives its call'
+
+test 'a waiting read whose number another thread closes and opens again keeps its file'
+	var m = newRig()
+	let fd = newEventfd(m, flags: 0)
+	var slots = slotsWith(blockedIn(m, number: linuxSysRead, args: [fd, reportBuffer, 8] as Words))
+	try expectDone(m, number: linuxSysClose, args: [fd] as Words, expected: 0)
+	try expectWaiting(m, slots: slots)
+	Expect.equal(newEventfd(m, flags: 0), expected: fd)
+	try bump(m, fd: fd, by: 4)
+	try expectWaiting(m, slots: slots)
+	try expectDrained(m, fd: fd, count: 4)
+end 'a waiting read whose number another thread closes and opens again keeps its file'
+
+// secondDescriptor is a second fd of the open file of an fd, as a dup makes one.
+function secondDescriptor(mutates m Machine, fd Count) returns Count
+	let file = m.process.fds.at(fd).unwrap().file
+	let second = m.process.fds.lowestFree(fileLimitSoft).unwrap()
+	m.system.files.refer(file)
+	m.process.fds.put(second, descriptor: Descriptor.make(file, closeOnExec: false))
+	return second
+end 'secondDescriptor'
+
+test 'two fds of one open file share its status flags and its counter, and each has a close-on-exec flag of its own'
+	var m = newRig()
+	let first = newEventfd(m, flags: linuxOpenCloseOnExec)
+	let second = secondDescriptor(m, fd: first)
+	try expectDone(m, number: linuxSysFcntl, args: [first, linuxFcntlSetFlags, linuxOpenNonblock] as Words, expected: 0)
+	try expectDone(m, number: linuxSysFcntl, args: [second, linuxFcntlGetFlags, 0] as Words, expected: linuxOpenReadWrite or linuxOpenNonblock)
+	try expectDone(m, number: linuxSysFcntl, args: [first, linuxFcntlGetDescriptorFlags, 0] as Words, expected: linuxFdCloseOnExec)
+	try expectDone(m, number: linuxSysFcntl, args: [second, linuxFcntlGetDescriptorFlags, 0] as Words, expected: 0)
+	try bump(m, fd: first, by: 3)
+	try expectDrained(m, fd: second, count: 3)
+end 'two fds of one open file share its status flags and its counter, and each has a close-on-exec flag of its own'
+
+test 'an open file is closed with the last of its fds, and an event queue watches it until then'
+	var m = newRig()
+	let queue = newQueue(m)
+	let first = watchedEventfd(m, queue: queue, events: linuxEpollIn, data: 21)
+	let second = secondDescriptor(m, fd: first)
+	let file = m.process.fds.at(first).unwrap().file
+	try expectDone(m, number: linuxSysClose, args: [first] as Words, expected: 0)
+	Expect.equal(m.system.files.file(file).references, expected: 1)
+	try expectWake(m, queue: queue, fd: second, data: 21)
+	try expectDone(m, number: linuxSysClose, args: [second] as Words, expected: 0)
+	Expect.equal(m.system.files.file(file).references, expected: 0)
+	try expectNone(m, queue: queue)
+end 'an open file is closed with the last of its fds, and an event queue watches it until then'
+
+test 'a waiting read whose number is closed goes on by a write through another fd of its file, which its end closes'
+	var m = newRig()
+	let fd = newEventfd(m, flags: 0)
+	let second = secondDescriptor(m, fd: fd)
+	let file = m.process.fds.at(fd).unwrap().file
+	var slots = slotsWith(blockedIn(m, number: linuxSysRead, args: [fd, reportBuffer, 8] as Words))
+	try expectDone(m, number: linuxSysClose, args: [fd] as Words, expected: 0)
+	try bump(m, fd: second, by: 6)
+	try expectDone(m, number: linuxSysClose, args: [second] as Words, expected: 0)
+	Expect.equal(m.system.files.file(file).references, expected: 1, message: "the wait holds its file")
+	try expectGone(m, slots: slots, answer: 8)
+	Expect.equal(storedWord(m, address: reportBuffer), expected: 6)
+	Expect.equal(m.system.files.file(file).references, expected: 0, message: "the end of the wait lets go of its file")
+end 'a waiting read whose number is closed goes on by a write through another fd of its file, which its end closes'
+
+test 'a waiting call of another process finds its fds and its memory in its own process, and the running one is back after it'
+	var m = newRig()
+	let fd = newEventfd(m, flags: 0)
+	let file = m.process.fds.at(fd).unwrap().file
+	let other = 1 as ProcessIndex
+	let otherMemory = 1 as MemoryIndex
+	var memory = Memory.new()
+	memory.map(scratch, length: linuxPageBytes, protection: linuxProtReadWrite)
+	m.system.memories.push(MemorySlot.some(memory))
+	var process = Process.make(firstProcessId + 1, main: 1, memory: otherMemory, fds: FdTable.ofStreams())
+	process.fds.put(fd + 1, descriptor: Descriptor.make(file, closeOnExec: false))
+	m.system.files.refer(file)
+	m.system.processes.push(ProcessSlot.some(process))
+	m.entersProcess(other)
+	var waiter = blockedIn(m, number: linuxSysRead, args: [fd + 1, reportBuffer, 8] as Words)
+	m.entersProcess(firstProcess)
+	waiter.process = other
+	var slots = slotsWith(waiter)
+	try expectWaiting(m, slots: slots)
+	try bump(m, fd: fd, by: 9)
+	try expectGone(m, slots: slots, answer: 8)
+	Expect.equal(m.process.id, expected: firstProcessId)
+	Expect.equal(storedWord(m, address: reportBuffer), expected: 0, message: "the read wrote the running process's memory")
+	m.entersProcess(other)
+	Expect.equal(m.process.id, expected: firstProcessId + 1)
+	Expect.equal(storedWord(m, address: reportBuffer), expected: 9)
+end 'a waiting call of another process finds its fds and its memory in its own process, and the running one is back after it'

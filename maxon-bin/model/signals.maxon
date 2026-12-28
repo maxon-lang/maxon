@@ -110,11 +110,11 @@ function stackDisarms(words Words) returns bool
 	return (stackFlagsOf(words) and linuxSsAutodisarm) != 0
 end 'stackDisarms'
 
-// SignalCause is what a signal's siginfo says of where it came from: kill or tgkill of the process (si_pid the model's process),
-// by its si_code; the kernel of its own accord (SI_KERNEL, no si_pid); a timer of timer_create, by its id and the expiries that
+// SignalCause is what a signal's siginfo says of where it came from: kill or tgkill, by its si_code and the id of the process
+// that sent it (si_pid); the kernel of its own accord (SI_KERNEL, no si_pid); a timer of timer_create, by its id and the expiries that
 // went by beside this one; or a fault of the thread's own, by its si_code and the address it was at.
 union SignalCause
-	sent(code Count)
+	sent(code Count, by Count)
 	fromKernel
 	timer(id Count, overrun Count)
 	fault(code Count, address Count)
@@ -214,29 +214,17 @@ function nextSignal(set Count) returns Option with Count
 	panic("model: a set of signals with a bit past the last signal")
 end 'nextSignal'
 
-// processTarget is the thread that a signal sent to the process goes to: the main thread where it does not block the signal,
-// else the first by place, the lowest thread id, that does not; none where every thread that has not ended blocks it.
-function processTarget(running ModelThread, slots ThreadSlots, current ThreadIndex, signal Count) returns Option with ThreadIndex
+// processTarget is the thread that a signal sent to the running thread's process goes to: its main thread, at main, where it does not
+// block the signal, else the first by place, the lowest thread id, that does not; none where every thread that has not ended blocks it.
+function processTarget(running ModelThread, slots ThreadSlots, current ThreadIndex, main ThreadIndex, signal Count) returns Option with ThreadIndex
 	let bit = pendingBit(signal)
-	let main = threadAt(running, slots: slots, current: current, index: mainThread)
-	if main.live() and (main.sigmask and bit) == 0 then return Option.some(mainThread)
-	for at in 0 upto slots.count() 'threads'
-		let index = placeOf(at)
-		let t = threadAt(running, slots: slots, current: current, index: index)
-		if t.live() and (t.sigmask and bit) == 0 then return Option.some(index)
+	let first = threadAt(running, slots: slots, current: current, index: main)
+	if first.live() and (first.sigmask and bit) == 0 then return Option.some(main)
+	for index in liveInProcess(running, slots: slots, current: current) 'threads'
+		if (threadAt(running, slots: slots, current: current, index: index).sigmask and bit) == 0 then return Option.some(index)
 	end 'threads'
 	return Option.none
 end 'processTarget'
-
-extension Kernel
-	function action(signal Count) returns SignalAction
-		return table.itemAt(actions, at: signal).clone()
-	end 'action'
-
-	function setAction(mutates self, signal Count, consumes action SignalAction)
-		table.setItemAt(actions, at: signal, value: action)
-	end 'setAction'
-end 'Kernel'
 
 extension Machine
 	// rtSigactionCall is rt_sigaction(signal, new, old, size). The new action is read before the old one is written
@@ -252,13 +240,13 @@ extension Machine
 		if not found.isSome() then return failure(linuxEinval)
 		if given != 0 and not found.unwrap().catchable() then return failure(linuxEinval)
 		if signal >= signalSlots then return failure(linuxEinval)
-		let was = table.itemAt(kernel.actions, at: signal).words()
+		let was = table.itemAt(process.actions, at: signal).words()
 		if given != 0 'set'
 			var action = SignalAction.ofWords(asked)
 			action.flags = action.flags and linuxUapiSaFlags
 			action.mask = blockable(action.mask)
-			kernel.setAction(signal, action: action)
-			memory.races.sets(Point.of(PointKind.action, id: signal))
+			process.setAction(signal, action: action)
+			memory.races.sets(Point.ofProcess(PointKind.action, process: processAt, signal: signal))
 		end 'set'
 		if old != 0 then try memory.storeWords(old, words: was) otherwise return failure(linuxEfault)
 		return SyscallOutcome.returned(0)

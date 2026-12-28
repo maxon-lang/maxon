@@ -19,7 +19,7 @@ end 'slotsOf'
 
 // blockedStepOf is what a run does where the running thread and those of the slots wait, whose fds hold no timer.
 function blockedStepOf(running ModelThread, slots ThreadSlots) returns BlockedStep
-	return blockedStep(running, slots: slots, current: mainThread, shared: 0, earliest: earliestDeadline(running, slots: slots, current: mainThread, files: FdTable.new()))
+	return blockedStep(running, slots: slots, current: mainThread, shared: [0] as Words, earliest: earliestDeadline(running, slots: slots, current: mainThread, files: OpenFiles.new()))
 end 'blockedStepOf'
 
 test 'round robin gives the processor to the next thread that can run, after the running one'
@@ -60,14 +60,14 @@ test 'with every thread waiting, the clock moves to the earliest deadline, which
 		deliver(waiter) then panic("a signal is delivered to thread {waiter}")
 	end 'step'
 	var t = waiting(2, deadline: Deadline.some(300))
-	t.timeUp(299)
+	_ = t.timeUp(299)
 	Expect.isFalse(t.runnable())
-	t.timeUp(300)
+	_ = t.timeUp(300)
 	Expect.isTrue(t.runnable())
 	Expect.isTrue(t.resume == Resume.answered)
 	Expect.equal(t.regs.word(syscallResult()), expected: errnoWord(linuxEtimedout))
 	var later = waiting(1, deadline: Deadline.some(500))
-	later.timeUp(300)
+	_ = later.timeUp(300)
 	Expect.isFalse(later.runnable(), message: "a wait with a later deadline goes on")
 end 'with every thread waiting, the clock moves to the earliest deadline, which ends its wait with ETIMEDOUT'
 
@@ -118,7 +118,7 @@ end 'a futex wake wakes the waiters of the word in the order they began to wait'
 
 test 'exit ends the calling thread alone while another lives, and the process with the code of the last'
 	var m = kernelRig(ByteArray.create(0), seed: 0)
-	m.threads = slotsOf([waiting(2, deadline: Deadline.none)] as ThreadSlots)
+	m.system.threads = slotsOf([waiting(2, deadline: Deadline.none)] as ThreadSlots)
 	match m.exitCall([0x105] as Words) 'other'
 		threadEnded then Expect.isTrue(true)
 		returned or
@@ -130,7 +130,7 @@ test 'exit ends the calling thread alone while another lives, and the process wi
 	end 'other'
 	var ended = runner(2)
 	ended.state = ThreadState.exited
-	m.threads = slotsOf([ended] as ThreadSlots)
+	m.system.threads = slotsOf([ended] as ThreadSlots)
 	match m.exitCall([0x105] as Words) 'last'
 		exited(code) then Expect.equal(code, expected: 5)
 		returned or
@@ -146,13 +146,13 @@ test 'tgkill sends a signal to the thread it names, the caller among them, and r
 	var ended = runner(4)
 	ended.state = ThreadState.exited
 	let slots = slotsOf([waiting(2, deadline: Deadline.none), ended] as ThreadSlots)
-	let caller = runner(modelProcessId)
-	Expect.equal(sentText(signalSent(caller, slots: slots, current: mainThread, args: [modelProcessId, 2, 23] as Words)), expected: "to 23 at 1")
-	Expect.equal(sentText(signalSent(caller, slots: slots, current: mainThread, args: [modelProcessId, modelProcessId, 6] as Words)), expected: "to 6 at 0")
-	Expect.equal(sentText(signalSent(caller, slots: slots, current: mainThread, args: [modelProcessId, 2, noSignal] as Words)), expected: "probed")
-	Expect.equal(sentText(signalSent(caller, slots: slots, current: mainThread, args: [modelProcessId, 4, 23] as Words)), expected: "refused {linuxEsrch}")
-	Expect.equal(sentText(signalSent(caller, slots: slots, current: mainThread, args: [modelProcessId + 1, 2, 23] as Words)), expected: "refused {linuxEsrch}")
-	Expect.equal(sentText(signalSent(caller, slots: slots, current: mainThread, args: [modelProcessId, 2, 999] as Words)), expected: "refused {linuxEinval}")
+	let caller = runner(firstProcessId)
+	Expect.equal(sentText(signalSent(caller, slots: slots, current: mainThread, process: firstProcessId, args: [firstProcessId, 2, 23] as Words)), expected: "to 23 at 1")
+	Expect.equal(sentText(signalSent(caller, slots: slots, current: mainThread, process: firstProcessId, args: [firstProcessId, firstProcessId, 6] as Words)), expected: "to 6 at 0")
+	Expect.equal(sentText(signalSent(caller, slots: slots, current: mainThread, process: firstProcessId, args: [firstProcessId, 2, noSignal] as Words)), expected: "probed")
+	Expect.equal(sentText(signalSent(caller, slots: slots, current: mainThread, process: firstProcessId, args: [firstProcessId, 4, 23] as Words)), expected: "refused {linuxEsrch}")
+	Expect.equal(sentText(signalSent(caller, slots: slots, current: mainThread, process: firstProcessId, args: [firstProcessId + 1, 2, 23] as Words)), expected: "refused {linuxEsrch}")
+	Expect.equal(sentText(signalSent(caller, slots: slots, current: mainThread, process: firstProcessId, args: [firstProcessId, 2, 999] as Words)), expected: "refused {linuxEinval}")
 end 'tgkill sends a signal to the thread it names, the caller among them, and refuses a thread that ended'
 
 function sentText(consumes sent SignalSent) returns String

@@ -1,0 +1,317 @@
+// The open files of the system and the objects behind them. An open file is Linux's struct file: what a descriptor names, which
+// several descriptors, of one process or of more, and a call that waits may share. Its object is what its reads and writes reach, as
+// an inode or a file's private data is, which several open files may share: a pipe is one object, and each of its ends an open file of
+// it, told apart by its access mode. A kind of object is a type in a file of its own that implements FileObject.
+
+// OpenFileIndex and ObjectIndex are the places of an open file and of an object in their tables. Neither is ever given again, since
+// the race oracle names what an object hands over by its place.
+typealias OpenFileIndex = int(0 to 4294967295)
+
+typealias ObjectIndex = int(0 to 4294967295)
+
+typealias ObjectIndexes = Array with ObjectIndex
+
+function objectPlace(at Count) returns ObjectIndex
+	return try at as ObjectIndex otherwise panic("model: more objects than a run makes")
+end 'objectPlace'
+
+// settableFlags are the status flags that F_SETFL changes, those the model has a meaning for.
+let settableFlags = linuxOpenNonblock
+
+// Direction is which way a call moves bytes: out of an open file or into it.
+enum Direction
+	reads
+	writes
+
+	// wanted is what a call that waits waits for the open file to be.
+	function wanted() returns String
+		return match self 'direction'
+			reads gives "readable"
+			writes gives "writable"
+		end 'direction'
+	end 'wanted'
+end 'Direction'
+
+// OpenFile is an open file: its object, its access mode, its status flags, and how many descriptors and calls that wait refer to it.
+type OpenFile
+	var object as ObjectIndex
+	var access as Count
+	var flags as Count
+	var references as Count
+
+	static function make(object ObjectIndex, access Count, flags Count) returns OpenFile
+		return OpenFile{object: object, access: access, flags: flags and settableFlags, references: 1}
+	end 'make'
+
+	function allows(direction Direction) returns bool
+		return match direction 'direction'
+			reads gives access != linuxAccessWriteOnly
+			writes gives access != linuxAccessReadOnly
+		end 'direction'
+	end 'allows'
+
+	// waits is whether a call that finds nothing to do waits, and does not fail with EAGAIN.
+	function waits() returns bool
+		return (flags and linuxOpenNonblock) == 0
+	end 'waits'
+
+	// status is what F_GETFL gives.
+	function status() returns Count
+		return access or flags
+	end 'status'
+end 'OpenFile'
+
+typealias OpenFileList = Array with OpenFile
+
+// FileStatus is what fstat gives of an object: the device and the inode that name it, and its mode.
+type FileStatus
+	var device as Count
+	var inode as Count
+	var mode as Count
+
+	static function make(device Count, inode Count, mode Count) returns FileStatus
+		return FileStatus{device: device, inode: inode, mode: mode}
+	end 'make'
+end 'FileStatus'
+
+// Transfer is what a read or a write of an object came to: its answer, with the events that it made (EPOLLIN, EPOLLOUT); the answer of
+// a call that changed nothing; or nothing to read or no room to write, for which the call waits or fails with EAGAIN by the open file.
+union Transfer
+	done(value Count, events Count)
+	refused(outcome SyscallOutcome)
+	nothing
+
+	function isDone() returns bool
+		return match self 'transfer'
+			done gives true
+			refused or
+			nothing gives false
+		end 'transfer'
+	end 'isDone'
+
+	function events() returns Count
+		return match self 'transfer'
+			done(_, events) gives events
+			refused or
+			nothing gives 0
+		end 'transfer'
+	end 'events'
+end 'Transfer'
+
+// FileObject is what a kind of object does. A function that gives events, what has happened to the object, tells no one of them:
+// OpenFiles has every event queue that watches the object take them (woke).
+interface FileObject
+	// read and write are those of an open file of the object, which its access mode allows.
+	function read(mutates self, mutates file OpenFile, mutates memory Memory, args Words) returns Transfer
+	function write(mutates self, mutates file OpenFile, mutates memory Memory, args Words) returns Transfer
+	// ready is the events that an open file of the object is ready for now.
+	function ready(file OpenFile) returns Count
+	// watchPoint is what a report of the object, which stands at the place given, hands over to the thread that gets it, none for a
+	// kind that the model's event queues do not watch.
+	function watchPoint(at ObjectIndex) returns Option with Point
+	// expiry is the model time at which the clock alone next makes the object ready, none where it does not.
+	function expiry(files OpenFiles) returns Deadline
+	// clockReached is what the clock, which has reached the model time now, does to the object, and the events that it made.
+	function clockReached(mutates self, now Count) returns Count
+	// status is what fstat gives, none for a kind it is a gap of.
+	function status() returns Option with FileStatus
+	// closed is the last close of an open file of the object, and the events that it makes for those who watch its others.
+	function closed(mutates self, file OpenFile) returns Count
+	// heldBytes is what the object has taken of the host since it was made.
+	function heldBytes() returns Count
+end 'FileObject'
+
+// AbsentObject stands in the place of an object that is out of it (OpenFiles.taken), which nothing reaches there.
+type AbsentObject implements FileObject
+	static function new() returns AbsentObject
+		return AbsentObject{}
+	end 'new'
+
+	function read(mutates self, mutates file OpenFile, mutates memory Memory, args Words) returns Transfer
+		panic("model: a read of an object that is out of its place")
+	end 'read'
+
+	function write(mutates self, mutates file OpenFile, mutates memory Memory, args Words) returns Transfer
+		panic("model: a write of an object that is out of its place")
+	end 'write'
+
+	function ready(file OpenFile) returns Count
+		panic("model: what an object that is out of its place is ready for")
+	end 'ready'
+
+	function watchPoint(at ObjectIndex) returns Option with Point
+		panic("model: the point of an object that is out of its place")
+	end 'watchPoint'
+
+	function expiry(files OpenFiles) returns Deadline
+		panic("model: the expiry of an object that is out of its place")
+	end 'expiry'
+
+	function clockReached(mutates self, now Count) returns Count
+		panic("model: the clock moves an object that is out of its place")
+	end 'clockReached'
+
+	function status() returns Option with FileStatus
+		panic("model: the status of an object that is out of its place")
+	end 'status'
+
+	function closed(mutates self, file OpenFile) returns Count
+		panic("model: a close of an object that is out of its place")
+	end 'closed'
+
+	function heldBytes() returns Count
+		panic("model: the size of an object that is out of its place")
+	end 'heldBytes'
+end 'AbsentObject'
+
+// PlacedObject is an object in its place, with the event queues, by their places, that were asked to watch an open file of it.
+type PlacedObject
+	var object as FileObject
+	var watchers as ObjectIndexes
+
+	static function make(consumes object FileObject) returns PlacedObject
+		return PlacedObject{object: object, watchers: ObjectIndexes.create(0)}
+	end 'make'
+end 'PlacedObject'
+
+typealias PlacedObjects = Array with PlacedObject
+
+// OpenFiles is every open file and object of the run, what the objects hold of the host (FileObject.heldBytes), and a model time
+// that no expiry of an object comes before (nextExpiry), none where no object has one.
+type OpenFiles
+	var files as OpenFileList
+	var objects as PlacedObjects
+	var held as Count
+	var nextExpiry as Deadline
+
+	static function new() returns OpenFiles
+		return OpenFiles{files: OpenFileList.create(0), objects: PlacedObjects.create(0), held: 0, nextExpiry: Deadline.none}
+	end 'new'
+
+	function made(mutates self, consumes object FileObject) returns ObjectIndex
+		let at = objectPlace(objects.count())
+		held = heldSum(held, b: object.heldBytes())
+		objects.push(PlacedObject.make(object))
+		return at
+	end 'made'
+
+	// open is a new open file of an object, which its caller holds the one reference to.
+	function open(mutates self, object ObjectIndex, access Count, flags Count) returns OpenFileIndex
+		let at = try files.count() as OpenFileIndex otherwise panic("model: more open files than a run makes")
+		files.push(OpenFile.make(object, access: access, flags: flags))
+		return at
+	end 'open'
+
+	function file(at OpenFileIndex) returns borrowed OpenFile
+		return table.itemAt(files, at: at as Count)
+	end 'file'
+
+	function objectOf(at OpenFileIndex) returns ObjectIndex
+		return self.file(at).object
+	end 'objectOf'
+
+	function object(at ObjectIndex) returns borrowed FileObject
+		return table.itemAt(objects, at: at as Count).object
+	end 'object'
+
+	function setFlags(mutates self, at OpenFileIndex, flags Count)
+		let slot = at as ElementIndex
+		if slot >= files.count() then panic("model: the open file {at}, which the run has not made")
+		files.get(slot).flags = flags and settableFlags
+	end 'setFlags'
+
+	// refer counts one more reference to an open file.
+	function refer(mutates self, at OpenFileIndex)
+		let slot = at as ElementIndex
+		if slot >= files.count() then panic("model: the open file {at}, which the run has not made")
+		if files.get(slot).references == 0 then panic("model: a reference to the open file {at}, which is closed")
+		files.get(slot).references = table.successor(files.get(slot).references)
+	end 'refer'
+
+	// letGo takes a reference to an open file back, and is whether it was the last, which closes the file. Linux's __fput gives the order
+	// of what the close does: the event queues let go of the file (eventpoll_release) before the object's own release runs, so that nothing
+	// the release makes is reported of the file that is gone; and what the release says of the object then goes to the queues that watch
+	// its other open files.
+	function letGo(mutates self, at OpenFileIndex) returns bool
+		let slot = at as ElementIndex
+		if slot >= files.count() then panic("model: the open file {at}, which the run has not made")
+		let left = table.predecessor(files.get(slot).references)
+		files.get(slot).references = left
+		if left > 0 then return false
+		self.unwatched(at)
+		let object = self.objectOf(at)
+		let place = object as ElementIndex
+		if place >= objects.count() then panic("model: the object {object}, which the run has not made")
+		let before = self.object(object).heldBytes()
+		let events = objects.get(place).object.closed(table.itemAt(files, at: at as Count))
+		self.changed(object, before: before, events: events)
+		return true
+	end 'letGo'
+
+	// transfer is a read or a write of an open file, which refuses one that its access mode does not allow, as Linux does before its
+	// object's own.
+	function transfer(mutates self, direction Direction, at OpenFileIndex, mutates memory Memory, args Words) returns Transfer
+		if not self.file(at).allows(direction) then return Transfer.refused(failure(linuxEbadf))
+		let object = self.objectOf(at)
+		let slot = at as ElementIndex
+		let place = object as ElementIndex
+		if slot >= files.count() or place >= objects.count() then panic("model: a transfer of an object that the run has not made")
+		let before = self.object(object).heldBytes()
+		let transfer = match direction 'direction'
+			reads gives objects.get(place).object.read(files.get(slot), memory: memory, args: args)
+			writes gives objects.get(place).object.write(files.get(slot), memory: memory, args: args)
+		end 'direction'
+		self.changed(object, before: before, events: transfer.events())
+		return transfer
+	end 'transfer'
+
+	// taken takes an object out of its place, for what only its kind does: the kind's own file recovers it by a cast, and gives it back
+	// (put) whatever it was. Nothing else may be asked of the object, nor the clock looked at (clockReached), until then.
+	function taken(mutates self, at ObjectIndex) returns FileObject
+		let place = at as ElementIndex
+		if place >= objects.count() then panic("model: the object {at}, which the run has not made")
+		held = ir.wrapSub(held, b: self.object(at).heldBytes())
+		return exchange(objects.get(place).object, value: AbsentObject.new())
+	end 'taken'
+
+	function put(mutates self, at ObjectIndex, consumes object FileObject)
+		let place = at as ElementIndex
+		if place >= objects.count() then panic("model: the object {at}, which the run has not made")
+		_ = exchange(objects.get(place).object, value: object)
+		self.changed(at, before: 0, events: 0)
+	end 'put'
+
+	// changed takes in what a change of an object, which held before bytes of the host until then, came to.
+	function changed(mutates self, at ObjectIndex, before Count, events Count)
+		held = heldSum(ir.wrapSub(held, b: before), b: self.object(at).heldBytes())
+		nextExpiry = earlier(nextExpiry.clone(), b: self.object(at).expiry(self))
+		if events != 0 then self.woke(at, events: events)
+	end 'changed'
+
+	// ready is the events that an open file is ready for now.
+	function ready(at OpenFileIndex) returns Count
+		return self.object(self.objectOf(at)).ready(self.file(at))
+	end 'ready'
+
+	// expiry is the model time at which the clock alone next makes an open file ready.
+	function expiry(at OpenFileIndex) returns Deadline
+		return self.object(self.objectOf(at)).expiry(self)
+	end 'expiry'
+
+	// clockReached has the objects take in that the clock has reached the model time now, in the order they were made in, and then the
+	// event queues what happened to them, in the same order, which is the one that a queue reports expiries of one instant in.
+	function clockReached(mutates self, now Count)
+		if not hasCome(nextExpiry, now: now) then return
+		var made = Words.create(0)
+		for at in 0 upto objects.count() 'objects'
+			made.push(objects.get(at).object.clockReached(now))
+		end 'objects'
+		nextExpiry = Deadline.none
+		for placed in objects 'next'
+			nextExpiry = earlier(nextExpiry.clone(), b: placed.object.expiry(self))
+		end 'next'
+		for (at, events) in made.enumerated() 'made'
+			if events != 0 then self.woke(objectPlace(at as Count), events: events)
+		end 'made'
+	end 'clockReached'
+end 'OpenFiles'

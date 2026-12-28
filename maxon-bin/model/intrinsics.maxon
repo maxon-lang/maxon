@@ -361,7 +361,7 @@ function stackWent(mutates m Machine, lowered opt.LoweredLists, distance Count)
 		m.found(interp.Oracle.runTwice, what: "a move to {stack.text()}, which a thread runs on at {live.unwrap():x}")
 		return
 	end 'twice'
-	let dropped = m.parked.discardWithin(stack.low, high: stack.high)
+	let dropped = m.process.parked.discardWithin(stack.low, high: stack.high)
 	m.framesDropped(dropped)
 	let move = StackMove.make(lowestInUse(frame), high: high, distance: distance)
 	m.framesGoWith(lowered, move: move)
@@ -592,16 +592,16 @@ function stackSwitch(mutates m Machine)
 	if m.halted() then return
 	let left = StackSpan.make(m.peekWord(ir.wrapAdd(from, b: switchStackLowOffset)), high: m.peekWord(ir.wrapAdd(from, b: switchStackBaseOffset)))
 	m.leftStack(left.low, high: left.high)
-	if m.parked.holds(sp) 'occupied'
+	if m.process.parked.holds(sp) 'occupied'
 		m.found(interp.Oracle.runTwice, what: "a switch leaves a stack at {sp:x}, where the frames of another are parked")
 		return
 	end 'occupied'
 	m.greenLeft()
-	m.parked.park(sp, chain: m.thread.takeChain())
+	m.process.parked.park(sp, chain: m.thread.takeChain())
 	let liveSps = m.liveStackPointers()
 	let greenStartAddress = m.linked.resolve(ir.rtSymbol(ir.Rt.rtGreenStart))
 	var starting = false
-	match consumes switchIn(m.parked, sp: toSp, firstWord: firstWord, greenStart: greenStartAddress, stack: stack, liveSps: liveSps) 'found'
+	match consumes switchIn(m.process.parked, sp: toSp, firstWord: firstWord, greenStart: greenStartAddress, stack: stack, liveSps: liveSps) 'found'
 		resumes(chain) then m.thread.giveChain(chain)
 		starts(dropped) then starting = m.startStack(dropped, sp: toSp, code: firstWord)
 		runsTwice(what) then runsTwice(m, left: sp, what: what)
@@ -648,7 +648,7 @@ end 'notedStack'
 // runsTwice ends the run for a switch to a stack that a thread runs on or ran off. The thread first takes back the frames that it
 // left parked at the stack pointer left, which the report names what it does by.
 function runsTwice(mutates m Machine, left Count, what String)
-	match consumes m.parked.take(left) 'left'
+	match consumes m.process.parked.take(left) 'left'
 		some(chain) then m.thread.giveChain(chain)
 		none then panic("model: a switch that parked no frames")
 	end 'left'
