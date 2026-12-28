@@ -1,0 +1,93 @@
+// A dial's deadline meets the end of its connect, and an accept's the connection that comes: each ends as one of the two, and no connection
+// is lost. In every other round the dial has a deadline of a millisecond, and connects or times out; in the others it has none, and
+// connects. The accepts have such a deadline always, and are made again until the connection has come or the dial has timed out. What a dial
+// that connected sends is read whole at the other end. Each round uses the event entries of the one before.
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// model-harness: processors 1 2 4, steps 394214
+//> 6 rounds: each dial connected and was accepted, or timed out
+// with: runtime/members
+
+let testRounds = 6 as Count
+
+let testDeadlineMs = 1 as Count
+
+// The words that a green thread of the test is given.
+let testAddressArgument = 0 as Count
+
+let testPortArgument = 1 as Count
+
+let testDeadlineArgument = 2 as Count
+
+function main() returns ExitCode
+	let address = loopbackAddress()
+	for round in 0 upto testRounds 'rounds'
+		testRound(address, deadlineMs: testDeadlineMs if round mod 2 == 1 else 0)
+	end 'rounds'
+	dropBytes(address)
+	print("{testRounds} rounds: each dial connected and was accepted, or timed out\n")
+	return 0
+end 'main'
+
+function testRound(address Count, deadlineMs Count)
+	var error = 0 as Count
+	let listener = socketListen(address, port: 0, datagram: false, errorAddress: __Raw.addressOf(error))
+	if error != 0 then panic("a listen failed")
+	let dialler = greenSpawn(__Raw.codeAddress("testDials"))
+	greenSetArgument(dialler, index: testAddressArgument, value: address)
+	greenSetArgument(dialler, index: testPortArgument, value: socketBoundPort(listener, errorAddress: __Raw.addressOf(error)) as Count)
+	greenSetArgument(dialler, index: testDeadlineArgument, value: deadlineMs)
+	greenReady(dialler)
+	var connection = 0 as Count
+	while connection == 0 and (deadlineMs == 0 or not socketTimedOut(listener)) 'accepts'
+		connection = testAccept(listener)
+	end 'accepts'
+	let client = greenAwait(dialler)
+	if deadlineMs == 0 and client == 0 then panic("a dial with no deadline timed out")
+	while client != 0 and connection == 0 'connected'
+		connection = testAccept(listener)
+	end 'connected'
+	if client != 0 'talks'
+		testSends(client)
+		if testReads(connection) != 1 then panic("the byte of a dial that connected was not read")
+		socketClose(client, errorAddress: __Raw.addressOf(error))
+	end 'talks' else if connection != 0 'late'
+		if testReads(connection) != 0 then panic("a dial that timed out sent a byte")
+	end 'late'
+	if connection != 0 then socketClose(connection, errorAddress: __Raw.addressOf(error))
+	socketClose(listener, errorAddress: __Raw.addressOf(error))
+end 'testRound'
+
+// testAccept is the next connection of a listener, 0 where the deadline came first.
+function testAccept(listener Count) returns Count
+	var error = 0 as Count
+	socketSetReadDeadline(listener, ms: testDeadlineMs)
+	let connection = socketAccept(listener, errorAddress: __Raw.addressOf(error))
+	if connection == 0 and not socketTimedOut(listener) then panic("an accept failed before its deadline")
+	return connection
+end 'testAccept'
+
+// testDials is the socket that connected, or 0 for a dial that timed out.
+function testDials(g Count) returns Count
+	var error = 0 as Count
+	let socket = socketConnect(greenArgument(g, index: testAddressArgument), port: greenArgument(g, index: testPortArgument), ms: greenArgument(g, index: testDeadlineArgument), datagram: false, errorAddress: __Raw.addressOf(error))
+	if socket == 0 and error != __Raw.wrappingAdd(socketTimedOutCase, right: 1) then panic("a dial of a listener failed before its deadline")
+	return socket
+end 'testDials'
+
+function testSends(socket Count)
+	var error = 0 as Count
+	let bytes = bytesWithOwnBox()
+	bytesInsert(bytes, index: 0, value: 1 as Byte)
+	if socketSendFrom(socket, buffer: bytes, at: 0, count: 1, errorAddress: __Raw.addressOf(error)) != 1 then panic("a byte was not sent")
+	dropBytes(bytes)
+end 'testSends'
+
+// testReads is how many bytes one read gives, 0 at the end or a reset.
+function testReads(socket Count) returns Count
+	var error = 0 as Count
+	let room = bytesWithOwnBox()
+	bytesReserve(room, count: 1)
+	let got = socketReadAppending(socket, buffer: room, most: 1, errorAddress: __Raw.addressOf(error))
+	dropBytes(room)
+	return got
+end 'testReads'

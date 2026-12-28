@@ -151,11 +151,13 @@ extension Machine
 
 	// breaksOff breaks off the wait of the thread at index where it may take the signal now that was just made pending for it. Who reads a
 	// signalfd takes it before, the thread itself among them, as Linux's signalfd_dequeue and ep_poll look for what they wait for before they
-	// look whether a signal is pending.
+	// look whether a signal is pending. The wait is broken off though another took the signal so: TIF_SIGPENDING stays till the thread itself
+	// looks for its signals, and finds none.
 	function breaksOff(mutates self, index ThreadIndex, ordered bool)
+		let breaks = threadAt(thread, slots: system.threads, current: current, index: index).waitsSignalled(process.sharedPending)
 		self.signalQueued(ordered)
 		var t = self.takeThread(index)
-		let held = t.breakWait() if t.waitsSignalled(process.sharedPending) else NumberedFiles.create(0)
+		let held = t.breakWait() if breaks and t.waits() else NumberedFiles.create(0)
 		self.putThread(index, given: t)
 		self.released(held, by: index)
 		self.dueMoved()

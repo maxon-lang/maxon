@@ -1,0 +1,719 @@
+// TCP sockets of the loopback, as Linux v6.12's net/ipv4 has them: each is an object of its own, which sends segments to others
+// (loopback.maxon) and takes in what arrives for it. A socket whose fd is closed lives on, with no file, while its connection does.
+
+// TcpState is a socket's state as far as its calls tell it apart: no connection (TCP_CLOSE), one that it listens for, one that it has asked for
+// (TCP_SYN_SENT), one whose handshake lacks its last step (TCP_SYN_RECV), and one, whichever of its ends has ended what it sends.
+enum TcpState
+	closed
+	listening
+	asking
+	joining
+	joined
+end 'TcpState'
+
+// Dialled is how far the connects of a socket are, as its struct socket's state has it.
+enum Dialled
+	unconnected
+	connecting
+	connected
+end 'Dialled'
+
+// tcpPieceBytes is how many bytes a send puts in its buffer between two looks at whether that has room.
+let tcpPieceBytes = 65536 as Count
+
+// What a socket whose program set nothing has of the keepalive options (tcp_keepalive_time, tcp_keepalive_intvl, tcp_keepalive_probes).
+let usualKeepIdle = 7200 as Count
+
+let usualKeepInterval = 75 as Count
+
+let usualKeepProbes = 9 as Count
+
+// TcpOptions are the socket options that the model keeps.
+type TcpOptions
+	var reuse as bool
+	var keepsAlive as bool
+	var noDelay as bool
+	var keepIdle as Count
+	var keepInterval as Count
+	var keepProbes as Count
+
+	static function usual() returns TcpOptions
+		return TcpOptions{reuse: false, keepsAlive: false, noDelay: false, keepIdle: usualKeepIdle, keepInterval: usualKeepInterval, keepProbes: usualKeepProbes}
+	end 'usual'
+end 'TcpOptions'
+
+// TcpSending is what a socket sends: the bytes that wait for the peer to have room, and their count; how many it sent, how many of those the
+// peer said it has, and up to which count it may send; how many bytes its buffer holds, and a segment; whether its end is sent, which counts
+// as one more; and whether it ended before what the peer sends.
+type TcpSending
+	var waiting as Chunks
+	var waitingBytes as Count
+	var sent as Count
+	var acknowledged as Count
+	var limit as Count
+	var buffer as Count
+	var segmentBytes as Count
+	var endSent as bool
+	var endedFirst as bool
+
+	static function by(net Loopback) returns TcpSending
+		return TcpSending{waiting: Chunks.create(0), waitingBytes: 0, sent: 0, acknowledged: 0, limit: 0, buffer: net.sendBuffer, segmentBytes: net.segmentBytes, endSent: false, endedFirst: false}
+	end 'by'
+
+	// held is what the buffer holds: a byte leaves it once the peer said that it has it.
+	function held() returns Count
+		return ir.wrapAdd(waitingBytes, b: ir.wrapSub(sent, b: acknowledged))
+	end 'held'
+
+	// isWritable is whether a third of the buffer is free (sk_stream_is_writeable).
+	function isWritable() returns bool
+		let holds = self.held()
+		return ir.wrapAdd(holds, b: holds / 2) <= buffer
+	end 'isWritable'
+
+	function takes(mutates self, consumes bytes ByteArray)
+		waitingBytes = heldSum(waitingBytes, b: bytes.count())
+		waiting.push(Chunk.of(bytes))
+	end 'takes'
+
+	// next is the bytes of the next segment, none where none waits or the peer has no room.
+	function next(mutates self) returns Option with ByteArray
+		let room = try limit - sent otherwise panic("model: a socket sent more than its peer has room for")
+		let count = smaller(smaller(room, b: waitingBytes), b: segmentBytes)
+		if count == 0 then return Option.none
+		var bytes = ByteArray.create(0)
+		while bytes.count() < count and not waiting.isEmpty() 'chunks'
+			let part = waiting.get(0).next(ir.wrapSub(count, b: bytes.count()))
+			waiting.get(0).taken = ir.wrapAdd(waiting.get(0).taken, b: part.count())
+			bytes.append(part)
+			if waiting.get(0).left() == 0 then _ = waiting.remove(0)
+		end 'chunks'
+		waitingBytes = ir.wrapSub(waitingBytes, b: count)
+		sent = ir.wrapAdd(sent, b: count)
+		return Option.some(bytes)
+	end 'next'
+
+	function peerHasEnd() returns bool
+		return endSent and acknowledged == sent
+	end 'peerHasEnd'
+
+	// drops lets go of all that no peer will have.
+	function drops(mutates self)
+		waiting = Chunks.create(0)
+		waitingBytes = 0
+		acknowledged = sent
+	end 'drops'
+end 'TcpSending'
+
+// TcpReceiving is what a socket was sent: the bytes that no read has taken, and their count; how many arrived, and up to which count it said
+// that it takes; how many it holds; and whether the end of what the peer sends arrived (SOCK_DONE), which counts as one more.
+type TcpReceiving
+	var chunks as Chunks
+	var bytes as Count
+	var arrived as Count
+	var limit as Count
+	var window as Count
+	var isOver as bool
+
+	static function by(net Loopback) returns TcpReceiving
+		return TcpReceiving{chunks: Chunks.create(0), bytes: 0, arrived: 0, limit: net.window, window: net.window, isOver: false}
+	end 'by'
+
+	// regrants takes more than it said, and is whether it does: a window that opens by less than half is not told (__tcp_select_window), so
+	// that no peer sends a few bytes at a time.
+	function regrants(mutates self) returns bool
+		let room = window - bytes if window > bytes else 0
+		let next = ir.wrapAdd(arrived, b: room)
+		if next <= limit or ir.wrapAdd(room, b: room) < window then return false
+		limit = next
+		return true
+	end 'regrants'
+end 'TcpReceiving'
+
+// Arrival is a connection that waits to be accepted: the socket made for it, and the one that asked.
+type Arrival
+	var child as ObjectIndex
+	var asker as ObjectIndex
+
+	static function make(child ObjectIndex, asker ObjectIndex) returns Arrival
+		return Arrival{child: child, asker: asker}
+	end 'make'
+end 'Arrival'
+
+typealias Arrivals = Array with Arrival
+
+typealias Errno = Option with Count
+
+// TcpSocket is a TCP socket: its state and how far its connects are; its name, 0 for a port that it has not, with whether the program chose the
+// port and whether the socket has it still; the port of its peer, 0 before it asked for one; its peer, and the socket whose listening made
+// the connection; its options; the halves of it that have ended (sk_shutdown), and the error that waits for a call (sk_err); whether a call or a poll
+// found no room since it last had some (SOCK_NOSPACE); what it sends and what it was sent; the connections that arrived for one that
+// listens, and past how many of them it takes no more; whether its fd is closed, and whether what is left of it keeps its port (TIME_WAIT); and the
+// segments that the call that it is in sends.
+type TcpSocket implements FileObject
+	var state as TcpState
+	var dialled as Dialled
+	var address as Count
+	var port as Count
+	var choseItsPort as bool
+	var hasPort as bool
+	var peerPort as Count
+	var peer as Option with ObjectIndex
+	var opener as Option with ObjectIndex
+	var options as TcpOptions
+	var ended as SocketEnds
+	var error as Errno
+	var lacksRoom as bool
+	var sending as TcpSending
+	var receiving as TcpReceiving
+	var arrivals as Arrivals
+	var backlog as Count
+	var orphan as bool
+	var timeWaits as bool
+	var outbox as Dispatches
+
+	static function new(net Loopback) returns TcpSocket
+		return TcpSocket{state: TcpState.closed, dialled: Dialled.unconnected, address: anyAddress, port: 0, choseItsPort: false, hasPort: false, peerPort: 0, peer: Option.none, opener: Option.none, options: TcpOptions.usual(), ended: SocketEnds.none(), error: Option.none, lacksRoom: false, sending: TcpSending.by(net), receiving: TcpReceiving.by(net), arrivals: Arrivals.create(0), backlog: 0, orphan: false, timeWaits: false, outbox: Dispatches.create(0)}
+	end 'new'
+
+	// childOf is the socket that is made for a connection that was asked for at one that listens, whose options it has.
+	static function childOf(listener TcpSocket, at ObjectIndex, asker ObjectIndex, askerPort Count, net Loopback) returns TcpSocket
+		var child = TcpSocket.new(net)
+		child.state = TcpState.joining
+		child.dialled = Dialled.connected
+		child.address = loopbackAddress
+		child.port = listener.port
+		child.peerPort = askerPort
+		child.peer = Option.some(asker)
+		child.opener = Option.some(at)
+		child.options = listener.options.clone()
+		return child
+	end 'childOf'
+
+	// isShaking is whether its handshake is going on.
+	function isShaking() returns bool
+		return state == TcpState.asking or state == TcpState.joining
+	end 'isShaking'
+
+	// hasConnection is whether a segment from its peer's port to its own is for it (the established hash, inet_ehashfn).
+	function hasConnection() returns bool
+		return self.isShaking() or state == TcpState.joined
+	end 'hasConnection'
+
+	// isFull is whether one that listens takes no more connections (sk_acceptq_is_full).
+	function isFull() returns bool
+		return arrivals.count() > backlog
+	end 'isFull'
+
+	function sends(mutates self, to ObjectIndex, consumes cargo Cargo)
+		outbox.push(Dispatch.make(to, cargo: cargo))
+	end 'sends'
+
+	function dispatches(mutates self) returns Option with Dispatches
+		if outbox.isEmpty() then return Option.none
+		return Option.some(exchange(outbox, value: Dispatches.create(0)))
+	end 'dispatches'
+
+	// pumps sends as much as the peer has room for, and the end after the last byte.
+	function pumps(mutates self)
+		if state != TcpState.joined then return
+		let to = peer.clone().unwrap()
+		var going = true
+		while going 'segments'
+			match consumes sending.next() 'next'
+				some(bytes) then self.sends(to, cargo: Cargo.carries(bytes))
+				none then going = false
+			end 'next'
+		end 'segments'
+		if not ended.has(sendingEnded) or sending.endSent or sending.waitingBytes > 0 or sending.sent >= sending.limit then return
+		sending.sent = ir.wrapAdd(sending.sent, b: 1)
+		sending.endSent = true
+		self.sends(to, cargo: Cargo.ends)
+	end 'pumps'
+
+	function acknowledges(mutates self)
+		_ = receiving.regrants()
+		self.sends(peer.clone().unwrap(), cargo: Cargo.acknowledges(receiving.arrived, limit: receiving.limit))
+	end 'acknowledges'
+
+	// goesOver is the end of a connection, or of the asking for one: both halves have ended, a port that the program did not choose is free, and
+	// the error, where there is one, waits for a call that asks. What was sent to the socket can be read still.
+	function goesOver(mutates self, consumes why Errno)
+		state = TcpState.closed
+		ended.take(bothEnded)
+		error = why
+		sending.drops()
+		if not choseItsPort or orphan then hasPort = false
+	end 'goesOver'
+
+	// finishes is the end of a connection whose halves have both ended, once the peer said that it has the end of what the socket sent.
+	function finishes(mutates self) returns bool
+		if state != TcpState.joined or not receiving.isOver or not sending.peerHasEnd() then return false
+		timeWaits = sending.endedFirst
+		self.goesOver(Option.none)
+		return true
+	end 'finishes'
+
+	// endsSending ends what the socket sends, after all that waits.
+	function endsSending(mutates self)
+		if ended.has(sendingEnded) then return
+		ended.take(sendingEnded)
+		sending.endedFirst = not receiving.isOver
+		self.pumps()
+	end 'endsSending'
+
+	// shuts ends halves of a socket, and what it sends after all that waits.
+	function shuts(mutates self, halves Count)
+		ended.take(halves and receivingEnded)
+		if (halves and sendingEnded) == 0 then return
+		if state == TcpState.joined 'joined'
+			self.endsSending()
+			return
+		end 'joined'
+		ended.take(sendingEnded)
+	end 'shuts'
+
+	// takes is what the cargo of a segment from another socket does to this one, and the events that it makes. One of a connection that the
+	// socket had before does nothing to the one that it has now.
+	function takes(mutates self, sender ObjectIndex, consumes cargo Cargo) returns Count
+		if cargo.isOfConnection() and not peer.holds(sender) then return 0 if cargo.isReset() else self.refuses(sender)
+		return match consumes cargo 'cargo'
+			answers(limit, listener) gives self.takesAnswer(sender, limit: limit, listener: listener)
+			carries(bytes) gives self.takesBytes(sender, bytes: bytes)
+			acknowledges(arrived, limit) gives self.takesCount(arrived, limit: limit)
+			ends gives self.takesPeersEnd(sender)
+			resets or
+			disowns or
+			refuses gives self.takesReset()
+			joins(limit) gives self.takesJoin(limit)
+			asks or
+			challenges gives panic("model: a segment that asks for a port, or answers one, is brought to a socket")
+		end 'cargo'
+	end 'takes'
+
+	// refuses answers a segment that is for no connection of the socket.
+	function refuses(mutates self, sender ObjectIndex) returns Count
+		self.sends(sender, cargo: Cargo.resets)
+		return 0
+	end 'refuses'
+
+	function takesAnswer(mutates self, sender ObjectIndex, limit Count, consumes listener Option with ObjectIndex) returns Count
+		if not self.isShaking() then return self.refuses(sender)
+		if state == TcpState.asking 'last'
+			peer = Option.some(sender)
+			opener = listener
+			self.sends(sender, cargo: Cargo.joins(receiving.limit))
+		end 'last'
+		return self.takesJoin(limit)
+	end 'takesAnswer'
+
+	// takesJoin is the last step of the handshake at a socket, which tells everyone who watches it.
+	function takesJoin(mutates self, limit Count) returns Count
+		if state != TcpState.asking and state != TcpState.joining then return 0
+		state = TcpState.joined
+		sending.limit = limit
+		self.pumps()
+		return reportableEvents()
+	end 'takesJoin'
+
+	// takesAsking is an asking for a connection that meets the socket's own at the port that it asked at, which may be the socket's: the two
+	// are one connection (tcp_rcv_synsent_state_process).
+	function takesAsking(mutates self, sender ObjectIndex)
+		state = TcpState.joining
+		peer = Option.some(sender)
+		self.sends(sender, cargo: Cargo.answers(receiving.limit, listener: Option.none))
+	end 'takesAsking'
+
+	function takesBytes(mutates self, sender ObjectIndex, consumes bytes ByteArray) returns Count
+		if state != TcpState.joined or orphan then return self.lostFor(sender)
+		if ended.areBoth() and not receiving.isOver then return self.lostFor(sender)
+		receiving.arrived = ir.wrapAdd(receiving.arrived, b: bytes.count())
+		receiving.bytes = heldSum(receiving.bytes, b: bytes.count())
+		receiving.chunks.push(Chunk.of(bytes))
+		self.acknowledges()
+		return linuxEpollIn
+	end 'takesBytes'
+
+	// lostFor is bytes that arrive where no read will take them, which ends the connection at both ends.
+	function lostFor(mutates self, sender ObjectIndex) returns Count
+		_ = self.refuses(sender)
+		if state != TcpState.joined then return 0
+		self.goesOver(Option.none if orphan else Option.some(linuxEconnreset))
+		return reportableEvents()
+	end 'lostFor'
+
+	// takesCount is what the peer has and takes: room in the buffer is told only where someone found none, and once a third of it is free, and
+	// that the peer has the end (TCP_FIN_WAIT2) to everyone who watches the socket.
+	function takesCount(mutates self, arrived Count, limit Count) returns Count
+		if state != TcpState.joined then return 0
+		let hadEnd = sending.peerHasEnd()
+		sending.acknowledged = arrived
+		sending.limit = larger(sending.limit, b: limit)
+		self.pumps()
+		if self.finishes() or (sending.peerHasEnd() and not hadEnd) then return reportableEvents()
+		if not lacksRoom or ended.has(sendingEnded) or not sending.isWritable() then return 0
+		lacksRoom = false
+		return linuxEpollOut
+	end 'takesCount'
+
+	function takesPeersEnd(mutates self, sender ObjectIndex) returns Count
+		if state != TcpState.joined then return self.refuses(sender)
+		receiving.arrived = ir.wrapAdd(receiving.arrived, b: 1)
+		receiving.isOver = true
+		ended.takeOfPeer(receivingEnded, points: [channelPoint(sender, part: ChannelPart.writersGone)] as Points)
+		self.acknowledges()
+		_ = self.finishes()
+		return reportableEvents()
+	end 'takesPeersEnd'
+
+	// takesReset is tcp_reset: the error is ECONNREFUSED for one that asked, and EPIPE where the peer had ended what it sends.
+	function takesReset(mutates self) returns Count
+		if state == TcpState.closed then return 0
+		var why = linuxEconnreset
+		if state == TcpState.asking then why = linuxEconnrefused
+		if state == TcpState.joined and receiving.isOver and not ended.has(sendingEnded) then why = linuxEpipe
+		if peer.isSome() then ended.takeOfPeer(bothEnded, points: endPoints(peer.clone().unwrap()))
+		self.goesOver(Option.some(why))
+		return reportableEvents()
+	end 'takesReset'
+
+	// errorTaken is the error that waits, for the call that it is given to and no other.
+	function errorTaken(mutates self) returns Errno
+		return exchange(error, value: Errno.none)
+	end 'errorTaken'
+
+	// again makes a socket whose asking failed one that asks for nothing (tcp_disconnect), and is why it failed.
+	function again(mutates self, net Loopback) returns Count
+		let why = self.errorTaken()
+		dialled = Dialled.unconnected
+		ended = SocketEnds.none()
+		peerPort = 0
+		peer = Option.none
+		opener = Option.none
+		sending = TcpSending.by(net)
+		receiving = TcpReceiving.by(net)
+		if not choseItsPort then port = 0
+		return why.unwrap() if why.isSome() else linuxEconnaborted
+	end 'again'
+
+	// read is tcp_recvmsg: the bytes that arrived come before every end, and the end of the peer's before an error.
+	function read(mutates self, mutates file OpenFile, mutates memory Memory, request Request) returns Transfer
+		if request.bytes == 0 then return Transfer.done(0, events: 0)
+		if state == TcpState.listening then return Transfer.refused(failure(linuxEnotconn))
+		if receiving.bytes > 0 then return self.taken(memory, at: file.object, request: request)
+		if self.isShaking() then return Transfer.nothing
+		if state == TcpState.joined and not ended.has(receivingEnded) then return Transfer.nothing
+		ended.taken(memory.races, at: file.object)
+		if receiving.isOver then return Transfer.done(0, events: 0)
+		let why = self.errorTaken()
+		if why.isSome() then return Transfer.refused(failure(why.unwrap()))
+		if ended.has(receivingEnded) then return Transfer.done(0, events: 0)
+		return Transfer.refused(failure(linuxEnotconn))
+	end 'read'
+
+	function taken(mutates self, mutates memory Memory, at ObjectIndex, request Request) returns Transfer
+		memory.races.takes(channelPoint(at, part: ChannelPart.data))
+		var moved = 0 as Count
+		var faulted = false
+		while not receiving.chunks.isEmpty() and moved < request.bytes 'chunks'
+			let count = try receiving.chunks.get(0).readTo(memory, address: ir.wrapAdd(request.address, b: moved), most: ir.wrapSub(request.bytes, b: moved)) otherwise 'fault'
+				faulted = true
+				break 'chunks'
+			end 'fault'
+			moved = ir.wrapAdd(moved, b: count)
+			if receiving.chunks.get(0).left() == 0 then _ = receiving.chunks.remove(0)
+		end 'chunks'
+		if faulted and moved == 0 then return Transfer.refused(failure(linuxEfault))
+		receiving.bytes = ir.wrapSub(receiving.bytes, b: moved)
+		memory.races.adds(channelPoint(at, part: ChannelPart.room))
+		if state == TcpState.joined and not receiving.isOver and receiving.regrants() then self.acknowledges()
+		return Transfer.done(moved, events: 0)
+	end 'taken'
+
+	// write is tcp_sendmsg: a send that waits for the handshake or for room goes on once it has it, and one that ends short of its bytes leaves the error
+	// to the next call.
+	function write(mutates self, mutates file OpenFile, mutates memory Memory, request Request) returns Transfer
+		if self.isShaking() then return Transfer.nothing
+		if state != TcpState.joined or ended.has(sendingEnded) then return self.refusesSend(memory.races, at: file.object, request: request)
+		if request.waited and lacksRoom and not sending.isWritable() then return Transfer.nothing
+		let to = peer.clone().unwrap()
+		var moved = 0 as Count
+		var faulted = false
+		while moved < request.bytes and sending.held() < sending.buffer 'pieces'
+			let count = smaller(ir.wrapSub(request.bytes, b: moved), b: tcpPieceBytes)
+			let bytes = try request.bytesFrom(memory, at: moved, count: count) otherwise 'fault'
+				faulted = true
+				break 'pieces'
+			end 'fault'
+			sending.takes(bytes)
+			moved = ir.wrapAdd(moved, b: count)
+		end 'pieces'
+		if moved > 0 'sent'
+			if request.waited then memory.races.takes(channelPoint(to, part: ChannelPart.room))
+			memory.races.adds(channelPoint(to, part: ChannelPart.data))
+			self.pumps()
+		end 'sent'
+		if faulted then return Transfer.refused(failure(linuxEfault)) if moved == 0 else Transfer.done(moved, events: 0)
+		if moved == request.bytes then return Transfer.done(moved, events: 0)
+		lacksRoom = true
+		return Transfer.partly(moved, events: 0) if moved > 0 else Transfer.nothing
+	end 'write'
+
+	// refusesSend is sk_stream_error of a send that finds the connection over, or its own end: the error that waits, or EPIPE with its signal.
+	function refusesSend(mutates self, mutates races Races, at ObjectIndex, request Request) returns Transfer
+		ended.taken(races, at: at)
+		if request.before > 0 then return Transfer.done(0, events: 0)
+		let found = self.errorTaken()
+		let why = found.unwrap() if found.isSome() else linuxEpipe
+		if why != linuxEpipe or (request.flags and linuxMsgNosignal) != 0 then return Transfer.refused(failure(why))
+		return Transfer.unread(0)
+	end 'refusesSend'
+
+	// ready is tcp_poll, which asks to be told of room where it finds none.
+	function ready(mutates self, file OpenFile) returns Count
+		if state == TcpState.listening then return linuxEpollIn if not arrivals.isEmpty() else 0
+		var events = 0 as Count
+		if ended.areBoth() or state == TcpState.closed then events = events or linuxEpollHup
+		if ended.has(receivingEnded) then events = events or linuxEpollIn or linuxEpollRdhup
+		if not self.isShaking() 'talks'
+			if receiving.bytes > 0 then events = events or linuxEpollIn
+			let writable = ended.has(sendingEnded) or sending.isWritable()
+			if writable then events = events or linuxEpollOut
+			if not writable then lacksRoom = true
+		end 'talks'
+		if error.isSome() then events = events or linuxEpollErr
+		return events
+	end 'ready'
+
+	function watchPoints(at ObjectIndex, events Count) returns Option with Points
+		var points = Points.create(0)
+		if state == TcpState.listening 'listens'
+			for arrival in arrivals 'arrivals'
+				points.push(channelPoint(arrival.asker, part: ChannelPart.writerOpened))
+			end 'arrivals'
+			return Option.some(points)
+		end 'listens'
+		if (events and linuxEpollIn) != 0 then points.push(channelPoint(at, part: ChannelPart.data))
+		if (events and linuxEpollOut) != 0 'writable'
+			if peer.isSome() then points.push(channelPoint(peer.clone().unwrap(), part: ChannelPart.room))
+			if opener.isSome() then points.push(channelPoint(opener.clone().unwrap(), part: ChannelPart.readerOpened))
+		end 'writable'
+		if events != 0 then points.append(ended.points(at))
+		return Option.some(points)
+	end 'watchPoints'
+
+	function closePoints(at ObjectIndex, file OpenFile) returns Points
+		return endPoints(at)
+	end 'closePoints'
+
+	function expiry(files OpenFiles) returns Deadline
+		return Option.none
+	end 'expiry'
+
+	function clockReached(mutates self, now Count) returns Count
+		return 0
+	end 'clockReached'
+
+	function status(at ObjectIndex) returns Option with FileStatus
+		return Option.some(socketStatus(at))
+	end 'status'
+
+	function unread() returns Option with Count
+		return Option.none if state == TcpState.listening else Option.some(receiving.bytes)
+	end 'unread'
+
+	function kind() returns ObjectKind
+		return ObjectKind.connection
+	end 'kind'
+
+	// A close is OpenFiles.connectionClosed, which reaches the connections that wait at one that listens.
+	function closed(mutates self, file OpenFile) returns Count
+		return 0
+	end 'closed'
+
+	// lets is tcp_close of a socket that does not listen: bytes that no read took reset the connection, and otherwise what waits is sent, and then the end.
+	function lets(mutates self)
+		orphan = true
+		if state == TcpState.joined and receiving.bytes == 0 'ends'
+			ended.take(receivingEnded)
+			self.endsSending()
+			return
+		end 'ends'
+		if state == TcpState.joined then _ = self.refuses(peer.clone().unwrap())
+		receiving.chunks = Chunks.create(0)
+		receiving.bytes = 0
+		self.goesOver(Option.none)
+	end 'lets'
+
+	function heldBytes() returns Count
+		return heldSum(sending.waitingBytes, b: receiving.bytes)
+	end 'heldBytes'
+end 'TcpSocket'
+
+extension OpenFiles
+	// connectionTaken takes the TCP socket that an object is out of its place (taken), none for an object that is none, which stays.
+	function connectionTaken(mutates self, at ObjectIndex) returns Option with TcpSocket
+		let object = self.taken(at)
+		let socket = try object as TcpSocket otherwise 'other'
+			self.put(at, object: object)
+			return Option.none
+		end 'other'
+		return Option.some(socket)
+	end 'connectionTaken'
+
+	// connectionPut gives a TCP socket back, with the events that a call or a segment made, and has the ports be as the socket has its own.
+	function connectionPut(mutates self, at ObjectIndex, consumes socket TcpSocket, events Count = 0)
+		if socket.hasPort 'has'
+			net.holds(PortHolder.make(socket.port, object: at, reuse: socket.options.reuse, listening: socket.state == TcpState.listening, toward: Option.some(socket.peerPort) if socket.hasConnection() else Option.none))
+		end 'has' else 'lets'
+			net.letsGo(at, waits: socket.timeWaits)
+		end 'lets'
+		self.put(at, object: socket, events: events)
+	end 'connectionPut'
+
+	// segmentsArrived brings each segment that has arrived where it goes. What a socket sends as it takes one in comes after those that are
+	// there already, so nothing is brought while another is.
+	function segmentsArrived(mutates self)
+		if net.delivering then return
+		net.delivering = true
+		var going = true
+		while going 'segments'
+			match consumes net.arrived() 'next'
+				some(segment) then self.arrives(segment)
+				none then going = false
+			end 'next'
+		end 'segments'
+		net.delivering = false
+	end 'segmentsArrived'
+
+	function arrives(mutates self, consumes segment Segment)
+		let sender = segment.from
+		let to = segment.to
+		let tries = segment.tries
+		match consumes segment.cargo 'cargo'
+			asks(port) then self.asked(sender, port: port, tries: tries)
+			joins(limit) then self.joins(sender, at: to, limit: limit, tries: tries)
+			answers(limit, listener) then self.brings(sender, to: to, cargo: Cargo.answers(limit, listener: listener))
+			carries(bytes) then self.brings(sender, to: to, cargo: Cargo.carries(bytes))
+			acknowledges(count, limit) then self.brings(sender, to: to, cargo: Cargo.acknowledges(count, limit: limit))
+			ends then self.brings(sender, to: to, cargo: Cargo.ends)
+			resets then self.brings(sender, to: to, cargo: Cargo.resets)
+			challenges(port, before) then self.challenged(to, by: sender, port: port, tries: before)
+			disowns then self.brings(sender, to: to, cargo: Cargo.disowns)
+			refuses then self.brings(sender, to: to, cargo: Cargo.refuses)
+		end 'cargo'
+	end 'arrives'
+
+	function brings(mutates self, sender ObjectIndex, to ObjectIndex, consumes cargo Cargo)
+		var socket = self.connectionTaken(to).unwrap()
+		let events = socket.takes(sender, cargo: cargo)
+		self.connectionPut(to, socket: socket, events: events)
+	end 'brings'
+
+	// asked is a SYN at a port: for the socket there that asks for the sender's own port; for one there that still has a connection with that port,
+	// of a socket that had it before, which answers by what it has (tcp_validate_incoming); for the one that listens, which makes a socket for the
+	// connection unless it takes no more, in which case the sender asks again (tcp_conn_request); or for none, which a reset answers. The one
+	// past the last is no SYN, but the end of the last wait for an answer (tcp_write_timeout).
+	function asked(mutates self, sender ObjectIndex, port Count, tries Count)
+		let asker = self.connectionTaken(sender).unwrap()
+		let from = asker.port
+		let asks = asker.state == TcpState.asking
+		self.connectionPut(sender, socket: asker)
+		if not asks then return
+		if tries > mostAsksAgain 'over'
+			self.askedTooOften(sender)
+			return
+		end 'over'
+		let meets = net.connectedAt(port, toward: from)
+		if meets.isSome() 'meets'
+			let at = meets.unwrap()
+			var other = self.connectionTaken(at).unwrap()
+			if other.state == TcpState.asking 'both'
+				other.takesAsking(sender)
+			end 'both' else 'old'
+				other.sends(sender, cargo: Cargo.challenges(port, tries: tries))
+			end 'old'
+			self.connectionPut(at, socket: other)
+			return
+		end 'meets'
+		let found = net.listenerAt(port)
+		if not found.isSome() 'refused'
+			net.send(sender, dispatch: Dispatch.make(sender, cargo: Cargo.refuses))
+			return
+		end 'refused'
+		let at = found.unwrap()
+		let listener = self.connectionTaken(at).unwrap()
+		let full = listener.isFull()
+		var child = TcpSocket.childOf(listener, at: at, asker: sender, askerPort: from, net: net)
+		self.connectionPut(at, socket: listener)
+		if not full 'made'
+			child.sends(sender, cargo: Cargo.answers(child.receiving.limit, listener: Option.some(at)))
+			let made = self.made(child)
+			self.changed(made, before: self.object(made).heldBytes(), events: 0)
+			return
+		end 'made'
+		net.sendAgain(sender, receiver: sender, cargo: Cargo.asks(port), wait: askAgainNanos(tries), tries: tries)
+	end 'asked'
+
+	function askedTooOften(mutates self, sender ObjectIndex)
+		var asker = self.connectionTaken(sender).unwrap()
+		asker.goesOver(Option.some(linuxEtimedout))
+		self.connectionPut(sender, socket: asker, events: reportableEvents())
+	end 'askedTooOften'
+
+	// challenged is the answer to a SYN of a socket that has a connection with the asker's port and knows nothing of the asker, which resets that
+	// connection and asks again, soon where it is the first time (tcp_rcv_synsent_state_process).
+	function challenged(mutates self, at ObjectIndex, by ObjectIndex, port Count, tries Count)
+		var asker = self.connectionTaken(at).unwrap()
+		let asks = asker.state == TcpState.asking
+		if asks then asker.sends(by, cargo: Cargo.disowns)
+		self.connectionPut(at, socket: asker)
+		if asks then net.sendAgain(at, receiver: at, cargo: Cargo.asks(port), wait: soonestAgainNanos if tries == 0 else askAgainNanos(tries), tries: tries)
+	end 'challenged'
+
+	// joins is the last step of a handshake at the socket that was made for the connection, which then waits to be accepted. Where the one that
+	// listens takes no more, the answer to the asking is sent again, which has the step made again (reqsk_timer_handler), and after the last wait
+	// the socket is given up. Where the one that listens is closed, the sender's own step is answered by a reset (tcp_v4_rcv), and nothing is
+	// sent again. A sender whose connection was given up so learns it only once it sends something.
+	function joins(mutates self, sender ObjectIndex, at ObjectIndex, limit Count, tries Count)
+		var child = self.connectionTaken(at).unwrap()
+		let opener = child.opener.clone()
+		if not opener.isSome() or child.state != TcpState.joining 'met'
+			let events = child.takesJoin(limit)
+			self.connectionPut(at, socket: child, events: events)
+			return
+		end 'met'
+		let by = opener.unwrap()
+		var listener = self.connectionTaken(by).unwrap()
+		var events = 0 as Count
+		if listener.state != TcpState.listening or tries > mostJoinsAgain 'gone'
+			if tries == 0 then _ = child.refuses(sender)
+			child.goesOver(Option.none)
+		end 'gone' else if not listener.isFull() 'room'
+			child.hasPort = true
+			_ = child.takesJoin(limit)
+			listener.arrivals.push(Arrival.make(at, asker: sender))
+			events = linuxEpollIn
+		end 'room' else 'again'
+			net.sendAgain(sender, receiver: at, cargo: Cargo.joins(limit), wait: againNanos(tries), tries: tries)
+		end 'again'
+		self.connectionPut(at, socket: child)
+		self.connectionPut(by, socket: listener, events: events)
+	end 'joins'
+
+	// connectionClosed is the close of the last fd of a TCP socket. One that listens resets the connections that nobody accepted
+	// (inet_csk_listen_stop).
+	function connectionClosed(mutates self, at ObjectIndex)
+		var socket = self.connectionTaken(at).unwrap()
+		let arrivals = exchange(socket.arrivals, value: Arrivals.create(0))
+		socket.lets()
+		self.connectionPut(at, socket: socket)
+		for arrival in arrivals 'arrivals'
+			var child = self.connectionTaken(arrival.child).unwrap()
+			child.orphan = true
+			if child.state == TcpState.joined then _ = child.refuses(arrival.asker)
+			child.goesOver(Option.none)
+			self.connectionPut(arrival.child, socket: child)
+		end 'arrivals'
+	end 'connectionClosed'
+end 'OpenFiles'

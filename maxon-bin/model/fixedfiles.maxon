@@ -1,0 +1,54 @@
+// Files of fixed bytes, which stand for those of /proc that a program reads once.
+
+// The mode of a number of the system's is S_IFREG that root writes and everyone reads, and the device and inode name it.
+let systemsPermissions = 0x1a4 as Count
+
+let procDevice = 21 as Count
+
+let firstProcInode = 1000 as Count
+
+// FixedFile is such a file, with the bytes that no read has taken. Its size is 0, as that of every file of /proc/sys.
+type FixedFile implements FileObject
+	var bytes as Chunk
+
+	static function of(text String) returns FixedFile
+		return FixedFile{bytes: Chunk.of(text.toByteArray())}
+	end 'of'
+
+	function read(mutates self, mutates file OpenFile, mutates memory Memory, request Request) returns Transfer
+		let count = try bytes.readTo(memory, address: request.address, most: request.bytes) otherwise return Transfer.refused(failure(linuxEfault))
+		return Transfer.done(count, events: 0)
+	end 'read'
+
+	function write(mutates self, mutates file OpenFile, mutates memory Memory, request Request) returns Transfer
+		return Transfer.refused(failure(linuxEbadf))
+	end 'write'
+
+	function ready(mutates self, file OpenFile) returns Count
+		return 0
+	end 'ready'
+
+	function watchPoints(at ObjectIndex, events Count) returns Option with Points
+		return Option.none
+	end 'watchPoints'
+
+	function expiry(files OpenFiles) returns Deadline
+		return Option.none
+	end 'expiry'
+
+	function clockReached(mutates self, now Count) returns Count
+		return 0
+	end 'clockReached'
+
+	function status(at ObjectIndex) returns Option with FileStatus
+		return Option.some(FileStatus.make(procDevice, inode: ir.wrapAdd(firstProcInode, b: at as Count), mode: linuxModeRegular or systemsPermissions))
+	end 'status'
+
+	function closed(mutates self, file OpenFile) returns Count
+		return 0
+	end 'closed'
+
+	function heldBytes() returns Count
+		return 0
+	end 'heldBytes'
+end 'FixedFile'

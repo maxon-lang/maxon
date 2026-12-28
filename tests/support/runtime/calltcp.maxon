@@ -1,0 +1,185 @@
+// What the tests of the calls on TCP sockets share (tests/runtime/model/calls): sockets of the loopback, their names, a connection between
+// two, and a thread that waits in a connect or an accept.
+// with: runtime/callfds
+// with: runtime/looks
+// with: runtime/machinemodel
+// with: runtime/modelcalls
+// with: runtime/rounds
+// with: runtime/threads
+
+// Linux alone: every call is Linux's.
+#if os(Linux)
+	export let loopbackHost = 0x0100007F as Count
+
+	export let testWord = 0x0807060504030201 as Count
+
+	// The room for a name and for the length that a call reads and stores beside it.
+	let namedBytes = 24 as Count
+
+	let namedLengthOffset = 16 as Count
+
+	// What the events that came are times, in the 32 bits of a struct pollfd that begin with those asked for.
+	let reportedEventsScale = 65536 as Count
+
+	export function tcpSocket(flags Count) returns Count
+		let fd = __Raw.syscall3(linuxSysSocket, arg1: linuxAfInet, arg2: linuxSockStream or linuxSockCloexec or flags, arg3: 0)
+		if failed(fd) then panic("a socket was not made")
+		return fd
+	end 'tcpSocket'
+
+	// newName is the name of a port of the loopback, by the word that a name begins with, its family and its port.
+	export function newName(start Count) returns Count
+		let name = keep(namedBytes)
+		__Raw.storeWord(name, offset: 0, value: 0)
+		__Raw.storeWord(name, offset: wordBytes, value: 0)
+		__Raw.storeWord32(name, offset: 0, value: start)
+		__Raw.storeWord32(name, offset: linuxSockaddrIn4AddressOffset, value: loopbackHost)
+		return name
+	end 'newName'
+
+	// anyPort is the name of the loopback with no port.
+	export function anyPort() returns Count
+		return newName(linuxAfInet)
+	end 'anyPort'
+
+	export function bindTo(fd Count, name Count) returns Count
+		return __Raw.syscall3(linuxSysBind, arg1: fd, arg2: name, arg3: linuxSockaddrIn4Bytes)
+	end 'bindTo'
+
+	export function listenAt(fd Count, backlog Count) returns Count
+		return __Raw.syscall2(linuxSysListen, arg1: fd, arg2: backlog)
+	end 'listenAt'
+
+	export function connectTo(fd Count, name Count) returns Count
+		return __Raw.syscall3(linuxSysConnect, arg1: fd, arg2: name, arg3: linuxSockaddrIn4Bytes)
+	end 'connectTo'
+
+	export function acceptFrom(fd Count, flags Count) returns Count
+		return __Raw.syscall4(linuxSysAccept4, arg1: fd, arg2: 0, arg3: 0, arg4: flags)
+	end 'acceptFrom'
+
+	// nameBy is the name that getsockname or getpeername gives of a socket.
+	export function nameBy(number Count, fd Count) returns Count
+		let name = keep(namedBytes)
+		__Raw.storeWord(name, offset: namedLengthOffset, value: linuxSockaddrIn4Bytes)
+		if failed(__Raw.syscall3(number, arg1: fd, arg2: name, arg3: __Raw.wrappingAdd(name, right: namedLengthOffset))) then panic("the name of a socket was not given")
+		return name
+	end 'nameBy'
+
+	export function ownName(fd Count) returns Count
+		return nameBy(linuxSysGetsockname, fd: fd)
+	end 'ownName'
+
+	export function peersName(fd Count) returns Count
+		return nameBy(linuxSysGetpeername, fd: fd)
+	end 'peersName'
+
+	export function areAlike(one Count, other Count) returns bool
+		return __Raw.loadWord(one, offset: 0) == __Raw.loadWord(other, offset: 0)
+	end 'areAlike'
+
+	export function optionSet(fd Count, level Count, option Count, value Count) returns Count
+		let word = __Raw.frameBuffer(wordBytes)
+		__Raw.storeWord(word, offset: 0, value: value)
+		return __Raw.syscall5(linuxSysSetsockopt, arg1: fd, arg2: level, arg3: option, arg4: word, arg5: intBytes)
+	end 'optionSet'
+
+	export function optionOf(fd Count, level Count, option Count) returns Count
+		let words = __Raw.frameBuffer(2 * wordBytes)
+		__Raw.storeWord(words, offset: 0, value: 0)
+		__Raw.storeWord(words, offset: wordBytes, value: intBytes)
+		if failed(__Raw.syscall5(linuxSysGetsockopt, arg1: fd, arg2: level, arg3: option, arg4: words, arg5: __Raw.wrappingAdd(words, right: wordBytes))) then panic("an option of a socket was not given")
+		return __Raw.loadWord(words, offset: 0)
+	end 'optionOf'
+
+	// errorThatWaits is the name of the error that waits at a socket, which the ask takes, 0 for none.
+	export function errorThatWaits(fd Count) returns String
+		return answerName(__Raw.wrappingSub(0, right: optionOf(fd, level: linuxSolSocket, option: linuxSoError)))
+	end 'errorThatWaits'
+
+	// listening is a socket that listens at a port of the system's choice, for so many connections past the first that nobody took.
+	export function listening(backlog Count, flags Count) returns Count
+		let fd = tcpSocket(flags)
+		if failed(bindTo(fd, name: anyPort())) or failed(listenAt(fd, backlog: backlog)) then panic("a socket does not listen")
+		return fd
+	end 'listening'
+
+	// awaited is the events that a socket reports once one of those asked for, its error or its end has come, which a segment's way over the
+	// loopback may hold up.
+	export function awaited(fd Count, events Count) returns Count
+		let entry = __Raw.frameBuffer(linuxPollFdBytes)
+		__Raw.storeWord32(entry, offset: 0, value: fd)
+		__Raw.storeWord32(entry, offset: linuxPollFdEventsOffset, value: events)
+		if __Raw.syscall5(linuxSysPpoll, arg1: entry, arg2: 1, arg3: 0, arg4: 0, arg5: linuxSignalMaskBytes) != 1 then panic("a socket reported nothing")
+		return __Raw.loadWord32(entry, offset: linuxPollFdEventsOffset) / reportedEventsScale
+	end 'awaited'
+
+	// connection is a socket that connected to a new one that listens, and the one that was accepted there.
+	export function connection() returns (Count, Count)
+		let listener = listening(1, flags: 0)
+		let client = tcpSocket(0)
+		if failed(connectTo(client, name: ownName(listener))) then panic("a connect to a socket that listens failed")
+		let server = acceptFrom(listener, flags: linuxSockCloexec)
+		if failed(server) then panic("a connection was not accepted")
+		closeIt(listener)
+		return (client, server)
+	end 'connection'
+
+	export function sendFrom(fd Count, buffer Count, count Count) returns Count
+		return __Raw.syscall6(linuxSysSendto, arg1: fd, arg2: buffer, arg3: count, arg4: linuxMsgNosignal, arg5: 0, arg6: 0)
+	end 'sendFrom'
+
+	export function sendWord(fd Count) returns Count
+		let value = __Raw.frameBuffer(wordBytes)
+		__Raw.storeWord(value, offset: 0, value: testWord)
+		return sendFrom(fd, buffer: value, count: wordBytes)
+	end 'sendWord'
+
+	export function receiveWord(fd Count, flags Count) returns Count
+		return __Raw.syscall6(linuxSysRecvfrom, arg1: fd, arg2: __Raw.frameBuffer(wordBytes), arg3: wordBytes, arg4: flags, arg5: 0, arg6: 0)
+	end 'receiveWord'
+
+	export function shut(fd Count, how Count) returns Count
+		return __Raw.syscall2(linuxSysShutdown, arg1: fd, arg2: how)
+	end 'shut'
+
+	// waitRecordOf is the record of a thread that waits in a connect to a name or in an accept, which has none.
+	export function waitRecordOf(fd Count, name Count) returns Count
+		let record = alloc(waitRecordBytes)
+		__Raw.storeWord(record, offset: waitArgumentOffset, value: fd)
+		__Raw.storeWord(record, offset: waitWordOffset, value: name)
+		return record
+	end 'waitRecordOf'
+
+	function waitsToConnect(context Count) returns Count
+		let record = testThreadArgument(context)
+		let fd = __Raw.loadWord(record, offset: waitArgumentOffset)
+		let name = __Raw.loadWord(record, offset: waitWordOffset)
+		beginWait(context)
+		endWait(context, result: connectTo(fd, name: name))
+		return 0
+	end 'waitsToConnect'
+
+	function waitsToAccept(context Count) returns Count
+		let fd = __Raw.loadWord(testThreadArgument(context), offset: waitArgumentOffset)
+		beginWait(context)
+		endWait(context, result: acceptFrom(fd, flags: linuxSockCloexec))
+		return 0
+	end 'waitsToAccept'
+
+	// connecting and accepting are the code of a thread for startWait, whose record is waitRecordOf's.
+	export function connecting() returns Count
+		return __Raw.codeAddress("waitsToConnect")
+	end 'connecting'
+
+	export function accepting() returns Count
+		return __Raw.codeAddress("waitsToAccept")
+	end 'accepting'
+
+	// answered is the answer of a thread's call, once that has come back.
+	export function answered(record Count) returns Count
+		let answer = awaitWait(record)
+		free(record)
+		return answer
+	end 'answered'
+#endif

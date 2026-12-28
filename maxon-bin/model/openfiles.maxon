@@ -81,6 +81,7 @@ typealias OpenFileList = Array with OpenFile
 // ObjectKind is what an object is to the calls that only one kind of file has.
 enum ObjectKind
 	socket
+	connection
 	memoryFile
 	signals
 	other
@@ -135,17 +136,58 @@ type Cuts
 	end 'bytesAt'
 end 'Cuts'
 
+// Piece is a buffer of a message that has several.
+type Piece
+	var address as Count
+	var bytes as Count
+
+	static function make(address Count, bytes Count) returns Piece
+		return Piece{address: address, bytes: bytes}
+	end 'make'
+end 'Piece'
+
+typealias Pieces = Array with Piece
+
 // Request is what a read or a write asks to move: where the bytes go or come from, how many there are, the flags of a send or a receive
-// (MSG_), and whether the call has waited, so that what it asked for before the wait is moved already.
+// (MSG_), whether the call has waited, and how many bytes it moved before that. What a message of several buffers (pieces) sends comes from them.
 type Request
 	var address as Count
 	var bytes as Count
 	var flags as Count
 	var waited as bool
+	var before as Count
+	var pieces as Pieces
 
-	static function make(address Count, bytes Count, flags Count = 0, waited bool = false) returns Request
-		return Request{address: address, bytes: bytes, flags: flags, waited: waited}
+	static function make(address Count, bytes Count, flags Count = 0) returns Request
+		return Request{address: address, bytes: bytes, flags: flags, waited: false, before: 0, pieces: Pieces.create(0)}
 	end 'make'
+
+	static function ofPieces(consumes pieces Pieces, bytes Count, flags Count) returns Request
+		return Request{address: 0, bytes: bytes, flags: flags, waited: false, before: 0, pieces: pieces}
+	end 'ofPieces'
+
+	// after is what is left of it, of which asked bytes are to move now, once a call that waited has moved the first ones.
+	function after(moved Count, asked Count, waits bool) returns Request
+		return Request{address: ir.wrapAdd(address, b: moved), bytes: asked, flags: flags, waited: waits, before: moved, pieces: pieces.clone()}
+	end 'after'
+
+	// bytesFrom are count of the bytes to write, from the one at a place on.
+	function bytesFrom(mutates memory Memory, at Count, count Count) returns ByteArray throws Fault
+		if pieces.isEmpty() then return try memory.readBytes(ir.wrapAdd(address, b: at), count: count)
+		var gathered = ByteArray.create(0)
+		var skipped = ir.wrapAdd(before, b: at)
+		for piece in pieces 'pieces'
+			if skipped >= piece.bytes 'passed'
+				skipped = ir.wrapSub(skipped, b: piece.bytes)
+				continue 'pieces'
+			end 'passed'
+			let part = smaller(ir.wrapSub(piece.bytes, b: skipped), b: ir.wrapSub(count, b: gathered.count()))
+			gathered.append(try memory.readBytes(ir.wrapAdd(piece.address, b: skipped), count: part))
+			skipped = 0
+			if gathered.count() == count then break 'pieces'
+		end 'pieces'
+		return gathered
+	end 'bytesFrom'
 end 'Request'
 
 // Transfer is what a read or a write of an object came to: its answer, with the events that it made (EPOLLIN, EPOLLOUT); the answer of
@@ -188,8 +230,8 @@ interface FileObject
 	function write(mutates self, mutates file OpenFile, mutates memory Memory, request Request) returns Transfer
 	// cuts are where Linux may cut a transfer of the object that asks for a number of bytes, though it had more to move or room for it.
 	function cuts(direction Direction, asked Count) returns Cuts
-	// ready is the events that an open file of the object is ready for now.
-	function ready(file OpenFile) returns Count
+	// ready is the events that an open file of the object is ready for now. A kind may keep that who asked found no room.
+	function ready(mutates self, file OpenFile) returns Count
 	// watchPoints are what a report of events of the object, which stands at the place given, hands over to the thread that gets it, none
 	// for a kind that the model's event queues and polls do not watch.
 	function watchPoints(at ObjectIndex, events Count) returns Option with Points
@@ -212,6 +254,8 @@ interface FileObject
 	// another one passed, and is the events that it made.
 	function passes(mutates self) returns Option with Passed
 	function receives(mutates self, consumes passed Passed) returns Count
+	// dispatches takes what the object sends over the loopback since it was last asked, none where it sends nothing.
+	function dispatches(mutates self) returns Option with Dispatches
 	// heldBytes is what the object has taken of the host since it was made.
 	function heldBytes() returns Count
 end 'FileObject'
@@ -246,6 +290,10 @@ extension FileObject
 	function receives(mutates self, consumes passed Passed) returns Count
 		panic("model: something is passed to an object that has no peer")
 	end 'receives'
+
+	function dispatches(mutates self) returns Option with Dispatches
+		return Option.none
+	end 'dispatches'
 end 'FileObject'
 
 // AbsentObject stands in the place of an object that is out of it (OpenFiles.taken), which nothing reaches there.
@@ -266,7 +314,7 @@ type AbsentObject implements FileObject
 		panic("model: the cuts of an object that is out of its place")
 	end 'cuts'
 
-	function ready(file OpenFile) returns Count
+	function ready(mutates self, file OpenFile) returns Count
 		panic("model: what an object that is out of its place is ready for")
 	end 'ready'
 
@@ -313,6 +361,10 @@ type AbsentObject implements FileObject
 	function receives(mutates self, consumes passed Passed) returns Count
 		panic("model: something is passed to an object that is out of its place")
 	end 'receives'
+
+	function dispatches(mutates self) returns Option with Dispatches
+		panic("model: what an object that is out of its place sends")
+	end 'dispatches'
 
 	function heldBytes() returns Count
 		panic("model: the size of an object that is out of its place")
@@ -361,16 +413,18 @@ end 'PlacedObject'
 typealias PlacedObjects = Array with PlacedObject
 
 // OpenFiles is every open file and object of the run, what the objects hold of the host (FileObject.heldBytes), a model time
-// that no expiry of an object comes before (nextExpiry), none where no object has one, and the signalfds among the objects.
+// that no expiry of an object comes before (nextExpiry), none where no object has one, the signalfds among the objects, and the network
+// that the TCP sockets among them are on.
 type OpenFiles
 	var files as OpenFileList
 	var objects as PlacedObjects
 	var held as Count
 	var nextExpiry as Deadline
 	var signalfds as ObjectIndexes
+	var net as Loopback
 
 	static function new() returns OpenFiles
-		return OpenFiles{files: OpenFileList.create(0), objects: PlacedObjects.create(0), held: 0, nextExpiry: Deadline.none, signalfds: ObjectIndexes.create(0)}
+		return OpenFiles{files: OpenFileList.create(0), objects: PlacedObjects.create(0), held: 0, nextExpiry: Deadline.none, signalfds: ObjectIndexes.create(0), net: Loopback.still()}
 	end 'new'
 
 	function made(mutates self, consumes object FileObject) returns ObjectIndex
@@ -449,6 +503,7 @@ type OpenFiles
 		let before = self.object(object).heldBytes()
 		let events = objects.get(place).object.closed(table.itemAt(files, at: at as Count))
 		self.changed(object, before: before, events: events)
+		if self.object(object).kind() == ObjectKind.connection then self.connectionClosed(object)
 		return true
 	end 'letGo'
 
@@ -486,7 +541,7 @@ type OpenFiles
 	end 'put'
 
 	// changed takes in what a change of an object, which held before bytes of the host until then, came to, and has it reach the object that
-	// it passes something to.
+	// it passes something to, and what it sends go on its way.
 	function changed(mutates self, at ObjectIndex, before Count, events Count)
 		held = heldSum(ir.wrapSub(held, b: before), b: self.object(at).heldBytes())
 		nextExpiry = earlier(nextExpiry.clone(), b: self.object(at).expiry(self))
@@ -495,9 +550,22 @@ type OpenFiles
 		if place >= objects.count() then panic("model: the object {at}, which the run has not made")
 		match consumes objects.get(place).object.passes() 'passes'
 			some(passed) then self.passedOn(passed)
-			none then return
+			none then break
 		end 'passes'
+		self.dispatched(at)
 	end 'changed'
+
+	// dispatched puts what an object sends on its way, and brings it where it has arrived.
+	function dispatched(mutates self, sender ObjectIndex)
+		let place = sender as ElementIndex
+		if place >= objects.count() then panic("model: the object {sender}, which the run has not made")
+		let sent = objects.get(place).object.dispatches()
+		if not sent.isSome() then return
+		for dispatch in sent.unwrap() 'dispatches'
+			net.send(sender, dispatch: dispatch.clone())
+		end 'dispatches'
+		self.segmentsArrived()
+	end 'dispatched'
 
 	function passedOn(mutates self, consumes passed Passed)
 		let to = passed.to
@@ -509,8 +577,10 @@ type OpenFiles
 	end 'passedOn'
 
 	// ready is the events that an open file is ready for now.
-	function ready(at OpenFileIndex) returns Count
-		return self.object(self.objectOf(at)).ready(self.file(at))
+	function ready(mutates self, at OpenFileIndex) returns Count
+		let place = self.objectOf(at) as ElementIndex
+		if place >= objects.count() then panic("model: an open file of an object that the run has not made")
+		return objects.get(place).object.ready(table.itemAt(files, at: at as Count))
 	end 'ready'
 
 	// expiry is the model time at which the clock alone next makes an open file ready.
@@ -519,9 +589,20 @@ type OpenFiles
 	end 'expiry'
 
 	// clockReached has the objects take in that the clock has reached the model time now, in the order they were made in, and then the
-	// event queues what happened to them, in the same order, which is the one that a queue reports expiries of one instant in.
+	// event queues what happened to them, in the same order, which is the one that a queue reports expiries of one instant in; and what was on
+	// its way over the loopback arrives.
 	function clockReached(mutates self, now Count)
-		if not hasCome(nextExpiry, now: now) then return
+		net.now = now
+		if hasCome(nextExpiry, now: now) then self.expiriesReached(now)
+		if hasCome(net.earliest(), now: now) then self.segmentsArrived()
+	end 'clockReached'
+
+	// nextArrival is the model time at which the next segment of the loopback arrives, which may be what a thread waits for with no deadline.
+	function nextArrival() returns Deadline
+		return net.earliest()
+	end 'nextArrival'
+
+	function expiriesReached(mutates self, now Count)
 		var made = Words.create(0)
 		for at in 0 upto objects.count() 'objects'
 			made.push(objects.get(at).object.clockReached(now))
@@ -533,5 +614,5 @@ type OpenFiles
 		for (at, events) in made.enumerated() 'made'
 			if events != 0 then self.woke(objectPlace(at as Count), events: events)
 		end 'made'
-	end 'clockReached'
+	end 'expiriesReached'
 end 'OpenFiles'

@@ -1,0 +1,125 @@
+// One end of a connection sends and closes as the other receives. Where the closing end had read all, the other gets every byte and then the
+// end; where it left a byte unread, which resets the connection, the other gets a part of them at most and then the error. In each round two
+// connections do so side by side, one of each kind, and each reader closes its own socket at once, whose number and event entry the next
+// round's have.
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// model-harness: processors 1 2 4, steps 513087
+//> 4 rounds: each reader had the bytes and the end, or a part of them and the reset
+// with: runtime/members
+
+let testRounds = 4 as Count
+
+let testBytes = 2000 as Count
+
+// How many bytes the closing end is sent, of which it reads one.
+let testUnreadBytes = 2 as Count
+
+// The words that a green thread of the test is given.
+let testSocketArgument = 0 as Count
+
+let testBufferArgument = 1 as Count
+
+function main() returns ExitCode
+	let address = loopbackAddress()
+	let bytes = bytesWithOwnBox()
+	bytesReserve(bytes, count: testBytes)
+	for at in 0 upto testBytes 'bytes'
+		bytesInsert(bytes, index: at, value: 1 as Byte)
+	end 'bytes'
+	for _ in 0 upto testRounds 'rounds'
+		testRound(address, bytes: bytes)
+	end 'rounds'
+	dropBytes(bytes)
+	dropBytes(address)
+	print("{testRounds} rounds: each reader had the bytes and the end, or a part of them and the reset\n")
+	return 0
+end 'main'
+
+function testRound(address Count, bytes Count)
+	var error = 0 as Count
+	let listener = socketListen(address, port: 0, datagram: false, errorAddress: __Raw.addressOf(error))
+	if error != 0 then panic("a listen failed")
+	let (ending, endingPeer) = testConnection(address, listener: listener)
+	let (resetting, resettingPeer) = testConnection(address, listener: listener)
+	socketClose(listener, errorAddress: __Raw.addressOf(error))
+	testSends(resettingPeer, bytes: bytes, count: testUnreadBytes)
+	let green = [testGreen(__Raw.codeAddress("testReadsToTheEnd"), socket: endingPeer, bytes: bytes), testGreen(__Raw.codeAddress("testReadsToTheReset"), socket: resettingPeer, bytes: bytes), testGreen(__Raw.codeAddress("testSendsAndEnds"), socket: ending, bytes: bytes), testGreen(__Raw.codeAddress("testSendsAndResets"), socket: resetting, bytes: bytes)]
+	for g in green 'greens'
+		_ = greenAwait(g)
+	end 'greens'
+end 'testRound'
+
+// testConnection is a socket that dialled a listener, and the one that was accepted there.
+function testConnection(address Count, listener Count) returns (Count, Count)
+	var error = 0 as Count
+	let client = socketConnect(address, port: socketBoundPort(listener, errorAddress: __Raw.addressOf(error)) as Count, ms: 0, datagram: false, errorAddress: __Raw.addressOf(error))
+	if error != 0 then panic("a dial of a listener failed")
+	let server = socketAccept(listener, errorAddress: __Raw.addressOf(error))
+	if error != 0 then panic("an accept failed")
+	return (client, server)
+end 'testConnection'
+
+function testGreen(code Count, socket Count, bytes Count) returns Count
+	let g = greenSpawn(code)
+	greenSetArgument(g, index: testSocketArgument, value: socket)
+	greenSetArgument(g, index: testBufferArgument, value: bytes)
+	greenReady(g)
+	return g
+end 'testGreen'
+
+function testSends(socket Count, bytes Count, count Count)
+	var error = 0 as Count
+	if socketSendFrom(socket, buffer: bytes, at: 0, count: count, errorAddress: __Raw.addressOf(error)) != count then panic("a send was not whole")
+end 'testSends'
+
+// testReceived is how many bytes a socket gave until its end or its error, and whether it was the end.
+function testReceived(socket Count, most Count) returns (Count, bool)
+	var error = 0 as Count
+	let room = bytesWithOwnBox()
+	bytesReserve(room, count: most)
+	var had = 0 as Count
+	var going = true
+	while going and had < most 'reads'
+		let got = socketReadAppending(socket, buffer: room, most: __Raw.wrappingSub(most, right: had), errorAddress: __Raw.addressOf(error))
+		had = __Raw.wrappingAdd(had, right: got)
+		going = got != 0
+	end 'reads'
+	dropBytes(room)
+	return (had, error == 0)
+end 'testReceived'
+
+function testSendsAndEnds(g Count) returns Count
+	let socket = greenArgument(g, index: testSocketArgument)
+	var error = 0 as Count
+	testSends(socket, bytes: greenArgument(g, index: testBufferArgument), count: testBytes)
+	socketClose(socket, errorAddress: __Raw.addressOf(error))
+	return 0
+end 'testSendsAndEnds'
+
+function testSendsAndResets(g Count) returns Count
+	let socket = greenArgument(g, index: testSocketArgument)
+	var error = 0 as Count
+	let (had, _) = testReceived(socket, most: 1)
+	if had != 1 then panic("the first of two bytes was not read")
+	testSends(socket, bytes: greenArgument(g, index: testBufferArgument), count: testBytes)
+	socketClose(socket, errorAddress: __Raw.addressOf(error))
+	return 0
+end 'testSendsAndResets'
+
+function testReadsToTheEnd(g Count) returns Count
+	let socket = greenArgument(g, index: testSocketArgument)
+	var error = 0 as Count
+	let (had, ended) = testReceived(socket, most: __Raw.wrappingAdd(testBytes, right: 1))
+	if had != testBytes or not ended then panic("a connection that was closed with nothing unread did not give every byte and its end")
+	socketClose(socket, errorAddress: __Raw.addressOf(error))
+	return 0
+end 'testReadsToTheEnd'
+
+function testReadsToTheReset(g Count) returns Count
+	let socket = greenArgument(g, index: testSocketArgument)
+	var error = 0 as Count
+	let (had, ended) = testReceived(socket, most: __Raw.wrappingAdd(testBytes, right: 1))
+	if had > testBytes or ended then panic("a connection that was closed with a byte unread did not end by its reset")
+	socketClose(socket, errorAddress: __Raw.addressOf(error))
+	return 0
+end 'testReadsToTheReset'

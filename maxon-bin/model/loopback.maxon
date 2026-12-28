@@ -1,0 +1,392 @@
+// The loopback, the network that the model's TCP sockets are on (tcpsockets.maxon): what is on its way between them, and their ports. A
+// segment takes no time, or one that the seed draws, on the model's clock, and arrives in the end, so that a run whose threads all wait
+// goes on till each has, and one that waits for a wake that was lost still hangs. Those from one socket to another arrive in the order that
+// they were sent in, as a receiver puts them in order whatever way they took.
+
+// loopbackStream is the stream that the network draws from, apart from every one of the search, so that a run with no such socket is the
+// same with it.
+let loopbackStream = 0x243185be4ee4b28c as Count
+
+// loopbackAddress is 127.0.0.1, and anyAddress 0.0.0.0, as a struct sockaddr_in holds them, read as one word.
+let loopbackAddress = 0x0100007f as Count
+
+let anyAddress = 0 as Count
+
+// The ports that Linux takes one from for a socket that asks for any (ip_local_port_range), and the lowest that needs no privilege.
+let lowestDrawnPort = 32768 as Count
+
+let highestDrawnPort = 60999 as Count
+
+let drawnPortCount = highestDrawnPort - lowestDrawnPort + 1
+
+let lowestOpenPort = 1024 as Count
+
+// timeWaitNanos is how long the end of a connection that ended it first keeps its port (TCP_TIMEWAIT_LEN).
+let timeWaitNanos = 60 * nanosPerSecond
+
+// A handshake whose peer has no room for it is made again as often as this, and is given up after one wait more: the asking by its socket
+// (tcp_syn_retries, and tcp_syn_linear_timeouts more), and the last step by the other (tcp_synack_retries).
+let evenAsksAgain = 4 as Count
+
+let mostAsksAgain = 6 + evenAsksAgain
+
+let mostJoinsAgain = 5 as Count
+
+// soonestAgainNanos is the shortest wait before a segment is sent again (TCP_TIMEOUT_MIN), of a kernel with a thousand ticks a second.
+let soonestAgainNanos = 2000000 as Count
+
+// againNanos is the wait before the last step of a handshake is made again that was made again tries times: a second, and then twice the one
+// before.
+function againNanos(tries Count) returns Count
+	return try nanosPerSecond shl tries otherwise panic("model: a segment that is sent again too often")
+end 'againNanos'
+
+// askAgainNanos is the same of an asking, whose first waits are all alike.
+function askAgainNanos(tries Count) returns Count
+	return againNanos(tries - evenAsksAgain if tries > evenAsksAgain else 0)
+end 'askAgainNanos'
+
+// The bounds of the time that a segment that is held up is on its way: a step of the model's, and the time that a busy softirq or a thread
+// that has its socket may hold it.
+let shortestWay = 100 as LogBound
+
+let longestWay = 20000000 as LogBound
+
+// loopbackSegmentBytes is the most bytes of a segment by the loopback's MTU of 65536, less the headers with a timestamp.
+let loopbackSegmentBytes = 65483 as LogBound
+
+let leastSegmentBytes = 536 as LogBound
+
+// What a socket's send buffer grows to on the loopback, once it is connected (tcp_sndbuf_expand), and the least that tcp_wmem may hold it to;
+// and the bytes that a socket takes before any is read (half of tcp_rmem's default, by tcp_adv_win_scale), with the least of them.
+let loopbackSendBuffer = 2626560 as LogBound
+
+let leastSendBuffer = 4608 as LogBound
+
+let loopbackWindow = 65536 as LogBound
+
+let leastWindow = 1152 as LogBound
+
+// Cargo is what a segment brings: the asking for a connection at a port (SYN); its answer, by the socket that is made for it, with how many
+// bytes that takes and the socket that listens (SYN and ACK); the last step of the handshake, with the same of the asker; bytes; how many
+// were taken in and up to which count more may come; the end of what the peer sends (FIN); a reset of a connection (RST); the answer to an
+// asking by a socket that has a connection with the asker's port already, with the port that was asked for and how often it was asked for again
+// (a challenge ACK); what the asker answers that by, which resets the connection (RST); and the answer to an asking at a port where nobody
+// listens (RST and ACK), which comes from the asker itself, as no other socket has a part in it.
+union Cargo
+	asks(port Count)
+	answers(limit Count, listener Option with ObjectIndex)
+	joins(limit Count)
+	carries(bytes ByteArray)
+	acknowledges(arrived Count, limit Count)
+	ends
+	resets
+	challenges(port Count, tries Count)
+	disowns
+	refuses
+
+	// isOfConnection is whether it goes to a socket that knows who sends it.
+	function isOfConnection() returns bool
+		return match self 'cargo'
+			asks or
+			answers or
+			challenges or
+			disowns or
+			refuses gives false
+			joins or
+			carries or
+			acknowledges or
+			ends or
+			resets gives true
+		end 'cargo'
+	end 'isOfConnection'
+
+	function isReset() returns bool
+		return match self 'cargo'
+			resets or
+			disowns or
+			refuses gives true
+			asks or
+			answers or
+			challenges or
+			joins or
+			carries or
+			acknowledges or
+			ends gives false
+		end 'cargo'
+	end 'isReset'
+end 'Cargo'
+
+// Dispatch is a segment that a socket sends to another; one that asks for a port, which knows no other yet, names its own.
+type Dispatch
+	var to as ObjectIndex
+	var cargo as Cargo
+
+	static function make(to ObjectIndex, consumes cargo Cargo) returns Dispatch
+		return Dispatch{to: to, cargo: cargo}
+	end 'make'
+end 'Dispatch'
+
+typealias Dispatches = Array with Dispatch
+
+// Segment is a dispatch on its way, with the model time that it arrives at, and how often it found no room.
+type Segment
+	var from as ObjectIndex
+	var to as ObjectIndex
+	var cargo as Cargo
+	var due as Count
+	var tries as Count
+
+	static function make(from ObjectIndex, to ObjectIndex, consumes cargo Cargo, due Count, tries Count = 0) returns Segment
+		return Segment{from: from, to: to, cargo: cargo, due: due, tries: tries}
+	end 'make'
+
+	function isBetween(sender ObjectIndex, receiver ObjectIndex) returns bool
+		return from == sender and to == receiver
+	end 'isBetween'
+end 'Segment'
+
+typealias Segments = Array with Segment
+
+// PortHolder is a socket that has a port: whether another may share it (SO_REUSEADDR), whether it listens there, the port at the other end
+// of its connection, and the time until which what is left of a connection that is over holds it (TIME_WAIT).
+type PortHolder
+	var port as Count
+	var object as ObjectIndex
+	var reuse as bool
+	var listening as bool
+	var toward as Option with Count
+	var until as Deadline
+
+	static function make(port Count, object ObjectIndex, reuse bool, listening bool, consumes toward Option with Count) returns PortHolder
+		return PortHolder{port: port, object: object, reuse: reuse, listening: listening, toward: toward, until: Deadline.none}
+	end 'make'
+
+	function lives() returns bool
+		return not until.isSome()
+	end 'lives'
+end 'PortHolder'
+
+typealias PortHolders = Array with PortHolder
+
+// Loopback is the network of a run: the segments on their way, the first to arrive first; the model time as the files last took it in; the
+// ports' holders, and the ports that were let go of, the last last; and what the run's seed draws of it, nothing in a run in turn (drawing):
+// how likely a segment is held up, where any is; the most bytes of a segment, of a send buffer and of what a socket takes; and whether a port
+// that was let go of comes again early.
+type Loopback
+	var segments as Segments
+	var now as Count
+	var delivering as bool
+	var holders as PortHolders
+	var freed as Words
+	var nextPort as Count
+	var draws as interp.Rng
+	var drawing as bool
+	var delayRate as Option with OneIn
+	var segmentBytes as Count
+	var sendBuffer as Count
+	var window as Count
+	var reusesEarly as bool
+
+	// still is the network of a run in turn: every segment arrives as it is sent.
+	static function still() returns Loopback
+		return Loopback{segments: Segments.create(0), now: 0, delivering: false, holders: PortHolders.create(0), freed: Words.create(0), nextPort: 0, draws: interp.Rng.stream(calibrationSeed, lo: loopbackStream), drawing: false, delayRate: Option.none, segmentBytes: loopbackSegmentBytes as Count, sendBuffer: loopbackSendBuffer as Count, window: loopbackWindow as Count, reusesEarly: false}
+	end 'still'
+
+	static function drawn(seed ir.Word) returns Loopback
+		var draws = interp.Rng.stream(seed, lo: loopbackStream)
+		var net = Loopback.still()
+		if coin(draws, oneIn: fairOneIn) then net.delayRate = Option.some(rateOf(draws))
+		if coin(draws, oneIn: fairOneIn) then net.segmentBytes = logUniform(draws, least: leastSegmentBytes, most: loopbackSegmentBytes)
+		if coin(draws, oneIn: fairOneIn) then net.sendBuffer = logUniform(draws, least: leastSendBuffer, most: loopbackSendBuffer)
+		if coin(draws, oneIn: fairOneIn) then net.window = logUniform(draws, least: leastWindow, most: loopbackWindow)
+		net.reusesEarly = coin(draws, oneIn: fairOneIn)
+		net.drawing = true
+		net.draws = draws
+		return net
+	end 'drawn'
+
+	// wayNanos is how long the next segment is on its way.
+	function wayNanos(mutates self) returns Count
+		if not delayRate.isSome() then return 0
+		if not coin(draws, oneIn: delayRate.clone().unwrap()) then return 0
+		return logUniform(draws, least: shortestWay, most: longestWay)
+	end 'wayNanos'
+
+	// send puts a dispatch of a socket on its way, behind those that the socket sent to the same one.
+	function send(mutates self, sender ObjectIndex, consumes dispatch Dispatch)
+		let receiver = dispatch.to
+		var due = ir.wrapAdd(now, b: self.wayNanos())
+		for segment in segments 'before'
+			if segment.isBetween(sender, receiver: receiver) then due = larger(due, b: segment.due)
+		end 'before'
+		self.place(Segment.make(sender, to: receiver, cargo: dispatch.cargo, due: due))
+	end 'send'
+
+	function place(mutates self, consumes segment Segment)
+		var at = segments.count()
+		while at > 0 and table.itemAt(segments, at: at - 1).due > segment.due 'later'
+			at = at - 1
+		end 'later'
+		segments.insert(at, value: segment)
+	end 'place'
+
+	// sendAgain has a segment that found no room come again after a wait, and those behind it after it.
+	function sendAgain(mutates self, sender ObjectIndex, receiver ObjectIndex, consumes cargo Cargo, wait Count, tries Count)
+		let due = ir.wrapAdd(now, b: wait)
+		var behind = Segments.create(0)
+		var others = Segments.create(0)
+		for segment in segments 'segments'
+			if segment.isBetween(sender, receiver: receiver) 'behind'
+				behind.push(segment.clone())
+			end 'behind' else 'other'
+				others.push(segment.clone())
+			end 'other'
+		end 'segments'
+		segments = others
+		self.place(Segment.make(sender, to: receiver, cargo: cargo, due: due, tries: table.successor(tries)))
+		for segment in behind 'behind'
+			self.place(Segment.make(sender, to: receiver, cargo: segment.cargo.clone(), due: larger(due, b: segment.due), tries: segment.tries))
+		end 'behind'
+	end 'sendAgain'
+
+	// earliest is the model time that the next segment arrives at.
+	function earliest() returns Deadline
+		return Option.none if segments.isEmpty() else Option.some(table.itemAt(segments, at: 0).due)
+	end 'earliest'
+
+	// arrived takes the next segment that has arrived.
+	function arrived(mutates self) returns Option with Segment
+		if segments.isEmpty() then return Option.none
+		if table.itemAt(segments, at: 0).due > now then return Option.none
+		return Option.some(segments.remove(0))
+	end 'arrived'
+
+	// expired lets go of the ports that a connection that is over has held long enough.
+	function expired(mutates self)
+		var kept = PortHolders.create(0)
+		for holder in holders 'holders'
+			if hasCome(holder.until, now: now) 'over'
+				freed.push(holder.port)
+			end 'over' else 'held'
+				kept.push(holder.clone())
+			end 'held'
+		end 'holders'
+		holders = kept
+	end 'expired'
+
+	function isHeld(port Count) returns bool
+		for holder in holders 'holders'
+			if holder.port == port then return true
+		end 'holders'
+		return false
+	end 'isHeld'
+
+	// conflicts is whether a socket may not have a port beside the others that do (inet_csk_bind_conflict): two that both share it may, unless
+	// the other one listens.
+	function conflicts(mutates self, port Count, by ObjectIndex, reuse bool) returns bool
+		self.expired()
+		for holder in holders 'holders'
+			if holder.port != port or (holder.object == by and holder.lives()) then continue 'holders'
+			if not reuse or not holder.reuse or holder.listening then return true
+		end 'holders'
+		return false
+	end 'conflicts'
+
+	// holds has a socket hold a port, or hold it as it now is.
+	function holds(mutates self, consumes holder PortHolder)
+		let at = self.placeOf(holder.object)
+		if at.isSome() 'held'
+			table.setItemAt(holders, at: at.unwrap(), value: holder)
+			return
+		end 'held'
+		holders.push(holder)
+	end 'holds'
+
+	// letsGo has a socket hold its port no more, or, where it waits, only for as long as what is left of its connection does.
+	function letsGo(mutates self, object ObjectIndex, waits bool)
+		let found = self.placeOf(object)
+		if not found.isSome() then return
+		let at = found.unwrap()
+		if waits 'waits'
+			var holder = table.itemAt(holders, at: at).clone()
+			holder.until = Deadline.some(ir.wrapAdd(now, b: timeWaitNanos))
+			holder.listening = false
+			table.setItemAt(holders, at: at, value: holder)
+			return
+		end 'waits'
+		freed.push(table.itemAt(holders, at: at).port)
+		_ = try holders.remove(at) otherwise panic("model: a holder of a port that is out of its place")
+	end 'letsGo'
+
+	// placeOf is where a socket is among the holders, none for one that has no port.
+	function placeOf(object ObjectIndex) returns Option with Count
+		for at in 0 upto holders.count() 'holders'
+			let holder = table.itemAt(holders, at: at)
+			if holder.object == object and holder.lives() then return Option.some(at)
+		end 'holders'
+		return Option.none
+	end 'placeOf'
+
+	function listenerAt(port Count) returns Option with ObjectIndex
+		for holder in holders 'holders'
+			if holder.port == port and holder.listening then return Option.some(holder.object)
+		end 'holders'
+		return Option.none
+	end 'listenerAt'
+
+	// connectedAt is the socket at a port whose connection, or the asking for one, is with the port toward, which a segment from there is for
+	// before it is for one that listens.
+	function connectedAt(port Count, toward Count) returns Option with ObjectIndex
+		for holder in holders 'holders'
+			if holder.port == port and holder.lives() and holder.toward.holds(toward) then return Option.some(holder.object)
+		end 'holders'
+		return Option.none
+	end 'connectedAt'
+
+	// portFor is a port for a socket that asks for any, none where all are held. Linux looks from a random place on, first at the ports of one
+	// parity: the odd ones for a bind (inet_csk_find_open_port), and the even ones for a connect (__inet_hash_connect), which nothing keeps
+	// from the very port that it connects to.
+	function portFor(mutates self, binds bool, toward Option with Count) returns Option with Count
+		self.expired()
+		let parity = 1 as Count if binds else 0
+		let half = drawnPortCount / 2
+		if drawing 'draws'
+			let again = self.freedPort(parity)
+			if reusesEarly and again.isSome() and coin(draws, oneIn: fairOneIn) then return again
+			if toward.isSome() and self.isDrawnFor(toward.clone().unwrap(), parity: parity) and coin(draws, oneIn: fairOneIn) then return toward.clone()
+			nextPort = draws.intN(half)
+		end 'draws'
+		for turn in 0 upto 2 'parities'
+			for step in 0 upto half 'ports'
+				let offset = ir.wrapAdd(nextPort, b: step as Count) mod half
+				let odd = ir.wrapAdd(parity, b: turn as Count) mod 2
+				let port = ir.wrapAdd(lowestDrawnPort, b: ir.wrapAdd(ir.wrapMul(offset, b: 2), b: odd))
+				if self.isHeld(port) then continue 'ports'
+				nextPort = ir.wrapAdd(offset, b: 1)
+				return Option.some(port)
+			end 'ports'
+		end 'parities'
+		return Option.none
+	end 'portFor'
+
+	// isDrawnFor is whether a port is a free one of those that are looked at first of a parity.
+	function isDrawnFor(port Count, parity Count) returns bool
+		return port >= lowestDrawnPort and port <= highestDrawnPort and port mod 2 == parity and not self.isHeld(port)
+	end 'isDrawnFor'
+
+	// freedPort is the last port that was let go of, of a parity, that is free.
+	function freedPort(parity Count) returns Option with Count
+		var at = freed.count()
+		while at > 0 'freed'
+			at = at - 1
+			let port = table.itemAt(freed, at: at)
+			if self.isDrawnFor(port, parity: parity) then return Option.some(port)
+		end 'freed'
+		return Option.none
+	end 'freedPort'
+end 'Loopback'
+
+function larger(a Count, b Count) returns Count
+	return a if a > b else b
+end 'larger'

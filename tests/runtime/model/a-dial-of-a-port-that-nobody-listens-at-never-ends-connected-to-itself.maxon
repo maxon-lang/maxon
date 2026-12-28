@@ -1,0 +1,53 @@
+// A dial of a port that nobody listens at is refused, though the system may give the dialling socket that very port, which connects it to
+// itself: the runtime closes such a socket and dials again. Each round dials the port that a connection's own end had, of the ports that the
+// system gives to a socket that connects.
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// model-harness: processors 1 2 4, steps 315756
+//> 6 dials of a port that nobody listens at: 6 refused
+// with: runtime/members
+
+let testRounds = 6 as Count
+
+function main() returns ExitCode
+	let address = loopbackAddress()
+	var refused = 0 as Count
+	for _ in 0 upto testRounds 'rounds'
+		if testDialIsRefused(address, port: testFreePort(address)) then refused = __Raw.wrappingAdd(refused, right: 1)
+	end 'rounds'
+	dropBytes(address)
+	print("{testRounds} dials of a port that nobody listens at: {refused} refused\n")
+	return 0
+end 'main'
+
+// testFreePort is the port that the dialling end of a connection had, which is free again: the other end closed first.
+function testFreePort(address Count) returns Count
+	var error = 0 as Count
+	let listener = socketListen(address, port: 0, datagram: false, errorAddress: __Raw.addressOf(error))
+	testEnded(error, what: "a listen")
+	let client = socketConnect(address, port: socketBoundPort(listener, errorAddress: __Raw.addressOf(error)) as Count, ms: 0, datagram: false, errorAddress: __Raw.addressOf(error))
+	testEnded(error, what: "a dial of a listener")
+	let port = socketBoundPort(client, errorAddress: __Raw.addressOf(error)) as Count
+	let server = socketAccept(listener, errorAddress: __Raw.addressOf(error))
+	testEnded(error, what: "an accept")
+	socketClose(server, errorAddress: __Raw.addressOf(error))
+	let room = bytesWithOwnBox()
+	bytesReserve(room, count: 1)
+	if socketReadAppending(client, buffer: room, most: 1, errorAddress: __Raw.addressOf(error)) != 0 then panic("a connection that the other end closed gave bytes")
+	testEnded(error, what: "a read of the end")
+	dropBytes(room)
+	socketClose(client, errorAddress: __Raw.addressOf(error))
+	socketClose(listener, errorAddress: __Raw.addressOf(error))
+	return port
+end 'testFreePort'
+
+function testDialIsRefused(address Count, port Count) returns bool
+	var error = 0 as Count
+	let socket = socketConnect(address, port: port, ms: 0, datagram: false, errorAddress: __Raw.addressOf(error))
+	if socket == 0 then return error == __Raw.wrappingAdd(socketConnectFailed, right: 1)
+	socketClose(socket, errorAddress: __Raw.addressOf(error))
+	return false
+end 'testDialIsRefused'
+
+function testEnded(error Count, what String)
+	if error != 0 then panic("{what} failed")
+end 'testEnded'

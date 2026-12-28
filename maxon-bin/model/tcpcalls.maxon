@@ -1,0 +1,520 @@
+// The calls of TCP sockets on the loopback (tcpsockets.maxon), as Linux v6.12's net/socket.c and net/ipv4/af_inet.c have them. A socket of
+// another family or type, an address that is not the loopback's, and an option that the model has no meaning for are gaps that name them.
+
+// mostNameBytes is the longest name of a socket (struct sockaddr_storage), and familyBytes what of one holds its family.
+let mostNameBytes = 128 as Count
+
+let familyBytes = 2 as Count
+
+// largestBacklog is what net.core.somaxconn holds the connections that a listener queues to.
+let largestBacklog = 4096 as Count
+
+// intBytes is the size of a C int, which every option that the model keeps is.
+let intBytes = 4 as Count
+
+let keepLimitSeconds = 32767 as Count
+
+let keepLimitProbes = 127 as Count
+
+// mostPieces is the most buffers of a struct msghdr (UIO_MAXIOV).
+let mostPieces = 1024 as Count
+
+// longestPiece is the longest buffer of one, whose length Linux reads as signed.
+let longestPiece = 0x7fffffffffffffff as Count
+
+let iovecWords = linuxIovecBytes / bytesPerWord
+
+// SocketName is the name that a call gives a socket or asks for, its port as a number, or what the call answers of it.
+union SocketName
+	named(address Count, port Count)
+	refused(outcome SyscallOutcome)
+end 'SocketName'
+
+// Connecting is what a look at a socket that a connect waits for found: it goes on, it is over with an answer, or it cannot begin.
+union Connecting
+	goesOn(answer SyscallOutcome)
+	over(outcome SyscallOutcome)
+end 'Connecting'
+
+// isNegativeInt is whether an argument that is a C int is negative.
+function isNegativeInt(argument Count) returns bool
+	return (argument and intSignBit) != 0
+end 'isNegativeInt'
+
+// nameAt is the name of a socket at an address, for a call that the text names. An address other than the loopback's and the one that stands
+// for all is of the host, which the model has none of.
+function nameAt(mutates memory Memory, address Count, length Count, call String) returns SocketName
+	if isNegativeInt(length) or length > mostNameBytes then return SocketName.refused(failure(linuxEinval))
+	let bytes = try memory.readBytes(address, count: length) otherwise return SocketName.refused(failure(linuxEfault))
+	if length < familyBytes then return SocketName.refused(failure(linuxEinval))
+	let family = try bytes.readWord16(0) otherwise panic("model: a name shorter than its length")
+	if family as Count == 0 then return SocketName.refused(gapOf(GapKind.unmodelled, what: "{call} of a name of no family"))
+	if length < linuxSockaddrIn4Bytes then return SocketName.refused(failure(linuxEinval))
+	if family as Count != linuxAfInet then return SocketName.refused(failure(linuxEafnosupport))
+	let port = try bytes.readWord16(linuxSockaddrPortOffset) otherwise panic("model: a name shorter than its length")
+	let host = try bytes.readWord32(linuxSockaddrIn4AddressOffset) otherwise panic("model: a name shorter than its length")
+	if host as Count != loopbackAddress and host as Count != anyAddress then return SocketName.refused(gapOf(GapKind.unmodelled, what: "{call} of the address {host:x}, which is not the loopback's"))
+	return SocketName.named(host as Count, port: port.byteSwapped() as Count)
+end 'nameAt'
+
+// nameStored writes the name of a socket to an address, as much of it as the length there says, and its whole length in the place of that
+// (move_addr_to_user).
+function nameStored(mutates memory Memory, address Count, lengthAt Count, host Count, port Count) returns SyscallOutcome
+	let room = try memory.loadWord(lengthAt, width: ir.RawWidth.width32) otherwise return failure(linuxEfault)
+	if isNegativeInt(room) then return failure(linuxEinval)
+	var name = ByteArray.filled(linuxSockaddrIn4Bytes, value: 0 as Byte)
+	let family = linuxAfInet as Word16
+	let number = try port as Word16 otherwise panic("model: a port past its word")
+	let word = try host as Word32 otherwise panic("model: an address past its word")
+	try name.writeWord16(0, value: family) otherwise panic("model: a name past its size")
+	try name.writeWord16(linuxSockaddrPortOffset, value: number.byteSwapped()) otherwise panic("model: a name past its size")
+	try name.writeWord32(linuxSockaddrIn4AddressOffset, value: word) otherwise panic("model: a name past its size")
+	let part = (try name.slice(0, endIndex: smaller(room, b: linuxSockaddrIn4Bytes)) otherwise panic("model: a part of a name")).toArray() as ByteArray
+	try memory.writeBytes(address, bytes: part) otherwise return failure(linuxEfault)
+	try memory.storeWord(lengthAt, value: linuxSockaddrIn4Bytes, width: ir.RawWidth.width32) otherwise return failure(linuxEfault)
+	return SyscallOutcome.returned(0)
+end 'nameStored'
+
+extension Machine
+	// socketCall is socket(family, type, protocol) of a TCP socket over IPv4.
+	function socketCall(mutates self, args Words) returns SyscallOutcome
+		let flags = argumentAt(args, at: 1) and intArgumentMask and not socketTypeMask
+		if (flags and not (linuxSockCloexec or linuxSockNonblock)) != 0 then return failure(linuxEinval)
+		let family = argumentAt(args, at: 0) and intArgumentMask
+		let kind = argumentAt(args, at: 1) and socketTypeMask
+		let protocol = argumentAt(args, at: 2) and intArgumentMask
+		if family != linuxAfInet or kind != linuxSockStream or (protocol != 0 and protocol != linuxIpprotoTcp) then return gapOf(GapKind.files, what: "socket of the family {family}, the type {kind} and the protocol {protocol}")
+		return self.opening(TcpSocket.new(system.files.net), access: linuxOpenReadWrite, flags: flags)
+	end 'socketCall'
+
+	// connectionNamed is socketNamed of a call that the model has for a TCP socket alone.
+	function connectionNamed(mutates self, fd Count, call SystemCall, args Words) returns Opened
+		return match consumes self.socketNamed(fd, call: call, args: args) 'fd'
+			refused(outcome) gives Opened.refused(outcome)
+			file(at) gives self.asConnection(at, call: call)
+		end 'fd'
+	end 'connectionNamed'
+
+	function asConnection(at OpenFileIndex, call SystemCall) returns Opened
+		if system.files.object(system.files.objectOf(at)).kind() == ObjectKind.connection then return Opened.file(at)
+		return Opened.refused(gapOf(GapKind.unmodelled, what: "{callName(call.rawValue)} of a socket of a pair"))
+	end 'asConnection'
+
+	// bindCall is bind(fd, address, address length).
+	function bindCall(mutates self, args Words) returns SyscallOutcome
+		return match consumes self.connectionNamed(argumentAt(args, at: 0), call: SystemCall.bind, args: args) 'fd'
+			refused(outcome) gives outcome
+			file(at) gives self.boundTo(system.files.objectOf(at), name: nameAt(memory, address: argumentAt(args, at: 1), length: argumentAt(args, at: 2) and intArgumentMask, call: "bind"))
+		end 'fd'
+	end 'bindCall'
+
+	function boundTo(mutates self, at ObjectIndex, consumes name SocketName) returns SyscallOutcome
+		return match consumes name 'name'
+			refused(outcome) gives outcome
+			named(host, port) gives self.boundAt(at, host: host, port: port)
+		end 'name'
+	end 'boundTo'
+
+	function boundAt(mutates self, at ObjectIndex, host Count, port Count) returns SyscallOutcome
+		if port != 0 and port < lowestOpenPort then return gapOf(GapKind.unmodelled, what: "bind of the port {port}, which takes a privilege")
+		var socket = system.files.connectionTaken(at).unwrap()
+		var outcome = failure(linuxEinval)
+		if socket.state == TcpState.closed and not socket.hasPort 'unbound'
+			outcome = system.files.portTaken(socket, at: at, port: port)
+			if socket.hasPort then socket.address = host
+		end 'unbound'
+		system.files.connectionPut(at, socket: socket)
+		return outcome
+	end 'boundAt'
+
+	// listenCall is listen(fd, backlog), which of a socket that listens changes how many connections it queues.
+	function listenCall(mutates self, args Words) returns SyscallOutcome
+		return match consumes self.connectionNamed(argumentAt(args, at: 0), call: SystemCall.listen, args: args) 'fd'
+			refused(outcome) gives outcome
+			file(at) gives self.listensAt(system.files.objectOf(at), backlog: smaller(argumentAt(args, at: 1) and intArgumentMask, b: largestBacklog))
+		end 'fd'
+	end 'listenCall'
+
+	function listensAt(mutates self, at ObjectIndex, backlog Count) returns SyscallOutcome
+		var socket = system.files.connectionTaken(at).unwrap()
+		let outcome = system.files.listens(socket, at: at, backlog: backlog)
+		system.files.connectionPut(at, socket: socket)
+		memory.races.adds(channelPoint(at, part: ChannelPart.readerOpened))
+		return outcome
+	end 'listensAt'
+
+	// accept4Call is accept4(fd, address, address length, flags): the fd of the first connection that waits, or a wait for one, which has the
+	// number that it is to have till it ends. Linux takes the number before it looks at the socket.
+	function accept4Call(mutates self, args Words) returns SyscallOutcome
+		let fd = argumentAt(args, at: 0)
+		match thread.midway() 'midway'
+			accepting(number) then return self.accepts(fd, file: thread.heldFile(fd).unwrap(), number: number, args: args)
+			start then break
+			part or
+			opening or
+			polling then panic("model: an accept that waits as another call does")
+		end 'midway'
+		return match consumes self.fileNamed(fd, call: SystemCall.accept4, args: args) 'fd'
+			refused(outcome) gives outcome
+			file(at) gives self.acceptBegun(fd, file: at, args: args)
+		end 'fd'
+	end 'accept4Call'
+
+	function acceptBegun(mutates self, fd Count, file OpenFileIndex, args Words) returns SyscallOutcome
+		if (argumentAt(args, at: 3) and intArgumentMask and not (linuxSockCloexec or linuxSockNonblock)) != 0 then return failure(linuxEinval)
+		let reserved = self.numberReserved()
+		if not reserved.isSome() then return failure(linuxEmfile)
+		return self.accepts(fd, file: file, number: reserved.unwrap(), args: args)
+	end 'acceptBegun'
+
+	// accepts gives the number to a connection, or back where the call ends without one.
+	function accepts(mutates self, fd Count, file OpenFileIndex, number Count, args Words) returns SyscallOutcome
+		let at = system.files.objectOf(file)
+		if system.files.object(at).kind() == ObjectKind.connection and argumentAt(args, at: 1) == 0 'connection'
+			var listener = system.files.connectionTaken(at).unwrap()
+			let listening = listener.state == TcpState.listening
+			let found = Option.some(listener.arrivals.remove(0)) if not listener.arrivals.isEmpty() else Option.none as Option with Arrival
+			system.files.connectionPut(at, socket: listener)
+			if found.isSome() then return self.accepted(found.unwrap(), number: number, flags: argumentAt(args, at: 3))
+			if listening and system.files.file(file).waits() 'waits'
+				let watched = Watched.make(SystemCall.accept4, files: [NumberedFile.make(fd, file: file)] as NumberedFiles, text: "a connection at the fd {fd}", timedOut: Option.none, midway: Midway.accepting(number))
+				return remadeWait(watched, deadline: Deadline.none)
+			end 'waits'
+			process.fds.free(number)
+			return failure(linuxEagain if listening else linuxEinval)
+		end 'connection'
+		process.fds.free(number)
+		return match consumes self.asSocket(file) 'file'
+			refused(outcome) gives outcome
+			file(_) gives gapOf(GapKind.unmodelled, what: "accept4 of a socket of a pair, or with an address")
+		end 'file'
+	end 'accepts'
+
+	function accepted(mutates self, arrival Arrival, number Count, flags Count) returns SyscallOutcome
+		memory.races.takes(channelPoint(arrival.asker, part: ChannelPart.writerOpened))
+		self.numberGiven(number, file: system.files.open(arrival.child, access: linuxOpenReadWrite, flags: flags), flags: flags)
+		return SyscallOutcome.returned(number)
+	end 'accepted'
+
+	// acceptingBroken is an accept whose wait a signal broke off, which gives its number up.
+	function acceptingBroken(mutates self, number Count) returns Option with Count
+		process.fds.free(number)
+		return Option.none
+	end 'acceptingBroken'
+
+	// connectCall is connect(fd, address, address length): the asking for a connection, and a wait for its handshake. One that is made while
+	// the socket's own goes on waits for that, and one that comes after it takes its outcome.
+	function connectCall(mutates self, args Words) returns SyscallOutcome
+		let fd = argumentAt(args, at: 0)
+		return match consumes self.connectionNamed(fd, call: SystemCall.connect, args: args) 'fd'
+			refused(outcome) gives outcome
+			file(at) gives self.connectTo(fd, file: at, name: nameAt(memory, address: argumentAt(args, at: 1), length: argumentAt(args, at: 2) and intArgumentMask, call: "connect"))
+		end 'fd'
+	end 'connectCall'
+
+	function connectTo(mutates self, fd Count, file OpenFileIndex, consumes name SocketName) returns SyscallOutcome
+		return match consumes name 'name'
+			refused(outcome) gives outcome
+			named(_, port) gives self.connectAt(fd, file: file, port: port)
+		end 'name'
+	end 'connectTo'
+
+	function connectAt(mutates self, fd Count, file OpenFileIndex, port Count) returns SyscallOutcome
+		let at = system.files.objectOf(file)
+		var socket = system.files.connectionTaken(at).unwrap()
+		let begins = socket.dialled == Dialled.unconnected
+		var begun = Connecting.goesOn(failure(linuxEalready))
+		match socket.dialled 'dialled'
+			connected then begun = Connecting.over(failure(linuxEisconn))
+			connecting then break
+			unconnected then begun = system.files.asksFor(socket, at: at, port: port)
+		end 'dialled'
+		if begins then memory.races.adds(channelPoint(at, part: ChannelPart.writerOpened))
+		system.files.connectionPut(at, socket: socket)
+		return match consumes begun 'begun'
+			over(outcome) gives outcome
+			goesOn(answer) gives answer if begins and not system.files.file(file).waits() else self.connectLooks(fd, file: file, answer: answer)
+		end 'begun'
+	end 'connectAt'
+
+	// connectLooks is a connect once its socket has asked: answer is what one that does not wait gives while the handshake goes on, which the
+	// one that began it gives whatever arrived: it has the socket till it returns.
+	function connectLooks(mutates self, fd Count, file OpenFileIndex, consumes answer SyscallOutcome) returns SyscallOutcome
+		let at = system.files.objectOf(file)
+		let waits = system.files.file(file).waits()
+		var socket = system.files.connectionTaken(at).unwrap()
+		let shakes = socket.isShaking()
+		var outcome = SyscallOutcome.returned(0)
+		if not shakes 'over'
+			socket.ended.taken(memory.races, at: at)
+			if socket.state == TcpState.joined 'made'
+				socket.dialled = Dialled.connected
+				if socket.opener.isSome() then memory.races.takes(channelPoint(socket.opener.clone().unwrap(), part: ChannelPart.readerOpened))
+			end 'made' else 'failed'
+				outcome = failure(socket.again(system.files.net))
+			end 'failed'
+		end 'over'
+		system.files.connectionPut(at, socket: socket)
+		if not shakes then return outcome
+		if not waits then return answer
+		return remadeWait(Watched.make(SystemCall.connect, files: [NumberedFile.make(fd, file: file)] as NumberedFiles, text: "the fd {fd} to be connected", timedOut: Option.none), deadline: Deadline.none)
+	end 'connectLooks'
+
+	// getsocknameCall is getsockname(fd, address, address length).
+	function getsocknameCall(mutates self, args Words) returns SyscallOutcome
+		return self.nameCall(SystemCall.getsockname, args: args)
+	end 'getsocknameCall'
+
+	// getpeernameCall is getpeername(fd, address, address length), of a socket that has a connection, though its peer has gone.
+	function getpeernameCall(mutates self, args Words) returns SyscallOutcome
+		return self.nameCall(SystemCall.getpeername, args: args)
+	end 'getpeernameCall'
+
+	function nameCall(mutates self, call SystemCall, args Words) returns SyscallOutcome
+		return match consumes self.connectionNamed(argumentAt(args, at: 0), call: call, args: args) 'fd'
+			refused(outcome) gives outcome
+			file(at) gives self.nameOf(system.files.objectOf(at), ofPeer: call == SystemCall.getpeername, args: args)
+		end 'fd'
+	end 'nameCall'
+
+	function nameOf(mutates self, at ObjectIndex, ofPeer bool, args Words) returns SyscallOutcome
+		var socket = system.files.connectionTaken(at).unwrap()
+		let isConnected = socket.state == TcpState.joined or socket.state == TcpState.joining
+		let host = loopbackAddress if ofPeer else socket.address
+		let port = socket.peerPort if ofPeer else socket.port
+		system.files.connectionPut(at, socket: socket)
+		if ofPeer and not isConnected then return failure(linuxEnotconn)
+		return nameStored(memory, address: argumentAt(args, at: 1), lengthAt: argumentAt(args, at: 2), host: host, port: port)
+	end 'nameOf'
+
+	// setsockoptCall is setsockopt(fd, level, option, value, value length) of the options that the model keeps.
+	function setsockoptCall(mutates self, args Words) returns SyscallOutcome
+		return match consumes self.connectionNamed(argumentAt(args, at: 0), call: SystemCall.setsockopt, args: args) 'fd'
+			refused(outcome) gives outcome
+			file(at) gives self.optionSet(system.files.objectOf(at), args: args)
+		end 'fd'
+	end 'setsockoptCall'
+
+	function optionSet(mutates self, at ObjectIndex, args Words) returns SyscallOutcome
+		let option = tcpOptionOf(args)
+		if not option.isSome() or option.holds(TcpOption.error) then return optionGap("setsockopt", args: args)
+		let length = argumentAt(args, at: 4) and intArgumentMask
+		if isNegativeInt(length) or length < intBytes then return failure(linuxEinval)
+		let value = try memory.loadWord(argumentAt(args, at: 3), width: ir.RawWidth.width32) otherwise return failure(linuxEfault)
+		var socket = system.files.connectionTaken(at).unwrap()
+		let took = socket.options.set(option.unwrap(), value: value)
+		system.files.connectionPut(at, socket: socket)
+		return SyscallOutcome.returned(0) if took else failure(linuxEinval)
+	end 'optionSet'
+
+	// getsockoptCall is getsockopt(fd, level, option, value, value length) of the options that the model keeps and of the error that waits,
+	// which it takes.
+	function getsockoptCall(mutates self, args Words) returns SyscallOutcome
+		return match consumes self.connectionNamed(argumentAt(args, at: 0), call: SystemCall.getsockopt, args: args) 'fd'
+			refused(outcome) gives outcome
+			file(at) gives self.optionGiven(system.files.objectOf(at), args: args)
+		end 'fd'
+	end 'getsockoptCall'
+
+	function optionGiven(mutates self, at ObjectIndex, args Words) returns SyscallOutcome
+		let option = tcpOptionOf(args)
+		if not option.isSome() then return optionGap("getsockopt", args: args)
+		let lengthAt = argumentAt(args, at: 4)
+		let room = try memory.loadWord(lengthAt, width: ir.RawWidth.width32) otherwise return failure(linuxEfault)
+		if isNegativeInt(room) then return failure(linuxEinval)
+		var socket = system.files.connectionTaken(at).unwrap()
+		let isError = option.holds(TcpOption.error)
+		if isError then socket.ended.taken(memory.races, at: at)
+		let why = socket.errorTaken() if isError else Errno.none
+		let value = (why.unwrap() if why.isSome() else 0) if isError else socket.options.valueOf(option.unwrap())
+		system.files.connectionPut(at, socket: socket)
+		var word = ByteArray.filled(intBytes, value: 0 as Byte)
+		let stored = try value as Word32 otherwise panic("model: an option past its word")
+		try word.writeWord32(0, value: stored) otherwise panic("model: an int past its size")
+		let count = smaller(room, b: intBytes)
+		let part = (try word.slice(0, endIndex: count) otherwise panic("model: a part of an int")).toArray() as ByteArray
+		try memory.writeBytes(argumentAt(args, at: 3), bytes: part) otherwise return failure(linuxEfault)
+		try memory.storeWord(lengthAt, value: count, width: ir.RawWidth.width32) otherwise return failure(linuxEfault)
+		return SyscallOutcome.returned(0)
+	end 'optionGiven'
+
+	// sendmsgCall is sendmsg(fd, message, flags) of a message of one or more buffers and nothing else.
+	function sendmsgCall(mutates self, args Words) returns SyscallOutcome
+		let fd = argumentAt(args, at: 0)
+		return match consumes self.socketNamed(fd, call: SystemCall.sendmsg, args: args) 'fd'
+			refused(outcome) gives outcome
+			file(at) gives self.messageSent(fd, file: at, args: args)
+		end 'fd'
+	end 'sendmsgCall'
+
+	function messageSent(mutates self, fd Count, file OpenFileIndex, args Words) returns SyscallOutcome
+		let flags = argumentAt(args, at: 2) and intArgumentMask
+		if (flags and not knownMessageFlags) != 0 then return gapOf(GapKind.unmodelled, what: "sendmsg with the flags {flags:x}")
+		return match consumes piecesAt(memory, message: argumentAt(args, at: 1)) 'message'
+			refused(outcome) gives outcome
+			pieces(pieces, bytes) gives self.transfers(SystemCall.sendmsg, direction: Direction.writes, fd: fd, file: file, whole: Request.ofPieces(pieces, bytes: bytes, flags: flags))
+		end 'message'
+	end 'messageSent'
+
+	// connectionShut is shutdown of a TCP socket.
+	function connectionShut(mutates self, at ObjectIndex, halves Count) returns SyscallOutcome
+		var socket = system.files.connectionTaken(at).unwrap()
+		var outcome = SyscallOutcome.returned(0)
+		var events = 0 as Count
+		match socket.state 'state'
+			listening or
+			asking or
+			joining then outcome = gapOf(GapKind.unmodelled, what: "shutdown of a socket that listens, or whose connect goes on")
+			closed then outcome = failure(linuxEnotconn)
+			joined then socket.dialled = Dialled.connected
+		end 'state'
+		if not socket.isShaking() and socket.state != TcpState.listening 'shuts'
+			socket.shuts(halves)
+			events = reportableEvents()
+		end 'shuts'
+		system.files.connectionPut(at, socket: socket, events: events)
+		return outcome
+	end 'connectionShut'
+end 'Machine'
+
+extension OpenFiles
+	// portTaken gives a socket a port, one that is free where it asks for any.
+	function portTaken(mutates self, mutates socket TcpSocket, at ObjectIndex, port Count) returns SyscallOutcome
+		var chosen = port
+		if port == 0 'any'
+			let free = net.portFor(true, toward: Option.none)
+			if not free.isSome() then return failure(linuxEaddrinuse)
+			chosen = free.unwrap()
+		end 'any' else if net.conflicts(port, by: at, reuse: socket.options.reuse) 'held'
+			return failure(linuxEaddrinuse)
+		end 'held'
+		socket.port = chosen
+		socket.hasPort = true
+		socket.choseItsPort = port != 0
+		return SyscallOutcome.returned(0)
+	end 'portTaken'
+
+	// listens has a socket listen. Others that share its port may have begun to since it was bound (inet_csk_listen_start).
+	function listens(mutates self, mutates socket TcpSocket, at ObjectIndex, backlog Count) returns SyscallOutcome
+		if socket.dialled != Dialled.unconnected or (socket.state != TcpState.closed and socket.state != TcpState.listening) then return failure(linuxEinval)
+		if socket.state == TcpState.closed 'begins'
+			if not socket.hasPort 'unbound'
+				let bound = self.portTaken(socket, at: at, port: 0)
+				if not socket.hasPort then return bound
+			end 'unbound' else if net.conflicts(socket.port, by: at, reuse: socket.options.reuse) 'held'
+				return failure(linuxEaddrinuse)
+			end 'held'
+			socket.state = TcpState.listening
+		end 'begins'
+		socket.backlog = backlog
+		return SyscallOutcome.returned(0)
+	end 'listens'
+
+	// asksFor has a socket ask for a connection at a port.
+	function asksFor(mutates self, mutates socket TcpSocket, at ObjectIndex, port Count) returns Connecting
+		if socket.state != TcpState.closed then return Connecting.over(failure(linuxEisconn))
+		if not socket.hasPort 'unbound'
+			let free = net.portFor(false, toward: Option.some(port))
+			if not free.isSome() then return Connecting.over(failure(linuxEaddrnotavail))
+			socket.port = free.unwrap()
+			socket.hasPort = true
+			socket.choseItsPort = false
+		end 'unbound' else if net.connectedAt(socket.port, toward: port).isSome() 'taken'
+			return Connecting.over(failure(linuxEaddrnotavail))
+		end 'taken'
+		socket.address = loopbackAddress
+		socket.peerPort = port
+		socket.state = TcpState.asking
+		socket.dialled = Dialled.connecting
+		socket.sends(at, cargo: Cargo.asks(port))
+		return Connecting.goesOn(failure(linuxEinprogress))
+	end 'asksFor'
+end 'OpenFiles'
+
+// TcpOption is an option that the model keeps, by its level and its number, or the error that waits (SO_ERROR).
+enum TcpOption
+	reuse
+	keepsAlive
+	error
+	noDelay
+	keepIdle
+	keepInterval
+	keepProbes
+end 'TcpOption'
+
+function tcpOptionOf(args Words) returns Option with TcpOption
+	let level = argumentAt(args, at: 1) and intArgumentMask
+	let number = argumentAt(args, at: 2) and intArgumentMask
+	if level == linuxSolSocket 'socket'
+		if number == linuxSoReuseaddr then return Option.some(TcpOption.reuse)
+		if number == linuxSoKeepalive then return Option.some(TcpOption.keepsAlive)
+		if number == linuxSoError then return Option.some(TcpOption.error)
+	end 'socket'
+	if level == linuxIpprotoTcp 'tcp'
+		if number == linuxTcpNodelay then return Option.some(TcpOption.noDelay)
+		if number == linuxTcpKeepidle then return Option.some(TcpOption.keepIdle)
+		if number == linuxTcpKeepintvl then return Option.some(TcpOption.keepInterval)
+		if number == linuxTcpKeepcnt then return Option.some(TcpOption.keepProbes)
+	end 'tcp'
+	return Option.none
+end 'tcpOptionOf'
+
+function optionGap(call String, args Words) returns SyscallOutcome
+	return gapOf(GapKind.unmodelled, what: "{call} of the option {argumentAt(args, at: 2) and intArgumentMask} of the level {argumentAt(args, at: 1) and intArgumentMask}")
+end 'optionGap'
+
+extension TcpOptions
+	// set gives an option a value, and is whether it takes it.
+	function set(mutates self, option TcpOption, value Count) returns bool
+		let most = keepLimitProbes if option == TcpOption.keepProbes else keepLimitSeconds
+		let isKept = value >= 1 and value <= most
+		match option 'option'
+			reuse then reuse = value != 0
+			keepsAlive then keepsAlive = value != 0
+			noDelay then noDelay = value != 0
+			keepIdle then keepIdle = value if isKept else keepIdle
+			keepInterval then keepInterval = value if isKept else keepInterval
+			keepProbes then keepProbes = value if isKept else keepProbes
+			error then panic("model: the error of a socket is set")
+		end 'option'
+		return isKept or option == TcpOption.reuse or option == TcpOption.keepsAlive or option == TcpOption.noDelay
+	end 'set'
+
+	function valueOf(option TcpOption) returns Count
+		return match option 'option'
+			reuse gives 1 if reuse else 0
+			keepsAlive gives 1 if keepsAlive else 0
+			noDelay gives 1 if noDelay else 0
+			keepIdle gives keepIdle
+			keepInterval gives keepInterval
+			keepProbes gives keepProbes
+			error gives panic("model: the error of a socket is no option that it keeps")
+		end 'option'
+	end 'valueOf'
+end 'TcpOptions'
+
+// Message is the buffers of a struct msghdr and how many bytes they hold, or what the call answers of it.
+union Message
+	pieces(pieces Pieces, bytes Count)
+	refused(outcome SyscallOutcome)
+end 'Message'
+
+function piecesAt(mutates memory Memory, message Count) returns Message
+	let words = try memory.loadWords(message, count: linuxMsghdrBytes / bytesPerWord) otherwise return Message.refused(failure(linuxEfault))
+	if table.itemAt(words, at: 0) != 0 then return Message.refused(gapOf(GapKind.unmodelled, what: "sendmsg with an address"))
+	if table.itemAt(words, at: linuxMsghdrControlLengthOffset / bytesPerWord) != 0 then return Message.refused(gapOf(GapKind.unmodelled, what: "sendmsg with control data"))
+	let vector = table.itemAt(words, at: linuxMsghdrIovOffset / bytesPerWord)
+	let count = table.itemAt(words, at: linuxMsghdrIovlenOffset / bytesPerWord)
+	if count > mostPieces then return Message.refused(failure(linuxEmsgsize))
+	let named = try memory.loadWords(vector, count: ir.wrapMul(count, b: iovecWords)) otherwise return Message.refused(failure(linuxEfault))
+	var pieces = Pieces.create(0)
+	var bytes = 0 as Count
+	for at in 0 upto count 'pieces'
+		let first = ir.wrapMul(at as Count, b: iovecWords)
+		let length = table.itemAt(named, at: ir.wrapAdd(first, b: linuxIovecLengthOffset / bytesPerWord))
+		if length > longestPiece then return Message.refused(failure(linuxEinval))
+		pieces.push(Piece.make(table.itemAt(named, at: first), bytes: length))
+		bytes = smaller(ir.wrapAdd(bytes, b: length), b: mostTransferBytes)
+	end 'pieces'
+	return Message.pieces(pieces, bytes: bytes)
+end 'piecesAt'

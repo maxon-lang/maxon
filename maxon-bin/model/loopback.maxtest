@@ -1,0 +1,131 @@
+let firstEnd = 1 as ObjectIndex
+
+let secondEnd = 2 as ObjectIndex
+
+function bytesOf(count Count) returns Cargo
+	return Cargo.carries(ByteArray.filled(count, value: 0 as Byte))
+end 'bytesOf'
+
+function sizeOf(segment Segment) returns Count
+	return match segment.cargo 'cargo'
+		carries(bytes) gives bytes.count()
+		asks or
+		answers or
+		joins or
+		acknowledges or
+		ends or
+		resets or
+		challenges or
+		disowns or
+		refuses gives panic("a segment of no bytes")
+	end 'cargo'
+end 'sizeOf'
+
+// expectNext holds the next segment that arrives to carry size bytes to a socket.
+function expectNext(mutates net Loopback, to ObjectIndex, size Count) throws TestFailure
+	let next = net.arrived()
+	try Expect.isTrue(next.isSome(), message: "the segment of {size} bytes has not arrived")
+	let segment = next.unwrap()
+	try Expect.equal(sizeOf(segment), expected: size)
+	try Expect.isTrue(segment.to == to, message: "the segment of {size} bytes went to {segment.to}")
+end 'expectNext'
+
+function holderAt(port Count, object ObjectIndex, consumes toward Option with Count = Option.none) returns PortHolder
+	return PortHolder.make(port, object: object, reuse: false, listening: false, toward: toward)
+end 'holderAt'
+
+test 'the segments between two sockets arrive in the order that they were sent in, whatever way each took, and all arrive'
+	for seed in 0 upto 64 'seeds'
+		var net = Loopback.drawn(seed as ir.Word)
+		net.delayRate = Option.some(likeliestOneIn)
+		for size in 1 to 20 'sends'
+			net.send(firstEnd, dispatch: Dispatch.make(secondEnd, cargo: bytesOf(size as Count)))
+			net.now = ir.wrapAdd(net.now, b: 100)
+		end 'sends'
+		var last = 0 as Count
+		while net.earliest().isSome() 'arrivals'
+			net.now = larger(net.now, b: net.earliest().unwrap())
+			let size = sizeOf(net.arrived().unwrap())
+			Expect.equal(size, expected: last + 1, message: "the seed {seed}")
+			last = size
+		end 'arrivals'
+		Expect.equal(last, expected: 20)
+	end 'seeds'
+end 'the segments between two sockets arrive in the order that they were sent in, whatever way each took, and all arrive'
+
+test 'a segment that is sent again comes after its wait, and those behind it after it'
+	var net = Loopback.still()
+	net.send(firstEnd, dispatch: Dispatch.make(secondEnd, cargo: bytesOf(1)))
+	net.send(firstEnd, dispatch: Dispatch.make(secondEnd, cargo: bytesOf(2)))
+	net.send(secondEnd, dispatch: Dispatch.make(firstEnd, cargo: bytesOf(3)))
+	let first = net.arrived().unwrap()
+	net.sendAgain(firstEnd, receiver: secondEnd, cargo: first.cargo.clone(), wait: againNanos(first.tries), tries: first.tries)
+	try expectNext(net, to: firstEnd, size: 3)
+	Expect.isFalse(net.arrived().isSome(), message: "a segment overtakes the one before it")
+	net.now = nanosPerSecond - 1
+	Expect.isFalse(net.arrived().isSome(), message: "a segment comes again before its time")
+	net.now = nanosPerSecond
+	let again = net.arrived().unwrap()
+	Expect.equal(sizeOf(again), expected: 1)
+	net.sendAgain(firstEnd, receiver: secondEnd, cargo: again.cargo.clone(), wait: againNanos(again.tries), tries: again.tries)
+	Expect.equal(net.earliest().unwrap(), expected: 3 * nanosPerSecond)
+	net.now = 3 * nanosPerSecond
+	try expectNext(net, to: secondEnd, size: 1)
+	try expectNext(net, to: secondEnd, size: 2)
+end 'a segment that is sent again comes after its wait, and those behind it after it'
+
+test 'a port for a bind is odd and one for a connect even while there are such, and none that is held'
+	for drawn in [false, true] 'networks'
+		var net = Loopback.drawn(5) if drawn else Loopback.still()
+		for index in 0 upto 200 'ports'
+			for binds in [true, false] 'users'
+				let port = net.portFor(binds, toward: Option.none).unwrap()
+				Expect.isTrue(port >= lowestDrawnPort and port <= highestDrawnPort, message: "the port {port}")
+				Expect.equal(port mod 2, expected: 1 if binds else 0)
+				Expect.isFalse(net.isHeld(port), message: "the port {port} is held")
+				net.holds(holderAt(port, object: objectPlace(ir.wrapAdd(ir.wrapMul(index as Count, b: 2), b: 1 if binds else 0))))
+			end 'users'
+		end 'ports'
+	end 'networks'
+end 'a port for a bind is odd and one for a connect even while there are such, and none that is held'
+
+test 'a connect is given the port that it asks at in some run, where that is free'
+	var own = 0 as Count
+	for seed in 0 upto 64 'seeds'
+		var net = Loopback.drawn(seed as ir.Word)
+		if net.portFor(false, toward: Option.some(40000)).holds(40000) then own = table.successor(own)
+		net.holds(holderAt(40000, object: firstEnd))
+		Expect.isFalse(net.portFor(false, toward: Option.some(40000)).holds(40000), message: "a port that is held is given")
+	end 'seeds'
+	Expect.isTrue(own > 0)
+end 'a connect is given the port that it asks at in some run, where that is free'
+
+test 'the port of a connection that is over is held for its minute, by no socket that lives'
+	var net = Loopback.still()
+	net.holds(holderAt(40000, object: firstEnd, toward: Option.some(40001)))
+	Expect.isTrue(net.connectedAt(40000, toward: 40001).isSome())
+	Expect.isFalse(net.connectedAt(40000, toward: 40003).isSome())
+	net.letsGo(firstEnd, waits: true)
+	Expect.isFalse(net.connectedAt(40000, toward: 40001).isSome())
+	Expect.isTrue(net.conflicts(40000, by: secondEnd, reuse: false))
+	Expect.isTrue(net.conflicts(40000, by: secondEnd, reuse: true), message: "the first did not share it")
+	net.now = timeWaitNanos
+	Expect.isFalse(net.conflicts(40000, by: secondEnd, reuse: false))
+end 'the port of a connection that is over is held for its minute, by no socket that lives'
+
+test 'a run in turn holds no segment up, and the network of a seed is always the same'
+	var still = Loopback.still()
+	for _ in 0 upto 100 'ways'
+		Expect.equal(still.wayNanos(), expected: 0)
+	end 'ways'
+	for seed in 0 upto 32 'seeds'
+		var one = Loopback.drawn(seed as ir.Word)
+		var other = Loopback.drawn(seed as ir.Word)
+		Expect.equal(one.sendBuffer, expected: other.sendBuffer)
+		Expect.equal(one.window, expected: other.window)
+		Expect.equal(one.segmentBytes, expected: other.segmentBytes)
+		for _ in 0 upto 20 'ways'
+			Expect.equal(one.wayNanos(), expected: other.wayNanos())
+		end 'ways'
+	end 'seeds'
+end 'a run in turn holds no segment up, and the network of a seed is always the same'

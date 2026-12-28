@@ -7,6 +7,9 @@ let pathBytes = 4096 as Count
 // The path that the model's openat answers no such file for: a program asks for its cgroup to find its CPU quota.
 let cgroupName = "cgroup"
 
+// The file that a program reads the longest backlog of a listener from, which is the one file with bytes that the model's openat opens.
+let backlogLimitPath = "/proc/sys/net/core/somaxconn"
+
 // The link that the model's readlinkat answers no such file for, where the directory is the one that a program that ends gives.
 let executableLink = "/proc/self/exe"
 
@@ -233,13 +236,18 @@ extension Machine
 
 	// transferred is a transfer of an open file, by the flags of a send or a receive (MSG_).
 	function transferred(mutates self, call SystemCall, direction Direction, fd Count, file OpenFileIndex, args Words, flags Count = 0) returns SyscallOutcome
-		let before = thread.moved()
 		let asked = smaller(argumentAt(args, at: 2), b: mostTransferBytes)
 		if direction == Direction.reads and system.files.object(system.files.objectOf(file)).kind() == ObjectKind.signals then return self.signalsRead(fd, file: file, address: argumentAt(args, at: 1), bytes: asked)
-		let left = try asked - before otherwise panic("model: a transfer moved more than it was asked to")
+		return self.transfers(call, direction: direction, fd: fd, file: file, whole: Request.make(argumentAt(args, at: 1), bytes: asked, flags: flags))
+	end 'transferred'
+
+	// transfers is the transfer that a call asked for as a whole, or the rest of it where the call waited with a part moved.
+	function transfers(mutates self, call SystemCall, direction Direction, fd Count, file OpenFileIndex, consumes whole Request) returns SyscallOutcome
+		let before = thread.moved()
+		let left = try whole.bytes - before otherwise panic("model: a transfer moved more than it was asked to")
 		let cut = self.cutBytes(call, direction: direction, cuts: system.files.object(system.files.objectOf(file)).cuts(direction, asked: left))
-		let request = Request.make(ir.wrapAdd(argumentAt(args, at: 1), b: before), bytes: cut.unwrap() if cut.isSome() else left, flags: flags, waited: thread.waits())
-		let waits = system.files.file(file).waits() and (flags and linuxMsgDontwait) == 0
+		let request = whole.after(before, asked: cut.unwrap() if cut.isSome() else left, waits: thread.waits())
+		let waits = system.files.file(file).waits() and (whole.flags and linuxMsgDontwait) == 0
 		return match consumes system.files.transfer(direction, at: file, memory: memory, request: request) 'transfer'
 			done(value, _) gives SyscallOutcome.returned(movedInAll(before, value: value))
 			refused(outcome) gives SyscallOutcome.returned(before) if before > 0 else outcome
@@ -247,7 +255,7 @@ extension Machine
 			partly(more, _) gives self.nothingYet(call, direction: direction, fd: fd, file: file, waits: waits, before: before, more: more)
 			unread(more) gives SyscallOutcome.signals(target.linuxSignalNumber("SIGPIPE"), value: movedInAll(before, value: more if more > 0 else errnoWord(linuxEpipe)))
 		end 'transfer'
-	end 'transferred'
+	end 'transfers'
 
 	// cutBytes is how many bytes a transfer of a call moves that is cut short now, none where it is whole: at one of its cuts, where
 	// the call's row says that a transfer of it may be short and the scheduler says so.
@@ -406,13 +414,20 @@ extension Machine
 			opening(number, others) then return self.openingAgain(number, others: others, flags: flags)
 			start then break
 			part or
+			accepting or
 			polling then panic("model: an open that waits as another call does")
 		end 'midway'
 		return match consumes pathAt(memory, address: argumentAt(args, at: 1)) 'path'
 			refused(outcome) gives outcome
-			path(path) gives self.namedOpened(path, flags: flags) if fifoMayBe(path) else pathAnswer(path, call: "openat", missing: cgroupName, asked: true)
+			path(path) gives self.pathOpened(path, flags: flags)
 		end 'path'
 	end 'openatCall'
+
+	function pathOpened(mutates self, path String, flags Count) returns SyscallOutcome
+		if fifoMayBe(path) then return self.namedOpened(path, flags: flags)
+		if path == backlogLimitPath and (flags and accessModeMask) == linuxAccessReadOnly then return self.opening(FixedFile.of("{largestBacklog}\n"), access: linuxAccessReadOnly, flags: flags)
+		return pathAnswer(path, call: "openat", missing: cgroupName, asked: true)
+	end 'pathOpened'
 
 	// readlinkatCall is readlinkat(directory, path, buffer, size): the link of the running executable is no such file for a program that
 	// ends, which asks for its sidecar (runtime/tracenames.maxon, sidecarOpened) and goes on without. A program that asks for its own path

@@ -1,0 +1,42 @@
+// A client closes with a word that it has not read, which resets its connection, and the next client connects to the same socket at once. The
+// system may give that one the port of the first while the reset is on its way, so that its asking meets what is left of the first connection.
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+//> 20 connects were answered, each by a connection of its own, and the end that was left was reset: true, true, true
+// with: runtime/modelcalls
+// with: runtime/callfds
+// with: runtime/calltcp
+// with: runtime/looks
+// with: runtime/machinemodel
+// with: runtime/rounds
+// with: runtime/threads
+
+let testRounds = 20 as Count
+
+let pollIn = 1 as Count
+
+function main() returns ExitCode
+	let listener = listening(16, flags: 0)
+	let name = ownName(listener)
+	var areAnswered = true
+	var areOwn = true
+	var areReset = true
+	for _ in 0 upto testRounds 'rounds'
+		let client = tcpSocket(0)
+		if failed(connectTo(client, name: name)) then panic("a connect to a socket that listens failed")
+		let left = acceptFrom(listener, flags: 0)
+		_ = sendWord(left)
+		_ = awaited(client, events: pollIn)
+		closeIt(client)
+		let next = tcpSocket(0)
+		if failed(connectTo(next, name: name)) then areAnswered = false
+		let server = acceptFrom(listener, flags: 0)
+		_ = sendWord(server)
+		if receiveWord(next, flags: 0) != wordBytes then areOwn = false
+		if answerName(receiveWord(left, flags: 0)) != "ECONNRESET" then areReset = false
+		closeIt(server)
+		closeIt(next)
+		closeIt(left)
+	end 'rounds'
+	print("{testRounds} connects were answered, each by a connection of its own, and the end that was left was reset: {areAnswered}, {areOwn}, {areReset}\n")
+	return 0
+end 'main'

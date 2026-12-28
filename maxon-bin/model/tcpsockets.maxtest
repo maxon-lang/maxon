@@ -1,0 +1,589 @@
+let nameBuffer = scratch + 0x800
+
+let nameLength = scratch + 0x880
+
+// messageBuffer is where the struct msghdr of a sendmsg lies, and vectorBuffer its io vector.
+let messageBuffer = scratch + 0x900
+
+let vectorBuffer = scratch + 0x980
+
+// Talk is a connection of a rig: the socket that listens and its port, the one that asked, and the one that was accepted.
+type Talk
+	var listener as Count
+	var port as Count
+	var client as Count
+	var server as Count
+
+	static function make(listener Count, port Count, client Count, server Count) returns Talk
+		return Talk{listener: listener, port: port, client: client, server: server}
+	end 'make'
+end 'Talk'
+
+function tcpSocket(mutates m Machine, flags Count = 0) returns Count
+	return callOn(m, number: linuxSysSocket, args: [linuxAfInet, linuxSockStream or flags, 0] as Words)
+end 'tcpSocket'
+
+// nameArgs are the arguments of a call that names a port of the loopback for an fd.
+function nameArgs(mutates m Machine, fd Count, port Count) returns Words
+	putWords(m, address: nameBuffer, words: [linuxAfInet or ((port and 0xff) shl 24) or (((port shr 8) and 0xff) shl 16) or (loopbackAddress shl 32), 0] as Words)
+	return [fd, nameBuffer, linuxSockaddrIn4Bytes] as Words
+end 'nameArgs'
+
+// portOf is the port of a name that a call gives.
+function portOf(mutates m Machine, number Count, fd Count) returns Count
+	putWords(m, address: nameLength, words: [linuxSockaddrIn4Bytes] as Words)
+	if callOn(m, number: number, args: [fd, nameBuffer, nameLength] as Words) != 0 then panic("the name of the fd {fd}")
+	let name = storedWord(m, address: nameBuffer)
+	return ((name shr 24) and 0xff) or (((name shr 16) and 0xff) shl 8)
+end 'portOf'
+
+function ownPort(mutates m Machine, fd Count) returns Count
+	return portOf(m, number: linuxSysGetsockname, fd: fd)
+end 'ownPort'
+
+function listens(mutates m Machine, backlog Count) returns Count
+	let fd = tcpSocket(m, flags: linuxSockNonblock)
+	if binds(m, fd: fd, port: 0) != 0 then panic("the bind of a port")
+	if callOn(m, number: linuxSysListen, args: [fd, backlog] as Words) != 0 then panic("the listen")
+	return fd
+end 'listens'
+
+function connects(mutates m Machine, fd Count, port Count) returns Count
+	let args = nameArgs(m, fd: fd, port: port)
+	return callOn(m, number: linuxSysConnect, args: args)
+end 'connects'
+
+function connectsNew(mutates m Machine, port Count) returns Count
+	let fd = tcpSocket(m)
+	return connects(m, fd: fd, port: port)
+end 'connectsNew'
+
+function binds(mutates m Machine, fd Count, port Count) returns Count
+	let args = nameArgs(m, fd: fd, port: port)
+	return callOn(m, number: linuxSysBind, args: args)
+end 'binds'
+
+// hasWait is whether a call waits.
+function hasWait(made SyscallOutcome) returns bool
+	return match made 'outcome'
+		blocked gives true
+		returned or
+		exited or
+		threadEnded or
+		signals or
+		signalled or
+		restored or
+		gap gives false
+	end 'outcome'
+end 'hasWait'
+
+function acceptArgs(fd Count) returns Words
+	return [fd, 0, 0, 0] as Words
+end 'acceptArgs'
+
+// newDial is a socket that listens, its port, and a socket that is to connect to it.
+function newDial(mutates m Machine) returns (Count, Count, Count)
+	let listener = listens(m, backlog: 8)
+	let port = ownPort(m, fd: listener)
+	return (listener, port, tcpSocket(m))
+end 'newDial'
+
+// newTalk is a connection, from a port that the client chose where one is given.
+function newTalk(mutates m Machine, from Count = 0) returns Talk
+	let (listener, port, client) = newDial(m)
+	if from != 0 and binds(m, fd: client, port: from) != 0 then panic("the bind of a client's port")
+	if connects(m, fd: client, port: port) != 0 then panic("the connect of a rig in turn waits")
+	let server = callOn(m, number: linuxSysAccept4, args: acceptArgs(listener))
+	return Talk.make(listener, port: port, client: client, server: server)
+end 'newTalk'
+
+function sentTo(mutates m Machine, fd Count, bytes Count) returns Count
+	return callOn(m, number: linuxSysSendto, args: [fd, bulk, bytes, linuxMsgNosignal or linuxMsgDontwait, 0, 0] as Words)
+end 'sentTo'
+
+function receiveArgs(fd Count, bytes Count) returns Words
+	return [fd, bulk, bytes, linuxMsgDontwait, 0, 0] as Words
+end 'receiveArgs'
+
+// expectReceived holds how many bytes a receive of more than there are gives, 0 at the end.
+function expectReceived(mutates m Machine, fd Count, bytes Count) throws TestFailure
+	try expectDone(m, number: linuxSysRecvfrom, args: receiveArgs(fd, bytes: 64), expected: bytes)
+end 'expectReceived'
+
+function expectSendLost(mutates m Machine, fd Count) throws TestFailure
+	try Expect.equal(sentTo(m, fd: fd, bytes: 1), expected: errnoWord(linuxEpipe))
+end 'expectSendLost'
+
+function pendingError(mutates m Machine, fd Count) returns Count
+	putWords(m, address: valueBuffer, words: [0, 4] as Words)
+	if callOn(m, number: linuxSysGetsockopt, args: [fd, linuxSolSocket, linuxSoError, valueBuffer, valueBuffer + bytesPerWord] as Words) != 0 then panic("the error of the fd {fd}")
+	return storedWord(m, address: valueBuffer) and 0xffffffff
+end 'pendingError'
+
+// askedRig is a rig whose image has the word that the threads' waits are told apart by (Machine.waiters).
+function askedRig() returns Machine
+	return rigOf(ir.irProject(target: ast.Target.linuxX64()), linked: backend.linkOfIntrinsic(ir.rtSymbol(ir.Rt.rtMainContext), start: oneFunctionStart), input: ByteArray.create(0), seed: 0)
+end 'askedRig'
+
+// slowRig is a rig on whose loopback every second segment, by the draws of a seed, is held up.
+function slowRig(seed ir.Word) returns Machine
+	var m = askedRig()
+	m.system.files.net.delayRate = Option.some(likeliestOneIn)
+	m.system.files.net.draws = interp.Rng.stream(seed, lo: loopbackStream)
+	return m
+end 'slowRig'
+
+// seedsOfDelays are enough for a segment that one of two is held up to be so in some.
+let seedsOfDelays = 32 as Count
+
+// comesTo moves the clock on to a time, where that is ahead, from arrival to arrival, and brings what has arrived.
+function comesTo(mutates m Machine, time Count)
+	while hasCome(m.system.files.nextArrival(), now: time) 'arrivals'
+		clockAt(m, time: m.system.files.nextArrival().unwrap())
+	end 'arrivals'
+	clockAt(m, time: time)
+end 'comesTo'
+
+function clockAt(mutates m Machine, time Count)
+	if time > m.system.clock.elapsed then m.system.clock.advance(ir.wrapSub(time, b: m.system.clock.elapsed))
+	m.system.files.clockReached(m.system.clock.elapsed)
+end 'clockAt'
+
+// arrivesAll moves the clock on till nothing is on its way.
+function arrivesAll(mutates m Machine)
+	while m.system.files.nextArrival().isSome() 'arrivals'
+		clockAt(m, time: m.system.files.nextArrival().unwrap())
+	end 'arrivals'
+end 'arrivesAll'
+
+// expectBrought holds that what is on its way keeps an instant from being a hang, by the end of the run and by the probe, and brings it.
+function expectBrought(mutates m Machine, what String) throws TestFailure
+	try Expect.isTrue(m.earliestDue().isSome(), message: "{what} on the way: no end of the run's wait")
+	try Expect.isTrue(m.waiters().until, message: "{what} on the way: covers no wait")
+	arrivesAll(m)
+	try Expect.isFalse(m.earliestDue().isSome(), message: "{what} on the way: still there")
+end 'expectBrought'
+
+// lateDial is a socket that listens and has no room for another connection, its port, and a socket whose connect goes on.
+function lateDial(mutates m Machine) returns (Count, Count, Count) throws TestFailure
+	let listener = listens(m, backlog: 0)
+	let port = ownPort(m, fd: listener)
+	try Expect.equal(connectsNew(m, port: port), expected: 0)
+	let late = tcpSocket(m, flags: linuxSockNonblock)
+	try Expect.equal(connects(m, fd: late, port: port), expected: errnoWord(linuxEinprogress))
+	return (listener, port, late)
+end 'lateDial'
+
+test 'a connect and an accept make a connection, each of whose ends names the other'
+	var m = newRig()
+	let talk = newTalk(m)
+	Expect.equal(portOf(m, number: linuxSysGetpeername, fd: talk.client), expected: talk.port)
+	Expect.equal(ownPort(m, fd: talk.server), expected: talk.port)
+	let asked = ownPort(m, fd: talk.client)
+	Expect.equal(portOf(m, number: linuxSysGetpeername, fd: talk.server), expected: asked)
+	Expect.equal(sentTo(m, fd: talk.client, bytes: 5), expected: 5)
+	try expectReceived(m, fd: talk.server, bytes: 5)
+	Expect.equal(sentTo(m, fd: talk.server, bytes: 7), expected: 7)
+	try expectDone(m, number: linuxSysRecvfrom, args: receiveArgs(talk.client, bytes: 3), expected: 3)
+	try expectReceived(m, fd: talk.client, bytes: 4)
+	try expectErrno(m, number: linuxSysRecvfrom, args: receiveArgs(talk.client, bytes: 64), errno: linuxEagain)
+	Expect.equal(connects(m, fd: talk.client, port: talk.port), expected: errnoWord(linuxEisconn))
+	try expectErrno(m, number: linuxSysAccept4, args: acceptArgs(talk.listener), errno: linuxEagain)
+	try expectErrno(m, number: linuxSysAccept4, args: acceptArgs(talk.client), errno: linuxEinval)
+end 'a connect and an accept make a connection, each of whose ends names the other'
+
+test 'a connect where nobody listens is refused, and the socket may be connected after it'
+	var m = newRig()
+	let (_, port, client) = newDial(m)
+	Expect.equal(connects(m, fd: client, port: 1025), expected: errnoWord(linuxEconnrefused))
+	Expect.equal(connects(m, fd: client, port: port), expected: 0)
+	let other = tcpSocket(m, flags: linuxSockNonblock)
+	Expect.equal(connects(m, fd: other, port: 1025), expected: errnoWord(linuxEinprogress))
+	Expect.equal(pendingError(m, fd: other), expected: linuxEconnrefused)
+	Expect.equal(pendingError(m, fd: other), expected: 0, message: "the error is told once")
+	Expect.equal(connects(m, fd: other, port: port), expected: errnoWord(linuxEconnaborted))
+	Expect.equal(connects(m, fd: other, port: port), expected: errnoWord(linuxEinprogress))
+	Expect.equal(connects(m, fd: other, port: port), expected: 0)
+	Expect.equal(connects(m, fd: other, port: port), expected: errnoWord(linuxEisconn))
+end 'a connect where nobody listens is refused, and the socket may be connected after it'
+
+test 'a connect that waits for its handshake goes on once that has come, which the run waits for with no other deadline'
+	var held = 0 as Count
+	for seed in 0 upto seedsOfDelays 'seeds'
+		var m = slowRig(seed as ir.Word)
+		let (_, port, client) = newDial(m)
+		let args = nameArgs(m, fd: client, port: port)
+		if m.system.files.nextArrival().isSome() then panic("something is on its way before the connect")
+		let made = m.outcomeOfCall(linuxSysConnect, args: args)
+		if not m.system.files.nextArrival().isSome() then continue 'seeds'
+		if not hasWait(made) then continue 'seeds'
+		held = table.successor(held)
+		try expectBrought(m, what: "the end of a handshake")
+		Expect.equal(connects(m, fd: client, port: port), expected: 0)
+	end 'seeds'
+	Expect.isTrue(held > 0, message: "no seed holds a handshake up")
+end 'a connect that waits for its handshake goes on once that has come, which the run waits for with no other deadline'
+
+test 'a receive that waits for bytes on their way goes on once they have come, which the run waits for with no other deadline'
+	var held = 0 as Count
+	for seed in 0 upto seedsOfDelays 'seeds'
+		var m = askedRig()
+		let talk = newTalk(m)
+		var slots = slotsWith(blockedIn(m, number: linuxSysRecvfrom, args: [talk.server, bulk, 8, 0, 0, 0] as Words))
+		try expectWaiting(m, slots: slots)
+		Expect.isFalse(m.earliestDue().isSome(), message: "nothing is on its way")
+		Expect.isFalse(m.waiters().until, message: "nothing is on its way")
+		m.system.files.net.delayRate = Option.some(likeliestOneIn)
+		m.system.files.net.draws = interp.Rng.stream(seed as ir.Word, lo: loopbackStream)
+		Expect.equal(sentTo(m, fd: talk.client, bytes: 5), expected: 5)
+		if not m.system.files.nextArrival().isSome() then continue 'seeds'
+		moveWaiters(m, slots: slots)
+		if table.itemAt(slots, at: 1).runnable() then continue 'seeds'
+		held = table.successor(held)
+		try expectBrought(m, what: "bytes")
+		try expectGone(m, slots: slots, answer: 5)
+	end 'seeds'
+	Expect.isTrue(held > 0, message: "no seed holds the bytes up")
+end 'a receive that waits for bytes on their way goes on once they have come, which the run waits for with no other deadline'
+
+test 'the end of what one end sends is read after its bytes, and the other way goes on'
+	var m = newRig()
+	let talk = newTalk(m)
+	Expect.equal(sentTo(m, fd: talk.client, bytes: 5), expected: 5)
+	try expectDone(m, number: linuxSysShutdown, args: [talk.client, linuxShutWrite] as Words, expected: 0)
+	try expectSendLost(m, fd: talk.client)
+	try expectReceived(m, fd: talk.server, bytes: 5)
+	for _ in 0 upto 2 'ends'
+		try expectReceived(m, fd: talk.server, bytes: 0)
+	end 'ends'
+	Expect.equal(sentTo(m, fd: talk.server, bytes: 7), expected: 7)
+	try expectReceived(m, fd: talk.client, bytes: 7)
+	closeFd(m, fd: talk.server)
+	try expectReceived(m, fd: talk.client, bytes: 0)
+	try expectErrno(m, number: linuxSysShutdown, args: [talk.client, linuxShutWrite] as Words, errno: linuxEnotconn)
+end 'the end of what one end sends is read after its bytes, and the other way goes on'
+
+test 'a close with bytes that nobody read resets the connection, and one with none ends it, after which a send does'
+	var m = newRig()
+	let talk = newTalk(m)
+	Expect.equal(sentTo(m, fd: talk.client, bytes: 5), expected: 5)
+	closeFd(m, fd: talk.server)
+	try expectErrno(m, number: linuxSysRecvfrom, args: receiveArgs(talk.client, bytes: 64), errno: linuxEconnreset)
+	try expectReceived(m, fd: talk.client, bytes: 0)
+	try expectSendLost(m, fd: talk.client)
+	let other = newTalk(m)
+	closeFd(m, fd: other.server)
+	Expect.equal(sentTo(m, fd: other.client, bytes: 1), expected: 1, message: "a send after the peer's end")
+	Expect.equal(pendingError(m, fd: other.client), expected: linuxEpipe)
+end 'a close with bytes that nobody read resets the connection, and one with none ends it, after which a send does'
+
+test 'a send that found no room goes on once a third of its buffer is free'
+	var m = newRig()
+	let talk = newTalk(m)
+	let queue = newQueue(m)
+	var sent = 0 as Count
+	var last = sentTo(m, fd: talk.client, bytes: linuxPageBytes)
+	while last != errnoWord(linuxEagain) 'sends'
+		sent = ir.wrapAdd(sent, b: last)
+		last = sentTo(m, fd: talk.client, bytes: linuxPageBytes)
+	end 'sends'
+	Expect.isTrue(sent > loopbackSendBuffer as Count)
+	var slots = slotsWith(blockedIn(m, number: linuxSysWrite, args: [talk.client, bulk, 1] as Words))
+	try watch(m, queue: queue, fd: talk.client, events: linuxEpollOut or linuxEpollEt, data: 6)
+	try expectNone(m, queue: queue)
+	var read = 0 as Count
+	while not table.itemAt(slots, at: 1).runnable() 'reads'
+		read = ir.wrapAdd(read, b: callOn(m, number: linuxSysRecvfrom, args: receiveArgs(talk.server, bytes: linuxPageBytes)))
+		moveWaiters(m, slots: slots)
+	end 'reads'
+	Expect.isTrue(read >= (loopbackSendBuffer as Count) / 3, message: "the send went on after {read} bytes")
+	try expectOnce(m, queue: queue, data: 6)
+end 'a send that found no room goes on once a third of its buffer is free'
+
+test 'a socket that listens with as many connections waiting as it queues has the next one ask again'
+	var m = newRig()
+	let (listener, port, late) = try lateDial(m)
+	Expect.equal(connects(m, fd: late, port: port), expected: errnoWord(linuxEalready))
+	let first = callOn(m, number: linuxSysAccept4, args: acceptArgs(listener))
+	try expectErrno(m, number: linuxSysAccept4, args: acceptArgs(listener), errno: linuxEagain)
+	arrivesAll(m)
+	let second = callOn(m, number: linuxSysAccept4, args: acceptArgs(listener))
+	Expect.isTrue(first < second)
+	Expect.equal(connects(m, fd: late, port: port), expected: 0)
+end 'a socket that listens with as many connections waiting as it queues has the next one ask again'
+
+// expectDueAt holds that something arrives so many seconds after from, and brings it.
+function expectDueAt(mutates m Machine, from Count, seconds Count) throws TestFailure
+	let due = m.system.files.nextArrival()
+	try Expect.isTrue(due.isSome(), message: "nothing arrives after {seconds} seconds")
+	try Expect.equal(ir.wrapSub(due.clone().unwrap(), b: from), expected: ir.wrapMul(seconds, b: nanosPerSecond))
+	comesTo(m, time: due.unwrap())
+end 'expectDueAt'
+
+test 'a connect that nobody has room for asks again after even waits and then longer ones, and ends timed out after the last'
+	var m = newRig()
+	let from = m.system.clock.elapsed
+	let (_, _, late) = try lateDial(m)
+	for seconds in [1, 2, 3, 4, 5, 7, 11, 19, 35, 67, 131] 'asks'
+		Expect.equal(pendingError(m, fd: late), expected: 0, message: "before {seconds} seconds")
+		try expectDueAt(m, from: from, seconds: seconds as Count)
+	end 'asks'
+	Expect.equal(pendingError(m, fd: late), expected: linuxEtimedout)
+	Expect.isFalse(m.system.files.nextArrival().isSome())
+end 'a connect that nobody has room for asks again after even waits and then longer ones, and ends timed out after the last'
+
+// The time in which every segment of a handshake has come, however held up, and before any is sent again.
+let shakenNanos = 500000000 as Count
+
+// Untaken is a socket that listens and has room for one connection of the two whose handshakes were on their way at once: the client that is in
+// its queue, and the one that is not and knows nothing of it.
+type Untaken
+	var listener as Count
+	var queued as Count
+	var dropped as Count
+
+	static function make(listener Count, queued Count, dropped Count) returns Untaken
+		return Untaken{listener: listener, queued: queued, dropped: dropped}
+	end 'make'
+end 'Untaken'
+
+// untaken is such a socket on the network of a seed, which holds nothing up from then on; none where the seed lets one client in before the
+// other asks.
+function untaken(mutates m Machine) returns Option with Untaken
+	let listener = listens(m, backlog: 0)
+	let port = ownPort(m, fd: listener)
+	let clients = [tcpSocket(m, flags: linuxSockNonblock), tcpSocket(m, flags: linuxSockNonblock)] as Words
+	for client in clients 'clients'
+		if connects(m, fd: client, port: port) != errnoWord(linuxEinprogress) then panic("a connect that may not wait has an answer")
+	end 'clients'
+	comesTo(m, time: ir.wrapAdd(m.system.clock.elapsed, b: shakenNanos))
+	m.system.files.net.delayRate = Option.none
+	let first = connects(m, fd: table.itemAt(clients, at: 0), port: port) == 0
+	let second = connects(m, fd: table.itemAt(clients, at: 1), port: port) == 0
+	if not first or not second then return Option.none
+	let server = callOn(m, number: linuxSysAccept4, args: acceptArgs(listener))
+	let isFirst = portOf(m, number: linuxSysGetpeername, fd: server) == ownPort(m, fd: table.itemAt(clients, at: 0))
+	return Option.some(Untaken.make(listener, queued: table.itemAt(clients, at: 0 if isFirst else 1), dropped: table.itemAt(clients, at: 1 if isFirst else 0)))
+end 'untaken'
+
+test 'a client whose connection the queue never took learns of a close of the socket that listens only once it sends'
+	var held = 0 as Count
+	for seed in 0 upto seedsOfDelays 'seeds'
+		var m = slowRig(seed as ir.Word)
+		let found = untaken(m)
+		if not found.isSome() then continue 'seeds'
+		held = table.successor(held)
+		let clients = found.unwrap()
+		try closeFd(m, fd: clients.listener)
+		arrivesAll(m)
+		try expectErrno(m, number: linuxSysRecvfrom, args: receiveArgs(clients.dropped, bytes: 1), errno: linuxEagain)
+		Expect.equal(sentTo(m, fd: clients.dropped, bytes: 1), expected: 1)
+		try expectErrno(m, number: linuxSysRecvfrom, args: receiveArgs(clients.dropped, bytes: 1), errno: linuxEconnreset)
+	end 'seeds'
+	Expect.isTrue(held > 0, message: "no seed has two handshakes go on at once")
+end 'a client whose connection the queue never took learns of a close of the socket that listens only once it sends'
+
+test 'a connection that found the queue full is accepted once there is room, as the system asks again'
+	var held = 0 as Count
+	for seed in 0 upto seedsOfDelays 'seeds'
+		var m = slowRig(seed as ir.Word)
+		let found = untaken(m)
+		if not found.isSome() then continue 'seeds'
+		held = table.successor(held)
+		arrivesAll(m)
+		let clients = found.unwrap()
+		let server = callOn(m, number: linuxSysAccept4, args: acceptArgs(clients.listener))
+		Expect.equal(portOf(m, number: linuxSysGetpeername, fd: server), expected: ownPort(m, fd: clients.dropped))
+	end 'seeds'
+	Expect.isTrue(held > 0, message: "no seed has two handshakes go on at once")
+end 'a connection that found the queue full is accepted once there is room, as the system asks again'
+
+test 'a connect from the port of a connection whose reset is on its way still resets what is left of that, and is answered'
+	var held = 0 as Count
+	for seed in 0 upto seedsOfDelays 'seeds'
+		var m = askedRig()
+		let old = newTalk(m, from: 40000)
+		Expect.equal(sentTo(m, fd: old.server, bytes: 1), expected: 1)
+		m.system.files.net.delayRate = Option.some(likeliestOneIn)
+		m.system.files.net.draws = interp.Rng.stream(seed as ir.Word, lo: loopbackStream)
+		try closeFd(m, fd: old.client)
+		if not m.system.files.nextArrival().isSome() then continue 'seeds'
+		held = table.successor(held)
+		let next = tcpSocket(m, flags: linuxSockNonblock)
+		Expect.equal(binds(m, fd: next, port: 40000), expected: 0)
+		Expect.equal(connects(m, fd: next, port: old.port), expected: errnoWord(linuxEinprogress))
+		arrivesAll(m)
+		Expect.equal(connects(m, fd: next, port: old.port), expected: 0, message: "the seed {seed}")
+		try expectErrno(m, number: linuxSysRecvfrom, args: receiveArgs(old.server, bytes: 1), errno: linuxEconnreset)
+		let other = callOn(m, number: linuxSysAccept4, args: acceptArgs(old.listener))
+		Expect.equal(sentTo(m, fd: other, bytes: 3), expected: 3)
+		arrivesAll(m)
+		try expectReceived(m, fd: next, bytes: 3)
+	end 'seeds'
+	Expect.isTrue(held > 0, message: "no seed holds the reset up")
+end 'a connect from the port of a connection whose reset is on its way still resets what is left of that, and is answered'
+
+test 'who watches a socket for changes is told as the other one has its end, though nothing else changed'
+	var held = 0 as Count
+	for seed in 0 upto seedsOfDelays 'seeds'
+		var m = slowRig(seed as ir.Word)
+		m.system.files.net.delayRate = Option.none
+		let talk = newTalk(m)
+		let queue = newQueue(m)
+		try watch(m, queue: queue, fd: talk.client, events: linuxEpollIn or linuxEpollOut or linuxEpollRdhup or linuxEpollEt, data: 6)
+		try expectOnce(m, queue: queue, data: 6)
+		m.system.files.net.delayRate = Option.some(likeliestOneIn)
+		try expectDone(m, number: linuxSysShutdown, args: [talk.client, linuxShutWrite] as Words, expected: 0)
+		try expectOnce(m, queue: queue, data: 6)
+		if not m.system.files.nextArrival().isSome() then continue 'seeds'
+		held = table.successor(held)
+		arrivesAll(m)
+		try expectOnce(m, queue: queue, data: 6)
+	end 'seeds'
+	Expect.isTrue(held > 0, message: "no seed holds the end or its answer up")
+end 'who watches a socket for changes is told as the other one has its end, though nothing else changed'
+
+test 'nobody comes after an end that is on its way still'
+	var held = 0 as Count
+	for seed in 0 upto seedsOfDelays 'seeds'
+		var m = watchedRig()
+		let talk = newTalk(m)
+		m.system.files.net.delayRate = Option.some(likeliestOneIn)
+		m.system.files.net.draws = interp.Rng.stream(seed as ir.Word, lo: loopbackStream)
+		m.memory.races.runs(worker)
+		workerWrites(m, index: 0)
+		workerWrites(m, index: 1)
+		try expectDone(m, number: linuxSysShutdown, args: [talk.server, linuxShutWrite] as Words, expected: 0)
+		m.memory.races.runs(mainThread)
+		if callOn(m, number: linuxSysRecvfrom, args: receiveArgs(talk.client, bytes: 1)) != errnoWord(linuxEagain) then continue 'seeds'
+		try expectDone(m, number: linuxSysShutdown, args: [talk.client, linuxShutWrite] as Words, expected: 0)
+		try expectSendLost(m, fd: talk.client)
+		expectMainRaces(m, index: 0, count: 1, what: "a write before an end that has not come, by the seed {seed}")
+		held = table.successor(held)
+		arrivesAll(m)
+		try expectReceived(m, fd: talk.client, bytes: 0)
+		expectMainRaces(m, index: 1, count: 1, what: "a write before an end that a receive told of, by the seed {seed}")
+	end 'seeds'
+	Expect.isTrue(held > 0, message: "no seed holds an end up")
+end 'nobody comes after an end that is on its way still'
+
+test 'the close of a socket that listens resets the connections that nobody accepted'
+	var m = newRig()
+	let (listener, port, client) = newDial(m)
+	Expect.equal(connects(m, fd: client, port: port), expected: 0)
+	closeFd(m, fd: listener)
+	try expectErrno(m, number: linuxSysRecvfrom, args: receiveArgs(client, bytes: 1), errno: linuxEconnreset)
+	Expect.equal(connectsNew(m, port: port), expected: errnoWord(linuxEconnrefused))
+end 'the close of a socket that listens resets the connections that nobody accepted'
+
+test 'a socket that asks for a connection with its own port is connected to itself'
+	var m = newRig()
+	let fd = tcpSocket(m)
+	Expect.equal(binds(m, fd: fd, port: 40000), expected: 0)
+	Expect.equal(connects(m, fd: fd, port: 40000), expected: 0)
+	Expect.equal(portOf(m, number: linuxSysGetpeername, fd: fd), expected: 40000)
+	Expect.equal(sentTo(m, fd: fd, bytes: 5), expected: 5)
+	try expectReceived(m, fd: fd, bytes: 5)
+	closeFd(m, fd: fd)
+end 'a socket that asks for a connection with its own port is connected to itself'
+
+test 'a port is of one socket, but for two that both say that they share it and of which none listens'
+	var m = newRig()
+	let first = listens(m, backlog: 8)
+	let port = ownPort(m, fd: first)
+	let second = tcpSocket(m)
+	Expect.equal(binds(m, fd: second, port: port), expected: errnoWord(linuxEaddrinuse))
+	let sharers = [tcpSocket(m), tcpSocket(m)] as Words
+	putWords(m, address: valueBuffer, words: [1] as Words)
+	for fd in sharers 'sharers'
+		try expectDone(m, number: linuxSysSetsockopt, args: [fd, linuxSolSocket, linuxSoReuseaddr, valueBuffer, 4] as Words, expected: 0)
+		Expect.equal(binds(m, fd: fd, port: port), expected: errnoWord(linuxEaddrinuse))
+		Expect.equal(binds(m, fd: fd, port: 40001), expected: 0)
+		Expect.equal(binds(m, fd: fd, port: 40002), expected: errnoWord(linuxEinval))
+	end 'sharers'
+	try expectDone(m, number: linuxSysListen, args: [table.itemAt(sharers, at: 0), 1] as Words, expected: 0)
+	try expectErrno(m, number: linuxSysListen, args: [table.itemAt(sharers, at: 1), 1] as Words, errno: linuxEaddrinuse)
+end 'a port is of one socket, but for two that both say that they share it and of which none listens'
+
+test 'an option is what it was set to, by the bounds that it has'
+	var m = newRig()
+	let fd = tcpSocket(m)
+	for (option, value) in [(linuxTcpNodelay, 1), (linuxTcpKeepidle, 15), (linuxTcpKeepintvl, 15), (linuxTcpKeepcnt, 9)] 'options'
+		putWords(m, address: valueBuffer, words: [value as Count, 4] as Words)
+		try expectDone(m, number: linuxSysSetsockopt, args: [fd, linuxIpprotoTcp, option, valueBuffer, 4] as Words, expected: 0)
+		putWords(m, address: valueBuffer, words: [0, 4] as Words)
+		try expectDone(m, number: linuxSysGetsockopt, args: [fd, linuxIpprotoTcp, option, valueBuffer, valueBuffer + bytesPerWord] as Words, expected: 0)
+		Expect.equal(storedWord(m, address: valueBuffer), expected: value as Count)
+	end 'options'
+	putWords(m, address: valueBuffer, words: [keepLimitProbes + 1] as Words)
+	try expectErrno(m, number: linuxSysSetsockopt, args: [fd, linuxIpprotoTcp, linuxTcpKeepcnt, valueBuffer, 4] as Words, errno: linuxEinval)
+	try expectErrno(m, number: linuxSysSetsockopt, args: [fd, linuxIpprotoTcp, linuxTcpKeepcnt, valueBuffer, 3] as Words, errno: linuxEinval)
+	try expectGap(m, number: linuxSysSetsockopt, args: [fd, linuxSolSocket, 13, valueBuffer, 8] as Words, kind: GapKind.unmodelled, what: "SO_LINGER")
+	try expectGap(m, number: linuxSysSetsockopt, args: [fd, linuxSolSocket, linuxSoError, valueBuffer, 4] as Words, kind: GapKind.unmodelled, what: "SO_ERROR is set")
+end 'an option is what it was set to, by the bounds that it has'
+
+test 'a message of several buffers is their bytes in turn'
+	var m = newRig()
+	let talk = newTalk(m)
+	putWords(m, address: valueBuffer, words: [0x6463626164636261, 0x7a79787a79787a79] as Words)
+	putWords(m, address: vectorBuffer, words: [valueBuffer, 3, valueBuffer + bytesPerWord, 2] as Words)
+	putWords(m, address: messageBuffer, words: [0, 0, vectorBuffer, 2, 0, 0, 0] as Words)
+	try expectDone(m, number: linuxSysSendmsg, args: [talk.client, messageBuffer, linuxMsgNosignal] as Words, expected: 5)
+	putWords(m, address: bulk, words: [0] as Words)
+	try expectReceived(m, fd: talk.server, bytes: 5)
+	Expect.equal(storedWord(m, address: bulk), expected: 0x7a79636261)
+	putWords(m, address: messageBuffer, words: [nameBuffer, 16, vectorBuffer, 2, 0, 0, 0] as Words)
+	try expectGap(m, number: linuxSysSendmsg, args: [talk.client, messageBuffer, 0] as Words, kind: GapKind.unmodelled, what: "a message with an address")
+	putWords(m, address: messageBuffer, words: [0, 0, vectorBuffer, 2, valueBuffer, 16, 0] as Words)
+	try expectGap(m, number: linuxSysSendmsg, args: [talk.client, messageBuffer, 0] as Words, kind: GapKind.unmodelled, what: "a message with control data")
+end 'a message of several buffers is their bytes in turn'
+
+test 'a listener is reported for a connection, and a socket for its end, by the events that are asked for'
+	var m = newRig()
+	let queue = newQueue(m)
+	let listener = listens(m, backlog: 8)
+	try watch(m, queue: queue, fd: listener, events: linuxEpollIn or linuxEpollEt, data: 5)
+	try expectNone(m, queue: queue)
+	let client = tcpSocket(m)
+	let port = ownPort(m, fd: listener)
+	Expect.equal(connects(m, fd: client, port: port), expected: 0)
+	try expectOnce(m, queue: queue, data: 5)
+	let server = callOn(m, number: linuxSysAccept4, args: acceptArgs(listener))
+	try watch(m, queue: queue, fd: server, events: linuxEpollIn or linuxEpollRdhup or linuxEpollEt, data: 6)
+	try expectNone(m, queue: queue)
+	Expect.equal(sentTo(m, fd: client, bytes: 1), expected: 1)
+	try expectOnce(m, queue: queue, data: 6)
+	try expectDone(m, number: linuxSysShutdown, args: [client, linuxShutWrite] as Words, expected: 0)
+	try expectOnce(m, queue: queue, data: 6)
+end 'a listener is reported for a connection, and a socket for its end, by the events that are asked for'
+
+test 'a connection orders what each end hands over'
+	var m = watchedRig()
+	let (listener, port, client) = newDial(m)
+	write(m.memory, thread: mainThread, address: watchedWord, how: AccessClass.plain)
+	Expect.equal(connects(m, fd: client, port: port), expected: 0)
+	m.memory.races.runs(worker)
+	let server = callOn(m, number: linuxSysAccept4, args: acceptArgs(listener))
+	expectRigRaces(m, count: 0, what: "a write before the connect whose connection is accepted")
+	workerWrites(m, index: 1)
+	Expect.equal(sentTo(m, fd: server, bytes: 1), expected: 1)
+	m.memory.races.runs(mainThread)
+	try expectDone(m, number: linuxSysRecvfrom, args: receiveArgs(client, bytes: 1), expected: 1)
+	expectMainRaces(m, index: 1, count: 0, what: "a write before the byte that a receive takes")
+	workerWrites(m, index: 2)
+	expectMainRaces(m, index: 2, count: 1, what: "a write after the byte")
+end 'a connection orders what each end hands over'
+
+test 'a socket of another family or type, an address that is not of the loopback and a port that takes a privilege are gaps'
+	var m = newRig()
+	try expectGap(m, number: linuxSysSocket, args: [10, linuxSockStream, 0] as Words, kind: GapKind.files, what: "AF_INET6")
+	try expectGap(m, number: linuxSysSocket, args: [linuxAfInet, 2, 0] as Words, kind: GapKind.files, what: "SOCK_DGRAM")
+	let fd = tcpSocket(m)
+	let low = nameArgs(m, fd: fd, port: 80)
+	try expectGap(m, number: linuxSysBind, args: low, kind: GapKind.unmodelled, what: "a port that takes a privilege")
+	let args = nameArgs(m, fd: fd, port: 40000)
+	putWords(m, address: nameBuffer, words: [linuxAfInet or (0x08080808 shl 32), 0] as Words)
+	try expectGap(m, number: linuxSysConnect, args: args, kind: GapKind.unmodelled, what: "an address of another host")
+	let talk = newTalk(m)
+	try expectGap(m, number: linuxSysShutdown, args: [talk.listener, 0] as Words, kind: GapKind.unmodelled, what: "the shutdown of a socket that listens")
+end 'a socket of another family or type, an address that is not of the loopback and a port that takes a privilege are gaps'

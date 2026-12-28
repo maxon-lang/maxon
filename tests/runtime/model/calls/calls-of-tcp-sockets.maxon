@@ -1,0 +1,229 @@
+// The calls of a TCP socket that has no connection that the machine model answers, each made by its number: socket, bind, listen,
+// getsockname, getpeername, setsockopt and getsockopt, and what accept4, sendto, recvfrom, shutdown, fstat and an event queue have to say of
+// one. Which port the system gives is its own. The real system and the model must give these lines alike.
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+//> socket: a socket is open to read and to write, and has the flags that are asked for: true, true
+//> socket: a flag that the kernel does not know: EINVAL
+//> fstat: it is a socket: true
+//> bind: to any port of the loopback: 0, and the socket has one, there: true, true
+//> bind: again: EINVAL
+//> bind: a name that is too short, of another family, at an address that is not mapped, of a negative length: EINVAL, EAFNOSUPPORT, EFAULT, EINVAL
+//> bind: of an fd that is no socket, and of one that is closed: ENOTSOCK, EBADF
+//> bind: a port that another socket has, and where both share it: EADDRINUSE, 0
+//> listen: at a port that a socket which shares it listens at: 0, EADDRINUSE
+//> bind: a port that a socket listens at, which both share: EADDRINUSE
+//> listen: again, and with no port, which it is given: 0, 0, true
+//> getsockname: a name with less room than it takes is cut, and its length is whole: 0, true, true
+//> getsockname: a negative length, and an address that is not mapped: EINVAL, EFAULT
+//> getpeername: of a socket with no connection: ENOTCONN
+//> accept4: of a socket that does not listen, with a flag that the kernel does not know, and with no connection: EINVAL, EINVAL, EAGAIN
+//> accept4: of an fd that is no socket, and of one that is closed: ENOTSOCK, EBADF
+//> recvfrom: of a socket with no connection, and of one that listens: ENOTCONN, ENOTCONN
+//> sendto: of a socket with no connection, and its SIGPIPE: EPIPE, true, told to send none: EPIPE, false
+//> shutdown: of a socket with no connection, and in a way that the kernel does not know: ENOTCONN, EINVAL
+//> setsockopt: a switch is on for any number but 0: 1, 1, 1, 0
+//> setsockopt: the numbers of the keepalive are what they were set to: 15, 16, 9
+//> setsockopt: numbers past their bounds, and an option shorter than an int: EINVAL, EINVAL, EINVAL, EINVAL
+//> getsockopt: with less room than an int, and with a negative length: 0, 2, EINVAL
+//> getsockopt: the error of a socket with none: 0
+//> epoll_wait: a socket with no connection is writable and hung up, and one that listens is neither: true, true
+// with: runtime/modelcalls
+// with: runtime/callfds
+// with: runtime/calltcp
+// with: runtime/looks
+// with: runtime/machinemodel
+// with: runtime/rounds
+// with: runtime/signals
+// with: runtime/threads
+
+let unknownFlag = 16 as Count
+
+let socketType = 49152 as Count
+
+let readsAndWrites = 2 as Count
+
+let unknownWay = 3 as Count
+
+let otherFamily = 10 as Count
+
+let shortName = 8 as Count
+
+// A name's family and its port.
+let nameStartBytes = 4 as Count
+
+let negativeLength = 0xFFFFFFFF as Count
+
+let shortInt = 2 as Count
+
+let tooLong = 100000 as Count
+
+function main() returns ExitCode
+	keepRuntimeSignals()
+	_ = signalsBlockedWith(signalSetBit(linuxSigpipe))
+	creations()
+	binds()
+	sharers()
+	names()
+	unconnected()
+	options()
+	reports()
+	return 0
+end 'main'
+
+function eventFd() returns Count
+	return __Raw.syscall2(linuxSysEventfd2, arg1: 0, arg2: linuxEventfdFlags)
+end 'eventFd'
+
+function creations()
+	let plain = __Raw.syscall3(linuxSysSocket, arg1: linuxAfInet, arg2: linuxSockStream, arg3: linuxIpprotoTcp)
+	let quick = tcpSocket(linuxSockNonblock)
+	let isPlain = not closedOnExec(plain) and (statusOf(plain) and linuxOpenNonblock) == 0 and (statusOf(plain) and accessMode) == readsAndWrites
+	print("socket: a socket is open to read and to write, and has the flags that are asked for: {isPlain}, {closedOnExec(quick) and (statusOf(quick) and linuxOpenNonblock) != 0}\n")
+	print("socket: a flag that the kernel does not know: {answerName(__Raw.syscall3(linuxSysSocket, arg1: linuxAfInet, arg2: linuxSockStream or unknownFlag, arg3: 0))}\n")
+	let status = __Raw.frameBuffer(linuxStatBytes)
+	_ = __Raw.syscall2(linuxSysFstat, arg1: plain, arg2: status)
+	print("fstat: it is a socket: {(__Raw.loadWord32(status, offset: linuxStatModeOffset) and fileTypeMask) == socketType}\n")
+	closeIt(plain)
+	closeIt(quick)
+end 'creations'
+
+function bindOf(fd Count, name Count, length Count) returns Count
+	return __Raw.syscall3(linuxSysBind, arg1: fd, arg2: name, arg3: length)
+end 'bindOf'
+
+function hostOf(name Count) returns Count
+	return __Raw.loadWord32(name, offset: linuxSockaddrIn4AddressOffset)
+end 'hostOf'
+
+function binds()
+	let fd = tcpSocket(0)
+	let answer = bindTo(fd, name: anyPort())
+	let name = ownName(fd)
+	print("bind: to any port of the loopback: {answerName(answer)}, and the socket has one, there: {__Raw.loadWord32(name, offset: 0) != linuxAfInet}, {hostOf(name) == loopbackHost}\n")
+	print("bind: again: {answerName(bindTo(fd, name: anyPort()))}\n")
+	let other = tcpSocket(0)
+	let short = bindOf(other, name: anyPort(), length: shortName)
+	let foreign = bindOf(other, name: newName(otherFamily), length: linuxSockaddrIn4Bytes)
+	let unmapped = bindOf(other, name: faultingAddress, length: linuxSockaddrIn4Bytes)
+	print("bind: a name that is too short, of another family, at an address that is not mapped, of a negative length: {answerName(short)}, {answerName(foreign)}, {answerName(unmapped)}, {answerName(bindOf(other, name: anyPort(), length: negativeLength))}\n")
+	let counter = eventFd()
+	let notSocket = bindTo(counter, name: anyPort())
+	closeAndAsk(counter)
+	print("bind: of an fd that is no socket, and of one that is closed: {answerName(notSocket)}, {answerName(bindTo(counter, name: anyPort()))}\n")
+	closeIt(fd)
+	closeIt(other)
+end 'binds'
+
+function sharing() returns Count
+	let fd = tcpSocket(0)
+	if failed(optionSet(fd, level: linuxSolSocket, option: linuxSoReuseaddr, value: 1)) then panic("a socket does not share its port")
+	return fd
+end 'sharing'
+
+function sharers()
+	let first = sharing()
+	if failed(bindTo(first, name: anyPort())) then panic("a socket has no port")
+	let name = ownName(first)
+	let alone = tcpSocket(0)
+	let second = sharing()
+	print("bind: a port that another socket has, and where both share it: {answerName(bindTo(alone, name: name))}, {answerName(bindTo(second, name: name))}\n")
+	let listens = listenAt(first, backlog: 1)
+	print("listen: at a port that a socket which shares it listens at: {answerName(listens)}, {answerName(listenAt(second, backlog: 1))}\n")
+	let third = sharing()
+	print("bind: a port that a socket listens at, which both share: {answerName(bindTo(third, name: name))}\n")
+	let again = listenAt(first, backlog: 2)
+	let portless = __Raw.syscall2(linuxSysListen, arg1: third, arg2: 1)
+	print("listen: again, and with no port, which it is given: {answerName(again)}, {answerName(portless)}, {__Raw.loadWord32(ownName(third), offset: 0) != linuxAfInet and hostOf(ownName(third)) == 0}\n")
+	closeIt(first)
+	closeIt(second)
+	closeIt(third)
+	closeIt(alone)
+end 'sharers'
+
+function nameTo(number Count, fd Count, name Count, length Count) returns Count
+	return __Raw.syscall3(number, arg1: fd, arg2: name, arg3: length)
+end 'nameTo'
+
+function names()
+	let fd = tcpSocket(0)
+	_ = bindTo(fd, name: anyPort())
+	let whole = ownName(fd)
+	let name = __Raw.frameBuffer(2 * wordBytes)
+	let length = __Raw.frameBuffer(wordBytes)
+	__Raw.storeWord(name, offset: 0, value: 0)
+	__Raw.storeWord(length, offset: 0, value: nameStartBytes)
+	let cut = nameTo(linuxSysGetsockname, fd: fd, name: name, length: length)
+	let isCut = __Raw.loadWord(name, offset: 0) == __Raw.loadWord32(whole, offset: 0)
+	print("getsockname: a name with less room than it takes is cut, and its length is whole: {answerName(cut)}, {isCut}, {__Raw.loadWord(length, offset: 0) == linuxSockaddrIn4Bytes}\n")
+	__Raw.storeWord(length, offset: 0, value: negativeLength)
+	let negative = nameTo(linuxSysGetsockname, fd: fd, name: name, length: length)
+	__Raw.storeWord(length, offset: 0, value: linuxSockaddrIn4Bytes)
+	print("getsockname: a negative length, and an address that is not mapped: {answerName(negative)}, {answerName(nameTo(linuxSysGetsockname, fd: fd, name: faultingAddress, length: length))}\n")
+	print("getpeername: of a socket with no connection: {answerName(nameTo(linuxSysGetpeername, fd: fd, name: name, length: length))}\n")
+	closeIt(fd)
+end 'names'
+
+function unconnected()
+	let fd = tcpSocket(0)
+	let listener = listening(1, flags: linuxSockNonblock)
+	let deaf = acceptFrom(fd, flags: 0)
+	let unknown = acceptFrom(listener, flags: unknownFlag)
+	print("accept4: of a socket that does not listen, with a flag that the kernel does not know, and with no connection: {answerName(deaf)}, {answerName(unknown)}, {answerName(acceptFrom(listener, flags: 0))}\n")
+	let counter = eventFd()
+	let notSocket = acceptFrom(counter, flags: 0)
+	closeAndAsk(counter)
+	print("accept4: of an fd that is no socket, and of one that is closed: {answerName(notSocket)}, {answerName(acceptFrom(counter, flags: 0))}\n")
+	print("recvfrom: of a socket with no connection, and of one that listens: {answerName(receiveWord(fd, flags: 0))}, {answerName(receiveWord(listener, flags: 0))}\n")
+	let loud = writeFrom(fd, buffer: __Raw.frameBuffer(wordBytes), count: wordBytes)
+	let told = takenAtOnce(linuxSigpipe)
+	let quiet = sendWord(fd)
+	print("sendto: of a socket with no connection, and its SIGPIPE: {answerName(loud)}, {told}, told to send none: {answerName(quiet)}, {takenAtOnce(linuxSigpipe)}\n")
+	print("shutdown: of a socket with no connection, and in a way that the kernel does not know: {answerName(shut(fd, how: linuxShutWrite))}, {answerName(shut(fd, how: unknownWay))}\n")
+	closeIt(fd)
+	closeIt(listener)
+end 'unconnected'
+
+// setAndAsked sets an option to a number, and is what it is then.
+function setAndAsked(fd Count, level Count, option Count, value Count) returns Count
+	if failed(optionSet(fd, level: level, option: option, value: value)) then panic("an option was not set")
+	return optionOf(fd, level: level, option: option)
+end 'setAndAsked'
+
+function options()
+	let fd = tcpSocket(0)
+	let shares = setAndAsked(fd, level: linuxSolSocket, option: linuxSoReuseaddr, value: 5)
+	let alive = setAndAsked(fd, level: linuxSolSocket, option: linuxSoKeepalive, value: 5)
+	let quick = setAndAsked(fd, level: linuxIpprotoTcp, option: linuxTcpNodelay, value: 5)
+	print("setsockopt: a switch is on for any number but 0: {shares}, {alive}, {quick}, {setAndAsked(fd, level: linuxIpprotoTcp, option: linuxTcpNodelay, value: 0)}\n")
+	let idle = setAndAsked(fd, level: linuxIpprotoTcp, option: linuxTcpKeepidle, value: 15)
+	let interval = setAndAsked(fd, level: linuxIpprotoTcp, option: linuxTcpKeepintvl, value: 16)
+	print("setsockopt: the numbers of the keepalive are what they were set to: {idle}, {interval}, {setAndAsked(fd, level: linuxIpprotoTcp, option: linuxTcpKeepcnt, value: 9)}\n")
+	let none = optionSet(fd, level: linuxIpprotoTcp, option: linuxTcpKeepidle, value: 0)
+	let long = optionSet(fd, level: linuxIpprotoTcp, option: linuxTcpKeepintvl, value: tooLong)
+	let many = optionSet(fd, level: linuxIpprotoTcp, option: linuxTcpKeepcnt, value: tooLong)
+	let words = __Raw.frameBuffer(2 * wordBytes)
+	__Raw.storeWord(words, offset: 0, value: 1)
+	let short = __Raw.syscall5(linuxSysSetsockopt, arg1: fd, arg2: linuxIpprotoTcp, arg3: linuxTcpNodelay, arg4: words, arg5: shortInt)
+	print("setsockopt: numbers past their bounds, and an option shorter than an int: {answerName(none)}, {answerName(long)}, {answerName(many)}, {answerName(short)}\n")
+	let lengthAt = __Raw.wrappingAdd(words, right: wordBytes)
+	__Raw.storeWord(lengthAt, offset: 0, value: shortInt)
+	let cut = __Raw.syscall5(linuxSysGetsockopt, arg1: fd, arg2: linuxIpprotoTcp, arg3: linuxTcpKeepcnt, arg4: words, arg5: lengthAt)
+	let length = __Raw.loadWord(lengthAt, offset: 0)
+	__Raw.storeWord(lengthAt, offset: 0, value: negativeLength)
+	print("getsockopt: with less room than an int, and with a negative length: {answerName(cut)}, {length}, {answerName(__Raw.syscall5(linuxSysGetsockopt, arg1: fd, arg2: linuxIpprotoTcp, arg3: linuxTcpKeepcnt, arg4: words, arg5: lengthAt))}\n")
+	print("getsockopt: the error of a socket with none: {errorThatWaits(fd)}\n")
+	closeIt(fd)
+end 'options'
+
+function reports()
+	let fd = tcpSocket(0)
+	let listener = listening(1, flags: 0)
+	let events = linuxEpollIn or linuxEpollOut or linuxEpollRdhup
+	let queue = queueOf(fd, events: events)
+	let quiet = queueOf(listener, events: events)
+	print("epoll_wait: a socket with no connection is writable and hung up, and one that listens is neither: {reported(queue) == (linuxEpollOut or linuxEpollHup)}, {reported(quiet) == 0}\n")
+	closeIt(queue)
+	closeIt(quiet)
+	closeIt(fd)
+	closeIt(listener)
+end 'reports'

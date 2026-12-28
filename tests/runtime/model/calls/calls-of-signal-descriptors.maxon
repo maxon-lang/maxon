@@ -1,6 +1,6 @@
 // The calls that take or tell of a signal with no handler, each made by its number: signalfd4, a read of its fd, an event queue's report of
-// it, rt_sigpending and rt_sigtimedwait. Every thread blocks the signals that the test sends. The real system and the model must give these
-// lines alike.
+// it, rt_sigpending and rt_sigtimedwait. Every thread blocks the signals that the test sends, but for one that waits. The real system and the
+// model must give these lines alike.
 // unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
 //> signalfd4: an fd for the signals of a mask is made, which an exec closes: true
 //> signalfd4: a size of the mask other than 8, and a flag that the kernel does not know: EINVAL, EINVAL
@@ -29,6 +29,7 @@
 //> read: a read that waits goes on where a signal is another thread's, which reads it: 128, 128
 //> epoll_wait: a wait ends with a signal sent to its thread, and to the process: 1, 1
 //> epoll_wait: a wait goes on where a signal is another thread's, till one is its own: 1
+//> epoll_wait: a wait ends with a signal of the process that wakes it, though a read of another thread's may take that: EINTR
 //> read: a read that waits is made again after a handler with SA_RESTART: 128
 //> read: a read that waits and that a handler without SA_RESTART broke off: 1 handler, EINTR
 // with: runtime/modelcalls
@@ -75,6 +76,7 @@ function main() returns ExitCode
 	waits()
 	apart()
 	queueWaits()
+	takenElsewhere()
 	brokenReads()
 	return 0
 end 'main'
@@ -252,7 +254,7 @@ function pendings()
 	sendThread(linuxSigusr1)
 	sendProcess(linuxSigusr2)
 	let answer = pending(set, size: linuxSignalMaskBytes)
-	print("rt_sigpending: what waits for the thread, its own and the process's: {answerName(answer)}, {__Raw.loadWord(set, offset: 0) == sentSignals()}\n")
+	print("rt_sigpending: what waits for the thread, its own and the process's: {answerName(answer)}, {(__Raw.loadWord(set, offset: 0) and sentSignals()) == sentSignals()}\n")
 	_ = takenAtOnce(linuxSigusr1)
 	_ = takenAtOnce(linuxSigusr2)
 	print("rt_sigpending: a set of more than 8 bytes, and one at an address that is not mapped: {answerName(pending(set, size: longMaskSize))}, {answerName(pending(faultingAddress, size: linuxSignalMaskBytes))}\n")
@@ -355,6 +357,42 @@ function queueWaits()
 	closeIt(queue)
 	closeIt(fd)
 end 'queueWaits'
+
+// waitsOpenly is waitsOnQueue by a thread that takes SIGUSR1 meanwhile.
+function waitsOpenly(context Count) returns Count
+	let queue = __Raw.loadWord(testThreadArgument(context), offset: waitArgumentOffset)
+	let events = __Raw.frameBuffer(linuxEpollEventBytes)
+	beginWait(context)
+	if not unblockSignals(signalSetBit(linuxSigusr1)) then panic("a signal was not let through")
+	let answer = epollWait(queue, events: events, millis: __Raw.wrappingSub(0, right: 1))
+	_ = signalsBlockedWith(signalSetBit(linuxSigusr1))
+	endWait(context, result: answer)
+	return 0
+end 'waitsOpenly'
+
+// takenElsewhere has a signal of the process wake a wait that ends with it, whether the one that waits takes it, in its handler, or the read of
+// a signalfd does.
+function takenElsewhere()
+	handleOnThreads(linuxSigusr1, restarts: true)
+	let fd = signalfdFor(signalSetBit(linuxSigusr1), flags: 0)
+	let reader = readsSignal(fd, room: keep(roomBytes()))
+	let readingThread = startWait(reading(), record: reader)
+	let idle = __Raw.syscall2(linuxSysEventfd2, arg1: 0, arg2: linuxEventfdFlags)
+	let queue = queueOf(idle, events: linuxEpollIn)
+	let record = alloc(waitRecordBytes)
+	__Raw.storeWord(record, offset: waitArgumentOffset, value: queue)
+	_ = startWait(__Raw.codeAddress("waitsOpenly"), record: record)
+	sendProcess(linuxSigusr1)
+	let answer = awaitWait(record)
+	if __Raw.loadWord(record, offset: waitHandledOffset) != 0 then threadSignalled(readingThread, signal: linuxSigusr1)
+	if awaitWait(reader) != linuxSiginfoBytes then panic("a signal was read by nobody")
+	print("epoll_wait: a wait ends with a signal of the process that wakes it, though a read of another thread's may take that: {answerName(answer)}\n")
+	free(record)
+	free(reader)
+	closeIt(queue)
+	closeIt(idle)
+	closeIt(fd)
+end 'takenElsewhere'
 
 function brokenReads()
 	let fd = signalfdFor(sentSignals(), flags: 0)

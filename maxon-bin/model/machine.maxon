@@ -2063,7 +2063,7 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 			stringView then self.stringView(f, x: x)
 			stringBit(mask) then self.setWord(x.dst, value: self.lane(f.argAt(start), lane: 1) and ir.bitsOfWord(mask as ir.Word))
 			boxWord(offset) then self.loadValue(f, r: x.dst, address: ir.wrapAdd(self.word(f.argAt(start)), b: offset))
-			serviceEnding then self.gap(GapKind.unmodelled, what: "the ending of a service, which the scheduler runs")
+			serviceEnding then self.serviceEnding(f, x: x)
 			freeze then self.freeze(f, x: x)
 			boxReply(call) then self.boxReply(f, x: x, call: call)
 			boxedString(call) then self.boxedString(f, x: x, call: call)
@@ -2099,6 +2099,19 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 		let shifted = try length shl stringLengthShift otherwise panic("model: a view past the length a word holds")
 		self.setString(x.dst, bytes: ir.wrapAdd(self.word(text), b: from), word: shifted or (word and stringAsciiBit) or stringViewBit)
 	end 'stringView'
+
+	// serviceEnding passes the entry the service and the address of the code of its state type's finish.
+	function serviceEnding(mutates self, f ir.IrFunction, x ir.Instr)
+		let finish = match ir.callRuntimeRoutine(f, x: x) 'routine'
+			some(routine) gives self.calleeAddress(routine)
+			none gives panic("model: the ending of a service names no finish")
+		end 'routine'
+		if self.halted() then return
+		var args = CallWords.new()
+		args.add(self.argWord(f, start: ir.callRuntimeArgsStart(x), at: 0), float: false)
+		args.add(finish, float: false)
+		self.callFrom(self.resolve(ir.rtSymbol(ir.Rt.rtServiceEnding)), args: args, after: AfterCall.result(x.dst, float: false, err: ir.noReg))
+	end 'serviceEnding'
 
 	function freeze(mutates self, f ir.IrFunction, x ir.Instr)
 		let value = f.argAt(ir.callRuntimeArgsStart(x))

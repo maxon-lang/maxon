@@ -1,0 +1,453 @@
+// The calls of a TCP connection over the loopback that the machine model answers, each made by its number: connect, accept4, sendmsg, sendto,
+// recvfrom, read, write, shutdown and close, and ppoll's and an event queue's of a socket. When a segment arrives, and how much the
+// buffers take, is the system's. The real system and the model must give these lines alike.
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+//> connect: to a socket that listens, and again: 0, EISCONN
+//> accept4: the connection has the flags that are asked for, and each end names the other: true, true, true
+//> connect: to a port that nobody listens at, and to one that somebody does after it: ECONNREFUSED, 0
+//> connect: that may not wait, once it is over, again and once more: EINPROGRESS, true, 0, 0, EISCONN
+//> connect: that may not wait, to a port that nobody listens at, its error, once, and the next one: EINPROGRESS, true, ECONNREFUSED, 0, ECONNABORTED, EINPROGRESS
+//> connect: a name that is too short, of another family, and at an address that is not mapped: EINVAL, EAFNOSUPPORT, EFAULT
+//> connect: to the socket's own port, which has it send to itself: 0, true, 8, 8
+//> sendto and recvfrom: what one sends the other gets, both ways, and then there is nothing: 8, 8, 8, 8, EAGAIN
+//> sendmsg: two buffers are one message, and so is none: 8, true, 0
+//> sendmsg: a message at an address that is not mapped, or whose buffers are, or that has too many: EFAULT, EFAULT, EFAULT, EMSGSIZE
+//> ioctl: FIONREAD gives the bytes that no read has taken: 8
+//> shutdown: the other one reads what was sent and then the end, and may send still: 0, 8, 0, 0, 8, 8
+//> shutdown: a send of one that has ended its sending, and its SIGPIPE: EPIPE, true
+//> shutdown: once both have, there is no connection, though its bytes are there: true, 8, 0, ENOTCONN, ENOTCONN
+//> close: with all of it read, the other one reads the end, and a send is lost, which ends the connection: 0, 8, true, EPIPE, EPIPE
+//> close: with something that nobody read, the other one has the error once, and then the end: ECONNRESET, 0, EPIPE
+//> close: of a socket that listens ends the connection that nobody took: ECONNRESET
+//> ppoll and epoll_wait: a connection that nobody took, one that is writable, and one with bytes: true, true, true
+//> epoll_wait: the end of what the other one sends, and a connection that was reset: true, true
+//> accept4: one that waits ends with a connection: true
+//> read: a read that waits ends with what is sent, with the end, and with a reset: 8, 0, ECONNRESET
+//> write: a write that waits goes on as the other one reads, to its last byte: true
+//> write: a write that waits as the other one closes ends with the part that went, and then the reset: true, ECONNRESET, EPIPE
+//> write: a write that waits ends with the part that went where a handler with SA_RESTART breaks it off: true
+//> accept4: one that waits is made again after a handler with SA_RESTART: true
+//> connect: one that waits while nobody has room for it is made again after a handler with SA_RESTART: 0
+//> accept4: one that waits and that a handler without SA_RESTART broke off, whose number is free: EINTR, true
+//> connect: one that waits and that a handler without SA_RESTART broke off goes on, and the next one waits for it: EINTR, 0
+// with: runtime/modelcalls
+// with: runtime/callfds
+// with: runtime/calltcp
+// with: runtime/looks
+// with: runtime/machinemodel
+// with: runtime/rounds
+// with: runtime/signals
+// with: runtime/threads
+
+let otherFamily = 10 as Count
+
+let shortName = 8 as Count
+
+let tooManyPieces = 1025 as Count
+
+let firstPart = 3 as Count
+
+let secondPart = 5 as Count
+
+let pollIn = 1 as Count
+
+let pollOut = 4 as Count
+
+let pollErr = 8 as Count
+
+let pollHup = 16 as Count
+
+// What a write sends that is more than the buffers of a connection take, which a system lets grow, and the model as far as it does.
+let longBytes = 134217728 as Count
+
+let modelLongBytes = 4194304 as Count
+
+function main() returns ExitCode
+	keepRuntimeSignals()
+	_ = signalsBlockedWith(signalSetBit(linuxSigpipe))
+	connects()
+	refusals()
+	quickConnects()
+	itself()
+	talks()
+	messages()
+	ends()
+	closes()
+	losses()
+	reports()
+	waits()
+	longWrites()
+	handleOnThreads(linuxSigusr1, restarts: true)
+	brokenWrite()
+	madeAgain()
+	handleOnThreads(linuxSigusr1, restarts: false)
+	brokenAccept()
+	brokenConnect()
+	return 0
+end 'main'
+
+function connects()
+	let listener = listening(1, flags: 0)
+	let name = ownName(listener)
+	let client = tcpSocket(0)
+	let first = connectTo(client, name: name)
+	print("connect: to a socket that listens, and again: {answerName(first)}, {answerName(connectTo(client, name: name))}\n")
+	let server = __Raw.syscall4(linuxSysAccept4, arg1: listener, arg2: 0, arg3: 0, arg4: linuxSockCloexec or linuxSockNonblock)
+	let isFlagged = closedOnExec(server) and (statusOf(server) and linuxOpenNonblock) != 0
+	print("accept4: the connection has the flags that are asked for, and each end names the other: {isFlagged}, {areAlike(peersName(client), other: name) and areAlike(ownName(server), other: name)}, {areAlike(peersName(server), other: ownName(client))}\n")
+	closeIt(client)
+	closeIt(server)
+	closeIt(listener)
+end 'connects'
+
+// quietName is a port that a socket has at which nobody listens.
+function quietName() returns Count
+	let holder = tcpSocket(0)
+	if failed(bindTo(holder, name: anyPort())) then panic("a socket has no port")
+	return ownName(holder)
+end 'quietName'
+
+function refusals()
+	let listener = listening(1, flags: 0)
+	let client = tcpSocket(0)
+	let refused = connectTo(client, name: quietName())
+	print("connect: to a port that nobody listens at, and to one that somebody does after it: {answerName(refused)}, {answerName(connectTo(client, name: ownName(listener)))}\n")
+	closeIt(client)
+	closeIt(listener)
+end 'refusals'
+
+function quickConnects()
+	let listener = listening(1, flags: 0)
+	let name = ownName(listener)
+	let client = tcpSocket(linuxSockNonblock)
+	let begun = connectTo(client, name: name)
+	let isOver = awaited(client, events: pollOut) == pollOut
+	let error = errorThatWaits(client)
+	let second = connectTo(client, name: name)
+	print("connect: that may not wait, once it is over, again and once more: {answerName(begun)}, {isOver}, {error}, {answerName(second)}, {answerName(connectTo(client, name: name))}\n")
+	let quiet = quietName()
+	let other = tcpSocket(linuxSockNonblock)
+	let asked = connectTo(other, name: quiet)
+	let isRefused = (awaited(other, events: pollOut) and (pollErr or pollHup)) == (pollErr or pollHup)
+	let why = errorThatWaits(other)
+	let after = errorThatWaits(other)
+	let aborted = connectTo(other, name: name)
+	print("connect: that may not wait, to a port that nobody listens at, its error, once, and the next one: {answerName(asked)}, {isRefused}, {why}, {after}, {answerName(aborted)}, {answerName(connectTo(other, name: name))}\n")
+	let short = __Raw.syscall3(linuxSysConnect, arg1: tcpSocket(0), arg2: name, arg3: shortName)
+	let foreign = connectTo(tcpSocket(0), name: newName(otherFamily))
+	print("connect: a name that is too short, of another family, and at an address that is not mapped: {answerName(short)}, {answerName(foreign)}, {answerName(connectTo(tcpSocket(0), name: faultingAddress))}\n")
+	closeIt(client)
+	closeIt(other)
+	closeIt(listener)
+end 'quickConnects'
+
+function itself()
+	let fd = tcpSocket(0)
+	if failed(bindTo(fd, name: anyPort())) then panic("a socket has no port")
+	let name = ownName(fd)
+	let answer = connectTo(fd, name: name)
+	let sent = sendWord(fd)
+	print("connect: to the socket's own port, which has it send to itself: {answerName(answer)}, {areAlike(peersName(fd), other: name)}, {answerName(sent)}, {answerName(receiveWord(fd, flags: 0))}\n")
+	closeIt(fd)
+end 'itself'
+
+function talks()
+	let (client, server) = connection()
+	let there = sendWord(client)
+	let came = receiveWord(server, flags: 0)
+	let back = sendWord(server)
+	let went = receiveWord(client, flags: 0)
+	print("sendto and recvfrom: what one sends the other gets, both ways, and then there is nothing: {answerName(there)}, {answerName(came)}, {answerName(back)}, {answerName(went)}, {answerName(receiveWord(client, flags: linuxMsgDontwait))}\n")
+	closeIt(client)
+	closeIt(server)
+end 'talks'
+
+function messageOf(vector Count, pieces Count) returns Count
+	let message = keep(linuxMsghdrBytes)
+	var at = 0 as Count
+	while at < linuxMsghdrBytes 'words'
+		__Raw.storeWord(message, offset: at, value: 0)
+		at = __Raw.wrappingAdd(at, right: wordBytes)
+	end 'words'
+	__Raw.storeWord(message, offset: linuxMsghdrIovOffset, value: vector)
+	__Raw.storeWord(message, offset: linuxMsghdrIovlenOffset, value: pieces)
+	return message
+end 'messageOf'
+
+function sendMessage(fd Count, message Count) returns Count
+	return __Raw.syscall3(linuxSysSendmsg, arg1: fd, arg2: message, arg3: linuxMsgNosignal)
+end 'sendMessage'
+
+function storePiece(piece Count, address Count, count Count)
+	__Raw.storeWord(piece, offset: 0, value: address)
+	__Raw.storeWord(piece, offset: linuxIovecLengthOffset, value: count)
+end 'storePiece'
+
+function messages()
+	let (client, server) = connection()
+	let value = keep(wordBytes)
+	__Raw.storeWord(value, offset: 0, value: testWord)
+	let vector = keep(2 * linuxIovecBytes)
+	storePiece(vector, address: value, count: firstPart)
+	storePiece(__Raw.wrappingAdd(vector, right: linuxIovecBytes), address: __Raw.wrappingAdd(value, right: firstPart), count: secondPart)
+	let sent = sendMessage(client, message: messageOf(vector, pieces: 2))
+	let had = keep(wordBytes)
+	let whole = readWord(server, buffer: had)
+	print("sendmsg: two buffers are one message, and so is none: {answerName(sent)}, {whole}, {answerName(sendMessage(client, message: messageOf(vector, pieces: 0)))}\n")
+	storePiece(vector, address: faultingAddress, count: firstPart)
+	let unmapped = sendMessage(client, message: faultingAddress)
+	let vectorless = sendMessage(client, message: messageOf(faultingAddress, pieces: 2))
+	let pieceless = sendMessage(client, message: messageOf(vector, pieces: 1))
+	print("sendmsg: a message at an address that is not mapped, or whose buffers are, or that has too many: {answerName(unmapped)}, {answerName(vectorless)}, {answerName(pieceless)}, {answerName(sendMessage(client, message: messageOf(vector, pieces: tooManyPieces)))}\n")
+	_ = sendWord(client)
+	_ = awaited(server, events: pollIn)
+	var unread = unreadOf(server)
+	while unread < wordBytes 'arrives'
+		__Raw.spinPause()
+		unread = unreadOf(server)
+	end 'arrives'
+	print("ioctl: FIONREAD gives the bytes that no read has taken: {unread}\n")
+	closeIt(client)
+	closeIt(server)
+end 'messages'
+
+// readWord reads a word of a socket, in however many parts it comes, and is whether it is the test's.
+function readWord(fd Count, buffer Count) returns bool
+	var had = 0 as Count
+	while had < wordBytes 'parts'
+		let read = readTo(fd, buffer: __Raw.wrappingAdd(buffer, right: had), count: __Raw.wrappingSub(wordBytes, right: had))
+		if failed(read) or read == 0 then return false
+		had = __Raw.wrappingAdd(had, right: read)
+	end 'parts'
+	return __Raw.loadWord(buffer, offset: 0) == testWord
+end 'readWord'
+
+function unreadOf(fd Count) returns Count
+	let value = __Raw.frameBuffer(wordBytes)
+	__Raw.storeWord(value, offset: 0, value: 0)
+	if failed(__Raw.syscall3(linuxSysIoctl, arg1: fd, arg2: linuxFionread, arg3: value)) then panic("FIONREAD of a socket failed")
+	return __Raw.loadWord(value, offset: 0)
+end 'unreadOf'
+
+function ends()
+	let (client, server) = connection()
+	_ = sendWord(client)
+	let ended = shut(client, how: linuxShutWrite)
+	let rest = receiveWord(server, flags: 0)
+	let last = receiveWord(server, flags: 0)
+	let again = receiveWord(server, flags: 0)
+	let back = sendWord(server)
+	print("shutdown: the other one reads what was sent and then the end, and may send still: {answerName(ended)}, {answerName(rest)}, {answerName(last)}, {answerName(again)}, {answerName(back)}, {answerName(receiveWord(client, flags: 0))}\n")
+	let loud = writeFrom(client, buffer: __Raw.frameBuffer(wordBytes), count: wordBytes)
+	print("shutdown: a send of one that has ended its sending, and its SIGPIPE: {answerName(loud)}, {takenAtOnce(linuxSigpipe)}\n")
+	_ = sendWord(server)
+	_ = shut(server, how: linuxShutWrite)
+	let isOver = (awaited(client, events: 0) and pollHup) != 0
+	let kept = receiveWord(client, flags: 0)
+	let over = receiveWord(client, flags: 0)
+	let nameless = __Raw.syscall3(linuxSysGetpeername, arg1: client, arg2: anyPort(), arg3: lengthWord())
+	print("shutdown: once both have, there is no connection, though its bytes are there: {isOver}, {answerName(kept)}, {answerName(over)}, {answerName(shut(client, how: linuxShutWrite))}, {answerName(nameless)}\n")
+	closeIt(client)
+	closeIt(server)
+end 'ends'
+
+function lengthWord() returns Count
+	let word = keep(wordBytes)
+	__Raw.storeWord(word, offset: 0, value: linuxSockaddrIn4Bytes)
+	return word
+end 'lengthWord'
+
+function closes()
+	let (client, server) = connection()
+	closeIt(server)
+	let over = receiveWord(client, flags: 0)
+	let lost = sendWord(client)
+	let isOver = (awaited(client, events: 0) and pollHup) != 0
+	let first = sendWord(client)
+	print("close: with all of it read, the other one reads the end, and a send is lost, which ends the connection: {answerName(over)}, {answerName(lost)}, {isOver}, {answerName(first)}, {answerName(sendWord(client))}\n")
+	closeIt(client)
+end 'closes'
+
+// lost is a socket whose peer closed with a word that nobody read.
+function lost() returns Count
+	let (client, server) = connection()
+	_ = sendWord(client)
+	_ = awaited(server, events: pollIn)
+	closeIt(server)
+	return client
+end 'lost'
+
+function losses()
+	let client = lost()
+	let error = receiveWord(client, flags: 0)
+	let over = receiveWord(client, flags: 0)
+	print("close: with something that nobody read, the other one has the error once, and then the end: {answerName(error)}, {answerName(over)}, {answerName(sendWord(client))}\n")
+	closeIt(client)
+	let listener = listening(1, flags: 0)
+	let untaken = tcpSocket(0)
+	_ = connectTo(untaken, name: ownName(listener))
+	_ = awaited(listener, events: pollIn)
+	closeIt(listener)
+	print("close: of a socket that listens ends the connection that nobody took: {answerName(receiveWord(untaken, flags: 0))}\n")
+	closeIt(untaken)
+end 'losses'
+
+function watchedFor(fd Count) returns Count
+	return queueOf(fd, events: linuxEpollIn or linuxEpollOut or linuxEpollRdhup)
+end 'watchedFor'
+
+function reports()
+	let listener = listening(1, flags: 0)
+	let client = tcpSocket(0)
+	_ = connectTo(client, name: ownName(listener))
+	let isThere = awaited(listener, events: pollIn or pollOut) == pollIn
+	let server = acceptFrom(listener, flags: 0)
+	let queue = watchedFor(server)
+	let isWritable = reported(queue) == linuxEpollOut
+	_ = sendWord(client)
+	_ = awaited(server, events: pollIn)
+	print("ppoll and epoll_wait: a connection that nobody took, one that is writable, and one with bytes: {isThere}, {isWritable}, {reported(queue) == (linuxEpollIn or linuxEpollOut)}\n")
+	_ = receiveWord(server, flags: 0)
+	_ = shut(client, how: linuxShutWrite)
+	_ = awaited(server, events: pollIn)
+	let hasEnd = reported(queue) == (linuxEpollIn or linuxEpollOut or linuxEpollRdhup)
+	let loser = lost()
+	_ = awaited(loser, events: 0)
+	let failing = watchedFor(loser)
+	print("epoll_wait: the end of what the other one sends, and a connection that was reset: {hasEnd}, {reported(failing) == (linuxEpollIn or linuxEpollOut or linuxEpollRdhup or linuxEpollHup or linuxEpollErr)}\n")
+	closeIt(queue)
+	closeIt(failing)
+	closeIt(loser)
+	closeIt(client)
+	closeIt(server)
+	closeIt(listener)
+end 'reports'
+
+function readsWord(fd Count) returns Count
+	let record = transferRecord(fd, buffer: keep(wordBytes), count: wordBytes)
+	_ = startWait(reading(), record: record)
+	return record
+end 'readsWord'
+
+function waits()
+	let listener = listening(1, flags: 0)
+	let taker = waitRecordOf(listener, name: 0)
+	_ = startWait(accepting(), record: taker)
+	let client = tcpSocket(0)
+	_ = connectTo(client, name: ownName(listener))
+	let server = answered(taker)
+	print("accept4: one that waits ends with a connection: {areAlike(peersName(server), other: ownName(client))}\n")
+	let first = readsWord(server)
+	_ = sendWord(client)
+	let bytes = answered(first)
+	let second = readsWord(server)
+	_ = shut(client, how: linuxShutWrite)
+	let over = answered(second)
+	let (left, gone) = connection()
+	_ = sendWord(left)
+	_ = awaited(gone, events: pollIn)
+	let third = readsWord(left)
+	closeIt(gone)
+	print("read: a read that waits ends with what is sent, with the end, and with a reset: {answerName(bytes)}, {answerName(over)}, {answerName(answered(third))}\n")
+	closeIt(left)
+	closeIt(client)
+	closeIt(server)
+	closeIt(listener)
+end 'waits'
+
+function long() returns Count
+	return modelLongBytes if onMachineModel() else longBytes
+end 'long'
+
+// writesLong is a thread that waits in a write of more than the buffers of a connection take.
+function writesLong(fd Count, buffer Count) returns (Count, Count)
+	let record = transferRecord(fd, buffer: buffer, count: long())
+	return (record, startWait(writing(), record: record))
+end 'writesLong'
+
+function isPart(sent Count) returns bool
+	return not failed(sent) and sent > 0 and sent < long()
+end 'isPart'
+
+function longWrites()
+	let buffer = keep(long())
+	let (writer, reader) = connection()
+	let (whole, _) = writesLong(writer, buffer: buffer)
+	let came = readWhole(reader, count: long())
+	print("write: a write that waits goes on as the other one reads, to its last byte: {came and answered(whole) == long()}\n")
+	let (cut, _) = writesLong(writer, buffer: buffer)
+	closeIt(reader)
+	let sent = answered(cut)
+	let reset = sendWord(writer)
+	print("write: a write that waits as the other one closes ends with the part that went, and then the reset: {isPart(sent)}, {answerName(reset)}, {answerName(sendWord(writer))}\n")
+	closeIt(writer)
+end 'longWrites'
+
+function brokenWrite()
+	let (writer, reader) = connection()
+	let (record, thread) = writesLong(writer, buffer: keep(long()))
+	threadSignalled(thread, signal: linuxSigusr1)
+	print("write: a write that waits ends with the part that went where a handler with SA_RESTART breaks it off: {isPart(answered(record))}\n")
+	closeIt(writer)
+	closeIt(reader)
+end 'brokenWrite'
+
+// fullListener is a socket that listens and has no room for another connection, and the one that waits there.
+function fullListener() returns (Count, Count)
+	let listener = listening(0, flags: 0)
+	let client = tcpSocket(0)
+	_ = connectTo(client, name: ownName(listener))
+	_ = awaited(listener, events: pollIn)
+	return (listener, client)
+end 'fullListener'
+
+function madeAgain()
+	let listener = listening(1, flags: 0)
+	let taker = waitRecordOf(listener, name: 0)
+	threadSignalled(startWait(accepting(), record: taker), signal: linuxSigusr1)
+	awaitHandled(taker)
+	let client = tcpSocket(0)
+	_ = connectTo(client, name: ownName(listener))
+	let server = answered(taker)
+	print("accept4: one that waits is made again after a handler with SA_RESTART: {areAlike(peersName(server), other: ownName(client))}\n")
+	let (full, first) = fullListener()
+	let late = tcpSocket(0)
+	let asker = waitRecordOf(late, name: ownName(full))
+	threadSignalled(startWait(connecting(), record: asker), signal: linuxSigusr1)
+	awaitHandled(asker)
+	closeIt(acceptFrom(full, flags: 0))
+	print("connect: one that waits while nobody has room for it is made again after a handler with SA_RESTART: {answerName(answered(asker))}\n")
+	closeIt(client)
+	closeIt(server)
+	closeIt(listener)
+	closeIt(first)
+	closeIt(late)
+	closeIt(full)
+end 'madeAgain'
+
+function brokenAccept()
+	let listener = listening(1, flags: 0)
+	let next = tcpSocket(0)
+	closeIt(next)
+	let taker = waitRecordOf(listener, name: 0)
+	threadSignalled(startWait(accepting(), record: taker), signal: linuxSigusr1)
+	let broken = answered(taker)
+	let again = tcpSocket(0)
+	print("accept4: one that waits and that a handler without SA_RESTART broke off, whose number is free: {answerName(broken)}, {again == next}\n")
+	closeIt(again)
+	closeIt(listener)
+end 'brokenAccept'
+
+function brokenConnect()
+	let (full, first) = fullListener()
+	let name = ownName(full)
+	let late = tcpSocket(0)
+	let asker = waitRecordOf(late, name: name)
+	threadSignalled(startWait(connecting(), record: asker), signal: linuxSigusr1)
+	let broken = answered(asker)
+	closeIt(acceptFrom(full, flags: 0))
+	print("connect: one that waits and that a handler without SA_RESTART broke off goes on, and the next one waits for it: {answerName(broken)}, {answerName(connectTo(late, name: name))}\n")
+	closeIt(first)
+	closeIt(late)
+	closeIt(full)
+end 'brokenConnect'

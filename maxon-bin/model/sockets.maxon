@@ -44,6 +44,53 @@ let sendingEnded = 2 as Count
 
 let bothEnded = receivingEnded or sendingEnded
 
+// SocketEnds is which halves of a socket have ended, and what those that its peer ended hand over, once it learnt of that: nothing of a peer's
+// that ended one whose end is on its way still.
+type SocketEnds
+	var halves as Count
+	var peers as Points
+
+	static function none() returns SocketEnds
+		return SocketEnds{halves: 0, peers: Points.create(0)}
+	end 'none'
+
+	function has(half Count) returns bool
+		return (halves and half) != 0
+	end 'has'
+
+	function areBoth() returns bool
+		return halves == bothEnded
+	end 'areBoth'
+
+	function take(mutates self, more Count)
+		halves = halves or more
+	end 'take'
+
+	function takeOfPeer(mutates self, more Count, consumes points Points)
+		self.take(more)
+		peers = points
+	end 'takeOfPeer'
+
+	// points are what whoever finds the socket at a place ended comes after: whoever ended it, from either end.
+	function points(at ObjectIndex) returns Points
+		if halves == 0 then return Points.create(0)
+		var all = endPoints(at)
+		all.append(peers.clone())
+		return all
+	end 'points'
+
+	function taken(mutates races Races, at ObjectIndex)
+		for point in self.points(at) 'points'
+			races.takes(point)
+		end 'points'
+	end 'taken'
+end 'SocketEnds'
+
+// endPoints are what the socket at a place hands over as its own calls end its halves.
+function endPoints(at ObjectIndex) returns Points
+	return [channelPoint(at, part: ChannelPart.readersGone), channelPoint(at, part: ChannelPart.writersGone)] as Points
+end 'endPoints'
+
 // mostShutdownHow is SHUT_RDWR, the last of the ways that shutdown takes, each of which is one less than the halves that it ends.
 let mostShutdownHow = 2 as Count
 
@@ -53,6 +100,11 @@ let everyPermission = 0x1ff as Count
 let socketDevice = 8 as Count
 
 let firstSocketInode = 1000 as Count
+
+// socketStatus is the status of the socket that is the object at a place.
+function socketStatus(at ObjectIndex) returns FileStatus
+	return FileStatus.make(socketDevice, inode: ir.wrapAdd(firstSocketInode, b: at as Count), mode: linuxModeSocket or everyPermission)
+end 'socketStatus'
 
 // The flags of a send or a receive that the model has a meaning for.
 let knownMessageFlags = linuxMsgNosignal or linuxMsgDontwait
@@ -108,18 +160,14 @@ type Socket implements FileObject
 	var peer as ObjectIndex
 	var packets as SocketPackets
 	var charged as Count
-	var ended as Count
+	var ended as SocketEnds
 	var reset as bool
 	var roomTold as bool
 	var passing as Passage
 
 	static function make(kind SocketKind, peer ObjectIndex) returns Socket
-		return Socket{keeps: kind, peer: peer, packets: SocketPackets.create(0), charged: 0, ended: 0, reset: false, roomTold: false, passing: Option.none}
+		return Socket{keeps: kind, peer: peer, packets: SocketPackets.create(0), charged: 0, ended: SocketEnds.none(), reset: false, roomTold: false, passing: Option.none}
 	end 'make'
-
-	function hasEnded(half Count) returns bool
-		return (ended and half) != 0
-	end 'hasEnded'
 
 	function isWritable() returns bool
 		return ir.wrapMul(table.successor(charged), b: writableShare) <= sendBufferBytes
@@ -128,28 +176,17 @@ type Socket implements FileObject
 	// resetTaken is the error that waits, for the call that it is given to and no other.
 	function resetTaken(mutates self, mutates races Races, at ObjectIndex) returns Transfer
 		reset = false
-		self.takesEnd(races, at: at)
+		ended.taken(races, at: at)
 		return Transfer.refused(failure(linuxEconnreset))
 	end 'resetTaken'
-
-	// takesEnd is what a call that finds a half of the socket ended comes after: whoever ended it, from either end.
-	function takesEnd(mutates races Races, at ObjectIndex)
-		for point in self.endPoints(at) 'points'
-			races.takes(point)
-		end 'points'
-	end 'takesEnd'
-
-	function endPoints(at ObjectIndex) returns Points
-		return [channelPoint(at, part: ChannelPart.readersGone), channelPoint(at, part: ChannelPart.writersGone), channelPoint(peer, part: ChannelPart.readersGone), channelPoint(peer, part: ChannelPart.writersGone)] as Points
-	end 'endPoints'
 
 	function read(mutates self, mutates file OpenFile, mutates memory Memory, request Request) returns Transfer
 		if request.bytes == 0 then return Transfer.done(0, events: 0)
 		if keeps == SocketKind.packets and reset then return self.resetTaken(memory.races, at: file.object)
 		if not packets.isEmpty() then return self.taken(memory, at: file.object, request: request)
 		if reset then return self.resetTaken(memory.races, at: file.object)
-		if not self.hasEnded(receivingEnded) then return Transfer.nothing
-		self.takesEnd(memory.races, at: file.object)
+		if not ended.has(receivingEnded) then return Transfer.nothing
+		ended.taken(memory.races, at: file.object)
 		return Transfer.done(0, events: 0)
 	end 'read'
 
@@ -186,8 +223,8 @@ type Socket implements FileObject
 	// told of the error first, and gets no SIGPIPE.
 	function streamed(mutates self, mutates memory Memory, at ObjectIndex, request Request) returns Transfer
 		if request.waited and reset then return self.resetTaken(memory.races, at: at)
-		if self.hasEnded(sendingEnded) 'ended'
-			self.takesEnd(memory.races, at: at)
+		if ended.has(sendingEnded) 'ended'
+			ended.taken(memory.races, at: at)
 			let quiet = request.waited or (request.flags and linuxMsgNosignal) != 0
 			return Transfer.refused(failure(linuxEpipe)) if quiet else Transfer.unread(0)
 		end 'ended'
@@ -196,7 +233,7 @@ type Socket implements FileObject
 		var moved = 0 as Count
 		while moved < request.bytes and charged < sendBufferBytes 'pieces'
 			let count = smaller(ir.wrapSub(request.bytes, b: moved), b: mostPieceBytes)
-			let bytes = try memory.readBytes(ir.wrapAdd(request.address, b: moved), count: count) otherwise 'fault'
+			let bytes = try request.bytesFrom(memory, at: moved, count: count) otherwise 'fault'
 				if moved == 0 then return Transfer.refused(failure(linuxEfault))
 				self.sends(memory.races, passed: passed, waited: request.waited)
 				return Transfer.done(moved, events: 0)
@@ -214,8 +251,8 @@ type Socket implements FileObject
 	function sentWhole(mutates self, mutates memory Memory, at ObjectIndex, request Request) returns Transfer
 		if reset then return self.resetTaken(memory.races, at: at)
 		if request.bytes > mostPacketBytes then return Transfer.refused(failure(linuxEmsgsize))
-		if self.hasEnded(sendingEnded) 'ended'
-			self.takesEnd(memory.races, at: at)
+		if ended.has(sendingEnded) 'ended'
+			ended.taken(memory.races, at: at)
 			return Transfer.refused(failure(linuxEpipe))
 		end 'ended'
 		if request.waited and not roomTold then return Transfer.nothing
@@ -223,7 +260,7 @@ type Socket implements FileObject
 			roomTold = false
 			return Transfer.nothing
 		end 'full'
-		let bytes = try memory.readBytes(request.address, count: request.bytes) otherwise return Transfer.refused(failure(linuxEfault))
+		let bytes = try request.bytesFrom(memory, at: 0, count: request.bytes) otherwise return Transfer.refused(failure(linuxEfault))
 		var passed = Passed.nothing(peer)
 		self.charges(passed, bytes: bytes, cost: packetCost(request.bytes, headBytes: packetHeadBytes))
 		self.sends(memory.races, passed: passed, waited: request.waited)
@@ -244,7 +281,7 @@ type Socket implements FileObject
 
 	// shut ends halves of the socket and the other ones of its peer, and is the events that whoever watches the socket is told of.
 	function shut(mutates self, halves Count) returns Count
-		ended = ended or halves
+		ended.take(halves)
 		roomTold = true
 		var passed = Passed.nothing(peer)
 		if (halves and receivingEnded) != 0 then passed.ended = passed.ended or sendingEnded
@@ -269,18 +306,18 @@ type Socket implements FileObject
 		end 'sent'
 		if passed.reset then reset = true
 		if passed.ended != 0 'ended'
-			ended = ended or passed.ended
+			ended.takeOfPeer(passed.ended, points: endPoints(peer))
 			events = reportableEvents()
 		end 'ended'
 		if events != 0 then roomTold = true
 		return events
 	end 'receives'
 
-	function ready(file OpenFile) returns Count
+	function ready(mutates self, file OpenFile) returns Count
 		var events = 0 as Count
 		if not packets.isEmpty() then events = events or linuxEpollIn
-		if self.hasEnded(receivingEnded) then events = events or linuxEpollIn or linuxEpollRdhup
-		if ended == bothEnded then events = events or linuxEpollHup
+		if ended.has(receivingEnded) then events = events or linuxEpollIn or linuxEpollRdhup
+		if ended.areBoth() then events = events or linuxEpollHup
 		if reset then events = events or linuxEpollErr
 		if self.isWritable() then events = events or linuxEpollOut
 		return events
@@ -290,12 +327,12 @@ type Socket implements FileObject
 		var points = Points.create(0)
 		if (events and linuxEpollIn) != 0 then points.push(channelPoint(at, part: ChannelPart.data))
 		if (events and linuxEpollOut) != 0 then points.push(channelPoint(peer, part: ChannelPart.room))
-		if events != 0 and (reset or ended != 0) then points.append(self.endPoints(at))
+		if events != 0 then points.append(ended.points(at))
 		return Option.some(points)
 	end 'watchPoints'
 
 	function closePoints(at ObjectIndex, file OpenFile) returns Points
-		return [channelPoint(at, part: ChannelPart.readersGone), channelPoint(at, part: ChannelPart.writersGone)] as Points
+		return endPoints(at)
 	end 'closePoints'
 
 	function expiry(files OpenFiles) returns Deadline
@@ -307,7 +344,7 @@ type Socket implements FileObject
 	end 'clockReached'
 
 	function status(at ObjectIndex) returns Option with FileStatus
-		return Option.some(FileStatus.make(socketDevice, inode: ir.wrapAdd(firstSocketInode, b: at as Count), mode: linuxModeSocket or everyPermission))
+		return Option.some(socketStatus(at))
 	end 'status'
 
 	function unread() returns Option with Count
@@ -412,9 +449,14 @@ extension Machine
 	function socketNamed(mutates self, fd Count, call SystemCall, args Words) returns Opened
 		return match consumes self.fileNamed(fd, call: call, args: args) 'fd'
 			refused(outcome) gives Opened.refused(outcome)
-			file(at) gives Opened.file(at) if system.files.object(system.files.objectOf(at)).kind() == ObjectKind.socket else Opened.refused(failure(linuxEnotsock))
+			file(at) gives self.asSocket(at)
 		end 'fd'
 	end 'socketNamed'
+
+	function asSocket(at OpenFileIndex) returns Opened
+		let kind = system.files.object(system.files.objectOf(at)).kind()
+		return Opened.file(at) if kind == ObjectKind.socket or kind == ObjectKind.connection else Opened.refused(failure(linuxEnotsock))
+	end 'asSocket'
 
 	// shutdownCall is shutdown(fd, how).
 	function shutdownCall(mutates self, args Words) returns SyscallOutcome
@@ -428,10 +470,15 @@ extension Machine
 		if how > mostShutdownHow then return failure(linuxEinval)
 		let halves = table.successor(how)
 		let object = system.files.objectOf(file)
-		system.files.shut(object, halves: halves)
+		var outcome = SyscallOutcome.returned(0)
+		if system.files.object(object).kind() == ObjectKind.connection 'connection'
+			outcome = self.connectionShut(object, halves: halves)
+		end 'connection' else 'pair'
+			system.files.shut(object, halves: halves)
+		end 'pair'
 		if (halves and receivingEnded) != 0 then memory.races.adds(channelPoint(object, part: ChannelPart.readersGone))
 		if (halves and sendingEnded) != 0 then memory.races.adds(channelPoint(object, part: ChannelPart.writersGone))
-		return SyscallOutcome.returned(0)
+		return outcome
 	end 'shutBy'
 end 'Machine'
 
