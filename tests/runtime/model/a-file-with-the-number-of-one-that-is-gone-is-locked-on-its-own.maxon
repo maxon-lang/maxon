@@ -1,0 +1,69 @@
+// The system gives the number of a file that is gone to a new one, while the table of locks may still have the old one's entry under it. In
+// each round main locks a file and takes its name away. Two green threads then make a new file by that name and lock it one after the
+// other. In one round main closes the old file as they come, so that its number is free before its lock has left the table; in the next it
+// keeps the old one locked until both have ended, which waits for nothing of the old one's.
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// model-harness: processors 1 2 4, steps 404468
+//> 6 rounds: the new file was locked twice in each
+// with: runtime/drains
+// with: runtime/filelocks
+// with: runtime/members
+// with: runtime/watches
+
+let testRounds = 6 as Count
+
+let testLockName = "number.lock"
+
+// The words that the holders of the new file share: whether it has a holder, and how often it was locked.
+let testHeldOffset = 0 as Count
+
+let testLockedOffset = 8 as Count
+
+let testSharedBytes = 16 as Count
+
+function main() returns ExitCode
+	let path = pathOfLocked(testLockName)
+	let shared = keep(testSharedBytes)
+	for round in 0 upto testRounds 'rounds'
+		let old = lockableFile(path)
+		asksFor(old, exclusive: true)
+		testUnnamed()
+		let one = testStarts(path, shared: shared)
+		let two = testStarts(path, shared: shared)
+		if round mod 2 == 0 then closes(old)
+		_ = greenAwait(one)
+		_ = greenAwait(two)
+		if round mod 2 != 0 then closes(old)
+		testUnnamed()
+	end 'rounds'
+	if __Raw.loadWord(shared, offset: testLockedOffset) != testRounds * 2 then panic("a holder of the new file's lock did not count itself")
+	print("{testRounds} rounds: the new file was locked twice in each\n")
+	dropBytes(path)
+	return 0
+end 'main'
+
+function testStarts(path Count, shared Count) returns Count
+	let g = greenSpawn(__Raw.codeAddress("testLocksNew"))
+	greenSetArgument(g, index: 0, value: path)
+	greenSetArgument(g, index: 1, value: shared)
+	greenReady(g)
+	return g
+end 'testStarts'
+
+function testUnnamed()
+	var error = 0 as Count
+	osDelete(testLockName, takesLink: false, errorAddress: __Raw.addressOf(error))
+	if error != 0 then panic("the name of a locked file was not taken away")
+end 'testUnnamed'
+
+function testLocksNew(g Count) returns Count
+	let shared = greenArgument(g, index: 1)
+	let file = lockableFile(greenArgument(g, index: 0))
+	asksFor(file, exclusive: true)
+	if __Raw.atomicAdd(shared, offset: testHeldOffset, value: 1) != 0 then panic("the lock of the new file has two holders")
+	__Raw.storeWord(shared, offset: testLockedOffset, value: __Raw.wrappingAdd(__Raw.loadWord(shared, offset: testLockedOffset), right: 1))
+	greenYield()
+	_ = __Raw.atomicAdd(shared, offset: testHeldOffset, value: __Raw.wrappingSub(0, right: 1))
+	closes(file)
+	return set
+end 'testLocksNew'

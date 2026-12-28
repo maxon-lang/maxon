@@ -118,6 +118,18 @@ enum FileSystem
 	function unit() returns Count
 		return procUnitBytes if self == FileSystem.processes else linuxPageBytes
 	end 'unit'
+
+	// magic is its f_type.
+	function magic() returns Count
+		return match self 'system'
+			root or
+			program or
+			temporary gives linuxExtMagic
+			sharedMemory or
+			memory gives linuxTmpfsMagic
+			processes gives linuxProcMagic
+		end 'system'
+	end 'magic'
 end 'FileSystem'
 
 // NodeBody is what a node is: a directory; a symbolic link; the links of /proc to the executable of a process, by its id, and to the directory
@@ -376,6 +388,7 @@ type Tree
 	// namesProcess gives /proc the directory of a process, on a kernel that has no control groups.
 	function namesProcess(mutates self, process Count)
 		let own = self.directoryIn(self.entryAt("/{processesName}"), name: "{process}", permissions: listedMode, owner: modelUserId, whole: false)
+		_ = self.madeIn(own, name: "comm", body: NodeBody.fixed("{programName}\n"), permissions: readableMode, owner: modelUserId, now: realtimeEpochNanos)
 		_ = self.madeIn(own, name: "exe", body: NodeBody.image(process), permissions: everyonesMode, owner: modelUserId, now: realtimeEpochNanos)
 		let names = self.namesOf(self.entry(own).node).unwrap() as ElementIndex
 		if names >= directories.count() then panic("model: a directory that the run has not made")
@@ -637,6 +650,10 @@ type Tree
 	function isDirectory(at EntryIndex) returns bool
 		return self.namesOf(self.entry(at).node).isSome()
 	end 'isDirectory'
+
+	function isDevice(at NodeIndex) returns bool
+		return self.node(at).body.typeBits() == linuxModeCharacter
+	end 'isDevice'
 
 	function isLink(at EntryIndex) returns bool
 		return self.nodeAt(at).body.typeBits() == linuxModeLink

@@ -9308,6 +9308,15 @@ same routines and the same image.
     short at the end of the file, at the limit and at an address that is not mapped, and nowhere else. A write, `ftruncate` and `O_TRUNC` take the set-user-ID and
     set-group-ID bits off. Two threads that write and read one file have no order by it, since Linux promises none. A file on a disk of
     more than 8 TiB (`mostDiskBytes`) is a gap of `files`.
+  - **Locks of files** (`filelocks.maxon`) are Linux's `flock` (`fs/locks.c`). A lock is an open file's: every fd of it and every mapping
+    keeps it, and it goes with the last of them. A lock is asked for against those that stand and not against who waits, so a shared one
+    beside a shared one is given at once, whatever waits. One of the other kind goes before the new one is asked for, and stays gone where
+    that is refused. A wait stands behind the first lock that shuts it out, or behind a wait there that it could not stand beside, and is woken
+    with what it stands behind; it asks anew then, against whoever came meanwhile. An unlock orders what its thread did before what a
+    thread does that has the lock after it: every one after an exclusive lock, and an exclusive one alone after a shared lock
+    (`PointKind.fileLock`). The locks go by the node, so a new file with the number of one that is gone has none of its. `fstatfs`
+    tells the kind of a file system, `ext4`'s, `tmpfs`'s or `/proc`'s, by which the runtime judges whether a file's number names it. A lock and a status of the file system of
+    a file with no name are gaps of `files`, a mandatory lock (`LOCK_MAND`) one of `unmodelled`.
   - **What of files is not searched.** A call is one step, so none sees what another thread does in its middle: an unlink or a rename that a
     walk meets half way, or a read that has the first part of a write that goes on. Nor do two `sendfile`s from one open file, which Linux
     lets read one position and send the same bytes (`do_sendfile` takes no lock of it); the library gives an open file to one of them.

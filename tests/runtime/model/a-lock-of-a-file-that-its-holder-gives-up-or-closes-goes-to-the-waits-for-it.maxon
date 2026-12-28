@@ -1,0 +1,77 @@
+// Four green threads lock one file, each by an open file of its own: exclusive in two rounds of three and shared in the third, and give the
+// lock up by its unlock in one round and by the file's close in the next. An exclusive holder is alone with the file, a shared one beside
+// shared ones only, each reads what the exclusive ones before it wrote, by plain loads and stores, and every wait comes to its lock.
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// model-harness: processors 1 2 4, steps 1017866
+//> 4 green threads took a lock in 6 rounds each: 16 exclusive ones wrote
+// with: runtime/drains
+// with: runtime/filelocks
+// with: runtime/members
+// with: runtime/watches
+
+let testParties = 4 as Count
+
+let testRounds = 6 as Count
+
+let testSharedEach = 3 as Count
+
+let testWrites = 16 as Count
+
+let testLockName = "handed-over.lock"
+
+// The words that the holders share: how many there are, an exclusive one as testWholeFile, and what the exclusive ones wrote.
+let testHoldersOffset = 0 as Count
+
+let testWrittenOffset = 8 as Count
+
+let testSharedBytes = 16 as Count
+
+let testWholeFile = 100 as Count
+
+function main() returns ExitCode
+	let path = pathOfLocked(testLockName)
+	let shared = keep(testSharedBytes)
+	let parties = __Raw.frameBuffer(32)
+	for party in 0 upto testParties 'starts'
+		let g = greenSpawn(__Raw.codeAddress("testParty"))
+		greenSetArgument(g, index: 0, value: path)
+		greenSetArgument(g, index: 1, value: shared)
+		greenSetArgument(g, index: 2, value: party)
+		greenReady(g)
+		__Raw.storeWord(parties, offset: party * wordBytes, value: g)
+	end 'starts'
+	for party in 0 upto testParties 'ends'
+		_ = greenAwait(__Raw.loadWord(parties, offset: party * wordBytes))
+	end 'ends'
+	let written = __Raw.loadWord(shared, offset: testWrittenOffset)
+	if written != testWrites then panic("the exclusive holders of a lock wrote {written} times")
+	print("{testParties} green threads took a lock in {testRounds} rounds each: {written} exclusive ones wrote\n")
+	deletesLocked(testLockName, path: path)
+	return 0
+end 'main'
+
+function testParty(g Count) returns Count
+	let shared = greenArgument(g, index: 1)
+	let party = greenArgument(g, index: 2)
+	for round in 0 upto testRounds 'rounds'
+		let file = lockableFile(greenArgument(g, index: 0))
+		let exclusive = __Raw.wrappingAdd(party, right: round) mod testSharedEach != 0
+		asksFor(file, exclusive: exclusive)
+		testHolds(shared, exclusive: exclusive)
+		if round mod 2 == 0 then givesUp(file)
+		closes(file)
+	end 'rounds'
+	return set
+end 'testParty'
+
+// testHolds is what a holder of the lock does with the file.
+function testHolds(shared Count, exclusive bool)
+	let own = testWholeFile if exclusive else 1
+	let before = __Raw.atomicAdd(shared, offset: testHoldersOffset, value: own)
+	if before >= testWholeFile or (exclusive and before != 0) then panic("a lock of a file has two holders that exclude each other")
+	let written = __Raw.loadWord(shared, offset: testWrittenOffset)
+	greenYield()
+	if __Raw.loadWord(shared, offset: testWrittenOffset) != written then panic("a file was written beside a holder of its lock")
+	if exclusive then __Raw.storeWord(shared, offset: testWrittenOffset, value: __Raw.wrappingAdd(written, right: 1))
+	_ = __Raw.atomicAdd(shared, offset: testHoldersOffset, value: __Raw.wrappingSub(0, right: own))
+end 'testHolds'

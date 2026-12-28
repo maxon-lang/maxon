@@ -518,9 +518,10 @@ type OpenFiles
 	var nextExpiry as Deadline
 	var signalfds as ObjectIndexes
 	var net as Loopback
+	var locks as FileLocks
 
 	static function new() returns OpenFiles
-		return OpenFiles{files: OpenFileList.create(0), objects: PlacedObjects.create(0), held: 0, nextExpiry: Deadline.none, signalfds: ObjectIndexes.create(0), net: Loopback.still()}
+		return OpenFiles{files: OpenFileList.create(0), objects: PlacedObjects.create(0), held: 0, nextExpiry: Deadline.none, signalfds: ObjectIndexes.create(0), net: Loopback.still(), locks: FileLocks.none()}
 	end 'new'
 
 	function made(mutates self, consumes object FileObject) returns ObjectIndex
@@ -582,8 +583,11 @@ type OpenFiles
 		return table.itemAt(objects, at: self.objectOf(at) as Count).wakes.of(self.file(at).heard(events))
 	end 'wakesOf'
 
-	// stirsOf is how often the open files that a wait holds were told of anything.
+	// stirsOf is how often the open files that a wait holds were told of anything, or how often the wait for a file's lock was woken, which no
+	// other event of the file wakes.
 	function stirsOf(wait Wait) returns Count
+		let asking = wait.on.midway().asking()
+		if asking.isSome() then return locks.wakesOf(asking.unwrap())
 		var stirs = 0 as Count
 		for numbered in wait.on.files() 'files'
 			stirs = ir.wrapAdd(stirs, b: self.wakesOf(numbered.file, events: reportableEvents()))

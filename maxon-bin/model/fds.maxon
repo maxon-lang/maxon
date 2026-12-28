@@ -16,6 +16,12 @@ let accessModeMask = 3 as Count
 
 let openFlagsArg = 2 as Count
 
+// roomBlocks is how many blocks a file system of the model has, all of them free, and as many files.
+let roomBlocks = 0x100000 as Count
+
+// mountedNoatime is the f_flags of a file system that is mounted so (ST_VALID and ST_NOATIME).
+let mountedNoatime = 0x420 as Count
+
 // Descriptor is an fd: a reference to an open file, and whether an execve closes it.
 type Descriptor
 	var file as OpenFileIndex
@@ -382,6 +388,28 @@ extension Machine
 			none gives gapOf(GapKind.unmodelled, what: "fstat of the fd {fd}, a kind of file that the model has no status of")
 		end 'status'
 	end 'statusOf'
+
+	// fstatfsCall is fstatfs(fd, statfs), whose room is the model's own but in /proc, which has none.
+	function fstatfsCall(mutates self, args Words) returns SyscallOutcome
+		let fd = argumentAt(args, at: 0) and intArgumentMask
+		return match consumes self.fileNamed(fd, call: SystemCall.fstatfs, args: args) 'fd'
+			refused(outcome) gives outcome
+			file(at) gives self.fileSystemOf(fd, file: at, address: argumentAt(args, at: 1))
+		end 'fd'
+	end 'fstatfsCall'
+
+	function fileSystemOf(mutates self, fd Count, file OpenFileIndex, address Count) returns SyscallOutcome
+		let node = self.nodeOf(file)
+		if not node.isSome() or system.tree.isDevice(node.clone().unwrap()) then return gapOf(GapKind.files, what: "fstatfs of the fd {fd}, whose file system the model does not have")
+		let kind = system.tree.node(node.unwrap()).system
+		if kind == FileSystem.memory then return gapOf(GapKind.files, what: "fstatfs of the file of memory of the fd {fd}")
+		let room = 0 as Count if kind == FileSystem.processes else roomBlocks
+		// The words of a struct statfs from f_type on: its f_fsid is one of them, and the last four are spare.
+		let words = [kind.magic(), linuxPageBytes, room, room, room, room, room, kind.device(), longestName, linuxPageBytes, mountedNoatime, 0, 0, 0, 0] as Words
+		if ir.wrapMul(words.count(), b: bytesPerWord) != linuxStatfsBytes then panic("model: a statfs of another size")
+		try memory.storeWords(address, words: words) otherwise return failure(linuxEfault)
+		return SyscallOutcome.returned(0)
+	end 'fileSystemOf'
 
 	// fcntlCall is fcntl(fd, command, argument): the close-on-exec flag of an fd, the status flags of its open file, which every fd of the
 	// file has, one more fd of that, and the seals of a file of memory.

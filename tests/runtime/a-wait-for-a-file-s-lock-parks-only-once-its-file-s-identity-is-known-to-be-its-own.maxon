@@ -9,7 +9,6 @@
 // with: runtime/filelocks
 // with: runtime/members
 // with: runtime/watches
-// model-gap: files
 // unsupported-targets: wasm32-wasi
 //> beside a wait in the system: ends
 //> beside a queued wait: ends
@@ -58,17 +57,21 @@ function asksBeside(g Count) returns Count
 	let osError = fileLockAcquire(record, handle: __Raw.wrappingSub(0, right: 1), exclusive: true, wait: true)
 	closes(file)
 	dropBytes(path)
-	greenSetArgument(g, index: 1, value: set)
+	__Raw.storeRelease(g, offset: greenArgumentOffset(1), value: set)
 	testStateChanged(schedulerOfThread())
 	return osError
 end 'asksBeside'
 
 function endedOrParked(g Count) returns Count
-	return set if greenArgument(g, index: 1) == set or waitsInPark(g) else unset
+	return set if hasEnded(g) or waitsInPark(g) else unset
 end 'endedOrParked'
 
+function hasEnded(asks Count) returns bool
+	return __Raw.loadAcquire(asks, offset: greenArgumentOffset(1)) == set
+end 'hasEnded'
+
 function fateOf(asks Count) returns String
-	return "ends" if greenArgument(asks, index: 1) == set else "parks"
+	return "ends" if hasEnded(asks) else "parks"
 end 'fateOf'
 
 function requireRefused(asks Count)

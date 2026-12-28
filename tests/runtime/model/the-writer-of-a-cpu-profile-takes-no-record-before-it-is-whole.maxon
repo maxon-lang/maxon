@@ -1,0 +1,60 @@
+// Three threads are sampled over and over while the writer of a CPU profile takes what its ring holds, with nothing that holds either: each
+// thread signals itself a few times and sleeps for the writer's period, so that a handler writes its record as the writer looks. The file has
+// whole records alone at the end, each a sample of the program's code, and none that nobody sent a signal for.
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// model-harness: processors 1 2 4, steps 1018282
+//> the file holds whole samples alone: yes, of all the threads: yes, of more signals than were sent: no
+// with: runtime/cpuprofiles
+// with: runtime/looks
+// with: runtime/rounds
+// with: runtime/signals
+// with: runtime/threads
+// with: runtime/watches
+
+let testPath = "whole.mxcpu"
+
+let testThreads = 3 as Count
+
+let testRounds = 4 as Count
+
+let testSignals = 4 as Count
+
+function main() returns ExitCode
+	let scheduler = schedulerOfThread()
+	cpuProfileBegun(testPath)
+	let ends = keep(testThreads * wordBytes)
+	for thread in 0 upto testThreads 'starts'
+		_ = startTestThread(scheduler, code: __Raw.codeAddress("testSampled"), argument: __Raw.wrappingAdd(ends, right: thread * wordBytes))
+	end 'starts'
+	for thread in 0 upto testThreads 'ends'
+		sleepUntil(scheduler, record: ends, offset: thread * wordBytes, bits: set, value: set)
+	end 'ends'
+	var length as Count
+	let file = cpuProfileEnded(testPath, length: length)
+	let first = __Raw.wrappingAdd(file, right: mxcpuHeaderBytes)
+	let past = __Raw.wrappingAdd(file, right: length)
+	let samples = recordsOf(first, past: past, tag: mxcpuRecSample)
+	let told = __Raw.wrappingAdd(samples, right: lostTold(first, past: past))
+	print("the file holds whole samples alone: {testAnswer(allSamplesValid(first, past: past))}, of all the threads: {testAnswer(told >= testThreads)}, of more signals than were sent: {testAnswer(told > testThreads * testRounds * testSignals)}\n")
+	fileRemoved(testPath)
+	return 0
+end 'main'
+
+function testAnswer(holds bool) returns String
+	return "yes" if holds else "no"
+end 'testAnswer'
+
+function testSampled(context Count)
+	setThreadIdentity(context)
+	let scheduler = schedulerOf(context)
+	joinProfiles(context, scheduler: scheduler)
+	for _ in 0 upto testRounds 'rounds'
+		for _ in 0 upto testSignals 'signals'
+			signalOwnThread(profileSignal)
+		end 'signals'
+		sleepMicros(context, micros: profileWritePeriod / nanosPerMicro)
+	end 'rounds'
+	let ended = testThreadArgument(context)
+	setAndWake(scheduler, round: ended, offset: 0)
+	endTestThread(context)
+end 'testSampled'

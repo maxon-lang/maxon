@@ -1,0 +1,253 @@
+// The calls flock and fstatfs that the machine model answers, each made by its number: which operations there are, whose a lock is, what a lock
+// shuts out, when it goes, and what a wait for one comes to. The files are in a directory of the test's in /tmp. The real system and the
+// model must give these lines alike.
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+//> flock: with no kind, two and one there is none of: EINVAL, EINVAL, EINVAL
+//> flock: with none of an fd that is not open, and with one: EINVAL, EBADF
+//> flock: the exclusive lock, again, and by an fd of the same open file: 0, 0, 0
+//> flock: beside it, by another open file, exclusive and shared: EAGAIN, EAGAIN
+//> flock: a shared one in its place, beside which a shared one is and no exclusive one: 0, 0, EAGAIN
+//> flock: an exclusive one in the place of a shared one, which another shuts out and which costs the shared one: EAGAIN, 0
+//> flock: the unlock of none, twice, and by the other fd of the open file: 0, 0, 0
+//> close: an fd of the open file that is left keeps the lock, and the last gives it up: EAGAIN, 0
+//> flock: of a file with no name, and of a new one with the name that it had: 0, EAGAIN, 0
+//> flock: of a directory, and by another open file: 0, EAGAIN
+//> flock: of a file of /proc, and by another open file: 0, EAGAIN
+//> flock: two shared waits have the lock once the exclusive one goes: 0, 0
+//> flock: an exclusive wait has it once both of them have gone: true, 0
+//> close: gives the lock to a wait: 0
+//> flock: a wait that a handler with SA_RESTART breaks off is made again: 0
+//> flock: a wait that a handler without it breaks off ends, and stands in nobody's way: EINTR, 0
+//> flock: a wait that is broken off leaves the shared one that stood behind it to the end of the lock: EINTR, 0
+//> flock: a lock that becomes a shared one goes to a shared wait, and not to the exclusive one that it stood behind: 0, true, 0
+//> fstatfs: /proc and memory: true, true
+//> fstatfs: of an fd that is not open, and to an address that is not mapped: EBADF, EFAULT
+// with: runtime/modelcalls
+// with: runtime/modelpaths
+// with: runtime/looks
+// with: runtime/machinemodel
+// with: runtime/rounds
+// with: runtime/signals
+// with: runtime/threads
+
+let directoryMode = 448 as Count
+
+let descriptorNobodyHas = 2147483647 as Count
+
+let bothKinds = flockShared or flockExclusive
+
+let unknownKind = 16 as Count
+
+// PROC_SUPER_MAGIC.
+let processesMagic = 40864 as Count
+
+function main() returns ExitCode
+	keepRuntimeSignals()
+	let base = "/tmp/maxon-model-locks-{__Raw.syscall0(linuxSysGetpid)}"
+	required(pathCall(linuxSysMkdirat, path: base, arg3: directoryMode))
+	let path = "{base}/locked"
+	kinds(path)
+	places(path, directory: base)
+	waits(path)
+	handleOnThreads(linuxSigusr1, restarts: true)
+	madeAgain(path)
+	handleOnThreads(linuxSigusr1, restarts: false)
+	brokenOff(path)
+	becomesShared(path)
+	fileSystems()
+	required(unlinkAt(path))
+	required(unlinkAt(base, flags: linuxAtRemoveDirectory))
+	return 0
+end 'main'
+
+function opened(path String) returns Count
+	let fd = openAt(path, flags: linuxOpenReadWrite or openCreate)
+	required(fd)
+	return fd
+end 'opened'
+
+function locked(fd Count, operation Count) returns String
+	return answerName(__Raw.syscall2(linuxSysFlock, arg1: fd, arg2: operation))
+end 'locked'
+
+// tried is a lock that is there at once or not at all.
+function tried(fd Count, kind Count) returns String
+	return locked(fd, operation: kind or flockNonblocking)
+end 'tried'
+
+function kinds(path String)
+	let one = opened(path)
+	let other = opened(path)
+	print("flock: with no kind, two and one there is none of: {locked(one, operation: 0)}, {locked(one, operation: bothKinds)}, {locked(one, operation: unknownKind)}\n")
+	print("flock: with none of an fd that is not open, and with one: {locked(descriptorNobodyHas, operation: 0)}, {locked(descriptorNobodyHas, operation: flockShared)}\n")
+	let second = __Raw.syscall3(linuxSysFcntl, arg1: one, arg2: linuxFcntlDupCloseOnExec, arg3: 0)
+	required(second)
+	print("flock: the exclusive lock, again, and by an fd of the same open file: {locked(one, operation: flockExclusive)}, {locked(one, operation: flockExclusive)}, {tried(second, kind: flockExclusive)}\n")
+	print("flock: beside it, by another open file, exclusive and shared: {tried(other, kind: flockExclusive)}, {tried(other, kind: flockShared)}\n")
+	print("flock: a shared one in its place, beside which a shared one is and no exclusive one: {locked(one, operation: flockShared)}, {tried(other, kind: flockShared)}, {tried(other, kind: flockExclusive)}\n")
+	// The try before cost the other open file its own.
+	required(__Raw.syscall2(linuxSysFlock, arg1: other, arg2: flockShared))
+	print("flock: an exclusive one in the place of a shared one, which another shuts out and which costs the shared one: {tried(one, kind: flockExclusive)}, {tried(other, kind: flockExclusive)}\n")
+	required(__Raw.syscall2(linuxSysFlock, arg1: other, arg2: flockUnlock))
+	print("flock: the unlock of none, twice, and by the other fd of the open file: {locked(one, operation: flockUnlock)}, {locked(one, operation: flockUnlock)}, {locked(second, operation: flockUnlock)}\n")
+	required(__Raw.syscall2(linuxSysFlock, arg1: one, arg2: flockExclusive))
+	closeIt(one)
+	let kept = tried(other, kind: flockShared)
+	closeIt(second)
+	print("close: an fd of the open file that is left keeps the lock, and the last gives it up: {kept}, {tried(other, kind: flockShared)}\n")
+	closeIt(other)
+end 'kinds'
+
+function places(path String, directory String)
+	let one = opened(path)
+	let other = opened(path)
+	required(unlinkAt(path))
+	let anew = opened(path)
+	print("flock: of a file with no name, and of a new one with the name that it had: {tried(one, kind: flockExclusive)}, {tried(other, kind: flockShared)}, {tried(anew, kind: flockExclusive)}\n")
+	closeIt(one)
+	closeIt(other)
+	closeIt(anew)
+	print("flock: of a directory, and by another open file: {twoLocks(directory)}\n")
+	print("flock: of a file of /proc, and by another open file: {twoLocks("/proc/self/comm")}\n")
+end 'places'
+
+function twoLocks(path String) returns String
+	let one = openAt(path, flags: linuxOpenReadOnly)
+	let other = openAt(path, flags: linuxOpenReadOnly)
+	required(one)
+	required(other)
+	let answers = "{tried(one, kind: flockExclusive)}, {tried(other, kind: flockExclusive)}"
+	closeIt(one)
+	closeIt(other)
+	return answers
+end 'twoLocks'
+
+function waitsForLock(context Count)
+	beginWait(context)
+	let record = testThreadArgument(context)
+	endWait(context, result: __Raw.syscall2(linuxSysFlock, arg1: __Raw.loadWord(record, offset: waitArgumentOffset), arg2: __Raw.loadWord(record, offset: waitWordOffset)))
+end 'waitsForLock'
+
+// asks has a thread wait for the lock of an fd's file, and is the thread's record, with its id.
+function asks(fd Count, kind Count) returns (Count, Count)
+	let record = alloc(waitRecordBytes)
+	__Raw.storeWord(record, offset: waitArgumentOffset, value: fd)
+	__Raw.storeWord(record, offset: waitWordOffset, value: kind)
+	return (record, startWait(__Raw.codeAddress("waitsForLock"), record: record))
+end 'asks'
+
+function answered(record Count) returns String
+	let result = awaitWait(record)
+	free(record)
+	return answerName(result)
+end 'answered'
+
+function gone(fd Count)
+	required(__Raw.syscall2(linuxSysFlock, arg1: fd, arg2: flockUnlock))
+end 'gone'
+
+function waits(path String)
+	let has = opened(path)
+	let one = opened(path)
+	let two = opened(path)
+	required(__Raw.syscall2(linuxSysFlock, arg1: has, arg2: flockExclusive))
+	let (first, _) = asks(one, kind: flockShared)
+	let (second, _) = asks(two, kind: flockShared)
+	gone(has)
+	print("flock: two shared waits have the lock once the exclusive one goes: {answered(first)}, {answered(second)}\n")
+	let (last, thread) = asks(has, kind: flockExclusive)
+	gone(one)
+	awaitAsleep(thread)
+	let sleeps = __Raw.loadAcquire(last, offset: waitDoneOffset) == unset
+	gone(two)
+	print("flock: an exclusive wait has it once both of them have gone: {sleeps}, {answered(last)}\n")
+	let (next, _) = asks(one, kind: flockExclusive)
+	closeIt(has)
+	print("close: gives the lock to a wait: {answered(next)}\n")
+	closeIt(one)
+	closeIt(two)
+end 'waits'
+
+function madeAgain(path String)
+	let has = opened(path)
+	let one = opened(path)
+	required(__Raw.syscall2(linuxSysFlock, arg1: has, arg2: flockExclusive))
+	let (record, thread) = asks(one, kind: flockExclusive)
+	threadSignalled(thread, signal: linuxSigusr1)
+	awaitHandled(record)
+	gone(has)
+	print("flock: a wait that a handler with SA_RESTART breaks off is made again: {answered(record)}\n")
+	closeIt(has)
+	closeIt(one)
+end 'madeAgain'
+
+function brokenOff(path String)
+	let has = opened(path)
+	let one = opened(path)
+	let two = opened(path)
+	required(__Raw.syscall2(linuxSysFlock, arg1: has, arg2: flockExclusive))
+	let (record, thread) = asks(one, kind: flockExclusive)
+	let ended = broken(record, thread: thread)
+	gone(has)
+	print("flock: a wait that a handler without it breaks off ends, and stands in nobody's way: {ended}, {tried(two, kind: flockExclusive)}\n")
+	gone(two)
+	required(__Raw.syscall2(linuxSysFlock, arg1: has, arg2: flockExclusive))
+	let (keptOut, sleeper) = asks(one, kind: flockExclusive)
+	let (behind, _) = asks(two, kind: flockShared)
+	let leaves = broken(keptOut, thread: sleeper)
+	gone(has)
+	print("flock: a wait that is broken off leaves the shared one that stood behind it to the end of the lock: {leaves}, {answered(behind)}\n")
+	closeIt(has)
+	closeIt(one)
+	closeIt(two)
+end 'brokenOff'
+
+// broken is the answer of a wait for a lock that a signal broke off. The signal is sent again where it came before the call began, as it may on
+// the machine model (awaitAsleep).
+function broken(record Count, thread Count) returns String
+	while __Raw.loadAcquire(record, offset: waitDoneOffset) == unset 'signals'
+		threadSignalled(thread, signal: linuxSigusr1)
+		awaitHandled(record)
+	end 'signals'
+	return answered(record)
+end 'broken'
+
+function becomesShared(path String)
+	let has = opened(path)
+	let one = opened(path)
+	let two = opened(path)
+	required(__Raw.syscall2(linuxSysFlock, arg1: has, arg2: flockExclusive))
+	let (keptOut, thread) = asks(one, kind: flockExclusive)
+	let (behind, _) = asks(two, kind: flockShared)
+	let changed = locked(has, operation: flockShared)
+	awaitAsleep(thread)
+	let sleeps = __Raw.loadAcquire(keptOut, offset: waitDoneOffset) == unset
+	let shared = answered(behind)
+	gone(has)
+	gone(two)
+	required(awaitWait(keptOut))
+	free(keptOut)
+	print("flock: a lock that becomes a shared one goes to a shared wait, and not to the exclusive one that it stood behind: {changed}, {sleeps}, {shared}\n")
+	closeIt(has)
+	closeIt(one)
+	closeIt(two)
+end 'becomesShared'
+
+function fileSystems()
+	print("fstatfs: /proc and memory: {systemOf("/proc/self/comm") == processesMagic}, {systemOf("/dev/shm") == linuxTmpfsMagic}\n")
+	let fd = openAt("/dev/shm", flags: linuxOpenReadOnly)
+	required(fd)
+	print("fstatfs: of an fd that is not open, and to an address that is not mapped: {answerName(__Raw.syscall2(linuxSysFstatfs, arg1: descriptorNobodyHas, arg2: faultingAddress))}, {answerName(__Raw.syscall2(linuxSysFstatfs, arg1: fd, arg2: faultingAddress))}\n")
+	closeIt(fd)
+end 'fileSystems'
+
+function systemOf(path String) returns Count
+	let fd = openAt(path, flags: linuxOpenReadOnly)
+	required(fd)
+	let status = allocUncounted(linuxStatfsBytes)
+	required(__Raw.syscall2(linuxSysFstatfs, arg1: fd, arg2: status))
+	let kind = __Raw.loadWord(status, offset: linuxStatfsTypeOffset)
+	freeUncounted(status)
+	closeIt(fd)
+	return kind
+end 'systemOf'
