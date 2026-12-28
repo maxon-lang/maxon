@@ -350,7 +350,8 @@ Main's last decided CI verdict (the newest commit of main whose status `ci/main-
      (6c6a35e86; `Rendezvous`, `Latch`, `lookUntil`, `watchUntil` in `tests/support/`). A deadline guards against a hang alone: as
      long as the runner's own allows (`// deadline-ms`), and it names the step that hung. A failure that does not reproduce is a finding.
   3. A list or figure that has a source is read from there, never copied (44040e0cd).
-  4. The runtime's own threads are held first, by `holdMonitor`, `holdTrims` or `claimDump` (313701c34).
+  4. The runtime's own threads are held first, by `holdMonitor`, `holdTrims` or `claimDump` (313701c34). A case that keeps a word of its
+     thread or processor across a print, or another call that may last, calls `keepThread` before it reads the first.
   5. `// runs: alone` is for a short test that a late wake can break, not a slow one: each such run costs its lane a drain.
 - **Never loosen a bound, mark a test unsupported, or edit `specs/passed.txt` to get green.** A status changes when the case
   passes, which `gate specs --record` writes.
