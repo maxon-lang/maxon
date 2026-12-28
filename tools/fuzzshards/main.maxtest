@@ -227,9 +227,12 @@ function ranOver(runner R, flags StringArray, count Count, shards Count, consume
 	return ranAgain(runner, root: root, settings: settings, exits: exits)
 end 'ranOver'
 
-// budgetOf is a budget of the seconds from now.
+// budgetStart is when each budget of these tests starts, by the clock that their runners make up.
+let budgetStart = 1000 as InstantMs
+
+// budgetOf is a budget of the seconds from budgetStart.
 function budgetOf(seconds Count) returns Option with Budget
-	return Option.some(Budget.make(seconds, started: Clock.nowMs()))
+	return Option.some(Budget.make(seconds, started: budgetStart))
 end 'budgetOf'
 
 function argumentOf(job ShardJob, flag String) returns Count
@@ -302,6 +305,10 @@ type PlantingRunner implements ShardRunner
 		writeAt(job.errors, text: "")
 		return ShardEnd.cut
 	end 'run'
+
+	function nowMs() returns InstantMs
+		return budgetStart
+	end 'nowMs'
 end 'PlantingRunner'
 
 function keepOf(job ShardJob) returns String
@@ -356,6 +363,10 @@ type HangingRunner implements ShardRunner
 		if not job.endsAtBudget then return ShardEnd.broke("it never ended")
 		return ShardEnd.cut
 	end 'run'
+
+	function nowMs() returns InstantMs
+		return budgetStart
+	end 'nowMs'
 end 'HangingRunner'
 
 test 'a shard that hangs takes nothing from the report'
@@ -380,6 +391,10 @@ type RecordedRunner implements ShardRunner
 		writeAt(job.errors, text: "")
 		return ShardEnd.cut
 	end 'run'
+
+	function nowMs() returns InstantMs
+		return budgetStart
+	end 'nowMs'
 end 'RecordedRunner'
 
 test 'the seeds left are exactly those its record did not judge, and its commands run just those'
@@ -407,13 +422,14 @@ test 'a cut run with no finding exits 3 and never says passed'
 end 'a cut run with no finding exits 3 and never says passed'
 
 // ShareRunner fails each shard by a rule over its shares alone, but the one that starts at cut, which is cut. The run of the
-// whole range, of total seeds, notes its deadline and is cut.
+// whole range, of total seeds, notes its deadline and is cut. Its clock stays at now.
 type ShareRunner implements ShardRunner
 	var cut as Count
 	var total as Count
+	var now as InstantMs
 
-	static function make(cut Count, total Count) returns Self
-		return Self{cut: cut, total: total}
+	static function make(cut Count, total Count, now InstantMs) returns Self
+		return Self{cut: cut, total: total, now: now}
 	end 'make'
 
 	function run(consumes job ShardJob) returns ShardEnd
@@ -431,16 +447,19 @@ type ShareRunner implements ShardRunner
 		writeAt(job.log, text: "{countsLine(count)}the analysis proved 1 of 90 accesses, fewer than 1 in 8: a run whose programs prove almost nothing tests no proof\n")
 		return exitedWith(1)
 	end 'run'
+
+	function nowMs() returns InstantMs
+		return now
+	end 'nowMs'
 end 'ShareRunner'
 
 test 'no rule over shares judges a cut run, and the whole range runs in one process only on what is left of the budget'
-	let cut = ranOver(ShareRunner.make(101, total: 200), flags: ["--proofs"], count: 200, shards: 2, budget: budgetOf(3600), exits: exitCut)
+	let cut = ranOver(ShareRunner.make(101, total: 200, now: budgetStart), flags: ["--proofs"], count: 200, shards: 2, budget: budgetOf(3600), exits: exitCut)
 	if cut.said.contains("FAILED") or cut.said.contains("whole range, which runs") then panic("a share judged a cut run: {cut.said}")
-	// A thousand seconds, of which seven hundred are gone, leave the shards none past the margin's three hundred.
-	let started = try Clock.nowMs() - 600000 otherwise panic("the clock is under ten minutes")
-	let ran = ranOver(ShareRunner.make(0, total: 200), flags: ["--proofs"], count: 200, shards: 2, budget: Option.some(Budget.make(1000, started: started)), exits: exitCut)
+	// Of a thousand seconds six hundred are gone and three hundred are the margin's.
+	let ran = ranOver(ShareRunner.make(0, total: 200, now: 601000), flags: ["--proofs"], count: 200, shards: 2, budget: budgetOf(1000), exits: exitCut)
 	let deadline = try Count.fromDigits(readOrEmpty("{logPath(ran.settings.out, shard: 2)}.deadline")) otherwise panic("the whole range did not run: {ran.said}")
-	if deadline > 100000 then panic("the whole range was given {deadline} ms")
+	Expect.equal(deadline, expected: 100000)
 	Expect.equal(ran.said.lines().last(), expected: "fuzzshards: CUT at its budget of 1000 s: every seed judged by its shard; the share over the whole range not judged")
 	ran.left("1-200")
 	cut.remove()
@@ -513,6 +532,10 @@ type TemporaryRunner implements ShardRunner
 		walkedWorker(job, at: 2)
 		return ShardEnd.cut
 	end 'run'
+
+	function nowMs() returns InstantMs
+		return budgetStart
+	end 'nowMs'
 end 'TemporaryRunner'
 
 test 'each shard has its own temporary directory under the output, which is removed after it is read'
@@ -560,6 +583,10 @@ type UnrecordedRunner implements ShardRunner
 		if finds then write(keepOf(job), path: "seed{try first + 4 otherwise panic("no seed")}.maxon")
 		return ShardEnd.cut
 	end 'run'
+
+	function nowMs() returns InstantMs
+		return budgetStart
+	end 'nowMs'
 end 'UnrecordedRunner'
 
 test 'a cut shard with no walk leaves its range but its findings'
@@ -594,6 +621,10 @@ type NoticingRunner implements ShardRunner
 		if not walk.writeWalk(record, walk: whole) then panic("the walk was not written")
 		return ShardEnd.cut
 	end 'run'
+
+	function nowMs() returns InstantMs
+		return budgetStart
+	end 'nowMs'
 end 'NoticingRunner'
 
 test 'a failing seed that only a notice names is a finding of the scheduler lane'
@@ -621,6 +652,10 @@ type BrokenRunner implements ShardRunner
 		if argumentOf(job, flag: "--seed=") == 1 then return exitedWith(2)
 		return ShardEnd.cut
 	end 'run'
+
+	function nowMs() returns InstantMs
+		return budgetStart
+	end 'nowMs'
 end 'BrokenRunner'
 
 test 'a shard whose fuzz could not go on fails a cut run, and its seeds are neither judged nor left'

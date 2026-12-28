@@ -53,6 +53,8 @@ end 'ShardJob'
 
 interface ShardRunner
 	function run(consumes job ShardJob) returns ShardEnd
+	// nowMs is the time of the clock by which a budget started.
+	function nowMs() returns InstantMs
 end 'ShardRunner'
 
 // ProcessRunner runs a job as a process.
@@ -75,6 +77,10 @@ type ProcessRunner implements ShardRunner
 		end 'noStatus'
 		return ShardEnd.exited(ran.status.clone())
 	end 'run'
+
+	function nowMs() returns InstantMs
+		return Clock.nowMs()
+	end 'nowMs'
 end 'ProcessRunner'
 
 // endingMargin is how long before the end of the budget, the step's limit of CI, the shards are ended: ending their trees,
@@ -90,11 +96,12 @@ type Budget
 		return Self{seconds: seconds, started: started}
 	end 'make'
 
-	// remainingMs is the time left before the shards are ended.
-	function remainingMs() returns DurationMs
+	// remainingMs is the time left at now before the shards are ended.
+	function remainingMs(now InstantMs) returns DurationMs
 		if seconds <= endingMarginSeconds then return 0
 		let span = try (seconds - endingMarginSeconds) * 1000 otherwise panic("fuzzshards: a budget of {seconds} s has no milliseconds")
-		return Clock.remainingMs(started, deadlineMs: span as DurationMs)
+		let elapsed = now - started if now > started else 0
+		return span - elapsed if span > elapsed else 0
 	end 'remainingMs'
 end 'Budget'
 
@@ -137,7 +144,7 @@ let maxBudgetSeconds = 18446744073709551 as Count
 function runShard(runner R, consumes job ShardJob, consumes budget Option with Budget) uses R returns ShardEnd where R implements ShardRunner and Copyable
 	var bounded = job
 	if budget.isSome() 'bounded'
-		let rest = budget.unwrap().remainingMs()
+		let rest = budget.unwrap().remainingMs(runner.nowMs())
 		if rest == 0 then return ShardEnd.cut
 		let left = rest as WaitDeadlineMs
 		if left <= bounded.deadlineMs 'first'
