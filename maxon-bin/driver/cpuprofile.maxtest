@@ -1,8 +1,10 @@
 #if os(Linux) or os(macOS)
 	// sampledSource is a test of the runtime that profiles itself into the file of its argument, with one SIGPROF, which its thread sends
-	// itself in the innermost of the calls of sampled; the system sends it none.
+	// itself in the innermost of the calls of sampled. The system sends it none: cpuProfileBegun holds the system's sources, by a hold that
+	// only a program with the scheduler has.
 	function sampledSource() returns String
-		return "function main() returns ExitCode\n\tvar osError as Count\n\tlet args = CommandLine.args()\n\ttestHoldsChange(schedulerOfThread(), clear: 0, add: testHoldNoProfileSource)\n\tif startCpuProfile(try args.get(1) otherwise panic(\"no file\"), rate: {sampledRate}, osError: osError) != CpuProfileStart.started then return 3\n\tsampled({sampledDepth})\n\tvar writeError as Count\n\tif stopCpuProfile(writeError) != CpuProfileStop.completed then return 4\n\treturn 0\nend 'main'\n\nfunction sampled(n Count)\n\tif n > 1 'deeper'\n\t\tsampled(n - 1)\n\tend 'deeper' else 'innermost'\n\t\tlet thread = __Raw.loadAcquire(__Raw.threadContext(), offset: contextThreadOffset)\n\t\t#if os(Linux)\n\t\t\t_ = __Raw.syscall3(linuxSysTgkill, arg1: __Raw.syscall0(linuxSysGetpid), arg2: thread, arg3: profileSignal)\n\t\t#else\n\t\t\t_ = __Raw.callImport2(\"pthread_kill\", arg1: thread, arg2: profileSignal)\n\t\t#endif\n\tend 'innermost'\n\t__Raw.spinPause()\nend 'sampled'\n"
+		let program = "function main() returns ExitCode\n\tlet args = CommandLine.args()\n\tcpuProfileBegun(try args.get(1) otherwise panic(\"no file\"), rate: {sampledRate})\n\tsampled({sampledDepth})\n\tvar writeError as Count\n\tif stopCpuProfile(writeError) != CpuProfileStop.completed then return 4\n\treturn 0\nend 'main'\n\nfunction sampled(n Count)\n\tif n > 1 'deeper'\n\t\tsampled(n - 1)\n\tend 'deeper' else 'innermost'\n\t\tsignalOwnThread(profileSignal)\n\tend 'innermost'\n\t__Raw.spinPause()\nend 'sampled'\n"
+		return "{program}\n{runtimeSupport(["cpuprofiles", "looks", "signals", "threads", "watches"] as StringArray)}"
 	end 'sampledSource'
 
 	let sampledRate = 250 as Count
