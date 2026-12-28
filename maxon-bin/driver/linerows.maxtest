@@ -1,10 +1,12 @@
+let spunName = "spun"
+
 // spunProgram is the debug info step's preempted program: Spinner.spin is inlined into ask, and for x64 the copy of total
 // on its loop's back edge is a block of its own that the layout places past the code after the loop, entered only by the
 // loop's own branch. arm64's code of the loop has no such block, so the case is built for x64 on every host.
 let spunProgram = "service Spinner has stopPolicy Drain\n\tstatic function create() returns Self\n\t\treturn Self\{\}\n\tend 'create'\n\n\texport function spin(rounds Count) returns Count\n\t\tvar total = 0 as Count\n\t\tfor i in 0 upto rounds 'rounds'\n\t\t\ttotal = (try total + i otherwise 0) mod 1000003\n\t\tend 'rounds'\n\t\treturn total\n\tend 'spin'\nend 'Spinner'\n\nfunction ask(spinner Spinner.handle, rounds Count) returns Count\n\treturn try await spinner.spin(rounds) otherwise 0\nend 'ask'\n\nfunction main() returns ExitCode\n\tlet s = spawn Spinner.create()\n\tlet h = s.handle\n\tlet long = async ask(h, rounds: 4000000000)\n\tsleep(10)\n\tprint(\"woke\\n\")\n\tlong.cancel()\n\ts.stop()\n\treturn 0\nend 'main'\n"
 
 test 'the copies on the back edge of a loop are code of the loop wherever the layout places them, and no line entry'
-	let reader = builtSidecar(spunProgram, of: "spun", coverage: false, target: ast.Target.linuxX64())
+	let reader = builtSidecar(spunProgram, of: spunName, coverage: false, target: ast.Target.linuxX64())
 	let call = programLine(spunProgram, marker: "return try await")
 	let first = programLine(spunProgram, marker: "for i in")
 	let last = programLine(spunProgram, marker: "end 'rounds'")
@@ -17,7 +19,7 @@ test 'the copies on the back edge of a loop are code of the loop wherever the la
 		let file = reader.word(reader.lines, i: r, field: mxdbg.MxdbgLineFileId)
 		let flags = reader.word(reader.lines, i: r, field: mxdbg.MxdbgLineFlags)
 		if not inCopy 'seek'
-			inCopy = line == call and (flags and mxdbg.MxdbgLineFlagCallEntry) != 0
+			inCopy = isRowOf(reader, r: r, of: spunName, line: call) and (flags and mxdbg.MxdbgLineFlagCallEntry) != 0
 			callFile = file
 			continue 'rows'
 		end 'seek'
@@ -33,6 +35,13 @@ test 'the copies on the back edge of a loop are code of the loop wherever the la
 	panic("no row of the loop at lines {first} to {last} follows the row of the call at line {call} past the loop in the copy of spin, whose rows have the lines{lines}: the back edge's copies take the call's line")
 end 'the copies on the back edge of a loop are code of the loop wherever the layout places them, and no line entry'
 
+// isRowOf is whether the row r is of the line of the program built as of. The runtime and the library have rows of the same
+// numbers in files of their own, their calls and their inlined code among them.
+function isRowOf(reader mxdbg.MxdbgReader, r Count, of String, line Count) returns bool
+	if reader.word(reader.lines, i: r, field: mxdbg.MxdbgLineLine) as Count != line then return false
+	return reader.nameOf(reader.files, i: reader.word(reader.lines, i: r, field: mxdbg.MxdbgLineFileId) as Count) == "{of}.maxon"
+end 'isRowOf'
+
 // programLine is the line of program that starts with the marker.
 function programLine(program String, marker String) returns Count
 	for (i, line) in program.lines().enumerated() 'lines'
@@ -41,12 +50,14 @@ function programLine(program String, marker String) returns Count
 	panic("the program has no line that starts with {marker}")
 end 'programLine'
 
+let chunkedName = "chunked"
+
 // A parallel loop's chunk counts only its own scopes, so none of their ends is of a local of the function around it: held
 // is still in its place at a statement after a block of the body.
 let chunkedProgram = "function work(n Count)\n\tlet held = try n + 1 otherwise 0\n\tparallel i in 0 upto 1 as Count 'p'\n\t\tif i == 0 'q'\n\t\t\tlet inner = 5 as Count\n\t\t\tprint(\"\{inner\} \{held\}\\n\")\n\t\tend 'q'\n\t\tprint(\"\{held\} \{i\}\\n\")\n\tend 'p'\nend 'work'\n\nfunction main() returns ExitCode\n\twork(7)\n\treturn 0\nend 'main'\n"
 
 test 'a parallel loop s chunk shows a local of the function around it past a block of its body'
-	let reader = builtSidecar(chunkedProgram, of: "chunked", coverage: false, target: ast.Target.linuxX64())
+	let reader = builtSidecar(chunkedProgram, of: chunkedName, coverage: false, target: ast.Target.linuxX64())
 	var found = Option.none as Option with Count
 	for f in 0 upto reader.functionCount() 'functions'
 		if reader.nameOf(reader.funcs, i: f).endsWith("work$fn0") then found = Option.some(f)
@@ -55,7 +66,7 @@ test 'a parallel loop s chunk shows a local of the function around it past a blo
 	let body = reader.windowOf(reader.funcs, i: chunk, firstField: mxdbg.MxdbgFuncLineFirst, countField: mxdbg.MxdbgFuncLineCount)
 	var after = Option.none as Option with Count
 	for r in body.first upto body.stop 'rows'
-		if reader.word(reader.lines, i: r, field: mxdbg.MxdbgLineLine) as Count == programLine(chunkedProgram, marker: "print(\"\{held\} \{i\}") then after = Option.some(reader.word(reader.lines, i: r, field: mxdbg.MxdbgLineCodeOffset) as Count)
+		if isRowOf(reader, r: r, of: chunkedName, line: programLine(chunkedProgram, marker: "print(\"\{held\} \{i\}")) then after = Option.some(reader.word(reader.lines, i: r, field: mxdbg.MxdbgLineCodeOffset) as Count)
 	end 'rows'
 	let at = after.unwrap()
 	if not isPlacedAt(reader, f: chunk, name: "held", at: at) then panic("held is in no place at the chunk's statement after its block, at {at}")
@@ -71,6 +82,8 @@ function isPlacedAt(reader mxdbg.MxdbgReader, f Count, name String, at Count) re
 	return false
 end 'isPlacedAt'
 
+let foldedName = "folded"
+
 // foldedProgram has statements with no code ahead of the first statement with some: at the start of folded, whose moves of
 // its parameters come between, and in the loop of passes, whose body starts with stores that allocation adds. Each function
 // calls itself, so that it keeps a body.
@@ -85,7 +98,7 @@ function requireShown(reader mxdbg.MxdbgReader, owner String, marker String, nam
 	var stops = project.CountList.create(0)
 	for r in body.first upto body.stop 'rows'
 		let flags = reader.word(reader.lines, i: r, field: mxdbg.MxdbgLineFlags)
-		if reader.word(reader.lines, i: r, field: mxdbg.MxdbgLineLine) as Count == line and (flags and mxdbg.MxdbgLineFlagLineEntry) != 0 then stops.push(reader.word(reader.lines, i: r, field: mxdbg.MxdbgLineCodeOffset) as Count)
+		if isRowOf(reader, r: r, of: foldedName, line: line) and (flags and mxdbg.MxdbgLineFlagLineEntry) != 0 then stops.push(reader.word(reader.lines, i: r, field: mxdbg.MxdbgLineCodeOffset) as Count)
 	end 'rows'
 	if stops.count() != 1 then panic("the line `{marker}` of {owner} has {stops.count()} line entries, and 1 was expected")
 	let row = stops.get(0)
@@ -99,7 +112,7 @@ end 'requireShown'
 
 test 'a line after statements with no code is entered past what no statement wrote ahead of it'
 	for target in [ast.Target.linuxX64(), ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.linux)] 'targets'
-		let reader = builtSidecar(foldedProgram, of: "folded", coverage: false, target: target)
+		let reader = builtSidecar(foldedProgram, of: foldedName, coverage: false, target: target)
 		requireShown(reader, owner: "folded", marker: "let five", names: ["x", "y", "depth"])
 		requireShown(reader, owner: "folded", marker: "print(\"first", names: ["x", "y", "depth", "five", "same"])
 		requireShown(reader, owner: "passes", marker: "print(\"pass", names: ["i", "n", "least", "nine", "eight"])
@@ -137,10 +150,8 @@ end 'sidecarFunction'
 function lineEntries(reader mxdbg.MxdbgReader, of String, line Count) returns Count
 	var entries = 0 as Count
 	for r in 0 upto reader.lineCount() 'rows'
-		let file = reader.word(reader.lines, i: r, field: mxdbg.MxdbgLineFileId) as Count
 		let flags = reader.word(reader.lines, i: r, field: mxdbg.MxdbgLineFlags)
-		if reader.word(reader.lines, i: r, field: mxdbg.MxdbgLineLine) as Count != line or (flags and mxdbg.MxdbgLineFlagLineEntry) == 0 then continue 'rows'
-		if reader.nameOf(reader.files, i: file) == "{of}.maxon" then entries = try entries + 1 otherwise panic("more rows than a count")
+		if isRowOf(reader, r: r, of: of, line: line) and (flags and mxdbg.MxdbgLineFlagLineEntry) != 0 then entries = try entries + 1 otherwise panic("more rows than a count")
 	end 'rows'
 	return entries
 end 'lineEntries'

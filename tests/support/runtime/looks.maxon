@@ -117,6 +117,24 @@
 		return true
 	end 'sleepersUntil'
 
+	// othersParkedUntil looks, for at most withinNanos, until every thread that runs green threads but the looking one is parked on the
+	// idle list, and is whether they are. None then sleeps on a timer of its own, and none is in a birth, which starts before the new
+	// thread is listed and ends when its maker closes the handle that it was made with. The caller holds the monitor, which would wake
+	// one. The looker yields its thread between looks: a park of its green thread arms a timer, whose firing wakes another thread to
+	// spin, which the next look would find awake, every time.
+	export function othersParkedUntil(withinNanos Count) returns bool
+		let deadline = eventDeadline(withinNanos)
+		let scheduler = schedulerOfThread()
+		var last = monotonicNanos() >= deadline
+		// A thread that is being made is counted among the live ones from before its context is made (reserveThread).
+		while __Raw.wrappingSub(liveThreads(scheduler), right: __Raw.loadAcquire(scheduler, offset: schedIdleThreadCountOffset)) != 1 'looks'
+			if last then return false
+			osyield()
+			last = monotonicNanos() >= deadline
+		end 'looks'
+		return true
+	end 'othersParkedUntil'
+
 	// asleepOnRing is whether a sender comes to sleep on the lock of the list of a receiver, a service's record.
 	export function asleepOnRing(receiver Count) returns bool
 		return lookUntil(UnsignalledState.asleepOnRuntimeLock(__Raw.wrappingAdd(receiver, right: serviceMutedLockOffset), sleepers: 1), withinNanos: ringLockNanos)

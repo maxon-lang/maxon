@@ -2665,9 +2665,10 @@ end 'MotionRun'
 // motionSessions hold until, pause and detach on the motion program: until runs a loop out, or to a line or a function,
 // and a breakpoint it meets on the way, or where it runs to, answers it; pause stops a program that spins in its own code
 // there, and one that sleeps in no code of its own with no frame to step from, and clears the failure of the timeout before
-// it; a pause at once after the launch's run stops the program with its frames under it, as the launch parks it at its entry; an `until` in a loop that never ends waits past the timeout with the step pending, refuses `continue` meanwhile, and
-// settles at `pause` at the stepping thread's place; a session that ends with a motion pending fails; a detached program refuses every command that inspects or moves
-// it, and the session's end waits for the program's own.
+// it; a pause at once after the launch's run is answered by a pause's stop wherever the program's start has got to, before
+// main too; an `until` in a loop that never ends waits past the timeout with the step pending, refuses `continue` meanwhile,
+// and settles at `pause` at the stepping thread's place; a session that ends with a motion pending fails; a detached program
+// refuses every command that inspects or moves it, and the session's end waits for the program's own.
 function motionSessions(suite Suite, root String) throws sys.Failure
 	let exe = try debugBuilt(suite, root: root, name: "motion", source: motionProgram)
 	let body = lineOf(motionProgram, marker: "total = try")
@@ -2707,7 +2708,7 @@ function motionSessions(suite Suite, root String) throws sys.Failure
 	_ = try motionSession(suite, exe: exe, steps: sleeping, run: MotionRun.timed(lines(["sleep", "long"]), succeeds: true))
 	var atOnce = SessionSteps.create(0)
 	atOnce.push(SessionStep.make("run", event: timedOutFor("a stop")))
-	atOnce.push(SessionStep.make("pause", event: Expect.line(["\{\"event\":\"stop\",\"reason\":\"pause\",\"function\":", "\"backtrace\":[\{\"frame\":0,"], ends: false)))
+	atOnce.push(pausedAnywhere())
 	_ = try motionSession(suite, exe: exe, steps: atOnce, run: MotionRun.make(lines([fewestStops]), programArgs: lines(["spin"]), succeeds: true))
 	var overSpin = spunBy(turn, command: "until", waitingFor: "a step")
 	overSpin.push(refusedWith("continue", message: runningMessage))
@@ -2759,7 +2760,7 @@ function finishOutOfLongEntry(suite Suite, root String) throws sys.Failure
 	let entry = Expect.lineStarts("\{\"event\":\"frame\",\"frame\":1,\"function\":\"runtime::streq\",")
 	var steps = SessionSteps.create(0)
 	steps.push(SessionStep.make("run", event: timedOutFor("a stop")))
-	steps.push(SessionStep.make("pause", event: Expect.lineStarts("\{\"event\":\"stop\",\"reason\":\"pause\",")))
+	steps.push(pausedAnywhere())
 	steps.push(SessionStep.make("frame 1", event: entry.clone()))
 	let comparing = lineOf(longEntryProgram, marker: "while same")
 	let counting = lineOf(longEntryProgram, marker: "matches = (try")
@@ -2844,6 +2845,11 @@ end 'spunBy'
 function timedOutFor(waitingFor String) returns Expect
 	return wholeLine(["\{\"event\":\"timeout\",\"waitingFor\":\"{waitingFor}\"\}"])
 end 'timedOutFor'
+
+// pausedAnywhere is a pause that holds wherever it finds the program, in a function or in no program code (pausedOutside).
+function pausedAnywhere() returns SessionStep
+	return SessionStep.make("pause", event: Expect.lineStarts("\{\"event\":\"stop\",\"reason\":\"pause\","))
+end 'pausedAnywhere'
 
 // pausedInSpin is a pause of spin's thread, in the program built from file (pausedInLine).
 function pausedInSpin(file String) returns SessionStep

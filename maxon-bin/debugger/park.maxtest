@@ -1,0 +1,46 @@
+// The launch parks a program at its image's entry on every host: a host's own first stop can come before the program's loader
+// has run, where a `pause` sent as soon as the program is let go finds no frame of any code. A debugger session cannot show where
+// a parked program stands, so this asks the engine.
+#if not os(Wasi)
+	let parkedSource = "function main() returns ExitCode\n\treturn 0\nend 'main'\n"
+
+	// parkedElsewhere is where the launch's park leaves the program's thread, unless that is the entry.
+	function parkedElsewhere(mutates engine DebugEngine with H, entry Count) uses H returns Option with String where H implements DebugHost
+		match consumes engine.waitLoader(entry) 'loader'
+			parked then break
+			refused(reason) then return Option.some(reason)
+		end 'loader'
+		let at = engine.programCounter(engine.thread)
+		let due = plus(engine.frameWalk.textBase, by: entry)
+		if at != due then return Option.some("the program is parked at {hexWord(at)}, not at its entry, {hexWord(due)}")
+		return Option.none
+	end 'parkedElsewhere'
+
+	test 'a launch parks the program at the entry of its image'
+		let built = BuiltProgram.build("park-at-entry", source: parkedSource, options: StringArray.create(0))
+		let program = ProgramLaunch.make(built.exe.path.clone(), arguments: StringArray.create(0))
+		let entry = codeEntryOf(program.executable, textRva: FrameWalk.textRvaOf(built.reader())).unwrap()
+		let system = ast.Target.host().system
+		let registry = LaunchRegistry.start()
+		if not Scheduler.pinToMachine() then panic("no machine for the debugger")
+		var away as Option with String
+		if system == ast.TargetSystem.linux 'linux'
+			var engine = launchedEngine(program, reader: built.reader())
+			away = parkedElsewhere(engine, entry: entry)
+			engine.terminate()
+		end 'linux' else if system == ast.TargetSystem.windows 'windows'
+			var engine = windowsEngine(program, reader: built.reader())
+			away = parkedElsewhere(engine, entry: entry)
+			engine.terminate()
+		end 'windows' else 'macos'
+			if system != ast.TargetSystem.macos then panic("a debug session on a host that the debugger does not serve")
+			var engine = macEngine(program, reader: built.reader(), ring: Option.none, registry: registry)
+			away = parkedElsewhere(engine, entry: entry)
+			engine.terminate()
+		end 'macos'
+		Scheduler.unpinFromMachine()
+		registry.ended()
+		built.discard()
+		if away.isSome() then panic("{away.unwrap()}")
+	end 'a launch parks the program at the entry of its image'
+#endif
