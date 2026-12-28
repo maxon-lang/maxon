@@ -1198,9 +1198,9 @@ test 'what is recorded of a seed is what its lane compiled, its variants beside 
 	let library = checkoutLibrary(options)
 	let libraries = prepareFixLibraries(knownTargetFlags(), programs: 1, given: options.base)
 	let seed = needlessTrySeed(options, library: library)
-	let written = writtenAndRecorded(options, seed: seed, library: library)
+	let written = writtenAndRecorded(options, seed: seed, library: library, counted: FuzzTally.new())
 	let judged = judgedProgram(options, program: written.program.clone(), libraries: libraries, runs: false)
-	let numbered = recordedSeed(options.record)
+	let numbered = namedSeed(options.record)
 	if not numbered.isSome() or numbered.unwrap() != seed then panic("fuzz: the record does not name seed {seed}")
 	let alone = recordedTexts(recordedPrograms(options.record))
 	if alone.count() != 1 then panic("fuzz: the record holds {alone.count()} programs of seed {seed}")
@@ -1229,7 +1229,7 @@ test 'what is recorded of a seed is what its lane compiled, its variants beside 
 	// A record loses what it holds of a seed when the next one starts, and nothing else of its directory.
 	let foreign = FilePath.joinedSpelling(options.record, name: "notes.txt")
 	keepFile(foreign, text: "")
-	recordSeed(options.record, seed: seed + 1)
+	recordSeed(options.record, seed: seed + 1, counted: FuzzTally.new())
 	if recordedPrograms(options.record).count() != 0 then panic("fuzz: a seed's record starts with programs of the one before")
 	if not project.readTextFile(foreign).isSome() or not project.readTextFile(other).isSome() then panic("fuzz: a file that is no program of a seed is removed")
 	removeKept(options.record)
@@ -1275,6 +1275,29 @@ end 'plantedRun'
 // noPlantedSeed is a number no planted run has a seed of.
 let noPlantedSeed = 0 as Count
 
+// startsName is the file of the keep directory in which planted workers note how each of them was started.
+let startsName = "starts"
+
+// noteStart adds a line to the workers that the run of options has started.
+function noteStart(options FuzzOptions, line String)
+	let path = FilePath.joinedSpelling(options.keep, name: startsName)
+	var before = ""
+	match consumes project.readTextFile(path) 'before'
+		some(text) then before = text
+		none then break
+	end 'before'
+	keepFile(path, text: "{before}{line}\n")
+end 'noteStart'
+
+// plantedCounts is what a planted worker counts of a seed that it gets through, with figures of its own to each seed.
+function plantedCounts(seed Count) returns FuzzTally
+	var one = FuzzTally.new()
+	one.accepted = 1
+	one.judged.units = seed
+	one.reject(diag.errExclusivity, programs: seed)
+	return one
+end 'plantedCounts'
+
 // PlantedWorkers stand for a supervisor's workers. Each records its seeds as a worker does and, at a seed planted for a death
 // or a hang, runs a program of the system that does that; a worker with none gives its counts.
 type PlantedWorkers implements ChunkWorkers
@@ -1303,19 +1326,22 @@ type PlantedWorkers implements ChunkWorkers
 
 	function ranWorker(options FuzzOptions, first Count, count Count) returns WorkerRun throws WorkerRefusal
 		if not isMarkedRecord(options.record) then panic("fuzz: a worker was given a record that its supervisor did not make")
+		if options.keep != "" then noteStart(options, line: "{first}")
+		var tally = FuzzTally.new()
 		let last = try first + count otherwise panic("fuzz: the seeds pass the largest number")
 		for seed in first upto last 'seeds'
 			if seed == unwritten 'unwritten'
-				recordSeed(options.record, seed: seed)
+				recordSeed(options.record, seed: seed, counted: tally)
 				return try plantedRun(options.record, count: count, arguments: ["-zzz"], limits: plantedLimits())
 			end 'unwritten'
-			_ = writtenAndRecorded(options, seed: seed, library: library)
+			_ = writtenAndRecorded(options, seed: seed, library: library, counted: tally)
 			if seed == hangs or (seed == starves and count > 1) then return try plantedRun(options.record, count: count, arguments: sleepingFor(hungSeconds), limits: plantedLimits())
 			if seed == dies then return try plantedRun(options.record, count: count, arguments: ["-zzz"], limits: plantedLimits())
 			// The race of a watch and a worker that moves on, which no run of a real one can be made to meet.
 			if seed > first and seed == table.successor(overtaken) then return WorkerRun.ofOverrun("", death: "planted", seen: Option.some(overtaken), outlived: "")
+			tally.merge(plantedCounts(seed).line())
 		end 'seeds'
-		return WorkerRun.ofExit(countsOf(count), said: "")
+		return WorkerRun.ofExit("{tally.line()}\n", said: "")
 	end 'ranWorker'
 end 'PlantedWorkers'
 
@@ -1328,7 +1354,7 @@ type LingeringWorkers implements ChunkWorkers
 	end 'of'
 
 	function ranWorker(options FuzzOptions, first Count, count Count) returns WorkerRun throws WorkerRefusal
-		recordSeed(options.record, seed: try first + count - 1 otherwise panic("fuzz: the seeds pass the largest number"))
+		recordSeed(options.record, seed: try first + count - 1 otherwise panic("fuzz: the seeds pass the largest number"), counted: FuzzTally.new())
 		var run = try plantedRun(options.record, count: count, arguments: sleepingFor(seconds), limits: plantedLimits())
 		run.output = countsOf(count)
 		return run
@@ -1365,16 +1391,68 @@ test 'a seed whose worker dies or hangs is named, its program is kept, and the s
 	process.ended()
 end 'a seed whose worker dies or hangs is named, its program is kept, and the seeds around it run'
 
-// OverrunRun is a run of the seeds 1 to count over planted workers: its tally, the code its summary ends it with, and the
-// directory it kept programs in.
-type OverrunRun
+// plantedMutants is how many mutants a planted worker of the mutants lane judges of each seed.
+let plantedMutants = 8 as Count
+
+// plantedMutantSeed is the seed whose mutants end planted workers.
+let plantedMutantSeed = 2 as Count
+
+// PlantedMutantWorkers stand for workers of the mutants lane. Each records the mutants of its seeds as a worker does, and at
+// those planted of one seed runs a program of the system that dies or hangs. Each notes its first seed, the mutant of it that it
+// is given and the last variant of plantedMutantSeed that is kept as it starts.
+type PlantedMutantWorkers implements ChunkWorkers
+	var dies as project.CountList
+	var hangs as project.CountList
+
+	static function of(consumes dies project.CountList, consumes hangs project.CountList) returns PlantedMutantWorkers
+		return PlantedMutantWorkers{dies: dies, hangs: hangs}
+	end 'of'
+
+	function ranWorker(options FuzzOptions, first Count, count Count) returns WorkerRun throws WorkerRefusal
+		var from = 1 as Count
+		if options.firstPart.isSome() then from = options.firstPart.clone().unwrap()
+		noteStart(options, line: "{first} {from} {keptVariants(options.keep)}")
+		var tally = FuzzTally.new()
+		let last = try first + count otherwise panic("fuzz: the seeds pass the largest number")
+		for seed in first upto last 'seeds'
+			recordSeed(options.record, seed: seed, counted: tally)
+			let firstPart = options.firstPart.clone() if seed == first else Option.none as Option with Count
+			var one = FuzzTally.new()
+			for number in 1 upto table.successor(plantedMutants) 'mutants'
+				keepProgram(options.record, stem: "{recordedStem}{variantMark}{number}", program: fuzz.GeneratedProgram.oneFile(exitingProgram(number)))
+				if firstPart.isSome() and number < firstPart.clone().unwrap() then continue 'mutants'
+				recordPart(options.record, seed: seed, part: SeedPart.make(number, name: "mutant {number}"), counted: tally, countedParts: one)
+				if seed == plantedMutantSeed and dies.contains(number) then return try plantedRun(options.record, count: count, arguments: ["-zzz"], limits: plantedLimits())
+				if seed == plantedMutantSeed and hangs.contains(number) then return try plantedRun(options.record, count: count, arguments: sleepingFor(hungSeconds), limits: plantedLimits())
+				one.judged.units = table.successor(one.judged.units)
+			end 'mutants'
+			if not firstPart.isSome() then one.accepted = 1
+			tally.merge(one.line())
+		end 'seeds'
+		return WorkerRun.ofExit("{tally.line()}\n", said: "")
+	end 'ranWorker'
+end 'PlantedMutantWorkers'
+
+// keptVariants is the number of the last variant of plantedMutantSeed that dir holds, 0 where it holds none.
+function keptVariants(dir String) returns Count
+	var number = 0 as Count
+	while project.readTextFile(FilePath.joinedSpelling(dir, name: "seed{plantedMutantSeed}{variantMark}{table.successor(number)}.maxon")).isSome() 'kept'
+		number = table.successor(number)
+	end 'kept'
+	return number
+end 'keptVariants'
+
+// PlantedSeeds is a run of the seeds 1 to count of a lane over planted workers: its tally, the code its summary ends it with,
+// and the directory it kept programs in.
+type PlantedSeeds
 	export var tally as FuzzTally
 	export var exit as ExitCode
 	export var kept as String
 
-	static function through(workers W, count Count) uses W returns OverrunRun where W implements ChunkWorkers
+	static function through(workers W, count Count, lane FuzzLane = FuzzLane.standard) uses W returns PlantedSeeds where W implements ChunkWorkers
 		var process = TestProcess.start()
 		var options = FuzzOptions.new(process.options(checkoutHome()))
+		options.lane = lane
 		options.record = recordDirectory("overrun-record")
 		options.keep = recordDirectory("overrun-kept")
 		options.count = count
@@ -1383,7 +1461,7 @@ type OverrunRun
 		let exit = fuzzSummary(tally, options: options)
 		removeKept(options.record)
 		process.ended()
-		return OverrunRun{tally: tally, exit: exit, kept: options.keep.clone()}
+		return PlantedSeeds{tally: tally, exit: exit, kept: options.keep.clone()}
 	end 'through'
 
 	function has(name String) returns bool
@@ -1394,7 +1472,41 @@ type OverrunRun
 		if tally.failures != failures or tally.accepted != accepted or tally.slow != slow then panic("fuzz: {tally.failures} seeds failed, {tally.accepted} ran and {tally.slow} were slow, of {failures}, {accepted} and {slow}")
 		if (exit == 0) != (failures == 0) then panic("fuzz: a run of {failures} failed seeds ends {exit}")
 	end 'requireCounts'
-end 'OverrunRun'
+end 'PlantedSeeds'
+
+test 'a worker that dies in the middle of its chunk loses no count, and no seed before the one it had in hand starts again'
+	let workers = PlantedWorkers.of(standardLibrary(), dies: 5, unwritten: noPlantedSeed, hangs: noPlantedSeed, overtaken: noPlantedSeed)
+	var run = PlantedSeeds.through(workers, count: 9)
+	var whole = FuzzTally.new()
+	for seed in 1 upto 10 'seeds'
+		if seed != 5 then whole.merge(plantedCounts(seed).line())
+	end 'seeds'
+	whole.failures = 1
+	if run.tally.line() != whole.line() then panic("fuzz: the run counts {run.tally.line()} of {whole.line()}")
+	let starts = keptText(run.kept, name: startsName)
+	if starts != "1\n6\n" then panic("fuzz: the workers started at\n{starts}")
+	removeKept(run.kept)
+end 'a worker that dies in the middle of its chunk loses no count, and no seed before the one it had in hand starts again'
+
+test 'two mutants of one seed that end their workers are both reported, the seed failing once and no mutant judged twice'
+	var run = PlantedSeeds.through(PlantedMutantWorkers.of([3, 6], hangs: project.CountList.create(0)), count: 3, lane: FuzzLane.mutants)
+	run.requireCounts(1, accepted: 2, slow: 0)
+	if run.tally.judged.units != 22 then panic("fuzz: {run.tally.judged.units} mutants were judged of 22")
+	// The report of a death keeps the variants up to its mutant, so the next worker finds those kept: both were reported.
+	let starts = keptText(run.kept, name: startsName)
+	if starts != "1 1 0\n2 4 3\n2 7 6\n" then panic("fuzz: the workers started as\n{starts}")
+	removeKept(run.kept)
+end 'two mutants of one seed that end their workers are both reported, the seed failing once and no mutant judged twice'
+
+test 'a seed whose mutant hangs runs again alone whole, and its later mutants are judged after that run'
+	var run = PlantedSeeds.through(PlantedMutantWorkers.of(project.CountList.create(0), hangs: [3]), count: 3, lane: FuzzLane.mutants)
+	run.requireCounts(1, accepted: 2, slow: 0)
+	// The mutants of the two other seeds, the two before the hung one of the run alone, and those after it.
+	if run.tally.judged.units != 23 then panic("fuzz: {run.tally.judged.units} mutants were judged of 23")
+	let starts = keptText(run.kept, name: startsName)
+	if not starts.startsWith("1 1 0\n3 1 ") or not starts.contains("\n2 4 ") then panic("fuzz: the workers started as\n{starts}")
+	removeKept(run.kept)
+end 'a seed whose mutant hangs runs again alone whole, and its later mutants are judged after that run'
 
 // standardLibrary is the checkout's library of the main generator.
 function standardLibrary() returns String
@@ -1405,7 +1517,7 @@ end 'standardLibrary'
 
 test 'a seed whose worker overran and passes alone is slow, is kept as a timeout and fails nothing'
 	let library = standardLibrary()
-	var run = OverrunRun.through(PlantedWorkers.starving(library, seed: 2), count: 3)
+	var run = PlantedSeeds.through(PlantedWorkers.starving(library, seed: 2), count: 3)
 	run.requireCounts(0, accepted: 3, slow: 1)
 	if keptText(run.kept, name: "timeout2.maxon") != fuzz.generate(2, library: library).onlyText() then panic("fuzz: the program of the slow seed is not kept as a timeout")
 	if run.has("seed2.maxon") then panic("fuzz: a slow seed is kept as one that failed")
@@ -1414,7 +1526,7 @@ end 'a seed whose worker overran and passes alone is slow, is kept as a timeout 
 
 test 'a seed whose worker overran and then dies alone is a finding, and its program is kept'
 	let library = standardLibrary()
-	var run = OverrunRun.through(PlantedWorkers.starvingThenDying(library, seed: 2), count: 3)
+	var run = PlantedSeeds.through(PlantedWorkers.starvingThenDying(library, seed: 2), count: 3)
 	run.requireCounts(1, accepted: 2, slow: 0)
 	if keptText(run.kept, name: "seed2.maxon") != fuzz.generate(2, library: library).onlyText() then panic("fuzz: the program of the failed seed is not kept")
 	removeKept(run.kept)
@@ -1438,7 +1550,7 @@ type OverrunningWorkers implements ChunkWorkers
 		var output = ""
 		let past = try first + count otherwise panic("fuzz: the seeds pass the largest number")
 		for seed in first upto past 'seeds'
-			_ = writtenAndRecorded(options, seed: seed, library: library)
+			_ = writtenAndRecorded(options, seed: seed, library: library, counted: tally)
 			var one = FuzzTally.ofSeed(tally.failures)
 			if seed == dies then return WorkerRun.ofExit(output.clone(), said: "planted death")
 			if seed >= lowest and seed <= highest and count >= leastCount 'overruns'
@@ -1454,11 +1566,11 @@ end 'OverrunningWorkers'
 
 test 'a seed whose executable overran and passes alone is slow, and one that overruns again is a finding'
 	let library = standardLibrary()
-	var passing = OverrunRun.through(OverrunningWorkers.of(library, lowest: 2, highest: 2, leastCount: 2), count: 8)
+	var passing = PlantedSeeds.through(OverrunningWorkers.of(library, lowest: 2, highest: 2, leastCount: 2), count: 8)
 	passing.requireCounts(0, accepted: 8, slow: 1)
 	if not passing.has("timeout2.maxon") or passing.has("seed2.maxon") then panic("fuzz: the program of a slow seed is kept as a timeout alone")
 	removeKept(passing.kept)
-	var failing = OverrunRun.through(OverrunningWorkers.of(library, lowest: 2, highest: 2, leastCount: 1), count: 8)
+	var failing = PlantedSeeds.through(OverrunningWorkers.of(library, lowest: 2, highest: 2, leastCount: 1), count: 8)
 	failing.requireCounts(1, accepted: 7, slow: 0)
 	if not failing.has("seed2.maxon") then panic("fuzz: the program of a seed that overran again is not kept")
 	removeKept(failing.kept)
@@ -1466,13 +1578,13 @@ end 'a seed whose executable overran and passes alone is slow, and one that over
 
 test 'a seed that a dead worker had handed over as overrun is run again alone, not in a later chunk'
 	// Only the whole chunk overruns, so a seed that a later chunk runs again would be counted as one that never did.
-	var run = OverrunRun.through(OverrunningWorkers.of(standardLibrary(), lowest: 2, highest: 2, leastCount: 8, dies: 5), count: 8)
+	var run = PlantedSeeds.through(OverrunningWorkers.of(standardLibrary(), lowest: 2, highest: 2, leastCount: 8, dies: 5), count: 8)
 	run.requireCounts(1, accepted: 7, slow: 1)
 	removeKept(run.kept)
 end 'a seed that a dead worker had handed over as overrun is run again alone, not in a later chunk'
 
 test 'the seeds of a worker past the bound of second runs are findings without one'
-	var run = OverrunRun.through(OverrunningWorkers.of(standardLibrary(), lowest: 1, highest: 6, leastCount: 2), count: 8)
+	var run = PlantedSeeds.through(OverrunningWorkers.of(standardLibrary(), lowest: 1, highest: 6, leastCount: 2), count: 8)
 	run.requireCounts(1, accepted: 7, slow: 5)
 	if not run.has("seed6.maxon") or run.has("timeout6.maxon") or not run.has("timeout5.maxon") then panic("fuzz: the sixth seed alone is kept as a failed one")
 	removeKept(run.kept)
@@ -1546,14 +1658,14 @@ let aliveSeedsEnd = 9 as Count
 function namesSeeds(record String) returns Count
 	for seed in 2 upto aliveSeedsEnd 'seeds'
 		sleep(aliveStepMs as Milliseconds)
-		recordSeed(record, seed: seed)
+		recordSeed(record, seed: seed, counted: FuzzTally.new())
 	end 'seeds'
 	return aliveSeedsEnd
 end 'namesSeeds'
 
 test 'a worker that goes on naming seeds runs past the limit of one'
 	let record = recordDirectory("record-alive")
-	recordSeed(record, seed: 1)
+	recordSeed(record, seed: 1, counted: FuzzTally.new())
 	let naming = async namesSeeds(record)
 	let started = Clock.nowMs()
 	let run = try plantedRun(record, count: aliveSeedsEnd, arguments: sleepingFor(aliveRunSeconds), limits: WorkerLimits.of(plantedSetupLimitMs, seedMs: aliveLimitMs)) otherwise panic("fuzz: the sleeper cannot be run")
@@ -1572,6 +1684,12 @@ test 'a worker has the limit of its setup until its record names a seed'
 	if not stuck.overran or stuck.seen.isSome() or not stuck.death.contains("recorded no seed") then panic("fuzz: a worker that records no seed is not ended at the limit of its setup: {stuck.death}")
 end 'a worker has the limit of its setup until its record names a seed'
 
+test 'the part a worker goes on at is refused without the record of a worker'
+	let part = "{commandline.fuzzFirstPartFlag}4"
+	if not readRefused(["fuzz", commandline.fuzzMutantsFlag, part.clone()], sanitizes: false) then panic("fuzz: {part} is read as a run of a user's")
+	if readRefused(["fuzz", commandline.fuzzMutantsFlag, part.clone(), "{commandline.fuzzWorkerFlag}record"], sanitizes: false) then panic("fuzz: {part} of a worker is refused")
+end 'the part a worker goes on at is refused without the record of a worker'
+
 test 'a worker records in no directory that its run did not make for it'
 	var process = TestProcess.start()
 	let given = process.options(checkoutHome())
@@ -1588,7 +1706,7 @@ end 'a worker records in no directory that its run did not make for it'
 test 'the record of a program of several files is read back file by file, its main file first'
 	let record = recordDirectory("record-modules")
 	let programs = modulesPrograms(fuzz.generateModules(7))
-	recordSeed(record, seed: 7)
+	recordSeed(record, seed: 7, counted: FuzzTally.new())
 	keepPrograms(record, stem: recordedStem, programs: programs.formPrograms())
 	let written = programs.formPrograms()
 	let read = recordedPrograms(record)
@@ -1609,6 +1727,19 @@ test 'the record of a program of several files is read back file by file, its ma
 	end 'forms'
 	removeKept(record)
 end 'the record of a program of several files is read back file by file, its main file first'
+
+test 'a record whose last line was cut as it was written holds the seed and the counts of the line before'
+	let record = recordDirectory("record-cut")
+	var counted = FuzzTally.new()
+	counted.accepted = 2
+	recordSeed(record, seed: 3, counted: counted)
+	let path = try FilePath.from(FilePath.joinedSpelling(record, name: recordedHandName)) otherwise panic("fuzz: {record} holds no paths")
+	var writer = try FileWriter.openAppend(path) otherwise panic("fuzz: the record cannot be opened")
+	try writer.writeAllText("4{handMark}{counted.line()}") otherwise panic("fuzz: the record cannot be written")
+	let hand = recordedSeed(record)
+	if not hand.isSome() or hand.clone().unwrap().seed != 3 or hand.clone().unwrap().counted != counted.line() then panic("fuzz: a cut line is read as the seed in hand")
+	removeKept(record)
+end 'a record whose last line was cut as it was written holds the seed and the counts of the line before'
 
 // partedSeed is a seed with a program that ends in a panic beside its main one.
 let partedSeed = 9 as Count

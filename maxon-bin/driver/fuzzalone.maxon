@@ -64,7 +64,7 @@ end 'overrunDirectory'
 // has been reported already, whatever else overran.
 function settledSeed(options FuzzOptions, seed Count, consumes one FuzzTally, mutates tally FuzzTally) returns String
 	if one.failures > 0 or not one.overrunReport.isSome() 'judged'
-		if not tally.add(one.line()) then panic("fuzz: the counts of a seed are no line of counts")
+		tally.merge(one.line())
 		return ""
 	end 'judged'
 	keepPrograms(overrunDirectory(options.record, seed: seed), stem: recordedStem, programs: recordedPrograms(options.record))
@@ -114,9 +114,11 @@ function ranAgain(options FuzzOptions, workers W, overrun OverrunSeed, mutates t
 		if not ran.isSome() then return false
 		let heard = ran.clone().unwrap()
 		if not heard.counted 'died'
-			if not seedInHand(heard.run, options: own, first: seed, count: 1).isSome() then return false
-			fail(tally, options: own, seed: seed, message: "{overrun.what}, and run again alone: {heard.run.death}")
-			return true
+			let inHand = seedInHand(heard.run, options: own, first: seed, count: 1)
+			if not inHand.isSome() then return false
+			let hand = inHand.clone().unwrap()
+			fail(tally, options: own, seed: seed, message: "{overrun.what}, and run again alone: {deathMessage(heard.run, hand: hand)}")
+			return ranRest(own, workers: workers, hand: hand, tally: tally)
 		end 'died'
 		if heard.overruns.count() > 0 'overranAgain'
 			var from = own.clone()
@@ -127,14 +129,28 @@ function ranAgain(options FuzzOptions, workers W, overrun OverrunSeed, mutates t
 		end 'overranAgain'
 		// A failure of the seed's own has been printed by its worker, with both ends (secondRunLine).
 		if heard.counts.failures > 0 'failed'
-			if not tally.add(heard.counts.line()) then panic("fuzz: the counts of a worker are no line of counts")
+			tally.merge(heard.counts.line())
 			return true
 		end 'failed'
 		if attempt == secondRunsAlone 'slow'
-			if not tally.add(heard.counts.line()) then panic("fuzz: the counts of a worker are no line of counts")
+			tally.merge(heard.counts.line())
 			tally.slow = table.successor(tally.slow)
 			print("seed {seed}: {slowMark}{overrun.what}, and passed {secondRunsAlone} times alone\n")
 		end 'slow'
 	end 'attempts'
 	return true
 end 'ranAgain'
+
+// ranRest judges the parts that a seed has left after a second run of it, which failed it, ended its worker. It says whether
+// the run could go on.
+function ranRest(options FuzzOptions, workers W, hand SeedInHand, mutates tally FuzzTally) uses W returns bool where W implements ChunkWorkers
+	tally.merge(hand.countedParts)
+	let part = partAfter(hand)
+	if not part.isSome() then return true
+	var rest = options.clone()
+	rest.firstPart = part
+	// A seed that has failed is never run again alone, and no lane that judges a seed in parts runs an executable, so none
+	// is taken for a second run here.
+	var second = SecondRuns.new()
+	return runChunk(rest, workers: workers, first: hand.seed, count: 1, tally: tally, second: second)
+end 'ranRest'

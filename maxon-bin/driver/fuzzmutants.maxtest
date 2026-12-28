@@ -33,3 +33,33 @@ test 'a mutant fails for a refusal that was hidden, and one with a stray token f
 	requireMutantFault(diag.errExpectedToken, message: "Expected the end of the line", strays: true, wanted: false)
 	requireMutantFault(diag.errUnknownType, message: "{ast.hiddenRefusalNote}Unknown type 'A.B'", strays: false, wanted: true)
 end 'a mutant fails for a refusal that was hidden, and one with a stray token for any error but of its syntax'
+
+// judgedMutants is what the mutants of seed 1, from firstPart on, come to.
+function judgedMutants(options FuzzOptions, library String, libraries FixLibraries, firstPart Option with Count) returns FuzzTally
+	var tally = FuzzTally.new()
+	recordSeed(options.record, seed: 1, counted: tally)
+	judgeMutants(options, seed: 1, library: library, libraries: libraries, counted: FuzzTally.new(), firstPart: firstPart, tally: tally)
+	return tally
+end 'judgedMutants'
+
+test 'a seed that has failed is judged from the mutant it is given on, gets no verdict, and records each mutant it judges'
+	var process = TestProcess.start()
+	var options = laneOptions(process, lane: FuzzLane.mutants)
+	options.record = recordDirectory("mutants-parts")
+	let library = checkoutLibrary(options)
+	let libraries = hostLibraries(1, given: options.base)
+	let whole = judgedMutants(options, library: library, libraries: libraries, firstPart: Option.none as Option with Count)
+	let rest = judgedMutants(options, library: library, libraries: libraries, firstPart: Option.some(6))
+	if whole.judged.units != 8 or whole.accepted != 1 then panic("fuzz: {whole.judged.units} mutants of a whole seed were judged and {whole.accepted} seeds ran")
+	if rest.judged.units != 3 or rest.accepted != 0 or rest.failures != 0 then panic("fuzz: {rest.judged.units} mutants from the sixth were judged, {rest.accepted} seeds ran and {rest.failures} failed")
+	let recorded = recordedSeed(options.record)
+	if not recorded.isSome() then panic("fuzz: the record has no seed in hand")
+	let hand = recorded.clone().unwrap()
+	if not hand.part.isSome() or hand.part.clone().unwrap().number != 8 then panic("fuzz: the record does not name the last mutant")
+	var before = FuzzTally.new()
+	before.merge(hand.countedParts)
+	if before.judged.units != 2 then panic("fuzz: the record counts {before.judged.units} mutants before the last one of the two before it")
+	if not recordedPrograms(options.record).last().suffix.endsWith("8") then panic("fuzz: the mutants passed over are not recorded before those judged")
+	removeKept(options.record)
+	process.ended()
+end 'a seed that has failed is judged from the mutant it is given on, gets no verdict, and records each mutant it judges'

@@ -8315,8 +8315,11 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   writes each program down before the compiler is given it, and what `--keep=DIR` saves of a seed and the report prints is read
   back from that: the text the lane compiled, with the needless tries taken out where the lane takes them out, and beside it as
   `seed<N>-variant<K>.maxon` each variant a lane compiled, numbered in the order compiled, of which the report prints the last.
-  What an earlier run kept of the seed under the same names is removed. A worker that dies fails the seed it had in hand,
-  and the seeds before and after it run again, but those it had already handed over as overrun. A seed **overruns** where its worker has not ended it within 60 s, which ends
+  What an earlier run kept of the seed under the same names is removed. A worker records the seed it has in hand beside the
+  counts of the seeds before it, on a line that it appends to a file of its record, of which the supervisor takes the last whole
+  one. Of a worker that dies or is ended, the supervisor adds those counts, and a new worker goes on after the seed in hand. A
+  worker that dies fails that seed. A lane that judges a seed in parts (`--mutants`, a mutant at a time) records the part too,
+  and the new worker goes on at the part after it: the seed fails once, and each part that fails is reported. A seed **overruns** where its worker has not ended it within 60 s, which ends
   the worker, or where an executable of it has run past the 10 s of every program the driver runs; neither is a finding yet,
   since a machine that other work keeps full starves a seed past either (`maxon-bin/driver/fuzzalone.maxon`). Once the run's
   other seeds have run, the supervisor runs such a seed again alone, one worker at a time: a second run that fails in any way
@@ -8327,8 +8330,9 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   supervisor in a line of its output, and only where the seed has no other failure: every failure but an overrun is reported
   at once, with no second run. Before its first seed a worker has 5 minutes, and one past them ends the run. Each worker
   records in a directory that its supervisor makes for it and marks, and reads which seed it is on there: `--worker=DIR` is
-  refused for a directory with no mark. A worker ended for a seed that it got past as it was ended fails no seed, and its
-  seeds run again; one that gave its counts and does not exit fails the run and no seed. A generated program is its files
+  refused for a directory with no mark, and `--first-part=N`, the part that the first seed of a worker goes on at, without
+  `--worker`. A worker ended for a seed that it got past as it was ended fails no seed, and a new worker goes on from the
+  seed it had started; one that gave its counts and does not exit fails the run and no seed. A generated program is its files
   (`fuzz.GeneratedProgram`), which one function loads from memory for the interpreter and for the native build alike (`discoverGenerated`): one file as a
   single-file program, several as a project directory. With `--native` it also builds each accepted program that has an executable, with its
   allocations counted, and compares it with the interpreter's: the same output and exit code, and no box left live. Every
@@ -8765,9 +8769,10 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   them, doubled or dropped, a run of lines is moved a tab in or out or put into a branch of an `#if`, with its layout or without, a line of an
   `#if` is written alone, or the program ends early. What a mutant means is unknown, but the check must end with errors or with none, and
   none may say that a refusal was hidden, and the formatter must refuse the mutant or write it out in a form that it leaves as it is: a
-  panic or a hang ends the worker, which fails the seed. Where the parts are sound, some mutants have a token more at the end of one line
+  panic ends the worker, which fails the seed, and a new worker goes on at the next mutant; a hang is a seed that overran, and
+  where its run alone fails, the mutants after the one that ended that run are judged too. Where the parts are sound, some mutants have a token more at the end of one line
   instead, and nothing else wrong with them: only the syntax error may be reported of such a one, since a use of what a refused declaration
-  gives is a consequence. A failure names the edit, and `--keep` holds the program before the mutations as `seed<N>.maxon` and its mutants
+  gives is a consequence. Each mutant that fails is reported by its number and edit, its seed fails once, and `--keep` holds the program before the mutations as `seed<N>.maxon` and its mutants
   as `seed<N>-variant<K>.maxon`, of which the last failed. 100 seeds take about 10 s. The gate runs 200.
 - **`fuzz --foreign`** holds the rule by which a part of a library value may be lent to the C function that is called on the value
   (`ast.isReadBeforeCall`; `maxon-bin/fuzz/foreign.maxon`, over the library `maxon-bin/fuzz/foreign.txt`, judged by

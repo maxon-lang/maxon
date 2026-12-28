@@ -27,24 +27,36 @@ function secondFormatFault(once String) returns Option with String
 	end 'second'
 end 'secondFormatFault'
 
-// judgeMutants judges the mutants of a seed in turn, up to the first that fails, and adds what they came to to the tally. Each is a
-// variant of the seed's record before the compiler is given it.
-function judgeMutants(options FuzzOptions, seed Count, library String, libraries FixLibraries, mutates tally FuzzTally)
+// judgeMutants judges the mutants of a seed in turn and adds what they came to to the tally: each that fails is reported, and
+// the seed fails once. Each is a variant of the seed's record before the compiler is given it, and a part of the seed there,
+// beside counted, what the seeds before came to, and tally. A firstPart is the mutant that a seed which has failed goes on at:
+// those before it are judged already, and the seed gets no verdict.
+function judgeMutants(options FuzzOptions, seed Count, library String, libraries FixLibraries, counted FuzzTally, firstPart Option with Count, mutates tally FuzzTally)
 	let written = fuzz.generateMutants(seed, library: library)
-	var fault = Option.none as Option with String
+	var failed = false
 	for (at, mutant) in written.mutants.enumerated() 'mutants'
+		let number = table.successor(at as Count)
 		let program = fuzz.GeneratedProgram.oneFile(mutant.text.clone())
-		keepProgram(options.record, stem: "{recordedStem}{variantMark}{table.successor(at as Count)}", program: program)
+		keepProgram(options.record, stem: "{recordedStem}{variantMark}{number}", program: program)
+		if firstPart.isSome() and number < firstPart.clone().unwrap() then continue 'mutants'
+		let name = "mutant {number} ({mutant.changed})"
+		recordPart(options.record, seed: seed, part: SeedPart.make(number, name: name.clone()), counted: counted, countedParts: tally)
 		let errs = checkedOnLibrary(options, program: program, libraries: libraries)
 		tally.judged.units = table.successor(tally.judged.units)
 		if not errs.isEmpty() then tally.judged.refused = table.successor(tally.judged.refused)
 		var why = mutantFault(mutant, errs: errs)
 		if not why.isSome() then why = formatFault(mutant.text)
 		if not why.isSome() then continue 'mutants'
-		fault = Option.some("mutant {table.successor(at as Count)} ({mutant.changed}): {why.unwrap()}")
-		break 'mutants'
+		reportFailure(options, seed: seed, message: "{name}: {why.unwrap()}", whole: not failed and not firstPart.isSome() and tally.printsNextWhole())
+		failed = true
 	end 'mutants'
-	judgedSeed(options, seed: seed, fault: fault, tally: tally)
+	if firstPart.isSome() then return
+	// The verdict is counted only here, so that no record of a part holds it.
+	if failed 'failed'
+		tally.failures = table.successor(tally.failures)
+	end 'failed' else 'clean'
+		tally.accepted = table.successor(tally.accepted)
+	end 'clean'
 end 'judgeMutants'
 
 // mutantsSummary is what a run of the mutants lane came to, after the line every lane prints.
