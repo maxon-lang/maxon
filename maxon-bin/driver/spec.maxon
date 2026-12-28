@@ -179,10 +179,6 @@ type SpecOptions
 	// that the list holds under a scope that leaves the run's target out, and those the list does not have that the machine's own
 	// target skips by a marker and the run's target runs (commandline.onlyScopedElsewhereFlag).
 	var onlyScopedElsewhere as bool
-	// unshared has every test compiled on the library that its own reach scans (commandline.noSharedLibraryFlag), where a run of
-	// sharedLibraryFromTests tests or more compiles the library once for all of them and so gives no test the reach that a
-	// program of a user has.
-	var unshared as bool
 	// onlyErrors runs only the tests that expect a compile error (commandline.onlyErrorsFlag).
 	var onlyErrors as bool
 	// updatesErrors has the run write the compiler's text into the maxoncstderr block of each test that fails only on that text
@@ -198,7 +194,7 @@ type SpecOptions
 
 	// new is a run that does what a bare `spec-test` does.
 	static function new() returns SpecOptions
-		return SpecOptions{verbose: false, record: false, skipPassed: false, requirePassed: false, savePath: "", replayPath: "", only: ast.StringList.create(0), onlyScopedElsewhere: false, unshared: false, onlyErrors: false, updatesErrors: false, filters: ast.StringList.create(0), shard: SuiteShard.whole(), lists: false, json: false}
+		return SpecOptions{verbose: false, record: false, skipPassed: false, requirePassed: false, savePath: "", replayPath: "", only: ast.StringList.create(0), onlyScopedElsewhere: false, onlyErrors: false, updatesErrors: false, filters: ast.StringList.create(0), shard: SuiteShard.whole(), lists: false, json: false}
 	end 'new'
 
 	// resultFlags are the flags given that keep, read or judge the results of a run, which a listing runs no test to give.
@@ -212,15 +208,9 @@ type SpecOptions
 		return given
 	end 'resultFlags'
 
-	// sharesLibraryFor is whether a run of that many tests compiles the standard library once for all of them: the one place
-	// that decides it.
-	function sharesLibraryFor(tests Count) returns bool
-		return tests >= sharedLibraryFromTests and not unshared
-	end 'sharesLibraryFor'
-
 	// hasSpecFlag is whether the run has a flag of the spec files that is not about the list or the kept results.
 	function hasSpecFlag() returns bool
-		return unshared or onlyErrors or updatesErrors
+		return onlyErrors or updatesErrors
 	end 'hasSpecFlag'
 
 	// saves is whether the run keeps the result of each test.
@@ -1697,7 +1687,7 @@ function runSpecs(path String, options SpecOptions, compiling CorpusOptions, wid
 	tally.made = Option.some(directories)
 	let runScratch = try specScratch(corpus)
 	var errs = diag.ErrorList.create(0)
-	let runtimes = specRuntimes(corpus, options: options, jobs: jobs, total: jobs.count(), cacheDir: runScratch.buildCache(), errs: errs)
+	let runtimes = specRuntimes(corpus, jobs: jobs, all: jobs, files: files, cacheDir: runScratch.buildCache(), errs: errs)
 	if errs.count() > 0 'unprepared'
 		tally.abandon()
 		_ = runScratch.finish()
@@ -1720,24 +1710,57 @@ function specScratch(corpus CorpusOptions) returns Scratch throws ast.OutputRefu
 	return try Scratch.make(corpus.base.scratches, store: corpus.base.store, kind: "spec", suffix: executableExtension(corpus.target))
 end 'specScratch'
 
-// specRuntimes are the runtimes that the compiles of jobs are made on, in a run of total tests with the build cache at cacheDir.
-// corpus has the run's directories and switches.
-function specRuntimes(corpus CorpusOptions, options SpecOptions, jobs Jobs, total Count, cacheDir String, mutates errs diag.ErrorList) returns RunRuntimes
+// specRuntimes are the runtimes that the compiles of jobs are made on, in a run of the tests all of the spec files files with
+// the build cache at cacheDir. corpus has the run's directories and switches.
+function specRuntimes(corpus CorpusOptions, jobs Jobs, all Jobs, files SpecFiles, cacheDir String, mutates errs diag.ErrorList) returns RunRuntimes
 	var host = SharedRuntime.none(corpus.base.scratches)
 	if corpus.target.name() != hostTarget().name() 'foreign'
 		let hostOptions = cachedRuntimeOptions(hostTarget(), cacheDir: cacheDir, sharesLibrary: false, verifies: false, tier: diag.CodeTier.build, switches: corpus.runtimeSwitches, given: corpus.base)
 		host = SharedRuntime.prepare(hostOptions, staging: ast.StringList.create(0), errs: errs)
 	end 'foreign'
-	let sharesLibrary = options.sharesLibraryFor(total)
-	let staging = stagedModulesOf(jobs)
 	let traces = tracesAsyncIn(jobs)
-	let shared = runtimeSwitched(corpus, cacheDir: cacheDir, sharesLibrary: sharesLibrary, tier: diag.CodeTier.lint, staging: staging, traces: false, sanitizes: false, errs: errs)
+	let shared = specRuntime(corpus, all: all, files: files, cacheDir: cacheDir, traces: false, sanitizes: false, errs: errs)
 	var runtimes = RunRuntimes.make(shared, host: host, traced: SharedRuntime.none(corpus.base.scratches), sanitized: SharedRuntime.none(corpus.base.scratches), sanitizedTraced: SharedRuntime.none(corpus.base.scratches))
-	if traces then runtimes.traced = runtimeSwitched(corpus, cacheDir: cacheDir, sharesLibrary: false, tier: diag.CodeTier.lint, staging: staging, traces: true, sanitizes: false, errs: errs)
-	if corpus.sanitizes then runtimes.sanitized = runtimeSwitched(corpus, cacheDir: cacheDir, sharesLibrary: sharesLibrary, tier: diag.CodeTier.lint, staging: staging, traces: false, sanitizes: true, errs: errs)
-	if traces and corpus.sanitizes then runtimes.sanitizedTraced = runtimeSwitched(corpus, cacheDir: cacheDir, sharesLibrary: false, tier: diag.CodeTier.lint, staging: staging, traces: true, sanitizes: true, errs: errs)
+	if traces then runtimes.traced = specRuntime(corpus, all: all, files: files, cacheDir: cacheDir, traces: true, sanitizes: false, errs: errs)
+	if corpus.sanitizes then runtimes.sanitized = specRuntime(corpus, all: all, files: files, cacheDir: cacheDir, traces: false, sanitizes: true, errs: errs)
+	if traces and corpus.sanitizes then runtimes.sanitizedTraced = specRuntime(corpus, all: all, files: files, cacheDir: cacheDir, traces: true, sanitizes: true, errs: errs)
 	return runtimes
 end 'specRuntimes'
+
+// specRuntime is the runtime that the spec tests compile on, with the trace of --async-trace where traces says and the
+// sanitizer's checks where sanitizes does, and the builds of the library that enough of the compiles on it share.
+function specRuntime(corpus CorpusOptions, all Jobs, files SpecFiles, cacheDir String, traces bool, sanitizes bool, mutates errs diag.ErrorList) returns SharedRuntime
+	let options = switchedRuntimeOptions(corpus, cacheDir: cacheDir, tier: diag.CodeTier.lint, traces: traces, sanitizes: sanitizes)
+	var cases = CaseOptions.create(0)
+	if not corpus.unshared 'shares'
+		// What the host lacks is not probed before the runtime is there to probe with.
+		let honours = RunHonours.make(corpus.honours.includesNetwork, present: HostCapability.allCases)
+		let verifies = corpus.verifiesIr and not sanitizes
+		for job in all 'jobs'
+			let value = match job 'job'
+				corpus(_) panic("test: a program of the corpus in a run of the spec files")
+				spec(found) gives found.clone()
+			end 'job'
+			let file = try files.get(value.file) otherwise panic("files: index out of range")
+			match consumes plannedSpecCase(value, file: file, options: options, honours: honours, traces: traces, verifies: verifies) 'planned'
+				some(planned) then cases.push(planned)
+				none then break
+			end 'planned'
+		end 'jobs'
+	end 'shares'
+	return SharedRuntime.prepareFor(options, cases: cases, errs: errs)
+end 'specRuntime'
+
+// plannedSpecCase are the options of the compile of the case of job on a runtime prepared with options, or none where no
+// compile on it is made: a case that the run leaves out or skips, one of the other of the traced and the plain runtimes, one
+// with a tier of its own, which compiles on no build, and one that expects errors, which the sanitizer compiles none of.
+function plannedSpecCase(job SpecJob, file SpecFile, options Options, honours RunHonours, traces bool, verifies bool) returns Option with Options
+	if job.isLeftOut() or not job.test.hasSource or carriesDirective(job.test, key: asyncTraceDirective) != traces then return Option.none
+	if skipReasonFor(job.test, text: file.text, target: options.target, honours: honours).isSome() then return Option.none
+	if options.runtimeSwitches.sanitizes and resultFence(job.test, base: compilerErrorFence, target: options.target).isSome() then return Option.none
+	if stagedSections(file.text.sliceBytes(job.test.sourceStart, endPos: job.test.sourceFinish).clone()).count() > 0 then return Option.none
+	return Option.some(specCaseOptions(options, test: job.test, verifies: verifies))
+end 'plannedSpecCase'
 
 // onlyNameFault is why the spec files that the run names (SpecOptions.only) are no files of the directory root, whose spec files
 // are paths, or nothing when they are: each is the name of a spec file that the directory holds, or, in a run that records, of
@@ -1774,20 +1797,6 @@ function holdsSpecFile(paths ast.StringList, name String) returns bool
 	end 'paths'
 	return false
 end 'holdsSpecFile'
-
-// stagedModulesOf are the library modules that the spec tests of jobs are staged in, each once, in the order of the jobs, for
-// which the run's shared library is compiled again with the module's files of tests (SharedRuntime.staged).
-function stagedModulesOf(jobs Jobs) returns ast.StringList
-	var modules = ast.StringList.create(0)
-	for job in jobs 'jobs'
-		let module = match job 'job'
-			corpus(_) gives ""
-			spec(value) gives stagedModule(value.test)
-		end 'job'
-		if module != "" and not modules.contains(module) then modules.push(module)
-	end 'jobs'
-	return modules
-end 'stagedModulesOf'
 
 // tracesAsyncIn is whether a spec test of jobs is marked AsyncTrace, which the run compiles on a runtime given --async-trace.
 function tracesAsyncIn(jobs Jobs) returns bool
@@ -1960,11 +1969,6 @@ type CaseProgram
 		return files
 	end 'files'
 end 'CaseProgram'
-
-// sharedLibraryFromTests is how many tests a run names from which it compiles the standard library once for all of them
-// (SharedRuntime): that compile takes about half a second, which a test that is compiled on it saves some fifteen milliseconds
-// of the run's time, so a run of fewer tests than this is done sooner when each compiles what it names.
-let sharedLibraryFromTests = 100
 
 // A run that takes the passes from kept results (replayPath) is refused unless the file is of these very tests, in this order: it
 // says so by their keys, so that nothing is replayed that was not run. A test that passed in the kept run is given that pass
@@ -2363,9 +2367,9 @@ function compileSpecSource(shared SharedRuntime, exe String, test SpecTest, prog
 	return build
 end 'compileSpecSource'
 
-// compileOnRuntime is compileSpecSource's compile of the program on the runtime and library of shared.
-function compileOnRuntime(shared SharedRuntime, exe String, test SpecTest, program CaseProgram, verifies bool, mutates errs diag.ErrorList) returns SpecBuild
-	var options = testOptions(shared.blankOptions())
+// specCaseOptions are the options of the compile of the program of test on a runtime prepared with given.
+function specCaseOptions(given Options, test SpecTest, verifies bool) returns Options
+	var options = testOptions(given)
 	options.checkedTier = diag.CodeTier.lint
 	options.verifyIr = verifies
 	options.stagesInLibrary = stagedInLibrary(test)
@@ -2374,14 +2378,13 @@ function compileOnRuntime(shared SharedRuntime, exe String, test SpecTest, progr
 	options.debugInfo = not options.runtimeSwitches.sanitizes and buildsWithDebugInfo(test, target: options.target)
 	options.debugStream = tracesLog(test)
 	options.bootstrap = carriesDirective(test, key: bootstrapDirective)
-	// A program is compiled on the run's library (SharedRuntime) when the library's modules are what every program has: none
-	// that writes debug info, whose spans the library was not compiled with, none given --debugstream or --bootstrap, whose
-	// conditions the library's directives read, and none whose IR is verified unless the library's
-	// was as it was compiled (SharedRuntime.verifiesIr), so that each of its functions is verified once for the run. A runtime
-	// of a test's own tiers shares no library (StagedTiers.runtimeFrom), and one staged in a library module that has files of
-	// tests shares the library compiled with them, which the run compiles once for that module (SharedRuntime.compilesOnLibrary).
-	let onLibrary = shared.sharesLibrary and not options.debugInfo and not options.debugStream and not options.bootstrap and (shared.verifiesIr or not verifies) and shared.compilesOnLibrary(options)
-	if onLibrary 'shared'
+	return options
+end 'specCaseOptions'
+
+// compileOnRuntime is compileSpecSource's compile of the program on the runtime and library of shared.
+function compileOnRuntime(shared SharedRuntime, exe String, test SpecTest, program CaseProgram, verifies bool, mutates errs diag.ErrorList) returns SpecBuild
+	var options = specCaseOptions(shared.blankOptions(), test: test, verifies: verifies)
+	if shared.buildFor(options).isSome() 'shared'
 		options.sharesLibrary = true
 	end 'shared' else 'cached'
 		takeCache(options, dir: shared.cacheDir, compiler: shared.compiler)

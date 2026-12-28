@@ -174,8 +174,11 @@ let refusesFunction = "refusesCache"
 // optionType starts the type of a field that holds a value or none, which is set where it holds one.
 let optionType = "Option with "
 
-// carryFunction is the function of the options' module that copies the field of each runtime row into the runtime's options.
-let carryFunction = "carryRuntimeKeys"
+// carryRuntimeFunction is the function of the options' module that copies the field of each runtime row into the runtime's
+// options, and carryCompileFunction the one that copies the field of every key row into another compile's.
+let carryRuntimeFunction = "carryRuntimeKeys"
+
+let carryCompileFunction = "carryCompileKeys"
 
 // OptionRow is a row of the table that classifies a field of the options, with the field of its class's record it feeds and,
 // for a key row, its scope.
@@ -534,13 +537,13 @@ function scopeOf(row tsv.Row, class OptionClass) returns Option with KeyScope th
 	return Option.some(try KeyScope.fromName(row.column(4)) otherwise throw Problem.cell(row.notWord(4, words: KeyScope.allCaseNames)))
 end 'scopeOf'
 
-// carriesToRuntime is whether the runtime's own compile is made with the option of row.
-function carriesToRuntime(row OptionRow) returns bool
+// isKeyOf is whether row is a key row, of the scope wanted where one is.
+function isKeyOf(row OptionRow, scope Option with KeyScope) returns bool
 	return match row.scope 'scope'
-		some(scope) gives scope == KeyScope.runtime
+		some(held) gives not scope.isSome() or scope.holds(held)
 		none gives false
 	end 'scope'
-end 'carriesToRuntime'
+end 'isKeyOf'
 
 // rootsOf are the types of a module that a root, digest or basis row names.
 function rootsOf(row tsv.Row) returns Roots throws Problem
@@ -739,8 +742,8 @@ extension Gen
 	end 'classifyOptions'
 
 	// optionFunctions are the code of the predicate of each class that has one (OptionClass.setPredicate), which tests the field
-	// of each of its rows in the order of the table, and of carryFunction, which copies the field of each runtime row in that
-	// order. They are none where the source declares no options.
+	// of each of its rows in the order of the table, and of the carry functions, which copy the fields of the runtime rows and of
+	// every key row in that order. They are none where the source declares no options.
 	function optionFunctions(mutates self) returns Option with String throws Problem
 		let found = w.find(optionsModule, name: optionsRecord)
 		if not found.isSome() then return Option.none
@@ -752,13 +755,21 @@ extension Gen
 				none then continue 'classes'
 			end 'predicate'
 		end 'classes'
+		let runtime = try self.carryCode(carryRuntimeFunction, into: "runtime", scope: Option.some(KeyScope.runtime), decl: decl)
+		let compile = try self.carryCode(carryCompileFunction, into: "into", scope: Option.none, decl: decl)
+		return Option.some("{code}{runtime}\n{compile}")
+	end 'optionFunctions'
+
+	// carryCode is the code of the function name, which copies into the options parameter into the field of each key row of the
+	// options decl, those of scope alone where one is given.
+	function carryCode(mutates self, name String, into String, scope Option with KeyScope, decl Decl) returns String throws Problem
 		var copies = ""
 		let rows = table.options.clone()
 		for row in rows 'rows'
-			if carriesToRuntime(row) then copies = "{copies}\truntime.{row.field} = {try carriedValue(row, decl: decl)}\n"
+			if isKeyOf(row, scope: scope) then copies = "{copies}\t{into}.{row.field} = {try self.carriedValue(row, decl: decl)}\n"
 		end 'rows'
-		return Option.some("{code}function {carryFunction}(mutates runtime {optionsRecord}, from {optionsRecord})\n{copies}end '{carryFunction}'\n")
-	end 'optionFunctions'
+		return "function {name}(mutates {into} {optionsRecord}, from {optionsRecord})\n{copies}end '{name}'\n"
+	end 'carryCode'
 
 	// predicateCode is the code of the predicate name of the options decl, which tests whether the field of any row of class is set.
 	function predicateCode(mutates self, class OptionClass, name String, decl Decl) returns String throws Problem
@@ -791,7 +802,7 @@ extension Gen
 		end 'kind'
 	end 'setTest'
 
-	// carriedValue is the copy of the field of the runtime row row of the options decl that the runtime's options take.
+	// carriedValue is the copy of the field of the key row row of the options decl that a carry function makes.
 	function carriedValue(mutates self, row OptionRow, decl Decl) returns String throws Problem
 		let f = optionField(row, decl: decl)
 		let t = try resolve(optionsModule, text: f.ty, subst: Subst.create(), place: fieldWhere(decl, f: f))
