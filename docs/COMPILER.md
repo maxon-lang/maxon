@@ -520,7 +520,10 @@ had judged, and those before the seed that its worker had in hand, but those tha
 in hand is left, with the part that it was at, and so is every seed of a shard that was cut before it wrote its walk, but those
 with a finding. A cut run judges no rule over shares. It exits 1 when anything
 failed, saying after it that the run was also cut, and 3 when the budget cut it and nothing failed. With `GITHUB_STEP_SUMMARY`
-set, either also prints an `::error` annotation titled `fuzz failed` or `fuzz cut`.
+set, either also prints an `::error` annotation titled `fuzz failed` or `fuzz cut`. Under a budget each shard's `fuzz` is told in
+`FUZZ_SHARD_SECONDS` how long it has before the program ends it. A lane that keeps to it, as `--mutants --every-target` does
+("Tests"), stops its seeds early enough to say what it found, names the seeds that it left on a line of its own and exits 3, or
+1 where it found something; the program counts that shard as cut, and one whose `fuzz` then ends otherwise as stopped.
 
 Every job of shards in the nightly gives the program its fuzz step's bound as `FUZZ_BUDGET_SECONDS`. A run by hand cuts a night
 on purpose with the input `budget-seconds`, which every such job takes where it is under its own bound. A failed job first
@@ -8489,7 +8492,7 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   what has still to run again and the worker that runs into the run's walk, before it starts a worker and after it takes one's
   end, which `tools/fuzzshards` reads where it ended the run first ("Continuous integration"). Of a worker that dies or is ended, the supervisor adds those counts, and a new worker goes on after the seed in hand. A
   worker that dies fails that seed. A lane that judges a seed in parts (`--mutants`, a mutant at a time) records the part too,
-  and the new worker goes on at the part after it: the seed fails once, and each part that fails is reported. A seed **overruns** where its worker has not ended it within 60 s, which ends
+  and the new worker goes on at the part after it, or, with `--every-target`, at the next mutant: the seed fails once, and each part that fails is reported. A seed **overruns** where its worker has not ended it within 60 s, which ends
   the worker (the end is a deadline of the wait for it, so a worker that had ended by itself is one that died, however late
   that is seen), or where an executable of it has run past the 10 s of every program the driver runs; neither is a finding yet,
   since a machine that other work keeps full starves a seed past either (`maxon-bin/driver/fuzzalone.maxon`). Once the run's
@@ -8503,7 +8506,7 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   at once, with no second run. Before its first seed a worker has 5 minutes, and one past them ends the run. Each worker
   records in a directory that its supervisor makes for it and marks, and reads which seed it is on there: `--worker=DIR` is
   refused for a directory with no mark, and `--first-part=N`, the part that the first seed of a worker goes on at, without
-  `--worker`. A worker ended for a seed, or for its setup, that it got past as it was ended fails no seed, in the run of a
+  `--worker`, as is `--run-time=`, the time that a worker's run has. A worker ended for a seed, or for its setup, that it got past as it was ended fails no seed, in the run of a
   chunk or alone, and a new worker goes on from the seed it had started; where that seed has failed already, from the part it
   had in hand. Three in a row that were to be followed at the same place give the run up. A worker that gave its counts and
   does not exit fails the run and no seed. A generated program is its files
@@ -8955,6 +8958,42 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   instead, and nothing else wrong with them: only the syntax error may be reported of such a one, since a use of what a refused declaration
   gives is a consequence. Each mutant that fails is reported by its number and edit, its seed fails once, and `--keep` holds the program before the mutations as `seed<N>.maxon` and its mutants
   as `seed<N>-variant<K>.maxon`, of which the last failed. 100 seeds take about 10 s. The gate runs 200.
+
+  With **`--every-target`**, which the night's job gives, a mutant goes through stages (`MutantStage`): the formatter, one compile
+  at the lint tier, which is its check too, and, where that compile refuses nothing (a finding of the lint tier alone refuses no
+  program), a compile to the code of each of `ast.knownTargets()`, linked with nothing, under the verifier. A refusal that one
+  target alone gives, as `E3104` on `wasm32-wasi` or one in a branch of an `#if` that the host does not read, keeps no other target
+  from the mutant. Nothing is run. A worker builds the runtime and the library once for the lint tier and once for each target
+  (about 46 s and 1.1 GB on four x64 processors), before its first seed, and takes 1,000 seeds. Each stage of each mutant is a
+  part of its seed, so a report says the mutant and the stage, and a worker that one ends is followed by one that goes on at the
+  next mutant, with the stages that the mutant was not given named. Each such death costs a worker's setup. A finding is a death, a
+  hang, a hidden refusal, a fault of the formatter, the stray-token rule of the check, or an error with no place in the source
+  whose code is not the one of a program without a `main`. The findings of one identity (`findingIdentity`,
+  `maxon-bin/driver/fuzzfindings.maxon`) are one. A panic is its `file:line`, its message without quoted names and numbers, with
+  the first broken rule where it lists them, as the verifier's, and the function that panicked with its caller; a fault or a
+  fatal error its kind and those two calls; an overflow of the stack and a hang the stage; a hidden refusal, an unplaced error and
+  a stray token's error their code. The calls are the addresses of the trace after the runtime's own, which the run derives from
+  its compiler: two probes (`--probe-frames`) panic from two places, and what their traces share is the runtime's. After a fatal
+  error that the runtime raises, the two calls are still the runtime's, so its reason is what tells such findings apart. A listed
+  finding fails the run. After the seeds, every finding is listed, the most often found first, each with its count, its seeds and
+  the program that first showed it, and then each is reduced in that order; a run that is given up lists them and reduces none.
+  The reducer's driver (`maxon-bin/driver/fuzzreduced.maxon`, over `fuzz.Reduction`) knows no lane: a worker holds what tries a
+  candidate, here the one build of the stage that failed, writes the state of the reduction into its record before each candidate,
+  and tries them one after another; a candidate that ends it is answered by the supervisor, which starts another worker, and one of
+  a finding that ends no process is answered by the worker itself. A worker ended as it moved on to the next candidate blames
+  none. The first program tried is the finding's own, so one that does not show it alone is said and not reduced. A candidate of a
+  hang has 10 s. A candidate that shows another identity counts as no and is printed with its program. The reduced text is printed
+  as the formatter writes it, where a worker shows that this still has the finding. A worker of its own formats it, the
+  supervisor running nothing of the compiler's on a program: a formatter that ends that worker is a finding seen, and the text
+  is printed as the reducer left it. The reduction of one finding has 5 minutes
+  and those of a run 10, after which the smallest text so far is printed and said to be unfinished.
+
+  Where `FUZZ_SHARD_SECONDS` says how long the process has, as `tools/fuzzshards` does under a budget, the run keeps to it
+  (`maxon-bin/driver/fuzzclock.maxon`): its seeds end while time is left for the list and for the reductions of what it has found,
+  2 minutes and 5 more for each finding, at most 12 in all and half the time for the reductions, since each death costs a
+  worker's setup and a night of them would otherwise end before anything is listed. The supervisor starts no worker after that, a
+  worker stops between two seeds, and the run says which seeds are left. A seed that overran and has no time for its second run
+  is listed as a hang that is not confirmed, which fails the run and is not reduced.
 - **`fuzz --foreign`** holds the rule by which a part of a library value may be lent to the C function that is called on the value
   (`ast.isReadBeforeCall`; `maxon-bin/fuzz/foreign.maxon`, over the library `maxon-bin/fuzz/foreign.txt`, judged by
   `maxon-bin/driver/fuzzforeign.maxon`). Each of a program's three to six cases opens a library value of its own and has C's linear search

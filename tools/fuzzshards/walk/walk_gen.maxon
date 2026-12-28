@@ -26,6 +26,16 @@ enum InHandField
 	partName
 end 'InHandField'
 
+// shardSecondsVariable is where a program that runs fuzz against a clock, as tools/fuzzshards does under a budget, says how long
+// the process has before it is ended.
+export let shardSecondsVariable = "FUZZ_SHARD_SECONDS"
+
+// A run whose time left no room for all of its seeds says which it left on a line that starts with seedsLeftStart, as a SeedSet
+// writes them, and ends with cutExitCode where nothing failed.
+export let seedsLeftStart = "fuzz: the time for seeds is spent, and these are left: "
+
+export let cutExitCode = 3 as ExitCode
+
 // The scheduler lane records a file for each seed whose run has begun and one for each that has ended, each named by its seed
 // after one of these.
 let begunPrefix = "begun-"
@@ -275,12 +285,28 @@ function field(key String, value String) returns String
 end 'field'
 
 function writeWhole(path String, lines StringArray) returns bool
+	return replaceFile(path, text: "{lines.joined(separator: "\n")}\n{endLine}\n")
+end 'writeWhole'
+
+// replaceFile has path hold text, by one rename: a writer that ends at any point leaves what was there. It says whether it could.
+function replaceFile(path String, text String) returns bool
 	let partial = try FilePath.from("{path}{partialSuffix}") otherwise return false
 	let target = try FilePath.from(path) otherwise return false
-	try File.writeText(partial, content: "{lines.joined(separator: "\n")}\n{endLine}\n") otherwise return false
+	try File.writeText(partial, content: text) otherwise return false
 	try File.rename(partial, to: target) otherwise return false
 	return true
-end 'writeWhole'
+end 'replaceFile'
+
+// seedsLeftSaid are the seeds that the lines of a run's output say it left.
+export function seedsLeftSaid(output String) returns SeedSet
+	var left = SeedSet.empty()
+	for line in output.split("\n") 'lines'
+		let written = try line.cutPrefix(seedsLeftStart) otherwise continue 'lines'
+		let seeds = SeedSet.parsed(written.trim())
+		if seeds.isSome() then left.addAll(seeds.unwrap())
+	end 'lines'
+	return left
+end 'seedsLeftSaid'
 
 // wholeLines are the lines of the file between its header and its end, none where it is missing or is not whole.
 function wholeLines(path String, header String) returns Option with StringArray

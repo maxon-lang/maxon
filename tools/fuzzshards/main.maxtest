@@ -385,6 +385,77 @@ test 'a shard that hangs takes nothing from the report'
 	ran.remove()
 end 'a shard that hangs takes nothing from the report'
 
+// TimedRunner notes what a shard's fuzz is told it has, and is cut.
+type TimedRunner implements ShardRunner
+	static function make() returns Self
+		return Self{}
+	end 'make'
+
+	function run(consumes job ShardJob) returns ShardEnd
+		let told = try job.environment.get("FUZZ_SHARD_SECONDS") otherwise "nothing"
+		writeAt(job.log, text: "told {told}\n")
+		writeAt(job.errors, text: "")
+		return ShardEnd.cut
+	end 'run'
+
+	function nowMs() returns InstantMs
+		return budgetStart
+	end 'nowMs'
+end 'TimedRunner'
+
+// SelfEndingRunner passes the first shard. Every other says that it left its last ten seeds, its time being spent, and exits
+// with exits; where failing, it keeps a program of its first seed too.
+type SelfEndingRunner implements ShardRunner
+	var failing as bool
+	var exits as ExitInt
+
+	static function of(failing bool) returns Self
+		return Self{failing: failing, exits: 1 if failing else walk.cutExitCode as ExitInt}
+	end 'of'
+
+	static function exiting(exits ExitInt) returns Self
+		return Self{failing: false, exits: exits}
+	end 'exiting'
+
+	function run(consumes job ShardJob) returns ShardEnd
+		let first = argumentOf(job, flag: "--seed=")
+		if first == 1 then return passing(job)
+		let from = try first + 10 otherwise panic("no seed")
+		let last = try first + argumentOf(job, flag: "--count=") - 1 otherwise panic("no seed")
+		if failing then write(keepOf(job), path: "seed{first}.maxon")
+		writeAt(job.log, text: "{walk.seedsLeftStart}{walk.SeedSet.between(from, last: last).text()}\n")
+		writeAt(job.errors, text: "")
+		return exitedWith(exits)
+	end 'run'
+
+	function nowMs() returns InstantMs
+		return budgetStart
+	end 'nowMs'
+end 'SelfEndingRunner'
+
+test 'a shard that ended itself for its time leaves the seeds that it says, and fails where it found something'
+	let clean = ranOver(SelfEndingRunner.of(false), flags: ["--mutants"], count: 40, shards: 2, budget: budgetOf(3600), exits: exitCut)
+	clean.left("31-40")
+	clean.saysEach(["fuzzshards: seeds left: 31-40 (10 seeds)", "fuzzshards: CUT at its budget of 3600 s: 30 of 40 seeds judged, none failed, 10 left"])
+	clean.remove()
+	let found = ranOver(SelfEndingRunner.of(true), flags: ["--mutants"], count: 40, shards: 2, budget: budgetOf(3600), exits: exitFailed)
+	found.left("31-40")
+	found.saysEach(["fuzzshards: the run was also cut: 30 of 40 seeds judged, 10 left"])
+	found.remove()
+end 'a shard that ended itself for its time leaves the seeds that it says, and fails where it found something'
+
+test 'a shard whose fuzz could not go on after it said what it left is stopped, and no cut'
+	let ran = ranOver(SelfEndingRunner.exiting(2), flags: ["--mutants"], count: 40, shards: 2, budget: budgetOf(3600), exits: exitFailed)
+	ran.saysEach(["fuzzshards: shard 1, seeds 21 to 40, not judged: its fuzz could not go on"])
+	ran.remove()
+end 'a shard whose fuzz could not go on after it said what it left is stopped, and no cut'
+
+test 'a shard is told how long it has before the budget ends it'
+	let ran = ranOver(TimedRunner.make(), flags: ["--mutants"], count: 40, shards: 2, budget: budgetOf(400), exits: exitCut)
+	ran.saysEach(["told 100"])
+	ran.remove()
+end 'a shard is told how long it has before the budget ends it'
+
 // RecordedRunner records a walk over two chunks judged but for seed 7, which overran, and a worker on 21 to 30 with seed 25 in
 // hand, which has handed over 23, and is cut.
 type RecordedRunner implements ShardRunner

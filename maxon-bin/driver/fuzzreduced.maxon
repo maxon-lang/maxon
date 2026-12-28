@@ -1,0 +1,394 @@
+// The driver of the reducer of program text (fuzz.Reduction): it makes the program of a finding as small as still shows the finding's
+// identity. It knows no lane: a job is the program, the identity and what the lane's workers are told of how to try a candidate.
+// A worker holds what tries one, and tries the reducer's candidates one after another, the state of the reduction in its record
+// before each: a candidate that ends it is then in hand, and the supervisor answers it and starts another worker. The first
+// program tried is the finding's own, so that one which does not show it alone is said rather than reduced to nothing.
+
+// hangCandidateLimitMs is how long a candidate has in the reduction of a hang: far above what a program of a finding takes to
+// compile, and every candidate that hangs costs it.
+let hangCandidateLimitMs = 10000 as Count
+
+let jobFileName = "reducing-job"
+
+let stateFileName = "reducing-state"
+
+// The file in which a worker of a formatting job leaves the program as the formatter writes it, after formattedMark, or
+// refusedMark alone where the formatter refuses it.
+let formattedFileName = "reducing-formatted"
+
+let formattedMark = "formatted\n"
+
+let refusedMark = "refused\n"
+
+let writtenTrue = "true"
+
+// jobTrialAt is the line of a job from which what a lane's workers are told stands, and stateFields how many fields head a state.
+let jobTrialAt = 4 as Count
+
+let stateFields = 4 as Count
+
+// ReductionJob is what a reducer is given of a finding. candidateMs is how long one candidate may take, reduces is false where
+// the program is only to be tried, stage is what the identity of a hang or an overflow says of where it was, and formats is
+// that the program is only to be written as the formatter writes it (formattedByWorker).
+type ReductionJob
+	var program as String
+	var identity as String
+	var trial as String
+	var candidateMs as Count
+	var reduces as bool
+	var stage as String
+	var formats as bool
+
+	static function make(consumes program String, consumes identity String, consumes trial String, candidateMs Count, reduces bool, consumes stage String = "", formats bool = false) returns ReductionJob
+		return ReductionJob{program: program, identity: identity, trial: trial, candidateMs: candidateMs, reduces: reduces, stage: stage, formats: formats}
+	end 'make'
+end 'ReductionJob'
+
+// JobToTry is a job as a worker reads it: the identity, how long it has, whether it goes on past the finding's own program,
+// whether it only formats it, and what it was told of how to try a candidate.
+type JobToTry
+	var identity as String
+	var budgetMs as Count
+	var reduces as bool
+	var formats as bool
+	var trial as String
+
+	static function make(consumes identity String, budgetMs Count, reduces bool, formats bool, consumes trial String) returns JobToTry
+		return JobToTry{identity: identity, budgetMs: budgetMs, reduces: reduces, formats: formats, trial: trial}
+	end 'make'
+end 'JobToTry'
+
+function writeJob(record String, job ReductionJob, budgetMs Count)
+	keepFile(FilePath.joinedSpelling(record, name: jobFileName), text: "{job.identity}\n{budgetMs}\n{job.reduces}\n{job.formats}\n{job.trial}")
+end 'writeJob'
+
+function reductionJobOf(record String) returns JobToTry
+	let text = project.readTextFile(FilePath.joinedSpelling(record, name: jobFileName))
+	if not text.isSome() then panic("fuzz: the record {record} holds no reduction")
+	let lines = text.unwrap().split("\n")
+	if lines.count() <= jobTrialAt then panic("fuzz: the record {record} holds part of a reduction")
+	let budget = parseSeed(lines.get(1))
+	if not budget.isSome() then panic("fuzz: the reduction of {record} has no time")
+	var trial = lines.get(jobTrialAt).clone()
+	for i in table.successor(jobTrialAt) upto lines.count() 'trial'
+		trial = "{trial}\n{lines.get(i)}"
+	end 'trial'
+	return JobToTry.make(lines.get(0).clone(), budgetMs: budget.unwrap(), reduces: lines.get(2) == writtenTrue, formats: lines.get(3) == writtenTrue, trial: trial)
+end 'reductionJobOf'
+
+// OriginalShown is what is known of whether the finding's own program shows it in a worker that holds what tries it.
+enum OriginalShown
+	untried
+	shown
+	notShown
+end 'OriginalShown'
+
+// ReducerState is a reduction under way, as a worker records it: how the finding's own program came out, how many candidates
+// were tried and how many of them showed the finding, whether the worker's time ran out, and the reduction.
+type ReducerState
+	var original as OriginalShown
+	var tries as Count
+	var kept as Count
+	var stopped as bool
+	var reduction as fuzz.Reduction
+
+	static function start(consumes program String) returns ReducerState
+		return ReducerState{original: OriginalShown.untried, tries: 0, kept: 0, stopped: false, reduction: fuzz.Reduction.start(program)}
+	end 'start'
+
+	// read is the state that the record holds, none where it holds none that can be read.
+	static function read(record String) returns Option with ReducerState
+		let text = project.readTextFile(FilePath.joinedSpelling(record, name: stateFileName))
+		if not text.isSome() then return Option.none
+		let found = table.cutAtByte(text.unwrap(), byte: newlineByte, from: 0)
+		if not found.isSome() then return Option.none
+		let cut = found.unwrap()
+		let fields = cut.before.split(spaceText)
+		if fields.count() != stateFields then return Option.none
+		let tries = parseSeed(fields.get(1))
+		let kept = parseSeed(fields.get(2))
+		if not tries.isSome() or not kept.isSome() then return Option.none
+		let named = fields.get(0)
+		let original = try OriginalShown.fromName(named) otherwise return Option.none
+		let reduction = try fuzz.Reduction.read(cut.after) otherwise return Option.none
+		let stopped = fields.get(3) == writtenTrue
+		return Option.some(ReducerState{original: original, tries: tries.unwrap(), kept: kept.unwrap(), stopped: stopped, reduction: reduction})
+	end 'read'
+
+	function save(record String)
+		let path = FilePath.joinedSpelling(record, name: stateFileName)
+		if not fuzzwalk.replaceFile(path, text: "{original.name} {tries} {kept} {stopped}\n{reduction.written()}") then panic("fuzz: cannot record the state of a reduction in {record}")
+	end 'save'
+
+	// holds records the state before the candidate numbered served is tried, which the record names as it names a seed, for the
+	// watch over the worker and for the supervisor of one that the candidate ends.
+	function holds(record String, served Count)
+		self.save(record)
+		recordInHand(record, hand: fuzzwalk.InHand.make(served, counted: FuzzTally.new().line(), countedParts: FuzzTally.new().line(), handed: fuzzwalk.SeedSet.empty(), part: Option.none))
+	end 'holds'
+
+	function isOver(reduces bool) returns bool
+		return match original 'original'
+			untried gives false
+			notShown gives true
+			shown gives not reduces or not reduction.candidate().isSome()
+		end 'original'
+	end 'isOver'
+
+	// candidate is the program to try next: the finding's own before any other.
+	function candidate() returns String
+		if original == OriginalShown.untried then return reduction.text().clone()
+		return match consumes reduction.candidate() 'waiting'
+			some(text) gives text
+			none gives panic("fuzz: a reduction that is over has no candidate")
+		end 'waiting'
+	end 'candidate'
+
+	// answer takes what the candidate showed, and says whether that was another finding than the one of identity.
+	function answer(mutates self, consumes showed Option with String, identity String) returns bool
+		let same = showed.isSome() and showed.clone().unwrap() == identity
+		let other = showed.isSome() and not same
+		if original == OriginalShown.untried 'first'
+			original = OriginalShown.shown if same else OriginalShown.notShown
+			return other
+		end 'first'
+		tries = table.successor(tries)
+		if same then kept = table.successor(kept)
+		reduction.answer(same)
+		return other
+	end 'answer'
+end 'ReducerState'
+
+// CandidateTrial tries the candidates of a reduction.
+interface CandidateTrial
+	// tried is the identity of the finding that candidate shows, or none where it shows none; it may end the process.
+	function tried(candidate String) returns Option with String
+end 'CandidateTrial'
+
+// reducedCandidates tries the candidates of the reduction that record holds until it is over or the job's time is spent.
+function reducedCandidates(record String, trial T) uses T where T implements CandidateTrial
+	let job = reductionJobOf(record)
+	let started = Clock.nowMs()
+	let read = ReducerState.read(record)
+	if not read.isSome() then panic("fuzz: the record {record} holds no state of a reduction that can be read")
+	var state = read.unwrap()
+	var served = 0 as Count
+	while not state.isOver(job.reduces) 'candidates'
+		if Clock.elapsedMs(started) as Count >= job.budgetMs 'spent'
+			state.stopped = true
+			break 'candidates'
+		end 'spent'
+		let candidate = state.candidate()
+		served = table.successor(served)
+		state.holds(record, served: served)
+		let showed = trial.tried(candidate)
+		if state.answer(showed.clone(), identity: job.identity) then recordFinding(record, finding: seenFinding(showed.clone().unwrap(), place: served, program: candidate))
+	end 'candidates'
+	state.save(record)
+end 'reducedCandidates'
+
+// ReducerWorkers runs the workers of a reduction.
+interface ReducerWorkers
+	// ranReducer has a worker try the candidates of the reduction that options.record holds, of which it has time for count at most.
+	function ranReducer(options FuzzOptions, count Count, limits WorkerLimits) returns WorkerRun throws WorkerRefusal
+end 'ReducerWorkers'
+
+extension CompilerWorkers implements ReducerWorkers
+	function ranReducer(options FuzzOptions, count Count, limits WorkerLimits) returns WorkerRun throws WorkerRefusal
+		var args = seedArguments(options, first: options.first, count: options.count)
+		args.push("{commandline.fuzzWorkerFlag}{options.record}")
+		args.push(commandline.fuzzReducingFlag)
+		return try watchedRun(Executable.path(compiler.clone()), arguments: args, record: options.record, count: count, limits: limits, environment: workerEnvironment(options.pins.seed))
+	end 'ranReducer'
+end 'CompilerWorkers'
+
+// seenFinding is another finding that the candidate at a place of a reduction showed.
+function seenFinding(consumes identity String, place Count, consumes program String) returns Finding
+	return Finding.make(identity, seed: 0, part: place, name: "", message: "", program: program, strayed: Option.none)
+end 'seenFinding'
+
+// ReductionEnd is how a reduction ended.
+union ReductionEnd
+	// finished is that the reducer has no more to try, or that a program only to be tried showed the finding.
+	finished
+	outOfTime
+	// cutShort is that the reduction could not go on after it had shown the finding, for why.
+	cutShort(why String)
+	// notShown is that the finding's own program does not show it in a worker of the reduction.
+	notShown
+	failed(why String)
+
+	function isFinished() returns bool
+		return match self 'end'
+			finished gives true
+			outOfTime or
+			notShown gives false
+			cutShort(_) gives false
+			failed(_) gives false
+		end 'end'
+	end 'isFinished'
+
+	function isNotShown() returns bool
+		return match self 'end'
+			notShown gives true
+			finished or
+			outOfTime gives false
+			cutShort(_) gives false
+			failed(_) gives false
+		end 'end'
+	end 'isNotShown'
+
+	// holdsFinding is whether the reduction's text is one that showed the finding.
+	function holdsFinding() returns bool
+		return match self 'end'
+			finished or
+			outOfTime gives true
+			cutShort(_) gives true
+			notShown gives false
+			failed(_) gives false
+		end 'end'
+	end 'holdsFinding'
+end 'ReductionEnd'
+
+// ReducedProgram is what came of a reduction: the smallest text that showed the finding, how it ended, what was tried of it, how
+// long it took and the other findings that its candidates showed.
+type ReducedProgram
+	var text as String
+	var ending as ReductionEnd
+	var tries as Count
+	var kept as Count
+	var tookMs as Count
+	var others as Findings
+
+	static function make(consumes text String, consumes ending ReductionEnd, tries Count, kept Count, tookMs Count, consumes others Findings) returns ReducedProgram
+		return ReducedProgram{text: text, ending: ending, tries: tries, kept: kept, tookMs: tookMs, others: others}
+	end 'make'
+end 'ReducedProgram'
+
+// formatInWorker is what the worker of a formatting job does: it leaves the program of the reduction as the formatter writes
+// it, or that the formatter refuses it.
+function formatInWorker(record String)
+	let read = ReducerState.read(record)
+	if not read.isSome() then panic("fuzz: the record {record} holds no program that can be read")
+	let written = match consumes syntax.formatSource(generatedPath, text: read.unwrap().reduction.text()) 'formatted'
+		refused(_) gives refusedMark.clone()
+		formatted(once) gives "{formattedMark}{once}"
+	end 'formatted'
+	if not fuzzwalk.replaceFile(FilePath.joinedSpelling(record, name: formattedFileName), text: written) then panic("fuzz: cannot record the formatted program in {record}")
+end 'formatInWorker'
+
+// WorkerFormat is what came of having a worker format a program.
+union WorkerFormat
+	written(text String)
+	refused
+	// died is that the worker ended with nothing written, which is a fault of the formatter.
+	died(run WorkerRun)
+	failed(why String)
+end 'WorkerFormat'
+
+// formattedByWorker has a worker of its own format the program of job, its record at directory: the supervisor runs nothing of
+// the compiler's on a program, since a fault there would end the run.
+function formattedByWorker(options FuzzOptions, job ReductionJob, directory String, budgetMs Count, workers W) uses W returns WorkerFormat where W implements ReducerWorkers
+	var own = options.clone()
+	own.record = directory.clone()
+	if not madeRecord(own) then return WorkerFormat.failed("a formatting worker has no record")
+	writeJob(own.record, job: job, budgetMs: budgetMs)
+	ReducerState.start(job.program.clone()).save(own.record)
+	// It records no candidate, so the limit of its setup is that of all that it does.
+	let limits = WorkerLimits.of(job.candidateMs, seedMs: job.candidateMs)
+	let run = try workers.ranReducer(own, count: 1, limits: limits) otherwise (refusal) 'unrunnable'
+		return match refusal 'refusal'
+			unrunnable(reason) gives WorkerFormat.failed("cannot run a formatting worker: {reason}")
+		end 'refusal'
+	end 'unrunnable'
+	// An order ends the worker too: nothing is made of how it ended then.
+	scratch.runsOn(options.base.scratches)
+	let left = project.readTextFile(FilePath.joinedSpelling(own.record, name: formattedFileName))
+	if not left.isSome() 'died'
+		// A worker that died removed nothing of its own.
+		scratch.removeEndedScratches()
+		return WorkerFormat.died(run)
+	end 'died'
+	let said = left.unwrap()
+	let once = try said.cutPrefix(formattedMark) otherwise return WorkerFormat.refused
+	return WorkerFormat.written(once.clone())
+end 'formattedByWorker'
+
+// TimeSource gives the time by which the budget of a reduction runs, which a test makes up.
+typealias TimeSource = function() returns InstantMs
+
+function clockNowMs() returns InstantMs
+	return Clock.nowMs()
+end 'clockNowMs'
+
+// msSince is how long now is past since, and nothing where the clock has gone back.
+function msSince(since InstantMs, now InstantMs) returns Count
+	return (now - since if now > since else 0) as Count
+end 'msSince'
+
+// reducedProgram reduces the program of job in workers, one after another, for budgetMs at most by the time that now gives,
+// their records below directory.
+function reducedProgram(options FuzzOptions, job ReductionJob, directory String, budgetMs Count, workers W, now TimeSource = clockNowMs) uses W returns ReducedProgram where W implements ReducerWorkers
+	let started = now()
+	var state = ReducerState.start(job.program.clone())
+	var others = Findings.new()
+	// Why the reduction could not go on, empty where nothing kept it from that.
+	var failure = ""
+	var movedOns = MovedOns.none()
+	var worker = 0 as Count
+	while not state.isOver(job.reduces) 'workers'
+		let spent = msSince(started, now: now())
+		if spent >= budgetMs then break 'workers'
+		let left = budgetMs - spent
+		worker = table.successor(worker)
+		var own = options.clone()
+		own.record = FilePath.joinedSpelling(directory, name: "{worker}")
+		if not madeRecord(own) 'unrecorded'
+			failure = "a reducing worker has no record"
+			break 'workers'
+		end 'unrecorded'
+		writeJob(own.record, job: job, budgetMs: left)
+		state.save(own.record)
+		let limits = WorkerLimits.of(fuzzSetupDeadlineMs, seedMs: job.candidateMs)
+		let count = table.successor(try left / job.candidateMs otherwise panic("fuzz: a candidate of a reduction has no time"))
+		let run = try workers.ranReducer(own, count: count, limits: limits) otherwise (refusal) 'unrunnable'
+			match refusal 'refusal'
+				unrunnable(reason) then failure = "cannot run a reducing worker: {reason}"
+			end 'refusal'
+			break 'workers'
+		end 'unrunnable'
+		// An order ends the worker too: nothing is made of how it ended then.
+		scratch.runsOn(options.base.scratches)
+		for seen in recordedFindings(own.record) 'seen'
+			_ = others.add(seen.clone())
+		end 'seen'
+		let read = ReducerState.read(own.record)
+		if not read.isSome() 'unreadable'
+			failure = "the state that a reducing worker left cannot be read"
+			break 'workers'
+		end 'unreadable'
+		state = read.unwrap()
+		if state.isOver(job.reduces) or state.stopped then break 'workers'
+		let held = recordedSeed(own.record)
+		if not held.isSome() 'unstarted'
+			failure = "a reducing worker ended before its first candidate: {run.death}"
+			break 'workers'
+		end 'unstarted'
+		// A worker that died, or was ended, removed nothing of its own.
+		scratch.removeEndedScratches()
+		// The candidate that a worker moved on to is not the one that it was ended for: the next worker tries it again.
+		if endedAsItMovedOn(run, hand: held.clone().unwrap()) 'movedOn'
+			if not movedOns.stuck("{state.tries}") then continue 'workers'
+			failure = "{mostWorkersEndedAsTheyMovedOn} reducing workers in a row were ended as they moved on"
+			break 'workers'
+		end 'movedOn'
+		let candidate = state.candidate()
+		let showed = findingIdentity(FindingEvidence.death(run.clone()), runtimeCalls: options.runtimeCalls, stage: job.stage)
+		if state.answer(Option.some(showed.clone()), identity: job.identity) then _ = others.add(seenFinding(showed.clone(), place: state.tries, program: candidate))
+	end 'workers'
+	var ending = ReductionEnd.outOfTime
+	if state.isOver(job.reduces) then ending = ReductionEnd.finished
+	if state.original == OriginalShown.notShown then ending = ReductionEnd.notShown
+	if failure != "" then ending = ReductionEnd.cutShort(failure.clone()) if state.original == OriginalShown.shown else ReductionEnd.failed(failure.clone())
+	return ReducedProgram.make(state.reduction.text().clone(), ending: ending, tries: state.tries, kept: state.kept, tookMs: msSince(started, now: now()), others: others)
+end 'reducedProgram'

@@ -1,0 +1,704 @@
+// The findings of a run that lists those of one fault once, as fuzz --mutants --every-target does: what makes two findings one
+// (findingIdentity), how the supervisor comes to each of them, from a worker that it ended and from one that says it, and what it
+// prints of them once the seeds have run, each with the first program that showed it and what that program was reduced to
+// (fuzzreduced.maxon).
+
+// identityFrames is how many calls of a trace an identity holds after those of the runtime's own: the function that failed and
+// its caller.
+let identityFrames = 2 as Count
+
+let hangIdentity = "hang"
+
+// unconfirmedHang is that of a seed that overran and that the run had no time to run again alone, which a machine that other
+// work keeps full may have starved.
+let unconfirmedHang = "a hang, not confirmed by a run alone"
+
+// stageMark stands before the stage of a hang or an overflow of the stack, which nothing else of them tells apart.
+let stageMark = " at "
+
+let traceHeaderStart = "stack trace, build "
+
+let panicAtStart = "panic at "
+
+let callStart = "0x"
+
+let likelyCallMark = "?"
+
+// ruleFunctionStart starts the name of a function that holds another in a line of a list of broken rules.
+let ruleFunctionStart = "in "
+
+// quoteBytes open and close a quoted part of a message, and openingByte stands before one that is inside brackets.
+let openingByte = 40 as Byte
+
+let codeQuoteByte = 96 as Byte
+
+// numberMarkByte is `N`, which stands for a number in an identity.
+let numberMarkByte = 78 as Byte
+
+// A recorded finding is its identity, the name of its part and the two lines of a strayed one, and from foundMessageAt what
+// showed it.
+let foundMessageAt = 4 as Count
+
+// shownSeeds is how many seeds of a finding its report names.
+let shownSeeds = 20 as Count
+
+// foundDirName is the directory of a worker's record that holds what it found and lived to say.
+let foundDirName = "found"
+
+let identitiesFileName = "found-identities"
+
+// FindingEvidence is what showed a finding: how a worker that it ended ended, or what a compile or the formatter said.
+union FindingEvidence
+	death(run WorkerRun)
+	hiddenRefusal(code String)
+	unplacedError(code String)
+	strayToken(code String)
+	formatterRefuses
+	formatterChanges
+
+	function isStray() returns bool
+		return match self 'evidence'
+			strayToken(_) gives true
+			death(_) gives false
+			hiddenRefusal(_) gives false
+			unplacedError(_) gives false
+			formatterRefuses or
+			formatterChanges gives false
+		end 'evidence'
+	end 'isStray'
+end 'FindingEvidence'
+
+// findingIdentity is what the findings of one fault have alike. For a panic it is the place in the compiler, the message
+// without its names and numbers, with the first of the broken rules that it heads, as the verifier's, and the calls that failed.
+// For a fault or a fatal error it is its kind and those calls; for an overflow of the stack and a hang, the stage; for what a
+// compile said, its code. runtimeCalls are the calls of the runtime's own that a trace begins with (probedCalls).
+function findingIdentity(consumes evidence FindingEvidence, runtimeCalls ast.StringList = ast.StringList.create(0), stage String = "") returns String
+	return match consumes evidence 'evidence'
+		death(run) gives deathIdentity(run, runtimeCalls: runtimeCalls, stage: stage)
+		hiddenRefusal(code) gives "a hidden refusal, {code}"
+		unplacedError(code) gives "an error with no place in the source, {code}"
+		strayToken(code) gives "{code} beside the syntax error of a stray token"
+		formatterRefuses gives "the formatter refuses what it wrote"
+		formatterChanges gives "the formatter changes what it wrote"
+	end 'evidence'
+end 'findingIdentity'
+
+function deathIdentity(run WorkerRun, runtimeCalls ast.StringList, stage String) returns String
+	// What a hang and an overflow of the stack say of where they were.
+	var staged = ""
+	if stage != "" then staged = "{stageMark}{stage}"
+	if run.overran then return "{hangIdentity}{staged}"
+	let lines = run.said.split("\n")
+	for (at, line) in lines.enumerated() 'lines'
+		let located = try line.cutPrefix(panicAtStart) otherwise ""
+		if located != "" 'panic'
+			return "{panicIdentity(located, next: lineAfter(lines, at: at as Count))}{failingCalls(tracedCalls(lines, after: at as Count), runtimeCalls: runtimeCalls)}"
+		end 'panic'
+		for opening in [target.Fault.accessViolation.opening(), target.fatalOpening] 'openings'
+			let said = try line.cutPrefix(opening) otherwise continue 'openings'
+			return faultIdentity(opening, said: said.clone(), calls: failingCalls(tracedCalls(lines, after: at as Count), runtimeCalls: runtimeCalls), staged: staged)
+		end 'openings'
+	end 'lines'
+	let first = (try run.death.split("\n").get(0) otherwise panic("fuzz: a text of no line")).clone()
+	return "the worker ended: {withoutNamesAndNumbers(first)}"
+end 'deathIdentity'
+
+function lineAfter(lines StringArray, at Count) returns Option with String
+	let next = try lines.get(table.successor(at)) otherwise return Option.none
+	return Option.some(next.clone())
+end 'lineAfter'
+
+// tracedCalls are the calls of the failing thread in the trace that lines holds after the line numbered after, the innermost
+// first, none where there is no trace.
+function tracedCalls(lines StringArray, after Count) returns ast.StringList
+	var calls = ast.StringList.create(0)
+	var traced = false
+	for (at, line) in lines.enumerated() 'lines'
+		if at as Count <= after then continue 'lines'
+		if line.startsWith(traceHeaderStart) 'header'
+			traced = true
+			continue 'lines'
+		end 'header'
+		if not traced then continue 'lines'
+		// The calls follow the thread's name, which holds its address.
+		let named = findText(line, needle: ": ")
+		if not named.isSome() then continue 'lines'
+		for word in line.sliceBytes(named.unwrap(), endPos: line.byteLength()).split(spaceText) 'words'
+			// A call that is only likely has a mark behind it, which is no part of where it is.
+			if word.startsWith(callStart) then calls.push((try word.cutSuffix(likelyCallMark) otherwise word.clone()).clone())
+		end 'words'
+		break 'lines'
+	end 'lines'
+	return calls
+end 'tracedCalls'
+
+// failingCalls are the calls of an identity: those that follow the runtime's own at the start of a trace.
+function failingCalls(calls ast.StringList, runtimeCalls ast.StringList) returns String
+	var kept = ast.StringList.create(0)
+	for call in calls 'calls'
+		if kept.isEmpty() and runtimeCalls.contains(call) then continue 'calls'
+		kept.push(call.clone())
+		if kept.count() == identityFrames then break 'calls'
+	end 'calls'
+	if kept.isEmpty() then return ""
+	return " in {kept.joined(separator: spaceText)}"
+end 'failingCalls'
+
+// sharedCalls are the calls that the traces of two panics from two places of the compiler begin with: the runtime's own.
+function sharedCalls(first String, second String) returns ast.StringList
+	let one = tracedCalls(first.split("\n"), after: 0)
+	let other = tracedCalls(second.split("\n"), after: 0)
+	var shared = ast.StringList.create(0)
+	for (at, call) in one.enumerated() 'calls'
+		let beside = try other.get(at) otherwise break 'calls'
+		if beside != call then break 'calls'
+		shared.push(call.clone())
+	end 'calls'
+	return shared
+end 'sharedCalls'
+
+// probeFramesPlaces is how many places a supervisor has its compiler panic at, to see which calls are the runtime's own.
+let probeFramesPlaces = 2 as Count
+
+// probedCalls are the calls of the runtime's own at the start of the trace of a panic of compiler, which change with its build:
+// they are those that panics at two places of it share (panicAsProbe).
+function probedCalls(compiler FilePath, environment Environment) returns ast.StringList
+	var said = ast.StringList.create(0)
+	for place in 1 upto table.successor(probeFramesPlaces) 'places'
+		var config = Configuration.create(Executable.path(compiler.clone()), deadline: fuzzSetupDeadlineMs as WaitDeadlineMs)
+		config.arguments = [commandline.fuzzCommandName.clone(), "{commandline.fuzzProbeFlag}{place}"]
+		config.environment = environment.clone()
+		let ran = try config.run() otherwise break 'places'
+		said.push(ran.stderr.clone())
+	end 'places'
+	var shared = ast.StringList.create(0)
+	if said.count() == probeFramesPlaces then shared = sharedCalls(said.get(0), second: said.get(1))
+	if shared.isEmpty() then printError("fuzz: the runtime's own calls of a panic could not be told, so the identity of a panic holds some of them\n")
+	return shared
+end 'probedCalls'
+
+// panicAsProbe panics at one of two places (probedCalls).
+function panicAsProbe(place Count)
+	if place == 1 then panicAtFirstProbe()
+	panicAtSecondProbe()
+end 'panicAsProbe'
+
+function panicAtFirstProbe()
+	panic("fuzz: the first probe of the runtime's own calls")
+end 'panicAtFirstProbe'
+
+function panicAtSecondProbe()
+	panic("fuzz: the second probe of the runtime's own calls")
+end 'panicAtSecondProbe'
+
+// panicIdentity is the identity of a panic line without its opening, next being the line after it, before its calls.
+function panicIdentity(located String, consumes next Option with String) returns String
+	let colon = findText(located, needle: ": ")
+	if not colon.isSome() then return "{panicAtStart}{located}"
+	let at = colon.unwrap()
+	let start = try at + 2 otherwise panic("fuzz: a line longer than memory")
+	let message = withoutNamesAndNumbers(located.sliceBytes(start, endPos: located.byteLength()).clone())
+	let said = "{panicAtStart}{located.sliceBytes(0, endPos: at)}: {message}"
+	// A message that ends in a colon heads a list, whose first line is the rule that was broken.
+	if not located.endsWith(":") or not next.isSome() then return said
+	let rule = next.clone().unwrap()
+	if rule.startsWith(traceHeaderStart) then return said
+	return "{said} {brokenRule(rule)}"
+end 'panicIdentity'
+
+// brokenRule is a line of a list of broken rules without the functions that it names, one inside another, and without its names
+// and numbers.
+function brokenRule(line String) returns String
+	var rule = table.blankTrimmed(line, fromStart: true, fromEnd: true).clone()
+	var named = true
+	while named 'functions'
+		let colon = findText(rule, needle: ": ")
+		if not colon.isSome() then break 'functions'
+		let start = try colon.unwrap() + 2 otherwise panic("fuzz: a line longer than memory")
+		rule = rule.sliceBytes(start, endPos: rule.byteLength()).clone()
+		named = rule.startsWith(ruleFunctionStart)
+	end 'functions'
+	return withoutNamesAndNumbers(rule)
+end 'brokenRule'
+
+// faultIdentity is the identity of the line of a fault or a fatal error, said being it without opening, and calls those that
+// failed; an overflow of the stack has staged in place of calls.
+function faultIdentity(opening String, said String, consumes calls String, staged String) returns String
+	let address = findText(said, needle: faultAddressMarker)
+	var words = said.clone()
+	if address.isSome() then words = said.sliceBytes(0, endPos: address.unwrap()).clone()
+	// Which of the calls of a recursion is past the stack's end is chance.
+	if words == target.Fault.stackOverflow.words() then return "{words}{staged}"
+	return "{opening}{withoutNamesAndNumbers(words)}{calls}"
+end 'faultIdentity'
+
+// withoutNamesAndNumbers is text with `_` in place of each name, a quoted one or a word that only a name is written as, and `N`
+// in place of each number.
+function withoutNamesAndNumbers(text String) returns String
+	var words = ast.StringList.create(0)
+	for word in withoutQuoted(text).split(spaceText) 'words'
+		if word != "" then words.push(plainWord(word))
+	end 'words'
+	return words.joined(separator: spaceText)
+end 'withoutNamesAndNumbers'
+
+// withoutQuoted is text with each part quoted with an apostrophe or a backtick written `_`.
+function withoutQuoted(text String) returns String
+	var out = ByteArray.create(0)
+	var closing = Option.none as Option with Byte
+	for i in 0 upto text.byteLength() 'bytes'
+		let byte = text.byteAt(i)
+		if closing.isSome() 'inside'
+			if byte == closing.clone().unwrap() then closing = Option.none
+			continue 'bytes'
+		end 'inside'
+		// A quote inside a word is its own, as the one of "caller's".
+		let opens = (byte == apostropheByte or byte == codeQuoteByte) and (i == 0 or text.byteAt(table.predecessor(i)) == spaceByte or text.byteAt(table.predecessor(i)) == openingByte)
+		if opens 'opening'
+			closing = Option.some(byte)
+			out.append("_".toByteArray())
+			continue 'bytes'
+		end 'opening'
+		out.push(byte)
+	end 'bytes'
+	return String.from(out)
+end 'withoutQuoted'
+
+// plainWord is word with one `N` for each run of its digits, or `_` where it is a name, the punctuation around it kept.
+function plainWord(word String) returns String
+	var core = word.clone()
+	var after = ""
+	for mark in [",", ":", ";", ".", ")"] 'marks'
+		let cut = try core.cutSuffix(mark) otherwise continue 'marks'
+		core = cut.clone()
+		after = "{mark}{after}"
+	end 'marks'
+	for mark in [".", "$", "_", "<", "::"] 'named'
+		if core.contains(mark) then return "_{after}"
+	end 'named'
+	var out = ByteArray.create(0)
+	var counting = false
+	for i in 0 upto core.byteLength() 'bytes'
+		let byte = core.byteAt(i)
+		let digit = byte >= zeroByte and byte <= nineByte
+		if digit and not counting then out.push(numberMarkByte)
+		if not digit then out.push(byte)
+		counting = digit
+	end 'bytes'
+	return "{String.from(out)}{after}"
+end 'plainWord'
+
+// Finding is one time that a run found a fault: its identity, the seed and the part of it, what a report calls that part, what
+// showed it, the program and, for a finding of the rule of a stray token, the line that holds it.
+type Finding
+	var identity as String
+	var seed as Count
+	var part as Count
+	var name as String
+	var message as String
+	var program as String
+	var strayed as Option with StrayedLine
+
+	static function make(consumes identity String, seed Count, part Count, consumes name String, consumes message String, consumes program String, consumes strayed Option with StrayedLine) returns Finding
+		return Finding{identity: identity, seed: seed, part: part, name: name, message: message, program: program, strayed: strayed}
+	end 'make'
+end 'Finding'
+
+// FindingGroup are the findings of one identity: the first of them, how many there are, and their seeds.
+type FindingGroup
+	var first as Finding
+	var times as Count
+	var seeds as project.CountList
+
+	static function of(consumes first Finding) returns FindingGroup
+		let seed = first.seed
+		return FindingGroup{first: first, times: 1, seeds: [seed] as project.CountList}
+	end 'of'
+end 'FindingGroup'
+
+typealias FindingGroups = Array with FindingGroup
+
+// Findings are the findings of a run, a group for each identity in the order they were first found.
+type Findings
+	var groups as FindingGroups
+	// places are the findings counted: a seed that runs again shows what it showed before.
+	var places as table.StringMap with Count
+	// ended are the mutants that ended their worker.
+	var ended as table.StringMap with Count
+
+	static function new() returns Findings
+		return Findings{groups: FindingGroups.create(0), places: table.StringMap.new(), ended: table.StringMap.new()}
+	end 'new'
+
+	function mutantEnded(mutates self, seed Count, mutant Count)
+		let place = "{seed} {mutant}"
+		if not ended.copied(place).isSome() then ended.insert(place, value: 1 as Count)
+	end 'mutantEnded'
+
+	function endedMutants() returns Count
+		return ended.count()
+	end 'endedMutants'
+
+	// ranked are the groups, the most often found first, and among those found as often the first found by seed and part.
+	function ranked() returns FindingGroups
+		var ranked = groups.clone()
+		ranked.sortBy(function(a FindingGroup, b FindingGroup) gives table.countOrderAfter(table.countOrderAfter(table.countOrder(b.times, b: a.times), a: a.first.seed, b: b.first.seed), a: a.first.part, b: b.first.part))
+		return ranked
+	end 'ranked'
+
+	// add counts finding and says whether it is the first of its identity.
+	function add(mutates self, consumes finding Finding) returns bool
+		let place = "{finding.seed} {finding.part} {finding.identity}"
+		if places.copied(place).isSome() then return false
+		places.insert(place, value: 1 as Count)
+		for i in 0 upto groups.count() 'groups'
+			var group = groups.get(i).clone()
+			if group.first.identity != finding.identity then continue 'groups'
+			group.times = table.successor(group.times)
+			if not group.seeds.contains(finding.seed) then group.seeds.push(finding.seed)
+			groups.set(i, value: group)
+			return false
+		end 'groups'
+		groups.push(FindingGroup.of(finding))
+		return true
+	end 'add'
+
+	function holds(identity String) returns bool
+		for group in groups 'groups'
+			if group.first.identity == identity then return true
+		end 'groups'
+		return false
+	end 'holds'
+end 'Findings'
+
+// addFinding counts finding, and keeps the program of the first of its identity.
+function addFinding(keep String, consumes finding Finding, mutates findings Findings)
+	let stem = "seed{finding.seed}{variantMark}{MutantPart.numbered(finding.part).mutant}"
+	let program = fuzz.GeneratedProgram.oneFile(finding.program.clone())
+	if findings.add(finding) then keepProgram(keep, stem: stem, program: program)
+end 'addFinding'
+
+// foundInWorker says a finding that did not end its worker, and records it for the supervisor to count (takeFindings).
+function foundInWorker(options FuzzOptions, consumes finding Finding)
+	print("seed {finding.seed}: {finding.name}: {finding.identity}\n{fuzzRerunNote(options, first: finding.seed, count: 1)}\n")
+	noteIdentity(options.record, identity: finding.identity)
+	recordFinding(options.record, finding: finding)
+end 'foundInWorker'
+
+// recordFinding writes finding into a worker's record, which its supervisor reads (recordedFindings).
+function recordFinding(record String, consumes finding Finding)
+	let stem = FilePath.joinedSpelling(FilePath.joinedSpelling(record, name: foundDirName), name: "{finding.seed}-{finding.part}")
+	var strayed = "\n"
+	if finding.strayed.isSome() then strayed = finding.strayed.clone().unwrap().written()
+	keepFile("{stem}.maxon", text: finding.program)
+	keepFile(stem, text: "{finding.identity}\n{finding.name}\n{strayed}\n{finding.message}")
+end 'recordFinding'
+
+// FoundName is the name of the file of a finding that a worker recorded.
+type FoundName
+	var seed as Count
+	var part as Count
+
+	static function of(seed Count, part Count) returns FoundName
+		return FoundName{seed: seed, part: part}
+	end 'of'
+end 'FoundName'
+
+typealias FoundNames = Array with FoundName
+
+function foundNameOrder(a FoundName, b FoundName) returns Ordering
+	if a.seed != b.seed then return Ordering.lessThan if a.seed < b.seed else Ordering.greaterThan
+	if a.part == b.part then return Ordering.equalTo
+	return Ordering.lessThan if a.part < b.part else Ordering.greaterThan
+end 'foundNameOrder'
+
+typealias FindingList = Array with Finding
+
+// noteIdentity adds identity to the list of those of a worker's findings, which its record holds apart from them.
+function noteIdentity(record String, identity String)
+	let path = FilePath.joinedSpelling(record, name: identitiesFileName)
+	var before = ""
+	match consumes project.readTextFile(path) 'noted'
+		some(text) then before = text
+		none then break
+	end 'noted'
+	if before.split("\n").contains(identity) then return
+	keepFile(path, text: "{before}{identity}\n")
+end 'noteIdentity'
+
+// recordedIdentities is how many identities the findings of the worker that records in record have.
+function recordedIdentities(record String) returns Count
+	var count = 0 as Count
+	match consumes project.readTextFile(FilePath.joinedSpelling(record, name: identitiesFileName)) 'noted'
+		some(text) then count = try text.split("\n").count() - 1 otherwise panic("fuzz: a list of no line")
+		none then break
+	end 'noted'
+	return count
+end 'recordedIdentities'
+
+// takeFindings counts what the worker that recorded in record found and said.
+function takeFindings(record String, keep String, mutates findings Findings)
+	for found in recordedFindings(record) 'found'
+		addFinding(keep, finding: found.clone(), findings: findings)
+	end 'found'
+end 'takeFindings'
+
+// recordedFindings are those that the worker that recorded in record wrote whole, in the order of the seeds and their parts.
+function recordedFindings(record String) returns FindingList
+	var read = FindingList.create(0)
+	let dir = FilePath.joinedSpelling(record, name: foundDirName)
+	let path = try FilePath.from(dir) otherwise panic("fuzz: {dir} is no path")
+	if not Directory.isDirectory(path) then return read
+	var names = FoundNames.create(0)
+	for entry in (try Directory.list(path) otherwise panic("fuzz: the record {dir} cannot be listed")) 'entries'
+		let parts = entry.filename().split("-")
+		// The programs stand beside their findings, under their names.
+		if parts.count() != 2 or entry.filename().endsWith(".maxon") then continue 'entries'
+		let seed = parseSeed(parts.get(0))
+		let part = parseSeed(parts.get(1))
+		if not seed.isSome() or not part.isSome() then panic("fuzz: the record holds {entry.path}, which names no finding")
+		names.push(FoundName.of(seed.unwrap(), part: part.unwrap()))
+	end 'entries'
+	names.sortBy(function(a FoundName, b FoundName) gives foundNameOrder(a, b: b))
+	for name in names 'found'
+		let stem = FilePath.joinedSpelling(dir, name: "{name.seed}-{name.part}")
+		let said = project.readTextFile(stem)
+		let program = project.readTextFile("{stem}.maxon")
+		// A worker that ended as it wrote leaves no finding: its death is one.
+		if not said.isSome() or not program.isSome() then continue 'found'
+		let lines = said.unwrap().split("\n")
+		if lines.count() <= foundMessageAt then continue 'found'
+		let identity = lines.get(0).clone()
+		let label = lines.get(1).clone()
+		var line = Option.none as Option with StrayedLine
+		if lines.get(2) != "" then line = Option.some(StrayedLine.read(lines, at: 2))
+		var message = lines.get(foundMessageAt).clone()
+		for i in table.successor(foundMessageAt) upto lines.count() 'message'
+			message = "{message}\n{lines.get(i)}"
+		end 'message'
+		read.push(Finding.make(identity, seed: name.seed, part: name.part, name: label, message: message, program: program.unwrap(), strayed: line))
+	end 'found'
+	return read
+end 'recordedFindings'
+
+// failDeath fails the seed that a worker which ended had in hand, before saying what more is known of it; first is whether the
+// seed has not failed yet.
+function failDeath(options FuzzOptions, run WorkerRun, hand fuzzwalk.InHand, before String, first bool, mutates tally FuzzTally)
+	if options.everyTarget and hand.part.isSome() 'finding'
+		deadMutant(options, run: run, seed: hand.seed, part: hand.part.clone().unwrap(), before: before, tally: tally)
+		if first then tally.failures = table.successor(tally.failures)
+		return
+	end 'finding'
+	let message = "{before}{deathMessage(run, hand: hand)}"
+	if first 'first'
+		fail(tally, options: options, seed: hand.seed, message: message)
+	end 'first' else 'again'
+		reportFailure(options, seed: hand.seed, message: message, whole: false)
+	end 'again'
+end 'failDeath'
+
+// deadMutant is the finding of a mutant whose stage ended its worker, which the report says with the stages that it was not
+// given; confirmed is false for one that overran and was not run again.
+function deadMutant(options FuzzOptions, run WorkerRun, seed Count, part fuzzwalk.Part, before String, mutates tally FuzzTally, confirmed bool = true)
+	let at = MutantPart.numbered(part.number)
+	let kept = keptProgram(options.record, stem: "{recordedStem}{variantMark}{at.mutant}")
+	if not kept.isSome() then panic("fuzz: the record holds no program of the mutant {at.mutant} of seed {seed}")
+	let stages = mutantStages()
+	let stage = (try stages.get(at.stage) otherwise panic("fuzz: a part with no stage")).label()
+	var identity = findingIdentity(FindingEvidence.death(run.clone()), runtimeCalls: options.runtimeCalls, stage: stage)
+	if not confirmed then identity = "{unconfirmedHang}{stageMark}{stage}"
+	tally.findings.mutantEnded(seed, mutant: at.mutant)
+	var missed = ast.StringList.create(0)
+	for (s, stage) in mutantStages().enumerated() 'stages'
+		if s as Count > at.stage then missed.push(stage.label())
+	end 'stages'
+	let rest = "" if missed.isEmpty() else "; this mutant was not given to {missed.joined(separator: ", ")}"
+	print("seed {seed}: {before}{part.name}: {identity}{rest}\n{fuzzRerunNote(options, first: seed, count: 1)}\n")
+	addFinding(options.keep, finding: Finding.make(identity.clone(), seed: seed, part: part.number, name: part.name.clone(), message: "{before}{run.death}", program: kept.clone().unwrap().onlyText().clone(), strayed: Option.none), findings: tally.findings)
+end 'deadMutant'
+
+// failOverrun fails a seed that overran and is not run again, its record saying what it had in hand.
+function failOverrun(options FuzzOptions, seed Count, message String, mutates tally FuzzTally)
+	let hand = recordedSeed(options.record)
+	if options.everyTarget and hand.isSome() and hand.clone().unwrap().part.isSome() 'finding'
+		failDeath(options, run: WorkerRun.ofOverrun("", death: message.clone(), seen: Option.none, outlived: ""), hand: hand.clone().unwrap(), before: "", first: true, tally: tally)
+		return
+	end 'finding'
+	fail(tally, options: options, seed: seed, message: message)
+end 'failOverrun'
+
+// failUnconfirmed fails a seed that overran and that the run has no time to run again alone: what may be a hang is listed.
+function failUnconfirmed(options FuzzOptions, overrun OverrunSeed, mutates tally FuzzTally)
+	var from = options.clone()
+	from.record = overrun.record.clone()
+	let message = "{overrun.what}, and the run has no time to run it again alone"
+	let hand = recordedSeed(from.record)
+	if options.everyTarget and hand.isSome() and hand.clone().unwrap().part.isSome() 'finding'
+		deadMutant(from, run: WorkerRun.ofOverrun("", death: message.clone(), seen: Option.none, outlived: ""), seed: overrun.seed, part: hand.clone().unwrap().part.clone().unwrap(), before: "", tally: tally, confirmed: false)
+		tally.failures = table.successor(tally.failures)
+		return
+	end 'finding'
+	fail(tally, options: from, seed: overrun.seed, message: message)
+end 'failUnconfirmed'
+
+// ReductionCaps are how long the reductions of a run may take, each and together.
+type ReductionCaps
+	var findingMs as Count
+	var runMs as Count
+
+	static function of(findingMs Count, runMs Count) returns ReductionCaps
+		return ReductionCaps{findingMs: findingMs, runMs: runMs}
+	end 'of'
+end 'ReductionCaps'
+
+function secondsOf(ms Count) returns Count
+	return ms / msPerSecond
+end 'secondsOf'
+
+// listFindings prints each finding of the run once, the most often found first, with the first program that showed it.
+function listFindings(options FuzzOptions, findings Findings)
+	let ranked = findings.ranked()
+	for (i, group) in ranked.enumerated() 'groups'
+		let found = group.first.clone()
+		var shown = group.seeds.clone()
+		shown.sort()
+		var unnamed = ""
+		if shown.count() > shownSeeds 'many'
+			unnamed = " and {shown.count() - shownSeeds} more"
+			shown.truncate(shownSeeds)
+		end 'many'
+		print("\nfinding {table.successor(i as Count)} of {ranked.count()}: {found.identity}\n")
+		let times = "once" if group.times == 1 else "{group.times} times"
+		print("  found {times}, in {seedsText(shown)}{unnamed}\n")
+		print("  first in seed {found.seed}, {found.name}: {found.message}\n{fuzzRerunNote(options, first: found.seed, count: 1)}\n{numbered(found.program)}\n")
+	end 'groups'
+end 'listFindings'
+
+// reportFindings lists the findings of the run, all of them before any is reduced, and then reduces each in that order while
+// caps last.
+function reportFindings(options FuzzOptions, findings Findings, workers W, caps ReductionCaps) uses W where W implements ReducerWorkers
+	listFindings(options, findings: findings)
+	let started = Clock.nowMs()
+	let ranked = findings.ranked()
+	for (i, group) in ranked.enumerated() 'groups'
+		let found = group.first.clone()
+		let place = table.successor(i as Count)
+		print("\nthe reduction of finding {place} of {ranked.count()}: {found.identity}\n")
+		// A candidate of one would be a hang or nothing: there is no verdict to keep.
+		if found.identity.startsWith(unconfirmedHang) 'unconfirmed'
+			print("  not reduced: it is not confirmed\n")
+			continue 'groups'
+		end 'unconfirmed'
+		let spent = Clock.elapsedMs(started) as Count
+		if spent >= caps.runMs 'spent'
+			print("  not reduced: the {secondsOf(caps.runMs)} s that this run has for reducing are spent\n")
+			continue 'groups'
+		end 'spent'
+		let left = caps.runMs - spent
+		var budget = caps.findingMs
+		if left < budget then budget = left
+		reducedFinding(options, finding: found, stem: reducedStem(ranked, at: i as Count), findings: findings, directory: FilePath.joinedSpelling(options.record, name: "reduce{i}"), budgetMs: budget, workers: workers)
+	end 'groups'
+end 'reportFindings'
+
+// reducedStem names the kept reduced program of the finding at a place of ranked: its seed and mutant, and its place in the
+// list where an earlier finding is of the same mutant.
+function reducedStem(ranked FindingGroups, at Count) returns String
+	let found = (try ranked.get(at) otherwise panic("fuzz: a finding past the list")).first.clone()
+	let mutant = MutantPart.numbered(found.part).mutant
+	let stem = "seed{found.seed}-reduced{mutant}"
+	for earlier in 0 upto at 'earlier'
+		let other = (try ranked.get(earlier) otherwise panic("fuzz: a finding past the list")).first.clone()
+		if other.seed == found.seed and MutantPart.numbered(other.part).mutant == mutant then return "{stem}_{table.successor(at)}"
+	end 'earlier'
+	return stem
+end 'reducedStem'
+
+// candidateLimitMs is how long a candidate has in the reduction of the finding of identity.
+function candidateLimitMs(identity String) returns Count
+	return hangCandidateLimitMs if identity.startsWith(hangIdentity) else fuzzSeedDeadlineMs
+end 'candidateLimitMs'
+
+// reducedFinding reduces the program of finding to the least that still shows it, prints it, and keeps it under stem.
+function reducedFinding(options FuzzOptions, finding Finding, stem String, findings Findings, directory String, budgetMs Count, workers W) uses W where W implements ReducerWorkers
+	let at = MutantPart.numbered(finding.part)
+	let stage = mutantStage(at.stage)
+	let trial = mutantTrialText(at.stage, strayed: finding.strayed.clone())
+	let candidateMs = candidateLimitMs(finding.identity)
+	let job = ReductionJob.make(finding.program.clone(), identity: finding.identity.clone(), trial: trial.clone(), candidateMs: candidateMs, reduces: true, stage: stage.label())
+	let reduced = reducedProgram(options, job: job, directory: directory, budgetMs: budgetMs, workers: workers)
+	// The formatter is what fails a finding of its own stage.
+	let writable = match stage 'stage'
+		formats gives false
+		lints gives true
+		emits(_) gives true
+	end 'stage'
+	var written = WrittenResult.of(reduced.text.clone(), note: "")
+	var others = reduced.others.clone()
+	if reduced.ending.isFinished() and writable 'format'
+		written = formattedResult(options, reduced: reduced, job: job, directory: directory, budgetMs: budgetMs, workers: workers, others: others)
+	end 'format'
+	let counts = "{reduced.tries} candidates tried, {reduced.kept} of them showing the finding"
+	match consumes reduced.ending.clone() 'ending'
+		finished then print("  reduced in {secondsOf(reduced.tookMs)} s, {counts}:\n{numbered(written.text)}\n{written.note}")
+		outOfTime then print("  unfinished after {secondsOf(reduced.tookMs)} s, {counts}: the time of its reduction is spent, and the smallest text so far is\n{numbered(written.text)}\n")
+		cutShort(why) then print("  unfinished after {secondsOf(reduced.tookMs)} s, {counts}: {why}, and the smallest text so far is\n{numbered(written.text)}\n")
+		notShown then print("  not reduced: a worker that holds the build of its stage alone does not show it on the program\n")
+		failed(why) then print("  not reduced: {why}\n")
+	end 'ending'
+	if reduced.ending.holdsFinding() then keepProgram(options.keep, stem: stem, program: fuzz.GeneratedProgram.oneFile(written.text.clone()))
+	for other in others.ranked() 'others'
+		let known = ", which the run found too" if findings.holds(other.first.identity) else ""
+		print("  another finding seen while reducing{known}: {other.first.identity}\n{numbered(other.first.program)}\n")
+	end 'others'
+end 'reducedFinding'
+
+// WrittenResult is the text that a report prints of a finished reduction, and what it says of that.
+type WrittenResult
+	var text as String
+	var note as String
+
+	static function of(consumes text String, consumes note String) returns WrittenResult
+		return WrittenResult{text: text, note: note}
+	end 'of'
+end 'WrittenResult'
+
+// formatterDied is what a report prints of a reduced program whose formatting ended its worker, which is added to others as a
+// finding of the formatter.
+function formatterDied(options FuzzOptions, run WorkerRun, reduced ReducedProgram, mutates others Findings) returns WrittenResult
+	let formatter = MutantStage.formats
+	let identity = findingIdentity(FindingEvidence.death(run.clone()), runtimeCalls: options.runtimeCalls, stage: formatter.label())
+	_ = others.add(seenFinding(identity.clone(), place: table.successor(reduced.tries), program: reduced.text.clone()))
+	return WrittenResult.of(reduced.text.clone(), note: "  the formatter ended the worker that formatted it ({identity}), so it is as the reducer left it\n")
+end 'formatterDied'
+
+// formattedResult is the text of reduced as the formatter writes it, where a worker shows that it still has the finding of job.
+// Both are done in workers, their records beside directory, and what they show of other findings is added to others: a
+// formatter that ends its worker leaves the text as the reducer left it.
+function formattedResult(options FuzzOptions, reduced ReducedProgram, job ReductionJob, directory String, budgetMs Count, workers W, mutates others Findings) uses W returns WrittenResult where W implements ReducerWorkers
+	let untried = "  the time of the reduction is spent, so the formatter's writing of it was not tried, and it is as the reducer left it\n"
+	var left = 0 as Count
+	if budgetMs > reduced.tookMs then left = budgetMs - reduced.tookMs
+	if left == 0 then return WrittenResult.of(reduced.text.clone(), note: untried)
+	let started = Clock.nowMs()
+	let format = ReductionJob.make(reduced.text.clone(), identity: job.identity.clone(), trial: job.trial.clone(), candidateMs: job.candidateMs, reduces: false, stage: job.stage.clone(), formats: true)
+	var once = ""
+	match consumes formattedByWorker(options, job: format, directory: "{directory}-formatting", budgetMs: left, workers: workers) 'formatted'
+		written(text) then once = text
+		refused then return WrittenResult.of(reduced.text.clone(), note: "  the formatter refuses it, so it is as the reducer left it\n")
+		died(run) then return formatterDied(options, run: run, reduced: reduced, others: others)
+		failed(why) then return WrittenResult.of(reduced.text.clone(), note: "  {why}, so it is as the reducer left it\n")
+	end 'formatted'
+	if once == reduced.text then return WrittenResult.of(once.clone(), note: "")
+	let spent = Clock.elapsedMs(started) as Count
+	if spent >= left then return WrittenResult.of(reduced.text.clone(), note: untried)
+	left = left - spent
+	let check = ReductionJob.make(once.clone(), identity: job.identity.clone(), trial: job.trial.clone(), candidateMs: job.candidateMs, reduces: false, stage: job.stage.clone())
+	let checked = reducedProgram(options, job: check, directory: "{directory}-formatted", budgetMs: left, workers: workers)
+	for seen in checked.others.ranked() 'seen'
+		_ = others.add(seen.first.clone())
+	end 'seen'
+	if checked.ending.isNotShown() then return WrittenResult.of(reduced.text.clone(), note: "  the formatter's writing of it does not show the finding, so it is as the reducer left it\n")
+	if not checked.ending.isFinished() then return WrittenResult.of(reduced.text.clone(), note: untried)
+	return WrittenResult.of(once.clone(), note: "")
+end 'formattedResult'

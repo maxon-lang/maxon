@@ -69,3 +69,48 @@ test 'a seed that has failed is judged from the mutant it is given on, gets no v
 	removeKept(options.record)
 	process.ended()
 end 'a seed that has failed is judged from the mutant it is given on, gets no verdict, and records each mutant it judges'
+
+test 'the every-target flag applies to the mutants lane alone'
+	if not readRefused(["fuzz", commandline.fuzzEveryTargetFlag], sanitizes: false) then panic("fuzz: --every-target alone is read as a run")
+	if not readRefused(["fuzz", commandline.fuzzJoinsFlag, commandline.fuzzEveryTargetFlag], sanitizes: false) then panic("fuzz: --joins --every-target is read as a run")
+	if not readRefused(["fuzz", commandline.fuzzMutantsFlag, commandline.fuzzEveryTargetFlag, commandline.fuzzReducingFlag], sanitizes: false) then panic("fuzz: --reducing with no record is read as a run")
+	if readRefused(["fuzz", commandline.fuzzMutantsFlag, commandline.fuzzEveryTargetFlag], sanitizes: false) then panic("fuzz: --mutants --every-target is refused")
+end 'the every-target flag applies to the mutants lane alone'
+
+test 'the mutants lane without --every-target takes its seeds, runs its workers and counts as the lane of the check does'
+	var process = TestProcess.start()
+	let options = laneOptions(process, lane: FuzzLane.mutants)
+	if FuzzLane.mutants.seedsPerWorker(false) != 100 or FuzzLane.mutants.seedsPerWorker(true) != 1000 then panic("fuzz: a worker of the lane takes {FuzzLane.mutants.seedsPerWorker(false)} seeds, and {FuzzLane.mutants.seedsPerWorker(true)} for every target")
+	if seedArguments(options, first: 1, count: 1).contains(commandline.fuzzEveryTargetFlag) then panic("fuzz: a run of the check alone says --every-target")
+	var tally = FuzzTally.new()
+	tally.judged.units = 8
+	tally.judged.refused = 7
+	tally.failures = 1
+	let wanted = "8 mutants: 7 refused, the rest accepted, and the formatter left as it was what it wrote of any\na failed seed N runs alone with --mutants --seed=N --count=1, and --dump prints its program before the mutations\n"
+	if mutantsSummary(tally, options: options) != wanted then panic("fuzz: the lane says\n{mutantsSummary(tally, options: options)}")
+	var errs = diag.ErrorList.create(0)
+	if mutantBuilds(options, errs: errs).count() != 0 then panic("fuzz: a worker of the check alone prepares builds")
+	process.ended()
+end 'the mutants lane without --every-target takes its seeds, runs its workers and counts as the lane of the check does'
+
+test 'the stages of a mutant are parts of its seed in their order, and a worker goes on at the next mutant'
+	let stages = mutantStages().count()
+	for mutant in [1, 2, 8] 'mutants'
+		for stage in 0 upto stages 'stages'
+			let part = MutantPart.of(mutant, stage: stage).number()
+			let read = MutantPart.numbered(part)
+			if read.mutant != mutant or read.stage != stage then panic("fuzz: part {part} of mutant {mutant} at stage {stage} reads as mutant {read.mutant} at {read.stage}")
+			let next = read.nextMutant().number()
+			if next <= lastPartOf(mutant, everyTarget: true) or next != table.successor(lastPartOf(mutant, everyTarget: true)) then panic("fuzz: a worker that part {part} ended is followed at part {next}")
+		end 'stages'
+	end 'mutants'
+	if lastPartOf(6, everyTarget: false) != 6 then panic("fuzz: a mutant of the check alone is more parts than one")
+end 'the stages of a mutant are parts of its seed in their order, and a worker goes on at the next mutant'
+
+test 'the line with a stray token is found in a mutant and mended in a candidate'
+	let line = strayedLine("function f()\n\tsaid(1)\nend 'f'\n", text: "function f()\n\tsaid(1) )\nend 'f'\n")
+	if line.strayed != "said(1) )" or line.mended != "said(1)" then panic("fuzz: the strayed line is '{line.strayed}', mended '{line.mended}'")
+	let mended = withoutStray("#if os(linux)\n\t\tsaid(1) )\n#endif\n", line: line)
+	if not mended.isSome() or mended.unwrap() != "#if os(linux)\n\t\tsaid(1)\n#endif\n" then panic("fuzz: a candidate is not mended")
+	if withoutStray("said(2)\n", line: line).isSome() then panic("fuzz: a candidate with no strayed line is mended")
+end 'the line with a stray token is found in a mutant and mended in a candidate'

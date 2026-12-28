@@ -13,7 +13,7 @@ function temporaryPath(out String, shard Count) returns String
 end 'temporaryPath'
 
 // Account is one shard after its run: how it ended, its two outputs, the seeds that it found failing, those that it judged,
-// and, for a cut one, what it recorded of its walk.
+// those that it says it left, its time being spent, and, for a cut one, what it recorded of its walk.
 type Account
 	var shard as Shard
 	var ending as ShardEnd
@@ -21,14 +21,18 @@ type Account
 	var errors as String
 	var found as walk.SeedSet
 	var judged as walk.SeedSet
+	var said as walk.SeedSet
 	var record as walk.Record
 
-	static function make(consumes shard Shard, consumes ending ShardEnd, consumes log String, consumes errors String, consumes found walk.SeedSet, consumes judged walk.SeedSet, consumes record walk.Record) returns Self
-		return Self{shard: shard, ending: ending, log: log, errors: errors, found: found, judged: judged, record: record}
+	static function make(consumes shard Shard, consumes ending ShardEnd, consumes log String, consumes errors String, consumes found walk.SeedSet, consumes judged walk.SeedSet, consumes said walk.SeedSet, consumes record walk.Record) returns Self
+		return Self{shard: shard, ending: ending, log: log, errors: errors, found: found, judged: judged, said: said, record: record}
 	end 'make'
 
+	// isCut is whether the shard left seeds: its budget ended it, or it ended itself for its time. A fuzz that could not go on
+	// after it said what it left is stopped, and no cut.
 	function isCut() returns bool
-		return ending.outcome() == ShardOutcome.cut
+		let outcome = ending.outcome()
+		return outcome == ShardOutcome.cut or (said.ranges.count() > 0 and outcome == ShardOutcome.failed)
 	end 'isCut'
 
 	function passed() returns bool
@@ -37,6 +41,7 @@ type Account
 
 	// ranThrough is whether fuzz ran to its own end, which judges every seed.
 	function ranThrough() returns bool
+		if self.isCut() then return false
 		let outcome = ending.outcome()
 		return outcome == ShardOutcome.passed or outcome == ShardOutcome.failed
 	end 'ranThrough'
@@ -50,7 +55,9 @@ type Account
 	// judges the whole range, which the run does after.
 	function failed() returns bool
 		if found.ranges.count() > 0 then return true
-		if self.isCut() or self.passed() then return false
+		// A shard that ended itself may have failed by what names no seed.
+		if self.isCut() then return ending.outcome() == ShardOutcome.failed
+		if self.passed() then return false
 		return not self.failedByShare()
 	end 'failed'
 
@@ -78,7 +85,8 @@ typealias Accounts = Array with Account
 // write adds after a read is then judged twice, never lost.
 function accountOf(consumes shard Shard, consumes ending ShardEnd, out String) returns Account
 	var record = walk.Record.absent
-	if ending.outcome() == ShardOutcome.cut then record = walk.readRecord(temporaryPath(out, shard: shard.number), first: shard.first, last: shard.last())
+	let said = walk.seedsLeftSaid(readOrEmpty(logPath(out, shard: shard.number)))
+	if ending.outcome() == ShardOutcome.cut or (said.ranges.count() > 0 and ending.outcome() == ShardOutcome.failed) then record = walk.readRecord(temporaryPath(out, shard: shard.number), first: shard.first, last: shard.last())
 	var found = walk.SeedSet.empty()
 	for name in namesIn(keepPath(out, shard: shard.number)) 'kept'
 		match keptOf(name) 'what'
@@ -96,13 +104,18 @@ function accountOf(consumes shard Shard, consumes ending ShardEnd, out String) r
 			if seed.isSome() then addSeed(seed.unwrap(), shard: shard, found: found)
 		end 'lines'
 	end 'outputs'
-	var account = Account.make(shard, ending: ending, log: log, errors: errors, found: found, judged: walk.SeedSet.empty(), record: record)
+	var account = Account.make(shard, ending: ending, log: log, errors: errors, found: found, judged: walk.SeedSet.empty(), said: said, record: record)
 	account.judged = judgedOf(account)
 	return account
 end 'accountOf'
 
 function judgedOf(account Account) returns walk.SeedSet
 	if account.ranThrough() then return account.shard.range()
+	if account.isCut() and account.said.ranges.count() > 0 'said'
+		var rest = account.shard.range()
+		rest.removeAll(account.said)
+		return rest
+	end 'said'
 	var judged = account.found.clone()
 	match account.record 'walk'
 		read(shown) then judged.addAll(shown.judged)

@@ -30,8 +30,10 @@ end 'ShardOutcome'
 // findingsExitCode is how the fuzz command ends after it has judged every seed and found a failure.
 let findingsExitCode = 1 as ExitInt
 
+// outcomeOf reads a run's exit: a run that had no time for all of its seeds, and found nothing, ends as one that was cut.
 function outcomeOf(status TerminationStatus) returns ShardOutcome
 	if status.isSuccess() then return ShardOutcome.passed
+	if status.exitCode().holds(walk.cutExitCode as ExitInt) then return ShardOutcome.cut
 	return ShardOutcome.failed if status.exitCode().holds(findingsExitCode) else ShardOutcome.stopped
 end 'outcomeOf'
 
@@ -146,6 +148,7 @@ function runShard(runner R, consumes job ShardJob, consumes budget Option with B
 	if budget.isSome() 'bounded'
 		let rest = budget.unwrap().remainingMs(runner.nowMs())
 		if rest == 0 then return ShardEnd.cut
+		bounded.environment.upsert(walk.shardSecondsVariable.clone(), value: "{rest / 1000}")
 		let left = rest as WaitDeadlineMs
 		if left <= bounded.deadlineMs 'first'
 			bounded.deadlineMs = left
