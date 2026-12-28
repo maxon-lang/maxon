@@ -1,0 +1,58 @@
+// How a function of a test in C's place, in a foreign library's worker, learns that a side of the conversation sleeps. The word of the side says so
+// before the side looks for its message a last time, and a message that is there by then is taken with no sleep: only the system says that
+// the thread waits. It says so to the thread's own process, so the program tells the worker of its own sleep. A test names the files below too.
+// with: runtime/foreigners
+// with: runtime/looks
+// with: runtime/members
+// with: runtime/threads
+
+#if os(Windows) or os(Linux) or os(macOS)
+	// What the result word of the section holds once the program sleeps.
+	let programAsleepMark = 0xA51EE9 as Count
+
+	// What the thread that tells of the program's sleep is started with: the section, what the program's word then holds, and the program's thread.
+	let sleeperView = 0 as Count
+
+	let sleeperWord = 8 as Count
+
+	let sleeperThread = 16 as Count
+
+	let sleeperBytes = 24 as Count
+
+	// programAsleepTold has a thread tell the worker once the program sleeps for the reply to its next request, which the running green thread
+	// makes. It pins that one to its thread, until the caller's schedUnpin once the request is done.
+	export function programAsleepTold(worker Count)
+		_ = schedPin()
+		let view = wordAt(worker, offset: foreignView)
+		__Raw.storeRelease(view, offset: foreignResultOffset, value: 0)
+		let sleeper = keep(sleeperBytes)
+		__Raw.storeWord(sleeper, offset: sleeperView, value: view)
+		__Raw.storeWord(sleeper, offset: sleeperWord, value: foreignAsleepFor(__Raw.wrappingAdd(wordAt(worker, offset: foreignLastNumber), right: 1)))
+		__Raw.storeWord(sleeper, offset: sleeperThread, value: foreignThread())
+		_ = startTestThread(schedulerOfThread(), code: __Raw.codeAddress("tellsOfTheSleep"), argument: sleeper)
+	end 'programAsleepTold'
+
+	function tellsOfTheSleep(context Count)
+		let sleeper = testThreadArgument(context)
+		let view = wordAt(sleeper, offset: sleeperView)
+		if not lookUntil(UnsignalledState.asleepByItsWord(fieldAt(view, offset: foreignProgramSleepOffset), word: wordAt(sleeper, offset: sleeperWord), thread: wordAt(sleeper, offset: sleeperThread)), withinNanos: memberWithinMs * nanosPerMilli) then panic("the program never slept for the reply")
+		__Raw.storeRelease(view, offset: foreignResultOffset, value: programAsleepMark)
+		endTestThread(context)
+	end 'tellsOfTheSleep'
+
+	// programAsleepAwaited is the C function's that the request calls: it returns once the program sleeps for the reply.
+	export function programAsleepAwaited(view Count)
+		while __Raw.loadAcquire(view, offset: foreignResultOffset) != programAsleepMark 'untold'
+			__Raw.spinPause()
+		end 'untold'
+	end 'programAsleepAwaited'
+
+	// workerAsleepAwaited is a C function's of another thread than the one that has the turn: it returns once that one sleeps for the message of a
+	// number.
+	export function workerAsleepAwaited(served Count, number Count)
+		while __Raw.loadAcquire(wordAt(served, offset: servedView), offset: foreignWorkerSleepOffset) != foreignAsleepFor(number) 'awake'
+			__Raw.spinPause()
+		end 'awake'
+		awaitAsleepInSystem(wordAt(wordAt(served, offset: servedHolder), offset: rowThread))
+	end 'workerAsleepAwaited'
+#endif

@@ -51,8 +51,9 @@ with its comment, and the lines of `states.tsv`, `<state><tab><why nothing repor
 spec case, a file of tests (`.maxtest`). Any other test calls `lookUntil`, and its state is a member: the step refuses `no event`
 for a loop of its own. A state is added only when its event was looked for on every host that the test runs on, and a line of
 `states.tsv` goes with the last row that names it. The row of `lookUntil` itself names the union, as does that of
-`sleepersUntil` in `tests/support/runtime/looks.maxon`, which looks for one of its states where a test may make no box, and that
-of `othersParkedUntil` there, whose state `lookUntil` cannot look for: it parks its green thread between looks.
+`sleepersUntil` in `tests/support/runtime/looks.maxon`, which looks for one of its states where a test may make no box, that of
+`awaitAsleepInSystem` there, for a foreign library's worker, which has no scheduler, and that of `othersParkedUntil` there, whose
+state `lookUntil` cannot look for: it parks its green thread between looks.
 
 ## A hidden name
 

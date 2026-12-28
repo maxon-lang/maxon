@@ -70,6 +70,9 @@
 		// A green thread waits in a park, where a test holds the monitor: the runtime tells of a park (watchUntil), but to a wait in a blocking
 		// call, whose processor nobody but the monitor takes, and the green thread may need that one.
 		parkedUnderHeldMonitor(g Count)
+		// A side of a foreign library sleeps in the system for the message that its word names: it says so before it looks for the message a
+		// last time and waits, and nobody is told as the wait begins. The thread is this program's, as foreignThread names it.
+		asleepByItsWord(address Count, word Count, thread Count)
 	end 'UnsignalledState'
 
 	// lookUntil looks until the state has come, for at most withinNanos, and is whether it has. The clock is read before each look, so that
@@ -116,6 +119,15 @@
 		end 'looks'
 		return true
 	end 'sleepersUntil'
+
+	// awaitAsleepInSystem looks until a thread of this process, as foreignThread names it, waits in the system. It is for a function of a test in
+	// C's place, in a foreign library's worker, which has no scheduler and may make no box: it yields its thread between looks. The deadline
+	// of the call that it runs in bounds it, by the worker's end.
+	export function awaitAsleepInSystem(thread Count)
+		while not isAsleepInSystem(thread) 'looks'
+			osyield()
+		end 'looks'
+	end 'awaitAsleepInSystem'
 
 	// othersParkedUntil looks, for at most withinNanos, until every thread that runs green threads but the looking one is parked on the
 	// idle list, and is whether they are. None then sleeps on a timer of its own, and none is in a birth, which starts before the new
@@ -164,6 +176,7 @@
 			handlerHeld(mark) gives testHeld(schedulerOfThread(), bits: mark)
 			threadWaits(thread) gives isWaiting(thread)
 			parkedUnderHeldMonitor(g) gives __Raw.loadAcquire(g, offset: greenStatusOffset) == greenWaiting
+			asleepByItsWord(address, word, thread) gives __Raw.loadAcquire(address, offset: 0) == word and isAsleepInSystem(thread)
 		end 'state'
 	end 'hasCome'
 
@@ -302,6 +315,10 @@
 			return __Raw.loadByte(line, offset: 0) != lineRuns
 		end 'isInCall'
 
+		function isAsleepInSystem(thread Count) returns bool
+			return isInCall(thread)
+		end 'isAsleepInSystem'
+
 		// hasThreadLeft asks by a signal of 0, which is sent to nobody.
 		function hasThreadLeft(id Count) returns bool
 			return failed(__Raw.syscall3(linuxSysTgkill, arg1: __Raw.syscall0(linuxSysGetpid), arg2: id, arg3: 0))
@@ -370,12 +387,15 @@
 		end 'awaitWaitingThread'
 
 		function isWaiting(thread Count) returns bool
-			var used as Count
-			if not recordedCall(thread) then return false
-			var runs as bool
-			if not threadUse(__Raw.loadAcquire(thread, offset: contextThreadOffset), used: used, runs: runs) then panic("the system did not say what a thread does")
-			return not runs
+			return recordedCall(thread) and isAsleepInSystem(__Raw.loadAcquire(thread, offset: contextThreadOffset))
 		end 'isWaiting'
+
+		function isAsleepInSystem(thread Count) returns bool
+			var used as Count
+			var runs as bool
+			if not threadUse(thread, used: used, runs: runs) then panic("the system did not say what a thread does")
+			return not runs
+		end 'isAsleepInSystem'
 	#else
 		function isWaiting(thread Count) returns bool
 			panic("the system tells of the wait of thread {thread} on macOS alone")
@@ -413,6 +433,57 @@
 	#endif
 
 	#if os(Windows)
+		// The records of a process's threads, SYSTEM_THREAD_INFORMATION, which follow its own in the system's list of the processes.
+		let threadInfosOffset = 256 as Count
+
+		let threadInfoBytes = 80 as Count
+
+		let threadInfoIdOffset = 48 as Count
+
+		let threadInfoStateOffset = 68 as Count
+
+		let threadInfoReasonOffset = 72 as Count
+
+		// The state of a thread that waits, and the reason of one that waits in WaitForSingleObject or WaitForMultipleObjects: a thread that is
+		// suspended waits too, for another.
+		let threadStateWaiting = 5 as Count
+
+		let waitReasonUserRequest = 6 as Count
+
+		let processListBytes = 0x400000 as Count
+
+		function isAsleepInSystem(thread Count) returns bool
+			let query = ntdllFunction("NtQuerySystemInformation")
+			var bytes = processListBytes
+			while true 'asks'
+				let list = servedPages(bytes)
+				if list == 0 then panic("no memory for the list of the processes")
+				var needed = 0 as Count
+				let status = dword(__Raw.callHost4(query, arg1: windowsSystemProcessInformation, arg2: list, arg3: bytes, arg4: __Raw.addressOf(needed)))
+				let asleep = ntSuccess(status) and isListedAsleep(list, thread: thread)
+				_ = servedPagesFreed(list, bytes: bytes)
+				if ntSuccess(status) then return asleep
+				if status != windowsStatusInfoLengthMismatch then panic("the processes were not listed: status {status}")
+				bytes = __Raw.wrappingAdd(bytes, right: bytes)
+			end 'asks'
+			panic("the list of the processes left the loop that only an answer leaves")
+		end 'isAsleepInSystem'
+
+		// isListedAsleep is whether a thread of this process waits, by the system's list of the processes.
+		function isListedAsleep(list Count, thread Count) returns bool
+			var process = list
+			while dword(__Raw.loadWord32(process, offset: windowsProcessInfoPidOffset)) != osProcessId() 'processes'
+				let next = dword(__Raw.loadWord32(process, offset: windowsProcessInfoNextOffset))
+				if next == 0 then panic("this process is in no list of the processes")
+				process = __Raw.wrappingAdd(process, right: next)
+			end 'processes'
+			for index in 0 upto dword(__Raw.loadWord32(process, offset: windowsProcessInfoThreadsOffset)) 'threads'
+				let info = __Raw.wrappingAdd(process, right: headedBytes(threadInfosOffset, count: index, each: threadInfoBytes))
+				if __Raw.loadWord(info, offset: threadInfoIdOffset) == thread then return dword(__Raw.loadWord32(info, offset: threadInfoStateOffset)) == threadStateWaiting and dword(__Raw.loadWord32(info, offset: threadInfoReasonOffset)) == waitReasonUserRequest
+			end 'threads'
+			panic("the thread {thread} is in no list of the threads of this process")
+		end 'isListedAsleep'
+
 		function hasNoConsole() returns bool
 			return dword(__Raw.callImport0("GetConsoleCP")) == 0
 		end 'hasNoConsole'

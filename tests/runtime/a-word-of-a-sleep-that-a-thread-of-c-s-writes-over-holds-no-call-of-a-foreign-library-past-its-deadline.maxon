@@ -4,9 +4,15 @@
 // it woken. Over the worker's word: the serving thread writes it while a thread of C's waits for the answer of a callback. A word that asks for no
 // wake has that thread sleep on, so that the call around it ends at its deadline and its worker with it; any other has it woken. No call waits
 // past its deadline, and no function of the program's runs twice.
+//
+// A side says that it sleeps before it looks for its message a last time, and one whose message is there by then does not sleep. So each word is
+// written over only once the system says that the thread waits.
 // with: runtime/foreigners
+// with: runtime/foreignsleepers
 // with: runtime/handcallbacks
+// with: runtime/looks
 // with: runtime/members
+// with: runtime/threads
 // unsupported-targets: wasm32-wasi
 // model-gap: files
 // deadline-ms: 60000
@@ -70,18 +76,12 @@
 		end 'written'
 	end 'wordFor'
 
-	// writtenOver writes over the word of a side once it says that the side sleeps until the message of a number.
-	function writtenOver(view Count, sleeper Count, number Count, written Count)
-		while __Raw.loadAcquire(view, offset: sleeper) != foreignAsleepFor(number) 'awake'
-			__Raw.spinPause()
-		end 'awake'
-		__Raw.storeRelease(view, offset: sleeper, value: wordFor(written, number: number))
-	end 'writtenOver'
-
 	// overwritesTheProgramsWord is the C function that the function of the program calls on a thread of C's.
 	function overwritesTheProgramsWord(call Count) returns Count
 		let served = wordAt(__Raw.foreignWorkersAddress(), offset: 0)
-		writtenOver(wordAt(served, offset: servedView), sleeper: foreignProgramSleepOffset, number: wordAt(served, offset: servedRunning), written: handArgument(call, index: wordArgument))
+		let view = wordAt(served, offset: servedView)
+		programAsleepAwaited(view)
+		__Raw.storeRelease(view, offset: foreignProgramSleepOffset, value: wordFor(handArgument(call, index: wordArgument), number: wordAt(served, offset: servedRunning)))
 		return 5
 	end 'overwritesTheProgramsWord'
 
@@ -97,7 +97,8 @@
 		let view = wordAt(served, offset: servedView)
 		let answer = __Raw.wrappingAdd(wordAt(served, offset: servedLastNumber), right: 1)
 		let thread = handThreadAt(handStub(handSlot(handArgument(call, index: addressArgument))))
-		writtenOver(view, sleeper: foreignWorkerSleepOffset, number: answer, written: handArgument(call, index: wordArgument))
+		workerAsleepAwaited(served, number: answer)
+		__Raw.storeRelease(view, offset: foreignWorkerSleepOffset, value: wordFor(handArgument(call, index: wordArgument), number: answer))
 		__Raw.storeRelease(view, offset: foreignResultOffset, value: writtenMark)
 		return handThreadJoined(thread)
 	end 'overwritesTheWorkersWord'
@@ -111,9 +112,11 @@
 		foreignEnter(worker, request: __Raw.frameBuffer(foreignRequestBytes))
 		done(worker, status: foreignBegin(worker, arguments: argumentCount, places: 0), step: "the begin of a call in a callback")
 		foreignWord(worker, at: foreignArgumentOffset(wordArgument), value: written)
+		programAsleepTold(worker)
 		let began = monotonicNanos()
 		let outcome = outcomeName(worker, status: foreignCall(worker, index: overwritesIndex, givesText: 0))
 		let waited = __Raw.wrappingSub(monotonicNanos(), right: began) / nanosPerMilli
+		schedUnpin()
 		foreignLeave(worker)
 		var when = ""
 		if toItsDeadline then when = ", at its deadline" if waited >= shortMs else ", before its deadline"
