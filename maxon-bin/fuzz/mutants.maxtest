@@ -2,11 +2,27 @@
 
 let mutantsTestSeeds = 100 as Count
 
-// mutantsTestLibrary stands for mutants.txt: as many parts as a program takes and one more, one of them unsound.
+// shareSeeds is how many seeds the share of the unsound ones is taken over, and unsoundLeast and unsoundMost what a share near
+// unsoundPercent of them comes to.
+let shareSeeds = 500 as Count
+
+let unsoundLeast = 70 as Count
+
+let unsoundMost = 130 as Count
+
+// editDrawn is how many seeds one edit of a small program is drawn with.
+let editDrawn = 400 as Count
+
+// testParts is how many parts the library of the tests has: more sound ones than a program takes, and two unsound ones.
+let testUnsoundParts = 2 as Count
+
+let testParts = 7 as Count
+
+// mutantsTestLibrary stands for mutants.txt.
 function mutantsTestLibrary() returns String
 	var text = "let head = 1\n"
-	for i in 0 upto wrapAdd(mutantParts, b: mutantExtraParts) 'parts'
-		text = "{text}{partMarker}{soundMark if i > 0 else "unsound"}\nfunction part{i}(n Count) returns Count\n\tlet a = f(n, m: 2).g()\n\tlet b = \"text\"\n\treturn a\nend 'part{i}'\n"
+	for i in 0 upto testParts 'parts'
+		text = "{text}{partMarker}{"unsound" if i < testUnsoundParts else soundMark}\ntypealias Value{i} = int(0 to 9)\nunion Choice{i}\n\tone{i}\nend 'Choice{i}'\nfunction part{i}(n Count) returns Count\n\tlet a = f(n, m: 2).g()\n\tlet b = \"text\"\n\treturn a\nend 'part{i}'\n"
 	end 'parts'
 	return text
 end 'mutantsTestLibrary'
@@ -24,6 +40,7 @@ test 'a seed of mutants gives the same programs, and every edit is made within t
 			made = "{made}{mutant.changed}, "
 			if mutant.strays then strays = true
 			if mutant.strays and not program.sound then panic("seed {seed} writes a stray token into a program that is refused without it")
+			if not containsText(mutant.changed, needle: ", ") and mutant.text == program.whole then panic("seed {seed} gives its program unchanged: {mutant.changed}")
 		end 'mutants'
 	end 'seeds'
 	if not strays then panic("no seed up to {mutantsTestSeeds} writes a stray token")
@@ -32,26 +49,95 @@ test 'a seed of mutants gives the same programs, and every edit is made within t
 	end 'edits'
 end 'a seed of mutants gives the same programs, and every edit is made within the stated seeds'
 
+test 'a seed now and then takes an unsound part, and every part is taken'
+	let library = mutantsTestLibrary()
+	var unsound = 0 as Count
+	var taken = ""
+	for seed in 1 upto shareSeeds + 1 'seeds'
+		let program = generateMutants(seed, library: library)
+		if not program.sound then unsound = table.successor(unsound)
+		taken = "{taken}{program.whole}"
+	end 'seeds'
+	if unsound < unsoundLeast or unsound > unsoundMost then panic("{unsound} of {shareSeeds} seeds take an unsound part")
+	for i in 0 upto testParts 'parts'
+		if not containsText(taken, needle: "function part{i}(") then panic("no seed up to {shareSeeds} takes part {i}")
+	end 'parts'
+end 'a seed now and then takes an unsound part, and every part is taken'
+
 test 'the tokens of a line make it again'
-	for line in ["\tlet x = \"a b\" + f(1, n: 2)", "end 'a'", "  ", "a.b(c)  ", "\"open"] as StringList 'lines'
+	for line in ["\tlet x = \"a b\" + f(1, n: 2)", "end 'a'", "  ", "a.b(c)  ", "\"open", "print(\"\{one(\"\{two\}\")\} of \{n:x\}\\n\") // 'said'", "\"\\\{ \{a\}", "\"\{open"] as StringList 'lines'
 		let made = tokensOf(line).joined(separator: "")
 		if made != line then panic("the tokens of '{line}' make '{made}'")
 	end 'lines'
 end 'the tokens of a line make it again'
 
-// requireEdit panics where no draw of the edit of the one line of a mutant gives wanted.
-function requireEdit(line String, edit MutantEdit, wanted String)
-	for seed in 1 upto 20 'draws'
-		var lines = ProgramLines.create(0)
+// mutatorOf is a mutator over the lines of the program.
+function mutatorOf(program String, seed Count) returns Mutator
+	var lines = ProgramLines.create(0)
+	for line in program.split("\n") 'lines'
 		lines.push(ProgramLine.read(line))
-		var m = Mutator.new(Rand.new(seed), lines: lines)
-		m.edit(edit)
+	end 'lines'
+	return Mutator.new(Rand.new(seed), lines: lines)
+end 'mutatorOf'
+
+// requireEdit panics where no draw of the edit of the program gives wanted.
+function requireEdit(program String, edit MutantEdit, wanted String)
+	for seed in 1 upto editDrawn 'draws'
+		var m = mutatorOf(program, seed: seed)
+		_ = m.edit(edit)
 		if m.text() == "{wanted}\n" then return
 	end 'draws'
-	panic("no {edit.name} of '{line}' gives '{wanted}'")
+	panic("no {edit.name} of '{program}' gives '{wanted}'")
 end 'requireEdit'
+
+// requireNoEdit panics where a draw of the edit says that it changed the program, or changes it.
+function requireNoEdit(program String, edit MutantEdit)
+	for seed in 1 upto editDrawn 'draws'
+		var m = mutatorOf(program, seed: seed)
+		if m.edit(edit) or m.text() != "{program}\n" or not m.changed.isEmpty() then panic("a {edit.name} of '{program}' counts as one")
+	end 'draws'
+end 'requireNoEdit'
 
 test 'a call is dropped with its name or with its arguments alone'
 	requireEdit("\tlet p = spawn Parker.create()", edit: MutantEdit.dropPostfix, wanted: "\tlet p = spawn Parker")
 	requireEdit("let n = f(g(1), h: 2) + 3", edit: MutantEdit.dropArguments, wanted: "let n = f() + 3")
+	requireEdit("let a = 1\nlet b = f(a)\nlet c = 2", edit: MutantEdit.dropArguments, wanted: "let a = 1\nlet b = f()\nlet c = 2")
 end 'a call is dropped with its name or with its arguments alone'
+
+test 'an edit that changes nothing is not counted as one'
+	requireNoEdit("let a = f()", edit: MutantEdit.dropArguments)
+	requireNoEdit("let a = b", edit: MutantEdit.dropPostfix)
+	requireNoEdit("let a = b", edit: MutantEdit.swapArguments)
+	requireNoEdit("let a = b", edit: MutantEdit.liftClosure)
+	requireNoEdit("let a = b", edit: MutantEdit.wrapIf)
+end 'an edit that changes nothing is not counted as one'
+
+test 'a declared name is written in place of another of its kind wherever that one stands'
+	requireEdit("function one()\n\tsaid()\nend 'one'\nfunction two()\n\tprint(\"\{one()\}\")\nend 'two'", edit: MutantEdit.renameOther, wanted: "function two()\n\tsaid()\nend 'two'\nfunction two()\n\tprint(\"\{two()\}\")\nend 'two'")
+end 'a declared name is written in place of another of its kind wherever that one stands'
+
+test 'what a binding or a return takes is put into a closure'
+	requireEdit("function f(n Count) returns Count\n\treturn n + 1\nend 'f'", edit: MutantEdit.liftClosure, wanted: "function f(n Count) returns Count\n\tlet lifted0 = function() gives n + 1\n\treturn lifted0()\nend 'f'")
+	requireEdit("function f(n Count)\n\tvar a = g(n) as Count\nend 'f'", edit: MutantEdit.liftClosure, wanted: "function f(n Count)\n\tlet lifted0 = function() gives g(n) as Count\n\tvar a = lifted0()\nend 'f'")
+end 'what a binding or a return takes is put into a closure'
+
+test 'statements are put into a branch or a loop over a number that is at hand'
+	requireEdit("function f(n Count)\n\tif n > 0 'a'\n\t\tsaid(n)\n\tend 'a'\n\tsaid(1)\nend 'f'", edit: MutantEdit.wrapIf, wanted: "function f(n Count)\n\tif n > 2 'wrapped0'\n\t\tif n > 0 'a'\n\t\t\tsaid(n)\n\t\tend 'a'\n\t\tsaid(1)\n\tend 'wrapped0'\nend 'f'")
+	requireEdit("function f()\n\tsaid()\nend 'f'", edit: MutantEdit.wrapIf, wanted: "function f()\n\tif true 'wrapped0'\n\t\tsaid()\n\tend 'wrapped0'\nend 'f'")
+	requireEdit("typealias Small = int(0 to 9)\nfunction f()\n\tlet k = 2 as Small\n\tsaid()\nend 'f'", edit: MutantEdit.wrapFor, wanted: "typealias Small = int(0 to 9)\nfunction f()\n\tlet k = 2 as Small\n\tfor _ in 0 upto k 'wrapped0'\n\t\tsaid()\n\tend 'wrapped0'\nend 'f'")
+end 'statements are put into a branch or a loop over a number that is at hand'
+
+test 'two arguments of the calls of a function are exchanged'
+	requireEdit("function f()\n\ta(x, by: g(1))\n\tb(try y.get(0) otherwise 0)\nend 'f'", edit: MutantEdit.swapArguments, wanted: "function f()\n\ta(try y.get(0) otherwise 0, by: g(1))\n\tb(x)\nend 'f'")
+	requireEdit("function f()\n\ta(x, by: y)\nend 'f'", edit: MutantEdit.swapArguments, wanted: "function f()\n\ta(y, by: x)\nend 'f'")
+	requireNoEdit("function f()\n\ta(x)\nend 'f'\nfunction g()\n\ta(y)\nend 'g'", edit: MutantEdit.swapArguments)
+end 'two arguments of the calls of a function are exchanged'
+
+test 'a typealias and a declaration are given another layout'
+	let program = "typealias Held = int(0 to 9)\nunion Chosen\n\tone\nend 'Chosen'"
+	for made in ["String", "(String, Count)", "Chosen", "Option with Chosen", "Array with (String, Count)", "bool"] as StringList 'layouts'
+		requireEdit(program, edit: MutantEdit.retypeAlias, wanted: "typealias Held = {made}\nunion Chosen\n\tone\nend 'Chosen'")
+	end 'layouts'
+	requireEdit("function f(n Count)\nend 'f'", edit: MutantEdit.retypeDeclaration, wanted: "function f(n String)\nend 'f'")
+	requireEdit("var n as Count\nunion Chosen\n\tone\nend 'Chosen'", edit: MutantEdit.retypeDeclaration, wanted: "var n as Option with Chosen\nunion Chosen\n\tone\nend 'Chosen'")
+end 'a typealias and a declaration are given another layout'

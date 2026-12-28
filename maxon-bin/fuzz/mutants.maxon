@@ -1,8 +1,9 @@
 // The mutants generator writes programs that are nearly right, as a program is while somebody writes it: a few parts of mutants.txt with
-// one or two of their lines changed by a token, a name, a call, an indent or a directive. What such a program means is unknown, but the
-// compiler must answer: an error that names the program's fault or none, and never a panic, a hang or a refusal that it says it hid. One
-// mutant is known by construction: where a line that the parser reads whole has a token more at its end, nothing else is wrong with the
-// program, so no error but the syntax error may be reported, whatever the line declared and whoever names it.
+// one or two changes, of a line's tokens, names, calls, indent or directives, of where statements stand, or of the types that the
+// program names. What such a program means is unknown, but the compiler must answer: an error that names the program's fault or none, and
+// never a panic, a hang or a refusal that it says it hid. One mutant is known by construction: where a line that the parser reads whole
+// has a token more at its end, nothing else is wrong with the program, so no error but the syntax error may be reported, whatever the
+// line declared and whoever names it.
 
 let mutantParts = 2 as Count
 
@@ -13,14 +14,28 @@ let mutantsOfSeed = 8 as Count
 
 let mutantExtraEdits = 2 as Count
 
+// redraws is how often an edit is drawn for one that changes the program.
+let redraws = 16 as Count
+
 let mutantRun = 4 as Count
 
 // strayPercent is how often a seed whose parts are sound writes a mutant with a stray token.
 let strayPercent = 30 as Count
 
+// unsoundPercent is how often a seed takes a part that the checker refuses, whose mutants are refused with it.
+let unsoundPercent = 20 as Count
+
+// wrappedMost is how many statements a branch or a loop is put around at most, and boundPast is past the numbers that the branch's
+// condition compares a value of the program with.
+let wrappedMost = 3 as Count
+
+let boundPast = 4 as Count
+
 let partMarker = "// ---- "
 
 let soundMark = "sound"
+
+let commentStartText = "//"
 
 // strayToken ends no line of a program.
 let strayToken = ")"
@@ -28,9 +43,25 @@ let strayToken = ")"
 // unknownName is a name that no part declares.
 let unknownName = "Nowhere"
 
-// MutantEdit is what is changed of a line.
+let mainName = "main"
+
+let discardName = "_"
+
+let countType = "Count"
+
+let boolType = "bool"
+
+// rangeType begins a range of whole numbers, which a typealias names.
+let rangeType = "int"
+
+let stringType = "String"
+
+// tupleType is a tuple of a value that is dropped and a number.
+let tupleType = "(String, Count)"
+
+// MutantEdit is what is changed of a program.
 enum MutantEdit
-	// dropTokens takes a run of tokens out of it, and copyTokens writes a run of another line into it.
+	// dropTokens takes a run of tokens out of a line, and copyTokens writes a run of another line into it.
 	dropTokens
 	copyTokens
 	// dropPostfix takes away what is called or named of a value, as `.create()` of `spawn Parker.create()`.
@@ -39,19 +70,47 @@ enum MutantEdit
 	dropArguments
 	// renameWord writes another word of the program, or a name that nothing declares, in place of one.
 	renameWord
-	// swapLines exchanges it with one of the lines that start most like it, each keeping its indent.
+	// renameOther writes a declared name in place of another of its kind, on every occurrence of the latter.
+	renameOther
+	// liftClosure puts what a binding or a return takes into a closure, which is then called.
+	liftClosure
+	// wrapIf and wrapFor put statements into a branch or a loop.
+	wrapIf
+	wrapFor
+	// swapArguments exchanges two arguments of the calls of one function.
+	swapArguments
+	// retypeAlias gives what a typealias names another layout, and retypeDeclaration what a declaration names.
+	retypeAlias
+	retypeDeclaration
+	// swapLines exchanges a line with one of the lines that start most like it, each keeping its indent.
 	swapLines
 	doubleLine
 	dropLine
-	// reindent moves a run of lines from it a tab in or out.
+	// reindent moves a run of lines a tab in or out.
 	reindent
-	// enclose puts a run of lines from it into a branch of an `#if`, with its layout or without.
+	// enclose puts a run of lines into a branch of an `#if`, with its layout or without.
 	enclose
-	// strayDirective writes one line of an `#if` above it.
+	// strayDirective writes one line of an `#if` above a line.
 	strayDirective
-	// cut ends the program after it.
+	// cut ends the program after a line.
 	cut
 end 'MutantEdit'
+
+enum Wrapping
+	branch
+	loop
+end 'Wrapping'
+
+// RetypeLayout is a way a value is laid out that a type that is drawn can have.
+enum RetypeLayout
+	scalar
+	text
+	tupled
+	choice
+	optional
+	tupledArray
+	declared
+end 'RetypeLayout'
 
 // ProgramLine is a line without its indent, and how deep that is.
 type ProgramLine
@@ -73,6 +132,10 @@ type ProgramLine
 	function written() returns String
 		return "{tabs(depth)}{text}"
 	end 'written'
+
+	function holdsCode() returns bool
+		return not text.isEmpty() and not text.startsWith(commentStartText)
+	end 'holdsCode'
 end 'ProgramLine'
 
 typealias ProgramLines = Array with ProgramLine
@@ -83,14 +146,24 @@ let quoteByte = 34 as Byte
 
 let spaceByte = 32 as Byte
 
+let slashByte = 47 as Byte
+
+let backslashByte = 92 as Byte
+
+let openBraceByte = 123 as Byte
+
+let closeBraceByte = 125 as Byte
+
 function isWordByte(byte Byte) returns bool
 	return byte == 95 or (byte >= 48 and byte <= 57) or (byte >= 65 and byte <= 90) or (byte >= 97 and byte <= 122)
 end 'isWordByte'
 
-// tokensOf are the pieces of a line, which make it again one after the other: words, strings and single other characters, each with the
-// spaces before it.
+// tokensOf are the pieces of a line, which make it again one after the other: words, a comment, the text of a string up to and from each
+// interpolation in it, and single other characters, each with the spaces before it.
 function tokensOf(text String) returns StringList
 	var tokens = StringList.create(0)
+	// The braces that are open in each interpolation that is being read, the innermost last.
+	var braces = project.CountList.create(0)
 	var at = 0 as Count
 	let n = text.byteLength()
 	while at < n 'tokens'
@@ -98,28 +171,90 @@ function tokensOf(text String) returns StringList
 		while at < n and text.byteAt(at) == spaceByte 'spaces'
 			at = table.successor(at)
 		end 'spaces'
-		if at < n and text.byteAt(at) == quoteByte 'string'
-			at = table.successor(at)
-			while at < n and text.byteAt(at) != quoteByte 'quoted'
-				at = table.successor(at)
-			end 'quoted'
-			if at < n then at = table.successor(at)
-		end 'string' else 'other'
-			let first = at
-			while at < n and isWordByte(text.byteAt(at)) 'word'
-				at = table.successor(at)
-			end 'word'
-			if at == first and at < n then at = table.successor(at)
-		end 'other'
+		if at < n then at = tokenEnd(text, from: at, braces: braces)
 		tokens.push(text.sliceBytes(start, endPos: at).clone())
 	end 'tokens'
 	return tokens
 end 'tokensOf'
 
+// tokenEnd is past the token that starts at from.
+function tokenEnd(text String, from Count, mutates braces project.CountList) returns Count
+	let n = text.byteLength()
+	let byte = text.byteAt(from)
+	if byte == slashByte and table.successor(from) < n and text.byteAt(table.successor(from)) == slashByte then return n
+	if byte == quoteByte then return stringEnd(text, from: table.successor(from), braces: braces)
+	if not braces.isEmpty() 'interpolated'
+		let innermost = table.predecessor(braces.count())
+		let open = try braces.get(innermost) otherwise panic("fuzz: an interpolation of no braces")
+		if byte == closeBraceByte and open == 0 'closed'
+			_ = braces.pop()
+			return stringEnd(text, from: table.successor(from), braces: braces)
+		end 'closed'
+		if byte == openBraceByte then try braces.set(innermost, value: table.successor(open)) otherwise panic("fuzz: past the interpolations")
+		if byte == closeBraceByte then try braces.set(innermost, value: table.predecessor(open)) otherwise panic("fuzz: past the interpolations")
+	end 'interpolated'
+	var at = from
+	while at < n and isWordByte(text.byteAt(at)) 'word'
+		at = table.successor(at)
+	end 'word'
+	return table.successor(from) if at == from else at
+end 'tokenEnd'
+
+// stringEnd is past the text of a string from from: past its closing quote, or past the brace that opens an interpolation.
+function stringEnd(text String, from Count, mutates braces project.CountList) returns Count
+	var at = from
+	let n = text.byteLength()
+	while at < n 'quoted'
+		let byte = text.byteAt(at)
+		at = table.successor(at)
+		if byte == quoteByte then return at
+		if byte == openBraceByte 'interpolation'
+			braces.push(0)
+			return at
+		end 'interpolation'
+		if byte == backslashByte and at < n then at = table.successor(at)
+	end 'quoted'
+	return at
+end 'stringEnd'
+
+// spacesBefore is how many bytes of spaces the token starts with.
+function spacesBefore(token String) returns Count
+	var at = 0 as Count
+	while at < token.byteLength() and token.byteAt(at) == spaceByte 'spaces'
+		at = table.successor(at)
+	end 'spaces'
+	return at
+end 'spacesBefore'
+
+// wordOf is the token without the spaces before it. `String.trim` builds its set of characters at each call, which a mutant's many
+// looks at its tokens cannot pay.
+function wordOf(token String) returns String
+	return token.sliceBytes(spacesBefore(token), endPos: token.byteLength()).clone()
+end 'wordOf'
+
 function isName(token String) returns bool
-	let word = token.trim()
-	return not word.isEmpty() and isWordByte(word.byteAt(0))
+	let at = spacesBefore(token)
+	return at < token.byteLength() and isWordByte(token.byteAt(at))
 end 'isName'
+
+// isTypeName says whether the word names a type where a name is followed by one.
+function isTypeName(word String) returns bool
+	if word == rangeType or word == boolType then return true
+	return not word.isEmpty() and word.byteAt(0) >= 65 and word.byteAt(0) <= 90
+end 'isTypeName'
+
+// wordAt is the token at at without the spaces before it, and the empty text past the last.
+function wordAt(tokens StringList, at Count) returns String
+	let token = try tokens.get(at) otherwise return ""
+	return wordOf(token)
+end 'wordAt'
+
+// respell writes word in place of the token at at, after the spaces that stand before it.
+function respell(mutates tokens StringList, at Count, word String)
+	let old = try tokens.get(at) otherwise panic("fuzz: past the tokens of a line")
+	let spelled = "{old.sliceBytes(0, endPos: spacesBefore(old))}{word}"
+	try tokens.set(at, value: spelled) otherwise panic("fuzz: past the tokens of a line")
+end 'respell'
 
 typealias TokenTest = function(String) returns bool
 
@@ -132,6 +267,20 @@ function placesOf(tokens StringList, wanted TokenTest) returns project.CountList
 	return places
 end 'placesOf'
 
+// placesOfWord are the places of the tokens that are the word.
+function placesOfWord(tokens StringList, word String) returns project.CountList
+	return placesOf(tokens, wanted: function(token String) gives wordOf(token) == word)
+end 'placesOfWord'
+
+// joinedRun is the text of the tokens from first up to past.
+function joinedRun(tokens StringList, first Count, past Count) returns String
+	var run = StringList.create(0)
+	for i in first upto past 'run'
+		run.push((try tokens.get(i) otherwise break 'run').clone())
+	end 'run'
+	return run.joined(separator: "")
+end 'joinedRun'
+
 // withoutRun are the tokens before first and those from past on.
 function withoutRun(tokens StringList, first Count, past Count) returns StringList
 	var kept = StringList.create(0)
@@ -140,6 +289,166 @@ function withoutRun(tokens StringList, first Count, past Count) returns StringLi
 	end 'tokens'
 	return kept
 end 'withoutRun'
+
+// splicedRun are the tokens with those from first up to past replaced by word.
+function splicedRun(tokens StringList, first Count, past Count, word String) returns StringList
+	var spliced = withoutRun(tokens, first: table.successor(first), past: past)
+	respell(spliced, at: first, word: word)
+	return spliced
+end 'splicedRun'
+
+// headAt is the place of the first token of a line past what says who sees it and whose it is.
+function headAt(tokens StringList) returns Count
+	var at = 0 as Count
+	while wordAt(tokens, at: at) == kwExport or wordAt(tokens, at: at) == kwStatic 'modifiers'
+		at = table.successor(at)
+	end 'modifiers'
+	return at
+end 'headAt'
+
+function declaresFunction(tokens StringList) returns bool
+	return wordAt(tokens, at: headAt(tokens)) == kwFunction
+end 'declaresFunction'
+
+// declaresShape says whether the line is the head of a declaration, whose parentheses hold no arguments of a call.
+function declaresShape(tokens StringList) returns bool
+	return [kwFunction, kwTypealias, kwUnion, kwEnum, kwType].contains(wordAt(tokens, at: headAt(tokens)))
+end 'declaresShape'
+
+// startsParameter says whether the word stands before the name of a parameter.
+function startsParameter(word String) returns bool
+	return ["(", ",", kwConsumes, kwMutates, kwLazy, kwSets].contains(word)
+end 'startsParameter'
+
+// continuesStatement says whether a line that starts with the word ends or goes on a statement that began above it.
+function continuesStatement(head String) returns bool
+	return head == kwEnd or head == kwElse
+end 'continuesStatement'
+
+// opensBody says whether the lines a tab deeper under the line are statements.
+function opensBody(tokens StringList) returns bool
+	if tokens.isEmpty() then return false
+	// The lines under a `match` are its arms.
+	if not placesOfWord(tokens, word: kwMatch).isEmpty() then return false
+	if declaresFunction(tokens) then return true
+	let head = wordAt(tokens, at: 0)
+	if head == kwEnd then return not placesOf(tokens, wanted: function(token String) gives [kwElse, kwOtherwise, kwReturns].contains(wordOf(token))).isEmpty()
+	return head != "#" and wordAt(tokens, at: table.predecessor(tokens.count())) == "'"
+end 'opensBody'
+
+// valueStart is where the value of a binding or a return that one line holds starts.
+function valueStart(tokens StringList) returns Option with Count
+	if wordAt(tokens, at: table.predecessor(tokens.count())) == "'" then return Option.none
+	let head = wordAt(tokens, at: 0)
+	var at = 1 as Count
+	if head != kwReturn 'binding'
+		if head != kwLet and head != kwVar or not isName(wordAt(tokens, at: 1)) then return Option.none
+		let equals = try placesOfWord(tokens, word: "=").get(0) otherwise return Option.none
+		at = table.successor(equals)
+	end 'binding'
+	if at >= tokens.count() then return Option.none
+	return Option.some(at)
+end 'valueStart'
+
+// addName adds the word to the declared names of a kind, where it is a name that a program chose.
+function addName(mutates names StringList, name String)
+	if isName(name) and name != discardName and name != kwSelf and name != mainName and not names.contains(name) then names.push(name.clone())
+end 'addName'
+
+// dropPlaces are the tokens of a line from which a drop takes something: with chain a member or a call, without it a parenthesis
+// that holds something.
+function dropPlaces(tokens StringList, chain bool) returns project.CountList
+	var places = project.CountList.create(0)
+	for i in 0 upto tokens.count() 'tokens'
+		let word = wordAt(tokens, at: i)
+		if chain and (word == "." or word == "(") 'link'
+			places.push(i)
+		end 'link' else if not chain and word == "(" and pastGroup(tokens, at: i) > wrapAdd(i, b: 2) 'group'
+			places.push(i)
+		end 'group'
+	end 'tokens'
+	return places
+end 'dropPlaces'
+
+// StatementSpan is the lines of a statement.
+type StatementSpan
+	var first as Count
+	var past as Count
+
+	static function make(first Count, past Count) returns StatementSpan
+		return StatementSpan{first: first, past: past}
+	end 'make'
+end 'StatementSpan'
+
+typealias StatementSpans = Array with StatementSpan
+
+typealias Bodies = Array with StatementSpans
+
+// ArgumentSpan is an argument of a call that one line holds, without its label: the line of the function that makes the call, its own
+// line, its tokens and its text.
+type ArgumentSpan
+	var owner as Count
+	var line as Count
+	var first as Count
+	var past as Count
+	var text as String
+
+	static function make(owner Count, line Count, first Count, past Count, consumes text String) returns ArgumentSpan
+		return ArgumentSpan{owner: owner, line: line, first: first, past: past, text: text}
+	end 'make'
+
+	function overlaps(other ArgumentSpan) returns bool
+		return line == other.line and first < other.past and other.first < past
+	end 'overlaps'
+end 'ArgumentSpan'
+
+typealias ArgumentSpans = Array with ArgumentSpan
+
+// pushArgument adds the argument of the line's tokens from first up to past, where one stands there.
+function pushArgument(mutates found ArgumentSpans, tokens StringList, owner Count, line Count, first Count, past Count)
+	var from = first
+	if isName(wordAt(tokens, at: from)) and wordAt(tokens, at: table.successor(from)) == ":" then from = wrapAdd(from, b: 2)
+	if from < past then found.push(ArgumentSpan.make(owner, line: line, first: from, past: past, text: wordOf(joinedRun(tokens, first: from, past: past))))
+end 'pushArgument'
+
+// pushArguments adds the arguments of every pair of parentheses of the line.
+function pushArguments(mutates found ArgumentSpans, tokens StringList, owner Count, line Count)
+	for open in placesOfWord(tokens, word: "(") 'groups'
+		let past = pastGroup(tokens, at: open)
+		let close = table.predecessor(past)
+		if wordAt(tokens, at: close) != ")" then continue 'groups'
+		var depth = 0 as Count
+		var from = table.successor(open)
+		for i in from upto close 'group'
+			let word = wordAt(tokens, at: i)
+			if word == "(" or word == "[" or word == openBrace then depth = table.successor(depth)
+			if (word == ")" or word == "]" or word == closeBrace) and depth > 0 then depth = depth - 1
+			if word != "," or depth > 0 then continue 'group'
+			pushArgument(found, tokens: tokens, owner: owner, line: line, first: from, past: i)
+			from = table.successor(i)
+		end 'group'
+		pushArgument(found, tokens: tokens, owner: owner, line: line, first: from, past: close)
+	end 'groups'
+end 'pushArguments'
+
+// DeclaredType is a type that the program declares, and whether it takes a type argument.
+type DeclaredType
+	var name as String
+	var generic as bool
+
+	static function make(consumes name String, generic bool) returns DeclaredType
+		return DeclaredType{name: name, generic: generic}
+	end 'make'
+
+	// written is the type as a declaration names it.
+	function written() returns String
+		return "{name} {kwWith} {countType}" if generic else name.clone()
+	end 'written'
+end 'DeclaredType'
+
+typealias DeclaredTypes = Array with DeclaredType
+
+typealias NameGroups = Array with StringList
 
 // Mutant is one mutant of a seed: its text, what was changed, and whether only a syntax error may be reported of it.
 export type Mutant
@@ -178,11 +487,15 @@ type Mutator
 		return try lines.get(at) otherwise panic("fuzz: past the lines of a mutant")
 	end 'lineAt'
 
-	// filled is a line that is not blank.
+	function tokensAt(at Count) returns StringList
+		return tokensOf(self.lineAt(at).text)
+	end 'tokensAt'
+
+	// filled is a line that holds code.
 	function filled(mutates self) returns Count
 		while true 'draws'
 			let at = rng.pick(lines.count())
-			if not self.lineAt(at).text.isEmpty() then return at
+			if self.lineAt(at).holdsCode() then return at
 		end 'draws'
 		panic("fuzz: a mutant of blank lines")
 	end 'filled'
@@ -205,15 +518,39 @@ type Mutator
 		lines.insert(at, value: ProgramLine.make(depth, text: text))
 	end 'insert'
 
-	function edit(mutates self, kind MutantEdit)
+	// indent moves the lines from first up to past a tab in.
+	function indent(mutates self, first Count, past Count)
+		for i in first upto past 'lines'
+			if self.lineAt(i).text.isEmpty() then continue 'lines'
+			self.put(i, depth: table.successor(self.lineAt(i).depth), text: self.lineAt(i).text.clone())
+		end 'lines'
+	end 'indent'
+
+	// edit makes one edit of the kind, and says whether the program is another for it.
+	function edit(mutates self, kind MutantEdit) returns bool
+		let before = self.text()
+		let made = self.made(kind)
+		if not made.isSome() or self.text() == before then return false
+		changed.push("{kind.name} at line {table.successor(made.unwrap())}")
+		return true
+	end 'edit'
+
+	// made makes one edit of the kind and says at which line, or none where the program holds nothing that the edit works on.
+	function made(mutates self, kind MutantEdit) returns Option with Count
 		let at = self.filled()
-		changed.push("{kind.name} at line {table.successor(at)}")
 		match kind 'kind'
 			dropTokens then self.dropTokens(at)
 			copyTokens then self.copyTokens(at)
-			dropPostfix then self.dropFrom(at, chain: true)
-			dropArguments then self.dropFrom(at, chain: false)
+			dropPostfix then return self.dropFrom(true)
+			dropArguments then return self.dropFrom(false)
 			renameWord then self.renameWord(at)
+			renameOther then return self.renameOther()
+			liftClosure then return self.liftClosure()
+			wrapIf then return self.wrap(Wrapping.branch)
+			wrapFor then return self.wrap(Wrapping.loop)
+			swapArguments then return self.swapArguments()
+			retypeAlias then return self.retypeAlias()
+			retypeDeclaration then return self.retypeDeclaration()
 			swapLines then self.swapLines(at)
 			doubleLine then self.insert(at, depth: self.lineAt(at).depth, text: self.lineAt(at).text.clone())
 			dropLine then _ = try lines.remove(at) otherwise panic("fuzz: past the lines of a mutant")
@@ -222,7 +559,8 @@ type Mutator
 			strayDirective then self.insert(at, depth: self.lineAt(at).depth, text: self.directive())
 			cut then lines.truncate(table.successor(at))
 		end 'kind'
-	end 'edit'
+		return Option.some(at)
+	end 'made'
 
 	// runOf draws a run of count tokens: where it starts, and where the tokens after it do.
 	function runOf(mutates self, count Count) returns (Count, Count)
@@ -231,15 +569,15 @@ type Mutator
 	end 'runOf'
 
 	function dropTokens(mutates self, at Count)
-		let tokens = tokensOf(self.lineAt(at).text)
+		let tokens = self.tokensAt(at)
 		let (first, past) = self.runOf(tokens.count())
 		self.rewrite(at, tokens: withoutRun(tokens, first: first, past: past))
 	end 'dropTokens'
 
 	function copyTokens(mutates self, at Count)
-		let source = tokensOf(self.lineAt(self.filled()).text)
+		let source = self.tokensAt(self.filled())
 		let (first, past) = self.runOf(source.count())
-		var tokens = tokensOf(self.lineAt(at).text)
+		var tokens = self.tokensAt(at)
 		var place = rng.pick(tokens.count())
 		for i in first upto past 'copied'
 			if i >= source.count() then break 'copied'
@@ -249,50 +587,383 @@ type Mutator
 		self.rewrite(at, tokens: tokens)
 	end 'copyTokens'
 
-	// dropFrom takes out what stands between a pair of parentheses of the line or, with chain, a member or a call with every one after it.
-	// A line without one stays, and the seed's other mutants change others.
-	function dropFrom(mutates self, at Count, chain bool)
-		let tokens = tokensOf(self.lineAt(at).text)
-		let starts = placesOf(tokens, wanted: function(token String) gives token == "(" or (chain and token == "."))
-		if starts.isEmpty() then return
-		let first = chosen(rng, from: starts)
+	// dropFrom takes out what stands between a pair of parentheses of a line or, with chain, a member or a call with every one after it.
+	function dropFrom(mutates self, chain bool) returns Option with Count
+		var holding = project.CountList.create(0)
+		for i in 0 upto lines.count() 'lines'
+			if not dropPlaces(self.tokensAt(i), chain: chain).isEmpty() then holding.push(i)
+		end 'lines'
+		if holding.isEmpty() then return Option.none
+		let at = chosen(rng, from: holding)
+		let tokens = self.tokensAt(at)
+		let first = chosen(rng, from: dropPlaces(tokens, chain: chain))
 		if not chain 'group'
 			self.rewrite(at, tokens: withoutRun(tokens, first: table.successor(first), past: table.predecessor(pastGroup(tokens, at: first))))
-			return
+			return Option.some(at)
 		end 'group'
 		var past = first
-		while past < tokens.count() and (tokens.get(past) == "." or tokens.get(past) == "(") 'links'
-			past = wrapAdd(past, b: 2) if tokens.get(past) == "." else pastGroup(tokens, at: past)
+		while wordAt(tokens, at: past) == "." or wordAt(tokens, at: past) == "(" 'links'
+			past = wrapAdd(past, b: 2) if wordAt(tokens, at: past) == "." else pastGroup(tokens, at: past)
 		end 'links'
 		self.rewrite(at, tokens: withoutRun(tokens, first: first, past: past))
+		return Option.some(at)
 	end 'dropFrom'
 
 	function renameWord(mutates self, at Count)
-		var tokens = tokensOf(self.lineAt(at).text)
+		var tokens = self.tokensAt(at)
 		let names = placesOf(tokens, wanted: function(token String) gives isName(token))
 		if names.isEmpty() then return
 		let place = chosen(rng, from: names)
 		let word = self.word()
-		let old = try tokens.get(place) otherwise panic("fuzz: past the tokens of a line")
-		let spaced = " {word}" if old.startsWith(" ") else word
-		try tokens.set(place, value: spaced.clone()) otherwise panic("fuzz: past the tokens of a line")
+		respell(tokens, at: place, word: word)
 		self.rewrite(at, tokens: tokens)
 	end 'renameWord'
 
 	// word is a word of the program, or a name that nothing declares.
 	function word(mutates self) returns String
 		if rng.chance(30) then return unknownName.clone()
-		let words = tokensOf(self.lineAt(self.filled()).text).filter(function(token String) gives isName(token))
+		let words = self.tokensAt(self.filled()).filter(function(token String) gives isName(token))
 		if words.isEmpty() then return unknownName.clone()
-		return chosen(rng, from: words).trim().clone()
+		return wordOf(chosen(rng, from: words))
 	end 'word'
 
+	// declaredNames are the names that the program declares: of its functions, of its values and of its types.
+	function declaredNames() returns NameGroups
+		var functions = StringList.create(0)
+		var values = StringList.create(0)
+		var types = StringList.create(0)
+		let introducers = [kwType, kwEnum, kwUnion, kwInterface, kwService, kwTypealias] as StringList
+		for at in 0 upto lines.count() 'lines'
+			let tokens = self.tokensAt(at)
+			let head = headAt(tokens)
+			if introducers.contains(wordAt(tokens, at: head)) then addName(types, name: wordAt(tokens, at: table.successor(head)))
+			for i in 0 upto tokens.count() 'tokens'
+				let word = wordAt(tokens, at: i)
+				let next = table.successor(i)
+				if word == kwFunction then addName(functions, name: wordAt(tokens, at: next))
+				if word == kwLet or word == kwVar or word == kwFor 'bound'
+					var name = next
+					if wordAt(tokens, at: name) != "(" 'one'
+						addName(values, name: wordAt(tokens, at: name))
+						continue 'tokens'
+					end 'one'
+					while name < tokens.count() and wordAt(tokens, at: name) != ")" 'tupled'
+						addName(values, name: wordAt(tokens, at: name))
+						name = table.successor(name)
+					end 'tupled'
+				end 'bound'
+				if startsParameter(word) and isTypeName(wordAt(tokens, at: wrapAdd(i, b: 2))) then addName(values, name: wordAt(tokens, at: next))
+			end 'tokens'
+		end 'lines'
+		return [functions, values, types]
+	end 'declaredNames'
+
+	function renameOther(mutates self) returns Option with Count
+		var groups = NameGroups.create(0)
+		for group in self.declaredNames() 'kinds'
+			if group.count() > 1 then groups.push(group.clone())
+		end 'kinds'
+		if groups.isEmpty() then return Option.none
+		let group = try groups.get(rng.pick(groups.count())) otherwise panic("fuzz: a draw past its choices")
+		let renamed = rng.pick(group.count())
+		var other = rng.pick(table.predecessor(group.count()))
+		if other >= renamed then other = table.successor(other)
+		let name = (try group.get(renamed) otherwise panic("fuzz: past the names of a kind")).clone()
+		let replacement = (try group.get(other) otherwise panic("fuzz: past the names of a kind")).clone()
+		var first = Option.none as Option with Count
+		for at in 0 upto lines.count() 'lines'
+			var tokens = self.tokensAt(at)
+			let places = placesOfWord(tokens, word: name)
+			if places.isEmpty() then continue 'lines'
+			for place in places 'occurrences'
+				respell(tokens, at: place, word: replacement)
+			end 'occurrences'
+			self.rewrite(at, tokens: tokens)
+			if not first.isSome() then first = Option.some(at)
+		end 'lines'
+		return first
+	end 'renameOther'
+
+	// statementsUnder are the statements that stand a tab under the line at header.
+	function statementsUnder(header Count) returns StatementSpans
+		var found = StatementSpans.create(0)
+		let depth = table.successor(self.lineAt(header).depth)
+		var at = table.successor(header)
+		while at < lines.count() and (self.lineAt(at).text.isEmpty() or self.lineAt(at).depth >= depth) 'under'
+			if not self.startsStatement(at, depth: depth) 'other'
+				at = table.successor(at)
+				continue 'under'
+			end 'other'
+			var past = table.successor(at)
+			while past < lines.count() and self.goesOn(past, depth: depth) 'whole'
+				past = table.successor(past)
+			end 'whole'
+			found.push(StatementSpan.make(at, past: past))
+			at = past
+		end 'under'
+		return found
+	end 'statementsUnder'
+
+	function startsStatement(at Count, depth Count) returns bool
+		if self.lineAt(at).depth != depth or not self.lineAt(at).holdsCode() then return false
+		let head = wordAt(self.tokensAt(at), at: 0)
+		return head != "#" and head != kwRequires and not continuesStatement(head)
+	end 'startsStatement'
+
+	// goesOn says whether the line at at belongs to the statement above it that starts at depth.
+	function goesOn(at Count, depth Count) returns bool
+		if self.lineAt(at).text.isEmpty() or self.lineAt(at).depth < depth then return false
+		return self.lineAt(at).depth > depth or continuesStatement(wordAt(self.tokensAt(at), at: 0))
+	end 'goesOn'
+
+	// bodies are the statements of each block of the program that holds some.
+	function bodies() returns Bodies
+		var found = Bodies.create(0)
+		for at in 0 upto lines.count() 'lines'
+			if not opensBody(self.tokensAt(at)) then continue 'lines'
+			let statements = self.statementsUnder(at)
+			if not statements.isEmpty() then found.push(statements)
+		end 'lines'
+		return found
+	end 'bodies'
+
+	// aliasLines are the lines that declare a typealias: its word, its name and `=` lead them.
+	function aliasLines() returns project.CountList
+		var aliases = project.CountList.create(0)
+		for at in 0 upto lines.count() 'lines'
+			let tokens = self.tokensAt(at)
+			let head = headAt(tokens)
+			if wordAt(tokens, at: head) == kwTypealias and wordAt(tokens, at: wrapAdd(head, b: 2)) == "=" then aliases.push(at)
+		end 'lines'
+		return aliases
+	end 'aliasLines'
+
+	// numbersAt are the names that hold a number where the statement at at stands: parameters of its function, and what the lines of the
+	// function above it bind to one.
+	function numbersAt(at Count) returns StringList
+		var numberTypes = [countType] as StringList
+		for alias in self.aliasLines() 'aliases'
+			let tokens = self.tokensAt(alias)
+			let head = headAt(tokens)
+			if wordAt(tokens, at: wrapAdd(head, b: 3)) == rangeType then numberTypes.push(wordAt(tokens, at: table.successor(head)))
+		end 'aliases'
+		var from = at
+		while from > 0 and not declaresFunction(self.tokensAt(from)) 'header'
+			from = from - 1
+		end 'header'
+		var names = StringList.create(0)
+		for i in from upto at 'lines'
+			if self.lineAt(i).depth > self.lineAt(at).depth then continue 'lines'
+			let tokens = self.tokensAt(i)
+			let head = wordAt(tokens, at: 0)
+			if head == kwFor and isNumber(wordAt(tokens, at: 3)) then addName(names, name: wordAt(tokens, at: 1))
+			for k in 2 upto tokens.count() 'tokens'
+				if not numberTypes.contains(wordAt(tokens, at: k)) then continue 'tokens'
+				let before = wordAt(tokens, at: table.predecessor(k))
+				if startsParameter(wordAt(tokens, at: k - 2)) then addName(names, name: before)
+				if before == kwAs and (head == kwLet or head == kwVar) then addName(names, name: wordAt(tokens, at: 1))
+			end 'tokens'
+		end 'lines'
+		return names
+	end 'numbersAt'
+
+	// wrappingHead is the head of a block around the statements from at. It reads a number of the program where one is at hand, which
+	// the optimizer cannot take for a constant.
+	function wrappingHead(mutates self, wrapping Wrapping, at Count) returns String
+		let numbers = self.numbersAt(at)
+		var number = Option.none as Option with String
+		if not numbers.isEmpty() then number = Option.some(chosen(rng, from: numbers))
+		return match wrapping 'wrapping'
+			branch gives "{kwIf} {number.unwrap()} > {rng.pick(boundPast)}" if number.isSome() else "{kwIf} {kwTrue}"
+			loop gives "{kwFor} {discardName} {kwIn} 0 {kwUpto} {number.unwrap()}" if number.isSome() else "{kwFor} {discardName} {kwIn} 0 {kwUpto} 1"
+		end 'wrapping'
+	end 'wrappingHead'
+
+	// wrap puts statements that follow one another in a block into a block of their own.
+	function wrap(mutates self, wrapping Wrapping) returns Option with Count
+		let bodies = self.bodies()
+		if bodies.isEmpty() then return Option.none
+		let body = try bodies.get(rng.pick(bodies.count())) otherwise panic("fuzz: a draw past its choices")
+		let from = rng.pick(body.count())
+		let wanted = rng.atLeast(1, extra: wrappedMost)
+		let start = try body.get(from) otherwise panic("fuzz: past the statements of a block")
+		let first = start.first
+		var past = start.past
+		for k in table.successor(from) upto wrapAdd(from, b: wanted) 'statements'
+			let next = try body.get(k) otherwise break 'statements'
+			if next.first != past then break 'statements'
+			past = next.past
+		end 'statements'
+		let depth = self.lineAt(first).depth
+		let label = "wrapped{changed.count()}"
+		let head = self.wrappingHead(wrapping, at: first)
+		self.indent(first, past: past)
+		self.insert(past, depth: depth, text: "{kwEnd} '{label}'")
+		self.insert(first, depth: depth, text: "{head} '{label}'")
+		return Option.some(first)
+	end 'wrap'
+
+	function liftClosure(mutates self) returns Option with Count
+		var liftable = project.CountList.create(0)
+		for body in self.bodies() 'blocks'
+			for statement in body 'statements'
+				if statement.past == table.successor(statement.first) and valueStart(self.tokensAt(statement.first)).isSome() then liftable.push(statement.first)
+			end 'statements'
+		end 'blocks'
+		if liftable.isEmpty() then return Option.none
+		let at = chosen(rng, from: liftable)
+		let tokens = self.tokensAt(at)
+		let value = valueStart(tokens).unwrap()
+		let name = "lifted{changed.count()}"
+		let depth = self.lineAt(at).depth
+		self.put(at, depth: depth, text: "{joinedRun(tokens, first: 0, past: value)} {name}()")
+		self.insert(at, depth: depth, text: "{kwLet} {name} = {kwFunction}() {kwGives} {wordOf(joinedRun(tokens, first: value, past: tokens.count()))}")
+		return Option.some(at)
+	end 'liftClosure'
+
+	// swapArguments exchanges two arguments that differ, neither within the other, of the calls that one function makes. The function is
+	// drawn before the two, so that the pairs of one with many arguments do not crowd out those of the rest.
+	function swapArguments(mutates self) returns Option with Count
+		var spans = ArgumentSpans.create(0)
+		var owner = 0 as Count
+		var inFunction = false
+		for at in 0 upto lines.count() 'lines'
+			let tokens = self.tokensAt(at)
+			if declaresFunction(tokens) 'head'
+				owner = at
+				inFunction = true
+			end 'head'
+			if not inFunction or declaresShape(tokens) then continue 'lines'
+			pushArguments(spans, tokens: tokens, owner: owner, line: at)
+		end 'lines'
+		var ones = project.CountList.create(0)
+		var others = project.CountList.create(0)
+		// Where the pairs of each function that has some start.
+		var starts = project.CountList.create(0)
+		var paired = 0 as Count
+		for i in 0 upto spans.count() 'ones'
+			let one = spans.get(i)
+			for j in table.successor(i) upto spans.count() 'others'
+				let other = spans.get(j)
+				if one.owner != other.owner then break 'others'
+				if one.overlaps(other) or one.text == other.text then continue 'others'
+				if starts.isEmpty() or one.owner != paired then starts.push(ones.count())
+				paired = one.owner
+				ones.push(i)
+				others.push(j)
+			end 'others'
+		end 'ones'
+		if starts.isEmpty() then return Option.none
+		let drawn = rng.pick(starts.count())
+		let start = try starts.get(drawn) otherwise panic("fuzz: past the functions of a mutant")
+		let past = try starts.get(table.successor(drawn)) otherwise ones.count()
+		let pair = wrapAdd(start, b: rng.pick(try past - start otherwise panic("fuzz: the pairs of a function that end before they start")))
+		let early = try spans.get(try ones.get(pair) otherwise panic("fuzz: past the pairs")) otherwise panic("fuzz: past the arguments")
+		let late = try spans.get(try others.get(pair) otherwise panic("fuzz: past the pairs")) otherwise panic("fuzz: past the arguments")
+		// The later one is written first, so that the places of the earlier one stand where both are of one line.
+		self.rewrite(late.line, tokens: splicedRun(self.tokensAt(late.line), first: late.first, past: late.past, word: early.text))
+		self.rewrite(early.line, tokens: splicedRun(self.tokensAt(early.line), first: early.first, past: early.past, word: late.text))
+		return Option.some(early.line)
+	end 'swapArguments'
+
+	// declaredTypes are the types that the lines declare with one of the introducers.
+	function declaredTypes(introducers StringList) returns DeclaredTypes
+		var found = DeclaredTypes.create(0)
+		for at in 0 upto lines.count() 'lines'
+			let tokens = self.tokensAt(at)
+			let head = headAt(tokens)
+			if not introducers.contains(wordAt(tokens, at: head)) then continue 'lines'
+			let name = wordAt(tokens, at: table.successor(head))
+			if isName(name) then found.push(DeclaredType.make(name, generic: wordAt(tokens, at: wrapAdd(head, b: 2)) == kwUses))
+		end 'lines'
+		return found
+	end 'declaredTypes'
+
+	function chosenType(mutates self, types DeclaredTypes) returns Option with String
+		if types.isEmpty() then return Option.none
+		return Option.some((try types.get(rng.pick(types.count())) otherwise panic("fuzz: a draw past its choices")).written())
+	end 'chosenType'
+
+	// drawnType is a type of a layout that is drawn, with scalars the types of one word that can be written where it goes. None where
+	// the program declares no type of that layout.
+	function drawnType(mutates self, scalars StringList) returns Option with String
+		let choices = self.declaredTypes([kwEnum, kwUnion])
+		var plain = DeclaredTypes.create(0)
+		for one in choices 'choices'
+			if not one.generic then plain.push(DeclaredType.make(one.name.clone(), generic: false))
+		end 'choices'
+		return match chosen(rng, from: RetypeLayout.allCases) 'layout'
+			scalar gives Option.some(chosen(rng, from: scalars))
+			text gives Option.some(stringType.clone())
+			tupled gives Option.some(tupleType.clone())
+			choice gives self.chosenType(choices)
+			optional gives self.optionalOf(plain)
+			tupledArray gives Option.some("Array {kwWith} {tupleType}")
+			declared gives self.chosenType(self.declaredTypes([kwType, kwTypealias]))
+		end 'layout'
+	end 'drawnType'
+
+	function optionalOf(mutates self, types DeclaredTypes) returns Option with String
+		let held = self.chosenType(types)
+		if not held.isSome() then return Option.none
+		return Option.some("Option {kwWith} {held.unwrap()}")
+	end 'optionalOf'
+
+	function retypeAlias(mutates self) returns Option with Count
+		let aliases = self.aliasLines()
+		if aliases.isEmpty() then return Option.none
+		let at = chosen(rng, from: aliases)
+		let tokens = self.tokensAt(at)
+		let head = headAt(tokens)
+		let name = wordAt(tokens, at: table.successor(head))
+		let drawn = self.drawnType(["{rangeType}(0 {kwTo} 7)", "{rangeType}(0 {kwTo} 1000)", "{rangeType}(i64.min {kwTo} i64.max)", boolType])
+		if not drawn.isSome() then return Option.none
+		let type_ = drawn.unwrap()
+		// An alias of itself is refused for that alone.
+		if not placesOfWord(tokensOf(type_), word: name).isEmpty() then return Option.none
+		self.put(at, depth: self.lineAt(at).depth, text: "{joinedRun(tokens, first: 0, past: wrapAdd(head, b: 3))} {type_}")
+		return Option.some(at)
+	end 'retypeAlias'
+
+	function retypeDeclaration(mutates self) returns Option with Count
+		var known = [stringType, boolType, countType] as StringList
+		for one in self.declaredTypes([kwType, kwEnum, kwUnion, kwTypealias]) 'declared'
+			known.push(one.name.clone())
+		end 'declared'
+		var linesOf = project.CountList.create(0)
+		var places = project.CountList.create(0)
+		for at in 0 upto lines.count() 'lines'
+			let tokens = self.tokensAt(at)
+			if wordAt(tokens, at: headAt(tokens)) == kwTypealias then continue 'lines'
+			for i in 1 upto tokens.count() 'tokens'
+				if not known.contains(wordAt(tokens, at: i)) then continue 'tokens'
+				let next = wordAt(tokens, at: table.successor(i))
+				if next == "." or next == kwWith or next == "(" or next == openBrace then continue 'tokens'
+				let before = wordAt(tokens, at: table.predecessor(i))
+				var names = before == kwAs or before == kwReturns or before == kwWith
+				if i > 1 and isName(before) and startsParameter(wordAt(tokens, at: i - 2)) then names = true
+				if not names then continue 'tokens'
+				linesOf.push(at)
+				places.push(i)
+			end 'tokens'
+		end 'lines'
+		if places.isEmpty() then return Option.none
+		let pick = rng.pick(places.count())
+		let at = try linesOf.get(pick) otherwise panic("fuzz: past the declarations of a mutant")
+		let drawn = self.drawnType([countType, boolType])
+		if not drawn.isSome() then return Option.none
+		var tokens = self.tokensAt(at)
+		respell(tokens, at: try places.get(pick) otherwise panic("fuzz: past the declarations of a mutant"), word: drawn.unwrap())
+		self.rewrite(at, tokens: tokens)
+		return Option.some(at)
+	end 'retypeDeclaration'
+
 	function swapLines(mutates self, at Count)
-		let mine = tokensOf(self.lineAt(at).text)
+		let mine = self.tokensAt(at)
 		var most = 0 as Count
 		var others = project.CountList.create(0)
 		for (i, line) in lines.enumerated() 'lines'
-			if i == at or line.text.isEmpty() or line.text == self.lineAt(at).text then continue 'lines'
+			if i == at or not line.holdsCode() or line.text == self.lineAt(at).text then continue 'lines'
 			let shared = sharedStart(mine, b: tokensOf(line.text))
 			if shared < most then continue 'lines'
 			if shared > most then others.truncate(0)
@@ -301,7 +972,7 @@ type Mutator
 		end 'lines'
 		if others.isEmpty() then return
 		let other = chosen(rng, from: others)
-		let its = tokensOf(self.lineAt(other).text)
+		let its = self.tokensAt(other)
 		self.rewrite(at, tokens: its)
 		self.rewrite(other, tokens: mine)
 	end 'swapLines'
@@ -333,12 +1004,7 @@ type Mutator
 	function enclose(mutates self, at Count)
 		let past = self.runEnd(at)
 		let depth = self.lineAt(at).depth
-		if rng.chance(70) 'laidOut'
-			for i in at upto past 'lines'
-				if self.lineAt(i).text.isEmpty() then continue 'lines'
-				self.put(i, depth: table.successor(self.lineAt(i).depth), text: self.lineAt(i).text.clone())
-			end 'lines'
-		end 'laidOut'
+		if rng.chance(70) then self.indent(at, past: past)
 		self.insert(past, depth: self.near(depth), text: "#endif")
 		if rng.chance(30) then self.insert(past, depth: self.near(depth), text: "#else")
 		self.insert(at, depth: self.near(depth), text: "#if {self.condition()}")
@@ -360,6 +1026,10 @@ type Mutator
 	end 'text'
 end 'Mutator'
 
+function isNumber(word String) returns bool
+	return not word.isEmpty() and word.byteAt(0) >= 48 and word.byteAt(0) <= 57
+end 'isNumber'
+
 // sharedStart is how many tokens the two lines start with alike.
 function sharedStart(a StringList, b StringList) returns Count
 	var n = 0 as Count
@@ -373,7 +1043,7 @@ end 'sharedStart'
 function pastGroup(tokens StringList, at Count) returns Count
 	var open = 0 as Count
 	for i in at upto tokens.count() 'tokens'
-		let token = tokens.get(i).trim()
+		let token = wordAt(tokens, at: i)
 		if token == "(" then open = table.successor(open)
 		if token == ")" and open > 0 then open = open - 1
 		if open == 0 then return table.successor(i)
@@ -395,27 +1065,64 @@ end 'strayed'
 function mutated(consumes rng Rand, consumes lines ProgramLines) returns Mutant
 	var m = Mutator.new(rng, lines: lines)
 	for _ in 0 upto m.rng.atLeast(1, extra: mutantExtraEdits) 'edits'
-		let kind = chosen(m.rng, from: MutantEdit.allCases)
-		m.edit(kind)
+		for _ in 0 upto redraws 'draws'
+			let kind = chosen(m.rng, from: MutantEdit.allCases)
+			if m.edit(kind) then break 'draws'
+		end 'draws'
 	end 'edits'
 	return Mutant.make(m.text(), changed: m.changed.joined(separator: ", "), strays: false)
 end 'mutated'
 
+// MutantLibrary is mutants.txt taken apart: what every program starts with, and the parts that a program takes some of.
+type MutantLibrary
+	var head as String
+	var sound as StringList
+	var unsound as StringList
+
+	static function read(library String) returns MutantLibrary
+		let parts = library.split(partMarker)
+		var read = MutantLibrary{head: (try parts.get(0) otherwise panic("fuzz: a library of mutants of no text")).clone(), sound: StringList.create(0), unsound: StringList.create(0)}
+		for i in 1 upto parts.count() 'parts'
+			let part = parts.get(i)
+			let mark = (try part.split("\n").get(0) otherwise panic("fuzz: a part of no line")).clone()
+			let body = part.sliceBytes(mark.byteLength(), endPos: part.byteLength()).clone()
+			if mark == soundMark 'sound'
+				read.sound.push(body)
+			end 'sound' else 'unsound'
+				read.unsound.push(body)
+			end 'unsound'
+		end 'parts'
+		return read
+	end 'read'
+
+	// program is the head, the parts and a `main`.
+	function program(parts StringList) returns String
+		return "{head}{parts.joined(separator: "")}\n{kwFunction} {mainName}() {kwReturns} ExitCode\n\t{kwReturn} 0\n{kwEnd} '{mainName}'\n"
+	end 'program'
+end 'MutantLibrary'
+
+// soundMutantProgram is the program of every sound part of the library, the text of mutants.txt, which the checker accepts.
+export function soundMutantProgram(library String) returns String
+	let parts = MutantLibrary.read(library)
+	return parts.program(parts.sound)
+end 'soundMutantProgram'
+
 // generateMutants writes the mutants of the seed over the library, the text of mutants.txt.
 export function generateMutants(seed Count, library String) returns MutantProgram
 	var rng = Rand.new(seed)
-	let parts = library.split(partMarker)
-	var whole = (try parts.get(0) otherwise panic("fuzz: a library of mutants of no text")).clone()
-	var sound = true
-	let order = rng.shuffled(table.predecessor(parts.count()))
+	let parts = MutantLibrary.read(library)
+	let order = rng.shuffled(parts.sound.count())
+	var taken = StringList.create(0)
 	for i in 0 upto rng.atLeast(mutantParts, extra: mutantExtraParts) 'parts'
 		let at = try order.get(i) otherwise panic("fuzz: a library of mutants of few parts")
-		let part = try parts.get(table.successor(at)) otherwise panic("fuzz: past the parts of the library")
-		let mark = (try part.split("\n").get(0) otherwise panic("fuzz: a part of no line")).clone()
-		if mark != soundMark then sound = false
-		whole = "{whole}{part.sliceBytes(mark.byteLength(), endPos: part.byteLength())}"
+		taken.push((try parts.sound.get(at) otherwise panic("fuzz: past the parts of the library")).clone())
 	end 'parts'
-	whole = "{whole}\n{kwFunction} main() {kwReturns} ExitCode\n\t{kwReturn} 0\n{kwEnd} 'main'\n"
+	let sound = not rng.chance(unsoundPercent)
+	if not sound 'unsound'
+		let part = (try parts.unsound.get(rng.pick(parts.unsound.count())) otherwise panic("fuzz: past the parts of the library")).clone()
+		try taken.set(rng.pick(taken.count()), value: part) otherwise panic("fuzz: past the parts of a program")
+	end 'unsound'
+	let whole = parts.program(taken)
 	var lines = ProgramLines.create(0)
 	for line in trimTrailingNewlines(whole).split("\n") 'lines'
 		lines.push(ProgramLine.read(line))

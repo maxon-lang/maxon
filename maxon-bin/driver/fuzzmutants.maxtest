@@ -2,18 +2,24 @@
 
 let mutantsSampleCount = 12 as Count
 
+// requireAccepted panics where the checker refuses the program, which what names.
+function requireAccepted(options FuzzOptions, program String, libraries FixLibraries, what String)
+	let errs = checkedOnLibrary(options, program: fuzz.GeneratedProgram.oneFile(program.clone()), libraries: libraries)
+	if not errs.isEmpty() then panic("fuzz: {what} is a program that is refused: {joinErrors(errs)}")
+end 'requireAccepted'
+
 test 'the programs that the mutants generator starts from are accepted where their parts are sound'
 	var process = TestProcess.start()
 	let options = laneOptions(process, lane: FuzzLane.mutants)
 	let library = checkoutLibrary(options)
 	let libraries = hostLibraries(mutantsSampleCount, given: options.base)
+	requireAccepted(options, program: fuzz.soundMutantProgram(library), libraries: libraries, what: "every sound part of mutants.txt together")
 	var sound = 0 as Count
 	for seed in 1 upto mutantsSampleCount + 1 'seeds'
 		let written = fuzz.generateMutants(seed, library: library)
 		if not written.sound then continue 'seeds'
 		sound = table.successor(sound)
-		let errs = checkedOnLibrary(options, program: fuzz.GeneratedProgram.oneFile(written.whole.clone()), libraries: libraries)
-		if not errs.isEmpty() then panic("fuzz: the mutants generator's seed {seed} starts from a program that is refused: {joinErrors(errs)}")
+		requireAccepted(options, program: written.whole, libraries: libraries, what: "what the mutants generator's seed {seed} starts from")
 	end 'seeds'
 	process.ended()
 	if sound == 0 then panic("fuzz: no seed up to {mutantsSampleCount} starts from sound parts alone")

@@ -8787,9 +8787,16 @@ output and exit code are its own, a violation exits with 4 and a program that ou
 - **`fuzz --mutants`** gives the compiler programs that are nearly right (`maxon-bin/fuzz/mutants.maxon`, over the parts of
   `maxon-bin/fuzz/mutants.txt`, judged by `maxon-bin/driver/fuzzmutants.maxon`). A seed takes two to four parts and writes eight mutants of
   them, each with one or two edits: tokens are dropped or copied from another line, a member and its call or the arguments of one are
-  dropped, a word is replaced by another of the program or by a name that nothing declares, lines are exchanged with the lines most like
-  them, doubled or dropped, a run of lines is moved a tab in or out or put into a branch of an `#if`, with its layout or without, a line of an
-  `#if` is written alone, or the program ends early. What a mutant means is unknown, but the check must end with errors or with none, and
+  dropped, a word is replaced by another of the program or by a name that nothing declares, a declared name is written in place of
+  another of its kind wherever that one stands, what a binding or a return takes is put into a closure that is then called, one to
+  three statements are put into an `if` or a `for` over a number of the program where one is at hand, two arguments of the calls of
+  one function are exchanged, a typealias or a declaration is given a type that is laid out another way (a number or a `bool`, a
+  `String`, a tuple with a `String`, an enum or a union of the program, an `Option` of one, an array of a tuple, another type of the
+  program), lines are exchanged with the lines most like them, doubled or dropped, a run of lines is moved a tab in or out or put into
+  a branch of an `#if`, with its layout or without, a line of an `#if` is written alone, or the program ends early. An edit that
+  would leave the program as it was is drawn again. About one seed in five takes, among its parts, one that the checker refuses,
+  which holds what a mutation of one line needs beside it, and whose mutants are refused with it. What a mutant means is unknown,
+  but the check must end with errors or with none, and
   none may say that a refusal was hidden, and the formatter must refuse the mutant or write it out in a form that it leaves as it is: a
   panic ends the worker, which fails the seed, and a new worker goes on at the next mutant; a hang is a seed that overran, and
   where its run alone fails, the mutants after the one that ended that run are judged too. Where the parts are sound, some mutants have a token more at the end of one line
