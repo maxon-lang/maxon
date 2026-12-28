@@ -33,9 +33,11 @@ function peLibrary(file ByteArray, mutates budget NameBudget) returns LibraryRea
 	var ownName = Option.none as Option with String
 	let exports = try peDirectoryOf(file, image: image, index: peExportDirectory)
 	if exports.address != 0 'exported'
-		let header = try target.spanWithin(try peSpanAt(file, image: image, address: exports.address, what: "the export directory"), at: 0, length: peExportHeaderBytes, what: "the export directory")
+		let header = try peExportHeader(file, image: image, exports: exports)
 		ownName = Option.some(try peString(file, image: image, address: try peExportField(file, header: header, at: peExportOwnNameAt), budget: budget))
-		try peExportNames(file, image: image, exports: exports, header: header, budget: budget, names: names)
+		for found in try peExports(file, image: image, exports: exports, header: header, variables: false, budget: budget) 'names'
+			names.add(found.name)
+		end 'names'
 	end 'exported'
 	let answer = LibraryImage.make(coffProcessorOf(image.header.machine), system: LibrarySystem.targeted(ast.TargetSystem.windows), ownName: ownName, names: names.sorted(), reexports: ast.StringList.create(0), needs: ast.StringList.create(0), loads: ImageLoads.none())
 	return LibraryRead.library(LibraryFile.thin(LibraryFormat.pe, image: answer))
@@ -56,12 +58,39 @@ function peExportTable(file ByteArray, image PeImage, address Count, count Count
 	return try target.tableWithin(held, at: 0, count: count, entryBytes: entryBytes, what: what)
 end 'peExportTable'
 
-// peExportNames adds the names of the name table that give a function. Each gives an entry of the address table by its
-// ordinal: the address of a function, or inside the export directory the text that forwards to another DLL's. An entry of zero
-// is unused, which GetProcAddress does not give, and an address outside the code is a variable's.
-function peExportNames(file ByteArray, image PeImage, exports PeDirectory, header target.FileSpan, mutates budget NameBudget, mutates names NameList) throws target.FieldError
+function peExportHeader(file ByteArray, image PeImage, exports PeDirectory) returns target.FileSpan throws target.FieldError
+	let what = "the export directory"
+	return try target.spanWithin(try peSpanAt(file, image: image, address: exports.address, what: what), at: 0, length: peExportHeaderBytes, what: what)
+end 'peExportHeader'
+
+// PeExportPlace is what stands where an export's address points: code, the text that forwards to another DLL's export, or
+// data, which is a variable's.
+enum PeExportPlace
+	code
+	forwarder
+	variable
+end 'PeExportPlace'
+
+// PeExport is a name of a DLL's export table with the address it gives.
+type PeExport
+	var name as String
+	var address as Count
+	var place as PeExportPlace
+
+	static function make(consumes name String, address Count, place PeExportPlace) returns PeExport
+		return PeExport{name: name, address: address, place: place}
+	end 'make'
+end 'PeExport'
+
+typealias PeExports = Array with PeExport
+
+// peExports are the names of the name table, in its order. Each gives an entry of the address table by its ordinal. An entry
+// of zero is unused, which GetProcAddress does not give. The name of a variable is read, and charged, only where `variables`
+// asks for it.
+function peExports(file ByteArray, image PeImage, exports PeDirectory, header target.FileSpan, variables bool, mutates budget NameBudget) returns PeExports throws target.FieldError
+	var found = PeExports.create(0)
 	let nameCount = try peExportField(file, header: header, at: peExportNameCountAt)
-	if nameCount == 0 then return
+	if nameCount == 0 then return found
 	let addressCount = try peExportField(file, header: header, at: peExportAddressCountAt)
 	let addresses = try peExportTable(file, image: image, address: try peExportField(file, header: header, at: peExportAddressesAt), count: addressCount, entryBytes: peExportAddressBytes, what: "the export address table")
 	let pointers = try peExportTable(file, image: image, address: try peExportField(file, header: header, at: peExportNamesAt), count: nameCount, entryBytes: peExportNamePointerBytes, what: "the export name table")
@@ -73,7 +102,15 @@ function peExportNames(file ByteArray, image PeImage, exports PeDirectory, heade
 		if index >= addresses.length / peExportAddressBytes then throw target.FieldError.impossible("an export's ordinal past the address table", at: ordinal.start)
 		let entry = try target.entryWithin(addresses, index: index, entryBytes: peExportAddressBytes, what: "an export's address")
 		let address = try peExportField(file, header: entry, at: 0)
-		if address == 0 or not (exports.holds(address) or peIsCodeAt(image, address: address)) then continue 'names'
-		names.add(try peString(file, image: image, address: try peExportField(file, header: pointer, at: 0), budget: budget))
+		if address == 0 then continue 'names'
+		var place = PeExportPlace.variable
+		if exports.holds(address) 'forwarded'
+			place = PeExportPlace.forwarder
+		end 'forwarded' else if peIsCodeAt(image, address: address) 'runs'
+			place = PeExportPlace.code
+		end 'runs'
+		if place == PeExportPlace.variable and not variables then continue 'names'
+		found.push(PeExport.make(try peString(file, image: image, address: try peExportField(file, header: pointer, at: 0), budget: budget), address: address, place: place))
 	end 'names'
-end 'peExportNames'
+	return found
+end 'peExports'

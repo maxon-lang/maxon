@@ -1,0 +1,31 @@
+// Makes the list of the names of Windows' system DLLs from this machine's own, and writes it to the file that the
+// variable SYSTEM_NAMES_FILE names, where it is set. The checked-in list is written anew from the repository's root by
+//
+//   maxon test maxon-bin/objects --filter=systemnames.manual.maxtest --manual
+//
+// with SYSTEM_NAMES_FILE=../../runtime/foreign/x64-windows-system-names.txt, a path from this directory.
+//
+// Where the host is no Windows it makes none. That is no `#if`, by which the whole module would differ by target.
+
+let systemNamesFileVariable = "SYSTEM_NAMES_FILE"
+
+test 'the list of this machine'
+	let windows = try Process.environmentVariable("SystemRoot") otherwise 'elsewhere'
+		print("no list is made: this host is no Windows\n")
+		return
+	end 'elsewhere'
+	var dlls = SystemDlls.create(0)
+	for name in systemDllNames 'dlls'
+		let path = "{windows}/System32/{name}"
+		dlls.push(SystemDll.make(name.clone(), file: try File.readBinary(FilePath.init(path)) otherwise panic("{path} cannot be read")))
+	end 'dlls'
+	let archive = try File.readBinary(FilePath.init("../../runtime/foreign/x64-windows-support.lib")) otherwise panic("the support archive cannot be read")
+	let text = try systemNamesText(dlls, support: archive) otherwise (refusal) 'refused'
+		panic("the list is not made: {refusal.describe()}")
+	end 'refused'
+	let read = try readSystemNames(text) otherwise panic("the list is not read back")
+	try Expect.equal(read.parts.count(), expected: systemDllNames.count())
+	let named = try Process.environmentVariable(systemNamesFileVariable) otherwise return
+	let written = try FilePath.from(named) otherwise panic("{systemNamesFileVariable} names no path: {named}")
+	try File.writeText(written, content: text) otherwise panic("{named} cannot be written")
+end 'the list of this machine'

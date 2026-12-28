@@ -1,0 +1,182 @@
+// The list of the names of Windows' system DLLs: what the generator makes of DLLs, how it reads back, and what the
+// checked-in list holds.
+
+let systemListPath = "../../runtime/foreign/x64-windows-system-names.txt"
+
+// The resource directory of versionedDll: the directories of its three levels, its data entry and the version resource,
+// each where it stands from the root.
+let craftedTypeDirectoryAt = 24 as Count
+
+let craftedNameDirectoryAt = 48 as Count
+
+let craftedDataEntryAt = 72 as Count
+
+let craftedVersionAt = 88 as Count
+
+let craftedVersionBytes = 56 as Count
+
+let craftedLanguage = 1033 as Count
+
+function dllOf(name String, file ByteArray) returns SystemDll
+	return SystemDll.make(name.clone(), file: file.clone())
+end 'dllOf'
+
+// listOf is the list made of DLLs, without its head, or why it is not made.
+function listOf(dlls SystemDlls) returns String
+	let text = try systemNamesText(dlls, support: supportArchive()) otherwise (refusal) 'refused'
+		return refusal.describe()
+	end 'refused'
+	return (try text.cutPrefix(systemNamesHead) otherwise panic("objects test: a list without its head")).clone()
+end 'listOf'
+
+function headingOf(name String, version String, file ByteArray) returns String
+	return "[{name} {version} sha256 {Hex.encode(sha256(file))}]\n"
+end 'headingOf'
+
+// craftedOf is a DLL of three sections, the first of code and the second of data.
+function craftedOf(names ast.StringList, targets PeTargets) returns ByteArray
+	return craftedDll(3, names: names, targets: targets, inHeaders: false)
+end 'craftedOf'
+
+// versionedDll is a DLL of craftedOf whose last section also holds a version resource stating high.low as the version of
+// the file, and dataSize as the resource's size.
+function versionedDll(high Count, low Count, dataSize Count) returns ByteArray
+	var file = craftedOf(["kept"], targets: [PeTarget.code])
+	let section = craftedSectionsAt + 2 * target.peSectionHeaderSize
+	let sectionRva = try target.readNumber(file, at: section + coffSectionAddressAt, width: target.u32FieldBytes, order: target.ByteOrder.little, what: "the section's address") otherwise panic("objects test: no address")
+	let held = try target.readNumber(file, at: section + coffSectionRawSizeAt, width: target.u32FieldBytes, order: target.ByteOrder.little, what: "the section's size") otherwise panic("objects test: no size")
+	let at = target.sum(sectionRva, b: held)
+	var resources = ByteArray.create(0)
+	pushResourceDirectory(resources, id: target.rtVersionTypeId, offset: target.rsrcSubdirBit or craftedTypeDirectoryAt)
+	pushResourceDirectory(resources, id: 1, offset: target.rsrcSubdirBit or craftedNameDirectoryAt)
+	pushResourceDirectory(resources, id: craftedLanguage, offset: craftedDataEntryAt)
+	for word in [target.sum(at, b: craftedVersionAt), dataSize, 0, 0] 'entry'
+		target.pushU32(resources, v: word)
+	end 'entry'
+	// The header and the key of the version resource, which the reader passes.
+	resources.resize(target.sum(craftedVersionAt, b: versionFixedInfoAt))
+	for word in [target.verFixedFileInfoSignature, 0x00010000, high, low] 'fixed'
+		target.pushU32(resources, v: word)
+	end 'fixed'
+	let length = resources.count()
+	file.append(resources)
+	target.writeLittle(file, at: section + coffSectionRawSizeAt, width: 4, value: target.sum(held, b: length))
+	target.writeLittle(file, at: craftedOptionalAt + peDirectoryCountAt64 + 4 + 8 * target.peResourceDirectory, width: 4, value: at)
+	target.writeLittle(file, at: craftedOptionalAt + peDirectoryCountAt64 + 8 + 8 * target.peResourceDirectory, width: 4, value: length)
+	return file
+end 'versionedDll'
+
+// pushResourceDirectory adds a resource directory of one entry, found by its ID.
+function pushResourceDirectory(mutates resources ByteArray, id Count, offset Count)
+	for _ in 0 upto 3 'stamps'
+		target.pushU32(resources, v: 0)
+	end 'stamps'
+	// No entry by name and one by ID.
+	target.pushU32(resources, v: 0x00010000)
+	target.pushU32(resources, v: id)
+	target.pushU32(resources, v: offset)
+end 'pushResourceDirectory'
+
+// refusalOfList is why a text is not read back, or how many parts it has where it is.
+function refusalOfList(text String) returns String
+	let read = try readSystemNames(text) otherwise (refusal) 'refused'
+		return refusal.describe()
+	end 'refused'
+	return "read: {read.parts.count()}"
+end 'refusalOfList'
+
+// namesOf is a part's names as they are written.
+function namesOf(part SystemNamePart) returns String
+	var written = ast.StringList.create(0)
+	for name in part.names 'names'
+		written.push("{name.name}!" if name.data else name.name.clone())
+	end 'names'
+	return written.joined(separator: " ")
+end 'namesOf'
+
+test 'the list made of total.dll'
+	let expected = "[total.dll - sha256 b56c34af538e54bf8d5432cd891168685f4e0076c738a0eea0124f0c79926fe0]\n?scale@@YAHH@Z\ntotal\ntotal_of_every_row\n"
+	try Expect.equal(listOf([dllOf("total.dll", file: fixture(peX64))]), expected: expected)
+end 'the list made of total.dll'
+
+test 'a variable is marked, and a forwarder is a function where its target is in no DLL of the list'
+	let first = craftedOf(["forwarded", "kept", "unused", "variable"], targets: [PeTarget.forwarder, PeTarget.code, PeTarget.unused, PeTarget.data])
+	let expected = "{headingOf("first.dll", version: noFileVersion, file: first)}forwarded\nkept\nvariable data\n"
+	try Expect.equal(listOf([dllOf("first.dll", file: first)]), expected: expected)
+end 'a variable is marked, and a forwarder is a function where its target is in no DLL of the list'
+
+test 'a forwarder is what its target is in a DLL of the list'
+	// The forwarder of a crafted DLL leads to `other.work`.
+	let first = craftedOf(["forwarded"], targets: [PeTarget.forwarder])
+	for leads in [PeTarget.data, PeTarget.code] 'targets'
+		let other = craftedOf(["work"], targets: [leads])
+		let mark = " data" if leads == PeTarget.data else ""
+		let expected = "{headingOf("first.dll", version: noFileVersion, file: first)}forwarded{mark}\n{headingOf("OTHER.DLL", version: noFileVersion, file: other)}work{mark}\n"
+		Expect.equal(listOf([dllOf("first.dll", file: first), dllOf("OTHER.DLL", file: other)]), expected: expected)
+	end 'targets'
+end 'a forwarder is what its target is in a DLL of the list'
+
+test 'a name is in the part of the first DLL that has it, and no name of the support archive is in any'
+	let first = craftedOf(["atexit", "kept", "shared"], targets: [PeTarget.code, PeTarget.code, PeTarget.code])
+	let second = craftedOf(["shared", "work", "__chkstk"], targets: [PeTarget.data, PeTarget.code, PeTarget.code])
+	let expected = "{headingOf("a.dll", version: noFileVersion, file: first)}kept\nshared\n{headingOf("b.dll", version: noFileVersion, file: second)}work\n"
+	try Expect.equal(listOf([dllOf("a.dll", file: first), dllOf("b.dll", file: second)]), expected: expected)
+end 'a name is in the part of the first DLL that has it, and no name of the support archive is in any'
+
+test 'a DLL with a version resource is headed with its file version'
+	let file = versionedDll(0x00060002, low: 0x00030004, dataSize: craftedVersionBytes)
+	let expected = "{headingOf("versioned.dll", version: "6.2.3.4", file: file)}kept\n"
+	try Expect.equal(listOf([dllOf("versioned.dll", file: file)]), expected: expected)
+end 'a DLL with a version resource is headed with its file version'
+
+test 'a version resource that reaches past the file is damage'
+	let file = versionedDll(0x00060002, low: 0x00030004, dataSize: 0xFFFFFFFF)
+	try Expect.equal(listOf([dllOf("versioned.dll", file: file)]).startsWith("it is damaged"), expected: true)
+end 'a version resource that reaches past the file is damage'
+
+test 'the list reads back, and a line that is none of its forms is refused'
+	let head = "{systemNamesHead}[a.dll 1.2.3.4 sha256 0f]\n"
+	let read = try readSystemNames("{head}kept\nvariable data\n[b.dll - sha256 1e]\nwork\n") otherwise panic("objects test: a list that is not read")
+	var written = ast.StringList.create(0)
+	for part in read.parts 'parts'
+		let version = match part.version 'versioned'
+			some(stated) gives stated.clone()
+			none gives "none"
+		end 'versioned'
+		written.push("{part.dll} {version} {part.hash}: {namesOf(part)}")
+	end 'parts'
+	try Expect.equal(written.joined(separator: " | "), expected: "a.dll 1.2.3.4 0f: kept variable! | b.dll none 1e: work")
+	for text in ["kept\n", "[a.dll 1 sha256 0f\n", "[a.dll 1 md5 0f]\n", "{head}two words\n", "{head}a data more\n"] 'damaged'
+		Expect.equal(refusalOfList(text).startsWith("it is damaged"), expected: true)
+	end 'damaged'
+end 'the list reads back, and a line that is none of its forms is refused'
+
+test 'the checked-in list has its DLLs in order, each sorted, no name twice and none of the support archive'
+	let text = try File.readText(FilePath.init(systemListPath)) otherwise panic("objects test: {systemListPath} cannot be read")
+	let read = try readSystemNames(text) otherwise panic("objects test: the checked-in list is not read")
+	var supplied = table.StringMap.new() as table.StringMap with bool
+	for symbol in try archiveExternals(supportArchive()) otherwise panic("objects test: the support archive is not read") 'supplied'
+		if symbol.defined then supplied.insert(symbol.name.clone(), value: true)
+	end 'supplied'
+	var headings = ast.StringList.create(0)
+	var seen = table.StringMap.new() as table.StringMap with bool
+	var wrong = ast.StringList.create(0)
+	for part in read.parts 'parts'
+		headings.push(part.dll.clone())
+		if not part.version.isSome() or part.hash.byteLength() != 64 then wrong.push("{part.dll}: its heading")
+		var previous = ""
+		for name in part.names 'names'
+			if name.name <= previous then wrong.push("{name.name}: out of order")
+			previous = name.name.clone()
+			if seen.has(name.name) then wrong.push("{name.name}: twice")
+			seen.insert(name.name.clone(), value: true)
+			if supplied.has(name.name) then wrong.push("{name.name}: the support archive's")
+		end 'names'
+	end 'parts'
+	try Expect.equal(headings.joined(separator: " "), expected: systemDllNames.joined(separator: " "))
+	try Expect.equal(wrong.joined(separator: "; "), expected: "")
+	// A name of each DLL, the second of them a forwarder of its file.
+	for name in ["memcpy", "HeapAlloc", "RtlAllocateHeap"] 'known'
+		Expect.equal(seen.has(name), expected: true)
+	end 'known'
+end 'the checked-in list has its DLLs in order, each sorted, no name twice and none of the support archive'

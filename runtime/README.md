@@ -2,7 +2,11 @@
 
 The runtime as Maxon source: one module, compiled with every program that `maxon-bin/` builds. The design (how a compile
 finds this directory, the `__Raw` intrinsics, how an entry the compiler calls maps to a function here, the globals) is
-the root README's section "The runtime". `maxon check runtime` checks it, and `.\tools\gate.ps1 check` runs that.
+`docs/COMPILER.md`'s section "The runtime". `maxon check runtime` checks it, and `.\tools\gate.ps1 check` runs that.
+
+`foreign/` holds no Maxon: it is what a static C library of x64 Windows needs from elsewhere, the support archive
+`x64-windows-support.lib` with its sources in `x64-windows-support/`, and `x64-windows-system-names.txt`, the names that
+Windows' system DLLs export.
 
 | File | Entries the compiler calls | Holds |
 |---|---|---|

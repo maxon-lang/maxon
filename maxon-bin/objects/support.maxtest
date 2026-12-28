@@ -1,0 +1,41 @@
+// The checked-in support archive of x64 Windows (runtime/foreign/x64-windows-support): the names that it defines and
+// those that a link must find for it elsewhere.
+
+let supportArchivePath = "../../runtime/foreign/x64-windows-support.lib"
+
+function supportArchive() returns ByteArray
+	return try File.readBinary(FilePath.init(supportArchivePath)) otherwise panic("objects test: {supportArchivePath} cannot be read")
+end 'supportArchive'
+
+// sortedNames are the names, each once, in the order of their bytes.
+function sortedNames(names ast.StringList) returns String
+	var sorted = names.clone()
+	sorted.sort()
+	var once = ast.StringList.create(0)
+	var previous = ""
+	for name in sorted 'names'
+		if name != previous then once.push(name.clone())
+		previous = name.clone()
+	end 'names'
+	return once.joined(separator: " ")
+end 'sortedNames'
+
+test 'the support archive defines and needs these names'
+	let externals = try archiveExternals(supportArchive()) otherwise panic("objects test: the support archive is not read")
+	var defined = ast.StringList.create(0)
+	var defines = table.StringMap.new() as table.StringMap with bool
+	for symbol in externals 'definitions'
+		if symbol.defined 'defined'
+			defined.push(symbol.name.clone())
+			defines.insert(symbol.name.clone(), value: true)
+		end 'defined'
+	end 'definitions'
+	var needed = ast.StringList.create(0)
+	for symbol in externals 'references'
+		if not symbol.defined and not defines.has(symbol.name) then needed.push(symbol.name.clone())
+	end 'references'
+	// The division and conversions of 128-bit integers and the product and quotient of _Complex numbers, the constants
+	// that they read, what /GS and the stack's growth call, and atexit.
+	try Expect.equal(sortedNames(defined), expected: "__GSHandlerCheck __GSHandlerCheck_SEH __chkstk __divdc3 __divsc3 __divti3 __fixdfti __fixsfti __fixunsdfti __fixunssfti __floattidf __floattisf __floatuntidf __floatuntisf __modti3 __muldc3 __mulsc3 __real@0370000000000000 __real@7f800000 __real@7fc0000000000000 __real@7ff0000000000000 __report_rangecheckfailure __security_check_cookie __security_cookie __security_cookie_initializer __udivti3 __umodti3 _fltused atexit")
+	try Expect.equal(sortedNames(needed), expected: "__C_specific_handler __imp_GetCurrentProcessId __imp_GetCurrentThreadId __imp_GetSystemTimeAsFileTime __imp_QueryPerformanceCounter __imp__crt_atexit __imp_logb __imp_scalbn")
+end 'the support archive defines and needs these names'
