@@ -476,9 +476,9 @@ test 'two spec cases of one source in two tiers do not share an entry of the bui
 	var staged = SpecTest.make("tiers")
 	staged.directives.push("{project.tierDirective}: {project.libraryTier}")
 	var errs = diag.ErrorList.create(0)
-	_ = compileSpecSource(shared, exe: stagedExecutable(made.path, name: "staged", target: hostTarget()), test: staged, program: CaseProgram.make(libraryTierSource.clone(), declaration: Option.none), verifies: false, errs: errs)
+	_ = compileSpecSource(shared, exe: stagedExecutable(made.path, name: "staged", target: hostTarget()), test: staged, program: CaseProgram.make(libraryTierSource.clone(), declaration: Option.none), options: specCaseOptions(shared.blankOptions(), test: staged, verifies: false), errs: errs)
 	if errs.count() > 0 then panic("the case staged in the library tier is refused: {joinErrors(errs)}")
-	_ = compileSpecSource(shared, exe: stagedExecutable(made.path, name: "program", target: hostTarget()), test: SpecTest.make("tiers"), program: CaseProgram.make(libraryTierSource.clone(), declaration: Option.none), verifies: false, errs: errs)
+	_ = compileSpecSource(shared, exe: stagedExecutable(made.path, name: "program", target: hostTarget()), test: SpecTest.make("tiers"), program: CaseProgram.make(libraryTierSource.clone(), declaration: Option.none), options: specCaseOptions(shared.blankOptions(), test: SpecTest.make("tiers"), verifies: false), errs: errs)
 	made.ended()
 	if errs.count() != 1 or errs.get(0).code != libraryTierRefusal 'refused'
 		panic("the case of the program's tier, compiled after the same source in the library tier, reports {joinErrors(errs)}, not {libraryTierRefusal} alone")
@@ -487,7 +487,7 @@ end 'two spec cases of one source in two tiers do not share an entry of the buil
 
 function runtimePreparedWith(made TestDirectory, consumes switches ast.RuntimeSwitches, cache TestCache = TestCache.run) returns SharedRuntime
 	let given = made.process.options(project.findHome(), cache: cache)
-	return prepareCachedRuntime(hostTarget(), cacheDir: given.cacheDir, sharesLibrary: false, verifies: false, tier: diag.CodeTier.build, staging: ast.StringList.create(0), switches: switches, given: given)
+	return prepareCachedRuntime(hostTarget(), cacheDir: given.cacheDir, sharesLibrary: false, verifies: false, tier: diag.CodeTier.build, switches: switches, given: given)
 end 'runtimePreparedWith'
 
 let switchedSource = "function main() returns ExitCode\n\treturn 0\nend 'main'\n"
@@ -1708,16 +1708,19 @@ type BaseEdit
 	end 'make'
 end 'BaseEdit'
 
-// Only the runtime is shared. The library and the program are compiled with each build's own debug and cache options.
+// Only the runtime is shared, one without debug info and one with it. The library and the program are compiled with each build's own cache options.
 function editRuntime(options Options) returns SharedRuntime
 	var runtime = options.blank()
 	runtime.debugInfo = false
-	return compiledRuntime(runtime)
+	var shared = compiledRuntime(runtime)
+	runtime.debugInfo = true
+	shared.others.push(compiledRuntime(runtime))
+	return shared
 end 'editRuntime'
 
 function buildCacheEdit(program LayeredProgram, runtime SharedRuntime, options Options) returns PathBuild
 	var errs = diag.ErrorList.create(0)
-	_ = compileProjectWith(runtime, path: program.root.path, output: program.exe, options: options, errs: errs)
+	_ = compileOn(runtime, source: ProgramSource.stored(program.root.path.clone()), output: program.exe, options: options, errs: errs)
 	settledStore(options.store)
 	return PathBuild.settled(errs, options: options)
 end 'buildCacheEdit'
@@ -1760,7 +1763,7 @@ function expectEdits(use String, base String, top String, main String, edits Arr
 	program.write(layeredMain, text: main)
 	let anew = uncachedOptions(made)
 	let runtime = match shared 'runtime'
-		some(prepared) gives prepared.atHome(anew.home)
+		some(prepared) gives prepared.clone()
 		none gives editRuntime(anew)
 	end 'runtime'
 	var faults = ast.StringList.create(0)
@@ -1935,11 +1938,11 @@ test 'a test of the runtime and the runtime compiled alone keep one unit of it u
 		var options = made.process.options(checkoutHome(), cache: TestCache.dedicated(made.madeBelow("cache-{debugInfo}")))
 		options.debugInfo = debugInfo
 		var errs = diag.ErrorList.create(0)
-		_ = compileRuntimeTest(tested, output: stagedExecutable(made.path, name: "test-{debugInfo}", target: hostTarget()), options: options, errs: errs)
+		_ = compiledRuntimeTest(tested, output: stagedExecutable(made.path, name: "test-{debugInfo}", target: hostTarget()), options: options, errs: errs)
 		if errs.count() > 0 then panic("the test of the runtime is refused: {joinErrors(errs)}")
 		// It compiles the runtime alone and stops the compile where the entry that the test kept holds another unit.
 		options.verifiesCache = true
-		_ = preparedRuntime(options, staging: ast.StringList.create(0))
+		_ = preparedRuntime(options)
 	end 'spans'
 	made.ended()
 end 'a test of the runtime and the runtime compiled alone keep one unit of it under their one key'

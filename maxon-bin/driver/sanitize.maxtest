@@ -94,7 +94,8 @@ end 'runtimeSanitizing'
 // plantedBuild compiles source as the program name in made on shared, with plant in its main and debug info where debugInfo
 // says, keeping its IR as lowered for the interpreter.
 function plantedBuild(shared SharedRuntime, made TestDirectory, name String, source String, plant Option with Plant, debugInfo bool) returns CompiledProgram
-	var options = interpretedTestOptions(shared.blankOptions())
+	var options = testOptions(shared.blankOptions())
+	options.keepsLowered = true
 	options.debugInfo = debugInfo
 	return plantedBuildWith(shared, made: made, name: name, source: source, plant: plant, options: options)
 end 'plantedBuild'
@@ -111,7 +112,7 @@ function plantedBuildWith(shared SharedRuntime, made TestDirectory, name String,
 	var planted = options
 	planted.plant = plant.clone()
 	var errs = diag.ErrorList.create(0)
-	let compiled = compileSourceWith(shared, path: "{name}{sourceExtension}", text: source, output: stagedExecutable(made.path, name: name, target: hostTarget()), options: planted, errs: errs)
+	let compiled = compileOn(shared, source: ProgramSource.held("{name}{sourceExtension}", text: source.clone()), output: stagedExecutable(made.path, name: name, target: hostTarget()), options: planted, errs: errs)
 	if errs.count() > 0 then panic("sanitize: {name} does not compile: {joinErrors(errs)}")
 	return compiled
 end 'plantedBuildWith'
@@ -731,16 +732,17 @@ function stagedProgram(shared SharedRuntime, made TestDirectory, name String, ca
 	options.emitIr = true
 	let exe = stagedExecutable(made.path, name: name, target: hostTarget())
 	var errs = diag.ErrorList.create(0)
-	var p = shared.projectForProgram(options)
-	let first = p.moduleCount()
+	var start = CompileStart.on(shared, options: options, alone: false, errs: errs)
+	let first = start.first
 	var walk = project.Walk.new()
-	var memory = match consumes project.discoverProjectInto(p, rootPath: root, testsRoot: Option.none, files: project.SourceFiles.disk(), walk: walk, errs: errs) 'found'
+	var memory = match consumes start.add(ProgramSource.stored(root.clone()), errs: errs) 'found'
 		some(files) gives files
 		none gives panic("sanitize: no program at {root}: {joinErrors(errs)}")
 	end 'found'
 	let goal = goalOf(exe, options: options)
+	var p = start.p.clone()
 	stageDiscovered(p, first: first, goal: goal, options: options, memory: memory, walk: walk, errs: errs)
-	var run = runStages(p, from: Stage.parse, memory: memory, compiled: ast.CompiledSet.from(first, count: p.moduleCount()), goal: goal, makesProgram: true, output: exe, options: options, ready: shared.readyFor(options), errs: errs)
+	var run = runStages(p, from: Stage.parse, memory: memory, compiled: ast.CompiledSet.from(first, count: p.moduleCount()), goal: goal, makesProgram: true, output: exe, options: options, ready: share(start.ready), errs: errs)
 	if errs.count() > 0 then panic("sanitize: {name} does not compile: {joinErrors(errs)}")
 	let irText = run.generated().irText.clone()
 	return StagedProgram.make(p, run: run, irText: irText, exe: exe)

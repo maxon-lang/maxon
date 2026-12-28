@@ -8,15 +8,10 @@ function linkedCompiler(machine ast.Target) returns backend.Linked
 	options.keepsTyping = true
 	options.keepsCode = true
 	var errs = diag.ErrorList.create(0)
-	let shared = SharedRuntime.prepare(options, staging: ast.StringList.create(0), errs: errs)
-	var start = CompileStart.make(options, build: Option.some(shared))
+	let shared = SharedRuntime.prepare(options, errs: errs)
+	var start = CompileStart.on(shared, options: options, alone: false, errs: errs)
 	if not start.onBuild then panic("code map: the compiler is linked on no runtime")
-	var walk = project.Walk.new()
-	let memory = match consumes project.discoverProjectInto(start.p, rootPath: treeAt("maxon-bin"), testsRoot: Option.none, files: project.SourceFiles.disk(), walk: walk, errs: errs) 'found'
-		some(files) gives files
-		none gives panic("code map: the compiler's tree holds no program: {joinErrors(errs)}")
-	end 'found'
-	let image = imageOfDiscovered(start, memory: memory, options: options, errs: errs)
+	let image = start.image(ProgramSource.stored(treeAt("maxon-bin")), errs: errs)
 	process.ended()
 	if errs.count() > 0 or not image.isSome() then panic("code map: the compiler does not compile: {joinErrors(errs)}")
 	return image.unwrap().linked.clone()

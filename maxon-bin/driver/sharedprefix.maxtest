@@ -20,7 +20,7 @@ function prepareSharedPrefixRuntime(made TestDirectory, extraUnused Count, verif
 	opts.sharesLibrary = true
 	opts.verifyIr = verifies
 	var errs = diag.ErrorList.create(0)
-	let shared = SharedRuntime.prepare(opts, staging: ast.StringList.create(0), errs: errs)
+	let shared = SharedRuntime.prepare(opts, errs: errs)
 	requireClean(errs, what: "SharedRuntime.prepare")
 	if not shared.library.isSome() 'failed'
 		var checkErrs = diag.ErrorList.create(0)
@@ -31,36 +31,43 @@ function prepareSharedPrefixRuntime(made TestDirectory, extraUnused Count, verif
 	return shared
 end 'prepareSharedPrefixRuntime'
 
-function sharedProgramOptions(shared SharedRuntime, sharesLibrary bool, stagesInLibrary bool, verifies bool) returns Options
+function sharedProgramOptions(shared SharedRuntime, stagesInLibrary bool, verifies bool) returns Options
 	var options = shared.blankOptions()
-	options.sharesLibrary = sharesLibrary
 	options.stagesInLibrary = stagesInLibrary
 	options.verifyIr = verifies
 	return options
 end 'sharedProgramOptions'
 
-function compileOnShared(shared SharedRuntime, made TestDirectory, name String, text String, exeName String, options Options) returns diag.ErrorList
+function compileOnShared(shared SharedRuntime, made TestDirectory, name String, text String, exeName String, options Options, alone bool = false) returns diag.ErrorList
 	let srcPath = FilePath.joinedSpelling(made.path, name: name)
 	let output = "" if exeName == "" else FilePath.joinedSpelling(made.path, name: exeName)
 	var errs = diag.ErrorList.create(0)
-	_ = compileSourceWith(shared, path: srcPath, text: text, output: output, options: options, errs: errs)
+	_ = compileOn(shared, source: ProgramSource.held(srcPath.clone(), text: text.clone()), output: output, options: options, errs: errs, alone: alone)
 	return errs
 end 'compileOnShared'
 
-function discoverSharedProgram(shared SharedRuntime, options Options, path String, source String, mutates errs diag.ErrorList) returns (ast.Project, project.SourceFiles, ast.CompiledSet)
-	var p = shared.projectForProgram(options)
-	let first = p.moduleCount()
+// startedOn is the start of the compile of a program with options on shared's library.
+function startedOn(shared SharedRuntime, options Options) returns CompileStart
+	var errs = diag.ErrorList.create(0)
+	let start = CompileStart.on(shared, options: options, alone: false, errs: errs)
+	if not start.onBuild then panic("sharedprefix: a program compiles on no shared library")
+	return start
+end 'startedOn'
+
+function discoverSharedProgram(start CompileStart, path String, source String, mutates errs diag.ErrorList) returns (ast.Project, project.SourceFiles, ast.CompiledSet)
+	var p = start.p.clone()
 	let memory = project.discoverSourceInto(p, path: path, text: source, errs: errs)
-	let compiled = ast.CompiledSet.from(first, count: p.moduleCount())
+	let compiled = ast.CompiledSet.from(start.first, count: p.moduleCount())
 	return (p, memory, compiled)
 end 'discoverSharedProgram'
 
 function sharedProgramWorkCounts(shared SharedRuntime, path String, source String) returns WorkCounts
-	var options = sharedProgramOptions(shared, sharesLibrary: true, stagesInLibrary: false, verifies: false)
+	var options = sharedProgramOptions(shared, stagesInLibrary: false, verifies: false)
 	options.timings = true
 	var errs = diag.ErrorList.create(0)
-	var (p, memory, compiled) = discoverSharedProgram(shared, options: options, path: path, source: source, errs: errs)
-	let run = runStages(p, from: Stage.parse, memory: memory, compiled: compiled, goal: Goal.instances, makesProgram: false, output: "", options: options, ready: shared.readyFor(options), errs: errs)
+	let start = startedOn(shared, options: options)
+	var (p, memory, compiled) = discoverSharedProgram(start, path: path, source: source, errs: errs)
+	let run = runStages(p, from: Stage.parse, memory: memory, compiled: compiled, goal: Goal.instances, makesProgram: false, output: "", options: options, ready: share(start.ready), errs: errs)
 	requireClean(errs, what: "sharedprefix work counts")
 	if run.timed.count() != 1 then panic("sharedprefix: expected 1 timing report, got {run.timed.count()}")
 	return run.timed.get(0).timings.work.clone()
@@ -69,8 +76,9 @@ end 'sharedProgramWorkCounts'
 test 'cleared scratch maps of a frozen kept library prefix refuse reads while normal compiles, latertarget, and Recheck succeed'
 	var made = TestDirectory.make("shared-prefix", of: "guards")
 	let shared = prepareSharedPrefixRuntime(made, extraUnused: 0, verifies: true)
-	let options = sharedProgramOptions(shared, sharesLibrary: true, stagesInLibrary: false, verifies: true)
-	let p = shared.projectForProgram(options)
+	let options = sharedProgramOptions(shared, stagesInLibrary: false, verifies: true)
+	let start = startedOn(shared, options: options)
+	let p = start.p.clone()
 	let prefixCount = p.prefixCount()
 	if prefixCount == 0 or prefixCount != p.moduleCount() then panic("sharedprefix: expected frozen prefix of all {p.moduleCount()} kept modules, got {prefixCount}")
 	let keptMod = p.moduleAt(prefixCount - 1).id
@@ -86,9 +94,9 @@ test 'cleared scratch maps of a frozen kept library prefix refuse reads while no
 	requireClean(normalErrs, what: "normal compile on SharedRuntime")
 	var recheckErrs = diag.ErrorList.create(0)
 	let mainPath = FilePath.joinedSpelling(made.path, name: "main.maxon")
-	var (recheckP, recheckMemory, recheckCompiled) = discoverSharedProgram(shared, options: options, path: mainPath, source: "function main() returns ExitCode\n\treturn helper()\nend 'main'\n", errs: recheckErrs)
+	var (recheckP, recheckMemory, recheckCompiled) = discoverSharedProgram(start, path: mainPath, source: "function main() returns ExitCode\n\treturn helper()\nend 'main'\n", errs: recheckErrs)
 	let stopReq = spawn projectfile.StopRequest.create()
-	let prepared = prepareCompile(recheckP, memory: recheckMemory, compiled: recheckCompiled, goal: Goal.instances, makesProgram: false, output: "", options: options, ready: shared.readyFor(options), errs: recheckErrs, trace: Trace.off(), taker: EndTaker.recheck(Recheck.make(1, stop: stopReq.handle)), keeping: Keeping.none())
+	let prepared = prepareCompile(recheckP, memory: recheckMemory, compiled: recheckCompiled, goal: Goal.instances, makesProgram: false, output: "", options: options, ready: share(start.ready), errs: recheckErrs, trace: Trace.off(), taker: EndTaker.recheck(Recheck.make(1, stop: stopReq.handle)), keeping: Keeping.none())
 	let ended = prepared.start()
 	stopReq.stop()
 	if ended.wasStopped then panic("sharedprefix: Recheck on SharedRuntime was unexpectedly stopped")
@@ -108,13 +116,12 @@ end 'cleared scratch maps of a frozen kept library prefix refuse reads while nor
 test 'two sequential programs on one SharedRuntime report identical generic errors to a standalone compile'
 	var made = TestDirectory.make("shared-prefix", of: "two-program-generic")
 	let shared = prepareSharedPrefixRuntime(made, extraUnused: 0, verifies: false)
-	let sharedOpts = sharedProgramOptions(shared, sharesLibrary: true, stagesInLibrary: false, verifies: false)
-	let standaloneOpts = sharedProgramOptions(shared, sharesLibrary: false, stagesInLibrary: false, verifies: false)
+	let sharedOpts = sharedProgramOptions(shared, stagesInLibrary: false, verifies: false)
 	let cleanSource = "function main() returns ExitCode\n\t_ = measure(Good.make(5))\n\treturn 0\nend 'main'\n"
 	let badSource = "function main() returns ExitCode\n\t_ = measure(Bad.make(5))\n\treturn 0\nend 'main'\n"
 	requireClean(compileOnShared(shared, made: made, name: "first.maxon", text: cleanSource, exeName: "", options: sharedOpts), what: "first program instantiating library generic")
 	let errs2 = compileOnShared(shared, made: made, name: "second.maxon", text: badSource, exeName: "", options: sharedOpts)
-	let standaloneErrs = compileOnShared(shared, made: made, name: "second.maxon", text: badSource, exeName: "", options: standaloneOpts)
+	let standaloneErrs = compileOnShared(shared, made: made, name: "second.maxon", text: badSource, exeName: "", options: sharedOpts, alone: true)
 	made.ended()
 	if errs2.count() == 0 then panic("sharedprefix: second program with bad generic argument unexpectedly compiled cleanly")
 	if formattedErrors(errs2) != formattedErrors(standaloneErrs) 'differs'
@@ -125,11 +132,11 @@ end 'two sequential programs on one SharedRuntime report identical generic error
 test 'hiddenInLibrary and nameUnnamedModules find hidden and unnamed library modules on SharedRuntime'
 	var made = TestDirectory.make("shared-prefix", of: "hidden-unnamed")
 	let shared = prepareSharedPrefixRuntime(made, extraUnused: 0, verifies: false)
-	let options = sharedProgramOptions(shared, sharesLibrary: true, stagesInLibrary: true, verifies: false)
+	let options = sharedProgramOptions(shared, stagesInLibrary: true, verifies: false)
 	let hiddenErrs = compileOnShared(shared, made: made, name: "hidden.maxon", text: "function main() returns ExitCode\n\treturn hiddenSecret()\nend 'main'\n", exeName: "", options: options)
 	let hiddenText = formattedErrors(hiddenErrs)
 	if not hiddenText.contains(diag.errNotExported) then panic("sharedprefix: hiddenInLibrary on SharedRuntime did not report {diag.errNotExported}:\n{hiddenText}")
-	let p = shared.projectForProgram(options)
+	let p = startedOn(shared, options: options).p.clone()
 	let utilMod = ast.libraryModuleNamed(p, name: "util").unwrap()
 	var unnamedErrs = diag.ErrorList.create(0)
 	diag.pushSiteError(unnamedErrs, code: "E3007", message: "type 'String' has no member 'shout'", module: utilMod, offset: 0 as diag.U32)
@@ -160,7 +167,7 @@ test 'staged-in-library program and program calling its own method named post co
 	let shared = prepareSharedPrefixRuntime(made, extraUnused: 0, verifies: true)
 	let cases = [("staged.maxon", "staged.exe", true, "function main() returns ExitCode\n\treturn libraryOnly()\nend 'main'\n", "staged-in-library compile on SharedRuntime"), ("post.maxon", "post.exe", false, "type Mailer\n\tvar base as Count\n\n\tstatic function make(base Count) returns Mailer\n\t\treturn Mailer\{base: base\}\n\tend 'make'\n\n\tfunction post(n Count) returns Count\n\t\treturn n\n\tend 'post'\nend 'Mailer'\n\nfunction main() returns ExitCode\n\tlet m = Mailer.make(1)\n\tif m.post(2) != 2 then return 1\n\treturn 0\nend 'main'\n", "program calling its own post method on SharedRuntime")]
 	for (name, exeName, staged, src, label) in cases 'cases'
-		let opts = sharedProgramOptions(shared, sharesLibrary: true, stagesInLibrary: staged, verifies: true)
+		let opts = sharedProgramOptions(shared, stagesInLibrary: staged, verifies: true)
 		requireClean(compileOnShared(shared, made: made, name: name, text: src, exeName: exeName, options: opts), what: label)
 	end 'cases'
 	made.ended()

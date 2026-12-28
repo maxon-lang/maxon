@@ -25,8 +25,8 @@ end 'ModuleOrdering'
 function orderedBuild(made TestDirectory, shared SharedRuntime, main String, modules OrderedModules, ordering ModuleOrdering, options Options, exe String) returns CompiledProgram
 	let root = madeIn(made.path, name: "program")
 	var errs = diag.ErrorList.create(0)
-	var p = shared.projectForProgram(options)
-	let first = p.moduleCount()
+	var start = CompileStart.on(shared, options: options, alone: false, errs: errs)
+	var p = start.p.clone()
 	p.root = root.clone()
 	let library = checkoutHome().library.clone().unwrap()
 	if ordering == ModuleOrdering.afterLibrary then project.addLibraryFiles(p, dir: library, files: project.SourceFiles.disk(), errs: errs)
@@ -44,9 +44,10 @@ function orderedBuild(made TestDirectory, shared SharedRuntime, main String, mod
 		p.moduleToChange(rootID).childIDs.push(try id as diag.ModuleID otherwise panic("moduleorder: a module past the handles"))
 	end 'added'
 	if ordering != ModuleOrdering.afterLibrary then project.addLibraryFiles(p, dir: library, files: project.SourceFiles.disk(), errs: errs)
-	let generated = compileDiscovered(p, memory: project.SourceFiles.disk(), first: first, ready: shared.readyFor(options), output: exe, options: options, errs: errs)
+	start.p = p
+	let generated = start.generated(project.SourceFiles.disk(), output: exe, errs: errs)
 	if errs.count() > 0 then panic("moduleorder: the program does not compile {ordering.name}: {joinErrors(errs)}")
-	return CompiledProgram.make(p, generated: generated)
+	return CompiledProgram.make(start.p.clone(), generated: generated)
 end 'orderedBuild'
 
 // OrderedOutput is what one compile made, each part under the name a failure gives it.

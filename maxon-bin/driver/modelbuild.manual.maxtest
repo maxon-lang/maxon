@@ -22,12 +22,13 @@ end 'comparingOptions'
 
 // modelRuntimes are the runtimes of a run of job, with the one that it makes for the machine model.
 function modelRuntimes(made TestDirectory, job CorpusJob, options CorpusOptions) returns RunRuntimes
-	var errs = diag.ErrorList.create(0)
-	var runtimes = sharingRuntimes(made, shared: SharedRuntime.none(made.process.registry.handle))
-	runtimes.modelled = modelBuildFor(runtimes.shared, jobs: [Job.corpus(job.clone())], options: options, errs: errs)
-	requireClean(errs, what: "the runtime for the machine model")
-	return runtimes
+	return sharingRuntimes(made, shared: judgedRuntime(options, jobs: [Job.corpus(job.clone())]))
 end 'modelRuntimes'
+
+// modelRuntime is the runtime that runtimes hold for the machine model beside the run's own, which has no debug info.
+function modelRuntime(runtimes RunRuntimes) returns SharedRuntime
+	return (try runtimes.shared.others.first() otherwise panic("modelbuild: the run makes no runtime for the machine model")).clone()
+end 'modelRuntime'
 
 // withOtherCode is shared, a runtime made for the machine model, whose kept code holds its first two functions each in the other's place.
 function withOtherCode(shared SharedRuntime) returns SharedRuntime
@@ -54,7 +55,7 @@ end 'modelledResult'
 function requireComparedAlike(runtimes RunRuntimes, job CorpusJob, options CorpusOptions)
 	let result = modelledResult(runtimes, job: job, options: options)
 	if result.outcome != TestOutcome.testPassed then panic("modelbuild: {job.file}: {result.detail}")
-	if result.aloneCheck != AloneCheck.compared then panic("modelbuild: {job.file} is compared with no build alone: {result.aloneCheck.name}")
+	requireComparedOnce(result.aloneChecks, what: "modelbuild: {job.file}")
 end 'requireComparedAlike'
 
 test 'a test of the runtime on the runtime that a run makes for the machine model is the one compiled alone, and code kept otherwise shows'
@@ -63,12 +64,12 @@ test 'a test of the runtime on the runtime that a run makes for the machine mode
 	let job = modelledJob(writtenHere(made, name: "writing.maxon", text: writingSource))
 	let runtimes = modelRuntimes(made, job: job, options: options)
 	requireComparedAlike(runtimes, job: job, options: options)
-	let shared = runtimes.modelled.clone().unwrap()
+	let shared = modelRuntime(runtimes)
 	var digests as Array with ModelDigests
 	digests = Array.create(0)
 	for build in [shared.clone(), withOtherCode(shared)] 'builds'
 		var errs = diag.ErrorList.create(0)
-		let program = compileForModel(job.file, expect: job.expect, given: modelGiven(options), reader: ModelReader.compares, errs: errs, build: Option.some(build.clone()))
+		let program = compileForModel(job.file, options: modelOptions(modelGiven(options), expect: job.expect), reader: ModelReader.compares, errs: errs, build: Option.some(build.clone()))
 		requireClean(errs, what: "the program on the runtime made for the machine model")
 		digests.push(program.unwrap().digests.clone().unwrap())
 	end 'builds'
@@ -105,9 +106,9 @@ test 'a run that compares fails a test of the runtime whose code for the machine
 	let options = comparingOptions(made)
 	let job = modelledJob(writtenHere(made, name: "writing.maxon", text: writingSource))
 	var runtimes = modelRuntimes(made, job: job, options: options)
-	runtimes.modelled = Option.some(withOtherCode(runtimes.modelled.clone().unwrap()))
+	runtimes.shared.others = [withOtherCode(modelRuntime(runtimes))]
 	let failed = modelledResult(runtimes, job: job, options: options)
 	made.ended()
 	table.assertEqStr(failed.detail, expected: "the shared build differs from the build alone: the code that the machine model runs", label: "what the comparison says")
-	if failed.outcome != TestOutcome.testFailed or failed.aloneCheck != AloneCheck.compared or failed.failedRun != FailedRun.native then panic("modelbuild: a test that differs does not fail as one that was compared, whose rerun compares it again")
+	if failed.outcome != TestOutcome.testFailed or failed.aloneChecks.countOf(AloneCheck.compared) != 1 or failed.failedRun != FailedRun.native then panic("modelbuild: a test that differs does not fail as one that was compared, whose rerun compares it again")
 end 'a run that compares fails a test of the runtime whose code for the machine model differs from the one compiled alone'

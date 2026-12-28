@@ -1,0 +1,125 @@
+// A run of the compiler that a step of the nightly judges: under a hash seed of its own, said before it starts with the command that
+// repeats it, and said red with why and with that command.
+
+// The most that is kept of each stream of a run.
+let keptStreamBytes = 16 * 1024 * 1024 as ByteLimit
+
+union CompilerEnding
+	ended(status TerminationStatus)
+	// unended says why the run gave no status.
+	unended(reason String)
+end 'CompilerEnding'
+
+// How a run ended, what it wrote and how long it took.
+type CompilerRun
+	let ending as CompilerEnding
+	let stdout as String
+	let stderr as String
+	let milliseconds as Count
+
+	static function make(consumes ending CompilerEnding, consumes stdout String, consumes stderr String, milliseconds Count) returns Self
+		return Self{ending: ending, stdout: stdout, stderr: stderr, milliseconds: milliseconds}
+	end 'make'
+
+	function seconds() returns String
+		return "{milliseconds / 1000}.{milliseconds mod 1000 / 100}"
+	end 'seconds'
+end 'CompilerRun'
+
+// What runs the compiler.
+interface CompilerRunner
+	// The hash seed of the next run.
+	function seed(mutates self) returns String
+	function ran(mutates self, compiler String, arguments StringArray, root String, deadline WaitDeadlineMs) returns CompilerRun
+end 'CompilerRunner'
+
+type ProcessRunner implements CompilerRunner
+	// The compiler's command that every run of this runner is of, which a run with no status is named by.
+	let command as String
+
+	static function make(consumes command String) returns Self
+		return Self{command: command}
+	end 'make'
+
+	function seed(mutates self) returns String
+		return replay.seedForRun()
+	end 'seed'
+
+	function ran(mutates self, compiler String, arguments StringArray, root String, deadline WaitDeadlineMs) returns CompilerRun
+		let directory = try FilePath.from(root) otherwise return CompilerRun.make(CompilerEnding.unended("'{root}' is no directory to run the compiler in"), stdout: "", stderr: "", milliseconds: 0)
+		var config = Configuration.create(Executable.name(compiler.clone()), deadline: deadline)
+		config.arguments = arguments.clone()
+		config.workingDirectory = WorkingDirectory.at(directory)
+		config.standardOutput = OutputDestination.collect(keptStreamBytes)
+		config.standardError = OutputDestination.collect(keptStreamBytes)
+		let started = Clock.nowMs()
+		let out = try config.run() otherwise (error) 'unended'
+			let written = writtenBeforeTheEnd(error)
+			return CompilerRun.make(CompilerEnding.unended("`maxon {self.command}` gave no status: {error.displayReason()}"), stdout: written.stdout.clone(), stderr: written.stderr.clone(), milliseconds: Clock.elapsedMs(started) as Count)
+		end 'unended'
+		return CompilerRun.make(CompilerEnding.ended(out.status.clone()), stdout: out.stdout.clone(), stderr: out.stderr.clone(), milliseconds: Clock.elapsedMs(started) as Count)
+	end 'ran'
+end 'ProcessRunner'
+
+// The hash tier that the environment names, empty where it names none.
+function namedTier() returns String
+	return try Process.environmentVariable(replay.tierVariable) otherwise ""
+end 'namedTier'
+
+// The words a run of the compiler is given, which pin its hash seed and, where one is named, its tier, and the command that repeats
+// the run from the repository's root.
+type CompilerCommand
+	let words as StringArray
+	let repeated as String
+
+	static function make(compiler String, arguments StringArray, root String, tier String, seed String) returns Self
+		var words = StringArray.create(0)
+		words.push("{replay.seedPrefix}{seed}")
+		if tier != "" then words.push("{replay.tierPrefix}{tier}")
+		words.append(arguments.clone())
+		return Self{words: words, repeated: replay.line(compiler, seed: seed, tier: tier, arguments: arguments, root: root)}
+	end 'make'
+end 'CompilerCommand'
+
+function sayWritten(text String, mutates log L) uses L where L implements Log
+	let written = text.trimEnd().clone()
+	if not written.isEmpty() then log.say(written)
+end 'sayWritten'
+
+// Runs the command and says what it wrote. Which run it is goes out before it starts, so that a job that its bound ends shows what it
+// was running.
+function saidRun(subject String, command CompilerCommand, compiler String, root String, deadline WaitDeadlineMs, mutates runner R, mutates log L) uses R, L returns CompilerRun where R implements CompilerRunner, L implements Log
+	log.say("== {subject}\n{command.repeated}")
+	let run = runner.ran(compiler, arguments: command.words, root: root, deadline: deadline)
+	sayWritten(run.stdout, log: log)
+	sayWritten(run.stderr, log: log)
+	return run
+end 'saidRun'
+
+// Why the run of `maxon <command>` did not end as a run that passed does: none where it exited 0.
+function uncleanRun(run CompilerRun, command String) returns Option with String
+	return match run.ending 'ending'
+		unended(reason) gives Option.some(reason.clone())
+		ended(status) gives uncleanStatus(status, command: command)
+	end 'ending'
+end 'uncleanRun'
+
+function uncleanStatus(status TerminationStatus, command String) returns Option with String
+	return match status 'status'
+		signalled(signal) gives Option.some("`maxon {command}` was ended by signal {signal}")
+		exited(code) gives Option.none as Option with String if code == 0 else Option.some("`maxon {command}` exited {code}")
+	end 'status'
+end 'uncleanStatus'
+
+// The line of a run's result and its time.
+function outcomeLine(red bool, seconds String, subject String) returns String
+	let mark = "red  " if red else "green"
+	return "{mark}  {seconds}s  {subject}"
+end 'outcomeLine'
+
+// Says a red run with why and with its command, which go to the step's summary at once: a step that its bound ends has then named
+// every run that was red until then.
+function reportRed(subject String, why String, command String, mutates log L) uses L throws CiFault where L implements Log
+	log.say("red: {subject}: {why}\n  repeat it from the repository's root: {command}")
+	try log.summary("\n`{subject}`: {why}. Repeat it from the repository's root:\n\n```\n{command}\n```\n")
+end 'reportRed'

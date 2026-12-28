@@ -272,43 +272,141 @@ enum TestOutcome
 	testManual
 end 'TestOutcome'
 
-// AloneCheck is what a run that compares each shared build with the build alone (commandline.compareAloneFlag) came to for a test:
-// nothing where it built none or was not asked, the comparison, or a build alone that no shared build is there to compare with.
+// AloneCheck is what a run that compares each shared build with the build alone (commandline.compareAloneFlag) came to for a build of a
+// case: the comparison; a build alone, where no shared build serves what the case asks; or why the runner compiles no program of the case.
 enum AloneCheck
-	unmade
 	compared
 	unshared
+	fixCase
+	commandCase
+	repeated
+	keptExecutable
 
-	// of is the check of a test that was built, on a shared build too where one serves it.
-	static function of(served bool) returns AloneCheck
-		return AloneCheck.compared if served else AloneCheck.unshared
-	end 'of'
+	// uncompiled is what the runner makes no program for, counted, or "" of a build.
+	function uncompiled(count Count) returns String
+		return match self 'check'
+			compared or
+			unshared gives ""
+			fixCase gives counted(count, one: "fix case", many: "fix cases")
+			commandCase gives counted(count, one: "command case", many: "command cases")
+			repeated gives counted(count, one: "repeated run", many: "repeated runs")
+			keptExecutable gives counted(count, one: "kept executable", many: "kept executables")
+		end 'check'
+	end 'uncompiled'
 end 'AloneCheck'
 
-// AloneChecks counts the checks of a run, which says them where it was asked for them.
+// AloneChecks are how many builds came to each AloneCheck, of a case or of a run, in the order of its cases.
 type AloneChecks
-	var asked as bool
-	var compared as Count
-	var unshared as Count
+	var counts as project.CountList
 
-	static function make(asked bool) returns AloneChecks
-		return AloneChecks{asked: asked, compared: 0, unshared: 0}
+	static function make(consumes counts project.CountList) returns AloneChecks
+		return AloneChecks{counts: counts}
 	end 'make'
 
+	static function none() returns AloneChecks
+		var counts = project.CountList.create(0)
+		for _ in AloneCheck.allCases 'checks'
+			counts.push(0)
+		end 'checks'
+		return AloneChecks.make(counts)
+	end 'none'
+
+	static function of(check AloneCheck) returns AloneChecks
+		var checks = AloneChecks.none()
+		checks.note(check)
+		return checks
+	end 'of'
+
 	function note(mutates self, check AloneCheck)
-		match check 'check'
-			unmade then return
-			compared then compared = offsetBy(compared, by: 1)
-			unshared then unshared = offsetBy(unshared, by: 1)
-		end 'check'
+		try counts.set(check.ordinal, value: table.successor(self.countOf(check))) otherwise panic("test: a check past the checks")
 	end 'note'
 
-	// line is what the run says of its checks at its end, that it compared nothing too.
-	function line() returns String
-		if not asked then return ""
-		return "{counted(compared, one: "shared build", many: "shared builds")} compared with the build alone, {unshared} compiled alone only\n"
-	end 'line'
+	function append(mutates self, other AloneChecks)
+		for check in AloneCheck.allCases 'checks'
+			try counts.set(check.ordinal, value: offsetBy(self.countOf(check), by: other.countOf(check))) otherwise panic("test: a check past the checks")
+		end 'checks'
+	end 'append'
+
+	function countOf(check AloneCheck) returns Count
+		return table.itemAt(counts, at: check.ordinal)
+	end 'countOf'
+
+	// uncompiled is what of the run the runner compiled no program of, by its kind, or "".
+	function uncompiled() returns String
+		var total = 0 as Count
+		var kinds = ast.StringList.create(0)
+		for check in AloneCheck.allCases 'kinds'
+			let count = self.countOf(check)
+			let said = check.uncompiled(count)
+			if count == 0 or said == "" then continue 'kinds'
+			total = offsetBy(total, by: count)
+			kinds.push(said)
+		end 'kinds'
+		return "" if total == 0 else ", {total} not compiled by the run ({kinds.joined(separator: ", ")})"
+	end 'uncompiled'
 end 'AloneChecks'
+
+// AloneTally is what a run says at its end of the builds that its cases share: of each that was planned and does not compile, in every
+// run, and where the run compares each with the build alone (asked), what became of every case.
+type AloneTally
+	var asked as bool
+	var checks as AloneChecks
+	var plan as SharingPlan
+
+	static function make(asked bool) returns AloneTally
+		return AloneTally{asked: asked, checks: AloneChecks.none(), plan: SharingPlan.none()}
+	end 'make'
+
+	// said is the lines of the tally, each with its newline.
+	function said() returns String
+		var lines = ""
+		for unmade in plan.unmade 'unmade'
+			lines = "{lines}{unmade}\n"
+		end 'unmade'
+		if not asked then return lines
+		let compared = checks.countOf(AloneCheck.compared)
+		let unshared = checks.countOf(AloneCheck.unshared)
+		let why = " (no build of the run serves what they ask)" if unshared > 0 and plan.unmade.isEmpty() else ""
+		lines = "{lines}{counted(compared, one: "shared build", many: "shared builds")} compared with the build alone, {unshared} compiled alone only{why}{checks.uncompiled()}\n"
+		let fault = self.fault()
+		if fault.isSome() then return "{lines}{fault.unwrap()}\n"
+		return lines
+	end 'said'
+
+	// fault is why a run that compares proves nothing of what it was asked and fails, whatever its cases came to: a build that it planned
+	// does not compile, or it compared none of the builds that its cases were to share.
+	function fault() returns Option with String
+		if not asked then return Option.none
+		if not plan.unmade.isEmpty() then return Option.some("{comparesNothing}: a build that its cases share does not compile")
+		if plan.cases == 0 or checks.countOf(AloneCheck.compared) > 0 or checks.countOf(AloneCheck.unshared) == 0 then return Option.none
+		return Option.some("{comparesNothing}: {counted(plan.cases, one: "build", many: "builds")} of its cases were to share one, and none was compared")
+	end 'fault'
+end 'AloneTally'
+
+// comparesNothing begins the line in which a run that compares each shared build with the build alone says that it fails for having
+// compared too little.
+let comparesNothing = "the comparison with the build alone fails"
+
+// AloneComparison is the check of a build of a case in a run that compares (AloneChecks), and how the build alone differs, or none.
+type AloneComparison
+	var checks as AloneChecks
+	var change as Option with String
+
+	static function make(checks AloneChecks, change Option with String) returns AloneComparison
+		return AloneComparison{checks: checks.clone(), change: change.clone()}
+	end 'make'
+end 'AloneComparison'
+
+// AloneBuild makes the build of a case alone and gives how it differs from the shared one, or none.
+typealias AloneBuild = function() returns Option with String
+
+// comparedAlone is the check of a build of a case in the run corpus, and its comparison: onBuild is what the compile itself says it was
+// made on (CompileStart.onBuild), and alone makes the other build where there is one to compare.
+function comparedAlone(corpus CorpusOptions, onBuild bool, alone AloneBuild) returns AloneComparison
+	if not corpus.comparesAlone then return AloneComparison.make(AloneChecks.none(), change: Option.none)
+	if not onBuild then return AloneComparison.make(AloneChecks.of(AloneCheck.unshared), change: Option.none)
+	return AloneComparison.make(AloneChecks.of(AloneCheck.compared), change: alone())
+end 'comparedAlone'
 
 // TestResult is the outcome of a test with what to say of it: what failed, or why an unsupported test is.
 type TestResult
@@ -339,15 +437,15 @@ type TestResult
 	// or is not its build alone: the run gives it the command that runs the test again (TestRun.tookResult), which only the run's
 	// supervisor can spell.
 	var namesRerun as bool
-	// aloneCheck is what became of the test in a run that compares each shared build with the build alone.
-	var aloneCheck as AloneCheck
+	// aloneChecks are what became of the test's builds in a run that compares each shared build with the build alone, none in another.
+	var aloneChecks as AloneChecks
 	// mint is the edits of the test's spec file that give its maxoncstderr block the compiler's text, on a result whose failure
 	// is only that text (errorsMint).
 	var mint as syntax.Edits
 
 	// of is a result of the outcome with what to say of it, which one that passed, was left out or is run by hand has not.
 	static function of(outcome TestOutcome, consumes detail String = "") returns TestResult
-		return TestResult{outcome: outcome, detail: detail, report: "", runNanos: 0, runs: 0, interpretedNanos: 0, modelRuns: 0, modelNanos: 0, startsHostProcess: false, forRunOrHost: false, failedRun: FailedRun.native, namesRerun: false, aloneCheck: AloneCheck.unmade, mint: syntax.Edits.create(0)}
+		return TestResult{outcome: outcome, detail: detail, report: "", runNanos: 0, runs: 0, interpretedNanos: 0, modelRuns: 0, modelNanos: 0, startsHostProcess: false, forRunOrHost: false, failedRun: FailedRun.native, namesRerun: false, aloneChecks: AloneChecks.none(), mint: syntax.Edits.create(0)}
 	end 'of'
 
 	static function failed(consumes detail String) returns TestResult
@@ -361,12 +459,19 @@ type TestResult
 		return result
 	end 'rerunnable'
 
-	// checkedAs is this one with check, which it carries to the result.
-	function checkedAs(consumes self, check AloneCheck) returns TestResult
+	// checkedAs is this one with checks too, which it carries to the run's tally.
+	function checkedAs(consumes self, checks AloneChecks) returns TestResult
 		var held = self
-		held.aloneCheck = check
+		held.aloneChecks.append(checks)
 		return held
 	end 'checkedAs'
+
+	// uncompiledAs is this one of a case that the runner compiles no program of, for check.
+	function uncompiledAs(consumes self, check AloneCheck) returns TestResult
+		var held = self
+		held.aloneChecks = AloneChecks.of(check)
+		return held
+	end 'uncompiledAs'
 
 	static function failedIn(run FailedRun, consumes detail String) returns TestResult
 		var result = TestResult.failed(detail)
@@ -920,9 +1025,8 @@ type CorpusOptions
 	var compilesOnly as bool
 	// comparesDebugInfo fails a program, but a test of the runtime, whose executable debug info changes.
 	var comparesDebugInfo as bool
-	// unshared has every program compiled on the library that its own reach scans (commandline.noSharedLibraryFlag), where a run
-	// with enough programs to share one compiles the library once for all of them and so gives no program the reach that a
-	// program of a user has.
+	// unshared has every program compiled on the library that its own reach scans, as a program of a user is, and every test of the
+	// runtime compile the runtime (commandline.noSharedLibraryFlag), where a run with enough of either compiles it once for all of them.
 	var unshared as bool
 	// comparesAlone fails a program whose build on the run's shared library is not its build alone (commandline.compareAloneFlag,
 	// OtherBuild).
@@ -1541,11 +1645,11 @@ function runSelected(consumes jobs Jobs, options CorpusOptions, width RunWidth) 
 	if options.sanitizes or holdsFreeLog(selected) then sanitized = corpusRuntime(corpus, jobs: jobs, build: CorpusBuild.sanitized, errs: errs)
 	var runtimes = RunRuntimes.make(shared, host: SharedRuntime.none(options.base.scratches), traced: SharedRuntime.none(options.base.scratches), sanitized: sanitized, sanitizedTraced: SharedRuntime.none(options.base.scratches))
 	if options.comparesDebugInfo then runtimes.described = corpusRuntime(corpus, jobs: jobs, build: CorpusBuild.described, errs: errs)
-	runtimes.modelled = modelBuildFor(runtimes.shared, jobs: jobs, options: options, errs: errs)
 	if errs.count() > 0 'unprepared'
 		_ = runScratch.finish()
 		return report(errs)
 	end 'unprepared'
+	reportSharing(runtimes.plan())
 	let reports = corpusReports(selected)
 	return runJobs(runtimes, jobs: selected, files: SpecFiles.create(0), corpus: corpus, verbose: options.verbose, scratch: runScratch, width: width, reports: reports, tally: Tally.reported)
 end 'runSelected'
@@ -1586,17 +1690,16 @@ end 'tierPrefix'
 // prepareSharedRuntime is the runtime of the target that every compile of a run of tests links with, checked and compiled
 // once. It panics when the runtime does not compile, since no test could then say anything about the program it compiles.
 function prepareSharedRuntime(target ast.Target, given Options) returns SharedRuntime
-	return prepareCachedRuntime(target, cacheDir: given.cacheDir, sharesLibrary: false, verifies: false, tier: diag.CodeTier.build, staging: ast.StringList.create(0), switches: ast.RuntimeSwitches.none(), given: given)
+	return prepareCachedRuntime(target, cacheDir: given.cacheDir, sharesLibrary: false, verifies: false, tier: diag.CodeTier.build, switches: ast.RuntimeSwitches.none(), given: given)
 end 'prepareSharedRuntime'
 
 // prepareCachedRuntime is prepareSharedRuntime for programs compiled with the build cache at cacheDir, or with none when it is
 // empty: the compiler's digest, which every key holds, is read once for the run. With sharesLibrary the standard library is
 // compiled once too, for the programs whose options ask for it.
 // With verifies the runtime's and the library's functions are verified as they are compiled (--verify-ir). The library is
-// compiled for the programs checked to tier, whose lint reads its effect facts, and again for each module of staging, with its
-// files of tests, for the programs staged there (SharedRuntime.staged).
-function prepareCachedRuntime(target ast.Target, cacheDir String, sharesLibrary bool, verifies bool, tier diag.CodeTier, staging ast.StringList, switches ast.RuntimeSwitches, given Options) returns SharedRuntime
-	return preparedRuntime(cachedRuntimeOptions(target, cacheDir: cacheDir, sharesLibrary: sharesLibrary, verifies: verifies, tier: tier, switches: switches, given: given), staging: staging)
+// compiled for the programs checked to tier, whose lint reads its effect facts.
+function prepareCachedRuntime(target ast.Target, cacheDir String, sharesLibrary bool, verifies bool, tier diag.CodeTier, switches ast.RuntimeSwitches, given Options) returns SharedRuntime
+	return preparedRuntime(cachedRuntimeOptions(target, cacheDir: cacheDir, sharesLibrary: sharesLibrary, verifies: verifies, tier: tier, switches: switches, given: given))
 end 'prepareCachedRuntime'
 
 // cachedRuntimeOptions are the options of the runtime that prepareCachedRuntime prepares.
@@ -1613,16 +1716,16 @@ end 'cachedRuntimeOptions'
 
 // preparedRuntime is the runtime that options ask for (SharedRuntime.prepare), for a test of the compiler: it panics when the
 // runtime does not compile. A command takes the errors instead, which a runtime file changed under it makes.
-function preparedRuntime(options Options, staging ast.StringList) returns SharedRuntime
+function preparedRuntime(options Options) returns SharedRuntime
 	var errs = diag.ErrorList.create(0)
-	let shared = SharedRuntime.prepare(options, staging: staging, errs: errs)
+	let shared = SharedRuntime.prepare(options, errs: errs)
 	if errs.count() > 0 then panic("test: the runtime does not compile: {joinErrors(errs)}")
 	return shared
 end 'preparedRuntime'
 
 // runtimeSwitched is the runtime of switchedRuntimeOptions, which shares no library.
 function runtimeSwitched(corpus CorpusOptions, cacheDir String, tier diag.CodeTier, traces bool, sanitizes bool, mutates errs diag.ErrorList) returns SharedRuntime
-	return SharedRuntime.prepare(switchedRuntimeOptions(corpus, cacheDir: cacheDir, tier: tier, traces: traces, sanitizes: sanitizes), staging: ast.StringList.create(0), errs: errs)
+	return SharedRuntime.prepare(switchedRuntimeOptions(corpus, cacheDir: cacheDir, tier: tier, traces: traces, sanitizes: sanitizes), errs: errs)
 end 'runtimeSwitched'
 
 // switchedRuntimeOptions are the options of a runtime of the run's target prepared as prepareCachedRuntime prepares one, on the
@@ -1647,17 +1750,8 @@ function testOptions(given Options) returns Options
 end 'testOptions'
 
 function sharedBuildOptions(shared SharedRuntime) returns Options
-	var options = testOptions(shared.blankOptions())
-	if shared.cacheDir != "" then takeCache(options, dir: shared.cacheDir, compiler: shared.compiler)
-	return options
+	return testOptions(shared.blankOptions())
 end 'sharedBuildOptions'
-
-// interpretedTestOptions are testOptions for a test that the interpreter runs too, on the IR as lowered.
-function interpretedTestOptions(given Options) returns Options
-	var options = testOptions(given)
-	options.keepsLowered = true
-	return options
-end 'interpretedTestOptions'
 
 // runsProgram is whether a run of the corpus goes on past the compile of the program of expect: it expects no compile error, and is
 // more than compiled.
@@ -1686,49 +1780,9 @@ function programOptions(given Options, expect Expectation, corpus CorpusOptions)
 	if options.runtimeSwitches.sanitizes then return options
 	options.verifyIr = corpus.verifiesIr
 	options.keepsLowered = interpretsProgram(expect, corpus: corpus)
-	options.keepsIrText = expect.irTier or holdsIrClaims(expect, target: corpus.target)
+	options.keepsIrText = readsIrText(expect, target: corpus.target)
 	return options
 end 'programOptions'
-
-// CaseSource is the program of a case of a test runner: at a path, a source held in memory, named in the diagnostics, or the files of a
-// project held in memory, as the directory root holds them.
-union CaseSource
-	stored(path String)
-	held(name String, text String)
-	filed(root String, files project.SourceFileList)
-end 'CaseSource'
-
-// CaseBuild is what the compile of a case made, and whether it was made on the run's shared library.
-type CaseBuild
-	var compiled as CompiledProgram
-	var onLibrary as bool
-
-	static function make(consumes compiled CompiledProgram, onLibrary bool) returns CaseBuild
-		return CaseBuild{compiled: compiled, onLibrary: onLibrary}
-	end 'make'
-end 'CaseBuild'
-
-// compileCase makes the executable of a case of either test runner at output, with options: on the build of the library of shared that
-// serves them (SharedRuntime.buildFor), unless alone, and otherwise with the build cache of the run, where they may use it.
-function compileCase(shared SharedRuntime, source CaseSource, output String, consumes options Options, alone bool, mutates errs diag.ErrorList) returns CaseBuild
-	var given = options
-	given.sharesLibrary = not alone and shared.buildFor(given).isSome()
-	if not given.sharesLibrary and shared.cacheDir != "" then takeCache(given, dir: shared.cacheDir, compiler: shared.compiler)
-	let compiled = match source 'source'
-		stored(path) gives compileProjectWith(shared, path: path, output: output, options: given, errs: errs)
-		held(name, text) gives compileSourceWith(shared, path: name, text: text, output: output, options: given, errs: errs)
-		filed(root, files) gives compileFilesWith(shared, path: root, files: project.SourceFiles.whole(files.clone()), output: output, options: given, errs: errs)
-	end 'source'
-	return CaseBuild.make(compiled, onLibrary: given.sharesLibrary)
-end 'compileCase'
-
-// compileForTest is compileCase of the program of expect at file in the run corpus, so that a test that expects an error the generate
-// stage raises gets it.
-function compileForTest(shared SharedRuntime, file String, expect Expectation, output String, corpus CorpusOptions, alone bool, mutates errs diag.ErrorList) returns CaseBuild
-	let built = compileCase(shared, source: CaseSource.stored(file.clone()), output: output, options: programOptions(shared.blankOptions(), expect: expect, corpus: corpus), alone: alone, errs: errs)
-	diag.sortErrors(errs)
-	return built
-end 'compileForTest'
 
 // CorpusBuild is one of the builds that a run of the corpus makes of its programs, each on a runtime of its own: the one that is judged,
 // the one with debug info that commandline.compareDebugInfoFlag holds that one to, and the sanitized one.
@@ -1741,25 +1795,25 @@ enum CorpusBuild
 	function makes(expect Expectation, corpus CorpusOptions) returns bool
 		return match self 'build'
 			judged gives true
-			described gives expect.errors.isEmpty()
+			described gives expect.errors.isEmpty() and not expect.runtimeTier
 			sanitized gives sanitizesProgram(expect, corpus: corpus)
 		end 'build'
 	end 'makes'
 end 'CorpusBuild'
 
 // corpusRuntime is the runtime that the run corpus compiles build of the programs of jobs on, with the builds of the library that enough
-// of them share. The judged one is what the tests of the runtime compile on too, and the programs for the machine model where its key is
-// theirs (modelBuildFor).
+// of them share. The judged one is what the tests of the runtime compile on too, and the programs for the machine model on one of its
+// others where its key is not theirs.
 function corpusRuntime(corpus CorpusOptions, jobs Jobs, build CorpusBuild, mutates errs diag.ErrorList) returns SharedRuntime
+	let options = corpusRuntimeOptions(corpus, build: build)
+	return SharedRuntime.prepareFor(options, cases: corpusCases(options, jobs: jobs, build: build, corpus: corpus), compares: corpus.comparesAlone, errs: errs)
+end 'corpusRuntime'
+
+function corpusRuntimeOptions(corpus CorpusOptions, build CorpusBuild) returns Options
 	var options = switchedRuntimeOptions(corpus, cacheDir: "", tier: diag.CodeTier.build, traces: false, sanitizes: build == CorpusBuild.sanitized)
 	if build == CorpusBuild.described then options.debugInfo = true
-	var cases = corpusCases(options, jobs: jobs, build: build, corpus: corpus)
-	if build == CorpusBuild.judged 'runtime'
-		cases.append(modelCases(jobs, options: corpus))
-		cases.append(runtimeTestCases(jobs, given: options, options: corpus))
-	end 'runtime'
-	return SharedRuntime.prepareFor(options, cases: cases, compares: corpus.comparesAlone, errs: errs)
-end 'corpusRuntime'
+	return options
+end 'corpusRuntimeOptions'
 
 // corpusCases are the options of the compiles that the run corpus makes of build of the programs of jobs on a runtime prepared with
 // options, and none where it compiles each program on the library that its own reach scans.
@@ -1774,25 +1828,77 @@ function corpusCases(options Options, jobs Jobs, build CorpusBuild, corpus Corpu
 			corpus(value) gives value.clone()
 			spec(_) panic("test: a spec test in a run of the corpus")
 		end 'job'
-		if compilesProgram(program, corpus: held) and build.makes(program.expect, corpus: held) then cases.push(programOptions(options, expect: program.expect, corpus: held))
+		match corpusCompile(program, build: build, given: options, corpus: held) 'compiles'
+			some(compiled) then cases.push(compiled.clone())
+			none then break
+		end 'compiles'
 	end 'jobs'
 	return cases
 end 'corpusCases'
 
-// compilesProgram is whether the run corpus compiles the program of job on the runtime that its programs share, which it does for one
-// copy alone, and for no test of the runtime, which compiles the runtime.
-function compilesProgram(job CorpusJob, corpus CorpusOptions) returns bool
-	if job.leftOut or job.byHand or job.copying.copy != 1 or job.expect.runtimeTier or corpus.scheduled.runsKept() then return false
+// corpusCompile is the options of the compile that the run corpus makes of build of the program of job on a runtime whose options given
+// is, or none where it makes none: what plans the run's builds, the compile itself and the one it is compared with all take them from here.
+// A program that --repeat runs again is compiled for its first copy alone.
+function corpusCompile(job CorpusJob, build CorpusBuild, given Options, corpus CorpusOptions) returns Option with Options
+	if job.leftOut or job.byHand or job.copying.copy != 1 then return Option.none
 	return match consumes stagingOf(job, options: corpus) 'staging'
-		refused(_) gives false
-		unsupported(_) gives false
-		skippedForRunOrHost(_) gives false
-		modelled or
+		refused(_) gives Option.none
+		unsupported(_) gives Option.none
+		skippedForRunOrHost(_) gives Option.none
 		fixCase or
-		command gives false
-		compiles gives true
+		command gives Option.none
+		modelled gives Option.some(modelOptions(modelGiven(corpus), expect: job.expect)) if build == CorpusBuild.judged else Option.none
+		compiles gives compiledProgramOptions(job.expect, build: build, given: given, corpus: corpus)
 	end 'staging'
-end 'compilesProgram'
+end 'corpusCompile'
+
+// compiledProgramOptions is corpusCompile of a program that is compiled for the run's target, a test of the runtime too, which has the
+// judged build alone, and none of any where the run runs the executables that another kept.
+function compiledProgramOptions(expect Expectation, build CorpusBuild, given Options, corpus CorpusOptions) returns Option with Options
+	if corpus.scheduled.runsKept() or not build.makes(expect, corpus: corpus) then return Option.none
+	return Option.some(runtimeTestOptions(given, expect: expect, corpus: corpus) if expect.runtimeTier else programOptions(given, expect: expect, corpus: corpus))
+end 'compiledProgramOptions'
+
+// CaseCompile is a compile of a case of a test runner: its program and the options it is compiled with, on shared.
+type CaseCompile
+	var shared as SharedRuntime
+	var source as ProgramSource
+	var options as Options
+
+	static function make(shared SharedRuntime, consumes source ProgramSource, consumes options Options) returns CaseCompile
+		return CaseCompile{shared: shared.clone(), source: source, options: options}
+	end 'make'
+
+	// ofCorpus is the compile that the run corpus makes of build of the program of job on shared, or none where it makes none.
+	static function ofCorpus(shared SharedRuntime, job CorpusJob, build CorpusBuild, corpus CorpusOptions) returns Option with CaseCompile
+		let source = ProgramSource.runtimeTest(job.file.clone()) if job.expect.runtimeTier else ProgramSource.stored(job.file.clone())
+		return match consumes corpusCompile(job, build: build, given: shared.blankOptions(), corpus: corpus) 'compiles'
+			some(options) gives Option.some(CaseCompile.make(shared, source: source, options: options))
+			none gives Option.none
+		end 'compiles'
+	end 'ofCorpus'
+
+	// at makes the executable at output, with its errors, sorted, in errs, so that a test that expects an error the generate stage
+	// raises gets it.
+	function at(output String, mutates errs diag.ErrorList, alone bool = false) returns CompiledProgram
+		let compiled = compileOn(shared, source: source, output: output, options: options, errs: errs, alone: alone)
+		diag.sortErrors(errs)
+		return compiled
+	end 'at'
+
+	// changeBeside is how the build of kind that this compile makes beside the one at exe, which says said, differs from it, or none.
+	function changeBeside(exe String, kind BuildKind, said BuildText) returns Option with String
+		let other = OtherBuild.beside(kind, exe: exe, scratches: shared.scratches)
+		var errs = diag.ErrorList.create(0)
+		let again = self.at(other.exe, errs: errs, alone: kind == BuildKind.alone)
+		return other.change(exe, said: said, again: BuildText.of(again, errs: errs))
+	end 'changeBeside'
+
+	// compared is the check of built, which this compile made at exe with errs, in the run corpus, and its comparison with the build alone.
+	function compared(corpus CorpusOptions, exe String, built CompiledProgram, errs diag.ErrorList) returns AloneComparison
+		return comparedAlone(corpus, onBuild: built.onBuild, alone: function() gives changeBeside(exe, kind: BuildKind.alone, said: BuildText.of(built, errs: errs)))
+	end 'compared'
+end 'CaseCompile'
 
 function joinErrors(errs diag.ErrorList) returns String
 	var out = ByteArray.create(0)
@@ -1854,24 +1960,37 @@ function stageProgram(runtimes RunRuntimes, job CorpusJob, index Count, exe Stri
 		modelled then return stageModelRun(runtimes, job: job, options: options)
 		unsupported(reason) then return Staged.done(TestResult.unsupported(reason))
 		skippedForRunOrHost(reason) then return Staged.done(TestResult.skippedForRunOrHost(reason))
-		fixCase then return Staged.done(fixCaseResult(job.file, exe: exe, target: options.target, given: runtimes.shared.blankOptions()))
+		fixCase then return Staged.done(fixCaseResult(job.file, exe: exe, target: options.target, given: runtimes.shared.blankOptions()).uncompiledAs(AloneCheck.fixCase))
 		command then return stageCommandCase(runtimes.shared, job: job, index: index, options: options)
 		compiles then break
 	end 'staging'
 	match options.scheduled 'scheduled'
-		runs(dir, kept) then return stageKept(dir, kept: kept, job: job, index: index, exe: exe, options: options)
+		runs(dir, kept) then return stagedChecked(stageKept(dir, kept: kept, job: job, index: index, exe: exe, options: options), checks: AloneChecks.of(AloneCheck.keptExecutable))
 		none or
 		keeps then break
 	end 'scheduled'
-	if job.expect.runtimeTier then return stageRuntimeTest(runtimes.shared, job: job, index: index, exe: exe, options: options)
-	var errs = diag.ErrorList.create(0)
-	let built = compileForTest(runtimes.shared, file: job.file, expect: job.expect, output: exe, corpus: options, alone: false, errs: errs)
-	var check = AloneCheck.unmade
-	if options.comparesAlone then check = AloneCheck.of(built.onLibrary)
-	let change = programChange(runtimes, job: job, exe: exe, built: built, errs: errs, options: options)
-	if change.isSome() then return stagedChecked(doneBuilt(TestResult.failed(change.unwrap()), exe: exe, built: errs.count() == 0, debugInfo: options.base.debugInfo), check: check)
-	return stagedChecked(checkTest(job.expect, file: job.file, compiled: built.compiled, errs: errs, index: index, serial: job.serial, exe: exe, options: options), check: check)
+	return match consumes CaseCompile.ofCorpus(runtimes.shared, job: job, build: CorpusBuild.judged, corpus: options) 'judged'
+		some(compile) gives stageCompile(compile, runtimes: runtimes, job: job, index: index, exe: exe, options: options)
+		none gives panic("test: the run compiles {job.name} and judges no build of it")
+	end 'judged'
 end 'stageProgram'
+
+// stageCompile is stageProgram of a program that the run compiles, by compile.
+function stageCompile(compile CaseCompile, runtimes RunRuntimes, job CorpusJob, index Count, exe String, options CorpusOptions) returns Staged
+	var errs = diag.ErrorList.create(0)
+	let built = compile.at(exe, errs: errs)
+	var change = Option.none as Option with String
+	if options.comparesDebugInfo and errs.count() == 0 'compared'
+		change = match consumes CaseCompile.ofCorpus(runtimes.described, job: job, build: CorpusBuild.described, corpus: options) 'described'
+			some(described) gives described.changeBeside(exe, kind: BuildKind.withDebugInfo, said: BuildText.of(built, errs: errs))
+			none gives Option.none
+		end 'described'
+	end 'compared'
+	let alone = compile.compared(options, exe: exe, built: built, errs: errs)
+	if not change.isSome() then change = alone.change.clone()
+	if change.isSome() then return stagedChecked(doneBuilt(TestResult.failed(change.unwrap()), exe: exe, built: errs.count() == 0, debugInfo: options.base.debugInfo), checks: alone.checks)
+	return stagedChecked(checkTest(job.expect, file: job.file, compiled: built, errs: errs, index: index, serial: job.serial, exe: exe, options: options), checks: alone.checks)
+end 'stageCompile'
 
 // BuildKind is what a second build of a program is made with that the first is not: debug info, or a library of its own in place of
 // the run's shared one.
@@ -1971,27 +2090,6 @@ function sharedDifference(what String) returns String
 	return "the shared build differs from the build alone: {what}"
 end 'sharedDifference'
 
-// programChange is how the second builds that the run makes of the program of job differ from built, the judged one, which found errs and
-// is at exe, or none: with debug info, of a program that compiles, and alone, of one built on the shared library, whether it compiles or
-// not.
-function programChange(runtimes RunRuntimes, job CorpusJob, exe String, built CaseBuild, errs diag.ErrorList, options CorpusOptions) returns Option with String
-	if options.comparesDebugInfo and errs.count() == 0 'described'
-		let change = buildChange(BuildKind.withDebugInfo, shared: runtimes.described, file: job.file, expect: job.expect, exe: exe, built: built, errs: errs, options: options)
-		if change.isSome() then return change
-	end 'described'
-	if not options.comparesAlone or not built.onLibrary then return Option.none
-	return buildChange(BuildKind.alone, shared: runtimes.shared, file: job.file, expect: job.expect, exe: exe, built: built, errs: errs, options: options)
-end 'programChange'
-
-// buildChange is how the build of kind of the program of expect at file, made on shared, differs from built, which found errs and is at
-// exe, or none.
-function buildChange(kind BuildKind, shared SharedRuntime, file String, expect Expectation, exe String, built CaseBuild, errs diag.ErrorList, options CorpusOptions) returns Option with String
-	let other = OtherBuild.beside(kind, exe: exe, scratches: options.base.scratches)
-	var found = diag.ErrorList.create(0)
-	let again = compileForTest(shared, file: file, expect: expect, output: other.exe, corpus: options, alone: kind == BuildKind.alone, errs: found)
-	return other.change(exe, said: BuildText.of(built.compiled, errs: errs), again: BuildText.of(again.compiled, errs: found))
-end 'buildChange'
-
 // sidecarBytesAt is the sidecar beside the executable at exe, or nothing where it was built with none.
 function sidecarBytesAt(exe String) returns ByteArray
 	let sidecar = mxdbg.sidecarPathOf(exe)
@@ -2008,7 +2106,7 @@ function stageCommandCase(shared SharedRuntime, job CorpusJob, index Count, opti
 	let compiler = options.compiler.clone()
 	if not compiler.isSome() then panic("test: a command case in a run that made no copy of the compiler")
 	let result = runBuildCase(shared.scratches, compiler: compiler.unwrap(), dir: job.file, expect: job.expect, index: index, pins: options.pins)
-	return Staged.done(result.failingAs(FailedRun.buildCase))
+	return Staged.done(result.failingAs(FailedRun.buildCase).uncompiledAs(AloneCheck.commandCase))
 end 'stageCommandCase'
 
 // stageKept takes the program of job from the directory dir, in place of compiling it: it runs the executable that the
@@ -2020,16 +2118,16 @@ function stageKept(dir String, kept KeptCases, job CorpusJob, index Count, exe S
 	let held = FilePath.joinedSpelling(dir, name: "{kept.valueAt(slot).stem}{executableExtension(options.target)}")
 	let uncopied = copyFileTo(held, destination: exe, mode: FilePermission.executable)
 	if uncopied.isSome() then return Staged.done(TestResult.failed(uncopied.unwrap()))
-	return pendingRun(job.expect, compiled: CompiledProgram.nothing(), startsHostProcess: kept.valueAt(slot).startsHostProcess, index: index, exe: exe, runs: options.repeats, interprets: false, sanitizes: false, options: options)
+	return pendingRun(job.expect, compiled: CompiledProgram.nothing(), startsHostProcess: kept.valueAt(slot).startsHostProcess, index: index, exe: exe, runs: options.repeats, interprets: false, options: options)
 end 'stageKept'
 
 // pendingRun is the run of the executable at exe of a program that compiled.
-function pendingRun(expect Expectation, consumes compiled CompiledProgram, startsHostProcess bool, index Count, exe String, runs Count, interprets bool, sanitizes bool, options CorpusOptions) returns Staged
+function pendingRun(expect Expectation, consumes compiled CompiledProgram, startsHostProcess bool, index Count, exe String, runs Count, interprets bool, options CorpusOptions) returns Staged
 	var expected = expect.clone()
 	expected.deadlineMs = runDeadlineMs(expect.statedDeadlineMs, startsHostProcess: startsHostProcess)
 	// A program whose stacks move takes several times as long as one whose stacks do not.
 	if options.stackMoves > 0 then expected.deadlineMs = max(expected.deadlineMs, movedCaseDeadlineMs)
-	return Staged.needsRun(PendingRun.corpus(CorpusPending.make(index, exe: exe.clone(), expect: expected, compiled: compiled, runs: runs, interprets: interprets, sanitizes: sanitizes, shared: options.copies > 1)))
+	return Staged.needsRun(PendingRun.corpus(CorpusPending.make(index, exe: exe.clone(), expect: expected, compiled: compiled, runs: runs, interprets: interprets, shared: options.copies > 1)))
 end 'pendingRun'
 
 // holdsIrClaims is whether the compile of a test of the runtime or a project for target is held to the expect-ir directives it
@@ -2079,7 +2177,7 @@ function checkTest(expect Expectation, file String, consumes compiled CompiledPr
 	let startsHostProcess = compiled.generated.startsHostProcess
 	let unkept = keepCase(options, index: serial, expect: expect, file: file, scheduled: scheduling, startsHostProcess: startsHostProcess, exe: exe)
 	if unkept.isSome() then return doneBuilt(TestResult.failed(unkept.unwrap()), exe: exe, built: built, debugInfo: options.base.debugInfo)
-	return pendingRun(expect, compiled: compiled, startsHostProcess: startsHostProcess, index: index, exe: exe, runs: runs, interprets: interpretsProgram(expect, corpus: options), sanitizes: sanitizesProgram(expect, corpus: options), options: options)
+	return pendingRun(expect, compiled: compiled, startsHostProcess: startsHostProcess, index: index, exe: exe, runs: runs, interprets: interpretsProgram(expect, corpus: options), options: options)
 end 'checkTest'
 
 // runNativeRuns runs the executable runs times, and each run must give what the program expects; a failure says which run
@@ -2284,7 +2382,7 @@ function compiledSource(shared SharedRuntime, dir String, name String, source St
 		panic("test: {refusal.message()}")
 	end 'unwritten'
 	let exe = stagedExecutable(dir, name: name, target: target)
-	_ = compileProjectWith(shared, path: path, output: exe, options: sharedBuildOptions(shared), errs: errs)
+	_ = compileOn(shared, source: ProgramSource.stored(path), output: exe, options: sharedBuildOptions(shared), errs: errs)
 	diag.sortErrors(errs)
 	return exe
 end 'compiledSource'
@@ -2424,26 +2522,24 @@ function sanitizedUnbuilt(errs diag.ErrorList) returns TestResult
 	return TestResult.failedIn(FailedRun.sanitized, detail: "the build with {commandline.sanitizeFlag} does not compile: {joinErrors(errs)}")
 end 'sanitizedUnbuilt'
 
-// sanitizedProgramRun compiles the program of file again on sanitized, the runtime prepared with the sanitizer, to exe, holds that build
+// sanitizedProgramRun makes compile, a program's on the runtime prepared with the sanitizer, to exe, holds that build
 // to the one alone where the run compares them, and runs it once as runNative runs the plain build, under the run's own worker count, in a working directory of its own below runScratch's.
-function sanitizedProgramRun(sanitized SharedRuntime, file String, exe String, expect Expectation, options CorpusOptions, serial Count, runScratch Scratch) returns TestResult
+function sanitizedProgramRun(compile CaseCompile, expect Expectation, exe String, options CorpusOptions, serial Count, runScratch Scratch) returns TestResult
 	var errs = diag.ErrorList.create(0)
-	let built = compileForTest(sanitized, file: file, expect: expect, output: exe, corpus: options, alone: false, errs: errs)
+	let built = compile.at(exe, errs: errs)
 	if errs.count() > 0 then return sanitizedUnbuilt(errs)
-	if options.comparesAlone and built.onLibrary 'compared'
-		let change = buildChange(BuildKind.alone, shared: sanitized, file: file, expect: expect, exe: exe, built: built, errs: errs, options: options)
-		if change.isSome() 'changed'
-			_ = discarded(exe, debugInfo: options.base.debugInfo)
-			// The corpus's own command makes the comparison again, and not the program's sanitized run alone.
-			return TestResult.failed("the build with {commandline.sanitizeFlag}: {change.unwrap()}")
-		end 'changed'
-	end 'compared'
+	let alone = compile.compared(options, exe: exe, built: built, errs: errs)
+	if alone.change.isSome() 'changed'
+		_ = discarded(exe, debugInfo: options.base.debugInfo)
+		// The corpus's own command makes the comparison again, and not the program's sanitized run alone.
+		return TestResult.failed("the build with {commandline.sanitizeFlag}: {alone.change.unwrap()}").checkedAs(alone.checks)
+	end 'changed'
 	var environment = options.programAssignments(expect.moveGap.isSome())
 	if expect.frees.count() > 0 then environment.push(freeLogAssignment())
 	let directory = RunDirectory.make(runScratch, name: "{serial}-sanitized")
 	let run = runExecutable(exe, runner: options.runner, directory: directory.path, environment: environment, arguments: StringArray.create(0), input: StandardInput.text(expect.stdin.clone()), deadlineMs: expect.deadlineMs, pins: options.pins, serial: serial, runEnd: Option.none)
 	_ = discarded(exe, debugInfo: options.base.debugInfo)
-	return heldToItsDirectory(sanitizedRun(run, hold: SanitizedHold.of(expect)), directory: directory, run: FailedRun.sanitized)
+	return heldToItsDirectory(sanitizedRun(run, hold: SanitizedHold.of(expect)), directory: directory, run: FailedRun.sanitized).checkedAs(alone.checks)
 end 'sanitizedProgramRun'
 
 function checkProgramRun(out ProgramOutput, running ast.StringList, exe String, expect Expectation) returns TestResult

@@ -861,21 +861,17 @@ end 'NativeCheck'
 function nativeOptions(shared SharedRuntime, lane FuzzLane) returns Options
 	var options = testOptions(shared.blankOptions())
 	options.stagesInLibrary = lane.stagesInLibrary()
-	options.verifyIr = shared.verifiesIr
+	options.verifyIr = shared.key.inputs.verifyIr
 	options.coverage = shared.p.coverage
-	// The modules lane holds the debug info of a warm build to a clean one's, and the stacks lane reads the names of a trace,
-	// which its sidecar holds.
-	if lane == FuzzLane.modules or lane == FuzzLane.stacks then options.debugInfo = true
 	return options
 end 'nativeOptions'
 
 // buildGenerated compiles program on the runtime to the executable output, adds what the compile reports to errs, sorted, and
 // gives what the compile generated.
 function buildGenerated(shared SharedRuntime, program fuzz.GeneratedProgram, output String, options Options, mutates errs diag.ErrorList) returns Generated
-	var p = shared.projectForProgram(options)
-	let first = p.moduleCount()
-	let memory = discoverGenerated(p, program: program, errs: errs)
-	let generated = compileDiscovered(p, memory: memory, first: first, ready: shared.readyFor(options), output: output, options: options, errs: errs)
+	var start = CompileStart.on(shared, options: options, alone: false, errs: errs)
+	let memory = discoverGenerated(start.p, program: program, errs: errs)
+	let generated = start.generated(memory, output: output, errs: errs)
 	diag.sortErrors(errs)
 	return generated
 end 'buildGenerated'
@@ -1219,9 +1215,12 @@ end 'fixedProgram'
 
 // nativeBase is the options that every compile to native code of a run starts from. It verifies the IR (--verify-ir), since
 // a program may run right while its IR breaks a rule that a pass of the optimizer trusts, which no run of it shows.
+// The modules lane holds the debug info of a warm build to a clean one's, and the stacks lane reads the names of a trace,
+// which its sidecar holds.
 function nativeBase(options FuzzOptions) returns Options
 	var base = options.base.blank()
 	base.verifyIr = true
+	base.debugInfo = options.lane == FuzzLane.modules or options.lane == FuzzLane.stacks
 	return base
 end 'nativeBase'
 
@@ -1245,7 +1244,7 @@ function modulesRuntime(options FuzzOptions, covers bool, keepsTyping bool, muta
 	asked.verifyIr = base.verifyIr
 	asked.coverage = covers
 	asked.keepsTyping = keepsTyping
-	return SharedRuntime.prepare(asked, staging: ast.StringList.create(0), errs: errs)
+	return SharedRuntime.prepare(asked, errs: errs)
 end 'modulesRuntime'
 
 // JudgedProgram is a program as a run judges it: the program the checker took, and what the check, and the runs where there

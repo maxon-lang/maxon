@@ -3,8 +3,6 @@
 
 let manualListHead = "file\twhere\treason"
 
-let standInCompiler = "maxon-bin/.maxon/maxon"
-
 // The files of the stand-in's repository that the first job runs, in git's order: two of one module and one of a project of tests
 // of its own.
 let oneFile = "a/one.manual.maxtest"
@@ -62,62 +60,9 @@ test 'no file to run is red'
 	try Expect.equal(filesOrFault(ManualJob.second, list: manualList(StringArray.create(0)), tracked: [oneFile.clone()]), expected: "1: the second job has no manual file to run")
 end 'no file to run is red'
 
-// The report of `maxon test` over a file whose test passed, as it writes it.
-function greenReport(file String) returns String
-	return "{file}:\n  ✓ it holds    1.00ms\n\n 1 pass\n 0 fail\n\n 1 test across 1 file.   compile 1ms, run 2ms\n"
-end 'greenReport'
-
 function redReport(file String) returns String
 	return "{file}:\n  ✗ it holds    CRASHED\n\nCRASHED  {file} > it holds\n  panic at one.manual.maxtest:3: broken\n\n 0 pass\n 1 fail\n\n 1 test across 1 file.   compile 1ms, run 2ms\n"
 end 'redReport'
-
-function exitedRun(code ExitInt, stdout String, stderr String = "") returns ManualRun
-	return ManualRun.make(ManualEnding.ended(TerminationStatus.exited(code)), stdout: stdout.clone(), stderr: stderr.clone(), milliseconds: 12345)
-end 'exitedRun'
-
-type StandInAnswer
-	let file as String
-	let run as ManualRun
-
-	static function make(consumes file String, consumes run ManualRun) returns Self
-		return Self{file: file, run: run}
-	end 'make'
-end 'StandInAnswer'
-
-typealias StandInAnswers = Array with StandInAnswer
-
-// Answers the run of a file, found by the run's filter, with the run held for it, and with a green one where none is.
-type StandInRunner implements ManualRunner
-	var answers as StandInAnswers
-	var runs as StringArray
-	// The deadline of each run, in the order of the runs.
-	var deadlines as StringArray
-	var seeds as Count
-
-	static function make() returns Self
-		return Self{answers: StandInAnswers.create(0), runs: StringArray.create(0), deadlines: StringArray.create(0), seeds: 0}
-	end 'make'
-
-	function hold(mutates self, file String, consumes run ManualRun)
-		self.answers.push(StandInAnswer.make(file.clone(), run: run))
-	end 'hold'
-
-	function seed(mutates self) returns String
-		self.seeds = try self.seeds + 1 otherwise panic("a seed past the most")
-		return "000000000000000{self.seeds}"
-	end 'seed'
-
-	function ran(mutates self, compiler String, arguments StringArray, root String, deadline WaitDeadlineMs) returns ManualRun
-		self.runs.push("{compiler} {arguments.joined(separator: " ")}")
-		self.deadlines.push("{deadline}")
-		let filter = try arguments.last() otherwise panic("a run has arguments")
-		for answer in self.answers 'held'
-			if filter == "--filter={answer.file}" then return answer.run.clone()
-		end 'held'
-		let file = try filter.cutPrefix("--filter=") otherwise panic("a run's last argument is its filter")
-		return exitedRun(0, stdout: greenReport(file.clone()))
-	end 'ran'
-end 'StandInRunner'
 
 // A repository of its own that holds the three files of the first job, the project of tests that one of them is of, and a list
 // of the rows.
@@ -171,7 +116,7 @@ end 'each job bounds a file`s processes and its whole run by its own times'
 test 'a file`s result is said as it ends, and a red one`s block is in the summary before the next file starts'
 	var runner = StandInRunner.make()
 	var log = RecordedLog.make()
-	runner.hold(oneFile, run: exitedRun(1, stdout: redReport(oneFile)))
+	runner.hold("--filter={oneFile}", run: exitedRun(1, stdout: redReport(oneFile)))
 	try Expect.equal(manualTestsOver(runner, log: log), expected: "1: 1 of 3 manual files red: {oneFile}")
 	let written = log.written.joined(separator: "\n")
 	let command = commandOf("0000000000000001", dir: "a", file: oneFile)
@@ -202,7 +147,7 @@ end 'each file is run alone, with the gate`s command and a longer timeout, and a
 test 'a red file does not stop the next, and is named with its command in the log and the summary'
 	var runner = StandInRunner.make()
 	var log = RecordedLog.make()
-	runner.hold(oneFile, run: exitedRun(1, stdout: redReport(oneFile), stderr: "said on standard error\n"))
+	runner.hold("--filter={oneFile}", run: exitedRun(1, stdout: redReport(oneFile), stderr: "said on standard error\n"))
 	try Expect.equal(manualTestsOver(runner, log: log), expected: "1: 1 of 3 manual files red: {oneFile}")
 	try Expect.equal(runner.runs.count(), expected: 3)
 	let command = commandOf("0000000000000001", dir: "a", file: oneFile)
@@ -215,10 +160,10 @@ test 'a red file does not stop the next, and is named with its command in the lo
 end 'a red file does not stop the next, and is named with its command in the log and the summary'
 
 // Why the file that the run answers is red, as the log names it; empty where it is green.
-function redBecause(consumes run ManualRun) returns String
+function redBecause(consumes run CompilerRun) returns String
 	var runner = StandInRunner.make()
 	var log = RecordedLog.make()
-	runner.hold(oneFile, run: run)
+	runner.hold("--filter={oneFile}", run: run)
 	let stopped = manualTestsOver(runner, log: log)
 	if stopped.isEmpty() then return ""
 	for line in log.text().lines() 'lines'
@@ -236,8 +181,8 @@ end 'a file that ran no test is red'
 
 test 'a run that selects a second file, ends by a signal or does not end is red'
 	try Expect.equal(redBecause(exitedRun(0, stdout: "\n 2 pass\n 0 fail\n\n 2 tests across 2 files.\n")), expected: "its filter selected tests of another file too")
-	try Expect.equal(redBecause(ManualRun.make(ManualEnding.ended(TerminationStatus.signalled(9)), stdout: greenReport(oneFile), stderr: "", milliseconds: 1)), expected: "`maxon test` was ended by signal 9")
-	try Expect.equal(redBecause(ManualRun.make(ManualEnding.unended("it was still running after 1060000 ms"), stdout: "as far as it got\n", stderr: "", milliseconds: 1)), expected: "it was still running after 1060000 ms")
+	try Expect.equal(redBecause(CompilerRun.make(CompilerEnding.ended(TerminationStatus.signalled(9)), stdout: greenReport(oneFile), stderr: "", milliseconds: 1)), expected: "`maxon test` was ended by signal 9")
+	try Expect.equal(redBecause(CompilerRun.make(CompilerEnding.unended("it was still running after 1060000 ms"), stdout: "as far as it got\n", stderr: "", milliseconds: 1)), expected: "it was still running after 1060000 ms")
 	try Expect.equal(redBecause(exitedRun(0, stdout: greenReport(oneFile))), expected: "")
 end 'a run that selects a second file, ends by a signal or does not end is red'
 

@@ -26,6 +26,11 @@ function runtimeTestFile(name String) returns String
 	return FilePath.joinedSpelling(FilePath.joinedSpelling(homeTests(), name: "runtime"), name: name)
 end 'runtimeTestFile'
 
+// compiledRuntimeTest is the test of the runtime at file compiled alone with options, to the executable at output.
+function compiledRuntimeTest(file String, output String, options Options, mutates errs diag.ErrorList) returns CompiledProgram
+	return CompileStart.alone(options, compilesRuntime: true, errs: errs).compiled(ProgramSource.runtimeTest(file.clone()), output: output, errs: errs)
+end 'compiledRuntimeTest'
+
 // modelProgramOf is the corpus's test of the runtime called name compiled for the machine model, which must compile.
 function modelProgramOf(name String) returns ModelProgram
 	return modelProgramAt(runtimeTestFile(name))
@@ -37,7 +42,7 @@ function modelProgramAt(file String, isHeld bool = false) returns ModelProgram
 	let process = TestProcess.start()
 	var errs = diag.ErrorList.create(0)
 	let expect = readExpectation(file, errs: errs)
-	let compiled = compileForModel(file, expect: expect, given: process.options(home, cache: TestCache.cold), reader: ModelReader.holds if isHeld else ModelReader.runs, errs: errs)
+	let compiled = compileForModel(file, options: modelOptions(process.options(home, cache: TestCache.cold), expect: expect), reader: ModelReader.holds if isHeld else ModelReader.runs, errs: errs)
 	process.ended()
 	if errs.count() > 0 then panic("model image: {file} does not compile: {joinErrors(errs)}")
 	return match consumes compiled 'compiled'
@@ -583,7 +588,7 @@ test 'a program that the link refuses is an error of its compile for the machine
 	let file = writtenSource(made, name: "unlinked", source: unlinkedSource)
 	let process = TestProcess.start()
 	var errs = diag.ErrorList.create(0)
-	let compiled = compileForModel(file, expect: Expectation.new(), given: process.options(project.findHome(), cache: TestCache.cold), reader: ModelReader.runs, errs: errs)
+	let compiled = compileForModel(file, options: modelOptions(process.options(project.findHome(), cache: TestCache.cold), expect: Expectation.new()), reader: ModelReader.runs, errs: errs)
 	process.ended()
 	made.ended()
 	if compiled.isSome() then panic("model image: a program that the link refuses has an image")

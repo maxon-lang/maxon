@@ -44,21 +44,20 @@ end 'corpusModelPins'
 
 // stageModelRun compiles the test of the runtime of job for x64 Linux and runs it on the machine model as the plan of ModelPlan
 // gives, which the rerun line of its failure replays, from a compile of its own that gives the same image. It is compiled on the runtime
-// that the run made for its images (modelBuildFor) and never on the build cache, whose entries hold a module's unit and not the code it was
+// that the run made for its images and never on the build cache, whose entries hold a module's unit and not the code it was
 // made of, which the model runs.
 function stageModelRun(runtimes RunRuntimes, job CorpusJob, options CorpusOptions) returns Staged
 	var errs = diag.ErrorList.create(0)
-	let given = modelGiven(options)
+	let built = corpusCompile(job, build: CorpusBuild.judged, given: runtimes.shared.blankOptions(), corpus: options)
+	if not built.isSome() then panic("test: {job.name} is compiled where the run makes no image of it")
+	let given = built.unwrap()
 	let reader = ModelReader.compares if options.comparesAlone else ModelReader.runs
-	let compiled = compileForModel(job.file, expect: job.expect, given: given, reader: reader, errs: errs, build: runtimes.modelled)
+	let compiled = compileForModel(job.file, options: given, reader: reader, errs: errs, build: Option.some(runtimes.shared.clone()))
 	if errs.count() > 0 or not compiled.isSome() then return Staged.done(modelFailure(joinErrors(errs)))
 	let program = compiled.unwrap()
-	var check = AloneCheck.unmade
-	if options.comparesAlone 'compares'
-		check = AloneCheck.of(program.onBuild)
-		let change = modelChange(program, job: job, given: given)
-		if change.isSome() then return Staged.done(TestResult.failed(change.unwrap()).checkedAs(check))
-	end 'compares'
+	let digests = program.digests.clone()
+	let alone = comparedAlone(options, onBuild: program.onBuild, alone: function() gives modelChange(digests, file: job.file, options: given))
+	if alone.change.isSome() then return Staged.done(TestResult.failed(alone.change.unwrap()).checkedAs(alone.checks))
 	let plan = ModelPlan.ofCorpus(program, file: job.file, expect: job.expect)
 	let started = Clock.nowNanos() as Count
 	let outcome = plan.run(program, seed: corpusModelSeed, races: model.RaceMode.ends)
@@ -66,17 +65,16 @@ function stageModelRun(runtimes RunRuntimes, job CorpusJob, options CorpusOption
 	var result = modelRunResult(outcome, expect: job.expect, file: job.file)
 	result.modelRuns = 1
 	result.modelNanos = nanos
-	return Staged.done(result.checkedAs(check))
+	return Staged.done(result.checkedAs(alone.checks))
 end 'stageModelRun'
 
-// modelChange is how program, that of job, differs from the one compiled alone, or none, as of one that was compiled alone itself.
-function modelChange(program ModelProgram, job CorpusJob, given Options) returns Option with String
-	if not program.onBuild then return Option.none
+// modelChange is how the test at file compiled with options, whose image has digests, differs from the one compiled alone, or none.
+function modelChange(digests Option with ModelDigests, file String, options Options) returns Option with String
 	var errs = diag.ErrorList.create(0)
-	let alone = compileForModel(job.file, expect: job.expect, given: given, reader: ModelReader.compares, errs: errs)
+	let alone = compileForModel(file, options: options, reader: ModelReader.compares, errs: errs)
 	let refusal = BuildText.ofErrors(diag.ErrorList.create(0)).difference(BuildText.ofErrors(errs))
 	if refusal.isSome() then return Option.some(sharedDifference(refusal.unwrap()))
-	return match program.digests.clone().unwrap().difference(alone.unwrap().digests.clone().unwrap()) 'differs'
+	return match digests.clone().unwrap().difference(alone.unwrap().digests.clone().unwrap()) 'differs'
 		some(what) gives Option.some(sharedDifference(what))
 		none gives Option.none
 	end 'differs'
@@ -88,28 +86,6 @@ function modelGiven(options CorpusOptions) returns Options
 	given.verifyIr = options.verifiesIr
 	return given
 end 'modelGiven'
-
-// modelCases are the options of the compiles for the machine model that the run makes of the programs of jobs on a shared build, none
-// where it is to share none.
-function modelCases(jobs Jobs, options CorpusOptions) returns CaseOptions
-	var cases = CaseOptions.create(0)
-	if options.unshared then return cases
-	for expect in compiledTests(jobs, modelled: true) 'tests'
-		cases.push(modelOptions(modelGiven(options), expect: expect))
-	end 'tests'
-	return cases
-end 'modelCases'
-
-// modelBuildFor is the runtime that the run's programs for the machine model are compiled on, or none where too few are
-// (SharedBuilds.planned): shared, the run's own, where that was prepared for them too, as it is where one key is both's, and otherwise one
-// made for them.
-function modelBuildFor(shared SharedRuntime, jobs Jobs, options CorpusOptions, mutates errs diag.ErrorList) returns Option with SharedRuntime
-	let build = modelBuildOptions(modelGiven(options))
-	if shared.serves(build) then return Option.some(shared.clone())
-	let planned = SharedBuilds.planned(build, cases: modelCases(jobs, options: options), compares: options.comparesAlone)
-	if not planned.options.keepsCode then return Option.none
-	return Option.some(SharedRuntime.prepare(planned.options, staging: planned.staging, errs: errs))
-end 'modelBuildFor'
 
 // modelFailure is the failure of the run of a program on the machine model, which the line of the failed job names the command
 // that runs it again for.

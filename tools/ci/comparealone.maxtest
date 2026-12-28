@@ -1,0 +1,158 @@
+// `compare-alone`: the shard a night takes by its date, the command that runs it and the line that repeats it, and what makes the run
+// red, with the stand-in for the process that runs the compiler; the runner's line that the run is judged by; and the nightly's job.
+
+let newYearWeekStart = "2026-12-25T00:00:00Z"
+
+function dayAt(timestamp String) returns NightDay
+	let seconds = try githubSeconds(timestamp, field: "the night") otherwise panic("{timestamp} is no timestamp")
+	return try (seconds / secondsPerDay) as NightDay otherwise panic("{timestamp} is before the first day")
+end 'dayAt'
+
+function dayAfter(day NightDay, by NightDay) returns NightDay
+	return try (day + by) as NightDay otherwise panic("a day past the last")
+end 'dayAfter'
+
+test 'the shard is the UTC day modulo the count of shards, plus one'
+	try Expect.equal("{compareShardOf(0)} {compareShardOf(compareShardCount - 1)} {compareShardOf(compareShardCount)} {compareShardOf(compareShardCount * 2 + 1)}", expected: "1 {compareShardCount} 1 2")
+end 'the shard is the UTC day modulo the count of shards, plus one'
+
+test 'as many nights in a row as there are shards take each another one, across a year`s end'
+	let first = dayAt(newYearWeekStart)
+	var taken = StringArray.create(0)
+	for night in 0 upto compareShardCount 'nights'
+		let shard = "{compareShardOf(dayAfter(first, by: night))}"
+		try Expect.isFalse(taken.contains(shard))
+		taken.push(shard.clone())
+	end 'nights'
+	try Expect.equal(taken.count(), expected: compareShardCount)
+	try Expect.equal("{compareShardOf(dayAfter(first, by: compareShardCount))}", expected: taken.get(0))
+	let lastOfYear = dayAt("2026-12-31T23:59:59Z")
+	try Expect.equal(dayAt("2027-01-01T00:00:00Z"), expected: dayAfter(lastOfYear, by: 1))
+	try Expect.equal("{compareShardOf(dayAfter(lastOfYear, by: 1))}", expected: "{compareShardOf(lastOfYear) mod compareShardCount + 1}")
+end 'as many nights in a row as there are shards take each another one, across a year`s end'
+
+test 'the corpus runner takes as many shards as a night`s is one of'
+	let source = textUnder(checkoutRoot, name: "maxon-bin/driver/spec.maxon")
+	let most = try Count.fromDigits(pieceOf(pieceOf(source, separator: "\nlet mostShards = ", at: 1), separator: " as ", at: 0)) otherwise panic("mostShards is no number")
+	try Expect.isTrue(compareShardCount <= most)
+end 'the corpus runner takes as many shards as a night`s is one of'
+
+// A day whose night takes the third shard.
+let thirdShardDay = compareShardCount * 1400 + 2
+
+function thirdShard() returns String
+	return "--shard=3/{compareShardCount}"
+end 'thirdShard'
+
+// The line of a run that compared a build and has every other part that a line may have, which the runner's own tests hold it to write.
+function comparedLine() returns String
+	return pieceOf(pieceOf(textUnder(checkoutRoot, name: "maxon-bin/driver/sharedbytes.maxtest"), separator: "\nlet comparedSummaryLine = \"", at: 1), separator: "\"\n", at: 0)
+end 'comparedLine'
+
+function corpusReport(last String) returns String
+	return "\n 743 passed\n 0 failed\n{last}\n"
+end 'corpusReport'
+
+function compareCommand(seed String = "0000000000000001", pins String = "") returns String
+	return "{standInCompiler} --hash-seed={seed}{pins} corpus --compare-alone {thirdShard()}"
+end 'compareCommand'
+
+// The fault the command stops with over a run that ends as run does, empty where it does not stop.
+function comparedOver(consumes run CompilerRun, mutates runner StandInRunner, mutates log RecordedLog, tier String = "") returns String
+	runner.hold(thirdShard(), run: run)
+	try runCompareAlone(["{thirdShardDay}", standInCompiler.clone()], root: ".", tier: tier, runner: runner, log: log) otherwise (fault) 'stopped'
+		return "{fault.exit()}: {fault.message()}"
+	end 'stopped'
+	return ""
+end 'comparedOver'
+
+test 'the step runs the night`s shard of the corpus with --compare-alone, under its deadline'
+	var runner = StandInRunner.make()
+	var log = RecordedLog.make()
+	try Expect.equal(comparedOver(exitedRun(0, stdout: corpusReport(comparedLine())), runner: runner, log: log), expected: "")
+	try Expect.equal(runner.runs.joined(separator: "\n"), expected: compareCommand())
+	try Expect.equal(runner.deadlines.joined(separator: " "), expected: "540000")
+end 'the step runs the night`s shard of the corpus with --compare-alone, under its deadline'
+
+test 'the shard and the command that repeats it are said, and in the summary, before the run'
+	var runner = StandInRunner.make()
+	var log = RecordedLog.make()
+	try Expect.equal(comparedOver(exitedRun(0, stdout: corpusReport(comparedLine())), runner: runner, log: log, tier: "software"), expected: "")
+	let command = compareCommand(pins: " --hash-tier=software")
+	let written = log.written.joined(separator: "\n")
+	let beforeRun = pieceOf(written, separator: "743 passed", at: 0)
+	try Expect.contains(beforeRun, needle: "## The corpus compiled alone, shard 3 of {compareShardCount}\n\nRepeat it from the repository's root:\n\n```\n{command}\n```\n")
+	try Expect.contains(beforeRun, needle: "== corpus shard 3 of {compareShardCount}\n{command}")
+	try Expect.contains(log.text(), needle: "green  12.3s  corpus shard 3 of {compareShardCount}")
+	try Expect.contains(log.summaries, needle: "\n{comparedLine()}\n")
+end 'the shard and the command that repeats it are said, and in the summary, before the run'
+
+// Why the run that ends as run does is red, as the log names it; empty where it is green.
+function comparisonRedBecause(consumes run CompilerRun) returns String
+	var runner = StandInRunner.make()
+	var log = RecordedLog.make()
+	let stopped = comparedOver(run, runner: runner, log: log)
+	if stopped.isEmpty() then return ""
+	for line in log.text().lines() 'lines'
+		let why = try line.cutPrefix("red: corpus shard 3 of {compareShardCount}: ") otherwise continue 'lines'
+		return why.clone()
+	end 'lines'
+	return "not named: {stopped}"
+end 'comparisonRedBecause'
+
+test 'a run that compared nothing is red'
+	try Expect.equal(comparisonRedBecause(exitedRun(0, stdout: corpusReport("0 shared builds compared with the build alone, 743 compiled alone only"))), expected: "it compared no build: 0 shared builds compared with the build alone, 743 compiled alone only")
+	try Expect.equal(comparisonRedBecause(exitedRun(0, stdout: corpusReport(""))), expected: "`maxon corpus` did not say how many builds it compared")
+	try Expect.equal(comparisonRedBecause(exitedRun(0, stdout: "")), expected: "`maxon corpus` did not say how many builds it compared")
+	try Expect.equal(comparisonRedBecause(exitedRun(0, stdout: corpusReport("1 shared build compared with the build alone, 0 compiled alone only"))), expected: "")
+end 'a run that compared nothing is red'
+
+test 'a comparing run that fails, is ended by a signal or does not end is red, and named with its command'
+	var runner = StandInRunner.make()
+	var log = RecordedLog.make()
+	let failed = exitedRun(1, stdout: corpusReport(comparedLine()), stderr: "said on standard error\n")
+	try Expect.equal(comparedOver(failed, runner: runner, log: log), expected: "1: corpus shard 3 of {compareShardCount}: `maxon corpus` exited 1")
+	try Expect.contains(log.text(), needle: "said on standard error")
+	try Expect.contains(log.text(), needle: "red: corpus shard 3 of {compareShardCount}: `maxon corpus` exited 1\n  repeat it from the repository's root: {compareCommand()}")
+	try Expect.contains(log.text(), needle: "red    12.3s  corpus shard 3 of {compareShardCount}")
+	try Expect.contains(log.summaries, needle: "\n`corpus shard 3 of {compareShardCount}`: `maxon corpus` exited 1. Repeat it from the repository's root:\n\n```\n{compareCommand()}\n```\n")
+	try Expect.equal(comparisonRedBecause(CompilerRun.make(CompilerEnding.ended(TerminationStatus.signalled(9)), stdout: "", stderr: "", milliseconds: 1)), expected: "`maxon corpus` was ended by signal 9")
+	try Expect.equal(comparisonRedBecause(CompilerRun.make(CompilerEnding.unended("it was still running after 540000 ms"), stdout: "", stderr: "", milliseconds: 1)), expected: "it was still running after 540000 ms")
+end 'a comparing run that fails, is ended by a signal or does not end is red, and named with its command'
+
+test 'a day that is no number, and a command line of other than two words, are refused'
+	var runner = StandInRunner.make()
+	var log = RecordedLog.make()
+	try runCompareAlone(["today", standInCompiler.clone()], root: ".", tier: "", runner: runner, log: log) otherwise (fault) 'stopped'
+		try Expect.equal("{fault.exit()}: {fault.message()}", expected: "2: the day must be a number, not 'today'")
+	end 'stopped'
+	try runCompareAlone([standInCompiler.clone()], root: ".", tier: "", runner: runner, log: log) otherwise (fault) 'refused'
+		try Expect.equal(fault.message(), expected: "usage: ci compare-alone <day> <compiler>")
+		try Expect.equal(runner.runs.count(), expected: 0)
+		return
+	end 'refused'
+	panic("one word was taken")
+end 'a day that is no number, and a command line of other than two words, are refused'
+
+test 'the builds that a run compared are read from the line the corpus runner writes, whatever follows them'
+	for line in [comparedLine(), "1 shared build compared with the build alone, 0 compiled alone only", "1 shared build compared with the build alone, 0 compiled alone only, 2 not compiled by the run (2 command cases)"] 'lines'
+		try Expect.equal(match comparedBuilds(corpusReport(line)) 'read'
+			some(builds) gives "{builds.compared}: {builds.line}"
+			none gives "not read"
+		end 'read', expected: "1: {line}")
+	end 'lines'
+	for line in ["PASS  run/12 shared builds compared with the build alone, 1.maxon", "12 programs compared with the build alone, 1", "shared builds compared with the build alone, 1"] 'others'
+		try Expect.isFalse(comparedBuilds(corpusReport(line)).isSome(), message: line)
+	end 'others'
+end 'the builds that a run compared are read from the line the corpus runner writes, whatever follows them'
+
+test 'the nightly runs the step on x64 Linux alone, under ten minutes, with the run`s day and no token, and ci.yml does not'
+	let workflow = textUnder(checkoutRoot, name: ".github/workflows/nightly-fuzz.yml")
+	let job = pieceOf(pieceOf(workflow, separator: "\n  compare-alone:\n", at: 1), separator: "\n\n", at: 0)
+	try Expect.contains(job, needle: "    needs: [prepare]\n    runs-on: ubuntu-latest\n    timeout-minutes: 20\n")
+	try Expect.isFalse(job.contains("matrix"))
+	try Expect.contains(job, needle: "      - name: Compare a shard of the corpus with its cases compiled alone\n        timeout-minutes: 10\n        env:\n          GH_TOKEN: \"\"\n          NIGHT_DAY: $\{\{ needs.prepare.outputs.created-day \}\}\n        shell: bash\n        run: bin/ci compare-alone \"$NIGHT_DAY\" \"$FUZZ_COMPILER\"")
+	try Expect.contains(workflow, needle: "      created-day: $\{\{ steps.range.outputs.created-day \}\}\n")
+	try Expect.contains(workflow, needle: "          echo \"created-day=$created\" >> \"$GITHUB_OUTPUT\"\n")
+	try Expect.isFalse(textUnder(checkoutRoot, name: ciWorkflow).contains("compare-alone"))
+end 'the nightly runs the step on x64 Linux alone, under ten minutes, with the run`s day and no token, and ci.yml does not'

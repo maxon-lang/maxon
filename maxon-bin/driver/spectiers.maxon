@@ -35,13 +35,12 @@ end 'StagedFile'
 
 typealias StagedFiles = Array with StagedFile
 
-// StagedTiers are the tiers a spec test compiles against: the home that names them, the directory they are staged in, the
-// files its sections were written to, and whether the runtime is one of them.
+// StagedTiers are the tiers a spec test compiles against: the home that names them, which no shared build of a staged tier is of
+// (SharedKey.serves), the directory they are staged in, and the files its sections were written to.
 type StagedTiers
 	var home as ast.Home
 	var root as String
 	var files as StagedFiles
-	var stagesRuntime as bool
 	var scratches as scratch.Registry.handle
 
 	// stage copies the tier of home that each of sections names to a directory under root, which scratches holds until removed,
@@ -52,7 +51,7 @@ type StagedTiers
 		var made as String
 		let problem = scratch.freshRegistered(scratches, directory: at, made: made)
 		if problem.isSome() then panic("spec: {problem.unwrap()}")
-		var staged = StagedTiers{home: home.clone(), root: made, files: StagedFiles.create(0), stagesRuntime: false, scratches: scratches.clone()}
+		var staged = StagedTiers{home: home.clone(), root: made, files: StagedFiles.create(0), scratches: scratches.clone()}
 		for section in sections 'sections'
 			match section.kind 'kind'
 				file then panic("spec: a file of the program is no section of a tier")
@@ -78,7 +77,6 @@ type StagedTiers
 		if inRuntime 'runtime'
 			tier = tierCopy(home.runtime, root: root, name: stagedRuntimeName)
 			home.runtime = Option.some(tier.clone())
-			stagesRuntime = true
 			what = "the runtime file"
 		end 'runtime' else 'library'
 			tier = tierCopy(home.library, root: root, name: stagedLibraryName)
@@ -96,19 +94,6 @@ type StagedTiers
 		try File.writeText(at, content: content) otherwise panic("spec: the staged file {path} cannot be written")
 		files.push(StagedFile.make(path, name: section.name.clone(), lineOffset: section.lineOffset))
 	end 'stageSection'
-
-	// runtimeFrom is the runtime that the test's program compiles on: shared's, where the runtime is not staged, and otherwise
-	// the staged runtime, compiled anew, whose errors go to errs as the test's own.
-	function runtimeFrom(shared SharedRuntime, mutates errs diag.ErrorList) returns SharedRuntime
-		if not stagesRuntime then return shared.atHome(home)
-		var options = testOptions(shared.blankOptions().atHome(home))
-		var unrecorded = ast.TargetReads.none()
-		options.target = shared.p.targetReadBy(unrecorded).clone()
-		options.runtimeSwitches = shared.p.switches.clone()
-		options.verifyIr = shared.verifiesIr
-		takeCache(options, dir: shared.cacheDir, compiler: shared.compiler)
-		return SharedRuntime.prepare(options, staging: ast.StringList.create(0), errs: errs)
-	end 'runtimeFrom'
 
 	// relocateErrors makes each error located in a file that a section was written to an error of the section, at its line in
 	// the merged block, as maxon's runner maps it: `<fragment>` behind the directory the section's name has.

@@ -23,7 +23,7 @@ function runRuntime(corpus CorpusOptions, jobs Jobs, metrics FilePath) returns S
 	var build = plainRuntimeOptions(corpus)
 	build.metrics = metrics.path.clone()
 	var errs = diag.ErrorList.create(0)
-	let shared = SharedRuntime.prepareFor(build, cases: runtimeTestCases(jobs, given: build, options: corpus), compares: false, errs: errs)
+	let shared = SharedRuntime.prepareFor(build, cases: corpusCases(build, jobs: jobs, build: CorpusBuild.judged, corpus: corpus), compares: false, errs: errs)
 	requireClean(errs, what: "the runtime of the run")
 	return shared
 end 'runRuntime'
@@ -36,7 +36,7 @@ function loweredByRuntimeTest(made TestDirectory, file String, corpus CorpusOpti
 	var options = runtimeTestOptions(given, expect: Expectation.new(), corpus: corpus)
 	options.metrics = metrics.path.clone()
 	var errs = diag.ErrorList.create(0)
-	_ = compileRuntimeTest(file, output: stagedExecutable(made.path, name: "counted", target: corpus.target), options: options, errs: errs, build: build)
+	_ = CompileStart.make(options, build: build, errs: errs).compiled(ProgramSource.runtimeTest(file.clone()), output: stagedExecutable(made.path, name: "counted", target: corpus.target), errs: errs)
 	requireClean(errs, what: file)
 	return loweredIn(metrics)
 end 'loweredByRuntimeTest'
@@ -74,16 +74,16 @@ end 'a run of the corpus compiles the runtime once for its tests of the runtime,
 
 // comparedRuntimeTest is what a run that compares makes of the test of job on shared.
 function comparedRuntimeTest(made TestDirectory, shared SharedRuntime, job CorpusJob, corpus CorpusOptions) returns Staged
-	return stageRuntimeTest(shared, job: job, index: 0, exe: stagedExecutable(made.path, name: "compared", target: corpus.target), options: corpus)
+	return stageProgram(sharingRuntimes(made, shared: shared.clone()), job: job, index: 0, exe: stagedExecutable(made.path, name: "compared", target: corpus.target), options: corpus)
 end 'comparedRuntimeTest'
 
 // requireComparedRuntimeTest holds the test of job on shared to the one compiled alone, which the run compares it with.
 function requireComparedRuntimeTest(made TestDirectory, shared SharedRuntime, job CorpusJob, corpus CorpusOptions)
-	let check = match consumes comparedRuntimeTest(made, shared: shared, job: job, corpus: corpus) 'alike'
+	let checks = match consumes comparedRuntimeTest(made, shared: shared, job: job, corpus: corpus) 'alike'
 		done(result) gives panic("runtimecorpus: a test that is the same both ways ends as it is staged: {result.detail}")
-		needsRun(pending) gives pendingCheck(pending)
+		needsRun(pending) gives pendingChecks(pending)
 	end 'alike'
-	if check != AloneCheck.compared then panic("runtimecorpus: {job.name} is compared with no build alone")
+	requireComparedOnce(checks, what: "runtimecorpus: {job.name}")
 end 'requireComparedRuntimeTest'
 
 test 'a run that compares holds a test of the runtime on its runtime to the one compiled alone, its sidecar too'
@@ -97,13 +97,13 @@ test 'a run that compares holds a test of the runtime on its runtime to the one 
 	requireComparedRuntimeTest(made, shared: shared, job: job, corpus: corpus)
 	var claiming = job.clone()
 	claiming.expect.irClaims.push("main calls nothing")
-	if shared.serves(runtimeTestOptions(shared.blankOptions(), expect: claiming.expect, corpus: corpus)) then panic("runtimecorpus: a test with claims of its IR compiles on a runtime that kept no code")
+	if shared.key.serves(runtimeTestOptions(shared.blankOptions(), expect: claiming.expect, corpus: corpus)) then panic("runtimecorpus: a test with claims of its IR compiles on a runtime that kept no code")
 	let claimed = runRuntime(corpus, jobs: [Job.corpus(claiming.clone())], metrics: made.root.join("run-metrics.tsv"))
 	let unmet = match consumes comparedRuntimeTest(made, shared: claimed, job: claiming, corpus: corpus) 'claims'
 		done(result) gives result
 		needsRun(_) gives panic("runtimecorpus: a claim that says nothing is met")
 	end 'claims'
-	if unmet.aloneCheck != AloneCheck.compared or unmet.detail.contains("differs from the build alone") then panic("runtimecorpus: a test with claims of its IR is not the one compiled alone: {unmet.detail}")
+	if unmet.aloneChecks.countOf(AloneCheck.compared) != 1 or unmet.detail.contains("differs from the build alone") then panic("runtimecorpus: a test with claims of its IR is not the one compiled alone: {unmet.detail}")
 	// The unit of the runtime is another one: that of a runtime compiled with no debug info.
 	corpus.base.debugInfo = false
 	shared.ready = share(runRuntime(corpus, jobs: jobs, metrics: made.root.join("run-metrics.tsv")).ready)
@@ -122,9 +122,10 @@ test 'a test of the runtime links the same image of the same code for the machin
 	let job = corpusJobAt(writtenRuntimeTests(made), index: 1)
 	let given = modelGiven(corpus)
 	var errs = diag.ErrorList.create(0)
-	let shared = SharedRuntime.prepare(modelBuildOptions(given), staging: ast.StringList.create(0), errs: errs)
-	let onBuild = compileForModel(job.file, expect: job.expect, given: given, reader: ModelReader.compares, errs: errs, build: Option.some(shared)).unwrap()
-	let alone = compileForModel(job.file, expect: job.expect, given: given, reader: ModelReader.compares, errs: errs).unwrap()
+	let shared = SharedRuntime.prepare(modelBuildOptions(given), errs: errs)
+	let options = modelOptions(given, expect: job.expect)
+	let onBuild = compileForModel(job.file, options: options, reader: ModelReader.compares, errs: errs, build: Option.some(shared)).unwrap()
+	let alone = compileForModel(job.file, options: options, reader: ModelReader.compares, errs: errs).unwrap()
 	requireClean(errs, what: job.file)
 	made.ended()
 	if not onBuild.onBuild or alone.onBuild then panic("runtimecorpus: a test compiles on the runtime made for it: {onBuild.onBuild}, and with none: {alone.onBuild}")
@@ -140,6 +141,96 @@ test 'a program is the same on a runtime that keeps its typing for the tests of 
 	made.ended()
 end 'a program is the same on a runtime that keeps its typing for the tests of the runtime and on one that does not'
 
+test 'a program with debug info has the sidecar of a build made with it on a run whose runtime has none, whether the run makes a runtime for it or not'
+	var made = TestDirectory.make("corpus-runtime", of: "described")
+	let corpus = CorpusOptions.new(linkOnlyOptions(made, name: "unused").blank())
+	let build = plainRuntimeOptions(corpus)
+	var described = build.clone()
+	described.debugInfo = true
+	let exe = stagedExecutable(made.path, name: "described", target: build.target)
+	var sidecars = ByteArrays.create(0)
+	for (prepared, compares) in [(described.clone(), false), (build.clone(), false), (build.clone(), true)] 'runs'
+		var errs = diag.ErrorList.create(0)
+		let shared = SharedRuntime.prepareFor(prepared, cases: [described.clone()], compares: compares, errs: errs)
+		if shared.others.isEmpty() == compares then panic("runtimecorpus: a run that compares: {compares}, makes {shared.others.count()} runtimes for its one program with debug info")
+		requireClean(errs, what: "the runtime of the run")
+		let (_, sidecar) = SharedProgram.of("function main() returns ExitCode\n\treturn 0\nend 'main'\n").builtTo(exe, shared: shared, onLibrary: false)
+		sidecars.push(sidecar)
+	end 'runs'
+	made.ended()
+	let whole = try sidecars.first() otherwise panic("runtimecorpus: no sidecar")
+	for (at, sidecar) in sidecars.enumerated() 'sidecars'
+		if not sidecar.equals(whole) then panic("runtimecorpus: the sidecar of run {at} has {sidecar.count()} bytes, and that of a run with debug info {whole.count()}")
+	end 'sidecars'
+end 'a program with debug info has the sidecar of a build made with it on a run whose runtime has none, whether the run makes a runtime for it or not'
+
+test 'a run says that a library or a runtime that it planned does not compile, and with its first error, and goes on'
+	var made = TestDirectory.make("corpus-runtime", of: "unmade")
+	var options = linkOnlyOptions(made, name: "unused").blank()
+	let library = madeLibrary(made.path)
+	_ = writtenBelow(madeIn(library, name: "broken"), name: "Broken.maxon", text: "public function broken() returns Count\n\treturn \"text\"\nend 'broken'\n")
+	options.home.library = Option.some(library)
+	let build = plainRuntimeOptions(CorpusOptions.new(options))
+	var elsewhere = build.clone()
+	let sound = readText(FilePath.joinedSpelling(build.home.runtime.clone().unwrap(), name: "cache.maxon"))
+	let elsewhereRuntime = madeIn(made.path, name: "broken-runtime")
+	_ = writtenBelow(elsewhereRuntime, name: "cache.maxon", text: "{sound}function broken() returns Count\n\treturn \"text\"\nend 'broken'\n")
+	elsewhere.home.runtime = Option.some(elsewhereRuntime)
+	var errs = diag.ErrorList.create(0)
+	let shared = SharedRuntime.prepareFor(build, cases: [build.clone(), elsewhere], compares: true, errs: errs)
+	requireClean(errs, what: "the runtime of the run")
+	made.ended()
+	if shared.library.isSome() or not shared.others.isEmpty() then panic("runtimecorpus: a run holds a build that does not compile")
+	let said = shared.plan.unmade.joined(separator: "\n")
+	if shared.plan.unmade.count() != 2 or not said.startsWith("the shared library does not compile, so each case that would share it compiles alone: ") or not said.contains("Broken.maxon:2:") or not said.contains("\nthe shared runtime for {hostTarget().name()} does not compile, so ") then panic("runtimecorpus: a run says of the builds that do not compile:\n{said}")
+end 'a run says that a library or a runtime that it planned does not compile, and with its first error, and goes on'
+
+test 'a program that is to be refused and compiles fails in a run that compares it with a build with debug info, which it has none of'
+	var made = TestDirectory.make("corpus-runtime", of: "unrefused")
+	var corpus = CorpusOptions.new(linkOnlyOptions(made, name: "unused").blank())
+	corpus.comparesDebugInfo = true
+	corpus.compilesOnly = true
+	var expect = Expectation.new()
+	expect.errors = ["E3005"]
+	expect.checkOnly = true
+	let job = CorpusJob.make(writtenHere(made, name: "compiles.maxon", text: "function main() returns ExitCode\n\treturn 0\nend 'main'\n"), name: "compiles", expect: expect, leftOut: false, byHand: false, copying: Copies.single(0))
+	let shared = judgedRuntime(corpus, jobs: [Job.corpus(job.clone())])
+	let staged = stageProgram(sharingRuntimes(made, shared: shared), job: job, index: 0, exe: stagedExecutable(made.path, name: "compiles", target: corpus.target), options: corpus)
+	made.ended()
+	let result = match consumes staged 'staged'
+		done(ended) gives ended
+		needsRun(_) gives panic("runtimecorpus: a program that is only compiled is staged for a run")
+	end 'staged'
+	if result.outcome != TestOutcome.testFailed or not result.detail.contains("E3005") then panic("runtimecorpus: a program that compiles where E3005 is expected ends {result.outcome}: {result.detail}")
+end 'a program that is to be refused and compiles fails in a run that compares it with a build with debug info, which it has none of'
+
+test 'cases of one module of the library that ask for two runtimes each compile on the build of the library made for theirs'
+	var made = TestDirectory.make("corpus-runtime", of: "staged-twice")
+	var options = linkOnlyOptions(made, name: "unused").blank()
+	let library = madeLibrary(made.path)
+	let tested = madeIn(library, name: "tested")
+	_ = writtenBelow(tested, name: "Tested.maxon", text: "public function two() returns Count\n\treturn 2\nend 'two'\n")
+	_ = writtenBelow(tested, name: "Tested.maxtest", text: "test 'two is two'\n\tif two() != 2 then panic(\"not two\")\nend 'two is two'\n")
+	options.home.library = Option.some(library)
+	let build = plainRuntimeOptions(CorpusOptions.new(options))
+	var plain = build.clone()
+	plain.stagesInLibrary = true
+	plain.stagedModule = "stdlib.tested"
+	var described = plain.clone()
+	described.debugInfo = true
+	var errs = diag.ErrorList.create(0)
+	let shared = SharedRuntime.prepareFor(build, cases: [plain.clone(), described.clone()], compares: true, errs: errs)
+	requireClean(errs, what: "the runtime of the run")
+	made.ended()
+	if not shared.plan.unmade.isEmpty() then panic("runtimecorpus: {shared.plan.unmade.joined(separator: "\n")}")
+	for (name, program) in [("without", plain.clone()), ("with", described.clone())] 'programs'
+		let serving = shared.buildFor(program)
+		if not serving.isSome() then panic("runtimecorpus: a case {name} debug info compiles on no build of the library")
+		let library = serving.unwrap()
+		if library.module != program.stagedModule or library.key.inputs.keepsSpans != program.debugInfo then panic("runtimecorpus: a case {name} debug info compiles on the build of '{library.module}' that has it: {library.key.inputs.keepsSpans}")
+	end 'programs'
+end 'cases of one module of the library that ask for two runtimes each compile on the build of the library made for theirs'
+
 // requireTypingUnseen holds a program to the same executable and the same sidecar on a runtime prepared with build whether that keeps its
 // typing or not.
 function requireTypingUnseen(made TestDirectory, build Options)
@@ -150,13 +241,11 @@ function requireTypingUnseen(made TestDirectory, build Options)
 		var asked = build.clone()
 		asked.keepsTyping = keepsTyping
 		var errs = diag.ErrorList.create(0)
-		let shared = SharedRuntime.prepare(asked, staging: ast.StringList.create(0), errs: errs)
-		var options = testOptions(shared.blankOptions())
-		options.sharesLibrary = build.sharesLibrary
-		_ = compileSourceWith(shared, path: "program.maxon", text: "function main() returns ExitCode\n\tvar names = [\"b\", \"a\"]\n\tnames.push(\"c\")\n\treturn 0 if names.count() == 3 else 1\nend 'main'\n", output: exe, options: options, errs: errs)
-		requireClean(errs, what: "the program")
-		executables.push(fileBytes(exe))
-		sidecars.push(fileBytes(mxdbg.sidecarPathOf(exe)))
+		let shared = SharedRuntime.prepare(asked, errs: errs)
+		requireClean(errs, what: "the runtime")
+		let (executable, sidecar) = SharedProgram.of("function main() returns ExitCode\n\tvar names = [\"b\", \"a\"]\n\tnames.push(\"c\")\n\treturn 0 if names.count() == 3 else 1\nend 'main'\n").builtTo(exe, shared: shared, onLibrary: build.sharesLibrary)
+		executables.push(executable)
+		sidecars.push(sidecar)
 	end 'runtimes'
 	if not (try executables.get(0) otherwise panic("runtimecorpus: no executable")).equals(try executables.get(1) otherwise panic("runtimecorpus: one executable")) then panic("runtimecorpus: the typing of the runtime shows in the executable of a program")
 	if not (try sidecars.get(0) otherwise panic("runtimecorpus: no sidecar")).equals(try sidecars.get(1) otherwise panic("runtimecorpus: one sidecar")) then panic("runtimecorpus: the typing of the runtime shows in the debug info of a program")

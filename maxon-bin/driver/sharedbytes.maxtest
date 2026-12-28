@@ -57,16 +57,13 @@ type SharedProgram
 	function builtTo(exe String, shared SharedRuntime, onLibrary bool) returns (ByteArray, ByteArray)
 		var options = testOptions(shared.blankOptions())
 		options.debugInfo = true
-		options.sharesLibrary = onLibrary
 		options.stagesInLibrary = stagedIn.isSome()
 		if stagedIn.isSome() then options.stagedModule = stagedIn.clone().unwrap()
 		var errs = diag.ErrorList.create(0)
-		if files.isEmpty() 'single'
-			_ = compileSourceWith(shared, path: "program.maxon", text: source, output: exe, options: options, errs: errs)
-		end 'single' else 'project'
-			_ = compileFilesWith(shared, path: "program", files: project.SourceFiles.whole(files.clone()), output: exe, options: options, errs: errs)
-		end 'project'
+		let program = ProgramSource.held("program.maxon", text: source.clone()) if files.isEmpty() else ProgramSource.filed("program", files: files.clone())
+		let compiled = compileOn(shared, source: program, output: exe, options: options, errs: errs, alone: not onLibrary)
 		requireClean(errs, what: "sharedbytes")
+		if compiled.onBuild != onLibrary then panic("sharedbytes: a program compiled alone: {not onLibrary}, says that it is on the shared library: {compiled.onBuild}")
 		return (fileBytes(exe), fileBytes(mxdbg.sidecarPathOf(exe)))
 	end 'builtTo'
 end 'SharedProgram'
@@ -155,17 +152,30 @@ function laidOutOtherwise(shared SharedRuntime) returns SharedRuntime
 	return planted
 end 'laidOutOtherwise'
 
+// judgedRuntime is the runtime that the run options compiles the programs of jobs on.
+function judgedRuntime(options CorpusOptions, jobs Jobs) returns SharedRuntime
+	var errs = diag.ErrorList.create(0)
+	let shared = corpusRuntime(options, jobs: jobs, build: CorpusBuild.judged, errs: errs)
+	requireClean(errs, what: "the runtime of the run")
+	return shared
+end 'judgedRuntime'
+
 // comparedCase stages the program of job on shared as a run given --compare-alone does.
 function comparedCase(made TestDirectory, shared SharedRuntime, job CorpusJob, options CorpusOptions) returns Staged
 	return stageProgram(sharingRuntimes(made, shared: shared.clone()), job: job, index: 0, exe: stagedExecutable(made.path, name: "looped", target: hostTarget()), options: options)
 end 'comparedCase'
 
-function pendingCheck(pending PendingRun) returns AloneCheck
+function pendingChecks(pending PendingRun) returns AloneChecks
 	return match pending 'pending'
-		corpus(value) gives value.aloneCheck
-		spec(value) gives value.aloneCheck
+		corpus(value) gives value.aloneChecks.clone()
+		spec(value) gives value.aloneChecks.clone()
 	end 'pending'
-end 'pendingCheck'
+end 'pendingChecks'
+
+// requireComparedOnce holds checks to be of one build that was compared, and of nothing else.
+function requireComparedOnce(checks AloneChecks, what String)
+	if checks.countOf(AloneCheck.compared) != 1 or checks.countOf(AloneCheck.unshared) != 0 or checks.uncompiled() != "" then panic("{what} is not compared once, and only that: {checks.countOf(AloneCheck.compared)} compared, {checks.countOf(AloneCheck.unshared)} alone{checks.uncompiled()}")
+end 'requireComparedOnce'
 
 test 'a run that compares fails its one case where the shared build is laid out otherwise than the build alone'
 	var made = TestDirectory.make("shared-bytes", of: "compared")
@@ -173,29 +183,44 @@ test 'a run that compares fails its one case where the shared build is laid out 
 	options.comparesAlone = true
 	let file = writtenHere(made, name: "looped.maxon", text: "function main() returns ExitCode\n\tif looped(9) != strayed(9) then return 1\n\treturn 0\nend 'main'\n")
 	let job = CorpusJob.make(file, name: "looped", expect: Expectation.new(), leftOut: false, byHand: false, copying: Copies.single(0))
-	var errs = diag.ErrorList.create(0)
-	let shared = corpusRuntime(options, jobs: [Job.corpus(job.clone())], build: CorpusBuild.judged, errs: errs)
-	requireClean(errs, what: "the runtime of the run")
-	let check = match consumes comparedCase(made, shared: shared, job: job, options: options) 'plain'
+	let shared = judgedRuntime(options, jobs: [Job.corpus(job.clone())])
+	let checks = match consumes comparedCase(made, shared: shared, job: job, options: options) 'plain'
 		done(result) gives panic("sharedbytes: a case that is the same both ways ends as it is staged: {result.detail}")
-		needsRun(pending) gives pendingCheck(pending)
+		needsRun(pending) gives pendingChecks(pending)
 	end 'plain'
-	if check != AloneCheck.compared then panic("sharedbytes: a run that compares compares nothing of its one case")
+	requireComparedOnce(checks, what: "sharedbytes: the one case of a run")
 	let failed = match consumes comparedCase(made, shared: laidOutOtherwise(shared), job: job, options: options) 'planted'
 		done(result) gives result
 		needsRun(_) gives panic("sharedbytes: a case passes the comparison on a library whose units are laid out in another order")
 	end 'planted'
 	made.ended()
 	table.assertEqStr(failed.detail, expected: "the shared build differs from the build alone: the executable", label: "what the comparison says")
-	if failed.outcome != TestOutcome.testFailed or failed.aloneCheck != AloneCheck.compared then panic("sharedbytes: a case that differs does not fail as one that was compared")
+	if failed.outcome != TestOutcome.testFailed then panic("sharedbytes: a case that differs does not fail")
+	requireComparedOnce(failed.aloneChecks, what: "sharedbytes: a case that differs")
 end 'a run that compares fails its one case where the shared build is laid out otherwise than the build alone'
 
-test 'a run that compares says how many shared builds it compared, and that it compared none'
-	var checks = AloneChecks.make(true)
-	table.assertEqStr(checks.line(), expected: "0 shared builds compared with the build alone, 0 compiled alone only\n", label: "the line of a run that compared nothing")
-	for check in [AloneCheck.compared, AloneCheck.unmade, AloneCheck.unshared, AloneCheck.unshared] 'checks'
-		checks.note(check)
-	end 'checks'
-	table.assertEqStr(checks.line(), expected: "1 shared build compared with the build alone, 2 compiled alone only\n", label: "the line of a run")
-	table.assertEqStr(AloneChecks.make(false).line(), expected: "", label: "the line of a run that was not asked")
-end 'a run that compares says how many shared builds it compared, and that it compared none'
+// comparedSummaryLine is the line of a run in which each AloneCheck came up, held below to what the tally says, by which the nightly's
+// step is tested to judge a run (tools/ci/comparealone.maxtest).
+let comparedSummaryLine = "1 shared build compared with the build alone, 1 compiled alone only (no build of the run serves what they ask), 5 not compiled by the run (1 fix case, 2 command cases, 1 repeated run, 1 kept executable)"
+
+test 'a run that compares says what became of each case, and fails where it planned a build and compared none'
+	var tally = AloneTally.make(true)
+	table.assertEqStr(tally.said(), expected: "0 shared builds compared with the build alone, 0 compiled alone only\n", label: "the lines of a run that compiled nothing")
+	for check in [AloneCheck.fixCase, AloneCheck.commandCase, AloneCheck.commandCase, AloneCheck.repeated, AloneCheck.keptExecutable] 'uncompiled'
+		tally.checks.note(check)
+	end 'uncompiled'
+	table.assertEqStr(tally.said(), expected: "0 shared builds compared with the build alone, 0 compiled alone only, 5 not compiled by the run (1 fix case, 2 command cases, 1 repeated run, 1 kept executable)\n", label: "the lines of a run with nothing to compile")
+	tally.checks.note(AloneCheck.unshared)
+	let none = "0 shared builds compared with the build alone, 1 compiled alone only (no build of the run serves what they ask), 5 not compiled by the run (1 fix case, 2 command cases, 1 repeated run, 1 kept executable)\n"
+	table.assertEqStr(tally.said(), expected: none, label: "the lines of a run whose one program could share nothing")
+	tally.plan = SharingPlan.make(3, unmade: ast.StringList.create(0))
+	table.assertEqStr(tally.said(), expected: "{none}the comparison with the build alone fails: 3 builds of its cases were to share one, and none was compared\n", label: "the lines of a run that planned a build and compared none")
+	tally.checks.note(AloneCheck.compared)
+	if tally.fault().isSome() then panic("a run that compared a build fails: {tally.said()}")
+	table.assertEqStr(tally.said(), expected: "{comparedSummaryLine}\n", label: "the lines of a run that compared a build")
+	tally.plan = SharingPlan.make(0, unmade: ["the shared library does not compile"])
+	if not tally.fault().isSome() or not tally.said().contains("\nthe comparison with the build alone fails: a build that its cases share does not compile\n") then panic("a run that compares passes where a build it planned does not compile: {tally.said()}")
+	tally.asked = false
+	table.assertEqStr(tally.said(), expected: "the shared library does not compile\n", label: "the lines of a run that was not asked to compare")
+	if tally.fault().isSome() then panic("a run that compares nothing fails for a build it does without")
+end 'a run that compares says what became of each case, and fails where it planned a build and compared none'

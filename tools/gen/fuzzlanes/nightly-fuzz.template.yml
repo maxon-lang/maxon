@@ -7,7 +7,8 @@
 # its summary, and keeps the shards' logs and the failing programs as an artifact of its own. A job of one process fails with it,
 # and keeps its log. The modes are jobs of their own, so that each has a bound of its own. It writes nothing to the repository,
 # and opens an issue only for a job near its time limit. The night also runs the files of tests that are run by hand (the job
-# `manual-tests`).
+# `manual-tests`) and holds a
+# shard of the corpus to its cases compiled alone (the job `compare-alone`).
 name: nightly-fuzz
 
 on:
@@ -50,6 +51,7 @@ jobs:
       start: ${{ steps.range.outputs.start }}
       count: ${{ steps.range.outputs.count }}
 @@count-outputs@@
+      created-day: ${{ steps.range.outputs.created-day }}
       lanes: ${{ steps.lanes.outputs.lanes }}
     steps:
       - uses: actions/checkout@v5
@@ -81,6 +83,7 @@ jobs:
         run: |
           created=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq '.created_at | fromdateiso8601 / 86400 | floor')
           day=$(( created - EPOCH_DAY ))
+          echo "created-day=$created" >> "$GITHUB_OUTPUT"
           start=${START:-$(( day * SEEDS_PER_NIGHT ))}
           count=${COUNT:-$SEEDS_PER_NIGHT}
           case "$start$count" in
@@ -158,10 +161,35 @@ jobs:
           GH_TOKEN: ""
         shell: bash
         run: bin/ci manual-tests ${{ matrix.job }} "$FUZZ_COMPILER"
+
+  # A shard of the corpus with each case that compiles on a shared build compiled alone too, the two held byte for byte, on x64
+  # Linux alone (`bin/ci compare-alone`, docs/COMPILER.md, "Continuous integration"). The day the run was created chooses the
+  # shard, so that a re-run after midnight UTC compares what its first attempt did. The step's bound is what a night gives the
+  # comparison. The corpus runs code of the repository, so the step is given no token.
+  compare-alone:
+    needs: [prepare]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/nightly-fuzz-compiler
+        with:
+          cross-built: "false"
+      - uses: ./.github/actions/seed-tool
+        with:
+          source: tools/ci
+      - name: Compare a shard of the corpus with its cases compiled alone
+        timeout-minutes: 10
+        env:
+          GH_TOKEN: ""
+          NIGHT_DAY: ${{ needs.prepare.outputs.created-day }}
+        shell: bash
+        run: bin/ci compare-alone "$NIGHT_DAY" "$FUZZ_COMPILER"
+
 @@jobs@@
   verdict:
     if: always()
-    needs: [prepare, cross-built-compiler, move-stacks, manual-tests, @@needs@@]
+    needs: [prepare, cross-built-compiler, move-stacks, manual-tests, compare-alone, @@needs@@]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

@@ -1,0 +1,97 @@
+// `compare-alone`: the night's shard of the corpus, each case that compiles on a shared build held to the same case compiled alone,
+// byte for byte (docs/COMPILER.md, "Continuous integration").
+//
+//     ci compare-alone <day> <compiler>
+//
+// <day> is the UTC day of the night, in days since 1970-01-01. The program runs in the repository's root.
+
+// The shards that the corpus is cut into, of which a night compares one.
+let compareShardCount = 14
+
+// Under the bound of the workflow's step, so that a run that is cut still says how it ended.
+let compareRunMs = 540000 as WaitDeadlineMs
+
+let comparingCommand = "corpus"
+
+// The words of the corpus runner's line that counts its comparisons (AloneTally), which the run is judged by: the count, one of the
+// first, and then the last. What the line says of the other cases follows.
+let sharedBuildWords = [" shared build", " shared builds"]
+
+let comparedWords = " compared with the build alone, "
+
+typealias NightDay = int(0 to u32.max)
+
+typealias CompareShard = int(1 to u32.max)
+
+// The shard of the night of `day`: as many nights in a row as there are shards take each one once.
+function compareShardOf(day NightDay) returns CompareShard
+	return day mod compareShardCount + 1
+end 'compareShardOf'
+
+function compareArguments(shard CompareShard) returns StringArray
+	return [comparingCommand.clone(), "--compare-alone", "--shard={shard}/{compareShardCount}"]
+end 'compareArguments'
+
+// The line in which a run says what it compared, and the builds that it counts as compared.
+type ComparedBuilds
+	let line as String
+	let compared as Count
+
+	static function make(consumes line String, compared Count) returns Self
+		return Self{line: line, compared: compared}
+	end 'make'
+end 'ComparedBuilds'
+
+function comparedBuilds(report String) returns Option with ComparedBuilds
+	for line in report.lines() 'lines'
+		let digits = firstPiece(line, delimiter: " ")
+		let compared = try Count.fromDigits(digits) otherwise continue 'lines'
+		for words in sharedBuildWords 'words'
+			if line.startsWith("{digits}{words}{comparedWords}") then return Option.some(ComparedBuilds.make(line.clone(), compared: compared))
+		end 'words'
+	end 'lines'
+	return Option.none
+end 'comparedBuilds'
+
+// Why the comparing run is red; none where it passed and compared a build.
+function faultOfComparison(run CompilerRun) returns Option with String
+	let unclean = uncleanRun(run, command: comparingCommand)
+	if unclean.isSome() then return unclean
+	return match comparedBuilds(run.stdout) 'counted'
+		some(builds) gives Option.none as Option with String if builds.compared > 0 else Option.some("it compared no build: {builds.line}")
+		none gives Option.some("`maxon {comparingCommand}` did not say how many builds it compared")
+	end 'counted'
+end 'faultOfComparison'
+
+// `args` are the words after `compare-alone`, and `tier` is the hash tier that the environment names, empty where it names none.
+function runCompareAlone(arguments StringArray, root String, tier String, mutates runner R, mutates log L) uses R, L throws CiFault where R implements CompilerRunner, L implements Log
+	try expectArguments(arguments, count: 2, form: "<day> <compiler>", command: "compare-alone")
+	let word = argumentAt(arguments, at: 0)
+	let number = try numberArgument(word, what: "the day")
+	let day = try number as NightDay otherwise throw CiFault.usage("the day must be a number, not '{word}'")
+	let shard = compareShardOf(day)
+	let compiler = argumentAt(arguments, at: 1)
+	let command = CompilerCommand.make(compiler, arguments: compareArguments(shard), root: root, tier: tier, seed: runner.seed())
+	let subject = "corpus shard {shard} of {compareShardCount}"
+	try log.summary("## The corpus compiled alone, shard {shard} of {compareShardCount}\n\nRepeat it from the repository's root:\n\n```\n{command.repeated}\n```\n")
+	let run = saidRun(subject, command: command, compiler: compiler, root: root, deadline: compareRunMs, runner: runner, log: log)
+	let fault = faultOfComparison(run)
+	log.say(outcomeLine(fault.isSome(), seconds: run.seconds(), subject: subject))
+	match comparedBuilds(run.stdout) 'counted'
+		some(builds) then try log.summary("\n{builds.line}\n")
+		none then break
+	end 'counted'
+	if not fault.isSome() then return
+	let why = fault.clone().unwrap()
+	try reportRed(subject, why: why, command: command.repeated, log: log)
+	throw CiFault.failed("{subject}: {why}")
+end 'runCompareAlone'
+
+function compareAloneCommand(args StringArray) returns ExitCode
+	var runner = ProcessRunner.make(comparingCommand.clone())
+	var log = ActionsLog.ofEnvironment()
+	try runCompareAlone(args, root: runRoot, tier: namedTier(), runner: runner, log: log) otherwise (fault) 'stopped'
+		return stoppedBy("compare-alone", fault: fault, log: log)
+	end 'stopped'
+	return exitOK
+end 'compareAloneCommand'

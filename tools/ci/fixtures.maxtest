@@ -1,5 +1,5 @@
-// GitHub, the log, the workflow reader and the time, from fixtures, so that the tests ask nothing of the network and wait for
-// nothing.
+// GitHub, the log, the workflow reader, the time and the process that runs the compiler, from fixtures, so that the tests ask nothing
+// of the network and wait for nothing.
 
 // The piece at `at` of `text` cut at each `separator`.
 function pieceOf(text String, separator String, at Count) returns String
@@ -331,3 +331,59 @@ end 'commandOutcome'
 function outcomeOn(words StringArray, consumes github FixtureGitHub) returns CommandOutcome
 	return commandOutcome(words, github: github, workflows: ciLanes())
 end 'outcomeOn'
+
+let standInCompiler = "maxon-bin/.maxon/maxon"
+
+// The report of `maxon test` over a file whose test passed, as it writes it.
+function greenReport(file String) returns String
+	return "{file}:\n  ✓ it holds    1.00ms\n\n 1 pass\n 0 fail\n\n 1 test across 1 file.   compile 1ms, run 2ms\n"
+end 'greenReport'
+
+function exitedRun(code ExitInt, stdout String, stderr String = "") returns CompilerRun
+	return CompilerRun.make(CompilerEnding.ended(TerminationStatus.exited(code)), stdout: stdout.clone(), stderr: stderr.clone(), milliseconds: 12345)
+end 'exitedRun'
+
+type StandInAnswer
+	let lastWord as String
+	let run as CompilerRun
+
+	static function make(consumes lastWord String, consumes run CompilerRun) returns Self
+		return Self{lastWord: lastWord, run: run}
+	end 'make'
+end 'StandInAnswer'
+
+typealias StandInAnswers = Array with StandInAnswer
+
+// Answers a run, found by its last word, with the run held for that word, and a run of one file's tests with a green one where none
+// is held.
+type StandInRunner implements CompilerRunner
+	var answers as StandInAnswers
+	var runs as StringArray
+	// The deadline of each run, in the order of the runs.
+	var deadlines as StringArray
+	var seeds as Count
+
+	static function make() returns Self
+		return Self{answers: StandInAnswers.create(0), runs: StringArray.create(0), deadlines: StringArray.create(0), seeds: 0}
+	end 'make'
+
+	function hold(mutates self, lastWord String, consumes run CompilerRun)
+		self.answers.push(StandInAnswer.make(lastWord.clone(), run: run))
+	end 'hold'
+
+	function seed(mutates self) returns String
+		self.seeds = try self.seeds + 1 otherwise panic("a seed past the most")
+		return "000000000000000{self.seeds}"
+	end 'seed'
+
+	function ran(mutates self, compiler String, arguments StringArray, root String, deadline WaitDeadlineMs) returns CompilerRun
+		self.runs.push("{compiler} {arguments.joined(separator: " ")}")
+		self.deadlines.push("{deadline}")
+		let last = try arguments.last() otherwise panic("a run has arguments")
+		for answer in self.answers 'held'
+			if last == answer.lastWord then return answer.run.clone()
+		end 'held'
+		let file = try last.cutPrefix("--filter=") otherwise panic("no answer is held for {last}")
+		return exitedRun(0, stdout: greenReport(file.clone()))
+	end 'ran'
+end 'StandInRunner'

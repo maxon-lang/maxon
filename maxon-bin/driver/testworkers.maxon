@@ -6,6 +6,17 @@ let corpusCaseWord = "case"
 
 let presentWord = "present"
 
+// What a worker of either run says of the builds that the run's cases share (SharingPlan).
+let sharingWord = "sharing"
+
+// reportSharing says plan to the run.
+function reportSharing(plan SharingPlan)
+	var fields = FieldWriter.new()
+	fields.count(plan.cases)
+	fields.texts(plan.unmade)
+	sendReport(WorkerMessage.told(sharingWord.clone(), fields: fields.fields.clone()))
+end 'reportSharing'
+
 // What a worker of a run that moves stacks is told of the file that its executables count their moves in.
 let moveCountFileSetting = "moves"
 
@@ -48,7 +59,7 @@ type TestRun implements SupervisedRun
 		tally.compilerRerun = rerunWords(options.base.commandLine, command: commandline.corpusCommandName, dropped: [commandline.scheduledDirFlag, commandline.shardFlag])
 		tally.runsForeignTarget = options.target.name() != hostTarget().name()
 		tally.moveCountFile = options.moveCountFile.clone()
-		tally.aloneChecks = AloneChecks.make(options.comparesAlone)
+		tally.alone = AloneTally.make(options.comparesAlone)
 		return TestRun{jobs: Jobs.create(0), unlisted: Tally.corpus(tally), ledger: Ledger.make(0, tally: Tally.none), commandWord: commandline.corpusCommandName.clone(), carried: settings, rerun: StringArray.create(0), pins: options.pins.clone(), paths: ast.StringList.create(0), mintable: project.SourceFileList.create(0), progress: Option.none}
 	end 'corpus'
 
@@ -95,6 +106,11 @@ type TestRun implements SupervisedRun
 			mintable.push(project.SourceFile.make(path, text: try fields.text()))
 			return
 		end 'source'
+		if word == sharingWord 'sharing'
+			let cases = try fields.count()
+			ledger.noteSharing(SharingPlan.make(cases, unmade: try fields.texts()))
+			return
+		end 'sharing'
 		if word != presentWord then throw FieldFault.unread
 		match consumes hostCapabilityNamed(try fields.word()) 'named'
 			some(capability) then ledger.notePresent(capability)
@@ -274,7 +290,9 @@ function resultFields(result TestResult) returns StringArray
 	fields.flag(result.startsHostProcess)
 	fields.flag(result.forRunOrHost)
 	fields.flag(result.namesRerun)
-	fields.text("{result.aloneCheck}")
+	for check in AloneCheck.allCases 'checks'
+		fields.count(result.aloneChecks.countOf(check))
+	end 'checks'
 	fields.text(result.detail)
 	fields.text(result.report)
 	fields.edits(result.mint)
@@ -295,8 +313,11 @@ function parsedResult(mutates fields FieldReader) returns TestResult throws Fiel
 	result.startsHostProcess = try fields.flag()
 	result.forRunOrHost = try fields.flag()
 	result.namesRerun = try fields.flag()
-	let aloneCheckName = try fields.word()
-	result.aloneCheck = try AloneCheck.fromName(aloneCheckName) otherwise throw FieldFault.unread
+	var checks = project.CountList.create(0)
+	for _ in AloneCheck.allCases 'checks'
+		checks.push(try fields.count())
+	end 'checks'
+	result.aloneChecks = AloneChecks.make(checks)
 	result.detail = try fields.text()
 	result.report = try fields.text()
 	result.mint = try fields.edits()

@@ -32,8 +32,7 @@ let thirdJobProcessMs = 1800000 as Count
 
 let thirdJobRunMs = 2000000 as WaitDeadlineMs
 
-// The most that is kept of each stream of a run.
-let manualKeptBytes = 16 * 1024 * 1024 as ByteLimit
+let manualCommand = "test"
 
 enum ManualJob
 	first = "first"
@@ -164,56 +163,6 @@ function trackedManualFiles(root String) returns StringArray throws CiFault
 	return files
 end 'trackedManualFiles'
 
-union ManualEnding
-	ended(status TerminationStatus)
-	// unended says why the run gave no status.
-	unended(reason String)
-end 'ManualEnding'
-
-// How the run of one file ended, what it wrote and how long it took.
-type ManualRun
-	let ending as ManualEnding
-	let stdout as String
-	let stderr as String
-	let milliseconds as Count
-
-	static function make(consumes ending ManualEnding, consumes stdout String, consumes stderr String, milliseconds Count) returns Self
-		return Self{ending: ending, stdout: stdout, stderr: stderr, milliseconds: milliseconds}
-	end 'make'
-end 'ManualRun'
-
-// What runs the compiler over one file of tests.
-interface ManualRunner
-	// The hash seed of the next run.
-	function seed(mutates self) returns String
-	function ran(mutates self, compiler String, arguments StringArray, root String, deadline WaitDeadlineMs) returns ManualRun
-end 'ManualRunner'
-
-type ProcessRunner implements ManualRunner
-	static function make() returns Self
-		return Self{}
-	end 'make'
-
-	function seed(mutates self) returns String
-		return replay.seedForRun()
-	end 'seed'
-
-	function ran(mutates self, compiler String, arguments StringArray, root String, deadline WaitDeadlineMs) returns ManualRun
-		let directory = try FilePath.from(root) otherwise return ManualRun.make(ManualEnding.unended("'{root}' is no directory to run the compiler in"), stdout: "", stderr: "", milliseconds: 0)
-		var config = Configuration.create(Executable.name(compiler.clone()), deadline: deadline)
-		config.arguments = arguments.clone()
-		config.workingDirectory = WorkingDirectory.at(directory)
-		config.standardOutput = OutputDestination.collect(manualKeptBytes)
-		config.standardError = OutputDestination.collect(manualKeptBytes)
-		let started = Clock.nowMs()
-		let out = try config.run() otherwise (error) 'unended'
-			let written = writtenBeforeTheEnd(error)
-			return ManualRun.make(ManualEnding.unended("`maxon test` gave no status: {error.displayReason()}"), stdout: written.stdout.clone(), stderr: written.stderr.clone(), milliseconds: Clock.elapsedMs(started) as Count)
-		end 'unended'
-		return ManualRun.make(ManualEnding.ended(out.status.clone()), stdout: out.stdout.clone(), stderr: out.stderr.clone(), milliseconds: Clock.elapsedMs(started) as Count)
-	end 'ran'
-end 'ProcessRunner'
-
 // Whether the report of `maxon test` counts a test that passed.
 function ranATest(report String) returns bool
 	for line in report.lines() 'lines'
@@ -231,23 +180,13 @@ function ranOneFile(report String) returns bool
 end 'ranOneFile'
 
 // Why the run of a file is red; none where tests of that file alone ran and every one passed.
-function faultOfRun(run ManualRun) returns Option with String
-	return match run.ending 'ending'
-		unended(reason) gives Option.some(reason.clone())
-		ended(status) gives faultOfEnded(status, report: run.stdout)
-	end 'ending'
-end 'faultOfRun'
-
-function faultOfEnded(status TerminationStatus, report String) returns Option with String
-	let unclean = match status 'status'
-		signalled(signal) gives Option.some("`maxon test` was ended by signal {signal}")
-		exited(code) gives Option.none as Option with String if code == 0 else Option.some("`maxon test` exited {code}")
-	end 'status'
+function faultOfRun(run CompilerRun) returns Option with String
+	let unclean = uncleanRun(run, command: manualCommand)
 	if unclean.isSome() then return unclean
-	if not ranATest(report) then return Option.some("it ran no test")
-	if not ranOneFile(report) then return Option.some("its filter selected tests of another file too")
+	if not ranATest(run.stdout) then return Option.some("it ran no test")
+	if not ranOneFile(run.stdout) then return Option.some("its filter selected tests of another file too")
 	return Option.none
-end 'faultOfEnded'
+end 'faultOfRun'
 
 // What the report of the whole job says of one file.
 type ManualResult
@@ -268,43 +207,25 @@ end 'ManualResult'
 
 typealias ManualResults = Array with ManualResult
 
-function sayWritten(text String, mutates log L) uses L where L implements Log
-	let written = text.trimEnd().clone()
-	if not written.isEmpty() then log.say(written)
-end 'sayWritten'
-
 // Runs one file with the hash seed of its own, and the tier where one is named, both of which its command carries.
-function runManualFile(file String, compiler String, root String, tier String, bounds ManualBounds, mutates runner R, mutates log L) uses R, L returns ManualResult where R implements ManualRunner, L implements Log
+function runManualFile(file String, compiler String, root String, tier String, bounds ManualBounds, mutates runner R, mutates log L) uses R, L returns ManualResult where R implements CompilerRunner, L implements Log
 	let seed = runner.seed()
 	let arguments = testRunArguments(runDirectoryOf(root, file: file), files: [file.clone()], manual: true, manualTimeoutMs: bounds.processMs)
-	let command = replay.line(compiler, seed: seed, tier: tier, arguments: arguments, root: root)
-	// Said before the run, so that a job that its bound ends shows which file it was running.
-	log.say("== {file}\n{command}")
-	var pinned = StringArray.create(0)
-	pinned.push("{replay.seedPrefix}{seed}")
-	if tier != "" then pinned.push("{replay.tierPrefix}{tier}")
-	pinned.append(arguments)
-	let run = runner.ran(compiler, arguments: pinned, root: root, deadline: bounds.runMs)
-	sayWritten(run.stdout, log: log)
-	sayWritten(run.stderr, log: log)
-	let seconds = "{run.milliseconds / 1000}.{run.milliseconds mod 1000 / 100}"
-	return ManualResult.make(file.clone(), command: command, seconds: seconds, fault: faultOfRun(run))
+	let command = CompilerCommand.make(compiler, arguments: arguments, root: root, tier: tier, seed: seed)
+	let run = saidRun(file, command: command, compiler: compiler, root: root, deadline: bounds.runMs, runner: runner, log: log)
+	return ManualResult.make(file.clone(), command: command.repeated.clone(), seconds: run.seconds(), fault: faultOfRun(run))
 end 'runManualFile'
 
 // The line of a file's result and its time.
 function resultLine(result ManualResult) returns String
-	let mark = "red  " if result.fault.isSome() else "green"
-	return "{mark}  {result.seconds}s  {result.file}"
+	return outcomeLine(result.fault.isSome(), seconds: result.seconds, subject: result.file)
 end 'resultLine'
 
-// Says how a file came out as its run ends, a red one with why and with its command, which go to the step's summary at once: a
-// step that its bound ends has then named every file that was red until then.
+// Says how a file came out as its run ends: a step that its bound ends has then named every file that was red until then.
 function reportManualResult(result ManualResult, mutates log L) uses L throws CiFault where L implements Log
 	log.say(resultLine(result))
 	if not result.fault.isSome() then return
-	let why = result.fault.clone().unwrap()
-	log.say("red: {result.file}: {why}\n  repeat it from the repository's root: {result.command}")
-	try log.summary("\n`{result.file}`: {why}. Repeat it from the repository's root:\n\n```\n{result.command}\n```\n")
+	try reportRed(result.file, why: result.fault.clone().unwrap(), command: result.command, log: log)
 end 'reportManualResult'
 
 // Says each file's seconds, in the log and in the step's summary.
@@ -321,7 +242,7 @@ function reportManualTimes(results ManualResults, mutates log L) uses L throws C
 end 'reportManualTimes'
 
 // `args` are the words after `manual-tests`, and `tier` is the hash tier that the environment names, empty where it names none.
-function runManualTests(arguments StringArray, root String, tier String, mutates runner R, mutates log L) uses R, L throws CiFault where R implements ManualRunner, L implements Log
+function runManualTests(arguments StringArray, root String, tier String, mutates runner R, mutates log L) uses R, L throws CiFault where R implements CompilerRunner, L implements Log
 	try expectArguments(arguments, count: 2, form: "<first|second|third> <compiler>", command: "manual-tests")
 	let word = argumentAt(arguments, at: 0)
 	let job = try ManualJob.fromRawValue(word) otherwise throw CiFault.usage("`{word}` is no job of manual-tests, which are first, second and third")
@@ -341,10 +262,9 @@ function runManualTests(arguments StringArray, root String, tier String, mutates
 end 'runManualTests'
 
 function manualTestsCommand(args StringArray) returns ExitCode
-	var runner = ProcessRunner.make()
+	var runner = ProcessRunner.make(manualCommand.clone())
 	var log = ActionsLog.ofEnvironment()
-	let tier = try Process.environmentVariable(replay.tierVariable) otherwise ""
-	try runManualTests(args, root: runRoot, tier: tier, runner: runner, log: log) otherwise (fault) 'stopped'
+	try runManualTests(args, root: runRoot, tier: namedTier(), runner: runner, log: log) otherwise (fault) 'stopped'
 		return stoppedBy("manual-tests", fault: fault, log: log)
 	end 'stopped'
 	return exitOK
