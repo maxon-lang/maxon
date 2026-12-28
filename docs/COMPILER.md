@@ -8981,7 +8981,8 @@ same routines and the same image.
 - **The system calls.** `maxon-bin/model/syscalls.tsv` has a row for each system call that the runtime names (each `linuxSys`
   row of `abi.tsv`), and its header says what each column holds: the part of the model that answers the call, what a signal does
   to its wait, what a wait of it may answer by itself, whether a transfer of it may be short, when it empties the store buffer of
-  its thread, the case that holds the row (in the directory `calls` of `tests/runtime/model/`), and the source of what the row
+  its thread, the case that holds the row (in the directory `calls` of `tests/runtime/model/`, whose cases say what a run in turn gives,
+  as the corpus runs them: under a search a wait may end by itself, as Linux may end it), and the source of what the row
   says of Linux.
   `tools/gen/syscalls` writes `syscalls_gen.maxon` from it: the calls, a function for each column that the model reads, and
   `outcomeOfCall`, the one way a call is made. It gives a row of the part `answered` to the function `<call>Call`, of the shape
@@ -9053,8 +9054,8 @@ same routines and the same image.
     (`OpenFile`, `openfiles.maxon`) has an access mode, status flags and a count of its references, and names the object behind it. Fds of one
     open file share all of these, and a call that waits holds a reference too. The last reference gone closes the file: the event queues
     let go of it first, and then the object's own close runs, as in Linux's `__fput`.
-  - An object is a value of the interface `FileObject`, which says what a read, a write, the readiness, the next expiry, `fstat` and the
-    last close of its kind are. `OpenFiles` calls it, counts what it holds of the host, and has the event queues told of what happened
+  - An object is a value of the interface `FileObject`, which says what a read, a write, the places where one may be cut short, the
+    readiness, the next expiry, `fstat` and the last close of its kind are. `OpenFiles` calls it, counts what it holds of the host, and has the event queues told of what happened
     to it. The two ends of a pipe are two open files of one object, by their access modes.
   - **To add a kind of object**, write a file with a type that implements `FileObject`, the functions of the calls that make one
     (`Machine.opening`) and those of the calls that only this kind answers, which take the object out of its place, recover it by a cast
@@ -9085,7 +9086,8 @@ same routines and the same image.
   would hold a second worker and the monitor off for seconds of the model's time while one thread runs. The corpus runs the
   threads in turn; `interp --model`'s seed draws a search (`search.maxon`) over the
   switch points other than the tick that a run in turn counts: a strategy (PCT of depth 1 to 3, or random preemption), the knobs it turns on (clock
-  jumps, spurious futex and event queue wakes, signal delay, preemption), its processors, 1 to 4 or one of the counts of the
+  jumps, spurious futex and event queue wakes, signal delay, preemption, broken calls: "The calls that the system breaks off", below),
+  its processors, 1 to 4 or one of the counts of the
   test's `// model-harness:` line, and whether its store buffers hold stores, each from a stream of its own. `rt.threadStart` makes a
   thread by `clone` with the worker's flags, and before its `exit` stores by release that the thread is off its stack, which another may take from then on; any other flags are a gap of `processes`. A futex's wait compares its 32-bit word as it begins, fails with
   EAGAIN where the word differs and ends at a wake or its timeout, and a wake wakes the first to wait first; `exit` ends the
@@ -9113,6 +9115,23 @@ same routines and the same image.
   the stack it leaves at the stack pointer it saved: a switch resumes the frames parked at the stack pointer of the record it
   goes to, or starts with none a stack whose next return is to `rt.greenStart`; a switch to any other stack, or the start of a
   stack that a thread runs on, ends the run as the oracle `runTwice`.
+- **The calls that the system breaks off.** The knob `broken calls`, which a fair coin of the seed turns on, has a call do less than it was
+  asked for wherever Linux may, and nowhere else: a false alarm costs more than a fault that is missed. Each of its two parts has one
+  rate for the run, from 1 in 2 to 1 in 1,024.
+  - **A wait ends by itself**, with the answer that the column `itself` of the call's row holds: `epoll_wait` with `EINTR`, a futex's wait
+    with 0. The knobs `spurious futex` and `spurious epoll` end one as it begins, and this one after 1 to 1,024 more switch points of the
+    run (`SelfEnd`), when other threads have moved. It counts switch points and no time, so a run in which every thread waits still ends as a
+    `hang`. No other wait ends so: Linux makes the rest again where no handler runs.
+  - **A transfer is cut short** (`Cuts`): it moves fewer bytes, and at least one. The column `short` of the call's row says that it may be,
+    and the object says where (`FileObject.cuts`). A read of standard input, a pipe, may give any part of what is there; a write of standard
+    output or error, pipes too, above the 4,096 bytes that a pipe takes whole (`PIPE_BUF`) may be cut at each 4,096; `getrandom` above the 256
+    that it always gives whole, at each 64, where Linux 5.4 looks for a signal (6.12, which the model is in all else, looks at each 4,096).
+    The 8 bytes of an eventfd and a timerfd always move whole. A cut of a pipe's write that is left out: into a pipe that is not empty Linux
+    first puts the bytes past the write's whole pages, and may stop after those and whole pages too, but the model does not know what the
+    pipe's reader has left in it.
+  - **What a signal breaks off** needs no knob. A timed futex wait that goes on after a signal with no handler reads its word again and
+    fails with `EAGAIN` where the word changed. A sleep fails with `EINTR` where the signal is pending before the last instant its timer
+    may fire at, a thread's timer slack of 50 µs past its end, so one of no time too.
 - **The store buffers** (`storebuffer.maxon`). The model's x64 is x86-TSO: a store sits in the buffer of its processor before the other
   processors see it, so a thread may store a word, load another and see the old value there while the thread that stored that one sees
   the old value of the first. A `__Raw.storeRelease` is a plain `mov` on x64 and is what the model holds so; what publishes a word and then
@@ -9170,7 +9189,9 @@ same routines and the same image.
   fails with `EINTR`, and a sleep or a futex wait with a timeout fails with `EINTR` after a handler and waits on to its deadline
   after none. A handled signal gets the x86-64 frame of the kernel's `rt_sigframe` (`sigframe.maxon`, every offset a row of
   `abi.tsv`): the restorer, the ucontext with the stopped registers, mask and alternate stack, the FXSAVE and XSAVE state, and
-  the siginfo, on the alternate stack under `SA_ONSTACK` or below the red zone; the place it holds for an IR function is the
+  the siginfo, on the alternate stack under `SA_ONSTACK` or below the red zone. Every frame takes the room of the largest that x86-64
+  gives without AMX, that of a processor with AVX-512 (`roomiestXstateBytes`), so signals that come in one atop another overflow a signal
+  stack here as they may there, and the frame that does not fit is the kernel's SIGSEGV. The place it holds for an IR function is the
   function's start and `model.interruptOffset`, in a leaf the first byte past its pushes that the runtime's search reads as no
   pop, return or push of rbp, for a routine its section's address and for the intrinsic code its symbol's.
   `rt_sigreturn` loads them back, and the IR function goes on where it stopped; flags that have the processor trap after the next

@@ -131,12 +131,30 @@ extension Machine
 	end 'transferCall'
 
 	function transferred(mutates self, call SystemCall, direction Direction, fd Count, file OpenFileIndex, args Words) returns SyscallOutcome
-		return match consumes system.files.transfer(direction, at: file, memory: memory, args: args) 'transfer'
+		let cuts = system.files.object(system.files.objectOf(file)).cuts(direction, asked: argumentAt(args, at: 2))
+		var given = args.clone()
+		match self.cutBytes(call, direction: direction, cuts: cuts) 'cut'
+			some(bytes) then table.setItemAt(given, at: 2, value: bytes)
+			none then break
+		end 'cut'
+		return match consumes system.files.transfer(direction, at: file, memory: memory, args: given) 'transfer'
 			done(value, _) gives SyscallOutcome.returned(value)
 			refused(outcome) gives outcome
 			nothing gives self.nothingYet(call, direction: direction, fd: fd, file: file)
 		end 'transfer'
 	end 'transferred'
+
+	// cutBytes is how many bytes a transfer of a call moves that is cut short now, none where it is whole: at one of its cuts, where
+	// the call's row says that a transfer of it may be short and the scheduler says so.
+	function cutBytes(mutates self, call SystemCall, direction Direction, cuts Cuts) returns Option with Count
+		let short = shortOf(call)
+		if cuts.places == 0 or not short.isSome() then return Option.none
+		if short.unwrap() != direction then panic("model: the row of {call.name} says that its transfer goes the other way than it does")
+		return match system.scheduler.cutAt(cuts.places) 'cut'
+			some(place) gives Option.some(cuts.bytesAt(place))
+			none gives Option.none
+		end 'cut'
+	end 'cutBytes'
 
 	// nothingYet is the answer of a call that found nothing to read or no room to write: it fails with EAGAIN where its open file does not
 	// wait, and waits with no end where it does.
@@ -164,14 +182,18 @@ extension Machine
 	// fstatCall is fstat(fd, stat).
 	function fstatCall(mutates self, args Words) returns SyscallOutcome
 		let fd = argumentAt(args, at: 0)
-		let descriptor = process.fds.at(fd)
-		if not descriptor.isSome() then return failure(linuxEbadf)
-		let object = system.files.objectOf(descriptor.unwrap().file)
-		return match consumes system.files.object(object).status() 'status'
-			some(status) gives statusStored(memory, address: argumentAt(args, at: 1), status: status)
+		return match consumes self.fileNamed(fd, call: SystemCall.fstat) 'fd'
+			refused(outcome) gives outcome
+			file(at) gives self.statusOf(fd, file: at, address: argumentAt(args, at: 1))
+		end 'fd'
+	end 'fstatCall'
+
+	function statusOf(mutates self, fd Count, file OpenFileIndex, address Count) returns SyscallOutcome
+		return match consumes system.files.object(system.files.objectOf(file)).status() 'status'
+			some(status) gives statusStored(memory, address: address, status: status)
 			none gives gapOf(GapKind.unmodelled, what: "fstat of the fd {fd}, which is no standard stream")
 		end 'status'
-	end 'fstatCall'
+	end 'statusOf'
 
 	// fcntlCall is fcntl(fd, command, argument): the close-on-exec flag of an fd, and the status flags of its open file, which every fd
 	// of the file has.

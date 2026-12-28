@@ -1,0 +1,67 @@
+# The faults that a-call-that-the-system-breaks-off-is-made-again.maxon must find.
+# docs/COMPILER.md ("fuzz --scheduler", the plants of a harness) says how a row is read.
+
+# A call that a signal broke off comes back with EINTR, which the callers of syscallRetrying take for a failure.
+row the-first-answer-of-a-call-is-its-last
+file runtime/linux.maxon
+red a read that a signal broke off was not made again
+seeds 20
+-			if not interrupted(result) then return result
++			if not interrupted(result) or interrupted(result) then return result
+
+# A sleep that a signal ended is made again with its whole time and not with the time left to its deadline.
+row a-sleep-starts-again-with-its-whole-time
+file runtime/posix.maxon
+red a call that signals break off never ends
+seeds 20
+-			_ = sysNanosleep(time, remaining: noRemaining)
+-			#if os(macOS)
+-				markAwake(context)
+-			#endif
+-			left = leftUntil(deadline, now: monotonicNanos())
++			let slept = sysNanosleep(time, remaining: noRemaining)
++			#if os(macOS)
++				markAwake(context)
++			#endif
++			if not interrupted(slept) then left = leftUntil(deadline, now: monotonicNanos())
+
+# A write that moved less than it was asked for is taken for the whole, so what it left is never written.
+row a-short-write-is-taken-for-the-whole
+file runtime/posix.maxon
+red stdout differs
+seeds 200
+-			if not advanceWrite(done, written: written) then return eio
++			if not advanceWrite(done, written: written) or done < length then return 0
+
+# What a short write left is written from the beginning, so a part of it is written twice.
+row the-rest-of-a-short-write-starts-at-its-beginning
+file runtime/posix.maxon
+red stdout differs
+seeds 200
+-			let written = sysWrite(fd, data: __Raw.wrappingAdd(data, right: done), length: callBytes(length - done))
++			let written = sysWrite(fd, data: data, length: callBytes(length - done))
+
+# A sleep on a note that the system ended with no wake is made again with its whole time. No signal reaches the sleep, and an end as it
+# begins leaves its time what it was, so only an end by itself in the middle of the wait shows this.
+row a-sleep-on-a-note-starts-again-with-its-whole-time
+file runtime/sched.maxon
+red a sleep on a note went on past its time
+seeds 400
+-			futexWaitFor(__Raw.wrappingAdd(record, right: offset), value: 0, nanos: left, time: time)
++			futexWaitFor(__Raw.wrappingAdd(record, right: offset), value: 0, nanos: nanos, time: time)
+
+# A draw of entropy that gave fewer bytes than were asked for is taken for the whole.
+row a-short-draw-of-entropy-is-taken-for-the-whole
+file runtime/hash.maxon
+red the last bytes of a draw of entropy were not filled
+seeds 200
+-				filled = __Raw.wrappingAdd(filled, right: got)
++				filled = count if got > 0 else filled
+
+# The model's own: what a short read of standard input leaves is lost to the reads after it.
+row the-model-drops-the-input-that-a-short-read-leaves
+file maxon-bin/model/standardstreams.maxon
+red stdout differs
+seeds 200
+-		taken = stop
++		taken = input.count()

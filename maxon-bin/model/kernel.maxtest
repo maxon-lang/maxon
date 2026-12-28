@@ -171,15 +171,18 @@ test 'mprotect of a range with a hole is refused and of a mapped range is taken'
 	expectWriteFault(m.memory, address: scratch, width: ir.RawWidth.width8, what: "a store to a read-only page")
 end 'mprotect of a range with a hole is refused and of a mapped range is taken'
 
-test 'fstat of a standard stream is a FIFO and of another fd is refused, and fcntl of an fd the table has not made is a gap'
+test 'fstat of a standard stream is a FIFO and of a closed fd is refused, and fstat and fcntl of an fd the table has not made are gaps'
 	var m = kernelRig(ByteArray.create(0), seed: 0)
 	Expect.equal(callOn(m, number: linuxSysFstat, args: [1, scratch] as Words), expected: 0)
 	let mode = try m.memory.loadWord(scratch + linuxStatModeOffset, width: ir.RawWidth.width32) otherwise panic("a load of the scratch page faulted")
 	Expect.equal(mode and fileTypeBits, expected: linuxModeFifo)
-	Expect.equal(failedWith(m, number: linuxSysFstat, args: [5, scratch] as Words), expected: linuxEbadf)
+	Expect.equal(callOn(m, number: linuxSysClose, args: [backend.linuxStderrFd] as Words), expected: 0)
+	Expect.equal(failedWith(m, number: linuxSysFstat, args: [backend.linuxStderrFd, scratch] as Words), expected: linuxEbadf)
 	Expect.equal(callOn(m, number: linuxSysFcntl, args: [1, linuxFcntlGetDescriptorFlags, 0] as Words), expected: 0)
-	Expect.isTrue(metGap(m, number: linuxSysFcntl, args: [4, linuxFcntlGetDescriptorFlags, 0] as Words).kind == GapKind.files, message: "an fd the table never held is a file the model has no answer for")
-end 'fstat of a standard stream is a FIFO and of another fd is refused, and fcntl of an fd the table has not made is a gap'
+	for number in [linuxSysFstat, linuxSysFcntl] as Words 'calls'
+		Expect.isTrue(metGap(m, number: number, args: [4, linuxFcntlGetDescriptorFlags, 0] as Words).kind == GapKind.files, message: "an fd the table never held is a file the model has no answer for")
+	end 'calls'
+end 'fstat of a standard stream is a FIFO and of a closed fd is refused, and fstat and fcntl of an fd the table has not made are gaps'
 
 // affinityOf is the mask of processors that sched_getaffinity gives.
 function affinityOf(mutates m Machine) returns Count
@@ -195,7 +198,7 @@ test 'a limit, the processors and the process ids are the model fixed ones'
 	Expect.equal(affinityOf(m), expected: 1)
 	var three = ProcessorChoices.empty()
 	_ = three.add(3)
-	m.system.scheduler = Search.make(interp.seedOf(1), strategy: Strategy.random(37), knobs: Knobs.make(false, spuriousFutex: false, spuriousEpoll: false, signalDelay: false, preemption: false), processors: three)
+	m.system.scheduler = Search.make(interp.seedOf(1), strategy: Strategy.random(37), knobs: Knobs.make(false, spuriousFutex: false, spuriousEpoll: false, signalDelay: false, preemption: false, brokenCalls: false), processors: three)
 	Expect.equal(affinityOf(m), expected: 7)
 	Expect.equal(failedWith(m, number: linuxSysSchedGetaffinity, args: [0, 4, scratch] as Words), expected: linuxEinval)
 	Expect.equal(callOn(m, number: linuxSysGetpid, args: Words.create(0)), expected: firstProcessId)
@@ -243,19 +246,139 @@ test 'getrandom gives the bytes that the seed names'
 	Expect.equal(failedWith(first, number: linuxSysGetrandom, args: [scratch, 16, 0x80] as Words), expected: linuxEinval)
 end 'getrandom gives the bytes that the seed names'
 
+// breakingRig is the rig under a search of the seed that has the one knob broken calls on, at its likeliest rates.
+function breakingRig(input String, seed Count) returns Machine
+	var m = kernelRig(input.toByteArray(), seed: interp.seedOf(seed))
+	var search = Search.make(interp.seedOf(seed), strategy: Strategy.random(37), knobs: Knobs.make(false, spuriousFutex: false, spuriousEpoll: false, signalDelay: false, preemption: false, brokenCalls: true))
+	search.selfEndRate = likeliestOneIn
+	search.cutRate = likeliestOneIn
+	m.system.scheduler = search
+	return m
+end 'breakingRig'
+
+test 'a read of standard input may be cut at each byte but gives at least one, and the next goes on where it stopped'
+	let input = "a line that a pipe gives in parts"
+	let whole = input.byteLength()
+	var cuts = 0 as Count
+	for seed in 0 upto 32 'seeds'
+		var m = breakingRig(input, seed: seed)
+		var read = 0 as Count
+		while read < whole 'reads'
+			let asked = [backend.linuxStdinFd, scratch + read, linuxPageBytes] as Words
+			let got = callOn(m, number: linuxSysRead, args: asked)
+			Expect.isTrue(got >= 1 and got <= whole - read)
+			if got < whole - read then cuts = cuts + 1
+			read = read + got
+		end 'reads'
+		Expect.equal(storedText(m, address: scratch, count: whole), expected: input)
+		Expect.equal(callOn(m, number: linuxSysRead, args: [backend.linuxStdinFd, scratch, 8] as Words), expected: 0)
+	end 'seeds'
+	Expect.isTrue(cuts > 0)
+end 'a read of standard input may be cut at each byte but gives at least one, and the next goes on where it stopped'
+
+// movedInParts is how many bytes the calls of a number of transfers move, each of which asks for the bytes that its argument at lengthAt
+// says: those of whole are never cut, and those of longer are now and then, at a grain of them.
+function movedInParts(mutates m Machine, number Count, whole Words, longer Words, lengthAt Count, grain CutGrain) returns Count throws TestFailure
+	let asked = argumentAt(longer, at: lengthAt)
+	var moved = 0 as Count
+	var cuts = 0 as Count
+	for _ in 0 upto 64 'transfers'
+		try Expect.equal(callOn(m, number: number, args: whole), expected: argumentAt(whole, at: lengthAt))
+		let got = callOn(m, number: number, args: longer)
+		try Expect.isTrue(got == asked or (got > 0 and got < asked and got mod (grain as Count) == 0), message: "a transfer of {asked} bytes moved {got}")
+		if got < asked then cuts = cuts + 1
+		moved = ir.wrapAdd(moved, b: ir.wrapAdd(argumentAt(whole, at: lengthAt), b: got))
+	end 'transfers'
+	try Expect.isTrue(cuts > 0 and cuts < 64, message: "{cuts} transfers were cut")
+	return moved
+end 'movedInParts'
+
+test 'a write of a pipe is whole up to PIPE_BUF, and past it may be cut at a page'
+	var m = breakingRig("", seed: 1)
+	let moved = try movedInParts(m, number: linuxSysWrite, whole: [backend.linuxStdoutFd, scratch, 4096] as Words, longer: [backend.linuxStdoutFd, scratch, 10000] as Words, lengthAt: 2, grain: 4096)
+	Expect.equal(m.system.files.written(backend.linuxStdoutFd).count() as Count, expected: moved)
+end 'a write of a pipe is whole up to PIPE_BUF, and past it may be cut at a page'
+
+test 'getrandom is whole up to 256 bytes, and past them may be cut'
+	var m = breakingRig("", seed: 1)
+	_ = try movedInParts(m, number: linuxSysGetrandom, whole: [scratch, 256, 0] as Words, longer: [scratch, 257, 0] as Words, lengthAt: 1, grain: 64)
+end 'getrandom is whole up to 256 bytes, and past them may be cut'
+
+// shortArgs are arguments of a call whose row says that a transfer of it may be short, of a transfer that has a place to be cut at.
+function shortArgs(call SystemCall) returns Words
+	if call == SystemCall.read then return [backend.linuxStdinFd, scratch, 2] as Words
+	if call == SystemCall.write then return [backend.linuxStdoutFd, scratch, pipeWholeBytes + 1] as Words
+	if call == SystemCall.getrandom then return [scratch, randomWholeBytes + 1, 0] as Words
+	panic("the row of {call.name} says that its transfer may be short, and the test makes none of it")
+end 'shortArgs'
+
+test 'a transfer of each call whose row says that it may be short is cut now and then'
+	for call in SystemCall.allCases 'calls'
+		if not shortOf(call).isSome() then continue 'calls'
+		let args = shortArgs(call)
+		let asked = argumentAt(args, at: 1 if call == SystemCall.getrandom else 2)
+		var cuts = 0 as Count
+		for seed in 0 upto 32 'seeds'
+			var m = breakingRig("ab", seed: seed)
+			if callOn(m, number: call.rawValue, args: args) < asked then cuts = cuts + 1
+		end 'seeds'
+		Expect.isTrue(cuts > 0 and cuts < 32, message: "{cuts} of 32 transfers of {call.name} were cut")
+	end 'calls'
+end 'a transfer of each call whose row says that it may be short is cut now and then'
+
+// waitingArgs are arguments of a call whose row says what a wait of it may answer by itself, with which it waits with no end.
+function waitingArgs(mutates m Machine, call SystemCall) returns Words
+	if call == SystemCall.futex then return [scratch, linuxFutexWait or linuxFutexPrivateFlag, 0, 0] as Words
+	if call == SystemCall.epollWait then return [callOn(m, number: linuxSysEpollCreate1, args: [0] as Words), scratch, 8, 0xffffffff] as Words
+	panic("the row of {call.name} says what its wait answers by itself, and the test makes none of it")
+end 'waitingArgs'
+
+test 'a wait of each call whose row says what it answers by itself ends so now and then, at its switch point and not before'
+	for call in SystemCall.allCases 'calls'
+		let answer = itselfOf(call)
+		if not answer.isSome() then continue 'calls'
+		let expected = answer.unwrap()
+		var ends = 0 as Count
+		for seed in 0 upto 32 'seeds'
+			var m = breakingRig("", seed: seed)
+			let args = waitingArgs(m, call: call)
+			let wait = waitBegun(m, number: call.rawValue, args: args)
+			_ = m.waits(call.rawValue, wait: wait)
+			let point = m.thread.selfEndPoint()
+			if point == noSelfEnd then continue 'seeds'
+			ends = ends + 1
+			_ = m.thread.endedItself(ir.wrapSub(point, b: 1))
+			Expect.isFalse(m.thread.runnable(), message: "a wait of {call.name} ends before its switch point")
+			_ = m.thread.endedItself(point)
+			try expectEnded(m, answer: expected, message: "a wait of {call.name} goes on past its switch point")
+		end 'seeds'
+		Expect.isTrue(ends > 0 and ends < 32, message: "{ends} of 32 waits of {call.name} end by themselves")
+	end 'calls'
+end 'a wait of each call whose row says what it answers by itself ends so now and then, at its switch point and not before'
+
+// expectEnded holds the wait of the rig's thread to be over, with an answer.
+function expectEnded(m Machine, answer Count, message String) throws TestFailure
+	try Expect.isTrue(m.thread.runnable(), message: message)
+	try Expect.equal(m.thread.regs.word(syscallResult()), expected: answer)
+end 'expectEnded'
+
+// sleepBegun is the wait of a nanosleep of the seconds and nanoseconds, which writes the time left at an address where that is not 0.
+function sleepBegun(mutates m Machine, seconds Count, nanos Count, left Count) returns Wait
+	putWords(m, address: scratch, words: [seconds, nanos] as Words)
+	return waitBegun(m, number: linuxSysNanosleep, args: [scratch, left] as Words)
+end 'sleepBegun'
+
 test 'a sleep waits until the clock reaches its end, and the CPU clock of a thread is its own steps'
 	var m = kernelRig(ByteArray.create(0), seed: 0)
 	m.system.clock.tick()
-	putWords(m, address: scratch + 32, words: [2, 500] as Words)
-	let wait = waitBegun(m, number: linuxSysNanosleep, args: [scratch + 32, 0] as Words)
+	let wait = sleepBegun(m, seconds: 2, nanos: 500, left: 0)
 	let sleepEnd = stepNanos + 2000000500
 	Expect.isTrue(wait.deadline.holds(sleepEnd), message: "the sleep ends {wait.deadline.clone().unwrap()}, not {sleepEnd}")
 	Expect.isTrue(wait.restart == RestartRule.restartBlock, message: "a sleep a signal breaks does not fail with EINTR after a handler and wait on to its end after none")
 	_ = m.thread.timeUp(sleepEnd - 1)
 	Expect.isFalse(m.thread.runnable(), message: "the sleep goes on before its end")
 	_ = m.thread.timeUp(sleepEnd)
-	Expect.isTrue(m.thread.runnable(), message: "the sleep ends at its end")
-	Expect.equal(m.thread.regs.word(syscallResult()), expected: 0)
+	try expectEnded(m, answer: 0, message: "the sleep ends at its end")
 	putWords(m, address: scratch + 32, words: [0, nanosPerSecond] as Words)
 	Expect.equal(failedWith(m, number: linuxSysNanosleep, args: [scratch + 32, 0] as Words), expected: linuxEinval)
 	m.thread.steps = 3

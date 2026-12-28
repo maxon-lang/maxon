@@ -11,6 +11,13 @@ let modelRelease = "6.12.0"
 // mostRandomBytes is the most that one getrandom gives.
 let mostRandomBytes = 33554431 as Count
 
+// randomWholeBytes is the most that one getrandom always gives whole (getrandom(2)), and randomBlockBytes the bytes between two looks
+// of a longer one for a signal, at which it stops: those of Linux v5.4 (drivers/char/random.c, extract_crng_user), on which the runtime
+// runs too. v6.12, which the model is in all else, looks at each 4096 (get_random_bytes_user).
+let randomWholeBytes = 256 as Count
+
+let randomBlockBytes = 64 as CutGrain
+
 // The limits of a process of the model: the open files and the core file, soft then hard.
 let fileLimitSoft = 1024 as Count
 
@@ -76,7 +83,10 @@ extension Machine
 	function getrandomCall(mutates self, args Words) returns SyscallOutcome
 		let flags = argumentAt(args, at: 2)
 		if (flags and not (linuxGetrandomNonblock or linuxGetrandomRandom)) != 0 then return failure(linuxEinval)
-		let count = smaller(argumentAt(args, at: 1), b: mostRandomBytes)
+		let asked = smaller(argumentAt(args, at: 1), b: mostRandomBytes)
+		let cuts = Cuts.of(asked, grain: randomBlockBytes) if asked > randomWholeBytes else Cuts.none()
+		let cut = self.cutBytes(SystemCall.getrandom, direction: Direction.reads, cuts: cuts)
+		let count = cut.unwrap() if cut.isSome() else asked
 		var bytes = ByteArray.create(0)
 		while bytes.count() < count 'draw'
 			var word = system.random.uint64() as Word64

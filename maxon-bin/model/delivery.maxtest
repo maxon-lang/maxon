@@ -10,8 +10,8 @@ let altBytes = 0x2000 as Count
 
 test 'a signal frame goes below the red zone, its fp state aligned to 64 and its handler entered as a call leaves the stack'
 	let place = framePlace(interruptedSp, onstack: false, alt: AltStack.none())
-	Expect.equal(place.fpstate, expected: 0x7f0000007c00)
-	Expect.equal(place.frame, expected: 0x7f0000007a38)
+	Expect.equal(place.fpstate, expected: 0x7f00000074c0)
+	Expect.equal(place.frame, expected: 0x7f00000072f8)
 	Expect.isTrue(place.fits, message: "a frame off any alternate stack fits")
 	let off = framePlace(interruptedSp, onstack: true, alt: AltStack.none())
 	Expect.equal(off.frame, expected: place.frame)
@@ -20,17 +20,30 @@ end 'a signal frame goes below the red zone, its fp state aligned to 64 and its 
 test 'an action asking for the alternate stack puts the frame at its top, and a frame already on it below the red zone'
 	let alt = AltStack.make(altBase, size: altBytes)
 	let entering = framePlace(interruptedSp, onstack: true, alt: alt.clone())
-	Expect.equal(entering.fpstate, expected: 0x7f0000002c80)
-	Expect.equal(entering.frame, expected: 0x7f0000002ab8)
+	Expect.equal(entering.fpstate, expected: 0x7f0000002540)
+	Expect.equal(entering.frame, expected: 0x7f0000002378)
 	Expect.isTrue(entering.fits, message: "a frame at the top of a stack of 8 KiB fits")
 	let nested = framePlace(0x7f0000002800, onstack: true, alt: alt.clone())
-	Expect.equal(nested.fpstate, expected: 0x7f0000002400)
-	Expect.equal(nested.frame, expected: 0x7f0000002238)
+	Expect.equal(nested.fpstate, expected: 0x7f0000001cc0)
+	Expect.equal(nested.frame, expected: 0x7f0000001af8)
 	let ignored = framePlace(interruptedSp, onstack: false, alt: alt)
-	Expect.equal(ignored.frame, expected: 0x7f0000007a38)
+	Expect.equal(ignored.frame, expected: 0x7f00000072f8)
 	let small = framePlace(interruptedSp, onstack: true, alt: AltStack.make(altBase, size: 0x400))
 	Expect.isFalse(small.fits, message: "a frame that runs off the bottom of its alternate stack fits")
 end 'an action asking for the alternate stack puts the frame at its top, and a frame already on it below the red zone'
+
+test 'the frames of signals that are let in one atop another overflow a signal stack of 32 KiB before the eleventh'
+	let alt = AltStack.make(altBase, size: 0x8000)
+	var sp = interruptedSp + 0x10000
+	var frames = 0 as Count
+	while true 'frames'
+		let place = framePlace(sp, onstack: true, alt: alt.clone())
+		if not place.fits then break 'frames'
+		frames = frames + 1
+		sp = place.frame
+	end 'frames'
+	Expect.isTrue(frames >= 8 and frames <= 10, message: "{frames} frames fit")
+end 'the frames of signals that are let in one atop another overflow a signal stack of 32 KiB before the eleventh'
 
 // framedRegisters are the registers a test's signal stops: each general register its number past 0x1000, each lane of a vector
 // register past 0x2000, and the stack pointer interruptedSp.
@@ -181,14 +194,14 @@ end 'a timed futex wait that goes on after a signal with no handler reads its wo
 test 'a signal breaks off a sleep of no time, and any other until the last instant its timer may fire at'
 	var m = kernelRig(ByteArray.create(0), seed: 0)
 	let left = scratch + 32
-	putWords(m, address: scratch, words: [0, 0] as Words)
-	let wait = waitBegun(m, number: linuxSysNanosleep, args: [scratch, left] as Words)
+	let wait = sleepBegun(m, seconds: 0, nanos: 0, left: left)
 	m.thread.regs.setWord(syscallArg(1), value: left)
-	Expect.equal(brokenText(m, wait: wait, handled: true), expected: endedWith(linuxEintr))
-	Expect.equal(storedWord(m, address: left + 8), expected: timerSlackNanos)
-	m.system.clock.advance(timerSlackNanos - 1)
-	Expect.equal(brokenText(m, wait: wait, handled: true), expected: endedWith(linuxEintr))
-	Expect.equal(storedWord(m, address: left + 8), expected: 1)
+	let fires = m.system.clock.elapsed + timerSlackNanos
+	for nanosLeft in [timerSlackNanos, 1] as Words 'before'
+		m.system.clock.advance(fires - m.system.clock.elapsed - nanosLeft)
+		Expect.equal(brokenText(m, wait: wait, handled: true), expected: endedWith(linuxEintr))
+		Expect.equal(storedWord(m, address: left + 8), expected: nanosLeft)
+	end 'before'
 	m.system.clock.advance(1)
 	Expect.equal(brokenText(m, wait: wait, handled: true), expected: "ended with 0")
 end 'a signal breaks off a sleep of no time, and any other until the last instant its timer may fire at'

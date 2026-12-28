@@ -74,3 +74,9 @@ each. A credit here is Maxon's thanks, and not an endorsement of Maxon by the pr
   [A Randomized Scheduler with Probabilistic Guarantees of Finding Bugs](https://www.microsoft.com/en-us/research/?p=158870)
   by Burckhardt et al. (2010), and data races are found by that of
   [FastTrack](https://cacm.acm.org/research/fasttrack-efficient-and-precise-dynamic-race-detection) by Flanagan and Freund (2009).
+- **The simulated system.** Running a program over a made system in one process, from one seed that decides every choice and every fault,
+  comes from [FoundationDB's simulation](https://apple.github.io/foundationdb/testing.html) and
+  [TigerBeetle's VOPR](https://github.com/tigerbeetle/tigerbeetle/blob/main/docs/internals/vopr.md), which makes only the faults that the
+  program must bear. Short transfers as something a test asks for come from Go's
+  [`testing/iotest`](https://pkg.go.dev/testing/iotest). Maxon draws the line at the system call, so the runtime under test is the one
+  that ships, and each fault is one that Linux may make.

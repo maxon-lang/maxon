@@ -162,16 +162,39 @@ typealias Deadline = Option with Count
 
 typealias BrokenWait = Option with Wait
 
-// Wait is a thread's wait in a system call: what it waits on, when it ends with timedOut where nothing ends it before, and what
-// a signal's handler does to it.
+// SelfEnd is the end that a wait comes to with nothing having ended it: the switch point of the run, by its number, and the call's
+// answer.
+type SelfEnd
+	var point as Count
+	var answer as Count
+
+	static function make(point Count, answer Count) returns SelfEnd
+		return SelfEnd{point: point, answer: answer}
+	end 'make'
+end 'SelfEnd'
+
+// noSelfEnd is a switch point that no run reaches.
+let noSelfEnd = 0xffffffffffffffff as Count
+
+// Wait is a thread's wait in a system call: what it waits on, when it ends with timedOut where nothing ends it before, what
+// a signal's handler does to it, and the end that it comes to by itself, which stands where a signal breaks it off and it goes on.
 type Wait
 	var on as WaitOn
 	var deadline as Deadline
 	var restart as RestartRule
+	var selfEnd as Option with SelfEnd
 
 	static function make(consumes on WaitOn, consumes deadline Deadline, restart RestartRule) returns Wait
-		return Wait{on: on, deadline: deadline, restart: restart}
+		return Wait{on: on, deadline: deadline, restart: restart, selfEnd: Option.none}
 	end 'make'
+
+	// selfEndPoint is the switch point of its end by itself.
+	function selfEndPoint() returns Count
+		return match selfEnd 'selfEnd'
+			some(own) gives own.point
+			none gives noSelfEnd
+		end 'selfEnd'
+	end 'selfEndPoint'
 end 'Wait'
 
 // remadeWait is the answer of a call that finds nothing to do and is made again when what it watches may have changed.
@@ -201,6 +224,7 @@ extension Machine
 		for held in wait.on.files() 'files'
 			system.files.refer(held.file)
 		end 'files'
+		system.nextSelfEnd = smaller(system.nextSelfEnd, b: wait.selfEndPoint())
 		thread.state = ThreadState.blocked(wait)
 		thread.waitedSince = system.waitsBegun
 		system.waitsBegun = try system.waitsBegun + 1 otherwise panic("model: more waits than a word counts")

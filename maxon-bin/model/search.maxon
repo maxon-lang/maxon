@@ -1,7 +1,8 @@
 // The search of a program's schedules. A seed draws a strategy, which decides the thread that runs at each switch point: PCT
 // (Burckhardt et al., "A Randomized Scheduler with Probabilistic Guarantees of Finding Bugs") of a depth, or random preemption
 // at a rate; and the knobs, each on by a fair coin of its own as swarm testing turns a run's features on, which decide whether
-// a wait ends early, the clock jumps, a signal waits for its thread, and whether the strategy preempts at all. A coin more says
+// a wait ends early, the clock jumps, a signal waits for its thread, the system breaks calls off (a wait ends by itself after it began,
+// a transfer moves less than it was asked for), and whether the strategy preempts at all. A coin more says
 // whether the store buffers hold the release stores (storebuffer.maxon). Each purpose draws from a stream of its own, apart from one
 // another and from the kernel's (randomStream, auxRandomStream), so that a draw of one never moves another's: turning a knob on leaves
 // every pick of the schedule where it was.
@@ -15,6 +16,8 @@ let knobStream = 0x1f83d9abfb41bd6b as Count
 let clockStream = 0x5be0cd19137e2179 as Count
 
 let spuriousStream = 0xcbbb9d5dc1059ed8 as Count
+
+let breakStream = 0x428a2f98d728ae22 as Count
 
 let signalDelayStream = 0x629a292a367cd507 as Count
 
@@ -100,6 +103,10 @@ let shortestSignalDelay = 1 as LogBound
 
 let longestSignalDelay = 1024 as LogBound
 
+let shortestSelfEnd = 1 as LogBound
+
+let longestSelfEnd = 1024 as LogBound
+
 function coin(mutates rng interp.Rng, oneIn OneIn) returns bool
 	return rng.intN(oneIn as Count) == 0
 end 'coin'
@@ -147,9 +154,10 @@ type Knobs
 	var spuriousEpoll as bool
 	var signalDelay as bool
 	var preemption as bool
+	var brokenCalls as bool
 
-	static function make(clockJumps bool, spuriousFutex bool, spuriousEpoll bool, signalDelay bool, preemption bool) returns Knobs
-		return Knobs{clockJumps: clockJumps, spuriousFutex: spuriousFutex, spuriousEpoll: spuriousEpoll, signalDelay: signalDelay, preemption: preemption}
+	static function make(clockJumps bool, spuriousFutex bool, spuriousEpoll bool, signalDelay bool, preemption bool, brokenCalls bool) returns Knobs
+		return Knobs{clockJumps: clockJumps, spuriousFutex: spuriousFutex, spuriousEpoll: spuriousEpoll, signalDelay: signalDelay, preemption: preemption, brokenCalls: brokenCalls}
 	end 'make'
 
 	static function drawn(seed ir.Word) returns Knobs
@@ -159,7 +167,8 @@ type Knobs
 		let spuriousEpoll = coin(coins, oneIn: fairOneIn)
 		let signalDelay = coin(coins, oneIn: fairOneIn)
 		let preemption = coin(coins, oneIn: fairOneIn)
-		return Knobs.make(clockJumps, spuriousFutex: spuriousFutex, spuriousEpoll: spuriousEpoll, signalDelay: signalDelay, preemption: preemption)
+		let brokenCalls = coin(coins, oneIn: fairOneIn)
+		return Knobs.make(clockJumps, spuriousFutex: spuriousFutex, spuriousEpoll: spuriousEpoll, signalDelay: signalDelay, preemption: preemption, brokenCalls: brokenCalls)
 	end 'drawn'
 
 	function text() returns String
@@ -169,6 +178,7 @@ type Knobs
 		if spuriousEpoll then on = listed(on, name: "spurious epoll")
 		if signalDelay then on = listed(on, name: "signal delay")
 		if preemption then on = listed(on, name: "preemption")
+		if brokenCalls then on = listed(on, name: "broken calls")
 		if on.isEmpty() then return "none"
 		return on
 	end 'text'
@@ -303,9 +313,12 @@ type Search implements Scheduler
 	var jumpRate as OneIn
 	var futexRate as OneIn
 	var epollRate as OneIn
+	var selfEndRate as OneIn
+	var cutRate as OneIn
 	var schedule as interp.Rng
 	var clock as interp.Rng
 	var spuriousDraws as interp.Rng
+	var breaks as interp.Rng
 	var delays as interp.Rng
 	var order as Ranks
 	var step as Count
@@ -327,11 +340,14 @@ type Search implements Scheduler
 		var spuriousDraws = interp.Rng.stream(seed, lo: spuriousStream)
 		let futexRate = rateOf(spuriousDraws)
 		let epollRate = rateOf(spuriousDraws)
+		var breaks = interp.Rng.stream(seed, lo: breakStream)
+		let selfEndRate = rateOf(breaks)
+		let cutRate = rateOf(breaks)
 		var processorDraws = interp.Rng.stream(seed, lo: processorStream)
 		let processorCount = processors.drawn(processorDraws)
 		var order = Ranks.create(0)
 		order.push(Ranked.make(mainThread, level: Level.first))
-		return Search{strategy: strategy, knobs: knobs, processorCount: processorCount, jumpRate: jumpRate, futexRate: futexRate, epollRate: epollRate, schedule: interp.Rng.stream(seed, lo: scheduleStream), clock: clock, spuriousDraws: spuriousDraws, delays: interp.Rng.stream(seed, lo: signalDelayStream), order: order, step: 0, syncStep: false, gaveUp: Option.none, yielding: false, debts: Debts.create(0)}
+		return Search{strategy: strategy, knobs: knobs, processorCount: processorCount, jumpRate: jumpRate, futexRate: futexRate, epollRate: epollRate, selfEndRate: selfEndRate, cutRate: cutRate, schedule: interp.Rng.stream(seed, lo: scheduleStream), clock: clock, spuriousDraws: spuriousDraws, breaks: breaks, delays: interp.Rng.stream(seed, lo: signalDelayStream), order: order, step: 0, syncStep: false, gaveUp: Option.none, yielding: false, debts: Debts.create(0)}
 	end 'make'
 
 	// describe is the search in a line: its strategy, its processors and the knobs it turns on.
@@ -487,6 +503,16 @@ type Search implements Scheduler
 		if call == SystemCall.epollWait then return knobs.spuriousEpoll and coin(spuriousDraws, oneIn: epollRate)
 		panic("model: the search has no knob for a wait of {call.name} that ends by itself")
 	end 'spurious'
+
+	function selfEndAfter(mutates self, call SystemCall) returns Option with Count
+		if not knobs.brokenCalls or not coin(breaks, oneIn: selfEndRate) then return Option.none
+		return Option.some(logUniform(breaks, least: shortestSelfEnd, most: longestSelfEnd))
+	end 'selfEndAfter'
+
+	function cutAt(mutates self, places Count) returns Option with Count
+		if not knobs.brokenCalls or not coin(breaks, oneIn: cutRate) then return Option.none
+		return Option.some(try 1 + breaks.intN(places) otherwise panic("model: a cut past the word"))
+	end 'cutAt'
 
 	function clockJump(mutates self) returns Count
 		if not knobs.clockJumps or not syncStep then return 0

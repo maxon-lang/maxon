@@ -565,6 +565,69 @@ test 'a wait a signal breaks off restarts by the errno Linux gives its call'
 	Expect.isTrue(waitBegun(m, number: linuxSysEpollWait, args: [queue, reportBuffer, 8, noTimeout] as Words).restart == RestartRule.never, message: "an event queue's wait is not EINTR")
 end 'a wait a signal breaks off restarts by the errno Linux gives its call'
 
+test 'an eventfd and a timerfd move their 8 bytes whole'
+	var m = breakingRig("", seed: 1)
+	let fd = newEventfd(m, flags: nonblockingEventfd)
+	for _ in 0 upto 32 'transfers'
+		try bump(m, fd: fd, by: 5)
+		try expectDrained(m, fd: fd, count: 5)
+	end 'transfers'
+	let timer = armedTimerfd(m, interval: 10, first: 10)
+	for _ in 0 upto 32 'expiries'
+		try expectTicks(m, fd: timer, after: 10, count: 1)
+	end 'expiries'
+end 'an eventfd and a timerfd move their 8 bytes whole'
+
+// selfEnding is a wait of a call that the rig's thread begins, as one that ends by itself, which the search gives it in some try.
+function selfEnding(mutates m Machine, number Count, args Words) returns Option with SelfEnd
+	for _ in 0 upto 32 'tries'
+		let made = waitOf(m.outcomeOfCall(number, args: args))
+		let begun = m.waits(number, wait: made)
+		if begun.isSome() then panic("the call ended as it began")
+		let wait = m.thread.waitEnded()
+		_ = m.letGoOf(wait.on.files())
+		if wait.selfEnd.isSome() then return wait.selfEnd.clone()
+	end 'tries'
+	return Option.none
+end 'selfEnding'
+
+test 'a wait ends by itself where Linux says it may: of an event queue with EINTR, of a futex with 0, and no other'
+	var m = breakingRig("", seed: 1)
+	putWords(m, address: scratch, words: [7] as Words)
+	putWords(m, address: specBuffer, words: [1, 0] as Words)
+	let queue = newQueue(m)
+	let counter = newEventfd(m, flags: 0)
+	m.switchPoints = 100
+	let ofQueue = selfEnding(m, number: linuxSysEpollWait, args: [queue, reportBuffer, 8, noTimeout] as Words).unwrap()
+	Expect.equal(ofQueue.answer, expected: errnoWord(linuxEintr))
+	Expect.isTrue(ofQueue.point > 100 and ofQueue.point <= 1124)
+	Expect.equal(selfEnding(m, number: linuxSysFutex, args: [scratch, linuxFutexWait, 7, 0] as Words).unwrap().answer, expected: 0)
+	Expect.isFalse(selfEnding(m, number: linuxSysNanosleep, args: [specBuffer, 0] as Words).isSome())
+	Expect.isFalse(selfEnding(m, number: linuxSysRead, args: [counter, reportBuffer, 8] as Words).isSome())
+end 'a wait ends by itself where Linux says it may: of an event queue with EINTR, of a futex with 0, and no other'
+
+test 'a wait that ends by itself goes on until its switch point, and lets go of its files'
+	var m = newRig()
+	let queue = newQueue(m)
+	let file = m.process.fds.at(queue).unwrap().file
+	var waiter = blockedInWait(m, queue: queue, timeout: noTimeout)
+	var wait = waiter.waitEnded()
+	wait.selfEnd = Option.some(SelfEnd.make(20, answer: errnoWord(linuxEintr)))
+	waiter.state = ThreadState.blocked(wait)
+	m.system.threads.push(waiter)
+	m.system.nextSelfEnd = 12
+	Expect.equal(m.system.files.file(file).references, expected: 2)
+	m.switchPoints = 19
+	m.selfEndsCome()
+	Expect.isFalse(m.system.threads.get(1).runnable())
+	Expect.equal(m.system.nextSelfEnd, expected: 20)
+	m.switchPoints = 20
+	m.selfEndsCome()
+	try expectGoneOn(m.system.threads, answer: errnoWord(linuxEintr))
+	Expect.equal(m.system.files.file(file).references, expected: 1)
+	Expect.equal(m.system.nextSelfEnd, expected: noSelfEnd)
+end 'a wait that ends by itself goes on until its switch point, and lets go of its files'
+
 test 'a waiting read whose number another thread closes and opens again keeps its file'
 	var m = newRig()
 	let fd = newEventfd(m, flags: 0)

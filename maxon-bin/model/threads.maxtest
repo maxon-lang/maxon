@@ -28,6 +28,8 @@ test 'round robin gives the processor to the next thread that can run, after the
 	Expect.equal(s.pick([0, 2] as ThreadIndexes, running: 2), expected: 0)
 	Expect.equal(s.pick([1, 3] as ThreadIndexes, running: 0), expected: 1)
 	Expect.isFalse(s.spurious(SystemCall.futex))
+	Expect.isFalse(s.selfEndAfter(SystemCall.epollWait).isSome())
+	Expect.isFalse(s.cutAt(3).isSome())
 	Expect.equal(s.clockJump(), expected: 0)
 	Expect.equal(s.signalDelay(), expected: 0)
 	Expect.equal(s.processors(), expected: 1)
@@ -50,6 +52,22 @@ test 'with every thread waiting and none with an end, the run hangs'
 		wake(at) then panic("the clock moves to {at}")
 	end 'step'
 end 'with every thread waiting and none with an end, the run hangs'
+
+test 'with every thread waiting and one to end by itself at a later switch point, the run hangs'
+	var ending = waiting(2, deadline: Deadline.none)
+	var wait = ending.waitEnded()
+	wait.selfEnd = Option.some(SelfEnd.make(5, answer: 0))
+	ending.state = ThreadState.blocked(wait)
+	// The report of a hang asks the image for the main thread's context.
+	let linked = backend.linkOfIntrinsic(ir.rtSymbol(ir.Rt.rtMainContext), start: oneFunctionStart)
+	var m = rigOf(ir.irProject(target: ast.Target.linuxX64()), linked: linked, input: ByteArray.create(0), seed: 0)
+	m.thread = waiting(1, deadline: Deadline.none)
+	m.system.threads.push(ending)
+	m.system.nextSelfEnd = 5
+	rescheduled(m, lowered: opt.LoweredLists.create(0))
+	Expect.isTrue(m.ended(), message: "the run goes on where every thread waits")
+	Expect.contains(m.outcome().ending.text(), needle: "the hang oracle failed: every thread waits with no end")
+end 'with every thread waiting and one to end by itself at a later switch point, the run hangs'
 
 test 'with every thread waiting, the clock moves to the earliest deadline, which ends its wait with ETIMEDOUT'
 	let slots = slotsOf([waiting(2, deadline: Deadline.some(300)), waiting(3, deadline: Deadline.none)] as ThreadSlots)

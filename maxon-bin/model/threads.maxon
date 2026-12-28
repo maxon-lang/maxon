@@ -361,6 +361,27 @@ type ModelThread
 		return self.woken(answer)
 	end 'timeUp'
 
+	// selfEndPoint is the switch point at which the thread's wait ends by itself.
+	function selfEndPoint() returns Count
+		return match state 'state'
+			blocked(wait) gives wait.selfEndPoint()
+			runnable or
+			exited gives noSelfEnd
+		end 'state'
+	end 'selfEndPoint'
+
+	// endedItself ends the thread's wait by itself where the run has reached the switch point, and is the open files that the wait held,
+	// none where it goes on.
+	function endedItself(mutates self, reached Count) returns NumberedFiles
+		if self.selfEndPoint() > reached then return NumberedFiles.create(0)
+		let answer = match state 'state'
+			blocked(wait) gives wait.selfEnd.clone().unwrap().answer
+			runnable or
+			exited gives panic("model: the end by itself of a wait of a thread that does not wait")
+		end 'state'
+		return self.woken(answer)
+	end 'endedItself'
+
 	function stateText() returns String
 		return match state 'state'
 			blocked(wait) gives "waits on {wait.on.text()}"
@@ -434,6 +455,7 @@ extension Machine
 		if not isTick(point) 'counted'
 			switchPoints = try switchPoints + 1 otherwise panic("model: more switch points than a word counts")
 			if switchPoints >= holding.point then holding.passed(retired)
+			if switchPoints >= system.nextSelfEnd then self.selfEndsCome()
 		end 'counted'
 		system.scheduler.beforeSwitchPoint(point, running: current)
 		let jump = system.scheduler.clockJump()
@@ -516,20 +538,37 @@ extension Machine
 			thread.deliversAt = thread.steps
 			return Option.none
 		end 'signalled'
-		let early = self.endedEarly(number)
-		if early.isSome() then return early
-		self.block(wait)
+		let call = try SystemCall.fromRawValue(number) otherwise panic("model: a wait in the call {number}, which the table has no row of")
+		var begun = wait
+		let itself = itselfOf(call)
+		if itself.isSome() 'mayEnd'
+			if system.scheduler.spurious(call) then return itself
+			begun.selfEnd = self.selfEndOf(call, answer: itself.unwrap())
+		end 'mayEnd'
+		self.block(begun)
 		return Option.none
 	end 'waits'
 
-	// endedEarly is what the wait of the call of the number answers where it ends now with nothing having ended it, none where it
-	// waits: the column `itself` of the call's row, where the scheduler says so.
-	function endedEarly(mutates self, number Count) returns Option with Count
-		let call = try SystemCall.fromRawValue(number) otherwise panic("model: a wait in the call {number}, which the table has no row of")
-		let answer = itselfOf(call)
-		if not answer.isSome() or not system.scheduler.spurious(call) then return Option.none
-		return answer
-	end 'endedEarly'
+	// selfEndOf is the end by itself, with the answer, of a wait of the call that begins now, none where the scheduler gives it none.
+	function selfEndOf(mutates self, call SystemCall, answer Count) returns Option with SelfEnd
+		return match system.scheduler.selfEndAfter(call) 'after'
+			some(points) gives Option.some(SelfEnd.make(ir.wrapAdd(switchPoints, b: points), answer: answer))
+			none gives Option.none
+		end 'after'
+	end 'selfEndOf'
+
+	// selfEndsCome ends each wait that ends by itself at a switch point which the run has reached.
+	function selfEndsCome(mutates self)
+		var held = NumberedFiles.create(0)
+		var next = noSelfEnd
+		for at in 0 upto system.threads.count() 'threads'
+			held.append(system.threads.get(at).endedItself(switchPoints))
+			next = smaller(next, b: system.threads.get(at).selfEndPoint())
+		end 'threads'
+		system.nextSelfEnd = next
+		self.released(held)
+		self.dueMoved()
+	end 'selfEndsCome'
 
 	// threadEnded ends the running thread, which others of the process outlive.
 	function threadEnded(mutates self)

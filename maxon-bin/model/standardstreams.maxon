@@ -9,6 +9,14 @@ let ownerReadWriteMode = 0x180 as Count
 
 let standardStreamDevice = 12 as Count
 
+// pipeWholeBytes is the most bytes that a write of a pipe always moves whole (PIPE_BUF). A longer one gives the count so far where the
+// pipe is full, of whole pages (fs/pipe.c, pipe_write). Where the pipe is not empty, Linux first fills its last page with the bytes that
+// are past the whole pages of the write, so a cut may come after those and whole pages too. The model does not know what the reader has
+// left in the pipe, and leaves those cuts out.
+let pipeWholeBytes = 4096 as Count
+
+let pipePageBytes = 4096 as CutGrain
+
 let standardStreamInode = 1000 as Count
 
 // standardStreams is how many fds a program starts with: its standard streams, the first of the numbers.
@@ -17,6 +25,15 @@ let standardStreams = backend.linuxStderrFd + 1
 function streamStatus(stream Count) returns FileStatus
 	return FileStatus.make(standardStreamDevice, inode: ir.wrapAdd(standardStreamInode, b: stream), mode: linuxModeFifo or ownerReadWriteMode)
 end 'streamStatus'
+
+// streamCuts are the cuts of a transfer of a standard stream that would move a number of bytes. A read of a pipe gives what its writer
+// has written by then.
+function streamCuts(direction Direction, bytes Count) returns Cuts
+	return match direction 'direction'
+		reads gives Cuts.of(bytes, grain: 1)
+		writes gives Cuts.of(bytes, grain: pipePageBytes) if bytes > pipeWholeBytes else Cuts.none()
+	end 'direction'
+end 'streamCuts'
 
 // StandardInput is the bytes of the run's standard input, of which those before taken are read.
 type StandardInput implements FileObject
@@ -27,10 +44,19 @@ type StandardInput implements FileObject
 		return StandardInput{input: input, taken: 0}
 	end 'make'
 
+	// moved is how many of the bytes asked for are left to read.
+	function moved(asked Count) returns Count
+		let left = try input.count() - taken otherwise panic("model: standard input is read past its end")
+		return smaller(smaller(asked, b: mostTransferBytes), b: left)
+	end 'moved'
+
+	function cuts(direction Direction, asked Count) returns Cuts
+		return streamCuts(direction, bytes: self.moved(asked))
+	end 'cuts'
+
 	// read is of the bytes the input was given, then 0 at their end.
 	function read(mutates self, mutates file OpenFile, mutates memory Memory, args Words) returns Transfer
-		let left = try input.count() - taken otherwise panic("model: standard input is read past its end")
-		let count = smaller(smaller(argumentAt(args, at: 2), b: mostTransferBytes), b: left)
+		let count = self.moved(argumentAt(args, at: 2))
 		let stop = try taken + count otherwise panic("model: standard input is read past its end")
 		let chunk = (try input.slice(taken, endIndex: stop) otherwise panic("model: standard input is read past its end")).toArray()
 		try memory.writeBytes(argumentAt(args, at: 1), bytes: chunk as ByteArray) otherwise return Transfer.refused(failure(linuxEfault))
@@ -83,6 +109,10 @@ type StandardOutput implements FileObject
 	function read(mutates self, mutates file OpenFile, mutates memory Memory, args Words) returns Transfer
 		panic("model: a read of a standard output, which its access mode refuses")
 	end 'read'
+
+	function cuts(direction Direction, asked Count) returns Cuts
+		return streamCuts(direction, bytes: smaller(asked, b: mostTransferBytes))
+	end 'cuts'
 
 	function write(mutates self, mutates file OpenFile, mutates memory Memory, args Words) returns Transfer
 		let count = smaller(argumentAt(args, at: 2), b: mostTransferBytes)

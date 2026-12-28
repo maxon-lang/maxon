@@ -1,0 +1,328 @@
+// A call that the system breaks off is made again for what is left of it. A thread waits in a read of an eventfd, and then sleeps, while
+// main sends it a signal whose handler was set without SA_RESTART, one after another until the thread is through: before the call, all
+// over its wait, and as it ends. The read comes back with what was written, and the sleep, which each signal ends, comes to its end though
+// the signals go on: one begun again with its whole time would outlast them all. A sleep on a note, whose wait the system may end with
+// no signal too, ends at its time as well. Then the reads of standard input, a draw of more entropy than getrandom always gives whole and
+// a write of more than a pipe always takes whole, each of which may move less than it was asked for, come out whole.
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// model-harness: processors 1 2 3 4, steps 828492
+// stdin: a pipe gives what its writer has written by then,
+// stdin: and the reads after that the rest of it
+//> 3 reads of an eventfd and 3 sleeps ended
+//> 3 sleeps on a note ended
+//> a pipe gives what its writer has written by then,
+//> and the reads after that the rest of it
+//> 1024 bytes of entropy filled
+//> 0000000 0000008 0000016 0000024 0000032 0000040 0000048 0000056 0000064 0000072 0000080 0000088 0000096 0000104 0000112 0000120
+//> 0000128 0000136 0000144 0000152 0000160 0000168 0000176 0000184 0000192 0000200 0000208 0000216 0000224 0000232 0000240 0000248
+//> 0000256 0000264 0000272 0000280 0000288 0000296 0000304 0000312 0000320 0000328 0000336 0000344 0000352 0000360 0000368 0000376
+//> 0000384 0000392 0000400 0000408 0000416 0000424 0000432 0000440 0000448 0000456 0000464 0000472 0000480 0000488 0000496 0000504
+//> 0000512 0000520 0000528 0000536 0000544 0000552 0000560 0000568 0000576 0000584 0000592 0000600 0000608 0000616 0000624 0000632
+//> 0000640 0000648 0000656 0000664 0000672 0000680 0000688 0000696 0000704 0000712 0000720 0000728 0000736 0000744 0000752 0000760
+//> 0000768 0000776 0000784 0000792 0000800 0000808 0000816 0000824 0000832 0000840 0000848 0000856 0000864 0000872 0000880 0000888
+//> 0000896 0000904 0000912 0000920 0000928 0000936 0000944 0000952 0000960 0000968 0000976 0000984 0000992 0001000 0001008 0001016
+//> 0001024 0001032 0001040 0001048 0001056 0001064 0001072 0001080 0001088 0001096 0001104 0001112 0001120 0001128 0001136 0001144
+//> 0001152 0001160 0001168 0001176 0001184 0001192 0001200 0001208 0001216 0001224 0001232 0001240 0001248 0001256 0001264 0001272
+//> 0001280 0001288 0001296 0001304 0001312 0001320 0001328 0001336 0001344 0001352 0001360 0001368 0001376 0001384 0001392 0001400
+//> 0001408 0001416 0001424 0001432 0001440 0001448 0001456 0001464 0001472 0001480 0001488 0001496 0001504 0001512 0001520 0001528
+//> 0001536 0001544 0001552 0001560 0001568 0001576 0001584 0001592 0001600 0001608 0001616 0001624 0001632 0001640 0001648 0001656
+//> 0001664 0001672 0001680 0001688 0001696 0001704 0001712 0001720 0001728 0001736 0001744 0001752 0001760 0001768 0001776 0001784
+//> 0001792 0001800 0001808 0001816 0001824 0001832 0001840 0001848 0001856 0001864 0001872 0001880 0001888 0001896 0001904 0001912
+//> 0001920 0001928 0001936 0001944 0001952 0001960 0001968 0001976 0001984 0001992 0002000 0002008 0002016 0002024 0002032 0002040
+//> 0002048 0002056 0002064 0002072 0002080 0002088 0002096 0002104 0002112 0002120 0002128 0002136 0002144 0002152 0002160 0002168
+//> 0002176 0002184 0002192 0002200 0002208 0002216 0002224 0002232 0002240 0002248 0002256 0002264 0002272 0002280 0002288 0002296
+//> 0002304 0002312 0002320 0002328 0002336 0002344 0002352 0002360 0002368 0002376 0002384 0002392 0002400 0002408 0002416 0002424
+//> 0002432 0002440 0002448 0002456 0002464 0002472 0002480 0002488 0002496 0002504 0002512 0002520 0002528 0002536 0002544 0002552
+//> 0002560 0002568 0002576 0002584 0002592 0002600 0002608 0002616 0002624 0002632 0002640 0002648 0002656 0002664 0002672 0002680
+//> 0002688 0002696 0002704 0002712 0002720 0002728 0002736 0002744 0002752 0002760 0002768 0002776 0002784 0002792 0002800 0002808
+//> 0002816 0002824 0002832 0002840 0002848 0002856 0002864 0002872 0002880 0002888 0002896 0002904 0002912 0002920 0002928 0002936
+//> 0002944 0002952 0002960 0002968 0002976 0002984 0002992 0003000 0003008 0003016 0003024 0003032 0003040 0003048 0003056 0003064
+//> 0003072 0003080 0003088 0003096 0003104 0003112 0003120 0003128 0003136 0003144 0003152 0003160 0003168 0003176 0003184 0003192
+//> 0003200 0003208 0003216 0003224 0003232 0003240 0003248 0003256 0003264 0003272 0003280 0003288 0003296 0003304 0003312 0003320
+//> 0003328 0003336 0003344 0003352 0003360 0003368 0003376 0003384 0003392 0003400 0003408 0003416 0003424 0003432 0003440 0003448
+//> 0003456 0003464 0003472 0003480 0003488 0003496 0003504 0003512 0003520 0003528 0003536 0003544 0003552 0003560 0003568 0003576
+//> 0003584 0003592 0003600 0003608 0003616 0003624 0003632 0003640 0003648 0003656 0003664 0003672 0003680 0003688 0003696 0003704
+//> 0003712 0003720 0003728 0003736 0003744 0003752 0003760 0003768 0003776 0003784 0003792 0003800 0003808 0003816 0003824 0003832
+//> 0003840 0003848 0003856 0003864 0003872 0003880 0003888 0003896 0003904 0003912 0003920 0003928 0003936 0003944 0003952 0003960
+//> 0003968 0003976 0003984 0003992 0004000 0004008 0004016 0004024 0004032 0004040 0004048 0004056 0004064 0004072 0004080 0004088
+//> 0004096 0004104 0004112 0004120 0004128 0004136 0004144 0004152 0004160 0004168 0004176 0004184 0004192 0004200 0004208 0004216
+//> 0004224 0004232 0004240 0004248 0004256 0004264 0004272 0004280 0004288 0004296 0004304 0004312 0004320 0004328 0004336 0004344
+//> 0004352 0004360 0004368 0004376 0004384 0004392 0004400 0004408 0004416 0004424 0004432 0004440 0004448 0004456 0004464 0004472
+//> 0004480 0004488 0004496 0004504 0004512 0004520 0004528 0004536 0004544 0004552 0004560 0004568 0004576 0004584 0004592 0004600
+//> 0004608 0004616 0004624 0004632 0004640 0004648 0004656 0004664 0004672 0004680 0004688 0004696 0004704 0004712 0004720 0004728
+//> 0004736 0004744 0004752 0004760 0004768 0004776 0004784 0004792 0004800 0004808 0004816 0004824 0004832 0004840 0004848 0004856
+//> 0004864 0004872 0004880 0004888 0004896 0004904 0004912 0004920 0004928 0004936 0004944 0004952 0004960 0004968 0004976 0004984
+//> 0004992 0005000 0005008 0005016 0005024 0005032 0005040 0005048 0005056 0005064 0005072 0005080 0005088 0005096 0005104 0005112
+//> 0005120 0005128 0005136 0005144 0005152 0005160 0005168 0005176 0005184 0005192 0005200 0005208 0005216 0005224 0005232 0005240
+//> 0005248 0005256 0005264 0005272 0005280 0005288 0005296 0005304 0005312 0005320 0005328 0005336 0005344 0005352 0005360 0005368
+//> 0005376 0005384 0005392 0005400 0005408 0005416 0005424 0005432 0005440 0005448 0005456 0005464 0005472 0005480 0005488 0005496
+//> 0005504 0005512 0005520 0005528 0005536 0005544 0005552 0005560 0005568 0005576 0005584 0005592 0005600 0005608 0005616 0005624
+//> 0005632 0005640 0005648 0005656 0005664 0005672 0005680 0005688 0005696 0005704 0005712 0005720 0005728 0005736 0005744 0005752
+//> 0005760 0005768 0005776 0005784 0005792 0005800 0005808 0005816 0005824 0005832 0005840 0005848 0005856 0005864 0005872 0005880
+//> 0005888 0005896 0005904 0005912 0005920 0005928 0005936 0005944 0005952 0005960 0005968 0005976 0005984 0005992 0006000 0006008
+//> 0006016 0006024 0006032 0006040 0006048 0006056 0006064 0006072 0006080 0006088 0006096 0006104 0006112 0006120 0006128 0006136
+//> 0006144 0006152 0006160 0006168 0006176 0006184 0006192 0006200 0006208 0006216 0006224 0006232 0006240 0006248 0006256 0006264
+//> 0006272 0006280 0006288 0006296 0006304 0006312 0006320 0006328 0006336 0006344 0006352 0006360 0006368 0006376 0006384 0006392
+//> 0006400 0006408 0006416 0006424 0006432 0006440 0006448 0006456 0006464 0006472 0006480 0006488 0006496 0006504 0006512 0006520
+//> 0006528 0006536 0006544 0006552 0006560 0006568 0006576 0006584 0006592 0006600 0006608 0006616 0006624 0006632 0006640 0006648
+//> 0006656 0006664 0006672 0006680 0006688 0006696 0006704 0006712 0006720 0006728 0006736 0006744 0006752 0006760 0006768 0006776
+//> 0006784 0006792 0006800 0006808 0006816 0006824 0006832 0006840 0006848 0006856 0006864 0006872 0006880 0006888 0006896 0006904
+//> 0006912 0006920 0006928 0006936 0006944 0006952 0006960 0006968 0006976 0006984 0006992 0007000 0007008 0007016 0007024 0007032
+//> 0007040 0007048 0007056 0007064 0007072 0007080 0007088 0007096 0007104 0007112 0007120 0007128 0007136 0007144 0007152 0007160
+//> 0007168 0007176 0007184 0007192 0007200 0007208 0007216 0007224 0007232 0007240 0007248 0007256 0007264 0007272 0007280 0007288
+//> 0007296 0007304 0007312 0007320 0007328 0007336 0007344 0007352 0007360 0007368 0007376 0007384 0007392 0007400 0007408 0007416
+//> 0007424 0007432 0007440 0007448 0007456 0007464 0007472 0007480 0007488 0007496 0007504 0007512 0007520 0007528 0007536 0007544
+//> 0007552 0007560 0007568 0007576 0007584 0007592 0007600 0007608 0007616 0007624 0007632 0007640 0007648 0007656 0007664 0007672
+//> 0007680 0007688 0007696 0007704 0007712 0007720 0007728 0007736 0007744 0007752 0007760 0007768 0007776 0007784 0007792 0007800
+//> 0007808 0007816 0007824 0007832 0007840 0007848 0007856 0007864 0007872 0007880 0007888 0007896 0007904 0007912 0007920 0007928
+//> 0007936 0007944 0007952 0007960 0007968 0007976 0007984 0007992 0008000 0008008 0008016 0008024 0008032 0008040 0008048 0008056
+//> 0008064 0008072 0008080 0008088 0008096 0008104 0008112 0008120 0008128 0008136 0008144 0008152 0008160 0008168 0008176 0008184
+//> 0008192 0008200 0008208 0008216 0008224 0008232 0008240 0008248 0008256 0008264 0008272 0008280 0008288 0008296 0008304 0008312
+//> 0008320 0008328 0008336 0008344 0008352 0008360 0008368 0008376 0008384 0008392 0008400 0008408 0008416 0008424 0008432 0008440
+// with: runtime/machinemodel
+// with: runtime/rounds
+// with: runtime/signals
+// with: runtime/threads
+
+let testRounds = 3 as Count
+
+// SA_RESTART, which the flags of the runtime's own signal have.
+let testRestartFlag = 268435456 as Count
+
+let testValue = 5 as Count
+
+let testSleepMicros = 1000 as Count
+
+// The time between two signals is some steps of main, of which there are testSteps lengths, and two sleeps, the later of at most
+// testGapMicros: far less than the thread's sleep, so several signals meet it, and long enough that the thread makes its call again.
+let testSteps = 32 as Count
+
+let testGapMicros = 20 as Count
+
+// The signals that the thread takes before main writes the eventfd, one more in each round.
+let testSignalsOfRead = 3 as Count
+
+// testMostSignals is many times the signals that the thread's calls take. Main sends a signal once the thread has handled the last, so
+// the thread runs between any two, however slow the system is.
+let testMostSignals = 200 as Count
+
+let testDrawBytes = 1024 as Count
+
+// testDrawLast is the last bytes of the draw, too many for the system to give all of them as 0.
+let testDrawLast = 16 as Count
+
+let testReadBytes = 4096 as Count
+
+// The long write is of words that each say their place in it, seven digits and a space or the end of a line, and is long enough to be cut
+// twice.
+let testLongLines = 66 as Count
+
+let testWordsOfLine = 16 as Count
+
+let testDigits = 7 as Count
+
+let testLongBytes = testLongLines * testWordsOfLine * wordBytes
+
+// How long a sleep on a note is, on a system and on the machine model, whose clock moves at once where every thread waits and by up to
+// 20 ms at a step: a sleep there is long beside all of its jumps, and one is late that ends a quarter of its time after its end.
+let testNoteNanos = 1000000 as Count
+
+let testModelNoteNanos = 10000000000 as Count
+
+let testLatePart = 4 as Count
+
+// Main sleeps this many times in the time of a sleep on a note, after a number of steps each time, at which the system may end the
+// thread's wait.
+let testNaps = 8 as Count
+
+let testNapSteps = 16 as Count
+
+// The words that main and the thread share.
+let testEventfdOffset = 0 as Count
+
+let testReadyOffset = 8 as Count
+
+let testThreadOffset = 16 as Count
+
+let testHandledOffset = 24 as Count
+
+let testDoneOffset = 32 as Count
+
+let testQuietOffset = 40 as Count
+
+let testLeftOffset = 48 as Count
+
+let testNoteOffset = 56 as Count
+
+let testStepsOffset = 64 as Count
+
+let testRecordBytes = 72 as Count
+
+function main() returns ExitCode
+	if not setAction(linuxSigusr1, handler: __Raw.preemptHandlerAddress(), flags: preemptActionFlags xor testRestartFlag) then panic("the system refused the action of the signal")
+	for round in 0 upto testRounds 'rounds'
+		testRound(round)
+	end 'rounds'
+	print("{testRounds} reads of an eventfd and {testRounds} sleeps ended\n")
+	testNotes()
+	testReads()
+	testDraw()
+	testLongWrite()
+	return 0
+end 'main'
+
+function testRecord() returns Count
+	let shared = alloc(testRecordBytes)
+	for word in 0 upto testRecordBytes / wordBytes 'words'
+		__Raw.storeWord(shared, offset: word * wordBytes, value: 0)
+	end 'words'
+	return shared
+end 'testRecord'
+
+function testRound(round Count)
+	let scheduler = schedulerOfThread()
+	let shared = testRecord()
+	let fd = __Raw.syscall2(linuxSysEventfd2, arg1: 0, arg2: 0)
+	if failed(fd) then panic("the system refused an eventfd")
+	__Raw.storeWord(shared, offset: testEventfdOffset, value: fd)
+	_ = startTestThread(scheduler, code: __Raw.codeAddress("testWaiter"), argument: shared)
+	sleepUntil(scheduler, record: shared, offset: testReadyOffset, bits: set, value: set)
+	let thread = __Raw.loadWord(shared, offset: testThreadOffset)
+	for sent in 0 upto testMostSignals 'signals'
+		if __Raw.loadAcquire(shared, offset: testDoneOffset) == set then break 'signals'
+		if sent == __Raw.wrappingAdd(testSignalsOfRead, right: round) then signalEventfdBy(fd, value: testValue)
+		threadSignalled(thread, signal: linuxSigusr1)
+		while __Raw.loadAcquire(shared, offset: testHandledOffset) == sent 'handled'
+			enterBlocking()
+			futexWait(__Raw.wrappingAdd(shared, right: testHandledOffset), value: sent)
+			exitBlocking()
+		end 'handled'
+		for _ in 0 upto __Raw.wrappingAdd(sent * testSignalsOfRead, right: round) mod testSteps 'steps'
+			__Raw.spinPause()
+		end 'steps'
+		testPause(testGapMicros - __Raw.wrappingAdd(sent, right: round) mod testSignalsOfRead)
+	end 'signals'
+	if __Raw.loadAcquire(shared, offset: testDoneOffset) != set then panic("a call that signals break off never ends")
+	setAndWake(scheduler, round: shared, offset: testQuietOffset)
+	sleepUntil(scheduler, record: shared, offset: testLeftOffset, bits: set, value: set)
+	if failed(__Raw.syscall1(linuxSysClose, arg1: fd)) then panic("the eventfd did not close")
+	free(shared)
+end 'testRound'
+
+function signalEventfdBy(fd Count, value Count)
+	var count = value
+	if __Raw.syscall3(linuxSysWrite, arg1: fd, arg2: __Raw.addressOf(count), arg3: wordBytes) != wordBytes then panic("the write of the eventfd was not whole")
+end 'signalEventfdBy'
+
+function testPause(micros Count)
+	enterBlocking()
+	sleepMicros(__Raw.threadContext(), micros: micros)
+	exitBlocking()
+end 'testPause'
+
+// testWaiter is the thread that is signalled. It takes the runtime's own code for its signals back only once main sends no more, as the
+// thread goes to the scheduler when it ends.
+function testWaiter(context Count)
+	setThreadIdentity(context)
+	let shared = testThreadArgument(context)
+	let scheduler = schedulerOf(context)
+	__Raw.storeWord(context, offset: contextSignalCodeOffset, value: __Raw.codeAddress("testSignalled"))
+	__Raw.storeWord(shared, offset: testThreadOffset, value: __Raw.syscall0(linuxSysGettid))
+	setAndWake(scheduler, round: shared, offset: testReadyOffset)
+	var count = 0 as Count
+	let got = syscallRetrying(linuxSysRead, arg1: __Raw.loadWord(shared, offset: testEventfdOffset), arg2: __Raw.addressOf(count), arg3: wordBytes)
+	if interrupted(got) then panic("a read that a signal broke off was not made again")
+	if got != wordBytes or count != testValue then panic("a read of an eventfd gave {got} bytes and the count {count}")
+	sleepMicros(context, micros: testSleepMicros)
+	__Raw.storeRelease(shared, offset: testDoneOffset, value: set)
+	sleepUntil(scheduler, record: shared, offset: testQuietOffset, bits: set, value: set)
+	__Raw.storeWord(context, offset: contextSignalCodeOffset, value: __Raw.codeAddress("preemptSignal"))
+	setAndWake(scheduler, round: shared, offset: testLeftOffset)
+	endTestThread(context)
+end 'testWaiter'
+
+function testSignalled(signalContext Count)
+	if __Raw.loadWord32(signalInfoAddress(signalContext), offset: linuxSiginfoSignoOffset) != linuxSigusr1 'runtimes'
+		preemptSignal(signalContext)
+		return
+	end 'runtimes'
+	let shared = testThreadArgument(__Raw.threadContext())
+	_ = __Raw.atomicAdd(shared, offset: testHandledOffset, value: 1)
+	futexWake(__Raw.wrappingAdd(shared, right: testHandledOffset), sleepers: wakeOneSleeper)
+end 'testSignalled'
+
+// testNotes has a thread sleep on a note that no one wakes, while main has time pass.
+function testNotes()
+	let shared = testRecord()
+	let nap = testNoteTime() / testNaps
+	_ = startTestThread(schedulerOfThread(), code: __Raw.codeAddress("testSleeper"), argument: shared)
+	while __Raw.loadAcquire(shared, offset: testDoneOffset) != set 'sleeps'
+		for _ in 0 upto testNapSteps 'steps'
+			_ = __Raw.atomicAdd(shared, offset: testStepsOffset, value: 1)
+		end 'steps'
+		greenPause(nap)
+	end 'sleeps'
+	free(shared)
+	print("{testRounds} sleeps on a note ended\n")
+end 'testNotes'
+
+function testNoteTime() returns Count
+	return testModelNoteNanos if onMachineModel() else testNoteNanos
+end 'testNoteTime'
+
+// testSleeper is the thread that sleeps on the note. How late a sleep ends says nothing on a system, whose threads may wait for a processor.
+function testSleeper(context Count)
+	setThreadIdentity(context)
+	let shared = testThreadArgument(context)
+	let nanos = testNoteTime()
+	for _ in 0 upto testRounds 'sleeps'
+		let start = nanotime(context)
+		if notetsleep(shared, offset: testNoteOffset, nanos: nanos) then panic("a note that no one wakes was woken")
+		let slept = __Raw.wrappingSub(nanotime(context), right: start)
+		if slept < nanos then panic("a sleep on a note ended before its time")
+		if onMachineModel() and slept - nanos > nanos / testLatePart then panic("a sleep on a note went on past its time")
+	end 'sleeps'
+	setAndWake(schedulerOf(context), round: shared, offset: testDoneOffset)
+	endTestThread(context)
+end 'testSleeper'
+
+// testLongWrite writes more than a pipe takes whole.
+function testLongWrite()
+	let text = alloc(testLongBytes)
+	for word in 0 upto testLongBytes / wordBytes 'words'
+		let start = word * wordBytes
+		var left = start
+		for digit in 0 upto testDigits 'digits'
+			__Raw.storeByte(text, offset: start + testDigits - 1 - digit, value: 0x30 + left mod 10)
+			left = left / 10
+		end 'digits'
+		__Raw.storeByte(text, offset: start + testDigits, value: 0x0A if (word + 1) mod testWordsOfLine == 0 else 0x20)
+	end 'words'
+	let errno = writeAll(stdoutFd, data: text, length: testLongBytes)
+	if errno != 0 then panic("the long write failed with the errno {errno}")
+	free(text)
+end 'testLongWrite'
+
+// testReads writes out what the reads of standard input give, to its end.
+function testReads()
+	let room = alloc(testReadBytes)
+	while true 'reads'
+		let count = readStandardInput(room, count: testReadBytes)
+		if count == 0 then break 'reads'
+		print(stringOfBytes(room, length: count))
+	end 'reads'
+	free(room)
+end 'testReads'
+
+function testDraw()
+	let room = alloc(testDrawBytes)
+	fillBytes(room, count: testDrawBytes, value: 0)
+	if not fillEntropy(room, count: testDrawBytes) then panic("the system gave no entropy")
+	var drawn = false
+	for at in testDrawBytes - testDrawLast upto testDrawBytes 'last'
+		if __Raw.loadByte(room, offset: at) != 0 then drawn = true
+	end 'last'
+	if not drawn then panic("the last bytes of a draw of entropy were not filled")
+	free(room)
+	print("{testDrawBytes} bytes of entropy filled\n")
+end 'testDraw'

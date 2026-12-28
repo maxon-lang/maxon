@@ -2,14 +2,16 @@
 
 let fakePoints = 200 as Count
 
+let fakePlaces = 9 as Count
+
 typealias PickLists = Array with ThreadIndexes
 
 function noKnobs() returns Knobs
-	return Knobs.make(false, spuriousFutex: false, spuriousEpoll: false, signalDelay: false, preemption: false)
+	return Knobs.make(false, spuriousFutex: false, spuriousEpoll: false, signalDelay: false, preemption: false, brokenCalls: false)
 end 'noKnobs'
 
 function allKnobs() returns Knobs
-	return Knobs.make(true, spuriousFutex: true, spuriousEpoll: true, signalDelay: true, preemption: true)
+	return Knobs.make(true, spuriousFutex: true, spuriousEpoll: true, signalDelay: true, preemption: true, brokenCalls: true)
 end 'allKnobs'
 
 function syncPoint() returns SwitchPoint
@@ -49,6 +51,8 @@ function pickAt(mutates s Search, runnable ThreadIndexes, running ThreadIndex) r
 	_ = s.spurious(SystemCall.futex)
 	_ = s.spurious(SystemCall.epollWait)
 	_ = s.signalDelay()
+	_ = s.selfEndAfter(SystemCall.futex)
+	_ = s.cutAt(fakePlaces)
 	return s.pick(runnable, running: running)
 end 'pickAt'
 
@@ -420,11 +424,12 @@ end 'a tick moves no step of the search, so the change points fall where they wo
 
 test 'turning a knob on leaves the picks of the schedule where they were'
 	for seed in 0 upto 64 'seeds'
-		let base = picksWith(seed, knobs: Knobs.make(false, spuriousFutex: false, spuriousEpoll: false, signalDelay: false, preemption: true))
-		Expect.isTrue(samePicks(base, b: picksWith(seed, knobs: Knobs.make(true, spuriousFutex: false, spuriousEpoll: false, signalDelay: false, preemption: true))))
-		Expect.isTrue(samePicks(base, b: picksWith(seed, knobs: Knobs.make(false, spuriousFutex: true, spuriousEpoll: false, signalDelay: false, preemption: true))))
-		Expect.isTrue(samePicks(base, b: picksWith(seed, knobs: Knobs.make(false, spuriousFutex: false, spuriousEpoll: true, signalDelay: false, preemption: true))))
-		Expect.isTrue(samePicks(base, b: picksWith(seed, knobs: Knobs.make(false, spuriousFutex: false, spuriousEpoll: false, signalDelay: true, preemption: true))))
+		let base = picksWith(seed, knobs: Knobs.make(false, spuriousFutex: false, spuriousEpoll: false, signalDelay: false, preemption: true, brokenCalls: false))
+		Expect.isTrue(samePicks(base, b: picksWith(seed, knobs: Knobs.make(true, spuriousFutex: false, spuriousEpoll: false, signalDelay: false, preemption: true, brokenCalls: false))))
+		Expect.isTrue(samePicks(base, b: picksWith(seed, knobs: Knobs.make(false, spuriousFutex: true, spuriousEpoll: false, signalDelay: false, preemption: true, brokenCalls: false))))
+		Expect.isTrue(samePicks(base, b: picksWith(seed, knobs: Knobs.make(false, spuriousFutex: false, spuriousEpoll: true, signalDelay: false, preemption: true, brokenCalls: false))))
+		Expect.isTrue(samePicks(base, b: picksWith(seed, knobs: Knobs.make(false, spuriousFutex: false, spuriousEpoll: false, signalDelay: true, preemption: true, brokenCalls: false))))
+		Expect.isTrue(samePicks(base, b: picksWith(seed, knobs: Knobs.make(false, spuriousFutex: false, spuriousEpoll: false, signalDelay: false, preemption: true, brokenCalls: true))))
 		Expect.isTrue(samePicks(base, b: picksWith(seed, knobs: allKnobs())))
 	end 'seeds'
 end 'turning a knob on leaves the picks of the schedule where they were'
@@ -437,11 +442,11 @@ end 'picksWith'
 
 test 'each knob is on by a fair coin of its own'
 	let seeds = 1024 as Count
-	var on = Counts.filled(5, value: 0)
-	var combinations = Flags.filled(32, value: false)
+	var on = Counts.filled(6, value: 0)
+	var combinations = Flags.filled(64, value: false)
 	for seed in 0 upto seeds 'seeds'
 		let knobs = Knobs.drawn(interp.seedOf(seed))
-		let bits = [knobs.clockJumps, knobs.spuriousFutex, knobs.spuriousEpoll, knobs.signalDelay, knobs.preemption] as Flags
+		let bits = [knobs.clockJumps, knobs.spuriousFutex, knobs.spuriousEpoll, knobs.signalDelay, knobs.preemption, knobs.brokenCalls] as Flags
 		var combination = 0 as Count
 		for at in 0 upto bits.count() 'bits'
 			if table.itemAt(bits, at: at) 'set'
@@ -504,16 +509,38 @@ test 'the clock jumps only at a step that orders memory, by at least a microseco
 		Expect.equal(off.clockJump(), expected: 0)
 		Expect.isFalse(off.spurious(SystemCall.futex))
 		Expect.equal(off.signalDelay(), expected: 0)
+		Expect.isFalse(off.selfEndAfter(SystemCall.epollWait).isSome())
+		Expect.isFalse(off.cutAt(fakePlaces).isSome())
 	end 'off'
 end 'the clock jumps only at a step that orders memory, by at least a microsecond and at most 20 ms'
 
+test 'a wait that ends by itself does so after 1 to 1024 switch points, and a transfer is cut at each of its places'
+	var s = Search.make(interp.seedOf(3), strategy: Strategy.random(rarestOneIn), knobs: allKnobs())
+	s.selfEndRate = likeliestOneIn
+	s.cutRate = likeliestOneIn
+	var ends = 0 as Count
+	var cut = Flags.filled(9, value: false)
+	for at in 0 upto 2000 'draws'
+		let after = s.selfEndAfter(SystemCall.epollWait)
+		if after.isSome() 'ends'
+			let points = after.unwrap()
+			Expect.isTrue(points >= 1 and points <= 1024)
+			ends = ends + 1
+		end 'ends'
+		let place = s.cutAt(fakePlaces)
+		if place.isSome() then table.setItemAt(cut, at: table.predecessor(place.unwrap()), value: true)
+	end 'draws'
+	Expect.isTrue(ends > 800 and ends < 1200)
+	Expect.isFalse(cut.contains(false))
+end 'a wait that ends by itself does so after 1 to 1024 switch points, and a transfer is cut at each of its places'
+
 test 'a search describes its strategy, its processors and the knobs it turns on in a line'
-	let pct = Search.make(interp.seedOf(4), strategy: Strategy.pct(2, changes: ChangePoints.create(0)), knobs: Knobs.make(true, spuriousFutex: false, spuriousEpoll: false, signalDelay: false, preemption: true))
+	let pct = Search.make(interp.seedOf(4), strategy: Strategy.pct(2, changes: ChangePoints.create(0)), knobs: Knobs.make(true, spuriousFutex: false, spuriousEpoll: false, signalDelay: false, preemption: true, brokenCalls: false))
 	Expect.equal(pct.describe(), expected: "pct d=2, processors {pct.processors()}, knobs on: clock jumps, preemption")
 	let random = Search.make(interp.seedOf(4), strategy: Strategy.random(37), knobs: noKnobs())
 	Expect.equal(random.describe(), expected: "random p=0, processors {random.processors()}, knobs on: none")
 	let preempting = Search.make(interp.seedOf(4), strategy: Strategy.random(37), knobs: allKnobs())
-	Expect.equal(preempting.describe(), expected: "random p=1/37, processors {preempting.processors()}, knobs on: clock jumps, spurious futex, spurious epoll, signal delay, preemption")
+	Expect.equal(preempting.describe(), expected: "random p=1/37, processors {preempting.processors()}, knobs on: clock jumps, spurious futex, spurious epoll, signal delay, preemption, broken calls")
 	let drawn = Search.drawn(interp.seedOf(4), calibrated: fakePoints, processors: ProcessorChoices.every())
 	Expect.equal(Schedule.searched(fakePoints, processors: ProcessorChoices.every()).text(interp.seedOf(4)), expected: "{drawn.describe()}{StoreBuffers.drawn(interp.seedOf(4), processors: drawn.processors()).note()}")
 end 'a search describes its strategy, its processors and the knobs it turns on in a line'
@@ -562,7 +589,7 @@ test 'a choice of processors is a count the model runs a process on, once'
 end 'a choice of processors is a count the model runs a process on, once'
 
 test 'the harness of a seed is drawn from a stream apart from every stream of its search'
-	let streams = [strategyStream, scheduleStream, knobStream, clockStream, spuriousStream, signalDelayStream, processorStream]
+	let streams = [strategyStream, scheduleStream, knobStream, clockStream, spuriousStream, breakStream, signalDelayStream, processorStream]
 	Expect.isFalse(streams.contains(harnessStream))
 	for seed in 0 upto 64 'seeds'
 		var draws = harnessDraws(interp.seedOf(seed))

@@ -15,6 +15,15 @@ function fpstateBytes() returns Count
 	return target.sum(xstateBytes(), b: ir.rawWidthBytes(ir.RawWidth.width32))
 end 'fpstateBytes'
 
+// roomiestXstateBytes is the XSAVE state of a processor with AVX-512 and PKRU, the largest that a frame holds unless the program asks for
+// AMX (Intel SDM, volume 1, chapter 13). Every frame takes the room of it, though the model's processor fills less, so that a stack
+// too small for the frames of some processor overflows here.
+let roomiestXstateBytes = 2696 as Count
+
+function fpstateRoomBytes() returns Count
+	return target.sum(roomiestXstateBytes, b: ir.rawWidthBytes(ir.RawWidth.width32))
+end 'fpstateRoomBytes'
+
 // sigframeBytes is the size of struct rt_sigframe: the word of the restorer, the ucontext and the siginfo.
 function sigframeBytes() returns Count
 	return bytesPerWord + linuxX64SigframeUcontextOffset + linuxX64UcontextBytes + linuxSiginfoBytes
@@ -49,7 +58,7 @@ function framePlace(sp Count, onstack bool, alt AltStack) returns FramePlace
 	var top = ir.wrapSub(sp, b: linuxX64RedZoneBytes)
 	let entering = onstack and alt.flagsAt(top) == 0
 	if entering then top = alt.top()
-	let fpstate = target.alignDown(ir.wrapSub(top, b: fpstateBytes()), alignment: linuxX64FpstateAlignment)
+	let fpstate = target.alignDown(ir.wrapSub(top, b: fpstateRoomBytes()), alignment: linuxX64FpstateAlignment)
 	let frame = ir.wrapSub(target.alignDown(ir.wrapSub(fpstate, b: sigframeBytes()), alignment: callAlignment), b: bytesPerWord)
 	return FramePlace.make(frame, fpstate: fpstate, fits: not (nested or entering) or alt.holds(frame))
 end 'framePlace'

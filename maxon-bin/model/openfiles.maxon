@@ -74,6 +74,29 @@ type FileStatus
 	end 'make'
 end 'FileStatus'
 
+// CutGrain is how many bytes lie between two places at which a transfer may be cut.
+typealias CutGrain = int(1 to 4096)
+
+// Cuts are the places inside the bytes of a transfer at which it may be cut short, past each grain of them but the last: a transfer
+// moves at least one grain, and one of no place is whole.
+type Cuts
+	var places as Count
+	var grain as CutGrain
+
+	static function none() returns Cuts
+		return Cuts{places: 0, grain: 1}
+	end 'none'
+
+	static function of(bytes Count, grain CutGrain) returns Cuts
+		return Cuts{places: 0 if bytes == 0 else (bytes - 1) / grain, grain: grain}
+	end 'of'
+
+	// bytesAt is how many bytes come before a place, counted from 1.
+	function bytesAt(place Count) returns Count
+		return ir.wrapMul(place, b: grain as Count)
+	end 'bytesAt'
+end 'Cuts'
+
 // Transfer is what a read or a write of an object came to: its answer, with the events that it made (EPOLLIN, EPOLLOUT); the answer of
 // a call that changed nothing; or nothing to read or no room to write, for which the call waits or fails with EAGAIN by the open file.
 union Transfer
@@ -104,6 +127,8 @@ interface FileObject
 	// read and write are those of an open file of the object, which its access mode allows.
 	function read(mutates self, mutates file OpenFile, mutates memory Memory, args Words) returns Transfer
 	function write(mutates self, mutates file OpenFile, mutates memory Memory, args Words) returns Transfer
+	// cuts are where Linux may cut a transfer of the object that asks for a number of bytes, though it had more to move or room for it.
+	function cuts(direction Direction, asked Count) returns Cuts
 	// ready is the events that an open file of the object is ready for now.
 	function ready(file OpenFile) returns Count
 	// watchPoint is what a report of the object, which stands at the place given, hands over to the thread that gets it, none for a
@@ -121,6 +146,13 @@ interface FileObject
 	function heldBytes() returns Count
 end 'FileObject'
 
+extension FileObject
+	// A transfer moves whole where its kind says nothing else.
+	function cuts(direction Direction, asked Count) returns Cuts
+		return Cuts.none()
+	end 'cuts'
+end 'FileObject'
+
 // AbsentObject stands in the place of an object that is out of it (OpenFiles.taken), which nothing reaches there.
 type AbsentObject implements FileObject
 	static function new() returns AbsentObject
@@ -134,6 +166,10 @@ type AbsentObject implements FileObject
 	function write(mutates self, mutates file OpenFile, mutates memory Memory, args Words) returns Transfer
 		panic("model: a write of an object that is out of its place")
 	end 'write'
+
+	function cuts(direction Direction, asked Count) returns Cuts
+		panic("model: the cuts of an object that is out of its place")
+	end 'cuts'
 
 	function ready(file OpenFile) returns Count
 		panic("model: what an object that is out of its place is ready for")
