@@ -35,6 +35,9 @@ let pathKey = "          path:"
 
 let failureCondition = "failure()"
 
+// shardsProgram is what the run of a fuzz step names where the step runs shards.
+let shardsProgram = "bin/fuzzshards"
+
 // NightlyTargets are what the checks read of the table of targets: the targets of the role nightly-fuzz, and the one native
 // target of the role services with its runner.
 type NightlyTargets
@@ -73,9 +76,11 @@ type Job
 	var out as Option with String
 	var uploaded as Option with String
 	var condition as Option with String
+	var sharded as bool
+	var budget as Option with String
 
 	static function keyed(key String) returns Job
-		return Job{key: key.clone(), runner: Option.none, minutes: Option.none, stepMinutes: Option.none, out: Option.none, uploaded: Option.none, condition: Option.none}
+		return Job{key: key.clone(), runner: Option.none, minutes: Option.none, stepMinutes: Option.none, out: Option.none, uploaded: Option.none, condition: Option.none, sharded: false, budget: Option.none}
 	end 'keyed'
 end 'Job'
 
@@ -126,6 +131,9 @@ end 'stepOf'
 function readFuzzStep(mutates job Job, line String)
 	if line.startsWith(stepMinutesKey) then job.stepMinutes = minutesOf(firstWord(valueOf(line, key: stepMinutesKey)))
 	if line.startsWith(outKey) then job.out = Option.some(valueOf(line, key: outKey))
+	let budgetKey = "{envIndent}{budgetVariable}:"
+	if line.startsWith(budgetKey) then job.budget = Option.some(valueOf(line, key: budgetKey))
+	if line.contains(shardsProgram) then job.sharded = true
 end 'readFuzzStep'
 
 function readUploadStep(mutates job Job, line String)
@@ -212,9 +220,9 @@ function writtenAt(template String, lanes Lanes, key String) returns Option with
 	return Option.none
 end 'writtenAt'
 
-// stepProblems are what keeps a fuzz job from uploading all its shards wrote when its night runs long: its fuzz step must end at
-// its own bound, under the job's, and the upload after it take FUZZ_OUT whole, since failures/ is written only when the last
-// shard has ended.
+// stepProblems are what keeps a fuzz job from reporting and uploading what its shards did when its night runs long: its fuzz
+// step must end at its own bound, under the job's, a step of shards must give them that bound, so that they end before it and
+// report, and the upload after it must take FUZZ_OUT whole.
 function stepProblems(job Job) returns StringArray
 	var problems = StringArray.create(0)
 	let jobMinutes = match job.minutes 'job'
@@ -237,8 +245,19 @@ function stepProblems(job Job) returns StringArray
 		problems.push("it uploads '{uploaded}' and not its FUZZ_OUT whole, '{out}': write `path: {out}` in the step that begins `- {uploadStepWord}`")
 	end 'partial'
 	if not job.condition.holds(failureCondition) then problems.push("its upload is not under if: {failureCondition}: write `if: {failureCondition}` in the step that begins `- {uploadStepWord}`")
+	// A step with no bound of its own is a problem already, and has no seconds to give.
+	if job.sharded and job.stepMinutes.isSome() then problems.append(budgetProblems(job, seconds: secondsOf(job.stepMinutes.clone().unwrap())))
 	return problems
 end 'stepProblems'
+
+// budgetProblems are what is wrong with the budget that a step of shards, bounded at the seconds, gives them.
+function budgetProblems(job Job, seconds Count) returns StringArray
+	let wanted = budgetValue(seconds)
+	let line = "{budgetVariable}: {wanted}"
+	if not job.budget.isSome() then return ["its fuzz step gives its shards no {budgetVariable}: give the env: of the step that begins `- {fuzzStepEnd}` the line `{line}`"]
+	if job.budget.holds(wanted) then return StringArray.create(0)
+	return ["its fuzz step gives its shards {budgetVariable} '{job.budget.clone().unwrap()}', and its bound is {seconds} s: write `{line}`"]
+end 'budgetProblems'
 
 // artifactProblems are the problems of the workflow's fuzz jobs, each at the line of the template that writes its job.
 function artifactProblems(jobs Jobs, template String, lanes Lanes) returns StringArray

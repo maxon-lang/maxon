@@ -568,6 +568,17 @@ typealias ScheduledDirs = Map with String, String
 
 let scheduledPrefix = "maxon-scheduled-"
 
+// shardedEnvironment is the environment of fuzzshards in a gate: that of the run, its output under out.
+function shardedEnvironment(env EnvMap, out String) returns EnvMap
+	var sharded = env.clone()
+	sharded.upsert("FUZZ_OUT", value: out.clone())
+	// The report to a step's summary of CI is the nightly's.
+	sharded.upsert("GITHUB_STEP_SUMMARY", value: "")
+	// So is the budget of a step's time: a gate's fuzz step has no clock, and runs its lane to its end.
+	sharded.upsert("FUZZ_BUDGET_SECONDS", value: "")
+	return sharded
+end 'shardedEnvironment'
+
 // Suite is one run of the suites: the repository's root, the host, the compiler, the arguments for `maxon corpus`, and how the run
 // goes. Every program of a run starts in the root, where the repository-relative paths of the steps and of the arguments hold.
 export type Suite
@@ -803,11 +814,7 @@ export type Suite
 		let out = try sys.temporaryDirectory("gate-fuzz.")
 		var args = [compiler.clone(), first.clone(), count.clone()]
 		args.append(flags.clone())
-		var sharded = env.clone()
-		sharded.upsert("FUZZ_OUT", value: out.clone())
-		// The report to a step's summary of CI is the nightly's.
-		sharded.upsert("GITHUB_STEP_SUMMARY", value: "")
-		_ = try compilers.checked(root, env: sharded, name: sharder, args: args)
+		_ = try compilers.checked(root, env: shardedEnvironment(env, out: out), name: sharder, args: args)
 		sys.removeTree(out)
 	end 'fuzzSharded'
 

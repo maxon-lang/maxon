@@ -1,0 +1,212 @@
+// What a shard judged, what it found and which of its seeds are left, read from what it wrote under the output directory once
+// its run has returned, however that run ended.
+
+// What fuzz's scheduler lane says on standard error of a seed that has not passed, before its report: a line that begins with
+// noticeStart and the seed's number, and holds noticeMark.
+let noticeStart = "fuzz: seed "
+
+let noticeMark = " has not passed; replay: "
+
+// The fuzz command's own directory of temporary files and its walk are below the shard's directory of temporary files.
+function temporaryPath(out String, shard Count) returns String
+	return FilePath.joinedSpelling(out, name: "tmp{shard}")
+end 'temporaryPath'
+
+// Account is one shard after its run: how it ended, its two outputs, the seeds that it found failing, those that it judged,
+// and, for a cut one, what it recorded of its walk.
+type Account
+	var shard as Shard
+	var ending as ShardEnd
+	var log as String
+	var errors as String
+	var found as walk.SeedSet
+	var judged as walk.SeedSet
+	var record as walk.Record
+
+	static function make(consumes shard Shard, consumes ending ShardEnd, consumes log String, consumes errors String, consumes found walk.SeedSet, consumes judged walk.SeedSet, consumes record walk.Record) returns Self
+		return Self{shard: shard, ending: ending, log: log, errors: errors, found: found, judged: judged, record: record}
+	end 'make'
+
+	function isCut() returns bool
+		return ending.outcome() == ShardOutcome.cut
+	end 'isCut'
+
+	function passed() returns bool
+		return ending.outcome() == ShardOutcome.passed
+	end 'passed'
+
+	// ranThrough is whether fuzz ran to its own end, which judges every seed.
+	function ranThrough() returns bool
+		let outcome = ending.outcome()
+		return outcome == ShardOutcome.passed or outcome == ShardOutcome.failed
+	end 'ranThrough'
+
+	// failedByShare is whether the shard failed by a rule over the shares of its counts and by nothing else.
+	function failedByShare() returns bool
+		return not self.passed() and self.ranThrough() and found.ranges.count() == 0 and failedByShareAlone("{log}\n{errors}")
+	end 'failedByShare'
+
+	// failed is whether the shard fails the run: it found a failing seed, or fuzz could not go on. A rule over shares alone
+	// judges the whole range, which the run does after.
+	function failed() returns bool
+		if found.ranges.count() > 0 then return true
+		if self.isCut() or self.passed() then return false
+		return not self.failedByShare()
+	end 'failed'
+
+	function left() returns walk.SeedSet
+		var rest = walk.SeedSet.empty()
+		if not self.isCut() then return rest
+		rest = shard.range()
+		rest.removeAll(judged)
+		return rest
+	end 'left'
+
+	function recorded() returns bool
+		return match record 'walk'
+			read gives true
+			absent or
+			several gives false
+		end 'walk'
+	end 'recorded'
+
+	function how() returns String
+		return match ending 'end'
+			exited(status) gives status.description()
+			cut gives "cut at the budget"
+			broke(reason) gives "its run failed: {reason}"
+			unstarted(reason) gives "could not start: {reason}"
+		end 'end'
+	end 'how'
+end 'Account'
+
+typealias Accounts = Array with Account
+
+// accountOf reads what the shard left under out. The walk is read first, then what it kept, then its outputs: what a late
+// write adds after a read is then judged twice, never lost.
+function accountOf(consumes shard Shard, consumes ending ShardEnd, out String) returns Account
+	var record = walk.Record.absent
+	if ending.outcome() == ShardOutcome.cut then record = walk.readRecord(temporaryPath(out, shard: shard.number), first: shard.first, last: shard.last())
+	var found = walk.SeedSet.empty()
+	for name in namesIn(keepPath(out, shard: shard.number)) 'kept'
+		match keptOf(name) 'what'
+			failed(seed) then addSeed(seed, shard: shard, found: found)
+			timedOut or
+			unknown then continue 'kept'
+		end 'what'
+	end 'kept'
+	let log = readOrEmpty(logPath(out, shard: shard.number))
+	let errors = readOrEmpty(errorPath(out, shard: shard.number))
+	for text in [log.clone(), errors.clone()] 'outputs'
+		for line in text.split("\n") 'lines'
+			var seed = seedOfLine(line)
+			if not seed.isSome() then seed = seedOfNotice(line)
+			if seed.isSome() then addSeed(seed.unwrap(), shard: shard, found: found)
+		end 'lines'
+	end 'outputs'
+	var account = Account.make(shard, ending: ending, log: log, errors: errors, found: found, judged: walk.SeedSet.empty(), record: record)
+	account.judged = judgedOf(account)
+	return account
+end 'accountOf'
+
+function judgedOf(account Account) returns walk.SeedSet
+	if account.ranThrough() then return account.shard.range()
+	var judged = account.found.clone()
+	match account.record 'walk'
+		read(shown) then judged.addAll(shown.judged)
+		absent or
+		several then break
+	end 'walk'
+	return judged
+end 'judgedOf'
+
+function addSeed(seed Count, shard Shard, mutates found walk.SeedSet)
+	if shard.includes(seed) then found.add(seed, last: seed)
+end 'addSeed'
+
+// seedOfNotice is the seed that a notice of the scheduler lane names, none for another line.
+function seedOfNotice(line String) returns Option with Count
+	if not line.contains(noticeMark) then return Option.none
+	let rest = try line.cutPrefix(noticeStart) otherwise return Option.none
+	let words = rest.split(" ")
+	let digits = try words.get(0) otherwise return Option.none
+	let seed = try Count.fromDigits(digits) otherwise return Option.none
+	return Option.some(seed)
+end 'seedOfNotice'
+
+// reportRecord says what a cut shard judged, by what it recorded.
+function reportRecord(account Account, mutates report Report)
+	let number = account.shard.number
+	match account.record 'walk'
+		absent then report.say("fuzzshards: shard {number} wrote no record of its walk: its seeds are not known to be judged")
+		several(paths) then report.say("fuzzshards: shard {number} left walks at {paths.joined(separator: " and ")}, where a run writes one, so none is read: its seeds are not known to be judged")
+		read(shown) then reportShown(account, shown: shown, report: report)
+	end 'walk'
+end 'reportRecord'
+
+function reportShown(account Account, shown walk.Shown, mutates report Report)
+	let judged = account.judged.count()
+	match shown.kind 'kind'
+		lane then report.say("   judged {judged} of its {account.shard.count} seeds, {account.found.count()} failed")
+		chunks then reportCounts(account, shown: shown, report: report)
+	end 'kind'
+end 'reportShown'
+
+function reportCounts(account Account, shown walk.Shown, mutates report Report)
+	report.say("   judged {account.judged.count()} of its {account.shard.count} seeds: {account.judged.text()}")
+	report.say("   its supervisor's counts: {shown.tally}")
+	for held in shown.inHand 'held'
+		if shown.workerTally.isSome() then report.say("   its worker's counts before seed {held.seed}: {shown.workerTally.clone().unwrap()}")
+	end 'held'
+end 'reportCounts'
+
+// Left is what the cut shards of a run left: the ranges of each shard in turn, never merged across two, which have other hash
+// pins; how many seeds they are; whether some are only not known to be judged; and the commands that run them.
+type Left
+	var ranges as StringArray
+	var count as Count
+	var unknown as bool
+	var marks as StringArray
+	var commands as StringArray
+
+	static function of(accounts Accounts, compiler String, flags StringArray) returns Self
+		var left = Self{ranges: StringArray.create(0), count: 0, unknown: false, marks: StringArray.create(0), commands: StringArray.create(0)}
+		for account in accounts 'shards'
+			if not account.isCut() then continue 'shards'
+			if not account.recorded() then left.unknown = true
+			let rest = account.left()
+			left.count = try left.count + rest.count() otherwise panic("fuzzshards: more seeds left than a count holds")
+			for range in rest.ranges 'ranges'
+				left.ranges.push(range.text())
+				let arguments = fuzzArguments(flags, first: range.first, count: range.count(), keep: "kept")
+				left.commands.push(replay.line(compiler, seed: account.shard.hashSeed, tier: account.shard.hashTier, arguments: arguments))
+			end 'ranges'
+			match account.record 'walk'
+				read(shown) then addMarks(shown, rest: rest, marks: left.marks)
+				absent or
+				several then break
+			end 'walk'
+		end 'shards'
+		return left
+	end 'of'
+end 'Left'
+
+// addMarks says of each seed left that was in hand, with its parts so far, or that overran.
+function addMarks(shown walk.Shown, rest walk.SeedSet, mutates marks StringArray)
+	for held in shown.inHand 'held'
+		if not rest.contains(held.seed) then continue 'held'
+		var mark = "{held.seed} in hand"
+		if held.part.isSome() 'part'
+			let part = held.part.clone().unwrap()
+			mark = "{mark} at part {part.number} ({part.name}), its parts so far: {part.tally}"
+		end 'part'
+		marks.push(mark)
+	end 'held'
+	var outside = shown.overran.clone()
+	outside.removeAll(rest)
+	var overran = shown.overran.clone()
+	overran.removeAll(outside)
+	for range in overran.ranges 'overran'
+		marks.push("{range.text()} overran, without its verdict")
+	end 'overran'
+end 'addMarks'

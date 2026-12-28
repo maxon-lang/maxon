@@ -1,0 +1,149 @@
+// How one shard's fuzz is run, and how it ended.
+
+// ShardEnd is how the run of a shard ended.
+union ShardEnd
+	exited(status TerminationStatus)
+	cut
+	broke(reason String)
+	unstarted(reason String)
+
+	// outcome is what the end says of the shard's seeds.
+	function outcome() returns ShardOutcome
+		return match self 'end'
+			exited(status) gives outcomeOf(status)
+			cut gives ShardOutcome.cut
+			broke or
+			unstarted gives ShardOutcome.stopped
+		end 'end'
+	end 'outcome'
+end 'ShardEnd'
+
+// ShardOutcome is what a shard's run came to: fuzz judged every seed and passed, or judged every seed and failed, or the
+// budget cut it, or it could not go on.
+enum ShardOutcome
+	passed
+	failed
+	cut
+	stopped
+end 'ShardOutcome'
+
+// findingsExitCode is how the fuzz command ends after it has judged every seed and found a failure.
+let findingsExitCode = 1 as ExitInt
+
+function outcomeOf(status TerminationStatus) returns ShardOutcome
+	if status.isSuccess() then return ShardOutcome.passed
+	return ShardOutcome.failed if status.exitCode().holds(findingsExitCode) else ShardOutcome.stopped
+end 'outcomeOf'
+
+// ShardJob is one process of fuzz to run: what runs, with what, where its two outputs go, and by when it is ended.
+type ShardJob
+	var program as String
+	var arguments as StringArray
+	var environment as EnvMap
+	var log as String
+	var errors as String
+	var deadlineMs as WaitDeadlineMs
+	// Whether the deadline is the end of the budget, so that a run that it ends is cut, and none otherwise.
+	var endsAtBudget as bool
+
+	static function make(consumes program String, consumes arguments StringArray, consumes environment EnvMap, consumes log String, consumes errors String, deadlineMs WaitDeadlineMs) returns ShardJob
+		return ShardJob{program: program, arguments: arguments, environment: environment, log: log, errors: errors, deadlineMs: deadlineMs, endsAtBudget: false}
+	end 'make'
+end 'ShardJob'
+
+interface ShardRunner
+	function run(consumes job ShardJob) returns ShardEnd
+end 'ShardRunner'
+
+// ProcessRunner runs a job as a process.
+type ProcessRunner implements ShardRunner
+	static function make() returns Self
+		return Self{}
+	end 'make'
+
+	function run(consumes job ShardJob) returns ShardEnd
+		let logFile = try FilePath.from(job.log) otherwise return ShardEnd.unstarted("{job.log} is not a path")
+		let errorFile = try FilePath.from(job.errors) otherwise return ShardEnd.unstarted("{job.errors} is not a path")
+		var config = Configuration.create(Executable.name(job.program.clone()), deadline: job.deadlineMs)
+		config.arguments = job.arguments.clone()
+		config.environment = Environment.inheritUpdating(job.environment.clone())
+		config.standardOutput = OutputDestination.file(logFile)
+		config.standardError = OutputDestination.file(errorFile)
+		let ran = try config.run() otherwise (e) 'noStatus'
+			appendOrNot(job.errors, text: "fuzzshards: {e.displayReason()}\n")
+			return endOfFailure(e, endsAtBudget: job.endsAtBudget)
+		end 'noStatus'
+		return ShardEnd.exited(ran.status.clone())
+	end 'run'
+end 'ProcessRunner'
+
+// endingMargin is how long before the end of the budget, the step's limit of CI, the shards are ended: ending their trees,
+// reading what they recorded and writing the report take place in it.
+let endingMarginSeconds = 300 as Count
+
+// Budget is the time that the whole run is given, from when it started.
+type Budget
+	var seconds as Count
+	var started as InstantMs
+
+	static function make(seconds Count, started InstantMs) returns Self
+		return Self{seconds: seconds, started: started}
+	end 'make'
+
+	// remainingMs is the time left before the shards are ended.
+	function remainingMs() returns DurationMs
+		if seconds <= endingMarginSeconds then return 0
+		let span = try (seconds - endingMarginSeconds) * 1000 otherwise panic("fuzzshards: a budget of {seconds} s has no milliseconds")
+		return Clock.remainingMs(started, deadlineMs: span as DurationMs)
+	end 'remainingMs'
+end 'Budget'
+
+// BudgetText is what the variable of the budget says: nothing, a budget, or what is none.
+union BudgetText
+	unset
+	given(budget Budget)
+	malformed
+end 'BudgetText'
+
+function budgetNamed(text String, started InstantMs) returns BudgetText
+	if text == "" then return BudgetText.unset
+	let seconds = try Count.fromDigits(text) otherwise return BudgetText.malformed
+	if seconds > maxBudgetSeconds then return BudgetText.malformed
+	return BudgetText.given(Budget.make(seconds, started: started))
+end 'budgetNamed'
+
+// endOfFailure is how a run that gave no status ended: cut where the deadline that ended it was the budget's.
+function endOfFailure(e MxSubprocessError, endsAtBudget bool) returns ShardEnd
+	if endsAtBudget and e.deadlineFired() then return ShardEnd.cut
+	return match e 'why'
+		executableNotFound or
+		foundRelativeToWorkingDirectory or
+		spawnFailed or
+		busy or
+		detachRefused or
+		inputTooLarge gives ShardEnd.unstarted(e.displayReason())
+		ioFailed or
+		timeout or
+		treeNotEnded or
+		statusLost or
+		outputHeld gives ShardEnd.broke(e.displayReason())
+	end 'why'
+end 'endOfFailure'
+
+// maxBudgetSeconds is the largest budget whose milliseconds are a count.
+let maxBudgetSeconds = 18446744073709551 as Count
+
+// runShard runs the job, ended by the budget where it ends before the job's own deadline.
+function runShard(runner R, consumes job ShardJob, consumes budget Option with Budget) uses R returns ShardEnd where R implements ShardRunner and Copyable
+	var bounded = job
+	if budget.isSome() 'bounded'
+		let rest = budget.unwrap().remainingMs()
+		if rest == 0 then return ShardEnd.cut
+		let left = rest as WaitDeadlineMs
+		if left <= bounded.deadlineMs 'first'
+			bounded.deadlineMs = left
+			bounded.endsAtBudget = true
+		end 'first'
+	end 'bounded'
+	return runner.run(bounded)
+end 'runShard'

@@ -4,7 +4,8 @@
 # days since 2026-01-01 times the night's count of seeds, so each night runs seeds that no night ran before; a manual run may name
 # its own range, which every lane that takes a seed then runs from its start. A lane that takes no seed runs in one process, with
 # no range. A job of shards fails when one finds a failure; it names the lowest failing seed and the command that reproduces it in
-# its summary, and keeps the shards' logs and the failing programs as an artifact of its own. A job of one process fails with it,
+# its summary, and keeps the shards' logs and the failing programs as an artifact of its own. A job of shards also fails when its
+# step's time ran short of its seeds, and then says which of them it judged and which are left. A job of one process fails with it,
 # and keeps its log. The modes are jobs of their own, so that each has a bound of its own. It writes nothing to the repository,
 # and opens an issue only for a job near its time limit. The night also runs the files of tests that are run by hand (the job
 # `manual-tests`) and holds a
@@ -23,6 +24,11 @@ on:
         type: string
       count:
         description: "Number of seeds of every mode that takes seeds (default: @@count-defaults@@)"
+        required: false
+        default: ""
+        type: string
+      budget-seconds:
+        description: "Seconds that each job of shards has, to cut a night early; the shards end 300 s before (default and most: the step's bound)"
         required: false
         default: ""
         type: string
@@ -80,6 +86,7 @@ jobs:
         env:
           START: ${{ inputs.start }}
           COUNT: ${{ inputs.count }}
+          BUDGET: ${{ inputs.budget-seconds }}
         run: |
           created=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq '.created_at | fromdateiso8601 / 86400 | floor')
           day=$(( created - EPOCH_DAY ))
@@ -90,6 +97,10 @@ jobs:
             *[!0-9]*) echo "::error::start and count are numbers: start '$start', count '$count'"; exit 1 ;;
           esac
           [ "$count" -gt 0 ] || { echo "::error::count is at least 1"; exit 1; }
+          # A job takes the input where it compares under its own bound, which what is no number, or starts with a 0, never does.
+          case "$BUDGET" in
+            *[!0-9]* | 0?*) echo "::error::budget-seconds is a number of seconds: '$BUDGET'"; exit 1 ;;
+          esac
 @@count-assignments@@
           echo "seeds $start to $(( start + count - 1 )) ($count seeds@@log-counts@@), commit $GITHUB_SHA"
           echo "start=$start" >> "$GITHUB_OUTPUT"
@@ -102,9 +113,10 @@ jobs:
 
   # One job a lane. The minutes that each job takes on each lane's host are in tools/fuzzshards/times.tsv, which the generator
   # of this file holds to three quarters of the job's timeout-minutes. A fuzz step has its own bound under the
-  # job's, which leaves the build of the compiler its time, so that a night that runs long ends the step as a failure, after which
-  # the job uploads what the shards had logged and kept until then, where the job's bound would cancel the upload. That is all of
-  # FUZZ_OUT, since failures/ is written only when the last shard has ended. The modes are jobs of their own, not one matrix over
+  # job's, which leaves the build of the compiler its time. A step of shards gives fuzzshards that bound, before which it ends the
+  # shards, reports and fails the step. A step that runs to its bound all the same is ended there, as a failure too, and either way
+  # the job then uploads FUZZ_OUT, less the shards' temporary files: the job's own bound would cancel the upload. The modes are
+  # jobs of their own, not one matrix over
   # the modes, because the verdict maps a lane to its limit by its job, whose timeout-minutes must be one fixed number
   # (`bin/ci workflows`); what they share is the action nightly-fuzz-compiler. A Windows runner's git converts line
   # endings (its system config has core.autocrlf=true), and the repository's files are as committed. Its long paths are already on
@@ -251,11 +263,18 @@ jobs:
       - name: Fuzz
         timeout-minutes: @@step-minutes@@
         env:
-@@seed-env@@
+@@shards-env@@
           FUZZ_OUT: ${{ runner.temp }}/fuzz
 @@procs-env@@
         shell: bash
 @@run@@
+      # fuzzshards removes them as it reports: one that was itself ended, or that could not remove one, leaves them.
+      - name: Drop the shards' temporary files
+        if: failure()
+        shell: bash
+        env:
+          FUZZ_OUT: ${{ runner.temp }}/fuzz
+        run: rm -rf "$FUZZ_OUT"/tmp[0-9]*
       - uses: actions/upload-artifact@v6
         if: failure()
         with:
@@ -278,10 +297,17 @@ jobs:
       - name: Fuzz
         timeout-minutes: @@step-minutes@@
         env:
-@@seed-env@@
+@@shards-env@@
           FUZZ_OUT: ${{ runner.temp }}/fuzz
 @@procs-env@@
 @@run@@
+      # fuzzshards removes them as it reports: one that was itself ended, or that could not remove one, leaves them.
+      - name: Drop the shards' temporary files
+        if: failure()
+        shell: bash
+        env:
+          FUZZ_OUT: ${{ runner.temp }}/fuzz
+        run: rm -rf "$FUZZ_OUT"/tmp[0-9]*
       - uses: actions/upload-artifact@v6
         if: failure()
         with:

@@ -30,7 +30,9 @@ The steps are in the gate's part `fuzz`, in this order.
 ## The nightly
 
 `.github/workflows/nightly-fuzz.yml` has a job for each of these lanes. A lane with seeds runs the night's from the first of
-the range, and a `count` given by hand is each such lane's; a lane with none takes no range.
+the range, and a `count` given by hand is each such lane's; a lane with none takes no range. A job of `tools/fuzzshards` gives
+it its step's bound, before which it ends its shards and reports what it judged, found and left; a run by hand may give every
+such job a shorter one as `budget-seconds`.
 No night runs `proofs`.
 
 | Lane | Job | Command | Seeds | Processes | Hosts | Job, step (minutes) | Artifact of a failure |

@@ -5,15 +5,19 @@
 //	fuzzshards <compiler> <first seed> <count> [fuzz flag]...
 //
 // The fuzz flags (the lane of the run, such as --waits, --ownership or --scheduler, and --native and --sanitize) go to every shard,
-// which runs `<compiler> fuzz <flags> --seed=S --count=M --keep=DIR`. The shards are FUZZ_SHARDS processes (default: the number of the machine's processors), and their output and kept programs go
-// under FUZZ_OUT (default: a new temporary directory): shard<k>.log, keep<k>/, and failures/, which holds the failing programs
-// and the logs of the shards that failed. A seed that fuzz found slow fails nothing and is named in the report. When
-// GITHUB_STEP_SUMMARY names a file, the report is appended to it too. It exits 0 when every shard passed, 1 when one failed,
-// and 2 when its arguments are wrong.
+// which runs `<compiler> fuzz <flags> --seed=S --count=M --keep=DIR`. The shards are FUZZ_SHARDS processes (default: the number
+// of the machine's processors). What they write goes under FUZZ_OUT (default: a new temporary directory): shard<k>.log and
+// shard<k>.err, the two outputs of a shard as it writes them, keep<k>/, the programs it kept, and tmp<k>/, its directory of
+// temporary files, which is removed once it has been read. failures/ holds the failing programs and the outputs of the shards
+// that failed or were cut. A seed that fuzz found slow fails nothing and is named in the report. When GITHUB_STEP_SUMMARY names
+// a file, the report is appended to it too.
 //
-// A shard's standard output is written to its log as it comes, and its standard error after it ends, since the library's Configuration
-// opens a file once for each stream it is given. The scheduler lane's is this program's own: it names a failing seed there before its
-// log does, which must be seen where the run is then cut.
+// FUZZ_BUDGET_SECONDS is the time that the whole run has, the bound of the step of CI that runs it. The shards are ended
+// before it, and the report says how many seeds were judged, what was found and which seeds are left, with a command for each
+// range of them, which left holds too. It is read from what the shards wrote, however they ended (account.maxon).
+//
+// It exits 0 when every seed was judged and every shard passed, 1 when one failed, 2 when its arguments are wrong, and 3 when
+// the budget cut the run and nothing failed.
 
 let exitPassed = 0 as ExitCode
 
@@ -21,13 +25,21 @@ let exitFailed = 1 as ExitCode
 
 let exitUsage = 2 as ExitCode
 
-let usage = "usage: fuzzshards <compiler> <first seed> <count> [fuzz flag]...\n\nThe fuzz flags (the lane of the run, such as --waits or --ownership, and --native, --sanitize) go to every shard, which runs `<compiler> fuzz <flags> --seed=S --count=M --keep=DIR`. The\nshards are FUZZ_SHARDS processes (default: the number of the machine's processors), and their output and kept programs go\nunder FUZZ_OUT (default: a new temporary directory): shard<k>.log, keep<k>/, and failures/, which holds the failing programs\nand the logs of the shards that failed. When GITHUB_STEP_SUMMARY names a file, the report is appended to it too. It exits 0\nwhen every shard passed, 1 when one failed, and 2 when its arguments are wrong.\n"
+// exitCut is how a run ends that the budget cut and in which nothing failed.
+let exitCut = 3 as ExitCode
+
+let usage = "usage: fuzzshards <compiler> <first seed> <count> [fuzz flag]...\n\nThe fuzz flags (the lane of the run, such as --waits or --ownership, and --native, --sanitize) go to every shard, which runs `<compiler> fuzz <flags> --seed=S --count=M --keep=DIR`. The\nshards are FUZZ_SHARDS processes (default: the number of the machine's processors). Their output and kept programs go under\nFUZZ_OUT (default: a new temporary directory): shard<k>.log, shard<k>.err, keep<k>/, tmp<k>/ while they run, and failures/, which\nholds the failing programs and the outputs of the shards that failed or were cut. FUZZ_BUDGET_SECONDS, when set, ends the shards\nbefore that many seconds and writes the commands for the seeds left to left. When GITHUB_STEP_SUMMARY names a file, the report is\nappended to it too. It exits 0 when every seed was judged and every shard passed, 1 when one failed, 2 when its arguments are\nwrong, and 3 when the budget cut the run and nothing failed.\n"
 
 let shardsVariable = "FUZZ_SHARDS"
 
 let outVariable = "FUZZ_OUT"
 
 let summaryVariable = "GITHUB_STEP_SUMMARY"
+
+let budgetVariable = "FUZZ_BUDGET_SECONDS"
+
+// leftName is the file of the output directory that holds the commands which judge what a cut run left.
+let leftName = "left"
 
 let commitVariable = "GITHUB_SHA"
 
@@ -64,12 +76,6 @@ let schedulerFlag = "--scheduler"
 
 let replayMark = "; replay: "
 
-// notStarted is how a shard whose fuzz could not be started ended: the code of a shell for a command it cannot run.
-let notStarted = 127 as ExitInt
-
-// The largest output of a shard's standard error that is kept.
-let errorLimit = 16777216 as ByteLimit
-
 // slowMark follows the seed in the fuzz command's line of a slow one.
 let slowMark = "slow: "
 
@@ -93,6 +99,14 @@ type Shard
 		return seed >= first and seed - first < count
 	end 'includes'
 
+	function last() returns Count
+		return try first + count - 1 otherwise panic("fuzzshards: a shard past the last seed")
+	end 'last'
+
+	function range() returns walk.SeedSet
+		return walk.SeedSet.between(first, last: self.last())
+	end 'range'
+
 	function command(compiler String, flags StringArray, out String) returns String
 		let arguments = fuzzArguments(flags, first: first, count: count, keep: keepPath(out, shard: number))
 		return replay.line(compiler, seed: hashSeed, tier: hashTier, arguments: arguments)
@@ -101,7 +115,7 @@ end 'Shard'
 
 typealias Shards = Array with Shard
 
-typealias Ends = Promise with TerminationStatus
+typealias Ends = Promise with ShardEnd
 
 typealias EndsArray = Array with Ends
 
@@ -113,6 +127,47 @@ union Kept
 	timedOut
 	unknown
 end 'Kept'
+
+// Settings are what the run was asked for.
+type Settings
+	var compiler as String
+	var flags as StringArray
+	var first as Count
+	var count as Count
+	var shards as Count
+	var out as String
+	var summary as String
+	var commit as String
+	var tier as String
+	var budget as Option with Budget
+
+	static function make(consumes compiler String, consumes flags StringArray, first Count, count Count, shards Count, consumes out String, consumes summary String, consumes commit String, consumes tier String, consumes budget Option with Budget) returns Self
+		return Self{compiler: compiler, flags: flags, first: first, count: count, shards: shards, out: out, summary: summary, commit: commit, tier: tier, budget: budget}
+	end 'make'
+
+	function lane() returns String
+		let flagText = flags.joined(separator: " ")
+		return "fuzz {flagText}" if flagText != "" else "fuzz"
+	end 'lane'
+end 'Settings'
+
+// Report is what the run says on standard output, kept for a test to read.
+type Report
+	var lines as StringArray
+
+	static function make() returns Self
+		return Self{lines: StringArray.create(0)}
+	end 'make'
+
+	function say(mutates self, text String)
+		print("{text}\n")
+		lines.push(text.clone())
+	end 'say'
+
+	function text() returns String
+		return lines.joined(separator: "\n")
+	end 'text'
+end 'Report'
 
 function main() returns ExitCode
 	let args = CommandLine.args()
@@ -151,12 +206,34 @@ function main() returns ExitCode
 		return exitUsage
 	end 'noShards'
 	if shards > count then shards = count
-	let code = try run(compiler, flags: flags, first: first, count: count, shards: shards) otherwise (error) 'failed'
+	var budget = Option.none as Option with Budget
+	match consumes budgetNamed(try Process.environmentVariable(budgetVariable) otherwise "", started: Clock.nowMs()) 'budget'
+		unset then break
+		given(named) then budget = Option.some(named)
+		malformed then return refuseBudget()
+	end 'budget'
+	var report = Report.make()
+	let code = try runWith(compiler, flags: flags, first: first, count: count, shards: shards, budget: budget, report: report) otherwise (error) 'failed'
 		printError("fuzzshards: {error.text()}\n")
 		return exitFailed
 	end 'failed'
 	return code
 end 'main'
+
+function refuseBudget() returns ExitCode
+	printError("fuzzshards: {budgetVariable} is a number of seconds, up to {maxBudgetSeconds}\n")
+	return exitUsage
+end 'refuseBudget'
+
+// runWith runs the range with what the environment says of the run.
+function runWith(compiler String, flags StringArray, first Count, count Count, shards Count, consumes budget Option with Budget, mutates report Report) returns ExitCode throws Failure
+	let out = try outDirectory()
+	let summary = try Process.environmentVariable(summaryVariable) otherwise ""
+	let commit = try Process.environmentVariable(commitVariable) otherwise ""
+	let tier = try Process.environmentVariable(replay.tierVariable) otherwise ""
+	let settings = Settings.make(compiler.clone(), flags: flags.clone(), first: first, count: count, shards: shards, out: out, summary: summary.clone(), commit: commit.clone(), tier: tier.clone(), budget: budget)
+	return try run(ProcessRunner.make(), settings: settings, report: report)
+end 'runWith'
 
 // Failure is what stops the run before it can report on the shards.
 union Failure implements Error
@@ -173,84 +250,346 @@ function fail(message String) returns Failure
 	return Failure.failed(message.clone())
 end 'fail'
 
-// run runs the shards, reports on each and, when one failed, names the failing seeds and keeps their programs and logs.
-function run(compiler String, flags StringArray, first Count, count Count, shards Count) returns ExitCode throws Failure
+// run runs the shards, reports on each, and on what the run judged, found and left.
+function run(runner R, settings Settings, mutates report Report) uses R returns ExitCode throws Failure where R implements ShardRunner and Copyable
+	let shards = settings.shards
+	let first = settings.first
+	let count = settings.count
 	let per = try (count + shards - 1) / shards otherwise throw fail("{count} seeds in {shards} shards is a range too large")
 	let last = try first + count - 1 otherwise throw fail("the seeds from {first} run past the largest seed")
-	let out = try outDirectory()
+	let out = settings.out.clone()
 	try makeDirectories(out)
 	try clearOut(out)
-	let summary = try Process.environmentVariable(summaryVariable) otherwise ""
-	let flagText = flags.joined(separator: " ")
+	let flagText = settings.flags.joined(separator: " ")
 	var range = "seeds {first} to {last} ({count} seeds) in {shards} shards of up to {per}, fuzz flags: {flagText.clone() if flagText != "" else "none"}"
-	let commit = try Process.environmentVariable(commitVariable) otherwise ""
-	if commit != "" then range = "{range}, commit {commit}"
-	print("fuzzshards: {range}\n")
-	print("fuzzshards: output in {out}\n")
-	let lane = "fuzz {flagText}" if flagText != "" else "fuzz"
-	try appendSummary(summary, text: "### {lane} on {systemName()} {machineName()}\n\nRange: {range}.\n\n")
+	if settings.commit != "" then range = "{range}, commit {settings.commit}"
+	report.say("fuzzshards: {range}")
+	report.say("fuzzshards: output in {out}")
+	try appendSummary(settings.summary, text: "### {settings.lane()} on {systemName()} {machineName()}\n\nRange: {range}.\n\n")
 	var started = Shards.create(0)
 	var ends = EndsArray.create(0)
-	let tier = try Process.environmentVariable(replay.tierVariable) otherwise ""
 	var s = first
 	var left = count
 	for k in 0 upto shards 'shards'
 		if left == 0 then break 'shards'
 		let m = per if per < left else left
-		let shard = Shard.make(k, first: s, count: m, hashSeed: replay.seedForRun(), hashTier: tier)
+		let shard = Shard.make(k, first: s, count: m, hashSeed: replay.seedForRun(), hashTier: settings.tier)
 		started.push(shard.clone())
-		ends.push(async runShard(compiler.clone(), flags: flags.clone(), shard: shard, out: out.clone()))
+		try makeDirectories(temporaryPath(out, shard: k))
+		let job = try shardJob(settings, shard: shard)
+		ends.push(async runShard(runner.clone(), job: job, budget: settings.budget.clone()))
 		left = left - m
 		if left > 0 then s = try s + m otherwise panic("fuzzshards: a shard past the last seed")
 	end 'shards'
-	let scheduler = flags.contains(schedulerFlag)
-	var failed = Shards.create(0)
-	var slow = StringArray.create(0)
-	var logs = StringArray.create(0)
-	var shareFailed = false
-	for shard in started 'reports'
+	var endings = ShardEnds.create(0)
+	for _ in 0 upto started.count() 'ends'
 		let pending = try ends.remove(0) otherwise panic("fuzzshards: a shard with no end")
-		let ending = await pending
-		let shardLast = try shard.first + shard.count - 1 otherwise panic("fuzzshards: a shard past the last seed")
-		print("== shard {shard.number}: seeds {shard.first} to {shardLast}, {ending.description()}\n")
-		let log = readOrEmpty(logPath(out, shard: shard.number))
-		slow.append(slowLines(log))
-		logs.push(log.clone())
-		if ending.isSuccess() 'passed'
-			for line in reportedLines(log, scheduler: scheduler) 'tail'
-				print("   {line}\n")
-			end 'tail'
-			continue 'reports'
-		end 'passed'
-		print("{log}\n")
-		if failedByShareAlone(log) 'share'
-			shareFailed = true
-			continue 'reports'
-		end 'share'
-		print("fuzzshards: shard {shard.number}; reproduce with: {shard.command(compiler, flags: flags, out: out)}\n")
-		failed.push(shard.clone())
+		endings.push(await pending)
+	end 'ends'
+	var accounts = Accounts.create(0)
+	for shard in started 'accounts'
+		let ending = try endings.remove(0) otherwise panic("fuzzshards: a shard with no end")
+		accounts.push(accountOf(shard.clone(), ending: ending, out: out))
+	end 'accounts'
+	// Only once every shard has been read: what a shard recorded is below its directory.
+	for account in accounts 'temporaries'
+		removeTemporary(out, shard: account.shard.number, report: report)
+	end 'temporaries'
+	let scheduler = settings.flags.contains(schedulerFlag)
+	var slow = StringArray.create(0)
+	for account in accounts 'reports'
+		report.say("== shard {account.shard.number}: seeds {account.shard.first} to {account.shard.last()}, {account.how()}")
+		slow.append(slowLines(account.log))
+		reportShard(account, settings: settings, scheduler: scheduler, report: report)
 	end 'reports'
-	try reportSlow(slow, summary: summary)
-	if failed.count() == 0 'seedsPassed'
-		let opening = try started.get(0) otherwise panic("fuzzshards: a count of at least 1 makes a shard")
-		let whole = Shard.make(started.count(), first: first, count: count, hashSeed: opening.hashSeed.clone(), hashTier: tier)
-		if shareFailed or try acceptsTooFew(flags, count: count, logs: logs) 'judged'
-			print("fuzzshards: a share is judged over the whole range, which runs in one process\n")
-			let ending = runShard(compiler.clone(), flags: flags.clone(), shard: whole.clone(), out: out.clone())
-			print("== shard {whole.number}, the whole range: seeds {first} to {last}, {ending.description()}\n")
-			print("{readOrEmpty(logPath(out, shard: whole.number))}\n")
-			if not ending.isSuccess() 'refused'
-				try reportFailures(compiler, flags: flags, lane: lane, failed: [whole], out: out, summary: summary)
-				return exitFailed
-			end 'refused'
-		end 'judged'
-		print("fuzzshards: every shard passed\n")
-		try appendSummary(summary, text: "Every shard passed.\n")
-		return exitPassed
-	end 'seedsPassed'
-	try reportFailures(compiler, flags: flags, lane: lane, failed: failed, out: out, summary: summary)
-	return exitFailed
+	try reportSlow(slow, summary: settings.summary, report: report)
+	return try conclude(runner, settings: settings, accounts: accounts, report: report)
 end 'run'
+
+typealias ShardEnds = Array with ShardEnd
+
+// shardJob is the process of fuzz that runs the shard's seeds.
+function shardJob(settings Settings, shard Shard) returns ShardJob throws Failure
+	let shardDeadlineMs = try (shardSetupDeadlineMs + shard.count * shardSeedDeadlineMs) as WaitDeadlineMs otherwise panic("fuzzshards: a shard of {shard.count} seeds has no deadline")
+	let arguments = fuzzArguments(settings.flags, first: shard.first, count: shard.count, keep: keepPath(settings.out, shard: shard.number))
+	var pins = EnvMap.create()
+	pins.upsert(replay.seedVariable.clone(), value: shard.hashSeed.clone())
+	if shard.hashTier != "" then pins.upsert(replay.tierVariable.clone(), value: shard.hashTier.clone())
+	// The shard's temporary files, the walk of its fuzz among them, are where they can be read once it has ended, and where no
+	// other shard's sweep of ended runs reaches them.
+	let temporary = try absolutePath(temporaryPath(settings.out, shard: shard.number))
+	for name in temporaryVariables() 'variables'
+		pins.upsert(name.clone(), value: temporary.clone())
+	end 'variables'
+	return ShardJob.make(settings.compiler.clone(), arguments: arguments, environment: pins, log: logPath(settings.out, shard: shard.number), errors: errorPath(settings.out, shard: shard.number), deadlineMs: shardDeadlineMs)
+end 'shardJob'
+
+// temporaryVariables are the variables that name the directory of temporary files, on every host.
+function temporaryVariables() returns StringArray
+	return ["TMPDIR", "TMP", "TEMP"]
+end 'temporaryVariables'
+
+function absolutePath(path String) returns String throws Failure
+	let at = try pathOf(path)
+	if at.isAbsolute() then return path.clone()
+	let here = try Directory.currentPath() otherwise throw fail("the working directory has no path")
+	return at.resolve(here).path.clone()
+end 'absolutePath'
+
+// removeTemporary removes a shard's directory of temporary files. One that stays changes no verdict.
+function removeTemporary(out String, shard Count, mutates report Report)
+	let at = try FilePath.from(temporaryPath(out, shard: shard)) otherwise return
+	for left in Directory.removeTree(at) 'left'
+		report.say("fuzzshards: cannot remove {left.path}")
+	end 'left'
+end 'removeTemporary'
+
+// reportShard shows the end of the outputs of a shard that passed, and those of any other whole, with what it did not judge
+// and the command that runs it again where it failed.
+function reportShard(account Account, settings Settings, scheduler bool, mutates report Report)
+	if account.passed() 'passed'
+		for line in reportedLines(account.log, scheduler: scheduler) 'tail'
+			report.say("   {line}")
+		end 'tail'
+		if account.errors != "" then report.say(account.errors)
+		return
+	end 'passed'
+	report.say(account.log)
+	if account.errors != "" then report.say(account.errors)
+	let number = account.shard.number
+	if account.isCut() 'cut'
+		reportRecord(account, report: report)
+	end 'cut' else if not account.ranThrough() 'stopped'
+		report.say("fuzzshards: shard {number}, seeds {account.shard.first} to {account.shard.last()}, not judged: its fuzz could not go on")
+	end 'stopped'
+	if account.failed() then report.say("fuzzshards: shard {number}; reproduce with: {account.shard.command(settings.compiler, flags: settings.flags, out: settings.out)}")
+end 'reportShard'
+
+// Judgement is what the run came to beside its failures: whether it was cut, how many seeds it judged and left, the commands
+// that judge what is left, and whether a rule over shares is not judged.
+type Judgement
+	var cut as bool
+	var judged as Count
+	var left as Left
+	var shareUnjudged as bool
+	var commands as StringArray
+
+	static function of(settings Settings, accounts Accounts) returns Self
+		var judged = 0 as Count
+		var cut = false
+		for account in accounts 'shards'
+			judged = try judged + account.judged.count() otherwise panic("fuzzshards: more seeds judged than a count holds")
+			if account.isCut() then cut = true
+		end 'shards'
+		var left = Left.of(accounts, compiler: settings.compiler, flags: settings.flags)
+		let commands = left.commands.clone()
+		return Self{cut: cut, judged: judged, left: left, shareUnjudged: false, commands: commands}
+	end 'of'
+
+	// words is what a cut run judged and left, in words; verdict is what stands between the two.
+	function words(total Count, verdict String) returns String
+		if shareUnjudged and left.count == 0 then return "every seed judged by its shard; the share over the whole range not judged"
+		if left.unknown then return "at least {judged} of {total} seeds known judged, {verdict}{left.count} left or not known to be judged"
+		return "{judged} of {total} seeds judged, {verdict}{left.count} left"
+	end 'words'
+end 'Judgement'
+
+// conclude runs the whole range where a share is to be judged over it, and gives the run's verdict.
+function conclude(runner R, settings Settings, accounts Accounts, mutates report Report) uses R returns ExitCode throws Failure where R implements ShardRunner and Copyable
+	var judgement = Judgement.of(settings, accounts: accounts)
+	var failed = Accounts.create(0)
+	var shareFailed = false
+	for account in accounts 'shards'
+		if account.failed() then failed.push(account.clone())
+		if account.failedByShare() then shareFailed = true
+	end 'shards'
+	if judgement.cut and shareFailed then judgement.shareUnjudged = true
+	if failed.count() == 0 and not judgement.cut 'whole'
+		var logs = StringArray.create(0)
+		for account in accounts 'logs'
+			logs.push(account.log.clone())
+		end 'logs'
+		if shareFailed or try acceptsTooFew(settings.flags, count: settings.count, logs: logs) 'judged'
+			try judgeWhole(runner, settings: settings, accounts: accounts, judgement: judgement, failed: failed, report: report)
+		end 'judged'
+	end 'whole'
+	if judgement.shareUnjudged and judgement.left.count == 0 then judgement.commands = wholeCommand(settings, accounts: accounts)
+	if judgement.cut then try writeLeft(settings, judgement: judgement)
+	if judgement.cut then reportLeft(judgement, report: report)
+	for account in accounts 'gathered'
+		if account.failed() or account.isCut() then try gather(account, out: settings.out, report: report)
+	end 'gathered'
+	if failed.count() > 0 'failures'
+		try reportVerdictFailed(settings, failed: failed, judgement: judgement, report: report)
+		return exitFailed
+	end 'failures'
+	if judgement.cut 'cut'
+		try reportCut(settings, judgement: judgement, report: report)
+		return exitCut
+	end 'cut'
+	report.say("fuzzshards: every seed judged, every shard passed")
+	try appendSummary(settings.summary, text: "**Every seed judged**; every shard passed.\n")
+	return exitPassed
+end 'conclude'
+
+function wholeShard(settings Settings, accounts Accounts) returns Shard
+	let opening = try accounts.get(0) otherwise panic("fuzzshards: a count of at least 1 makes a shard")
+	return Shard.make(accounts.count(), first: settings.first, count: settings.count, hashSeed: opening.shard.hashSeed.clone(), hashTier: settings.tier)
+end 'wholeShard'
+
+function wholeCommand(settings Settings, accounts Accounts) returns StringArray
+	return [wholeShard(settings, accounts: accounts).command(settings.compiler, flags: settings.flags, out: settings.out)]
+end 'wholeCommand'
+
+// judgeWhole runs the whole range in one process on what is left of the budget, whose verdict is the run's: every seed has
+// been judged by its shard, and a run that is cut judges no share.
+function judgeWhole(runner R, settings Settings, accounts Accounts, mutates judgement Judgement, mutates failed Accounts, mutates report Report) uses R throws Failure where R implements ShardRunner and Copyable
+	report.say("fuzzshards: a share is judged over the whole range, which runs in one process")
+	let whole = wholeShard(settings, accounts: accounts)
+	try makeDirectories(temporaryPath(settings.out, shard: whole.number))
+	let job = try shardJob(settings, shard: whole)
+	let ending = runShard(runner.clone(), job: job, budget: settings.budget.clone())
+	let account = accountOf(whole.clone(), ending: ending, out: settings.out)
+	removeTemporary(settings.out, shard: whole.number, report: report)
+	report.say("== shard {whole.number}, the whole range: seeds {settings.first} to {whole.last()}, {account.how()}")
+	report.say(account.log)
+	if account.errors != "" then report.say(account.errors)
+	if not account.passed() then try gather(account, out: settings.out, report: report)
+	if account.isCut() 'cut'
+		judgement.cut = true
+		judgement.shareUnjudged = true
+		if account.failed() then failed.push(account)
+		return
+	end 'cut'
+	if not account.passed() then failed.push(account)
+end 'judgeWhole'
+
+// writeLeft writes the commands that judge what is left into left of the output directory.
+function writeLeft(settings Settings, judgement Judgement) throws Failure
+	if judgement.commands.count() == 0 then return
+	let at = try pathOf(FilePath.joinedSpelling(settings.out, name: leftName))
+	try File.writeText(at, content: "{judgement.commands.joined(separator: "\n")}\n") otherwise throw fail("cannot write {at.path}")
+end 'writeLeft'
+
+function reportLeft(judgement Judgement, mutates report Report)
+	let left = judgement.left.clone()
+	if left.count > 0 'left'
+		let unknown = " or not known to be judged" if left.unknown else ""
+		report.say("fuzzshards: seeds left{unknown}: {left.ranges.joined(separator: ", ")} ({left.count} seeds)")
+		for mark in left.marks 'marks'
+			report.say("   {mark}")
+		end 'marks'
+	end 'left'
+	if judgement.commands.count() == 0 then return
+	if left.count > 0 'run'
+		report.say("fuzzshards: run them, a range at a time, with:")
+	end 'run' else 'whole'
+		report.say("fuzzshards: judge the share over the whole range with:")
+	end 'whole'
+	for command in judgement.commands 'commands'
+		report.say(command)
+	end 'commands'
+end 'reportLeft'
+
+// gather copies the failing programs and the outputs of a shard that failed or was cut into failures/.
+function gather(account Account, out String, mutates report Report) throws Failure
+	let failures = FilePath.joinedSpelling(out, name: "failures")
+	try makeDirectories(failures)
+	var seeds = Seeds.create(0)
+	for name in collectKept(out, shard: account.shard.number, failures: failures, seeds: seeds) 'strangers'
+		report.say("fuzzshards: shard {account.shard.number} kept a name this runner does not know, copied to failures/{name}")
+	end 'strangers'
+	copyOrNot(logPath(out, shard: account.shard.number), to: FilePath.joinedSpelling(failures, name: "shard{account.shard.number}.log"))
+	copyOrNot(errorPath(out, shard: account.shard.number), to: FilePath.joinedSpelling(failures, name: "shard{account.shard.number}.err"))
+end 'gather'
+
+// annotate says in CI, as an annotation of the run, how the run ended.
+function annotate(summary String, title String, message String, mutates report Report)
+	if summary == "" then return
+	report.say("::error title={title}::{message}")
+end 'annotate'
+
+function reportCut(settings Settings, judgement Judgement, mutates report Report) throws Failure
+	let budget = settings.budget.clone().unwrap().seconds
+	let what = judgement.words(settings.count, verdict: "none failed, ")
+	let commands = "```\n{judgement.commands.joined(separator: "\n")}\n```\n"
+	annotate(settings.summary, title: "fuzz cut", message: "{settings.lane()}: {what}", report: report)
+	report.say("fuzzshards: CUT at its budget of {budget} s: {what}")
+	var text = "**CUT**, nothing failed: {what}, at its budget of {budget} s.\n"
+	if judgement.commands.count() > 0 then text = "{text}\nFrom the root of a checkout of this commit, with the compiler built from it:\n\n{commands}"
+	try appendSummary(settings.summary, text: text)
+end 'reportCut'
+
+// reportVerdictFailed names the failing seeds, and says of a cut run what it judged and left.
+function reportVerdictFailed(settings Settings, failed Accounts, judgement Judgement, mutates report Report) throws Failure
+	let named = namedSeeds(failed)
+	var message = "no failing seed named"
+	if named.count() > 0 then message = "failing seeds: {seedList(named)}"
+	annotate(settings.summary, title: "fuzz failed", message: "{settings.lane()}: {message}", report: report)
+	try reportFailures(settings, failed: failed, report: report)
+	if not judgement.cut then return
+	let budget = settings.budget.clone().unwrap().seconds
+	let what = judgement.words(settings.count, verdict: "")
+	report.say("fuzzshards: the run was also cut: {what}")
+	var text = "\nThe run was also **cut** at its budget of {budget} s: {what}.\n"
+	if judgement.commands.count() > 0 then text = "{text}\n```\n{judgement.commands.joined(separator: "\n")}\n```\n"
+	try appendSummary(settings.summary, text: text)
+end 'reportVerdictFailed'
+
+// namedSeeds are the failing seeds that the shards name, each once, in their order.
+function namedSeeds(failed Accounts) returns Seeds
+	var all = walk.SeedSet.empty()
+	for account in failed 'shards'
+		all.addAll(account.found)
+	end 'shards'
+	var seeds = Seeds.create(0)
+	for range in all.ranges 'ranges'
+		for seed in range.first to range.last 'seeds'
+			seeds.push(seed)
+		end 'seeds'
+	end 'ranges'
+	return seeds
+end 'namedSeeds'
+
+function seedList(seeds Seeds) returns String
+	var text = ""
+	for seed in seeds 'list'
+		text = "{seed}" if text == "" else "{text} {seed}"
+	end 'list'
+	return text
+end 'seedList'
+
+// reportFailures names the failing seeds, the lowest and the command that reproduces it.
+function reportFailures(settings Settings, failed Accounts, mutates report Report) throws Failure
+	var commands = StringArray.create(0)
+	for account in failed 'shards'
+		commands.push(account.shard.command(settings.compiler, flags: settings.flags, out: settings.out))
+	end 'shards'
+	try appendSummary(settings.summary, text: "Reproduce each failed shard:\n\n```\n{commands.joined(separator: "\n")}\n```\n\n")
+	let named = namedSeeds(failed)
+	if named.count() > 0 'named'
+		let lowest = named.get(0)
+		let seedText = seedList(named)
+		if settings.flags.contains(schedulerFlag) 'replayed'
+			try reportReplay(lowest, seedText: seedText, failed: failed, summary: settings.summary, report: report)
+			return
+		end 'replayed'
+		let shard = shardOf(failed, seed: lowest)
+		let arguments = fuzzArguments(settings.flags, first: lowest, count: 1, keep: "kept")
+		let command = replay.line(settings.compiler, seed: shard.hashSeed, tier: shard.hashTier, arguments: arguments)
+		report.say("fuzzshards: FAILED, failing seeds: {seedText}")
+		report.say("fuzzshards: first failing seed {lowest}; reproduce with: {command}")
+		try appendSummary(settings.summary, text: "**FAILED.** First failing seed: **{lowest}** (failing seeds: {seedText}).\n\nReproduce from the root of a checkout of this commit, with the compiler built from it:\n\n```\n{command}\n```\n\n`{settings.lane()} --dump --seed={lowest}` prints the program; the failing programs are in the run's artifact.\n")
+		return
+	end 'named'
+	// No seed is named when a shard failed as a whole: it could not start, or its checker accepted too few programs.
+	var numbers = ""
+	for account in failed 'numbers'
+		numbers = "{numbers} {account.shard.number}"
+	end 'numbers'
+	report.say("fuzzshards: FAILED, with no failing seed named, in shards:{numbers}")
+	try appendSummary(settings.summary, text: "**FAILED** with no failing seed named, in shards:{numbers}; their logs are in the job log and the run's artifact.\n")
+end 'reportFailures'
 
 // shardSeedDeadlineMs is how long a shard is given for each of its seeds: twice what the fuzz command gives a worker for a seed
 // (its fuzzSeedDeadlineMs), so that the worker's bound ends a hung seed before this one ends the shard.
@@ -271,91 +610,6 @@ function fuzzArguments(flags StringArray, first Count, count Count, keep String)
 	arguments.push("--keep={keep}")
 	return arguments
 end 'fuzzArguments'
-
-// runShard runs fuzz over the shard's seeds, its standard output into its log and then its standard error, and gives how it
-// ended.
-function runShard(consumes compiler String, consumes flags StringArray, consumes shard Shard, consumes out String) returns TerminationStatus
-	let log = logPath(out, shard: shard.number)
-	let logFile = try FilePath.from(log) otherwise return TerminationStatus.exited(notStarted)
-	let shardDeadlineMs = try (shardSetupDeadlineMs + shard.count * shardSeedDeadlineMs) as WaitDeadlineMs otherwise panic("fuzzshards: a shard of {shard.count} seeds has no deadline")
-	var config = Configuration.create(Executable.name(compiler.clone()), deadline: shardDeadlineMs)
-	config.arguments = fuzzArguments(flags, first: shard.first, count: shard.count, keep: keepPath(out, shard: shard.number))
-	var pins = EnvMap.create()
-	pins.upsert(replay.seedVariable.clone(), value: shard.hashSeed.clone())
-	if shard.hashTier != "" then pins.upsert(replay.tierVariable.clone(), value: shard.hashTier.clone())
-	config.environment = Environment.inheritUpdating(pins)
-	config.standardOutput = OutputDestination.file(logFile)
-	config.standardError = errorsOf(flags)
-	let ran = try config.run() otherwise (e) 'unstarted'
-		appendOrNot(log, text: "fuzzshards: {e.displayReason()}\n")
-		return TerminationStatus.exited(notStarted)
-	end 'unstarted'
-	appendOrNot(log, text: ran.stderr)
-	return ran.status.clone()
-end 'runShard'
-
-// errorsOf is where the standard error of a shard of the lane of flags goes. The notices of the scheduler lane are in no log, where they
-// would name each failing seed again.
-function errorsOf(flags StringArray) returns OutputDestination
-	return OutputDestination.inherit if flags.contains(schedulerFlag) else OutputDestination.collect(errorLimit)
-end 'errorsOf'
-
-// reportFailures names the failing seeds, the lowest and the command that reproduces it, and copies the failing programs and
-// the logs of the failed shards to failures/.
-function reportFailures(compiler String, flags StringArray, lane String, failed Shards, out String, summary String) throws Failure
-	let failures = FilePath.joinedSpelling(out, name: "failures")
-	try makeDirectories(failures)
-	var seeds = Seeds.create(0)
-	var commands = StringArray.create(0)
-	for shard in failed 'seeds'
-		commands.push(shard.command(compiler, flags: flags, out: out))
-		var found = Seeds.create(0)
-		for name in collectKept(out, shard: shard.number, failures: failures, seeds: found) 'strangers'
-			print("fuzzshards: shard {shard.number} kept a name this runner does not know, copied to failures/{name}\n")
-		end 'strangers'
-		let log = readOrEmpty(logPath(out, shard: shard.number))
-		for line in log.split("\n") 'lines'
-			let seed = seedOfLine(line)
-			if seed.isSome() then found.push(seed.unwrap())
-		end 'lines'
-		for seed in found 'reported'
-			if shard.includes(seed) then seeds.push(seed)
-		end 'reported'
-		copyOrNot(logPath(out, shard: shard.number), to: FilePath.joinedSpelling(failures, name: "shard{shard.number}.log"))
-	end 'seeds'
-	try appendSummary(summary, text: "Reproduce each failed shard:\n\n```\n{commands.joined(separator: "\n")}\n```\n\n")
-	seeds.sort()
-	var named = Seeds.create(0)
-	for seed in seeds 'unique'
-		if named.count() == 0 or named.last() != seed then named.push(seed)
-	end 'unique'
-	if named.count() > 0 'named'
-		let lowest = named.get(0)
-		var list = StringArray.create(0)
-		for seed in named 'list'
-			list.push("{seed}")
-		end 'list'
-		let seedText = list.joined(separator: " ")
-		if flags.contains(schedulerFlag) 'replayed'
-			try reportReplay(lowest, seedText: seedText, failed: failed, out: out, summary: summary)
-			return
-		end 'replayed'
-		let shard = shardOf(failed, seed: lowest)
-		let arguments = fuzzArguments(flags, first: lowest, count: 1, keep: "kept")
-		let command = replay.line(compiler, seed: shard.hashSeed, tier: shard.hashTier, arguments: arguments)
-		print("fuzzshards: FAILED, failing seeds: {seedText}\n")
-		print("fuzzshards: first failing seed {lowest}; reproduce with: {command}\n")
-		try appendSummary(summary, text: "**FAILED.** First failing seed: **{lowest}** (failing seeds: {seedText}).\n\nReproduce from the root of a checkout of this commit, with the compiler built from it:\n\n```\n{command}\n```\n\n`{lane} --dump --seed={lowest}` prints the program; the failing programs are in the run's artifact.\n")
-		return
-	end 'named'
-	// No seed is named when a shard failed as a whole: it could not start, or its checker accepted too few programs.
-	var numbers = ""
-	for shard in failed 'numbers'
-		numbers = "{numbers} {shard.number}"
-	end 'numbers'
-	print("fuzzshards: FAILED, with no failing seed named, in shards:{numbers}\n")
-	try appendSummary(summary, text: "**FAILED** with no failing seed named, in shards:{numbers}; their logs are in the job log and the run's artifact.\n")
-end 'reportFailures'
 
 // acceptedIn is how many programs a log's line of counts says were accepted and clean, or none in a log that has no such line.
 function acceptedIn(log String) returns Option with Count
@@ -402,25 +656,37 @@ function failedByShareAlone(log String) returns bool
 	return noneFailed and share
 end 'failedByShareAlone'
 
-function shardOf(failed Shards, seed Count) returns Shard
-	for shard in failed 'shards'
-		if shard.includes(seed) then return shard.clone()
+function shardOf(failed Accounts, seed Count) returns Shard
+	for account in failed 'shards'
+		if account.shard.includes(seed) then return account.shard.clone()
 	end 'shards'
 	panic("fuzzshards: seed {seed} lies outside every failed shard")
 end 'shardOf'
 
 // reportReplay names the failing seeds of the scheduler lane and gives the report of the lowest, whose command replays it
-// under the hash pins of its shard.
-function reportReplay(lowest Count, seedText String, failed Shards, out String, summary String) throws Failure
-	var report = StringArray.create(0)
-	for shard in failed 'shards'
-		if report.count() == 0 then report = seedReport(readOrEmpty(logPath(out, shard: shard.number)), seed: lowest)
+// under the hash pins of its shard: the report in the log, or, of a run that ended before it, the notice on standard error.
+function reportReplay(lowest Count, seedText String, failed Accounts, summary String, mutates report Report) throws Failure
+	var lines = StringArray.create(0)
+	for account in failed 'shards'
+		if lines.count() == 0 then lines = seedReport(account.log, seed: lowest)
 	end 'shards'
-	let text = report.joined(separator: "\n")
-	print("fuzzshards: FAILED, failing seeds: {seedText}\n")
-	print("fuzzshards: first failing seed {lowest}:\n{text}\n")
+	for account in failed 'notices'
+		if lines.count() == 0 then lines = noticeLines(account.errors, seed: lowest)
+	end 'notices'
+	let text = lines.joined(separator: "\n")
+	report.say("fuzzshards: FAILED, failing seeds: {seedText}")
+	report.say("fuzzshards: first failing seed {lowest}:\n{text}")
 	try appendSummary(summary, text: "**FAILED.** First failing seed: **{lowest}** (failing seeds: {seedText}).\n\nIts report, which ends with the command that replays it in a checkout of this commit:\n\n```\n{text}\n```\n\nThe logs of the failed shards, with every report, are in the run's artifact.\n")
 end 'reportReplay'
+
+// noticeLines is the line of errors that notices the seed, none where none does.
+function noticeLines(errors String, seed Count) returns StringArray
+	var lines = StringArray.create(0)
+	for line in errors.lines() 'lines'
+		if seedOfNotice(line).holds(seed) then lines.push(line.clone())
+	end 'lines'
+	return lines
+end 'noticeLines'
 
 // collectKept copies the failing programs a shard kept into failures and adds their seeds. It gives the names in failures of
 // the entries it does not know, which it copies under the shard's number since two shards may keep one name.
@@ -511,12 +777,12 @@ function slowLines(log String) returns StringArray
 end 'slowLines'
 
 // reportSlow names the slow seeds, by the line that the fuzz command says of each.
-function reportSlow(slow StringArray, summary String) throws Failure
+function reportSlow(slow StringArray, summary String, mutates report Report) throws Failure
 	if slow.count() == 0 then return
-	print("fuzzshards: slow seeds, which fail nothing:\n")
+	report.say("fuzzshards: slow seeds, which fail nothing:")
 	var listed = ""
 	for line in slow 'lines'
-		print("   {line}\n")
+		report.say("   {line}")
 		listed = "{listed}- {line}\n"
 	end 'lines'
 	try appendSummary(summary, text: "**Slow seeds**, which fail nothing and may be rare hangs:\n\n{listed}\n")
@@ -577,7 +843,8 @@ end 'outDirectory'
 // clearOut removes what an earlier run left in out: its logs, its kept programs and its failures.
 function clearOut(out String) throws Failure
 	for name in namesIn(out) 'names'
-		let ours = (name.startsWith("shard") and name.endsWith(".log")) or name.startsWith("keep") or name == "failures"
+		let shardOutput = name.startsWith("shard") and (name.endsWith(".log") or name.endsWith(".err"))
+		let ours = shardOutput or name.startsWith("keep") or name == "failures" or name == leftName or isTemporaryName(name)
 		if not ours then continue 'names'
 		let path = try pathOf(FilePath.joinedSpelling(out, name: name))
 		// removeTree takes every kind of entry, one that Directory.isDirectory does not see among them: a link whose target is gone.
@@ -586,6 +853,12 @@ function clearOut(out String) throws Failure
 		end 'left'
 	end 'names'
 end 'clearOut'
+
+// isTemporaryName is whether the name is that of a shard's directory of temporary files.
+function isTemporaryName(name String) returns bool
+	let number = try name.cutPrefix("tmp") otherwise return false
+	return (try Count.fromDigits(number) otherwise return false) >= 0
+end 'isTemporaryName'
 
 // namesIn are the names of the entries of the directory, none where it cannot be listed.
 function namesIn(dir String) returns StringArray
@@ -645,6 +918,10 @@ end 'isFile'
 function logPath(out String, shard Count) returns String
 	return FilePath.joinedSpelling(out, name: "shard{shard}.log")
 end 'logPath'
+
+function errorPath(out String, shard Count) returns String
+	return FilePath.joinedSpelling(out, name: "shard{shard}.err")
+end 'errorPath'
 
 function keepPath(out String, shard Count) returns String
 	return FilePath.joinedSpelling(out, name: "keep{shard}")

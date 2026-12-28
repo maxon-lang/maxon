@@ -1,0 +1,466 @@
+// What a run of `maxon fuzz` records of its walk for a program that may end it before it has ended (tools/fuzzshards, which
+// holds a copy of this module): the supervisor's walk, the worker's seed in hand, and what the two show of a range of seeds.
+// Each file is written whole, by one rename, and one that is missing or not whole is read as none.
+
+// walkFileName is the supervisor's walk, in the directory where its workers record.
+let walkFileName = "fuzz-walk"
+
+// inHandFileName is the seed in hand of a worker, in the directory where it records.
+let inHandFileName = "in-hand"
+
+// The scheduler lane records a file for each seed whose run has begun and one for each that has ended, each named by its seed
+// after one of these.
+let begunPrefix = "begun-"
+
+let endedPrefix = "ended-"
+
+// A file is written under its name and this, and then renamed onto its name.
+let partialSuffix = ".part"
+
+// Each file starts with the line of what it is and ends with endLine.
+let walkHeader = "maxon fuzz walk"
+
+let inHandHeader = "maxon fuzz seed in hand"
+
+let endLine = "end"
+
+let kindKey = "kind"
+
+let tallyKey = "tally"
+
+let judgedKey = "judged"
+
+let pendingKey = "pending"
+
+let runningKey = "running"
+
+let seedKey = "seed"
+
+let handedKey = "handed"
+
+let partKey = "part"
+
+let partTallyKey = "parts"
+
+let rangeSeparator = ", "
+
+let boundSeparator = "-"
+
+let fieldSeparator = " "
+
+// SeedRange is the seeds from first to last, both among them.
+type SeedRange
+	var first as Count
+	var last as Count
+
+	static function make(first Count, last Count) returns SeedRange
+		return SeedRange{first: first, last: last}
+	end 'make'
+
+	function count() returns Count
+		return try last - first + 1 otherwise panic("fuzzwalk: the range {first} to {last} holds more seeds than a count")
+	end 'count'
+
+	function text() returns String
+		return "{first}" if first == last else "{first}{boundSeparator}{last}"
+	end 'text'
+end 'SeedRange'
+
+typealias SeedRanges = Array with SeedRange
+
+// SeedSet is a set of seeds, held as ranges in their order, no two of which touch.
+type SeedSet
+	var ranges as SeedRanges
+
+	static function empty() returns SeedSet
+		return SeedSet{ranges: SeedRanges.create(0)}
+	end 'empty'
+
+	// between is the seeds from first to last, none where last is under first.
+	static function between(first Count, last Count) returns SeedSet
+		var set = SeedSet.empty()
+		if first <= last then set.add(first, last: last)
+		return set
+	end 'between'
+
+	function add(mutates self, first Count, last Count)
+		var joined = SeedRange.make(first, last: last)
+		var before = SeedRanges.create(0)
+		var after = SeedRanges.create(0)
+		for range in ranges 'ranges'
+			if range.last < joined.first and joined.first - range.last > 1 'below'
+				before.push(range.clone())
+			end 'below' else if range.first > joined.last and range.first - joined.last > 1 'above'
+				after.push(range.clone())
+			end 'above' else 'touching'
+				if range.first < joined.first then joined.first = range.first
+				if range.last > joined.last then joined.last = range.last
+			end 'touching'
+		end 'ranges'
+		before.push(joined)
+		for range in after 'after'
+			before.push(range.clone())
+		end 'after'
+		ranges = before
+	end 'add'
+
+	function remove(mutates self, first Count, last Count)
+		var left = SeedRanges.create(0)
+		for range in ranges 'ranges'
+			if range.last < first or range.first > last 'apart'
+				left.push(range.clone())
+				continue 'ranges'
+			end 'apart'
+			if range.first < first then left.push(SeedRange.make(range.first, last: first - 1))
+			if range.last > last then left.push(SeedRange.make(last + 1, last: range.last))
+		end 'ranges'
+		ranges = left
+	end 'remove'
+
+	function addAll(mutates self, other SeedSet)
+		for range in other.ranges 'ranges'
+			self.add(range.first, last: range.last)
+		end 'ranges'
+	end 'addAll'
+
+	function removeAll(mutates self, other SeedSet)
+		for range in other.ranges 'ranges'
+			self.remove(range.first, last: range.last)
+		end 'ranges'
+	end 'removeAll'
+
+	function contains(seed Count) returns bool
+		for range in ranges 'ranges'
+			if seed >= range.first and seed <= range.last then return true
+		end 'ranges'
+		return false
+	end 'contains'
+
+	function count() returns Count
+		var total = 0 as Count
+		for range in ranges 'ranges'
+			total = try total + range.count() otherwise panic("fuzzwalk: more seeds than a count holds")
+		end 'ranges'
+		return total
+	end 'count'
+
+	// text is the ranges as `1-5, 7`, empty for the empty set.
+	function text() returns String
+		var words = StringArray.create(0)
+		for range in ranges 'ranges'
+			words.push(range.text())
+		end 'ranges'
+		return words.joined(separator: rangeSeparator)
+	end 'text'
+
+	// parsed reads what text writes.
+	static function parsed(text String) returns Option with SeedSet
+		var set = SeedSet.empty()
+		if text == "" then return Option.some(set)
+		for word in text.split(rangeSeparator) 'ranges'
+			let bounds = word.split(boundSeparator)
+			if bounds.count() > 2 then return Option.none
+			let first = try Count.fromDigits(try bounds.get(0) otherwise return Option.none) otherwise return Option.none
+			var last = first
+			if bounds.count() == 2 then last = try Count.fromDigits(bounds.get(1)) otherwise return Option.none
+			if last < first then return Option.none
+			set.add(first, last: last)
+		end 'ranges'
+		return Option.some(set)
+	end 'parsed'
+end 'SeedSet'
+
+// WalkKind is how a lane takes its seeds: in chunks, a worker after a worker, or the scheduler lane's way, whose worker records
+// each seed's run as a file of its own.
+enum WalkKind
+	chunks
+	lane
+end 'WalkKind'
+
+// Running is the worker that runs as a walk is written: the directory where it records, and the seeds that it was given.
+type Running
+	var record as String
+	var first as Count
+	var last as Count
+
+	static function make(consumes record String, first Count, last Count) returns Running
+		return Running{record: record, first: first, last: last}
+	end 'make'
+end 'Running'
+
+// Walk is what a supervisor knows of its run: its tally line, the seeds that it has judged, those that overran and have no
+// verdict yet, and the worker that runs now.
+type Walk
+	var kind as WalkKind
+	var tally as String
+	var judged as SeedSet
+	var pending as SeedSet
+	var running as Option with Running
+
+	static function make(kind WalkKind, consumes tally String, consumes judged SeedSet, consumes pending SeedSet, consumes running Option with Running) returns Walk
+		return Walk{kind: kind, tally: tally, judged: judged, pending: pending, running: running}
+	end 'make'
+end 'Walk'
+
+// Part is the part that a seed in hand is at, in a lane that judges a seed in parts: its number, its name and the counts of the
+// parts before it.
+type Part
+	var number as Count
+	var name as String
+	var tally as String
+
+	static function make(number Count, consumes name String, consumes tally String) returns Part
+		return Part{number: number, name: name, tally: tally}
+	end 'make'
+end 'Part'
+
+// InHand is what a worker records as it takes a seed: the seed, the tally of its seeds before it, those of them that it handed
+// over as overran, which it has not counted, and the part that the seed is at.
+type InHand
+	var seed as Count
+	var tally as String
+	var handed as SeedSet
+	var part as Option with Part
+
+	static function make(seed Count, consumes tally String, consumes handed SeedSet, consumes part Option with Part) returns InHand
+		return InHand{seed: seed, tally: tally, handed: handed, part: part}
+	end 'make'
+end 'InHand'
+
+// writeWalk writes the walk into the directory, and says whether it could.
+function writeWalk(directory String, walk Walk) returns bool
+	var lines = [walkHeader.clone(), field(kindKey, value: walk.kind.name), field(tallyKey, value: walk.tally), field(judgedKey, value: walk.judged.text()), field(pendingKey, value: walk.pending.text())]
+	match walk.running 'running'
+		some(running) then lines.push(field(runningKey, value: "{running.first}{fieldSeparator}{running.last}{fieldSeparator}{running.record}"))
+		none then break
+	end 'running'
+	return writeWhole(FilePath.joinedSpelling(directory, name: walkFileName), lines: lines)
+end 'writeWalk'
+
+// writeInHand writes the seed in hand into the worker's record, and says whether it could.
+function writeInHand(record String, inHand InHand) returns bool
+	var lines = [inHandHeader.clone(), field(seedKey, value: "{inHand.seed}"), field(tallyKey, value: inHand.tally), field(handedKey, value: inHand.handed.text())]
+	if inHand.part.isSome() 'judged'
+		let part = inHand.part.clone().unwrap()
+		lines.push(field(partKey, value: "{part.number}{fieldSeparator}{part.name}"))
+		lines.push(field(partTallyKey, value: part.tally))
+	end 'judged'
+	return writeWhole(FilePath.joinedSpelling(record, name: inHandFileName), lines: lines)
+end 'writeInHand'
+
+function field(key String, value String) returns String
+	return "{key}{fieldSeparator}{value}"
+end 'field'
+
+function writeWhole(path String, lines StringArray) returns bool
+	let partial = try FilePath.from("{path}{partialSuffix}") otherwise return false
+	let target = try FilePath.from(path) otherwise return false
+	try File.writeText(partial, content: "{lines.joined(separator: "\n")}\n{endLine}\n") otherwise return false
+	try File.rename(partial, to: target) otherwise return false
+	return true
+end 'writeWhole'
+
+// wholeLines are the lines of the file between its header and its end, none where it is missing or is not whole.
+function wholeLines(path String, header String) returns Option with StringArray
+	let at = try FilePath.from(path) otherwise return Option.none
+	let text = try File.readText(at) otherwise return Option.none
+	let body = try text.cutPrefix("{header}\n") otherwise return Option.none
+	let fields = try body.cutSuffix("\n{endLine}\n") otherwise return Option.none
+	return Option.some(fields.split("\n"))
+end 'wholeLines'
+
+// valueOf is the value of the line of lines that the key starts, none where no line has that key.
+function valueOf(lines StringArray, key String) returns Option with String
+	let prefix = field(key, value: "")
+	for line in lines 'lines'
+		if line.startsWith(prefix) then return Option.some(line.sliceBytes(prefix.byteLength(), endPos: line.byteLength()).clone())
+	end 'lines'
+	return Option.none
+end 'valueOf'
+
+function seedsOf(lines StringArray, key String) returns Option with SeedSet
+	let value = valueOf(lines, key: key)
+	if not value.isSome() then return Option.none
+	return SeedSet.parsed(value.unwrap())
+end 'seedsOf'
+
+// readWalk is the walk at path, none where there is no whole one.
+function readWalk(path String) returns Option with Walk
+	let file = wholeLines(path, header: walkHeader)
+	if not file.isSome() then return Option.none
+	let lines = file.unwrap()
+	let kindName = valueOf(lines, key: kindKey)
+	let tally = valueOf(lines, key: tallyKey)
+	let judged = seedsOf(lines, key: judgedKey)
+	let pending = seedsOf(lines, key: pendingKey)
+	if not kindName.isSome() or not tally.isSome() or not judged.isSome() or not pending.isSome() then return Option.none
+	let kind = try WalkKind.fromName(kindName.unwrap()) otherwise return Option.none
+	var running = Option.none as Option with Running
+	let named = valueOf(lines, key: runningKey)
+	if named.isSome() 'running'
+		running = runningOf(named.unwrap())
+		if not running.isSome() then return Option.none
+	end 'running'
+	return Option.some(Walk.make(kind, tally: tally.unwrap(), judged: judged.unwrap(), pending: pending.unwrap(), running: running))
+end 'readWalk'
+
+// runningOf reads the first seed, the last and the directory, which is last since it may hold the separator.
+function runningOf(text String) returns Option with Running
+	let words = text.split(fieldSeparator)
+	if words.count() < 3 then return Option.none
+	let first = try Count.fromDigits(words.get(0)) otherwise return Option.none
+	let last = try Count.fromDigits(words.get(1)) otherwise return Option.none
+	let record = try text.cutPrefix("{first}{fieldSeparator}{last}{fieldSeparator}") otherwise return Option.none
+	return Option.some(Running.make(record.clone(), first: first, last: last))
+end 'runningOf'
+
+// readInHand is the seed in hand that the worker's record holds, none where it holds no whole one.
+function readInHand(record String) returns Option with InHand
+	let file = wholeLines(FilePath.joinedSpelling(record, name: inHandFileName), header: inHandHeader)
+	if not file.isSome() then return Option.none
+	let lines = file.unwrap()
+	let seedText = valueOf(lines, key: seedKey)
+	let tally = valueOf(lines, key: tallyKey)
+	let handed = seedsOf(lines, key: handedKey)
+	if not seedText.isSome() or not tally.isSome() or not handed.isSome() then return Option.none
+	let seed = try Count.fromDigits(seedText.unwrap()) otherwise return Option.none
+	var part = Option.none as Option with Part
+	let named = valueOf(lines, key: partKey)
+	if named.isSome() 'judged'
+		let counts = valueOf(lines, key: partTallyKey)
+		if not counts.isSome() then return Option.none
+		part = partOf(named.unwrap(), tally: counts.unwrap())
+		if not part.isSome() then return Option.none
+	end 'judged'
+	return Option.some(InHand.make(seed, tally: tally.unwrap(), handed: handed.unwrap(), part: part))
+end 'readInHand'
+
+// partOf reads the number of a part and its name, which is last since it may hold the separator.
+function partOf(text String, consumes tally String) returns Option with Part
+	let words = text.split(fieldSeparator)
+	let number = try Count.fromDigits(try words.get(0) otherwise return Option.none) otherwise return Option.none
+	let name = try text.cutPrefix("{number}{fieldSeparator}") otherwise return Option.none
+	return Option.some(Part.make(number, name: name.clone(), tally: tally))
+end 'partOf'
+
+// SeedInHand is a seed that a run had begun and had not judged, with the part that it was at.
+type SeedInHand
+	var seed as Count
+	var part as Option with Part
+
+	static function make(seed Count, consumes part Option with Part) returns SeedInHand
+		return SeedInHand{seed: seed, part: part}
+	end 'make'
+end 'SeedInHand'
+
+typealias SeedsInHand = Array with SeedInHand
+
+// Shown is what the record of a run shows of a range of seeds: those that it judged, those that it had in hand, those that
+// overran and have no verdict, the supervisor's tally and, in a lane of chunks, the tally of the worker that ran, of its seeds
+// before the one in hand.
+type Shown
+	var kind as WalkKind
+	var judged as SeedSet
+	var inHand as SeedsInHand
+	var overran as SeedSet
+	var tally as String
+	var workerTally as Option with String
+
+	static function make(kind WalkKind, consumes judged SeedSet, consumes overran SeedSet, consumes tally String) returns Shown
+		return Shown{kind: kind, judged: judged, inHand: SeedsInHand.create(0), overran: overran, tally: tally, workerTally: Option.none}
+	end 'make'
+end 'Shown'
+
+// Record is what the directory of a run's temporary files holds of its walk: nothing, several walks, which one run does not
+// write, or what one walk shows of the range.
+union Record
+	absent
+	several(paths StringArray)
+	read(shown Shown)
+end 'Record'
+
+// readRecord is what the walk below root and the record that it names show of the seeds from first to last. The walk is read
+// before the worker's record: a run that wrote on since then has judged more than is read, never less.
+function readRecord(root String, first Count, last Count) returns Record
+	var paths = StringArray.create(0)
+	findWalks(root, paths: paths)
+	if paths.count() > 1 then return Record.several(paths)
+	let path = try paths.get(0) otherwise return Record.absent
+	let found = readWalk(path)
+	if not found.isSome() then return Record.absent
+	let walk = found.unwrap()
+	var shown = Shown.make(walk.kind, judged: walk.judged.clone(), overran: walk.pending.clone(), tally: walk.tally.clone())
+	if walk.running.isSome() 'running'
+		let running = walk.running.clone().unwrap()
+		match walk.kind 'kind'
+			chunks then readWorker(running, shown: shown)
+			lane then readLane(running.record, shown: shown)
+		end 'kind'
+	end 'running'
+	shown.judged.removeAll(shown.overran)
+	let range = SeedSet.between(first, last: last)
+	clip(shown.judged, range: range)
+	clip(shown.overran, range: range)
+	return Record.read(shown)
+end 'readRecord'
+
+// findWalks adds the walks in the directory and below it.
+function findWalks(directory String, mutates paths StringArray)
+	let at = try FilePath.from(directory) otherwise return
+	let entries = try Directory.list(at) otherwise return
+	for entry in entries 'entries'
+		if Directory.isDirectory(entry) 'below'
+			findWalks(entry.path, paths: paths)
+		end 'below' else if entry.filename() == walkFileName 'walk'
+			paths.push(entry.path.clone())
+		end 'walk'
+	end 'entries'
+end 'findWalks'
+
+// readWorker adds what the record of a worker of a lane of chunks shows: the seeds before the one in hand are judged, but those
+// that it handed over. A seed in hand that is not one of the worker's is another worker's and says nothing.
+function readWorker(running Running, mutates shown Shown)
+	let found = readInHand(running.record)
+	if not found.isSome() then return
+	let inHand = found.unwrap()
+	if inHand.seed < running.first or inHand.seed > running.last then return
+	if inHand.seed > running.first then shown.judged.add(running.first, last: inHand.seed - 1)
+	shown.overran.addAll(inHand.handed)
+	shown.workerTally = Option.some(inHand.tally.clone())
+	shown.inHand.push(SeedInHand.make(inHand.seed, part: inHand.part.clone()))
+end 'readWorker'
+
+// readLane adds what the record of the scheduler lane shows, by the names of its files: a seed with an ended file is judged, and
+// one that has only begun is in hand.
+function readLane(record String, mutates shown Shown)
+	let at = try FilePath.from(record) otherwise return
+	let entries = try Directory.list(at) otherwise return
+	var begun = SeedSet.empty()
+	var ended = SeedSet.empty()
+	for entry in entries 'entries'
+		let name = entry.filename().clone()
+		addNamed(name, prefix: endedPrefix, seeds: ended)
+		addNamed(name, prefix: begunPrefix, seeds: begun)
+	end 'entries'
+	shown.judged.addAll(ended)
+	begun.removeAll(ended)
+	for range in begun.ranges 'ranges'
+		for seed in range.first to range.last 'seeds'
+			shown.inHand.push(SeedInHand.make(seed, part: Option.none))
+		end 'seeds'
+	end 'ranges'
+end 'readLane'
+
+// addNamed adds the seed of a file whose name is the prefix and a seed.
+function addNamed(name String, prefix String, mutates seeds SeedSet)
+	let digits = try name.cutPrefix(prefix) otherwise return
+	let seed = try Count.fromDigits(digits) otherwise return
+	seeds.add(seed, last: seed)
+end 'addNamed'
+
+// clip keeps the seeds of the set that are in the range.
+function clip(mutates set SeedSet, range SeedSet)
+	var outside = set.clone()
+	outside.removeAll(range)
+	set.removeAll(outside)
+end 'clip'

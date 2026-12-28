@@ -69,6 +69,26 @@ test 'an upload of the failures alone, a step bound no lower than the job\'s and
 	try expectArtifact(nightlyOf("90", condition: "success()", path: "out"), problems: ["tools/gen/fuzzlanes/nightly-fuzz.template.yml:2: fuzz: its upload is not under if: failure(): write `if: failure()` in the step that begins `- uses: actions/upload-artifact@`"])
 end 'an upload of the failures alone, a step bound no lower than the job\'s and an upload that a failed step leaves out are refused'
 
+// shardedOf is a workflow as nightlyOf writes one, whose bounded step of 90 minutes runs fuzzshards with the lines of env.
+function shardedOf(env StringArray) returns String
+	var lines = ["jobs:", "  fuzz:", "    timeout-minutes: 100", "    steps:", "      - name: Fuzz", "        timeout-minutes: 90", "        env:", "          FUZZ_OUT: out"]
+	lines.append(env.clone())
+	lines.append(["        run: ./bin/fuzzshards \"$FUZZ_COMPILER\" \"$START\" \"$COUNT\"", "      - uses: actions/upload-artifact@v6", "        if: failure()", "        with:", "          path: out"])
+	return lines.joined(separator: "\n")
+end 'shardedOf'
+
+let budgetedRight = "          FUZZ_BUDGET_SECONDS: $\{\{ inputs.budget-seconds < 5400 && inputs.budget-seconds || 5400 \}\}"
+
+test 'a fuzz step that runs shards with no budget, or another than its bound, is refused'
+	try expectArtifact(shardedOf([budgetedRight.clone()]), problems: StringArray.create(0))
+	try expectArtifact(shardedOf(StringArray.create(0)), problems: ["tools/gen/fuzzlanes/nightly-fuzz.template.yml:2: fuzz: its fuzz step gives its shards no FUZZ_BUDGET_SECONDS: give the env: of the step that begins `- name: Fuzz` the line `FUZZ_BUDGET_SECONDS: $\{\{ inputs.budget-seconds < 5400 && inputs.budget-seconds || 5400 \}\}`"])
+	for other in ["          FUZZ_BUDGET_SECONDS: 5400", budgetedRight.replace("5400", with: "6000")] 'others'
+		let written = other.trim().clone()
+		let value = try written.cutPrefix("FUZZ_BUDGET_SECONDS: ") otherwise panic("no value")
+		try expectArtifact(shardedOf([other.clone()]), problems: ["tools/gen/fuzzlanes/nightly-fuzz.template.yml:2: fuzz: its fuzz step gives its shards FUZZ_BUDGET_SECONDS '{value}', and its bound is 5400 s: write `FUZZ_BUDGET_SECONDS: $\{\{ inputs.budget-seconds < 5400 && inputs.budget-seconds || 5400 \}\}`"])
+	end 'others'
+end 'a fuzz step that runs shards with no budget, or another than its bound, is refused'
+
 function hostTableOf(rows StringArray) returns targets.TargetTable
 	return try targets.TargetTable.parsed("target\trunner\troles\n{rows.joined(separator: "\n")}\n") otherwise (error) 'refused'
 		panic("{error.text()}")

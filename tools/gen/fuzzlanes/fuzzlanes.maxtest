@@ -11,8 +11,8 @@ let standardRow = "standard\tyes\tno\t-\t1\t3\tevery\tnightly-fuzz\t--native\t20
 function templateOf(top StringArray) returns String
 	var lines = top.clone()
 	lines.append(["jobs:", "@@jobs@@", "needs: [@@needs@@]"])
-	lines.append(["@@shape matrix@@", "m @@job@@ @@job-minutes@@/@@step-minutes@@", "@@seed-env@@", "@@procs-env@@", "@@run@@", "@@end@@"])
-	lines.append(["@@shape services@@", "s @@job@@ @@job-minutes@@/@@step-minutes@@", "@@seed-env@@", "@@procs-env@@", "@@run@@", "@@end@@"])
+	lines.append(["@@shape matrix@@", "m @@job@@ @@job-minutes@@/@@step-minutes@@", "@@shards-env@@", "@@procs-env@@", "@@run@@", "@@end@@"])
+	lines.append(["@@shape services@@", "s @@job@@ @@job-minutes@@/@@step-minutes@@", "@@shards-env@@", "@@procs-env@@", "@@run@@", "@@end@@"])
 	lines.append(["@@shape shards-run@@", "shards@@flags@@", "@@end@@"])
 	lines.append(["@@shape alone-run@@", "alone@@flags@@ @@lane@@", "@@end@@", ""])
 	return lines.joined(separator: "\n")
@@ -39,7 +39,7 @@ function expectFile(outs output.Outputs, at Count, path String, lines StringArra
 	try Expect.equal(file.code, expected: lines.joined(separator: "\n"))
 end 'expectFile'
 
-let wantWorkflow = ["# {generatedNote}", "top 200 (200 and 50 of --splits)", "  SEEDS_PER_NIGHT: \"200\"", "  SPLITS_SEEDS_PER_NIGHT: \"50\"", "      splits-count: $\{\{ steps.range.outputs.splits-count \}\}", "          splits_count=$\{COUNT:-$SPLITS_SEEDS_PER_NIGHT\}", "log, $splits_count of --splits", "          echo \"splits-count=$splits_count\" >> \"$GITHUB_OUTPUT\"", "summary, $splits_count of \\`--splits\\`", "jobs:", "m fuzz 60/45", "          START: $\{\{ needs.prepare.outputs.start \}\}", "          COUNT: $\{\{ needs.prepare.outputs.count \}\}", "shards --native", "", "s fuzz-services 30/15", "alone --services services", "", "m fuzz-splits 40/25", "          START: $\{\{ needs.prepare.outputs.start \}\}", "          COUNT: $\{\{ needs.prepare.outputs.splits-count \}\}", "          MAXON_MAX_PROCS: \"1\"", "shards --splits --x --y", "", "needs: [fuzz, fuzz-services, fuzz-splits]", ""]
+let wantWorkflow = ["# {generatedNote}", "top 200 (200 and 50 of --splits)", "  SEEDS_PER_NIGHT: \"200\"", "  SPLITS_SEEDS_PER_NIGHT: \"50\"", "      splits-count: $\{\{ steps.range.outputs.splits-count \}\}", "          splits_count=$\{COUNT:-$SPLITS_SEEDS_PER_NIGHT\}", "log, $splits_count of --splits", "          echo \"splits-count=$splits_count\" >> \"$GITHUB_OUTPUT\"", "summary, $splits_count of \\`--splits\\`", "jobs:", "m fuzz 60/45", "          START: $\{\{ needs.prepare.outputs.start \}\}", "          COUNT: $\{\{ needs.prepare.outputs.count \}\}", "          FUZZ_BUDGET_SECONDS: $\{\{ inputs.budget-seconds < 2700 && inputs.budget-seconds || 2700 \}\}", "shards --native", "", "s fuzz-services 30/15", "alone --services services", "", "m fuzz-splits 40/25", "          START: $\{\{ needs.prepare.outputs.start \}\}", "          COUNT: $\{\{ needs.prepare.outputs.splits-count \}\}", "          FUZZ_BUDGET_SECONDS: $\{\{ inputs.budget-seconds < 1500 && inputs.budget-seconds || 1500 \}\}", "          MAXON_MAX_PROCS: \"1\"", "shards --splits --x --y", "", "needs: [fuzz, fuzz-services, fuzz-splits]", ""]
 
 let wantGate = ["// {generatedNote}", "", "// fuzzRuns are the fuzz steps of the gate, in the order of the table of fuzz lanes.", "function fuzzRuns() returns FuzzRuns", "\tvar runs = FuzzRuns.create(0)", "\truns.push(FuzzRun.make(\"fuzz\", flags: StringArray.create(0), form: FuzzForm.shards(\"1\"), count: \"3\", hosts: FuzzHosts.every))", "\truns.push(FuzzRun.make(\"fuzz services\", flags: [\"--services\"], form: FuzzForm.seedless, count: \"2\", hosts: FuzzHosts.every))", "\truns.push(FuzzRun.make(\"fuzz splits\", flags: [\"--splits\"], form: FuzzForm.alone(\"9\"), count: \"8\", hosts: FuzzHosts.services))", "\truns.push(FuzzRun.make(\"fuzz proofs\", flags: [\"--proofs\", \"--native\"], form: FuzzForm.shards(\"1\"), count: \"4\", hosts: FuzzHosts.every))", "\treturn runs", "end 'fuzzRuns'", ""]
 
@@ -47,7 +47,7 @@ let wantShards = ["// {generatedNote}", "", "// lanesWithoutCounts are the flags
 
 let wantLanesTest = ["// {generatedNote}", "", "// fuzzLaneRows are the rows of the table of fuzz lanes, each naming its lane, with the words of its gate step and night.", "function fuzzLaneRows() returns FuzzLaneRows", "\tvar rows = FuzzLaneRows.create(0)", "\trows.push(FuzzLaneRow.make(FuzzLane.standard, counts: true, gate: [\"--seed=1\", \"--count=3\"], nightly: Option.some([\"--native\", \"--seed=1\", \"--count=200\"])))", "\trows.push(FuzzLaneRow.make(FuzzLane.services, counts: false, gate: [\"--services\", \"--count=2\"], nightly: Option.some([\"--services\"])))", "\trows.push(FuzzLaneRow.make(FuzzLane.splits, counts: false, gate: [\"--splits\", \"--seed=9\", \"--count=8\"], nightly: Option.some([\"--splits\", \"--x\", \"--y\", \"--seed=1\", \"--count=50\"])))", "\trows.push(FuzzLaneRow.make(FuzzLane.proofs, counts: true, gate: [\"--proofs\", \"--native\", \"--seed=1\", \"--count=4\"], nightly: Option.none))", "\treturn rows", "end 'fuzzLaneRows'", "", "test 'every lane of fuzz has one row of the table of fuzz lanes'", "\texpectOneRowOfEachLane(fuzzLaneRows())", "end 'every lane of fuzz has one row of the table of fuzz lanes'", "", "test 'a row\\'s flag is its lane\\'s'", "\texpectFlags(fuzzLaneRows())", "end 'a row\\'s flag is its lane\\'s'", "", "test 'a row says counts where its lane prints them'", "\texpectCounts(fuzzLaneRows())", "end 'a row says counts where its lane prints them'", "", "test 'the gate\\'s and the nightly\\'s words of each row are a fuzz command line of the row\\'s lane'", "\texpectCommandLines(fuzzLaneRows())", "end 'the gate\\'s and the nightly\\'s words of each row are a fuzz command line of the row\\'s lane'", ""]
 
-let wantDocument = ["<!-- {generatedNote} -->", "", "# The lanes of `maxon fuzz`", "", "Where each lane of `maxon fuzz` runs, with its seeds and bounds. The table is `tools/fuzzshards/lanes.tsv`, which holds the", "reasons of each row. A lane that runs one process for each processor runs through `tools/fuzzshards`, which gives each process", "its share of the seeds. The hosts and their roles are the rows of `tools/scripts/targets/targets.tsv`.", "", "## The gate", "", "The steps are in the gate's part `fuzz`, in this order.", "", "| Lane | Step | Command | Processes | Hosts |", "|---|---|---|---|---|", "| standard | `fuzz` | `fuzz --seed=1 --count=3` | one each processor | every host whose gate runs the part `fuzz` |", "| services | `fuzz services` | `fuzz --services --count=2` | one | every host whose gate runs the part `fuzz` |", "| splits | `fuzz splits` | `fuzz --splits --seed=9 --count=8` | one | the host of the role `services` |", "| proofs | `fuzz proofs` | `fuzz --proofs --native --seed=1 --count=4` | one each processor | every host whose gate runs the part `fuzz` |", "", "## The nightly", "", "`.github/workflows/nightly-fuzz.yml` has a job for each of these lanes. A lane with seeds runs the night's from the first of", "the range, and a `count` given by hand is each such lane's; a lane with none takes no range.", "No night runs `proofs`.", "", "| Lane | Job | Command | Seeds | Processes | Hosts | Job, step (minutes) | Artifact of a failure |", "|---|---|---|---|---|---|---|---|", "| standard | `fuzz` | `fuzz --native` | 200 | one each processor | each of the role `nightly-fuzz` | 60, 45 | `fuzz-failures-<target>` |", "| services | `fuzz-services` | `fuzz --services` | none | one | the services runner | 30, 15 | `fuzz-services-failures` |", "| splits | `fuzz-splits` | `fuzz --splits --x --y` | 50 | one each processor, `MAXON_MAX_PROCS=1` | each of the role `nightly-fuzz` | 40, 25 | `fuzz-splits-failures-<target>` |", ""]
+let wantDocument = ["<!-- {generatedNote} -->", "", "# The lanes of `maxon fuzz`", "", "Where each lane of `maxon fuzz` runs, with its seeds and bounds. The table is `tools/fuzzshards/lanes.tsv`, which holds the", "reasons of each row. A lane that runs one process for each processor runs through `tools/fuzzshards`, which gives each process", "its share of the seeds. The hosts and their roles are the rows of `tools/scripts/targets/targets.tsv`.", "", "## The gate", "", "The steps are in the gate's part `fuzz`, in this order.", "", "| Lane | Step | Command | Processes | Hosts |", "|---|---|---|---|---|", "| standard | `fuzz` | `fuzz --seed=1 --count=3` | one each processor | every host whose gate runs the part `fuzz` |", "| services | `fuzz services` | `fuzz --services --count=2` | one | every host whose gate runs the part `fuzz` |", "| splits | `fuzz splits` | `fuzz --splits --seed=9 --count=8` | one | the host of the role `services` |", "| proofs | `fuzz proofs` | `fuzz --proofs --native --seed=1 --count=4` | one each processor | every host whose gate runs the part `fuzz` |", "", "## The nightly", "", "`.github/workflows/nightly-fuzz.yml` has a job for each of these lanes. A lane with seeds runs the night's from the first of", "the range, and a `count` given by hand is each such lane's; a lane with none takes no range. A job of `tools/fuzzshards` gives", "it its step's bound, before which it ends its shards and reports what it judged, found and left; a run by hand may give every", "such job a shorter one as `budget-seconds`.", "No night runs `proofs`.", "", "| Lane | Job | Command | Seeds | Processes | Hosts | Job, step (minutes) | Artifact of a failure |", "|---|---|---|---|---|---|---|---|", "| standard | `fuzz` | `fuzz --native` | 200 | one each processor | each of the role `nightly-fuzz` | 60, 45 | `fuzz-failures-<target>` |", "| services | `fuzz-services` | `fuzz --services` | none | one | the services runner | 30, 15 | `fuzz-services-failures` |", "| splits | `fuzz-splits` | `fuzz --splits --x --y` | 50 | one each processor, `MAXON_MAX_PROCS=1` | each of the role `nightly-fuzz` | 40, 25 | `fuzz-splits-failures-<target>` |", ""]
 
 test 'the table makes the nightly, the gate\'s runs, the shards\' list, the lanes test and the document'
 	let table = tableOf([standardRow, "services\tno\tno\t-\t-\t2\tevery\tservices\t-\t-\t-\t30", "splits\tno\tyes\t-\t9\t8\tservices\tnightly-fuzz\t--x --y\t50\teach\t40", "proofs\tyes\tno\t--native\t1\t4\tevery\t-\t-\t-\t-\t-"])
@@ -88,7 +88,7 @@ end 'a cell the column does not take is refused at its line naming the column\'s
 test 'the night of one shard has it take the range on every processor'
 	let outs = made(tableOf([standardRow, "splits\tno\tyes\t-\t9\t8\tservices\tservices\t-\t200\tone\t40"]), template: templateOf(topLines))
 	let workflow = try outs.get(0) otherwise panic("no workflow")
-	Expect.contains(workflow.code, needle: "\n          COUNT: $\{\{ needs.prepare.outputs.count \}\}\n          FUZZ_SHARDS: \"1\"\nshards --splits\n", message: "the job")
+	Expect.contains(workflow.code, needle: "\n          COUNT: $\{\{ needs.prepare.outputs.count \}\}\n          FUZZ_BUDGET_SECONDS: $\{\{ inputs.budget-seconds < 1500 && inputs.budget-seconds || 1500 \}\}\n          FUZZ_SHARDS: \"1\"\nshards --splits\n", message: "the job")
 	let document = try outs.get(4) otherwise panic("no document")
 	Expect.contains(document.code, needle: "| `fuzz --splits` | 200 | one | the services runner |", message: "the document")
 end 'the night of one shard has it take the range on every processor'
@@ -124,3 +124,44 @@ test 'the step\'s bound is the job\'s less the build\'s 15 minutes'
 	Expect.contains(workflow.code, needle: "\nm fuzz 16/1\n", message: "a bound of 16")
 	Expect.equal(refusal(tableOf([standardRow.replace("\t60", with: "\t15")]), template: templateOf(topLines)), expected: "tools/fuzzshards/lanes.tsv:2: nightly-minutes is 15, and the fuzz step has 15 less than its job: write more than 15")
 end 'the step\'s bound is the job\'s less the build\'s 15 minutes'
+
+// budgetLines are the lines of the workflow that give a job of shards its budget, in the jobs' order.
+function budgetLines(table String) returns String
+	let outs = made(table, template: templateOf(topLines))
+	let workflow = try outs.get(0) otherwise panic("no workflow")
+	var lines = StringArray.create(0)
+	for line in workflow.code.lines() 'lines'
+		if line.contains("FUZZ_BUDGET_SECONDS") then lines.push(line.trim().clone())
+	end 'lines'
+	return lines.joined(separator: "\n")
+end 'budgetLines'
+
+// A dispatch's budget is taken only where it is under the step's, so that no run by hand has longer than a night's.
+function budgetOfStep(seconds Count) returns String
+	return "FUZZ_BUDGET_SECONDS: $\{\{ inputs.budget-seconds < {seconds} && inputs.budget-seconds || {seconds} \}\}"
+end 'budgetOfStep'
+
+test 'every job of shards is given its step\'s seconds as its budget, which a dispatch may shorten, and a job of one process is given none'
+	let table = tableOf([standardRow, "services\tno\tno\t-\t-\t2\tevery\tservices\t-\t-\t-\t30", "splits\tno\tyes\t-\t9\t8\tservices\tnightly-fuzz\t-\t50\teach\t40", "waits\tyes\tyes\t-\t9\t8\tservices\tservices\t-\t200\tone\t196"])
+	Expect.equal(budgetLines(table), expected: "{budgetOfStep(2700)}\n{budgetOfStep(1500)}\n{budgetOfStep(10860)}")
+end 'every job of shards is given its step\'s seconds as its budget, which a dispatch may shorten, and a job of one process is given none'
+
+// The workflow's template itself: what a dispatch gives reaches a script as a variable of the environment alone.
+test 'a dispatch\'s budget is an input that is empty unasked, and reaches no script but through the environment'
+	let at = try FilePath.from("nightly-fuzz.template.yml") otherwise panic("no path")
+	let template = try File.readText(at) otherwise panic("cannot read {at.path}")
+	Expect.contains(template, needle: "\n      budget-seconds:\n", message: "the input")
+	let after = template.split("\n      budget-seconds:\n")
+	let input = try after.get(1) otherwise panic("no input")
+	let fields = input.lines()
+	var defaulted = false
+	for line in fields 'fields'
+		if not line.startsWith("        ") then break 'fields'
+		if line == "        default: \"\"" then defaulted = true
+	end 'fields'
+	if not defaulted then panic("the input budget-seconds is not empty unasked")
+	for line in template.lines() 'lines'
+		if line.contains("inputs.budget-seconds") and line != "          BUDGET: $\{\{ inputs.budget-seconds \}\}" then panic("a dispatch's budget is written into the workflow: {line}")
+	end 'lines'
+	Expect.contains(template, needle: "case \"$BUDGET\" in", message: "the check of the number")
+end 'a dispatch\'s budget is an input that is empty unasked, and reaches no script but through the environment'
