@@ -632,27 +632,78 @@ function expectColdFile(linked backend.Linked, symbols StringArray, label String
 	if offALine == 0 then panic("{label}: each of {symbols.count()} functions of a cold file starts on a line of 128 bytes")
 end 'expectColdFile'
 
+// coldFilesSource is a program with the scheduler that starts a CPU profile and stops it, so that its image has the functions
+// of each cold file.
+function coldFilesSource() returns String
+	return "function main() returns ExitCode\n\tschedYield()\n\tvar osError as Count\n\tif startCpuProfile(\"p.mxcpu\", rate: 100, osError: osError) != CpuProfileStart.started then return 1\n\tvar writeError as Count\n\treturn 0 if stopCpuProfile(writeError) == CpuProfileStop.completed else 2\nend 'main'\n"
+end 'coldFilesSource'
+
+// coldFiles is, file by file, functions of the runtime's cold files (isColdRuntimeFile) that the image of coldFilesSource has
+// on system, each list long enough for expectColdFile.
+function coldFiles(system ast.TargetSystem) returns ColdFiles
+	var files = ColdFiles.create(0)
+	files.push(["runtime::startCpuProfile", "runtime::stopCpuProfile", "runtime::sampleStack", "runtime::addSample", "runtime::openProfileFile", "runtime::profileWriterMain"])
+	files.push(["runtime::fatalTracebackAlone", "runtime::listAlone"])
+	files.push(["runtime::listFatally", "runtime::freezeWorld", "runtime::preemptAll", "runtime::dumpAndExit", "runtime::dumpThreads", "runtime::dumpProc", "runtime::dumpMain", "runtime::dumpThread", "runtime::dumpEntry", "runtime::dumpService", "runtime::dumpDecimal", "runtime::dumpHex"])
+	// Windows's namingClock is one load, which its callers have in line.
+	var naming = ["runtime::namesLine", "runtime::sidecarOpened", "runtime::nameRead", "runtime::nameFound", "runtime::nameCall", "runtime::nameFramed", "runtime::nameLine", "runtime::nameText"]
+	if system != ast.TargetSystem.windows then naming.push("runtime::namingClock")
+	files.push(naming)
+	files.push(["runtime::writeWaitChain", "runtime::chainReason", "runtime::walkFrom", "runtime::waitTargetAt", "runtime::selectedCursor", "runtime::chainChild", "runtime::chainClause", "runtime::chainPromise", "runtime::chainHolder", "runtime::chainName", "runtime::serviceOrdinal", "runtime::chainPut"])
+	match system 'system'
+		linux then files.push(["runtime::giveCpuTimer", "runtime::setProcessCpuTimer"])
+		macos then files.push(["runtime::usesProcessor", "runtime::settleUse", "runtime::threadUse", "runtime::tickThreads"])
+		windows then files.push(["runtime::startProfileTicker", "runtime::runProfileTicker", "runtime::tickThreads"])
+		wasi then panic("wasm32-wasi has no code that is placed by lines")
+	end 'system'
+	if system != ast.TargetSystem.windows then files.push(["runtime::reaperAtStart", "runtime::refuseUnserved", "runtime::refuse", "runtime::readFileLimit", "runtime::pastFileSizeLimit"])
+	if system == ast.TargetSystem.linux then files.push(["runtime::findCpuCgroup", "runtime::unescapeField", "runtime::cgroupDirectory", "runtime::versionTwoLimit", "runtime::versionOneLimit", "runtime::cgroupFileRoom", "runtime::cgroupLimitFile", "runtime::directoryLimit", "runtime::groupLimit"])
+	return files
+end 'coldFiles'
+
 // A CPU profile's files are cold, and so are those of a process's start and of what a program writes as it fails, deadlocks or dumps its state
 // (isColdRuntimeFile): a program carries no padding to a line for them, and the rest of the runtime keeps still in its lines.
 test 'on arm64 the functions of a cold file of the runtime start on 16 bytes, and the rest of the runtime on lines of 128'
-	let source = "function main() returns ExitCode\n\tschedYield()\n\tvar osError as Count\n\tif startCpuProfile(\"p.mxcpu\", rate: 100, osError: osError) != CpuProfileStart.started then return 1\n\tvar writeError as Count\n\treturn 0 if stopCpuProfile(writeError) == CpuProfileStop.completed else 2\nend 'main'\n"
 	for system in [ast.TargetSystem.linux, ast.TargetSystem.macos] 'systems'
 		let machine = ast.Target.make(ast.TargetArch.arm64, system: system)
-		let linked = linkedImageOf(source, machine: machine, label: "cold")
-		expectColdFile(linked, symbols: ["runtime::startCpuProfile", "runtime::stopCpuProfile", "runtime::sampleStack", "runtime::addSample", "runtime::openProfileFile", "runtime::profileWriterMain"], label: machine.name())
-		let ticker = ["runtime::giveCpuTimer", "runtime::setProcessCpuTimer"] if system == ast.TargetSystem.linux else ["runtime::usesProcessor", "runtime::settleUse", "runtime::threadUse", "runtime::tickThreads"]
-		expectColdFile(linked, symbols: ticker, label: machine.name())
-		expectColdFile(linked, symbols: ["runtime::fatalTracebackAlone", "runtime::listAlone"], label: machine.name())
-		expectColdFile(linked, symbols: ["runtime::reaperAtStart", "runtime::refuseUnserved", "runtime::refuse", "runtime::readFileLimit", "runtime::pastFileSizeLimit"], label: machine.name())
-		expectColdFile(linked, symbols: ["runtime::listFatally", "runtime::freezeWorld", "runtime::preemptAll", "runtime::dumpAndExit", "runtime::dumpThreads", "runtime::dumpProc", "runtime::dumpMain", "runtime::dumpThread", "runtime::dumpEntry", "runtime::dumpService", "runtime::dumpDecimal", "runtime::dumpHex"], label: machine.name())
-		expectColdFile(linked, symbols: ["runtime::namesLine", "runtime::namingClock", "runtime::sidecarOpened", "runtime::nameRead", "runtime::nameFound", "runtime::nameCall", "runtime::nameFramed", "runtime::nameLine", "runtime::nameText"], label: machine.name())
-		expectColdFile(linked, symbols: ["runtime::writeWaitChain", "runtime::chainReason", "runtime::walkFrom", "runtime::waitTargetAt", "runtime::selectedCursor", "runtime::chainChild", "runtime::chainClause", "runtime::chainPromise", "runtime::chainHolder", "runtime::chainName", "runtime::serviceOrdinal", "runtime::chainPut"], label: machine.name())
-		if system == ast.TargetSystem.linux then expectColdFile(linked, symbols: ["runtime::findCpuCgroup", "runtime::unescapeField", "runtime::cgroupDirectory", "runtime::versionTwoLimit", "runtime::versionOneLimit", "runtime::cgroupFileRoom", "runtime::cgroupLimitFile", "runtime::directoryLimit", "runtime::groupLimit"], label: machine.name())
+		let linked = linkedImageOf(coldFilesSource(), machine: machine, label: "cold")
+		for symbols in coldFiles(system) 'files'
+			expectColdFile(linked, symbols: symbols, label: machine.name())
+		end 'files'
 		for symbol in ["runtime::writeAll", "runtime::pagesReserve", "runtime::nextFrameRecord", "runtime::mapRowOf", "runtime::osyield"] 'hot'
 			if not startsOnABoundary(linked, symbol: symbol, boundary: 128) then panic("{machine.name()}: {symbol} does not start on a line of 128 bytes")
 		end 'hot'
 	end 'systems'
 end 'on arm64 the functions of a cold file of the runtime start on 16 bytes, and the rest of the runtime on lines of 128'
+
+// paddingBefore is how many bytes of the image's code lie between the part before the function that symbol names and the
+// function's own, which the link filled.
+function paddingBefore(linked backend.Linked, symbol String) returns Count
+	let address = resolved(linked, symbol: symbol)
+	var finish = address
+	for section in linked.sections() 'sections'
+		if address >= section.start and address < section.finish then return past(finish, address: section.start)
+		finish = section.finish
+	end 'sections'
+	panic("no part of the image holds {symbol}")
+end 'paddingBefore'
+
+test 'on x64 the functions of a cold file of the runtime start on a doubleword, and hot loops on a line of 64 bytes'
+	for system in [ast.TargetSystem.linux, ast.TargetSystem.windows] 'systems'
+		let machine = ast.Target.make(ast.TargetArch.x64, system: system)
+		let linked = linkedImageOf(coldFilesSource(), machine: machine, label: "cold-x64")
+		for symbols in coldFiles(system) 'files'
+			for symbol in symbols 'cold'
+				let padding = paddingBefore(linked, symbol: symbol)
+				if padding > 3 then panic("{machine.name()}: {symbol} is preceded by {padding} bytes of padding")
+			end 'cold'
+		end 'files'
+		let writer = "runtime::writeAll" if system == ast.TargetSystem.linux else "runtime::writeConsole"
+		for symbol in ["runtime::bytesEqual", writer] 'hot'
+			if not startsOnABoundary(linked, symbol: symbol, boundary: 64) then panic("{machine.name()}: {symbol}, which has a loop, does not start on a line of 64 bytes")
+		end 'hot'
+	end 'systems'
+end 'on x64 the functions of a cold file of the runtime start on a doubleword, and hot loops on a line of 64 bytes'
 
 function mappedMachines() returns ast.TargetList
 	return [ast.Target.linuxX64(), ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.linux)] as ast.TargetList
@@ -688,6 +739,8 @@ type MadeRow
 end 'MadeRow'
 
 typealias MadeRows = Array with MadeRow
+
+typealias ColdFiles = Array with StringArray
 
 // The bytes of a page of the code (abi.tsv, codeMapPageShift).
 let pageBytes = 65536 as Count

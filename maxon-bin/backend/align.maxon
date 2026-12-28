@@ -9,16 +9,22 @@
 // took 16.6 ns with its head 0 to 8 bytes into a window, 20.7 with it 9 in, 23.7 with it 10 to 14 in and 16.9 with it 18 to
 // 22 in, as that branch ran past the window's end or ended on it or did not. So a head whose first loopHeadBytes would run
 // into a second window is moved to the start of the next one, or of the next line where that costs the loop a line. A
-// function's padding is never run; a loop's runs once each time the loop is entered from above, as the fewest nops. On arm64
-// every function of the runtime but those of its cold files (isColdRuntimeFile) also starts on a line of 128 bytes
-// (runtimeAlignment), so that the runtime's hot code does not move within its lines when other runtime code changes.
+// function's padding is never run; a loop's runs once each time the loop is entered from above, as the fewest nops. A function
+// of a cold file of the runtime (isColdRuntimeFile) is placed by no line: it starts on coldX64Alignment on x64 and on
+// functionAlignment on arm64, and neither it nor a loop of it is moved further (CodePlacement). On arm64 every other function of
+// the runtime starts on a line of 128 bytes (runtimePlacement), so that the runtime's hot code does not move within its lines
+// when other runtime code changes.
 //
 // The references start a function on 16 bytes and align no loop on arm64: Go's linker (Funcalign, cmd/link/internal/arm64
 // and amd64) on 16 for arm64 and 32 for amd64, and clang 21 on 4 for arm64 and Apple's cores and 16 for x64, with loops on 16
 // for x64 only. Neither aligns anything to 128.
 
-// functionAlignment is the boundary every function starts on.
+// functionAlignment is the boundary every function starts on, but one of a cold file on x64.
 let functionAlignment = 16 as Count
+
+// coldX64Alignment is the boundary a function of a cold file starts on in x64: a doubleword, which the table of its indexed
+// jump is placed on from the function's start (CodeUnit.writeTable).
+let coldX64Alignment = 4 as Count
 
 // codeLineBytes is the line of code that a fetch reads and the cache of decoded operations holds, by which fitLine places
 // code on every architecture, and x64's codeBoundary.
@@ -54,20 +60,38 @@ function padsLoopHeads(arch ast.TargetArch) returns bool
 	end 'arch'
 end 'padsLoopHeads'
 
-// runtimeAlignment is the boundary every function of the runtime starts on. The runtime holds the hot code of every
-// program (the heap, strings, arrays, the scheduler), and a change to any of its functions moves all that the link places
-// after it. On arm64 each of its functions therefore starts on a line, so that a change to one moves no other within its
-// line, at about 51 bytes of padding a function (25 KB of the compiler's 5.6 MB of code). A function of a cold file is
-// not padded so: it has no place in a line to keep, and moves none of the others, each of which is aligned again. On x64
-// fitLine already keeps every function to the fewest lines its length needs and every function with a loop on a line, so
-// the whole runtime starts on functionAlignment as the rest of the code does.
-function runtimeAlignment(arch ast.TargetArch, cold bool) returns Count
-	return match arch 'arch'
-		x64 gives functionAlignment
+// CodePlacement is how the code of a function is placed: the boundary it starts on, and whether it is placed by its lines,
+// which has the link move it by fitLine, and x64's encoder start it on a line where it has a loop and pad each loop's head by
+// placeLoop.
+type CodePlacement
+	var start as Count
+	var byLines as bool
+
+	static function make(start Count, byLines bool) returns CodePlacement
+		return CodePlacement{start: start, byLines: byLines}
+	end 'make'
+
+	// outsideRuntime is how a function of any module but the runtime's is placed.
+	static function outsideRuntime() returns CodePlacement
+		return CodePlacement.make(functionAlignment, byLines: true)
+	end 'outsideRuntime'
+end 'CodePlacement'
+
+// runtimePlacement is how a function of the runtime is placed. The runtime holds the hot code of every program (the heap,
+// strings, arrays, the scheduler), and a change to any of its functions moves all that the link places after it. On arm64
+// each of its functions therefore starts on a line, so that a change to one moves no other within its line, at about 51 bytes
+// of padding a function (25 KB of the compiler's 5.6 MB of code). On x64 fitLine already keeps every function to the fewest
+// lines its length needs and every function with a loop on a line, so the runtime starts on functionAlignment as the rest of
+// the code does. A function of a cold file is placed by no line on either: no speed is asked of it that would pay for the
+// padding, and it moves none of the others, each of which is placed again.
+function runtimePlacement(arch ast.TargetArch, cold bool) returns CodePlacement
+	let start = match arch 'arch'
+		x64 gives coldX64Alignment if cold else functionAlignment
 		arm64 gives functionAlignment if cold else arm64CodeLineBytes
 		wasm32 gives wasmCodeBoundary
 	end 'arch'
-end 'runtimeAlignment'
+	return CodePlacement.make(start, byLines: not cold)
+end 'runtimePlacement'
 
 // isColdRuntimeFile is whether a file of runtime/ holds no code that is hot in any program: a CPU profile's files, whose code
 // runs for a profile alone, which samples a thread at most a thousand times a second; those of what a process does as it starts

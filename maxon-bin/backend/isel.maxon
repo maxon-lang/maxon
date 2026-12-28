@@ -173,8 +173,8 @@ export type Selector
 	// spareInstrs is the buffer of the machine instructions of the function selected last, which the next one writes into
 	// rather than growing a new one.
 	var spareInstrs as MInstrList
-	// functionStart is the boundary the function being selected starts on (functionStartOf).
-	var functionStart as Count
+	// placement is how the code of the function being selected is placed (placementOf).
+	var placement as CodePlacement
 	// zeroing is where the function being selected empties its owning slots (slotzero.maxon).
 	var zeroing as SlotZeroing
 	// sanitized is whether the build is given --sanitize: every box its code allocates is allocated through rt.allocTyped, which
@@ -183,7 +183,7 @@ export type Selector
 	var sanitized as bool
 
 	static function new(verifies bool, target ast.Target) returns Selector
-		return Selector{passesOn: noMReg, u: CodeUnit.new(), mir: MirFunction.new("", canThrow: false, arch: target.arch), anchors: MirPlaces.new(), defs: DefAtList.create(0), second: MRegList.create(0), stringPlaces: project.CountList.create(0), args: MRegList.create(0), callArgs: MRegList.create(0), callFloats: Array.create(0), places: project.CountList.create(0), params: MRegList.create(0), paramPlaces: project.CountList.create(0), paramFloats: Array.create(0), paramWordAt: project.CountList.create(0), wordPositions: project.CountList.create(0), closureBody: false, calleeSymbols: CalleeSymbols.new(), ownWords: ir.WordPlan.new(), calleeWords: WordPlans.new(), passedWords: ir.WordPlan.new(), canThrow: false, floatResult: false, fnSymbol: "", tables: NamedTables.new(), due: ir.WitnessTableList.create(0), thunks: ThunkSet.new(), dueThunks: DueThunks.create(0), asyncWords: CoroutineWordCounts.new(), datums: NamedDatums.new(), readCount: project.CountList.create(0), reads: ir.RegList.create(0), irBlock: 0, irAt: 0, pairs: BlockPairs.new(), dead: DeadCode.new(), homes: FrameHomes.new(), takeNotes: TakeNotes.new(), addressWalk: AddressWalk.new(), layout: BlockLayout.new(target.system), allocator: Allocator.new(verifies, target: target), classes: ClassChoice.new(), arch: target.arch, system: target.system, level: ast.CpuLevel.baseline, harvest: LocalHarvest.new(false), statements: StatementPlaces.new(), harvestInstrs: 0, sharedWords: WordSharing.new(), dueHere: project.CountList.create(0), spareInstrs: MInstrList.create(0), functionStart: functionAlignment, zeroing: SlotZeroing.new(), sanitized: false, latePlaces: Array.create(0)}
+		return Selector{passesOn: noMReg, u: CodeUnit.new(), mir: MirFunction.new("", canThrow: false, arch: target.arch), anchors: MirPlaces.new(), defs: DefAtList.create(0), second: MRegList.create(0), stringPlaces: project.CountList.create(0), args: MRegList.create(0), callArgs: MRegList.create(0), callFloats: Array.create(0), places: project.CountList.create(0), params: MRegList.create(0), paramPlaces: project.CountList.create(0), paramFloats: Array.create(0), paramWordAt: project.CountList.create(0), wordPositions: project.CountList.create(0), closureBody: false, calleeSymbols: CalleeSymbols.new(), ownWords: ir.WordPlan.new(), calleeWords: WordPlans.new(), passedWords: ir.WordPlan.new(), canThrow: false, floatResult: false, fnSymbol: "", tables: NamedTables.new(), due: ir.WitnessTableList.create(0), thunks: ThunkSet.new(), dueThunks: DueThunks.create(0), asyncWords: CoroutineWordCounts.new(), datums: NamedDatums.new(), readCount: project.CountList.create(0), reads: ir.RegList.create(0), irBlock: 0, irAt: 0, pairs: BlockPairs.new(), dead: DeadCode.new(), homes: FrameHomes.new(), takeNotes: TakeNotes.new(), addressWalk: AddressWalk.new(), layout: BlockLayout.new(target.system), allocator: Allocator.new(verifies, target: target), classes: ClassChoice.new(), arch: target.arch, system: target.system, level: ast.CpuLevel.baseline, harvest: LocalHarvest.new(false), statements: StatementPlaces.new(), harvestInstrs: 0, sharedWords: WordSharing.new(), dueHere: project.CountList.create(0), spareInstrs: MInstrList.create(0), placement: CodePlacement.outsideRuntime(), zeroing: SlotZeroing.new(), sanitized: false, latePlaces: Array.create(0)}
 	end 'new'
 
 	// prepare names what the function's instructions ask for by handle: the symbols of its callees, and the drop and copy
@@ -2689,8 +2689,8 @@ end 'selectTerminator'
 // encodeFunction writes an allocated function into the unit by the encoder of the architecture compiled for.
 function encodeFunction(mutates sel Selector, fn MirFunction, instance bool)
 	match sel.arch 'arch'
-		x64 then encodeX64Function(sel.u, fn: fn, instance: instance, start: sel.functionStart, lay: sel.layout)
-		arm64 then encodeArm64Function(sel.u, fn: fn, instance: instance, start: sel.functionStart, lay: sel.layout)
+		x64 then encodeX64Function(sel.u, fn: fn, instance: instance, placement: sel.placement, lay: sel.layout)
+		arm64 then encodeArm64Function(sel.u, fn: fn, instance: instance, placement: sel.placement, lay: sel.layout)
 		wasm32 then panic("backend: wasm32 has no encodeFunction")
 	end 'arch'
 	sel.u.setSectionStack(stackTaken(fn, framed: sel.layout.framed))
@@ -3064,17 +3064,16 @@ function nameRuntimeStart(mutates u CodeUnit, p ast.Project, ms ast.ModuleState,
 	end 'start'
 end 'nameRuntimeStart'
 
-// functionStartOf is the boundary the function fid starts on, and the bodies its code makes: runtimeAlignment in the
-// runtime, and functionAlignment in any other module.
-function functionStartOf(p ast.Project, ms ast.ModuleState, fid ast.FuncID) returns Count
-	if not ast.isRuntimeModule(p, modID: ms.module) then return functionAlignment
+// placementOf is how the code of the function fid, and of the bodies its code makes, is placed.
+function placementOf(p ast.Project, ms ast.ModuleState, fid ast.FuncID) returns CodePlacement
+	if not ast.isRuntimeModule(p, modID: ms.module) then return CodePlacement.outsideRuntime()
 	var unrecorded = ast.TargetReads.none()
 	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid)
 	// A function that no declaration of this module made has no file to be cold by.
 	var cold = false
 	if entry.hasDecl and entry.decl.module == ms.module then cold = isColdRuntimeFile(ast.declFileName(p, ms: ms, ref: entry.decl))
-	return runtimeAlignment(p.targetReadBy(unrecorded).arch, cold: cold)
-end 'functionStartOf'
+	return runtimePlacement(p.targetReadBy(unrecorded).arch, cold: cold)
+end 'placementOf'
 
 // unitOrigin says which module's code the unit made of ms holds.
 function unitOrigin(p ast.Project, ms ast.ModuleState) returns String
@@ -3232,7 +3231,7 @@ function selectModuleFunction(mutates sel Selector, p ast.Project, mutates ms as
 	let linkage = FunctionLinkage.of(p, ms: ms, fid: f.decl)
 	sel.u.preemptible = ast.preemptibleFunction(p, ms: ms, fid: f.decl)
 	nameRuntimeStart(sel.u, p: p, ms: ms, symbol: linkage.symbol, fid: f.decl)
-	sel.functionStart = functionStartOf(p, ms: ms, fid: f.decl)
+	sel.placement = placementOf(p, ms: ms, fid: f.decl)
 	var unrecorded = ast.TargetReads.none()
 	match consumes ir.foreignFunctionRow(p, ms: ms, fn: f.decl, targetReads: unrecorded) 'foreign'
 		some(row) then sel.u.foreignFunctions.push(ForeignFunction.make(linkage.symbol.clone(), row: row))

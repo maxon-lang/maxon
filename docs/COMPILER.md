@@ -9725,19 +9725,22 @@ form's operand that lives on) is one `lea`.
 Code is placed by its lines (`align.maxon`): x64 fetches code and caches its decoded operations by 64-byte lines, and code
 that runs through one more line than its length needs costs that line each time it runs (on a Zen 3 the same loop took 150
 or 195 ms, and the same recursive function 140 or 152 ms, by where the line breaks fell). The head of a loop as the code runs
-it (a block that a hot block laid out at or after it branches back to) is padded with the fewest of the x64 table's
+it (a block that a hot block laid out at or after it branches back to), in a function placed by its lines, is padded with the fewest of the x64 table's
 recommended multi-byte nops to the start of the next line when that has the loop, from its head to the end of the last block
 that branches back, span one line fewer (`fitLine`); where that is not so, and the first 24 bytes of the loop
 (`loopHeadBytes`, what a trip runs to its first two branches) would run into a second 32-byte window of fetch (`fetchWindowBytes`),
 to the start of the next window, by fewer than 24 bytes, or to the start of the next line where the next window would cost the loop a line
 (`placeLoop`): on a Core i7-8700 the scan of a string in `stringFind` took 16.6 ns with its head 0 to 8 bytes into a window, 20.7
-with it 9 in and 23.7 with it 10 to 14 in; the window rule makes the code of `maxon-bin` 0.5% larger. arm64 pads no loop. A function with a loop is encoded twice for that, first without padding
-to measure its loops, and its section starts on a line, which the padding is computed from. The link starts every section
-on 16 bytes, and moves one to the next line when that has it span one line fewer; it starts each unit, and the image its
-code, on a line, and fills the gaps with `int3`. A section carries the boundary it asks for (`CodeSection.alignment`), which
-the build cache keeps with it. On arm64 each function of the runtime starts on a line of 128 bytes, so that
-a change to one moves no other within its line (`runtimeAlignment`), but for the functions of the runtime's cold files, a CPU
-profile's, those of a process's start and those of what a program writes as it fails, deadlocks or dumps its state (`isColdRuntimeFile`), which start as the program's do. Against none
+with it 9 in and 23.7 with it 10 to 14 in; the window rule makes the code of `maxon-bin` 0.5% larger. arm64 pads no loop. A function with a loop that is placed by its lines is encoded twice for
+that, first without padding to measure its loops, and its section starts on a line, which the padding is computed from. The
+link starts a section on the boundary it asks for, 16 bytes but where said below, and moves one placed by its lines to the
+next line when that has it span one line fewer; it starts each unit, and the image its code, on a line, and fills the gaps
+with `int3`. On arm64 each function of the runtime starts on a line of 128 bytes, so that
+a change to one moves no other within its line (`runtimePlacement`). The functions of the runtime's cold files, a CPU
+profile's, those of a process's start and those of what a program writes as it fails, deadlocks or dumps its state (`isColdRuntimeFile`), are not
+placed by lines on any target: the link moves none to a line, their loops are not padded, and each starts on 4 bytes on x64,
+where the doubleword keeps the table of an indexed jump aligned, and on 16 on arm64. A section carries the boundary it asks for
+and whether it is placed by its lines (`CodeSection.alignment`, `byLines`), which the build cache keeps with it. Against none
 of this, the code of `maxon-bin` is 7% larger and the spread of a loop's time over
 where it lands went from 48 ms to 3 ms.
 
@@ -11607,7 +11610,7 @@ writes the ring to a `.mxcpu` file (the `mxcpu` rows of `maxon-bin/backend/abi.t
 
 - **What a program pays.** Each thread looks for a profile once as it is born and once as it ends (`joinProfiles`, `leaveProfiles`), and a
   switch of green threads looks at nothing, where Go's `execute` compares `m.profilehz` with `prof.hz`. Every program links the profile, since
-  `MAXON_CPU_PROFILE` may ask any for one. That is 10 to 12 KB of code with the scheduler and 17 to 22 KB without, by the target, in files that are cold
+  `MAXON_CPU_PROFILE` may ask any for one. That is 10 to 13 KB of code with the scheduler and 15 to 21 KB without, by the target, in files that are cold
   (`isColdRuntimeFile`), and a look for the variable in the environment at the start.
 - **The start that `MAXON_CPU_PROFILE` asks for** (`cpuProfileAtStart`) is the runtime's last act before the program's code, on the thread that runs
   main: the end of `aloneAtStart` without the scheduler, and with it the beginning of `mainBody`, main's green thread. Nothing of the program's runs

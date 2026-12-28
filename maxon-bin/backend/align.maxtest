@@ -77,7 +77,7 @@ function placedLoop(consumes fn MirFunction) returns LoopPlace
 	allocateColoured(x, spilled: false)
 	var u = CodeUnit.new()
 	var lay = BlockLayout.new(ast.TargetSystem.linux)
-	encodeX64Function(u, fn: x, instance: false, start: functionAlignment, lay: lay)
+	encodeX64Function(u, fn: x, instance: false, placement: CodePlacement.outsideRuntime(), lay: lay)
 	let ends = lay.order.count()
 	var found = false
 	var head = 0 as Count
@@ -116,6 +116,27 @@ test 'the encoder pads the head of a loop that straddles a window and not one th
 	end 'fillers'
 	if padded == 0 or left == 0 then panic("{padded} heads straddled a window and {left} did not: both were expected")
 end 'the encoder pads the head of a loop that straddles a window and not one that does not'
+
+// unplacedSpin encodes mirSpin(fillers) as a function that is not placed by its lines, and is the unit that holds it.
+function unplacedSpin(fillers Count) returns CodeUnit
+	var fn = mirSpin(fillers)
+	allocateColoured(fn, spilled: false)
+	var u = CodeUnit.new()
+	var lay = BlockLayout.new(ast.TargetSystem.linux)
+	encodeX64Function(u, fn: fn, instance: false, placement: CodePlacement.make(functionAlignment, byLines: false), lay: lay)
+	return u
+end 'unplacedSpin'
+
+test 'the encoder pads no loop of a function that is not placed by its lines, and asks no line for it'
+	let bytes = unplacedSpin(0).asm.code.count()
+	for fillers in 0 upto 64 'fillers'
+		let u = unplacedSpin(fillers)
+		let got = u.asm.code.count()
+		if got != bytes + fillers then panic("with {fillers} fillers the function is {got} bytes, not {bytes} and the fillers")
+		let boundary = (try u.sections.get(0) otherwise panic("a unit of no section")).alignment
+		if boundary != functionAlignment then panic("a function that is not placed by its lines asks for a boundary of {boundary} bytes")
+	end 'fillers'
+end 'the encoder pads no loop of a function that is not placed by its lines, and asks no line for it'
 
 // tableOffset is how far into the second function of a unit the table of a jump ends up, where the first function is first bytes
 // long and the second has written before bytes ahead of the table.
