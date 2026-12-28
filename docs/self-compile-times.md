@@ -2064,6 +2064,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-28 02:21:06 | dab0911a | What a compile makes takes the modules in one order, by layer and path, never by their number | 525638 | 9348 | 9244 | 9183 | 26019840 | 1983.4 | 2093.3 | eric-pc x64-windows | Instructions +2.86% since 693b1a0b | 5199 | 121467 | 4.2 | 4.3 | 1.1 | 29793 | — | 259505862404 (index 96.890766, d390affe) |
 | 2026-12-28 02:27:00 | 89e3e03d | MAXON_CPU_PROFILE=<rate>:<path> has a program of an ordinary build take a CPU profile of itself from its start | 525594 | 9585 | 9166 | 9032 | 26028928 | 2009.8 | 2106.9 | eric-pc x64-windows | Instructions +3.06% since 693b1a0b | 5186 | 121567 | 3.3 | 1.5 | 0.9 | 29564 | — | 259247462138 (index 97.078119, d390affe) |
 | 2026-12-28 02:29:09 | 35e43ecf | A probe of a prerequisite that is slow is not a missing one | 525594 | 9476 | 9279 | 9052 | 26029120 | 1987.1 | 2093.0 | eric-pc x64-windows | Instructions +3.01% since 693b1a0b | 5252 | 121567 | 4.5 | 1.0 | 0.3 | 29976 | — | 259785709477 (index 97.029594, d390affe) |
+| 2026-12-28 02:36:14 | f52ba6d2 | A thread stops for everything it comes to at the address it stands on | 525837 | 9419 | 9302 | 9076 | 26045312 | 1988.1 | 2094.9 | eric-pc x64-windows | Instructions +3.00% since 693b1a0b | 5239 | 121567 | 2.2 | 0.5 | 1.7 | 29864 | — | 259523539327 (index 97.017861, d390affe) |
 
 ## Accepted rises
 
@@ -3290,6 +3291,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-28 02:21:06 | dab0911a | eric-pc x64-windows | 6 | 50687119 | 11281.1 | 16343 | 1170.1 | 1.998 | 2.47 | 1.91 | — | 31649691 | 2.000 |
 | 2026-12-28 02:27:00 | 89e3e03d | eric-pc x64-windows | 6 | 50716813 | 11284.1 | 15343 | 1166.6 | 1.998 | 2.12 | 1.83 | — | 31649691 | 2.000 |
 | 2026-12-28 02:29:09 | 35e43ecf | eric-pc x64-windows | 6 | 50716817 | 11284.1 | 15500 | 1170.9 | 1.998 | 2.04 | 1.78 | — | 31649695 | 2.000 |
+| 2026-12-28 02:36:14 | f52ba6d2 | eric-pc x64-windows | 6 | 50812590 | 11289.7 | 15593 | 1170.3 | 1.998 | 2.24 | 1.84 | — | 31649695 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
