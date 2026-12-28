@@ -50,24 +50,26 @@ typealias SignalActions = Array with SignalAction
 // modelledActionFlags are the flags of an action whose meaning the model's delivery has.
 let modelledActionFlags = linuxSaSiginfo or linuxSaOnstack or linuxSaRestart or linuxSaResethand or linuxSaNodefer or linuxSaRestorer
 
-// AltStack is a thread's alternate signal stack as the kernel keeps it: its lowest address and its size, 0 where the thread has
-// none (SS_DISABLE).
+// AltStack is a thread's alternate signal stack as the kernel keeps it: its lowest address, its size, 0 where the thread has
+// none, and the ss_flags it was set with (SS_DISABLE where it has none), which a signal's frame holds.
 type AltStack
 	var base as Count
 	var size as Count
+	var flags as Count
 
-	static function make(base Count, size Count) returns AltStack
-		return AltStack{base: base, size: size}
+	static function make(base Count, size Count, flags Count = 0) returns AltStack
+		return AltStack{base: base, size: size, flags: flags}
 	end 'make'
 
 	static function none() returns AltStack
-		return AltStack.make(0, size: 0)
+		return AltStack.make(0, size: 0, flags: linuxStackDisabled)
 	end 'none'
 
 	// ofWords is the stack a stack_t gives, none for one whose flags say SS_DISABLE.
 	static function ofWords(words Words) returns AltStack
-		if table.itemAt(words, at: linuxStackFlagsOffset / bytesPerWord) == linuxStackDisabled then return AltStack.none()
-		return AltStack.make(table.itemAt(words, at: linuxStackSpOffset / bytesPerWord), size: table.itemAt(words, at: linuxStackSizeOffset / bytesPerWord))
+		let mode = stackFlagsOf(words)
+		if mode == linuxStackDisabled then return AltStack.none()
+		return AltStack.make(table.itemAt(words, at: linuxStackSpOffset / bytesPerWord), size: table.itemAt(words, at: linuxStackSizeOffset / bytesPerWord), flags: mode)
 	end 'ofWords'
 
 	// holds is Linux's on_sig_stack of x86, whose stacks grow down: whether sp is above the stack's base and at most its top.
@@ -86,15 +88,27 @@ type AltStack
 		return ir.wrapAdd(base, b: size)
 	end 'top'
 
-	// words is the stack_t the kernel gives of the stack for code whose stack pointer is sp.
-	function words(sp Count) returns Words
+	// words is the stack_t of the stack with these ss_flags: flagsAt of the caller's stack pointer for what sigaltstack tells, and
+	// the flags it keeps for what a signal's frame holds (__save_altstack).
+	function words(shown Count) returns Words
 		var words = Words.filled(stackWords, value: 0)
 		table.setItemAt(words, at: linuxStackSpOffset / bytesPerWord, value: base)
-		table.setItemAt(words, at: linuxStackFlagsOffset / bytesPerWord, value: self.flagsAt(sp))
+		table.setItemAt(words, at: linuxStackFlagsOffset / bytesPerWord, value: shown)
 		table.setItemAt(words, at: linuxStackSizeOffset / bytesPerWord, value: size)
 		return words
 	end 'words'
 end 'AltStack'
+
+// stackFlagsOf is the ss_flags of a stack_t, a C int: the bytes after it in its word are padding.
+function stackFlagsOf(words Words) returns Count
+	return table.itemAt(words, at: linuxStackFlagsOffset / bytesPerWord) and cIntMask
+end 'stackFlagsOf'
+
+// stackDisarms is whether a stack_t asks for a stack that the kernel disables while a handler runs on it (SS_AUTODISARM),
+// which the model does not keep.
+function stackDisarms(words Words) returns bool
+	return (stackFlagsOf(words) and linuxSsAutodisarm) != 0
+end 'stackDisarms'
 
 // SignalCause is what a signal's siginfo says of where it came from: kill or tgkill of the process (si_pid the model's process),
 // by its si_code; the kernel of its own accord (SI_KERNEL, no si_pid); a timer of timer_create, by its id and the expiries that
@@ -222,65 +236,81 @@ extension Kernel
 	function setAction(mutates self, signal Count, consumes action SignalAction)
 		table.setItemAt(actions, at: signal, value: action)
 	end 'setAction'
+end 'Kernel'
 
-	// signalCall answers the calls of the signals: the process's actions, and the calling thread's mask and alternate stack.
-	function signalCall(mutates self, mutates memory Memory, mutates thread ModelThread, number Count, args Words) returns Option with SyscallOutcome
-		if number == linuxSysSigaltstack then return Option.some(sigaltstackCall(memory, thread: thread, args: args))
-		if number == linuxSysRtSigaction then return Option.some(self.sigactionCall(memory, args: args))
-		if number == linuxSysRtSigprocmask then return Option.some(sigprocmaskCall(memory, thread: thread, args: args))
-		return Option.none
-	end 'signalCall'
-
-	// sigactionCall is rt_sigaction(signal, new, old, size).
-	function sigactionCall(mutates self, mutates memory Memory, args Words) returns SyscallOutcome
+extension Machine
+	// rtSigactionCall is rt_sigaction(signal, new, old, size). The new action is read before the old one is written
+	// (sys_rt_sigaction), so both may lie in one struct.
+	function rtSigactionCall(mutates self, args Words) returns SyscallOutcome
 		let signal = argumentAt(args, at: 0)
 		let given = argumentAt(args, at: 1)
 		let old = argumentAt(args, at: 2)
 		if argumentAt(args, at: 3) != linuxSignalMaskBytes then return failure(linuxEinval)
+		var asked = Words.create(0)
+		if given != 0 then asked = try memory.loadWords(given, count: signalWords) otherwise return failure(linuxEfault)
 		let found = target.signalNumbered(signal, linuxSystem: true)
 		if not found.isSome() then return failure(linuxEinval)
 		if given != 0 and not found.unwrap().catchable() then return failure(linuxEinval)
 		if signal >= signalSlots then return failure(linuxEinval)
-		if old != 0 then try memory.storeWords(old, words: table.itemAt(actions, at: signal).words()) otherwise return failure(linuxEfault)
+		let was = table.itemAt(kernel.actions, at: signal).words()
 		if given != 0 'set'
-			let words = try memory.loadWords(given, count: signalWords) otherwise return failure(linuxEfault)
-			var action = SignalAction.ofWords(words)
+			var action = SignalAction.ofWords(asked)
+			action.flags = action.flags and linuxUapiSaFlags
 			action.mask = blockable(action.mask)
-			self.setAction(signal, action: action)
+			kernel.setAction(signal, action: action)
 			memory.races.sets(Point.of(PointKind.action, id: signal))
 		end 'set'
+		if old != 0 then try memory.storeWords(old, words: was) otherwise return failure(linuxEfault)
 		return SyscallOutcome.returned(0)
-	end 'sigactionCall'
-end 'Kernel'
+	end 'rtSigactionCall'
 
-// sigaltstackCall is sigaltstack(new, old) of the calling thread, as a thread starts with none: the old stack's flags are those
-// the kernel gives for the thread's stack pointer, and a thread on its stack may not change it.
-function sigaltstackCall(mutates memory Memory, mutates thread ModelThread, args Words) returns SyscallOutcome
-	let given = argumentAt(args, at: 0)
-	let old = argumentAt(args, at: 1)
-	let sp = thread.regs.sp()
-	if old != 0 then try memory.storeWords(old, words: thread.altstack.words(sp)) otherwise return failure(linuxEfault)
-	if given != 0 'set'
-		if thread.altstack.holds(sp) then return failure(linuxEperm)
-		let words = try memory.loadWords(given, count: stackWords) otherwise return failure(linuxEfault)
-		thread.altstack = AltStack.ofWords(words)
-	end 'set'
-	return SyscallOutcome.returned(0)
-end 'sigaltstackCall'
+	// changeStack is do_sigaltstack of a stack_t for the running thread, whose stack pointer is sp: the thread has the stack it
+	// names, or keeps its own and the errno of the refusal is given. rt_sigreturn asks it of the stack_t in its frame and goes on
+	// whatever it says.
+	function changeStack(mutates self, words Words, sp Count) returns Option with Count
+		if thread.altstack.holds(sp) then return Option.some(linuxEperm)
+		let mode = stackFlagsOf(words)
+		if mode != 0 and mode != linuxSsOnstack and mode != linuxStackDisabled then return Option.some(linuxEinval)
+		let stack = AltStack.ofWords(words)
+		if mode != linuxStackDisabled and stack.size < linuxMinSigStackSize then return Option.some(linuxEnomem)
+		thread.altstack = stack
+		return Option.none
+	end 'changeStack'
 
-// sigprocmaskCall is rt_sigprocmask(how, new, old, size) of the calling thread.
-function sigprocmaskCall(mutates memory Memory, mutates thread ModelThread, args Words) returns SyscallOutcome
-	let how = argumentAt(args, at: 0)
-	let given = argumentAt(args, at: 1)
-	let old = argumentAt(args, at: 2)
-	if argumentAt(args, at: 3) != linuxSignalMaskBytes then return failure(linuxEinval)
-	if given != 0 and how != linuxSigBlock and how != linuxSigUnblock and how != linuxSigSetMask then return failure(linuxEinval)
-	if old != 0 then try memory.storeWord(old, value: thread.sigmask, width: ir.RawWidth.width64) otherwise return failure(linuxEfault)
-	if given != 0 'set'
-		let mask = try memory.loadWord(given, width: ir.RawWidth.width64) otherwise return failure(linuxEfault)
-		if how == linuxSigBlock then thread.sigmask = blockable(thread.sigmask or mask)
-		if how == linuxSigUnblock then thread.sigmask = thread.sigmask and not mask
-		if how == linuxSigSetMask then thread.sigmask = blockable(mask)
-	end 'set'
-	return SyscallOutcome.returned(0)
-end 'sigprocmaskCall'
+	// sigaltstackCall is sigaltstack(new, old) of the calling thread, as a thread starts with none: the old stack's flags are those
+	// the kernel gives for the thread's stack pointer, and a thread on its stack may not change it. The new stack is read first,
+	// and the old one is written only for a call that succeeds (sys_sigaltstack), so both may lie in one stack_t.
+	function sigaltstackCall(mutates self, args Words) returns SyscallOutcome
+		let given = argumentAt(args, at: 0)
+		let old = argumentAt(args, at: 1)
+		let sp = thread.regs.sp()
+		var asked = Words.create(0)
+		if given != 0 then asked = try memory.loadWords(given, count: stackWords) otherwise return failure(linuxEfault)
+		let was = thread.altstack.words(thread.altstack.flagsAt(sp))
+		if given != 0 'set'
+			if stackDisarms(asked) then return gapOf(GapKind.unmodelled, what: "sigaltstack with SS_AUTODISARM")
+			let refused = self.changeStack(asked, sp: sp)
+			if refused.isSome() then return failure(refused.unwrap())
+		end 'set'
+		if old != 0 then try memory.storeWords(old, words: was) otherwise return failure(linuxEfault)
+		return SyscallOutcome.returned(0)
+	end 'sigaltstackCall'
+
+	// rtSigprocmaskCall is rt_sigprocmask(how, new, old, size) of the calling thread.
+	function rtSigprocmaskCall(mutates self, args Words) returns SyscallOutcome
+		let how = argumentAt(args, at: 0)
+		let given = argumentAt(args, at: 1)
+		let old = argumentAt(args, at: 2)
+		if argumentAt(args, at: 3) != linuxSignalMaskBytes then return failure(linuxEinval)
+		let was = thread.sigmask
+		if given != 0 'set'
+			let mask = try memory.loadWord(given, width: ir.RawWidth.width64) otherwise return failure(linuxEfault)
+			if how != linuxSigBlock and how != linuxSigUnblock and how != linuxSigSetMask then return failure(linuxEinval)
+			if how == linuxSigBlock then thread.sigmask = blockable(thread.sigmask or mask)
+			if how == linuxSigUnblock then thread.sigmask = thread.sigmask and not mask
+			if how == linuxSigSetMask then thread.sigmask = blockable(mask)
+		end 'set'
+		if old != 0 then try memory.storeWord(old, value: was, width: ir.RawWidth.width64) otherwise return failure(linuxEfault)
+		return SyscallOutcome.returned(0)
+	end 'rtSigprocmaskCall'
+end 'Machine'

@@ -27,7 +27,7 @@ test 'round robin gives the processor to the next thread that can run, after the
 	Expect.equal(s.pick([0, 1, 2] as ThreadIndexes, running: 1), expected: 2)
 	Expect.equal(s.pick([0, 2] as ThreadIndexes, running: 2), expected: 0)
 	Expect.equal(s.pick([1, 3] as ThreadIndexes, running: 0), expected: 1)
-	Expect.isFalse(s.spurious(SpuriousKind.futexWait))
+	Expect.isFalse(s.spurious(SystemCall.futex))
 	Expect.equal(s.clockJump(), expected: 0)
 	Expect.equal(s.signalDelay(), expected: 0)
 	Expect.equal(s.processors(), expected: 1)
@@ -117,7 +117,9 @@ test 'a futex wake wakes the waiters of the word in the order they began to wait
 end 'a futex wake wakes the waiters of the word in the order they began to wait'
 
 test 'exit ends the calling thread alone while another lives, and the process with the code of the last'
-	match exitOf(runner(1), slots: slotsOf([waiting(2, deadline: Deadline.none)] as ThreadSlots), current: mainThread, args: [0x105] as Words) 'other'
+	var m = kernelRig(ByteArray.create(0), seed: 0)
+	m.threads = slotsOf([waiting(2, deadline: Deadline.none)] as ThreadSlots)
+	match m.exitCall([0x105] as Words) 'other'
 		threadEnded then Expect.isTrue(true)
 		returned or
 		blocked or
@@ -128,7 +130,8 @@ test 'exit ends the calling thread alone while another lives, and the process wi
 	end 'other'
 	var ended = runner(2)
 	ended.state = ThreadState.exited
-	match exitOf(runner(1), slots: slotsOf([ended] as ThreadSlots), current: mainThread, args: [0x105] as Words) 'last'
+	m.threads = slotsOf([ended] as ThreadSlots)
+	match m.exitCall([0x105] as Words) 'last'
 		exited(code) then Expect.equal(code, expected: 5)
 		returned or
 		blocked or

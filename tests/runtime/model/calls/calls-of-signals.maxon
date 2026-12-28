@@ -1,0 +1,442 @@
+// The calls of signals that the machine model answers, each made by its number: rt_sigaction, rt_sigprocmask, sigaltstack,
+// kill, tgkill and rt_sigreturn. rt_sigreturn is the restorer's of the runtime, and is seen by what a thread has once its
+// handler returns. The real system and the model must give these lines alike.
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+//> rt_sigaction: an action is set, and what is read back is what was set: 0, 0, true
+//> rt_sigaction: an action's mask is kept without SIGKILL and SIGSTOP: true
+//> rt_sigaction: a size of the mask other than 8: EINVAL
+//> rt_sigaction: a signal 0, and one past the last: EINVAL, EINVAL
+//> rt_sigaction: an action for SIGKILL: EINVAL, and SIGKILL's is read: 0
+//> rt_sigaction: an action for a real-time signal: 0
+//> rt_sigaction: a flag bit that the kernel does not know is not kept: true
+//> rt_sigaction: one struct for the new action and the old one: 0, the new one is set and the old one is told: true
+//> rt_sigaction: a new action, and an old one, at an address that is not mapped: EFAULT, EFAULT
+//> rt_sigaction: a handler runs with its signal and its action's mask blocked: true
+//> rt_sigaction: a handler with SA_NODEFER leaves its own signal unblocked: true
+//> rt_sigaction: a handler with SA_RESETHAND runs once and leaves the default action: 1, true
+//> rt_sigreturn: a thread goes on from its handler with the answer of the call that the signal came in: 0
+//> rt_sigreturn: the mask is then what it was before the handler: true
+//> rt_sigreturn: a mask that the handler leaves in its context is the thread's after it returns: true
+//> rt_sigprocmask: signals that are blocked are told as blocked: 0, true
+//> rt_sigprocmask: SIGKILL and SIGSTOP are never blocked: true
+//> rt_sigprocmask: unblocking one signal leaves the others blocked: true
+//> rt_sigprocmask: the mask set whole is what is told: true
+//> rt_sigprocmask: one set for the new mask and the old one: 0, the new one is set and the old one is told: true
+//> rt_sigprocmask: an unknown way with a set: EINVAL, and with none: 0
+//> rt_sigprocmask: a size other than 8: EINVAL
+//> rt_sigprocmask: a set, and room for the old one, at an address that is not mapped: EFAULT, EFAULT
+//> rt_sigprocmask: a signal sent twice while blocked waits, and runs its handler once when unblocked: 0 then 1
+//> sigaltstack: a thread of the runtime has a stack that it does not run on: 0, true
+//> sigaltstack: disabled, it is told as disabled: 0, true
+//> sigaltstack: a stack too small: ENOMEM
+//> sigaltstack: flags that the kernel does not know: EINVAL
+//> sigaltstack: set again, it is told as it was: 0, true
+//> sigaltstack: a call that is refused leaves the room for the old stack as it was: true
+//> sigaltstack: one stack_t for the new stack and the old one: 0, the new one is set and the old one is told: true
+//> sigaltstack: the bytes after the flags are no flags: 0, true
+//> sigaltstack: SS_ONSTACK as the flags of a new stack: 0
+//> sigaltstack: a handler with SA_ONSTACK is told that it runs on the stack: true
+//> sigaltstack: a change of the stack that the thread runs on: EPERM
+//> sigaltstack: a signal's context holds the stack's flags as they were set, with 0 and with SS_ONSTACK: 0, 1
+//> sigaltstack: a stack, and room for the old one, at an address that is not mapped: EFAULT, EFAULT
+//> rt_sigreturn: an alternate stack that the handler leaves in its context is the thread's after it returns: true
+//> rt_sigreturn: a stack too small that the handler leaves in its context is not taken: true
+//> tgkill: signal 0 to a thread of the process: 0
+//> tgkill: a signal that there is none of: EINVAL
+//> tgkill: a thread, and a process, that there is none of: ESRCH, ESRCH
+//> tgkill: a thread id of 0: EINVAL
+//> tgkill: a process id of 0, and a thread id below 0: EINVAL, EINVAL
+//> tgkill: a thread id is a C int, whatever the rest of its word holds: 0
+//> tgkill: a signal to another thread runs its handler on that thread: 1, true
+//> tgkill: the handler is told that a tgkill of the process sent it: true
+//> kill: signal 0 to the process: 0
+//> kill: a signal that there is none of: EINVAL
+//> kill: a signal to the process runs its handler once, and the handler is told that a kill of the process sent it: 1, true
+// with: runtime/modelcalls
+// with: runtime/looks
+// with: runtime/machinemodel
+// with: runtime/rounds
+// with: runtime/signals
+// with: runtime/threads
+
+// An address that no program has mapped.
+let unmappedAddress = 16 as Count
+
+// A thread, and a process, id past the most that Linux gives.
+let noId = 999999999 as Count
+
+let noSignal = 0 as Count
+
+let pastLastSignal = 65 as Count
+
+let realTimeSignal = 40 as Count
+
+let unknownWay = 7 as Count
+
+let shortMaskSize = 4 as Count
+
+let everySignal = 18446744073709551615 as Count
+
+// ss_flags lies between ss_sp and ss_size, and these are bits that the kernel knows none of.
+let stackFlagsAt = 8 as Count
+
+let unknownStackFlags = 4 as Count
+
+// Where a ucontext_t holds uc_stack, the alternate stack that the handler's return restores.
+let ucontextStackOffset = 16 as Count
+
+// A flag of an action that the kernel knows none of (SA_UNSUPPORTED).
+let unknownActionFlag = 0x400 as Count
+
+// A bit past the 32 of a C int.
+let pastCInt = 4294967296 as Count
+
+let everyIntBit = 18446744073709551615 as Count
+
+let tooSmallStackBytes = 1024 as Count
+
+// The si_code of a signal that tgkill sent, SI_TKILL, -6 in 32 bits.
+let sentByTgkill = 4294967290 as Count
+
+let sentByKill = 0 as Count
+
+#if arch(arm64)
+	// Where a ucontext_t holds uc_sigmask, the mask that the handler's return restores.
+	let ucontextMaskOffset = 40 as Count
+#else
+	let ucontextMaskOffset = 296 as Count
+#endif
+
+// What the handler leaves beside the words of every counted signal, and what it is to add to the mask that its return
+// restores.
+let takenMaskOffset = 32 as Count
+
+let takenStackFlagsOffset = 40 as Count
+
+let takenStackChangeOffset = 48 as Count
+
+let takenThreadOffset = 56 as Count
+
+let takenBlockOffset = 64 as Count
+
+// The size the handler is to leave in its context as the alternate stack's, 0 for none.
+let takenStackSizeAskedOffset = 72 as Count
+
+// The ss_flags that the handler finds in its context's alternate stack.
+let takenContextFlagsOffset = 80 as Count
+
+let recordBytes = 88 as Count
+
+function main() returns ExitCode
+	_ = schedPin()
+	let record = countedRecord()
+	takesSignals(__Raw.threadContext(), record: record, code: __Raw.codeAddress("testTaken"))
+	actions(record)
+	returns(record)
+	masks(record)
+	alternateStacks(record)
+	sendings(record)
+	free(record)
+	return 0
+end 'main'
+
+// countedRecord is a new record that counts SIGUSR2.
+function countedRecord() returns Count
+	let record = alloc(recordBytes)
+	__Raw.storeWord(record, offset: takenCountOffset, value: 0)
+	__Raw.storeWord(record, offset: takenOwnSignalOffset, value: linuxSigusr2)
+	__Raw.storeWord(record, offset: takenBlockOffset, value: 0)
+	__Raw.storeWord(record, offset: takenStackSizeAskedOffset, value: 0)
+	return record
+end 'countedRecord'
+
+function testTaken(signalContext Count)
+	let record = testThreadArgument(__Raw.threadContext())
+	if not ownSignal(signalContext, record: record) then return
+	__Raw.storeWord(record, offset: takenMaskOffset, value: maskNow())
+	__Raw.storeWord(record, offset: takenThreadOffset, value: __Raw.syscall0(linuxSysGettid))
+	let stack = __Raw.frameBuffer(linuxStackRecordBytes)
+	if failed(alternateStack(0, old: stack)) then panic("the alternate stack was not read in the handler")
+	__Raw.storeWord(record, offset: takenStackFlagsOffset, value: __Raw.loadWord32(stack, offset: stackFlagsAt))
+	__Raw.storeWord32(stack, offset: stackFlagsAt, value: ssDisable)
+	__Raw.storeWord(record, offset: takenStackChangeOffset, value: alternateStack(stack, old: 0))
+	let blocked = __Raw.loadWord(signalContext, offset: ucontextMaskOffset)
+	__Raw.storeWord(signalContext, offset: ucontextMaskOffset, value: blocked or __Raw.loadWord(record, offset: takenBlockOffset))
+	__Raw.storeWord(record, offset: takenContextFlagsOffset, value: __Raw.loadWord32(signalContext, offset: ucontextStackOffset + stackFlagsAt))
+	let asked = __Raw.loadWord(record, offset: takenStackSizeAskedOffset)
+	if asked != 0 then __Raw.storeWord(signalContext, offset: ucontextStackOffset + linuxStackSizeOffset, value: asked)
+	countTaken(record)
+end 'testTaken'
+
+function alternateStack(given Count, old Count) returns Count
+	return __Raw.syscall2(linuxSysSigaltstack, arg1: given, arg2: old)
+end 'alternateStack'
+
+function action(signal Count, given Count, old Count, size Count) returns Count
+	return __Raw.syscall4(linuxSysRtSigaction, arg1: signal, arg2: given, arg3: old, arg4: size)
+end 'action'
+
+function procmask(way Count, given Count, old Count, size Count) returns Count
+	return __Raw.syscall4(linuxSysRtSigprocmask, arg1: way, arg2: given, arg3: old, arg4: size)
+end 'procmask'
+
+function maskNow() returns Count
+	let mask = __Raw.frameBuffer(linuxSignalMaskBytes)
+	if failed(procmask(linuxSigBlock, given: 0, old: mask, size: linuxSignalMaskBytes)) then panic("the mask was not read")
+	return __Raw.loadWord(mask, offset: 0)
+end 'maskNow'
+
+function changeMask(way Count, mask Count) returns Count
+	let given = __Raw.frameBuffer(linuxSignalMaskBytes)
+	__Raw.storeWord(given, offset: 0, value: mask)
+	return procmask(way, given: given, old: 0, size: linuxSignalMaskBytes)
+end 'changeMask'
+
+function blocks(mask Count, signal Count) returns bool
+	return (mask and signalSetBit(signal)) != 0
+end 'blocks'
+
+function uncatchableBits() returns Count
+	return signalSetBit(linuxSigkill) or signalSetBit(linuxSigstop)
+end 'uncatchableBits'
+
+function storeAction(record Count, handler Count, flags Count, mask Count)
+	__Raw.storeWord(record, offset: linuxSigactionHandlerOffset, value: handler)
+	__Raw.storeWord(record, offset: linuxSigactionFlagsOffset, value: flags)
+	__Raw.storeWord(record, offset: linuxSigactionRestorerOffset, value: __Raw.signalReturnAddress())
+	__Raw.storeWord(record, offset: linuxSigactionMaskOffset, value: mask)
+end 'storeAction'
+
+// sendOwn sends the running thread a signal, whose handler has run once this returns where the thread does not block it.
+function sendOwn(signal Count) returns Count
+	return __Raw.syscall3(linuxSysTgkill, arg1: __Raw.syscall0(linuxSysGetpid), arg2: __Raw.syscall0(linuxSysGettid), arg3: signal)
+end 'sendOwn'
+
+function actions(record Count)
+	let given = __Raw.frameBuffer(linuxSigactionBytes)
+	let found = __Raw.frameBuffer(linuxSigactionBytes)
+	let handler = __Raw.preemptHandlerAddress()
+	storeAction(given, handler: handler, flags: preemptActionFlags, mask: signalSetBit(linuxSighup) or uncatchableBits())
+	let done = action(linuxSigusr2, given: given, old: 0, size: linuxSignalMaskBytes)
+	let read = action(linuxSigusr2, given: 0, old: found, size: linuxSignalMaskBytes)
+	let same = __Raw.loadWord(found, offset: linuxSigactionHandlerOffset) == handler and __Raw.loadWord(found, offset: linuxSigactionFlagsOffset) == preemptActionFlags
+	print("rt_sigaction: an action is set, and what is read back is what was set: {answerName(done)}, {answerName(read)}, {same}\n")
+	print("rt_sigaction: an action's mask is kept without SIGKILL and SIGSTOP: {__Raw.loadWord(found, offset: linuxSigactionMaskOffset) == signalSetBit(linuxSighup)}\n")
+	print("rt_sigaction: a size of the mask other than 8: {answerName(action(linuxSigusr2, given: given, old: 0, size: shortMaskSize))}\n")
+	print("rt_sigaction: a signal 0, and one past the last: {answerName(action(noSignal, given: given, old: 0, size: linuxSignalMaskBytes))}, {answerName(action(pastLastSignal, given: given, old: 0, size: linuxSignalMaskBytes))}\n")
+	print("rt_sigaction: an action for SIGKILL: {answerName(action(linuxSigkill, given: given, old: 0, size: linuxSignalMaskBytes))}, and SIGKILL's is read: {answerName(action(linuxSigkill, given: 0, old: found, size: linuxSignalMaskBytes))}\n")
+	print("rt_sigaction: an action for a real-time signal: {answerName(action(realTimeSignal, given: given, old: 0, size: linuxSignalMaskBytes))}\n")
+	storeAction(given, handler: handler, flags: preemptActionFlags or unknownActionFlag, mask: signalSetBit(linuxSighup))
+	_ = action(linuxSigusr2, given: given, old: 0, size: linuxSignalMaskBytes)
+	_ = action(linuxSigusr2, given: 0, old: found, size: linuxSignalMaskBytes)
+	print("rt_sigaction: a flag bit that the kernel does not know is not kept: {__Raw.loadWord(found, offset: linuxSigactionFlagsOffset) == preemptActionFlags}\n")
+	storeAction(given, handler: handler, flags: preemptActionFlags, mask: signalSetBit(linuxSigwinch))
+	let swapped = action(linuxSigusr2, given: given, old: given, size: linuxSignalMaskBytes)
+	let told = __Raw.loadWord(given, offset: linuxSigactionMaskOffset) == signalSetBit(linuxSighup)
+	_ = action(linuxSigusr2, given: 0, old: found, size: linuxSignalMaskBytes)
+	print("rt_sigaction: one struct for the new action and the old one: {answerName(swapped)}, the new one is set and the old one is told: {__Raw.loadWord(found, offset: linuxSigactionMaskOffset) == signalSetBit(linuxSigwinch) and told}\n")
+	storeAction(given, handler: handler, flags: preemptActionFlags, mask: signalSetBit(linuxSighup) or uncatchableBits())
+	_ = action(linuxSigusr2, given: given, old: 0, size: linuxSignalMaskBytes)
+	print("rt_sigaction: a new action, and an old one, at an address that is not mapped: {answerName(action(linuxSigusr2, given: unmappedAddress, old: 0, size: linuxSignalMaskBytes))}, {answerName(action(linuxSigusr2, given: 0, old: unmappedAddress, size: linuxSignalMaskBytes))}\n")
+	_ = sendOwn(linuxSigusr2)
+	let inside = __Raw.loadWord(record, offset: takenMaskOffset)
+	print("rt_sigaction: a handler runs with its signal and its action's mask blocked: {blocks(inside, signal: linuxSigusr2) and blocks(inside, signal: linuxSighup)}\n")
+	storeAction(given, handler: handler, flags: preemptActionFlags or saNodefer, mask: 0)
+	_ = action(linuxSigusr2, given: given, old: 0, size: linuxSignalMaskBytes)
+	_ = sendOwn(linuxSigusr2)
+	print("rt_sigaction: a handler with SA_NODEFER leaves its own signal unblocked: {not blocks(__Raw.loadWord(record, offset: takenMaskOffset), signal: linuxSigusr2)}\n")
+	storeAction(given, handler: handler, flags: preemptActionFlags or linuxSaResethand, mask: 0)
+	_ = action(linuxSigusr2, given: given, old: 0, size: linuxSignalMaskBytes)
+	let before = taken(record)
+	_ = sendOwn(linuxSigusr2)
+	_ = action(linuxSigusr2, given: 0, old: found, size: linuxSignalMaskBytes)
+	print("rt_sigaction: a handler with SA_RESETHAND runs once and leaves the default action: {takenSince(record, before: before)}, {__Raw.loadWord(found, offset: linuxSigactionHandlerOffset) == linuxSigDefault}\n")
+end 'actions'
+
+function returns(record Count)
+	handleOnThreads(linuxSigusr2, restarts: true)
+	let before = maskNow()
+	let answer = sendOwn(linuxSigusr2)
+	print("rt_sigreturn: a thread goes on from its handler with the answer of the call that the signal came in: {answerName(answer)}\n")
+	print("rt_sigreturn: the mask is then what it was before the handler: {maskNow() == before}\n")
+	__Raw.storeWord(record, offset: takenBlockOffset, value: signalSetBit(linuxSigwinch))
+	_ = sendOwn(linuxSigusr2)
+	__Raw.storeWord(record, offset: takenBlockOffset, value: 0)
+	print("rt_sigreturn: a mask that the handler leaves in its context is the thread's after it returns: {maskNow() == (before or signalSetBit(linuxSigwinch))}\n")
+	_ = changeMask(linuxSigSetMask, mask: before)
+end 'returns'
+
+function masks(record Count)
+	let kept = maskNow()
+	let done = changeMask(linuxSigBlock, mask: signalSetBit(linuxSighup) or signalSetBit(linuxSigusr2))
+	let blocked = maskNow()
+	print("rt_sigprocmask: signals that are blocked are told as blocked: {answerName(done)}, {blocks(blocked, signal: linuxSighup) and blocks(blocked, signal: linuxSigusr2)}\n")
+	_ = changeMask(linuxSigBlock, mask: uncatchableBits())
+	print("rt_sigprocmask: SIGKILL and SIGSTOP are never blocked: {(maskNow() and uncatchableBits()) == 0}\n")
+	_ = changeMask(linuxSigUnblock, mask: signalSetBit(linuxSighup))
+	print("rt_sigprocmask: unblocking one signal leaves the others blocked: {not blocks(maskNow(), signal: linuxSighup) and blocks(maskNow(), signal: linuxSigusr2)}\n")
+	_ = changeMask(linuxSigSetMask, mask: signalSetBit(linuxSigwinch))
+	print("rt_sigprocmask: the mask set whole is what is told: {maskNow() == signalSetBit(linuxSigwinch)}\n")
+	_ = changeMask(linuxSigSetMask, mask: kept)
+	let room = __Raw.frameBuffer(linuxSignalMaskBytes)
+	__Raw.storeWord(room, offset: 0, value: signalSetBit(linuxSigwinch))
+	let swapped = procmask(linuxSigSetMask, given: room, old: room, size: linuxSignalMaskBytes)
+	let set = maskNow() == signalSetBit(linuxSigwinch) and __Raw.loadWord(room, offset: 0) == kept
+	_ = changeMask(linuxSigSetMask, mask: kept)
+	print("rt_sigprocmask: one set for the new mask and the old one: {answerName(swapped)}, the new one is set and the old one is told: {set}\n")
+	__Raw.storeWord(room, offset: 0, value: 0)
+	print("rt_sigprocmask: an unknown way with a set: {answerName(procmask(unknownWay, given: room, old: 0, size: linuxSignalMaskBytes))}, and with none: {answerName(procmask(unknownWay, given: 0, old: room, size: linuxSignalMaskBytes))}\n")
+	print("rt_sigprocmask: a size other than 8: {answerName(procmask(linuxSigBlock, given: 0, old: room, size: shortMaskSize))}\n")
+	print("rt_sigprocmask: a set, and room for the old one, at an address that is not mapped: {answerName(procmask(linuxSigBlock, given: unmappedAddress, old: 0, size: linuxSignalMaskBytes))}, {answerName(procmask(linuxSigBlock, given: 0, old: unmappedAddress, size: linuxSignalMaskBytes))}\n")
+	_ = changeMask(linuxSigBlock, mask: signalSetBit(linuxSigusr2))
+	let before = taken(record)
+	_ = sendOwn(linuxSigusr2)
+	_ = sendOwn(linuxSigusr2)
+	let waiting = takenSince(record, before: before)
+	_ = changeMask(linuxSigSetMask, mask: kept)
+	print("rt_sigprocmask: a signal sent twice while blocked waits, and runs its handler once when unblocked: {waiting} then {takenSince(record, before: before)}\n")
+end 'masks'
+
+// alternateStacks changes the thread's alternate stack with every signal blocked, since a signal that came while it is away
+// would have its handler on the green thread's stack.
+function alternateStacks(record Count)
+	let kept = maskNow()
+	_ = changeMask(linuxSigBlock, mask: everySignal)
+	let original = __Raw.frameBuffer(linuxStackRecordBytes)
+	let given = __Raw.frameBuffer(linuxStackRecordBytes)
+	let found = __Raw.frameBuffer(linuxStackRecordBytes)
+	let read = alternateStack(0, old: original)
+	let base = __Raw.loadWord(original, offset: linuxStackSpOffset)
+	let size = __Raw.loadWord(original, offset: linuxStackSizeOffset)
+	let has = __Raw.loadWord32(original, offset: stackFlagsAt) == 0 and base != 0 and size > 0
+	storeStack(given, base: base, flags: ssDisable, size: size)
+	let disabled = alternateStack(given, old: 0)
+	_ = alternateStack(0, old: found)
+	let off = __Raw.loadWord32(found, offset: stackFlagsAt) == ssDisable
+	storeStack(given, base: base, flags: 0, size: tooSmallStackBytes)
+	let small = alternateStack(given, old: 0)
+	storeStack(given, base: base, flags: unknownStackFlags, size: size)
+	let unknown = alternateStack(given, old: 0)
+	let restored = alternateStack(original, old: 0)
+	_ = alternateStack(0, old: found)
+	let back = __Raw.loadWord(found, offset: linuxStackSpOffset) == base and __Raw.loadWord(found, offset: linuxStackSizeOffset) == size and __Raw.loadWord32(found, offset: stackFlagsAt) == 0
+	storeStack(found, base: pastCInt, flags: pastCInt, size: pastCInt)
+	storeStack(given, base: base, flags: 0, size: tooSmallStackBytes)
+	_ = alternateStack(given, old: found)
+	let untouched = __Raw.loadWord(found, offset: linuxStackSpOffset) == pastCInt and __Raw.loadWord(found, offset: linuxStackSizeOffset) == pastCInt
+	storeStack(given, base: base, flags: ssDisable, size: size)
+	let swapped = alternateStack(given, old: given)
+	let told = __Raw.loadWord(given, offset: linuxStackSpOffset) == base and __Raw.loadWord(given, offset: linuxStackSizeOffset) == size
+	_ = alternateStack(0, old: found)
+	let set = __Raw.loadWord32(found, offset: stackFlagsAt) == ssDisable and told
+	_ = alternateStack(original, old: 0)
+	storeStack(given, base: base, flags: ssDisable or pastCInt, size: size)
+	let padded = alternateStack(given, old: 0)
+	_ = alternateStack(0, old: found)
+	let paddedOff = __Raw.loadWord32(found, offset: stackFlagsAt) == ssDisable
+	storeStack(given, base: base, flags: ssOnstack, size: size)
+	let onstack = alternateStack(given, old: 0)
+	_ = alternateStack(original, old: 0)
+	let away = alternateStack(unmappedAddress, old: 0)
+	let lost = alternateStack(0, old: unmappedAddress)
+	_ = changeMask(linuxSigSetMask, mask: kept)
+	print("sigaltstack: a thread of the runtime has a stack that it does not run on: {answerName(read)}, {has}\n")
+	print("sigaltstack: disabled, it is told as disabled: {answerName(disabled)}, {off}\n")
+	print("sigaltstack: a stack too small: {answerName(small)}\n")
+	print("sigaltstack: flags that the kernel does not know: {answerName(unknown)}\n")
+	print("sigaltstack: set again, it is told as it was: {answerName(restored)}, {back}\n")
+	print("sigaltstack: a call that is refused leaves the room for the old stack as it was: {untouched}\n")
+	print("sigaltstack: one stack_t for the new stack and the old one: {answerName(swapped)}, the new one is set and the old one is told: {set}\n")
+	print("sigaltstack: the bytes after the flags are no flags: {answerName(padded)}, {paddedOff}\n")
+	print("sigaltstack: SS_ONSTACK as the flags of a new stack: {answerName(onstack)}\n")
+	handleOnThreads(linuxSigusr2, restarts: true)
+	_ = sendOwn(linuxSigusr2)
+	print("sigaltstack: a handler with SA_ONSTACK is told that it runs on the stack: {__Raw.loadWord(record, offset: takenStackFlagsOffset) == ssOnstack}\n")
+	print("sigaltstack: a change of the stack that the thread runs on: {answerName(__Raw.loadWord(record, offset: takenStackChangeOffset))}\n")
+	_ = sendOwn(linuxSigusr2)
+	let keptPlain = __Raw.loadWord(record, offset: takenContextFlagsOffset)
+	storeStack(given, base: base, flags: ssOnstack, size: size)
+	_ = alternateStack(given, old: 0)
+	_ = sendOwn(linuxSigusr2)
+	let keptOnstack = __Raw.loadWord(record, offset: takenContextFlagsOffset)
+	_ = alternateStack(original, old: 0)
+	print("sigaltstack: a signal's context holds the stack's flags as they were set, with 0 and with SS_ONSTACK: {keptPlain}, {keptOnstack}\n")
+	print("sigaltstack: a stack, and room for the old one, at an address that is not mapped: {answerName(away)}, {answerName(lost)}\n")
+	let smaller = __Raw.wrappingSub(size, right: linuxPageBytes)
+	__Raw.storeWord(record, offset: takenStackSizeAskedOffset, value: smaller)
+	_ = sendOwn(linuxSigusr2)
+	_ = alternateStack(0, old: found)
+	print("rt_sigreturn: an alternate stack that the handler leaves in its context is the thread's after it returns: {__Raw.loadWord(found, offset: linuxStackSizeOffset) == smaller}\n")
+	_ = alternateStack(original, old: 0)
+	__Raw.storeWord(record, offset: takenStackSizeAskedOffset, value: tooSmallStackBytes)
+	_ = sendOwn(linuxSigusr2)
+	__Raw.storeWord(record, offset: takenStackSizeAskedOffset, value: 0)
+	_ = alternateStack(0, old: found)
+	print("rt_sigreturn: a stack too small that the handler leaves in its context is not taken: {__Raw.loadWord(found, offset: linuxStackSizeOffset) == size}\n")
+end 'alternateStacks'
+
+function storeStack(record Count, base Count, flags Count, size Count)
+	__Raw.storeWord(record, offset: linuxStackSpOffset, value: base)
+	__Raw.storeWord(record, offset: stackFlagsAt, value: flags)
+	__Raw.storeWord(record, offset: linuxStackSizeOffset, value: size)
+end 'storeStack'
+
+function tgkill(process Count, thread Count, signal Count) returns Count
+	return __Raw.syscall3(linuxSysTgkill, arg1: process, arg2: thread, arg3: signal)
+end 'tgkill'
+
+function kill(process Count, signal Count) returns Count
+	return __Raw.syscall2(linuxSysKill, arg1: process, arg2: signal)
+end 'kill'
+
+// waitsForASignal takes signals as main does, and waits on the word of its record until main has seen its handler run.
+function waitsForASignal(context Count) returns Count
+	let record = testThreadArgument(context)
+	let taking = __Raw.loadWord(record, offset: waitArgumentOffset)
+	beginWait(context)
+	takesSignals(context, record: taking, code: __Raw.codeAddress("testTaken"))
+	let word = __Raw.wrappingAdd(record, right: waitWordOffset)
+	let result = __Raw.syscall4(linuxSysFutex, arg1: word, arg2: linuxFutexWait or linuxFutexPrivateFlag, arg3: 0, arg4: 0)
+	__Raw.storeWord(context, offset: contextTestArgumentOffset, value: record)
+	endWait(context, result: result)
+	return 0
+end 'waitsForASignal'
+
+function sendings(record Count)
+	let pid = __Raw.syscall0(linuxSysGetpid)
+	let own = __Raw.syscall0(linuxSysGettid)
+	print("tgkill: signal 0 to a thread of the process: {answerName(tgkill(pid, thread: own, signal: noSignal))}\n")
+	print("tgkill: a signal that there is none of: {answerName(tgkill(pid, thread: own, signal: pastLastSignal))}\n")
+	print("tgkill: a thread, and a process, that there is none of: {answerName(tgkill(pid, thread: noId, signal: noSignal))}, {answerName(tgkill(noId, thread: own, signal: noSignal))}\n")
+	print("tgkill: a thread id of 0: {answerName(tgkill(pid, thread: 0, signal: noSignal))}\n")
+	print("tgkill: a process id of 0, and a thread id below 0: {answerName(tgkill(0, thread: own, signal: noSignal))}, {answerName(tgkill(pid, thread: everyIntBit, signal: noSignal))}\n")
+	print("tgkill: a thread id is a C int, whatever the rest of its word holds: {answerName(tgkill(pid, thread: own or pastCInt, signal: noSignal))}\n")
+	let others = countedRecord()
+	let waiter = alloc(waitRecordBytes)
+	__Raw.storeWord(waiter, offset: waitArgumentOffset, value: others)
+	__Raw.storeWord(waiter, offset: waitWordOffset, value: 0)
+	let thread = startWait(__Raw.codeAddress("waitsForASignal"), record: waiter)
+	_ = tgkill(pid, thread: thread, signal: linuxSigusr2)
+	awaitTaken(others, before: 0)
+	awaitAsleep(thread)
+	_ = __Raw.syscall3(linuxSysFutex, arg1: __Raw.wrappingAdd(waiter, right: waitWordOffset), arg2: linuxFutexWake or linuxFutexPrivateFlag, arg3: 1)
+	_ = awaitWait(waiter)
+	print("tgkill: a signal to another thread runs its handler on that thread: {taken(others)}, {__Raw.loadWord(others, offset: takenThreadOffset) == thread}\n")
+	print("tgkill: the handler is told that a tgkill of the process sent it: {__Raw.loadWord(others, offset: takenCodeOffset) == sentByTgkill and __Raw.loadWord(others, offset: takenSenderOffset) == pid}\n")
+	free(waiter)
+	free(others)
+	print("kill: signal 0 to the process: {answerName(kill(pid, signal: noSignal))}\n")
+	print("kill: a signal that there is none of: {answerName(kill(pid, signal: pastLastSignal))}\n")
+	sendsProcess(record, pid: pid)
+end 'sendings'
+
+// sendsProcess has whichever thread the system gives a signal of the process to take it as main does.
+function sendsProcess(record Count, pid Count)
+	takesSignalsEverywhere(record, code: __Raw.codeAddress("testTaken"))
+	__Raw.storeWord(record, offset: takenOwnSignalOffset, value: linuxSigusr1)
+	handleOnThreads(linuxSigusr1, restarts: true)
+	let before = taken(record)
+	_ = kill(pid, signal: linuxSigusr1)
+	awaitTaken(record, before: before)
+	print("kill: a signal to the process runs its handler once, and the handler is told that a kill of the process sent it: {takenSince(record, before: before)}, {__Raw.loadWord(record, offset: takenCodeOffset) == sentByKill and __Raw.loadWord(record, offset: takenSenderOffset) == pid}\n")
+end 'sendsProcess'

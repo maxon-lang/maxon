@@ -1,0 +1,86 @@
+// The rules of the table of system calls on a small one, and the code generated from it.
+
+let smallAbi = "const\twordBytes\t8\tplain\truntime\t-\tthe size of a word.\nconst\tlinuxSysRead\t0\tplain\truntime model\t63\tread(fd, buffer, count).\nconst\tlinuxSysFutex\t202\tplain\truntime model\t98\tfutex(address, operation).\nconst\tlinuxSysKill\t62\tplain\truntime model\t129\tkill(pid, signal).\nconst\tlinuxSysPipe2\t293\tplain\truntime model\t59\tpipe2(fds, flags).\nconst\tlinuxSysDup3\t292\tplain\truntime model\t24\tdup3(from, to, flags).\nconst\tlinuxSysPrctl\t157\tplain\truntime model\t167\tprctl(option).\n"
+
+let readRow = "Read\tanswered\taction\t-\treads\treached\tof-descriptors\tpipe(7)\n"
+
+let futexRow = "Futex\tanswered\ttimed\t0\t-\treached\tof-a-thread\tfutex(2)\n"
+
+let killRow = "Kill\tanswered\t-\t-\t-\tsucceeds:1\tof-signals\t-\n"
+
+let gapRows = "Pipe2\tchannels\t-\t-\t-\tnever\t-\t-\nDup3\tchannels\t-\t-\t-\tnever\t-\t-\nPrctl\ttrace\t-\t-\t-\tnever\t-\t-\n"
+
+function smallTable() returns String
+	return "# a small table\n{readRow}\n{futexRow}{killRow}{gapRows}"
+end 'smallTable'
+
+// tableProblem is the refusal of a table's text, which a test expects refused.
+function tableProblem(table String) returns String
+	let taken = try generate(table, abi: smallAbi) otherwise (error) 'refused'
+		return error.text()
+	end 'refused'
+	panic("the table was accepted, where a test expects a refusal: it generated {taken.count()} files")
+end 'tableProblem'
+
+// problemWith is the refusal of the small table with one text of it replaced.
+function problemWith(old String, new String) returns String
+	return tableProblem(fixture.replacedOnce(smallTable(), old: old, new: new))
+end 'problemWith'
+
+function modelCode() returns String
+	let outs = try generate(smallTable(), abi: smallAbi) otherwise (error) 'refused'
+		panic("the small table is refused: {error.text()}")
+	end 'refused'
+	return fixture.outputCode(outs, path: outputPath)
+end 'modelCode'
+
+test 'a small table generates the calls by their numbers, and the dispatch of each to its function or its gap'
+	let code = modelCode()
+	Expect.contains(code, needle: "enum SystemCall\n\tread = linuxSysRead\n\tfutex = linuxSysFutex\n\tkill = linuxSysKill\n\tpipe2 = linuxSysPipe2\n\tdup3 = linuxSysDup3\n\tprctl = linuxSysPrctl\nend 'SystemCall'\n", message: "the calls in the table's order")
+	Expect.contains(code, needle: "\t\t\tread gives self.readCall(args)\n\t\t\tfutex gives self.futexCall(args)\n\t\t\tkill gives self.killCall(args)\n", message: "an answered call goes to its function")
+	Expect.contains(code, needle: "\t\t\tpipe2 or\n\t\t\tdup3 gives gapInPart(call, kind: GapKind.files, part: \"channels\")\n\t\t\tprctl gives gapInPart(call, kind: GapKind.processes, part: \"trace\")\n", message: "the gaps of a part are one arm, of the part's kind")
+end 'a small table generates the calls by their numbers, and the dispatch of each to its function or its gap'
+
+test 'each column that the model reads is a function, the calls of one value in one arm'
+	let code = modelCode()
+	Expect.contains(code, needle: "function breaksOf(call SystemCall) returns Breaks\n\treturn match call 'call'\n\t\tread gives Breaks.action\n\t\tfutex gives Breaks.timed\n\t\tkill or\n\t\tpipe2 or\n\t\tdup3 or\n\t\tprctl gives Breaks.noWait\n\tend 'call'\nend 'breaksOf'\n", message: "breaks")
+	Expect.contains(code, needle: "\t\tfutex gives Option.some(0)\n", message: "itself")
+	Expect.contains(code, needle: "\t\tread or\n\t\tfutex gives Emptying.reached\n\t\tkill gives Emptying.succeedsGiven(1)\n", message: "empties")
+	Expect.contains(code, needle: "function heldBy(call SystemCall) returns Option with String\n\treturn match call 'call'\n\t\tread gives Option.some(\"of-descriptors\")\n", message: "held")
+end 'each column that the model reads is a function, the calls of one value in one arm'
+
+test 'a value that no word of its column is refused'
+	Expect.equal(problemWith("Read\tanswered", new: "Read\tsocket"), expected: "maxon-bin/model/syscalls.tsv:2: \"socket\" is none of its column's words: write answered, files, channels, sockets, processes, trace, foreign or limits")
+	Expect.equal(problemWith("action", new: "restarts"), expected: "maxon-bin/model/syscalls.tsv:2: \"restarts\" is none of its column's words: write -, action, timed or always")
+	Expect.equal(problemWith("\t0\t", new: "\tEPERM\t"), expected: "maxon-bin/model/syscalls.tsv:4: \"EPERM\" is none of its column's words: write -, 0, EINTR or EAGAIN")
+	Expect.equal(problemWith("reads", new: "some"), expected: "maxon-bin/model/syscalls.tsv:2: \"some\" is none of its column's words: write -, reads or writes")
+	Expect.equal(problemWith("succeeds:1", new: "succeeds:6"), expected: "maxon-bin/model/syscalls.tsv:5: \"succeeds:6\" is none of its column's words: write always, reached, succeeds, never or succeeds:<an argument's place, 0 to 5>")
+	Expect.equal(problemWith("succeeds:1", new: "locks"), expected: "maxon-bin/model/syscalls.tsv:5: \"locks\" is none of its column's words: write always, reached, succeeds, never or succeeds:<an argument's place, 0 to 5>")
+	Expect.equal(problemWith("\tsucceeds:1", new: ""), expected: "maxon-bin/model/syscalls.tsv:5: a Kill row has 8 tab-separated columns, found 7")
+end 'a value that no word of its column is refused'
+
+test 'a call that has two rows is refused'
+	Expect.equal(tableProblem("{smallTable()}{killRow}"), expected: "maxon-bin/model/syscalls.tsv:9: Kill has two rows")
+end 'a call that has two rows is refused'
+
+test 'what a call does by itself, or how short it is, is refused without its source'
+	Expect.equal(problemWith("futex(2)", new: "-"), expected: "maxon-bin/model/syscalls.tsv:4: Futex says what it does by itself or how short it is, and names no source of that")
+	Expect.equal(problemWith("pipe(7)", new: "-"), expected: "maxon-bin/model/syscalls.tsv:2: Read says what it does by itself or how short it is, and names no source of that")
+end 'what a call does by itself, or how short it is, is refused without its source'
+
+test 'an answered call with no case is refused, and a gap with one'
+	Expect.equal(problemWith("of-signals", new: "-"), expected: "maxon-bin/model/syscalls.tsv:5: Kill is answered and names no case that holds it")
+	Expect.equal(problemWith("never\t-", new: "never\tof-channels"), expected: "maxon-bin/model/syscalls.tsv:6: Pipe2 is not answered, so no case holds it: write - in held")
+end 'an answered call with no case is refused, and a gap with one'
+
+test 'a row of a call that the ABI table does not number is refused, and a call it numbers that has no row'
+	Expect.equal(problemWith("Dup3\t", new: "Dup4\t"), expected: "maxon-bin/model/syscalls.tsv:7: maxon-bin/backend/abi.tsv has no row linuxSysDup4")
+	Expect.equal(problemWith(killRow, new: ""), expected: "maxon-bin/model/syscalls.tsv: no row for Kill, whose number maxon-bin/backend/abi.tsv names linuxSysKill")
+end 'a row of a call that the ABI table does not number is refused, and a call it numbers that has no row'
+
+test 'the repository table generates'
+	let outs = try run("../../..") otherwise (error) 'refused'
+		panic("the table of the repository is refused: {error.text()}")
+	end 'refused'
+	Expect.equal(outs.count(), expected: 1)
+end 'the repository table generates'

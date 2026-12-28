@@ -1,0 +1,69 @@
+// The table of system calls (syscalls.tsv), by what is generated of it, held to the calls that the ABI table numbers and to the
+// cases that hold its rows (tests/runtime/model/calls/).
+
+// casesDirectory is where the cases are from the directory that a test of the model runs in.
+let casesDirectory = "../../tests/runtime/model/calls/"
+
+// pastEveryCallNumber is past every number of a system call of x86-64 Linux.
+let pastEveryCallNumber = 1024 as Count
+
+test 'every system call that the ABI table numbers has a row of the table, and every row a number of the ABI table'
+	var rows = Words.create(0)
+	for call in SystemCall.allCases 'rows'
+		Expect.isTrue(linuxSyscallName(call.rawValue).isSome(), message: "{call.name} has a row, and no linuxSys row of the ABI table has its number")
+		rows.push(call.rawValue)
+	end 'rows'
+	for number in 0 upto pastEveryCallNumber 'numbers'
+		if linuxSyscallName(number).isSome() then Expect.isTrue(rows.contains(number), message: "{callName(number)} has no row of the table")
+	end 'numbers'
+end 'every system call that the ABI table numbers has a row of the table, and every row a number of the ABI table'
+
+test 'every answered call has a case that makes it and has a line of output of its own'
+	var problems = ast.StringList.create(0)
+	for call in SystemCall.allCases 'calls'
+		match heldBy(call) 'held'
+			some(stem) then addCaseProblems(problems, call: call, stem: stem)
+			none then continue 'calls'
+		end 'held'
+	end 'calls'
+	Expect.equal(problems.joined(separator: "\n"), expected: "")
+end 'every answered call has a case that makes it and has a line of output of its own'
+
+// addCaseProblems adds to problems what the case of a call's row lacks: a line of its output that begins with the call's name,
+// and the call's constant in its code, where a program can make the call.
+function addCaseProblems(mutates problems ast.StringList, call SystemCall, stem String)
+	let name = callName(call.rawValue)
+	let path = "{casesDirectory}{stem}.maxon"
+	let source = try File.readText(FilePath.init(path)) otherwise ""
+	if source == "" 'unread'
+		problems.push("{name}: its case {path} is not there")
+		return
+	end 'unread'
+	let constant = "linuxSys{call.name.sliceBytes(0, endPos: 1).toUpper()}{call.name.sliceBytes(1, endPos: call.name.byteLength())}"
+	var said = false
+	var made = not programMakes(call)
+	for line in source.lines() 'lines'
+		if line.startsWith("//> {name}:") then said = true
+		if namesWhole(try line.split("//").first() otherwise panic("a split with no part"), word: constant) then made = true
+	end 'lines'
+	if not said then problems.push("{name}: {path} has no line of output that begins `{name}:`")
+	if not made then problems.push("{name}: {path} does not make the call: its code has no {constant}")
+end 'addCaseProblems'
+
+// programMakes is whether code of a program can make the call for itself. The model runs a clone that intrinsic code makes, a
+// thread's start, and no other, and rt_sigreturn is made by the restorer of a handler: one made by hand ends the process.
+function programMakes(call SystemCall) returns bool
+	return call != SystemCall.clone and call != SystemCall.rtSigreturn
+end 'programMakes'
+
+// namesWhole is whether the code holds the word, and not only as the start of a longer one, as linuxSysExit starts
+// linuxSysExitGroup.
+function namesWhole(code String, word String) returns bool
+	let parts = code.split(word)
+	for at in 1 upto parts.count() 'after'
+		let rest = parts.get(at).toByteArray()
+		let next = try rest.get(0) otherwise return true
+		if not ast.isIdentByte(next) then return true
+	end 'after'
+	return false
+end 'namesWhole'

@@ -1,0 +1,224 @@
+// The calls of the process and its limits that the machine model answers, each made by its number: prlimit64, getrandom,
+// getpid, uname and sched_getaffinity. The real system and the model must give these lines alike.
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+//> prlimit64: the limit of open files is read, the soft one at most the hard one: 0, true
+//> prlimit64: the process's own id names it as 0 does: true
+//> prlimit64: a lowered soft limit of open files: 0, is what is read, and the old one is given: true
+//> prlimit64: a soft limit above the hard one: EINVAL
+//> prlimit64: a hard limit of open files above what the system allows: EPERM
+//> prlimit64: one struct for the new limit and the old one: 0, the new one is set and the old one is told: true
+//> prlimit64: a new limit at an address that is not mapped, of a process that there is none of: EFAULT
+//> prlimit64: a core limit of 0: 0, and is what is read: true
+//> prlimit64: the limit of pending signals is read: 0
+//> prlimit64: of a process that there is none of: ESRCH
+//> prlimit64: an old limit for an address that is not mapped: EFAULT
+//> getrandom: 32 bytes are filled: 32, and another 32 differ: true
+//> getrandom: a call for no bytes: 0
+//> getrandom: a call that may not wait: 16
+//> getrandom: a flag that the kernel does not know: EINVAL
+//> getrandom: bytes for an address that is not mapped: EFAULT
+//> getpid: the process's id is above 0 and the same at each call: true
+//> getpid: another thread of the process has the same: true
+//> prlimit64: a thread's id names the process: true
+//> sched_getaffinity: a thread's id names the process: true
+//> uname: the names are written, each a terminated text: 0, true
+//> uname: names for an address that is not mapped: EFAULT
+//> sched_getaffinity: the processors of the process fill whole words that fit the room, one bit at least: true
+//> sched_getaffinity: the process's own id names it as 0 does: true
+//> sched_getaffinity: of a process that there is none of: ESRCH
+//> sched_getaffinity: a room that is no whole number of words, of a process that there is none of: EINVAL
+//> sched_getaffinity: a room of 4 bytes: EINVAL
+//> sched_getaffinity: a room that is no whole number of words: EINVAL
+//> sched_getaffinity: a mask for an address that is not mapped: EFAULT
+// with: runtime/modelcalls
+// with: runtime/looks
+// with: runtime/machinemodel
+// with: runtime/rounds
+// with: runtime/threads
+
+// An address that no program has mapped.
+let unmappedAddress = 16 as Count
+
+// A process id past the most that Linux gives.
+let noProcess = 999999999 as Count
+
+// The words of a struct rlimit: the soft limit, then the hard one.
+let limitBytes = 16 as Count
+
+let loweredOpenFiles = 64 as Count
+
+let unlimited = 18446744073709551615 as Count
+
+let randomRoom = 32 as Count
+
+let nonblockingRandom = 1 as Count
+
+let nonblockingBytes = 16 as Count
+
+let unknownRandomFlag = 0x100 as Count
+
+// The record of the thread that asks for its process: the answer, the word that says it is there, and whether its own id
+// names the process to prlimit64 and to sched_getaffinity.
+let askedOffset = 0 as Count
+
+let answeredOffset = 8 as Count
+
+let limitedByThreadOffset = 16 as Count
+
+let processorsByThreadOffset = 24 as Count
+
+let askedRecordBytes = 32 as Count
+
+let shortMaskBytes = 4 as Count
+
+let unevenMaskBytes = 12 as Count
+
+function main() returns ExitCode
+	limits()
+	entropy()
+	identity()
+	names()
+	processors()
+	return 0
+end 'main'
+
+function limit(pid Count, resource Count, given Count, old Count) returns Count
+	return __Raw.syscall4(linuxSysPrlimit64, arg1: pid, arg2: resource, arg3: given, arg4: old)
+end 'limit'
+
+function softOf(record Count) returns Count
+	return __Raw.loadWord(record, offset: 0)
+end 'softOf'
+
+function hardOf(record Count) returns Count
+	return __Raw.loadWord(record, offset: wordBytes)
+end 'hardOf'
+
+function storeLimit(record Count, soft Count, hard Count)
+	__Raw.storeWord(record, offset: 0, value: soft)
+	__Raw.storeWord(record, offset: wordBytes, value: hard)
+end 'storeLimit'
+
+function limits()
+	let kept = __Raw.frameBuffer(limitBytes)
+	let given = __Raw.frameBuffer(limitBytes)
+	let found = __Raw.frameBuffer(limitBytes)
+	let read = limit(0, resource: linuxRlimitNofile, given: 0, old: kept)
+	print("prlimit64: the limit of open files is read, the soft one at most the hard one: {answerName(read)}, {softOf(kept) <= hardOf(kept) and softOf(kept) > 0}\n")
+	let own = limit(__Raw.syscall0(linuxSysGetpid), resource: linuxRlimitNofile, given: 0, old: found)
+	print("prlimit64: the process's own id names it as 0 does: {not failed(own) and softOf(found) == softOf(kept) and hardOf(found) == hardOf(kept)}\n")
+	storeLimit(given, soft: loweredOpenFiles, hard: hardOf(kept))
+	let lowered = limit(0, resource: linuxRlimitNofile, given: given, old: found)
+	let gaveOld = softOf(found) == softOf(kept)
+	_ = limit(0, resource: linuxRlimitNofile, given: 0, old: found)
+	print("prlimit64: a lowered soft limit of open files: {answerName(lowered)}, is what is read, and the old one is given: {softOf(found) == loweredOpenFiles and gaveOld}\n")
+	storeLimit(given, soft: hardOf(kept), hard: loweredOpenFiles)
+	print("prlimit64: a soft limit above the hard one: {answerName(limit(0, resource: linuxRlimitNofile, given: given, old: 0))}\n")
+	_ = limit(0, resource: linuxRlimitNofile, given: kept, old: 0)
+	storeLimit(given, soft: softOf(kept), hard: unlimited)
+	print("prlimit64: a hard limit of open files above what the system allows: {answerName(limit(0, resource: linuxRlimitNofile, given: given, old: 0))}\n")
+	_ = limit(0, resource: linuxRlimitNofile, given: kept, old: 0)
+	storeLimit(given, soft: loweredOpenFiles, hard: hardOf(kept))
+	let swapped = limit(0, resource: linuxRlimitNofile, given: given, old: given)
+	let told = softOf(given) == softOf(kept)
+	_ = limit(0, resource: linuxRlimitNofile, given: 0, old: found)
+	print("prlimit64: one struct for the new limit and the old one: {answerName(swapped)}, the new one is set and the old one is told: {softOf(found) == loweredOpenFiles and told}\n")
+	_ = limit(0, resource: linuxRlimitNofile, given: kept, old: 0)
+	print("prlimit64: a new limit at an address that is not mapped, of a process that there is none of: {answerName(limit(noProcess, resource: linuxRlimitNofile, given: unmappedAddress, old: 0))}\n")
+	storeLimit(given, soft: 0, hard: 0)
+	let noCore = limit(0, resource: linuxRlimitCore, given: given, old: 0)
+	_ = limit(0, resource: linuxRlimitCore, given: 0, old: found)
+	print("prlimit64: a core limit of 0: {answerName(noCore)}, and is what is read: {softOf(found) == 0 and hardOf(found) == 0}\n")
+	print("prlimit64: the limit of pending signals is read: {answerName(limit(0, resource: linuxRlimitSigpending, given: 0, old: found))}\n")
+	print("prlimit64: of a process that there is none of: {answerName(limit(noProcess, resource: linuxRlimitNofile, given: 0, old: found))}\n")
+	print("prlimit64: an old limit for an address that is not mapped: {answerName(limit(0, resource: linuxRlimitNofile, given: 0, old: unmappedAddress))}\n")
+end 'limits'
+
+function random(buffer Count, count Count, flags Count) returns Count
+	return __Raw.syscall3(linuxSysGetrandom, arg1: buffer, arg2: count, arg3: flags)
+end 'random'
+
+function entropy()
+	let first = __Raw.frameBuffer(randomRoom)
+	let second = __Raw.frameBuffer(randomRoom)
+	let filled = random(first, count: randomRoom, flags: 0)
+	_ = random(second, count: randomRoom, flags: 0)
+	print("getrandom: 32 bytes are filled: {answerName(filled)}, and another 32 differ: {differ(first, second: second)}\n")
+	print("getrandom: a call for no bytes: {answerName(random(first, count: 0, flags: 0))}\n")
+	print("getrandom: a call that may not wait: {answerName(random(first, count: nonblockingBytes, flags: nonblockingRandom))}\n")
+	print("getrandom: a flag that the kernel does not know: {answerName(random(first, count: nonblockingBytes, flags: unknownRandomFlag))}\n")
+	print("getrandom: bytes for an address that is not mapped: {answerName(random(unmappedAddress, count: nonblockingBytes, flags: 0))}\n")
+end 'entropy'
+
+function differ(first Count, second Count) returns bool
+	for at in 0 upto 4 'words'
+		if __Raw.loadWord(first, offset: at * wordBytes) != __Raw.loadWord(second, offset: at * wordBytes) then return true
+	end 'words'
+	return false
+end 'differ'
+
+function identity()
+	let pid = __Raw.syscall0(linuxSysGetpid)
+	print("getpid: the process's id is above 0 and the same at each call: {pid > 0 and __Raw.syscall0(linuxSysGetpid) == pid}\n")
+	let record = alloc(askedRecordBytes)
+	__Raw.storeWord(record, offset: answeredOffset, value: unset)
+	let scheduler = schedulerOfThread()
+	_ = startTestThread(scheduler, code: __Raw.codeAddress("asksItsProcess"), argument: record)
+	sleepUntil(scheduler, record: record, offset: answeredOffset, bits: set, value: set)
+	print("getpid: another thread of the process has the same: {__Raw.loadWord(record, offset: askedOffset) == pid}\n")
+	print("prlimit64: a thread's id names the process: {__Raw.loadWord(record, offset: limitedByThreadOffset) == set}\n")
+	print("sched_getaffinity: a thread's id names the process: {__Raw.loadWord(record, offset: processorsByThreadOffset) == set}\n")
+	free(record)
+end 'identity'
+
+function asksItsProcess(context Count) returns Count
+	setThreadIdentity(context)
+	let record = testThreadArgument(context)
+	__Raw.storeWord(record, offset: askedOffset, value: __Raw.syscall0(linuxSysGetpid))
+	let own = __Raw.syscall0(linuxSysGettid)
+	let room = __Raw.frameBuffer(limitBytes)
+	__Raw.storeWord(record, offset: limitedByThreadOffset, value: unset if failed(limit(own, resource: linuxRlimitNofile, given: 0, old: room)) else set)
+	let mask = __Raw.frameBuffer(affinityMaskBytes)
+	__Raw.storeWord(record, offset: processorsByThreadOffset, value: unset if failed(affinity(own, size: affinityMaskBytes, mask: mask)) else set)
+	setAndWake(schedulerOf(context), round: record, offset: answeredOffset)
+	endTestThread(context)
+	return 0
+end 'asksItsProcess'
+
+// terminated is whether the field of a struct new_utsname at an index holds a text that ends within it.
+function terminated(names Count, index Count) returns bool
+	let field = __Raw.wrappingAdd(names, right: try index * (linuxUtsnameLengthMost + 1) otherwise panic("a field past the struct"))
+	for at in 0 upto linuxUtsnameLengthMost + 1 'bytes'
+		if __Raw.loadByte(field, offset: at) == 0 then return true
+	end 'bytes'
+	return false
+end 'terminated'
+
+function names()
+	let buffer = __Raw.frameBuffer(linuxUtsnameBytes)
+	fillBytes(buffer, count: linuxUtsnameBytes, value: 1)
+	let asked = __Raw.syscall1(linuxSysUname, arg1: buffer)
+	let texts = terminated(buffer, index: 0) and terminated(buffer, index: 1) and __Raw.loadByte(buffer, offset: 0) != 0
+	print("uname: the names are written, each a terminated text: {answerName(asked)}, {texts}\n")
+	print("uname: names for an address that is not mapped: {answerName(__Raw.syscall1(linuxSysUname, arg1: unmappedAddress))}\n")
+end 'names'
+
+function affinity(pid Count, size Count, mask Count) returns Count
+	return __Raw.syscall3(linuxSysSchedGetaffinity, arg1: pid, arg2: size, arg3: mask)
+end 'affinity'
+
+function processors()
+	let mask = __Raw.frameBuffer(affinityMaskBytes)
+	let other = __Raw.frameBuffer(affinityMaskBytes)
+	fillBytes(mask, count: affinityMaskBytes, value: 0)
+	fillBytes(other, count: affinityMaskBytes, value: 0)
+	let filled = affinity(0, size: affinityMaskBytes, mask: mask)
+	print("sched_getaffinity: the processors of the process fill whole words that fit the room, one bit at least: {not failed(filled) and filled mod wordBytes == 0 and filled <= affinityMaskBytes and __Raw.loadWord(mask, offset: 0) != 0}\n")
+	let own = affinity(__Raw.syscall0(linuxSysGetpid), size: affinityMaskBytes, mask: other)
+	print("sched_getaffinity: the process's own id names it as 0 does: {own == filled and __Raw.loadWord(other, offset: 0) == __Raw.loadWord(mask, offset: 0)}\n")
+	print("sched_getaffinity: of a process that there is none of: {answerName(affinity(noProcess, size: affinityMaskBytes, mask: mask))}\n")
+	print("sched_getaffinity: a room that is no whole number of words, of a process that there is none of: {answerName(affinity(noProcess, size: unevenMaskBytes, mask: mask))}\n")
+	print("sched_getaffinity: a room of 4 bytes: {answerName(affinity(0, size: shortMaskBytes, mask: mask))}\n")
+	print("sched_getaffinity: a room that is no whole number of words: {answerName(affinity(0, size: unevenMaskBytes, mask: mask))}\n")
+	print("sched_getaffinity: a mask for an address that is not mapped: {answerName(affinity(0, size: affinityMaskBytes, mask: unmappedAddress))}\n")
+end 'processors'

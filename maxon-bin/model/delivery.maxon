@@ -352,12 +352,12 @@ extension Machine
 		end 'disposition'
 	end 'deliverRaised'
 
-	// sigreturnCall is rt_sigreturn(): the running thread goes on with the registers, the mask and the alternate stack of the frame
-	// whose ucontext is at its stack pointer (the alternate stack only where the thread is not on its own), from the address the
+	// rtSigreturnCall is rt_sigreturn(): the running thread goes on with the registers, the mask and the alternate stack of the frame
+	// whose ucontext is at its stack pointer (the alternate stack only where sigaltstack would take it), from the address the
 	// frame holds: a function of the IR, which goes on at one of its two points (resumeFrame), or the start of intrinsic code, such as
 	// rt.asyncPreempt, the code that an entry check calls or another signal's handler; any other is a gap. A frame it cannot read is the
 	// kernel's SIGSEGV.
-	function sigreturnCall(mutates self) returns SyscallOutcome
+	function rtSigreturnCall(mutates self, args Words) returns SyscallOutcome
 		let ucontext = ir.wrapAdd(thread.regs.sp(), b: linuxX64SigframeUcontextOffset)
 		let restored = try restoredFrom(memory, regs: thread.regs) otherwise 'unread'
 			self.raise(Raised.make(target.linuxSignalNumber("SIGSEGV"), code: linuxSiKernel, address: 0))
@@ -366,14 +366,15 @@ extension Machine
 		if (restored.flags and x64TrapFlag) != 0 then return gapOf(GapKind.instructions, what: "a return from a signal's handler that has the processor trap after the next instruction")
 		if not self.resumable(restored.pc) then return gapOf(GapKind.unmodelled, what: "a return from a signal's handler to {restored.pc:x}, where no function of the IR stopped and no code that a handler goes back to starts")
 		thread.sigmask = blockable(restored.mask)
-		if not thread.altstack.holds(restored.regs.sp()) then thread.altstack = restored.alt.clone()
+		if stackDisarms(restored.stack) then return gapOf(GapKind.unmodelled, what: "a return from a signal's handler to a stack with SS_AUTODISARM")
+		_ = self.changeStack(restored.stack, sp: restored.regs.sp())
 		thread.regs = restored.regs.clone()
 		thread.pc = restored.pc
 		thread.codeGiven = true
 		self.handlerLeft(ucontext, pc: restored.pc)
 		self.preemptHandlerReturned(ucontext)
 		return SyscallOutcome.restored
-	end 'sigreturnCall'
+	end 'rtSigreturnCall'
 
 	function resumable(pc Count) returns bool
 		match consumes program.partAt(pc) 'part'

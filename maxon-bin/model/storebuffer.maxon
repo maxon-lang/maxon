@@ -393,7 +393,7 @@ end 'Races'
 // (Machine.kernelAnswer).
 function callEmpties(number Count, args Words, outcome SyscallOutcome) returns bool
 	return match outcome 'outcome'
-		returned(value) gives answerEmpties(number, args: args, errno: errnoOf(value))
+		returned(value) gives returnedEmpties(number, args: args, errno: errnoOf(value))
 		blocked or
 		exited or
 		threadEnded or
@@ -404,49 +404,35 @@ function callEmpties(number Count, args Words, outcome SyscallOutcome) returns b
 	end 'outcome'
 end 'callEmpties'
 
-// answerEmpties is callEmpties of a call that returned, with the errno that it failed with.
-function answerEmpties(number Count, args Words, errno Option with Count) returns bool
-	return match callName(number) 'call'
-		// The lock is taken before anything is looked at.
-		"close" or
-		"exit" or
-		"exit_group" or
-		"munmap" or
-		"sched_yield" or
-		"uname" gives true
-		// A call of an fd counts a reference to its file, since the threads share the table of the fds, and a futex call takes the lock of its
-		// bucket, or passes a full barrier, before it finds the word changed or nobody waiting.
-		"epoll_wait" or
-		"fcntl" or
-		"fstat" or
-		"futex" or
-		"read" or
-		"write" gives not errno.isSome() or errno.holds(linuxEagain)
-		// These refuse with no lock.
-		"clone" or
-		"epoll_create1" or
-		"epoll_ctl" or
-		"eventfd2" or
-		"mmap" or
-		"nanosleep" or
-		"openat" or
-		"prlimit64" or
-		"readlinkat" or
-		"rt_sigaction" or
-		"sched_getaffinity" or
-		"setitimer" or
-		"timer_create" or
-		"timer_delete" or
-		"timer_gettime" or
-		"timer_settime" or
-		"timerfd_create" or
-		"timerfd_settime" gives not errno.isSome()
-		"madvise" or
-		"mprotect" gives not errno.isSome() and argumentAt(args, at: 1) != 0
-		"kill" gives not errno.isSome() and argumentAt(args, at: 1) != noSignal
-		"tgkill" gives not errno.isSome() and argumentAt(args, at: 2) != noSignal
-		// Every other call, one that this does not know among them. A call that only reads the state of the thread, the process or the
-		// processor, sets what only the thread reads, or returns at once where what it sets is set already, is one that empties nothing.
-		default gives false
-	end 'call'
-end 'answerEmpties'
+// returnedEmpties is callEmpties of a call that returned, with the errno that it failed with.
+function returnedEmpties(number Count, args Words, errno Option with Count) returns bool
+	let call = try SystemCall.fromRawValue(number) otherwise panic("model: the call {number} returned, which the table has no row of")
+	return emptiesOf(call).holds(args, errno: errno)
+end 'returnedEmpties'
+
+// Emptying is when a system call that returns has emptied the store buffer of its thread, as the column `empties` of its row says
+// (syscalls.tsv).
+union Emptying
+	// The lock is taken before anything is looked at.
+	always
+	// A call of an fd counts a reference to its file, since the threads share the table of the fds, and a futex call takes the lock of
+	// its bucket, or passes a full barrier, before it finds the word changed or nobody waiting.
+	reached
+	// These refuse with no lock.
+	succeeds
+	// As succeeds, and the call returns at once where the argument at the place is 0 (a range of no length, the signal 0).
+	succeedsGiven(argument Count)
+	// A call that only reads the state of the thread, the process or the processor, sets what only the thread reads, or returns at
+	// once where what it sets is set already, is one that empties nothing.
+	never
+
+	function holds(args Words, errno Option with Count) returns bool
+		return match self 'rule'
+			always gives true
+			reached gives not errno.isSome() or errno.holds(linuxEagain)
+			succeeds gives not errno.isSome()
+			succeedsGiven(argument) gives not errno.isSome() and argumentAt(args, at: argument) != 0
+			never gives false
+		end 'rule'
+	end 'holds'
+end 'Emptying'

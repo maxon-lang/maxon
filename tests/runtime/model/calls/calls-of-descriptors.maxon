@@ -1,0 +1,337 @@
+// The calls of descriptors that the machine model answers, each made by its number: read, write, close, fstat, fcntl,
+// openat and readlinkat. The model has no files: an openat of a path of the cgroups and a readlinkat of the program's own
+// link are the only paths that it answers. A blocking read that a handler broke off is made again where the handler was
+// set with SA_RESTART and fails with EINTR where not. The real system and the model must give these lines alike.
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// stdin: abc
+//> read: the standard input gives its bytes, and then its end: 4, 0
+//> read: of standard output: EBADF
+//> read: an eventfd's count is read whole, which leaves none: 8, true, EAGAIN
+//> read: fewer than 8 bytes of a count: EINVAL
+//> read: of a timer that has not expired: EAGAIN
+//> read: of an event queue: EINVAL
+//> read: of an fd that is closed: EBADF
+//> read: into an address that is not mapped: EFAULT
+//> write: the bytes of a write to standard output are its output
+//> write: and their count is given: true
+//> write: no bytes to standard error: 0
+//> write: of standard input: EBADF
+//> write: counts written to an eventfd add up: 8, 8, true
+//> write: fewer than 8 bytes of a count: EINVAL
+//> write: the most a word holds, as a count: EINVAL
+//> write: a count that the counter has no room for, where the call may not wait: EAGAIN
+//> write: to a timer, and to an event queue: EINVAL, EINVAL
+//> write: to an fd that is closed: EBADF
+//> write: from an address that is not mapped: EFAULT
+//> close: an fd: 0, and it again: EBADF
+//> close: the number of a closed fd is the next one given: true
+//> close: a number that no fd has: EBADF
+//> fstat: the standard streams are pipes, sockets, devices or files: 0, true
+//> fstat: a stream's device and inode are the same at each look: true
+//> fstat: of an fd that is closed: EBADF
+//> fstat: into an address that is not mapped: EFAULT
+//> fcntl: an fd made to close on an exec says so, and no longer once the flag is cleared: 1, 0, 0
+//> fcntl: an eventfd that may not wait is open to read and write, and says that it may not: true
+//> fcntl: the flag that it may not wait is taken off: 0, true
+//> fcntl: standard input is open to read, and standard output to write: true
+//> fcntl: of an fd that is closed: EBADF
+//> openat: a file of the cgroups that there is none of: ENOENT
+//> openat: a path at an address that is not mapped: EFAULT
+//> readlinkat: a link that there is none of: ENOENT
+//> readlinkat: a path at an address that is not mapped: EFAULT
+//> read: a blocking read that a handler with SA_RESTART broke off is made again: 1 handler, 8, true
+//> read: a blocking read that a handler without SA_RESTART broke off: 1 handler, EINTR
+//> read: a blocking read that an ignored signal was sent to goes on to what is written: 8, true
+// with: runtime/modelcalls
+// with: runtime/looks
+// with: runtime/machinemodel
+// with: runtime/rounds
+// with: runtime/signals
+// with: runtime/threads
+
+// An address that no program has mapped.
+let unmappedAddress = 16 as Count
+
+let noFdNumber = 18446744073709551615 as Count
+
+let shortBytes = 4 as Count
+
+let inputRoom = 16 as Count
+
+let mostCount = 18446744073709551615 as Count
+
+// The most that an eventfd's counter holds.
+let fullCounter = 18446744073709551614 as Count
+
+let accessMode = 3 as Count
+
+let readAccess = 0 as Count
+
+let writeAccess = 1 as Count
+
+let bothAccess = 2 as Count
+
+let fileTypeMask = 61440 as Count
+
+let pipeType = 4096 as Count
+
+let characterType = 8192 as Count
+
+let regularType = 32768 as Count
+
+let socketType = 49152 as Count
+
+let testWritten = 7 as Count
+
+let testAdded = 5 as Count
+
+let testOutput = "write: the bytes of a write to standard output are its output\n"
+
+let cgroupFile = "/sys/fs/cgroup/maxon-test-no-such-file"
+
+let missingLink = "/proc/self/exe-maxon-test-no-such-link"
+
+function main() returns ExitCode
+	reads()
+	writes()
+	closes()
+	stats()
+	controls()
+	paths()
+	handleOnThreads(linuxSigusr1, restarts: true)
+	brokenRead()
+	handleOnThreads(linuxSigusr1, restarts: false)
+	endedRead()
+	leftAlone()
+	return 0
+end 'main'
+
+function sysRead(fd Count, buffer Count, count Count) returns Count
+	return __Raw.syscall3(linuxSysRead, arg1: fd, arg2: buffer, arg3: count)
+end 'sysRead'
+
+function writeBytes(fd Count, buffer Count, count Count) returns Count
+	return __Raw.syscall3(linuxSysWrite, arg1: fd, arg2: buffer, arg3: count)
+end 'writeBytes'
+
+function sysClose(fd Count) returns Count
+	return __Raw.syscall1(linuxSysClose, arg1: fd)
+end 'sysClose'
+
+function sysFcntl(fd Count, command Count, argument Count) returns Count
+	return __Raw.syscall3(linuxSysFcntl, arg1: fd, arg2: command, arg3: argument)
+end 'sysFcntl'
+
+function writeCount(fd Count, count Count) returns Count
+	let value = __Raw.frameBuffer(wordBytes)
+	__Raw.storeWord(value, offset: 0, value: count)
+	return writeBytes(fd, buffer: value, count: wordBytes)
+end 'writeCount'
+
+function eventfdOf(flags Count) returns Count
+	let fd = __Raw.syscall2(linuxSysEventfd2, arg1: 0, arg2: flags)
+	if failed(fd) then panic("an eventfd was not made")
+	return fd
+end 'eventfdOf'
+
+function made() returns Count
+	return eventfdOf(linuxEventfdFlags)
+end 'made'
+
+function timer() returns Count
+	let fd = __Raw.syscall2(linuxSysTimerfdCreate, arg1: linuxClockMonotonic, arg2: linuxTimerfdFlags)
+	if failed(fd) then panic("a timer was not made")
+	return fd
+end 'timer'
+
+function queue() returns Count
+	let fd = __Raw.syscall1(linuxSysEpollCreate1, arg1: linuxEpollCloexec)
+	if failed(fd) then panic("an event queue was not made")
+	return fd
+end 'queue'
+
+function closedFd() returns Count
+	let fd = made()
+	_ = sysClose(fd)
+	return fd
+end 'closedFd'
+
+function reads()
+	let input = __Raw.frameBuffer(inputRoom)
+	let first = sysRead(0, buffer: input, count: inputRoom)
+	print("read: the standard input gives its bytes, and then its end: {answerName(first)}, {answerName(sysRead(0, buffer: input, count: inputRoom))}\n")
+	print("read: of standard output: {answerName(sysRead(1, buffer: input, count: inputRoom))}\n")
+	let value = __Raw.frameBuffer(wordBytes)
+	let counter = made()
+	_ = writeCount(counter, count: testWritten)
+	let read = sysRead(counter, buffer: value, count: wordBytes)
+	let whole = __Raw.loadWord(value, offset: 0) == testWritten
+	print("read: an eventfd's count is read whole, which leaves none: {answerName(read)}, {whole}, {answerName(sysRead(counter, buffer: value, count: wordBytes))}\n")
+	print("read: fewer than 8 bytes of a count: {answerName(sysRead(counter, buffer: value, count: shortBytes))}\n")
+	let ticking = timer()
+	print("read: of a timer that has not expired: {answerName(sysRead(ticking, buffer: value, count: wordBytes))}\n")
+	let events = queue()
+	print("read: of an event queue: {answerName(sysRead(events, buffer: value, count: wordBytes))}\n")
+	print("read: of an fd that is closed: {answerName(sysRead(closedFd(), buffer: value, count: wordBytes))}\n")
+	_ = writeCount(counter, count: testWritten)
+	print("read: into an address that is not mapped: {answerName(sysRead(counter, buffer: unmappedAddress, count: wordBytes))}\n")
+	_ = sysClose(events)
+	_ = sysClose(ticking)
+	_ = sysClose(counter)
+end 'reads'
+
+function writes()
+	let length = __Raw.stringLength(testOutput)
+	let written = writeBytes(1, buffer: __Raw.stringBytes(testOutput), count: length)
+	print("write: and their count is given: {written == length}\n")
+	let value = __Raw.frameBuffer(wordBytes)
+	print("write: no bytes to standard error: {answerName(writeBytes(2, buffer: value, count: 0))}\n")
+	print("write: of standard input: {answerName(writeBytes(0, buffer: value, count: shortBytes))}\n")
+	let counter = made()
+	let first = writeCount(counter, count: testWritten)
+	let second = writeCount(counter, count: testAdded)
+	_ = sysRead(counter, buffer: value, count: wordBytes)
+	print("write: counts written to an eventfd add up: {answerName(first)}, {answerName(second)}, {__Raw.loadWord(value, offset: 0) == testWritten + testAdded}\n")
+	print("write: fewer than 8 bytes of a count: {answerName(writeBytes(counter, buffer: value, count: shortBytes))}\n")
+	print("write: the most a word holds, as a count: {answerName(writeCount(counter, count: mostCount))}\n")
+	_ = writeCount(counter, count: fullCounter)
+	print("write: a count that the counter has no room for, where the call may not wait: {answerName(writeCount(counter, count: 1))}\n")
+	let ticking = timer()
+	let events = queue()
+	print("write: to a timer, and to an event queue: {answerName(writeCount(ticking, count: 1))}, {answerName(writeCount(events, count: 1))}\n")
+	print("write: to an fd that is closed: {answerName(writeCount(closedFd(), count: 1))}\n")
+	print("write: from an address that is not mapped: {answerName(writeBytes(counter, buffer: unmappedAddress, count: wordBytes))}\n")
+	_ = sysClose(events)
+	_ = sysClose(ticking)
+	_ = sysClose(counter)
+end 'writes'
+
+function closes()
+	let fd = made()
+	let first = sysClose(fd)
+	print("close: an fd: {answerName(first)}, and it again: {answerName(sysClose(fd))}\n")
+	let next = made()
+	print("close: the number of a closed fd is the next one given: {next == fd}\n")
+	print("close: a number that no fd has: {answerName(sysClose(noFdNumber))}\n")
+	_ = sysClose(next)
+end 'closes'
+
+function sysFstat(fd Count, record Count) returns Count
+	return __Raw.syscall2(linuxSysFstat, arg1: fd, arg2: record)
+end 'sysFstat'
+
+function stats()
+	let record = __Raw.frameBuffer(linuxStatBytes)
+	let again = __Raw.frameBuffer(linuxStatBytes)
+	var answered = 0 as Count
+	var typed = true
+	var same = true
+	for fd in 0 upto 3 'streams'
+		let result = sysFstat(fd, record: record)
+		if failed(result) then answered = result
+		let kind = __Raw.loadWord32(record, offset: linuxStatModeOffset) and fileTypeMask
+		if kind != pipeType and kind != characterType and kind != regularType and kind != socketType then typed = false
+		_ = sysFstat(fd, record: again)
+		if __Raw.loadWord(record, offset: linuxStatDeviceOffset) != __Raw.loadWord(again, offset: linuxStatDeviceOffset) then same = false
+		if __Raw.loadWord(record, offset: linuxStatInodeOffset) != __Raw.loadWord(again, offset: linuxStatInodeOffset) then same = false
+	end 'streams'
+	print("fstat: the standard streams are pipes, sockets, devices or files: {answerName(answered)}, {typed}\n")
+	print("fstat: a stream's device and inode are the same at each look: {same}\n")
+	print("fstat: of an fd that is closed: {answerName(sysFstat(closedFd(), record: record))}\n")
+	print("fstat: into an address that is not mapped: {answerName(sysFstat(0, record: unmappedAddress))}\n")
+end 'stats'
+
+function statusOf(fd Count) returns Count
+	return sysFcntl(fd, command: linuxFcntlGetFlags, argument: 0)
+end 'statusOf'
+
+function controls()
+	let fd = made()
+	let before = sysFcntl(fd, command: linuxFcntlGetDescriptorFlags, argument: 0)
+	let cleared = sysFcntl(fd, command: linuxFcntlSetDescriptorFlags, argument: 0)
+	print("fcntl: an fd made to close on an exec says so, and no longer once the flag is cleared: {answerName(before)}, {answerName(cleared)}, {answerName(sysFcntl(fd, command: linuxFcntlGetDescriptorFlags, argument: 0))}\n")
+	let status = statusOf(fd)
+	print("fcntl: an eventfd that may not wait is open to read and write, and says that it may not: {(status and accessMode) == bothAccess and (status and linuxOpenNonblock) != 0}\n")
+	let waits = sysFcntl(fd, command: linuxFcntlSetFlags, argument: 0)
+	print("fcntl: the flag that it may not wait is taken off: {answerName(waits)}, {(statusOf(fd) and linuxOpenNonblock) == 0}\n")
+	print("fcntl: standard input is open to read, and standard output to write: {(statusOf(0) and accessMode) == readAccess and (statusOf(1) and accessMode) == writeAccess}\n")
+	print("fcntl: of an fd that is closed: {answerName(statusOf(closedFd()))}\n")
+	_ = sysClose(fd)
+end 'controls'
+
+function openAt(path Count) returns Count
+	return __Raw.syscall4(linuxSysOpenat, arg1: atCwd(), arg2: path, arg3: linuxOpenCloseOnExec, arg4: 0)
+end 'openAt'
+
+// readLinkAt reads a link in the directory 0, which an absolute path takes nothing from.
+function readLinkAt(path Count, buffer Count, room Count) returns Count
+	return __Raw.syscall4(linuxSysReadlinkat, arg1: 0, arg2: path, arg3: buffer, arg4: room)
+end 'readLinkAt'
+
+function paths()
+	let cgroup = cStringOf(cgroupFile)
+	print("openat: a file of the cgroups that there is none of: {answerName(openAt(cgroup))}\n")
+	print("openat: a path at an address that is not mapped: {answerName(openAt(unmappedAddress))}\n")
+	let link = cStringOf(missingLink)
+	let target = __Raw.frameBuffer(inputRoom)
+	print("readlinkat: a link that there is none of: {answerName(readLinkAt(link, buffer: target, room: inputRoom))}\n")
+	print("readlinkat: a path at an address that is not mapped: {answerName(readLinkAt(unmappedAddress, buffer: target, room: inputRoom))}\n")
+	freeUncounted(cgroup)
+	freeUncounted(link)
+end 'paths'
+
+// waitsToRead reads the eventfd of its record's argument, which waits, and leaves the count that it read.
+function waitsToRead(context Count) returns Count
+	let record = testThreadArgument(context)
+	let fd = __Raw.loadWord(record, offset: waitArgumentOffset)
+	let value = __Raw.frameBuffer(wordBytes)
+	__Raw.storeWord(value, offset: 0, value: 0)
+	beginWait(context)
+	let result = sysRead(fd, buffer: value, count: wordBytes)
+	__Raw.storeWord(record, offset: waitWordOffset, value: __Raw.loadWord(value, offset: 0))
+	endWait(context, result: result)
+	return 0
+end 'waitsToRead'
+
+function reader(fd Count) returns Count
+	let record = alloc(waitRecordBytes)
+	__Raw.storeWord(record, offset: waitArgumentOffset, value: fd)
+	return record
+end 'reader'
+
+function brokenRead()
+	let fd = eventfdOf(linuxOpenCloseOnExec)
+	let record = reader(fd)
+	let thread = startWait(__Raw.codeAddress("waitsToRead"), record: record)
+	signalThread(thread, signal: linuxSigusr1)
+	awaitHandled(record)
+	_ = writeCount(fd, count: testWritten)
+	let result = awaitWait(record)
+	print("read: a blocking read that a handler with SA_RESTART broke off is made again: {__Raw.loadWord(record, offset: waitHandledOffset)} handler, {answerName(result)}, {__Raw.loadWord(record, offset: waitWordOffset) == testWritten}\n")
+	free(record)
+	_ = sysClose(fd)
+end 'brokenRead'
+
+function endedRead()
+	let fd = eventfdOf(linuxOpenCloseOnExec)
+	let record = reader(fd)
+	let thread = startWait(__Raw.codeAddress("waitsToRead"), record: record)
+	signalThread(thread, signal: linuxSigusr1)
+	let result = awaitWait(record)
+	print("read: a blocking read that a handler without SA_RESTART broke off: {__Raw.loadWord(record, offset: waitHandledOffset)} handler, {answerName(result)}\n")
+	free(record)
+	_ = sysClose(fd)
+end 'endedRead'
+
+function leftAlone()
+	ignoreSignal(linuxSigusr2)
+	let fd = eventfdOf(linuxOpenCloseOnExec)
+	let record = reader(fd)
+	let thread = startWait(__Raw.codeAddress("waitsToRead"), record: record)
+	signalThread(thread, signal: linuxSigusr2)
+	_ = writeCount(fd, count: testWritten)
+	let result = awaitWait(record)
+	print("read: a blocking read that an ignored signal was sent to goes on to what is written: {answerName(result)}, {__Raw.loadWord(record, offset: waitWordOffset) == testWritten}\n")
+	free(record)
+	_ = sysClose(fd)
+end 'leftAlone'

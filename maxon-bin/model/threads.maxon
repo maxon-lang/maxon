@@ -40,7 +40,7 @@ union WaitOn
 		end 'on'
 	end 'timedOut'
 
-	// onFd is whether the wait is for the state of an fd, which its call is made again to find (Kernel.retried).
+	// onFd is whether the wait is for the state of an fd, which its call is made again to find (Machine.retried).
 	function onFd() returns bool
 		return match self 'on'
 			epoll or
@@ -101,6 +101,25 @@ enum RestartRule
 	restartBlock
 	never
 end 'RestartRule'
+
+// Breaks is what a signal does to a call's wait, as the column `breaks` of the table of calls says (syscalls.tsv): noWait for a
+// call that does not wait.
+enum Breaks
+	noWait
+	action
+	timed
+	always
+end 'Breaks'
+
+// restartOf is the rule of a wait that a call begins, with its deadline.
+function restartOf(call SystemCall, deadline Deadline) returns RestartRule
+	return match breaksOf(call) 'breaks'
+		action gives RestartRule.byAction
+		timed gives RestartRule.restartBlock if deadline.isSome() else RestartRule.byAction
+		always gives RestartRule.never
+		noWait gives panic("model: {call.name} waits, and its row says it does not")
+	end 'breaks'
+end 'restartOf'
 
 // Deadline is the model time (MachineClock.elapsed) at which a wait ends by itself, none for a wait with no end.
 typealias Deadline = Option with Count
@@ -581,40 +600,34 @@ extension Machine
 	// answered is the answer of a call that returned, after which a thread that waits for an fd may have what it waits for, and
 	// a timer that such a wait watches may have been armed.
 	function answered(mutates self, value Count) returns Option with Count
-		kernel.waitersMoved(memory, running: thread, slots: threads, current: current)
+		self.waitersMoved()
 		self.dueMoved()
 		return Option.some(value)
 	end 'answered'
 
-	// waits makes the running thread wait in the call it stands at, none for its answer, or answers it where the wait is one that
-	// Linux may end with no cause and the scheduler says it does now: a futex wait with 0, a wait on an event queue with EINTR. A
-	// thread with a signal to take does not wait: the signal breaks the wait off as it begins, as Linux's wait loops find it pending.
-	function waits(mutates self, consumes wait Wait) returns Option with Count
+	// waits makes the running thread wait in the call it stands at, of the number, none for its answer, or answers it where the wait
+	// is one that may end by itself (endedEarly) and does now. A thread with a signal to take does not wait: the signal breaks the
+	// wait off as it begins, as Linux's wait loops find it pending.
+	function waits(mutates self, number Count, consumes wait Wait) returns Option with Count
 		if thread.signalPending(sharedPending) 'signalled'
 			thread.broken = Option.some(wait)
 			thread.deliversAt = thread.steps
 			return Option.none
 		end 'signalled'
-		let early = self.endedEarly(wait.on)
+		let early = self.endedEarly(number)
 		if early.isSome() then return early
 		self.block(wait)
 		return Option.none
 	end 'waits'
 
-	function endedEarly(mutates self, on WaitOn) returns Option with Count
-		return match on 'on'
-			futex gives self.spuriousAnswer(SpuriousKind.futexWait, answer: 0)
-			epoll gives self.spuriousAnswer(SpuriousKind.epollWait, answer: errnoWord(linuxEintr))
-			readable or
-			writable or
-			sleep gives Option.none
-		end 'on'
+	// endedEarly is what the wait of the call of the number answers where it ends now with nothing having ended it, none where it
+	// waits: the column `itself` of the call's row, where the scheduler says so.
+	function endedEarly(mutates self, number Count) returns Option with Count
+		let call = try SystemCall.fromRawValue(number) otherwise panic("model: a wait in the call {number}, which the table has no row of")
+		let answer = itselfOf(call)
+		if not answer.isSome() or not scheduler.spurious(call) then return Option.none
+		return answer
 	end 'endedEarly'
-
-	function spuriousAnswer(mutates self, kind SpuriousKind, answer Count) returns Option with Count
-		if scheduler.spurious(kind) then return Option.some(answer)
-		return Option.none
-	end 'spuriousAnswer'
 
 	// block makes the running thread wait in the system call it stands at, after every wait the process began before it.
 	function block(mutates self, consumes wait Wait)
@@ -655,7 +668,7 @@ extension Machine
 	function timeReached(mutates self)
 		let now = kernel.clock.elapsed
 		if not nextDue.isSome() or nextDue.clone().unwrap() > now then return
-		kernel.waitersMoved(memory, running: thread, slots: threads, current: current)
+		self.waitersMoved()
 		thread.timeUp(now)
 		for at in 0 upto threads.count() 'threads'
 			threads.get(at).timeUp(now)
@@ -692,28 +705,6 @@ extension Machine
 		return sps
 	end 'liveStackPointers'
 
-	// threadsCall answers the calls that reach the process's threads beyond the calling one, or the scheduler: a thread's start,
-	// a thread's end, which ends the process with the last, the futex, a yield of the processor, the processors, a signal sent
-	// to a thread or to a process, the return from a signal's handler, the timers of processor time and the nice values.
-	function threadsCall(mutates self, number Count, args Words) returns Option with SyscallOutcome
-		if number == linuxSysKill then return Option.some(self.killCall(args))
-		if number == linuxSysRtSigreturn then return Option.some(self.sigreturnCall())
-		if number == linuxSysClone then return Option.some(self.cloneCall(args))
-		if number == linuxSysExit then return Option.some(exitOf(thread, slots: threads, current: current, args: args))
-		if number == linuxSysFutex then return Option.some(self.futexCall(args))
-		if number == linuxSysSchedYield then return Option.some(self.yieldCall())
-		if number == linuxSysSchedGetaffinity then return Option.some(affinityCall(memory, args: args, processors: scheduler.processors()))
-		if number == linuxSysTgkill then return Option.some(self.tgkillCall(args))
-		if number == linuxSysTimerCreate then return Option.some(self.timerCreateCall(args))
-		if number == linuxSysTimerSettime then return Option.some(self.timerSettimeCall(args))
-		if number == linuxSysTimerGettime then return Option.some(self.timerGettimeCall(args))
-		if number == linuxSysTimerDelete then return Option.some(self.timerDeleteCall(args))
-		if number == linuxSysSetitimer then return Option.some(self.setitimerCall(args))
-		if number == linuxSysGetpriority then return Option.some(self.getpriorityCall(args))
-		if number == linuxSysSetpriority then return Option.some(self.setpriorityCall(args))
-		return Option.none
-	end 'threadsCall'
-
 	// cloneCall is clone(flags, stack, parent tid, child tid, tls) of a worker's flags, which only intrinsic code makes: the
 	// thread it makes goes on where the calling one does, with its registers, the stack and the thread pointer it was given, its
 	// mask, its nice value, 0 as the call's answer and no alternate stack. Any other flags make a process.
@@ -744,7 +735,7 @@ extension Machine
 	// futexCall is futex(address, operation, value, timeout) of a wait or a wake, the process's own word or not alike.
 	function futexCall(mutates self, args Words) returns SyscallOutcome
 		let operation = argumentAt(args, at: futexOperationArg) and not linuxFutexPrivateFlag
-		if operation == linuxFutexWait then return kernel.futexWaitCall(memory, args: args)
+		if operation == linuxFutexWait then return self.futexWaitCall(args)
 		if operation == linuxFutexWake then return self.futexWakeCall(args)
 		return gapOf(GapKind.unmodelled, what: "futex of the operation {argumentAt(args, at: futexOperationArg)}")
 	end 'futexCall'
@@ -768,13 +759,80 @@ extension Machine
 		return SyscallOutcome.returned(woken)
 	end 'futexWakeCall'
 
-	// yieldCall is sched_yield(): the scheduler is told, which a fair one runs the others first after, and the thread's turn
+	// schedYieldCall is sched_yield(): the scheduler is told, which a fair one runs the others first after, and the thread's turn
 	// ends, since it gives up the processor.
-	function yieldCall(mutates self) returns SyscallOutcome
+	function schedYieldCall(mutates self, args Words) returns SyscallOutcome
 		scheduler.turnEnded(current)
 		scheduler.yielded(current)
 		return SyscallOutcome.returned(0)
-	end 'yieldCall'
+	end 'schedYieldCall'
+
+	// exitCall is exit(code): the calling thread ends, and the process with it, with the code, where it is the last.
+	function exitCall(args Words) returns SyscallOutcome
+		if othersLive(thread, slots: threads, current: current) then return SyscallOutcome.threadEnded
+		return self.exitGroupCall(args)
+	end 'exitCall'
+
+	// gettidCall is gettid().
+	function gettidCall(args Words) returns SyscallOutcome
+		return SyscallOutcome.returned(thread.tid)
+	end 'gettidCall'
+
+	// archPrctlCall is arch_prctl(code, address) of the calling thread: ARCH_SET_FS makes its thread pointer, which fs addresses
+	// from.
+	function archPrctlCall(mutates self, args Words) returns SyscallOutcome
+		let code = argumentAt(args, at: 0)
+		if code != linuxArchSetFs then return gapOf(GapKind.unmodelled, what: "arch_prctl with the code {code}")
+		thread.threadPointer = argumentAt(args, at: 1)
+		return SyscallOutcome.returned(0)
+	end 'archPrctlCall'
+
+	// clockGettimeCall is clock_gettime(clock, timespec): the time of the process's clock, or the calling thread's CPU time.
+	function clockGettimeCall(mutates self, args Words) returns SyscallOutcome
+		let which = argumentAt(args, at: 0)
+		let nanos = kernel.clock.reading(which, threadCpu: thread.cpuNanos())
+		if not nanos.isSome() then return gapOf(GapKind.unmodelled, what: "clock_gettime of the clock {which}")
+		let now = nanos.unwrap()
+		try memory.storeWords(argumentAt(args, at: 1), words: [now / nanosPerSecond, now mod nanosPerSecond] as Words) otherwise return failure(linuxEfault)
+		return SyscallOutcome.returned(0)
+	end 'clockGettimeCall'
+
+	// nanosleepCall is nanosleep(timespec, remaining): the calling thread waits until the clock has run the time.
+	function nanosleepCall(mutates self, args Words) returns SyscallOutcome
+		// A call that returns has the timers counted after it (answered), one that waits does not: a queue reports expiries in the
+		// order in which they were counted.
+		kernel.files.timeMoved(kernel.clock.elapsed)
+		return match consumes timespecAt(memory, address: argumentAt(args, at: 0)) 'timeout'
+			nanos(span) gives self.sleepFor(span)
+			refused(outcome) gives outcome
+		end 'timeout'
+	end 'nanosleepCall'
+
+	function sleepFor(span Count) returns SyscallOutcome
+		let deadline = Deadline.some(kernel.clock.after(span))
+		let restart = restartOf(SystemCall.nanosleep, deadline: deadline)
+		return SyscallOutcome.blocked(Wait.make(WaitOn.sleep, deadline: deadline, restart: restart))
+	end 'sleepFor'
+
+	// futexWaitCall is futex(address, FUTEX_WAIT, value, timeout): the calling thread waits on the word while it holds the
+	// value, which the kernel reads as it begins the wait, so no wake comes between the read and the wait; until a wake, the
+	// timeout or no cause, which Linux allows (Machine.waits). A word that does not hold the value is EAGAIN.
+	function futexWaitCall(mutates self, args Words) returns SyscallOutcome
+		let address = argumentAt(args, at: futexAddressArg)
+		var deadline = Deadline.none
+		let timeout = argumentAt(args, at: futexTimeoutArg)
+		if timeout != 0 'timed'
+			match consumes timespecAt(memory, address: timeout) 'timeout'
+				nanos(span) then deadline = Deadline.some(kernel.clock.after(span))
+				refused(outcome) then return outcome
+			end 'timeout'
+		end 'timed'
+		if address mod futexWordBytes != 0 then return failure(linuxEinval)
+		let word = try memory.loadWordAs(address, width: ir.RawWidth.width32, how: AccessClass.relaxed) otherwise return failure(linuxEfault)
+		if word != (argumentAt(args, at: futexValueArg) and cIntMask) then return failure(linuxEagain)
+		let restart = restartOf(SystemCall.futex, deadline: deadline)
+		return SyscallOutcome.blocked(Wait.make(WaitOn.futex(address), deadline: deadline, restart: restart))
+	end 'futexWaitCall'
 
 	// tgkillCall is tgkill(process id, thread id, signal): a signal to one thread, SI_TKILL.
 	function tgkillCall(mutates self, args Words) returns SyscallOutcome
@@ -784,6 +842,12 @@ extension Machine
 			to(index, signal) gives self.sent(Option.some(index), checked: index, signal: signal, code: linuxSiTkill)
 		end 'sent'
 	end 'tgkillCall'
+
+	// namesProcess is whether a call's pid_t names the model's process: by 0, by its id, or by the id of one of its threads, each a
+	// task that find_task_by_vpid finds.
+	function namesProcess(pid Count) returns bool
+		return pid == 0 or pid == modelProcessId or liveThreadOf(thread, slots: threads, current: current, tid: pid).isSome()
+	end 'namesProcess'
 
 	// priorityTarget is the thread that getpriority or setpriority (call) of PRIO_PROCESS names by who: the calling thread by 0,
 	// any other by its id.
@@ -843,7 +907,7 @@ end 'rescheduled'
 // allBlocked is the step of a run in which no thread can run (blockedStep). Where no signal is about to be delivered, what the runtime
 // owes is asked before the clock moves: a thread whose deadline has come is no longer the cover that its wait was.
 function allBlocked(mutates m Machine, lowered opt.LoweredLists)
-	m.kernel.waitersMoved(m.memory, running: m.thread, slots: m.threads, current: m.current)
+	m.waitersMoved()
 	if not runnableOf(m.thread, slots: m.threads, current: m.current).isEmpty() then return
 	let earliest = m.earliestDue()
 	let step = blockedStep(m.thread, slots: m.threads, current: m.current, shared: m.sharedPending, earliest: earliest)
@@ -899,12 +963,6 @@ function boundedNice(asked Count) returns ir.Word
 	return nice
 end 'boundedNice'
 
-// exitOf is exit(code): the calling thread ends, and the process with it, with the code, where it is the last.
-function exitOf(running ModelThread, slots ThreadSlots, current ThreadIndex, args Words) returns SyscallOutcome
-	if othersLive(running, slots: slots, current: current) then return SyscallOutcome.threadEnded
-	return exitedWith(args)
-end 'exitOf'
-
 // SignalSent is what tgkill does with a signal: refuses it with an errno, answers that the thread is there (signal 0), or sends
 // it to the thread at a place.
 union SignalSent
@@ -913,11 +971,19 @@ union SignalSent
 	to(index ThreadIndex, signal Count)
 end 'SignalSent'
 
+// aboveZero is whether a C int, given as its 32 bits, is above 0.
+function aboveZero(bits Count) returns bool
+	return bits != 0 and (bits and cIntSignBit) == 0
+end 'aboveZero'
+
 // signalSent is what tgkill(process id, thread id, signal) does: Linux finds the thread before it looks at the signal.
 function signalSent(running ModelThread, slots ThreadSlots, current ThreadIndex, args Words) returns SignalSent
 	let signal = argumentAt(args, at: 2)
-	if argumentAt(args, at: 0) != modelProcessId then return SignalSent.refused(linuxEsrch)
-	let found = liveThreadOf(running, slots: slots, current: current, tid: argumentAt(args, at: 1))
+	let process = argumentAt(args, at: 0) and cIntMask
+	let tid = argumentAt(args, at: 1) and cIntMask
+	if not aboveZero(process) or not aboveZero(tid) then return SignalSent.refused(linuxEinval)
+	if process != modelProcessId then return SignalSent.refused(linuxEsrch)
+	let found = liveThreadOf(running, slots: slots, current: current, tid: tid)
 	if not found.isSome() then return SignalSent.refused(linuxEsrch)
 	if signal == noSignal then return SignalSent.probed
 	if not target.signalNumbered(signal, linuxSystem: true).isSome() then return SignalSent.refused(linuxEinval)
@@ -958,64 +1024,6 @@ function futexWaiters(running ModelThread, slots ThreadSlots, current ThreadInde
 	end 'threads'
 	return waiters
 end 'futexWaiters'
-
-extension Kernel
-	// threadCall answers the calls of the calling thread: its thread pointer, its id, its sleep and the clocks it reads.
-	function threadCall(mutates self, mutates memory Memory, mutates thread ModelThread, number Count, args Words) returns Option with SyscallOutcome
-		if number == linuxSysArchPrctl then return Option.some(archPrctlCall(thread, args: args))
-		if number == linuxSysGettid then return Option.some(SyscallOutcome.returned(thread.tid))
-		if number == linuxSysNanosleep then return Option.some(self.nanosleepCall(memory, args: args))
-		if number == linuxSysClockGettime then return Option.some(self.clockGettimeCall(memory, thread: thread, args: args))
-		return Option.none
-	end 'threadCall'
-
-	// clockGettimeCall is clock_gettime(clock, timespec): the time of the process's clock, or the calling thread's CPU time.
-	function clockGettimeCall(mutates memory Memory, thread ModelThread, args Words) returns SyscallOutcome
-		let which = argumentAt(args, at: 0)
-		let nanos = clock.reading(which, threadCpu: thread.cpuNanos())
-		if not nanos.isSome() then return gapOf(GapKind.unmodelled, what: "clock_gettime of the clock {which}")
-		let now = nanos.unwrap()
-		try memory.storeWords(argumentAt(args, at: 1), words: [now / nanosPerSecond, now mod nanosPerSecond] as Words) otherwise return failure(linuxEfault)
-		return SyscallOutcome.returned(0)
-	end 'clockGettimeCall'
-
-	// nanosleepCall is nanosleep(timespec, remaining): the calling thread waits until the clock has run the time.
-	function nanosleepCall(mutates self, mutates memory Memory, args Words) returns SyscallOutcome
-		return match consumes timespecAt(memory, address: argumentAt(args, at: 0)) 'timeout'
-			nanos(span) gives SyscallOutcome.blocked(Wait.make(WaitOn.sleep, deadline: Deadline.some(clock.after(span)), restart: RestartRule.restartBlock))
-			refused(outcome) gives outcome
-		end 'timeout'
-	end 'nanosleepCall'
-
-	// futexWaitCall is futex(address, FUTEX_WAIT, value, timeout): the calling thread waits on the word while it holds the
-	// value, which the kernel reads as it begins the wait, so no wake comes between the read and the wait; until a wake, the
-	// timeout or no cause, which Linux allows (Machine.waits). A word that does not hold the value is EAGAIN.
-	function futexWaitCall(mutates self, mutates memory Memory, args Words) returns SyscallOutcome
-		let address = argumentAt(args, at: futexAddressArg)
-		var deadline = Deadline.none
-		let timeout = argumentAt(args, at: futexTimeoutArg)
-		if timeout != 0 'timed'
-			match consumes timespecAt(memory, address: timeout) 'timeout'
-				nanos(span) then deadline = Deadline.some(clock.after(span))
-				refused(outcome) then return outcome
-			end 'timeout'
-		end 'timed'
-		if address mod futexWordBytes != 0 then return failure(linuxEinval)
-		let word = try memory.loadWordAs(address, width: ir.RawWidth.width32, how: AccessClass.relaxed) otherwise return failure(linuxEfault)
-		if word != (argumentAt(args, at: futexValueArg) and cIntMask) then return failure(linuxEagain)
-		let restart = RestartRule.restartBlock if deadline.isSome() else RestartRule.byAction
-		return SyscallOutcome.blocked(Wait.make(WaitOn.futex(address), deadline: deadline, restart: restart))
-	end 'futexWaitCall'
-end 'Kernel'
-
-// archPrctlCall is arch_prctl(code, address) of the calling thread: ARCH_SET_FS makes its thread pointer, which fs addresses
-// from.
-function archPrctlCall(mutates thread ModelThread, args Words) returns SyscallOutcome
-	let code = argumentAt(args, at: 0)
-	if code != linuxArchSetFs then return gapOf(GapKind.unmodelled, what: "arch_prctl with the code {code}")
-	thread.threadPointer = argumentAt(args, at: 1)
-	return SyscallOutcome.returned(0)
-end 'archPrctlCall'
 
 // BlockedStep is what a run in which no thread can run does: it delivers a signal pending for a thread that waits, which the
 // thread does not block; else it moves the clock to the earliest deadline, where the waits that end then end; and with neither,

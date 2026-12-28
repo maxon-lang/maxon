@@ -1,0 +1,32 @@
+// The call that ends a process, made by its number: exit_group ends every thread of it with the status, of which the
+// parent gets the low byte. The real system and the model must end alike.
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// expect-exit: 42
+//> exit_group: with another thread asleep in a wait, the process ends with the low byte of its status
+// with: runtime/modelcalls
+// with: runtime/looks
+// with: runtime/machinemodel
+// with: runtime/rounds
+// with: runtime/signals
+// with: runtime/threads
+
+// A status whose low byte is 42.
+let testStatus = 298 as Count
+
+function main() returns ExitCode
+	let record = alloc(waitRecordBytes)
+	__Raw.storeWord(record, offset: waitWordOffset, value: 0)
+	_ = startWait(__Raw.codeAddress("waitsForever"), record: record)
+	print("exit_group: with another thread asleep in a wait, the process ends with the low byte of its status\n")
+	_ = __Raw.syscall1(linuxSysExitGroup, arg1: testStatus)
+	return 1
+end 'main'
+
+// waitsForever sleeps in a futex wait with no deadline, on a word that nothing changes.
+function waitsForever(context Count) returns Count
+	let record = testThreadArgument(context)
+	beginWait(context)
+	let result = __Raw.syscall4(linuxSysFutex, arg1: __Raw.wrappingAdd(record, right: waitWordOffset), arg2: linuxFutexWait or linuxFutexPrivateFlag, arg3: 0, arg4: 0)
+	endWait(context, result: result)
+	return 0
+end 'waitsForever'

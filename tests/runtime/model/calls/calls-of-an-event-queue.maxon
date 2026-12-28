@@ -1,0 +1,333 @@
+// The calls of an event queue and what it watches that the machine model answers, each made by its number: epoll_create1,
+// epoll_ctl, epoll_wait, eventfd2, timerfd_create and timerfd_settime. arm64 has no epoll_wait, and makes the same wait by
+// epoll_pwait with no mask. A wait that a handler broke off fails with EINTR whether or not the handler was set with
+// SA_RESTART, and one that no handler broke goes on to its end. The real system and the model must give these lines
+// alike.
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+//> epoll_create1: an event queue is made, which an exec closes: true
+//> epoll_create1: a flag that the kernel does not know: EINVAL
+//> eventfd2: a count given at the start is read whole: true
+//> eventfd2: a read of a count of 0 that may not wait: EAGAIN
+//> eventfd2: a flag that the kernel does not know: EINVAL
+//> timerfd_create: a timer of the monotonic clock is made, which an exec closes: true
+//> timerfd_create: a flag that the kernel does not know: EINVAL
+//> epoll_ctl: an fd is added: 0, and again: EEXIST
+//> epoll_ctl: what it is watched for is changed: 0, and it is taken off: 0
+//> epoll_ctl: a change, and a removal, of an fd that is not watched: ENOENT, ENOENT
+//> epoll_ctl: of a queue that is no event queue, and of the queue itself: EINVAL, EINVAL
+//> epoll_ctl: of an fd that is closed: EBADF
+//> epoll_ctl: an event at an address that is not mapped: EFAULT
+//> epoll_wait: nothing to report, and no time to wait: 0
+//> epoll_wait: an eventfd that was written is reported with its key: 1, true
+//> epoll_wait: an fd watched by its level is reported again while it is ready: 1
+//> epoll_wait: an fd watched by its edges is reported once, and again after a write: 1, 0, 1
+//> epoll_wait: an fd watched for one report is reported again once it is changed: 1, 0, 1
+//> epoll_wait: an eventfd with room is reported writable: 1, true
+//> epoll_wait: room for no events: EINVAL
+//> epoll_wait: of a queue that is no event queue, and of one that is closed: EINVAL, EBADF
+//> epoll_wait: room for events at an address that is not mapped: EFAULT
+//> epoll_wait: a wait of 20 ms with nothing to report: 0, after the time asked: true
+//> epoll_wait: a wait that a handler with SA_RESTART broke off: 1 handler, EINTR
+//> epoll_wait: a wait that a handler without SA_RESTART broke off: 1 handler, EINTR
+//> epoll_wait: a wait that an ignored signal was sent to goes on to its end: 0, after the time asked: true
+//> timerfd_settime: a timer set once is reported when it expires, and read as one expiry: 0, 1, true
+//> timerfd_settime: the old setting is given as the timer is set again: 0, true
+//> timerfd_settime: a timer with a period counts each expiry: true
+//> timerfd_settime: a timer that is disarmed expires no more: 0, EAGAIN, 0
+//> timerfd_settime: a time whose nanoseconds are a second: EINVAL
+//> timerfd_settime: a flag that the kernel does not know: EINVAL
+//> timerfd_settime: of an fd that is no timer: EINVAL
+//> timerfd_settime: a setting at an address that is not mapped: EFAULT
+// with: runtime/modelcalls
+// with: runtime/looks
+// with: runtime/machinemodel
+// with: runtime/rounds
+// with: runtime/signals
+// with: runtime/threads
+
+// An address that no program has mapped.
+let unmappedAddress = 16 as Count
+
+let unknownFlag = 1 as Count
+
+let epollCtlMod = 3 as Count
+
+let epollOneShot = 1073741824 as Count
+
+let unknownTimerFlag = 8 as Count
+
+let testKey = 0x6B6579 as Count
+
+let shortWaitMillis = 20 as Count
+
+let leftAloneMillis = 300 as Count
+
+let periodNanos = 1000000 as Count
+
+let computedNanos = 20000000 as Count
+
+let longNanos = 100000000000 as Count
+
+let givenCount = 5 as Count
+
+function main() returns ExitCode
+	creations()
+	controls()
+	reports()
+	handleOnThreads(linuxSigusr1, restarts: true)
+	brokenWait("with")
+	handleOnThreads(linuxSigusr1, restarts: false)
+	brokenWait("without")
+	leftAlone()
+	timers()
+	return 0
+end 'main'
+
+function epollCreate(flags Count) returns Count
+	return __Raw.syscall1(linuxSysEpollCreate1, arg1: flags)
+end 'epollCreate'
+
+function eventfd(count Count, flags Count) returns Count
+	return __Raw.syscall2(linuxSysEventfd2, arg1: count, arg2: flags)
+end 'eventfd'
+
+function timerfdCreate(flags Count) returns Count
+	return __Raw.syscall2(linuxSysTimerfdCreate, arg1: linuxClockMonotonic, arg2: flags)
+end 'timerfdCreate'
+
+function closeIt(fd Count)
+	if failed(__Raw.syscall1(linuxSysClose, arg1: fd)) then panic("an fd of the test's was not closed")
+end 'closeIt'
+
+function closedOnExec(fd Count) returns bool
+	return __Raw.syscall3(linuxSysFcntl, arg1: fd, arg2: linuxFcntlGetDescriptorFlags, arg3: 0) == 1
+end 'closedOnExec'
+
+function readCount(fd Count, value Count) returns Count
+	return __Raw.syscall3(linuxSysRead, arg1: fd, arg2: value, arg3: wordBytes)
+end 'readCount'
+
+function writeCount(fd Count, count Count) returns Count
+	let value = __Raw.frameBuffer(wordBytes)
+	__Raw.storeWord(value, offset: 0, value: count)
+	return __Raw.syscall3(linuxSysWrite, arg1: fd, arg2: value, arg3: wordBytes)
+end 'writeCount'
+
+function made() returns Count
+	let fd = eventfd(0, flags: linuxEventfdFlags)
+	if failed(fd) then panic("an eventfd was not made")
+	return fd
+end 'made'
+
+function queueMade() returns Count
+	let queue = epollCreate(linuxEpollCloexec)
+	if failed(queue) then panic("an event queue was not made")
+	return queue
+end 'queueMade'
+
+function creations()
+	let queue = epollCreate(linuxEpollCloexec)
+	print("epoll_create1: an event queue is made, which an exec closes: {not failed(queue) and closedOnExec(queue)}\n")
+	print("epoll_create1: a flag that the kernel does not know: {answerName(epollCreate(unknownFlag))}\n")
+	let value = __Raw.frameBuffer(wordBytes)
+	let counted = eventfd(givenCount, flags: linuxEventfdFlags)
+	let read = readCount(counted, value: value)
+	print("eventfd2: a count given at the start is read whole: {read == wordBytes and __Raw.loadWord(value, offset: 0) == givenCount}\n")
+	print("eventfd2: a read of a count of 0 that may not wait: {answerName(readCount(counted, value: value))}\n")
+	print("eventfd2: a flag that the kernel does not know: {answerName(eventfd(0, flags: unknownTimerFlag))}\n")
+	let timer = timerfdCreate(linuxTimerfdFlags)
+	print("timerfd_create: a timer of the monotonic clock is made, which an exec closes: {not failed(timer) and closedOnExec(timer)}\n")
+	print("timerfd_create: a flag that the kernel does not know: {answerName(timerfdCreate(unknownFlag))}\n")
+	closeIt(timer)
+	closeIt(counted)
+	closeIt(queue)
+end 'creations'
+
+function control(queue Count, operation Count, fd Count, events Count) returns Count
+	let event = __Raw.frameBuffer(linuxEpollEventBytes)
+	__Raw.storeWord32(event, offset: 0, value: events)
+	__Raw.storeWord(event, offset: linuxEpollEventDataOffset, value: testKey)
+	return __Raw.syscall4(linuxSysEpollCtl, arg1: queue, arg2: operation, arg3: fd, arg4: event)
+end 'control'
+
+function controls()
+	let queue = queueMade()
+	let counter = made()
+	let other = made()
+	let added = control(queue, operation: linuxEpollCtlAdd, fd: counter, events: linuxEpollIn)
+	print("epoll_ctl: an fd is added: {answerName(added)}, and again: {answerName(control(queue, operation: linuxEpollCtlAdd, fd: counter, events: linuxEpollIn))}\n")
+	let changed = control(queue, operation: epollCtlMod, fd: counter, events: linuxEpollOut)
+	print("epoll_ctl: what it is watched for is changed: {answerName(changed)}, and it is taken off: {answerName(control(queue, operation: linuxEpollCtlDel, fd: counter, events: 0))}\n")
+	print("epoll_ctl: a change, and a removal, of an fd that is not watched: {answerName(control(queue, operation: epollCtlMod, fd: counter, events: linuxEpollIn))}, {answerName(control(queue, operation: linuxEpollCtlDel, fd: counter, events: 0))}\n")
+	print("epoll_ctl: of a queue that is no event queue, and of the queue itself: {answerName(control(other, operation: linuxEpollCtlAdd, fd: counter, events: linuxEpollIn))}, {answerName(control(queue, operation: linuxEpollCtlAdd, fd: queue, events: linuxEpollIn))}\n")
+	closeIt(other)
+	print("epoll_ctl: of an fd that is closed: {answerName(control(queue, operation: linuxEpollCtlAdd, fd: other, events: linuxEpollIn))}\n")
+	print("epoll_ctl: an event at an address that is not mapped: {answerName(__Raw.syscall4(linuxSysEpollCtl, arg1: queue, arg2: linuxEpollCtlAdd, arg3: counter, arg4: unmappedAddress))}\n")
+	closeIt(counter)
+	closeIt(queue)
+end 'controls'
+
+function epollWait(queue Count, events Count, most Count, millis Count) returns Count
+	#if arch(arm64)
+		return __Raw.syscall6(linuxSysEpollPwait, arg1: queue, arg2: events, arg3: most, arg4: millis, arg5: 0, arg6: linuxSignalMaskBytes)
+	#else
+		return __Raw.syscall4(linuxSysEpollWait, arg1: queue, arg2: events, arg3: most, arg4: millis)
+	#endif
+end 'epollWait'
+
+// ready is how many events the queue reports at once, into events.
+function ready(queue Count, events Count) returns Count
+	return epollWait(queue, events: events, most: 1, millis: 0)
+end 'ready'
+
+function reports()
+	let queue = queueMade()
+	let counter = made()
+	let events = __Raw.frameBuffer(linuxEpollEventBytes)
+	let value = __Raw.frameBuffer(wordBytes)
+	_ = control(queue, operation: linuxEpollCtlAdd, fd: counter, events: linuxEpollIn)
+	print("epoll_wait: nothing to report, and no time to wait: {answerName(ready(queue, events: events))}\n")
+	_ = writeCount(counter, count: 1)
+	let first = ready(queue, events: events)
+	let keyed = __Raw.loadWord32(events, offset: 0) == linuxEpollIn and __Raw.loadWord(events, offset: linuxEpollEventDataOffset) == testKey
+	print("epoll_wait: an eventfd that was written is reported with its key: {answerName(first)}, {keyed}\n")
+	print("epoll_wait: an fd watched by its level is reported again while it is ready: {answerName(ready(queue, events: events))}\n")
+	_ = control(queue, operation: epollCtlMod, fd: counter, events: linuxEpollIn or linuxEpollEt)
+	let edge = ready(queue, events: events)
+	let quiet = ready(queue, events: events)
+	_ = writeCount(counter, count: 1)
+	print("epoll_wait: an fd watched by its edges is reported once, and again after a write: {answerName(edge)}, {answerName(quiet)}, {answerName(ready(queue, events: events))}\n")
+	_ = control(queue, operation: epollCtlMod, fd: counter, events: linuxEpollIn or epollOneShot)
+	let once = ready(queue, events: events)
+	_ = writeCount(counter, count: 1)
+	let off = ready(queue, events: events)
+	_ = control(queue, operation: epollCtlMod, fd: counter, events: linuxEpollIn or epollOneShot)
+	print("epoll_wait: an fd watched for one report is reported again once it is changed: {answerName(once)}, {answerName(off)}, {answerName(ready(queue, events: events))}\n")
+	_ = readCount(counter, value: value)
+	_ = control(queue, operation: epollCtlMod, fd: counter, events: linuxEpollOut)
+	let room = ready(queue, events: events)
+	print("epoll_wait: an eventfd with room is reported writable: {answerName(room)}, {__Raw.loadWord32(events, offset: 0) == linuxEpollOut}\n")
+	print("epoll_wait: room for no events: {answerName(epollWait(queue, events: events, most: 0, millis: 0))}\n")
+	let closed = queueMade()
+	closeIt(closed)
+	print("epoll_wait: of a queue that is no event queue, and of one that is closed: {answerName(ready(counter, events: events))}, {answerName(ready(closed, events: events))}\n")
+	print("epoll_wait: room for events at an address that is not mapped: {answerName(ready(queue, events: unmappedAddress))}\n")
+	_ = control(queue, operation: linuxEpollCtlDel, fd: counter, events: 0)
+	let record = waiterOn(queue, millis: shortWaitMillis)
+	_ = startWait(__Raw.codeAddress("waitsOnQueue"), record: record)
+	let result = awaitWait(record)
+	print("epoll_wait: a wait of 20 ms with nothing to report: {answerName(result)}, after the time asked: {waitedFor(record, millis: shortWaitMillis)}\n")
+	free(record)
+	closeIt(counter)
+	closeIt(queue)
+end 'reports'
+
+function waiterOn(queue Count, millis Count) returns Count
+	let record = alloc(waitRecordBytes)
+	__Raw.storeWord(record, offset: waitArgumentOffset, value: queue)
+	__Raw.storeWord(record, offset: waitWordOffset, value: millis)
+	return record
+end 'waiterOn'
+
+// waitedFor is whether the wait that a record's thread made lasted this many milliseconds or more.
+function waitedFor(record Count, millis Count) returns bool
+	let nanos = try millis * nanosPerMilli otherwise panic("a wait past the word")
+	return __Raw.loadWord(record, offset: waitNanosOffset) >= nanos
+end 'waitedFor'
+
+// waitsOnQueue waits on the event queue of its record's argument for the milliseconds that the record says, and leaves how
+// long the wait was.
+function waitsOnQueue(context Count) returns Count
+	let record = testThreadArgument(context)
+	let queue = __Raw.loadWord(record, offset: waitArgumentOffset)
+	let millis = __Raw.loadWord(record, offset: waitWordOffset)
+	let events = __Raw.frameBuffer(linuxEpollEventBytes)
+	beginWait(context)
+	let began = monotonicNanos()
+	let result = epollWait(queue, events: events, most: 1, millis: millis)
+	__Raw.storeWord(record, offset: waitNanosOffset, value: __Raw.wrappingSub(monotonicNanos(), right: began))
+	endWait(context, result: result)
+	return 0
+end 'waitsOnQueue'
+
+function brokenWait(how String)
+	let queue = queueMade()
+	let record = waiterOn(queue, millis: __Raw.wrappingSub(0, right: 1))
+	let thread = startWait(__Raw.codeAddress("waitsOnQueue"), record: record)
+	signalThread(thread, signal: linuxSigusr1)
+	let result = awaitWait(record)
+	print("epoll_wait: a wait that a handler {how} SA_RESTART broke off: {__Raw.loadWord(record, offset: waitHandledOffset)} handler, {answerName(result)}\n")
+	free(record)
+	closeIt(queue)
+end 'brokenWait'
+
+function leftAlone()
+	ignoreSignal(linuxSigusr2)
+	let queue = queueMade()
+	let record = waiterOn(queue, millis: leftAloneMillis)
+	let thread = startWait(__Raw.codeAddress("waitsOnQueue"), record: record)
+	signalThread(thread, signal: linuxSigusr2)
+	let result = awaitWait(record)
+	print("epoll_wait: a wait that an ignored signal was sent to goes on to its end: {answerName(result)}, after the time asked: {waitedFor(record, millis: leftAloneMillis)}\n")
+	free(record)
+	closeIt(queue)
+end 'leftAlone'
+
+function compute(nanos Count)
+	let finish = __Raw.wrappingAdd(monotonicNanos(), right: nanos)
+	while monotonicNanos() < finish 'computes'
+		__Raw.spinPause()
+	end 'computes'
+end 'compute'
+
+function setTimer(timer Count, flags Count, given Count, old Count) returns Count
+	return __Raw.syscall4(linuxSysTimerfdSettime, arg1: timer, arg2: flags, arg3: given, arg4: old)
+end 'setTimer'
+
+function storeSetting(setting Count, interval Count, value Count)
+	storeTimespec(__Raw.wrappingAdd(setting, right: linuxItimerspecIntervalOffset), nanos: interval)
+	storeTimespec(__Raw.wrappingAdd(setting, right: linuxItimerspecValueOffset), nanos: value)
+end 'storeSetting'
+
+function timers()
+	let queue = queueMade()
+	let timer = timerfdCreate(linuxTimerfdFlags)
+	if failed(timer) then panic("a timer was not made")
+	_ = control(queue, operation: linuxEpollCtlAdd, fd: timer, events: linuxEpollIn)
+	let given = __Raw.frameBuffer(linuxItimerspecBytes)
+	let found = __Raw.frameBuffer(linuxItimerspecBytes)
+	let events = __Raw.frameBuffer(linuxEpollEventBytes)
+	let value = __Raw.frameBuffer(wordBytes)
+	storeSetting(given, interval: 0, value: periodNanos)
+	let armed = setTimer(timer, flags: 0, given: given, old: 0)
+	compute(computedNanos)
+	let reported = ready(queue, events: events)
+	let read = readCount(timer, value: value)
+	print("timerfd_settime: a timer set once is reported when it expires, and read as one expiry: {answerName(armed)}, {answerName(reported)}, {read == wordBytes and __Raw.loadWord(value, offset: 0) == 1}\n")
+	storeSetting(given, interval: 0, value: longNanos)
+	_ = setTimer(timer, flags: 0, given: given, old: 0)
+	let again = setTimer(timer, flags: 0, given: given, old: found)
+	let left = timespecNanos(__Raw.wrappingAdd(found, right: linuxItimerspecValueOffset))
+	let period = timespecNanos(__Raw.wrappingAdd(found, right: linuxItimerspecIntervalOffset))
+	print("timerfd_settime: the old setting is given as the timer is set again: {answerName(again)}, {left > 0 and left <= longNanos and period == 0}\n")
+	storeSetting(given, interval: periodNanos, value: periodNanos)
+	_ = setTimer(timer, flags: 0, given: given, old: 0)
+	compute(computedNanos)
+	_ = readCount(timer, value: value)
+	print("timerfd_settime: a timer with a period counts each expiry: {__Raw.loadWord(value, offset: 0) >= 2}\n")
+	storeSetting(given, interval: 0, value: 0)
+	let disarmed = setTimer(timer, flags: 0, given: given, old: 0)
+	compute(computedNanos)
+	let none = readCount(timer, value: value)
+	print("timerfd_settime: a timer that is disarmed expires no more: {answerName(disarmed)}, {answerName(none)}, {answerName(ready(queue, events: events))}\n")
+	__Raw.storeWord(__Raw.wrappingAdd(given, right: linuxItimerspecValueOffset), offset: linuxTimespecNanosOffset, value: nanosPerSecond)
+	print("timerfd_settime: a time whose nanoseconds are a second: {answerName(setTimer(timer, flags: 0, given: given, old: 0))}\n")
+	storeSetting(given, interval: 0, value: longNanos)
+	print("timerfd_settime: a flag that the kernel does not know: {answerName(setTimer(timer, flags: unknownTimerFlag, given: given, old: 0))}\n")
+	let counter = made()
+	print("timerfd_settime: of an fd that is no timer: {answerName(setTimer(counter, flags: 0, given: given, old: 0))}\n")
+	print("timerfd_settime: a setting at an address that is not mapped: {answerName(setTimer(timer, flags: 0, given: unmappedAddress, old: 0))}\n")
+	closeIt(counter)
+	closeIt(timer)
+	closeIt(queue)
+end 'timers'

@@ -78,7 +78,7 @@ function storeSigframe(mutates memory Memory, place FramePlace, contents FrameCo
 	try memory.storeWord(place.frame, value: contents.restorer, width: ir.RawWidth.width64)
 	let uc = place.ucontext()
 	try memory.storeWord(ir.wrapAdd(uc, b: linuxX64UcontextFlagsOffset), value: linuxUcFpXstate, width: ir.RawWidth.width64)
-	try memory.storeWords(ir.wrapAdd(uc, b: linuxX64UcontextStackOffset), words: contents.alt.words(contents.regs.sp()))
+	try memory.storeWords(ir.wrapAdd(uc, b: linuxX64UcontextStackOffset), words: contents.alt.words(contents.alt.flags))
 	for number in 0 upto generalCount 'registers'
 		try memory.storeWord(savedRegisterAddress(uc, number: number as Count), value: contents.regs.word(number as Count), width: ir.RawWidth.width64)
 	end 'registers'
@@ -150,16 +150,16 @@ function storeFaultInfo(mutates memory Memory, at Count, code Count, address Cou
 end 'storeFaultInfo'
 
 // Restored is what rt_sigreturn reads back from the frame whose ucontext is at the stack pointer: the registers, the address
-// the code goes on from, the flags, the mask and the alternate stack.
+// the code goes on from, the flags, the mask and the stack_t of the alternate stack.
 type Restored
 	var regs as Registers
 	var pc as Count
 	var flags as Count
 	var mask as Count
-	var alt as AltStack
+	var stack as Words
 
-	static function make(consumes regs Registers, pc Count, flags Count, mask Count, consumes alt AltStack) returns Restored
-		return Restored{regs: regs, pc: pc, flags: flags, mask: mask, alt: alt}
+	static function make(consumes regs Registers, pc Count, flags Count, mask Count, consumes stack Words) returns Restored
+		return Restored{regs: regs, pc: pc, flags: flags, mask: mask, stack: stack}
 	end 'make'
 end 'Restored'
 
@@ -177,8 +177,8 @@ function restoredFrom(mutates memory Memory, regs Registers) returns Restored th
 	let mask = try memory.loadWord(ir.wrapAdd(uc, b: linuxX64UcontextMaskOffset), width: ir.RawWidth.width64)
 	let fpstate = try memory.loadWord(ir.wrapAdd(uc, b: linuxX64UcontextFpstateOffset), width: ir.RawWidth.width64)
 	try loadFpstate(memory, at: fpstate, regs: restored)
-	let alt = AltStack.ofWords(try memory.loadWords(ir.wrapAdd(uc, b: linuxX64UcontextStackOffset), count: stackWords))
-	return Restored.make(restored, pc: pc, flags: flags, mask: mask, alt: alt)
+	let stack = try memory.loadWords(ir.wrapAdd(uc, b: linuxX64UcontextStackOffset), count: stackWords)
+	return Restored.make(restored, pc: pc, flags: flags, mask: mask, stack: stack)
 end 'restoredFrom'
 
 function loadFpstate(mutates memory Memory, at Count, mutates regs Registers) throws Fault

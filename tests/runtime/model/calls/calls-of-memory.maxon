@@ -1,0 +1,201 @@
+// The calls of memory that the machine model answers, each made by its number: mmap, munmap, mprotect and madvise of
+// anonymous private memory. The real system and the model must give these lines alike.
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+//> mmap: a map of anonymous memory is page-aligned and reads zero: true
+//> mmap: a word written to a map reads back: true
+//> mmap: a free address given as a hint is where the map lies: true
+//> mmap: a hint over a map leaves that map and lies elsewhere: true
+//> mmap: a fixed map over a map replaces its pages with zero pages: true
+//> mmap: a map that reserves no swap is taken: true
+//> mmap: a map with a protection bit that the kernel does not know is taken: true
+//> mmap: a map of no bytes: EINVAL
+//> mmap: a fixed map at an address off a page: EINVAL
+//> mmap: a map longer than the address space: ENOMEM
+//> mmap: a map past the process's limit of address space: ENOMEM
+//> munmap: the middle page of a map: 0, and the pages beside it keep their words: true
+//> munmap: a page that is not mapped: 0
+//> munmap: an address off a page: EINVAL
+//> munmap: no bytes: EINVAL
+//> mprotect: a page made inaccessible and then writable again: 0 and 0, keeping its word: true
+//> mprotect: an address off a page: EINVAL
+//> mprotect: a protection bit that the kernel does not know: EINVAL
+//> mprotect: a page that is not mapped: ENOMEM
+//> mprotect: no bytes: 0
+//> mprotect: no bytes, with a protection bit that the kernel does not know: 0
+//> mprotect: PROT_SEM beside reading and writing: 0
+//> mprotect: PROT_GROWSDOWN and PROT_GROWSUP together: EINVAL
+//> mprotect: PROT_GROWSDOWN of a map that does not grow: EINVAL
+//> mprotect: PROT_GROWSDOWN of a page that is not mapped: ENOMEM
+//> mprotect: a length that runs past the end of the address space: ENOMEM
+//> madvise: MADV_DONTNEED of a written page: 0, and the page reads zero: true
+//> madvise: MADV_DONTDUMP of a page: 0
+//> madvise: an address off a page: EINVAL
+//> madvise: a page that is not mapped: ENOMEM
+//> madvise: no bytes: 0
+// with: runtime/modelcalls
+// with: runtime/looks
+// with: runtime/machinemodel
+// with: runtime/rounds
+// with: runtime/threads
+
+let pages = 4 as Count
+
+let pagesBytes = 16384 as Count
+
+let testWritten = 0x5A5A5A5A as Count
+
+// A protection bit that no kernel knows.
+let unknownProtection = 0x100 as Count
+
+// PROT_SEM, PROT_GROWSDOWN and PROT_GROWSUP, and the length that ends where the word does.
+let semaphoreProtection = 8 as Count
+
+let growsDownProtection = 0x01000000 as Count
+
+let growsUpProtection = 0x02000000 as Count
+
+let everyByte = 18446744073709551615 as Count
+
+// A length past every address space.
+let pastAddressSpace = 1152921504606846976 as Count
+
+// RLIMIT_AS, a soft limit of it that no run is near, and a map past it.
+let addressSpaceResource = 9 as Count
+
+let testAddressLimit = 1099511627776 as Count
+
+let pastAddressLimit = 2199023255552 as Count
+
+// The words of a struct rlimit: the soft limit, then the hard one.
+let limitBytes = 16 as Count
+
+function main() returns ExitCode
+	maps()
+	unmaps()
+	protections()
+	advice()
+	return 0
+end 'main'
+
+function mapAt(address Count, bytes Count, protection Count, flags Count) returns Count
+	return __Raw.syscall6(linuxSysMmap, arg1: address, arg2: bytes, arg3: protection, arg4: flags, arg5: noFd, arg6: noMappingOffset)
+end 'mapAt'
+
+function mapBytes(bytes Count) returns Count
+	let block = mapAt(0, bytes: bytes, protection: linuxProtReadWrite, flags: linuxMapAnonPrivate)
+	if failed(block) then panic("a map of anonymous memory was refused: {answerName(block)}")
+	return block
+end 'mapBytes'
+
+function unmap(address Count, bytes Count) returns Count
+	return __Raw.syscall2(linuxSysMunmap, arg1: address, arg2: bytes)
+end 'unmap'
+
+function mapped(address Count) returns Count
+	return __Raw.wrappingAdd(address, right: linuxPageBytes)
+end 'mapped'
+
+// mapOutcome is what a map that should be refused did.
+function mapOutcome(result Count) returns String
+	if failed(result) then return answerName(result)
+	return "a map"
+end 'mapOutcome'
+
+function maps()
+	let block = mapBytes(pagesBytes)
+	let zero = block mod linuxPageBytes == 0 and __Raw.loadWord(block, offset: 0) == 0 and __Raw.loadWord(block, offset: pagesBytes - wordBytes) == 0
+	print("mmap: a map of anonymous memory is page-aligned and reads zero: {zero}\n")
+	__Raw.storeWord(block, offset: 0, value: testWritten)
+	print("mmap: a word written to a map reads back: {__Raw.loadWord(block, offset: 0) == testWritten}\n")
+	let free = mapBytes(linuxPageBytes)
+	_ = unmap(free, bytes: linuxPageBytes)
+	let hinted = mapAt(free, bytes: linuxPageBytes, protection: linuxProtReadWrite, flags: linuxMapAnonPrivate)
+	print("mmap: a free address given as a hint is where the map lies: {hinted == free}\n")
+	let over = mapAt(block, bytes: linuxPageBytes, protection: linuxProtReadWrite, flags: linuxMapAnonPrivate)
+	print("mmap: a hint over a map leaves that map and lies elsewhere: {not failed(over) and over != block and __Raw.loadWord(block, offset: 0) == testWritten}\n")
+	let fixed = mapAt(block, bytes: linuxPageBytes, protection: linuxProtReadWrite, flags: linuxMapAnonPrivate or linuxMapFixed)
+	print("mmap: a fixed map over a map replaces its pages with zero pages: {fixed == block and __Raw.loadWord(block, offset: 0) == 0}\n")
+	let unreserved = mapAt(0, bytes: linuxPageBytes, protection: linuxProtReadWrite, flags: linuxMapAnonPrivate or linuxMapNoReserve)
+	print("mmap: a map that reserves no swap is taken: {not failed(unreserved)}\n")
+	let odd = mapAt(0, bytes: linuxPageBytes, protection: linuxProtReadWrite or unknownProtection, flags: linuxMapAnonPrivate)
+	print("mmap: a map with a protection bit that the kernel does not know is taken: {not failed(odd)}\n")
+	print("mmap: a map of no bytes: {mapOutcome(mapAt(0, bytes: 0, protection: linuxProtReadWrite, flags: linuxMapAnonPrivate))}\n")
+	print("mmap: a fixed map at an address off a page: {mapOutcome(mapAt(__Raw.wrappingAdd(block, right: 1), bytes: linuxPageBytes, protection: linuxProtReadWrite, flags: linuxMapAnonPrivate or linuxMapFixed))}\n")
+	print("mmap: a map longer than the address space: {mapOutcome(mapAt(0, bytes: pastAddressSpace, protection: linuxProtReadWrite, flags: linuxMapAnonPrivate or linuxMapNoReserve))}\n")
+	print("mmap: a map past the process's limit of address space: {mapPastLimit()}\n")
+	_ = unmap(block, bytes: pagesBytes)
+	_ = unmap(hinted, bytes: linuxPageBytes)
+	_ = unmap(over, bytes: linuxPageBytes)
+	_ = unmap(unreserved, bytes: linuxPageBytes)
+	_ = unmap(odd, bytes: linuxPageBytes)
+end 'maps'
+
+// mapPastLimit is what a map past the soft limit of the address space did, the limit put back before anything else maps.
+function mapPastLimit() returns String
+	let kept = __Raw.frameBuffer(limitBytes)
+	let lowered = __Raw.frameBuffer(limitBytes)
+	if failed(__Raw.syscall4(linuxSysPrlimit64, arg1: 0, arg2: addressSpaceResource, arg3: 0, arg4: kept)) then panic("the limit of the address space was not read")
+	__Raw.storeWord(lowered, offset: 0, value: testAddressLimit)
+	__Raw.storeWord(lowered, offset: wordBytes, value: __Raw.loadWord(kept, offset: wordBytes))
+	if failed(__Raw.syscall4(linuxSysPrlimit64, arg1: 0, arg2: addressSpaceResource, arg3: lowered, arg4: 0)) then panic("the limit of the address space was not lowered")
+	let refused = mapAt(0, bytes: pastAddressLimit, protection: linuxProtNone, flags: linuxMapAnonPrivate or linuxMapNoReserve)
+	if failed(__Raw.syscall4(linuxSysPrlimit64, arg1: 0, arg2: addressSpaceResource, arg3: kept, arg4: 0)) then panic("the limit of the address space was not put back")
+	return mapOutcome(refused)
+end 'mapPastLimit'
+
+function unmaps()
+	let block = mapBytes(3 * 4096)
+	let last = mapped(mapped(block))
+	__Raw.storeWord(block, offset: 0, value: testWritten)
+	__Raw.storeWord(last, offset: 0, value: testWritten)
+	let middle = unmap(mapped(block), bytes: linuxPageBytes)
+	print("munmap: the middle page of a map: {answerName(middle)}, and the pages beside it keep their words: {__Raw.loadWord(block, offset: 0) == testWritten and __Raw.loadWord(last, offset: 0) == testWritten}\n")
+	print("munmap: a page that is not mapped: {answerName(unmap(mapped(block), bytes: linuxPageBytes))}\n")
+	print("munmap: an address off a page: {answerName(unmap(__Raw.wrappingAdd(block, right: 1), bytes: linuxPageBytes))}\n")
+	print("munmap: no bytes: {answerName(unmap(block, bytes: 0))}\n")
+	_ = unmap(block, bytes: linuxPageBytes)
+	_ = unmap(last, bytes: linuxPageBytes)
+end 'unmaps'
+
+function protect(address Count, bytes Count, protection Count) returns Count
+	return __Raw.syscall3(linuxSysMprotect, arg1: address, arg2: bytes, arg3: protection)
+end 'protect'
+
+function protections()
+	let block = mapBytes(linuxPageBytes)
+	let hole = mapBytes(linuxPageBytes)
+	_ = unmap(hole, bytes: linuxPageBytes)
+	__Raw.storeWord(block, offset: 0, value: testWritten)
+	let closed = protect(block, bytes: linuxPageBytes, protection: linuxProtNone)
+	let opened = protect(block, bytes: linuxPageBytes, protection: linuxProtReadWrite)
+	print("mprotect: a page made inaccessible and then writable again: {answerName(closed)} and {answerName(opened)}, keeping its word: {__Raw.loadWord(block, offset: 0) == testWritten}\n")
+	print("mprotect: an address off a page: {answerName(protect(__Raw.wrappingAdd(block, right: 1), bytes: linuxPageBytes, protection: linuxProtReadWrite))}\n")
+	print("mprotect: a protection bit that the kernel does not know: {answerName(protect(block, bytes: linuxPageBytes, protection: unknownProtection))}\n")
+	print("mprotect: a page that is not mapped: {answerName(protect(hole, bytes: linuxPageBytes, protection: linuxProtReadWrite))}\n")
+	print("mprotect: no bytes: {answerName(protect(block, bytes: 0, protection: linuxProtReadWrite))}\n")
+	print("mprotect: no bytes, with a protection bit that the kernel does not know: {answerName(protect(block, bytes: 0, protection: unknownProtection))}\n")
+	print("mprotect: PROT_SEM beside reading and writing: {answerName(protect(block, bytes: linuxPageBytes, protection: linuxProtReadWrite or semaphoreProtection))}\n")
+	print("mprotect: PROT_GROWSDOWN and PROT_GROWSUP together: {answerName(protect(block, bytes: linuxPageBytes, protection: growsDownProtection or growsUpProtection))}\n")
+	print("mprotect: PROT_GROWSDOWN of a map that does not grow: {answerName(protect(block, bytes: linuxPageBytes, protection: linuxProtReadWrite or growsDownProtection))}\n")
+	print("mprotect: PROT_GROWSDOWN of a page that is not mapped: {answerName(protect(hole, bytes: linuxPageBytes, protection: linuxProtReadWrite or growsDownProtection))}\n")
+	print("mprotect: a length that runs past the end of the address space: {answerName(protect(block, bytes: everyByte, protection: linuxProtReadWrite))}\n")
+	_ = unmap(block, bytes: linuxPageBytes)
+end 'protections'
+
+function advise(address Count, bytes Count, advice Count) returns Count
+	return __Raw.syscall3(linuxSysMadvise, arg1: address, arg2: bytes, arg3: advice)
+end 'advise'
+
+function advice()
+	let block = mapBytes(linuxPageBytes)
+	let hole = mapBytes(linuxPageBytes)
+	_ = unmap(hole, bytes: linuxPageBytes)
+	__Raw.storeWord(block, offset: 0, value: testWritten)
+	let dropped = advise(block, bytes: linuxPageBytes, advice: linuxMadvDontNeed)
+	print("madvise: MADV_DONTNEED of a written page: {answerName(dropped)}, and the page reads zero: {__Raw.loadWord(block, offset: 0) == 0}\n")
+	print("madvise: MADV_DONTDUMP of a page: {answerName(advise(block, bytes: linuxPageBytes, advice: linuxMadvDontDump))}\n")
+	print("madvise: an address off a page: {answerName(advise(__Raw.wrappingAdd(block, right: 1), bytes: linuxPageBytes, advice: linuxMadvDontNeed))}\n")
+	print("madvise: a page that is not mapped: {answerName(advise(hole, bytes: linuxPageBytes, advice: linuxMadvDontNeed))}\n")
+	print("madvise: no bytes: {answerName(advise(block, bytes: 0, advice: linuxMadvDontNeed))}\n")
+	_ = unmap(block, bytes: linuxPageBytes)
+end 'advice'

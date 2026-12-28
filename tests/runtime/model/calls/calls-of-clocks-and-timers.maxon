@@ -1,0 +1,397 @@
+// The calls of clocks and timers that the machine model answers, each made by its number: clock_gettime, nanosleep,
+// timer_create, timer_settime, timer_gettime, timer_delete and setitimer. A nanosleep that a handler broke off fails with
+// EINTR and the time left, whether or not the handler was set with SA_RESTART, and one that no handler broke goes on to
+// its end. The real system and the model must give these lines alike.
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+//> clock_gettime: the monotonic clock never goes back: 0, true
+//> clock_gettime: the calendar reads a time past 2023: 0, true
+//> clock_gettime: the clock since the boot is at least the monotonic one: 0, true
+//> clock_gettime: a thread's processor time grows as it computes, and by less than it sleeps: 0, true
+//> clock_gettime: a time for an address that is not mapped: EFAULT
+//> nanosleep: a sleep of 10 ms: 0, for at least that long: true
+//> nanosleep: a sleep of no time: 0
+//> nanosleep: nanoseconds that are a second, and seconds below 0: EINVAL, EINVAL
+//> nanosleep: a time at an address that is not mapped: EFAULT
+//> nanosleep: a sleep that a handler with SA_RESTART broke off: 1 handler, EINTR, with the time left written: true
+//> nanosleep: a sleep that a handler without SA_RESTART broke off: 1 handler, EINTR, with the time left written: true
+//> nanosleep: a sleep that an ignored signal was sent to goes on to its end: 0, after the time asked: true
+//> timer_create: a timer of the processor time of its thread, which it tells: 0
+//> timer_create: a timer of a thread's processor time by the thread's clock: 0, an id of its own: true
+//> timer_create: a thread that there is none of: EINVAL
+//> timer_create: a signal that there is none of: EINVAL
+//> timer_create: past the limit of pending signals: EAGAIN
+//> timer_create: an id for an address that is not mapped: EFAULT
+//> timer_settime: an armed timer sends its signal again and again, told as a timer's with its id: 0, true
+//> timer_gettime: an armed timer tells its period, and a time left within it: 0, true
+//> timer_settime: the old setting is given as the timer is set again: 0, its period: true
+//> timer_settime: a timer that there is none of, and no new setting: EINVAL, EINVAL
+//> timer_settime: a period whose nanoseconds are a second: EINVAL
+//> timer_settime: a timer that is disarmed sends no more: true
+//> timer_gettime: a disarmed timer tells neither: 0, true
+//> timer_gettime: a timer that there is none of: EINVAL
+//> timer_delete: a timer: 0, and it again: EINVAL
+//> timer_settime: of a timer whose thread has ended: ESRCH
+//> setitimer: ITIMER_PROF sends SIGPROF as the process computes, told as the kernel's: 0, true
+//> setitimer: the old setting is given as the timer is set again: 0, true
+//> setitimer: disarmed, it sends no more: 0, true
+//> setitimer: microseconds that are a second: EINVAL
+//> setitimer: a setting at an address that is not mapped: EFAULT
+// with: runtime/modelcalls
+// with: runtime/looks
+// with: runtime/machinemodel
+// with: runtime/rounds
+// with: runtime/signals
+// with: runtime/threads
+
+// An address that no program has mapped.
+let unmappedAddress = 16 as Count
+
+// A thread, and a timer, id past the most that Linux gives.
+let noThreadId = 999999999 as Count
+
+let noTimerId = 999999 as Count
+
+let pastLastSignal = 65 as Count
+
+// 2023-11-14T22:13:20Z.
+let pastYearSeconds = 1700000000 as Count
+
+let sleepNanos = 10000000 as Count
+
+let shortSleepNanos = 1000000 as Count
+
+let leftAloneNanos = 300000000 as Count
+
+let longNanos = 100000000000 as Count
+
+let negativeSeconds = 18446744073709551615 as Count
+
+let periodNanos = 1000000 as Count
+
+let periodMicros = 1000 as Count
+
+// How long a test computes to see that a signal no longer comes.
+let quietNanos = 20000000 as Count
+
+let mostComputeNanos = 8000000000 as Count
+
+// The signals that a timer is to send before it has been seen to send them again.
+let repeats = 2 as Count
+
+let pendingSignalsBytes = 16 as Count
+
+// The record of a waiting sleeper past waitRecordBytes: the time it asks and the time left that it is told.
+let sleeperLeftOffset = 64 as Count
+
+let sleeperRecordBytes = 80 as Count
+
+function main() returns ExitCode
+	clocks()
+	sleeps()
+	ignoreSignal(linuxSigusr2)
+	handleOnThreads(linuxSigusr1, restarts: true)
+	brokenSleep("with")
+	handleOnThreads(linuxSigusr1, restarts: false)
+	brokenSleep("without")
+	leftAlone()
+	_ = schedPin()
+	processorTimers()
+	processTimer()
+	return 0
+end 'main'
+
+function clockTime(clock Count, time Count) returns Count
+	return __Raw.syscall2(linuxSysClockGettime, arg1: clock, arg2: time)
+end 'clockTime'
+
+function readClock(clock Count) returns Count
+	let time = __Raw.frameBuffer(linuxTimespecBytes)
+	if failed(clockTime(clock, time: time)) then panic("the clock {clock} was not read")
+	return timespecNanos(time)
+end 'readClock'
+
+function clocks()
+	let time = __Raw.frameBuffer(linuxTimespecBytes)
+	let first = clockTime(linuxClockMonotonic, time: time)
+	let began = timespecNanos(time)
+	print("clock_gettime: the monotonic clock never goes back: {answerName(first)}, {readClock(linuxClockMonotonic) >= began}\n")
+	let calendar = clockTime(linuxClockRealtime, time: time)
+	print("clock_gettime: the calendar reads a time past 2023: {answerName(calendar)}, {__Raw.loadWord(time, offset: 0) > pastYearSeconds}\n")
+	let monotonic = readClock(linuxClockMonotonic)
+	let boot = clockTime(linuxClockBoottime, time: time)
+	print("clock_gettime: the clock since the boot is at least the monotonic one: {answerName(boot)}, {timespecNanos(time) >= monotonic}\n")
+	let processor = clockTime(linuxClockThreadCpu, time: time)
+	let before = timespecNanos(time)
+	compute(quietNanos)
+	let computed = readClock(linuxClockThreadCpu)
+	let sleeper = readClock(linuxClockMonotonic)
+	storeTimespec(time, nanos: quietNanos)
+	_ = __Raw.syscall2(linuxSysNanosleep, arg1: time, arg2: 0)
+	let slept = __Raw.wrappingSub(readClock(linuxClockThreadCpu), right: computed)
+	print("clock_gettime: a thread's processor time grows as it computes, and by less than it sleeps: {answerName(processor)}, {computed > before and slept < __Raw.wrappingSub(readClock(linuxClockMonotonic), right: sleeper)}\n")
+	print("clock_gettime: a time for an address that is not mapped: {answerName(clockTime(linuxClockMonotonic, time: unmappedAddress))}\n")
+end 'clocks'
+
+function compute(nanos Count)
+	let finish = __Raw.wrappingAdd(monotonicNanos(), right: nanos)
+	while monotonicNanos() < finish 'computes'
+		__Raw.spinPause()
+	end 'computes'
+end 'compute'
+
+function nanosleep(asked Count, left Count) returns Count
+	return __Raw.syscall2(linuxSysNanosleep, arg1: asked, arg2: left)
+end 'nanosleep'
+
+function sleeps()
+	let record = sleeper(sleepNanos)
+	_ = startWait(__Raw.codeAddress("sleepsAsAsked"), record: record)
+	let ended = awaitWait(record)
+	print("nanosleep: a sleep of 10 ms: {answerName(ended)}, for at least that long: {__Raw.loadWord(record, offset: waitNanosOffset) >= sleepNanos}\n")
+	free(record)
+	let time = __Raw.frameBuffer(linuxTimespecBytes)
+	storeTimespec(time, nanos: 0)
+	print("nanosleep: a sleep of no time: {answerName(nanosleep(time, left: 0))}\n")
+	__Raw.storeWord(time, offset: linuxTimespecNanosOffset, value: nanosPerSecond)
+	let past = nanosleep(time, left: 0)
+	__Raw.storeWord(time, offset: 0, value: negativeSeconds)
+	__Raw.storeWord(time, offset: linuxTimespecNanosOffset, value: 0)
+	print("nanosleep: nanoseconds that are a second, and seconds below 0: {answerName(past)}, {answerName(nanosleep(time, left: 0))}\n")
+	print("nanosleep: a time at an address that is not mapped: {answerName(nanosleep(unmappedAddress, left: 0))}\n")
+end 'sleeps'
+
+function sleeper(nanos Count) returns Count
+	let record = alloc(sleeperRecordBytes)
+	__Raw.storeWord(record, offset: waitArgumentOffset, value: nanos)
+	return record
+end 'sleeper'
+
+// sleepsAsAsked sleeps for the time of its record's argument, and leaves how long it slept, and the time left that it was
+// told where the sleep was broken off.
+function sleepsAsAsked(context Count) returns Count
+	let record = testThreadArgument(context)
+	let asked = __Raw.frameBuffer(linuxTimespecBytes)
+	let left = __Raw.frameBuffer(linuxTimespecBytes)
+	storeTimespec(asked, nanos: __Raw.loadWord(record, offset: waitArgumentOffset))
+	storeTimespec(left, nanos: 0)
+	beginWait(context)
+	let began = monotonicNanos()
+	let result = nanosleep(asked, left: left)
+	__Raw.storeWord(record, offset: waitNanosOffset, value: __Raw.wrappingSub(monotonicNanos(), right: began))
+	__Raw.storeWord(record, offset: sleeperLeftOffset, value: timespecNanos(left))
+	endWait(context, result: result)
+	return 0
+end 'sleepsAsAsked'
+
+function brokenSleep(how String)
+	let record = sleeper(longNanos)
+	let thread = startWait(__Raw.codeAddress("sleepsAsAsked"), record: record)
+	signalThread(thread, signal: linuxSigusr1)
+	let result = awaitWait(record)
+	let left = __Raw.loadWord(record, offset: sleeperLeftOffset)
+	// Linux counts the time left from the latest that its timer may fire, the timer's slack past the time asked.
+	let about = left > longNanos / 2 and left < longNanos + nanosPerSecond
+	print("nanosleep: a sleep that a handler {how} SA_RESTART broke off: {__Raw.loadWord(record, offset: waitHandledOffset)} handler, {answerName(result)}, with the time left written: {about}\n")
+	free(record)
+end 'brokenSleep'
+
+function leftAlone()
+	let record = sleeper(leftAloneNanos)
+	let thread = startWait(__Raw.codeAddress("sleepsAsAsked"), record: record)
+	signalThread(thread, signal: linuxSigusr2)
+	let result = awaitWait(record)
+	print("nanosleep: a sleep that an ignored signal was sent to goes on to its end: {answerName(result)}, after the time asked: {__Raw.loadWord(record, offset: waitNanosOffset) >= leftAloneNanos}\n")
+	free(record)
+end 'leftAlone'
+
+function testTicked(signalContext Count)
+	let record = testThreadArgument(__Raw.threadContext())
+	if ownSignal(signalContext, record: record) then countTaken(record)
+end 'testTicked'
+
+function tickRecord(signal Count) returns Count
+	let record = alloc(takenRecordBytes)
+	__Raw.storeWord(record, offset: takenCountOffset, value: 0)
+	__Raw.storeWord(record, offset: takenOwnSignalOffset, value: signal)
+	return record
+end 'tickRecord'
+
+// computeUntilTaken computes until the handler has counted this many signals.
+function computeUntilTaken(record Count, count Count)
+	let deadline = __Raw.wrappingAdd(monotonicNanos(), right: mostComputeNanos)
+	while taken(record) < count 'computes'
+		if monotonicNanos() > deadline then panic("the timer's signal did not come")
+		__Raw.spinPause()
+	end 'computes'
+end 'computeUntilTaken'
+
+function timerCreate(clock Count, signal Count, thread Count, id Count) returns Count
+	let event = __Raw.frameBuffer(linuxSigeventBytes)
+	fillWords(event, bytes: linuxSigeventBytes, word: 0)
+	__Raw.storeWord32(event, offset: linuxSigeventSignoOffset, value: signal)
+	__Raw.storeWord32(event, offset: linuxSigeventNotifyOffset, value: linuxSigevThreadId)
+	__Raw.storeWord32(event, offset: linuxSigeventThreadIdOffset, value: thread)
+	return __Raw.syscall3(linuxSysTimerCreate, arg1: clock, arg2: event, arg3: id)
+end 'timerCreate'
+
+function timerSettime(timer Count, given Count, old Count) returns Count
+	return __Raw.syscall4(linuxSysTimerSettime, arg1: timer, arg2: 0, arg3: given, arg4: old)
+end 'timerSettime'
+
+function timerGettime(timer Count, found Count) returns Count
+	return __Raw.syscall2(linuxSysTimerGettime, arg1: timer, arg2: found)
+end 'timerGettime'
+
+function timerDelete(timer Count) returns Count
+	return __Raw.syscall1(linuxSysTimerDelete, arg1: timer)
+end 'timerDelete'
+
+function storeSetting(setting Count, interval Count, value Count)
+	storeTimespec(__Raw.wrappingAdd(setting, right: linuxItimerspecIntervalOffset), nanos: interval)
+	storeTimespec(__Raw.wrappingAdd(setting, right: linuxItimerspecValueOffset), nanos: value)
+end 'storeSetting'
+
+function intervalOf(setting Count) returns Count
+	return timespecNanos(__Raw.wrappingAdd(setting, right: linuxItimerspecIntervalOffset))
+end 'intervalOf'
+
+function valueOf(setting Count) returns Count
+	return timespecNanos(__Raw.wrappingAdd(setting, right: linuxItimerspecValueOffset))
+end 'valueOf'
+
+// processorTimers is run by a thread that stays on one of the system's, whose processor time its timers count.
+function processorTimers()
+	let record = tickRecord(linuxSigprof)
+	takesSignals(__Raw.threadContext(), record: record, code: __Raw.codeAddress("testTicked"))
+	handleOnThreads(linuxSigprof, restarts: true)
+	let own = __Raw.syscall0(linuxSysGettid)
+	let ids = __Raw.frameBuffer(2 * wordBytes)
+	__Raw.storeWord(ids, offset: 0, value: 0)
+	__Raw.storeWord(ids, offset: wordBytes, value: 0)
+	let second = __Raw.wrappingAdd(ids, right: wordBytes)
+	print("timer_create: a timer of the processor time of its thread, which it tells: {answerName(timerCreate(linuxClockThreadCpu, signal: linuxSigprof, thread: own, id: ids))}\n")
+	let timer = __Raw.loadWord32(ids, offset: 0)
+	let other = timerCreate(cpuClockOf(own), signal: linuxSigprof, thread: own, id: second)
+	print("timer_create: a timer of a thread's processor time by the thread's clock: {answerName(other)}, an id of its own: {__Raw.loadWord32(second, offset: 0) != timer}\n")
+	_ = timerDelete(__Raw.loadWord32(second, offset: 0))
+	print("timer_create: a thread that there is none of: {answerName(timerCreate(linuxClockThreadCpu, signal: linuxSigprof, thread: noThreadId, id: second))}\n")
+	print("timer_create: a signal that there is none of: {answerName(timerCreate(linuxClockThreadCpu, signal: pastLastSignal, thread: own, id: second))}\n")
+	print("timer_create: past the limit of pending signals: {answerName(createdPastLimit(own, id: second))}\n")
+	print("timer_create: an id for an address that is not mapped: {answerName(timerCreate(linuxClockThreadCpu, signal: linuxSigprof, thread: own, id: unmappedAddress))}\n")
+	settings(record, timer: timer)
+	print("timer_delete: a timer: {answerName(timerDelete(timer))}, and it again: {answerName(timerDelete(timer))}\n")
+	orphaned(own)
+	free(record)
+end 'processorTimers'
+
+// createdPastLimit is what making a timer did while the process might have no signal pending, the limit put back.
+function createdPastLimit(thread Count, id Count) returns Count
+	let kept = __Raw.frameBuffer(pendingSignalsBytes)
+	let none = __Raw.frameBuffer(pendingSignalsBytes)
+	if failed(__Raw.syscall4(linuxSysPrlimit64, arg1: 0, arg2: linuxRlimitSigpending, arg3: 0, arg4: kept)) then panic("the limit of pending signals was not read")
+	__Raw.storeWord(none, offset: 0, value: 0)
+	__Raw.storeWord(none, offset: wordBytes, value: __Raw.loadWord(kept, offset: wordBytes))
+	if failed(__Raw.syscall4(linuxSysPrlimit64, arg1: 0, arg2: linuxRlimitSigpending, arg3: none, arg4: 0)) then panic("the limit of pending signals was not lowered")
+	let made = timerCreate(linuxClockThreadCpu, signal: linuxSigprof, thread: thread, id: id)
+	if failed(__Raw.syscall4(linuxSysPrlimit64, arg1: 0, arg2: linuxRlimitSigpending, arg3: kept, arg4: 0)) then panic("the limit of pending signals was not put back")
+	return made
+end 'createdPastLimit'
+
+function settings(record Count, timer Count)
+	let given = __Raw.frameBuffer(linuxItimerspecBytes)
+	let found = __Raw.frameBuffer(linuxItimerspecBytes)
+	storeSetting(given, interval: periodNanos, value: periodNanos)
+	let armed = timerSettime(timer, given: given, old: 0)
+	computeUntilTaken(record, count: repeats)
+	let told = __Raw.loadWord(record, offset: takenCodeOffset) == linuxSiTimer and __Raw.loadWord(record, offset: takenSenderOffset) == timer
+	print("timer_settime: an armed timer sends its signal again and again, told as a timer's with its id: {answerName(armed)}, {told}\n")
+	let read = timerGettime(timer, found: found)
+	let within = intervalOf(found) == periodNanos and valueOf(found) > 0 and valueOf(found) <= periodNanos
+	print("timer_gettime: an armed timer tells its period, and a time left within it: {answerName(read)}, {within}\n")
+	let again = timerSettime(timer, given: given, old: found)
+	print("timer_settime: the old setting is given as the timer is set again: {answerName(again)}, its period: {intervalOf(found) == periodNanos}\n")
+	print("timer_settime: a timer that there is none of, and no new setting: {answerName(timerSettime(noTimerId, given: given, old: 0))}, {answerName(timerSettime(timer, given: 0, old: 0))}\n")
+	storeSetting(given, interval: 0, value: 0)
+	__Raw.storeWord(__Raw.wrappingAdd(given, right: linuxItimerspecIntervalOffset), offset: linuxTimespecNanosOffset, value: nanosPerSecond)
+	__Raw.storeWord(__Raw.wrappingAdd(given, right: linuxItimerspecValueOffset), offset: linuxTimespecNanosOffset, value: nanosPerSecond)
+	print("timer_settime: a period whose nanoseconds are a second: {answerName(timerSettime(timer, given: given, old: 0))}\n")
+	storeSetting(given, interval: 0, value: 0)
+	_ = timerSettime(timer, given: given, old: 0)
+	let quiet = taken(record)
+	compute(quietNanos)
+	print("timer_settime: a timer that is disarmed sends no more: {taken(record) == quiet}\n")
+	let off = timerGettime(timer, found: found)
+	print("timer_gettime: a disarmed timer tells neither: {answerName(off)}, {intervalOf(found) == 0 and valueOf(found) == 0}\n")
+	print("timer_gettime: a timer that there is none of: {answerName(timerGettime(noTimerId, found: found))}\n")
+end 'settings'
+
+// endsWhenWoken tells its id, waits for main to have made a timer of its clock, and leaves by exit.
+function endsWhenWoken(context Count) returns Count
+	let record = testThreadArgument(context)
+	beginUncounted(record)
+	_ = __Raw.syscall4(linuxSysFutex, arg1: __Raw.wrappingAdd(record, right: waitWordOffset), arg2: linuxFutexWait or linuxFutexPrivateFlag, arg3: 0, arg4: 0)
+	// The last that the thread does with the record, which main then frees.
+	setAndWake(__Raw.loadWord(record, offset: waitArgumentOffset), round: record, offset: waitDoneOffset)
+	_ = __Raw.syscall1(linuxSysExit, arg1: 0)
+	panic("a thread went on past its exit")
+end 'endsWhenWoken'
+
+function beginUncounted(record Count)
+	__Raw.storeWord(record, offset: waitThreadOffset, value: __Raw.syscall0(linuxSysGettid))
+	setAndWake(__Raw.loadWord(record, offset: waitArgumentOffset), round: record, offset: waitReadyOffset)
+end 'beginUncounted'
+
+function orphaned(own Count)
+	let record = alloc(waitRecordBytes)
+	let scheduler = schedulerOfThread()
+	__Raw.storeWord(record, offset: waitArgumentOffset, value: scheduler)
+	__Raw.storeWord(record, offset: waitReadyOffset, value: unset)
+	__Raw.storeWord(record, offset: waitDoneOffset, value: unset)
+	__Raw.storeWord(record, offset: waitWordOffset, value: 0)
+	startUncounted(__Raw.codeAddress("endsWhenWoken"), record: record)
+	sleepUntil(scheduler, record: record, offset: waitReadyOffset, bits: set, value: set)
+	let thread = __Raw.loadWord(record, offset: waitThreadOffset)
+	let id = __Raw.frameBuffer(wordBytes)
+	if failed(timerCreate(cpuClockOf(thread), signal: linuxSigprof, thread: own, id: id)) then panic("no timer of the thread's clock")
+	__Raw.storeRelease(record, offset: waitWordOffset, value: 1)
+	_ = __Raw.syscall3(linuxSysFutex, arg1: __Raw.wrappingAdd(record, right: waitWordOffset), arg2: linuxFutexWake or linuxFutexPrivateFlag, arg3: 1)
+	sleepUntil(scheduler, record: record, offset: waitDoneOffset, bits: set, value: set)
+	if not lookUntil(UnsignalledState.threadLeftSystem(thread), withinNanos: mostComputeNanos) then panic("the thread never left")
+	let given = __Raw.frameBuffer(linuxItimerspecBytes)
+	storeSetting(given, interval: periodNanos, value: periodNanos)
+	print("timer_settime: of a timer whose thread has ended: {answerName(timerSettime(__Raw.loadWord32(id, offset: 0), given: given, old: 0))}\n")
+	_ = timerDelete(__Raw.loadWord32(id, offset: 0))
+	free(record)
+end 'orphaned'
+
+function setProfileTimer(given Count, old Count) returns Count
+	return __Raw.syscall3(linuxSysSetitimer, arg1: linuxItimerProf, arg2: given, arg3: old)
+end 'setProfileTimer'
+
+function storeProfileSetting(setting Count, micros Count)
+	storeTimeval(__Raw.wrappingAdd(setting, right: linuxItimervalIntervalOffset), micros: micros)
+	storeTimeval(__Raw.wrappingAdd(setting, right: linuxItimervalValueOffset), micros: micros)
+end 'storeProfileSetting'
+
+function processTimer()
+	let record = tickRecord(linuxSigprof)
+	takesSignalsEverywhere(record, code: __Raw.codeAddress("testTicked"))
+	let given = __Raw.frameBuffer(linuxItimervalBytes)
+	let found = __Raw.frameBuffer(linuxItimervalBytes)
+	storeProfileSetting(given, micros: periodMicros)
+	let armed = setProfileTimer(given, old: 0)
+	computeUntilTaken(record, count: repeats)
+	print("setitimer: ITIMER_PROF sends SIGPROF as the process computes, told as the kernel's: {answerName(armed)}, {__Raw.loadWord(record, offset: takenCodeOffset) == linuxSiKernel}\n")
+	let again = setProfileTimer(given, old: found)
+	print("setitimer: the old setting is given as the timer is set again: {answerName(again)}, {__Raw.loadWord(found, offset: linuxItimervalIntervalOffset + wordBytes) > 0}\n")
+	storeProfileSetting(given, micros: 0)
+	let disarmed = setProfileTimer(given, old: 0)
+	let quiet = taken(record)
+	compute(quietNanos)
+	print("setitimer: disarmed, it sends no more: {answerName(disarmed)}, {taken(record) == quiet}\n")
+	__Raw.storeWord(given, offset: linuxItimervalValueOffset + wordBytes, value: microsPerSecond)
+	print("setitimer: microseconds that are a second: {answerName(setProfileTimer(given, old: 0))}\n")
+	print("setitimer: a setting at an address that is not mapped: {answerName(setProfileTimer(unmappedAddress, old: 0))}\n")
+	ignoreSignal(linuxSigprof)
+	free(record)
+end 'processTimer'

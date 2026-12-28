@@ -1,0 +1,218 @@
+// What the tests of the system calls that the machine model answers share (tests/runtime/model/calls): the name of a call's
+// answer, the actions of a test's signals, and a thread of the test's own that waits in a call while main signals it.
+// with: runtime/looks
+// with: runtime/machinemodel
+// with: runtime/rounds
+// with: runtime/threads
+
+// Linux alone: every call is Linux's.
+#if os(Linux)
+	export let linuxEtimedout = 110 as Count
+
+	// The flags of an action that a test chooses among, beside linuxSaResethand.
+	export let saSiginfo = 4 as Count
+
+	export let saRestorer = 67108864 as Count
+
+	export let saOnstack = 134217728 as Count
+
+	export let saRestart = 268435456 as Count
+
+	export let saNodefer = 1073741824 as Count
+
+	export let linuxSigDefault = 0 as Count
+
+	export let ssOnstack = 1 as Count
+
+	export let ssDisable = 2 as Count
+
+	// The record of a thread that waits in a call: what it says of itself, the answer it had, how many signals its handler
+	// took, and the room for what its call is of.
+	export let waitReadyOffset = 0 as Count
+
+	export let waitThreadOffset = 8 as Count
+
+	export let waitDoneOffset = 16 as Count
+
+	export let waitResultOffset = 24 as Count
+
+	export let waitHandledOffset = 32 as Count
+
+	export let waitArgumentOffset = 40 as Count
+
+	export let waitWordOffset = 48 as Count
+
+	export let waitNanosOffset = 56 as Count
+
+	export let waitRecordBytes = 64 as Count
+
+	// How long main looks for a thread to sleep in its call, or for its handler to have run, within the runner's 10 seconds.
+	let asleepNanos = 8000000000 as Count
+
+	// How long main sleeps on the machine model for the other threads to sleep: the model's clock moves a little with each step
+	// that any thread takes, so this is long past what a thread needs to reach its call.
+	let modelSettleNanos = 10000000 as Count
+
+	// answerName is what a call's result says: the errno's name where it failed, else the number it gave.
+	export function answerName(result Count) returns String
+		if not failed(result) then return "{result}"
+		let errno = errnoOf(result)
+		if errno == linuxEperm then return "EPERM"
+		if errno == linuxEnoent then return "ENOENT"
+		if errno == linuxEsrch then return "ESRCH"
+		if errno == linuxEintr then return "EINTR"
+		if errno == linuxEbadf then return "EBADF"
+		if errno == linuxEagain then return "EAGAIN"
+		if errno == linuxEnomem then return "ENOMEM"
+		if errno == linuxEacces then return "EACCES"
+		if errno == linuxEfault then return "EFAULT"
+		if errno == linuxEexist then return "EEXIST"
+		if errno == linuxEinval then return "EINVAL"
+		if errno == linuxEtimedout then return "ETIMEDOUT"
+		return "errno {errno}"
+	end 'answerName'
+
+	// setSignal makes a handler, or SIG_IGN or SIG_DFL, the action of a signal with the flags given.
+	export function setSignal(signal Count, handler Count, flags Count)
+		if not setAction(signal, handler: handler, flags: flags) then panic("the system refused the action of the signal {signal}")
+	end 'setSignal'
+
+	// handleOnThreads has a signal call, on the thread that takes it, the code that the thread's context names
+	// (contextSignalCodeOffset), on the thread's signal stack, with or without SA_RESTART.
+	export function handleOnThreads(signal Count, restarts bool)
+		let flags = preemptActionFlags if restarts else __Raw.wrappingSub(preemptActionFlags, right: saRestart)
+		setSignal(signal, handler: __Raw.preemptHandlerAddress(), flags: flags)
+	end 'handleOnThreads'
+
+	export function ignoreSignal(signal Count)
+		setSignal(signal, handler: linuxSigIgnore, flags: 0)
+	end 'ignoreSignal'
+
+	// The record of the signal that a test counts, which its handler writes: how often it ran, which signal is the test's,
+	// and of the last one the si_code and the word of its siginfo that names the sender, or a timer. A test's own words
+	// follow it.
+	export let takenCountOffset = 0 as Count
+
+	export let takenOwnSignalOffset = 8 as Count
+
+	export let takenCodeOffset = 16 as Count
+
+	export let takenSenderOffset = 24 as Count
+
+	export let takenRecordBytes = 32 as Count
+
+	// takesSignals has the thread of a context hand every signal of handleOnThreads to code, a function of the test's that
+	// takes the signal's context and begins with ownSignal.
+	export function takesSignals(context Count, record Count, code Count)
+		__Raw.storeWord(context, offset: contextTestArgumentOffset, value: record)
+		__Raw.storeWord(context, offset: contextSignalCodeOffset, value: code)
+	end 'takesSignals'
+
+	// takesSignalsEverywhere has every thread that the scheduler has do so, for a signal that the system may give to any.
+	export function takesSignalsEverywhere(record Count, code Count)
+		var context = __Raw.loadAcquire(schedulerOfThread(), offset: schedAllThreadsOffset)
+		while context != noThread 'threads'
+			takesSignals(context, record: record, code: code)
+			context = __Raw.loadAcquire(context, offset: contextAllNextOffset)
+		end 'threads'
+	end 'takesSignalsEverywhere'
+
+	// ownSignal is whether the signal of a context is the one that the record of the running thread counts, and notes what it
+	// says; any other is the runtime's own, which the runtime takes.
+	export function ownSignal(signalContext Count, record Count) returns bool
+		let info = signalInfoAddress(signalContext)
+		if __Raw.loadWord32(info, offset: linuxSiginfoSignoOffset) != __Raw.loadWord(record, offset: takenOwnSignalOffset) 'runtimes'
+			preemptSignal(signalContext)
+			return false
+		end 'runtimes'
+		__Raw.storeWord(record, offset: takenCodeOffset, value: __Raw.loadWord32(info, offset: linuxSiginfoCodeOffset))
+		__Raw.storeWord(record, offset: takenSenderOffset, value: __Raw.loadWord32(info, offset: linuxSiginfoPidOffset))
+		return true
+	end 'ownSignal'
+
+	// countTaken is the last thing a handler does with a signal of the record's own, which whoever waits for it looks for.
+	export function countTaken(record Count)
+		_ = __Raw.atomicAdd(record, offset: takenCountOffset, value: 1)
+	end 'countTaken'
+
+	export function taken(record Count) returns Count
+		return __Raw.loadWord(record, offset: takenCountOffset)
+	end 'taken'
+
+	export function takenSince(record Count, before Count) returns Count
+		return __Raw.wrappingSub(taken(record), right: before)
+	end 'takenSince'
+
+	// awaitTaken comes back once the handler has counted a signal past before.
+	export function awaitTaken(record Count, before Count)
+		if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.wrappingAdd(record, right: takenCountOffset), was: before), withinNanos: asleepNanos) then panic("the signal's handler never ran")
+	end 'awaitTaken'
+
+	// startUncounted starts a thread that the scheduler has no count of, so that code may end it by exit: the drain at
+	// main's end would wait for one of the scheduler's that left so.
+	export function startUncounted(code Count, record Count)
+		let context = newContext()
+		__Raw.storeWord(context, offset: contextTestArgumentOffset, value: record)
+		__Raw.storeWord(context, offset: contextStartCodeOffset, value: code)
+		startThread(context)
+	end 'startUncounted'
+
+	function testSignalCounted(signalContext Count)
+		let record = testThreadArgument(__Raw.threadContext())
+		_ = __Raw.atomicAdd(record, offset: waitHandledOffset, value: 1)
+	end 'testSignalCounted'
+
+	// beginWait is the first thing a waiting thread does: it takes the signals of handleOnThreads into its record and tells
+	// main its id. Nothing it does after this and before its call may sleep, since main takes its first sleep for the call.
+	export function beginWait(context Count)
+		setThreadIdentity(context)
+		let record = testThreadArgument(context)
+		__Raw.storeWord(context, offset: contextSignalCodeOffset, value: __Raw.codeAddress("testSignalCounted"))
+		__Raw.storeWord(record, offset: waitThreadOffset, value: __Raw.syscall0(linuxSysGettid))
+		setAndWake(schedulerOf(context), round: record, offset: waitReadyOffset)
+	end 'beginWait'
+
+	export function endWait(context Count, result Count)
+		let record = testThreadArgument(context)
+		__Raw.storeWord(record, offset: waitResultOffset, value: result)
+		setAndWake(schedulerOf(context), round: record, offset: waitDoneOffset)
+		endTestThread(context)
+	end 'endWait'
+
+	// startWait starts a thread that runs code over a record of waitRecordBytes, and comes back with the thread's id once the
+	// thread sleeps in the call that code makes after beginWait.
+	export function startWait(code Count, record Count) returns Count
+		__Raw.storeWord(record, offset: waitReadyOffset, value: unset)
+		__Raw.storeWord(record, offset: waitDoneOffset, value: unset)
+		__Raw.storeWord(record, offset: waitHandledOffset, value: 0)
+		let scheduler = schedulerOfThread()
+		_ = startTestThread(scheduler, code: code, argument: record)
+		sleepUntil(scheduler, record: record, offset: waitReadyOffset, bits: set, value: set)
+		let thread = __Raw.loadWord(record, offset: waitThreadOffset)
+		awaitAsleep(thread)
+		return thread
+	end 'startWait'
+
+	// awaitAsleep comes back once the thread of an id sleeps in a system call. The machine model has no file that says so,
+	// and there the sleep of the caller ends with every other thread asleep (modelSettleNanos).
+	export function awaitAsleep(thread Count)
+		if onMachineModel() 'model'
+			greenSleep(modelSettleNanos)
+		end 'model' else 'system'
+			if not lookUntil(UnsignalledState.sleepsInCall(thread), withinNanos: asleepNanos) then panic("the thread never slept in its call")
+		end 'system'
+	end 'awaitAsleep'
+
+	// awaitHandled comes back once the handler of a waiting thread has run and the thread sleeps again, as it does where the
+	// call that the signal broke off is made again.
+	export function awaitHandled(record Count)
+		if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.wrappingAdd(record, right: waitHandledOffset), was: 0), withinNanos: asleepNanos) then panic("the signal's handler never ran")
+		awaitAsleep(__Raw.loadWord(record, offset: waitThreadOffset))
+	end 'awaitHandled'
+
+	// awaitWait is the answer of the waiting thread's call, once the call has come back.
+	export function awaitWait(record Count) returns Count
+		sleepUntil(schedulerOfThread(), record: record, offset: waitDoneOffset, bits: set, value: set)
+		return __Raw.loadWord(record, offset: waitResultOffset)
+	end 'awaitWait'
+#endif

@@ -1,6 +1,6 @@
 // The model's kernel: the system calls of x86-64 Linux, answered with the kernel's results and errnos and none of its time or
-// entropy. A call it has no answer for is a gap, named by its number's name. The calls are answered by area, each by its
-// dispatcher: the memory and the process here, the fds (fds.maxon), the threads (threads.maxon) and the signals (signals.maxon).
+// entropy. The table of the calls (syscalls.tsv) says which the model answers, each by its function `<call>Call`; every other
+// is a gap, named by its number's name. Kernel is the state they share.
 
 // modelProcessId is the id of the process the model runs, which is its main thread's id too.
 let modelProcessId = 4242 as Count
@@ -65,67 +65,46 @@ type Kernel
 	static function new(consumes input ByteArray, seed ir.Word) returns Kernel
 		return Kernel{stdout: ByteArray.create(0), stderr: ByteArray.create(0), outputHeld: 0, clock: MachineClock.new(), input: input, inputAt: 0, files: FdTable.new(), random: interp.Rng.stream(seed, lo: randomStream), actions: SignalActions.filled(signalSlots, value: SignalAction.unset()), limits: [fileLimitSoft, fileLimitHard, coreLimitSoft, linuxRlimitInfinity, linuxRlimitInfinity, linuxRlimitInfinity, queuedSignalLimit, queuedSignalLimit] as Words, timers: CpuTimers.new()}
 	end 'new'
+end 'Kernel'
 
-	// syscall answers a system call of x86-64 Linux that a thread made, by its number and arguments, the ones the program gave,
-	// a missing one 0.
-	function syscall(mutates self, mutates memory Memory, mutates thread ModelThread, number Count, args Words) returns SyscallOutcome
-		let ofProcess = self.processCall(memory, number: number, args: args)
-		if ofProcess.isSome() then return ofProcess.unwrap()
-		let ofFiles = self.fileCall(memory, number: number, args: args)
-		if ofFiles.isSome() then return ofFiles.unwrap()
-		let ofThread = self.threadCall(memory, thread: thread, number: number, args: args)
-		if ofThread.isSome() then return ofThread.unwrap()
-		let ofSignals = self.signalCall(memory, thread: thread, number: number, args: args)
-		if ofSignals.isSome() then return ofSignals.unwrap()
-		return gapOf(gapKindOf(number), what: callName(number))
-	end 'syscall'
-
-	// processCall answers the calls of the process's memory, its limits, its entropy, its id, the name of its system and its end.
-	function processCall(mutates self, mutates memory Memory, number Count, args Words) returns Option with SyscallOutcome
-		if number == linuxSysMmap then return Option.some(mmapCall(memory, args: args, limit: table.itemAt(limits, at: limitsOfAddressSpace)))
-		if number == linuxSysMunmap then return Option.some(munmapCall(memory, args: args))
-		if number == linuxSysMprotect then return Option.some(mprotectCall(memory, args: args))
-		if number == linuxSysMadvise then return Option.some(madviseCall(memory, args: args))
-		if number == linuxSysPrlimit64 then return Option.some(self.prlimitCall(memory, args: args))
-		if number == linuxSysGetrandom then return Option.some(self.randomCall(memory, args: args))
-		if number == linuxSysExitGroup then return Option.some(exitedWith(args))
-		if number == linuxSysGetpid then return Option.some(SyscallOutcome.returned(modelProcessId))
-		if number == linuxSysUname then return Option.some(unameCall(memory, args: args))
-		return Option.none
-	end 'processCall'
-
-	// prlimitCall is prlimit64(pid, resource, new, old) of the open files, the core file, the address space and the queued
-	// signals of the process.
-	function prlimitCall(mutates self, mutates memory Memory, args Words) returns SyscallOutcome
-		let pid = argumentAt(args, at: 0)
+extension Machine
+	// prlimit64Call is prlimit64(pid, resource, new, old) of the open files, the core file, the address space and the queued
+	// signals of the process, which is one without CAP_SYS_RESOURCE: it may not raise a hard limit, so that of the open files,
+	// which starts at fs.nr_open, stays at or below it. The new limit is read before the old one is written (sys_prlimit64), so
+	// both may lie in one struct.
+	function prlimit64Call(mutates self, args Words) returns SyscallOutcome
+		let pid = argumentAt(args, at: 0) and cIntMask
 		let resource = argumentAt(args, at: 1)
 		let given = argumentAt(args, at: 2)
 		let old = argumentAt(args, at: 3)
-		if pid != 0 and pid != modelProcessId then return failure(linuxEsrch)
+		var asked = Words.create(0)
+		if given != 0 then asked = try memory.loadWords(given, count: 2) otherwise return failure(linuxEfault)
+		if not self.namesProcess(pid) then return failure(linuxEsrch)
 		let slot = limitsOf(resource)
 		if not slot.isSome() then return gapOf(GapKind.unmodelled, what: "prlimit64 of the resource {resource}")
 		let at = slot.unwrap()
-		if old != 0 'old'
-			let words = [table.itemAt(limits, at: at), table.itemAt(limits, at: table.successor(at))] as Words
-			try memory.storeWords(old, words: words) otherwise return failure(linuxEfault)
-		end 'old'
+		let kept = [table.itemAt(kernel.limits, at: at), table.itemAt(kernel.limits, at: table.successor(at))] as Words
 		if given != 0 'set'
-			let words = try memory.loadWords(given, count: 2) otherwise return failure(linuxEfault)
-			table.setItemAt(limits, at: at, value: table.itemAt(words, at: 0))
-			table.setItemAt(limits, at: table.successor(at), value: table.itemAt(words, at: 1))
+			let soft = table.itemAt(asked, at: 0)
+			let hard = table.itemAt(asked, at: 1)
+			if soft > hard then return failure(linuxEinval)
+			if hard > table.itemAt(kept, at: 1) then return failure(linuxEperm)
+			table.setItemAt(kernel.limits, at: at, value: soft)
+			table.setItemAt(kernel.limits, at: table.successor(at), value: hard)
 		end 'set'
+		if old != 0 then try memory.storeWords(old, words: kept) otherwise return failure(linuxEfault)
 		return SyscallOutcome.returned(0)
-	end 'prlimitCall'
+	end 'prlimit64Call'
 
-	// randomCall is getrandom(buffer, count, flags): the bytes of the generator that the seed names, a word at a time, the
+	// getrandomCall is getrandom(buffer, count, flags): the bytes of the generator that the seed names, a word at a time, the
 	// lowest byte first.
-	function randomCall(mutates self, mutates memory Memory, args Words) returns SyscallOutcome
+	function getrandomCall(mutates self, args Words) returns SyscallOutcome
 		let flags = argumentAt(args, at: 2)
 		if (flags and not (linuxGetrandomNonblock or linuxGetrandomRandom)) != 0 then return failure(linuxEinval)
 		let count = smaller(argumentAt(args, at: 1), b: mostRandomBytes)
 		var bytes = ByteArray.create(0)
 		while bytes.count() < count 'draw'
-			var word = random.uint64() as Word64
+			var word = kernel.random.uint64() as Word64
 			for _ in 0 upto bytesPerWord 'taken'
 				bytes.push((word and byteMask) as Byte)
 				word = word shr bitsPerByte
@@ -134,21 +113,45 @@ type Kernel
 		bytes.truncate(count)
 		try memory.writeBytes(argumentAt(args, at: 0), bytes: bytes) otherwise return failure(linuxEfault)
 		return SyscallOutcome.returned(count)
-	end 'randomCall'
-end 'Kernel'
+	end 'getrandomCall'
 
-// unameCall is uname(buffer). Its sysname is the model's own (ir.modelSysname), by which a test of the runtime knows that
-// the model runs it.
-function unameCall(mutates memory Memory, args Words) returns SyscallOutcome
-	var names = ByteArray.create(0)
-	appendUtsnameField(names, text: ir.modelSysname)
-	appendUtsnameField(names, text: modelNodename)
-	while names.count() < linuxUtsnameBytes 'rest'
-		names.push(0)
-	end 'rest'
-	try memory.writeBytes(argumentAt(args, at: 0), bytes: names) otherwise return failure(linuxEfault)
-	return SyscallOutcome.returned(0)
-end 'unameCall'
+	// exitGroupCall is exit_group(status): the end of the process.
+	function exitGroupCall(args Words) returns SyscallOutcome
+		return SyscallOutcome.exited(argumentAt(args, at: 0) and exitStatusMask)
+	end 'exitGroupCall'
+
+	// getpidCall is getpid().
+	function getpidCall(args Words) returns SyscallOutcome
+		return SyscallOutcome.returned(modelProcessId)
+	end 'getpidCall'
+
+	// unameCall is uname(buffer). Its sysname is the model's own (ir.modelSysname), by which a test of the runtime knows that
+	// the model runs it.
+	function unameCall(mutates self, args Words) returns SyscallOutcome
+		var names = ByteArray.create(0)
+		appendUtsnameField(names, text: ir.modelSysname)
+		appendUtsnameField(names, text: modelNodename)
+		while names.count() < linuxUtsnameBytes 'rest'
+			names.push(0)
+		end 'rest'
+		try memory.writeBytes(argumentAt(args, at: 0), bytes: names) otherwise return failure(linuxEfault)
+		return SyscallOutcome.returned(0)
+	end 'unameCall'
+
+	// schedGetaffinityCall is sched_getaffinity(pid, size, mask): the processors the process may run on.
+	function schedGetaffinityCall(mutates self, args Words) returns SyscallOutcome
+		let pid = argumentAt(args, at: 0) and cIntMask
+		let size = argumentAt(args, at: 1)
+		if size < affinityBytes or size mod affinityBytes != 0 then return failure(linuxEinval)
+		if not self.namesProcess(pid) then return failure(linuxEsrch)
+		var mask = 0 as Count
+		for processor in 0 upto scheduler.processors() as Count 'processors'
+			mask = mask or (1 as Count) shl processor as Count
+		end 'processors'
+		try memory.storeWords(argumentAt(args, at: 2), words: [mask] as Words) otherwise return failure(linuxEfault)
+		return SyscallOutcome.returned(affinityBytes)
+	end 'schedGetaffinityCall'
+end 'Machine'
 
 // appendUtsnameField adds a text of a struct new_utsname, filled with zeros to the size of a field.
 function appendUtsnameField(mutates names ByteArray, text String)
@@ -158,25 +161,6 @@ function appendUtsnameField(mutates names ByteArray, text String)
 		names.push(0)
 	end 'pad'
 end 'appendUtsnameField'
-
-// affinityCall is sched_getaffinity(pid, size, mask): the processors the process may run on.
-function affinityCall(mutates memory Memory, args Words, processors ProcessorCount) returns SyscallOutcome
-	let pid = argumentAt(args, at: 0)
-	let size = argumentAt(args, at: 1)
-	if pid != 0 and pid != modelProcessId then return failure(linuxEsrch)
-	if size < affinityBytes or size mod affinityBytes != 0 then return failure(linuxEinval)
-	var mask = 0 as Count
-	for processor in 0 upto processors as Count 'processors'
-		mask = mask or (1 as Count) shl processor as Count
-	end 'processors'
-	try memory.storeWords(argumentAt(args, at: 2), words: [mask] as Words) otherwise return failure(linuxEfault)
-	return SyscallOutcome.returned(affinityBytes)
-end 'affinityCall'
-
-// exitedWith is the end of the process with the status that a call of an exit gives.
-function exitedWith(args Words) returns SyscallOutcome
-	return SyscallOutcome.exited(argumentAt(args, at: 0) and exitStatusMask)
-end 'exitedWith'
 
 function smaller(a Count, b Count) returns Count
 	if a < b then return a
@@ -190,23 +174,7 @@ function callName(number Count) returns String
 	end 'name'
 end 'callName'
 
-// gapKindOf is the kind of gap of a call that the kernel has no answer for: the calls that open, read or wait on files, sockets
-// and polls are files, those that make or wait for another process are processes, and any other, a thread's among them, is
-// none that a directive names.
-function gapKindOf(number Count) returns GapKind
-	if isOneOf(number, calls: fileCalls()) then return GapKind.files
-	if isOneOf(number, calls: processCalls()) then return GapKind.processes
-	return GapKind.unmodelled
-end 'gapKindOf'
-
-function isOneOf(number Count, calls Words) returns bool
-	return calls.contains(number)
-end 'isOneOf'
-
-function fileCalls() returns Words
-	return [linuxSysRead, linuxSysClose, linuxSysFstat, linuxSysFstatfs, linuxSysIoctl, linuxSysLseek, linuxSysPread64, linuxSysGetdents64, linuxSysOpenat, linuxSysNewfstatat, linuxSysStatx, linuxSysFaccessat2, linuxSysReadlinkat, linuxSysUtimensat, linuxSysUnlinkat, linuxSysRename, linuxSysMkdir, linuxSysMkdirat, linuxSysSymlinkat, linuxSysGetcwd, linuxSysChdir, linuxSysDup3, linuxSysPipe2, linuxSysFcntl, linuxSysFsync, linuxSysFchmod, linuxSysFchown, linuxSysFlock, linuxSysFtruncate, linuxSysLinkat, linuxSysRenameat2, linuxSysMsync, linuxSysSendfile, linuxSysSignalfd4, linuxSysPpoll, linuxSysSocket, linuxSysSocketpair, linuxSysConnect, linuxSysAccept4, linuxSysSendto, linuxSysRecvfrom, linuxSysSendmsg, linuxSysShutdown, linuxSysBind, linuxSysListen, linuxSysGetsockname, linuxSysGetpeername, linuxSysSetsockopt, linuxSysGetsockopt, linuxSysMemfdCreate, linuxSysFallocate, linuxSysCloseRange] as Words
-end 'fileCalls'
-
-function processCalls() returns Words
-	return [linuxSysExecve, linuxSysWait4, linuxSysWaitid, linuxSysPtrace, linuxSysProcessVmReadv, linuxSysSetpgid, linuxSysSetsid, linuxSysPrctl, linuxSysSchedSetaffinity, linuxSysPidfdOpen, linuxSysPidfdSendSignal] as Words
-end 'processCalls'
+// gapInPart is the gap of a call whose part of the model has no answer for it yet (the column `part` of the table of calls).
+function gapInPart(call SystemCall, kind GapKind, part String) returns SyscallOutcome
+	return gapOf(kind, what: "{callName(call.rawValue)}, of the part {part}")
+end 'gapInPart'
