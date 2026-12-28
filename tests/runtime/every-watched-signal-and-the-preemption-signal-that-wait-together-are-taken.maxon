@@ -1,0 +1,36 @@
+// Signals that wait together are given together: the system writes the frame of each on the thread's signal stack before the first
+// handler runs, one atop another where a handler's action lets the next through. A program may watch most signals, more than
+// that stack holds frames.
+// with: runtime/signals
+// unsupported-targets: x64-windows, wasm32-wasi
+//> every signal came: true
+
+#if os(Linux)
+	let testContinueSignal = linuxSigcont
+#else
+	let testContinueSignal = macosSigcont
+#endif
+
+function main() returns ExitCode
+	#if os(Linux) or os(macOS)
+		// The system discards a signal that stops and SIGCONT when the other is sent.
+		let everyNumber = ((1 as Count) shl interruptSignalLimit) - 1
+		let watched = everyNumber and not runtimeSignals() and not signalBit(testContinueSignal)
+		var together = signalSetBit(preemptionSignal)
+		for signal in 1 upto interruptSignalLimit 'numbers'
+			if (watched and signalBit(signal)) != 0 then together = together or signalSetBit(signal)
+		end 'numbers'
+		let watch = osInterruptWatch(watched, record: 0)
+		if watch == interruptRefused then panic("the system refused the action of a watch")
+		testHoldsChange(schedulerOfThread(), clear: 0, add: testHoldNoPreempt)
+		if not changeSignalMask(signalMaskAdds, set: together) then panic("the signals could not be blocked")
+		for signal in 1 upto interruptSignalLimit 'sent'
+			if (watched and signalBit(signal)) != 0 then signalOwnThread(signal)
+		end 'sent'
+		signalOwnThread(preemptionSignal)
+		if not unblockSignals(together) then panic("the signals could not be let through")
+		testHoldsChange(schedulerOfThread(), clear: testHoldNoPreempt, add: 0)
+		print("every signal came: {osInterruptCancel(watch) == watched}\n")
+	#endif
+	return 0
+end 'main'

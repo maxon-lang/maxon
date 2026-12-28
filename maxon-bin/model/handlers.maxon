@@ -371,8 +371,9 @@ function faultOf(mutates m Machine, signal Count, info Count, signalContext Coun
 	return target.Fault.stackOverflow if target.isStackOverflow(address, stackPointer: sp, guard: guard, green: green, left: left) else target.Fault.accessViolation
 end 'faultOf'
 
-// fatalDoorGate counts the fault among the running thread's, in its context or in g.contextlessFaults, and lets the caught signals
-// through at its first; a later one is in the door, and ends the process, the second with the last-chance line, and is false.
+// fatalDoorGate counts the fault among the running thread's, in its context or in g.contextlessFaults, and lets the gate's signals
+// through at its first (backend.gateSignalSet); a later one is in the door, and ends the process, the second with the last-chance
+// line, and is false.
 function fatalDoorGate(mutates m Machine, frame Count) returns bool
 	let context = m.threadContext()
 	let slot = ir.wrapAdd(context, b: contextDyingOffset) if context != 0 else m.resolve(ir.rtSymbol(ir.Rt.rtContextlessFaults))
@@ -384,7 +385,9 @@ function fatalDoorGate(mutates m Machine, frame Count) returns bool
 		return false
 	end 'inside'
 	let set = ir.wrapAdd(frame, b: backend.faultDigitsSlot)
-	m.storeWord(set, value: ir.bitsOfWord(backend.caughtSignalSet(ast.TargetSystem.linux) as ir.Word))
+	let raised = ir.bitsOfWord(backend.raisedSignalSet(ast.TargetSystem.linux) as ir.Word)
+	let gate = ir.bitsOfWord(backend.gateSignalSet(ast.TargetSystem.linux) as ir.Word)
+	m.storeWord(set, value: gate xor (raised and (m.thread.allPending() or m.process.sharedPending)))
 	_ = m.syscall(linuxSysRtSigprocmask, args: [linuxSigUnblock, set, 0, linuxSignalMaskBytes] as Words)
 	return true
 end 'fatalDoorGate'

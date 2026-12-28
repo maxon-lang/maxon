@@ -363,12 +363,34 @@
 		return signal == hangupSignal or signal == interruptSignal or signal == terminateSignal or signal == keyStopSignal or signal == readBehindSignal or signal == writeBehindSignal
 	end 'mayStayIgnored'
 
-	// signalsPastHandler is the set of the signals that wait for the end of each handler of the runtime's: the two whose own handlers list
-	// or sample the code that they stopped, which is then the green thread's and not a handler, whose stack leads nowhere. The fault
-	// handler, whose action the entry stub makes, has SIGPROF alone wait (faultBlockedSignals): it lists the calls itself.
+	// signalsPastHandler is the set of the signals that wait for the end of a handler of the runtime's: all that a thread's own
+	// code does not raise. The system writes the frames of every signal that waits before the first handler runs, one atop another
+	// where an action lets the next in, and a thread's signal stack holds few, while a program may watch many. A fault stays out:
+	// a blocked one ends the process with nothing said. The fault handler's action alone, which the entry stub makes, blocks what
+	// it catches instead (faultBlockedSignals).
 	function signalsPastHandler() returns Count
-		return signalSetBit(dumpSignal) or signalSetBit(profileSignal)
+		#if os(Linux)
+			return everySignal xor linuxRaisedSignals
+		#else
+			return everySignal xor macosRaisedSignals
+		#endif
 	end 'signalsPastHandler'
+
+	// signalsWithNoHandler is the set of the signals whose action is the default or to ignore them, but for SIGKILL and SIGSTOP, which
+	// no thread blocks. It asks only what the system answers, so it writes no errno: a handler that goes back to the code that it
+	// stopped may call it.
+	function signalsWithNoHandler() returns Count
+		let action = __Raw.frameBuffer(sigactionBytes)
+		var set = 0 as Count
+		for signal in 1 to lastSignal 'numbers'
+			// macOS refuses the read of these two's actions.
+			if signal == killSignal or signal == stopSignal then continue 'numbers'
+			if failed(signalActionReadResult(signal, found: action)) then continue 'numbers'
+			let handler = __Raw.loadWord(action, offset: sigactionHandlerOffset)
+			if handler == signalDefault or handler == signalIgnore then set = set or signalSetBit(signal)
+		end 'numbers'
+		return set
+	end 'signalsWithNoHandler'
 
 	// initPreemption makes rt.preemptHandler the action of the preemption signal for every thread, on the thread's signal
 	// stack, with the calls it breaks off made again where the system can.
@@ -815,10 +837,10 @@
 		return eagain
 	end 'retryOnEAGAIN'
 
-	// asynchronousSignalsBlocked blocks every signal on the running thread but the synchronous ones, whose handler then says what failed, and gives
-	// the set that it blocked before.
+	// asynchronousSignalsBlocked blocks on the running thread what waits past a handler (signalsPastHandler), so that a fault is still
+	// reported, and gives the set that it blocked before.
 	function asynchronousSignalsBlocked() returns Count
-		return signalsBlockedWith(everySignal xor synchronousSignals)
+		return signalsBlockedWith(signalsPastHandler())
 	end 'asynchronousSignalsBlocked'
 
 	// startRetried makes a thread by makeWorker, under retryOnEAGAIN, and ends the program where the system still refuses it. Its caller holds no

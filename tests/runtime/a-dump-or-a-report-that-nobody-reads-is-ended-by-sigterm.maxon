@@ -1,0 +1,86 @@
+// A dump or a report may stand for good, its standard error a pipe that is full and that nobody reads. SIGTERM still ends the program:
+// on the thread that writes the dump, on one that a second SIGQUIT finds, which waits for the writer's end, and in the report of a panic
+// and of a fault. SIGTERM waits on the thread before each, held back as a handler of the runtime's holds it, so that nothing but the
+// dump's handler or the fatal door can let it in.
+// with: runtime/members
+// with: runtime/runs
+// with: runtime/signals
+// with: runtime/systempipes
+// model-gap: files
+// unsupported-targets: x64-windows, wasm32-wasi
+//> the thread that writes the dump is ended by SIGTERM: true
+//> a thread that waits for another's dump is ended by SIGTERM: true
+//> a panic's report is ended by SIGTERM: true
+//> a fault's report is ended by SIGTERM: true
+
+// A run that is not ended is one that SIGTERM did not reach.
+let testBoundMs = 30000 as Count
+
+let testWrites = "writes"
+
+let testWaits = "waits"
+
+let testPanics = "panics"
+
+let testFaults = "faults"
+
+function main() returns ExitCode
+	#if os(Linux) or os(macOS)
+		let way = ownArgument(1)
+		if streq(way, right: testWrites) or streq(way, right: testWaits) or streq(way, right: testPanics) or streq(way, right: testFaults) then stands(way)
+		print("the thread that writes the dump is ended by SIGTERM: {endedByTerm(testWrites)}\n")
+		print("a thread that waits for another's dump is ended by SIGTERM: {endedByTerm(testWaits)}\n")
+		print("a panic's report is ended by SIGTERM: {endedByTerm(testPanics)}\n")
+		print("a fault's report is ended by SIGTERM: {endedByTerm(testFaults)}\n")
+	#endif
+	return 0
+end 'main'
+
+#if os(Linux)
+	let testFaultSignal = linuxSigsegv
+#endif
+
+#if os(macOS)
+	let testFaultSignal = macosSigsegv
+#endif
+
+#if os(Linux) or os(macOS)
+	function endedByTerm(way String) returns bool
+		let argv = bytesWithOwnBox()
+		token(argv, text: ownPath())
+		token(argv, text: way)
+		let result = runCollected(runStarted(argv, argc: 2, output: spawnOutputDiscard, flags: 0), ms: testBoundMs)
+		let ended = subprocessResultStatusKind(result) == resultSignalled and subprocessResultStatusCode(result) == terminateSignal
+		subprocessResultRelease(result)
+		return ended
+	end 'endedByTerm'
+
+	// stands brings the running thread to a write of standard error that does not end, in the way that is asked.
+	function stands(way String)
+		sleepMs(0)
+		testHoldsChange(schedulerOfThread(), clear: 0, add: testHoldNoPreempt)
+		standardErrorFull()
+		// A dump that the word says another thread writes: the handler waits for it.
+		if streq(way, right: testWaits) then __Raw.storeRelease(schedulerOfThread(), offset: schedDumpOffset, value: set)
+		if not changeSignalMask(signalMaskAdds, set: signalSetBit(terminateSignal)) then panic("SIGTERM could not be held back")
+		signalOwnThread(terminateSignal)
+		if streq(way, right: testPanics) then panic("a report that nobody reads")
+		signalOwnThread(testFaultSignal if streq(way, right: testFaults) else dumpSignal)
+		panic("the program outlived SIGTERM")
+	end 'stands'
+
+	// standardErrorFull puts in the place of standard error a pipe that is full, whose read end stays open and is never read.
+	function standardErrorFull()
+		let pair = keep(pipeFdsBytes)
+		systemPipeMade(pair)
+		let writer = pipeFd(pair, writeEnd: true)
+		let flags = fdStatusFlags(writer)
+		setFdStatusFlags(writer, flags: flags or openNonblock)
+		var written = sysWrite(writer, data: pair, length: pipeFdsBytes)
+		while not failed(written) 'fills'
+			written = sysWrite(writer, data: pair, length: pipeFdsBytes)
+		end 'fills'
+		setFdStatusFlags(writer, flags: flags)
+		__Raw.storeWord(__Raw.stderrAddress(), offset: 0, value: writer)
+	end 'standardErrorFull'
+#endif

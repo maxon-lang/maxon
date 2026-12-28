@@ -1,0 +1,30 @@
+// A handler that returns to the code that it stopped leaves that code the error of its last call into the system, which macOS keeps in
+// errno: a write of a report that a signal stops between its failure and the read of errno would take another error for its own. The
+// dump's handler lets a SIGQUIT go on the thread that holds the claim to end the program, and the read of the actions that it makes
+// elsewhere writes no error either.
+// with: runtime/signals
+// unsupported-targets: x64-windows, wasm32-wasi
+//> the read of the signals with no handler keeps the error: true
+//> a SIGQUIT that is let go keeps the error: true
+
+// An error that the system gives no call made here. Linux keeps none apart from a call's result, so there the word that is read is 0.
+let testError = 9 as Count
+
+function main() returns ExitCode
+	#if os(Linux) or os(macOS)
+		sleepMs(0)
+		testHoldsChange(schedulerOfThread(), clear: 0, add: testHoldNoPreempt)
+		systemErrorIs(testError)
+		var before = systemError()
+		_ = signalsWithNoHandler()
+		print("the read of the signals with no handler keeps the error: {systemError() == before}\n")
+		// The claim of the word stops every other thread for good, so the process ends from this one, with the word as it is.
+		__Raw.storeRelease(schedulerOfThread(), offset: schedDumpOffset, value: __Raw.threadContext())
+		systemErrorIs(testError)
+		before = systemError()
+		signalOwnThread(dumpSignal)
+		print("a SIGQUIT that is let go keeps the error: {systemError() == before}\n")
+		systemExit(0)
+	#endif
+	return 0
+end 'main'

@@ -1,37 +1,49 @@
-// SIGQUIT is blocked while the handler of the preemption signal runs (initPreemption), and while a watched signal's does (actionTaken).
-// The first two often come together, since the monitor asks a thread that spins about once a slice, and a SIGQUIT that stopped a handler
-// would find the signal's stack: the dump could not list the calls of the green thread that runs on that very thread. SIGPROF is blocked in
-// every handler of the runtime's for the same reason, the dump's and the faults' among them: a CPU profile would sample the handler.
+// Every handler of the runtime's but the fault handler holds back every signal but those that a thread's own code raises: of the signals that
+// wait together, the system would write each one's frame atop the last where an action let the next in, past what the signal stack holds. SIGQUIT
+// is among those held, so that the dump can list the calls of the green thread of a thread that the monitor asks about once a slice, and SIGPROF,
+// so that a CPU profile samples no handler. A fault's action holds back the signals that it catches and SIGPROF.
+// with: runtime/signals
 // unsupported-targets: x64-windows, wasm32-wasi
-//> the preemption signal's action blocks SIGQUIT and SIGPROF, and no other signal
-//> a watched signal's action blocks SIGQUIT and SIGPROF, and no other signal
-//> the dump's action blocks SIGQUIT and SIGPROF, and no other signal
-//> a fault's action blocks SIGPROF, and no other signal
+//> the preemption signal's action blocks every signal but those of the thread's own code
+//> a watched signal's action blocks every signal but those of the thread's own code
+//> the dump's action blocks every signal but those of the thread's own code
+//> a fault's action blocks SIGPROF and the signals that it catches, and no other
 
 function main() returns ExitCode
 	#if os(Linux) or os(macOS)
 		sleepMs(0)
-		testBlocks("the preemption signal", signal: preemptionSignal, wanted: signalSetBit(dumpSignal) or signalSetBit(profileSignal))
+		testBlocks("the preemption signal", signal: preemptionSignal, wanted: everySignal xor testLetIn(), said: testAllButTheThreadsOwn)
 		let watch = osInterruptWatch(signalBit(interruptSignal), record: 0)
 		if watch == interruptRefused then panic("the system refused the action of a watch")
-		testBlocks("a watched signal", signal: interruptSignal, wanted: signalSetBit(dumpSignal) or signalSetBit(profileSignal))
+		testBlocks("a watched signal", signal: interruptSignal, wanted: everySignal xor testLetIn(), said: testAllButTheThreadsOwn)
 		_ = osInterruptCancel(watch)
-		testBlocks("the dump", signal: dumpSignal, wanted: signalSetBit(dumpSignal) or signalSetBit(profileSignal))
-		testBlocks("a fault", signal: testFaultSignal, wanted: signalSetBit(profileSignal))
+		testBlocks("the dump", signal: dumpSignal, wanted: everySignal xor testLetIn(), said: testAllButTheThreadsOwn)
+		testBlocks("a fault", signal: testFaultSignal, wanted: testCaughtSignals() or signalSetBit(profileSignal), said: "SIGPROF and the signals that it catches, and no other")
 	#endif
 	return 0
 end 'main'
 
+let testAllButTheThreadsOwn = "every signal but those of the thread's own code"
+
 #if os(Linux)
 	let testFaultSignal = linuxSigsegv
+
+	// The six that a thread's own code raises, and the two that the system keeps out of every mask.
+	function testLetIn() returns Count
+		return signalSetBit(linuxSigill) or signalSetBit(linuxSigtrap) or signalSetBit(linuxSigbus) or signalSetBit(linuxSigfpe) or signalSetBit(linuxSigsegv) or signalSetBit(linuxSigsys) or signalSetBit(linuxSigkill) or signalSetBit(linuxSigstop)
+	end 'testLetIn'
 #endif
 
 #if os(macOS)
 	let testFaultSignal = macosSigsegv
+
+	function testLetIn() returns Count
+		return signalSetBit(macosSigill) or signalSetBit(macosSigtrap) or signalSetBit(macosSigbus) or signalSetBit(macosSigfpe) or signalSetBit(macosSigsegv) or signalSetBit(macosSigsys) or signalSetBit(macosSigkill) or signalSetBit(macosSigstop)
+	end 'testLetIn'
 #endif
 
 #if os(Linux) or os(macOS)
-	function testBlocks(name String, signal Count, wanted Count)
+	function testBlocks(name String, signal Count, wanted Count, said String)
 		let action = __Raw.frameBuffer(sigactionBytes)
 		if failed(signalActionReadResult(signal, found: action)) then panic("{name}'s action could not be read")
 		#if os(macOS)
@@ -40,6 +52,6 @@ end 'main'
 			let blocked = __Raw.loadWord(action, offset: linuxSigactionMaskOffset)
 		#endif
 		if blocked != wanted then panic("{name}'s action blocks {blocked}, not {wanted}")
-		print("{name}'s action blocks {"SIGQUIT and " if (blocked and signalSetBit(dumpSignal)) != 0 else ""}SIGPROF, and no other signal\n")
+		print("{name}'s action blocks {said}\n")
 	end 'testBlocks'
 #endif

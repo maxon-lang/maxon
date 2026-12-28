@@ -31,6 +31,7 @@ enum Arm64StubCall
 	stubSignalStack
 	stubSignalAction
 	stubSignalMask
+	stubSignalPending
 end 'Arm64StubCall'
 
 // emitArm64StubCall makes a call of the system with the words in x0 to x5; its result is in x0.
@@ -62,6 +63,7 @@ function arm64LinuxStubNumber(call Arm64StubCall) returns FullRangeInt
 		stubSignalStack gives arm64LinuxSysSigaltstack
 		stubSignalAction gives arm64LinuxSysRtSigaction
 		stubSignalMask gives arm64LinuxSysRtSigprocmask
+		stubSignalPending gives arm64LinuxSysRtSigpending
 	end 'call'
 end 'arm64LinuxStubNumber'
 
@@ -463,7 +465,7 @@ function emitArm64LinuxSigactionFields(mutates u CodeUnit)
 	u.asm.arm64Store(target.Arm64Register.sp, disp: linuxSigactionFlagsOffset, src: stubTemp)
 	u.asm.arm64Address(stubTemp, symbol: ir.rtSymbol(ir.Rt.rtSigreturn))
 	u.asm.arm64Store(target.Arm64Register.sp, disp: linuxSigactionRestorerOffset, src: stubTemp)
-	arm64StoreStubWord(u, disp: linuxSigactionMaskOffset, value: faultBlockedSignals)
+	arm64StoreStubWord(u, disp: linuxSigactionMaskOffset, value: faultBlockedSignals(ast.TargetSystem.linux))
 end 'emitArm64LinuxSigactionFields'
 
 // arm64StoreStubWord stores the word value at disp above the stack pointer: from the zero register where it is 0.
@@ -597,7 +599,7 @@ function emitArm64FaultReport(mutates u CodeUnit, system ast.TargetSystem, line 
 	emitArm64StderrWrite(u, system: system)
 end 'emitArm64FaultReport'
 
-// emitArm64FatalDoorGate is x64's emitFatalDoorGate: the fault counted among the running thread's, the caught signals let through at
+// emitArm64FatalDoorGate is x64's emitFatalDoorGate: the fault counted among the running thread's, the faults let through at
 // its first, and the last-chance path for a later one.
 function emitArm64FatalDoorGate(mutates u CodeUnit, system ast.TargetSystem)
 	let contextless = u.asm.newLabel()
@@ -630,7 +632,16 @@ end 'emitArm64FatalDoorGate'
 // emitArm64UnblockFaults is x64's emitUnblockFaults: rt_sigprocmask on Linux, pthread_sigmask on macOS, whose sigset_t is the
 // lower half of the slot's word.
 function emitArm64UnblockFaults(mutates u CodeUnit, system ast.TargetSystem)
-	u.asm.arm64MovImm(stubTemp, value: caughtSignalSet(system))
+	u.asm.arm64AddImm(arm64StubArg(0), src: target.Arm64Register.sp, value: faultDigitsSlot)
+	if system == ast.TargetSystem.linux then u.asm.arm64MovImm(arm64StubArg(1), value: linuxSignalMaskBytes)
+	emitArm64StubCall(u, system: system, call: Arm64StubCall.stubSignalPending)
+	// macOS's sigset_t is the lower half of the word, and the set has no bit above it.
+	u.asm.arm64Load(stubTemp, base: target.Arm64Register.sp, disp: faultDigitsSlot)
+	u.asm.arm64MovImm(stubSecond, value: raisedSignalSet(system))
+	encodeArm64AndRegReg(u.asm.code, dest: stubTemp, left: stubTemp, right: stubSecond)
+	// The faults that wait are a part of the set, so what is left of it without them is the difference.
+	u.asm.arm64MovImm(stubSecond, value: gateSignalSet(system))
+	u.asm.arm64Sub(stubTemp, left: stubSecond, right: stubTemp)
 	u.asm.arm64Store(target.Arm64Register.sp, disp: faultDigitsSlot, src: stubTemp)
 	emitArm64SignalCall(u, system: system, call: Arm64StubCall.stubSignalMask, first: Arm64SignalLayout.of(system).unblock, record: imm32Of(faultDigitsSlot))
 end 'emitArm64UnblockFaults'

@@ -10459,8 +10459,12 @@ link keeps only when the runtime's code names it (`maxon-bin/backend/green.maxon
   kernel handling an exception or a system call (Go's `preemptM`). On Linux and macOS the stub also has `rt.preemptHandler`,
   the handler of the preemption signal (SIGURG, as Go's), which calls the code at `contextSignalCodeOffset` with the signal's
   context, whose registers it may rewrite to resume in `rt.asyncPreempt` or to change a return ("A stop at a return");
-  SIGQUIT and SIGPROF wait for its end, so that the dump lists, and a CPU profile samples, the code that the signal stopped and not
-  the handler. On Linux the same signal asks the
+  every signal that a thread's own code does not raise waits for its end, as for the end of every handler of the runtime's but
+  the fault handler's (`signalsPastHandler`, `runtime/posix.maxon`), since the system would lay the frames of the signals that
+  wait together one atop another on a signal stack that holds few. The dump's handler then lets in the signals with no handler,
+  which take no frame, so that what ends a process by default still ends one whose dump nobody reads. So the dump also lists, and a CPU profile samples, the code
+  that the signal stopped and not the handler. The faults stay let through, where Go blocks all, since a blocked one ends the
+  process with no report. On Linux the same signal asks the
   thread that traces other threads to let go those that stand at their stop on the way out, for an end of the descendants at the program's
   exit: the kernel takes a resume from the tracer alone, so the handler makes it, whatever the thread was doing (`traceExitsAsked`,
   `traceExitsFreed` of `runtime/linux_trace.maxon`, after Go's `runPerThreadSyscall`). On Windows the monitor
@@ -10468,7 +10472,7 @@ link keeps only when the runtime's code names it (`maxon-bin/backend/green.maxon
   kernel32 imports). Every target's stub has
   `rt.interruptHandler`, the handler of a watched interrupt (`maxon-bin/backend/interrupt.maxon`, `runtime/interrupts.maxon`), whose address
   the entry keeps in the main thread's context (`contextInterruptHandlerOffset`, a word the main thread has no other use for) for the
-  runtime to install; SIGQUIT and SIGPROF wait for its end on Linux and macOS too.
+  runtime to install; the same signals wait for its end on Linux and macOS.
 - `rt.returnPreempt` is where a return into the program's code goes that was changed to it (`greenReturnSlotOffset`, `greenReturnToOffset` of
   the green thread's record): it writes the address the return had into the word below the stack pointer, says in the record that no
   return is changed, and goes on in `rt.asyncPreempt`, which finds the registers, the flags and the stack that a stop at that address
@@ -11351,8 +11355,10 @@ that throws or panics, of every `signal` row of `maxon-bin/backend/abi.tsv` (Go'
 `SIGQUIT`'s action over when it starts), each then writing a stack
 trace and exiting with 2 (`emitFaultExit`; `rt_sigaction`, with `SA_ONSTACK` and the
 restorer `rt.sigreturn` that x86-64 requires). The door's gate is Windows', with `exit_group` or `_exit` for `TerminateProcess`: a
-thread's first fault lets the caught signals through (Go's `unblocksig`), which the
-handler runs with its own blocked, so a fault of that thread inside the door, anywhere up to its end, re-enters the handler and
+handler's action holds back every signal it catches, so that the frames of those
+that wait together do not stack, and a thread's first fault lets through the faults that its own code raises (Go's `unblocksig`),
+but for one that waits already, which was sent and would cut the report short, and SIGHUP, SIGINT and SIGTERM, which a handler
+of the runtime's holds off (a panic's door lets those three in too), so a fault of that thread inside the door, anywhere up to its end, re-enters the handler and
 writes `fatal error: signal 0x<number> during the fatal path at …` and exits with 2, calling nothing of the runtime. Each thread maps a signal stack of the same 32 KB (`sigaltstack`) with a
 `PROT_NONE` guard page below it, a signal stack that cannot be mapped ending the program with a line; a
 `SIGSEGV` or `SIGBUS` within 64 KB of the faulting `rsp` is a stack overflow (maxon's `StackFaultReachBytes`) when that `rsp` is

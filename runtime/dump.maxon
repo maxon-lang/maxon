@@ -203,14 +203,19 @@ end 'threadNap'
 	// scheduler, on the signal stack of the thread the signal came to, which may run no green thread or be no thread of the runtime's:
 	// the first SIGQUIT claims the dump, freezes the world and writes the dump, then ends the process; a SIGQUIT that comes to another
 	// thread meanwhile waits for that end, as Go's waits on paniclk, since a second dump would only interleave with the first. One
-	// that finds the fatal door's context in the word, or that comes to the dump's own writer, once a fault of the dump has let its signals
-	// through, is let go of, and the code it stopped goes on, where Go's would wait on paniclk or report a panic during a panic
-	// (startpanic_m): the program is ending, and the signal may have come to the thread that ends it, which a wait would stop for good.
+	// that finds the fatal door's context in the word, or the running thread's own, is let go of, and the code it stopped goes on, where
+	// Go's would wait on paniclk or report a panic during a panic (startpanic_m): the program is ending, and the signal may have come
+	// to the thread that ends it, which a wait would stop for good.
+	//
+	// The writer may stand for good, in a write that nobody reads, and so may whoever waits for it: a signal that ends or stops the
+	// process by its default action must still do so. One with no handler has no frame written for it, so letting it in takes no room
+	// of the signal stack.
 	function dumpSignalled(signalContext Count, scheduler Count)
 		let context = __Raw.threadContext()
 		let held = __Raw.compareExchange(scheduler, offset: schedDumpOffset, expected: unset, desired: context or set)
+		if held != unset and (not isDump(held) or frozeWorld(held, context: context)) then return
+		_ = unblockSignals(signalsWithNoHandler())
 		if held == unset then dumpAndExit(scheduler, writer: context, signalContext: signalContext)
-		if not isDump(held) or frozeWorld(held, context: context) then return
 		while true 'ending'
 			freezeWait()
 		end 'ending'

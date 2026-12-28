@@ -1,0 +1,36 @@
+// Every signal that the fault handler catches, sent to a thread that holds them back and then let in at once: the handler's action holds
+// the rest back, so no frame is laid atop another past what the signal stack holds, and the fatal door lets in no fault that waits,
+// which would count as one inside it. So the report of the first that the system takes goes out whole, its stack trace with it.
+// with: runtime/signals
+// unsupported-targets: x64-windows, wasm32-wasi
+// expect-scheduler: none
+// expect-exit: 2
+// expect-stderr: fatal error:
+// expect-stderr: stack trace, build
+
+function main() returns ExitCode
+	#if os(Linux) or os(macOS)
+		let caught = testCaughtSignals()
+		if not changeSignalMask(signalMaskAdds, set: caught) then panic("the signals could not be held back")
+		let thread = testOwnThread()
+		for signal in 1 upto interruptSignalLimit 'numbers'
+			if (caught and signalSetBit(signal)) != 0 then threadSignalled(thread, signal: signal)
+		end 'numbers'
+		_ = unblockSignals(caught)
+		print("the program outlived its signals\n")
+	#endif
+	return 0
+end 'main'
+
+// A program without the scheduler keeps no id of its thread in the thread's context.
+#if os(Linux)
+	function testOwnThread() returns Count
+		return __Raw.syscall0(linuxSysGettid)
+	end 'testOwnThread'
+#endif
+
+#if os(macOS)
+	function testOwnThread() returns Count
+		return __Raw.callImport0("pthread_self")
+	end 'testOwnThread'
+#endif

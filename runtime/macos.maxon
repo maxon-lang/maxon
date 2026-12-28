@@ -295,6 +295,8 @@
 
 	let signalDefault = macosSigDefault
 
+	let lastSignal = macosLastSignal
+
 	let sigactionHandlerOffset = macosSigactionHandlerOffset
 
 	let openNonblock = macosOpenNonblock
@@ -433,10 +435,6 @@
 		return changeSignalMask(macosSigUnblock, set: set)
 	end 'unblockSignals'
 
-	// synchronousSignals is the set of the signals that a thread's own code raises where it stands, Go's _SigUnblock of a throw or a panic
-	// (signal_darwin.go). The kernel ends the process at one that is blocked, with nothing said.
-	let synchronousSignals = ((1 as Count) shl (macosSigill - 1)) or ((1 as Count) shl (macosSigtrap - 1)) or ((1 as Count) shl (macosSigbus - 1)) or ((1 as Count) shl (macosSigfpe - 1)) or ((1 as Count) shl (macosSigsegv - 1))
-
 	// blockEverySignal is Go's sigblock of a thread that ends, whose signals another thread is to take.
 	function blockEverySignal()
 		if not changeSignalMask(macosSigSetMask, set: everySignal) then panic("cannot block the signals of a thread that ends")
@@ -496,7 +494,7 @@
 	// fifo_open gives success once the other end has come, so nothing is blocked there. openat is variadic, so the mode is
 	// passed on the stack.
 	function openHeld(path Count, flags Count, mode Count, directory Count = atCwd()) returns Count
-		let kept = signalsBlockedWith(signalSetBit(profileSignal) if schedulerOfThread() == noScheduler else everySignal xor synchronousSignals)
+		let kept = signalsBlockedWith(signalSetBit(profileSignal) if schedulerOfThread() == noScheduler else signalsPastHandler())
 		var fd = checkedInt(__Raw.callImport4("openat", arg1: directory, arg2: path, arg3: flags, arg4: mode))
 		while interrupted(fd) 'again'
 			fd = checkedInt(__Raw.callImport4("openat", arg1: directory, arg2: path, arg3: flags, arg4: mode))

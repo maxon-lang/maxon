@@ -489,11 +489,15 @@ goroutine's is. Where it differs from Go, and why:
   `maxon-bin/backend/abi.tsv` (its number on Linux and macOS and Go's `sigtable` flags), generated into `layout_gen.maxon`
   (`linuxUnwatchableSignals`, `macosUnwatchableSignals`) and `maxon-bin/target`'s `signalTable`. The entry makes the fault handler,
   which is the compiler's code and not the runtime's, the action of each row that throws or panics, as Go's `initsig` does, so
-  the runtime installs only the actions of the signals it watches: the preemption signal (`initPreemption`, whose handler holds SIGQUIT and SIGPROF off to its
-  end: `signalsPastHandler`), SIGQUIT's dump (`initDump`) and the interrupts' (`interrupts.maxon`), whose handlers hold both off too, SIGPROF's at the first
-  start of a CPU profile (`handleProfileSignal`), and the ignore of the signals of the table's flag `startign`
-  (`linuxStartIgnoredSignals`, `macosStartIgnoredSignals`: `reaperAtStart`). The fault handler holds SIGPROF off. A fault ends through the
-  fatal door (`fatalEnd`), which writes a stack trace, as a panic does.
+  the runtime installs only the actions of the signals it watches: the preemption signal (`initPreemption`), SIGQUIT's dump
+  (`initDump`) and the interrupts' (`interrupts.maxon`), SIGPROF's at the first start of a CPU profile (`handleProfileSignal`), and
+  the ignore of the signals of the table's flag `startign` (`linuxStartIgnoredSignals`, `macosStartIgnoredSignals`:
+  `reaperAtStart`). Each of those handlers holds off every signal that a thread's own code does not raise (`signalsPastHandler`),
+  so that signals which wait together do not stack their frames past what the signal stack holds; the dump's then lets in those
+  with no handler, so that what ends a process still ends one whose dump stands in a write. The fault handler holds off the
+  signals that it catches and SIGPROF (`faultBlockedSignals`). A fault ends through the fatal door (`fatalEnd`), which writes a
+  stack trace, as a panic does; the door lets SIGHUP, SIGINT and SIGTERM in (`endingSignals`), so that a report which nobody reads
+  can be ended from inside a handler too.
 - **A hand-off answers an ask for a spinning thread.** `handOffProc` reads the ask (Go's `sched.needspinning`) in the hold of the
   lock that would idle the processor, as the search for work does, and starts a spinning thread on it. Go's handoffp reads only the
   global run queue there, so a green thread may wait on a running processor's ring beside the one just idled.

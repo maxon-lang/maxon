@@ -1,6 +1,8 @@
 // Two signals that wait together are given together: the system enters the first one's handler, and where that lets the second through, it stops
-// the handler before its first instruction. The preemption signal finds a watched signal's handler there, on the signal stack, with the
-// green thread's registers but for the stack pointer and the arguments: it stops nothing and changes no return, and the ask stands.
+// the handler before its first instruction. No action of the runtime's lets the preemption signal through, but one that C code made may, on a
+// thread of the runtime's, so the test gives the watched signal's action such a mask. The preemption signal then finds a handler there, on the
+// signal stack, with the green thread's registers but for the stack pointer and the arguments: it stops nothing and changes no return, and
+// the ask stands.
 // with: runtime/cpuprofiles
 // with: runtime/looks
 // with: runtime/signals
@@ -24,6 +26,9 @@ function main() returns ExitCode
 	#if os(Linux)
 		let watch = osInterruptWatch(signalBit(interruptSignal), record: 0)
 		if watch == interruptRefused then panic("the system refused the action of a watch")
+		let action = __Raw.frameBuffer(sigactionBytes)
+		let letsPreemption = signalsPastHandler() xor signalSetBit(preemptionSignal)
+		if not signalActionTaken(interruptSignal, handler: interruptHandlerAddress(), flags: preemptActionFlags, action: action, found: noOldAction, blocked: letsPreemption) then panic("the system refused the action")
 		let scheduler = schedulerOfThread()
 		// The one ask is the test's.
 		enterBlocking()

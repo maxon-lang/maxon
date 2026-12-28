@@ -1019,6 +1019,24 @@ export function caughtSignalSet(system ast.TargetSystem) returns FullRangeInt
 	return set
 end 'caughtSignalSet'
 
+// faultBlockedSignals is what the fault handler's action blocks while it runs on a system: every signal that it catches, or the frames
+// of those that wait together would stack past what the signal stack holds, and SIGPROF, or a sample would take the handler for the
+// program. The rest come in, so that a signal still ends a report that stands in a write.
+export function faultBlockedSignals(system ast.TargetSystem) returns FullRangeInt
+	return caughtSignalSet(system) or profileSignalBit
+end 'faultBlockedSignals'
+
+// raisedSignalSet is the signal set of the faults that a thread's own code raises on a system.
+export function raisedSignalSet(system ast.TargetSystem) returns FullRangeInt
+	return linuxRaisedSignals if system == ast.TargetSystem.linux else macosRaisedSignals
+end 'raisedSignalSet'
+
+// gateSignalSet is what the fatal door lets through at a thread's first fault, but for those of raisedSignalSet that wait: the faults,
+// and the signals that ask a program to end, which a fault inside a handler of the runtime's finds held off.
+export function gateSignalSet(system ast.TargetSystem) returns FullRangeInt
+	return raisedSignalSet(system) or endingSignals
+end 'gateSignalSet'
+
 // firstDoorFault is the count of faults on a thread that has faulted in the fatal door once.
 export let firstDoorFault = 1
 
@@ -1027,8 +1045,9 @@ export let firstDoorFault = 1
 // one inside it, which writes the last-chance line, and any later one is of that line's, so both end the process at once: Go's
 // startpanic_m, whose pass through the door would meet the fault again until the stack was spent. The count is a thread's own, since
 // a second thread may be in the door, and hold the exit claim that the first waits for. A signal handler runs with its signal
-// blocked, which would end the process at a fault inside the door with the signal and no word, so the first fault lets the caught
-// signals through (emitUnblockFaults).
+// blocked, which would end the process at a fault inside the door with the signal and no word, so the first fault lets the faults
+// through (emitUnblockFaults, gateSignalSet), but for one that waits already: that one was sent, and would count as a fault inside
+// the door and cut the report short.
 function emitFatalDoorGate(mutates u CodeUnit, system ast.TargetSystem)
 	let contextless = u.asm.newLabel()
 	let counted = u.asm.newLabel()
