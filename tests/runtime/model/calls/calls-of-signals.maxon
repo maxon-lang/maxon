@@ -8,7 +8,7 @@
 //> rt_sigaction: a signal 0, and one past the last: EINVAL, EINVAL
 //> rt_sigaction: an action for SIGKILL: EINVAL, and SIGKILL's is read: 0
 //> rt_sigaction: an action for a real-time signal: 0
-//> rt_sigaction: a flag bit that the kernel does not know is not kept: true
+//> rt_sigaction: a flag bit that the kernel does not know is kept only by a Linux before 5.11: true
 //> rt_sigaction: one struct for the new action and the old one: 0, the new one is set and the old one is told: true
 //> rt_sigaction: a new action, and an old one, at an address that is not mapped: EFAULT, EFAULT
 //> rt_sigaction: a handler runs with its signal and its action's mask blocked: true
@@ -240,7 +240,8 @@ function actions(record Count)
 	storeAction(given, handler: handler, flags: preemptActionFlags or unknownActionFlag, mask: signalSetBit(linuxSighup))
 	_ = action(linuxSigusr2, given: given, old: 0, size: linuxSignalMaskBytes)
 	_ = action(linuxSigusr2, given: 0, old: found, size: linuxSignalMaskBytes)
-	print("rt_sigaction: a flag bit that the kernel does not know is not kept: {__Raw.loadWord(found, offset: linuxSigactionFlagsOffset) == preemptActionFlags}\n")
+	let expected = preemptActionFlags or unknownActionFlag if kernelBefore(5, minor: 11) else preemptActionFlags
+	print("rt_sigaction: a flag bit that the kernel does not know is kept only by a Linux before 5.11: {__Raw.loadWord(found, offset: linuxSigactionFlagsOffset) == expected}\n")
 	storeAction(given, handler: handler, flags: preemptActionFlags, mask: signalSetBit(linuxSigwinch))
 	let swapped = action(linuxSigusr2, given: given, old: given, size: linuxSignalMaskBytes)
 	let told = __Raw.loadWord(given, offset: linuxSigactionMaskOffset) == signalSetBit(linuxSighup)
@@ -376,8 +377,9 @@ function alternateStacks(record Count)
 end 'alternateStacks'
 
 // leftStacks has a thread of the test's take SIGUSR2 by an action without SA_ONSTACK. A handler on the alternate stack would
-// show what the machine decides: x86-64 takes the context's stack while the thread is still on the frame's, and refuses the
-// change, where arm64 takes it on the stack of the code that the signal stopped.
+// show what the machine and its kernel decide: x86-64 from Linux 6.12 on takes the context's stack while the thread is still
+// on the frame's, and refuses the change, where x86-64 before it, and arm64, take it on the stack of the code that the signal
+// stopped.
 function leftStacks()
 	setSignal(linuxSigusr2, handler: __Raw.preemptHandlerAddress(), flags: __Raw.wrappingSub(preemptActionFlags, right: saOnstack))
 	let record = alloc(leftRecordBytes)

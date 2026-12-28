@@ -10,3 +10,37 @@ export function onMachineModel() returns bool
 		return false
 	#endif
 end 'onMachineModel'
+
+// Where a struct new_utsname holds release, after sysname and nodename, and the bytes of its numbers.
+let releaseOffset = 2 * (linuxUtsnameLengthMost + 1)
+
+let fullStop = 46 as Count
+
+let releaseZeroDigit = 48 as Count
+
+// kernelBefore is whether the release that uname gives, which starts with major.minor, is of a Linux before the one given.
+export function kernelBefore(major Count, minor Count) returns bool
+	#if os(Linux)
+		let names = __Raw.frameBuffer(linuxUtsnameBytes)
+		if failed(__Raw.syscall1(linuxSysUname, arg1: names)) then panic("uname failed")
+		var releaseMajor = 0 as Count
+		var releaseMinor = 0 as Count
+		var pastStop = false
+		for i in 0 upto linuxUtsnameLengthMost 'bytes'
+			let byte = __Raw.loadByte(names, offset: releaseOffset + i) as Count
+			if byte == fullStop and not pastStop 'stop'
+				pastStop = true
+				continue 'bytes'
+			end 'stop'
+			if byte < releaseZeroDigit or byte > releaseZeroDigit + 9 then break 'bytes'
+			if pastStop 'second'
+				releaseMinor = try releaseMinor * 10 + (byte - releaseZeroDigit) otherwise panic("uname gave a release past a word")
+			end 'second' else 'first'
+				releaseMajor = try releaseMajor * 10 + (byte - releaseZeroDigit) otherwise panic("uname gave a release past a word")
+			end 'first'
+		end 'bytes'
+		return releaseMajor < major or releaseMajor == major and releaseMinor < minor
+	#else
+		return false
+	#endif
+end 'kernelBefore'
