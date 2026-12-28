@@ -1,0 +1,61 @@
+// The record of a foreign library's worker that answers nothing, so that a test writes each reply in the section itself and wakes the
+// program in the worker's place. On Windows the record is made by hand and the event of its reply is always set. Elsewhere it is that of a
+// worker that has ended, and the test wakes the program by a byte in a socket of its own. A test names the file below too.
+// with: runtime/foreigners
+// with: runtime/members
+
+#if os(Windows)
+	// recordOfNone is such a record: the event of its reply stands for its process and its thread too, which its end by force then finds
+	// ended. It has no wake of its own.
+	export function recordOfNone(sets wake Count) returns Count
+		wake = 0
+		let record = sectionMade()
+		let always = __Raw.callImport4("CreateEventW", arg1: 0, arg2: 1, arg3: 1, arg4: 0)
+		if always == 0 then panic("the test's event was not made")
+		closeHandle(__Raw.loadWord(record, offset: foreignReplyEvent))
+		__Raw.storeWord(record, offset: foreignReplyEvent, value: always)
+		__Raw.storeWord(record, offset: foreignProcess, value: always)
+		__Raw.storeWord(record, offset: foreignServingThread, value: always)
+		return record
+	end 'recordOfNone'
+
+	// recordOfNoneClosed closes such a record, whose one event is closed once and has nothing to be asked for its end.
+	export function recordOfNoneClosed(record Count, wake Count)
+		if wake != 0 then panic("a record of none has no wake of its own on Windows")
+		__Raw.storeWord(record, offset: foreignProcess, value: 0)
+		__Raw.storeWord(record, offset: foreignServingThread, value: 0)
+		__Raw.storeWord(record, offset: foreignState, value: foreignEnded)
+		foreignClose(record)
+	end 'recordOfNoneClosed'
+#endif
+
+#if os(Linux) or os(macOS)
+	let endBoundMs = 20000 as Count
+
+	// recordOfNone is such a record: its socket is one of the test's instead of the worker's, and wake is the other end of it. The worker ends
+	// by itself once its own socket is closed.
+	export function recordOfNone(sets wake Count) returns Count
+		let record = foreignOpen()
+		done(record, status: foreignBegin(record, arguments: 0, places: 0), step: "the open of the worker")
+		closeFd(wordAt(record, offset: foreignSocket))
+		if not foreignEndAwaited(record, millis: endBoundMs) then panic("the worker did not end")
+		let pair = __Raw.frameBuffer(pipeFdsBytes)
+		if failed(socketPairMade(pair, kind: sockStream)) then panic("the test's socket pair was not made")
+		__Raw.storeWord(record, offset: foreignSocket, value: pipeFd(pair, writeEnd: false))
+		wake = pipeFd(pair, writeEnd: true)
+		return record
+	end 'recordOfNone'
+
+	export function recordOfNoneClosed(record Count, wake Count)
+		closeFd(wake)
+		__Raw.storeWord(record, offset: foreignState, value: foreignEnded)
+		foreignClose(record)
+	end 'recordOfNoneClosed'
+
+	// wokenInItsPlace takes what the reply before left in either end, or the socket would fill, and wakes the program.
+	export function wokenInItsPlace(record Count, wake Count)
+		_ = foreignWakesTaken(wake, waits: false)
+		_ = foreignWakesTaken(wordAt(record, offset: foreignSocket), waits: false)
+		if foreignWakeSent(wake) != 1 then panic("the wake of the reply was not sent")
+	end 'wokenInItsPlace'
+#endif

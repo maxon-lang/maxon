@@ -352,7 +352,7 @@
 	end 'foreignEndCode'
 
 	// The worker's directory of the program's file, with its last separator and a terminator, after the record that every system has.
-	let servedDirectory = servedEndCall + calledByCBytes
+	let servedDirectory = servedThread + wordBytes
 
 	// The key whose destructor sees the end of the serving thread (servingThreadEnded).
 	let servedEndKey = servedPosixBytes
@@ -360,10 +360,11 @@
 	// The key's value, by which the system calls that function: its code and the served record (rt.calledByC).
 	let servedEndCall = servedEndKey + wordBytes
 
+	// The thread that serves.
+	let servedThread = servedEndCall + calledByCBytes
+
 	// How long the serving thread waits, as it ends, for the threads that end already, as those that a library has joined.
 	let servedLastThreadNanos = nanosPerSecond
-
-	let foreignSettingsRefused = "maxon: the system refused the settings of a foreign library's worker\n"
 
 	let foreignExitName = "exit"
 
@@ -394,7 +395,7 @@
 		let endSeen = intResult(__Raw.callImport2("pthread_key_create", arg1: fieldAt(served, offset: servedEndKey), arg2: __Raw.calledByCAddress())) == 0 and servingEndSeen(served)
 		if not coreless or not unstopped or not endSeen then servedRefusalWritten(foreignSettingsRefused)
 		servedChecked(served, view: servedMapped(wordAt(served, offset: foreignSection)))
-		__Raw.storeWord(served, offset: servedErrnoPlace, value: __Raw.callImport0("__error"))
+		__Raw.storeWord(served, offset: servedErrnoPlace, value: foreignErrnoPlace(served))
 		let name = __Raw.frameBuffer(wordBytes)
 		__Raw.storeByte(name, offset: storeNextText(name, offset: 0, text: foreignExitName), value: terminatorByte)
 		let exitFunction = foreignFunctionIn(served, library: macosRtldDefault, name: name)
@@ -460,7 +461,7 @@
 	// did: it writes nothing in the section, which it does not have, wakes nobody, and runs nothing of C's, which is the worker's to run. It
 	// comes first wherever C comes back to the worker's code or calls it. A child of vfork shares its parent's memory, and may not come back.
 	function servedUnlessForked(served Count)
-		if osProcessId() != wordAt(served, offset: servedProcess) then __Raw.exitProcess(0)
+		servedUnlessAnotherProcess(served)
 	end 'servedUnlessForked'
 
 	// foreignLibraryIn loads the library of a zero-terminated name and gives its handle, or 0, having told why. A name is looked for in the
@@ -482,7 +483,7 @@
 			file gives libraryOpened(served, serving: serving, path: path)
 			noFile gives noFileTold(served, serving: serving, path: path, pathBytes: pathBytes)
 		end 'beside'
-		servedPagesFreed(path, bytes: bytes)
+		_ = servedPagesFreed(path, bytes: bytes)
 		return library
 	end 'foreignLibraryIn'
 
@@ -498,7 +499,9 @@
 
 	// noFileTold tells that what is at a path is no file, and gives 0. The text goes after the path, where there is room for it.
 	function noFileTold(served Count, serving Count, path Count, pathBytes Count) returns Count
-		absenceTold(served, serving: serving, reason: path, length: storeNextText(path, offset: pathBytes, text: foreignNoFile))
+		let length = __Raw.stringLength(foreignNoFile)
+		servedCopied(__Raw.stringBytes(foreignNoFile), target: fieldAt(path, offset: pathBytes), count: length)
+		absenceTold(served, serving: serving, reason: path, length: __Raw.wrappingAdd(pathBytes, right: length))
 		return 0
 	end 'noFileTold'
 
@@ -554,4 +557,76 @@
 	function foreignThread() returns Count
 		return __Raw.callImport0("pthread_self")
 	end 'foreignThread'
+
+	// foreignErrnoPlace is the place of errno of the running thread, which each one has.
+	function foreignErrnoPlace(served Count) returns Count
+		return __Raw.callImport0("__error")
+	end 'foreignErrnoPlace'
+
+	// threadSleepsMade makes the mutex and the condition by which the thread of each row sleeps while it waits for the turn
+	// (foreignturn.maxon), kept until the process ends, as Go's semacreate (os_darwin.go) makes a thread's.
+	function threadSleepsMade(served Count)
+		let rows = wordAt(served, offset: servedRows)
+		for index in 0 upto threadRows 'rows'
+			let row = fieldAt(rows, offset: servedEntries(index, each: threadRowBytes))
+			let mutex = intResult(__Raw.callImport2("pthread_mutex_init", arg1: __Raw.wrappingAdd(row, right: rowMutex), arg2: noAttributes))
+			let condition = intResult(__Raw.callImport2("pthread_cond_init", arg1: __Raw.wrappingAdd(row, right: rowCondition), arg2: noAttributes))
+			if mutex != 0 or condition != 0 then servedRefused(foreignEndingSystemRefused)
+		end 'rows'
+	end 'threadSleepsMade'
+
+	// Go's semasleep (os_darwin.go), but what it waits for is the row's word and no count: it looks at it under the mutex, which
+	// pthread_cond_wait gives up as it sleeps, so the signal of one that stored the word comes after the sleep began.
+	function threadSlept(row Count, deadline Count) returns bool
+		var left = 0 as Count
+		if deadline != noThreadDeadline 'timed'
+			left = leftUntil(deadline, now: foreignTicks())
+			if left == 0 then return false
+		end 'timed'
+		let mutex = __Raw.wrappingAdd(row, right: rowMutex)
+		let condition = __Raw.wrappingAdd(row, right: rowCondition)
+		_ = __Raw.callImport1("pthread_mutex_lock", arg1: mutex)
+		if __Raw.loadAcquire(row, offset: nodeWord) == turnAwaited 'awaited'
+			if deadline == noThreadDeadline 'unbounded'
+				_ = __Raw.callImport2("pthread_cond_wait", arg1: condition, arg2: mutex)
+			end 'unbounded' else 'bounded'
+				let time = __Raw.frameBuffer(macosTimespecBytes)
+				storeTimespec(time, nanos: left)
+				_ = __Raw.callImport3("pthread_cond_timedwait_relative_np", arg1: condition, arg2: mutex, arg3: time)
+			end 'bounded'
+		end 'awaited'
+		_ = __Raw.callImport1("pthread_mutex_unlock", arg1: mutex)
+		return true
+	end 'threadSlept'
+
+	// Go's semawakeup (os_darwin.go). The mutex is taken for the signal alone: the word is stored before.
+	function threadWoken(row Count)
+		let mutex = __Raw.wrappingAdd(row, right: rowMutex)
+		_ = __Raw.callImport1("pthread_mutex_lock", arg1: mutex)
+		_ = __Raw.callImport1("pthread_cond_signal", arg1: __Raw.wrappingAdd(row, right: rowCondition))
+		_ = __Raw.callImport1("pthread_mutex_unlock", arg1: mutex)
+	end 'threadWoken'
+
+	// threadKeyMade makes the key of a thread's mark, whose function the system calls as a marked thread ends, and says whether it did. No key marks
+	// the serving thread, whose end has a key of its own (servedEndKey).
+	function threadKeyMade(served Count, ended Count) returns bool
+		return intResult(__Raw.callImport2("pthread_key_create", arg1: threadMark(served), arg2: ended)) == 0
+	end 'threadKeyMade'
+
+	// The calls of the system by which a thread waits in an entry, recvfrom and pthread_cond_wait, are cancellation points: pthread_cancel ends a
+	// thread there, by its keys' functions and with no frame unwound.
+	let entryMayBeCancelled = true
+
+	// threadWatched gives the running thread a mark, 0 for none, and gives the one that it had.
+	function threadWatched(served Count, value Count) returns Count
+		let key = wordAt(threadMark(served), offset: markKey)
+		let before = __Raw.callImport1("pthread_getspecific", arg1: key)
+		if intResult(__Raw.callImport2("pthread_setspecific", arg1: key, arg2: value)) != 0 then servedEnded(served, reason: foreignEndingTooLarge)
+		return before
+	end 'threadWatched'
+
+	// C's exit calls no function of a key, so one that is called is of a thread that ends.
+	function threadAloneEnds(served Count) returns bool
+		return true
+	end 'threadAloneEnds'
 #endif

@@ -1,0 +1,785 @@
+// The threads of a foreign library's worker take turns to speak with the program (foreignturn.maxon). The thread that serves, which makes a
+// call of C or waits in a serve, and two threads of C's, each with two callbacks of which one makes a call of its own, go through all of it,
+// one thread as all three: each step that another can come between is a move of one, in the order that turnTaken, turnLeft, serveBegun,
+// serveAwaited, serveEnded and serveLined make them, a sleep lasts until a wake comes, and the time of a serve may end at any move. The test
+// goes to every state that any order of the moves reaches, every sleep among them returning early where that leads anywhere, and holds in each
+// that one thread at the most has the turn, that none whose turn has come sleeps without a wake on its way, that the turn is free only where
+// none that waits may have it, that the callbacks have it in the order of their arrival, that a returned call has it only as the innermost,
+// that a serve has it behind all that had arrived as it was put in the line and, wherever it may have it, before any that came later, and that
+// every order ends with all of them done.
+// with: runtime/foreigners
+// with: runtime/members
+// unsupported-targets: wasm32-wasi
+//> in every order: a push met a free turn true, a release was refused true, one that may not have the turn was passed over true, a serve was lined by its holder true, and by itself true, a sleep returned early true
+//>   faults: two holders 0, asleep for good 0, free with one waiting 0, out of order 0, not innermost 0, serve out of place 0, never ends 0, ends with one left 0
+
+#if os(Windows) or os(Linux) or os(macOS)
+	// The parties, each with a row of the arena: the thread that serves, and two of C's.
+	let server = 0 as Count
+
+	let parties = 3 as Count
+
+	let callbacksOfEach = 2 as Count
+
+	// The number of the call or the serve of the thread that serves, and past it that of the call of each thread of C's.
+	let numberOfServer = 1 as Count
+
+	// The fields of a state. A word that names a row is coded as 0, 1 for turnHeld, or 2 and the party of the row.
+	let fieldTurn = 0 as Count
+
+	let fieldLineFirst = 1 as Count
+
+	let fieldLineLast = 2 as Count
+
+	let fieldServing = 3 as Count
+
+	let fieldRunning = 4 as Count
+
+	// The model's own: who has the turn and the two callbacks that wait, the first that arrived first, each a party plus 1 or 0; whether a
+	// serve's node is in the line, and the callbacks that arrived behind it, a bit for each; whether the serve's time is up, and whether the
+	// thread that serves waits in a serve or makes a call.
+	let fieldOwner = 5 as Count
+
+	let fieldFirstWaiting = 6 as Count
+
+	let fieldSecondWaiting = 7 as Count
+
+	let fieldLined = 8 as Count
+
+	let fieldBehind = 9 as Count
+
+	let fieldTimeUp = 10 as Count
+
+	let fieldServes = 11 as Count
+
+	// The fields of the node of each party's row, and then those of each party.
+	let fieldNodes = 12 as Count
+
+	let ofNext = 0 as Count
+
+	let ofNumber = 1 as Count
+
+	let ofWord = 2 as Count
+
+	let ofLined = 3 as Count
+
+	let nodeFields = 4 as Count
+
+	let fieldParties = 24 as Count
+
+	let ofStep = 0 as Count
+
+	let ofAfterTake = 1 as Count
+
+	let ofAfterLeave = 2 as Count
+
+	let ofDone = 3 as Count
+
+	let ofSaved = 4 as Count
+
+	let ofSeen = 5 as Count
+
+	let ofFound = 6 as Count
+
+	let ofAsleep = 7 as Count
+
+	let partyFields = 8 as Count
+
+	// A state is a record of a byte for each field, in whole words, which is its own key. A field that no move reads again before one writes
+	// it is zero, so that orders which differ only in such a word meet in one state.
+	let stateBytes = 56 as Count
+
+	// The move that a party makes next: of turnJoined, turnAwaitedBy, turnLeft, serveAwaited and serveLined.
+	let stepTries = 0 as Count
+
+	let stepPushes = 1 as Count
+
+	let stepLooks = 2 as Count
+
+	let stepFrees = 3 as Count
+
+	let stepGathers = 4 as Count
+
+	let stepFreesAgain = 5 as Count
+
+	let stepWakes = 6 as Count
+
+	let stepServeLooks = 7 as Count
+
+	let stepAnswerLines = 8 as Count
+
+	let stepDone = 9 as Count
+
+	// What a party does with the turn once it has it.
+	let takeReturned = 0 as Count
+
+	let takeServed = 1 as Count
+
+	let takeCalled = 2 as Count
+
+	let takeBack = 3 as Count
+
+	// What a party does once it has given the turn up.
+	let leaveForC = 0 as Count
+
+	let leaveForServe = 1 as Count
+
+	let leaveForNested = 2 as Count
+
+	let leaveToWait = 3 as Count
+
+	let leaveForGood = 4 as Count
+
+	let leaveForNext = 5 as Count
+
+	// The moves of a state: a step of each party, the serve's time, and an early return of each party's sleep.
+	let moveTime = parties
+
+	let moveEarly = moveTime + 1
+
+	let moves = moveEarly + parties
+
+	// What the walk counts, and what it found to have happened.
+	let foundTwoHolders = 0 as Count
+
+	let foundAsleep = 8 as Count
+
+	let foundFreeWaiting = 16 as Count
+
+	let foundOutOfOrder = 24 as Count
+
+	let foundNotInnermost = 32 as Count
+
+	let foundServeMisplaced = 40 as Count
+
+	let foundEndless = 48 as Count
+
+	let foundLeft = 56 as Count
+
+	let foundPushMetFree = 64 as Count
+
+	let foundRefused = 72 as Count
+
+	let foundPassed = 80 as Count
+
+	let foundLinedByHolder = 88 as Count
+
+	let foundLinedBySelf = 96 as Count
+
+	let foundEarly = 104 as Count
+
+	let foundBytes = 112 as Count
+
+	// The arena: the worker's record at its start, and a row for each party.
+	let arenaBytes = (parties + 1) * threadRowBytes
+
+	let mostStates = 262144 as Count
+
+	let stateSlots = 524288 as Count
+
+	// An entry of the stack of the walk: a state, its next move, and whether it has had one.
+	let frameState = 0 as Count
+
+	let frameMove = 8 as Count
+
+	let frameMoved = 16 as Count
+
+	let frameBytes = 24 as Count
+
+	let colorWalking = 1 as Count
+
+	let colorWalked = 2 as Count
+
+	// The record of the walk, the last of whose words are the record of the state that a move is made from.
+	let walkArena = 0 as Count
+
+	let walkFound = 8 as Count
+
+	let walkKeys = 16 as Count
+
+	let walkColors = 24 as Count
+
+	let walkSlots = 32 as Count
+
+	let walkStack = 40 as Count
+
+	let walkCount = 48 as Count
+
+	let walkDepth = 56 as Count
+
+	let walkState = 64 as Count
+
+	let walkBytes = walkState + stateBytes
+
+	function following(n Count) returns Count
+		return __Raw.wrappingAdd(n, right: 1)
+	end 'following'
+
+	function zeroed(bytes Count) returns Count
+		let block = allocUncounted(bytes)
+		fillWords(block, bytes: bytes, word: 0)
+		return block
+	end 'zeroed'
+
+	function rowOf(walk Count, party Count) returns Count
+		return __Raw.wrappingAdd(wordAt(walk, offset: walkArena), right: headedBytes(threadRowBytes, count: party, each: threadRowBytes))
+	end 'rowOf'
+
+	function partyOf(walk Count, row Count) returns Count
+		return __Raw.wrappingSub(row, right: rowOf(walk, party: server)) / threadRowBytes
+	end 'partyOf'
+
+	function coded(walk Count, word Count) returns Count
+		return word if word < 2 else following(following(partyOf(walk, row: word)))
+	end 'coded'
+
+	function decoded(walk Count, code Count) returns Count
+		return code if code < 2 else rowOf(walk, party: __Raw.wrappingSub(code, right: 2))
+	end 'decoded'
+
+	function field(walk Count, at Count) returns Count
+		return __Raw.loadByte(walk, offset: __Raw.wrappingAdd(walkState, right: at)) as Count
+	end 'field'
+
+	function fieldSet(walk Count, at Count, value Count)
+		__Raw.storeByte(walk, offset: __Raw.wrappingAdd(walkState, right: at), value: try value as Byte otherwise panic("a field of a state is too large: {value}"))
+	end 'fieldSet'
+
+	function party(walk Count, of Count, at Count) returns Count
+		return field(walk, at: headedBytes(__Raw.wrappingAdd(fieldParties, right: at), count: of, each: partyFields))
+	end 'party'
+
+	function partySet(walk Count, of Count, at Count, value Count)
+		fieldSet(walk, at: headedBytes(__Raw.wrappingAdd(fieldParties, right: at), count: of, each: partyFields), value: value)
+	end 'partySet'
+
+	function node(walk Count, of Count, at Count) returns Count
+		return field(walk, at: headedBytes(__Raw.wrappingAdd(fieldNodes, right: at), count: of, each: nodeFields))
+	end 'node'
+
+	function noted(walk Count, what Count)
+		let found = wordAt(walk, offset: walkFound)
+		__Raw.storeWord(found, offset: what, value: __Raw.wrappingAdd(wordAt(found, offset: what), right: 1))
+	end 'noted'
+
+	// loaded makes a state that was reached the one that the fields and the arena hold.
+	function loaded(walk Count, state Count)
+		let key = keyAt(walk, state: state)
+		for at in 0 upto stateBytes / wordBytes 'words'
+			let offset = entriesBytes(at, each: wordBytes)
+			__Raw.storeWord(walk, offset: __Raw.wrappingAdd(walkState, right: offset), value: wordAt(key, offset: offset))
+		end 'words'
+		let served = wordAt(walk, offset: walkArena)
+		__Raw.storeWord(served, offset: servedTurn, value: decoded(walk, code: field(walk, at: fieldTurn)))
+		__Raw.storeWord(served, offset: servedLineFirst, value: decoded(walk, code: field(walk, at: fieldLineFirst)))
+		__Raw.storeWord(served, offset: servedLineLast, value: decoded(walk, code: field(walk, at: fieldLineLast)))
+		__Raw.storeWord(served, offset: servedServing, value: decoded(walk, code: field(walk, at: fieldServing)))
+		__Raw.storeWord(served, offset: servedRunning, value: field(walk, at: fieldRunning))
+		for of in 0 upto parties 'rows'
+			let row = rowOf(walk, party: of)
+			__Raw.storeWord(row, offset: nodeNext, value: decoded(walk, code: node(walk, of: of, at: ofNext)))
+			__Raw.storeWord(row, offset: nodeNumber, value: node(walk, of: of, at: ofNumber))
+			__Raw.storeWord(row, offset: nodeWord, value: node(walk, of: of, at: ofWord))
+			__Raw.storeWord(row, offset: nodeLined, value: node(walk, of: of, at: ofLined))
+		end 'rows'
+	end 'loaded'
+
+	// arenaRead writes into the fields what a move left in the arena.
+	function arenaRead(walk Count)
+		let served = wordAt(walk, offset: walkArena)
+		fieldSet(walk, at: fieldTurn, value: coded(walk, word: wordAt(served, offset: servedTurn)))
+		fieldSet(walk, at: fieldLineFirst, value: coded(walk, word: wordAt(served, offset: servedLineFirst)))
+		fieldSet(walk, at: fieldLineLast, value: coded(walk, word: wordAt(served, offset: servedLineLast)))
+		fieldSet(walk, at: fieldServing, value: coded(walk, word: wordAt(served, offset: servedServing)))
+		fieldSet(walk, at: fieldRunning, value: wordAt(served, offset: servedRunning))
+		for of in 0 upto parties 'rows'
+			let row = rowOf(walk, party: of)
+			let at = fieldNodes + of * nodeFields
+			fieldSet(walk, at: at + ofNext, value: coded(walk, word: wordAt(row, offset: nodeNext)))
+			fieldSet(walk, at: at + ofNumber, value: wordAt(row, offset: nodeNumber))
+			fieldSet(walk, at: at + ofWord, value: wordAt(row, offset: nodeWord))
+			fieldSet(walk, at: at + ofLined, value: wordAt(row, offset: nodeLined))
+		end 'rows'
+	end 'arenaRead'
+
+	// owned holds that the party has the turn.
+	function owned(walk Count, of Count)
+		if field(walk, at: fieldOwner) != following(of) then noted(walk, what: foundTwoHolders)
+	end 'owned'
+
+	let behindBoth = 3 as Count
+
+	function behindBit(of Count) returns Count
+		return 2 if of == 2 else 1
+	end 'behindBit'
+
+	function waitingPushed(walk Count, of Count)
+		if field(walk, at: fieldFirstWaiting) == 0 'first'
+			fieldSet(walk, at: fieldFirstWaiting, value: following(of))
+		end 'first' else 'second'
+			if field(walk, at: fieldSecondWaiting) != 0 then panic("more callbacks wait than there are threads of C's")
+			fieldSet(walk, at: fieldSecondWaiting, value: following(of))
+		end 'second'
+	end 'waitingPushed'
+
+	// arrived is a row put on the stack of arrivals.
+	function arrived(walk Count, of Count)
+		if of == server 'serve'
+			fieldSet(walk, at: fieldLined, value: 1)
+			fieldSet(walk, at: fieldBehind, value: 0)
+			noted(walk, what: foundLinedBySelf)
+			return
+		end 'serve'
+		// A returned call waits for its number alone, in no order with the callbacks.
+		if node(walk, of: of, at: ofNumber) != 0 then return
+		waitingPushed(walk, of: of)
+		if field(walk, at: fieldLined) != 0 then fieldSet(walk, at: fieldBehind, value: field(walk, at: fieldBehind) or behindBit(of))
+	end 'arrived'
+
+	// eligible is the walk's own word of who may have the turn, which no step under test answers for.
+	function eligible(walk Count, number Count) returns bool
+		return number == 0 or number == field(walk, at: fieldRunning)
+	end 'eligible'
+
+	// granted holds what binds the giving of the turn to a party: given is false for one that found it free.
+	function granted(walk Count, of Count, given bool)
+		let number = node(walk, of: of, at: ofNumber)
+		if not eligible(walk, number: number) then noted(walk, what: foundNotInnermost)
+		if number == 0 'callback'
+			// A later one has the turn before the serve only while a callback ahead of the serve is in a call of its own, and the serve may not.
+			let ahead = field(walk, at: fieldLined) != 0 and (field(walk, at: fieldBehind) and behindBit(of)) != 0
+			if ahead and field(walk, at: fieldRunning) == numberOfServer then noted(walk, what: foundServeMisplaced)
+			fieldSet(walk, at: fieldBehind, value: field(walk, at: fieldBehind) and __Raw.wrappingSub(behindBoth, right: behindBit(of)))
+			if not given 'free'
+				if field(walk, at: fieldFirstWaiting) != 0 then noted(walk, what: foundOutOfOrder)
+				return
+			end 'free'
+			if field(walk, at: fieldFirstWaiting) != following(of) then noted(walk, what: foundOutOfOrder)
+			if field(walk, at: fieldSecondWaiting) == following(of) 'behind'
+				fieldSet(walk, at: fieldSecondWaiting, value: 0)
+			end 'behind' else 'head'
+				fieldSet(walk, at: fieldFirstWaiting, value: field(walk, at: fieldSecondWaiting))
+				fieldSet(walk, at: fieldSecondWaiting, value: 0)
+			end 'head'
+			return
+		end 'callback'
+		if of != server or field(walk, at: fieldServes) == 0 then return
+		for waiting in [field(walk, at: fieldFirstWaiting), field(walk, at: fieldSecondWaiting)] 'waiting'
+			if waiting != 0 and (field(walk, at: fieldBehind) and behindBit(__Raw.wrappingSub(waiting, right: 1))) == 0 then noted(walk, what: foundServeMisplaced)
+		end 'waiting'
+		fieldSet(walk, at: fieldLined, value: 0)
+		fieldSet(walk, at: fieldBehind, value: 0)
+	end 'granted'
+
+	// asked begins a take of a party's, which readies its row.
+	function asked(walk Count, of Count, number Count, after Count)
+		turnAsked(rowOf(walk, party: of), number: number)
+		partySet(walk, of: of, at: ofAfterTake, value: after)
+		partySet(walk, of: of, at: ofStep, value: stepTries)
+	end 'asked'
+
+	// leaving begins turnLeft.
+	function leaving(walk Count, of Count, after Count)
+		partySet(walk, of: of, at: ofAfterLeave, value: after)
+		partySet(walk, of: of, at: ofStep, value: stepFrees)
+	end 'leaving'
+
+	// taken is what a party does with the turn, up to where another can see what it does.
+	function taken(walk Count, of Count)
+		owned(walk, of: of)
+		let served = wordAt(walk, offset: walkArena)
+		let after = party(walk, of: of, at: ofAfterTake)
+		partySet(walk, of: of, at: ofAfterTake, value: 0)
+		fillWords(__Raw.wrappingAdd(rowOf(walk, party: of), right: nodeNext), bytes: entriesBytes(nodeFields, each: wordBytes), word: 0)
+		if after == takeReturned or after == takeServed 'served'
+			if after == takeServed 'serve'
+				serveEnded(served, outer: listEnd)
+			end 'serve' else 'call'
+				__Raw.storeWord(served, offset: servedRunning, value: 0)
+			end 'call'
+			leaving(walk, of: of, after: leaveForGood)
+			return
+		end 'served'
+		if after == takeBack 'back'
+			__Raw.storeWord(served, offset: servedRunning, value: 0)
+			returned(walk, of: of)
+			return
+		end 'back'
+		if after != takeCalled then panic("a party takes the turn for nothing")
+		partySet(walk, of: of, at: ofSaved, value: wordAt(served, offset: servedRunning))
+		__Raw.storeWord(served, offset: servedRunning, value: 0)
+		// The first thread of C's makes its call in its first callback, and the second in its second.
+		if party(walk, of: of, at: ofDone) != __Raw.wrappingSub(of, right: 1) 'plain'
+			returned(walk, of: of)
+			return
+		end 'plain'
+		__Raw.storeWord(served, offset: servedRunning, value: __Raw.wrappingAdd(numberOfServer, right: of))
+		leaving(walk, of: of, after: leaveForNested)
+	end 'taken'
+
+	// returned is what a callback does once its function has returned.
+	function returned(walk Count, of Count)
+		let served = wordAt(walk, offset: walkArena)
+		let number = party(walk, of: of, at: ofSaved)
+		__Raw.storeWord(served, offset: servedRunning, value: number)
+		partySet(walk, of: of, at: ofSaved, value: 0)
+		leaving(walk, of: of, after: leaveForNext)
+		if wordAt(served, offset: servedServing) != listEnd then partySet(walk, of: of, at: ofStep, value: stepAnswerLines)
+	end 'returned'
+
+	// left is what a party does once it has given the turn up.
+	function left(walk Count, of Count)
+		let after = party(walk, of: of, at: ofAfterLeave)
+		partySet(walk, of: of, at: ofAfterLeave, value: 0)
+		if after == leaveForC 'call'
+			asked(walk, of: of, number: numberOfServer, after: takeReturned)
+		end 'call' else if after == leaveForServe 'serve'
+			partySet(walk, of: of, at: ofStep, value: stepServeLooks)
+		end 'serve' else if after == leaveForNested 'nested'
+			asked(walk, of: of, number: __Raw.wrappingAdd(numberOfServer, right: of), after: takeBack)
+		end 'nested' else if after == leaveToWait 'wait'
+			partySet(walk, of: of, at: ofStep, value: stepLooks)
+		end 'wait' else if after == leaveForGood 'good'
+			partySet(walk, of: of, at: ofStep, value: stepDone)
+			// Only the thread that serves leaves for good, and nothing asks of its serve from then on.
+			fieldSet(walk, at: fieldServes, value: 0)
+			fieldSet(walk, at: fieldTimeUp, value: 0)
+			fieldSet(walk, at: fieldLined, value: 0)
+			fieldSet(walk, at: fieldBehind, value: 0)
+		end 'good' else if after == leaveForNext 'next'
+			let done = following(party(walk, of: of, at: ofDone))
+			partySet(walk, of: of, at: ofDone, value: done)
+			if done == callbacksOfEach 'all'
+				partySet(walk, of: of, at: ofStep, value: stepDone)
+				partySet(walk, of: of, at: ofDone, value: 0)
+			end 'all' else 'more'
+				asked(walk, of: of, number: 0, after: takeCalled)
+			end 'more'
+		end 'next' else 'unknown'
+			panic("a party gives the turn up for nothing")
+		end 'unknown'
+	end 'left'
+
+	function freed(walk Count, of Count) returns bool
+		if not turnFreed(wordAt(walk, offset: walkArena)) 'refused'
+			noted(walk, what: foundRefused)
+			return false
+		end 'refused'
+		fieldSet(walk, at: fieldOwner, value: 0)
+		left(walk, of: of)
+		return true
+	end 'freed'
+
+	// stepped has a party that is awake make its next move, by the runtime's own steps.
+	function stepped(walk Count, of Count)
+		let step = party(walk, of: of, at: ofStep)
+		let served = wordAt(walk, offset: walkArena)
+		let row = rowOf(walk, party: of)
+		if step == stepTries 'tries'
+			let seen = turnTried(served)
+			if seen != turnFree 'held'
+				partySet(walk, of: of, at: ofSeen, value: coded(walk, word: seen))
+				partySet(walk, of: of, at: ofStep, value: stepPushes)
+				return
+			end 'held'
+			if field(walk, at: fieldOwner) != 0 then noted(walk, what: foundTwoHolders)
+			fieldSet(walk, at: fieldOwner, value: following(of))
+			__Raw.storeWord(served, offset: servedHolder, value: row)
+			if turnOpenTo(served, row: row) 'open'
+				__Raw.storeWord(row, offset: nodeWord, value: turnGiven)
+				granted(walk, of: of, given: false)
+				taken(walk, of: of)
+				return
+			end 'open'
+			noted(walk, what: foundPassed)
+			turnLined(served, row: row)
+			if of == server and field(walk, at: fieldServes) != 0 'serve'
+				fieldSet(walk, at: fieldLined, value: 1)
+				fieldSet(walk, at: fieldBehind, value: 0)
+				noted(walk, what: foundLinedBySelf)
+			end 'serve'
+			leaving(walk, of: of, after: leaveToWait)
+		end 'tries' else if step == stepPushes 'pushes'
+			let seen = decoded(walk, code: party(walk, of: of, at: ofSeen))
+			let found = turnPushed(served, row: row, seen: seen)
+			if found == seen 'pushed'
+				partySet(walk, of: of, at: ofSeen, value: 0)
+				if of != server or field(walk, at: fieldServes) != 0 then arrived(walk, of: of)
+				partySet(walk, of: of, at: ofStep, value: stepLooks)
+			end 'pushed' else if found == turnFree 'free'
+				noted(walk, what: foundPushMetFree)
+				partySet(walk, of: of, at: ofSeen, value: 0)
+				partySet(walk, of: of, at: ofStep, value: stepTries)
+			end 'free' else 'again'
+				partySet(walk, of: of, at: ofSeen, value: coded(walk, word: found))
+			end 'again'
+		end 'pushes' else if step == stepLooks 'looks'
+			// The look and the sleep are one move: the thread does nothing between them that another can see, and the system's sleep looks
+			// at the word once more.
+			if turnHasCome(row) 'come'
+				taken(walk, of: of)
+			end 'come' else 'not'
+				partySet(walk, of: of, at: ofAsleep, value: 1)
+			end 'not'
+		end 'looks' else if step == stepFrees 'frees'
+			owned(walk, of: of)
+			if wordAt(served, offset: servedLineFirst) == listEnd and freed(walk, of: of) then return
+			partySet(walk, of: of, at: ofStep, value: stepGathers)
+		end 'frees' else if step == stepGathers 'gathers'
+			// The choice is one move with the gathering where it hands the turn over, which leaves the turn's word as the gathering did.
+			owned(walk, of: of)
+			turnGathered(served)
+			let first = wordAt(served, offset: servedLineFirst)
+			let next = turnNext(served)
+			if next != first then noted(walk, what: foundPassed)
+			if next == listEnd 'nobody'
+				partySet(walk, of: of, at: ofStep, value: stepFreesAgain)
+				return
+			end 'nobody'
+			let chosen = partyOf(walk, row: next)
+			fieldSet(walk, at: fieldOwner, value: following(chosen))
+			granted(walk, of: chosen, given: true)
+			turnGivenTo(served, row: next)
+			partySet(walk, of: of, at: ofFound, value: following(chosen))
+			partySet(walk, of: of, at: ofStep, value: stepWakes)
+		end 'gathers' else if step == stepFreesAgain 'again'
+			owned(walk, of: of)
+			if not freed(walk, of: of) then partySet(walk, of: of, at: ofStep, value: stepGathers)
+		end 'again' else if step == stepWakes 'wakes'
+			partySet(walk, of: __Raw.wrappingSub(party(walk, of: of, at: ofFound), right: 1), at: ofAsleep, value: 0)
+			partySet(walk, of: of, at: ofFound, value: 0)
+			left(walk, of: of)
+		end 'wakes' else if step == stepServeLooks 'serving'
+			if turnHasCome(row) 'served'
+				taken(walk, of: of)
+			end 'served' else if field(walk, at: fieldTimeUp) == 0 'sleep'
+				partySet(walk, of: of, at: ofAsleep, value: 1)
+			end 'sleep' else 'over'
+				// The time is up: the thread lines itself unless a holder has, and waits with no deadline either way.
+				partySet(walk, of: of, at: ofStep, value: stepTries if waitLined(row) else stepLooks)
+				partySet(walk, of: of, at: ofAfterTake, value: takeServed)
+			end 'over'
+		end 'serving' else if step == stepAnswerLines 'lines'
+			// The gathering and the exchange are one move: a thread that lines itself does it by the same exchange, whenever it comes.
+			owned(walk, of: of)
+			let waiting = wordAt(served, offset: servedServing)
+			let unlined = wordAt(waiting, offset: nodeLined) == 0
+			serveLined(served, number: wordAt(served, offset: servedRunning))
+			if unlined and wordAt(waiting, offset: nodeLined) != 0 'first'
+				fieldSet(walk, at: fieldLined, value: 1)
+				noted(walk, what: foundLinedByHolder)
+			end 'first'
+			partySet(walk, of: of, at: ofStep, value: stepFrees)
+		end 'lines' else 'unknown'
+			panic("a party of a state is at no step")
+		end 'unknown'
+	end 'stepped'
+
+	// movable is whether a move can be made from a state, as its record says, so that a state is loaded only for one that can.
+	function movable(walk Count, state Count, move Count) returns bool
+		let key = keyAt(walk, state: state)
+		if move == moveTime 'time'
+			let step = __Raw.loadByte(key, offset: headedBytes(__Raw.wrappingAdd(fieldParties, right: ofStep), count: server, each: partyFields)) as Count
+			return __Raw.loadByte(key, offset: fieldTimeUp) as Count == 0 and step == stepServeLooks
+		end 'time'
+		let of = move if move < parties else __Raw.wrappingSub(move, right: moveEarly)
+		let at = headedBytes(fieldParties, count: of, each: partyFields)
+		let step = __Raw.loadByte(key, offset: __Raw.wrappingAdd(at, right: ofStep)) as Count
+		let asleep = __Raw.loadByte(key, offset: __Raw.wrappingAdd(at, right: ofAsleep)) as Count != 0
+		let come = __Raw.loadByte(key, offset: headedBytes(__Raw.wrappingAdd(fieldNodes, right: ofWord), count: of, each: nodeFields)) as Count == turnGiven
+		// A sleep that returns early for a turn that has not come sleeps again, in the state that it left: it moves to another only between the
+		// store of the turn and its wake.
+		if move >= moveEarly then return asleep and come
+		if step == stepDone then return false
+		// A sleep with a deadline, which only a serve has, ends as the time does.
+		return not asleep or (step == stepServeLooks and __Raw.loadByte(key, offset: fieldTimeUp) as Count != 0)
+	end 'movable'
+
+	// moved makes one move that movable says can be made, from the state that the fields and the arena hold.
+	function moved(walk Count, move Count)
+		if move == moveTime 'time'
+			fieldSet(walk, at: fieldTimeUp, value: 1)
+			return
+		end 'time'
+		let of = move if move < parties else __Raw.wrappingSub(move, right: moveEarly)
+		if party(walk, of: of, at: ofAsleep) != 0 'asleep'
+			partySet(walk, of: of, at: ofAsleep, value: 0)
+			if move >= moveEarly then noted(walk, what: foundEarly)
+			return
+		end 'asleep'
+		stepped(walk, of: of)
+	end 'moved'
+
+	// held holds what every state is held to, of the one that the fields and the arena hold.
+	function held(walk Count)
+		let served = wordAt(walk, offset: walkArena)
+		let free = wordAt(served, offset: servedTurn) == turnFree
+		if free != (field(walk, at: fieldOwner) == 0) then noted(walk, what: foundTwoHolders)
+		if free 'unheld'
+			if field(walk, at: fieldFirstWaiting) != 0 then noted(walk, what: foundFreeWaiting)
+			var row = wordAt(served, offset: servedLineFirst)
+			for _ in 0 upto parties 'line'
+				if row == listEnd then break 'line'
+				if eligible(walk, number: wordAt(row, offset: nodeNumber)) then noted(walk, what: foundFreeWaiting)
+				row = wordAt(row, offset: nodeNext)
+			end 'line'
+		end 'unheld'
+		for of in 0 upto parties 'sleepers'
+			if party(walk, of: of, at: ofAsleep) == 0 or node(walk, of: of, at: ofWord) != turnGiven then continue 'sleepers'
+			var coming = false
+			for waker in 0 upto parties 'wakers'
+				if party(walk, of: waker, at: ofStep) == stepWakes and party(walk, of: waker, at: ofFound) == of + 1 then coming = true
+			end 'wakers'
+			if not coming then noted(walk, what: foundAsleep)
+		end 'sleepers'
+	end 'held'
+
+	function keyAt(walk Count, state Count) returns Count
+		return __Raw.wrappingAdd(wordAt(walk, offset: walkKeys), right: entriesBytes(state, each: stateBytes))
+	end 'keyAt'
+
+	function isStateOf(walk Count, state Count) returns bool
+		let key = keyAt(walk, state: state)
+		for at in 0 upto stateBytes / wordBytes 'words'
+			let offset = entriesBytes(at, each: wordBytes)
+			if wordAt(key, offset: offset) != wordAt(walk, offset: __Raw.wrappingAdd(walkState, right: offset)) then return false
+		end 'words'
+		return true
+	end 'isStateOf'
+
+	// reached is the state that the fields and the arena hold, among those that were reached; a new one is put on the walk's stack.
+	function reached(walk Count) returns Count
+		var mixed = 0 as RandomBits
+		for at in 0 upto stateBytes / wordBytes 'words'
+			mixed = drawn(mixed xor wordAt(walk, offset: __Raw.wrappingAdd(walkState, right: entriesBytes(at, each: wordBytes))) as RandomBits)
+		end 'words'
+		let slots = wordAt(walk, offset: walkSlots)
+		var slot = mixed as Count mod stateSlots
+		while wordAt(slots, offset: entriesBytes(slot, each: wordBytes)) != 0 'probe'
+			let known = __Raw.wrappingSub(wordAt(slots, offset: entriesBytes(slot, each: wordBytes)), right: 1)
+			if isStateOf(walk, state: known) then return known
+			slot = following(slot) mod stateSlots
+		end 'probe'
+		let state = wordAt(walk, offset: walkCount)
+		if state >= mostStates then panic("the walk reaches more states than it has room for")
+		__Raw.storeWord(walk, offset: walkCount, value: following(state))
+		__Raw.storeWord(slots, offset: entriesBytes(slot, each: wordBytes), value: following(state))
+		let key = keyAt(walk, state: state)
+		for at in 0 upto stateBytes / wordBytes 'kept'
+			let offset = entriesBytes(at, each: wordBytes)
+			__Raw.storeWord(key, offset: offset, value: wordAt(walk, offset: __Raw.wrappingAdd(walkState, right: offset)))
+		end 'kept'
+		__Raw.storeByte(wordAt(walk, offset: walkColors), offset: state, value: colorWalking as Byte)
+		let depth = wordAt(walk, offset: walkDepth)
+		let frame = __Raw.wrappingAdd(wordAt(walk, offset: walkStack), right: entriesBytes(depth, each: frameBytes))
+		__Raw.storeWord(frame, offset: frameState, value: state)
+		__Raw.storeWord(frame, offset: frameMove, value: 0)
+		__Raw.storeWord(frame, offset: frameMoved, value: 0)
+		__Raw.storeWord(walk, offset: walkDepth, value: following(depth))
+		held(walk)
+		return state
+	end 'reached'
+
+	// started writes the state that the walk begins with: the thread that serves has the turn and makes its call or waits in its serve, and
+	// the threads of C's call.
+	function started(walk Count, serves bool)
+		fillWords(__Raw.wrappingAdd(walk, right: walkState), bytes: stateBytes, word: 0)
+		let served = wordAt(walk, offset: walkArena)
+		fillWords(served, bytes: arenaBytes, word: 0)
+		let row = rowOf(walk, party: server)
+		fieldSet(walk, at: fieldOwner, value: server + 1)
+		fieldSet(walk, at: fieldServes, value: 1 if serves else 0)
+		__Raw.storeWord(served, offset: servedTurn, value: turnHeld)
+		__Raw.storeWord(served, offset: servedHolder, value: row)
+		__Raw.storeWord(served, offset: servedRunning, value: numberOfServer)
+		if serves 'serve'
+			_ = serveBegun(served, row: row, number: numberOfServer, areaEnd: 0)
+			partySet(walk, of: server, at: ofAfterTake, value: takeServed)
+		end 'serve'
+		leaving(walk, of: server, after: leaveForServe if serves else leaveForC)
+		for of in 1 upto parties 'threads'
+			asked(walk, of: of, number: 0, after: takeCalled)
+		end 'threads'
+		arenaRead(walk)
+	end 'started'
+
+	// ended holds what a state with no move left is held to.
+	function ended(walk Count)
+		let served = wordAt(walk, offset: walkArena)
+		var left = wordAt(served, offset: servedTurn) != turnFree or wordAt(served, offset: servedLineFirst) != listEnd
+		for of in 0 upto parties 'parties'
+			if party(walk, of: of, at: ofStep) != stepDone then left = true
+		end 'parties'
+		if left then noted(walk, what: foundLeft)
+	end 'ended'
+
+	// walked goes to every state from the start on, and gives what it found, which the caller frees. A state that is reached again while the
+	// walk is still past it is an order that never ends.
+	function walked() returns Count
+		let walk = zeroed(walkBytes)
+		let found = zeroed(foundBytes)
+		__Raw.storeWord(walk, offset: walkArena, value: zeroed(arenaBytes))
+		__Raw.storeWord(walk, offset: walkFound, value: found)
+		__Raw.storeWord(walk, offset: walkKeys, value: allocUncounted(entriesBytes(mostStates, each: stateBytes)))
+		__Raw.storeWord(walk, offset: walkColors, value: allocUncounted(mostStates))
+		__Raw.storeWord(walk, offset: walkSlots, value: zeroed(entriesBytes(stateSlots, each: wordBytes)))
+		__Raw.storeWord(walk, offset: walkStack, value: allocUncounted(entriesBytes(mostStates, each: frameBytes)))
+		let stack = wordAt(walk, offset: walkStack)
+		let colors = wordAt(walk, offset: walkColors)
+		for serves in [false, true] 'starts'
+			started(walk, serves: serves)
+			_ = reached(walk)
+			while wordAt(walk, offset: walkDepth) != 0 'walk'
+				let depth = wordAt(walk, offset: walkDepth)
+				let frame = __Raw.wrappingAdd(stack, right: entriesBytes(__Raw.wrappingSub(depth, right: 1), each: frameBytes))
+				let state = wordAt(frame, offset: frameState)
+				let move = wordAt(frame, offset: frameMove)
+				if move == moves 'done'
+					if wordAt(frame, offset: frameMoved) == 0 'still'
+						loaded(walk, state: state)
+						ended(walk)
+					end 'still'
+					__Raw.storeByte(colors, offset: state, value: colorWalked as Byte)
+					__Raw.storeWord(walk, offset: walkDepth, value: __Raw.wrappingSub(depth, right: 1))
+					continue 'walk'
+				end 'done'
+				__Raw.storeWord(frame, offset: frameMove, value: following(move))
+				if not movable(walk, state: state, move: move) then continue 'walk'
+				// An early return is no move of the walk's own: a state with none but that one has ended.
+				if move < moveEarly then __Raw.storeWord(frame, offset: frameMoved, value: 1)
+				loaded(walk, state: state)
+				moved(walk, move: move)
+				arenaRead(walk)
+				let next = reached(walk)
+				if wordAt(walk, offset: walkDepth) != depth then continue 'walk'
+				if __Raw.loadByte(colors, offset: next) as Count == colorWalking then noted(walk, what: foundEndless)
+			end 'walk'
+		end 'starts'
+		freeUncounted(wordAt(walk, offset: walkStack))
+		freeUncounted(wordAt(walk, offset: walkSlots))
+		freeUncounted(wordAt(walk, offset: walkColors))
+		freeUncounted(wordAt(walk, offset: walkKeys))
+		freeUncounted(wordAt(walk, offset: walkArena))
+		freeUncounted(walk)
+		return found
+	end 'walked'
+
+	function faults(found Count) returns String
+		return "faults: two holders {wordAt(found, offset: foundTwoHolders)}, asleep for good {wordAt(found, offset: foundAsleep)}, free with one waiting {wordAt(found, offset: foundFreeWaiting)}, out of order {wordAt(found, offset: foundOutOfOrder)}, not innermost {wordAt(found, offset: foundNotInnermost)}, serve out of place {wordAt(found, offset: foundServeMisplaced)}, never ends {wordAt(found, offset: foundEndless)}, ends with one left {wordAt(found, offset: foundLeft)}"
+	end 'faults'
+
+	function harness() returns ExitCode
+		let every = walked()
+		print("in every order: a push met a free turn {wordAt(every, offset: foundPushMetFree) != 0}, a release was refused {wordAt(every, offset: foundRefused) != 0}, one that may not have the turn was passed over {wordAt(every, offset: foundPassed) != 0}, a serve was lined by its holder {wordAt(every, offset: foundLinedByHolder) != 0}, and by itself {wordAt(every, offset: foundLinedBySelf) != 0}, a sleep returned early {wordAt(every, offset: foundEarly) != 0}\n  {faults(every)}\n")
+		freeUncounted(every)
+		return 0
+	end 'harness'
+#else
+	function harness() returns ExitCode
+		panic("WASI has no foreign library's worker")
+	end 'harness'
+#endif
+
+function main() returns ExitCode
+	return harness()
+end 'main'

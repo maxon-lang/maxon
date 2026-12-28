@@ -1,0 +1,138 @@
+// The deadline of a foreign value holds for every member that asks its worker, not for the C functions alone: a worker that is stopped
+// answers none of them, and each fails with deadlinePassed, the worker ended. Within a function that C calls, whose time is not C's, such a
+// member's own deadline ends it, and the call around it says that the worker has ended.
+//
+// The test stops the worker by a signal, which Windows has none for. A member without a deadline would wait for good and meet the test's own.
+// with: foreigners
+// unsupported-targets: x64-windows, wasm32-wasi
+// native-only: foreignLibrary
+//> a C function: deadlinePassed, a block of it is gone
+//> allocate: deadlinePassed, a block of it is gone
+//> freeBlock: deadlinePassed
+//> writeBlock: deadlinePassed, a block of it is gone
+//> readBlock: deadlinePassed, a block of it is gone
+//> readMemory: deadlinePassed, a block of it is gone
+//> missingFunctions: deadlinePassed, a block of it is gone
+//> allocate in a function that C calls: deadlinePassed, a block of it is gone, the call around it: ended
+//> missingFunctions there: deadlinePassed, a block of it is gone, the call around it: ended
+
+#if os(macOS)
+	let library = "/usr/lib/libSystem.B.dylib"
+#else
+	let library = "libc.so.6"
+#endif
+
+typealias CIntArray = Array with CInt
+
+// The layout of a C int behind a pointer.
+type Cell
+	export let value as CInt
+end 'Cell'
+
+typealias Compare = function(mutates Libc, Cell, Cell) returns CInt
+
+foreign type Libc has library library
+	export var inside as String
+	foreign function getpid() returns CInt
+	foreign function qsort(mutates values CIntArray, count CSize, width CSize, compare Compare)
+end 'Libc'
+
+// Member is what is asked of the worker.
+enum Member
+	call
+	allocate
+	free
+	write
+	read
+	readsMemory
+	missing
+end 'Member'
+
+let short = 100 as WaitDeadlineMs
+
+let blockBytes = 16 as Count
+
+let content = "maxon"
+
+function opened() returns Libc
+	return try Libc.open("") otherwise (e) 'failed'
+		panic("a worker did not start: {openText(e)}")
+	end 'failed'
+end 'opened'
+
+// asked stops the worker, which has a block of the test's then, asks it for what a member does, and gives how that ended. Of a worker that has
+// ended, a block is freed with nothing asked.
+function asked(mutates c Libc, member Member) returns String
+	let block = try c.allocate(blockBytes) otherwise panic("no block")
+	let pid = try c.getpid() otherwise panic("the worker has no id")
+	let sent = try Subprocess.run(Executable.name("sh"), arguments: ["-c", "kill -STOP {pid}"], deadline: 30000) otherwise panic("sh did not run")
+	if not sent.succeeded() then panic("the worker was not stopped")
+	c.setDeadline(WaitDeadline.within(short))
+	if member == Member.free then return freed(c, block: block)
+	var how = "an answer"
+	try answered(c, member: member, block: block) otherwise (e) 'failed'
+		how = callText(e)
+	end 'failed'
+	return "{how}, a block of it {freed(c, block: block)}"
+end 'asked'
+
+function freed(mutates c Libc, consumes block ForeignBlock) returns String
+	try c.freeBlock(block) otherwise (e) 'failed'
+		return callText(e)
+	end 'failed'
+	return "is gone"
+end 'freed'
+
+function answered(mutates c Libc, member Member, block ForeignBlock) throws ForeignError
+	match member 'member'
+		call then _ = try c.getpid()
+		allocate then try allocated(c)
+		free then panic("the block is freed by its owner")
+		write then try c.writeBlock(block, at: 0, bytes: content.toByteArray())
+		read then _ = try c.readBlock(block, at: 0, count: blockBytes)
+		readsMemory then _ = try c.readMemory(block.pointer(), count: 1)
+		missing then _ = try c.missingFunctions()
+	end 'member'
+end 'answered'
+
+function allocated(mutates c Libc) throws ForeignError
+	let another = try c.allocate(blockBytes)
+	try c.freeBlock(another)
+end 'allocated'
+
+function alone(name String, member Member)
+	var c = opened()
+	let how = asked(c, member: member)
+	print("{name}: {how}\n")
+	c.close()
+end 'alone'
+
+function within(name String, member Member)
+	var c = opened()
+	var values = [2, 1] as CIntArray
+	var around = "an answer"
+	try c.qsort(values, count: 2, width: 4, compare: function(m, _, _) gives comparesWith(m, member: member)) otherwise (e) 'failed'
+		around = callText(e)
+	end 'failed'
+	print("{name}: {c.inside}, the call around it: {around}\n")
+	c.close()
+end 'within'
+
+function comparesWith(mutates c Libc, member Member) returns CInt
+	let how = asked(c, member: member)
+	c.inside = how
+	return 0
+end 'comparesWith'
+
+function main() returns ExitCode
+	alone("a C function", member: Member.call)
+	alone("allocate", member: Member.allocate)
+	alone("freeBlock", member: Member.free)
+	alone("writeBlock", member: Member.write)
+	alone("readBlock", member: Member.read)
+	alone("readMemory", member: Member.readsMemory)
+	alone("missingFunctions", member: Member.missing)
+	within("allocate in a function that C calls", member: Member.allocate)
+	within("missingFunctions there", member: Member.missing)
+	return 0
+end 'main'

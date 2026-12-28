@@ -212,9 +212,10 @@
 	let foreignBlobBytes = 128
 
 	// foreignBacked commits bytes of a view of the section from an offset on, and says whether the system had the memory. The pages are the
-	// section's, for every view of it.
+	// section's, for every view of it. The code under a callback asks too, so it asks for no error number, as Go's sysUsedOS (mem_windows.go)
+	// does to say why: usedPages ends the process where there is none, by a fatal error that reads the context.
 	function foreignBacked(section Count, view Count, from Count, bytes Count) returns bool
-		return usedPages(__Raw.wrappingAdd(view, right: from), bytes: bytes) == 0
+		return __Raw.callImport4("VirtualAlloc", arg1: __Raw.wrappingAdd(view, right: from), arg2: bytes, arg3: memCommit, arg4: pageReadWrite) != 0
 	end 'foreignBacked'
 
 	// servedSection is the section's handle in the worker, of which Windows asks nothing once it is mapped (foreignBacked).
@@ -227,8 +228,9 @@
 		return __Raw.callImport4("VirtualAlloc", arg1: 0, arg2: bytes, arg3: memReserve or memCommit, arg4: pageReadWrite)
 	end 'servedPages'
 
-	function servedPagesFreed(address Count, bytes Count)
-		_ = __Raw.callImport3("VirtualFree", arg1: address, arg2: 0, arg3: memRelease)
+	// servedPagesFreed says whether the system took the pages back.
+	function servedPagesFreed(address Count, bytes Count) returns bool
+		return dword(__Raw.callImport3("VirtualFree", arg1: address, arg2: releaseWholeReserve, arg3: memRelease)) != 0
 	end 'servedPagesFreed'
 
 	// foreignWoken wakes the worker for the request that lies in the section.
@@ -419,17 +421,21 @@
 
 	// requestAwaited waits for a wake of the program's.
 	function requestAwaited(served Count)
-		if dword(__Raw.callImport2("WaitForSingleObject", arg1: wordAt(served, offset: servedRequest), arg2: waitForever)) != waitObjectSignalled then servedRefused(foreignEndingRoleRefused)
+		if dword(__Raw.callImport2("WaitForSingleObject", arg1: wordAt(served, offset: servedRequest), arg2: waitForever)) != waitObjectSignalled then servedRefused(foreignEndingSystemRefused)
 	end 'requestAwaited'
 
 	// programWoken wakes the program for the reply that lies in the section.
 	function programWoken(served Count)
-		if dword(__Raw.callImport1("SetEvent", arg1: wordAt(served, offset: servedReply))) == 0 then servedRefused(foreignEndingRoleRefused)
+		if dword(__Raw.callImport1("SetEvent", arg1: wordAt(served, offset: servedReply))) == 0 then servedRefused(foreignEndingSystemRefused)
 	end 'programWoken'
 
 	// servedUnlessForked has nothing to ask: no process of Windows is a copy of another.
 	function servedUnlessForked(served Count)
 	end 'servedUnlessForked'
+
+	// servedUnlessAnotherProcess has nothing to ask either: none has the worker's memory.
+	function servedUnlessAnotherProcess(served Count)
+	end 'servedUnlessAnotherProcess'
 
 	// servedRefusalWritten writes a line to the worker's standard error and ends it: for where no library can have taken that. The worker has a
 	// thread context here (emitForeignRole), so it ends as every role's process does that is refused.
@@ -500,12 +506,19 @@
 		if not taken or dword(__Raw.callImport2("SetConsoleCtrlHandler", arg1: 0, arg2: 0)) == 0 then refuse("maxon: Windows refused the console handler of a foreign library's worker\n")
 	end 'consoleKeysTaken'
 
-	// foreignLibraryIn loads the library of a zero-terminated name and gives its module, or 0, having told why.
+	// foreignLibraryIn loads the library of a zero-terminated name and gives its module, or 0, having told why. A function that C calls back may
+	// look a library up, so the wide name lies in pages of the system's: Go's LoadDLL (syscall/dll_windows.go) takes it from the heap, which the
+	// code under a callback does not, since C may hold the heap's lock below it. A name lies in the section, so none is longer than it.
 	function foreignLibraryIn(served Count, serving Count, name Count) returns Count
-		let wide = wideOfBytes(name, length: terminatedLength(name))
+		let length = terminatedLength(name)
+		if length > foreignSectionBytes then servedRefused(foreignEndingRequestRefused)
+		let bytes = servedEntries(__Raw.wrappingAdd(length, right: 1), each: wideUnitBytes)
+		let wide = servedPages(bytes)
+		if wide == 0 then servedRefused(foreignEndingNoMemory)
+		_ = utf16FromUtf8(name, byteLength: length, dst: wide)
 		let library = libraryFrom(wide, places: loadAsWindowsFinds)
 		if library == 0 then notFoundTold(served, serving: serving)
-		freeUncounted(wide)
+		_ = servedPagesFreed(wide, bytes: bytes)
 		return library
 	end 'foreignLibraryIn'
 
@@ -545,14 +558,89 @@
 	end 'foreignTicks'
 
 	function foreignSpinTicks() returns Count
+		return counterFrequency() / (nanosPerSecond / foreignSpinNanos)
+	end 'foreignSpinTicks'
+
+	// counterFrequency is the ticks a second of foreignTicks.
+	function counterFrequency() returns Count
 		var frequency = 0 as Count
 		_ = __Raw.callImport1("QueryPerformanceFrequency", arg1: __Raw.addressOf(frequency))
-		return frequency / (nanosPerSecond / foreignSpinNanos)
-	end 'foreignSpinTicks'
+		return frequency
+	end 'counterFrequency'
 
 	function foreignThread() returns Count
 		return dword(__Raw.callImport0("GetCurrentThreadId"))
 	end 'foreignThread'
+
+	// threadSleepsMade keeps the functions by which a thread that waits for the turn (foreignturn.maxon) sleeps on its row's word, which
+	// kernel32 does not export, so no import row names them: Windows 8 has them.
+	function threadSleepsMade(served Count)
+		let kernelBase = libraryLoad("kernelbase.dll")
+		let sleep = 0 if kernelBase == 0 else libraryFunction(kernelBase, name: "WaitOnAddress")
+		let wake = 0 if kernelBase == 0 else libraryFunction(kernelBase, name: "WakeByAddressSingle")
+		if sleep == 0 or wake == 0 then refuse("maxon: Windows has no WaitOnAddress in kernelbase.dll, which a foreign library's worker needs\n")
+		__Raw.storeWord(served, offset: servedSleepFunction, value: sleep)
+		__Raw.storeWord(served, offset: servedWakeFunction, value: wake)
+	end 'threadSleepsMade'
+
+	// servedDeadline is the time on foreignTicks that is millis from now, and noThreadDeadline for the largest word.
+	function servedDeadline(millis Count) returns Count
+		if millis == noThreadDeadline then return noThreadDeadline
+		let ticksPerMilli = __Raw.wrappingAdd(counterFrequency(), right: millisPerSecond - 1) / millisPerSecond
+		let asked = try (sleepNanos(millis) / nanosPerMilli) * ticksPerMilli otherwise longestSleepNanos
+		return __Raw.wrappingAdd(foreignTicks(), right: asked if asked < longestSleepNanos else longestSleepNanos)
+	end 'servedDeadline'
+
+	function threadSlept(row Count, deadline Count) returns bool
+		var millis = waitForever as Count
+		if deadline != noThreadDeadline 'timed'
+			let now = foreignTicks()
+			if now >= deadline then return false
+			var nanos = 0 as Count
+			if not ticksNanos(__Raw.wrappingSub(deadline, right: now), frequency: counterFrequency(), address: __Raw.addressOf(nanos)) then nanos = longestSleepNanos
+			let whole = waitMillis(nanos)
+			millis = whole if whole < longestPortWaitMillis else longestPortWaitMillis
+		end 'timed'
+		let served = wordAt(__Raw.foreignWorkersAddress(), offset: 0)
+		var awaited = turnAwaited
+		_ = __Raw.callHost4(wordAt(served, offset: servedSleepFunction), arg1: __Raw.wrappingAdd(row, right: nodeWord), arg2: __Raw.addressOf(awaited), arg3: wordBytes, arg4: millis)
+		return true
+	end 'threadSlept'
+
+	function threadWoken(row Count)
+		let served = wordAt(__Raw.foreignWorkersAddress(), offset: 0)
+		_ = __Raw.callHost1(wordAt(served, offset: servedWakeFunction), arg1: __Raw.wrappingAdd(row, right: nodeWord))
+	end 'threadWoken'
+
+	// What FlsAlloc gives where the system has no index left.
+	let flsOutOfIndexes = 0xFFFFFFFF as Count
+
+	// threadKeyMade takes an index of the storage of fibers for a thread's mark, whose function the system calls as a marked fiber or its thread
+	// ends, and says whether it did. A fiber's own storage tells one that is deleted as it waits from one that no call waits on.
+	function threadKeyMade(served Count, ended Count) returns bool
+		let shutdown = libraryFunction(libraryLoad("ntdll.dll"), name: "RtlDllShutdownInProgress")
+		let index = dword(__Raw.callImport1("FlsAlloc", arg1: ended))
+		__Raw.storeWord(threadMark(served), offset: markShutdownFunction, value: shutdown)
+		__Raw.storeWord(threadMark(served), offset: markKey, value: index)
+		return shutdown != 0 and index != flsOutOfIndexes
+	end 'threadKeyMade'
+
+	// Windows cancels no thread.
+	let entryMayBeCancelled = false
+
+	// threadWatched gives the running fiber a mark, 0 for none, and gives the one that it had.
+	function threadWatched(served Count, value Count) returns Count
+		let index = wordAt(threadMark(served), offset: markKey)
+		let before = __Raw.callImport1("FlsGetValue", arg1: index)
+		if dword(__Raw.callImport2("FlsSetValue", arg1: index, arg2: value)) == 0 then servedEnded(served, reason: foreignEndingTooLarge)
+		return before
+	end 'threadWatched'
+
+	// threadAloneEnds is whether a thread or a fiber alone ends: the system calls the function of an index also on the thread that ends the process, whose
+	// own code is then what the program is to hear.
+	function threadAloneEnds(served Count) returns bool
+		return not said(__Raw.callHost0(wordAt(threadMark(served), offset: markShutdownFunction)))
+	end 'threadAloneEnds'
 
 	// foreignErrnoPlace is the place of errno, of which every fiber has its own.
 	function foreignErrnoPlace(served Count) returns Count

@@ -1,0 +1,211 @@
+// A library that breaks the protocol from a thread of its own (mx_scribbles): it writes random words over the section that its worker shares
+// with the program, and now and then a message that says that C calls the program back, while the program waits in a call, in a call that a
+// function of its own makes, or between two calls. Each call gives a value of its type or an error, and the program goes on. Each thread has a
+// seed, which is written to standard error before it starts, so that a failure names it. Each thread ends its worker some time after its last
+// write, so that a request whose wake it lost ends by the test's own bound.
+// with: runtime/scribbles
+// with: runtime/foreigners
+// with: runtime/members
+// with: foreigners
+// with: threads_library
+// with: recorded_dll
+// with: dlls
+// with: sharedobjects
+// with: dylibs
+// with: arm64_callees
+// with: library_code
+// with: recorded_c
+// with: recorded_library
+// with: library_search
+// unsupported-targets: wasm32-wasi
+// model-gap: files
+// deadline-ms: 60000
+//> the seeds 1 to 320, a thread of C's each, wrote over the section: every call came back, and a call after them gives its value: 3
+
+#if os(Windows) or os(Linux) or os(macOS)
+	typealias Score = int(-1 to 1000) implements CInt
+
+	typealias Seed = int(1 to 1000000)
+
+	typealias Counts = Array with Count
+
+	foreign pointer Thing
+
+	type Given
+		export var a as CInt
+
+		static function of(a CInt) returns Self
+			return Self{a: a}
+		end 'of'
+	end 'Given'
+
+	type Quotient
+		export var quotient as CInt
+		export var remainder as CInt
+
+		static function of(quotient CInt, remainder CInt) returns Self
+			return Self{quotient: quotient, remainder: remainder}
+		end 'of'
+	end 'Quotient'
+
+	typealias Gives = function(mutates Scribbled, String, Given, Thing, CInt) returns CInt
+
+	foreign type Scribbled has library threadsLibraries
+		foreign function mx_scribbles(text String, seed CUint64, at Places, writes CInt) returns CInt
+		foreign function mx_gives_on_a_thread(f Gives) returns CInt
+		foreign function abs(n CInt) returns Score
+		foreign function div(number CInt, by CInt) returns Quotient
+		foreign function frexp(value CDouble, sets exponent CInt) returns CDouble
+		#if os(Windows)
+			foreign function _strdup(text String) returns String
+		#else
+			foreign function strdup(text String) returns String
+		#endif
+	end 'Scribbled'
+
+	let seeds = 320 as Count
+
+	// The seeds are shared by so many green threads, each with workers of its own, since most seeds end their worker.
+	let sharers = 8 as Count
+
+	let seedsOfASharer = seeds / sharers
+
+	// How many words a thread writes, a little apart: enough to go on over the next few calls.
+	let writesOfAThread = 1000 as CInt
+
+	// How long a call waits for C: a word of a sleep that a thread writes over can lose a wake, which this ends.
+	let callMs = 200 as WaitDeadlineMs
+
+	// How long after its last write a thread ends its worker.
+	let workerEndsMs = 500 as CUint64
+
+	let blockBytes = 64 as Count
+
+	// What is called beside a thread.
+	enum Asked
+		number
+		text
+		record
+		callback
+		float
+		memory
+	end 'Asked'
+
+	// given is the function that C calls, which calls the library again.
+	function given(mutates c Scribbled, text String, record Given, _ Thing, n CInt) returns CInt
+		let again = try c.abs(n) otherwise 0
+		return record.a if text.count() > 0 and again >= 0 else -1
+	end 'given'
+
+	function opened() returns Scribbled
+		var c = try Scribbled.open() otherwise (e) 'refused'
+			panic("a worker did not start: {openText(e)}")
+		end 'refused'
+		c.setDeadline(WaitDeadline.within(callMs))
+		return c
+	end 'opened'
+
+	function asks(mutates c Scribbled, asked Asked) throws ForeignError
+		match asked 'asked'
+			number then _ = try c.abs(-3)
+			text then _ = try duplicated(c)
+			record then _ = try c.div(7, by: 2)
+			callback then _ = try c.mx_gives_on_a_thread(given)
+			float then try halved(c)
+			memory then try copied(c)
+		end 'asked'
+	end 'asks'
+
+	function duplicated(mutates c Scribbled) returns String throws ForeignError
+		#if os(Windows)
+			return try c._strdup("a name")
+		#else
+			return try c.strdup("a name")
+		#endif
+	end 'duplicated'
+
+	function halved(mutates c Scribbled) throws ForeignError
+		var exponent as CInt
+		_ = try c.frexp(8.0, exponent: exponent)
+	end 'halved'
+
+	function copied(mutates c Scribbled) throws ForeignError
+		let block = try c.allocate(blockBytes)
+		try usedAndFreed(c, block: block)
+	end 'copied'
+
+	function usedAndFreed(mutates c Scribbled, consumes block ForeignBlock) throws ForeignError
+		try used(c, block: block) otherwise (e) 'failed'
+			try c.freeBlock(block)
+			throw e
+		end 'failed'
+		try c.freeBlock(block)
+	end 'usedAndFreed'
+
+	function used(mutates c Scribbled, block ForeignBlock) throws ForeignError
+		try c.writeBlock(block, at: 0, bytes: ByteArray.filled(blockBytes, value: 7))
+		_ = try c.readBlock(block, at: 0, count: blockBytes)
+		_ = try c.readMemory(block.pointer(), count: blockBytes)
+	end 'used'
+
+	// scribbled starts a thread of a seed and makes one call beside it, and is whether the value goes on.
+	function scribbled(mutates c Scribbled, seed Seed, places Places) returns bool
+		write(standardErrorStream, text: "seed {seed}\n")
+		let asked = try Asked.fromRawValue(try (seed as Count) mod Asked.allCases.count() otherwise 0) otherwise panic("a seed of no call")
+		try startsAndAsks(c, seed: seed, places: places, asked: asked) otherwise return false
+		return true
+	end 'scribbled'
+
+	function startsAndAsks(mutates c Scribbled, seed Seed, places Places, asked Asked) throws ForeignError
+		// What C gives back lies in the section, where a thread before this one may write it, so it says nothing.
+		_ = try c.mx_scribbles("here", seed: seed as CUint64, at: places, writes: writesOfAThread)
+		try asks(c, asked: asked)
+	end 'startsAndAsks'
+
+	// shared starts a thread for each of the seeds past before, and gives how many it started.
+	function shared(before Count, places Places) returns Count
+		var made = 0 as Count
+		while made < seedsOfASharer 'workers'
+			var c = opened()
+			var goesOn = true
+			while goesOn and made < seedsOfASharer 'calls'
+				made = made + 1
+				goesOn = scribbled(c, seed: try (before + made) as Seed otherwise panic("more seeds than the test counts"), places: places)
+			end 'calls'
+			c.close()
+		end 'workers'
+		return made
+	end 'shared'
+
+	function harness() returns ExitCode
+		let top = threadsLibraryPlaced()
+		let places = placesOfTheSection(workerEndsMs)
+		var shares = Counts.create(0)
+		for i in 0 upto sharers 'sharers'
+			shares.push(i * seedsOfASharer)
+		end 'sharers'
+		parallel share in shares 'seeds'
+			share = shared(share, places: places)
+		end 'seeds'
+		var made = 0 as Count
+		for share in shares 'counted'
+			made = try made + share otherwise panic("more seeds than the test counts")
+		end 'counted'
+		var c = opened()
+		let after = try c.abs(-3) otherwise (e) 'failed'
+			panic("a call after the threads: {callText(e)}")
+		end 'failed'
+		c.close()
+		print("the seeds 1 to {made}, a thread of C's each, wrote over the section: every call came back, and a call after them gives its value: {after}\n")
+		_ = Directory.removeTree(top)
+		return 0
+	end 'harness'
+#else
+	function harness() returns ExitCode
+		panic("this target has no worker of a foreign library")
+	end 'harness'
+#endif
+
+function main() returns ExitCode
+	return harness()
+end 'main'

@@ -1,14 +1,16 @@
-// The deadline of a worker is that of its calls of C functions alone: a load of a library and a look up of a function take as long as
-// they take. Each is made while the worker is stopped, for far longer than the deadline, so that a wait that kept to it would end the
-// worker. The test stops a process, which Windows has no signal for.
+// The load of a library and the look up of a function that an open makes come before a program can set a deadline: each takes as long as it
+// takes, here while the worker is stopped for a time. A look up after that, as missingFunctions makes one, keeps to the deadline that is set:
+// here of a worker that is stopped for good, which it would wait for as long, until the runner ends the test. The test stops a process, which
+// Windows has no signal for.
 // with: runtime/deadlines
 // with: runtime/foreigners
 // with: runtime/handcallbacks
 // with: runtime/members
 // unsupported-targets: x64-windows, wasm32-wasi
 // model-gap: files
-//> a load that waits for 100 ms, with a deadline of 1 ms: done
+//> a load that waits for 100 ms, before a deadline is set: done
 //> a look up that waits for 100 ms: done
+//> a look up of a worker that is stopped for good, with a deadline of 1 ms: deadline passed
 
 #if os(Linux) or os(macOS)
 	let deadlineMs = 1 as Count
@@ -35,10 +37,14 @@
 		return signalProcess(greenArgument(g, index: 0), signal: goOnSignal)
 	end 'goesOnLater'
 
+	function stop(pid Count)
+		if failed(signalProcess(pid, signal: stopSignal)) then panic("the worker was not stopped")
+	end 'stop'
+
 	// stopped stops the worker and gives the green thread that lets it go on.
 	function stopped(worker Count) returns Count
 		let pid = workerPid(worker)
-		if failed(signalProcess(pid, signal: stopSignal)) then panic("the worker was not stopped")
+		stop(pid)
 		let later = greenSpawn(__Raw.codeAddress("goesOnLater"))
 		greenSetArgument(later, index: 0, value: pid)
 		greenReady(later)
@@ -51,15 +57,18 @@
 
 	function harness() returns ExitCode
 		let worker = sleepingWorker()
-		foreignDeadlineSet(worker, millis: deadlineMs)
 		var later = stopped(worker)
 		let loaded = foreignLoad(worker, library: library)
-		print("a load that waits for {stoppedMs} ms, with a deadline of {deadlineMs} ms: {doneOrEnded(worker, status: loaded)}\n")
+		print("a load that waits for {stoppedMs} ms, before a deadline is set: {doneOrEnded(worker, status: loaded)}\n")
 		_ = greenAwait(later)
 		later = stopped(worker)
 		let looked = lookUpNamed(worker, index: restsIndex, name: "getpid", stub: stubOf(0))
 		print("a look up that waits for {stoppedMs} ms: {doneOrEnded(worker, status: looked)}\n")
 		_ = greenAwait(later)
+		foreignDeadlineSet(worker, millis: deadlineMs)
+		stop(workerPid(worker))
+		let missed = lookUpNamed(worker, index: restsIndex, name: "getpid", stub: stubOf(0))
+		print("a look up of a worker that is stopped for good, with a deadline of {deadlineMs} ms: {doneOrEnded(worker, status: missed)}\n")
 		foreignClose(worker)
 		return 0
 	end 'harness'

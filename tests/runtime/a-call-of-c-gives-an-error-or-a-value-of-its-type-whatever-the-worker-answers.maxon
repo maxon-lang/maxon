@@ -1,9 +1,8 @@
 // The call of a C function whose worker answers with random words gives an error or a value of the function's declared type, and exactly
 // the one that the words say: 2,000 calls of functions with numbers, floats, bools, texts, records, arrays and pointers as arguments and as
 // results, one after the other, from a fixed seed. No worker answers: the record of one is made by hand, its section is the test's, and its
-// reply is there before each call. On Windows the event of a reply is always set, and the section is a reserve of which only what a call
-// needs is committed, so that a read past it faults and ends the test. Elsewhere the record is of a worker that has ended, and the test
-// wakes the program in its place by a byte in a socket of its own, one of which is always there. A reply with the number of another
+// reply is there before each call (answerless.maxon). On Windows the section is a reserve of which only what a call needs is committed,
+// so that a read past it faults and ends the test, and elsewhere one byte of a wake is always there. A reply with the number of another
 // request, or with a status that no call has, fails as a crash, a number outside its declared range as outOfRange, null for a pointer as
 // nullPointer or none, and a text is as long as the reply says or none. What a call lends to be changed is there again after a reply that
 // says nothing else, and a result word means nothing where the result is a record. The words by which the two sides say that they sleep
@@ -11,6 +10,7 @@
 // is the worker's no more.
 // with: runtime/foreigners
 // with: runtime/members
+// with: runtime/answerless
 // with: foreigners
 // unsupported-targets: wasm32-wasi
 // model-gap: files
@@ -307,38 +307,6 @@
 		return drawn(lengths)
 	end 'drawnReply'
 
-	#if os(Windows)
-		// recordOfNone is the record of a worker that is none: the event of its reply is set for good and stands for its process and its thread too, which
-		// its end by force then finds ended. It has no wake of its own.
-		function recordOfNone(sets wake Count) returns Count
-			wake = 0
-			let record = sectionMade()
-			let always = __Raw.callImport4("CreateEventW", arg1: 0, arg2: 1, arg3: 1, arg4: 0)
-			if always == 0 then panic("the test's event was not made")
-			closeHandle(__Raw.loadWord(record, offset: foreignReplyEvent))
-			__Raw.storeWord(record, offset: foreignReplyEvent, value: always)
-			__Raw.storeWord(record, offset: foreignProcess, value: always)
-			__Raw.storeWord(record, offset: foreignServingThread, value: always)
-			return record
-		end 'recordOfNone'
-	#else
-		let endBoundMs = 20000 as Count
-
-		// recordOfNone is the record of a worker that has ended, whose socket is one of the test's instead of the worker's: wake is the other
-		// end of it, by which the test wakes the program. The worker ends by itself once its own socket is closed.
-		function recordOfNone(sets wake Count) returns Count
-			let record = foreignOpen()
-			done(record, status: foreignBegin(record, arguments: 0, places: 0), step: "the open of the worker")
-			closeFd(wordAt(record, offset: foreignSocket))
-			if not foreignEndAwaited(record, millis: endBoundMs) then panic("the worker did not end")
-			let pair = __Raw.frameBuffer(pipeFdsBytes)
-			if failed(socketPairMade(pair, kind: sockStream)) then panic("the test's socket pair was not made")
-			__Raw.storeWord(record, offset: foreignSocket, value: pipeFd(pair, writeEnd: false))
-			wake = pipeFd(pair, writeEnd: true)
-			return record
-		end 'recordOfNone'
-	#endif
-
 	function harness() returns ExitCode
 		var wake as Count
 		let record = recordOfNone(wake)
@@ -361,10 +329,7 @@
 			__Raw.storeWord(box, offset: wordBytes, value: call mod functions)
 			state = drawnReply(box, record: record, first: state)
 			#if os(Linux) or os(macOS)
-				// What the call before left in either end is taken, or the socket would fill.
-				_ = foreignWakesTaken(wake, waits: false)
-				_ = foreignWakesTaken(wordAt(record, offset: foreignSocket), waits: false)
-				if foreignWakeSent(wake) != 1 then panic("the wake of the reply was not sent")
+				wokenInItsPlace(record, wake: wake)
 			#endif
 			let way = __Raw.callCode1(__Raw.codeAddress("asks"), arg1: __Raw.addressOf(held))
 			if way == WayOut.wrong.rawValue as Count 'strayed'
@@ -379,15 +344,7 @@
 		print("{calls} calls gave what the replies said: {right}\n")
 		print("each way that a reply can end a call was met: {met == everyWayOut}\n")
 		print("each call left the worker with no request of its own: {left}\n")
-		#if os(Windows)
-			// The one event is closed once, and nothing is there to be asked for its end.
-			__Raw.storeWord(record, offset: foreignProcess, value: 0)
-			__Raw.storeWord(record, offset: foreignServingThread, value: 0)
-		#else
-			closeFd(wake)
-		#endif
-		__Raw.storeWord(record, offset: foreignState, value: foreignEnded)
-		foreignClose(record)
+		recordOfNoneClosed(record, wake: wake)
 		freeUncounted(box)
 		return 0
 	end 'harness'

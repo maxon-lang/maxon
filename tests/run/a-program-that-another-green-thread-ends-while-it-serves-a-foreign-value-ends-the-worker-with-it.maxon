@@ -1,0 +1,131 @@
+// A program may end while it serves a foreign value without a bound: a service that a function of C's thread told panics. The program ends with its
+// own code and message, and its worker, with the thread of C's in it, ends with it. The program that ends is a copy of this one, which says the
+// id of its worker before it serves.
+// with: foreigners
+// with: threads_library
+// with: recorded_dll
+// with: dlls
+// with: sharedobjects
+// with: dylibs
+// with: arm64_callees
+// with: library_code
+// with: recorded_c
+// with: recorded_library
+// with: library_search
+// unsupported-targets: wasm32-wasi
+// native-only: streams
+//> a service ends the program that serves: exit 2, it panicked with its own words: true, the worker has ended: true
+//> left behind: 0
+
+let servingMode = "serve"
+
+let ownWords = "the program ends here"
+
+let boundMs = 10000 as WaitDeadlineMs
+
+let goLine = "go"
+
+typealias OfTwo = function(mutates Threads, CInt, CInt) returns CInt
+
+service Ending has stopPolicy Drain
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function endsTheProgram() has backlogPolicy Keep
+		panic("{ownWords}")
+	end 'endsTheProgram'
+end 'Ending'
+
+foreign type Threads has library threadsLibraries
+	foreign function mx_starts_thread(f ForeignPointer, milliseconds CInt, held CInt, error CInt) returns ForeignPointer
+	#if os(Windows)
+		foreign function GetCurrentProcessId() returns CUint32
+
+		function workerId(mutates self) returns String throws ForeignError
+			let id = try self.GetCurrentProcessId()
+			return "{id}"
+		end 'workerId'
+	#else
+		foreign function getpid() returns CInt
+
+		function workerId(mutates self) returns String throws ForeignError
+			let id = try self.getpid()
+			return "{id}"
+		end 'workerId'
+	#endif
+end 'Threads'
+
+// serves serves until the program ends, which the function that the thread of C's calls sees to.
+function serves(mutates c Threads, f ForeignPointer) throws ForeignError
+	print("{try c.workerId()}\n")
+	var input = Console.stdin()
+	_ = try input.readLine() otherwise panic("the program was told nothing")
+	_ = try c.mx_starts_thread(f, milliseconds: 0, held: threadFree, error: 0)
+	while true 'serving'
+		try c.serve(WaitDeadline.none)
+	end 'serving'
+end 'serves'
+
+function server() returns ExitCode
+	var c = try Threads.open() otherwise return 3
+	let ending = spawn Ending.create()
+	let tells = ending.handle
+	let kept = try c.keep(function(mutates _ Threads, _ CInt, _ CInt) gives told(tells)) otherwise panic("keep")
+	try serves(c, f: kept.pointer()) otherwise (e) 'failed'
+		print("{callText(e)}\n")
+	end 'failed'
+	try c.release(kept) otherwise panic("release")
+	ending.stop()
+	c.close()
+	return 5
+end 'server'
+
+function told(ending Ending.handle) returns CInt
+	try ending.endsTheProgram() otherwise panic("the service took no message")
+	return 0
+end 'told'
+
+function lineOf(mutates reader ChildOutputReader) returns String
+	let said = try reader.readLine() otherwise return ""
+	return match said 'said'
+		line(text) gives text.clone()
+		ended gives ""
+	end 'said'
+end 'lineOf'
+
+// saysOwnWords is whether a line of what a program wrote to its error holds the words that it panics with.
+function saysOwnWords(mutates reader ChildOutputReader) returns bool
+	var line = lineOf(reader)
+	var found = false
+	while line != "" 'lines'
+		found = found or line.contains(ownWords)
+		line = lineOf(reader)
+	end 'lines'
+	return found
+end 'saysOwnWords'
+
+function endOfServer() returns String
+	let own = try Process.executablePath() otherwise panic("this program's own path is unknown")
+	var child = try StreamingSubprocess.spawn(Executable.path(own), arguments: [servingMode]) otherwise panic("the program did not start")
+	var said = try child.takeStdout() otherwise panic("the program has no output")
+	var wrong = try child.takeStderr() otherwise panic("the program has no error output")
+	let pid = try Pid.fromString(lineOf(said)) otherwise panic("the program said no id")
+	let worker = try Process.open(pid) otherwise panic("the worker does not run")
+	try child.writeStdinLine(goLine) otherwise panic("the program was not told to go on")
+	let code = try child.wait(WaitDeadline.within(boundMs)) otherwise panic("the program did not end")
+	let words = saysOwnWords(wrong)
+	_ = try worker.waitExit(WaitDeadline.within(boundMs)) otherwise panic("the worker did not end")
+	let ended = try worker.hasEnded() otherwise false
+	worker.close()
+	child.release()
+	return "exit {code.exitCode().unwrap()}, it panicked with its own words: {words}, the worker has ended: {ended}"
+end 'endOfServer'
+
+function main() returns ExitCode
+	if CommandLine.args().count() > 1 then return server()
+	let top = threadsLibraryPlaced()
+	print("a service ends the program that serves: {endOfServer()}\n")
+	print("left behind: {Directory.removeTree(top).count()}\n")
+	return 0
+end 'main'

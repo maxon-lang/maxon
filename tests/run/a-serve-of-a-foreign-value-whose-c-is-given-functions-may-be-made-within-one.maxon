@@ -1,0 +1,138 @@
+// A program that gives C functions serves by a request to its worker. With nothing to answer a `serve` ends at its deadline and no earlier,
+// and `lastError` stays the last call's. A function that C calls may serve, during which the deadline of the call that C runs in stands
+// still. An ender ends a `serve`, within a function too, whose call around it has then ended.
+// with: foreigners
+// unsupported-targets: wasm32-wasi
+// native-only: foreignLibrary
+//> a serve with a function kept: waited its time
+//> errno after it, of the last call: 34
+//> within a function that C calls: waited its time, and the call around it: 1 2 3 4
+//> without a bound, ended from a message: ended
+//> the serve after it: ended
+//> within a function, ended from a message: ended, and the call around it: ended
+//> a worker that C ended in a call: exited(3), then ended
+
+#if os(Windows)
+	let libraries = ["ucrtbase.dll"]
+#elseif os(macOS)
+	let libraries = ["/usr/lib/libSystem.B.dylib"]
+#else
+	let libraries = ["libc.so.6"]
+#endif
+
+typealias CIntArray = Array with CInt
+
+// The layout of a C int behind a pointer.
+type Cell
+	export let value as CInt
+end 'Cell'
+
+typealias Compare = function(mutates Sorting, Cell, Cell) returns CInt
+
+foreign type Sorting has library libraries
+	export var seen as String
+	foreign function qsort(mutates values CIntArray, count CSize, width CSize, compare Compare)
+	foreign function strtol(text String, end ForeignPointer, base CInt) returns CLong
+	foreign function exit(code CInt)
+end 'Sorting'
+
+let short = 200 as WaitDeadlineMs
+
+let shortNanos = 200000000
+
+// Shorter than the serve that a function of the call makes.
+let callBound = 100 as WaitDeadlineMs
+
+// Long enough that the serve waits as the end comes, on all but a machine that is far behind. The serve fails the same where the end comes
+// first.
+let pause = 100 as Milliseconds
+
+service Stopper has stopPolicy Drain
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function finish(consumes ender ForeignEnder)
+		sleep(pause)
+		ender.end()
+	end 'finish'
+end 'Stopper'
+
+function served(mutates c Sorting, deadline WaitDeadline) returns String
+	try c.serve(deadline) otherwise (e) 'failed'
+		return callText(e)
+	end 'failed'
+	return "served"
+end 'served'
+
+function timed(mutates c Sorting) returns String
+	let start = Clock.nowNanos()
+	let outcome = served(c, deadline: WaitDeadline.within(short))
+	if outcome != "served" then return outcome
+	let waited = try Clock.nowNanos() - start otherwise panic("the clock went back")
+	return "waited its time" if waited >= shortNanos else "ended after {waited} ns"
+end 'timed'
+
+function order(a Cell, b Cell) returns CInt
+	if a.value < b.value then return -1
+	return 1 if a.value > b.value else 0
+end 'order'
+
+function waits(mutates c Sorting, a Cell, b Cell) returns CInt
+	if c.seen.isEmpty() 'first'
+		let outcome = timed(c)
+		c.seen = outcome
+	end 'first'
+	return order(a, b: b)
+end 'waits'
+
+function ends(mutates c Sorting, stopper Stopper.handle, a Cell, b Cell) returns CInt
+	if c.seen.isEmpty() 'first'
+		try stopper.finish(c.ender()) otherwise panic("the service has stopped")
+		let outcome = served(c, deadline: WaitDeadline.none)
+		c.seen = outcome
+	end 'first'
+	return order(a, b: b)
+end 'ends'
+
+function sorted(mutates c Sorting, compare Compare) returns String
+	var values = [4, 2, 3, 1] as CIntArray
+	try c.qsort(values, count: 4, width: 4, compare: compare) otherwise (e) 'failed'
+		return callText(e)
+	end 'failed'
+	return values.joined(" ")
+end 'sorted'
+
+function sortedAndEnded(mutates c Sorting, stopper Stopper.handle) returns String
+	return sorted(c, compare: function(library, a, b) gives ends(library, stopper: stopper, a: a, b: b))
+end 'sortedAndEnded'
+
+function main() returns ExitCode
+	let stopper = spawn Stopper.create()
+	var c = try Sorting.open("") otherwise panic("a worker did not start")
+	// Past C's `long` on every system, so C says ERANGE, 34.
+	_ = try c.strtol("99999999999999999999", end: ForeignPointer.none, base: 10) otherwise panic("strtol failed")
+	let kept = try c.keep(waits) otherwise panic("a function was not kept")
+	print("a serve with a function kept: {timed(c)}\n")
+	print("errno after it, of the last call: {c.lastError().errno}\n")
+	try c.release(kept) otherwise panic("a function was not released")
+	c.setDeadline(WaitDeadline.within(callBound))
+	let around = sorted(c, compare: waits)
+	print("within a function that C calls: {c.seen}, and the call around it: {around}\n")
+	c.setDeadline(WaitDeadline.none)
+	try stopper.finish(c.ender()) otherwise panic("the service has stopped")
+	print("without a bound, ended from a message: {served(c, deadline: WaitDeadline.none)}\n")
+	print("the serve after it: {served(c, deadline: WaitDeadline.within(short))}\n")
+	c.close()
+	var d = try Sorting.open("") otherwise panic("a worker did not start")
+	let cancelled = sortedAndEnded(d, stopper: stopper)
+	print("within a function, ended from a message: {d.seen}, and the call around it: {cancelled}\n")
+	d.close()
+	var e = try Sorting.open("") otherwise panic("a worker did not start")
+	try e.exit(3) otherwise (failure) 'ended'
+		print("a worker that C ended in a call: {callText(failure)}, then {served(e, deadline: WaitDeadline.none)}\n")
+	end 'ended'
+	e.close()
+	stopper.stop()
+	return 0
+end 'main'

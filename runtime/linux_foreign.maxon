@@ -444,10 +444,7 @@
 		__Raw.storeWord(served, offset: servedWiped, value: 1 if wiped else 0)
 		let section = wordAt(served, offset: foreignSection)
 		servedChecked(served, view: servedMapped(section) if isSealed(section) else 0)
-		// A stub writes errno, whose place this first call of C is to give.
-		var unread = 0 as Count
-		__Raw.storeWord(served, offset: servedErrnoPlace, value: __Raw.addressOf(unread))
-		__Raw.storeWord(served, offset: servedErrnoPlace, value: roleImportCalled(served, kind: workerImportErrnoLocation, first: 0, second: 0))
+		__Raw.storeWord(served, offset: servedErrnoPlace, value: foreignErrnoPlace(served))
 		__Raw.storeWord(served, offset: servedExit, value: roleImport(workerImportExit))
 		signalTaken(served, signal: linuxSigint, handler: handler)
 		signalTaken(served, signal: linuxSigquit, handler: handler)
@@ -467,7 +464,7 @@
 	// costs a load; where it does not, the process's id decides. A child of vfork shares its parent's memory, and may not come back.
 	function servedUnlessForked(served Count)
 		if wordAt(served, offset: servedWiped) != 0 then return
-		if osProcessId() != wordAt(served, offset: servedProcess) then __Raw.exitProcess(0)
+		servedUnlessAnotherProcess(served)
 	end 'servedUnlessForked'
 
 	// roleImport is the address of the C function that a workerImport row is, which the loader has written in the image.
@@ -488,6 +485,20 @@
 	function roleImportCalled(served Count, kind Count, first Count, second Count) returns Count
 		return roleCalled(served, kind: kind, address: roleImport(kind), first: first, second: second)
 	end 'roleImportCalled'
+
+	// roleImportQuiet calls the C function of a workerImport row for the worker's own needs: it leaves C's errno alone, since its stub
+	// writes errno to a word of this frame, and looks at no row. It is not roleCalled, whose stubCalled asks it for errno's place.
+	function roleImportQuiet(served Count, kind Count, first Count, second Count) returns Count
+		var unread = 0 as Count
+		let call = __Raw.frameBuffer(roleCallBytes)
+		roleCallFilled(call, first: first, second: second, errnoPlace: __Raw.addressOf(unread))
+		return stubCalledPlain(served, stub: roleStub(kind), call: call, address: roleImport(kind))
+	end 'roleImportQuiet'
+
+	// foreignErrnoPlace is the place of errno of the running thread, which each one has.
+	function foreignErrnoPlace(served Count) returns Count
+		return roleImportQuiet(served, kind: workerImportErrnoLocation, first: 0, second: 0)
+	end 'foreignErrnoPlace'
 
 	function signalTaken(served Count, signal Count, handler Count)
 		if roleImportCalled(served, kind: workerImportSignal, first: signal, second: handler) == signalError then servedRefusalWritten(foreignSignalsRefused)
@@ -521,4 +532,46 @@
 	function foreignThread() returns Count
 		return __Raw.syscall0(linuxSysGettid)
 	end 'foreignThread'
+
+	// The sleep of a thread that waits for the turn (foreignturn.maxon) is a futex on its row's word, which needs nothing made.
+	function threadSleepsMade(served Count)
+	end 'threadSleepsMade'
+
+	function threadSlept(row Count, deadline Count) returns bool
+		let word = __Raw.wrappingAdd(row, right: nodeWord)
+		if deadline == noThreadDeadline 'unbounded'
+			futexWait(word, value: turnAwaited)
+			return true
+		end 'unbounded'
+		let left = leftUntil(deadline, now: foreignTicks())
+		if left == 0 then return false
+		futexWaitFor(word, value: turnAwaited, nanos: left, time: __Raw.frameBuffer(timespecBytes))
+		return true
+	end 'threadSlept'
+
+	// The system call is made here, since futexWake's fatal error reads the thread's context, which a thread of C's has none of.
+	function threadWoken(row Count)
+		if failed(__Raw.syscall3(linuxSysFutex, arg1: __Raw.wrappingAdd(row, right: nodeWord), arg2: linuxFutexWake or linuxFutexPrivateFlag, arg3: wakeOneSleeper)) then servedRefused(foreignEndingSystemRefused)
+	end 'threadWoken'
+
+	// threadKeyMade makes the key of a thread's mark, whose function the C library calls as a marked thread ends, and says whether it did.
+	function threadKeyMade(served Count, ended Count) returns bool
+		return roleImportQuiet(served, kind: workerImportPthreadKeyCreate, first: threadMark(served), second: ended) == 0
+	end 'threadKeyMade'
+
+	// An entry waits by system calls of the runtime's own, which the C library cancels no thread at.
+	let entryMayBeCancelled = false
+
+	// threadWatched gives the running thread a mark, 0 for none, and gives the one that it had.
+	function threadWatched(served Count, value Count) returns Count
+		let key = wordAt(threadMark(served), offset: markKey)
+		let before = roleImportQuiet(served, kind: workerImportPthreadGetspecific, first: key, second: 0)
+		if roleImportQuiet(served, kind: workerImportPthreadSetspecific, first: key, second: value) != 0 then servedEnded(served, reason: foreignEndingTooLarge)
+		return before
+	end 'threadWatched'
+
+	// C's exit calls no function of a key, so one that is called is of a thread that ends.
+	function threadAloneEnds(served Count) returns bool
+		return true
+	end 'threadAloneEnds'
 #endif

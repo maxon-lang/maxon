@@ -1,0 +1,109 @@
+// A library says that C calls the program back with arguments that end far into the section. The program copies what C left of a callback
+// before the function runs, so where the system has no memory for the copy the call is too large and its worker is ended, and where it has, the
+// function gets all of them. An area of no bytes holds no arguments of the callback's type, and the call ends as after any reply that is none. The
+// kernel's answer is a filter of this program's one thread.
+// with: runtime/denials
+// with: runtime/foreigners
+// with: runtime/handcallbacks
+// with: runtime/members
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// model-gap: files
+//> arguments of 32 MiB: returned 5, the function got 33554432 bytes
+//> arguments of no bytes: crashed 9, the function got 0 bytes
+//> arguments of 32 MiB and no memory for the copy: too large, the function ran 0 times
+
+#if os(Linux)
+	let forgesIndex = 0 as Count
+
+	// The argument words of the C function: the callback's address, and how many bytes of arguments it says that C left.
+	let addressArgument = 0 as Count
+
+	let bytesArgument = 1 as Count
+
+	let argumentCount = 2 as Count
+
+	// Past what the program's own memory is taken in at a time, so that the copy is a mapping of its own length.
+	let farBytes = 0x2000000 as Count
+
+	let benchWorker = 0 as Count
+
+	let benchRuns = 8 as Count
+
+	let benchGot = 16 as Count
+
+	let benchBytes = 24 as Count
+
+	// forges is the C function: it writes the message of a callback by itself, and takes the program's answer as an entry does.
+	function forges(call Count) returns Count
+		let served = wordAt(__Raw.foreignWorkersAddress(), offset: 0)
+		let view = wordAt(served, offset: servedView)
+		let number = wordAt(served, offset: servedLastNumber)
+		let start = foreignRounded(wordAt(served, offset: servedRunningEnd), step: foreignBlockAlignment)
+		__Raw.storeWord(view, offset: foreignStatusOffset, value: foreignCallbackAsked)
+		__Raw.storeWord(view, offset: foreignCallbackRequestOffset, value: wordAt(served, offset: servedRunning))
+		__Raw.storeWord(view, offset: foreignCallbackDepthOffset, value: __Raw.wrappingAdd(wordAt(served, offset: servedDepth), right: 1))
+		__Raw.storeWord(view, offset: foreignCallbackSlotOffset, value: handSlot(handArgument(call, index: addressArgument)))
+		__Raw.storeWord(view, offset: foreignCallbackEndOffset, value: __Raw.wrappingAdd(start, right: handArgument(call, index: bytesArgument)))
+		__Raw.storeRelease(view, offset: foreignReplyNumberOffset, value: number)
+		// A wake that is not owed stays, and ends the wait for the reply to the answer before that is there.
+		if foreignWakeOwed(view, sleeper: foreignProgramSleepOffset, number: number) then programWoken(served)
+		answerAwaited(served)
+		if wordAt(view, offset: foreignAnswerStatusOffset) != foreignOk then servedEnded(served, reason: foreignEndingRefused)
+		return 5
+	end 'forges'
+
+	// taken is the thunk, which takes its copy of what C left, as the one of the compiler does.
+	function taken(_ Count, library Count, area Count) returns Count
+		let bench = wordAt(library, offset: 0)
+		__Raw.storeWord(bench, offset: benchRuns, value: __Raw.wrappingAdd(wordAt(bench, offset: benchRuns), right: 1))
+		let given = foreignGiven(wordAt(bench, offset: benchWorker), area: area, fixed: wordBytes)
+		if given == 0 then return foreignCrashed
+		__Raw.storeWord(bench, offset: benchGot, value: wordAt(given, offset: 0))
+		gives(area, result: 7)
+		return foreignOk
+	end 'taken'
+
+	// called makes a call in which C says that it left so many bytes of arguments, and gives how it ended.
+	function called(bench Count, callbackType Count, bytes Count, refused bool) returns String
+		let worker = handWorker()
+		handKnown(worker, index: forgesIndex, code: __Raw.codeAddress("forges"))
+		__Raw.storeWord(bench, offset: benchWorker, value: worker)
+		__Raw.storeWord(bench, offset: benchRuns, value: 0)
+		__Raw.storeWord(bench, offset: benchGot, value: 0)
+		let box = boxOf(0, captured: 0)
+		foreignEnter(worker, request: __Raw.frameBuffer(foreignRequestBytes))
+		done(worker, status: foreignBegin(worker, arguments: argumentCount, places: 0), step: "the begin of a call")
+		done(worker, status: foreignCallbackLent(worker, at: foreignArgumentOffset(addressArgument), box: box, library: bench, callbackType: callbackType), step: "the binding of a callback")
+		foreignWord(worker, at: foreignArgumentOffset(bytesArgument), value: bytes)
+		if refused then callRefusedWhere(linuxSysMmap, argument: 1, value: bytes, errno: linuxEnomem)
+		let outcome = outcomeName(worker, status: foreignCall(worker, index: forgesIndex, givesText: 0))
+		foreignLeave(worker)
+		freeUncounted(box)
+		foreignClose(worker)
+		return outcome
+	end 'called'
+
+	function harness() returns ExitCode
+		let pin = schedPinToken()
+		let bench = allocUncounted(benchBytes)
+		let callbackType = callbackTypeOf(__Raw.codeAddress("taken"), name: "Far")
+		var outcome = called(bench, callbackType: callbackType, bytes: farBytes, refused: false)
+		print("arguments of 32 MiB: {outcome}, the function got {wordAt(bench, offset: benchGot)} bytes\n")
+		outcome = called(bench, callbackType: callbackType, bytes: 0, refused: false)
+		print("arguments of no bytes: {outcome}, the function got {wordAt(bench, offset: benchGot)} bytes\n")
+		outcome = called(bench, callbackType: callbackType, bytes: farBytes, refused: true)
+		print("arguments of 32 MiB and no memory for the copy: {outcome}, the function ran {wordAt(bench, offset: benchRuns)} times\n")
+		callbackTypeDropped(callbackType)
+		freeUncounted(bench)
+		schedUnpinToken(pin)
+		return 0
+	end 'harness'
+#else
+	function harness() returns ExitCode
+		panic("the filter of a system call is Linux's")
+	end 'harness'
+#endif
+
+function main() returns ExitCode
+	return harness()
+end 'main'

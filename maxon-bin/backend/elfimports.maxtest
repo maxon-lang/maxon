@@ -2,6 +2,17 @@
 // does: what the system's loader reads to bind them, read back from the image's bytes, and the build ID that the link writes
 // after the count of the workers of foreign types. The units are written by hand.
 
+typealias BoundImports = Array with WorkerImport
+
+// importsBound are the words that the loader writes in an image whose program gives C no function, which these units are.
+function importsBound() returns BoundImports
+	var bound = BoundImports.create(0)
+	for kind in WorkerImport.allCases 'imports'
+		if not calledForCallbacksAlone(kind) then bound.push(kind)
+	end 'imports'
+	return bound
+end 'importsBound'
+
 // boundExitCode is what the program leaves by, through the word of C's exit, once the loader has written every word.
 let boundExitCode = 42
 
@@ -23,7 +34,7 @@ end 'importingUnit'
 function importingX64(mutates u CodeUnit)
 	u.asm.leaSymbol(rbx, symbol: ir.rtSymbol(ir.Rt.rtForeignImports))
 	u.asm.bitXor(rdi, src: rdi)
-	for kind in WorkerImport.allCases 'words'
+	for kind in importsBound() 'words'
 		let written = u.asm.newLabel()
 		u.asm.load(rax, base: rbx, disp: foreignImportDisp(kind))
 		u.asm.test(rax, right: rax)
@@ -45,7 +56,7 @@ function importingArm64(mutates u CodeUnit)
 	let unwritten = arm64StubArg(0)
 	u.asm.arm64Address(stubTemp, symbol: ir.rtSymbol(ir.Rt.rtForeignImports))
 	u.asm.arm64MovImm(unwritten, value: 0)
-	for kind in WorkerImport.allCases 'words'
+	for kind in importsBound() 'words'
 		let written = u.asm.newLabel()
 		u.asm.arm64Load(stubSecond, base: stubTemp, disp: foreignImportDisp(kind) as FullRangeInt)
 		u.asm.arm64BranchIfNotZero(stubSecond, label: written)
@@ -326,7 +337,7 @@ function expectBoundImage(platform ast.Target)
 	if needed.joined(separator: " ") != "libc.so.6 libdl.so.2 libpthread.so.0" then panic("the image needs {needed.joined(separator: " ")}")
 	let runPath = textAt(file, at: target.sum(strings, b: onlyValue(entries, tag: target.elfDynamicRunPath)))
 	if runPath != "$ORIGIN" then panic("the run path is {runPath}")
-	let words = WorkerImport.allCases.count()
+	let words = importsBound().count()
 	if onlyValue(entries, tag: target.elfDynamicSymbolBytes) != target.elfSymbolBytes then panic("DT_SYMENT is wrong")
 	if onlyValue(entries, tag: target.elfDynamicRelaEntryBytes) != target.elfRelocationBytes then panic("DT_RELAENT is wrong")
 	let relocationBytes = onlyValue(entries, tag: target.elfDynamicRelaBytes)
@@ -341,10 +352,16 @@ function expectBoundImage(platform ast.Target)
 	let tableBytes = target.product(target.sum(2, b: target.sum(buckets, b: symbolCount)), b: halfWordBytes)
 	let table32 = fileOffsetOf(headers, address: hashAddress, bytes: tableBytes, flags: readOnly)
 	let importWords = addressNamed(linked, u: importingUnit(platform.arch), symbol: ir.rtSymbol(ir.Rt.rtForeignImports))
-	let importAt = fileOffsetOf(headers, address: importWords, bytes: target.product(words, b: wordBytes), flags: readWrite)
+	let importAt = fileOffsetOf(headers, address: importWords, bytes: target.product(WorkerImport.allCases.count(), b: wordBytes), flags: readWrite)
+	let named = String.from((try file.slice(strings, endIndex: target.sum(strings, b: stringBytes)) otherwise panic("the strings run past the file")).toArray())
 	for kind in WorkerImport.allCases 'imports'
 		let index = kind.ordinal as Count
 		let name = workerImportName(kind)
+		if fileWord64(file, at: target.sum(importAt, b: target.product(index, b: wordBytes))) != 0 then panic("the word of {name} is not zero in the file")
+		if calledForCallbacksAlone(kind) 'unbound'
+			if named.contains(name) then panic("the image of a program that gives C no function names {name}")
+			continue 'imports'
+		end 'unbound'
 		// A loader's lookup: the chain of the name's bucket.
 		var symbol = fileWord32(file, at: target.sum(table32, b: target.product(target.sum(2, b: try elfSymbolHash(name) mod buckets otherwise panic("the hash table has no bucket")), b: halfWordBytes)))
 		var steps = 0 as Count
@@ -365,7 +382,6 @@ function expectBoundImage(platform ast.Target)
 		let info = fileWord64(file, at: target.sum(relocation, b: 8))
 		if info shr target.elfRelocationSymbolShift != symbol or (info and 0xFFFFFFFF) != globalDataRelocation(platform.arch) then panic("the relocation of {name} has info {info}")
 		if fileWord64(file, at: target.sum(relocation, b: 16)) != 0 then panic("the relocation of {name} has an addend")
-		if fileWord64(file, at: target.sum(importAt, b: target.product(index, b: wordBytes))) != 0 then panic("the word of {name} is not zero in the file")
 	end 'imports'
 end 'expectBoundImage'
 
@@ -391,7 +407,7 @@ test 'the system loader writes every word of the imports of such an image, which
 	if target.shellExitCodeOf(loaded.status) != boundExitCode then panic("under the loader the image {target.endWords(loaded.status)}: {loaded.stderr}")
 	var forKernel = linkedAlone(importingUnit(host.arch), platform: host)
 	let direct = runImageCollected(exchange(forKernel.image, value: Image.none(ast.ImageFormat.elf)), name: "maxon_elf_imports")
-	let unwritten = try WorkerImport.allCases.count() as ExitCode otherwise panic("more imports than an exit code holds")
+	let unwritten = try importsBound().count() as ExitCode otherwise panic("more imports than an exit code holds")
 	if target.shellExitCodeOf(direct.status) != unwritten then panic("started by the kernel the image {target.endWords(direct.status)}")
 end 'the system loader writes every word of the imports of such an image, which the kernel leaves zero'
 

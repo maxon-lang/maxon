@@ -191,7 +191,7 @@ let moveStacksRoomBytes = 32 as Count
 		end 'own'
 		if context != 0 and record == greenArea(__Raw.loadWord(context, offset: contextGreenOffset)) then return false
 		#if os(Windows) or os(macOS)
-			// The block of an entry from C on a thread that C made has no reserve, and the code there needs none (foreignEntered ends the worker).
+			// The block of an entry from C on a thread that C made has no reserve: what a callback runs there is made to fit it.
 			if past == __Raw.wrappingAdd(record, right: stackRecordBytes + entryAreaBytes) then systemExit(fatalExitCode)
 		#endif
 		__Raw.storeWord(record, offset: stackRecordAreaEndOffset, value: __Raw.wrappingAdd(past, right: areaReserveBytes))
@@ -263,10 +263,10 @@ let moveStacksRoomBytes = 32 as Count
 	end 'endOwnArea'
 
 	#if os(Windows) or os(macOS)
-		// endEntryArea is endOwnArea of the stack record in use, that of an entry from C in a worker whose thread has a context. The last of the entry's
-		// calls does it, foreignErrorsPutBack.
+		// endEntryArea is endOwnArea of the stack record in use, that of an entry from C in a foreign library's worker, on whichever thread C calls. The
+		// last of the entry's calls does it, foreignErrorsPutBack.
 		function endEntryArea()
-			endKeptBlock(__Raw.runningStackRecord())
+			if not keptBlockFreed(__Raw.runningStackRecord()) then servedRefused(foreignEndingSystemRefused)
 		end 'endEntryArea'
 	#endif
 
@@ -397,4 +397,16 @@ let moveStacksRoomBytes = 32 as Count
 		moveArea(threadSwitch(__Raw.threadContext()))
 		return count
 	end 'moveStacksAtStart'
+#endif
+
+#if os(Windows) or os(macOS)
+	// keptBlockFreed is endKeptBlock for the code under a callback, which reads no context (backend, requireCallbackReach) as a panic does: it says
+	// whether the system took the block, where Go's sysFreeOS throws (mem_windows.go).
+	function keptBlockFreed(record Count) returns bool
+		let kept = __Raw.loadWord(record, offset: stackRecordAreaSpareOffset)
+		__Raw.storeWord(record, offset: stackRecordAreaSpareOffset, value: noAreaBlock)
+		if kept == noAreaBlock then return true
+		let header = areaHeader(kept)
+		return servedPagesFreed(header, bytes: __Raw.loadWord(header, offset: areaBytesOffset))
+	end 'keptBlockFreed'
 #endif

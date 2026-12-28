@@ -1,6 +1,6 @@
 // A call of C ends before a function of the program that was called later, whichever fiber each runs on, or its worker ends: C goes back while the
 // function waits on another fiber, on a fiber that is gone, or on a thread that is not that of the call, or jumps over it and calls deeper. Each says
-// protocolBroken. A fiber that comes to its end ends its thread, and the call with it, whatever other threads the library has.
+// protocolBroken. The other thread may call the program before it goes back, as any thread of C's may. A fiber that comes to its end ends its thread, and the call with it, whatever other threads the library has.
 // with: foreigners
 // with: core_limit
 // with: dlls
@@ -21,6 +21,7 @@
 //> the first fiber, on which the function waits, is deleted: 1( 2: ended, inside exited(0)
 //> a call ends before the function that was called within it: 1( 2(: ended, inside protocolBroken
 //> another thread goes on with the fiber: 1(: ended, inside protocolBroken
+//> another thread goes on with the fiber and calls: 1( 5: ended, inside protocolBroken
 //> a jump over the function and a deeper call: 1( 3: ended, inside protocolBroken
 //> a fiber comes to its end: 1: exited(0), inside nothing
 //> left behind: 0
@@ -59,9 +60,12 @@ type Played
 	end 'ends'
 end 'Played'
 
-// waits has a function of the program wait on the other fiber for a call that has gone to the first, and gives the step that goes there.
-function waits(mutates it Played) returns Step
-	let toMain = it.does([it.parts.to(it.parts.main)])
+// waits has a function of the program wait on the other fiber for a call that has gone to the first, and does more once the fiber is gone back to.
+// It gives the step that goes there.
+function waits(mutates it Played, consumes more Steps = Steps.create(0)) returns Step
+	var going = [it.parts.to(it.parts.main)] as Steps
+	going.append(more)
+	let toMain = it.does(going)
 	it.c.lists(it.ofOther, steps: [it.parts.stays(1, does: toMain), it.parts.says(9), it.parts.to(it.parts.main)])
 	return it.parts.to(it.other)
 end 'waits'
@@ -98,14 +102,15 @@ function crossed()
 end 'crossed'
 
 // otherThread has a thread of C's take over the fiber on which the function waits, while the thread of the call waits for good.
-function otherThread()
+function otherThread(what String, calls bool)
 	var it = Played.made()
-	let toOther = waits(it)
+	let more = [it.parts.says(5)] as Steps if calls else Steps.create(0)
+	let toOther = waits(it, more: more)
 	let become = it.c.code(fiberLibrary, name: "ConvertThreadToFiber")
 	let ofThread = it.does([Step.of(become), it.parts.to(it.other)])
 	let started = it.c.started(ofThread)
 	let steps = [toOther, started, it.c.waitsForGood()] as Steps
-	it.ends("another thread goes on with the fiber", steps: steps)
+	it.ends(what, steps: steps)
 end 'otherThread'
 
 function jumped()
@@ -140,7 +145,8 @@ function main() returns ExitCode
 	deleted()
 	firstDeleted()
 	crossed()
-	otherThread()
+	otherThread("another thread goes on with the fiber", calls: false)
+	otherThread("another thread goes on with the fiber and calls", calls: true)
 	jumped()
 	threadEnds()
 	print("left behind: {Directory.removeTree(top).count()}\n")

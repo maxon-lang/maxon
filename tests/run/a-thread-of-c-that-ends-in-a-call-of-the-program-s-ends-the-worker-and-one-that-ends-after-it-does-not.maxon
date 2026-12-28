@@ -1,0 +1,140 @@
+// A thread that C started ends inside a call that a function of the program's makes on it: the call can never come back, so the worker ends and the
+// call says protocolBroken, and the one around it that the worker has ended. C's exit there ends the worker as from any call, with its own code. A
+// thread whose function has returned, and whose calls all came back, ends in peace, and the worker goes on with the next.
+// with: foreigners
+// with: threads_library
+// with: recorded_dll
+// with: dlls
+// with: sharedobjects
+// with: dylibs
+// with: arm64_callees
+// with: library_code
+// with: recorded_c
+// with: recorded_library
+// with: library_search
+// unsupported-targets: wasm32-wasi
+// native-only: foreignLibrary
+// deadline-ms: 90000
+//> its end in the call: inside protocolBroken, around it ended, then ended
+//> C's exit in the call: inside exited(3), around it ended, then ended
+//> its end after the calls: a result, 40 calls came back from 20 threads, then a result
+//> left behind: 0
+
+typealias Counted = int(0 to 1000)
+
+typealias OfTwo = function(mutates Threads, CInt, CInt) returns CInt
+
+// A time that no call here takes, so that one that never comes back fails and does not hang.
+let ample = 30000 as WaitDeadlineMs
+
+let exitCode = 3 as CInt
+
+let peaceful = 20 as Counted
+
+// Way is what the function of the program does on the thread that called it.
+enum Way
+	ends
+	exits
+	asks
+end 'Way'
+
+foreign type Threads has library threadsLibraries
+	export let way as Way
+	export var inside as String
+	export var back as Counted
+	foreign function mx_starts_thread(f ForeignPointer, milliseconds CInt, held CInt, error CInt) returns ForeignPointer
+	foreign function mx_joins(thread ForeignPointer) returns CInt
+	foreign function mx_thread_number() returns CInt64
+	foreign function mx_ends_thread()
+	foreign function exit(code CInt)
+end 'Threads'
+
+// joined has a thread of C's call a function, and gives how the call ended that the function ran in: the thread may call before the call that
+// started it has returned.
+function joined(mutates c Threads, f ForeignPointer) returns String
+	let thread = try c.mx_starts_thread(f, milliseconds: 0, held: threadFree, error: 0) otherwise (e) 'unstarted'
+		return callText(e)
+	end 'unstarted'
+	_ = try c.mx_joins(nonNull(thread, reason: "C started no thread")) otherwise (e) 'failed'
+		return callText(e)
+	end 'failed'
+	return "a result"
+end 'joined'
+
+function plays(mutates c Threads, _ CInt, _ CInt) returns CInt
+	try played(c) otherwise (e) 'failed'
+		c.inside = callText(e)
+	end 'failed'
+	return 0
+end 'plays'
+
+function played(mutates c Threads) throws ForeignError
+	match c.way 'way'
+		ends then try c.mx_ends_thread()
+		exits then try c.exit(exitCode)
+		asks then try askedTwice(c)
+	end 'way'
+end 'played'
+
+function askedTwice(mutates c Threads) throws ForeignError
+	for _ in 0 upto 2 'calls'
+		_ = try c.mx_thread_number()
+		c.back = try c.back + 1 otherwise panic("more calls than the test makes")
+	end 'calls'
+end 'askedTwice'
+
+function opened(way Way) returns Threads
+	var c = try Threads.open(way, inside: "nothing", back: 0) otherwise (e) 'failed'
+		panic("a worker did not start: {openText(e)}")
+	end 'failed'
+	c.setDeadline(WaitDeadline.within(ample))
+	return c
+end 'opened'
+
+function then(mutates c Threads) returns String
+	_ = try c.mx_thread_number() otherwise (e) 'failed'
+		return callText(e)
+	end 'failed'
+	return "a result"
+end 'then'
+
+function ending(what String, way Way)
+	var c = opened(way)
+	let kept = try c.keep(plays as OfTwo) otherwise (e) 'refused'
+		panic("keep: {callText(e)}")
+	end 'refused'
+	let around = joined(c, f: kept.pointer())
+	let next = then(c)
+	print("{what}: inside {c.inside}, around it {around}, then {next}\n")
+	try c.release(kept) otherwise (e) 'refused'
+		panic("release: {callText(e)}")
+	end 'refused'
+	c.close()
+end 'ending'
+
+function inPeace()
+	var c = opened(Way.asks)
+	let kept = try c.keep(plays as OfTwo) otherwise (e) 'refused'
+		panic("keep: {callText(e)}")
+	end 'refused'
+	var how = ""
+	for _ in 0 upto peaceful 'threads'
+		how = joined(c, f: kept.pointer())
+		if how != "a result" then break 'threads'
+	end 'threads'
+	let next = then(c)
+	print("its end after the calls: {how}, {c.back} calls came back from {peaceful} threads, then {next}\n")
+	try c.release(kept) otherwise (e) 'refused'
+		panic("release: {callText(e)}")
+	end 'refused'
+	c.close()
+end 'inPeace'
+
+function main() returns ExitCode
+	let top = threadsLibraryPlaced()
+	ending("its end in the call", way: Way.ends)
+	ending("C's exit in the call", way: Way.exits)
+	inPeace()
+	print("left behind: {Directory.removeTree(top).count()}\n")
+	return 0
+end 'main'

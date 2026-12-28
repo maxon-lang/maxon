@@ -134,6 +134,7 @@ type TakenShape
 			readBlock gives Self.make([TakenType.count, TakenType.word, TakenType.count, TakenType.count, TakenType.count, TakenType.text], ret: TakenType.bytes, err: TakenType.callFailure)
 			readMemory gives Self.make([TakenType.count, TakenType.word, TakenType.count, TakenType.text], ret: TakenType.bytes, err: TakenType.callFailure)
 			deadlineSet gives Self.make([TakenType.count, TakenType.deadline], ret: TakenType.nothing, err: TakenType.nothing)
+			served gives Self.make([TakenType.count, TakenType.deadline, TakenType.text], ret: TakenType.nothing, err: TakenType.callFailure)
 			ender gives Self.make([TakenType.count], ret: TakenType.ender, err: TakenType.nothing)
 		end 'member'
 	end 'of'
@@ -314,8 +315,8 @@ function libraryFileStart(c Checker, p ast.Project, file String) returns diag.U3
 end 'libraryFileStart'
 
 // supplyForeignEnd gives the foreign type tid its `close`, which ends its worker and is its destructor, its `lastError`, its
-// `keep` and `release`, its `missingFunctions`, its `setDeadline`, its `ender`, and its members about memory that C may keep. They stand before
-// the other types' declarations ask what a value of it lacks.
+// `keep` and `release`, its `missingFunctions`, its `setDeadline`, its `ender`, its `serve` and its members about memory that C may
+// keep. They stand before the other types' declarations ask what a value of it lacks.
 function supplyForeignEnd(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, td ast.TypeDecl, tid ast.TypeID, mutates declared ast.FuncIDList)
 	supplyForeignDestructor(c, p: p, ms: ms, td: td, tid: tid, member: ast.ForeignMember.close, waits: true, declared: declared)
 	supplyForeignReader(c, p: p, ms: ms, td: td, tid: tid, member: ast.ForeignMember.lastError, gives: ast.foreignLastErrorName, declared: declared)
@@ -323,7 +324,7 @@ function supplyForeignEnd(mutates c Checker, p ast.Project, mutates ms ast.Modul
 	supplyForeignKeeper(c, p: p, ms: ms, td: td, tid: tid, keeps: false, declared: declared)
 	supplyForeignMissing(c, p: p, ms: ms, td: td, tid: tid, declared: declared)
 	supplyForeignDeadline(c, p: p, ms: ms, td: td, tid: tid, declared: declared)
-	supplyForeignMemory(c, p: p, ms: ms, td: td, tid: tid, declared: declared)
+	supplyForeignRequests(c, p: p, ms: ms, td: td, tid: tid, declared: declared)
 	supplyForeignReader(c, p: p, ms: ms, td: td, tid: tid, member: ast.ForeignMember.ender, gives: ast.foreignEnderName, declared: declared)
 end 'supplyForeignEnd'
 
@@ -361,22 +362,23 @@ end 'SuppliedParam'
 
 typealias SuppliedParams = Array with SuppliedParam
 
-// supplyForeignMemory gives the foreign type tid the members that have its worker allocate, free, write and read memory that C
-// may keep: `allocate(bytes)`, `freeBlock(block)`, `writeBlock(block, at, bytes)`, `readBlock(block, at, count)` and
-// `readMemory(pointer, count)`, each `mutates self` and `throws ForeignError`.
-function supplyForeignMemory(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, td ast.TypeDecl, tid ast.TypeID, mutates declared ast.FuncIDList)
+// supplyForeignRequests gives the foreign type tid the members that ask its worker for something with what they are given, each
+// `mutates self` and `throws ForeignError`: `serve(deadline)`, and those about memory that C may keep, `allocate(bytes)`,
+// `freeBlock(block)`, `writeBlock(block, at, bytes)`, `readBlock(block, at, count)` and `readMemory(pointer, count)`.
+function supplyForeignRequests(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, td ast.TypeDecl, tid ast.TypeID, mutates declared ast.FuncIDList)
 	let block = ast.libraryTypeNamed(p, ms: ms, module: ast.libraryForeignModule, name: ast.foreignBlockName)
 	let pointer = ast.libraryTypeNamed(p, ms: ms, module: ast.libraryForeignModule, name: ast.foreignPointerName)
 	let bytes = TakenType.bytes.declared(p, ms: ms)
 	let brand = p.builtins.byteArrayBrand
 	let count = p.builtins.countTy
 	let nothing = p.builtins.voidTy
+	supplyForeignRequest(c, p: p, ms: ms, td: td, tid: tid, member: ast.ForeignMember.serve, params: [SuppliedParam.lent(deadlineParam, ty: p.builtins.waitDeadlineTy)], ret: nothing, declared: declared)
 	supplyForeignRequest(c, p: p, ms: ms, td: td, tid: tid, member: ast.ForeignMember.allocate, params: [SuppliedParam.lent("bytes", ty: count)], ret: block, declared: declared)
 	supplyForeignRequest(c, p: p, ms: ms, td: td, tid: tid, member: ast.ForeignMember.freeBlock, params: [SuppliedParam.consumed("block", ty: block)], ret: nothing, declared: declared)
 	supplyForeignRequest(c, p: p, ms: ms, td: td, tid: tid, member: ast.ForeignMember.writeBlock, params: [SuppliedParam.lent("block", ty: block), SuppliedParam.lent("at", ty: count), SuppliedParam.lent("bytes", ty: bytes, brand: brand)], ret: nothing, declared: declared)
 	supplyForeignRequest(c, p: p, ms: ms, td: td, tid: tid, member: ast.ForeignMember.readBlock, params: [SuppliedParam.lent("block", ty: block), SuppliedParam.lent("at", ty: count), SuppliedParam.lent("count", ty: count)], ret: bytes, retBrand: brand, declared: declared)
 	supplyForeignRequest(c, p: p, ms: ms, td: td, tid: tid, member: ast.ForeignMember.readMemory, params: [SuppliedParam.lent("pointer", ty: pointer), SuppliedParam.lent("count", ty: count)], ret: bytes, retBrand: brand, declared: declared)
-end 'supplyForeignMemory'
+end 'supplyForeignRequests'
 
 // supplyForeignRequest gives the foreign type tid a member that asks its worker for something and waits for the answer.
 function supplyForeignRequest(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, td ast.TypeDecl, tid ast.TypeID, member ast.ForeignMember, params SuppliedParams, ret ast.TypeID, mutates declared ast.FuncIDList, retBrand ast.Brand = ast.noBrand)
@@ -422,7 +424,7 @@ let keptValueParam = "kept"
 
 let keeperTypeParamName = "F"
 
-// deadlineParam names what `setDeadline` takes.
+// deadlineParam names what `setDeadline` and `serve` take.
 let deadlineParam = "deadline"
 
 // supplyForeignPointer gives the foreign pointer tid its `abandon`, which is its destructor, its `pointer`, and an `equals`,

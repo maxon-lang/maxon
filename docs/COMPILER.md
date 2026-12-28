@@ -6832,9 +6832,9 @@ use after free.
 ### Foreign types
 
 No source writes the members of a `foreign type`: `lowerForeignMember` (`maxon-bin/ir/foreign.maxon`) makes the code of `open`, of
-`close`, of `lastError`, of `missingFunctions`, of `setDeadline`, of `ender`, of the members about memory that C keeps and of each C function, and dispatches on
+`close`, of `lastError`, of `serve`, of `missingFunctions`, of `setDeadline`, of `ender`, of the members about memory that C keeps and of each C function, and dispatches on
 `ast.ForeignMember`. The value is a record of the type's fields with one word more before them (`foreignWordsOffset`): the worker
-that `rt.foreign.open` gave. A C function names no type parameter, so it, `lastError`, `missingFunctions`, `setDeadline`, `ender` and the members about
+that `rt.foreign.open` gave. A C function names no type parameter, so it, `lastError`, `serve`, `missingFunctions`, `setDeadline`, `ender` and the members about
 memory have none either: the declaring module lowers each once, every instance of a generic foreign type calls that one copy, and
 the link has at most one row for a C function in its table of them. `open` and `close` are lowered at each instance, whose fields
 they store and drop. The box of a `foreign pointer` holds two words and no field: the number of the worker that gave the pointer,
@@ -6974,7 +6974,7 @@ the number and the end of the area of the request that it serves and the record 
 of its own where the call has more arguments than the frame has room for. The areas are a stack: a request that is made while C runs
 in another starts past that one's area, at a multiple of 16, and every offset in an area counts from its own start.
 
-Every request, of a load, a look up, a call, the close or about memory, has a **number** that the program counts up for each worker and never uses
+Every request, of a load, a look up, a call, a serve, the close or about memory, has a **number** that the program counts up for each worker and never uses
 again. The worker keeps it in its own memory before it runs any code of a library, and writes it into the reply last. The program
 accepts a reply with the number that it waits for and no other: a library can signal by itself that the worker has answered while
 its function still runs, and that function's own answer, which then comes during the next call, has the earlier number and ends the
@@ -7013,24 +7013,44 @@ witness puts the plain form in the place of the full one (`foreignCallbackSwaps`
 no function has the code that it would have if there were no callbacks, and a message that asks for one is a malformed reply there. The inliner
 copies none of these functions into a caller (`symbolsFoundByName`).
 
-A call of a C function may have a **deadline**, a time that the worker's record holds for each later call (`rt.foreign.deadlineSet`, 0
-for none). It is the time of one call and of no open, load, look up or close, and it runs while that call waits for the worker and not
-while a function that C called back runs: the full `foreignAsked` keeps what was left of the call around in its frame, so a call made
-during a callback has a whole one, and the full `foreignAwaited` takes each wait from what is left. The clock is that of the runtime's
-other deadlines (`monotonicNanos`). A wait whose time is up takes its sleep back and looks for the message a last time, as Go's
-`notetsleep_internal` does (`lock_sema.go`): a message that is there is taken as one that came in time, with the wake that is owed for
-it. Else the worker is ended by force, as Go's `os/exec` kills the process of a `CommandContext` whose context is done, and the call
+**`serve`** has the program answer what the threads that C made call it by, while no call of C goes on. It is lowered as a member
+about memory is (below), a call of `__ForeignWorker.served` in a record of a request of its own, and the full
+`rt.foreign.serve` makes a request of the kind `foreignKindServe`, whose one argument is the milliseconds of the deadline, the
+largest word for none. It has a level as a call has, so a callback during it is answered on the green thread that waits. It is no
+call of C: its budget is the time that it was given and 5 seconds, in place of the value's deadline (below), its reply takes `foreignOk` alone, and it leaves what the last call left of C's errors. The
+worker does it on the thread that reads the request (`callbacksServed`), which gives the turn up to the threads that wait and
+sleeps: the request is the innermost one (`serveBegun`), so a callback made while it sleeps is one of its level. As the first such
+callback has its answer, its holder puts the sleeping thread at the end of the line, behind all that have arrived (`serveLined`), and
+once the deadline has passed the thread puts itself there (`serveAwaited`), so threads that never cease to call do not hold a serve.
+With the turn again it makes the serve around it the innermost one (`serveEnded`) and replies. The worker ends a serve, and the program's
+budget only one whose worker does not, since it is stopped or a library wrote over the time in the section: a message by which the program
+ended it at its deadline could cross a callback. A serve without a deadline has no budget. The plain form, of a program that
+gives C no function, posts nothing and waits for the end of the worker until the deadline, which it looks at after every wake too,
+since a library may wake it without end, and the worker of such a program refuses the request (`callbacksServedPlain`).
+
+A request may have a **deadline**, a time that the worker's record holds for each later one (`rt.foreign.deadlineSet`, 0 for none): a call
+of a C function, a request about memory (below) and a look up of `missingFunctions` alike. A `serve` has a budget of its own, and the load and the look
+ups of an open come before a program can set one. It is the time of one request and stands still while a function that C called back
+runs: the full `foreignAsked` keeps what was left of the call around in its frame, so a request made during a callback has a whole one. All the
+time counts from a message of the program's, a request or an answer, to the one of the worker's that is read next, however soon that comes:
+the full `foreignPosted` reads the clock before it writes the message, and the full `foreignAwaited` as it takes a callback, whose time it takes
+from what is left. It reads once whether the message is a callback, for the full `foreignCalledBack` too, since a library may change the word between
+two reads. So C that calls back without a pause spends its deadline too, and each callback costs a program that sets one two
+looks at the clock. The clock is that of the runtime's other deadlines (`monotonicNanos`). A wait whose time is up takes its sleep back and
+looks for the message a last time, as Go's `notetsleep_internal` does (`lock_sema.go`): a message that is there is taken as one that came in
+time, with the wake that is owed for it. Where that is a callback, it is answered, and the next look takes a reply alone. Else the worker is
+ended by force, as Go's `os/exec` kills the process of a `CommandContext` whose context is done, and the request
 gives the status `foreignDeadlinePassed`; a worker that has ended by itself meanwhile is told by its own end. All of it is linked only
-where the live code sets a deadline (an option of `ir.linkOptions` whose witness is `rt.foreign.deadlineSet`), so a program that sets
-none runs the instructions that it would run if there were no deadlines. `setDeadline` sets one, by `__ForeignWorker.deadlineSet`,
+where the live code gives a request a time (an option of `ir.linkOptions` whose witness is `rt.foreign.budgetOf`, which `setDeadline` and the full
+form of `serve` reach), so a program that does neither runs the instructions that it would run if there were no deadlines. `setDeadline` sets one, by `__ForeignWorker.deadlineSet`,
 which calls `rt.foreign.deadlineSet` and asks the worker nothing.
 
 The members about **memory that C keeps** (`allocate`, `freeBlock`, `writeBlock`, `readBlock` and `readMemory`) each call the function
-of their name of `__ForeignWorker` with the worker, what the member was given and its name (`lowerForeignMemory`), in a record of a request of their own, so a function that C calls may use them while C runs in the call around
+of their name of `__ForeignWorker` with the worker, what the member was given and its name (`lowerForeignRequest`), in a record of a request of their own, so a function that C calls may use them while C runs in the call around
 it. A `ForeignBlock` is made and read by field place as a `Kept` is: the pointer of its address, with the number of its worker, and its
 length. The compiled code holds that number, and a pointer's, to the value's, as `release` does, and the library holds a place in a
 block to the block's length, before anything is asked. The runtime (`runtime/foreignmemory.maxon`) then makes a request of a kind of its own (`foreignKindAllocate`, `foreignKindFree`,
-`foreignKindWrite`, `foreignKindRead`), none of which has a deadline. The worker takes the memory from C's allocator, `calloc` and `free`
+`foreignKindWrite`, `foreignKindRead`), each with the deadline that is set. The worker takes the memory from C's allocator, `calloc` and `free`
 by the `workerImport` rows on Linux and by the system's imports on macOS, and the process's heap on Windows. It holds each count to the
 section and the source of a write to the request's area, and follows an address where it says, so a wrong one is a fault of its own. Of
 the reply the program reads the status and, of an allocation, the address, which only the worker follows; what a read brings lies where
@@ -7085,7 +7105,8 @@ area of the running request, asks the program, and then serves the program's req
 function may call the library again, as deep as the stacks go. The program runs the callback type's **thunk** on the green thread that waits in
 the call, as Go's `cgocallbackg` does (`cgocall.go` of its runtime). The wait for the message has left the system's call, so the function parks,
 is preempted and grows its stack as any other, and the next wait enters the call again. The end of the request's area is that of the callback's
-while the thunk runs, so what it asks lies past both. The state of the worker is looked at before the answer is written: where a call of the function ended the
+while the thunk runs, so what it asks lies past both. Before the thunk, the program makes the room that the thunk's copy of the area needs: where the
+system has no memory for it, as where the section has none, the callback is refused and the call is `tooLarge`, since the copy cannot fail. The state of the worker is looked at before the answer is written: where a call of the function ended the
 worker, the call around it says `libraryEnded`, whatever the thunk gave. Any status but `foreignOk` of the thunk refuses the callback: the
 worker ends, and the call ends with that status.
 
@@ -7095,21 +7116,41 @@ are words of their own (`foreignCallbackRequestOffset`, `foreignCallbackDepthOff
 another call that runs, or with another count, is `protocolBroken`: C left a call in which others run. Anything else that does not fit, an
 unknown number, a slot that was never taken or an area past its bounds, is a malformed reply.
 
-What the program cannot answer ends the worker at once: `rt.foreign.entered` looks whether the thread is the one that serves the requests,
-whether C runs in a call at all (it does not during a load, a look up and the close, nor while the worker itself works for a callback, which a handler
-of a signal may interrupt), whether C uses the stack of a callback that waits, and whether the slot has routines; `stubCalled` looks, as C comes back, whether the thread is still that one and whether as
-many callbacks are waited for as when it was called. The second look holds the order by itself, whatever stacks the calls lie on: a callback ends by the
-answer to it alone, which comes to the last one, so there is one call at a depth at the most, and a call that ends before a later callback, on another fiber
-or after a jump, finds the wrong count. The look at the stack only sees a jump sooner. What the worker keeps of the calls around a callback lies in pages of
-its own, a **level** for each (`servedLevel`), and never on C's stacks: a jump leaves a frame behind, and a deleted fiber takes its frames with it.
-The record of a waiting callback's entry lies in the entry's frame until its answer, so a new record that lies over one shows that C left that callback
-(`hasLeftCallback`). The addresses are only compared: no system tells the bounds of every stack that C may run on, and nothing is read on one that may be
-gone. A level says what C runs in by the number of the request, which is 0 from the entry of a callback until its result is laid out. `errno` is a fiber's own, so its place is asked for
-wherever C is left or gone back to (`foreignErrnoPlace`). The worker writes the
+The worker has a **table of threads** (`runtime/foreignturn.maxon`), which it makes before it answers the start, and so before a library is loaded
+(`servingBegun`): 1,024 keys and as many rows, of which row 0 is the serving thread's. A thread that enters the worker by a callback takes the first
+free row, by a compare-exchange of its key, and gives it back as its outermost entry ends; a key that was never used ends the search for a thread's
+row. A row holds how many callbacks of its thread wait and a **level** for each and for none (`threadLevel`): the first eight in the row and those
+past them in blocks of the row's own, so no level ever moves. With every row taken, or with no memory for levels, the worker ends and the call is
+`tooLarge`; for a full table the runtime gives the limit as the answer's text, which the library puts after the function's name (`limitedBy`).
+
+One thread at a time has the **turn** to speak with the program (`turnTaken`, `turnLeft`). A callback takes it once its level is laid out and gives it up
+once its result is, a call of the program's gives it up as C is entered, and every message between is of the thread that has it. A callback may have
+the turn as soon as it is free, in the order in which the threads came. A call that C came back from may have it only as the innermost one that runs:
+the program answers the last callback first, whichever thread it came from, so its checks of a message are those of a worker of one thread. What a
+function asks of C runs on the thread whose callback is answered. While a call of the program's runs on a thread that C made, that thread is marked by a
+key of the system's (`threadWatched`: `pthread_setspecific`, on Windows fiber-local storage), whose function is a stub past those of the slots: the thread
+that ends there ends the worker (`threadEnded`), since the call can never come back. The mark is put back as C comes back, so a thread that ends in peace ends alone.
+On macOS the mark stands for the whole of the thread's outermost callback (`entryMayBeCancelled`, of each system's file): the thread waits there by `recvfrom` and
+`pthread_cond_wait`, at which `pthread_cancel` ends it and unwinds no frame. On Linux it waits by system calls of the runtime's, at which no thread is cancelled, and an end at
+another instruction unwinds the entry's frame, whose handler ends the worker. No system tells of a thread that Windows' `TerminateThread` ends.
+
+What the program cannot answer ends the worker at once: `rt.foreign.entered` looks, of a thread that has a row, whether C runs on it at all (it does not
+on the serving one during a load, a look up and the close, nor on any while the worker itself works for a callback, which a handler of a signal may
+interrupt), whether C uses the stack of a callback that waits, and whether the slot has routines; `stubCalled` looks,
+as C comes back, whether the thread is still the row's and whether as many of its callbacks wait as when it was called. The second look holds the
+order by itself, whatever stacks the calls lie on: a callback ends by the answer to it alone, which comes to the last one, so there is one call at a
+depth at the most, and a call that ends before a later callback, on another fiber or after a jump, finds the wrong count. The look at the stack only
+sees a jump sooner. The levels lie in pages of the worker's and never on C's stacks: a jump leaves a frame behind, and a deleted fiber takes its
+frames with it. The record of a waiting callback's entry lies in the entry's frame until its answer, so a new record that lies over one shows that C
+left that callback (`hasLeftCallback`). The addresses are only compared: no system tells the bounds of every stack that C may run on, and nothing is
+read on one that may be gone. A level says whether C runs above it, which it does not from the entry of a callback until its result is laid out;
+the number of the request in which C runs, and where that request's area ends, are the worker's. Every thread, and every fiber of Windows, has an
+`errno` of its own, so its place is asked for by the running thread wherever C is left or gone back to (`foreignErrnoPlace`), on Linux by a call of
+`__errno_location` that leaves C's `errno` alone (`roleImportQuiet`). The worker writes the
 reason into the section and ends with the code 127 (`servedEnded`), and the program believes the reason of that code alone (`foreignDied`): a
 library that ends the worker is reported by its own code. In a process that the library forked, `servedUnlessForked` comes before all of these and
 ends that process, without a word in the section that it shares with the worker. A child of `vfork` has the worker's memory as well, so it may pass
-there, and is told by its process's id where a check fails (`servedEnded`).
+there, and is told by its process's id as it claims a row, or where a check fails (`servedEnded`).
 
 A side that has asked for a callback or answered one looks for the next message for about as long as a wake takes, 20 microseconds, before it sleeps
 (`foreignSpun`), as C often calls again at once. It does not where the program has one processor, on which the other side could not run meanwhile. The wait
@@ -7137,7 +7178,8 @@ its length and its bytes.
 - **The entry**, which every stub goes to, is a callee of its system's convention to C: of Win64, of System V or of AAPCS64. Each processor's is in a file of
   its own (`maxon-bin/backend/foreignslots_x64.maxon` and `foreignslots_arm64.maxon`), and what they do alike in `foreignslots.maxon`. A stub of x64 calls the
   entry, and its return address says which slot it is. One of arm64 puts the slot's number in `x16` and jumps, so `x30` and the stack pointer are as C's call
-  left them. The internal convention keeps `rbx`, `r12` to `r15` and the whole of `xmm6` to `xmm15` as Win64 does, System V asks for no more than `rbx`, `rbp`
+  left them. One stub lies past those of the slots, for the end of a thread: its number is no slot's, and a call of it ends the worker
+  (`threadEnded`). The internal convention keeps `rbx`, `r12` to `r15` and the whole of `xmm6` to `xmm15` as Win64 does, System V asks for no more than `rbx`, `rbp`
   and `r12` to `r15`, and on arm64 it keeps `x19` to `x27` and `d8` to `d15` as AAPCS64 does; the entry of arm64 gives C its `x28` back and never writes `x18`. Besides these the entry
   of Win64 keeps `rsi`, `rdi`, the flags, the two words of float modes and C's `errno` and `GetLastError`, that of System V the words of float modes and
   `errno`, and that of AAPCS64 `FPCR` and `errno`; on x64 each clears the direction flag. It fills the record of the entry on its frame (the `foreignFrame`
@@ -7170,9 +7212,12 @@ its length and its bytes.
   the worker, with a callback too many waited for.
 
 The link keeps the slots where a callback type names them and nowhere else, so an image without one has nothing of this. Where it has them, it also holds
-that their code and the two routines of each type reach no thread context: on Windows and macOS (`RoleReach.ofCallbacks`) as far as the functions with which
-the worker talks to the program or ends, which run with a context of the worker's (`ir.callbackBoundaries`; the link knows them by name, so the inliner copies none of them), and what gives an area another block, a mapping of the system's that takes no lock; and on Linux
-(`RoleReach.ofCallbacksInC`), whose worker has none, with all that they reach, whose areas may take no more together than the entry has (`entryAreaBytes`).
+what the worker runs between C and the runtime, the slots with their entry and the two routines of each type, to code that reaches no thread context. A
+thread that C made has none, so the whole role (`RoleReach.ofCallbacks`) is all that this code reaches, up to what grows a stack or an area, with the areas of
+its longest chain of calls no more together than the entry has (`entryAreaBytes`). On Windows and macOS, whose worker's own thread has a context, that role
+ends at two functions more: the door of the system's calls (`rt.hostCall`), which calls where it stands on a thread without one, and `servedRefusalWritten`,
+which only a worker that has no record yet reaches. The link holds every system to that role. It knows by name the function that calls the routines, the one
+that calls a stub and the one that writes a refusal, so the inliner copies none of them.
 
 The reader of a reply (`foreignReplyRead`) reads each word once and looks for nothing at an offset that the reply gives: the text that
 C returned lies where the area ended, which the program has in its own record of the call, and only its length is the reply's, held to
@@ -7274,7 +7319,8 @@ a `DT_RUNPATH` of `$ORIGIN`, the symbol and string tables, a `DT_HASH`, which mu
 whose words lie in the data segment; a `PT_GNU_STACK` that keeps glibc from making the stacks executable; and on x64 a `PT_TLS` for the
 two words of each thread's running stack ("The record of the running stack"). Where C calls the program, the frames of the code come before the tables,
 under a header of their own, `PT_GNU_EH_FRAME`. The imports are the
-`workerImport` rows of `abi.tsv`. The file stays an `ET_EXEC` with no `PT_INTERP`: the kernel starts it as a static program and reads none
+`workerImport` rows of `abi.tsv`, of which an image without the slots of callbacks neither names nor binds those that the worker calls only where C
+calls the program (`calledForCallbacksAlone`). The file stays an `ET_EXEC` with no `PT_INTERP`: the kernel starts it as a static program and reads none
 of this.
 
 The worker is that file, started again by the system's loader: `<loader> <program> <marker> <section> <socket> <signals>`, with glibc's
@@ -10156,7 +10202,7 @@ are a `Count`:
 | `__Raw.foreignWorkersAddress()` | the address of `g.foreignWorkers`, the word that counts the workers of foreign types that the program has started, each of which has its number from it (see "Foreign types"); a program without a foreign type has no such word |
 | `__Raw.foreignEndersAddress()` | the address of `g.foreignEnders`, the lock and the first entry of the list of the workers that an ender can end (see "Foreign types"); only a program whose live code makes an ender has them |
 | `__Raw.foreignRoleStubsAddress()` | the address of `g.foreignRoleStubs`, the link's table of the stubs that the worker of a foreign library calls C through itself (see "Foreign types"), of a program that serves foreign types |
-| `__Raw.foreignImportsAddress()` | the address of `g.foreignImports`, the words that Linux's loader fills in with the addresses of the C functions of the `workerImport` rows of `abi.tsv`, one for each in their order; 0 in a process that no loader started |
+| `__Raw.foreignImportsAddress()` | the address of `g.foreignImports`, the words that Linux's loader fills in with the addresses of the C functions of the `workerImport` rows of `abi.tsv`, one for each in their order; 0 for one that the image does not bind, and in a process that no loader started |
 | `__Raw.foreignSlotsAddress()` | the address of `rt.foreign.slots`, the stubs that C calls the functions of the program by (see "Foreign types"), on x64-windows, x64-linux, arm64-linux and arm64-macos |
 | `__Raw.foreignCallbackType(function, record: address)` | writes the record of the type of a function value that C could call at an address (see "Foreign types"), and gives the word of the value; on x64-windows, x64-linux, arm64-linux and arm64-macos |
 | `__Raw.moveStack(code, arg1)` | `rt.moveStack`: runs a function of the runtime on the worker's stack that may have the running green thread's stack go over to another; it is given the word and the lowest address of that stack that holds anything, and gives how far the stack has moved |
@@ -11088,8 +11134,8 @@ is not given one. The let-go of what a sampler's or a debugger's held table hold
 live code reaches `rt.profile.heldAdd`, which alone fills a table: on Linux it may leave a process to the event queue, which only
 the scheduler has. The write of the process's hash state before `main` (`rt.hashAtStart`) does nothing until live code reads the
 state (`g.hashState`, the witness that is data), so a program that never hashes draws no entropy and reads neither hash
-variable. The time that a call of a C function may take is linked only where live code sets one (`rt.foreign.deadlineSet`): until then
-the plain forms of the request to a foreign library's worker and of the wait for its reply stand in place of the full ones. The end of such a
+variable. The time that a request to a foreign library's worker may take is linked only where live code gives one a time (`rt.foreign.budgetOf`): until then
+the plain forms of the request, of each message of the program's and of the wait for the worker's stand in place of the full ones. The end of such a
 worker by its number is linked only where live code makes an ender (`rt.foreign.enderOf`): until then the close takes the worker off no list, and
 a call that the worker ended in does not ask who ended it. What a Linux run's reaper does more for a foreign library's worker (`rt.foreign.serverWatched`, `rt.foreign.serverLooked`) does nothing
 until live code opens a library (`rt.foreign.open`).

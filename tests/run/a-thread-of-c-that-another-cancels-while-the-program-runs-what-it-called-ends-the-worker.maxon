@@ -1,0 +1,96 @@
+// A thread that C started calls a function of the program's, and another thread of C's cancels it while that function runs: the thread waits for
+// its answer then, and nobody is left to give it to. The worker ends, so the next call that the function makes says protocolBroken, and the call
+// around it that the worker has ended. A worker that went on would leave both waiting for good.
+// with: foreigners
+// with: threads_library
+// with: dlls
+// with: sharedobjects
+// with: dylibs
+// with: arm64_callees
+// with: library_code
+// with: recorded_c
+// with: recorded_library
+// with: recorded_dll
+// with: library_search
+// unsupported-targets: x64-windows, wasm32-wasi
+// native-only: foreignLibrary
+// deadline-ms: 90000
+//> cancelled while its function runs: inside protocolBroken, around it ended, then ended
+//> left behind: 0
+
+typealias OfTwo = function(mutates Threads, CInt, CInt) returns CInt
+
+// A time that no call here takes, so that one that never comes back fails and does not hang.
+let ample = 30000 as WaitDeadlineMs
+
+let cancelledAfterMs = 50 as CInt
+
+// Between two calls the function leaves its thread to wait for its answer, for nearly all of the time.
+let restMs = 10 as Milliseconds
+
+let looks = 2000
+
+foreign type Threads has library threadsLibraries
+	export var inside as String
+	foreign function mx_starts_thread(f ForeignPointer, milliseconds CInt, held CInt, error CInt) returns ForeignPointer
+	foreign function mx_joins(thread ForeignPointer) returns CInt
+	foreign function mx_thread_number() returns CInt64
+	foreign function mx_cancelled_by_a_thread(milliseconds CInt) returns CInt
+end 'Threads'
+
+function plays(mutates c Threads, _ CInt, _ CInt) returns CInt
+	try goesOn(c) otherwise (e) 'failed'
+		c.inside = callText(e)
+		return 0
+	end 'failed'
+	c.inside = "its calls went on"
+	return 0
+end 'plays'
+
+function goesOn(mutates c Threads) throws ForeignError
+	let refused = try c.mx_cancelled_by_a_thread(cancelledAfterMs)
+	if refused != 0 then panic("no thread")
+	for _ in 0 upto looks 'looks'
+		sleep(restMs)
+		_ = try c.mx_thread_number()
+	end 'looks'
+end 'goesOn'
+
+// joined has a thread of C's call a function, and gives how the call ended that the function ran in: the thread may call before the call that
+// started it has returned.
+function joined(mutates c Threads, f ForeignPointer) returns String
+	let thread = try c.mx_starts_thread(f, milliseconds: 0, held: threadFree, error: 0) otherwise (e) 'unstarted'
+		return callText(e)
+	end 'unstarted'
+	_ = try c.mx_joins(nonNull(thread, reason: "C started no thread")) otherwise (e) 'failed'
+		return callText(e)
+	end 'failed'
+	return "a result"
+end 'joined'
+
+function then(mutates c Threads) returns String
+	_ = try c.mx_thread_number() otherwise (e) 'failed'
+		return callText(e)
+	end 'failed'
+	return "a result"
+end 'then'
+
+function main() returns ExitCode
+	let top = threadsLibraryPlaced()
+	var c = try Threads.open("nothing") otherwise (e) 'failed'
+		panic("a worker did not start: {openText(e)}")
+	end 'failed'
+	c.setDeadline(WaitDeadline.within(ample))
+	let kept = try c.keep(plays as OfTwo) otherwise (e) 'refused'
+		panic("keep: {callText(e)}")
+	end 'refused'
+	let around = joined(c, f: kept.pointer())
+	let next = then(c)
+	print("cancelled while its function runs: inside {c.inside}, around it {around}, then {next}\n")
+	try c.release(kept) otherwise (e) 'refused'
+		panic("release: {callText(e)}")
+	end 'refused'
+	c.close()
+	print("left behind: {Directory.removeTree(top).count()}\n")
+	return 0
+end 'main'

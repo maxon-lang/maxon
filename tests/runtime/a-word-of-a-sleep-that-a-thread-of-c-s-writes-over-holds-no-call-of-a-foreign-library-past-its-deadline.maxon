@@ -1,0 +1,210 @@
+// A library writes over the word by which a side of its worker's conversation says that it sleeps, from another thread than the one whose turn it
+// is, while that side sleeps. Over the program's word: a thread of C's, in a call that a function of the program's makes for it, writes it before
+// it comes back. A word that asks for no wake has the program sleep to the call's deadline, where it finds the reply and takes it; any other has
+// it woken. Over the worker's word: the serving thread writes it while a thread of C's waits for the answer of a callback. A word that asks for no
+// wake has that thread sleep on, so that the call around it ends at its deadline and its worker with it; any other has it woken. No call waits
+// past its deadline, and no function of the program's runs twice.
+// with: runtime/foreigners
+// with: runtime/handcallbacks
+// with: runtime/members
+// unsupported-targets: wasm32-wasi
+// model-gap: files
+// deadline-ms: 60000
+//> the program's word awake: the call in the callback returned 5, at its deadline; the call around it returned 7
+//> the program's word asleep for another message: the call in the callback returned 5, at its deadline; the call around it returned 7
+//> the program's word woken: the call in the callback returned 5; the call around it returned 7
+//> the program's word any other: the call in the callback returned 5; the call around it returned 7
+//> the worker's word awake: the function ran 1 time, then deadline passed; the worker has ended: true
+//> the worker's word asleep for another message: the function ran 1 time, then deadline passed; the worker has ended: true
+//> the worker's word woken: the function ran 1 time, then returned 7; the worker has ended: false
+//> the worker's word any other: the function ran 1 time, then returned 7; the worker has ended: false
+
+#if os(Windows) or os(Linux) or os(macOS)
+	let callsIndex = 0 as Count
+
+	let overwritesIndex = 1 as Count
+
+	// The argument words of the C functions.
+	let addressArgument = 0 as Count
+
+	let wordArgument = 1 as Count
+
+	let argumentCount = 2 as Count
+
+	// What is written over a word.
+	enum Written
+		awake
+		another
+		woken
+		other
+	end 'Written'
+
+	let someWord = 0xDEADBEEF as Count
+
+	// The result word of the section, by which the serving thread says that it has written over the worker's word.
+	let writtenMark = 0x5A5A as Count
+
+	// A deadline that a call runs to, and one that no call here waits out.
+	let shortMs = 300 as Count
+
+	let ampleMs = 20000 as Count
+
+	let benchWorker = 0 as Count
+
+	let benchWritten = 8 as Count
+
+	let benchRuns = 16 as Count
+
+	let benchCallbackType = 24 as Count
+
+	let benchBytes = 32 as Count
+
+	// wordFor is what is written over the word of a side that sleeps until the message of a number.
+	function wordFor(written Count, number Count) returns Count
+		let which = try Written.fromRawValue(written) otherwise panic("a word of no kind")
+		return match which 'written'
+			awake gives foreignSideAwake
+			another gives foreignAsleepFor(__Raw.wrappingAdd(number, right: 1))
+			woken gives foreignSideWoken
+			other gives someWord
+		end 'written'
+	end 'wordFor'
+
+	// writtenOver writes over the word of a side once it says that the side sleeps until the message of a number.
+	function writtenOver(view Count, sleeper Count, number Count, written Count)
+		while __Raw.loadAcquire(view, offset: sleeper) != foreignAsleepFor(number) 'awake'
+			__Raw.spinPause()
+		end 'awake'
+		__Raw.storeRelease(view, offset: sleeper, value: wordFor(written, number: number))
+	end 'writtenOver'
+
+	// overwritesTheProgramsWord is the C function that the function of the program calls on a thread of C's.
+	function overwritesTheProgramsWord(call Count) returns Count
+		let served = wordAt(__Raw.foreignWorkersAddress(), offset: 0)
+		writtenOver(wordAt(served, offset: servedView), sleeper: foreignProgramSleepOffset, number: wordAt(served, offset: servedRunning), written: handArgument(call, index: wordArgument))
+		return 5
+	end 'overwritesTheProgramsWord'
+
+	// callsOnAThread is the C function of the serving thread around it.
+	function callsOnAThread(call Count) returns Count
+		return handCalledOnThread(handArgument(call, index: addressArgument))
+	end 'callsOnAThread'
+
+	// overwritesTheWorkersWord is the C function of the serving thread that writes over the word by which the thread of C's sleeps for the answer
+	// of its callback.
+	function overwritesTheWorkersWord(call Count) returns Count
+		let served = wordAt(__Raw.foreignWorkersAddress(), offset: 0)
+		let view = wordAt(served, offset: servedView)
+		let answer = __Raw.wrappingAdd(wordAt(served, offset: servedLastNumber), right: 1)
+		let thread = handThreadAt(handStub(handSlot(handArgument(call, index: addressArgument))))
+		writtenOver(view, sleeper: foreignWorkerSleepOffset, number: answer, written: handArgument(call, index: wordArgument))
+		__Raw.storeRelease(view, offset: foreignResultOffset, value: writtenMark)
+		return handThreadJoined(thread)
+	end 'overwritesTheWorkersWord'
+
+	// callsIn makes the call of the C function that writes over the program's word, which the function of the program makes for a thread of C's.
+	function callsIn(bench Count)
+		let worker = wordAt(bench, offset: benchWorker)
+		let written = wordAt(bench, offset: benchWritten)
+		let toItsDeadline = written == Written.awake.rawValue as Count or written == Written.another.rawValue as Count
+		foreignDeadlineSet(worker, millis: shortMs if toItsDeadline else ampleMs)
+		foreignEnter(worker, request: __Raw.frameBuffer(foreignRequestBytes))
+		done(worker, status: foreignBegin(worker, arguments: argumentCount, places: 0), step: "the begin of a call in a callback")
+		foreignWord(worker, at: foreignArgumentOffset(wordArgument), value: written)
+		let began = monotonicNanos()
+		let outcome = outcomeName(worker, status: foreignCall(worker, index: overwritesIndex, givesText: 0))
+		let waited = __Raw.wrappingSub(monotonicNanos(), right: began) / nanosPerMilli
+		foreignLeave(worker)
+		var when = ""
+		if toItsDeadline then when = ", at its deadline" if waited >= shortMs else ", before its deadline"
+		print("the call in the callback {outcome}{when}; ")
+	end 'callsIn'
+
+	function calledThunk(_ Count, library Count, area Count) returns Count
+		callsIn(wordAt(library, offset: 0))
+		gives(area, result: 7)
+		return foreignOk
+	end 'calledThunk'
+
+	function waitsForTheWordThunk(_ Count, library Count, area Count) returns Count
+		let bench = wordAt(library, offset: 0)
+		let view = wordAt(wordAt(bench, offset: benchWorker), offset: foreignView)
+		while __Raw.loadAcquire(view, offset: foreignResultOffset) != writtenMark 'unwritten'
+			__Raw.spinPause()
+		end 'unwritten'
+		__Raw.storeWord(bench, offset: benchRuns, value: __Raw.wrappingAdd(wordAt(bench, offset: benchRuns), right: 1))
+		gives(area, result: 7)
+		return foreignOk
+	end 'waitsForTheWordThunk'
+
+	// calledWith makes the call that C calls back in, of the C function at an index, and says how it ended.
+	function calledWith(bench Count, index Count) returns String
+		let worker = wordAt(bench, offset: benchWorker)
+		let box = boxOf(0, captured: 0)
+		foreignEnter(worker, request: __Raw.frameBuffer(foreignRequestBytes))
+		done(worker, status: foreignBegin(worker, arguments: argumentCount, places: 0), step: "the begin of a call")
+		done(worker, status: foreignCallbackLent(worker, at: foreignArgumentOffset(addressArgument), box: box, library: bench, callbackType: wordAt(bench, offset: benchCallbackType)), step: "the binding of a callback")
+		foreignWord(worker, at: foreignArgumentOffset(wordArgument), value: wordAt(bench, offset: benchWritten))
+		let outcome = outcomeName(worker, status: foreignCall(worker, index: index, givesText: 0))
+		foreignLeave(worker)
+		freeUncounted(box)
+		return outcome
+	end 'calledWith'
+
+	function benchMade(written Written, thunk Count) returns Count
+		let bench = allocUncounted(benchBytes)
+		let worker = handWorker()
+		handKnown(worker, index: callsIndex, code: __Raw.codeAddress("callsOnAThread"))
+		handKnown(worker, index: overwritesIndex, code: __Raw.codeAddress("overwritesTheProgramsWord"))
+		handKnown(worker, index: overwritesIndex + 1, code: __Raw.codeAddress("overwritesTheWorkersWord"))
+		__Raw.storeWord(bench, offset: benchWorker, value: worker)
+		__Raw.storeWord(bench, offset: benchWritten, value: written.rawValue as Count)
+		__Raw.storeWord(bench, offset: benchRuns, value: 0)
+		__Raw.storeWord(bench, offset: benchCallbackType, value: threadCallbackTypeOf(thunk, name: "Called"))
+		return bench
+	end 'benchMade'
+
+	function benchEnded(bench Count)
+		foreignClose(wordAt(bench, offset: benchWorker))
+		callbackTypeDropped(wordAt(bench, offset: benchCallbackType))
+		freeUncounted(bench)
+	end 'benchEnded'
+
+	function nameOf(written Written) returns String
+		return match written 'written'
+			awake gives "awake"
+			another gives "asleep for another message"
+			woken gives "woken"
+			other gives "any other"
+		end 'written'
+	end 'nameOf'
+
+	function harness() returns ExitCode
+		for written in Written.allCases 'programs'
+			let bench = benchMade(written, thunk: __Raw.codeAddress("calledThunk"))
+			print("the program's word {nameOf(written)}: ")
+			let around = calledWith(bench, index: callsIndex)
+			print("the call around it {around}\n")
+			benchEnded(bench)
+		end 'programs'
+		for written in Written.allCases 'workers'
+			let bench = benchMade(written, thunk: __Raw.codeAddress("waitsForTheWordThunk"))
+			let worker = wordAt(bench, offset: benchWorker)
+			let wakes = written == Written.woken or written == Written.other
+			foreignDeadlineSet(worker, millis: ampleMs if wakes else shortMs)
+			let outcome = calledWith(bench, index: overwritesIndex + 1)
+			let ended = wordAt(worker, offset: foreignState) != foreignOk
+			print("the worker's word {nameOf(written)}: the function ran {wordAt(bench, offset: benchRuns)} time, then {outcome}; the worker has ended: {ended}\n")
+			benchEnded(bench)
+		end 'workers'
+		return 0
+	end 'harness'
+#else
+	function harness() returns ExitCode
+		panic("this target has no worker of a foreign library")
+	end 'harness'
+#endif
+
+function main() returns ExitCode
+	return harness()
+end 'main'

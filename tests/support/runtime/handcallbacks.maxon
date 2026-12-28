@@ -164,6 +164,90 @@
 		return __Raw.wrappingAdd(result, right: result)
 	end 'handResultDoubled'
 
+	// handStub is the stub that the compiler wrote for a slot, which C calls where no code of the test's calls it: a function of the test's has no stack
+	// record of its own there.
+	export function handStub(slot Count) returns Count
+		return fieldAt(__Raw.foreignSlotsAddress(), offset: servedEntries(slot, each: foreignSlotStubBytes))
+	end 'handStub'
+
+	// handThreadAt starts a thread as C does at an address, and handThreadJoined waits for its end and gives the low 32 bits of its result. Both are
+	// for the test's functions in C's place, which have not the turn, so what they call of C they call past stubCalled.
+	#if os(Linux)
+		export function handThreadAt(code Count) returns Count
+			var thread = 0 as Count
+			if quietlyCalled("thrd_create", first: __Raw.addressOf(thread), second: code) != 0 then servedRefusalWritten("the test's thread did not start\n")
+			return thread
+		end 'handThreadAt'
+
+		export function handThreadJoined(thread Count) returns Count
+			var result = 0 as Count
+			if quietlyCalled("thrd_join", first: thread, second: __Raw.addressOf(result)) != 0 then servedRefusalWritten("the test's thread was not joined\n")
+			return result
+		end 'handThreadJoined'
+
+		// The stub of dlsym gives C two words. A third, what the function of a thread gets, is not read.
+		function quietlyCalled(name String, first Count, second Count) returns Count
+			let served = wordAt(__Raw.foreignWorkersAddress(), offset: 0)
+			let address = roleImportQuiet(served, kind: workerImportDlsym, first: 0, second: __Raw.stringBytes(name))
+			var unread = 0 as Count
+			let call = __Raw.frameBuffer(roleCallBytes)
+			roleCallFilled(call, first: first, second: second, errnoPlace: __Raw.addressOf(unread))
+			return stubCalledPlain(served, stub: roleStub(workerImportDlsym), call: call, address: address) and lowHalfMask
+		end 'quietlyCalled'
+	#endif
+
+	#if os(macOS)
+		export function handThreadAt(code Count) returns Count
+			var thread = 0 as Count
+			if intResult(__Raw.callImport4("pthread_create", arg1: __Raw.addressOf(thread), arg2: 0, arg3: code, arg4: 0)) != 0 then servedRefusalWritten("the test's thread did not start\n")
+			return thread
+		end 'handThreadAt'
+
+		export function handThreadJoined(thread Count) returns Count
+			var result = 0 as Count
+			let join = __Raw.callImport2("dlsym", arg1: macosRtldDefault, arg2: __Raw.stringBytes("pthread_join"))
+			if intResult(__Raw.callHost2(join, arg1: thread, arg2: __Raw.addressOf(result))) != 0 then servedRefusalWritten("the test's thread was not joined\n")
+			return result and lowHalfMask
+		end 'handThreadJoined'
+	#endif
+
+	#if os(Windows)
+		export function handThreadAt(code Count) returns Count
+			let thread = __Raw.callImport6("CreateThread", arg1: 0, arg2: 0, arg3: code, arg4: 0, arg5: 0, arg6: 0)
+			if thread == 0 then servedRefusalWritten("the test's thread did not start\n")
+			return thread
+		end 'handThreadAt'
+
+		export function handThreadJoined(thread Count) returns Count
+			_ = __Raw.callImport2("WaitForSingleObject", arg1: thread, arg2: waitForever)
+			var code = 0 as Count
+			_ = __Raw.callImport2("GetExitCodeThread", arg1: thread, arg2: __Raw.addressOf(code))
+			return code
+		end 'handThreadJoined'
+	#endif
+
+	// handCalledOnThread is C's call of a callback by its address on a thread that C starts for it and waits for.
+	export function handCalledOnThread(address Count) returns Count
+		return handThreadJoined(handThreadAt(handStub(handSlot(address))))
+	end 'handCalledOnThread'
+
+	// threadCallbackTypeOf is callbackTypeOf for a callback that such a thread makes: its frame is the record of the thread's registers, of which
+	// the function of the program is given nothing.
+	export function threadCallbackTypeOf(thunk Count, name String) returns Count
+		let made = callbackTypeOf(thunk, name: name)
+		__Raw.storeWord(made, offset: foreignCallbackTypeEntryOffset, value: __Raw.codeAddress("handNothing"))
+		return made
+	end 'threadCallbackTypeOf'
+
+	// handNothing is the entry routine of a callback that gives its function nothing.
+	export function handNothing(_ Count, area Count) returns Count
+		let until = fieldAt(area, offset: givenWords)
+		foreignEntryRoom(until)
+		__Raw.storeWord(area, offset: givenResult, value: 0)
+		__Raw.storeWord(area, offset: givenCount, value: 0)
+		return until
+	end 'handNothing'
+
 	// given is a word that C gave a callback, and gives writes its result.
 	export function given(area Count, index Count) returns Count
 		return wordAt(area, offset: headedBytes(givenWords, count: index, each: wordBytes))

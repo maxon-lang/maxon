@@ -22,8 +22,9 @@ let consoleHandlerSymbol = " foreign worker's console handler"
 let workerImports = ["LoadLibraryExW", "RtlAddFunctionTable", "CreateFileMappingW", "CreateJobObjectW"]
 
 // What only a program links which gives C a function of its own: the table of the functions, the slots that C calls them by with their entry, what
-// each side does of a callback, and the routines of the function's type.
-let callbackSymbols = [" runtime::foreignSlotTaken", " rt.foreign.slots", " runtime::foreignEntered", " runtime::answerAwaited", " runtime::foreignSpun", " runtime::foreignCallbackMet", " runtime::foreignJumped", " runtime::foreignArgumentsCopied", " runtime::foreignResultLaid", " runtime::foreignEntryRoom", " runtime::foreignGiven\n", " runtime::foreignCallbackNamed", " callback thunk ", " callback arguments ", " callback result ", " callback drop "]
+// each side does of a callback, the table of threads and the turn by which the worker's threads speak with the program, and the routines of the
+// function's type.
+let callbackSymbols = [" runtime::foreignSlotTaken", " rt.foreign.slots", " runtime::foreignEntered", " runtime::answerAwaited", " runtime::foreignSpun", " runtime::foreignCallbackMet", " runtime::foreignJumped", " runtime::foreignArgumentsCopied", " runtime::foreignResultLaid", " runtime::foreignEntryRoom", " runtime::foreignGiven\n", " runtime::foreignCallbackNamed", " runtime::servingBegun", " runtime::threadRowClaimed", " runtime::turnTaken", " runtime::turnLeft", " runtime::threadSlept", " runtime::threadWoken", " runtime::threadWatched", " callback thunk ", " callback arguments ", " callback result ", " callback drop "]
 
 // What gives Windows the unwind data of the slots as the worker runs, which an image for Linux names in its headers.
 let describingSymbol = " runtime::foreignSlotsDescribed"
@@ -151,6 +152,47 @@ test 'a program links the slots that C calls it by and what serves them where it
 		end 'headers'
 	end 'platforms'
 end 'a program links the slots that C calls it by and what serves them where it gives C a function, for a call or kept, and nowhere else'
+
+// What only a program links that gives a request to the worker a time.
+let timedSymbols = [" runtime::foreignBudgetOf", " runtime::foreignAskedWithin", " runtime::foreignPosted\n", " runtime::foreignAwaited\n", " runtime::foreignCalledBack\n", " runtime::foreignTimeUp"]
+
+// servingOf is a source that serves its library value, of a name, with a time before it closes it.
+function servingOf(source String, library String) returns String
+	return source.replace("\t{library}.close()\n", with: "\ttry {library}.serve(WaitDeadline.within(1)) otherwise ignore\n\t{library}.close()\n")
+end 'servingOf'
+
+test 'a program that serves and gives C a function links what keeps a request to its time, and one that does one of the two alone does not'
+	for platform in ast.foreignTargets() 'platforms'
+		let linked = linkedImagesOf(["lending", "serving", "lending-serving"], sources: [lendingImageSource, servingOf(callingImageSource, library: "maths"), servingOf(lendingImageSource, library: "crt")], platform: platform)
+		for (i, image) in linked.enumerated() 'images'
+			requireWorkerParts(image, symbols: timedSymbols, names: StringArray.create(0), present: i == 2, of: "image {i} for {platform.name()}, of which the last alone serves and gives C a function,")
+		end 'images'
+	end 'platforms'
+end 'a program that serves and gives C a function links what keeps a request to its time, and one that does one of the two alone does not'
+
+// What marks a thread that C made in the worker, which only what C calls back needs. macOS's entry imports the rest of its key in every program.
+let linuxThreadMarks = ["pthread_key_create", "pthread_getspecific", "pthread_setspecific"]
+
+let windowsThreadMarks = ["FlsAlloc", "FlsGetValue", "FlsSetValue"]
+
+let macosThreadMarks = ["_pthread_getspecific"]
+
+test 'a program that gives C no function imports nothing that marks a thread of C\x27s, and one of Linux that gives one binds all of it'
+	for platform in ast.foreignTargets() 'platforms'
+		let marks = match platform.system 'system'
+			windows gives windowsThreadMarks.clone()
+			linux gives linuxThreadMarks.clone()
+			macos gives macosThreadMarks.clone()
+			wasi gives panic("foreign images: {platform.name()} takes no foreign type")
+		end 'system'
+		let linked = linkedImagesOf(["plain", "calling", "lending", "keeping"], sources: [plainImageSource, callingImageSource, lendingImageSource, keepingImageSource], platform: platform)
+		for (i, image) in linked.enumerated() 'images'
+			let callsBack = i > 1
+			if callsBack and platform.system != ast.TargetSystem.linux then continue 'images'
+			requireWorkerParts(image, symbols: StringArray.create(0), names: marks, present: callsBack, of: "image {i} for {platform.name()}, where the first two give C no function,")
+		end 'images'
+	end 'platforms'
+end 'a program that gives C no function imports nothing that marks a thread of C\x27s, and one of Linux that gives one binds all of it'
 
 // The link refuses an image in which the code between C and the runtime could reach the context of a thread (backend, requireCallbackReach),
 // which the runtime of a build given --sanitize asks for in more places.

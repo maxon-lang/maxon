@@ -1,0 +1,173 @@
+// Eight threads of the test's take the turn of a foreign library's worker (foreignturn.maxon) over and over, on the system's own sleep and
+// wake: each as a callback, every fourth time making a call from it, for which it waits to be innermost again, and every eighth time of one
+// of them waiting in a serve that its time ends at once or after a millisecond, unless a callback that is answered in it has put it in the line
+// first. No two have the turn at once, and every one has it as often as it asked.
+// with: runtime/calls
+// with: runtime/centralstacks
+// with: runtime/heapparties
+// with: runtime/threads
+// with: runtime/watches
+// deadline-ms: 60000
+// unsupported-targets: wasm32-wasi
+//> no two threads had the turn at once: true
+//> eight threads had it as often as they asked: true
+//> a serve that nothing lines ends once its time has passed: true
+
+#if os(Windows) or os(Linux) or os(macOS)
+	let takers = 8 as Count
+
+	let turnsOfEach = 10000 as Count
+
+	// The thread that waits in a serve, and how often it does.
+	let servingTaker = 0 as Count
+
+	let turnsAServe = 8 as Count
+
+	let turnsACall = 4 as Count
+
+	// What the threads share: whether one has the turn, how often it was had, plain words both, and whether one found it had.
+	let sharedInside = 0 as Count
+
+	let sharedTaken = 8 as Count
+
+	let sharedTwice = 16 as Count
+
+	let sharedGo = 24 as Count
+
+	// How often each thread had the turn, a word each.
+	let sharedCounts = 32 as Count
+
+	let sharedBytes = sharedCounts + takers * wordBytes
+
+	// What a thread is started with: the worker's record of the test, what the threads share and the thread's index.
+	let takerServed = 0 as Count
+
+	let takerShared = 8 as Count
+
+	let takerIndex = 16 as Count
+
+	let takerBytes = 24 as Count
+
+	let soundMillis = 20 as Count
+
+	// held is a thread's time with the turn, of which it has no other than itself.
+	function held(shared Count, index Count)
+		if __Raw.loadWord(shared, offset: sharedInside) != 0 then __Raw.storeWord(shared, offset: sharedTwice, value: set)
+		__Raw.storeWord(shared, offset: sharedInside, value: set)
+		__Raw.storeWord(shared, offset: sharedTaken, value: __Raw.wrappingAdd(__Raw.loadWord(shared, offset: sharedTaken), right: 1))
+		let count = headedBytes(sharedCounts, count: index, each: wordBytes)
+		__Raw.storeWord(shared, offset: count, value: __Raw.wrappingAdd(__Raw.loadWord(shared, offset: count), right: 1))
+		__Raw.storeWord(shared, offset: sharedInside, value: 0)
+	end 'held'
+
+	function taker(context Count) returns Count
+		setThreadIdentity(context)
+		let argument = testThreadArgument(context)
+		let served = wordAt(argument, offset: takerServed)
+		let shared = wordAt(argument, offset: takerShared)
+		let index = wordAt(argument, offset: takerIndex)
+		watchOnThread(__Raw.codeAddress("wordIsSet"), argument: __Raw.wrappingAdd(shared, right: sharedGo))
+		let row = fieldAt(wordAt(served, offset: servedRows), offset: servedEntries(index, each: threadRowBytes))
+		// The number of the thread's call or serve, of which it waits for one at a time.
+		let number = __Raw.wrappingAdd(index, right: 1)
+		for turn in 0 upto turnsOfEach 'turns'
+			turnTaken(served, row: row, number: 0)
+			held(shared, index: index)
+			let around = wordAt(served, offset: servedRunning)
+			__Raw.storeWord(served, offset: servedRunning, value: 0)
+			if index == servingTaker and turn mod turnsAServe == 0 'serve'
+				let outer = serveBegun(served, row: row, number: number, areaEnd: 0)
+				turnLeft(served)
+				serveAwaited(served, row: row, deadline: servedDeadline(turn / turnsAServe mod 2))
+				if wordAt(served, offset: servedRunning) != number then __Raw.storeWord(shared, offset: sharedTwice, value: set)
+				held(shared, index: index)
+				serveEnded(served, outer: outer)
+			end 'serve' else if turn mod turnsACall == 1 'call'
+				__Raw.storeWord(served, offset: servedRunning, value: number)
+				turnLeft(served)
+				turnTaken(served, row: row, number: number)
+				if wordAt(served, offset: servedRunning) != number then __Raw.storeWord(shared, offset: sharedTwice, value: set)
+				held(shared, index: index)
+				__Raw.storeWord(served, offset: servedRunning, value: 0)
+			end 'call'
+			__Raw.storeWord(served, offset: servedRunning, value: around)
+			serveLined(served, number: around)
+			turnLeft(served)
+		end 'turns'
+		endTestThread(context)
+		return 0
+	end 'taker'
+
+	// expectedTakes is how often the thread of an index has the turn: once a turn, and once more for each call or serve.
+	function expectedTakes(index Count) returns Count
+		var takes = 0 as Count
+		for turn in 0 upto turnsOfEach 'turns'
+			takes = __Raw.wrappingAdd(takes, right: 1)
+			if (index == servingTaker and turn mod turnsAServe == 0) or turn mod turnsACall == 1 then takes = __Raw.wrappingAdd(takes, right: 1)
+		end 'turns'
+		return takes
+	end 'expectedTakes'
+
+	function zeroedPages(bytes Count) returns Count
+		let pages = servedPages(bytes)
+		if pages == 0 then panic("no pages for the test's record")
+		return pages
+	end 'zeroedPages'
+
+	function harness() returns ExitCode
+		let scheduler = schedulerOfThread()
+		testHoldsChange(scheduler, clear: everyHold, add: testWatch)
+		_ = schedPin()
+		let served = zeroedPages(servedTurnWordsEnd)
+		let shared = zeroedPages(sharedBytes)
+		let rows = zeroedPages(threadRows * threadRowBytes)
+		__Raw.storeWord(served, offset: servedRows, value: rows)
+		threadSleepsMade(served)
+		// Where Windows' sleep and wake find their functions, as in a worker.
+		__Raw.storeWord(__Raw.foreignWorkersAddress(), offset: 0, value: served)
+		let start = monotonicNanos()
+		let soundRow = fieldAt(rows, offset: servedEntries(takers, each: threadRowBytes))
+		turnAsked(soundRow, number: 1)
+		let deadline = servedDeadline(soundMillis)
+		var sleeping = true
+		while sleeping 'asleep'
+			sleeping = threadSlept(soundRow, deadline: deadline)
+		end 'asleep'
+		let sound = __Raw.wrappingSub(monotonicNanos(), right: start) >= soundMillis * nanosPerMilli
+		let threads = alloc(takers * wordBytes)
+		let arguments = alloc(takers * takerBytes)
+		for index in 0 upto takers 'start'
+			let argument = fieldAt(arguments, offset: index * takerBytes)
+			__Raw.storeWord(argument, offset: takerServed, value: served)
+			__Raw.storeWord(argument, offset: takerShared, value: shared)
+			__Raw.storeWord(argument, offset: takerIndex, value: index)
+			__Raw.storeWord(threads, offset: index * wordBytes, value: startTestThread(scheduler, code: __Raw.codeAddress("taker"), argument: argument))
+		end 'start'
+		__Raw.storeRelease(shared, offset: sharedGo, value: set)
+		testStateChanged(scheduler)
+		for index in 0 upto takers 'stopped'
+			awaitStopped(__Raw.loadWord(threads, offset: index * wordBytes))
+		end 'stopped'
+		var asked = 0 as Count
+		var each = true
+		for index in 0 upto takers 'counts'
+			let takes = expectedTakes(index)
+			if wordAt(shared, offset: headedBytes(sharedCounts, count: index, each: wordBytes)) != takes then each = false
+			asked = __Raw.wrappingAdd(asked, right: takes)
+		end 'counts'
+		print("no two threads had the turn at once: {wordAt(shared, offset: sharedTwice) == 0 and wordAt(shared, offset: sharedTaken) == asked}\n")
+		print("eight threads had it as often as they asked: {each}\n")
+		print("a serve that nothing lines ends once its time has passed: {sound}\n")
+		free(arguments)
+		free(threads)
+		return 0
+	end 'harness'
+#else
+	function harness() returns ExitCode
+		panic("WASI has no foreign library's worker")
+	end 'harness'
+#endif
+
+function main() returns ExitCode
+	return harness()
+end 'main'

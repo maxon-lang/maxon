@@ -1,0 +1,235 @@
+// A library that breaks the protocol from a thread of its own (mx_scribbles) while the program waits in a serve: one with a time, or one that a
+// function makes that a thread of C's called. Each serve ends as a serve can, well or with an error, within its time, the grace of its worker and
+// the time that the thread takes to end that, and a call after it gives a value or an error. Each seed is written to standard error before its
+// thread starts, so that a failure names it.
+// with: runtime/scribbles
+// with: runtime/deadlines
+// with: runtime/foreigners
+// with: runtime/handcallbacks
+// with: runtime/members
+// with: threads_library
+// with: recorded_dll
+// with: dlls
+// with: sharedobjects
+// with: dylibs
+// with: arm64_callees
+// with: library_code
+// with: recorded_c
+// with: recorded_library
+// with: library_search
+// unsupported-targets: wasm32-wasi
+// model-gap: files
+// deadline-ms: 60000
+//> the seeds 1 to 320, a thread of C's each: 160 beside a serve with a time and 160 beside one in a function that C calls; 0 serves past their time, 0 ends that no request has, and over a quarter of each kind made its serve: true
+
+#if os(Windows) or os(Linux) or os(macOS)
+	typealias Counts = Array with Count
+
+	let seeds = 320 as Count
+
+	// The seeds are shared by so many green threads, each with workers of its own, since most seeds end their worker.
+	let sharers = 8 as Count
+
+	let seedsOfASharer = seeds / sharers
+
+	// How many words a thread writes, a little apart, and how long after its last one it ends its worker.
+	let writesOfAThread = 1000 as Count
+
+	let workerEndsMs = 500 as Count
+
+	let callMs = 200 as Count
+
+	let serveMs = 5 as Count
+
+	let graceMs = 100 as Count
+
+	// A serve whose worker the thread holds up ends with the thread's end at the latest. The rest is what a busy machine may add.
+	let lateMs = serveMs + graceMs + workerEndsMs + 1000
+
+	let scribblesIndex = 0 as Count
+
+	let givesIndex = 1 as Count
+
+	let absIndex = 2 as Count
+
+	// What a sharer's green thread and the function that C calls tell each other: the worker, whether the seed's serve is the function's and
+	// whether one is being made, and what was counted.
+	let benchWorker = 0 as Count
+
+	let benchWithin = 8 as Count
+
+	let benchServing = 16 as Count
+
+	let benchTimedServes = 24 as Count
+
+	let benchFunctionServes = 32 as Count
+
+	let benchLate = 40 as Count
+
+	let benchUnknown = 48 as Count
+
+	let benchBytes = 56 as Count
+
+	function counted(bench Count, offset Count)
+		__Raw.storeWord(bench, offset: offset, value: __Raw.wrappingAdd(wordAt(bench, offset: offset), right: 1))
+	end 'counted'
+
+	// noted counts an end that no request has.
+	function noted(bench Count, status Count)
+		if says(outcomeName(wordAt(bench, offset: benchWorker), status: status), part: "the status") then counted(bench, offset: benchUnknown)
+	end 'noted'
+
+	function serves(bench Count)
+		let worker = wordAt(bench, offset: benchWorker)
+		__Raw.storeWord(bench, offset: benchServing, value: 1)
+		let begun = monotonicNanos()
+		foreignEnter(worker, request: __Raw.frameBuffer(foreignRequestBytes))
+		noted(bench, status: foreignServeWithin(worker, millis: serveMs, graceMillis: graceMs))
+		foreignLeave(worker)
+		if millisSince(begun) > lateMs then counted(bench, offset: benchLate)
+		counted(bench, offset: benchTimedServes if wordAt(bench, offset: benchWithin) == 0 else benchFunctionServes)
+		__Raw.storeWord(bench, offset: benchServing, value: 0)
+	end 'serves'
+
+	// called is what a thread of C's calls, by C or by a message that the scribbling thread forges.
+	function called(_ Count, library Count, area Count) returns Count
+		let bench = wordAt(library, offset: 0)
+		if foreignGiven(wordAt(bench, offset: benchWorker), area: area, fixed: wordBytes) == 0 then return foreignCrashed
+		if wordAt(bench, offset: benchWithin) != 0 and wordAt(bench, offset: benchServing) == 0 then serves(bench)
+		gives(area, result: 7)
+		return foreignOk
+	end 'called'
+
+	// scribbling has a thread of C's start to write over the section, and gives how the call that starts it ended.
+	function scribbling(bench Count, seed Count, places Places) returns Count
+		let worker = wordAt(bench, offset: benchWorker)
+		foreignEnter(worker, request: __Raw.frameBuffer(foreignRequestBytes))
+		var status = foreignBegin(worker, arguments: 2, places: 1)
+		if status == foreignOk then status = foreignBlockLent(worker, at: foreignArgumentOffset(0), count: places.count() + 1, each: wordBytes)
+		if status == foreignOk 'lent'
+			let block = fieldAt(foreignAreaOf(worker), offset: foreignBlock(worker))
+			for (i, place) in places.enumerated() 'places'
+				__Raw.storeWord(block, offset: entriesBytes(i as Count, each: wordBytes), value: place as Count)
+			end 'places'
+			__Raw.storeWord(block, offset: entriesBytes(places.count(), each: wordBytes), value: writesOfAThread)
+			foreignWord(worker, at: foreignArgumentOffset(1), value: seed)
+			status = foreignCall(worker, index: scribblesIndex, givesText: 0)
+		end 'lent'
+		noted(bench, status: status)
+		foreignLeave(worker)
+		return status
+	end 'scribbling'
+
+	// givenOnAThread has C call the function on a thread that it starts and waits for.
+	function givenOnAThread(bench Count) returns Count
+		let worker = wordAt(bench, offset: benchWorker)
+		foreignEnter(worker, request: __Raw.frameBuffer(foreignRequestBytes))
+		var status = foreignBegin(worker, arguments: 1, places: 0)
+		if status == foreignOk 'begun'
+			foreignWord(worker, at: foreignArgumentOffset(0), value: foreignKeptPointer(worker, kept: foreignKept(worker)))
+			status = foreignCall(worker, index: givesIndex, givesText: 0)
+		end 'begun'
+		noted(bench, status: status)
+		foreignLeave(worker)
+		return status
+	end 'givenOnAThread'
+
+	function calledAfter(bench Count) returns Count
+		let worker = wordAt(bench, offset: benchWorker)
+		foreignEnter(worker, request: __Raw.frameBuffer(foreignRequestBytes))
+		let status = callOfWords(worker, index: absIndex, words: 1, first: 3)
+		noted(bench, status: status)
+		foreignLeave(worker)
+		return status
+	end 'calledAfter'
+
+	// seeded has a thread of a seed write beside a serve, of the kind that the seed says, and the call after it, and is whether the worker
+	// goes on.
+	function seeded(bench Count, seed Count, places Places) returns bool
+		write(standardErrorStream, text: "seed {seed}\n")
+		let within = seed mod 2
+		__Raw.storeWord(bench, offset: benchWithin, value: within)
+		if scribbling(bench, seed: seed, places: places) == foreignOk 'beside'
+			if within == 0 'timed'
+				serves(bench)
+			end 'timed' else 'function'
+				_ = givenOnAThread(bench)
+			end 'function'
+		end 'beside'
+		return calledAfter(bench) == foreignOk
+	end 'seeded'
+
+	// opened makes a worker of the library of threads for a sharer, which has its function kept.
+	function opened(bench Count, callbackType Count)
+		let worker = foreignOpen()
+		for library in threadsLibraries 'libraries'
+			done(worker, status: foreignLoad(worker, library: library), step: "the load of {library}")
+		end 'libraries'
+		known(worker, index: scribblesIndex, name: "mx_scribbles_beside", words: 2)
+		known(worker, index: givesIndex, name: "mx_gives_on_a_thread", words: 1)
+		known(worker, index: absIndex, name: "abs", words: 1)
+		foreignDeadlineSet(worker, millis: callMs)
+		done(worker, status: foreignCallbackKept(worker, box: boxOf(0, captured: 0), library: bench, callbackType: callbackType), step: "the keeping of a function")
+		__Raw.storeWord(bench, offset: benchWorker, value: worker)
+	end 'opened'
+
+	// shared runs the seeds past before, with its bench.
+	function shared(bench Count, before Count, callbackType Count, places Places)
+		var made = 0 as Count
+		while made < seedsOfASharer 'workers'
+			opened(bench, callbackType: callbackType)
+			var goesOn = true
+			while goesOn and made < seedsOfASharer 'seeds'
+				made = made + 1
+				goesOn = seeded(bench, seed: __Raw.wrappingAdd(before, right: made), places: places)
+			end 'seeds'
+			foreignClose(wordAt(bench, offset: benchWorker))
+		end 'workers'
+	end 'shared'
+
+	function harness() returns ExitCode
+		let top = threadsLibraryPlaced()
+		let places = placesOfTheSection(workerEndsMs as CUint64)
+		let callbackType = threadCallbackTypeOf(__Raw.codeAddress("called"), name: "Scribbled")
+		// C itself calls this one, so it gets the stub of its slot, and no address that a function of the test's reads the slot from.
+		__Raw.storeWord(callbackType, offset: foreignCallbackTypeStubsOffset, value: __Raw.foreignSlotsAddress())
+		__Raw.storeWord(callbackType, offset: foreignCallbackTypeStubBytesOffset, value: foreignSlotStubBytes)
+		var benches = Counts.create(0)
+		for _ in 0 upto sharers 'sharers'
+			let bench = allocUncounted(benchBytes)
+			for word in 0 upto benchBytes / wordBytes 'words'
+				__Raw.storeWord(bench, offset: word * wordBytes, value: 0)
+			end 'words'
+			benches.push(bench)
+		end 'sharers'
+		parallel (i, bench) in benches.enumerated() 'seeds'
+			shared(bench, before: entriesBytes(i as Count, each: seedsOfASharer), callbackType: callbackType, places: places)
+		end 'seeds'
+		var timed = 0 as Count
+		var inFunctions = 0 as Count
+		var late = 0 as Count
+		var unknown = 0 as Count
+		for bench in benches 'counted'
+			timed = __Raw.wrappingAdd(timed, right: wordAt(bench, offset: benchTimedServes))
+			inFunctions = __Raw.wrappingAdd(inFunctions, right: wordAt(bench, offset: benchFunctionServes))
+			late = __Raw.wrappingAdd(late, right: wordAt(bench, offset: benchLate))
+			unknown = __Raw.wrappingAdd(unknown, right: wordAt(bench, offset: benchUnknown))
+			freeUncounted(bench)
+		end 'counted'
+		// The thread can end a worker before the serve of its seed is made, which a function's takes another call to come to.
+		let ofEach = seeds / 2
+		let served = timed > ofEach / 4 and inFunctions > ofEach / 4
+		print("the seeds 1 to {seeds}, a thread of C's each: {ofEach} beside a serve with a time and {ofEach} beside one in a function that C calls; {late} serves past their time, {unknown} ends that no request has, and over a quarter of each kind made its serve: {served}\n")
+		callbackTypeDropped(callbackType)
+		_ = Directory.removeTree(top)
+		return 0
+	end 'harness'
+#else
+	function harness() returns ExitCode
+		panic("this target has no worker of a foreign library")
+	end 'harness'
+#endif
+
+function main() returns ExitCode
+	return harness()
+end 'main'

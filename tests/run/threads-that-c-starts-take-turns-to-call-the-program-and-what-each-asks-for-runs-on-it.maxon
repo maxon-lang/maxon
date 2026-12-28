@@ -1,0 +1,309 @@
+// A thread that C starts may call a function of the program while a call of C runs. The threads take turns: each function runs to its end before
+// the next, those of one thread in the order in which it called, and none is lost or answered twice. What the function calls of C runs on the
+// thread that called it, one that starts more threads of its own among them, whose functions run within. A call of C returns to the program
+// only once the functions that others called during it have returned, however soon C came back. errno, and on Windows the last error, are
+// each thread's own: a function's call leaves them as the thread had them, and those of the thread that waits as well.
+// with: foreigners
+// with: threads_library
+// with: recorded_dll
+// with: dlls
+// with: sharedobjects
+// with: dylibs
+// with: arm64_callees
+// with: library_code
+// with: recorded_c
+// with: recorded_library
+// with: library_search
+// unsupported-targets: wasm32-wasi
+// native-only: foreignLibrary
+// deadline-ms: 60000
+//> eight threads, 200 calls each: the sum 5759200, 1600 runs, 0 out of order, 0 within another
+//> what a function calls: on the thread that called it 20 of 20, on the serving thread 0
+//> threads of a function on a thread: the sum 36, 36 runs within 6
+//> a call that C came back from: returned after the function of another thread true, gave 7
+//> errors: the thread's 5, its function's call 9, the serving thread's as due
+//> closed beside a thread that calls: true
+//> left behind: 0
+
+typealias Counted = int(0 to 1000000)
+
+typealias Counts = Array with Counted
+
+typealias Numbers = Array with CInt64
+
+let threadCount = 8 as CInt
+
+let callsOfEach = 200 as CInt
+
+let numbered = 4 as CInt
+
+let callsOfNumbered = 5 as CInt
+
+let threadStep = 1000 as CInt
+
+let threadError = 5 as CInt
+
+let functionError = 9 as CInt
+
+let servingError = 7 as CInt
+
+typealias OfTwo = function(mutates Threads, CInt, CInt) returns CInt
+
+typealias OfOne = function(mutates Threads, CInt)
+
+foreign type Threads has library threadsLibraries
+	export var runs as Counted
+	export var inside as Counted
+	export var wrong as Counted
+	export var within as Counted
+	export var next as Counts
+	export var seenOn as Numbers
+	export var serving as CInt64
+	export var gave as CInt
+	export var finished as bool
+	export var kept as ForeignPointer
+	foreign function mx_sums_on_threads(f OfTwo, threads CInt, times CInt) returns CInt64
+	foreign function mx_starts_thread(f ForeignPointer, milliseconds CInt, held CInt, error CInt) returns ForeignPointer
+	foreign function mx_opens_gate(thread ForeignPointer)
+	foreign function mx_stage_of(thread ForeignPointer) returns CInt
+	foreign function mx_joins(thread ForeignPointer) returns CInt
+	foreign function mx_errno_of(thread ForeignPointer) returns CInt
+	foreign function mx_thread_number() returns CInt64
+	#if os(Windows)
+		foreign function SetLastError(code CUint32)
+	#else
+		foreign function mx_fails(error CInt) returns CInt
+		foreign function mx_keeps_errno(f OfOne, number CInt) returns CInt
+	#endif
+
+	static function opened() returns Self
+		return try Threads.open(0, inside: 0, wrong: 0, within: 0, next: Counts.create(0), seenOn: Numbers.create(0), serving: 0, gave: 0, finished: false, kept: ForeignPointer.none) otherwise (e) 'failed'
+			panic("a worker did not start: {openText(e)}")
+		end 'failed'
+	end 'opened'
+
+	function started(mutates self, f ForeignPointer, held CInt = threadFree, error CInt = 0) returns ForeignPointer throws ForeignError
+		return nonNull(try self.mx_starts_thread(f, milliseconds: 0, held: held, error: error), reason: "C started no thread")
+	end 'started'
+end 'Threads'
+
+function one(more Counted) returns Counted
+	return try more + 1 otherwise panic("more than the test counts")
+end 'one'
+
+function indexOf(number CInt) returns Count
+	return try number as Count otherwise panic("C gave a number below 0")
+end 'indexOf'
+
+function sumOf(thread CInt, call CInt) returns CInt
+	return try thread * threadStep + call otherwise panic("no number of the test")
+end 'sumOf'
+
+// inTurn is a function of the program that notes whether it came in its thread's order and while no other ran.
+function inTurn(mutates c Threads, thread CInt, call CInt) returns CInt
+	if c.inside != 0 then c.within = one(c.within)
+	c.inside = one(c.inside)
+	c.runs = one(c.runs)
+	let at = indexOf(thread)
+	let due = try c.next.get(at) otherwise panic("a thread past those that C was asked for")
+	if due as CInt != call then c.wrong = one(c.wrong)
+	try c.next.set(at, value: one(due)) otherwise panic("a thread past those that C was asked for")
+	c.inside = try c.inside - 1 otherwise panic("a function ended that did not begin")
+	return sumOf(thread, call: call)
+end 'inTurn'
+
+function several(mutates c Threads) throws ForeignError
+	c.next = Array.filled(indexOf(threadCount), value: 0 as Counted)
+	let sum = try c.mx_sums_on_threads(inTurn, threads: threadCount, times: callsOfEach)
+	print("eight threads, 200 calls each: the sum {sum}, {c.runs} runs, {c.wrong} out of order, {c.within} within another\n")
+end 'several'
+
+// tellsThread asks C twice which thread it runs on.
+function tellsThread(mutates c Threads, thread CInt, _ CInt) returns CInt
+	let first = try c.mx_thread_number() otherwise 0
+	let second = try c.mx_thread_number() otherwise 0
+	let at = indexOf(thread)
+	let known = try c.seenOn.get(at) otherwise panic("a thread past those that C was asked for")
+	if known == 0 then try c.seenOn.set(at, value: first) otherwise panic("a thread past those that C was asked for")
+	if first == second and (known == 0 or known == first) then c.runs = one(c.runs)
+	if first == c.serving then c.wrong = one(c.wrong)
+	return 0
+end 'tellsThread'
+
+function numbers(mutates c Threads) throws ForeignError
+	let own = try c.mx_thread_number()
+	c.serving = own
+	c.seenOn = Array.filled(indexOf(numbered), value: 0 as CInt64)
+	c.runs = 0
+	c.wrong = 0
+	_ = try c.mx_sums_on_threads(tellsThread, threads: numbered, times: callsOfNumbered)
+	print("what a function calls: on the thread that called it {c.runs} of 20, on the serving thread {c.wrong}\n")
+end 'numbers'
+
+function counts(mutates c Threads, _ CInt, _ CInt) returns CInt
+	c.runs = one(c.runs)
+	return 1
+end 'counts'
+
+// startsMore has the thread that called it start two of its own, each with three calls.
+function startsMore(mutates c Threads, _ CInt, _ CInt) returns CInt
+	c.within = one(c.within)
+	let sum = try c.mx_sums_on_threads(counts, threads: 2, times: 3) otherwise (e) 'failed'
+		panic("the threads of a function: {callText(e)}")
+	end 'failed'
+	return try sum as CInt otherwise panic("the threads of a function counted too far")
+end 'startsMore'
+
+function deeper(mutates c Threads) throws ForeignError
+	c.runs = 0
+	c.within = 0
+	let sum = try c.mx_sums_on_threads(startsMore, threads: 3, times: 2)
+	print("threads of a function on a thread: the sum {sum}, {c.runs} runs within {c.within}\n")
+end 'deeper'
+
+// outlasts lets the thread go on that the program's call waits for, and then has C call the program many times more.
+function outlasts(mutates c Threads, _ CInt, _ CInt) returns CInt
+	try c.mx_opens_gate(c.kept.clone()) otherwise (e) 'refused'
+		panic("the gate did not open: {callText(e)}")
+	end 'refused'
+	_ = try c.mx_sums_on_threads(counts, threads: 1, times: callsOfEach) otherwise (e) 'refused'
+		panic("the calls after the gate: {callText(e)}")
+	end 'refused'
+	c.finished = true
+	return 0
+end 'outlasts'
+
+function givesSeven(mutates _ Threads, _ CInt, _ CInt) returns CInt
+	return 7
+end 'givesSeven'
+
+// outlasted has the call that waits for one thread come back in C while a function runs that another thread called.
+function outlasted(mutates c Threads)
+	let seven = try c.keep(givesSeven as OfTwo) otherwise (e) 'refused'
+		panic("keep: {callText(e)}")
+	end 'refused'
+	let outlasting = try c.keep(outlasts as OfTwo) otherwise (e) 'refused'
+		panic("keep: {callText(e)}")
+	end 'refused'
+	try comesBackFirst(c, seven: seven.pointer(), outlasting: outlasting.pointer()) otherwise (e) 'failed'
+		print("a call that C came back from: {callText(e)}\n")
+	end 'failed'
+	try c.release(seven) otherwise (e) 'refused'
+		panic("release: {callText(e)}")
+	end 'refused'
+	try c.release(outlasting) otherwise (e) 'refused'
+		panic("release: {callText(e)}")
+	end 'refused'
+end 'outlasted'
+
+function comesBackFirst(mutates c Threads, seven ForeignPointer, outlasting ForeignPointer) throws ForeignError
+	let awaited = try c.started(seven, held: threadHeld)
+	c.kept = awaited.clone()
+	let other = try c.started(outlasting)
+	let gave = try c.mx_joins(awaited)
+	print("a call that C came back from: returned after the function of another thread {c.finished}, gave {gave}\n")
+	_ = try c.mx_joins(other)
+end 'comesBackFirst'
+
+// setsError makes a call of C that leaves an error on its thread.
+function setsError(mutates c Threads, _ CInt, _ CInt) returns CInt
+	#if os(Windows)
+		try c.SetLastError(functionError as CUint32) otherwise (e) 'refused'
+			panic("the call that sets an error: {callText(e)}")
+		end 'refused'
+		return try c.lastError().windowsError as CInt otherwise -1
+	#else
+		_ = try c.mx_fails(functionError) otherwise (e) 'refused'
+			panic("the call that sets an error: {callText(e)}")
+		end 'refused'
+		return c.lastError().errno
+	#endif
+end 'setsError'
+
+function errors(mutates c Threads)
+	let erring = try c.keep(setsError as OfTwo) otherwise (e) 'refused'
+		panic("keep: {callText(e)}")
+	end 'refused'
+	try errorsOf(c, erring: erring.pointer()) otherwise (e) 'failed'
+		print("errors: {callText(e)}\n")
+	end 'failed'
+	try c.release(erring) otherwise (e) 'refused'
+		panic("release: {callText(e)}")
+	end 'refused'
+end 'errors'
+
+function errorsOf(mutates c Threads, erring ForeignPointer) throws ForeignError
+	let thread = try c.started(erring, held: threadHeld, error: threadError)
+	c.kept = thread.clone()
+	let gave = try joinedBeside(c)
+	let own = servingOwn(c)
+	print("errors: the thread's {try c.mx_errno_of(thread)}, its function's call {gave}, the serving thread's {own}\n")
+end 'errorsOf'
+
+// joinedBeside waits on the serving thread for the thread that sets an error, and gives what that thread's function gave.
+#if os(Windows)
+	function joinedBeside(mutates c Threads) returns CInt throws ForeignError
+		let thread = c.kept.clone()
+		try c.mx_opens_gate(thread)
+		return try c.mx_joins(thread)
+	end 'joinedBeside'
+
+	function servingOwn(c Threads) returns String
+		return "as due" if c.lastError().windowsError != functionError as CUint32 else "{functionError}"
+	end 'servingOwn'
+#else
+	function joinedBeside(mutates c Threads) returns CInt throws ForeignError
+		let kept = try c.mx_keeps_errno(joinsKept, number: servingError)
+		c.serving = kept as CInt64
+		return c.gave
+	end 'joinedBeside'
+
+	function joinsKept(mutates c Threads, _ CInt)
+		let thread = c.kept.clone()
+		try c.mx_opens_gate(thread) otherwise (e) 'refused'
+			panic("the gate did not open: {callText(e)}")
+		end 'refused'
+		let gave = try c.mx_joins(thread) otherwise (e) 'refused'
+			panic("the thread was not joined: {callText(e)}")
+		end 'refused'
+		c.gave = gave
+	end 'joinsKept'
+
+	function servingOwn(c Threads) returns String
+		return "as due" if c.serving == servingError as CInt64 else "{c.serving}"
+	end 'servingOwn'
+#endif
+
+// closes leaves a thread that may wait for a call to be answered in, which none comes for.
+function closes()
+	var c = Threads.opened()
+	let counting = try c.keep(counts as OfTwo) otherwise (e) 'refused'
+		panic("keep: {callText(e)}")
+	end 'refused'
+	_ = try c.started(counting.pointer()) otherwise ForeignPointer.none
+	try c.release(counting) otherwise (e) 'refused'
+		panic("release: {callText(e)}")
+	end 'refused'
+	c.close()
+	print("closed beside a thread that calls: true\n")
+end 'closes'
+
+function run(mutates c Threads) throws ForeignError
+	try several(c)
+	try numbers(c)
+	try deeper(c)
+	outlasted(c)
+	errors(c)
+end 'run'
+
+function main() returns ExitCode
+	let top = threadsLibraryPlaced()
+	var c = Threads.opened()
+	try run(c) otherwise (e) 'failed'
+		print("failed: {callText(e)}\n")
+	end 'failed'
+	c.close()
+	closes()
+	print("left behind: {Directory.removeTree(top).count()}\n")
+	return 0
+end 'main'

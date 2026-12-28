@@ -1,0 +1,349 @@
+// A serve answers the threads that C starts, whenever they call. With a thread that has not called it ends at its deadline and no earlier, and
+// with threads that never pause it returns all the same: what waited as the first of them was answered is answered, and no more. A function that C
+// calls on a thread of its own may serve, and answers others. An ender ends a serve that waits without a bound beside such a thread, and the end
+// of the worker during one is its error, whether another process killed it or a thread of C's ended it.
+// with: foreigners
+// with: threads_library
+// with: recorded_dll
+// with: dlls
+// with: sharedobjects
+// with: dylibs
+// with: arm64_callees
+// with: library_code
+// with: recorded_c
+// with: recorded_library
+// with: library_search
+// unsupported-targets: wasm32-wasi
+// native-only: foreignLibrary
+// deadline-ms: 60000
+//> a thread that C started: answered 1
+//> beside a thread at its gate: waited its time
+//> two threads that never pause: 100 serves with no deadline returned, 0 of them after more than two answers
+//> within a function on a thread of C's: waited its time, then answered a thread that it started: 1
+//> without a bound, ended from a message: ended
+//> a worker that is killed while it serves: its own end
+//> a thread of C's that ends the worker: exited(0), then ended
+//> left behind: 0
+
+typealias Counted = int(0 to 1000000)
+
+typealias OfTwo = function(mutates Threads, CInt, CInt) returns CInt
+
+#if os(Windows)
+	// What a worker that another process killed ends with: on Windows the code that the kill gave it, elsewhere the signal.
+	let killedEnd = "exited(1)"
+
+	let threadsDllName = "mx-threads.dll"
+
+	let exitLibrary = "ucrtbase.dll"
+#else
+	let killedEnd = "crashed(9)"
+
+	#if os(macOS)
+		let exitLibrary = "/usr/lib/libSystem.B.dylib"
+	#else
+		let exitLibrary = "libc.so.6"
+	#endif
+#endif
+
+// What mx_calls_in_turn is given: it calls f with number and each of times numbers, one after another.
+type Turns
+	export var thread as CUint64
+	export var f as ForeignPointer
+	export var sum as CInt64
+	export var number as CInt
+	export var times as CInt
+
+	static function of(f ForeignPointer, number CInt, times CInt) returns Self
+		return Self{thread: 0, f: f.clone(), sum: 0, number: number, times: times}
+	end 'of'
+end 'Turns'
+
+let turnsBytes = 32 as CSize
+
+// Far more calls than the serves answer: the threads that make them end with the worker.
+let endlessCalls = 1000000 as CInt
+
+let serves = 100 as Counted
+
+let short = 200 as WaitDeadlineMs
+
+let shortNanos = 200000000
+
+let long = 1000 as WaitDeadlineMs
+
+// Long enough that the serve waits as the end comes, on all but a machine that is far behind. The serve fails the same where the end comes
+// first.
+let pause = 100 as Milliseconds
+
+service Stopper has stopPolicy Drain
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function finish(consumes ender ForeignEnder)
+		sleep(pause)
+		ender.end()
+	end 'finish'
+
+	export function kill(pid Pid)
+		sleep(pause)
+		var worker = try Process.open(pid) otherwise panic("the worker does not run")
+		try worker.kill() otherwise panic("the worker was not killed")
+		worker.close()
+	end 'kill'
+end 'Stopper'
+
+foreign type Threads has library threadsLibraries
+	export var runs as Counted
+	export var others as Counted
+	export var told as String
+	foreign function mx_starts_thread(f ForeignPointer, milliseconds CInt, held CInt, error CInt) returns ForeignPointer
+	foreign function mx_opens_gate(thread ForeignPointer)
+	foreign function mx_joins(thread ForeignPointer) returns CInt
+	foreign function calloc(count CSize, bytes CSize) returns ForeignPointer
+	foreign function memcpy(target ForeignPointer, source Turns, bytes CSize) returns ForeignPointer
+	#if os(Windows)
+		foreign function GetModuleHandleA(name String) returns ForeignPointer
+		foreign function GetProcAddress(library ForeignPointer, name String) returns ForeignPointer
+		foreign function CreateThread(attributes ForeignPointer, stackSize CSize, start ForeignPointer, argument ForeignPointer, flags CUint32, id ForeignPointer) returns ForeignPointer
+		foreign function GetCurrentProcessId() returns CUint32
+
+		function codeOf(mutates self, library String, name String) returns ForeignPointer throws ForeignError
+			let loaded = nonNull(try self.GetModuleHandleA(library), reason: "{library} is not loaded")
+			return nonNull(try self.GetProcAddress(loaded, name: name), reason: "{library} has no {name}")
+		end 'codeOf'
+
+		function runsInTurn(mutates self, start ForeignPointer, block ForeignPointer) throws ForeignError
+			let thread = try self.CreateThread(ForeignPointer.none, stackSize: 0, start: start, argument: block, flags: 0, id: ForeignPointer.none)
+			if thread == ForeignPointer.none then panic("no thread was started")
+		end 'runsInTurn'
+
+		function pid(mutates self) returns Pid throws ForeignError
+			let id = try self.GetCurrentProcessId()
+			return try Pid.fromString("{id}") otherwise panic("the worker's id is none: {id}")
+		end 'pid'
+	#else
+		foreign function dlopen(name String, mode CInt) returns ForeignPointer
+		foreign function dlsym(library ForeignPointer, name String) returns ForeignPointer
+		foreign function pthread_create(sets thread CUlong, attributes ForeignPointer, start ForeignPointer, argument ForeignPointer) returns CInt
+		foreign function getpid() returns CInt
+
+		function codeOf(mutates self, library String, name String) returns ForeignPointer
+			return codeIn(self, library: library, name: name)
+		end 'codeOf'
+
+		function runsInTurn(mutates self, start ForeignPointer, block ForeignPointer) throws ForeignError
+			var thread as CUlong
+			let refused = try self.pthread_create(thread, attributes: ForeignPointer.none, start: start, argument: block)
+			if refused != 0 then panic("no thread was started: error {refused}")
+		end 'runsInTurn'
+
+		function pid(mutates self) returns Pid throws ForeignError
+			let id = try self.getpid()
+			return try Pid.fromString("{id}") otherwise panic("the worker's id is none: {id}")
+		end 'pid'
+	#endif
+
+	static function opened() returns Self
+		return try Threads.open(0, others: 0, told: "") otherwise (e) 'failed'
+			panic("a worker did not start: {openText(e)}")
+		end 'failed'
+	end 'opened'
+
+	function started(mutates self, f ForeignPointer, held CInt = threadFree) returns ForeignPointer throws ForeignError
+		return nonNull(try self.mx_starts_thread(f, milliseconds: 0, held: held, error: 0), reason: "C started no thread")
+	end 'started'
+end 'Threads'
+
+#if os(Linux) or os(macOS)
+	extension Threads implements LoaderOfC
+	end 'Threads'
+#endif
+
+function one(more Counted) returns Counted
+	return try more + 1 otherwise panic("more than the test counts")
+end 'one'
+
+function counts(mutates c Threads, _ CInt, _ CInt) returns CInt
+	c.runs = one(c.runs)
+	return 1
+end 'counts'
+
+function countsOthers(mutates c Threads, _ CInt, _ CInt) returns CInt
+	c.others = one(c.others)
+	return 1
+end 'countsOthers'
+
+function served(mutates c Threads, deadline WaitDeadline) returns String
+	try c.serve(deadline) otherwise (e) 'failed'
+		return callText(e)
+	end 'failed'
+	return "served"
+end 'served'
+
+function timed(mutates c Threads) returns String
+	let start = Clock.nowNanos()
+	let outcome = served(c, deadline: WaitDeadline.within(short))
+	if outcome != "served" then return outcome
+	let waited = try Clock.nowNanos() - start otherwise panic("the clock went back")
+	return "waited its time" if waited >= shortNanos else "ended after {waited} ns"
+end 'timed'
+
+function answersStarted(mutates c Threads, f ForeignPointer) throws ForeignError
+	let thread = try c.started(f.clone())
+	while c.runs == 0 'serving'
+		try c.serve(WaitDeadline.none)
+	end 'serving'
+	_ = try c.mx_joins(thread)
+	print("a thread that C started: answered {c.runs}\n")
+	let gated = try c.started(f, held: threadHeld)
+	print("beside a thread at its gate: {timed(c)}\n")
+	try c.mx_opens_gate(gated.clone())
+	while c.runs == 1 'called'
+		try c.serve(WaitDeadline.within(long))
+	end 'called'
+	_ = try c.mx_joins(gated)
+end 'answersStarted'
+
+function answeredOne(mutates c Threads)
+	let kept = try c.keep(counts as OfTwo) otherwise panic("keep")
+	try answersStarted(c, f: kept.pointer()) otherwise (e) 'failed'
+		panic("a thread that C started: {callText(e)}")
+	end 'failed'
+	try c.release(kept) otherwise panic("release")
+end 'answeredOne'
+
+function callsWithoutEnd(mutates c Threads, f ForeignPointer) throws ForeignError
+	#if os(Windows)
+		let start = try c.codeOf(threadsDllName, name: "mx_calls_in_turn")
+	#else
+		let start = c.codeOf(recordedLibraryName, name: "mx_calls_in_turn")
+	#endif
+	for number in 0 upto 2 'threads'
+		let block = nonNull(try c.calloc(1, bytes: turnsBytes), reason: "no room for a thread")
+		let turns = Turns.of(f, number: number as CInt, times: endlessCalls)
+		_ = try c.memcpy(block.clone(), source: turns, bytes: turnsBytes)
+		try c.runsInTurn(start.clone(), block: block)
+	end 'threads'
+	var returned = 0 as Counted
+	var more = 0 as Counted
+	for _ in 0 upto serves 'serving'
+		let before = c.runs
+		try c.serve(WaitDeadline.none)
+		returned = one(returned)
+		let answered = c.runs - before
+		if answered > 2 then more = one(more)
+	end 'serving'
+	print("two threads that never pause: {returned} serves with no deadline returned, {more} of them after more than two answers\n")
+end 'callsWithoutEnd'
+
+// neverPausing has two threads of C's call one after another without end, and closes the value beside them.
+function neverPausing()
+	var c = Threads.opened()
+	let kept = try c.keep(counts as OfTwo) otherwise panic("keep")
+	try callsWithoutEnd(c, f: kept.pointer()) otherwise (e) 'failed'
+		panic("threads that never pause: {callText(e)}")
+	end 'failed'
+	try c.release(kept) otherwise panic("release")
+	c.close()
+end 'neverPausing'
+
+function answersWithin(mutates c Threads, f ForeignPointer) throws ForeignError
+	let thread = try c.started(f)
+	while c.others == 0 'serving'
+		try c.serve(WaitDeadline.within(long))
+	end 'serving'
+	_ = try c.mx_joins(thread)
+end 'answersWithin'
+
+// servesWithin serves on the thread that C called it on: with nothing to answer, and then for a thread that it starts.
+function servesWithin(mutates c Threads, _ CInt, _ CInt) returns CInt
+	let waited = timed(c)
+	let other = try c.keep(countsOthers as OfTwo) otherwise panic("keep")
+	try answersWithin(c, f: other.pointer()) otherwise (e) 'failed'
+		panic("a serve within a function: {callText(e)}")
+	end 'failed'
+	try c.release(other) otherwise panic("release")
+	c.told = "{waited}, then answered a thread that it started: {c.others}"
+	return 0
+end 'servesWithin'
+
+function toldWithin(mutates c Threads, f ForeignPointer) throws ForeignError
+	let thread = try c.started(f)
+	while c.told.isEmpty() 'serving'
+		try c.serve(WaitDeadline.none)
+	end 'serving'
+	_ = try c.mx_joins(thread)
+	print("within a function on a thread of C's: {c.told}\n")
+end 'toldWithin'
+
+function within(mutates c Threads)
+	let kept = try c.keep(servesWithin as OfTwo) otherwise panic("keep")
+	try toldWithin(c, f: kept.pointer()) otherwise (e) 'failed'
+		panic("within a function: {callText(e)}")
+	end 'failed'
+	try c.release(kept) otherwise panic("release")
+end 'within'
+
+// waitsAtGate has a thread of C's wait at its gate, which nobody opens, with the function given.
+function waitsAtGate(mutates c Threads, f ForeignPointer)
+	_ = try c.started(f, held: threadHeld) otherwise (e) 'failed'
+		panic("no thread at a gate: {callText(e)}")
+	end 'failed'
+end 'waitsAtGate'
+
+// ends has an ender, and then another process, end a serve that waits without a bound beside a thread that does not call.
+function ends(stopper Stopper.handle)
+	var c = Threads.opened()
+	let kept = try c.keep(counts as OfTwo) otherwise panic("keep")
+	waitsAtGate(c, f: kept.pointer())
+	try stopper.finish(c.ender()) otherwise panic("the service has stopped")
+	print("without a bound, ended from a message: {served(c, deadline: WaitDeadline.none)}\n")
+	try c.release(kept) otherwise panic("release")
+	c.close()
+	var d = Threads.opened()
+	let other = try d.keep(counts as OfTwo) otherwise panic("keep")
+	waitsAtGate(d, f: other.pointer())
+	let id = try d.pid() otherwise panic("the worker has no id")
+	try stopper.kill(id) otherwise panic("the service has stopped")
+	let killed = asExpected(served(d, deadline: WaitDeadline.none), expected: killedEnd, word: "its own end")
+	print("a worker that is killed while it serves: {killed}\n")
+	try d.release(other) otherwise panic("release")
+	d.close()
+end 'ends'
+
+function endsItself(mutates c Threads) throws ForeignError
+	#if os(Windows)
+		let exit = try c.codeOf(exitLibrary, name: "exit")
+	#else
+		let exit = c.codeOf(exitLibrary, name: "exit")
+	#endif
+	let thread = try c.started(exit, held: threadHeld)
+	try c.mx_opens_gate(thread)
+	try c.serve(WaitDeadline.none)
+end 'endsItself'
+
+// exitsOnAThread has a thread of C's call C's exit, which ends the worker during the call that lets the thread go on or during a serve after it.
+function exitsOnAThread()
+	var c = Threads.opened()
+	try endsItself(c) otherwise (e) 'ended'
+		print("a thread of C's that ends the worker: {callText(e)}, then {served(c, deadline: WaitDeadline.none)}\n")
+	end 'ended'
+	c.close()
+end 'exitsOnAThread'
+
+function main() returns ExitCode
+	let top = threadsLibraryPlaced()
+	let stopper = spawn Stopper.create()
+	var c = Threads.opened()
+	answeredOne(c)
+	neverPausing()
+	within(c)
+	c.close()
+	ends(stopper)
+	exitsOnAThread()
+	stopper.stop()
+	print("left behind: {Directory.removeTree(top).count()}\n")
+	return 0
+end 'main'

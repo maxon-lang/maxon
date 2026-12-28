@@ -1,0 +1,52 @@
+// `serve` of a foreign value waits as a call of C does, which is no wait on another party: a message of a service may make it, and so may
+// a method of an interface that requires service and a function that the value keeps.
+
+#if os(Windows)
+	let cLibrary = "ucrtbase.dll"
+#elseif os(macOS)
+	let cLibrary = "/usr/lib/libSystem.B.dylib"
+#else
+	let cLibrary = "libc.so.6"
+#endif
+
+#if os(Windows) or os(Linux) or os(macOS)
+	typealias Served = function(mutates Crt)
+
+	foreign type Crt has library cLibrary
+		foreign function abs(n CInt) returns CInt
+	end 'Crt'
+
+	interface Serving requires service
+		function serves(deadline WaitDeadline) throws ForeignError
+	end 'Serving'
+
+	function kept(mutates c Crt)
+		try c.serve(WaitDeadline.none) otherwise ignore
+	end 'kept'
+
+	service Holder implements Serving has stopPolicy Drain
+		static function create() returns Self
+			return Self{}
+		end 'create'
+
+		export function serves(deadline WaitDeadline) throws ForeignError
+			var c = try Crt.open() otherwise panic("no worker")
+			try c.serve(deadline) otherwise (failure) 'failed'
+				c.close()
+				throw failure
+			end 'failed'
+			let held = try c.keep(kept) otherwise panic("a function was not kept")
+			try c.release(held) otherwise panic("a function was not released")
+			c.close()
+		end 'serves'
+	end 'Holder'
+#endif
+
+function main() returns ExitCode
+	#if os(Windows) or os(Linux) or os(macOS)
+		let holder = spawn Holder.create()
+		try await holder.serves(WaitDeadline.within(1)) otherwise panic("the message failed")
+		holder.stop()
+	#endif
+	return 0
+end 'main'

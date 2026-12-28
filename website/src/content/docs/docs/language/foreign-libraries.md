@@ -121,6 +121,7 @@ The compiler supplies these members of every foreign type:
 | `value.close()` | ends the worker |
 | `value.lastError()` | gives what [C's last error](#the-last-error-of-c) was |
 | `value.keep(f)` and `value.release(kept)` | keep a [function that C calls later](#kept-functions), and let it go |
+| `value.serve(deadline)` | waits for the [threads of C](#serving-the-threads-of-c) to call the program, and answers them |
 | `value.missingFunctions()` | gives the names of the declared functions that no library of the type has |
 | `value.setDeadline(deadline)` | sets the [time that each later call of C may take](#deadlines) |
 | `value.allocate(bytes)`, `freeBlock`, `writeBlock`, `readBlock` and `readMemory` | allocate, free and copy [memory that C keeps](#memory-that-c-keeps) |
@@ -816,8 +817,8 @@ reads a part of it: [Closures](/docs/language/functions/#closures) says how the 
   address of a [kept function](#kept-functions). An `Option` of a function
   type, a function in a record, in an array or as a result, and `sets` or `consumes` on one are **E3934**.
 - A function that changes what it captured says so, as anywhere: its type ends in `mutates captures`, and the parameter is
-  `mutates compare Counting`. C may not call such a function again while it runs. That ends the worker, and the call fails with
-  `protocolBroken`. Any other function may be entered again, by a call of C that it makes itself: keep the state of such a one in the
+  `mutates compare Counting`. C may not call such a function again while it runs, on the same
+  [thread](#threads-that-c-starts) or on another. That ends the worker: the call of C that the running function had made fails with `protocolBroken`, and the call around it with `ended`. Any other function may be entered again, by a call of C that it makes itself: keep the state of such a one in the
   fields of the library value.
 - The call holds the library value, and lends it to the function. So a closure does not capture the value, which it is given, and a
   function in a field of the value is passed as a `clone()` (**E3186**).
@@ -954,7 +955,7 @@ end 'main'
 ```
 
 **What may be kept** is a function by its name, or a closure written in the call of `keep`. `keep` takes the function over, so
-the closure owns what it captured, and one that borrows is **E3925**. C may call it during any later call of the value, whoever makes
+the closure owns what it captured, and one that borrows is **E3925**. C may call it during any later call of the value, or `serve`, whoever makes
 that call, a message of a service among them. So a kept function is held to a message's rules where it is kept: it waits on no other party
 (**E3210**), what it sends names a backlog policy (**E3957**), and it calls nothing that the check cannot see. Such a call, and a
 function value whose function the check does not know, a parameter for one, is **E3221**.
@@ -974,13 +975,16 @@ that captures takes one for each time it is given or kept, until its call return
 the longest free first, so C reaches another closure by an old address only once all the others have been used. With none left, `keep` or the
 call fails with `callbacksFull`, and C is not called.
 
-**C calls the program back on the thread that the program's call runs on**, and a call of C returns only after each
-function that was called during it. What breaks this ends the worker, and the call that C ran in fails with `protocolBroken`:
+**C calls the program back while a call of C runs**, on the thread of that call or on [one that C started](#threads-that-c-starts),
+and a call of C returns only after each function that was called during it on the same thread. What breaks this ends the
+worker, and the call that C
+ran in fails with `protocolBroken`:
 
-- a call from a thread that C started;
-- a `longjmp` or an exception of C's past a function of the program's, or, with glibc, the end of the thread by `pthread_exit` within one;
-- on Linux and macOS a call from a handler of a signal that came while no code of C's ran, as while C waits for a function of the program's;
-- a call of C that returns while a function that was called during it still waits, or that returns on another thread than it was called on.
+- a `longjmp` or an exception of C's past a function of the program's, or the end of the thread that called one before it has returned to C;
+- on Linux and macOS a call from a handler of a signal that came while no code of C's ran on its thread, as while C waits for a
+  function of the program's;
+- a call of C that returns while a function that was called during it on the same thread still waits, or that returns on another
+  thread than it was called on.
 
 That an exception ends the worker so on macOS was seen on macOS 27.3; a system that does not read the program's table of its frames reports
 such an end as `crashed`.
@@ -991,16 +995,174 @@ run again for each such call before the worker is ended. No answer of C's is tak
 A handler of a signal may call the program where the signal came while C ran, on whatever stack it runs. In a process that C made by `fork`
 or `vfork` there is no program to answer: a call of one of its functions ends that process, with 0, and the worker goes on.
 
-**Fibers** of that thread may call the program, each while a function that another one called waits: a library that runs its work on fibers
+**Fibers** of a thread may call the program, each while a function that another one called waits: a library that runs its work on fibers
 needs nothing more. The functions of the program are answered in the order of one stack, the last one called first, whichever fiber
 each was called on. So a fiber on which a function waits may be left for others and must be gone back to, and the function answered, before the
 call around it returns. A call that returns first, as after the fiber was deleted or was left for good, fails with `protocolBroken`. A
 fiber that comes to its end ends its thread, as Windows has it, and with the thread the worker: the call fails with `exited`. `lastError`
 is that of the fiber on which C returned. On Linux and macOS a stack that C switches to by itself, as with `swapcontext`, is such a fiber.
 
+## Threads That C Starts
+
+A library may start threads of its own, and each of them calls the program as the thread of a call does, on every
+[target of a foreign type](#targets-of-a-foreign-type). The function runs in the program, on the green thread that makes the
+call of C, whichever thread of C's called.
+
+- **A callback is answered while the program waits for C**, in a call or a [`serve`](#serving-the-threads-of-c). The callbacks of several threads are
+  answered one at a time, in the order in which the threads called: a function runs until it returns or makes a call of C of
+  its own, during which another thread's callback may be answered. A thread that calls at another time
+  waits in C for the next of these.
+- **A call of C that such a function makes runs on the thread that called back.** `errno`, and on Windows `GetLastError`, are
+  each thread's own, and a callback leaves them as the thread had them.
+- **A call of C returns to the program** once the functions that threads called before C came back have returned.
+- **A function that changes what it captured is not entered while it runs**, by another thread either, which could enter only during a
+  call of C that the function makes: the worker ends, that call fails with `protocolBroken`, and the program's call around it with
+  `ended`. Where several threads of a library call such a function, give C one that changes no
+  capture and keeps its state in the fields of the library value, or have the C library hold a lock of its own around the
+  call.
+- **At most 1,023 threads that C started call the program at once**, those that wait for their turn among them. One more ends
+  the worker, and the call fails with `tooLarge`, whose text says so.
+- **A thread that leaves a function of the program's**, by a `longjmp` or an exception of C's past it, or by ending before the
+  function has returned to C, in a call that the function made or not, ends the worker with `protocolBroken`. A leave that unwinds the
+  stack is seen at once. Any other is seen once the thread calls back from a place on its stack that lies over what it left, as the call
+  on that thread returns, or as the thread ends by `pthread_exit`, `ExitThread`, a cancel or the return of its function. Until then the
+  function may run again at each call, and a thread that calls back from deeper frames may go on so until a [deadline](#deadlines) or an
+  [ender](#enders) ends it. Nothing tells the rest from a thread that is still at work: one that
+  jumps out, lives on and calls no more, one that ends itself on Linux by the bare system call `exit`, and one that
+  `TerminateThread` ends on Windows. The call then waits until a deadline or an ender ends it.
+- **A real-time thread may call.** Its callback takes no lock but the order of the callbacks, and takes no memory from the
+  heap for the first seven callbacks of the thread that lie one within another. It waits for as long as the program makes no
+  call and for as long as the callbacks before it take, so no time is promised.
+- **`close` answers no callback that waits.** An exit handler of the library that waits for a thread which does, as a join of
+  it, never ends: the close then takes 5 seconds and ends the worker by force, and what C had not yet written out is lost.
+  Stop a library's threads before the value's `close`.
+- **A thread that calls while it holds a lock of C's own library** can stop the worker: the loader's, as in `DllMain` or in a
+  function that `dl_iterate_phdr` calls, or the allocator's. The thread whose turn it is may need that lock before this one
+  gets its turn. A deadline or an ender ends such a call.
+
+## Serving the Threads of C
+
+`value.serve(deadline)` is for the time in which the program has nothing to ask of C. It takes `mutates self`, can fail
+with `ForeignError`, so it takes `try`, and gives nothing: what was done is what the program's functions did, as to the
+fields of the library value. The deadline is a [`WaitDeadline`](/docs/stdlib/io/#waitdeadline).
+
+- **It waits** while no thread of C's calls back, and answers each callback as it comes.
+- **It returns** once it has answered what was waiting: a callback, and those that waited as that one's answer was given.
+  A thread that calls back again at once is answered later, so threads that never pause do not hold it. A thread that calls
+  back while a function that the `serve` runs calls C is answered during that call.
+- **At its deadline it returns** though nothing came. Where nothing was answered by then, it first answers what waits at
+  that moment, and a function that runs as the deadline passes runs to its end. With `WaitDeadline.none` it waits until
+  there was something to answer. The worker keeps this time: one that does not, as while the system holds it stopped, is ended once the
+  `serve` has waited for it for 5 seconds more, and the `serve` fails with `deadlinePassed`.
+- **It is no call of C.** The value's [deadline](#deadlines) does not bound it, and [`lastError`](#the-last-error-of-c)
+  stays that of the last call.
+- **It fails as a call does**: with `crashed` or `exited` where the worker dies during it or has died since the last call,
+  with `ended` where an [ender](#enders) ends it or the worker is known to have ended, and with the error of a callback that
+  does not fit.
+- **A function that C calls may serve** too, and the call of C that it runs in goes on after it.
+- **A message of a service may serve**, as it may call C: it holds its service while it waits. That is no **E3221**, which
+  is for a wait on a reply or on another service.
+
+A library value whose C was given no function has nothing to answer: its `serve` returns at its deadline, and with
+`WaitDeadline.none` only an [ender](#enders) or the end of the worker ends it.
+
+This program has three threads of the system's own report in, and serves until each has:
+
+```maxon
+#if os(Windows)
+	let threadLibrary = "kernel32.dll"
+#elseif os(macOS)
+	let threadLibrary = "/usr/lib/libSystem.B.dylib"
+#else
+	let threadLibrary = "libc.so.6"
+#endif
+
+typealias Reports = int(0 to 100)
+
+let threads = 3 as Reports
+
+#if os(Windows)
+	typealias Work = function(mutates Pool, ForeignPointer) returns CUint32
+
+	foreign type Pool has library threadLibrary
+		export var reports as Reports
+		foreign function CreateThread(attributes ForeignPointer, stackSize CSize, start ForeignPointer, argument ForeignPointer, flags CUint32, id ForeignPointer) returns ForeignPointer
+		foreign function CloseHandle(handle ForeignPointer) returns CInt
+
+		function start(mutates self, work ForeignPointer) throws ForeignError
+			let thread = try self.CreateThread(ForeignPointer.none, stackSize: 0, start: work, argument: ForeignPointer.none, flags: 0, id: ForeignPointer.none)
+			if thread == ForeignPointer.none then panic("no thread was started")
+			_ = try self.CloseHandle(thread)
+		end 'start'
+	end 'Pool'
+
+	// A thread of C's calls it.
+	function work(mutates pool Pool, argument ForeignPointer) returns CUint32
+		pool.reports = try pool.reports + 1 otherwise pool.reports
+		return 0
+	end 'work'
+#elseif os(Linux) or os(macOS)
+	typealias Work = function(mutates Pool, ForeignPointer) returns ForeignPointer
+
+	foreign type Pool has library threadLibrary
+		export var reports as Reports
+		foreign function pthread_create(sets thread CUlong, attributes ForeignPointer, start ForeignPointer, argument ForeignPointer) returns CInt
+		foreign function pthread_detach(thread CUlong) returns CInt
+
+		function start(mutates self, work ForeignPointer) throws ForeignError
+			var thread as CUlong
+			let refused = try self.pthread_create(thread, attributes: ForeignPointer.none, start: work, argument: ForeignPointer.none)
+			if refused != 0 then panic("no thread was started: error {refused}")
+			_ = try self.pthread_detach(thread)
+		end 'start'
+	end 'Pool'
+
+	// A thread of C's calls it.
+	function work(mutates pool Pool, argument ForeignPointer) returns ForeignPointer
+		pool.reports = try pool.reports + 1 otherwise pool.reports
+		return ForeignPointer.none
+	end 'work'
+#endif
+
+#if os(Windows) or os(Linux) or os(macOS)
+	function gather(mutates pool Pool, work ForeignPointer) throws ForeignError
+		for _ in 0 upto threads 'starting'
+			try pool.start(work)
+		end 'starting'
+		while pool.reports < threads 'serving'
+			try pool.serve(WaitDeadline.within(1000))
+		end 'serving'
+	end 'gather'
+
+	function run(mutates pool Pool) throws ForeignError
+		let kept = try pool.keep(work)
+		try gather(pool, work: kept.pointer()) otherwise (failure) 'failed'
+			try pool.release(kept)
+			throw failure
+		end 'failed'
+		try pool.release(kept)
+	end 'run'
+#endif
+
+function main() returns ExitCode
+	#if os(Windows) or os(Linux) or os(macOS)
+		var pool = try Pool.open(0) otherwise return 1
+		try run(pool) otherwise (failure) 'failed'
+			print("{failure}\n")
+		end 'failed'
+		print("{pool.reports}\n") // 3
+		pool.close()
+	#endif
+	return 0
+end 'main'
+```
+
+A thread may call back before the call that started it returns, so the loop may have less to serve than there are threads,
+or nothing.
+
 ## Errors of a Call
 
-Every foreign function can fail with `ForeignError`, so a call without `try` is **E3057**, and so can `keep`, `release`, `missingFunctions` and the
+Every foreign function can fail with `ForeignError`, so a call without `try` is **E3057**, and so can `keep`, `release`, `serve`, `missingFunctions` and the
 members about [memory that C keeps](#memory-that-c-keeps). `open`
 fails with `ForeignOpenError`. `close` and `lastError` cannot fail.
 
@@ -1011,13 +1173,13 @@ fails with `ForeignOpenError`. `close` and `lastError` cannot fail.
 | `ended` | the worker had already died, so no call was made; also a call of C during which an [ender](#enders) ended the worker, or a function that it called made a call that ended it |
 | `nullPointer(function)` | C gave null where the declaration has no `Option`: a `String` result, or a foreign pointer that it returned or `sets`; where it gave null to a [function that it calls](#functions-that-c-calls), the name is that function's type's and the worker is ended; or `readMemory` was given `ForeignPointer.none` |
 | `textHoldsZero` | a text the call lends, by itself or in a record, holds a zero, so C was not called |
-| `tooLarge(function)` | the arguments of the call with what they point at, or the text it returns, are more than the 1 GiB that a call can pass, or the system refused the memory for them or for the table of the functions that C may call, which macOS does not do; where it is the returned text, C has already run; where it is what C gave a function that it calls, the worker is ended; or `allocate`, `writeBlock`, `readBlock` or `readMemory` was given more bytes than that, or `allocate` more than C's allocator gives |
+| `tooLarge(function)` | the arguments of the call with what they point at, or the text it returns, are more than the 1 GiB that a call can pass, or the system refused the memory for them or for the table of the functions that C may call, which macOS does not do; where it is the returned text, C has already run; where it is what C gave a function that it calls, the worker is ended; or `allocate`, `writeBlock`, `readBlock` or `readMemory` was given more bytes than that, or `allocate` more than C's allocator gives; or more than 1,023 [threads that C started](#threads-that-c-starts) called the program at once, which the text says after the function's name, and the worker is ended |
 | `outOfRange(function)` | a number that C returned or wrote is outside its type's range; for one that C gave a function that it calls, the name is that function's type's and the worker is ended; or `writeBlock` or `readBlock` reaches past the end of the block |
 | `pointerOfAnother(function)` | a pointer that the call passes belongs to another foreign value, or to one that was opened before this one, so C was not called; or `release` was given what another value keeps, or `freeBlock`, `writeBlock`, `readBlock` or `readMemory` a block or a pointer of another's; or a function that C calls gave such a pointer, and then the name is that function's type's and the worker is ended |
 | `callbackEnded(function)` | C called a function that was released, or that was given for one call that has returned; the name is that of the function's type, and the worker is ended |
-| `protocolBroken` | C called the program from a thread of its own or while no code of C's ran, left a function of the program's by a `longjmp` or an exception, ended a call while a function that was called later waited on another fiber, or on another thread than it was called on, or called one that changes what it captured while it ran; the worker is ended |
+| `protocolBroken` | C called the program while no code of C's ran on its thread, left a function of the program's by a `longjmp` or an exception, ended a thread within a call that such a function made, ended a call while a function that was called later on its thread waited on another fiber, or on another thread than it was called on, or called one that changes what it captured while it ran; the worker is ended. [Threads That C Starts](#threads-that-c-starts) says when a leave is seen |
 | `callbacksFull(function)` | the value has given C as many functions as it can, 1,024, so C was not called |
-| `deadlinePassed` | the call of C spent the value's [deadline](#deadlines), and the worker was ended |
+| `deadlinePassed` | the request spent the value's [deadline](#deadlines), or the worker did not end a [`serve`](#serving-the-threads-of-c) within 5 seconds of its time, and the worker was ended |
 
 `code` says how the worker's process ended:
 
@@ -1036,9 +1198,11 @@ The program also checks every reply of the worker, and ends a worker that writes
 A call that fails after C has run gives none of the pointers that C made. A function that `sets` a pointer and also fails
 with `outOfRange` leaves C's object in the worker, where `close` ends it.
 
-The worker runs every call on one thread, and ends when that thread does, whatever other threads the library has. C may end that thread
+The worker runs each call on one thread of its own, and ends when that thread does, whatever other threads
+the library has. A call that a function of the program's makes for a [thread that C started](#threads-that-c-starts) runs on that one
+instead, and fails with `protocolBroken` where it ends during the call. C may end the worker's own thread
 alone: by `ExitThread` or a fiber that comes to its end on Windows, by `pthread_exit` or the system call `exit` on Linux, by
-`pthread_exit` or `pthread_cancel` on macOS. The call then fails with `exited`, and `code` is what the thread ended with, which is 0
+`pthread_exit` or `pthread_cancel` on macOS. The call on it then fails with `exited`, and `code` is what the thread ended with, which is 0
 after a `pthread_exit` or a cancel. On macOS the library's other threads get a second to end first; one that calls `exit` with another code
 later than that does not change the 0, and what C's streams still hold is lost where a thread goes on, an idle one of a dispatch queue
 among them ([What Is Isolated](#what-is-isolated) has the ends that are not seen there). On Linux it is also 0 where the
@@ -1119,9 +1283,9 @@ end 'main'
 ## Deadlines
 
 A call of a C function takes as long as C takes, so C that hangs holds its caller. `value.setDeadline(deadline)` sets how long
-each later call of a C function of the value may take, as a [`WaitDeadline`](/docs/stdlib/io/#waitdeadline):
+each later request of the value may take, as a [`WaitDeadline`](/docs/stdlib/io/#waitdeadline):
 `WaitDeadline.within(ms)`, or `WaitDeadline.none`, which a value has from its `open`. It takes `mutates self`, cannot fail and
-asks the worker nothing. It holds for each call that begins after it.
+asks the worker nothing. It holds for each request that begins after it.
 
 ```maxon
 #if os(Windows)
@@ -1161,18 +1325,23 @@ function main() returns ExitCode
 end 'main'
 ```
 
-A call that has spent its deadline fails with `deadlinePassed`, and its worker is ended by force: what C had not yet written
+A request that has spent its deadline fails with `deadlinePassed`, and its worker is ended by force: what C had not yet written
 out is lost, and every later call of the value fails with `ended`. `close` the value, and `open` another to go on.
 
-- **What counts** is the time that the call waits for C, on the clock that [`Clock`](/docs/stdlib/runtime/#clock) reads, which a
-  change of the date does not move.
+- **Which requests keep to it**: a call of a C function, `allocate`, `freeBlock`, `writeBlock`, `readBlock`, `readMemory` and
+  `missingFunctions`, each with the whole of it. `missingFunctions` asks for each function that the type declares by a request of its own,
+  and each of these has the whole of it. `open` comes before one can be set, a `serve` has a time of its own, and `close`
+  has its 5 seconds.
+- **What counts** is all the time in which the request waits for C, however quickly C calls the program back, on the clock that
+  [`Clock`](/docs/stdlib/runtime/#clock) reads, which a change of the date does not move.
 - **The program's own functions do not count.** While a [function that C calls](#functions-that-c-calls) runs, the deadline of
   the call that C runs in stands still, however long the function takes and whatever it waits for.
-- **A call of C that such a function makes has a deadline of its own**: the whole of the time that its value has as it begins.
-  Where such a call of the same value passes it, it fails with `deadlinePassed`, and the calls of C around it with `ended`.
-- **Only calls of C functions have one.** `open`, `missingFunctions` and `close` do not keep to it.
+- **A function that C asks for as the time runs out still runs**, once. After it the call takes C's return alone, so a library
+  that calls back without a pause ends at its deadline.
+- **A request that such a function makes has a deadline of its own**: the whole of the time that its value has as it begins.
+  Where such a request of the same value passes it, it fails with `deadlinePassed`, and the calls of C around it with `ended`.
 
-A call fails with `deadlinePassed` once its worker has ended, and waits 5 seconds at the most for that end after the deadline. A
+A request fails with `deadlinePassed` once its worker has ended, and waits 5 seconds at the most for that end after the deadline. A
 worker that the system holds in a call of its own, as in a read of a drive that does not answer, goes when the system lets it.
 
 ## Enders
@@ -1238,7 +1407,8 @@ function main() returns ExitCode
 end 'main'
 ```
 
-- **A call of C that the worker runs fails with `ended`**, and the value has ended: `close` it, and `open` another to go on.
+- **A call of C that the worker runs fails with `ended`**, as does a [`serve`](#serving-the-threads-of-c) that waits, and the
+  value has ended: `close` it, and `open` another to go on.
 - **`end()` waits for nothing**, so a call made right after it, or one whose reply was there already, may still give its result,
   and the calls after it fail with `ended`.
 - **A worker that C had crashed first says `crashed`**, and one that had exited says `exited`: the call is told how the worker
@@ -1445,7 +1615,8 @@ of `ucrtbase.dll` on Windows, is at `close` at the latest. A worker that crashes
 
 ## Calls, Threads and Processes
 
-All calls of one value run on the main thread of its worker. A foreign function changes its value, as a method with
+The program's calls of one value run on the main thread of its worker, and a call that a function makes while it answers a
+thread of C's runs on that thread. A foreign function changes its value, as a method with
 `mutates self` does, so the value takes one call at a time and must be a `var`.
 
 Two values are two workers, two processes: what C holds in its variables in one is not in the other. Nothing is shared.
@@ -1489,7 +1660,7 @@ process and back, as does each call that C makes of the program, and `open` star
 
 ## Names That Collide
 
-The compiler supplies `open`, `close`, `lastError`, `keep`, `release`, `missingFunctions`, `setDeadline`, `ender`, `allocate`, `freeBlock`, `writeBlock`,
+The compiler supplies `open`, `close`, `lastError`, `keep`, `release`, `serve`, `missingFunctions`, `setDeadline`, `ender`, `allocate`, `freeBlock`, `writeBlock`,
 `readBlock` and `readMemory`, so no member of a foreign type has one of these names (**E3006**).
 A C function of such a name is called through a C function of your own with another name, in a library of your own:
 

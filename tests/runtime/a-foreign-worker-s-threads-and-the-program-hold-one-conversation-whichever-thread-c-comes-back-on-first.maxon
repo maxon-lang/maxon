@@ -1,0 +1,246 @@
+// A thread that C made calls the program while the serving thread's call runs, and the function makes a call of its own on it. During that one C calls the
+// program on the serving thread, and then comes back from the first call, which is not the innermost any more: it waits, and the program hears of it
+// last. Each message of the worker names the innermost call that runs and how many callbacks wait in all, whichever thread it comes from, and the
+// text that the first call gives, whose memory lies below what the others wrote, is whole. The test's C functions hold the order: the one on
+// the other thread comes back only once the serving thread waits.
+//
+// A callback that comes on such a thread while the worker lays out the result of another there breaks the protocol, as on the serving thread. With
+// every place of the table of threads but one taken, a thread takes that, gives it back and leaves it to the next. With none left the worker ends, and
+// the call says that it is too large and which limit it passed.
+//
+// Each worker has a deadline for its calls, by which one that waits for a thread that never comes ends.
+// with: runtime/foreigners
+// with: runtime/handcallbacks
+// with: runtime/members
+// unsupported-targets: wasm32-wasi
+// model-gap: files
+// deadline-ms: 60000
+//> C calls back on a thread of its own: request 0, depth 1, number 0
+//> C calls back on the serving thread: request 1, depth 2, number 1
+//> the call on the thread of C's: returned 6: request 1, depth 1, number 2
+//> the first call: the text "below the others": request 0, depth 0, number 3
+//> a call as a result is laid out on a thread of C's: protocol broken, then ended
+//> one place for a thread: returned 1, for the next: returned 1
+//> no place for a thread: too large (more than 1023 threads of C's called the program back at once), then ended
+
+#if os(Windows) or os(Linux) or os(macOS)
+	let actsIndex = 0 as Count
+
+	let withinIndex = 1 as Count
+
+	// The argument words of the first C function: the callback's address, and what it does.
+	let addressArgument = 0 as Count
+
+	let kindArgument = 1 as Count
+
+	let argumentCount = 2 as Count
+
+	let kindTalks = 0 as Count
+
+	let kindThread = 1 as Count
+
+	let kindFills = 2 as Count
+
+	let kindFull = 3 as Count
+
+	// What the function of the program is given: the thread that C called it on, or a word for the result that is laid out as another callback comes.
+	let onServing = 0 as Count
+
+	let onAnother = 1 as Count
+
+	let withinResult = 6 as Count
+
+	let textOfFirst = "below the others"
+
+	let textOfFirstBytes = 4096 as Count
+
+	// A word of the page that has the worker's record, past the record, by which the call on the thread of C's says that it runs.
+	let withinPlace = 4080 as Count
+
+	// Every place but the serving thread's, and numbers that no thread has.
+	let places = 1023 as Count
+
+	let strangers = 0x4000000000000000 as Count
+
+	let ampleMillis = 20000 as Count
+
+	let benchWorker = 0 as Count
+
+	let benchType = 8 as Count
+
+	// The number of the bench's first request, from which the numbers are told.
+	let benchFirst = 16 as Count
+
+	let benchBytes = 24 as Count
+
+	// acts is the C function of the serving thread.
+	function acts(call Count) returns Count
+		let address = handArgument(call, index: addressArgument)
+		let kind = handArgument(call, index: kindArgument)
+		let served = wordAt(__Raw.foreignWorkersAddress(), offset: 0)
+		if kind == kindTalks then return talks(served, address: address)
+		if kind == kindFills then keysPlanted(served, count: places - 1)
+		if kind == kindFull then keysPlanted(served, count: places)
+		return handCalledOnThread(address)
+	end 'acts'
+
+	function talks(served Count, address Count) returns Count
+		_ = handThreadAt(handStub(handSlot(address)))
+		while __Raw.loadAcquire(served, offset: withinPlace) == 0 'within'
+			__Raw.spinPause()
+		end 'within'
+		_ = handCalled(address, words: 0, count: 0)
+		let text = servedPages(textOfFirstBytes)
+		_ = storeNextText(text, offset: 0, text: textOfFirst)
+		return text
+	end 'talks'
+
+	// within is the C function that the function of the program calls on the thread of C's. It comes back once the serving thread has come back from C
+	// and waits, for which the turn is free with that thread first in the line.
+	function within(_ Count) returns Count
+		let served = wordAt(__Raw.foreignWorkersAddress(), offset: 0)
+		__Raw.storeRelease(served, offset: withinPlace, value: 1)
+		while __Raw.loadAcquire(served, offset: servedTurn) != turnFree or __Raw.loadAcquire(served, offset: servedLineFirst) != threadRowAt(served, index: 0) 'waits'
+			__Raw.spinPause()
+		end 'waits'
+		return withinResult
+	end 'within'
+
+	function keysPlanted(served Count, count Count)
+		for index in 1 to count 'keys'
+			__Raw.storeRelease(wordAt(served, offset: servedThreads), offset: entriesBytes(index, each: wordBytes), value: __Raw.wrappingAdd(strangers, right: index))
+		end 'keys'
+	end 'keysPlanted'
+
+	// threadTold is the entry routine: C gives nothing, and the function gets which thread it is.
+	function threadTold(_ Count, area Count) returns Count
+		let served = wordAt(__Raw.foreignWorkersAddress(), offset: 0)
+		let until = fieldAt(area, offset: headedBytes(givenWords, count: 1, each: wordBytes))
+		foreignEntryRoom(until)
+		__Raw.storeWord(area, offset: givenCount, value: 1)
+		__Raw.storeWord(area, offset: givenWords, value: onServing if wordAt(served, offset: servedHolder) == threadRowAt(served, index: 0) else onAnother)
+		return until
+	end 'threadTold'
+
+	// interruptedResult is a result routine during which C calls again on the same thread.
+	function interruptedResult(_ Count, _ Count) returns Count
+		return handCalled(__Raw.codeStartAddress(), words: 0, count: 0)
+	end 'interruptedResult'
+
+	// message is what the worker's last message says beside its status, its numbers told from the first request's.
+	function message(bench Count) returns String
+		let view = wordAt(wordAt(bench, offset: benchWorker), offset: foreignView)
+		let first = wordAt(bench, offset: benchFirst)
+		let request = __Raw.wrappingSub(wordAt(view, offset: foreignCallbackRequestOffset), right: first)
+		let number = __Raw.wrappingSub(wordAt(view, offset: foreignReplyNumberOffset), right: first)
+		return "request {request}, depth {wordAt(view, offset: foreignCallbackDepthOffset)}, number {number}"
+	end 'message'
+
+	// talksThunk is the function of the program of the conversation, and answersThunk that of the other calls.
+	function talksThunk(_ Count, library Count, area Count) returns Count
+		let bench = wordAt(library, offset: 0)
+		if given(area, index: 0) == onServing 'serving'
+			print("C calls back on the serving thread: {message(bench)}\n")
+			return foreignOk
+		end 'serving'
+		print("C calls back on a thread of its own: {message(bench)}\n")
+		let worker = wordAt(bench, offset: benchWorker)
+		foreignEnter(worker, request: __Raw.frameBuffer(foreignRequestBytes))
+		let begun = foreignBegin(worker, arguments: 0, places: 0)
+		let status = foreignCall(worker, index: withinIndex, givesText: 0) if begun == foreignOk else begun
+		let outcome = outcomeName(worker, status: status)
+		foreignLeave(worker)
+		print("the call on the thread of C's: {outcome}: {message(bench)}\n")
+		return foreignOk
+	end 'talksThunk'
+
+	function answersThunk(_ Count, _ Count, area Count) returns Count
+		gives(area, result: given(area, index: 0))
+		return foreignOk
+	end 'answersThunk'
+
+	function calledStatus(bench Count, kind Count, givesText Count) returns Count
+		let worker = wordAt(bench, offset: benchWorker)
+		let begun = foreignBegin(worker, arguments: argumentCount, places: 0)
+		if begun != foreignOk then return begun
+		let box = boxOf(0, captured: 0)
+		done(worker, status: foreignCallbackLent(worker, at: foreignArgumentOffset(addressArgument), box: box, library: bench, callbackType: wordAt(bench, offset: benchType)), step: "the binding of a callback")
+		foreignWord(worker, at: foreignArgumentOffset(kindArgument), value: kind)
+		__Raw.storeWord(bench, offset: benchFirst, value: __Raw.wrappingAdd(wordAt(worker, offset: foreignLastNumber), right: 1))
+		let status = foreignCall(worker, index: actsIndex, givesText: givesText)
+		freeUncounted(box)
+		return status
+	end 'calledStatus'
+
+	// outcomeOf is how a call of the C function ended, with the limit that the runtime told.
+	function outcomeOf(bench Count, kind Count) returns String
+		let worker = wordAt(bench, offset: benchWorker)
+		foreignEnter(worker, request: __Raw.frameBuffer(foreignRequestBytes))
+		let status = calledStatus(bench, kind: kind, givesText: 0)
+		let outcome = outcomeName(worker, status: status)
+		let limit = foreignResultText(worker)
+		foreignLeave(worker)
+		return outcome if limit.isEmpty() else "{outcome} ({limit})"
+	end 'outcomeOf'
+
+	function benchOf(thunk Count) returns Count
+		let bench = allocUncounted(benchBytes)
+		let worker = handWorker()
+		foreignDeadlineSet(worker, millis: ampleMillis)
+		handKnown(worker, index: actsIndex, code: __Raw.codeAddress("acts"))
+		handKnown(worker, index: withinIndex, code: __Raw.codeAddress("within"))
+		__Raw.storeWord(bench, offset: benchWorker, value: worker)
+		__Raw.storeWord(bench, offset: benchType, value: callbackTypeOf(thunk, name: "Talks"))
+		__Raw.storeWord(wordAt(bench, offset: benchType), offset: foreignCallbackTypeEntryOffset, value: __Raw.codeAddress("threadTold"))
+		return bench
+	end 'benchOf'
+
+	function benchEnded(bench Count)
+		foreignClose(wordAt(bench, offset: benchWorker))
+		callbackTypeDropped(wordAt(bench, offset: benchType))
+		freeUncounted(bench)
+	end 'benchEnded'
+
+	function conversation()
+		let bench = benchOf(__Raw.codeAddress("talksThunk"))
+		let worker = wordAt(bench, offset: benchWorker)
+		foreignEnter(worker, request: __Raw.frameBuffer(foreignRequestBytes))
+		let status = calledStatus(bench, kind: kindTalks, givesText: 1)
+		let how = "the text \"{foreignResultText(worker)}\"" if status == foreignOk else outcomeName(worker, status: status)
+		foreignLeave(worker)
+		print("the first call: {how}: {message(bench)}\n")
+		benchEnded(bench)
+	end 'conversation'
+
+	function interrupted()
+		let bench = benchOf(__Raw.codeAddress("answersThunk"))
+		__Raw.storeWord(wordAt(bench, offset: benchType), offset: foreignCallbackTypeResultOffset, value: __Raw.codeAddress("interruptedResult"))
+		let first = outcomeOf(bench, kind: kindThread)
+		print("a call as a result is laid out on a thread of C's: {first}, then {outcomeOf(bench, kind: kindThread)}\n")
+		benchEnded(bench)
+	end 'interrupted'
+
+	function crowded()
+		let bench = benchOf(__Raw.codeAddress("answersThunk"))
+		let first = outcomeOf(bench, kind: kindFills)
+		print("one place for a thread: {first}, for the next: {outcomeOf(bench, kind: kindFills)}\n")
+		let full = outcomeOf(bench, kind: kindFull)
+		print("no place for a thread: {full}, then {outcomeOf(bench, kind: kindThread)}\n")
+		benchEnded(bench)
+	end 'crowded'
+
+	function harness() returns ExitCode
+		conversation()
+		interrupted()
+		crowded()
+		return 0
+	end 'harness'
+#else
+	function harness() returns ExitCode
+		panic("this target has no worker of a foreign library")
+	end 'harness'
+#endif
+
+function main() returns ExitCode
+	return harness()
+end 'main'

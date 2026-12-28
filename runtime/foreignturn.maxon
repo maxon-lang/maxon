@@ -1,0 +1,394 @@
+// The turn: the lock by which the threads of a foreign library's worker take turns to speak with the program, one at a time and in the order in which
+// they come (foreigncallbacks.maxon). The worker's record has the words of the turn, and each thread has a row of a table, by which it waits.
+//
+// It takes no box of the heap and panics nowhere, as foreign.maxon says of the whole role. Each system's files define threadSlept, threadWoken,
+// threadSleepsMade and servedDeadline, and threadKeyMade, threadWatched, threadAloneEnds and entryMayBeCancelled, by which a thread's end is seen
+// (threadEnded).
+// threadSlept sleeps once while the turn has not come to a row, may return early, and is false once a deadline has passed.
+
+#if os(Windows) or os(Linux) or os(macOS)
+	// The turn's words of the worker's record, after those of callbacks. All but the first belong to whoever has the turn: the line of those that
+	// wait, its first and its last, the row of the thread that has the turn, the number of the innermost request in which C runs or a serve waits, 0
+	// for none, where that request's area ends, and the row of the innermost serve, 0 for none.
+	let servedTurn = (servedRoutines + 2 * wordBytes) as Count
+
+	let servedLineFirst = servedTurn + wordBytes
+
+	let servedLineLast = servedLineFirst + wordBytes
+
+	let servedHolder = servedLineLast + wordBytes
+
+	let servedRunning = servedHolder + wordBytes
+
+	let servedRunningEnd = servedRunning + wordBytes
+
+	let servedServing = servedRunningEnd + wordBytes
+
+	// Where the keys and the rows of the table of threads lie.
+	let servedThreads = servedServing + wordBytes
+
+	let servedRows = servedThreads + wordBytes
+
+	// Windows' functions by which a thread sleeps and is woken.
+	let servedSleepFunction = servedRows + wordBytes
+
+	let servedWakeFunction = servedSleepFunction + wordBytes
+
+	// A record that holds the words above is this long.
+	let servedTurnWordsEnd = servedWakeFunction + wordBytes
+
+	// What the first word of the turn holds: nothing has it, or a thread has it and none arrived since its last look, or the row of the newest
+	// arrival, whose link leads to the one before it. No row lies at either of the two numbers.
+	let turnFree = 0 as Count
+
+	let turnHeld = 1 as Count
+
+	// The table of threads has a key and a row for each thread that is in an entry of a callback, and for the one that serves. Neither is ever
+	// given back, so a thread that wakes or lines a waiter writes nothing that is gone.
+	let threadRows = 1024 as Count
+
+	// A key is one of these, or the number of its row's thread with threadKeyBias added. One that was used is never unused again.
+	let threadKeyUnused = 0 as Count
+
+	let threadKeyFree = 1 as Count
+
+	let threadKeyBias = 2 as Count
+
+	// A row is written by its thread alone, but for the words of its node.
+	let threadRowBytes = 512 as Count
+
+	let rowThread = 0 as Count
+
+	let rowDepth = 8 as Count
+
+	// The node of a row, by which its thread waits: the link, the number that it waits for, 0 for a callback and else that of a returned call or of
+	// a serve, whether the turn has come, and whether a serve's node has been put in the line.
+	let nodeNext = 16 as Count
+
+	let nodeNumber = 24 as Count
+
+	let nodeWord = 32 as Count
+
+	let nodeLined = 40 as Count
+
+	let turnAwaited = 0 as Count
+
+	let turnGiven = 1 as Count
+
+	// The levels of a thread past those in its row lie in blocks of their own, the first of firstFurtherLevels and each twice the one before,
+	// which the row keeps the addresses of.
+	let rowFurtherLevels = 48 as Count
+
+	let rowFurtherBlocks = 7 as Count
+
+	let firstFurtherLevels = 2048 as Count
+
+	// The room of macOS' mutex and condition.
+	let rowMutex = 104 as Count
+
+	let rowCondition = 168 as Count
+
+	let rowLevels = 216 as Count
+
+	let rowLevelCount = 8 as Count
+
+	// The words of the mark by which a thread's end is seen (threadWatched), past the rows and not in the record, which a worker that C never calls
+	// back in has too: the key of the system's own, and ntdll's function that says whether the process is ending.
+	let markKey = 0 as Count
+
+	let markShutdownFunction = 8 as Count
+
+	let markBytes = 16
+
+	// threadTableMade makes the table of threads, before the serving thread claims row 0. Its pages are zeroed, so no key was used.
+	function threadTableMade(served Count)
+		let keyBytes = threadRows * wordBytes
+		let table = servedPages(keyBytes + threadRows * threadRowBytes + markBytes)
+		if table == 0 then servedRefused(foreignEndingNoMemory)
+		__Raw.storeWord(served, offset: servedThreads, value: table)
+		__Raw.storeWord(served, offset: servedRows, value: fieldAt(table, offset: keyBytes))
+	end 'threadTableMade'
+
+	function threadRowAt(served Count, index Count) returns Count
+		return fieldAt(wordAt(served, offset: servedRows), offset: servedEntries(index, each: threadRowBytes))
+	end 'threadRowAt'
+
+	function threadMark(served Count) returns Count
+		return threadRowAt(served, index: threadRows)
+	end 'threadMark'
+
+	// threadRow is the row of the thread of a number, or listEnd where it has none. Only the thread itself, or a handler on it, looks for or writes
+	// its number, so the answer cannot change under it. A key is taken from unused only where every key before it is in use, and never goes back,
+	// so the first unused one ends the search.
+	function threadRow(served Count, number Count) returns Count
+		let keys = wordAt(served, offset: servedThreads)
+		let key = __Raw.wrappingAdd(number, right: threadKeyBias)
+		for index in 0 upto threadRows 'keys'
+			let held = __Raw.loadAcquire(keys, offset: servedEntries(index, each: wordBytes))
+			if held == key then return threadRowAt(served, index: index)
+			if held == threadKeyUnused then break 'keys'
+		end 'keys'
+		return listEnd
+	end 'threadRow'
+
+	// threadRowClaimed takes a row for the thread of a number, which has none, or ends the worker where every row is taken: to wait for one could be
+	// to wait for good, as those that have one may wait for this thread. It is Go's needm (proc.go), and threadGone its dropm, over a fixed table
+	// found by the thread's number: the worker on Linux has no thread-local storage of its own, and a row that is never freed may be written by a
+	// waker that comes late.
+	function threadRowClaimed(served Count, number Count) returns Count
+		// A child of vfork has the worker's memory, and claims nothing in it.
+		servedUnlessAnotherProcess(served)
+		let keys = wordAt(served, offset: servedThreads)
+		for index in 0 upto threadRows 'claims'
+			let offset = servedEntries(index, each: wordBytes)
+			let held = __Raw.loadAcquire(keys, offset: offset)
+			if isVacantKey(held) and __Raw.compareExchange(keys, offset: offset, expected: held, desired: __Raw.wrappingAdd(number, right: threadKeyBias)) == held 'claimed'
+				let row = threadRowAt(served, index: index)
+				__Raw.storeWord(row, offset: rowThread, value: number)
+				return row
+			end 'claimed'
+		end 'claims'
+		servedEnded(served, reason: foreignEndingCrowded)
+		return listEnd
+	end 'threadRowClaimed'
+
+	function isVacantKey(key Count) returns bool
+		return key == threadKeyUnused or key == threadKeyFree
+	end 'isVacantKey'
+
+	// threadGone frees the row of a thread whose outermost entry ends, for another thread to claim: nothing in the row is the entry's after it.
+	function threadGone(served Count, row Count)
+		let index = __Raw.wrappingSub(row, right: wordAt(served, offset: servedRows)) / threadRowBytes
+		__Raw.storeRelease(wordAt(served, offset: servedThreads), offset: servedEntries(index, each: wordBytes), value: threadKeyFree)
+	end 'threadGone'
+
+	// The value that marks a thread for its end to be seen, which the system tells only of one whose value is not 0.
+	let threadMarked = 1 as Count
+
+	// threadEnded is what the system calls, by the stub past the slots', as a thread ends that is still in a call of C that a function of the
+	// program's made: C will not come back from it, and the program would wait for good. Go's cgoBindM (proc.go) has dropm called so, but by a
+	// mark that stays for as long as the thread lives.
+	//
+	// Where entryMayBeCancelled, the mark stands for the whole of the thread's outermost entry: a cancel would else end a thread that waits there
+	// for its answer or for the turn, which nobody then has or which goes to a row that nobody waits by. Elsewhere such an end leaves by the
+	// entry's own frame, whose handler sees it (foreignJumped).
+	//
+	// No system tells of an end that runs none of the thread's own code, as by TerminateThread: only a deadline ends the call that waits then.
+	function threadEnded(served Count)
+		if threadAloneEnds(served) then servedEnded(served, reason: foreignEndingBroken)
+	end 'threadEnded'
+
+	// topLevel is the level of a row that no callback of its thread waits above.
+	function topLevel(served Count, row Count) returns Count
+		return threadLevel(served, row: row, depth: wordAt(row, offset: rowDepth))
+	end 'topLevel'
+
+	// threadLevel is the address of a level of a row, which never moves: the first levels lie in the row, and those past them in blocks that
+	// the row's thread takes as it first needs them and that stay with the row.
+	function threadLevel(served Count, row Count, depth Count) returns Count
+		if depth < rowLevelCount then return fieldAt(row, offset: __Raw.wrappingAdd(rowLevels, right: servedEntries(depth, each: servedLevelBytes)))
+		var past = __Raw.wrappingSub(depth, right: rowLevelCount)
+		var levels = firstFurtherLevels
+		for block in 0 upto rowFurtherBlocks 'blocks'
+			if past < levels 'here'
+				let kept = fieldAt(row, offset: __Raw.wrappingAdd(rowFurtherLevels, right: servedEntries(block, each: wordBytes)))
+				var pages = wordAt(kept, offset: 0)
+				if pages == 0 'first'
+					pages = servedPages(servedEntries(levels, each: servedLevelBytes))
+					if pages == 0 then break 'blocks'
+					__Raw.storeWord(kept, offset: 0, value: pages)
+				end 'first'
+				return fieldAt(pages, offset: servedEntries(past, each: servedLevelBytes))
+			end 'here'
+			past = __Raw.wrappingSub(past, right: levels)
+			levels = __Raw.wrappingAdd(levels, right: levels)
+		end 'blocks'
+		servedEnded(served, reason: foreignEndingTooLarge)
+		return 0
+	end 'threadLevel'
+
+	// A time on foreignTicks that never passes.
+	let noThreadDeadline = 0xFFFFFFFFFFFFFFFF as Count
+
+	// turnTaken returns once the thread of a row has the turn, which it wants for number: 0 for a callback, and else the number of a returned call.
+	// Go's lock2 (lock_spinbit.go), but a waiter is handed the turn and does not try for it again, so that none overtakes another, and it does not
+	// spin, since the holder keeps the turn for as long as a function of the program's runs.
+	function turnTaken(served Count, row Count, number Count)
+		turnAsked(row, number: number)
+		turnJoined(served, row: row)
+		turnAwaitedBy(row)
+	end 'turnTaken'
+
+	// turnLeft gives the turn up: to the first of the line that may have it, and else to nobody. Go's unlock2 and unlock2Wake (lock_spinbit.go),
+	// but the holder chooses before it gives up, so that the line needs no lock of its own and the word is never free between two holders. It may
+	// rest free with waiters in the line, none of which may have the turn until another has had it.
+	function turnLeft(served Count)
+		if wordAt(served, offset: servedLineFirst) == listEnd and turnFreed(served) then return
+		while true 'arrivals'
+			turnGathered(served)
+			let row = turnNext(served)
+			if row != listEnd 'handed'
+				turnGivenTo(served, row: row)
+				threadWoken(row)
+				return
+			end 'handed'
+			if turnFreed(served) then return
+		end 'arrivals'
+	end 'turnLeft'
+
+	// serveBegun has the thread that has the turn, of row, wait in the request of number, whose area ends at areaEnd: that is the innermost
+	// request and serve from here on, and the serve around it is given back. The node is in no line yet: the thread puts it there once its time
+	// is up (serveAwaited), or the holder that answers what arrived in the serve does (serveLined), and waitLined lets one of the two.
+	function serveBegun(served Count, row Count, number Count, areaEnd Count) returns Count
+		turnAsked(row, number: number)
+		__Raw.storeWord(row, offset: nodeLined, value: 0)
+		let outer = wordAt(served, offset: servedServing)
+		__Raw.storeWord(served, offset: servedServing, value: row)
+		__Raw.storeWord(served, offset: servedRunning, value: number)
+		__Raw.storeWord(served, offset: servedRunningEnd, value: areaEnd)
+		return outer
+	end 'serveBegun'
+
+	// serveEnded is the holder's, a serve that has the turn again: the serve around it is the innermost one, and C runs in no request.
+	function serveEnded(served Count, outer Count)
+		__Raw.storeWord(served, offset: servedServing, value: outer)
+		__Raw.storeWord(served, offset: servedRunning, value: 0)
+	end 'serveEnded'
+
+	// serveAwaited returns once the turn has come to a serve that has given it up, which puts itself in the line at its deadline.
+	function serveAwaited(served Count, row Count, deadline Count)
+		while not turnHasCome(row) 'serving'
+			if not threadSlept(row, deadline: deadline) 'over'
+				if waitLined(row) then turnJoined(served, row: row)
+				turnAwaitedBy(row)
+			end 'over'
+		end 'serving'
+	end 'serveAwaited'
+
+	// serveLined is the holder's, as it has answered a callback that was made in the request of number: a serve that waits for that request goes to
+	// the line's end, behind all that have arrived.
+	function serveLined(served Count, number Count)
+		let row = wordAt(served, offset: servedServing)
+		if row == listEnd or wordAt(row, offset: nodeNumber) != number then return
+		turnGathered(served)
+		if waitLined(row) then turnLined(served, row: row)
+	end 'serveLined'
+
+	// turnAsked readies the node of a row that no line and no stack holds.
+	function turnAsked(row Count, number Count)
+		__Raw.storeWord(row, offset: nodeNumber, value: number)
+		__Raw.storeWord(row, offset: nodeWord, value: turnAwaited)
+	end 'turnAsked'
+
+	// turnJoined takes a free turn for the thread of a readied row, or puts the row on the stack of arrivals.
+	function turnJoined(served Count, row Count)
+		var seen = turnTried(served)
+		while seen != turnFree 'held'
+			let found = turnPushed(served, row: row, seen: seen)
+			if found == seen then return
+			seen = found
+			if seen == turnFree then seen = turnTried(served)
+		end 'held'
+		turnFoundFree(served, row: row)
+	end 'turnJoined'
+
+	// turnFoundFree is the holder that found the turn free. Whether it may have the turn is asked only now, by a holder: one that may not waits
+	// in the line and gives the turn up.
+	function turnFoundFree(served Count, row Count)
+		__Raw.storeWord(served, offset: servedHolder, value: row)
+		if turnOpenTo(served, row: row) 'open'
+			__Raw.storeWord(row, offset: nodeWord, value: turnGiven)
+			return
+		end 'open'
+		turnLined(served, row: row)
+		turnLeft(served)
+	end 'turnFoundFree'
+
+	function turnAwaitedBy(row Count)
+		while not turnHasCome(row) 'waiting'
+			_ = threadSlept(row, deadline: noThreadDeadline)
+		end 'waiting'
+	end 'turnAwaitedBy'
+
+	// turnTried takes a free turn, and gives what the word held: turnFree where the thread has the turn now.
+	function turnTried(served Count) returns Count
+		return __Raw.compareExchange(served, offset: servedTurn, expected: turnFree, desired: turnHeld)
+	end 'turnTried'
+
+	// turnPushed puts a row on the stack of arrivals where the turn's word still holds what was seen, and gives what it held.
+	function turnPushed(served Count, row Count, seen Count) returns Count
+		__Raw.storeWord(row, offset: nodeNext, value: seen)
+		return __Raw.compareExchange(served, offset: servedTurn, expected: seen, desired: row)
+	end 'turnPushed'
+
+	// turnGathered takes the stack of arrivals and puts them at the line's end, the first that came first: Go's unlock2Wake wakes the last that
+	// came but one time in sixteen, and here the threads of C's are answered as they arrive. The holder's.
+	function turnGathered(served Count)
+		var node = __Raw.atomicExchange(served, offset: servedTurn, value: turnHeld)
+		if node == turnHeld then return
+		let newest = node
+		var first = listEnd
+		while node != turnHeld 'arrivals'
+			let before = wordAt(node, offset: nodeNext)
+			__Raw.storeWord(node, offset: nodeNext, value: first)
+			first = node
+			node = before
+		end 'arrivals'
+		fifoAppend(served, head: servedLineFirst, tail: servedLineLast, first: first, last: newest, link: nodeNext)
+	end 'turnGathered'
+
+	// turnLined puts one row at the line's end. The holder's.
+	function turnLined(served Count, row Count)
+		__Raw.storeWord(row, offset: nodeNext, value: listEnd)
+		fifoAppend(served, head: servedLineFirst, tail: servedLineLast, first: row, last: row, link: nodeNext)
+	end 'turnLined'
+
+	// turnOpenTo is whether the thread of a row may have the turn: a callback always, and a returned call or a serve only as the innermost. The
+	// holder's, since a holder alone changes which request is the innermost.
+	function turnOpenTo(served Count, row Count) returns bool
+		let number = wordAt(row, offset: nodeNumber)
+		return number == 0 or number == wordAt(served, offset: servedRunning)
+	end 'turnOpenTo'
+
+	// turnNext takes the first of the line that may have the turn out of it, and gives its row, or listEnd. The holder's.
+	function turnNext(served Count) returns Count
+		// The word that leads to the row at hand, the line's first or the link of the row before it.
+		var leading = fieldAt(served, offset: servedLineFirst)
+		var before = listEnd
+		var row = wordAt(leading, offset: 0)
+		while row != listEnd 'waiting'
+			if turnOpenTo(served, row: row) 'open'
+				let after = wordAt(row, offset: nodeNext)
+				__Raw.storeWord(leading, offset: 0, value: after)
+				if after == listEnd then __Raw.storeWord(served, offset: servedLineLast, value: before)
+				return row
+			end 'open'
+			before = row
+			leading = fieldAt(row, offset: nodeNext)
+			row = wordAt(leading, offset: 0)
+		end 'waiting'
+		return listEnd
+	end 'turnNext'
+
+	// turnGivenTo hands the turn to the thread of a row that is in no line, which the holder wakes next: the store comes before the wake, or the
+	// thread could look, sleep and miss both. Nothing of the turn's words is the caller's after it.
+	function turnGivenTo(served Count, row Count)
+		__Raw.storeWord(served, offset: servedHolder, value: row)
+		__Raw.storeRelease(row, offset: nodeWord, value: turnGiven)
+	end 'turnGivenTo'
+
+	// turnFreed frees the turn, unless one has arrived since the holder's last look (turnGathered), which alone would be left with no one to
+	// wake it.
+	function turnFreed(served Count) returns bool
+		return __Raw.compareExchange(served, offset: servedTurn, expected: turnHeld, desired: turnFree) == turnHeld
+	end 'turnFreed'
+
+	function turnHasCome(row Count) returns bool
+		return __Raw.loadAcquire(row, offset: nodeWord) == turnGiven
+	end 'turnHasCome'
+
+	// waitLined is true for the one party that is to put a serve's node in the line.
+	function waitLined(row Count) returns bool
+		return __Raw.atomicExchange(row, offset: nodeLined, value: 1) == 0
+	end 'waitLined'
+#endif

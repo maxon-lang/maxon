@@ -1,0 +1,155 @@
+// The time that a call of C has runs from each message of the program's to the one that is read after it, however soon that comes: C that
+// calls back again and again, and so soon that the program sleeps for none of it, ends at its deadline as C that rests does. The function
+// that it calls ends the call by its result after a time that no deadline here comes near, so that a call without one fails and does not
+// hang.
+//
+// A message that is there once the time is spent is told apart: the reply is taken, and another callback ends the call, unrun. What it is, is
+// looked at once: a library that has it be a reply as the time is asked about and a callback right after gets no function run. The test writes
+// those in the section itself, while C rests for good.
+// with: runtime/deadlines
+// with: runtime/foreigners
+// with: runtime/handcallbacks
+// with: runtime/members
+// unsupported-targets: wasm32-wasi
+// model-gap: files
+// deadline-ms: 60000
+//> C that calls back without a pause, with 200 ms: deadline passed, before its time: false
+//> a reply that is there with no time left: replied, ended: false
+//> a callback that is there with no time left: timedOut, ended: true
+//> a callback that is there with time left: replied, ended: false
+//> a reply that turns into a callback once it is taken, with no time left: a callback false, runs 0
+//> a callback that turns into a reply once it is taken: a callback true, runs 1
+
+#if os(Windows) or os(Linux) or os(macOS)
+	let callsIndex = 3 as Count
+
+	let deadlineMs = 200 as Count
+
+	// A bound against a hang alone.
+	let stopsAfterMs = 20000 as Count
+
+	let goOn = 1 as Count
+
+	let stop = 2 as Count
+
+	// callsUntilStopped is C: it calls its argument until that says to stop.
+	function callsUntilStopped(call Count) returns Count
+		var said = goOn
+		while said == goOn 'calls'
+			said = handCalled(handArgument(call, index: 0), words: 0, count: 0)
+		end 'calls'
+		return said
+	end 'callsUntilStopped'
+
+	// What the callback gets as the library value: when the call began.
+	function bounded(box Count, library Count, area Count) returns Count
+		gives(area, result: goOn if millisSince(wordAt(library, offset: 0)) < stopsAfterMs else stop)
+		return foreignOk
+	end 'bounded'
+
+	function calledForGood() returns String
+		let worker = handWorker()
+		handKnown(worker, index: callsIndex, code: __Raw.codeAddress("callsUntilStopped"))
+		foreignDeadlineSet(worker, millis: deadlineMs)
+		let callbackType = callbackTypeOf(__Raw.codeAddress("bounded"), name: "Bounded")
+		let box = boxOf(0, captured: 0)
+		let begun = monotonicNanos()
+		foreignEnter(worker, request: __Raw.frameBuffer(foreignRequestBytes))
+		done(worker, status: foreignBegin(worker, arguments: 1, places: 0), step: "the begin of a call")
+		done(worker, status: foreignCallbackLent(worker, at: foreignArgumentOffset(0), box: box, library: begun, callbackType: callbackType), step: "the binding of a callback")
+		let outcome = outcomeName(worker, status: foreignCall(worker, index: callsIndex, givesText: 0))
+		foreignLeave(worker)
+		let isEarly = millisSince(begun) < deadlineMs
+		freeUncounted(box)
+		foreignClose(worker)
+		callbackTypeDropped(callbackType)
+		return "{outcome}, before its time: {isEarly}"
+	end 'calledForGood'
+
+	// takenWith is what the wait for the answer of C gives for a message of a status that is there, with a time left.
+	function takenWith(status Count, left Count) returns String
+		let worker = restingWorker()
+		foreignDeadlineSet(worker, millis: stopsAfterMs)
+		done(worker, status: foreignBegin(worker, arguments: 2, places: 0), step: "the begin of a call")
+		foreignWord(worker, at: foreignArgumentOffset(0), value: forGoodMs)
+		foreignWord(worker, at: foreignArgumentOffset(1), value: 0)
+		foreignPosted(worker, kind: foreignKindCallWord, index: restsIndex)
+		let view = wordAt(worker, offset: foreignView)
+		__Raw.storeWord(view, offset: foreignStatusOffset, value: status)
+		__Raw.storeRelease(view, offset: foreignReplyNumberOffset, value: foreignRequestWord(worker, offset: foreignRequestNumberOffset))
+		__Raw.storeWord(worker, offset: foreignLeft, value: left)
+		let wait = foreignAwaited(worker)
+		let hasEnded = wordAt(worker, offset: foreignState) != foreignOk
+		if not hasEnded 'rests'
+			foreignEndedByForce(worker)
+			foreignEndedAs(worker, state: foreignEnded, detail: 0)
+		end 'rests'
+		foreignClose(worker)
+		return "{wait}, ended: {hasEnded}"
+	end 'takenWith'
+
+	// turned is what comes of a message that the test changes between the wait that takes it and the answer: whether it is a callback, and how
+	// often the function ran.
+	function turned(before Count, after Count, left Count) returns String
+		let worker = restingWorker()
+		foreignDeadlineSet(worker, millis: stopsAfterMs)
+		let callbackType = callbackTypeOf(__Raw.codeAddress("counts"), name: "Counts")
+		let box = boxOf(0, captured: 0)
+		let runs = allocUncounted(wordBytes)
+		foreignEnter(worker, request: __Raw.frameBuffer(foreignRequestBytes))
+		done(worker, status: foreignBegin(worker, arguments: 3, places: 0), step: "the begin of a call")
+		foreignWord(worker, at: foreignArgumentOffset(0), value: forGoodMs)
+		foreignWord(worker, at: foreignArgumentOffset(1), value: 0)
+		done(worker, status: foreignCallbackLent(worker, at: foreignArgumentOffset(2), box: box, library: runs, callbackType: callbackType), step: "the binding of a callback")
+		let level = __Raw.frameBuffer(levelBytes)
+		done(worker, status: foreignLevelBegun(worker, level: level), step: "the level of a call")
+		foreignPosted(worker, kind: foreignKindCallWord, index: restsIndex)
+		let view = wordAt(worker, offset: foreignView)
+		let start = foreignRounded(__Raw.wrappingAdd(foreignRequestWord(worker, offset: foreignRequestStartOffset), right: foreignRequested(worker)), step: foreignBlockAlignment)
+		__Raw.storeWord(view, offset: foreignCallbackRequestOffset, value: wordAt(level, offset: levelNumber))
+		__Raw.storeWord(view, offset: foreignCallbackDepthOffset, value: 1)
+		__Raw.storeWord(view, offset: foreignCallbackSlotOffset, value: 0)
+		__Raw.storeWord(view, offset: foreignCallbackEndOffset, value: start)
+		__Raw.storeWord(view, offset: foreignStatusOffset, value: before)
+		__Raw.storeRelease(view, offset: foreignReplyNumberOffset, value: foreignRequestWord(worker, offset: foreignRequestNumberOffset))
+		__Raw.storeWord(worker, offset: foreignLeft, value: left)
+		if foreignAwaited(worker) != ForeignWait.replied then panic("the message was not taken")
+		__Raw.storeWord(view, offset: foreignStatusOffset, value: after)
+		let isCallback = foreignCalledBack(worker)
+		let ran = wordAt(runs, offset: 0)
+		_ = foreignLevelLeft(worker, level: level, status: foreignOk)
+		foreignEndedByForce(worker)
+		foreignEndedAs(worker, state: foreignEnded, detail: 0)
+		foreignLeave(worker)
+		foreignClose(worker)
+		freeUncounted(runs)
+		freeUncounted(box)
+		callbackTypeDropped(callbackType)
+		return "a callback {isCallback}, runs {ran}"
+	end 'turned'
+
+	// What the callback gets as the library value: the word that counts its runs.
+	function counts(box Count, library Count, area Count) returns Count
+		let runs = wordAt(library, offset: 0)
+		__Raw.storeWord(runs, offset: 0, value: __Raw.wrappingAdd(wordAt(runs, offset: 0), right: 1))
+		return foreignOk
+	end 'counts'
+
+	function harness() returns ExitCode
+		print("C that calls back without a pause, with {deadlineMs} ms: {calledForGood()}\n")
+		print("a reply that is there with no time left: {takenWith(foreignOk, left: 0)}\n")
+		print("a callback that is there with no time left: {takenWith(foreignCallbackAsked, left: 0)}\n")
+		print("a callback that is there with time left: {takenWith(foreignCallbackAsked, left: sleepNanos(stopsAfterMs))}\n")
+		print("a reply that turns into a callback once it is taken, with no time left: {turned(foreignOk, after: foreignCallbackAsked, left: 0)}\n")
+		print("a callback that turns into a reply once it is taken: {turned(foreignCallbackAsked, after: foreignOk, left: sleepNanos(stopsAfterMs))}\n")
+		return 0
+	end 'harness'
+#else
+	function harness() returns ExitCode
+		panic("this target has no worker of a foreign library")
+	end 'harness'
+#endif
+
+function main() returns ExitCode
+	return harness()
+end 'main'

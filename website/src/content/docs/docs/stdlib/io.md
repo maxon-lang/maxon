@@ -1649,7 +1649,8 @@ end 'WaitDeadline'
 How long a `StreamingSubprocess.wait` or a `waitExit` waits: `none` until the process ends, `within(timeoutMs)` at most
 `timeoutMs` milliseconds, which is at least one (`WaitDeadlineMs` is `int(1 to u64.max)`, so a `Count` takes `as WaitDeadlineMs`
 to be one). `setDeadline` of a foreign value takes one too, the [time that each later call of a C function may
-take](/docs/language/foreign-libraries/#deadlines). A run that collects a child's output takes the `WaitDeadlineMs` itself, never `none`. A deadline that passes on a run
+take](/docs/language/foreign-libraries/#deadlines), and so does its `serve`, the [time that it waits for the threads of
+C](/docs/language/foreign-libraries/#serving-the-threads-of-c). A run that collects a child's output takes the `WaitDeadlineMs` itself, never `none`. A deadline that passes on a run
 or on `StreamingSubprocess.wait` kills the child's whole process tree and throws `timeout`, or `treeNotEnded` when that tree cannot
 be fully ended ([MxSubprocessError](#mxsubprocesserror)). `Directory.removeTree` and `Directory.removeContents` take
 one as `waitForBusy`, the time they wait for an entry another process holds ([Directory](#directory)).

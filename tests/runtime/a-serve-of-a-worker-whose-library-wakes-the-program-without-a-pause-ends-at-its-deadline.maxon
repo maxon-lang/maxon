@@ -1,0 +1,98 @@
+// A library may write what wakes the program for as long as it likes. A serve of a program that gave C no function ends at its deadline beside
+// such a library, and no earlier. The worker is a real one, which runs as the serve waits. Its wakes are the test's: on Windows the event of its
+// reply is one that stays set, and elsewhere the program's socket is one of the test's, which a copy of the program writes to without a pause,
+// so the serve finds a wake whenever it looks, but for the moments in which the system has the copy wait.
+// with: runtime/foreigners
+// with: runtime/forks
+// with: runtime/members
+// unsupported-targets: wasm32-wasi
+// model-gap: files
+// deadline-ms: 60000
+//> a serve beside wakes that never cease: ended at its deadline true, no earlier true
+
+#if os(Windows) or os(Linux) or os(macOS)
+	let serveMillis = 50 as Count
+
+	// told serves beside the wakes that the test has set up, and says how the serve ended.
+	function told(worker Count)
+		let start = monotonicNanos()
+		let status = foreignServePlain(worker, millis: serveMillis)
+		let waited = __Raw.wrappingSub(monotonicNanos(), right: start)
+		print("a serve beside wakes that never cease: ended at its deadline {status == foreignOk}, no earlier {waited >= sleepNanos(serveMillis)}\n")
+	end 'told'
+#endif
+
+#if os(Linux) or os(macOS)
+	let floodBytes = 4096 as Count
+
+	// floodedWithoutEnd writes to a socket until the other side of it is closed.
+	function floodedWithoutEnd(socket Count)
+		let bytes = allocUncounted(floodBytes)
+		var sent = 0 as Count
+		while not failed(sent) or errnoOf(sent) == eagain 'flood'
+			#if os(Linux)
+				sent = __Raw.syscall6(linuxSysSendto, arg1: socket, arg2: bytes, arg3: floodBytes, arg4: linuxMsgNosignal or linuxMsgDontwait, arg5: 0, arg6: 0)
+			#else
+				sent = checked(__Raw.callImport6("sendto", arg1: socket, arg2: bytes, arg3: floodBytes, arg4: 0, arg5: 0, arg6: 0))
+			#endif
+		end 'flood'
+		freeUncounted(bytes)
+	end 'floodedWithoutEnd'
+
+	// flooded serves beside a worker whose program's socket a copy of the program floods. The copy does nothing else.
+	function flooded(worker Count)
+		let pair = __Raw.frameBuffer(pipeFdsBytes)
+		if failed(socketPairMade(pair, kind: sockStream)) then panic("the test's socket pair was not made")
+		let heard = pipeFd(pair, writeEnd: false)
+		let written = pipeFd(pair, writeEnd: true)
+		// A send of macOS heeds the flags of its socket alone.
+		#if os(macOS)
+			nonblockingCloseOnExec(written)
+		#endif
+		let copy = forked()
+		if copy == 0 'writer'
+			closeFd(heard)
+			floodedWithoutEnd(written)
+			return
+		end 'writer'
+		// The worker goes on as long as the socket that it shares with the program is open.
+		let shared = wordAt(worker, offset: foreignSocket)
+		__Raw.storeWord(worker, offset: foreignSocket, value: heard)
+		told(worker)
+		let status = __Raw.frameBuffer(wordBytes)
+		_ = signalProcess(copy, signal: killSignal)
+		_ = forkWaited(copy, status: status)
+		__Raw.storeWord(worker, offset: foreignSocket, value: shared)
+		closeFd(heard)
+		closeFd(written)
+		foreignClose(worker)
+	end 'flooded'
+#endif
+
+#if os(Windows)
+	function flooded(worker Count)
+		let always = __Raw.callImport4("CreateEventW", arg1: 0, arg2: 1, arg3: 1, arg4: 0)
+		if always == 0 then panic("the test's event was not made")
+		closeHandle(__Raw.loadWord(worker, offset: foreignReplyEvent))
+		__Raw.storeWord(worker, offset: foreignReplyEvent, value: always)
+		told(worker)
+		foreignClose(worker)
+	end 'flooded'
+#endif
+
+#if os(Windows) or os(Linux) or os(macOS)
+	function harness() returns ExitCode
+		let worker = foreignOpen()
+		done(worker, status: foreignBegin(worker, arguments: 0, places: 0), step: "the open of the worker")
+		flooded(worker)
+		return 0
+	end 'harness'
+#else
+	function harness() returns ExitCode
+		panic("this target has no worker of a foreign library")
+	end 'harness'
+#endif
+
+function main() returns ExitCode
+	return harness()
+end 'main'

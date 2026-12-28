@@ -1,0 +1,365 @@
+// The table of threads of a foreign library's worker. The serving thread has row 0. Another claims the first row that is free, where it has none,
+// and a row that was just claimed is as that of a thread in an entry: no callback waits and C runs above none of its levels. The search for a
+// thread's row ends at the first key that was never used. With every key in use the next claim ends the worker, and so does a level that cannot
+// be had. A level stays where it is, in its row or in a block that the row keeps for the thread that claims it next. A child of vfork claims
+// nothing. Each thread has its own place of errno. A function of the test in C's place does each step.
+// with: runtime/foreigners
+// with: runtime/handcallbacks
+// with: runtime/members
+// unsupported-targets: wasm32-wasi
+// model-gap: files
+// deadline-ms: 60000
+//> the serving thread has row 0: returned 1
+//> a claim, its release and a claim again: returned 1
+//> a key past the first never used is not seen: returned 1
+//> levels stay where they are: returned 1
+//> a full table, one more claims: returned 1, the next: too large, then ended
+//> a level that cannot be had: too large, then ended
+//> a level past the last: too large, then ended
+//> a child of vfork claims nothing: returned 1
+//> errno of two threads lies in two places: returned 1
+
+#if os(Windows) or os(Linux) or os(macOS)
+	let actsIndex = 0 as Count
+
+	// The argument words of the C function: the address of a callback, which it does not call, and what it does.
+	let addressArgument = 0 as Count
+
+	let kindArgument = 1 as Count
+
+	let argumentCount = 2 as Count
+
+	// What the C function does.
+	let kindServing = 0 as Count
+
+	let kindClaims = 1 as Count
+
+	let kindStops = 2 as Count
+
+	let kindLevels = 3 as Count
+
+	let kindFills = 4 as Count
+
+	let kindOneMore = 5 as Count
+
+	let kindRefused = 6 as Count
+
+	let kindPast = 7 as Count
+
+	let kindVfork = 8 as Count
+
+	let kindErrno = 9 as Count
+
+	// Numbers that no thread has.
+	let strangers = 0x4000000000000000 as Count
+
+	// Every row but the serving thread's and one.
+	let plantedKeys = 1022 as Count
+
+	// The level past the last that a row's blocks hold, and the first level of each of the first three blocks, with one inside the first.
+	let pastLevels = 260104 as Count
+
+	let firstBlockLevel = 8 as Count
+
+	let secondBlockLevel = 2056 as Count
+
+	let thirdBlockLevel = 6152 as Count
+
+	let checkedLevels = 7 as Count
+
+	let benchWorker = 0 as Count
+
+	let benchType = 8 as Count
+
+	let benchBytes = 16 as Count
+
+	// acts is the C function.
+	function acts(call Count) returns Count
+		let served = wordAt(__Raw.foreignWorkersAddress(), offset: 0)
+		let kind = handArgument(call, index: kindArgument)
+		if kind == kindServing then return servingHasRowZero(served)
+		if kind == kindClaims then return claimsAndReleases(served)
+		if kind == kindStops then return stopsAtUnused(served)
+		if kind == kindLevels then return levelsStay(served)
+		if kind == kindFills then return filled(served)
+		if kind == kindOneMore then _ = rowOf(served, number: strangerNumber(plantedKeys + 2))
+		if kind == kindRefused then levelRefused(served)
+		if kind == kindPast then _ = threadLevel(served, row: rowOf(served, number: strangerNumber(1)), depth: pastLevels)
+		if kind == kindVfork then return vforkClaimsNothing(served)
+		if kind == kindErrno then return errnoPlacesDiffer(served)
+		return 0
+	end 'acts'
+
+	function strangerNumber(n Count) returns Count
+		return __Raw.wrappingAdd(strangers, right: n)
+	end 'strangerNumber'
+
+	// rowOf is the row of a thread, which it claims where the thread has none, as an entry does.
+	function rowOf(served Count, number Count) returns Count
+		let known = threadRow(served, number: number)
+		return threadRowClaimed(served, number: number) if known == listEnd else known
+	end 'rowOf'
+
+	function keyAt(served Count, index Count) returns Count
+		return __Raw.loadAcquire(wordAt(served, offset: servedThreads), offset: entriesBytes(index, each: wordBytes))
+	end 'keyAt'
+
+	function keyPlanted(served Count, index Count, number Count)
+		__Raw.storeRelease(wordAt(served, offset: servedThreads), offset: entriesBytes(index, each: wordBytes), value: __Raw.wrappingAdd(number, right: threadKeyBias))
+	end 'keyPlanted'
+
+	// isAsInAnEntry is whether a row is a thread's whose entry has not yet noted a callback.
+	function isAsInAnEntry(served Count, row Count, number Count) returns bool
+		return wordAt(row, offset: rowThread) == number and wordAt(row, offset: rowDepth) == 0 and wordAt(threadLevel(served, row: row, depth: 0), offset: levelInC) == 0
+	end 'isAsInAnEntry'
+
+	function servingHasRowZero(served Count) returns Count
+		let row = rowOf(served, number: foreignThread())
+		let zero = threadRowAt(served, index: 0)
+		return 1 if row == zero and wordAt(served, offset: servedHolder) == zero and keyAt(served, index: 1) == threadKeyUnused else 0
+	end 'servingHasRowZero'
+
+	function claimsAndReleases(served Count) returns Count
+		let first = strangerNumber(1)
+		let second = strangerNumber(2)
+		let third = strangerNumber(3)
+		let firstRow = rowOf(served, number: first)
+		let secondRow = rowOf(served, number: second)
+		if firstRow != threadRowAt(served, index: 1) or secondRow != threadRowAt(served, index: 2) then return 0
+		if not isAsInAnEntry(served, row: firstRow, number: first) or not isAsInAnEntry(served, row: secondRow, number: second) then return 0
+		if rowOf(served, number: first) != firstRow then return 0
+		threadGone(served, row: firstRow)
+		// A thread whose row lies past a free one finds its own.
+		if keyAt(served, index: 1) != threadKeyFree or rowOf(served, number: second) != secondRow then return 0
+		let thirdRow = rowOf(served, number: third)
+		return 1 if thirdRow == firstRow and isAsInAnEntry(served, row: thirdRow, number: third) else 0
+	end 'claimsAndReleases'
+
+	function stopsAtUnused(served Count) returns Count
+		let planted = strangerNumber(2)
+		_ = rowOf(served, number: strangerNumber(1))
+		keyPlanted(served, index: 10, number: planted)
+		let row = rowOf(served, number: planted)
+		return 1 if row == threadRowAt(served, index: 2) and keyAt(served, index: 2) == __Raw.wrappingAdd(planted, right: threadKeyBias) else 0
+	end 'stopsAtUnused'
+
+	function checkedDepth(n Count) returns Count
+		if n == 0 then return 0
+		if n == 1 then return firstBlockLevel - 1
+		if n == 2 then return firstBlockLevel
+		if n == 3 then return secondBlockLevel - 1
+		if n == 4 then return secondBlockLevel
+		if n == 5 then return thirdBlockLevel
+		return pastLevels - 1
+	end 'checkedDepth'
+
+	// Each level is asked for, written, and asked for again once all of them are, and then by the thread that claims the row next.
+	function levelsStay(served Count) returns Count
+		let row = rowOf(served, number: strangerNumber(1))
+		let places = __Raw.frameBuffer(checkedLevels * wordBytes)
+		for n in 0 upto checkedLevels 'levels'
+			let level = threadLevel(served, row: row, depth: checkedDepth(n))
+			__Raw.storeWord(level, offset: levelFrame, value: checkedDepth(n))
+			__Raw.storeWord(places, offset: entriesBytes(n, each: wordBytes), value: level)
+		end 'levels'
+		let inRow = wordAt(places, offset: wordBytes)
+		let past = wordAt(places, offset: 2 * wordBytes)
+		let rowEnd = __Raw.wrappingAdd(row, right: threadRowBytes)
+		if inRow < row or inRow >= rowEnd or (past >= row and past < rowEnd) then return 0
+		threadGone(served, row: row)
+		if rowOf(served, number: strangerNumber(2)) != row then return 0
+		for n in 0 upto checkedLevels 'again'
+			let level = threadLevel(served, row: row, depth: checkedDepth(n))
+			if level != wordAt(places, offset: entriesBytes(n, each: wordBytes)) or wordAt(level, offset: levelFrame) != checkedDepth(n) then return 0
+		end 'again'
+		return 1
+	end 'levelsStay'
+
+	// filled plants every key but the last, which one more thread claims and finds again.
+	function filled(served Count) returns Count
+		for index in 1 to plantedKeys 'keys'
+			keyPlanted(served, index: index, number: strangerNumber(index))
+		end 'keys'
+		let number = strangerNumber(plantedKeys + 1)
+		let row = rowOf(served, number: number)
+		return 1 if row == threadRowAt(served, index: plantedKeys + 1) and rowOf(served, number: number) == row else 0
+	end 'filled'
+
+	#if os(Linux)
+		// RLIMIT_AS, the address space of the process.
+		let addressSpaceResource = 9 as Count
+
+		let cloneVm = 0x100 as Count
+
+		let cloneVfork = 0x4000 as Count
+
+		let childEnd = 3 as Count
+
+		// levelRefused asks for the first level past the row once the system maps nothing more.
+		function levelRefused(served Count)
+			let row = rowOf(served, number: strangerNumber(1))
+			let limit = __Raw.frameBuffer(fileLimitBytes)
+			if failed(readFileLimit(limit, resource: addressSpaceResource)) then servedRefusalWritten("the test did not read the limit\n")
+			__Raw.storeWord(limit, offset: 0, value: 0)
+			if failed(writeFileLimit(limit, resource: addressSpaceResource)) then servedRefusalWritten("the test did not set the limit\n")
+			_ = threadLevel(served, row: row, depth: firstBlockLevel)
+		end 'levelRefused'
+
+		// vforkClaimsNothing has a child of vfork ask for its row: it ends there with 0, and no key is in use for it.
+		function vforkClaimsNothing(served Count) returns Count
+			let child = __Raw.syscall5(linuxSysClone, arg1: cloneVm or cloneVfork or linuxSigchld, arg2: 0, arg3: 0, arg4: 0, arg5: 0)
+			if child == 0 'borrowed'
+				_ = rowOf(served, number: foreignThread())
+				__Raw.exitProcess(childEnd)
+			end 'borrowed'
+			var status = 1 as Count
+			while interrupted(__Raw.syscall4(linuxSysWait4, arg1: child, arg2: __Raw.addressOf(status), arg3: 0, arg4: noUsage)) 'waits'
+				status = 1
+			end 'waits'
+			return 1 if (status and lowHalfMask) == 0 and keyAt(served, index: 1) == threadKeyUnused else 0
+		end 'vforkClaimsNothing'
+
+		function cFunction(served Count, name String) returns Count
+			return foreignFunctionIn(served, library: 0, name: __Raw.stringBytes(name))
+		end 'cFunction'
+
+		// otherErrnoPlace is what a thread that C starts gives as its own place of errno. thrd_join gives the low 32 bits of it.
+		function otherErrnoPlace(served Count) returns Count
+			var thread = 0 as Count
+			var result = 0 as Count
+			_ = roleCalled(served, kind: workerImportDlsym, address: cFunction(served, name: "thrd_create"), first: __Raw.addressOf(thread), second: roleImport(workerImportErrnoLocation))
+			_ = roleCalled(served, kind: workerImportDlsym, address: cFunction(served, name: "thrd_join"), first: thread, second: __Raw.addressOf(result))
+			return result
+		end 'otherErrnoPlace'
+	#endif
+
+	#if os(macOS)
+		function levelRefused(served Count)
+			_ = threadLevel(served, row: rowOf(served, number: strangerNumber(1)), depth: pastLevels)
+		end 'levelRefused'
+
+		function vforkClaimsNothing(served Count) returns Count
+			return 1
+		end 'vforkClaimsNothing'
+
+		function otherErrnoPlace(served Count) returns Count
+			var thread = 0 as Count
+			var result = 0 as Count
+			let errno = foreignFunctionIn(served, library: macosRtldDefault, name: __Raw.stringBytes("__error"))
+			let join = foreignFunctionIn(served, library: macosRtldDefault, name: __Raw.stringBytes("pthread_join"))
+			if intResult(__Raw.callImport4("pthread_create", arg1: __Raw.addressOf(thread), arg2: 0, arg3: errno, arg4: 0)) != 0 then servedRefusalWritten("the test's thread did not start\n")
+			_ = __Raw.callHost2(join, arg1: thread, arg2: __Raw.addressOf(result))
+			return result
+		end 'otherErrnoPlace'
+	#endif
+
+	#if os(Windows)
+		function levelRefused(served Count)
+			_ = threadLevel(served, row: rowOf(served, number: strangerNumber(1)), depth: pastLevels)
+		end 'levelRefused'
+
+		function vforkClaimsNothing(served Count) returns Count
+			return 1
+		end 'vforkClaimsNothing'
+
+		// The exit code of a thread that runs _errno is the low 32 bits of its place.
+		function otherErrnoPlace(served Count) returns Count
+			let thread = __Raw.callImport6("CreateThread", arg1: 0, arg2: 0, arg3: wordAt(served, offset: servedErrnoFunction), arg4: 0, arg5: 0, arg6: 0)
+			_ = __Raw.callImport2("WaitForSingleObject", arg1: thread, arg2: waitForever)
+			var code = 0 as Count
+			_ = __Raw.callImport2("GetExitCodeThread", arg1: thread, arg2: __Raw.addressOf(code))
+			return code
+		end 'otherErrnoPlace'
+	#endif
+
+	function errnoPlacesDiffer(served Count) returns Count
+		let own = foreignErrnoPlace(served)
+		if foreignErrnoPlace(served) != own then return 0
+		let other = otherErrnoPlace(served) and lowHalfMask
+		return 1 if other != 0 and other != (own and lowHalfMask) else 0
+	end 'errnoPlacesDiffer'
+
+	function thunk(_ Count, _ Count, _ Count) returns Count
+		panic("a function ran that C never called")
+	end 'thunk'
+
+	// calledStatus makes a call of the C function, which lends it a function so that the program is one that C may call back.
+	function calledStatus(bench Count, kind Count) returns Count
+		let worker = wordAt(bench, offset: benchWorker)
+		let begun = foreignBegin(worker, arguments: argumentCount, places: 0)
+		if begun != foreignOk then return begun
+		let box = boxOf(0, captured: 0)
+		done(worker, status: foreignCallbackLent(worker, at: foreignArgumentOffset(addressArgument), box: box, library: 0, callbackType: wordAt(bench, offset: benchType)), step: "the binding of a callback")
+		foreignWord(worker, at: foreignArgumentOffset(kindArgument), value: kind)
+		let status = foreignCall(worker, index: actsIndex, givesText: 0)
+		freeUncounted(box)
+		return status
+	end 'calledStatus'
+
+	function outcomeOf(bench Count, kind Count) returns String
+		let worker = wordAt(bench, offset: benchWorker)
+		foreignEnter(worker, request: __Raw.frameBuffer(foreignRequestBytes))
+		let outcome = outcomeName(worker, status: calledStatus(bench, kind: kind))
+		foreignLeave(worker)
+		return outcome
+	end 'outcomeOf'
+
+	function benchOf() returns Count
+		let bench = allocUncounted(benchBytes)
+		let worker = handWorker()
+		handKnown(worker, index: actsIndex, code: __Raw.codeAddress("acts"))
+		__Raw.storeWord(bench, offset: benchWorker, value: worker)
+		__Raw.storeWord(bench, offset: benchType, value: callbackTypeOf(__Raw.codeAddress("thunk"), name: "Never"))
+		return bench
+	end 'benchOf'
+
+	function benchEnded(bench Count)
+		foreignClose(wordAt(bench, offset: benchWorker))
+		callbackTypeDropped(wordAt(bench, offset: benchType))
+		freeUncounted(bench)
+	end 'benchEnded'
+
+	// tells prints how a call of the C function ended in a worker of its own.
+	function tells(what String, kind Count)
+		let bench = benchOf()
+		print("{what}{outcomeOf(bench, kind: kind)}\n")
+		benchEnded(bench)
+	end 'tells'
+
+	// tellsEnd is tells of a call that ends its worker, with the next one.
+	function tellsEnd(what String, kind Count)
+		let bench = benchOf()
+		let first = outcomeOf(bench, kind: kind)
+		print("{what}{first}, then {outcomeOf(bench, kind: kind)}\n")
+		benchEnded(bench)
+	end 'tellsEnd'
+
+	function tellsFull()
+		let bench = benchOf()
+		let claimed = outcomeOf(bench, kind: kindFills)
+		let refused = outcomeOf(bench, kind: kindOneMore)
+		print("a full table, one more claims: {claimed}, the next: {refused}, then {outcomeOf(bench, kind: kindOneMore)}\n")
+		benchEnded(bench)
+	end 'tellsFull'
+
+	function harness() returns ExitCode
+		tells("the serving thread has row 0: ", kind: kindServing)
+		tells("a claim, its release and a claim again: ", kind: kindClaims)
+		tells("a key past the first never used is not seen: ", kind: kindStops)
+		tells("levels stay where they are: ", kind: kindLevels)
+		tellsFull()
+		tellsEnd("a level that cannot be had: ", kind: kindRefused)
+		tellsEnd("a level past the last: ", kind: kindPast)
+		tells("a child of vfork claims nothing: ", kind: kindVfork)
+		tells("errno of two threads lies in two places: ", kind: kindErrno)
+		return 0
+	end 'harness'
+#else
+	function harness() returns ExitCode
+		panic("this target has no worker of a foreign library")
+	end 'harness'
+#endif
+
+function main() returns ExitCode
+	return harness()
+end 'main'

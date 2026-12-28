@@ -1,6 +1,7 @@
 // DLLs that a test writes from bytes, since no test has a C compiler: each a PE32+ image for x64 of one section, with one function,
 // `which_copy`, that returns a number of the test's choice, which tells one copy from another, that is another DLL's, or whose code the
-// test writes, or with the functions of code of the test's. What runs when Windows loads it is the test's choice too.
+// test writes, or with the functions of code of the test's, which may call functions of kernel32. What runs when Windows loads it is the
+// test's choice too.
 
 // DllStart is what the entry point of a DLL does as it is loaded.
 export union DllStart
@@ -20,14 +21,12 @@ export typealias DllNumber = int(0 to 255)
 
 typealias ImageWord = int(0 to u64.max)
 
-// The headers of the file and its one section, each of a page of the image and of one block of the file.
+// The headers of the file lie in a page of the image and a block of it, and its one section in as many of each as it needs.
 let fileBlock = 0x200
 
 let pageBytes = 0x1000
 
 let codeAddress = 0x1000
-
-let imageBytes = 0x2000
 
 let preferredBase = 0x5A0000000
 
@@ -106,6 +105,11 @@ let exportTableAlignment = 16
 
 let importDirectoryBytes = 0x28
 
+// A word of the tables of an import, and the hint that stands before the name of an imported function.
+let importWordBytes = 8
+
+let importHintBytes = 2
+
 // dllOf is the image of a DLL whose which_copy returns a number.
 export function dllOf(number DllNumber, start DllStart = DllStart.nothing) returns ByteArray
 	var image = imageOf(start)
@@ -146,9 +150,16 @@ end 'DllExport'
 
 export typealias DllExports = Array with DllExport
 
-// dllExporting is the image of a DLL of the code given that exports its functions by their names, which_copy only where it is one of them.
-// The export table follows the code, since an address inside the table's own room is read as a forwarder.
-export function dllExporting(code ByteArray, exported DllExports) returns ByteArray
+// dllImportWords is where the words of the functions that a DLL of dllExporting imports are, from where its code starts. Windows fills them
+// with the addresses, in the order of the names, as it loads the DLL.
+export function dllImportWords(codeBytes Count) returns Count
+	return pastAligned(codeBytes)
+end 'dllImportWords'
+
+// dllExporting is the image of a DLL of the code given that exports its functions by their names, which_copy only where it is one of them,
+// and imports the functions of kernel32 that imports names, whose words are at dllImportWords. The export table follows the code, since an
+// address inside the table's own room is read as a forwarder.
+export function dllExporting(code ByteArray, exported DllExports, imports StringArray = StringArray.create(0)) returns ByteArray
 	var image = imageOf(DllStart.nothing)
 	// Windows looks a name up by halving, so the names stand in order.
 	var names = StringArray.create(0)
@@ -156,7 +167,8 @@ export function dllExporting(code ByteArray, exported DllExports) returns ByteAr
 		names.push(one.name.clone())
 	end 'exported'
 	names.sort()
-	let tableAt = past(longCodeAt, by: past(code.count(), by: exportTableAlignment - code.count() mod exportTableAlignment))
+	let wordsAt = past(longCodeAt, by: dllImportWords(code.count()))
+	let tableAt = wordsAt if imports.count() == 0 else pastAligned(past(wordsAt, by: importBytes(imports)))
 	let addressesAt = past(tableAt, by: exportDirectoryBytes)
 	let addressBytes = imageBytesOf(names.count(), by: 4)
 	let namesAt = past(addressesAt, by: addressBytes)
@@ -168,6 +180,11 @@ export function dllExporting(code ByteArray, exported DllExports) returns ByteAr
 	end 'room'
 	sectionGrown(image, needed: needed)
 	putCode(image, at: longCodeAt, code: code)
+	if imports.count() > 0 'imports'
+		let tableBytes = imageBytesOf(past(imports.count(), by: 1), by: importWordBytes)
+		let lookupsAt = past(wordsAt, by: tableBytes)
+		putImports(image, lookupsAt: lookupsAt, addressesAt: wordsAt, namesAt: past(lookupsAt, by: tableBytes), functions: imports)
+	end 'imports'
 	for (i, name) in names.enumerated() 'entries'
 		let place = i as Count
 		putImageAddress(image, at: past(addressesAt, by: imageBytesOf(place, by: 4)), address: past(longCodeAt, by: placeOfExport(name, exported: exported)))
@@ -194,6 +211,26 @@ function putImageAddress(mutates image ByteArray, at Count, address Count)
 	put(image, at: past(fileBlock, by: at), bytes: 4, value: past(codeAddress, by: address) as ImageWord)
 end 'putImageAddress'
 
+// pastAligned is the next place past a part of the section that a table may start at.
+function pastAligned(at Count) returns Count
+	return past(at, by: exportTableAlignment - at mod exportTableAlignment)
+end 'pastAligned'
+
+// importBytes is how long the two tables of imported functions are, each with the word that ends it, and the names after them.
+function importBytes(functions StringArray) returns Count
+	var bytes = imageBytesOf(past(functions.count(), by: 1), by: 2 * importWordBytes)
+	for name in functions 'names'
+		bytes = past(bytes, by: importNameBytes(name))
+	end 'names'
+	return bytes
+end 'importBytes'
+
+// importNameBytes is how long a hint, a name and its zero are, and the byte that has the next hint start at an even place.
+function importNameBytes(name String) returns Count
+	let bytes = past(name.toByteArray().count(), by: importHintBytes + 1)
+	return past(bytes, by: bytes mod 2)
+end 'importNameBytes'
+
 function imageBytesOf(n Count, by Count) returns Count
 	return try n * by otherwise panic("a part of the image is past its end")
 end 'imageBytesOf'
@@ -207,7 +244,6 @@ end 'placeOfExport'
 
 // sectionGrown gives the section of the image room for needed bytes, a block of the file at a time.
 function sectionGrown(mutates image ByteArray, needed Count)
-	if needed > pageBytes then panic("the code is longer than the DLL has room for")
 	var room = fileBlock as Count
 	while room < needed 'blocks'
 		room = past(room, by: fileBlock)
@@ -216,7 +252,14 @@ function sectionGrown(mutates image ByteArray, needed Count)
 	put(image, at: optionalHeaderAt + 4, bytes: 4, value: room as ImageWord)
 	put(image, at: sectionHeaderAt + 8, bytes: 4, value: room as ImageWord)
 	put(image, at: sectionHeaderAt + 16, bytes: 4, value: room as ImageWord)
+	putImageBytes(image, sectionBytes: room)
 end 'sectionGrown'
+
+// putImageBytes writes how much of the address space the image takes: the page of its headers and those of its section.
+function putImageBytes(mutates image ByteArray, sectionBytes Count)
+	let pages = past(sectionBytes, by: pageBytes - 1) / pageBytes
+	put(image, at: optionalHeaderAt + 56, bytes: 4, value: past(codeAddress, by: imageBytesOf(pages, by: pageBytes)) as ImageWord)
+end 'putImageBytes'
 
 // imageOf is the image of a DLL whose which_copy has no code yet.
 function imageOf(start DllStart) returns ByteArray
@@ -237,7 +280,7 @@ function imageOf(start DllStart) returns ByteArray
 	put(image, at: sectionHeaderAt + 36, bytes: 4, value: sectionCharacteristics)
 	putStart(image, start: start)
 	putExports(image)
-	putImports(image)
+	putImports(image, lookupsAt: importLookupsAt, addressesAt: importAddressesAt, namesAt: exitNameAt, functions: ["ExitProcess"])
 	return image
 end 'imageOf'
 
@@ -251,7 +294,7 @@ function putOptionalHeader(mutates image ByteArray, entry bool)
 	put(image, at: optionalHeaderAt + 36, bytes: 4, value: fileBlock)
 	put(image, at: optionalHeaderAt + 40, bytes: 2, value: systemVersion)
 	put(image, at: optionalHeaderAt + 48, bytes: 2, value: systemVersion)
-	put(image, at: optionalHeaderAt + 56, bytes: 4, value: imageBytes)
+	putImageBytes(image, sectionBytes: fileBlock)
 	put(image, at: optionalHeaderAt + 60, bytes: 4, value: fileBlock)
 	put(image, at: optionalHeaderAt + 68, bytes: 2, value: consoleSubsystem)
 	put(image, at: optionalHeaderAt + 70, bytes: 2, value: loadCharacteristics)
@@ -310,15 +353,20 @@ function putExports(mutates image ByteArray)
 	putText(image, at: fileBlock + functionNameAt, text: "which_copy")
 end 'putExports'
 
-function putImports(mutates image ByteArray)
+// putImports has the image import functions of kernel32 by the tables and the names at places of its section, which are zeros.
+function putImports(mutates image ByteArray, lookupsAt Count, addressesAt Count, namesAt Count, functions StringArray)
 	let at = fileBlock + importsAt
-	put(image, at: at, bytes: 4, value: codeAddress + importLookupsAt)
+	putImageAddress(image, at: importsAt, address: lookupsAt)
 	put(image, at: at + 12, bytes: 4, value: codeAddress + kernelNameAt)
-	put(image, at: at + 16, bytes: 4, value: codeAddress + importAddressesAt)
-	put(image, at: fileBlock + importLookupsAt, bytes: 8, value: codeAddress + exitNameAt)
-	put(image, at: fileBlock + importAddressesAt, bytes: 8, value: codeAddress + exitNameAt)
-	// The name of an import stands after a hint of two bytes.
-	putText(image, at: fileBlock + exitNameAt + 2, text: "ExitProcess")
+	putImageAddress(image, at: importsAt + 16, address: addressesAt)
+	var nameAt = namesAt
+	for (i, name) in functions.enumerated() 'functions'
+		let word = imageBytesOf(i as Count, by: importWordBytes)
+		putImageAddress(image, at: past(lookupsAt, by: word), address: nameAt)
+		putImageAddress(image, at: past(addressesAt, by: word), address: nameAt)
+		putText(image, at: past(fileBlock, by: past(nameAt, by: importHintBytes)), text: name)
+		nameAt = past(nameAt, by: importNameBytes(name))
+	end 'functions'
 	putText(image, at: fileBlock + kernelNameAt, text: "kernel32.dll")
 end 'putImports'
 

@@ -1,0 +1,58 @@
+// A request about the worker's memory keeps to the deadline that is set, as a call of C does. One that a function makes which C called has the
+// whole of it, however little is left of the call around, whose time stands still until the request is done: what is left of it is the same
+// before and after.
+// with: runtime/deadlines
+// with: runtime/foreigners
+// with: runtime/handcallbacks
+// with: runtime/members
+// unsupported-targets: wasm32-wasi
+// model-gap: files
+//>   the request with next to nothing left of the call around: done, as much left after it: true
+//> the call around it: returned 7
+
+#if os(Windows) or os(Linux) or os(macOS)
+	let deadlineMs = 30000 as Count
+
+	// A nanosecond, which any wait for a worker takes longer than.
+	let nextToNothing = 1 as Count
+
+	let allocationBytes = 64 as Count
+
+	// What the callback gets as the library value: the worker.
+	let benchBytes = 8 as Count
+
+	function allocates(box Count, library Count, area Count) returns Count
+		let worker = wordAt(wordAt(library, offset: 0), offset: 0)
+		let left = wordAt(worker, offset: foreignLeft)
+		__Raw.storeWord(worker, offset: foreignLeft, value: nextToNothing)
+		foreignEnter(worker, request: __Raw.frameBuffer(foreignRequestBytes))
+		let status = foreignAllocate(worker, bytes: allocationBytes)
+		let how = "done" if status == foreignOk else endingName(worker, status: status)
+		foreignLeave(worker)
+		print("  the request with next to nothing left of the call around: {how}, as much left after it: {wordAt(worker, offset: foreignLeft) == nextToNothing}\n")
+		__Raw.storeWord(worker, offset: foreignLeft, value: left)
+		gives(area, result: 7)
+		return foreignOk
+	end 'allocates'
+
+	function harness() returns ExitCode
+		let worker = restingWorker()
+		foreignDeadlineSet(worker, millis: deadlineMs)
+		let bench = allocUncounted(benchBytes)
+		__Raw.storeWord(bench, offset: 0, value: worker)
+		let callbackType = callbackTypeOf(__Raw.codeAddress("allocates"), name: "Allocates")
+		print("the call around it: {calledBack(worker, bench: bench, callbackType: callbackType, before: 0, after: 0)}\n")
+		foreignClose(worker)
+		callbackTypeDropped(callbackType)
+		freeUncounted(bench)
+		return 0
+	end 'harness'
+#else
+	function harness() returns ExitCode
+		panic("this target has no worker of a foreign library")
+	end 'harness'
+#endif
+
+function main() returns ExitCode
+	return harness()
+end 'main'

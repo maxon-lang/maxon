@@ -1,0 +1,238 @@
+// What a thread that C started may do on Linux and macOS inside a call that a function of the program's makes on it. A jump over the call, after which
+// the thread ends, ends the worker, and the call says protocolBroken, also where the call had one within it that came back. The system call that ends
+// one thread alone tells nobody, and the call ends by its deadline. A handler of a signal that another thread raises there calls the program as
+// from any thread. A child that the thread makes, by fork or vfork, has no program to call: its call ends it alone, and the thread's own goes on.
+// with: foreigners
+// with: threads_library
+// with: callinglibraries
+// with: callbackcode
+// with: fibers
+// with: dlls
+// with: sharedobjects
+// with: dylibs
+// with: arm64_callees
+// with: library_code
+// with: recorded_c
+// with: recorded_library
+// with: recorded_dll
+// with: library_search
+// unsupported-targets: x64-windows, wasm32-wasi
+// native-only: foreignLibrary
+// deadline-ms: 90000
+//> a jump over the call: inside protocolBroken, around it ended, then ended
+//> a jump after a call within the call: inside protocolBroken, around it ended, then ended
+//> a handler of a signal: inside a result, 1 run, around it a result, then a result
+//> a child by fork: inside 1, 1 run, around it a result, then a result
+//> a child by vfork: inside 1, 1 run, around it a result, then a result
+//> left behind: 0
+
+typealias Counted = int(0 to 1000)
+
+typealias OfTwo = function(mutates Threads, CInt, CInt) returns CInt
+
+typealias OfSignal = function(mutates Threads, CInt)
+
+typealias Numbered = function(mutates Threads, CInt64) returns CInt64
+
+let ample = 30000 as WaitDeadlineMs
+
+let short = 300 as WaitDeadlineMs
+
+// SIGUSR1.
+#if os(macOS)
+	let raisedSignal = 30 as CInt
+#else
+	let raisedSignal = 10 as CInt
+#endif
+
+// Way is what the function of the program does on the thread that called it.
+enum Way
+	jumps
+	steps
+	endsBare
+	takesSignal
+	forks
+	vforks
+end 'Way'
+
+foreign type Threads has library threadsLibraries
+	export let way as Way
+	export var inside as String
+	export var runs as Counted
+	export var given as ForeignPointer
+	foreign function mx_starts_thread(f ForeignPointer, milliseconds CInt, held CInt, error CInt) returns ForeignPointer
+	foreign function mx_joins(thread ForeignPointer) returns CInt
+	foreign function mx_thread_number() returns CInt64
+	foreign function mx_jumps_back()
+	foreign function mx_ends_thread_bare()
+	foreign function mx_raised_by_a_thread(handler ForeignPointer, number CInt) returns CInt
+	foreign function mx_forks(f Numbered, number CInt64) returns CInt64
+	foreign function mx_vforks(f Numbered, number CInt64) returns CInt64
+	foreign function mx_steps(steps ForeignPointer) returns CInt64
+	foreign function calloc(count CSize, bytes CSize) returns ForeignPointer
+	foreign function memcpy(target ForeignPointer, source Steps, bytes CSize) returns ForeignPointer
+	foreign function dlopen(name String, mode CInt) returns ForeignPointer
+	foreign function dlsym(library ForeignPointer, name String) returns ForeignPointer
+end 'Threads'
+
+extension Threads implements LoaderOfC
+end 'Threads'
+
+// plays is what each thread calls.
+function plays(mutates c Threads, _ CInt, _ CInt) returns CInt
+	let how = try played(c) otherwise (e) 'failed'
+		c.inside = callText(e)
+		return 0
+	end 'failed'
+	c.inside = how
+	return 0
+end 'plays'
+
+function played(mutates c Threads) returns String throws ForeignError
+	let given = c.given.clone()
+	match c.way 'way'
+		jumps then try c.mx_jumps_back()
+		steps then _ = try c.mx_steps(given)
+		endsBare then try endedBare(c)
+		takesSignal then _ = try c.mx_raised_by_a_thread(given, number: raisedSignal)
+		forks then return "{try c.mx_forks(adds, number: 41)}"
+		vforks then return "{try c.mx_vforks(adds, number: 41)}"
+	end 'way'
+	return "a result"
+end 'played'
+
+// endedBare gives the call that never comes back a short time, and no other call of the test.
+function endedBare(mutates c Threads) throws ForeignError
+	c.setDeadline(WaitDeadline.within(short))
+	try c.mx_ends_thread_bare()
+end 'endedBare'
+
+// asks is a step of a thread's call, and handles the handler of its signal.
+function asks(mutates c Threads, _ CInt, _ CInt) returns CInt
+	_ = try c.mx_thread_number() otherwise return 0
+	return 0
+end 'asks'
+
+function handles(mutates c Threads, _ CInt)
+	counted(c)
+end 'handles'
+
+// adds gets how the child ended, 0, and gives one more: in the child it gets the number, and never comes back.
+function adds(mutates c Threads, n CInt64) returns CInt64
+	counted(c)
+	return try n + 1 otherwise panic("no number of the test")
+end 'adds'
+
+function counted(mutates c Threads)
+	c.runs = try c.runs + 1 otherwise panic("more runs than the test makes")
+end 'counted'
+
+function opened(way Way) returns Threads
+	var c = try Threads.open(way, inside: "nothing", runs: 0, given: ForeignPointer.none) otherwise (e) 'failed'
+		panic("a worker did not start: {openText(e)}")
+	end 'failed'
+	c.setDeadline(WaitDeadline.within(ample))
+	return c
+end 'opened'
+
+// joined has a thread of C's call a function, and gives how the call ended that the function ran in: the thread may call before the call that
+// started it has returned.
+function joined(mutates c Threads, f ForeignPointer) returns String
+	let thread = try c.mx_starts_thread(f, milliseconds: 0, held: threadFree, error: 0) otherwise (e) 'unstarted'
+		return callText(e)
+	end 'unstarted'
+	_ = try c.mx_joins(nonNull(thread, reason: "C started no thread")) otherwise (e) 'failed'
+		return callText(e)
+	end 'failed'
+	return "a result"
+end 'joined'
+
+function then(mutates c Threads) returns String
+	_ = try c.mx_thread_number() otherwise (e) 'failed'
+		return callText(e)
+	end 'failed'
+	return "a result"
+end 'then'
+
+let stepSize = 32 as CSize
+
+// ends plays on a thread what the library value says, and gives how that ended.
+function ends(mutates library Threads) returns String
+	let kept = try library.keep(plays as OfTwo) otherwise (e) 'refused'
+		panic("keep: {callText(e)}")
+	end 'refused'
+	let around = joined(library, f: kept.pointer())
+	let next = then(library)
+	let how = "inside {library.inside}{ran(library.runs)}, around it {around}, then {next}"
+	try library.release(kept) otherwise (e) 'refused'
+		panic("release: {callText(e)}")
+	end 'refused'
+	return how
+end 'ends'
+
+function endsAlone(way Way) returns String
+	var c = opened(way)
+	let how = ends(c)
+	c.close()
+	return how
+end 'endsAlone'
+
+function ran(runs Counted) returns String
+	return "" if runs == 0 else ", {runs} run"
+end 'ran'
+
+// stepped has the thread do two steps in its call: a function that makes a call of its own, and the jump.
+function stepped()
+	var c = opened(Way.steps)
+	let asking = try c.keep(asks as OfTwo) otherwise (e) 'refused'
+		panic("keep: {callText(e)}")
+	end 'refused'
+	let jumping = codeIn(c, library: recordedLibraryName, name: "mx_jumps_back")
+	let room = try c.calloc(3, bytes: stepSize) otherwise (e) 'refused'
+		panic("calloc: {callText(e)}")
+	end 'refused'
+	let list = nonNull(room, reason: "C has no memory for a list")
+	let steps = [Step.of(asking.pointer()), Step.of(jumping)] as Steps
+	_ = try c.memcpy(list, source: steps, bytes: 2 * stepSize) otherwise (e) 'refused'
+		panic("memcpy: {callText(e)}")
+	end 'refused'
+	c.given = list
+	print("a jump after a call within the call: {ends(c)}\n")
+	try c.release(asking) otherwise (e) 'refused'
+		panic("release: {callText(e)}")
+	end 'refused'
+	c.close()
+end 'stepped'
+
+function signalled()
+	var c = opened(Way.takesSignal)
+	let handler = try c.keep(handles as OfSignal) otherwise (e) 'refused'
+		panic("keep: {callText(e)}")
+	end 'refused'
+	c.given = handler.pointer()
+	print("a handler of a signal: {ends(c)}\n")
+	try c.release(handler) otherwise (e) 'refused'
+		panic("release: {callText(e)}")
+	end 'refused'
+	c.close()
+end 'signalled'
+
+// tellsBare is Linux's alone: macOS has no call of the system that ends a thread and nothing more.
+function tellsBare()
+	#if os(Linux)
+		let how = endsAlone(Way.endsBare)
+		if how != "inside deadlinePassed, around it ended, then ended" then print("the end by the system's own call: {how}\n")
+	#endif
+end 'tellsBare'
+
+function main() returns ExitCode
+	let top = threadsLibraryPlaced()
+	print("a jump over the call: {endsAlone(Way.jumps)}\n")
+	stepped()
+	tellsBare()
+	signalled()
+	print("a child by fork: {endsAlone(Way.forks)}\n")
+	print("a child by vfork: {endsAlone(Way.vforks)}\n")
+	print("left behind: {Directory.removeTree(top).count()}\n")
+	return 0
+end 'main'

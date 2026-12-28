@@ -18,11 +18,13 @@
 //     -fno-unwind-tables -fno-jump-tables -fno-vectorize -fno-slp-vectorize -c
 // What addsConstants adds was built by clang 21.1.5 of LLVM for Windows, cross compiling, for macOS too, with the commands above and
 // -fno-builtin. mx_address_of_field, mx_address_of_element and mx_asks_pointer are zig 0.15.2's clang 20.1.2's, with those
-// and -fomit-frame-pointer -fno-sanitize=all. It alone has x64 code for Windows too, of:
+// and -fomit-frame-pointer -fno-sanitize=all. What addsThreads adds is clang 18.1.3's, for macOS too, with the commands above. It and
+// addsConstants alone have x64 code for Windows too, of:
 //   clang --target=x86_64-pc-windows-msvc -std=c11 -O1 -ffreestanding -fno-builtin -fno-stack-protector -fno-asynchronous-unwind-tables
 //     -fno-unwind-tables -fno-jump-tables -fno-vectorize -fno-slp-vectorize -ffunction-sections -c
 // A name in angle brackets is a relocation of the four bytes before it, to the word that the loader fills with the address of the name,
-// which Linux's names begin with no underscore and macOS's begin with one that is not written here.
+// which Linux's names begin with no underscore and macOS's begin with one that is not written here. In Windows' code a name that begins
+// __imp_ is that of a function of kernel32, reached through such a word, and any other that of a function here, which is reached itself.
 //
 //   #include <stdbool.h>
 //   #include <stddef.h>
@@ -125,6 +127,60 @@
 //   int64_t mx_calls_with_traps(int64_t (*f)(int64_t), Traps *traps);
 //   void mx_fiber_starts(Fiber *fiber);
 //   void mx_fiber_set(Fiber *fiber, char *end);
+//   typedef int32_t (*OfTwo)(int32_t, int32_t);
+//   enum { MX_BEGUN, MX_AT_GATE, MX_CALLING, MX_CALLED, MX_JUMPED };
+//   #ifdef _WIN32
+//   typedef struct { void *thread; OfTwo f; int64_t sum; int32_t number, times; } Turns;
+//   typedef struct { void *thread; OfTwo f; void *gate; int32_t milliseconds, held, stage, result; uint32_t error; } Started;
+//   #define ZEROED_MEMORY 8
+//   #define WITHOUT_END 0xFFFFFFFFu
+//   typedef uint32_t (*ThreadStart)(void *);
+//   __declspec(dllimport) void *CreateThread(void *, size_t, ThreadStart, void *, uint32_t, uint32_t *);
+//   __declspec(dllimport) uint32_t WaitForSingleObject(void *, uint32_t);
+//   __declspec(dllimport) int32_t CloseHandle(void *);
+//   __declspec(dllimport) void Sleep(uint32_t);
+//   __declspec(dllimport) _Noreturn void ExitProcess(uint32_t);
+//   __declspec(dllimport) uint32_t GetCurrentThreadId(void);
+//   __declspec(dllimport) _Noreturn void ExitThread(uint32_t);
+//   __declspec(dllimport) void *GetProcessHeap(void);
+//   __declspec(dllimport) void *HeapAlloc(void *, uint32_t, size_t);
+//   __declspec(dllimport) int32_t HeapFree(void *, uint32_t, void *);
+//   __declspec(dllimport) void *CreateEventW(void *, int32_t, int32_t, const void *);
+//   __declspec(dllimport) int32_t SetEvent(void *);
+//   __declspec(dllimport) void SetLastError(uint32_t);
+//   __declspec(dllimport) uint32_t GetLastError(void);
+//   #else
+//   typedef struct { unsigned long thread; OfTwo f; int64_t sum; int32_t number, times; } Turns;
+//   typedef struct { unsigned long thread; OfTwo f; int32_t milliseconds, held, open, stage, result, error; uint64_t mutex[8], gate[8]; } Started;
+//   typedef struct { unsigned long thread; int32_t number; } Raising;
+//   typedef struct { unsigned long thread; int32_t milliseconds; } Cancelling;
+//   #ifdef __APPLE__
+//   #define BLOCK_SIGNALS 1
+//   #define SETS_SIGNAL_MASK 3
+//   #else
+//   #define BLOCK_SIGNALS 0
+//   #define SETS_SIGNAL_MASK 2
+//   #endif
+//   extern unsigned long pthread_self(void);
+//   extern _Noreturn void pthread_exit(void *);
+//   extern int pthread_kill(unsigned long, int), pthread_sigmask(int, const void *, void *), sigaddset(void *, int);
+//   extern int pthread_cancel(unsigned long), pthread_setcanceltype(int, int *);
+//   extern int pthread_mutex_init(void *, const void *), pthread_mutex_lock(void *), pthread_mutex_unlock(void *);
+//   extern int pthread_cond_init(void *, const void *), pthread_cond_wait(void *, void *), pthread_cond_broadcast(void *);
+//   extern long syscall(long, ...);
+//   extern int pthread_detach(unsigned long);
+//   #endif
+//   typedef struct { int32_t a; } Given;
+//   typedef int32_t (*Gives)(const char *, const Given *, const void *, int32_t);
+//   #ifdef _WIN32
+//   typedef struct { void *thread; Gives f; int32_t result; } Giving;
+//   #else
+//   typedef struct { unsigned long thread; Gives f; int32_t result; } Giving;
+//   #endif
+//   // What mx_scribbles is told: where each word that it writes lies, counted in words from the start of the section, and the status of a
+//   // message by which C calls the program back.
+//   enum { MX_NUMBER, MX_REPLY, MX_STATUS, MX_REQUEST, MX_DEPTH, MX_SLOT, MX_END, MX_ASKED, MX_AREA, MX_PROGRAM_SLEEP, MX_WORKER_SLEEP, MX_BOUND, MX_WORDS, MX_PLACES = MX_WORDS + 8 };
+//   typedef struct { volatile uint64_t *section; uint64_t seed, at[MX_PLACES]; int32_t writes; } Scribbling;
 
 // RecordedFunction is a function recorded here: its name, and its bytes for x64 Linux, arm64 Linux, arm64 macOS and, where it has
 // them, x64 Windows, in lines of hexadecimal digits.
@@ -139,10 +195,10 @@ export type RecordedFunction
 		return Self{name: name.clone(), x64: x64.clone(), arm64: arm64.clone(), apple: apple.clone(), windows: windows.clone()}
 	end 'of'
 
-	// reaches is whether the code of any of the processors has a relocation to a name.
+	// reaches is whether the code for any system has a relocation to a name.
 	function reaches(other String) returns bool
 		let mark = "<{other}>"
-		return anyHolds(x64, mark: mark) or anyHolds(arm64, mark: mark) or anyHolds(apple, mark: mark)
+		return anyHolds(x64, mark: mark) or anyHolds(arm64, mark: mark) or anyHolds(apple, mark: mark) or anyHolds(windows, mark: mark)
 	end 'reaches'
 end 'RecordedFunction'
 
@@ -168,8 +224,8 @@ export type RecordedC
 		functions.push(RecordedFunction.of(name, x64: x64, arm64: arm64, apple: arm64))
 	end 'adds'
 
-	function addsApart(mutates self, name String, x64 StringArray, arm64 StringArray, apple StringArray)
-		functions.push(RecordedFunction.of(name, x64: x64, arm64: arm64, apple: apple))
+	function addsApart(mutates self, name String, x64 StringArray, arm64 StringArray, apple StringArray, windows StringArray = StringArray.create(0))
+		functions.push(RecordedFunction.of(name, x64: x64, arm64: arm64, apple: apple, windows: windows))
 	end 'addsApart'
 
 	// addsForEverySystem is a function whose code is the same on arm64 Linux and arm64 macOS, which a DLL of a test has too.
@@ -226,6 +282,7 @@ export function recordedC() returns RecordedC
 	addsKeptAndLeft(image)
 	addsKnownRegisters(image)
 	addsConstants(image)
+	addsThreads(image)
 	return image
 end 'recordedC'
 
@@ -1751,3 +1808,361 @@ function addsConstants(mutates image RecordedC)
 	// int64_t mx_asks_pointer(void *(*asks)(int64_t), int64_t number) { return (int64_t)asks(number); }
 	image.addsForEverySystem("mx_asks_pointer", x64: ["4889f84889f7ffe0"], arm64: ["e20300aae00301aa40001fd6"], windows: ["4889c84889d148ffe0"])
 end 'addsConstants'
+
+// Threads of C's own. A function that such a thread is given takes two numbers and gives one: mx_sums_on_threads gives it the thread's and
+// the call's, and any other thread two 0s. mx_stage_of says how far the thread of mx_starts_thread has come: 0 begun, 1 at its gate, 2 in the
+// call, 3 past it, 4 back by a jump over the call, which mx_jumps_back makes on the thread that came to its call last. No record of a started
+// thread is given back, so that it can be asked after its end. The join of a thread that ended by mx_ends_thread_bare returns with glibc,
+// and not with musl.
+function addsThreads(mutates image RecordedC)
+	// #ifdef _WIN32
+	// uint32_t mx_calls_in_turn(void *given) {
+	// #else
+	// #ifdef __APPLE__
+	// __attribute__((weak))
+	// #endif
+	// void *mx_calls_in_turn(void *given) {
+	// #endif
+	// 	Turns *turns = given;
+	// 	for (int32_t i = 0; i < turns->times; i++) turns->sum += turns->f(turns->number, i);
+	// 	return 0;
+	// }
+	image.addsApart("mx_calls_in_turn", x64: ["837f1c007e255553504889fb31ed66908b7b1889eeff5308489848014310ffc53b6b1c7ceb4883c4085b5d31c0c3"], arm64: ["081c40b91f0500716b020054fd7bbea9f44f01a9f30300aaf4031f2afd030091680640f9601a40b9e103142a00013fd6680a40f9691e40b99406001108c1208b", "9f02096b680a00f9cbfeff54f44f41a9fd7bc2a8e0031faac0035fd6"], apple: ["081c40b91f0500716b020054f44fbea9f30300aaf4031f2afd7b01a9fd430091680640f9601a40b9e103142a00013fd6680a40f9691e40b99406001108c1208b", "9f02096b680a00f9cbfeff54fd7b41a9f44fc2a8e0031faac0035fd6"], windows: ["56574883ec2883791c007e294889ce31ff6666666666662e0f1f8400000000008b4e1889faff5608489848014610ffc73b7e1c7ceb31c04883c4285f5ec3"])
+	// int64_t mx_sums_on_threads(OfTwo f, int32_t threads, int32_t times) {
+	// #ifdef _WIN32
+	// 	Turns *turns = HeapAlloc(GetProcessHeap(), ZEROED_MEMORY, threads * sizeof(Turns));
+	// #else
+	// 	Turns *turns = calloc(threads, sizeof(Turns));
+	// #endif
+	// 	for (int32_t t = 0; t < threads; t++) {
+	// 		turns[t].f = f;
+	// 		turns[t].number = t;
+	// 		turns[t].times = times;
+	// #ifdef _WIN32
+	// 		turns[t].thread = CreateThread(0, 0, mx_calls_in_turn, &turns[t], 0, 0);
+	// 		if (!turns[t].thread) __builtin_trap();
+	// #else
+	// 		if (pthread_create(&turns[t].thread, 0, mx_calls_in_turn, &turns[t])) abort();
+	// #endif
+	// 	}
+	// 	int64_t sum = 0;
+	// 	for (int32_t t = 0; t < threads; t++) {
+	// #ifdef _WIN32
+	// 		WaitForSingleObject(turns[t].thread, WITHOUT_END);
+	// 		CloseHandle(turns[t].thread);
+	// #else
+	// 		pthread_join(turns[t].thread, 0);
+	// #endif
+	// 		sum += turns[t].sum;
+	// 	}
+	// #ifdef _WIN32
+	// 	HeapFree(GetProcessHeap(), 0, turns);
+	// #else
+	// 	free(turns);
+	// #endif
+	// 	return sum;
+	// }
+	image.addsApart("mx_sums_on_threads", x64: ["55415741564155415453504189d689f54989ff4c63e6be200000004c89e7ff1500000000<calloc>4889c3896c240489ed4585e47e474531e44989ddeb12660f1f440000", "49ffc44983c5204c39e5742d4d897d08458965184589751c4c89ef31f6488b1500000000<mx_calls_in_turn>4c89e9ff1500000000<pthread_create>85c074cfff1500000000<abort>ebc7837c2404007e39", "48c1e5054531ff4c8b2500000000<pthread_join>4531f66666666666662e0f1f8400000000004a8b3c3b31f641ffd44e03743b104983c7204c39fd75e9eb034531f64889dfff", "1500000000<free>4c89f04883c4085b415c415d415e415f5dc3"], arm64: ["fd7bbba9f44f04a9f403012a01048052887e4093f65703a9f60300aafa6701a9fd030091f503022ae00308aaf85f02a900000094<calloc>f30300aa9f060071f903142a", "6b02005417000058<mx_calls_in_turn>fa031faaf80313aa050000145a070091188300913f031aeb60010054e00318aae1031faae20317aae30318aa160700f91a57032900000094<pthread_create>", "a0feff3400000094<abort>f3ffff179f0600716b010054f4031faa75420091a0025ff8e1031faa00000094<pthread_join>a80642f8390700f11401148b41ffff5402000014f4031faa", "e00313aa00000094<free>e00314aaf44f44a9f65743a9f85f42a9fa6741a9fd7bc5a8c0035fd6"], apple: ["fa67bba9f44f03a9f403012a01048052887e4093f65702a9f60300aaf85f01a9f503022ae00308aafd7b04a9fd03019100000094<calloc>f30300aa9f060071f903142a", "8b02005417000090<mx_calls_in_turn>fa031faaf80313aaf70240f9<mx_calls_in_turn>050000145a070091188300913f031aeb60010054e00318aae1031faae20317aae30318aa160700f91a570329", "00000094<pthread_create>a0feff3400000094<abort>f3ffff179f0600716b010054f4031faa75420091a0025ff8e1031faa00000094<pthread_join>a80642f8390700f11401148b41ffff5402000014", "f4031faae00313aa00000094<free>e00314aafd7b44a9f44f43a9f65742a9f85f41a9fa67c5a8c0035fd6"], windows: ["4157415641554154565755534883ec384489c389d54989ce4863fa4889fe48c1e605ff1500000000<__imp_GetProcessHeap>4889c1ba080000004989f0ff1500000000<__imp_HeapAlloc>4889c6896c2434", "4189ed85ff7e5a31ed4c8d3d00000000<mx_calls_in_turn>488b3d00000000<__imp_CreateThread>4989f4660f1f4400004d8974240841896c241841895c241c48c744242800000000c744242000000000", "31c931d24d89f84d89e1ffd7498904244885c0747848ffc54983c4204939ed75bf837c2434007e3b49c1e50531db4c8b3500000000<__imp_WaitForSingleObject>4c8b3d00000000<__imp_CloseHandle>31ff6690", "488b0c1ebaffffffff41ffd6488b0c1e41ffd748037c1e104883c3204939dd75dfeb0231ffff1500000000<__imp_GetProcessHeap>4889c131d24989f0ff1500000000<__imp_HeapFree>4889f84883c438", "5b5d5f5e415c415d415e415fc30f0b"])
+	// Any number of threads may wait at a gate, and nothing but mx_opens_gate ends their wait.
+	//
+	// #ifdef _WIN32
+	// void mx_waits_at_gate(Started *started) { WaitForSingleObject(started->gate, WITHOUT_END); }
+	// #else
+	// void mx_waits_at_gate(Started *started) {
+	// 	pthread_mutex_lock(started->mutex);
+	// 	while (!started->open) pthread_cond_wait(started->gate, started->mutex);
+	// 	pthread_mutex_unlock(started->mutex);
+	// }
+	// #endif
+	image.addsApart("mx_waits_at_gate", x64: ["41574156415453504989fe488d5f284889dfff1500000000<pthread_mutex_lock>41837e180075214d8d7e684c8b2500000000<pthread_cond_wait>660f1f4400004c89ff4889de41ffd441837e180074f0", "4889df4883c4085b415c415e415fff2500000000<pthread_mutex_unlock>"], arm64: ["fd7bbea9f30b00f9f30300aa00a00091fd03009100000094<pthread_mutex_lock>681a40b9c800003560a2019161a2009100000094<pthread_cond_wait>681a40b988ffff3460a20091f30b40f9fd7bc2a8", "00000014<pthread_mutex_unlock>"], apple: ["f44fbea9f30300aa00a00091fd7b01a9fd43009100000094<pthread_mutex_lock>681a40b9c800003560a2019161a2009100000094<pthread_cond_wait>681a40b988ffff34fd7b41a960a20091f44fc2a8", "00000014<pthread_mutex_unlock>"], windows: ["488b4910baffffffff48ff2500000000<__imp_WaitForSingleObject>"])
+	// #ifdef _WIN32
+	// uint32_t mx_runs_started(void *given) {
+	// 	Started *started = given;
+	// 	if (started->held) {
+	// 		__atomic_store_n(&started->stage, MX_AT_GATE, __ATOMIC_SEQ_CST);
+	// 		mx_waits_at_gate(started);
+	// 	}
+	// 	Sleep(started->milliseconds);
+	// 	__atomic_store_n(&started->stage, MX_CALLING, __ATOMIC_SEQ_CST);
+	// 	SetLastError(started->error);
+	// 	started->result = started->f(0, 0);
+	// 	started->error = GetLastError();
+	// 	__atomic_store_n(&started->stage, MX_CALLED, __ATOMIC_SEQ_CST);
+	// 	return 0;
+	// }
+	// #else
+	// #ifdef __APPLE__
+	// __attribute__((weak))
+	// #endif
+	// void *mx_runs_started(void *given) {
+	// 	Started *started = given;
+	// 	void *save[64];
+	// 	if (started->held) {
+	// 		__atomic_store_n(&started->stage, MX_AT_GATE, __ATOMIC_SEQ_CST);
+	// 		mx_waits_at_gate(started);
+	// 	}
+	// 	mx_sleeps(started->milliseconds);
+	// 	mx_kept = save;
+	// 	if (_setjmp(save)) {
+	// 		__atomic_store_n(&started->stage, MX_JUMPED, __ATOMIC_SEQ_CST);
+	// 		return 0;
+	// 	}
+	// 	__atomic_store_n(&started->stage, MX_CALLING, __ATOMIC_SEQ_CST);
+	// 	int *error = __errno_location();
+	// 	*error = started->error;
+	// 	started->result = started->f(0, 0);
+	// 	started->error = *error;
+	// 	__atomic_store_n(&started->stage, MX_CALLED, __ATOMIC_SEQ_CST);
+	// 	return 0;
+	// }
+	// #endif
+	image.addsApart("mx_runs_started", x64: ["415741564154534881ec080200004889fb837f14007441b80100000087431c4c8d73284c89f7ff1500000000<pthread_mutex_lock>837b1800751d4c8d7b684c8b2500000000<pthread_cond_wait>0f1f00", "4c89ff4c89f641ffd4837b180074f14c89f7ff1500000000<pthread_mutex_unlock>486343104869c8d34d62104889ca48c1e93f48c1fa2601ca4863ca48890c2469c9e803000029c869", "c040420f00489848894424084989e64c8b3d00000000<nanosleep>662e0f1f8400000000004c89f74c89f641ffd785c075f3488b0500000000<mx_kept>4c89304c89f7ff1500000000<_setjmp>", "b90400000085c0752cb80200000087431cff1500000000<__errno_location>4989c68b432441890631ff31f6ff5308894320418b06894324b903000000874b1c31c04881c4080200", "005b415c415e415fc3"], arm64: ["fd7bbda9fc0b00f9fd030091f44f02a9ff0308d1081440b9f30300aae8010034687200912900805260a2009109fd9f8800000094<pthread_mutex_lock>681a40b9c800003560a20191", "61a2009100000094<pthread_cond_wait>681a40b988ffff3460a2009100000094<pthread_mutex_unlock>681240b969ba8952f4030091490ca272097d299b2afd7fd329fd669329010a0b0a7d805228a10a1b", "0a488852ea01a072297d4093087d0a1b087d4093e92300a9e00314aae10314aa00000094<nanosleep>a0ffff3508000058<mx_kept>e0030091000100f900000094<_setjmp>6000003488008052", "10000014687200914900805209fd9f8800000094<__errno_location>682640b9f40300aae1031f2a080000b9e0031f2a680640f900013fd6602200b968008052890240b9692600b9", "69720091e0031faa28fd9f88ff030891f44f42a9fc0b40f9fd7bc3a8c0035fd6"], apple: ["fc6fbda9f44f01a9fd7b02a9fd830091ff0308d1081440b9f30300aae8010034687200912900805260a2009109fd9f8800000094<pthread_mutex_lock>681a40b9c800003560a20191", "61a2009100000094<pthread_cond_wait>681a40b988ffff3460a2009100000094<pthread_mutex_unlock>681240b969ba8952f4030091490ca272097d299b2afd7fd329fd669329010a0b0a7d805228a10a1b", "0a488852ea01a072297d4093087d0a1b087d4093e92300a9e00314aae10314aa00000094<nanosleep>a0ffff3508000090<mx_kept>e0030091080140f9<mx_kept>000100f900000094<_setjmp>60000034", "8800805210000014687200914900805209fd9f8800000094<__error>682640b9f40300aae1031f2a080000b9e0031f2a680640f900013fd6602200b968008052890240b9", "692600b969720091e0031faa28fd9f88ff030891fd7b42a9f44f41a9fc6fc3a8c0035fd6"], windows: ["564883ec204889ce83791c007417b801000000874620488b4e10baffffffffff1500000000<__imp_WaitForSingleObject>8b4e18ff1500000000<__imp_Sleep>b8020000008746208b4e28ff1500000000<__imp_SetLastError>31", "c931d2ff5608894624ff1500000000<__imp_GetLastError>894628b80300000087462031c04883c4205ec3"])
+	// A thread that calls f once some milliseconds have passed, and where it is held, not before mx_opens_gate. errno is error as f is
+	// entered, and mx_errno_of gives what it is after f; on Windows both are the thread's last error.
+	//
+	// void *mx_starts_thread(OfTwo f, int32_t milliseconds, int32_t held, int32_t error) {
+	// #ifdef _WIN32
+	// 	Started *started = HeapAlloc(GetProcessHeap(), ZEROED_MEMORY, sizeof(Started));
+	// #else
+	// 	Started *started = calloc(1, sizeof(Started));
+	// #endif
+	// 	started->f = f;
+	// 	started->milliseconds = milliseconds;
+	// 	started->held = held;
+	// 	started->error = error;
+	// #ifdef _WIN32
+	// 	started->gate = CreateEventW(0, 1, 0, 0);
+	// 	started->thread = CreateThread(0, 0, mx_runs_started, started, 0, 0);
+	// 	return started->thread ? started : 0;
+	// #else
+	// 	pthread_mutex_init(started->mutex, 0);
+	// 	pthread_cond_init(started->gate, 0);
+	// 	return pthread_create(&started->thread, 0, mx_runs_started, started) ? 0 : started;
+	// #endif
+	// }
+	image.addsApart("mx_starts_thread", x64: ["554157415641545389cb89d54189f64989ffbf01000000bea8000000ff1500000000<calloc>4989c44c89780844897010896814895824488d782831db31f6ff15000000", "00<pthread_mutex_init>498d7c246831f6ff1500000000<pthread_cond_init>488b1500000000<mx_runs_started>4c89e731f64c89e1ff1500000000<pthread_create>85c0490f44dc4889d85b415c415e415f5dc3"], arm64: ["fd7bbca9f65702a9f503012af60300aa2000805201158052f70b00f9f44f03a9fd030091f303032af403022a00000094<calloc>f70300aa160400f9e1031faa15500229", "132400b900a0009100000094<pthread_mutex_init>e0a20191e1031faa00000094<pthread_cond_init>02000058<mx_runs_started>e00317aae1031faae30317aa00000094<pthread_create>1f000071f44f43a9f65742a9e0029f9af70b40f9", "fd7bc4a8c0035fd6"], apple: ["f85fbca9f65701a9f503012af60300aa2000805201158052f44f02a9fd7b03a9fdc30091f303032af403022a00000094<calloc>f70300aa160400f9e1031faa15500229", "132400b900a0009100000094<pthread_mutex_init>e0a20191e1031faa00000094<pthread_cond_init>02000090<mx_runs_started>e00317aae1031faa420040f9<mx_runs_started>e30317aa00000094<pthread_create>fd7b43a91f000071f44f42a9e0029f9a", "f65741a9f85fc4a8c0035fd6"], windows: ["4156565755534883ec304489cf4489c389d54989ceff1500000000<__imp_GetProcessHeap>41b8300000004889c1ba08000000ff1500000000<__imp_HeapAlloc>4889c64c89700889681889581c89782831", "c9ba010000004531c04531c9ff1500000000<__imp_CreateEventW>4889461048c744242800000000c7442420000000004c8d0500000000<mx_runs_started>31c931d24989f1ff1500000000<__imp_CreateThread>4889064885", "c0480f45c64883c4305b5d5f5e415ec3"])
+	// #ifdef _WIN32
+	// void mx_opens_gate(Started *started) { SetEvent(started->gate); }
+	// #else
+	// void mx_opens_gate(Started *started) {
+	// 	pthread_mutex_lock(started->mutex);
+	// 	started->open = 1;
+	// 	pthread_cond_broadcast(started->gate);
+	// 	pthread_mutex_unlock(started->mutex);
+	// }
+	// #endif
+	image.addsApart("mx_opens_gate", x64: ["415653504889fb4c8d77284c89f7ff1500000000<pthread_mutex_lock>c74318010000004883c3684889dfff1500000000<pthread_cond_broadcast>4c89f74883c4085b415eff2500000000<pthread_mutex_unlock>"], arm64: ["fd7bbea9f30b00f9f30300aa00a00091fd03009100000094<pthread_mutex_lock>2800805260a20191681a00b900000094<pthread_cond_broadcast>60a20091f30b40f9fd7bc2a800000014<pthread_mutex_unlock>"], apple: ["f44fbea9f30300aa00a00091fd7b01a9fd43009100000094<pthread_mutex_lock>2800805260a20191681a00b900000094<pthread_cond_broadcast>fd7b41a960a20091f44fc2a800000014<pthread_mutex_unlock>"], windows: ["488b491048ff2500000000<__imp_SetEvent>"])
+	// int32_t mx_stage_of(const Started *started) { return __atomic_load_n(&started->stage, __ATOMIC_SEQ_CST); }
+	image.addsForEverySystem("mx_stage_of", x64: ["8b471cc3"], arm64: ["0870009100fddf88c0035fd6"], windows: ["8b4120c3"])
+	// One thread at a time may join another, and once: a join that fails ends the process.
+	//
+	// int32_t mx_joins(const Started *started) {
+	// #ifdef _WIN32
+	// 	if (WaitForSingleObject(started->thread, WITHOUT_END)) __builtin_trap();
+	// #else
+	// 	if (pthread_join(started->thread, 0)) abort();
+	// #endif
+	// 	return started->result;
+	// }
+	image.addsApart("mx_joins", x64: ["534889fb488b3f31f6ff1500000000<pthread_join>85c07406ff1500000000<abort>8b43205bc3"], arm64: ["fd7bbea9f30b00f9f30300aa000040f9e1031faafd03009100000094<pthread_join>4000003400000094<abort>602240b9f30b40f9fd7bc2a8c0035fd6"], apple: ["f44fbea9f30300aa000040f9e1031faafd7b01a9fd43009100000094<pthread_join>4000003400000094<abort>fd7b41a9602240b9f44fc2a8c0035fd6"], windows: ["564883ec204889ce488b09baffffffffff1500000000<__imp_WaitForSingleObject>85c075098b46244883c4205ec30f0b"])
+	// int32_t mx_errno_of(const Started *started) { return started->error; }
+	image.addsForEverySystem("mx_errno_of", x64: ["8b4724c3"], arm64: ["002440b9c0035fd6"], windows: ["8b4128c3"])
+	// #ifdef _WIN32
+	// int64_t mx_thread_number(void) { return GetCurrentThreadId(); }
+	// #else
+	// int64_t mx_thread_number(void) { return (int64_t)pthread_self(); }
+	// #endif
+	image.addsForEverySystem("mx_thread_number", x64: ["ff2500000000<pthread_self>"], arm64: ["00000014<pthread_self>"], windows: ["4883ec28ff1500000000<__imp_GetCurrentThreadId>89c04883c428c3"])
+	// #ifdef _WIN32
+	// void mx_ends_thread(void) { ExitThread(0); }
+	// #else
+	// void mx_ends_thread(void) { pthread_exit(0); }
+	// #endif
+	image.addsForEverySystem("mx_ends_thread", x64: ["5031ffff1500000000<pthread_exit>"], arm64: ["fd7bbfa9e0031faafd03009100000094<pthread_exit>"], windows: ["4883ec2831c9ff1500000000<__imp_ExitThread>"])
+	// The system call that ends one thread, on Linux alone.
+	//
+	// #ifndef _WIN32
+	// #ifdef __APPLE__
+	// void mx_ends_thread_bare(void) { __builtin_trap(); }
+	// #elif defined(__x86_64__)
+	// void mx_ends_thread_bare(void) { syscall(60, 0); }
+	// #else
+	// void mx_ends_thread_bare(void) { syscall(93, 0); }
+	// #endif
+	// #endif
+	image.addsApart("mx_ends_thread_bare", x64: ["bf3c00000031f631c0ff2500000000<syscall>"], arm64: ["a00b8052e1031f2a00000014<syscall>"], apple: ["200020d4"])
+	// #ifndef _WIN32
+	// #ifdef __APPLE__
+	// __attribute__((weak))
+	// #endif
+	// void *mx_raises_on(void *given) {
+	// 	Raising *raising = given;
+	// 	pthread_kill(raising->thread, raising->number);
+	// 	return 0;
+	// }
+	// #endif
+	image.adds("mx_raises_on", x64: ["50488b078b77084889c7ff1500000000<pthread_kill>31c059c3"], arm64: ["fd7bbfa9080040f9010840b9fd030091e00308aa00000094<pthread_kill>e0031faafd7bc1a8c0035fd6"])
+	// The signal is raised on the calling thread by another, while the calling one blocks it: it takes it as it unblocks it, so handler has run
+	// when this returns.
+	//
+	// #ifndef _WIN32
+	// int32_t mx_raised_by_a_thread(void (*handler)(int32_t), int32_t number) {
+	// 	Raising raising = {pthread_self(), number};
+	// 	uint64_t blocked[16] = {0}, before[16];
+	// 	unsigned long thread;
+	// 	void (*was)(int) = signal(number, handler);
+	// 	sigaddset(blocked, number);
+	// 	pthread_sigmask(BLOCK_SIGNALS, blocked, before);
+	// 	int32_t refused = pthread_create(&thread, 0, mx_raises_on, &raising);
+	// 	if (!refused) pthread_join(thread, 0);
+	// 	pthread_sigmask(SETS_SIGNAL_MASK, before, 0);
+	// 	signal(number, was);
+	// 	return refused;
+	// }
+	// #endif
+	image.addsApart("mx_raised_by_a_thread", x64: ["5541574156534881ec2801000089f34989feff1500000000<pthread_self>4889442410895c24180f57c00f298424900000000f298424800000000f294424700f294424600f29", "4424500f294424400f294424300f2944242089df4c89f6ff1500000000<signal>4989c64c8d7c24204c89ff89deff1500000000<sigaddset>488d9424a000000031ff4c89feff1500", "000000<pthread_sigmask>488b1500000000<mx_raises_on>488d7c2408488d4c241031f6ff1500000000<pthread_create>89c585c0750d488b7c240831f6ff1500000000<pthread_join>488db424a0000000bf0200000031d2ff15", "00000000<pthread_sigmask>89df4c89f6ff1500000000<signal>89e84881c4280100005b415e415f5dc3"], arm64: ["ff4305d1fd7b12a9fd830491fc5713a9f5430291f44f14a9f303012af40300aa00000094<pthread_self>00e4006fa0031ff8e003132ae10314aab3831fb8a00200ada00201ad", "a00202ada00203ad00000094<signal>f40300aae0430291e103132a00000094<sigaddset>e1430291e2430091e0031f2a00000094<pthread_sigmask>02000058<mx_raises_on>e0230091a34300d1e1031faa00000094<pthread_create>", "f503002a80000035e00740f9e1031faa00000094<pthread_join>e143009140008052e2031faa00000094<pthread_sigmask>e003132ae10314aa00000094<signal>e003152af44f54a9fc5753a9fd7b52a9", "ff430591c0035fd6"], apple: ["ff4305d1f65712a9f5430291f44f13a9f303012af40300aafd7b14a9fd03059100000094<pthread_self>00e4006fa0031df8e003132ae10314aab3831db8a00200ada00201ad", "a00202ada00203ad00000094<signal>f40300aae0430291e103132a00000094<sigaddset>e1430291e24300912000805200000094<pthread_sigmask>02000090<mx_raises_on>e0230091a3c300d1420040f9<mx_raises_on>e1031faa", "00000094<pthread_create>f503002a80000035e00740f9e1031faa00000094<pthread_join>e143009160008052e2031faa00000094<pthread_sigmask>e003132ae10314aa00000094<signal>e003152afd7b54a9f44f53a9", "f65752a9ff430591c0035fd6"])
+	// #ifndef _WIN32
+	// #ifdef __APPLE__
+	// __attribute__((weak))
+	// #endif
+	// void *mx_cancels(void *given) {
+	// 	Cancelling *cancelling = given;
+	// 	mx_sleeps(cancelling->milliseconds);
+	// 	pthread_cancel(cancelling->thread);
+	// 	return 0;
+	// }
+	// #endif
+	image.addsApart("mx_cancels", x64: ["41574156534883ec104889fb486347084869c8d34d62104889ca48c1ea3f48c1f92601d14863c948890c2469c9e803000029c869c040420f0048984889442408", "4989e64c8b3d00000000<nanosleep>660f1f4400004c89f74c89f641ffd785c075f3488b3bff1500000000<pthread_cancel>31c04883c4105b415e415fc3"], arm64: ["ffc300d168ba8952090840b9f31300f9480ca272f30300aafd7b01a9287d289bfd4300910afd7fd308fd669308010a0b0a7d805209a50a1b0a488852087d4093", "ea01a072297d0a1b297d4093e82700a9e0030091e103009100000094<nanosleep>a0ffff35600240f900000094<pthread_cancel>fd7b41a9e0031faaf31340f9ffc30091c0035fd6"], apple: ["ffc300d168ba8952090840b9f44f01a9480ca272f30300aafd7b02a9287d289bfd8300910afd7fd308fd669308010a0b0a7d805209a50a1b0a488852087d4093", "ea01a072297d0a1b297d4093e82700a9e0030091e103009100000094<nanosleep>a0ffff35600240f900000094<pthread_cancel>fd7b42a9e0031faaf44f41a9ffc30091c0035fd6"])
+	// Another thread cancels the calling one some milliseconds later, wherever that stands then: on macOS as a thread is cancelled that asked for
+	// nothing, as it waits, and on Linux at any instruction, since the C library cancels it at no system call that is not its own.
+	//
+	// #ifndef _WIN32
+	// int32_t mx_cancelled_by_a_thread(int32_t milliseconds) {
+	// 	Cancelling *cancelling = calloc(1, sizeof(Cancelling));
+	// 	unsigned long thread;
+	// 	cancelling->thread = pthread_self();
+	// 	cancelling->milliseconds = milliseconds;
+	// #ifndef __APPLE__
+	// 	pthread_setcanceltype(1, 0);
+	// #endif
+	// 	return pthread_create(&thread, 0, mx_cancels, cancelling);
+	// }
+	// #endif
+	image.addsApart("mx_cancelled_by_a_thread", x64: ["4156535089fbbf01000000be10000000ff1500000000<calloc>4989c6ff1500000000<pthread_self>49890641895e08bf0100000031f6ff1500000000<pthread_setcanceltype>488b1500000000<mx_cancels>4889e731f64c", "89f1ff1500000000<pthread_create>4883c4085b415ec3"], arm64: ["ffc300d1f44f02a9f303002a2000805201028052fd7b01a9fd43009100000094<calloc>f40300aa00000094<pthread_self>800200f920008052e1031faa930a00b900000094<pthread_setcanceltype>02000058<mx_cancels>", "e0230091e1031faae30314aa00000094<pthread_create>f44f42a9fd7b41a9ffc30091c0035fd6"], apple: ["ffc300d1f44f01a9f303002a2000805201028052fd7b02a9fd83009100000094<calloc>f40300aa00000094<pthread_self>930a00b902000090<mx_cancels>e1031faa800200f9e0230091e30314aa", "420040f9<mx_cancels>00000094<pthread_create>fd7b42a9f44f41a9ffc30091c0035fd6"])
+	// int32_t mx_counts_calls(int32_t thread, int32_t i) {
+	// 	(void)thread;
+	// 	(void)i;
+	// 	return __atomic_add_fetch(&mx_number, 1, __ATOMIC_SEQ_CST);
+	// }
+	image.addsApart("mx_counts_calls", x64: ["488b0d00000000<mx_number>b801000000f00fc101ffc0c3"], arm64: ["08000058<mx_number>09fd5f882005001100fd0988a9ffff35c0035fd6"], apple: ["08000090<mx_number>080140f9<mx_number>09fd5f882005001100fd0988a9ffff35c0035fd6"])
+	// A thread that calls f with a text, a record, a pointer and a number, and waits for it.
+	//
+	// #ifdef _WIN32
+	// uint32_t mx_gives(void *given) {
+	// #else
+	// #ifdef __APPLE__
+	// __attribute__((weak))
+	// #endif
+	// void *mx_gives(void *given) {
+	// #endif
+	// 	Giving *giving = given;
+	// 	char text[8] = "given";
+	// 	Given record = {7};
+	// 	giving->result = giving->f(text, &record, &record, 5);
+	// 	return 0;
+	// }
+	image.addsApart("mx_gives", x64: ["534883ec104889fb48b8676976656e0000004889442408c744240407000000488d7c2408488d5424044889d6b905000000ff530889431031c04883c4105bc3"], arm64: ["ffc300d1e82c8dd2fd7b01a9fd430091c8aeacf2090440f9f31300f9c80dc0f2f30300aaa0630091a80f00f9e8008052a11300d1a21300d1a3008052a8c31fb8", "20013fd6e803002afd7b41a9681200b9f31340f9e0031faaffc30091c0035fd6"], apple: ["ffc300d1e82c8dd2090440f9f44f01a9c8aeacf2f30300aae0230091c80dc0f2e1130091e2130091e80700f9e8008052a3008052fd7b02a9fd830091e80700b9", "20013fd6e803002afd7b42a9681200b9f44f41a9e0031faaffc30091c0035fd6"], windows: ["564883ec304889ce48b8676976656e0000004889442428c744242407000000488d4c2428488d5424244989d041b905000000ff560889461031c04883c4305ec3"])
+	// int32_t mx_gives_on_a_thread(Gives f) {
+	// 	Giving giving = {0, f, -1};
+	// #ifdef _WIN32
+	// 	giving.thread = CreateThread(0, 0, mx_gives, &giving, 0, 0);
+	// 	if (!giving.thread) __builtin_trap();
+	// 	WaitForSingleObject(giving.thread, WITHOUT_END);
+	// 	CloseHandle(giving.thread);
+	// #else
+	// 	if (pthread_create(&giving.thread, 0, mx_gives, &giving)) abort();
+	// 	pthread_join(giving.thread, 0);
+	// #endif
+	// 	return giving.result;
+	// }
+	image.addsApart("mx_gives_on_a_thread", x64: ["4883ec1848c704240000000048897c2408c7442410ffffffff488b1500000000<mx_gives>4889e14889cf31f6ff1500000000<pthread_create>85c07406ff1500000000<abort>488b3c2431f6ff15", "00000000<pthread_join>8b4424104883c418c3"], arm64: ["ffc300d108008012fd7b02a9e3230091ff8300a9e0230091e1031faae81b00b9fd83009102000058<mx_gives>00000094<pthread_create>4000003400000094<abort>e00740f9e1031faa00000094<pthread_join>", "fd7b42a9e01b40b9ffc30091c0035fd6"], apple: ["ffc300d108008012fd7b02a902000090<mx_gives>ff8300a9e0230091e3230091e81b00b9e1031faafd830091420040f9<mx_gives>00000094<pthread_create>4000003400000094<abort>e00740f9e1031faa", "00000094<pthread_join>fd7b42a9e01b40b9ffc30091c0035fd6"], windows: ["4883ec4848c74424300000000048894c2438c7442440ffffffff48c744242800000000c7442420000000004c8d0500000000<mx_gives>4c8d4c243031c931d2ff15000000", "00<__imp_CreateThread>48894424304885c074224889c1baffffffffff1500000000<__imp_WaitForSingleObject>488b4c2430ff1500000000<__imp_CloseHandle>8b4424404883c448c30f0b"])
+	// A library that breaks the protocol from a thread of its own: it writes random words over the section that the worker shares with its
+	// program, and now and then a message that says that C calls the program back. A word of a side's sleep gets a value that asks for a wake.
+	// It waits first, for a time that its seed says, so that it meets the requests after its own at every step. Its words of where to write lie
+	// in the section too, so a thread beside it can change them, and it keeps to the start of the section whatever they say. It ends the process
+	// MX_BOUND milliseconds after its last write, so that a request whose wake it lost ends by the test's own bound.
+	//
+	// #ifdef _WIN32
+	// uint32_t mx_scribbling(void *given) {
+	// #else
+	// #ifdef __APPLE__
+	// __attribute__((weak))
+	// #endif
+	// void *mx_scribbling(void *given) {
+	// #endif
+	// 	Scribbling *s = given;
+	// 	volatile uint64_t *section = s->section;
+	// 	uint64_t seed = s->seed;
+	// 	for (volatile uint64_t wait = seed % 64 * 4000; wait > 0; wait--) {}
+	// 	for (int32_t i = 0; i < s->writes; i++) {
+	// 		seed ^= seed << 13;
+	// 		seed ^= seed >> 7;
+	// 		seed ^= seed << 17;
+	// 		uint64_t number = section[s->at[MX_NUMBER]];
+	// 		uint64_t small = seed >> 32 & 63, which = seed >> 16, what = seed >> 8 & 15;
+	// 		uint64_t value = seed % 4 == 0 ? seed : seed % 4 == 1 ? small : seed % 4 == 2 ? small * 8 : number - small % 2;
+	// 		if (what < 3) section[s->at[MX_WORDS + which % 8]] = value;
+	// 		else if (what < 12) section[s->at[MX_AREA] + which % 512] = value;
+	// 		else if (what == 12) section[s->at[MX_PROGRAM_SLEEP + which % 2]] = seed | 1ull << 63;
+	// 		else {
+	// 			section[s->at[MX_STATUS]] = s->at[MX_ASKED];
+	// 			section[s->at[MX_REQUEST]] = number - (which % 8 == 0);
+	// 			section[s->at[MX_DEPTH]] = 1 + (which >> 3) % 8 / 7;
+	// 			section[s->at[MX_SLOT]] = which >> 6 & 3;
+	// 			section[s->at[MX_END]] = (1 + (which >> 8 & 255)) * 64;
+	// 			__atomic_store_n(&section[s->at[MX_REPLY]], number, __ATOMIC_RELEASE);
+	// 		}
+	// 		for (volatile int32_t pause = 0; pause < 8000; pause++) {}
+	// 	}
+	// 	uint64_t bound = s->at[MX_BOUND];
+	// #ifdef _WIN32
+	// 	Sleep(bound);
+	// 	ExitProcess(0);
+	// #else
+	// 	Span left = {bound / 1000, bound % 1000 * 1000000L};
+	// 	nanosleep(&left, 0);
+	// 	_exit(0);
+	// #endif
+	// }
+	image.addsApart("mx_scribbling", x64: ["4156534883ec18488b0f488b770889f083e03f4869c0a00f0000488944240848837c2408007416660f1f84000000000048ff4c240848837c24080075f383bfb0", "000000000f8eaa0100004531c049b9000000000000008049ba9324499224499224eb1d666666662e0f1f84000000000041ffc0443b87b00000000f8d74010000", "4889f248c1e20d4831f24889d048c1e8074831d04889c648c1e6114831c6488b57104c8b1cd14989c64889f24983e60374314889f348c1eb2089da83e23f4183", "fe02741c4183fe01741983e3014c89da4829daeb0e66662e0f1f840000000000c1e2034889f348c1eb10c1e80883e00f83f802771b83e307488b44df70488914", "c1e9ba000000662e0f1f84000000000083f80b771b488b475081e3ff010000488d04c1488914d8e9940000000f1f400083f80c75144889f04c09c883e301488b", "54df58488904d1eb77488b4720488b5748488914c189f025000007004883f8014c89d84883d800488b5728488904d189f0c1e81383e00749f7e248ffc2488b47", "30488914c189f0c1e81683e003488b5738488904d189f0c1e81283e0c04883c040488b5740488904d1488b47184c891cc16666666666662e0f1f840000000000", "c7442408000000008b4424083d3f1f00000f8f99feffff660f1f840000000000ff4424088b4424083d401f00007cf1e97cfeffff488b4f684889c848c1e80348", "bacff753e3a59bc42048f7e248c1ea0448895424084869c2e80300004829c14869c140420f004889442410488d7c240831f6ff1500000000<nanosleep>31ffff1500000000<_exit>"], arm64: ["ff8300d1080440f909f48152fd7b01a9fd4300910a1540924a7da99b090040f9ea0300f9ea0340f98a0000b4ea0340f94a0500d1fbffff170ab040b95f050071", "eb0a00546d9284d2ea031f2aebe783522d49b2f20ce883528d24c9f24d92e4f2050000140eb040b94a0500115f010e6b6a090054083508ca0e0840f90f1d48ca", "2e796ef8e8450fcaf10540f2f00308aa20010054109560d3128160d33f0600f101f27dd3d20112cb5012909a3f0a00f13000909aef2d48d3ff0900f1c8000054", "0e4950d30e0c0e8bce3940f930792ef828000014ff2d00f1c80000540e2840f90f6150d32e0d0e8bd0792ff821000014ff3100f1e10000540e4150d30f0141b2", "0e0c0e8bce2d40f92f792ef8190000140f1040f9102440f9115553d31f0970f230792ff8307ecd9bf1179f1a0f1440f9d10111cb31792ff80f1840f910060091", "30792ff8105d56d30f1c40f930792ff80ffd52d3102040f9ef1d7a92ef0101912f7930f80f0c40f92f0d0f8beefd9fc8ff0300b9ee0340b9df010b6b4cf7ff54", "ee0340b9ce050011ee0300b9ee0340b9df010c6b6bffff54b3ffff17083440f9eaf99ed2e00300916a6abcf2e1031faa09fd43d3aa74d3f28a18e4f2297dca9b", "0a7d805229fd44d328a10a9b0a488852ea01a072087d0a9be92300a900000094<nanosleep>e0031f2a00000094<_exit>"], apple: ["ff8300d1080440f909f48152fd7b01a9fd4300910a1540924a7da99b090040f9ea0300f9ea0340f98a0000b4ea0340f94a0500d1fbffff170ab040b95f050071", "eb0a00546d9284d2ea031f2aebe783522d49b2f20ce883528d24c9f24d92e4f2050000140eb040b94a0500115f010e6b6a090054083508ca0e0840f90f1d48ca", "2e796ef8e8450fcaf10540f2f00308aa20010054109560d3018160d33f0600f102f27dd3c10101cb3010909a3f0a00f15000909aef2d48d3ff0900f1c8000054", "0e4950d30e0c0e8bce3940f930792ef828000014ff2d00f1c80000540e2840f90f6150d32e0d0e8bd0792ff821000014ff3100f1e10000540e4150d30f0141b2", "0e0c0e8bce2d40f92f792ef8190000140f1040f9102440f9115553d31f0970f230792ff8307ecd9bf1179f1a0f1440f9d10111cb31792ff80f1840f910060091", "30792ff8105d56d30f1c40f930792ff80ffd52d3102040f9ef1d7a92ef0101912f7930f80f0c40f92f0d0f8beefd9fc8ff0300b9ee0340b9df010b6b4cf7ff54", "ee0340b9ce050011ee0300b9ee0340b9df010c6b6bffff54b3ffff17083440f9eaf99ed2e00300916a6abcf2e1031faa09fd43d3aa74d3f28a18e4f2297dca9b", "0a7d805229fd44d328a10a9b0a488852ea01a072087d0a9be92300a900000094<nanosleep>e0031f2a00000094<_exit>"], windows: ["41565657534883ec384c8b014c8b49084489c883e03f4869c0a00f0000488944243048837c2430007413660f1f44000048ff4c243048837c24300075f383b9b0", "000000000f8eaa0100004531d249bb000000000000008048be9324499224499224eb1d666666662e0f1f84000000000041ffc2443b91b00000000f8d74010000", "4c89ca48c1e20d4c31ca4889d048c1e8074831d04989c149c1e1114931c1488b5110498b3cd04989c64c89ca4983e60374314c89cb48c1eb2089da83e23f4183", "fe02741c4183fe01741983e3014889fa4829daeb0e66662e0f1f840000000000c1e2034c89cb48c1eb10c1e80883e00f83f802771b83e307488b44d970498914", "c0e9ba000000662e0f1f84000000000083f80b771b488b415081e3ff010000498d04c0488914d8e9940000000f1f400083f80c75144c89c84c09d883e301488b", "54d958498904d0eb77488b4120488b5148498914c04489c825000007004883f8014889f84883d800488b5128498904d04489c8c1e81383e00748f7e648ffc248", "8b4130498914c04489c8c1e81683e003488b5138498904d04489c8c1e81283e0c04883c040488b5140498904d0488b411849893cc066662e0f1f840000000000", "c744242c000000008b44242c3d3f1f00000f8f99feffff660f1f840000000000ff44242c8b44242c3d401f00007cf1e97cfeffff8b4968ff1500000000<__imp_Sleep>31c9ff", "1500000000<__imp_ExitProcess>"])
+	// Starts a thread of mx_scribbling and gives 0. The text lies in the first page of the section.
+	//
+	// int32_t mx_scribbles(const char *text, uint64_t seed, const uint64_t *at, int32_t writes) {
+	// #ifdef _WIN32
+	// 	Scribbling *s = HeapAlloc(GetProcessHeap(), ZEROED_MEMORY, sizeof(Scribbling));
+	// #else
+	// 	Scribbling *s = calloc(1, sizeof(Scribbling));
+	// #endif
+	// 	s->section = (volatile uint64_t *)((uintptr_t)text & -(uintptr_t)4096);
+	// 	s->seed = seed;
+	// 	s->writes = writes;
+	// 	for (int32_t i = 0; i < MX_PLACES; i++) s->at[i] = i == MX_ASKED || i == MX_BOUND ? at[i] : at[i] & 1023;
+	// #ifdef _WIN32
+	// 	void *thread = CreateThread(0, 0, mx_scribbling, s, 0, 0);
+	// 	if (!thread) return 1;
+	// 	return !CloseHandle(thread);
+	// #else
+	// 	unsigned long thread;
+	// 	if (pthread_create(&thread, 0, mx_scribbling, s)) return 1;
+	// 	return pthread_detach(thread);
+	// #endif
+	// }
+	image.addsApart("mx_scribbles", x64: ["5541574156535089cd4889d34989f64989ffbf01000000beb8000000ff1500000000<calloc>4981e700f0ffff4c89384c89700889a8b000000031c9eb18660f1f440000", "488b14cb488954c81048ffc14883f914741683f90b74e983f90774e4488b14cb81e2ff030000ebdc488b1500000000<mx_scribbling>4889e731f64889c1ff1500000000<pthread_create>89c1b8", "0100000085c9750a488b3c24ff1500000000<pthread_detach>4883c4085b415e415f5dc3"], arm64: ["ff0301d1f65702a9f50301aaf60300aa2000805201178052fd7b01a9f44f03a9fd430091f403032af30302aa00000094<calloc>e30300aae8031faac9ce7492095400a9", "14b000b907000014697a68f86a0c088b080500911f5100f1490900f9000100541f2d007120ffff541f1d0071e0feff54697a68f829254092f5ffff1702000058<mx_scribbling>", "e0230091e1031faa00000094<pthread_create>600000342000805203000014e00740f900000094<pthread_detach>f44f43a9f65742a9fd7b41a9ff030191c0035fd6"], apple: ["ff0301d1f65701a9f50301aaf60300aa2000805201178052f44f02a9fd7b03a9fdc30091f403032af30302aa00000094<calloc>e30300aae8031faac9ce7492095400a9", "14b000b907000014697a68f86a0c088b080500911f5100f1490900f9000100541f2d007120ffff541f1d0071e0feff54697a68f829254092f5ffff1702000090<mx_scribbling>", "e0230091e1031faa420040f9<mx_scribbling>00000094<pthread_create>600000342000805203000014e00740f900000094<pthread_detach>fd7b43a9f44f42a9f65741a9ff030191c0035fd6"], windows: ["41565657534883ec384489cf4c89c64889d34989ceff1500000000<__imp_GetProcessHeap>41b8b80000004889c1ba08000000ff1500000000<__imp_HeapAlloc>4981e600f0ffff4c89304889580889b8b0", "00000031c9eb1b660f1f840000000000488b14ce488954c81048ffc14883f914741683f90b74e983f90774e4488b14ce81e2ff030000ebdc48c7442428000000", "00c7442420000000004c8d0500000000<mx_scribbling>31c931d24989c1ff1500000000<__imp_CreateThread>4885c074144889c1ff1500000000<__imp_CloseHandle>89c131c085c90f94c0eb05b8010000004883c4385b", "5f5e415ec3"])
+	// Starts a thread of mx_scribbling for a caller that gives two words: the places lie in the first page of the section, and the count of
+	// the writes follows them.
+	//
+	// int32_t mx_scribbles_beside(const uint64_t *at, uint64_t seed) {
+	// 	return mx_scribbles((const char *)at, seed, at, (int32_t)at[MX_PLACES]);
+	// }
+	image.addsApart("mx_scribbles_beside", x64: ["554156534883ec104989f64889fb8bafa0000000bf01000000beb8000000ff1500000000<calloc>4889d94881e100f0ffff4889084c89700889a8b000000031c9eb1390", "488b14cb488954c81048ffc14883f914741683f90b74e983f90774e4488b14cb81e2ff030000ebdc488b1500000000<mx_scribbling>488d7c240831f64889c1ff1500000000<pthread_create>89", "c1b80100000085c9750b488b7c2408ff1500000000<pthread_detach>4883c4105b415e5dc3"], arm64: ["fd7bbda9f50b00f9155040f9fd030091f44f02a9f30300aaf40301aa200080520117805200000094<calloc>e30300aae8031faa69ce7492095000a915b000b907000014", "697a68f86a0c088b080500911f5100f1490900f9000100541f2d007120ffff541f1d0071e0feff54697a68f829254092f5ffff1702000058<mx_scribbling>a0630091e1031faa", "00000094<pthread_create>600000342000805203000014a00f40f900000094<pthread_detach>f44f42a9f50b40f9fd7bc3a8c0035fd6"], apple: ["ff0301d1f65701a9155040f9f44f02a9f30300aaf40301aa2000805201178052fd7b03a9fdc3009100000094<calloc>e30300aae8031faa69ce7492095000a915b000b9", "07000014697a68f86a0c088b080500911f5100f1490900f9000100541f2d007120ffff541f1d0071e0feff54697a68f829254092f5ffff1702000090<mx_scribbling>e0230091", "e1031faa420040f9<mx_scribbling>00000094<pthread_create>600000342000805203000014e00740f900000094<pthread_detach>fd7b43a9f44f42a9f65741a9ff030191c0035fd6"], windows: ["5657534883ec304889d74889ce8b99a0000000ff1500000000<__imp_GetProcessHeap>41b8b80000004889c1ba08000000ff1500000000<__imp_HeapAlloc>4889f14881e100f0ffff488908488978088998", "b000000031c9eb1a0f1f840000000000488b14ce488954c81048ffc14883f914741683f90b74e983f90774e4488b14ce81e2ff030000ebdc48c7442428000000", "00c7442420000000004c8d0500000000<mx_scribbling>31c931d24989c1ff1500000000<__imp_CreateThread>4885c074144889c1ff1500000000<__imp_CloseHandle>89c131c085c90f94c0eb05b8010000004883c4305b", "5f5ec3"])
+end 'addsThreads'

@@ -1,0 +1,202 @@
+// The recorded library of C starts threads of its own, and each calls what it is given: several at once, whose results the call that started
+// them sums, or one that comes to its call after some time, or once a gate is opened. errno is what the thread was given as it enters its call,
+// and the library keeps what it is afterwards. A thread ends inside its call, or jumps back over it, and is joined. A signal that another
+// thread raises runs its handler before the call that had it raised returns. What the threads call here is the library's own, so that no
+// thread of C's calls the program.
+// with: sharedobjects
+// with: recorded_c
+// with: library_code
+// with: recorded_library
+// with: dylibs
+// with: arm64_callees
+// with: foreigners
+// with: library_search
+// unsupported-targets: x64-windows, wasm32-wasi
+// native-only: foreignLibrary
+//> several threads: the sum 80200
+//> a thread's number: the same each time true, another thread's own true
+//> held: at the gate or before it true, calls before it opened 401, then past the call, with the call 402
+//> after a while: past the call, gave 403
+//> errno: given 5 and kept 5, a call that sets it leaves 0
+//> a thread that ends in its call: in the call, joined
+//> a jump over its call: back by the jump
+//> a signal of another thread: refused 0, calls 405
+//> left behind: 0
+
+// How far mx_stage_of says a thread has come.
+enum Stage
+	begun
+	atGate
+	calling
+	called
+	jumped
+
+	static function of(number CInt) returns Self
+		return match number 'number'
+			0 gives Self.begun
+			1 gives Self.atGate
+			2 gives Self.calling
+			3 gives Self.called
+			4 gives Self.jumped
+			default gives panic("{number} is no stage")
+		end 'number'
+	end 'of'
+
+	function text() returns String
+		return match self 'stage'
+			begun gives "begun"
+			atGate gives "at the gate"
+			calling gives "in the call"
+			called gives "past the call"
+			jumped gives "back by the jump"
+		end 'stage'
+	end 'text'
+end 'Stage'
+
+#if os(macOS)
+	let libraries = [libraryOfCName, "/usr/lib/libSystem.B.dylib"]
+
+	// SIGUSR1.
+	let userSignal = 30 as CInt
+#else
+	let libraries = [libraryOfCName, "libc.so.6", "libdl.so.2"]
+
+	let userSignal = 10 as CInt
+#endif
+
+let threadCount = 4 as CInt
+
+let callsOfEach = 100 as CInt
+
+let noWait = 0 as CInt
+
+let shortWait = 20 as CInt
+
+let openAtOnce = 0 as CInt
+
+let heldAtGate = 1 as CInt
+
+let noError = 0 as CInt
+
+let givenError = 5 as CInt
+
+foreign type Threads has library libraries
+	foreign function mx_sums_on_threads(f ForeignPointer, threads CInt, times CInt) returns CInt64
+	foreign function mx_starts_thread(f ForeignPointer, milliseconds CInt, held CInt, error CInt) returns ForeignPointer
+	foreign function mx_opens_gate(thread ForeignPointer)
+	foreign function mx_stage_of(thread ForeignPointer) returns CInt
+	foreign function mx_joins(thread ForeignPointer) returns CInt
+	foreign function mx_errno_of(thread ForeignPointer) returns CInt
+	foreign function mx_thread_number() returns CInt64
+	foreign function mx_raised_by_a_thread(handler ForeignPointer, number CInt) returns CInt
+	foreign function mx_counts_calls(thread CInt, call CInt) returns CInt
+	foreign function dlopen(name String, mode CInt) returns ForeignPointer
+	foreign function dlsym(library ForeignPointer, name String) returns ForeignPointer
+
+	// own is the address of a function of the recorded library, which C can be given to call.
+	function own(mutates self, name String) returns ForeignPointer
+		return codeIn(self, library: libraryOfCName, name: name)
+	end 'own'
+
+	// started is a thread of C's at a function of the recorded library.
+	function started(mutates self, name String, milliseconds CInt = noWait, held CInt = openAtOnce, error CInt = noError) returns ForeignPointer throws ForeignError
+		let f = self.own(name)
+		return nonNull(try self.mx_starts_thread(f, milliseconds: milliseconds, held: held, error: error), reason: "C started no thread")
+	end 'started'
+
+	function stage(mutates self, thread ForeignPointer) returns Stage throws ForeignError
+		return Stage.of(try self.mx_stage_of(thread))
+	end 'stage'
+
+	function calls(mutates self) returns CInt throws ForeignError
+		return try self.mx_counts_calls(0, call: 0)
+	end 'calls'
+end 'Threads'
+
+extension Threads implements LoaderOfC
+end 'Threads'
+
+function several(mutates c Threads) throws ForeignError
+	let counts = c.own("mx_counts_calls")
+	print("several threads: the sum {try c.mx_sums_on_threads(counts, threads: threadCount, times: callsOfEach)}\n")
+end 'several'
+
+function numbers(mutates c Threads) throws ForeignError
+	let mine = try c.mx_thread_number()
+	let again = try c.mx_thread_number()
+	let thread = try c.started("mx_thread_number")
+	// The thread calls it as a function that gives an int, so it gives the low half of its number.
+	let other = try c.mx_joins(thread)
+	print("a thread's number: the same each time {mine == again}, another thread's own {(other as CInt64 and 0xFFFFFFFF) != (mine and 0xFFFFFFFF)}\n")
+end 'numbers'
+
+function held(mutates c Threads) throws ForeignError
+	let thread = try c.started("mx_counts_calls", held: heldAtGate)
+	let before = try c.stage(thread)
+	let waiting = before == Stage.begun or before == Stage.atGate
+	let own = try c.calls()
+	try c.mx_opens_gate(thread)
+	let gave = try c.mx_joins(thread)
+	print("held: at the gate or before it {waiting}, calls before it opened {own}, then {(try c.stage(thread)).text()}, with the call {gave}\n")
+end 'held'
+
+function later(mutates c Threads) throws ForeignError
+	let thread = try c.started("mx_counts_calls", milliseconds: shortWait)
+	let gave = try c.mx_joins(thread)
+	print("after a while: {(try c.stage(thread)).text()}, gave {gave}\n")
+end 'later'
+
+function errors(mutates c Threads) throws ForeignError
+	let keeps = try c.started("mx_thread_number", error: givenError)
+	_ = try c.mx_joins(keeps)
+	// mx_fails sets errno to its first argument, which is 0 on this thread.
+	let clears = try c.started("mx_fails", error: givenError)
+	_ = try c.mx_joins(clears)
+	print("errno: given {givenError} and kept {try c.mx_errno_of(keeps)}, a call that sets it leaves {try c.mx_errno_of(clears)}\n")
+end 'errors'
+
+// endedBy starts a thread at a function of the library that does not return, joins it, and says where it was.
+function endedBy(mutates c Threads, name String) returns String throws ForeignError
+	let thread = try c.started(name)
+	_ = try c.mx_joins(thread)
+	return (try c.stage(thread)).text()
+end 'endedBy'
+
+function endings(mutates c Threads) throws ForeignError
+	let left = try endedBy(c, name: "mx_ends_thread")
+	#if os(Linux)
+		let bare = try endedBy(c, name: "mx_ends_thread_bare")
+		if bare != left then print("by the bare system call: {bare}\n")
+	#endif
+	print("a thread that ends in its call: {left}, joined\n")
+	print("a jump over its call: {try endedBy(c, name: "mx_jumps_back")}\n")
+end 'endings'
+
+function signalled(mutates c Threads) throws ForeignError
+	let counts = c.own("mx_counts_calls")
+	let refused = try c.mx_raised_by_a_thread(counts, number: userSignal)
+	print("a signal of another thread: refused {refused}, calls {try c.calls()}\n")
+end 'signalled'
+
+function run(mutates c Threads) throws ForeignError
+	try several(c)
+	try numbers(c)
+	try held(c)
+	try later(c)
+	try errors(c)
+	try endings(c)
+	try signalled(c)
+end 'run'
+
+function main() returns ExitCode
+	let top = libraryPlaced(libraryOfCName, image: imageOfC())
+	var c = try Threads.open() otherwise (e) 'failed'
+		panic("a worker did not start: {openText(e)}")
+	end 'failed'
+	try run(c) otherwise (e) 'failed'
+		print("failed: {callText(e)}\n")
+	end 'failed'
+	c.close()
+	print("left behind: {Directory.removeTree(top).count()}\n")
+	return 0
+end 'main'

@@ -692,7 +692,7 @@ function link(consumes laid LinkUnits, entry String, choice SchedulerChoice, pla
 	if roleWanted then constSize = try roleAt + WorkerImport.allCases.count() * wordBytes otherwise panic("link: data past memory")
 	let live = livePointers(links, units: units, defined: defined)
 	let positions = dataPositions(links, live: live)
-	let imports = LinkImports.of(platform.system, links: links, units: units, namesImportWords: namedByLiveCode(links, id: importWords))
+	let imports = LinkImports.of(platform.system, links: links, units: units, namesImportWords: namedByLiveCode(links, id: importWords), callsBack: hasCallbackSlots(links, symbols: symbols, defined: defined))
 	let trampoline = liveCodeOffset(links, symbols: symbols, defined: defined, symbol: ir.rtSymbol(ir.Rt.rtSigreturn))
 	var image = buildImage(platform, layout: ImageLayout.make(sizes.code, constSize: constSize, dataSize: dataSize, entryOffset: codeOffset(links, t: start), relocated: positions.clone(), signalTrampoline: trampoline, frames: slotFrames(links, symbols: symbols, defined: defined, platform: platform, codeBytes: sizes.code)), imports: imports.names, stamp: stamp)
 	var code = ByteArray.create(sizes.code, zeroed: false)
@@ -1319,6 +1319,11 @@ function framesAround(links LinkUnitList, symbols SymbolIds, defined LinkTargetL
 	return FrameTable.of(platform.arch, codeBytes: codeBytes, slots: slots, starts: starts, entrySteps: steps)
 end 'framesAround'
 
+// hasCallbackSlots is whether the image has the code that C calls the program by, which the link keeps where the program gives C a function.
+function hasCallbackSlots(links LinkUnitList, symbols SymbolIds, defined LinkTargetList) returns bool
+	return liveCodeTarget(links, symbols: symbols, defined: defined, symbol: ir.rtSymbol(ir.Rt.rtForeignSlots)).isSome()
+end 'hasCallbackSlots'
+
 // liveCodeTarget is where the code a symbol names is defined, when it is defined in a section the link keeps.
 function liveCodeTarget(links LinkUnitList, symbols SymbolIds, defined LinkTargetList, symbol String) returns Option with LinkTarget
 	let id = lookupSymbol(symbols, symbol: symbol)
@@ -1745,27 +1750,30 @@ end 'copyPiece'
 // LinkImports are the library functions an executable imports: the names its table binds, in the order of their slots, and the
 // function's name of each slot. A PE imports the DLL functions its live sections call and no other, and binds them in the
 // order of their names, by byte; a Mach-O does so with its libSystem functions, in the order of ast.HostImport's cases, under
-// their symbols, since dyld binds each slot at launch. An ELF imports what the worker of a foreign type calls, all of it where
-// live code names the words of the imports and nothing elsewhere, and a wasm module declares its fixed imports itself.
+// their symbols, since dyld binds each slot at launch. An ELF imports what the worker of a foreign type calls, where live code
+// names the words of the imports and nothing elsewhere, and of that what only a callback calls where the image has the slots,
+// and a wasm module declares its fixed imports itself.
 type LinkImports
 	var names as NameList
 	var called as NameList
 
-	static function of(system ast.TargetSystem, links LinkUnitList, units LinkUnits, namesImportWords bool) returns LinkImports
+	static function of(system ast.TargetSystem, links LinkUnitList, units LinkUnits, namesImportWords bool, callsBack bool) returns LinkImports
 		return match ast.imageFormatOf(system) 'format'
 			pe gives LinkImports.dll(calledNames(links, units: units))
-			elf gives LinkImports.worker(namesImportWords)
+			elf gives LinkImports.worker(namesImportWords, callsBack: callsBack)
 			wasm gives LinkImports{names: NameList.create(0), called: NameList.create(0)}
 			machO gives LinkImports.libSystem(calledNames(links, units: units))
 		end 'format'
 	end 'of'
 
-	// worker is an ELF's table: where bound, every WorkerImport in the order of its cases, which is the order of the words
-	// whether or not the program's code reads each.
-	static function worker(bound bool) returns LinkImports
+	// worker is an ELF's table: where bound, the WorkerImports in the order of their cases, whether or not the program's code
+	// reads each. The image has a word for every case and the table fills the first ones, so what only a callback calls is last.
+	static function worker(bound bool, callsBack bool) returns LinkImports
 		var names = NameList.create(0)
 		if bound 'bound'
 			for kind in WorkerImport.allCases 'kinds'
+				if calledForCallbacksAlone(kind) and not callsBack then continue 'kinds'
+				if names.count() != kind.ordinal as Count then panic("link: {workerImportName(kind)} follows a function that only a callback calls, whose word it would be given")
 				names.push(workerImportName(kind))
 			end 'kinds'
 		end 'bound'
@@ -1803,6 +1811,24 @@ type LinkImports
 		panic("link: a live call of the library function {name}, which the import table does not hold")
 	end 'slotOf'
 end 'LinkImports'
+
+// calledForCallbacksAlone is whether the worker calls a function only where C calls the program back.
+function calledForCallbacksAlone(kind WorkerImport) returns bool
+	return match kind 'kind'
+		libcStartMain or
+		dlopen or
+		dlsym or
+		dlerror or
+		errnoLocation or
+		signal or
+		exit or
+		calloc or
+		free gives false
+		pthreadKeyCreate or
+		pthreadGetspecific or
+		pthreadSetspecific gives true
+	end 'kind'
+end 'calledForCallbacksAlone'
 
 // calledNames are the library functions that the live sections of the units call, each once, in the order of the first
 // call in the units' order.

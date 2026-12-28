@@ -1,0 +1,88 @@
+// A worker has places for 1,023 threads of C's that are in a function of the program at once. The function makes a call that never comes back, so each
+// thread that C starts stays in it, and the next function runs within. The thread past the last place ends the worker, and the call that runs says
+// tooLarge, with the limit after its name; those around it say that the worker has ended, C's first call among them.
+// with: foreigners
+// with: threads_library
+// with: recorded_dll
+// with: dlls
+// with: sharedobjects
+// with: dylibs
+// with: arm64_callees
+// with: library_code
+// with: recorded_c
+// with: recorded_library
+// with: library_search
+// unsupported-targets: wasm32-wasi
+// native-only: foreignLibrary
+// deadline-ms: 120000
+//> the innermost call: tooLarge(mx_waits_at_gate: more than 1023 threads of C's called the program back at once)
+//> those around it: true, C's first call: ended
+//> no more functions than places: true
+//> left behind: 0
+
+typealias Counted = int(0 to 10000)
+
+typealias OfTwo = function(mutates Threads, CInt, CInt) returns CInt
+
+let places = 1023 as Counted
+
+// One more than the places, and some that then find no place either.
+let threadsStarted = 1040 as CInt
+
+foreign type Threads has library threadsLibraries
+	export var runs as Counted
+	export var innermost as String
+	export var othersEnded as bool
+	export var gate as ForeignPointer
+	foreign function mx_sums_on_threads(f OfTwo, threads CInt, times CInt) returns CInt64
+	foreign function mx_starts_thread(f ForeignPointer, milliseconds CInt, held CInt, error CInt) returns ForeignPointer
+	foreign function mx_waits_at_gate(thread ForeignPointer)
+end 'Threads'
+
+// stays waits at a gate that nobody opens, so no thread leaves its place before the worker ends.
+function stays(mutates c Threads, _ CInt, _ CInt) returns CInt
+	c.runs = try c.runs + 1 otherwise panic("more runs than threads")
+	let gate = c.gate.clone()
+	try c.mx_waits_at_gate(gate) otherwise (e) 'ended'
+		let how = callText(e)
+		if c.innermost.isEmpty() 'first'
+			c.innermost = how
+		end 'first' else if how != "ended" 'other'
+			c.othersEnded = false
+		end 'other'
+		return 0
+	end 'ended'
+	panic("the gate opened")
+end 'stays'
+
+function first(mutates c Threads) returns String
+	_ = try c.mx_sums_on_threads(stays, threads: threadsStarted, times: 1) otherwise (e) 'failed'
+		return callText(e)
+	end 'failed'
+	return "a result"
+end 'first'
+
+function main() returns ExitCode
+	let top = threadsLibraryPlaced()
+	var c = try Threads.open(0, innermost: "", othersEnded: true, gate: ForeignPointer.none) otherwise (e) 'failed'
+		panic("a worker did not start: {openText(e)}")
+	end 'failed'
+	let kept = try c.keep(stays as OfTwo) otherwise (e) 'refused'
+		panic("keep: {callText(e)}")
+	end 'refused'
+	let started = try c.mx_starts_thread(kept.pointer(), milliseconds: 0, held: threadHeld, error: 0) otherwise (e) 'refused'
+		panic("no thread: {callText(e)}")
+	end 'refused'
+	let gate = nonNull(started, reason: "C started no thread")
+	c.gate = gate
+	let outcome = first(c)
+	print("the innermost call: {c.innermost}\n")
+	print("those around it: {c.othersEnded}, C's first call: {outcome}\n")
+	print("no more functions than places: {c.runs <= places}\n")
+	try c.release(kept) otherwise (e) 'refused'
+		panic("release: {callText(e)}")
+	end 'refused'
+	c.close()
+	print("left behind: {Directory.removeTree(top).count()}\n")
+	return 0
+end 'main'

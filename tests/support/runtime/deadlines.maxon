@@ -84,6 +84,40 @@
 		return outcome
 	end 'calledBack'
 
+	// wakeLies is whether a wake of the worker's lies there for the program within a time, which it leaves there.
+	export function wakeLies(worker Count, ms Count) returns bool
+		#if os(Windows)
+			let event = wordAt(worker, offset: foreignReplyEvent)
+			enterBlocking()
+			let came = dword(__Raw.callImport2("WaitForSingleObject", arg1: event, arg2: ms)) == waitObjectSignalled
+			exitBlocking()
+			if came and dword(__Raw.callImport1("SetEvent", arg1: event)) == 0 then panic("the wake was not put back")
+			return came
+		#else
+			#if os(macOS)
+				enterBlocking()
+				let came = pollReadable(wordAt(worker, offset: foreignSocket), timeoutMs: ms)
+				exitBlocking()
+				return came
+			#else
+				let polls = __Raw.frameBuffer(linuxPollFdBytes)
+				pollSet(polls, index: 0, fd: wordAt(worker, offset: foreignSocket))
+				let time = __Raw.frameBuffer(linuxTimespecBytes)
+				storeTimespec(time, nanos: sleepNanos(ms))
+				enterBlocking()
+				let ready = __Raw.syscall5(linuxSysPpoll, arg1: polls, arg2: 1, arg3: time, arg4: 0, arg5: linuxSignalMaskBytes)
+				exitBlocking()
+				if failed(ready) then panic("the look for a wake failed")
+				return ready != 0
+			#endif
+		#endif
+	end 'wakeLies'
+
+	// awaitWake returns once a wake of the worker's lies there.
+	export function awaitWake(worker Count)
+		if not wakeLies(worker, ms: memberWithinMs) then panic("no wake of the worker's came")
+	end 'awaitWake'
+
 	// restedInWorker rests the thread that C runs on.
 	export function restedInWorker(ms Count)
 		if ms == 0 then return

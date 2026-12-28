@@ -1300,7 +1300,7 @@ const	foreignBlockAlignment	16	plain	runtime ast	-	what the offset of a block in
 const	foreignSideAsleep	3	plain	runtime	-	what a side writes in its word, with the number of the message added, before it looks for that message a last time and sleeps.
 const	foreignSideAwake	1	plain	runtime	-	what the word of a side holds that is to be sent no wake.
 const	foreignSideWoken	2	plain	runtime	-	what the other side writes in the word as it sends a wake, which the side whose word it is then takes, once.
-const	foreignLayoutVersion	6	plain	runtime	-	the version of the section's layout.
+const	foreignLayoutVersion	7	plain	runtime	-	the version of the section's layout.
 const	foreignSectionBytes	1073741824	plain	runtime	-	the size of the section, reserved whole and committed as a call needs it.
 const	foreignReasonBytes	4096	plain	runtime	-	the most bytes of the text that gives the reason of a reply of foreignNotFound or foreignNotStarted: the worker cuts a longer one, and a longer length is no reply that a worker writes.
 const	foreignKindStarted	0	plain	runtime	-	the kind of the request numbered 0, the worker's start, which the worker answers by itself once it has mapped the section and found it to be of its program's layout and build.
@@ -1314,6 +1314,7 @@ const	foreignKindAllocate	7	plain	runtime	-	a request to allocate the number of 
 const	foreignKindFree	8	plain	runtime	-	a request to free the memory at the address that its one argument says.
 const	foreignKindWrite	9	plain	runtime	-	a request to copy the block of its area to the address that its first argument says: the second is how many bytes, and the third points at the block.
 const	foreignKindRead	10	plain	runtime	-	a request to copy the bytes at the address that its first argument says, as many as its second says, to where its area ends.
+const	foreignKindServe	11	plain	runtime	-	a request to answer what the threads that C made call the program by, until one was answered or as many milliseconds have passed as its one argument says, the largest word for no bound.
 const	foreignOk	0	plain	runtime ir	-	the status of a request that was done.
 const	foreignNullText	1	plain	runtime	-	the status of a call for a text that gave a null pointer.
 const	foreignNotFound	2	plain	runtime	-	the status of a load or a look up that found nothing, whose reason is the system's error, or its text where the system gives one.
@@ -1330,7 +1331,7 @@ const	foreignCallbacksFull	12	plain	runtime	-	the status of a call or a keep tha
 const	foreignCallbackOutside	13	plain	runtime ir	-	the status of a call during which C gave a callback a number that is none of its declared type.
 const	foreignCallbackNull	14	plain	runtime ir	-	the status of a call during which C gave a callback a null pointer where its type has no Option.
 const	foreignCallbackOther	15	plain	runtime ir	-	the status of a call during which a callback gave C a pointer of another library value.
-const	foreignDeadlinePassed	16	plain	runtime	-	the status of a call of a C function whose time was up (foreignDeadlineSet), for which the program ended the worker.
+const	foreignDeadlinePassed	16	plain	runtime	-	the status of a request whose time was up (foreignDeadlineSet, foreignServe), for which the program ended the worker.
 
 # What the two sides say of callbacks (runtime/foreigncallbacks.maxon), in words from the start of the section: the start of the areas, which a
 # program whose C calls it back leaves free of them (foreignCallbackHeadBytes), and which one without a callback has none of. The worker writes
@@ -1349,9 +1350,9 @@ const	foreignBindingSlotOffset	0	words	runtime	-	where a binding holds its slot.
 const	foreignBindingEntryOffset	1	words	runtime	-	where a binding holds the entry routine of the slot, as an offset in the program's code.
 const	foreignBindingResultOffset	2	words	runtime	-	where a binding holds the result routine of the slot, as an offset in the program's code.
 const	foreignBindingBytes	3	words	runtime	-	the size of a binding.
-const	foreignSlots	1024	plain	runtime backend	-	how many functions of the program C can have the addresses of at once, for one worker: the stubs that the worker's image has for them.
+const	foreignSlots	1024	plain	runtime backend	-	how many functions of the program C can have the addresses of at once, for one worker: the worker's image has a stub for each, and one past them for the end of a thread.
 const	foreignEndingUnsaid	0	plain	runtime	-	the reason of an end that is C's own, as a new section says.
-const	foreignEndingBroken	1	plain	runtime	-	the reason of a worker that found C to break the rules of a callback: a thread of C's own called back, or C jumped over a callback.
+const	foreignEndingBroken	1	plain	runtime	-	the reason of a worker that found C to break the rules of a callback: C jumped over a callback, or a thread ended in a call that a callback made.
 const	foreignEndingOutside	2	plain	runtime	-	the reason of a worker that C called back in while no code of a C function ran: during a load, a look up or the close, or by the handler of a signal that came while the worker itself worked for a callback.
 const	foreignEndingTooLarge	3	plain	runtime	-	the reason of a worker that had no room for the arguments of a callback.
 const	foreignEndingRefused	4	plain	runtime	-	the reason of a worker whose callback the program refused.
@@ -1360,7 +1361,9 @@ const	foreignEndingSectionLost	6	plain	runtime	-	the reason of a worker on Linux
 const	foreignEndingRequestRefused	7	plain	runtime	-	the reason of a worker that met a request that the program does not make.
 const	foreignEndingNoMemory	8	plain	runtime	-	the reason of a worker that has no memory for what it keeps.
 const	foreignEndingStepUnknown	9	plain	runtime	-	the reason of a worker that does not know a step of a callback.
-const	foreignEndingRoleRefused	10	plain	runtime	-	the reason of a worker that does not have what the program shares with it, or whose system refused it a wait or a wake.
+const	foreignEndingRoleRefused	10	plain	runtime	-	the reason of a worker that does not have what the program shares with it.
+const	foreignEndingCrowded	11	plain	runtime	-	the reason of a worker that more threads of C's called back in at once than its table of threads has rows for.
+const	foreignEndingSystemRefused	12	plain	runtime	-	the reason of a worker whose system refused it a wait, a wake or memory that it gives back.
 
 # What the program's code says of a callback type to the entries that bind a function to a slot (runtime/foreigncallbacks.maxon), in words from its
 # start, on the frame of the caller.
@@ -1378,11 +1381,11 @@ const	foreignCallbackTypeBytes	9	words	runtime ir	-	the size of the record of a 
 # The code that C calls the program by (rt.foreign.slots): the stubs of the slots, the entry that each calls, the handler that the system asks as it
 # unwinds past the entry, and on Windows the unwind data of the two (runtime/windows_foreign.maxon, foreignSlotsDescribed).
 const	foreignSlotStubBytes	8	plain	runtime backend ir	-	how far apart the stubs of two slots are: code that goes to the entry and says which slot it is (on x64 by the return address of its call, on arm64 in a register), at least 8 bytes apart so that no low bit of a function's address is set.
-const	foreignSlotEntryOffset	8192	plain	runtime backend	-	where the entry starts, past the last stub.
-const	foreignSlotHandlerOffset	8832	plain	runtime backend	-	where the entry ends and its handler starts, a multiple of 4.
-const	foreignSlotUnwindOffset	9088	plain	runtime backend	-	where the UNWIND_INFO of the entry lies, a multiple of 4.
-const	foreignSlotLeafUnwindOffset	9172	plain	runtime backend	-	where the UNWIND_INFO of the stubs lies, which have no frame.
-const	foreignSlotCodeBytes	9176	plain	backend	-	the size of the stubs, the entry, the handler and the unwind data.
+const	foreignSlotEntryOffset	8200	plain	runtime backend	-	where the entry starts, past the last stub.
+const	foreignSlotHandlerOffset	8840	plain	runtime backend	-	where the entry ends and its handler starts, a multiple of 4.
+const	foreignSlotUnwindOffset	9096	plain	runtime backend	-	where the UNWIND_INFO of the entry lies, a multiple of 4.
+const	foreignSlotLeafUnwindOffset	9180	plain	runtime backend	-	where the UNWIND_INFO of the stubs lies, which have no frame.
+const	foreignSlotCodeBytes	9184	plain	backend	-	the size of the stubs, the entry, the handler and the unwind data.
 
 # The record that the entry of a callback makes on C's stack, in words from its start: what C passed in registers, by their number in the
 # order of the convention (backend/foreignconventions.maxon), and what it gets back in them.
@@ -2769,6 +2772,7 @@ import	macos	pthread_attr_setdetachstate	-	-
 import	macos	pthread_attr_destroy	-	-
 import	macos	pthread_create	-	-
 import	macos	pthread_key_create	-	-
+import	macos	pthread_getspecific	-	-
 import	macos	pthread_setspecific	-	-
 import	macos	pthread_self	-	-
 import	macos	pthread_get_stackaddr_np	-	-
@@ -2897,6 +2901,9 @@ workerImport	linux	signal	int ptr -> ptr
 workerImport	linux	exit	int -> -
 workerImport	linux	calloc	ptr ptr -> ptr
 workerImport	linux	free	ptr -> -
+workerImport	linux	pthread_key_create	ptr ptr -> int
+workerImport	linux	pthread_getspecific	int -> ptr
+workerImport	linux	pthread_setspecific	int ptr -> int
 
 # The kernel32 functions a PE may call, by their names: every one the runtime, its tests and the entry stub name. A PE imports the
 # ones its live code calls. Win64 passes a variadic word as a named one, so no row has fixed words.
@@ -2929,6 +2936,9 @@ import	windows	ExitProcess	-	-
 import	windows	FindClose	-	-
 import	windows	FindFirstFileW	-	-
 import	windows	FindNextFileW	-	-
+import	windows	FlsAlloc	-	-
+import	windows	FlsGetValue	-	-
+import	windows	FlsSetValue	-	-
 import	windows	FlushFileBuffers	-	-
 import	windows	FlushInstructionCache	-	-
 import	windows	FreeConsole	-	-

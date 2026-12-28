@@ -129,6 +129,11 @@ let veneerLoadsX16 = 0x58000010
 
 let veneerBranchesToX16 = 0xD61F0200
 
+// What the name of a function of another DLL begins with in code of x64 Windows.
+let importPrefix = "__imp_"
+
+let lastPlace = 0xFFFFFFFF
+
 export type LibraryCode
 	export var text as ByteArray
 	var marks as CodeMarks
@@ -223,6 +228,28 @@ export type LibraryCode
 		return false
 	end 'has'
 
+	// resolveImage is resolve for a DLL of x64 Windows: a mark of __imp_<function> reaches the word of that function of another DLL, and any
+	// other the code's own function of the name, itself. It gives the functions of other DLLs in the order of their words, which are one after
+	// another from wordsAt, counted from where the code starts.
+	export function resolveImage(mutates self, wordsAt CodePlace) returns StringArray
+		var imports = StringArray.create(0)
+		var targets = CodePlaces.create(0)
+		for name in reached 'reached'
+			let imported = importedName(name)
+			if imported.isSome() 'imported'
+				targets.push(codeStep(wordsAt, count: codePlace(imports.count()), each: libraryWordBytes))
+				imports.push(imported.unwrap())
+			end 'imported' else 'own'
+				targets.push(named(name).at)
+			end 'own'
+		end 'reached'
+		for mark in marks 'marks'
+			let target = try targets.get(mark.word as ElementIndex) otherwise panic("a mark of a name that the code does not reach")
+			codeReplace(text, at: mark.at, value: displacement(target, from: codePast(mark.at, by: instructionBytes)))
+		end 'marks'
+		return imports
+	end 'resolveImage'
+
 	// resolve has each mark reach the word of its name, where the code is at codeAt in the library and the words of the names that it
 	// reaches are at wordsAt, one after another. For arm64 it appends a veneer for each name, which a branch to it goes to.
 	export function resolve(mutates self, codeAt CodePlace, wordsAt CodePlace, processor CodeProcessor)
@@ -246,6 +273,28 @@ export type LibraryCode
 		end 'marks'
 	end 'resolve'
 end 'LibraryCode'
+
+// importedName is the function of another DLL that a name of code of x64 Windows says, or none where the name is of the code's own. It reads
+// the bytes one by one, as adds does.
+function importedName(name String) returns Option with String
+	let prefix = importPrefix.toByteArray()
+	var rest = ByteArray.create(0)
+	for (i, character) in name.toByteArray().enumerated() 'characters'
+		if i >= prefix.count() 'past'
+			rest.push(character)
+		end 'past' else if character != prefix.get(i) 'other'
+			return Option.none
+		end 'other'
+	end 'characters'
+	if rest.count() == 0 then return Option.none
+	return Option.some(String.from(rest))
+end 'importedName'
+
+// displacement is how far a place is from another in the 32 bits of an instruction of x64, which count back too.
+function displacement(to CodePlace, from CodePlace) returns CodePlace
+	if to >= from then return codeLess(to, by: from)
+	return codePast(lastPlace - codeLess(from, by: to), by: 1)
+end 'displacement'
 
 // reaching is an instruction of arm64 at a place that is told where it goes: a load from the word of a name, whole or by the word's page
 // and its place in it, or a branch to the name's veneer.

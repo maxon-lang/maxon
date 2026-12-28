@@ -16,18 +16,18 @@
 // answers is late too, but by an answer that a library wrote: it wakes the program for its own, which the program refuses (requestReplied).
 //
 // A request may be made while C runs in an earlier one: each has a record of its own on the frame that made it (foreignEnter) and on the
-// frame that serves it (requestServed), and an area past the earlier one's. A request calls C's library or is about memory that C may
-// keep (foreignmemory.maxon).
+// frame that serves it (requestServed), and an area past the earlier one's. A request calls C's library, is about memory that C may
+// keep (foreignmemory.maxon), or has the worker answer what C's own threads call the program by (foreignServe).
 //
 // The open of a worker is a handshake: a new section reads as the request numbered 0, which the worker answers once it has found the
 // section to be of its own layout and of its own image's build. One that refuses its program writes why where a reply has its text.
 // A function named Plain is the form of one of foreigncallbacks.maxon in a program that C does not call back, or of one here in a
 // program that sets no deadline or makes no ender (ir.linkOptions).
 //
-// A call of a C function may have a deadline, which the program says for a worker (foreignDeadlineSet) and each later call keeps to
-// by itself: the time runs while that call waits for the worker, and not while a function of the program that C called back is run and
-// answered, whose own calls have their own. A call whose time is spent ends its worker, as Go's os/exec kills the process of a
-// CommandContext whose context is done (Cmd.watchCtx, os/exec/exec.go).
+// Requests may have a deadline, which the program says for a worker (foreignDeadlineSet) and each later request keeps to by itself, but
+// foreignServe's, which has one of its own: the time runs from each message of the program's, the request or an answer, to the one of the worker's that is read next, and
+// not while a function of the program that C called back runs, whose own requests have their own. A request whose time is spent ends its
+// worker, as Go's os/exec kills the process of a CommandContext whose context is done (Cmd.watchCtx, os/exec/exec.go).
 //
 // Any green thread may end a worker by its number (foreignEnderOf, foreignEnderEnds), as Go's Process.Signal and Wait work on a process
 // that has no handle (os/exec_unix.go): the kill goes out under a lock by which the close first takes the worker off a list, and only
@@ -79,13 +79,18 @@
 	// The record of every request that is no call of a C function: none of them is made while another runs.
 	let foreignOwnRequest = 128 as Count
 
-	// The time that each later call of a C function may wait for the worker, 0 for as long as it takes, and what is left of the running
-	// request's, both in nanoseconds.
+	// The time that each later request may wait for the worker, 0 for as long as it takes, what was left of the running request's as the
+	// program wrote its last message, and when that was, all in nanoseconds.
 	let foreignBudget = foreignOwnRequest + foreignRequestBytes
 
 	let foreignLeft = foreignBudget + wordBytes
 
-	let foreignWorkerBytes = foreignLeft + wordBytes
+	let foreignPostedAt = foreignLeft + wordBytes
+
+	// Whether the last message that foreignAwaited took is a callback.
+	let foreignTookCallback = foreignPostedAt + wordBytes
+
+	let foreignWorkerBytes = foreignTookCallback + wordBytes
 
 	// How long a wake that is owed for a message is waited for (foreignOwedWakeTaken).
 	let foreignOwedWakeMillis = 5000 as Count
@@ -367,15 +372,21 @@
 	// The copy is the request's own until its next one or its end, so a call that is made while C runs leaves it as it is.
 	function foreignTaken(worker Count, start Count, until Count) returns Count
 		let bytes = __Raw.wrappingSub(until, right: start)
-		let room = fieldAt(wordAt(worker, offset: foreignRunning), offset: foreignRequestTakenOffset)
-		if wordAt(room, offset: 0) == 0 then foreignRoomMoved(fieldAt(worker, offset: foreignSpareRoom), target: room)
-		let taken = foreignRoomOf(room, bytes: bytes)
+		let taken = foreignTakenRoom(worker, bytes: bytes)
 		if bytes != 0 'some'
 			if taken == 0 then panic("the system has no memory for what C left of a call")
 			copyBytes(fieldAt(foreignAreaOf(worker), offset: start), target: taken, count: bytes)
 		end 'some'
 		return __Raw.wrappingSub(taken, right: start)
 	end 'foreignTaken'
+
+	// foreignTakenRoom is the running request's room for a copy of so many bytes, 0 where the system has no memory for it or no byte was
+	// ever asked for.
+	function foreignTakenRoom(worker Count, bytes Count) returns Count
+		let room = fieldAt(wordAt(worker, offset: foreignRunning), offset: foreignRequestTakenOffset)
+		if wordAt(room, offset: 0) == 0 then foreignRoomMoved(fieldAt(worker, offset: foreignSpareRoom), target: room)
+		return foreignRoomOf(room, bytes: bytes)
+	end 'foreignTakenRoom'
 
 	// foreignFromArray copies the elements of an array, each of a number of bytes and as C has them, to an address.
 	function foreignFromArray(target Count, array Count, each Count)
@@ -471,9 +482,32 @@
 		return foreignAsked(worker, kind: foreignKindCallWord if givesText == 0 else foreignKindCallText, index: index)
 	end 'foreignCallPlain'
 
-	// foreignPosted writes the head of the request that was begun, the next number last, so that a worker that reads the number reads the rest
-	// of the same request, and wakes the worker where it sleeps.
-	function foreignPosted(worker Count, kind Count, index Count)
+	// foreignServePlain is foreignServe of a program that gave C no function, which no thread of C's can call: it waits for the end of
+	// the worker alone, for a number of milliseconds or, for 0, without a bound, as Go's Cmd.Wait against a timer (os/exec/exec.go).
+	function foreignServePlain(worker Count, millis Count) returns Count
+		let state = wordAt(worker, offset: foreignState)
+		if state != foreignOk then return state
+		// Nothing is posted, so no reply has this number, and an end is never taken for one that came after a reply (foreignEndMet).
+		foreignRequestSet(worker, offset: foreignRequestNumberOffset, value: __Raw.wrappingAdd(wordAt(worker, offset: foreignLastNumber), right: 1))
+		let deadline = __Raw.wrappingAdd(monotonicNanos(), right: sleepNanos(millis))
+		while true 'wait'
+			let wait = foreignWakeAwaited(worker) if millis == 0 else foreignWakeAwaitedUntil(worker, deadline: deadline)
+			match wait 'woken'
+				replied then break
+				ended then return foreignEndMet(worker)
+				timedOut then return foreignOk
+				failed then panic("the wait for a foreign library's worker failed")
+			end 'woken'
+			// The program asked for no wake, so this one is a library's. The wait tells a wake before a time that is up, so wakes that never
+			// cease would keep the serve past its deadline.
+			if millis != 0 and monotonicNanos() >= deadline then return foreignOk
+		end 'wait'
+		panic("a serve of a foreign library's worker left the loop that only its answers leave")
+	end 'foreignServePlain'
+
+	// foreignPostedPlain writes the head of the request that was begun, the next number last, so that a worker that reads the number reads the
+	// rest of the same request, and wakes the worker where it sleeps.
+	function foreignPostedPlain(worker Count, kind Count, index Count)
 		let view = wordAt(worker, offset: foreignView)
 		let number = __Raw.wrappingAdd(wordAt(worker, offset: foreignLastNumber), right: 1)
 		__Raw.storeWord(worker, offset: foreignLastNumber, value: number)
@@ -486,7 +520,7 @@
 		__Raw.storeWord(view, offset: foreignAreaEndOffset, value: foreignRequested(worker))
 		__Raw.storeRelease(view, offset: foreignNumberOffset, value: number)
 		if foreignWakeOwed(view, sleeper: foreignWorkerSleepOffset, number: number) then foreignWoken(worker)
-	end 'foreignPosted'
+	end 'foreignPostedPlain'
 
 	// foreignSleeps has the side whose word is at sleeper say for which message it sleeps, and is whether it has to wait for a wake: not where the
 	// message of the number, in the word at message, is there already and no wake was sent for it. This side writes the word and then
@@ -686,38 +720,80 @@
 		return came
 	end 'foreignEnderCame'
 
-	// foreignDeadlineSet sets how long each later call of the worker's C functions may wait for the worker, in milliseconds, 0 for as long
-	// as it takes.
+	// foreignDeadlineSet sets how long each later request but foreignServe's may wait for the worker, in milliseconds, 0 for as long as it
+	// takes.
 	function foreignDeadlineSet(worker Count, millis Count)
-		__Raw.storeWord(worker, offset: foreignBudget, value: sleepNanos(millis))
+		__Raw.storeWord(worker, offset: foreignBudget, value: foreignBudgetOf(millis))
 	end 'foreignDeadlineSet'
 
-	// foreignAsked is foreignAskedPlain with a time for the request, which only a call of a C function has a budget of. What is left of the
-	// call around this one, during whose callback it is made, lies in this frame until this one is done.
+	// foreignBudgetOf is a time for a request in nanoseconds, of milliseconds. The link takes the functions that keep a request to its time where
+	// the live code reaches this one (ir.linkOptions), so what gives no request a time does not call it.
+	function foreignBudgetOf(millis Count) returns Count
+		return sleepNanos(millis)
+	end 'foreignBudgetOf'
+
+	// foreignAsked is foreignAskedPlain within the time that is set, whatever the request asks: a worker may be held up in any.
 	function foreignAsked(worker Count, kind Count, index Count) returns Count
-		let budget = wordAt(worker, offset: foreignBudget)
+		return foreignAskedWithin(worker, kind: kind, index: index, budget: wordAt(worker, offset: foreignBudget))
+	end 'foreignAsked'
+
+	// foreignAskedWithin is foreignAskedPlain with a time for the request, 0 for none, as the context of Go's CommandContext bounds its whole
+	// command (os/exec/exec.go). What is left of the call around this one, during whose callback it is made, lies in this frame until this one is
+	// done.
+	function foreignAskedWithin(worker Count, kind Count, index Count, budget Count) returns Count
 		let around = wordAt(worker, offset: foreignLeft)
-		__Raw.storeWord(worker, offset: foreignLeft, value: budget if budget != 0 and isForeignCall(kind) else longestSleepNanos)
+		__Raw.storeWord(worker, offset: foreignLeft, value: budget if budget != 0 else longestSleepNanos)
 		let status = foreignAskedPlain(worker, kind: kind, index: index)
 		__Raw.storeWord(worker, offset: foreignLeft, value: around)
 		return status
-	end 'foreignAsked'
+	end 'foreignAskedWithin'
 
-	// foreignAwaited is foreignAwaitedPlain within what is left of the request's time, which the wait takes from.
+	// foreignPosted is foreignPostedPlain, from which the time of the running request goes on: the clock is read here and not by the wait, as Go's
+	// notetsleep_internal is given its deadline before it first looks (runtime/lock_sema.go), since a side that spins has waited by then.
+	function foreignPosted(worker Count, kind Count, index Count)
+		__Raw.storeWord(worker, offset: foreignPostedAt, value: monotonicNanos())
+		foreignPostedPlain(worker, kind: kind, index: index)
+	end 'foreignPosted'
+
+	// foreignAwaited is foreignAwaitedPlain within what is left of the request's time. A callback takes from that all that went by since the
+	// program's last message, however soon it came, or C that calls back without a pause would never spend it. One that comes as the time runs
+	// out is answered still; after that answer a reply alone is taken. What the message is, is read here once for foreignCalledBack too: a
+	// library may change the word at any time, and would have a callback answered that no time was asked about.
 	function foreignAwaited(worker Count) returns ForeignWait
 		let view = wordAt(worker, offset: foreignView)
 		let number = foreignRequestWord(worker, offset: foreignRequestNumberOffset)
+		let left = wordAt(worker, offset: foreignLeft)
+		let deadline = __Raw.wrappingAdd(wordAt(worker, offset: foreignPostedAt), right: left)
+		let wait = foreignAwaitedUntil(worker, view: view, number: number, deadline: deadline)
+		let isCallback = isForeignCallback(view, number: number)
+		__Raw.storeWord(worker, offset: foreignTookCallback, value: 1 if isCallback else 0)
+		if wait != ForeignWait.replied or not isCallback then return wait
+		if left == 0 then return foreignOutOfTime(worker)
+		__Raw.storeWord(worker, offset: foreignLeft, value: leftUntil(deadline, now: monotonicNanos()))
+		return wait
+	end 'foreignAwaited'
+
+	// foreignCalledBack is foreignCalledBackPlain of the message as foreignAwaited read it.
+	function foreignCalledBack(worker Count) returns bool
+		return wordAt(worker, offset: foreignTookCallback) != 0 and foreignCallbackMet(worker) != 0
+	end 'foreignCalledBack'
+
+	// isForeignCallback is whether the message of a number is there and is a callback.
+	function isForeignCallback(view Count, number Count) returns bool
+		return __Raw.loadAcquire(view, offset: foreignReplyNumberOffset) == number and wordAt(view, offset: foreignStatusOffset) == foreignCallbackAsked
+	end 'isForeignCallback'
+
+	// foreignAwaitedUntil is foreignAwaitedPlain until a deadline on the monotonic clock: Go's notetsleep_internal (runtime/lock_sema.go).
+	function foreignAwaitedUntil(worker Count, view Count, number Count, deadline Count) returns ForeignWait
 		if not foreignSleeps(view, sleeper: foreignProgramSleepOffset, message: foreignReplyNumberOffset, number: number) then return ForeignWait.replied
 		// A message that is there by now has its wake here or on the way, and the program's word may have been taken back for it already
 		// (foreignSleeps), from which a last look could not tell that one is owed: so the time says nothing of this wait.
 		if __Raw.loadAcquire(view, offset: foreignReplyNumberOffset) == number then return foreignOwedWakeTaken(worker)
-		let deadline = __Raw.wrappingAdd(monotonicNanos(), right: wordAt(worker, offset: foreignLeft))
 		let wait = foreignWakeAwaitedUntil(worker, deadline: deadline)
-		__Raw.storeWord(worker, offset: foreignLeft, value: leftUntil(deadline, now: monotonicNanos()))
 		if wait == ForeignWait.replied then foreignWakeTaken(view, sleeper: foreignProgramSleepOffset)
 		if wait != ForeignWait.timedOut then return wait
 		return foreignTimeUp(worker, view: view, number: number)
-	end 'foreignAwaited'
+	end 'foreignAwaitedUntil'
 
 	// foreignTimeUp is the end of a wait whose time is up. A message that has come all the same is taken as one that came in time, and else
 	// the worker is ended.
@@ -766,12 +842,11 @@
 		return ForeignLastLook.owed if woken else ForeignLastLook.there
 	end 'foreignSleepGivenUp'
 
-	// foreignCalledBack is whether the worker's message is no reply but a callback, which is then answered.
-	function foreignCalledBack(worker Count) returns bool
-		let view = wordAt(worker, offset: foreignView)
-		if __Raw.loadAcquire(view, offset: foreignReplyNumberOffset) != foreignRequestWord(worker, offset: foreignRequestNumberOffset) then return false
-		return wordAt(view, offset: foreignStatusOffset) == foreignCallbackAsked and foreignCallbackMet(worker) != 0
-	end 'foreignCalledBack'
+	// foreignCalledBackPlain is whether the worker's message is no reply but a callback, which is then answered.
+	function foreignCalledBackPlain(worker Count) returns bool
+		if not isForeignCallback(wordAt(worker, offset: foreignView), number: foreignRequestWord(worker, offset: foreignRequestNumberOffset)) then return false
+		return foreignCallbackMet(worker) != 0
+	end 'foreignCalledBackPlain'
 
 	// foreignCallbackUnmet gives 0: nothing here answers a callback, whose message is then read as the reply that it is not.
 	function foreignCallbackUnmet(worker Count) returns Count
@@ -794,6 +869,11 @@
 	function isForeignCall(kind Count) returns bool
 		return kind == foreignKindCallWord or kind == foreignKindCallText
 	end 'isForeignCall'
+
+	// mayCallBack is whether the program answers callbacks while it waits for the reply to a request of a kind.
+	function mayCallBack(kind Count) returns bool
+		return isForeignCall(kind) or kind == foreignKindServe
+	end 'mayCallBack'
 
 	// foreignReplyOf reads the reply to the running request, of a kind.
 	function foreignReplyOf(worker Count, kind Count) returns Count
@@ -831,6 +911,7 @@
 		let left = __Raw.wrappingSub(foreignAreaBytes, right: areaEnd)
 		if not isForeignCall(kind) 'found'
 			if isForeignMemory(kind) then return foreignMemoryReplyRead(status, result: result, answer: answer)
+			if kind == foreignKindServe then return foreignOk if status == foreignOk else foreignMalformed(answer)
 			let refused = foreignNotStarted if kind == foreignKindStarted else foreignNotFound
 			if status == foreignOk then return foreignOk
 			if status != refused then return foreignMalformed(answer)
@@ -953,9 +1034,9 @@
 
 	let servedLastNumber = 96 as Count
 
-	// How long the record is, with what a worker keeps of callbacks (foreigncallbacks.maxon) as its last words. What a system keeps besides comes
-	// after it.
-	let servedBytes = servedRoutines + 2 * wordBytes
+	// How long the record is, with what a worker keeps of callbacks (foreigncallbacks.maxon, foreignturn.maxon) as its last words. What a system
+	// keeps besides comes after it.
+	let servedBytes = servedTurnWordsEnd
 
 	// The record of the request that a frame serves, which nothing that C writes in the section changes: its number, its kind and its index,
 	// where its area ends, counted from foreignAreaOffset, the record of its call of C, and the bytes of the pages that this lies in, or 0
@@ -996,7 +1077,11 @@
 
 	let foreignSectionLost = "maxon: a foreign library's worker has lost the file of the memory that it shares with its program\n"
 
+	let foreignSettingsRefused = "maxon: the system refused the settings of a foreign library's worker\n"
+
 	let foreignStepUnknown = "maxon: a foreign library's worker does not know a step of a callback\n"
+
+	let foreignSystemRefused = "maxon: the system refused a foreign library's worker a wait, a wake or memory that it gives back\n"
 
 	// servedRefused ends a worker that cannot go on. Until the start is answered it writes the line of its reason itself. From then on it writes
 	// nothing, since its standard error may be a file of a library's: the program says the line (foreignRefusalTold).
@@ -1014,6 +1099,7 @@
 		if reason == foreignEndingNoMemory then return foreignNoMemoryRefused
 		if reason == foreignEndingStepUnknown then return foreignStepUnknown
 		if reason == foreignEndingRoleRefused then return foreignRoleRefused
+		if reason == foreignEndingSystemRefused then return foreignSystemRefused
 		return ""
 	end 'foreignRefusalLine'
 
@@ -1039,6 +1125,7 @@
 	// serveRequests answers the start and then serves requests until one asks for the end. It keeps the record where a callback and a refusal
 	// find it before the first library is loaded.
 	function serveRequests(served Count)
+		servingBegun(served)
 		requestReplied(served, number: 0, status: foreignOk)
 		__Raw.storeWord(__Raw.foreignWorkersAddress(), offset: 0, value: served)
 		while true 'requests'
@@ -1055,7 +1142,7 @@
 		argumentsTaken(served, serving: serving, room: __Raw.frameBuffer(servingCallRoom))
 		let status = requestDone(served, serving: serving)
 		let pages = wordAt(serving, offset: servingCallPages)
-		if pages != 0 then servedPagesFreed(wordAt(serving, offset: servingCall), bytes: pages)
+		if pages != 0 then _ = servedPagesFreed(wordAt(serving, offset: servingCall), bytes: pages)
 		requestReplied(served, number: wordAt(serving, offset: servingNumber), status: status)
 	end 'requestServed'
 
@@ -1102,25 +1189,42 @@
 			return foreignOk
 		end 'word'
 		if kind == foreignKindCallText then return textServed(served, serving: serving, text: callServed(served, serving: serving))
+		if kind == foreignKindServe then return callbacksServed(served, serving: serving)
 		return memoryServed(served, serving: serving)
 	end 'requestDone'
+
+	// callbacksServedPlain refuses a request to serve, which the program of a worker that has no function of the program's does not make.
+	function callbacksServedPlain(served Count, serving Count) returns Count
+		servedRefused(foreignEndingRequestRefused)
+		return foreignOk
+	end 'callbacksServedPlain'
 
 	// roleCalled calls a C function of an address that the worker itself needs, of the workerImport row that kind is, with up to two words,
 	// through the stub that the image has for the row.
 	function roleCalled(served Count, kind Count, address Count, first Count, second Count) returns Count
 		let call = __Raw.frameBuffer(roleCallBytes)
+		roleCallFilled(call, first: first, second: second, errnoPlace: wordAt(served, offset: servedErrnoPlace))
+		return stubCalled(served, stub: roleStub(kind), call: call, address: address)
+	end 'roleCalled'
+
+	// roleCallFilled writes to the record of a call of a workerImport row its two argument words and where errno of it lies.
+	function roleCallFilled(call Count, first Count, second Count, errnoPlace Count)
 		__Raw.storeWord(call, offset: foreignCallArgumentsOffset, value: first)
 		__Raw.storeWord(call, offset: foreignCallArgumentsOffset + wordBytes, value: second)
+		__Raw.storeWord(call, offset: foreignCallErrnoPlaceOffset, value: errnoPlace)
+	end 'roleCallFilled'
+
+	// roleStub is the stub that the image has for a workerImport row.
+	function roleStub(kind Count) returns Count
 		let stubs = __Raw.foreignRoleStubsAddress()
-		return stubCalled(served, stub: __Raw.wrappingSub(stubs, right: wordAt(stubs, offset: servedEntries(kind, each: wordBytes))), call: call, address: address)
-	end 'roleCalled'
+		return __Raw.wrappingSub(stubs, right: wordAt(stubs, offset: servedEntries(kind, each: wordBytes)))
+	end 'roleStub'
 
 	// stubCalledPlain calls the C function of an address through a stub, with the arguments that the record of the call has: the one road by
 	// which the worker calls C. C may have forked and come back in the new process too, which does nothing more. It may also have jumped over a
 	// callback, on this stack or another, whose entry then had no end that put back what stack record was in use.
 	function stubCalledPlain(served Count, stub Count, call Count, address Count) returns Count
 		__Raw.storeWord(call, offset: foreignCallFunctionOffset, value: address)
-		__Raw.storeWord(call, offset: foreignCallErrnoPlaceOffset, value: wordAt(served, offset: servedErrnoPlace))
 		let record = __Raw.runningStackRecord()
 		let result = __Raw.callCode1(stub, arg1: call)
 		_ = __Raw.useStackRecord(record)
@@ -1164,6 +1268,7 @@
 		let pages = 0 if bytes <= servingCallRoom else foreignRounded(bytes, step: foreignCommitStep)
 		let call = room if pages == 0 else servedPages(pages)
 		if call == 0 then servedRefused(foreignEndingNoMemory)
+		__Raw.storeWord(call, offset: foreignCallErrnoPlaceOffset, value: wordAt(served, offset: servedErrnoPlace))
 		if arguments != 0 then servedCopied(area, target: fieldAt(call, offset: foreignCallArgumentsOffset), count: argumentBytes)
 		__Raw.storeWord(serving, offset: servingCall, value: call)
 		__Raw.storeWord(serving, offset: servingCallPages, value: pages)
@@ -1288,7 +1393,7 @@
 		if wider == 0 then return 0
 		if held != 0 'kept'
 			servedCopied(buffer, target: wider, count: held)
-			servedPagesFreed(buffer, bytes: held)
+			_ = servedPagesFreed(buffer, bytes: held)
 		end 'kept'
 		__Raw.storeWord(room, offset: 0, value: wider)
 		__Raw.storeWord(room, offset: wordBytes, value: capacity)
@@ -1306,6 +1411,6 @@
 	// foreignRoomLetGo gives back what a room has, of which its two words then still tell.
 	function foreignRoomLetGo(room Count)
 		let buffer = wordAt(room, offset: 0)
-		if buffer != 0 then servedPagesFreed(buffer, bytes: wordAt(room, offset: wordBytes))
+		if buffer != 0 then _ = servedPagesFreed(buffer, bytes: wordAt(room, offset: wordBytes))
 	end 'foreignRoomLetGo'
 #endif

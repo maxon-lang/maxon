@@ -1,0 +1,250 @@
+// An end of a foreign library's worker, by a deadline or an ender, as threads of C's and the serving thread wait in it. Each thread is brought to its
+// place by the steps of the others: the entry routine of the thread that has the turn writes its callback only once another waits for the turn.
+//
+// A deadline that has passed as a thread's callback is written has that callback answered, and then ends the call: the thread that waits for the
+// turn never runs its function. An ender's end as a thread waits for the turn, or as a call that C came back from waits to be the innermost one,
+// ends the call that the program makes, and neither is answered. A deadline of a call that a function makes for a thread of C's ends that call,
+// and the call around it has ended with the worker. No function runs twice, and each worker has ended.
+// with: runtime/deadlines
+// with: runtime/enders
+// with: runtime/foreigners
+// with: runtime/handcallbacks
+// with: runtime/members
+// unsupported-targets: wasm32-wasi
+// model-gap: files
+// deadline-ms: 60000
+//> a deadline that runs out as a thread's callback is written, as another waits for the turn: deadline passed, the function ran 1 time
+//> and the call after it: ended; the worker has ended: true
+//> the call in the function: ended
+//> an end as a thread waits for the turn: ended, the function ran 1 time; the worker has ended: true
+//> the call in the function: ended
+//> an end as a returned call waits to be the innermost: ended, the function ran 1 time; the worker has ended: true
+//> the call in the function: deadline passed
+//> a deadline of a call that a function makes for a thread of C's: ended, the function ran 1 time; the worker has ended: true
+
+#if os(Windows) or os(Linux) or os(macOS)
+	// The indices of the C functions, past those of runtime/deadlines and runtime/enders.
+	let twoCallIndex = 20 as Count
+
+	let returnsIndex = 21 as Count
+
+	let oneCallsIndex = 22 as Count
+
+	let shortMs = 1 as Count
+
+	let nestedMs = 100 as Count
+
+	// The argument words of the C functions.
+	let heldArgument = 0 as Count
+
+	let calledArgument = 1 as Count
+
+	let handedArguments = 2 as Count
+
+	// What the word that C waits for holds.
+	let goOn = 1 as Count
+
+	// A word of the page that has the worker's record, past the record, by which the entry of a thread says that it has the turn.
+	let takenPlace = 4064 as Count
+
+	// What the function of the program does.
+	let kindAnswers = 0 as Count
+
+	let kindEnds = 1 as Count
+
+	let kindDeadline = 2 as Count
+
+	// What the test and the green thread that makes a call share, which is the library value too.
+	let benchWorker = 0 as Count
+
+	let benchKind = 8 as Count
+
+	let benchNumber = 16 as Count
+
+	let benchGo = 24 as Count
+
+	let benchType = 32 as Count
+
+	let benchRuns = 40 as Count
+
+	let benchBytes = 48 as Count
+
+	// anotherWaits returns once a thread has arrived at the turn, which the calling one has.
+	function anotherWaits(served Count)
+		while __Raw.loadAcquire(served, offset: servedTurn) <= turnHeld 'alone'
+			__Raw.spinPause()
+		end 'alone'
+	end 'anotherWaits'
+
+	// twoCallBack is the C function that starts two threads, which call back, and never comes back. Where it is given a word to wait for, it
+	// starts them once the word says so.
+	function twoCallBack(call Count) returns Count
+		let go = handArgument(call, index: heldArgument)
+		if go != 0 'held'
+			while __Raw.loadAcquire(go, offset: 0) != goOn 'waits'
+				__Raw.spinPause()
+			end 'waits'
+		end 'held'
+		let stub = handStub(handSlot(handArgument(call, index: calledArgument)))
+		_ = handThreadAt(stub)
+		_ = handThreadAt(stub)
+		staysInWorker()
+		return 0
+	end 'twoCallBack'
+
+	// returnsAsAThreadCalls is the C function that starts a thread and comes back once that one has the turn.
+	function returnsAsAThreadCalls(call Count) returns Count
+		let served = wordAt(__Raw.foreignWorkersAddress(), offset: 0)
+		_ = handThreadAt(handStub(handSlot(handArgument(call, index: calledArgument))))
+		while __Raw.loadAcquire(served, offset: takenPlace) == 0 'taking'
+			__Raw.spinPause()
+		end 'taking'
+		return 0
+	end 'returnsAsAThreadCalls'
+
+	function oneCallsBack(call Count) returns Count
+		_ = handThreadAt(handStub(handSlot(handArgument(call, index: calledArgument))))
+		staysInWorker()
+		return 0
+	end 'oneCallsBack'
+
+	function staysInWorker()
+		while true 'stays'
+			restedInWorker(forGoodMs)
+		end 'stays'
+	end 'staysInWorker'
+
+	// The entry routines, which run on the thread that has the turn before its callback is written.
+	function writtenOnceAnotherWaits(frame Count, area Count) returns Count
+		anotherWaits(wordAt(__Raw.foreignWorkersAddress(), offset: 0))
+		return handNothing(frame, area: area)
+	end 'writtenOnceAnotherWaits'
+
+	function writtenOnceTheCallReturns(frame Count, area Count) returns Count
+		let served = wordAt(__Raw.foreignWorkersAddress(), offset: 0)
+		__Raw.storeRelease(served, offset: takenPlace, value: 1)
+		anotherWaits(served)
+		return handNothing(frame, area: area)
+	end 'writtenOnceTheCallReturns'
+
+	// keepsTheTurn is a result routine that never gives its thread's turn up.
+	function keepsTheTurn(_ Count, _ Count) returns Count
+		staysInWorker()
+		return 0
+	end 'keepsTheTurn'
+
+	function called(_ Count, library Count, area Count) returns Count
+		let bench = wordAt(library, offset: 0)
+		let worker = wordAt(bench, offset: benchWorker)
+		__Raw.storeWord(bench, offset: benchRuns, value: __Raw.wrappingAdd(wordAt(bench, offset: benchRuns), right: 1))
+		let kind = wordAt(bench, offset: benchKind)
+		if kind == kindEnds 'ends'
+			if not endedByNumber(worker, number: wordAt(bench, offset: benchNumber)) then panic("the ender sent no kill")
+			print("the call in the function: {restedThenGiven(worker, ms: 0, word: 5)}\n")
+		end 'ends'
+		if kind == kindDeadline 'deadline'
+			foreignDeadlineSet(worker, millis: nestedMs)
+			print("the call in the function: {restedThenGiven(worker, ms: forGoodMs, word: 5)}\n")
+		end 'deadline'
+		gives(area, result: 7)
+		return foreignOk
+	end 'called'
+
+	// benchMade is a bench and its worker, whose threads write their callbacks by an entry routine.
+	function benchMade(kind Count, entry Count) returns Count
+		let bench = allocUncounted(benchBytes)
+		let worker = restingWorker()
+		handKnown(worker, index: twoCallIndex, code: __Raw.codeAddress("twoCallBack"))
+		handKnown(worker, index: returnsIndex, code: __Raw.codeAddress("returnsAsAThreadCalls"))
+		handKnown(worker, index: oneCallsIndex, code: __Raw.codeAddress("oneCallsBack"))
+		__Raw.storeWord(bench, offset: benchWorker, value: worker)
+		__Raw.storeWord(bench, offset: benchKind, value: kind)
+		__Raw.storeWord(bench, offset: benchNumber, value: foreignEnderOf(worker))
+		__Raw.storeWord(bench, offset: benchRuns, value: 0)
+		let made = threadCallbackTypeOf(__Raw.codeAddress("called"), name: "Called")
+		__Raw.storeWord(made, offset: foreignCallbackTypeEntryOffset, value: entry)
+		__Raw.storeWord(bench, offset: benchType, value: made)
+		return bench
+	end 'benchMade'
+
+	// calledWith makes the call of the C function at an index, with the word that it waits for where held, and says how it ended.
+	function calledWith(bench Count, index Count, held bool) returns String
+		let worker = wordAt(bench, offset: benchWorker)
+		let box = boxOf(0, captured: 0)
+		foreignEnter(worker, request: __Raw.frameBuffer(foreignRequestBytes))
+		done(worker, status: foreignBegin(worker, arguments: handedArguments, places: 1), step: "the begin of a call")
+		if held 'held'
+			done(worker, status: foreignBlockLent(worker, at: foreignArgumentOffset(heldArgument), count: 1, each: wordBytes), step: "the word that C waits for")
+			let go = fieldAt(foreignAreaOf(worker), offset: foreignBlock(worker))
+			__Raw.storeWord(go, offset: 0, value: 0)
+			__Raw.storeWord(bench, offset: benchGo, value: go)
+		end 'held' else 'free'
+			foreignWord(worker, at: foreignArgumentOffset(heldArgument), value: 0)
+		end 'free'
+		done(worker, status: foreignCallbackLent(worker, at: foreignArgumentOffset(calledArgument), box: box, library: bench, callbackType: wordAt(bench, offset: benchType)), step: "the binding of a callback")
+		let outcome = outcomeName(worker, status: foreignCall(worker, index: index, givesText: 0))
+		foreignLeave(worker)
+		freeUncounted(box)
+		return outcome
+	end 'calledWith'
+
+	// ending says how often the function ran and whether the worker has ended, and gives the bench back.
+	function ending(bench Count) returns String
+		let worker = wordAt(bench, offset: benchWorker)
+		let said = "the function ran {wordAt(bench, offset: benchRuns)} time; the worker has ended: {foreignEndAwaited(worker, millis: memberWithinMs)}"
+		foreignClose(worker)
+		callbackTypeDropped(wordAt(bench, offset: benchType))
+		freeUncounted(bench)
+		return said
+	end 'ending'
+
+	function heldCall(g Count) returns Count
+		return cStringOf(calledWith(greenArgument(g, index: 0), index: twoCallIndex, held: true))
+	end 'heldCall'
+
+	// deadlineAsACallbackIsWritten holds the call where its deadline has passed, lets C start the threads, and lets the call go on once the wake
+	// of the first one's callback lies there.
+	function deadlineAsACallbackIsWritten()
+		let bench = benchMade(kindAnswers, entry: __Raw.codeAddress("writtenOnceAnotherWaits"))
+		let worker = wordAt(bench, offset: benchWorker)
+		__Raw.storeWord(wordAt(bench, offset: benchType), offset: foreignCallbackTypeResultOffset, value: __Raw.codeAddress("keepsTheTurn"))
+		foreignDeadlineSet(worker, millis: shortMs)
+		let call = startHeld(__Raw.codeAddress("heldCall"), argument: bench, holds: testHoldForeignDeadline, step: "the call of C")
+		__Raw.storeRelease(wordAt(bench, offset: benchGo), offset: 0, value: goOn)
+		awaitWake(worker)
+		testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
+		let answered = greenAwait(call)
+		let outcome = stringOfBytes(answered, length: terminatedLength(answered))
+		freeUncounted(answered)
+		let ran = wordAt(bench, offset: benchRuns)
+		print("a deadline that runs out as a thread's callback is written, as another waits for the turn: {outcome}, the function ran {ran} time\n")
+		let after = endingName(worker, status: callOfWords(worker, index: restsIndex, words: 2))
+		print("and the call after it: {after}; the worker has ended: {foreignEndAwaited(worker, millis: memberWithinMs)}\n")
+		foreignClose(worker)
+		callbackTypeDropped(wordAt(bench, offset: benchType))
+		freeUncounted(bench)
+	end 'deadlineAsACallbackIsWritten'
+
+	// met makes a call whose end is met by what its threads do, and says how it ended.
+	function met(what String, kind Count, index Count, entry Count)
+		let bench = benchMade(kind, entry: entry)
+		let outcome = calledWith(bench, index: index, held: false)
+		print("{what}: {outcome}, {ending(bench)}\n")
+	end 'met'
+
+	function harness() returns ExitCode
+		deadlineAsACallbackIsWritten()
+		met("an end as a thread waits for the turn", kind: kindEnds, index: twoCallIndex, entry: __Raw.codeAddress("writtenOnceAnotherWaits"))
+		met("an end as a returned call waits to be the innermost", kind: kindEnds, index: returnsIndex, entry: __Raw.codeAddress("writtenOnceTheCallReturns"))
+		met("a deadline of a call that a function makes for a thread of C's", kind: kindDeadline, index: oneCallsIndex, entry: __Raw.codeAddress("handNothing"))
+		return 0
+	end 'harness'
+#else
+	function harness() returns ExitCode
+		panic("this target has no worker of a foreign library")
+	end 'harness'
+#endif
+
+function main() returns ExitCode
+	return harness()
+end 'main'

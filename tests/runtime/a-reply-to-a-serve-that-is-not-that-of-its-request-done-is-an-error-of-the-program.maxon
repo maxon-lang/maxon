@@ -1,0 +1,97 @@
+// A reply to a `serve` is believed only where it is of that request, at its depth, with the status of one that was done. Each other
+// status, a reply to another request and one at another depth end the worker with an error, and what the last call of C left of its errors
+// is as it was whatever the reply says. No worker answers: the test writes each reply in the section itself (answerless.maxon). The record
+// keeps a function, which is what has a program ask its worker to serve.
+// with: runtime/foreigners
+// with: runtime/handcallbacks
+// with: runtime/members
+// with: runtime/answerless
+// unsupported-targets: wasm32-wasi
+// model-gap: files
+//> a reply that is right in every word: done, the errors of the last call as they were: true
+//> every status but done: true
+//> a status that asks for a callback at the depth of the serve itself: protocol broken
+//> a reply to another request, each way: true
+//> a reply at another depth: protocol broken
+
+#if os(Windows) or os(Linux) or os(macOS)
+	// The words of a reply that is not right, as what each is off by from the right one.
+	let rightWord = 0 as Count
+
+	let otherBy = 1 as Count
+
+	// A status that no request has.
+	let unknownStatus = 77 as Count
+
+	// What the reply says C's errors are, which no serve takes.
+	let forgedError = 99 as Count
+
+	// served makes a request to serve that is answered by a reply of a status, whose number of the reply and of the request lie numberBack
+	// and requestBack before the right ones, and whose depth lies depthOn past it.
+	function served(record Count, wake Count, status Count, numberBack Count, requestBack Count, depthOn Count) returns String
+		let view = wordAt(record, offset: foreignView)
+		let number = __Raw.wrappingAdd(wordAt(record, offset: foreignLastNumber), right: 1)
+		__Raw.storeWord(view, offset: foreignStatusOffset, value: status)
+		__Raw.storeWord(view, offset: foreignCallbackRequestOffset, value: __Raw.wrappingSub(number, right: requestBack))
+		__Raw.storeWord(view, offset: foreignCallbackDepthOffset, value: depthOn)
+		__Raw.storeWord(view, offset: foreignReplyErrorOffset, value: forgedError)
+		__Raw.storeWord(view, offset: foreignReplyErrnoOffset, value: forgedError)
+		__Raw.storeRelease(view, offset: foreignReplyNumberOffset, value: __Raw.wrappingSub(number, right: numberBack))
+		#if os(Linux) or os(macOS)
+			wokenInItsPlace(record, wake: wake)
+		#endif
+		foreignEnter(record, request: __Raw.frameBuffer(foreignRequestBytes))
+		let outcome = foreignServe(record, millis: 0)
+		foreignLeave(record)
+		// A reply that was none ended the worker, which is none: the next request goes to it all the same.
+		__Raw.storeWord(record, offset: foreignState, value: foreignOk)
+		if outcome == foreignOk then return "done"
+		if outcome == foreignProtocolBroken then return "protocol broken"
+		if outcome == foreignCrashed then return "malformed"
+		return "the status {outcome}"
+	end 'served'
+
+	function harness() returns ExitCode
+		var wake as Count
+		let record = recordOfNone(wake)
+		let callbackType = callbackTypeOf(__Raw.codeAddress("kept"), name: "Kept")
+		done(record, status: foreignCallbackKept(record, box: boxOf(0, captured: 0), library: 0, callbackType: callbackType), step: "the binding of a callback")
+		let errno = foreignErrno(record)
+		let lastError = foreignLastError(record)
+		let right = served(record, wake: wake, status: foreignOk, numberBack: rightWord, requestBack: rightWord, depthOn: rightWord)
+		let unchanged = foreignErrno(record) == errno and foreignLastError(record) == lastError
+		print("a reply that is right in every word: {right}, the errors of the last call as they were: {unchanged}\n")
+		var every = true
+		for status in 1 to unknownStatus 'statuses'
+			if status == foreignCallbackAsked then continue 'statuses'
+			let outcome = served(record, wake: wake, status: status, numberBack: rightWord, requestBack: rightWord, depthOn: rightWord)
+			if outcome != "malformed" 'strayed'
+				print("the status {status}: {outcome}\n")
+				every = false
+			end 'strayed'
+		end 'statuses'
+		print("every status but done: {every}\n")
+		print("a status that asks for a callback at the depth of the serve itself: {served(record, wake: wake, status: foreignCallbackAsked, numberBack: rightWord, requestBack: rightWord, depthOn: rightWord)}\n")
+		let earlier = served(record, wake: wake, status: foreignOk, numberBack: otherBy, requestBack: rightWord, depthOn: rightWord)
+		let another = served(record, wake: wake, status: foreignOk, numberBack: rightWord, requestBack: otherBy, depthOn: rightWord)
+		let both = served(record, wake: wake, status: foreignOk, numberBack: otherBy, requestBack: otherBy, depthOn: rightWord)
+		print("a reply to another request, each way: {earlier == "malformed" and another == "malformed" and both == "malformed"}\n")
+		print("a reply at another depth: {served(record, wake: wake, status: foreignOk, numberBack: rightWord, requestBack: rightWord, depthOn: otherBy)}\n")
+		recordOfNoneClosed(record, wake: wake)
+		callbackTypeDropped(callbackType)
+		return 0
+	end 'harness'
+
+	// The thunk of the callback that is kept, which nothing calls.
+	function kept(box Count, library Count, area Count) returns Count
+		return foreignOk
+	end 'kept'
+#else
+	function harness() returns ExitCode
+		panic("this target has no worker of a foreign library")
+	end 'harness'
+#endif
+
+function main() returns ExitCode
+	return harness()
+end 'main'

@@ -1,0 +1,123 @@
+// `value.serve(deadline)` waits while no call of C goes on, for the callbacks of the threads that C made. With nothing to answer it
+// ends at its deadline and no earlier. It is no call of C: the deadline of the calls does not bound it, and `lastError` stays the last
+// call's. An ender from another green thread ends one that waits without a bound, the end of the worker during one is its error, and
+// after either it fails with ended. This program gives C no function.
+// with: foreigners
+// unsupported-targets: wasm32-wasi
+// native-only: foreignLibrary
+//> a serve with nothing to answer: waited its time
+//> two more, past the deadline of a call: waited its time, waited its time
+//> errno after them, of the last call: 34
+//> without a bound, ended from a message: ended
+//> the serve after it: ended
+//> a worker that is killed while it serves: its own end
+//> the serve after it: ended
+//> a worker that C ended in a call: exited(3), then ended
+
+#if os(Windows)
+	let libraries = ["ucrtbase.dll", "kernel32.dll"]
+
+	// What a worker that another process killed ends with: on Windows the code that the kill gave it, elsewhere the signal.
+	let killedEnd = "exited(1)"
+#else
+	#if os(macOS)
+		let libraries = ["/usr/lib/libSystem.B.dylib"]
+	#else
+		let libraries = ["libc.so.6"]
+	#endif
+
+	let killedEnd = "crashed(9)"
+#endif
+
+foreign type Waits has library libraries
+	foreign function strtol(text String, end ForeignPointer, base CInt) returns CLong
+	foreign function exit(code CInt)
+	#if os(Windows)
+		foreign function GetCurrentProcessId() returns CUint32
+	#else
+		foreign function getpid() returns CInt
+	#endif
+end 'Waits'
+
+let short = 200 as WaitDeadlineMs
+
+let shortNanos = 200000000
+
+// Shorter than the serves that it does not bound.
+let callBound = 50 as WaitDeadlineMs
+
+// Long enough that the serve waits as the end comes, on all but a machine that is far behind. The serve fails the same where the end comes
+// first.
+let pause = 100 as Milliseconds
+
+service Stopper has stopPolicy Drain
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function finish(consumes ender ForeignEnder)
+		sleep(pause)
+		ender.end()
+	end 'finish'
+
+	export function kill(pid Pid)
+		sleep(pause)
+		var worker = try Process.open(pid) otherwise panic("the worker does not run")
+		try worker.kill() otherwise panic("the worker was not killed")
+		worker.close()
+	end 'kill'
+end 'Stopper'
+
+function served(mutates c Waits, deadline WaitDeadline) returns String
+	try c.serve(deadline) otherwise (e) 'failed'
+		return callText(e)
+	end 'failed'
+	return "served"
+end 'served'
+
+function timed(mutates c Waits) returns String
+	let start = Clock.nowNanos()
+	let outcome = served(c, deadline: WaitDeadline.within(short))
+	if outcome != "served" then return outcome
+	let waited = try Clock.nowNanos() - start otherwise panic("the clock went back")
+	return "waited its time" if waited >= shortNanos else "ended after {waited} ns"
+end 'timed'
+
+function workerPid(mutates c Waits) returns Pid
+	#if os(Windows)
+		let id = try c.GetCurrentProcessId() otherwise panic("the worker has no id")
+	#else
+		let id = try c.getpid() otherwise panic("the worker has no id")
+	#endif
+	return try Pid.fromString("{id}") otherwise panic("the worker's id is none: {id}")
+end 'workerPid'
+
+function main() returns ExitCode
+	let stopper = spawn Stopper.create()
+	var c = try Waits.open() otherwise panic("a worker did not start")
+	print("a serve with nothing to answer: {timed(c)}\n")
+	// Past C's `long` on every system, so C says ERANGE, 34.
+	_ = try c.strtol("99999999999999999999", end: ForeignPointer.none, base: 10) otherwise panic("strtol failed")
+	c.setDeadline(WaitDeadline.within(callBound))
+	let first = timed(c)
+	let second = timed(c)
+	print("two more, past the deadline of a call: {first}, {second}\n")
+	print("errno after them, of the last call: {c.lastError().errno}\n")
+	try stopper.finish(c.ender()) otherwise panic("the service has stopped")
+	print("without a bound, ended from a message: {served(c, deadline: WaitDeadline.none)}\n")
+	print("the serve after it: {served(c, deadline: WaitDeadline.none)}\n")
+	c.close()
+	var d = try Waits.open() otherwise panic("a worker did not start")
+	try stopper.kill(workerPid(d)) otherwise panic("the service has stopped")
+	let killed = asExpected(served(d, deadline: WaitDeadline.none), expected: killedEnd, word: "its own end")
+	print("a worker that is killed while it serves: {killed}\n")
+	print("the serve after it: {served(d, deadline: WaitDeadline.within(short))}\n")
+	d.close()
+	var e = try Waits.open() otherwise panic("a worker did not start")
+	try e.exit(3) otherwise (failure) 'ended'
+		print("a worker that C ended in a call: {callText(failure)}, then {served(e, deadline: WaitDeadline.none)}\n")
+	end 'ended'
+	e.close()
+	stopper.stop()
+	return 0
+end 'main'

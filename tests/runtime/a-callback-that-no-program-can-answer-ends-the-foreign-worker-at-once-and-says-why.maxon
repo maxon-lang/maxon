@@ -1,5 +1,5 @@
-// What ends the worker of a foreign library around a callback, and what the call says then. A callback from a thread that C made, one on
-// another thread than the one that serves, one after which C jumped over another, and a function that returns with other callbacks waited for than it began with break the protocol. A callback while
+// What ends the worker of a foreign library around a callback, and what the call says then. A callback from a thread that C made is answered. A C
+// function that returns on another thread than it was called on, a callback after which C jumped over another, and a function that returns with other callbacks waited for than it began with break the protocol. A callback while
 // a library is loaded or while the worker closes has nobody to answer it, and ends the worker at once, not after the 5 s that a close waits. One
 // whose arguments have no room is too large. An end that is C's own is no such reason, with the code that the worker ends itself with or with
 // a reason that C wrote. Code that comes between, as a handler of a signal does, and calls back while the worker lays out what C is given breaks the
@@ -17,7 +17,7 @@
 // model-gap: files
 // deadline-ms: 30000
 //> answered: returned 8, then returned 8
-//> a thread of C's: protocol broken, then ended
+//> a thread of C's: returned 1, then returned 1
 //> another thread than the one that serves: protocol broken, then ended
 //> a slot that nothing was bound to: protocol broken, then ended
 //> a jump over a callback, the call in it, 0 bytes above: protocol broken, the call around it: ended, then ended
@@ -123,6 +123,9 @@
 
 	let ownEnd = 3 as Count
 
+	// What moveDepth adds to count one callback less.
+	let oneLess = 0xFFFFFFFFFFFFFFFF as Count
+
 	let changedErrno = 11 as Count
 
 	let keptErrno = 7 as Count
@@ -135,13 +138,13 @@
 		let served = wordAt(__Raw.foreignWorkersAddress(), offset: 0)
 		let words = __Raw.frameBuffer(2 * wordBytes)
 		if kind == kindCalls then return asked(address, words: words, first: word, second: 7)
-		if kind == kindThread then startsThread()
+		if kind == kindThread then return handThreadJoined(handThreadAt(handStub(handSlot(address))))
 		if kind == kindThreadEnds then endsThread()
-		if kind == kindElsewhere then callsElsewhere(served)
+		if kind == kindElsewhere then movesThread(wordAt(served, offset: servedHolder))
 		if kind == kindJumps then return asked(address, words: words, first: asksJump, second: word)
 		// The frame lies a number of bytes above that of the callback that the call is made in, or as high.
-		if kind == kindJumpsInside then return handCalledIn(address, frame: __Raw.wrappingAdd(wordAt(levelNow(), offset: servedLevelFrame), right: word), words: words, count: 0)
-		if kind == kindDepth then __Raw.storeWord(served, offset: servedDepth, value: __Raw.wrappingAdd(wordAt(served, offset: servedDepth), right: 1))
+		if kind == kindJumpsInside then return handCalledIn(address, frame: __Raw.wrappingAdd(wordAt(levelNow(), offset: levelFrame), right: word), words: words, count: 0)
+		if kind == kindDepth then moveDepth(wordAt(served, offset: servedHolder), at: rowDepth, by: 1)
 		if kind == kindUnwinds then foreignJumped(0)
 		if kind == kindLarge then return handCalled(address, words: words, count: largeCount)
 		if kind == kindClaims then __Raw.storeRelease(wordAt(served, offset: servedView), offset: foreignEndingReasonOffset, value: foreignEndingBroken)
@@ -154,8 +157,8 @@
 		if kind == kindInterrupts then return asked(address, words: words, first: asksAnswer, second: interruptedWord)
 		// The address of the slot after the one that was bound.
 		if kind == kindUnbound then return asked(__Raw.wrappingAdd(address, right: handStubBytes), words: words, first: asksAnswer, second: 7)
-		if kind == kindAtLoad then callsAtLoad(slotStub(handSlot(address)))
-		if kind == kindAtExit then return slotStub(0)
+		if kind == kindAtLoad then callsAtLoad(handStub(handSlot(address)))
+		if kind == kindAtExit then return handStub(0)
 		return 0
 	end 'acts'
 
@@ -187,29 +190,29 @@
 	function resultBetween(_ Count, area Count) returns Count
 		if given(area, index: 1) == interruptedWord 'between'
 			let served = wordAt(__Raw.foreignWorkersAddress(), offset: 0)
-			let depth = wordAt(served, offset: servedDepth)
-			__Raw.storeWord(served, offset: servedDepth, value: __Raw.wrappingSub(depth, right: 1))
+			let row = wordAt(served, offset: servedHolder)
+			moveDepth(served, at: servedDepth, by: oneLess)
+			moveDepth(row, at: rowDepth, by: oneLess)
 			_ = asked(__Raw.codeStartAddress(), words: __Raw.frameBuffer(2 * wordBytes), first: asksAnswer, second: interruptingWord)
-			__Raw.storeWord(served, offset: servedDepth, value: depth)
+			moveDepth(row, at: rowDepth, by: 1)
+			moveDepth(served, at: servedDepth, by: 1)
 		end 'between'
 		return wordAt(area, offset: givenResult)
 	end 'resultBetween'
 
-	// callsElsewhere is a callback on another thread than the one that serves, which the worker's record says.
-	function callsElsewhere(served Count)
-		__Raw.storeWord(served, offset: servedThread, value: __Raw.wrappingAdd(wordAt(served, offset: servedThread), right: 1))
-		_ = handCalled(__Raw.codeStartAddress(), words: 0, count: 0)
-	end 'callsElsewhere'
+	// movesThread has the thread that serves, whose row this is, seem another one than C was called on.
+	function movesThread(row Count)
+		__Raw.storeWord(row, offset: rowThread, value: __Raw.wrappingAdd(wordAt(row, offset: rowThread), right: 1))
+	end 'movesThread'
 
-	// slotStub is the stub that the compiler wrote for a slot, which C calls where no code of the test's calls it: a function of the test's has no stack
-	// record of its own there.
-	function slotStub(slot Count) returns Count
-		return fieldAt(__Raw.foreignSlotsAddress(), offset: servedEntries(slot, each: foreignSlotStubBytes))
-	end 'slotStub'
+	// moveDepth adds to a count of callbacks that wait, at an offset of a record.
+	function moveDepth(record Count, at Count, by Count)
+		__Raw.storeWord(record, offset: at, value: __Raw.wrappingAdd(wordAt(record, offset: at), right: by))
+	end 'moveDepth'
 
 	// errorsKept is 1 where the errors that C had are back after others were set.
 	function errorsKept(served Count) returns Count
-		let place = wordAt(served, offset: servedErrnoPlace)
+		let place = foreignErrnoPlace(served)
 		__Raw.storeWord32(place, offset: 0, value: keptErrno)
 		lastErrorSet(keptErrno)
 		let held = foreignErrorsHeld()
@@ -220,11 +223,6 @@
 	end 'errorsKept'
 
 	#if os(Windows)
-		function startsThread()
-			let thread = __Raw.callImport6("CreateThread", arg1: 0, arg2: 0, arg3: slotStub(0), arg4: 0, arg5: 0, arg6: 0)
-			_ = __Raw.callImport2("WaitForSingleObject", arg1: thread, arg2: waitForever)
-		end 'startsThread'
-
 		// endsThread ends the thread that serves, and starts one that sleeps past the test's deadline.
 		function endsThread()
 			let kernel = libraryLoaded("kernel32.dll")
@@ -268,34 +266,15 @@
 	#endif
 
 	#if os(Linux)
-		// startsThread starts a thread as C does, and waits for the end of the worker.
-		function startsThread()
-			threadStarted(slotStub(0))
-			_ = yieldsOn()
-		end 'startsThread'
-
 		// endsThread ends the thread that serves, and starts one that goes on until the process ends.
 		function endsThread()
-			threadStarted(cFunction("pause"))
+			_ = handThreadAt(cFunction("pause"))
 			_ = __Raw.syscall1(linuxSysExit, arg1: ownEnd)
 		end 'endsThread'
-
-		function threadStarted(code Count)
-			let served = wordAt(__Raw.foreignWorkersAddress(), offset: 0)
-			let place = servedPages(servedBytes)
-			// The stub of dlsym gives C two words. The third, what the thread's function gets, is not read.
-			_ = roleCalled(served, kind: workerImportDlsym, address: cFunction("thrd_create"), first: place, second: code)
-		end 'threadStarted'
 
 		function cFunction(name String) returns Count
 			return foreignFunctionIn(wordAt(__Raw.foreignWorkersAddress(), offset: 0), library: 0, name: __Raw.stringBytes(name))
 		end 'cFunction'
-
-		function yieldsOn() returns Count
-			while true 'yields'
-				_ = __Raw.syscall0(linuxSysSchedYield)
-			end 'yields'
-		end 'yieldsOn'
 
 		// callsAtLoad has the worker call a stub for dlopen, as code of a library that runs while it is loaded would.
 		function callsAtLoad(stub Count)
@@ -337,22 +316,11 @@
 	#endif
 
 	#if os(macOS)
-		// startsThread starts a thread as C does, and waits for the end of the worker.
-		function startsThread()
-			threadStarted(slotStub(0))
-			restsForGood()
-		end 'startsThread'
-
 		// endsThread ends the thread that serves, and starts one that goes on until the process ends.
 		function endsThread()
-			threadStarted(cFunction("pause"))
+			_ = handThreadAt(cFunction("pause"))
 			_ = __Raw.callHost1(cFunction("pthread_exit"), arg1: 0)
 		end 'endsThread'
-
-		function threadStarted(code Count)
-			var thread = 0 as Count
-			if intResult(__Raw.callImport4("pthread_create", arg1: __Raw.addressOf(thread), arg2: 0, arg3: code, arg4: 0)) != 0 then servedRefusalWritten("the test's thread did not start\n")
-		end 'threadStarted'
 
 		function cFunction(name String) returns Count
 			return foreignFunctionIn(wordAt(__Raw.foreignWorkersAddress(), offset: 0), library: macosRtldDefault, name: __Raw.stringBytes(name))
@@ -462,6 +430,14 @@
 		benchEnded(bench)
 	end 'tells'
 
+	// tellsThread is tells of a callback on a thread that C made, whose words no hand gives.
+	function tellsThread()
+		let bench = benchOf()
+		__Raw.storeWord(wordAt(bench, offset: benchType), offset: foreignCallbackTypeEntryOffset, value: __Raw.codeAddress("noArguments"))
+		print("a thread of C's: {outcomeOf(bench, kind: kindThread, word: 0)}, then {outcomeOf(bench, kind: kindThread, word: 0)}\n")
+		benchEnded(bench)
+	end 'tellsThread'
+
 	function tellsKill()
 		let bench = benchOf()
 		let worker = wordAt(bench, offset: benchWorker)
@@ -510,7 +486,7 @@
 
 	function harness() returns ExitCode
 		tells("answered: ", kind: kindCalls)
-		tells("a thread of C's: ", kind: kindThread)
+		tellsThread()
 		tells("another thread than the one that serves: ", kind: kindElsewhere)
 		tells("a slot that nothing was bound to: ", kind: kindUnbound)
 		// Within the record that an entry has of C's registers, up to its last word.

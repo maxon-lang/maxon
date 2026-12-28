@@ -1,0 +1,344 @@
+// A thread that C made calls the program while no call of the serving thread runs, and waits: the next serve answers it, or the next call. A serve
+// answers everything that waited as its first answer was given, one that waits a millisecond too, and what comes after that is left to the next
+// request, so that threads which never leave the line empty do not hold one without a deadline. A function that such a thread calls may serve, within
+// a serve of the serving thread's too, and so may one that C calls on the serving thread. A serve whose time passes while a function runs, during a
+// call of its own too, ends once the function has returned.
+//
+// The test's functions in C's place hold the order: the thread that has the turn starts the next and waits until it has arrived for the turn, and
+// so does the first for the serving thread, which comes back from its call meanwhile.
+// with: runtime/foreigners
+// with: runtime/handcallbacks
+// with: runtime/members
+// unsupported-targets: wasm32-wasi
+// model-gap: files
+// deadline-ms: 60000
+//> a thread that calls between calls: 1 answered after the call, 2 after a serve
+//> and another: 1 answered after the call, 2 after the next call
+//> several that wait: 4 answered after a serve of 1 ms, 5 after the next call
+//> threads that never leave the line empty: 4 answered after a serve with no deadline
+//> a serve within a function of a serve: 3 answered
+//> a serve within a function on the serving thread: 2 answered
+//> a serve whose time passes during a function: ended after the function true
+
+#if os(Windows) or os(Linux) or os(macOS)
+	let startsIndex = 0 as Count
+
+	let callsBackIndex = 1 as Count
+
+	let idleIndex = 2 as Count
+
+	let napsIndex = 3 as Count
+
+	// The argument words of the C functions that the program's callback goes to.
+	let addressArgument = 0 as Count
+
+	let scenarioArgument = 1 as Count
+
+	let argumentCount = 2 as Count
+
+	let scenarioBetween = 0 as Count
+
+	let scenarioSeveral = 1 as Count
+
+	let scenarioRelay = 2 as Count
+
+	let scenarioWithin = 3 as Count
+
+	let scenarioOnServing = 4 as Count
+
+	let scenarioNapped = 5 as Count
+
+	// How many threads the relay starts.
+	let relayedThreads = 20 as Count
+
+	// What the worker's side keeps of a scenario, on a page whose address is a word of the page that has the worker's record, past the record.
+	let planPlace = 4080 as Count
+
+	let planSlot = 0 as Count
+
+	let planScenario = 8 as Count
+
+	let planEntered = 16 as Count
+
+	let planStarted = 24 as Count
+
+	let planBytes = 32 as Count
+
+	let napMillis = 20 as Count
+
+	let ampleMillis = 20000 as Count
+
+	let benchWorker = 0 as Count
+
+	let benchType = 8 as Count
+
+	let benchPointer = 16 as Count
+
+	let benchScenario = 24 as Count
+
+	let benchAnswered = 32 as Count
+
+	let benchFinished = 40 as Count
+
+	let benchBytes = 48 as Count
+
+	function planOf(served Count) returns Count
+		return wordAt(served, offset: planPlace)
+	end 'planOf'
+
+	function planned(served Count, call Count) returns Count
+		let plan = servedPages(planBytes)
+		__Raw.storeWord(plan, offset: planSlot, value: handSlot(handArgument(call, index: addressArgument)))
+		__Raw.storeWord(plan, offset: planScenario, value: handArgument(call, index: scenarioArgument))
+		__Raw.storeWord(served, offset: planPlace, value: plan)
+		return plan
+	end 'planned'
+
+	function hasArrived(served Count, row Count) returns bool
+		var node = __Raw.loadAcquire(served, offset: servedTurn)
+		while node != turnFree and node != turnHeld 'arrivals'
+			if node == row then return true
+			node = __Raw.loadAcquire(node, offset: nodeNext)
+		end 'arrivals'
+		return false
+	end 'hasArrived'
+
+	// arrivalsOfOthers is how many threads besides the serving one have arrived since the holder's last look.
+	function arrivalsOfOthers(served Count) returns Count
+		var node = __Raw.loadAcquire(served, offset: servedTurn)
+		var count = 0 as Count
+		while node != turnFree and node != turnHeld 'arrivals'
+			if node != threadRowAt(served, index: 0) then count = __Raw.wrappingAdd(count, right: 1)
+			node = __Raw.loadAcquire(node, offset: nodeNext)
+		end 'arrivals'
+		return count
+	end 'arrivalsOfOthers'
+
+	function threadStarted(plan Count)
+		_ = handThreadAt(handStub(wordAt(plan, offset: planSlot)))
+		__Raw.storeWord(plan, offset: planStarted, value: __Raw.wrappingAdd(wordAt(plan, offset: planStarted), right: 1))
+	end 'threadStarted'
+
+	// threadsArrive is the holder's: it starts threads, each of which has arrived for the turn before the next is started.
+	function threadsArrive(served Count, plan Count, count Count)
+		for _ in 0 upto count 'threads'
+			let before = arrivalsOfOthers(served)
+			threadStarted(plan)
+			while arrivalsOfOthers(served) == before 'arrives'
+				__Raw.spinPause()
+			end 'arrives'
+		end 'threads'
+	end 'threadsArrive'
+
+	// starts is a C function of the serving thread. It comes back once the thread that it starts has the turn.
+	function starts(call Count) returns Count
+		let served = wordAt(__Raw.foreignWorkersAddress(), offset: 0)
+		let plan = planned(served, call: call)
+		threadStarted(plan)
+		while __Raw.loadAcquire(plan, offset: planEntered) == 0 'entered'
+			__Raw.spinPause()
+		end 'entered'
+		return 0
+	end 'starts'
+
+	// callsBack is a C function of the serving thread that calls the program on it.
+	function callsBack(call Count) returns Count
+		_ = planned(wordAt(__Raw.foreignWorkersAddress(), offset: 0), call: call)
+		return handCalled(handArgument(call, index: addressArgument), words: 0, count: 0)
+	end 'callsBack'
+
+	function idle(_ Count) returns Count
+		return 0
+	end 'idle'
+
+	function naps(_ Count) returns Count
+		let until = __Raw.wrappingAdd(monotonicNanos(), right: sleepNanos(napMillis))
+		while monotonicNanos() < until 'napping'
+			__Raw.spinPause()
+		end 'napping'
+		return 0
+	end 'naps'
+
+	// planEntry is the entry routine: the function gets which callback of the scenario it is, from 1 on.
+	function planEntry(_ Count, area Count) returns Count
+		let served = wordAt(__Raw.foreignWorkersAddress(), offset: 0)
+		let plan = planOf(served)
+		let scenario = wordAt(plan, offset: planScenario)
+		let which = __Raw.wrappingAdd(wordAt(plan, offset: planEntered), right: 1)
+		__Raw.storeRelease(plan, offset: planEntered, value: which)
+		if (scenario == scenarioWithin and which == 2) or (scenario == scenarioOnServing and which == 1) then threadsArrive(served, plan: plan, count: 1)
+		let until = fieldAt(area, offset: headedBytes(givenWords, count: 1, each: wordBytes))
+		foreignEntryRoom(until)
+		__Raw.storeWord(area, offset: givenCount, value: 1)
+		__Raw.storeWord(area, offset: givenWords, value: which)
+		return until
+	end 'planEntry'
+
+	function arrivesAfter(scenario Count, which Count, started Count) returns Count
+		if scenario == scenarioOnServing then return 0
+		if scenario == scenarioSeveral 'several'
+			if which == 1 then return 3
+			return 1 if which == 3 else 0
+		end 'several'
+		if scenario == scenarioRelay 'relay'
+			if which == 1 then return 2
+			return 1 if started < relayedThreads else 0
+		end 'relay'
+		return 1 if which == 1 else 0
+	end 'arrivesAfter'
+
+	// planResult is the result routine, which runs as its thread still has the turn.
+	function planResult(_ Count, area Count) returns Count
+		let served = wordAt(__Raw.foreignWorkersAddress(), offset: 0)
+		let plan = planOf(served)
+		let scenario = wordAt(plan, offset: planScenario)
+		let which = given(area, index: 0)
+		if which == 1 and scenario != scenarioOnServing 'behind'
+			while not hasArrived(served, row: threadRowAt(served, index: 0)) 'back'
+				__Raw.spinPause()
+			end 'back'
+		end 'behind'
+		threadsArrive(served, plan: plan, count: arrivesAfter(scenario, which: which, started: wordAt(plan, offset: planStarted)))
+		return 0
+	end 'planResult'
+
+	// called calls a C function of an index, with the callback's address and the scenario.
+	function called(bench Count, index Count)
+		let worker = wordAt(bench, offset: benchWorker)
+		foreignEnter(worker, request: __Raw.frameBuffer(foreignRequestBytes))
+		var status = foreignBegin(worker, arguments: argumentCount, places: 0)
+		if status == foreignOk 'begun'
+			foreignWord(worker, at: foreignArgumentOffset(addressArgument), value: wordAt(bench, offset: benchPointer))
+			foreignWord(worker, at: foreignArgumentOffset(scenarioArgument), value: wordAt(bench, offset: benchScenario))
+			status = foreignCall(worker, index: index, givesText: 0)
+		end 'begun'
+		foreignLeave(worker)
+		done(worker, status: status, step: "a call")
+	end 'called'
+
+	// serves makes a serve of a number of milliseconds, 0 for none as the deadline.
+	function serves(bench Count, millis Count)
+		let worker = wordAt(bench, offset: benchWorker)
+		foreignEnter(worker, request: __Raw.frameBuffer(foreignRequestBytes))
+		let status = foreignServe(worker, millis: millis)
+		foreignLeave(worker)
+		done(worker, status: status, step: "a serve")
+	end 'serves'
+
+	function answersThunk(_ Count, library Count, area Count) returns Count
+		let bench = wordAt(library, offset: 0)
+		let scenario = wordAt(bench, offset: benchScenario)
+		let which = given(area, index: 0)
+		__Raw.storeWord(bench, offset: benchAnswered, value: __Raw.wrappingAdd(wordAt(bench, offset: benchAnswered), right: 1))
+		if (scenario == scenarioWithin and which == 2) or (scenario == scenarioOnServing and which == 1) then serves(bench, millis: 0)
+		if scenario == scenarioNapped and which == 2 'napped'
+			called(bench, index: napsIndex)
+			__Raw.storeWord(bench, offset: benchFinished, value: 1)
+		end 'napped'
+		return foreignOk
+	end 'answersThunk'
+
+	function benchOf(scenario Count) returns Count
+		let bench = allocUncounted(benchBytes)
+		let worker = handWorker()
+		foreignDeadlineSet(worker, millis: ampleMillis)
+		handKnown(worker, index: startsIndex, code: __Raw.codeAddress("starts"))
+		handKnown(worker, index: callsBackIndex, code: __Raw.codeAddress("callsBack"))
+		handKnown(worker, index: idleIndex, code: __Raw.codeAddress("idle"))
+		handKnown(worker, index: napsIndex, code: __Raw.codeAddress("naps"))
+		let callbackType = callbackTypeOf(__Raw.codeAddress("answersThunk"), name: "Answers")
+		__Raw.storeWord(callbackType, offset: foreignCallbackTypeEntryOffset, value: __Raw.codeAddress("planEntry"))
+		__Raw.storeWord(callbackType, offset: foreignCallbackTypeResultOffset, value: __Raw.codeAddress("planResult"))
+		done(worker, status: foreignCallbackKept(worker, box: boxOf(0, captured: 0), library: bench, callbackType: callbackType), step: "the binding of a callback")
+		__Raw.storeWord(bench, offset: benchWorker, value: worker)
+		__Raw.storeWord(bench, offset: benchType, value: callbackType)
+		__Raw.storeWord(bench, offset: benchPointer, value: foreignKeptPointer(worker, kept: foreignKept(worker)))
+		__Raw.storeWord(bench, offset: benchScenario, value: scenario)
+		__Raw.storeWord(bench, offset: benchAnswered, value: 0)
+		__Raw.storeWord(bench, offset: benchFinished, value: 0)
+		return bench
+	end 'benchOf'
+
+	function benchEnded(bench Count)
+		foreignClose(wordAt(bench, offset: benchWorker))
+		callbackTypeDropped(wordAt(bench, offset: benchType))
+		freeUncounted(bench)
+	end 'benchEnded'
+
+	function answeredBy(bench Count) returns Count
+		return wordAt(bench, offset: benchAnswered)
+	end 'answeredBy'
+
+	function between()
+		let first = benchOf(scenarioBetween)
+		called(first, index: startsIndex)
+		let before = answeredBy(first)
+		serves(first, millis: 0)
+		print("a thread that calls between calls: {before} answered after the call, {answeredBy(first)} after a serve\n")
+		benchEnded(first)
+		let next = benchOf(scenarioBetween)
+		called(next, index: startsIndex)
+		let waiting = answeredBy(next)
+		called(next, index: idleIndex)
+		print("and another: {waiting} answered after the call, {answeredBy(next)} after the next call\n")
+		benchEnded(next)
+	end 'between'
+
+	function several()
+		let bench = benchOf(scenarioSeveral)
+		called(bench, index: startsIndex)
+		serves(bench, millis: 1)
+		let first = answeredBy(bench)
+		called(bench, index: idleIndex)
+		print("several that wait: {first} answered after a serve of 1 ms, {answeredBy(bench)} after the next call\n")
+		benchEnded(bench)
+	end 'several'
+
+	function relay()
+		let bench = benchOf(scenarioRelay)
+		called(bench, index: startsIndex)
+		serves(bench, millis: 0)
+		print("threads that never leave the line empty: {answeredBy(bench)} answered after a serve with no deadline\n")
+		while answeredBy(bench) < relayedThreads 'left'
+			called(bench, index: idleIndex)
+		end 'left'
+		benchEnded(bench)
+	end 'relay'
+
+	function within()
+		let bench = benchOf(scenarioWithin)
+		called(bench, index: startsIndex)
+		serves(bench, millis: 0)
+		print("a serve within a function of a serve: {answeredBy(bench)} answered\n")
+		benchEnded(bench)
+		let serving = benchOf(scenarioOnServing)
+		called(serving, index: callsBackIndex)
+		print("a serve within a function on the serving thread: {answeredBy(serving)} answered\n")
+		benchEnded(serving)
+	end 'within'
+
+	function napped()
+		let bench = benchOf(scenarioNapped)
+		called(bench, index: startsIndex)
+		serves(bench, millis: 1)
+		print("a serve whose time passes during a function: ended after the function {wordAt(bench, offset: benchFinished) != 0}\n")
+		benchEnded(bench)
+	end 'napped'
+
+	function harness() returns ExitCode
+		between()
+		several()
+		relay()
+		within()
+		napped()
+		return 0
+	end 'harness'
+#else
+	function harness() returns ExitCode
+		panic("this target has no worker of a foreign library")
+	end 'harness'
+#endif
+
+function main() returns ExitCode
+	return harness()
+end 'main'

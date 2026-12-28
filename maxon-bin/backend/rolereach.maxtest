@@ -127,11 +127,43 @@ function callbackImage(bytes Count) returns CodeUnit
 	return u
 end 'callbackImage'
 
-test 'what a callback runs in a worker with no context of its own stays within the area of its entry, and a slot that it gives to C is no call'
-	let role = RoleReach.ofCallbacksInC(ast.StringList.create(0), signatures: ast.ForeignSignatures.create(0))
-	expectRole(callbackImage(entryAreaBytes), role: role, expected: "", label: "as much as the entry has")
-	expectRole(callbackImage(entryAreaBytes + 16), role: role, expected: "the foreign worker's callback entry takes {entryAreaBytes + 16} bytes of areas from {ir.rtSymbol(ir.Rt.rtForeignSlots)}, past the {entryAreaBytes} that it has", label: "16 bytes more")
-end 'what a callback runs in a worker with no context of its own stays within the area of its entry, and a slot that it gives to C is no call'
+// callingSystems are the systems whose workers C calls the program in.
+let callingSystems = [ast.TargetSystem.linux, ast.TargetSystem.windows, ast.TargetSystem.macos]
+
+function callbackRole(system ast.TargetSystem) returns RoleReach
+	return RoleReach.ofCallbacks(system, routines: ast.StringList.create(0), signatures: ast.ForeignSignatures.create(0))
+end 'callbackRole'
+
+test 'what a callback runs stays within the area of its entry on every system, and a slot that it gives to C is no call'
+	for system in callingSystems 'systems'
+		let role = callbackRole(system)
+		expectRole(callbackImage(entryAreaBytes), role: role, expected: "", label: "{system.name}: as much as the entry has")
+		expectRole(callbackImage(entryAreaBytes + 16), role: role, expected: "the foreign worker's callback entry takes {entryAreaBytes + 16} bytes of areas from {ir.rtSymbol(ir.Rt.rtForeignSlots)}, past the {entryAreaBytes} that it has", label: "{system.name}: 16 bytes more")
+	end 'systems'
+end 'what a callback runs stays within the area of its entry on every system, and a slot that it gives to C is no call'
+
+// plantedCallback is an image whose slots go by the code that serves a callback to a function of a name, which reads the context.
+function plantedCallback(planted String) returns CodeUnit
+	let slots = ir.rtSymbol(ir.Rt.rtForeignSlots)
+	let entered = ir.rtSymbol(ir.Rt.rtForeignEntered)
+	return imageOf([RoleSection.make(slots, calls: [entered.clone()]), RoleSection.make(entered, calls: [planted.clone()]), RoleSection.make(planted, calls: StringArray.create(0), notes: [SectionNote.readsContext])])
+end 'plantedCallback'
+
+function plantRefusal(planted String) returns String
+	return "the foreign worker's callback entry reaches the thread context: {ir.rtSymbol(ir.Rt.rtForeignSlots)} -> {ir.rtSymbol(ir.Rt.rtForeignEntered)} -> {planted}"
+end 'plantRefusal'
+
+test 'what a callback runs is refused a read of the context on every system, but past the doors that a worker with a context has'
+	let box = "runtime::allocUncounted"
+	for system in callingSystems 'systems'
+		let role = callbackRole(system)
+		expectRole(plantedCallback(box), role: role, expected: plantRefusal(box), label: "{system.name}: a box taken under a callback")
+		for door in [ir.rtSymbol(ir.Rt.rtHostCall).clone(), ir.foreignRefusalWriter.clone()] 'doors'
+			let expected = plantRefusal(door) if system == ast.TargetSystem.linux else ""
+			expectRole(plantedCallback(door), role: role, expected: expected, label: "{system.name}: {door}")
+		end 'doors'
+	end 'systems'
+end 'what a callback runs is refused a read of the context on every system, but past the doors that a worker with a context has'
 
 function roleStopping(at String) returns RoleReach
 	return RoleReach.make("the test's role", roots: ast.StringList from [roleRoot], calls: RoleCalls.create(0), stops: ast.StringList from [at.clone()])

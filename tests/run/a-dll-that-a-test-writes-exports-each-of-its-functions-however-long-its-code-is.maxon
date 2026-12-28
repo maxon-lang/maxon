@@ -1,0 +1,137 @@
+// A test writes the DLL of a library of C by itself, and only Windows loads it. Every host builds one and reads it as a loader would: each
+// function that it is asked for is exported and lies in its section, which the image and the file have room for, however long its code is.
+// with: threads_library
+// with: recorded_dll
+// with: dlls
+// with: sharedobjects
+// with: dylibs
+// with: arm64_callees
+// with: library_code
+// with: recorded_c
+// with: recorded_library
+// with: library_search
+// unsupported-targets: wasm32-wasi
+//> the DLL of the library of threads is whole: true
+//> a DLL of more than two pages is whole: true
+
+// Places of the PE format, from the start of the header that each is in.
+let signaturePlace = 0x3C
+
+let fileHeaderPastSignature = 4
+
+let fileHeaderBytes = 20
+
+let optionalSizeInFileHeader = 16
+
+let imageSizeInOptional = 56
+
+let exportsInOptional = 112
+
+let virtualSizeInSection = 8
+
+let addressInSection = 12
+
+let rawSizeInSection = 16
+
+let rawPlaceInSection = 20
+
+let namesCountInExports = 24
+
+let addressesInExports = 28
+
+let namesInExports = 32
+
+let ordinalsInExports = 36
+
+let page = 0x1000
+
+function byteAt(image ByteArray, at Count) returns Byte
+	return try image.get(at) otherwise panic("the image ends before a part of it")
+end 'byteAt'
+
+function placed(at Count, by Count) returns Count
+	return try at + by otherwise panic("a place is past the image's end")
+end 'placed'
+
+// entry is where a part of a table of the image lies, of parts of a number of bytes each.
+function entry(table Count, index Count, bytes Count) returns Count
+	return placed(table, by: try index * bytes otherwise panic("a place is past the image's end"))
+end 'entry'
+
+// wordAt32 and wordAt16 read a number of the image.
+function wordAt32(image ByteArray, at Count) returns Count
+	return (try image.readWord32(at) otherwise panic("the image ends before a part of it")) as Count
+end 'wordAt32'
+
+function wordAt16(image ByteArray, at Count) returns Count
+	return (try image.readWord16(at) otherwise panic("the image ends before a part of it")) as Count
+end 'wordAt16'
+
+// Section is where the one section of the image lies, in the image and in the file.
+type Section
+	export let address as Count
+	export let bytes as Count
+	export let rawPlace as Count
+	export let rawBytes as Count
+
+	export static function of(address Count, bytes Count, rawPlace Count, rawBytes Count) returns Self
+		return Self{address: address, bytes: bytes, rawPlace: rawPlace, rawBytes: rawBytes}
+	end 'of'
+
+	export function holds(at Count) returns bool
+		return at >= self.address and at < placed(self.address, by: self.bytes)
+	end 'holds'
+
+	// inFile is where an address of the section lies in the file.
+	export function inFile(at Count) returns Count
+		if not self.holds(at) then panic("an address is outside the section")
+		return placed(try at - self.address otherwise panic("an address is before the section"), by: self.rawPlace)
+	end 'inFile'
+end 'Section'
+
+function nameAt(image ByteArray, at Count) returns String
+	var name = ByteArray.create(0)
+	var next = at
+	while byteAt(image, at: next) != 0 'letters'
+		name.push(byteAt(image, at: next))
+		next = placed(next, by: 1)
+	end 'letters'
+	return String.from(name)
+end 'nameAt'
+
+// exportedInSection is the names that the image exports whose function lies in the section.
+function exportedInSection(image ByteArray, section Section, exports Count) returns StringArray
+	var found = StringArray.create(0)
+	let table = section.inFile(exports)
+	let addresses = section.inFile(wordAt32(image, at: placed(table, by: addressesInExports)))
+	let names = section.inFile(wordAt32(image, at: placed(table, by: namesInExports)))
+	let ordinals = section.inFile(wordAt32(image, at: placed(table, by: ordinalsInExports)))
+	for i in 0 upto wordAt32(image, at: placed(table, by: namesCountInExports)) 'names'
+		let ordinal = wordAt16(image, at: entry(ordinals, index: i, bytes: 2))
+		let code = wordAt32(image, at: entry(addresses, index: ordinal, bytes: 4))
+		if section.holds(code) then found.push(nameAt(image, at: section.inFile(wordAt32(image, at: entry(names, index: i, bytes: 4)))))
+	end 'names'
+	return found
+end 'exportedInSection'
+
+// isWhole is whether an image exports each of the names from its section, which the image has room for in whole pages and the file ends with.
+function isWhole(image ByteArray, names StringArray) returns bool
+	let fileHeader = placed(wordAt32(image, at: signaturePlace), by: fileHeaderPastSignature)
+	let optional = placed(fileHeader, by: fileHeaderBytes)
+	let header = placed(optional, by: wordAt16(image, at: placed(fileHeader, by: optionalSizeInFileHeader)))
+	let section = Section.of(wordAt32(image, at: placed(header, by: addressInSection)), bytes: wordAt32(image, at: placed(header, by: virtualSizeInSection)), rawPlace: wordAt32(image, at: placed(header, by: rawPlaceInSection)), rawBytes: wordAt32(image, at: placed(header, by: rawSizeInSection)))
+	let found = exportedInSection(image, section: section, exports: wordAt32(image, at: placed(optional, by: exportsInOptional)))
+	for name in names 'asked'
+		if not found.contains(name) then return false
+	end 'asked'
+	let imageBytes = wordAt32(image, at: placed(optional, by: imageSizeInOptional))
+	return imageBytes >= placed(section.address, by: section.bytes) and imageBytes mod page == 0 and placed(section.rawPlace, by: section.rawBytes) == image.count()
+end 'isWhole'
+
+function main() returns ExitCode
+	print("the DLL of the library of threads is whole: {isWhole(recordedDllOf(threadsFunctions), names: threadsFunctions)}\n")
+	let longCode = 2 * page
+	let long = dllExporting(ByteArray.create(longCode), exported: [DllExport.of("last", at: longCode - 1)] as DllExports)
+	print("a DLL of more than two pages is whole: {isWhole(long, names: ["last"])}\n")
+	return 0
+end 'main'
