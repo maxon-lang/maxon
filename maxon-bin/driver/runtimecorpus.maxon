@@ -1,0 +1,68 @@
+// The corpus's native run of a test of the runtime, which compiles on the run's runtime: that keeps its declarations and typing where
+// the run holds such a test (SharedBuilds.planned), so that a test's compile adds its own module to a copy of it.
+
+// runtimeTestOptions are the options that a test of the runtime of the run corpus is compiled with, from given, a compile's
+// blank options.
+function runtimeTestOptions(given Options, expect Expectation, corpus CorpusOptions) returns Options
+	var options = testOptions(given)
+	options.target = corpus.target.clone()
+	options.verifyIr = corpus.verifiesIr
+	options.keepsTyping = true
+	options.keepsIrText = holdsIrClaims(expect, target: corpus.target)
+	options.keepsCode = options.keepsIrText
+	return options
+end 'runtimeTestOptions'
+
+// runtimeTestCases are the options of the compiles that the run makes of the tests of the runtime among jobs on its runtime, prepared from
+// given, none where it is to share none.
+function runtimeTestCases(jobs Jobs, given Options, options CorpusOptions) returns CaseOptions
+	var cases = CaseOptions.create(0)
+	if options.unshared then return cases
+	for expect in compiledTests(jobs, modelled: false) 'tests'
+		cases.push(runtimeTestOptions(given, expect: expect, corpus: options))
+	end 'tests'
+	return cases
+end 'runtimeTestCases'
+
+typealias Expectations = Array with Expectation
+
+// compiledTests are the directives of the tests of the runtime among jobs that a run compiles, for the machine model where modelled and
+// for its target otherwise.
+function compiledTests(jobs Jobs, modelled bool) returns Expectations
+	var tests = Expectations.create(0)
+	for job in jobs 'jobs'
+		if isLeftOut(job) then continue 'jobs'
+		let expect = match job 'job'
+			corpus(program) gives program.expect.clone()
+			spec(_) gives panic("test: a spec test in a run of the corpus")
+		end 'job'
+		if expect.runtimeTier and expect.modelled == modelled and expect.refusals.isEmpty() then tests.push(expect)
+	end 'jobs'
+	return tests
+end 'compiledTests'
+
+// stageRuntimeTest is stageProgram for a test of the runtime, which compiles on shared, the run's runtime, where that serves it.
+function stageRuntimeTest(shared SharedRuntime, job CorpusJob, index Count, exe String, options CorpusOptions) returns Staged
+	let built = runtimeTestOptions(shared.blankOptions(), expect: job.expect, corpus: options)
+	var errs = diag.ErrorList.create(0)
+	let compiled = compileRuntimeTest(job.file, output: exe, options: built, errs: errs, build: Option.some(shared.clone()))
+	diag.sortErrors(errs)
+	var check = AloneCheck.unmade
+	if options.comparesAlone and errs.count() == 0 'compares'
+		check = AloneCheck.of(shared.serves(built))
+		let change = Option.none as Option with String if check != AloneCheck.compared else runtimeTestChange(job, exe: exe, irText: compiled.generated.irText, built: built, options: options)
+		if change.isSome() then return stagedChecked(doneBuilt(TestResult.failed(change.unwrap()), exe: exe, built: true, debugInfo: built.debugInfo), check: check)
+	end 'compares'
+	return stagedChecked(checkTest(job.expect, file: job.file, compiled: compiled, errs: errs, index: index, serial: job.serial, exe: exe, options: options), check: check)
+end 'stageRuntimeTest'
+
+// runtimeTestChange is how the test of the runtime of job compiled alone with built differs from the one at exe, the text of whose IR is irText, or
+// none.
+function runtimeTestChange(job CorpusJob, exe String, irText String, built Options, options CorpusOptions) returns Option with String
+	let other = OtherBuild.beside(BuildKind.alone, exe: exe, scratches: options.base.scratches)
+	var errs = diag.ErrorList.create(0)
+	let alone = compileRuntimeTest(job.file, output: other.exe, options: built, errs: errs)
+	let change = other.change(exe, errs: errs)
+	if change.isSome() or alone.generated.irText == irText then return change
+	return Option.some(BuildKind.alone.difference("the text of the IR"))
+end 'runtimeTestChange'

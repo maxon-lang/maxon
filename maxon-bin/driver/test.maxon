@@ -960,14 +960,11 @@ type CorpusOptions
 	var worker as Option with String
 	// shard is the part of the cases of its paths that the run takes (commandline.shardFlag).
 	var shard as SuiteShard
-	// runCache is the build cache of the run's scratch (Scratch.buildCache), which the tests of the runtime are compiled
-	// with, each of them compiling the runtime; "" where the run has none.
-	var runCache as String
 	// progressFile is where a run of the spec tests writes how far it is (takenTestProgressFile), none where none asked.
 	var progressFile as Option with String
 
 	static function new(consumes base Options) returns CorpusOptions
-		return CorpusOptions{base: base, progressFile: Option.none, compiler: Option.none, verbose: false, updatePositions: false, behavioursOnly: false, skipsModel: false, includesManual: false, slowest: 0, repeats: behaviourRuns, copies: 1, target: hostTarget(), choice: RunnerChoice.runs(TargetRunner.native), runner: TargetRunner.native, verifiesIr: false, runtimeSwitches: ast.RuntimeSwitches.none(), compilesOnly: false, comparesDebugInfo: false, unshared: false, comparesAlone: false, sanitizes: false, workerCounts: project.CountList.create(0), stackMoves: 0, moveCountFile: "", pins: HashPins.forRun(), workingDirectory: inheritedDirectory, sanitizedDirectory: inheritedDirectory, deadlineMs: Option.none, honours: RunHonours.nothing(), scheduled: ScheduledDir.none, worker: Option.none, shard: SuiteShard.whole(), runCache: ""}
+		return CorpusOptions{base: base, progressFile: Option.none, compiler: Option.none, verbose: false, updatePositions: false, behavioursOnly: false, skipsModel: false, includesManual: false, slowest: 0, repeats: behaviourRuns, copies: 1, target: hostTarget(), choice: RunnerChoice.runs(TargetRunner.native), runner: TargetRunner.native, verifiesIr: false, runtimeSwitches: ast.RuntimeSwitches.none(), compilesOnly: false, comparesDebugInfo: false, unshared: false, comparesAlone: false, sanitizes: false, workerCounts: project.CountList.create(0), stackMoves: 0, moveCountFile: "", pins: HashPins.forRun(), workingDirectory: inheritedDirectory, sanitizedDirectory: inheritedDirectory, deadlineMs: Option.none, honours: RunHonours.nothing(), scheduled: ScheduledDir.none, worker: Option.none, shard: SuiteShard.whole()}
 	end 'new'
 
 	// programAssignments are the assignments (NAME=VALUE) that the run makes for each executable of one program alone. With
@@ -1495,7 +1492,6 @@ function superviseCorpus(options CorpusOptions) returns ExitCode throws ast.Outp
 	if unready.isSome() then return refusedCorpus(unready.unwrap())
 	let runScratch = try corpusScratch(options)
 	var settings = WorkerSettings.create(0)
-	tellRunCache(runScratch, settings: settings)
 	var counted = options.clone()
 	if counted.stackMoves > 0 then counted.moveCountFile = tellMoveCountFile(runScratch, settings: settings)
 	let code = supervised(TestRun.corpus(counted, settings: settings), runScratch: runScratch, pins: options.pins, commandLine: options.base.commandLine)
@@ -1523,7 +1519,6 @@ function runSelected(consumes jobs Jobs, options CorpusOptions, width RunWidth) 
 	var corpus = options.clone()
 	let runScratch = try corpusScratch(options)
 	corpus.takeRunner(shared, dir: runScratch.directory)
-	corpus.runCache = toldRunCache(told)
 	corpus.moveCountFile = toldMoveCountFile(told)
 	corpus.honours = try probedHonours(corpus, jobs: selected, shared: shared)
 	let unready = takeScheduled(corpus, jobs: selected, wholeRun: wholeRun)
@@ -1616,9 +1611,9 @@ end 'cachedRuntimeOptions'
 
 // preparedRuntime is the runtime that options ask for (SharedRuntime.prepare), for a test of the compiler: it panics when the
 // runtime does not compile. A command takes the errors instead, which a runtime file changed under it makes.
-function preparedRuntime(options Options, staging ast.StringList, keepsTyping bool = false) returns SharedRuntime
+function preparedRuntime(options Options, staging ast.StringList) returns SharedRuntime
 	var errs = diag.ErrorList.create(0)
-	let shared = SharedRuntime.prepare(options, staging: staging, errs: errs, keepsTyping: keepsTyping)
+	let shared = SharedRuntime.prepare(options, staging: staging, errs: errs)
 	if errs.count() > 0 then panic("test: the runtime does not compile: {joinErrors(errs)}")
 	return shared
 end 'preparedRuntime'
@@ -1688,21 +1683,24 @@ function keepsIrTextOf(expect Expectation) returns bool
 end 'keepsIrTextOf'
 
 // comparesBuilds is whether a run that compares the builds of a program (commandline.compareDebugInfoFlag,
-// commandline.compareAloneFlag) compares those of the program of expect: not of a test of the runtime, which links a runtime of
-// its own, nor of one of the library, whose staging is its discovery's, which no option of its compile states, nor of one with
+// commandline.compareAloneFlag) compares those of the program of expect: not of a test of the runtime, which stageRuntimeTest
+// compares, nor of one of the library, whose staging is its discovery's, which no option of its compile states, nor of one with
 // claims of its IR.
 function comparesBuilds(expect Expectation) returns bool
 	return not (expect.runtimeTier or expect.libraryTier or keepsIrTextOf(expect))
 end 'comparesBuilds'
 
 // comparingRuntime is the runtime of a run of the corpus over jobs, with debug info where it describes: it has a shared library
-// for the programs whose builds the run compares, and is the one that the programs for the machine model compile on where its key is
-// theirs (modelBuildFor).
+// for the programs whose builds the run compares, is the one that its tests of the runtime compile on, and the one that the programs for the machine
+// model compile on where its key is theirs (modelBuildFor).
 function comparingRuntime(options CorpusOptions, jobs Jobs, describes bool, mutates errs diag.ErrorList) returns SharedRuntime
 	var build = switchedRuntimeOptions(options, cacheDir: "", tier: diag.CodeTier.build, traces: false, sanitizes: false)
 	if describes then build.debugInfo = true
 	var cases = comparedCases(build, jobs: jobs, corpus: options)
-	if not describes then cases.append(modelCases(jobs, options: options))
+	if not describes 'runtime'
+		cases.append(modelCases(jobs, options: options))
+		cases.append(runtimeTestCases(jobs, given: build, options: options))
+	end 'runtime'
 	return SharedRuntime.prepareFor(build, cases: cases, compares: options.comparesDebugInfo or options.comparesAlone, errs: errs)
 end 'comparingRuntime'
 
@@ -1808,16 +1806,10 @@ function stageProgram(runtimes RunRuntimes, job CorpusJob, index Count, exe Stri
 		none or
 		keeps then break
 	end 'scheduled'
+	if job.expect.runtimeTier then return stageRuntimeTest(runtimes.shared, job: job, index: index, exe: exe, options: options)
 	var errs = diag.ErrorList.create(0)
-	var compiled as CompiledProgram
 	let compares = options.comparesDebugInfo and comparesBuilds(job.expect)
-	if job.expect.runtimeTier 'runtimeTier'
-		let runtimeOptions = runtimeTestOptions(runtimes.shared.blankOptions(), expect: job.expect, corpus: options)
-		compiled = compileRuntimeTest(job.file, output: exe, options: runtimeOptions, errs: errs)
-		diag.sortErrors(errs)
-	end 'runtimeTier' else 'program'
-		compiled = compileForTest(runtimes.shared, file: job.file, output: exe, verifies: options.verifiesIr, keepsIr: keepsIrTextOf(job.expect), mayShare: compares, errs: errs)
-	end 'program'
+	let compiled = compileForTest(runtimes.shared, file: job.file, output: exe, verifies: options.verifiesIr, keepsIr: keepsIrTextOf(job.expect), mayShare: compares, errs: errs)
 	if compares and errs.count() == 0 'compares'
 		let change = programChange(OtherBuild.beside(BuildKind.withDebugInfo, exe: exe, scratches: options.base.scratches), shared: runtimes.described, job: job, exe: exe, options: options)
 		if change.isSome() then return doneBuilt(TestResult.failed(change.unwrap()), exe: exe, built: true)
@@ -1834,18 +1826,6 @@ function stageProgram(runtimes RunRuntimes, job CorpusJob, index Count, exe Stri
 	end 'comparesAlone'
 	return stagedChecked(checkTest(job.expect, file: job.file, compiled: compiled, errs: errs, index: index, serial: job.serial, exe: exe, options: options), check: check)
 end 'stageProgram'
-
-// runtimeTestOptions are the options that a test of the runtime of the run corpus is compiled with, from given, a compile's
-// blank options.
-function runtimeTestOptions(given Options, expect Expectation, corpus CorpusOptions) returns Options
-	var options = testOptions(given)
-	options.target = corpus.target.clone()
-	options.verifyIr = corpus.verifiesIr
-	options.keepsIrText = holdsIrClaims(expect, target: corpus.target)
-	// What a compile keeps decides whether it uses the cache at all (usesBuildCache), so this follows the options above.
-	if corpus.runCache != "" then takeCache(options, dir: corpus.runCache, compiler: compilerIdentity())
-	return options
-end 'runtimeTestOptions'
 
 // BuildKind is what a second build of a program is made with that the first is not.
 enum BuildKind

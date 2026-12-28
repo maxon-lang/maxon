@@ -2605,7 +2605,7 @@ function holdProgram(c Compile, p ast.Project, known Known, reached ReachedModul
 	var irText = ""
 	if c.goal == Goal.executable and c.options.emitIr then writeIr(c, p: p, known: known, reached: reached, path: "{c.output}{irExtension}", names: c.options.irFunctions, errs: errs)
 	if c.goal == Goal.executable and c.options.explainsInline then explainInlining(c, p: p, known: known, reached: reached)
-	if c.goal == Goal.executable and c.options.keepsIrText then irText = programIrText(c, p: p, known: known, modules: reportedModules(c, p: p, reached: reached, ofRuntime: false))
+	if c.goal == Goal.executable and c.options.keepsIrText then irText = programIrText(c, p: p, known: known, modules: reportedModules(c, p: p, reached: reached, ofRuntime: testsRuntime(p)))
 	if makesCode(c.goal) and c.options.verifyIr 'verifyIr'
 		verifyIr(p, compiled: c.compiled, lowered: lowered)
 		if p.keepsSpans then verifySpans(p, lowered: lowered)
@@ -2618,11 +2618,11 @@ function holdProgram(c Compile, p ast.Project, known Known, reached ReachedModul
 end 'holdProgram'
 
 // holdRuntimeTier is checkRuntimeCode on the modules of the compile, with the facts of the runtime's module where the compile
-// compiles it or the one before it kept its code. A compile that is done again for an entry that failed holds nothing here.
+// compiles it or a test of it. A compile that is done again for an entry that failed holds nothing here.
 function holdRuntimeTier(c Compile, p ast.Project, known Known, lowered opt.LoweredLists, mutates errs diag.ErrorList)
 	var runtime = RuntimeFacts.none()
 	for m in 0 upto p.moduleCount() 'modules'
-		if not p.moduleAt(m).tier.isRuntimeSource() or not (c.compiled.compiles(m) or c.ready.reports(m)) then continue 'modules'
+		if not p.moduleAt(m).tier.isRuntimeSource() or not (c.compiled.compiles(m) or testsRuntime(p)) then continue 'modules'
 		let taken = thaw(productOf(c, known: known, m: m).runtimeFacts)
 		if not taken.isSome() 'untaken'
 			if doneAgain(known) then return
@@ -2632,6 +2632,11 @@ function holdRuntimeTier(c Compile, p ast.Project, known Known, lowered opt.Lowe
 	end 'modules'
 	checkRuntimeCode(p, compiled: c.compiled, lowered: lowered, runtime: runtime, system: c.options.target.system, errs: errs)
 end 'holdRuntimeTier'
+
+// testsRuntime is whether the program of p is a test of the runtime.
+function testsRuntime(p ast.Project) returns bool
+	return p.moduleAt(ast.modIndex(p.rootModule)).tier.testsRuntime
+end 'testsRuntime'
 
 // remadeModules are the modules of the compile whose check ran in it: every one that it compiles but those that a later target's check
 // keeps of the first one's.
@@ -2771,7 +2776,7 @@ end 'declaresForeign'
 // testOpensForeign is whether the program is a test of the runtime that calls rt.foreign.open, which starts the program's own image: such
 // a test need not declare a foreign type, and its main would run in the worker where the entry served none.
 function testOpensForeign(p ast.Project, units backend.UnitList) returns bool
-	if not p.moduleAt(ast.modIndex(p.rootModule)).tier.testsRuntime then return false
+	if not testsRuntime(p) then return false
 	let open = ir.rtSymbol(ir.Rt.rtForeignOpen)
 	for unit in units 'units'
 		if unit.refersTo(open) then return true

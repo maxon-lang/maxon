@@ -93,14 +93,9 @@ end 'modelGiven'
 function modelCases(jobs Jobs, options CorpusOptions) returns CaseOptions
 	var cases = CaseOptions.create(0)
 	if options.unshared then return cases
-	for job in jobs 'jobs'
-		let program = match job 'job'
-			corpus(value) gives value.clone()
-			spec(_) gives panic("test: a spec test in a run of the corpus")
-		end 'job'
-		if program.leftOut or program.byHand or not program.expect.modelled or program.expect.refusals.count() > 0 then continue 'jobs'
-		cases.push(modelOptions(modelGiven(options), expect: program.expect))
-	end 'jobs'
+	for expect in compiledTests(jobs, modelled: true) 'tests'
+		cases.push(modelOptions(modelGiven(options), expect: expect))
+	end 'tests'
 	return cases
 end 'modelCases'
 
@@ -108,8 +103,9 @@ end 'modelCases'
 // (SharedBuilds.planned): shared, the run's own, where that was prepared for them too, as it is where one key is both's, and otherwise one
 // made for them.
 function modelBuildFor(shared SharedRuntime, jobs Jobs, options CorpusOptions, mutates errs diag.ErrorList) returns Option with SharedRuntime
-	if shared.key.keepsCode then return Option.some(shared.clone())
-	let planned = SharedBuilds.planned(modelBuildOptions(modelGiven(options)), cases: modelCases(jobs, options: options), compares: options.comparesAlone)
+	let build = modelBuildOptions(modelGiven(options))
+	if shared.serves(build) then return Option.some(shared.clone())
+	let planned = SharedBuilds.planned(build, cases: modelCases(jobs, options: options), compares: options.comparesAlone)
 	if not planned.options.keepsCode then return Option.none
 	return Option.some(SharedRuntime.prepare(planned.options, staging: planned.staging, errs: errs))
 end 'modelBuildFor'

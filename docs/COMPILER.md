@@ -3393,21 +3393,29 @@ it. Such a program is byte for byte the program compiled alone: the executable a
 - **A miss is a fault.** A name is looked up among every module of the library, so a module that is named and not reached, which the
   program compiled alone would not have, stops the compiler, naming it (`holdToReach`).
 
-A test of the runtime compiles for the machine model on a runtime compiled once for the run, which holds its declarations, its
-typing and its code besides its unit (`Options.keepsCode`), and never the library: `ImageStart` makes such a compile, of a runtime
-whose key serves it (`SharedRuntime.imageBuildFor`) or of nothing, with the runtime in the program's own compile. The image, and the
-code of each module that the model runs, are those of the program compiled alone. The run makes that runtime where at least three of
-its tests compile on it (`imageBuildFromCases`): it costs what one of them does alone and is made before they start, so two are done
-sooner beside each other. A run whose own runtime has the same key, as one on x64 Linux with `--debug-info` and no runtime switch has,
-uses that. It takes some 110 MiB of the one worker
-process, whose lanes all read it, where each compile of the runtime takes some 200 MiB for as long as it runs: 23 model jobs on 4
-processors peak at some 300 MiB on it and at some 950 MiB each alone.
+A test of the runtime of a corpus run compiles on a runtime compiled once for the run too, whose declarations and typing it names, so
+that its compile makes its own module alone, and is byte for byte the test compiled alone. `CompileStart` makes such a compile, of a
+runtime whose key serves it (`SharedRuntime.serves`) or of nothing, with the runtime in the test's own compile, as `--no-shared-library` has it.
+
+- **For its native run** that is the run's own runtime, which every program links: it keeps its typing where one of the tests compiles on it
+  (`Options.keepsTyping`, `SharedBuilds.planned`), some 30 MiB, and its code, some 40 MiB more, where one
+  has `expect-ir` claims, which may be of the runtime's functions, and no program's bytes show whether it does. Such tests give no reason to
+  compile the library, and compile on it where the run has it.
+- **For the machine model** it is one that keeps the code of the runtime as well (`Options.keepsCode`), and never the library: the image, and
+  the code of each module that the model runs, are those of the test compiled alone. The run makes that runtime where at least three of
+  its tests compile on it (`imageBuildFromCases`): it costs what one of them does alone and is made before they start, so two are done
+  sooner beside each other. A run whose own runtime has the same key, as one on x64 Linux with `--debug-info` and no runtime switch has,
+  uses that.
+
+One worker process runs every case and its lanes all read the one runtime, so none compiles it while another does: a compile of it takes
+some 200 MiB for as long as it runs. A runtime for the machine model takes some 110 MiB, and 23 model jobs on 4 processors peak at some
+300 MiB on it and at some 950 MiB each alone.
 
 `--compare-alone`, a flag of `spec-test` and `corpus` for the development of the compiler, holds this over the programs of a run:
 each that a shared build serves (`SharedRuntime.buildFor` in `maxon-bin/driver/compile.maxon`) is compiled on it and alone, and
 one whose executables or sidecars differ fails as `the shared build differs from the build alone: <what>` (`OtherBuild` in
-`maxon-bin/driver/test.maxon`, which `--compare-debug-info` compares with too). A test of the runtime is compared as the machine model
-runs it, by the digests of its linked bytes and of its modules' code (`ModelDigests`), before its run there. A run that compares makes a shared build where one
+`maxon-bin/driver/test.maxon`, which `--compare-debug-info` compares with too). The build of a test of the runtime for the
+machine model is compared by the digests of its linked bytes and of its modules' code (`ModelDigests`), before its run there. A run that compares makes a shared build where one
 of its programs compiles on it (`SharedBuilds.planned`), where another run makes one for many only. A program that no build serves
 is compiled alone and compared with nothing, and the run's last lines say how many builds it compared and how many programs it
 compiled alone only, so a run that compared none says so. The command that a failure names keeps the flag.
@@ -4420,8 +4428,7 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   nothing of it reaches the code, the data or the headers, so no pass makes a block, a register or a slot, or decides
   anything, by what the debug list holds. `corpus --compare-debug-info` holds that over the corpus: it compiles the standard
   library once with debug info and once without, builds each program against both and compares the two executables byte for
-  byte, all but the tests of the runtime and of the library and the programs with `expect-ir` claims, which do not compile on
-  a shared library. A `--no-debug-info` build keeps no position anywhere: the columns
+  byte, all but the tests of the runtime and of the library and the programs with `expect-ir` claims, which it does not compare. A `--no-debug-info` build keeps no position anywhere: the columns
   below stay empty, a pass that makes or lays out instructions tests a flag of the function that is always false, and a
   cold build of `maxon-bin` takes about 4.2 s, against about 4.9 s and a sidecar of 31 MB where the sidecar is written (best of nine in three interleaved rounds). A build that writes it uses the build cache, whose units then carry their rows, frames, locals and types ("Build cache"), under keys of its own: a warm build of `maxon-bin` takes about 1.1 s, against about 0.75 s with `--no-debug-info`, and its sidecar is the cold build's byte for byte.
 - **The build ID, in every native build.** The link hashes the code and writes the ID into the program (`g.traceFacts`,
@@ -8590,7 +8597,7 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   omits the argument (`E2015`), or renames the function that relay calls (`E2073`), or makes the constant that relay reads a `String` (`E2004`), or has a private function of a side return a value of another type
   (`E3005`) while the function that another of its private functions calls comes back, after which a function of relay, which ends
   in that call, returns nothing (`E3013`). The warm
-  build of it and one by a process that has compiled the runtime itself (`SharedRuntime.prepare` with `keepsTyping`), as a build that takes nothing from the cache has, must be
+  build of it and one by a process that has compiled the runtime itself (`SharedRuntime.prepare` with `Options.keepsTyping`), as a build that takes nothing from the cache has, must be
   refused alike, for those errors alone.
 
   Under `--keep=DIR` a failed seed is kept as the directory `seed<N>/` (`main.maxon`, `left/left.maxon`, ...), which `maxon build` compiles
@@ -11432,8 +11439,8 @@ The table's generator refuses a row of the two kinds that names an unknown entry
 row of an entry, a row that says nothing, and a `wipes` entry that is not missing on every system `StackWipe` is missing on.
 `wasm32-wasi` defines no `rt.stackWipe`, and no entry that wipes is there.
 
-A test of the runtime is compiled with the runtime, whose unit may come from the build cache, and gets one verdict with the
-cache and without. The runtime's own code is held to the table where a compile makes it; only a compile that passed keeps its
+A test of the runtime is compiled with the runtime, whose unit may come from the build cache or be the one that a run of the corpus made
+for its tests, and gets one verdict each way. The runtime's own code is held to the table where a compile makes it; only a compile that passed keeps its
 unit. The entry of the cache that holds the unit holds also which of the runtime's functions reach, through the runtime's
 calls, those instructions or that text, and by what way (`RuntimeFacts`, `maxon-bin/driver/runtimefacts.maxon`), and a test's
 functions are judged by these facts, which a compile that makes the runtime's code makes from it.

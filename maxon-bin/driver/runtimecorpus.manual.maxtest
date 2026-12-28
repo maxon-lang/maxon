@@ -1,0 +1,34 @@
+// The comparisons of runtimecorpus.maxtest on the runtime and the library of the checkout, whose compiles take seconds.
+
+test 'a program is the same on the runtime of the checkout whether that keeps its typing or not, and on a library compiled on each'
+	var made = TestDirectory.make("corpus-runtime", of: "checkout-typed")
+	var corpus = CorpusOptions.new(made.process.options(project.findHome(), cache: TestCache.cold))
+	corpus.base.debugInfo = true
+	for sharesLibrary in [false, true] 'libraries'
+		var build = plainRuntimeOptions(corpus)
+		build.sharesLibrary = sharesLibrary
+		requireTypingUnseen(made, build: build)
+	end 'libraries'
+	made.ended()
+end 'a program is the same on the runtime of the checkout whether that keeps its typing or not, and on a library compiled on each'
+
+test 'a test of the runtime that reaches the library is the one compiled alone on a runtime with a shared library and on one without'
+	var made = TestDirectory.make("corpus-runtime", of: "checkout-library")
+	var corpus = CorpusOptions.new(made.process.options(project.findHome(), cache: TestCache.cold))
+	corpus.base.debugInfo = true
+	corpus.comparesAlone = true
+	let file = runtimeTestFile(libraryCallingTest)
+	var errs = diag.ErrorList.create(0)
+	let expect = readExpectation(file, errs: errs)
+	let job = CorpusJob.make(file.clone(), name: file, expect: expect.clone(), leftOut: false, byHand: false, copying: Copies.single(0))
+	for sharesLibrary in [false, true] 'libraries'
+		var build = plainRuntimeOptions(corpus)
+		build.keepsTyping = true
+		build.sharesLibrary = sharesLibrary
+		let shared = SharedRuntime.prepare(build, staging: ast.StringList.create(0), errs: errs)
+		requireClean(errs, what: "the runtime")
+		if sharesLibrary and not shared.buildFor(runtimeTestOptions(shared.blankOptions(), expect: expect, corpus: corpus)).isSome() then panic("runtimecorpus: a test of the runtime compiles on no shared library")
+		requireComparedRuntimeTest(made, shared: shared, job: job, corpus: corpus)
+	end 'libraries'
+	made.ended()
+end 'a test of the runtime that reaches the library is the one compiled alone on a runtime with a shared library and on one without'

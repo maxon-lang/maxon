@@ -326,6 +326,27 @@ test 'a run makes a runtime for its images where enough link one on it, and one 
 	process.ended()
 end 'a run makes a runtime for its images where enough link one on it, and one that differs in a key field links on none'
 
+test 'a run keeps the typing of its runtime where one of its tests of the runtime compiles on it, and makes no library for them'
+	var process = TestProcess.start()
+	let corpus = CorpusOptions.new(process.options(project.findHome(), cache: TestCache.cold))
+	let build = switchedRuntimeOptions(corpus, cacheDir: "", tier: diag.CodeTier.build, traces: false, sanitizes: false)
+	let tested = runtimeTestOptions(build, expect: Expectation.new(), corpus: corpus)
+	let typed = SharedBuilds.planned(build, cases: [tested.clone()]).options.clone()
+	if not typed.keepsTyping or typed.keepsCode then panic("a run with a test of the runtime prepares a runtime with typing {typed.keepsTyping} and code {typed.keepsCode}")
+	if SharedBuilds.planned(build, cases: casesOf(tested, count: sharedBuildFromCases)).options.sharesLibrary then panic("tests of the runtime alone have the run compile the library")
+	if SharedKey.of(build).serves(tested) then panic("a test of the runtime compiles on a runtime that kept no typing")
+	var claims = Expectation.new()
+	claims.runtimeTier = true
+	claims.irClaims.push("main has no call")
+	let claiming = runtimeTestOptions(build, expect: claims, corpus: corpus)
+	if not claiming.keepsIrText or not SharedBuilds.planned(build, cases: [claiming.clone()]).options.keepsCode then panic("a run with a test of the runtime that claims its IR keeps no code of its runtime")
+	if SharedBuilds.planned(build, cases: casesOf(build, count: sharedBuildFromCases)).options.keepsTyping then panic("a run with no test of the runtime keeps its typing")
+	for field in KeyField.allCases 'fields'
+		if SharedKey.of(typed).serves(differingIn(field, base: tested)) or SharedBuilds.planned(build, cases: [differingIn(field, base: tested)]).options.keepsTyping then panic("a test of the runtime that differs in {field.name} compiles on the run's runtime")
+	end 'fields'
+	process.ended()
+end 'a run keeps the typing of its runtime where one of its tests of the runtime compiles on it, and makes no library for them'
+
 test 'a module with as many staged cases as its build takes gets it while the plain library, below its own count, gets none'
 	var sharing = SharingTest.make("staged-threshold")
 	var build = sharing.options.clone()
