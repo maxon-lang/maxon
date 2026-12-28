@@ -1,0 +1,86 @@
+// A send of a message whose parameter, reply or error names no type has no type of its own, and is still the call that its
+// function makes: the range refusal below builds its fix from every call of the module and what each fails with.
+typealias Count = int(0 to 100)
+
+typealias Small = int(0 to 10)
+
+service Parker has stopPolicy Drain
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function later() returns Missing throws ReplyStopped
+		panic("later")
+	end 'later'
+
+	export function silent() returns Missing
+		panic("silent")
+	end 'silent'
+
+	export function taken(n Missing)
+		print("{n}\n")
+	end 'taken'
+
+	export function thrown() returns Count throws Missing
+		return 1
+	end 'thrown'
+
+	export function asked()
+		self.handle.later()
+	end 'asked'
+end 'Parker'
+
+service Box uses T has stopPolicy Drain
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function held(n Count) returns Missing
+		panic("held")
+	end 'held'
+end 'Box'
+
+typealias CountBox = Box with Count
+
+function replied()
+	let parker = spawn Parker.create()
+	let reply = try parker.later() otherwise panic("replied")
+end 'replied'
+
+function dropped()
+	let parker = spawn Parker.create()
+	_ = parker.silent()
+end 'dropped'
+
+function given()
+	let parker = spawn Parker.create()
+	try parker.taken(1) otherwise ignore
+end 'given'
+
+function failed()
+	let parker = spawn Parker.create()
+	let handle = parker.handle
+	print("{try handle.thrown() otherwise panic("failed")}\n")
+end 'failed'
+
+function boxed()
+	let box = spawn CountBox.create()
+	box.held(1)
+end 'boxed'
+
+function narrowed(n Count) returns Small
+	return n
+end 'narrowed'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// expect-error: E3011 at 12:34 containing Missing
+// expect-error: E3011 at 16:35 containing Missing
+// expect-error: E3011 at 20:26 containing Missing
+// expect-error: E3113 at 24:18
+// expect-error: E3011 at 38:40 containing Missing
+// expect-error: E3057 at 72:9
+
+// unsupported-targets: wasm32-wasi

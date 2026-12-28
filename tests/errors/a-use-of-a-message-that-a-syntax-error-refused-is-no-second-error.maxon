@@ -1,0 +1,109 @@
+// A method that a syntax error refused is kept by its name alone, so its parameters are not known: the message and request
+// unions of its service have no case for it, and every use of one is a consequence of the error, as is a name of the error of
+// its send or of its await. A name that the service never had is still refused.
+typealias Count = int(0 to 100)
+
+service Depot has stopPolicy Guard
+	var kept as Count
+
+	static function create() returns Self
+		return Self{kept: 0}
+	end 'create'
+
+	export function stored(mutates self, n Count) )
+		self.kept = n
+	end 'stored'
+
+	export function other()
+		print("other\n")
+	end 'other'
+end 'Depot'
+
+service Box uses T has stopPolicy Drain
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function held(n T) )
+		print("held\n")
+	end 'held'
+end 'Box'
+
+typealias CountBox = Box with Count
+
+type Guard implements StopPolicy with Depot.Message
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	function atStop(mutates self, message Depot.Message) returns StopDecision
+		match message 'kind'
+			stored(n) then print("{n}\n")
+			other then print("other\n")
+		end 'kind'
+
+		return StopDecision.run
+	end 'atStop'
+end 'Guard'
+
+function made()
+	let order = Depot.Message.stored(1)
+	print("{order.name}\n")
+end 'made'
+
+function requested()
+	let order = Depot.request.stored(1)
+	print("{order.name}\n")
+end 'requested'
+
+function seen(message Depot.request) returns Count
+	return match message 'kind'
+		stored(n) gives n
+		other gives 0
+	end 'kind'
+end 'seen'
+
+function posted()
+	let depot = spawn Depot.create()
+	let handle = depot.post(Depot.Message.stored(1))
+	print("{handle}\n")
+	depot.stop()
+end 'posted'
+
+function companions()
+	print("{Depot.Message.unionCases.stored.name}{Depot.request.unionCases.stored.name}\n")
+end 'companions'
+
+function sendFailed(e Depot.stored.sendError)
+	print("{e}\n")
+end 'sendFailed'
+
+function awaitFailed() throws Depot.stored.awaitError
+	print("awaited\n")
+end 'awaitFailed'
+
+function named()
+	let e = Depot.stored.sendError.serviceStopped
+	print("{e.name}\n")
+end 'named'
+
+function boxed()
+	let order = CountBox.Message.held(1)
+	let again = CountBox.request.held(1)
+	print("{order.name}{again.name}\n")
+end 'boxed'
+
+function never()
+	let order = Depot.Message.absent(1)
+	print("{order.name}\n")
+end 'never'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// expect-error: E2010 at 13:48
+// expect-error: E2010 at 27:28
+// expect-error: E3004 at 97:28 containing Depot.Message.absent
+
+// unsupported-targets: wasm32-wasi

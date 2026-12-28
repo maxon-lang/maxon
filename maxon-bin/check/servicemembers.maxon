@@ -102,7 +102,13 @@ function refusesServiceOwner(c Checker, p ast.Project, ms ast.ModuleState, owner
 	end 'member'
 	if not refused then return false
 	let why = "'{ownerName}' is neither a service nor an interface, so no send reaches a '{site.message}' of it" if site.member.ofMessage() else "'{ownerName}' is no service, so nothing spawns it"
-	checkFail(c.modID, off: site.off, code: diag.errUnknownType, msg: "Unknown type '{site.written}': {why}", errs: errs)
+	let msg = "Unknown type '{site.written}': {why}"
+	// A declaration that stands by its name alone may have declared a service.
+	if ast.treeOf(p, ms: ms, module: site.owner.module).isAbandoned(ast.declNodeID(p, ref: site.owner)) 'byName'
+		diag.pushConsequence(errs, code: diag.errUnknownType, message: msg, module: c.modID, offset: site.off)
+		return true
+	end 'byName'
+	checkFail(c.modID, off: site.off, code: diag.errUnknownType, msg: msg, errs: errs)
 	return true
 end 'refusesServiceOwner'
 
@@ -274,7 +280,7 @@ function refuseMemberName(mutates c Checker, p ast.Project, mutates ms ast.Modul
 		owner or
 		request gives panic("check: '{member.word()}' named after a message")
 		sendError gives unknownSendError(c, p: p, ms: ms, nt: name.nt, message: name.site.message)
-		awaitError gives unknownAwaitError(p, ms: ms, nt: name.nt, message: name.site.message)
+		awaitError gives unknownAwaitError(c, p: p, ms: ms, nt: name.nt, message: name.site.message)
 	end 'member'
 	let head = "Unknown type '{name.site.written}':"
 	match consumes refusal 'refusal'
@@ -306,22 +312,35 @@ end 'sendErrorFix'
 
 // messageRefusal says why the service nt has no message called so to name a member of: it declares none, its declaration was
 // refused, whose signature the member would be made of, or what it declares of that name is no message.
-function messageRefusal(p ast.Project, ms ast.ModuleState, nt ast.TypeID, message String) returns Option with String
+function messageRefusal(c Checker, p ast.Project, ms ast.ModuleState, nt ast.TypeID, message String) returns Option with NameRefusal
 	let owner = nameOfType(p, ms: ms, t: nt)
 	let fid = methodNamed(p, ms: ms, t: nt, name: message)
-	if fid == ast.noFunc then return Option.some("'{owner}' declares no message '{message}'")
-	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).refused then return Option.some("the declaration of '{owner}.{message}' was refused where it is declared")
-	if not isMessage(p, ms: ms, method: fid) then return Option.some("'{owner}.{message}' is no message, which is an 'export' instance function of a service")
+	if fid == ast.noFunc then return Option.some(lackedName(c, p: p, ms: ms, nt: nt, message: message, why: "'{owner}' declares no message '{message}'"))
+	let f = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid)
+	if f.refused 'refused'
+		let why = "the declaration of '{owner}.{message}' was refused where it is declared"
+		// Nothing of a method that stands by its name alone was read, so there is no more to say of it than its own error did.
+		if ast.treeOf(p, ms: ms, module: f.module).isAbandoned(f.declNode()) then return Option.some(NameRefusal.unsettled(why))
+		return Option.some(NameRefusal.unanswered(why))
+	end 'refused'
+	if not isMessage(p, ms: ms, method: fid) then return Option.some(NameRefusal.unanswered("'{owner}.{message}' is no message, which is an 'export' instance function of a service"))
 	return Option.none
 end 'messageRefusal'
+
+// lackedName is the refusal of a name that nt, a service or an interface, has no message or requirement for: unsettled where
+// an error refused what may have given it one.
+function lackedName(c Checker, p ast.Project, ms ast.ModuleState, nt ast.TypeID, message String, consumes why String) returns NameRefusal
+	if refusalMayGive(c, p: p, ms: ms, t: nt, wanted: ast.Wanted.member(message.clone())) then return NameRefusal.unsettled(why)
+	return NameRefusal.unanswered(why)
+end 'lackedName'
 
 // unknownSendError says why the kind of the service or interface nt named so has no error of its send to name: there is no
 // such message or requirement, or unmadeSendError's reason.
 function unknownSendError(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, nt ast.TypeID, message String) returns NameRefusal
 	let owner = nameOfType(p, ms: ms, t: nt)
 	if ast.typeEntry(ms.types, reads: p.types, t: nt).isService 'service'
-		return match consumes messageRefusal(p, ms: ms, nt: nt, message: message) 'message'
-			some(why) gives NameRefusal.unanswered(why)
+		return match consumes messageRefusal(c, p: p, ms: ms, nt: nt, message: message) 'message'
+			some(refusal) gives refusal
 			none gives noErrorOfItsOwn(p, ms: ms, search: c.caps, kind: methodNamed(p, ms: ms, t: nt, name: message), subject: "the kind '{owner}.{message}'")
 		end 'message'
 	end 'service'
@@ -331,7 +350,7 @@ function unknownSendError(mutates c Checker, p ast.Project, mutates ms ast.Modul
 		twice(first, second) then return NameRefusal.unanswered(requiredTwice(message, first: first, second: second, through: "it names the error of a send of"))
 		absent then break
 	end 'kind'
-	return NameRefusal.unanswered("'{owner}' requires no '{message}'")
+	return lackedName(c, p: p, ms: ms, nt: nt, message: message, why: "'{owner}' requires no '{message}'")
 end 'unknownSendError'
 
 // unmadeSendError says why kind, the requirement of the interface nt that the refused name names, made no error of its send:
@@ -369,11 +388,11 @@ end 'noErrorOfItsOwn'
 // unknownAwaitError says why the message of the service or interface nt named so has no error of its await to name: an await
 // through an interface's handle fails with what its requirement throws, the service has no such message, the message has no
 // reply, its await fails with what its handler throws alone, or its error was refused where it is declared.
-function unknownAwaitError(p ast.Project, ms ast.ModuleState, nt ast.TypeID, message String) returns NameRefusal
+function unknownAwaitError(c Checker, p ast.Project, ms ast.ModuleState, nt ast.TypeID, message String) returns NameRefusal
 	let owner = nameOfType(p, ms: ms, t: nt)
 	if not ast.typeEntry(ms.types, reads: p.types, t: nt).isService then return NameRefusal.unanswered("an await through '{owner}.{ast.serviceHandleMember}' fails with what the requirement '{owner}.{message}' throws, and the compiler makes no error of its own for it: name what the requirement throws")
-	match consumes messageRefusal(p, ms: ms, nt: nt, message: message) 'message'
-		some(why) then return NameRefusal.unanswered(why)
+	match consumes messageRefusal(c, p: p, ms: ms, nt: nt, message: message) 'message'
+		some(refusal) then return refusal
 		none then break
 	end 'message'
 	let f = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: methodNamed(p, ms: ms, t: nt, name: message))

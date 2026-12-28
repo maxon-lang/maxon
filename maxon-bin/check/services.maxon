@@ -108,9 +108,8 @@ function callSend(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 	if not methodOf(c, p: p, ms: ms, t: state, name: name, node: call, method: method, errs: errs) then return ast.noType
 	if not isMessage(p, ms: ms, method: method) 'notMessage'
 		let refusal = "'{name}' is not a message of '{nameOfType(p, ms: ms, t: handle)}': a handle reaches the export and public instance methods of '{nameOfType(p, ms: ms, t: state)}' that declare no type parameters of their own, each a message; export it, or call it inside a message"
-		// A name the type lacks may be one that a syntax error took from it.
 		if method == ast.noFunc 'lacked'
-			failAtUnlessRefused(c, p: p, ms: ms, t: state, wanted: ast.Wanted.member(name.clone()), node: call, code: diag.errNotAMessage, msg: refusal, errs: errs)
+			refuseLackedMessage(c, p: p, ms: ms, t: state, name: name, call: call, msg: refusal, errs: errs)
 			return ast.noType
 		end 'lacked'
 		failAt(c, p: p, ms: ms, node: call, code: diag.errNotAMessage, msg: refusal, errs: errs)
@@ -120,12 +119,13 @@ function callSend(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 	// A message of a generic service runs at the instance the handle is of.
 	let given = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: state).typeArgs)
 	let result = callFunction(c, p: p, ms: ms, call: call, kind: ast.CallKind.callSend, target: method, hasGiven: given.count() > 0, given: given, errs: errs)
-	if result == ast.noType then return ast.noType
+	// A send that has no type keeps the record made of it, which the passes over its body read as any send's: it is completed
+	// all the same.
+	if not c.typing.calls.has(call as Count) then return ast.noType
 	var info = c.typing.thawedCall(call)
-	let crosses = requireNoFrozenContents(c, p: p, ms: ms, call: call, info: info, errs: errs)
+	let crosses = result != ast.noType and requireNoFrozenContents(c, p: p, ms: ms, call: call, info: info, errs: errs)
 	crossToService(info)
 	info.receiverTy = handle
-	info.failure = ast.sendErrorOf(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, handler: method, args: info.typeArgs)
 	info.body = serviceBody(c, p: p, ms: ms, node: call)
 	// A message that defers its reply answers what its header declares through its Reply.
 	var reply = result
@@ -152,6 +152,12 @@ function callSend(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 	if not replies then return p.builtins.voidTy
 	return replyGiven(c, p: p, ms: ms, call: call, reply: reply, thrown: awaited, kept: kept, errs: errs)
 end 'callSend'
+
+// refuseLackedMessage refuses the send at call of name, which t, a service's state type or a handle's interface, lacks: a name
+// that a syntax error may have taken from t is a consequence of that error.
+function refuseLackedMessage(c Checker, p ast.Project, ms ast.ModuleState, t ast.TypeID, name String, call ast.NodeID, consumes msg String, mutates errs diag.ErrorList)
+	failAtUnlessRefused(c, p: p, ms: ms, t: t, wanted: ast.Wanted.member(name.clone()), node: call, code: diag.errNotAMessage, msg: msg, errs: errs)
+end 'refuseLackedMessage'
 
 // callOwner types a call through the owner of a service: `stop`, its end, which consumes it, or else a call through it as
 // through a handle, a message or a handle's own call (a service may not declare a method named `stop`, E3973). `stop` waits
