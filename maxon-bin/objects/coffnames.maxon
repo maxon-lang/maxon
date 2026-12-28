@@ -33,6 +33,8 @@ let importTypeMask = 3 as Count
 
 let importCode = 0 as Count
 
+let importData = 1 as Count
+
 let importNameTypeShift = 2 as Count
 
 let importNameTypeMask = 7 as Count
@@ -130,19 +132,42 @@ function coffObject(file ByteArray, image target.FileSpan, header CoffHeader, mu
 	return MemberRead.read
 end 'coffObject'
 
+function executesAt(sections CoffSections, number Count) returns bool
+	let at = try number - 1 otherwise return false
+	let section = try sections.get(at) otherwise return false
+	return section.executes()
+end 'executesAt'
+
 // isCoffFunction is whether the object defines the symbol in code: one in no section, a common one or an absolute one, and one
 // in a section of data are variables.
 function isCoffFunction(sections CoffSections, symbol CoffSymbol) returns bool
-	let at = try symbol.section - 1 otherwise return false
-	let section = try sections.get(at) otherwise return false
-	return section.executes()
+	match symbol.home 'home'
+		section(number) then return executesAt(sections, number: number)
+		undefined or
+		absolute or
+		debug then return false
+	end 'home'
 end 'isCoffFunction'
 
 function coffSectionBytes(file ByteArray, image target.FileSpan, section CoffSection) returns target.FileSpan throws target.FieldError
 	return try target.spanWithin(image, at: section.rawAt, length: section.rawBytes, what: "a section's bytes")
 end 'coffSectionBytes'
 
-function shortImportMember(file ByteArray, image target.FileSpan, mutates budget NameBudget, mutates set ImageSet) returns MemberRead throws target.FieldError
+// ShortImport is a member of an import library in the short form: the machine, what it imports and by what name, the bytes
+// its names are in, the symbol and the DLL.
+type ShortImport
+	var machine as Count
+	var kinds as Count
+	var data as target.FileSpan
+	var symbol as String
+	var dll as String
+
+	static function make(machine Count, kinds Count, consumes data target.FileSpan, consumes symbol String, consumes dll String) returns ShortImport
+		return ShortImport{machine: machine, kinds: kinds, data: data, symbol: symbol, dll: dll}
+	end 'make'
+end 'ShortImport'
+
+function shortImportOf(file ByteArray, image target.FileSpan, mutates budget NameBudget) returns ShortImport throws target.FieldError
 	let what = "a member of an import library"
 	let header = try target.spanWithin(image, at: 0, length: importHeaderBytes, what: what)
 	let machine = try littleWithin(file, span: header, at: importMachineAt, width: target.u16FieldBytes, what: what)
@@ -152,9 +177,15 @@ function shortImportMember(file ByteArray, image target.FileSpan, mutates budget
 	let symbol = try stringTableName(file, strings: data, at: 0, budget: budget)
 	let dllAt = symbol.byteLength() + 1
 	let dll = try stringTableName(file, strings: data, at: dllAt, budget: budget)
-	let at = set.draftAt(coffProcessorOf(machine), system: LibrarySystem.targeted(ast.TargetSystem.windows), ownName: Option.some(dll.clone()))
-	if (kinds and importTypeMask) != importCode then return MemberRead.read
-	let nameType = (kinds shr importNameTypeShift) and importNameTypeMask
+	return ShortImport.make(machine, kinds: kinds, data: data, symbol: symbol, dll: dll)
+end 'shortImportOf'
+
+function shortImportMember(file ByteArray, image target.FileSpan, mutates budget NameBudget, mutates set ImageSet) returns MemberRead throws target.FieldError
+	let import = try shortImportOf(file, image: image, budget: budget)
+	let at = set.draftAt(coffProcessorOf(import.machine), system: LibrarySystem.targeted(ast.TargetSystem.windows), ownName: Option.some(import.dll.clone()))
+	if (import.kinds and importTypeMask) != importCode then return MemberRead.read
+	let symbol = import.symbol.clone()
+	let nameType = (import.kinds shr importNameTypeShift) and importNameTypeMask
 	if nameType == importByName 'name'
 		set.addName(at, name: symbol)
 	end 'name' else if nameType == importWithoutPrefix 'prefix'
@@ -163,10 +194,10 @@ function shortImportMember(file ByteArray, image target.FileSpan, mutates budget
 		let name = withoutImportPrefix(symbol)
 		set.addName(at, name: try name.split("@").get(0) otherwise panic("objects: a split with no part"))
 	end 'undecorated' else if nameType == importExportAs 'exportAs'
-		let exportedAt = dllAt + dll.byteLength() + 1
-		set.addName(at, name: try stringTableName(file, strings: data, at: exportedAt, budget: budget))
+		let exportedAt = symbol.byteLength() + 1 + import.dll.byteLength() + 1
+		set.addName(at, name: try stringTableName(file, strings: import.data, at: exportedAt, budget: budget))
 	end 'exportAs' else if nameType != importByOrdinal 'unknown'
-		throw target.FieldError.impossible("how the member names its import", at: header.start)
+		throw target.FieldError.impossible("how the member names its import", at: image.start)
 	end 'unknown'
 	return MemberRead.read
 end 'shortImportMember'

@@ -24,6 +24,8 @@ let memberEndMark = 0x0A60 as Count
 // further maps.
 let longNamesMember = "//"
 
+let symbolMapMember = "/"
+
 let symbolMap64Member = "/SYM64/"
 
 let specialMemberPrefix = "/<"
@@ -34,13 +36,14 @@ let bsdLongNamePrefix = "#1/"
 // The names of BSD's symbol maps.
 let bsdSymbolMapPrefix = "__.SYMDEF"
 
-// ArchiveMember is a member of an archive: its name and the bytes that are its file.
+// ArchiveMember is a member of an archive: its name, its header and the bytes that are its file.
 type ArchiveMember
 	var name as String
+	var header as target.FileSpan
 	var span as target.FileSpan
 
-	static function make(consumes name String, consumes span target.FileSpan) returns ArchiveMember
-		return ArchiveMember{name: name, span: span}
+	static function make(consumes name String, consumes header target.FileSpan, consumes span target.FileSpan) returns ArchiveMember
+		return ArchiveMember{name: name, header: header, span: span}
 	end 'make'
 end 'ArchiveMember'
 
@@ -63,18 +66,13 @@ function archiveMembersOf(file ByteArray, image target.FileSpan, mutates budget 
 	var longNames = Option.none as Option with target.FileSpan
 	var at = archiveMagicBytes
 	while at < image.length 'members'
-		let header = try target.spanWithin(image, at: at, length: memberHeaderBytes, what: "a member's header")
-		if (try littleWithin(file, span: header, at: memberEndAt, width: target.u16FieldBytes, what: "the end of a member's header")) != memberEndMark then throw target.FieldError.impossible("the end of a member's header", at: header.start)
-		let size = try memberNumber(file, header: header, at: memberSizeAt, length: memberSizeBytes, what: "a member's size that is no number")
-		let data = try target.spanWithin(image, at: try target.pastOffset(at, bytes: memberHeaderBytes, what: "a member"), length: size, what: "a member")
-		let field = try fixedText(file, field: try target.spanWithin(header, at: 0, length: memberNameBytes, what: "a member's name"))
-		let written = field.trimEnd().clone()
-		at = try at + memberHeaderBytes + size + size mod 2 otherwise panic("objects: an archive past the range of a count")
-		if written == longNamesMember 'table'
-			longNames = Option.some(data.clone())
+		let entry = try archiveEntryAt(file, image: image, at: at)
+		at = entry.next
+		if entry.written == longNamesMember 'table'
+			longNames = Option.some(entry.data.clone())
 			continue 'members'
 		end 'table'
-		match consumes try archiveMemberOf(file, written: written, header: header, data: data, longNames: longNames, budget: budget) 'member'
+		match consumes try archiveMemberOf(file, entry: entry, longNames: longNames, budget: budget) 'member'
 			some(member) then members.push(member)
 			none then continue 'members'
 		end 'member'
@@ -82,12 +80,38 @@ function archiveMembersOf(file ByteArray, image target.FileSpan, mutates budget 
 	return members
 end 'archiveMembersOf'
 
-// archiveMemberOf is the member that a header names, none for a symbol map.
-function archiveMemberOf(file ByteArray, written String, header target.FileSpan, data target.FileSpan, longNames Option with target.FileSpan, mutates budget NameBudget) returns Option with ArchiveMember throws target.FieldError
+// ArchiveEntry is a header of an archive and the bytes after it: the name as the header writes it, and where the next
+// header stands.
+type ArchiveEntry
+	var written as String
+	var header as target.FileSpan
+	var data as target.FileSpan
+	var next as Count
+
+	static function make(consumes written String, consumes header target.FileSpan, consumes data target.FileSpan, next Count) returns ArchiveEntry
+		return ArchiveEntry{written: written, header: header, data: data, next: next}
+	end 'make'
+end 'ArchiveEntry'
+
+function archiveEntryAt(file ByteArray, image target.FileSpan, at Count) returns ArchiveEntry throws target.FieldError
+	let header = try target.spanWithin(image, at: at, length: memberHeaderBytes, what: "a member's header")
+	if (try littleWithin(file, span: header, at: memberEndAt, width: target.u16FieldBytes, what: "the end of a member's header")) != memberEndMark then throw target.FieldError.impossible("the end of a member's header", at: header.start)
+	let size = try memberNumber(file, header: header, at: memberSizeAt, length: memberSizeBytes, what: "a member's size that is no number")
+	let data = try target.spanWithin(image, at: try target.pastOffset(at, bytes: memberHeaderBytes, what: "a member"), length: size, what: "a member")
+	let field = try fixedText(file, field: try target.spanWithin(header, at: 0, length: memberNameBytes, what: "a member's name"))
+	let next = try at + memberHeaderBytes + size + size mod 2 otherwise panic("objects: an archive past the range of a count")
+	return ArchiveEntry.make(field.trimEnd().clone(), header: header, data: data, next: next)
+end 'archiveEntryAt'
+
+// archiveMemberOf is the member that an entry names, none for a symbol map.
+function archiveMemberOf(file ByteArray, entry ArchiveEntry, longNames Option with target.FileSpan, mutates budget NameBudget) returns Option with ArchiveMember throws target.FieldError
+	let written = entry.written.clone()
+	let header = entry.header.clone()
+	let data = entry.data.clone()
 	var name = written.clone()
 	var bytes = data.clone()
 	if written.startsWith("/") 'slashed'
-		if written.byteLength() == 1 or written == symbolMap64Member or written.startsWith(specialMemberPrefix) then return Option.none
+		if written == symbolMapMember or written == symbolMap64Member or written.startsWith(specialMemberPrefix) then return Option.none
 		let offset = try decimalNumber(withoutFirstByte(written), what: "the offset of a long name", at: header.start)
 		name = try longName(file, longNames: longNames, offset: offset, header: header)
 	end 'slashed' else if written.startsWith(bsdLongNamePrefix) 'bsd'
@@ -100,7 +124,7 @@ function archiveMemberOf(file ByteArray, written String, header target.FileSpan,
 	// A symbol map's name is charged too: a long one of the table may be named by every member.
 	try budget.charge(name, at: header.start)
 	if name.startsWith(bsdSymbolMapPrefix) then return Option.none
-	return Option.some(ArchiveMember.make(name, span: bytes))
+	return Option.some(ArchiveMember.make(name, header: header, span: bytes))
 end 'archiveMemberOf'
 
 // longName is the name at an offset into the table of long names, which GNU's form ends with a slash and a line feed and
@@ -123,3 +147,106 @@ function longName(file ByteArray, longNames Option with target.FileSpan, offset 
 	end 'bytes'
 	throw target.FieldError.unended("a long name", at: rest.start)
 end 'longName'
+
+// ArchiveSymbol is a name of a symbol map and the offset of the header of the member that it names.
+type ArchiveSymbol
+	var name as String
+	var memberAt as Count
+
+	static function make(consumes name String, memberAt Count) returns ArchiveSymbol
+		return ArchiveSymbol{name: name, memberAt: memberAt}
+	end 'make'
+end 'ArchiveSymbol'
+
+typealias ArchiveSymbols = Array with ArchiveSymbol
+
+// archiveSymbolMapOf is the symbol map of the archive at a span, none where it has none. The maps stand before every member:
+// COFF's second is taken where there is one, else GNU's in 64 bits, else the first, which both write.
+function archiveSymbolMapOf(file ByteArray, image target.FileSpan, mutates budget NameBudget) returns Option with ArchiveSymbols throws target.FieldError
+	var first = Option.none as Option with target.FileSpan
+	var second = Option.none as Option with target.FileSpan
+	var wide = Option.none as Option with target.FileSpan
+	var at = archiveMagicBytes
+	while at < image.length 'maps'
+		let entry = try archiveEntryAt(file, image: image, at: at)
+		at = entry.next
+		if entry.written == symbolMap64Member 'wide'
+			wide = Option.some(entry.data.clone())
+		end 'wide' else if entry.written != symbolMapMember 'member'
+			break 'maps'
+		end 'member' else if first.isSome() 'second'
+			second = Option.some(entry.data.clone())
+		end 'second' else 'first'
+			first = Option.some(entry.data.clone())
+		end 'first'
+	end 'maps'
+	match second 'coff'
+		some(data) then return Option.some(try coffSymbolMap(file, data: data, budget: budget))
+		none then break
+	end 'coff'
+	match wide 'wide'
+		some(data) then return Option.some(try gnuSymbolMap(file, data: data, width: target.u64FieldBytes, budget: budget))
+		none then break
+	end 'wide'
+	match first 'gnu'
+		some(data) then return Option.some(try gnuSymbolMap(file, data: data, width: target.u32FieldBytes, budget: budget))
+		none then return Option.none
+	end 'gnu'
+end 'archiveSymbolMapOf'
+
+// What an error of a symbol map says it was reading.
+let symbolMapWhat = "a symbol map"
+
+typealias MemberOffsets = Array with Count
+
+// tableNumber is the number that is the entry at a place of a map's table.
+function tableNumber(file ByteArray, entries target.FileSpan, index Count, width target.FieldBytes, order target.ByteOrder) returns Count throws target.FieldError
+	let entry = try target.entryWithin(entries, index: index, entryBytes: width as Count, what: symbolMapWhat)
+	return try target.readWithin(file, span: entry, at: 0, width: width, order: order, what: symbolMapWhat)
+end 'tableNumber'
+
+// namedSymbols pairs each member of a map with the name that stands in its turn from a place on.
+function namedSymbols(file ByteArray, data target.FileSpan, namesAt Count, members MemberOffsets, mutates budget NameBudget) returns ArchiveSymbols throws target.FieldError
+	var at = namesAt
+	var symbols = ArchiveSymbols.create(0)
+	for memberAt in members 'symbols'
+		let name = try stringTableName(file, strings: data, at: at, budget: budget)
+		at = try at + name.byteLength() + 1 otherwise panic("objects: a symbol map past the range of a count")
+		symbols.push(ArchiveSymbol.make(name, memberAt: memberAt))
+	end 'symbols'
+	return symbols
+end 'namedSymbols'
+
+// gnuSymbolMap is GNU's map, and COFF's first: a count, that many offsets of members, then as many names, in numbers of a
+// width, most significant first.
+function gnuSymbolMap(file ByteArray, data target.FileSpan, width target.FieldBytes, mutates budget NameBudget) returns ArchiveSymbols throws target.FieldError
+	let count = try target.readWithin(file, span: data, at: 0, width: width, order: target.ByteOrder.big, what: symbolMapWhat)
+	let offsets = try target.tableWithin(data, at: width as Count, count: count, entryBytes: width as Count, what: symbolMapWhat)
+	var members = MemberOffsets.create(0)
+	for i in 0 upto count 'offsets'
+		members.push(try tableNumber(file, entries: offsets, index: i, width: width, order: target.ByteOrder.big))
+	end 'offsets'
+	let namesAt = try target.pastOffset(width as Count, bytes: offsets.length, what: symbolMapWhat)
+	return try namedSymbols(file, data: data, namesAt: namesAt, members: members, budget: budget)
+end 'gnuSymbolMap'
+
+// coffSymbolMap is COFF's second map: the offsets of the members, then each name's member by its number from 1, then the
+// names, in little-endian numbers.
+function coffSymbolMap(file ByteArray, data target.FileSpan, mutates budget NameBudget) returns ArchiveSymbols throws target.FieldError
+	let wordBytes = target.u32FieldBytes as Count
+	let indexBytes = target.u16FieldBytes as Count
+	let memberCount = try littleWithin(file, span: data, at: 0, width: target.u32FieldBytes, what: symbolMapWhat)
+	let offsets = try target.tableWithin(data, at: wordBytes, count: memberCount, entryBytes: wordBytes, what: symbolMapWhat)
+	let countAt = try target.pastOffset(wordBytes, bytes: offsets.length, what: symbolMapWhat)
+	let count = try littleWithin(file, span: data, at: countAt, width: target.u32FieldBytes, what: symbolMapWhat)
+	let indicesAt = try target.pastOffset(countAt, bytes: wordBytes, what: symbolMapWhat)
+	let indices = try target.tableWithin(data, at: indicesAt, count: count, entryBytes: indexBytes, what: symbolMapWhat)
+	var members = MemberOffsets.create(0)
+	for i in 0 upto count 'indices'
+		let number = try tableNumber(file, entries: indices, index: i, width: target.u16FieldBytes, order: target.ByteOrder.little)
+		let index = try number - 1 otherwise throw target.FieldError.impossible("the number of a member in a symbol map", at: data.start)
+		members.push(try tableNumber(file, entries: offsets, index: index, width: target.u32FieldBytes, order: target.ByteOrder.little))
+	end 'indices'
+	let namesAt = try target.pastOffset(indicesAt, bytes: indices.length, what: symbolMapWhat)
+	return try namedSymbols(file, data: data, namesAt: namesAt, members: members, budget: budget)
+end 'coffSymbolMap'

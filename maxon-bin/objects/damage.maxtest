@@ -67,18 +67,7 @@ test 'every damaged copy of a library answers or is refused, with names no longe
 	var refused = 0 as Count
 	var outgrown = 0 as Count
 	for i in 0 upto damagedCopies 'copies'
-		let turn = try i mod libraries.count() otherwise panic("damage test: no library to damage")
-		let library = try libraries.get(turn) otherwise panic("damage test: no such library")
-		var copy = ByteArray.create(0)
-		// Each library in turn takes each kind of damage.
-		let kind = (i / libraries.count()) mod 3
-		if kind == 0 'cut'
-			copy = table.cutShort(library, random: random)
-		end 'cut' else if kind == 1 'bytes'
-			copy = table.bytesChanged(library, random: random)
-		end 'bytes' else 'extreme'
-			copy = extremeSet(library, random: random)
-		end 'extreme'
+		var copy = damagedCopy(libraries, turn: i, random: random)
 		var read = try readLibrary(copy) otherwise 'refusal'
 			refused = target.sum(refused, b: 1)
 			continue 'copies'
@@ -93,3 +82,73 @@ test 'every damaged copy of a library answers or is refused, with names no longe
 end 'every damaged copy of a library answers or is refused, with names no longer than its file allows'
 
 typealias DamagedFiles = Array with ByteArray
+
+// damagedCopy is one of a run of copies: each file in turn takes each kind of damage.
+function damagedCopy(files DamagedFiles, turn Count, mutates random table.DamageRandom) returns ByteArray
+	let which = try turn mod files.count() otherwise panic("damage test: nothing to damage")
+	let whole = try files.get(which) otherwise panic("damage test: no such file")
+	let rounds = try turn / files.count() otherwise panic("damage test: nothing to damage")
+	let kind = rounds mod 3
+	if kind == 0 then return table.cutShort(whole, random: random)
+	if kind == 1 then return table.bytesChanged(whole, random: random)
+	return extremeSet(whole, random: random)
+end 'damagedCopy'
+
+// Damaged copies of the archives of objects: reading each member ends in a model or a refusal, and a model holds no more
+// than the bytes of its file allow.
+
+// Every archive of objects that is damaged. The copies are spread evenly over this list.
+let damagedObjectArchives = ["abscode.lib", "addr32.lib", "badreloc.lib", "bigobj.lib", "bitcode.lib", "clr.lib", "dataimport.lib", "directive.lib", "gl.lib", "glue_clang.lib", "glue_md.lib", "glue_mt.lib", "hand_rel.lib", "hand_rel35.lib", "hand_sel.lib", "legacy_prices.lib", "missing.lib", "nomap.lib", "prices_all.lib", "thin.a", "tls.lib", "twice.lib", "x86.lib"]
+
+let damagedObjectCopies = 2000 as Count
+
+let objectDamageSeed = 1013 as Count
+
+// outgrows is whether a model holds more than the bytes of the file it was read from allow.
+function outgrows(model ObjectFile, fileBytes Count) returns bool
+	var contents = 0 as Count
+	var relocations = 0 as Count
+	var names = 0 as Count
+	for section in model.sections 'sections'
+		match section.contents 'contents'
+			some(span) then contents = target.sum(contents, b: span.length)
+			none then break
+		end 'contents'
+		relocations = target.sum(relocations, b: section.relocations.count())
+		names = target.sum(names, b: section.name.byteLength())
+	end 'sections'
+	for symbol in model.symbols 'symbols'
+		names = target.sum(names, b: symbol.name.byteLength())
+	end 'symbols'
+	return contents > target.product(fileBytes, b: 2) or relocations > fileBytes or model.symbols.count() > fileBytes or names > target.product(fileBytes, b: nameBytesPerFileByte)
+end 'outgrows'
+
+test 'every damaged copy of an archive of objects reads into models or is refused, within what its bytes allow'
+	var archives = DamagedFiles.create(0)
+	for name in damagedObjectArchives 'archives'
+		archives.push(staticFixture(name))
+	end 'archives'
+	var random = table.DamageRandom.seeded(objectDamageSeed)
+	var modelled = 0 as Count
+	var refused = 0 as Count
+	var outgrown = 0 as Count
+	for i in 0 upto damagedObjectCopies 'copies'
+		var copy = damagedCopy(archives, turn: i, random: random)
+		let bytes = copy.count()
+		var archive = try readObjectArchive(copy) otherwise 'refusal'
+			refused = target.sum(refused, b: 1)
+			continue 'copies'
+		end 'refusal'
+		for at in 0 upto archive.memberCount() 'members'
+			var model = try archive.object(at) otherwise 'unread'
+				refused = target.sum(refused, b: 1)
+				continue 'copies'
+			end 'unread'
+			if outgrows(model, fileBytes: bytes) then outgrown = target.sum(outgrown, b: 1)
+		end 'members'
+		modelled = target.sum(modelled, b: 1)
+	end 'copies'
+	Expect.equal(outgrown, expected: 0)
+	Expect.equal(target.sum(modelled, b: refused), expected: damagedObjectCopies)
+	Expect.equal(modelled > 0 and refused > 0, expected: true)
+end 'every damaged copy of an archive of objects reads into models or is refused, within what its bytes allow'

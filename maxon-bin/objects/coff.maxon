@@ -74,12 +74,27 @@ let bigObjectSymbolClassAt = 18 as Count
 
 let coffSectionUndefined = 0 as Count
 
-// IMAGE_SYM_DEBUG, -2, in each width.
+// IMAGE_SYM_ABSOLUTE and IMAGE_SYM_DEBUG, -1 and -2, in each width.
+let coffSectionAbsolute = 0xFFFF as Count
+
+let bigObjectSectionAbsolute = 0xFFFFFFFF as Count
+
 let coffSectionDebug = 0xFFFE as Count
 
 let bigObjectSectionDebug = 0xFFFFFFFE as Count
 
 let coffClassExternal = 2 as Count
+
+// The base-64 digits of a long section name: the upper case letters from 0, then these.
+let base64Lower = 26 as Count
+
+let base64Digits = 52 as Count
+
+let base64Plus = 62 as Count
+
+let base64Slash = 63 as Count
+
+let base64Radix = 64 as Count
 
 let coffMachineX86 = 0x14C as Count
 
@@ -236,29 +251,133 @@ function coffStringsOf(file ByteArray, image target.FileSpan, header CoffHeader)
 	return try target.spanWithin(image, at: after, length: size, what: what)
 end 'coffStringsOf'
 
-// coffSectionNameStartsWith is whether a section's name starts with a text. A name longer than its field is in the string
-// table, and the field holds a slash and the decimal offset of it.
+// coffLongNameAt is where in the string table the name of a section stands whose field says so, none for a name that the
+// field holds: a slash and the offset in decimal, or two slashes and the offset in base 64 for one of more digits.
+function coffLongNameAt(field String, at Count) returns Option with Count throws target.FieldError
+	if not field.startsWith("/") then return Option.none
+	let what = "a long section name"
+	let digits = withoutFirstByte(field)
+	if not digits.startsWith("/") then return Option.some(try decimalNumber(digits, what: what, at: at))
+	let encoded = withoutFirstByte(digits).toByteArray()
+	if encoded.isEmpty() then throw target.FieldError.impossible(what, at: at)
+	var offset = 0 as Count
+	for digit in encoded 'digits'
+		var value as Count
+		if digit >= 'A' and digit <= 'Z' 'upper'
+			value = (digit - 'A') as Count
+		end 'upper' else if digit >= 'a' and digit <= 'z' 'lower'
+			value = (digit - 'a') as Count + base64Lower
+		end 'lower' else if digit >= '0' and digit <= '9' 'number'
+			value = (digit - '0') as Count + base64Digits
+		end 'number' else if digit == '+' 'plus'
+			value = base64Plus
+		end 'plus' else if digit == '/' 'slash'
+			value = base64Slash
+		end 'slash' else 'other'
+			throw target.FieldError.impossible(what, at: at)
+		end 'other'
+		offset = try offset * base64Radix + value otherwise throw target.FieldError.impossible(what, at: at)
+	end 'digits'
+	return Option.some(offset)
+end 'coffLongNameAt'
+
+function coffSectionNameField(file ByteArray, section CoffSection) returns String throws target.FieldError
+	return try fixedText(file, field: try target.spanWithin(section.header, at: 0, length: coffSectionNameBytes, what: "a section's name"))
+end 'coffSectionNameField'
+
+// coffSectionNameStartsWith is whether a section's name starts with a text, without taking a long name whole.
 function coffSectionNameStartsWith(file ByteArray, image target.FileSpan, header CoffHeader, section CoffSection, prefix String) returns bool throws target.FieldError
-	let field = try target.spanWithin(section.header, at: 0, length: coffSectionNameBytes, what: "a section's name")
-	let name = try fixedText(file, field: field)
-	if not name.startsWith("/") then return name.startsWith(prefix)
-	// Past ten million bytes of the table the offset is written in base 64 after two slashes. No name looked for here comes so
-	// late in an object.
-	if name.startsWith("//") then return false
-	let strings = try coffStringsOf(file, image: image, header: header)
-	let offset = try decimalNumber(withoutFirstByte(name), what: "a long section name", at: field.start)
-	return startsAt(file, span: strings, at: offset, prefix: prefix)
+	let field = try coffSectionNameField(file, section: section)
+	match try coffLongNameAt(field, at: section.header.start) 'long'
+		some(offset) then return startsAt(file, span: try coffStringsOf(file, image: image, header: header), at: offset, prefix: prefix)
+		none then return field.startsWith(prefix)
+	end 'long'
 end 'coffSectionNameStartsWith'
 
-// CoffSymbol is an external symbol of an object: its name, the number of the section it is in, and whether the object defines
-// it, as a symbol in no section with a value, a common one, does too.
+// coffSectionName is a section's name, taken from the budget.
+function coffSectionName(file ByteArray, image target.FileSpan, header CoffHeader, section CoffSection, mutates budget NameBudget) returns String throws target.FieldError
+	let field = try coffSectionNameField(file, section: section)
+	match try coffLongNameAt(field, at: section.header.start) 'long'
+		some(offset) then return try stringTableName(file, strings: try coffStringsOf(file, image: image, header: header), at: offset, budget: budget)
+		none then try budget.charge(field, at: section.header.start)
+	end 'long'
+	return field
+end 'coffSectionName'
+
+// CoffSymbolHome is what the section field of a symbol says.
+union CoffSymbolHome
+	undefined
+	absolute
+	debug
+	section(number Count)
+end 'CoffSymbolHome'
+
+// CoffSymbolRecord is an entry of the symbol table that is a symbol, by its place in the table, with the count of the entries
+// after it that are its own.
+type CoffSymbolRecord
+	var index as Count
+	var entry as target.FileSpan
+	var value as Count
+	var home as CoffSymbolHome
+	var class as Count
+	var own as Count
+
+	static function make(index Count, consumes entry target.FileSpan, value Count, consumes home CoffSymbolHome, class Count, own Count) returns CoffSymbolRecord
+		return CoffSymbolRecord{index: index, entry: entry, value: value, home: home, class: class, own: own}
+	end 'make'
+end 'CoffSymbolRecord'
+
+typealias CoffSymbolRecords = Array with CoffSymbolRecord
+
+// coffSymbolRecordsOf are the symbols of an object, in the order of their table.
+function coffSymbolRecordsOf(file ByteArray, image target.FileSpan, header CoffHeader) returns CoffSymbolRecords throws target.FieldError
+	var records = CoffSymbolRecords.create(0)
+	if header.symbolCount == 0 then return records
+	let table = try target.tableWithin(image, at: header.symbolsAt, count: header.symbolCount, entryBytes: header.symbolBytes, what: "the symbol table")
+	let big = header.symbolBytes == bigObjectSymbolBytes
+	let sectionWidth = target.u32FieldBytes if big else target.u16FieldBytes
+	let absoluteSection = bigObjectSectionAbsolute if big else coffSectionAbsolute
+	let debugSection = bigObjectSectionDebug if big else coffSectionDebug
+	let classAt = bigObjectSymbolClassAt if big else coffSymbolClassAt
+	var i = 0 as Count
+	while i < header.symbolCount 'symbols'
+		let entry = try target.entryWithin(table, index: i, entryBytes: header.symbolBytes, what: "a symbol")
+		let class = try littleWithin(file, span: entry, at: classAt, width: target.u8FieldBytes, what: "a symbol's class")
+		let own = try littleWithin(file, span: entry, at: try target.pastOffset(classAt, bytes: 1, what: "a symbol"), width: target.u8FieldBytes, what: "the count of a symbol's own entries")
+		let value = try littleWithin(file, span: entry, at: coffSymbolValueAt, width: target.u32FieldBytes, what: "a symbol's value")
+		let number = try littleWithin(file, span: entry, at: coffSymbolSectionAt, width: sectionWidth, what: "a symbol's section")
+		var home = CoffSymbolHome.section(number)
+		if number == coffSectionUndefined 'none'
+			home = CoffSymbolHome.undefined
+		end 'none' else if number == absoluteSection 'absolute'
+			home = CoffSymbolHome.absolute
+		end 'absolute' else if number == debugSection 'debug'
+			home = CoffSymbolHome.debug
+		end 'debug'
+		records.push(CoffSymbolRecord.make(i, entry: entry, value: value, home: home, class: class, own: own))
+		i = try i + own + 1 otherwise panic("objects: symbols past the range of a count")
+	end 'symbols'
+	return records
+end 'coffSymbolRecordsOf'
+
+// coffDefines is whether a symbol in this home with this value is defined: one in no section with a value is a common one.
+function coffDefines(home CoffSymbolHome, value Count) returns bool
+	return match home 'home'
+		undefined gives value != 0
+		absolute or
+		section gives true
+		debug gives false
+	end 'home'
+end 'coffDefines'
+
+// CoffSymbol is an external symbol of an object: its name, its home and whether the object defines it.
 type CoffSymbol
 	var name as String
-	var section as Count
+	var home as CoffSymbolHome
 	var defined as bool
 
-	static function make(consumes name String, section Count, defined bool) returns CoffSymbol
-		return CoffSymbol{name: name, section: section, defined: defined}
+	static function make(consumes name String, consumes home CoffSymbolHome, defined bool) returns CoffSymbol
+		return CoffSymbol{name: name, home: home, defined: defined}
 	end 'make'
 end 'CoffSymbol'
 
@@ -267,26 +386,20 @@ typealias CoffSymbols = Array with CoffSymbol
 // coffExternalsOf are the external symbols of an object, whose names are taken from the budget.
 function coffExternalsOf(file ByteArray, image target.FileSpan, header CoffHeader, mutates budget NameBudget) returns CoffSymbols throws target.FieldError
 	var externals = CoffSymbols.create(0)
-	if header.symbolCount == 0 then return externals
+	let records = try coffSymbolRecordsOf(file, image: image, header: header)
+	if records.isEmpty() then return externals
 	let strings = try coffStringsOf(file, image: image, header: header)
-	let table = try target.tableWithin(image, at: header.symbolsAt, count: header.symbolCount, entryBytes: header.symbolBytes, what: "the symbol table")
-	let big = header.symbolBytes == bigObjectSymbolBytes
-	let sectionWidth = target.u32FieldBytes if big else target.u16FieldBytes
-	let debugSection = bigObjectSectionDebug if big else coffSectionDebug
-	let classAt = bigObjectSymbolClassAt if big else coffSymbolClassAt
-	var i = 0 as Count
-	while i < header.symbolCount 'symbols'
-		let symbol = try target.entryWithin(table, index: i, entryBytes: header.symbolBytes, what: "a symbol")
-		let class = try littleWithin(file, span: symbol, at: classAt, width: target.u8FieldBytes, what: "a symbol's class")
-		let others = try littleWithin(file, span: symbol, at: try target.pastOffset(classAt, bytes: 1, what: "a symbol"), width: target.u8FieldBytes, what: "the count of a symbol's own entries")
-		i = try i + others + 1 otherwise panic("objects: symbols past the range of a count")
-		if class != coffClassExternal then continue 'symbols'
-		let section = try littleWithin(file, span: symbol, at: coffSymbolSectionAt, width: sectionWidth, what: "a symbol's section")
-		if section == debugSection then continue 'symbols'
-		let value = try littleWithin(file, span: symbol, at: coffSymbolValueAt, width: target.u32FieldBytes, what: "a symbol's value")
-		let name = try coffSymbolName(file, symbol: symbol, strings: strings, budget: budget)
-		externals.push(CoffSymbol.make(name, section: section, defined: section != coffSectionUndefined or value != 0))
-	end 'symbols'
+	for record in records 'records'
+		if record.class != coffClassExternal then continue 'records'
+		match record.home 'home'
+			debug then continue 'records'
+			undefined or
+			absolute or
+			section then break
+		end 'home'
+		let name = try coffSymbolName(file, symbol: record.entry, strings: strings, budget: budget)
+		externals.push(CoffSymbol.make(name, home: record.home.clone(), defined: coffDefines(record.home, value: record.value)))
+	end 'records'
 	return externals
 end 'coffExternalsOf'
 

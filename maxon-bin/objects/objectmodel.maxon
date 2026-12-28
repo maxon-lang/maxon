@@ -1,0 +1,204 @@
+// The model of a relocatable object file, which every format is read into: what a section is for, what a symbol binds, what a
+// relocation computes and how groups are chosen, never the numbers by which a format writes them.
+
+typealias SectionIndex = int(0 to u64.max)
+
+typealias SectionIndices = Array with SectionIndex
+
+typealias SymbolIndex = int(0 to u64.max)
+
+typealias SectionOffset = int(0 to u64.max)
+
+// PcBias is how many bytes past a 32-bit field the processor counts from, beyond the field's own.
+typealias PcBias = int(0 to 5)
+
+// SectionKind is what a section's bytes are for, which decides where a layout puts them.
+enum SectionKind
+	code
+	constants
+	data
+	zero
+	unwindRows
+	unwindData
+	// statusInitializers return a status that stops the start where it is not zero; initializers return nothing.
+	statusInitializers
+	initializers
+	threadLocal
+	// discarded sections are no part of an image: debug information and notes to the linker.
+	discarded
+	directives
+end 'SectionKind'
+
+// RelocationKind is what is written at a relocation, from the symbol's address S, the addend A and the field's address P.
+union RelocationKind
+	// S + A
+	absolute64
+	// S + A - the image's base
+	imageRelative32
+	// S + A - (P + 4 + bias)
+	pcRelative32(bias PcBias)
+	// S + A - the start of S's section
+	sectionRelative32
+	// the number of S's section, plus A
+	sectionIndex16
+
+	function width() returns target.FieldBytes
+		return match self 'kind'
+			absolute64 gives target.u64FieldBytes
+			imageRelative32 or
+			pcRelative32 or
+			sectionRelative32 gives target.u32FieldBytes
+			sectionIndex16 gives target.u16FieldBytes
+		end 'kind'
+	end 'width'
+end 'RelocationKind'
+
+type Relocation
+	var at as SectionOffset
+	var symbol as SymbolIndex
+	var kind as RelocationKind
+	var addend as FullRangeInt
+
+	static function make(at SectionOffset, symbol SymbolIndex, consumes kind RelocationKind, addend FullRangeInt) returns Relocation
+		return Relocation{at: at, symbol: symbol, kind: kind, addend: addend}
+	end 'make'
+end 'Relocation'
+
+typealias Relocations = Array with Relocation
+
+// ObjectSection is a section: the key that orders it among those of its kind, its alignment, its size when loaded and the
+// bytes of the file that hold it, which a section of zeros has none of. A discarded section's relocations are not read.
+type ObjectSection
+	var name as String
+	var orderKey as String
+	var kind as SectionKind
+	var alignment as Count
+	var size as Count
+	var contents as Option with target.FileSpan
+	var relocations as Relocations
+
+	static function make(consumes name String, consumes orderKey String, kind SectionKind, alignment Count, size Count, consumes contents Option with target.FileSpan) returns ObjectSection
+		return ObjectSection{name: name, orderKey: orderKey, kind: kind, alignment: alignment, size: size, contents: contents, relocations: Relocations.create(0)}
+	end 'make'
+end 'ObjectSection'
+
+typealias ObjectSections = Array with ObjectSection
+
+union SymbolPlace
+	inSection(section SectionIndex, at SectionOffset)
+	absolute(value Count)
+end 'SymbolPlace'
+
+// WeakSearch is whether a weak external's name is looked for in the libraries before its fallback is taken, and whether it
+// is a name of the fallback itself.
+enum WeakSearch
+	noLibrary
+	library
+	alias
+end 'WeakSearch'
+
+union SymbolBinding
+	strong(place SymbolPlace)
+	weak(place SymbolPlace)
+	local(place SymbolPlace)
+	// A name that takes its fallback where nothing else defines it, and address zero where it has none.
+	weakExternal(fallback Option with SymbolIndex, search WeakSearch)
+	common(size Count, alignment Count)
+	undefined
+end 'SymbolBinding'
+
+type ObjectSymbol
+	var name as String
+	var binding as SymbolBinding
+
+	static function make(consumes name String, consumes binding SymbolBinding) returns ObjectSymbol
+		return ObjectSymbol{name: name, binding: binding}
+	end 'make'
+end 'ObjectSymbol'
+
+typealias ObjectSymbols = Array with ObjectSymbol
+
+// Selection is which of the groups of one leader's name is kept. An associative group goes where its parent section goes.
+union Selection
+	noDuplicates
+	any
+	sameSize
+	exactMatch
+	largest
+	associative(parent SectionIndex)
+end 'Selection'
+
+// ObjectGroup is sections that are kept or discarded together, and the symbol by whose name they are chosen, which an
+// associative group has none of.
+type ObjectGroup
+	var selection as Selection
+	var leader as Option with SymbolIndex
+	var sections as SectionIndices
+
+	static function make(consumes selection Selection, consumes leader Option with SymbolIndex, consumes sections SectionIndices) returns ObjectGroup
+		return ObjectGroup{selection: selection, leader: leader, sections: sections}
+	end 'make'
+end 'ObjectGroup'
+
+typealias ObjectGroups = Array with ObjectGroup
+
+// Directive is what an object asks of the link.
+union Directive
+	// A name that the link must define, as if an object referred to it.
+	include(name String)
+	// A name that stands for another where nothing defines it.
+	alternateName(name String, fallback String)
+	// A library that the object's compiler would have the linker search or not.
+	libraryWish(text String)
+end 'Directive'
+
+typealias Directives = Array with Directive
+
+type ObjectFile
+	var arch as ast.TargetArch
+	var sections as ObjectSections
+	var symbols as ObjectSymbols
+	var groups as ObjectGroups
+	var directives as Directives
+
+	static function make(arch ast.TargetArch, consumes sections ObjectSections, consumes symbols ObjectSymbols, consumes groups ObjectGroups, consumes directives Directives) returns ObjectFile
+		return ObjectFile{arch: arch, sections: sections, symbols: symbols, groups: groups, directives: directives}
+	end 'make'
+end 'ObjectFile'
+
+enum LinkTimeCompiler
+	msvc
+	llvm
+	gcc
+end 'LinkTimeCompiler'
+
+// MemberRefusal is why a member of an archive is not taken into a link.
+union MemberRefusal
+	damaged(fault target.FieldError)
+	otherProcessor(processor String)
+	// A file of no form that is read, said as what it is.
+	otherFormat(what String)
+	linkTimeCode(compiler LinkTimeCompiler)
+	dotNet
+	importMember(dll String)
+	// An object of an import library's tables.
+	importTable
+	threadLocal(what String)
+	absolute32(section String, symbol String)
+	absoluteInCode(section String, symbol String)
+	unknownRelocation(number Count, section String)
+	unknownDirective(text String)
+	unknownSelection(number Count, section String)
+	unknownWeakSearch(number Count, symbol String)
+	writableCode(section String)
+	terminators(section String)
+end 'MemberRefusal'
+
+// ObjectRefusal is why an archive, or a member of it, is not taken into a link.
+union ObjectRefusal implements Error
+	notAnArchive
+	thinArchive
+	importLibrary(dlls ast.StringList)
+	damaged(fault target.FieldError)
+	member(name String, why MemberRefusal)
+end 'ObjectRefusal'

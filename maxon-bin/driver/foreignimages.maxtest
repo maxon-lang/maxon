@@ -400,3 +400,91 @@ test 'an image for Linux tells an unwinder of the frames of the runtime and of t
 		end 'frameless'
 	end 'processors'
 end 'an image for Linux tells an unwinder of the frames of the runtime and of the program, and of none in the code that starts a worker or takes its signals'
+
+// What only an image of a program with a static library holds: the binder of its part and the part's table.
+let foreignPartMarks = [" runtime::foreignPart", "foreign part"]
+
+// The PE header's offset, in the DOS header, and the fields of the header that are read.
+let peHeaderOffsetAt = 0x3C as Count
+
+let peSectionCountAt = 2 as Count
+
+let peOptionalSizeAt = 16 as Count
+
+// The data directories of a PE32+ optional header, each an address and a size, and the one of the exception table.
+let peDirectoriesAt = 112 as Count
+
+let peDirectoryBytes = 8 as Count
+
+let peExceptionDirectory = 3 as Count
+
+let peSectionNameBytes = 8 as Count
+
+let machoImageSegments = 4 as Count
+
+// peSectionsOf are the names of a PE image's sections, and requires its exception directory to be empty.
+function peSectionsOf(bytes ByteArray, of String) returns String
+	let signature = target.readLittle(bytes, at: peHeaderOffsetAt, width: 4)
+	let coff = target.sum(signature, b: target.peSignatureSize)
+	let count = target.readLittle(bytes, at: target.sum(coff, b: peSectionCountAt), width: 2)
+	let optional = target.sum(signature, b: target.peOptionalHeaderAt)
+	let exception = target.sum(optional, b: target.sum(peDirectoriesAt, b: target.product(peExceptionDirectory, b: peDirectoryBytes)))
+	if target.readLittle(bytes, at: exception, width: 8) != 0 then panic("foreign images: {of} has an exception table")
+	let table = target.sum(optional, b: target.readLittle(bytes, at: target.sum(coff, b: peOptionalSizeAt), width: 2))
+	var names = StringArray.create(0)
+	for i in 0 upto count 'sections'
+		let header = target.sum(table, b: target.product(i, b: target.peSectionHeaderSize))
+		var name = ByteArray.create(0)
+		for at in header upto target.sum(header, b: peSectionNameBytes) 'bytes'
+			let b = try bytes.get(at) otherwise panic("foreign images: {of} ends inside its section headers")
+			if b == 0 then break 'bytes'
+			name.push(b)
+		end 'bytes'
+		names.push(String.from(name))
+	end 'sections'
+	return names.joined(separator: " ")
+end 'peSectionsOf'
+
+function requirePeSections(image LinkedImage, of String)
+	let found = peSectionsOf(image.bytes, of: of)
+	if found != ".text .rdata .data .idata .rsrc" and found != ".text .rdata .data .idata .reloc .rsrc" then panic("foreign images: {of} has the sections {found}")
+end 'requirePeSections'
+
+// requireSegments holds an ELF image to a count of program headers, and a Mach-O one to a count of segments.
+function requireSegments(image LinkedImage, system ast.TargetSystem, expected Count, of String)
+	var found = 0 as Count
+	if system == ast.TargetSystem.macos 'macho'
+		let commands = try target.machoLoadCommands(image.bytes, image: target.wholeFile(image.bytes)) otherwise panic("foreign images: the load commands of {of} run past its end")
+		for command in commands 'commands'
+			if command.kind == target.lcSegment64 then found = target.sum(found, b: 1)
+		end 'commands'
+	end 'macho' else 'elf'
+		found = (try target.elfProgramHeaders(image.bytes) otherwise panic("foreign images: the headers of {of} run past its end")).count()
+	end 'elf'
+	if found != expected then panic("foreign images: {of} has {found} segments, not {expected}")
+end 'requireSegments'
+
+// segmentsOf is how many segments the image of a program has: the plain one, the one that calls C, and the two that give C a
+// function, which a Linux image also describes the frames of.
+function segmentsOf(platform ast.Target, program Count) returns Count
+	if platform.system == ast.TargetSystem.macos then return machoImageSegments
+	if program == 0 then return staticImageHeaders
+	return target.sum(boundImageHeaders(platform.arch), b: 0 if program == 1 else 1)
+end 'segmentsOf'
+
+test 'an image of a program without a static library holds nothing of a foreign part'
+	for platform in ast.foreignTargets() 'platforms'
+		let linked = linkedImagesOf(["plain", "calling", "lending", "keeping"], sources: [plainImageSource, callingImageSource, lendingImageSource, keepingImageSource], platform: platform)
+		for (i, image) in linked.enumerated() 'images'
+			let of = "image {i} for {platform.name()}"
+			for mark in foreignPartMarks 'marks'
+				if image.map.contains(mark) then panic("foreign images: the map of {of} has{mark}")
+			end 'marks'
+			if platform.system == ast.TargetSystem.windows 'pe'
+				requirePeSections(image, of: of)
+				continue 'images'
+			end 'pe'
+			requireSegments(image, system: platform.system, expected: segmentsOf(platform, program: i as Count), of: of)
+		end 'images'
+	end 'platforms'
+end 'an image of a program without a static library holds nothing of a foreign part'

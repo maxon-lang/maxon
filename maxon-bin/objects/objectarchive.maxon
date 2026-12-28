@@ -1,0 +1,175 @@
+// An archive of objects as a link takes it: its members, the member that defines each name by the archive's symbol map, or
+// by the members' own symbols where it has no map, and each member's model when it is asked for.
+
+type ObjectArchive
+	var file as ByteArray
+	var members as ArchiveMembers
+	var definers as table.StringMap with Count
+
+	static function make(consumes file ByteArray, consumes members ArchiveMembers, consumes definers table.StringMap with Count) returns ObjectArchive
+		return ObjectArchive{file: file, members: members, definers: definers}
+	end 'make'
+
+	function memberCount() returns Count
+		return members.count()
+	end 'memberCount'
+
+	function memberName(at Count) returns String
+		let member = try members.get(at) otherwise panic("objects: a member past the archive's last")
+		return member.name.clone()
+	end 'memberName'
+
+	// definerOf is the first member that defines a name, as the map or the members say. A member's own symbols are what
+	// defines a name: a link holds a member that it takes to them.
+	function definerOf(name String) returns Option with Count
+		return definers.copied(name)
+	end 'definerOf'
+
+	function object(at Count) returns ObjectFile throws ObjectRefusal
+		let member = try members.get(at) otherwise panic("objects: a member past the archive's last")
+		var read = try readObjectMember(file, image: member.span) otherwise (fault) 'damaged'
+			throw ObjectRefusal.member(member.name.clone(), why: MemberRefusal.damaged(fault))
+		end 'damaged'
+		match consumes read 'read'
+			read(model) then return model
+			refused(why) then throw ObjectRefusal.member(member.name.clone(), why: why)
+		end 'read'
+	end 'object'
+end 'ObjectArchive'
+
+function readObjectArchive(consumes file ByteArray) returns ObjectArchive throws ObjectRefusal
+	let whole = target.wholeFile(file)
+	if startsAt(file, span: whole, at: 0, prefix: thinArchiveMagic) then throw ObjectRefusal.thinArchive
+	if not isArchive(file, image: whole) then throw ObjectRefusal.notAnArchive
+	var budget = NameBudget.forFile(file.count())
+	let members = try archiveMembersOf(file, image: whole, budget: budget) otherwise (fault) 'damaged'
+		throw ObjectRefusal.damaged(fault)
+	end 'damaged'
+	if isImportLibrary(file, members: members) then throw ObjectRefusal.importLibrary(try dllsOf(file))
+	var definers = table.StringMap.new() as table.StringMap with Count
+	var mapped = try archiveSymbolMapOf(file, image: whole, budget: budget) otherwise (fault) 'unmapped'
+		throw ObjectRefusal.damaged(fault)
+	end 'unmapped'
+	match consumes mapped 'map'
+		some(symbols) then try defineFromMap(symbols, members: members, definers: definers)
+		none then defineFromMembers(file, members: members, budget: budget, definers: definers)
+	end 'map'
+	return ObjectArchive.make(file, members: members, definers: definers)
+end 'readObjectArchive'
+
+// isImportLibrary is whether every member is of an import library's machinery, a member that is not read being none.
+function isImportLibrary(file ByteArray, members ArchiveMembers) returns bool
+	for member in members 'members'
+		let machinery = try isImportMachinery(file, image: member.span) otherwise false
+		if not machinery then return false
+	end 'members'
+	return not members.isEmpty()
+end 'isImportLibrary'
+
+function isImportMachinery(file ByteArray, image target.FileSpan) returns bool throws target.FieldError
+	match try coffHeaderOfMember(file, image: image) 'member'
+		imported then return true
+		object(header) then return try holdsImportSections(file, image: image, header: header)
+		neither then return false
+	end 'member'
+end 'isImportMachinery'
+
+function holdsImportSections(file ByteArray, image target.FileSpan, header CoffHeader) returns bool throws target.FieldError
+	for section in try coffSectionsOf(file, image: image, header: header) 'sections'
+		let imports = try coffSectionNameStartsWith(file, image: image, header: header, section: section, prefix: importSectionPrefix)
+		if imports then return true
+	end 'sections'
+	return false
+end 'holdsImportSections'
+
+// MemberHeader is a member as its first bytes show it: a short import, an object with its header, or neither.
+union MemberHeader
+	imported
+	object(header CoffHeader)
+	neither
+end 'MemberHeader'
+
+function coffHeaderOfMember(file ByteArray, image target.FileSpan) returns MemberHeader throws target.FieldError
+	if not isCoffObject(file, image: image) then return MemberHeader.neither
+	if not isAnonymous(file, image: image) then return MemberHeader.object(try coffHeaderOf(file, at: image))
+	return match try anonymousKindOf(file, image: image) 'kind'
+		importMember gives MemberHeader.imported
+		bigObject gives MemberHeader.object(try bigObjectHeaderOf(file, image: image))
+		linkTimeObject or
+		unknown gives MemberHeader.neither
+	end 'kind'
+end 'coffHeaderOfMember'
+
+// dllsOf are the names of the DLLs that an import library names.
+function dllsOf(file ByteArray) returns ast.StringList throws ObjectRefusal
+	let library = try readLibrary(file) otherwise 'unread'
+		throw ObjectRefusal.damaged(target.FieldError.impossible("an import library whose names are not read", at: 0))
+	end 'unread'
+	var dlls = NameList.new()
+	for image in library.images 'images'
+		match image.ownName 'own'
+			some(name) then dlls.add(name)
+			none then continue 'images'
+		end 'own'
+	end 'images'
+	return dlls.sorted()
+end 'dllsOf'
+
+function defineFromMap(symbols ArchiveSymbols, members ArchiveMembers, mutates definers table.StringMap with Count) throws ObjectRefusal
+	var places = table.IntMap.new() as table.IntMap with Count
+	for i in 0 upto members.count() 'members'
+		let member = members.get(i)
+		places.insert(member.header.start, value: i)
+	end 'members'
+	for symbol in symbols 'symbols'
+		let at = try places.get(symbol.memberAt) otherwise throw ObjectRefusal.damaged(target.FieldError.impossible("a symbol map that names no member", at: symbol.memberAt))
+		if not definers.has(symbol.name) then definers.insert(symbol.name.clone(), value: at)
+	end 'symbols'
+end 'defineFromMap'
+
+// defineFromMembers gathers the names that each member defines. A member that is not read gives none, and is refused when
+// it is asked for.
+function defineFromMembers(file ByteArray, members ArchiveMembers, mutates budget NameBudget, mutates definers table.StringMap with Count)
+	for i in 0 upto members.count() 'members'
+		let member = members.get(i)
+		let names = try definedNamesOf(file, image: member.span, budget: budget) otherwise continue 'members'
+		for name in names 'names'
+			if not definers.has(name) then definers.insert(name.clone(), value: i)
+		end 'names'
+	end 'members'
+end 'defineFromMembers'
+
+// definedNamesOf are the names that a member defines, as a librarian would write them in a map: an import's, an object's
+// external symbols that are defined or common, and its weak externals that are names of their fallbacks.
+function definedNamesOf(file ByteArray, image target.FileSpan, mutates budget NameBudget) returns ast.StringList throws target.FieldError
+	var names = ast.StringList.create(0)
+	match try coffHeaderOfMember(file, image: image) 'member'
+		imported then pushImportNames(try shortImportOf(file, image: image, budget: budget), names: names)
+		object(header) then try pushDefinedSymbols(file, image: image, header: header, budget: budget, names: names)
+		neither then break
+	end 'member'
+	return names
+end 'definedNamesOf'
+
+// pushImportNames adds what an import defines: data is reached by the pointer alone, code and a constant by the name too.
+function pushImportNames(import ShortImport, mutates names ast.StringList)
+	if (import.kinds and importTypeMask) != importData then names.push(import.symbol.clone())
+	names.push("__imp_{import.symbol}")
+end 'pushImportNames'
+
+function pushDefinedSymbols(file ByteArray, image target.FileSpan, header CoffHeader, mutates budget NameBudget, mutates names ast.StringList) throws target.FieldError
+	let records = try coffSymbolRecordsOf(file, image: image, header: header)
+	if records.isEmpty() then return
+	let strings = try coffStringsOf(file, image: image, header: header)
+	for record in records 'records'
+		if record.class == coffClassExternal 'external'
+			if not coffDefines(record.home, value: record.value) then continue 'records'
+		end 'external' else if record.class == coffClassWeakExternal 'weak'
+			let entry = try ownEntry(file, image: image, header: header, record: record)
+			if (try littleWithin(file, span: entry, at: weakSearchAt, width: target.u32FieldBytes, what: "a weak external")) != weakSearchAlias then continue 'records'
+		end 'weak' else 'other'
+			continue 'records'
+		end 'other'
+		names.push(try coffSymbolName(file, symbol: record.entry, strings: strings, budget: budget))
+	end 'records'
+end 'pushDefinedSymbols'

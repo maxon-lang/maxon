@@ -1,0 +1,710 @@
+// The model that the reader of COFF objects gives for each archive under tests/support/objects/static, against the facts
+// beside it, which llvm-readobj and llvm-nm say, and what it refuses of the others and of crafted objects.
+
+// Every archive that reads into models, each with its facts.
+let modelledArchives = ["glue_md", "glue_mt", "glue_clang", "prices_all", "legacy_prices", "hand_rel", "hand_rel35", "hand_sel", "bigobj", "nomap", "missing", "twice", "dataimport"]
+
+function staticFixture(name String) returns ByteArray
+	return fixture("static/{name}")
+end 'staticFixture'
+
+function compilerText(compiler LinkTimeCompiler) returns String
+	return match compiler 'compiler'
+		msvc gives "msvc"
+		llvm gives "llvm"
+		gcc gives "gcc"
+	end 'compiler'
+end 'compilerText'
+
+function memberRefusalText(why MemberRefusal) returns String
+	return match why 'why'
+		damaged(fault) gives "damaged: {fault.describe()}"
+		otherProcessor(processor) gives "processor {processor}"
+		otherFormat(what) gives what.clone()
+		linkTimeCode(compiler) gives "link-time code of {compilerText(compiler)}"
+		dotNet gives ".NET"
+		importMember(dll) gives "import of {dll}"
+		importTable gives "import table"
+		threadLocal(what) gives "thread-local {what}"
+		absolute32(section, symbol) gives "absolute32 in {section} to {symbol}"
+		absoluteInCode(section, symbol) gives "absolute address in code {section} to {symbol}"
+		unknownRelocation(number, section) gives "relocation {number} in {section}"
+		unknownDirective(text) gives "directive {text}"
+		unknownSelection(number, section) gives "selection {number} of {section}"
+		unknownWeakSearch(number, symbol) gives "weak search {number} of {symbol}"
+		writableCode(section) gives "writable code {section}"
+		terminators(section) gives "terminators {section}"
+	end 'why'
+end 'memberRefusalText'
+
+function refusalText(refusal ObjectRefusal) returns String
+	return match refusal 'refusal'
+		notAnArchive gives "not an archive"
+		thinArchive gives "thin archive"
+		importLibrary(dlls) gives "import library of {dlls.joined(separator: " ")}"
+		damaged(fault) gives "damaged: {fault.describe()}"
+		member(name, why) gives "{name}: {memberRefusalText(why)}"
+	end 'refusal'
+end 'refusalText'
+
+// readingOf is "models" for an archive whose every member reads into a model, else its first refusal.
+function readingOf(consumes file ByteArray) returns String
+	var archive = try readObjectArchive(file) otherwise (refusal) 'refused'
+		return refusalText(refusal)
+	end 'refused'
+	for at in 0 upto archive.memberCount() 'members'
+		let model = try archive.object(at) otherwise (refusal) 'unread'
+			return refusalText(refusal)
+		end 'unread'
+		if model.arch != ast.TargetArch.x64 then return "a model of another processor"
+	end 'members'
+	return "models"
+end 'readingOf'
+
+function kindText(kind SectionKind) returns String
+	return match kind 'kind'
+		code gives "code"
+		constants gives "constants"
+		data gives "data"
+		zero gives "zero"
+		unwindRows gives "unwindRows"
+		unwindData gives "unwindData"
+		statusInitializers gives "statusInitializers"
+		initializers gives "initializers"
+		threadLocal gives "threadLocal"
+		discarded gives "discarded"
+		directives gives "directives"
+	end 'kind'
+end 'kindText'
+
+function relocationKindText(kind RelocationKind) returns String
+	return match kind 'kind'
+		absolute64 gives "absolute64"
+		imageRelative32 gives "imageRelative32"
+		pcRelative32(bias) gives "pcRelative32/{bias}"
+		sectionRelative32 gives "sectionRelative32"
+		sectionIndex16 gives "sectionIndex16"
+	end 'kind'
+end 'relocationKindText'
+
+function placeText(place SymbolPlace, gap String) returns String
+	return match place 'place'
+		inSection(section, at) gives "s{table.successor(section as Count)}+{at}"
+		absolute(value) gives "absolute{gap}{value}"
+	end 'place'
+end 'placeText'
+
+function searchText(search WeakSearch) returns String
+	return match search 'search'
+		noLibrary gives "noLibrary"
+		library gives "library"
+		alias gives "alias"
+	end 'search'
+end 'searchText'
+
+function symbolNameAt(model ObjectFile, at Count) returns String
+	let symbol = try model.symbols.get(at) otherwise panic("contents test: a relocation or a group against no symbol")
+	return symbol.name.clone()
+end 'symbolNameAt'
+
+function fallbackText(model ObjectFile, fallback Option with SymbolIndex) returns String
+	return match fallback 'fallback'
+		some(at) gives symbolNameAt(model, at: at as Count)
+		none gives "-"
+	end 'fallback'
+end 'fallbackText'
+
+function bindingText(model ObjectFile, binding SymbolBinding) returns String
+	match binding 'binding'
+		strong(place) then return "strong {placeText(place, gap: " ")}"
+		weak(place) then return "weak {placeText(place, gap: " ")}"
+		local(place) then return "local {placeText(place, gap: " ")}"
+		weakExternal(fallback, search) then return "weakExternal {searchText(search)} {fallbackText(model, fallback: fallback)}"
+		common(size, alignment) then return "common {size} align={alignment}"
+		undefined then return "undefined"
+	end 'binding'
+end 'bindingText'
+
+function targetText(model ObjectFile, at Count) returns String
+	let symbol = try model.symbols.get(at) otherwise panic("contents test: a relocation against no symbol")
+	let place = match symbol.binding 'binding'
+		strong(to) gives placeText(to, gap: "")
+		weak(to) gives placeText(to, gap: "")
+		local(to) gives placeText(to, gap: "")
+		weakExternal gives "weakExternal"
+		common gives "common"
+		undefined gives "undefined"
+	end 'binding'
+	return "{symbol.name}@{place}"
+end 'targetText'
+
+function selectionText(selection Selection) returns String
+	return match selection 'selection'
+		noDuplicates gives "noDuplicates"
+		any gives "any"
+		sameSize gives "sameSize"
+		exactMatch gives "exactMatch"
+		largest gives "largest"
+		associative(parent) gives "associative {table.successor(parent as Count)}"
+	end 'selection'
+end 'selectionText'
+
+function pushModelLines(mutates lines ast.StringList, model ObjectFile)
+	for i in 0 upto model.sections.count() 'sections'
+		let section = model.sections.get(i)
+		let contents = " contents" if section.contents.isSome() else ""
+		lines.push("section {table.successor(i)} {section.name} {kindText(section.kind)} align={section.alignment} size={section.size}{contents}")
+		for relocation in section.relocations 'relocations'
+			lines.push("reloc {relocation.at} {relocationKindText(relocation.kind)} {targetText(model, at: relocation.symbol as Count)} {relocation.addend}")
+		end 'relocations'
+	end 'sections'
+	for symbol in model.symbols 'symbols'
+		lines.push("symbol {symbol.name} {bindingText(model, binding: symbol.binding)}")
+	end 'symbols'
+	for group in model.groups 'groups'
+		let leader = match group.leader 'leader'
+			some(at) gives " {symbolNameAt(model, at: at as Count)}"
+			none gives ""
+		end 'leader'
+		for section in group.sections 'members'
+			lines.push("group {selectionText(group.selection)}{leader} section {table.successor(section as Count)}")
+		end 'members'
+	end 'groups'
+	for directive in model.directives 'directives'
+		match directive 'directive'
+			include(name) then lines.push("directive include {name}")
+			alternateName(name, fallback) then lines.push("directive alternateName {name} {fallback}")
+			libraryWish(text) then lines.push("directive libraryWish {text}")
+		end 'directive'
+	end 'directives'
+end 'pushModelLines'
+
+function factLines(name String) returns ast.StringList
+	var lines = ast.StringList.create(0)
+	for line in String.from(staticFixture("{name}.facts")).split("\n") 'lines'
+		if line.byteLength() > 0 and not line.startsWith("#") then lines.push(line.clone())
+	end 'lines'
+	return lines
+end 'factLines'
+
+function memberNamed(archive ObjectArchive, name String) returns Count
+	for at in 0 upto archive.memberCount() 'members'
+		if archive.memberName(at) == name then return at
+	end 'members'
+	panic("contents test: no member {name}")
+end 'memberNamed'
+
+// answeredLines are what the archive says where the facts have a line: a name of the map, or a member's model.
+function answeredLines(mutates archive ObjectArchive, facts ast.StringList) returns ast.StringList
+	var lines = ast.StringList.create(0)
+	for fact in facts 'facts'
+		let words = fact.split(" ")
+		let first = try words.get(0) otherwise panic("contents test: an empty fact")
+		if first == "map" 'map'
+			let name = try words.get(1) otherwise panic("contents test: a map line without a name")
+			match archive.definerOf(name) 'definer'
+				some(at) then lines.push("map {name} {archive.memberName(at)}")
+				none then lines.push("map {name} -")
+			end 'definer'
+		end 'map' else if first == "member" 'member'
+			let name = try words.get(1) otherwise panic("contents test: a member line without a name")
+			let model = try archive.object(memberNamed(archive, name: name)) otherwise (refusal) 'refused'
+				lines.push(refusalText(refusal))
+				continue 'facts'
+			end 'refused'
+			lines.push("member {name}")
+			pushModelLines(lines, model: model)
+		end 'member'
+	end 'facts'
+	return lines
+end 'answeredLines'
+
+function expectFacts(name String) throws TestFailure
+	let facts = factLines(name)
+	var archive = try readObjectArchive(staticFixture("{name}.lib")) otherwise (refusal) 'refused'
+		try Expect.equal(refusalText(refusal), expected: "an archive")
+		return
+	end 'refused'
+	let answered = answeredLines(archive, facts: facts)
+	for i in 0 upto facts.count() 'lines'
+		let expected = facts.get(i)
+		let actual = try answered.get(i) otherwise "no line"
+		try Expect.equal("{name}: {actual}", expected: "{name}: {expected}")
+	end 'lines'
+	try Expect.equal(answered.count(), expected: facts.count())
+end 'expectFacts'
+
+test 'every archive that reads into models says what llvm-readobj and llvm-nm say'
+	for name in modelledArchives 'archives'
+		try expectFacts(name)
+	end 'archives'
+end 'every archive that reads into models says what llvm-readobj and llvm-nm say'
+
+test 'every member of an archive with facts reads, but the one that is there to be refused'
+	for name in modelledArchives 'archives'
+		let expected = "hand_newest.o: selection 7 of .text$f" if name == "hand_sel" else "models"
+		Expect.equal("{name}: {readingOf(staticFixture("{name}.lib"))}", expected: "{name}: {expected}")
+	end 'archives'
+end 'every member of an archive with facts reads, but the one that is there to be refused'
+
+// expectDamage holds a reading to damage for a reason, by the words that end it.
+function expectDamage(reading String, reason String) throws TestFailure
+	try Expect.equal(reading.contains("damaged: at offset ") and reading.endsWith(": {reason}"), expected: true)
+end 'expectDamage'
+
+function expectReading(consumes file ByteArray, expected String) throws TestFailure
+	try Expect.equal(readingOf(file), expected: expected)
+end 'expectReading'
+
+test 'an import library is refused with the DLL it names'
+	try expectReading(fixture(importX64), expected: "import library of total.dll")
+	try expectReading(fixture(importX86), expected: "import library of total32.dll")
+	try expectReading(fixture(importGnu), expected: "import library of total_gnu.dll")
+end 'an import library is refused with the DLL it names'
+
+test 'a thin archive, and a file that is no archive, are refused'
+	try expectReading(staticFixture("thin.a"), expected: "thin archive")
+	try expectReading(fixture(peX64), expected: "not an archive")
+end 'a thin archive, and a file that is no archive, are refused'
+
+test 'each archive that is there to be refused is refused for its reason'
+	try expectReading(staticFixture("x86.lib"), expected: "x86.obj: processor x86")
+	try expectReading(staticFixture("gl.lib"), expected: "gl.obj: link-time code of msvc")
+	try expectReading(staticFixture("bitcode.lib"), expected: "bitcode.o: link-time code of llvm")
+	try expectReading(staticFixture("clr.lib"), expected: "clr.o: .NET")
+	try expectReading(staticFixture("tls.lib"), expected: "tls.obj: thread-local .tls$")
+	try expectReading(staticFixture("addr32.lib"), expected: "addr32.obj: absolute32 in .data to addr32_cell")
+	try expectReading(staticFixture("abscode.lib"), expected: "abscode.obj: absolute address in code .text$mn to abs_cell")
+	try expectReading(staticFixture("badreloc.lib"), expected: "badreloc.obj: relocation 200 in .text$mn")
+	try expectReading(staticFixture("directive.lib"), expected: "directive.o: directive /UNKNOWNWORD:1")
+end 'each archive that is there to be refused is refused for its reason'
+
+// Crafted objects, for the shapes that no tool here writes.
+
+let craftedCode = 0x60500020 as Count
+
+let craftedData = 0xC0400040 as Count
+
+let craftedRelocationOverflow = 0x01000000 as Count
+
+let craftedComdat = 0x1000 as Count
+
+let craftedSectionHeaderAt = 20 as Count
+
+type CraftedRelocation
+	var at as Count
+	var symbol as Count
+	var relocationType as Count
+
+	static function make(at Count, symbol Count, relocationType Count) returns CraftedRelocation
+		return CraftedRelocation{at: at, symbol: symbol, relocationType: relocationType}
+	end 'make'
+end 'CraftedRelocation'
+
+typealias CraftedRelocations = Array with CraftedRelocation
+
+type CraftedObjectSection
+	var name as String
+	var characteristics as Count
+	var bytes as ByteArray
+	var relocations as CraftedRelocations
+
+	static function make(name String, characteristics Count, consumes bytes ByteArray) returns CraftedObjectSection
+		return CraftedObjectSection{name: name.clone(), characteristics: characteristics, bytes: bytes, relocations: CraftedRelocations.create(0)}
+	end 'make'
+end 'CraftedObjectSection'
+
+typealias CraftedObjectSections = Array with CraftedObjectSection
+
+// CraftedObjectSymbol is an entry of the symbol table, with the entries of 18 bytes that are its own.
+type CraftedObjectSymbol
+	var name as String
+	var value as Count
+	var section as Count
+	var class as Count
+	var own as ByteArray
+
+	static function make(name String, value Count, section Count, class Count) returns CraftedObjectSymbol
+		return CraftedObjectSymbol{name: name.clone(), value: value, section: section, class: class, own: ByteArray.create(0)}
+	end 'make'
+end 'CraftedObjectSymbol'
+
+typealias CraftedObjectSymbols = Array with CraftedObjectSymbol
+
+let craftedExternal = 2 as Count
+
+let craftedStatic = 3 as Count
+
+let craftedWeakExternal = 105 as Count
+
+// sectionDefinition is the entry after a section's own symbol: its number and, for a COMDAT, its selection.
+function sectionDefinition(number Count, selection Count) returns ByteArray
+	var entry = zeros(12)
+	target.pushU16(entry, v: number)
+	entry.push((selection and 0xFF) as Byte)
+	entry.append(zeros(3))
+	return entry
+end 'sectionDefinition'
+
+// weakFallback is the entry after a weak external: the symbol it falls back to and how it is searched for.
+function weakFallback(symbol Count, search Count) returns ByteArray
+	var entry = ByteArray.create(0)
+	target.pushU32(entry, v: symbol)
+	target.pushU32(entry, v: search)
+	entry.append(zeros(10))
+	return entry
+end 'weakFallback'
+
+// craftedObject is an object of x64, whose string table is a size and the strings that are given.
+function craftedObject(sections CraftedObjectSections, symbols CraftedObjectSymbols, strings ByteArray) returns ByteArray
+	var headers = ByteArray.create(0)
+	var bodies = ByteArray.create(0)
+	let bodiesAt = target.sum(craftedSectionHeaderAt, b: target.product(sections.count(), b: target.peSectionHeaderSize))
+	for section in sections 'sections'
+		let dataAt = target.sum(bodiesAt, b: bodies.count())
+		bodies.append(section.bytes.clone())
+		var relocationsAt = 0 as Count
+		var count = section.relocations.count()
+		if count > 0 'relocated'
+			relocationsAt = target.sum(bodiesAt, b: bodies.count())
+			if (section.characteristics and craftedRelocationOverflow) != 0 'overflown'
+				target.pushU32(bodies, v: table.successor(count))
+				target.pushU32(bodies, v: 0)
+				target.pushU16(bodies, v: 0)
+				count = 0xFFFF
+			end 'overflown'
+			for relocation in section.relocations 'relocations'
+				target.pushU32(bodies, v: relocation.at)
+				target.pushU32(bodies, v: relocation.symbol)
+				target.pushU16(bodies, v: relocation.relocationType)
+			end 'relocations'
+		end 'relocated'
+		appendShortName(headers, name: section.name)
+		for word in [0, 0, section.bytes.count(), dataAt, relocationsAt, 0] 'words'
+			target.pushU32(headers, v: word)
+		end 'words'
+		target.pushU16(headers, v: count)
+		target.pushU16(headers, v: 0)
+		target.pushU32(headers, v: section.characteristics)
+	end 'sections'
+	var entries = 0 as Count
+	var tableBytes = ByteArray.create(0)
+	for symbol in symbols 'symbols'
+		appendShortName(tableBytes, name: symbol.name)
+		target.pushU32(tableBytes, v: symbol.value)
+		target.pushU16(tableBytes, v: symbol.section)
+		target.pushU16(tableBytes, v: 0)
+		tableBytes.push((symbol.class and 0xFF) as Byte)
+		let own = symbol.own.count() / coffSymbolBytes
+		tableBytes.push((own and 0xFF) as Byte)
+		tableBytes.append(symbol.own.clone())
+		entries = target.sum(entries, b: table.successor(own))
+	end 'symbols'
+	var object = ByteArray.create(0)
+	target.pushU16(object, v: target.peMachineX64)
+	target.pushU16(object, v: sections.count())
+	target.pushU32(object, v: 0)
+	target.pushU32(object, v: target.sum(bodiesAt, b: bodies.count()))
+	target.pushU32(object, v: entries)
+	target.pushU32(object, v: 0)
+	object.append(headers)
+	object.append(bodies)
+	object.append(tableBytes)
+	target.pushU32(object, v: target.sum(strings.count(), b: 4))
+	object.append(strings.clone())
+	return object
+end 'craftedObject'
+
+// craftedArchive holds objects as its members, `0.obj` on, and no symbol map.
+function craftedArchive(members DamagedFiles) returns ByteArray
+	var file = "!<arch>\n".toByteArray()
+	for i in 0 upto members.count() 'members'
+		let member = members.get(i)
+		appendMember(file, name: "{i}.obj/", data: member.clone())
+	end 'members'
+	return file
+end 'craftedArchive'
+
+function archiveOfOne(consumes object ByteArray) returns ByteArray
+	var members = DamagedFiles.create(0)
+	members.push(object)
+	return craftedArchive(members)
+end 'archiveOfOne'
+
+// craftedModel is the one member's model, or its refusal.
+function craftedReading(consumes sections CraftedObjectSections, consumes symbols CraftedObjectSymbols) returns String
+	let object = craftedObject(sections, symbols: symbols, strings: ByteArray.create(0))
+	return readingOf(archiveOfOne(object))
+end 'craftedReading'
+
+function oneSection(name String, characteristics Count, consumes bytes ByteArray) returns CraftedObjectSections
+	var sections = CraftedObjectSections.create(0)
+	sections.push(CraftedObjectSection.make(name, characteristics: characteristics, bytes: bytes))
+	return sections
+end 'oneSection'
+
+function oneSymbol(consumes symbol CraftedObjectSymbol) returns CraftedObjectSymbols
+	var symbols = CraftedObjectSymbols.create(0)
+	symbols.push(symbol)
+	return symbols
+end 'oneSymbol'
+
+function craftedModelLines(object ByteArray) returns String
+	var archive = try readObjectArchive(archiveOfOne(object.clone())) otherwise (refusal) 'refused'
+		return refusalText(refusal)
+	end 'refused'
+	let model = try archive.object(0) otherwise (refusal) 'unread'
+		return refusalText(refusal)
+	end 'unread'
+	var lines = ast.StringList.create(0)
+	pushModelLines(lines, model: model)
+	return lines.joined(separator: " | ")
+end 'craftedModelLines'
+
+function relocatedSection(characteristics Count, consumes relocations CraftedRelocations) returns CraftedObjectSections
+	var sections = oneSection(".data", characteristics: characteristics, bytes: zeros(16))
+	var section = (try sections.get(0) otherwise panic("contents test: no section")).clone()
+	section.relocations = relocations
+	try sections.set(0, value: section) otherwise panic("contents test: no section to set")
+	return sections
+end 'relocatedSection'
+
+function oneRelocation(at Count, symbol Count, relocationType Count) returns CraftedRelocations
+	var relocations = CraftedRelocations.create(0)
+	relocations.push(CraftedRelocation.make(at, symbol: symbol, relocationType: relocationType))
+	return relocations
+end 'oneRelocation'
+
+test 'a section of more relocations than its count holds is read whole'
+	var relocations = CraftedRelocations.create(0)
+	for i in 0 upto 3 'relocations'
+		relocations.push(CraftedRelocation.make(target.product(i, b: 4), symbol: 0, relocationType: 3))
+	end 'relocations'
+	let symbols = oneSymbol(CraftedObjectSymbol.make("far", value: 0, section: 0, class: craftedExternal))
+	let object = craftedObject(relocatedSection(craftedData or craftedRelocationOverflow, relocations: relocations), symbols: symbols, strings: ByteArray.create(0))
+	Expect.equal(craftedModelLines(object), expected: "section 1 .data data align=8 size=16 contents | reloc 0 imageRelative32 far@undefined 0 | reloc 4 imageRelative32 far@undefined 0 | reloc 8 imageRelative32 far@undefined 0 | symbol far undefined")
+end 'a section of more relocations than its count holds is read whole'
+
+test 'a long name of a section is read from the string table in both its spellings'
+	var strings = ".rdata$a_long_name".toByteArray()
+	strings.push(0)
+	for spelling in ["/4", "//AAAAAE"] 'spellings'
+		let object = craftedObject(oneSection(spelling, characteristics: craftedData, bytes: zeros(4)), symbols: CraftedObjectSymbols.create(0), strings: strings)
+		Expect.equal(craftedModelLines(object), expected: "section 1 .rdata$a_long_name data align=8 size=4 contents")
+	end 'spellings'
+end 'a long name of a section is read from the string table in both its spellings'
+
+test 'a relocation past the end of its section, or against no symbol, is damage'
+	let symbols = oneSymbol(CraftedObjectSymbol.make("far", value: 0, section: 0, class: craftedExternal))
+	let past = craftedReading(relocatedSection(craftedData, relocations: oneRelocation(13, symbol: 0, relocationType: 3)), symbols: symbols.clone())
+	try expectDamage(past, reason: "a relocation past its section")
+	var withOwn = CraftedObjectSymbol.make(".data", value: 0, section: 1, class: craftedStatic)
+	withOwn.own = sectionDefinition(1, selection: 0)
+	let atOwn = craftedReading(relocatedSection(craftedData, relocations: oneRelocation(0, symbol: 1, relocationType: 3)), symbols: oneSymbol(withOwn))
+	try expectDamage(atOwn, reason: "the symbol of a relocation")
+end 'a relocation past the end of its section, or against no symbol, is damage'
+
+test 'a symbol past its section or in no section that is there is damage'
+	let past = craftedReading(oneSection(".data", characteristics: craftedData, bytes: zeros(4)), symbols: oneSymbol(CraftedObjectSymbol.make("x", value: 5, section: 1, class: craftedExternal)))
+	try expectDamage(past, reason: "a symbol past its section")
+	let none = craftedReading(oneSection(".data", characteristics: craftedData, bytes: zeros(4)), symbols: oneSymbol(CraftedObjectSymbol.make("x", value: 0, section: 2, class: craftedExternal)))
+	try expectDamage(none, reason: "a symbol's section")
+end 'a symbol past its section or in no section that is there is damage'
+
+test 'weak externals that fall back on each other are damage'
+	var symbols = CraftedObjectSymbols.create(0)
+	var first = CraftedObjectSymbol.make("a", value: 0, section: 0, class: craftedWeakExternal)
+	first.own = weakFallback(2, search: 3)
+	var second = CraftedObjectSymbol.make("b", value: 0, section: 0, class: craftedWeakExternal)
+	second.own = weakFallback(0, search: 3)
+	symbols.push(first)
+	symbols.push(second)
+	try expectDamage(craftedReading(CraftedObjectSections.create(0), symbols: symbols), reason: "weak externals that fall back on each other")
+end 'weak externals that fall back on each other are damage'
+
+test 'a weak external searched for in an unknown way is refused'
+	var symbols = CraftedObjectSymbols.create(0)
+	symbols.push(CraftedObjectSymbol.make("b", value: 0, section: 0, class: craftedExternal))
+	var weak = CraftedObjectSymbol.make("a", value: 0, section: 0, class: craftedWeakExternal)
+	weak.own = weakFallback(0, search: 4)
+	symbols.push(weak)
+	Expect.equal(craftedReading(CraftedObjectSections.create(0), symbols: symbols), expected: "0.obj: weak search 4 of a")
+end 'a weak external searched for in an unknown way is refused'
+
+function comdatSymbols(selection Count, parent Count, sections Count) returns CraftedObjectSymbols
+	var symbols = CraftedObjectSymbols.create(0)
+	for i in 1 upto table.successor(sections) 'sections'
+		var own = CraftedObjectSymbol.make(".t{i}", value: 0, section: i, class: craftedStatic)
+		let other = try table.successor(sections) - i otherwise panic("contents test: a section past the last")
+		own.own = sectionDefinition(other if parent == 0 else parent, selection: selection)
+		symbols.push(own)
+		symbols.push(CraftedObjectSymbol.make("l{i}", value: 0, section: i, class: craftedExternal))
+	end 'sections'
+	return symbols
+end 'comdatSymbols'
+
+function comdatSections(count Count) returns CraftedObjectSections
+	var sections = CraftedObjectSections.create(0)
+	for _ in 0 upto count 'sections'
+		sections.push(CraftedObjectSection.make(".text", characteristics: craftedCode or craftedComdat, bytes: zeros(1)))
+	end 'sections'
+	return sections
+end 'comdatSections'
+
+test 'sections that hang on each other are damage, and an unknown selection is refused'
+	try expectDamage(craftedReading(comdatSections(2), symbols: comdatSymbols(5, parent: 0, sections: 2)), reason: "associative sections that hang on each other")
+	Expect.equal(craftedReading(comdatSections(1), symbols: comdatSymbols(9, parent: 1, sections: 1)), expected: "0.obj: selection 9 of .text")
+end 'sections that hang on each other are damage, and an unknown selection is refused'
+
+test 'code that may be written to, and a table of terminators, are refused'
+	Expect.equal(craftedReading(oneSection(".text", characteristics: 0xE0500020, bytes: zeros(1)), symbols: CraftedObjectSymbols.create(0)), expected: "0.obj: writable code .text")
+	Expect.equal(craftedReading(oneSection(".CRT$XPU", characteristics: craftedData, bytes: zeros(8)), symbols: CraftedObjectSymbols.create(0)), expected: "0.obj: terminators .CRT$XPU")
+	Expect.equal(craftedReading(oneSection(".CRT$XLB", characteristics: craftedData, bytes: zeros(8)), symbols: CraftedObjectSymbols.create(0)), expected: "0.obj: thread-local .CRT$XLB")
+	var members = DamagedFiles.create(0)
+	for name in [".data", ".idata$4"] 'members'
+		members.push(craftedObject(oneSection(name, characteristics: craftedData, bytes: zeros(8)), symbols: CraftedObjectSymbols.create(0), strings: ByteArray.create(0)))
+	end 'members'
+	Expect.equal(readingOf(craftedArchive(members)), expected: "1.obj: import table")
+end 'code that may be written to, and a table of terminators, are refused'
+
+function directivesOf(consumes bytes ByteArray) returns String
+	let object = craftedObject(oneSection(".drectve", characteristics: 0x00100A00, bytes: bytes), symbols: CraftedObjectSymbols.create(0), strings: ByteArray.create(0))
+	return craftedModelLines(object)
+end 'directivesOf'
+
+test 'the directives are words, in quotes or out, and those that ask nothing of a link are passed over'
+	var marked = ByteArray.create(0)
+	for byte in [0xEF, 0xBB, 0xBF] 'mark'
+		marked.push(byte as Byte)
+	end 'mark'
+	marked.append(" -defaultlib:\"a b\"  /INCLUDE:x /alternatename:a=b\t/export:y /merge:.a=.b /guardsym:z".toByteArray())
+	Expect.equal(directivesOf(marked), expected: "section 1 .drectve directives align=1 size=87 contents | directive libraryWish -defaultlib:a b | directive include x | directive alternateName a b")
+	try expectDamage(directivesOf("/defaultlib:\"a".toByteArray()), reason: "a quoted directive")
+	Expect.equal(directivesOf("include:x".toByteArray()), expected: "0.obj: directive include:x")
+	Expect.equal(directivesOf("-aligncomm:x,4".toByteArray()), expected: "0.obj: directive -aligncomm:x,4")
+	Expect.equal(directivesOf("/alternatename:a".toByteArray()), expected: "0.obj: directive /alternatename:a")
+	// Bytes that are no text, and a letter whose lower case takes more bytes than it.
+	var raw = "/".toByteArray()
+	raw.push(0xC4)
+	raw.push(0xB0)
+	raw.append(":x".toByteArray())
+	raw.push(0xFF)
+	Expect.equal(directivesOf(raw).startsWith("0.obj: directive /"), expected: true)
+end 'the directives are words, in quotes or out, and those that ask nothing of a link are passed over'
+
+test 'sections that share one table of relocations are damage past what the bytes allow'
+	var relocations = CraftedRelocations.create(0)
+	for _ in 0 upto 200 'relocations'
+		relocations.push(CraftedRelocation.make(0, symbol: 0, relocationType: 3))
+	end 'relocations'
+	var sections = CraftedObjectSections.create(0)
+	for _ in 0 upto 200 'sections'
+		sections.push(CraftedObjectSection.make(".data", characteristics: craftedData, bytes: zeros(4)))
+	end 'sections'
+	var first = (try sections.get(0) otherwise panic("contents test: no section")).clone()
+	first.relocations = relocations
+	try sections.set(0, value: first) otherwise panic("contents test: no section to set")
+	var object = craftedObject(sections, symbols: oneSymbol(CraftedObjectSymbol.make("far", value: 0, section: 0, class: craftedExternal)), strings: ByteArray.create(0))
+	let firstAt = craftedSectionHeaderAt + 24
+	let shared = target.readLittle(object, at: firstAt, width: 4)
+	for i in 1 upto 200 'headers'
+		let header = target.sum(firstAt, b: target.product(i, b: target.peSectionHeaderSize))
+		target.writeLittle(object, at: header, width: 4, value: shared)
+		target.writeLittle(object, at: target.sum(header, b: 8), width: 2, value: 200)
+	end 'headers'
+	try expectDamage(craftedModelLines(object), reason: "more records than the member's bytes allow")
+end 'sections that share one table of relocations are damage past what the bytes allow'
+
+// craftedShortImport is a member of an import library that imports a function by its name.
+function craftedShortImport(symbol String, dll String) returns ByteArray
+	var data = symbol.toByteArray()
+	data.push(0)
+	data.append(dll.toByteArray())
+	data.push(0)
+	var member = ByteArray.create(0)
+	for half in [0, 0xFFFF, 0, target.peMachineX64] 'halves'
+		target.pushU16(member, v: half)
+	end 'halves'
+	target.pushU32(member, v: 0)
+	target.pushU32(member, v: data.count())
+	target.pushU16(member, v: 0)
+	target.pushU16(member, v: 4)
+	member.append(data)
+	return member
+end 'craftedShortImport'
+
+function definerText(archive ObjectArchive, name String) returns String
+	return match archive.definerOf(name) 'definer'
+		some(at) gives archive.memberName(at)
+		none gives "-"
+	end 'definer'
+end 'definerText'
+
+test 'without a symbol map the names are taken from the members, the first that defines a name'
+	var members = DamagedFiles.create(0)
+	let data = oneSection(".data", characteristics: craftedData, bytes: zeros(8))
+	var symbols = CraftedObjectSymbols.create(0)
+	symbols.push(CraftedObjectSymbol.make("cell", value: 0, section: 1, class: craftedExternal))
+	symbols.push(CraftedObjectSymbol.make("shared", value: 8, section: 0, class: craftedExternal))
+	symbols.push(CraftedObjectSymbol.make("asked", value: 0, section: 0, class: craftedExternal))
+	var alias = CraftedObjectSymbol.make("aliased", value: 0, section: 0, class: craftedWeakExternal)
+	alias.own = weakFallback(0, search: 3)
+	symbols.push(alias)
+	var plain = CraftedObjectSymbol.make("wanted", value: 0, section: 0, class: craftedWeakExternal)
+	plain.own = weakFallback(0, search: 1)
+	symbols.push(plain)
+	symbols.push(CraftedObjectSymbol.make("mine", value: 0, section: 1, class: craftedStatic))
+	members.push(craftedObject(data.clone(), symbols: symbols, strings: ByteArray.create(0)))
+	members.push(craftedObject(data.clone(), symbols: oneSymbol(CraftedObjectSymbol.make("cell", value: 0, section: 1, class: craftedExternal)), strings: ByteArray.create(0)))
+	members.push(craftedShortImport("imported", dll: "other.dll"))
+	var archive = try readObjectArchive(craftedArchive(members)) otherwise (refusal) 'refused'
+		panic("contents test: {refusalText(refusal)}")
+	end 'refused'
+	var answers = ast.StringList.create(0)
+	for name in ["cell", "shared", "asked", "aliased", "wanted", "mine", "imported", "__imp_imported"] 'names'
+		answers.push("{name} {definerText(archive, name: name)}")
+	end 'names'
+	Expect.equal(answers.joined(separator: ", "), expected: "cell 0.obj, shared 0.obj, asked -, aliased 0.obj, wanted -, mine -, imported 2.obj, __imp_imported 2.obj")
+	let reading = try archive.object(2) otherwise (refusal) 'import'
+		Expect.equal(refusalText(refusal), expected: "2.obj: import of other.dll")
+		return
+	end 'import'
+	Expect.equal("a model of {reading.sections.count()} sections", expected: "a refusal")
+end 'without a symbol map the names are taken from the members, the first that defines a name'
+
+// secondMapOffsetAt is where the first member offset of COFF's second symbol map stands.
+function secondMapOffsetAt(file ByteArray) returns Count
+	let header = try target.spanWithin(target.wholeFile(file), at: archiveMagicBytes, length: memberHeaderBytes, what: "the first map") otherwise panic("contents test: no first map")
+	let size = try memberNumber(file, header: header, at: memberSizeAt, length: memberSizeBytes, what: "the size of the first map") otherwise panic("contents test: no size of the first map")
+	let second = target.sum(header.finish(), b: target.alignUp(size, alignment: 2))
+	return target.sum(second, b: memberHeaderBytes + 4)
+end 'secondMapOffsetAt'
+
+test 'a symbol map that names a place where no member starts is damage'
+	let file = staticFixture("hand_rel35.lib")
+	let damaged = patched(file, at: secondMapOffsetAt(file), width: 4, value: 1)
+	try expectDamage(readingOf(damaged), reason: "a symbol map that names no member")
+end 'a symbol map that names a place where no member starts is damage'
+
+// mappedArchive is one object behind a symbol map of GNU's form, in numbers of a width, that says it defines `zed`.
+function mappedArchive(mapName String, width Count) returns ByteArray
+	var map = ByteArray.create(0)
+	let memberAt = target.sum(archiveMagicBytes + memberHeaderBytes, b: target.sum(target.product(2, b: width), b: 4))
+	pushBig(map, value: 1, width: width)
+	pushBig(map, value: memberAt, width: width)
+	map.append("zed".toByteArray())
+	map.push(0)
+	var file = "!<arch>\n".toByteArray()
+	appendMember(file, name: mapName, data: map)
+	appendMember(file, name: "0.obj/", data: craftedObject(CraftedObjectSections.create(0), symbols: CraftedObjectSymbols.create(0), strings: ByteArray.create(0)))
+	return file
+end 'mappedArchive'
+
+test 'a symbol map of the GNU form is read in its two widths'
+	for (mapName, width) in [("/", 4 as Count), ("/SYM64/", 8)] 'maps'
+		var archive = try readObjectArchive(mappedArchive(mapName, width: width)) otherwise (refusal) 'refused'
+			panic("contents test: {refusalText(refusal)}")
+		end 'refused'
+		Expect.equal(definerText(archive, name: "zed"), expected: "0.obj")
+	end 'maps'
+end 'a symbol map of the GNU form is read in its two widths'
