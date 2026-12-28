@@ -2094,6 +2094,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-28 07:26:56 | 1b17099b | The interpreter may name the optimizer's module, whose lists of lowered functions it runs | 529779 | 9598 | 9290 | 9082 | 26150016 | 2004.4 | 2105.6 | eric-pc x64-windows | Lint +1.9% since 4365508e, Instructions +3.24% since 693b1a0b | 5327 | 122454 | 0.4 | 2.5 | 0.2 | 30824 | — | 262043931974 (index 97.247867, a121cc42) |
 | 2026-12-28 08:35:21 | 7b88d87d | The debug info says which of a function's locals are its parameters, and finds a closure's captures in its environment | 529853 | 9420 | 9372 | 9121 | 26153920 | 2003.3 | 2108.1 | eric-pc x64-windows | Lint +1.8% since 4365508e, Instructions +3.25% since 693b1a0b | 5304 | 122454 | 0.4 | 1.0 | 0.1 | 30808 | — | 261943143559 (index 97.253133, a121cc42) |
 | 2026-12-28 08:47:50 | 82a88a87 | A CPU profile tells all that threads used, as samples or as lost ones, however short each lives | 529868 | 9370 | 9413 | 9340 | 26156288 | 2007.8 | 2107.1 | eric-pc x64-windows | Lint +1.6% since 70e37967, Instructions +3.45% since 693b1a0b | 5216 | 122621 | 3.1 | 0.7 | 0.1 | 30760 | — | 262051251035 (index 97.447437, a121cc42) |
+| 2026-12-28 08:55:33 | fc7ea8e4 | The machine model breaks a call off wherever Linux may, and a signal's frame takes its real room | 530160 | 9451 | 9345 | 9064 | 26163072 | 1979.9 | 2081.0 | eric-pc x64-windows | Lint +1.3% since 70e37967, Instructions +3.25% since 693b1a0b | 5248 | 122621 | 0.2 | 0.4 | 1.4 | 30680 | — | 261935468599 (index 97.256607, a121cc42) |
 
 ## Accepted rises
 
@@ -3350,6 +3351,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-28 07:26:56 | 1b17099b | eric-pc x64-windows | 6 | 50975128 | 11300.6 | 15796 | 1168.6 | 1.998 | 2.12 | 1.81 | — | 31670516 | 2.000 |
 | 2026-12-28 08:35:21 | 7b88d87d | eric-pc x64-windows | 6 | 50975128 | 11333.9 | 15421 | 1198.9 | 1.998 | 2.08 | 1.78 | — | 31670516 | 2.000 |
 | 2026-12-28 08:47:50 | 82a88a87 | eric-pc x64-windows | 6 | 51004463 | 11349.4 | 15484 | 1204.9 | 1.998 | 2.08 | 1.80 | — | 31670516 | 2.000 |
+| 2026-12-28 08:55:33 | fc7ea8e4 | eric-pc x64-windows | 6 | 51004463 | 11349.4 | 15906 | 1196.8 | 1.998 | 2.43 | 1.86 | — | 31670516 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
