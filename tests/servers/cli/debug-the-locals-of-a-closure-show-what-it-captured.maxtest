@@ -1,0 +1,60 @@
+// The captures of each closure stand at the places of its parameters in number, so a capture read as a parameter shows
+// the environment or an argument. `held` is captured by its address and `start` as a copy that the closure changes.
+let ClosureLocalsProgramSource = "typealias Count = int(0 to 1000000)\n\ntypealias Adder = function(Count, Count) returns Count\n\ntypealias Bumper = function() returns Count mutates captures\n\nfunction applied(add Adder) returns Count\n\treturn add(5, 6)\nend 'applied'\n\nfunction summed() returns Count\n\tlet first = 100 as Count\n\tlet second = 2000 as Count\n\tlet name = \"worker \{first\}\"\n\tlet add = function(a Count, b Count) gives try first + second + (name.byteLength() as Count) + a + b otherwise 0\n\treturn applied(add)\nend 'summed'\n\nfunction raise(mutates n Count) returns Count\n\tn = try n + 1 otherwise 0\n\treturn n\nend 'raise'\n\nfunction twice(mutates bump Bumper) returns Count\n\t_ = bump()\n\treturn bump()\nend 'twice'\n\nfunction bumped() returns Count\n\tvar held = 3 as Count\n\t_ = twice((function() gives raise(held)) as Bumper)\n\tprint(\"after \{held\}\\n\")\n\treturn held\nend 'bumped'\n\nfunction kept() returns Count\n\tlet start = 10 as Count\n\tlet grown = twice((function() gives raise(start)) as Bumper)\n\tprint(\"kept \{grown\} \{start\}\\n\")\n\treturn grown\nend 'kept'\n\nfunction main() returns ExitCode\n\tprint(\"\{summed()\} \{bumped()\} \{kept()\}\\n\")\n\treturn 0\nend 'main'\n"
+
+let ClosureLocalsAfterChangesLine = "return held"
+
+let ClosureLocalsAfterOwnedLine = "print(\"kept"
+
+let ClosureLocalsEventStart = "\{\"event\":\"locals\""
+
+let ClosureLocalsSummedBody = "\{\"event\":\"locals\",\"function\":\"export::summed$fn0\",\"locals\":[\{\"name\":\"a\",\"type\":\"Count\",\"kind\":\"IntRanged\",\"display\":\"5\"\},\{\"name\":\"b\",\"type\":\"Count\",\"kind\":\"IntRanged\",\"display\":\"6\"\},\{\"name\":\"first\",\"type\":\"Count\",\"kind\":\"IntRanged\",\"display\":\"100\"\},\{\"name\":\"second\",\"type\":\"Count\",\"kind\":\"IntRanged\",\"display\":\"2000\"\},\{\"name\":\"name\",\"type\":\"String\",\"kind\":\"String\",\"display\":\"\\\"worker 100\\\" (len=10)\"\}]\}"
+
+let ClosureLocalsFirstChange = "\{\"event\":\"locals\",\"function\":\"export::bumped$fn0\",\"locals\":[\{\"name\":\"held\",\"type\":\"Count\",\"kind\":\"IntRanged\",\"display\":\"3\"\}]\}"
+
+let ClosureLocalsSecondChange = "\{\"event\":\"locals\",\"function\":\"export::bumped$fn0\",\"locals\":[\{\"name\":\"held\",\"type\":\"Count\",\"kind\":\"IntRanged\",\"display\":\"4\"\}]\}"
+
+let ClosureLocalsAfterChanges = "\{\"event\":\"locals\",\"function\":\"export::bumped\",\"locals\":[\{\"name\":\"held\",\"type\":\"Count\",\"kind\":\"IntRanged\",\"display\":\"5\"\}]\}"
+
+let ClosureLocalsFirstOwned = "\{\"event\":\"locals\",\"function\":\"export::kept$fn0\",\"locals\":[\{\"name\":\"start\",\"type\":\"Count\",\"kind\":\"IntRanged\",\"display\":\"10\"\}]\}"
+
+let ClosureLocalsSecondOwned = "\{\"event\":\"locals\",\"function\":\"export::kept$fn0\",\"locals\":[\{\"name\":\"start\",\"type\":\"Count\",\"kind\":\"IntRanged\",\"display\":\"11\"\}]\}"
+
+let ClosureLocalsAfterOwned = "\{\"event\":\"locals\",\"function\":\"export::kept\",\"locals\":[\{\"name\":\"start\",\"type\":\"Count\",\"kind\":\"IntRanged\",\"display\":\"10\"\},\{\"name\":\"grown\",\"type\":\"Count\",\"kind\":\"IntRanged\",\"display\":\"12\"\}]\}"
+
+// expectClosureLocals builds the program with the extra arguments and holds the locals that a session lists in each closure
+// and after its calls to the program's values.
+function expectClosureLocals(caseDirName String, extraArguments StringArray) throws TestFailure
+	if not (try harness.sessionsRun()) then return
+	let executable = harness.debuggeeIn(caseDirName, source: ClosureLocalsProgramSource, extraArguments: extraArguments)
+	let caseDir = harness.testScratchDir().join(caseDirName)
+	let afterChanges = sourceLineStarting(ClosureLocalsProgramSource, text: ClosureLocalsAfterChangesLine)
+	let afterOwned = sourceLineStarting(ClosureLocalsProgramSource, text: ClosureLocalsAfterOwnedLine)
+	let breaks = "break export::summed$fn0;break export::bumped$fn0;break main.maxon:{afterChanges};break export::kept$fn0;break main.maxon:{afterOwned}"
+	let expected = [ClosureLocalsSummedBody, ClosureLocalsFirstChange, ClosureLocalsSecondChange, ClosureLocalsAfterChanges, ClosureLocalsFirstOwned, ClosureLocalsSecondOwned, ClosureLocalsAfterOwned]
+	var commands = "--commands={breaks};run;locals"
+	for _ in 1 upto expected.count() 'stops'
+		commands = "{commands};continue;locals"
+	end 'stops'
+	let session = harness.spawnCompiler([harness.DebugCommandName, "--batch", commands, executable.path.clone()], staged: caseDir)
+	harness.discardStagedDir(caseDir)
+	let said = "stdout: {session.stdout}\nstderr: {session.stderr}"
+	try Expect.isTrue(session.succeeded(), message: "the session {session.status.description()}. {said}")
+	let shown = eventLines(session.stdout, start: ClosureLocalsEventStart)
+	try Expect.equal(shown.count(), expected: expected.count(), message: "the session did not list locals at each stop. {said}")
+	for at in 0 upto expected.count() 'events'
+		try Expect.equal(try shown.get(at) otherwise panic("as many events as expected"), expected: expected.get(at), message: "the locals at event {at}. {said}")
+	end 'events'
+end 'expectClosureLocals'
+
+test 'the locals of a closure and around it hold what a plain build of it captured and changed'
+	try expectClosureLocals("cli-debug-closure-locals-of-plain-build", extraArguments: ["--verify-ir"])
+end 'the locals of a closure and around it hold what a plain build of it captured and changed'
+
+test 'the locals of a closure and around it hold what a sanitized build of it captured and changed'
+	try expectClosureLocals("cli-debug-closure-locals-of-sanitized-build", extraArguments: ["--verify-ir", "--sanitize"])
+end 'the locals of a closure and around it hold what a sanitized build of it captured and changed'
+
+test 'the locals of a closure and around it hold what a coverage build of it captured and changed'
+	try expectClosureLocals("cli-debug-closure-locals-of-coverage-build", extraArguments: ["--verify-ir", "--coverage"])
+end 'the locals of a closure and around it hold what a coverage build of it captured and changed'

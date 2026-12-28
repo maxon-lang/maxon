@@ -552,7 +552,7 @@ function wordsGivenAt(host M, reader mxdbg.MxdbgReader, func Count, offset Count
 	return words
 end 'wordsGivenAt'
 
-// byReference is whether a local's record is of a parameter whose value the caller's place holds.
+// byReference is whether a local's record holds the address of the place that holds the value.
 function byReference(reader mxdbg.MxdbgReader, record Count) returns bool
 	return (reader.word(reader.locals, i: record, field: mxdbg.MxdbgLocalFlags) and mxdbg.MxdbgLocalFlagByRef) != 0
 end 'byReference'
@@ -563,8 +563,8 @@ union LocalPlace
 	missing(typeName String, reason String)
 end 'LocalPlace'
 
-// localPlace is where a local of a name is at the offset: its record's word, a String's two words, the place a parameter
-// taken by `mutates` or `sets` holds the address of, or a split aggregate's live field words.
+// localPlace is where a local of a name is at the offset: its record's word, a String's two words, the place that the record
+// holds the address of, or a split aggregate's live field words.
 function localPlace(host M, reader mxdbg.MxdbgReader, scope LocalScope, reading Reading, name String) uses M returns LocalPlace where M implements ProgramMemory
 	let records = localRecords(reader, scope: scope, name: name)
 	let typeId = records.typeId
@@ -591,7 +591,12 @@ function localPlace(host M, reader mxdbg.MxdbgReader, scope LocalScope, reading 
 	let first = try words.get(0) otherwise panic("debugger: a held local's first record is read before its place")
 	if byRef 'elsewhere'
 		let past = reader.word(reader.locals, i: record, field: mxdbg.MxdbgLocalPieceOffset)
-		return LocalPlace.placed(typeId, place: Place.value(Source.memory(first if past == mxdbg.MxdbgWholeLocal else plus(first, by: past as Count))))
+		let address = first if past == mxdbg.MxdbgWholeLocal else plus(first, by: past as Count)
+		if (reader.word(reader.locals, i: record, field: mxdbg.MxdbgLocalFlags) and mxdbg.MxdbgLocalFlagByAddress) == 0 then return LocalPlace.placed(typeId, place: Place.value(Source.memory(address)))
+		return match consumes recordedWord(host, reader: reader, held: reading.held, address: address) 'held'
+			known(held) gives LocalPlace.placed(typeId, place: Place.value(Source.memory(held)))
+			unread(reason) gives LocalPlace.missing(typeName.clone(), reason: reason.clone())
+		end 'held'
 	end 'elsewhere'
 	if not stringWords then return LocalPlace.placed(typeId, place: Place.value(Source.words(first, second: 0)))
 	if words.count() < 2 then return LocalPlace.missing(typeName.clone(), reason: notLiveHereReason.clone())

@@ -20,10 +20,11 @@
 // DebugLocal is a binding over a stretch of a unit's code, from start up to end: its name and its type's place among the unit's
 // debug types (CodeUnit.debugTypeOf), where it is (a location kind of the sidecar and its figure: a register's number, a
 // displacement from the frame pointer, a constant, or an offset into CodeUnit.debugData, which inData says), whether it is
-// the second word of a String, whether it is a parameter the caller's place holds (byRef), and the body that declares it:
+// the second word of a String, whether it holds the address of the value's place (byRef), and the body that declares it:
 // ir.ownBody for the function's own, or s + 1 for the inline site s of the unit, or of the executable once the link has
 // placed it; and, of a parameter whose word the function gives back in a register (ir.WordPlan), which of those words it is, from 1,
-// and 0 of any other local.
+// and 0 of any other local; and whether it is a parameter of the function, and whether the place holds the value's address
+// (ir.DebugEntry's ofParam and byAddress).
 export type DebugLocal
 	export var name as String
 	export var ty as Count
@@ -37,9 +38,11 @@ export type DebugLocal
 	export var body as Count
 	export var piece as Count
 	export var given as Count
+	export var ofParam as bool
+	export var byAddress as bool
 
-	static function make(consumes name String, ty Count, kind mxdbg.MxdbgLocKind, value mxdbg.MxdbgRecordFigure, inData bool, start Count, stop Count, second bool, byRef bool, body Count, piece Count, given Count = 0) returns DebugLocal
-		return DebugLocal{name: name, ty: ty, kind: kind, value: value, inData: inData, start: start, stop: stop, second: second, byRef: byRef, body: body, piece: piece, given: given}
+	static function make(consumes name String, ty Count, kind mxdbg.MxdbgLocKind, value mxdbg.MxdbgRecordFigure, inData bool, start Count, stop Count, second bool, byRef bool, body Count, piece Count, given Count = 0, ofParam bool = false, byAddress bool = false) returns DebugLocal
+		return DebugLocal{name: name, ty: ty, kind: kind, value: value, inData: inData, start: start, stop: stop, second: second, byRef: byRef, body: body, piece: piece, given: given, ofParam: ofParam, byAddress: byAddress}
 	end 'make'
 end 'DebugLocal'
 
@@ -53,7 +56,9 @@ function pushLocal(mutates u CodeUnit, f ir.IrFunction, binding Count, ty Count,
 		if second then piece = try piece + wordBytes otherwise panic("backend: a split piece offset past memory")
 		isSecond = false
 	end 'splitPiece'
-	u.debugLocals.push(DebugLocal.make(entry.name.clone(), ty: ty, kind: held.kind, value: held.value, inData: held.inData, start: start, stop: stop, second: isSecond, byRef: entry.byRef, body: body, piece: piece, given: entry.given))
+	// How far a place lies past an address is told of the register or slot that holds it, and an optimized-out record has neither.
+	if entry.byRef and held.kind == mxdbg.MxdbgLocKind.optimizedOut then piece = ir.noPiece
+	u.debugLocals.push(DebugLocal.make(entry.name.clone(), ty: ty, kind: held.kind, value: held.value, inData: held.inData, start: start, stop: stop, second: isSecond, byRef: entry.byRef, body: body, piece: piece, given: entry.given, ofParam: entry.ofParam, byAddress: entry.byAddress))
 end 'pushLocal'
 
 // pushReach adds to u a record of f's binding that names the binding and def: an optimized-out stretch from start up to stop
@@ -65,8 +70,6 @@ function pushReach(mutates u CodeUnit, f ir.IrFunction, binding Count, def Strin
 	let last = table.predecessor(u.debugLocals.count())
 	let label = "{entry.name}+{entry.piece}#{def}" if entry.piece != ir.noPiece else "{entry.name}#{def}"
 	(try u.debugLocals.get(last) otherwise panic("debugLocals: index out of range")).name = label
-	// How far a place lies past its box's address is told of the register or slot that holds the address, and a reach has neither.
-	if entry.byRef then (try u.debugLocals.get(last) otherwise panic("debugLocals: index out of range")).piece = ir.noPiece
 end 'pushReach'
 
 export typealias DebugLocalList = Array with DebugLocal
@@ -189,10 +192,10 @@ function nameSlot(mutates named MNamedList, sel Selector, f ir.IrFunction, bindi
 	end 'string'
 end 'nameSlot'
 
-// nameLocal names the words of the binding where the function holds them for its whole body: the parameter it is and the
-// slot of the frame it stays in.
+// nameLocal names the words of the binding where the function holds them for its whole body: the incoming words of the
+// parameter its place is found from and the slot of the frame it stays in.
 function nameLocal(mutates named MNamedList, sel Selector, f ir.IrFunction, binding Count)
-	nameParam(named, sel: sel, f: f, binding: binding, place: f.debugAt(binding).param)
+	nameParam(named, sel: sel, f: f, binding: binding, place: f.debugAt(binding).incomingPlace())
 	if f.debugAt(binding).slot != ir.noBinding 'framed'
 		nameSlot(named, sel: sel, f: f, binding: binding, slot: f.debugAt(binding).slot)
 	end 'framed'
@@ -825,7 +828,7 @@ type LocalHarvest
 		end 'unplaced'
 		countPlacedBy(namePlaced, f: f, placed: placed, groupOf: baseOf, count: baseCount)
 		for i in 0 upto f.debug.count() 'optimizedOut'
-			if f.debug.get(i).kind != ir.DebugKind.debugLocal or f.debug.get(i).piece != ir.noPiece or table.itemAt(placed, at: i) or lay.codeStart >= functionEnd then continue 'optimizedOut'
+			if f.debug.get(i).kind != ir.DebugKind.debugLocal or isPartName(f, binding: i) or table.itemAt(placed, at: i) or lay.codeStart >= functionEnd then continue 'optimizedOut'
 			if table.itemAt(namePlaced, at: table.itemAt(baseOf, at: i)) > 0 then continue 'optimizedOut'
 			let ty = u.debugTypeOf(f.debug.get(i).ty)
 			pushLocal(u, f: f, binding: i, ty: ty, held: LocalFold.make(mxdbg.MxdbgLocKind.optimizedOut, value: 0, inData: false), start: lay.codeStart, stop: functionEnd, second: false)
@@ -1116,7 +1119,7 @@ type LocalHarvest
 			let count = u.debugLocals.count()
 			if count > first 'joins'
 				let last = table.predecessor(count)
-				if table.itemAt(u.debugLocals, at: last).kind == held.kind and table.itemAt(u.debugLocals, at: last).value == held.value and table.itemAt(u.debugLocals, at: last).inData == held.inData and table.itemAt(u.debugLocals, at: last).byRef == f.debugAt(binding).byRef and (not f.debugAt(binding).byRef or table.itemAt(u.debugLocals, at: last).piece == f.debugAt(binding).piece) and table.itemAt(u.debugLocals, at: last).stop >= start 'same'
+				if table.itemAt(u.debugLocals, at: last).kind == held.kind and table.itemAt(u.debugLocals, at: last).value == held.value and table.itemAt(u.debugLocals, at: last).inData == held.inData and table.itemAt(u.debugLocals, at: last).ofParam == f.debugAt(binding).ofParam and table.itemAt(u.debugLocals, at: last).byRef == f.debugAt(binding).byRef and table.itemAt(u.debugLocals, at: last).byAddress == f.debugAt(binding).byAddress and (not f.debugAt(binding).byRef or held.kind == mxdbg.MxdbgLocKind.optimizedOut or table.itemAt(u.debugLocals, at: last).piece == f.debugAt(binding).piece) and table.itemAt(u.debugLocals, at: last).stop >= start 'same'
 					if stop > table.itemAt(u.debugLocals, at: last).stop then (try u.debugLocals.get(last) otherwise panic("debugLocals: index out of range")).stop = stop
 					continue 'pending'
 				end 'same'
@@ -1138,7 +1141,7 @@ type LocalHarvest
 			let own = try entry.binding * recordWords + entry.word otherwise panic("backend: more locals than a count holds")
 			let before = table.itemAt(seen, at: own)
 			table.setItemAt(seen, at: own, value: true)
-			if f.debugAt(entry.binding).param == ir.noBinding or before then continue 'params'
+			if f.debugAt(entry.binding).incomingPlace() == ir.noBinding or before then continue 'params'
 			try placed.set(entry.binding, value: true) otherwise panic("placed: index out of range")
 			let ty = u.debugTypeOf(f.debugAt(entry.binding).ty)
 			let key = wordKeyOf(nameOf, binding: entry.binding, word: entry.word)
@@ -1248,6 +1251,13 @@ function incomingStackDisp(fn MirFunction, place Count) returns FullRangeInt
 		wasm32 gives panic("backend: wasm32 has no incomingStackDisp")
 	end 'arch'
 end 'incomingStackDisp'
+
+// isPartName is whether binding names a part of a local that is named elsewhere too: a piece of a split aggregate, or a
+// parameter by reference by the box its place is in.
+function isPartName(f ir.IrFunction, binding Count) returns bool
+	let entry = f.debugAt(binding)
+	return entry.piece != ir.noPiece and not (entry.byRef and entry.binding == ir.noBinding)
+end 'isPartName'
 
 // optimizedOutOver adds a record to u that the named word entry, of f, is optimized out from start up to stop.
 function optimizedOutOver(mutates u CodeUnit, f ir.IrFunction, entry MNamed, ty Count, start Count, stop Count)
@@ -1504,7 +1514,7 @@ function soleRegisters(f ir.IrFunction) returns ir.RegList
 	end 'values'
 	for i in 0 upto f.debug.count() 'locals'
 		let entry = f.debug.get(i)
-		if entry.kind != ir.DebugKind.debugLocal or entry.param != ir.noBinding or entry.slot != ir.noBinding or (try changes.get(i) otherwise panic("changes: index out of range")) 'none'
+		if entry.kind != ir.DebugKind.debugLocal or entry.incomingPlace() != ir.noBinding or entry.slot != ir.noBinding or (try changes.get(i) otherwise panic("changes: index out of range")) 'none'
 			try valueOf.set(i, value: ir.noReg) otherwise panic("valueOf: index out of range")
 		end 'none'
 	end 'locals'
@@ -1605,6 +1615,8 @@ function foldRecords(p ast.Project, ms ast.ModuleState, mutates u CodeUnit, firs
 		(try u.debugLocals.get(k) otherwise panic("debugLocals: index out of range")).kind = fold.kind
 		(try u.debugLocals.get(k) otherwise panic("debugLocals: index out of range")).value = fold.value
 		(try u.debugLocals.get(k) otherwise panic("debugLocals: index out of range")).inData = fold.inData
+		// The word is the value, and no address of it.
+		(try u.debugLocals.get(k) otherwise panic("debugLocals: index out of range")).byRef = false
 	end 'records'
 end 'foldRecords'
 

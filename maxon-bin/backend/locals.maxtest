@@ -19,13 +19,19 @@ function spannedReturn(mutates b ir.FnBuilder, r ir.Reg, span ir.Word)
 	ir.spanEach(b.f, span: span)
 end 'spannedReturn'
 
-// paramFunction is a builder of the function name of p, of one parameter that it loads into param, that keeps spans: span
-// is the place each of its instructions is given.
-function paramFunction(mutates p ast.Project, name String, sets span ir.Word, sets param ir.Reg) returns ir.FnBuilder
+// spanningBuilder is a builder of the function name of p, of params parameters, that keeps spans: span is the place each of
+// its instructions is given.
+function spanningBuilder(mutates p ast.Project, name String, params Count, sets span ir.Word) returns ir.FnBuilder
 	let decl = addFunction(p, name: name, errTy: ast.noType)
-	var b = ir.FnBuilder.new(decl, name: name.clone(), paramCount: 1)
+	var b = ir.FnBuilder.new(decl, name: name.clone(), paramCount: params)
 	b.f.keepsSpans = true
 	span = ir.ownSpan(b.f.origins, module: 0 as diag.ModuleID, anchor: 0, delta: 0)
+	return b
+end 'spanningBuilder'
+
+// paramFunction is spanningBuilder of one parameter, which it loads into param.
+function paramFunction(mutates p ast.Project, name String, sets span ir.Word, sets param ir.Reg) returns ir.FnBuilder
+	var b = spanningBuilder(p, name: name, params: 1, span: span)
 	param = b.reg()
 	b.emit(ir.newLoadParam(param, param: 0))
 	return b
@@ -488,11 +494,9 @@ end 'a value a binding is given stands for it where a value defined later is liv
 // which it passes on as the first argument of a call, so that where both are passed in registers the prologue copies passed
 // into unread's argument register.
 function passedOnFunction(mutates p ast.Project, name String, params Count) returns ir.IrFunction
-	let decl = addFunction(p, name: name, errTy: ast.noType)
+	var span as ir.Word
+	var b = spanningBuilder(p, name: name, params: params, span: span)
 	let callee = addFunction(p, name: "{name}Callee", errTy: ast.noType)
-	var b = ir.FnBuilder.new(decl, name: name.clone(), paramCount: params)
-	b.f.keepsSpans = true
-	let span = ir.ownSpan(b.f.origins, module: 0 as diag.ModuleID, anchor: 0, delta: 0)
 	let first = try params - 2 otherwise panic("passOn takes two parameters at least")
 	let unread = b.reg()
 	b.emit(ir.newLoadParam(unread, param: first))
@@ -633,6 +637,34 @@ test 'a parameter by reference with a second name past a box has one record at e
 		if record.start != records.get(r - 1).stop then panic("record {r} starts at {record.start}, where the one before stops at {records.get(r - 1).stop}")
 	end 'records'
 end 'a parameter by reference with a second name past a box has one record at each place'
+
+// pastEnvironment is where a closure's environment holds the capture of the case.
+let pastEnvironment = 24 as Count
+
+test 'a record says that it is of a parameter, and one of what a closure captured where the environment holds it'
+	var p = ir.irProject()
+	var span as ir.Word
+	var b = spanningBuilder(p, name: "bodyOf", params: 2, span: span)
+	let environment = b.reg()
+	b.emit(ir.newLoadParam(environment, param: ir.closureEnvParam))
+	let given = b.reg()
+	b.emit(ir.newLoadParam(given, param: 1))
+	b.f.debug.push(ir.DebugEntry.capturedLocal("taken", ty: ast.noType, past: pastEnvironment, byAddress: true, body: ir.ownBody))
+	b.f.debug.push(ir.DebugEntry.local("given", ty: ast.noType, param: 1, slot: ir.noBinding, byRef: false, body: ir.ownBody))
+	let held = b.loadWord(environment, offset: pastEnvironment)
+	spannedReturn(b, r: held, span: span)
+	let sel = harvested(p, f: b.f, symbol: "bodyOf")
+	var seen = 0 as Count
+	for record in sel.u.debugLocals 'records'
+		seen = table.successor(seen)
+		let captured = record.name == "taken"
+		if record.ofParam == captured then panic("a record of {record.name} says ofParam {record.ofParam}")
+		if record.byRef != captured or record.byAddress != captured then panic("a record of {record.name} says byRef {record.byRef} and byAddress {record.byAddress}")
+		let past = pastEnvironment if captured and record.kind != mxdbg.MxdbgLocKind.optimizedOut else ir.noPiece
+		if record.piece != past then panic("a record of {record.name} stands {record.piece} bytes past an address")
+	end 'records'
+	if recordsOf(sel, name: "taken", kind: mxdbg.MxdbgLocKind.register).count() == 0 or recordsOf(sel, name: "given", kind: mxdbg.MxdbgLocKind.register).count() == 0 then panic("of {seen} records, one of the names has none in a register")
+end 'a record says that it is of a parameter, and one of what a closure captured where the environment holds it'
 
 // givenRecords are the records in a register of a parameter that its function takes by sets, whose place v is written at the
 // second instruction (stores), or never.
@@ -1131,11 +1163,13 @@ test 'a removed local of a constant type is a constant, unless another of its na
 	removedRecord(u, name: "y", ty: seven, held: true, start: 6, stop: 8)
 	removedRecord(u, name: "x", ty: seven, held: true, start: 16, stop: 18)
 	removedRecord(u, name: "x", ty: seven, held: false, start: 18, stop: 20)
+	u.debugLocals.push(DebugLocal.make("z", ty: seven, kind: mxdbg.MxdbgLocKind.optimizedOut, value: 0, inData: false, start: 20, stop: 22, second: false, byRef: true, body: ir.ownBody, piece: ir.noPiece))
 	foldConstantTypes(p, ms: ms, u: u)
 	ast.giveBack(p, ms: ms)
 	var kinds = ast.StringList.create(0)
 	for record in u.debugLocals 'records'
 		kinds.push("{record.name} {record.kind.name} {record.value}")
 	end 'records'
-	table.assertEqStr(kinds.joined(separator: ", "), expected: "x optimizedOut 0, x register 0, y constant 7, y register 0, x register 0, x constant 7", label: "the records")
+	table.assertEqStr(kinds.joined(separator: ", "), expected: "x optimizedOut 0, x register 0, y constant 7, y register 0, x register 0, x constant 7, z constant 7", label: "the records")
+	if (try u.debugLocals.get(table.predecessor(u.debugLocals.count())) otherwise panic("the record of z")).byRef then panic("the value of z is taken for its address")
 end 'a removed local of a constant type is a constant, unless another of its name in its own function overlaps it'

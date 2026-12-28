@@ -1358,9 +1358,9 @@ function walkedTypes(dump String) returns bool
 	return false
 end 'walkedTypes'
 
-// DumpedWord is a record of a word of a local in a dump of the functions: its name, whether it is a String's second word, the
-// code from lo up to hi that it holds over, whether it is optimized out there, whether it is a parameter that its function changes for its
-// caller, by reference or by giving its word back, and the local's type.
+// DumpedWord is a record of a word of a parameter in a dump of the functions: its name, whether it is a String's second word,
+// the code from lo up to hi that it holds over, whether it is optimized out there, and whether its function changes it for its
+// caller, by reference or by giving its word back.
 type DumpedWord
 	var name as String
 	var second as bool
@@ -1368,24 +1368,25 @@ type DumpedWord
 	var hi as Count
 	var out as bool
 	var changed as bool
-	var ty as String
 
-	static function make(consumes name String, second bool, lo Count, hi Count, out bool, changed bool, consumes ty String) returns DumpedWord
-		return DumpedWord{name: name, second: second, lo: lo, hi: hi, out: out, changed: changed, ty: ty}
+	static function make(consumes name String, second bool, lo Count, hi Count, out bool, changed bool) returns DumpedWord
+		return DumpedWord{name: name, second: second, lo: lo, hi: hi, out: out, changed: changed}
 	end 'make'
 end 'DumpedWord'
 
 typealias DumpedWords = Array with DumpedWord
 
-// ParamCheck walks a dump of the functions and keeps, of each function with parameters, the words of its parameters that no
-// record describes at its breakpoint, the function's start plus its prologue; where held, a record that it is optimized out
-// describes nothing, though it still marks a name as a parameter, as one of a word on the stack that the prologue has yet to load.
+// ParamCheck walks a dump of the functions and keeps, of each function, the words of its parameters that no record describes
+// at its breakpoint, the function's start plus its prologue; where held, a record that it is optimized out describes nothing.
+// It keeps each function whose records name more parameters than it has too. A function may name fewer: params counts every
+// word it is passed, a closure's environment, the area of its result and a `_` among them.
 type ParamCheck
 	var owner as String
 	var breakpoint as Count
-	var hasParams as bool
+	var params as Count
 	var words as DumpedWords
 	var unreadable as StringArray
+	var overnamed as StringArray
 	// Where held: the words that their function changes for its caller and that say at the breakpoint that nothing holds them, as a sets
 	// parameter does that its function has yet to give a value. A dump does not tell one from a mutates parameter, and one of those that
 	// comes in a register has none where its function never reads what it was passed.
@@ -1393,17 +1394,16 @@ type ParamCheck
 	var held as bool
 
 	static function new(held bool) returns ParamCheck
-		return ParamCheck{owner: "", breakpoint: 0, hasParams: false, words: DumpedWords.create(0), unreadable: StringArray.create(0), unset: StringArray.create(0), held: held}
+		return ParamCheck{owner: "", breakpoint: 0, params: 0, words: DumpedWords.create(0), unreadable: StringArray.create(0), overnamed: StringArray.create(0), unset: StringArray.create(0), held: held}
 	end 'new'
 
 	// line takes a line of the dump: a function's, `    <name>  [0x<start>, 0x<end>)  prologue=+0x<hex>  …  params=<n>  …`, or
-	// a local's, `        <name>  [0x<lo>, 0x<hi>)  <place>[ (second word)][  in [<site>]]  : <type>`.
+	// a local's, `        <name>  [0x<lo>, 0x<hi>)  <place>[ (parameter)][ (second word)]…  : <type>`.
 	function line(mutates self, text String)
 		if text.startsWith(localIndent) 'local'
-			if text.contains(inlinedBodyMark) then return
+			if not text.contains(parameterMark) then return
 			let range = lineRange(text, indent: localIndent, what: "local")
-			let typeAt = pastMark(text, mark: typeSeparator, from: range.nameEnd, what: "local")
-			words.push(DumpedWord.make(text.sliceBytes(localIndent.byteLength(), endPos: range.nameEnd).clone(), second: text.contains(secondWordMark), lo: range.lo, hi: range.hi, out: text.contains(optimizedOutMark), changed: text.contains(byReferenceMark) or text.contains(givenWordMark), ty: text.sliceBytes(typeAt, endPos: text.byteLength()).clone()))
+			words.push(DumpedWord.make(text.sliceBytes(localIndent.byteLength(), endPos: range.nameEnd).clone(), second: text.contains(secondWordMark), lo: range.lo, hi: range.hi, out: text.contains(optimizedOutMark), changed: text.contains(byReferenceMark) or text.contains(givenWordMark)))
 			return
 		end 'local'
 		if not text.startsWith(functionIndent) then return
@@ -1411,25 +1411,22 @@ type ParamCheck
 		let range = lineRange(text, indent: functionIndent, what: "function")
 		owner = text.sliceBytes(functionIndent.byteLength(), endPos: range.nameEnd).clone()
 		breakpoint = functionBreakpoint(text, range: range)
-		hasParams = not text.contains(noParamsMark)
+		params = functionParams(text, range: range)
 	end 'line'
 
-	// flush checks the function the walk has just left: a name with a record that starts at or before the breakpoint, and one
-	// that describes it anywhere, is a parameter (a local of the body starts after it, a slot of the frame covers it, and one
-	// passed on the stack is optimized out from the entry up to the frame setup), and its first word, and its second where
-	// it has a record of one of the type of the first word's record over the breakpoint (a local of the body may take the
-	// parameter's name), must have a record over the breakpoint.
+	// flush checks the function the walk has just left.
 	function flush(mutates self)
-		if hasParams 'described'
-			for i in 0 upto words.count() 'names'
-				let name = (try words.get(i) otherwise panic("gate: a word past the function's")).name.clone()
-				if self.namedBefore(name, before: i) or not self.startsBy(name) then continue 'names'
-				self.checkWord(name, second: false)
-				if self.needsSecond(name) then self.checkWord(name, second: true)
-			end 'names'
-		end 'described'
+		var names = 0 as Count
+		for i in 0 upto words.count() 'names'
+			let name = (try words.get(i) otherwise panic("gate: a word past the function's")).name.clone()
+			if self.namedBefore(name, before: i) then continue 'names'
+			names = try names + 1 otherwise panic("gate: more names than a count holds")
+			self.checkWord(name, second: false)
+			if self.hasSecond(name) then self.checkWord(name, second: true)
+		end 'names'
+		if names > params then overnamed.push("{owner}: {names} parameters named, params={params}")
 		words.clear()
-		hasParams = false
+		params = 0
 	end 'flush'
 
 	function namedBefore(name String, before Count) returns bool
@@ -1440,44 +1437,23 @@ type ParamCheck
 		return false
 	end 'namedBefore'
 
-	function startsBy(name String) returns bool
-		var starts = false
-		var described = false
+	function hasSecond(name String) returns bool
 		for w in words 'words'
-			if w.name != name then continue 'words'
-			if w.lo <= breakpoint then starts = true
-			if self.describes(w) then described = true
-		end 'words'
-		return starts and described
-	end 'startsBy'
-
-	function describes(w DumpedWord) returns bool
-		return not (held and w.out)
-	end 'describes'
-
-	function needsSecond(name String) returns bool
-		let firstHeld = self.heldAs(name, second: false, ty: Option.none)
-		for w in words 'words'
-			if w.name == name and w.second and self.describes(w) and (not firstHeld or self.heldAs(name, second: false, ty: Option.some(w.ty.clone()))) then return true
+			if w.name == name and w.second then return true
 		end 'words'
 		return false
-	end 'needsSecond'
+	end 'hasSecond'
 
-	// heldAs is whether a record of the word of the name holds over the breakpoint, of the type where one is given.
-	function heldAs(name String, second bool, ty Option with String) returns bool
+	// describedAt is whether a record of the word of the name describes it over the breakpoint.
+	function describedAt(name String, second bool) returns bool
 		for w in words 'words'
-			if w.name != name or w.second != second or w.lo > breakpoint or breakpoint >= w.hi or not self.describes(w) then continue 'words'
-			let typed = match ty 'ty'
-				some(t) gives t == w.ty
-				none gives true
-			end 'ty'
-			if typed then return true
+			if w.name == name and w.second == second and w.lo <= breakpoint and breakpoint < w.hi and not (held and w.out) then return true
 		end 'words'
 		return false
-	end 'heldAs'
+	end 'describedAt'
 
 	function checkWord(mutates self, name String, second bool)
-		if self.heldAs(name, second: second, ty: Option.none) then return
+		if self.describedAt(name, second: second) then return
 		let word = "{owner} at {hexText(breakpoint)}: {name} ({"second" if second else "first"} word)"
 		for w in words 'words'
 			if held and w.changed and w.out and w.name == name and w.lo <= breakpoint and breakpoint < w.hi 'unset'
@@ -1499,12 +1475,23 @@ function functionBreakpoint(text String, range CodeRange) returns Count
 	return try range.lo + prologue.unwrap() otherwise panic("gate: a breakpoint past memory")
 end 'functionBreakpoint'
 
+// functionParams is how many parameter words the function of a dump's line, of the range, is passed.
+function functionParams(text String, range CodeRange) returns Count
+	let at = pastMark(text, mark: paramsMark, from: range.nameEnd, what: "function")
+	let stop = indexFrom(text, needle: " ", from: at)
+	if not stop.isSome() then panic("gate: a function's line that ends at its parameters: {text}")
+	return try Count.fromString(text.sliceBytes(at, endPos: stop.unwrap()).clone()) otherwise panic("gate: a count of parameters that is no count: {text}")
+end 'functionParams'
+
 let localIndent = "        "
 
 let optimizedOutMark = "  optimized-out"
 
-// inlinedBodyMark is the mark of a local an inlined body declares, which is no parameter of the function its copy is in.
+// inlinedBodyMark is the mark of a local an inlined body declares.
 let inlinedBodyMark = "  in ["
+
+// parameterMark marks a record of a parameter of its function.
+let parameterMark = "(parameter)"
 
 let functionIndent = "    "
 
@@ -1514,7 +1501,7 @@ let typeSeparator = "  : "
 
 let prologueMark = "  prologue=+0x"
 
-let noParamsMark = "  params=0  "
+let paramsMark = "  params="
 
 let lineFeed = 10 as Byte
 
@@ -1522,8 +1509,8 @@ let carriageReturn = 13 as Byte
 
 // checkedParameters is the check of the parameter words of the functions of a dump of the functions, which are to be described at
 // their function's breakpoint, or, where held, in a register or a slot there. It lists each as `<function> at 0x<breakpoint>: <name>
-// (<first|second> word)`.
-function checkedParameters(dump String, held bool) returns ParamCheck
+// (<first|second> word)`. It fails where a function of the dump of the functions of what names more parameters than it has.
+function checkedParameters(dump String, held bool, what String) returns ParamCheck throws sys.Failure
 	var check = ParamCheck.new(held)
 	var start = 0 as Count
 	while start < dump.byteLength() 'lines'
@@ -1537,13 +1524,14 @@ function checkedParameters(dump String, held bool) returns ParamCheck
 		start = stop + 1
 	end 'lines'
 	check.flush()
+	if check.overnamed.count() > 0 then throw sys.fail("debug info: {check.overnamed.count()} functions of {what} mark more names as parameters than they are passed words; the first: {firstNamed(check.overnamed)}")
 	return check
 end 'checkedParameters'
 
 // describedParameters fails where a parameter word of a function of the dump of the functions of what is not described at its
 // function's breakpoint.
 function describedParameters(dump String, what String) throws sys.Failure
-	let unreadable = checkedParameters(dump, held: false).unreadable.clone()
+	let unreadable = (try checkedParameters(dump, held: false, what: what)).unreadable.clone()
 	if unreadable.count() > 0 then throw sys.fail("debug info: {unreadable.count()} parameter words of {what} are not described where a breakpoint on their function stops (its prologue's end), so its locals cannot be read there; the first: {firstNamed(unreadable)}")
 end 'describedParameters'
 
@@ -1556,7 +1544,7 @@ let paramsWeighed = "weighed"
 // heldParameters fails where a parameter word of the params program, whose functions dump has, is in no register or slot at its
 // function's breakpoint, but for one by sets, which of the program's own functions are those of paramsGiven and paramsWeighed alone.
 function heldParameters(dump String, what String) throws sys.Failure
-	let check = checkedParameters(dump, held: true)
+	let check = try checkedParameters(dump, held: true, what: what)
 	if check.unreadable.count() > 0 then throw sys.fail("debug info: {check.unreadable.count()} parameter words of {what} are not held in a register or a slot where a breakpoint on their function stops (its prologue's end), so its locals cannot be read there; the first: {firstNamed(check.unreadable)}")
 	var own = StringArray.create(0)
 	for word in check.unset 'own'

@@ -4736,8 +4736,7 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   ends the entry (`BlockLayout.entryMark`) and the prologue ends at it, so the address is one only a call runs, once per
   call, on every target. A breakpoint on the function, which stands there, finds every parameter described, and the debug
   info step holds every parameter word of the compiler's own build, and of its params program on every target, to a record
-  there, a word passed on the stack among them, which a record that it is optimized out from the function's entry names as
-  a parameter; on arm64 it checks that no branch of the params program's loop goes to that address, and on x64-windows that a
+  there, a word passed on the stack among them; it finds the parameters by the flag `parameter` of their records; on arm64 it checks that no branch of the params program's loop goes to that address, and on x64-windows that a
   breakpoint on the loop's function stops once. The code after a jump table opens a row of its own (`CodeUnit.noteTableEnd`).
 - **Array elements held by a loop** (`opt/elements.maxon`) are not in memory while the loop runs: it reads each from the
   array's buffer as it is entered and stores the ones it writes back on every way out. Under debug info the pass says so in
@@ -4772,10 +4771,13 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   place, where a struct's place holds the address of its box, which is what a variable of it holds as well. An array's size is
   its elements' stride in its buffer (`ir.holdingBytes` of how the buffer holds an element: a word, a String's two words, the
   words of a record held in place, one byte for a packed byte or small enum). A local is `indirect` when `ir.holding` says a
-  variable of its type holds an address, and `byRef` (this compiler's flag) when it is a parameter taken by `mutates` or `sets`,
-  whose location holds the address of the caller's place that holds the value, or of the box that the place is a piece offset past;
-  a parameter whose word comes back in a register is none.
-- **The sidecar** has maxon's layout (`maxon-bin/mxdbg/format.maxon`, its figures the `sidecar` rows of `abi.tsv`), format version 17: a 184-byte header (the target, the
+  variable of its type holds an address, and `byRef` (this compiler's flag) when its location holds the address of the place
+  that holds the value, or one that the place is a piece offset past: a parameter taken by `mutates` or `sets`, whose address is
+  the caller's place's or its box's (a parameter whose word comes back in a register is none), and what a closure captured, whose
+  address is the closure's environment's. The word at the place of a capture by address, a variable that the closure may change,
+  is the variable's address, which `byAddress` (this compiler's) says. `parameter` (this compiler's) marks each record of a
+  parameter of the function, and none of a body inlined into it: what a closure captured is no parameter of its body.
+- **The sidecar** has maxon's layout (`maxon-bin/mxdbg/format.maxon`, its figures the `sidecar` rows of `abi.tsv`), format version 20: a 184-byte header (the target, the
   build id, the root as an absolute path whatever its spelling on the command line, the image base, the compiler), the files (each named by `mxdbg.MxdbgSourcePlaces.recordedName` and read back by its
   `sourcePath`, one pair over `mxdbg.rootDirectory`: a file of a tier of the library by the tier's directory and its path below it,
   `runtime/<file>`, `stdlib/<path>` or `scriptlib/<path>` as maxon names them, read from that tier of the compiler that reads the
@@ -4818,7 +4820,8 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   `ImageTextRva` to where the image's headers end the code) and refuses a sidecar of another build, naming both IDs.
   "Where it differs from Maxon" lists what v1 leaves empty.
 - **`debug --dump-info`** prints the sections as maxon's does: each function with its frame, `  as <display name>` where that is not its link name, and its locals (a register by
-  its name, a slot as `[rbp-0x18]` or `[x29+0x20]`, an indirect value marked `*`, a String's second word as such, a
+  its name, a slot as `[rbp-0x18]` or `[x29+0x20]`, an indirect value marked `*`, a record of a parameter `(parameter)`, a
+  String's second word as such, one by reference `(by reference)`, one by address `(by address)` too, a
   constant as `constant 7`, and with the constant words that hold it, `words [first, end) = ...`, one past its figure, a
   constant address as `constant-address +0x<offset>`, and a split piece marked `+<hex>` before any inline-site mark by `localLine`), the held elements (`held`, each
   `[start, end)  <address of the buffer> +0x<offset> = <word>  in <function>`), the types with their fields, the line table (`lines`, with each row's code offset; `statements`, the same rows without it), the places of statements with no code (`places`, each
@@ -5167,8 +5170,8 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   --debug-info --verify-ir` holds the corpus's programs to it, as the focused gate's `corpus cases` and the `corpus` step of an arm64
   Linux host run it. The gate's
   `debug info` step builds programs on the four native targets with and without the flag, compares the executables, verifies the
-  spans of `maxon-bin` and those programs, walks the sidecar of `maxon-bin`, holds every parameter word of `maxon-bin`, and
-  on each target of the params program (`tests/check/debug-info-params.maxon`), to a register or a slot where a breakpoint on its
+  spans of `maxon-bin` and those programs, walks the sidecar of `maxon-bin`, holds every parameter word of `maxon-bin` and
+  each function of it to no more names marked as parameters than it is passed words, and on each target of the params program (`tests/check/debug-info-params.maxon`), to a register or a slot where a breakpoint on its
   function stops, but for a `sets` parameter, or a `mutates` one that is never read, which nothing holds there, reads on a host the debugger serves, at each pass of a loop
   after a first statement with no code, the local that statement declares, holds the dump of a program's locals to a register, a frame
   slot, a String's second word and a record's fields on each target, holds the dump of that program on each target to where
@@ -5198,7 +5201,9 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   The outer program (`tests/check/debug-info-outer.maxon`) has such a session read, in the frames around a stop and in those of a parked green thread, a
   word, a String, a float and a record that a caller goes on with after its call.
   The sidecar of a target the host does not run is held by the dump alone. The
-  sidecar is the only debug info any target writes (no PDB or CodeView, no DWARF); a closure's capture is not described. The parameters and locals of a function copied into its
+  sidecar is the only debug info any target writes (no PDB or CodeView, no DWARF). A closure's body names what the closure
+  captured, at its place in the environment, while code still has the environment; a parallel loop's chunk names none. The
+  parameters and locals of a function copied into its
   caller are described at each copy, each naming the inline site whose body declares it (`ir.carryLocals`), so a stop
   in a copy reads the callee's and the frame of the function it was copied into reads that one's. A record whose box `BoxSlots`
   made a slot per field, or a frame area `FrameAreas` made a slot per word, is described by its per-word piece records
