@@ -10,10 +10,11 @@ let cgroupName = "cgroup"
 // The file that a program reads the longest backlog of a listener from, which is the one file with bytes that the model's openat opens.
 let backlogLimitPath = "/proc/sys/net/core/somaxconn"
 
-// The link that the model's readlinkat answers no such file for, where the directory is the one that a program that ends gives.
+// The link of a process's own executable, and the path of the program, which it leads to: the same for every program, on every host. The
+// file is alone in its directory, with no sidecar.
 let executableLink = "/proc/self/exe"
 
-let endingDirectory = 0 as Count
+let programPath = "/maxon/program"
 
 // An argument of a call that is an int is its low 32 bits, and negative where the highest of them is set.
 let intArgumentMask = 0xffffffff as Count
@@ -415,8 +416,8 @@ extension Machine
 	end 'ioctlOf'
 
 	// openatCall is openat(directory, path, flags, mode): the model's files are the FIFOs (fifos.maxon). The path of a cgroup,
-	// which a program reads for its CPU quota, is no such file, and any other is a gap. One that waits for the other end of a FIFO is made
-	// again.
+	// which a program reads for its CPU quota, and one beside the program are no such file, and any other is a gap. One that waits for the
+	// other end of a FIFO is made again.
 	function openatCall(mutates self, args Words) returns SyscallOutcome
 		let flags = argumentAt(args, at: openFlagsArg) and intArgumentMask
 		match thread.midway() 'midway'
@@ -435,18 +436,28 @@ extension Machine
 	function pathOpened(mutates self, path String, flags Count) returns SyscallOutcome
 		if fifoMayBe(path) then return self.namedOpened(path, flags: flags)
 		if path == backlogLimitPath and (flags and accessModeMask) == linuxAccessReadOnly then return self.opening(FixedFile.of("{largestBacklog}\n"), access: linuxAccessReadOnly, flags: flags)
-		return pathAnswer(path, call: "openat", missing: cgroupName, asked: true)
+		if path.contains(cgroupName) or (besideProgram(path) and (flags and linuxOpenCreate) == 0) then return failure(linuxEnoent)
+		return gapOf(GapKind.files, what: "openat of {path}")
 	end 'pathOpened'
 
-	// readlinkatCall is readlinkat(directory, path, buffer, size): the link of the running executable is no such file for a program that
-	// ends, which asks for its sidecar (runtime/tracenames.maxon, sidecarOpened) and goes on without. A program that asks for its own path
-	// meets a gap, as with any other link: its run would end by the answer.
+	// readlinkatCall is readlinkat(directory, path, buffer, size), whose size is an int that the system looks at first: the link of the
+	// program's own executable leads to its path. The program is no link, none is beside it, and any other path is a gap.
 	function readlinkatCall(mutates self, args Words) returns SyscallOutcome
+		let size = argumentAt(args, at: 3) and intArgumentMask
+		if size == 0 or isNegativeInt(size) then return failure(linuxEinval)
 		return match consumes pathAt(memory, address: argumentAt(args, at: 1)) 'path'
 			refused(outcome) gives outcome
-			path(path) gives pathAnswer(path, call: "readlinkat", missing: executableLink, asked: argumentAt(args, at: 0) == endingDirectory)
+			path(path) gives self.linkRead(path, address: argumentAt(args, at: 2), most: size)
 		end 'path'
 	end 'readlinkatCall'
+
+	function linkRead(mutates self, path String, address Count, most Count) returns SyscallOutcome
+		if path == programPath then return failure(linuxEinval)
+		if besideProgram(path) then return failure(linuxEnoent)
+		if path != executableLink then return gapOf(GapKind.files, what: "readlinkat of {path}")
+		var target = Chunk.of(programPath.toByteArray())
+		return SyscallOutcome.returned(try target.readTo(memory, address: address, most: most) otherwise return failure(linuxEfault))
+	end 'linkRead'
 end 'Machine'
 
 function statusStored(mutates memory Memory, address Count, status FileStatus, size Count) returns SyscallOutcome
@@ -485,8 +496,8 @@ function pathAt(mutates memory Memory, address Count) returns NamedPath
 	return NamedPath.path(String.from(bytes))
 end 'pathAt'
 
-// pathAnswer is what a call answers of a path: no such file for one that has missing in it where asked says so, else a gap.
-function pathAnswer(path String, call String, missing String, asked bool) returns SyscallOutcome
-	if asked and path.contains(missing) then return failure(linuxEnoent)
-	return gapOf(GapKind.files, what: "{call} of {path}")
-end 'pathAnswer'
+// besideProgram is whether a path is of a name in the program's directory that begins with the program's own and is not it.
+function besideProgram(path String) returns bool
+	let rest = try path.cutPrefix(programPath) otherwise return false
+	return rest != "" and not rest.contains("/") and path.toByteArray().count() <= longestName
+end 'besideProgram'

@@ -557,26 +557,42 @@ test 'a hard limit is not raised, as of a process without CAP_SYS_RESOURCE'
 	Expect.equal(failedWith(m, number: linuxSysPrlimit64, args: raised), expected: linuxEperm)
 end 'a hard limit is not raised, as of a process without CAP_SYS_RESOURCE'
 
-// expectOneMissing holds a call of a path in a directory, by its number, to answer no such file for the path missing, and a gap for
-// /etc/hosts.
-function expectOneMissing(number Count, directory Count, missing ByteArray, call String) throws TestFailure
+// expectOneMissing holds a call of a path, by its number, to answer no such file for the path missing, and a gap for /etc/hosts.
+function expectOneMissing(number Count, missing ByteArray, last Count, call String) throws TestFailure
 	var m = kernelRig(ByteArray.create(0), seed: 0)
 	putBytes(m, address: scratch, text: missing)
-	try Expect.equal(failedWith(m, number: number, args: [directory, scratch, scratch, 0] as Words), expected: linuxEnoent)
+	try Expect.equal(failedWith(m, number: number, args: [currentDirectory, scratch, 0, last] as Words), expected: linuxEnoent)
 	putBytes(m, address: scratch + 64, text: b"/etc/hosts\x00")
-	let other = metGap(m, number: number, args: [directory, scratch + 64, scratch, 0] as Words)
+	let other = metGap(m, number: number, args: [currentDirectory, scratch + 64, 0, last] as Words)
 	try Expect.equal(other.what, expected: "{call} of /etc/hosts")
 	try Expect.isTrue(other.kind == GapKind.files, message: "{call} is a call of a file")
 end 'expectOneMissing'
 
 test 'openat of a cgroup path is no such file and any other path is a gap'
-	expectOneMissing(linuxSysOpenat, directory: currentDirectory, missing: b"/sys/fs/cgroup/cpu.max\x00", call: "openat")
+	expectOneMissing(linuxSysOpenat, missing: b"/sys/fs/cgroup/cpu.max\x00", last: 0, call: "openat")
 end 'openat of a cgroup path is no such file and any other path is a gap'
 
-test 'the link of the running executable is no such file for a program that ends, and any other question of a link is a gap'
-	expectOneMissing(linuxSysReadlinkat, directory: endingDirectory, missing: b"/proc/self/exe\x00", call: "readlinkat")
+test 'the program has no sidecar, whether a program asks by openat or by readlinkat, and what would make one is a gap'
+	expectOneMissing(linuxSysOpenat, missing: b"/maxon/program.mxdbg\x00", last: 0, call: "openat")
+	expectOneMissing(linuxSysReadlinkat, missing: b"/maxon/program.mxdbg\x00", last: 64, call: "readlinkat")
+	var m = kernelRig(ByteArray.create(0), seed: 0)
+	putBytes(m, address: scratch, text: b"/maxon/program.mxdbg\x00")
+	Expect.equal(metGap(m, number: linuxSysOpenat, args: [currentDirectory, scratch, linuxOpenCreate, 0] as Words).what, expected: "openat of /maxon/program.mxdbg")
+	putBytes(m, address: scratch, text: b"/maxon/program/../etc\x00")
+	Expect.equal(metGap(m, number: linuxSysOpenat, args: [currentDirectory, scratch, 0, 0] as Words).what, expected: "openat of /maxon/program/../etc")
+end 'the program has no sidecar, whether a program asks by openat or by readlinkat, and what would make one is a gap'
+
+// expectOwnLink holds the link of the running executable, asked for by a call that names directory and has room, to fill a buffer of `~` so.
+function expectOwnLink(directory Count, room Count, count Count, buffer String) throws TestFailure
 	var m = kernelRig(ByteArray.create(0), seed: 0)
 	putBytes(m, address: scratch, text: b"/proc/self/exe\x00")
-	let own = metGap(m, number: linuxSysReadlinkat, args: [currentDirectory, scratch, scratch, 0] as Words)
-	Expect.equal(own.what, expected: "readlinkat of /proc/self/exe")
-end 'the link of the running executable is no such file for a program that ends, and any other question of a link is a gap'
+	putBytes(m, address: scratch + 64, text: b"~~~~~~~~~~~~~~~~")
+	try Expect.equal(callOn(m, number: linuxSysReadlinkat, args: [directory, scratch, scratch + 64, room] as Words), expected: count)
+	let held = try m.memory.readBytes(scratch + 64, count: 16) otherwise panic("the buffer is not mapped")
+	try Expect.equal(String.from(held), expected: buffer)
+end 'expectOwnLink'
+
+test 'the link of the running executable is the path of the program, whatever the directory, with no zero behind it'
+	expectOwnLink(currentDirectory, room: 64, count: 14, buffer: "/maxon/program~~")
+	expectOwnLink(0, room: 6, count: 6, buffer: "/maxon~~~~~~~~~~")
+end 'the link of the running executable is the path of the program, whatever the directory, with no zero behind it'

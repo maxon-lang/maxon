@@ -9175,7 +9175,8 @@ same routines and the same image.
     writes, the first to wait is woken, and it alone ("A wait", below). An open of a FIFO takes its number, then waits for one of the other end, and goes on though that one be closed again
     by then; with `O_NONBLOCK` one to write fails with `ENXIO` where nobody reads. The names are as many as a FIFO needs: one name in `/tmp` or
     `/dev/shm`, which hold nothing but the FIFOs that `mknodat` made. The runtime's look at `/proc/sys/net/core/somaxconn` finds a file of one
-    line (`fixedfiles.maxon`). Any other path of a file is a gap of `files`; a pipe of packets
+    line (`fixedfiles.maxon`). The link `/proc/self/exe` leads to `/maxon/program`, the path of every program on the model (`programPath`),
+    which is alone in its directory. Any other path of a file is a gap of `files`; a pipe of packets
     (`O_DIRECT`) and one of notifications are gaps of `unmodelled`.
   - **Socket pairs** (`sockets.maxon`) are Linux's `net/unix/af_unix.c`: `socketpair` of `AF_UNIX`, a stream or sequenced packets, each end an
     object that names the other. What one end's call does to the other (`Passed`: packets, room given back, halves ended, an error) is handed
@@ -11866,7 +11867,7 @@ the scheduler), for the SIGQUIT dump and for the `freed at` and `allocated at` l
   of offsets before it gives the calls. A name that the line has no room for, over about 3.4 KB, is left out of its line. What is
   hidden is decided by the function's or the inlined copy's `origin` word: the runtime's and the compiler's own. A fault while
   naming ends the program with 2 through the door's second ending, with no exit hook run, so a coverage or heap profile file is
-  then not written. On the machine model the path of the executable is no file, and the program ends with its offsets
+  then not written. On the machine model no sidecar is beside the program, which ends with its offsets
   (`maxon-bin/model/fds.maxon`).
 
 **A CPU profile.** `runtime/cpuprofile.maxon` samples a program from inside, after Go's `runtime/pprof`: on Linux and macOS SIGPROF comes
