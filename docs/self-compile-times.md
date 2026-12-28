@@ -2050,6 +2050,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-27 23:46:45 | 6981b1db | The debugger's tests of a door wait for main at a place of its own, not for a count of every thread's calls | 523955 | 9412 | 9212 | 9024 | 25952704 | 1994.6 | 2091.7 | eric-pc x64-windows | Instructions +2.94% since b8fb05af | 5182 | 120804 | 0.8 | 1.8 | 1.2 | 29891 | — | 258262177880 (index 96.966795, ec8782d8) |
 | 2026-12-27 23:56:11 | 6b14e502 | The cases of a dropped child's reap know the program's children by their ids, not by what ps says of them | 523955 | 9408 | 9060 | 9077 | 25952704 | 1992.7 | 2095.1 | eric-pc x64-windows | unsettled, Instructions +3.06% since b8fb05af | 5327 | 120804 | 2.1 | 2.5 | 1.0 | 29871 | — | 258459097103 (index 97.075318, 6981b1db) |
 | 2026-12-27 23:58:29 | 9133307c | The case of a dump that names another green thread than the one that runs does so on the thread's own stack | 523955 | 10120 | 9994 | 9468 | 25952704 | 1993.5 | 2092.0 | eric-pc x64-windows | busy machine | 5531 | 120804 | 6.4 | 75.7 | 1.3 | 30151 | — | 259345598943 (index 96.961157, 6981b1db) |
+| 2026-12-28 00:11:32 | 688188fb | A server test whose compiler is released, or whose reader is dropped, while its standard error is read does not fail for it | 523955 | 10136 | 10120 | 9164 | 25952704 | 1980.2 | 2083.7 | eric-pc x64-windows | Instructions +3.02% since b8fb05af | 5342 | 120804 | 5.3 | 0.7 | 1.4 | 29875 | — | 258362251111 (index 97.034826, 6981b1db) |
 
 ## Accepted rises
 
@@ -3262,6 +3263,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-27 23:46:45 | 6981b1db | eric-pc x64-windows | 6 | 49827875 | 11233.5 | 15265 | 1162.8 | 1.998 | 2.02 | 1.76 | — | 31651362 | 2.000 |
 | 2026-12-27 23:56:11 | 6b14e502 | eric-pc x64-windows | 6 | 49827875 | 11233.5 | 15421 | 1154.6 | 1.998 | 1.82 | 1.73 | — | 31651362 | 2.000 |
 | 2026-12-27 23:58:29 | 9133307c | eric-pc x64-windows | 6 | 49827875 | 11233.5 | 17078 | 1154.1 | 1.998 | 2.15 | 1.83 | — | 31651362 | 2.000 |
+| 2026-12-28 00:11:32 | 688188fb | eric-pc x64-windows | 6 | 49827875 | 11233.5 | 15687 | 1156.5 | 1.998 | 2.42 | 1.88 | — | 31651362 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
