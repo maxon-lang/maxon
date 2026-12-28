@@ -1265,23 +1265,26 @@ type LibrarySearch
 	function staticAnswer(declared String, dir String, mutates record SearchRecord) returns LibraryAnswer
 		let given = self.namedAnswer(declared, asked: declared, dir: dir, record: record)
 		if given.isSome() then return given.unwrap()
-		var path = ""
-		match consumes staticLibraryPlace(declared, directory: dir) 'place'
-			at(spelled) then path = spelled
-			elsewhere(spelled) then return LibraryAnswer.unread(Option.some(spelled), reason: "{objects.noFileThere}; {objects.ownPathFix}")
-			nowhere(why) then return LibraryAnswer.unread(Option.none, reason: "it {why}")
+		return match consumes staticLibraryPlace(declared, directory: dir) 'place'
+			at(read, spelled) gives self.answerOfStatic(read, path: spelled, declared: declared, dir: dir, record: record)
+			elsewhere(spelled) gives LibraryAnswer.unread(Option.some(spelled), reason: "{objects.noFileThere}; {objects.ownPathFix}")
+			nowhere(why) gives LibraryAnswer.unread(Option.none, reason: "it {why}")
 		end 'place'
+	end 'staticAnswer'
+
+	// answerOfStatic is what the file at read answers for the static library declared, which a report shows as path.
+	function answerOfStatic(read String, path String, declared String, dir String, mutates record SearchRecord) returns LibraryAnswer
 		var bytes as ByteArray
-		match consumes record.disk.bytes(path) 'bytes'
+		match consumes record.disk.bytes(read) 'bytes'
 			read(found) then bytes = found
-			absent then return LibraryAnswer.unread(Option.some(path), reason: "{objects.noFileThere}; {objects.ownPathFix}")
-			unread(reason) then return LibraryAnswer.unread(Option.some(path), reason: reason)
+			absent then return LibraryAnswer.unread(Option.some(path.clone()), reason: "{objects.noFileThere}; {objects.ownPathFix}")
+			unread(reason) then return LibraryAnswer.unread(Option.some(path.clone()), reason: reason)
 		end 'bytes'
 		return match consumes libraryContentIn(bytes) 'content'
-			unread(reason, _) gives LibraryAnswer.unread(Option.some(path), reason: reason)
+			unread(reason, _) gives LibraryAnswer.unread(Option.some(path.clone()), reason: reason)
 			read(held) gives self.answerOfRead(path, file: held, declared: declared, asked: declared, advice: "", programDir: dir, record: record)
 		end 'content'
-	end 'staticAnswer'
+	end 'answerOfStatic'
 
 	// movedBy is the first variable that is set which may put another file in the place of asked.
 	function movedBy(asked String) returns Option with String

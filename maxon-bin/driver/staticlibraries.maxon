@@ -89,7 +89,7 @@ type StaticLibraryFiles
 	function archiveNamed(mutates self, name String, declaring String, home ast.Home) returns objects.NamedArchive
 		var path = ""
 		match consumes staticLibraryPlace(name, directory: project.parentDir(declaring)) 'place'
-			at(spelled) then path = project.absolutePath(spelled)
+			at(read, _) then path = read
 			elsewhere(spelled) then return objects.NamedArchive.make(name.clone(), path: spelled, content: objects.ArchiveContent.absent)
 			nowhere(why) then return objects.NamedArchive.make(name.clone(), path: name.clone(), content: objects.ArchiveContent.unanchored(why))
 		end 'place'
@@ -102,7 +102,8 @@ end 'StaticLibraryFiles'
 
 // StaticLibraryPlace is where the name of a static library leads.
 union StaticLibraryPlace
-	at(path String)
+	// read is the file that is read, and spelled is how a report may show it.
+	at(read String, spelled String)
 	// A whole path of Windows, which this host has no file at.
 	elsewhere(path String)
 	nowhere(why String)
@@ -113,12 +114,18 @@ end 'StaticLibraryPlace'
 function staticLibraryPlace(name String, directory String) returns StaticLibraryPlace
 	let spelled = name.replace(windowsOtherSeparator, with: portableSeparator)
 	return match consumes project.writtenPathOf(spelled, windows: true) 'written'
-		fromItsFile gives StaticLibraryPlace.at(pathIn(directory, name: spelled))
-		whole gives StaticLibraryPlace.at(spelled)
+		fromItsFile gives staticLibraryAt(pathIn(directory, name: spelled))
+		whole gives staticLibraryAt(spelled)
 		wholeElsewhere gives StaticLibraryPlace.elsewhere(spelled)
 		unanchored(why) gives StaticLibraryPlace.nowhere(why)
 	end 'written'
 end 'staticLibraryPlace'
+
+// Windows takes `.` and `..` out of a path before it looks for the file, where POSIX walks them: they are taken out here, so that
+// every host reads the one file.
+function staticLibraryAt(spelled String) returns StaticLibraryPlace
+	return StaticLibraryPlace.at(project.absolutePath(spelled), spelled: spelled.clone())
+end 'staticLibraryAt'
 
 // staticLibraryName is the name by which a foreign type in a source file at output names the static library at path: its path from
 // the file's directory, or its absolute path where no such path leads to it, as to another drive.
