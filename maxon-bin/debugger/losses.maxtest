@@ -1,0 +1,288 @@
+// What a session answers in each of its states as its program's end comes to it: the loss of the exit, the exit, the one after the other,
+// a refusal of the system's, and a thread that is gone. The end comes from a scripted host here (CodeHost), and from another process in
+// the tests of a session's waits.
+
+// AnsweredMotion is a motion that the program's end comes to.
+enum AnsweredMotion
+	runs
+	steps
+	finishes
+	pauses
+end 'AnsweredMotion'
+
+let motionsAnswered = [AnsweredMotion.runs, AnsweredMotion.steps, AnsweredMotion.finishes, AnsweredMotion.pauses]
+
+let endedCode = 3 as Count
+
+// engineIn is the program in a motion, begun, whose events are those given.
+function engineIn(motion AnsweredMotion, consumes after ScriptedEvents) returns DebugEngine with CodeHost
+	return match motion 'motion'
+		runs gives divertedRun(after)
+		steps gives divertedWalk(after)
+		finishes gives finishing(after)
+		pauses gives pausing(after)
+	end 'motion'
+end 'engineIn'
+
+function finishing(consumes after ScriptedEvents) returns DebugEngine with CodeHost
+	var engine = onGreenStack(after)
+	if engine.finish(0).isSome() then panic("the finish answered before the program ran")
+	return engine
+end 'finishing'
+
+function pausing(consumes after ScriptedEvents) returns DebugEngine with CodeHost
+	var engine = divertedRun(after)
+	if engine.pause().isSome() then panic("the pause answered before the program stopped")
+	return engine
+end 'pausing'
+
+function eventsOf(events HostEvents) returns ScriptedEvents
+	var scripted = ScriptedEvents.create(0)
+	for event in events 'events'
+		scripted.push(ScriptedEvent.make(event.clone(), shows: Option.none))
+	end 'events'
+	return scripted
+end 'eventsOf'
+
+function helperGone() returns HostEvent
+	return HostEvent.lost(LossReason.helperEnded)
+end 'helperGone'
+
+function waitRefused() returns HostEvent
+	return HostEvent.lost(LossReason.refused("the wait for the program's end", error: "denied"))
+end 'waitRefused'
+
+function lostLine(words String) returns String
+	return "\{\"event\":\"lost\",\"reason\":\"{words}\"\}"
+end 'lostLine'
+
+let helperWords = "its helper maxon-reaper ended while it ran, and the debugger ended it"
+
+let untoldWords = "its helper maxon-reaper ended before it told the exit"
+
+// expectOver holds an engine to having no program left: no motion, no pause that is owed, and nothing that a command could move.
+function expectOver(engine DebugEngine with CodeHost, failed bool, label String) throws TestFailure
+	try Expect.isTrue(engine.state == ProgramState.ended, message: "{label}: the program has ended")
+	try Expect.isFalse(engine.isMoving() or engine.breakInPending or engine.isStanding(), message: "{label}: nothing of the program is waited for")
+	try Expect.equal(engine.failedSession, expected: failed, message: "{label}: the session's own code")
+end 'expectOver'
+
+test 'each motion is answered by the end that comes first, once'
+	for motion in motionsAnswered 'motions'
+		for (events, line, failed) in [([helperGone()], lostLine(helperWords), true), ([helperGone(), HostEvent.exited(endedCode)], lostLine(helperWords), true), ([HostEvent.lost(LossReason.exitUntold)], lostLine(untoldWords), true), ([waitRefused()], lostLine("the system refused the wait for the program's end (denied), and the debugger ended it"), true), ([HostEvent.exited(endedCode)], replyLine(DebugReply.exited(endedCode)), false), ([HostEvent.exited(endedCode), helperGone()], replyLine(DebugReply.exited(endedCode)), false)] 'ends'
+			var engine = engineIn(motion, after: eventsOf(events))
+			try Expect.equal(settledLine(engine), expected: line, message: "{motion.name}: the answer")
+			try expectOver(engine, failed: failed, label: motion.name)
+		end 'ends'
+	end 'motions'
+end 'each motion is answered by the end that comes first, once'
+
+test 'a stop with no thread left is answered by the end, or by its refusal where none comes'
+	for (events, line) in [([HostEvent.paused, HostEvent.exited(endedCode)], replyLine(DebugReply.exited(endedCode))), ([HostEvent.paused, helperGone()], lostLine(helperWords)), ([HostEvent.paused], lostLine("the system refused the list of the program's threads ({livesOnError}), and the debugger ended it"))] 'ends'
+		var engine = pausing(eventsOf(events))
+		engine.host.lists = false
+		try Expect.equal(settledLine(engine), expected: line, message: "the pause's answer")
+		try Expect.isTrue(engine.state == ProgramState.ended and not engine.breakInPending, message: "the program has ended")
+	end 'ends'
+end 'a stop with no thread left is answered by the end, or by its refusal where none comes'
+
+test 'a branch that can no longer be read is told of as the end of the program'
+	var engine = divertedEngine(eventsOf([HostEvent.exited(endedCode)]))
+	engine.host.codeEnd = 0
+	engine.host.events = eventsOf([HostEvent.exited(endedCode)])
+	_ = try engine.branchLength(spinPc) otherwise (why) 'gone'
+		try Expect.equal(replyLine(engine.goneBy(why)), expected: replyLine(DebugReply.exited(endedCode)), message: "the answer")
+		return
+	end 'gone'
+	try Expect.fail("a branch of a program that is gone was read")
+end 'a branch that can no longer be read is told of as the end of the program'
+
+test 'the end of a program that stands is told with no command, before the client s next message and after its last answer'
+	for ending in [helperGone(), HostEvent.lost(LossReason.exitUntold), waitRefused(), HostEvent.exited(endedCode)] 'ends'
+		for state in [ProgramState.stopped, ProgramState.parked] 'states'
+			var standing = divertedEngine(ScriptedEvents.create(0))
+			standing.state = state
+			standing.host.atRest = [HostEvent.woken, ending.clone()]
+			let answer = "answered" if state == ProgramState.stopped else "answered {replyLine(DebugReply.failed(notStartedMessage))}"
+			let client = ToldClient.make(["threads", lastMessage], expected: ["heard threads", answer, "settled ended", "heard {lastMessage}", "answered"], begins: state)
+			_ = serveClient(DebugSession.make(standing), client: client, countsWaits: false, ordered: false)
+		end 'states'
+	end 'ends'
+end 'the end of a program that stands is told with no command, before the client s next message and after its last answer'
+
+test 'a detach is answered by the end that comes before it, and a detached program by its own'
+	var gone = divertedRun(eventsOf([helperGone()]))
+	try Expect.equal(replyLine(gone.detach()), expected: lostLine(helperWords), message: "a loss before the program was let go")
+	try expectOver(gone, failed: true, label: "a loss before the program was let go")
+	for (exit, line) in [(ProgramExit.lost(LossReason.exitUntold), lostLine(untoldWords)), (ProgramExit.exited(endedCode), replyLine(DebugReply.exited(endedCode)))] 'ends'
+		var engine = divertedRun(eventsOf([HostEvent.paused]))
+		engine.host.ownEnd = Option.some(exit.clone())
+		try Expect.equal(replyLine(engine.detach()), expected: replyLine(DebugReply.detached), message: "the program is let go")
+		try Expect.equal(replyLine(engine.awaitDetachedEnd(1000)), expected: line, message: "its own end")
+	end 'ends'
+end 'a detach is answered by the end that comes before it, and a detached program by its own'
+
+test 'a launch whose program is gone is refused with the end that comes first'
+	let lostWords = lostText(LossReason.helperEnded.words())
+	let endedWords = "the program ended before the debugger could stop it"
+	for (events, words, failed) in [([helperGone()], lostWords.clone(), true), ([helperGone(), HostEvent.exited(endedCode)], lostWords.clone(), true), ([waitRefused()], lostText("the system refused the wait for the program's end (denied), and the debugger ended it"), true), ([HostEvent.exited(endedCode)], endedWords.clone(), false), ([HostEvent.exited(endedCode), helperGone()], endedWords.clone(), false)] 'ends'
+		var engine = divertedEngine(ScriptedEvents.create(0))
+		engine.host.events = eventsOf(events)
+		let refusal = match consumes engine.waitLoader(spinPc) 'loader'
+			parked gives "parked"
+			refused(reason) gives reason
+		end 'loader'
+		try Expect.equal(refusal, expected: words, message: "the refusal")
+		try expectOver(engine, failed: failed, label: words)
+	end 'ends'
+end 'a launch whose program is gone is refused with the end that comes first'
+
+test 'the session s end takes a loss for the program s end'
+	var engine = divertedRun(eventsOf([helperGone()]))
+	engine.terminate()
+	try expectOver(engine, failed: false, label: "the session's end")
+end 'the session s end takes a loss for the program s end'
+
+// unendedOf is why part of the tree of a lost program may run on, by the reply that says the loss.
+function unendedOf(reply DebugReply) returns Option with String
+	return match reply 'reply'
+		lost(_, unended) gives unended.clone()
+		breakpoint or
+		stopped or
+		walked or
+		frameSelected or
+		threads or
+		greenThread or
+		locals or
+		value or
+		exited or
+		crashed or
+		timedOut or
+		failed or
+		help or
+		detached or
+		traced gives panic("the loss answered {replyLine(reply)}")
+	end 'reply'
+end 'unendedOf'
+
+test 'a loss says why part of the program s tree may run on, and the session exits saying so'
+	var engine = divertedRun(eventsOf([helperGone()]))
+	engine.host.unendedBy = [unendedReason, unendedReason]
+	var unasked = ClientLine.unasked()
+	match consumes engine.advance(unasked, ask: HostWait.within(1000), started: Clock.nowMs()) 'progress'
+		settled(reply) then try Expect.equal(leftWords(unendedOf(reply)), expected: unendedReason, message: "the reply's own field")
+		running then try Expect.fail("the loss settled nothing")
+	end 'progress'
+	let client = ToldClient.make([lastMessage], expected: ["heard {lastMessage}", "answered {replyLine(DebugReply.failed("the program could not be ended: {unendedReason}"))}"], begins: ProgramState.ended)
+	try Expect.equal(serveClient(DebugSession.make(engine), client: client, countsWaits: false, ordered: false), expected: commandline.treeNotEndedExitCode, message: "the session's code")
+end 'a loss says why part of the program s tree may run on, and the session exits saying so'
+
+test 'a finish of a frame that the stack no longer holds says so'
+	var engine = onGreenStack(ScriptedEvents.create(0))
+	let frame = 40 as Count
+	let answer = engine.finish(frame).unwrap()
+	try Expect.equal(replyLine(answer), expected: replyLine(DebugReply.failed("frame {frame} is not on the stack as it stands now: ask for the backtrace again")), message: "the finish's answer")
+	try Expect.isTrue(engine.state == ProgramState.stopped, message: "the program stands where it stood")
+end 'a finish of a frame that the stack no longer holds says so'
+
+// The rest holds a program's child to what it makes of the end of the helper that holds its exit, which a run has on Linux alone.
+
+function heldProgram() returns ProgramLaunch
+	return ProgramLaunch.make("/bin/sleep", arguments: ["60"])
+end 'heldProgram'
+
+// opened is a process of a run, by an id that it has while the program runs.
+function opened(id Pid) returns ProcessHandle
+	return try Process.open(id) otherwise panic("a process of the run cannot be opened")
+end 'opened'
+
+// helperOf is the process that holds the exit of a program: its parent on Linux.
+function helperOf(program Pid) returns ProcessHandle
+	let helper = (try Process.entry(program) otherwise panic("the program is not listed")).parent.clone().unwrap()
+	if helper == Process.id() then panic("the program has no helper of its own")
+	return opened(helper)
+end 'helperOf'
+
+function endedByKill(consumes ended ProcessHandle)
+	try ended.kill() otherwise panic("a process of the run cannot be ended")
+	_ = try ended.waitExit() otherwise panic("the end of a process of the run cannot be waited for")
+	ended.close()
+end 'endedByKill'
+
+// settledBySources is the line of what a wait makes of sources that have come.
+function settledBySources(mutates child ProgramChild, came WakeSources) returns String
+	let settled = child.settled(came, line: ClientLine.unasked(), ask: HostWait.within(1000))
+	return match settled 'settled'
+		some(event) gives eventWords(event)
+		none gives "nothing"
+	end 'settled'
+end 'settledBySources'
+
+function eventWords(event HostEvent) returns String
+	return match event 'event'
+		exited(code) gives "exited {code}"
+		lost(reason) gives reason.words()
+		timedOut or
+		woken or
+		loader or
+		breakpoint or
+		singleStep or
+		fault or
+		paused gives event.name
+	end 'event'
+end 'eventWords'
+
+let killedWords = "exited 137"
+
+test 'an exit that was told before the helper ended is the exit, whichever the wait hears first'
+	if ast.Target.host().system != ast.TargetSystem.linux then return
+	for came in [[WakeSource.exit], [WakeSource.lost], [WakeSource.lost, WakeSource.exit]] as Array with WakeSources 'orders'
+		var child = startedChild(heldProgram())
+		let helper = helperOf(child.processId())
+		endedByKill(opened(child.processId()))
+		_ = try child.child.wait() otherwise panic("the exit was not told")
+		endedByKill(helper)
+		try Expect.equal(settledBySources(child, came: came), expected: killedWords, message: "the exit was told")
+		try Expect.isTrue(child.ended, message: "the program's end finished the child")
+		child.child.release()
+	end 'orders'
+end 'an exit that was told before the helper ended is the exit, whichever the wait hears first'
+
+test 'an exit that the helper did not tell before its end is lost, whichever the wait hears first'
+	if ast.Target.host().system != ast.TargetSystem.linux then return
+	for came in [[WakeSource.exit], [WakeSource.lost], [WakeSource.lost, WakeSource.exit]] as Array with WakeSources 'orders'
+		var child = startedChild(heldProgram())
+		let helper = helperOf(child.processId())
+		try helper.signal(Signal.stop) otherwise panic("the helper cannot be stopped")
+		endedByKill(opened(child.processId()))
+		endedByKill(helper)
+		try Expect.equal(settledBySources(child, came: came), expected: untoldWords, message: "the exit was not told")
+		try Expect.isTrue(child.ended and child.unended.isSome(), message: "the program's end finished the child, and nothing vouches for its tree")
+		child.child.release()
+	end 'orders'
+end 'an exit that the helper did not tell before its end is lost, whichever the wait hears first'
+
+test 'the end of the helper of a program that runs on is a loss, once, and its end takes the program'
+	if ast.Target.host().system != ast.TargetSystem.linux then return
+	var child = startedChild(heldProgram())
+	let program = opened(child.processId())
+	endedByKill(helperOf(child.processId()))
+	var unasked = ClientLine.unasked()
+	let came = child.next(unasked, ask: HostWait.within(childWaitMs), started: Clock.nowMs(), capped: true)
+	try Expect.isTrue(came.contains(WakeSource.lost), message: "the end of the helper ends a wait")
+	try Expect.equal(settledBySources(child, came: came), expected: helperWords, message: "the program runs on")
+	try Expect.isFalse(child.ended or child.hearsLoss, message: "a loss is heard once, and ends nothing by itself")
+	child.abandon()
+	_ = try program.waitExit() otherwise panic("the program's end cannot be waited for")
+	program.close()
+	try Expect.isTrue(child.unended.isSome(), message: "nothing vouches for the tree")
+	child.child.release()
+end 'the end of the helper of a program that runs on is a loss, once, and its end takes the program'
+
+test 'a wait that the system refuses loses the program once'
+	var waits = SessionWaits.new()
+	var unasked = ClientLine.unasked()
+	let came = [waits.heard(Arrival.refused("the wait for the program's end", error: "denied"), line: unasked)] as WakeSources
+	try Expect.isTrue(came.contains(WakeSource.lost), message: "a refusal is heard as a loss")
+	try Expect.equal(waits.refusal.clone().unwrap().words(), expected: "the system refused the wait for the program's end (denied), and the debugger ended it", message: "the loss's words")
+end 'a wait that the system refuses loses the program once'

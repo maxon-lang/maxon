@@ -3,17 +3,49 @@
 
 // HostEvent is what the host reports to the engine: the program's own stops, its end, and the stop of every thread a break-in
 // made (paused), whose means is the host's own; or that a wait ended without one, at its bound (timedOut) or for what its front end
-// waits for beside the program (woken). Either leaves the program running, and what it does then to the next wait.
+// waits for beside the program (woken). Either leaves the program running, and what it does then to the next wait. A program whose
+// exit is lost may run on, and the engine ends it (DebugEngine.lostTo).
 union HostEvent
 	timedOut
 	woken
 	exited(code Count)
+	lost(reason LossReason)
 	loader(thread Count, address Count)
 	breakpoint(thread Count, address Count)
 	singleStep(thread Count, address Count)
 	fault(thread Count, kind FaultClass, address Count)
 	paused
 end 'HostEvent'
+
+// LossReason is why the exit of a program is not to be known. A Linux program's is held by its run's helper, the process maxon-reaper,
+// which another process may end: while the program runs, or before it told the exit.
+union LossReason
+	helperEnded
+	exitUntold
+	refused(what String, error String)
+
+	// words are the reason as every front end says it.
+	function words() returns String
+		return match self 'reason'
+			helperEnded gives "its helper maxon-reaper ended while it ran, and the debugger ended it"
+			exitUntold gives "its helper maxon-reaper ended before it told the exit"
+			refused(what, error) gives "the system refused {what} ({error}), and the debugger ended it"
+		end 'reason'
+	end 'words'
+end 'LossReason'
+
+// ProgramExit is the exit of a program that has ended, as far as it is known.
+union ProgramExit
+	exited(code Count)
+	lost(reason LossReason)
+
+	function event() returns HostEvent
+		return match self 'exit'
+			exited(code) gives HostEvent.exited(code)
+			lost(reason) gives HostEvent.lost(reason.clone())
+		end 'exit'
+	end 'event'
+end 'ProgramExit'
 
 // FaultClass is what a host makes of a fault: one the runtime's fault handlers name, as they would judge it, or another the
 // system raised, by its number on the host's system (a Windows exception code, a Mach exception's number, a Linux signal).
@@ -100,6 +132,9 @@ end 'abandonedLaunch'
 interface DebugHost extends ProgramMemory, Droppable
 	// wait stops the whole program before it reports a stop, so that what the program wrote before it is in its pipe by then.
 	function wait(mutates self, mutates line ClientLine, ask HostWait) returns HostEvent
+	// rest waits for the client's message alone while the program stands at its stop, which it leaves it at, and gives woken, or the end
+	// of the program where another process ends it there and the system shows that at a stop.
+	function rest(mutates self, mutates line ClientLine) returns HostEvent
 	function waitCounts() returns WaitCounts
 	function handOn(mutates self)
 	// writeMemory and setTrapFlag change a host that must stop a thread of the program to write its memory, or that steps a thread by
@@ -113,7 +148,7 @@ interface DebugHost extends ProgramMemory, Droppable
 	// breakIn stops the running program, whose stop the host's next waits report as paused, and gives whether it could.
 	function breakIn(mutates self) returns bool
 	function detach(mutates self) returns bool
-	function awaitOwnEnd(mutates self, boundMs Count) returns Option with Count
+	function awaitOwnEnd(mutates self, boundMs Count) returns Option with ProgramExit
 	function terminate(mutates self)
 	function abandon(mutates self)
 	// abandon may be asked again: it ends once more what an earlier one left. unended is why the last end of the program left it or a

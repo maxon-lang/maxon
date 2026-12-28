@@ -639,11 +639,17 @@ type DebugSession uses H where H implements DebugHost
 	// is given where it comes first, with the message still asked. A front end that relays the program's output is given it the same way:
 	// at once where it was sent none lately, and otherwise what gathers until outputDueNanos or is a piece before (OutputSink.isDue). What
 	// is held is given before a message, and a settlement leaves it to the take before it. A front end that relays none finds it in the
-	// queue at its next answer.
+	// queue at its next answer. The end of a program that stands is given as a settlement too.
 	function awaitClient(mutates self, mutates line ClientLine, relaysOutput bool) returns Awaited
 		var due = Option.none as Option with Count
 		if relaysOutput then due = Option.some(outputDueNanos)
-		while engine.isMoving() and not line.hasCome() 'advancing'
+		while not line.hasCome() and (engine.isMoving() or engine.isStanding()) 'advancing'
+			if engine.isStanding() 'standing'
+				match consumes engine.rest(line) 'rest'
+					some(reply) then return self.endedAtRest(reply)
+					none then continue 'advancing'
+				end 'rest'
+			end 'standing'
 			match consumes self.advance(line, ask: HostWait.serving(Option.none, onLine: true, outputDueNanos: due.clone()), started: Clock.nowMs()) 'progress'
 				settled(reply) then return Awaited.settled([reply])
 				running then break
@@ -655,6 +661,11 @@ type DebugSession uses H where H implements DebugHost
 		end 'advancing'
 		return Awaited.message(line.awaited())
 	end 'awaitClient'
+
+	function endedAtRest(mutates self, consumes reply DebugReply) returns Awaited
+		self.unselect()
+		return Awaited.settled([reply])
+	end 'endedAtRest'
 
 	// moved answers a command that moves the stopped program on. Neither a fault, which ends the program when it goes on, nor a
 	// pause that stopped no thread in the program's code can be moved from.
@@ -831,7 +842,10 @@ type DebugSession uses H where H implements DebugHost
 			rounds = rounds + 1
 			if not engine.isMoving() 'halted'
 				let refused = engine.resume()
-				if refused.isSome() then panic("debugger: a run to the program's end was refused")
+				if refused.isSome() 'refused'
+					replies.push(refused.unwrap())
+					break 'untilItEnds'
+				end 'refused'
 			end 'halted'
 			var late = false
 			var unasked = ClientLine.unasked()

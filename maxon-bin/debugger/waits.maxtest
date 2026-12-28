@@ -20,6 +20,22 @@
 	// The program stands in its hold and then calls `reached`, whose recursion and output keep it a function of its own.
 	let heldSource = "function reached(depth Count) returns Count\n\tif depth > 0 then return reached(depth - 1)\n\tprint(\"reached\\n\")\n\treturn depth\nend 'reached'\n\nfunction main() returns ExitCode\n\tstand(\"held\\n\")\n\treturn 0 if reached(CommandLine.args().count()) == 0 else 1\nend 'main'\n\n"
 
+	// The program says its process id as it comes to its hold, and stands there until it is ended.
+	let standingSource = "function main() returns ExitCode\n\tstand(\"\{Process.id()\}\\n\")\n\treturn 0\nend 'main'\n\n"
+
+	// The program has a shell start a process that outlives it, whose id it says, and then says its own as it comes to its hold.
+	let orphaningSource = "function main() returns ExitCode\n\tvar shell = Configuration.create(Executable.path(try FilePath.from(\"/bin/sh\") otherwise panic(\"no path\")), deadline: 60000)\n\tshell.arguments = [\"-c\", \"sleep 60 >/dev/null 2>&1 & echo $!\"]\n\tshell.standardOutput = OutputDestination.inherit\n\tlet ended = try shell.runDetached() otherwise panic(\"no shell\")\n\t_ = try ended.waitExit() otherwise panic(\"no end of the shell\")\n\tended.close()\n\tstand(\"\{Process.id()\}\\n\")\n\treturn 0\nend 'main'\n\n"
+
+	// What the session says of a program whose helper was ended while it ran.
+	let helperEndedLine = "\{\"event\":\"lost\",\"reason\":\"its helper maxon-reaper ended while it ran, and the debugger ended it\"\}"
+
+	let untoldLine = "\{\"event\":\"lost\",\"reason\":\"its helper maxon-reaper ended before it told the exit\"\}"
+
+	let exitStart = "\{\"event\":\"exit\""
+
+	// Where a kill comes first, and where it comes as the session waits.
+	let waitsKillRounds = 2 as Count
+
 	// The program prints without end, calling `turn` for each line.
 	let printingSource = "function turn(depth Count) returns Count\n\tif depth > 0 then return turn(depth - 1)\n\tprint(\"one more line\\n\")\n\treturn depth\nend 'turn'\n\nfunction main() returns ExitCode\n\tlet words = CommandLine.args().count()\n\twhile turn(words) == 0 'lines'\n\t\tcontinue 'lines'\n\tend 'lines'\n\treturn 0\nend 'main'\n"
 
@@ -62,6 +78,59 @@
 		return jsonrpc.ClientRead.message("threads")
 	end 'spoken'
 
+	// EndedFromOutside is which process of a session another process ends: its program, the helper that holds its program's exit, or the one
+	// right after the other.
+	enum EndedFromOutside
+		program
+		helper
+		programThenHelper
+		helperThenProgram
+	end 'EndedFromOutside'
+
+	// endedFromOutside kills processes of the session of a program, by the ids that they have while the program runs. A helper has ended as
+	// this returns; the program's end is the session's to take.
+	function endedFromOutside(id Pid, which EndedFromOutside)
+		match which 'which'
+			program then killed(opened(id))
+			helper then endedByKill(helperOf(id))
+			programThenHelper then endedBoth(id, helperFirst: false)
+			helperThenProgram then endedBoth(id, helperFirst: true)
+		end 'which'
+	end 'endedFromOutside'
+
+	function endedBoth(id Pid, helperFirst bool)
+		let program = opened(id)
+		let helper = helperOf(id)
+		if helperFirst 'helperFirst'
+			endedByKill(helper)
+			killed(program)
+		end 'helperFirst' else 'programFirst'
+			killed(program)
+			endedByKill(helper)
+		end 'programFirst'
+	end 'endedBoth'
+
+	// killed kills a program, which the session may have ended first.
+	function killed(consumes program ProcessHandle)
+		try program.kill() otherwise ignore
+		program.close()
+	end 'killed'
+
+	// MotionAtTheEnd is what the session does with its program as the end from outside comes.
+	enum MotionAtTheEnd
+		runs
+		steps
+		pauses
+		// The program stands at a pause's stop.
+		stands
+	end 'MotionAtTheEnd'
+
+	typealias SaidIds = Array with Pid
+
+	function saidId(ids SaidIds, at Count) returns Pid
+		return try ids.get(at) otherwise panic("the program said {ids.count()} ids")
+	end 'saidId'
+
 	enum WaitCheck
 		stopAfterBound
 		ended
@@ -70,6 +139,18 @@
 		rest
 		pausedAtItsEnd
 		pauseOvertaken
+		helperEndsRun
+		helperEndsStep
+		helperEndsPause
+		helperEndsStop
+		programEndsRun
+		programEndsStep
+		programEndsPause
+		programEndsStop
+		orphanOutlives
+		helperEndsDetached
+		programThenHelper
+		helperThenProgram
 	end 'WaitCheck'
 
 	// HostChecks are the checks of a session's waits on a host, whose program they start toward its hold.
@@ -95,6 +176,18 @@
 				rest then try self.restsWithTheProgram(hold)
 				pausedAtItsEnd then try self.pausesAtItsEnd(hold, delayMs: round mod waitsEndDelays)
 				pauseOvertaken then try self.endsWithItsPauseOwed(hold)
+				helperEndsRun then try self.endsFromOutside(EndedFromOutside.helper, motion: MotionAtTheEnd.runs, inWait: round mod 2 == 1)
+				helperEndsStep then try self.endsFromOutside(EndedFromOutside.helper, motion: MotionAtTheEnd.steps, inWait: round mod 2 == 1)
+				helperEndsPause then try self.endsFromOutside(EndedFromOutside.helper, motion: MotionAtTheEnd.pauses, inWait: round mod 2 == 1)
+				helperEndsStop then try self.endsFromOutside(EndedFromOutside.helper, motion: MotionAtTheEnd.stands, inWait: round mod 2 == 1)
+				programEndsRun then try self.endsFromOutside(EndedFromOutside.program, motion: MotionAtTheEnd.runs, inWait: round mod 2 == 1)
+				programEndsStep then try self.endsFromOutside(EndedFromOutside.program, motion: MotionAtTheEnd.steps, inWait: round mod 2 == 1)
+				programEndsPause then try self.endsFromOutside(EndedFromOutside.program, motion: MotionAtTheEnd.pauses, inWait: round mod 2 == 1)
+				orphanOutlives then try self.losesAnOrphan()
+				helperEndsDetached then try self.losesADetached(hold)
+				programThenHelper then try self.endsFromOutside(EndedFromOutside.programThenHelper, motion: MotionAtTheEnd.runs, inWait: round mod 2 == 1)
+				helperThenProgram then try self.endsFromOutside(EndedFromOutside.helperThenProgram, motion: MotionAtTheEnd.runs, inWait: round mod 2 == 1)
+				programEndsStop then try self.endsFromOutside(EndedFromOutside.program, motion: MotionAtTheEnd.stands, inWait: round mod 2 == 1)
 			end 'check'
 			try Expect.equal(engine.host.waitCounts().empty, expected: 0, message: "every wait for the program's next event that ended for one found it")
 			try Expect.equal(self.parkedNow(), expected: 0, message: "the end of the session leaves no source waiting")
@@ -207,6 +300,112 @@
 			try Expect.isFalse(engine.breakInPending, message: "the program's end leaves no pause owed")
 		end 'endsWithItsPauseOwed'
 
+		// standsSaying is the ids that the program says up to its hold, count of them and its own the last, in the motion that is pending or in
+		// a walk over the lines before it.
+		function standsSaying(mutates self, stepping bool, count Count = 1) returns SaidIds throws TestFailure
+			self.started(Option.some("export::main") if stepping else Option.none)
+			if stepping then try Expect.isTrue(self.advanced(unbounded()).isSome() and engine.reason.holds(StopReason.breakpoint), message: "the program comes to its first line")
+			if stepping then self.steppedOver()
+			var ids = SaidIds.create(0)
+			while ids.count() < count 'untilSaid'
+				while self.advanced(relaying()).isSome() 'lines'
+					if not stepping or engine.state != ProgramState.stopped then panic("the program did not come to its hold")
+					self.steppedOver()
+				end 'lines'
+				for word in engine.host.takeOutput() 'ids'
+					ids.push(try (try int.fromString(word) otherwise panic("'{word}' is no id")) as Pid otherwise panic("'{word}' is no process id"))
+				end 'ids'
+			end 'untilSaid'
+			return ids
+		end 'standsSaying'
+
+		function steppedOver(mutates self)
+			if engine.walk(WalkMode.over).isSome() then panic("the program cannot be stepped")
+		end 'steppedOver'
+
+		// endsFromOutside has another process end the program, or its helper, during a motion of the session's, before its wait or in it. A
+		// stop that a pause made may come first, and the end then comes to the next motion.
+		function endsFromOutside(mutates self, which EndedFromOutside, motion MotionAtTheEnd, inWait bool) throws TestFailure
+			let id = saidId(try self.standsSaying(motion == MotionAtTheEnd.steps), at: 0)
+			let program = try Process.open(id) otherwise panic("the program cannot be opened")
+			if (motion == MotionAtTheEnd.pauses or motion == MotionAtTheEnd.stands) and engine.pause().isSome() then panic("the program cannot be paused")
+			if motion == MotionAtTheEnd.stands and not self.advanced(unbounded()).isSome() then panic("the program did not stop")
+			var answer as Option with String
+			if inWait 'during'
+				let kill = async endedFromOutside(id, which: which)
+				answer = self.answeredTo(motion, which: which)
+				await kill
+			end 'during' else 'before'
+				endedFromOutside(id, which: which)
+				answer = self.answeredTo(motion, which: which)
+			end 'before'
+			if motion == MotionAtTheEnd.pauses and engine.state == ProgramState.stopped 'paused'
+				self.resumed()
+				answer = self.advanced(unbounded())
+			end 'paused'
+			try self.toldTheEnd(which, answer: answer, program: program)
+		end 'endsFromOutside'
+
+		// answeredTo is what the session's wait makes of an end from outside, or, where the program stands, what its rest does. Windows and
+		// macOS hold a program that is killed at its stop until it is let run on, so its end comes to the next motion there.
+		function answeredTo(mutates self, motion MotionAtTheEnd, which EndedFromOutside) returns Option with String
+			if motion != MotionAtTheEnd.stands then return self.advanced(unbounded())
+			if which == EndedFromOutside.helper or ast.Target.host().system == ast.TargetSystem.linux 'atRest'
+				return match consumes engine.rest(line) 'rest'
+					some(reply) gives Option.some(replyLine(reply))
+					none gives Option.none
+				end 'rest'
+			end 'atRest'
+			self.resumed()
+			return self.advanced(unbounded())
+		end 'answeredTo'
+
+		// losesADetached ends the helper of a program that was let go, which runs on until it ends by itself.
+		function losesADetached(mutates self, mutates hold ProgramHold) throws TestFailure
+			let id = saidId(try self.standsSaying(false), at: 0)
+			try Expect.equal(replyLine(engine.detach()), expected: replyLine(DebugReply.detached), message: "the program is let go")
+			let program = opened(id)
+			endedFromOutside(id, which: EndedFromOutside.helper)
+			let ran = not (try program.hasEnded() otherwise true)
+			program.close()
+			hold.letGo()
+			try Expect.isTrue(ran, message: "the program outlives its helper")
+			try Expect.equal(replyLine(engine.awaitDetachedEnd(waitsBoundMs)), expected: untoldLine, message: "nobody held the exit that the program came to by itself")
+		end 'losesADetached'
+
+		// losesAnOrphan loses a program of which a process runs on whose own parent has ended: the loss says that a process may run on, and
+		// that one does, as nothing that the session holds leads to it.
+		function losesAnOrphan(mutates self) throws TestFailure
+			let ids = try self.standsSaying(false, count: 2)
+			let orphan = try Process.open(saidId(ids, at: 0)) otherwise panic("the orphan cannot be opened")
+			endedFromOutside(saidId(ids, at: 1), which: EndedFromOutside.helper)
+			let answer = self.advanced(unbounded())
+			let left = engine.host.unended().isSome()
+			let ran = not (try orphan.hasEnded() otherwise true)
+			try orphan.kill() otherwise ignore
+			orphan.close()
+			engine.terminate()
+			try Expect.equal(answer.clone().unwrap(), expected: helperEndedLine, message: "the session says that the exit is lost")
+			try Expect.isTrue(left, message: "the loss says that a process may run on")
+			try Expect.isTrue(ran, message: "the orphan ran on, so that a process may run on is no idle word")
+		end 'losesAnOrphan'
+
+		// toldTheEnd holds the session to the end that it says, and the program to having ended.
+		function toldTheEnd(mutates self, which EndedFromOutside, answer Option with String, consumes program ProcessHandle) throws TestFailure
+			let gone = try program.hasEnded() otherwise true
+			program.close()
+			let told = answer.clone().unwrap()
+			match which 'which'
+				helper then try Expect.equal(told, expected: helperEndedLine, message: "the session says that the exit is lost")
+				program then try Expect.isTrue(told.startsWith(exitStart), message: "the session says the program's exit: {told}")
+				programThenHelper then try Expect.isTrue(told.startsWith(exitStart) or told == helperEndedLine or told == untoldLine, message: "the session says the exit where it was told and else its loss: {told}")
+				helperThenProgram then try Expect.isTrue(told == helperEndedLine or told == untoldLine, message: "the session says that the exit is lost: {told}")
+			end 'which'
+			try Expect.isTrue(engine.state == ProgramState.ended and not engine.breakInPending, message: "the session has no program and owes no pause")
+			try Expect.isTrue(gone, message: "the program has ended")
+			engine.terminate()
+		end 'toldTheEnd'
+
 		function pausesWhilePrinting(mutates self) throws TestFailure
 			self.started(Option.none)
 			try Expect.isFalse(self.advanced(relaying()).isSome(), message: "the program's output ends the wait of a front end that relays it")
@@ -255,8 +454,8 @@
 	end 'windowsEngine'
 
 	// checkWaits runs the rounds of a check on this host, each on a program of its own.
-	function checkWaits(check WaitCheck, source String, rounds Count = 1) throws TestFailure
-		let built = BuiltProgram.build("waits-{check.name}", source: source, options: StringArray.create(0))
+	function checkWaits(check WaitCheck, source String, rounds Count = 1, consumes options StringArray = StringArray.create(0)) throws TestFailure
+		let built = BuiltProgram.build("waits-{check.name}", source: source, options: options)
 		for round in 0 upto rounds 'rounds'
 			try checkRound(check, built: built, round: round)
 		end 'rounds'
@@ -276,6 +475,8 @@
 				registry.ended()
 				throw failure
 			end 'failed'
+			// The session keeps the child of a lost program, whose tree no end vouches for (ProgramChild.letGo).
+			checks.engine.host.child.child.release()
 		end 'linux' else if system == ast.TargetSystem.windows 'windows'
 			var checks = HostChecks.of(windowsEngine(program, reader: built.reader()), built: built, countParked: function(host WindowsHost) gives host.child.waits.arrivals.count())
 			try checks.run(check, hold: hold, round: round) otherwise (failure) 'failed'
@@ -314,12 +515,12 @@
 		var unasked = ClientLine.unasked()
 		let came = child.next(unasked, ask: HostWait.within(waitsBoundMs), started: Clock.nowMs(), capped: true)
 		hold.letGo()
-		let ended = child.awaitOwnEnd(waitsBoundMs).holds(0)
+		let ended = eventWords(child.awaitOwnEnd(waitsBoundMs).unwrap().event())
 		built.discard()
 		_ = await (try scratches.handle.removeAll() otherwise panic("waits test: the registry ended"))
 		scratches.stop()
 		try Expect.isTrue(came.contains(WakeSource.ring), message: "the ring's fill ends the wait of a session that reads the stream")
-		try Expect.isTrue(ended, message: "the program ends by itself")
+		try Expect.equal(ended, expected: "exited 0", message: "the program ends by itself")
 	end 'streamHeard'
 
 	function come(source WakeSource) returns Arrival
@@ -382,4 +583,101 @@
 	test 'the end of a program answers a pause whose stop it came before'
 		try checkWaits(WaitCheck.pauseOvertaken, source: "{heldSource}{standSource}")
 	end 'the end of a program answers a pause whose stop it came before'
+
+	// checkOutside runs a check of an end from outside over each build of a program that a session drives.
+	function checkOutside(check WaitCheck, consumes build StringArray) throws TestFailure
+		try checkWaits(check, source: "{standingSource}{standSource}", rounds: waitsKillRounds, options: build)
+	end 'checkOutside'
+
+	// checkHelper is checkOutside for the helper that holds a program's exit, which a run has on Linux alone.
+	function checkHelper(check WaitCheck, consumes build StringArray) throws TestFailure
+		if ast.Target.host().system == ast.TargetSystem.linux then try checkOutside(check, build: build)
+	end 'checkHelper'
+
+	test 'the end of a running program s helper ends the session with a lost exit'
+		try checkHelper(WaitCheck.helperEndsRun, build: StringArray.create(0))
+	end 'the end of a running program s helper ends the session with a lost exit'
+
+	test 'the end of a program s helper during a step ends the session with a lost exit'
+		try checkHelper(WaitCheck.helperEndsStep, build: StringArray.create(0))
+	end 'the end of a program s helper during a step ends the session with a lost exit'
+
+	test 'the end of a program s helper during a pause ends the session with a lost exit'
+		try checkHelper(WaitCheck.helperEndsPause, build: StringArray.create(0))
+	end 'the end of a program s helper during a pause ends the session with a lost exit'
+
+	test 'the end of a program s helper at a stop is told with no command'
+		try checkHelper(WaitCheck.helperEndsStop, build: StringArray.create(0))
+	end 'the end of a program s helper at a stop is told with no command'
+
+	test 'the loss of a program s exit says that a process may run on, as one does whose own parent had ended'
+		if ast.Target.host().system == ast.TargetSystem.linux then try checkWaits(WaitCheck.orphanOutlives, source: "{orphaningSource}{standSource}")
+	end 'the loss of a program s exit says that a process may run on, as one does whose own parent had ended'
+
+	test 'the end of the helper of a detached program leaves the program to its own end, whose exit is lost'
+		try checkHelper(WaitCheck.helperEndsDetached, build: StringArray.create(0))
+	end 'the end of the helper of a detached program leaves the program to its own end, whose exit is lost'
+
+	test 'the ends of a program and of its helper are one answer, whichever came first'
+		try checkHelper(WaitCheck.programThenHelper, build: StringArray.create(0))
+		try checkHelper(WaitCheck.helperThenProgram, build: StringArray.create(0))
+	end 'the ends of a program and of its helper are one answer, whichever came first'
+
+	// losesItsLaunch ends the helper of a program that is on its way to its entry. The launch is refused with the loss, or parks the program
+	// where its stop there was heard first, and the session's first rest says the loss.
+	function losesItsLaunch() throws TestFailure
+		let built = BuiltProgram.build("waits-launch", source: "{standingSource}{standSource}", options: StringArray.create(0))
+		if not Scheduler.pinToMachine() then panic("no machine for the debugger")
+		var engine = launchedEngine(ProgramLaunch.make(built.exe.path.clone(), arguments: StringArray.create(0)), reader: built.reader())
+		let entry = codeEntryOf(built.exe.path, textRva: FrameWalk.textRvaOf(engine.reader)).unwrap()
+		endedFromOutside(engine.host.child.processId(), which: EndedFromOutside.helper)
+		var unasked = ClientLine.unasked()
+		let told = match consumes engine.waitLoader(entry) 'loader'
+			parked gives replyLine(engine.rest(unasked).unwrap())
+			refused(reason) gives reason
+		end 'loader'
+		engine.terminate()
+		let ended = engine.host.ended()
+		engine.host.child.child.release()
+		Scheduler.unpinFromMachine()
+		built.discard()
+		try Expect.isTrue(told == "the program's exit code was lost: {helperWords}" or told == helperEndedLine, message: "the launch or the first rest says the loss: {told}")
+		try Expect.isTrue(ended, message: "nothing of the program is left")
+	end 'losesItsLaunch'
+
+	test 'the end of the helper of a program that starts is told by the launch or at its first rest'
+		if ast.Target.host().system == ast.TargetSystem.linux then try losesItsLaunch()
+	end 'the end of the helper of a program that starts is told by the launch or at its first rest'
+
+	test 'the end of a helper is told of a program with the sanitizer s checks and of one with coverage'
+		for build in ["--sanitize", "--coverage"] 'builds'
+			try checkHelper(WaitCheck.helperEndsStep, build: [build.clone()])
+			try checkHelper(WaitCheck.helperEndsPause, build: [build.clone()])
+			try checkHelper(WaitCheck.helperEndsStop, build: [build.clone()])
+		end 'builds'
+	end 'the end of a helper is told of a program with the sanitizer s checks and of one with coverage'
+
+	test 'a kill of a running program from outside is its exit'
+		try checkOutside(WaitCheck.programEndsRun, build: StringArray.create(0))
+	end 'a kill of a running program from outside is its exit'
+
+	test 'a kill of a program from outside during a step is its exit'
+		try checkOutside(WaitCheck.programEndsStep, build: StringArray.create(0))
+	end 'a kill of a program from outside during a step is its exit'
+
+	test 'a kill of a program from outside during a pause is its exit'
+		try checkOutside(WaitCheck.programEndsPause, build: StringArray.create(0))
+	end 'a kill of a program from outside during a pause is its exit'
+
+	test 'a kill of a program from outside at a stop is its exit'
+		try checkOutside(WaitCheck.programEndsStop, build: StringArray.create(0))
+	end 'a kill of a program from outside at a stop is its exit'
+
+	test 'a kill of a program with the sanitizer s checks and of one with coverage is its exit'
+		for build in ["--sanitize", "--coverage"] 'builds'
+			try checkOutside(WaitCheck.programEndsStep, build: [build.clone()])
+			try checkOutside(WaitCheck.programEndsPause, build: [build.clone()])
+			try checkOutside(WaitCheck.programEndsStop, build: [build.clone()])
+		end 'builds'
+	end 'a kill of a program with the sanitizer s checks and of one with coverage is its exit'
 #endif

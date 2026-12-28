@@ -355,26 +355,30 @@
 					return HostEvent.paused
 				end 'stands'
 			end 'paused'
-			if queued.count() > 0 then return self.reported(queued.remove(0))
-			if suspended and not closed 'resume'
-				self.answerReported(false)
-				_ = task.resume()
-				suspended = false
-			end 'resume'
+			while queued.count() > 0 'kept'
+				let kept = self.reported(queued.remove(0))
+				if kept.isSome() then return kept.unwrap()
+			end 'kept'
+			self.runOn()
 			let event = self.looked() if ask.isLook() else self.awaited(line, ask: ask)
 			child.waits.giveUpBounds()
 			return event
 		end 'wait'
 
+		// runOn answers what was reported and lets the task run.
+		function runOn(mutates self)
+			if not suspended or closed then return
+			self.answerReported(false)
+			_ = task.resume()
+			suspended = false
+		end 'runOn'
+
 		// looked is what the program has done by now.
 		function looked(mutates self) returns HostEvent
 			if not closed 'open'
 				child.waits.giveUp(WakeSource.event)
-				let raised = task.receive(0)
-				if raised.isSome() 'raised'
-					child.waits.counts.add(true)
-					return self.stopped(raised.unwrap())
-				end 'raised'
+				let stop = self.raisedNow()
+				if stop.isSome() then return stop.unwrap()
 			end 'open'
 			return child.exitedBy()
 		end 'looked'
@@ -388,15 +392,34 @@
 				child.parkExit()
 				let came = child.next(line, ask: ask, started: started, capped: true)
 				if came.contains(WakeSource.event) 'raised'
-					let raised = task.receive(0)
-					child.waits.counts.add(raised.isSome())
-					if raised.isSome() then return self.stopped(raised.unwrap())
+					let stop = self.raisedNow()
+					if stop.isSome() then return stop.unwrap()
 				end 'raised'
 				let settled = child.settled(came, line: line, ask: ask)
 				if settled.isSome() then return settled.unwrap()
 			end 'sources'
 			return HostEvent.woken
 		end 'awaited'
+
+		// raisedNow is the stop at an exception that has come, none where none has, or where the threads that raised those that have are
+		// gone, when the program runs on.
+		function raisedNow(mutates self) returns Option with HostEvent
+			let raised = task.receive(0)
+			child.waits.counts.add(raised.isSome())
+			if not raised.isSome() then return Option.none
+			self.suspendedWithRaised()
+			var stop = self.reported(raised.unwrap())
+			while not stop.isSome() and queued.count() > 0 'behind'
+				stop = self.reported(queued.remove(0))
+			end 'behind'
+			if not stop.isSome() then self.runOn()
+			return stop
+		end 'raisedNow'
+
+		// rest hears the program's end alone: a suspended task raises nothing.
+		function rest(mutates self, mutates line ClientLine) returns HostEvent
+			return child.waitedAtRest(line, exitTold: true)
+		end 'rest'
 
 		function parkExceptions(mutates self)
 			if child.waits.isParked(WakeSource.event) then return
@@ -413,14 +436,8 @@
 			return child.waits.counts.clone()
 		end 'waitCounts'
 
-		// stopped stops the whole program at an exception: the task is suspended, and the exceptions other threads raised before it
-		// stopped are taken behind it, so that each is answered only once the engine has seen it.
-		function stopped(mutates self, consumes raised MachException) returns HostEvent
-			self.suspendedWithRaised()
-			return self.reported(raised)
-		end 'stopped'
-
-		// suspendedWithRaised suspends the task and takes the exceptions its threads raised before it stopped into queued.
+		// suspendedWithRaised stops the whole program at an exception: it suspends the task and takes the exceptions its threads raised before
+		// it stopped into queued, so that each is answered only once the engine has seen it.
 		function suspendedWithRaised(mutates self)
 			child.waits.giveUp(WakeSource.event)
 			_ = task.suspend()
@@ -433,18 +450,22 @@
 			self.learnThreads()
 		end 'suspendedWithRaised'
 
-		// reported is what an exception is to the engine, which stays unanswered until the program next runs.
-		function reported(mutates self, consumes raised MachException) returns HostEvent
-			let id = match consumes task.identity(raised.thread) 'identity'
-				some(i) gives i.threadId as Count
-				none gives panic("debugger: a thread stopped at an exception has no identity")
-			end 'identity'
+		// reported is what an exception is to the engine, which stays unanswered until the program next runs. It is none, and answered as
+		// handled, where its thread is gone, which the end of the program takes from under an exception.
+		function reported(mutates self, consumes raised MachException) returns Option with HostEvent
+			let identity = task.identity(raised.thread)
+			let read = self.registers(identity.clone().unwrap().threadId as Count) if identity.isSome() else Option.none as Option with RegisterFile
+			if not read.isSome() 'gone'
+				_ = task.reply(raised, handled: true)
+				return Option.none
+			end 'gone'
+			let id = identity.unwrap().threadId as Count
+			let registers = read.unwrap()
 			let kind = raised.kind
 			let code = countOf(raised.code)
 			let subcode = countOf(raised.subcode)
-			let registers = self.stoppedRegisters(id)
 			let pc = registers.pc
-			return match kind 'kind'
+			return Option.some(match kind 'kind'
 				breakpoint gives self.reportedBreakpoint(raised, id: id, subcode: subcode, pc: pc)
 				badAccess gives self.reportedFault(raised, id: id, kind: self.badAccessOf(id, address: subcode, stackPointer: registers.stackPointer()), pc: pc)
 				// arm64 has no integer divide fault: the kernel gives an arithmetic exception's SIGFPE a floating-point si_code, which
@@ -452,7 +473,7 @@
 				arithmetic gives self.reportedFault(raised, id: id, kind: FaultClass.named(target.Fault.divideByZero), pc: pc)
 				badInstruction gives self.reportedFault(raised, id: id, kind: thrownClassOf(kind, signal: Option.some(target.macosSigill)), pc: pc)
 				software gives self.reportedFault(raised, id: id, kind: thrownClassOf(kind, signal: softwareSignalOf(code, subcode: subcode)), pc: pc)
-			end 'kind'
+			end 'kind')
 		end 'reported'
 
 		function reportedBreakpoint(mutates self, consumes raised MachException, id Count, subcode Count, pc Count) returns HostEvent
@@ -470,19 +491,19 @@
 		// heldAtStop is the stop hold (StopSites) at the first breakpoint or single-step report of a site: the task runs for a bound
 		// with the reported thread unanswered, and is suspended again, with what its threads raised meanwhile queued. The thread ran
 		// when an exception of its own came or its registers changed: a pc alone cannot tell, since an answered brk traps again at the
-		// same pc. The signal a hold owes is sent before the task runs, at the breakpoint's hold.
+		// same pc. The signal a hold owes is sent before the task runs, at the breakpoint's hold. Neither is made for a thread that a kill
+		// has taken, or a program that takes no signal: the next wait hears of its end.
 		function heldAtStop(mutates self, id Count, stepped bool)
 			let site = self.siteOf(stepped)
 			let at = indexOfSite(unheld, site: site)
 			if not at.isSome() then return
 			_ = try unheld.remove(at.unwrap()) otherwise panic("debugger: a site the hold has yet to hold past its list")
-			let before = match consumes self.stateOf(id, flavor: MachStateFlavor.general) 'read'
-				some(words) gives words
-				none gives panic("debugger: a thread stopped at an exception has no registers")
-			end 'read'
+			let read = self.stateOf(id, flavor: MachStateFlavor.general)
+			if not read.isSome() then return
+			let before = read.unwrap()
 			if signalOwed and site == StopSite.breakpoint 'signal'
 				signalOwed = false
-				if not child.signalled(Signal.user1) then panic("debugger: the program took no SIGUSR1 from the stop hold")
+				if not child.signalled(Signal.user1) then return
 				printError(stopHoldLine(HoldOutcome.signalled, site: site))
 			end 'signal'
 			_ = task.resume()
@@ -535,13 +556,6 @@
 			return HostEvent.singleStep(id, address: pc)
 		end 'breakpointOrStep'
 
-		function stoppedRegisters(id Count) returns RegisterFile
-			return match consumes self.registers(id) 'read'
-				some(r) gives r
-				none gives panic("debugger: a thread stopped at an exception has no registers")
-			end 'read'
-		end 'stoppedRegisters'
-
 		// badAccessOf is a bad access at an address: a stack overflow by the rule of the program's own fault handler, or an access
 		// of memory that is not the program's.
 		function badAccessOf(id Count, address Count, stackPointer Count) returns FaultClass
@@ -577,7 +591,7 @@
 			return true
 		end 'detach'
 
-		function awaitOwnEnd(mutates self, boundMs Count) returns Option with Count
+		function awaitOwnEnd(mutates self, boundMs Count) returns Option with ProgramExit
 			return child.awaitOwnEnd(boundMs)
 		end 'awaitOwnEnd'
 
@@ -633,8 +647,8 @@
 		function exceptionRaised(consumes arrival Promise with MachExceptionArrival) returns Arrival
 			return match await arrival 'ended'
 				queued gives Arrival.woke(WakeSource.event)
-				released gives Arrival.failed("the claim of the program's exceptions ended under the wait for one")
-				cancelled gives Arrival.failed("the wait for the program's exceptions was cancelled")
+				released gives Arrival.givenUp("the claim of the program's exceptions ended under the wait for one")
+				cancelled gives Arrival.givenUp("the wait for the program's exceptions was cancelled")
 			end 'ended'
 		end 'exceptionRaised'
 	#endif

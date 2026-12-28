@@ -534,11 +534,7 @@ type PtraceHost implements DebugHost
 	function awaited(mutates self, mutates line ClientLine, ask HostWait) returns HostEvent
 		let started = Clock.nowMs()
 		while not child.isWoken(line, ask: ask) 'sources'
-			if leaderGone 'ending'
-				child.parkExit()
-			end 'ending' else 'traced'
-				self.parkReports()
-			end 'traced'
+			self.parkOwn()
 			let came = child.next(line, ask: ask, started: started, capped: true)
 			if came.contains(WakeSource.event) 'reported'
 				let report = self.reportNow()
@@ -546,11 +542,39 @@ type PtraceHost implements DebugHost
 				let heard = self.heard(report, collecting: false)
 				if heard.isSome() then return heard.unwrap()
 			end 'reported'
+			if came.contains(WakeSource.untraced) then leaderGone = true
 			let settled = child.settled(came, line: line, ask: ask)
 			if settled.isSome() then return settled.unwrap()
 		end 'sources'
 		return HostEvent.woken
 	end 'awaited'
+
+	// rest hears the reports of threads that a kill takes from their stops, which the kernel ends the program by, and lets no other run.
+	function rest(mutates self, mutates line ClientLine) returns HostEvent
+		let ask = HostWait.serving(Option.none, onLine: true, outputDueNanos: Option.none)
+		let started = Clock.nowMs()
+		while not line.hasCome() 'sources'
+			self.parkOwn()
+			let came = child.next(line, ask: ask, started: started, capped: true)
+			if came.contains(WakeSource.event) then _ = self.heard(self.reportNow(), collecting: true)
+			if came.contains(WakeSource.untraced) then leaderGone = true
+			let settled = child.settled(came, line: line, ask: ask)
+			if settled.isSome() 'settled'
+				if child.ended then self.close()
+				return settled.unwrap()
+			end 'settled'
+		end 'sources'
+		return HostEvent.woken
+	end 'rest'
+
+	// parkOwn parks the wait for the trace's next report, or for the program's end once its first thread's was taken.
+	function parkOwn(mutates self)
+		if leaderGone 'ending'
+			child.parkExit()
+		end 'ending' else 'traced'
+			self.parkReports()
+		end 'traced'
+	end 'parkOwn'
 
 	function parkReports(mutates self)
 		if child.waits.isParked(WakeSource.event) then return
@@ -923,9 +947,12 @@ type PtraceHost implements DebugHost
 	end 'faultOf'
 
 	// breakIn sends the program a SIGTRAP by kill, which the host tells from a trap by its si_code and reports as the pause, with
-	// the whole program stopped.
+	// the whole program stopped. It names the program by its id, which is another's to have once the end of its first thread was taken: that
+	// end answers the pause then.
 	function breakIn(mutates self) returns bool
-		if closed or not self.sentTrap() then return false
+		if closed then return false
+		if leaderGone then return true
+		if not self.sentTrap() then return false
 		breakInsOwed = plus(breakInsOwed, by: 1)
 		return true
 	end 'breakIn'
@@ -1067,15 +1094,20 @@ type PtraceHost implements DebugHost
 		return true
 	end 'releasedThread'
 
-	function awaitOwnEnd(mutates self, boundMs Count) returns Option with Count
+	function awaitOwnEnd(mutates self, boundMs Count) returns Option with ProgramExit
 		return child.awaitOwnEnd(boundMs)
 	end 'awaitOwnEnd'
 
-	// terminate kills the program, whose end the next waits report once they have taken its threads' ends.
+	// terminate kills the program, whose end the next waits report once they have taken its threads' ends. Where its helper is gone, which
+	// held what the program started, that is found below the program alone, so the end of the tree comes before the program's own.
 	function terminate(mutates self)
 		if child.ended or closed then return
 		queued.clear()
-		_ = child.signalled(Signal.kill)
+		if child.hearsLoss 'held'
+			_ = child.signalled(Signal.kill)
+		end 'held' else 'lost'
+			child.endTree()
+		end 'lost'
 	end 'terminate'
 
 	// abandon ends what is left of a program whose exit never arrived, taking its threads' ends so that its reaper sees its end, and lets
@@ -1113,8 +1145,7 @@ end 'PtraceHost'
 
 #if not bootstrap(true)
 	function reportCame(consumes arrival Promise with bool) returns Arrival
-		if await arrival then return Arrival.woke(WakeSource.event)
-		return Arrival.failed("nothing of the program is traced under the wait for its reports")
+		return Arrival.woke(WakeSource.event if await arrival else WakeSource.untraced)
 	end 'reportCame'
 #endif
 
@@ -1141,6 +1172,7 @@ function eventThread(event HostEvent) returns Option with Count
 		paused or
 		timedOut or
 		woken or
+		lost or
 		exited gives Option.none
 	end 'event'
 end 'eventThread'

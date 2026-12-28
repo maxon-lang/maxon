@@ -5079,7 +5079,7 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   entry, the first instruction of its own, before any of its code runs (at the loader's stop, wherever the system makes it, the
   engine plants a trap at the entry, runs the program to it and lifts it), answers the commands in order with one JSON object per line, maxon's events
   (`breakpoint`, `stop`, `backtrace`, `locals`, `value`, `exit`, `crash`, `timeout`, `error`, with maxon's keys and their order,
-  and `help`, `{"event":"help","commands":[...]}`), and ends the program with the session. The program starts as a
+  and `help`, `{"event":"help","commands":[...]}`, and `lost`, `{"event":"lost","reason":"..."}`), and ends the program with the session. The program starts as a
   `ProgramLaunch` says (`launch.maxon`): the debugger's environment with the `--env=` additions on top, where `environmentOf` is
   the one place that they meet the debug stream's variable (an addition naming it is refused), and in the `--cwd=` directory;
   a relative executable is read against the debugger's own working directory. The commands are the `;`-separated
@@ -5113,14 +5113,14 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   that fails (a line over 64 MiB) ends the session with `debug: <reason>` and exit 1. The session exits 0
   when it completed, the program's exit code being data of its `exit` event, and 1 when it ended with a motion pending (a
   motion that waits past `--stop-timeout`, 10 seconds by default, leaves it pending, and its settlement, a `pause`'s among
-  them, clears that), saw a crash, failed to detach, outlived a detached program's bound, or could
+  them, clears that), saw a crash, lost its program's exit, failed to detach, outlived a detached program's bound, or could
   not start: its own steps, the program's creation, its loader's stop and the breakpoint at its entry at the launch and its exit at the end, wait up to 10 seconds whatever the stop timeout. A session runs on the hosts `debugger.hostChoice` serves, and it refuses every session on a compiler that
   runs on no host it serves (`debug: a debug session runs on x64-windows, x64-linux, arm64-linux and arm64-macos, and this compiler runs on <host target>`,
   exit 1), before the sidecar is read and after the arguments are checked; a file of tests (`.maxtest`) given as the executable
   is refused naming `maxon test <path>`, as `build` refuses one as the path to build.
   - **The session's wait** (`waits.maxon`) is one `awaitAny` over a coroutine for each source: the program's next event, the client's
-    message, the program's output, its end, the fill of its debug stream's ring to the half (the ring's doorbell) and the bound of the
-    wait. The coroutines are the session's own, on the machine it is pinned to, since only the thread that traces a program may ask for its
+    message, the program's output, its end, the loss of its exit (`__RunLossWatch`), the fill of its debug stream's ring to the half (the
+    ring's doorbell) and the bound of the wait. The coroutines are the session's own, on the machine it is pinned to, since only the thread that traces a program may ask for its
     events. `SessionWaits` keeps the coroutine of a source that has not come for the
     next wait, so a bound ends the session's wait and never the program's motion, and a wait gives every source that has come, so
     one that is always ready keeps none of the others back. An arrival says only that there is something to take: the host then takes the event
@@ -5129,6 +5129,15 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
     the thread's debug object with until a look finds none, so `DebugPort.nextEvent` looks first and only then ties the object to the
     completion port. An event stops the whole program before anything else is done, and the front end takes the
     output before it says the stop. `MAXON_DEBUG_WAIT_COUNT` counts the waits (docs/CLI_REFERENCE.md, "Environment").
+  - **The end of a program from outside.** A host says a program's end as `HostEvent.exited`, or as `HostEvent.lost` with a `LossReason`
+    where the exit is not to be known, and the exit goes first where both have come: a helper that told the exit before it ended lost
+    nothing. The same is heard while the program stands at a stop (`DebugHost.rest`), so a session that waits for its client learns of it
+    with no command; Windows and macOS hold a killed program at its stop until it is let run. An answer that a living program would not
+    give (no thread left at a pause, a branch just run that cannot be read) is thrown as `ProgramGone`, and `DebugEngine.goneBy` alone
+    makes a reply of one: the end that the host then reports, within the stop timeout, or `DebugReply.lost`. That reply carries why a
+    process of the program's tree may run on, none where all of it is known to have ended. At a loss the debugger ends the program by
+    the child that it holds, the tree below it first, since what the helper held is found below the program alone. A detached program
+    is not driven, so the end of its helper is heard only as the exit that its own end lacks.
   - **The output of `maxon dap`**: the first output after a quiet time is an `output` event at once. What the program writes within
     10 ms of an event that was sent (`outputHoldNanos`) is held in the queue, and goes as one event at the end of those 10 ms or once it is
     64 KiB, whichever is first (`OutputSink.isDue`), so a program that writes steadily makes about 100 events a second. The end of the 10 ms is one more

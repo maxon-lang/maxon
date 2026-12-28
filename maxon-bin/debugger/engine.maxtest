@@ -16,18 +16,24 @@ type CodeHost implements DebugHost
 	// unendedBy is why each end of the program in turn left it, and none once they are told: the next end takes it.
 	var unendedBy as StringArray
 	var unendedNow as Option with String
+	// atRest are the events of the program while it stands, in order, before the client's message, each of which woken stands for.
+	var atRest as HostEvents
+	// ownEnd is how the program ends once it is let go.
+	var ownEnd as Option with ProgramExit
+	// lists is whether the host still lists the program's threads.
+	var lists as bool
 
 	static function new() returns CodeHost
 		return CodeHost.over(WordMemory.of(0, words: project.CountList.create(0)))
 	end 'new'
 
 	static function over(consumes stack WordMemory) returns CodeHost
-		return CodeHost{stack: stack, codeEnd: mainCodeBytes, bases: ThreadBases.new(), scripted: false, events: ScriptedEvents.create(0), shown: ShownThreads.create(0), stepsBegun: 0, written: StringArray.create(0), unendedBy: StringArray.create(0), unendedNow: Option.none}
+		return CodeHost{stack: stack, codeEnd: mainCodeBytes, bases: ThreadBases.new(), scripted: false, events: ScriptedEvents.create(0), shown: ShownThreads.create(0), stepsBegun: 0, written: StringArray.create(0), unendedBy: StringArray.create(0), unendedNow: Option.none, atRest: HostEvents.create(0), ownEnd: Option.none, lists: true}
 	end 'over'
 
 	// stepping is a scripted host whose code is its first codeEnd bytes, over a stack, whose threads show the registers given.
 	static function stepping(consumes events ScriptedEvents, consumes shown ShownThreads, consumes stack WordMemory, codeEnd Count) returns CodeHost
-		return CodeHost{stack: stack, codeEnd: codeEnd, bases: ThreadBases.new(), scripted: true, events: events, shown: shown, stepsBegun: 0, written: StringArray.create(0), unendedBy: StringArray.create(0), unendedNow: Option.none}
+		return CodeHost{stack: stack, codeEnd: codeEnd, bases: ThreadBases.new(), scripted: true, events: events, shown: shown, stepsBegun: 0, written: StringArray.create(0), unendedBy: StringArray.create(0), unendedNow: Option.none, atRest: HostEvents.create(0), ownEnd: Option.none, lists: true}
 	end 'stepping'
 
 	function readSystem(address Count, count Count) returns Option with ByteArray
@@ -66,6 +72,17 @@ type CodeHost implements DebugHost
 		end 'spoken'
 		return next.event.clone()
 	end 'wait'
+
+	function rest(mutates self, mutates line ClientLine) returns HostEvent
+		if not scripted then panic("the client was waited for at a stop")
+		if atRest.count() > 0 'scripted'
+			let event = atRest.remove(0)
+			if not speaks(event) then return event
+		end 'scripted'
+		let read = line.awaited()
+		line.read = Option.some(read)
+		return HostEvent.woken
+	end 'rest'
 
 	// show has a thread show registers from now on, in place of those it showed.
 	function show(mutates self, consumes s ShownThread)
@@ -110,15 +127,18 @@ type CodeHost implements DebugHost
 	end 'letHeldGo'
 
 	function breakIn(mutates self) returns bool
-		panic("the program was broken into")
+		if not scripted then panic("the program was broken into")
+		return true
 	end 'breakIn'
 
 	function detach(mutates self) returns bool
-		panic("the program was detached")
+		if not scripted then panic("the program was detached")
+		return true
 	end 'detach'
 
-	function awaitOwnEnd(mutates self, boundMs Count) returns Option with Count
-		panic("the program's end was waited for")
+	function awaitOwnEnd(mutates self, boundMs Count) returns Option with ProgramExit
+		if not scripted then panic("the program's end was waited for")
+		return ownEnd.clone()
 	end 'awaitOwnEnd'
 
 	function terminate(mutates self)
@@ -143,6 +163,7 @@ type CodeHost implements DebugHost
 	function threadList() returns project.CountList
 		if not scripted then panic("the threads were listed")
 		var threads = project.CountList.create(0)
+		if not lists then return threads
 		for s in shown 'shown'
 			threads.push(s.thread)
 		end 'shown'
@@ -187,6 +208,7 @@ function speaks(event HostEvent) returns bool
 		woken gives true
 		timedOut or
 		exited or
+		lost or
 		loader or
 		singleStep or
 		fault or
@@ -255,6 +277,7 @@ function answered(mutates session DebugSession with CodeHost, command DebugComma
 		value or
 		exited or
 		crashed or
+		lost or
 		timedOut or
 		failed or
 		frameSelected or
@@ -376,8 +399,8 @@ function unreadableStop(mutates session DebugSession with CodeHost, owner BreakO
 	expectBreak(session, owner: owner, condition: "spilled == 1", wanted: "set")
 	expectFired(session, wanted: fired)
 	let outcome = Outcome.stopped(1, reason: StopReason.breakpoint, fault: Option.none, address: 0)
-	let stop = match consumes session.engine.turned(Motion.run(RunTo.free()), pausing: false, outcome: outcome) 'turn'
-		settled(m, final) gives session.engine.settledBy(m, outcome: final)
+	let stop = match consumes try session.engine.turned(Motion.run(RunTo.free()), pausing: false, outcome: outcome) otherwise panic("the program of an unreadable condition is gone") 'turn'
+		settled(m, final) gives try session.engine.settledBy(m, outcome: final) otherwise panic("the program of an unreadable condition is gone")
 		goOn gives panic("an unreadable condition did not stop")
 	end 'turn'
 	return eventLine(stop, sources: session.engine.sources)

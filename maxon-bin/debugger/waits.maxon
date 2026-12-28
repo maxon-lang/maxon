@@ -7,6 +7,10 @@ enum WakeSource
 	event
 	output
 	exit
+	// The process that holds the program's exit ended before it told it, or the system refused a wait for the program (refusal).
+	lost
+	// The system traces no thread of the program any more, so no event of it is to come.
+	untraced
 	// The debug stream's ring has filled to the reader's mark.
 	ring
 	client
@@ -21,8 +25,10 @@ typealias WakeSources = Array with WakeSource
 union Arrival
 	woke(source WakeSource)
 	line(read jsonrpc.ClientRead)
-	// The source can bring nothing, for a reason that no session meets while it holds its program.
-	failed(reason String)
+	// The system refused what the source waits for, with an error.
+	refused(what String, error String)
+	// The source was given up, which the session alone does, and it hears none that it gave up.
+	givenUp(reason String)
 end 'Arrival'
 
 typealias Arrivals = Array with Promise with Arrival
@@ -125,7 +131,8 @@ type ClientLine
 		match consumes arrival 'arrival'
 			line(text) then read = Option.some(text)
 			woke or
-			failed then panic("debugger: the read of the client ended with no message")
+			refused or
+			givenUp then panic("debugger: the read of the client ended with no message")
 		end 'arrival'
 	end 'came'
 
@@ -144,9 +151,11 @@ type SessionWaits
 	var sources as WakeSources
 	var arrivals as Arrivals
 	var counts as WaitCounts
+	// refusal is what the system refused a source to wait for, which ends the session's hold of its program.
+	var refusal as Option with LossReason
 
 	static function new() returns SessionWaits
-		return SessionWaits{sources: WakeSources.create(0), arrivals: Arrivals.create(0), counts: WaitCounts.make(0, empty: 0)}
+		return SessionWaits{sources: WakeSources.create(0), arrivals: Arrivals.create(0), counts: WaitCounts.make(0, empty: 0), refusal: Option.none}
 	end 'new'
 
 	function isParked(source WakeSource) returns bool
@@ -208,8 +217,7 @@ type SessionWaits
 		while i < sources.count() 'sources'
 			let source = sources.get(i)
 			if (try arrivals.get(i) otherwise panic("{sourcePastList}")).isComplete() 'came'
-				self.heard(await self.unparked(i), line: line)
-				came.push(source)
+				came.push(self.heard(await self.unparked(i), line: line))
 			end 'came' else if source == WakeSource.client 'client'
 				line.parked.push(self.unparked(i))
 			end 'client' else 'parked'
@@ -224,13 +232,21 @@ type SessionWaits
 		if line.parked.count() > 0 then self.park(WakeSource.client, arrival: line.parked.remove(0))
 	end 'borrow'
 
-	function heard(consumes arrival Arrival, mutates line ClientLine)
+	// heard is the source that an arrival says came. A wait that the system refused loses the program as its helper's end does.
+	function heard(mutates self, consumes arrival Arrival, mutates line ClientLine) returns WakeSource
 		match consumes arrival 'arrival'
-			woke then return
+			woke(source) then return source
 			line(text) then line.read = Option.some(text)
-			failed(reason) then panic("debugger: {reason}")
+			refused(what, error) then return self.refusedBy(LossReason.refused(what, error: error))
+			givenUp(reason) then panic("debugger: {reason}")
 		end 'arrival'
+		return WakeSource.client
 	end 'heard'
+
+	function refusedBy(mutates self, consumes reason LossReason) returns WakeSource
+		refusal = Option.some(reason)
+		return WakeSource.lost
+	end 'refusedBy'
 end 'SessionWaits'
 
 let sourcePastList = "debugger: a parked source past the list"
@@ -247,7 +263,7 @@ end 'timePassed'
 
 function programEnded(consumes program ProcessIdentity) returns Arrival
 	_ = try program.waitExit() otherwise (e) 'unwatched'
-		return Arrival.failed("the program's end cannot be waited for ({e.name})")
+		return Arrival.refused("the wait for the program's end", error: e.name)
 	end 'unwatched'
 	return Arrival.woke(WakeSource.exit)
 end 'programEnded'
@@ -261,6 +277,11 @@ end 'programEnded'
 		return Arrival.woke(source)
 	end 'lookedAgain'
 #else
+	function statusLost(consumes watch __RunLossWatch) returns Arrival
+		if watch.untilLost() then return Arrival.woke(WakeSource.lost)
+		return Arrival.givenUp("the watch for the loss of the program's exit ended")
+	end 'statusLost'
+
 	function outputCame(consumes watch __ReadyWatch) returns Arrival
 		watch.untilReadable()
 		return Arrival.woke(WakeSource.output)

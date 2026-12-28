@@ -89,6 +89,12 @@ function notAPath(spelling String) returns String
 	return "'{spelling}' is not a path"
 end 'notAPath'
 
+let exitAsked = "the program's exit"
+
+function untoldError() returns String
+	return "nothing told it within {sessionEventWaitMs} ms"
+end 'untoldError'
+
 type ProgramChild
 	var child as StreamingSubprocess
 	var pump as ChildPump
@@ -98,6 +104,9 @@ type ProgramChild
 	// program names the child to the wait for its end, which takes no status, so the status stays this child's to take.
 	var program as ProcessIdentity
 	var waits as SessionWaits
+	// hearsLoss is whether the loss of the program's exit ends a wait: no longer once it was heard, nor for a program that was let go,
+	// which runs on whatever becomes of its helper.
+	var hearsLoss as bool
 	var ended as bool
 	// billed is the CPU nanoseconds the system billed the program, as the reap that took its exit measured them; none before the
 	// reap and where the system gave no figure.
@@ -143,7 +152,7 @@ type ProgramChild
 			events or
 			inherited gives false
 		end 'output'
-		return ChildStart.started(ProgramChild{child: child, pump: ChildPump.over(pump, asWritten: asWritten), output: OutputSink.new(), trace: trace, program: identity, waits: SessionWaits.new(), ended: false, billed: Option.none, unended: Option.none, endsTreeAtExit: program.endsTreeAtExit, programEnd: Option.none})
+		return ChildStart.started(ProgramChild{child: child, pump: ChildPump.over(pump, asWritten: asWritten), output: OutputSink.new(), trace: trace, program: identity, waits: SessionWaits.new(), hearsLoss: true, ended: false, billed: Option.none, unended: Option.none, endsTreeAtExit: program.endsTreeAtExit, programEnd: Option.none})
 	end 'start'
 
 	// startProgram starts the launch's own executable as `start` does, refused where its spelling names no file.
@@ -227,11 +236,26 @@ type ProgramChild
 	function next(mutates self, mutates line ClientLine, ask HostWait, started InstantMs, capped bool) returns WakeSources
 		self.parkOutput(capped)
 		self.parkRing()
+		self.parkLoss()
 		let left = ask.left(started)
 		if left.boundMs.isSome() and not waits.isParked(WakeSource.deadline) then waits.park(WakeSource.deadline, arrival: async timePassed(WakeSource.deadline, afterMs: left.boundMs.clone().unwrap()))
 		self.parkHeld(ask)
 		return waits.next(line)
 	end 'next'
+
+	// waitedAtRest is a host's rest where no event of the program's comes at a stop: the client's message, or the program's end, its exit
+	// waited for where exitTold.
+	function waitedAtRest(mutates self, mutates line ClientLine, exitTold bool) returns HostEvent
+		let ask = HostWait.serving(Option.none, onLine: true, outputDueNanos: Option.none)
+		let started = Clock.nowMs()
+		while not line.hasCome() 'sources'
+			if exitTold then self.parkExit()
+			let came = self.next(line, ask: ask, started: started, capped: true)
+			let settled = self.settled(came, line: line, ask: ask)
+			if settled.isSome() then return settled.unwrap()
+		end 'sources'
+		return HostEvent.woken
+	end 'waitedAtRest'
 
 	// parkHeld parks the instant that the queued output is due at, where output is held.
 	function parkHeld(mutates self, ask HostWait)
@@ -259,6 +283,13 @@ type ProgramChild
 		waits.park(WakeSource.ring, arrival: trace.held().halfFull())
 	end 'parkRing'
 
+	function parkLoss(mutates self)
+		if not hearsLoss or ended or child.released or waits.isParked(WakeSource.lost) then return
+		#if not bootstrap(true)
+			waits.park(WakeSource.lost, arrival: async statusLost(__RunLossWatch.of(child)))
+		#endif
+	end 'parkLoss'
+
 	function parkExit(mutates self)
 		if ended or child.released or waits.isParked(WakeSource.exit) then return
 		waits.park(WakeSource.exit, arrival: async programEnded(program.clone()))
@@ -272,43 +303,76 @@ type ProgramChild
 	// settled is what the sources that came make of a wait that has no event of the program's to report, none where it goes on.
 	function settled(mutates self, came WakeSources, line ClientLine, ask HostWait) returns Option with HostEvent
 		if came.contains(WakeSource.output) or came.contains(WakeSource.ring) then self.pumpOutput(true, deadlineNanos: Option.none)
-		if came.contains(WakeSource.exit) then return Option.some(HostEvent.exited(self.exitTaken()))
+		if came.contains(WakeSource.exit) then return Option.some(self.exitTaken().event())
+		if came.contains(WakeSource.lost) then return Option.some(self.lossTaken().event())
 		if self.isWoken(line, ask: ask) then return Option.some(HostEvent.woken)
 		if came.contains(WakeSource.deadline) then return Option.some(HostEvent.timedOut)
 		return Option.none
 	end 'settled'
 
-	// exitTaken is the exit code of a program that has ended, finished. The status is on its way to this process by then.
-	function exitTaken(mutates self) returns Count
-		_ = try child.wait() otherwise (e) 'lost'
-			panic("debugger: the program's exit cannot be read: {e.displayReason()}")
-		end 'lost'
-		return match self.exitPolled() 'code'
-			some(code) gives code
-			none gives panic("debugger: the program's exit was read and is not known")
-		end 'code'
+	// exitTaken is the exit of a program that has ended, finished. The status is on its way to this process by then, and a helper that has
+	// ended is heard at once. One that was stopped tells neither, and the library calls that a loss too, so the bound alone tells them apart.
+	function exitTaken(mutates self) returns ProgramExit
+		let started = Clock.nowMs()
+		let refused = self.waitRefusal()
+		if refused.isSome() and Clock.remainingMs(started, deadlineMs: sessionEventWaitMs as DurationMs) == 0 then return self.finishedLost(LossReason.refused(exitAsked, error: untoldError()))
+		return match consumes self.exitPolled() 'exit'
+			some(exit) gives exit
+			none gives self.finishedLost(LossReason.refused(exitAsked, error: refused.unwrap()))
+		end 'exit'
 	end 'exitTaken'
 
-	// exitedBy is what a look makes of the program: its exit where it has ended.
+	// waitRefusal waits for the status of a program that has ended, and gives why it did not come, none where it did.
+	function waitRefusal(mutates self) returns Option with String
+		_ = try child.wait(WaitDeadline.within(sessionEventWaitMs as WaitDeadlineMs)) otherwise (e) 'untold'
+			return Option.some(e.displayReason())
+		end 'untold'
+		return Option.none
+	end 'waitRefusal'
+
+	// lossTaken is what a wait makes of the loss of the program's exit, or of a wait that the system refused: the exit where the program had
+	// told it first, and else its loss, under which the program may run.
+	function lossTaken(mutates self) returns ProgramExit
+		hearsLoss = false
+		let reason = self.lossReason()
+		return match consumes self.exitPolled() 'exit'
+			some(exit) gives exit
+			none gives ProgramExit.lost(reason)
+		end 'exit'
+	end 'lossTaken'
+
+	function lossReason(mutates self) returns LossReason
+		return match consumes exchange(waits.refusal, value: Option.none as Option with LossReason) 'refusal'
+			some(reason) gives reason
+			none gives LossReason.helperEnded
+		end 'refusal'
+	end 'lossReason'
+
+	// exitedBy is what a look makes of the program: its end where it has ended.
 	function exitedBy(mutates self) returns HostEvent
-		return match self.exitPolled() 'code'
-			some(code) gives HostEvent.exited(code)
+		return match consumes self.exitPolled() 'exit'
+			some(exit) gives exit.event()
 			none gives HostEvent.timedOut
-		end 'code'
+		end 'exit'
 	end 'exitedBy'
 
-	// exitPolled is the program's exit code once it has exited, finished, and none while it runs.
-	function exitPolled(mutates self) returns Option with Count
+	// exitPolled is the program's exit once it has ended, finished, and none while it runs.
+	function exitPolled(mutates self) returns Option with ProgramExit
 		return match child.pollExit() 'poll'
 			#if bootstrap(true)
-				exited(code) gives Option.some(self.finishedWith(TerminationStatus.exited(code)))
+				exited(code) gives Option.some(ProgramExit.exited(self.finishedWith(TerminationStatus.exited(code))))
 			#else
-				ended(status) gives Option.some(self.finishedWith(status))
+				ended(status) gives Option.some(ProgramExit.exited(self.finishedWith(status)))
 			#endif
 			running gives Option.none
-			reapedElsewhere gives panic("debugger: the program's exit was taken by another wait")
+			reapedElsewhere gives Option.some(self.finishedLost(LossReason.exitUntold))
 		end 'poll'
 	end 'exitPolled'
+
+	function finishedLost(mutates self, consumes reason LossReason) returns ProgramExit
+		self.finish()
+		return ProgramExit.lost(reason)
+	end 'finishedLost'
 
 	// finishedWith reads what the reap billed and what the end of the tree at the exit ended before the finish releases the child,
 	// which forgets both.
@@ -329,9 +393,11 @@ type ProgramChild
 	end 'finishedWith'
 
 	// awaitOwnEnd waits within the bound for a program the host no longer drives to end by itself, queuing its output meanwhile,
-	// and gives its exit code; past the bound it ends the program's tree and gives none. No front end takes the queue during this
+	// and gives its exit; past the bound it ends the program's tree and gives none. No front end takes the queue during this
 	// wait, so the cap does not hold it, as the bound does.
-	function awaitOwnEnd(mutates self, boundMs Count) returns Option with Count
+	function awaitOwnEnd(mutates self, boundMs Count) returns Option with ProgramExit
+		hearsLoss = false
+		waits.giveUp(WakeSource.lost)
 		let started = Clock.nowMs()
 		let ask = HostWait.within(boundMs)
 		var unasked = ClientLine.unasked()
@@ -340,6 +406,7 @@ type ProgramChild
 			self.parkExit()
 			let came = self.next(unasked, ask: ask, started: started, capped: false)
 			if came.contains(WakeSource.exit) then return Option.some(self.exitTaken())
+			if came.contains(WakeSource.lost) then return Option.some(self.finishedLost(self.lossReason()))
 			if came.contains(WakeSource.deadline) 'past'
 				waits.giveUpProgram()
 				self.endTree()

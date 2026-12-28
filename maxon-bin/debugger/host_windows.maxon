@@ -77,10 +77,11 @@ type WindowsHost implements DebugHost
 		let started = Clock.nowMs()
 		var unasked = ClientLine.unasked()
 		while not host.process.isSome() 'created'
-			let event = host.awaited(unasked, ask: HostWait.within(sessionEventWaitMs), started: started)
-			if not arrived(event) 'none'
-				return abandonedLaunch(host, reason: "the program was started and never reported its creation")
-			end 'none'
+			var event as DebugPortEvent
+			match consumes host.awaited(unasked, ask: HostWait.within(sessionEventWaitMs), started: started) 'wake'
+				came(e) then event = e
+				settled then return abandonedLaunch(host, reason: "the program was started and never reported its creation")
+			end 'wake'
 			host.note()
 			_ = host.bookkept(event)
 			host.release()
@@ -214,8 +215,11 @@ type WindowsHost implements DebugHost
 		let started = Clock.nowMs()
 		while true 'pump'
 			self.release()
-			let event = self.looked() if ask.isLook() else self.awaited(line, ask: ask, started: started)
-			if not arrived(event) then return HostEvent.woken if child.isWoken(line, ask: ask) else HostEvent.timedOut
+			var event as DebugPortEvent
+			match consumes (self.lookedFor(line, ask: ask) if ask.isLook() else self.awaited(line, ask: ask, started: started)) 'wake'
+				came(e) then event = e
+				settled(other) then return other
+			end 'wake'
 			self.note()
 			if not self.bookkept(event) then return self.reported(event)
 			if not ask.isLook() 'others'
@@ -276,7 +280,10 @@ type WindowsHost implements DebugHost
 		breakInFrom = Option.none
 		breaker = Option.none
 		if child.endsTreeAtExit 'judged'
-			_ = child.exitTaken()
+			match child.exitTaken() 'taken'
+				lost(reason) then return HostEvent.lost(reason.clone())
+				exited then break
+			end 'taken'
 		end 'judged' else 'unjudged'
 			child.finish()
 		end 'unjudged'
@@ -429,7 +436,7 @@ type WindowsHost implements DebugHost
 		return true
 	end 'detach'
 
-	function awaitOwnEnd(mutates self, boundMs Count) returns Option with Count
+	function awaitOwnEnd(mutates self, boundMs Count) returns Option with ProgramExit
 		return child.awaitOwnEnd(boundMs)
 	end 'awaitOwnEnd'
 
@@ -447,28 +454,42 @@ type WindowsHost implements DebugHost
 		return self.counted(event) if arrived(event) else event
 	end 'looked'
 
+	// lookedFor is a look of the front end's: the event that has come, or what the front end waits for beside the program.
+	function lookedFor(mutates self, line ClientLine, ask HostWait) returns PortWake
+		let event = self.looked()
+		if arrived(event) then return PortWake.came(event)
+		return PortWake.settled(HostEvent.woken if child.isWoken(line, ask: ask) else HostEvent.timedOut)
+	end 'lookedFor'
+
 	// counted counts what a wake brought, or an event that a look took before a park.
 	function counted(mutates self, consumes event DebugPortEvent) returns DebugPortEvent
 		child.waits.counts.add(arrived(event))
 		return event
 	end 'counted'
 
-	// awaited parks the wait for the next debug event beside the session's other sources, and gives timedOut where one of them ended
-	// it. The program's exit is not one of them: the system reports it as an event, and the process's handle says it only once that
+	// awaited parks the wait for the next debug event beside the session's other sources, and gives what one of them came to where it ended
+	// the wait. The program's exit is not one of them: the system reports it as an event, and the process's handle says it only once that
 	// event is answered.
-	function awaited(mutates self, mutates line ClientLine, ask HostWait, started InstantMs) returns DebugPortEvent
+	function awaited(mutates self, mutates line ClientLine, ask HostWait, started InstantMs) returns PortWake
 		while true 'sources'
 			let ready = self.lookedOrParked()
-			if arrived(ready) then return ready
+			if arrived(ready) then return PortWake.came(ready)
 			let came = child.next(line, ask: ask, started: started, capped: true)
 			if came.contains(WakeSource.event) 'signalled'
 				let event = self.counted(port.waitEvent(0 as DebuggeeWaitMs))
-				if arrived(event) then return event
+				if arrived(event) then return PortWake.came(event)
 			end 'signalled'
-			if child.settled(came, line: line, ask: ask).isSome() then return DebugPortEvent.timedOut
+			let settled = child.settled(came, line: line, ask: ask)
+			if settled.isSome() then return PortWake.settled(settled.unwrap())
 		end 'sources'
 		panic("debugger: the wait for a debug event ended")
 	end 'awaited'
+
+	// rest waits for no event of the program's, its exit among them: one waits for its answer already, and the system reports no other
+	// before it.
+	function rest(mutates self, mutates line ClientLine) returns HostEvent
+		return child.waitedAtRest(line, exitTold: false)
+	end 'rest'
 
 	// lookedOrParked takes the event that has come, and else leaves the wait for the next one parked, and gives timedOut.
 	function lookedOrParked(mutates self) returns DebugPortEvent
@@ -500,6 +521,12 @@ type WindowsHost implements DebugHost
 	end 'abandon'
 end 'WindowsHost'
 
+// PortWake is what ended a wait of the debug port's: an event of the program, or what another source of the session came to.
+union PortWake
+	came(event DebugPortEvent)
+	settled(event HostEvent)
+end 'PortWake'
+
 function isTrapCode(exception Count) returns bool
 	return exception == exceptionBreakpoint or exception == exceptionWow64Breakpoint
 end 'isTrapCode'
@@ -508,8 +535,8 @@ end 'isTrapCode'
 	function debugEventCame(consumes arrival Promise with DebugPortArrival) returns Arrival
 		return match await arrival 'ended'
 			queued gives Arrival.woke(WakeSource.event)
-			released gives Arrival.failed("the debug port was closed under the wait for an event")
-			cancelled gives Arrival.failed("the wait for a debug event was cancelled")
+			released gives Arrival.givenUp("the debug port was closed under the wait for an event")
+			cancelled gives Arrival.givenUp("the wait for a debug event was cancelled")
 		end 'ended'
 	end 'debugEventCame'
 #endif

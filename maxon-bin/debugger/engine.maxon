@@ -240,6 +240,16 @@ union Outcome
 	timedOut
 end 'Outcome'
 
+// ProgramGone is an answer that shows the program beyond the session's reach: its exit is lost, or the system refused what it refuses of no
+// program that lives. DebugEngine.goneBy alone makes an answer of it.
+union ProgramGone implements Error
+	exitLost(reason LossReason)
+	beyondReach(what String)
+end 'ProgramGone'
+
+// livesOnError stands for the error of a refusal under which the program did not end.
+let livesOnError = "the program did not end by itself"
+
 // ReturnPoint is a place in the program's code that one frame comes back to, by a return or from a signal's handler, and where
 // its stack pointer stands there, which tells that arrival from a deeper call's and another stack's at the same code, wherever
 // the runtime has moved the stack meanwhile.
@@ -507,6 +517,7 @@ type DebugEngine uses H implements CodeSource where H implements DebugHost
 				loader gives self.plantedEntry(entry)
 				breakpoint(t, address) gives Option.some(self.enteredAt(t, address: address, entry: entry))
 				exited gives Option.some(self.endedBeforeEntry())
+				lost(why) gives Option.some(self.lostBeforeEntry(why))
 				timedOut gives Option.some(EntryPark.refused(self.unreached(entry)))
 				woken gives panic("{wokenAlone}")
 				singleStep(t, address) gives Option.some(EntryPark.refused("the program stopped at {hexWord(address)} after one step, which the debugger never asked of it, before it reached its entry"))
@@ -570,6 +581,11 @@ type DebugEngine uses H implements CodeSource where H implements DebugHost
 		state = ProgramState.ended
 		return EntryPark.refused("the program ended before the debugger could stop it")
 	end 'endedBeforeEntry'
+
+	function lostBeforeEntry(mutates self, why LossReason) returns EntryPark
+		_ = self.lostTo(why)
+		return EntryPark.refused(lostText(why.words()))
+	end 'lostBeforeEntry'
 
 	// trapAt is the index of the trap at an offset, or none.
 	function trapAt(offset Count) returns Option with Count
@@ -797,8 +813,9 @@ type DebugEngine uses H implements CodeSource where H implements DebugHost
 		return self.trapAt(minus(self.programCounter(t), by: frameWalk.textBase))
 	end 'trapUnder'
 
-	// branchLength is the bytes of the branch at an offset.
-	function branchLength(offset Count) returns Count
+	// branchLength is the bytes of the branch at an offset, which the program just ran, so that only the end of the program keeps it from
+	// being read.
+	function branchLength(offset Count) returns Count throws ProgramGone
 		let f = reader.functionAt(offset).unwrap()
 		let start = reader.word(reader.funcs, i: f, field: mxdbg.MxdbgFuncCodeStart) as Count
 		let length = match consumes self.codeOf(f) 'code'
@@ -807,19 +824,19 @@ type DebugEngine uses H implements CodeSource where H implements DebugHost
 		end 'code'
 		return match consumes length 'length'
 			some(bytes) gives bytes
-			none gives panic("debugger: the branch at {hexWord(offset)} that the program just ran cannot be read or decoded")
+			none throws ProgramGone.beyondReach("a read of the branch at {hexWord(offset)} that the program just ran")
 		end 'length'
 	end 'branchLength'
 
 	// answered settles a motion where the branch it asked about went the way of a breakpoint there or of a place it runs to, the
 	// thread put back on the branch, and gives none where the motion goes on from where the thread landed.
-	function answered(mutates self, motion Motion, outcome Outcome) returns Option with Outcome
+	function answered(mutates self, motion Motion, outcome Outcome) returns Option with Outcome throws ProgramGone
 		if not asked.isSome() then return Option.none
 		let branch = asked.clone().unwrap()
 		asked = Option.none
 		if not outcomeStoppedFor(outcome, why: StopReason.step) or outcomeThread(outcome) != branch.thread then return Option.none
 		let stood = plus(frameWalk.textBase, by: branch.offset)
-		let past = plus(stood, by: self.branchLength(branch.offset))
+		let past = plus(stood, by: try self.branchLength(branch.offset))
 		let way = mxdbg.MxdbgPlaceWhen.fallen if self.programCounter(branch.thread) == past else mxdbg.MxdbgPlaceWhen.taken
 		if not host.setProgramCounter(branch.thread, address: stood) then return Option.none
 		let stop = self.stopHere(self.trapAt(branch.offset), motion: motion, t: branch.thread, way: way, standing: branch.standing)
@@ -1015,11 +1032,12 @@ type DebugEngine uses H implements CodeSource where H implements DebugHost
 	// classify turns a host event into an outcome: a trap the engine planted puts the thread back on its byte, the
 	// return point of a step reached by the thread that returns from its frame is an arrival, and one reached in another
 	// frame or green thread is stepped over and run on from.
-	function classify(mutates self, event HostEvent) returns Outcome
+	function classify(mutates self, event HostEvent) returns Outcome throws ProgramGone
 		return match event 'event'
 			timedOut or
 			woken gives Outcome.timedOut
 			exited(code) gives Outcome.exited(code)
+			lost(why) throws ProgramGone.exitLost(why.clone())
 			loader(t, address) gives Outcome.stopped(t, reason: StopReason.trap, fault: Option.none, address: address)
 			singleStep(t, address) gives Outcome.stopped(t, reason: StopReason.step, fault: Option.none, address: address)
 			fault(t, kind, address) gives Outcome.stopped(t, reason: StopReason.fault, fault: Option.some(kind.clone()), address: address)
@@ -1071,20 +1089,93 @@ type DebugEngine uses H implements CodeSource where H implements DebugHost
 	// bound passed first or what the front end waits for beside the program came, which leaves the motion pending and fails nothing. The
 	// wait began at started, which a front end that goes on with one wait after what woke it gives again.
 	function advance(mutates self, mutates line ClientLine, ask HostWait, started InstantMs) returns Progress
+		return try self.movedOn(line, ask: ask, started: started) otherwise (why) 'gone'
+			return Progress.settled(self.goneBy(why))
+		end 'gone'
+	end 'advance'
+
+	function movedOn(mutates self, mutates line ClientLine, ask HostWait, started InstantMs) returns Progress throws ProgramGone
 		if not pending.isSome() then panic("debugger: an advance with no motion pending")
 		if self.isUnmoved() 'unmoved'
 			var p = self.takePending()
-			return Progress.settled(self.settledBy(exchange(p.motion, value: Motion.run(RunTo.free())), outcome: p.unmoved.clone().unwrap()))
+			return Progress.settled(try self.settledBy(exchange(p.motion, value: Motion.run(RunTo.free())), outcome: p.unmoved.clone().unwrap()))
 		end 'unmoved'
 		while true 'events'
 			self.releaseFault()
-			let outcome = self.classify(host.wait(line, ask: self.left(ask, started: started)))
-			let settled = self.heard(outcome)
+			let outcome = try self.classify(host.wait(line, ask: self.left(ask, started: started)))
+			let settled = try self.heard(outcome)
 			if settled.isSome() then return Progress.settled(settled.unwrap())
 			if kindOf(outcome) == OutcomeKind.timedOut or self.left(ask, started: started).isLook() then return Progress.running
 		end 'events'
 		panic("debugger: the events of a motion ended")
-	end 'advance'
+	end 'movedOn'
+
+	// isStanding is whether the program stands at a stop, or parked at its entry, where only a command moves it.
+	function isStanding() returns bool
+		return match state 'state'
+			parked or
+			stopped gives not pending.isSome()
+			running or
+			detached or
+			detachFailed or
+			ended or
+			endFailed gives false
+		end 'state'
+	end 'isStanding'
+
+	// rest waits for the client's message while the program stands, and gives the program's end where that comes first.
+	function rest(mutates self, mutates line ClientLine) returns Option with DebugReply
+		return match consumes host.rest(line) 'event'
+			woken gives Option.none
+			exited(code) gives Option.some(self.ended(code))
+			lost(why) gives Option.some(self.lostTo(why))
+			timedOut or
+			loader or
+			breakpoint or
+			singleStep or
+			fault or
+			paused gives panic("debugger: a program that stands made a stop")
+		end 'event'
+	end 'rest'
+
+	// goneBy is the one door that an answer which shows the program beyond reach leads to: the end of the program, by the host's own report
+	// of it, or the loss of its exit.
+	function goneBy(mutates self, consumes why ProgramGone) returns DebugReply
+		return match consumes why 'why'
+			exitLost(loss) gives self.lostTo(loss)
+			beyondReach(what) gives self.endAwaited(what)
+		end 'why'
+	end 'goneBy'
+
+	// endAwaited waits as long as for a stop for the end that a refusal shows, every thread held meanwhile, so that a program that
+	// lives on runs none of its code before the session ends it.
+	function endAwaited(mutates self, consumes refused String) returns DebugReply
+		host.holdThreads(Option.none)
+		let started = Clock.nowMs()
+		while true 'events'
+			match consumes self.ownEvent(Clock.remainingMs(started, deadlineMs: budgetMs as DurationMs) as Count) 'event'
+				exited(code) then return self.ended(code)
+				lost(why) then return self.lostTo(why)
+				timedOut then return self.lostTo(LossReason.refused(refused, error: livesOnError))
+				woken then panic("{wokenAlone}")
+				loader or
+				breakpoint or
+				singleStep or
+				fault or
+				paused then continue 'events'
+			end 'event'
+		end 'events'
+		panic("debugger: the wait for the end of a program beyond reach ended")
+	end 'endAwaited'
+
+	// lostTo is the end of a program whose exit is not to be known: what is left of it is ended, and how that went is the reply's to say.
+	function lostTo(mutates self, why LossReason) returns DebugReply
+		self.terminate()
+		breakInPending = false
+		state = ProgramState.ended
+		failedSession = true
+		return DebugReply.lost(why.words(), unended: host.unended())
+	end 'lostTo'
 
 	// left is what a wait on the pending motion that began at an instant has left of its bound (Nearing).
 	function left(ask HostWait, started InstantMs) returns HostWait
@@ -1092,14 +1183,14 @@ type DebugEngine uses H implements CodeSource where H implements DebugHost
 	end 'left'
 
 	// heard is what an outcome makes of the pending motion: its settlement, or none where it goes on.
-	function heard(mutates self, outcome Outcome) returns Option with DebugReply
+	function heard(mutates self, outcome Outcome) returns Option with DebugReply throws ProgramGone
 		if kindOf(outcome) == OutcomeKind.timedOut then return Option.none
 		var p = self.takePending()
 		let pausing = p.pauseAsked
 		let motion = exchange(p.motion, value: Motion.run(RunTo.free()))
-		match consumes self.turned(motion, pausing: pausing, outcome: outcome) 'turn'
+		match consumes try self.turned(motion, pausing: pausing, outcome: outcome) 'turn'
 			goOn(next) then pending = Option.some(PendingMotion.make(next, pauseAsked: pausing, unmoved: Option.none))
-			settled(last, final) then return Option.some(self.settledBy(last, outcome: final))
+			settled(last, final) then return Option.some(try self.settledBy(last, outcome: final))
 		end 'turn'
 		return Option.none
 	end 'heard'
@@ -1122,7 +1213,7 @@ type DebugEngine uses H implements CodeSource where H implements DebugHost
 	// turned is a motion after an outcome. A step in flight waits on past the stops it holds back, and a pause's break-in cuts
 	// it off; a step a signal's handler diverted is owed, and begins again when its frame returns to it; the stop of a run
 	// settles a pause where the program stands, and a walk's at its own thread's place.
-	function turned(mutates self, consumes motion Motion, pausing bool, outcome Outcome) returns Turn
+	function turned(mutates self, consumes motion Motion, pausing bool, outcome Outcome) returns Turn throws ProgramGone
 		var m = motion
 		let stepping = inFlight.isSome()
 		if stepping 'step'
@@ -1144,7 +1235,7 @@ type DebugEngine uses H implements CodeSource where H implements DebugHost
 				diverted(resume) then return self.oweStep(m, resume: resume, outcome: outcome)
 				unresumable then return Turn.settled(m, outcome: outcome.clone())
 			end 'landing'
-			match consumes self.answered(m, outcome: outcome) 'way'
+			match consumes try self.answered(m, outcome: outcome) 'way'
 				some(there) then return Turn.settled(m, outcome: there)
 				none then break
 			end 'way'
@@ -1208,9 +1299,9 @@ type DebugEngine uses H implements CodeSource where H implements DebugHost
 	end 'runOn'
 
 	// settledBy ends a motion at an outcome: its own traps are lifted, and the outcome is where the program now stands.
-	function settledBy(mutates self, consumes motion Motion, outcome Outcome) returns DebugReply
+	function settledBy(mutates self, consumes motion Motion, outcome Outcome) returns DebugReply throws ProgramGone
 		self.liftTrapsOf(motion)
-		return self.settle(outcome, landed: self.landedView(motion, outcome: outcome))
+		return try self.settle(outcome, landed: self.landedView(motion, outcome: outcome))
 	end 'settledBy'
 
 	// landedView is how an arrival of a motion shows itself where it lands: a walk's as it ended, a place `until`
@@ -1316,11 +1407,11 @@ type DebugEngine uses H implements CodeSource where H implements DebugHost
 	end 'isStandingAt'
 
 	// settle records how an outcome left the program: stopped at a thread, or ended.
-	function settle(mutates self, outcome Outcome, landed StopView) returns DebugReply
+	function settle(mutates self, outcome Outcome, landed StopView) returns DebugReply throws ProgramGone
 		return match outcome 'which'
 			stopped(st, why, fault, address) gives self.stopAt(st, why: why, fault: fault, landed: StopView.hiding(0))
 			arrived(st) gives self.stopAt(st, why: StopReason.step, fault: Option.none, landed: landed)
-			brokeIn gives self.pausedStop()
+			brokeIn gives try self.pausedStop()
 			passed(st) gives panic("debugger: a run settled on a stop it passes")
 			exited(code) gives self.ended(code)
 			timedOut gives panic("debugger: a motion settled at the bound of its wait")
@@ -1329,10 +1420,10 @@ type DebugEngine uses H implements CodeSource where H implements DebugHost
 
 	// pausedStop is the stop a pause makes: the first of the program's threads, in the host's order, that stands in the
 	// program's own code, or its first thread where none does. No code runs after the break-in, so each thread's frames are as
-	// they stood.
-	function pausedStop(mutates self) returns DebugReply
+	// they stood. A program with no thread left is ending.
+	function pausedStop(mutates self) returns DebugReply throws ProgramGone
 		let threads = host.threadList()
-		var chosen = try threads.get(0) otherwise panic("debugger: a paused program with no thread")
+		var chosen = try threads.get(0) otherwise throw ProgramGone.beyondReach("the list of the program's threads")
 		for t in threads 'threads'
 			if self.standsInProgram(t) 'program'
 				chosen = t
@@ -1449,10 +1540,12 @@ type DebugEngine uses H implements CodeSource where H implements DebugHost
 		self.liftHolds()
 		self.liftEveryTrap()
 		if state == ProgramState.running and not breakInPending and host.breakIn() then breakInPending = true
-		let code = self.drainEvents()
-		if code.isSome() 'ended'
+		let ending = try self.drainEvents() otherwise (why) 'gone'
+			return self.goneBy(why)
+		end 'gone'
+		if ending.isSome() 'ended'
 			host.letHeldGo()
-			return self.ended(code.unwrap())
+			return self.ended(ending.unwrap())
 		end 'ended'
 		if not host.detach() 'refused'
 			state = ProgramState.detachFailed
@@ -1468,7 +1561,7 @@ type DebugEngine uses H implements CodeSource where H implements DebugHost
 	// the program's code where it ends first. The trap is the session's own step, bounded as one (sessionEventWaitMs) and not by
 	// the stop timeout: a program busy with events, as one starting threads is, reports it later than a short stop timeout, and a
 	// drain that gave up first would leave the detach a program that runs.
-	function drainEvents(mutates self) returns Option with Count
+	function drainEvents(mutates self) returns Option with Count throws ProgramGone
 		var holding = false
 		while true 'events'
 			if not holding and not breakInPending 'hold'
@@ -1476,7 +1569,7 @@ type DebugEngine uses H implements CodeSource where H implements DebugHost
 				holding = true
 			end 'hold'
 			self.releaseFault()
-			match consumes self.classify(self.ownEvent(sessionEventWaitMs if breakInPending else 0)) 'outcome'
+			match consumes try self.classify(self.ownEvent(sessionEventWaitMs if breakInPending else 0)) 'outcome'
 				exited(code) then return Option.some(code)
 				timedOut then return Option.none
 				stopped(st, why, fault, address) then passFault = why == StopReason.fault and not self.isOverflowTrap(minus(address, by: frameWalk.textBase))
@@ -1490,9 +1583,15 @@ type DebugEngine uses H implements CodeSource where H implements DebugHost
 
 	// awaitDetachedEnd waits, within the bound, for a detached program to end by itself, and ends its tree past the bound.
 	function awaitDetachedEnd(mutates self, boundMs Count) returns DebugReply
-		let code = host.awaitOwnEnd(boundMs)
+		let ending = host.awaitOwnEnd(boundMs)
 		state = ProgramState.ended
-		if code.isSome() then return DebugReply.exited(code.unwrap())
+		match consumes ending 'ending'
+			some(exit) then return match consumes exit 'exit'
+				exited(code) gives DebugReply.exited(code)
+				lost(why) gives self.lostTo(why)
+			end 'exit'
+			none then break
+		end 'ending'
 		failedSession = true
 		return DebugReply.timedOut("the detached program's end")
 	end 'awaitDetachedEnd'
@@ -1556,10 +1655,11 @@ type DebugEngine uses H implements CodeSource where H implements DebugHost
 	function finish(mutates self, frame Count) returns Option with DebugReply
 		let trail = threadTrail(self, thread: thread)
 		if not trail.at.isSome() then return Option.some(DebugReply.failed("the stopped thread's registers cannot be read"))
-		let chosen = match consumes chosenFrame(frameWalk, memory: host, code: self, trail: trail, view: view, choice: FrameChoice.numbered(frame)) 'chosen'
-			found(c) gives c
-			past(known) gives panic("debugger: finish of frame {frame} of a backtrace of {known}")
-			broken gives panic("debugger: finish of frame {frame}, which no walk of the stack reaches")
+		var chosen as ChosenFrame
+		match consumes chosenFrame(frameWalk, memory: host, code: self, trail: trail, view: view, choice: FrameChoice.numbered(frame)) 'chosen'
+			found(c) then chosen = c
+			past or
+			broken then return Option.some(DebugReply.failed("frame {frame} is not on the stack as it stands now: ask for the backtrace again"))
 		end 'chosen'
 		// A body copied straight into what the compiler wrote has no caller of the program's, as one the compiler calls has none.
 		if chosen.depth == 1 and isCompilerCode(reader, offset: lookupOffset(chosen.frame, textBase: frameWalk.textBase)) then return Option.some(DebugReply.failed(noCallerFrame(frame)))
@@ -1914,10 +2014,11 @@ type DebugEngine uses H implements CodeSource where H implements DebugHost
 			self.abandonMotion()
 			self.liftHolds()
 			host.terminate()
-			var waiting = true
+			var waiting = not host.ended()
 			while waiting 'drain'
 				waiting = match consumes self.ownEvent(sessionEventWaitMs) 'event'
 					exited or
+					lost or
 					timedOut gives false
 					woken gives panic("{wokenAlone}")
 					loader or
