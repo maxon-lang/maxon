@@ -2102,6 +2102,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-28 10:23:52 | 7cd7f2d2 | On macOS the loader binds no function that only a CPU profile calls; a start of a profile finds them | 530549 | 9474 | 9579 | 9169 | 26181376 | 2008.9 | 2107.7 | eric-pc x64-windows | Lint +2.2% since a8c64c6d, Instructions +3.34% since 693b1a0b | 5268 | 122740 | 0.7 | 3.3 | 1.4 | 30973 | — | 262433404405 (index 97.337016, a121cc42) |
 | 2026-12-28 10:45:14 | cb8c203f | The compiler's own tests have a CI job of their own on x64 Linux, and the corpus's reruns one on x64 Linux and macOS | 530549 | 9418 | 9329 | 9453 | 26181376 | 1995.7 | 2105.3 | eric-pc x64-windows | Lint +2.4% since a8c64c6d, Instructions +3.56% since 693b1a0b | 5269 | 122740 | 5.0 | 0.9 | 0.8 | 31050 | — | 262283686490 (index 97.542937, a121cc42) |
 | 2026-12-28 10:46:24 | 4337d909 | A list of a trace's names that the naming ended before it named a call is not written | 530549 | 9449 | 9349 | 9234 | 26181376 | 2006.7 | 2109.2 | eric-pc x64-windows | Lint +3.1% since a8c64c6d, Instructions +3.21% since 693b1a0b | 5251 | 122743 | 2.3 | 2.5 | 0.6 | 31251 | — | 262666999239 (index 97.214780, a121cc42) |
+| 2026-12-28 10:51:29 | 632e699c | The cases of a variadic function of macOS call openat, since open has no row in the ABI table | 530549 | 9445 | 9381 | 9431 | 26181376 | 2010.3 | 2114.9 | eric-pc x64-windows | Lint +2.4% since a8c64c6d, Instructions +3.30% since 693b1a0b | 5250 | 122743 | 3.3 | 0.7 | 0.3 | 31047 | — | 262184930870 (index 97.302399, a121cc42) |
 
 ## Accepted rises
 
@@ -3366,6 +3367,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-28 10:23:52 | 7cd7f2d2 | eric-pc x64-windows | 6 | 51004582 | 11349.5 | 15546 | 1203.4 | 1.998 | 2.02 | 1.80 | — | 31670545 | 2.000 |
 | 2026-12-28 10:45:14 | cb8c203f | eric-pc x64-windows | 6 | 51004582 | 11349.5 | 15437 | 1195.5 | 1.998 | 1.87 | 1.74 | — | 31670545 | 2.000 |
 | 2026-12-28 10:46:24 | 4337d909 | eric-pc x64-windows | 6 | 51004872 | 11349.6 | 15640 | 1184.9 | 1.998 | 2.12 | 1.80 | — | 31670545 | 2.000 |
+| 2026-12-28 10:51:29 | 632e699c | eric-pc x64-windows | 6 | 51004872 | 11349.6 | 15921 | 1199.0 | 1.998 | 2.12 | 1.80 | — | 31670545 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
