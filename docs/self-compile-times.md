@@ -2132,6 +2132,7 @@ its row by hand.
 | 2026-12-27 10:24:32 | ac6e1feb | eric-pc x64-windows | Instructions | the gains since a04791fd stand, and the rises after this row are to be seen |
 | 2026-12-27 20:53:52 | 3e87cd83 | eric-pc x64-windows | Lint | the level with the text of the scratch check gone, so that a further rise is seen from here |
 | 2026-12-27 21:00:35 | 6eb1e83a | eric-pc x64-windows | Peak MB | a gain that 2 quiet rows in turn show |
+| 2026-12-28 14:31:01 | dd67d741 | eric-pc x64-windows | Lint | the sources grew where a lint costs most, in driver, objects and model, and no one commit is behind it |
 
 ## Controls
 
