@@ -71,7 +71,7 @@ Peak and Lint spread % columns, `—` on the rows before them; a lint is one run
 rows' spreads alone). For these figures a base of fewer than three rows keeps the lines of the one it replaced, and a machine's
 first base judges nothing until it has three. The instruction index has a fixed limit and can compare against one counted row.
 A Watch cell is what the watch said when the row was written. A later acceptance or control rewrites none.
-The commit message of a row says a WATCH that a second measurement confirmed, a standing rise and a figure that fell past the line,
+The commit message of a row says a WATCH of the measurement that was kept, a standing rise and a figure that fell past the line,
 each with the commit its base starts at and whether that is the machine's first base, an acceptance or a control.
 Rows before 2026-12-13 were marked over a fixed 3%. Once before the series of C2's timed builds, lints and rebuilds, and again before one that is timed again, `gate selftime` waits,
 in windows of a second and for at most 30 s, until the other processes' use of the machine's processors is back to this machine's

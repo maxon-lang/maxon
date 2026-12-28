@@ -81,6 +81,10 @@ type Turn
 	end 'make'
 end 'Turn'
 
+// mostMeasurements is how often a commit is measured at most: where each of two measurements has a rise of another figure, a third
+// tells which of them is more than noise.
+let mostMeasurements = 3
+
 // Judged is a measurement of a commit with what the watch says of it.
 type Judged
 	var record as selftime.Record
@@ -150,7 +154,7 @@ type Follower
 			print("{name} is not checked out: {error.text()}\n")
 			return Step.gitFailed
 		end 'unchecked'
-		let judged = try self.measuredTwiceOnWatch(timer, name: name)
+		let judged = try self.measuredUntilConfirmed(timer, name: name)
 		match judged 'judged'
 			some(j) then try self.keep(j, pause: timer)
 			none then untimed.push(turn.commit.clone())
@@ -158,29 +162,29 @@ type Follower
 		return Step.timed
 	end 'take'
 
-	// measuredTwiceOnWatch measures the commit that is checked out and judges it against the rows, and on a new rise does so once more,
-	// of which the second measurement alone is kept. A rise that already stands is not measured again. It is none for a commit whose
-	// measurement failed.
-	function measuredTwiceOnWatch(mutates self, mutates timer T, name String) uses T returns Option with Judged throws sys.Failure where T implements CommitTimer
-		var kept = try self.attempt(timer, name: name)
-		let rose = match kept 'first'
-			some(j) gives j.watch.fresh()
-			none gives false
-		end 'first'
-		if rose 'again'
-			timer.say("WATCH at {name}: it is measured again")
-			kept = try self.attempt(timer, name: name)
-			match kept 'second'
-				some(j) then sayConfirmation(timer, watch: j.watch, name: name)
-				none then break
-			end 'second'
-		end 'again'
-		match kept 'standing'
-			some(j) then sayStanding(timer, watch: j.watch, name: name)
-			none then break
-		end 'standing'
-		return kept
-	end 'measuredTwiceOnWatch'
+	// measuredUntilConfirmed measures the commit that is checked out and judges it against the rows, and does so again while the last
+	// measurement has a new rise of a figure that no earlier one had risen, at most mostMeasurements times in all. The last alone is
+	// kept. A rise that already stands is not measured again. It is none for a commit whose measurement failed.
+	function measuredUntilConfirmed(mutates self, mutates timer T, name String) uses T returns Option with Judged throws sys.Failure where T implements CommitTimer
+		var before = StringArray.create(0)
+		for measurement in 1 to mostMeasurements 'measurements'
+			var judged as Judged
+			match consumes try self.attempt(timer, name: name) 'measured'
+				some(j) then judged = j
+				none then return Option.none
+			end 'measured'
+			let alone = risenAlone(judged.watch, before: before)
+			if alone.count() > 0 and measurement < mostMeasurements 'again'
+				timer.say("WATCH at {name} of {alone.joined(separator: ", ")}: it is measured again")
+				before.append(judged.watch.risen)
+				continue 'measurements'
+			end 'again'
+			if measurement > 1 then sayConfirmation(timer, watch: judged.watch, alone: alone, name: name)
+			sayStanding(timer, watch: judged.watch, name: name)
+			return Option.some(judged)
+		end 'measurements'
+		panic("land: the last measurement of a commit is kept")
+	end 'measuredUntilConfirmed'
 
 	// attempt is one measurement, under a hold of the lock of its own, judged: a measurement that fails is the commit's, and a table
 	// that cannot be read ends the follow.
@@ -322,13 +326,24 @@ function sayStanding(mutates timer T, watch selftime.Watch, name String) uses T 
 	if not watch.fresh() and watch.standingRises != "" then timer.say("STANDING at {name}: {watch.standingRises}")
 end 'sayStanding'
 
-// sayConfirmation says whether the second measurement of a commit whose first said WATCH says so too.
-function sayConfirmation(mutates timer T, watch selftime.Watch, name String) uses T where T implements CommitTimer
-	if not watch.fresh() 'unrisen'
-		timer.say("WATCH not confirmed at {name}")
+// risenAlone are the figures with a new rise in the watch that are not among those that rose before.
+function risenAlone(watch selftime.Watch, before StringArray) returns StringArray
+	var alone = StringArray.create(0)
+	for figure in watch.risen 'risen'
+		if not before.contains(figure) then alone.push(figure.clone())
+	end 'risen'
+	return alone
+end 'risenAlone'
+
+// sayConfirmation says whether the last measurement of a commit that was measured again has a new rise that an earlier one had too:
+// alone are the figures that rose in the last one only.
+function sayConfirmation(mutates timer T, watch selftime.Watch, alone StringArray, name String) uses T where T implements CommitTimer
+	let once = "; one measurement alone has the rise of {alone.joined(separator: ", ")}" if alone.count() > 0 else ""
+	if alone.count() == watch.risen.count() 'unconfirmed'
+		timer.say("WATCH not confirmed at {name}{once}")
 		return
-	end 'unrisen'
-	timer.say("WATCH confirmed at {name}: {watch.words}")
+	end 'unconfirmed'
+	timer.say("WATCH confirmed at {name}{once}: {watch.words}")
 end 'sayConfirmation'
 
 // isWorktreeAt is whether git takes the directory, which has a .git of its own, for a worktree.

@@ -15,6 +15,11 @@ let quietCachedMillis = 500 as Count
 
 let risenCachedMillis = 750 as Count
 
+// quietPeakBytes and risenPeakBytes are those of the peak memory of C2's build.
+let quietPeakBytes = 2000000000 as Count
+
+let risenPeakBytes = 3000000000 as Count
+
 let nanosPerMilli = 1000000 as sys.Nanos
 
 function nanosOf(millis Count) returns sys.Nanos
@@ -32,16 +37,18 @@ function scriptedRecord(date String, commit String, note String, millis Count) r
 	record.library = 10000
 	record.c2 = nanosOf(millis)
 	record.cached = nanosOf(quietCachedMillis)
+	record.peakResident = quietPeakBytes
 	return record
 end 'scriptedRecord'
 
 // ScriptedTimer times by a script: C2 takes quietMillis unless `rises` names the commit's subject, the cached rebuild takes
-// quietCachedMillis unless `cachedRises` does, and a commit whose subject `failing` names is not measured. Each script entry
+// quietCachedMillis unless `cachedRises` does, its peak is quietPeakBytes unless `peakRises` does, and a commit whose subject `failing` names is not measured. Each script entry
 // `subject=millis` is used once, in order.
 type ScriptedTimer implements CommitTimer
 	var checkout as String
 	export var rises as StringArray
 	export var cachedRises as StringArray
+	export var peakRises as StringArray
 	export var failing as StringArray
 	// during is a row of the self compile times that the other checkout pushes to main while the first measurement is made.
 	export var during as Option with Repos
@@ -52,7 +59,7 @@ type ScriptedTimer implements CommitTimer
 	export var pausing as ScriptedPause
 
 	static function make(checkout String) returns ScriptedTimer
-		return ScriptedTimer{checkout: checkout.clone(), rises: StringArray.create(0), cachedRises: StringArray.create(0), failing: StringArray.create(0), during: Option.none, events: StringArray.create(0), said: StringArray.create(0), pausing: ScriptedPause.none()}
+		return ScriptedTimer{checkout: checkout.clone(), rises: StringArray.create(0), cachedRises: StringArray.create(0), peakRises: StringArray.create(0), failing: StringArray.create(0), during: Option.none, events: StringArray.create(0), said: StringArray.create(0), pausing: ScriptedPause.none()}
 	end 'make'
 
 	function pause(mutates self)
@@ -90,6 +97,7 @@ type ScriptedTimer implements CommitTimer
 		if failing.contains(subject) then throw sys.fail("{subject} does not build\nand says more")
 		var record = scriptedRecord(stamped.date, commit: stamped.commit, note: subject, millis: scripted(rises, subject: subject, quiet: quietMillis))
 		record.cached = nanosOf(scripted(cachedRises, subject: subject, quiet: quietCachedMillis))
+		record.peakResident = scripted(peakRises, subject: subject, quiet: quietPeakBytes)
 		return record
 	end 'measure'
 
@@ -263,19 +271,21 @@ end 'the follow starts after the newest commit that has a row of the machine, an
 
 let movedSubject = "main moves in maxon-bin/a.maxon"
 
-// watched is a follow whose main has three quiet rows of the test's host, which the watch compares with, then a commit to time,
-// whose measurements are scripted to take the rises.
-function watched(rises StringArray) returns Bench
+// watchable is a follow whose main has three quiet rows of the test's host, which the watch compares with, then a commit to time,
+// which takes a script before its first step.
+function watchable() returns Bench
 	let r = followed()
 	for commit in ["00000001", "00000002", "00000003"] 'history'
 		commitRowIn(r.work, record: scriptedRecord("2026-10-01", commit: commit, note: "history", millis: quietMillis), subject: "the history {commit}")
 	end 'history'
 	git(r.work, args: ["push", "--quiet", "origin", "HEAD:main"])
 	r.pushOther("maxon-bin/a.maxon", text: "a\n")
-	var b = Bench.on(r)
-	b.timer.rises = rises.clone()
-	b.steps([Step.timed])
-	return b
+	return Bench.on(r)
+end 'watchable'
+
+// watched is the end of a follow of that commit whose C2 takes the times of its measurements, in order.
+function watched(rises StringArray) returns Bench
+	return measuredRising(rises, cachedRises: StringArray.create(0))
 end 'watched'
 
 // expectWatched fails unless the commit was measured twice, each time under a hold of its own, only the second measurement has a row,
@@ -300,6 +310,52 @@ test 'a WATCH that a second measurement does not confirm leaves the quiet row al
 	expectWatched(b, c2: "{quietMillis}", confirmed: false)
 	b.remove()
 end 'a WATCH that a second measurement does not confirm leaves the quiet row alone'
+
+// measuredRising is the end of a follow of a commit whose C2 and cached rebuild take the times of its measurements, in order.
+function measuredRising(rises StringArray, cachedRises StringArray) returns Bench
+	var b = watchable()
+	b.timer.rises = rises.clone()
+	b.timer.cachedRises = cachedRises.clone()
+	b.steps([Step.timed])
+	return b
+end 'measuredRising'
+
+// expectMeasured fails unless the commit was measured the times wanted and the last line that the follow said of it begins as wanted,
+// after the commit's hash.
+function expectMeasured(b Bench, times Count, verdict String, then String)
+	var each = StringArray.create(0)
+	for _ in 1 to times 'times'
+		each.push("hold, measure {movedSubject}, release")
+	end 'times'
+	if b.events() != each.joined(separator: ", ") then panic("the events are {b.events()}")
+	let want = "{verdict} at {abbreviatedOf(b.r, subject: movedSubject)}{then}"
+	let last = try b.timer.said.last() otherwise panic("the follow says nothing")
+	if not last.startsWith(want) then panic("the follow says \"{b.timer.said.joined(separator: "; ")}\", want at last {want}")
+	b.expect(StringArray.filled(times, value: movedSubject).joined(separator: ", "), rowed: [movedSubject])
+end 'expectMeasured'
+
+test 'a rise of another figure in the second measurement confirms none, and a quiet third settles it'
+	let b = measuredRising(["{movedSubject}={risenMillis}"], cachedRises: ["{movedSubject}={quietCachedMillis}", "{movedSubject}={risenCachedMillis}"])
+	expectMeasured(b, times: 3, verdict: "WATCH not confirmed", then: "")
+	if messageOfRow(b.r, subject: movedSubject).contains("\nWATCH:") then panic("a quiet row has a WATCH")
+	b.remove()
+end 'a rise of another figure in the second measurement confirms none, and a quiet third settles it'
+
+test 'a third measurement confirms the figure that rose in one of the first two'
+	let b = measuredRising(["{movedSubject}={risenMillis}"], cachedRises: ["{movedSubject}={quietCachedMillis}", "{movedSubject}={risenCachedMillis}", "{movedSubject}={risenCachedMillis}"])
+	expectMeasured(b, times: 3, verdict: "WATCH confirmed", then: ": WATCH: the cached rebuild after a touch took")
+	b.remove()
+end 'a third measurement confirms the figure that rose in one of the first two'
+
+test 'a figure that rises in the third measurement alone is named, and is not confirmed'
+	var b = watchable()
+	b.timer.rises = ["{movedSubject}={risenMillis}"]
+	b.timer.cachedRises = ["{movedSubject}={quietCachedMillis}", "{movedSubject}={risenCachedMillis}"]
+	b.timer.peakRises = ["{movedSubject}={quietPeakBytes}", "{movedSubject}={quietPeakBytes}", "{movedSubject}={risenPeakBytes}"]
+	b.steps([Step.timed])
+	expectMeasured(b, times: 3, verdict: "WATCH not confirmed", then: "; one measurement alone has the rise of Peak MB")
+	b.remove()
+end 'a figure that rises in the third measurement alone is named, and is not confirmed'
 
 let laterSubject = "main moves in maxon-bin/b.maxon"
 
