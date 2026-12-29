@@ -2226,6 +2226,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-29 17:22:00 | 9710eda4 | The debugger reads a register that arm64 code has given back in the register, not in a frame that may be zeroed by then | 578490 | 10528 | 10366 | 9965 | 28310464 | 2159.5 | 2275.2 | eric-pc x64-windows | Instructions +3.63% since f885fe9b | 5436 | 125784 | 5.9 | 1.6 | 1.4 | 32502 | — | 283639129279 (index 97.609584, 31851772) |
 | 2026-12-29 17:30:49 | 6e7fdc14 | The test of one task at a time gives the builds it compares one file name | 578490 | 10429 | 10477 | 9849 | 28310464 | 2159.5 | 2272.9 | eric-pc x64-windows | Instructions +3.87% since f885fe9b | 5464 | 125784 | 1.7 | 1.2 | 1.6 | 32259 | — | 283238164765 (index 97.838143, 31851772) |
 | 2026-12-29 17:53:20 | 41d7d479 | Name the stage, function, file and line of a compiler death | 579061 | 10404 | 10254 | 9956 | 28361728 | 2158.2 | 2277.2 | eric-pc x64-windows | Instructions +3.72% since f885fe9b | 5412 | 125784 | 1.5 | 1.1 | 0.0 | 32170 | — | 283987165633 (index 97.695814, 31851772) |
+| 2026-12-29 18:11:46 | 381c79e4 | The tests of what a compiler was at hold on Windows | 579061 | 10425 | 10830 | 10000 | 28361728 | 2162.0 | 2277.0 | eric-pc x64-windows | Instructions +3.69% since f885fe9b | 5406 | 125784 | 34.6 | 2.1 | 0.5 | 33120 | — | 283952076806 (index 97.664306, 31851772) |
 
 ## Accepted rises
 
@@ -3618,6 +3619,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-29 17:22:00 | 9710eda4 | eric-pc x64-windows | 6 | 51684759 | 11508.4 | 15671 | 1200.5 | 1.998 | 2.30 | 1.85 | — | 31836958 | 2.000 |
 | 2026-12-29 17:30:49 | 6e7fdc14 | eric-pc x64-windows | 6 | 51684759 | 11508.4 | 15734 | 1203.2 | 1.998 | 2.08 | 1.80 | — | 31836958 | 2.000 |
 | 2026-12-29 17:53:20 | 41d7d479 | eric-pc x64-windows | 6 | 51684789 | 11508.5 | 15593 | 1202.2 | 1.998 | 2.31 | 1.86 | — | 31836995 | 2.000 |
+| 2026-12-29 18:11:46 | 381c79e4 | eric-pc x64-windows | 6 | 51684789 | 11508.5 | 15453 | 1204.6 | 1.998 | 2.24 | 1.82 | — | 31836995 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
