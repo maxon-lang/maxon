@@ -543,6 +543,113 @@ test 'no library is asked for a name that is the part\'s alone or that has its v
 	Expect.equal(leadsFrom(elfReaching([askingBy(relocationPlt32, symbol: wantedSymbol("memcpy@GLIBC_2.2.5"))], opens: true)), expected: "1 missing: memcpy@GLIBC_2.2.5 by a(0.obj)")
 end 'no library is asked for a name that is the part\'s alone or that has its version in it'
 
+// elfCommon is a symbol of ELF that is common, of four bytes.
+function elfCommon(name String) returns CraftedElfSymbol
+	return CraftedElfSymbol.make(name, binding: elfSymbolGlobal, section: elfSectionCommon, value: 4, size: 4)
+end 'elfCommon'
+
+// elfVariable is an object that defines get in code, and the data c.
+function elfVariable(binding Count = elfSymbolGlobal) returns ElfCrafting
+	var object = elfDefiner(["get"])
+	let data = object.section(".data", flags: flagsData)
+	_ = object.defined("c", section: data, binding: binding)
+	return object
+end 'elfVariable'
+
+test 'a common symbol of ELF stands before a weak definition and not before a strong one, whichever comes first'
+	let common = "word common c +0"
+	for (binding, leads) in [(elfSymbolGlobal, "word in 1.obj 2 +0"), (elfSymbolWeak, common)] 'loaded'
+		// The common symbol comes first, and then the definition does.
+		var main = elfCaller("main", calls: ["get"])
+		let shared = main.symbol(elfCommon("c"))
+		main.refer(1, number: relocationGot, symbol: shared)
+		Expect.equal(leadsFrom(elfReaching([main, elfVariable(binding)])), expected: "at 0.obj 1 0 in 1.obj 1 +0; at 0.obj 1 8 {leads}")
+		var asking = elfCaller("main", calls: ["get", "ask"])
+		let late = askingBy(relocationGot, symbol: elfCommon("c"))
+		var named = ElfCrafting.start()
+		named.sections = late.sections.clone()
+		named.relocations = late.relocations.clone()
+		named.symbols = late.symbols.clone()
+		(try named.symbols.get(0) otherwise panic("elf part test: no symbol")).name = "ask"
+		Expect.equal(leadsFrom(elfReaching([asking, elfVariable(binding), named])), expected: "at 0.obj 1 0 in 1.obj 1 +0; at 0.obj 1 8 in 2.obj 1 +0; at 2.obj 1 0 {leads}")
+	end 'loaded'
+end 'a common symbol of ELF stands before a weak definition and not before a strong one, whichever comes first'
+
+// commonAsker is an object whose main reads a symbol by the word that holds its address.
+function commonAsker(symbol CraftedElfSymbol, machine Count) returns ElfCrafting
+	return askingBy(relocationGot if machine == target.elfMachineX64 else relocationWordPage, symbol: symbol.clone())
+end 'commonAsker'
+
+// definingC is an object that defines c by a binding and a type in a section of a name and of flags, in that one alone.
+function definingC(binding Count = elfSymbolGlobal, kind Count = elfSymbolObject, section String = ".data", flags Count = flagsData, visibility Count = 0) returns ElfCrafting
+	var object = ElfCrafting.start()
+	let held = object.section(section, flags: flags)
+	_ = object.symbol(CraftedElfSymbol.make("c", binding: binding, section: held, kind: kind, visibility: visibility, size: 4))
+	return object
+end 'definingC'
+
+// holdingC is an object without sections of its own that has c by a symbol alone.
+function holdingC(symbol CraftedElfSymbol) returns ElfCrafting
+	var object = ElfCrafting.start()
+	_ = object.symbol(symbol.clone())
+	return object
+end 'holdingC'
+
+test 'a common symbol of ELF takes the member that defines its name as data, as GNU ld does, and stands where none does'
+	var zeros = ElfCrafting.start()
+	zeros.sections.push(CraftedElfSection.zeros(".bss", flags: flagsData, size: 4))
+	zeros.relocations.push(ByteArray.create(0))
+	_ = zeros.symbol(CraftedElfSymbol.make("c", binding: elfSymbolGlobal, section: 1, kind: elfSymbolObject, size: 4))
+	let greater = holdingC(CraftedElfSymbol.make("c", binding: elfSymbolGlobal, section: elfSectionCommon, value: 8, size: 400))
+	let hidden = elfVisibilityHidden
+	for machine in [target.elfMachineX64, target.elfMachineArm64] 'machines'
+		let main = commonAsker(elfCommon("c"), machine: machine)
+		// By the type of the symbol, wherever it stands: a name of no type is data, even among instructions.
+		let data = [definingC(), definingC(elfSymbolUnique), definingC(kind: elfSymbolNoType), definingC(kind: elfSymbolNoType, section: ".text", flags: flagsCode), definingC(section: ".text", flags: flagsCode), definingC(section: ".rodata", flags: flagsConstants), definingC(visibility: hidden), zeros.clone()] as ElfCraftings
+		for (at, definer) in data.enumerated() 'data'
+			Expect.equal("{at}: {leadsFrom(elfReaching([main.clone(), definer.clone()], machine: machine))}", expected: "{at}: at 0.obj 1 0 word in 1.obj 1 +0")
+		end 'data'
+		let fixed = holdingC(CraftedElfSymbol.make("c", binding: elfSymbolGlobal, section: elfSectionAbsolute, value: 77))
+		Expect.equal(leadsFrom(elfReaching([main.clone(), fixed], machine: machine)), expected: "at 0.obj 1 0 word absolute 77")
+		var shy = elfCommon("c")
+		shy.visibility = hidden
+		Expect.equal(leadsFrom(elfReaching([commonAsker(shy, machine: machine), definingC()], machine: machine)), expected: "at 0.obj 1 0 word in 1.obj 1 +0")
+		let others = [definingC(kind: elfSymbolFunction, section: ".text", flags: flagsCode), definingC(kind: elfSymbolFunction), definingC(kind: elfSymbolResolved, section: ".text", flags: flagsCode), definingC(elfSymbolWeak), greater.clone()] as ElfCraftings
+		for (at, other) in others.enumerated() 'others'
+			let alone = elfReaching([main.clone(), other.clone()], machine: machine)
+			Expect.equal("{at}: {leadsFrom(alone)} {ownMembers(alone)}", expected: "{at}: at 0.obj 1 0 word common c +0 a(0.obj)")
+			// Data is found past it, in the same archive and in one that the type names after it.
+			let past = elfReaching([main.clone(), other.clone(), definingC()], machine: machine)
+			Expect.equal("{at}: {leadsFrom(past)} {ownMembers(past)}", expected: "{at}: at 0.obj 1 0 word in 2.obj 1 +0 a(0.obj) a(2.obj)")
+			let apart = [elfLink("a", objects: [main.clone(), other.clone()], machine: machine), elfLink("b", objects: [definingC()], machine: machine)] as LinkArchives
+			Expect.equal("{at}: {ownMembers(reachingOf(elfRequest(apart, machine: machine)))}", expected: "{at}: a(0.obj) b(0.obj)")
+		end 'others'
+		let threads = definingC(kind: elfSymbolThreadLocal, section: ".tdata", flags: flagsData or elfFlagThreadLocal)
+		Expect.equal(leadsFrom(elfReaching([main, threads], machine: machine)), expected: "a: 1.obj: thread-local .tdata")
+	end 'machines'
+end 'a common symbol of ELF takes the member that defines its name as data, as GNU ld does, and stands where none does'
+
+test 'a name that nothing defines takes the first member of ELF that has it, which may have it common alone'
+	let main = commonAsker(wantedSymbol("c"), machine: target.elfMachineX64)
+	let common = holdingC(elfCommon("c"))
+	for other in [definingC(kind: elfSymbolFunction, section: ".text", flags: flagsCode), definingC(elfSymbolWeak)] as ElfCraftings 'others'
+		let first = elfReaching([main.clone(), common.clone(), other.clone()])
+		Expect.equal("{leadsFrom(first)} {ownMembers(first)}", expected: "at 0.obj 1 0 word common c +0 a(0.obj) a(1.obj)")
+		Expect.equal(leadsFrom(elfReaching([main.clone(), other.clone(), common.clone()])), expected: "at 0.obj 1 0 word in 1.obj 1 +0")
+	end 'others'
+	let data = elfReaching([main.clone(), common.clone(), definingC()])
+	Expect.equal("{leadsFrom(data)} {ownMembers(data)}", expected: "at 0.obj 1 0 word in 2.obj 1 +0 a(0.obj) a(1.obj) a(2.obj)")
+	Expect.equal(ownMembers(elfReaching([main, definingC(), common])), expected: "a(0.obj) a(1.obj)")
+end 'a name that nothing defines takes the first member of ELF that has it, which may have it common alone'
+
+test 'a common symbol of ELF asks neither the support archive nor the system, whose variables see nothing of a part'
+	for name in ["strlcpy", "stat", "optind", "stdout", "environ", "qsort"] as ast.StringList 'names'
+		let reaching = elfReaching([commonAsker(elfCommon(name), machine: target.elfMachineX64)])
+		Expect.equal(leadsFrom(reaching), expected: "at 0.obj 1 0 word common {name} +0")
+		Expect.equal(suppliedMembers(reaching), expected: "start.o dsohandle.o")
+	end 'names'
+end 'a common symbol of ELF asks neither the support archive nor the system, whose variables see nothing of a part'
+
 // groupedCopy is an object that defines get, and in a group of the name that a local symbol gives, as GCC's of a constructor, the
 // function f, constants that nothing refers to, and what more a section of a name and of flags is.
 function groupedCopy(get String, more String = ".rodata.more", flags Count = flagsConstants) returns ElfCrafting

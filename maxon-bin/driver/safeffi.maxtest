@@ -173,6 +173,27 @@ test 'a static library is read at its path from the source, on any host and with
 	end 'unfit'
 end 'a static library is read at its path from the source, on any host and with no --library=, and has what its members define'
 
+test 'a static library of Linux is read at its path from the source, on any host, for the processor of its members'
+	let none = StringArray.create(0)
+	let arm64 = ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.linux)
+	for (target, processor) in [(ast.Target.linuxX64(), "x64"), (arm64.clone(), "arm64")] 'processors'
+		let found = checkedFor(target, types: staticFrom("../static/elf/{processor}/strings.a", functions: ["strings_sum_gcc", "strings_sum_msvc"]), named: none, places: none)
+		Expect.contains(found, needle: "strings.a has no 'strings_sum_msvc'")
+		Expect.contains(found, needle: "/sources/../static/elf/{processor}/strings.a): 1 of 2 functions found\n")
+	end 'processors'
+	Expect.contains(checkedFor(arm64, types: staticFrom("../static/elf/x64/strings.a", functions: ["strings_sum_gcc"]), named: none, places: none), needle: "not checked: it is for x64-linux, not arm64-linux\n")
+	for (library, reason) in [("..\\static/elf/x64/strings.a", "it has a `\\`"), ("C:/strings.a", "it names a drive of Windows"), ("/no-such-directory/strings.a", "there is no file at that path")] 'unfit'
+		Expect.contains(checkedFor(ast.Target.linuxX64(), types: staticFrom(library, functions: ["strings_sum_gcc"]), named: none, places: none), needle: "not checked: {reason}")
+	end 'unfit'
+	// A whole path of this host is one of Linux only where the host has such paths.
+	if ast.Target.host().system != ast.TargetSystem.windows 'posix'
+		let whole = staticFrom(project.absolutePath("{checkedLibraries}/static/elf/x64/strings.a"), functions: ["strings_sum_gcc"])
+		Expect.contains(checkedFor(ast.Target.linuxX64(), types: whole, named: none, places: none), needle: "strings.a): 1 of 1 function found\n")
+		let onWindows = checkDeclarations(whole, named: none, target: ast.Target.linuxX64(), host: ast.Target.windowsX64(), places: none, overrides: none)
+		Expect.contains(onWindows.text(noHeaders()), needle: "not checked: there is no file at that path")
+	end 'posix'
+end 'a static library of Linux is read at its path from the source, on any host, for the processor of its members'
+
 test 'a static library has a function before a dynamic one that the type names first'
 	let declared = declaring(["nowhere.dll", "../static/glue_md.lib"], functions: ["glue_sort", "nowhere_at_all"], file: "{checkedLibraries}/sources/app.maxon")
 	let found = checkedFor(ast.Target.windowsX64(), types: declared, named: StringArray.create(0), places: StringArray.create(0))

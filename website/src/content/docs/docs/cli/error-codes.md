@@ -1487,7 +1487,7 @@ A call, or a value put in an interface, starts a chain of types that calls throu
 
 ### E3931 — `staticForeignLibrary`
 
-The `has library` clause of a `foreign type` names a static library, a file ending in `.lib` or `.a` in any case, and the target is not x64-windows, the one whose programs a static library is linked into so far. Name a dynamic library for the target, a `.so` on Linux and a `.dylib` on macOS; an `#if` can choose between the names.
+The `has library` clause of a `foreign type` names a static library, a file ending in `.lib` or `.a` in any case, and the target is `arm64-macos`: a static library is linked into the programs of x64 Windows and Linux so far. Name a dynamic library for the target, a `.dylib`; an `#if` can choose between the names.
 
 ### E3932 — `staticLibraryUnread`
 

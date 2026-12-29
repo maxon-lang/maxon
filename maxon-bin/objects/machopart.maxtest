@@ -160,41 +160,6 @@ test 'of Mach-O a weak definition stands before a common symbol, whichever comes
 	end 'sections'
 end 'of Mach-O a weak definition stands before a common symbol, whichever comes first'
 
-// elfCommon is a symbol of ELF that is common, of four bytes.
-function elfCommon(name String) returns CraftedElfSymbol
-	return CraftedElfSymbol.make(name, binding: elfSymbolGlobal, section: elfSectionCommon, value: 4, size: 4)
-end 'elfCommon'
-
-// elfVariable is an object that defines get in code, and the data c.
-function elfVariable(binding Count = elfSymbolGlobal) returns ElfCrafting
-	var object = elfDefiner(["get"])
-	let data = object.section(".data", flags: flagsData)
-	_ = object.defined("c", section: data, binding: binding)
-	return object
-end 'elfVariable'
-
-test 'a common symbol of ELF asks no archive, and stands before a weak definition and not before a strong one'
-	let common = "word common c +0"
-	for binding in [elfSymbolGlobal, elfSymbolWeak] 'alone'
-		Expect.equal(leadsFrom(elfReaching([askingBy(relocationGot, symbol: elfCommon("c")), elfVariable(binding)])), expected: "at 0.obj 1 0 {common}")
-	end 'alone'
-	for (binding, leads) in [(elfSymbolGlobal, "word in 1.obj 2 +0"), (elfSymbolWeak, common)] 'loaded'
-		// The common symbol comes first, and then the definition does.
-		var main = elfCaller("main", calls: ["get"])
-		let shared = main.symbol(elfCommon("c"))
-		main.refer(1, number: relocationGot, symbol: shared)
-		Expect.equal(leadsFrom(elfReaching([main, elfVariable(binding)])), expected: "at 0.obj 1 0 in 1.obj 1 +0; at 0.obj 1 8 {leads}")
-		var asking = elfCaller("main", calls: ["get", "ask"])
-		let late = askingBy(relocationGot, symbol: elfCommon("c"))
-		var named = ElfCrafting.start()
-		named.sections = late.sections.clone()
-		named.relocations = late.relocations.clone()
-		named.symbols = late.symbols.clone()
-		(try named.symbols.get(0) otherwise panic("macho part test: no symbol")).name = "ask"
-		Expect.equal(leadsFrom(elfReaching([asking, elfVariable(binding), named])), expected: "at 0.obj 1 0 in 1.obj 1 +0; at 0.obj 1 8 in 2.obj 1 +0; at 2.obj 1 0 {leads}")
-	end 'loaded'
-end 'a common symbol of ELF asks no archive, and stands before a weak definition and not before a strong one'
-
 // dataOfCoff is an object that defines a name in eight bytes of data.
 function dataOfCoff(name String) returns Crafting
 	var object = Crafting.start()

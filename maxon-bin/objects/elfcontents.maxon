@@ -234,7 +234,7 @@ function elfModelSectionOf(object ElfObject, number Count, what String, at Count
 end 'elfModelSectionOf'
 
 // elfDefinedNames are the names that an object defines for others, the hidden ones too, which the other members of a link see. A
-// weak definition is as good as another: a linker takes the first member that has either.
+// weak definition, and a common symbol, is as good as another: a linker takes the first member that has any.
 function elfDefinedNames(file ByteArray, image target.FileSpan, arch ast.TargetArch, mutates budget NameBudget) returns MemberNames throws target.FieldError
 	let object = try ElfObject.read(file, image: image)
 	let ofLinkTime = try object.isForLinkTime(file)
@@ -243,19 +243,25 @@ function elfDefinedNames(file ByteArray, image target.FileSpan, arch ast.TargetA
 	for i in 1 upto object.symbolCount() 'symbols'
 		let symbol = try object.symbolAt(file, index: i)
 		if (try elfReachOf(symbol)) == ElfReach.own then continue 'symbols'
-		var rank as DefinitionRank
+		var isPlaced = false
 		match try elfSymbolHomeOf(file, object: object, index: i, symbol: symbol, arch: arch) 'home'
 			undefined then continue 'symbols'
-			common then rank = DefinitionRank.common
+			common then isPlaced = false
 			absolute or
-			section then rank = DefinitionRank.definite
+			section then isPlaced = true
 		end 'home'
 		let name = try object.symbolName(file, symbol: symbol, budget: budget)
 		try requireElfLinkName(name, at: symbol.at)
-		names.push(DefinedName.make(name, rank: rank))
+		names.push(DefinedName.make(name, rank: DefinitionRank.definite, isData: isPlaced and replacesCommon(symbol)))
 	end 'symbols'
 	return MemberNames.names(names)
 end 'elfDefinedNames'
+
+// replacesCommon is whether GNU ld takes a member for a common symbol by its definition: one that is not weak and whose type is no
+// function's, wherever it stands. One of a thread is taken, and its member refused.
+function replacesCommon(symbol ElfSymbol) returns bool
+	return symbol.binding != elfSymbolWeak and symbol.kind != elfSymbolFunction and symbol.kind != elfSymbolResolved
+end 'replacesCommon'
 
 function requireElfLinkName(name String, at Count) throws target.FieldError
 	if name.byteLength() == 0 then throw target.FieldError.impossible("an empty name that the link sees", at: at)

@@ -1,34 +1,73 @@
-// An input of maxon-bin/driver's tests of static libraries on Linux (foreignpartsserved.maxtest), which compile it as a test of the runtime.
-//
-// The opens of types with a static library that fail on Linux, the weak names of one, which a dynamic library of the type may have, a buffer that a
-// call would go past, and in a program that C never calls back a walk of the stack, and one and the end of a thread from a function whose
-// address is that of one without code.
+// A static library on Linux that needs a name that nobody has, or whose constructor exits or crashes, fails the open of its type with what stopped it,
+// and what the constructor printed is written. A weak name that nobody has is 0, and one that glibc alone has is found. A function that glibc's
+// headers check, as distributions build, gives what the plain one does, and a buffer that it would go past ends the worker with a line.
+// The program gives C no function of its own, and C walks its stack through the library all the same, also from a function whose address is that of one
+// without code, whence a cleanup is run too.
+// with: foreigners
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// native-only: foreignLibrary
+// expect-stderr: sprintf would go past the end of its buffer
+//> symbolNotFound(nobody_has_this_gcc)
+//> _gcc: leaves at the start
+//> workerNotStarted(the worker process exited with code 7 while it started the static libraries of the type)
+//> workerNotStarted(the worker process crashed with code 11 while it started the static libraries of the type)
+//> weak names 3 1 4, beside a library 3 105 5
+//> walked 4
+//> beside an empty function 1 1 1 1
+//> checked 5 30508 5 503 7
+//> crashed(6)
 
-foreign type Lacks has library ["libc.so.6", "missing.a"]
+#if arch(arm64)
+	let missingArchive = "../support/objects/static/elf/arm64/missing.a"
+
+	let startsArchive = "../support/objects/static/elf/arm64/starts.a"
+
+	let weakArchive = "../support/objects/static/elf/arm64/weak.a"
+
+	let fortifyArchive = "../support/objects/static/elf/arm64/fortify.a"
+
+	let framesArchive = "../support/objects/static/elf/arm64/frames.a"
+
+	let unreachableArchive = "../support/objects/static/elf/arm64/unreachable.a"
+#else
+	let missingArchive = "../support/objects/static/elf/x64/missing.a"
+
+	let startsArchive = "../support/objects/static/elf/x64/starts.a"
+
+	let weakArchive = "../support/objects/static/elf/x64/weak.a"
+
+	let fortifyArchive = "../support/objects/static/elf/x64/fortify.a"
+
+	let framesArchive = "../support/objects/static/elf/x64/frames.a"
+
+	let unreachableArchive = "../support/objects/static/elf/x64/unreachable.a"
+#endif
+
+foreign type Lacks has library ["libc.so.6", missingArchive]
 	foreign function missing_nobody_gcc(x CInt) returns CInt
 end 'Lacks'
 
-foreign type Leaves has library "starts.a"
+foreign type Leaves has library startsArchive
 	foreign function starts_exit_gcc() returns CInt
 end 'Leaves'
 
-foreign type Falls has library "starts.a"
+foreign type Falls has library startsArchive
 	foreign function starts_crash_clang() returns CInt
 end 'Falls'
 
-foreign type Weak has library "weak.a"
+foreign type Weak has library weakArchive
 	foreign function weak_absent_gcc() returns CInt
 	foreign function weak_on_glibc_gcc() returns CInt
 	foreign function weak_length_clang(text String) returns CInt
 end 'Weak'
 
-foreign type WeakBeside has library ["libc.so.6", "weak.a"]
+foreign type WeakBeside has library ["libc.so.6", weakArchive]
 	foreign function weak_absent_gcc() returns CInt
 	foreign function weak_call_guarded_clang(x CInt) returns CInt
 	foreign function strlen(text String) returns CSize
 end 'WeakBeside'
 
-foreign type Checked has library "fortify.a"
+foreign type Checked has library fortifyArchive
 	foreign function fortify_join_gcc(left String, right String) returns CInt
 	foreign function fortify_format_clang(number CInt, name String) returns CInt
 	foreign function fortify_copy_gcc(text String, count CInt) returns CInt
@@ -36,11 +75,11 @@ foreign type Checked has library "fortify.a"
 	foreign function fortify_small_gcc(number CInt) returns CInt
 end 'Checked'
 
-foreign type Walked has library ["libgcc_s.so.1", "frames.a"]
+foreign type Walked has library ["libgcc_s.so.1", framesArchive]
 	foreign function frames_counted_gcc(depth CInt) returns CInt
 end 'Walked'
 
-foreign type Beside has library ["libgcc_s.so.1", "unreachable.a"]
+foreign type Beside has library ["libgcc_s.so.1", unreachableArchive]
 	foreign function unreachable_walked_gcc() returns CInt
 	foreign function unreachable_walked_clang() returns CInt
 	foreign function unreachable_released_gcc() returns CInt
@@ -52,17 +91,9 @@ function checkedUsed(mutates checked Checked) throws ForeignError
 	print("past the end {try checked.fortify_small_gcc(12345678)}\n")
 end 'checkedUsed'
 
-function said(error ForeignOpenError) returns String
-	return match error 'error'
-		libraryNotFound(name, reason) gives "no library {name}: {reason}"
-		symbolNotFound(name) gives "no function {name}"
-		workerNotStarted(reason) gives "no worker: {reason}"
-	end 'error'
-end 'said'
-
 function lackingOpened()
 	var lacks = try Lacks.open() otherwise (e) 'refused'
-		print("{said(e)}\n")
+		print("{openText(e)}\n")
 		return
 	end 'refused'
 	lacks.close()
@@ -70,7 +101,7 @@ end 'lackingOpened'
 
 function leavingOpened()
 	var leaves = try Leaves.open() otherwise (e) 'refused'
-		print("{said(e)}\n")
+		print("{openText(e)}\n")
 		return
 	end 'refused'
 	leaves.close()
@@ -78,48 +109,41 @@ end 'leavingOpened'
 
 function fallingOpened()
 	var falls = try Falls.open() otherwise (e) 'refused'
-		print("{said(e)}\n")
+		print("{openText(e)}\n")
 		return
 	end 'refused'
 	falls.close()
 end 'fallingOpened'
-
-function how(error ForeignError) returns String
-	return match error 'error'
-		crashed(code) gives "crashed with {code}"
-		default panic("a call failed: {error}")
-	end 'error'
-end 'how'
 
 function main() returns ExitCode
 	lackingOpened()
 	leavingOpened()
 	fallingOpened()
 	var weak = try Weak.open() otherwise (e) 'closed'
-		panic("weak: {said(e)}")
+		panic("weak: {openText(e)}")
 	end 'closed'
 	print("weak names {try weak.weak_absent_gcc() otherwise -1} {try weak.weak_on_glibc_gcc() otherwise -1} {try weak.weak_length_clang("four") otherwise -1}")
 	weak.close()
 	var beside = try WeakBeside.open() otherwise (e) 'stopped'
-		panic("weak beside a library: {said(e)}")
+		panic("weak beside a library: {openText(e)}")
 	end 'stopped'
 	print(", beside a library {try beside.weak_absent_gcc() otherwise -1} {try beside.weak_call_guarded_clang(5) otherwise -1} {try beside.strlen("three") otherwise 0}\n")
 	beside.close()
 	var walked = try Walked.open() otherwise (e) 'unwalked'
-		panic("walked: {said(e)}")
+		panic("walked: {openText(e)}")
 	end 'unwalked'
 	print("walked {try walked.frames_counted_gcc(4) otherwise -1}\n")
 	walked.close()
 	var besideEmpty = try Beside.open() otherwise (e) 'unmet'
-		panic("beside an empty function: {said(e)}")
+		panic("beside an empty function: {openText(e)}")
 	end 'unmet'
 	print("beside an empty function {try besideEmpty.unreachable_walked_gcc() otherwise -1} {try besideEmpty.unreachable_walked_clang() otherwise -1} {try besideEmpty.unreachable_released_gcc() otherwise -1} {try besideEmpty.unreachable_released_clang() otherwise -1}\n")
 	besideEmpty.close()
 	var checked = try Checked.open() otherwise (e) 'unchecked'
-		panic("checked: {said(e)}")
+		panic("checked: {openText(e)}")
 	end 'unchecked'
 	try checkedUsed(checked) otherwise (e) 'ended'
-		print("{how(e)}\n")
+		print("{callText(e)}\n")
 	end 'ended'
 	checked.close()
 	return 0

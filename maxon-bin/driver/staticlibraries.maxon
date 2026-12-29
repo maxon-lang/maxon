@@ -46,9 +46,11 @@ type StaticLibraries
 	var parts as backend.ForeignParts
 	// clauses are the clauses of the types of the parts.
 	var clauses as PartClauses
+	// judged are the libraries of every clause, each with whose objects it holds.
+	var judged as JudgedLibraries
 
 	static function none() returns StaticLibraries
-		return StaticLibraries{reads: SourceReads.create(0), places: project.RestedPlaces.new(), parts: backend.ForeignParts.create(0), clauses: PartClauses.create(0)}
+		return StaticLibraries{reads: SourceReads.create(0), places: project.RestedPlaces.new(), parts: backend.ForeignParts.create(0), clauses: PartClauses.create(0), judged: JudgedLibraries.create(0)}
 	end 'none'
 end 'StaticLibraries'
 
@@ -96,10 +98,10 @@ type StaticLibraryFiles
 		return objects.NamedArchive.make(name.clone(), path: path.clone(), content: self.contentAt(path))
 	end 'archiveAt'
 
-	// archiveNamed is the static library that a foreign type in the file declaring names by name.
-	function archiveNamed(mutates self, name String, declaring String, home ast.Home) returns objects.NamedArchive
+	// archiveNamed is the static library that a foreign type in the file declaring names by name, for a program of system.
+	function archiveNamed(mutates self, name String, declaring String, home ast.Home, system ast.TargetSystem) returns objects.NamedArchive
 		var path = ""
-		match consumes staticLibraryPlace(name, directory: project.parentDir(declaring)) 'place'
+		match consumes staticLibraryPlace(name, directory: project.parentDir(declaring), system: system, hostSystem: ast.Target.host().system) 'place'
 			at(read, _) then path = read
 			elsewhere(spelled) then return objects.NamedArchive.make(name.clone(), path: spelled, content: objects.ArchiveContent.absent)
 			nowhere(why) then return objects.NamedArchive.make(name.clone(), path: name.clone(), content: objects.ArchiveContent.unanchored(why))
@@ -115,16 +117,17 @@ end 'StaticLibraryFiles'
 union StaticLibraryPlace
 	// read is the file that is read, and spelled is how a report may show it.
 	at(read String, spelled String)
-	// A whole path of Windows, which this host has no file at.
+	// A whole path of the program's system, which this host has no file at.
 	elsewhere(path String)
 	nowhere(why String)
 end 'StaticLibraryPlace'
 
-// staticLibraryPlace is where the static library name leads, whose foreign type a source file in directory declares. A name is
-// a path of Windows on every host, since its program is for Windows.
-function staticLibraryPlace(name String, directory String) returns StaticLibraryPlace
-	let spelled = name.replace(windowsOtherSeparator, with: portableSeparator)
-	return match consumes project.writtenPathOf(spelled, windows: true) 'written'
+// staticLibraryPlace is where the static library name leads, whose foreign type a source file in directory declares, for a
+// program of system that a compiler on a host of hostSystem makes. A name is a path of the program's system on every host.
+function staticLibraryPlace(name String, directory String, system ast.TargetSystem, hostSystem ast.TargetSystem) returns StaticLibraryPlace
+	let windows = system == ast.TargetSystem.windows
+	let spelled = name.replace(windowsOtherSeparator, with: portableSeparator) if windows else name.clone()
+	return match consumes project.targetPathOf(spelled, windows: windows, onWindows: hostSystem == ast.TargetSystem.windows) 'written'
 		fromItsFile gives staticLibraryAt(pathIn(directory, name: spelled))
 		whole gives staticLibraryAt(spelled)
 		wholeElsewhere gives StaticLibraryPlace.elsewhere(spelled)
@@ -132,8 +135,8 @@ function staticLibraryPlace(name String, directory String) returns StaticLibrary
 	end 'written'
 end 'staticLibraryPlace'
 
-// Windows takes `.` and `..` out of a path before it looks for the file, where POSIX walks them: they are taken out here, so that
-// every host reads the one file.
+// Windows takes `.` and `..` out of a path before it looks for the file, where POSIX walks them: they are taken out here for the
+// paths of every system, so that every host reads the one file.
 function staticLibraryAt(spelled String) returns StaticLibraryPlace
 	return StaticLibraryPlace.at(project.absolutePath(spelled), spelled: spelled.clone())
 end 'staticLibraryAt'
@@ -195,7 +198,7 @@ function readForeignType(c Compile, p ast.Project, ref ast.DeclRef, td ast.TypeD
 			opensLibraries = true
 			continue 'libraries'
 		end 'dynamic'
-		archives.push(files.archiveNamed(library.name.clone().unwrap(), declaring: declaring, home: p.home))
+		archives.push(files.archiveNamed(library.name.clone().unwrap(), declaring: declaring, home: p.home, system: c.options.target.system))
 		names.push(library.name.clone().unwrap())
 		places.push(library.at)
 	end 'libraries'
@@ -204,12 +207,38 @@ function readForeignType(c Compile, p ast.Project, ref ast.DeclRef, td ast.TypeD
 	for f in td.methods 'methods'
 		if safeffigen.isForeignFunction(f) then functions.push(f.name.clone())
 	end 'methods'
+	var identities = ast.StringList.create(0)
+	for archive in archives 'identified'
+		identities.push(archive.identity())
+	end 'identified'
 	let part = objects.foreignPartOf(functions, archives: archives, opensLibraries: opensLibraries, support: files.supportFile(p.home, name: foreignSupportArchive(c.options.target)), systemNames: files.supportFile(p.home, name: foreignSystemNames(c.options.target)), platform: c.options.target)
+	var others = objects.OtherTargetLibraries.create(0)
 	match consumes part 'part'
-		laid(layout) then keepPart(c, clause: PartClause.make(foreignKeyOf(p, ref: ref), module: ref.module, names: names, places: places), layout: layout, found: files.found)
-		refused(findings) then pushFindings(errs, p: p, module: ref.module, findings: findings, places: places)
+		laid(layout) then keepPart(c, clause: PartClause.make(foreignKeyOf(p, ref: ref), module: ref.module, names: names, places: places.clone()), layout: layout, found: files.found)
+		refused(findings, another) then others = refusedOthers(errs, p: p, module: ref.module, findings: findings, places: places, others: another)
 	end 'part'
+	judgeLibraries(p, module: ref.module, places: places, identities: identities, others: others, judged: files.found.judged)
 end 'readForeignType'
+
+// refusedOthers reports the findings of a refused part, and is others, the libraries of the part that are another target's.
+function refusedOthers(mutates errs diag.ErrorList, p ast.Project, module diag.ModuleID, findings objects.LibraryFindings, places LibraryPlaces, consumes others objects.OtherTargetLibraries) returns objects.OtherTargetLibraries
+	pushFindings(errs, p: p, module: module, findings: findings, places: places)
+	return others
+end 'refusedOthers'
+
+// judgeLibraries adds to judged each library of a clause of module, at its place among places.
+function judgeLibraries(p ast.Project, module diag.ModuleID, places LibraryPlaces, identities ast.StringList, others objects.OtherTargetLibraries, mutates judged JudgedLibraries)
+	for (at, identity) in identities.enumerated() 'libraries'
+		var how = Option.none as Option with objects.OtherTarget
+		for other in others 'others'
+			if other.library == at then how = Option.some(other.how)
+		end 'others'
+		let declaring = p.moduleAt(ast.modIndex(module))
+		let offset = declaring.tree.reportStartOf(table.itemAt(places, at: at as Count))
+		let location = ast.locateModuleOffset(declaring, offset: offset)
+		judged.push(JudgedLibrary.make(diag.Site.make(module, offset: offset), named: "{location.file}:{location.line}:{location.col} {identity}", other: how))
+	end 'libraries'
+end 'judgeLibraries'
 
 // keepPart keeps a part for the link, which a compile that ends before it has no use of.
 function keepPart(c Compile, consumes clause PartClause, consumes layout objects.PartLayout, mutates found StaticLibraries)

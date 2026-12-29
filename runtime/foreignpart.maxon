@@ -2,12 +2,13 @@
 // table that the link writes beside the program's constants says what is where (the partTable rows of abi.tsv). No system owns this file.
 //
 // What a system does is in its own file (windows_foreignpart.maxon, linux_foreignpart.maxon), which defines:
-//   - segmentProtected, which gives the pages of a segment a protection, and segmentClosed, which takes them from the process: each gives 0
-//     or the system's error;
+//   - segmentProtected, which gives the pages of a segment a protection, and segmentClosed, which takes what they hold from the process: each says
+//     whether the system did, and its error where it did not, which may be 0;
 //   - segmentRefused, which tells of a protection that the system refused (partNotStarted);
 //   - partOpened, by which what the open writes becomes writable, and partSealed, after which the part can run and its constants not change;
 //   - otherPartsClosed, after which no part but one is to be reached in this process;
-//   - partLibraryIn, a library of the system's by its name, or 0, having told why, and isPartNameUsable, whether an address found in a library
+//   - partLibraryIn, a library of the system's by its name, or 0, having told why, nameOfSystemIn, the address of a name that such a library has,
+//     or 0, and isPartNameUsable, whether an address found in a library
 //     of the type's own is of what the part takes it for;
 //   - partStarted, which runs the part's initializers.
 //
@@ -53,19 +54,26 @@
 		return foreignOk
 	end 'partServed'
 
-	// partsClosedBut takes from this process the segments of every part but the one whose table is kept, and gives 0 or the system's first error.
-	function partsClosedBut(kept Count) returns Count
+	// partsClosedBut takes from this process what the segments of every part hold but the one whose table is kept, and says whether the system did,
+	// with its error where it did not.
+	function partsClosedBut(kept Count, sets error Count) returns bool
+		error = 0
 		var table = __Raw.foreignPartTablesAddress()
 		while wordAt(table, offset: partTableBytesOffset) != 0 'tables'
 			var segment = partTableSegmentsOffset
 			while table != kept and segment != partSegmentsEnd 'segments'
-				let error = 0 if segmentBytes(table, segment: segment) == 0 else segmentClosed(table, segment: segment)
-				if error != 0 then return error
+				if segmentBytes(table, segment: segment) != 0 'held'
+					var refusal as Count
+					if not segmentClosed(table, segment: segment, error: refusal) 'refused'
+						error = refusal
+						return false
+					end 'refused'
+				end 'held'
 				segment = __Raw.wrappingAdd(segment, right: partSegmentBytes)
 			end 'segments'
 			table = __Raw.wrappingAdd(table, right: wordAt(table, offset: partTableBytesOffset))
 		end 'tables'
-		return 0
+		return true
 	end 'partsClosedBut'
 
 	// partTableOfKey is the table of the type of a zero-terminated key.
@@ -123,7 +131,7 @@
 			if library == 0 then return false
 			for _ in 0 upto wordAt(row, offset: 3 * wordBytes) 'names'
 				let name = __Raw.wrappingAdd(rows, right: servedEntries(at, each: partTableSlotBytes))
-				if not partNameKept(served, serving: serving, table: table, name: name, address: foreignFunctionIn(served, library: library, name: partText(table, row: name)), found: fieldAt(found, offset: servedEntries(at, each: wordBytes))) then return false
+				if not partNameKept(served, serving: serving, table: table, name: name, address: nameOfSystemIn(served, library: library, name: partText(table, row: name)), found: fieldAt(found, offset: servedEntries(at, each: wordBytes))) then return false
 				at = __Raw.wrappingAdd(at, right: 1)
 			end 'names'
 		end 'libraries'
@@ -176,8 +184,10 @@
 
 	// segmentOpened gives the pages of a segment, which may have none, a protection, and tells of a refusal.
 	function segmentOpened(served Count, serving Count, table Count, segment Count, protection Count) returns bool
-		let error = 0 if segmentBytes(table, segment: segment) == 0 else segmentProtected(table, segment: segment, protection: protection)
-		return error == 0 or segmentRefused(served, serving: serving, segment: segment, error: error)
+		if segmentBytes(table, segment: segment) == 0 then return true
+		var error as Count
+		if segmentProtected(table, segment: segment, protection: protection, error: error) then return true
+		return segmentRefused(served, serving: serving, segment: segment, error: error)
 	end 'segmentOpened'
 
 	function segmentStart(table Count, segment Count) returns Count

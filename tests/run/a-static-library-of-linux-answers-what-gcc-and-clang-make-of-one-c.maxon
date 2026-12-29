@@ -1,0 +1,156 @@
+// A static library of ELF objects is linked into the program and its functions run in the worker of its type, those that gcc made
+// and those that clang made side by side in one type, and two libraries call each other. What a compiler takes for granted works:
+// calls through tables, a jump table, constants, globals of each width, errno, qsort that calls C
+// back, names of the system whose addresses stand in data, hand-written assembly, weak and common names, sets whose ends the link
+// defines, and calls that go through the word of an address.
+// with: foreigners
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// native-only: foreignLibrary
+//> glue
+//> glue
+//> gcc: by a table 21 -7 8, switched 3 glued 81 32 5 5 11 11 0, a word 5
+//> clang: by a table 21 -7 8, switched 3 glued 81 32 5 5 11 11 0, a word 5
+//> sorted 1001000, errno 1 0, the names are their own addresses 1 1, cells 105678, 105678 and after 2 more 187900
+//> each through the other: 3001 3002 3001, 42 42, a total 83, a square 25, visibility 42 3
+//> assembly: 5, 5 320 9, 4001, 21, 17 23
+//> weak: 3 105 -1 4 2340
+//> common: 2 5 65 7 1 1 2
+//> sets: 1543 1 1, through words: 2472 77 and 2472
+
+#if arch(x64)
+	let glue = "../support/objects/static/elf/x64/glue.a"
+
+	let legacy = "../support/objects/static/elf/x64/legacy.a"
+
+	let assembly = "../support/objects/static/elf/x64/asm.a"
+
+	let weakNames = "../support/objects/static/elf/x64/weak.a"
+
+	let commonNames = "../support/objects/static/elf/x64/common.a"
+
+	let identifierSets = "../support/objects/static/elf/x64/sets.a"
+
+	let throughWords = "../support/objects/static/elf/x64/noplt.a"
+#else
+	let glue = "../support/objects/static/elf/arm64/glue.a"
+
+	let legacy = "../support/objects/static/elf/arm64/legacy.a"
+
+	let assembly = "../support/objects/static/elf/arm64/asm.a"
+
+	let weakNames = "../support/objects/static/elf/arm64/weak.a"
+
+	let commonNames = "../support/objects/static/elf/arm64/common.a"
+
+	let identifierSets = "../support/objects/static/elf/arm64/sets.a"
+
+	let throughWords = "../support/objects/static/elf/arm64/noplt.a"
+#endif
+
+typealias CIntArray = Array with CInt
+
+foreign type Glue has library [glue, legacy]
+	foreign function glue_table_gcc(i CInt, x CInt) returns CInt
+	foreign function glue_table_clang(i CInt, x CInt) returns CInt
+	foreign function glue_switch_gcc(k CInt, x CInt) returns CInt
+	foreign function glue_switch_clang(k CInt, x CInt) returns CInt
+	foreign function glue_word_length_gcc(i CInt) returns CInt
+	foreign function glue_word_length_clang(i CInt) returns CInt
+	foreign function glue_sort_gcc(n CInt) returns CInt
+	foreign function glue_errno_gcc(text String) returns CInt
+	foreign function glue_names_are_own_gcc() returns CInt
+	foreign function glue_names_are_own_clang() returns CInt
+	foreign function glue_cells_gcc() returns CInt64
+	foreign function glue_cells_clang() returns CInt64
+	foreign function glue_step_clang(by CInt)
+	foreign function glue_through_legacy_gcc(n CInt) returns CInt
+	foreign function glue_through_legacy_clang(n CInt) returns CInt
+	foreign function legacy_through_glue_gcc(i CInt, x CInt) returns CInt
+	foreign function legacy_through_glue_clang(i CInt, x CInt) returns CInt
+	foreign function glue_total_of_gcc(text String) returns CInt64
+	foreign function glue_square_of_clang(i CInt) returns CInt
+	foreign function glue_protected_gcc() returns CInt
+	foreign function glue_internal_clang(x CInt) returns CInt
+end 'Glue'
+
+foreign type Assembly has library assembly
+	foreign function asm_add_gcc(a CInt64, b CInt64) returns CInt64
+	foreign function asm_pick_clang(which CInt64) returns CInt64
+	foreign function asm_indirect_gcc() returns CInt64
+	foreign function asm_distances_clang() returns CInt64
+	foreign function asm_signal_frame_gcc() returns CInt64
+	foreign function asm_grouped_clang() returns CInt64
+end 'Assembly'
+
+foreign type Names has library [weakNames, commonNames, identifierSets, throughWords]
+	foreign function weak_absent_gcc() returns CInt
+	foreign function weak_call_guarded_clang(x CInt) returns CInt
+	foreign function weak_ask_elsewhere_gcc(x CInt) returns CInt
+	foreign function weak_length_clang(text String) returns CInt
+	foreign function weak_chosen_gcc() returns CInt
+	foreign function common_count_gcc(by CInt) returns CInt
+	foreign function common_fill_gcc(value CInt) returns CInt
+	foreign function common_value_gcc() returns CInt
+	foreign function common_is_aligned_gcc() returns CInt
+	foreign function common_bump_gcc() returns CInt64
+	foreign function sets_sum_gcc() returns CInt64
+	foreign function sets_nothing_clang() returns CInt
+	foreign function sets_patchable_gcc() returns CInt
+	foreign function noplt_number_gcc(text String) returns CInt
+	foreign function noplt_tail_clang(text String) returns CInt
+	foreign function noplt_number_clang(text String) returns CInt
+end 'Names'
+
+function tables(mutates library Glue) returns String throws ForeignError
+	var said = "gcc: by a table {try library.glue_table_gcc(1, x: 7)} {try library.glue_table_gcc(2, x: 7)} {try library.glue_table_gcc(0, x: 7)}, switched {try library.glue_switch_gcc(0, x: 2)} "
+	let glued = try library.glue_switch_gcc(1, x: 0)
+	said = "{said}{"glued" if glued >= 0 else "not glued"} {try library.glue_switch_gcc(2, x: 9)} {try library.glue_switch_gcc(3, x: 2)} {try library.glue_switch_gcc(4, x: 3)} {try library.glue_switch_gcc(5, x: 12)} {try library.glue_switch_gcc(6, x: -4)} {try library.glue_switch_gcc(7, x: 33)} {try library.glue_switch_gcc(9, x: 1)}, a word {try library.glue_word_length_gcc(3)}\n"
+	said = "{said}clang: by a table {try library.glue_table_clang(1, x: 7)} {try library.glue_table_clang(2, x: 7)} {try library.glue_table_clang(0, x: 7)}, switched {try library.glue_switch_clang(0, x: 2)} "
+	let again = try library.glue_switch_clang(1, x: 0)
+	return "{said}{"glued" if again >= 0 else "not glued"} {try library.glue_switch_clang(2, x: 9)} {try library.glue_switch_clang(3, x: 2)} {try library.glue_switch_clang(4, x: 3)} {try library.glue_switch_clang(5, x: 12)} {try library.glue_switch_clang(6, x: -4)} {try library.glue_switch_clang(7, x: 33)} {try library.glue_switch_clang(9, x: 1)}, a word {try library.glue_word_length_clang(3)}\n"
+end 'tables'
+
+function glued(mutates library Glue) returns String throws ForeignError
+	var said = try tables(library)
+	said = "{said}sorted {try library.glue_sort_gcc(1000)}, errno {try library.glue_errno_gcc("99999999999999999999999")} {try library.glue_errno_gcc("12")}, the names are their own addresses {try library.glue_names_are_own_gcc()} {try library.glue_names_are_own_clang()}, cells {try library.glue_cells_gcc()}, {try library.glue_cells_clang()} and after 2 more "
+	try library.glue_step_clang(2)
+	said = "{said}{try library.glue_cells_clang()}\n"
+	return "{said}each through the other: {try library.glue_through_legacy_gcc(5)} {try library.glue_through_legacy_gcc(5)} {try library.glue_through_legacy_clang(5)}, {try library.legacy_through_glue_gcc(1, x: 7)} {try library.legacy_through_glue_clang(1, x: 7)}, a total {try library.glue_total_of_gcc("1 2 39")}, a square {try library.glue_square_of_clang(5)}, visibility {try library.glue_protected_gcc()} {try library.glue_internal_clang(6)}\n"
+end 'glued'
+
+function assembled(mutates library Assembly) throws ForeignError
+	print("assembly: {try library.asm_add_gcc(2, b: 3)}, {try library.asm_pick_clang(0)} {try library.asm_pick_clang(1)} {try library.asm_pick_clang(9)}, {try library.asm_indirect_gcc()}, {try library.asm_distances_clang()}, {try library.asm_signal_frame_gcc()} {try library.asm_grouped_clang()}\n")
+end 'assembled'
+
+function named(mutates library Names) throws ForeignError
+	print("weak: {try library.weak_absent_gcc()} {try library.weak_call_guarded_clang(5)} {try library.weak_ask_elsewhere_gcc(5)} {try library.weak_length_clang("weak")} {try library.weak_chosen_gcc()}\n")
+	print("common: {try library.common_count_gcc(2)} {try library.common_count_gcc(3)} {try library.common_fill_gcc(65)} {try library.common_value_gcc()} {try library.common_is_aligned_gcc()} {try library.common_bump_gcc()} {try library.common_bump_gcc()}\n")
+	print("sets: {try library.sets_sum_gcc()} {try library.sets_nothing_clang()} {try library.sets_patchable_gcc()}, through words: {try library.noplt_number_gcc("1234")} {try library.noplt_tail_clang("77")} and {try library.noplt_number_clang("1234")}\n")
+end 'named'
+
+function main() returns ExitCode
+	var library = try Glue.open() otherwise (e) 'refused'
+		panic("{openText(e)}")
+	end 'refused'
+	let said = try glued(library) otherwise (e) 'failed'
+		panic("{callText(e)}")
+	end 'failed'
+	// The C libraries differ in when what C printed is written, and both have written it once the worker is closed.
+	library.close()
+	print(said)
+	var assembly = try Assembly.open() otherwise (e) 'refused'
+		panic("{openText(e)}")
+	end 'refused'
+	try assembled(assembly) otherwise (e) 'failed'
+		panic("{callText(e)}")
+	end 'failed'
+	assembly.close()
+	var names = try Names.open() otherwise (e) 'refused'
+		panic("{openText(e)}")
+	end 'refused'
+	try named(names) otherwise (e) 'failed'
+		panic("{callText(e)}")
+	end 'failed'
+	names.close()
+	return 0
+end 'main'

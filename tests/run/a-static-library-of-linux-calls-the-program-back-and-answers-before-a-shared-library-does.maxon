@@ -1,0 +1,163 @@
+// A type may name static libraries of Linux and a shared object. A function that both have is the static library's, however the type
+// orders them, and one that the shared object alone has is found there, as is one of the C library's where the type names that. C of a
+// static library calls functions of the program back, itself and out of the system's qsort, and one of those may call the library
+// again. Such types work beside one of a shared object alone, each with a worker of its own, and a fault in the call of a callback
+// ends that worker and no other.
+// with: foreigners
+// with: library_code
+// with: recorded_c
+// with: sharedobjects
+// with: library_search
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// native-only: foreignLibrary
+//> words in a text: 5
+//> the static library's copy before the shared object's: 100 100, the shared object's own: 5
+//> the shared object alone: 5
+//> with the C library named: 42 17 stable
+//> squares of the program: 385, which called back into the library 10 times, and a sum of 45 over another library
+//> sorted by the program: 9 7 5 3 1
+//> a fault in a call that a callback makes: crashed(11)
+//> the call around it: ended, then ended
+//> the others go on: 100 5
+//> left behind: 0
+
+#if arch(x64)
+	let places = "../support/objects/static/elf/x64/places.a"
+
+	let legacy = "../support/objects/static/elf/x64/legacy.a"
+
+	let glue = "../support/objects/static/elf/x64/glue.a"
+#else
+	let places = "../support/objects/static/elf/arm64/places.a"
+
+	let legacy = "../support/objects/static/elf/arm64/legacy.a"
+
+	let glue = "../support/objects/static/elf/arm64/glue.a"
+#endif
+
+let sharedName = "mx-sums.so"
+
+typealias CIntArray = Array with CInt
+
+type Cell
+	export let value as CInt
+end 'Cell'
+
+typealias OfNumber = function(mutates Called, CInt) returns CInt
+
+typealias Compare = function(mutates Called, Cell, Cell) returns CInt
+
+foreign type Called has library [places, legacy, glue]
+	export var calls as CInt
+	foreign function places_sum_gcc(n CInt, of OfNumber) returns CInt
+	foreign function places_sort_gcc(mutates values CIntArray, count CSize, by Compare)
+	foreign function legacy_apply_clang(n CInt, apply OfNumber) returns CInt
+	foreign function legacy_words_gcc(text String) returns CInt
+	foreign function places_count_gcc() returns CInt
+	foreign function places_write_gcc(what CInt)
+end 'Called'
+
+foreign type StaticFirst has library [places, sharedName]
+	foreign function which_copy() returns CInt
+	foreign function needed_copy() returns CInt
+end 'StaticFirst'
+
+foreign type SharedFirst has library [sharedName, places]
+	foreign function which_copy() returns CInt
+end 'SharedFirst'
+
+foreign type SharedAlone has library sharedName
+	foreign function which_copy() returns CInt
+end 'SharedAlone'
+
+foreign type OfC has library [legacy, glue, "libc.so.6"]
+	foreign function legacy_total_clang(text String) returns CInt64
+	foreign function atoi(text String) returns CInt
+	foreign function gnu_get_libc_release() returns String
+end 'OfC'
+
+// square counts the calls by the library's own counter.
+function square(mutates library Called, n CInt) returns CInt
+	let count = try library.places_count_gcc() otherwise 0
+	library.calls = count
+	return try n * n otherwise 0
+end 'square'
+
+function itself(mutates library Called, n CInt) returns CInt
+	return n
+end 'itself'
+
+function breaks(mutates library Called, n CInt) returns CInt
+	if n == 3 'third'
+		try library.places_write_gcc(0) otherwise (e) 'failed'
+			print("a fault in a call that a callback makes: {callText(e)}\n")
+		end 'failed'
+	end 'third'
+	return n
+end 'breaks'
+
+function descending(mutates library Called, a Cell, b Cell) returns CInt
+	return 1 if a.value < b.value else -1
+end 'descending'
+
+function sorted(mutates library Called) returns String
+	var values = [5, 1, 9, 3, 7] as CIntArray
+	try library.places_sort_gcc(values, count: 5, by: descending) otherwise (e) 'failed'
+		return callText(e)
+	end 'failed'
+	var text = ""
+	for value in values 'values'
+		text = "{value}" if text.isEmpty() else "{text} {value}"
+	end 'values'
+	return text
+end 'sorted'
+
+function broken(mutates library Called) returns String
+	let sum = try library.places_sum_gcc(10, of: breaks) otherwise (e) 'failed'
+		return callText(e)
+	end 'failed'
+	return "{sum}"
+end 'broken'
+
+function counted(mutates library Called) returns String
+	let count = try library.places_count_gcc() otherwise (e) 'failed'
+		return callText(e)
+	end 'failed'
+	return "{count}"
+end 'counted'
+
+function main() returns ExitCode
+	let top = libraryPlaced(sharedName, image: soOf(5))
+	var library = try Called.open(0) otherwise (e) 'refused'
+		panic("{openText(e)}")
+	end 'refused'
+	print("words in a text: {try library.legacy_words_gcc("five words\tin\na text") otherwise 0}\n")
+	var first = try StaticFirst.open() otherwise (e) 'refused'
+		panic("{openText(e)}")
+	end 'refused'
+	var second = try SharedFirst.open() otherwise (e) 'refused'
+		panic("{openText(e)}")
+	end 'refused'
+	print("the static library's copy before the shared object's: {try first.which_copy() otherwise 0} {try second.which_copy() otherwise 0}, the shared object's own: {try first.needed_copy() otherwise 0}\n")
+	var alone = try SharedAlone.open() otherwise (e) 'refused'
+		panic("{openText(e)}")
+	end 'refused'
+	print("the shared object alone: {try alone.which_copy() otherwise 0}\n")
+	var ofC = try OfC.open() otherwise (e) 'refused'
+		panic("{openText(e)}")
+	end 'refused'
+	print("with the C library named: {try ofC.legacy_total_clang("1 2 39") otherwise 0} {try ofC.atoi("17") otherwise 0} {try ofC.gnu_get_libc_release() otherwise ""}\n")
+	ofC.close()
+	let squares = try library.places_sum_gcc(10, of: square) otherwise 0
+	let applied = try library.legacy_apply_clang(10, apply: itself) otherwise 0
+	print("squares of the program: {squares}, which called back into the library {library.calls} times, and a sum of {applied} over another library\n")
+	print("sorted by the program: {sorted(library)}\n")
+	print("the call around it: {broken(library)}, then {counted(library)}\n")
+	library.close()
+	print("the others go on: {try first.which_copy() otherwise 0} {try alone.which_copy() otherwise 0}\n")
+	first.close()
+	second.close()
+	alone.close()
+	print("left behind: {Directory.removeTree(top).count()}\n")
+	return 0
+end 'main'

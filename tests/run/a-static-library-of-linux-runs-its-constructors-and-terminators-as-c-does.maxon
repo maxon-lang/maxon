@@ -1,0 +1,81 @@
+// The constructors of a static library of Linux run in the worker of its type before the open returns, in the order that C gives
+// them: .preinit_array, the priorities, then what has none, each with the arguments and the environment as C's start gives them,
+// and a static object of C++ is constructed. The terminators run as the worker closes, after what a constructor registered with
+// atexit and after the destructors of the static objects, by their priorities from the last to the first. An archive of objects
+// in the older form, with .ctors and .dtors, runs the same.
+// with: foreigners
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// native-only: foreignLibrary
+//> in order: 91234 91234, with the arguments: 1 1, registered: 1 1, static objects: 42 42
+//> _clang: destructor of a static object
+//> _gcc: destructor of a static object
+//> _clang: atexit handler of a constructor
+//> _gcc: atexit handler of a constructor
+//> _clang: destructor without a priority
+//> _gcc: destructor without a priority
+//> _clang: destructor 200
+//> _gcc: destructor 200
+//> _clang: destructor 101
+//> _gcc: destructor 101
+//> closed
+//> of the older form: 91234 1 42
+//> _old: destructor of a static object
+//> _old: destructor without a priority
+//> _old: destructor 200
+//> _old: destructor 101
+//> closed
+
+#if arch(x64)
+	let ctors = "../support/objects/static/elf/x64/ctors.a"
+
+	let oldCtors = "../support/objects/static/elf/x64/old_ctors.a"
+#else
+	let ctors = "../support/objects/static/elf/arm64/ctors.a"
+
+	let oldCtors = "../support/objects/static/elf/arm64/old_ctors.a"
+#endif
+
+foreign type Constructed has library ctors
+	foreign function ctors_order_gcc() returns CInt64
+	foreign function ctors_order_clang() returns CInt64
+	foreign function ctors_arguments_gcc() returns CInt
+	foreign function ctors_arguments_clang() returns CInt
+	foreign function ctors_registered_gcc() returns CInt
+	foreign function ctors_registered_clang() returns CInt
+	foreign function ctors_static_gcc() returns CInt
+	foreign function ctors_static_clang() returns CInt
+end 'Constructed'
+
+foreign type ConstructedAsBefore has library oldCtors
+	foreign function ctors_order_old() returns CInt64
+	foreign function ctors_arguments_old() returns CInt
+	foreign function ctors_static_old() returns CInt
+end 'ConstructedAsBefore'
+
+function ran(mutates library Constructed) throws ForeignError
+	print("in order: {try library.ctors_order_gcc()} {try library.ctors_order_clang()}, with the arguments: {try library.ctors_arguments_gcc()} {try library.ctors_arguments_clang()}, registered: {try library.ctors_registered_gcc()} {try library.ctors_registered_clang()}, static objects: {try library.ctors_static_gcc()} {try library.ctors_static_clang()}\n")
+end 'ran'
+
+function ranAsBefore(mutates library ConstructedAsBefore) throws ForeignError
+	print("of the older form: {try library.ctors_order_old()} {try library.ctors_arguments_old()} {try library.ctors_static_old()}\n")
+end 'ranAsBefore'
+
+function main() returns ExitCode
+	var library = try Constructed.open() otherwise (e) 'refused'
+		panic("{openText(e)}")
+	end 'refused'
+	try ran(library) otherwise (e) 'failed'
+		panic("{callText(e)}")
+	end 'failed'
+	library.close()
+	print("closed\n")
+	var before = try ConstructedAsBefore.open() otherwise (e) 'refused'
+		panic("{openText(e)}")
+	end 'refused'
+	try ranAsBefore(before) otherwise (e) 'failed'
+		panic("{callText(e)}")
+	end 'failed'
+	before.close()
+	print("closed\n")
+	return 0
+end 'main'

@@ -385,7 +385,6 @@ end 'testlessProgram'
 // every target it may run on. On every core, the first compiles every module and each later one keeps of it what its target leaves
 // as it was (laterCheck). timed takes the reports of the checks' timings.
 function checkTargets(prog FixProgram, libraries FixLibraries, lanes CheckLanes, checked FixTargets, mutates timed TimingReports) returns FixCheck
-	var all = diag.ErrorList.create(0)
 	var reads = ast.TargetReads.none()
 	var met = MetTests.none()
 	var found = TargetChecks.create(0)
@@ -406,29 +405,16 @@ function checkTargets(prog FixProgram, libraries FixLibraries, lanes CheckLanes,
 		let own = ended.unwrap()
 		reads.merge(own.reads)
 		met.merge(own.met)
-		if refusedByTestsAlone(own.errs) then met.noteRefusedByTests(own.errs, metrics: prog.base.metrics)
-		addNewErrors(all, found: own.errs)
 		found.push(own)
 	end 'targets'
-	if runsOnSomeTarget(found) then all = errorsOfTargetsThatRun(found)
-	return FixCheck.of(all, reads: reads, met: met, targets: found)
+	// Which target takes a static library is known only once each has judged it.
+	let taken = librariesTaken(found)
+	for done in found 'refusing'
+		let refusals = refusalsOf(done, taken: taken)
+		if refusedByTestsAlone(refusals) then met.noteRefusedByTests(refusals, metrics: prog.base.metrics)
+	end 'refusing'
+	return FixCheck.of(errorsOfTargetsThatRun(found, taken: taken), reads: reads, met: met, targets: found)
 end 'checkTargets'
-
-// runsOnSomeTarget is whether the program was checked for a target that cannot run it, refused where it calls what that target's
-// runtime lacks (diag.ErrorCause.targetLacksEntry), and for another that can: the program is for the second, and the first is no
-// target it may run on.
-function runsOnSomeTarget(checks TargetChecks) returns bool
-	var refused = false
-	var accepted = false
-	for done in checks 'checks'
-		if refusesForTarget(done.errs) 'refuses'
-			refused = true
-		end 'refuses' else 'accepts'
-			accepted = true
-		end 'accepts'
-	end 'checks'
-	return refused and accepted
-end 'runsOnSomeTarget'
 
 // refusesForTarget is whether errs holds an error of a call that its target cannot run (diag.ErrorCause.targetLacksEntry).
 function refusesForTarget(errs diag.ErrorList) returns bool
@@ -437,27 +423,6 @@ function refusesForTarget(errs diag.ErrorList) returns bool
 	end 'errors'
 	return false
 end 'refusesForTarget'
-
-// refusedByTestsAlone is whether errs refuse a target (refusesForTarget) at calls that files of tests alone make: a build may run
-// there, so that what the program is refused for there counts (errorsOfTargetsThatRun).
-function refusedByTestsAlone(errs diag.ErrorList) returns bool
-	for e in errs 'errors'
-		if e.cause == diag.ErrorCause.targetLacksEntry and not ast.endsWithMaxtest(e.file) then return false
-	end 'errors'
-	return refusesForTarget(errs)
-end 'refusedByTestsAlone'
-
-// errorsOfTargetsThatRun is the errors of the checks of the targets that run the program, each once: a target that cannot run it
-// (refusesForTarget) gives its refusals and what follows from them, the bodies it refused being unsound, and none of that is a
-// finding of the program.
-function errorsOfTargetsThatRun(checks TargetChecks) returns diag.ErrorList
-	var kept = diag.ErrorList.create(0)
-	for done in checks 'checks'
-		if refusesForTarget(done.errs) then continue 'checks'
-		addNewErrors(kept, found: done.errs)
-	end 'checks'
-	return kept
-end 'errorsOfTargetsThatRun'
 
 // answersAlike is whether target answers every read of some check in seen as the target that check was made for did, so that
 // its check gives that check's diagnostics. A check that refused a call its target cannot run (refusesForTarget) ended there

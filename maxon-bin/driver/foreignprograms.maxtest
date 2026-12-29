@@ -33,12 +33,18 @@ function errorsOf(use String, main String, store String, target ast.Target) retu
 	var made = TestDirectory.make(use, of: "foreign")
 	writeTestFile(FilePath.joinedSpelling(made.path, name: "main{sourceExtension}"), text: main)
 	if store != "" then writeTestFile(FilePath.joinedSpelling(made.madeBelow("store"), name: "store{sourceExtension}"), text: store)
+	return errorsIn(made, target: target, goal: Goal.checked)
+end 'errorsOf'
+
+// errorsIn are the errors, each by its code and message, of the project in the directory of made, compiled for target as far
+// as goal. It takes the directory away.
+function errorsIn(consumes made TestDirectory, target ast.Target, goal Goal) returns String
 	var options = made.process.options(checkoutHome())
 	options.target = target.clone()
 	var errs = diag.ErrorList.create(0)
 	match consumes project.loadProject(made.path, home: options.home.clone(), target: options.target.clone(), errs: errs) 'loaded'
-		some(loaded) then checkInto(loaded, options: options, errs: errs)
-		none then panic("the project of {use} cannot be loaded")
+		some(loaded) then checkInto(loaded, goal: goal, options: options, errs: errs)
+		none then panic("the project in {made.path} cannot be loaded")
 	end 'loaded'
 	var lines = ast.StringList.create(0)
 	for e in errs 'errors'
@@ -46,7 +52,7 @@ function errorsOf(use String, main String, store String, target ast.Target) retu
 	end 'errors'
 	made.ended()
 	return lines.joined(separator: "\n")
-end 'errorsOf'
+end 'errorsIn'
 
 // requireErrors holds the project to the errors expected on every target that calls C.
 function requireErrors(use String, main String, store String, expected String)
@@ -55,9 +61,9 @@ function requireErrors(use String, main String, store String, expected String)
 	end 'targets'
 end 'requireErrors'
 
-function checkInto(consumes loaded ast.Project, options Options, mutates errs diag.ErrorList)
+function checkInto(consumes loaded ast.Project, goal Goal, options Options, mutates errs diag.ErrorList)
 	var p = loaded
-	_ = frontEnd(p, makesProgram: false, options: options, errs: errs)
+	_ = stagesOfEvery(p, from: Stage.resolve, memory: project.SourceFiles.disk(), goal: goal, makesProgram: false, own: options, errs: errs)
 end 'checkInto'
 
 test 'each kind crosses under the conventions that C has a form for'

@@ -21,8 +21,8 @@
 	// process read such a page as soon as another process of the image has it open, unless the process asked for its protection itself. So each
 	// asks as it starts, the program and every worker, whose own part partServed then opens.
 	function foreignPartsClosed()
-		let error = partsClosedBut(noPartTable)
-		if error != 0 then refuseOpenParts(error)
+		var error as Count
+		if not partsClosedBut(noPartTable, error: error) then refuseOpenParts(error)
 	end 'foreignPartsClosed'
 
 	function refuseOpenParts(error Count)
@@ -35,13 +35,15 @@
 	function otherPartsClosed(kept Count)
 	end 'otherPartsClosed'
 
-	function segmentClosed(table Count, segment Count) returns Count
-		return segmentProtected(table, segment: segment, protection: pageNoAccess)
+	function segmentClosed(table Count, segment Count, sets error Count) returns bool
+		return segmentProtected(table, segment: segment, protection: pageNoAccess, error: error)
 	end 'segmentClosed'
 
-	function segmentProtected(table Count, segment Count, protection Count) returns Count
+	function segmentProtected(table Count, segment Count, protection Count, sets error Count) returns bool
 		var before = 0 as Count
-		return dword(win32ErrorUnless(__Raw.callImport4("VirtualProtect", arg1: segmentStart(table, segment: segment), arg2: segmentBytes(table, segment: segment), arg3: protection, arg4: __Raw.addressOf(before))))
+		let isDone = dword(__Raw.callImport4("VirtualProtect", arg1: segmentStart(table, segment: segment), arg2: segmentBytes(table, segment: segment), arg3: protection, arg4: __Raw.addressOf(before))) != 0
+		error = 0 if isDone else dword(win32Error())
+		return isDone
 	end 'segmentProtected'
 
 	function segmentRefused(served Count, serving Count, segment Count, error Count) returns bool
@@ -62,12 +64,22 @@
 		return segmentOpened(served, serving: serving, table: table, segment: partConstants, protection: pageReadOnly)
 	end 'partSealed'
 
+	// ERROR_MOD_NOT_FOUND.
+	let codeModuleNotFound = 126 as Count
+
 	// partLibraryIn takes the system's libraries from System32 alone.
 	function partLibraryIn(served Count, serving Count, name Count) returns Count
 		let library = __Raw.callImport3("LoadLibraryExA", arg1: name, arg2: 0, arg3: loadLibrarySearchSystem32)
-		if library == 0 then partRefused(served, serving: serving, status: foreignNotFound, error: dword(win32Error()), text: name, length: terminatedLength(name))
-		return library
+		if library != 0 then return library
+		let error = dword(win32Error())
+		// The program reads a name with no error as a function's (partRefused).
+		partRefused(served, serving: serving, status: foreignNotFound, error: codeModuleNotFound if error == 0 else error, text: name, length: terminatedLength(name))
+		return 0
 	end 'partLibraryIn'
+
+	function nameOfSystemIn(served Count, library Count, name Count) returns Count
+		return foreignFunctionIn(served, library: library, name: name)
+	end 'nameOfSystemIn'
 
 	// isPartNameUsable is whether an address that is called is of code: the link cannot tell a variable of one of the type's own libraries, and a use
 	// of one would else read the jump to it.

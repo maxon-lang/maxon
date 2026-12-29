@@ -944,9 +944,10 @@ end 'ForeignOpenError'
 The `open` of a foreign type fails with it. `libraryNotFound`: a library of the type could not be loaded; the reason is
 the loader's text on Linux and macOS and the system's error code on Windows, or says what is wrong with the name.
 `symbolNotFound`: no library of the type has a function of this name, or, where a static library of the type uses the
-name, neither one of the type's dynamic libraries nor Windows has it. `workerNotStarted`: no worker process could be
+name, neither one of the type's dynamic libraries nor the system has it. `workerNotStarted`: no worker process could be
 started, or it died while it loaded a library, looked up a function or started the static libraries of the type, or
-Windows refused it the pages of those; the reason says how, and names the library that it was loading or what was refused.
+the system refused what those need, or, on Linux, a library of the system's that they use cannot be loaded; the reason says
+how, and names the library that it was loading or what was refused.
 
 ### ForeignLastError
 

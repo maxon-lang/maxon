@@ -1,5 +1,6 @@
-// The server judges a program for its host, whose link reads static libraries on x64 Windows alone. An editor says nothing of a library
-// that changes unless it is asked to watch it, and the check of the next change of a source sees it either way.
+// The server judges a program for its host, so each host that links static libraries reads one of its own system and processor.
+// An editor says nothing of a library that changes unless it is asked to watch it, and the check of the next change of a
+// source sees it either way.
 
 let UnreadAtTheLibrary = "E3932@0"
 
@@ -11,8 +12,22 @@ let CleanStaticCaller = ""
 let EveryFileEvent = 7
 
 #if os(Windows) and arch(x64)
+	let HostLibrary = cli.WholeLibrary
+
+	let HostCalled = cli.WindowsCalled
+#elseif os(Linux) and arch(x64)
+	let HostLibrary = cli.LinuxWholeLibrary
+
+	let HostCalled = cli.LinuxCalled
+#elseif os(Linux) and arch(arm64)
+	let HostLibrary = "elf/arm64/strings.a"
+
+	let HostCalled = cli.LinuxCalled
+#endif
+
+#if (os(Windows) and arch(x64)) or os(Linux)
 	test 'a static library is judged again as its file comes, changes and goes'
-		let build = cli.staticLibraryBuild("lsp", fixture: cli.WholeLibrary)
+		let build = cli.staticLibraryBuild("lsp", fixture: HostLibrary, called: HostCalled)
 		let library = build.path(cli.StaticLibraryFile)
 		harness.removeFile(library)
 		let caller = build.path(cli.ForeignCallerName)
@@ -20,7 +35,7 @@ let EveryFileEvent = 7
 		var session = try ForeignSession.over([build.clone()], what: "the session whose static library changes")
 		try session.opens(caller)
 		let said = try session.publishes(caller, codes: UnreadAtTheLibrary)
-		cli.placeStaticLibrary(build, fixture: cli.WholeLibrary)
+		cli.placeStaticLibrary(build, fixture: HostLibrary)
 		try session.types(caller, content: "{source}// The library is there.\n")
 		_ = try session.publishes(caller, codes: CleanStaticCaller)
 		cli.placeStaticLibrary(build, fixture: cli.UnfitLibrary)
@@ -36,7 +51,7 @@ let EveryFileEvent = 7
 	end 'a static library is judged again as its file comes, changes and goes'
 
 	test 'the server asks the client to watch a static library, and judges it again on the notice alone'
-		let build = cli.staticLibraryBuild("lsp-watched", fixture: cli.WholeLibrary)
+		let build = cli.staticLibraryBuild("lsp-watched", fixture: HostLibrary, called: HostCalled)
 		let library = build.path(cli.StaticLibraryFile)
 		harness.removeFile(library)
 		let caller = build.path(cli.ForeignCallerName)
@@ -44,7 +59,7 @@ let EveryFileEvent = 7
 		try session.opens(caller)
 		_ = try session.publishes(caller, codes: UnreadAtTheLibrary)
 		let asked = try session.watched()
-		cli.placeStaticLibrary(build, fixture: cli.WholeLibrary)
+		cli.placeStaticLibrary(build, fixture: HostLibrary)
 		try session.notices(library, change: WatchedFileChange.created)
 		_ = try session.publishes(caller, codes: CleanStaticCaller)
 		try session.ends()

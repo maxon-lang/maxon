@@ -1,0 +1,332 @@
+// The code, the constants and the data of a static library of Linux lie in the program's own image, in segments of their own, and
+// only the worker of the library's type opens them. A program that has just called the library, whose worker still runs, faults as
+// it reads, writes or jumps to the first or the last byte of each segment, and its report names the instruction: its own, or for a
+// jump the byte that it jumped to. So does a program started from the same file after the worker opened them, and neither has any of
+// them in /proc/self/maps or is given a byte of them by a read of /proc/self/mem. The worker of another type, one with a static
+// library and one with a shared object alone, has no code or constants of the first type's library and only zeros for its data.
+// None of these takes them from the worker that has them open, nor from the next one. The executable file stays readable to anyone
+// who may run it, so none of this hides what a library holds.
+// with: foreigners
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// model-gap: processes
+//> segments of the library: r-x r-- r-- rw-
+//> the program that called it
+//> read of the first and the last byte of the code: a fault of the program's code, a fault of the program's code
+//> write of the first and the last byte of the code: a fault of the program's code, a fault of the program's code
+//> jump of the first and the last byte of the code: a fault at the byte, a fault at the byte
+//> read of the first and the last byte of the constants: a fault of the program's code, a fault of the program's code
+//> write of the first and the last byte of the constants: a fault of the program's code, a fault of the program's code
+//> jump of the first and the last byte of the constants: a fault at the byte, a fault at the byte
+//> read of the first and the last byte of the constants with addresses: a fault of the program's code, a fault of the program's code
+//> write of the first and the last byte of the constants with addresses: a fault of the program's code, a fault of the program's code
+//> jump of the first and the last byte of the constants with addresses: a fault at the byte, a fault at the byte
+//> read of the first and the last byte of the data: a fault of the program's code, a fault of the program's code
+//> write of the first and the last byte of the data: a fault of the program's code, a fault of the program's code
+//> jump of the first and the last byte of the data: a fault at the byte, a fault at the byte
+//> mapped in it: 0
+//> through /proc/self/mem: the program's own code is given: true
+//> the code: failed, failed
+//> the constants: failed, failed
+//> the constants with addresses: failed, failed
+//> the data: failed, failed
+//> a program started after it opened
+//> read of the first and the last byte of the code: a fault of the program's code, a fault of the program's code
+//> write of the first and the last byte of the code: a fault of the program's code, a fault of the program's code
+//> jump of the first and the last byte of the code: a fault at the byte, a fault at the byte
+//> read of the first and the last byte of the constants: a fault of the program's code, a fault of the program's code
+//> write of the first and the last byte of the constants: a fault of the program's code, a fault of the program's code
+//> jump of the first and the last byte of the constants: a fault at the byte, a fault at the byte
+//> read of the first and the last byte of the constants with addresses: a fault of the program's code, a fault of the program's code
+//> write of the first and the last byte of the constants with addresses: a fault of the program's code, a fault of the program's code
+//> jump of the first and the last byte of the constants with addresses: a fault at the byte, a fault at the byte
+//> read of the first and the last byte of the data: a fault of the program's code, a fault of the program's code
+//> write of the first and the last byte of the data: a fault of the program's code, a fault of the program's code
+//> jump of the first and the last byte of the data: a fault at the byte, a fault at the byte
+//> mapped in it: 0
+//> a worker with a static library: the code false, the constants false, the constants with addresses false, the data holds 0
+//> a worker with a shared object: the code false, the constants false, the constants with addresses false, the data holds 0
+//> the worker still: 1104, 2
+//> the next one: 1104, 1
+
+#if arch(x64)
+	let placesLibrary = "../support/objects/static/elf/x64/places.a"
+#else
+	let placesLibrary = "../support/objects/static/elf/arm64/places.a"
+#endif
+
+foreign type Opened has library placesLibrary
+	foreign function places_count_gcc() returns CInt
+	foreign function places_table_gcc(i CInt) returns CInt
+	foreign function places_zero_gcc(i CInt) returns CInt
+	foreign function places_address_gcc(what CInt) returns CSize
+end 'Opened'
+
+foreign type Beside has library placesLibrary
+	foreign function places_mapped_clang(page CSize) returns CInt
+	foreign function places_byte_clang(address CSize) returns CInt
+end 'Beside'
+
+foreign type Loaded has library "libc.so.6"
+	foreign function msync(address CSize, bytes CSize, flags CInt) returns CInt
+	foreign function memchr(address CSize, value CInt, bytes CSize) returns CSize
+end 'Loaded'
+
+// A place in the program's file or in its memory, which lies low in it.
+typealias ImagePlace = int(0 to u32.max)
+
+let childDeadline = 60000 as WaitDeadlineMs
+
+let pageBytes = 4096 as Count
+
+let zeroPages = 3 as Count
+
+// MS_ASYNC of msync.
+let syncNothing = 1 as CInt
+
+// Where the ELF header says its program headers are, how long each is and how many there are, and where one of those says its
+// kind, its rights, its address and its length in memory.
+let headersAt = 32 as ImagePlace
+
+let headerBytesAt = 54 as ImagePlace
+
+let headerCountAt = 56 as ImagePlace
+
+let rightsAt = 4 as ImagePlace
+
+let addressAt = 16 as ImagePlace
+
+let memoryBytesAt = 40 as ImagePlace
+
+let loadKind = 1 as ImagePlace
+
+// The program's own code, constants and data are each a segment, and those of its static libraries follow them.
+let ownSegments = 3 as ImagePlace
+
+let executeRight = 1 as ImagePlace
+
+let writeRight = 2 as ImagePlace
+
+let readRight = 4 as ImagePlace
+
+let segmentNames = ["the code", "the constants", "the constants with addresses", "the data"]
+
+let actions = ["read", "write", "jump"]
+
+type Segment
+	export let start as ImagePlace
+	export let past as ImagePlace
+	export let rights as String
+
+	static function make(start ImagePlace, past ImagePlace, consumes rights String) returns Self
+		return Self{start: start, past: past, rights: rights}
+	end 'make'
+
+	function last() returns ImagePlace
+		return try self.past - 1 otherwise panic("an empty segment")
+	end 'last'
+end 'Segment'
+
+typealias Segments = Array with Segment
+
+typealias Places = Array with CSize
+
+function opened() returns Opened
+	return try Opened.open() otherwise panic("the library did not open")
+end 'opened'
+
+// used has the worker of a library read a byte of each of its places, so that it has their pages in memory.
+function used(mutates library Opened) returns String
+	for page in 0 upto zeroPages 'zeros'
+		if (try library.places_zero_gcc((page * pageBytes) as CInt) otherwise panic("no zero")) != 0 then panic("a zero is not one")
+	end 'zeros'
+	let read = try library.places_table_gcc(0) otherwise panic("the library was not called")
+	let count = try library.places_count_gcc() otherwise panic("the library was not called")
+	return "{read}, {count}"
+end 'used'
+
+// wordOf is the little-endian number of some bytes from a place of a file.
+function wordOf(file ByteArray, at ImagePlace, bytes ImagePlace) returns ImagePlace
+	var word = 0 as ImagePlace
+	for i in 0 upto bytes 'bytes'
+		let byte = try file.get(try at + bytes - 1 - i otherwise panic("a byte before the file")) otherwise panic("the file ends")
+		word = try (word * 256 + byte) as ImagePlace otherwise panic("a number past a place")
+	end 'bytes'
+	return word
+end 'wordOf'
+
+function rightsText(rights ImagePlace) returns String
+	let read = "r" if rights / readRight mod 2 == 1 else "-"
+	let written = "w" if rights / writeRight mod 2 == 1 else "-"
+	let run = "x" if rights / executeRight mod 2 == 1 else "-"
+	return "{read}{written}{run}"
+end 'rightsText'
+
+// librarySegments are the segments of the static libraries in the program's own file.
+function librarySegments(own FilePath) returns Segments
+	let file = try File.readBinary(own) otherwise panic("this program was not read")
+	let first = wordOf(file, at: headersAt, bytes: 8)
+	let length = wordOf(file, at: headerBytesAt, bytes: 2)
+	var parts = Segments.create(0)
+	var loads = 0 as ImagePlace
+	for header in 0 upto wordOf(file, at: headerCountAt, bytes: 2) 'headers'
+		let at = try (first + header * length) as ImagePlace otherwise panic("a program header past the file")
+		if wordOf(file, at: at, bytes: 4) != loadKind then continue 'headers'
+		loads = try (loads + 1) as ImagePlace otherwise panic("too many segments")
+		if loads <= ownSegments then continue 'headers'
+		let start = wordOf(file, at: try (at + addressAt) as ImagePlace otherwise panic("an address past the file"), bytes: 8)
+		let bytes = wordOf(file, at: try (at + memoryBytesAt) as ImagePlace otherwise panic("a length past the file"), bytes: 8)
+		let rights = wordOf(file, at: try (at + rightsAt) as ImagePlace otherwise panic("rights past the file"), bytes: 4)
+		parts.push(Segment.make(start, past: try (start + bytes) as ImagePlace otherwise panic("a segment past a place"), rights: rightsText(rights)))
+	end 'headers'
+	return parts
+end 'librarySegments'
+
+// hexIn is the number that the hexadecimal digits of /proc/self/maps spell.
+function hexIn(text String) returns Count
+	var number = 0 as Count
+	for digit in text.toByteArray() 'digits'
+		let value = try (digit - "0".byteAt(0) if digit <= "9".byteAt(0) else digit - "a".byteAt(0) + 10) as Count otherwise panic("no digit: {text}")
+		number = try number * 16 + value otherwise panic("a number past a word: {text}")
+	end 'digits'
+	return number
+end 'hexIn'
+
+// mappedOf counts the mappings of this process that hold a byte of a segment.
+function mappedOf(segments Segments) returns Count
+	let maps = try File.readText(FilePath.init("/proc/self/maps")) otherwise panic("no mappings")
+	var mapped = 0 as Count
+	for line in maps.split("\n") 'lines'
+		if line.isEmpty() then continue 'lines'
+		let words = line.split(" ")
+		let bounds = (try words.get(0) otherwise panic("no range: {line}")).split("-")
+		let low = hexIn(try bounds.get(0) otherwise panic("no start: {line}"))
+		let high = hexIn(try bounds.get(1) otherwise panic("no end: {line}"))
+		for segment in segments 'segments'
+			if low < segment.past as Count and (segment.start as Count) < high then mapped = try mapped + 1 otherwise panic("too many mappings")
+		end 'segments'
+	end 'lines'
+	return mapped
+end 'mappedOf'
+
+// memoryRead is what a read of this process's memory as a file gives for an address: the byte, or how the read failed.
+function memoryRead(address Count) returns String
+	let bytes = try File.readRange(FilePath.init("/proc/self/mem"), offset: address, length: 1) otherwise (e) 'refused'
+		return match e.failure() 'failure'
+			notFound gives "notFound"
+			accessDenied gives "accessDenied"
+			alreadyExists gives "alreadyExists"
+			busy gives "busy"
+			failed gives "failed"
+		end 'failure'
+	end 'refused'
+	return "{try bytes.get(0) otherwise panic("no byte")}"
+end 'memoryRead'
+
+function numberIn(text String) returns Count
+	let number = try int.fromString(text) otherwise panic("no number: {text}")
+	return try number as Count otherwise panic("a number below zero: {text}")
+end 'numberIn'
+
+function touches(action String, address Count)
+	print("{address:016x}\n")
+	if action == "read" then print("read {__Raw.loadByte(address, offset: 0)}\n")
+	if action == "write" then __Raw.storeByte(address, offset: 0, value: 0)
+	if action == "jump" then print("jumped {__Raw.callCode1(address, arg1: 0)}\n")
+end 'touches'
+
+// touched starts the program again to touch a place, and says how that ended.
+function touched(own FilePath, starts String, action String, address Count) returns String
+	let out = try MxSubprocess.run(Executable.path(own.clone()), arguments: [starts.clone(), action.clone(), "{address}"], deadline: childDeadline) otherwise panic("the program was not run")
+	let printed = out.stdout.trim()
+	if out.stderr.contains("rip=0x{printed} ") then return "a fault at the byte"
+	if out.stderr.startsWith("panic: nil pointer or invalid memory access at rip=0x") then return "a fault of the program's code"
+	return "{out.stdout}{out.stderr}"
+end 'touched'
+
+function allTouched(own FilePath, starts String, segments Segments)
+	for (i, segment) in segments.enumerated() 'segments'
+		let name = try segmentNames.get(i) otherwise panic("a segment past the last")
+		for action in actions 'actions'
+			let first = touched(own, starts: starts, action: action, address: segment.start as Count)
+			let last = touched(own, starts: starts, action: action, address: segment.last() as Count)
+			print("{action} of the first and the last byte of {name}: {first}, {last}\n")
+		end 'actions'
+	end 'segments'
+end 'allTouched'
+
+function pageOf(address CSize) returns CSize
+	return try address - address mod pageBytes as CSize otherwise panic("a page below zero")
+end 'pageOf'
+
+function main() returns ExitCode
+	let arguments = CommandLine.args()
+	let program = try Process.executablePath() otherwise panic("this program's own path is unknown")
+	let segments = librarySegments(program)
+	if arguments.count() > 3 'started'
+		let address = numberIn(arguments.get(3))
+		if arguments.get(1) == "after" 'after'
+			touches(arguments.get(2), address: address)
+			return 0
+		end 'after'
+		var called = opened()
+		_ = used(called)
+		touches(arguments.get(2), address: address)
+		called.close()
+		return 0
+	end 'started'
+	var library = opened()
+	_ = used(library)
+	var rights = StringArray.create(0)
+	for segment in segments 'rights'
+		rights.push(segment.rights.clone())
+	end 'rights'
+	print("segments of the library: {rights.joined(separator: " ")}\n")
+	print("the program that called it\n")
+	allTouched(program, starts: "calls", segments: segments)
+	print("mapped in it: {mappedOf(segments)}\n")
+	// The read of a byte of the program's own code shows that such a read is given what is mapped.
+	let own = __Raw.codeStartAddress()
+	print("through /proc/self/mem: the program's own code is given: {memoryRead(own) == "{__Raw.loadByte(own, offset: 0)}"}\n")
+	for (i, segment) in segments.enumerated() 'reads'
+		let name = try segmentNames.get(i) otherwise panic("a segment past the last")
+		print("{name}: {memoryRead(segment.start as Count)}, {memoryRead(segment.last() as Count)}\n")
+	end 'reads'
+	print("a program started after it opened\n")
+	allTouched(program, starts: "after", segments: segments)
+	print("mapped in it: {mappedOf(segments)}\n")
+	var places = Places.create(0)
+	for what in 0 upto 4 'places'
+		places.push(try library.places_address_gcc(what) otherwise panic("the library was not called"))
+	end 'places'
+	var beside = try Beside.open() otherwise panic("the second library did not open")
+	var said = StringArray.create(0)
+	for (what, place) in places.enumerated() 'besides'
+		let name = try segmentNames.get(what) otherwise panic("a place past the last")
+		if what < 3 'mapping'
+			said.push("{name} {(try beside.places_mapped_clang(pageOf(place)) otherwise panic("not asked")) != 0}")
+		end 'mapping' else 'data'
+			said.push("{name} holds {try beside.places_byte_clang(place) otherwise panic("not asked")}")
+		end 'data'
+	end 'besides'
+	print("a worker with a static library: {said.joined(separator: ", ")}\n")
+	beside.close()
+	var loaded = try Loaded.open() otherwise panic("the shared object did not open")
+	var told = StringArray.create(0)
+	for (what, place) in places.enumerated() 'loads'
+		let name = try segmentNames.get(what) otherwise panic("a place past the last")
+		if what < 3 'mapping'
+			told.push("{name} {(try loaded.msync(pageOf(place), bytes: 1, flags: syncNothing) otherwise panic("not asked")) == 0}")
+		end 'mapping' else 'data'
+			let zero = (try loaded.memchr(place, value: 0, bytes: 1) otherwise panic("not asked")) == place
+			told.push("{name} holds {"0" if zero else "something"}")
+		end 'data'
+	end 'loads'
+	print("a worker with a shared object: {told.joined(separator: ", ")}\n")
+	loaded.close()
+	print("the worker still: {used(library)}\n")
+	var next = opened()
+	print("the next one: {used(next)}\n")
+	next.close()
+	library.close()
+	return 0
+end 'main'

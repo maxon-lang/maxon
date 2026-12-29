@@ -1,5 +1,5 @@
 // What Linux does of a foreign type's part (foreignpart.maxon). The program and its other roles have no part in their address space: the entry
-// unmaps them all. The system's loader maps every part in a worker, which unmaps those of other types. The part's code is executable from
+// unmaps them all. The system's loader maps every part in a worker, which has nothing left of those of other types. The part's code is executable from
 // the file and only one of its segments ever changes its protection, so that it opens where the system makes no page executable
 // (PR_SET_MDWE).
 
@@ -9,16 +9,25 @@
 	function otherPartsClosed(kept Count)
 		let unmapped = __Raw.foreignPartsUnmappedAddress()
 		if wordAt(unmapped, offset: 0) != 0 then return
-		if partsClosedBut(kept) != 0 then servedRefused(foreignEndingSystemRefused)
+		var error as Count
+		if not partsClosedBut(kept, error: error) then servedRefused(foreignEndingSystemRefused)
 		__Raw.storeWord(unmapped, offset: 0, value: 1)
 	end 'otherPartsClosed'
 
-	function segmentClosed(table Count, segment Count) returns Count
-		return osErrorOf(unmapBlock(segmentStart(table, segment: segment), bytes: segmentBytes(table, segment: segment)))
+	// segmentClosed unmaps a segment, but gives a part's data fresh pages of zeros in place of its own: the parts share the one writable segment that the
+	// program headers name, all of which a collector of C reads for its roots (dl_iterate_phdr).
+	function segmentClosed(table Count, segment Count, sets error Count) returns bool
+		let start = segmentStart(table, segment: segment)
+		let bytes = segmentBytes(table, segment: segment)
+		let result = __Raw.syscall6(linuxSysMmap, arg1: start, arg2: bytes, arg3: linuxProtReadWrite, arg4: linuxMapAnonPrivate or linuxMapFixed, arg5: noFd, arg6: noMappingOffset) if segment == partData else unmapBlock(start, bytes: bytes)
+		error = osErrorOf(result)
+		return not failed(result)
 	end 'segmentClosed'
 
-	function segmentProtected(table Count, segment Count, protection Count) returns Count
-		return osErrorOf(__Raw.syscall3(linuxSysMprotect, arg1: segmentStart(table, segment: segment), arg2: segmentBytes(table, segment: segment), arg3: protection))
+	function segmentProtected(table Count, segment Count, protection Count, sets error Count) returns bool
+		let result = __Raw.syscall3(linuxSysMprotect, arg1: segmentStart(table, segment: segment), arg2: segmentBytes(table, segment: segment), arg3: protection)
+		error = osErrorOf(result)
+		return not failed(result)
 	end 'segmentProtected'
 
 	function segmentRefused(served Count, serving Count, segment Count, error Count) returns bool
@@ -42,6 +51,14 @@
 		partRefused(served, serving: serving, status: foreignNotStarted, error: 0, text: reason, length: 0 if reason == 0 else terminatedLength(reason))
 		return 0
 	end 'partLibraryIn'
+
+	// nameOfSystemIn looks first where the names of the program itself are looked for, so that a preloaded library stands in for the C library's
+	// names as in every library of the process: memory would else be freed by another allocator than gave it. The image cannot answer: it
+	// defines no name. A library that the program was not loaded with, as libm, is asked by itself.
+	function nameOfSystemIn(served Count, library Count, name Count) returns Count
+		let address = foreignFunctionIn(served, library: linuxRtldDefault, name: name)
+		return address if address != noPartAddress else foreignFunctionIn(served, library: library, name: name)
+	end 'nameOfSystemIn'
 
 	// isPartNameUsable asks nothing: the link refuses a direct use of a name of a dynamic library that is no call.
 	function isPartNameUsable(address Count, flags Count) returns bool

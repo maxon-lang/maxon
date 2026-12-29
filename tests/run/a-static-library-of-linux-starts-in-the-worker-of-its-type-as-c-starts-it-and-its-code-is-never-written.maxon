@@ -1,0 +1,109 @@
+// The open of a foreign type gives the pages of its static library of Linux their rights, as /proc/self/maps says of each to a
+// constructor of the library and to a call after the open: the code runs and is never writable, the constants and those that hold
+// addresses of the system's are read only, and the data is written. The constructors run in the order that C gives them before the
+// open returns, a longjmp leaves the frames of C above it, and what the library registers with atexit runs at the close. A write of
+// the code or of a constant is a crash of the worker, and another open starts the library anew: a second worker of the type, one
+// after a crash, and one of another type that names the same library each has its own data.
+// with: foreigners
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// native-only: foreignLibrary
+//> to a constructor: r-xp r--p r--p rw-p
+//> after the open: r-xp r--p r--p rw-p rw-p
+//> the constructors: abcd
+//> a table that holds addresses: 1104 1107
+//> a longjmp over 200 frames: 42
+//> counted: 1 2, a second worker: 1, another type: 1, the first again: 3
+//> registered: 0
+//> _gcc: what the library registered runs as its worker closes
+//> closed
+//> a write of the code: crashed(11), then ended
+//> a write of a constant: crashed(11), then ended
+//> a write of a constant that holds an address: crashed(11), then ended
+//> a write of the data: 0, then 1
+//> after the crashes: 1
+
+#if arch(x64)
+	let places = "../support/objects/static/elf/x64/places.a"
+#else
+	let places = "../support/objects/static/elf/arm64/places.a"
+#endif
+
+foreign type Placed has library places
+	foreign function places_rights_gcc(what CInt) returns String
+	foreign function places_rights_at_start_gcc(what CInt) returns String
+	foreign function places_order_gcc() returns String
+	foreign function places_table_gcc(i CInt) returns CInt
+	foreign function places_count_gcc() returns CInt
+	foreign function places_jump_gcc(depth CInt) returns CInt
+	foreign function places_at_the_close_gcc() returns CInt
+	foreign function places_write_gcc(what CInt)
+end 'Placed'
+
+foreign type Beside has library places
+	foreign function places_count_clang() returns CInt
+end 'Beside'
+
+function opened() returns Placed
+	return try Placed.open() otherwise (e) 'refused'
+		panic("{openText(e)}")
+	end 'refused'
+end 'opened'
+
+function counted(mutates library Placed) returns String
+	let count = try library.places_count_gcc() otherwise (e) 'failed'
+		return callText(e)
+	end 'failed'
+	return "{count}"
+end 'counted'
+
+// written says how a write ends a worker of its own: a write of the data sets the count to 0.
+function written(what CInt) returns String
+	var library = opened()
+	var first = ""
+	try library.places_write_gcc(what) otherwise (e) 'failed'
+		first = callText(e)
+	end 'failed'
+	if first.isEmpty() then first = counted(library)
+	let after = counted(library)
+	library.close()
+	return "{first}, then {after}"
+end 'written'
+
+function calls(mutates library Placed) throws ForeignError
+	print("to a constructor:")
+	for what in 0 upto 4 'before'
+		print(" {try library.places_rights_at_start_gcc(what)}")
+	end 'before'
+	print("\nafter the open:")
+	for what in 0 upto 5 'now'
+		print(" {try library.places_rights_gcc(what)}")
+	end 'now'
+	print("\nthe constructors: {try library.places_order_gcc()}\n")
+	print("a table that holds addresses: {try library.places_table_gcc(0)} {try library.places_table_gcc(1)}\n")
+	print("a longjmp over 200 frames: {try library.places_jump_gcc(200)}\n")
+end 'calls'
+
+function main() returns ExitCode
+	var library = opened()
+	try calls(library) otherwise (e) 'failed'
+		panic("{callText(e)}")
+	end 'failed'
+	var second = opened()
+	var beside = try Beside.open() otherwise (e) 'refused'
+		panic("{openText(e)}")
+	end 'refused'
+	print("counted: {counted(library)} {counted(library)}, a second worker: {counted(second)}, another type: {try beside.places_count_clang() otherwise 0}, the first again: {counted(library)}\n")
+	beside.close()
+	second.close()
+	print("registered: {try library.places_at_the_close_gcc() otherwise -1}\n")
+	library.close()
+	print("closed\n")
+	print("a write of the code: {written(0)}\n")
+	print("a write of a constant: {written(1)}\n")
+	print("a write of a constant that holds an address: {written(2)}\n")
+	print("a write of the data: {written(3)}\n")
+	var again = opened()
+	print("after the crashes: {counted(again)}\n")
+	again.close()
+	return 0
+end 'main'

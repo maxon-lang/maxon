@@ -1,0 +1,114 @@
+// A worker that cannot open the static library of its type runs none of it, and the open says why: a name that no library of the
+// type has, whether a member of the static library wants it or the type declares it, which a shared object that the type names
+// might have had. A constructor that ends the process by C's exit ends the worker with its status, so what it printed is written,
+// and one that crashes ends it as a crash of a call does. The program goes on, and another type opens.
+// with: foreigners
+// with: library_code
+// with: recorded_c
+// with: sharedobjects
+// with: library_search
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// native-only: foreignLibrary
+//> a name that no library has: symbolNotFound(nobody_has_this_gcc)
+//> a declared name that no library has: symbolNotFound(nobody_declares_this)
+//> _gcc: leaves at the start
+//> a constructor with the status 7: workerNotStarted(the worker process exited with code 7 while it started the static libraries of the type)
+//> a constructor that crashes: workerNotStarted(the worker process crashed with code 11 while it started the static libraries of the type)
+//> another type opens: abcd
+//> left behind: 0
+
+#if arch(x64)
+	let missing = "../support/objects/static/elf/x64/missing.a"
+
+	let starts = "../support/objects/static/elf/x64/starts.a"
+
+	let places = "../support/objects/static/elf/x64/places.a"
+#else
+	let missing = "../support/objects/static/elf/arm64/missing.a"
+
+	let starts = "../support/objects/static/elf/arm64/starts.a"
+
+	let places = "../support/objects/static/elf/arm64/places.a"
+#endif
+
+let sharedName = "mx-sums.so"
+
+foreign type Lacks has library [sharedName, missing]
+	foreign function missing_nobody_gcc(x CInt) returns CInt
+end 'Lacks'
+
+foreign type DeclaresMore has library [sharedName, places]
+	foreign function places_count_gcc() returns CInt
+	foreign function nobody_declares_this() returns CInt
+end 'DeclaresMore'
+
+foreign type Exits has library starts
+	foreign function starts_exit_gcc() returns CInt
+end 'Exits'
+
+foreign type Crashes has library starts
+	foreign function starts_crash_gcc() returns CInt
+end 'Crashes'
+
+foreign type Opens has library places
+	foreign function places_order_gcc() returns String
+end 'Opens'
+
+function lacks() returns String
+	var library = try Lacks.open() otherwise (e) 'refused'
+		return openText(e)
+	end 'refused'
+	let given = try library.missing_nobody_gcc(1) otherwise 0
+	library.close()
+	return "opened, {given}"
+end 'lacks'
+
+function declaresMore() returns String
+	var library = try DeclaresMore.open() otherwise (e) 'refused'
+		return openText(e)
+	end 'refused'
+	let counted = try library.places_count_gcc() otherwise 0
+	let given = try library.nobody_declares_this() otherwise 0
+	library.close()
+	return "opened, {counted} {given}"
+end 'declaresMore'
+
+function exits() returns String
+	var library = try Exits.open() otherwise (e) 'refused'
+		return openText(e)
+	end 'refused'
+	let given = try library.starts_exit_gcc() otherwise 0
+	library.close()
+	return "opened, {given}"
+end 'exits'
+
+function crashes() returns String
+	var library = try Crashes.open() otherwise (e) 'refused'
+		return openText(e)
+	end 'refused'
+	let given = try library.starts_crash_gcc() otherwise 0
+	library.close()
+	return "opened, {given}"
+end 'crashes'
+
+function order() returns String
+	var library = try Opens.open() otherwise (e) 'refused'
+		return openText(e)
+	end 'refused'
+	let given = try library.places_order_gcc() otherwise (e) 'failed'
+		panic("{callText(e)}")
+	end 'failed'
+	library.close()
+	return given
+end 'order'
+
+function main() returns ExitCode
+	let top = libraryPlaced(sharedName, image: soOf(5))
+	print("a name that no library has: {lacks()}\n")
+	print("a declared name that no library has: {declaresMore()}\n")
+	print("a constructor with the status 7: {exits()}\n")
+	print("a constructor that crashes: {crashes()}\n")
+	print("another type opens: {order()}\n")
+	print("left behind: {Directory.removeTree(top).count()}\n")
+	return 0
+end 'main'

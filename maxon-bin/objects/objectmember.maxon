@@ -16,13 +16,13 @@ function memberFormOf(file ByteArray, image target.FileSpan, platform ast.Target
 	let linked = linkedFormatOf(platform)
 	if image.length >= magicBytes 'magic'
 		let magic = try littleWithin(file, span: image, at: 0, width: target.u32FieldBytes, what: "a member's magic number")
-		if magic == target.elfMagic then return try elfFormOf(file, image: image, arch: platform.arch) if linked == LinkedFormat.elf else MemberForm.unread(MemberRefusal.otherFormat("an ELF object"))
+		if magic == target.elfMagic then return try elfFormOf(file, image: image, arch: platform.arch) if linked == LinkedFormat.elf else MemberForm.unread(MemberRefusal.otherTarget("an ELF object"))
 		if magic == target.mhMagic64 and linked == LinkedFormat.macho then return try machoFormOf(file, image: image, arch: platform.arch)
-		if magic == target.mhMagic64 or otherMachoMagics.contains(magic) then return MemberForm.unread(MemberRefusal.otherFormat("a Mach-O object"))
+		if magic == target.mhMagic64 or otherMachoMagics.contains(magic) then return MemberForm.unread(MemberRefusal.otherTarget("a Mach-O object"))
 		if magic == bitcodeMagic or magic == bitcodeWrapperMagic then return MemberForm.unread(MemberRefusal.linkTimeCode(LinkTimeCompiler.llvm))
 	end 'magic'
 	let form = try coffFormOf(file, image: image)
-	return coffMemberForm(form) if linked == LinkedFormat.coff else MemberForm.unread(MemberRefusal.otherFormat(windowsMemberText(form)))
+	return coffMemberForm(form) if linked == LinkedFormat.coff else MemberForm.unread(windowsMemberRefusal(form))
 end 'memberFormOf'
 
 // LinkedFormat is the format of the objects that a target's static libraries hold.
@@ -57,16 +57,16 @@ function isLinkedMachine(header CoffHeader) returns bool
 	return header.machine == target.peMachineX64 or header.machine == coffMachineUnknown
 end 'isLinkedMachine'
 
-// windowsMemberText says what a member that is no object of the target's own format is to a target that does not link COFF objects.
-function windowsMemberText(form CoffForm) returns String
+// windowsMemberRefusal says what a member that is no object of the target's own format is to a target that does not link COFF objects.
+function windowsMemberRefusal(form CoffForm) returns MemberRefusal
 	return match form 'form'
-		object(header) gives "an object for {coffProcessorOf(header.machine).name()} Windows"
-		shortImport gives "a member of an import library for Windows"
+		object(header) gives MemberRefusal.otherTarget("an object for {coffProcessorOf(header.machine).name()} Windows")
+		shortImport gives MemberRefusal.otherTarget("a member of an import library for Windows")
 		linkTimeObject or
-		unknownForm gives "an object for Windows"
-		notCoff gives noObjectRefusal.clone()
+		unknownForm gives MemberRefusal.otherTarget("an object for Windows")
+		notCoff gives MemberRefusal.otherFormat(noObjectRefusal)
 	end 'form'
-end 'windowsMemberText'
+end 'windowsMemberRefusal'
 
 // elfFormOf is what an ELF file is to a link for a processor.
 function elfFormOf(file ByteArray, image target.FileSpan, arch ast.TargetArch) returns MemberForm throws target.FieldError
@@ -82,7 +82,7 @@ function elfFormOf(file ByteArray, image target.FileSpan, arch ast.TargetArch) r
 	end 'form'
 	return match elfSystemOf(identity.osAbi) 'system'
 		targeted gives MemberForm.elfObject
-		other(called) gives MemberForm.unread(MemberRefusal.otherFormat("an object for {called}"))
+		other(called) gives MemberForm.unread(MemberRefusal.otherTarget("an object for {called}"))
 	end 'system'
 end 'elfFormOf'
 

@@ -3,7 +3,7 @@
 // does and have a section of call frames whole, which the model cuts: a model is put back in that shape to be held to them.
 
 // Every archive of both processors, and those of one alone, each with its facts.
-let elfArchivesOfBoth = ["asm", "atomics", "comdat", "common", "ctors", "debug", "direct", "fortify", "fpic", "frames", "glue", "ifunc", "int128", "large", "legacy", "lto_gcc", "lto_llvm", "missing", "nopic", "noplt", "old_ctors", "refused", "sets", "starts", "strings", "tls", "trampoline", "unreachable", "weak"]
+let elfArchivesOfBoth = ["asm", "atomics", "comdat", "common", "ctors", "debug", "direct", "fortify", "fpic", "frames", "glue", "ifunc", "int128", "large", "legacy", "lto_gcc", "lto_llvm", "missing", "nopic", "noplt", "old_ctors", "refused", "sets", "starts", "strings", "tentative", "tls", "trampoline", "unreachable", "weak"]
 
 let elfArchivesOfX64 = ["large_pic", "medium"]
 
@@ -442,9 +442,9 @@ type MemberFacts
 	end 'of'
 end 'MemberFacts'
 
-// expectDefiners holds the member that each name is taken from to the facts' map: the first of those that define it best,
-// a common symbol being less than any other definition, and no name that the map lacks.
-function expectDefiners(archive ObjectArchive, facts ast.StringList, fixture String) throws TestFailure
+// expectDefiners holds the member that each name is taken from to the facts' map: the first of those that define it, or define it
+// best where a common symbol is less than any other definition, and no name that the map lacks.
+function expectDefiners(archive ObjectArchive, facts ast.StringList, fixture String, commonsAreLess bool) throws TestFailure
 	var mapped = ast.StringList.create(0)
 	var definers = table.StringMap.new() as table.StringMap with Count
 	var commons = table.StringMap.new() as table.StringMap with bool
@@ -469,7 +469,8 @@ function expectDefiners(archive ObjectArchive, facts ast.StringList, fixture Str
 		let held = definers.valueAt(found)
 		let isCommon = commons.has("{at} {name}")
 		let isHeldCommon = commons.has("{held} {name}")
-		if (isHeldCommon and not isCommon) or (isHeldCommon == isCommon and at < held) then definers.insert(name.clone(), value: at)
+		let isAsGood = isHeldCommon == isCommon or not commonsAreLess
+		if (isAsGood and at < held) or (isHeldCommon and not isAsGood) then definers.insert(name.clone(), value: at)
 	end 'facts'
 	for name in mapped 'mapped'
 		let at = try definers.get(name) otherwise panic("elf facts: a name of the map without a definer")
@@ -491,7 +492,7 @@ function expectElfFacts(arch ast.TargetArch, name String) throws TestFailure
 	let facts = factLines(fixture)
 	let file = staticFixture("{fixture}.a")
 	var archive = openedElfArchive(arch, name: name)
-	try expectDefiners(archive, facts: facts, fixture: fixture)
+	try expectDefiners(archive, facts: facts, fixture: fixture, commonsAreLess: false)
 	// Each member that the facts name is one of the archive's: `memberNamed` stops the run at one that is none.
 	for line in facts 'named'
 		let words = line.split(" ")

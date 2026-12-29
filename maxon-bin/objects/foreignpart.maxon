@@ -23,6 +23,18 @@ export type NamedArchive
 	export static function make(consumes name String, consumes path String, consumes content ArchiveContent) returns NamedArchive
 		return NamedArchive{name: name, path: path, content: content}
 	end 'make'
+
+	// identity is by what two targets' compiles tell that they name one library: the file that was looked at, and the name
+	// where it says no file.
+	export function identity() returns String
+		return match content 'content'
+			unanchored gives "no file for {name}"
+			read or
+			absent or
+			unread or
+			outside gives path.clone()
+		end 'content'
+	end 'identity'
 end 'NamedArchive'
 
 export typealias NamedArchives = Array with NamedArchive
@@ -41,9 +53,22 @@ end 'LibraryFinding'
 
 export typealias LibraryFindings = Array with LibraryFinding
 
+// OtherTargetLibrary is a static library whose objects are another target's, by its place among a type's.
+export type OtherTargetLibrary
+	export var library as Count
+	export var how as OtherTarget
+
+	static function make(library Count, how OtherTarget) returns OtherTargetLibrary
+		return OtherTargetLibrary{library: library, how: how}
+	end 'make'
+end 'OtherTargetLibrary'
+
+export typealias OtherTargetLibraries = Array with OtherTargetLibrary
+
 export union ForeignPart
 	laid(part PartLayout)
-	refused(findings LibraryFindings)
+	// others are the libraries among a type's that are another target's, whatever the findings say of them.
+	refused(findings LibraryFindings, others OtherTargetLibraries)
 end 'ForeignPart'
 
 // foreignPartOf is the part, for a target, of a foreign type that declares functions and names the static libraries archives, which
@@ -54,20 +79,27 @@ export function foreignPartOf(consumes functions ast.StringList, consumes archiv
 	var findings = LibraryFindings.create(0)
 	var opened = LinkArchives.create(0)
 	var names = ast.StringList.create(0)
+	var others = OtherTargetLibraries.create(0)
 	for (at, archive) in archives.enumerated() 'archives'
 		names.push(archive.name.clone())
+		var link as LinkArchive
 		match consumes archiveOpened(archive, at: at as Count, keeper: FileKeeper.program, platform: platform, findings: findings) 'opened'
-			some(link) then opened.push(link)
+			some(found) then link = found
 			none then continue 'archives'
 		end 'opened'
+		match link.archive.otherTarget() 'other'
+			some(how) then others.push(OtherTargetLibrary.make(at as Count, how: how))
+			none then break
+		end 'other'
+		opened.push(link)
 	end 'archives'
-	if not findings.isEmpty() then return ForeignPart.refused(findings)
+	if not findings.isEmpty() then return ForeignPart.refused(findings, others: others)
 	let routines = archiveOpened(support, at: 0, keeper: FileKeeper.compiler, platform: platform, findings: findings)
 	let system = openedNames(systemNames, findings: findings)
-	if not routines.isSome() or not system.isSome() then return ForeignPart.refused(findings)
+	if not routines.isSome() or not system.isSome() then return ForeignPart.refused(findings, others: others)
 	let request = PartRequest.make(functions, own: opened, support: routines.unwrap(), system: system.unwrap(), opensLibraries: opensLibraries, platform: platform)
 	let layout = try laidPart(try reachedPart(try selectedPart(request))) otherwise (refusal) 'refused'
-		return ForeignPart.refused([refusalFinding(refusal, archives: names, linked: archives, platform: platform)])
+		return ForeignPart.refused([refusalFinding(refusal, archives: names, linked: archives, platform: platform)], others: others)
 	end 'refused'
 	return ForeignPart.laid(layout)
 end 'foreignPartOf'
@@ -254,6 +286,7 @@ function ownMemberFix(why MemberRefusal, words LibraryWords) returns String
 	return match why 'why'
 		damaged gives ": make the library again"
 		otherProcessor gives ": compile it for {words.processor()}"
+		otherTarget or
 		otherFormat gives ": a static library for {words.target()} holds {words.objects()} alone"
 		linkTimeCode(compiler) gives linkTimeFix(compiler)
 		dotNet gives ": compile it without `/clr`"

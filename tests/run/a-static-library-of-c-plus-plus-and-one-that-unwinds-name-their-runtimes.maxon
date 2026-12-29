@@ -1,0 +1,75 @@
+// A static library of C++ names libstdc++.so.6 beside it, and one of C built with -fexceptions or that walks its own stack names
+// libgcc_s.so.1. An exception thrown in C++ unwinds frames of the library and runs their destructors, what two members both define
+// is one for both, a static object is constructed at the open and destructed at the close, and the unwinder finds its way through
+// the frames of the library, as a cleanup of C and a walk of the stack need.
+// with: foreigners
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// native-only: foreignLibrary
+//> caught: 2906 2941, said: aa, bcbc, dd; xx, yy
+//> shared by two members: 54 101102 103104 36021 101102
+//> unwound by C: 7216 49 81 81 5 5
+//> _clang: destructor of a static object of C++
+//> _gcc: destructor of a static object of C++
+//> closed
+
+#if arch(x64)
+	let cxx = "../support/objects/static/elf/x64/cxx.a"
+
+	let comdat = "../support/objects/static/elf/x64/comdat.a"
+
+	let frames = "../support/objects/static/elf/x64/frames.a"
+#else
+	let cxx = "../support/objects/static/elf/arm64/cxx.a"
+
+	let comdat = "../support/objects/static/elf/arm64/comdat.a"
+
+	let frames = "../support/objects/static/elf/arm64/frames.a"
+#endif
+
+foreign type Plus has library [cxx, comdat, "libstdc++.so.6"]
+	foreign function cxx_caught_gcc(depth CInt) returns CInt
+	foreign function cxx_caught_clang(depth CInt) returns CInt
+	foreign function cxx_twice_gcc(words String) returns String
+	foreign function cxx_twice_clang(words String) returns String
+	foreign function comdat_twice_gcc(value CInt) returns CInt
+	foreign function comdat_tickets_gcc() returns CInt
+	foreign function comdat_tickets_clang() returns CInt
+	foreign function comdat_area_clang(side CInt) returns CInt
+end 'Plus'
+
+foreign type Unwound has library [frames, "libgcc_s.so.1"]
+	foreign function frames_depth_gcc(depth CInt) returns CInt
+	foreign function frames_greatest_clang(count CInt) returns CInt
+	foreign function frames_released_gcc(text String) returns CInt
+	foreign function frames_released_clang(text String) returns CInt
+	foreign function frames_counted_gcc(depth CInt) returns CInt
+	foreign function frames_counted_clang(depth CInt) returns CInt
+end 'Unwound'
+
+function thrown(mutates library Plus) throws ForeignError
+	print("caught: {try library.cxx_caught_gcc(5)} {try library.cxx_caught_clang(40)}, said: {try library.cxx_twice_gcc("a bc d")}; {try library.cxx_twice_clang("x y")}\n")
+	print("shared by two members: {try library.comdat_twice_gcc(21)} {try library.comdat_tickets_gcc()} {try library.comdat_tickets_gcc()} {try library.comdat_area_clang(6)} {try library.comdat_tickets_clang()}\n")
+end 'thrown'
+
+function unwound(mutates library Unwound) throws ForeignError
+	print("unwound by C: {try library.frames_depth_gcc(10)} {try library.frames_greatest_clang(50)} {try library.frames_released_gcc("seven ch")} {try library.frames_released_clang("seven ch")} {try library.frames_counted_gcc(5)} {try library.frames_counted_clang(5)}\n")
+end 'unwound'
+
+function main() returns ExitCode
+	var plus = try Plus.open() otherwise (e) 'refused'
+		panic("{openText(e)}")
+	end 'refused'
+	try thrown(plus) otherwise (e) 'failed'
+		panic("{callText(e)}")
+	end 'failed'
+	var walker = try Unwound.open() otherwise (e) 'refused'
+		panic("{openText(e)}")
+	end 'refused'
+	try unwound(walker) otherwise (e) 'failed'
+		panic("{callText(e)}")
+	end 'failed'
+	walker.close()
+	plus.close()
+	print("closed\n")
+	return 0
+end 'main'

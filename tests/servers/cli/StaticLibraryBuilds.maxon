@@ -1,5 +1,5 @@
 // A project whose module calls a static library, which stands beside the sources and is named by its path from the file that declares
-// the foreign type. The libraries are for x64-windows, so a case on another host names that target.
+// the foreign type. The `.lib` libraries are for x64-windows, so a case on another host names that target.
 
 // StaticLibraryFile is the library's place in the project, and StaticLibraryClause how the module's file names it.
 public let StaticLibraryFile = "libs/glue.lib"
@@ -14,14 +14,22 @@ let OtherWholeLibrary = "glue_mt.lib"
 // UnfitLibrary is no library.
 public let UnfitLibrary = "text.lib"
 
-// staticCaller is the module's file: a foreign type over libraries, as `has library` writes them, and a call of it.
-public function staticCaller(libraries String) returns String
-	return "foreign type Glue has library {libraries}\n\tforeign function glue_sort(n CInt) returns CInt\nend 'Glue'\n\nexport function sum() returns String\n\tvar glue = try Glue.open() otherwise panic(\"the library does not open\")\n\tlet made = try glue.glue_sort(3) otherwise panic(\"glue_sort failed\")\n\tglue.close()\n\treturn \"\{made\}\"\nend 'sum'\n"
+// WindowsCalled is the function that the module calls of WholeLibrary, and LinuxCalled the one of LinuxWholeLibrary, an archive
+// for x64-linux that needs no name of another library.
+public let WindowsCalled = "glue_sort"
+
+public let LinuxCalled = "strings_sum_gcc"
+
+public let LinuxWholeLibrary = "elf/x64/strings.a"
+
+// staticCaller is the module's file: a foreign type over libraries, as `has library` writes them, and a call of its function.
+public function staticCaller(libraries String, called String = WindowsCalled) returns String
+	return "foreign type Glue has library {libraries}\n\tforeign function {called}(n CInt) returns CInt\nend 'Glue'\n\nexport function sum() returns String\n\tvar glue = try Glue.open() otherwise panic(\"the library does not open\")\n\tlet made = try glue.{called}(3) otherwise panic(\"{called} failed\")\n\tglue.close()\n\treturn \"\{made\}\"\nend 'sum'\n"
 end 'staticCaller'
 
 // staticLibraryBuild stages the project with more files beside its own, and the library that fixture names in its place.
-public function staticLibraryBuild(name String, fixture String, libraries String = StaticLibraryClause, more harness.TreeFileArray = harness.TreeFileArray.create(0)) returns ForeignBuild
-	var files = [harness.TreeFile.make(ForeignCallerName, content: staticCaller(libraries)), harness.TreeFile.make("libs/README", content: "The library's directory.\n")]
+public function staticLibraryBuild(name String, fixture String, libraries String = StaticLibraryClause, more harness.TreeFileArray = harness.TreeFileArray.create(0), called String = WindowsCalled) returns ForeignBuild
+	var files = [harness.TreeFile.make(ForeignCallerName, content: staticCaller(libraries, called: called)), harness.TreeFile.make("libs/README", content: "The library's directory.\n")]
 	files.append(more.clone())
 	let build = ForeignBuild.stagedIn("static-{name}", project: NoForeignProject, more: files)
 	placeStaticLibrary(build, fixture: fixture)

@@ -1,0 +1,138 @@
+// Which targets run a program that is checked for several (checkTargets), and what their checks say together. A target that
+// cannot run it says nothing of the program: one that a check refused (diag.ErrorCause.targetLacksEntry), and one whose link finds
+// the static libraries of other targets alone to be wrong, where some target takes each of them.
+
+// JudgedLibrary is a static library that a clause of the program names, as the link of one target found it.
+type JudgedLibrary
+	// site is where its errors stand among the modules of the compile that judged it.
+	var site as diag.Site
+	// named tells the clause and the library in words that the compile of every target says alike.
+	var named as String
+	// other is how its objects are another target's, none where they are not.
+	var other as Option with objects.OtherTarget
+
+	static function make(consumes site diag.Site, consumes named String, consumes other Option with objects.OtherTarget) returns JudgedLibrary
+		return JudgedLibrary{site: site, named: named, other: other}
+	end 'make'
+end 'JudgedLibrary'
+
+typealias JudgedLibraries = Array with JudgedLibrary
+
+// TakenLibraries are the libraries that some target does not find to be another's, by JudgedLibrary.named.
+typealias TakenLibraries = table.StringMap with bool
+
+function librariesTaken(checks TargetChecks) returns TakenLibraries
+	var taken = table.StringMap.new() as TakenLibraries
+	for done in checks 'checks'
+		for library in done.libraries 'libraries'
+			if not library.other.isSome() then taken.insert(library.named.clone(), value: true)
+		end 'libraries'
+	end 'checks'
+	return taken
+end 'librariesTaken'
+
+// leavesToOthers is whether done names libraries of other targets, and each of them is one that some target takes. One that no
+// target takes is a mistake, which done's errors tell of.
+function leavesToOthers(done TargetCheck, taken TakenLibraries) returns bool
+	var others = false
+	for library in done.libraries 'libraries'
+		if not library.other.isSome() then continue 'libraries'
+		if not taken.has(library.named) then return false
+		others = true
+	end 'libraries'
+	return others
+end 'leavesToOthers'
+
+// libraryAt is the library whose errors stand at site, by JudgedLibrary.named, none where no library's do.
+function libraryAt(done TargetCheck, site diag.Site) returns Option with String
+	for library in done.libraries 'libraries'
+		if library.site.module == site.module and library.site.offset == site.offset then return Option.some(library.named.clone())
+	end 'libraries'
+	return Option.none
+end 'libraryAt'
+
+// refusalsOf are the errors of done that say the program does not run on its target, each with the cause
+// diag.ErrorCause.targetLacksEntry: of what the target cannot run, and, where done leaves its libraries to others, what its link
+// says of one.
+function refusalsOf(done TargetCheck, taken TakenLibraries) returns diag.ErrorList
+	let leaves = leavesToOthers(done, taken: taken)
+	var refusals = diag.ErrorList.create(0)
+	for e in done.errs 'errors'
+		var refusal = e.clone()
+		if leaves and libraryAt(done, site: e.site).isSome() then refusal.cause = diag.ErrorCause.targetLacksEntry
+		if refusal.cause == diag.ErrorCause.targetLacksEntry then refusals.push(refusal)
+	end 'errors'
+	return refusals
+end 'refusalsOf'
+
+// runsOnSomeTarget is whether the program was checked for a target that cannot run it (refusalsOf), and for another that can:
+// the program is for the second, and the first is no target it may run on.
+function runsOnSomeTarget(checks TargetChecks, taken TakenLibraries) returns bool
+	var refused = false
+	var accepted = false
+	for done in checks 'checks'
+		if refusalsOf(done, taken: taken).isEmpty() 'accepts'
+			accepted = true
+		end 'accepts' else 'refuses'
+			refused = true
+		end 'refuses'
+	end 'checks'
+	return refused and accepted
+end 'runsOnSomeTarget'
+
+// refusedByTestsAlone is whether a target's refusals are all made by files of tests: a build may run there, so that what the
+// program is refused for there counts (errorsOfTargetsThatRun).
+function refusedByTestsAlone(refusals diag.ErrorList) returns bool
+	for e in refusals 'errors'
+		if not ast.endsWithMaxtest(e.file) then return false
+	end 'errors'
+	return not refusals.isEmpty()
+end 'refusedByTestsAlone'
+
+// readsAnotherSystem is whether done names a library of another system's objects.
+function readsAnotherSystem(done TargetCheck) returns bool
+	for library in done.libraries 'libraries'
+		let ofAnother = match library.other 'other'
+			some(how) gives how == objects.OtherTarget.system
+			none gives false
+		end 'other'
+		if ofAnother then return true
+	end 'libraries'
+	return false
+end 'readsAnotherSystem'
+
+// errorsOfTargetsThatRun is the errors of the checks of the targets that run the program, each once, and of every check where
+// no target runs it. A target that cannot run it gives its refusals and what follows from them, the bodies it refused being
+// unsound, and none of that is a finding of the program.
+function errorsOfTargetsThatRun(checks TargetChecks, taken TakenLibraries) returns diag.ErrorList
+	let runs = runsOnSomeTarget(checks, taken: taken)
+	var all = diag.ErrorList.create(0)
+	var said = table.StringMap.new() as table.StringMap with bool
+	// A target that reads a library as one of its own system says best what is wrong with it, so those go first.
+	for ofAnotherSystem in [false, true] 'order'
+		for done in checks 'checks'
+			if readsAnotherSystem(done) != ofAnotherSystem then continue 'checks'
+			if runs and not refusalsOf(done, taken: taken).isEmpty() then continue 'checks'
+			addTargetErrors(all, said: said, done: done)
+		end 'checks'
+	end 'order'
+	return all
+end 'errorsOfTargetsThatRun'
+
+// addTargetErrors adds to all the errors of done that no check before it has said. Each target that reads a static library says
+// its own way what to do about it, so errors of one code about one library at one clause are one, and said holds those.
+function addTargetErrors(mutates all diag.ErrorList, mutates said table.StringMap with bool, done TargetCheck)
+	var saying = ast.StringList.create(0)
+	for e in done.errs 'errors'
+		let library = libraryAt(done, site: e.site)
+		if library.isSome() 'library'
+			let fault = "{e.code} {library.clone().unwrap()}"
+			if said.has(fault) then continue 'errors'
+			saying.push(fault)
+		end 'library'
+		if not holdsError(all, e: e) then all.push(e.clone())
+	end 'errors'
+	for fault in saying 'saying'
+		said.insert(fault.clone(), value: true)
+	end 'saying'
+end 'addTargetErrors'

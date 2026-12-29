@@ -1,0 +1,105 @@
+// The commands judge and link a static library of x64 Linux on every host, by the paths of Linux, and a build records the library,
+// the compiler's support archive and its list of the system's names for that target.
+
+let LinuxStaticTarget = "--target=x64-linux"
+
+let LinuxSupportArchive = "foreign/x64-linux-support.a"
+
+let LinuxSystemNames = "foreign/x64-linux-system-names.txt"
+
+// installedLinuxProgram is the compiler installed with its own runtime, beside a program over libraries and its static library.
+function installedLinuxProgram(name String, libraries String) returns harness.InstalledCompiler
+	let sources = [harness.TreeFile.make(ForeignCallerName, content: staticCaller(libraries, called: LinuxCalled)), harness.TreeFile.make("src/main.maxon", content: printingSum())]
+	let installed = harness.installedWithLibrary("cli-linux-static-{name}", layout: harness.InstallLayout.scriptInstall, files: sources)
+	_ = harness.stagingDir("{installed.commands.tree.join("libs").path}")
+	harness.writeStagedBytes(installed.commands.tree.join(StaticLibraryFile), content: checkedLibraryBytes("static/{LinuxWholeLibrary}"))
+	return installed
+end 'installedLinuxProgram'
+
+function linuxBuildWords(more StringArray = StringArray.create(0)) returns StringArray
+	var words = [harness.BuildCommandName, "src", LinuxStaticTarget, BuildInfoLogFlag, "{harness.OutputOptionPrefix}program"]
+	words.append(more.clone())
+	return words
+end 'linuxBuildWords'
+
+// redated writes the archive at path with another date in the header of its first member, which a link does not read.
+function redated(path FilePath)
+	// The date follows the eight bytes of the archive's magic and the sixteen of the member's name.
+	let dateAt = 24 as Count
+	var bytes = harness.fileBytes(path)
+	let digit = try bytes.get(dateAt) otherwise panic("the gate could not run — {path.path} is no archive")
+	try bytes.set(dateAt, value: digit xor 1) otherwise panic("the gate could not run — {path.path} is no archive")
+	harness.writeStagedBytes(path, content: bytes)
+end 'redated'
+
+// expectLinkedAgain holds the next build to say that changed made it, and the one after it to be up to date.
+function expectLinkedAgain(installed harness.InstalledCompiler, changed FilePath) throws TestFailure
+	let said = try compiledSaying(installed.run(linuxBuildWords()), what: "a build after {changed.path} changed")
+	try Expect.contains(said, needle: "{ReasonAttribute}sourceChanged{pathDetail(changed)}\n")
+	let again = installed.run(linuxBuildWords())
+	try Expect.isTrue(reports(again, prefix: UpToDateReportPrefix), message: "a build after the one that linked {changed.path} compiles again:\n{again.stdout}{again.stderr}")
+end 'expectLinkedAgain'
+
+test 'check, lint and build refuse a name that is no path of Linux in the same words'
+	// Windows reads this name, and finds its own library there. The harness writes each `\` of an output as `/`.
+	let build = staticLibraryBuild("linux-name", fixture: WholeLibrary, libraries: "\"../../libs\\\\glue.lib\"")
+	let checked = try saidOf(build, words: ["check", LinuxStaticTarget, "src"], code: 1)
+	try Expect.isTrue(checked.startsWith("error E3932: src/clib/Sum.maxon:1:31: '../../libs/glue.lib' has a `/`, which parts no names in a path of its program's system"), message: "check says otherwise:\n{checked}")
+	try Expect.equal(checked.split("error ").count(), expected: PiecesAroundOneMention, message: "check says more than one error:\n{checked}")
+	for words in [["lint", "src"], ["build", LinuxStaticTarget]] 'commands'
+		try Expect.equal(try saidOf(build, words: words, code: 1), expected: checked, message: "`maxon {words.joined(separator: " ")}` says otherwise than check")
+	end 'commands'
+	build.discard()
+end 'check, lint and build refuse a name that is no path of Linux in the same words'
+
+test 'a build records a static library of Linux with the support archive and the list of its target, and links again where one changed'
+	let installed = installedLinuxProgram("record", libraries: StaticLibraryClause.clone())
+	_ = try compiledSaying(installed.run(linuxBuildWords()), what: "the first build with a static library of Linux")
+	let second = installed.run(linuxBuildWords())
+	try Expect.isTrue(reports(second, prefix: UpToDateReportPrefix), message: "a second build compiles again:\n{second.stdout}{second.stderr}")
+	let runtime = harness.runtimeTierIn(installed.root)
+	let library = installed.commands.tree.join(StaticLibraryFile)
+	redated(library)
+	try expectLinkedAgain(installed, changed: library)
+	redated(library)
+	let metrics = installed.commands.root.join("metrics.tsv")
+	let what = "a build that only its static library calls for"
+	_ = try compiledSaying(installed.run(linuxBuildWords(["{harness.MetricsFlagPrefix}{metrics.path}"])), what: what)
+	let lowered = try harness.goalsThatLowered(metrics, what: what)
+	try Expect.isTrue(lowered.isEmpty(), message: "{what} compiled modules for {lowered.joined(separator: ", ")}")
+	let support = runtime.join(LinuxSupportArchive)
+	redated(support)
+	try expectLinkedAgain(installed, changed: support)
+	let names = runtime.join(LinuxSystemNames)
+	harness.writeStagedFile(names, content: "{harness.fileText(names)}\n")
+	try expectLinkedAgain(installed, changed: names)
+	installed.discard()
+end 'a build records a static library of Linux with the support archive and the list of its target, and links again where one changed'
+
+test 'a build of a program without a static library records neither the support archive nor the list of names'
+	let installed = installedLinuxProgram("without", libraries: "\"libc.so.6\"")
+	_ = try compiledSaying(installed.run(linuxBuildWords()), what: "the first build without a static library")
+	let runtime = harness.runtimeTierIn(installed.root)
+	harness.removeFile(runtime.join(LinuxSupportArchive))
+	harness.removeFile(runtime.join(LinuxSystemNames))
+	let second = installed.run(linuxBuildWords())
+	try Expect.isTrue(reports(second, prefix: UpToDateReportPrefix), message: "the record holds a file that no link without a static library reads:\n{second.stdout}{second.stderr}")
+	_ = try compiledSaying(installed.run(linuxBuildWords([RebuildFlag.clone()])), what: "a build again without those files")
+	installed.discard()
+end 'a build of a program without a static library records neither the support archive nor the list of names'
+
+test 'safeffi generate declares the functions of a static library of Linux, and safeffi check reads them there'
+	let files = [harness.TreeFile.make("strings.h", content: "int strings_sum_gcc(int k);\nint strings_nowhere(int k);\n"), harness.TreeFile.make("src/main.maxon", content: safeffiProgram(StringArray.create(0)))]
+	let generating = SafeffiCase.stagedAlone("cli-linux-static-generate", files: files, libraries: StringArray.create(0))
+	generating.stageBeside("libstrings.a", content: checkedLibraryBytes("static/{LinuxWholeLibrary}"))
+	let ran = generating.generate("strings.h", flags: ["--library=../libstrings.a", "--type=Strings", "--output=src/decls.maxon"], target: LinuxStaticTarget)
+	try Expect.isTrue(ran.succeeded(), message: "`maxon safeffi generate` of a static library of Linux {ran.status.description()}: {ran.stderr}")
+	let written = harness.fileText(generating.treeCase.tree.join("src/decls.maxon"))
+	try Expect.contains(written, needle: "= \"../../libstrings.a\"\n")
+	try Expect.contains(written, needle: "\tforeign function strings_sum_gcc(k CInt) returns CInt\n")
+	try Expect.isFalse(written.contains("foreign function strings_nowhere"), message: "a function that the library does not define is declared:\n{written}")
+	let checked = harness.spawnCompiler([SafeffiCommandWord, SafeffiVerb, "src", LinuxStaticTarget], staged: generating.treeCase.tree)
+	try Expect.isTrue(checked.succeeded(), message: "safeffi check of the declarations {checked.status.description()}:\n{checked.stdout}{checked.stderr}")
+	try Expect.contains(harness.normalizedOutput(checked.stdout, staged: generating.treeCase.tree), needle: "../../libstrings.a (src/../../libstrings.a): 1 of 1 function found\n")
+	generating.treeCase.discard()
+end 'safeffi generate declares the functions of a static library of Linux, and safeffi check reads them there'

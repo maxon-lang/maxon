@@ -1,0 +1,162 @@
+// `lint` judges every target, and a target that a static library is another's for is one that the program does not run on, where
+// some target takes the library. `check` and `build` for that target refuse it.
+
+// Each fixture, and the function of it that a program declares.
+let LintedX64Elf = "static/elf/x64/strings.a"
+
+let LintedArm64Elf = "static/elf/arm64/strings.a"
+
+let LintedElfFunction = "strings_sum_gcc"
+
+let LintedCoff = "static/glue_md.lib"
+
+let LintedCoffFunction = "glue_sort"
+
+let LintedMacho = "libtotal-macho-arm64.a"
+
+let LintedMachoFunction = "total"
+
+let LintedProgramFile = "app/main.maxon"
+
+// lintedType is a foreign type over libraries, as `has library` writes them, that declares function.
+function lintedType(libraries String, declared String) returns String
+	return "foreign type Glue has library {libraries}\n\tforeign function {declared}(k CInt) returns CInt\nend 'Glue'\n"
+end 'lintedType'
+
+let LintedMain = "function main() returns ExitCode\n\tvar glue = try Glue.open() otherwise return 1\n\tglue.close()\n\treturn 0\nend 'main'\n"
+
+function lintedProgram(libraries String, declared String) returns String
+	return "{lintedType(libraries, declared: declared)}\n{LintedMain}"
+end 'lintedProgram'
+
+// indented is the lines of text one tab deeper, as the body of a directive holds them.
+function indented(text String) returns String
+	var lines = StringArray.create(0)
+	for line in text.trim().split("\n") 'lines'
+		lines.push("" if line.isEmpty() else "\t{line}")
+	end 'lines'
+	return "{lines.joined(separator: "\n")}\n"
+end 'indented'
+
+// linuxOnlyProgram is lintedProgram for Linux, beside a `main` for every other system.
+function linuxOnlyProgram(libraries String, declared String) returns String
+	return "#if os(Linux)\n{indented(lintedProgram(libraries, declared: declared))}#else\n\tfunction main() returns ExitCode\n\t\treturn 0\n\tend 'main'\n#endif\n"
+end 'linuxOnlyProgram'
+
+// LintedLibrary is a library that a case stages beside its program, by the name that the program gives it.
+type LintedLibrary
+	let name as String
+	let content as ByteArray
+
+	static function make(consumes name String, consumes content ByteArray) returns LintedLibrary
+		return LintedLibrary{name: name, content: content}
+	end 'make'
+end 'LintedLibrary'
+
+typealias LintedLibraries = Array with LintedLibrary
+
+// lintedTree is a program in app/, with libraries beside its file.
+function lintedTree(name String, source String, libraries LintedLibraries) returns harness.TreeCase
+	let treeCase = harness.TreeCase.staged("cli-lint-static-library-{name}", files: [harness.TreeFile.make(LintedProgramFile, content: source)])
+	for library in libraries 'libraries'
+		harness.writeStagedBytes(treeCase.tree.join("app/{library.name}"), content: library.content.clone())
+	end 'libraries'
+	return treeCase
+end 'lintedTree'
+
+function lintedOutput(treeCase harness.TreeCase, words StringArray) returns MxCollectedOutput
+	return harness.spawnCompiler(words, staged: treeCase.tree)
+end 'lintedOutput'
+
+function expectLintClean(treeCase harness.TreeCase) throws TestFailure
+	let ran = lintedOutput(treeCase, words: ["lint", "app"])
+	try Expect.isTrue(ran.succeeded(), message: "`maxon lint` {ran.status.description()}:\n{ran.stdout}{ran.stderr}")
+	try Expect.equal(harness.withoutCarriageReturns(ran.stdout), expected: "Linted app\n", message: "`maxon lint` wrote something else:\n{ran.stderr}")
+end 'expectLintClean'
+
+// checkRefusal is what `check` for target says of the program that it refuses.
+function checkRefusal(treeCase harness.TreeCase, target String) returns String throws TestFailure
+	let ran = lintedOutput(treeCase, words: ["check", "--target={target}", "app"])
+	try Expect.isTrue(ran.status.exitCode().holds(1), message: "`maxon check --target={target}` {ran.status.description()}:\n{ran.stdout}{ran.stderr}")
+	return harness.withoutCarriageReturns(ran.stderr)
+end 'checkRefusal'
+
+// expectLintSays holds `lint` to the one line said, which the check for a target says.
+function expectLintSays(treeCase harness.TreeCase, said String) throws TestFailure
+	let ran = lintedOutput(treeCase, words: ["lint", "app"])
+	try Expect.isTrue(ran.status.exitCode().holds(1), message: "`maxon lint` {ran.status.description()}:\n{ran.stdout}{ran.stderr}")
+	try Expect.equal(harness.withoutCarriageReturns(ran.stderr), expected: said, message: "`maxon lint` says otherwise than the check")
+	try Expect.equal(said.split("error ").count(), expected: PiecesAroundOneMention, message: "more than one line is said:\n{said}")
+end 'expectLintSays'
+
+test 'a program that names a library of x64 Linux with no #if lints clean, and no other target checks it'
+	let treeCase = lintedTree("elf", source: lintedProgram("\"s.a\"", declared: LintedElfFunction), libraries: [LintedLibrary.make("s.a", content: checkedLibraryBytes(LintedX64Elf))])
+	try expectLintClean(treeCase)
+	for target in ["x64-windows", "arm64-linux"] 'targets'
+		try Expect.contains(try checkRefusal(treeCase, target: target), needle: "error E3913: ")
+	end 'targets'
+	treeCase.discard()
+end 'a program that names a library of x64 Linux with no #if lints clean, and no other target checks it'
+
+test 'a program that names a library of x64 Windows with no #if lints clean, and no other target checks it'
+	let treeCase = lintedTree("coff", source: lintedProgram("\"glue.lib\"", declared: LintedCoffFunction), libraries: [LintedLibrary.make("glue.lib", content: checkedLibraryBytes(LintedCoff))])
+	try expectLintClean(treeCase)
+	try Expect.contains(try checkRefusal(treeCase, target: "x64-linux"), needle: "it is an object for x64 Windows")
+	treeCase.discard()
+end 'a program that names a library of x64 Windows with no #if lints clean, and no other target checks it'
+
+test 'a program that names a library for each processor under #if, or for one processor of Linux, lints clean'
+	let each = "#if arch(arm64)\n\tlet StringsLibrary = \"arm64.a\"\n#else\n\tlet StringsLibrary = \"x64.a\"\n#endif\n\n{lintedProgram("StringsLibrary", declared: LintedElfFunction)}"
+	let both = lintedTree("each", source: each, libraries: [LintedLibrary.make("x64.a", content: checkedLibraryBytes(LintedX64Elf)), LintedLibrary.make("arm64.a", content: checkedLibraryBytes(LintedArm64Elf))])
+	try expectLintClean(both)
+	both.discard()
+	// Only the check of arm64 finds this library its own, so each target is judged.
+	let arm64 = lintedTree("arm64", source: linuxOnlyProgram("\"arm64.a\"", declared: LintedElfFunction), libraries: [LintedLibrary.make("arm64.a", content: checkedLibraryBytes(LintedArm64Elf))])
+	try expectLintClean(arm64)
+	arm64.discard()
+end 'a program that names a library for each processor under #if, or for one processor of Linux, lints clean'
+
+// otherProcessor is the ELF archive whose every object says that it is for 32-bit ARM, which no target of the compiler is.
+function otherProcessor(consumes archive ByteArray) returns ByteArray
+	var bytes = archive
+	// The processor stands eighteen bytes into an ELF header.
+	let processorAt = 18 as Count
+	let arm = 40 as Byte
+	let last = try bytes.count() - processorAt otherwise panic("the gate could not run — the archive is shorter than an ELF header")
+	var found = 0 as Count
+	for at in 0 upto last 'bytes'
+		if byteOf(bytes, at: at) != 0x7F or byteOf(bytes, at: at + 1) != 'E' or byteOf(bytes, at: at + 2) != 'L' or byteOf(bytes, at: at + 3) != 'F' then continue 'bytes'
+		try bytes.set(at + processorAt, value: arm) otherwise panic("the gate could not run — an ELF header past the archive")
+		found = found + 1
+	end 'bytes'
+	if found == 0 then panic("the gate could not run — the archive holds no ELF object")
+	return bytes
+end 'otherProcessor'
+
+function byteOf(bytes ByteArray, at Count) returns Byte
+	return try bytes.get(at) otherwise panic("the gate could not run — a byte past the archive")
+end 'byteOf'
+
+test 'lint says once what is wrong with a library that no target takes, as the target of its own system says it'
+	let arm = lintedTree("no-target", source: lintedProgram("\"s.a\"", declared: LintedElfFunction), libraries: [LintedLibrary.make("s.a", content: otherProcessor(checkedLibraryBytes(LintedX64Elf)))])
+	let said = try checkRefusal(arm, target: "x64-linux")
+	try Expect.contains(said, needle: "compile it for x64")
+	try expectLintSays(arm, said: said)
+	arm.discard()
+	// A library of macOS, whose objects every target's link reads as another system's.
+	let macho = lintedTree("macho", source: lintedProgram("\"total.a\"", declared: LintedMachoFunction), libraries: [LintedLibrary.make("total.a", content: checkedLibraryBytes(LintedMacho))])
+	try expectLintSays(macho, said: try checkRefusal(macho, target: "x64-windows"))
+	macho.discard()
+end 'lint says once what is wrong with a library that no target takes, as the target of its own system says it'
+
+test 'lint says what is wrong with a library of another system that only the targets of one #if name'
+	let treeCase = lintedTree("branch", source: linuxOnlyProgram("\"glue.lib\"", declared: LintedCoffFunction), libraries: [LintedLibrary.make("glue.lib", content: checkedLibraryBytes(LintedCoff))])
+	try expectLintSays(treeCase, said: try checkRefusal(treeCase, target: "x64-linux"))
+	treeCase.discard()
+end 'lint says what is wrong with a library of another system that only the targets of one #if name'
+
+test 'lint says once, as the check of the library\'s own target does, a name that its library lacks'
+	let treeCase = lintedTree("lacking", source: lintedProgram("\"s.a\"", declared: "strings_nowhere"), libraries: [LintedLibrary.make("s.a", content: checkedLibraryBytes(LintedX64Elf))])
+	try expectLintSays(treeCase, said: try checkRefusal(treeCase, target: "x64-linux"))
+	treeCase.discard()
+end 'lint says once, as the check of the library\'s own target does, a name that its library lacks'

@@ -63,10 +63,11 @@ each. A credit here is Maxon's thanks, and not an endorsement of Maxon by the pr
 - **[The Go compiler](https://github.com/golang/go/tree/master/src/cmd/compile/internal/ssa/_gen).** The compiler's rewrites and its
   selection of instructions are written in a small rule language after Go's.
 - **[Go's linker](https://pkg.go.dev/cmd/link), [lld](https://lld.llvm.org) and Microsoft's `link`.** A
-  [static library](/docs/language/foreign-libraries/#static-libraries) is linked by Maxon's own linker. As Go's does, it reads an object
-  format into one model and takes members of the libraries until nothing changes, the routines that a compiler expects among
-  them. It looks each name up from the first library on, as lld does, and leaves out a function that nothing refers to, as
-  lld and `link` do with `/OPT:REF`.
+  [static library](/docs/language/foreign-libraries/#static-libraries) is linked by Maxon's own linker. As Go's does, it reads COFF and ELF
+  objects into one model and takes members of the libraries until nothing changes, the routines that a compiler expects among
+  them. It looks each name up from the first library on, as lld does, and leaves out a COMDAT section that nothing refers to,
+  as lld and `link` do with `/OPT:REF`. Its
+  table of the addresses that code reads has one word for each target, as lld's has.
 - **SSA form.** The compiler builds it by the method of
   [Cytron, Ferrante, Rosen, Wegman and Zadeck](https://www.cs.utexas.edu/~pingali/CS380C/2007fa/papers/ssa.pdf) (1991), and finds
   dominators with

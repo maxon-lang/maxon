@@ -67,6 +67,15 @@ pack() {
     rm -f "$objects/$1"/*.o
 }
 
+# shared <arch> <name>: a dynamic library, for the tests of a worker that has loaded one beside a part.
+shared() {
+    case $1 in
+        x64) set -- "$1" "$2" gcc ;;
+        arm64) set -- "$1" "$2" aarch64-linux-gnu-gcc ;;
+    esac
+    "$3" -shared -fPIC -O2 -U_FORTIFY_SOURCE -s -Wl,--build-id=none -o "$1/$2.so" "$2.c"
+}
+
 members=
 for arch in x64 arm64; do
     mkdir -p "$arch" "$objects/$arch"
@@ -94,6 +103,9 @@ for arch in x64 arm64; do
     if [ $arch = x64 ]; then plain $arch gcc common_large.S; fi
     pack $arch common
 
+    for source in tentative.c tentative_function.c tentative_data.c; do plain $arch gcc $source -fcommon; done
+    pack $arch tentative
+
     both $arch comdat_a.cpp -fno-exceptions -fno-rtti
     both $arch comdat_b.cpp -fno-exceptions -fno-rtti
     both $arch comdat_delete.cpp -fno-exceptions -fno-rtti
@@ -110,7 +122,12 @@ for arch in x64 arm64; do
 
     both $arch starts_exit.c
     both $arch starts_crash.c
+    both $arch ends_calling.c
     pack $arch starts
+
+    shared $arch allocates
+    shared $arch refuses
+    shared $arch needs
 
     both $arch frames.c -fexceptions -ffunction-sections
     both $arch frames_cleanup.c -fexceptions
@@ -240,6 +257,64 @@ for arch in x64 arm64; do
     both $arch missing_runtime.c -Wno-atomic-alignment
     pack $arch missing
 
+    both $arch places.c
+    pack $arch places
+
+    both $arch cxx.cpp
+    pack $arch cxx
+
+    # refusal <member> <switch>: a member of refusals.S, whose function has the member's name.
+    refusal() {
+        named $arch gcc "$1" refusals.S "-D$2" "-DMEMBER=$1"
+    }
+
+    refusal odd_section ODD_SECTION
+    refusal symbol_past SYMBOL_PAST
+    refusal memory_sanitizer MEMORY_SANITIZER
+    refusal short_table SHORT_TABLE
+    refusal calls_data CALLS_DATA
+    refusal unplaced UNPLACED
+    refusal aligned ALIGNED
+    if [ $arch = arm64 ]; then refusal far_off FAR_OFF; fi
+    refusal past_all_memory ZEROS=0x40001000
+    refusal most_of_memory ZEROS=0x25800000
+    refusal twice_first DEFINES_TWICE
+    refusal twice_second DEFINES_TWICE
+    refusal asks_sanitizers ASKS_SANITIZERS
+    refusal asks_checks ASKS_CHECKS
+    refusal asks_profiles ASKS_PROFILES
+    refusal asks_runtimes ASKS_RUNTIMES
+    refusal asks_processor ASKS_PROCESSOR
+    refusal asks_glibc ASKS_GLIBC
+    refusal asks_helpers ASKS_HELPERS
+    refusal asks_near ASKS_NEAR
+    refusal defines_near DEFINES_NEAR
+    pack $arch refusals
+
+    # Apart, since a library that defines such a name is refused for every type that names it.
+    refusal defines_start DEFINES_START
+    refusal defines_dso_handle DEFINES_DSO_HANDLE
+    pack $arch reserved
+
+    # A library of a compiler's for the runtime of C, by its name, with a member that wants a name.
+    refusal asks_the_c_library ASKS_C_LIBRARY
+    pack $arch libresolv
+
+    refusal whole_c_library DEFINES_LIBC_START
+    pack $arch whole_c
+
+    # A symbol map that names what its member does not define: the first place of a name is in the map.
+    refusal mapped_a MAPPED
+    pack $arch stale_map
+    at=$(grep -obaF mapped_a_gcc $arch/stale_map.a | head -n 1 | cut -d: -f1)
+    printf mapped_b_gcc | dd of=$arch/stale_map.a bs=1 seek="$at" conv=notrunc status=none
+
+    # A member whose table of sections lies past its end: the offset of it is a word of 8 bytes 40 bytes into the object.
+    refusal broken BROKEN
+    pack $arch broken_member
+    at=$(grep -obaF "$(printf '\177ELF')" $arch/broken_member.a | head -n 1 | cut -d: -f1)
+    printf '\377\377\377\177\000\000\000\000' | dd of=$arch/broken_member.a bs=1 seek=$((at + 40)) conv=notrunc status=none
+
     for kind in init fini writable_code unbound_frame pc16; do plain $arch gcc refused_$kind.S; done
     if [ $arch = x64 ]; then
         for kind in pc8 size32 size64; do plain $arch gcc refused_$kind.S; done
@@ -249,3 +324,9 @@ for arch in x64 arm64; do
     fi
     pack $arch refused
 done
+
+# Files that are no archive of objects, the same for every processor.
+printf 'no library, whatever its name\n' > text.a
+printf 'GROUP ( libfirst.a libsecond.a )\n' > script.a
+printf '/* GNU ld script */\nGROUP ( libm-2.39.a libmvec.a )\n' > libm.a
+head -c 100 x64/glue.a > damaged.a

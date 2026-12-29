@@ -211,12 +211,24 @@ end 'foreignCallsAvailable'
 
 // linksStaticLibraries is whether the link for the target reads the static libraries that a foreign type names.
 export function linksStaticLibraries(target Target) returns bool
-	return target.name() == Target.windowsX64().name()
+	return match target.system 'system'
+		windows or
+		linux gives true
+		macos or
+		wasi gives false
+	end 'system'
 end 'linksStaticLibraries'
 
-// staticLibrariesLinked is linksStaticLibraries of the target of p, read by the module whose record reads is, or true where a test gives the parts.
+// unlinkedStaticLibraryText starts the refusal of the static library called name for a target whose link reads none.
+export function unlinkedStaticLibraryText(name String) returns String
+	return "'{name}' is a static library, which the link reads for x64 Windows and Linux alone so far"
+end 'unlinkedStaticLibraryText'
+
+// staticLibrariesLinked is linksStaticLibraries of the target of p, read by a module that names a static library. What the
+// link then says of the library hangs on the system and the processor, whose paths and code it judges, so every other target
+// counts as answering otherwise, and `lint` judges each of them.
 export function staticLibrariesLinked(p Project, mutates reads TargetReads) returns bool
-	return p.takesGivenParts or p.targetAnswerBy(reads, test: function(target Target) gives linksStaticLibraries(target))
+	return linksStaticLibraries(p.targetReadBy(reads))
 end 'staticLibrariesLinked'
 
 export function foreignKindOf(p Project, ms ModuleState, t TypeID) returns ForeignKind
@@ -271,6 +283,21 @@ export function namesStaticLibrary(name String) returns bool
 	end 'extensions'
 	return false
 end 'namesStaticLibrary'
+
+// windowsSpellingText is what refuses name, the path of a static library for a program of a system whose paths part at `/`
+// alone: a Windows host would read it for a path of its own. It is none where every host reads the name alike.
+export function windowsSpellingText(name String) returns Option with String
+	if name.contains("\\") then return Option.some("has a `\\`, which parts no names in a path of its program's system: write `/` between the names")
+	if startsWithDrive(name) then return Option.some("names a drive of Windows, which its program's system has none of: write its path from the folder of the file that states it, or a whole one, as `/folder/name`")
+	return Option.none
+end 'windowsSpellingText'
+
+// startsWithDrive is whether name starts with a drive of Windows, a letter and `:`.
+function startsWithDrive(name String) returns bool
+	if name.byteLength() < 2 or name.byteAt(1) != ':' then return false
+	let letter = name.byteAt(0)
+	return (letter >= 'a' and letter <= 'z') or (letter >= 'A' and letter <= 'Z')
+end 'startsWithDrive'
 
 // ForeignLibrary is a library that the clause of a foreign type names at the node `at` of the declaring module, or none where
 // that element is no text the compile knows. through are the constants that the clause reads it by, the one that the text stands

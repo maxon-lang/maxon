@@ -1,0 +1,136 @@
+// A static library of C that no other library is named beside gets what its compiler takes for granted and glibc and musl do not
+// both export: the arithmetic of 128-bit integers and of complex numbers, the atomic helpers of arm64, the checked functions that
+// _FORTIFY_SOURCE calls, the names that the headers of C23 give strtol and sscanf, and the status of a file. A checked function
+// that would write past its buffer ends the worker with a line that says which, and the program goes on. longjmp, checked, is
+// glibc's alone, so a library that jumps names libc.so.6.
+// with: foreigners
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// native-only: foreignLibrary
+//> 128 bits: 1844674407370955162 1 123045 -123456789864197 -523 142857143857001
+//> to and from floating point: true true true true -200 200 -200 200
+//> complex and bits: true true 8
+//> atomics: 11884 11884 11884 11884 11884 2303 7009
+//> fortified maxon
+//> checked: 5 40610 5 604 4 16
+//> of C23: 5 5 31 42 -8
+//> status: 1 1 1 1
+//> a text past its buffer: crashed(6)
+//> the program goes on: a jump of 6
+// expect-stderr: sprintf would go past the end of its buffer
+
+#if arch(x64)
+	let int128 = "../support/objects/static/elf/x64/int128.a"
+
+	let atomics = "../support/objects/static/elf/x64/atomics.a"
+
+	let fortify = "../support/objects/static/elf/x64/fortify.a"
+
+	let places = "../support/objects/static/elf/x64/places.a"
+#else
+	let int128 = "../support/objects/static/elf/arm64/int128.a"
+
+	let atomics = "../support/objects/static/elf/arm64/atomics.a"
+
+	let fortify = "../support/objects/static/elf/arm64/fortify.a"
+
+	let places = "../support/objects/static/elf/arm64/places.a"
+#endif
+
+// 2 to the 64th, which a 128-bit number of one in its high half is.
+let twoToThe64th = 18446744073709551616.0
+
+foreign type Arithmetic has library [int128, atomics]
+	foreign function int128_quotient_gcc(high CUint64, low CUint64, by CUint64) returns CUint64
+	foreign function int128_remainder_clang(high CUint64, low CUint64, by CUint64) returns CUint64
+	foreign function int128_both_gcc(high CUint64, low CUint64, by CUint64) returns CUint64
+	foreign function int128_signed_clang(value CInt64, by CInt64) returns CInt64
+	foreign function int128_signed_rest_gcc(value CInt64, by CInt64) returns CInt64
+	foreign function int128_signed_both_clang(value CInt64, by CInt64) returns CInt64
+	foreign function int128_to_double_gcc(high CInt64, low CUint64) returns CDouble
+	foreign function int128_unsigned_to_double_clang(high CUint64, low CUint64) returns CDouble
+	foreign function int128_to_float_gcc(high CInt64, low CUint64) returns CFloat
+	foreign function int128_unsigned_to_float_clang(high CUint64, low CUint64) returns CFloat
+	foreign function int128_from_double_gcc(value CDouble) returns CInt64
+	foreign function int128_unsigned_from_double_clang(value CDouble) returns CUint64
+	foreign function int128_from_float_clang(value CFloat) returns CInt64
+	foreign function int128_unsigned_from_float_gcc(value CFloat) returns CUint64
+	foreign function int128_complex_gcc(a CDouble, b CDouble) returns CDouble
+	foreign function int128_complex_float_clang(a CFloat, b CFloat) returns CFloat
+	foreign function int128_bits_gcc(value CUint64) returns CInt
+	foreign function atomics_byte_gcc(start CInt64, by CInt64) returns CInt64
+	foreign function atomics_half_clang(start CInt64, by CInt64) returns CInt64
+	foreign function atomics_word_gcc(start CInt64, by CInt64) returns CInt64
+	foreign function atomics_long_clang(start CInt64, by CInt64) returns CInt64
+	foreign function atomics_ordered_gcc(start CInt64, by CInt64) returns CInt64
+	foreign function atomics_sync_clang(start CInt, by CInt) returns CInt
+	foreign function atomics_swap16_gcc(start CUint64, next CUint64) returns CUint64
+end 'Arithmetic'
+
+foreign type Checked has library [fortify, places]
+	foreign function fortify_join_gcc(left String, right String) returns CInt
+	foreign function fortify_format_clang(number CInt, name String) returns CInt
+	foreign function fortify_copy_gcc(text String, count CInt) returns CInt
+	foreign function fortify_bounded_clang(text String, count CInt) returns CInt
+	foreign function fortify_small_gcc(number CInt) returns CInt
+	foreign function fortify_print_gcc(name String) returns CInt
+	foreign function fortify_number_gcc(text String, base CInt) returns CInt64
+	foreign function fortify_unsigned_clang(text String, base CInt) returns CUint64
+	foreign function fortify_scan_clang(text String) returns CInt
+	foreign function places_status_gcc() returns String
+end 'Checked'
+
+foreign type Jumps has library [fortify, "libc.so.6"]
+	foreign function fortify_jump_gcc(value CInt) returns CInt
+end 'Jumps'
+
+function computed(mutates library Arithmetic) throws ForeignError
+	print("128 bits: {try library.int128_quotient_gcc(1, low: 5, by: 10)} {try library.int128_remainder_clang(1, low: 5, by: 10)} {try library.int128_both_gcc(0, low: 12345, by: 100)} {try library.int128_signed_clang(-123456789, by: 1000)} {try library.int128_signed_rest_gcc(-123456789, by: 1000)} {try library.int128_signed_both_clang(1000, by: 7)}\n")
+	print("to and from floating point: {try library.int128_to_double_gcc(-1, low: 0) == -twoToThe64th} {try library.int128_unsigned_to_double_clang(1, low: 0) == twoToThe64th} {try library.int128_to_float_gcc(1, low: 0) == twoToThe64th} {try library.int128_unsigned_to_float_clang(1, low: 0) == twoToThe64th} {try library.int128_from_double_gcc(-51200.0)} {try library.int128_unsigned_from_double_clang(51200.0)} {try library.int128_from_float_clang(-51200.0)} {try library.int128_unsigned_from_float_gcc(51200.0)}\n")
+	print("complex and bits: {try library.int128_complex_gcc(1.0, b: 2.0) == 5.7999999999999998} {try library.int128_complex_float_clang(1.0, b: 2.0) == 5.8000001907348633} {try library.int128_bits_gcc(0xf0f0)}\n")
+	print("atomics: {try library.atomics_byte_gcc(10, by: 3)} {try library.atomics_half_clang(10, by: 3)} {try library.atomics_word_gcc(10, by: 3)} {try library.atomics_long_clang(10, by: 3)} {try library.atomics_ordered_gcc(10, by: 3)} {try library.atomics_sync_clang(10, by: 3)} {try library.atomics_swap16_gcc(7, next: 9)}\n")
+end 'computed'
+
+function checked(mutates library Checked) returns String throws ForeignError
+	var said = "checked: {try library.fortify_join_gcc("ab", right: "cde")} {try library.fortify_format_clang(1234, name: "maxon")} {try library.fortify_copy_gcc("abcdefgh", count: 4)} {try library.fortify_bounded_clang("abcdefgh", count: 4)} {try library.fortify_small_gcc(1234)} {try library.fortify_print_gcc("maxon")}\n"
+	said = "{said}of C23: {try library.fortify_number_gcc("0b101", base: 0)} {try library.fortify_number_gcc("101", base: 2)} {try library.fortify_number_gcc("0x1f", base: 0)} {try library.fortify_unsigned_clang("42", base: 10)} {try library.fortify_scan_clang("-8")}\n"
+	return "{said}status: {try library.places_status_gcc()}\n"
+end 'checked'
+
+// overflowed says how a number of more digits than the buffer holds ends the worker.
+function overflowed(mutates library Checked) returns String
+	let length = try library.fortify_small_gcc(12345678) otherwise (e) 'failed'
+		return callText(e)
+	end 'failed'
+	return "{length}"
+end 'overflowed'
+
+function main() returns ExitCode
+	var arithmetic = try Arithmetic.open() otherwise (e) 'refused'
+		panic("{openText(e)}")
+	end 'refused'
+	try computed(arithmetic) otherwise (e) 'failed'
+		panic("{callText(e)}")
+	end 'failed'
+	arithmetic.close()
+	var library = try Checked.open() otherwise (e) 'refused'
+		panic("{openText(e)}")
+	end 'refused'
+	let said = try checked(library) otherwise (e) 'failed'
+		panic("{callText(e)}")
+	end 'failed'
+	// The C libraries differ in when what C printed is written, and both have written it once the worker is closed.
+	library.close()
+	print(said)
+	// A worker of its own, since what C has not written yet is lost with one that crashes.
+	var ending = try Checked.open() otherwise (e) 'refused'
+		panic("{openText(e)}")
+	end 'refused'
+	print("a text past its buffer: {overflowed(ending)}\n")
+	ending.close()
+	var jumps = try Jumps.open() otherwise (e) 'refused'
+		panic("{openText(e)}")
+	end 'refused'
+	print("the program goes on: a jump of {try jumps.fortify_jump_gcc(6) otherwise -1}\n")
+	jumps.close()
+	return 0
+end 'main'

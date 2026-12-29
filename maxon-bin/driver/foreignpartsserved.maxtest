@@ -1,116 +1,56 @@
-// The part of a static library as a worker on Linux opens it: programs linked with the parts of the archives under
-// tests/support/objects/static/elf, by the test's own call (Options.foreignParts), and run where the host is such a target. What the archives'
-// functions give is what a program of C linked with the same archives gets. The programs are inputs of these tests and no support files, which are
-// linted by themselves: each names archives that the test alone supplies, so it is kept in a file of another ending than Maxon's.
+// What the loader of Linux does to a worker that opens a static library, with dynamic libraries that a compiler of C made: files of the checkout
+// under tests/support/objects/static/elf, whose place no program of the corpus knows. The programs run where the host is a target of Linux.
 
-let servedPrograms = "../../tests/support/staticparts"
+let servedProgram = "a-static-library-on-linux-runs-in-the-worker-of-its-type-alone-as-c-starts-and-ends-it.maxon"
 
-let servedProgramExtension = ".program"
+function elfFixture(platform ast.Target, name String) returns String
+	return "{partFixtureDirectory}/elf/{platform.arch.name}/{name}"
+end 'elfFixture'
 
-// servedParts are the parts of the program called served, in the order that it knows them by.
-function servedParts(platform ast.Target) returns backend.ForeignParts
-	var parts = backend.ForeignParts.create(0)
-	parts.push(linuxPartOf("export::Glue.open", archives: ["glue", "legacy", "frames"], functions: ["glue_sort_gcc", "glue_sort_clang", "glue_switch_gcc", "glue_switch_clang", "glue_word_length_gcc", "glue_errno_gcc", "glue_names_are_own_gcc", "glue_names_are_own_clang", "glue_step_clang", "glue_cells_clang", "glue_through_legacy_gcc", "glue_total_of_clang", "legacy_words_gcc", "legacy_apply_gcc", "legacy_through_glue_clang", "frames_depth_gcc", "frames_greatest_clang", "frames_released_gcc", "frames_released_clang", "frames_counted_gcc", "frames_counted_clang", "msync", "memset"], platform: platform, opensLibraries: true))
-	parts.push(linuxPartOf("export::Starts.open", archives: ["ctors"], functions: ["ctors_order_gcc", "ctors_order_clang", "ctors_arguments_gcc", "ctors_registered_gcc", "ctors_static_gcc", "msync"], platform: platform, opensLibraries: true))
-	return parts
-end 'servedParts'
-
-// refusedParts are the parts of the program called refused.
-function refusedParts(platform ast.Target) returns backend.ForeignParts
-	var parts = backend.ForeignParts.create(0)
-	parts.push(linuxPartOf("export::Lacks.open", archives: ["missing"], functions: ["missing_nobody_gcc"], platform: platform, opensLibraries: true))
-	parts.push(linuxPartOf("export::Leaves.open", archives: ["starts"], functions: ["starts_exit_gcc"], platform: platform, opensLibraries: false))
-	parts.push(linuxPartOf("export::Falls.open", archives: ["starts"], functions: ["starts_crash_clang"], platform: platform, opensLibraries: false))
-	parts.push(linuxPartOf("export::Weak.open", archives: ["weak"], functions: ["weak_absent_gcc", "weak_on_glibc_gcc", "weak_length_clang"], platform: platform, opensLibraries: false))
-	parts.push(linuxPartOf("export::WeakBeside.open", archives: ["weak"], functions: ["weak_absent_gcc", "weak_call_guarded_clang", "strlen"], platform: platform, opensLibraries: true))
-	parts.push(linuxPartOf("export::Checked.open", archives: ["fortify"], functions: ["fortify_join_gcc", "fortify_format_clang", "fortify_copy_gcc", "fortify_bounded_clang", "fortify_small_gcc"], platform: platform, opensLibraries: false))
-	parts.push(linuxPartOf("export::Walked.open", archives: ["frames"], functions: ["frames_counted_gcc"], platform: platform, opensLibraries: true))
-	parts.push(linuxPartOf("export::Beside.open", archives: ["unreachable"], functions: ["unreachable_walked_gcc", "unreachable_walked_clang", "unreachable_released_gcc", "unreachable_released_clang"], platform: platform, opensLibraries: true))
-	return parts
-end 'refusedParts'
-
-// servedExecutable builds a program of tests/support/staticparts, a test of the runtime, for a target of Linux, and gives its path.
-function servedExecutable(made TestDirectory, name String, consumes parts backend.ForeignParts, platform ast.Target) returns String
-	let program = "{servedPrograms}/{name}{servedProgramExtension}"
-	let source = try File.readText(FilePath.init(program)) otherwise panic("foreign parts: cannot read {program}")
-	return compileStagedRuntimeTest(made, name: name, source: source, target: platform, countAllocations: false, parts: Option.some(parts))
-end 'servedExecutable'
-
-let servedPartsOutput = ["sorted 1000005 1000007", "switched 9 5 5 6, by a table 5", "errno 1 0", "addresses in tables are the names' own 1 1", "data 187900", "two libraries 3001 47 3 42", "the program called back 66", "frames 1584 9 41 51 5 9", "started 91234 91234, arguments 1, registered 1, static 42", "Glue sees Glue mmmm Starts ----", "Starts sees Glue ---- Starts mmmm", "Without sees Glue ---- Starts ----", "sealed constants: crashed", "closing", "_gcc: destructor of a static object", "_gcc: atexit handler of a constructor", "_clang: destructor without a priority", "_gcc: destructor without a priority", "_clang: destructor 200", "_gcc: destructor 200", "_clang: destructor 101", "_gcc: destructor 101", "closed", ""]
-
-test 'a worker on Linux opens the part of its type alone, starts it as C does, where no page can be made executable too, ends it at the close and says what refuses it'
+test 'a static library on Linux takes the allocator that is loaded before the C library, as every library of its worker does'
 	let platform = hostTarget()
 	if platform.system != ast.TargetSystem.linux then return
-	var made = TestDirectory.make("parts", of: "served")
-	let exe = servedExecutable(made, name: "served", parts: servedParts(platform), platform: platform)
-	for arguments in [StringArray.create(0), ["sealed"]] as Array with StringArray 'runs'
-		let out = linuxRunOf(exe, arguments: arguments)
-		Expect.equal(out.stderr, expected: "")
-		Expect.equal(out.stdout, expected: servedPartsOutput.joined(separator: "\n"))
+	var made = TestDirectory.make("parts", of: "preloaded")
+	let exe = compileRuntimeTestAt(runtimeTestFile(servedProgram), made: made, name: "preloaded", target: platform, countAllocations: false)
+	let plain = linuxRunOf(exe, arguments: ["works"])
+	let preloaded = linuxRunOf(exe, arguments: ["works"], environment: ["LD_PRELOAD={elfFixture(platform, name: "allocates.so")}"])
+	made.ended()
+	Expect.isTrue(plain.stdout.contains("two libraries 3001 47 3 42\n"), message: plain.stdout)
+	Expect.equal(preloaded.stdout, expected: plain.stdout)
+	Expect.equal(preloaded.stderr, expected: "")
+	Expect.equal(target.shellExitCodeOf(preloaded.status), expected: 0)
+end 'a static library on Linux takes the allocator that is loaded before the C library, as every library of its worker does'
+
+let hinderedProgram = "../../tests/support/staticparts/hindered.program"
+
+// hinderedOutput is what that program says where its library that has a call refused has one refused, or not.
+function hinderedOutput(directory String, refused bool) returns String
+	let during = "no worker: the worker process exited with code 127 while it"
+	let parted = "{during} started the static libraries of the type" if refused else "5"
+	let without = "{during} looked up a function" if refused else "1"
+	let needs = "no library: {directory}/needs.so: undefined symbol: glue_names_are_own_gcc"
+	let ending = "_gcc: destructor without a priority\n_gcc: destructor 200\n_gcc: destructor 101\n"
+	return "with a part: {parted}\nwithout: {without}\na library that needs the part: {needs}\nbeside: 91234\n{ending}"
+end 'hinderedOutput'
+
+let closingRefused = "maxon: the system refused a foreign library's worker a wait, a wake or memory that it gives back\n"
+
+test 'a dynamic library beside a static one on Linux that has a call refused, or needs a name of the static one, fails the open, and other types go on'
+	let platform = hostTarget()
+	if platform.system != ast.TargetSystem.linux then return
+	var made = TestDirectory.make("parts", of: "hindered")
+	for name in ["glue.a", "legacy.a", "ctors.a", "refuses.so", "needs.so"] 'fixtures'
+		writeFileBytes(FilePath.joinedSpelling(made.path, name: name), bytes: fileBytes(elfFixture(platform, name: name)))
+	end 'fixtures'
+	let source = try File.readText(FilePath.init(hinderedProgram)) otherwise panic("foreign parts: cannot read {hinderedProgram}")
+	let exe = compileStagedRuntimeTest(made, name: "hindered", source: source, target: platform, countAllocations: false)
+	for refused in ["", "munmap", "mmap"] 'runs'
+		var environment = ["LD_LIBRARY_PATH={made.path}"] as StringArray
+		if not refused.isEmpty() then environment.push("REFUSES={refused}")
+		let out = linuxRunOf(exe, arguments: StringArray.create(0), environment: environment)
+		Expect.equal(out.stdout, expected: hinderedOutput(made.path, refused: not refused.isEmpty()))
+		Expect.equal(out.stderr, expected: "" if refused.isEmpty() else "{closingRefused}{closingRefused}")
 		Expect.equal(target.shellExitCodeOf(out.status), expected: 0)
 	end 'runs'
-	try requireRefusalsTold(exe)
 	made.ended()
-end 'a worker on Linux opens the part of its type alone, starts it as C does, where no page can be made executable too, ends it at the close and says what refuses it'
-
-let refusedPartsOutput = ["no function nobody_has_this_gcc", "_gcc: leaves at the start", "no worker: the worker process exited with code 7 while it started the static libraries of the type", "no worker: the worker process crashed with code 11 while it started the static libraries of the type", "weak names 3 1 4, beside a library 3 105 5", "walked 4", "beside an empty function 1 1 1 1", "checked 5 30508 5 503 7", "crashed with 6", ""]
-
-test 'a part on Linux that lacks a name, or whose constructor ends the worker, fails the open, a weak name may be missing, and a buffer that a call would go past ends the worker'
-	let platform = hostTarget()
-	if platform.system != ast.TargetSystem.linux then return
-	var made = TestDirectory.make("parts", of: "refused")
-	let out = linuxRunOf(servedExecutable(made, name: "refused", parts: refusedParts(platform), platform: platform), arguments: StringArray.create(0))
-	made.ended()
-	Expect.equal(out.stdout, expected: refusedPartsOutput.joined(separator: "\n"))
-	Expect.equal(out.stderr, expected: "sprintf would go past the end of its buffer\n")
-	Expect.equal(target.shellExitCodeOf(out.status), expected: 0)
-end 'a part on Linux that lacks a name, or whose constructor ends the worker, fails the open, a weak name may be missing, and a buffer that a call would go past ends the worker'
-
-// tableOfPart is where in an ELF image the table of the part of a type is: its bytes lie as far from the start of the file as its address from the
-// image's, which is what a word of the table says.
-function tableOfPart(image ByteArray, owner String) returns Count
-	let text = owner.toByteArray()
-	let last = try image.count() - target.partTableHeaderBytes otherwise panic("foreign parts: an image shorter than a table")
-	for i in 0 upto last / ast.wordBytes 'words'
-		let at = target.product(i as Count, b: ast.wordBytes)
-		if target.readLittle(image, at: target.sum(at, b: target.partTableStartOffset), width: ast.wordBytes) != at then continue 'words'
-		let ownerAt = target.sum(at, b: target.readLittle(image, at: target.sum(at, b: target.partTableOwnerOffset), width: ast.wordBytes))
-		if target.sum(ownerAt, b: text.count()) > image.count() then continue 'words'
-		if String.from((try image.slice(ownerAt, endIndex: target.sum(ownerAt, b: text.count())) otherwise panic("foreign parts: a text past the image")).toArray()) == owner then return at
-	end 'words'
-	panic("foreign parts: the image holds no table of {owner}")
-end 'tableOfPart'
-
-// placeOfDefined is where the image has a declared function of a part, which its table says.
-function placeOfDefined(image ByteArray, tableAt Count, name String) returns Count
-	let rows = target.sum(tableAt, b: target.readLittle(image, at: target.sum(tableAt, b: target.partTableFunctionsOffset), width: ast.wordBytes))
-	for i in 0 upto target.readLittle(image, at: target.sum(tableAt, b: target.sum(target.partTableFunctionsOffset, b: ast.wordBytes)), width: ast.wordBytes) 'functions'
-		let row = target.sum(rows, b: target.product(i, b: target.partTableFunctionBytes))
-		let textAt = target.sum(tableAt, b: target.readLittle(image, at: row, width: ast.wordBytes))
-		if String.from((try image.slice(textAt, endIndex: target.sum(textAt, b: name.byteLength())) otherwise panic("foreign parts: a name past the image")).toArray()) == name then return target.readLittle(image, at: target.sum(row, b: 2 * ast.wordBytes), width: ast.wordBytes)
-	end 'functions'
-	panic("foreign parts: the part has no function {name}")
-end 'placeOfDefined'
-
-// More memory than the image has.
-let pastTheImage = 0x10000000000 as Count
-
-// requireRefusalsTold holds the open of the first type of the program called served, at exe, to what the system and C are made to refuse by a change of
-// the table in its image.
-function requireRefusalsTold(exe String) throws TestFailure
-	let image = fileBytesAt(exe)
-	let tableAt = tableOfPart(image, owner: "export::Glue.open")
-	let segmentAt = target.sum(target.partTableSegmentsOffset, b: target.product(objects.PartSegment.relocatedConstants.ordinal as Count, b: 2 * ast.wordBytes))
-	let sizeAt = target.sum(segmentAt, b: ast.wordBytes)
-	// A function that gives 1 in place of the start routine is one whose registration C refused.
-	let refusing = placeOfDefined(image, tableAt: tableAt, name: "glue_names_are_own_gcc")
-	let changes = [(sizeAt, pastTheImage, "Linux refused to open the constants of its static libraries: os error 12"), (target.partTableStartRoutineOffset, refusing, "C refused to register the terminators of its static libraries")]
-	for (offset, value, reason) in changes 'changes'
-		var changed = image.clone()
-		target.writeLittle(changed, at: target.sum(tableAt, b: offset), width: ast.wordBytes, value: value)
-		try File.writeBinary(FilePath.init(exe), content: changed, mode: FilePermission.executable) otherwise panic("foreign parts: {exe} cannot be written")
-		let out = linuxRunOf(exe, arguments: StringArray.create(0))
-		try Expect.equal(out.stdout, expected: "")
-		try Expect.isTrue(out.stderr.contains("Glue does not open: no worker: {reason}"), message: out.stderr)
-	end 'changes'
-end 'requireRefusalsTold'
+end 'a dynamic library beside a static one on Linux that has a call refused, or needs a name of the static one, fails the open, and other types go on'

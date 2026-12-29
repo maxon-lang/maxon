@@ -187,5 +187,5 @@ Optimizations never change a program's behaviour, including its panics and range
 - The runtime — memory management, the scheduler, string and arithmetic helpers — is written in Maxon and
   compiled into each program.
 - There is no C runtime dependency and nothing to ship beside the executable. A program with a
-  [foreign type](/docs/language/foreign-libraries/) loads `ucrtbase.dll`, which Windows has, in its workers, and needs the dynamic libraries
-  that it names. A [static library](/docs/language/foreign-libraries/#static-libraries) that it names is inside the executable.
+  [foreign type](/docs/language/foreign-libraries/) loads the system's C library in its workers, `ucrtbase.dll` on Windows, and needs the
+  dynamic libraries that it names. A [static library](/docs/language/foreign-libraries/#static-libraries) that it names is inside the executable.
