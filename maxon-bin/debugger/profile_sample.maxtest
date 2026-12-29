@@ -83,6 +83,8 @@ type ScriptedSampler implements ThreadSampler
 	var standing as Option with Count
 	// standsIn is the stack a walk finds now, which a test moves as its threads run on.
 	var standsIn as String
+	// readingNanos is how long each reading takes.
+	var readingNanos as Count
 
 	// of is a process listed as `listings` says, none of its threads with a reading written.
 	static function of(consumes listings ScriptedReadings, consumes running project.CountList) returns ScriptedSampler
@@ -92,7 +94,7 @@ type ScriptedSampler implements ThreadSampler
 			zeros.push(0)
 			unwritten.push(project.CountList.create(0))
 		end 'threads'
-		return ScriptedSampler{listings: listings, listingsTaken: 0, unheld: unwritten.clone(), held: unwritten, running: running, unheldTaken: zeros.clone(), heldTaken: zeros.clone(), lastRead: zeros.clone(), holds: zeros.clone(), walks: zeros.clone(), resumes: zeros, standing: Option.none, standsIn: spinStack}
+		return ScriptedSampler{listings: listings, listingsTaken: 0, unheld: unwritten.clone(), held: unwritten, running: running, unheldTaken: zeros.clone(), heldTaken: zeros.clone(), lastRead: zeros.clone(), holds: zeros.clone(), walks: zeros.clone(), resumes: zeros, standing: Option.none, standsIn: spinStack, readingNanos: 0}
 	end 'of'
 
 	// script writes what a thread reads as it runs and while it is held.
@@ -108,6 +110,10 @@ type ScriptedSampler implements ThreadSampler
 	end 'listed'
 
 	function readingOf(mutates self, thread Count) returns ThreadReading
+		let started = Clock.nowNanos() as Count
+		while minus(Clock.nowNanos() as Count, by: started) < readingNanos 'reads'
+			continue 'reads'
+		end 'reads'
 		let cpu = nextReading(unheld, taken: unheldTaken, thread: thread)
 		table.setItemAt(lastRead, at: thread, value: cpu as Count)
 		if running.contains(thread) then return ThreadReading.running(cpu)

@@ -11,13 +11,15 @@ type Needed
 	var isExact as bool
 	// among is strings one of which is in each match, empty where nothing is known.
 	var among as ByteNeedleList
+	// leads is whether each match starts with one of the strings.
+	var leads as bool
 
 	static function exactly(consumes strings ByteNeedleList) returns Needed
-		return Needed{exact: strings, isExact: true, among: ByteNeedleList.create(0)}
+		return Needed{exact: strings, isExact: true, among: ByteNeedleList.create(0), leads: true}
 	end 'exactly'
 
-	static function having(consumes among ByteNeedleList) returns Needed
-		return Needed{exact: ByteNeedleList.create(0), isExact: false, among: among}
+	static function having(consumes among ByteNeedleList, leads bool) returns Needed
+		return Needed{exact: ByteNeedleList.create(0), isExact: false, among: among, leads: leads}
 	end 'having'
 
 	static function nothing() returns Needed
@@ -25,7 +27,7 @@ type Needed
 	end 'nothing'
 
 	static function unknown() returns Needed
-		return Needed.having(ByteNeedleList.create(0))
+		return Needed.having(ByteNeedleList.create(0), leads: false)
 	end 'unknown'
 
 	// needles is strings one of which is in each match.
@@ -57,7 +59,7 @@ end 'neededBy'
 let mostOfSet = 8 as Count
 
 function neededBySet(set ScalarSet, isByte bool) returns Needed
-	if set.size() > mostOfSet then return Needed.unknown() if isByte else Needed.having(leadsOf(set))
+	if set.size() > mostOfSet then return Needed.unknown() if isByte else Needed.having(leadsOf(set), leads: true)
 	var strings = ByteNeedleList.create(0)
 	for range in set.ranges 'ranges'
 		for scalar in range.first as Count to range.last as Count 'scalars'
@@ -102,10 +104,10 @@ function neededByRepeat(tree Tree, child Count, least RepeatCount, most RepeatMo
 	var strings = once.exact.clone()
 	for _ in 1 upto least 'times'
 		let longer = crossed(strings, with: once.exact)
-		if longer.isEmpty() then return Needed.having(strings)
+		if longer.isEmpty() then return Needed.having(strings, leads: true)
 		strings = longer
 	end 'times'
-	return Needed.exactly(strings) if isFixed else Needed.having(strings)
+	return Needed.exactly(strings) if isFixed else Needed.having(strings, leads: true)
 end 'neededByRepeat'
 
 // crossed is each of the first strings followed by each of the others, empty where they are too many or too long.
@@ -124,8 +126,11 @@ function crossed(firsts ByteNeedleList, with ByteNeedleList) returns ByteNeedleL
 end 'crossed'
 
 function neededByConcat(tree Tree, children NodeList) returns Needed
-	var run = ByteNeedleList from [ByteArray.create(0)]
+	let nothing = ByteNeedleList from [ByteArray.create(0)]
+	var run = nothing.clone()
 	var best = ByteNeedleList.create(0)
+	// leading is what each match starts with, where that is known.
+	var leading = ByteNeedleList.create(0)
 	var isExact = true
 	for child in children 'children'
 		let part = neededBy(tree, node: child)
@@ -136,27 +141,34 @@ function neededByConcat(tree Tree, children NodeList) returns Needed
 				continue 'children'
 			end 'joined'
 		end 'exact'
-		isExact = false
+		if isExact 'first'
+			leading = part.among.clone() if part.leads and not part.isExact and run == nothing else run.clone()
+			isExact = false
+		end 'first'
 		best = better(best, other: run)
-		run = part.exact.clone() if part.isExact else ByteNeedleList from [ByteArray.create(0)]
+		run = part.exact.clone() if part.isExact else nothing.clone()
 		if not part.isExact then best = better(best, other: part.among)
 	end 'children'
 	if isExact then return Needed.exactly(run)
-	return Needed.having(better(best, other: run))
+	let chosen = better(best, other: run)
+	let leads = chosen == leading
+	return Needed.having(chosen, leads: leads)
 end 'neededByConcat'
 
 function neededByAlternate(tree Tree, children NodeList) returns Needed
 	var strings = ByteNeedleList.create(0)
 	var isExact = true
+	var leads = true
 	for child in children 'children'
 		let part = neededBy(tree, node: child)
 		if not part.isExact then isExact = false
+		if not part.leads then leads = false
 		let needles = part.needles()
 		if needles.isEmpty() then return Needed.unknown()
 		strings.append(needles)
 		if strings.count() > mostNeedles then return Needed.unknown()
 	end 'children'
-	return Needed.exactly(strings) if isExact else Needed.having(strings)
+	return Needed.exactly(strings) if isExact else Needed.having(strings, leads: leads)
 end 'neededByAlternate'
 
 // better is the strings of the two that a search is quicker to look for: any before none, then the fewer, then the rarer.

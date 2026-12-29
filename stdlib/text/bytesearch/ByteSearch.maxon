@@ -21,6 +21,26 @@ function placeOf(found Count, at Count) returns ElementIndex
 	return try at + found - 1 otherwise panic("ByteSearch: a match lies inside the bytes")
 end 'placeOf'
 
+// shortBytes is how many bytes are searched without a look at which bytes of the needle are rare.
+let shortBytes = 64 as Count
+
+// findRun is ByteSearch.find with two places in the needle, as __Builtins.bytesRarest gives them, which the search looks at first. Any
+// two give the same answer.
+function findRun(needle ArrayView with Byte, rarest Count, within ArrayView with Byte, from Count) returns ElementIndex throws ByteSearchError
+	let size = within.count()
+	let length = needle.count()
+	var at = from
+	while at <= size and length <= size - at 'pieces'
+		// A piece past the first starts where a run that began in the one before would have been found whole.
+		let piece = min(size - at, searchPieceBytes + length)
+		let found = __Builtins.bytesFind(needle, pieceOf(within, at: at, length: piece), rarest)
+		if found != 0 then return placeOf(found, at: at)
+		if piece == size - at then break
+		at = at + searchPieceBytes
+	end 'pieces'
+	throw ByteSearchError.notFound
+end 'findRun'
+
 public type ByteSearch
 	/// The index in `within` of its first byte at or after `from` that is `byte`. Throws `notFound` where none is.
 	public static function findByte(byte Byte, within ArrayView with Byte, from Count = 0) returns ElementIndex throws ByteSearchError
@@ -38,18 +58,8 @@ public type ByteSearch
 	/// The index in `within` of the first place at or after `from` where the bytes of `needle` lie one after another. Throws
 	/// `notFound` where they lie nowhere. An empty `needle` lies at `from`, where `from` is no further than the end.
 	public static function find(needle ArrayView with Byte, within ArrayView with Byte, from Count = 0) returns ElementIndex throws ByteSearchError
-		let size = within.count()
-		let length = needle.count()
-		var at = from
-		while at <= size and length <= size - at 'pieces'
-			// A piece past the first starts where a run that began in the one before would have been found whole.
-			let piece = min(size - at, searchPieceBytes + length)
-			let found = __Builtins.bytesFind(needle, pieceOf(within, at: at, length: piece))
-			if found != 0 then return placeOf(found, at: at)
-			if piece == size - at then break
-			at = at + searchPieceBytes
-		end 'pieces'
-		throw ByteSearchError.notFound
+		let rarest = 0 if within.count() < shortBytes else __Builtins.bytesRarest(needle)
+		return try findRun(needle, rarest: rarest, within: within, from: from)
 	end 'find'
 
 	/// The index in `within` of its last byte before `before` that is `byte`. Throws `notFound` where none is.
@@ -82,7 +92,7 @@ end 'ByteSearch'
 /// Byte strings that a search looks for all at once.
 public typealias ByteNeedleList = Array with ByteArray
 
-// The sets of bytes that __Builtins.bytesFindSets takes: 32 bytes for each of the first bytes of the needles, up to 3.
+// The sets of bytes that __Builtins.bytesFindSets takes: 32 bytes for each of up to 3 bytes in a row of the needles.
 let setBytes = 32 as Count
 
 let setHighOffset = 16 as Count
@@ -93,41 +103,62 @@ let bucketCount = 8 as Count
 
 typealias Bucket = int(0 to 7)
 
-/// A few byte strings, made ready to be looked for together in one pass over the bytes, on the processor's vectors: a search for
-/// any of them takes about as long as one for a single string where few places begin as one of them does.
+/// One byte string or a few, made ready to be looked for together in one pass over the bytes, on the processor's vectors: a search
+/// for any of them takes about as long as one for a single string where few places look like one of them.
 public type ByteNeedles
 	// needles is in order, none of them the start of another, so that the last that is not past a text is the one it starts with.
 	let needles as ByteNeedleList
+	// table is the sets of the bytes from window on of each needle, empty where there is one needle.
 	let table as ByteArray
+	let window as Count
 	let longest as Count
+	// rarest is the two places that a search for the one needle looks at first.
+	let rarest as Count
+	// alikeBits is the bits that all needles have the same in their first bytes, up to 8 of those that each has, and alike what
+	// they are. Needles that differ only in the case of letters are told by them from nearly all that is none of them.
+	let alikeBits as Count
+	let alike as Count
 
 	/// The needles made ready. An empty needle, like none at all, lies nowhere a search could stop, so it panics.
 	public static function of(needles ByteNeedleList) returns ByteNeedles
 		if needles.isEmpty() then panic("ByteNeedles.of: no needle")
-		var width = setMost
+		var shortest = u64.max as Count
 		var longest = 0 as Count
 		for needle in needles 'lengths'
 			if needle.isEmpty() then panic("ByteNeedles.of: an empty needle")
-			width = min(width, needle.count())
+			shortest = min(shortest, needle.count())
 			longest = max(longest, needle.count())
 		end 'lengths'
+		let own = withoutLonger(needles)
+		let only = try own.get(0) otherwise panic("ByteNeedles.of: a needle")
+		if own.count() == 1 then return ByteNeedles{table: ByteArray.create(0), window: 0, longest: longest, rarest: __Builtins.bytesRarest(only), alikeBits: 0, alike: 0, needles: own}
+		let width = min(shortest, setMost)
+		let window = rarestWindow(own, width: width, last: try shortest - width otherwise 0)
 		var table = ByteArray.create((width and setMost) * setBytes)
-		for needle in needles 'needles'
-			let bucket = bucketOf(needle, width: width)
-			for (i, byte) in needle.enumerated() 'places'
-				if i as Count >= width then break 'places'
+		for needle in own 'needles'
+			let bytes = windowOf(needle, at: window, width: width)
+			let bucket = bucketOf(bytes)
+			for (i, byte) in bytes.enumerated() 'places'
 				put(table, place: i as Count, row: (byte as Count) and 15, bucket: bucket)
 				put(table, place: i as Count, row: setHighOffset + ((byte as Count) shr 4), bucket: bucket)
 			end 'places'
 		end 'needles'
-		return ByteNeedles{needles: withoutLonger(needles), table: table, longest: longest}
+		let started = min(shortest, wordBytes)
+		let alike = wordOf(only, length: started)
+		var bits = wordOf(ByteArray.filled(started, value: 0xFF), length: started)
+		for needle in own 'alike'
+			bits = bits and (wordOf(needle, length: started) xor alike xor u64.max)
+		end 'alike'
+		return ByteNeedles{table: table, window: window, longest: longest, rarest: 0, alikeBits: bits, alike: alike and bits, needles: own}
 	end 'of'
 
 	/// The index in `within` of the first place at or after `from` where the bytes of any needle lie. Throws `notFound` where none
 	/// lies.
 	public function find(within ArrayView with Byte, from Count = 0) returns ElementIndex throws ByteSearchError
+		if needles.count() == 1 then return try findRun(needles.get(0), rarest: rarest, within: within, from: from)
 		let size = within.count()
-		var at = from
+		// at is a place of the needles' windows.
+		var at = try from + window otherwise throw ByteSearchError.notFound
 		while at < size 'pieces'
 			// A piece past the first starts where a needle that began in the one before would have been found whole.
 			let piece = min(size - at, try searchPieceBytes + longest otherwise size)
@@ -137,14 +168,17 @@ public type ByteNeedles
 				at = at + searchPieceBytes
 				continue 'pieces'
 			end 'none'
-			let place = placeOf(found, at: at)
+			let seen = placeOf(found, at: at)
+			let place = try seen - window otherwise panic("ByteNeedles.find: a window lies after the place it is of")
 			if self.liesAt(place, within: within) then return place
-			at = try place + 1 otherwise panic("ByteNeedles.find: a place inside the bytes")
+			at = try seen + 1 otherwise panic("ByteNeedles.find: a place inside the bytes")
 		end 'pieces'
 		throw ByteSearchError.notFound
 	end 'find'
 
 	function liesAt(place ElementIndex, within ArrayView with Byte) returns bool
+		let word = try within.readWord64(place as Count) as Count otherwise alike
+		if (word and alikeBits) != alike then return false
 		var low = 0 as Count
 		var high = needles.count()
 		while low < high 'halves'
@@ -207,12 +241,45 @@ end 'orderOf'
 // caseBit is the bit in which the two cases of an ASCII letter differ.
 let caseBit = 0x20 as Count
 
-// bucketOf is the bucket of a needle: needles whose first bytes differ only in the case of letters share one, whose sets then stay
+let wordBytes = 8 as Count
+
+// wordOf is the first bytes of a needle, so many of them, as the word that a read of the bytes gives.
+function wordOf(needle ByteArray, length Count) returns Count
+	var bytes = ByteArray.create(0)
+	bytes.append(pieceOf(needle, at: 0, length: length).toArray())
+	bytes.resize(wordBytes)
+	return try bytes.readWord64(0) as Count otherwise panic("ByteNeedles.of: the bytes of a word")
+end 'wordOf'
+
+// windowOf is width bytes of a needle from a place on that every needle has.
+function windowOf(needle ByteArray, at Count, width Count) returns ArrayView with Byte
+	return pieceOf(needle, at: at, length: width)
+end 'windowOf'
+
+// rarestWindow is the place, no later than last, from which width bytes of the needles are the rarest, the first of those as rare.
+function rarestWindow(needles ByteNeedleList, width Count, last Count) returns Count
+	var best = 0 as Count
+	var bestRank = u64.max as Count
+	for at in 0 to last 'places'
+		var rank = 0 as Count
+		for needle in needles 'needles'
+			for byte in windowOf(needle, at: at, width: width) 'bytes'
+				rank = try rank + __Builtins.byteRank(byte) otherwise panic("ByteNeedles.of: a sum of ranks")
+			end 'bytes'
+		end 'needles'
+		if rank < bestRank 'rarer'
+			best = at
+			bestRank = rank
+		end 'rarer'
+	end 'places'
+	return best
+end 'rarestWindow'
+
+// bucketOf is the bucket of the window of a needle: windows that differ only in the case of letters share one, whose sets then stay
 // as narrow as they can.
-function bucketOf(needle ByteArray, width Count) returns Bucket
+function bucketOf(window ArrayView with Byte) returns Bucket
 	var bucket = 0 as Bucket
-	for (i, byte) in needle.enumerated() 'bytes'
-		if i as Count >= width then break 'bytes'
+	for byte in window 'bytes'
 		bucket = (((bucket as Count) * 5 + ((byte as Count) or caseBit)) mod bucketCount) as Bucket
 	end 'bytes'
 	return bucket

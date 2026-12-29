@@ -48,7 +48,7 @@ line.
 | `walk/` | the directories, the ignore rules, the globs and the file types |
 | `regex/` | the parser, the program, the lazy automaton, the simulation, the backtracking matcher and the literals that a search looks for first |
 | `search/` | the search of one file, its decoding and its output |
-| `run/` | the threads, and the parts that a large file is searched in |
+| `run/` | the threads, the order of their output, and the parts that a large file is searched in |
 | `cache/` | the index of `--cache` |
 | `zstd/` | the reader of zstd |
 

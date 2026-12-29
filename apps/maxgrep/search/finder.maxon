@@ -66,11 +66,11 @@ type Finder
 	// ahead is the next lines that hit, which a search for those that do not keeps until it is past them.
 	var ahead as Option with Block
 	var aheadFrom = 0 as Count
-	// needles is the strings one of which every match has, where there are several.
+	// needles is the strings one of which every match has, where there are any.
 	let needles as Option with ByteNeedles
 
 	export static function make(consumes pattern regex.Regex, terminator Byte, multiline bool, invert bool) returns Finder
-		let needles = Option.some(ByteNeedles.of(pattern.needles)) if pattern.needles.count() > 1 else Option.none
+		let needles = Option.some(ByteNeedles.of(pattern.needles)) if not pattern.needles.isEmpty() else Option.none
 		return Finder{needles: needles, pattern: pattern, lines: Lines.of(terminator), multiline: multiline, invert: invert, ahead: Option.none}
 	end 'make'
 
@@ -115,26 +115,30 @@ type Finder
 	// needleFrom is the first place at or after from where a needle lies.
 	function needleFrom(bytes ByteArray, from Count) returns ElementIndex throws ByteSearchError
 		return match needles 'needles'
-			some(several) gives try several.find(bytes, from: from)
-			none gives try ByteSearch.find(try pattern.needles.get(0) otherwise panic("needleFrom: the one needle"), within: bytes, from: from)
+			some(ready) gives try ready.find(bytes, from: from)
+			none gives panic("needleFrom: a pattern with needles")
 		end 'needles'
 	end 'needleFrom'
 
 	// nextByNeedle looks for the bytes that every match has and asks the pattern of the lines that have them.
 	function nextByNeedle(mutates self, bytes ByteArray, from Count) returns Option with Block
 		var at = from
+		// readTo is how far the pattern was read from the needles before. From a needle in there it is not read on its own, since many of
+		// them in a long line would each read the rest of it.
+		var readTo = from
 		while at < bytes.count() 'candidates'
-			let found = try self.needleFrom(bytes, from: at) otherwise return Option.none
-			let block = lines.blockOf(bytes, at: found as Count)
-			if pattern.isNeedle then return Option.some(block)
-			if pattern.startsAtNeedle 'held'
-				let (place, isSure) = placeOf(pattern.endFrom(bytes, from: found as Count, to: lines.textStop(bytes, block: block)))
-				if isSure and place < u64.max then return Option.some(block)
+			let found = (try self.needleFrom(bytes, from: at) otherwise return Option.none) as Count
+			if pattern.startsAtNeedle and not pattern.isNeedle and found >= readTo 'held'
+				let (place, isSure) = placeOf(pattern.endFrom(bytes, from: found, to: bytes.count()))
+				if isSure and place < u64.max then return Option.some(lines.blockOf(bytes, at: found))
 				if isSure 'elsewhere'
-					at = after(found as Count)
+					at = after(found)
+					readTo = pattern.readTo()
 					continue 'candidates'
 				end 'elsewhere'
 			end 'held'
+			let block = lines.blockOf(bytes, at: found)
+			if pattern.isNeedle then return Option.some(block)
 			if self.matchesLine(bytes, block: block) then return Option.some(block)
 			at = block.stop
 		end 'candidates'

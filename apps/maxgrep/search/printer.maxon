@@ -25,9 +25,11 @@ export type Printer
 	var contextPathFields = ByteArray.create(0)
 	let lines as Lines
 	var links as Links
+	// afterNumber is what comes after a line's number.
+	let afterNumber as ByteArray
 
 	export static function make(settings frozen with settings.Settings, consumes replacement Replacements) returns Printer
-		return Printer{settings: settings.clone(), replacement: replacement, pathStart: ByteArray.create(0), lines: Lines.of(settings.terminator()), links: Links.make(settings)}
+		return Printer{settings: settings.clone(), replacement: replacement, pathStart: ByteArray.create(0), lines: Lines.of(settings.terminator()), links: Links.make(settings), afterNumber: settings.matchSeparator.toByteArray()}
 	end 'make'
 
 	// begin makes the printer ready for another file.
@@ -255,6 +257,18 @@ export type Printer
 		end 'matches'
 	end 'selected'
 
+	// plainLine writes a selected line where nothing is asked for but its file and its number (Settings.isPlain).
+	export function plainLine(mutates self, bytes ByteArray, block Block, number Count)
+		self.pushHeading()
+		if settings.fileNames and not settings.heading then self.pushPathField(true)
+		if settings.lineNumbers 'number'
+			pushNumber(out, number: number)
+			pushSlice(out, bytes: afterNumber, first: 0, last: afterNumber.count())
+		end 'number'
+		self.pushBytes(bytes, first: block.start, last: block.stop)
+		if lines.textStop(bytes, block: block) == block.stop then self.pushLineEnd()
+	end 'plainLine'
+
 	// selectedLines writes each line with the column of the first match, wherever that lies.
 	function selectedLines(mutates self, bytes ByteArray, block Block, number Count, offset Count, matches Matches)
 		let column = Option.none if matches.isEmpty() else Option.some(columnOf(matches.get(0), block: block))
@@ -422,9 +436,26 @@ export typealias GroupLists = Array with regex.Counts
 
 // pushNumber writes a number in decimal.
 function pushNumber(mutates text ByteArray, number Count)
-	if number >= 10 then pushNumber(text, number: number / 10)
-	text.push((0x30 + number mod 10) as Byte)
+	// The digits of a word's bytes are written at once, the first in the lowest byte.
+	if number >= pastWordOfDigits then pushNumber(text, number: number / pastWordOfDigits)
+	var rest = number mod pastWordOfDigits
+	var word = 0 as Count
+	var count = 0 as Count
+	while rest > 0 or count == 0 or (number >= pastWordOfDigits and count < digitsOfWord) 'digits'
+		word = ((word and wordOfDigitsLeft) shl 8) or (0x30 + rest mod 10)
+		rest = rest / 10
+		count = after(count)
+	end 'digits'
+	text.appendWord64(word as Word64)
+	text.truncate(try text.count() - (digitsOfWord - count) otherwise panic("pushNumber: the word just written"))
 end 'pushNumber'
+
+let digitsOfWord = 8 as Count
+
+let pastWordOfDigits = 100000000 as Count
+
+// wordOfDigitsLeft is the bytes of a word that still have room above them.
+let wordOfDigitsLeft = 0x00FFFFFFFFFFFFFF as Count
 
 function pushSlice(mutates text ByteArray, bytes ByteArray, first Count, last Count)
 	if first >= last then return

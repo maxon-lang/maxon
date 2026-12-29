@@ -40,16 +40,38 @@
 		return sampled.finish(ProfileRun.make("app.exe", ending: ending, kind: kind, minPercent: 0.0))
 	end 'reportOfEnding'
 
-	// lossHeardReport ticks the child, the loss of whose exit is there to be heard, under a scripted process of one thread, and is the
-	// report of it. The deadline is for a hang alone.
-	function lossHeardReport(mutates child ProgramChild) returns ProfileReport
-		child.waits.park(WakeSource.lost, arrival: async lostAtOnce())
+	typealias ReadingPeriods = int(0 to 2)
+
+	// tickedOver ticks the child under a scripted process of one thread, whose samples of a tick take so many of its periods. The
+	// deadline is for a hang alone.
+	function tickedOver(mutates child ProgramChild, readingPeriods ReadingPeriods) returns (TickedRun, ThreadCharges)
 		let request = ProfileRequest.make(runningLaunch(), timeoutMs: childWaitMs as DurationMs, captureGoal: Option.none, rateHz: 1000, minPercent: 0.0, format: ProfileFormat.text, exitHold: false, loaderHold: false)
 		var sampler = oneThread([0], held: project.CountList.create(0), running: false)
+		sampler.readingNanos = (readingPeriods as Count) * (request.period() as Count)
 		var charges = ThreadCharges.new(request.period())
 		let ticked = tickedRun(request, child: child, sampler: sampler, charges: charges, deadline: RunDeadline.from(Clock.nowMs(), timeoutMs: request.timeoutMs))
+		return (ticked, charges)
+	end 'tickedOver'
+
+	// lossHeardReport is the report of a run of the child, the loss of whose exit is there to be heard.
+	function lossHeardReport(mutates child ProgramChild) returns ProfileReport
+		child.waits.park(WakeSource.lost, arrival: async lostAtOnce())
+		let (ticked, charges) = tickedOver(child, readingPeriods: 0)
 		return reportOfEnding(endingOf(ticked.exit.clone(), endedAt: ticked.endedAt.clone()), charges: charges, ticks: ticked.ticks)
 	end 'lossHeardReport'
+
+	// floodLines is lines enough to fill the pipe of any host many times.
+	let floodLines = 60000 as Count
+
+	// floodLaunch is a program that writes the file's lines and ends.
+	function floodLaunch(file FilePath) returns ProgramLaunch
+		return match ast.Target.host().system 'system'
+			windows gives ProgramLaunch.make("C:\\Windows\\System32\\findstr.exe", arguments: ["line", file.path.clone()])
+			linux or
+			macos gives ProgramLaunch.make("/bin/cat", arguments: [file.path.clone()])
+			wasi gives panic("debugger: the compiler runs on no Wasi")
+		end 'system'
+	end 'floodLaunch'
 
 	// expectLost holds a report to say that its exit code was lost, by the words of each of its forms and by its exit code.
 	function expectLost(report ProfileReport, partial String, what String) throws TestFailure
@@ -91,6 +113,17 @@
 		try Expect.isFalse(report.text().contains("PARTIAL"), message: "a run whose exit is known is partial: {report.text()}")
 		try Expect.equal(profileCodeOf(report.run.ending), expected: profileCompleted, message: "the profile's own code")
 	end 'a profile whose program s exit has come is not partial though the loss is heard too'
+
+	test 'a program that writes much runs on though the samples of a tick take longer than its period'
+		let scratch = try TestScratch.outsideCheckout() otherwise panic("profile run test: the test runs under no maxon test")
+		let file = scratch.join("flood.txt")
+		try File.writeText(file, content: "{StringArray.filled(floodLines, value: "a line of the flood").joined("\n")}\n") otherwise panic("profile run test: the flood is not written")
+		var child = startedChild(floodLaunch(file))
+		let (ticked, _) = tickedOver(child, readingPeriods: 2)
+		child.finish()
+		try File.delete(file) otherwise panic("profile run test: the flood is not deleted")
+		try Expect.isTrue(ticked.exit.isSome(), message: "the program waits on its pipe after {ticked.ticks} ticks")
+	end 'a program that writes much runs on though the samples of a tick take longer than its period'
 
 	test 'a lost exit that the poll of the program gives is partial too, unless the profile killed the program at its goal'
 		let lost = ProgramExit.lost(LossReason.exitUntold)

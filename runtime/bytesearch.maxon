@@ -198,6 +198,21 @@ function rarestAt(needle Count, length Count, besides Count) returns Count
 	return best
 end 'rarestAt'
 
+// placeBits is where the second of the two places of bytesRarestSpan starts.
+let placeBits = 32 as Count
+
+let placeMask = 0xffffffff as Count
+
+// bytesRarestSpan is the places of the two rarest bytes of a run of bytes in a span of a byte array, the second in the high bits.
+function bytesRarestSpan(box Count, start Count, count Count) returns Count
+	if count < 2 then return 0
+	let needle = collectionPlace(box, index: start, elementBytes: byteBytes)
+	sanitizeRange("rt.bytesRarest", address: needle, count: count)
+	let first = rarestAt(needle, length: count, besides: count)
+	let second = rarestAt(needle, length: count, besides: first) and placeMask
+	return (first and placeMask) or (second shl placeBits)
+end 'bytesRarestSpan'
+
 // strayTolerance is how many places the search by two bytes may stop at in vain, besides one for each strayStride bytes it has
 // passed, before the rolling hash takes the rest over, which reads each byte once whatever the bytes are, as Go's bytes.Index
 // goes over to Rabin-Karp.
@@ -206,13 +221,14 @@ let strayTolerance = 64 as Count
 let strayStride = 8 as Count
 
 // spanFindRun is the position, plus 1, of the first place at which the length bytes of needle, 2 or more, lie in the size bytes at
-// an address, or 0. It looks for the two rarest bytes of the needle at their distance, a vector of places at a time, and compares
-// the whole where both are there.
-function spanFindRun(bytes Count, size Count, needle Count, length Count) returns Count
+// an address, or 0. It looks for the needle's bytes at the two places of rarest at their distance, a vector of places at a time, and
+// compares the whole where both are there.
+function spanFindRun(bytes Count, size Count, needle Count, length Count, rarest Count) returns Count
 	let places = __Raw.wrappingAdd(__Raw.wrappingSub(size, right: length), right: 1)
 	if places < spanVectorBytes then return spanFindRolling(bytes, places: places, needle: needle, length: length, from: 0)
-	let firstAt = rarestAt(needle, length: length, besides: length)
-	let secondAt = rarestAt(needle, length: length, besides: firstAt)
+	let firstAt = rarest and placeMask
+	let secondAt = rarest shr placeBits
+	if firstAt >= length or secondAt >= length then panic("a search for a run of bytes takes two places in it")
 	let firstByte = __Raw.loadByte(needle, offset: firstAt)
 	let secondByte = __Raw.loadByte(needle, offset: secondAt)
 	#if arch(x64)
@@ -350,7 +366,7 @@ end 'rolled'
 
 // bytesFindSpans is the position in a span of a byte array, plus 1, of the first place at which the bytes of another span lie in it,
 // or 0. An empty run of bytes lies at the start.
-function bytesFindSpans(needleBox Count, needleStart Count, needleCount Count, box Count, start Count, count Count) returns Count
+function bytesFindSpans(needleBox Count, needleStart Count, needleCount Count, box Count, start Count, count Count, rarest Count) returns Count
 	if needleCount == 0 then return 1
 	if needleCount > count then return 0
 	let bytes = collectionPlace(box, index: start, elementBytes: byteBytes)
@@ -358,7 +374,7 @@ function bytesFindSpans(needleBox Count, needleStart Count, needleCount Count, b
 	sanitizeRange("rt.bytesFind", address: bytes, count: count)
 	sanitizeRange("rt.bytesFind", address: needle, count: needleCount)
 	if needleCount == 1 then return addressFindByte(bytes, size: count, byte: __Raw.loadByte(needle, offset: 0))
-	return spanFindRun(bytes, size: count, needle: needle, length: needleCount)
+	return spanFindRun(bytes, size: count, needle: needle, length: needleCount, rarest: rarest)
 end 'bytesFindSpans'
 
 // bytesFindLastByteSpan is the position in a span of a byte array, plus 1, of its last byte that is byte, or 0.
@@ -396,6 +412,22 @@ function sumOfBytes(word Count) returns Count
 	return __Raw.wrappingAdd(fours and rollingMask, right: fours shr 32)
 end 'sumOfBytes'
 
+// sumsLeast is the fewest bytes whose matches are added up a vector at a time. In fewer the matches are taken from each mask.
+let sumsLeast = 128 as Count
+
+let laneMask = spanVectorBytes - 1
+
+// matchesIn is how many bytes a mask of vectorMatchMask names.
+function matchesIn(mask Count) returns Count
+	var left = mask
+	var named = 0 as Count
+	while left != 0 'matches'
+		left = withoutLowestByte(left)
+		named = __Raw.wrappingAdd(named, right: 1)
+	end 'matches'
+	return named
+end 'matchesIn'
+
 // bytesCountByteSpan is how many bytes of a span of a byte array are byte.
 function bytesCountByteSpan(byte Byte, box Count, start Count, count Count) returns Count
 	let bytes = collectionPlace(box, index: start, elementBytes: byteBytes)
@@ -413,7 +445,7 @@ function bytesCountByteSpan(byte Byte, box Count, start Count, count Count) retu
 	let spread = spreadByte(byte)
 	let wanted = __Raw.vectorOfWords(spread, high: spread)
 	let ones = __Raw.vectorOfWords(lowBits, high: lowBits)
-	while __Raw.wrappingSub(count, right: at) >= spanVectorBytes 'rounds'
+	while __Raw.wrappingSub(count, right: at) >= sumsLeast 'rounds'
 		var sums = __Raw.vectorZero()
 		let vectors = min(__Raw.wrappingSub(count, right: at) / spanVectorBytes, countRound)
 		for _ in 0 upto vectors 'vectors'
@@ -422,6 +454,16 @@ function bytesCountByteSpan(byte Byte, box Count, start Count, count Count) retu
 		end 'vectors'
 		total = __Raw.wrappingAdd(total, right: __Raw.wrappingAdd(sumOfBytes(__Raw.vectorWord(sums, lane: 0)), right: sumOfBytes(__Raw.vectorWord(sums, lane: 1))))
 	end 'rounds'
+	while __Raw.wrappingSub(count, right: at) >= spanVectorBytes 'vectors'
+		total = __Raw.wrappingAdd(total, right: matchesIn(equalMask(bytes, at: at, wanted: wanted)))
+		at = __Raw.wrappingAdd(at, right: spanVectorBytes)
+	end 'vectors'
+	if at < count and count >= spanVectorBytes 'last'
+		// The last vector is read again, without the bytes of it that are counted.
+		let start = __Raw.wrappingSub(count, right: spanVectorBytes)
+		let counted = (__Raw.wrappingSub(at, right: start) and laneMask) * __Raw.vectorMatchStride()
+		return __Raw.wrappingAdd(total, right: matchesIn(equalMask(bytes, at: start, wanted: wanted) shr counted))
+	end 'last'
 	while at < count 'bytes'
 		if __Raw.loadByte(bytes, offset: at) == byte then total = __Raw.wrappingAdd(total, right: 1)
 		at = __Raw.wrappingAdd(at, right: 1)

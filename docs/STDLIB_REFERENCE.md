@@ -7918,7 +7918,8 @@ The time of a search grows with the bytes it reads, whatever the bytes and the n
 
 ### ByteNeedles
 
-`ByteNeedles` looks for several byte strings in one pass over the bytes. It is made once and used for any number of searches.
+`ByteNeedles` looks for one byte string or for several in one pass over the bytes. It is made once and used for any number of
+searches, so for many short searches for the same string it is quicker than `ByteSearch.find`.
 
 | Member | Returns | Throws | Description |
 |--------|---------|--------|-------------|

@@ -190,6 +190,7 @@ export type Searcher
 	// needsMatches is whether the places of the matches are asked for, and not only their lines.
 	let needsMatches as bool
 	let hasReplacement as bool
+	let isPlain as bool
 	// writer writes what is found as it is found, none where the caller takes it from the printer.
 	export var writer as Option with Writer
 	// base is the offset in the file of the buffer's first byte.
@@ -226,7 +227,7 @@ export type Searcher
 		let hasReplacement = settings.replacement.isSome()
 		let asks = settings.colored or settings.onlyMatching or settings.columns or settings.perMatch or settings.stats
 		let counts = settings.report == settings.Report.countMatches or settings.report == settings.Report.json
-		return Searcher{settings: settings.clone(), finder: finder, decoder: Decoder.make(settings.encoding), records: Records.make(settings.lineNumbers), printer: Printer.make(settings, replacement: parts), buffer: ByteArray.create(roomAtFirst, zeroed: false), tail: ByteArray.create(0), needsMatches: asks or counts or hasReplacement, hasReplacement: hasReplacement, writer: Option.none, nul: Option.none, trouble: Option.none}
+		return Searcher{settings: settings.clone(), finder: finder, decoder: Decoder.make(settings.encoding), records: Records.make(settings.lineNumbers), printer: Printer.make(settings, replacement: parts), buffer: ByteArray.create(roomAtFirst, zeroed: false), tail: ByteArray.create(0), needsMatches: asks or counts or hasReplacement, hasReplacement: hasReplacement, isPlain: settings.isPlain(), writer: Option.none, nul: Option.none, trouble: Option.none}
 	end 'make'
 
 	// search searches what the feed gives as a file that is shown by a name, and gives what it found. A file that is not named
@@ -400,6 +401,10 @@ export type Searcher
 
 	// part searches the whole lines of the buffer from a place on.
 	function part(mutates self, from Count)
+		if isPlain and not nul.isSome() 'plain'
+			self.plainPart(from)
+			return
+		end 'plain'
 		var at = from
 		while not isFull 'lines'
 			let next = finder.next(buffer, from: at)
@@ -418,6 +423,21 @@ export type Searcher
 		if settings.report == settings.Report.lines or settings.report == settings.Report.json then self.writeAfter(buffer.count())
 		if isFull and afterLeft == 0 then isDone = true
 	end 'part'
+
+	// plainPart is part where each selected line is written as it is.
+	function plainPart(mutates self, from Count)
+		var at = from
+		while true 'lines'
+			let next = finder.next(buffer, from: at)
+			if not next.isSome() then return
+			let block = next.unwrap()
+			tally.lines = plus(tally.lines, other: 1)
+			let place = self.numberAt(block.start)
+			printer.plainLine(buffer, block: block, number: place)
+			written = block.stop
+			at = block.stop
+		end 'lines'
+	end 'plainPart'
 
 	// passLines takes lines from those after the last selected one, which end the search once none is left.
 	function passLines(mutates self, first Count, last Count)
