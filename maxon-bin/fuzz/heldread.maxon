@@ -676,8 +676,14 @@ function printedHeld(program ReadProgram, body HeldBody, printed ast.NodeID) ret
 		return Option.some(HeldFound.make(try argumentAt(program, call: init, at: 0), body: body.clone(), destination: HeldDestination.lazyArgument if lazily else HeldDestination.beside, met: met))
 	end 'passed'
 	if params.count() == 3 and params.get(2).name == "pick" 'returned'
-		let inside = HeldBody.of(program, decl: decl, given: body.inits.clone())
-		let given = try inside.statementAt(try inside.lastAt())
+		var inside = HeldBody.of(program, decl: decl, given: body.inits.clone())
+		let tail = try inside.lastAt()
+		var given = try inside.statementAt(tail)
+		// What a for hands is returned from inside the loop, which no pass ends.
+		if tail > 0 and program.kindOf(try inside.statementAt(tail - 1)) == ast.NodeKind.forStmt 'walks'
+			inside.enter(program, loop: try inside.statementAt(tail - 1))
+			given = try inside.statementAt(0)
+		end 'walks'
 		if program.kindOf(given) != ast.NodeKind.returnStmt then return Option.none
 		let met = try metAfter(program, body: body, name: name, last: at)
 		return Option.some(HeldFound.make(ast.returnStmtValue(program.parsed.tree, id: given), body: inside, destination: HeldDestination.returned, met: met))
@@ -973,7 +979,7 @@ function traceRoots(program ReadProgram, body HeldBody, e ast.NodeID, mutates ro
 	end 'literal' else if kind == ast.NodeKind.strLit 'interpolated'
 		let inner = interpolatedCall(program, e: e)
 		if inner.isSome() then try traceRoots(program, body: body, e: inner.unwrap(), roots: roots)
-	end 'interpolated' else if kind != ast.NodeKind.intLit and kind != ast.NodeKind.boolLit 'unknown'
+	end 'interpolated' else if kind != ast.NodeKind.intLit and kind != ast.NodeKind.boolLit and kind != ast.NodeKind.collectionLitExpr 'unknown'
 		throw Unread.unrecognised("a value written as a {kind.name}")
 	end 'unknown'
 end 'traceRoots'
@@ -1105,9 +1111,19 @@ function heldKind(program ReadProgram, body HeldBody, e ast.NodeID) returns Held
 	return try heldKindOf(program, type: try typeOf(program, body: body, e: e))
 end 'heldKind'
 
-// walkedKind is what a walk of the subject lends: a String of an array, and what the current of a cursor of the program gives.
+// walkedKind is what a walk of the subject lends: what the current of a cursor of the program gives, an element of an array
+// of values that borrow, and else a String.
 function walkedKind(program ReadProgram, body HeldBody, subject ast.NodeID) returns HeldKind throws Unread
-	if program.kindOf(subject) == ast.NodeKind.callExpr 'call'
+	let kind = program.kindOf(subject)
+	if kind == ast.NodeKind.nameExpr then return try walkedKind(program, body: body, subject: try body.madeAs(ast.nameExprName(program.parsed.tree, id: subject).clone()))
+	if kind == ast.NodeKind.castExpr then return try elementKind(program, type: ast.castExprTarget(program.parsed.tree, id: subject))
+	// A field that is walked holds what its record was made of.
+	if kind == ast.NodeKind.memberExpr 'field'
+		let made = try body.madeAs(program.nameOf(ast.memberExprObj(program.parsed.tree, id: subject)))
+		if program.kindOf(made) != ast.NodeKind.callExpr then return HeldKind.place
+		return try walkedKind(program, body: body, subject: try onlyArgument(program, call: made))
+	end 'field'
+	if kind == ast.NodeKind.callExpr 'call'
 		let declared = program.calleeOf(subject)
 		if declared.isSome() and declared.clone().unwrap().isStatic 'walk'
 			let owner = program.nameOf(ast.memberExprObj(program.parsed.tree, id: ast.callExprCallee(program.parsed.tree, id: subject)))
@@ -1117,6 +1133,18 @@ function walkedKind(program ReadProgram, body HeldBody, subject ast.NodeID) retu
 	end 'call'
 	return HeldKind.place
 end 'walkedKind'
+
+// elementKind is what an element of the array that a typealias names is, and a String for any other type.
+function elementKind(program ReadProgram, type ast.NodeID) returns HeldKind throws Unread
+	var slot as Count
+	if not program.aliases.find(ast.typeRefName(program.parsed.tree, id: type).clone(), slot: slot) then return HeldKind.place
+	let instance = program.aliases.valueAt(slot).instance
+	if instance == 0 then return HeldKind.place
+	let args = program.listed(ast.typeRefTypeArgsRef(program.parsed.tree, id: instance))
+	let element = try args.get(0) otherwise return HeldKind.place
+	if ast.typeRefName(program.parsed.tree, id: element) == "String" then return HeldKind.place
+	return try heldKindOf(program, type: HeldType.make(element, borrowed: true))
+end 'elementKind'
 
 function heldMethodOf(program ReadProgram, record String, method String) returns ast.FuncDecl throws Unread
 	var at as Count

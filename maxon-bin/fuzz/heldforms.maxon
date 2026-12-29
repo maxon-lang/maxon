@@ -110,7 +110,7 @@ enum Unwritable
 	startGivesPromise = "'async' gives a promise and nothing else"
 	interpolationGivesText = "an interpolation gives a new String and nothing else"
 	conversionGivesInterface = "a conversion to an interface gives an interface value, and no function type or promise conforms to one"
-	forGivesElements = "a for gives the elements of what it walks, and an array or a cursor of the table gives Strings and records"
+	forGivesElements = "a for lends what it walks, and an await and a cancel take their promise over"
 	fieldDefaultOwns = "a field default names no value of the program's run, so a String or an interface value that it makes is the record's own"
 	notWalked = "a for walks a view, a cursor or a String, and nothing else that the table holds"
 	staticReachesNone = "the initializer of a static let calls a factory of constants alone, so no value of a lender reaches it"
@@ -295,6 +295,8 @@ type HeldCell
 	// nothing, and a lent place that a function throws, which is refused by another code where the lender is a parameter's.
 	function calmedAsWritten() returns bool
 		if conflict != HeldConflict.ended then return false
+		// Over a variable the variable of a for is refused by another rule than over what its statement makes.
+		if source == HeldOrigin.walked and (held == HeldKind.mutatingFunction or (self.walksMoved() and destination == HeldDestination.returned)) then return true
 		if destination == HeldDestination.thrown then return self.isLentPlace()
 		let takes = destination == HeldDestination.coroutine or destination == HeldDestination.beside or destination == HeldDestination.returned or destination == HeldDestination.setsArgument or destination == HeldDestination.genericCode or destination == HeldDestination.ifBinding
 		return source == HeldOrigin.started and takes
@@ -342,6 +344,28 @@ type HeldCell
 			storedByCall gives Option.none
 		end 'destination'
 	end 'lazyException'
+
+	// walksMoved is whether what a for hands its body is moved where a name takes it, not copied.
+	function walksMoved() returns bool
+		if source != HeldOrigin.walked then return false
+		return match held 'held'
+			cursor or
+			holder or
+			mutatingFunction gives true
+			place or
+			view or
+			function or
+			promise or
+			boxed or
+			element gives false
+		end 'held'
+	end 'walksMoved'
+
+	// walkedMoveCode refuses to move the variable of a for: one over a value that the statement makes is refused where its
+	// function returns it as what escapes.
+	function walkedMoveCode() returns String
+		return diag.errBorrowEscapes.clone() if conflict == HeldConflict.ended and destination == HeldDestination.returned else diag.errMoveOutOfBorrow.clone()
+	end 'walkedMoveCode'
 
 	// isLentPlace is whether what is held is a place that a call lends, which moves into no owner.
 	function isLentPlace() returns bool
@@ -637,14 +661,14 @@ type HeldCell
 	function fromWalk() returns Option with HeldAnswer
 		return match held 'held'
 			place or
-			element gives Option.none
+			element or
 			view or
 			cursor or
 			holder or
 			function or
 			mutatingFunction or
-			promise or
-			boxed gives Option.some(HeldAnswer.unwritable(Unwritable.forGivesElements))
+			boxed gives Option.none
+			promise gives Option.some(HeldAnswer.unwritable(Unwritable.forGivesElements))
 		end 'held'
 	end 'fromWalk'
 
@@ -726,7 +750,7 @@ type HeldCell
 				moved or
 				exchanged or
 				scopeEnded gives Option.none
-				ended gives Option.some(HeldAnswer.unwritable(Unwritable.capturesByName))
+				ended gives Option.none if source == HeldOrigin.walked else Option.some(HeldAnswer.unwritable(Unwritable.capturesByName))
 			end 'conflict'
 		end 'held'
 	end 'heldUnderConflict'
@@ -948,6 +972,8 @@ type HeldCell
 		if held == HeldKind.element then return diag.errMoveOutOfField.clone()
 		// Code over a type parameter lends back what it is lent, so a value of the statement is all that it is given.
 		if destination == HeldDestination.genericCode then return diag.errBorrowEscapes.clone()
+		// The variable of a for stands for what is lent to its loop.
+		if source == HeldOrigin.walked then return diag.errMoveOutOfBorrow.clone()
 		// A function that throws what it makes is lent the lender.
 		if destination == HeldDestination.thrown then return diag.errMoveOutOfField.clone() if conflict == HeldConflict.ended else diag.errMoveOutOfBorrow.clone()
 		// A lazy parameter lends what it gives, as a parameter does.
@@ -1010,6 +1036,9 @@ type HeldCell
 	function excepted() returns Option with HeldAnswer
 		// What a call of a closure of the function's own gives lies in that closure.
 		if (destination == HeldDestination.returned or destination == HeldDestination.thrown) and source == HeldOrigin.calledBorrower and held != HeldKind.promise then return Option.some(HeldAnswer.impossible(diag.errBorrowEscapes))
+		// The variable of a for that owns storage, or changes what it captured, moves into no name and no closure.
+		if source == HeldOrigin.walked and held == HeldKind.mutatingFunction and conflict == HeldConflict.ended then return Option.some(HeldAnswer.impossible(diag.errMutatesLoopSource))
+		if self.walksMoved() and destination != HeldDestination.coroutine then return Option.some(HeldAnswer.impossible(self.walkedMoveCode()))
 		// A lazy argument is made where the callee reads it, which is no place for what waits, leaves or makes a closure.
 		if destination == HeldDestination.lazyArgument and self.writesNoLazy() then return Option.some(HeldAnswer.impossible(diag.errLazyArgumentForm))
 		if conflict == HeldConflict.scopeEnded and not self.outlivesBlock() then return Option.some(HeldAnswer.unwritable(Unwritable.blockEndsName))
@@ -1221,7 +1250,8 @@ type HeldCell
 	// member of the tuple that the statement itself makes is bound to no name, and may be assigned where a lent place was.
 	function placeException() returns Option with HeldAnswer
 		// The variable of a for stands for an element, and what it gives is moved to no other name.
-		if source == HeldOrigin.walked then return Option.none if destination == HeldDestination.coroutine else Option.some(HeldAnswer.impossible(diag.errMoveOutOfBorrow))
+		// An element of a caller's array is lent back as a place of its own.
+		if source == HeldOrigin.walked then return Option.none if destination == HeldDestination.coroutine or destination == HeldDestination.returned else Option.some(HeldAnswer.impossible(diag.errMoveOutOfBorrow))
 		if source != HeldOrigin.named and source != HeldOrigin.tupleMember then return Option.none
 		let ended = conflict == HeldConflict.ended
 		return match self.keeping() 'keeping'
@@ -1294,7 +1324,7 @@ type HeldCell
 	// borrowsThroughBinding is whether the closure borrows its lender through a 'let' bound to what a call lends of it: a closure
 	// that does not mutate its captures takes over a local that it names, and borrows one that is itself a borrow.
 	function borrowsThroughBinding() returns bool
-		return held == HeldKind.function and lender != HeldLender.parameterPart
+		return held == HeldKind.function and lender != HeldLender.parameterPart and source != HeldOrigin.walked
 	end 'borrowsThroughBinding'
 
 	// keeps is whether the rule accepts the conflict: a closure borrows the place that it names and not the value there, so a
@@ -1307,7 +1337,7 @@ type HeldCell
 		// The statement that reads a lazy parameter may borrow what it gives, and its caller alone keeps a result of it.
 		if self.lazily() then return destination != HeldDestination.returned and destination != HeldDestination.parameterField
 		let toCoroutine = destination == HeldDestination.coroutine
-		let namesPart = self.isFunction() and lender != HeldLender.variable and not self.borrowsThroughBinding()
+		let namesPart = self.isFunction() and lender != HeldLender.variable and source != HeldOrigin.walked and not self.borrowsThroughBinding()
 		if namesPart and (conflict == HeldConflict.replaced or conflict == HeldConflict.changed) then return not toCoroutine
 		if conflict != HeldConflict.ended then return false
 		// What the statement makes lives to its end, and through a walk of it. A function ends what it made where it returns, and
@@ -1406,6 +1436,8 @@ type HeldCell
 	// that holds the lender there.
 	function code() returns String
 		if destination == HeldDestination.lazyArgument and self.givesCopy() then return diag.errLazyArgumentChanges.clone()
+		// The coroutine that changes what the variable of a for captured holds the array, which it was moved out of.
+		if source == HeldOrigin.walked and held == HeldKind.mutatingFunction and destination == HeldDestination.coroutine then return diag.errUseAfterMove.clone()
 		return match conflict 'conflict'
 			ended gives self.endedCode()
 			scopeEnded gives diag.errClosureBorrow.clone() if self.isFunction() else diag.errBorrowEscapes.clone()
@@ -1475,6 +1507,10 @@ type HeldCell
 		if destination == HeldDestination.coroutine and self.holdsForScope() then out.push(diag.errExclusivity.clone())
 		// A value that the argument makes is refused the result too, which no result lends.
 		if self.lazily() and destination == HeldDestination.returned then out.push(diag.errBorrowEscapes.clone())
+		// A function value of an array that changes its captures is lent to be read alone, which a name that takes it over breaks too.
+		if source == HeldOrigin.walked and held == HeldKind.mutatingFunction then out.push(diag.errClosureBorrow.clone())
+		if source == HeldOrigin.walked and destination == HeldDestination.thrown then out.push(diag.errBorrowEscapes.clone())
+		if source == HeldOrigin.walked and held == HeldKind.mutatingFunction then out.push(diag.errAssignToImmutable.clone())
 		// A lazy argument is refused the change beside what else refuses it.
 		if destination == HeldDestination.lazyArgument then out.push(diag.errLazyArgumentChanges.clone())
 		return out
@@ -1608,14 +1644,22 @@ function tableBlocks() returns HeldBlocks
 	// its lender meets a conflict, and kept where it outlives the var, which the rule refuses whatever the lender meets.
 	let relent = [HeldOrigin.reassigned, HeldOrigin.reassignedKeeping, HeldOrigin.secondName]
 	let read = [HeldKind.view, HeldKind.cursor, HeldKind.holder]
-	out.push(HeldBlock.make(read.clone(), sources: relent.clone(), destinations: [HeldDestination.bound, HeldDestination.coroutine], conflicts: [HeldConflict.replaced, HeldConflict.changed, HeldConflict.moved], lenders: [HeldLender.variable]))
-	out.push(HeldBlock.make(read, sources: relent, destinations: [HeldDestination.assigned, HeldDestination.fieldAssigned, HeldDestination.parameterField, HeldDestination.storedByCall], conflicts: [HeldConflict.scopeEnded], lenders: [HeldLender.variable]))
+	out.push(ofAVariable(read.clone(), sources: relent.clone(), destinations: [HeldDestination.bound, HeldDestination.coroutine], conflicts: [HeldConflict.replaced, HeldConflict.changed, HeldConflict.moved]))
+	out.push(ofAVariable(read, sources: relent, destinations: [HeldDestination.assigned, HeldDestination.fieldAssigned, HeldDestination.parameterField, HeldDestination.storedByCall], conflicts: [HeldConflict.scopeEnded]))
 	// What a lazy parameter gives, which ends with the statement that reads it: kept inside the callee, read in that
 	// statement, and given to the caller.
 	let lazily = [HeldDestination.bound, HeldDestination.assigned, HeldDestination.fieldAssigned, HeldDestination.captured, HeldDestination.coroutine, HeldDestination.beside, HeldDestination.forSubject, HeldDestination.matchBinding, HeldDestination.returned, HeldDestination.parameterField]
-	out.push(HeldBlock.make([HeldKind.place, HeldKind.view, HeldKind.cursor, HeldKind.holder], sources: [HeldOrigin.lazyMethod, HeldOrigin.lazyCall], destinations: lazily, conflicts: [HeldConflict.ended], lenders: [HeldLender.variable]))
+	out.push(ofAVariable([HeldKind.place, HeldKind.view, HeldKind.cursor, HeldKind.holder], sources: [HeldOrigin.lazyMethod, HeldOrigin.lazyCall], destinations: lazily, conflicts: [HeldConflict.ended]))
+	// The variable of a for, which stands for what may lie in the words of the loop's cursor, taken where it outlives the loop.
+	let handed = [HeldKind.place, HeldKind.element, HeldKind.view, HeldKind.cursor, HeldKind.holder]
+	out.push(ofAVariable(handed, sources: [HeldOrigin.walked], destinations: [HeldDestination.returned, HeldDestination.thrown, HeldDestination.payload], conflicts: [HeldConflict.replaced, HeldConflict.changed, HeldConflict.moved, HeldConflict.ended]))
 	return out
 end 'tableBlocks'
+
+// ofAVariable is a block whose lender is a variable of the function.
+function ofAVariable(consumes held HeldKinds, consumes sources HeldOrigins, consumes destinations HeldDestinations, consumes conflicts HeldConflicts) returns HeldBlock
+	return HeldBlock.make(held, sources: sources, destinations: destinations, conflicts: conflicts, lenders: [HeldLender.variable])
+end 'ofAVariable'
 
 // heldTableSize is how many cells the table has.
 function heldTableSize() returns Count
@@ -2011,9 +2055,47 @@ type HeldText
 		return "{helper}Keep(textsOf(pick))"
 	end 'owner'
 
+	// walksArray is whether the lender is an array of what is held, which a for walks itself: no cursor of the program lends an
+	// interface value or a function value out of the Strings of its lender.
+	function walksArray() returns bool
+		return match cell.held 'held'
+			boxed or
+			function or
+			mutatingFunction gives cell.source == HeldOrigin.walked
+			place or
+			view or
+			cursor or
+			holder or
+			promise or
+			element gives false
+		end 'held'
+	end 'walksArray'
+
+	// walksCursor is whether a for walks the lender through a cursor of the program, which lends what is held out of its own
+	// words.
+	function walksCursor() returns bool
+		return match cell.held 'held'
+			element gives true
+			view or
+			cursor or
+			holder gives cell.source == HeldOrigin.walked
+			place or
+			function or
+			mutatingFunction or
+			promise or
+			boxed gives false
+		end 'held'
+	end 'walksCursor'
+
+	// walkedOf is what a for is given to walk the lender.
+	function walkedOf(lender String) returns String
+		return "{helper}Walk.over({lender})" if self.walksCursor() else lender.clone()
+	end 'walkedOf'
+
 	// fresh is a new value of the lender's type.
 	function fresh() returns String
 		if cell.source == HeldOrigin.calledOwner then return self.owner()
+		if self.walksArray() then return "[{helper}Made(textsOf(pick))] {kwAs} {helper}Many"
 		return "{helper}Box.make(textsOf(pick))" if cell.held == HeldKind.boxed else "textsOf(pick)"
 	end 'fresh'
 
@@ -2575,8 +2657,8 @@ type HeldText
 		end 'straight'
 		// One pass: what the walk lends is met while its loop holds what it walks.
 		let walked = self.fresh() if self.ends() else self.lender("a")
-		let walks = "{helper}Walk.over({walked})" if cell.held == HeldKind.element else walked
-		out.push("{kwFor} n {kwIn} {walks} 'each'")
+		let each = "{kwMutates} n" if cell.held == HeldKind.mutatingFunction else "n"
+		out.push("{kwFor} {each} {kwIn} {self.walkedOf(walked)} 'each'")
 		met.push("{kwBreak} 'each'")
 		out.append(indented(met))
 		out.push("{kwEnd} 'each'")
@@ -2585,6 +2667,7 @@ type HeldText
 
 	function lentType() returns String
 		if cell.source == HeldOrigin.calledOwner then return "{helper}Maker"
+		if self.walksArray() then return "{helper}Many"
 		return "{helper}Box" if cell.held == HeldKind.boxed else "Texts"
 	end 'lentType'
 
@@ -2657,6 +2740,7 @@ type HeldText
 		var all = self.kindTypes()
 		all.append(self.sourceTypes(held))
 		if isFunction or cell.held == HeldKind.promise or cell.source == HeldOrigin.started then all.push(block("{kwFunction} {helper}Slow(a Texts) {kwReturns} Tag", label: "{helper}Slow", body: ["{kwLet} v = ({tried("a.get(0)", fallback: quoted("emptied"))}).trim()", "sleep(2)", "{kwReturn} digestText(v)"]))
+		if self.walksArray() then all.append(self.arrayTypes())
 		if self.throughBinding() then all.push(block("{kwFunction} {helper}Borrow(v Texts) {kwReturns} {kwBorrowed} Texts", label: "{helper}Borrow", body: ["{kwReturn} v"]))
 		all.push(block("{kwFunction} {helper}Of(a {taken}) {kwReturns} {given}", label: "{helper}Of", body: ["{kwReturn} {self.making("a")}"]))
 		all.push(block("{kwFunction} {helper}Read({self.taken("v")}) {kwReturns} Tag", label: "{helper}Read", body: self.readingBody()))
@@ -2807,16 +2891,28 @@ type HeldText
 		return "{convention}a {self.ownerType()}, c {self.ownerType()}, pick Tag"
 	end 'taker'
 
-	function giving() returns StringList
+	// leaving are the statements of a function that gives or throws what it is lent, the last of which does: what a for hands
+	// it is given from inside the loop, and no pass ends it.
+	function leaving(keyword String, after String) returns StringList
 		var body = self.before()
-		body.append(spliced("{kwReturn} ", lines: self.value(self.ends()), after: ""))
+		let left = spliced(keyword.clone(), lines: self.value(self.ends()), after: after.clone())
+		if cell.source != HeldOrigin.walked 'straight'
+			body.append(left)
+			return body
+		end 'straight'
+		body.append(block("{kwFor} n {kwIn} {self.walkedOf(self.fresh() if self.ends() else self.lender("a"))} 'each'", label: "each", body: left))
+		body.push(panicking("unwalked"))
+		return body
+	end 'leaving'
+
+	function giving() returns StringList
+		let body = self.leaving("{kwReturn} ", after: "")
 		let given = "{kwBorrowed} {self.heldType()}" if cell.isLentPlace() and not cell.givesCopy() else self.heldType()
 		return block("{kwFunction} {helper}Give({self.taker()}) {kwReturns} {given}", label: "{helper}Give", body: body)
 	end 'giving'
 
 	function throwing() returns Blocks
-		var body = self.before()
-		body.append(spliced("{kwThrow} {helper}Err.failed(", lines: self.value(self.ends()), after: ")"))
+		let body = self.leaving("{kwThrow} {helper}Err.failed(", after: ")")
 		var all = Blocks.create(0)
 		all.push(["{kwUnion} {helper}Err {kwImplements} Error", "\tfailed(v {self.heldType()})", "{kwEnd} '{helper}Err'"])
 		all.push(block("{kwFunction} {helper}Fail({self.taker()}) {kwReturns} Tag {kwThrows} {helper}Err", label: "{helper}Fail", body: body))
@@ -2878,8 +2974,26 @@ type HeldText
 			all.push(block("{kwType} {helper}Box {kwImplements} {helper}Shown", label: "{helper}Box", body: body))
 		end 'box'
 		if cell.held == HeldKind.element then all.append(walkTypes(helper, shown: cell.source == HeldOrigin.converted))
+		if cell.held != HeldKind.element and self.walksCursor() then all.push(cursorType(helper, kind: self.baseType(), made: self.making("a")))
 		return all
 	end 'kindTypes'
+
+	// arrayTypes are the array that a for walks and the function that makes what it holds, which owns the Strings that it is
+	// given. A function value that changes its captures adds to them in each call.
+	function arrayTypes() returns Blocks
+		let held = self.baseType()
+		let name = "{helper}Made"
+		let made = "{kwFunction} {name}({kwConsumes} a Texts) {kwReturns} {held}"
+		var all = Blocks.create(0)
+		if cell.held == HeldKind.boxed then all.push(block(made, label: name, body: ["{kwReturn} {helper}Box.make(a)"]))
+		if cell.held == HeldKind.function then all.push(block(made, label: name, body: ["{kwReturn} {kwFunction}() {kwGives} {helper}Slow(a)"]))
+		if cell.held == HeldKind.mutatingFunction 'steps'
+			all.push(block("{kwFunction} {helper}Step({kwMutates} a Texts) {kwReturns} Tag", label: "{helper}Step", body: ["a.push({quoted("another")})", "{kwReturn} {helper}Slow(a)"]))
+			all.push(block(made, label: name, body: ["{kwLet} own = a", "{kwReturn} {kwFunction}() {kwGives} {helper}Step(own)"]))
+		end 'steps'
+		all.push(["{kwTypealias} {helper}Many = Array {kwWith} {held}"])
+		return all
+	end 'arrayTypes'
 
 	// sourceTypes are the declarations that the source alone names, over held, the type of what is held.
 	function sourceTypes(held String) returns Blocks
@@ -2965,6 +3079,16 @@ function holderRecord(helper String, view String) returns StringList
 	return block("{kwType} {helper}Holder {kwImplements} {helper}Shown", label: "{helper}Holder", body: body)
 end 'holderRecord'
 
+// cursorType is a cursor of the program's own that lends the one value that it holds, which it makes of the Strings that it
+// walks over.
+function cursorType(helper String, kind String, made String) returns StringList
+	var walk = ["{kwExport} {kwVar} rec {kwAs} {kind}", "{kwExport} {kwVar} left {kwAs} Tag", ""]
+	walk.append(block("{kwStatic} {kwFunction} over(a Texts) {kwReturns} Self", label: "over", body: ["{kwReturn} Self{braced("rec: {made}, left: 0")}"]))
+	walk.append(block("{kwFunction} current() {kwReturns} {kwBorrowed} {kind}", label: "current", body: ["{kwReturn} rec"]))
+	walk.append(block("{kwFunction} advance({kwMutates} self) {kwThrows} IterationError", label: "advance", body: ["{kwIf} left == 0 {kwThen} {kwThrow} IterationError.exhausted", "left = left - 1"]))
+	return block("{kwType} {helper}Walk", label: "{helper}Walk", body: walk)
+end 'cursorType'
+
 // walkTypes are a cursor of the program's own, which lends the record that it holds in its own words: a view beside a number.
 function walkTypes(helper String, shown bool) returns Blocks
 	let view = "ArrayView {kwWith} String"
@@ -2972,11 +3096,8 @@ function walkTypes(helper String, shown bool) returns Blocks
 	rec.append(block("{kwStatic} {kwFunction} make({kwConsumes} view {view}) {kwReturns} Self", label: "make", body: ["{kwReturn} Self{braced("view: view, n: 1")}"]))
 	if shown then rec.append(block("{kwFunction} {helper}Said() {kwReturns} Tag", label: "{helper}Said", body: ["{kwReturn} n"]))
 	let conforms = " {kwImplements} {helper}Shown" if shown else ""
-	var walk = ["{kwExport} {kwVar} rec {kwAs} {helper}Rec", "{kwExport} {kwVar} left {kwAs} Tag", ""]
-	walk.append(block("{kwStatic} {kwFunction} over(a Texts) {kwReturns} Self", label: "over", body: ["{kwReturn} Self{braced("rec: {helper}Rec.make({slice("a", count: 1)}), left: 0")}"]))
-	walk.append(block("{kwFunction} current() {kwReturns} {kwBorrowed} {helper}Rec", label: "current", body: ["{kwReturn} rec"]))
-	walk.append(block("{kwFunction} advance({kwMutates} self) {kwThrows} IterationError", label: "advance", body: ["{kwIf} left == 0 {kwThen} {kwThrow} IterationError.exhausted", "left = left - 1"]))
-	return [block("{kwType} {helper}Rec{conforms}", label: "{helper}Rec", body: rec), block("{kwType} {helper}Walk", label: "{helper}Walk", body: walk)]
+	let walk = cursorType(helper, kind: "{helper}Rec", made: "{helper}Rec.make({slice("a", count: 1)})")
+	return [block("{kwType} {helper}Rec{conforms}", label: "{helper}Rec", body: rec), walk]
 end 'walkTypes'
 
 // declaredName is the name that the declaration of a block declares.
