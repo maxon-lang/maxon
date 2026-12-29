@@ -296,6 +296,16 @@ type RunningCall
 		self.settled = Option.some(ending)
 	end 'settle'
 
+	// compilerDeath is what the answer says where the child died by a panic of the compiler itself, none where it ended
+	// otherwise, an end that the server ordered among them.
+	function compilerDeath() returns Option with String
+		if self.fate != CallFate.running then return Option.none
+		return match self.child.status 'status'
+			some(status) gives toolchild.compilerDeath(self.compiler, status: status, errorOutput: self.stderr)
+			none gives Option.none
+		end 'status'
+	end 'compilerDeath'
+
 	// exitIsProgramCode is whether the child's exit code may be that of a program it ran. A child ordered to end while it ran
 	// exits by the order, with a code of its own.
 	function exitIsProgramCode() returns bool
@@ -949,8 +959,9 @@ type Session
 			return
 		end 'built'
 		discardCallDir(call.callDir)
-		let problem = deadlineProblem(request.deadlineMs) if call.fate == CallFate.timedOut else BuildFailedProblem
-		var answer = call.endedAnswer(request.tool, problem: Option.some(problem), exitCode: exitCode)
+		var problem = call.compilerDeath()
+		if not problem.isSome() then problem = Option.some(deadlineProblem(request.deadlineMs) if call.fate == CallFate.timedOut else BuildFailedProblem)
+		var answer = call.endedAnswer(request.tool, problem: problem, exitCode: exitCode)
 		answer.stdout = Option.some(call.stdout.clone())
 		self.replies.push(debugReplyOf(request, answer: answer))
 	end 'builtDebuggee'
@@ -968,7 +979,7 @@ type Session
 	end 'endedDebug'
 
 	function pushEnded(mutates self, mutates call RunningCall, consumes request CallRequest, consumes problem Option with String, consumes exitCode Option with ExitInt)
-		let answer = call.endedAnswer(request.tool, problem: problem, exitCode: exitCode)
+		let answer = call.endedAnswer(request.tool, problem: underDeath(call.compilerDeath(), reported: problem), exitCode: exitCode)
 		self.replies.push(debugReplyOf(request, answer: answer))
 	end 'pushEnded'
 
@@ -1076,6 +1087,16 @@ function deadlineIf(timedOut bool, deadlineMs DurationMs) returns Option with St
 	if timedOut then return Option.some(deadlineProblem(deadlineMs))
 	return Option.none
 end 'deadlineIf'
+
+// underDeath is the problem of a debugger's end: the compiler's death first where it died so, then what was reported.
+function underDeath(consumes death Option with String, consumes reported Option with String) returns Option with String
+	if not death.isSome() then return reported
+	let said = death.unwrap()
+	return match consumes reported 'reported'
+		some(text) gives Option.some("{said}\n{text}")
+		none gives Option.some(said)
+	end 'reported'
+end 'underDeath'
 
 // exitOf is the exit code of a call's child, whose output has ended: one the server ended has settled already, and any other is
 // ended by the order now, since a child that keeps running past the end of its output is to end as well.
@@ -1558,10 +1579,9 @@ function childAnswer(call RunningCall, request CallRequest, command ChildCommand
 	var structured = answerOf(request.tool, doc: doc)
 	structured.putText(doc, key: CompilerKey, text: "{call.compiler.path}")
 	let timedOut = call.fate == CallFate.timedOut
-	if timedOut 'late'
-		let problem = lostSpecReportProblem(request.deadlineMs) if isSpec else deadlineProblem(request.deadlineMs)
-		structured.putText(doc, key: ErrorKey, text: problem)
-	end 'late'
+	// The compiler's death is why there is no report and no product, so it stands in their place.
+	var problem = call.compilerDeath()
+	if timedOut then problem = Option.some(lostSpecReportProblem(request.deadlineMs) if isSpec else deadlineProblem(request.deadlineMs))
 	match exitCode 'exit'
 		some(code) then structured.putNumber(doc, key: ExitCodeKey, number: code as JsonInt)
 		none then break
@@ -1576,15 +1596,16 @@ function childAnswer(call RunningCall, request CallRequest, command ChildCommand
 	if traitsOf(command).printsReport and exitCode.isSome() then putReport(structured, doc: doc, stdout: call.stdout)
 	// A spec child that gave no result gave no report.
 	let badAnswer = (isSpec and not timedOut) or (asksQuestion and not answered)
-	if badAnswer then structured.putText(doc, key: ErrorKey, text: "The compiler did not return a {request.tool} report.")
+	if badAnswer and not problem.isSome() then problem = Option.some("The compiler did not return a {request.tool} report.")
 	let shouldRead = not timedOut and (clean or product.readOnFailure())
 	let read = readProduct(product, callDir: call.callDir) if shouldRead else ProductRead.nothing
 	match read 'product'
 		nothing then break
 		text(key, value) then structured.putText(doc, key: key, text: value)
 		specRows(rows, includeCases) then putSpecReport(structured, doc: doc, rows: rows, includeCases: includeCases)
-		missing(problem) then structured.putText(doc, key: ErrorKey, text: problem)
+		missing(why) then problem = problem.clone() if problem.isSome() else Option.some(why.clone())
 	end 'product'
+	structured.putOptionalText(doc, key: ErrorKey, text: problem)
 	let node = structured.finish(doc)
 	let root = toolResult(doc, structured: node, isError: timedOut or not clean or read.isMissing() or badAnswer)
 	return outgoingAnswer(request, doc: doc, result: root)

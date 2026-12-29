@@ -182,9 +182,9 @@ is building or starting the program. A call without a token is sent nothing.
 Calls run at once, and each is answered when it ends. A call that runs past its `timeoutSeconds` has its whole process tree ended
 and is answered as an error with what it had printed; the same ends a call that the client cancels, with
 `notifications/cancelled` over standard input or by closing its response over HTTP, which is not answered. A compiler that
-panics or crashes answers an error and the server keeps
-serving. A spec tool has no process: past its `timeoutSeconds`, or cancelled, its requests to canra.dev are stopped. A
-`spec_add` stopped so has written nothing or the whole copy. A call that needs the server's working directory after it is
-gone answers an error that says so.
+panics or crashes answers an error that says so, `the compiler ended (exited with 2)`, and the server keeps serving. A panic of
+your own program under `execute` or `test` is answered as any other exit of it. A spec tool keeps its `timeoutSeconds` itself:
+past it, its requests to canra.dev are stopped, and a `spec_add` stopped so, or cancelled, has written nothing or the whole
+copy. A call that needs the server's working directory after it is gone answers an error that says so.
 
 [The CLI reference](/docs/cli/#the-mcp-server) lists the framing, the answers' fields and every tool's arguments.

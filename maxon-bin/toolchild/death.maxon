@@ -1,0 +1,67 @@
+// Whose death a child's end was. A process that the runtime ends for a panic or a fault writes a trace that names the build
+// of the image that died, so a parent tells a compiler it started from a program that the compiler ran.
+
+// traceHeaderLead starts a trace's first line (runtime/trace.maxon), which goes on with the build ID of the image.
+export let traceHeaderLead = "stack trace, build "
+
+// traceBuildDigits is how many hexadecimal digits a trace spells a build ID in.
+export let traceBuildDigits = 16 as Count
+
+// compilerDeath is what a parent says of the compiler it started at executable where that died by its own panic or fault,
+// none where it ended otherwise. A trace of a build that the file does not hold, as one that replaced it since, is none.
+export function compilerDeath(executable FilePath, status TerminationStatus, errorOutput String) returns Option with String
+	let fatal = match status 'status'
+		exited(code) gives code as Count == backend.fatalExitCode
+		signalled gives false
+	end 'status'
+	if not fatal then return Option.none
+	let traced = match consumes dyingBuild(errorOutput) 'trace'
+		some(id) gives isBuildOf(executable, id: id)
+		none gives false
+	end 'trace'
+	if not traced then return Option.none
+	return Option.some("the compiler ended ({target.endWords(status)})")
+end 'compilerDeath'
+
+// dyingBuild is the build ID of the last trace of errorOutput, since a process writes nothing past its own.
+function dyingBuild(errorOutput String) returns Option with String
+	var last = Option.none as Option with String
+	for line in errorOutput.lines() 'lines'
+		let id = try line.cutPrefix(traceHeaderLead) otherwise continue 'lines'
+		last = Option.some(id.clone())
+	end 'lines'
+	return last
+end 'dyingBuild'
+
+// isBuildOf is whether the file at executable is the image of the build that a trace names by id. The link writes the ID into
+// an image once. Bytes that a file holds more often, such as a run of zeros, are its ordinary data and name no build.
+function isBuildOf(executable FilePath, id String) returns bool
+	if id.byteLength() != traceBuildDigits then return false
+	let digest = try Hex.decode(id) otherwise return false
+	var word = ByteArray.filled(digest.count(), value: 0)
+	mxdbg.stampBuildId(word, at: 0, buildId: digest)
+	let image = try File.readBinary(executable) otherwise return false
+	return liesOnce(word, within: image)
+end 'isBuildOf'
+
+// liesOnce is whether the bytes of needle lie in one place of within, one after another.
+function liesOnce(needle ByteArray, within ByteArray) returns bool
+	let first = try needle.get(0) otherwise panic("toolchild.liesOnce: an empty needle")
+	var seen = false
+	for (at, byte) in within.enumerated() 'places'
+		if byte == first and liesAt(needle, within: within, at: at as Count) 'found'
+			if seen then return false
+			seen = true
+		end 'found'
+	end 'places'
+	return seen
+end 'liesOnce'
+
+function liesAt(needle ByteArray, within ByteArray, at Count) returns bool
+	for (i, byte) in needle.enumerated() 'bytes'
+		let place = try at + (i as Count) otherwise panic("toolchild.liesAt: a place past a word")
+		let there = try within.get(place) otherwise return false
+		if there != byte then return false
+	end 'bytes'
+	return true
+end 'liesAt'

@@ -1,0 +1,91 @@
+// A child that dies by a panic of the compiler itself is told apart from a program that panics under it: the trace names
+// the image that died, and only the compiler's is found in the compiler that the server started. A program in the slot of a
+// staged checkout stands in for a compiler that panics.
+
+let SlotPanicCaseDirName = "mcp-compiler-panics"
+
+let SlotPanicDebugCaseDirName = "mcp-compiler-panics-building-a-debuggee"
+
+let ProgramPanicCaseDirName = "mcp-compiler-runs-a-program-that-panics"
+
+let TestPanicCaseDirName = "mcp-compiler-runs-a-test-that-panics"
+
+let ProgramPrintsCaseDirName = "mcp-compiler-runs-a-program-that-prints-a-trace-line"
+
+let TraceLineStart = "stack trace, build "
+
+let PanickingSlotSource = "function main() returns ExitCode\n\tif CommandLine.args().count() > 0 then panic(\"the compiler in the slot gave up\")\n\treturn 0\nend 'main'\n"
+
+let PanickingProgramSource = "function main() returns ExitCode\n\tif CommandLine.args().count() > 0 then panic(\"the program under the compiler gave up\")\n\treturn 0\nend 'main'\n"
+
+let PanickingTestSource = "test 'a test that gives up'\n\tpanic(\"the program under the compiler gave up\")\nend 'a test that gives up'\n"
+
+// The ids are ones that no link gave the compiler: one that its image does not hold, then one that it holds many times
+// over, the line that stands last being the one that is judged.
+let PrintingProgramSource = "function main() returns ExitCode\n\tprintError(\"stack trace, build 3f9c21aa04be7710\\n\")\n\tprintError(\"stack trace, build 0000000000000000\\n\")\n\treturn 2\nend 'main'\n"
+
+function expectCompilerEnded(answer JsonDoc) throws TestFailure
+	try Expect.isTrue(toolCallIsError(answer), message: "a compiler that panicked was answered as a success: {toolCallText(answer)}")
+	try Expect.isTrue(structuredHas(answer, key: ErrorKey), message: "the answer does not say that the compiler ended: {toolCallText(answer)}")
+	try Expect.equal(toolRefusal(answer), expected: CompilerEndedByPanic)
+	try Expect.equal(structuredInt(answer, key: ExitCodeKey), expected: PanicExitCode, message: toolCallText(answer))
+	try Expect.contains(structuredText(answer, key: StderrKey), needle: "the compiler in the slot gave up")
+	try Expect.contains(structuredText(answer, key: StderrKey), needle: TraceLineStart)
+end 'expectCompilerEnded'
+
+// expectAsAnyExit holds answer to what a program's own end is answered: its exit and output, and no word of the compiler.
+function expectAsAnyExit(answer JsonDoc, output String) throws TestFailure
+	try Expect.isTrue(toolCallIsError(answer), message: "a program that failed was answered as a success: {toolCallText(answer)}")
+	try Expect.isFalse(structuredHas(answer, key: ErrorKey), message: "the compiler was blamed for the program's end: {toolCallText(answer)}")
+	try Expect.contains(toolCallText(answer), needle: output)
+end 'expectAsAnyExit'
+
+test 'a compiler that panics is answered that the compiler ended, whatever the call was to give'
+	let checkout = stagedSlotCheckout(SlotPanicCaseDirName, source: PanickingSlotSource)
+	let program = checkout.join(harness.StagedProgramFileName)
+	var session = McpSession.start()
+	session.handshake()
+	let checked = session.call(2, tool: CheckTool, argumentsJson: pathArgument(program))
+	let dumped = session.call(3, tool: DumpIrTool, argumentsJson: pathArgument(program))
+	let code = session.close()
+	harness.discardStagedDir(harness.testScratchDir().join(SlotPanicCaseDirName))
+	try expectCompilerEnded(checked)
+	try expectCompilerEnded(dumped)
+	try Expect.equal(code, expected: 0, message: EndOfInputExitMessage)
+end 'a compiler that panics is answered that the compiler ended, whatever the call was to give'
+
+test 'a compiler that panics as it builds a program to debug is answered that the compiler ended'
+	let checkout = stagedSlotCheckout(SlotPanicDebugCaseDirName, source: PanickingSlotSource)
+	var session = McpSession.start()
+	session.handshake()
+	let started = session.call(2, tool: DebugStartTool, argumentsJson: argumentsOf([pathMember(checkout.join(harness.StagedProgramFileName))]))
+	let code = session.close()
+	harness.discardStagedDir(harness.testScratchDir().join(SlotPanicDebugCaseDirName))
+	try expectCompilerEnded(started)
+	try Expect.equal(code, expected: 0, message: EndOfInputExitMessage)
+end 'a compiler that panics as it builds a program to debug is answered that the compiler ended'
+
+test 'a program that panics under execute is not the compiler ending'
+	let program = harness.stagedProgram(ProgramPanicCaseDirName, source: PanickingProgramSource)
+	let answer = callTool(ExecuteTool, argumentsJson: pathArgument(program))
+	harness.discardStagedDir(harness.testScratchDir().join(ProgramPanicCaseDirName))
+	try expectAsAnyExit(answer, output: "the program under the compiler gave up")
+	try Expect.contains(structuredText(answer, key: StderrKey), needle: TraceLineStart)
+end 'a program that panics under execute is not the compiler ending'
+
+test 'a test that panics under test is not the compiler ending'
+	_ = harness.stagedProgram(TestPanicCaseDirName, source: harness.WellFormedMainSource)
+	let dir = harness.testScratchDir().join(TestPanicCaseDirName)
+	harness.writeStagedFile(dir.join("gives-up.maxtest"), content: PanickingTestSource)
+	let answer = callTool(TestTool, argumentsJson: pathArgument(dir))
+	harness.discardStagedDir(dir)
+	try expectAsAnyExit(answer, output: "the program under the compiler gave up")
+end 'a test that panics under test is not the compiler ending'
+
+test 'a program that prints trace lines of its own is not the compiler ending'
+	let program = harness.stagedProgram(ProgramPrintsCaseDirName, source: PrintingProgramSource)
+	let answer = callTool(ExecuteTool, argumentsJson: pathArgument(program))
+	harness.discardStagedDir(harness.testScratchDir().join(ProgramPrintsCaseDirName))
+	try expectAsAnyExit(answer, output: TraceLineStart)
+	try Expect.equal(structuredInt(answer, key: ExitCodeKey), expected: PanicExitCode, message: toolCallText(answer))
+end 'a program that prints trace lines of its own is not the compiler ending'

@@ -1806,7 +1806,7 @@ differ from the command:
   `; its process was ended and its report is lost: spec_outdated tells where each spec stands`. Each file it wrote is whole.
 - `notifications/cancelled` ends the call's child, as it does any child, and answers nothing.
 - A child that panics or crashes, or that gives no result for another reason, is an error that holds its `compiler`,
-  `exitCode`, `stdout` and `stderr`, and the server goes on.
+  `exitCode`, `stdout`, `stderr` and `error`, and the server goes on.
 - No tool answers a spec's description or body: the agent reads the saved file, whose path `spec_add` answers, by the lines of
   its `headings`. Text that the spec or the registry wrote is bounded: each list (`headings`, `functions`, `behind`, `added`,
   `removed`, `changed`) holds at most 500 entries, a heading's `text` is cut at 200 bytes, and an id or a function's name
@@ -1821,7 +1821,12 @@ not orders.
 **Calls.** Each call but `lookup_error_code`'s and the `debug_*` tools' is a child process `maxon <command>` that inherits the server's working directory and environment, and
 calls run at once: the server reads the next message while a call runs, and a call is answered when its child ends, not in the
 order the calls were made. A child that panics or crashes answers its output and exit code as any other exit does, and the
-server goes on. A call whose child runs past `timeoutSeconds` has the child's whole process tree ended, and is answered as an
+server goes on. Where it was the compiler itself that ended, by a panic or a fault of its own, the answer's `error` says so,
+`the compiler ended (exited with 2)`, in place of any other reason for the call's failure; a `debug_*` answer says it on a
+line ahead of what the debugger reported. The server tells that from a panic of a program that the compiler ran, under
+`execute`, `test` or a build, by the [stack trace](#stack-traces) on the child's standard error, whose build id is that of
+the compiler it started or is not: a compiler whose file was replaced while the call ran is answered as any other exit.
+A call whose child runs past `timeoutSeconds` has the child's whole process tree ended, and is answered as an
 error; a spec tool's child keeps that deadline itself ("Spec tools"). Over standard input, `notifications/cancelled` with the `requestId` of a call that is running ends its child's whole
 process tree and answers nothing. Every child, the debug session's included, is started as `maxon --exit-on-stdin-eof <command>`, and the server
 ends one by closing its standard input, which has it end every program it runs and exit (see [Exit Codes](#exit-codes)). The
@@ -1842,7 +1847,7 @@ only where its child gave no result. The structured content holds:
 | `compiler` | the path of the compiler that ran the call (absent when the call was refused before one was chosen, for `lookup_error_code`, and for a spec tool whose child gave its result; a `debug_*` call refused with no open session named has none either) |
 | `exitCode` | the child's exit code (absent when it was refused, or when the child's status could not be read); for a `debug_*` tool, present when the debugger, or the build of a `debug_start`, ended |
 | `stdout`, `stderr` | what the child wrote to each, up to its end; `stdout` is absent where the answer of a question of the checked program was read from it; for a `debug_*` tool `stderr` is the debugger's, present when it ended, and `stdout` is the build's, present when the build of a `debug_start` ended (what the debugger writes to its standard output is `events` and `output`) |
-| `error` | why the call is an error that no exit code explains: the argument or the compiler that refused it, a missing or incomplete product file, or `the call ran past its deadline of <n> ms, and its process tree was ended`; for a `debug_*` tool also the debugger's first `error` event of the call, or `the program's exit code was lost: <reason>` for its `lost` event, whichever came first, `the build of the program to debug failed`, the diagnostic a debugger that ended before it answered wrote to its standard error (`the debugger ended before it answered` when it wrote none), and a refusal named under "Debug sessions"; for a spec tool, its refusal or `the call ran past its deadline of <n> ms, and its requests to canra.dev were stopped` |
+| `error` | why the call is an error, where the exit code does not say: the argument or the compiler that refused it, `the compiler ended (exited with 2)` (see "Calls"), a missing or incomplete product file, or `the call ran past its deadline of <n> ms, and its process tree was ended`; for a `debug_*` tool also the debugger's first `error` event of the call, or `the program's exit code was lost: <reason>` for its `lost` event, whichever came first, `the build of the program to debug failed`, the diagnostic a debugger that ended before it answered wrote to its standard error (`the debugger ended before it answered` when it wrote none), and a refusal named under "Debug sessions"; for a spec tool, its refusal or `the call ran past its deadline of <n> ms, and its requests to canra.dev were stopped` |
 | `query`, `page`, `pages`, `total` | for `spec_search`, the words as asked, the page answered, how many pages there are and how many specs match on all of them |
 | `specs` | for `spec_search`, the specs of the page, at most 20, each `{owner, name, version, quarantined}`; for `spec_outdated` and `spec_update`, a row for each saved spec asked about, as `specs` of `maxon spec`'s `--json` |
 | `outcome`, `spec`, `version`, `replacedVersion`, `path`, `contentHash`, `vectors`, `functions`, `headings`, `page`, `notice` | for `spec_add`, what `maxon spec add --json` answers under those keys; `page` is the spec's page at canra.dev |

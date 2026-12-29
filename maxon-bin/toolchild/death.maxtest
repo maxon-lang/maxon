@@ -1,0 +1,120 @@
+// A trace spells a build ID as the digest's bytes in order, and an image holds them as one little-endian word.
+let heldId = "0102030405060708"
+
+let heldWord = [8, 7, 6, 5, 4, 3, 2, 1] as ByteArray
+
+let otherId = "3f9c21aa04be7710"
+
+let unstampedId = "0000000000000000"
+
+let recordedLead = "build-id: 0x"
+
+let filler = "bytes of an image"
+
+let builtSource = "function main() returns ExitCode\n\tif CommandLine.args().count() > 1 then panic(\"given an argument\")\n\treturn 0\nend 'main'\n"
+
+function caseDir(name String) returns FilePath
+	let scratch = try TestScratch.outsideCheckout() otherwise panic("death test: the test runs under no maxon test")
+	let dir = scratch.join(name)
+	try Directory.createAll(dir.clone()) otherwise panic("death test: {dir.path} cannot be made")
+	return dir
+end 'caseDir'
+
+function discard(dir FilePath)
+	let stuck = Directory.removeTree(dir)
+	if stuck.count() > 0 then panic("death test: {dir.path} keeps {stuck.count()} entries")
+end 'discard'
+
+// imageHolding is a file of dir that holds the word of heldId the times given, each after some filler.
+function imageHolding(dir FilePath, times Count) returns FilePath
+	var bytes = filler.toByteArray()
+	for _ in 0 upto times 'words'
+		bytes.append(heldWord.clone())
+		bytes.append(filler.toByteArray())
+	end 'words'
+	let file = dir.join("image-{times}")
+	try File.writeBinary(file.clone(), content: bytes) otherwise panic("death test: {file.path} cannot be written")
+	return file
+end 'imageHolding'
+
+function require(holds bool, what String)
+	if not holds then panic("death test: {what}")
+end 'require'
+
+// compilerSaid is what the compiler under test prints on the arguments, which it is to take.
+function compilerSaid(consumes arguments StringArray) returns String
+	let compiler = try TestCompiler.path() otherwise panic("death test: the test runs under no maxon test")
+	let ran = try Subprocess.run(Executable.path(compiler), arguments: arguments, deadline: table.compilerRunDeadlineMs) otherwise panic("death test: the compiler under test cannot be run")
+	require(ran.succeeded(), what: "the compiler under test refused: {ran.stderr}")
+	return ran.stdout.clone()
+end 'compilerSaid'
+
+// recordedId is the build ID that the sidecar of executable records, as a trace spells it.
+function recordedId(executable FilePath) returns String
+	for line in compilerSaid(["debug", "--dump-info", executable.path.clone(), "header"]).lines() 'lines'
+		let id = try line.trim().cutPrefix(recordedLead) otherwise continue 'lines'
+		return id.clone()
+	end 'lines'
+	panic("death test: the sidecar of {executable.path} shows no build ID")
+end 'recordedId'
+
+// requireBuildFound holds a build for the target named to the ID that its sidecar records.
+function requireBuildFound(targetName String, executableName String)
+	let dir = caseDir("death-{targetName}")
+	let source = dir.join("built.maxon")
+	try File.writeText(source.clone(), content: builtSource) otherwise panic("death test: {source.path} cannot be written")
+	let executable = dir.join(executableName)
+	_ = compilerSaid(["build", source.path.clone(), "--target={targetName}", "--output={executable.path}"])
+	let id = recordedId(executable)
+	require(isBuildOf(executable, id: id), what: "the image for {targetName} does not hold its build ID {id} once")
+	require(not isBuildOf(executable, id: unstampedId), what: "the image for {targetName} is taken for the build of {unstampedId}")
+	discard(dir)
+end 'requireBuildFound'
+
+test 'an x64 Windows image holds once the build ID that its sidecar records'
+	requireBuildFound("x64-windows", executableName: "built.exe")
+end 'an x64 Windows image holds once the build ID that its sidecar records'
+
+test 'an x64 Linux image holds once the build ID that its sidecar records'
+	requireBuildFound("x64-linux", executableName: "built")
+end 'an x64 Linux image holds once the build ID that its sidecar records'
+
+test 'an arm64 Linux image holds once the build ID that its sidecar records'
+	requireBuildFound("arm64-linux", executableName: "built")
+end 'an arm64 Linux image holds once the build ID that its sidecar records'
+
+test 'a signed arm64 macOS image holds once the build ID that its sidecar records'
+	requireBuildFound("arm64-macos", executableName: "built")
+end 'a signed arm64 macOS image holds once the build ID that its sidecar records'
+
+test 'a file is the build of an ID whose word it holds once, and of no other'
+	let dir = caseDir("death-words")
+	let once = imageHolding(dir, times: 1)
+	require(isBuildOf(once, id: heldId), what: "a word held once is not found")
+	require(not isBuildOf(once, id: "0807060504030201"), what: "the word's bytes in the order they stand are taken for an ID")
+	require(not isBuildOf(once, id: otherId), what: "an ID whose word the file lacks is found")
+	require(not isBuildOf(once, id: "01020304050607"), what: "an ID of too few digits is found")
+	require(not isBuildOf(once, id: "not a build's id"), what: "words that are no ID are found")
+	require(not isBuildOf(imageHolding(dir, times: 0), id: heldId), what: "a file with no such word is its build")
+	require(not isBuildOf(imageHolding(dir, times: 2), id: heldId), what: "bytes held twice name a build")
+	require(not isBuildOf(dir.join("absent"), id: heldId), what: "a file that is not there is a build")
+	discard(dir)
+end 'a file is the build of an ID whose word it holds once, and of no other'
+
+test 'a compiler ended of itself where it exited fatally and the last trace is of its own build'
+	let dir = caseDir("death-ends")
+	let compiler = imageHolding(dir, times: 1)
+	let own = "panic at a.maxon:1: gave up\n{traceHeaderLead}{heldId}\nmain thread: 0x1\n"
+	let foreign = "{traceHeaderLead}{otherId}\nmain thread: 0x1\n"
+	let fatal = TerminationStatus.exited(backend.fatalExitCode as ExitInt)
+	let said = "the compiler ended (exited with {backend.fatalExitCode})"
+	require(compilerDeath(compiler, status: fatal, errorOutput: own).holds(said), what: "a panic of its own build")
+	require(compilerDeath(compiler, status: fatal, errorOutput: "{traceHeaderLead}{heldId}\r\n").holds(said), what: "a line that a CR ends")
+	require(compilerDeath(compiler, status: fatal, errorOutput: "{foreign}{own}").holds(said), what: "its own trace after another's")
+	require(not compilerDeath(compiler, status: fatal, errorOutput: "{own}{foreign}").isSome(), what: "another's trace after its own")
+	require(not compilerDeath(compiler, status: fatal, errorOutput: foreign).isSome(), what: "another build's trace")
+	require(not compilerDeath(compiler, status: fatal, errorOutput: "error: unknown option\n").isSome(), what: "no trace")
+	require(not compilerDeath(compiler, status: fatal, errorOutput: "said: {traceHeaderLead}{heldId}\n").isSome(), what: "a trace's words within a line")
+	require(not compilerDeath(compiler, status: TerminationStatus.exited(1), errorOutput: own).isSome(), what: "an end of its own that reports a death")
+	discard(dir)
+end 'a compiler ended of itself where it exited fatally and the last trace is of its own build'
