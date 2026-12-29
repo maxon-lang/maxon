@@ -36,12 +36,7 @@ let elfFirstNamedVersion = 2 as Count
 // DF_1_PIE of DT_FLAGS_1: the file is an executable, which a library of ELF's type is not.
 let elfFlagPositionIndependentExecutable = 0x08000000 as Count
 
-// A symbol of an ELF64 table.
-let elfSymbolInfoAt = 4 as Count
-
-let elfSymbolOtherAt = 5 as Count
-
-let elfSymbolSectionAt = 6 as Count
+let elfSymbolLocal = 0 as Count
 
 let elfSymbolGlobal = 1 as Count
 
@@ -50,18 +45,12 @@ let elfSymbolWeak = 2 as Count
 // STB_GNU_UNIQUE is a global binding that the loader keeps one of in the process.
 let elfSymbolUnique = 10 as Count
 
-let elfBindingShift = 4 as Count
-
-let elfVisibilityMask = 3 as Count
-
 let elfVisibilityInternal = 1 as Count
 
 let elfVisibilityHidden = 2 as Count
 
 // The types of a symbol that can be called: one of no type, as assembly may leave a function, a function, and one whose
 // address a resolver gives. A variable's and a thread's are no functions, though dlsym gives their address.
-let elfSymbolTypeMask = 15 as Count
-
 let elfSymbolNoType = 0 as Count
 
 let elfSymbolFunction = 2 as Count
@@ -72,11 +61,6 @@ let elfSymbolResolved = 10 as Count
 let elfSectionAbsolute = 0xFFF1 as Count
 
 let elfSectionUndefined = 0 as Count
-
-// SHT_SYMTAB, the symbols that a linker reads of an object, and the sections of GCC's link-time optimisation.
-let elfSectionSymbols = 2 as Count
-
-let elfLinkTimePrefix = ".gnu.lto_"
 
 // The systems that the identification names whose libraries Linux loads: none in particular, and GNU.
 let elfSystemNone = 0 as Count
@@ -216,18 +200,13 @@ function elfSymbolNames(file ByteArray, segments target.ElfSegments, entries Elf
 	for i in 0 upto count 'symbols'
 		let hidden = try isHiddenVersion(file, versions: versions, index: i)
 		if hidden then continue 'symbols'
-		let symbol = try target.entryWithin(table, index: i, entryBytes: target.elfSymbolBytes, what: "a symbol")
-		if not try isExportedElfSymbol(file, symbol: symbol) then continue 'symbols'
-		let name = try elfNameOf(file, symbol: symbol, strings: strings, budget: budget)
+		let symbol = try ElfSymbol.read(file, entry: try target.entryWithin(table, index: i, entryBytes: target.elfSymbolBytes, what: "a symbol"))
+		if not isExportedElfSymbol(symbol) then continue 'symbols'
+		// A symbol that has no name has the empty one at the start of the string table.
+		let name = try stringTableName(file, strings: strings, at: symbol.nameAt, budget: budget)
 		if name != "" then names.add(name)
 	end 'symbols'
 end 'elfSymbolNames'
-
-// elfNameOf is a symbol's name, which its first field places in the string table: empty for a symbol that has none.
-function elfNameOf(file ByteArray, symbol target.FileSpan, strings target.FileSpan, mutates budget NameBudget) returns String throws target.FieldError
-	let nameAt = try littleWithin(file, span: symbol, at: 0, width: target.u32FieldBytes, what: "a symbol's name")
-	return try stringTableName(file, strings: strings, at: nameAt, budget: budget)
-end 'elfNameOf'
 
 function elfSymbolVersions(file ByteArray, segments target.ElfSegments, entries ElfDynamicEntries, count Count) returns Option with target.FileSpan throws target.FieldError
 	if not entries.has(elfTagSymbolVersions) then return Option.none
@@ -256,54 +235,49 @@ function holdElfSymbolSize(size ElfDynamicEntry) throws target.FieldError
 end 'holdElfSymbolSize'
 
 // isDefinedElfFunction is whether the symbol is a function that the file defines, global or weak.
-function isDefinedElfFunction(file ByteArray, symbol target.FileSpan) returns bool throws target.FieldError
-	let info = try littleWithin(file, span: symbol, at: elfSymbolInfoAt, width: target.u8FieldBytes, what: "a symbol's binding")
-	let sort = info and elfSymbolTypeMask
-	if sort != elfSymbolNoType and sort != elfSymbolFunction and sort != elfSymbolResolved then return false
-	let binding = info shr elfBindingShift
-	let section = try littleWithin(file, span: symbol, at: elfSymbolSectionAt, width: target.u16FieldBytes, what: "a symbol's section")
-	return section != elfSectionUndefined and section != elfSectionAbsolute and (binding == elfSymbolGlobal or binding == elfSymbolWeak or binding == elfSymbolUnique)
+function isDefinedElfFunction(symbol ElfSymbol) returns bool
+	if symbol.kind != elfSymbolNoType and symbol.kind != elfSymbolFunction and symbol.kind != elfSymbolResolved then return false
+	if symbol.section == elfSectionUndefined or symbol.section == elfSectionAbsolute then return false
+	return symbol.binding == elfSymbolGlobal or symbol.binding == elfSymbolWeak or symbol.binding == elfSymbolUnique
 end 'isDefinedElfFunction'
 
-// isExportedElfSymbol is whether a lookup from outside gives the function that the symbol is: a hidden one is for its own link
-// only.
-function isExportedElfSymbol(file ByteArray, symbol target.FileSpan) returns bool throws target.FieldError
-	let visibility = (try littleWithin(file, span: symbol, at: elfSymbolOtherAt, width: target.u8FieldBytes, what: "a symbol's visibility")) and elfVisibilityMask
-	if visibility == elfVisibilityHidden or visibility == elfVisibilityInternal then return false
-	return try isDefinedElfFunction(file, symbol: symbol)
+// isInnerElfSymbol is whether the symbol's name is for its own link only.
+function isInnerElfSymbol(symbol ElfSymbol) returns bool
+	return symbol.visibility == elfVisibilityHidden or symbol.visibility == elfVisibilityInternal
+end 'isInnerElfSymbol'
+
+// isExportedElfSymbol is whether a lookup from outside gives the function that the symbol is.
+function isExportedElfSymbol(symbol ElfSymbol) returns bool
+	return not isInnerElfSymbol(symbol) and isDefinedElfFunction(symbol)
 end 'isExportedElfSymbol'
 
 // elfMember adds the names that an object of an archive defines, the hidden ones too, which a link with the archive finds.
 function elfMember(file ByteArray, image target.FileSpan, mutates budget NameBudget, mutates set ImageSet) returns MemberRead throws target.FieldError
 	let identity = try elfIdentityOf(file, image: image)
-	if identity.class == ElfClass.bits32 then return MemberRead.notALibrary("a 32-bit ELF file for {elfProcessorOf(identity.machine).name()}")
-	if identity.order == target.ByteOrder.big then return MemberRead.notALibrary("a big-endian ELF file for {elfProcessorOf(identity.machine).name()}")
-	if identity.kind != elfTypeObject then return MemberRead.notALibrary("an ELF file that is no object")
-	var table = try elfSectionsOf(file, image: image)
-	let sectionNames = try elfSectionBytes(file, image: image, table: table, index: table.names, what: "the section names")
-	for section in table.sections 'optimised'
-		if startsAt(file, span: sectionNames, at: section.nameAt, prefix: elfLinkTimePrefix) then return MemberRead.notALibrary("an object that GCC compiled for link-time optimisation")
-	end 'optimised'
+	match unlinkedElfForm(identity) 'form'
+		some(what) then return MemberRead.notALibrary(what.clone())
+		none then break
+	end 'form'
+	let object = try ElfObject.read(file, image: image)
+	let ofLinkTime = try object.isForLinkTime(file)
+	if ofLinkTime then return MemberRead.notALibrary(MemberRefusal.linkTimeCode(LinkTimeCompiler.gcc).describe())
 	let at = set.draftAt(elfProcessorOf(identity.machine), system: elfSystemOf(identity.osAbi), ownName: Option.none as Option with String)
-	for section in table.sections 'sections'
-		if section.kind != elfSectionSymbols then continue 'sections'
-		try elfObjectNames(file, image: image, table: table, section: section, budget: budget, set: set, at: at)
-		break 'sections'
-	end 'sections'
+	for i in 0 upto object.symbolCount() 'symbols'
+		let symbol = try object.symbolAt(file, index: i)
+		if not isDefinedElfFunction(symbol) then continue 'symbols'
+		let name = try object.symbolName(file, symbol: symbol, budget: budget)
+		if name != "" then set.addName(at, name: name)
+	end 'symbols'
 	return MemberRead.read
 end 'elfMember'
 
-function elfObjectNames(file ByteArray, image target.FileSpan, table ElfSectionTable, section ElfSection, mutates budget NameBudget, mutates set ImageSet, at Count) throws target.FieldError
-	if section.entryBytes != target.elfSymbolBytes then throw target.FieldError.impossible("the size of a symbol", at: image.start)
-	let strings = try elfSectionBytes(file, image: image, table: table, index: section.link, what: "the symbol names")
-	let symbols = try target.spanWithin(image, at: section.offset, length: section.size, what: "the symbol table")
-	for i in 0 upto symbols.length / target.elfSymbolBytes 'symbols'
-		let symbol = try target.entryWithin(symbols, index: i, entryBytes: target.elfSymbolBytes, what: "a symbol")
-		if not try isDefinedElfFunction(file, symbol: symbol) then continue 'symbols'
-		let name = try elfNameOf(file, symbol: symbol, strings: strings, budget: budget)
-		if name != "" then set.addName(at, name: name)
-	end 'symbols'
-end 'elfObjectNames'
+// unlinkedElfForm is what an ELF file is that is no object of the form that is read, none for one that is.
+function unlinkedElfForm(identity ElfIdentity) returns Option with String
+	if identity.class == ElfClass.bits32 then return Option.some("a 32-bit ELF file for {elfProcessorOf(identity.machine).name()}")
+	if identity.order == target.ByteOrder.big then return Option.some("a big-endian ELF file for {elfProcessorOf(identity.machine).name()}")
+	if identity.kind != elfTypeObject then return Option.some("an ELF file that is no object")
+	return Option.none
+end 'unlinkedElfForm'
 
 // elfSymbolCount is how many symbols the dynamic table has, which only its hash tables say.
 function elfSymbolCount(file ByteArray, segments target.ElfSegments, entries ElfDynamicEntries, dynamic target.ElfSegment) returns Count throws target.FieldError

@@ -1,0 +1,271 @@
+// The cut of sections of call frames: what the compilers write for C, and the shapes that none of them writes.
+
+typealias FrameWords = Array with Count
+
+// The bytes of a file before a section that is cut, so that no offset in the one is one in the other.
+let framesStart = 16 as Count
+
+// FrameCase is an object with a section of call frames, whose other sections and symbols are there already.
+type FrameCase
+	var parts as ObjectParts
+	var bytes as ByteArray
+	var relocations as Relocations
+
+	static function of(words FrameWords) returns FrameCase
+		var bytes = zeros(framesStart)
+		for word in words 'words'
+			target.pushU32(bytes, v: word)
+		end 'words'
+		return FrameCase{parts: ObjectParts.new(), bytes: bytes, relocations: Relocations.create(0)}
+	end 'of'
+
+	function addSection(mutates self, name String, kind SectionKind, size Count) returns SectionIndex
+		let index = parts.sections.count() as SectionIndex
+		parts.sections.push(ObjectSection.make(name.clone(), family: "", orderKey: "", kind: kind, alignment: 16, size: size, contents: Option.none, isKept: false))
+		return index
+	end 'addSection'
+
+	function addSymbol(mutates self, name String, consumes binding SymbolBinding)
+		parts.symbols.push(ObjectSymbol.make(name.clone(), binding: binding, isInner: false))
+	end 'addSymbol'
+
+	// relocate adds a relocation against a symbol by its name.
+	function relocate(mutates self, at Count, symbol String, consumes kind RelocationKind = RelocationKind.pcRelative32(0), addend FullRangeInt = 4, route ReferenceRoute = ReferenceRoute.itself)
+		for i in 0 upto parts.symbols.count() 'symbols'
+			if table.itemAt(parts.symbols, at: i).name != symbol then continue 'symbols'
+			relocations.push(Relocation.make(at as SectionOffset, symbol: i as SymbolIndex, kind: kind, addend: addend, route: route))
+			return
+		end 'symbols'
+		panic("frames test: no symbol {symbol}")
+	end 'relocate'
+
+	// cut is what the section is cut into, a line for each entry, or why it is refused.
+	function cut(mutates self, memberBytes Count = 1000) returns String
+		let first = parts.sections.count()
+		var steps = StepBudget.forMember(memberBytes)
+		let span = try target.spanWithin(target.wholeFile(bytes), at: framesStart, length: try bytes.count() - framesStart otherwise panic("frames test: a file of no section"), what: "the section") otherwise panic("frames test: the section past its file")
+		try addCallFrames(bytes, section: ".eh_frame", contents: span, relocations: relocations, parts: parts, steps: steps) otherwise (fault) 'damaged'
+			return memberRefusalText(MemberRefusal.damaged(fault))
+		end 'damaged'
+		if parts.refused() then return memberRefusalText(parts.refusal.clone().unwrap())
+		return self.entryLines(first)
+	end 'cut'
+
+	function entryLines(first Count) returns String
+		let model = ObjectFile.make(ast.TargetArch.x64, sections: parts.sections.clone(), symbols: parts.symbols.clone(), groups: parts.groups.clone(), directives: Directives.create(0))
+		var lines = ast.StringList.create(0)
+		for i in first upto model.sections.count() 'sections'
+			let section = table.itemAt(model.sections, at: i)
+			let group = table.itemAt(model.groups, at: i - first)
+			let chosen = match group.selection 'selection'
+				associative(parent) gives "of {table.itemAt(model.sections, at: parent as Count).name}"
+				noDuplicates or
+				any or
+				sameSize or
+				exactMatch or
+				largest gives selectionText(group.selection)
+			end 'selection'
+			let held = section.contents.clone().unwrap()
+			let at = try held.start - framesStart otherwise panic("frames test: an entry before its section")
+			var line = "{kindText(section.kind)} {at}+{held.length} {chosen}"
+			for relocation in section.relocations 'relocations'
+				line = "{line}, {relocation.at} {relocationKindText(relocation.kind)} {targetText(model, at: relocation.symbol as Count)} {relocation.addend}{routeText(relocation.route)}"
+			end 'relocations'
+			lines.push(line)
+		end 'sections'
+		return lines.joined(separator: "\n")
+	end 'entryLines'
+end 'FrameCase'
+
+// handCase is a case with a symbol in each place that one may have.
+function handCase(words FrameWords) returns FrameCase
+	var made = FrameCase.of(words)
+	let one = made.addSection(".text.one", kind: SectionKind.code, size: 64)
+	let two = made.addSection(".text.two", kind: SectionKind.code, size: 32)
+	let data = made.addSection(".data", kind: SectionKind.data, size: 64)
+	made.addSymbol("one", binding: SymbolBinding.local(SymbolPlace.inSection(one, at: 0)))
+	made.addSymbol("two", binding: SymbolBinding.strong(SymbolPlace.inSection(two, at: 16)))
+	made.addSymbol("weak", binding: SymbolBinding.weak(SymbolPlace.inSection(two, at: 8)))
+	made.addSymbol("data", binding: SymbolBinding.local(SymbolPlace.inSection(data, at: 0)))
+	made.addSymbol("elsewhere", binding: SymbolBinding.undefined)
+	made.addSymbol("absolute", binding: SymbolBinding.strong(SymbolPlace.absolute(16)))
+	made.addSymbol("shared", binding: SymbolBinding.common(8, alignment: 8))
+	return made
+end 'handCase'
+
+// A CIE of 12 bytes and an FDE of 16 that says how far behind its CIE starts, each a list of words.
+let handShared = [8, 0, 0x7A01] as FrameWords
+
+function handFrame(behind Count) returns FrameWords
+	return [12, behind, 0, 4]
+end 'handFrame'
+
+function joinedWords(consumes lists Array with FrameWords) returns FrameWords
+	var words = FrameWords.create(0)
+	for list in lists 'lists'
+		words.append(list.clone())
+	end 'lists'
+	return words
+end 'joinedWords'
+
+function cutOf(words FrameWords, memberBytes Count = 1000) returns String
+	var made = handCase(words)
+	return made.cut(memberBytes: memberBytes)
+end 'cutOf'
+
+// An addend of a code address, and whether it leads into the code.
+typealias CodeAddend = (FullRangeInt, bool)
+
+// The words of entries, and where in the file the one stands whose pointer leads to no CIE.
+typealias FramePointer = (FrameWords, Count)
+
+// oneFrame is a CIE and an FDE at 12, whose code address at 20 no relocation gives yet.
+function oneFrame() returns FrameCase
+	return handCase(joinedWords([handShared, handFrame(16)]))
+end 'oneFrame'
+
+test 'each entry is a section, each FDE goes with its code and refers to its CIE'
+	var made = handCase(joinedWords([handShared, handFrame(16), handShared, handFrame(44), handFrame(32), [0]]))
+	made.relocate(20, symbol: "one", addend: 36)
+	made.relocate(48, symbol: "two")
+	made.relocate(52, symbol: "data", addend: 9)
+	made.relocate(64, symbol: "one", kind: RelocationKind.distance64, addend: 64)
+	try Expect.equal(made.cut(), expected: ["frameShared 0+12 any", "frameEntry 12+16 of .text.one, 8 pcRelative32/0 one@s1+0 36 itself, 4 behind32 .eh_frame@s4+0 0 itself", "frameShared 28+12 any", "frameEntry 40+16 of .text.two, 8 pcRelative32/0 two@s2+16 4 itself, 12 pcRelative32/0 data@s3+0 9 itself, 4 behind32 .eh_frame@s4+0 0 itself", "frameEntry 56+16 of .text.one, 8 distance64 one@s1+0 64 itself, 4 behind32 .eh_frame@s6+0 0 itself"].joined(separator: "\n"))
+	for i in 3 upto made.parts.sections.count() 'entries'
+		let section = table.itemAt(made.parts.sections, at: i)
+		let group = table.itemAt(made.parts.groups, at: i - 3)
+		Expect.equal("{section.name} {section.family} {section.orderKey} {section.alignment} {section.isKept} {group.sections.count()} {group.sections.get(0)}", expected: ".eh_frame .eh_frame .eh_frame 4 false 1 {i}")
+	end 'entries'
+end 'each entry is a section, each FDE goes with its code and refers to its CIE'
+
+test 'an FDE of a weak function stays with the code of its own object'
+	var made = oneFrame()
+	made.relocate(20, symbol: "weak")
+	Expect.equal(made.cut(), expected: "frameShared 0+12 any\nframeEntry 12+16 of .text.two, 8 pcRelative32/0 .eh_frame@s2+8 4 itself, 4 behind32 .eh_frame@s4+0 0 itself")
+end 'an FDE of a weak function stays with the code of its own object'
+
+test 'a length of zero ends the entries, and nothing but such lengths follows it'
+	for words in [[0], [0, 0, 0]] as Array with FrameWords 'ends'
+		Expect.equal(cutOf(joinedWords([handShared, words.clone()])), expected: "frameShared 0+12 any")
+	end 'ends'
+	Expect.equal(cutOf([0]), expected: "")
+	var made = handCase(joinedWords([handShared, [0], handFrame(20)]))
+	made.relocate(24, symbol: "one")
+	Expect.equal(made.cut(), expected: "damaged: at offset 32, not as a file can have it: an entry of .eh_frame after their end")
+end 'a length of zero ends the entries, and nothing but such lengths follows it'
+
+test 'an entry whose length cannot be is damaged'
+	Expect.equal(cutOf([0xFFFFFFFF, 12, 0, 0, 0]), expected: "damaged: at offset 16, not as a file can have it: an entry of .eh_frame with a length of 64 bits")
+	Expect.equal(cutOf(joinedWords([handShared, [12, 16, 0]])), expected: "damaged: at offset 28, past the end of what holds it: an entry of .eh_frame")
+	Expect.equal(cutOf([0xFFFFFFFC, 0, 0]), expected: "damaged: at offset 16, past the end of what holds it: an entry of .eh_frame")
+	Expect.equal(cutOf([7, 0, 0]), expected: "damaged: at offset 16, not as a file can have it: the length of an entry of .eh_frame")
+	var short = handCase(handShared)
+	short.bytes.push(0)
+	short.bytes.push(0)
+	Expect.equal(short.cut(), expected: "damaged: at offset 28, past the end of what holds it: an entry of .eh_frame")
+end 'an entry whose length cannot be is damaged'
+
+test 'an FDE whose pointer leads to no CIE before it is damaged'
+	// Into the CIE, to the FDE itself, before the section, and to a CIE that comes after.
+	let afterIt = joinedWords([handFrame(0xFFFFFFF4), handShared])
+	for (words, at) in [(joinedWords([handShared, handFrame(12)]), 28), (joinedWords([handShared, handFrame(4)]), 28), (joinedWords([handShared, handFrame(20)]), 28), (afterIt, 16)] as Array with FramePointer 'pointers'
+		var made = handCase(words)
+		made.relocate(try at - 8 otherwise panic("frames test: an entry before its file"), symbol: "one")
+		Expect.equal(made.cut(), expected: "damaged: at offset {at}, not as a file can have it: the CIE of an entry of .eh_frame")
+	end 'pointers'
+	var other = handCase(joinedWords([handShared, handFrame(16), handFrame(20)]))
+	other.relocate(20, symbol: "one")
+	other.relocate(36, symbol: "one")
+	Expect.equal(other.cut(), expected: "damaged: at offset 44, not as a file can have it: the CIE of an entry of .eh_frame")
+end 'an FDE whose pointer leads to no CIE before it is damaged'
+
+test 'a relocation of anything but an address of one entry is damaged'
+	// The length, the pointer to the CIE, and a field that goes on in the next entry, whose place is that of the FDE.
+	for place in [12, 14, 16, 19, 25] as Array with Count 'fields'
+		var made = handCase(joinedWords([handShared, handFrame(16), handFrame(32)]))
+		made.relocate(place, symbol: "one")
+		Expect.equal(made.cut(), expected: "damaged: at offset 28, not as a file can have it: a relocation of no address of an entry of .eh_frame")
+	end 'fields'
+	var wide = oneFrame()
+	wide.relocate(20, symbol: "one")
+	wide.relocate(24, symbol: "data", kind: RelocationKind.absolute64)
+	Expect.equal(wide.cut(), expected: "damaged: at offset 28, not as a file can have it: a relocation of no address of an entry of .eh_frame")
+	// Of the length that ends the entries, and out of order.
+	var ended = handCase(joinedWords([handShared, [0]]))
+	ended.relocate(12, symbol: "one")
+	Expect.equal(ended.cut(), expected: "damaged: at offset 16, not as a file can have it: a relocation of no address of an entry of .eh_frame")
+	var unsorted = oneFrame()
+	unsorted.relocate(20, symbol: "one")
+	unsorted.relocate(8, symbol: "one")
+	Expect.equal(unsorted.cut(), expected: "damaged: at offset 28, not as a file can have it: a relocation of no address of an entry of .eh_frame")
+end 'a relocation of anything but an address of one entry is damaged'
+
+test 'an FDE that names no code of its own object is refused'
+	let unbound = "unbound frame at 12 of .eh_frame"
+	var bare = oneFrame()
+	Expect.equal(bare.cut(), expected: unbound)
+	for symbol in ["data", "elsewhere", "absolute", "shared"] 'symbols'
+		var made = oneFrame()
+		made.relocate(20, symbol: symbol)
+		Expect.equal(made.cut(), expected: unbound, message: symbol)
+	end 'symbols'
+	var later = oneFrame()
+	later.relocate(24, symbol: "one")
+	Expect.equal(later.cut(), expected: unbound)
+	var word = oneFrame()
+	word.relocate(20, symbol: "one", route: ReferenceRoute.word)
+	Expect.equal(word.cut(), expected: unbound)
+	var numbered = oneFrame()
+	numbered.relocate(20, symbol: "one", kind: RelocationKind.sectionRelative32)
+	Expect.equal(numbered.cut(), expected: unbound)
+end 'an FDE that names no code of its own object is refused'
+
+test 'the code address of an FDE lies in the section that it names, or where that ends'
+	for (addend, bound) in [(4, true), (68, true), (69, false), (3, false), (9223372036854775807, false), (-9223372036854775808, false)] as Array with CodeAddend 'addends'
+		var made = oneFrame()
+		made.relocate(20, symbol: "one", addend: addend)
+		Expect.equal(made.cut() == "unbound frame at 12 of .eh_frame", expected: not bound, message: "{addend}")
+	end 'addends'
+end 'the code address of an FDE lies in the section that it names, or where that ends'
+
+test 'entries are cut no further than the budget of their member'
+	Expect.equal(cutOf([0, 0, 0], memberBytes: 1), expected: "damaged: at offset 24, not as a file can have it: more records than the member's bytes allow")
+end 'entries are cut no further than the budget of their member'
+
+// A relocation as a compiler writes it: its place, the symbol, the addend and the bytes of its field, a distance in each.
+typealias CompiledAddress = (Count, String, FullRangeInt, target.FieldBytes)
+
+typealias CompiledAddresses = Array with CompiledAddress
+
+// CompiledFrames is a compiler's section of call frames and what it is cut into.
+typealias CompiledFrames = (FrameWords, CompiledAddresses, String, ast.StringList)
+
+let personality = "DW.ref.__gcc_personality_v0"
+
+let cleanups = ".gcc_except_table.cleaned"
+
+// compiledCut is what the call frames are cut into of the functions `plain` and `cleaned`, which has a cleanup to run when it is
+// unwound, compiled by -O2 -fPIC -fexceptions -ffunction-sections.
+function compiledCut(words FrameWords, addresses CompiledAddresses) returns String
+	var made = FrameCase.of(words)
+	for name in [".text.plain", ".text.cleaned", ".text.unlikely.cleaned", cleanups] 'sections'
+		let index = made.addSection(name, kind: SectionKind.code if name.startsWith(".text") else SectionKind.constants, size: 156)
+		made.addSymbol(name, binding: SymbolBinding.local(SymbolPlace.inSection(index, at: 0)))
+	end 'sections'
+	made.addSymbol(personality, binding: SymbolBinding.undefined)
+	for (at, symbol, addend, width) in addresses 'addresses'
+		if width == target.u64FieldBytes 'wide'
+			made.relocate(at, symbol: symbol, kind: RelocationKind.distance64, addend: addend)
+		end 'wide' else 'narrow'
+			made.relocate(at, symbol: symbol, addend: try addend + 4 otherwise panic("frames test: an addend past a word"))
+		end 'narrow'
+	end 'addresses'
+	return made.cut()
+end 'compiledCut'
+
+test 'the call frames that gcc and clang write for each processor are cut'
+	let compiled = [([0x14, 0, 0x527A01, 0x1107801, 0x8070C1B, 0x190, 0x14, 0x1C, 0, 0x15, 0x100E4800, 0x80E49, 0x1C, 0, 0x4C507A01, 0x78010052, 0x9B0710, 0x1B000000, 0x8070C1B, 0x190, 0x24, 0x24, 0, 0x57, 4, 0x100E4500, 0xE440283, 0xE0A7920, 0x80E4310, 0xB41, 0x1C, 0x4C, 0, 0x27, 4, 0x83200E00, 2, 0], [(32, ".text.plain", 0, target.u32FieldBytes), (67, personality, 0, target.u32FieldBytes), (88, ".text.cleaned", 0, target.u32FieldBytes), (97, cleanups, 0, target.u32FieldBytes), (128, ".text.unlikely.cleaned", 0, target.u32FieldBytes), (137, cleanups, 12, target.u32FieldBytes)], "gcc for x64", ["frameShared 0+24 any", "frameEntry 24+24 of .text.plain, 8 pcRelative32/0 .text.plain@s1+0 4 itself, 4 behind32 .eh_frame@s5+0 0 itself", "frameShared 48+32 any, 19 pcRelative32/0 DW.ref.__gcc_personality_v0@undefined 4 itself", "frameEntry 80+40 of .text.cleaned, 8 pcRelative32/0 .text.cleaned@s2+0 4 itself, 17 pcRelative32/0 .gcc_except_table.cleaned@s4+0 4 itself, 4 behind32 .eh_frame@s7+0 0 itself", "frameEntry 120+32 of .text.unlikely.cleaned, 8 pcRelative32/0 .text.unlikely.cleaned@s3+0 4 itself, 17 pcRelative32/0 .gcc_except_table.cleaned@s4+0 16 itself, 4 behind32 .eh_frame@s7+0 0 itself"]), ([0x14, 0, 0x527A01, 0x1107801, 0x8070C1B, 0x190, 0x14, 0x1C, 0, 0xA, 0x100E4100, 0x80E48, 0x1C, 0, 0x4C507A01, 0x78010052, 0x9B0710, 0x1B000000, 0x8070C1B, 0x190, 0x24, 0x24, 0, 0x3C, 4, 0x100E4100, 0x83200E44, 0x100E5B02, 0x41080E41, 0x200E], [(32, ".text.plain", 0, target.u32FieldBytes), (67, personality, 0, target.u32FieldBytes), (88, ".text.cleaned", 0, target.u32FieldBytes), (97, cleanups, 0, target.u32FieldBytes)], "clang for x64", ["frameShared 0+24 any", "frameEntry 24+24 of .text.plain, 8 pcRelative32/0 .text.plain@s1+0 4 itself, 4 behind32 .eh_frame@s5+0 0 itself", "frameShared 48+32 any, 19 pcRelative32/0 DW.ref.__gcc_personality_v0@undefined 4 itself", "frameEntry 80+40 of .text.cleaned, 8 pcRelative32/0 .text.cleaned@s2+0 4 itself, 17 pcRelative32/0 .gcc_except_table.cleaned@s4+0 4 itself, 4 behind32 .eh_frame@s7+0 0 itself"]), ([0x10, 0, 0x527A01, 0x11E7804, 0x1F0C1B, 0x1C, 0x18, 0, 0x18, 0x100E4100, 0x19E029D, 0xEDDDE44, 0, 0x18, 0, 0x4C507A01, 0x78040052, 0x9B071E, 0x1B000000, 0x1F0C1B, 0x2C, 0x20, 0, 0x9C, 4, 0x300E4100, 0x9E049D43, 0x2934203, 0xDEDD0A53, 0x41000ED3, 0xB, 0], [(28, ".text.plain", 0, target.u32FieldBytes), (71, personality, 0, target.u32FieldBytes), (88, ".text.cleaned", 0, target.u32FieldBytes), (97, cleanups, 0, target.u32FieldBytes)], "gcc for arm64", ["frameShared 0+20 any", "frameEntry 20+32 of .text.plain, 8 pcRelative32/0 .text.plain@s1+0 4 itself, 4 behind32 .eh_frame@s5+0 0 itself", "frameShared 52+28 any, 19 pcRelative32/0 DW.ref.__gcc_personality_v0@undefined 4 itself", "frameEntry 80+48 of .text.cleaned, 8 pcRelative32/0 .text.cleaned@s2+0 4 itself, 17 pcRelative32/0 .gcc_except_table.cleaned@s4+0 4 itself, 4 behind32 .eh_frame@s7+0 0 itself"]), ([0x10, 0, 0x527A01, 0x11E7C01, 0x1F0C1B, 0x24, 0x18, 0, 0x18, 0x100E4400, 0x101D0C44, 0x49D029E, 0x101F0C48, 0xDE000E44, 0xDD, 0x1C, 0, 0x4C507A01, 0x7C010052, 0x9C0B1E, 0, 0x1C000000, 0x1F0C1B, 0x30, 0x24, 0, 0x48, 8, 0, 0x200E4400, 0x201D0C48, 0x69E0493, 0x580A089D, 0x48201F0C, 0xDED3000E, 0xB44DD], [(28, ".text.plain", 0, target.u32FieldBytes), (79, personality, 0, target.u64FieldBytes), (100, ".text.cleaned", 0, target.u32FieldBytes), (109, cleanups, 0, target.u64FieldBytes)], "clang for arm64", ["frameShared 0+20 any", "frameEntry 20+40 of .text.plain, 8 pcRelative32/0 .text.plain@s1+0 4 itself, 4 behind32 .eh_frame@s5+0 0 itself", "frameShared 60+32 any, 19 distance64 DW.ref.__gcc_personality_v0@undefined 0 itself", "frameEntry 92+52 of .text.cleaned, 8 pcRelative32/0 .text.cleaned@s2+0 4 itself, 17 distance64 .gcc_except_table.cleaned@s4+0 0 itself, 4 behind32 .eh_frame@s7+0 0 itself"])] as Array with CompiledFrames
+	for (words, addresses, compiler, entries) in compiled 'compiled'
+		Expect.equal(compiledCut(words, addresses: addresses), expected: entries.joined(separator: "\n"), message: compiler)
+	end 'compiled'
+end 'the call frames that gcc and clang write for each processor are cut'

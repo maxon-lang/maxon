@@ -1,0 +1,173 @@
+// What the readers of an object of every format share: the parts of its model as they are gathered, the bound on the records that
+// are taken into it, and the checks of what a format's numbers have become words of the model for.
+
+// The member's records are walked once each but where its headers name one table many times.
+let stepsPerMemberByte = 2 as Count
+
+// StepBudget is how many more headers, records and bytes of a member may be taken into its model.
+type StepBudget
+	var left as Count
+
+	static function forMember(bytes Count) returns StepBudget
+		return StepBudget{left: try bytes * stepsPerMemberByte otherwise panic("objects: a member too long to hold in memory")}
+	end 'forMember'
+
+	function charge(mutates self, steps Count, at Count) throws target.FieldError
+		if steps > left then throw target.FieldError.impossible("more records than the member's bytes allow", at: at)
+		left = left - steps
+	end 'charge'
+end 'StepBudget'
+
+// ObjectRead is the model of a member, or why it is refused.
+union ObjectRead
+	read(model ObjectFile)
+	refused(why MemberRefusal)
+end 'ObjectRead'
+
+// ObjectParts is what of an object is gathered for its model, and the first reason to refuse it. Only `finished` makes a
+// model, so no refused object becomes one.
+type ObjectParts
+	var sections as ObjectSections
+	var symbols as ObjectSymbols
+	var groups as ObjectGroups
+	var directives as Directives
+	var refusal as Option with MemberRefusal
+
+	static function new() returns ObjectParts
+		return ObjectParts{sections: ObjectSections.create(0), symbols: ObjectSymbols.create(0), groups: ObjectGroups.create(0), directives: Directives.create(0), refusal: Option.none}
+	end 'new'
+
+	function refuse(mutates self, consumes why MemberRefusal)
+		if not refusal.isSome() then refusal = Option.some(why)
+	end 'refuse'
+
+	function refused() returns bool
+		return refusal.isSome()
+	end 'refused'
+
+	function finished(consumes self, arch ast.TargetArch) returns ObjectRead
+		if refusal.isSome() then return ObjectRead.refused(refusal.unwrap().clone())
+		return ObjectRead.read(ObjectFile.make(arch, sections: self.sections, symbols: self.symbols, groups: self.groups, directives: self.directives))
+	end 'finished'
+end 'ObjectParts'
+
+// What is wrong with a section that holds no bytes where its kind is of bytes.
+let unfilledSection = "a section without the bytes that its kind takes"
+
+// sectionFamilyOf is a section's name up to its second `.`, which says what the section is for: what stands after names its
+// part of the family.
+function sectionFamilyOf(name String) returns String
+	let pieces = name.split(".")
+	if pieces.count() <= 2 then return name.clone()
+	return "{pieces.get(0)}.{pieces.get(1)}"
+end 'sectionFamilyOf'
+
+// definedPlaceOf is where a symbol stands that its object places.
+function definedPlaceOf(binding SymbolBinding) returns Option with SymbolPlace
+	return match binding 'binding'
+		strong(place) gives Option.some(place.clone())
+		weak(place) gives Option.some(place.clone())
+		local(place) gives Option.some(place.clone())
+		weakExternal or
+		common or
+		undefined or
+		pointer or
+		imageStart gives Option.none
+	end 'binding'
+end 'definedPlaceOf'
+
+// sectionOf is the section that a symbol which the object defines stands in.
+function sectionOf(binding SymbolBinding) returns Option with SectionIndex
+	let place = definedPlaceOf(binding)
+	if not place.isSome() then return Option.none
+	return match place.unwrap() 'place'
+		inSection(section, _) gives Option.some(section)
+		absolute gives Option.none
+	end 'place'
+end 'sectionOf'
+
+// Successors is what each of a set of things leads to, for those that lead to one.
+typealias Successors = table.IntMap with Count
+
+// chainsEnd is whether following the successors from each of count things comes to an end.
+function chainsEnd(successors Successors, count Count) returns bool
+	// A thing is here once a walk has reached it: false while its own walk goes on.
+	var ended = table.IntMap.new() as table.IntMap with bool
+	for start in 0 upto count 'starts'
+		var walked = table.Places.create(0)
+		var at = start
+		while true 'walk'
+			if ended.has(at) 'met'
+				if not (try ended.get(at) otherwise panic("objects: a walk that the map does not give")) then return false
+				break 'walk'
+			end 'met'
+			ended.insert(at, value: false)
+			walked.push(at)
+			if not successors.has(at) then break 'walk'
+			at = try successors.get(at) otherwise panic("objects: a successor that the map does not give")
+		end 'walk'
+		for reached in walked 'reached'
+			ended.insert(reached, value: true)
+		end 'reached'
+	end 'starts'
+	return true
+end 'chainsEnd'
+
+function checkParent(parent Count, child Count, sections Count, at Count) throws target.FieldError
+	if parent >= sections or parent == child then throw target.FieldError.impossible("the parent of an associative section", at: at)
+end 'checkParent'
+
+// requireParentsEnd refuses associative sections of which one goes, by way of the others, where it goes itself.
+function requireParentsEnd(groups ObjectGroups, sections Count, at Count) throws target.FieldError
+	var successors = table.IntMap.new() as Successors
+	for group in groups 'groups'
+		let child = try group.sections.first() otherwise panic("objects: a group of no section")
+		match parentOf(group.selection) 'parent'
+			some(parent) then successors.insert(child as Count, value: parent as Count)
+			none then continue 'groups'
+		end 'parent'
+	end 'groups'
+	if not chainsEnd(successors, count: sections) then throw target.FieldError.impossible("associative sections that hang on each other", at: at)
+end 'requireParentsEnd'
+
+function parentOf(selection Selection) returns Option with SectionIndex
+	return match selection 'selection'
+		associative(parent) gives Option.some(parent)
+		noDuplicates or
+		any or
+		sameSize or
+		exactMatch or
+		largest gives Option.none
+	end 'selection'
+end 'parentOf'
+
+// orderApart puts the relocations of a section in the order of their places, and holds each byte to one of them, since two would each
+// write it.
+function orderApart(mutates relocations Relocations, at Count) throws target.FieldError
+	relocations.sortBy(function(a Relocation, b Relocation) gives table.countOrder(a.at as Count, b: b.at as Count))
+	var reached = 0 as Count
+	for relocation in relocations 'relocations'
+		let start = relocation.at as Count
+		if start < reached then throw target.FieldError.impossible("two relocations of the same bytes", at: at)
+		reached = target.sum(start, b: relocation.kind.width() as Count)
+	end 'relocations'
+end 'orderApart'
+
+// Bound is what a symbol of the model is bound to, or why its object is refused.
+union Bound
+	bound(binding SymbolBinding)
+	refused(why MemberRefusal)
+end 'Bound'
+
+// Placed is a relocation of the model, or why its object is refused.
+union Placed
+	placed(relocation Relocation)
+	refused(why MemberRefusal)
+end 'Placed'
+
+// requireInside holds the field that a relocation writes to the bytes of its section. The fault is at a place of the relocation's own.
+function requireInside(section ObjectSection, field Count, width target.FieldBytes, at Count) throws target.FieldError
+	let past = try target.pastOffset(field, bytes: width as Count, what: "a relocation")
+	if past > section.size then throw target.FieldError.impossible("a relocation past its section", at: at)
+	if not section.contents.isSome() then throw target.FieldError.impossible("a relocation in a section without bytes", at: at)
+end 'requireInside'

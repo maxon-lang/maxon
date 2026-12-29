@@ -46,28 +46,28 @@ export union ForeignPart
 	refused(findings LibraryFindings)
 end 'ForeignPart'
 
-// foreignPartOf is the part of a foreign type that declares functions and names the static libraries archives, which are one or
-// more, in its order. support is the archive of the compiler's own routines and systemNames the list of the system's.
+// foreignPartOf is the part, for a target, of a foreign type that declares functions and names the static libraries archives, which
+// are one or more, in its order. support is the archive of the compiler's own routines and systemNames the list of the system's.
 // opensLibraries is whether the type names dynamic libraries too. Every file that is refused is told of, and otherwise the first
 // thing that the link refuses.
-export function foreignPartOf(consumes functions ast.StringList, consumes archives NamedArchives, opensLibraries bool, consumes support NamedArchive, consumes systemNames NamedArchive) returns ForeignPart
+export function foreignPartOf(consumes functions ast.StringList, consumes archives NamedArchives, opensLibraries bool, consumes support NamedArchive, consumes systemNames NamedArchive, platform ast.Target) returns ForeignPart
 	var findings = LibraryFindings.create(0)
 	var opened = LinkArchives.create(0)
 	var names = ast.StringList.create(0)
 	for (at, archive) in archives.enumerated() 'archives'
 		names.push(archive.name.clone())
-		match consumes archiveOpened(archive, at: at as Count, keeper: FileKeeper.program, findings: findings) 'opened'
+		match consumes archiveOpened(archive, at: at as Count, keeper: FileKeeper.program, platform: platform, findings: findings) 'opened'
 			some(link) then opened.push(link)
 			none then continue 'archives'
 		end 'opened'
 	end 'archives'
 	if not findings.isEmpty() then return ForeignPart.refused(findings)
-	let routines = archiveOpened(support, at: 0, keeper: FileKeeper.compiler, findings: findings)
+	let routines = archiveOpened(support, at: 0, keeper: FileKeeper.compiler, platform: platform, findings: findings)
 	let system = openedNames(systemNames, findings: findings)
 	if not routines.isSome() or not system.isSome() then return ForeignPart.refused(findings)
 	let request = PartRequest.make(functions, own: opened, support: routines.unwrap(), system: system.unwrap(), opensLibraries: opensLibraries)
 	let layout = try laidPart(try reachedPart(try selectedPart(request))) otherwise (refusal) 'refused'
-		return ForeignPart.refused([refusalFinding(refusal, archives: names, linked: archives)])
+		return ForeignPart.refused([refusalFinding(refusal, archives: names, linked: archives, platform: platform)])
 	end 'refused'
 	return ForeignPart.laid(layout)
 end 'foreignPartOf'
@@ -115,9 +115,9 @@ function bytesOf(archive NamedArchive, at Count, keeper FileKeeper, mutates find
 	return Option.none
 end 'bytesOf'
 
-function archiveOpened(archive NamedArchive, at Count, keeper FileKeeper, mutates findings LibraryFindings) returns Option with LinkArchive
+function archiveOpened(archive NamedArchive, at Count, keeper FileKeeper, platform ast.Target, mutates findings LibraryFindings) returns Option with LinkArchive
 	match consumes bytesOf(archive, at: at, keeper: keeper, findings: findings) 'bytes'
-		some(bytes) then return Option.some(LinkArchive.make(archive.name.clone(), archive: try readObjectArchive(bytes) otherwise (why) 'refused'
+		some(bytes) then return Option.some(LinkArchive.make(archive.name.clone(), archive: try readObjectArchive(bytes, platform: platform) otherwise (why) 'refused'
 			findings.push(archiveFinding(archive.name, at: at, why: why))
 			return Option.none
 		end 'refused'))
@@ -154,18 +154,18 @@ function placeAmong(archives ast.StringList, name String) returns Count
 	return 0
 end 'placeAmong'
 
-function addNamesDefinedIn(consumes bytes ByteArray, mutates names ast.StringList)
-	let opened = try readObjectArchive(bytes) otherwise panic("objects: an archive that was opened does not open again")
+function addNamesDefinedIn(consumes bytes ByteArray, platform ast.Target, mutates names ast.StringList)
+	let opened = try readObjectArchive(bytes, platform: platform) otherwise panic("objects: an archive that was opened does not open again")
 	opened.addDefinedNames(names)
 end 'addNamesDefinedIn'
 
 // definedNames are the names that the members of static libraries define, which are those that a missing name is held
 // against.
-function definedNames(linked NamedArchives) returns ast.StringList
+function definedNames(linked NamedArchives, platform ast.Target) returns ast.StringList
 	var names = ast.StringList.create(0)
 	for archive in linked 'archives'
 		match archive.content 'content'
-			read(bytes) then addNamesDefinedIn(bytes.clone(), names: names)
+			read(bytes) then addNamesDefinedIn(bytes.clone(), platform: platform, names: names)
 			absent or
 			unread or
 			unanchored or
@@ -177,14 +177,14 @@ end 'definedNames'
 
 // refusalFinding is what a link refuses of a part whose type names the static libraries archives, in its order, which linked
 // are where the refusal can be of a name that nothing defines.
-export function refusalFinding(refusal PartRefusal, archives ast.StringList, linked NamedArchives = NamedArchives.create(0)) returns LibraryFinding
+export function refusalFinding(refusal PartRefusal, archives ast.StringList, linked NamedArchives = NamedArchives.create(0), platform ast.Target) returns LibraryFinding
 	return match refusal 'refusal'
 		archive(name, why) gives archiveFinding(name, at: placeAmong(archives, name: name), why: why)
 		member(place, why) gives LibraryFinding.make(placeAmong(archives, name: place.archive), code: diag.errStaticLibraryMember, message: "{shownPlace(place)} cannot be linked: {partFaultText(why)}")
 		duplicate(name, first, second) gives LibraryFinding.make(placeAmong(archives, name: second.archive), code: diag.errStaticLibraryDuplicate, message: "'{shownName(name)}' is defined twice, by {shownPlace(first)} and by {shownPlace(second)}: take one of them out of its library")
 		fallbacks(name, first, second) gives LibraryFinding.make(placeAmong(archives, name: second.archive), code: diag.errStaticLibraryDuplicate, message: "two different names stand for '{shownName(name)}', which nothing defines: {shownPlace(first)} gives one and {shownPlace(second)} the other; define it, or have both give the same name")
 		fallbackCycle(name) gives LibraryFinding.make(0, code: diag.errStaticLibraryMissing, message: "nothing defines '{shownName(name)}', whose own stand-in leads back to it: name the library that has it")
-		missing(names, count, unread, unreadCount) gives LibraryFinding.make(missingPlace(archives, names: names), code: diag.errStaticLibraryMissing, message: missingNamesText(names, count: count, unread: unread, unreadCount: unreadCount, defined: definedNames(linked)))
+		missing(names, count, unread, unreadCount) gives LibraryFinding.make(missingPlace(archives, names: names), code: diag.errStaticLibraryMissing, message: missingNamesText(names, count: count, unread: unread, unreadCount: unreadCount, defined: definedNames(linked, platform: platform)))
 		notCode(name) gives LibraryFinding.make(0, code: diag.errStaticLibraryMissing, message: "the C function '{shownName(name)}' that the foreign type declares is data in its static library, and no function: take its declaration out")
 		tooLarge gives LibraryFinding.make(0, code: diag.errStaticLibraryMember, message: "with the static libraries of this foreign type those of the program make {tooLargeText}: name a dynamic library in their place")
 	end 'refusal'

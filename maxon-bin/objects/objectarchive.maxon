@@ -27,13 +27,14 @@ end 'Definer'
 
 export type ObjectArchive
 	var file as ByteArray
+	var platform as ast.Target
 	var members as ArchiveMembers
 	var definers as table.StringMap with Definer
 	// The members whose own names are not read, by their places, with why.
 	var unread as table.IntMap with MemberRefusal
 
-	static function make(consumes file ByteArray, consumes members ArchiveMembers, consumes definers table.StringMap with Definer, consumes unread table.IntMap with MemberRefusal) returns ObjectArchive
-		return ObjectArchive{file: file, members: members, definers: definers, unread: unread}
+	static function make(consumes file ByteArray, platform ast.Target, consumes members ArchiveMembers, consumes definers table.StringMap with Definer, consumes unread table.IntMap with MemberRefusal) returns ObjectArchive
+		return ObjectArchive{file: file, platform: platform.clone(), members: members, definers: definers, unread: unread}
 	end 'make'
 
 	function memberCount() returns Count
@@ -55,7 +56,7 @@ export type ObjectArchive
 	end 'definerOf'
 
 	// addDefinedNames adds to names what a member whose own names are read defines. Another member's may be no names of C for
-	// x64.
+	// the target.
 	function addDefinedNames(mutates names ast.StringList)
 		for slot in definers.inTableOrder() 'definers'
 			var found as Count
@@ -75,7 +76,7 @@ export type ObjectArchive
 			some(why) then throw ObjectRefusal.member(member.name.clone(), why: why.clone())
 			none then break
 		end 'unread'
-		var read = try readObjectMember(file, image: member.span) otherwise (fault) 'damaged'
+		var read = try readObjectMember(file, image: member.span, platform: platform) otherwise (fault) 'damaged'
 			throw ObjectRefusal.member(member.name.clone(), why: MemberRefusal.damaged(fault))
 		end 'damaged'
 		match consumes read 'read'
@@ -85,7 +86,8 @@ export type ObjectArchive
 	end 'object'
 end 'ObjectArchive'
 
-export function readObjectArchive(consumes file ByteArray) returns ObjectArchive throws ObjectRefusal
+// readObjectArchive reads an archive for a link of a target, which says the objects that it may hold.
+export function readObjectArchive(consumes file ByteArray, platform ast.Target) returns ObjectArchive throws ObjectRefusal
 	let whole = target.wholeFile(file)
 	if startsAt(file, span: whole, at: 0, prefix: thinArchiveMagic) then throw ObjectRefusal.thinArchive
 	if not isArchive(file, image: whole) then throw ObjectRefusal.notAnArchive
@@ -93,7 +95,7 @@ export function readObjectArchive(consumes file ByteArray) returns ObjectArchive
 	let members = try archiveMembersOf(file, image: whole, budget: budget) otherwise (fault) 'damaged'
 		throw ObjectRefusal.damaged(fault)
 	end 'damaged'
-	if isImportLibrary(file, members: members) 'machinery'
+	if linksCoff(platform) and isImportLibrary(file, members: members) 'machinery'
 		let dlls = try dllsOf(file)
 		// An object that only holds sections of an import table imports from no DLL, and is refused when it is asked for.
 		if not dlls.isEmpty() then throw ObjectRefusal.importLibrary(dlls)
@@ -118,7 +120,7 @@ export function readObjectArchive(consumes file ByteArray) returns ObjectArchive
 		for slot in listed.rowStart(i) upto listed.rowEnd(i) 'mapped'
 			defines.push(DefinedName.make(table.itemAt(symbols, at: listed.entryAt(slot)).name.clone(), rank: DefinitionRank.definite))
 		end 'mapped'
-		match try memberNamesOf(file, image: member.span, budget: budget) 'names'
+		match try memberNamesOf(file, image: member.span, platform: platform, budget: budget) 'names'
 			names(own) then defines = try ownNames(own, given: defines, member: member.name)
 			unread(why) then unread.insert(i, value: why.clone())
 		end 'names'
@@ -128,7 +130,7 @@ export function readObjectArchive(consumes file ByteArray) returns ObjectArchive
 			definers.insert(defined.name.clone(), value: Definer.make(i, rank: defined.rank))
 		end 'defines'
 	end 'members'
-	return ObjectArchive.make(file, members: members, definers: definers, unread: unread)
+	return ObjectArchive.make(file, platform: platform, members: members, definers: definers, unread: unread)
 end 'readObjectArchive'
 
 // isImportLibrary is whether every member is of an import library's machinery, a member that is not read being none.
@@ -208,23 +210,25 @@ union MemberNames
 	unread(why MemberRefusal)
 end 'MemberNames'
 
-function memberNamesOf(file ByteArray, image target.FileSpan, mutates budget NameBudget) returns MemberNames throws ObjectRefusal
-	return try definedNamesOf(file, image: image, budget: budget) otherwise (fault) 'damaged'
+function memberNamesOf(file ByteArray, image target.FileSpan, platform ast.Target, mutates budget NameBudget) returns MemberNames throws ObjectRefusal
+	return try definedNamesOf(file, image: image, platform: platform, budget: budget) otherwise (fault) 'damaged'
 		// A member past the archive's budget of names is not one whose names are not read.
 		if budget.isSpent() then throw ObjectRefusal.damaged(fault)
 		return MemberNames.unread(MemberRefusal.damaged(fault))
 	end 'damaged'
 end 'memberNamesOf'
 
-function definedNamesOf(file ByteArray, image target.FileSpan, mutates budget NameBudget) returns MemberNames throws target.FieldError
-	var header as CoffHeader
-	match try memberFormOf(file, image: image) 'form'
+function definedNamesOf(file ByteArray, image target.FileSpan, platform ast.Target, mutates budget NameBudget) returns MemberNames throws target.FieldError
+	match try memberFormOf(file, image: image, platform: platform) 'form'
 		shortImport then return MemberNames.names(importNamesOf(try shortImportOf(file, image: image, budget: budget)))
-		object(found) then header = found.clone()
+		coffObject(header) then return try coffDefinedNames(file, image: image, header: header, budget: budget)
+		elfObject then return try elfDefinedNames(file, image: image, arch: platform.arch, budget: budget)
+		// Names for another processor may be decorated as no C name for this one is, so none of them is taken for one.
 		unread(why) then return MemberNames.unread(why.clone())
 	end 'form'
-	// Names for another processor may be decorated as no C name for x64 is, so none of them is taken for one.
-	if not isLinkedMachine(header) then return MemberNames.unread(otherProcessorOf(header))
+end 'definedNamesOf'
+
+function coffDefinedNames(file ByteArray, image target.FileSpan, header CoffHeader, mutates budget NameBudget) returns MemberNames throws target.FieldError
 	let sections = try coffSectionsOf(file, image: image, header: header)
 	let ofLinkTime = try isForLinkTime(file, image: image, header: header, sections: sections)
 	if ofLinkTime then return MemberNames.unread(MemberRefusal.linkTimeCode(LinkTimeCompiler.gcc))
@@ -236,7 +240,7 @@ function definedNamesOf(file ByteArray, image target.FileSpan, mutates budget Na
 		end 'definition'
 	end 'symbols'
 	return MemberNames.names(names)
-end 'definedNamesOf'
+end 'coffDefinedNames'
 
 // importNamesOf are the names that an import defines: data is reached by the pointer alone, code and a constant by the name
 // too.

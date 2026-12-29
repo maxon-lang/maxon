@@ -1,0 +1,111 @@
+// The relocations of x64 and arm64 by the numbers that their ABIs for ELF give them. A number is read where what it computes is made
+// of the symbol's address, the addend, the field's own place and the word that holds the address, into a whole number or a field of an
+// instruction of arm64. Any other is refused, by its reason where it has one that says what to compile otherwise.
+
+// ElfReference is what a relocation's number asks for.
+union ElfReference
+	nothing
+	taken(computes RelocationKind, by ReferenceRoute)
+	absolute32
+	absoluteInCode
+	largeModel
+	smallGot
+	threadLocal
+	unknown
+end 'ElfReference'
+
+function elfReferenceOf(number Count, arch ast.TargetArch) returns ElfReference
+	return match arch 'arch'
+		x64 gives x64ReferenceOf(number)
+		arm64 gives arm64ReferenceOf(number)
+		wasm32 gives panic("objects: an ELF object for WebAssembly")
+	end 'arch'
+end 'elfReferenceOf'
+
+// x64ReferenceOf reads the numbers of R_X86_64_.
+function x64ReferenceOf(number Count) returns ElfReference
+	return match number 'number'
+		// NONE
+		0 gives ElfReference.nothing
+		// 64
+		1 gives ElfReference.taken(RelocationKind.absolute64, by: ReferenceRoute.itself)
+		// PC32
+		2 gives ElfReference.taken(RelocationKind.pcRelative32(0), by: ReferenceRoute.itself)
+		// GOT32
+		3 gives ElfReference.largeModel
+		// PLT32
+		4 gives ElfReference.taken(RelocationKind.pcRelative32(0), by: ReferenceRoute.code)
+		// GOTPCREL
+		9 gives ElfReference.taken(RelocationKind.pcRelative32(0), by: ReferenceRoute.word)
+		// 32, 32S and 16
+		10 to 12 gives ElfReference.absolute32
+		// 8
+		14 gives ElfReference.absolute32
+		// DTPMOD64 to TPOFF32
+		16 to 23 gives ElfReference.threadLocal
+		// PC64
+		24 gives ElfReference.taken(RelocationKind.distance64, by: ReferenceRoute.itself)
+		// GOTOFF64 to PLTOFF64
+		25 to 31 gives ElfReference.largeModel
+		// GOTPC32_TLSDESC to TLSDESC
+		34 to 36 gives ElfReference.threadLocal
+		// GOTPCRELX and REX_GOTPCRELX
+		41 to 42 gives ElfReference.taken(RelocationKind.pcRelative32(0), by: ReferenceRoute.word)
+		// CODE_4_GOTTPOFF and CODE_4_GOTPC32_TLSDESC
+		44 to 45 gives ElfReference.threadLocal
+		default gives ElfReference.unknown
+	end 'number'
+end 'x64ReferenceOf'
+
+// arm64ReferenceOf reads the numbers of R_AARCH64_.
+function arm64ReferenceOf(number Count) returns ElfReference
+	return match number 'number'
+		// NONE
+		0 gives ElfReference.nothing
+		// NONE, as its first ABI has it
+		256 gives ElfReference.nothing
+		// ABS64
+		257 gives ElfReference.taken(RelocationKind.absolute64, by: ReferenceRoute.itself)
+		// ABS32 and ABS16
+		258 to 259 gives ElfReference.absolute32
+		// PREL64
+		260 gives ElfReference.taken(RelocationKind.distance64, by: ReferenceRoute.itself)
+		// PREL32
+		261 gives ElfReference.taken(RelocationKind.pcRelative32(0), by: ReferenceRoute.itself)
+		// MOVW_UABS_G0 to MOVW_SABS_G2
+		263 to 272 gives ElfReference.absoluteInCode
+		// LD_PREL_LO19
+		273 gives ElfReference.taken(RelocationKind.branch19, by: ReferenceRoute.itself)
+		// ADR_PREL_LO21
+		274 gives ElfReference.taken(RelocationKind.near21, by: ReferenceRoute.itself)
+		// ADR_PREL_PG_HI21 and ADR_PREL_PG_HI21_NC
+		275 to 276 gives ElfReference.taken(RelocationKind.page21, by: ReferenceRoute.itself)
+		// ADD_ABS_LO12_NC and LDST8_ABS_LO12_NC
+		277 to 278 gives ElfReference.taken(RelocationKind.pageOffset12(0), by: ReferenceRoute.itself)
+		// TSTBR14
+		279 gives ElfReference.taken(RelocationKind.branch14, by: ReferenceRoute.code)
+		// CONDBR19
+		280 gives ElfReference.taken(RelocationKind.branch19, by: ReferenceRoute.code)
+		// JUMP26 and CALL26
+		282 to 283 gives ElfReference.taken(RelocationKind.branch26, by: ReferenceRoute.code)
+		// LDST16_ABS_LO12_NC
+		284 gives ElfReference.taken(RelocationKind.pageOffset12(1), by: ReferenceRoute.itself)
+		// LDST32_ABS_LO12_NC
+		285 gives ElfReference.taken(RelocationKind.pageOffset12(2), by: ReferenceRoute.itself)
+		// LDST64_ABS_LO12_NC
+		286 gives ElfReference.taken(RelocationKind.pageOffset12(3), by: ReferenceRoute.itself)
+		// LDST128_ABS_LO12_NC
+		299 gives ElfReference.taken(RelocationKind.pageOffset12(4), by: ReferenceRoute.itself)
+		// GOT_LD_PREL19
+		309 gives ElfReference.taken(RelocationKind.branch19, by: ReferenceRoute.word)
+		// ADR_GOT_PAGE
+		311 gives ElfReference.taken(RelocationKind.page21, by: ReferenceRoute.word)
+		// LD64_GOT_LO12_NC
+		312 gives ElfReference.taken(RelocationKind.pageOffset12(3), by: ReferenceRoute.word)
+		// LD64_GOTPAGE_LO15
+		313 gives ElfReference.smallGot
+		// What the ABI keeps for thread-local storage
+		512 to 573 gives ElfReference.threadLocal
+		default gives ElfReference.unknown
+	end 'number'
+end 'arm64ReferenceOf'

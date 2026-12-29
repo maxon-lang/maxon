@@ -1,0 +1,89 @@
+// A member of an archive, by the form that its first bytes show and the target of the link that asks for it: each format of an object
+// is taken by the targets whose images have it, and is none of the others'.
+
+// MemberForm is what a member of an archive is, as its first bytes show it.
+union MemberForm
+	// A member of an import library in the short form.
+	shortImport
+	coffObject(header CoffHeader)
+	elfObject
+	// A member that is no object whose symbols are read.
+	unread(why MemberRefusal)
+end 'MemberForm'
+
+function memberFormOf(file ByteArray, image target.FileSpan, platform ast.Target) returns MemberForm throws target.FieldError
+	if image.length >= magicBytes 'magic'
+		let magic = try littleWithin(file, span: image, at: 0, width: target.u32FieldBytes, what: "a member's magic number")
+		if magic == target.elfMagic then return MemberForm.unread(MemberRefusal.otherFormat("an ELF object")) if linksCoff(platform) else try elfFormOf(file, image: image, arch: platform.arch)
+		if magic == target.mhMagic64 or otherMachoMagics.contains(magic) then return MemberForm.unread(MemberRefusal.otherFormat("a Mach-O object"))
+		if magic == bitcodeMagic or magic == bitcodeWrapperMagic then return MemberForm.unread(MemberRefusal.linkTimeCode(LinkTimeCompiler.llvm))
+	end 'magic'
+	let form = try coffFormOf(file, image: image)
+	return coffMemberForm(form) if linksCoff(platform) else MemberForm.unread(MemberRefusal.otherFormat(windowsMemberText(form)))
+end 'memberFormOf'
+
+// linksCoff is whether a target's static libraries hold COFF objects, and not ELF's.
+function linksCoff(platform ast.Target) returns bool
+	return match ast.imageFormatOf(platform.system) 'format'
+		pe gives true
+		elf gives false
+		machO or
+		wasm gives panic("objects: a static library for {platform.name()}, which links none")
+	end 'format'
+end 'linksCoff'
+
+function coffMemberForm(form CoffForm) returns MemberForm
+	return match form 'form'
+		shortImport gives MemberForm.shortImport
+		object(header) gives MemberForm.coffObject(header.clone()) if isLinkedMachine(header) else MemberForm.unread(MemberRefusal.otherProcessor(coffProcessorOf(header.machine).name()))
+		linkTimeObject gives MemberForm.unread(MemberRefusal.linkTimeCode(LinkTimeCompiler.msvc))
+		unknownForm gives MemberForm.unread(MemberRefusal.otherFormat(unreadFormRefusal))
+		notCoff gives MemberForm.unread(MemberRefusal.otherFormat(noObjectRefusal))
+	end 'form'
+end 'coffMemberForm'
+
+// isLinkedMachine is whether an object is for the processor that is linked for. One for no machine has its relocations read as
+// x64's, as link.exe reads them in a link for x64.
+function isLinkedMachine(header CoffHeader) returns bool
+	return header.machine == target.peMachineX64 or header.machine == coffMachineUnknown
+end 'isLinkedMachine'
+
+// windowsMemberText says what a member that is none of ELF's is to a target that links ELF objects.
+function windowsMemberText(form CoffForm) returns String
+	return match form 'form'
+		object(header) gives "an object for {coffProcessorOf(header.machine).name()} Windows"
+		shortImport gives "a member of an import library for Windows"
+		linkTimeObject or
+		unknownForm gives "an object for Windows"
+		notCoff gives noObjectRefusal.clone()
+	end 'form'
+end 'windowsMemberText'
+
+// elfFormOf is what an ELF file is to a link for a processor.
+function elfFormOf(file ByteArray, image target.FileSpan, arch ast.TargetArch) returns MemberForm throws target.FieldError
+	let identity = try elfIdentityOf(file, image: image)
+	let own = match target.elfArchOf(identity.machine) 'arch'
+		some(found) gives found == arch
+		none gives false
+	end 'arch'
+	if not own then return MemberForm.unread(MemberRefusal.otherProcessor(elfProcessorOf(identity.machine).name()))
+	match unlinkedElfForm(identity) 'form'
+		some(what) then return MemberForm.unread(MemberRefusal.otherFormat(what.clone()))
+		none then break
+	end 'form'
+	return match elfSystemOf(identity.osAbi) 'system'
+		targeted gives MemberForm.elfObject
+		other(called) gives MemberForm.unread(MemberRefusal.otherFormat("an object for {called}"))
+	end 'system'
+end 'elfFormOf'
+
+// readObjectMember reads a member of an archive by the form its first bytes show.
+function readObjectMember(file ByteArray, image target.FileSpan, platform ast.Target) returns ObjectRead throws target.FieldError
+	var names = NameBudget.forObjects(image.length)
+	match try memberFormOf(file, image: image, platform: platform) 'form'
+		shortImport then return ObjectRead.refused(MemberRefusal.importMember((try shortImportOf(file, image: image, budget: names)).dll.clone()))
+		coffObject(header) then return try readCoffObject(file, image: image, header: header, names: names)
+		elfObject then return try readElfObject(file, image: image, arch: platform.arch, names: names)
+		unread(why) then return ObjectRead.refused(why.clone())
+	end 'form'
+end 'readObjectMember'

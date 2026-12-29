@@ -58,15 +58,15 @@ function refusalText(refusal ObjectRefusal) returns String
 end 'refusalText'
 
 // readingOf is "models" for an archive whose every member reads into a model, else its first refusal.
-function readingOf(consumes file ByteArray) returns String
-	var archive = try readObjectArchive(file) otherwise (refusal) 'refused'
+function readingOf(consumes file ByteArray, platform ast.Target = ast.Target.windowsX64()) returns String
+	var archive = try readObjectArchive(file, platform: platform) otherwise (refusal) 'refused'
 		return refusalText(refusal)
 	end 'refused'
 	for at in 0 upto archive.memberCount() 'members'
 		let model = try archive.object(at) otherwise (refusal) 'unread'
 			return refusalText(refusal)
 		end 'unread'
-		if model.arch != ast.TargetArch.x64 then return "a model of another processor"
+		if model.arch != platform.arch then return "a model of another processor"
 	end 'members'
 	return "models"
 end 'readingOf'
@@ -259,7 +259,7 @@ end 'answeredLines'
 
 function expectFacts(name String) throws TestFailure
 	let facts = factLines(name)
-	var archive = try readObjectArchive(staticFixture("{name}.lib")) otherwise (refusal) 'refused'
+	var archive = try readObjectArchive(staticFixture("{name}.lib"), platform: ast.Target.windowsX64()) otherwise (refusal) 'refused'
 		try Expect.equal(refusalText(refusal), expected: "an archive")
 		return
 	end 'refused'
@@ -501,16 +501,21 @@ function oneSymbol(consumes symbol CraftedObjectSymbol) returns CraftedObjectSym
 end 'oneSymbol'
 
 function craftedModelLines(object ByteArray) returns String
-	var archive = try readObjectArchive(archiveOfOne(object.clone())) otherwise (refusal) 'refused'
-		return refusalText(refusal)
+	return modelLinesOf(object, platform: ast.Target.windowsX64()).joined(separator: " | ")
+end 'craftedModelLines'
+
+// modelLinesOf are the lines of the model of an object that is the one member of an archive, or its refusal.
+function modelLinesOf(object ByteArray, platform ast.Target) returns ast.StringList
+	var archive = try readObjectArchive(archiveOfOne(object.clone()), platform: platform) otherwise (refusal) 'refused'
+		return [refusalText(refusal)]
 	end 'refused'
 	let model = try archive.object(0) otherwise (refusal) 'unread'
-		return refusalText(refusal)
+		return [refusalText(refusal)]
 	end 'unread'
 	var lines = ast.StringList.create(0)
 	pushModelLines(lines, model: model)
-	return lines.joined(separator: " | ")
-end 'craftedModelLines'
+	return lines
+end 'modelLinesOf'
 
 function relocatedSection(characteristics Count, consumes relocations CraftedRelocations) returns CraftedObjectSections
 	var sections = oneSection(".data", characteristics: characteristics, bytes: zeros(16))
@@ -695,7 +700,7 @@ test 'without a symbol map the names are taken from the members, the first that 
 	members.push(craftedObject(data.clone(), symbols: symbols, strings: ByteArray.create(0)))
 	members.push(craftedObject(data.clone(), symbols: oneSymbol(CraftedObjectSymbol.make("cell", value: 0, section: 1, class: craftedExternal)), strings: ByteArray.create(0)))
 	members.push(craftedShortImport("imported", dll: "other.dll"))
-	var archive = try readObjectArchive(craftedArchive(members)) otherwise (refusal) 'refused'
+	var archive = try readObjectArchive(craftedArchive(members), platform: ast.Target.windowsX64()) otherwise (refusal) 'refused'
 		panic("contents test: {refusalText(refusal)}")
 	end 'refused'
 	var answers = ast.StringList.create(0)
@@ -751,7 +756,7 @@ end 'mappedArchive'
 
 test 'a symbol map of the GNU form is read in its two widths'
 	for (mapName, width) in [("/", 4 as Count), ("/SYM64/", 8)] 'maps'
-		var archive = try readObjectArchive(mappedArchive(mapName, width: width)) otherwise (refusal) 'refused'
+		var archive = try readObjectArchive(mappedArchive(mapName, width: width), platform: ast.Target.windowsX64()) otherwise (refusal) 'refused'
 			panic("contents test: {refusalText(refusal)}")
 		end 'refused'
 		Expect.equal(definerText(archive, name: "zed"), expected: "0.obj")
@@ -770,7 +775,7 @@ function groupLines(model ObjectFile) returns String
 end 'groupLines'
 
 test 'a COMDAT group that no name of the link sees has no leader, so two objects keep their static functions'
-	var archive = try readObjectArchive(staticFixture("twins.lib")) otherwise (refusal) 'refused'
+	var archive = try readObjectArchive(staticFixture("twins.lib"), platform: ast.Target.windowsX64()) otherwise (refusal) 'refused'
 		panic("contents test: {refusalText(refusal)}")
 	end 'refused'
 	for (name, own) in [("twins_a.obj", "twin_one"), ("twins_b.obj", "twin_two")] 'members'
@@ -898,8 +903,8 @@ function sectionlessObject(consumes symbols CraftedObjectSymbols) returns ByteAr
 end 'sectionlessObject'
 
 // definersText says which member defines each name, or why the archive is refused.
-function definersText(consumes file ByteArray, names ast.StringList) returns String
-	var archive = try readObjectArchive(file) otherwise (refusal) 'refused'
+function definersText(consumes file ByteArray, names ast.StringList, platform ast.Target = ast.Target.windowsX64()) returns String
+	var archive = try readObjectArchive(file, platform: platform) otherwise (refusal) 'refused'
 		return refusalText(refusal)
 	end 'refused'
 	var answers = ast.StringList.create(0)
@@ -934,14 +939,14 @@ test 'a member whose names are not read is listed with why, and is found by the 
 	var members = DamagedFiles.create(0)
 	members.push(bitcodeMember())
 	members.push(definingObject(["foo"] as ast.StringList))
-	var mapped = try readObjectArchive(mappedMembers([MapEntry.make("zed", member: 0), MapEntry.make("foo", member: 0)] as MapEntries, members: members)) otherwise (refusal) 'refused'
+	var mapped = try readObjectArchive(mappedMembers([MapEntry.make("zed", member: 0), MapEntry.make("foo", member: 0)] as MapEntries, members: members), platform: ast.Target.windowsX64()) otherwise (refusal) 'refused'
 		panic("contents test: {refusalText(refusal)}")
 	end 'refused'
 	Expect.equal("{definerText(mapped, name: "zed")} {definerText(mapped, name: "foo")}", expected: "0.obj 0.obj")
 	Expect.equal(whyUnreadText(mapped), expected: "0.obj: link-time code of llvm")
 	let asked = try mapped.object(0) otherwise (refusal) 'bitcode'
 		Expect.equal(refusalText(refusal), expected: "0.obj: link-time code of llvm")
-		var bare = try readObjectArchive(craftedArchive(members)) otherwise (second) 'unmapped'
+		var bare = try readObjectArchive(craftedArchive(members), platform: ast.Target.windowsX64()) otherwise (second) 'unmapped'
 			panic("contents test: {refusalText(second)}")
 		end 'unmapped'
 		Expect.equal("{definerText(bare, name: "zed")} {definerText(bare, name: "foo")}", expected: "- 1.obj")
@@ -1065,7 +1070,7 @@ test 'the text of a refusal for a person cuts the names of the file and hides it
 		long.push('x')
 	end 'long'
 	var shown = ""
-	var archive = try readObjectArchive(archiveOfOne(craftedObject(oneSection(".drectve", characteristics: 0x00100A00, bytes: long), symbols: CraftedObjectSymbols.create(0), strings: ByteArray.create(0)))) otherwise (refusal) 'refused'
+	var archive = try readObjectArchive(archiveOfOne(craftedObject(oneSection(".drectve", characteristics: 0x00100A00, bytes: long), symbols: CraftedObjectSymbols.create(0), strings: ByteArray.create(0))), platform: ast.Target.windowsX64()) otherwise (refusal) 'refused'
 		panic("contents test: {refusal.describe()}")
 	end 'refused'
 	let model = try archive.object(0) otherwise (refusal) 'unread'
