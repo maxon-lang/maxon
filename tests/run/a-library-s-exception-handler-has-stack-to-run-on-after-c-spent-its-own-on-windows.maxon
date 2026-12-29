@@ -1,0 +1,48 @@
+// C has an exception handler, and then takes all of its stack. Windows calls the handler on what is left of that stack, of which this one
+// takes 20 KB before it leaves the exception to the system. The call fails with the code of a stack overflow, and not with that of the access
+// violation of a handler that found no stack.
+// with: foreigners
+// with: dlls
+// with: library_search
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// native-only: foreignLibrary
+//> C's stack is spent: crashed(3221225725)
+//> left behind: 0
+
+let spending = "mx-spending.dll"
+
+foreign type Spending has library spending
+	foreign function which_copy() returns CInt64
+end 'Spending'
+
+// spendingDll is a DLL whose function adds the handler by AddVectoredExceptionHandler and then takes page after page. It leaves its own return
+// address at each, by which the system finds the frames of its callers.
+function spendingDll() returns ByteArray
+	// sub rsp, 0x28; mov ecx, 1; lea rdx, [rip + handler]; call [rip + the word of the import]
+	var code = [0x48, 0x83, 0xEC, 0x28, 0xB9, 0x01, 0x00, 0x00, 0x00, 0x48, 0x8D, 0x15, 0x1F, 0x00, 0x00, 0x00, 0xFF, 0x15, 0x00, 0x00, 0x00, 0x00] as ByteArray
+	let field = 18
+	// add rsp, 0x28; mov rax, [rsp]; each: mov [rsp - 0x1000], rax; sub rsp, 0x1000; jmp each
+	code.append([0x48, 0x83, 0xC4, 0x28, 0x48, 0x8B, 0x04, 0x24, 0x48, 0x89, 0x84, 0x24, 0x00, 0xF0, 0xFF, 0xFF, 0x48, 0x81, 0xEC, 0x00, 0x10, 0x00, 0x00, 0xEB, 0xEF])
+	// handler: mov ecx, 5; page: sub rsp, 0x1000; mov byte ptr [rsp], 0; dec ecx; jnz page; add rsp, 0x5000; xor eax, eax; ret
+	code.append([0xB9, 0x05, 0x00, 0x00, 0x00, 0x48, 0x81, 0xEC, 0x00, 0x10, 0x00, 0x00, 0xC6, 0x04, 0x24, 0x00, 0xFF, 0xC9, 0x75, 0xF1, 0x48, 0x81, 0xC4, 0x00, 0x50, 0x00, 0x00, 0x31, 0xC0, 0xC3])
+	// The word lies close past the code, so the lowest byte of the distance is all of it.
+	let distance = try (dllImportWords(code.count()) - (field + 4)) as Byte otherwise panic("the word of the import is too far")
+	try code.set(field, value: distance) otherwise panic("the code has no such place")
+	return dllExporting(code, exported: [DllExport.of("which_copy", at: 0)], imports: ["AddVectoredExceptionHandler"])
+end 'spendingDll'
+
+function spent(mutates c Spending) returns String
+	let gave = try c.which_copy() otherwise (e) 'failed'
+		return callText(e)
+	end 'failed'
+	return "a result of {gave}"
+end 'spent'
+
+function main() returns ExitCode
+	let top = libraryPlaced(spending, image: spendingDll())
+	var c = try Spending.open() otherwise panic("open")
+	print("C's stack is spent: {spent(c)}\n")
+	c.close()
+	print("left behind: {Directory.removeTree(top).count()}\n")
+	return 0
+end 'main'

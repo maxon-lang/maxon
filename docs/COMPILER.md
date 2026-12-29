@@ -12189,7 +12189,8 @@ the header has the system commit one page when a thread starts (`peStackCommit`,
 (`SetErrorMode` with `SEM_FAILCRITICALERRORS`, `SEM_NOGPFAULTERRORBOX` and `SEM_NOOPENFILEERRORBOX`, then Windows Error Reporting's
 `WER_FAULT_REPORTING_NO_UI`, Go's `preventErrorDialogs`; `MAXON_WER=on` clears `SEM_NOGPFAULTERRORBOX` as the runtime starts, Go's
 `enableWER`, so a process an exception ends past the handlers below is reported and the `LocalDumps` setting keeps its dump), keeps 32 KB past the stack's guard page (`SetThreadStackGuarantee`),
-registers a vectored exception handler (`rt.fault`) and, to run after every other, a vectored continue handler (`rt.lastFault`,
+for a foreign library's worker too, which goes its own way here without the handlers below: where C overflows its stack, the handlers of C and
+the system's own run on what is kept. Then it registers a vectored exception handler (`rt.fault`) and, to run after every other, a vectored continue handler (`rt.lastFault`,
 Go's `lastcontinuehandler`). Both go on through the fatal door on the worker's stack where the failing one is a green thread's
 ("The worker's stack"). `rt.fault` judges an exception as Go's `isgoexception` does: a stack overflow is the program's
 wherever it is, and an access violation, an in-page error, an integer divide fault, an integer overflow, a floating-point

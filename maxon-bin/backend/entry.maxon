@@ -320,6 +320,7 @@ function emitEntry(mutates u CodeUnit, start Count, options RuntimeOptions, clos
 	u.asm.storeSymbol(ir.rtSymbol(ir.Rt.rtStderr), src: rax)
 	emitPreventErrorDialogs(u)
 	if closesParts then u.asm.callSymbol(ir.rtSymbol(ir.Rt.rtForeignPartsClosed))
+	emitStackGuarantee(u)
 	if options.servesForeign then emitForeignRole(u)
 	emitFaultHandlerSetup(u)
 	emitX64HandlerAddresses(u, context: rax, handler: rcx, system: ast.TargetSystem.windows)
@@ -756,12 +757,10 @@ export let hexDigits = "0123456789abcdef"
 // writes the flags.
 export let guaranteeSlot = 32
 
-// emitFaultHandlerSetup keeps stack for the fault handler and registers it and the
-// last handler, before main runs and after the thread's context is in its slot (callHostImport). The last handler is the
-// top-level filter too, as Go's lastcontinuehandler is on windows/386: the system unwinds an exception that no frame takes on a
-// thread's own stack to the thread's start, whose filter ends the process with no continue handler called.
+// emitFaultHandlerSetup registers the fault handler and the last handler, before main runs and after the thread's context is in its slot
+// (callHostImport). The last handler is the top-level filter too, as Go's lastcontinuehandler is on windows/386: the system unwinds an
+// exception that no frame takes on a thread's own stack to the thread's start, whose filter ends the process with no continue handler called.
 function emitFaultHandlerSetup(mutates u CodeUnit)
-	emitStackGuarantee(u)
 	u.asm.movImm(rcx, imm: vectoredHandlerFirst)
 	u.asm.leaSymbol(rdx, symbol: faultSymbol)
 	callHostImport(u, host: ast.HostImport.addVectoredExceptionHandler, stackWords: 0)
@@ -821,7 +820,8 @@ function emitPreventErrorDialogs(mutates u CodeUnit)
 end 'emitPreventErrorDialogs'
 
 // emitStackGuarantee keeps stack past the guard page of the running thread for the fault handler, in a frame of the
-// entry's shape.
+// entry's shape. The entry calls it before a foreign library's worker begins its role, which has no fault handler: the system looks for
+// the handlers of C on the stack that C has spent, and where that runs out the worker ends as an access violation and not a stack overflow.
 function emitStackGuarantee(mutates u CodeUnit)
 	u.asm.movImm(rax, imm: faultStackGuarantee)
 	u.asm.store(rsp, disp: guaranteeSlot, src: rax)
