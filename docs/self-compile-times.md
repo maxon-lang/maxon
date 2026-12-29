@@ -2182,6 +2182,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-29 09:44:11 | f1b700b0 | The device of a mounted directory is a case of the native run | 574228 | 10336 | 10088 | 9786 | 28136128 | 2149.1 | 2262.3 | eric-pc x64-windows | Lint +2.5% since 1860e96c, Instructions +3.75% since f885fe9b | 5384 | 125209 | 1.1 | 1.6 | 0.9 | 34006 | — | 283701399140 (index 97.727323, 43fce284) |
 | 2026-12-29 09:50:02 | 2550efda | The link for Linux holds a test's function that stands for C to what a foreign worker has | 574400 | 10372 | 10183 | 9914 | 28142208 | 2145.2 | 2264.1 | eric-pc x64-windows | Lint +2.3% since 1860e96c, Instructions +3.80% since f885fe9b | 5431 | 125211 | 2.3 | 1.7 | 0.6 | 33954 | — | 284099760510 (index 97.771148, 43fce284) |
 | 2026-12-29 09:54:58 | 680b4699 | fuzz: a call is read as a change where the function value changes its captures, and a record that a static function makes by what it holds | 574697 | 10390 | 10438 | 9902 | 28143424 | 2147.9 | 2259.4 | eric-pc x64-windows | Lint +2.1% since 1860e96c, Instructions +3.82% since f885fe9b | 5379 | 125211 | 2.0 | 2.3 | 1.3 | 33900 | — | 283782248215 (index 97.793433, 43fce284) |
+| 2026-12-29 09:57:52 | 896da819 | A harness's search can start at a function: `searched from <function>` | 574955 | 10512 | 10272 | 10260 | 28155264 | 2136.5 | 2262.8 | eric-pc x64-windows | Lint +2.6% since 1860e96c, Instructions +3.79% since f885fe9b | 5350 | 125211 | 6.3 | 0.7 | 2.8 | 34105 | — | 284197738365 (index 97.758915, 43fce284) |
 
 ## Accepted rises
 
@@ -3529,6 +3530,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-29 09:44:11 | f1b700b0 | eric-pc x64-windows | 6 | 51275569 | 11392.9 | 15562 | 1196.1 | 1.998 | 1.97 | 1.78 | — | 31680896 | 2.000 |
 | 2026-12-29 09:50:02 | 2550efda | eric-pc x64-windows | 6 | 51275705 | 11394.5 | 15265 | 1199.8 | 1.998 | 2.19 | 1.82 | — | 31680902 | 2.000 |
 | 2026-12-29 09:54:58 | 680b4699 | eric-pc x64-windows | 6 | 51275705 | 11394.5 | 15484 | 1198.0 | 1.998 | 2.27 | 1.85 | — | 31680902 | 2.000 |
+| 2026-12-29 09:57:52 | 896da819 | eric-pc x64-windows | 6 | 51275705 | 11394.5 | 15125 | 1201.6 | 1.998 | 2.17 | 1.80 | — | 31680902 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
