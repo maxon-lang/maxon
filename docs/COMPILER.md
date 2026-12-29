@@ -10060,7 +10060,8 @@ same routines and the same image.
   every running green thread has.
   The run's ending holds what was found, a line for each thread (what it does, when its wait ends by itself, whether it is the
   runtime's monitor, and the innermost functions of its frames) and that dump, or what was written of it with a line that says the
-  dump did not end. The run's output and counts are those of the finding.
+  dump did not end. Where the finding stands the only thread of its process still, no dump is asked for, and the ending says so.
+  The run's output and counts are those of the finding.
 - **Which runtime a run compiled.** `interp --model`, the corpus's model jobs and the scheduler lane compile `runtime/` from the
   working tree as they run, so a run over a `runtime/` that is not HEAD's cannot be repeated from HEAD. The line that reports
   a run (a failed seed of the lane, the end of an `interp --model` run that did not exit) therefore ends with

@@ -1,0 +1,55 @@
+// Two processes, a program and the copy that a fork makes of it, map one file of memory, each at an address of its own, and the words of
+// its page order what they do. The copy hands a word over by a release, which the program takes by an acquire; and in every round each of
+// them leaves a mark in its own word and then looks at the other's, so that one of them at least has seen the other's mark of that round.
+// The model finds a word that two processes share by the file and the place in it, whatever address each has it at.
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// model-harness: processors 2 3 4, steps 16820
+// expect-scheduler: none
+//> the word that was handed over: 41
+//> rounds in which neither process saw the other's mark: 0
+// with: runtime/forks
+// with: runtime/members
+// with: runtime/sharedpairs
+
+let handed = 41 as Count
+
+let rounds = 8 as Count
+
+// Where each process writes what it saw of the other in each round, past the words that order them.
+let programSawOffset = 64 as Count
+
+let copySawOffset = 128 as Count
+
+function main() returns ExitCode
+	let fd = pairFileMade()
+	let page = pairMapped(fd)
+	let child = forked()
+	if child == 0 'copy'
+		let own = pairMapped(fd)
+		pairHandsOver(own, value: handed)
+		marks(own, own: copyMarkOffset, other: programMarkOffset, saw: copySawOffset)
+		__Raw.exitProcess(0)
+	end 'copy'
+	print("the word that was handed over: {pairTaken(page)}\n")
+	marks(page, own: programMarkOffset, other: copyMarkOffset, saw: programSawOffset)
+	if forkedOver(child) != 0 then panic("the copy failed")
+	var missed = 0 as Count
+	var at = 0 as Count
+	for round in 1 to rounds 'rounds'
+		if __Raw.loadWord(page, offset: __Raw.wrappingAdd(programSawOffset, right: at)) < round and __Raw.loadWord(page, offset: __Raw.wrappingAdd(copySawOffset, right: at)) < round then missed = __Raw.wrappingAdd(missed, right: 1)
+		at = __Raw.wrappingAdd(at, right: wordBytes)
+	end 'rounds'
+	print("rounds in which neither process saw the other's mark: {missed}\n")
+	closeFd(fd)
+	return 0
+end 'main'
+
+// marks is the rounds of one of the processes, which begin once both are there.
+function marks(page Count, own Count, other Count, saw Count)
+	pairMet(page)
+	var at = saw
+	for round in 1 to rounds 'rounds'
+		__Raw.storeWord(page, offset: at, value: pairMarkedAndLooked(page, own: own, other: other, mark: round))
+		at = __Raw.wrappingAdd(at, right: wordBytes)
+	end 'rounds'
+end 'marks'

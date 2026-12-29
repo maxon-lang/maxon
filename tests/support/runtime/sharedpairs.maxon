@@ -1,0 +1,62 @@
+// A page of a file of memory that two processes map, and what each does to the other by its words. The page is zero at first.
+
+#if os(Linux)
+	// The offsets in the page: the word that says that the data is there, the data, how many processes have come to the meeting, and the mark
+	// of each process.
+	let pairReadyOffset = 0 as Count
+
+	let pairDataOffset = 8 as Count
+
+	let pairMetOffset = 16 as Count
+
+	export let programMarkOffset = 24 as Count
+
+	export let copyMarkOffset = 32 as Count
+
+	let pairProcesses = 2 as Count
+
+	// pairFileMade is a file of memory of one page.
+	export function pairFileMade() returns Count
+		let name = cStringOf("pair")
+		let fd = __Raw.syscall2(linuxSysMemfdCreate, arg1: name, arg2: linuxMfdCloexec)
+		freeUncounted(name)
+		if failed(fd) or failed(__Raw.syscall2(linuxSysFtruncate, arg1: fd, arg2: linuxPageBytes)) then panic("no file of memory")
+		return fd
+	end 'pairFileMade'
+
+	// pairMapped is a mapping of that page, at an address that the system chooses.
+	export function pairMapped(fd Count) returns Count
+		let page = __Raw.syscall6(linuxSysMmap, arg1: 0, arg2: linuxPageBytes, arg3: linuxProtReadWrite, arg4: linuxMapShared, arg5: fd, arg6: noMappingOffset)
+		if failed(page) then panic("the file of memory was not mapped")
+		return page
+	end 'pairMapped'
+
+	// pairHandsOver writes the data and then says that it is there, by a release, so that who sees that it is said reads it.
+	export function pairHandsOver(page Count, value Count)
+		__Raw.storeWord(page, offset: pairDataOffset, value: value)
+		__Raw.storeRelease(page, offset: pairReadyOffset, value: value)
+	end 'pairHandsOver'
+
+	// pairTaken waits until the data is said to be there, and reads it. The data is not 0.
+	export function pairTaken(page Count) returns Count
+		while __Raw.loadAcquire(page, offset: pairReadyOffset) == 0 'waiting'
+			__Raw.spinPause()
+		end 'waiting'
+		return __Raw.loadWord(page, offset: pairDataOffset)
+	end 'pairTaken'
+
+	// pairMet comes back once both processes have come here, so that what follows runs in both at once.
+	export function pairMet(page Count)
+		_ = __Raw.atomicAdd(page, offset: pairMetOffset, value: 1)
+		while __Raw.loadAcquire(page, offset: pairMetOffset) != pairProcesses 'waiting'
+			__Raw.spinPause()
+		end 'waiting'
+	end 'pairMet'
+
+	// pairMarkedAndLooked leaves a mark in the process's own word and then gives the other's. The mark is an exchange, which the look does not
+	// pass, so that of two processes that do this with one mark, one at least sees the other's.
+	export function pairMarkedAndLooked(page Count, own Count, other Count, mark Count) returns Count
+		_ = __Raw.atomicExchange(page, offset: own, value: mark)
+		return __Raw.loadAcquire(page, offset: other)
+	end 'pairMarkedAndLooked'
+#endif

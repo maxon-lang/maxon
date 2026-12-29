@@ -1,6 +1,7 @@
 // The report of a run that an oracle's finding ended (ModelEnd.found): the finding, what each thread of the process does at that
 // instant, and the dump of the runtime's state that the runtime itself writes. The dump is asked for as `kill -QUIT` asks it: the
 // process gets SIGQUIT and the run goes on from the finding, under the same schedule and with no probe, until the dump has ended it.
+// Where the finding stands the only thread of its process still, none could take the signal, so nothing is asked.
 // What the outcome counts and the output it holds are those of the finding.
 
 // dumpSteps is how many steps the process is given to write its dump.
@@ -8,6 +9,9 @@ let dumpSteps = 20000000 as Count
 
 // dumpExitCode is what the runtime ends the process with once its dump is written (runtime/dump.maxon).
 let dumpExitCode = 2 as Count
+
+// noThreadForDump is what the report says in the place of the dump where no thread of the process could write one.
+let noThreadForDump = "no dump of the runtime's state was asked for: the process of the finding has no other thread to write it"
 
 // framesNamed is how many of the innermost calls of a thread the report names.
 let framesNamed = 8 as Count
@@ -31,7 +35,7 @@ end 'reported'
 // dumped has the process write the dump of the runtime's state, and is what it wrote, with a line that says how the process went on
 // where the dump did not end it.
 function dumped(mutates m Machine, lowered opt.LoweredLists) returns String
-	m.standStill()
+	if m.standStill() and not othersLive(m.thread, slots: m.system.threads, current: m.current) then return noThreadForDump
 	m.probes = false
 	m.memory.endRaces()
 	m.dropFreezeHold()
@@ -95,12 +99,13 @@ extension Machine
 
 	// standStill has the running thread wait for good where the finding cut its step short (a switch of stacks, a step past the
 	// limit): nothing says where it would go on from. It blocks every signal, so the dump goes to another
-	// thread, and no freeze stops it, so the dump may not wait until one has (dropFreezeHold).
-	function standStill(mutates self)
-		if not thread.runnable() then return
+	// thread, and no freeze stops it, so the dump may not wait until one has (dropFreezeHold). It is whether it did.
+	function standStill(mutates self) returns bool
+		if not thread.runnable() then return false
 		thread.sigmask = not (0 as Count)
 		thread.raised = RaisedSignal.none
 		self.block(Wait.make(WaitOn.sleep, deadline: Deadline.none, restart: RestartRule.never))
+		return true
 	end 'standStill'
 end 'Machine'
 
