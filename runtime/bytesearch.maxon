@@ -397,7 +397,7 @@ function bytesFindLastByteSpan(byte Byte, box Count, start Count, count Count) r
 	return 0
 end 'bytesFindLastByteSpan'
 
-// countRound is the most vectors whose matches are added up before a byte of the sums could overflow.
+// countRound is the most matches that a byte of the sums can hold, those of all the lanes that are added up in it.
 let countRound = 255 as Count
 
 // evenBytes is a word whose 4 even bytes are full, and evenSixteens one whose 2 even lanes of 16 bits are.
@@ -412,20 +412,18 @@ function sumOfBytes(word Count) returns Count
 	return __Raw.wrappingAdd(fours and rollingMask, right: fours shr 32)
 end 'sumOfBytes'
 
-// sumsLeast is the fewest bytes whose matches are added up a vector at a time. In fewer the matches are taken from each mask.
-let sumsLeast = 128 as Count
-
 let laneMask = spanVectorBytes - 1
 
-// matchesIn is how many bytes a mask of vectorMatchMask names.
+let evenBits = 0x5555555555555555 as Count
+
+let evenPairs = 0x3333333333333333 as Count
+
+// matchesIn is how many bytes a mask of vectorMatchMask names: its set bits, counted in pairs, in halves of a byte and in bytes, by the
+// bits that each names.
 function matchesIn(mask Count) returns Count
-	var left = mask
-	var named = 0 as Count
-	while left != 0 'matches'
-		left = withoutLowestByte(left)
-		named = __Raw.wrappingAdd(named, right: 1)
-	end 'matches'
-	return named
+	let pairs = __Raw.wrappingSub(mask, right: (mask shr 1) and evenBits)
+	let halves = __Raw.wrappingAdd(pairs and evenPairs, right: (pairs shr 2) and evenPairs)
+	return sumOfBytes(__Raw.wrappingAdd(halves, right: halves shr 4) and lowNibbles) / __Raw.vectorMatchStride()
 end 'matchesIn'
 
 // bytesCountByteSpan is how many bytes of a span of a byte array are byte.
@@ -445,19 +443,15 @@ function bytesCountByteSpan(byte Byte, box Count, start Count, count Count) retu
 	let spread = spreadByte(byte)
 	let wanted = __Raw.vectorOfWords(spread, high: spread)
 	let ones = __Raw.vectorOfWords(lowBits, high: lowBits)
-	while __Raw.wrappingSub(count, right: at) >= sumsLeast 'rounds'
+	while __Raw.wrappingSub(count, right: at) >= spanVectorBytes 'rounds'
 		var sums = __Raw.vectorZero()
-		let vectors = min(__Raw.wrappingSub(count, right: at) / spanVectorBytes, countRound)
+		let vectors = min(__Raw.wrappingSub(count, right: at) / spanVectorBytes, countRound / (spanVectorBytes / wordBytes))
 		for _ in 0 upto vectors 'vectors'
 			sums = __Raw.vectorAddLanes64(sums, right: __Raw.vectorAnd(__Raw.vectorCompareBytesEqual(__Raw.vectorLoad(bytes, offset: at), right: wanted), right: ones))
 			at = __Raw.wrappingAdd(at, right: spanVectorBytes)
 		end 'vectors'
-		total = __Raw.wrappingAdd(total, right: __Raw.wrappingAdd(sumOfBytes(__Raw.vectorWord(sums, lane: 0)), right: sumOfBytes(__Raw.vectorWord(sums, lane: 1))))
+		total = __Raw.wrappingAdd(total, right: sumOfBytes(__Raw.wrappingAdd(__Raw.vectorWord(sums, lane: 0), right: __Raw.vectorWord(sums, lane: 1))))
 	end 'rounds'
-	while __Raw.wrappingSub(count, right: at) >= spanVectorBytes 'vectors'
-		total = __Raw.wrappingAdd(total, right: matchesIn(equalMask(bytes, at: at, wanted: wanted)))
-		at = __Raw.wrappingAdd(at, right: spanVectorBytes)
-	end 'vectors'
 	if at < count and count >= spanVectorBytes 'last'
 		// The last vector is read again, without the bytes of it that are counted.
 		let start = __Raw.wrappingSub(count, right: spanVectorBytes)
@@ -483,15 +477,17 @@ end 'bytesCountByteSpan'
 		var total = 0 as Count
 		while at < size 'rounds'
 			var sums = __Raw.vector256OfWords(0, w1: 0, w2: 0, w3: 0)
-			let vectors = min(__Raw.wrappingSub(size, right: at) / spanVector256Bytes, countRound)
+			let vectors = min(__Raw.wrappingSub(size, right: at) / spanVector256Bytes, countRound / (spanVector256Bytes / wordBytes))
 			for _ in 0 upto vectors 'vectors'
 				sums = __Raw.vector256AddLanes64(sums, right: __Raw.vector256And(__Raw.vector256CompareBytesEqual(__Raw.vector256Load(bytes, offset: at), right: wanted), right: ones))
 				at = __Raw.wrappingAdd(at, right: spanVector256Bytes)
 			end 'vectors'
 			__Raw.vector256Store(lanes, offset: 0, value: sums)
+			var matches = 0 as Count
 			for lane in 0 upto spanVector256Bytes / wordBytes 'lanes'
-				total = __Raw.wrappingAdd(total, right: sumOfBytes(__Raw.loadWord(lanes, offset: lane * wordBytes)))
+				matches = __Raw.wrappingAdd(matches, right: __Raw.loadWord(lanes, offset: lane * wordBytes))
 			end 'lanes'
+			total = __Raw.wrappingAdd(total, right: sumOfBytes(matches))
 		end 'rounds'
 		return total
 	end 'spanCountByte256'

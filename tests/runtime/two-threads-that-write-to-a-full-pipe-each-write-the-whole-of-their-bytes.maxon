@@ -1,0 +1,76 @@
+// Two green threads write more than a pipe holds to standard output at once. The pipe takes a part of a write at a time, so each
+// is held up in the middle of its own, and still no byte of the one lies between two of the other. The reader starts to drain
+// once one of the two has filled the pipe.
+// with: runtime/drains
+// unsupported-targets: x64-windows, wasm32-wasi
+//> each of the 2 writes came whole
+
+let payloadWords = 65536 as Count
+
+let writers = 2 as Count
+
+let readChunk = 4096 as Count
+
+function main() returns ExitCode
+	let ends = __Raw.frameBuffer(pipeEndBytes)
+	if eventChildPipe(ends, childWrites: false) != 0 then panic("cannot make the output pipe")
+	let reader = endOf(ends, writeEnd: false)
+	let writer = endOf(ends, writeEnd: true)
+	let output = __Raw.stdoutAddress()
+	let saved = slotHandle(output)
+	initSlot(output, handle: writer)
+	let scheduler = schedulerOfThread()
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch or testHoldNoPreempt)
+	claimQueue(scheduler)
+	let first = startParty(__Raw.codeAddress("writePayload"), argument: 0)
+	awaitPlaced(scheduler, watching: 1)
+	let second = startParty(__Raw.codeAddress("writePayload"), argument: 1)
+	watchUntil(__Raw.codeAddress("writersWait"), argument: scheduler)
+	giveClaimBack(scheduler)
+	testHoldsChange(scheduler, clear: everyHold, add: 0)
+	let read = alloc(payloadWords * writers * wordBytes)
+	var done = 0 as Count
+	while done < payloadWords * writers * wordBytes 'drain'
+		enterBlocking()
+		let got = readRetrying(reader, buffer: __Raw.wrappingAdd(read, right: done), length: readChunk)
+		exitBlocking()
+		if got == 0 or got > readChunk then panic("the pipe ended before the writes did")
+		done = __Raw.wrappingAdd(done, right: got)
+	end 'drain'
+	_ = greenAwait(first)
+	_ = greenAwait(second)
+	initSlot(output, handle: saved)
+	closeFd(writer)
+	closeFd(reader)
+	var whole = 0 as Count
+	for write in 0 upto writers 'writes'
+		let start = write * payloadWords
+		let tag = __Raw.loadWord(read, offset: start * wordBytes)
+		if tag >= writers then continue 'writes'
+		var isWhole = true
+		for i in 0 upto payloadWords 'words'
+			if __Raw.loadWord(read, offset: (start + i) * wordBytes) != i * writers + tag then isWhole = false
+		end 'words'
+		if isWhole then whole = whole + 1
+	end 'writes'
+	free(read)
+	write(standardOutputStream, text: "each of the 2 writes came whole\n" if whole == writers else "the bytes of the writes are mixed\n")
+	return 0
+end 'main'
+
+// writersWait is whether both green threads wait, for the pipe or for the other's write: no processor has work, and a thread is in a
+// call into the system beside main's.
+function writersWait(scheduler Count) returns Count
+	return 1 if allProcsIdle(scheduler) and threadsRunning(scheduler) >= 2 else 0
+end 'writersWait'
+
+// writePayload writes words that each tell their place and the number of the green thread.
+function writePayload(g Count) returns Count
+	let data = alloc(payloadWords * wordBytes)
+	for i in 0 upto payloadWords 'words'
+		__Raw.storeWord(data, offset: i * wordBytes, value: __Raw.wrappingAdd(i * writers, right: greenArgument(g, index: 0)))
+	end 'words'
+	writeStandardBytes(standardOutputStream, data: data, length: payloadWords * wordBytes)
+	free(data)
+	return 0
+end 'writePayload'

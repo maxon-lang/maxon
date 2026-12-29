@@ -11684,7 +11684,7 @@ files that something asks for or holds, and a file has the counts of its holds, 
 held over no system call, allocation, park or wake.
 
 `fileLockAcquire` puts its try in the table and asks the system without waiting. A lock granted makes the record a hold. A wait whose try
-fails, or that is to park without one (below), asks the file system next (`fileIdentitiesUnique`): only where each file is known to have an identity of its own can the table say
+fails, or that is to park without one (below), asks the file system next (`fileSystemKnown`): only where each file is known to have an identity of its own can the table say
 whose lock the wait is for. That is ext2, ext3, ext4, xfs, btrfs, tmpfs and f2fs on Linux (`fstatfs`), a local APFS or HFS+ volume
 on macOS (`fstatfs`) and a local NTFS volume on Windows (`NtQueryVolumeInformationFile`). On any other, and for a file whose identity cannot be
 read or whose inode or id is 0, the wait is a blocking call into the system, and no deadlock with it is reported. overlayfs is not of the list:
@@ -12059,20 +12059,18 @@ address. The library keeps an id in a hold alone, a `__ManagedLogSink` (`stdlib/
 native drop), which a root and every level table made of it share frozen. The last holder's drop (`rt.log.drop`) frees the record of a
 root's file or of a custom writer, which has ended by then since a root is linear, so a record lives, and counts what its sink
 drops, exactly as long as a logger that can read it, and no id ever names another sink. The table of what never ends, the standard
-streams' records and the list of `Logger.file`'s, is made with the first sink, so a program that never logs pays nothing. Every
+streams' records and the list of `Logger.file`'s, is made with the first sink or the first write to a standard stream. Every
 entry that takes an id is called under a borrow of a holder, which nothing in the IR says and three facts keep: the drop of a value
 stands where its scope ends, after the call; no pass moves a drop up; and copy elision reads another holder in a copy's place only
 where nothing between the copy and its drop drops or changes that holder. Under `--sanitize` an entry given the id of a freed
 record reports it (`rt.logRecord`), as the interpreter does. A write is dropped and counted where the sink has ended, where the green thread that holds its lock writes to it again, or where the
-system refuses it. The sinks of standard output and error are there from the start and never end; once a logger has joined one
-(`logStream`), `print`, `printError` and `writeStandard` to that stream take its lock too, so they never split a record, and until
-then `print` pays the load of its thread's scheduler, a test of it (a program without the scheduler has none and has joined no
-stream, and the link puts a routine that does nothing in place of the locked write, `rt.log.standardWrite`), one load of the
-scheduler's word of the logged streams and a branch. `wasm32-wasi` has one thread and makes no scheduler: the words the runtime
+system refuses it. The sinks of standard output and error are there from the start and never end. `print`,
+`printError`, `writeStandard` and `Console.write` take the lock of their stream's sink (`rt.standardWrite`), so each is written whole
+though the system takes a part of it at a time, as a pipe does, and none splits a record. A program without the scheduler has one
+thread, and the link puts the write without the lock in its place (`rt.standardWriteAlone`). `wasm32-wasi` has one thread and makes no scheduler: the words the runtime
 makes once for the process (the table of the sinks, by `keptOnce`; the system's roots, by the one holder of their claim,
 with the claim's mutex), which the scheduler's record holds
-elsewhere, are in a record of their own (`makeOnceRecord`, `runtime/wasi.maxon`), the holder of a sink's lock is that one thread, and
-`logStream` joins no stream. `logOpenFile` is `Logger.file`'s sink: the file opened to append, made where it is not there, shared by
+elsewhere, are in a record of their own (`makeOnceRecord`, `runtime/wasi.maxon`), and the holder of a sink's lock is that one thread. `logOpenFile` is `Logger.file`'s sink: the file opened to append, made where it is not there, shared by
 the file's identity (device and inode by `fstat` on Linux and macOS; on Windows volume serial and file id by
 `GetFileInformationByHandleEx`'s `FileIdInfo`, or where the file system gives none the file index by `GetFileInformationByHandle`,
 as Go's `os.SameFile` reads it), so two paths of one file are one sink, one descriptor and one lock; it is never ended,

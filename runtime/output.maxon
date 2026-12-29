@@ -385,8 +385,7 @@ end 'standardSlot'
 
 // write is the program's write to a standard stream by its number, which a pipe or a console may block: a blocking call, whose
 // thread's processor the monitor may hand to another thread meanwhile. A panic writes with writeText alone, since it may come
-// from code that holds the scheduler's lock. Once a log sink has joined a standard stream to its lock (logsinks.maxon), a write to
-// that stream takes the lock, so it never splits a log record; until then the check is one load and a branch.
+// from code that holds the scheduler's lock or the stream's.
 function write(stream Count, text String)
 	writeStandardBytes(stream, data: __Raw.stringBytes(text), length: __Raw.stringLength(text))
 end 'write'
@@ -397,15 +396,19 @@ function osWriteStandard(stream Count, bytes Count)
 	writeStandardBytes(stream, data: collectionData(bytes), length: collectionLength(bytes))
 end 'osWriteStandard'
 
-// writeStandardBytes is write's and osWriteStandard's one path: in the blocking bracket, under the stream's log sink's lock once
-// one has joined it.
+// writeStandardBytes is write's and osWriteStandard's one path: in the blocking bracket, under the lock of the stream's log sink. The
+// system may take a part of a write at a time, a pipe above all, and the bytes of another thread's would come between the parts.
 function writeStandardBytes(stream Count, data Count, length Count)
-	if loggedStreams() != 0 'logged'
-		logStandardWrite(stream, data: data, length: length)
-		return
-	end 'logged'
+	let record = logStreamRecord(logTable(), stream: stream)
+	logLock(record)
 	_ = writeSlotBlocking(standardSlot(stream), data: data, length: length)
+	mutexUnlock(record, offset: logMutexOffset)
 end 'writeStandardBytes'
+
+// writeStandardAlone is writeStandardBytes in a program without the scheduler, whose one thread needs no lock.
+function writeStandardAlone(stream Count, data Count, length Count)
+	_ = writeSlotBlocking(standardSlot(stream), data: data, length: length)
+end 'writeStandardAlone'
 
 #if os(Windows) or os(Linux) or os(macOS)
 	// readStandardInput reads up to count bytes of standard input to room and gives how many it read: 0 at the end of the stream,
