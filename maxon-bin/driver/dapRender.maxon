@@ -109,8 +109,19 @@ function consoleBody(message String) returns String
 	return "\{\"category\":\"console\",\"output\":{jsonrpc.quotedText("{message}\n")}\}"
 end 'consoleBody'
 
-// stoppedBody is a stop as the client is told it: its reason, the thread, a fault's text, and the editor's breakpoints it hit.
-function stoppedBody(reason String, threadId Count, fault String, fired debugger.FiredHolds) returns String
+// exceptionText is which exception a stop is and where in the program's code, none for a stop that is no exception.
+function exceptionText(stop debugger.StopReport) returns Option with String
+	return match stop.reason 'reason'
+		trap gives Option.some("a trap that no breakpoint set at {debugger.hexWord(stop.offset)}")
+		fault gives Option.some("{stop.fault} at {debugger.hexWord(stop.offset)}")
+		breakpoint or
+		step or
+		pause gives Option.none
+	end 'reason'
+end 'exceptionText'
+
+// stoppedBody is a stop as the client is told it: its reason, the thread, the exception it is, and the editor's breakpoints it hit.
+function stoppedBody(reason String, threadId Count, exception Option with String, fired debugger.FiredHolds) returns String
 	var out = "\{\"reason\":{jsonrpc.quotedText(reason)},\"threadId\":{threadId},\"allThreadsStopped\":true"
 	var ids = StringArray.create(0)
 	var unreadable = false
@@ -121,9 +132,10 @@ function stoppedBody(reason String, threadId Count, fault String, fired debugger
 			console then continue 'hits'
 		end 'owner'
 	end 'hits'
-	if fault != "" 'fault'
-		out = "{out},\"description\":{jsonrpc.quotedText("Paused on a fault: {fault}")},\"text\":{jsonrpc.quotedText(fault)}"
-	end 'fault' else if unreadable 'unreadable'
+	if exception.isSome() 'exception'
+		let text = exception.clone().unwrap()
+		out = "{out},\"description\":{jsonrpc.quotedText("Paused on an exception: {text}")},\"text\":{jsonrpc.quotedText(text)}"
+	end 'exception' else if unreadable 'unreadable'
 		out = "{out},\"description\":{jsonrpc.quotedText(debugger.conditionUnreadableText)}"
 	end 'unreadable'
 	if not ids.isEmpty() then out = "{out},\"hitBreakpointIds\":[{ids.joined(separator: ",")}]"

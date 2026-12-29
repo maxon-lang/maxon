@@ -1,0 +1,55 @@
+let BesideCaseLabel = "breakpoints-set-and-cleared-beside-running-code"
+
+let GrindAnchor = "grind"
+
+let PastGrindAnchor = "past-the-grind"
+
+// Each round writes the code twice, a trap and the bytes under it.
+let WriteRounds = 50
+
+type BesideSession implements DapSession
+	let executable as FilePath
+	let source as FilePath
+	let grind as SourceLine
+	let pastGrind as SourceLine
+	export var allVerified as bool
+	export var stopReason as String
+	export var stopTold as String
+
+	static function create(executable FilePath, source FilePath) returns BesideSession
+		return Self{executable: executable.clone(), source: source.clone(), grind: anchorLine(source, anchor: GrindAnchor), pastGrind: anchorLine(source, anchor: PastGrindAnchor), allVerified: true, stopReason: "", stopTold: ""}
+	end 'create'
+
+	function drive(mutates self, mutates client DapClient) throws DapClientError
+		_ = try client.request(InitializeCommand, argumentsJson: dapInitializeArguments())
+		_ = try client.request(LaunchCommand, argumentsJson: dapLaunchArguments(self.executable))
+		_ = try client.awaitEvent(InitializedEvent)
+		_ = try client.request(SetBreakpointsCommand, argumentsJson: dapSetBreakpointsArguments(self.source, line: self.grind))
+		_ = try client.request(ConfigurationDoneCommand)
+		let ground = dapBodyNumber(try client.awaitEvent(StoppedEvent), key: ThreadIdKey)
+		_ = try client.request(SetBreakpointsCommand, argumentsJson: dapClearBreakpointsArguments(self.source))
+		// From here on the program runs the loop's few instructions alone, on the page that every write below changes.
+		_ = try client.request(ContinueCommand, argumentsJson: dapThreadArguments(ground))
+		for round in 0 upto WriteRounds 'rounds'
+			let placed = try client.request(SetBreakpointsCommand, argumentsJson: dapSetBreakpointsArguments(self.source, line: self.pastGrind))
+			if not dapBreakpointVerified(placed, index: 0) then self.allVerified = false
+			_ = try client.request(SetBreakpointsCommand, argumentsJson: dapClearBreakpointsArguments(self.source))
+		end 'rounds'
+		_ = try client.request(SetBreakpointsCommand, argumentsJson: dapSetBreakpointsArguments(self.source, line: self.grind))
+		let stopped = try client.awaitEvent(StoppedEvent)
+		self.stopReason = dapBodyString(stopped, key: StopReasonKey)
+		self.stopTold = harness.jsonText(stopped)
+		_ = try client.request(DisconnectCommand)
+	end 'drive'
+end 'BesideSession'
+
+test 'breakpoints set and cleared on the page that a program runs on stop nothing until one is on its way'
+	if not (try harness.sessionsRun()) then return
+	let staged = harness.stagedFixtureTree(FixturesDirName, caseLabel: BesideCaseLabel, fixture: BesideSpinFixtureName)
+	let program = staged.join(harness.StagedProgramFileName)
+	var session = BesideSession.create(harness.buildStagedSource(program, staged: staged), source: program)
+	try dapRunSession(session, completing: "complete")
+	try Expect.isTrue(session.allVerified, message: "each of the {WriteRounds} breakpoints past the loop must be written into the code, or the case writes nothing beside the program")
+	try Expect.equal(session.stopReason, expected: BreakpointReason, message: "the first stop must be the breakpoint in the loop, since the program comes to no other; it was {session.stopTold}")
+	harness.discardStagedDir(staged)
+end 'breakpoints set and cleared on the page that a program runs on stop nothing until one is on its way'
