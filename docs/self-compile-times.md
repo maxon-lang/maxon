@@ -2234,6 +2234,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-29 19:08:25 | 0809e1f5 | Tests that plant an ended process's entry plant it in a directory of their own, where no other run sweeps | 579746 | 10806 | 10638 | 10371 | 28385280 | 2162.3 | 2281.2 | eric-pc x64-windows | Instructions +3.80% since f885fe9b | 5606 | 125819 | 3.2 | 3.6 | 0.6 | 33151 | — | 284608973009 (index 97.770164, 31851772) |
 | 2026-12-29 19:34:40 | 83902eab | maxgrep looks for a NUL only in the files that hold what every match has, and counts lines on from the last one it wrote | 579746 | 10870 | 11403 | 10489 | 28385280 | 2141.2 | 2255.6 | eric-pc x64-windows | busy machine | 5506 | 125819 | 4.4 | 7.4 | 0.8 | 34192 | — | 284130760495 (index 97.752665, 31851772) |
 | 2026-12-29 19:44:30 | aee67518 | C makes, joins and ends threads on the machine model, and 15 cases of foreign libraries run there whole | 580324 | 10560 | 10336 | 10144 | 28406144 | 2165.0 | 2281.5 | eric-pc x64-windows | Instructions +3.67% since f885fe9b | 5354 | 125819 | 0.4 | 0.7 | 0.9 | 33068 | — | 284350530432 (index 97.654087, 31851772) |
+| 2026-12-29 19:48:38 | 7d81ad32 | A directory can be held open, and maxgrep opens the files of a folder in it by their names | 580326 | 10533 | 10224 | 10189 | 28406272 | 2169.9 | 2282.9 | eric-pc x64-windows | Instructions +3.71% since f885fe9b | 5408 | 125872 | 2.4 | 1.4 | 0.8 | 33079 | — | 284459955005 (index 97.684058, per 1000 lines) |
 
 ## Accepted rises
 
@@ -3634,6 +3635,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-29 19:08:25 | 0809e1f5 | eric-pc x64-windows | 6 | 51689086 | 11508.9 | 15796 | 1197.6 | 1.998 | 2.18 | 1.82 | — | 31836995 | 2.000 |
 | 2026-12-29 19:34:40 | 83902eab | eric-pc x64-windows | 6 | 51689086 | 11508.9 | 15875 | 1207.3 | 1.998 | 2.23 | 1.83 | — | 31836995 | 2.000 |
 | 2026-12-29 19:44:30 | aee67518 | eric-pc x64-windows | 6 | 51689086 | 11508.9 | 15984 | 1200.7 | 1.998 | 2.27 | 1.83 | — | 31836995 | 2.000 |
+| 2026-12-29 19:48:38 | 7d81ad32 | eric-pc x64-windows | 6 | 51689182 | 11508.9 | 15781 | 1196.9 | 1.998 | 2.37 | 1.85 | — | 31837063 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
