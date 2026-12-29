@@ -1,0 +1,98 @@
+// ByteNeedles of the spellings of a word in upper and lower case, all of them or some, find what a look at one place after another
+// finds: at each length up to past the widest vectors' trip, with the word at each distance from the end that its last bytes are read
+// apart, among words that share all of its letters but one, shorter than a machine word, as long and longer.
+//> 0 differences
+//> 4 spellings of ab, 256 of readinto
+
+typealias TextSize = int(0 to 200)
+
+typealias Tally = int(0 to u32.max)
+
+let longest = 180 as TextSize
+
+// caseBit is the bit in which the two cases of a letter differ.
+let caseBit = 0x20 as Byte
+
+// spellings is a word in each mix of cases, or in those alone whose first letter is small.
+function spellings(word String, all bool) returns ByteNeedleList
+	var made = ByteNeedleList.create(0)
+	made.push(ByteArray.create(0))
+	for (i, letter) in word.toByteArray().enumerated() 'letters'
+		var longer = ByteNeedleList.create(0)
+		for start in made 'starts'
+			var small = start.clone()
+			small.push(letter)
+			longer.push(small)
+			if letter < 0x61 or (i == 0 and not all) then continue 'starts'
+			var large = start.clone()
+			large.push(letter xor caseBit)
+			longer.push(large)
+		end 'starts'
+		made = longer
+	end 'letters'
+	return made
+end 'spellings'
+
+// isSpelt is whether a byte is a letter of the word, small, or large where that is allowed.
+function isSpelt(byte Byte, letter Byte, large bool) returns bool
+	return byte == letter or (large and letter >= 0x61 and byte == (letter xor caseBit))
+end 'isSpelt'
+
+// plainFind is the first place where a spelling of the word lies, plus 1, or 0.
+function plainFind(word ByteArray, all bool, bytes ByteArray) returns Count
+	for at in 0 as Count upto bytes.count() 'places'
+		for (i, letter) in word.enumerated() 'letters'
+			let place = try at + (i as Count) otherwise panic("a place")
+			let byte = try bytes.get(place) otherwise return 0
+			if not isSpelt(byte, letter: letter, large: all or i != 0) then continue 'places'
+		end 'letters'
+		return at + 1
+	end 'places'
+	return 0
+end 'plainFind'
+
+// textOf is size bytes of words that each lack one letter of the word sought.
+function textOf(word ByteArray, size TextSize) returns ByteArray
+	var bytes = ByteArray.create(0)
+	var lacking = 0 as Count
+	while bytes.count() < (size as Count) 'words'
+		for (i, letter) in word.enumerated() 'letters'
+			if bytes.count() < (size as Count) then bytes.push(0x2E if (i as Count) == lacking else letter)
+		end 'letters'
+		lacking = 0 as Count if lacking >= word.count() else lacking + 1
+	end 'words'
+	return bytes
+end 'textOf'
+
+function differencesOf(word String, all bool) returns Tally
+	let needles = spellings(word, all: all)
+	let ready = ByteNeedles.of(needles)
+	var differences = 0 as Tally
+	for size in 0 to longest 'sizes'
+		var bytes = textOf(word.toByteArray(), size: size)
+		let turn = try (size as Count) mod needles.count() otherwise panic("no spelling")
+		let planted = try needles.get(turn) otherwise panic("a spelling")
+		// The words planted end from 0 to 10 bytes before the end, and in each third text none is.
+		let after = planted.count() + (size as Count) mod 11
+		if size mod 3 != 0 and after <= bytes.count() 'planted'
+			for (i, letter) in planted.enumerated() 'letters'
+				let place = try bytes.count() - after + (i as Count) otherwise panic("a place")
+				try bytes.set(place, value: letter) otherwise panic("a place")
+			end 'letters'
+		end 'planted'
+		let found = try (try ready.find(bytes) as Count otherwise u64.max as Count) + 1 otherwise 0
+		if found != plainFind(word.toByteArray(), all: all, bytes: bytes) then differences = try differences + 1 otherwise panic("differences")
+	end 'sizes'
+	return differences
+end 'differencesOf'
+
+function main() returns ExitCode
+	var differences = 0 as Tally
+	for word in ["ab", "ca1", "error", "readinto", "wrapping-add"] 'words'
+		differences = try differences + differencesOf(word, all: word.count() < 6) otherwise panic("differences")
+		differences = try differences + differencesOf(word, all: false) otherwise panic("differences")
+	end 'words'
+	print("{differences} differences\n")
+	print("{spellings("ab", all: true).count()} spellings of ab, {spellings("readinto", all: true).count()} of readinto\n")
+	return 0
+end 'main'

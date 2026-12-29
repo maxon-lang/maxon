@@ -112,8 +112,12 @@ public type ByteNeedles
 	let table as ByteArray
 	let window as Count
 	let longest as Count
-	// rarest is the two places that a search for the one needle looks at first.
+	// rarest is the two places that a search for the one needle looks at first, or for needles that are alike (AlikeNeedles).
 	let rarest as Count
+	// isAlike is whether the needles are looked for by the bits of alikeBits (AlikeNeedles).
+	let isAlike as bool
+	// isWhole is whether each run of bytes that alikeBits lets pass is a needle.
+	let isWhole as bool
 	// alikeBits is the bits that all needles have the same in their first bytes, up to 8 of those that each has, and alike what
 	// they are. Needles that differ only in the case of letters are told by them from nearly all that is none of them.
 	let alikeBits as Count
@@ -131,7 +135,15 @@ public type ByteNeedles
 		end 'lengths'
 		let own = withoutLonger(needles)
 		let only = try own.get(0) otherwise panic("ByteNeedles.of: a needle")
-		if own.count() == 1 then return ByteNeedles{table: ByteArray.create(0), window: 0, longest: longest, rarest: __Builtins.bytesRarest(only), alikeBits: 0, alike: 0, needles: own}
+		if own.count() == 1 then return ByteNeedles{table: ByteArray.create(0), window: 0, longest: longest, rarest: __Builtins.bytesRarest(only), isAlike: false, isWhole: false, alikeBits: 0, alike: 0, needles: own}
+		let started = min(shortest, wordBytes)
+		let alike = wordOf(only, length: started)
+		var bits = wordOf(ByteArray.filled(started, value: 0xFF), length: started)
+		for needle in own 'alike'
+			bits = bits and (wordOf(needle, length: started) xor alike xor u64.max)
+		end 'alike'
+		let pair = AlikeNeedles.of(own, shortest: started)
+		if pair.isPair() then return ByteNeedles{table: ByteArray.create(0), window: 0, longest: longest, rarest: pair.rarest(), isAlike: true, isWhole: longest <= wordBytes and longest == shortest and own.count() == pair.variants, alikeBits: bits, alike: alike and bits, needles: own}
 		let width = min(shortest, setMost)
 		let window = rarestWindow(own, width: width, last: try shortest - width otherwise 0)
 		var table = ByteArray.create((width and setMost) * setBytes)
@@ -143,13 +155,7 @@ public type ByteNeedles
 				put(table, place: i as Count, row: setHighOffset + ((byte as Count) shr 4), bucket: bucket)
 			end 'places'
 		end 'needles'
-		let started = min(shortest, wordBytes)
-		let alike = wordOf(only, length: started)
-		var bits = wordOf(ByteArray.filled(started, value: 0xFF), length: started)
-		for needle in own 'alike'
-			bits = bits and (wordOf(needle, length: started) xor alike xor u64.max)
-		end 'alike'
-		return ByteNeedles{table: table, window: window, longest: longest, rarest: 0, alikeBits: bits, alike: alike and bits, needles: own}
+		return ByteNeedles{table: table, window: window, longest: longest, rarest: 0, isAlike: false, isWhole: false, alikeBits: bits, alike: alike and bits, needles: own}
 	end 'of'
 
 	/// The index in `within` of the first place at or after `from` where the bytes of any needle lie. Throws `notFound` where none
@@ -162,13 +168,14 @@ public type ByteNeedles
 		while at < size 'pieces'
 			// A piece past the first starts where a needle that began in the one before would have been found whole.
 			let piece = min(size - at, try searchPieceBytes + longest otherwise size)
-			let found = __Builtins.bytesFindSets(table, pieceOf(within, at: at, length: piece))
+			let found = self.candidateIn(pieceOf(within, at: at, length: piece))
 			if found == 0 'none'
 				if piece == size - at then break
 				at = at + searchPieceBytes
 				continue 'pieces'
 			end 'none'
 			let seen = placeOf(found, at: at)
+			if isWhole then return seen
 			let place = try seen - window otherwise panic("ByteNeedles.find: a window lies after the place it is of")
 			if self.liesAt(place, within: within) then return place
 			at = try seen + 1 otherwise panic("ByteNeedles.find: a place inside the bytes")
@@ -176,9 +183,18 @@ public type ByteNeedles
 		throw ByteSearchError.notFound
 	end 'find'
 
+	// candidateIn is the first window in a piece that may be a needle's, plus 1, or 0.
+	function candidateIn(piece ArrayView with Byte) returns Count
+		return __Builtins.bytesFindAlike(rarest, alike, alikeBits, piece) if isAlike else __Builtins.bytesFindSets(table, piece)
+	end 'candidateIn'
+
 	function liesAt(place ElementIndex, within ArrayView with Byte) returns bool
-		let word = try within.readWord64(place as Count) as Count otherwise alike
+		let word = try within.readWord64(place as Count) as Count otherwise return self.isNeedle(place, within: within)
 		if (word and alikeBits) != alike then return false
+		return self.isNeedle(place, within: within)
+	end 'liesAt'
+
+	function isNeedle(place ElementIndex, within ArrayView with Byte) returns bool
 		var low = 0 as Count
 		var high = needles.count()
 		while low < high 'halves'
@@ -191,8 +207,71 @@ public type ByteNeedles
 			end 'side'
 		end 'halves'
 		return false
-	end 'liesAt'
+	end 'isNeedle'
 end 'ByteNeedles'
+
+// AlikeNeedles is the two places of the rarest bytes of needles that differ in no more than one bit of each of their first bytes, up to 8 of
+// those that all of them have, as the spellings of a word in upper and lower case do.
+type AlikeNeedles
+	var first = core.Option.none as core.Option with AlikePlace
+	var second = core.Option.none as core.Option with AlikePlace
+	// variants is how many byte strings the bits in which the needles differ give.
+	var variants = 1 as Count
+
+	static function of(needles ByteNeedleList, shortest Count) returns AlikeNeedles
+		var found = AlikeNeedles{}
+		for at in 0 upto shortest 'places'
+			let place = AlikePlace.of(needles, at: try at as PairPlace otherwise break 'places')
+			if place.fold != 0 'differs'
+				if (place.fold and (place.fold - 1)) != 0 then return AlikeNeedles{}
+				found.variants = try found.variants * 2 otherwise return AlikeNeedles{}
+			end 'differs'
+			found.take(place)
+		end 'places'
+		return found
+	end 'of'
+
+	function take(mutates self, consumes place AlikePlace)
+		if not first.isSome() or place.rank < first.clone().unwrap().rank 'rarest'
+			second = exchange(first, value: core.Option.some(place))
+			return
+		end 'rarest'
+		if not second.isSome() or place.rank < second.clone().unwrap().rank then second = core.Option.some(place)
+	end 'take'
+
+	function isPair() returns bool
+		return second.isSome()
+	end 'isPair'
+
+	function rarest() returns Count
+		return (first.clone().unwrap().at as Count) or ((second.clone().unwrap().at as Count) shl 32)
+	end 'rarest'
+end 'AlikeNeedles'
+
+// PairPlace is a distance as __Builtins.bytesFindAlike takes two of them in a word.
+typealias PairPlace = int(0 to u32.max)
+
+// AlikePlace is a place of the needles: the bits in which their bytes there differ, the byte with those bits set, and how common the most
+// common of them is.
+type AlikePlace
+	var at as PairPlace
+	var byte = 0 as Byte
+	var fold = 0 as Byte
+	var rank = 0 as Count
+
+	static function of(needles ByteNeedleList, at PairPlace) returns AlikePlace
+		var place = AlikePlace{at: at}
+		var shared = 0xFF as Byte
+		for needle in needles 'needles'
+			let byte = try needle.get(at as ElementIndex) otherwise panic("ByteNeedles.of: a byte that every needle has")
+			place.byte = place.byte or byte
+			shared = shared and byte
+			place.rank = max(place.rank, __Builtins.byteRank(byte))
+		end 'needles'
+		place.fold = place.byte xor shared
+		return place
+	end 'of'
+end 'AlikePlace'
 
 function arrayAnchor(anchored array.ArraySearchError)
 end 'arrayAnchor'
