@@ -337,6 +337,33 @@
 		return testHeld(scheduler, bits: testEndHeld)
 	end 'awaitHeld'
 
+	#if os(Linux) or os(macOS)
+		// childUnrecorded takes a child off the record of those that the program started, and gives its entry there.
+		export function childUnrecorded(tracking Count, pid Count) returns Count
+			let entry = alloc(startedEntryBytes)
+			lock(tracking, offset: trackHostLockOffset)
+			let before = __Raw.loadWord(tracking, offset: trackHostCountOffset)
+			for i in 0 upto before 'entries'
+				let started = __Raw.wrappingAdd(__Raw.loadWord(tracking, offset: trackHostOffset), right: entriesBytes(i, each: startedEntryBytes))
+				if __Raw.loadWord(started, offset: 0) == pid then copyBytes(started, target: entry, count: startedEntryBytes)
+			end 'entries'
+			entriesRemove(__Raw.loadWord(tracking, offset: trackHostOffset), counted: tracking, countOffset: trackHostCountOffset, each: startedEntryBytes, value: pid)
+			let after = __Raw.loadWord(tracking, offset: trackHostCountOffset)
+			unlock(tracking, offset: trackHostLockOffset)
+			if after == before then panic("the member {pid} was on no record of the program's children")
+			return entry
+		end 'childUnrecorded'
+
+		// childRecordedAgain puts the child back before an end that ends it. Off the record it is an orphan that the program took over, which the
+		// end waits for, and its own run would wait for it a second time.
+		export function childRecordedAgain(tracking Count, entry Count)
+			lock(tracking, offset: trackHostLockOffset)
+			copyBytes(entry, target: trackedSlot(tracking, listOffset: trackHostOffset, countOffset: trackHostCountOffset, capacityOffset: trackHostCapacityOffset, each: startedEntryBytes), count: startedEntryBytes)
+			unlock(tracking, offset: trackHostLockOffset)
+			free(entry)
+		end 'childRecordedAgain'
+	#endif
+
 	// startHeld sets the holds alone and starts a green thread with a code and an argument, which it gives once the thread stands at one of
 	// them. The step names the thread in the panic of one that returned and never stood there.
 	export function startHeld(code Count, argument Count, holds Count, step String) returns Count

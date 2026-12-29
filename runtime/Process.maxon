@@ -491,6 +491,9 @@ end 'endHold'
 
 	let everBegun = 0xFFFFFFFFFFFFFFFF as Count
 
+	// The number up to which every start of a worker is.
+	let everyStart = 0xFFFFFFFFFFFFFFFF as Count
+
 	// descendantsAfterStart records the child that a start counted by descendantsBeforeStart made, where it made one and the host keeps
 	// the children the process starts (hostHoldsStarts: Windows' word of the host is its job, which holds no list), and takes the start
 	// off the count, a worker's off its list too, in one hold of the lock: an end that no longer finds the start finds the child it made.
@@ -2271,6 +2274,9 @@ end 'endHold'
 		// finds the count or the entry, or else one that has been reaped since, which the record's identity shows as ended. It gives the
 		// record back of one that the end lets be: a later library's, and one that is not known yet, which it sets aside (undecidedSettled).
 		//
+		// One that only a start begun after the listing can have made may have taken the id of a listed process that is gone. It is set aside as
+		// one whose identity is not read, which the end neither waits for nor judges, and the next listing tells whose it is.
+		//
 		// A start that outlasts the end's bound (walkLateOffset) keeps the end from no process but one that may be a worker's. At the
 		// program's exit it keeps the end from this process's own child only where that is a reaper or an anchor, which ends with the
 		// program: any other might be one that the program started and outlive it.
@@ -2286,13 +2292,14 @@ end 'endHold'
 			lock(tracking, offset: trackHostLockOffset)
 			let later = ofLaterWorker(tracking, walk: walk, pid: pid, identity: identity)
 			let passed = not later and (workerKnown(tracking, pid: pid, identity: identity, image: image if imaged else noWorkerImage) or reaperHeld(tracking, pid: pid))
-			let starting = not later and not passed and not judged and startMayHold(tracking, walk: walk, member: member, own: own, parent: parent, late: late)
+			let starting = not later and not passed and not judged and startMayHold(tracking, member: member, own: own, parent: parent, late: late, last: everyStart)
+			let listed = starting and startMayHold(tracking, member: member, own: own, parent: parent, late: late, last: __Raw.loadWord(walk, offset: walkListedStartsOffset))
 			unlock(tracking, offset: trackHostLockOffset)
 			if passed then return MemberStanding.passed
 			if not later and (not starting or (late and own and endsAtExit(tracking) and not runReaperOf(pid))) then return MemberStanding.other
 			memberRelease(member)
 			if later then return MemberStanding.later
-			processNoted(walk, offset: walkUndecidedOffset, pid: pid, identity: identity)
+			processNoted(walk, offset: walkUndecidedOffset, pid: pid, identity: identity if listed else unreadIdentity)
 			return MemberStanding.startOnItsWay
 		end 'memberStanding'
 
@@ -2379,7 +2386,9 @@ end 'endHold'
 		// listing names, and for none that began to make its process after that, so however many follow, the wait is that of those few; it
 		// says whether they were over. A process is known then: a later library's is no business of the end's, and any other is noted as
 		// one that no start made (walkJudgedOffset) and said at an address, as one that is gone is, so that the end lists again and takes it
-		// or what it left. No process is asked about in two rounds, so only what an end has to take makes another round.
+		// or what it left. No process is judged in two rounds, so only what an end has to take makes another round. The first start that is not
+		// over in time makes one too: from then on a process waits for less (walkLateOffset, memberStanding), so the end may take one that it has
+		// set aside so far.
 		function undecidedSettled(tracking Count, walk Count, deadline Count, greenThread bool, movedAddress Count) returns bool
 			let undecided = __Raw.loadWord(walk, offset: walkUndecidedOffset)
 			if idsCount(undecided) == 0 then return true
@@ -2397,6 +2406,10 @@ end 'endHold'
 				__Raw.storeWord(movedAddress, offset: 0, value: set)
 			end 'undecided'
 			__Raw.storeWord(undecided, offset: idsCountOffset, value: 0)
+			if not over and __Raw.loadWord(walk, offset: walkLateOffset) == unset 'late'
+				__Raw.storeWord(walk, offset: walkLateOffset, value: set)
+				__Raw.storeWord(movedAddress, offset: 0, value: set)
+			end 'late'
 			return over
 		end 'undecidedSettled'
 
@@ -2414,16 +2427,17 @@ end 'endHold'
 		end 'workerKnown'
 
 		// startMayHold is whether a start on its way may have made the process of a record: this process's own child, or on Linux what the held
-		// reaper of a worker's start made, which no start that is over has recorded. A worker's start has made none that is older than it, and
-		// none of a listing that was read before the start had its number (startsListed). The caller holds the tracking's lock.
-		function startMayHold(tracking Count, walk Count, member Count, own bool, parent Count, late bool) returns bool
+		// reaper of a worker's start made, which no start that is over has recorded. Of the workers' starts it asks the first ones, up to a
+		// number: one has made none that is older than it, and none of a listing that was read before the start had its number (startsListed),
+		// though a process may have the id of one that was listed. The caller holds the tracking's lock.
+		function startMayHold(tracking Count, member Count, own bool, parent Count, late bool, last Count) returns bool
 			if own 'child'
 				if hostRecorded(tracking, member: member) then return false
 				if not late and ordinaryStarts(tracking) != 0 then return true
 			end 'child' else if not hostReaperStarting(tracking, parent: parent) 'settled'
 				return false
 			end 'settled'
-			return workerStartUpTo(tracking, last: __Raw.loadWord(walk, offset: walkListedStartsOffset), by: hostMemberStart(member))
+			return workerStartUpTo(tracking, last: last, by: hostMemberStart(member))
 		end 'startMayHold'
 
 		// workerProcessListed is workerListed of a process with the image that it runs now.
@@ -2563,7 +2577,7 @@ end 'endHold'
 
 		// The words of an end's walk (endWalk), 0 in one that is no end's: when it started (monotonicNanos), from which its account's
 		// times count, how long its confirmations of stops may still look (stopConfirmShare), the session of the root of a tree that leaves
-		// other sessions (endRooted), whether a start on its way has outlasted the end's bound (endWalked), the numbers of the last start of a
+		// other sessions (endRooted), whether a start on its way has outlasted the end's bound once (endWalked, undecidedSettled), the numbers of the last start of a
 		// worker as the end began and as its round had listed (startsListed), how many had left the tracking's lists before that listing
 		// (leftNoted), and the account (accountBytes).
 		let walkBeganOffset = 80 as Count
@@ -2768,6 +2782,8 @@ end 'endHold'
 			var until = deadline
 			var first = true
 			var ending = true
+			// Whether a start that the last round had to wait for was still on its way then.
+			var startsLeft = false
 			while ending 'ends'
 				var last = false
 				var cut = false
@@ -2781,14 +2797,13 @@ end 'endHold'
 					var moved = 0 as Count
 					var begun = 0 as Count
 					let started = startsAwaited(tracking, deadline: startsDeadline(deadline), workers: __Raw.loadWord(walk, offset: walkWorkersOffset), greenThread: greenThread, begunAddress: __Raw.addressOf(begun))
-					__Raw.storeWord(walk, offset: walkLateOffset, value: unset if started else set)
+					if not started then __Raw.storeWord(walk, offset: walkLateOffset, value: set)
 					list = endRound(tracking, walk: walk, found: list, leavers: leavers, greenThread: greenThread, unlistedAddress: __Raw.addressOf(unlisted), movedAddress: __Raw.addressOf(moved))
 					endHold(greenThread, hold: testHoldEndRound)
 					if unlisted != 0 then cause = causeKept(cause, next: leftUnlisted)
-					if not undecidedSettled(tracking, walk: walk, deadline: startsDeadline(deadline), greenThread: greenThread, movedAddress: __Raw.addressOf(moved)) then __Raw.storeWord(walk, offset: walkLateOffset, value: set)
+					startsLeft = not undecidedSettled(tracking, walk: walk, deadline: startsDeadline(deadline), greenThread: greenThread, movedAddress: __Raw.addressOf(moved)) or not started
 					// A start that is late makes no further round by itself: it may never be over.
-					let late = __Raw.loadWord(walk, offset: walkLateOffset) != unset
-					let grew = foundCount(list) != before or (not late and not startsQuiet(tracking, begun: begun))
+					let grew = foundCount(list) != before or (not startsLeft and not startsQuiet(tracking, begun: begun))
 					listing = cause == leftEnded and (grew or moved != 0)
 					cut = listing and last and (grew or relisted == foundCount(list))
 					if last then relisted = __Raw.wrappingAdd(relisted, right: 1)
@@ -2831,7 +2846,7 @@ end 'endHold'
 				end 'settled'
 				ending = cause == leftEnded and (fresh or killing or groupsLive)
 			end 'ends'
-			if __Raw.loadWord(walk, offset: walkLateOffset) != unset then cause = causeKept(cause, next: leftUnfinished)
+			if startsLeft then cause = causeKept(cause, next: leftUnfinished)
 			if killLosesOrphans(root) and __Raw.loadWord(walkAccount(walk), offset: accountUnseenOffset) != 0 then cause = causeKept(cause, next: leftUnfinished)
 			__Raw.storeWord(verdictAddress, offset: 0, value: endVerdict(cause, unended: __Raw.loadWord(unendedAddress, offset: 0)))
 			__Raw.storeWord(refusedAddress, offset: 0, value: endRefusal(list, root: root))

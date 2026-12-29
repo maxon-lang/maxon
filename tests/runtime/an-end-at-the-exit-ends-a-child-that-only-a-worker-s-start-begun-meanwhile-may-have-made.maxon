@@ -1,0 +1,98 @@
+// The end of the descendants at the program's exit ends every child of the program that is no reaper, one that the start of a foreign library's
+// worker may have made too, since any other would outlive the program. A start that begins once the end has is one that the end does not wait
+// for before it lists, so it learns only from a process that it sets aside that this start is not over in time.
+//
+// A member of the program's runs, which no record of its children names, and the test counts a start of a worker that is never over, than which
+// the member is no older. The start begins once between the listing and the open of the member (testHoldListedOpen), and once between the end's
+// begin and its listing, for which the end waits meanwhile for another start. The ends wait for starts for a short while alone (testShortStartWait).
+// with: runtime/members
+// with: runtime/ends
+// with: runtime/watches
+// unsupported-targets: x64-windows, wasm32-wasi
+//> a start after the listing: the member has ended: true
+//> a start before the listing: the member has ended: true
+
+#if os(Linux) or os(macOS)
+	function main() returns ExitCode
+		if servedAsMember() then return 0
+		let rendezvous = rendezvousOpen()
+		let tracking = trackingToEnd()
+		let first = memberUnnamed(tracking, rendezvous: rendezvous)
+		let ending = startHeld(__Raw.codeAddress("ends"), argument: 0, holds: testHoldListedOpen, step: "the end")
+		let late = startCounted(tracking)
+		testHoldsChange(schedulerOfThread(), clear: everyHold, add: testShortStartWait)
+		print("a start after the listing: {ended(first, ending: ending)}\n")
+		startOver(tracking, start: late)
+		latchOpened(tracking)
+		testHoldsChange(schedulerOfThread(), clear: everyHold, add: testWatch)
+		let second = memberUnnamed(tracking, rendezvous: rendezvous)
+		let awaited = startCounted(tracking)
+		let other = startHelper(__Raw.codeAddress("ends"), argument: 0)
+		awaitParked(other)
+		if not endAwaitsStarts(tracking) then panic("the end waits for something else than a start")
+		let meanwhile = startCounted(tracking)
+		testHoldsChange(schedulerOfThread(), clear: everyHold, add: testShortStartWait)
+		startOver(tracking, start: awaited)
+		print("a start before the listing: {ended(second, ending: other)}\n")
+		startOver(tracking, start: meanwhile)
+		rendezvousClose(rendezvous)
+		return 0
+	end 'main'
+
+	function ends(g Count) returns Count
+		let report = reportNew()
+		let answer = osEndDescendantsForExit(report, capacity: reportRoom)
+		dropBytes(report)
+		return answer
+	end 'ends'
+
+	// memberUnnamed is a member that no record of the program's children names, as none names a process that a start has just made.
+	function memberUnnamed(tracking Count, rendezvous Count) returns Count
+		_ = spawnMember("member", rendezvous: rendezvous)
+		let member = heldMember(rendezvous, line: "member", step: "the member")
+		free(childUnrecorded(tracking, pid: memberPid(member)))
+		return member
+	end 'memberUnnamed'
+
+	// ended is whether a member has ended once an end has returned, and lets it go.
+	function ended(member Count, ending Count) returns String
+		let open = opened(memberPid(member))
+		_ = greenAwait(ending)
+		let told = "the member has ended: {openHasEnded(open)}"
+		osProcessClose(open)
+		memberLetGo(member)
+		return told
+	end 'ended'
+
+	// startCounted counts a start of a worker as one that began before any process, and gives what the count goes by, whose words nothing reads.
+	function startCounted(tracking Count) returns Count
+		let start = alloc(wordBytes)
+		ownStartCounted(tracking, worker: start)
+		lock(tracking, offset: trackHostLockOffset)
+		for i in 0 upto __Raw.loadWord(tracking, offset: trackWorkerStartsCountOffset) 'starts'
+			__Raw.storeWord(trackedAt(tracking, listOffset: trackWorkerStartsOffset, index: i, each: workerStartBytes), offset: workerStartSinceOffset, value: 0)
+		end 'starts'
+		unlock(tracking, offset: trackHostLockOffset)
+		return start
+	end 'startCounted'
+
+	function startOver(tracking Count, start Count)
+		descendantsAfterStart(tracking, pid: 0, started: false, worker: start)
+		free(start)
+	end 'startOver'
+
+	// latchOpened opens the latch of the exit again, so that the test can start a member and end once more.
+	function latchOpened(tracking Count)
+		lock(tracking, offset: trackHostLockOffset)
+		__Raw.storeWord(tracking, offset: trackLatchOffset, value: unset)
+		unlock(tracking, offset: trackHostLockOffset)
+	end 'latchOpened'
+
+	// endAwaitsStarts is whether an end waits for a start that is on its way.
+	function endAwaitsStarts(tracking Count) returns bool
+		lock(tracking, offset: trackHostLockOffset)
+		let waiter = __Raw.loadWord(tracking, offset: trackStartsWaitersOffset)
+		unlock(tracking, offset: trackHostLockOffset)
+		return waiter != 0
+	end 'endAwaitsStarts'
+#endif

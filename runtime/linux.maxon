@@ -1199,6 +1199,12 @@
 	// holds it shared in a program without the scheduler too, where no green thread runs to park.
 	let forkHeldBit = 0x40000000 as Count
 
+	// forkOverBit says that the program is ending, beside whoever holds the lock: a start that does not hold it yet never does (startsHeldAtExit).
+	let forkOverBit = 0x20000000 as Count
+
+	// The shared holds that a value of the lock counts.
+	let forkSharedMask = (forkOverBit - 1) as Count
+
 	// noForkLock is the lock of a process that has no scheduler.
 	let noForkLock = 0 as Count
 
@@ -1231,37 +1237,70 @@
 			let state = __Raw.loadAcquire(forkLock, offset: 0)
 			let left = __Raw.wrappingSub(state, right: 1)
 			if __Raw.compareExchange(forkLock, offset: 0, expected: state, desired: left) == state 'given'
-				if left == forkHeldBit then futexWake(forkLock, sleepers: wakeEverySleeper)
+				if (left and forkSharedMask) == 0 and (left and forkHeldBit) != 0 then futexWake(forkLock, sleepers: wakeEverySleeper)
 				return
 			end 'given'
 		end 'give'
 	end 'releaseForkShared'
 
 	// holdForkAlone takes the fork lock for a run's start: it sets forkHeldBit, which keeps new shared holds out, and then waits for
-	// the shared holds there are to end.
+	// the shared holds there are to end. A start that comes once the program ends sleeps until it has.
 	function holdForkAlone(forkLock Count)
 		if forkLock == noForkLock then return
 		enterBlocking()
 		while true 'take'
 			let state = __Raw.loadAcquire(forkLock, offset: 0)
-			if (state and forkHeldBit) != 0 'cloning'
+			if (state and (forkHeldBit or forkOverBit)) != 0 'cloning'
 				futexWait(forkLock, value: state)
 			end 'cloning' else if __Raw.compareExchange(forkLock, offset: 0, expected: state, desired: state or forkHeldBit) == state 'taken'
 				break 'take'
 			end 'taken'
 		end 'take'
 		var state = __Raw.loadAcquire(forkLock, offset: 0)
-		while state != forkHeldBit 'drain'
+		while (state and forkSharedMask) != 0 'drain'
 			futexWait(forkLock, value: state)
 			state = __Raw.loadAcquire(forkLock, offset: 0)
 		end 'drain'
 		exitBlocking()
 	end 'holdForkAlone'
 
+	// startsHeldAtExit has no start clone any more where the program ends by itself (endCompleted, forkOverBit), and waits for the one that holds
+	// the fork lock, so that no child of a start is between its clone and its execve then. Such a child has the program's name, arguments and
+	// file: whoever waits for the program would find it running still. A start that is not over within forkAtExitNanos keeps the program no
+	// longer, as one does not whose thread has failed meanwhile, which sleeps with the lock until the program has ended. The wait is a blocking
+	// call, since the start may need this thread's processor to go on. The end of a program that failed waits for none, since the thread that
+	// failed may be the start's. Go has no counterpart: its os.Exit ends beside a fork.
+	function startsHeldAtExit(ending ProgramEnd)
+		let scheduler = schedulerOfThread()
+		if not endCompleted(ending) or scheduler == noScheduler then return
+		let forkLock = __Raw.wrappingAdd(scheduler, right: schedForkLockOffset)
+		var state = __Raw.loadAcquire(forkLock, offset: 0)
+		while (state and forkOverBit) == 0 'over'
+			_ = __Raw.compareExchange(forkLock, offset: 0, expected: state, desired: state or forkOverBit)
+			state = __Raw.loadAcquire(forkLock, offset: 0)
+		end 'over'
+		if (state and forkHeldBit) == 0 then return
+		let until = __Raw.wrappingAdd(monotonicNanos(), right: forkAtExitNanos)
+		let time = __Raw.frameBuffer(linuxTimespecBytes)
+		enterBlocking()
+		while (state and forkHeldBit) != 0 'start'
+			let left = leftUntil(until, now: monotonicNanos())
+			if left == 0 then break 'start'
+			futexWaitFor(forkLock, value: state, nanos: left, time: time)
+			state = __Raw.loadAcquire(forkLock, offset: 0)
+		end 'start'
+		exitBlocking()
+	end 'startsHeldAtExit'
+
+	let forkAtExitNanos = nanosPerSecond
+
 	// releaseForkAlone gives back a start's hold, and wakes the shared holds and the clones that wait for it.
 	function releaseForkAlone(forkLock Count)
 		if forkLock == noForkLock then return
-		_ = __Raw.atomicExchange(forkLock, offset: 0, value: 0)
+		while true 'give'
+			let state = __Raw.loadAcquire(forkLock, offset: 0)
+			if __Raw.compareExchange(forkLock, offset: 0, expected: state, desired: state and forkOverBit) == state then break 'give'
+		end 'give'
 		futexWake(forkLock, sleepers: wakeEverySleeper)
 	end 'releaseForkAlone'
 

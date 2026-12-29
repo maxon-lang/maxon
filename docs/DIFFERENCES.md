@@ -2522,7 +2522,8 @@
   such a record, count the same.
 - **`Process.exit(code)` ends the process at once**, as Rust's `process::exit` and Go's `os.Exit` do: nothing is dropped,
   no other green thread or service finishes, and an executable that counts its boxes reports no leak; what was written to
-  standard output and error is out, since every write reaches them unbuffered. A statement that calls it ends its path as a
+  standard output and error is out, since every write reaches them unbuffered. On Linux the end, as main's return, waits until a
+  process that is being started has executed its program, for a second at most. A statement that calls it ends its path as a
   `panic` does: code after it in its block is `E3071`, and a function that ends with it needs no return. The ordinary way to end
   a program is still to return from `main`, which ends the process at once, cutting off whatever else runs. maxon's
   library has none.

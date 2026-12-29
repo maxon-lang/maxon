@@ -5574,8 +5574,11 @@ misread. The flag is part of the build cache's key (`Project.coverage`, `Compile
   the points of the build that counted them. The format is `maxon-bin/mxdbg/mxcov.maxon`, with `MxcovData.parse` to read it.
 - **The exit door** is `exitProgram(code, ending)` in `runtime/output.maxon`, which every end of the program but one by a signal
   goes through: it takes the exit claim (on every system), ends a CPU profile that runs ("A CPU profile"), calls `boundsTestsAtExit` when the end is `exited`, then
-  `coverageAtExit(status)`, then in an executable of tests writes the record of its end (`testEndAtExit`), unless the program
-  aborted, then ends the process. `ProgramEnd` is `returned` (main's return, the stub's end after main, and the
+  `coverageAtExit(status)`, then, unless the program aborted, on Linux waits for a start on its way (`startsHeldAtExit`,
+  `runtime/linux.maxon`) and in an executable of tests writes the record of its end (`testEndAtExit`), then ends the process.
+  The wait is for the one start that has the fork lock, until its child has executed its program, for a second at most: a child
+  that has not yet has the program's name, arguments and file, so whoever waits for the program would find it running still.
+  A start that waits for its turn is made no more. `ProgramEnd` is `returned` (main's return, the stub's end after main, and the
   leak exits), `exited` (`Process.exit`) or `aborted` (a panic, a runtime fatal error or abort, a refused hash variable, the
   stub's fault exit after its panic line); the first two store the status COMPLETED and the last ABORTED. `dieOfSignal`, the
   Windows Ctrl handler, the scheduler's dump, the reaper and a failed child before its `exec` (the helper processes), a fault
@@ -7656,8 +7659,12 @@ one spin lock, which nobody holds across a start, a wait or a walk:
   recorded, that is no older than the start, is set aside.
 - The end reads the number of the last start after each listing (`startsListed`). The starts up to that number alone can have made a process
   that the listing names, and the end waits for them (`undecidedSettled`, on Windows `treeLooked`) and for none that follows. Each process
-  that was set aside is known then: a worker's by the list, and any other is one that no start made, which the end takes. No process is set
-  aside twice, so however many libraries a program opens meanwhile, they hold up no end.
+  that was set aside is known then: a worker's by the list, and any other is one that no start made, which the end takes. No process is judged
+  twice, so however many libraries a program opens meanwhile, they hold up no end.
+- On Linux and macOS the listed process may be gone by the open and its id the reaper's of a later start. So where a start after the listing's number
+  alone can have made the process that was opened, the end lets it be, neither waits nor judges, and lists again, and that listing has the start's number.
+- A start that is not over within the end's bound leaves the end unfinished. The first time that an end meets one it lists once more, since a process then waits
+  for less: at the program's exit the end takes every child of the program that is no reaper, one that this start may have made too, which would outlive the program else.
 - On Linux and macOS a worker whose number is above the last one from before the end is no business of the end's, nor is its reaper or its
   anchor or what C starts there (`ofLaterWorker`), and none of them makes the end list again. A listing may name one that has been reaped
   since. While an end runs, the tracking therefore keeps the processes of workers that left the lists, with their numbers (`leftNoted`).
