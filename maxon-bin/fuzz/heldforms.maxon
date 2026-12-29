@@ -1487,7 +1487,8 @@ type HeldCell
 				lazyArgument or
 				setsArgument or
 				genericCode gives diag.errLentToCoroutine.clone() if held == HeldKind.promise else diag.errExclusivity.clone()
-				coroutine gives diag.errExclusivity.clone() if source == HeldOrigin.walked else diag.errLentToCoroutine.clone()
+				// A name that holds the lender for its scope is met whether or not the coroutine that is lent the value is.
+				coroutine gives diag.errExclusivity.clone() if source == HeldOrigin.walked or self.holdsForScope() else diag.errLentToCoroutine.clone()
 			end 'destination'
 		end 'conflict'
 	end 'code'
@@ -1526,16 +1527,12 @@ type HeldCell
 
 	// refusalsBeside are the codes of the refusals that another rule may make beside the cell's own.
 	function refusalsBeside(impossible bool) returns StringList
-		var out = refusedBeside(self) if impossible else StringList.create(0)
-		if destination == HeldDestination.coroutine and self.holdsForScope() then out.push(diag.errExclusivity.clone())
-		// A value that the argument makes is refused the result too, which no result lends.
-		if self.lazily() and destination == HeldDestination.returned then out.push(diag.errBorrowEscapes.clone())
-		// A function value of an array that changes its captures is lent to be read alone, which a name that takes it over breaks too.
-		if source == HeldOrigin.walked and held == HeldKind.mutatingFunction then out.push(diag.errClosureBorrow.clone())
-		if source == HeldOrigin.walked and destination == HeldDestination.thrown then out.push(diag.errBorrowEscapes.clone())
-		if source == HeldOrigin.walked and held == HeldKind.mutatingFunction then out.push(diag.errAssignToImmutable.clone())
-		// A lazy argument is refused the change beside what else refuses it.
-		if destination == HeldDestination.lazyArgument then out.push(diag.errLazyArgumentChanges.clone())
+		if impossible then return refusedBeside(self)
+		var out = StringList.create(0)
+		// The coroutine is refused the change too where it is lent what a name holds, and that holds a borrow.
+		if destination == HeldDestination.coroutine and self.holdsForScope() and not self.isFunction() then out.push(diag.errLentToCoroutine.clone())
+		// The walk holds the lender of a function value that its coroutine changes, beside the move that its code names.
+		if destination == HeldDestination.coroutine and source == HeldOrigin.walked and self.isFunction() then out.push(diag.errExclusivity.clone())
 		return out
 	end 'refusalsBeside'
 
@@ -3227,36 +3224,47 @@ function namedBlocks(all Blocks, by StringList) returns Blocks
 	return out
 end 'namedBlocks'
 
-// meetingCodes are those that a text whose forms do not go together may get beside the one meant, which the lane asks for
-// apart: the text breaks what the conflict is ruled by too.
-function meetingCodes() returns StringList
-	return [diag.errExclusivity.clone(), diag.errLentToCoroutine.clone(), diag.errMoveOutOfBorrow.clone(), diag.errUseAfterMove.clone()]
-end 'meetingCodes'
-
-// refusedBeside are the codes that a text which cannot go together may get beside the one meant: those of meetingCodes, and what
-// else its forms break.
+// refusedBeside are the codes that a text whose forms do not go together may get beside the one meant, each where what
+// brings it is in the text.
 function refusedBeside(cell HeldCell) returns StringList
-	var out = meetingCodes()
-	if cell.held == HeldKind.promise 'promise'
+	let promise = cell.held == HeldKind.promise
+	let changing = cell.held == HeldKind.mutatingFunction
+	let element = cell.held == HeldKind.element
+	let walked = cell.source == HeldOrigin.walked
+	let to = cell.destination
+	let ended = cell.conflict == HeldConflict.ended
+	let blockEnded = cell.conflict == HeldConflict.scopeEnded
+	// The conflict writes the lender, which something still holds.
+	let met = not ended and not blockEnded
+	// A move of the lender, or what holds it being moved on: an element of a generic call, the variable of a walk that changes
+	// what it captured, and a lent place of a lazy parameter stored in the caller's record.
+	let moves = cell.conflict == HeldConflict.moved or (element and cell.source == HeldOrigin.generic) or (changing and walked) or (cell.lazily() and cell.held == HeldKind.place and to == HeldDestination.parameterField)
+	let rebound = cell.conflict == HeldConflict.changed or cell.conflict == HeldConflict.moved
+	var out = StringList.create(0)
+	if met then out.push(diag.errExclusivity.clone())
+	if moves then out.push(diag.errMoveOutOfBorrow.clone())
+	if met and (to == HeldDestination.coroutine or (promise and to == HeldDestination.lazyArgument)) then out.push(diag.errLentToCoroutine.clone())
+	// A value is used after it moved: into a generic call, into an arm, or into a var that its block ends.
+	if (cell.source == HeldOrigin.generic and rebound) or (changing and (walked or cell.source == HeldOrigin.conditional or cell.source == HeldOrigin.matched)) or (promise and blockEnded) then out.push(diag.errUseAfterMove.clone())
+	if promise 'promise'
 		// A promise that is moved, captured or written over is one that nothing awaits.
-		out.push(diag.errPromiseBorrowed.clone())
-		out.push(diag.errPromiseDropped.clone())
-		out.push(diag.errMoveOutOfField.clone())
-		out.push(diag.errTiedPromise.clone())
-		out.push(diag.errPromiseConsumed.clone())
-		out.push(diag.errNotSendable.clone())
+		let kept = [HeldDestination.bound, HeldDestination.assigned, HeldDestination.captured, HeldDestination.coroutine, HeldDestination.matchBinding, HeldDestination.payload, HeldDestination.thrown]
+		if kept.contains(to) then out.push(diag.errPromiseBorrowed.clone())
+		if blockEnded then out.push(diag.errPromiseConsumed.clone())
+		if cell.source == HeldOrigin.started and ended then out.push(diag.errTiedPromise.clone())
+		if to == HeldDestination.message then out.push(diag.errNotSendable.clone())
+		if (cell.source == HeldOrigin.tupleMember and ended) or cell.source == HeldOrigin.tryReturningArgument then out.push(diag.errMoveOutOfField.clone())
 	end 'promise'
-	// What moves an element moves what holds a borrow, which no name and no closure then takes over.
-	if cell.held == HeldKind.element then out.push(diag.errBorrowEscapes.clone())
-	if cell.held == HeldKind.mutatingFunction then out.push(diag.errAssignToImmutable.clone())
-	if cell.held == HeldKind.function or cell.held == HeldKind.mutatingFunction then out.push(diag.errClosureBorrow.clone())
-	if cell.source == HeldOrigin.omittedField 'default'
-		out.push(diag.errMoveOutOfField.clone())
-		out.push(diag.errNotSendable.clone())
-	end 'default'
-	if cell.held == HeldKind.element then out.push(diag.errMoveOutOfField.clone())
-	// What holds a borrow crosses into no service, and no arm or lazy argument gives what it made.
-	if cell.destination == HeldDestination.message or cell.destination == HeldDestination.spawned or cell.destination == HeldDestination.lazyArgument then out.push(diag.errBorrowEscapes.clone())
+	if (cell.source == HeldOrigin.omittedField and ended) or (element and to == HeldDestination.message) then out.push(diag.errMoveOutOfField.clone())
+	if (walked and (to == HeldDestination.thrown or to == HeldDestination.captured)) or (element and cell.source == HeldOrigin.tryReturningArgument) or (ended and to == HeldDestination.lazyArgument) then out.push(diag.errBorrowEscapes.clone())
+	// A function value crosses into no service, and a name takes over none that changes the elements of a walk.
+	if cell.isFunction() and to == HeldDestination.message then out.push(diag.errClosureBorrow.clone())
+	if changing and walked then out.push(diag.errClosureBorrow.clone())
+	// A function value that changes its captures is lent to be read alone.
+	if changing and (walked or to == HeldDestination.returned or to == HeldDestination.thrown) then out.push(diag.errAssignToImmutable.clone())
+	// No result lends a place of what a lazy argument makes.
+	if cell.lazily() and to == HeldDestination.returned then out.push(diag.errBorrowEscapes.clone())
+	if to == HeldDestination.lazyArgument then out.push(diag.errLazyArgumentChanges.clone())
 	return out
 end 'refusedBeside'
 
