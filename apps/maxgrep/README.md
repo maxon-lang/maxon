@@ -27,7 +27,6 @@ maxgrep --help
   installed; `-E` names an encoding, and a UTF-16 or UTF-8 mark is followed
   without it.
 - `--one-file-system` reads the mounts from `/proc/self/mountinfo`; a walk with it on Windows or macOS is an error.
-- With no path and something piped in, standard input is searched. On Windows the current directory is, so name `-` there.
 
 ## The cache
 

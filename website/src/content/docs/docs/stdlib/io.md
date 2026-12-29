@@ -707,6 +707,7 @@ a partial write. The stream keeps its inherited flags.
 | Member | Returns | Throws | Description |
 |--------|---------|--------|-------------|
 | `Console.stdin()` | `StdinReader` | — | A reader over standard input with nothing buffered. Its source is a `StdinSource`, whose `readSome(most ReadCapacity)` reads up to `most` bytes of standard input, an empty array at its end. |
+| `Console.kind(stream StandardStream)` | `StreamKind` | — | What `StandardStream.input`, `output` or `error` is open on: `terminal`, `file`, `pipe`, `socket`, `other` (a device that is no terminal, such as the null device, or a directory), `closed`, or `notReported`, which is the answer for every stream on `wasm32-wasi`. Windows gives `pipe` for a socket. |
 | `Console.stdoutWantsColor()` | `bool` | — | True for a character device when `NO_COLOR` is unset and `TERM` differs from `dumb` (compared case-insensitively). On a Windows console the call also enables processed output and virtual terminal processing, returning `false` if that fails. Always `false` on `wasm32-wasi`. |
 
 An ordinary file or pipe gives `false`. The Windows `NUL` device and Unix `/dev/null` count as character devices.

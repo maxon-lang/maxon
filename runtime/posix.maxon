@@ -497,13 +497,28 @@
 		return error == enosys or error == eperm
 	end 'mayExecute'
 
-	function stdoutIsCharacterDevice() returns bool
+	// typeBitsOf is the bits of an fd's mode that say what it is open on, or 0, which no file has, where it is not open.
+	function typeBitsOf(fd Count) returns Count
 		let stat = newStat()
-		let result = sysFstat(stdoutFd, stat: stat)
-		let kind = statMode(stat) and modeTypeMask
+		let bits = 0 if failed(sysFstat(fd, stat: stat)) else statMode(stat) and modeTypeMask
 		freeUncounted(stat)
-		return not failed(result) and kind == modeCharacter
+		return bits
+	end 'typeBitsOf'
+
+	function stdoutIsCharacterDevice() returns bool
+		return typeBitsOf(stdoutFd) == modeCharacter
 	end 'stdoutIsCharacterDevice'
+
+	// standardStreamKind reads a standard stream's fd, which is its number.
+	function standardStreamKind(stream Count) returns Count
+		let bits = typeBitsOf(stream)
+		if bits == 0 then return streamClosed
+		let kind = posixModeKind(bits)
+		if kind == modeKindRegular then return streamFile
+		if kind == modeKindNamedPipe then return streamPipe
+		if kind == modeKindSocket then return streamSocket
+		return streamTerminal if kind == modeKindCharacterDevice and isTerminal(stream) else streamOther
+	end 'standardStreamKind'
 
 	// osFileMode is the word of a file's kind and permission bits (posixModeWord), of the link itself where followLinks is
 	// false, as lstat reads it.

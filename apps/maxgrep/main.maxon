@@ -28,9 +28,9 @@ end 'main'
 
 // startedWith is what the program's streams and environment say of the output.
 function startedWith() returns settings.Output
-	let wantsColor = Console.stdoutWantsColor()
-	let usesColor = wantsColor and (try Process.environmentVariable("CLICOLOR") otherwise "1") != "0"
-	return settings.Output.make(wantsColor or isCharacterDevice("/dev/stdout"), wantsColor: usesColor, readsStdin: readsStdin(), workers: Scheduler.processorCount() as Count)
+	let isTerminal = Console.kind(StandardStream.output) == StreamKind.terminal
+	let usesColor = isTerminal and Console.stdoutWantsColor() and (try Process.environmentVariable("CLICOLOR") otherwise "1") != "0"
+	return settings.Output.make(isTerminal, wantsColor: usesColor, readsStdin: readsStdin(), workers: Scheduler.processorCount() as Count)
 end 'startedWith'
 
 function variable(name String) returns String
@@ -55,15 +55,17 @@ function withCache(chosen settings.Settings) returns settings.Settings
 	return out
 end 'withCache'
 
-function isCharacterDevice(path String) returns bool
-	let mode = try File.mode(try FilePath.from(path) otherwise return false) otherwise return false
-	return mode.kind == FileKind.characterDevice
-end 'isCharacterDevice'
-
 // readsStdin is whether standard input holds something to search when no path is given.
 function readsStdin() returns bool
-	let mode = try File.mode(FilePath from "/dev/stdin") otherwise return false
-	return mode.kind == FileKind.regular or mode.kind == FileKind.namedPipe or mode.kind == FileKind.socket
+	return match Console.kind(StandardStream.input) 'kind'
+		file or
+		pipe or
+		socket gives true
+		terminal or
+		other or
+		closed or
+		notReported gives false
+	end 'kind'
 end 'readsStdin'
 
 // configuredArguments is the arguments of the configuration file, one to a line.

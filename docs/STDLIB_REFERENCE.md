@@ -198,7 +198,7 @@ A program reaches the same facilities through the library:
 | This process's id, namespace and priority; whether another process has ended | `Process.id()`, `Process.namespace()`, `Process.setPriority(level)`, `Process.priority()`, and for a process the program started its handle (`runDetached()`, `StreamingSubprocess.openProcess()`) or for one named by text a `ProcessIdentity`: `hasEnded()` or `waitExit(deadline)` |
 | Logical CPUs, scheduler counters, pinning | `Scheduler.machineCpuCount()`, `Scheduler.counters()`, `Scheduler.pinToMachine()`, [`MachinePin`](#machinepin) |
 | A float's IEEE 754 bits | `Math.bitsOf(x)`, `Math.fromBits(bits)` |
-| Terminal colour, raw standard input | `Console.stdoutWantsColor()`, `Console.stdin().readBytes(n)` |
+| Terminal colour, what a standard stream is open on, raw standard input | `Console.stdoutWantsColor()`, `Console.kind(StandardStream.output)`, `Console.stdin().readBytes(n)` |
 | Whether a promise has finished; the first of several | `p.isComplete()`, `promises.awaitAny()` |
 | Asking a coroutine to end early, its promise still awaited | [`p.requestCancel()`](LANGUAGE_REFERENCE.md#cancellation-and-dropped-promises) |
 | Driving or sampling another process | [Debuggee](#debuggee), [Sampler](#sampler) |
@@ -2471,6 +2471,7 @@ a partial write. The stream keeps its inherited flags.
 | Member | Returns | Throws | Description |
 |--------|---------|--------|-------------|
 | `Console.stdin()` | `StdinReader` | — | A reader over standard input with nothing buffered. Its source is a `StdinSource`, whose `readSome(most ReadCapacity)` reads up to `most` bytes of standard input, an empty array at its end. |
+| `Console.kind(stream StandardStream)` | `StreamKind` | — | What `StandardStream.input`, `output` or `error` is open on: `terminal`, `file`, `pipe`, `socket`, `other` (a device that is no terminal, such as the null device, or a directory), `closed`, or `notReported`, which is the answer for every stream on `wasm32-wasi`. Windows gives `pipe` for a socket. |
 | `Console.stdoutWantsColor()` | `bool` | — | True for a character device when `NO_COLOR` is unset and `TERM` differs from `dumb` (compared case-insensitively). On a Windows console the call also enables processed output and virtual terminal processing, returning `false` if that fails. Always `false` on `wasm32-wasi`. |
 
 An ordinary file or pipe gives `false`. The Windows `NUL` device and Unix `/dev/null` count as character devices.
