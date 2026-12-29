@@ -1,5 +1,6 @@
-// `manual-tests`: which files a job runs by the list, what is refused of the list, and what the run of each file comes to, with
-// a stand-in for the process that runs the compiler; and the nightly's step that runs the command.
+// `manual-tests`: which files a job runs by the list, what is refused of the list, what the run of each file comes to and which
+// tests each share of the plants file takes, with a stand-in for the process that runs the compiler; and the nightly's step that
+// runs the command.
 
 let manualListHead = "file\twhere\treason"
 
@@ -47,7 +48,8 @@ test 'a row for a file that is not tracked, a file listed twice, an unknown wher
 	let tracked = [oneFile.clone(), twoFile.clone()]
 	try Expect.equal(filesOrFault(ManualJob.first, list: manualList(["a/gone.manual.maxtest\thand\tit measures time"]), tracked: tracked), expected: "1: tools/ci/manualtests.tsv has a row for a/gone.manual.maxtest, which is no tracked file: remove the row, or name the file as git does")
 	try Expect.equal(filesOrFault(ManualJob.first, list: manualList(["{oneFile}\thand\tit measures time", "{oneFile}\tsecond\tit takes long"]), tracked: tracked), expected: "1: tools/ci/manualtests.tsv lists {oneFile} twice: keep one row of it")
-	try Expect.equal(filesOrFault(ManualJob.first, list: manualList(["{oneFile}\tnever\tit measures time"]), tracked: tracked), expected: "1: tools/ci/manualtests.tsv gives {oneFile} the where `never`, which is none of hand, gate, fixture, second, third")
+	try Expect.equal(filesOrFault(ManualJob.first, list: manualList(["{oneFile}\tnever\tit measures time"]), tracked: tracked), expected: "1: tools/ci/manualtests.tsv gives {oneFile} the where `never`, which is none of hand, gate, fixture, second, plants")
+	try Expect.equal(filesOrFault(ManualJob.first, list: manualList(["{oneFile}\tplants\tit takes long"]), tracked: tracked), expected: "1: tools/ci/manualtests.tsv gives {oneFile} the where `plants`, whose jobs share out the tests of {plantTestsFile} alone: give it another where")
 	try Expect.equal(filesOrFault(ManualJob.first, list: manualList(["{oneFile}\thand\t "]), tracked: tracked), expected: "1: tools/ci/manualtests.tsv gives no reason for {oneFile}: say why the first job does not run it")
 	try Expect.equal(filesOrFault(ManualJob.first, list: manualList(["{oneFile}\thand\t-"]), tracked: tracked), expected: "1: tools/ci/manualtests.tsv gives no reason for {oneFile}: say why the first job does not run it")
 	try Expect.equal(filesOrFault(ManualJob.first, list: manualList(["{oneFile}\thand"]), tracked: tracked), expected: "1: tools/ci/manualtests.tsv: row 2 has 2 fields but the header has 3: {oneFile}\thand")
@@ -77,16 +79,55 @@ function manualRepository(rows StringArray) returns FilePath
 	return root
 end 'manualRepository'
 
-// The fault the command stops with over the stand-in's repository, empty where it does not stop.
-function manualTestsOver(mutates runner StandInRunner, mutates log RecordedLog, tier String = "", job String = "first", rows StringArray = StringArray.create(0)) returns String
-	let root = manualRepository(rows)
+// The fault that the command of the words stops with in the repository at `root`, which is then removed: empty where it does
+// not stop.
+function manualTestsIn(root FilePath, words StringArray, mutates runner StandInRunner, mutates log RecordedLog, tier String = "") returns String
 	var said = ""
-	try runManualTests([job.clone(), standInCompiler.clone()], root: root.path, tier: tier, runner: runner, log: log) otherwise (fault) 'stopped'
+	try runManualTests(words, root: root.path, tier: tier, runner: runner, log: log) otherwise (fault) 'stopped'
 		said = "{fault.exit()}: {fault.message()}"
 	end 'stopped'
 	removeRoot(root)
 	return said
+end 'manualTestsIn'
+
+// The fault the command stops with over the stand-in's repository, empty where it does not stop.
+function manualTestsOver(mutates runner StandInRunner, mutates log RecordedLog, tier String = "", job String = "first", rows StringArray = StringArray.create(0)) returns String
+	return manualTestsIn(manualRepository(rows), words: [job.clone(), standInCompiler.clone()], runner: runner, log: log, tier: tier)
 end 'manualTestsOver'
+
+function plantRow(name String, file String) returns String
+	return "row {name}\nfile {file}\nred out\nseeds 1\n-a\n+b\n"
+end 'plantRow'
+
+// A repository of the plants file, which the list puts in the plants jobs, with two harnesses that have three rows between them,
+// one of them of the compiler's source.
+function plantsRepository() returns FilePath
+	let root = temporaryRoot()
+	writeUnder(root, name: plantTestsFile, text: "")
+	writeUnder(root, name: "tests/runtime/a.plants", text: "# The faults.\n\n{plantRow("one", file: "runtime/a.maxon")}{plantRow("two", file: "maxon-bin/a.maxon")}")
+	writeUnder(root, name: "tests/runtime/model/b.plants", text: plantRow("three", file: "runtime/a.maxon"))
+	writeUnder(root, name: manualListPath, text: manualList(["{plantTestsFile}\tplants\tits rows take long"]))
+	git(root, arguments: ["init", "-q"])
+	git(root, arguments: ["add", "."])
+	return root
+end 'plantsRepository'
+
+function plantsTestsOver(mutates runner StandInRunner, mutates log RecordedLog, share String) returns String
+	return manualTestsIn(plantsRepository(), words: ["plants", share.clone(), standInCompiler.clone()], runner: runner, log: log)
+end 'plantsTestsOver'
+
+function plantTestName(row String, harness String) returns String
+	return "plant row {row} of {harness} turns it red"
+end 'plantTestName'
+
+// The command that runs the tests of the plants file that are named.
+function plantsCommandOf(names StringArray) returns String
+	var filters = ""
+	for name in names 'names'
+		filters = "{filters} --filter={name}"
+	end 'names'
+	return "{standInCompiler} --hash-seed=0000000000000001 test maxon-bin/driver --manual --timeout=1800000{filters}"
+end 'plantsCommandOf'
 
 function commandOf(seed String, dir String, file String, timeout String = "600000") returns String
 	return "{standInCompiler} --hash-seed={seed} test {dir} --manual --timeout={timeout} --filter={file}"
@@ -107,10 +148,10 @@ test 'each job bounds a file`s processes and its whole run by its own times'
 	try Expect.equal(manualTestsOver(second, log: log, job: "second", rows: ["{oneFile}\tsecond\tit takes long"]), expected: "")
 	try Expect.equal(second.runs.joined(separator: "\n"), expected: commandOf("0000000000000001", dir: "a", file: oneFile, timeout: "1000000"))
 	try Expect.equal(second.deadlines.joined(separator: " "), expected: "1060000")
-	var third = StandInRunner.make()
-	try Expect.equal(manualTestsOver(third, log: log, job: "third", rows: ["{oneFile}\tthird\tit takes longer"]), expected: "")
-	try Expect.equal(third.runs.joined(separator: "\n"), expected: commandOf("0000000000000001", dir: "a", file: oneFile, timeout: "1800000"))
-	try Expect.equal(third.deadlines.joined(separator: " "), expected: "2000000")
+	var plants = StandInRunner.make()
+	try Expect.equal(plantsTestsOver(plants, log: log, share: "1/1"), expected: "")
+	try Expect.contains(plants.runs.joined(separator: "\n"), needle: " --manual --timeout=1800000 --filter=")
+	try Expect.equal(plants.deadlines.joined(separator: " "), expected: "2000000")
 end 'each job bounds a file`s processes and its whole run by its own times'
 
 test 'a file`s result is said as it ends, and a red one`s block is in the summary before the next file starts'
@@ -194,14 +235,84 @@ test 'a tier that the environment names is given to the run and its command'
 	try Expect.contains(log.text(), needle: "== {oneFile}\n{standInCompiler} --hash-seed=0000000000000001 --hash-tier=software test a --manual")
 end 'a tier that the environment names is given to the run and its command'
 
-test 'a word that is no job, and a command line of other than two words, are refused'
+test 'a share of the plants runs the tests dealt to it, each by a filter of its name, the rows that build a compiler dealt first'
+	var one = StandInRunner.make()
+	var log = RecordedLog.make()
+	try Expect.equal(plantsTestsOver(one, log: log, share: "1/2"), expected: "")
+	try Expect.equal(one.runs.joined(separator: "\n"), expected: plantsCommandOf([plantTestName("two", harness: "a"), plantTestName("three", harness: "model/b")]))
+	try Expect.contains(log.text(), needle: "share 1/2 takes 2 of 3 tests\n== {plantTestsFile}, share 1/2\n")
+	try Expect.equal(log.summaries, expected: "## Manual tests, plants 1/2 job\n\n| File | Seconds | Result |\n| --- | --- | --- |\n| `{plantTestsFile}, share 1/2` | 12.3 | green |\n")
+	var other = StandInRunner.make()
+	try Expect.equal(plantsTestsOver(other, log: log, share: "2/2"), expected: "")
+	try Expect.equal(other.runs.joined(separator: "\n"), expected: plantsCommandOf([plantTestName("one", harness: "a")]))
+end 'a share of the plants runs the tests dealt to it, each by a filter of its name, the rows that build a compiler dealt first'
+
+// The tests of the shares of `count` over the tests, each share's apart by `; `.
+function sharesOf(tests PlantTests, count ShareNumber) returns String
+	var shares = StringArray.create(0)
+	for number in 1 to count 'shares'
+		shares.push(testsOfShare(tests, share: PlantShare.make(number as ShareNumber, count: count)).joined(separator: " "))
+	end 'shares'
+	return shares.joined(separator: "; ")
+end 'sharesOf'
+
+test 'every share holds its part of the rows that build a compiler and of the rest, whatever the order the rows come in'
+	let built = [PlantTest.make("e", buildsCompiler: true), PlantTest.make("b", buildsCompiler: true), PlantTest.make("d", buildsCompiler: true)]
+	var tests = PlantTests.create(0)
+	for name in ["f", "a", "c"] 'others'
+		tests.push(PlantTest.make(name.clone(), buildsCompiler: false))
+	end 'others'
+	tests.append(built)
+	try Expect.equal(sharesOf(tests, count: 3), expected: "b a; d c; e f")
+	try Expect.equal(sharesOf(tests, count: 1), expected: "b d e a c f")
+	try Expect.equal(sharesOf(tests, count: 6), expected: "b; d; e; a; c; f")
+end 'every share holds its part of the rows that build a compiler and of the rest, whatever the order the rows come in'
+
+// What the plants job of the share is refused with, before it runs anything.
+function refusalOfShare(share String) returns String
 	var runner = StandInRunner.make()
 	var log = RecordedLog.make()
-	try Expect.equal(manualTestsOver(runner, log: log, job: "fourth"), expected: "2: `fourth` is no job of manual-tests, which are first, second and third")
+	let refused = plantsTestsOver(runner, log: log, share: share)
+	try Expect.equal(runner.runs.count(), expected: 0) otherwise panic("{share} ran a test")
+	return refused
+end 'refusalOfShare'
+
+test 'a word that names no share, and a share that holds no test, are refused'
+	for word in ["0/2", "3/2", "2", "1/2/3", "a/2", "1/", "1/0"] 'words'
+		try Expect.equal(refusalOfShare(word), expected: "2: '{word}' is no share of the plants: name it as <k>/<n>, with k from 1 to n")
+	end 'words'
+	try Expect.equal(refusalOfShare("4/4"), expected: "1: share 4/4 of the plants holds none of 3 tests: run the plants in fewer shares")
+end 'a word that names no share, and a share that holds no test, are refused'
+
+// The warning, empty where there is none, of the second share's run of the plants where it takes the milliseconds.
+function nearWarningOf(milliseconds Count) returns String
+	var runner = StandInRunner.make()
+	var log = RecordedLog.make()
+	let name = plantTestName("one", harness: "a")
+	runner.hold("--filter={name}", run: CompilerRun.make(CompilerEnding.ended(TerminationStatus.exited(0)), stdout: greenReport(plantTestsFile), stderr: "", milliseconds: milliseconds))
+	try Expect.equal(plantsTestsOver(runner, log: log, share: "2/2"), expected: "") otherwise panic("the share is not green")
+	for line in log.text().lines() 'lines'
+		if line.startsWith("::warning") then return line.clone()
+	end 'lines'
+	return ""
+end 'nearWarningOf'
+
+test 'a run that takes over the margin of the bound of its whole run is named with a warning'
+	try Expect.equal(nearWarningOf(1500000), expected: "")
+	try Expect.equal(nearWarningOf(1600000), expected: "::warning title=Near its time limit::{plantTestsFile}, share 2/2 took 26m 40s of its 33m 20s limit (80%), over the 75% margin")
+end 'a run that takes over the margin of the bound of its whole run is named with a warning'
+
+test 'a word that is no job, and a command line of other than the job`s words, are refused'
+	var runner = StandInRunner.make()
+	var log = RecordedLog.make()
+	try Expect.equal(manualTestsOver(runner, log: log, job: "fourth"), expected: "2: `fourth` is no job of manual-tests, which are first, second and plants")
 	try Expect.equal(runner.runs.count(), expected: 0)
 	try runManualTests(["first"], root: ".", tier: "", runner: runner, log: log) otherwise (fault) 'stopped'
-		try Expect.equal(fault.message(), expected: "usage: ci manual-tests <first|second|third> <compiler>")
+		try Expect.equal(fault.message(), expected: "usage: ci manual-tests first <compiler>")
+		try Expect.equal(runner.runs.count(), expected: 0)
+		var shareless = StandInRunner.make()
+		try Expect.equal(manualTestsIn(plantsRepository(), words: ["plants", standInCompiler.clone()], runner: shareless, log: log), expected: "2: usage: ci manual-tests plants <k>/<n> <compiler>")
 		return
 	end 'stopped'
 	panic("one word was taken")
-end 'a word that is no job, and a command line of other than two words, are refused'
+end 'a word that is no job, and a command line of other than the job`s words, are refused'

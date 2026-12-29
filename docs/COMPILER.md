@@ -279,7 +279,8 @@ branch a newer push replaces the older run.
 **What the workflows run is a program, `tools/ci`**, a command for each thing: `targets` (the matrices and lists of the table of
 targets), `verdict` (below), `green <sha> [owner/repo]` (wait for CI's verdict on a commit), `workflows [<dir>|--fresh-clone]` (the
 rule every workflow holds, below), `canra-outdated <owner/repo> <compiler>` (the weekly check of the saved Canra specs, below),
-`manual-tests <first|second|third> <compiler>` (the manual files of tests that the nightly runs, "Manual tests" below) and
+`manual-tests <first|second> <compiler>` and `manual-tests plants <k>/<n> <compiler>` (the manual files of tests that the nightly
+runs, "Manual tests" below) and
 `compare-alone <day> <compiler>` (the nightly's shard of the corpus compiled alone too, below). A job that runs one builds the program first with the pinned seed, by the composite action
 `.github/actions/seed-tool` (`source: tools/ci`, giving `bin/ci`), which fetches the seed (`tools/scripts/fetch-seed.sh --if-stale`) and
 builds with the flags of `tools/gate/seed-build-flags` and the cache off, so it needs no compiler of the commit it judges. Such a job's
@@ -551,10 +552,10 @@ seed. The workflow writes nothing to the repository, and it runs the same locall
 `maxon build tools/fuzzshards --output=bin/fuzzshards` and `FUZZ_SHARDS=2 bin/fuzzshards maxon-bin/.maxon/maxon 1 100 --native` (on Windows both executables end in `.exe`).
 
 The same night runs the files of tests that are run by hand, in the job `manual-tests` ("Manual tests" below): one job of the template
-with a matrix of three, `first`, `second` and `third`, on the services runner, x64 Linux, alone. Each takes its compiler through
-`nightly-fuzz-compiler`, builds `bin/ci` by `seed-tool` and runs `bin/ci manual-tests <first|second|third> "$FUZZ_COMPILER"`, the job under
-`timeout-minutes: 40` and that step under 36, with `GH_TOKEN` empty, so the tests are given no token. It takes no range of seeds and has no permission beyond the workflow's; a red file
-makes the job, and so the night's verdict, red.
+with a matrix of `first`, `second` and a `plants <k>/<n>` for each share of the plants file, on the services runner, x64 Linux, alone.
+Each takes its compiler through `nightly-fuzz-compiler`, builds `bin/ci` by `seed-tool` and runs `bin/ci manual-tests` with the
+words of its matrix, the job under `timeout-minutes: 40` and that step under 36, with `GH_TOKEN` empty, so the tests are given no token.
+It takes no range of seeds and has no permission beyond the workflow's; a red file makes the job, and so the night's verdict, red.
 
 The same night holds the corpus's shared builds to the builds alone, in the job `compare-alone`, on x64 Linux alone.
 `bin/ci compare-alone <day> "$FUZZ_COMPILER"` runs `corpus --compare-alone --shard=K/N`, in which each case of the shard that
@@ -966,7 +967,7 @@ the step `lint driver files` beside `driver files`: the root's `maxon.maxtasks` 
 | a `.maxon` file below `maxon-bin/interp/` or `maxon-bin/cells/` | `interp roots`: `test maxon-bin/interp --filter=roots.maxtest` |
 | a `.maxon`, `.maxtest` or `.maxonignore` file under `maxon-bin/`, `maxon-bin/resolve/layers.tsv` or this document | `layers`: `maxon-bin/resolve/layers.maxtest`, which holds what each module of `maxon-bin/` names to its row of the table of layers, and that table to the one under "Packages" here |
 | a `.maxon` file below `stdlib/` | `cli lint`: the cases of `tests/servers/cli` that lint the library |
-| a `.manual.maxtest` file (added, removed or renamed too), `tools/gate/suites/suites.maxon` or `tools/ci/manualtests.tsv` | `manual tests list`: `test tools/ci --filter=tools/ci/manuallist.maxtest`, the test that holds the list of manual tests ("Manual tests") to the files git tracks and to the gate's steps |
+| a `.manual.maxtest` file (added, removed or renamed too), `tools/gate/suites/suites.maxon` or `tools/ci/manualtests.tsv` | `manual tests list`: `test tools/ci --filter=tools/ci/manuallist.maxtest`, the test that holds the list of manual tests ("Manual tests") to the files git tracks and to the gate's steps, and the nightly's shares to the plants file |
 | a driver file the repository ships (a `.maxproj` or `.maxtasks` file outside `tests/`) | `lint driver files` |
 | `tools/stress/`, `tools/probes/` | `stress programs` and `lint tools/stress`: every program of `tools/stress/` built, or linted, as `tools/probes/` stages it, and none run |
 | `stdlib/archive/`, `stdlib/compress/`, `tools/probes/` | `archive probe`: `tools/probes/`, built by the compiler of the run, tries the library's tar, tar.gz, zip, DEFLATE, gzip and extraction over a few hundred seeds (`probes archives`, `tools/probes/README.md`), a few seconds on 4 processors; CI's `fuzz archives` runs many more seeds from the same first one, and fails there where it cannot compare with Go's readers |
@@ -1669,7 +1670,8 @@ skipped ticks) are the ones to run on Windows, and on every target, whenever the
 tests that stay in the gate hold only what does not depend on how late a wake comes.
 
 **The nightly runs the manual files of tests.** The job `manual-tests` of `nightly-fuzz.yml` runs the tracked files `*.manual.maxtest` on
-x64 Linux, in three jobs, each by `bin/ci manual-tests <first|second|third> <compiler>`. `tools/ci/manualtests.tsv` names the files that the first
+x64 Linux, in a job each for `bin/ci manual-tests first`, for `second` and for each share `plants <k>/<n>` of the plants file.
+`tools/ci/manualtests.tsv` names the files that the first
 job does not run: tab-separated, a header, then a row `file`, `where`, `reason` for each, sorted by file.
 
 | `where` | The file runs |
@@ -1678,12 +1680,13 @@ job does not run: tab-separated, a header, then a row `file`, `where`, `reason` 
 | `gate` | in CI by a step of the gate, which the reason names |
 | `fixture` | never by itself: it is the fixture of another test |
 | `second` | in the second job, for its time |
-| `third` | in the third job, for a time past the second's bounds |
+| `plants` | in the plants jobs, a share of its tests each; only `maxon-bin/driver/modelplants.manual.maxtest` ("The plants of a harness") |
 
 **A new manual file of tests needs no row**: it runs in the first job, by itself. Give it one only where that job is not to run it. The
-command refuses a list with a row for a file that git does not track, a file listed twice, an unknown `where` or no reason, and a job
-with no file to run; a test of `tools/ci` holds the repository's list to the same, and each `gate` row to a step of the gate. It then runs
-each file of the job one after another, as `<compiler> --hash-seed=<seed> test <dir> --manual --timeout=<ms> --filter=<file>`, where
+command refuses a list with a row for a file that git does not track, a file listed twice, an unknown `where`, a `plants` row for
+another file or no reason, and a job with no file to run; a test of `tools/ci` holds the repository's list to the same, and each `gate` row to a step of the gate. It then runs
+each file of the job one after another, as `<compiler> --hash-seed=<seed> test <dir> --manual --timeout=<ms> --filter=<file>` (a
+plants job gives one `--filter=` for each test of its share, the test's name), where
 `<dir>` is the file's directory or its project of tests (`tests/servers`), by the rule the gate runs a named file of tests by
 (`tools/gate/suites/testrule.maxon`, which `gate generate` copies into `tools/ci`); the seed is the one of `MAXON_HASH_SEED`, or one drawn
 for the file, and a tier that `MAXON_HASH_TIER` names is given with `--hash-tier=`. A file is red when `maxon test` exits with anything
@@ -1699,7 +1702,18 @@ Each job bounds a file by its own times, `--timeout=` being the bound of each pr
 |---|---|---|
 | `first` | 600 s | 700 s |
 | `second` | 1000 s | 1060 s |
-| `third` | 1800 s | 2000 s |
+| `plants` | 1800 s | 2000 s |
+
+A run that takes over 75% of the bound of its whole run is named by a warning `Near its time limit` beside its result, and the
+job's own time is weighed by the verdict as every lane's is.
+
+**The shares of the plants file.** `bin/ci manual-tests plants <k>/<n>` runs one of n shares of the file's tests, which the nightly
+runs as n jobs at once. The share is a rule of the rows of the plants files and no list: the tests whose row changes `maxon-bin/`,
+each of which builds a compiler first, in the order of their names, then the others in the order of their names, dealt in turn to the
+shares from the first. So every test is in one share, each share has its part of the rows that build a compiler, and a new row moves
+the others between shares without a change anywhere. The number of shares is that of the `plants` entries of the matrix in
+`tools/gen/fuzzlanes/nightly-fuzz.template.yml`; a test of `tools/ci` holds the entries to `1/n` to `n/n`, and the shares of the
+repository's rows to each test of the file once, none empty. Add shares where a run warns or the verdict names the job.
 
 **A death of the compiler** on a case of `corpus` or `spec-test` (a program of the corpus, a spec test) fails that case and no
 other. Neither command compiles or runs a case in its own process: a worker does, a child that is a copy of the same compiler in
@@ -9476,7 +9490,8 @@ output and exit code are its own, a violation exits with 4 and a program that ou
     its change touches (`tools/gate/check/plants.maxon`): each row that it adds or whose lines it edits, comments apart; each row of a
     harness whose program it changes, or a support file that no other harness with plants names; and one row of each harness that names a
     changed support file which others name too. Where it changes the manual file and touches no row, it plants one row. The one row is
-    that with the least `seeds` whose fault is not in `maxon-bin/`. A row whose `file` alone changed is not planted. The nightly runs every row, in the third job of the manual tests
+    that with the least `seeds` whose fault is not in `maxon-bin/`. A row whose `file` alone changed is not planted. The nightly runs every
+    row, in the plants jobs of the manual tests
     ("Manual tests"), so a row that a change of the runtime or the compiler leaves finding nothing turns a night red.
   `--native` and `--sanitize` are refused (no executable runs), and so is `--dump`; `--keep` keeps nothing of this lane.
 

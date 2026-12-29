@@ -1,8 +1,11 @@
-// `manual-tests`: the files of tests that are run by hand (`*.manual.maxtest`), each by itself, in the three jobs that the nightly
-// runs (docs/COMPILER.md, "Manual tests"). The list (tools/ci/manualtests.tsv) names the files that the first job does not run,
-// and why, so that a file with no row runs.
+// `manual-tests`: the files of tests that are run by hand (`*.manual.maxtest`), each by itself, in the jobs that the nightly runs
+// (docs/COMPILER.md, "Manual tests"). The list (tools/ci/manualtests.tsv) names the files that the first job does not run, and
+// why, so that a file with no row runs.
 //
-//     ci manual-tests <first|second|third> <compiler>
+//     ci manual-tests <first|second> <compiler>
+//     ci manual-tests plants <k>/<n> <compiler>
+//
+// The second form runs the k-th of n shares of the tests of the plants file (testsOfShare), which the nightly runs as a job each.
 //
 // The program runs in the repository's root.
 
@@ -26,18 +29,22 @@ let secondJobProcessMs = 1000000 as Count
 
 let secondJobRunMs = 1060000 as WaitDeadlineMs
 
-// The bounds of one file of the third job, which has the step's time to itself: the rows of the plants files are one file, whose
-// processes run at once, the longest of them for most of its time.
-let thirdJobProcessMs = 1800000 as Count
+// The bounds of one share of the plants file, whose job has the step's time to itself: the rows of a share run at once, the longest
+// of them for most of its time.
+let plantsJobProcessMs = 1800000 as Count
 
-let thirdJobRunMs = 2000000 as WaitDeadlineMs
+let plantsJobRunMs = 2000000 as WaitDeadlineMs
+
+let millisecondsPerSecond = 1000 as Count
 
 let manualCommand = "test"
+
+let shareDelimiter = "/"
 
 enum ManualJob
 	first = "first"
 	second = "second"
-	third = "third"
+	plants = "plants"
 end 'ManualJob'
 
 // The time that one file of a job may take.
@@ -56,17 +63,18 @@ function boundsOf(job ManualJob) returns ManualBounds
 	return match job 'job'
 		first gives ManualBounds.make(firstJobProcessMs, runMs: firstJobRunMs)
 		second gives ManualBounds.make(secondJobProcessMs, runMs: secondJobRunMs)
-		third gives ManualBounds.make(thirdJobProcessMs, runMs: thirdJobRunMs)
+		plants gives ManualBounds.make(plantsJobProcessMs, runMs: plantsJobRunMs)
 	end 'job'
 end 'boundsOf'
 
-// Where a row puts its file: run by a person, by a step of the gate, by a test whose fixture it is, or by the second or third job.
+// Where a row puts its file: run by a person, by a step of the gate, by a test whose fixture it is, or by the second or the plants
+// jobs. Only the plants file is run in shares.
 enum ManualPlace
 	hand = "hand"
 	gate = "gate"
 	fixture = "fixture"
 	second = "second"
-	third = "third"
+	plants = "plants"
 end 'ManualPlace'
 
 // The job that runs a file whose row puts it at place, if any does.
@@ -76,7 +84,7 @@ function jobOfPlace(place ManualPlace) returns Option with ManualJob
 		gate or
 		fixture gives Option.none
 		second gives Option.some(ManualJob.second)
-		third gives Option.some(ManualJob.third)
+		plants gives Option.some(ManualJob.plants)
 	end 'place'
 end 'jobOfPlace'
 
@@ -123,6 +131,7 @@ function manualRows(text String) returns ManualRows throws CiFault
 		let reason = cellOf(cells, column: reasonAt).trim().clone()
 		if reason.isEmpty() or reason == noValue then throw CiFault.failed("{manualListPath} gives no reason for {file}: say why the first job does not run it")
 		if named.contains(file) then throw CiFault.failed("{manualListPath} lists {file} twice: keep one row of it")
+		if place == ManualPlace.plants and file != plantTestsFile then throw CiFault.failed("{manualListPath} gives {file} the where `{word}`, whose jobs share out the tests of {plantTestsFile} alone: give it another where")
 		named.push(file.clone())
 		rows.push(ManualRow.make(file.clone(), place: place, reason: reason.clone()))
 	end 'rows'
@@ -153,15 +162,143 @@ function manualJobFiles(job ManualJob, rows ManualRows, tracked StringArray) ret
 	return files
 end 'manualJobFiles'
 
-// The files of tests run by hand that git tracks in the repository at `root`, in its order.
-function trackedManualFiles(root String) returns StringArray throws CiFault
-	let listed = try gitWrites(root, arguments: ["ls-files", "-z", "--", "*{manualTestFileSuffix}"])
+// The files that git tracks in the repository at `root` and that match the pattern, in its order.
+function trackedFiles(root String, pattern String) returns StringArray throws CiFault
+	let listed = try gitWrites(root, arguments: ["ls-files", "-z", "--", pattern.clone()])
 	var files = StringArray.create(0)
 	for file in listed.split("\0") 'listed'
 		if not file.isEmpty() then files.push(file.clone())
 	end 'listed'
 	return files
+end 'trackedFiles'
+
+function trackedManualFiles(root String) returns StringArray throws CiFault
+	return try trackedFiles(root, pattern: "*{manualTestFileSuffix}")
 end 'trackedManualFiles'
+
+typealias ShareNumber = int(1 to u16.max)
+
+// The number-th of count shares of the plants file's tests.
+type PlantShare
+	let number as ShareNumber
+	let count as ShareNumber
+
+	static function make(number ShareNumber, count ShareNumber) returns Self
+		return Self{number: number, count: count}
+	end 'make'
+
+	function text() returns String
+		return "{number}{shareDelimiter}{count}"
+	end 'text'
+end 'PlantShare'
+
+function shareNumber(text String) returns Option with ShareNumber
+	let digits = try Count.fromDigits(text) otherwise return Option.none
+	return Option.some(try digits as ShareNumber otherwise return Option.none)
+end 'shareNumber'
+
+// The share that `k/n` names, with k from 1 to n.
+function shareArgument(text String) returns PlantShare throws CiFault
+	let refused = CiFault.usage("'{text}' is no share of the plants: name it as <k>/<n>, with k from 1 to n")
+	let words = text.split(shareDelimiter)
+	if words.count() != 2 then throw refused
+	let number = shareNumber(argumentAt(words, at: 0))
+	let count = shareNumber(argumentAt(words, at: 1))
+	if not number.isSome() or not count.isSome() then throw refused
+	let share = PlantShare.make(number.unwrap(), count: count.unwrap())
+	if share.number > share.count then throw refused
+	return share
+end 'shareArgument'
+
+// A test of the plants file, as far as its share asks.
+type PlantTest
+	let name as String
+	// buildsCompiler is whether its row's fault is in the compiler's source, which the test then builds first.
+	let buildsCompiler as bool
+
+	static function make(consumes name String, buildsCompiler bool) returns Self
+		return Self{name: name, buildsCompiler: buildsCompiler}
+	end 'make'
+end 'PlantTest'
+
+typealias PlantTests = Array with PlantTest
+
+// The tests of the rows of the plants files that git tracks, one for each row.
+function plantTestsIn(root String) returns PlantTests throws CiFault
+	var tests = PlantTests.create(0)
+	for path in try trackedFiles(root, pattern: "{plantHarnessDirectory}*{plantsExtension}") 'files'
+		let text = try repositoryText(root, name: path)
+		let rows = try plantedRows(text, path: path) otherwise (fault) 'unread'
+			throw CiFault.failed(fault.message())
+		end 'unread'
+		for row in rows 'rows'
+			tests.push(PlantTest.make(testOfRow(harnessOfPlants(path), name: row.name), buildsCompiler: row.buildsCompiler))
+		end 'rows'
+	end 'files'
+	return tests
+end 'plantTestsIn'
+
+// The names of the tests of the share. The tests that build a compiler, which cost far the most, come first and the rest after
+// them, each group in the order of its names, and each test is dealt in turn to the next share: a share has its part of both
+// groups, every test is in one share, none is empty while the tests are no fewer than the shares, and no list says which test
+// goes where.
+function testsOfShare(tests PlantTests, share PlantShare) returns StringArray
+	var ordered = StringArray.create(0)
+	var others = StringArray.create(0)
+	for test in tests 'split'
+		if test.buildsCompiler 'built'
+			ordered.push(test.name.clone())
+		end 'built' else 'other'
+			others.push(test.name.clone())
+		end 'other'
+	end 'split'
+	ordered.sort()
+	others.sort()
+	ordered.append(others)
+	var out = StringArray.create(0)
+	for (index, name) in ordered.enumerated() 'deal'
+		if index mod (share.count as ElementIndex) == (share.number as ElementIndex) - 1 then out.push(name.clone())
+	end 'deal'
+	return out
+end 'testsOfShare'
+
+// One run of `maxon test`: of the tests of a file that the filters select, named by `subject` in the log and the summary.
+type ManualRun
+	let file as String
+	let filters as StringArray
+	let subject as String
+
+	static function make(consumes file String, consumes filters StringArray, consumes subject String) returns Self
+		return Self{file: file, filters: filters, subject: subject}
+	end 'make'
+
+	static function ofFile(file String) returns Self
+		return Self{file: file.clone(), filters: [file.clone()], subject: file.clone()}
+	end 'ofFile'
+end 'ManualRun'
+
+typealias ManualRuns = Array with ManualRun
+
+function runsOfFiles(files StringArray) returns ManualRuns
+	var runs = ManualRuns.create(0)
+	for file in files 'files'
+		runs.push(ManualRun.ofFile(file))
+	end 'files'
+	return runs
+end 'runsOfFiles'
+
+// The runs of the share of the plants file's tests, one for each file that the plants job holds.
+function runsOfShare(files StringArray, share PlantShare, root String, mutates log L) uses L returns ManualRuns throws CiFault where L implements Log
+	let tests = try plantTestsIn(root)
+	let taken = testsOfShare(tests, share: share)
+	if taken.count() == 0 then throw CiFault.failed("share {share.text()} of the plants holds none of {tests.count()} tests: run the plants in fewer shares")
+	log.say("share {share.text()} takes {taken.count()} of {tests.count()} tests")
+	var runs = ManualRuns.create(0)
+	for file in files 'files'
+		runs.push(ManualRun.make(file.clone(), filters: taken.clone(), subject: "{file}, share {share.text()}"))
+	end 'files'
+	return runs
+end 'runsOfShare'
 
 // Whether the report of `maxon test` counts a test that passed.
 function ranATest(report String) returns bool
@@ -188,16 +325,18 @@ function faultOfRun(run CompilerRun) returns Option with String
 	return Option.none
 end 'faultOfRun'
 
-// What the report of the whole job says of one file.
+// What the report of the whole job says of one run.
 type ManualResult
-	let file as String
+	let subject as String
 	// command repeats the run from the repository's root.
 	let command as String
 	let seconds as String
 	let fault as Option with String
+	// near is the warning of a run that came near the bound of its whole run.
+	let near as Option with String
 
-	static function make(consumes file String, consumes command String, consumes seconds String, consumes fault Option with String) returns Self
-		return Self{file: file, command: command, seconds: seconds, fault: fault}
+	static function make(consumes subject String, consumes command String, consumes seconds String, consumes fault Option with String, consumes near Option with String) returns Self
+		return Self{subject: subject, command: command, seconds: seconds, fault: fault, near: near}
 	end 'make'
 
 	function outcome() returns String
@@ -207,25 +346,32 @@ end 'ManualResult'
 
 typealias ManualResults = Array with ManualResult
 
-// Runs one file with the hash seed of its own, and the tier where one is named, both of which its command carries.
-function runManualFile(file String, compiler String, root String, tier String, bounds ManualBounds, mutates runner R, mutates log L) uses R, L returns ManualResult where R implements CompilerRunner, L implements Log
+// Makes one run with the hash seed of its own, and the tier where one is named, both of which its command carries.
+function runManual(manual ManualRun, compiler String, root String, tier String, bounds ManualBounds, mutates runner R, mutates log L) uses R, L returns ManualResult throws CiFault where R implements CompilerRunner, L implements Log
 	let seed = runner.seed()
-	let arguments = testRunArguments(runDirectoryOf(root, file: file), files: [file.clone()], manual: true, manualTimeoutMs: bounds.processMs)
+	let arguments = testRunArguments(runDirectoryOf(root, file: manual.file), files: manual.filters, manual: true, manualTimeoutMs: bounds.processMs)
 	let command = CompilerCommand.make(compiler, arguments: arguments, root: root, tier: tier, seed: seed)
-	let run = saidRun(file, command: command, compiler: compiler, root: root, deadline: bounds.runMs, runner: runner, log: log)
-	return ManualResult.make(file.clone(), command: command.repeated.clone(), seconds: run.seconds(), fault: faultOfRun(run))
-end 'runManualFile'
+	let run = saidRun(manual.subject, command: command, compiler: compiler, root: root, deadline: bounds.runMs, runner: runner, log: log)
+	let took = (run.milliseconds / millisecondsPerSecond) as LaneSeconds
+	let bound = try (bounds.runMs / millisecondsPerSecond) as LimitSeconds otherwise throw CiFault.refused("the bound of {manual.subject} is under a second")
+	let near = try nearLimitWarning(manual.subject, took: took, limit: bound, limitText: durationText(bound as LaneSeconds))
+	return ManualResult.make(manual.subject.clone(), command: command.repeated.clone(), seconds: run.seconds(), fault: faultOfRun(run), near: near)
+end 'runManual'
 
-// The line of a file's result and its time.
+// The line of a run's result and its time.
 function resultLine(result ManualResult) returns String
-	return outcomeLine(result.fault.isSome(), seconds: result.seconds, subject: result.file)
+	return outcomeLine(result.fault.isSome(), seconds: result.seconds, subject: result.subject)
 end 'resultLine'
 
-// Says how a file came out as its run ends: a step that its bound ends has then named every file that was red until then.
+// Says how a run came out as it ends: a step that its bound ends has then named every run that was red until then.
 function reportManualResult(result ManualResult, mutates log L) uses L throws CiFault where L implements Log
 	log.say(resultLine(result))
+	match result.near 'near'
+		some(warning) then log.say(warning)
+		none then break
+	end 'near'
 	if not result.fault.isSome() then return
-	try reportRed(result.file, why: result.fault.clone().unwrap(), command: result.command, log: log)
+	try reportRed(result.subject, why: result.fault.clone().unwrap(), command: result.command, log: log)
 end 'reportManualResult'
 
 // Says each file's seconds, in the log and in the step's summary.
@@ -235,7 +381,7 @@ function reportManualTimes(results ManualResults, mutates log L) uses L throws C
 	var rows = "\n| File | Seconds | Result |\n| --- | --- | --- |\n"
 	for result in results 'results'
 		lines.push(resultLine(result))
-		rows = "{rows}| `{result.file}` | {result.seconds} | {result.outcome()} |\n"
+		rows = "{rows}| `{result.subject}` | {result.seconds} | {result.outcome()} |\n"
 	end 'results'
 	log.say(lines.joined(separator: "\n"))
 	try log.summary(rows)
@@ -243,22 +389,37 @@ end 'reportManualTimes'
 
 // `args` are the words after `manual-tests`, and `tier` is the hash tier that the environment names, empty where it names none.
 function runManualTests(arguments StringArray, root String, tier String, mutates runner R, mutates log L) uses R, L throws CiFault where R implements CompilerRunner, L implements Log
-	try expectArguments(arguments, count: 2, form: "<first|second|third> <compiler>", command: "manual-tests")
+	if arguments.count() == 0 then throw CiFault.usage("usage: ci manual-tests <first|second> <compiler> or ci manual-tests plants <k>/<n> <compiler>")
 	let word = argumentAt(arguments, at: 0)
-	let job = try ManualJob.fromRawValue(word) otherwise throw CiFault.usage("`{word}` is no job of manual-tests, which are first, second and third")
+	let job = try ManualJob.fromRawValue(word) otherwise throw CiFault.usage("`{word}` is no job of manual-tests, which are first, second and plants")
+	var title = word.clone()
+	var share = Option.none as Option with PlantShare
+	if job == ManualJob.plants 'shared'
+		try expectArguments(arguments, count: 3, form: "{word} <k>/<n> <compiler>", command: "manual-tests")
+		let named = try shareArgument(argumentAt(arguments, at: 1))
+		title = "{word} {named.text()}"
+		share = Option.some(named)
+	end 'shared' else 'whole'
+		try expectArguments(arguments, count: 2, form: "{word} <compiler>", command: "manual-tests")
+	end 'whole'
+	let compiler = arguments.last()
 	let text = try repositoryText(root, name: manualListPath)
 	let files = try manualJobFiles(job, rows: try manualRows(text), tracked: try trackedManualFiles(root))
-	try log.summary("## Manual tests, {job.rawValue} job\n")
+	let runs = match share 'runs'
+		some(taken) gives try runsOfShare(files, share: taken, root: root, log: log)
+		none gives runsOfFiles(files)
+	end 'runs'
+	try log.summary("## Manual tests, {title} job\n")
 	var results = ManualResults.create(0)
 	var red = StringArray.create(0)
-	for file in files 'files'
-		let result = runManualFile(file, compiler: argumentAt(arguments, at: 1), root: root, tier: tier, bounds: boundsOf(job), runner: runner, log: log)
+	for manual in runs 'each'
+		let result = try runManual(manual, compiler: compiler, root: root, tier: tier, bounds: boundsOf(job), runner: runner, log: log)
 		try reportManualResult(result, log: log)
-		if result.fault.isSome() then red.push(file.clone())
+		if result.fault.isSome() then red.push(manual.subject.clone())
 		results.push(result)
-	end 'files'
+	end 'each'
 	try reportManualTimes(results, log: log)
-	if red.count() > 0 then throw CiFault.failed("{red.count()} of {files.count()} manual files red: {red.joined(separator: " ")}")
+	if red.count() > 0 then throw CiFault.failed("{red.count()} of {runs.count()} manual files red: {red.joined(separator: " ")}")
 end 'runManualTests'
 
 function manualTestsCommand(args StringArray) returns ExitCode

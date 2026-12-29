@@ -4,6 +4,9 @@ typealias LimitMinutes = int(1 to u32.max)
 
 typealias LaneSeconds = int(i64.min to i64.max)
 
+// A limit of a lane or a run in seconds, whose share of 100 a LaneSeconds holds.
+typealias LimitSeconds = int(1 to 1000000000000)
+
 // A step of a job that has a `timeout-minutes` of its own.
 type StepLimit
 	let name as String
@@ -69,6 +72,13 @@ function durationText(seconds LaneSeconds) returns String
 	return "{seconds / secondsPerMinute}m {seconds mod secondsPerMinute}s"
 end 'durationText'
 
+// The warning of what took over marginPercent of its limit, none within it: `limitText` words the limit.
+function nearLimitWarning(subject String, took LaneSeconds, limit LimitSeconds, limitText String) returns Option with String throws CiFault
+	let spent = try took * percent otherwise throw CiFault.refused("the times of {subject} are too far apart")
+	if spent <= marginPercent * limit then return Option.none
+	return Option.some("::warning title=Near its time limit::{subject} took {durationText(took)} of its {limitText} limit ({spent / limit}%), over the {marginPercent}% margin")
+end 'nearLimitWarning'
+
 // Each lane that ran on a runner, weighed against the limit of its job in `workflow`: a table in the log and the job's summary,
 // a warning for each lane near its limit, and those lanes as the step output near-limit. A lane that maps to no job is an error
 // annotation naming it and is not weighed. A workflow that cannot be read weighs no lane; neither changes the verdict.
@@ -91,13 +101,15 @@ function margins(workflow String, jobs Jobs, mutates workflows W, mutates log L)
 		end 'unmapped'
 		let limit = naming.first().limit
 		let seconds = try secondsBetween(job.startedAt, completedAt: job.completedAt, owner: "the job {job.name}")
+		let limitSeconds = (limit * secondsPerMinute) as LimitSeconds
 		let spent = try seconds * percent otherwise throw CiFault.refused("the times of the job {job.name} are too far apart")
-		let share = spent / (limit * secondsPerMinute)
+		let share = spent / limitSeconds
 		table = "{table}\n| {job.name} | {durationText(seconds)} | {limit}m | {share}% |"
-		if spent > marginPercent * limit * secondsPerMinute 'close'
-			annotations.push("::warning title=Near its time limit::{job.name} took {durationText(seconds)} of its {limit}m limit ({share}%), over the {marginPercent}% margin")
-			near = "{near}- `{job.name}`: {durationText(seconds)} of its {limit}m limit ({share}%)\n"
+		match try nearLimitWarning(job.name, took: seconds, limit: limitSeconds, limitText: "{limit}m") 'close'
+			some(warning) then annotations.push(warning.clone())
+			none then continue 'jobs'
 		end 'close'
+		near = "{near}- `{job.name}`: {durationText(seconds)} of its {limit}m limit ({share}%)\n"
 	end 'jobs'
 	log.say(table)
 	for annotation in annotations 'annotations'

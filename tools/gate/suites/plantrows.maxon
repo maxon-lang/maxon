@@ -1,0 +1,77 @@
+// The rows of the plants files of the machine model's harnesses (docs/COMPILER.md, "The plants of a harness") and the tests that
+// plant them, for the gate, which plants those that a change touches, and for CI's tool (tools/ci/), which shares them out among
+// the jobs of a night and holds a copy of this file that the generator `testrule` writes.
+
+// plantTestsFile holds one test for each row (testOfRow), which plants it.
+export let plantTestsFile = "maxon-bin/driver/modelplants.manual.maxtest"
+
+// plantHarnessDirectory holds the harnesses, each with its plants file beside it.
+export let plantHarnessDirectory = "tests/runtime/"
+
+export let plantsExtension = ".plants"
+
+// compilerDirectory holds the compiler's source.
+let compilerDirectory = "maxon-bin/"
+
+let rowWord = "row "
+
+let rowFileWord = "file "
+
+let rowSeedsWord = "seeds "
+
+// PlantedRow is one row of a plants file, as far as the choice of rows asks: text is its lines but the comments and the empty
+// ones, which say nothing.
+export type PlantedRow
+	export var name as String
+	export var text as String
+	export var seeds as Count
+	// buildsCompiler is whether the fault is in the compiler's source, which a run of the row then builds first.
+	export var buildsCompiler as bool
+
+	static function named(name String) returns PlantedRow
+		return PlantedRow{name: name.clone(), text: "", seeds: 0, buildsCompiler: false}
+	end 'named'
+end 'PlantedRow'
+
+export typealias PlantedRows = Array with PlantedRow
+
+// UnreadPlants is why the text of a plants file is none.
+export union UnreadPlants implements Error
+	line(why String)
+
+	export function message() returns String
+		return match self 'fault'
+			line(why) gives why.clone()
+		end 'fault'
+	end 'message'
+end 'UnreadPlants'
+
+// harnessOfPlants names the harness of the plants file at path by its place below plantHarnessDirectory without its extension.
+export function harnessOfPlants(path String) returns String
+	let below = try path.cutPrefix(plantHarnessDirectory) otherwise panic("plantrows: {path} is below no {plantHarnessDirectory}")
+	return (try below.cutSuffix(plantsExtension) otherwise panic("plantrows: {path} is no plants file")).clone()
+end 'harnessOfPlants'
+
+// testOfRow is the name of the test of plantTestsFile that plants the row of the harness, which no other test's name holds, so
+// that a filter of it selects it alone.
+export function testOfRow(harness String, name String) returns String
+	return "plant row {name} of {harness} turns it red"
+end 'testOfRow'
+
+// plantedRows are the rows of the text of the plants file at path.
+export function plantedRows(text String, path String) returns PlantedRows throws UnreadPlants
+	var rows = PlantedRows.create(0)
+	for line in text.split("\n") 'lines'
+		if line.isEmpty() or line.startsWith("#") then continue 'lines'
+		if line.startsWith(rowWord) 'begins'
+			rows.push(PlantedRow.named(try line.cutPrefix(rowWord) otherwise panic("plantrows: a prefix that is there is cut")))
+			continue 'lines'
+		end 'begins'
+		var row = try rows.pop() otherwise throw UnreadPlants.line("{path}: `{line}` comes before any `{rowWord}` line")
+		row.text = "{row.text}{line}\n"
+		if line.startsWith("{rowFileWord}{compilerDirectory}") then row.buildsCompiler = true
+		if line.startsWith(rowSeedsWord) then row.seeds = try Count.fromString(try line.cutPrefix(rowSeedsWord) otherwise "") otherwise throw UnreadPlants.line("{path}: `{line}` holds no number")
+		rows.push(row)
+	end 'lines'
+	return rows
+end 'plantedRows'

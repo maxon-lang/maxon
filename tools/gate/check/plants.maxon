@@ -1,114 +1,79 @@
 // Which of the deliberate faults of the machine model's harnesses (docs/COMPILER.md, "The plants of a harness") a landing plants:
 // the rows that its change touches, since a row takes seconds to minutes and the nightly plants every one. A row is planted by the
-// test of plantTestsFile that its name and its harness name (testOf). Whether a row still applies to the file it changes is
-// maxon-bin/driver/modelplants.maxtest's to say, so a change of that file alone plants nothing.
+// test that suites.testOfRow names. Whether a row still applies to the file it changes is maxon-bin/driver/modelplants.maxtest's
+// to say, so a change of that file alone plants nothing.
 
-let plantTestsFile = "maxon-bin/driver/modelplants.manual.maxtest"
-
-let plantsExtension = ".plants"
-
-// compilerDirectory holds the compiler's source.
-let compilerDirectory = "maxon-bin/"
-
-// plantedInputs are what the tests of plantTestsFile read beside their project, the runtime and the library.
+// plantedInputs are what the tests of suites.plantTestsFile read beside their project, the runtime and the library.
 let plantedInputs = "tests/runtime tests/support"
-
-let rowWord = "row "
-
-let rowFileWord = "file "
-
-let rowSeedsWord = "seeds "
 
 let supportLineWord = "// with: "
 
-// PlantedRow is one row of a plants file, as far as the choice asks: text is its lines but the comments and the empty ones, which
-// say nothing.
-type PlantedRow
-	var name as String
-	var text as String
-	var seeds as Count
-	// buildsCompiler is whether the fault is in the compiler's source, which a run of the row then builds first.
-	var buildsCompiler as bool
+// isCheaperRow is whether the row is likely found in less time than the other.
+function isCheaperRow(row suites.PlantedRow, other suites.PlantedRow) returns bool
+	if row.buildsCompiler != other.buildsCompiler then return other.buildsCompiler
+	return row.seeds < other.seeds
+end 'isCheaperRow'
 
-	static function named(name String) returns PlantedRow
-		return PlantedRow{name: name.clone(), text: "", seeds: 0, buildsCompiler: false}
-	end 'named'
-
-	// isCheaperThan is whether the row is likely found in less time than the other.
-	function isCheaperThan(other PlantedRow) returns bool
-		if buildsCompiler != other.buildsCompiler then return other.buildsCompiler
-		return seeds < other.seeds
-	end 'isCheaperThan'
-end 'PlantedRow'
-
-typealias PlantedRows = Array with PlantedRow
-
-// PlantedHarness is a harness that has a plants file, named by its place below tests/runtime/ without its extension, with its rows,
-// one at least.
+// PlantedHarness is a harness that has a plants file, named as suites.harnessOfPlants names it, with its rows, one at least.
 type PlantedHarness
 	var name as String
-	var rows as PlantedRows
+	var rows as suites.PlantedRows
 
-	static function make(name String, consumes rows PlantedRows) returns PlantedHarness
+	static function make(name String, consumes rows suites.PlantedRows) returns PlantedHarness
 		return PlantedHarness{name: name.clone(), rows: rows}
 	end 'make'
 
-	function cheapest() returns PlantedRow
+	function cheapest() returns suites.PlantedRow
 		var best = (try rows.get(0) otherwise panic("gate: a harness with no row")).clone()
 		for row in rows 'rows'
-			if row.isCheaperThan(best) then best = row.clone()
+			if isCheaperRow(row, other: best) then best = row.clone()
 		end 'rows'
 		return best
 	end 'cheapest'
-
-	// testOf is the name of the test that plants the row, which no other test's name holds, so that a filter of it selects it alone.
-	function testOf(row PlantedRow) returns String
-		return "plant row {row.name} of {name} turns it red"
-	end 'testOf'
 end 'PlantedHarness'
 
 typealias PlantedHarnesses = Array with PlantedHarness
 
-// chosenPlants are the tests of plantTestsFile with the names (plantTestsOf), for a run of them.
+// chosenPlants are the tests of suites.plantTestsFile with the names (plantTestsOf), for a run of them.
 function chosenPlants(tests StringArray) returns suites.ChosenTests
-	return suites.ChosenTests.of(plantTestsFile, names: tests, reads: suites.words(plantedInputs))
+	return suites.ChosenTests.of(suites.plantTestsFile, names: tests, reads: suites.words(plantedInputs))
 end 'chosenPlants'
 
-// plantTestsOf are the tests of plantTestsFile that the changed paths of the repository at root call for, each once, by harness and
-// then in the order of its rows:
+// plantTestsOf are the tests of suites.plantTestsFile that the changed paths of the repository at root call for, each once, by
+// harness and then in the order of its rows:
 // - each row added since the revision, or whose text changed since;
 // - each row of a harness whose program changed, or a support file that no other planted harness names;
 // - the cheapest row of each harness that names a changed support file which others name too: they show that the file still works;
-// - the cheapest row of all where plantTestsFile changed and no row is called for, so that what plants the rows is known to run.
+// - the cheapest row of all where the file of the tests changed and no row is called for, so that what plants the rows is known to run.
 function plantTestsOf(root String, changed StringArray, since String) returns StringArray throws sys.Failure
 	var tests = StringArray.create(0)
 	if not callsForPlants(changed) then return tests
 	let harnesses = try plantedHarnesses(root)
 	let support = try changedSupport(root, harnesses: harnesses, changed: changed)
 	for harness in harnesses 'harnesses'
-		let program = "{runtimeProgramsPrefix}{harness.name}{programExtension}"
-		let plants = "{runtimeProgramsPrefix}{harness.name}{plantsExtension}"
+		let program = "{suites.plantHarnessDirectory}{harness.name}{programExtension}"
+		let plants = "{suites.plantHarnessDirectory}{harness.name}{suites.plantsExtension}"
 		let whole = changed.contains(program) or support.own.contains(harness.name)
-		let before = try plantedRows(try textAt(root, revision: since, path: plants), path: plants) if changed.contains(plants) else harness.rows.clone()
+		let before = try readRows(try textAt(root, revision: since, path: plants), path: plants) if changed.contains(plants) else harness.rows.clone()
 		let standsFor = harness.cheapest()
 		for row in harness.rows 'rows'
 			let one = support.shared.contains(harness.name) and row.name == standsFor.name
-			if whole or one or not holdsRow(before, row: row) then tests.push(harness.testOf(row))
+			if whole or one or not holdsRow(before, row: row) then tests.push(suites.testOfRow(harness.name, name: row.name))
 		end 'rows'
 	end 'harnesses'
-	if tests.count() == 0 and changed.contains(plantTestsFile) and harnesses.count() > 0 then tests.push(cheapestTest(harnesses))
+	if tests.count() == 0 and changed.contains(suites.plantTestsFile) and harnesses.count() > 0 then tests.push(cheapestTest(harnesses))
 	try requireDeclared(root, tests: tests)
 	return tests
 end 'plantTestsOf'
 
 function callsForPlants(changed StringArray) returns bool
 	for path in changed 'changed'
-		if path == plantTestsFile or path.startsWith(runtimeProgramsPrefix) or suites.isSupportFile(path) then return true
+		if path == suites.plantTestsFile or path.startsWith(suites.plantHarnessDirectory) or suites.isSupportFile(path) then return true
 	end 'changed'
 	return false
 end 'callsForPlants'
 
-function holdsRow(rows PlantedRows, row PlantedRow) returns bool
+function holdsRow(rows suites.PlantedRows, row suites.PlantedRow) returns bool
 	for other in rows 'rows'
 		if other.name == row.name then return other.text == row.text
 	end 'rows'
@@ -118,18 +83,18 @@ end 'holdsRow'
 function cheapestTest(harnesses PlantedHarnesses) returns String
 	var best = (try harnesses.get(0) otherwise panic("gate: no harness")).clone()
 	for harness in harnesses 'harnesses'
-		if harness.cheapest().isCheaperThan(best.cheapest()) then best = harness.clone()
+		if isCheaperRow(harness.cheapest(), other: best.cheapest()) then best = harness.clone()
 	end 'harnesses'
-	return best.testOf(best.cheapest())
+	return suites.testOfRow(best.name, name: best.cheapest().name)
 end 'cheapestTest'
 
-// requireDeclared fails where a test is none of plantTestsFile's: beside others in one run, a filter that selects nothing would
-// pass in silence.
+// requireDeclared fails where a test is none of suites.plantTestsFile's: beside others in one run, a filter that selects nothing
+// would pass in silence.
 function requireDeclared(root String, tests StringArray) throws sys.Failure
 	if tests.count() == 0 then return
-	let declared = try sys.readText(sys.inRoot(root, path: plantTestsFile))
+	let declared = try sys.readText(sys.inRoot(root, path: suites.plantTestsFile))
 	for test in tests 'tests'
-		if not declared.contains("test '{test}'\n") then throw sys.fail("{plantTestsFile} declares no test '{test}', which plants a row that this change touches: add it")
+		if not declared.contains("test '{test}'\n") then throw sys.fail("{suites.plantTestsFile} declares no test '{test}', which plants a row that this change touches: add it")
 	end 'tests'
 end 'requireDeclared'
 
@@ -151,7 +116,7 @@ function changedSupport(root String, harnesses PlantedHarnesses, changed StringA
 		let line = "{supportLineWord}{try below.cutSuffix(programExtension) otherwise below}"
 		var naming = StringArray.create(0)
 		for harness in harnesses 'harnesses'
-			let program = "{runtimeProgramsPrefix}{harness.name}{programExtension}"
+			let program = "{suites.plantHarnessDirectory}{harness.name}{programExtension}"
 			if (try sys.readText(sys.inRoot(root, path: program))).split("\n").contains(line) then naming.push(harness.name.clone())
 		end 'harnesses'
 		if naming.count() == 1 'own'
@@ -166,35 +131,22 @@ end 'changedSupport'
 // plantedHarnesses are the harnesses of the repository at root that have a plants file, sorted by name.
 function plantedHarnesses(root String) returns PlantedHarnesses throws sys.Failure
 	var paths = StringArray.create(0)
-	for listed in try sys.filesBelowRoot(root, dir: runtimeProgramsPrefix) 'files'
-		if listed.endsWith(plantsExtension) then paths.push(FilePath.toSlash(listed))
+	for listed in try sys.filesBelowRoot(root, dir: suites.plantHarnessDirectory) 'files'
+		if listed.endsWith(suites.plantsExtension) then paths.push(FilePath.toSlash(listed))
 	end 'files'
 	paths.sort()
 	var harnesses = PlantedHarnesses.create(0)
 	for path in paths 'paths'
-		let below = try path.cutPrefix(runtimeProgramsPrefix) otherwise panic("gate: {path} is no program of the runtime")
-		let name = try below.cutSuffix(plantsExtension) otherwise panic("gate: {path} is no plants file")
-		let rows = try plantedRows(try sys.readText(sys.inRoot(root, path: path)), path: path)
+		let rows = try readRows(try sys.readText(sys.inRoot(root, path: path)), path: path)
 		if rows.count() == 0 then throw sys.fail("{path}: a plants file has at least one row")
-		harnesses.push(PlantedHarness.make(name, rows: rows))
+		harnesses.push(PlantedHarness.make(suites.harnessOfPlants(path), rows: rows))
 	end 'paths'
 	return harnesses
 end 'plantedHarnesses'
 
-// plantedRows are the rows of the text of the plants file at path.
-function plantedRows(text String, path String) returns PlantedRows throws sys.Failure
-	var rows = PlantedRows.create(0)
-	for line in text.split("\n") 'lines'
-		if line.isEmpty() or line.startsWith("#") then continue 'lines'
-		if line.startsWith(rowWord) 'begins'
-			rows.push(PlantedRow.named(try line.cutPrefix(rowWord) otherwise panic("gate: a prefix that is there is cut")))
-			continue 'lines'
-		end 'begins'
-		var row = try rows.pop() otherwise throw sys.fail("{path}: `{line}` comes before any `{rowWord}` line")
-		row.text = "{row.text}{line}\n"
-		if line.startsWith("{rowFileWord}{compilerDirectory}") then row.buildsCompiler = true
-		if line.startsWith(rowSeedsWord) then row.seeds = try Count.fromString(try line.cutPrefix(rowSeedsWord) otherwise "") otherwise throw sys.fail("{path}: `{line}` holds no number")
-		rows.push(row)
-	end 'lines'
-	return rows
-end 'plantedRows'
+// readRows are the rows of the text of the plants file at path.
+function readRows(text String, path String) returns suites.PlantedRows throws sys.Failure
+	return try suites.plantedRows(text, path: path) otherwise (fault) 'unread'
+		throw sys.fail(fault.message())
+	end 'unread'
+end 'readRows'

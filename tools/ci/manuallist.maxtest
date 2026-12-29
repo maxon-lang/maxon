@@ -50,3 +50,49 @@ test 'the repository`s list holds against its tree: every row, each gate row, an
 		try Expect.equal(run.contains(file), expected: not elsewhere, message: "{file} runs in a job exactly where no row puts it elsewhere")
 	end 'tracked'
 end 'the repository`s list holds against its tree: every row, each gate row, and a file for each job'
+
+// The shares of the plants that the nightly's matrix of manual tests names, in its order.
+function nightlyShares() returns StringArray
+	let workflow = textUnder(checkoutRoot, name: ".github/workflows/nightly-fuzz.yml")
+	let job = pieceOf(workflow, separator: "\n  manual-tests:\n", at: 1)
+	let matrix = pieceOf(pieceOf(job, separator: "        job: [", at: 1), separator: "]", at: 0)
+	var shares = StringArray.create(0)
+	for entry in matrix.split(", ") 'entries'
+		let share = try entry.cutPrefix("plants ") otherwise continue 'entries'
+		shares.push(share.clone())
+	end 'entries'
+	return shares
+end 'nightlyShares'
+
+// The names of the tests that the repository's plants file declares.
+function declaredPlantTests() returns StringArray
+	var names = StringArray.create(0)
+	for line in textUnder(checkoutRoot, name: plantTestsFile).lines() 'lines'
+		let rest = try line.cutPrefix("test '") otherwise continue 'lines'
+		names.push((try rest.cutSuffix("'") otherwise panic("`{line}` declares no test")).clone())
+	end 'lines'
+	return names
+end 'declaredPlantTests'
+
+test 'the nightly runs every share of the plants once, and each test of the plants file is in one of them, none empty'
+	let shares = nightlyShares()
+	try Expect.isTrue(shares.count() > 0, message: "the nightly runs no share of the plants")
+	let tests = try plantTestsIn(checkoutRoot) otherwise (fault) 'unread'
+		panic("{fault.message()}")
+	end 'unread'
+	var dealt = StringArray.create(0)
+	for (index, text) in shares.enumerated() 'shares'
+		let share = try shareArgument(text) otherwise (fault) 'refused'
+			panic("{fault.message()}")
+		end 'refused'
+		let number = try index + 1 otherwise panic("more shares than a Count")
+		try Expect.equal(text, expected: "{number}/{shares.count()}", message: "the matrix names the shares from 1 to n, each once")
+		let taken = testsOfShare(tests, share: share)
+		try Expect.isTrue(taken.count() > 0, message: "share {text} holds no test")
+		dealt.append(taken)
+	end 'shares'
+	var declared = declaredPlantTests()
+	declared.sort()
+	dealt.sort()
+	try Expect.equal(dealt.joined(separator: "\n"), expected: declared.joined(separator: "\n"), message: "each test of {plantTestsFile} is in one share")
+end 'the nightly runs every share of the plants once, and each test of the plants file is in one of them, none empty'
