@@ -16,71 +16,6 @@ release's version as its heading when the release is cut.
 
 ### Breaking changes
 
-#### Closures
-
-- A `return` inside a closure that writes no `returns` (in a `try`'s `otherwise`, or in its handler block) gives a value of
-  the type that the closure's expression gives, as in a function that writes that type. A value of another type, or a
-  constant outside that type's range, is `E3005` at the `return`, and a number that may be outside it is `E3057`, where
-  0.7.0 compiled each and returned the value as it stood. A closure whose expression never comes (a `panic`) and that
-  returns from inside it is `E2015`.
-  Fix: return a value of the closure's result, or write the result: `function() returns T gives …`. Narrow a number that
-  may not fit: `otherwise return try n as Percent otherwise 100`. A closure whose expression never comes and that returns
-  no value is written for a function type that returns nothing: `(function() gives …) as Action`.
-
-#### Float conversion
-
-- `trunc(x)` on a float can throw `ArithmeticError.overflow` unless a constant or the declared range proves
-  the whole part fits `FullRangeInt`. A constant that overflows is a compile error.
-  Fix: handle overflow with `try trunc(x) otherwise …` or give the argument a float alias with narrower bounds.
-  One handler covers both operations in `try trunc(x) as Count otherwise 0`.
-
-#### Hashing
-
-- `int.hash()` and `float.hash()` are seeded, as `String.hash()` is: each process draws a seed at startup, so `5.hash()`
-  is no longer 5 and differs between runs, and no one can tell before a program runs which number keys of its `Map` or
-  `Set` share a hash.
-  Fix: compare hashes only within one process. Where the number itself was wanted, use the value. For a digest that is
-  the same everywhere use `sha256`.
-
-#### Random numbers
-
-- `Random.draw()`, `Random.below(n)` and `Random.bytes(n)` are methods of a `Random` value, not static functions, and a
-  call through the type's name is `E3193` (`draw`) or `E3005` (`below` and `bytes`).
-  Fix: make a source with `var random = Random.create()` and call `random.draw()`, `random.below(n)` or
-  `random.bytes(n)`. A draw changes the source, so it is a `var`: `Random.create().bytes(16)` is `E2013`.
-
-- `Random` throws nothing and `RandomError` is gone: where the system refuses random bytes, the program ends with a panic.
-  Fix: remove the `try` and its `otherwise` from a draw (`E3944`), take `throws RandomError` off a function that only
-  passed it on (`E3113`), and remove the handling of `RandomError.unavailable`.
-
-- `TlsError.entropyUnavailable` is gone: where the system refuses a handshake its random bytes, the program ends with a
-  panic.
-  Fix: delete `entropyUnavailable` from the arms of a `match` on a `TlsError` (`E3034`).
-
-#### Text
-
-- A byte of a `String` that starts no well-formed UTF-8 sequence is read as U+FFFD, one byte long, by `codepoints()`,
-  `utf16()`, `count()`, `for c in s`, `indexAfter`, `charAt`, the trims and `Character.codepoint()`. 0.7.0 did not check
-  the bytes, so text from outside a program (`String.from`, a file, an argument, a socket) could give a code point above
-  U+10FFFF typed as `Codepoint`, for which the compiler had dropped the bounds test: **an index made from it could access
-  an array out of bounds**. It also gave surrogates, let a bad byte swallow the bytes after it (a newline among them), and
-  gave `asciiValue()` of 0 for a lone byte such as `F0`, which now throws `CharacterError.notAscii`.
-  Fix: take U+FFFD as the mark of a bad byte. Where the bytes themselves are wanted, read them with `bytes()` or `byteAt`:
-  a `String` keeps them as they are.
-
-- `{value:q}` of a `String` or a `Character` writes U+0080 to U+009F, the line terminators U+2028 and U+2029 and the
-  bidirectional controls U+202A to U+202E and U+2066 to U+2069 as `\uXXXX`. 0.7.0 wrote them as they are, so quoted
-  text could start a terminal's control sequence (U+009B) or reorder the line around it, and was no literal that compiles.
-  `Expect`'s failure messages quote their values this way.
-  Fix: where a program or a test compares quoted text that holds one of these characters, expect its escape (`\u009B`).
-
-- `utf8DecodeAt` gives U+FFFD for a byte that starts no well-formed UTF-8 sequence, where 0.7.0 gave the byte itself, so
-  that 0x80 was U+0080 and 0xE9 was U+00E9.
-  Fix: ask `utf8SequenceWidth(s, pos: at)`, which is 0 for such a byte, and take the byte with `s.byteAt(at as Count)`.
-
-- `writeLineIfs` is gone from the library: it wrote Maxon source for this compiler's own tools (`E3004`).
-  Fix: write the source to a file and run `maxon rewrite --single-line-if <path>`.
-
 #### Syntax
 
 - Each branch of an `#if` must end every block it opens. A branch that opens a function, type or loop and leaves
@@ -89,8 +24,8 @@ release's version as its heading when the release is cut.
   `#if` and its `end` after `#endif`.
 
 - Every line of an `#if` branch is indented deeper than its `#if`, and `#else` and `#endif` are no deeper than it
-  (`E2010`). 0.6.0 compiled some programs that broke this, such as one whose taken branch held the `end` of its function
-  at the margin.
+  (`E2010`). 0.7.0 compiled some programs that broke this, such as a taken branch holding the `end` of its function at
+  the margin or a left-out branch with a later line at the depth of `#if`.
   Fix: indent the branch a tab deeper than its `#if`, put the directives at the depth of the `#if`, and move an `end` that
   closes a block opened before the `#if` below the `#endif`.
 
@@ -274,6 +209,13 @@ release's version as its heading when the release is cut.
   a typealias of the type's body, or as `Array with Element` of an instance are held to that brand.
   Fix: re-brand the value with `as` (`ys(g as Ys)`), or give the constant or the element the brand of the place.
 
+#### Float conversion
+
+- `trunc(x)` on a float can throw `ArithmeticError.overflow` unless a constant or the declared range proves
+  the whole part fits `FullRangeInt`. A constant that overflows is a compile error.
+  Fix: handle overflow with `try trunc(x) otherwise …` or give the argument a float alias with narrower bounds.
+  One handler covers both operations in `try trunc(x) as Count otherwise 0`.
+
 #### Enums and unions
 
 - A `match` or a conditional expression whose arms give one constant is held to what it runs, alone or inside an operator,
@@ -288,12 +230,27 @@ release's version as its heading when the release is cut.
   `maxon fix`.
 - A module-level or `static let`, or the raw value of a case, that is one number given by a branch that panics
   (`let x = 1 if limit > 5 else panic("x")`, alone, inside an operator such as `1 + (...)`, or through a constant that
-  names it) panics where it is read, as does a case counted up from such a case. 0.6.0 gave the number and never ran the
+  names it) panics where it is read, as does a case counted up from such a case. 0.7.0 gave the number and never ran the
   branch. So does a raw value that is the known part of a constant that has to be built: `first = pair.0 as Count` of
   `let pair = (5, "a" if limit > 5 else panic("x"))` builds the pair at each read of `first`'s number.
   Fix: write the number the program means, or a condition that holds.
 
+#### Closures
+
+- A `return` inside a closure that writes no `returns` (in a `try`'s `otherwise`, or in its handler block) gives a value of
+  the type that the closure's expression gives, as in a function that writes that type. A value of another type, or a
+  constant outside that type's range, is `E3005` at the `return`, and a number that may be outside it is `E3057`, where
+  0.7.0 compiled each and returned the value as it stood. A closure whose expression never comes (a `panic`) and that
+  returns from inside it is `E2015`.
+  Fix: return a value of the closure's result, or write the result: `function() returns T gives …`. Narrow a number that
+  may not fit: `otherwise return try n as Percent otherwise 100`. A closure whose expression never comes and that returns
+  no value is written for a function type that returns nothing: `(function() gives …) as Action`.
+
 #### Ownership and borrowing
+
+- A promise whose call is given an interface value that another call lends (`async show(petOf(dog))`) stays in its scope
+  also where `dog` is a constant (`E3212`), where 0.7.0 allowed it to escape.
+  Fix: pass a `.clone()` to hand the promise on.
 
 - The value of a `lazy` parameter ends with the statement that reads the parameter, or with the branch, the arm or the side of
   a `try` that does, so nothing that borrows it may outlive that: `E3927` for a name bound to what a call lends of it
@@ -470,12 +427,12 @@ release's version as its heading when the release is cut.
   Fix: make the borrowing value after the literal, from the variable the other part went to, or give it a `.clone()`.
 - What a value moved into a temporary lent is not read after the branch of a conditional or the right operand of an `and` or
   an `or` that made the temporary (`E3186`): `both((words, 5).1 if long else 0, b: size(first))`, where `first` is lent from
-  `words`. 0.6.0 compiled it, and it read freed memory. Outside an argument, a field that moves into a temporary ends what
+  `words`. 0.7.0 compiled it, and it read freed memory. Outside an argument, a field that moves into a temporary ends what
   it lent at once, as a variable does: `(keep.spot if new else other).name == lent.name` is refused too.
   Fix: compute the later value into a variable before the statement, or bind a `.clone()` of what was lent.
 - A closure in a branch of a conditional, or cast to an alias, holds what it borrows against the other arguments of its call,
   as one written as the argument does (`E3186`): `replace(rows, by: (function() gives rows.count()) if long else other)`,
-  where `replace` takes `mutates rows`. 0.6.0 compiled it, and the closure read freed memory.
+  where `replace` takes `mutates rows`. 0.7.0 compiled it, and the closure read freed memory.
   Fix: pass a copy made before the call, or capture one.
 - The parts of a call and of a literal are computed in the order the source writes them. 0.7.0 computed every key of a map
   literal before its first value, the arguments of a call in the order of the parameters, the fields of a record literal and
@@ -513,7 +470,7 @@ release's version as its heading when the release is cut.
   a statement that assigns a `var`.
 - A function that returns a value and ends with a `match` whose arms all return or panic, where a `break` in the handler
   of a `try` leaves that `match` (`default then return f(try g() otherwise break 'which')`), is `E3013`. So is one that ends
-  with a call of a function whose own last statement is such a `match` with arms that panic. 0.6.0 compiled both: taking the
+  with a call of a function whose own last statement is such a `match` with arms that panic. 0.7.0 compiled both: taking the
   `break` reached the end of the function, which gave zero or died on an illegal instruction.
   Fix: write a `return` or a `panic` after the `match`, or after the call, for when the `break` is taken; or stop in the
   handler (`otherwise panic("why")`) where it never is.
@@ -579,6 +536,53 @@ release's version as its heading when the release is cut.
   instance that does not meet the condition has no such method. 0.7.0 compiled one that no such instance used.
   Fix: add the condition to the `where` of the conformance (`extension Fin implements Tap where T implements Mark`).
 
+#### Text
+
+- A byte of a `String` that starts no well-formed UTF-8 sequence is read as U+FFFD, one byte long, by `codepoints()`,
+  `utf16()`, `count()`, `for c in s`, `indexAfter`, `charAt`, the trims and `Character.codepoint()`. 0.7.0 did not check
+  the bytes, so text from outside a program (`String.from`, a file, an argument, a socket) could give a code point above
+  U+10FFFF typed as `Codepoint`, for which the compiler had dropped the bounds test: **an index made from it could access
+  an array out of bounds**. It also gave surrogates, let a bad byte swallow the bytes after it (a newline among them), and
+  gave `asciiValue()` of 0 for a lone byte such as `F0`, which now throws `CharacterError.notAscii`.
+  Fix: take U+FFFD as the mark of a bad byte. Where the bytes themselves are wanted, read them with `bytes()` or `byteAt`:
+  a `String` keeps them as they are.
+
+- `{value:q}` of a `String` or a `Character` writes U+0080 to U+009F, the line terminators U+2028 and U+2029 and the
+  bidirectional controls U+202A to U+202E and U+2066 to U+2069 as `\uXXXX`. 0.7.0 wrote them as they are, so quoted
+  text could start a terminal's control sequence (U+009B) or reorder the line around it, and was no literal that compiles.
+  `Expect`'s failure messages quote their values this way.
+  Fix: where a program or a test compares quoted text that holds one of these characters, expect its escape (`\u009B`).
+
+- `utf8DecodeAt` gives U+FFFD for a byte that starts no well-formed UTF-8 sequence, where 0.7.0 gave the byte itself, so
+  that 0x80 was U+0080 and 0xE9 was U+00E9.
+  Fix: ask `utf8SequenceWidth(s, pos: at)`, which is 0 for such a byte, and take the byte with `s.byteAt(at as Count)`.
+
+- `writeLineIfs` is gone from the library: it wrote Maxon source for this compiler's own tools (`E3004`).
+  Fix: write the source to a file and run `maxon rewrite --single-line-if <path>`.
+
+#### Hashing
+
+- `int.hash()` and `float.hash()` are seeded, as `String.hash()` is: each process draws a seed at startup, so `5.hash()`
+  is no longer 5 and differs between runs, and no one can tell before a program runs which number keys of its `Map` or
+  `Set` share a hash.
+  Fix: compare hashes only within one process. Where the number itself was wanted, use the value. For a digest that is
+  the same everywhere use `sha256`.
+
+#### Random numbers
+
+- `Random.draw()`, `Random.below(n)` and `Random.bytes(n)` are methods of a `Random` value, not static functions, and a
+  call through the type's name is `E3193` (`draw`) or `E3005` (`below` and `bytes`).
+  Fix: make a source with `var random = Random.create()` and call `random.draw()`, `random.below(n)` or
+  `random.bytes(n)`. A draw changes the source, so it is a `var`: `Random.create().bytes(16)` is `E2013`.
+
+- `Random` throws nothing and `RandomError` is gone: where the system refuses random bytes, the program ends with a panic.
+  Fix: remove the `try` and its `otherwise` from a draw (`E3944`), take `throws RandomError` off a function that only
+  passed it on (`E3113`), and remove the handling of `RandomError.unavailable`.
+
+- `TlsError.entropyUnavailable` is gone: where the system refuses a handshake its random bytes, the program ends with a
+  panic.
+  Fix: delete `entropyUnavailable` from the arms of a `match` on a `TlsError` (`E3034`).
+
 #### Services
 
 - A `service`, and a type with a destructor, can no longer be a shedding policy named as a type (`E3949`). 0.7.0 accepted
@@ -623,7 +627,7 @@ release's version as its heading when the release is cut.
   conflicts with the type the compiler declares (`E3006`). Fields, instance methods and messages can keep either name.
   Fix: rename the static member or typealias and update its uses.
 - `has backlogPolicy self.field` needs a `var` field for a policy that sheds (`PerClientFair`, or a `SheddingPolicy` of your own): a `let`
-  one is `E2013`, because `shed` takes its policy as `mutates self`. 0.6.0 and 0.7.0 accept the `let`, and there a policy that
+  one is `E2013`, because `shed` takes its policy as `mutates self`. 0.7.0 accepted the `let`, and there a policy that
   keeps state, such as a count of what it shed, changes that `let` field while the service runs. A policy that only admits or
   refuses messages may stay in a `let` field.
   Fix: declare the field `var`, as `var sampler as KeepEveryThird`; `maxon fix` does it.
@@ -667,16 +671,16 @@ release's version as its heading when the release is cut.
 #### Promises, cancellation and parallel loops
 
 - A value that waits for its call while the handler of a later argument runs is dropped where the handler leaves, after
-  what the handler evaluates, where 0.6.0 dropped it first. A program sees it where the value holds a promise or a
+  what the handler evaluates, where 0.7.0 dropped it first. A program sees it where the value holds a promise or a
   `Reply`: in `take(Job.start(), n: try count() otherwise return fallback())` the job's coroutine runs while `fallback()`
   waits and is cancelled then, and a `Reply` fails its sender's `await` only then; the operand of a `throw` is evaluated
-  first in the same way. `otherwise panic` drops nothing: the panic cuts such a coroutine off, where 0.6.0 cancelled it and
+  first in the same way. `otherwise panic` drops nothing: the panic cuts such a coroutine off, where 0.7.0 cancelled it and
   waited for it to end.
   Fix: compute what can fail before the call, `let n = try count() otherwise return fallback()` and then
   `take(Job.start(), n: n)`; `await` a coroutine that must end before a panic.
 - A failure that drops a value while a coroutine still reads what the value lent is `E3186`: a `try` block around
   `take(entry, n: try count(), m: await read)`, where `read` is `async length(name)` and `name` is lent from `entry`.
-  0.6.0 compiled it, and the coroutine read freed memory.
+  0.7.0 compiled it, and the coroutine read freed memory.
   Fix: `await` the coroutine before the statement that moves the value, or give it a `.clone()`.
 - A call of a function value that mutates its captures is `E3943` while a coroutine reads what an earlier call of it gave, or
   the value that holds it, as an assignment to it there is: `_ = f()` after `let q = async read(f())` and before
@@ -704,8 +708,360 @@ release's version as its heading when the release is cut.
   iteration could read an element while another changed it.
   Fix: use the loop's element, and walk `.enumerated()` for its index.
 
+#### Files
+
+- `FilePath.isInside` and `FilePath.startsWith` answered `false` of what lies under a prefix that ends in a separator, as
+  `/`, `C:\` and `/foo/` do, and of the directory itself: they looked for a second separator after the one there. The
+  separators that end the prefix are now no part of the directory that it names. `FilePath.relativeTo` reads its base in
+  the same way, so `C:` relative to `C:\`, and the empty path relative to `/`, throw `FilePathError.noParent`, where they
+  gave the empty path.
+  Fix: a program that relies on `false` for a prefix that ends in a separator compares the two paths'
+  `comparisonSpelling()`.
+- On Linux and macOS a write past the process's limit of a file's size (`ulimit -f`) fails with an error,
+  `FileWriteError.failed` from the file writers, where 0.7.0 ended the program by `SIGXFSZ` (status 153 in a shell) and nothing
+  after the write ran. A `print` to a file at the limit is dropped, as one to a full disk is, and a `SIGXFSZ` sent to the
+  program from outside is ignored. A child still starts with the default action.
+  Fix: handle the error of the write, such as the one `File.writeText` throws, and end the program there where it should
+  not go on.
+- One `readSome` of a file gives at most 16 MiB, where 0.7.0 gave as many bytes as were asked for
+  (`reader.source.readSome(20000000)`).
+  Fix: read until `readSome` gives an empty array, or use `readToEnd`, `readBytes` or `File.readRange`.
+- `writeNewFile` creates its path exclusively. If the path already exists, the call leaves it intact and reports
+  `ReplaceError.unwritten(FileWriteError.alreadyExists)`.
+  Fix: use `File.writeBinary` to truncate an existing file or `File.replace` to publish the new bytes atomically.
+- `renameInto` moves a file aside only to a name that nothing has. A file already at `aside` is left as it is and the call
+  throws `ReplaceError.unmovedAside(FileRenameError.alreadyExists)`, where 0.7.0 moved the file of the target over it. Its
+  move back after a refused rename likewise leaves a file that another writer has put at the target meanwhile, and throws
+  `stranded`.
+  Fix: delete the earlier file at `aside` before the call, or give a new name.
+- On Linux and macOS `renameInto` with `keepsEarlier` moves a symbolic link whose target is gone aside (`movedAside`), as it
+  does a file, where 0.7.0 renamed over it (`nothingThere`). On Windows it moves a symbolic link to a directory that is gone
+  aside too, where 0.7.0 threw `directoryThere`.
+  Fix: none where `movedAside` is handled as for a file; delete the link first to have `nothingThere`.
+- Neither the sweep of `BesideSweep.byWriter` nor `endedBesideFiles` takes the `aside` file of an ended process while no file
+  is at its target: it may be the only copy of what was there.
+  Fix: where that copy is not wanted, delete it, or write the target, after which the next sweep removes it.
+- `besideOf` names a file `maxon.tmp-<space>-<pid>-<role>-<nanoseconds>-<tag>` in the target's directory, where the tag is a
+  digest of the target's name, in place of `<target>.tmp-<space>-<pid>-<role>-<nanoseconds>`: a name is no longer for a longer
+  target, so a file of any name can be replaced.
+  Fix: take the path from `besideOf(...).path(role)`, and ask `namesBesideFile` whether a path is such a file, rather than
+  building the name from the target's.
+- On Linux `FilePath.resolvedPhysically()` needs no `/proc`. It walks the path itself and follows up to 255 links, where
+  0.7.0 followed 40. A relative path in a removed working directory throws `notFound`, where 0.7.0 gave a path ending
+  ` (deleted)`, and one below a directory that the process may not search throws `accessDenied`.
+  Fix: none, but give search permission on the directories above the working directory where a relative path is resolved.
+- On macOS `FilePath.resolvedPhysically()` asks the system for the path without opening the file. It names a file that the
+  program may not read and a socket, where 0.7.0 threw `accessDenied` and `failed`, and a FIFO, where 0.7.0 waited for
+  a writer, for ever where none came. A `/dev/fd/N` path, `/dev/stdin` among them, is answered as `realpath` answers it,
+  `/dev/fd/N`, where 0.7.0 gave the path of the file that was open there, or threw `failed` where that was a pipe.
+  A relative path in a removed working directory throws `notFound`, where 0.7.0 gave the path the directory had.
+  Fix: none for a file that was refused before. Where the path of the file behind a standard stream was wanted, give the
+  program that file's path.
+- On Windows a write that replaces a hidden or a system file succeeds and keeps the file's attributes: `File.writeText`,
+  `File.writeBinary`, `FileWriter.open` and a child's `OutputDestination.file`, where 0.7.0 refused each with access denied.
+  Fix: none needed. A program that relied on the refusal checks the attribute itself before it writes.
+- On Windows `File.createText` and `FileWriter.openNew` at a symbolic link whose target is gone throw `alreadyExists`, as they
+  do on Linux and macOS, where 0.7.0 made the file that the link names.
+  Fix: delete the link first, or create the file at the path that it names (`Link.target`).
+- `File.readLink` and `FileLinkError` are gone: `Link.target(path)` gives the text of a link and throws `LinkError`, which has the
+  case `busy` besides. A path that ends in a separator names no link on any system: `Link.target` of `link/` throws `notALink`
+  where the link leads to a directory, and `notFound` where it does not.
+  Fix: write `Link.target` for `File.readLink` (`E3004`) and `LinkError` for `FileLinkError` (`E3011`), add a `busy` arm to each
+  `match` on it (`E2026`), and take the separator off a path to read the link itself.
+- `FileKind` has the case `junction`, and on Windows `File.linkMode` of a junction is `FileKind.junction`, not
+  `irregular`.
+  Fix: add a `junction` arm to each `match` on a `FileKind` (`E2026`), and test for `junction` where the program took
+  `irregular` for a junction.
+- On Windows a volume mounted in a folder is no link and no delete removes it: `Link.target` of the folder throws
+  `notALink`, where `File.readLink` of 0.7.0 gave the volume's name (`\??\Volume{…}\`), and `Directory.delete` of it throws `deleteFailed`, where
+  0.7.0 removed the folder. `Directory.removeTree` of a tree that holds one leaves it and answers it, where 0.7.0 removed
+  the folder too.
+  Fix: take the volume off its folder first (`mountvol <folder> /D`), and then delete the folder. Where `File.readLink` told
+  whether a volume is mounted, compare `File.linkMode(path).kind` with `FileKind.irregular`, which such a folder is.
+- On Linux and macOS `Directory.removeTree` and `Directory.removeContents` leave a volume mounted inside the tree with all it holds
+  and answer the directory it is mounted at. 0.7.0 answered that directory too, but **deleted every file of the volume**.
+  `Directory.removeTree` of a directory that a volume is mounted at answers it and deletes nothing, where 0.7.0 emptied the volume,
+  and a call that waits for busy entries does not wait for one.
+  Fix: to empty a volume call `Directory.removeContents` with the directory it is mounted at; to remove that directory unmount the
+  volume first.
+- On Windows `Link.target` of a link or a junction to a folder of a volume by its GUID gives a path that can be opened,
+  `\\?\Volume{…}\…`, where `File.readLink` of 0.7.0 gave `\??\Volume{…}\…`, which Windows' calls do not take. A link that holds no text the system
+  reads, such as one that WSL makes, throws `failed`, where 0.7.0 threw `notALink`.
+  Fix: use the text as it is, and remove code that wrote `\\?\` for its `\??\`. Match `failed` where such a link is met.
+- `File.delete` deletes only files and `Directory.delete` only empty directories, on every system: a link of any kind, a junction
+  and one whose target is gone among them, throws `isLink` from both and stays, and `Link.delete` deletes it. 0.7.0's
+  `File.delete` removed a link, but on Windows threw `accessDenied` for a link to a directory and a junction, which its
+  `Directory.delete` removed there; for any other link `Directory.delete` threw `deleteFailed`.
+  `File.delete` and `deleteWhileBusy` throw `FileDeleteError` (`notFound`, `accessDenied`, `busy`, `isLink`, `isDirectory`,
+  `failed`), where 0.7.0 threw `FileAccessError`, and a directory there is `isDirectory`, not `accessDenied`. A file given to
+  `Directory.delete` is `notADirectory`, not `deleteFailed`. `DirectoryDeleteError` has the cases `isLink` and `notADirectory`.
+  Fix: delete a link with `Link.delete(path)`, whose error is a `LinkError`. Where a program may meet either, call `File.delete`
+  and, on `isLink`, `Link.delete`. Write `FileDeleteError` for the `FileAccessError` of a delete (`E3005`), and add the new cases
+  to each `match` on the error of a delete (`E2026`).
+- `File.delete` and `Directory.delete` of a path that ends in a separator (`a/`, on Windows also `a\`) answer for the directory
+  it leads to, never for the file or the link before the separator, on every system. `File.delete` deletes nothing: a directory
+  there, through a link or a junction too, is `isDirectory`, and anything else is `notFound`. `Directory.delete` removes an
+  empty directory, throws `deleteFailed` for a link to a directory and removes neither, and throws `notFound` after a file, a
+  link to one or a link whose target is gone. So `Directory.removeTree` of a link to a directory so spelled answers it and
+  removes nothing. On Windows 0.7.0 threw `failed` from `File.delete` and `deleteFailed` from `Directory.delete` for `file\`,
+  and for `link\` or `junction\` to a directory threw `accessDenied` from `File.delete` and removed the link with
+  `Directory.delete`. On Linux 0.7.0 `File.delete` of `link/` threw `notFound`, and `removeTree` of it answered that nothing was
+  left.
+  Fix: take the separator off to name the entry itself, and match `isDirectory` where `File.delete` is given a directory.
+- On Linux and macOS `File.renameNew` of a directory below itself (`d` to `d/new`) throws `failed`, as `File.rename` does, where
+  0.7.0 threw `accessDenied` (`notFound` on Linux for `d/new/`), and so does one of a directory on a file system that has no
+  exclusive rename.
+  Fix: match `failed` there.
+- On Windows `File.info` and `File.mode` report a reparse point that is no link as itself, `irregular` where it is a file: an app
+  execution alias under `WindowsApps` threw `failed`. The page file, which threw `busy`, has its size, its times and the kind
+  `regular`. A path on a server that is not there is `notFound`, where it was `failed`.
+  Fix: none needed. A program that took `failed` for an alias, or `busy` for the page file, gets an answer there.
+- On Windows `File.exists`, `Directory.exists` and `Directory.isDirectory` answer for what a link names, as they do on Linux and
+  macOS: a symbolic link or a junction whose target is gone is not there, where 0.7.0 said that it is. The page file and a
+  device such as `NUL`, which 0.7.0 said are not there, are.
+  Fix: use `File.linkMode(path)` to ask about the link itself; it throws `notFound` where there is none.
+- `Directory.currentPath()` throws `PathResolveError`: `notFound` for a working directory that has been removed, which
+  Linux and macOS allow, `accessDenied` for one the process may not look up, and `failed` for any other refusal, where
+  0.7.0 panicked.
+  Fix: write `try Directory.currentPath() otherwise ...` at each call, with the handling the program wants, such as
+  `panic("no working directory")`.
+- A `FileLock.acquire` or `acquireAnnouncing` that waits for a lock the program itself holds parks its green thread. A program
+  in which nothing can run any longer ends with `fatal error: all green threads are asleep - deadlock!`, a line such as
+  `main waits for the lock of the file two-locks.lock, which this program holds` and exit code 2, where 0.7.0 hung: a second
+  `acquire` by the holder of a file's exclusive lock is one. The other coroutines of a waiting green thread also run
+  meanwhile, where 0.7.0 ran none of them until the lock was taken, so what they do can come in another order. This holds for files
+  on ext2, ext3, ext4, xfs, btrfs, tmpfs or f2fs on Linux, on a local APFS or HFS+ volume on macOS and on a local NTFS volume
+  on Windows. A wait for a lock that another process holds, or for a file on any other file system, such as the overlayfs of a container, is as in
+  0.7.0. A volume of the list on which two files have one identity can have a wait reported that is none: two cloned NTFS volumes, a driver that
+  calls its file system NTFS while its file indexes are not unique, and a tmpfs with 32-bit inode numbers once they have wrapped.
+  Fix: release the lock before asking for the same file again, or ask with `tryAcquire`, which never waits. Where code relied
+  on a coroutine having its lock before the next line ran, `await` that coroutine before that line.
+
+#### Streams
+
+- `StreamError` has a case `compressed(error)`, for compressed data that cannot be decompressed, and since it is thrown by
+  writes too, its `displayReason()` says `the stream timed out` and `the stream failed: <reason>` where it said `the read
+  timed out` and `the read failed: <reason>`. A `match` that names every case of a `StreamError` is `E2026`.
+  Fix: add a `compressed(error)` arm, or `compressed` to an arm that shares its action, and expect the new texts where a
+  program's output or a comparison holds the old ones.
+
+- `StreamReader` is a `ByteSource`, with a public `readSome(most)`, and `FileSource` is a `ByteStore`, with `size` and
+  `readAt`. A program's extension that declares a member of one of these names on that type is `E3006`, and one that makes
+  `StreamReader` a `ByteSource` itself is `E3941`.
+  Fix: give the extension's member another name, or remove it and call the type's own; delete an extension that declares
+  the conformance.
+
+#### Maps, sets and HTTP
+
+- `HttpClient` sends `Content-Length: 0` with a `POST`, `PUT` or `PATCH` that has no body, where 0.7.0 sent no length and some
+  servers answered 411.
+  Fix: none is needed, unless a server or a test compares the bytes of the request: expect the field.
+- A `Map` or `Set` of at most eight entries no longer iterates in the order of insertion: its order differs between runs, as
+  a larger one's does.
+  Fix: sort the keys, or keep an `Array` beside the map, where an order is needed.
+- The fields of an HTTP head are written in name order, without regard to case, those of one name in the order they were
+  added: the request of `HttpClient.send`, after its `Host` line, which leads also where the caller set it; the head of
+  `httpBuildResponseHead`; and the `HttpFields` of an `HttpAnswer`, which were sent in the order they were added. A common
+  name is sent as it is usually spelled (`Content-Type`) and any other as it was set, where the first two sent each in lower case.
+  Fix: read a field by its name, not by where it stands in the head.
+- `HttpFields.add` throws nothing, and `HttpFieldError.statedByTheConnection` is gone: a `Date`, `Content-Length`,
+  `Transfer-Encoding` or `Connection` that a handler adds is sent as given, in place of the server's own.
+  Fix: remove the `try` and its `otherwise` from `HttpFields.add` (`E3944`), and `statedByTheConnection` from the arms of a
+  `match` on an `HttpFieldError` (`E3034`). Where a handler adds fields it does not choose, such as those of an answer it
+  passes on, leave these four out.
+- `HttpHeaders.set` and `HttpRequest.setHeader` throw `HttpFieldError`: `invalidName` for a name that is no token, such as
+  one with a space or a colon, and `invalidValue` for a value that holds a control byte other than a tab, or a `Host` that is
+  not a host and an optional port.
+  Fix: `try` the call, `try request.setHeader("X-Name", value: v) otherwise (e) 'refused'`, and answer the refusal.
+- The map `HttpHeaders.headers` and its type `HttpHeaders.CaseInsensitiveHeaders` are gone.
+  Fix: use `set`, `get`, `has`, `remove` and `names()`.
+- `HttpRequest.create` throws `HttpError.invalidUrl` for a URL whose path or query holds a space, a control byte or a byte
+  that is not ASCII, and `HttpClient.send` for one whose host is empty or holds a comma.
+  Fix: percent-encode the byte, as `%20` for a space and `%C3%A9` for `é`.
+- `HttpClient.send` throws `HttpError.invalidUrl` for a host that holds a `%`, and for a name whose last part is a number
+  but which is not an address of four decimal numbers, such as `127.1`, `2130706433`, `0x7f000001` or `127.0.0.1.`. A
+  system reads many such names as an address that the client's own rules do not see.
+  Fix: write an address as four decimal numbers, as `127.0.0.1`, and a name with no escape.
+- A `Transfer-Encoding` set on a request or on the headers of `httpBuildResponseHead` is left out of the head, as a
+  `Content-Length` is: the head states the length of its body itself.
+  Fix: give the body as it is, without the coding's framing.
+- `HttpFieldValue.of` throws `invalidValue` for every control byte but a tab.
+  Fix: take the byte out, or send the text encoded, as in Base64.
+- `HttpFieldName from` and `HttpFieldValue from` panic for a literal that `of` refuses.
+  Fix: write a literal that is a field's name (a token) or a field's value (no control byte but a tab).
+- `HttpClient` reads a response as strictly as `HttpServer` reads a request, and throws `HttpError.invalidResponse` for one
+  with both a `Content-Length` and a `Transfer-Encoding`, a `Content-Length` sent twice, also where the two are equal, a
+  transfer coding other than one `chunked`, `chunked` in HTTP/1.0, a status line that is not HTTP/1.x's or whose reason holds
+  a control byte, or a malformed chunk extension or trailer.
+  Fix: have the server send one framing, `Content-Length` or `Transfer-Encoding: chunked`, as RFC 9112 section 6 gives it.
+- `HttpClient` throws `HttpError.invalidResponse` for a head or a trailer section of more than 100 field lines, and for interim
+  responses and a head of more than 64 KiB together.
+  Fix: have the server send fewer or shorter headers.
+- `HttpClient.send` reads the answer of a server that closed before it had the whole request, and returns it, follows
+  its redirect or throws its proxy's refusal, where it threw `sendFailed`.
+  Fix: judge the answer's status as any other's; do not take a sent request's success from the lack of `sendFailed`.
+- `HttpClient` follows a redirect, a 301, 302, 303, 307 or 308 with a `Location`, where it returned the 3xx: `send`, `get`,
+  `post`, `put` and `delete` give the answer of the request that the redirect asks for, and throw
+  `HttpError.redirectRefused` for one that leads from `https` to `http`, one whose `Location` is no `http` or `https` URL,
+  and one past 10 redirects. A redirect to another origin takes no `Authorization` or `Cookie` with it, but a 307 or 308,
+  and a 301 or 302 to a method other than `POST`, send the body to that origin too; and a server can send the client to an
+  address of the client's own machine or network.
+  Fix: where the 3xx itself is wanted, or where a URL or a server is not trusted, make an `HttpRequest`, pass
+  `redirects: HttpRedirects.returned` to `HttpClient.send`, and judge each `Location` yourself.
+- `HttpClient` sends each request through the proxy that `HTTPS_PROXY`, for an `https` URL, or `HTTP_PROXY`, for an
+  `http` one, names, where either case of the name is set and `NO_PROXY` does not cover the URL; a `localhost` or loopback
+  URL goes direct.
+  Fix: where a request must not go by the environment's proxy, pass `proxy: HttpProxy.direct` to `HttpClient.send`.
+- A `Proxy-Authorization` set on a request no longer reaches a server: `HttpClient.send` leaves it out of a direct
+  request and of one through a tunnel, and sends it only on an `http` request to a proxy that has no user name of its own.
+  Fix: give a proxy its user name and password with `HttpProxyServer.setCredentials`, or in its address.
+- `HttpError` has the cases `redirectRefused(reason, location)` and `proxyFailed(error)`, and `StatusCode` the cases
+  `seeOther`, `temporaryRedirect` and `permanentRedirect`, so 303, 307 and 308 are no longer `other`.
+  Fix: add the cases to a `match` that names every one (E2026), and match those three statuses by name.
+- `HttpServer` answers 414 where a request line is longer than `ServerConfig.maxRequestLineBytes`, which was a 431, and 501 for a
+  method of more than 34 bytes and for a transfer coding it does not know before a last `chunked`, which were each a 400.
+  `parseRequestHead` refuses with the same statuses.
+  Fix: a client, or a test, that looked for the old status looks for the new one.
+- `HttpServer` answers 400 to a request whose `Connection` and `Expect` lists hold more than 16 empty members together.
+  Fix: leave out the commas with nothing between them.
+- `HttpServer` answers 400 to an absolute-form request target whose authority is not a host and an optional port, such as one
+  with a user name.
+  Fix: send the target without the user name, and credentials in `Authorization`.
+- In a request with an absolute-form target, `http://example.com/a`, the `Host` that a handler reads from its `RequestHead` is
+  the target's authority, and no longer the `Host` field that was sent.
+  Fix: a handler that took the host from `target()` in this case reads `Host` alone. A client sends the same host in both.
+
+#### Sockets
+
+- `TcpClient.adopt` and `ArrayIterator.create` are `export` (library-internal) rather than `public`, since their
+  parameters are library-tier `__ManagedSocket` and `__ManagedMemory` types that no program could name.
+  Fix: programs use `TcpClient.connect` / `TcpListener.accept` and `Array.createIterator` / `Array.cursor`.
+
+- A read, a send or an accept of a socket made once its deadline has passed is `timedOut` before it takes or sends anything,
+  as Go's is, and so are `readAvailable`, `readAvailableInto`, `trySend` and `tryAccept`. 0.7.0 made the call first and looked
+  at the deadline only where the call would have waited, so bytes that had come, a connection with room and a connection that
+  was waiting were still given past it, and the calls that never wait ignored it. A `send` of much data whose deadline passes
+  part of the way throws `timedOut` with what was sent before then gone.
+  Fix: set the deadline again, or clear it with `0`, before a call that is to take what has come. A service that reads with
+  `readAvailable` under a deadline handles `timedOut`.
+- `TcpClient.sendFile` leaves the connection the write deadline it had before the call: the one `setWriteDeadline` set, passed
+  or not, or none. 0.7.0 left the deadline of the file's last slice, which bounded what was sent after it.
+  Fix: call `setWriteDeadline` after a `sendFile` to bound the sends that follow it.
+- On Windows a `TcpClient.sendFile` whose write deadline passes leaves the connection open, as on Linux and macOS: what had
+  gone stays gone, and what is sent next follows it. 0.7.0 reset the connection there.
+  Fix: `close` the connection after a `sendFile` that threw `timedOut`, where the peer is not to take the part of the file as
+  the whole of an answer.
+- A `TlsStream` whose write deadline has passed when its peer asks for new keys (a TLS 1.3 KeyUpdate) does not send the reply,
+  and the read goes on: every later `send` throws `timedOut`, as in Go. 0.7.0 sent the reply where the connection had room.
+  Fix: `setWriteDeadline(0)` once the sends that a deadline bounds are done.
+- `TcpClient.connect` and `TcpListener.bind` throw `resolveFailed` for an IPv6 literal that writes `::` after all eight of
+  its groups, as `1:2:3:4:5:6:7:8::`, which is no address. 0.7.0 read the eight groups and left the `::` out.
+  Fix: write the address without the `::`.
+
+#### Parsing text
+
+- `float.bitsFromText(text)` returns `FullRangeInt` and throws `ParseError` (`ParseError.invalidFormat` for malformed
+  text, `ParseError.outOfRange` for a magnitude past `f64.max`), matching `float.fromString`, where 0.7.0 returned the
+  reserved union `__FloatTextResult` (`bits(value)`, `overflow`, `malformed`), which is gone.
+  Fix: read the bits with `try float.bitsFromText(text)` and handle `ParseError.invalidFormat` and `ParseError.outOfRange`
+  in `otherwise` instead of matching `bits`, `overflow` and `malformed`.
+- `float.fromString` and `float.bitsFromText` refuse text that is not written as a float literal or a whole number is,
+  such as `.5`, `5.`, `1.e5`, `1.0e`, `_1.0`, `1._0` and `1.0e1_0`, throwing `ParseError.invalidFormat`, where 0.7.0 read
+  each of them as a number.
+  Fix: write a digit on each side of the point and after the `e`, with no `_` in the exponent: `0.5`, `5.0`, `1.0e10`.
+- `URL.parse` and `URL.resolve` refuse a character that RFC 3986 does not let its part of a URL hold: a control character
+  (a line break among them), a space, `"`, `<`, `>`, `\`, `^`, `` ` ``, `{`, `|`, `}`, a `[` or `]` outside an IP literal,
+  and a character that is not ASCII. 0.7.0 took them, so `http://good.test\@other.test/` was a URL of `other.test`. In a
+  path they throw `URLError.invalidPath`, and in a user name, a query or a fragment `URLError.invalidEncoding`. So does an
+  address in `HTTP_PROXY` or `HTTPS_PROXY`, whose user name or password must be percent-encoded.
+  Fix: percent-encode the character, as `%20` for a space and `%5B` for `[`.
+- `URL.parse` throws `URLError.invalidHost` for a host of four numbers that is no IPv4 address, such as `256.1.1.1` or
+  `01.2.3.4`, and takes an empty host before a port: `http://:80/` parses, with the host `""`.
+  Fix: write an address as four numbers from 0 to 255 with no leading zero, and test `host()` for `""` where one is needed.
+- `URL.parse` leaves out only spaces, tabs and line ends at the ends of its text, not other whitespace such as a no-break
+  space, which it refuses.
+  Fix: `trim()` the text before the call.
+- `URL.parse` throws the error of the first part that is at fault: `http://a b/%GG` is `invalidHost`, where it was
+  `invalidEncoding`.
+  Fix: where a program tells the errors apart, expect the one of the first part.
+- `X509.parse` throws `X509Error.invalidEncoding` for a certificate whose subjectAltName or nameConstraints holds a
+  directoryName that is not a valid Name, where 0.7.0 read the certificate. `X509.verify` refuses such a leaf as
+  `invalidCertificate` and leaves such a root or intermediate out.
+  Fix: reissue the certificate with a well-formed directoryName.
+- `X509.parse` throws `X509Error.unsupportedAlgorithm` for a certificate whose signature or public key has an algorithm the
+  library does not verify by (SHA-1 with RSA, ECDSA with SHA-512, P-521, DSA and others), where 0.7.0 read it, and
+  `X509.verify` leaves such a root or intermediate out: a chain that ends in a root signed by itself with SHA-1 is
+  `unknownAuthority`.
+  Fix: pass `acceptUnsupported: true` to `X509.parse` or `X509.verify`. Nothing verifies by such an algorithm with it either.
+- `TlsClientOptions.setTrustedRoots`, a listener whose options ask for client certificates, and `TlsIdentity` refuse a root,
+  or an own first certificate, with such an algorithm: `TlsError.certificateRejected(unsupportedAlgorithm)`.
+  `setTrustedRoots` also refuses a root that does not parse, with `invalidCertificate`, where 0.7.0 left it out in silence.
+  The roots that the system trusts are taken as before.
+  Fix: replace the certificate, or pass `acceptUnsupported: true` to `setTrustedRoots`, `requestClientCertificates` or
+  `requireClientCertificates` to keep the root. Leave a root that does not parse out of the list.
+- A TLS handshake leaves out an intermediate with such an algorithm and judges the chain without it, where 0.7.0 kept it. A
+  chain that needs it is refused as `unknownAuthority`: 0.7.0 refused it as `unsupportedAlgorithm` where the library verifies
+  the chain, and took it where macOS or Windows does and trusted it. An intermediate of such an algorithm that the platform
+  found itself is refused as `unsupportedAlgorithm`.
+  Fix: have the server send intermediates signed with a supported algorithm. Where a program tells the errors apart, expect
+  `unknownAuthority`.
+- `X509.parse` reads a certificate whose authorityKeyIdentifier holds an authorityCertSerialNumber that is empty or is no
+  minimal INTEGER, where 0.7.0 threw `X509Error.invalidEncoding`, and `X509.verify` takes such a certificate where 0.7.0
+  refused it as a leaf and left it out as a root or an intermediate.
+  Fix: where a program or a test relies on the refusal of such a certificate, expect it to be read.
+
+#### JSON
+
+- `JsonError` is a union whose cases carry where the problem is (`JsonPosition`), and it has three new cases:
+  `nestedTooDeeply` (arrays and objects nested more than 512 deep, counted together, where 0.7.0 read any depth and could
+  end with `panic: stack overflow`), `invalidUtf8` (strings whose bytes are not UTF-8, where 0.7.0 read the bytes as they
+  were), and `numberOverflow` (a number too large for a float, where 0.7.0 threw `invalidNumber`). A `match` that names
+  every case of a `JsonError` is `E2026`, and a case is no longer a value to compare with `==`.
+  Fix: add arms for `nestedTooDeeply`, `invalidUtf8` and `numberOverflow`, `match` on the case instead of comparing with
+  `==`, expect `numberOverflow` for overflowing numbers, decode non-UTF-8 text before parsing, and flatten documents nested
+  deeper than 512. The place is `e.position()`.
+
+- `Json.parse` skips a byte order mark before the document, where 0.7.0 threw `JsonError.unexpectedChar`.
+  Fix: none, unless a program relied on the refusal; then look for the mark before parsing.
+
+- `JsonDoc.getInt` throws `JsonAccessError.outOfRange` for a number past `int(i64.min to i64.max)`, where 0.7.0 gave
+  `i64.min`. A `match` that names every case of a `JsonAccessError` is `E2026`.
+  Fix: add an `outOfRange` arm, and read a number that can be that large from `numberText`.
+
+- `JsonDoc.getInt` reads the digits a number was written with: 9007199254740993 and 9223372036854775807 are themselves,
+  where 0.7.0 gave 9007199254740992 and `i64.min`, and 2.9999999999999999999 is 2, where it gave 3.
+  Fix: none, unless the float's reading was wanted, which is `trunc(doc.get(id).numberValue)`.
+
+- `Json.stringify` and `Json.stringifyPrettyNode` throw `JsonWriteError` for a value that JSON cannot hold: NaN and the
+  infinities, which 0.7.0 wrote as `null`, a string or a key that is not UTF-8, whose bytes it wrote as they were, and more
+  than 512 levels of nesting. A call without `try` no longer compiles.
+  Fix: write `try` with an `otherwise`: a `panic` where the document is one `Json.parse` read or holds only finite numbers
+  and UTF-8 text. Add `JsonNode.nullNode()` where a NaN or an infinity was meant to be `null`.
+
+- `Json.quote` and `Json.appendQuoted` throw `JsonQuoteError` for a text that is not UTF-8, whose bytes 0.7.0 wrote as they
+  were. A call without `try` no longer compiles.
+  Fix: write `try` with an `otherwise`: a `panic` where the text is known to be UTF-8.
+
+- A logger writes U+FFFD in a quoted text for each byte that is not UTF-8, where 0.7.0 wrote the byte, so a JSON line is
+  always JSON.
+  Fix: none.
+
+- `Json.stringify` and `Json.stringifyPrettyNode` write a parsed number that had no fraction and no exponent with its own
+  digits: 18446744073709551615 stays as it is, where 0.7.0 wrote 18446744073709552000.0.
+  Fix: expect the digits of the source. To write the float, put `JsonNode.numberNode(node.numberValue)` in the node's
+  place.
+
+- The `stringValue` of a parsed number node holds the number's text, where it was empty.
+  Fix: `match` on a node's `kind` before reading `stringValue`.
+
+- `JsonDoc` has `numberText`, so a program's extension of `JsonDoc` that declares a member of that name is `E3006`.
+  Fix: give the extension's member another name, or remove it and call the type's own.
+
 #### Processes and subprocesses
 
+- A spawn whose `Environment.custom` or `inheritUpdating` names a variable by the empty text, or by a name that holds a `=`
+  past its first byte, throws `spawnFailed`, where 0.7.0 gave the child a variable of another name.
+  Fix: put what follows the first `=` into the value.
 - On Linux, macOS and WASI a variable that a program was started with more than once is its first entry alone:
   `Process.currentEnvironmentEntries()` and every child that inherits the environment leave the later ones out, where
   0.7.0 gave them out until the program set or removed that variable, and an empty entry is no part of the environment.
@@ -921,356 +1277,6 @@ release's version as its heading when the release is cut.
   Fix: where a program compares or reads the text of `take()`, expect the new line and the lines that follow it. `<n>`
   counts the whole lines left out, and `(part of a line omitted)` stands where there is none.
 
-#### Parsing text
-
-- `float.bitsFromText(text)` returns `FullRangeInt` and throws `ParseError` (`ParseError.invalidFormat` for malformed
-  text, `ParseError.outOfRange` for a magnitude past `f64.max`), matching `float.fromString`, where 0.7.0 returned the
-  reserved union `__FloatTextResult` (`bits(value)`, `overflow`, `malformed`), which is gone.
-  Fix: read the bits with `try float.bitsFromText(text)` and handle `ParseError.invalidFormat` and `ParseError.outOfRange`
-  in `otherwise` instead of matching `bits`, `overflow` and `malformed`.
-- `float.fromString` and `float.bitsFromText` refuse text that is not written as a float literal or a whole number is,
-  such as `.5`, `5.`, `1.e5`, `1.0e`, `_1.0`, `1._0` and `1.0e1_0`, throwing `ParseError.invalidFormat`, where 0.7.0 read
-  each of them as a number.
-  Fix: write a digit on each side of the point and after the `e`, with no `_` in the exponent: `0.5`, `5.0`, `1.0e10`.
-- `URL.parse` and `URL.resolve` refuse a character that RFC 3986 does not let its part of a URL hold: a control character
-  (a line break among them), a space, `"`, `<`, `>`, `\`, `^`, `` ` ``, `{`, `|`, `}`, a `[` or `]` outside an IP literal,
-  and a character that is not ASCII. 0.7.0 took them, so `http://good.test\@other.test/` was a URL of `other.test`. In a
-  path they throw `URLError.invalidPath`, and in a user name, a query or a fragment `URLError.invalidEncoding`. So does an
-  address in `HTTP_PROXY` or `HTTPS_PROXY`, whose user name or password must be percent-encoded.
-  Fix: percent-encode the character, as `%20` for a space and `%5B` for `[`.
-- `URL.parse` throws `URLError.invalidHost` for a host of four numbers that is no IPv4 address, such as `256.1.1.1` or
-  `01.2.3.4`, and takes an empty host before a port: `http://:80/` parses, with the host `""`.
-  Fix: write an address as four numbers from 0 to 255 with no leading zero, and test `host()` for `""` where one is needed.
-- `URL.parse` leaves out only spaces, tabs and line ends at the ends of its text, not other whitespace such as a no-break
-  space, which it refuses.
-  Fix: `trim()` the text before the call.
-- `URL.parse` throws the error of the first part that is at fault: `http://a b/%GG` is `invalidHost`, where it was
-  `invalidEncoding`.
-  Fix: where a program tells the errors apart, expect the one of the first part.
-- `HttpClient` sends `Content-Length: 0` with a `POST`, `PUT` or `PATCH` that has no body, where 0.7.0 sent no length and some
-  servers answered 411.
-  Fix: none is needed, unless a server or a test compares the bytes of the request: expect the field.
-- `X509.parse` throws `X509Error.invalidEncoding` for a certificate whose subjectAltName or nameConstraints holds a
-  directoryName that is not a valid Name, where 0.7.0 read the certificate. `X509.verify` refuses such a leaf as
-  `invalidCertificate` and leaves such a root or intermediate out.
-  Fix: reissue the certificate with a well-formed directoryName.
-- `X509.parse` throws `X509Error.unsupportedAlgorithm` for a certificate whose signature or public key has an algorithm the
-  library does not verify by (SHA-1 with RSA, ECDSA with SHA-512, P-521, DSA and others), where 0.7.0 read it, and
-  `X509.verify` leaves such a root or intermediate out: a chain that ends in a root signed by itself with SHA-1 is
-  `unknownAuthority`.
-  Fix: pass `acceptUnsupported: true` to `X509.parse` or `X509.verify`. Nothing verifies by such an algorithm with it either.
-- `TlsClientOptions.setTrustedRoots`, a listener whose options ask for client certificates, and `TlsIdentity` refuse a root,
-  or an own first certificate, with such an algorithm: `TlsError.certificateRejected(unsupportedAlgorithm)`.
-  `setTrustedRoots` also refuses a root that does not parse, with `invalidCertificate`, where 0.7.0 left it out in silence.
-  The roots that the system trusts are taken as before.
-  Fix: replace the certificate, or pass `acceptUnsupported: true` to `setTrustedRoots`, `requestClientCertificates` or
-  `requireClientCertificates` to keep the root. Leave a root that does not parse out of the list.
-- A TLS handshake leaves out an intermediate with such an algorithm and judges the chain without it, where 0.7.0 kept it. A
-  chain that needs it is refused as `unknownAuthority`: 0.7.0 refused it as `unsupportedAlgorithm` where the library verifies
-  the chain, and took it where macOS or Windows does and trusted it. An intermediate of such an algorithm that the platform
-  found itself is refused as `unsupportedAlgorithm`.
-  Fix: have the server send intermediates signed with a supported algorithm. Where a program tells the errors apart, expect
-  `unknownAuthority`.
-- `X509.parse` reads a certificate whose authorityKeyIdentifier holds an authorityCertSerialNumber that is empty or is no
-  minimal INTEGER, where 0.7.0 threw `X509Error.invalidEncoding`, and `X509.verify` takes such a certificate where 0.7.0
-  refused it as a leaf and left it out as a root or an intermediate.
-  Fix: where a program or a test relies on the refusal of such a certificate, expect it to be read.
-
-#### JSON
-
-- `Json.parse` throws `JsonError.nestedTooDeeply` for arrays and objects nested more than 512 deep, counted together,
-  where 0.7.0 read any depth and could end the program with `panic: stack overflow`. A `match` that names every case of a
-  `JsonError` is `E2026`.
-  Fix: add a `nestedTooDeeply` arm. No setting raises the limit, so whatever writes a deeper document has to flatten it.
-
-- `JsonError` is a union whose cases say where the problem is, and it has two more: `invalidUtf8` and `numberOverflow`. A
-  number too large for a float is `numberOverflow`, where 0.7.0 threw `invalidNumber`. A `match` that names every case is
-  `E2026`, and a case is no longer a value to compare with `==`.
-  Fix: add the two arms, expect `numberOverflow` for such a number, and `match` on the case instead of comparing it. The
-  place is `e.position()`.
-
-- `Json.parse` throws `JsonError.invalidUtf8` for a string whose bytes are not UTF-8, where 0.7.0 read the bytes as they were.
-  Fix: decode the text from the encoding it is in before parsing it.
-
-- `Json.parse` skips a byte order mark before the document, where 0.7.0 threw `JsonError.unexpectedChar`.
-  Fix: none, unless a program relied on the refusal; then look for the mark before parsing.
-
-- `JsonDoc.getInt` throws `JsonAccessError.outOfRange` for a number past `int(i64.min to i64.max)`, where 0.7.0 gave
-  `i64.min`. A `match` that names every case of a `JsonAccessError` is `E2026`.
-  Fix: add an `outOfRange` arm, and read a number that can be that large from `numberText`.
-
-- `JsonDoc.getInt` reads the digits a number was written with: 9007199254740993 and 9223372036854775807 are themselves,
-  where 0.7.0 gave 9007199254740992 and `i64.min`, and 2.9999999999999999999 is 2, where it gave 3.
-  Fix: none, unless the float's reading was wanted, which is `trunc(doc.get(id).numberValue)`.
-
-- `Json.stringify` and `Json.stringifyPrettyNode` throw `JsonWriteError` for a value that JSON cannot hold: NaN and the
-  infinities, which 0.7.0 wrote as `null`, a string or a key that is not UTF-8, whose bytes it wrote as they were, and more
-  than 512 levels of nesting. A call without `try` no longer compiles.
-  Fix: write `try` with an `otherwise`: a `panic` where the document is one `Json.parse` read or holds only finite numbers
-  and UTF-8 text. Add `JsonNode.nullNode()` where a NaN or an infinity was meant to be `null`.
-
-- `Json.quote` and `Json.appendQuoted` throw `JsonQuoteError` for a text that is not UTF-8, whose bytes 0.7.0 wrote as they
-  were. A call without `try` no longer compiles.
-  Fix: write `try` with an `otherwise`: a `panic` where the text is known to be UTF-8.
-
-- A logger writes U+FFFD in a quoted text for each byte that is not UTF-8, where 0.7.0 wrote the byte, so a JSON line is
-  always JSON.
-  Fix: none.
-
-- `Json.stringify` and `Json.stringifyPrettyNode` write a parsed number that had no fraction and no exponent with its own
-  digits: 18446744073709551615 stays as it is, where 0.7.0 wrote 18446744073709552000.0.
-  Fix: expect the digits of the source. To write the float, put `JsonNode.numberNode(node.numberValue)` in the node's
-  place.
-
-- The `stringValue` of a parsed number node holds the number's text, where it was empty.
-  Fix: `match` on a node's `kind` before reading `stringValue`.
-
-- `JsonDoc` has `numberText`, so a program's extension of `JsonDoc` that declares a member of that name is `E3006`.
-  Fix: give the extension's member another name, or remove it and call the type's own.
-
-#### Streams
-
-- `StreamError` has a case `compressed(error)`, for compressed data that cannot be decompressed, and since it is thrown by
-  writes too, its `displayReason()` says `the stream timed out` and `the stream failed: <reason>` where it said `the read
-  timed out` and `the read failed: <reason>`. A `match` that names every case of a `StreamError` is `E2026`.
-  Fix: add a `compressed(error)` arm, or `compressed` to an arm that shares its action, and expect the new texts where a
-  program's output or a comparison holds the old ones.
-
-- `StreamReader` is a `ByteSource`, with a public `readSome(most)`, and `FileSource` is a `ByteStore`, with `size` and
-  `readAt`. A program's extension that declares a member of one of these names on that type is `E3006`, and one that makes
-  `StreamReader` a `ByteSource` itself is `E3941`.
-  Fix: give the extension's member another name, or remove it and call the type's own; delete an extension that declares
-  the conformance.
-
-#### Files
-
-- On Linux and macOS a write past the process's limit of a file's size (`ulimit -f`) fails with an error,
-  `FileWriteError.failed` from the file writers, where 0.7.0 ended the program by `SIGXFSZ` (status 153 in a shell) and nothing
-  after the write ran. A `print` to a file at the limit is dropped, as one to a full disk is, and a `SIGXFSZ` sent to the
-  program from outside is ignored. A child still starts with the default action.
-  Fix: handle the error of the write, such as the one `File.writeText` throws, and end the program there where it should
-  not go on.
-- One `readSome` of a file gives at most 16 MiB, where 0.7.0 gave as many bytes as were asked for
-  (`reader.source.readSome(20000000)`).
-  Fix: read until `readSome` gives an empty array, or use `readToEnd`, `readBytes` or `File.readRange`.
-- `writeNewFile` creates its path exclusively. If the path already exists, the call leaves it intact and reports
-  `ReplaceError.unwritten(FileWriteError.alreadyExists)`.
-  Fix: use `File.writeBinary` to truncate an existing file or `File.replace` to publish the new bytes atomically.
-- `renameInto` moves a file aside only to a name that nothing has. A file already at `aside` is left as it is and the call
-  throws `ReplaceError.unmovedAside(FileRenameError.alreadyExists)`, where 0.7.0 moved the file of the target over it. Its
-  move back after a refused rename likewise leaves a file that another writer has put at the target meanwhile, and throws
-  `stranded`.
-  Fix: delete the earlier file at `aside` before the call, or give a new name.
-- On Linux and macOS `renameInto` with `keepsEarlier` moves a symbolic link whose target is gone aside (`movedAside`), as it
-  does a file, where 0.7.0 renamed over it (`nothingThere`). On Windows it moves a symbolic link to a directory that is gone
-  aside too, where 0.7.0 threw `directoryThere`.
-  Fix: none where `movedAside` is handled as for a file; delete the link first to have `nothingThere`.
-- A spawn whose `Environment.custom` or `inheritUpdating` names a variable by the empty text, or by a name that holds a `=`
-  past its first byte, throws `spawnFailed`, where 0.7.0 gave the child a variable of another name.
-  Fix: put what follows the first `=` into the value.
-- Neither the sweep of `BesideSweep.byWriter` nor `endedBesideFiles` takes the `aside` file of an ended process while no file
-  is at its target: it may be the only copy of what was there.
-  Fix: where that copy is not wanted, delete it, or write the target, after which the next sweep removes it.
-- `besideOf` names a file `maxon.tmp-<space>-<pid>-<role>-<nanoseconds>-<tag>` in the target's directory, where the tag is a
-  digest of the target's name, in place of `<target>.tmp-<space>-<pid>-<role>-<nanoseconds>`: a name is no longer for a longer
-  target, so a file of any name can be replaced.
-  Fix: take the path from `besideOf(...).path(role)`, and ask `namesBesideFile` whether a path is such a file, rather than
-  building the name from the target's.
-- On Linux `FilePath.resolvedPhysically()` needs no `/proc`. It walks the path itself and follows up to 255 links, where
-  0.7.0 followed 40. A relative path in a removed working directory throws `notFound`, where 0.7.0 gave a path ending
-  ` (deleted)`, and one below a directory that the process may not search throws `accessDenied`.
-  Fix: none, but give search permission on the directories above the working directory where a relative path is resolved.
-- On macOS `FilePath.resolvedPhysically()` asks the system for the path without opening the file. It names a file that the
-  program may not read and a socket, where 0.7.0 threw `accessDenied` and `failed`, and a FIFO, where 0.7.0 waited for
-  a writer, for ever where none came. A `/dev/fd/N` path, `/dev/stdin` among them, is answered as `realpath` answers it,
-  `/dev/fd/N`, where 0.7.0 gave the path of the file that was open there, or threw `failed` where that was a pipe.
-  A relative path in a removed working directory throws `notFound`, where 0.7.0 gave the path the directory had.
-  Fix: none for a file that was refused before. Where the path of the file behind a standard stream was wanted, give the
-  program that file's path.
-- On Windows a write that replaces a hidden or a system file succeeds and keeps the file's attributes: `File.writeText`,
-  `File.writeBinary`, `FileWriter.open` and a child's `OutputDestination.file`, where 0.7.0 refused each with access denied.
-  Fix: none needed. A program that relied on the refusal checks the attribute itself before it writes.
-- On Windows `File.createText` and `FileWriter.openNew` at a symbolic link whose target is gone throw `alreadyExists`, as they
-  do on Linux and macOS, where 0.7.0 made the file that the link names.
-  Fix: delete the link first, or create the file at the path that it names (`Link.target`).
-- `File.readLink` and `FileLinkError` are gone: `Link.target(path)` gives the text of a link and throws `LinkError`, which has the
-  case `busy` besides. A path that ends in a separator names no link on any system: `Link.target` of `link/` throws `notALink`
-  where the link leads to a directory, and `notFound` where it does not.
-  Fix: write `Link.target` for `File.readLink` (`E3004`) and `LinkError` for `FileLinkError` (`E3011`), add a `busy` arm to each
-  `match` on it (`E2026`), and take the separator off a path to read the link itself.
-- `FileKind` has the case `junction`, and on Windows `File.linkMode` of a junction is `FileKind.junction`, not
-  `irregular`.
-  Fix: add a `junction` arm to each `match` on a `FileKind` (`E2026`), and test for `junction` where the program took
-  `irregular` for a junction.
-- On Windows a volume mounted in a folder is no link and no delete removes it: `Link.target` of the folder throws
-  `notALink`, where `File.readLink` of 0.7.0 gave the volume's name (`\??\Volume{…}\`), and `Directory.delete` of it throws `deleteFailed`, where
-  0.7.0 removed the folder. `Directory.removeTree` of a tree that holds one leaves it and answers it, where 0.7.0 removed
-  the folder too.
-  Fix: take the volume off its folder first (`mountvol <folder> /D`), and then delete the folder. Where `File.readLink` told
-  whether a volume is mounted, compare `File.linkMode(path).kind` with `FileKind.irregular`, which such a folder is.
-- On Linux and macOS `Directory.removeTree` and `Directory.removeContents` leave a volume mounted inside the tree with all it holds
-  and answer the directory it is mounted at. 0.7.0 answered that directory too, but **deleted every file of the volume**.
-  `Directory.removeTree` of a directory that a volume is mounted at answers it and deletes nothing, where 0.7.0 emptied the volume,
-  and a call that waits for busy entries does not wait for one.
-  Fix: to empty a volume call `Directory.removeContents` with the directory it is mounted at; to remove that directory unmount the
-  volume first.
-- On Windows `Link.target` of a link or a junction to a folder of a volume by its GUID gives a path that can be opened,
-  `\\?\Volume{…}\…`, where `File.readLink` of 0.7.0 gave `\??\Volume{…}\…`, which Windows' calls do not take. A link that holds no text the system
-  reads, such as one that WSL makes, throws `failed`, where 0.7.0 threw `notALink`.
-  Fix: use the text as it is, and remove code that wrote `\\?\` for its `\??\`. Match `failed` where such a link is met.
-- `File.delete` deletes only files and `Directory.delete` only empty directories, on every system: a link of any kind, a junction
-  and one whose target is gone among them, throws `isLink` from both and stays, and `Link.delete` deletes it. 0.7.0's
-  `File.delete` removed a link, but on Windows threw `accessDenied` for a link to a directory and a junction, which its
-  `Directory.delete` removed there; for any other link `Directory.delete` threw `deleteFailed`.
-  `File.delete` and `deleteWhileBusy` throw `FileDeleteError` (`notFound`, `accessDenied`, `busy`, `isLink`, `isDirectory`,
-  `failed`), where 0.7.0 threw `FileAccessError`, and a directory there is `isDirectory`, not `accessDenied`. A file given to
-  `Directory.delete` is `notADirectory`, not `deleteFailed`. `DirectoryDeleteError` has the cases `isLink` and `notADirectory`.
-  Fix: delete a link with `Link.delete(path)`, whose error is a `LinkError`. Where a program may meet either, call `File.delete`
-  and, on `isLink`, `Link.delete`. Write `FileDeleteError` for the `FileAccessError` of a delete (`E3005`), and add the new cases
-  to each `match` on the error of a delete (`E2026`).
-- `File.delete` and `Directory.delete` of a path that ends in a separator (`a/`, on Windows also `a\`) answer for the directory
-  it leads to, never for the file or the link before the separator, on every system. `File.delete` deletes nothing: a directory
-  there, through a link or a junction too, is `isDirectory`, and anything else is `notFound`. `Directory.delete` removes an
-  empty directory, throws `deleteFailed` for a link to a directory and removes neither, and throws `notFound` after a file, a
-  link to one or a link whose target is gone. So `Directory.removeTree` of a link to a directory so spelled answers it and
-  removes nothing. On Windows 0.7.0 threw `failed` from `File.delete` and `deleteFailed` from `Directory.delete` for `file\`,
-  and for `link\` or `junction\` to a directory threw `accessDenied` from `File.delete` and removed the link with
-  `Directory.delete`. On Linux 0.7.0 `File.delete` of `link/` threw `notFound`, and `removeTree` of it answered that nothing was
-  left.
-  Fix: take the separator off to name the entry itself, and match `isDirectory` where `File.delete` is given a directory.
-- On Linux and macOS `File.renameNew` of a directory below itself (`d` to `d/new`) throws `failed`, as `File.rename` does, where
-  0.7.0 threw `accessDenied` (`notFound` on Linux for `d/new/`), and so does one of a directory on a file system that has no
-  exclusive rename.
-  Fix: match `failed` there.
-- On Windows `File.info` and `File.mode` report a reparse point that is no link as itself, `irregular` where it is a file: an app
-  execution alias under `WindowsApps` threw `failed`. The page file, which threw `busy`, has its size, its times and the kind
-  `regular`. A path on a server that is not there is `notFound`, where it was `failed`.
-  Fix: none needed. A program that took `failed` for an alias, or `busy` for the page file, gets an answer there.
-- On Windows `File.exists`, `Directory.exists` and `Directory.isDirectory` answer for what a link names, as they do on Linux and
-  macOS: a symbolic link or a junction whose target is gone is not there, where 0.7.0 said that it is. The page file and a
-  device such as `NUL`, which 0.7.0 said are not there, are.
-  Fix: use `File.linkMode(path)` to ask about the link itself; it throws `notFound` where there is none.
-- `Directory.currentPath()` throws `PathResolveError`: `notFound` for a working directory that has been removed, which
-  Linux and macOS allow, `accessDenied` for one the process may not look up, and `failed` for any other refusal, where
-  0.7.0 panicked.
-  Fix: write `try Directory.currentPath() otherwise ...` at each call, with the handling the program wants, such as
-  `panic("no working directory")`.
-- A `FileLock.acquire` or `acquireAnnouncing` that waits for a lock the program itself holds parks its green thread. A program
-  in which nothing can run any longer ends with `fatal error: all green threads are asleep - deadlock!`, a line such as
-  `main waits for the lock of the file two-locks.lock, which this program holds` and exit code 2, where 0.7.0 hung: a second
-  `acquire` by the holder of a file's exclusive lock is one. The other coroutines of a waiting green thread also run
-  meanwhile, where 0.7.0 ran none of them until the lock was taken, so what they do can come in another order. This holds for files
-  on ext2, ext3, ext4, xfs, btrfs, tmpfs or f2fs on Linux, on a local APFS or HFS+ volume on macOS and on a local NTFS volume
-  on Windows. A wait for a lock that another process holds, or for a file on any other file system, such as the overlayfs of a container, is as in
-  0.7.0. A volume of the list on which two files have one identity can have a wait reported that is none: two cloned NTFS volumes, a driver that
-  calls its file system NTFS while its file indexes are not unique, and a tmpfs with 32-bit inode numbers once they have wrapped.
-  Fix: release the lock before asking for the same file again, or ask with `tryAcquire`, which never waits. Where code relied
-  on a coroutine having its lock before the next line ran, `await` that coroutine before that line.
-
-#### Maps, sets and HTTP
-
-- A `Map` or `Set` of at most eight entries no longer iterates in the order of insertion: its order differs between runs, as
-  a larger one's does.
-  Fix: sort the keys, or keep an `Array` beside the map, where an order is needed.
-- The fields of an HTTP head are written in name order, without regard to case, those of one name in the order they were
-  added: the request of `HttpClient.send`, after its `Host` line, which leads also where the caller set it; the head of
-  `httpBuildResponseHead`; and the `HttpFields` of an `HttpAnswer`, which were sent in the order they were added. A common
-  name is sent as it is usually spelled (`Content-Type`) and any other as it was set, where the first two sent each in lower case.
-  Fix: read a field by its name, not by where it stands in the head.
-- `HttpFields.add` throws nothing, and `HttpFieldError.statedByTheConnection` is gone: a `Date`, `Content-Length`,
-  `Transfer-Encoding` or `Connection` that a handler adds is sent as given, in place of the server's own.
-  Fix: remove the `try` and its `otherwise` from `HttpFields.add` (`E3944`), and `statedByTheConnection` from the arms of a
-  `match` on an `HttpFieldError` (`E3034`). Where a handler adds fields it does not choose, such as those of an answer it
-  passes on, leave these four out.
-- `HttpHeaders.set` and `HttpRequest.setHeader` throw `HttpFieldError`: `invalidName` for a name that is no token, such as
-  one with a space or a colon, and `invalidValue` for a value that holds a control byte other than a tab, or a `Host` that is
-  not a host and an optional port.
-  Fix: `try` the call, `try request.setHeader("X-Name", value: v) otherwise (e) 'refused'`, and answer the refusal.
-- The map `HttpHeaders.headers` and its type `HttpHeaders.CaseInsensitiveHeaders` are gone.
-  Fix: use `set`, `get`, `has`, `remove` and `names()`.
-- `HttpRequest.create` throws `HttpError.invalidUrl` for a URL whose path or query holds a space, a control byte or a byte
-  that is not ASCII, and `HttpClient.send` for one whose host is empty or holds a comma.
-  Fix: percent-encode the byte, as `%20` for a space and `%C3%A9` for `é`.
-- `HttpClient.send` throws `HttpError.invalidUrl` for a host that holds a `%`, and for a name whose last part is a number
-  but which is not an address of four decimal numbers, such as `127.1`, `2130706433`, `0x7f000001` or `127.0.0.1.`. A
-  system reads many such names as an address that the client's own rules do not see.
-  Fix: write an address as four decimal numbers, as `127.0.0.1`, and a name with no escape.
-- A `Transfer-Encoding` set on a request or on the headers of `httpBuildResponseHead` is left out of the head, as a
-  `Content-Length` is: the head states the length of its body itself.
-  Fix: give the body as it is, without the coding's framing.
-- `HttpFieldValue.of` throws `invalidValue` for every control byte but a tab.
-  Fix: take the byte out, or send the text encoded, as in Base64.
-- `HttpFieldName from` and `HttpFieldValue from` panic for a literal that `of` refuses.
-  Fix: write a literal that is a field's name (a token) or a field's value (no control byte but a tab).
-- `HttpClient` reads a response as strictly as `HttpServer` reads a request, and throws `HttpError.invalidResponse` for one
-  with both a `Content-Length` and a `Transfer-Encoding`, a `Content-Length` sent twice, also where the two are equal, a
-  transfer coding other than one `chunked`, `chunked` in HTTP/1.0, a status line that is not HTTP/1.x's or whose reason holds
-  a control byte, or a malformed chunk extension or trailer.
-  Fix: have the server send one framing, `Content-Length` or `Transfer-Encoding: chunked`, as RFC 9112 section 6 gives it.
-- `HttpClient` throws `HttpError.invalidResponse` for a head or a trailer section of more than 100 field lines, and for interim
-  responses and a head of more than 64 KiB together.
-  Fix: have the server send fewer or shorter headers.
-- `HttpClient.send` reads the answer of a server that closed before it had the whole request, and returns it, follows
-  its redirect or throws its proxy's refusal, where it threw `sendFailed`.
-  Fix: judge the answer's status as any other's; do not take a sent request's success from the lack of `sendFailed`.
-- `HttpClient` follows a redirect, a 301, 302, 303, 307 or 308 with a `Location`, where it returned the 3xx: `send`, `get`,
-  `post`, `put` and `delete` give the answer of the request that the redirect asks for, and throw
-  `HttpError.redirectRefused` for one that leads from `https` to `http`, one whose `Location` is no `http` or `https` URL,
-  and one past 10 redirects. A redirect to another origin takes no `Authorization` or `Cookie` with it, but a 307 or 308,
-  and a 301 or 302 to a method other than `POST`, send the body to that origin too; and a server can send the client to an
-  address of the client's own machine or network.
-  Fix: where the 3xx itself is wanted, or where a URL or a server is not trusted, make an `HttpRequest`, pass
-  `redirects: HttpRedirects.returned` to `HttpClient.send`, and judge each `Location` yourself.
-- `HttpClient` sends each request through the proxy that `HTTPS_PROXY`, for an `https` URL, or `HTTP_PROXY`, for an
-  `http` one, names, where either case of the name is set and `NO_PROXY` does not cover the URL; a `localhost` or loopback
-  URL goes direct.
-  Fix: where a request must not go by the environment's proxy, pass `proxy: HttpProxy.direct` to `HttpClient.send`.
-- A `Proxy-Authorization` set on a request no longer reaches a server: `HttpClient.send` leaves it out of a direct
-  request and of one through a tunnel, and sends it only on an `http` request to a proxy that has no user name of its own.
-  Fix: give a proxy its user name and password with `HttpProxyServer.setCredentials`, or in its address.
-- `HttpError` has the cases `redirectRefused(reason, location)` and `proxyFailed(error)`, and `StatusCode` the cases
-  `seeOther`, `temporaryRedirect` and `permanentRedirect`, so 303, 307 and 308 are no longer `other`.
-  Fix: add the cases to a `match` that names every one (E2026), and match those three statuses by name.
-- `HttpServer` answers 414 where a request line is longer than `ServerConfig.maxRequestLineBytes`, which was a 431, and 501 for a
-  method of more than 34 bytes and for a transfer coding it does not know before a last `chunked`, which were each a 400.
-  `parseRequestHead` refuses with the same statuses.
-  Fix: a client, or a test, that looked for the old status looks for the new one.
-- `HttpServer` answers 400 to a request whose `Connection` and `Expect` lists hold more than 16 empty members together.
-  Fix: leave out the commas with nothing between them.
-- `HttpServer` answers 400 to an absolute-form request target whose authority is not a host and an optional port, such as one
-  with a user name.
-  Fix: send the target without the user name, and credentials in `Authorization`.
-- In a request with an absolute-form target, `http://example.com/a`, the `Host` that a handler reads from its `RequestHead` is
-  the target's authority, and no longer the `Host` field that was sent.
-  Fix: a handler that took the host from `target()` in this case reads `Host` alone. A client sends the same host in both.
-
-#### Sockets
-
-- `TcpClient.adopt` and `ArrayIterator.create` are `export` (library-internal) rather than `public`, since their
-  parameters are library-tier `__ManagedSocket` and `__ManagedMemory` types that no program could name.
-  Fix: programs use `TcpClient.connect` / `TcpListener.accept` and `Array.createIterator` / `Array.cursor`.
-
-- A read, a send or an accept of a socket made once its deadline has passed is `timedOut` before it takes or sends anything,
-  as Go's is, and so are `readAvailable`, `readAvailableInto`, `trySend` and `tryAccept`. 0.7.0 made the call first and looked
-  at the deadline only where the call would have waited, so bytes that had come, a connection with room and a connection that
-  was waiting were still given past it, and the calls that never wait ignored it. A `send` of much data whose deadline passes
-  part of the way throws `timedOut` with what was sent before then gone.
-  Fix: set the deadline again, or clear it with `0`, before a call that is to take what has come. A service that reads with
-  `readAvailable` under a deadline handles `timedOut`.
-- `TcpClient.sendFile` leaves the connection the write deadline it had before the call: the one `setWriteDeadline` set, passed
-  or not, or none. 0.7.0 left the deadline of the file's last slice, which bounded what was sent after it.
-  Fix: call `setWriteDeadline` after a `sendFile` to bound the sends that follow it.
-- On Windows a `TcpClient.sendFile` whose write deadline passes leaves the connection open, as on Linux and macOS: what had
-  gone stays gone, and what is sent next follows it. 0.7.0 reset the connection there.
-  Fix: `close` the connection after a `sendFile` that threw `timedOut`, where the peer is not to take the part of the file as
-  the whole of an answer.
-- A `TlsStream` whose write deadline has passed when its peer asks for new keys (a TLS 1.3 KeyUpdate) does not send the reply,
-  and the read goes on: every later `send` throws `timedOut`, as in Go. 0.7.0 sent the reply where the connection had room.
-  Fix: `setWriteDeadline(0)` once the sends that a deadline bounds are done.
-- `TcpClient.connect` and `TcpListener.bind` throw `resolveFailed` for an IPv6 literal that writes `::` after all eight of
-  its groups, as `1:2:3:4:5:6:7:8::`, which is no address. 0.7.0 read the eight groups and left the `::` out.
-  Fix: write the address without the `::`.
-
 #### Threads
 
 - A program whose green threads need more than 10,000 threads at once, as one with that many blocking calls under way does,
@@ -1280,13 +1286,6 @@ release's version as its heading when the release is cut.
   green thread runs on a thread whose priority, user or signal mask it changed. In 0.7.0 the thread went on to run others. What the
   system ties to the thread ends with it: on Linux a process that it traces, on Windows one that it debugs.
   Fix: call `Scheduler.unpinFromMachine()` for each pin before the green thread finishes, where its thread is to live on.
-
-- On Linux, `SampledProcess.base(held)` gives the held thread's thread pointer (x64's `fs_base`, arm64's `tpidr_el0`), as it gives the
-  TEB on Windows and the TSD on macOS. 0.7.0 always gave none.
-  Fix: a sampler that took none as the sign of a Linux process asks for the target with `#if os(Linux)`.
-- On Windows, `SampledProcess.cycles` answers `running` for a thread that is on a processor, as it does on Linux and macOS.
-  0.7.0 answered `settled` for every thread.
-  Fix: handle `running` in the `match`, or call `leastCycles()`.
 
 - `Scheduler.processorCount()` keeps the count that the program started with. 0.7.0 worked it out again at each call, so it followed
   a `MAXON_MAX_PROCS` that the program set for itself, an affinity mask or a CPU quota that changed, while the scheduler did not.
@@ -1332,10 +1331,11 @@ release's version as its heading when the release is cut.
   does, before the program's own output and on the same standard output, and hands them the command's standard input: a
   script that reads the output of a piped `execute` reads both.
   Fix: have the targets print with `printError`, or move the file or folder out of the directory of the project file.
-- A target of a project file that runs a generator of its own project by `maxon execute <folder>` or `maxon build <folder>`
-  is refused: the command would run the target again to learn how the folder is built. 0.7.0 ran the generator.
-  Fix: move the step to a task of a `.maxtasks` file that no target starts, move the folder out of the directory of the
-  project file, or name the file itself (`maxon execute gen/main.maxon`) where the program is one file.
+- A target of a project file that runs a generator of its own project by `maxon execute` or `maxon build` on a folder or
+  file inside the project is refused: the command would run the target again to learn how that folder or file is built.
+  0.7.0 ran the generator.
+  Fix: move the step to a task of a `.maxtasks` file that no target starts, or move the folder or file out of the directory
+  of the project file.
 - A command that is given a directory, a build of a project and the language server skip a source file, a test file and a
   project file whose name starts with `.`, as they skip such a directory. 0.7.0 read them. A file named on the command line
   is read whatever its name.
@@ -1343,12 +1343,56 @@ release's version as its heading when the release is cut.
 
 #### Sampler
 
+- On Linux, `SampledProcess.base(held)` gives the held thread's thread pointer (x64's `fs_base`, arm64's `tpidr_el0`), as it gives the
+  TEB on Windows and the TSD on macOS. 0.7.0 always gave none.
+  Fix: a sampler that took none as the sign of a Linux process asks for the target with `#if os(Linux)`.
+- On Windows, `SampledProcess.cycles` answers `running` for a thread that is on a processor, as it does on Linux and macOS.
+  0.7.0 answered `settled` for every thread.
+  Fix: handle `running` in the `match`, or call `leastCycles()`.
 - `HeldRegisters.vectorLows` is gone: `SampledProcess.hold` reads only the program counter and general registers on every
   system, avoiding a second register-state read per hold, so reading `held.registers.vectorLows` is now `E3019`.
   Fix: call `try process.vectorLows(held)` (returning `Option with HeldRegisterWords`) while the thread is still held when vector registers are needed.
 
 ### Added
 
+- **C libraries (`foreign type` and `foreign pointer`)**: call dynamic or statically linked (`.lib`/`.a`) C libraries on
+  x64 Windows, x64 and arm64 Linux, and arm64 macOS without a C compiler or system linker. C code runs in an isolated worker
+  process so a crash or exit in C becomes a typed Maxon error. Supports C scalars, structs by value, arrays, strings,
+  `mutates`/`sets`/`consumes` parameters, nullable `Option` pointers, `uses` with per-instance lifecycle, worker memory
+  (`allocate`, `ForeignBlock`, `readMemory`), pointer constants (`ForeignPointer.constant`), one-shot and retained Maxon
+  callbacks (including C background threads answered during calls or via `serve`), per-call deadlines (`setDeadline`), and
+  cross-thread cancellation (`ender()` / `ForeignEnder`).
+- **`maxon safeffi check` and `maxon safeffi generate`**: check `foreign` declarations against C headers and libraries, or
+  generate declarations (and starter tests with `--tests`) from C headers. `maxon build`, `run`, and `test` keep C library
+  declarations declared in a project file up to date, while `check`, `lint`, `safeffi check`, and the language server report
+  drift without writing files.
+- **Byte streams, compression, and checksums**: added `ByteSink`, `ByteStore`, `BytesSource`, `BytesSink`, `FileSink`,
+  hardware-accelerated `Crc32`, `DeflateReader`/`DeflateWriter`, and `GzipReader`/`GzipWriter`/`Gzip`.
+- **HTTP redirects, proxies, and streaming**: `HttpClient.send` follows redirects (up to 10 by default, stripping
+  cross-origin credentials, with `HttpResponse.url()` and 303/307/308 status codes) and supports HTTP/HTTPS proxies via
+  `HttpProxy` (`fromEnvironment`, `through`, `direct`) and `HttpProxyServer`. `HttpResponder.openStream` (`HttpStream`)
+  streams responses and reports client disconnects.
+- **In-process CPU profiling (`MAXON_CPU_PROFILE`)**: any ordinary build can profile itself from startup on Windows, Linux,
+  and macOS by setting `MAXON_CPU_PROFILE=<rate>:<path>`, writing a `.mxcpu` profile file.
+- **Canra specifications (`maxon spec`)**: added `maxon spec search`, `add`, `outdated`, and `update` to save and update
+  Canra specifications, `maxon spec-test` to run saved spec vectors on every target, and matching `spec_*` tools in
+  `maxon mcp`. `maxon init` also writes a project `AGENTS.md`.
+- **Fast I/O, search, and encoding helpers**: added `ByteSearch` and `ByteNeedles` for fast single- and multi-needle byte
+  search, `ByteCopy`, `Bits` (`leadingZeros`, `trailingZeros`, `ones`, `rotateLeft`), `Directory.entries` (with entry kinds),
+  `File.openPlain`, `File.device`, `FileSource.readInto`/`readIntoAt`/`openedSize`/`isAtEnd`, `Console.kind` (terminal, file,
+  pipe, or socket) and `Console.write`, `PercentEncoding`, `Strconv.appendInt`/`appendUint`, and public UTF-8 byte helpers
+  (`utf8DecodeBytes`, `utf8SubpartWidth`, `utf8CharacterStart`, `utf8IsWellFormed`).
+- **`TreeLeft` for process-tree termination**: `ProcessHandle.killTree()`, `StreamingSubprocess.endTree()`, and
+  `treeNotEnded` errors report `TreeLeft` to distinguish processes confirmed still running (`survived`), refused by the OS
+  (`refused`), or unconfirmed (`unconfirmed`).
+- **Throwing functions with `sets` parameters**: functions that `throws` can now take `sets` parameters, leaving the caller's
+  variable initialized only on the non-throwing path.
+- **Process, signal, promise, and certificate additions**: added `Process.idForName` and `Process.idFromName`,
+  `InterruptWatch.cancel()` returning pending untaken signals, public `requestCancel()` on promises, and `acceptUnsupported`
+  opt-in on `X509` and TLS root/client-certificate APIs for SHA-1 and unsupported algorithms.
+- `maxon lsp` now supports call hierarchy, go-to-implementation, and workspace symbol search, and completes, shows hover
+  details for, and jumps to compiler-supplied members (`handle`, `owner`, `Message`, `request`, `name`, `ordinal`,
+  `rawValue`, `fromName`, `fromRawValue`, `allCases`, `allCaseNames`, and `clone`).
 - `Link` handles links in the file system. `Link.create(path, target: text)` makes a symbolic link that holds `text` as
   written, and `Link.createJunction(path, target: directory)` a junction on Windows, which takes no privilege (`unsupported` on
   Linux and macOS). `Link.target(path)` gives the text a link holds, `Link.exists(path)` whether the path itself is a link,
@@ -1393,8 +1437,7 @@ release's version as its heading when the release is cut.
   (`await (async one(a) if c else async two(b))`; `E2015`, `E2028`, `E3141` or `E3212` before).
   A coroutine that read what a lazy parameter gave read freed memory, as one did that took a number, a case of an enum
   or a String literal at a parameter of an interface type and outlived the function that started it, and one given
-  `freeze(value)` at a parameter that reads the contents leaked it. One refusal is new: a promise whose call is given an interface value that another call lends
-  (`async show(petOf(dog))`) stays in its scope also where `dog` is a constant (`E3212`); to hand it on, pass a clone.
+  `freeze(value)` at a parameter that reads the contents leaked it.
 - `File.replace(path, content: bytes, guarantee: FileGuarantee.atomic, sweep: BesideSweep.byWriter)` creates or replaces
   a file in one rename. On Linux and macOS the new file keeps the old one's owner and group where the system lets the
   process give them, and never its set-user-ID or set-group-ID bit. Choose `FileGuarantee.durable` to request persistence as well. With `BesideSweep.byWriter` the call
@@ -1451,12 +1494,60 @@ release's version as its heading when the release is cut.
   does that of a panic in a default that gives its value and that another default, a constant or a raw value leaves out:
   `export::connect.port value` for the default of the parameter `port` of `connect`, and `export::Point.x value` for that of a
   field.
+- Uncached `maxon check`, `maxon build`, and `maxon lint` on small programs are faster, and incremental builds recompile
+  fewer modules and use idle CPU cores.
+- After an edit in a large project, the language server responds faster by reusing its library index.
+- Executables are smaller: small programs include less of the runtime, and arm64 binaries are smaller.
+- Programs start faster on Linux.
+- Workloads with many concurrent tasks and services run faster.
+- Float reading, `Crc32`, `Gzip`, short byte copies, string search, and HTTP header parsing are faster.
+- Closures that do not escape and non-capturing function values avoid heap allocation, and calls with up to three `sets`
+  or `mutates` parameters run with less overhead.
+- An `extension` declared in the same module as its type or interface is visible wherever that type or interface is used,
+  without importing that module separately.
+- `if`/`else` expressions can choose between two owned promises, as `match` does.
+- A `maxon lsp` editor session survives a compiler crash or upgrade by restarting the compiler and replaying open
+  documents.
+- `maxon mcp` serves stateless MCP `2026-07-28` over HTTP and stdio, with explicit debug session handles (up to eight
+  concurrent sessions), streaming progress updates over HTTP, and cancellation when a client disconnects.
+- `maxon debug`, `maxon dap`, and `maxon monitor` wait on OS events instead of polling, DAP "Debug Test" applies the same
+  exit, signal, and leftover-process checks as `maxon test`, and `maxon interp` reuses freed memory.
 
 ### Fixed
 
-- Assigning to a field with an invalid default could make the compiler panic. It reports the invalid default and any independent error in the assigned value.
+- On x64, a call that passes arguments on the stack could give, in place of its result, another value that its caller held,
+  with no error: a wrong number, or a `String` that printed as empty. An argument goes on the stack past the sixth that is
+  not a float (a method's receiver is one of them, a `String` is two) or past the sixth float. The call had to be on a path
+  that runs straight into a `panic`, or into a call of a function that never returns, with no branch between, and its
+  caller had to hold values over it. 0.7.0 has the fault; arm64 does not.
+- `Directory.removeTree` on Linux and macOS could descend into a volume mounted inside the directory and delete files on
+  that volume. It now stays on the directory's own device.
+- A read of an array element at an index that does not change inside two nested loops could run before the check of that
+  index, and so reach outside the array: a program that should panic in its `otherwise panic(...)` ended in an invalid
+  memory access. A read after an inner loop that never ends could run before that loop. 0.7.0 has both faults.
 - 0.7.0 accepts a program that keeps a borrow of the value of a `lazy` parameter past the statement that reads the parameter,
   and the program then reads freed memory where the caller's argument made that value. Such a program is `E3927`.
+- A function value bound from the fallback of a lent `try` could be freed while its name still stood for it, where a cast or
+  a conditional gave it on, as in `let r = try same(m) otherwise lend((function() gives count(a)) as Reader)`, or where a
+  call left out a default so written: calling `r` read freed memory, and could crash or give a wrong result. It now lives as
+  long as `r` does. 0.7.0 has the fault.
+- A coroutine could read freed memory, and give a wrong text or crash, where the function value whose call had given it a
+  view was called again before the `await` and replaced what the view reads. Such a call is now refused ("Breaking changes",
+  `E3943`). 0.7.0 has the fault.
+- In the body of a `for` over `drain()`, a function value that reads the array found the slots empty that the walk had
+  passed: it gave a wrong value, such as a length of 0. Such a call is now refused ("Breaking changes", `E3186`). 0.7.0 has
+  the fault.
+- A read proven inside its collection and written in a map literal before a key that empties the collection
+  (`["a": texts.get(0).clone(), cleared(texts): "second"]`) ran after that key, unchecked, and could panic or read past
+  the end.
+- An `exchange` whose value takes what its place reads, or changes the index that names its place
+  (`exchange(names.get(i), value: moved(i))`), read what had been moved, or swapped a value past the end with no check.
+- A `let` bound to a tuple constant that has to be built because of a field's default, or of a value that another module
+  makes (`let one = (Rec.of(1), 2)`), freed an address that the heap never gave when its block ended, so the program could
+  crash, as in a loop.
+- `maxon interp` stopped a program with a memory-model violation where a function lent a part of a tuple that another call
+  lent out of a temporary: `print("{pairItems(lentPair(made(4), d: 7)).count()}")`.
+- Assigning to a field with an invalid default could make the compiler panic. It reports the invalid default and any independent error in the assigned value.
 - A `var` bound to what a call lends, of a type that holds a borrow, such as a record with an `ArrayView`, may be given again what the
   same call lends, or what a cursor's `current()` does after an `advance()`: each was `E3927`.
 - A streaming child that exited while its input was being queued could leave the payload marked as pending
@@ -1485,9 +1576,6 @@ release's version as its heading when the release is cut.
 - A build did not end where a constant condition skips a loop that turns a `bool` over (`v = not v`, `v = v == false`) and the
   code after it tests the `bool` with `not`, as in a function that returns first `if skips` over a `let skips = true`, or
   in one that calls itself, once its copy in a caller knows the argument. 0.7.0 has the fault too.
-- A read of an array element at an index that does not change inside two nested loops could run before the check of that
-  index, and so reach outside the array: a program that should panic in its `otherwise panic(...)` ended in an invalid memory
-  access. A read after an inner loop that never ends could run before that loop. 0.7.0 has both faults.
 - A `try` over one awaited send takes the send's failure and the reply's as one error. `try await` of a conditional or a
   `match` of sends, and `if let v = try await h.load() 'got' ... else (e) 'failed'`, were `E3991`: they take one error too.
 - `if let _ = try h.save() 'sent'` was `E3213`. The `_` drops the reply, as `_ =` does.
@@ -1561,17 +1649,9 @@ release's version as its heading when the release is cut.
 - A call written in a parallel loop's worker setting (`has workers cap()`) was `E3004`, "call to undefined function".
 - A `var` of an enum or a union that was given another case read the raw value of the case it was declared with, where the
   raw values are records with a field that has to be computed (`Info{n: 3 if base > 2 else 4}`).
-- A read proven inside its collection and written in a map literal before a key that empties the collection
-  (`["a": texts.get(0).clone(), cleared(texts): "second"]`) ran after that key, unchecked, and could panic or read past
-  the end.
-- An `exchange` whose value takes what its place reads, or changes the index that names its place
-  (`exchange(names.get(i), value: moved(i))`), read what had been moved, or swapped a value past the end with no check.
 - An assignment whose value takes what the call in its target reads, `board.at(length(name)).n = keep(name)`, was `E3102`.
 - A default that a message or a `consumes` parameter owns leaked where the call was never made: a send that its service refused,
   or a later argument that threw, `try joined(n: given(3)) otherwise 0` with the first argument left out.
-- A `let` bound to a tuple constant that has to be built because of a field's default, or of a value that another module makes
-  (`let one = (Rec.of(1), 2)`), freed an address that the heap never gave when its block ended, so the program could crash,
-  as in a loop.
 - A raw value read from a part of a constant whose type is an alias was `E2045`: with `let pair = (7 as Small, 1)`,
   `first = pair.0 as Small`, and so an element of a tuple inside one, a field of a record that a literal factory fills
   (`first = Info.of(7 as Small).n`), and the same of a static or of another module's constant. The range analysis knows
@@ -1595,8 +1675,6 @@ release's version as its heading when the release is cut.
 - A program that opened more than about a million log sinks in its life, by `LogRoot.addFile` and `addWriter`, ended with
   `fatal error: more log sinks than the table of log sinks holds`, though it had ended them, and each took memory until the
   program ended. A sink's memory is now freed with the last logger that writes to it.
-- `maxon interp` stopped a program with a memory-model violation where a function lent a part of a tuple that another call
-  lent out of a temporary: `print("{pairItems(lentPair(made(4), d: 7)).count()}")`.
 - On Linux and macOS a time of `File.info` could hold a second or more of nanoseconds, past what `NanosOfSecond` says, where
   the file system holds such a time, as a damaged or crafted one can: an index computed from them could be out of range with
   no check. The whole seconds of them are now in the `seconds` of the time. A program needs no change.
@@ -1612,27 +1690,56 @@ release's version as its heading when the release is cut.
   proportion to the digits. `float.fromString` also read a wrong value where many digits and a large exponent cancel
   (`0.`, 1,500,000 zeros and `1e1500001` read as 0, not 1), and refused a number of more than 2,000,000 digits as
   `invalidFormat`.
-- `FilePath.isInside` and `FilePath.startsWith` answered `false` of what lies under a prefix that ends in a separator, as
-  `/`, `C:\` and `/foo/` do, and of the directory itself: they looked for a second separator after the one there. The
-  separators that end the prefix are now no part of the directory that it names. `FilePath.relativeTo` reads its base in
-  the same way, so `C:` relative to `C:\`, and the empty path relative to `/`, throw `FilePathError.noParent`, where they
-  gave the empty path.
-  Fix: a program that relies on `false` for a prefix that ends in a separator compares the two paths'
-  `comparisonSpelling()`.
-- On x64, a call that passes arguments on the stack could give, in place of its result, another value that its caller held,
-  with no error: a wrong number, or a `String` that printed as empty. An argument goes on the stack past the sixth that is
-  not a float (a method's receiver is one of them, a `String` is two) or past the sixth float. The call had to be on a path
-  that runs straight into a `panic`, or into a call of a function that never returns, with no branch between, and its
-  caller had to hold values over it. 0.7.0 has the fault; arm64 does not.
-- A function value bound from the fallback of a lent `try` could be freed while its name still stood for it, where a cast or a
-  conditional gave it on, as in `let r = try same(m) otherwise lend((function() gives count(a)) as Reader)`, or where a call
-  left out a default so written: calling `r` read freed memory, and could crash or give a wrong result. It now lives as long
-  as `r` does. 0.7.0 has the fault.
-- A coroutine could read freed memory, and give a wrong text or crash, where the function value whose call had given it a view
-  was called again before the `await` and replaced what the view reads. Such a call is now refused ("Breaking changes",
-  `E3943`). 0.7.0 has the fault.
-- In the body of a `for` over `drain()`, a function value that reads the array found the slots empty that the walk had passed:
-  it gave a wrong value, such as a length of 0. Such a call is now refused ("Breaking changes", `E3186`). 0.7.0 has the fault.
+- On Windows, `Process.removeEnvironmentVariable` left a variable set and inherited by child processes when the program's
+  initial environment held that name more than once.
+- A failing program could hang instead of exiting when two threads failed at once, or after writing a crash report on a
+  single processor.
+- `maxon check` and `maxon lint` panicked when a union and a service in the same module shared a name and code referenced
+  `Name.Message`.
+- On x64, a runnable task could miss a wake-up when a processor went idle, delaying execution even with a processor free.
+- On Linux and macOS, an invalid memory access on a green thread's stack could be reported as a stack overflow when the OS
+  placed that stack near another thread's guard page.
+- The shell and PowerShell installers (`install.sh`, `install.ps1`) did not time out and retry a download that stalled;
+  both now stop and retry after 30 seconds without progress (`MAXON_DOWNLOAD_STALL_SECONDS`).
+- On Linux, the debugger could leave exited threads in its thread list, hang when the main thread exited alone, or crash
+  when resuming or detaching a stopped thread killed from outside; on all systems, a debug session whose program is killed
+  from outside while stopped now reports that it ended.
+- `maxon build`, `check`, `test`, `lint`, `fmt`, and `maxon lsp` hung when a project directory held a named pipe, socket,
+  or device with a source extension; non-regular files are now skipped.
+- `maxon profile run` could charge CPU samples to functions where a thread was sleeping or waiting instead of the
+  functions that ran.
+- A breakpoint on a line now stops once per run of the statement (including in short loops) and no longer stops before
+  parameters are ready at the start of a function.
+- `finish`, `frame`, and DAP `stackTrace` now work on call stacks deeper than 100 calls, closure captures show their real
+  values, stepping over deep recursion no longer times out, and stepping on Windows no longer deadlocks with preemption.
+- Crash reports now mark where a caller frame may be missing instead of silently omitting it.
+- Damaged `.mxdbg`, `.mxheap`, and profile files are refused with an error naming what is damaged instead of panicking.
+- Heap profiles and sanitizer reports no longer include internal allocator frames that split one allocation site across
+  multiple stacks.
+- `maxon mcp`'s `execute` no longer misreports a program exiting with status 7 as a failed process-tree cleanup.
+- `maxon test`, `spec-test`, `dap`, `profile run`, and `maxon mcp` no longer misreport a lost exit code as a launch
+  failure, and `maxon debug`, `dap`, `profile`, and `monitor` no longer exit 0 while leaving a debuggee running.
+- macOS executables now record the real SDK version instead of 0, preventing macOS 13–15 system and C libraries from
+  falling back to 10.16 compatibility behavior.
+- On Linux and macOS, interrupted system calls (`EINTR`) no longer cut sleeps, timed polls, or file operations short.
+- Concurrent `print` and `printError` calls no longer interleave large writes across threads.
+- `FileLock.acquire` self-deadlocks and deadlocks behind an already-met deadline are reported instead of hanging.
+- On Linux kernels older than 5.17, a subprocess whose main thread exited via `pthread_exit` while another thread failed no
+  longer reports exit code 0.
+- `Json.getInt` no longer loses precision past 2^53 or returns `i64.min` on overflow, and `Json.parse` no longer overflows
+  the stack on deeply nested input.
+- `URL.parse` rejects control bytes and malformed IPv6 literals.
+- `HttpClient` reads an early server response (such as 413, 401, or 407) when the server closes before a request body
+  finishes sending, and prevents header injection.
+- `TlsStream` no longer sends duplicate `close_notify` alerts.
+- A custom `LogWriter` no longer deadlocks when sending a message to a service that logs through the same sink.
+- Source-rewriting commands (`fmt`, `fix`, `lint --fix`, `qualify`, `rename`, `rewrite`) no longer leave a file truncated
+  if writing fails.
+- A `mutates self` method on an empty `Array` or `FixedArray` could see stale elements in a closure or when growing `self`
+  from a call on `self`.
+- A `try` handler that threw to an outer `try` could drop in-flight arguments of an enclosing call too early.
+- Valid loops that passed many arguments or followed another loop in the same function could be refused with a false
+  `E5001`.
 
 ## 0.7.0 — 2026-12-23
 
