@@ -245,16 +245,21 @@
 		table.setItemAt(frames, at: 0, value: frame)
 	end 'stopsTop'
 
-	function bendPlace(mutates told debugger.ToldThread, greensOnly bool)
-		if not told.outermost.isSome() then return
-		var place = told.outermost.clone().unwrap()
-		let isGreen = match place.stack 'stack'
-			green gives true
+	// greenOf is the id of the green thread whose stack the thread's outermost frame is on, by what its reader says.
+	function greenOf(told debugger.ToldThread) returns Option with Count
+		if not told.outermost.isSome() then return Option.none
+		return match told.outermost.clone().unwrap().stack 'stack'
+			green(id) gives Option.some(id)
 			own or
 			signal or
-			unrecorded gives false
+			unrecorded gives Option.none
 		end 'stack'
-		if greensOnly and not isGreen then return
+	end 'greenOf'
+
+	function bendPlace(mutates told debugger.ToldThread, greensOnly bool)
+		if not told.outermost.isSome() then return
+		if greensOnly and not greenOf(told).isSome() then return
+		var place = told.outermost.clone().unwrap()
 		place.below = target.sum(place.below, b: offBy)
 		told.outermost = Option.some(place)
 	end 'bendPlace'
@@ -672,6 +677,44 @@
 	// A program whose main has green threads run one after another on one stack, each for a while, and which fails where the stack is not the same.
 	let reusedSource = "let testLot = 5 as Count\n\nfunction main() returns ExitCode\n\tvar span = noStack\n\tfor i in 0 upto testLot 'lot'\n\t\tlet g = greenSpawn(__Raw.codeAddress(\"testCalls\"))\n\t\tgreenReady(g)\n\t\tlet own = greenAwait(g)\n\t\tif i > 0 and own != span then return 3\n\t\tspan = own\n\tend 'lot'\n\treturn 0\nend 'main'\n\nfunction testCalls(_ Count) returns Count\n\tfor _ in 0 upto 40 'calls'\n\t\ttestCall()\n\tend 'calls'\n\treturn switchedStackSpan(greenCurrent())\nend 'testCalls'\n\nfunction testCall()\n\tgreenYield()\nend 'testCall'\n"
 
+	// reusedOwners are the green threads whose places are bent in turn: main, on a stack of its own, and the first two of those on one stack.
+	let reusedOwners = 3 as Count
+
+	// LaterReaders are the shipped readers, but that the debugger has the place of a thread's outermost frame off where that is on the stack of a
+	// green thread that comes after right others.
+	type LaterReaders implements model.Holder
+		var shipped as ShippedReaders
+		var right as Count
+		var met as ThreadIds
+
+		static function of(holds PlannedHolds, right Count) returns LaterReaders
+			return LaterReaders{shipped: ShippedReaders.of(holds), right: right, met: ThreadIds.create(0)}
+		end 'of'
+
+		function everyThread(mutates self, mutates memory model.Memory, threads model.StoppedThreads) returns model.SeenProcess
+			var look = shipped.look(memory, threads: threads)
+			for mutates told in look.threads 'threads'
+				let green = greenOf(told)
+				if not green.isSome() then continue 'threads'
+				if not met.contains(green.clone().unwrap()) then met.push(green.unwrap())
+				if met.count() > right then bendPlace(told, greensOnly: true)
+			end 'threads'
+			return seenProcess(look)
+		end 'everyThread'
+
+		function takes(mutates self, thread model.StoppedThread)
+			shipped.takes(thread)
+		end 'takes'
+
+		function readsOn(mutates self, mutates memory model.Memory) returns bool
+			return shipped.readsOn(memory)
+		end 'readsOn'
+
+		function lets(mutates self) returns model.SeenThread
+			return shipped.lets()
+		end 'lets'
+	end 'LaterReaders'
+
 	// trueOwner is whose stack a finding of a wrong place says that the true one is on.
 	function trueOwner(said String) returns String
 		let places = said.split(" bytes below the high end of ")
@@ -684,21 +727,21 @@
 		var one = model.ProcessorChoices.empty()
 		if not one.add(1) then panic("model holds: one processor is no choice")
 		let held = HeldProgram.of("holds-reused", source: reusedSource, processors: one)
-		var owners = ast.StringList.create(0)
 		for seed in 0 upto testSeeds 'seeds'
-			let honest = held.bent(seed, bend: Bend.nothing, ofDebugger: true)
-			let found = foundTrue(honest, what: "a program whose green threads run on one stack")
+			let found = foundTrue(held.bent(seed, bend: Bend.nothing, ofDebugger: true), what: "a program whose green threads run on one stack")
 			if found.isSome() then panic("model holds: the seed {seed} of a stack used again: {found.unwrap()}")
-			let said = foundTrue(held.bent(seed, bend: Bend.offGreenPlace, ofDebugger: true), what: "a reader bent by a place")
-			if not said.isSome() then continue 'seeds'
-			let owner = trueOwner(said.unwrap())
-			if not owners.contains(owner) then owners.push(owner)
 		end 'seeds'
-		var greens = 0 as Count
-		for owner in owners 'owners'
-			if owner.startsWith("the green thread ") then greens = table.successor(greens)
-		end 'owners'
-		if greens < 2 then panic("model holds: the true places name fewer than two green threads: {owners.joined(separator: " | ")}")
+		let honest = foundTrue(held.run(0, holding: model.Holding.looks(ShippedReaders.of(held.planned))), what: "a program whose green threads run on one stack")
+		if honest.isSome() then panic("model holds: a look at a stack used again: {honest.unwrap()}")
+		// Looks at each switch point meet every green thread, where the few holds that a seed draws may meet none.
+		var owners = ast.StringList.create(0)
+		for right in 0 upto reusedOwners 'greens'
+			let said = foundTrue(held.run(0, holding: model.Holding.looks(LaterReaders.of(held.planned, right: right))), what: "a reader bent by a later place")
+			if not said.isSome() then panic("model holds: no look meets a green thread on the stack after {right} others: {owners.joined(separator: " | ")}")
+			let owner = trueOwner(said.unwrap())
+			if not owner.startsWith("the green thread ") or owners.contains(owner) then panic("model holds: the true place of the green thread after {right} others is on {owner}, and before it on {owners.joined(separator: " | ")}")
+			owners.push(owner)
+		end 'greens'
 	end 'a stack that a second green thread starts on is that one\'s, by its id, and the frames of the first are none of it'
 
 	test 'a look at every thread leaves the steps of a run as they are, and a run in turn is held for nothing'
