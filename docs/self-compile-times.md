@@ -2203,6 +2203,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-29 13:33:45 | c8359388 | --verify-ir holds every return of a function to one kind | 576997 | 10527 | 10347 | 10018 | 28259648 | 2153.9 | 2273.6 | eric-pc x64-windows | Lint +2.5% since 1860e96c, Instructions +4.34% since f885fe9b | 5435 | 125258 | 2.6 | 1.6 | 0.4 | 34150 | — | 285924684044 (index 98.276554, 201d02f6) |
 | 2026-12-29 13:38:12 | e2e8d901 | The nightly runs the plants file in six shares, a job each | 576997 | 10492 | 10293 | 9919 | 28259648 | 2151.0 | 2272.0 | eric-pc x64-windows | Lint +2.4% since 1860e96c, Instructions +4.26% since f885fe9b | 5405 | 125258 | 2.5 | 0.3 | 0.2 | 34141 | — | 285997235960 (index 98.205801, 201d02f6) |
 | 2026-12-29 14:07:05 | 0dd048b5 | A spin wait gives the machine model's processor away once, not at each of its pauses | 577026 | 10357 | 10156 | 9896 | 28260416 | 2169.4 | 2286.4 | eric-pc x64-windows | Lint +3.1% since 1860e96c, Instructions +4.31% since f885fe9b | 5430 | 125258 | 0.9 | 1.4 | 1.9 | 34359 | — | 285627453062 (index 98.254309, 201d02f6) |
+| 2026-12-29 14:14:45 | 6355b1a1 | The tests of waits for a file's lock lock a file on a file system whose waits the runtime queues | 577026 | 10420 | 10141 | 9892 | 28260416 | 2152.5 | 2270.3 | eric-pc x64-windows | Lint +2.7% since 1860e96c, Instructions +4.33% since f885fe9b | 5427 | 125258 | 3.4 | 1.3 | 0.1 | 34228 | — | 285695934419 (index 98.267102, 201d02f6) |
 
 ## Accepted rises
 
@@ -3571,6 +3572,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-29 13:33:45 | c8359388 | eric-pc x64-windows | 6 | 51306389 | 11395.3 | 15437 | 1201.6 | 1.998 | 2.25 | 1.84 | — | 31707651 | 2.000 |
 | 2026-12-29 13:38:12 | e2e8d901 | eric-pc x64-windows | 6 | 51306389 | 11395.3 | 15218 | 1202.9 | 1.998 | 2.18 | 1.81 | — | 31707651 | 2.000 |
 | 2026-12-29 14:07:05 | 0dd048b5 | eric-pc x64-windows | 6 | 51306389 | 11395.3 | 15218 | 1198.6 | 1.998 | 2.01 | 1.77 | — | 31707651 | 2.000 |
+| 2026-12-29 14:14:45 | 6355b1a1 | eric-pc x64-windows | 6 | 51306389 | 11395.3 | 15171 | 1200.5 | 1.998 | 2.04 | 1.78 | — | 31707651 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
