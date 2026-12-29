@@ -11432,6 +11432,11 @@ function that nothing refers to is left out where the compiler gave it a section
 only code which is left out uses is not looked for. Where two static libraries of an array define a name, the first of
 them gives it. The libraries of a foreign type that no code opens are linked into the executable too.
 
+A variable that a C file declares outside its functions with neither a value nor `extern`, as `int count;`, may be defined
+in several files, and is one variable. Such a declaration takes no member, as with `link.exe`: a member that defines the
+variable with a value, as `int count = 5;`, is left out where nothing else asks for it, and the variable starts at 0. Give
+the variable its value in one file, and declare it `extern` in the others.
+
 **What the C code gets.** A name that the code uses is looked for in this order:
 
 1. what the C support library that comes with the compiler defines itself: the security cookie and the checks of `/GS`,

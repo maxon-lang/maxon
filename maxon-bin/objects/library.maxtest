@@ -301,8 +301,8 @@ end 'an export directory whose counts are extreme is damaged'
 test 'an archive whose member has no size, or one past the end, is damaged'
 	let file = fixture(coffArchive)
 	let sizeAt = target.sum(archiveMagicBytes, b: memberSizeAt)
-	Expect.equal(answerOf(written(file, at: sizeAt, text: "999999999 ")), expected: "it is damaged: at offset 68, past the end of what holds it: a member")
-	Expect.equal(answerOf(written(file, at: sizeAt, text: "12x       ")), expected: "it is damaged: at offset 8, not as a file can have it: a member's size that is no number")
+	Expect.equal(answerOf(written(file, at: sizeAt, text: "999999999 ")), expected: "it is damaged: at offset 68, past the end of what holds it: the member '/'")
+	Expect.equal(answerOf(written(file, at: sizeAt, text: "12x       ")), expected: "it is damaged: at offset 8, not as a file can have it: a size that is no number, of the member '/'")
 end 'an archive whose member has no size, or one past the end, is damaged'
 
 test 'an archive that cannot give its names is refused by name'
@@ -585,10 +585,15 @@ function withoutDynamicTable(file ByteArray) returns ByteArray
 	panic("objects test: the library has no dynamic table")
 end 'withoutDynamicTable'
 
+function narrowSlicesOf(file ByteArray) returns MachoSlices
+	let slices = try machoSlicesOf(file, wide: false) otherwise panic("objects test: the slices are not read")
+	if not slices.isSome() then panic("objects test: too many slices")
+	return slices.unwrap().clone()
+end 'narrowSlicesOf'
+
 // withSliceMagics is a universal file whose slices each start with another word.
 function withSliceMagics(file ByteArray, value Count) returns ByteArray
-	let count = try machoSliceCount(file) otherwise panic("objects test: the slices are not counted")
-	let slices = try machoSlicesOf(file, count: count, wide: false) otherwise panic("objects test: the slices are not read")
+	let slices = narrowSlicesOf(file)
 	var copy = file.clone()
 	for slice in slices 'slices'
 		copy = patched(copy, at: slice.span.start, width: 4, value: value)
@@ -609,11 +614,10 @@ end 'withoutTrie'
 
 // widened is a universal file with its header written again in 64-bit offsets, in the room before its first slice.
 function widened(file ByteArray) returns ByteArray
-	let count = try machoSliceCount(file) otherwise panic("objects test: the slices are not counted")
-	let slices = try machoSlicesOf(file, count: count, wide: false) otherwise panic("objects test: the slices are not read")
+	let slices = narrowSlicesOf(file)
 	var header = ByteArray.create(0)
 	pushBig(header, value: fatMagic64, width: 4)
-	pushBig(header, value: count, width: 4)
+	pushBig(header, value: slices.count(), width: 4)
 	for slice in slices 'slices'
 		pushBig(header, value: slice.cpuType, width: 4)
 		pushBig(header, value: 0, width: 4)

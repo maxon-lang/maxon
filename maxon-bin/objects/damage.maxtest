@@ -208,13 +208,13 @@ let elfFrameLayout = [(0 as Count, 4 as Count), (4, 4), (8, 1), (8, 4), (9, 1), 
 // The most entries of call frames of a section whose fields are written.
 let damagedFrames = 8 as Count
 
-function pushFrameFields(mutates fields MemberFields, member ByteArray, section ElfSection)
-	let finish = target.sum(section.offset, b: section.size)
-	var at = section.offset
+function pushFrameFields(mutates fields MemberFields, member ByteArray, start Count, size Count, layout RecordLayout)
+	let finish = target.sum(start, b: size)
+	var at = start
 	for _ in 0 upto damagedFrames 'entries'
 		if target.sum(at, b: target.u32FieldBytes as Count) > finish or target.sum(at, b: target.u32FieldBytes as Count) > member.count() then return
 		let length = target.readLittle(member, at: at, width: target.u32FieldBytes as Count)
-		pushRecord(fields, member: member, at: at, layout: elfFrameLayout)
+		pushRecord(fields, member: member, at: at, layout: layout)
 		at = target.sum(at, b: target.sum(length, b: target.u32FieldBytes as Count))
 	end 'entries'
 end 'pushFrameFields'
@@ -236,15 +236,63 @@ function elfMemberFields(member ByteArray) returns MemberFields throws target.Fi
 		end 'relocations' else if section.kind == elfSectionGroup 'group'
 			pushRecords(fields, member: member, at: section.offset, count: section.size / elfGroupWordBytes, stride: elfGroupWordBytes, layout: [(0 as Count, elfGroupWordBytes)])
 		end 'group' else if startsAt(member, span: names, at: section.nameAt, prefix: elfCallFrames) 'frames'
-			pushFrameFields(fields, member: member, section: section)
+			pushFrameFields(fields, member: member, start: section.offset, size: section.size, layout: elfFrameLayout)
 		end 'frames'
 	end 'sections'
 	return fields
 end 'elfMemberFields'
 
-// memberFields are where a member that is an object, of COFF in either form of its header or of ELF, holds what is read.
+function isMachoMember(member ByteArray) returns bool
+	return member.count() >= target.u32FieldBytes as Count and target.readLittle(member, at: 0, width: target.u32FieldBytes as Count) == target.mhMagic64
+end 'isMachoMember'
+
+// The fields of Mach-O's header, of a segment's command and of a section's header in it, of the command of the symbol table and of
+// a symbol, of a relocation and of a compact row. An entry of call frames has the length of its data after ELF's fields.
+let machoHeaderLayout = [(4 as Count, 4 as Count), (8, 4), (12, 4), (16, 4), (20, 4), (24, 4)] as RecordLayout
+
+let machoSegmentLayout = [(24 as Count, 8 as Count), (32, 8), (40, 8), (48, 8), (56, 4), (60, 4), (64, 4), (68, 4)] as RecordLayout
+
+let machoSectionLayout = [(0 as Count, 1 as Count), (2, 1), (15, 1), (16, 1), (18, 1), (32, 8), (40, 8), (48, 4), (52, 4), (56, 4), (60, 4), (64, 4), (64, 1), (67, 1)] as RecordLayout
+
+let machoWordLayout = [(8 as Count, 4 as Count), (12, 4), (16, 4), (20, 4)] as RecordLayout
+
+let machoSymbolLayout = [(0 as Count, 4 as Count), (4, 1), (5, 1), (6, 2), (8, 8)] as RecordLayout
+
+let machoRelocationLayout = [(0 as Count, 4 as Count), (4, 4), (4, 1), (7, 1)] as RecordLayout
+
+let machoFrameLayout = [(0 as Count, 4 as Count), (4, 4), (8, 1), (8, 8), (9, 1), (10, 1), (13, 1), (15, 1), (16, 1), (16, 8), (24, 1), (25, 8)] as RecordLayout
+
+let machoRowLayout = [(0 as Count, 8 as Count), (8, 4), (12, 4), (15, 1), (16, 8), (24, 8)] as RecordLayout
+
+// machoMemberFields are where an object of Mach-O holds what is read: its header, each load command's kind and size, those of the
+// segment and of the symbol table whole, each symbol, and of each section the header, the relocations, the call frames and the rows.
+function machoMemberFields(member ByteArray) returns MemberFields throws target.FieldError
+	let object = try MachoObject.read(member, image: target.wholeFile(member))
+	var fields = MemberFields.create(0)
+	pushRecord(fields, member: member, at: 0, layout: machoHeaderLayout)
+	for command in object.commands 'commands'
+		pushRecord(fields, member: member, at: command.start, layout: [(0 as Count, 4 as Count), (4, 4)])
+		pushRecord(fields, member: member, at: command.start, layout: machoSegmentLayout if command.kind == target.lcSegment64 else machoWordLayout)
+	end 'commands'
+	for symbol in object.symbols 'symbols'
+		pushRecord(fields, member: member, at: symbol.start, layout: machoSymbolLayout)
+	end 'symbols'
+	for section in object.sections 'sections'
+		pushRecord(fields, member: member, at: section.start, layout: machoSectionLayout)
+		pushRecords(fields, member: member, at: section.relocationsAt, count: min(section.relocationCount, damagedRelocations), stride: machoRelocationBytes, layout: machoRelocationLayout)
+		if section.name == machoCompactUnwind 'rows'
+			pushRecords(fields, member: member, at: section.offset, count: min(section.size / machoRowBytes, damagedFrames), stride: machoRowBytes, layout: machoRowLayout)
+		end 'rows' else if section.name == machoCallFrames 'frames'
+			pushFrameFields(fields, member: member, start: section.offset, size: section.size, layout: machoFrameLayout)
+		end 'frames'
+	end 'sections'
+	return fields
+end 'machoMemberFields'
+
+// memberFields are where a member that is an object, of COFF in either form of its header, of ELF or of Mach-O, holds what is read.
 function memberFields(member ByteArray) returns MemberFields throws target.FieldError
 	if isElfMember(member) then return try elfMemberFields(member)
+	if isMachoMember(member) then return try machoMemberFields(member)
 	let image = target.wholeFile(member)
 	var fields = MemberFields.create(0)
 	var header as CoffHeader
@@ -503,3 +551,266 @@ end 'every damaged copy of an archive of ELF objects of x64 reads into models or
 test 'every damaged copy of an archive of ELF objects of arm64 reads into models or is refused, within what its bytes allow'
 	try expectDamageHeld(elfDamageOf(ast.TargetArch.arm64, severalCopies: damagedElfSeveralCopies, seed: elfDamageSeedArm64))
 end 'every damaged copy of an archive of ELF objects of arm64 reads into models or is refused, within what its bytes allow'
+
+let machoDamageSeed = 1031 as Count
+
+let damagedMachoSeveralCopies = 2000 as Count
+
+// The archives of Mach-O objects whose members the reader refuses or an archive's reader does, which are damaged whole alone.
+let refusedMachoArchives = ["arm64e", "ios", "lto", "objc", "swift", "terminators", "tls", "universal_without", "variants"]
+
+// The members of Mach-O objects in which every field is written by itself. Between them they hold weak pieces, prefixes, distances,
+// common names, constructors, personality routines and tables, and frames whose pointers are plain.
+let sweptMachoMembers = [("asm", "asm.o"), ("common", "common.o"), ("ctors_a", "ctors_a.o"), ("four", "four_own.o"), ("frames", "frames_throw_dwarf.o"), ("prelinked", "prelinked.o"), ("weak", "weak.o")]
+
+// The reasons of damage that only a reading past a Mach-O object's headers can give.
+let reachedMachoDamage = ["two tables of the same bytes", "two sections of the same addresses", "a symbol's section", "a symbol's type", "the symbol of a relocation", "a relocation's field", "two relocations of the same bytes", "a relocation without the one that it is a part of", "an instruction that its relocation is not of", "an address outside the section that a relocation says", "the CIE of an entry of __TEXT,__eh_frame", "a pointer of an entry of __TEXT,__eh_frame to no section", "an unwind entry of code past the end of its section", "the length of a row of unwind information that is not that of its entry of call frames", "the encoding of a row of unwind information", "a row of unwind information that says there is an entry of call frames"]
+
+test 'every damaged copy of an archive of Mach-O objects reads into models or is refused, within what its bytes allow'
+	var archives = DamagedFiles.create(0)
+	var members = DamagedFiles.create(0)
+	for name in machoArchives 'taken'
+		archives.push(staticFixture("macho/{name}.a"))
+		// A universal file holds its archive in a slice, which is whole in the damage of its other fields.
+		if name != "universal" then pushMembers(members, archive: "macho/{name}.a")
+	end 'taken'
+	for name in refusedMachoArchives 'refused'
+		archives.push(staticFixture("macho/{name}.a"))
+	end 'refused'
+	var swept = DamagedFiles.create(0)
+	for (name, member) in sweptMachoMembers 'chosen'
+		pushMembers(swept, archive: "macho/{name}.a", only: Option.some(member.clone()))
+	end 'chosen'
+	try expectDamageHeld(ObjectDamage.make(macosPlatform, archives: archives, members: members, swept: swept, severalCopies: damagedMachoSeveralCopies, reasons: reachedMachoDamage.clone(), seed: machoDamageSeed))
+end 'every damaged copy of an archive of Mach-O objects reads into models or is refused, within what its bytes allow'
+
+test 'a universal file with any field of its header written reads into models or is refused, within what its bytes allow'
+	let file = staticFixture("macho/universal.a")
+	let slices = try target.readNumber(file, at: fatCountAt, width: target.u32FieldBytes, order: target.ByteOrder.big, what: "the slices") otherwise panic("damage test: no universal file")
+	var tally = DamageTally.new(ast.StringList.create(0))
+	for at in 0 upto target.sum(fatHeaderBytes, b: target.product(slices, b: fatEntryBytes)) / 4 'fields'
+		let place = target.product(at, b: 4)
+		let held = try target.readNumber(file, at: place, width: target.u32FieldBytes, order: target.ByteOrder.big, what: "a field") otherwise panic("damage test: a field past the file")
+		for value in [0 as Count, 1, 3, 0x7FFFFFFF, 0xFFFFFFFF, target.sum(held, b: 1) and 0xFFFFFFFF, target.sum(held, b: 8) and 0xFFFFFFFF, file.count()] 'values'
+			readWhole(patched(file, at: place, width: 4, value: reversed(value, width: 4)), platform: macosPlatform, tally: tally)
+		end 'values'
+	end 'fields'
+	Expect.equal(tally.outgrown, expected: 0)
+	Expect.equal(tally.models > 0 and tally.refusals > 0, expected: true)
+end 'a universal file with any field of its header written reads into models or is refused, within what its bytes allow'
+
+// Crafted objects of as many as a hostile file would hold of each thing that a loop of the reader goes over. What the reader does
+// is counted by the steps that it charges, so no clock says whether a loop that charges lies inside another. A loop that charges
+// nothing is found by reading alone.
+
+// GrownMacho is a shape of an object by what there is most of in it.
+enum GrownMacho
+	strongNames
+	weakPieces
+	namesOfOnePlace
+	relocationsFromTheEnd
+	placesWithoutSymbols
+	distances
+	rows
+	framesOfOneShared
+	framesOfTheirOwn
+	flagsOfAFrame
+	options
+	discardedSections
+	crossingInstructions
+	rowsOverPieces
+end 'GrownMacho'
+
+let grownMachos = [GrownMacho.strongNames, GrownMacho.weakPieces, GrownMacho.namesOfOnePlace, GrownMacho.relocationsFromTheEnd, GrownMacho.placesWithoutSymbols, GrownMacho.distances, GrownMacho.rows, GrownMacho.framesOfOneShared, GrownMacho.framesOfTheirOwn, GrownMacho.flagsOfAFrame, GrownMacho.options, GrownMacho.discardedSections, GrownMacho.crossingInstructions, GrownMacho.rowsOverPieces]
+
+function grownMachoOf(shape GrownMacho, count Count) returns CraftedMacho
+	return match shape 'shape'
+		strongNames gives grownNames(count, step: 4, description: 0)
+		weakPieces gives grownNames(count, step: 4, description: machoSymbolWeakDefinition)
+		namesOfOnePlace gives grownNames(count, step: 0, description: 0)
+		relocationsFromTheEnd gives grownWords(count, ofSymbol: true)
+		placesWithoutSymbols gives grownWords(count, ofSymbol: false)
+		distances gives grownDistances(count)
+		rows gives grownRows(count, instructions: count)
+		framesOfOneShared gives grownFrames(count, augmentation: "zR", areShared: true)
+		framesOfTheirOwn gives grownFrames(count, augmentation: "zR", areShared: false)
+		flagsOfAFrame gives grownFlags(count)
+		options gives grownOptions(count)
+		discardedSections gives grownSections(count)
+		crossingInstructions gives grownCrossings(count)
+		rowsOverPieces gives grownRows(count, instructions: count, isCut: true)
+	end 'shape'
+end 'grownMachoOf'
+
+// grownNames is code with a name at each step of it, the last first.
+function grownNames(count Count, step Count, description Count) returns CraftedMacho
+	var symbols = CraftedMachoSymbols.create(0)
+	for i in 0 upto count 'names'
+		symbols.push(CraftedMachoSymbol.make("_f{i}", value: target.product(distance(table.predecessor(count), from: i), b: step), description: description))
+	end 'names'
+	return CraftedMacho.make([machoCode(machoReturns(count))], symbols: symbols)
+end 'grownNames'
+
+// grownWords is data of words with a relocation each, the last word's first, and as many weak names for the words to be of.
+function grownWords(count Count, ofSymbol bool) returns CraftedMacho
+	var records = ByteArray.create(0)
+	var symbols = CraftedMachoSymbols.create(0)
+	for i in 0 upto count 'words'
+		records.append(machoRecord(target.product(distance(table.predecessor(count), from: i), b: 8), symbol: i if ofSymbol else 1, number: 0, length: machoLengthOf8, ofSymbol: ofSymbol))
+		symbols.push(CraftedMachoSymbol.weak("_w{i}", value: target.product(i, b: 8)))
+	end 'words'
+	return CraftedMacho.make([CraftedMachoSection.make("__DATA,__data", flags: 0, bytes: zeros(target.product(count, b: 8)), relocations: records)], symbols: symbols)
+end 'grownWords'
+
+function grownDistances(count Count) returns CraftedMacho
+	var records = ByteArray.create(0)
+	for i in 0 upto count 'words'
+		records.append(distanceRecords(target.product(i, b: 8), from: 0, to: 0))
+	end 'words'
+	return CraftedMacho.make([dataOfMacho(target.product(count, b: 8), relocations: records)], symbols: [CraftedMachoSymbol.make("_a")])
+end 'grownDistances'
+
+// grownCrossings is code in which each instruction is a weak name's and branches to the last one or, the last, to the first.
+function grownCrossings(count Count) returns CraftedMacho
+	var words = table.Places.create(0)
+	for i in 1 upto count 'branches'
+		words.push(target.sum(machoBranchBits, b: distance(count, from: i)))
+	end 'branches'
+	words.push(target.sum(machoBranchBits, b: distance(0x04000000, from: table.predecessor(count))))
+	var object = grownNames(count, step: 4, description: machoSymbolWeakDefinition)
+	object.sections = [machoCode(machoWords(words))]
+	return object
+end 'grownCrossings'
+
+// grownRows is a row for each of the first instructions, the last one's first, and with isCut a weak name at every other one, so
+// that no piece holds a run of rows by itself.
+function grownRows(count Count, instructions Count, isCut bool = false) returns CraftedMacho
+	var rows = ByteArray.create(0)
+	var records = ByteArray.create(0)
+	for i in 0 upto count 'rows'
+		var row = machoRow(4, encoding: encodingFrame)
+		target.writeLittle(row, at: 0, width: 8, value: target.product(distance(table.predecessor(count), from: i), b: 4))
+		rows.append(row)
+		records.append(machoRecord(target.product(i, b: machoRowBytes), symbol: 1, number: 0, length: machoLengthOf8, ofSymbol: false))
+	end 'rows'
+	let symbols = grownNames(instructions, step: 4, description: machoSymbolWeakDefinition).symbols.clone() if isCut else CraftedMachoSymbols.create(0)
+	return CraftedMacho.make([machoCode(machoReturns(instructions)), machoRowSection(rows, relocations: records)], symbols: symbols)
+end 'grownRows'
+
+// grownFrames is an entry of call frames for each two instructions, which are of one CIE or have one each. None has a row.
+function grownFrames(count Count, augmentation String, areShared bool) returns CraftedMacho
+	let code = target.product(count, b: 8)
+	var frames = ByteArray.create(0)
+	var shared = 0 as Count
+	for i in 0 upto count 'entries'
+		if i == 0 or not areShared 'own'
+			shared = frames.count()
+			frames.append(machoSharedFrame(augmentation, data: [wideCode]))
+		end 'own'
+		let at = frames.count()
+		let away = try signedPlace(target.product(i, b: 8)) - signedPlace(target.sum(code, b: target.sum(at, b: entryCodeAt))) otherwise panic("damage test: too far apart")
+		frames.append(machoFrameEntry(at, shared: shared, codeAway: away, length: 8))
+	end 'entries'
+	return CraftedMacho.make([machoCode(machoReturns(target.product(count, b: 2)), alignment: 3), machoFrames(frames)])
+end 'grownFrames'
+
+// grownFlags is one CIE of a long augmentation, and an entry of it for each letter.
+function grownFlags(count Count) returns CraftedMacho
+	var letters = ast.StringList.create(0)
+	for _ in 0 upto count 'letters'
+		letters.push("S")
+	end 'letters'
+	return grownFrames(count, augmentation: "z{letters.joined(separator: "")}R", areShared: true)
+end 'grownFlags'
+
+function grownOptions(count Count) returns CraftedMacho
+	var object = CraftedMacho.make([dataOfMacho(8)])
+	for _ in 0 upto count 'commands'
+		object.commands.push(optionCommand(["-lz", "-framework", "A"]))
+	end 'commands'
+	return object
+end 'grownOptions'
+
+// grownSections is as many sections as a symbol can number at the most, each with as many bytes as there are things.
+function grownSections(count Count) returns CraftedMacho
+	var sections = CraftedMachoSections.create(0)
+	for _ in 0 upto machoMostSections 'sections'
+		sections.push(CraftedMachoSection.make("__DWARF,__debug_info", flags: machoSectionDebug, bytes: zeros(count)))
+	end 'sections'
+	return CraftedMacho.make(sections)
+end 'grownSections'
+
+function bytesHeld(model ObjectFile) returns Count
+	var bytes = 0 as Count
+	for section in model.sections 'sections'
+		bytes = target.sum(bytes, b: section.size)
+	end 'sections'
+	return bytes
+end 'bytesHeld'
+
+// machoStepsOf is how many steps the reader charges for an object that it reads into a model.
+function machoStepsOf(object CraftedMacho) returns Count
+	let file = object.file()
+	let image = target.wholeFile(file)
+	var parts = ObjectParts.new()
+	var names = NameBudget.forObjects(file.count())
+	var steps = StepBudget.forMember(file.count())
+	let before = steps.left
+	try readMachoParts(file, object: try MachoObject.read(file, image: image) otherwise panic("damage test: a crafted object is damaged"), parts: parts, names: names, steps: steps) otherwise (fault) 'damaged'
+		panic("damage test: {fault.describe()}")
+	end 'damaged'
+	if parts.refused() then panic("damage test: a crafted object is refused")
+	return distance(before, from: steps.left)
+end 'machoStepsOf'
+
+let grownCount = 200 as Count
+
+test 'twice as much of anything in a Mach-O object takes no more than twice the steps'
+	for shape in grownMachos 'shapes'
+		let once = machoStepsOf(grownMachoOf(shape, count: grownCount))
+		let twice = machoStepsOf(grownMachoOf(shape, count: target.product(grownCount, b: 2)))
+		try Expect.equal("{shape.name}: {once >= grownCount} {twice <= target.product(once, b: 2)}", expected: "{shape.name}: true true")
+	end 'shapes'
+end 'twice as much of anything in a Mach-O object takes no more than twice the steps'
+
+test 'each row of unwind information is charged, beside its relocation'
+	let instructions = target.product(grownCount, b: 2)
+	let once = machoStepsOf(grownRows(grownCount, instructions: instructions))
+	let twice = machoStepsOf(grownRows(instructions, instructions: instructions))
+	Expect.equal(distance(twice, from: once) >= target.product(grownCount, b: 2), expected: true)
+end 'each row of unwind information is charged, beside its relocation'
+
+// grownCalls is code of a weak name and of what follows it, in which each of the first instructions is a call.
+function grownCalls(count Count, instructions Count) returns CraftedMacho
+	var records = ByteArray.create(0)
+	for i in 0 upto count 'calls'
+		records.append(machoRecord(target.product(i, b: 4), symbol: 1, number: machoCallNumber, fromPlace: true))
+	end 'calls'
+	var words = table.Places.create(0)
+	for i in 0 upto instructions 'instructions'
+		words.push(instructionCall if i < count else instructionReturn)
+	end 'instructions'
+	return CraftedMacho.make([machoCode(machoWords(words), relocations: records)], symbols: [CraftedMachoSymbol.weak("_w", value: 0), CraftedMachoSymbol.make("_after", value: 4)])
+end 'grownCalls'
+
+test 'each instruction that is asked where it leads is charged, and each relocation once for that and once for itself'
+	let more = target.product(grownCount, b: 2)
+	let few = machoStepsOf(grownCalls(0, instructions: more))
+	Expect.equal(distance(few, from: machoStepsOf(grownCalls(0, instructions: grownCount))), expected: grownCount)
+	Expect.equal(distance(machoStepsOf(grownCalls(grownCount, instructions: more)), from: few), expected: more)
+end 'each instruction that is asked where it leads is charged, and each relocation once for that and once for itself'
+
+test 'each entry of call frames is charged where its pointers are read, beside its relocations and its section'
+	let once = machoStepsOf(grownFrames(grownCount, augmentation: "zR", areShared: true))
+	let twice = machoStepsOf(grownFrames(target.product(grownCount, b: 2), augmentation: "zR", areShared: true))
+	Expect.equal(distance(twice, from: once), expected: target.product(grownCount, b: 2))
+end 'each entry of call frames is charged where its pointers are read, beside its relocations and its section'
+
+test 'the pieces of a section hold each of its bytes once, however great its alignment'
+	let object = grownNames(grownCount, step: 4, description: machoSymbolWeakDefinition)
+	let model = try readObjectMember(patched(object.file(), at: target.sum(machoSectionHeaderAt(1), b: sectionAlignmentAt), width: 4, value: 31), image: target.wholeFile(object.file()), platform: macosPlatform) otherwise panic("damage test: a crafted object is damaged")
+	match model 'model'
+		read(held) then Expect.equal("{held.sections.count()} {bytesHeld(held)}", expected: "{grownCount} {target.product(grownCount, b: 4)}")
+		refused then panic("damage test: a crafted object is refused")
+	end 'model'
+end 'the pieces of a section hold each of its bytes once, however great its alignment'

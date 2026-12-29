@@ -236,11 +236,6 @@ end 'the support archives of Linux need these names of C and no name that is ref
 
 let macosSupportPath = "../../runtime/foreign/arm64-macos-support.a"
 
-// Where a symbol of Mach-O holds its description, and the bit of it that makes a definition weak.
-let supportSymbolDescAt = 6 as Count
-
-let supportWeakDefinition = 0x0080 as Count
-
 // The names of the macOS archive that are weak, and those that are not: a library's own definition is used in place of a
 // weak one.
 let macosSupportWeak = "___divdc3 ___divsc3 ___isOSVersionAtLeast ___isPlatformVersionAtLeast"
@@ -266,34 +261,39 @@ function macosSupportArchive() returns ByteArray
 	return try File.readBinary(FilePath.init(macosSupportPath)) otherwise panic("objects test: {macosSupportPath} cannot be read")
 end 'macosSupportArchive'
 
+// machoWritten is a name as an object of Mach-O writes it.
+function machoWritten(name String) returns String
+	let assemblers = try name.cutPrefix(assemblerNamePrefix) otherwise return "_{name}"
+	return assemblers.clone()
+end 'machoWritten'
+
 function macosSupportExternals() returns MacosExternals
-	return try machoExternalsOf(macosSupportArchive()) otherwise panic("objects test: {macosSupportPath} is not read")
+	return machoExternalsOf(openedArchive("support", file: macosSupportArchive(), platform: macosPlatform))
 end 'macosSupportExternals'
 
-function machoExternalsOf(file ByteArray) returns MacosExternals throws target.FieldError
-	var budget = NameBudget.forFile(file.count())
+// machoExternalsOf are what the objects of an archive define and need, each of which must read into its model.
+function machoExternalsOf(consumes holder LinkArchive) returns MacosExternals
+	var held = holder
 	var defined = ast.StringList.create(0)
 	var needed = ast.StringList.create(0)
 	var weak = ast.StringList.create(0)
-	for member in try archiveMembersOf(file, image: target.wholeFile(file), budget: budget) 'members'
-		var symtab as target.MachOCommand
-		match target.machoFindCommand(try target.machoLoadCommands(file, image: member.span), kind: lcSymtab) 'table'
-			some(found) then symtab = found.clone()
-			none then throw target.FieldError.impossible("a member without a symbol table", at: member.span.start)
-		end 'table'
-		let symbols = try target.tableWithin(member.span, at: try machoCommandField(file, command: symtab, at: symtabSymbolsAt), count: try machoCommandField(file, command: symtab, at: symtabCountAt), entryBytes: machoSymbolBytes, what: "the symbol table")
-		let strings = try target.spanWithin(member.span, at: try machoCommandField(file, command: symtab, at: symtabStringsAt), length: try machoCommandField(file, command: symtab, at: symtabStringBytesAt), what: "the string table")
-		for i in 0 upto symbols.length / machoSymbolBytes 'symbols'
-			let symbol = try target.entryWithin(symbols, index: i, entryBytes: machoSymbolBytes, what: "a symbol")
-			let kind = try littleWithin(file, span: symbol, at: machoSymbolTypeAt, width: target.u8FieldBytes, what: "a symbol's type")
-			if (kind and machoSymbolExternal) == 0 then continue 'symbols'
-			let name = try stringTableName(file, strings: strings, at: try littleWithin(file, span: symbol, at: 0, width: target.u32FieldBytes, what: "a symbol's name"), budget: budget)
-			if (kind and machoSymbolKind) == 0 'undefined'
-				needed.push(name.clone())
-				continue 'symbols'
-			end 'undefined'
-			defined.push(name.clone())
-			if ((try littleWithin(file, span: symbol, at: supportSymbolDescAt, width: target.u16FieldBytes, what: "a symbol's description")) and supportWeakDefinition) != 0 then weak.push(name.clone())
+	for at in 0 upto held.archive.memberCount() 'members'
+		let model = try held.archive.object(at) otherwise (refusal) 'unread'
+			panic("objects test: {held.name}: {refusalText(refusal)}")
+		end 'unread'
+		for symbol in model.symbols 'symbols'
+			let name = machoWritten(symbol.name)
+			match symbol.binding 'binding'
+				local then continue 'symbols'
+				undefined or
+				weakExternal or
+				imageStart then needed.push(name.clone())
+				strong or
+				weak or
+				common then defined.push(name.clone())
+				pointer then panic("objects test: a symbol of COFF in {held.name}")
+			end 'binding'
+			if not definesAlone(symbol.binding) and definedPlaceOf(symbol.binding).isSome() then weak.push(name)
 		end 'symbols'
 	end 'members'
 	let undefined = without(needed, others: defined)
@@ -328,3 +328,88 @@ test 'a link reads in the support archive of macOS the names of C that it define
 	try Expect.equal(image.targetName(), expected: "arm64-macos")
 	try Expect.equal(underscored(image.names).joined(separator: " "), expected: sortedNames(macosSupportExternals().externals.defined))
 end 'a link reads in the support archive of macOS the names of C that it defines'
+
+function macosSystemIndex() returns SystemNameIndex
+	let path = "../../runtime/foreign/arm64-macos-system-names.txt"
+	let text = try File.readText(FilePath.init(path)) otherwise panic("objects test: {path} cannot be read")
+	return SystemNameIndex.of(try readSystemNames(text) otherwise panic("objects test: {path} is not read"))
+end 'macosSystemIndex'
+
+// The names that a fixture needs of a dynamic library other than libSystem, and those that nobody has, for which it asks weakly.
+let macosNamesOfOthers = "_CFStringGetLength ___CFConstantStringClassReference ___cxa_allocate_exception ___cxa_begin_catch ___cxa_end_catch ___cxa_throw ___gxx_personality_v0 __ZTVN10__cxxabiv117__class_type_infoE"
+
+let macosNamesOfNobody = "_weak_nobody_function _weak_nobody_variable"
+
+test 'each name that an object of the fixtures of macOS needs is one that something has'
+	let system = macosSystemIndex()
+	var defined = macosSupportExternals().externals.defined.clone()
+	defined.push(macosSupportNeedsOfTheLink.clone())
+	var needed = ast.StringList.create(0)
+	for name in machoArchives 'archives'
+		let externals = machoExternalsOf(openedArchive(name, file: staticFixture("macho/{name}.a"), platform: macosPlatform)).externals.clone()
+		defined.append(externals.defined.clone())
+		needed.append(externals.needed.clone())
+	end 'archives'
+	var left = ast.StringList.create(0)
+	for name in without(needed, others: defined) 'names'
+		if not system.has(try name.cutPrefix("_") otherwise "") then left.push(name.clone())
+	end 'names'
+	try Expect.equal(sortedNames(left), expected: sortedWords(macosNamesOfOthers, second: macosNamesOfNobody))
+end 'each name that an object of the fixtures of macOS needs is one that something has'
+
+// machoCaller is an archive of one object, which defines `main` and calls others.
+function machoCaller(calls ast.StringList) returns LinkArchive
+	return openedArchive("a", file: archiveOfOne(machoCalling("main", calls: calls).file()), platform: macosPlatform)
+end 'machoCaller'
+
+function macosReaching(calls ast.StringList, support LinkArchive, system SystemNameIndex) returns Reaching
+	return reachingOf(PartRequest.make(["main"], own: [machoCaller(calls)], support: support.clone(), system: system.clone(), opensLibraries: false, platform: macosPlatform))
+end 'macosReaching'
+
+// suppliedOfMacos are the names in the live pieces of code and data that the support archive gives, and how many rows live with
+// them.
+function suppliedOfMacos(reaching Reaching) returns String
+	if not reaching.reach.isSome() then return reaching.refusal.clone()
+	let reach = reaching.part()
+	var names = ast.StringList.create(0)
+	var rows = 0 as Count
+	for number in reach.sections 'sections'
+		let member = reach.memberHolding(number)
+		if not isOfSupportArchive(reach, member: member) then continue 'sections'
+		if reach.sectionAt(number).kind == SectionKind.compactRow then rows = table.successor(rows)
+		for symbol in member.model.symbols 'symbols'
+			let section = sectionOf(symbol.binding)
+			if not section.isSome() or symbol.name.startsWith(assemblerNamePrefix) or symbol.name.contains(",") then continue 'symbols'
+			if target.sum(member.firstSection, b: section.unwrap() as Count) == number then names.push(symbol.name.clone())
+		end 'symbols'
+	end 'sections'
+	return "{sortedNames(names)}; {rows} rows"
+end 'suppliedOfMacos'
+
+test 'the support archive of macOS gives a part the functions that it reaches, with what they need, and no other'
+	let support = openedArchive("support", file: macosSupportArchive(), platform: macosPlatform)
+	let system = macosSystemIndex()
+	// The start routine is in every part, with the words that it keeps for the end of it.
+	let started = "__maxon_part_start arguments end_part forward_terminators no_apple_strings terminators"
+	// Both quotients call a helper that stands between them, and each is there without the other.
+	for (called, brought, rows) in [("", "", "2"), ("__divdc3", "__divdc3 quotient_d", "4"), ("__divsc3", "__divsc3 quotient_d", "4"), ("__isPlatformVersionAtLeast", "__isPlatformVersionAtLeast check find_answer found_once running", "4"), ("__aarch64_cas4_acq", "__aarch64_cas4_acq", "2")] 'called'
+		var calls = ast.StringList.create(0)
+		if called != "" then calls.push(called.clone())
+		let expected = sortedWords(started, second: brought) if brought != "" else started.clone()
+		try Expect.equal(suppliedOfMacos(macosReaching(calls, support: support, system: system)), expected: "{expected}; {rows} rows")
+	end 'called'
+end 'the support archive of macOS gives a part the functions that it reaches, with what they need, and no other'
+
+test 'each function of the support archive of macOS finds what it calls'
+	let support = openedArchive("support", file: macosSupportArchive(), platform: macosPlatform)
+	let system = macosSystemIndex()
+	var names = ast.StringList.create(0)
+	support.archive.addDefinedNames(names)
+	var lacking = ast.StringList.create(0)
+	for name in names 'names'
+		let reaching = macosReaching([name.clone()], support: support, system: system)
+		if not reaching.reach.isSome() then lacking.push("{name}: {reaching.refusal}")
+	end 'names'
+	Expect.equal(lacking.joined(separator: "; "), expected: "")
+	Expect.equal(names.count() > 30, expected: true)
+end 'each function of the support archive of macOS finds what it calls'

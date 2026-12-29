@@ -1,0 +1,483 @@
+// What the reader makes of the unwind information of a Mach-O object: entries of call frames whose pointers are relocated or plain,
+// and compact rows.
+
+// The crafted code: 8 functions of one instruction at the start of the object's addresses. The call frames come after it.
+let framedCodeBytes = 32 as Count
+
+let wideCode = 0x10 as Count
+
+// machoSharedFrame is a CIE of an augmentation and its data, of 8 bytes' multiple.
+function machoSharedFrame(augmentation String, data table.Places, version Count = 1) returns ByteArray
+	var body = machoWords([0])
+	target.pushU8(body, v: version)
+	body.append(augmentation.toByteArray())
+	// The end of the text, the steps of code and data, and the register of the return address.
+	for byte in [0 as Count, 1, 0x78, 30] 'steps'
+		target.pushU8(body, v: byte)
+	end 'steps'
+	if augmentation.startsWith("z") then target.pushU8(body, v: data.count())
+	for byte in data 'data'
+		target.pushU8(body, v: byte)
+	end 'data'
+	return framedBytes(body)
+end 'machoSharedFrame'
+
+// framedBytes puts the length before an entry, and pads it.
+function framedBytes(consumes content ByteArray) returns ByteArray
+	var body = content
+	while body.count() mod 8 != 4 'padding'
+		body.push(0)
+	end 'padding'
+	return joinedBytes(machoWords([body.count()]), second: body)
+end 'framedBytes'
+
+// machoFrameEntry is an FDE that stands at a place of its section, of the CIE at another, of code that is some bytes from the
+// address of the pointer to it.
+function machoFrameEntry(at Count, shared Count, codeAway FullRangeInt, length Count, width Count = 8, handlers Option with FullRangeInt = Option.none) returns ByteArray
+	var body = machoWords([distance(target.sum(at, b: frameKindAt), from: shared)])
+	pushWordOf(body, bits: ast.signedToU64Bits(codeAway), width: width)
+	pushWordOf(body, bits: length, width: width)
+	target.pushU8(body, v: width if handlers.isSome() else 0)
+	if handlers.isSome() then pushWordOf(body, bits: ast.signedToU64Bits(handlers.clone().unwrap()), width: width)
+	return framedBytes(body)
+end 'machoFrameEntry'
+
+// pushWordOf adds the lowest bytes of a word.
+function pushWordOf(mutates bytes ByteArray, bits Count, width Count)
+	let at = bytes.count()
+	bytes.resize(target.sum(at, b: width))
+	target.writeLittle(bytes, at: at, width: width, value: bits and allBits(width))
+end 'pushWordOf'
+
+// awayFrom is how far an address of the object is from a field of the section of call frames.
+function awayFrom(address Count, field Count) returns FullRangeInt
+	return try signedPlace(address) - signedPlace(target.sum(framedCodeBytes, b: field)) otherwise panic("macho test: too far apart")
+end 'awayFrom'
+
+function machoFrames(consumes bytes ByteArray, consumes relocations ByteArray = ByteArray.create(0)) returns CraftedMachoSection
+	return CraftedMachoSection.make("__TEXT,__eh_frame", flags: machoSectionCoalesced, bytes: bytes, relocations: relocations)
+end 'machoFrames'
+
+// machoRow is a compact row, and the relocations of its fields that are given a symbol, as records of the row that starts at a
+// place of its section.
+function machoRow(length Count, encoding Count) returns ByteArray
+	return machoWords([0, 0, length, encoding, 0, 0, 0, 0])
+end 'machoRow'
+
+let encodingFrame = 0x04000000 as Count
+
+let encodingDwarf = 0x03000000 as Count
+
+function machoRowSection(consumes bytes ByteArray, consumes relocations ByteArray) returns CraftedMachoSection
+	return CraftedMachoSection.make("__LD,__compact_unwind", flags: machoSectionDebug, bytes: bytes, relocations: relocations)
+end 'machoRowSection'
+
+// The symbols of an object with unwind information, by their numbers: two functions, one of them weak, what comes after it, a
+// table of the constants, data, a personality routine of another object and the start of the call frames.
+let symbolFirst = 0 as Count
+
+let symbolAfter = 2 as Count
+
+let symbolTable = 3 as Count
+
+let symbolData = 4 as Count
+
+let symbolPersonality = 5 as Count
+
+let symbolFrames = 6 as Count
+
+// unwound is an object of 8 instructions, sections of unwind information, 16 bytes of constants and as many of data: `_first` is
+// at 0, `_weak` at 16 and `_after` at 24. The frames, where there are some, are the second section and come right after the code.
+function unwound(consumes unwind CraftedMachoSections) returns CraftedMacho
+	let count = unwind.count()
+	var sections = [machoCode(machoReturns(8), alignment: 3)] as CraftedMachoSections
+	sections.append(unwind)
+	sections.push(CraftedMachoSection.make("__TEXT,__const", flags: 0, bytes: zeros(16)))
+	sections.push(dataOfMacho(16))
+	let constants = target.sum(count, b: 2)
+	return CraftedMacho.make(sections, symbols: [CraftedMachoSymbol.make("_first"), CraftedMachoSymbol.weak("_weak", value: 16), CraftedMachoSymbol.make("_after", value: 24), CraftedMachoSymbol.make("_table", section: constants, value: 4), CraftedMachoSymbol.make("_data", section: table.successor(constants)), CraftedMachoSymbol.undefined("_routine"), CraftedMachoSymbol.make("ltmp1", flags: localSymbol, section: 2)])
+end 'unwound'
+
+// unwindLines are the lines of the entries and rows of an object, or what it is refused for.
+function unwindLines(consumes unwind CraftedMachoSections) returns String
+	var lines = ast.StringList.create(0)
+	var isUnwind = false
+	for line in modelLinesOf(unwound(unwind).file(), platform: macosPlatform) 'lines'
+		if line.startsWith("0.obj: ") then return line.clone()
+		if line.startsWith("section ") then isUnwind = line.contains(" frameShared ") or line.contains(" frameEntry ") or line.contains(" compactRow ")
+		if isUnwind and (line.startsWith("section ") or line.startsWith("reloc ")) 'unwind'
+			lines.push(line.replace("section ", with: "").replace("__TEXT,__eh_frame ", with: "").replace("__LD,__compact_unwind ", with: "").replace(" align=8 size=32", with: "").replace(" contents", with: "").replace("reloc ", with: ""))
+		end 'unwind'
+	end 'lines'
+	return lines.joined(separator: " | ")
+end 'unwindLines'
+
+function onlyFrames(consumes bytes ByteArray, consumes relocations ByteArray = ByteArray.create(0)) returns String
+	return unwindLines([machoFrames(bytes, relocations: relocations)])
+end 'onlyFrames'
+
+function onlyRow(length Count, encoding Count, consumes relocations ByteArray) returns String
+	return unwindLines([machoRowSection(machoRow(length, encoding: encoding), relocations: relocations)])
+end 'onlyRow'
+
+// wordRecord relocates a word to a symbol.
+function wordRecord(at Count, symbol Count) returns ByteArray
+	return machoRecord(at, symbol: symbol, number: 0, length: machoLengthOf8)
+end 'wordRecord'
+
+// distanceRecords relocate a field to how far one symbol is from another.
+function distanceRecords(at Count, from Count, to Count, length Count = machoLengthOf8) returns ByteArray
+	return joinedBytes(machoRecord(at, symbol: from, number: 1, length: length), second: machoRecord(at, symbol: to, number: 0, length: length))
+end 'distanceRecords'
+
+// The place of the one FDE after a CIE of `zR`, and of its code's address in it.
+let oneEntryAt = 24 as Count
+
+let entryCodeAt = 8 as Count
+
+// frameOfCode is a CIE of plain pointers and one FDE, of code at an address of the object.
+function frameOfCode(address Count, length Count, encoding Count = wideCode, width Count = 8) returns ByteArray
+	return joinedBytes(machoSharedFrame("zR", data: [encoding]), second: machoFrameEntry(oneEntryAt, shared: 0, codeAway: awayFrom(address, field: target.sum(oneEntryAt, b: entryCodeAt)), length: length, width: width))
+end 'frameOfCode'
+
+// The lines of `frameOfCode`, whose function has no row of its own and gets one.
+let frameOfCodeLines = "7 frameShared align=4 size=24 | 8 frameEntry align=4 size=32 | 8 distance64 __TEXT,__text@s1+0 0 itself | 4 behind32 __TEXT,__eh_frame@s7+0 0 itself | 9 compactRow | 0 absolute64 __TEXT,__text@s1+0 0 itself | 12 sectionRelative32 __TEXT,__eh_frame@s8+0 0 itself"
+
+test 'an entry of call frames says its code by a relocation or by how far it is, and either way is the same in the model'
+	let plain = onlyFrames(frameOfCode(0, length: 16))
+	Expect.equal(plain, expected: frameOfCodeLines)
+	// As a compiler writes it: the distance from the start of the section, and in the field how far that is from the field.
+	var given = frameOfCode(0, length: 16)
+	target.writeLittle(given, at: 32, width: 8, value: ast.signedToU64Bits(-32))
+	Expect.equal(onlyFrames(given, relocations: distanceRecords(32, from: symbolFrames, to: symbolFirst)), expected: plain.replace("8 distance64 __TEXT,__text@s1+0", with: "8 distance64 first@s1+0"))
+	// In 4 bytes, and in 8 with a sign.
+	Expect.equal(onlyFrames(frameOfCode(0, length: 16, encoding: framePointerSigned4, width: 4)), expected: plain.replace("8 frameEntry align=4 size=32 | 8 distance64 __TEXT,__text@s1+0 0", with: "8 frameEntry align=4 size=24 | 8 pcRelative32/0 __TEXT,__text@s1+0 4"))
+	Expect.equal(onlyFrames(frameOfCode(0, length: 16, encoding: framePointerSigned8)), expected: plain)
+end 'an entry of call frames says its code by a relocation or by how far it is, and either way is the same in the model'
+
+test 'an entry is of code of one section, and one that says more than that has is damage'
+	for (address, length) in [(24 as Count, 9 as Count), (0, 33), (24, 0x7FFFFFFFFFFFFFFF), (24, 0xFFFFFFFFFFFFFFFF)] 'lengths'
+		try expectDamage(onlyFrames(frameOfCode(address, length: length)), reason: "an unwind entry of code past the end of its section")
+	end 'lengths'
+	for (address, length) in [(16 as Count, 8 as Count), (0, 17), (0, 32), (16, 9)] 'taken'
+		Expect.equal(onlyFrames(frameOfCode(address, length: length)).contains(" frameEntry "), expected: true)
+	end 'taken'
+	// Before every section, after the last, and in the call frames themselves, which no image holds in one place.
+	for address in [0x1000 as Count, 0x7FFFFFFFFFFFFFFF, 32, 40] 'nowhere'
+		try expectDamage(onlyFrames(frameOfCode(address, length: 4)), reason: "a pointer of an entry of __TEXT,__eh_frame to no section")
+	end 'nowhere'
+	var before = frameOfCode(0, length: 4)
+	target.writeLittle(before, at: 32, width: 8, value: ast.signedToU64Bits(-65))
+	try expectDamage(onlyFrames(before.clone()), reason: "a pointer of an entry of __TEXT,__eh_frame to no section")
+	target.writeLittle(before, at: 32, width: 8, value: 0x8000000000000000)
+	try expectDamage(onlyFrames(before), reason: "a pointer of an entry of __TEXT,__eh_frame to no section")
+end 'an entry is of code of one section, and one that says more than that has is damage'
+
+test 'an entry and a row of no length are of no code, and are left out whatever else they name'
+	let shared = "7 frameShared align=4 size=24"
+	Expect.equal(onlyFrames(frameOfCode(0, length: 0)), expected: shared)
+	Expect.equal(onlyFrames(frameOfCode(0x1000, length: 0)), expected: shared)
+	Expect.equal(onlyFrames(frameOfCode(0, length: 0), relocations: distanceRecords(32, from: symbolFrames, to: symbolPersonality)), expected: shared)
+	let handled = machoRecord(routineAt, symbol: symbolPersonality, number: 7, fromPlace: true)
+	Expect.equal(onlyFrames(patched(routineFrames(Option.some(5)), at: 48, width: 8, value: 0), relocations: handled).contains("frameEntry"), expected: false)
+	// Of a relocation that is of none of its pointers no length says anything.
+	try expectDamage(onlyFrames(frameOfCode(0, length: 0), relocations: distanceRecords(40, from: symbolFrames, to: symbolFirst)), reason: "a relocation of no address of an entry of __TEXT,__eh_frame")
+	var named = joinedBytes(wordRecord(0, symbol: symbolData), second: wordRecord(16, symbol: symbolData))
+	named.append(wordRecord(24, symbol: symbolPersonality))
+	for encoding in [0 as Count, encodingFrame, encodingDwarf, 0x44000000, 0x34000000, 0x01000000] 'encodings'
+		Expect.equal(onlyRow(0, encoding: encoding, relocations: named.clone()), expected: "")
+		Expect.equal(onlyRow(0, encoding: encoding, relocations: ByteArray.create(0)), expected: "")
+	end 'encodings'
+end 'an entry and a row of no length are of no code, and are left out whatever else they name'
+
+// joinedPieces are the pieces of 8 instructions in which `_w` is weak and starts at 0, `_part`, a name of the object's own or one
+// that the link sees, stands at 8, and `_next` at 16, with the groups of `_w`.
+function joinedPieces(consumes unwind CraftedMachoSections, partFlags Count = localSymbol, first Count = instructionNothing) returns String
+	var words = [first] as table.Places
+	for _ in 0 upto 7 'rest'
+		words.push(instructionReturn)
+	end 'rest'
+	var sections = [machoCode(machoWords(words), alignment: 3)] as CraftedMachoSections
+	sections.append(unwind)
+	let symbols = [CraftedMachoSymbol.weak("_w", value: 0), CraftedMachoSymbol.make("_part", flags: partFlags, value: 8), CraftedMachoSymbol.make("_next", value: 16)] as CraftedMachoSymbols
+	var lines = ast.StringList.create(0)
+	for line in modelLinesOf(CraftedMacho.make(sections, symbols: symbols).file(), platform: macosPlatform) 'lines'
+		if line.startsWith("0.obj: ") then return line.clone()
+		if line.contains(" __TEXT,__text code ") or line.startsWith("group any w ") or line.startsWith("symbol w ") then lines.push(line.replace(" __TEXT,__text code align=8", with: "").replace(" contents", with: ""))
+	end 'lines'
+	return lines.joined(separator: " | ")
+end 'joinedPieces'
+
+function rowOf(length Count) returns CraftedMachoSection
+	return machoRowSection(machoRow(length, encoding: encodingFrame), relocations: wordRecord(0, symbol: 0))
+end 'rowOf'
+
+test 'the pieces that a row or an entry is of are one function, which is chosen by its one name'
+	let apart = "section 1 size=8 | section 2 size=24 | symbol w weak s1+0 | group any w section 1"
+	let joined = "section 1 size=16 | section 2 size=16 | symbol w weak s1+0"
+	Expect.equal(joinedPieces(CraftedMachoSections.create(0)), expected: apart)
+	Expect.equal(joinedPieces([rowOf(8)]), expected: apart)
+	Expect.equal(joinedPieces([rowOf(12)]), expected: "{joined} | group any w section 1")
+	Expect.equal(joinedPieces([rowOf(16)]), expected: "{joined} | group any w section 1")
+	Expect.equal(joinedPieces([machoFrames(frameOfCode(0, length: 16))]), expected: "{joined} | group any w section 1")
+	// Of an entry beside a row of the same start, each counts by its own length.
+	Expect.equal(joinedPieces([machoFrames(frameOfCode(0, length: 16)), rowOf(8)]), expected: "{joined} | group any w section 1")
+	// A row that is of the last piece's first byte takes that one too.
+	Expect.equal(joinedPieces([rowOf(17)]), expected: "section 1 size=32 | symbol w weak s1+0")
+	// With another name that the link sees in it, the function is not the one name's.
+	Expect.equal(joinedPieces([rowOf(16)], partFlags: externalSymbol), expected: joined)
+	// What an instruction alone holds together, here a branch to `_part`, is more than one function; what a row says too is one.
+	Expect.equal(joinedPieces(CraftedMachoSections.create(0), first: 0x14000002), expected: joined)
+	Expect.equal(joinedPieces([rowOf(8)], first: 0x14000002), expected: joined)
+	Expect.equal(joinedPieces([rowOf(16)], first: 0x14000002), expected: "{joined} | group any w section 1")
+end 'the pieces that a row or an entry is of are one function, which is chosen by its one name'
+
+// SaidOfAugmentation is an augmentation and its data.
+typealias SaidOfAugmentation = (String, table.Places)
+
+typealias SaidOfAugmentations = Array with SaidOfAugmentation
+
+// sharedAlone is what a CIE by itself is read as.
+function sharedAlone(augmentation String, data table.Places, version Count = 1) returns String
+	return onlyFrames(machoSharedFrame(augmentation, data: data, version: version))
+end 'sharedAlone'
+
+test 'an entry of call frames in a form that is not known is refused by what is not known of it'
+	Expect.equal(sharedAlone("zR", data: [wideCode], version: 3), expected: "0.obj: the version 3 in __TEXT,__eh_frame")
+	for (augmentation, data) in [("", [0 as Count]), ("eh", [0]), ("R", [wideCode]), ("zXR", [0, wideCode]), ("zRX", [wideCode, 0]), ("z", zeroWords(0)), ("zS", zeroWords(0)), ("zL", [wideCode]), ("zRR", [wideCode, wideCode]), ("zLLR", [wideCode, wideCode, wideCode]), ("zG", zeroWords(0))] as SaidOfAugmentations 'augmentations'
+		Expect.equal(sharedAlone(augmentation, data: data), expected: "0.obj: the augmentation {augmentation} in __TEXT,__eh_frame")
+	end 'augmentations'
+	// Absolute, from the text, from the data, of 2 bytes, omitted, and by a word where none is taken.
+	for encoding in [0 as Count, 0x04, 0x20, 0x30, 0x11, 0x1A, 0x50, 0xFF, framePointerByWord4] 'encodings'
+		Expect.equal(sharedAlone("zR", data: [encoding]), expected: "0.obj: a pointer of the encoding {encoding} in __TEXT,__eh_frame")
+		Expect.equal(sharedAlone("zLR", data: [encoding, wideCode]), expected: "0.obj: a pointer of the encoding {encoding} in __TEXT,__eh_frame")
+	end 'encodings'
+	Expect.equal(sharedAlone("zPR", data: [0, 0, 0, 0, 0, wideCode]), expected: "0.obj: a pointer of the encoding 0 in __TEXT,__eh_frame")
+	for augmentation in ["zR", "zRS", "zRB", "zSBR"] 'known'
+		Expect.equal(sharedAlone(augmentation, data: [wideCode]).startsWith("7 frameShared"), expected: true)
+	end 'known'
+end 'an entry of call frames in a form that is not known is refused by what is not known of it'
+
+test 'an entry of call frames whose parts do not fit in it is damage'
+	let what = "an entry of __TEXT,__eh_frame"
+	let one = frameOfCode(0, length: 16)
+	// A length past the section, of 64 bits, and of no multiple of 4.
+	for (value, reason) in [(0x7FFFFFFC as Count, "{what}"), (0xFFFFFFFC, "{what}"), (0xFFFFFFFF, "{what} with a length of 64 bits"), (21, "the length of {what}")] 'lengths'
+		try expectDamage(onlyFrames(patched(one, at: 0, width: 4, value: value)), reason: reason)
+	end 'lengths'
+	// The CIE: before the section, the entry itself, and inside the CIE.
+	for value in [29 as Count, 0xFFFFFFFF, 4, 24] 'shared'
+		try expectDamage(onlyFrames(patched(one, at: 28, width: 4, value: value)), reason: "the CIE of {what}")
+	end 'shared'
+	// The length of the augmentation's data in the CIE and in the FDE.
+	for at in [15 as Count, 48] 'data'
+		try expectDamage(onlyFrames(patched(one, at: at, width: 1, value: 0x7F)), reason: what)
+	end 'data'
+	// A table that its CIE promises and its FDE has no room for.
+	let promised = joinedBytes(machoSharedFrame("zLR", data: [wideCode, wideCode]), second: machoFrameEntry(oneEntryAt, shared: 0, codeAway: awayFrom(0, field: 32), length: 16))
+	try expectDamage(onlyFrames(promised), reason: what)
+	// A personality routine that the CIE has no room for, and entries after the end.
+	try expectDamage(sharedAlone("zPR", data: [wideCode]), reason: what)
+	try expectDamage(onlyFrames(joinedBytes(machoWords([0, 0]), second: one)), reason: "{what} after their end")
+end 'an entry of call frames whose parts do not fit in it is damage'
+
+test 'a relocation of call frames is of one of their pointers, written as the pointer is'
+	let what = "a relocation of no address of an entry of __TEXT,__eh_frame"
+	let one = frameOfCode(0, length: 16)
+	for at in [0 as Count, 8, 24, 40] 'places'
+		try expectDamage(onlyFrames(one.clone(), relocations: distanceRecords(at, from: symbolFrames, to: symbolFirst)), reason: what)
+	end 'places'
+	try expectDamage(onlyFrames(one.clone(), relocations: distanceRecords(32, from: symbolFrames, to: symbolFirst, length: 2)), reason: what)
+	try expectDamage(onlyFrames(one.clone(), relocations: wordRecord(32, symbol: symbolFirst)), reason: what)
+	Expect.equal(onlyFrames(one, relocations: distanceRecords(32, from: symbolFirst, to: symbolFirst)), expected: "0.obj: distance in __TEXT,__eh_frame from first to first")
+end 'a relocation of call frames is of one of their pointers, written as the pointer is'
+
+// routineFrames is a CIE with a personality routine and tables, and an FDE with its table, as `ld -r` and compilers write them.
+function routineFrames(handlers Option with FullRangeInt, encoding Count = framePointerByWord4) returns ByteArray
+	let shared = machoSharedFrame("zPLR", data: [encoding, 0, 0, 0, 0, wideCode, wideCode])
+	return joinedBytes(shared.clone(), second: machoFrameEntry(shared.count(), shared: 0, codeAway: awayFrom(0, field: target.sum(shared.count(), b: 8)), length: 16, handlers: handlers))
+end 'routineFrames'
+
+// The place of the personality routine in the CIE of `routineFrames`, and of the FDE's table in the section.
+let routineAt = 19 as Count
+
+let handlersAt = 57 as Count
+
+test 'a personality routine is by a word of the image, and a table by where it is, or by nothing where the pointer is 0'
+	let routine = machoRecord(routineAt, symbol: symbolPersonality, number: 7, fromPlace: true)
+	// The constants come after 32 bytes of code and 72 of frames.
+	let table = Option.some(awayFrom(108, field: handlersAt))
+	let tabled = onlyFrames(routineFrames(table), relocations: routine.clone())
+	Expect.equal(tabled.contains("19 pcRelative32/0 routine@undefined 4 word"), expected: true)
+	Expect.equal(tabled.contains("25 distance64 __TEXT,__const@s5+0 4 itself"), expected: true)
+	let without = onlyFrames(routineFrames(Option.some(0)), relocations: routine.clone())
+	Expect.equal(without.contains("19 pcRelative32/0 routine@undefined 4 word") and not without.contains("25 distance64"), expected: true)
+	// A word has no place that a plain distance could say.
+	try expectDamage(onlyFrames(routineFrames(table)), reason: "a pointer of an entry of __TEXT,__eh_frame to no section")
+	// A routine that the object has, in what is no code.
+	let wrong = distanceRecords(routineAt, from: symbolFrames, to: symbolData, length: 2)
+	try expectDamage(onlyFrames(routineFrames(table, encoding: framePointerSigned4), relocations: wrong), reason: "a personality routine that is no code")
+end 'a personality routine is by a word of the image, and a table by where it is, or by nothing where the pointer is 0'
+
+test 'a row says its code, how it is unwound, its personality routine and its table'
+	let code = wordRecord(0, symbol: symbolFirst)
+	for encoding in [0 as Count, 0x02001000, encodingFrame, 0x05000001] 'modes'
+		Expect.equal(onlyRow(16, encoding: encoding, relocations: code.clone()), expected: "7 compactRow | 0 absolute64 __TEXT,__text@s1+0 0 itself")
+	end 'modes'
+	var all = joinedBytes(code.clone(), second: wordRecord(16, symbol: symbolPersonality))
+	all.append(wordRecord(24, symbol: symbolTable))
+	Expect.equal(onlyRow(16, encoding: 0x44000001, relocations: all), expected: "7 compactRow | 0 absolute64 __TEXT,__text@s1+0 0 itself | 16 absolute64 routine@undefined 0 word | 24 absolute64 __TEXT,__const@s5+0 4 itself")
+	for mode in [1 as Count, 6, 7, 15] 'unknown'
+		Expect.equal(onlyRow(16, encoding: target.product(mode, b: 0x01000000), relocations: code.clone()), expected: "0.obj: unwind row of mode {mode} in __LD,__compact_unwind")
+	end 'unknown'
+end 'a row says its code, how it is unwound, its personality routine and its table'
+
+test 'a personality routine that an object has itself has one word for one place, however a row says it'
+	let bySymbol = joinedBytes(wordRecord(0, symbol: symbolFirst), second: wordRecord(16, symbol: symbolAfter))
+	Expect.equal(onlyRow(16, encoding: encodingFrame, relocations: bySymbol).contains("16 absolute64 after@s3+0 0 word"), expected: true)
+	var row = machoRow(16, encoding: encodingFrame)
+	target.writeLittle(row, at: 16, width: 8, value: 28)
+	let byPlace = joinedBytes(wordRecord(0, symbol: symbolFirst), second: machoRecord(16, symbol: 1, number: 0, length: 3, ofSymbol: false))
+	Expect.equal(unwindLines([machoRowSection(row, relocations: byPlace)]).contains("16 absolute64 __TEXT,__text@s3+4 0 word"), expected: true)
+	try expectDamage(onlyRow(16, encoding: encodingFrame, relocations: joinedBytes(wordRecord(0, symbol: symbolFirst), second: wordRecord(16, symbol: symbolData))), reason: "a personality routine that is no code")
+end 'a personality routine that an object has itself has one word for one place, however a row says it'
+
+test 'a row that says other than its function, or code past the end of its section, is damage'
+	let what = "a row of unwind information"
+	let code = wordRecord(0, symbol: symbolFirst)
+	for (length, encoding) in [(33 as Count, encodingFrame), (0xFFFFFFFF, encodingFrame), (33, 0 as Count)] 'lengths'
+		try expectDamage(onlyRow(length, encoding: encoding, relocations: code.clone()), reason: "an unwind entry of code past the end of its section")
+	end 'lengths'
+	// The bits of a personality, which only an image's rows have, and that a table is there without one, or not with one.
+	for encoding in [0x14000000 as Count, 0x24000000, 0x34000000, 0x44000000] 'bits'
+		try expectDamage(onlyRow(16, encoding: encoding, relocations: code.clone()), reason: "the encoding of {what}")
+	end 'bits'
+	try expectDamage(onlyRow(16, encoding: encodingFrame, relocations: joinedBytes(code.clone(), second: wordRecord(24, symbol: symbolTable))), reason: "the encoding of {what}")
+	try expectDamage(onlyRow(16, encoding: encodingFrame, relocations: ByteArray.create(0)), reason: "{what} of no function")
+	try expectDamage(onlyRow(16, encoding: encodingFrame, relocations: wordRecord(0, symbol: symbolTable)), reason: "{what} of no code")
+	try expectDamage(onlyRow(16, encoding: encodingFrame, relocations: wordRecord(0, symbol: symbolPersonality)), reason: "an address of an unwind entry in no section of its object")
+	try expectDamage(onlyRow(16, encoding: encodingDwarf, relocations: code.clone()), reason: "{what} that says there is an entry of call frames")
+	try expectDamage(onlyRow(16, encoding: 0x44000000, relocations: joinedBytes(code.clone(), second: wordRecord(24, symbol: symbolPersonality))), reason: "an address of an unwind entry in no section of its object")
+	for at in [1 as Count, 8, 12, 20] 'strays'
+		try expectDamage(onlyRow(16, encoding: encodingFrame, relocations: joinedBytes(wordRecord(at, symbol: symbolFirst), second: ByteArray.create(0))), reason: "a relocation of no address of {what}")
+	end 'strays'
+	for at in [16 as Count, 24] 'words'
+		var row = machoRow(16, encoding: encodingFrame)
+		target.writeLittle(row, at: at, width: 8, value: 4)
+		try expectDamage(unwindLines([machoRowSection(row, relocations: code.clone())]), reason: "an address of {what} without its relocation")
+	end 'words'
+	var cut = machoRow(16, encoding: encodingFrame)
+	cut.resize(28)
+	try expectDamage(unwindLines([machoRowSection(cut, relocations: code.clone())]), reason: "rows of unwind information that are not whole")
+end 'a row that says other than its function, or code past the end of its section, is damage'
+
+test 'a relocation that spans two rows is damage'
+	let rows = joinedBytes(machoRow(8, encoding: encodingFrame), second: machoRow(8, encoding: encodingFrame))
+	try expectDamage(unwindLines([machoRowSection(rows, relocations: joinedBytes(wordRecord(0, symbol: symbolFirst), second: wordRecord(28, symbol: symbolFirst)))]), reason: "a relocation of no address of a row of unwind information")
+end 'a relocation that spans two rows is damage'
+
+test 'code before the start of its piece is of no row, though its section holds the bytes'
+	// `_after` is at 24, and the piece of `_weak` ends there: what is 4 before `_after` is the other's.
+	var row = machoRow(4, encoding: encodingFrame)
+	target.writeLittle(row, at: 0, width: 8, value: ast.signedToU64Bits(-4))
+	Expect.equal(unwindLines([machoRowSection(row, relocations: wordRecord(0, symbol: symbolAfter))]).contains("damaged: at offset "), expected: true)
+end 'code before the start of its piece is of no row, though its section holds the bytes'
+
+function twoRows(first Count, firstBytes Count, second Count, secondBytes Count) returns String
+	let rows = joinedBytes(machoRow(firstBytes, encoding: encodingFrame), second: machoRow(secondBytes, encoding: encodingFrame))
+	var bytes = rows.clone()
+	target.writeLittle(bytes, at: 0, width: 8, value: first)
+	target.writeLittle(bytes, at: 32, width: 8, value: second)
+	let records = joinedBytes(machoRecord(0, symbol: 1, number: 0, length: 3, ofSymbol: false), second: machoRecord(32, symbol: 1, number: 0, length: 3, ofSymbol: false))
+	return unwindLines([machoRowSection(bytes, relocations: records)])
+end 'twoRows'
+
+test 'no byte of code has two rows or two entries, in whatever order they come'
+	let what = "two unwind entries of the same code"
+	try expectDamage(twoRows(0, firstBytes: 8, second: 0, secondBytes: 8), reason: what)
+	try expectDamage(twoRows(0, firstBytes: 12, second: 8, secondBytes: 8), reason: what)
+	try expectDamage(twoRows(8, firstBytes: 8, second: 0, secondBytes: 12), reason: what)
+	Expect.equal(twoRows(8, firstBytes: 8, second: 0, secondBytes: 8), expected: "7 compactRow | 0 absolute64 __TEXT,__text@s1+0 8 itself | 8 compactRow | 0 absolute64 __TEXT,__text@s1+0 0 itself")
+	let shared = frameOfCode(0, length: 16)
+	let again = joinedBytes(shared.clone(), second: machoFrameEntry(56, shared: 0, codeAway: awayFrom(8, field: 64), length: 4))
+	try expectDamage(onlyFrames(again), reason: what)
+	// An entry and a row of other code that shares some.
+	var row = machoRow(8, encoding: encodingFrame)
+	target.writeLittle(row, at: 0, width: 8, value: 8)
+	try expectDamage(unwindLines([machoFrames(shared), machoRowSection(row, relocations: machoRecord(0, symbol: 1, number: 0, length: 3, ofSymbol: false))]), reason: what)
+end 'no byte of code has two rows or two entries, in whatever order they come'
+
+test 'a function that call frames describe has one row, its own or one that is made for it, which says its entry'
+	let code = wordRecord(0, symbol: symbolFirst)
+	let own = unwindLines([machoFrames(frameOfCode(0, length: 16)), machoRowSection(machoRow(16, encoding: encodingDwarf), relocations: code.clone())])
+	let entry = "8 frameShared align=4 size=24 | 9 frameEntry align=4 size=32 | 8 distance64 __TEXT,__text@s1+0 0 itself | 4 behind32 __TEXT,__eh_frame@s8+0 0 itself"
+	Expect.equal(own, expected: "{entry} | 10 compactRow | 0 absolute64 __TEXT,__text@s1+0 0 itself | 12 sectionRelative32 __TEXT,__eh_frame@s9+0 0 itself")
+	// A row that unwinds the function without its entry stands for it.
+	let other = unwindLines([machoFrames(frameOfCode(0, length: 16)), machoRowSection(machoRow(16, encoding: encodingFrame), relocations: code.clone())])
+	Expect.equal(other, expected: "{entry} | 10 compactRow | 0 absolute64 __TEXT,__text@s1+0 0 itself")
+	for length in [12 as Count, 15, 17, 32] 'lengths'
+		let row = machoRowSection(machoRow(length, encoding: encodingDwarf), relocations: wordRecord(0, symbol: symbolFirst))
+		try expectDamage(unwindLines([machoFrames(frameOfCode(0, length: 16)), row]), reason: "the length of a row of unwind information that is not that of its entry of call frames")
+	end 'lengths'
+	// The unwinder reads the table that the entry names, and never the row's.
+	let tabled = machoRowSection(machoRow(16, encoding: target.sum(encodingDwarf, b: machoRowHasHandlers)), relocations: joinedBytes(wordRecord(0, symbol: symbolFirst), second: wordRecord(24, symbol: symbolTable)))
+	Expect.equal(unwindLines([machoFrames(frameOfCode(0, length: 16)), tabled]), expected: own)
+end 'a function that call frames describe has one row, its own or one that is made for it, which says its entry'
+
+// rowsByName are the rows of an archive's members: the names at each one's code, its length, its encoding, its personality routine
+// and whether it has a table, in the order of these texts.
+function rowsByName(name String) returns ast.StringList
+	var archive = try readObjectArchive(staticFixture("macho/{name}.a"), platform: macosPlatform) otherwise panic("macho test: {name} is not read")
+	var rows = ast.StringList.create(0)
+	for at in 0 upto archive.memberCount() 'members'
+		let model = try archive.object(at) otherwise panic("macho test: a member of {name} is not read")
+		let bytes = staticFixture("macho/{name}.a")
+		for section in model.sections 'sections'
+			if section.kind != SectionKind.compactRow then continue 'sections'
+			var said = ast.StringList.create(0)
+			match section.contents 'contents'
+				some(span) then said.push("{target.readLittle(bytes, at: target.sum(span.start, b: 8), width: 4)} {target.readLittle(bytes, at: target.sum(span.start, b: 12), width: 4)}")
+				none then said.push("made")
+			end 'contents'
+			for relocation in section.relocations 'relocations'
+				let field = relocation.at as Count
+				if field == machoRowFunctionAt then said.push(namesAt(model, relocation: relocation))
+				if field == machoRowPersonalityAt then said.push(symbolNameAt(model, at: relocation.symbol as Count))
+				if field == machoRowHandlersAt then said.push("table")
+			end 'relocations'
+			rows.push(said.joined(separator: " "))
+		end 'sections'
+	end 'members'
+	return rows
+end 'rowsByName'
+
+// namesAt are the names of the object's own symbols at the place that a relocation leads to.
+function namesAt(model ObjectFile, relocation Relocation) returns String
+	var names = ast.StringList.create(0)
+	let base = table.itemAt(model.symbols, at: relocation.symbol as Count).binding.clone()
+	for symbol in model.symbols 'symbols'
+		if symbol.name.startsWith("asm:") or symbol.name.contains(",") then continue 'symbols'
+		if bindingPlaceText(symbol.binding, addend: 0) == bindingPlaceText(base, addend: relocation.addend) and bindingPlaceText(base, addend: 0) != "" then names.push(symbol.name.clone())
+	end 'symbols'
+	return names.joined(separator: "+")
+end 'namesAt'
+
+// bindingPlaceText is where a symbol of a section and an addend are together, "" for a symbol of no section.
+function bindingPlaceText(binding SymbolBinding, addend FullRangeInt) returns String
+	let place = definedPlaceOf(binding)
+	if not place.isSome() then return ""
+	return match place.unwrap() 'place'
+		inSection(index, at) gives "{index} {try signedPlace(at as Count) + addend otherwise panic("macho test: a place past all")}"
+		absolute gives ""
+	end 'place'
+end 'bindingPlaceText'
+
+test 'objects that `ld -r` made one of have the rows that they had apart'
+	var apart = rowsByName("frames")
+	apart.append(rowsByName("private"))
+	var together = rowsByName("prelinked")
+	apart.sort()
+	together.sort()
+	Expect.equal(apart.count() > 10, expected: true)
+	try expectLines(together, expected: apart, of: "prelinked")
+end 'objects that `ld -r` made one of have the rows that they had apart'

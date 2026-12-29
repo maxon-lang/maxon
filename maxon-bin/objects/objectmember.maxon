@@ -7,30 +7,39 @@ union MemberForm
 	shortImport
 	coffObject(header CoffHeader)
 	elfObject
+	machoObject
 	// A member that is no object whose symbols are read.
 	unread(why MemberRefusal)
 end 'MemberForm'
 
 function memberFormOf(file ByteArray, image target.FileSpan, platform ast.Target) returns MemberForm throws target.FieldError
+	let linked = linkedFormatOf(platform)
 	if image.length >= magicBytes 'magic'
 		let magic = try littleWithin(file, span: image, at: 0, width: target.u32FieldBytes, what: "a member's magic number")
-		if magic == target.elfMagic then return MemberForm.unread(MemberRefusal.otherFormat("an ELF object")) if linksCoff(platform) else try elfFormOf(file, image: image, arch: platform.arch)
+		if magic == target.elfMagic then return try elfFormOf(file, image: image, arch: platform.arch) if linked == LinkedFormat.elf else MemberForm.unread(MemberRefusal.otherFormat("an ELF object"))
+		if magic == target.mhMagic64 and linked == LinkedFormat.macho then return try machoFormOf(file, image: image, arch: platform.arch)
 		if magic == target.mhMagic64 or otherMachoMagics.contains(magic) then return MemberForm.unread(MemberRefusal.otherFormat("a Mach-O object"))
 		if magic == bitcodeMagic or magic == bitcodeWrapperMagic then return MemberForm.unread(MemberRefusal.linkTimeCode(LinkTimeCompiler.llvm))
 	end 'magic'
 	let form = try coffFormOf(file, image: image)
-	return coffMemberForm(form) if linksCoff(platform) else MemberForm.unread(MemberRefusal.otherFormat(windowsMemberText(form)))
+	return coffMemberForm(form) if linked == LinkedFormat.coff else MemberForm.unread(MemberRefusal.otherFormat(windowsMemberText(form)))
 end 'memberFormOf'
 
-// linksCoff is whether a target's static libraries hold COFF objects, and not ELF's.
-function linksCoff(platform ast.Target) returns bool
+// LinkedFormat is the format of the objects that a target's static libraries hold.
+enum LinkedFormat
+	coff
+	elf
+	macho
+end 'LinkedFormat'
+
+function linkedFormatOf(platform ast.Target) returns LinkedFormat
 	return match ast.imageFormatOf(platform.system) 'format'
-		pe gives true
-		elf gives false
-		machO or
+		pe gives LinkedFormat.coff
+		elf gives LinkedFormat.elf
+		machO gives LinkedFormat.macho
 		wasm gives panic("objects: a static library for {platform.name()}, which links none")
 	end 'format'
-end 'linksCoff'
+end 'linkedFormatOf'
 
 function coffMemberForm(form CoffForm) returns MemberForm
 	return match form 'form'
@@ -48,7 +57,7 @@ function isLinkedMachine(header CoffHeader) returns bool
 	return header.machine == target.peMachineX64 or header.machine == coffMachineUnknown
 end 'isLinkedMachine'
 
-// windowsMemberText says what a member that is none of ELF's is to a target that links ELF objects.
+// windowsMemberText says what a member that is no object of the target's own format is to a target that does not link COFF objects.
 function windowsMemberText(form CoffForm) returns String
 	return match form 'form'
 		object(header) gives "an object for {coffProcessorOf(header.machine).name()} Windows"
@@ -77,6 +86,32 @@ function elfFormOf(file ByteArray, image target.FileSpan, arch ast.TargetArch) r
 	end 'system'
 end 'elfFormOf'
 
+// LC_REQ_DYLD: a file whose command has this bit is not to be used by what does not know the command. No command of an object that
+// is read has it.
+let machoCommandRequired = 0x80000000 as Count
+
+// machoFormOf is what a Mach-O file is to a link for a processor.
+function machoFormOf(file ByteArray, image target.FileSpan, arch ast.TargetArch) returns MemberForm throws target.FieldError
+	let header = try machoHeaderOf(file, image: image)
+	let processor = machoProcessorOf(header.cpuType)
+	let own = match processor 'processor'
+		targeted(found) gives found == arch
+		other gives false
+	end 'processor'
+	if not own then return MemberForm.unread(MemberRefusal.otherProcessor(processor.name()))
+	if hasSignedPointers(header.cpuType, cpuSubtype: header.cpuSubtype) then return MemberForm.unread(MemberRefusal.signedPointers)
+	if arch == ast.TargetArch.arm64 and not machoCpuPlainKinds.contains(header.cpuSubtype) then return MemberForm.unread(MemberRefusal.unknownProcessorKind(header.cpuSubtype))
+	if header.fileType != machoTypeObject then return MemberForm.unread(MemberRefusal.otherFormat("a Mach-O file that is no object"))
+	let commands = try machoObjectCommandsOf(file, image: image, header: header)
+	for command in commands 'commands'
+		if (command.kind and machoCommandRequired) != 0 then return MemberForm.unread(MemberRefusal.unknownCommand(command.kind))
+	end 'commands'
+	return match try machoObjectSystemOf(file, commands: commands) 'system'
+		targeted gives MemberForm.machoObject
+		other(called) gives MemberForm.unread(MemberRefusal.otherSystem(called.clone()))
+	end 'system'
+end 'machoFormOf'
+
 // readObjectMember reads a member of an archive by the form its first bytes show.
 function readObjectMember(file ByteArray, image target.FileSpan, platform ast.Target) returns ObjectRead throws target.FieldError
 	var names = NameBudget.forObjects(image.length)
@@ -84,6 +119,7 @@ function readObjectMember(file ByteArray, image target.FileSpan, platform ast.Ta
 		shortImport then return ObjectRead.refused(MemberRefusal.importMember((try shortImportOf(file, image: image, budget: names)).dll.clone()))
 		coffObject(header) then return try readCoffObject(file, image: image, header: header, names: names)
 		elfObject then return try readElfObject(file, image: image, arch: platform.arch, names: names)
+		machoObject then return try readMachoObject(file, image: image, arch: platform.arch, names: names)
 		unread(why) then return ObjectRead.refused(why.clone())
 	end 'form'
 end 'readObjectMember'

@@ -1,0 +1,252 @@
+// What the reader makes of each relocation of a Mach-O object: by its number, its length and its two bits together, and by the bits
+// of the instruction or the word that it is of.
+
+// machoRecord is a relocation. The symbol is numbered from 0, and a section, where the record names one, from 1.
+function machoRecord(at Count, symbol Count, number Count, length Count = machoLengthOf4, fromPlace bool = false, ofSymbol bool = true) returns ByteArray
+	var fields = target.sum(symbol, b: target.product(length, b: 0x02000000))
+	if fromPlace then fields = target.sum(fields, b: machoRelocationOwnPlace)
+	if ofSymbol then fields = target.sum(fields, b: machoRelocationNamesSymbol)
+	return machoWords([at, target.sum(fields, b: target.product(number, b: 0x10000000))])
+end 'machoRecord'
+
+function joinedBytes(consumes first ByteArray, second ByteArray) returns ByteArray
+	var all = first
+	all.append(second.clone())
+	return all
+end 'joinedBytes'
+
+// The instructions that a compiler gives relocations: `bl`, `adrp x0`, `add x0, x0, #0`, `ldr x0, [x0]`.
+let instructionCall = 0x94000000 as Count
+
+let instructionPage = 0x90000000 as Count
+
+let instructionAdd = 0x91000000 as Count
+
+let instructionLoad8 = 0xF9400000 as Count
+
+// relocationsOf are the lines of the relocations of the first section of an object, or what the object is refused for.
+function relocationsOf(object CraftedMacho) returns String
+	var lines = ast.StringList.create(0)
+	for line in modelLinesOf(object.file(), platform: macosPlatform) 'lines'
+		if line.startsWith("0.obj: ") then return line.clone()
+		if line.startsWith("reloc ") then lines.push(line.clone())
+	end 'lines'
+	return "nothing" if lines.isEmpty() else lines.joined(separator: " | ")
+end 'relocationsOf'
+
+// inMachoCode is what records of a section of code are read as: `_far` is numbered 0 and undefined, and `_own`, 1, is its second
+// instruction.
+function inMachoCode(words table.Places, consumes records ByteArray) returns String
+	return relocationsOf(CraftedMacho.make([machoCode(machoWords(words), relocations: records)], symbols: [CraftedMachoSymbol.undefined("_far"), CraftedMachoSymbol.make("_own", value: 4)]))
+end 'inMachoCode'
+
+// inMachoData is what records of a section of 32 bytes of data are read as, each word of which holds what is given. `_far` is
+// numbered 0 and undefined, `_own`, 1, is at 8 of the data, and `_other`, 2, at 4 of the constants that come after it.
+function inMachoData(words table.Places, consumes records ByteArray) returns String
+	var held = machoWords(words)
+	held.resize(32)
+	let constants = CraftedMachoSection.make("__TEXT,__const", flags: 0, bytes: zeros(16))
+	return relocationsOf(CraftedMacho.make([CraftedMachoSection.make("__DATA,__data", flags: 0, bytes: held, relocations: records), constants], symbols: [CraftedMachoSymbol.undefined("_far"), CraftedMachoSymbol.make("_own", value: 8), CraftedMachoSymbol.make("_other", section: 2, value: 4)]))
+end 'inMachoData'
+
+test 'a number means what it does with one length and one setting of its two bits, and nothing with any other'
+	// The number, its length and bits, the instruction that it is of, and what it is read as.
+	let known = [(2 as Count, 2 as Count, true, instructionCall, "branch26 far@undefined 0 code"), (3, 2, true, instructionPage, "page21 far@undefined 0 itself"), (4, 2, false, instructionAdd, "pageOffset12/0 far@undefined 0 itself"), (5, 2, true, instructionPage, "page21 far@undefined 0 word"), (6, 2, false, instructionLoad8, "pageOffset12/3 far@undefined 0 word"), (7, 2, true, 0 as Count, "pcRelative32/0 far@undefined 4 word")]
+	for (number, right, isFromPlace, instruction, said) in known 'known'
+		for length in 0 as Count to 3 'lengths'
+			for fromPlace in [false, true] 'places'
+				for ofSymbol in [false, true] 'symbols'
+					let isRight = length == right and fromPlace == isFromPlace and ofSymbol
+					let expected = "reloc 0 {said}" if isRight else "0.obj: relocation {number} in __TEXT,__text"
+					let read = inMachoCode([instruction, instructionNothing], records: machoRecord(0, symbol: 0, number: number, length: length, fromPlace: fromPlace, ofSymbol: ofSymbol))
+					try Expect.equal("{number} {length} {fromPlace} {ofSymbol}: {read}", expected: "{number} {length} {fromPlace} {ofSymbol}: {expected}")
+				end 'symbols'
+			end 'places'
+		end 'lengths'
+	end 'known'
+	for length in 0 as Count to 3 'lengths'
+		for fromPlace in [false, true] 'places'
+			let isRight = length == machoLengthOf8 and not fromPlace
+			Expect.equal(inMachoData([0], records: machoRecord(0, symbol: 0, number: 0, length: length, fromPlace: fromPlace)), expected: "reloc 0 absolute64 far@undefined 0 itself" if isRight else "0.obj: relocation 0 in __DATA,__data")
+			Expect.equal(inMachoData([0], records: machoRecord(0, symbol: 1, number: 0, length: length, fromPlace: fromPlace, ofSymbol: false)), expected: "reloc 0 absolute64 __DATA,__data@s1+0 0 itself" if isRight else "0.obj: relocation 0 in __DATA,__data")
+		end 'places'
+	end 'lengths'
+	for number in 12 as Count to 15 'unknown'
+		Expect.equal(inMachoData([0], records: machoRecord(0, symbol: 0, number: number, length: 3)), expected: "0.obj: relocation {number} in __DATA,__data")
+	end 'unknown'
+end 'a number means what it does with one length and one setting of its two bits, and nothing with any other'
+
+test 'thread-local storage, signed pointers and the older form of a record are refused whatever their bits'
+	for number in [8 as Count, 9] 'threads'
+		for fromPlace in [false, true] 'places'
+			Expect.equal(inMachoCode([instructionPage, instructionNothing], records: machoRecord(0, symbol: 0, number: number, fromPlace: fromPlace)), expected: "0.obj: thread-local far")
+		end 'places'
+	end 'threads'
+	Expect.equal(inMachoData([0], records: machoRecord(0, symbol: 0, number: 11, length: 3)), expected: "0.obj: signed pointers")
+	Expect.equal(inMachoData([0], records: machoWords([0x80000000, 0])), expected: "0.obj: relocation 0 in __DATA,__data")
+	Expect.equal(inMachoData([0], records: machoWords([0xA5000000, 0])), expected: "0.obj: relocation 5 in __DATA,__data")
+end 'thread-local storage, signed pointers and the older form of a record are refused whatever their bits'
+
+test 'an address is of a symbol and what its word holds, or of the place that its word holds, which the section said has'
+	Expect.equal(inMachoData([5, 0], records: machoRecord(0, symbol: 0, number: 0, length: 3)), expected: "reloc 0 absolute64 far@undefined 5 itself")
+	Expect.equal(inMachoData([0xFFFFFFF8, 0xFFFFFFFF], records: machoRecord(0, symbol: 1, number: 0, length: 3)), expected: "reloc 0 absolute64 own@s1+8 -8 itself")
+	for (held, said) in [(32 as Count, "__TEXT,__const@s2+0 0"), (47, "__TEXT,__const@s2+0 15"), (48, "__TEXT,__const@s2+0 16")] 'places'
+		Expect.equal(inMachoData([held, 0], records: machoRecord(0, symbol: 2, number: 0, length: 3, ofSymbol: false)), expected: "reloc 0 absolute64 {said} itself")
+	end 'places'
+	for held in [31 as Count, 49, 0, 0xFFFFFFFF] 'outside'
+		try expectDamage(inMachoData([held, 0xFFFFFFFF if held == 0xFFFFFFFF else 0], records: machoRecord(0, symbol: 2, number: 0, length: 3, ofSymbol: false)), reason: "an address outside the section that a relocation says")
+	end 'outside'
+	for section in [0 as Count, 3, 0xFFFFFF] 'sections'
+		try expectDamage(inMachoData([32, 0], records: machoRecord(0, symbol: section, number: 0, length: 3, ofSymbol: false)), reason: "the section of a relocation")
+	end 'sections'
+	Expect.equal(inMachoCode([0, 0], records: machoRecord(0, symbol: 0, number: 0, length: 3)), expected: "0.obj: absolute address in code __TEXT,__text to far")
+	Expect.equal(inMachoCode([0, 0], records: machoRecord(0, symbol: 1, number: 0, length: 3, ofSymbol: false)), expected: "0.obj: absolute address in code __TEXT,__text to __TEXT,__text")
+end 'an address is of a symbol and what its word holds, or of the place that its word holds, which the section said has'
+
+test 'an address without a symbol is of the piece that holds it, whatever another object defines in place of that one'
+	let records = machoRecord(0, symbol: 1, number: 0, length: 3, ofSymbol: false)
+	let data = CraftedMachoSection.make("__DATA,__data", flags: 0, bytes: machoWords([12, 0]), relocations: records)
+	let object = CraftedMacho.make([machoCode(machoReturns(6)), data], symbols: [CraftedMachoSymbol.make("_a"), CraftedMachoSymbol.weak("_w", value: 8), CraftedMachoSymbol.make("_b", value: 16)])
+	Expect.equal(relocationsOf(object), expected: "reloc 0 absolute64 __TEXT,__text@s2+0 4 itself")
+end 'an address without a symbol is of the piece that holds it, whatever another object defines in place of that one'
+
+// distanceIn is a pair of records at a place of the data: the second symbol's address less the first's.
+function distanceIn(held Count, at Count, from Count, to Count, length Count = machoLengthOf4) returns String
+	var words = zeroWords(8)
+	try words.set(at / 4, value: held) otherwise panic("macho test: no such word")
+	if length == machoLengthOf8 and held > 0x7FFFFFFF then try words.set(target.sum(at / 4, b: 1), value: 0xFFFFFFFF) otherwise panic("macho test: no such word")
+	return inMachoData(words, records: joinedBytes(machoRecord(at, symbol: from, number: 1, length: length), second: machoRecord(at, symbol: to, number: 0, length: length)))
+end 'distanceIn'
+
+test 'the distance between two symbols is one from its own field where the first of them is in the same piece'
+	// `_own` is at 8. A distance of 4 bytes counts from the end of its field.
+	Expect.equal(distanceIn(0, at: 8, from: 1, to: 0), expected: "reloc 8 pcRelative32/0 far@undefined 4 itself")
+	Expect.equal(distanceIn(0, at: 16, from: 1, to: 0), expected: "reloc 16 pcRelative32/0 far@undefined 12 itself")
+	Expect.equal(distanceIn(0, at: 0, from: 1, to: 2), expected: "reloc 0 pcRelative32/0 other@s2+4 -4 itself")
+	Expect.equal(distanceIn(0xFFFFFFFF, at: 16, from: 1, to: 2), expected: "reloc 16 pcRelative32/0 other@s2+4 11 itself")
+	Expect.equal(distanceIn(0, at: 16, from: 1, to: 0, length: 3), expected: "reloc 16 distance64 far@undefined 8 itself")
+	Expect.equal(distanceIn(0xFFFFFFFF, at: 16, from: 1, to: 1, length: 3), expected: "reloc 16 distance64 own@s1+8 7 itself")
+	for length in [2 as Count, 3] 'lengths'
+		Expect.equal(distanceIn(0, at: 8, from: 0, to: 1, length: length), expected: "0.obj: distance in __DATA,__data from far to own")
+		Expect.equal(distanceIn(0, at: 8, from: 2, to: 1, length: length), expected: "0.obj: distance in __DATA,__data from other to own")
+	end 'lengths'
+end 'the distance between two symbols is one from its own field where the first of them is in the same piece'
+
+test 'a distance from a symbol of another piece of the same section is refused, since either piece may go'
+	let records = joinedBytes(machoRecord(12, symbol: 0, number: 1), second: machoRecord(12, symbol: 1, number: 0))
+	let object = CraftedMacho.make([machoCode(machoReturns(4), relocations: records)], symbols: [CraftedMachoSymbol.make("_a"), CraftedMachoSymbol.weak("_w", value: 8)])
+	Expect.equal(relocationsOf(object), expected: "0.obj: distance in __TEXT,__text from a to w")
+end 'a distance from a symbol of another piece of the same section is refused, since either piece may go'
+
+test 'a record that is a part of the next is before it, at its place and of its length, or is damage'
+	let what = "a relocation without the one that it is a part of"
+	let subtrahend = machoRecord(8, symbol: 1, number: 1)
+	let addend = machoRecord(8, symbol: 4, number: 10, ofSymbol: false)
+	// At the table's end, twice, and before a record of another place, length, form or number.
+	try expectDamage(inMachoData([0], records: subtrahend.clone()), reason: what)
+	try expectDamage(inMachoData([0], records: addend.clone()), reason: what)
+	let ofLength8 = machoRecord(8, symbol: 0, number: 0, length: 3)
+	let toWord = machoRecord(8, symbol: 0, number: 7, fromPlace: true)
+	for (first, second) in [(subtrahend.clone(), subtrahend.clone()), (subtrahend.clone(), addend.clone()), (subtrahend.clone(), machoRecord(12, symbol: 0, number: 0)), (subtrahend.clone(), ofLength8.clone()), (subtrahend.clone(), machoRecord(8, symbol: 1, number: 0, ofSymbol: false)), (subtrahend.clone(), machoRecord(8, symbol: 0, number: 0, fromPlace: true)), (subtrahend.clone(), toWord.clone()), (subtrahend.clone(), machoRecord(8, symbol: 0, number: 11)), (subtrahend.clone(), machoWords([0x80000008, 0])), (addend.clone(), subtrahend.clone()), (addend.clone(), addend.clone()), (addend.clone(), ofLength8.clone()), (addend.clone(), toWord.clone())] 'pairs'
+		try expectDamage(inMachoData([0], records: joinedBytes(first.clone(), second: second)), reason: what)
+	end 'pairs'
+	try expectDamage(inMachoCode([instructionCall, instructionCall], records: joinedBytes(machoRecord(0, symbol: 4, number: 10, ofSymbol: false), second: machoRecord(4, symbol: 0, number: 2, fromPlace: true))), reason: what)
+	for (number, length, fromPlace, ofSymbol) in [(1 as Count, 1 as Count, false, true), (1, 0, false, true), (1, 2, true, true), (1, 2, false, false), (10, 3, false, false), (10, 2, true, false), (10, 2, false, true)] 'forms'
+		Expect.equal(inMachoData([0], records: machoRecord(8, symbol: 1, number: number, length: length, fromPlace: fromPlace, ofSymbol: ofSymbol)), expected: "0.obj: relocation {number} in __DATA,__data")
+	end 'forms'
+end 'a record that is a part of the next is before it, at its place and of its length, or is damage'
+
+function withAddend(said Count, number Count, instruction Count, fromPlace bool) returns String
+	return inMachoCode([instruction, instructionNothing], records: joinedBytes(machoRecord(0, symbol: said, number: 10, ofSymbol: false), second: machoRecord(0, symbol: 0, number: number, fromPlace: fromPlace)))
+end 'withAddend'
+
+test 'an addend is a number of 24 bits with a sign, and none of a word that holds an address'
+	for (said, addend) in [(0 as Count, "0"), (1, "1"), (0x7FFFFF, "8388607"), (0x800000, "-8388608"), (0xFFFFFF, "-1")] 'numbers'
+		Expect.equal(withAddend(said, number: 2, instruction: instructionCall, fromPlace: true), expected: "reloc 0 branch26 far@undefined {addend} code")
+		Expect.equal(withAddend(said, number: 3, instruction: instructionPage, fromPlace: true), expected: "reloc 0 page21 far@undefined {addend} itself")
+		Expect.equal(withAddend(said, number: 4, instruction: instructionAdd, fromPlace: false), expected: "reloc 0 pageOffset12/0 far@undefined {addend} itself")
+	end 'numbers'
+	Expect.equal(withAddend(0, number: 5, instruction: instructionPage, fromPlace: true), expected: "reloc 0 page21 far@undefined 0 word")
+	Expect.equal(withAddend(0, number: 6, instruction: instructionLoad8, fromPlace: false), expected: "reloc 0 pageOffset12/3 far@undefined 0 word")
+	try expectDamage(withAddend(8, number: 5, instruction: instructionPage, fromPlace: true), reason: "a relocation without the one that it is a part of")
+	try expectDamage(withAddend(8, number: 6, instruction: instructionLoad8, fromPlace: false), reason: "a relocation without the one that it is a part of")
+end 'an addend is a number of 24 bits with a sign, and none of a word that holds an address'
+
+function pageOffsetOf(instruction Count) returns String
+	return inMachoCode([instruction, instructionNothing], records: machoRecord(0, symbol: 0, number: 4))
+end 'pageOffsetOf'
+
+let wrongInstruction = "an instruction that its relocation is not of"
+
+test 'the place in a page is scaled by what its instruction reads or writes, and by nothing that the record says'
+	// `add` of 4 and 8 bytes, then loads and stores: of a byte, 2, 4 and 8, with and without a sign, and of vectors up to 16.
+	for (instruction, scale) in [(0x11000000 as Count, 0 as Count), (0x91000000, 0), (0x39000000, 0), (0x39400000, 0), (0x39800000, 0), (0x39C00000, 0), (0x79000000, 1), (0x79400000, 1), (0x79800000, 1), (0x79C00000, 1), (0xB9000000, 2), (0xB9400000, 2), (0xB9800000, 2), (0xF9000000, 3), (0xF9400000, 3), (0x3D000000, 0), (0x3D400000, 0), (0x7D400000, 1), (0xBD400000, 2), (0xFD000000, 3), (0xFD400000, 3), (0x3D800000, 4), (0x3DC00000, 4), (0x3DC003FF, 4)] 'scaled'
+		try Expect.equal("{instruction}: {pageOffsetOf(instruction)}", expected: "{instruction}: reloc 0 pageOffset12/{scale} far@undefined 0 itself")
+	end 'scaled'
+	// `prfm`, codes that are no instruction, `add` that is shifted or sets the flags, `sub`, a load at an offset that no width
+	// scales, a pair, `nop`, and one that holds a place already.
+	for instruction in [0xF9800000 as Count, 0xF9C00000, 0xB9C00000, 0x7D800000, 0xBD800000, 0xFDC00000, 0x91400000, 0xB1000000, 0xD1000000, 0xF8400000, 0xA9400000, instructionNothing, 0x91000400, 0xF9400400] 'others'
+		try expectDamage(pageOffsetOf(instruction), reason: wrongInstruction)
+	end 'others'
+end 'the place in a page is scaled by what its instruction reads or writes, and by nothing that the record says'
+
+test 'a record of an instruction is of one that has the field, with nothing in it'
+	Expect.equal(inMachoCode([0x14000000, instructionNothing], records: machoRecord(0, symbol: 0, number: 2, fromPlace: true)), expected: "reloc 0 branch26 far@undefined 0 code")
+	// For a branch, one that holds a distance and others than `b` and `bl`; for a page, `adr`, one that holds a page in either of
+	// its two parts, and `nop`; for a word, all but a load of 8 bytes into a register for numbers that holds no place.
+	for (number, fromPlace, instructions) in [(2 as Count, true, [0x94000001, 0x54000000, 0xD61F0000, 0xB4000000, instructionNothing] as table.Places), (3, true, [0x10000000, 0xB0000000, 0x90000020, instructionNothing]), (5, true, [0x10000000, 0xB0000000, 0x90000020, instructionNothing]), (6, false, [instructionAdd, 0xB9400000, 0xF9000000, 0xFD400000, 0xF9400400])] 'numbers'
+		for instruction in instructions 'instructions'
+			try expectDamage(inMachoCode([instruction, instructionNothing], records: machoRecord(0, symbol: 0, number: number, fromPlace: fromPlace)), reason: wrongInstruction)
+		end 'instructions'
+	end 'numbers'
+end 'a record of an instruction is of one that has the field, with nothing in it'
+
+test 'a name of the same object is reached by its word as that of another object is'
+	Expect.equal(inMachoCode([instructionPage, instructionLoad8], records: joinedBytes(machoRecord(4, symbol: 1, number: 6), second: machoRecord(0, symbol: 1, number: 5, fromPlace: true))), expected: "reloc 0 page21 own@s1+4 0 word | reloc 4 pageOffset12/3 own@s1+4 0 word")
+end 'a name of the same object is reached by its word as that of another object is'
+
+test 'what the field of a distance to a word holds is nothing, as ld takes it'
+	Expect.equal(inMachoData([0x12345678], records: machoRecord(0, symbol: 0, number: 7, fromPlace: true)), expected: "reloc 0 pcRelative32/0 far@undefined 4 word")
+end 'what the field of a distance to a word holds is nothing, as ld takes it'
+
+test 'a relocation lies in its section, at the place of an instruction where it is of one, by itself, and names a symbol'
+	for at in [25 as Count, 32, 0x7FFFFFFF] 'places'
+		try expectDamage(inMachoData([0], records: machoRecord(at, symbol: 0, number: 0, length: 3)), reason: "a relocation's field")
+	end 'places'
+	try expectDamage(inMachoData([0], records: machoRecord(29, symbol: 0, number: 7, fromPlace: true)), reason: "a relocation's field")
+	Expect.equal(inMachoData([0], records: machoRecord(24, symbol: 0, number: 0, length: 3)), expected: "reloc 24 absolute64 far@undefined 0 itself")
+	// A word may stand at any place, as ld writes it. An instruction may not.
+	Expect.equal(inMachoData([0], records: machoRecord(1, symbol: 0, number: 0, length: 3)), expected: "reloc 1 absolute64 far@undefined 0 itself")
+	let call = machoRecord(2, symbol: 0, number: 2, fromPlace: true)
+	try expectDamage(inMachoCode([0x00000000, 0x00009400], records: call), reason: "an instruction at a place that is no multiple of its size")
+	for symbol in [3 as Count, 0xFFFFFF] 'symbols'
+		try expectDamage(inMachoData([0], records: machoRecord(0, symbol: symbol, number: 0, length: 3)), reason: "the symbol of a relocation")
+	end 'symbols'
+	var object = CraftedMacho.make([dataOfMacho(8, relocations: machoRecord(0, symbol: 0, number: 0, length: 3))], symbols: [CraftedMachoSymbol.make("_a", flags: 0x24)])
+	try expectDamage(relocationsOf(object), reason: "the symbol of a relocation")
+	var zeros = CraftedMachoSection.make("__DATA,__bss", flags: machoSectionZeros, bytes: ByteArray.create(0), relocations: machoRecord(0, symbol: 0, number: 0, length: 3))
+	zeros.size = 8
+	object = CraftedMacho.make([zeros], symbols: [CraftedMachoSymbol.undefined("_far")])
+	try expectDamage(relocationsOf(object), reason: "a relocation in a section without bytes")
+end 'a relocation lies in its section, at the place of an instruction where it is of one, by itself, and names a symbol'
+
+test 'two relocations of one field, or of fields that share a byte, are damage in either order'
+	for (first, second) in [(0 as Count, 0 as Count), (0, 7), (7, 0), (8, 1)] 'places'
+		try expectDamage(inMachoData([0], records: joinedBytes(machoRecord(first, symbol: 0, number: 0, length: 3), second: machoRecord(second, symbol: 0, number: 0, length: 3))), reason: "two relocations of the same bytes")
+	end 'places'
+	// Assemblers write a table from its end.
+	Expect.equal(inMachoData([0], records: joinedBytes(machoRecord(16, symbol: 0, number: 0, length: 3), second: machoRecord(8, symbol: 0, number: 0, length: 3))), expected: "reloc 8 absolute64 far@undefined 0 itself | reloc 16 absolute64 far@undefined 0 itself")
+end 'two relocations of one field, or of fields that share a byte, are damage in either order'
+
+test 'a name that cuts the field of a relocation in two is damage'
+	let data = dataOfMacho(16, relocations: machoRecord(4, symbol: 0, number: 0, length: 3))
+	let object = CraftedMacho.make([data], symbols: [CraftedMachoSymbol.undefined("_far"), CraftedMachoSymbol.weak("_w", value: 8)])
+	try expectDamage(relocationsOf(object), reason: "a relocation of what a symbol cuts in two")
+	let code = machoCode(machoWords([instructionNothing, instructionCall, instructionNothing]), relocations: machoRecord(4, symbol: 0, number: 2, fromPlace: true))
+	try expectDamage(relocationsOf(CraftedMacho.make([code], symbols: [CraftedMachoSymbol.undefined("_far"), CraftedMachoSymbol.weak("_w", value: 6)])), reason: "a relocation of what a symbol cuts in two")
+end 'a name that cuts the field of a relocation in two is damage'
+
+test 'the relocations of bytes that no image holds are passed over'
+	let debug = CraftedMachoSection.make("__DWARF,__debug_info", flags: machoSectionDebug, bytes: zeros(8), relocations: machoRecord(0, symbol: 99, number: 15))
+	Expect.equal(relocationsOf(CraftedMacho.make([debug])), expected: "nothing")
+end 'the relocations of bytes that no image holds are passed over'

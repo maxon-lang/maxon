@@ -302,8 +302,7 @@ function relocateSection(mutates part PlacedPart, section Count, relocation Relo
 			writesAddress(name) then part.importedAddresses.push(ImportedAddress.make(field, slot: placeIn(part.layout.reach.slotAt, key: name), addend: relocation.addend))
 		end 'duty'
 	end 'address'
-	// The ABI of arm64 has a branch to a name that nobody has go on with the next instruction, since zero may be past its reach.
-	let goesOn = isInstructionBranch(relocation) and isOfNobody(part.layout.reach, section: section, relocation: relocation)
+	let goesOn = goesOnPast(part.layout.reach, section: section, relocation: relocation)
 	let number = relocation.kind.width() as Count if goesOn else numberOf(part, place: place, kind: relocation.kind, leads: leads, addend: relocation.addend)
 	if not fieldWritten(part, place: place, kind: relocation.kind, number: number) then throw part.layout.reach.memberFault(section, why: PartFault.pastReach(part.layout.reach.sectionAt(section).name.clone(), symbol: referenceName(part.layout.reach, section: section, relocation: relocation)))
 end 'relocateSection'
@@ -318,9 +317,15 @@ function framedCodeOf(part PlacedPart, section Count) returns FramedCode
 	let bytes = table.itemAt(part.segments, at: entry.segment.ordinal as Count)
 	let written = target.readLittle(bytes, at: field.at, width: width)
 	let code = written if isAbsolute(address) else wrappingSum(part.placedAt(field), b: target.signExtended(written, bits: target.product(width, b: target.bitsPerByte)))
-	let range = target.readLittle(bytes, at: target.sum(entry.at, b: frameRangeAt(address)), width: width)
+	let range = target.readLittle(bytes, at: target.sum(entry.at, b: frameRangeAt(address.width())), width: width)
 	return FramedCode.make(wrappingDifference(code, b: part.placement.base), bytes: range, entry: part.placement.placeOf(entry))
 end 'framedCodeOf'
+
+// goesOnPast is whether a relocation is of a branch that goes on with the next instruction, as the ABI of arm64 has one to a name that
+// nobody has and the part does without, since zero may be past its reach.
+function goesOnPast(reach PartReach, section Count, relocation Relocation) returns bool
+	return isInstructionBranch(relocation) and isOfNobody(reach, section: section, relocation: relocation)
+end 'goesOnPast'
 
 // isInstructionBranch is whether a relocation is a branch of arm64, and not a load that has the same field.
 function isInstructionBranch(relocation Relocation) returns bool

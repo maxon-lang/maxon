@@ -189,6 +189,12 @@ type SegmentCursor
 	end 'start'
 end 'SegmentCursor'
 
+// nextPlace is the first place from one on that is so far past a multiple of an alignment.
+function nextPlace(from Count, alignment Count, remainder Count) returns Count
+	let at = target.sum(target.alignDown(from, alignment: alignment), b: remainder)
+	return at if at >= from else target.sum(at, b: alignment)
+end 'nextPlace'
+
 // PartRoom is the memory that a part may still take, with what its pieces leave empty between them, each less than the page that
 // is the strictest alignment.
 type PartRoom
@@ -198,9 +204,9 @@ type PartRoom
 		return PartRoom{memory: partMostBytes}
 	end 'whole'
 
-	// place gives a piece the next aligned place of a segment, none where the part has no more room for it.
-	function place(mutates self, cursor SegmentCursor, alignment Count, size Count) returns Option with Count
-		let at = target.alignUp(cursor.at, alignment: alignment)
+	// place gives a piece the next place of a segment that its alignment allows, none where the part has no more room for it.
+	function place(mutates self, cursor SegmentCursor, alignment Count, size Count, remainder Count = 0) returns Option with Count
+		let at = nextPlace(cursor.at, alignment: alignment, remainder: remainder)
 		let gap = try at - cursor.at otherwise panic("objects: a place before its segment's end")
 		if size > memory then return Option.none
 		memory = try memory - size - gap otherwise return Option.none
@@ -224,8 +230,8 @@ export function laidPart(consumes reach PartReach) returns PartLayout throws Par
 	for section in layout.order.clone() 'sections'
 		try laySection(layout, section: section, cursors: cursors, room: room)
 	end 'sections'
-	layout.setRanges = setRangesOf(layout)
 	try layCommons(layout, cursors: cursors, room: room)
+	layout.setRanges = setRangesOf(layout)
 	try layJumps(layout, cursors: cursors, room: room)
 	if table.itemAt(cursors, at: PartSegment.code.ordinal as Count).at > layout.code().most then throw PartRefusal.codeTooLarge
 	try layWords(layout, cursors: cursors, room: room)
@@ -294,8 +300,9 @@ function pieceOrder(section ObjectSection, addressed table.StringMap with bool) 
 		frameShared gives PieceOrder.make(constants, rank: 7)
 		frameEntry gives PieceOrder.make(constants, rank: 8)
 		data gives PieceOrder.make(PartSegment.data, rank: 0)
-		// Zeros come last, so that no byte of theirs is held.
-		zero gives PieceOrder.make(PartSegment.data, rank: 1)
+		// Zeros come last, so that no byte of theirs is held, and of them those that the common symbols follow.
+		zero gives PieceOrder.make(PartSegment.data, rank: 2 if section.name == machoCommonSection else 1)
+		compactRow or
 		threadLocal or
 		discarded or
 		directives gives panic("objects: a section of {section.name} in a part")
@@ -352,7 +359,7 @@ function laySection(mutates layout PartLayout, section Count, mutates cursors Ar
 	let entry = tableEntryBytes(held.kind)
 	let alignment = fieldAlignment(held.kind) if entry.isSome() else held.alignment
 	let cursor = table.itemAt(cursors, at: segment).clone()
-	let given = room.place(cursor, alignment: alignment, size: held.size)
+	let given = room.place(cursor, alignment: alignment, size: held.size, remainder: held.remainder)
 	if not given.isSome() then throw layout.reach.memberFault(section, why: PartFault.tooLarge)
 	let at = given.unwrap()
 	layout.offsets.insert(section, value: at)
@@ -374,6 +381,9 @@ function countDuty(mutates layout PartLayout, duty OpenDuty)
 	end 'duty'
 end 'countDuty'
 
+// machoCommonSection is the section of Mach-O that common symbols are of, which no other format has.
+let machoCommonSection = "__DATA,__common"
+
 // setRangesOf are where the sections of each set stand, which are one family of one kind and so side by side.
 function setRangesOf(layout PartLayout) returns SetRanges
 	var ranges = SetRanges.create(0)
@@ -382,17 +392,31 @@ function setRangesOf(layout PartLayout) returns SetRanges
 			ranges.push(Option.none)
 			continue 'sets'
 		end 'unasked'
-		let first = table.itemAt(set.sections, at: 0)
-		var range = SetRange.make(layout.segmentOf(first), start: layout.offsetOf(first), finish: 0)
+		var range = Option.none as Option with SetRange
 		for section in set.sections 'sections'
 			let at = layout.offsetOf(section)
-			range.start = min(range.start, at)
-			range.finish = max(range.finish, target.sum(at, b: layout.reach.sectionAt(section).size))
+			range = Option.some(joinedRange(range, own: SetRange.make(layout.segmentOf(section), start: at, finish: target.sum(at, b: layout.reach.sectionAt(section).size))))
 		end 'sections'
-		ranges.push(Option.some(range))
+		if set.name == machoCommonSection 'commons'
+			for (i, at) in layout.commons.enumerated() 'symbols'
+				let size = commonHomeOf(layout.reach.selection.names.at(table.itemAt(layout.reach.commons, at: i as Count)).home).size
+				range = Option.some(joinedRange(range, own: SetRange.make(PartSegment.data, start: at, finish: target.sum(at, b: size))))
+			end 'symbols'
+		end 'commons'
+		// Of no section, both ends are one address that is not 0: of the code, since a part of the format that has such sets has code.
+		if not range.isSome() then range = Option.some(SetRange.make(PartSegment.code, start: 0, finish: 0))
+		ranges.push(range)
 	end 'sets'
 	return ranges
 end 'setRangesOf'
+
+// joinedRange is the bytes of a set with one more of its sections.
+function joinedRange(range Option with SetRange, own SetRange) returns SetRange
+	return match range 'range'
+		some(held) gives SetRange.make(held.segment, start: min(held.start, own.start), finish: max(held.finish, own.finish))
+		none gives own.clone()
+	end 'range'
+end 'joinedRange'
 
 // fieldAlignment is what the fields of a table that the system or the open reads are aligned to.
 function fieldAlignment(kind SectionKind) returns Count
@@ -414,6 +438,7 @@ function countEntries(mutates layout PartLayout, kind SectionKind, at Count, cou
 		unwindData or
 		frameShared or
 		frameEntry or
+		compactRow or
 		threadLocal or
 		discarded or
 		directives then panic("objects: a table of no kind that has one")

@@ -1,0 +1,288 @@
+// The relocations of an arm64 Mach-O object by the numbers of ARM64_RELOC_. What a record asks for is told by its number, its
+// length and whether it counts from its own place and names a symbol, all together; any other of these together is refused. A
+// record may be a prefix, which says something of the record after it at the same place.
+
+// A record is of 8 bytes: a place in its section, then the fields below.
+let machoRelocationBytes = 8 as Count
+
+let machoRelocationFieldsAt = 4 as Count
+
+// The bit of the first word of a record in the older form, which says a value in place of a symbol, and where such a record has its
+// number.
+let machoRelocationScattered = 0x80000000 as Count
+
+let machoScatteredNumberShift = 24 as Count
+
+let machoRelocationSymbolMask = 0x00FFFFFF as Count
+
+let machoRelocationOwnPlace = 0x01000000 as Count
+
+let machoRelocationLengthShift = 25 as Count
+
+let machoRelocationLengthMask = 3 as Count
+
+let machoRelocationNamesSymbol = 0x08000000 as Count
+
+let machoRelocationNumberShift = 28 as Count
+
+let machoRelocationNumberMask = 0xF as Count
+
+// The number of UNSIGNED, the partner of a SUBTRACTOR.
+let machoUnsigned = 0 as Count
+
+// The lengths of a field, as the power of two of its bytes.
+let machoLengthOf4 = 2 as Count
+
+let machoLengthOf8 = 3 as Count
+
+// The field of the symbol of an ADDEND holds a number of 24 bits with a sign.
+let machoAddendBits = 24 as Count
+
+// MachoRelocation is a record: where it stands in the file and what its fields say.
+type MachoRelocation
+	var start as Count
+	var at as Count
+	var number as Count
+	var length as Count
+	var countsFromPlace as bool
+	var namesSymbol as bool
+	var symbol as Count
+	var isScattered as bool
+
+	static function read(file ByteArray, record target.FileSpan) returns MachoRelocation throws target.FieldError
+		let what = "a relocation"
+		let at = try littleWithin(file, span: record, at: 0, width: target.u32FieldBytes, what: what)
+		let fields = try littleWithin(file, span: record, at: machoRelocationFieldsAt, width: target.u32FieldBytes, what: what)
+		let isScattered = (at and machoRelocationScattered) != 0
+		let number = at shr machoScatteredNumberShift if isScattered else fields shr machoRelocationNumberShift
+		return MachoRelocation{start: record.start, at: at, number: number and machoRelocationNumberMask, length: (fields shr machoRelocationLengthShift) and machoRelocationLengthMask, countsFromPlace: (fields and machoRelocationOwnPlace) != 0, namesSymbol: (fields and machoRelocationNamesSymbol) != 0, symbol: fields and machoRelocationSymbolMask, isScattered: isScattered}
+	end 'read'
+
+	// hasForm is whether a record has the length and the two bits that go with its number.
+	function hasForm(bytes Count, fromPlace bool, ofSymbol bool) returns bool
+		return length == bytes and countsFromPlace == fromPlace and namesSymbol == ofSymbol
+	end 'hasForm'
+end 'MachoRelocation'
+
+function machoRecordAt(file ByteArray, records target.FileSpan, index Count) returns MachoRelocation throws target.FieldError
+	return try MachoRelocation.read(file, record: try target.entryWithin(records, index: index, entryBytes: machoRelocationBytes, what: "a relocation"))
+end 'machoRecordAt'
+
+// MachoReference is what a record asks for.
+enum MachoReference
+	// The address of a symbol, and one of the object's own address space, in a section that the record numbers.
+	address
+	sectionAddress
+	// What is taken away from the address that the next record writes.
+	subtrahend
+	// What the next record adds to its symbol.
+	addend
+	branch
+	page
+	pageOffset
+	// The page and the place in it of a word that holds the symbol's address.
+	wordPage
+	wordPageOffset
+	wordDistance
+	threadLocal
+	signedPointer
+	unknown
+end 'MachoReference'
+
+function machoReferenceOf(relocation MachoRelocation) returns MachoReference
+	if relocation.isScattered then return MachoReference.unknown
+	let ofPlace = relocation.hasForm(machoLengthOf4, fromPlace: true, ofSymbol: true)
+	let ofPage = relocation.hasForm(machoLengthOf4, fromPlace: false, ofSymbol: true)
+	let isWord = relocation.hasForm(machoLengthOf8, fromPlace: false, ofSymbol: true)
+	return match relocation.number 'number'
+		// UNSIGNED
+		0 gives machoAddressForm(relocation)
+		// SUBTRACTOR
+		1 gives MachoReference.subtrahend if isWord or ofPage else MachoReference.unknown
+		// BRANCH26
+		2 gives MachoReference.branch if ofPlace else MachoReference.unknown
+		// PAGE21
+		3 gives MachoReference.page if ofPlace else MachoReference.unknown
+		// PAGEOFF12
+		4 gives MachoReference.pageOffset if ofPage else MachoReference.unknown
+		// GOT_LOAD_PAGE21
+		5 gives MachoReference.wordPage if ofPlace else MachoReference.unknown
+		// GOT_LOAD_PAGEOFF12
+		6 gives MachoReference.wordPageOffset if ofPage else MachoReference.unknown
+		// POINTER_TO_GOT
+		7 gives MachoReference.wordDistance if ofPlace else MachoReference.unknown
+		// TLVP_LOAD_PAGE21 and TLVP_LOAD_PAGEOFF12
+		8 to 9 gives MachoReference.threadLocal
+		// ADDEND
+		10 gives MachoReference.addend if relocation.hasForm(machoLengthOf4, fromPlace: false, ofSymbol: false) else MachoReference.unknown
+		// AUTHENTICATED_POINTER
+		11 gives MachoReference.signedPointer
+		default gives MachoReference.unknown
+	end 'number'
+end 'machoReferenceOf'
+
+function machoAddressForm(relocation MachoRelocation) returns MachoReference
+	if relocation.length != machoLengthOf8 or relocation.countsFromPlace then return MachoReference.unknown
+	return MachoReference.address if relocation.namesSymbol else MachoReference.sectionAddress
+end 'machoAddressForm'
+
+// MachoPrefix is what the records before one at its place say of it.
+union MachoPrefix
+	none
+	subtrahend(of MachoRelocation)
+	addend(of MachoRelocation)
+end 'MachoPrefix'
+
+// The bits of an instruction that hold what its relocation writes, which no object fills: an addend stands in a record of its own.
+let machoBranchField = 0x03FFFFFF as Count
+
+let machoPageField = 0x60FFFFE0 as Count
+
+let machoOffsetField = 0x003FFC00 as Count
+
+// The other bits by which an instruction is known: `b` and `bl`, `adrp`, an `add` of a number that is not shifted, and a load or
+// store at an offset that its width scales.
+let machoBranchMask = 0x7C000000 as Count
+
+let machoBranchBits = 0x14000000 as Count
+
+let machoPageMask = 0x9F000000 as Count
+
+let machoPageBits = 0x90000000 as Count
+
+let machoAddMask = 0x7FC00000 as Count
+
+let machoAddBits = 0x11000000 as Count
+
+let machoAccessMask = 0x3B000000 as Count
+
+let machoAccessBits = 0x39000000 as Count
+
+// `ldr` of a register of 8 bytes, the one instruction that takes an address from its word.
+let machoWordLoadMask = 0xFFC00000 as Count
+
+let machoWordLoadBits = 0xF9400000 as Count
+
+// The fields of a load or store: its size, whether its register is one of vectors, and what it does.
+let machoAccessSizeShift = 30 as Count
+
+let machoAccessOfVector = 0x04000000 as Count
+
+let machoAccessDoesShift = 22 as Count
+
+let machoAccessDoesMask = 3 as Count
+
+// What a load or store of size 0 of a vector does where it is one of 16 bytes, from this number on.
+let machoAccessOf16 = 2 as Count
+
+let machoScaleOf16 = 4 as AccessScale
+
+let machoAccessSizeOf4 = 2 as Count
+
+let machoAccessSizeOf8 = 3 as Count
+
+// machoAccessScaleOf is by how much an instruction scales the place in a page that it holds, none for an instruction that holds
+// none.
+function machoAccessScaleOf(instruction Count) returns Option with AccessScale
+	if (instruction and machoAddMask) == machoAddBits then return Option.some(0)
+	if (instruction and machoAccessMask) != machoAccessBits then return Option.none
+	let size = instruction shr machoAccessSizeShift
+	let does = (instruction shr machoAccessDoesShift) and machoAccessDoesMask
+	if (instruction and machoAccessOfVector) != 0 'vector'
+		if does < machoAccessOf16 then return Option.some(accessScale(size))
+		return Option.some(machoScaleOf16) if size == 0 else Option.none
+	end 'vector'
+	// The codes that are left among those of the two greatest sizes are a prefetch and no instruction at all.
+	if (size == machoAccessSizeOf8 and does >= 2) or (size == machoAccessSizeOf4 and does == 3) then return Option.none
+	return Option.some(accessScale(size))
+end 'machoAccessScaleOf'
+
+function accessScale(size Count) returns AccessScale
+	return try size as AccessScale otherwise panic("objects: a size of more than two bits")
+end 'accessScale'
+
+// machoInstructionKindOf is what a record that asks for a part of an instruction writes into it, none where the instruction is not
+// one that has the part, or has something there already.
+function machoInstructionKindOf(reference MachoReference, instruction Count) returns Option with RelocationKind
+	match reference 'reference'
+		branch then return Option.some(RelocationKind.branch26) if (instruction and (machoBranchMask or machoBranchField)) == machoBranchBits else Option.none
+		page or
+		wordPage then return Option.some(RelocationKind.page21) if (instruction and (machoPageMask or machoPageField)) == machoPageBits else Option.none
+		wordPageOffset then return Option.some(RelocationKind.pageOffset12(accessScale(machoAccessSizeOf8))) if (instruction and (machoWordLoadMask or machoOffsetField)) == machoWordLoadBits else Option.none
+		pageOffset then break
+		address or
+		sectionAddress or
+		subtrahend or
+		addend or
+		wordDistance or
+		threadLocal or
+		signedPointer or
+		unknown then panic("objects: a relocation of no instruction")
+	end 'reference'
+	if (instruction and machoOffsetField) != 0 then return Option.none
+	return match machoAccessScaleOf(instruction) 'scale'
+		some(scale) gives Option.some(RelocationKind.pageOffset12(scale))
+		none gives Option.none
+	end 'scale'
+end 'machoInstructionKindOf'
+
+// The instructions that count from their own place to another within an object: beside the branches, `b.cond`, `cbz` and `cbnz`,
+// a load or `prfm` of a literal, `tbz` and `tbnz`, and `adr`.
+let machoConditionMask = 0xFF000000 as Count
+
+let machoConditionBits = 0x54000000 as Count
+
+let machoTestMask = 0x7E000000 as Count
+
+let machoZeroTestBits = 0x34000000 as Count
+
+let machoBitTestBits = 0x36000000 as Count
+
+let machoLiteralMask = 0x3B000000 as Count
+
+let machoLiteralBits = 0x18000000 as Count
+
+let machoNearBits = 0x10000000 as Count
+
+// ReachBits is how many bits of an instruction say how far it goes.
+typealias ReachBits = int(14 to 26)
+
+// Those of a branch are the lowest, and those of the others stand from a bit on, fewer of a test of a bit.
+let machoBranchReach = 26 as ReachBits
+
+let machoReachShift = 5 as Count
+
+let machoShortReach = 19 as ReachBits
+
+let machoBitTestReach = 14 as ReachBits
+
+// The low bits of a distance that no instruction holds, but `adr`, since each stands at a multiple of its size.
+let machoReachLowBits = 2 as Count
+
+// `adr` counts in bytes, and holds the two low bits of its distance apart.
+let machoNearLowShift = 29 as Count
+
+let machoNearLowField = 3 as Count
+
+// machoReachOf is how far an instruction counts from its own place, in bytes, none for one that does not.
+function machoReachOf(instruction Count) returns Option with FullRangeInt
+	if (instruction and machoBranchMask) == machoBranchBits then return Option.some(machoReachIn(instruction, bits: machoBranchReach))
+	let held = instruction shr machoReachShift
+	let test = instruction and machoTestMask
+	if test == machoBitTestBits then return Option.some(machoReachIn(held, bits: machoBitTestReach))
+	if test == machoZeroTestBits or (instruction and machoConditionMask) == machoConditionBits or (instruction and machoLiteralMask) == machoLiteralBits then return Option.some(machoReachIn(held, bits: machoShortReach))
+	if (instruction and machoPageMask) != machoNearBits then return Option.none
+	return Option.some(machoReachIn(held, bits: machoShortReach, low: (instruction shr machoNearLowShift) and machoNearLowField))
+end 'machoReachOf'
+
+// machoReachIn is the distance with a sign whose bits past the two lowest are the low bits of a number.
+function machoReachIn(held Count, bits ReachBits, low Count = 0) returns FullRangeInt
+	let units = held and table.predecessor((1 as Count) shl bits)
+	let bytes = target.sum(target.product(units, b: target.u32FieldBytes as Count), b: low)
+	return ast.u64BitsToSigned(target.signExtended(bytes, bits: target.sum(bits as Count, b: machoReachLowBits)))
+end 'machoReachIn'
+
+// machoAddendOf is the number that an ADDEND says.
+function machoAddendOf(relocation MachoRelocation) returns FullRangeInt
+	return ast.u64BitsToSigned(target.signExtended(relocation.symbol, bits: machoAddendBits))
+end 'machoAddendOf'

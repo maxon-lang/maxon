@@ -108,7 +108,7 @@ end 'everyPartRefusal'
 
 function everyMemberRefusal() returns Array with MemberRefusal
 	let section = endlessName("s")
-	return [MemberRefusal.otherProcessor("ARM64"), MemberRefusal.otherFormat("an ELF object"), MemberRefusal.linkTimeCode(LinkTimeCompiler.msvc), MemberRefusal.linkTimeCode(LinkTimeCompiler.llvm), MemberRefusal.linkTimeCode(LinkTimeCompiler.gcc), MemberRefusal.dotNet, MemberRefusal.importMember(endlessName("d")), MemberRefusal.importTable, MemberRefusal.threadLocal(section.clone()), MemberRefusal.absolute32(section.clone(), symbol: section.clone()), MemberRefusal.absoluteInCode(section.clone(), symbol: section.clone()), MemberRefusal.unknownRelocation(200, section: section.clone()), MemberRefusal.unknownDirective(section.clone()), MemberRefusal.unknownSelection(9, section: section.clone()), MemberRefusal.unknownWeakSearch(9, symbol: section.clone()), MemberRefusal.writableCode(section.clone()), MemberRefusal.terminators(section.clone()), MemberRefusal.unboundUnwindRows(section.clone()), MemberRefusal.unboundFrame(section.clone(), at: 24), MemberRefusal.indirectFunction(section.clone()), MemberRefusal.executableStack, MemberRefusal.largeModel(section.clone(), symbol: section.clone()), MemberRefusal.smallGot(section.clone(), symbol: section.clone()), MemberRefusal.startFragment(section.clone()), MemberRefusal.unreadRelocations(section.clone()), MemberRefusal.compressedContents(section.clone())]
+	return [MemberRefusal.otherProcessor("ARM64"), MemberRefusal.otherFormat("an ELF object"), MemberRefusal.linkTimeCode(LinkTimeCompiler.msvc), MemberRefusal.linkTimeCode(LinkTimeCompiler.llvm), MemberRefusal.linkTimeCode(LinkTimeCompiler.gcc), MemberRefusal.dotNet, MemberRefusal.importMember(endlessName("d")), MemberRefusal.importTable, MemberRefusal.threadLocal(section.clone()), MemberRefusal.absolute32(section.clone(), symbol: section.clone()), MemberRefusal.absoluteInCode(section.clone(), symbol: section.clone()), MemberRefusal.unknownRelocation(200, section: section.clone()), MemberRefusal.unknownSection(200, section: section.clone()), MemberRefusal.symbolOutside(section.clone(), section: section.clone()), MemberRefusal.unknownProcessorKind(9), MemberRefusal.unknownCommand(0x80000099), MemberRefusal.unknownDirective(section.clone()), MemberRefusal.unknownSelection(9, section: section.clone()), MemberRefusal.unknownWeakSearch(9, symbol: section.clone()), MemberRefusal.writableCode(section.clone()), MemberRefusal.terminators(section.clone()), MemberRefusal.unboundUnwindRows(section.clone()), MemberRefusal.unboundFrame(section.clone(), at: 24), MemberRefusal.indirectFunction(section.clone()), MemberRefusal.executableStack, MemberRefusal.largeModel(section.clone(), symbol: section.clone()), MemberRefusal.smallGot(section.clone(), symbol: section.clone()), MemberRefusal.startFragment(section.clone()), MemberRefusal.unreadRelocations(section.clone()), MemberRefusal.compressedContents(section.clone()), MemberRefusal.signedPointers, MemberRefusal.otherSystem("iOS"), MemberRefusal.objectiveC(section.clone()), MemberRefusal.swift(section.clone()), MemberRefusal.unknownSegment(section.clone()), MemberRefusal.distanceOfNames(section.clone(), from: section.clone(), to: section.clone()), MemberRefusal.otherName(section.clone()), MemberRefusal.unknownUnwindRow(9, section: section.clone()), MemberRefusal.unknownFrames(section.clone(), section: section.clone())]
 end 'everyMemberRefusal'
 
 // The most bytes of the text of an error that names two members and their libraries, and of one that lists as many names and
@@ -120,10 +120,6 @@ let mostListBytes = 160000 as Count
 test 'no text of a refusal holds a byte that moves a cursor, or grows with the names it shows'
 	let archives = ["a.lib", "b.lib"] as ast.StringList
 	for refusal in everyPartRefusal() 'refusals'
-		let text = refusalFinding(refusal, archives: archives, platform: ast.Target.windowsX64()).message.clone()
-		for b in text.toByteArray() 'bytes'
-			if b < ' ' then try Expect.fail("a control byte in: {table.shownText(text, most: 400)}")
-		end 'bytes'
 		let most = match refusal 'most'
 			missing gives mostListBytes
 			archive or
@@ -137,9 +133,28 @@ test 'no text of a refusal holds a byte that moves a cursor, or grows with the n
 			notCode or
 			tooLarge gives mostTextBytes
 		end 'most'
-		if text.byteLength() > most then try Expect.fail("{text.byteLength()} bytes: {text.sliceBytes(0, endPos: 400)}")
+		for platform in [ast.Target.windowsX64(), ast.Target.linuxX64(), macosPlatform.clone()] 'targets'
+			let text = refusalFinding(refusal, archives: archives, platform: platform).message.clone()
+			for b in text.toByteArray() 'bytes'
+				if b < ' ' then try Expect.fail("a control byte in: {table.shownText(text, most: 400)}")
+			end 'bytes'
+			if text.byteLength() > most then try Expect.fail("{text.byteLength()} bytes: {text.sliceBytes(0, endPos: 400)}")
+		end 'targets'
 	end 'refusals'
 end 'no text of a refusal holds a byte that moves a cursor, or grows with the names it shows'
+
+test 'a member that the target does not link is told of with what the target links'
+	let place = MemberPlace.make("a.a", member: "one.o")
+	let windows = ast.Target.windowsX64()
+	let linux = ast.Target.linuxX64()
+	for (platform, processor, objects) in [(windows.clone(), "x64", "x64-windows holds COFF objects"), (linux.clone(), "x64", "x64-linux holds ELF objects for Linux"), (macosPlatform.clone(), "arm64", "arm64-macos holds Mach-O objects for macOS")] 'targets'
+		let other = ObjectRefusal.member(place.member.clone(), why: MemberRefusal.otherProcessor("x86"))
+		try Expect.contains(refusalFinding(PartRefusal.archive(place.archive.clone(), why: other), archives: ["a.a"], platform: platform).message, needle: "an object for x86: compile it for {processor}")
+		let unread = [UnreadMember.make(place.clone(), why: MemberRefusal.otherFormat("an object for Windows"))] as UnreadMembers
+		let missing = [MissingName.make("absent", wantedBy: Option.none, wishes: ast.StringList.create(0))] as MissingNames
+		try Expect.contains(refusalFinding(PartRefusal.missing(missing, count: 1, unread: unread, unreadCount: 1), archives: ["a.a"], platform: platform).message, needle: "an object for Windows: a static library for {objects} alone")
+	end 'targets'
+end 'a member that the target does not link is told of with what the target links'
 
 test 'an error of two libraries stands at the second, and at the first of the type where that is the support archive'
 	let archives = ["a.lib", "b.lib"] as ast.StringList

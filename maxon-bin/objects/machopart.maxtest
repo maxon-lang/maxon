@@ -1,0 +1,392 @@
+// Which members and sections of Mach-O archives a part takes, and what its references lead to: against what ld says of the archives
+// under tests/support/objects/static/macho, and by rule on crafted objects. The rules for common symbols are held of every format.
+
+// machoLink is an archive of crafted objects, whose members are 0.obj, 1.obj and so on.
+function machoLink(name String, objects Array with CraftedMacho) returns LinkArchive
+	var files = DamagedFiles.create(0)
+	for object in objects 'objects'
+		files.push(object.file())
+	end 'objects'
+	return openedArchive(name, file: craftedArchive(files), platform: macosPlatform)
+end 'machoLink'
+
+typealias CraftedMachos = Array with CraftedMacho
+
+// bareMachoSupport is a support archive of the routine that starts a part, which asks for nothing, and of what else it is given.
+function bareMachoSupport(consumes more CraftedMachos = CraftedMachos.create(0)) returns LinkArchive
+	var objects = [machoDefining(partStartRoutine, section: machoCode(machoReturns(1)))] as CraftedMachos
+	objects.append(more)
+	return machoLink("support", objects: objects)
+end 'bareMachoSupport'
+
+function machoRequest(consumes archives LinkArchives, functions ast.StringList = ["main"], opens bool = false, consumes support LinkArchive = bareMachoSupport()) returns PartRequest
+	return PartRequest.make(functions.clone(), own: archives, support: support, system: macosSystemIndex(), opensLibraries: opens, platform: macosPlatform)
+end 'machoRequest'
+
+// machoReaching is the part of one archive "a" of objects.
+function machoReaching(objects CraftedMachos, functions ast.StringList = ["main"], opens bool = false) returns Reaching
+	return reachingOf(machoRequest([machoLink("a", objects: objects)], functions: functions, opens: opens))
+end 'machoReaching'
+
+// machoDefining is an object of one section, at whose start a name is defined.
+function machoDefining(name String, consumes section CraftedMachoSection, description Count = 0) returns CraftedMacho
+	return CraftedMacho.make([section], symbols: [CraftedMachoSymbol.make("_{name}", description: description)])
+end 'machoDefining'
+
+function machoCommon(name String, size Count = 4) returns CraftedMachoSymbol
+	return CraftedMachoSymbol.make("_{name}", flags: undefinedSymbol, section: 0, value: size)
+end 'machoCommon'
+
+function zerosOfMacho(bytes Count) returns CraftedMachoSection
+	var section = CraftedMachoSection.make("__DATA,__bss", flags: machoSectionZeros, bytes: ByteArray.create(0))
+	section.size = bytes
+	return section
+end 'zerosOfMacho'
+
+// The numbers of the relocations that the crafted objects have: a call, and the page of the word that holds an address.
+let machoCallNumber = 2 as Count
+
+let machoWordPageNumber = 5 as Count
+
+// machoAsking is an object whose code, its first section, defines name and refers to each of some symbols.
+function machoAsking(name String, asked CraftedMachoSymbols, number Count = machoWordPageNumber) returns CraftedMacho
+	var words = [instructionReturn] as table.Places
+	var records = ByteArray.create(0)
+	var symbols = [CraftedMachoSymbol.make("_{name}")] as CraftedMachoSymbols
+	for symbol in asked 'asked'
+		records.append(machoRecord(target.product(words.count(), b: 4), symbol: symbols.count(), number: number, fromPlace: true))
+		words.push(instructionCall if number == machoCallNumber else instructionPage)
+		symbols.push(symbol.clone())
+	end 'asked'
+	return CraftedMacho.make([machoCode(machoWords(words), relocations: records)], symbols: symbols)
+end 'machoAsking'
+
+function machoCalling(name String, calls ast.StringList) returns CraftedMacho
+	var asked = CraftedMachoSymbols.create(0)
+	for call in calls 'calls'
+		asked.push(CraftedMachoSymbol.undefined("_{call}"))
+	end 'calls'
+	return machoAsking(name, asked: asked, number: machoCallNumber)
+end 'machoCalling'
+
+// placedDefinition is the member that a part has a name of, as the facts say it, with the size of a common symbol.
+function placedDefinition(reach PartReach, name String) returns String
+	let home = reach.selection.names.at(try reach.selection.names.places.get(name) otherwise return "nobody").home.clone()
+	return match home 'home'
+		nowhere gives "nobody"
+		common(symbols) gives "{memberText(reach, member: symbols.member)} {symbols.size}"
+		strong(symbol) gives memberText(reach, member: table.pairFirst(symbol))
+		weak(symbol) gives memberText(reach, member: table.pairFirst(symbol))
+	end 'home'
+end 'placedDefinition'
+
+function memberText(reach PartReach, member Count) returns String
+	let place = memberPlaceOf(reach.selection.request.archives, member: table.itemAt(reach.selection.members, at: member))
+	return "{place.archive} {place.member}"
+end 'memberText'
+
+test 'a part of Mach-O objects takes the members that ld does, and has each name from where ld does'
+	let support = openedArchive("support", file: macosSupportArchive(), platform: macosPlatform)
+	var held = 0 as Count
+	for facts in factCases("macho/link") 'cases'
+		if not wordsAfter(facts, word: "refused").isEmpty() then continue 'cases'
+		held = table.successor(held)
+		var archives = LinkArchives.create(0)
+		for name in wordsAfter(facts, word: "archives") 'archives'
+			archives.push(openedArchive(name, file: staticFixture("macho/{name}"), platform: macosPlatform))
+		end 'archives'
+		var functions = ast.StringList.create(0)
+		for name in wordsAfter(facts, word: "functions") 'functions'
+			functions.push(machoLinkName(name))
+		end 'functions'
+		let reaching = reachingOf(machoRequest(archives, functions: functions, opens: true, support: support.clone()))
+		try Expect.equal(reaching.refusal, expected: "")
+		try Expect.equal(differences(factsAfter(facts, word: "take "), received: takeLines(reaching)), expected: "")
+		for fact in factsAfter(facts, word: "from ") 'facts'
+			let name = table.itemAt(factWords(fact), at: 1).clone()
+			let placed = "from {name} {placedDefinition(reaching.part(), name: machoLinkName(name))}"
+			if not "{fact} ".startsWith("{placed} ") then try Expect.equal(placed, expected: fact)
+		end 'facts'
+	end 'cases'
+	Expect.equal(held > 10, expected: true)
+end 'a part of Mach-O objects takes the members that ld does, and has each name from where ld does'
+
+test 'a common symbol of Mach-O asks the archives for data of its name, and stands where they have none'
+	let main = machoAsking("main", asked: [machoCommon("c")])
+	let common = "at 0.obj 1 4 word common c +0"
+	let absolute = CraftedMacho.make([dataOfMacho(8)], symbols: [CraftedMachoSymbol.make("_c", flags: 0x03, section: 0, value: 77)])
+	let found = "at 0.obj 1 4 word in 1.obj 1 +0"
+	let definers = [machoDefining("c", section: dataOfMacho(8)), machoDefining("c", section: dataOfMacho(8), description: machoSymbolWeakDefinition), machoDefining("c", section: zerosOfMacho(8)), machoDefining("c", section: CraftedMachoSection.make("__TEXT,__const", flags: 0, bytes: zeros(8)))] as CraftedMachos
+	for definer in definers 'data'
+		try Expect.equal(leadsFrom(machoReaching([main.clone(), definer.clone()])), expected: found)
+	end 'data'
+	Expect.equal(leadsFrom(machoReaching([main.clone(), absolute])), expected: "at 0.obj 1 4 word absolute 77")
+	let code = machoDefining("c", section: machoCode(machoReturns(1)))
+	let another = CraftedMacho.make([dataOfMacho(8)], symbols: [machoCommon("c", size: 400)])
+	for other in [code.clone(), another.clone()] as CraftedMachos 'others'
+		let reaching = machoReaching([main.clone(), other.clone()])
+		Expect.equal(leadsFrom(reaching), expected: common)
+		Expect.equal(ownMembers(reaching), expected: "a(0.obj)")
+	end 'others'
+	// A member with data is found after those without, of one archive and of several, and before the archive that asks.
+	let data = definers.get(0).clone()
+	Expect.equal(ownMembers(machoReaching([main.clone(), code.clone(), another.clone(), data.clone()])), expected: "a(0.obj) a(3.obj)")
+	let several = [machoLink("a", objects: [code.clone()]), machoLink("b", objects: [data.clone()]), machoLink("c", objects: [main.clone()]), machoLink("d", objects: [data.clone()])] as LinkArchives
+	Expect.equal(ownMembers(reachingOf(machoRequest(several))), expected: "c(0.obj) b(0.obj)")
+	// A name that nobody defines so far takes the first member that has it, and where that is common, it goes on to ask for data.
+	let asking = machoAsking("main", asked: [CraftedMachoSymbol.undefined("_c")])
+	Expect.equal(ownMembers(machoReaching([asking.clone(), another.clone(), data.clone()])), expected: "a(0.obj) a(2.obj)")
+	let apart = [machoLink("a", objects: [asking.clone(), another]), machoLink("b", objects: [data])] as LinkArchives
+	Expect.equal(ownMembers(reachingOf(machoRequest(apart))), expected: "a(0.obj) a(1.obj) b(0.obj)")
+	Expect.equal(leadsFrom(machoReaching([asking, code])), expected: found)
+end 'a common symbol of Mach-O asks the archives for data of its name, and stands where they have none'
+
+test 'a common symbol asks the support archive for nothing'
+	let supplied = bareMachoSupport([machoDefining("c", section: dataOfMacho(8), description: machoSymbolWeakDefinition)])
+	let main = machoAsking("main", asked: [machoCommon("c")])
+	Expect.equal(leadsFrom(reachingOf(machoRequest([machoLink("a", objects: [main])], support: supplied))), expected: "at 0.obj 1 4 word common c +0")
+end 'a common symbol asks the support archive for nothing'
+
+test 'of Mach-O a weak definition stands before a common symbol, whichever comes first'
+	for section in [dataOfMacho(8), machoCode(machoReturns(1))] as CraftedMachoSections 'sections'
+		let weak = CraftedMacho.make([section.clone(), machoCode(machoReturns(1))], symbols: [CraftedMachoSymbol.weak("_c", value: 0), CraftedMachoSymbol.make("_get", section: 2)])
+		var main = machoAsking("main", asked: [CraftedMachoSymbol.undefined("_get"), machoCommon("c")])
+		Expect.equal(leadsFrom(machoReaching([main, weak])), expected: "at 0.obj 1 4 word in 1.obj 2 +0; at 0.obj 1 8 word in 1.obj 1 +0")
+		main = machoAsking("main", asked: [CraftedMachoSymbol.undefined("_get")])
+		main.sections.push(section.clone())
+		main.symbols.push(CraftedMachoSymbol.weak("_c", value: 0, section: 2))
+		let common = machoAsking("get", asked: [machoCommon("c")])
+		Expect.equal(leadsFrom(machoReaching([main, common])), expected: "at 0.obj 1 4 word in 1.obj 1 +0; at 1.obj 1 4 word in 0.obj 2 +0")
+	end 'sections'
+end 'of Mach-O a weak definition stands before a common symbol, whichever comes first'
+
+// elfCommon is a symbol of ELF that is common, of four bytes.
+function elfCommon(name String) returns CraftedElfSymbol
+	return CraftedElfSymbol.make(name, binding: elfSymbolGlobal, section: elfSectionCommon, value: 4, size: 4)
+end 'elfCommon'
+
+// elfVariable is an object that defines get in code, and the data c.
+function elfVariable(binding Count = elfSymbolGlobal) returns ElfCrafting
+	var object = elfDefiner(["get"])
+	let data = object.section(".data", flags: flagsData)
+	_ = object.defined("c", section: data, binding: binding)
+	return object
+end 'elfVariable'
+
+test 'a common symbol of ELF asks no archive, and stands before a weak definition and not before a strong one'
+	let common = "word common c +0"
+	for binding in [elfSymbolGlobal, elfSymbolWeak] 'alone'
+		Expect.equal(leadsFrom(elfReaching([askingBy(relocationGot, symbol: elfCommon("c")), elfVariable(binding)])), expected: "at 0.obj 1 0 {common}")
+	end 'alone'
+	for (binding, leads) in [(elfSymbolGlobal, "word in 1.obj 2 +0"), (elfSymbolWeak, common)] 'loaded'
+		// The common symbol comes first, and then the definition does.
+		var main = elfCaller("main", calls: ["get"])
+		let shared = main.symbol(elfCommon("c"))
+		main.refer(1, number: relocationGot, symbol: shared)
+		Expect.equal(leadsFrom(elfReaching([main, elfVariable(binding)])), expected: "at 0.obj 1 0 in 1.obj 1 +0; at 0.obj 1 8 {leads}")
+		var asking = elfCaller("main", calls: ["get", "ask"])
+		let late = askingBy(relocationGot, symbol: elfCommon("c"))
+		var named = ElfCrafting.start()
+		named.sections = late.sections.clone()
+		named.relocations = late.relocations.clone()
+		named.symbols = late.symbols.clone()
+		(try named.symbols.get(0) otherwise panic("macho part test: no symbol")).name = "ask"
+		Expect.equal(leadsFrom(elfReaching([asking, elfVariable(binding), named])), expected: "at 0.obj 1 0 in 1.obj 1 +0; at 0.obj 1 8 in 2.obj 1 +0; at 2.obj 1 0 {leads}")
+	end 'loaded'
+end 'a common symbol of ELF asks no archive, and stands before a weak definition and not before a strong one'
+
+// dataOfCoff is an object that defines a name in eight bytes of data.
+function dataOfCoff(name String) returns Crafting
+	var object = Crafting.start()
+	_ = object.definedIn(".data", name: name, characteristics: craftedData, bytes: filled(8, fill: 9))
+	return object
+end 'dataOfCoff'
+
+test 'a common symbol of COFF asks no archive, and gives a strong reference what it asks for'
+	var main = caller(["c"])
+	_ = main.common("c", size: 4)
+	let own = craftedLink("main", objects: [main])
+	let alone = makingOf(requestOf([own, craftedLink("data", objects: [dataOfCoff("c")])], functions: ["main"], opens: false))
+	try Expect.equal(alone.refusal, expected: "")
+	Expect.equal(takenText(alone), expected: "main(0.obj)")
+	Expect.equal(hexOf(alone.placed(), segment: PartSegment.data), expected: "")
+	var common = Crafting.start()
+	_ = common.common("c", size: 4)
+	let asking = craftedLink("main", objects: [caller(["c"])])
+	for (first, second, taken) in [("common", "data", "main(0.obj) common(0.obj)"), ("data", "common", "main(0.obj) data(0.obj)")] 'orders'
+		var archives = [asking.clone()] as LinkArchives
+		for name in [first.clone(), second.clone()] 'archives'
+			archives.push(craftedLink(name, objects: [common.clone() if name == "common" else dataOfCoff("c")]))
+		end 'archives'
+		Expect.equal(takenText(makingOf(requestOf(archives, functions: ["main"], opens: false))), expected: taken)
+	end 'orders'
+end 'a common symbol of COFF asks no archive, and gives a strong reference what it asks for'
+
+// machoWeakly is a symbol that its object imports and does without.
+function machoWeakly(name String) returns CraftedMachoSymbol
+	return CraftedMachoSymbol.undefined("_{name}", description: machoSymbolWeakImport)
+end 'machoWeakly'
+
+test 'a weak import that nobody has is zero and is never missing, and one that any object needs is'
+	let zero = "at 0.obj 1 4 zero"
+	Expect.equal(leadsFrom(machoReaching([machoAsking("main", asked: [machoWeakly("nobody")])])), expected: zero)
+	Expect.equal(leadsFrom(machoReaching([machoAsking("main", asked: [machoWeakly("nobody")], number: machoCallNumber)])), expected: zero)
+	var data = machoAsking("main", asked: CraftedMachoSymbols.create(0))
+	data.sections.push(dataOfMacho(8, relocations: wordRecord(0, symbol: 1)))
+	data.symbols.push(machoWeakly("nobody"))
+	Expect.equal(leadsFrom(machoReaching([data])), expected: "at 0.obj 2 0 zero")
+	// It has a member taken for it, unlike a weak name of ELF.
+	let asking = machoAsking("main", asked: [machoWeakly("x")])
+	Expect.equal(leadsFrom(machoReaching([asking, machoDefining("x", section: dataOfMacho(8))])), expected: "at 0.obj 1 4 word in 1.obj 1 +0")
+	// What this system has an older one may not have, and what the open looks for no library may have.
+	let system = machoReaching([machoAsking("main", asked: [machoWeakly("strlen")], number: machoCallNumber)])
+	Expect.isTrue(slotText(system, name: "strlen").endsWith(" called optional"), message: slotText(system, name: "strlen"))
+	let opened = machoReaching([machoAsking("main", asked: [machoWeakly("nobody")])], opens: true)
+	Expect.equal(slotText(opened, name: "nobody"), expected: "nobody of own optional")
+	// Weak in one object and strong in another, in both orders.
+	for (first, second) in [(machoWeakly("nobody"), CraftedMachoSymbol.undefined("_nobody")), (CraftedMachoSymbol.undefined("_nobody"), machoWeakly("nobody"))] 'orders'
+		let both = [machoAsking("main", asked: [first.clone()]), machoAsking("other", asked: [second.clone()])] as CraftedMachos
+		Expect.equal(leadsFrom(machoReaching(both, functions: ["main", "other"])), expected: "1 missing: nobody by a(0.obj)")
+		Expect.equal(slotText(machoReaching(both, functions: ["main", "other"], opens: true), name: "nobody"), expected: "nobody of own")
+	end 'orders'
+	Expect.isTrue(not slotText(machoReaching([machoCalling("main", calls: ["strlen"])]), name: "strlen").contains("optional"), message: "strlen is asked for strongly")
+	// The support archive calls libSystem's function too, and does not do without it.
+	let support = openedArchive("support", file: macosSupportArchive(), platform: macosPlatform)
+	for (called, optional) in [("strlen", true), ("__isPlatformVersionAtLeast", false)] 'called'
+		let weakly = machoAsking("main", asked: [machoWeakly("dlsym"), CraftedMachoSymbol.undefined("_{called}")], number: machoCallNumber)
+		let slot = slotText(reachingOf(machoRequest([machoLink("a", objects: [weakly])], support: support.clone())), name: "dlsym")
+		Expect.isTrue(slot.startsWith("dlsym of ") and slot.contains("optional") == optional, message: "{called}: {slot}")
+	end 'called'
+end 'a weak import that nobody has is zero and is never missing, and one that any object needs is'
+
+test 'a strong name beside a weak one at one place is strong, and two such are two definitions'
+	let beside = CraftedMacho.make([machoCode(machoReturns(2))], symbols: [CraftedMachoSymbol.weak("_w", value: 4), CraftedMachoSymbol.make("_s", value: 4), CraftedMachoSymbol.make("_first")])
+	var other = beside.clone()
+	(try other.symbols.get(2) otherwise panic("macho part test: no symbol")).name = "_second"
+	let main = machoCalling("main", calls: ["first", "second"])
+	Expect.equal(leadsFrom(machoReaching([main.clone(), beside.clone(), other])), expected: "two s: a(1.obj) a(2.obj)")
+	// Beside one of the weak name alone, the strong one keeps the code that it names.
+	let weak = CraftedMacho.make([machoCode(machoReturns(2))], symbols: [CraftedMachoSymbol.weak("_w", value: 4), CraftedMachoSymbol.make("_second")])
+	let calls = machoCalling("main", calls: ["second", "first", "w", "s"])
+	Expect.equal(leadsFrom(machoReaching([calls, beside, weak])), expected: "at 0.obj 1 4 in 2.obj 1 +0; at 0.obj 1 8 in 1.obj 1 +0; at 0.obj 1 12 in 2.obj 2 +0; at 0.obj 1 16 in 1.obj 2 +0")
+end 'a strong name beside a weak one at one place is strong, and two such are two definitions'
+
+// rowsOfMacho is a section of rows of the program's own, in the constants of its data.
+function rowsOfMacho(bytes Count, name String = "__DATA,rows") returns CraftedMachoSection
+	return CraftedMachoSection.make(name, flags: 0, bytes: zeros(bytes))
+end 'rowsOfMacho'
+
+// askingEnds is a main that asks for both ends of a section by the word of each, and has the sections given.
+function askingEnds(place String, consumes sections CraftedMachoSections, description Count = 0) returns CraftedMacho
+	var object = machoAsking("main", asked: [CraftedMachoSymbol.undefined("section$start${place}", description: description), CraftedMachoSymbol.undefined("section$end${place}", description: description)])
+	object.sections.append(sections)
+	return object
+end 'askingEnds'
+
+test 'an object asks for the start of its image by two names'
+	for name in machoImageStartNames 'names'
+		for description in [0 as Count, machoSymbolWeakImport] 'asked'
+			let asking = machoAsking("main", asked: [CraftedMachoSymbol.undefined("_{name}", description: description)])
+			Expect.equal(leadsFrom(machoReaching([asking])), expected: "at 0.obj 1 4 word image")
+		end 'asked'
+	end 'names'
+end 'an object asks for the start of its image by two names'
+
+test 'the ends of a section of Mach-O are those of every section of its segment and its name'
+	let ends = "at 0.obj 1 4 word start __DATA,rows; at 0.obj 1 8 word stop __DATA,rows"
+	let place = "__DATA$rows"
+	let two = machoReaching([askingEnds(place, sections: [rowsOfMacho(8), rowsOfMacho(8, name: "__DATA,rowsets"), rowsOfMacho(8, name: "__DATA_CONST,rows"), rowsOfMacho(4)])])
+	Expect.equal(leadsFrom(two), expected: ends)
+	Expect.equal(setSizes(two), expected: "__DATA,rows 2")
+	Expect.equal(leadsFrom(machoReaching([askingEnds(place, sections: [rowsOfMacho(8)], description: machoSymbolWeakImport)])), expected: ends)
+	// Of no section, the ends are there and are one, however they are asked for.
+	for description in [0 as Count, machoSymbolWeakImport] 'empty'
+		let none = machoReaching([askingEnds(place, sections: CraftedMachoSections.create(0), description: description)], opens: true)
+		Expect.equal(leadsFrom(none), expected: ends)
+		Expect.equal(setSizes(none), expected: "__DATA,rows 0")
+	end 'empty'
+	// A section's name may have the mark in it, and a compiler's own sections have ends too.
+	let marked = machoReaching([askingEnds("__DATA$a$b", sections: [rowsOfMacho(8, name: "__DATA,a$b")])])
+	Expect.equal(leadsFrom(marked), expected: "at 0.obj 1 4 word start __DATA,a$b; at 0.obj 1 8 word stop __DATA,a$b")
+	Expect.equal(setSizes(marked), expected: "__DATA,a$b 1")
+	Expect.equal(setSizes(machoReaching([askingEnds("__TEXT$__text", sections: CraftedMachoSections.create(0))])), expected: "__TEXT,__text 1")
+	// An object may define an end itself.
+	var definer = machoDefining("get", section: machoCode(machoReturns(1)))
+	definer.symbols.push(CraftedMachoSymbol.make("section$start$__DATA$rows"))
+	var own = askingEnds(place, sections: [rowsOfMacho(8)])
+	own.symbols.push(CraftedMachoSymbol.undefined("_get"))
+	Expect.equal(leadsFrom(machoReaching([own, definer])), expected: "at 0.obj 1 4 word in 1.obj 1 +0; at 0.obj 1 8 word stop __DATA,rows")
+	// Neither a segment's ends nor a name of C's is an end of a section, and no section's ends are of code beside constants.
+	for name in ["segment$start$__DATA", "section$start$__DATA", "_section$start$__DATA$rows"] as ast.StringList 'others'
+		let asked = machoAsking("main", asked: [CraftedMachoSymbol.undefined(name)])
+		Expect.isTrue(leadsFrom(machoReaching([asked])).startsWith("1 missing: "), message: name)
+	end 'others'
+	let mixed = [rowsOfMacho(8, name: "__TEXT,rows"), CraftedMachoSection.make("__TEXT,rows", flags: codeFlags, bytes: machoReturns(1))] as CraftedMachoSections
+	Expect.equal(leadsFrom(machoReaching([askingEnds("__TEXT$rows", sections: mixed)])), expected: "__TEXT,rows of two kinds: a(0.obj) a(0.obj)")
+end 'the ends of a section of Mach-O are those of every section of its segment and its name'
+
+// setSizes are the sets that something asks for the end of, with how many sections each has.
+function setSizes(reaching Reaching) returns String
+	var texts = ast.StringList.create(0)
+	for set in reaching.part().linkSets 'sets'
+		if leadsFrom(reaching).contains(" start {set.name}") then texts.push("{set.name} {set.sections.count()}")
+	end 'sets'
+	return texts.joined(separator: "; ")
+end 'setSizes'
+
+function machoMaking(objects CraftedMachos) returns Making
+	return makingOf(machoRequest([machoLink("a", objects: objects)]))
+end 'machoMaking'
+
+test 'the ends of a section of Mach-O are where its first piece starts and its last ends, common symbols counted'
+	let more = machoDefining("get", section: rowsOfMacho(3))
+	var asking = askingEnds("__DATA$rows", sections: [rowsOfMacho(5)])
+	asking.symbols.push(CraftedMachoSymbol.undefined("_get"))
+	Expect.equal(endsApart(machoMaking([asking, more])), expected: "11")
+	Expect.equal(endsApart(machoMaking([askingEnds("__DATA$rows", sections: CraftedMachoSections.create(0))])), expected: "0")
+	var zeroed = askingEnds("__DATA$__common", sections: [zerosOfMacho(24)])
+	zeroed.symbols.push(machoCommon("c", size: 40))
+	zeroed.sections.push(CraftedMachoSection.make("__DATA,__data", flags: 0, bytes: zeros(8), relocations: wordRecord(0, symbol: 3)))
+	Expect.equal(endsApart(machoMaking([zeroed])), expected: "40")
+end 'the ends of a section of Mach-O are where its first piece starts and its last ends, common symbols counted'
+
+// endsApart is how far apart the two words are that main's code asks for, neither of which may hold nothing.
+function endsApart(making Making) returns String
+	if not making.part.isSome() then return making.refusal.clone()
+	let part = making.placed()
+	let words = wordsOf(part, segment: PartSegment.relocatedConstants).split(" ")
+	let start = hexNumber(paddedHex(table.itemAt(words, at: 0)))
+	if start == 0 then return "nowhere"
+	return "{distance(hexNumber(paddedHex(table.itemAt(words, at: 1))), from: start)}"
+end 'endsApart'
+
+function paddedHex(digits String) returns String
+	return digits.clone() if digits.byteLength() mod 2 == 0 else "0{digits}"
+end 'paddedHex'
+
+test 'a piece stands in a part where its section is aligned to have it, so that a table of them takes no more than its object has'
+	// `alignas(1024)` data beside many variables that are weak: each is a piece whose place counts from the alignment.
+	let count = 100 as Count
+	var symbols = [CraftedMachoSymbol.weak("_great", value: 0, section: 2)] as CraftedMachoSymbols
+	for i in 0 upto count 'variables'
+		symbols.push(CraftedMachoSymbol.weak("_v{i}", value: target.sum(1024, b: target.product(i, b: 4)), section: 2))
+	end 'variables'
+	var bytes = zeros(target.sum(1024, b: target.product(count, b: 4)))
+	for i in 0 upto count 'numbered'
+		target.writeLittle(bytes, at: target.sum(1024, b: target.product(i, b: 4)), width: 4, value: i)
+	end 'numbered'
+	let size = bytes.count()
+	var main = machoAsking("main", asked: symbols)
+	main.sections.push(CraftedMachoSection.make("__DATA,__data", flags: 0, bytes: bytes, alignment: 10))
+	let making = machoMaking([main])
+	try Expect.equal(making.refusal, expected: "")
+	Expect.equal(making.placed().layout.sizeOf(PartSegment.data).size, expected: size)
+	// One of them alone stands as far past a multiple of the alignment as in its object.
+	var alone = machoAsking("main", asked: CraftedMachoSymbols.create(0))
+	alone.sections.push(dataOfMacho(16, relocations: ByteArray.create(0)))
+	alone.sections.get(1).alignment = 4
+	alone.symbols.append([CraftedMachoSymbol.weak("_w", value: 4, section: 2), CraftedMachoSymbol.make("_end", section: 2, value: 8)])
+	let apart = machoMaking([alone])
+	try Expect.equal(apart.refusal, expected: "")
+	Expect.equal(apart.placed().layout.sizeOf(PartSegment.data).size, expected: 16)
+end 'a piece stands in a part where its section is aligned to have it, so that a table of them takes no more than its object has'

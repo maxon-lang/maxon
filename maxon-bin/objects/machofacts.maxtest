@@ -1,0 +1,587 @@
+// The model that the reader of Mach-O objects gives for each archive under tests/support/objects/static/macho, against the facts
+// beside it, which llvm-objdump, otool and nm say, and what it refuses of the archives that are there to be refused. The facts
+// number the sections of the object and have its names with their underscores: they are put in the shape of the model, whose
+// sections are the pieces, to be held to it.
+
+let machoArchives = ["asm", "atomics", "available", "blocks", "common", "complex", "ctors_a", "ctors_b", "cxx", "four", "frames", "glue", "nomap", "prelinked", "private", "universal", "weak"]
+
+let macosPlatform = ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.macos)
+
+function machoFixture(name String) returns ByteArray
+	return staticFixture("macho/{name}.a")
+end 'machoFixture'
+
+// FactPiece is a piece of a section of the object as the facts have it: where it starts and ends there, and the number of the
+// model's section that it is, from 1.
+type FactPiece
+	var start as Count
+	var finish as Count
+	var number as Count
+	// The name by which it is chosen, empty for a piece that is not.
+	var leader as String
+	var isKept as bool
+
+	static function make(start Count, finish Count, leader String) returns FactPiece
+		return FactPiece{start: start, finish: finish, number: 0, leader: leader.clone(), isKept: false}
+	end 'make'
+end 'FactPiece'
+
+typealias FactPieces = Array with FactPiece
+
+// FactSection is a section line of the facts, with its pieces.
+type FactSection
+	var name as String
+	var kind as String
+	var alignment as Count
+	var contents as String
+	var pieces as FactPieces
+
+	static function of(words StringArray) returns FactSection
+		let held = table.itemAt(words, at: 3).clone()
+		let size = decimal(try table.itemAt(words, at: 5).cutPrefix("size=") otherwise panic("macho facts: a section without its size"))
+		var aligned = decimal(try table.itemAt(words, at: 4).cutPrefix("align=") otherwise panic("macho facts: a section without its alignment"))
+		if held == "code" and size > 0 then aligned = max(aligned, 4)
+		let bytes = " contents" if words.count() > 6 else ""
+		return FactSection{name: table.itemAt(words, at: 2).clone(), kind: held, alignment: aligned, contents: bytes, pieces: [FactPiece.make(0, finish: size, leader: "")]}
+	end 'of'
+
+	function isCut() returns bool
+		return kind == "callFrames" or kind == "compactRows"
+	end 'isCut'
+end 'FactSection'
+
+typealias FactSections = Array with FactSection
+
+// MachoFacts are the sections of a member, numbered as in the object, by which a place of the facts becomes one of the model.
+type MachoFacts
+	var sections as FactSections
+
+	static function of(lines ast.StringList) returns MachoFacts
+		var facts = MachoFacts{sections: FactSections.create(0)}
+		for line in lines 'sections'
+			if line.startsWith("section ") then facts.sections.push(FactSection.of(line.split(" ")))
+		end 'sections'
+		facts.takePieces(lines)
+		facts.number()
+		for line in lines 'kept'
+			let words = line.split(" ")
+			if not line.startsWith("symbol ") or not words.contains("noDeadStrip") then continue 'kept'
+			facts.keep(table.itemAt(words, at: 3))
+		end 'kept'
+		return facts
+	end 'of'
+
+	function takePieces(mutates self, lines ast.StringList)
+		var taken = table.IntMap.new() as table.IntMap with bool
+		for line in lines 'lines'
+			if not line.startsWith("piece ") then continue 'lines'
+			let words = line.split(" ")
+			let section = table.predecessor(decimal(table.itemAt(words, at: 1)))
+			let leader = table.itemAt(words, at: 8).clone() if words.contains("group") else ""
+			let piece = FactPiece.make(decimal(table.itemAt(words, at: 3)), finish: decimal(table.itemAt(words, at: 5)), leader: leader)
+			var held = table.itemAt(sections, at: section).clone()
+			if not taken.has(section) then held.pieces.clear()
+			taken.insert(section, value: true)
+			held.pieces.push(piece)
+			table.setItemAt(sections, at: section, value: held)
+		end 'lines'
+	end 'takePieces'
+
+	function number(mutates self)
+		var next = 1 as Count
+		for i in 0 upto sections.count() 'sections'
+			var held = table.itemAt(sections, at: i).clone()
+			var pieces = FactPieces.create(0)
+			for piece in held.pieces 'pieces'
+				var own = piece.clone()
+				own.number = next
+				next = table.successor(next)
+				pieces.push(own)
+			end 'pieces'
+			held.pieces = pieces
+			table.setItemAt(sections, at: i, value: held)
+		end 'sections'
+	end 'number'
+
+	function keep(mutates self, place String)
+		let (section, at) = self.pieceOf(place)
+		var held = table.itemAt(sections, at: section).clone()
+		var piece = table.itemAt(held.pieces, at: at).clone()
+		piece.isKept = true
+		table.setItemAt(held.pieces, at: at, value: piece)
+		table.setItemAt(sections, at: section, value: held)
+	end 'keep'
+
+	// pieceOf is the section and the piece in it of a place `sN+offset`.
+	function pieceOf(place String) returns (Count, Count)
+		let words = place.sliceBytes(1, endPos: place.byteLength()).split("+")
+		let section = table.predecessor(decimal(table.itemAt(words, at: 0)))
+		return (section, self.pieceAt(section, offset: decimal(table.itemAt(words, at: 1))))
+	end 'pieceOf'
+
+	function pieceAt(section Count, offset Count) returns Count
+		var found = 0 as Count
+		for (n, piece) in table.itemAt(sections, at: section).pieces.enumerated() 'pieces'
+			if piece.start <= offset then found = n as Count
+		end 'pieces'
+		return found
+	end 'pieceAt'
+
+	// placed is a place `sN+offset` of the object as the model numbers it, some bytes past what the facts say.
+	function placed(place String, past Count = 0) returns String
+		let words = place.sliceBytes(1, endPos: place.byteLength()).split("+")
+		let section = table.predecessor(decimal(table.itemAt(words, at: 0)))
+		let offset = target.sum(decimal(table.itemAt(words, at: 1)), b: past)
+		let piece = table.itemAt(table.itemAt(sections, at: section).pieces, at: self.pieceAt(section, offset: offset))
+		return "s{piece.number}+{distance(offset, from: piece.start)}"
+	end 'placed'
+end 'MachoFacts'
+
+// linkedLine is a line of the facts with the name that it starts with as a link has it.
+function linkedLine(line String) returns String
+	let words = line.split(" ")
+	let first = table.itemAt(words, at: 0)
+	if first != "map" and first != "symbol" then return line.clone()
+	let name = table.itemAt(words, at: 1)
+	return "{first} {machoLinkName(name)}{line.sliceBytes(first.byteLength() + 1 + name.byteLength(), endPos: line.byteLength())}"
+end 'linkedLine'
+
+// FactTarget is a target of a relocation: its name and its place, `sN+offset`, `undefined` or `common`.
+typealias FactTarget = (String, String)
+
+function factTargetOf(said String) returns FactTarget
+	let place = placeOfTarget(said)
+	let name = said.sliceBytes(0, endPos: try said.byteLength() - place.byteLength() - 1 otherwise panic("macho facts: a target without a name")).clone()
+	return (name, place)
+end 'factTargetOf'
+
+// machoTargetText is a target that a relocation names, as the model has it.
+function machoTargetText(said String, facts MachoFacts, weak table.StringMap with bool) returns String
+	let (name, place) = factTargetOf(said)
+	if place == "undefined" and weak.has(name) then return "{machoLinkName(name)}@weakExternal"
+	return "{machoLinkName(name)}@{facts.placed(place) if place.startsWith("s") else place.clone()}"
+end 'machoTargetText'
+
+function signedDecimal(text String) returns FullRangeInt
+	return try FullRangeInt.fromString(text) otherwise panic("macho facts: a number that is none")
+end 'signedDecimal'
+
+function scaleOfBytes(bytes String) returns String
+	return match bytes 'bytes'
+		"1" gives "0"
+		"2" gives "1"
+		"4" gives "2"
+		"8" gives "3"
+		"16" gives "4"
+		default gives panic("macho facts: no access of {bytes} bytes")
+	end 'bytes'
+end 'scaleOfBytes'
+
+// MachoSaid is what the lines before a relocation say of it: the addend of an ADDEND, and where in the section the subtrahend of a
+// SUBTRACTOR stands.
+type MachoSaid
+	var addend as FullRangeInt
+	var origin as Option with FullRangeInt
+
+	static function nothing() returns MachoSaid
+		return MachoSaid{addend: 0, origin: Option.none}
+	end 'nothing'
+end 'MachoSaid'
+
+// expectedMachoRelocation is a relocation of the facts as the model has it, after the lines that are a part of it.
+function expectedMachoRelocation(words StringArray, before MachoSaid, facts MachoFacts, weak table.StringMap with bool) returns String
+	let raw = table.itemAt(words, at: 2).split("/")
+	let bytes = table.itemAt(raw, at: 1).clone() if raw.count() > 1 else ""
+	let said = table.itemAt(words, at: 3)
+	let own = signedDecimal(table.itemAt(words, at: 4))
+	let to = machoTargetText(said, facts: facts, weak: weak) if not said.contains(",") else ""
+	match table.itemAt(raw, at: 0) 'name'
+		"ARM64_RELOC_BRANCH26" then return "branch26 {to} {before.addend} code"
+		"ARM64_RELOC_PAGE21" then return "page21 {to} {before.addend} itself"
+		"ARM64_RELOC_PAGEOFF12" then return "pageOffset12/{scaleOfBytes(bytes)} {to} {before.addend} itself"
+		"ARM64_RELOC_GOT_LOAD_PAGE21" then return "page21 {to} 0 word"
+		"ARM64_RELOC_GOT_LOAD_PAGEOFF12" then return "pageOffset12/{scaleOfBytes(bytes)} {to} 0 word"
+		"ARM64_RELOC_POINTER_TO_GOT" then return "pcRelative32/0 {to} 4 word"
+		"ARM64_RELOC_UNSIGNED" then break
+		default then panic("macho facts: no reading of a relocation {table.itemAt(raw, at: 0)}")
+	end 'name'
+	if before.origin.isSome() 'distance'
+		let isWide = bytes == "8"
+		let at = signedDecimal(table.itemAt(words, at: 1))
+		let past = 0 as FullRangeInt if isWide else 4 as FullRangeInt
+		let addend = try at - before.origin.clone().unwrap() + own + past otherwise panic("macho facts: a distance past its range")
+		return "{"distance64" if isWide else "pcRelative32/0"} {to} {addend} itself"
+	end 'distance'
+	if not said.contains(",") then return "absolute64 {to} {own} itself"
+	// An address of a section and no symbol is of the piece that holds it.
+	let (name, place) = factTargetOf(said)
+	let placed = facts.placed(place, past: try own as Count otherwise panic("macho facts: an address before its section")).split("+")
+	return "absolute64 {name}@{table.itemAt(placed, at: 0)}+0 {table.itemAt(placed, at: 1)} itself"
+end 'expectedMachoRelocation'
+
+function expectedMachoSymbol(words StringArray, facts MachoFacts) returns String
+	let binding = table.itemAt(words, at: 2)
+	let place = table.itemAt(words, at: 3).clone() if words.count() > 3 else ""
+	let inner = " inner" if words.contains("hidden") and binding != "local" else ""
+	let head = "symbol {table.itemAt(words, at: 1)}"
+	if binding == "weakUndefined" then return "{head} weakExternal library -"
+	if binding == "undefined" then return "{head} undefined"
+	if binding == "common" or place == "absolute" then return "{head} {binding} {place} {table.itemAt(words, at: 4)}{inner}"
+	return "{head} {binding} {facts.placed(place)}{inner}"
+end 'expectedMachoSymbol'
+
+// wordAfter is a word of a line and the one that follows it, nothing for a line without it.
+function wordAfter(words StringArray, word String) returns String
+	for i in 0 upto words.count() 'words'
+		if words.get(i) == word then return " {word} {table.itemAt(words, at: i + 1)}"
+	end 'words'
+	return ""
+end 'wordAfter'
+
+// placeAfter is a word of a line and the place that follows it, which may be of a target.
+function placeAfter(words StringArray, word String, facts MachoFacts) returns String
+	let found = wordAfter(words, word: word)
+	if found.byteLength() == 0 then return ""
+	let said = table.itemAt(found.split(" "), at: 2).clone()
+	return " {word} {facts.placed(placeOfTarget(said) if said.contains("@") else said.clone())}"
+end 'placeAfter'
+
+function personalityAfter(words StringArray, facts MachoFacts, weak table.StringMap with bool) returns String
+	let found = wordAfter(words, word: "personality")
+	if found.byteLength() == 0 then return ""
+	let said = table.itemAt(found.split(" "), at: 2).clone()
+	if said.contains("@") then return " personality {machoTargetText(said, facts: facts, weak: weak)} word"
+	// An address of a section and no symbol, which takes a symbol of the section's name.
+	let (section, _) = facts.pieceOf(said)
+	return " personality {table.itemAt(facts.sections, at: section).name}@{facts.placed(said)} word"
+end 'personalityAfter'
+
+// expectedUnwindLine is an entry of call frames or a row of the facts as the model has it.
+function expectedUnwindLine(words StringArray, facts MachoFacts, weak table.StringMap with bool) returns String
+	let ends = "{wordAfter(words, word: "length")}{wordAfter(words, word: "encoding")}{personalityAfter(words, facts: facts, weak: weak)}{placeAfter(words, word: "lsda", facts: facts)}"
+	if table.itemAt(words, at: 0) == "row" then return "row at {table.itemAt(words, at: 2)}{placeAfter(words, word: "code", facts: facts)}{ends}"
+	let head = "entry {table.itemAt(words, at: 1)} at {table.itemAt(words, at: 3)} size {table.itemAt(words, at: 5)}"
+	if table.itemAt(words, at: 1) == "cie" then return "{head}{wordAfter(words, word: "augmentation")}{ends}"
+	return "{head} cie {table.itemAt(words, at: 7)}{placeAfter(words, word: "code", facts: facts)}{ends}"
+end 'expectedUnwindLine'
+
+// expectedMachoLines are the facts of a member as the lines of its model, the entries and the rows last.
+function expectedMachoLines(lines ast.StringList) returns ast.StringList
+	let facts = MachoFacts.of(lines)
+	let weak = FactNames.of(lines).weakUndefined.clone()
+	// What each piece says, by its place in the model.
+	var pieces = Array.create(0) as Array with ast.StringList
+	var starts = ast.StringList.create(0)
+	var groups = ast.StringList.create(0)
+	for section in facts.sections 'sections'
+		let kind = "discarded" if section.isCut() else section.kind.clone()
+		for piece in section.pieces 'pieces'
+			let kept = " kept" if piece.isKept or kind == "initializers" else ""
+			let past = piece.start mod section.alignment if section.alignment > 0 else 0
+			let remainder = " remainder={past}" if past > 0 else ""
+			pieces.push(["section {piece.number} {section.name} {kind} align={section.alignment}{remainder} size={distance(piece.finish, from: piece.start)}{section.contents}{kept}"])
+			starts.push("symbol {section.name} local s{piece.number}+0")
+			if piece.leader.byteLength() > 0 then groups.push("group any {machoLinkName(piece.leader)} section {piece.number}")
+		end 'pieces'
+	end 'sections'
+	var symbols = ast.StringList.create(0)
+	var entries = ast.StringList.create(0)
+	var rows = ast.StringList.create(0)
+	var options = ast.StringList.create(0)
+	var said = MachoSaid.nothing()
+	var section = 0 as Count
+	for line in lines 'lines'
+		let words = line.split(" ")
+		let first = table.itemAt(words, at: 0)
+		if first == "section" 'section'
+			section = table.predecessor(decimal(table.itemAt(words, at: 1)))
+		end 'section' else if first == "reloc" 'relocation'
+			if table.itemAt(facts.sections, at: section).isCut() then continue 'lines'
+			let raw = table.itemAt(words, at: 2)
+			if raw == "ARM64_RELOC_ADDEND" 'addend'
+				said.addend = signedDecimal(table.itemAt(words, at: 4))
+				continue 'lines'
+			end 'addend'
+			if raw.startsWith("ARM64_RELOC_SUBTRACTOR") 'origin'
+				let place = placeOfTarget(table.itemAt(words, at: 3))
+				said.origin = Option.some(signedDecimal(table.itemAt(place.split("+"), at: 1)))
+				continue 'lines'
+			end 'origin'
+			let at = decimal(table.itemAt(words, at: 1))
+			let piece = table.itemAt(table.itemAt(facts.sections, at: section).pieces, at: facts.pieceAt(section, offset: at))
+			var own = table.itemAt(pieces, at: table.predecessor(piece.number)).clone()
+			own.push("reloc {distance(at, from: piece.start)} {expectedMachoRelocation(words, before: said, facts: facts, weak: weak)}")
+			table.setItemAt(pieces, at: table.predecessor(piece.number), value: own)
+			said = MachoSaid.nothing()
+		end 'relocation' else if first == "symbol" 'symbol'
+			symbols.push(expectedMachoSymbol(linkedLine(line).split(" "), facts: facts))
+		end 'symbol' else if first == "entry" 'entry'
+			entries.push(expectedUnwindLine(words, facts: facts, weak: weak))
+		end 'entry' else if first == "row" 'row'
+			rows.push(expectedUnwindLine(words, facts: facts, weak: weak))
+		end 'row' else if first == "option" 'option'
+			options.push("directive libraryWish {line.sliceBytes(first.byteLength() + 1, endPos: line.byteLength())}")
+		end 'option' else if first != "piece" 'unknown'
+			panic("macho facts: a line of no kind: {line}")
+		end 'unknown'
+	end 'lines'
+	var all = ast.StringList.create(0)
+	for own in pieces 'own'
+		all.append(own.clone())
+	end 'own'
+	all.append(symbols)
+	all.append(starts)
+	all.append(groups)
+	all.append(options)
+	all.append(entries)
+	all.append(rows)
+	return all
+end 'expectedMachoLines'
+
+function relocationAt(section ObjectSection, at Count) returns Option with Relocation
+	for relocation in section.relocations 'relocations'
+		if relocation.at as Count == at then return Option.some(relocation.clone())
+	end 'relocations'
+	return Option.none
+end 'relocationAt'
+
+// addressAt is the relocation of a field that has one.
+function addressAt(section ObjectSection, at Count) returns Relocation
+	return match relocationAt(section, at: at) 'found'
+		some(relocation) gives relocation.clone()
+		none gives panic("macho facts: no relocation at {at} of a section of {section.name}")
+	end 'found'
+end 'addressAt'
+
+// ledToText is the place that an address leads to, in the shape of the facts.
+function ledToText(model ObjectFile, relocation Relocation) returns String
+	var parts = ObjectParts.new()
+	parts.sections = model.sections.clone()
+	parts.symbols = model.symbols.clone()
+	return match ownPlaceLedTo(relocation, parts: parts) 'place'
+		some(place) gives "s{table.successor(place.section as Count)}+{place.at}"
+		none gives "nowhere"
+	end 'place'
+end 'ledToText'
+
+function wholeContentsOf(section ObjectSection) returns target.FileSpan
+	return match section.contents 'contents'
+		some(span) gives span.clone()
+		none gives panic("macho facts: a section of {section.name} without bytes")
+	end 'contents'
+end 'wholeContentsOf'
+
+function littleAt(file ByteArray, span target.FileSpan, at Count, width target.FieldBytes) returns Count
+	return try littleWithin(file, span: span, at: at, width: width, what: "a field of a test") otherwise panic("macho facts: a field past its entry")
+end 'littleAt'
+
+function symbolSectionOf(model ObjectFile, relocation Relocation) returns Count
+	return match sectionOf(table.itemAt(model.symbols, at: relocation.symbol as Count).binding) 'section'
+		some(section) gives section as Count
+		none gives panic("macho facts: a relocation to no section of its object")
+	end 'section'
+end 'symbolSectionOf'
+
+function personalityText(model ObjectFile, section ObjectSection, at Count) returns String
+	return match relocationAt(section, at: at) 'personality'
+		some(held) gives " personality {targetText(model, at: held.symbol as Count)}{routeText(held.route)}"
+		none gives ""
+	end 'personality'
+end 'personalityText'
+
+function handlersText(model ObjectFile, section ObjectSection, at Count) returns String
+	return match relocationAt(section, at: at) 'handlers'
+		some(held) gives " lsda {ledToText(model, relocation: held)}"
+		none gives ""
+	end 'handlers'
+end 'handlersText'
+
+// machoFrameLine is an entry of call frames as the facts have it, by the pointers that the model gives it. `starts` has the places
+// of the CIEs by their sections.
+function machoFrameLine(file ByteArray, model ObjectFile, holder target.FileSpan, section ObjectSection, starts table.IntMap with Count) returns String
+	let span = wholeContentsOf(section)
+	let head = "at {distance(span.start, from: holder.start)} size {span.length}"
+	if section.kind == SectionKind.frameShared 'shared'
+		let personality = personalityText(model, section: section, at: section.relocations.get(0).at as Count) if section.relocations.count() > 0 else ""
+		return "entry cie {head} augmentation {augmentationOf(file, span: span)}{personality}"
+	end 'shared'
+	let code = addressAt(section, at: frameCodeAt)
+	let width = code.kind.width()
+	let length = littleAt(file, span: span, at: target.sum(frameCodeAt, b: width as Count), width: width)
+	// After the length of the code and one byte that says how long the rest is.
+	let handlers = handlersText(model, section: section, at: target.sum(frameCodeAt, b: width as Count * 2 + 1))
+	let cie = try starts.get(symbolSectionOf(model, relocation: addressAt(section, at: frameKindAt))) otherwise panic("macho facts: an FDE of no CIE")
+	return "entry fde {head} cie {cie} code {ledToText(model, relocation: code)} length {length}{handlers}"
+end 'machoFrameLine'
+
+// hexadecimal is a number of 32 bits in as many digits as it can have.
+function hexadecimal(value Count) returns String
+	let digits = "0123456789abcdef"
+	var text = ""
+	var shift = 32 as Count
+	while shift > 0 'digits'
+		shift = distance(shift, from: 4)
+		let digit = (value shr shift) and 0xF
+		text = "{text}{digits.sliceBytes(digit, endPos: digit + 1)}"
+	end 'digits'
+	return text
+end 'hexadecimal'
+
+// machoRowLine is a row as the facts have it. One that says that an FDE describes its function refers to the FDE of that function.
+function machoRowLine(file ByteArray, model ObjectFile, holder target.FileSpan, section ObjectSection) returns String throws TestFailure
+	let span = wholeContentsOf(section)
+	let code = ledToText(model, relocation: addressAt(section, at: machoRowFunctionAt))
+	let length = littleAt(file, span: span, at: machoRowLengthAt, width: target.u32FieldBytes)
+	let encoding = littleAt(file, span: span, at: machoRowEncodingAt, width: target.u32FieldBytes)
+	let isDwarf = ((encoding shr machoRowModeShift) and machoRowModeMask) == machoRowDwarf
+	try Expect.equal(relocationAt(section, at: machoRowEncodingAt).isSome(), expected: isDwarf)
+	if isDwarf 'entry'
+		let frame = table.itemAt(model.sections, at: symbolSectionOf(model, relocation: addressAt(section, at: machoRowEncodingAt)))
+		try Expect.equal(ledToText(model, relocation: addressAt(frame, at: frameCodeAt)), expected: code)
+	end 'entry'
+	return "row at {distance(span.start, from: holder.start)} code {code} length {length} encoding 0x{hexadecimal(encoding)}{personalityText(model, section: section, at: machoRowPersonalityAt)}{handlersText(model, section: section, at: machoRowHandlersAt)}"
+end 'machoRowLine'
+
+// expectGoesWithCode holds the section of an entry or a row to the one group that goes with the section of its code.
+function expectGoesWithCode(model ObjectFile, at Count, code Relocation) throws TestFailure
+	let place = table.itemAt(ledToText(model, relocation: code).split("+"), at: 0).clone()
+	let parent = place.sliceBytes(1, endPos: place.byteLength())
+	try Expect.equal(groupTextsOf(model, section: at).joined(separator: ", "), expected: "group associative {parent} section {table.successor(at)}")
+end 'expectGoesWithCode'
+
+function isUnwindKind(kind SectionKind) returns bool
+	return isCutEntry(kind) or kind == SectionKind.compactRow
+end 'isUnwindKind'
+
+// machoModelLines are the lines of a model in the shape of its member's facts: its pieces, its symbols, its groups and what it asks
+// for, and then the entries and the rows.
+function machoModelLines(file ByteArray, model ObjectFile, symbols Count) returns ast.StringList throws TestFailure
+	var lines = ast.StringList.create(0)
+	var unwind = ast.StringList.create(0)
+	var starts = table.IntMap.new() as table.IntMap with Count
+	var frames = target.wholeFile(file)
+	var rows = target.wholeFile(file)
+	for i in 0 upto model.sections.count() 'sections'
+		let section = model.sections.get(i)
+		if not isUnwindKind(section.kind) 'piece'
+			try Expect.equal(unwind.isEmpty(), expected: true)
+			lines.push(sectionLineOf(i, section: section))
+			for relocation in section.relocations 'relocations'
+				lines.push(relocationLineOf(model, relocation: relocation))
+			end 'relocations'
+			if section.name == "__TEXT,__eh_frame" then frames = wholeContentsOf(section)
+			if section.name == "__LD,__compact_unwind" then rows = wholeContentsOf(section)
+			continue 'sections'
+		end 'piece'
+		if section.kind == SectionKind.compactRow 'row'
+			try expectGoesWithCode(model, at: i, code: addressAt(section, at: machoRowFunctionAt))
+			unwind.push(try machoRowLine(file, model: model, holder: rows, section: section))
+			continue 'sections'
+		end 'row'
+		if section.kind == SectionKind.frameShared 'shared'
+			starts.insert(i, value: distance(wholeContentsOf(section).start, from: frames.start))
+		end 'shared' else 'entry'
+			try expectGoesWithCode(model, at: i, code: addressAt(section, at: frameCodeAt))
+		end 'entry'
+		unwind.push(machoFrameLine(file, model: model, holder: frames, section: section, starts: starts))
+	end 'sections'
+	for (i, symbol) in model.symbols.enumerated() 'symbols'
+		if i as Count < symbols 'own'
+			lines.push(symbolLineOf(model, symbol: symbol))
+			continue 'symbols'
+		end 'own'
+		// The symbols past the object's own are those that the reader adds.
+		try Expect.equal(bindingText(model, binding: symbol.binding).startsWith("local s"), expected: true)
+	end 'symbols'
+	for group in model.groups 'groups'
+		let first = try group.sections.first() otherwise panic("macho facts: a group of no section")
+		if not isUnwindKind(table.itemAt(model.sections, at: first as Count).kind) then pushGroupLines(lines, model: model, group: group)
+	end 'groups'
+	for directive in model.directives 'directives'
+		match directive 'directive'
+			libraryWish(text) then lines.push("directive libraryWish {text}")
+			include or
+			alternateName then panic("macho facts: a directive that no Mach-O object has")
+		end 'directive'
+	end 'directives'
+	lines.append(unwind)
+	return lines
+end 'machoModelLines'
+
+function countStarting(lines ast.StringList, prefix String) returns Count
+	var found = 0 as Count
+	for line in lines 'lines'
+		if line.startsWith(prefix) then found = table.successor(found)
+	end 'lines'
+	return found
+end 'countStarting'
+
+function openedMachoArchive(name String) returns ObjectArchive
+	return try readObjectArchive(machoFixture(name), platform: macosPlatform) otherwise (refusal) 'refused'
+		panic("macho facts: {name}: {refusalText(refusal)}")
+	end 'refused'
+end 'openedMachoArchive'
+
+function expectMachoFacts(name String) throws TestFailure
+	let fixture = "macho/{name}"
+	let file = machoFixture(name)
+	let facts = factLines(fixture)
+	var archive = openedMachoArchive(name)
+	var linked = ast.StringList.create(0)
+	for line in facts 'linked'
+		linked.push(linkedLine(line))
+	end 'linked'
+	try expectDefiners(archive, facts: linked, fixture: fixture)
+	try Expect.equal(archive.memberCount(), expected: countStarting(facts, prefix: "member "))
+	for at in 0 upto archive.memberCount() 'members'
+		let member = archive.memberName(at)
+		let own = MemberFacts.of(facts, member: member).lines.clone()
+		let model = try archive.object(at) otherwise (refusal) 'refused'
+			panic("macho facts: {fixture}: {refusalText(refusal)}")
+		end 'refused'
+		let expected = expectedMachoLines(own)
+		try expectLines(try machoModelLines(file, model: model, symbols: countStarting(expected, prefix: "symbol ")), expected: expected, of: "{fixture} {member}")
+	end 'members'
+end 'expectMachoFacts'
+
+test 'every archive of Mach-O objects reads into the models that its facts say'
+	for name in machoArchives 'archives'
+		try expectMachoFacts(name)
+	end 'archives'
+end 'every archive of Mach-O objects reads into the models that its facts say'
+
+// membersReadingOf is what comes of each member of an archive, or why the archive is refused.
+function membersReadingOf(consumes file ByteArray) returns String
+	var archive = try readObjectArchive(file, platform: macosPlatform) otherwise (refusal) 'refused'
+		return refusalText(refusal)
+	end 'refused'
+	var said = ast.StringList.create(0)
+	for at in 0 upto archive.memberCount() 'members'
+		_ = try archive.object(at) otherwise (refusal) 'unread'
+			said.push(refusalText(refusal))
+			continue 'members'
+		end 'unread'
+		said.push("{archive.memberName(at)}: a model")
+	end 'members'
+	return said.joined(separator: "; ")
+end 'membersReadingOf'
+
+test 'each archive of Mach-O objects that is there to be refused is refused for its reason'
+	Expect.equal(membersReadingOf(machoFixture("ios")), expected: "ios.o: system iOS; simulator.o: system the iOS simulator; catalyst.o: system Mac Catalyst")
+	Expect.equal(membersReadingOf(machoFixture("arm64e")), expected: "arm64e.o: signed pointers")
+	Expect.equal(membersReadingOf(machoFixture("universal_without")), expected: "holds x86_64 and arm64e, and not arm64")
+	Expect.equal(membersReadingOf(machoFixture("tls")), expected: "tls.o: thread-local __DATA,__thread_data")
+	Expect.equal(membersReadingOf(machoFixture("objc")), expected: "objc.o: Objective-C __DATA,__objc_data")
+	Expect.equal(membersReadingOf(machoFixture("swift")), expected: "swift.o: Swift __TEXT,__constg_swiftt")
+	Expect.equal(membersReadingOf(machoFixture("terminators")), expected: "terminators.o: terminators __DATA,__mod_term_func")
+	Expect.equal(membersReadingOf(machoFixture("variants")), expected: "variants.o: indirect function __LD,__func_variants; variants_resolver.o: indirect function variants_resolved")
+	Expect.equal(membersReadingOf(machoFixture("lto")), expected: "lto.o: link-time code of llvm")
+end 'each archive of Mach-O objects that is there to be refused is refused for its reason'
+
+test 'an object of another system is not taken for one of macOS, nor one of macOS for another system'
+	Expect.equal(readingOf(staticFixture("elf/arm64/glue.a"), platform: macosPlatform).endsWith(": an ELF object"), expected: true)
+	Expect.equal(readingOf(staticFixture("glue_md.lib"), platform: macosPlatform).contains(": an object for "), expected: true)
+	Expect.equal(readingOf(machoFixture("glue"), platform: linuxTargetOf(ast.TargetArch.arm64)), expected: "glue.o: a Mach-O object")
+	Expect.equal(readingOf(machoFixture("glue")), expected: "glue.o: a Mach-O object")
+	Expect.equal(readingOf(staticFixture("thin.a"), platform: macosPlatform), expected: "thin archive")
+end 'an object of another system is not taken for one of macOS, nor one of macOS for another system'

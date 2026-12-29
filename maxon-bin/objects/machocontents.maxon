@@ -1,0 +1,828 @@
+// An arm64 Mach-O object read into the model. A section of the object is one or more of the model. A symbol stands at its own place
+// in the table, and after the symbols comes one more for each section of the model, by which what the object says by an address
+// alone is referred to.
+
+// MH_SUBSECTIONS_VIA_SYMBOLS: each symbol starts a run of its section that stands by itself.
+let machoFlagCutAtSymbols = 0x2000 as Count
+
+// The types of a section that are read, in the low byte of its flags.
+let machoSectionTypeMask = 0xFF as Count
+
+let machoSectionRegular = 0 as Count
+
+let machoSectionZeros = 0x1 as Count
+
+let machoSectionStrings = 0x2 as Count
+
+let machoSectionLiterals4 = 0x3 as Count
+
+let machoSectionLiterals8 = 0x4 as Count
+
+let machoSectionLiteralPointers = 0x5 as Count
+
+let machoSectionInitializers = 0x9 as Count
+
+let machoSectionTerminators = 0xA as Count
+
+let machoSectionCoalesced = 0xB as Count
+
+let machoSectionLargeZeros = 0xC as Count
+
+let machoSectionLiterals16 = 0xE as Count
+
+// The first and the last type of a section of thread-local storage.
+let machoSectionFirstThreadLocal = 0x11 as Count
+
+let machoSectionLastThreadLocal = 0x15 as Count
+
+// The attributes that are read beside those of instructions: debugging information, and a section that is kept whoever refers to
+// it.
+let machoSectionDebug = 0x02000000 as Count
+
+let machoSectionKept = 0x10000000 as Count
+
+let machoCompactUnwind = "__compact_unwind"
+
+let machoCallFrames = "__eh_frame"
+
+// The segment of what an object says to the linker alone.
+let machoLinkerSegment = "__LD"
+
+// The greatest power of two that a section's alignment may be. An image gives far less, which a link of the section says.
+let machoMostAlignment = 31 as Count
+
+// The bits of a symbol's description, of one that its object defines and, the second, of one that it does not, whose word may
+// stay empty.
+let machoSymbolNotStripped = 0x20 as Count
+
+let machoSymbolWeakImport = 0x40 as Count
+
+let machoSymbolWeakDefinition = 0x80 as Count
+
+let machoSymbolResolver = 0x100 as Count
+
+let machoSymbolAlternateEntry = 0x200 as Count
+
+// The names of C by which an object asks for the start of the image that it is linked into.
+let machoImageStartNames = ["__dso_handle", "_mh_execute_header"]
+
+// The kinds of a symbol beside those of its section and an absolute one: undefined, and another name of a symbol.
+let machoSymbolUndefined = 0 as Count
+
+let machoSymbolOtherName = 0x0A as Count
+
+let machoSymbolDescriptionAt = 6 as Count
+
+let machoSymbolValueAt = 8 as Count
+
+// The bits of a common symbol's description that hold the power of two that it is aligned to.
+let machoCommonAlignmentShift = 8 as Count
+
+let machoCommonAlignmentMask = 0xF as Count
+
+// The strictest alignment that ld gives a common symbol whose object says none: a page.
+let machoMostCommonAlignment = 16384 as Count
+
+let lcLinkerOption = 0x2D as Count
+
+let linkerOptionCountAt = 8 as Count
+
+let linkerOptionTextsAt = 12 as Count
+
+let lcDysymtab = 0xB as Count
+
+// Where the command for the dynamic symbols counts the relocations of a file as a whole, which only an image has.
+let dysymtabRelocationCountsAt = [68 as Count, 76]
+
+// MachoSymbol is an entry of the symbol table: where it stands in the file and what its fields hold.
+type MachoSymbol
+	var start as Count
+	var nameAt as Count
+	var flags as Count
+	var section as Count
+	var description as Count
+	var value as Count
+
+	static function read(file ByteArray, entry target.FileSpan) returns MachoSymbol throws target.FieldError
+		let what = "a symbol"
+		let nameAt = try littleWithin(file, span: entry, at: 0, width: target.u32FieldBytes, what: what)
+		let flags = try littleWithin(file, span: entry, at: machoSymbolTypeAt, width: target.u8FieldBytes, what: what)
+		let section = try littleWithin(file, span: entry, at: machoSymbolSectionAt, width: target.u8FieldBytes, what: what)
+		let description = try littleWithin(file, span: entry, at: machoSymbolDescriptionAt, width: target.u16FieldBytes, what: what)
+		let value = try littleWithin(file, span: entry, at: machoSymbolValueAt, width: target.u64FieldBytes, what: what)
+		return MachoSymbol{start: entry.start, nameAt: nameAt, flags: flags, section: section, description: description, value: value}
+	end 'read'
+
+	// isForDebugger is whether the entry is a debugger's and stands for nothing that a link knows.
+	function isForDebugger() returns bool
+		return (flags and machoSymbolStab) != 0
+	end 'isForDebugger'
+
+	function isExternal() returns bool
+		return (flags and machoSymbolExternal) != 0
+	end 'isExternal'
+
+	function kind() returns Count
+		return flags and machoSymbolKind
+	end 'kind'
+
+	function says(bit Count) returns bool
+		return (description and bit) != 0
+	end 'says'
+
+	function isWeakDefinition() returns bool
+		return isExternal() and self.says(machoSymbolWeakDefinition)
+	end 'isWeakDefinition'
+end 'MachoSymbol'
+
+typealias MachoSymbols = Array with MachoSymbol
+
+// MachoObject is an object's header, commands, sections and symbols.
+type MachoObject
+	var image as target.FileSpan
+	var cutsAtSymbols as bool
+	var commands as target.MachOCommands
+	var sections as MachoSections
+	var table as Option with MachoSymbolTable
+	var symbols as MachoSymbols
+
+	static function read(file ByteArray, image target.FileSpan) returns MachoObject throws target.FieldError
+		let header = try machoHeaderOf(file, image: image)
+		let commands = try machoObjectCommandsOf(file, image: image, header: header)
+		try requireMachoCommands(file, commands: commands)
+		let layout = try machoLayoutOf(file, commands: commands)
+		let table = try machoSymbolTableOf(file, image: image, commands: commands)
+		var symbols = MachoSymbols.create(0)
+		if table.isSome() 'table'
+			let entries = table.clone().unwrap().entries.clone()
+			for i in 0 upto entries.length / machoSymbolBytes 'symbols'
+				symbols.push(try MachoSymbol.read(file, entry: try target.entryWithin(entries, index: i, entryBytes: machoSymbolBytes, what: "a symbol")))
+			end 'symbols'
+		end 'table'
+		return MachoObject{image: image.clone(), cutsAtSymbols: (header.flags and machoFlagCutAtSymbols) != 0, commands: commands, sections: layout.sections.clone(), table: table, symbols: symbols}
+	end 'read'
+
+	function strings() returns target.FileSpan
+		return match table 'table'
+			some(held) gives held.strings.clone()
+			none gives panic("objects: a symbol of an object without a symbol table")
+		end 'table'
+	end 'strings'
+
+	// symbolName is a symbol's name as a link knows it.
+	function symbolName(file ByteArray, symbol MachoSymbol, mutates budget NameBudget) returns String throws target.FieldError
+		let written = try stringTableName(file, strings: self.strings(), at: symbol.nameAt, budget: budget)
+		if symbol.isExternal() and written.byteLength() == 0 then throw target.FieldError.impossible("an empty name that the link sees", at: symbol.start)
+		return machoLinkName(written)
+	end 'symbolName'
+
+	// isFunction is whether a symbol is of a section of instructions.
+	function isFunction(symbol MachoSymbol) returns bool throws target.FieldError
+		if symbol.kind() != machoSymbolInSection then return false
+		let place = try self.sectionAt(symbol.section, what: "a symbol's section", at: symbol.start)
+		let held = try sections.get(place) otherwise panic("objects: a section past the last")
+		return (held.flags and machoSectionInstructions) != 0
+	end 'isFunction'
+
+	// sectionAt is the place of the section that a field numbers, from 1, which must be one.
+	function sectionAt(number Count, what String, at Count) returns Count throws target.FieldError
+		if number > sections.count() then throw target.FieldError.impossible(what.clone(), at: at)
+		return try number - 1 otherwise throw target.FieldError.impossible(what.clone(), at: at)
+	end 'sectionAt'
+end 'MachoObject'
+
+// The size that every command of a file of 64 bits is a multiple of.
+let machoCommandUnit = 8 as Count
+
+// machoObjectCommandsOf are the load commands of an object, which are to fill the bytes that its header gives them. A dylib is not
+// held to that here: dyld is the judge of whether it loads one, and of what else such a command says no reader of its names asks.
+function machoObjectCommandsOf(file ByteArray, image target.FileSpan, header MachoHeader) returns target.MachOCommands throws target.FieldError
+	let commands = try target.machoLoadCommands(file, image: image)
+	var bytes = 0 as Count
+	for command in commands 'commands'
+		if command.size mod machoCommandUnit != 0 then throw target.FieldError.impossible("the size of a load command", at: command.start)
+		bytes = target.sum(bytes, b: command.size)
+	end 'commands'
+	if bytes != header.commandBytes then throw target.FieldError.impossible("load commands of {bytes} bytes where the header says {header.commandBytes}", at: image.start)
+	return commands
+end 'machoObjectCommandsOf'
+
+// requireMachoCommands refuses commands of which a link would take one and pass over what another says.
+function requireMachoCommands(file ByteArray, commands target.MachOCommands) throws target.FieldError
+	var hasTable = false
+	for command in commands 'commands'
+		if command.kind == lcSymtab 'table'
+			if hasTable then throw target.FieldError.impossible("two symbol tables of one object", at: command.start)
+			hasTable = true
+		end 'table'
+		if command.kind != lcDysymtab then continue 'commands'
+		for at in dysymtabRelocationCountsAt 'counts'
+			if (try machoCommandField(file, command: command, at: at)) != 0 then throw target.FieldError.impossible("relocations of an object as a whole", at: command.start)
+		end 'counts'
+	end 'commands'
+end 'requireMachoCommands'
+
+// machoDefinedNames are the names that an object defines for others, the private ones too, which the other members of a link see.
+function machoDefinedNames(file ByteArray, image target.FileSpan, mutates budget NameBudget) returns MemberNames throws target.FieldError
+	let object = try MachoObject.read(file, image: image)
+	var names = DefinedNames.create(0)
+	for symbol in object.symbols 'symbols'
+		if symbol.isForDebugger() or not symbol.isExternal() then continue 'symbols'
+		if symbol.kind() == machoSymbolUndefined and symbol.value == 0 then continue 'symbols'
+		let rank = DefinitionRank.common if symbol.kind() == machoSymbolUndefined else DefinitionRank.definite
+		names.push(DefinedName.make(try object.symbolName(file, symbol: symbol, budget: budget), rank: rank, isData: rank == DefinitionRank.definite and not (try object.isFunction(symbol))))
+	end 'symbols'
+	return MemberNames.names(names)
+end 'machoDefinedNames'
+
+function readMachoObject(file ByteArray, image target.FileSpan, arch ast.TargetArch, mutates names NameBudget) returns ObjectRead throws target.FieldError
+	let object = try MachoObject.read(file, image: image)
+	var parts = ObjectParts.new()
+	var steps = StepBudget.forMember(image.length)
+	try readMachoParts(file, object: object, parts: parts, names: names, steps: steps)
+	return parts.finished(arch)
+end 'readMachoObject'
+
+// readMachoParts reads a member up to the first reason to refuse it.
+function readMachoParts(file ByteArray, object MachoObject, mutates parts ObjectParts, mutates names NameBudget, mutates steps StepBudget) throws target.FieldError
+	let roles = machoRolesOf(object, parts: parts)
+	if parts.refused() then return
+	try requireMachoTablesApart(object, roles: roles)
+	let starts = try machoJoinedStarts(file, object: object, roles: roles, parts: parts, names: names, steps: steps)
+	if parts.refused() then return
+	let map = try readMachoPieces(file, object: object, roles: roles, starts: starts, parts: parts, names: names, steps: steps)
+	if parts.refused() then return
+	addMachoGroups(map, parts: parts)
+	try readMachoRelocations(file, object: object, roles: roles, map: map, parts: parts, steps: steps)
+	if parts.refused() then return
+	_ = try readMachoUnwind(file, object: object, roles: roles, map: map, parts: parts, steps: steps)
+	try readMachoOptions(file, object: object, parts: parts, names: names, steps: steps)
+end 'readMachoParts'
+
+// readMachoPieces reads the sections, cut at the starts of their pieces, and the symbols, and gives where in the model they are.
+function readMachoPieces(file ByteArray, object MachoObject, roles MachoRoles, starts SectionStarts, mutates parts ObjectParts, mutates names NameBudget, mutates steps StepBudget) returns MachoMap throws target.FieldError
+	let map = try machoMapOf(object, roles: roles, starts: starts)
+	try readMachoSections(object, roles: roles, map: map, parts: parts, names: names, steps: steps)
+	try readMachoSymbols(file, object: object, map: map, parts: parts, names: names, steps: steps)
+	return map
+end 'readMachoPieces'
+
+// readMachoUnwind reads the unwind information of an object whose sections and symbols are read, and gives the code of each entry.
+function readMachoUnwind(file ByteArray, object MachoObject, roles MachoRoles, map MachoMap, mutates parts ObjectParts, mutates steps StepBudget) returns MachoRuns throws target.FieldError
+	let frames = try readMachoFrames(file, object: object, roles: roles, map: map, parts: parts, steps: steps)
+	if parts.refused() then return MachoRuns.create(0)
+	return try readMachoRows(file, object: object, roles: roles, map: map, frames: frames, parts: parts, steps: steps)
+end 'readMachoUnwind'
+
+// machoJoinedStarts are the starts of the pieces of each section. Where a function starts and ends the unwind entries say, whose
+// addresses count from the pieces themselves, so an object that is cut has them read of its whole sections first.
+function machoJoinedStarts(file ByteArray, object MachoObject, roles MachoRoles, mutates parts ObjectParts, names NameBudget, mutates steps StepBudget) returns SectionStarts throws target.FieldError
+	var starts = try machoStartsOf(object, roles: roles, steps: steps)
+	if not isAnyCut(starts) then return wholeMachoSections(object)
+	var whole = ObjectParts.new()
+	// Nothing of this reading is kept, so its names are not taken from what the member may have.
+	var spare = names.clone()
+	var runs = MachoRuns.create(0)
+	let map = try readMachoPieces(file, object: object, roles: roles, starts: wholeMachoSections(object), parts: whole, names: spare, steps: steps)
+	if not whole.refused() then runs = try readMachoUnwind(file, object: object, roles: roles, map: map, parts: whole, steps: steps)
+	if whole.refused() 'refused'
+		parts.refuse(whole.refusal.clone().unwrap())
+		return starts
+	end 'refused'
+	try joinMachoPieces(file, object: object, roles: roles, runs: runs, starts: starts, steps: steps)
+	return starts
+end 'machoJoinedStarts'
+
+// MachoUnwind is a section of unwind information, whose entries or rows become sections of their own.
+enum MachoUnwind
+	callFrames
+	compactRows
+end 'MachoUnwind'
+
+// MachoRole is what a section is to a link.
+union MachoRole
+	// Its bytes are the image's.
+	loaded(kind SectionKind)
+	unwind(of MachoUnwind)
+	// Bytes that no image holds, whose relocations nobody needs.
+	unloaded
+	refused(why MemberRefusal)
+
+	// isRelocated is whether a link needs a section's relocations.
+	function isRelocated() returns bool
+		return match self 'role'
+			loaded or
+			unwind gives true
+			unloaded or
+			refused gives false
+		end 'role'
+	end 'isRelocated'
+
+	function holds(wanted MachoUnwind) returns bool
+		return match self 'role'
+			unwind(of) gives of == wanted
+			loaded or
+			unloaded or
+			refused gives false
+		end 'role'
+	end 'holds'
+
+	function kindInModel() returns SectionKind
+		return match self 'role'
+			loaded(kind) gives kind
+			unwind or
+			unloaded gives SectionKind.discarded
+			refused gives panic("objects: the kind of a section that is refused")
+		end 'role'
+	end 'kindInModel'
+end 'MachoRole'
+
+typealias MachoRoles = Array with MachoRole
+
+// machoRolesOf says what each section is to the link, up to the first that refuses the object.
+function machoRolesOf(object MachoObject, mutates parts ObjectParts) returns MachoRoles
+	var roles = MachoRoles.create(0)
+	for section in object.sections 'sections'
+		let role = machoRoleOf(section)
+		match role 'role'
+			refused(why) then parts.refuse(why.clone())
+			loaded or
+			unwind or
+			unloaded then roles.push(role.clone())
+		end 'role'
+		if parts.refused() then return roles
+	end 'sections'
+	return roles
+end 'machoRolesOf'
+
+function machoSectionText(section MachoSection) returns String
+	return machoSectionName(section.segment, section: section.name)
+end 'machoSectionText'
+
+// machoSectionName is what the model calls a section of a segment.
+function machoSectionName(segment String, section String) returns String
+	return "{segment},{section}"
+end 'machoSectionName'
+
+function isMachoZeros(section MachoSection) returns bool
+	let kind = section.flags and machoSectionTypeMask
+	return kind == machoSectionZeros or kind == machoSectionLargeZeros
+end 'isMachoZeros'
+
+// machoRoleOf decides once for every reader of a section what it is, by its segment, its name, its type and its attributes. The
+// compact unwind information carries the attribute of debugging information, so its name is asked first.
+function machoRoleOf(section MachoSection) returns MachoRole
+	let text = machoSectionText(section)
+	let kind = section.flags and machoSectionTypeMask
+	let unknown = MachoRole.refused(MemberRefusal.unknownSection(kind, section: text.clone()))
+	let runs = (section.flags and machoSectionInstructions) != 0
+	if section.segment == machoLinkerSegment 'linker'
+		if section.name == "__func_variants" then return MachoRole.refused(MemberRefusal.indirectFunction(text))
+		return MachoRole.unwind(MachoUnwind.compactRows) if section.name == machoCompactUnwind and kind == machoSectionRegular else unknown
+	end 'linker'
+	if section.segment == target.machoTextSegment and section.name == machoCallFrames 'frames'
+		return MachoRole.unwind(MachoUnwind.callFrames) if (kind == machoSectionRegular or kind == machoSectionCoalesced) and not runs else unknown
+	end 'frames'
+	if section.segment == "__DWARF" or section.segment == "__LLVM" then return MachoRole.unloaded if kind == machoSectionRegular else unknown
+	if (section.flags and machoSectionDebug) != 0 then return MachoRole.unloaded if kind == machoSectionRegular and not runs else unknown
+	match machoRuntimeRefusalOf(section, text: text) 'runtime'
+		some(why) then return MachoRole.refused(why.clone())
+		none then break
+	end 'runtime'
+	// What says which compiler wrote the object, and to no link anything.
+	if section.name == "__objc_imageinfo" then return MachoRole.unloaded
+	if section.name.startsWith("__thread_") or (kind >= machoSectionFirstThreadLocal and kind <= machoSectionLastThreadLocal) then return MachoRole.refused(MemberRefusal.threadLocal(text))
+	if kind == machoSectionTerminators then return MachoRole.refused(MemberRefusal.terminators(text))
+	return machoLoadedRoleOf(section, text: text, kind: kind, runs: runs)
+end 'machoRoleOf'
+
+// machoRuntimeRefusalOf refuses what the runtime of Objective-C or Swift reads of an image that dyld has loaded.
+function machoRuntimeRefusalOf(section MachoSection, text String) returns Option with MemberRefusal
+	if section.size == 0 or section.name == "__objc_imageinfo" then return Option.none
+	if section.name.startsWith("__objc_") or section.segment == "__OBJC" then return Option.some(MemberRefusal.objectiveC(text.clone()))
+	if section.name.startsWith("__swift") or section.name == "__constg_swiftt" then return Option.some(MemberRefusal.swift(text.clone()))
+	return Option.none
+end 'machoRuntimeRefusalOf'
+
+// machoLoadedRoleOf is the role of a section that an image holds, by the protection that its segment has there. Code that is not
+// in the one segment that runs could be written to.
+function machoLoadedRoleOf(section MachoSection, text String, kind Count, runs bool) returns MachoRole
+	let known = [machoSectionRegular, machoSectionZeros, machoSectionStrings, machoSectionLiterals4, machoSectionLiterals8, machoSectionLiteralPointers, machoSectionInitializers, machoSectionCoalesced, machoSectionLargeZeros, machoSectionLiterals16]
+	// dyld runs the functions of a section by its type alone, so one of the name and of another type would never run.
+	let isNamedForStart = section.name == "__mod_init_func" or section.name == "__mod_term_func"
+	if not known.contains(kind) or (isNamedForStart and kind != machoSectionInitializers) then return MachoRole.refused(MemberRefusal.unknownSection(kind, section: text.clone()))
+	let isText = section.segment == target.machoTextSegment
+	let isConstant = section.segment == "__DATA_CONST" or (section.segment == "__DATA" and section.name == "__const")
+	if not isText and not isConstant and section.segment != "__DATA" and section.segment != "__DATA_DIRTY" then return MachoRole.refused(MemberRefusal.unknownSegment(text.clone()))
+	if runs and not isText then return MachoRole.refused(MemberRefusal.writableCode(text.clone()))
+	if kind == machoSectionInitializers then return MachoRole.loaded(SectionKind.initializers) if not isText else MachoRole.refused(MemberRefusal.unknownSection(kind, section: text.clone()))
+	if isMachoZeros(section) then return MachoRole.loaded(SectionKind.zero) if not isText and not isConstant else MachoRole.refused(MemberRefusal.unknownSection(kind, section: text.clone()))
+	if runs then return MachoRole.loaded(SectionKind.code)
+	return MachoRole.loaded(SectionKind.constants if isText or isConstant else SectionKind.data)
+end 'machoLoadedRoleOf'
+
+// machoAlignmentOf is a section's alignment in the model. An assembler that is not told one writes none for code too, which no
+// place but a multiple of an instruction holds.
+function machoAlignmentOf(section MachoSection, role MachoRole) returns Count throws target.FieldError
+	if section.alignment > machoMostAlignment then throw target.FieldError.impossible("a section's alignment", at: section.start)
+	let alignment = (1 as Count) shl section.alignment
+	if target.alignDown(section.address, alignment: alignment) != section.address then throw target.FieldError.impossible("a section at no multiple of its alignment", at: section.start)
+	let least = target.u32FieldBytes as Count
+	if section.size > 0 and alignment < least and role.kindInModel() == SectionKind.code then return least
+	return alignment
+end 'machoAlignmentOf'
+
+function machoContentsOf(section MachoSection, image target.FileSpan) returns Option with target.FileSpan throws target.FieldError
+	if isMachoZeros(section) then return Option.none
+	return Option.some(try target.spanWithin(image, at: section.offset, length: section.size, what: "a section's bytes"))
+end 'machoContentsOf'
+
+// requireMachoTablesApart holds each byte of the object to one of the things that its commands name.
+function requireMachoTablesApart(object MachoObject, roles MachoRoles) throws target.FieldError
+	var spans = Array.create(0) as Array with target.FileSpan
+	for command in object.commands 'commands'
+		spans.push(try target.spanWithin(object.image, at: distance(command.start, from: object.image.start), length: command.size, what: "a load command"))
+	end 'commands'
+	for (i, section) in object.sections.enumerated() 'sections'
+		match try machoContentsOf(section, image: object.image) 'contents'
+			some(span) then spans.push(span.clone())
+			none then break
+		end 'contents'
+		if table.itemAt(roles, at: i as Count).isRelocated() then spans.push(try machoRecordsOf(section, image: object.image))
+	end 'sections'
+	if object.table.isSome() 'table'
+		let held = object.table.clone().unwrap()
+		spans.push(held.entries.clone())
+		spans.push(held.strings.clone())
+	end 'table'
+	spans.sortBy(function(a target.FileSpan, b target.FileSpan) gives table.countOrder(a.start, b: b.start))
+	var reached = target.sum(object.image.start, b: target.machHeaderSize)
+	for span in spans 'spans'
+		if span.length == 0 then continue 'spans'
+		if span.start < reached then throw target.FieldError.impossible("two tables of the same bytes", at: span.start)
+		reached = span.finish()
+	end 'spans'
+end 'requireMachoTablesApart'
+
+function machoRecordsOf(section MachoSection, image target.FileSpan) returns target.FileSpan throws target.FieldError
+	return try target.tableWithin(image, at: section.relocationsAt, count: section.relocationCount, entryBytes: machoRelocationBytes, what: "a table of relocations")
+end 'machoRecordsOf'
+
+// readMachoSections takes the pieces of each section into the model, those of one that no image holds as discarded ones.
+function readMachoSections(object MachoObject, roles MachoRoles, map MachoMap, mutates parts ObjectParts, mutates names NameBudget, mutates steps StepBudget) throws target.FieldError
+	for (i, section) in object.sections.enumerated() 'sections'
+		let at = i as Count
+		let name = machoSectionText(section)
+		let kind = table.itemAt(roles, at: at).kindInModel()
+		let alignment = table.itemAt(map.alignments, at: at)
+		let isKept = runsUnasked(kind) or (section.flags and machoSectionKept) != 0
+		for piece in table.itemAt(map.pieces, at: at) 'pieces'
+			let size = distance(piece.finish, from: piece.start)
+			try names.charge(name, at: section.start)
+			try steps.charge(1, at: section.start)
+			var contents = Option.none as Option with target.FileSpan
+			let held = table.itemAt(map.contents, at: at).clone()
+			if held.isSome() then contents = Option.some(try target.spanWithin(held.unwrap(), at: piece.start, length: size, what: "a section's bytes"))
+			parts.sections.push(ObjectSection.make(name.clone(), family: name.clone(), orderKey: "", kind: kind, alignment: alignment, size: size, contents: contents, isKept: isKept or piece.isKept, remainder: try piece.start mod alignment otherwise panic("objects: an alignment of 0")))
+		end 'pieces'
+	end 'sections'
+end 'readMachoSections'
+
+function readMachoSymbols(file ByteArray, object MachoObject, map MachoMap, mutates parts ObjectParts, mutates names NameBudget, mutates steps StepBudget) throws target.FieldError
+	for symbol in object.symbols 'symbols'
+		try steps.charge(1, at: symbol.start)
+		if symbol.isForDebugger() 'debugger'
+			parts.symbols.push(ObjectSymbol.make("", binding: SymbolBinding.local(SymbolPlace.absolute(0)), isInner: false))
+			continue 'symbols'
+		end 'debugger'
+		let name = try object.symbolName(file, symbol: symbol, budget: names)
+		match try machoBindingOf(symbol, name: name, object: object, map: map) 'binding'
+			bound(binding) then parts.symbols.push(ObjectSymbol.make(name.clone(), binding: binding.clone(), isInner: symbol.isExternal() and (symbol.flags and machoSymbolPrivate) != 0))
+			refused(why) then parts.refuse(why.clone())
+		end 'binding'
+		if parts.refused() then return
+	end 'symbols'
+	for i in 0 upto parts.sections.count() 'sections'
+		let name = parts.sections.get(i).name.clone()
+		try names.charge(name, at: object.image.start)
+		parts.symbols.push(ObjectSymbol.make(name, binding: SymbolBinding.local(SymbolPlace.inSection(i as SectionIndex, at: 0)), isInner: false))
+	end 'sections'
+end 'readMachoSymbols'
+
+function machoBindingOf(symbol MachoSymbol, name String, object MachoObject, map MachoMap) returns Bound throws target.FieldError
+	let kind = symbol.kind()
+	if kind == machoSymbolOtherName then return Bound.refused(MemberRefusal.otherName(name.clone()))
+	if kind == machoSymbolUndefined then return Bound.bound(try machoUndefinedBinding(symbol, name: name))
+	if symbol.says(machoSymbolResolver) then return Bound.refused(MemberRefusal.indirectFunction(name.clone()))
+	if kind == machoSymbolAbsolute then return Bound.bound(machoPlacedBinding(symbol, place: SymbolPlace.absolute(symbol.value)))
+	if kind != machoSymbolInSection then throw target.FieldError.impossible("a symbol's type", at: symbol.start)
+	let section = try object.sectionAt(symbol.section, what: "a symbol's section", at: symbol.start)
+	let held = table.itemAt(object.sections, at: section)
+	return match machoOffsetOf(symbol, section: held) 'offset'
+		some(at) gives Bound.bound(machoPlacedBinding(symbol, place: map.placeOf(section, offset: at)))
+		none gives Bound.refused(MemberRefusal.symbolOutside(name.clone(), section: machoSectionText(held)))
+	end 'offset'
+end 'machoBindingOf'
+
+function machoPlacedBinding(symbol MachoSymbol, consumes place SymbolPlace) returns SymbolBinding
+	if not symbol.isExternal() then return SymbolBinding.local(place)
+	return SymbolBinding.weak(place) if symbol.isWeakDefinition() else SymbolBinding.strong(place)
+end 'machoPlacedBinding'
+
+// machoUndefinedBinding is what a symbol that its object does not define stands for. One with a value is a common one, and the
+// value is its size. A weak import is looked for as any other, and is an address of zero where nothing has it.
+function machoUndefinedBinding(symbol MachoSymbol, name String) returns SymbolBinding throws target.FieldError
+	if not symbol.isExternal() then throw target.FieldError.impossible("a symbol of one object that it does not define", at: symbol.start)
+	if symbol.value > 0 then return SymbolBinding.common(symbol.value, alignment: machoCommonAlignmentOf(symbol))
+	if machoImageStartNames.contains(name) then return SymbolBinding.imageStart
+	return SymbolBinding.weakExternal(Option.none, search: WeakSearch.library) if symbol.says(machoSymbolWeakImport) else SymbolBinding.undefined
+end 'machoUndefinedBinding'
+
+// machoCommonAlignmentOf is what a common symbol is aligned to: where its object says nothing of it, ld takes the power of two that
+// is not below its size.
+function machoCommonAlignmentOf(symbol MachoSymbol) returns Count
+	let said = (symbol.description shr machoCommonAlignmentShift) and machoCommonAlignmentMask
+	if said != 0 then return (1 as Count) shl said
+	var alignment = 1 as Count
+	while alignment < symbol.value and alignment < machoMostCommonAlignment 'doubled'
+		alignment = target.sum(alignment, b: alignment)
+	end 'doubled'
+	return alignment
+end 'machoCommonAlignmentOf'
+
+// addMachoGroups makes a group of each piece that a link takes or leaves by its name.
+function addMachoGroups(map MachoMap, mutates parts ObjectParts)
+	for pieces in map.pieces 'sections'
+		for piece in pieces 'pieces'
+			if not piece.isChosen() then continue 'pieces'
+			let leader = piece.leader.clone().unwrap()
+			parts.groups.push(ObjectGroup.make(Selection.any, leader: GroupLeader.symbol(leader), sections: [piece.index]))
+		end 'pieces'
+	end 'sections'
+end 'addMachoGroups'
+
+// readMachoRelocations gives each piece of a section that an image holds its relocations.
+function readMachoRelocations(file ByteArray, object MachoObject, roles MachoRoles, map MachoMap, mutates parts ObjectParts, mutates steps StepBudget) throws target.FieldError
+	for (i, role) in roles.enumerated() 'sections'
+		match role 'role'
+			loaded then break
+			unwind or
+			unloaded or
+			refused then continue 'sections'
+		end 'role'
+		let relocations = try machoRelocationsOf(file, object: object, map: map, section: i as Count, parts: parts, steps: steps)
+		if parts.refused() then return
+		try shareMachoRelocations(relocations, pieces: table.itemAt(map.pieces, at: i as Count), at: table.itemAt(object.sections, at: i as Count).start, parts: parts)
+	end 'sections'
+end 'readMachoRelocations'
+
+// shareMachoRelocations gives the relocations of a section, which are in the order of their places, to its pieces.
+function shareMachoRelocations(relocations Relocations, pieces MachoPieces, at Count, mutates parts ObjectParts) throws target.FieldError
+	var next = 0 as Count
+	for relocation in relocations 'relocations'
+		let field = relocation.at as Count
+		while table.itemAt(pieces, at: next).finish <= field 'pieces'
+			next = table.successor(next)
+		end 'pieces'
+		let piece = table.itemAt(pieces, at: next)
+		if target.sum(field, b: relocation.kind.width() as Count) > piece.finish then throw target.FieldError.impossible("a relocation of what a symbol cuts in two", at: at)
+		var own = relocation.clone()
+		own.at = distance(field, from: piece.start) as SectionOffset
+		(try parts.sections.get(piece.index as Count) otherwise panic("objects: a section without its model")).relocations.push(own)
+	end 'relocations'
+end 'shareMachoRelocations'
+
+// machoRelocationsOf reads the table of a section's relocations, up to the first that refuses the object. Their places are those
+// of the section, in whose order they come.
+function machoRelocationsOf(file ByteArray, object MachoObject, map MachoMap, section Count, mutates parts ObjectParts, mutates steps StepBudget) returns Relocations throws target.FieldError
+	let records = try machoRecordsOf(table.itemAt(object.sections, at: section), image: object.image)
+	var relocations = Relocations.create(0)
+	var prefix = MachoPrefix.none
+	for n in 0 upto records.length / machoRelocationBytes 'records'
+		let record = try machoRecordAt(file, records: records, index: n)
+		try steps.charge(1, at: record.start)
+		let reference = machoReferenceOf(record)
+		let isPrefix = match reference 'reference'
+			subtrahend or
+			addend gives true
+			address or
+			sectionAddress or
+			branch or
+			page or
+			pageOffset or
+			wordPage or
+			wordPageOffset or
+			wordDistance or
+			threadLocal or
+			signedPointer or
+			unknown gives false
+		end 'reference'
+		if isPrefix 'prefix'
+			try requireNoPrefix(prefix)
+			prefix = MachoPrefix.addend(record) if reference == MachoReference.addend else MachoPrefix.subtrahend(record)
+			continue 'records'
+		end 'prefix'
+		match try machoPlacedOf(file, record: record, reference: reference, prefix: prefix, object: object, map: map, section: section, parts: parts) 'placed'
+			placed(relocation) then relocations.push(relocation.clone())
+			refused(why) then parts.refuse(why.clone())
+		end 'placed'
+		if parts.refused() then return relocations
+		prefix = MachoPrefix.none
+	end 'records'
+	try requireNoPrefix(prefix)
+	try orderApart(relocations, at: records.start)
+	return relocations
+end 'machoRelocationsOf'
+
+function requireNoPrefix(prefix MachoPrefix) throws target.FieldError
+	match prefix 'prefix'
+		none then return
+		subtrahend(record) then throw partedPrefix(record)
+		addend(record) then throw partedPrefix(record)
+	end 'prefix'
+end 'requireNoPrefix'
+
+function partedPrefix(prefix MachoRelocation) returns target.FieldError
+	return target.FieldError.impossible("a relocation without the one that it is a part of", at: prefix.start)
+end 'partedPrefix'
+
+// machoSymbolOf is the symbol that a record names.
+function machoSymbolOf(record MachoRelocation, object MachoObject) returns SymbolIndex throws target.FieldError
+	let what = "the symbol of a relocation"
+	let symbol = try object.symbols.get(record.symbol) otherwise throw target.FieldError.impossible(what, at: record.start)
+	if symbol.isForDebugger() then throw target.FieldError.impossible(what, at: record.start)
+	return record.symbol as SymbolIndex
+end 'machoSymbolOf'
+
+// MachoField is what a relocation is of: a section, by its place in the object, and the record that says where in it.
+type MachoField
+	var section as Count
+	var record as MachoRelocation
+	var bytes as target.FileSpan
+
+	static function make(section Count, record MachoRelocation, map MachoMap) returns MachoField throws target.FieldError
+		return match table.itemAt(map.contents, at: section) 'contents'
+			some(span) gives MachoField{section: section, record: record.clone(), bytes: span.clone()}
+			none throws target.FieldError.impossible("a relocation in a section without bytes", at: record.start)
+		end 'contents'
+	end 'make'
+
+	// read is what the field holds, which must lie in its section.
+	function read(file ByteArray, width target.FieldBytes) returns Count throws target.FieldError
+		return try littleWithin(file, span: bytes, at: record.at, width: width, what: "a relocation's field")
+	end 'read'
+
+	// requireRoom holds a field to its section where what it holds says nothing.
+	function requireRoom(width target.FieldBytes) throws target.FieldError
+		if target.sum(record.at, b: width as Count) > bytes.length then throw target.FieldError.pastEnd("a relocation's field", at: record.start)
+	end 'requireRoom'
+
+	function relocation(symbol SymbolIndex, consumes kind RelocationKind, addend FullRangeInt, route ReferenceRoute) returns Placed
+		return Placed.placed(Relocation.make(record.at as SectionOffset, symbol: symbol, kind: kind, addend: addend, route: route))
+	end 'relocation'
+end 'MachoField'
+
+// machoPlacedOf is a record, with the one before it that is a part of it, as a relocation of the model.
+function machoPlacedOf(file ByteArray, record MachoRelocation, reference MachoReference, prefix MachoPrefix, object MachoObject, map MachoMap, section Count, parts ObjectParts) returns Placed throws target.FieldError
+	let named = machoSectionText(table.itemAt(object.sections, at: section))
+	let field = try MachoField.make(section, record: record, map: map)
+	match prefix 'prefix'
+		subtrahend(from) then return try machoDistanceOf(file, field: field, from: from, object: object, map: map, named: named, parts: parts)
+		addend or
+		none then break
+	end 'prefix'
+	match reference 'reference'
+		threadLocal then return Placed.refused(MemberRefusal.threadLocal(symbolNameOf(parts, symbol: try machoSymbolOf(record, object: object))))
+		signedPointer then return Placed.refused(MemberRefusal.signedPointers)
+		unknown then return Placed.refused(MemberRefusal.unknownRelocation(record.number, section: named))
+		address or
+		sectionAddress then return try machoAddressOf(file, field: field, reference: reference, prefix: prefix, object: object, map: map, named: named, parts: parts)
+		wordDistance then return try machoWordDistanceOf(field, prefix: prefix, object: object)
+		branch then return try machoInstructionOf(file, field: field, reference: reference, prefix: prefix, route: ReferenceRoute.code, object: object, map: map)
+		page or
+		pageOffset then return try machoInstructionOf(file, field: field, reference: reference, prefix: prefix, route: ReferenceRoute.itself, object: object, map: map)
+		wordPage or
+		wordPageOffset then return try machoInstructionOf(file, field: field, reference: reference, prefix: prefix, route: ReferenceRoute.word, object: object, map: map)
+		subtrahend or
+		addend then panic("objects: a part of a relocation taken for one")
+	end 'reference'
+end 'machoPlacedOf'
+
+// machoWordDistanceOf is a distance to a word that holds an address.
+function machoWordDistanceOf(field MachoField, prefix MachoPrefix, object MachoObject) returns Placed throws target.FieldError
+	try requireNoPrefix(prefix)
+	try field.requireRoom(target.u32FieldBytes)
+	// The model counts from the end of the field, and the record from its start.
+	return field.relocation(try machoSymbolOf(field.record, object: object), kind: RelocationKind.pcRelative32(0), addend: target.u32FieldBytes as FullRangeInt, route: ReferenceRoute.word)
+end 'machoWordDistanceOf'
+
+function symbolNameOf(parts ObjectParts, symbol SymbolIndex) returns String
+	return table.itemAt(parts.symbols, at: symbol as Count).name.clone()
+end 'symbolNameOf'
+
+// machoAddressOf is a word of an address: of a symbol and what the word holds, or where the word says no symbol, of the place that
+// it holds, which must lie in the section that the record numbers.
+function machoAddressOf(file ByteArray, field MachoField, reference MachoReference, prefix MachoPrefix, object MachoObject, map MachoMap, named String, parts ObjectParts) returns Placed throws target.FieldError
+	try requireNoPrefix(prefix)
+	let held = try field.read(file, width: target.u64FieldBytes)
+	var symbol as SymbolIndex
+	var addend = ast.u64BitsToSigned(held)
+	if reference == MachoReference.address 'symbol'
+		symbol = try machoSymbolOf(field.record, object: object)
+	end 'symbol' else 'place'
+		let what = "an address outside the section that a relocation says"
+		let section = try object.sectionAt(field.record.symbol, what: "the section of a relocation", at: field.record.start)
+		let holder = table.itemAt(object.sections, at: section)
+		let offset = try held - holder.address otherwise throw target.FieldError.impossible(what, at: field.record.start)
+		if offset > holder.size then throw target.FieldError.impossible(what, at: field.record.start)
+		let piece = map.pieceAt(section, offset: offset)
+		symbol = map.symbolOf(piece.index)
+		addend = signedPlace(distance(offset, from: piece.start))
+	end 'place'
+	if machoKindOf(field.section, map: map, parts: parts) == SectionKind.code then return Placed.refused(MemberRefusal.absoluteInCode(named.clone(), symbol: symbolNameOf(parts, symbol: symbol)))
+	return field.relocation(symbol, kind: RelocationKind.absolute64, addend: addend, route: ReferenceRoute.itself)
+end 'machoAddressOf'
+
+function machoKindOf(section Count, map MachoMap, parts ObjectParts) returns SectionKind
+	return table.itemAt(parts.sections, at: map.pieceAt(section, offset: 0).index as Count).kind
+end 'machoKindOf'
+
+// machoSaidAddend is what an ADDEND says of the record after it. One to the place of a word would lead to another word.
+function machoSaidAddend(record MachoRelocation, field MachoField, route ReferenceRoute) returns FullRangeInt throws target.FieldError
+	let addend = machoAddendOf(record)
+	if record.at != field.record.at or (route == ReferenceRoute.word and addend != 0) then throw partedPrefix(record)
+	return addend
+end 'machoSaidAddend'
+
+// machoInstructionOf is a record of an instruction.
+function machoInstructionOf(file ByteArray, field MachoField, reference MachoReference, prefix MachoPrefix, route ReferenceRoute, object MachoObject, map MachoMap) returns Placed throws target.FieldError
+	let addend = match prefix 'prefix'
+		addend(record) gives try machoSaidAddend(record, field: field, route: route)
+		none gives 0 as FullRangeInt
+		subtrahend gives panic("objects: a distance taken for an instruction")
+	end 'prefix'
+	try requireInstruction(field.record.at, alignment: table.itemAt(map.alignments, at: field.section), at: field.record.start)
+	let instruction = try field.read(file, width: target.u32FieldBytes)
+	return match machoInstructionKindOf(reference, instruction: instruction) 'kind'
+		some(kind) gives field.relocation(try machoSymbolOf(field.record, object: object), kind: kind.clone(), addend: addend, route: route)
+		none throws target.FieldError.impossible("an instruction that its relocation is not of", at: field.record.start)
+	end 'kind'
+end 'machoInstructionOf'
+
+// machoDistanceOf is the distance to the symbol of a record from the symbol of the one before it. Where that stands in the piece
+// of the field, it is as far from the field in every image as it is here, so the distance is one from the field.
+function machoDistanceOf(file ByteArray, field MachoField, from MachoRelocation, object MachoObject, map MachoMap, named String, parts ObjectParts) returns Placed throws target.FieldError
+	if field.record.isScattered or field.record.number != machoUnsigned or not field.record.hasForm(from.length, fromPlace: false, ofSymbol: true) or from.at != field.record.at then throw partedPrefix(from)
+	let isWide = from.length == machoLengthOf8
+	let width = target.u64FieldBytes if isWide else target.u32FieldBytes
+	let held = ast.u64BitsToSigned(target.signExtended(try field.read(file, width: width), bits: target.product(width as Count, b: target.bitsPerByte)))
+	let start = try machoSymbolOf(from, object: object)
+	let finish = try machoSymbolOf(field.record, object: object)
+	let piece = map.pieceAt(field.section, offset: field.record.at)
+	let behind = distance(field.record.at, from: piece.start)
+	var origin as Count
+	match placeInSection(table.itemAt(parts.symbols, at: start as Count).binding, section: piece.index) 'origin'
+		some(at) then origin = at as Count
+		none then return Placed.refused(MemberRefusal.distanceOfNames(named.clone(), from: symbolNameOf(parts, symbol: start), to: symbolNameOf(parts, symbol: finish)))
+	end 'origin'
+	// The model counts a narrow one from the end of its field.
+	let past = 0 as FullRangeInt if isWide else width as FullRangeInt
+	// Both are places of one section, so what is between them has its sign.
+	let apart = try signedPlace(behind) - signedPlace(origin) + past otherwise panic("objects: two places too far apart")
+	let addend = try held + apart otherwise throw target.FieldError.impossible("a distance past the range of all addresses", at: field.record.start)
+	return field.relocation(finish, kind: RelocationKind.distance64 if isWide else RelocationKind.pcRelative32(0), addend: addend, route: ReferenceRoute.itself)
+end 'machoDistanceOf'
+
+// placeInSection is where in a section of the model a symbol stands, none for one that does not stand there.
+function placeInSection(binding SymbolBinding, section SectionIndex) returns Option with SectionOffset
+	let place = definedPlaceOf(binding)
+	if not place.isSome() then return Option.none
+	return match place.unwrap() 'place'
+		inSection(index, at) gives Option.some(at) if index == section else Option.none
+		absolute gives Option.none
+	end 'place'
+end 'placeInSection'
+
+// readMachoOptions takes the libraries that an object asks a linker for. No other option changes what its members mean.
+function readMachoOptions(file ByteArray, object MachoObject, mutates parts ObjectParts, mutates names NameBudget, mutates steps StepBudget) throws target.FieldError
+	let what = "an option for the linker"
+	for command in object.commands 'commands'
+		if command.kind != lcLinkerOption then continue 'commands'
+		let count = try machoCommandField(file, command: command, at: linkerOptionCountAt)
+		let texts = try target.spanWithin(object.image, at: distance(command.start, from: object.image.start), length: command.size, what: what)
+		var at = try target.pastOffset(command.start, bytes: linkerOptionTextsAt, what: what)
+		var namesFramework = false
+		for _ in 0 upto count 'texts'
+			let text = try target.readText(file, at: at, bound: texts.finish(), what: what)
+			try names.charge(text, at: at)
+			try steps.charge(1, at: at)
+			at = table.successor(target.sum(at, b: text.byteLength()))
+			if namesFramework 'framework'
+				parts.directives.push(Directive.libraryWish("-framework {text}"))
+			end 'framework' else if text.startsWith("-l") 'library'
+				parts.directives.push(Directive.libraryWish(text.clone()))
+			end 'library'
+			namesFramework = not namesFramework and text == "-framework"
+		end 'texts'
+	end 'commands'
+end 'readMachoOptions'

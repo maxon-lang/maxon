@@ -96,12 +96,18 @@ end 'ArchiveEntry'
 function archiveEntryAt(file ByteArray, image target.FileSpan, at Count) returns ArchiveEntry throws target.FieldError
 	let header = try target.spanWithin(image, at: at, length: memberHeaderBytes, what: "a member's header")
 	if (try littleWithin(file, span: header, at: memberEndAt, width: target.u16FieldBytes, what: "the end of a member's header")) != memberEndMark then throw target.FieldError.impossible("the end of a member's header", at: header.start)
-	let size = try memberNumber(file, header: header, at: memberSizeAt, length: memberSizeBytes, what: "a member's size that is no number")
-	let data = try target.spanWithin(image, at: try target.pastOffset(at, bytes: memberHeaderBytes, what: "a member"), length: size, what: "a member")
 	let field = try fixedText(file, field: try target.spanWithin(header, at: 0, length: memberNameBytes, what: "a member's name"))
+	let member = headedMember(field.trimEnd())
+	let size = try memberNumber(file, header: header, at: memberSizeAt, length: memberSizeBytes, what: "a size that is no number, of {member}")
+	let data = try target.spanWithin(image, at: try target.pastOffset(at, bytes: memberHeaderBytes, what: member), length: size, what: member)
 	let next = try at + memberHeaderBytes + size + size mod 2 otherwise panic("objects: an archive past the range of a count")
 	return ArchiveEntry.make(field.trimEnd().clone(), header: header, data: data, next: next)
 end 'archiveEntryAt'
+
+// headedMember names a member in a fault as its header does.
+function headedMember(written String) returns String
+	return "the member '{shownName(written)}'"
+end 'headedMember'
 
 // archiveMemberOf is the member that an entry names, none for a symbol map.
 function archiveMemberOf(file ByteArray, entry ArchiveEntry, longNames Option with target.FileSpan, mutates budget NameBudget) returns Option with ArchiveMember throws target.FieldError
@@ -112,12 +118,12 @@ function archiveMemberOf(file ByteArray, entry ArchiveEntry, longNames Option wi
 	var bytes = data.clone()
 	if written.startsWith("/") 'slashed'
 		if written == symbolMapMember or written == symbolMap64Member or written.startsWith(specialMemberPrefix) then return Option.none
-		let offset = try decimalNumber(withoutFirstByte(written), what: "the offset of a long name", at: header.start)
-		name = try longName(file, longNames: longNames, offset: offset, header: header)
+		let offset = try decimalNumber(withoutFirstByte(written), what: "the offset of the long name of {headedMember(written)}", at: header.start)
+		name = try longName(file, longNames: longNames, offset: offset, header: header, what: "the long name of {headedMember(written)}")
 	end 'slashed' else if written.startsWith(bsdLongNamePrefix) 'bsd'
-		let length = try decimalNumber(written.sliceBytes(bsdLongNamePrefix.byteLength(), endPos: written.byteLength()).clone(), what: "the length of a long name", at: header.start)
-		name = try fixedText(file, field: try target.spanWithin(data, at: 0, length: length, what: "a long name"))
-		bytes = try spanFrom(data, at: length, what: "a member with a long name")
+		let length = try decimalNumber(written.sliceBytes(bsdLongNamePrefix.byteLength(), endPos: written.byteLength()).clone(), what: "the length of the long name of {headedMember(written)}", at: header.start)
+		name = try fixedText(file, field: try target.spanWithin(data, at: 0, length: length, what: "the long name of {headedMember(written)}"))
+		bytes = try spanFrom(data, at: length, what: headedMember(name))
 	end 'bsd' else if written.endsWith("/") 'gnu'
 		name = written.sliceBytes(0, endPos: written.byteLength() - 1).clone()
 	end 'gnu'
@@ -129,23 +135,23 @@ end 'archiveMemberOf'
 
 // longName is the name at an offset into the table of long names, which GNU's form ends with a slash and a line feed and
 // COFF's with a NUL.
-function longName(file ByteArray, longNames Option with target.FileSpan, offset Count, header target.FileSpan) returns String throws target.FieldError
+function longName(file ByteArray, longNames Option with target.FileSpan, offset Count, header target.FileSpan, what String) returns String throws target.FieldError
 	var table as target.FileSpan
 	match longNames 'table'
 		some(found) then table = found.clone()
-		none then throw target.FieldError.impossible("a long name in an archive without a table of them", at: header.start)
+		none then throw target.FieldError.impossible("{what} in an archive without a table of them", at: header.start)
 	end 'table'
-	let rest = try spanFrom(table, at: offset, what: "a long name")
+	let rest = try spanFrom(table, at: offset, what: what)
 	var text = ByteArray.create(0)
 	for i in rest.start upto rest.finish() 'bytes'
-		let b = try file.get(i) otherwise throw target.FieldError.pastEnd("a long name", at: i)
+		let b = try file.get(i) otherwise throw target.FieldError.pastEnd(what.clone(), at: i)
 		if b == 0 or b == lineFeedByte 'end'
 			if not text.isEmpty() and text.last() == '/' then text.truncate(text.count() - 1)
 			return String.from(text)
 		end 'end'
 		text.push(b)
 	end 'bytes'
-	throw target.FieldError.unended("a long name", at: rest.start)
+	throw target.FieldError.unended(what.clone(), at: rest.start)
 end 'longName'
 
 // ArchiveSymbol is a name of a symbol map and the offset of the header of the member that it names.

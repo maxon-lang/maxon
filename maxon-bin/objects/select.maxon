@@ -18,23 +18,50 @@ export typealias LinkArchives = Array with LinkArchive
 // What every text calls the support archive, which is no file of the type's.
 let supportShownName = "the C support library that comes with Maxon"
 
-// partStartRoutine is the routine of the support archive that runs the initializers of a part of ELF objects and has C run its
-// terminators.
+// partStartRoutine is the routine of a support archive that supplies weakly, which runs the initializers of a part and has C run
+// its terminators.
 let partStartRoutine = "__maxon_part_start"
 
 // What stands between a name and its version in a symbol of ELF.
 let elfVersionMark = "@"
 
-// PartTarget is the image that a part is for: its processor, whether its objects are ELF's, and whether the system may put it
-// elsewhere than the link does.
+// CommonRule is what the linker of a format does with a name that is only common so far: whether it asks archives for data of the
+// name, and whether a weak definition stands before the common one.
+type CommonRule
+	var asksArchives as bool
+	var yieldsToWeak as bool
+
+	static function make(asksArchives bool, yieldsToWeak bool) returns CommonRule
+		return CommonRule{asksArchives: asksArchives, yieldsToWeak: yieldsToWeak}
+	end 'make'
+
+	static function of(format LinkedFormat) returns CommonRule
+		return match format 'format'
+			// link.exe's, and lld-link's.
+			coff gives CommonRule.make(false, yieldsToWeak: false)
+			// ld.lld's. GNU ld asks.
+			elf gives CommonRule.make(false, yieldsToWeak: false)
+			// ld's.
+			macho gives CommonRule.make(true, yieldsToWeak: true)
+		end 'format'
+	end 'of'
+end 'CommonRule'
+
+// PartTarget is the image that a part is for: its processor, the format of its objects and what that makes of common symbols,
+// whether its support archive supplies weakly, whether the system may put it elsewhere than the link does, and whether every version
+// of the system has all the names of the system's list, or only the newest does. A support archive that supplies weakly has members
+// of many functions each, all weak but those for the link's own use, and a routine that starts the part.
 type PartTarget
 	var arch as ast.TargetArch
-	var isElf as bool
+	var format as LinkedFormat
+	var commons as CommonRule
+	var suppliesWeakly as bool
 	var moves as bool
+	var listsCommonNames as bool
 
 	static function of(platform ast.Target) returns PartTarget
-		let ofCoff = linksCoff(platform)
-		return PartTarget{arch: platform.arch, isElf: not ofCoff, moves: ofCoff}
+		let format = linkedFormatOf(platform)
+		return PartTarget{arch: platform.arch, format: format, commons: CommonRule.of(format), suppliesWeakly: format != LinkedFormat.coff, moves: format != LinkedFormat.elf, listsCommonNames: format != LinkedFormat.macho}
 	end 'of'
 end 'PartTarget'
 
@@ -72,10 +99,10 @@ export type PartRequest
 	end 'supportPlace'
 
 	// givesReachedAlone is whether a member of an archive gives a part only the sections that something live refers to and those that
-	// are to stay: ELF's support archive, whose members hold many functions each. The members of the type's own give all that no
-	// group holds, and so do those of Windows' support archive, which is written for that.
+	// are to stay: a support archive that supplies weakly does. The members of the type's own give all that no group holds, and so
+	// do those of Windows' support archive, which is written for that.
 	function givesReachedAlone(archive Count) returns bool
-		return image.isElf and archive == self.supportPlace()
+		return image.suppliesWeakly and archive == self.supportPlace()
 	end 'givesReachedAlone'
 
 	// turns is how often the search for a name asks an archive: the support archive, the type's in their order, and the
@@ -89,16 +116,17 @@ export type PartRequest
 	end 'archiveAsked'
 
 	// definerAt is the member that a turn takes for a name, none where it has none for it. The first turn leaves a name that
-	// the support archive has as another name of something, or, of ELF's, by any but a reserved definition, to the type's
-	// archives where one of them has it, so that a library's own comes before it. The support archive is no library of the
-	// type's, so it answers for no name that the type alone declares.
-	function definerAt(turn Count, name String, searched bool, reserved bool) returns Option with Count
+	// the support archive has as another name of something, or, where it supplies weakly, by any but a reserved definition, to
+	// the type's archives where one of them has it, so that a library's own comes before it. The support archive is no library
+	// of the type's, so it answers for no name that the type alone declares or has as a common one.
+	function definerAt(turn Count, name String, searched bool, reserved bool, isCommon bool) returns Option with Count
 		let place = self.archiveAsked(turn)
 		let supported = place == self.supportPlace()
-		if supported and not searched then return Option.none
+		if supported and (isCommon or not searched) then return Option.none
+		if isCommon then return table.itemAt(archives, at: place).archive.definerOf(name, wish: NameWish.data)
 		let contested = supported and turn == 0 and self.typeHas(name)
-		if contested and image.isElf and not reserved then return Option.none
-		return table.itemAt(archives, at: place).archive.definerOf(name, outright: contested)
+		if contested and image.suppliesWeakly and not reserved then return Option.none
+		return table.itemAt(archives, at: place).archive.definerOf(name, wish: NameWish.outright if contested else NameWish.definition)
 	end 'definerAt'
 
 	function typeHas(name String) returns bool
@@ -124,7 +152,7 @@ export type PartRequest
 		var own = Option.none as Option with ImportPlace
 		if opensLibraries then own = Option.some(ImportPlace.make(Option.none, optional: isWeak))
 		return match system.answerFor(name.text) 'answer'
-			bound(place) gives Option.some(ImportPlace.make(Option.some(place.library), optional: false))
+			bound(place) gives Option.some(ImportPlace.make(Option.some(place.library), optional: isWeak and not image.listsCommonNames))
 			sometimes(library) gives own if opensLibraries or not isWeak else Option.some(ImportPlace.make(Option.some(library), optional: true))
 			elsewhere or
 			unlisted gives own
@@ -134,7 +162,7 @@ export type PartRequest
 	// mayLeave is whether a library outside the part may have a name: none has one that is the part's alone, or a name of ELF's
 	// with its version in it.
 	function mayLeave(name LinkName) returns bool
-		return not (name.isInner or (image.isElf and name.text.contains(elfVersionMark)))
+		return not (name.isInner or (image.format == LinkedFormat.elf and name.text.contains(elfVersionMark)))
 	end 'mayLeave'
 end 'PartRequest'
 
@@ -371,12 +399,14 @@ type LinkName
 	var fallback as Option with Count
 	// Whether a weak external is a name of its fallback itself, so that no library is asked for it.
 	var aliased as bool
-	// Whether an object asks the libraries for the name.
+	// Whether an object asks the libraries for the name, and whether one does that has no use for a name that nobody has.
 	var searched as bool
+	var needed as bool
 	// Whether an object asks for the name and does without it where nobody has it, and whether one says that it is the part's alone.
 	var weaklyAsked as bool
 	var isInner as bool
-	// Whether the support archive defines the name and leaves it to an archive of the type's that has it and was not asked.
+	// Whether the name is common or the support archive's until an archive of the type's gives another definition, which not all of
+	// them were asked for.
 	var yields as bool
 	// Whether a member of the type's names it, or a section of the support archive's that is followed.
 	var isUsed as bool
@@ -389,7 +419,7 @@ type LinkName
 	var alternate as Option with Count
 
 	static function of(consumes text String) returns LinkName
-		return LinkName{text: text, home: NameHome.nowhere, group: Option.none, fallback: Option.none, aliased: false, searched: false, weaklyAsked: false, isInner: false, yields: false, isUsed: false, queued: false, exhausted: false, pointerTo: Option.none, alternate: Option.none}
+		return LinkName{text: text, home: NameHome.nowhere, group: Option.none, fallback: Option.none, aliased: false, searched: false, needed: false, weaklyAsked: false, isInner: false, yields: false, isUsed: false, queued: false, exhausted: false, pointerTo: Option.none, alternate: Option.none}
 	end 'of'
 
 	function isDefined() returns bool
@@ -401,6 +431,15 @@ type LinkName
 		end 'home'
 	end 'isDefined'
 
+	function isCommon() returns bool
+		return match home 'home'
+			common gives true
+			nowhere or
+			strong or
+			weak gives false
+		end 'home'
+	end 'isCommon'
+
 	// isSettled is whether no archive is to be asked for the name.
 	function isSettled() returns bool
 		return self.isDefined() and not yields
@@ -408,7 +447,7 @@ type LinkName
 
 	// isAskedWeakly is whether every object that asks for the name does without it where nobody has it.
 	function isAskedWeakly() returns bool
-		return weaklyAsked and not searched
+		return weaklyAsked and not needed
 	end 'isAskedWeakly'
 end 'LinkName'
 
@@ -548,15 +587,26 @@ type NameTable
 		(try queues.get(queue) otherwise panic("objects: a queue past the last archive's")).names.push(name)
 	end 'queueIn'
 
-	// refer says that an object asks the libraries for a name. Where only what is reached of its member is given, it asks for nothing
-	// until a section that does is followed.
-	function refer(mutates self, name Count, isLater bool = false)
+	// refer says that an object asks the libraries for a name, and whether it does without it where nobody has it. Where only what is
+	// reached of its member is given, it asks for nothing until a section that does is followed.
+	function refer(mutates self, name Count, isLater bool = false, isOptional bool = false)
 		if isLater then return
 		(try names.get(name) otherwise panic("objects: a name past the link's last")).searched = true
+		if not isOptional then self.need(name)
+		self.ask(name)
+	end 'refer'
+
+	// need says that something has no use for a name that nobody has.
+	function need(mutates self, name Count)
+		(try names.get(name) otherwise panic("objects: a name past the link's last")).needed = true
+	end 'need'
+
+	// ask has the archives looked through for a name that is not settled.
+	function ask(mutates self, name Count)
 		let asked = self.at(name)
 		if asked.isSettled() or asked.queued or asked.exhausted then return
 		self.queueIn(name, queue: 0)
-	end 'refer'
+	end 'ask'
 
 	// lose takes a name's definition back, with the section that held it.
 	function lose(mutates self, name Count)
@@ -601,7 +651,7 @@ export function selectedPart(consumes request PartRequest) returns PartSelection
 		if not names.at(name).queued then names.queueIn(name, queue: 0)
 	end 'functions'
 	var start = Option.none as Option with Count
-	if request.image.isElf 'started'
+	if request.image.suppliesWeakly 'started'
 		let routine = names.placeOf(partStartRoutine)
 		names.use(routine, isAsked: true)
 		start = Option.some(routine)
@@ -625,12 +675,15 @@ export function selectedPart(consumes request PartRequest) returns PartSelection
 			continue 'rounds'
 		end 'nowhere'
 		let searched = names.at(name).searched
-		// A function that the type alone declares is one of its archives' or of none, so nothing stands for it.
-		if queue == table.predecessor(unfound) and not searched 'declared'
+		let isCommon = names.at(name).isCommon()
+		// A function that the type alone declares is one of its archives' or of none, so nothing stands for it, and a common symbol
+		// stands for itself.
+		if queue == table.predecessor(unfound) and (isCommon or not searched) 'declared'
 			names.setQueued(name, queued: false)
+			if isCommon then names.setExhausted(name, exhausted: true)
 			continue 'rounds'
 		end 'declared'
-		let definer = request.definerAt(queue, name: names.at(name).text, searched: searched, reserved: names.reserved.has(names.at(name).text))
+		let definer = request.definerAt(queue, name: names.at(name).text, searched: searched, reserved: names.reserved.has(names.at(name).text), isCommon: isCommon)
 		if definer.isSome() 'had'
 			try takeOnce(request, archive: request.archiveAsked(queue), at: definer.unwrap(), members: members, names: names, taken: taken)
 		end 'had'
@@ -638,7 +691,8 @@ export function selectedPart(consumes request PartRequest) returns PartSelection
 		if names.at(name).isSettled() 'defined'
 			names.setQueued(name, queued: false)
 		end 'defined' else 'onward'
-			names.queueIn(name, queue: table.successor(queue))
+			// A name that this archive has made common asks every archive anew, for data alone.
+			names.queueIn(name, queue: table.successor(queue) if names.at(name).isCommon() == isCommon else 0)
 		end 'onward'
 	end 'rounds'
 	return PartSelection.make(request, members: members, names: names, functions: functions, start: start)
@@ -687,7 +741,7 @@ function askForSection(request PartRequest, number Count, mutates members LinkMe
 		let symbol = table.pairKey(m, value: table.itemAt(table.itemAt(table.itemAt(members, at: m).model.sections, at: own).relocations, at: i).symbol as Count)
 		match meaningOf(request, members: members, names: names, symbol: symbol) 'meaning'
 			placed(at) then awaitSymbol(members, symbol: at, names: names)
-			systems then continue 'relocations'
+			systems(name) then names.need(name)
 			named(name) then try takeCalled(request, name: name, members: members, names: names, taken: taken)
 		end 'meaning'
 	end 'relocations'
@@ -706,11 +760,11 @@ function takeCalled(request PartRequest, name Count, mutates members LinkMembers
 	end 'own'
 end 'takeCalled'
 
-// reservedNames are the names that the support archive of ELF objects defines strongly, for the link's own use. Its other names
-// are weak, and give way to a library's own.
+// reservedNames are the names that a support archive that supplies weakly defines strongly, for the link's own use. Its other
+// names give way to a library's own.
 function reservedNames(request PartRequest) returns table.StringMap with bool throws PartRefusal
 	var reserved = table.StringMap.new() as table.StringMap with bool
-	if not request.image.isElf then return reserved
+	if not request.image.suppliesWeakly then return reserved
 	let support = table.itemAt(request.archives, at: request.supportPlace())
 	for i in 0 upto support.archive.memberCount() 'members'
 		let model = try support.archive.object(i) otherwise (why) 'unread'
@@ -826,10 +880,10 @@ end 'requireUnreserved'
 
 // takeSupplied takes the members of the support archive that define what a member of the type's is about to define, so
 // that a part never has another one of those in place of the support archive's: the second is refused as any other is. A
-// definition that any copy may stand for, as of a constant, is no second one. ELF's support archive asks for none of this:
-// its reserved names are refused, and its others give way.
+// definition that any copy may stand for, as of a constant, is no second one. A support archive that supplies weakly asks for
+// none of this: its reserved names are refused, and its others give way.
 function takeSupplied(request PartRequest, model ObjectFile, mutates members LinkMembers, mutates names NameTable, mutates taken TakenMembers) throws PartRefusal
-	if request.image.isElf then return
+	if request.image.suppliesWeakly then return
 	var shared = table.IntMap.new() as table.IntMap with bool
 	for group in model.groups 'groups'
 		if copyRuleOf(group.selection) != CopyRule.any then continue 'groups'
@@ -848,7 +902,7 @@ end 'takeSupplied'
 // takeSupplier takes the member of the support archive that defines a name itself, where one does.
 function takeSupplier(request PartRequest, text String, mutates members LinkMembers, mutates names NameTable, mutates taken TakenMembers) throws PartRefusal
 	let place = request.supportPlace()
-	match table.itemAt(request.archives, at: place).archive.definerOf(text, outright: true) 'supplier'
+	match table.itemAt(request.archives, at: place).archive.definerOf(text, wish: NameWish.outright) 'supplier'
 		some(at) then try takeOnce(request, archive: place, at: at, members: members, names: names, taken: taken)
 		none then return
 	end 'supplier'
@@ -1020,7 +1074,7 @@ function bind(request PartRequest, members LinkMembers, m Count, i Count, mutate
 	match binding 'binding'
 		strong then try defineStrong(request.archives, members: members, own: own, name: name, names: names)
 		weak then defineWeak(request, members: members, own: own, name: name, names: names)
-		common(size, alignment) then defineCommon(CommonHome.make(m, size: size, alignment: alignment), name: name, names: names)
+		common(size, alignment) then defineCommon(request, members: members, common: CommonHome.make(m, size: size, alignment: alignment), name: name, names: names)
 		weakExternal(fallback, search) then try fallBack(request.archives, members: members, m: m, name: name, fallback: fallback, search: search, names: names)
 		undefined then names.refer(name, isLater: reachedAlone)
 		pointer(to) then names.point(name, to: to)
@@ -1029,16 +1083,16 @@ function bind(request PartRequest, members LinkMembers, m Count, i Count, mutate
 	end 'binding'
 end 'bind'
 
-// defineWeak has a weak definition stand where nothing else does, or only the support archive's. The support archive's stands until
-// an archive of the type's that has the name is asked for it.
+// defineWeak has a weak definition stand where nothing else does, or only what gives way to it: the support archive's, and a common
+// symbol by the rule of its format. The support archive's stands until an archive of the type's that has the name is asked for it.
 function defineWeak(request PartRequest, members LinkMembers, own Count, name Count, mutates names NameTable)
 	let held = names.at(name)
 	let isSupplied = isOfSupport(request, members: members, symbol: own)
 	let isOpen = match held.home 'home'
 		nowhere gives true
 		weak(other) gives not isSupplied and isOfSupport(request, members: members, symbol: other)
-		strong or
-		common gives false
+		common gives not isSupplied and request.image.commons.yieldsToWeak
+		strong gives false
 	end 'home'
 	if not isOpen then return
 	names.setHome(name, home: NameHome.weak(own), yields: isSupplied and not held.exhausted and request.typeHas(held.text))
@@ -1062,13 +1116,25 @@ function refuseSecond(archives LinkArchives, members LinkMembers, text String, f
 	if not sameAbsolute(members, first: first, second: second) then throw PartRefusal.duplicate(text.clone(), first: holderOf(archives, members: members, pair: first), second: holderOf(archives, members: members, pair: second))
 end 'refuseSecond'
 
-function defineCommon(common CommonHome, name Count, mutates names NameTable)
-	match names.at(name).home.clone() 'home'
-		strong then return
-		common(held) then names.setHome(name, home: NameHome.common(held.joined(common)))
+// defineCommon has a common symbol stand where no other definition does, until the archives are asked for one where the format's rule is so.
+function defineCommon(request PartRequest, members LinkMembers, common CommonHome, name Count, mutates names NameTable)
+	let rule = request.image.commons.clone()
+	let held = names.at(name).home.clone()
+	let isBeaten = match held 'held'
+		strong gives true
+		weak(other) gives rule.yieldsToWeak and not isOfSupport(request, members: members, symbol: other)
 		nowhere or
-		weak then names.setHome(name, home: NameHome.common(common.clone()))
+		common gives false
+	end 'held'
+	if isBeaten then return
+	let home = match held 'home'
+		common(symbols) gives symbols.joined(common)
+		nowhere or
+		strong or
+		weak gives common.clone()
 	end 'home'
+	names.setHome(name, home: NameHome.common(home), yields: rule.asksArchives and not names.at(name).exhausted)
+	names.ask(name)
 end 'defineCommon'
 
 function holderOf(archives LinkArchives, members LinkMembers, pair Count) returns MemberPlace
@@ -1098,7 +1164,7 @@ function fallBack(archives LinkArchives, members LinkMembers, m Count, name Coun
 	end 'nothing'
 	match search 'search'
 		noLibrary then return
-		library then names.refer(name)
+		library then names.refer(name, isOptional: not fallback.isSome())
 		alias then names.setAliased(name)
 	end 'search'
 end 'fallBack'

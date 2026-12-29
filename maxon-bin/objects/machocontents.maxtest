@@ -1,0 +1,649 @@
+// What the reader of Mach-O objects makes of crafted ones: a rule for each shape, those that no compiler writes among them.
+
+let codeFlags = 0x80000400 as Count
+
+let externalSymbol = 0x0F as Count
+
+let localSymbol = 0x0E as Count
+
+let undefinedSymbol = 0x01 as Count
+
+let craftedMinimumVersion = 0x000D0000 as Count
+
+let craftedSymbolTableBytes = 24 as Count
+
+let craftedBuildVersionBytes = 24 as Count
+
+// `ret` and `nop`.
+let instructionReturn = 0xD65F03C0 as Count
+
+let instructionNothing = 0xD503201F as Count
+
+// CraftedPower is the power of two that a section is aligned to.
+typealias CraftedPower = int(0 to 31)
+
+// CraftedMachoSection is a section with the fields of its header but its places, which the file gives. One without bytes says its
+// size alone. Its alignment is a power of two.
+type CraftedMachoSection
+	var segment as String
+	var name as String
+	var flags as Count
+	var bytes as ByteArray
+	var size as Count
+	var alignment as CraftedPower
+	var relocations as ByteArray
+
+	static function make(text String, flags Count, consumes bytes ByteArray, alignment CraftedPower = 3, consumes relocations ByteArray = ByteArray.create(0)) returns CraftedMachoSection
+		let names = text.split(",")
+		let size = bytes.count()
+		return CraftedMachoSection{segment: table.itemAt(names, at: 0).clone(), name: table.itemAt(names, at: 1).clone(), flags: flags, bytes: bytes, size: size, alignment: alignment, relocations: relocations}
+	end 'make'
+end 'CraftedMachoSection'
+
+typealias CraftedMachoSections = Array with CraftedMachoSection
+
+// CraftedMachoSymbol is a symbol whose value counts from the start of its section, where it has one.
+type CraftedMachoSymbol
+	var name as String
+	var flags as Count
+	var section as Count
+	var description as Count
+	var value as Count
+
+	static function make(name String, flags Count = externalSymbol, section Count = 1, value Count = 0, description Count = 0) returns CraftedMachoSymbol
+		return CraftedMachoSymbol{name: name.clone(), flags: flags, section: section, description: description, value: value}
+	end 'make'
+
+	static function undefined(name String, description Count = 0) returns CraftedMachoSymbol
+		return CraftedMachoSymbol.make(name, flags: undefinedSymbol, section: 0, description: description)
+	end 'undefined'
+
+	static function weak(name String, value Count, section Count = 1) returns CraftedMachoSymbol
+		return CraftedMachoSymbol.make(name, section: section, value: value, description: machoSymbolWeakDefinition)
+	end 'weak'
+end 'CraftedMachoSymbol'
+
+typealias CraftedMachoSymbols = Array with CraftedMachoSymbol
+
+// CraftedMacho is an object of the sections given, numbered from 1, and the symbols given, numbered from 0. Its commands are the
+// segment, the system that it is for, the symbol table and then those given.
+type CraftedMacho
+	var sections as CraftedMachoSections
+	var symbols as CraftedMachoSymbols
+	var flags as Count
+	var commands as Array with ByteArray
+
+	static function make(consumes sections CraftedMachoSections, consumes symbols CraftedMachoSymbols = CraftedMachoSymbols.create(0), flags Count = machoFlagCutAtSymbols) returns CraftedMacho
+		return CraftedMacho{sections: sections, symbols: symbols, flags: flags, commands: Array.create(0)}
+	end 'make'
+
+	function segmentBytes() returns Count
+		return target.sum(target.segmentCommandBaseSize, b: target.product(sections.count(), b: target.sectionHeaderSize))
+	end 'segmentBytes'
+
+	function buildVersionAt() returns Count
+		return target.sum(target.machHeaderSize, b: self.segmentBytes())
+	end 'buildVersionAt'
+
+	function symbolTableAt() returns Count
+		return target.sum(self.buildVersionAt(), b: craftedBuildVersionBytes)
+	end 'symbolTableAt'
+
+	function file() returns ByteArray
+		var commandBytes = target.sum(target.sum(self.segmentBytes(), b: craftedBuildVersionBytes), b: craftedSymbolTableBytes)
+		for command in commands 'commands'
+			commandBytes = target.sum(commandBytes, b: command.count())
+		end 'commands'
+		let start = target.sum(target.machHeaderSize, b: commandBytes)
+		var headers = ByteArray.create(0)
+		var held = ByteArray.create(0)
+		var addresses = [0 as Count] as table.Places
+		var address = 0 as Count
+		for section in sections 'sections'
+			address = target.alignUp(address, alignment: (1 as Count) shl section.alignment)
+			addresses.push(address)
+			while held.count() mod 8 != 0 'aligned'
+				held.push(0)
+			end 'aligned'
+			let contentsAt = target.sum(start, b: held.count())
+			held.append(section.bytes.clone())
+			while held.count() mod 8 != 0 'relocations'
+				held.push(0)
+			end 'relocations'
+			pushFixedText(headers, text: section.name)
+			pushFixedText(headers, text: section.segment)
+			target.pushU64(headers, v: address)
+			target.pushU64(headers, v: section.size)
+			target.pushU32(headers, v: contentsAt if section.bytes.count() > 0 else 0)
+			target.pushU32(headers, v: section.alignment as Count)
+			target.pushU32(headers, v: target.sum(start, b: held.count()) if section.relocations.count() > 0 else 0)
+			target.pushU32(headers, v: section.relocations.count() / machoRelocationBytes)
+			target.pushU32(headers, v: section.flags)
+			target.pushU32(headers, v: 0)
+			target.pushU64(headers, v: 0)
+			held.append(section.relocations.clone())
+			address = try address + section.size otherwise address
+		end 'sections'
+		while held.count() mod 8 != 0 'symbols'
+			held.push(0)
+		end 'symbols'
+		var strings = zeros(1)
+		let symbolsAt = target.sum(start, b: held.count())
+		for symbol in symbols 'entries'
+			target.pushU32(held, v: textAt(strings, text: symbol.name))
+			target.pushU8(held, v: symbol.flags)
+			target.pushU8(held, v: symbol.section)
+			target.pushU16(held, v: symbol.description)
+			let base = try addresses.get(symbol.section) otherwise 0
+			target.pushU64(held, v: try base + symbol.value otherwise symbol.value)
+		end 'entries'
+		let stringsAt = target.sum(start, b: held.count())
+		held.append(strings.clone())
+		var file = ByteArray.create(0)
+		for field in [target.mhMagic64, target.machoCpuArm64, 0, machoTypeObject, target.sum(3, b: commands.count()), commandBytes, flags, 0] 'header'
+			target.pushU32(file, v: field)
+		end 'header'
+		target.pushU32(file, v: target.lcSegment64)
+		target.pushU32(file, v: self.segmentBytes())
+		pushFixedText(file, text: "")
+		for word in [0 as Count, address, start, held.count()] 'segment'
+			target.pushU64(file, v: word)
+		end 'segment'
+		for word in [7 as Count, 7, sections.count(), 0] 'protection'
+			target.pushU32(file, v: word)
+		end 'protection'
+		file.append(headers)
+		for word in [lcBuildVersion, craftedBuildVersionBytes, platformMacos, craftedMinimumVersion, craftedMinimumVersion, 0] 'version'
+			target.pushU32(file, v: word)
+		end 'version'
+		for word in [lcSymtab, craftedSymbolTableBytes, symbolsAt, symbols.count(), stringsAt, strings.count()] 'table'
+			target.pushU32(file, v: word)
+		end 'table'
+		for command in commands 'more'
+			file.append(command.clone())
+		end 'more'
+		file.append(held)
+		return file
+	end 'file'
+end 'CraftedMacho'
+
+// pushFixedText adds a name of 16 bytes, padded with zeros.
+function pushFixedText(mutates bytes ByteArray, text String)
+	let start = bytes.count()
+	bytes.append(text.toByteArray())
+	bytes.resize(target.sum(start, b: target.machoNameFieldBytes))
+end 'pushFixedText'
+
+// machoSectionHeaderAt is where the header of a section of a crafted file stands.
+function machoSectionHeaderAt(section Count) returns Count
+	return target.sum(target.sum(target.machHeaderSize, b: target.segmentCommandBaseSize), b: target.product(table.predecessor(section), b: target.sectionHeaderSize))
+end 'machoSectionHeaderAt'
+
+function machoFileLines(file ByteArray) returns String
+	return modelLinesOf(file, platform: macosPlatform).joined(separator: " | ")
+end 'machoFileLines'
+
+function machoLines(object CraftedMacho) returns String
+	return machoFileLines(object.file())
+end 'machoLines'
+
+// machoChanged is what an object is read as with one field of its file written.
+function machoChanged(object CraftedMacho, at Count, width Count, value Count) returns String
+	return machoFileLines(patched(object.file(), at: at, width: width, value: value))
+end 'machoChanged'
+
+function machoSectionChanged(object CraftedMacho, section Count, field Count, width Count, value Count) returns String
+	return machoChanged(object, at: target.sum(machoSectionHeaderAt(section), b: field), width: width, value: value)
+end 'machoSectionChanged'
+
+function machoWords(words table.Places) returns ByteArray
+	var bytes = ByteArray.create(0)
+	for word in words 'words'
+		target.pushU32(bytes, v: word)
+	end 'words'
+	return bytes
+end 'machoWords'
+
+function machoReturns(count Count) returns ByteArray
+	var bytes = ByteArray.create(0)
+	for _ in 0 upto count 'instructions'
+		target.pushU32(bytes, v: instructionReturn)
+	end 'instructions'
+	return bytes
+end 'machoReturns'
+
+function machoCode(consumes bytes ByteArray, consumes relocations ByteArray = ByteArray.create(0), alignment CraftedPower = 2) returns CraftedMachoSection
+	return CraftedMachoSection.make("__TEXT,__text", flags: codeFlags, bytes: bytes, alignment: alignment, relocations: relocations)
+end 'machoCode'
+
+function dataOfMacho(bytes Count, consumes relocations ByteArray = ByteArray.create(0)) returns CraftedMachoSection
+	return CraftedMachoSection.make("__DATA,__data", flags: 0, bytes: zeros(bytes), relocations: relocations)
+end 'dataOfMacho'
+
+// asMacho is what a section of 8 bytes is taken as.
+function asMacho(text String, flags Count) returns String
+	var section = CraftedMachoSection.make(text, flags: flags, bytes: zeros(8))
+	if flags == machoSectionZeros or flags == machoSectionLargeZeros then section.bytes = ByteArray.create(0)
+	section.size = 8
+	return machoLines(CraftedMacho.make([section]))
+end 'asMacho'
+
+// taken is the lines of a section of 8 bytes that is one of the model.
+function taken(text String, kind String, contents String = " contents", kept String = "") returns String
+	return "section 1 {text} {kind} align=8 size=8{contents}{kept} | symbol {text} local s1+0"
+end 'taken'
+
+// SaidOfMachoSection is a section by its name and flags, and what it is taken as.
+typealias SaidOfMachoSection = (String, Count, String)
+
+typealias SaidOfMachoSections = Array with SaidOfMachoSection
+
+test 'a section is what its segment, its type and its attributes make it, by the protection that it has in an image'
+	let rows = [("__TEXT,__text", codeFlags, "code"), ("__TEXT,__own", 0x400 as Count, "code"), ("__TEXT,__own", 0x80000000, "code"), ("__TEXT,__const", 0, "constants"), ("__TEXT,__cstring", machoSectionStrings, "constants"), ("__TEXT,__literal4", machoSectionLiterals4, "constants"), ("__TEXT,__literal8", machoSectionLiterals8, "constants"), ("__TEXT,__literal16", machoSectionLiterals16, "constants"), ("__TEXT,__textcoal_nt", target.sum(codeFlags, b: machoSectionCoalesced), "code"), ("__DATA,__const", 0, "constants"), ("__DATA_CONST,__any", 0, "constants"), ("__DATA,__literal_ptrs", machoSectionLiteralPointers, "data"), ("__DATA,__data", 0, "data"), ("__DATA_DIRTY,__data", 0, "data"), ("__DATA,__cfstring", 0, "data")] as SaidOfMachoSections
+	for (text, flags, kind) in rows 'rows'
+		Expect.equal(asMacho(text, flags: flags), expected: taken(text, kind: kind))
+	end 'rows'
+	for text in ["__DATA,__bss", "__DATA,__common", "__DATA_DIRTY,__bss"] 'zeros'
+		Expect.equal(asMacho(text, flags: machoSectionZeros), expected: taken(text, kind: "zero", contents: ""))
+		Expect.equal(asMacho(text, flags: machoSectionLargeZeros), expected: taken(text, kind: "zero", contents: ""))
+	end 'zeros'
+	Expect.equal(asMacho("__DATA,__mod_init_func", flags: machoSectionInitializers), expected: taken("__DATA,__mod_init_func", kind: "initializers", kept: " kept"))
+	Expect.equal(asMacho("__DATA_CONST,__mod_init_func", flags: machoSectionInitializers), expected: taken("__DATA_CONST,__mod_init_func", kind: "initializers", kept: " kept"))
+	Expect.equal(asMacho("__DATA,__data", flags: machoSectionKept), expected: taken("__DATA,__data", kind: "data", kept: " kept"))
+	for (text, flags) in [("__DWARF,__debug_info", machoSectionDebug), ("__DWARF,__own", 0), ("__LLVM,__bitcode", 0), ("__DATA,__notes", machoSectionDebug), ("__DATA,__objc_imageinfo", 0)] 'unloaded'
+		Expect.equal(asMacho(text, flags: flags), expected: taken(text, kind: "discarded"))
+	end 'unloaded'
+end 'a section is what its segment, its type and its attributes make it, by the protection that it has in an image'
+
+test 'a section that an image could not hold as its object means it is refused by its name'
+	let rows = [("__LD,__func_variants", 0, "indirect function __LD,__func_variants"), ("__DWARF,__own", machoSectionZeros, "type 1 of __DWARF,__own"), ("__DWARF,__own", machoSectionInitializers, "type 9 of __DWARF,__own"), ("__LLVM,__own", 0x11, "type 17 of __LLVM,__own"), ("__LD,__own", 0, "type 0 of __LD,__own"), ("__LD,__compact_unwind", machoSectionStrings, "type 2 of __LD,__compact_unwind"), ("__TEXT,__eh_frame", machoSectionStrings, "type 2 of __TEXT,__eh_frame"), ("__TEXT,__eh_frame", codeFlags, "type 0 of __TEXT,__eh_frame"), ("__DATA,__notes", target.sum(machoSectionDebug, b: codeFlags), "type 0 of __DATA,__notes"), ("__DATA,__notes", target.sum(machoSectionDebug, b: machoSectionStrings), "type 2 of __DATA,__notes"), ("__DATA,__objc_classlist", 0, "Objective-C __DATA,__objc_classlist"), ("__OBJC,__class", 0, "Objective-C __OBJC,__class"), ("__TEXT,__swift5_types", 0, "Swift __TEXT,__swift5_types"), ("__DATA,__thread_vars", 0x13, "thread-local __DATA,__thread_vars"), ("__DATA,__thread_data", 0, "thread-local __DATA,__thread_data"), ("__DATA,__own", 0x11, "thread-local __DATA,__own"), ("__DATA,__own", 0x15, "thread-local __DATA,__own"), ("__DATA,__mod_term_func", machoSectionTerminators, "terminators __DATA,__mod_term_func"), ("__DATA,__own", machoSectionTerminators, "terminators __DATA,__own"), ("__DATA,__mod_init_func", 0, "type 0 of __DATA,__mod_init_func"), ("__DATA,__mod_term_func", 0, "type 0 of __DATA,__mod_term_func"), ("__TEXT,__init", machoSectionInitializers, "type 9 of __TEXT,__init"), ("__TEXT,__init_offsets", 0x16, "type 22 of __TEXT,__init_offsets"), ("__DATA,__la_symbol_ptr", 7, "type 7 of __DATA,__la_symbol_ptr"), ("__DATA,__got", 6, "type 6 of __DATA,__got"), ("__DATA,__own", 0xD, "type 13 of __DATA,__own"), ("__TEXT,__zeros", machoSectionZeros, "type 1 of __TEXT,__zeros"), ("__DATA,__const", machoSectionZeros, "type 1 of __DATA,__const"), ("__FOO,__bar", 0, "segment of __FOO,__bar"), ("__DATA,__code", codeFlags, "writable code __DATA,__code"), ("__DATA_CONST,__code", codeFlags, "writable code __DATA_CONST,__code")] as SaidOfMachoSections
+	for (text, flags, why) in rows 'rows'
+		Expect.equal(asMacho(text, flags: flags), expected: "0.obj: {why}")
+	end 'rows'
+	// What a runtime reads that no one starts, but holds nothing to read.
+	var empty = CraftedMachoSection.make("__DATA,__objc_classlist", flags: 0, bytes: ByteArray.create(0))
+	Expect.equal(machoLines(CraftedMacho.make([empty.clone()])), expected: "section 1 __DATA,__objc_classlist data align=8 size=0 contents | symbol __DATA,__objc_classlist local s1+0")
+	empty.name = "__swift_hooks"
+	Expect.equal(machoLines(CraftedMacho.make([empty])), expected: "section 1 __DATA,__swift_hooks data align=8 size=0 contents | symbol __DATA,__swift_hooks local s1+0")
+end 'a section that an image could not hold as its object means it is refused by its name'
+
+test 'a section lies in its file and among the addresses, at a multiple of its alignment'
+	let object = CraftedMacho.make([dataOfMacho(16), dataOfMacho(16)])
+	for (field, width, value, reason) in [(target.sectSizeField, 8 as Count, 0xFFFFFFFFFFFFFFFF as Count, "a section's bytes"), (target.sectSizeField, 8, 0x7FFFFFFFFFFFFFF0, "a section's bytes"), (sectionAddressAt, 8, 0xFFFFFFFFFFFFFFF8, "a section past the end of all addresses"), (sectionAddressAt, 8, 8, "two sections of the same addresses"), (sectionAddressAt, 8, 0, "two sections of the same addresses"), (sectionAddressAt, 8, 20, "a section at no multiple of its alignment"), (sectionAlignmentAt, 4, 5, "a section at no multiple of its alignment"), (sectionAlignmentAt, 4, 32, "a section's alignment"), (sectionAlignmentAt, 4, 0xFFFFFFFF, "a section's alignment"), (target.sectSizeField, 8, 0x100000, "a section's bytes"), (target.sectOffsetField, 4, 0xFFFFFFFF, "a section's bytes")] 'fields'
+		try expectDamage(machoSectionChanged(object, section: 2, field: field, width: width, value: value), reason: reason)
+	end 'fields'
+	// Zeros have no bytes that would say so first.
+	for size in [0xFFFFFFFFFFFFFFFF as Count, 0x7FFFFFFFFFFFFFF0] 'sizes'
+		var zero = CraftedMachoSection.make("__DATA,__bss", flags: machoSectionZeros, bytes: ByteArray.create(0))
+		zero.size = size
+		try expectDamage(machoLines(CraftedMacho.make([dataOfMacho(16), zero])), reason: "a section past the end of all addresses")
+	end 'sizes'
+	// The greatest alignment, at the one address that every alignment allows. What an image allows, its layout says.
+	Expect.equal(machoSectionChanged(CraftedMacho.make([dataOfMacho(8)]), section: 1, field: sectionAlignmentAt, width: 4, value: 31), expected: "section 1 __DATA,__data data align=2147483648 size=8 contents | symbol __DATA,__data local s1+0")
+	// Code at an alignment of 1, as an assembler writes it that is not told one.
+	Expect.equal(machoLines(CraftedMacho.make([machoCode(machoReturns(1), alignment: 0)])), expected: "section 1 __TEXT,__text code align=4 size=4 contents | symbol __TEXT,__text local s1+0")
+end 'a section lies in its file and among the addresses, at a multiple of its alignment'
+
+test 'zeros have a size alone, however great, and what their header says of a place in the file is nothing'
+	var section = CraftedMachoSection.make("__DATA,__bss", flags: machoSectionZeros, bytes: ByteArray.create(0))
+	section.size = 0x4000000000000000
+	let object = CraftedMacho.make([section])
+	let line = "section 1 __DATA,__bss zero align=8 size=4611686018427387904 | symbol __DATA,__bss local s1+0"
+	Expect.equal(machoLines(object), expected: line)
+	Expect.equal(machoSectionChanged(object, section: 1, field: target.sectOffsetField, width: 4, value: 0xFFFFFFFF), expected: line)
+	Expect.equal(machoSectionChanged(object, section: 1, field: target.sectOffsetField, width: 4, value: 32), expected: line)
+end 'zeros have a size alone, however great, and what their header says of a place in the file is nothing'
+
+test 'no two of the things that an object names are of the same bytes'
+	let relocated = CraftedMacho.make([dataOfMacho(16, relocations: machoRecord(0, symbol: 0, number: 0, length: 3)), dataOfMacho(16)], symbols: [CraftedMachoSymbol.undefined("_far")])
+	let first = target.readLittle(relocated.file(), at: target.sum(machoSectionHeaderAt(1), b: target.sectOffsetField), width: 4)
+	let second = target.readLittle(relocated.file(), at: target.sum(machoSectionHeaderAt(2), b: target.sectOffsetField), width: 4)
+	let what = "two tables of the same bytes"
+	let contentsAt = target.sum(machoSectionHeaderAt(2), b: target.sectOffsetField)
+	let relocationsAt = target.sum(machoSectionHeaderAt(1), b: sectionRelocationsAt)
+	for (at, value) in [(contentsAt, first), (contentsAt, target.sum(first, b: 15)), (contentsAt, 0 as Count), (contentsAt, 32), (contentsAt, 100), (relocationsAt, first), (relocationsAt, second), (relocationsAt, target.sum(second, b: 12)), (relocationsAt, 32)] 'headers'
+		try expectDamage(machoChanged(relocated, at: at, width: 4, value: value), reason: what)
+	end 'headers'
+	let symbolTable = relocated.symbolTableAt()
+	for value in [first, second, 40 as Count] 'symbols'
+		try expectDamage(machoChanged(relocated, at: target.sum(symbolTable, b: symtabSymbolsAt), width: 4, value: value), reason: what)
+		try expectDamage(machoChanged(relocated, at: target.sum(symbolTable, b: symtabStringsAt), width: 4, value: value), reason: what)
+	end 'symbols'
+end 'no two of the things that an object names are of the same bytes'
+
+test 'a count or a place of a table that its object has no room for is damage before anything is made of its size'
+	let object = CraftedMacho.make([dataOfMacho(16, relocations: machoRecord(0, symbol: 0, number: 0, length: 3))], symbols: [CraftedMachoSymbol.undefined("_far")])
+	for value in [0xFFFFFFFF as Count, 0x20000000, 100] 'counts'
+		try expectDamage(machoSectionChanged(object, section: 1, field: sectionRelocationCountAt, width: 4, value: value), reason: "a table of relocations")
+		Expect.equal(machoChanged(object, at: target.sum(object.symbolTableAt(), b: symtabCountAt), width: 4, value: value).contains("damaged: at offset "), expected: true)
+		Expect.equal(machoChanged(object, at: target.sum(object.symbolTableAt(), b: symtabStringBytesAt), width: 4, value: value).contains("damaged: at offset "), expected: true)
+		Expect.equal(machoChanged(object, at: target.sum(target.machHeaderSize, b: segmentSectionCountAt), width: 4, value: value).contains("damaged: at offset "), expected: true)
+	end 'counts'
+	try expectDamage(machoSectionChanged(object, section: 1, field: sectionRelocationsAt, width: 4, value: 0xFFFFFFFF), reason: "a table of relocations")
+end 'a count or a place of a table that its object has no room for is damage before anything is made of its size'
+
+// machoCommand is a load command of a kind and the words after its size.
+function machoCommand(kind Count, words table.Places) returns ByteArray
+	var all = [kind, target.sum(8, b: target.product(words.count(), b: 4))] as table.Places
+	all.append(words.clone())
+	return machoWords(all)
+end 'machoCommand'
+
+function withCommand(consumes command ByteArray) returns CraftedMacho
+	var object = CraftedMacho.make([dataOfMacho(8)])
+	object.commands.push(command)
+	return object
+end 'withCommand'
+
+test 'relocations that no section names, and a second symbol table, are damage and never passed over'
+	var words = zeroWords(18)
+	Expect.equal(machoLines(withCommand(machoCommand(lcDysymtab, words: words))), expected: taken("__DATA,__data", kind: "data"))
+	for field in [15 as Count, 17] 'counts'
+		words = zeroWords(18)
+		try words.set(field, value: 1) otherwise panic("macho test: no such field")
+		try expectDamage(machoLines(withCommand(machoCommand(lcDysymtab, words: words))), reason: "relocations of an object as a whole")
+	end 'counts'
+	try expectDamage(machoLines(withCommand(machoCommand(lcSymtab, words: zeroWords(4)))), reason: "two symbol tables of one object")
+	Expect.equal(machoLines(withCommand(machoCommand(lcDysymtab, words: zeroWords(1)))).contains("damaged: at offset "), expected: true)
+end 'relocations that no section names, and a second symbol table, are damage and never passed over'
+
+function zeroWords(count Count) returns table.Places
+	var words = table.Places.create(0)
+	words.resize(count)
+	return words
+end 'zeroWords'
+
+// pieceLines are the sections and groups of code of 4 instructions with the symbols given.
+function pieceLines(consumes symbols CraftedMachoSymbols, flags Count = machoFlagCutAtSymbols, alignment CraftedPower = 2, instructions Count = 4) returns String
+	var lines = ast.StringList.create(0)
+	for line in modelLinesOf(CraftedMacho.make([machoCode(machoReturns(instructions), alignment: alignment)], symbols: symbols, flags: flags).file(), platform: macosPlatform) 'lines'
+		if not line.startsWith("symbol __TEXT") then lines.push(line.replace(" __TEXT,__text code", with: ""))
+	end 'lines'
+	return lines.joined(separator: " | ")
+end 'pieceLines'
+
+test 'a section is cut at a weak definition and at what follows it, and nowhere else'
+	let strong = CraftedMachoSymbol.make("_a")
+	let whole = "section 1 align=4 size=16 contents"
+	Expect.equal(pieceLines([strong.clone(), CraftedMachoSymbol.make("_b", value: 8)]), expected: "{whole} | symbol a strong s1+0 | symbol b strong s1+8")
+	let weak = CraftedMachoSymbol.weak("_w", value: 4)
+	Expect.equal(pieceLines([strong.clone(), weak.clone(), CraftedMachoSymbol.make("_b", value: 8), CraftedMachoSymbol.make("_c", value: 12)]), expected: "section 1 align=4 size=4 contents | section 2 align=4 size=4 contents | section 3 align=4 size=8 contents | symbol a strong s1+0 | symbol w weak s2+0 | symbol b strong s3+0 | symbol c strong s3+4 | group any w section 2")
+	// A local name ends it as well, one that an assembler makes for itself too, but not another way into the same function.
+	Expect.equal(pieceLines([strong.clone(), weak.clone(), CraftedMachoSymbol.make("l_b", flags: localSymbol, value: 8)]), expected: "section 1 align=4 size=4 contents | section 2 align=4 size=4 contents | section 3 align=4 size=8 contents | symbol a strong s1+0 | symbol w weak s2+0 | symbol asm:l_b local s3+0 | group any w section 2")
+	Expect.equal(pieceLines([strong.clone(), weak.clone(), CraftedMachoSymbol.make("ltmp1", flags: localSymbol, value: 8), CraftedMachoSymbol.make("_inside", flags: localSymbol, value: 12, description: machoSymbolAlternateEntry)]), expected: "section 1 align=4 size=4 contents | section 2 align=4 size=4 contents | section 3 align=4 size=8 contents | symbol a strong s1+0 | symbol w weak s2+0 | symbol asm:ltmp1 local s3+0 | symbol inside local s3+4 | group any w section 2")
+	Expect.equal(pieceLines([weak.clone(), CraftedMachoSymbol.make("_inside", value: 12, description: machoSymbolAlternateEntry)]), expected: "section 1 align=4 size=4 contents | section 2 align=4 size=12 contents | symbol w weak s2+0 | symbol inside strong s2+8")
+	// An object that does not say that it may be cut.
+	Expect.equal(pieceLines([strong, weak], flags: 0), expected: "{whole} | symbol a strong s1+0 | symbol w weak s1+4")
+end 'a section is cut at a weak definition and at what follows it, and nowhere else'
+
+test 'a weak piece that more names than one are in is of no group, and each of them is bound as its own symbol says'
+	let two = [CraftedMachoSymbol.weak("_w", value: 0), CraftedMachoSymbol.make("_other", value: 8, description: machoSymbolAlternateEntry), CraftedMachoSymbol.make("_b", value: 12)] as CraftedMachoSymbols
+	Expect.equal(pieceLines(two), expected: "section 1 align=4 size=12 contents | section 2 align=4 size=4 contents | symbol w weak s1+0 | symbol other strong s1+8 | symbol b strong s2+0")
+	let same = [CraftedMachoSymbol.weak("_w", value: 8), CraftedMachoSymbol.make("_strong", value: 8)] as CraftedMachoSymbols
+	Expect.equal(pieceLines(same), expected: "section 1 align=4 size=8 contents | section 2 align=4 size=8 contents | symbol w weak s2+0 | symbol strong strong s2+0")
+	// Local names at its start leave it one name.
+	let labelled = [CraftedMachoSymbol.make("ltmp0", flags: localSymbol, value: 8), CraftedMachoSymbol.make("l_w", flags: localSymbol, value: 8), CraftedMachoSymbol.weak("_w", value: 8)] as CraftedMachoSymbols
+	Expect.equal(pieceLines(labelled), expected: "section 1 align=4 size=8 contents | section 2 align=4 size=8 contents | symbol asm:ltmp0 local s2+0 | symbol asm:l_w local s2+0 | symbol w weak s2+0 | group any w section 2")
+end 'a weak piece that more names than one are in is of no group, and each of them is bound as its own symbol says'
+
+test 'a piece has its own bytes alone, and its place in what its section is aligned to'
+	let symbols = [CraftedMachoSymbol.weak("_w", value: 12), CraftedMachoSymbol.make("_b", value: 20)] as CraftedMachoSymbols
+	Expect.equal(pieceLines(symbols, alignment: 3, instructions: 8), expected: "section 1 align=8 size=12 contents | section 2 align=8 remainder=4 size=8 contents | section 3 align=8 remainder=4 size=12 contents | symbol w weak s2+0 | symbol b strong s3+0 | group any w section 2")
+	// A name at a section's end is of its last piece.
+	Expect.equal(pieceLines([CraftedMachoSymbol.make("_end", value: 16)]), expected: "section 1 align=4 size=16 contents | symbol end strong s1+16")
+end 'a piece has its own bytes alone, and its place in what its section is aligned to'
+
+// crossedLines are what 5 instructions are read as, of which the third is `_w`, which is weak, and the fourth starts `_b`.
+function crossedLines(at Count, instruction Count, consumes relocations ByteArray = ByteArray.create(0)) returns String
+	var words = [instructionNothing, instructionNothing, instructionNothing, instructionNothing, instructionReturn] as table.Places
+	table.setItemAt(words, at: at, value: instruction)
+	let symbols = [CraftedMachoSymbol.make("_a"), CraftedMachoSymbol.weak("_w", value: 8), CraftedMachoSymbol.make("_b", value: 12)] as CraftedMachoSymbols
+	var lines = ast.StringList.create(0)
+	for line in modelLinesOf(CraftedMacho.make([machoCode(machoWords(words), relocations: relocations)], symbols: symbols).file(), platform: macosPlatform) 'lines'
+		if line.startsWith("section ") or line.startsWith("group ") then lines.push(line.replace(" __TEXT,__text code align=4", with: "").replace(" contents", with: ""))
+		if line.startsWith("symbol w ") then lines.push(line.clone())
+	end 'lines'
+	return lines.joined(separator: " | ")
+end 'crossedLines'
+
+test 'pieces between which an instruction counts without a relocation are one, which is of no group'
+	let apart = "section 1 size=8 | section 2 size=4 | section 3 size=8 | symbol w weak s2+0 | group any w section 2"
+	// To 12 bytes on, by each instruction that can: b, bl, b.eq, bc.eq, cbz, cbnz, tbz, tbnz, ldr of 4, of 8 and of a vector, ldrsw, prfm, adr.
+	let ahead = [0x14000003 as Count, 0x94000003, 0x54000060, 0x54000070, 0x34000060, 0xB5000060, 0x36000060, 0xB7000060, 0x18000060, 0x58000060, 0x9C000060, 0x98000060, 0xD8000060, 0x10000060]
+	for instruction in ahead 'ahead'
+		try Expect.equal("{instruction:08x} {crossedLines(0, instruction: instruction)}", expected: "{instruction:08x} section 1 size=20 | symbol w weak s1+8")
+	end 'ahead'
+	// The same distance back, from the fifth into the first piece.
+	for instruction in [0x17FFFFFD as Count, 0x97FFFFFD, 0x54FFFFA0, 0x34FFFFA0, 0x3607FFA0, 0x58FFFFA0, 0x10FFFFA0] 'back'
+		try Expect.equal("{instruction:08x} {crossedLines(4, instruction: instruction)}", expected: "{instruction:08x} section 1 size=20 | symbol w weak s1+8")
+	end 'back'
+	// Only what lies between is joined: to `_w`, and from it.
+	Expect.equal(crossedLines(1, instruction: 0x14000001), expected: "section 1 size=12 | section 2 size=8 | symbol w weak s1+8")
+	Expect.equal(crossedLines(2, instruction: 0x14000001), expected: "section 1 size=8 | section 2 size=12 | symbol w weak s2+0")
+	// `adr` counts in bytes: 11 on is the last of `_w`, and 12 the first of `_b`.
+	Expect.equal(crossedLines(0, instruction: 0x70000040), expected: "section 1 size=12 | section 2 size=8 | symbol w weak s1+8")
+	// Within its piece, out of the section, and those that count to no place: adrp, a branch by a register, an addition.
+	for (at, instruction) in [(0 as Count, 0x14000001 as Count), (2, 0x14000000), (0, 0x14000006), (0, 0x17FFFFFF), (0, 0x16000000), (0, 0x90000060), (0, 0xD61F0000), (0, 0x91000C00)] 'apart'
+		try Expect.equal("{at} {instruction:08x} {crossedLines(at, instruction: instruction)}", expected: "{at} {instruction:08x} {apart}")
+	end 'apart'
+	// A word that has a relocation is what that says, whichever instruction its bits would be.
+	Expect.equal(crossedLines(0, instruction: 0x14000003, relocations: distanceRecords(0, from: 0, to: 2, length: machoLengthOf4)), expected: apart)
+end 'pieces between which an instruction counts without a relocation are one, which is of no group'
+
+test 'a table that is run entry by entry is never cut'
+	let object = CraftedMacho.make([CraftedMachoSection.make("__DATA,__mod_init_func", flags: machoSectionInitializers, bytes: zeros(16))], symbols: [CraftedMachoSymbol.weak("_w", value: 8)])
+	Expect.equal(machoLines(object), expected: "section 1 __DATA,__mod_init_func initializers align=8 size=16 contents kept | symbol w weak s1+8 | symbol __DATA,__mod_init_func local s1+0")
+end 'a table that is run entry by entry is never cut'
+
+// onMachoSymbol is what a symbol is read as, beside 8 bytes of data.
+function onMachoSymbol(consumes symbol CraftedMachoSymbol) returns String
+	let reading = machoLines(CraftedMacho.make([dataOfMacho(8)], symbols: [symbol]))
+	for line in reading.split(" | ") 'lines'
+		if line.startsWith("symbol ") then return line.clone()
+	end 'lines'
+	return reading
+end 'onMachoSymbol'
+
+test 'a symbol is what its type and its description make it'
+	Expect.equal(onMachoSymbol(CraftedMachoSymbol.make("_a", value: 4)), expected: "symbol a strong s1+4")
+	Expect.equal(onMachoSymbol(CraftedMachoSymbol.make("a")), expected: "symbol asm:a strong s1+0")
+	Expect.equal(onMachoSymbol(CraftedMachoSymbol.make("__Z1a")), expected: "symbol _Z1a strong s1+0")
+	Expect.equal(onMachoSymbol(CraftedMachoSymbol.make("_a", flags: localSymbol)), expected: "symbol a local s1+0")
+	Expect.equal(onMachoSymbol(CraftedMachoSymbol.make("_a", flags: 0x1F)), expected: "symbol a strong s1+0 inner")
+	// What `ld -r` leaves of a private name.
+	Expect.equal(onMachoSymbol(CraftedMachoSymbol.make("_a", flags: 0x1E)), expected: "symbol a local s1+0")
+	Expect.equal(onMachoSymbol(CraftedMachoSymbol.make("_a", flags: 0x03, section: 0, value: 77)), expected: "symbol a strong absolute 77")
+	Expect.equal(onMachoSymbol(CraftedMachoSymbol.make("_a", flags: 0x24, section: 1, value: 99)), expected: "symbol  local absolute 0")
+	Expect.equal(onMachoSymbol(CraftedMachoSymbol.undefined("_a")), expected: "symbol a undefined")
+	Expect.equal(onMachoSymbol(CraftedMachoSymbol.undefined("_a", description: machoSymbolWeakImport)), expected: "symbol a weakExternal library -")
+	for (description, alignment) in [(0x100 as Count, 2 as Count), (0x300, 8), (0xF00, 32768)] 'commons'
+		Expect.equal(onMachoSymbol(CraftedMachoSymbol.make("_a", flags: undefinedSymbol, section: 0, value: 24, description: description)), expected: "symbol a common 24 align={alignment}")
+	end 'commons'
+	// As ld aligns one whose object says nothing, by its size.
+	for (size, alignment) in [(1 as Count, 1 as Count), (2, 2), (3, 4), (4, 4), (7, 8), (8, 8), (9, 16), (24, 32), (32, 32), (33, 64), (100, 128), (4096, 4096), (4097, 8192), (65535, 16384), (0x4000000000000000, 16384)] 'unaligned'
+		Expect.equal(onMachoSymbol(CraftedMachoSymbol.make("_a", flags: undefinedSymbol, section: 0, value: size)), expected: "symbol a common {size} align={alignment}")
+	end 'unaligned'
+end 'a symbol is what its type and its description make it'
+
+test 'a symbol that names no place of its object is refused or damage'
+	Expect.equal(onMachoSymbol(CraftedMachoSymbol.make("_a", value: 8)), expected: "symbol a strong s1+8")
+	Expect.equal(onMachoSymbol(CraftedMachoSymbol.make("_a", value: 9)), expected: "0.obj: symbol a outside __DATA,__data")
+	Expect.equal(onMachoSymbol(CraftedMachoSymbol.make("_a", value: 0xFFFFFFFFFFFFFFFF)), expected: "0.obj: symbol a outside __DATA,__data")
+	for section in [0 as Count, 2, 255] 'sections'
+		try expectDamage(onMachoSymbol(CraftedMachoSymbol.make("_a", section: section)), reason: "a symbol's section")
+	end 'sections'
+	for kind in [0x05 as Count, 0x07, 0x09, 0x0D] 'types'
+		try expectDamage(onMachoSymbol(CraftedMachoSymbol.make("_a", flags: kind)), reason: "a symbol's type")
+	end 'types'
+	Expect.equal(onMachoSymbol(CraftedMachoSymbol.make("_a", flags: 0x0B)), expected: "0.obj: other name a")
+	Expect.equal(onMachoSymbol(CraftedMachoSymbol.make("_a", description: machoSymbolResolver)), expected: "0.obj: indirect function a")
+	try expectDamage(onMachoSymbol(CraftedMachoSymbol.make("_a", flags: 0, section: 0)), reason: "a symbol of one object that it does not define")
+	try expectDamage(onMachoSymbol(CraftedMachoSymbol.make("")), reason: "an empty name that the link sees")
+end 'a symbol that names no place of its object is refused or damage'
+
+test 'a name lies in the string table with the zero that ends it'
+	let object = CraftedMacho.make([dataOfMacho(8)], symbols: [CraftedMachoSymbol.make("_name")])
+	let entry = target.readLittle(object.file(), at: target.sum(object.symbolTableAt(), b: symtabSymbolsAt), width: 4)
+	for value in [7 as Count, 0x7FFFFFFF, 0xFFFFFFFF] 'places'
+		Expect.equal(machoChanged(object, at: entry, width: 4, value: value).contains("damaged: at offset "), expected: true)
+	end 'places'
+	Expect.equal(machoChanged(object, at: target.sum(object.symbolTableAt(), b: symtabStringBytesAt), width: 4, value: 6).contains("damaged: at offset "), expected: true)
+end 'a name lies in the string table with the zero that ends it'
+
+// optionCommand asks a linker for what some texts say.
+function optionCommand(texts ast.StringList) returns ByteArray
+	var bytes = ByteArray.create(0)
+	for text in texts 'texts'
+		bytes.append(text.toByteArray())
+		bytes.push(0)
+	end 'texts'
+	while bytes.count() mod 8 != 4 'padding'
+		bytes.push(0)
+	end 'padding'
+	var command = machoWords([lcLinkerOption, target.sum(12, b: bytes.count()), texts.count()])
+	command.append(bytes)
+	return command
+end 'optionCommand'
+
+test 'an option for the linker is a wish for a library, or nothing'
+	let data = taken("__DATA,__data", kind: "data")
+	Expect.equal(machoLines(withCommand(optionCommand(["-lz"]))), expected: "{data} | directive libraryWish -lz")
+	Expect.equal(machoLines(withCommand(optionCommand(["-framework", "CoreFoundation"]))), expected: "{data} | directive libraryWish -framework CoreFoundation")
+	Expect.equal(machoLines(withCommand(optionCommand(["-dead_strip"]))), expected: data)
+	var past = optionCommand(["-lz"])
+	target.writeLittle(past, at: linkerOptionCountAt, width: 4, value: 0xFFFFFFFF)
+	try expectDamage(machoLines(withCommand(past)), reason: "an option for the linker")
+end 'an option for the linker is a wish for a library, or nothing'
+
+test 'an object is for macOS on arm64, by its commands and its processor, or is refused by what it is for'
+	let object = CraftedMacho.make([dataOfMacho(8)])
+	let platformAt = target.sum(object.buildVersionAt(), b: buildPlatformAt)
+	for (platform, what) in [(platformIos, "iOS"), (platformIosSimulator, "the iOS simulator"), (platformMacCatalyst, "Mac Catalyst"), (99 as Count, "Apple platform 99")] 'systems'
+		Expect.equal(machoChanged(object, at: platformAt, width: 4, value: platform), expected: "0.obj: system {what}")
+	end 'systems'
+	// An object that names no system is taken, as ld takes it, and so is one of a system newer than this compiler's.
+	Expect.equal(machoChanged(object, at: object.buildVersionAt(), width: 4, value: 0x26), expected: taken("__DATA,__data", kind: "data"))
+	Expect.equal(machoChanged(object, at: target.sum(platformAt, b: 4), width: 4, value: 0x00630000), expected: taken("__DATA,__data", kind: "data"))
+	let versioned = withCommand(machoCommand(lcVersionMinIos, words: [craftedMinimumVersion, craftedMinimumVersion]))
+	Expect.equal(machoChanged(versioned, at: versioned.buildVersionAt(), width: 4, value: 0x26), expected: "0.obj: system iOS")
+	// One that is for macOS and for another system too, but Mac Catalyst, for which Apple builds with macOS.
+	Expect.equal(machoLines(versioned), expected: "0.obj: system iOS")
+	for (platform, said) in [(platformIos, "0.obj: system iOS"), (platformMacos, taken("__DATA,__data", kind: "data")), (platformMacCatalyst, taken("__DATA,__data", kind: "data"))] 'beside'
+		let both = withCommand(machoCommand(lcBuildVersion, words: [platform, craftedMinimumVersion, craftedMinimumVersion, 0]))
+		Expect.equal(machoLines(both), expected: said)
+		// In the other order.
+		let second = target.sum(target.sum(both.symbolTableAt(), b: craftedSymbolTableBytes), b: buildPlatformAt)
+		let turned = patched(patched(both.file(), at: target.sum(both.buildVersionAt(), b: buildPlatformAt), width: 4, value: platform), at: second, width: 4, value: platformMacos)
+		Expect.equal(machoFileLines(turned), expected: said)
+	end 'beside'
+	for subtype in [0x80000002 as Count, 2, 0xC1000002] 'signed'
+		Expect.equal(machoChanged(object, at: machoCpuSubtypeAt, width: 4, value: subtype), expected: "0.obj: signed pointers")
+	end 'signed'
+	Expect.equal(machoChanged(object, at: machoCpuSubtypeAt, width: 4, value: 1), expected: taken("__DATA,__data", kind: "data"))
+	for subtype in [3 as Count, 9, 0x00FFFFFF] 'unknown'
+		Expect.equal(machoChanged(object, at: machoCpuSubtypeAt, width: 4, value: subtype), expected: "0.obj: processor kind {subtype}")
+	end 'unknown'
+	Expect.equal(machoChanged(object, at: machoCpuTypeAt, width: 4, value: 0x01000007), expected: "0.obj: processor x64")
+end 'an object is for macOS on arm64, by its commands and its processor, or is refused by what it is for'
+
+test 'a load command that its object says must be known is refused by its number, and any other is passed over'
+	// LC_MAIN, LC_DYLD_CHAINED_FIXUPS and one that no one has.
+	for kind in [0x80000028 as Count, 0x80000034, 0x80000099] 'required'
+		Expect.equal(machoLines(withCommand(machoCommand(kind, words: zeroWords(4)))), expected: "0.obj: load command {kind}")
+	end 'required'
+	Expect.equal(machoLines(withCommand(machoCommand(0x99, words: zeroWords(4)))), expected: taken("__DATA,__data", kind: "data"))
+end 'a load command that its object says must be known is refused by its number, and any other is passed over'
+
+let machoCommandCountAt = 16 as Count
+
+test 'the load commands fill what the header gives them, each in whole words of 8 bytes'
+	let object = CraftedMacho.make([dataOfMacho(8)])
+	let bytes = target.sum(target.sum(object.segmentBytes(), b: craftedBuildVersionBytes), b: craftedSymbolTableBytes)
+	for (at, value) in [(machoCommandBytesAt, 0 as Count), (machoCommandBytesAt, distance(bytes, from: 8)), (machoCommandBytesAt, target.sum(bytes, b: 8)), (machoCommandBytesAt, 0xFFFFFFFF), (machoCommandCountAt, 0), (machoCommandCountAt, 2), (machoCommandCountAt, 4)] 'header'
+		Expect.equal("{at} {value} {machoChanged(object, at: at, width: 4, value: value).contains("damaged: at offset ")}", expected: "{at} {value} true")
+	end 'header'
+	let uneven = joinedBytes(machoWords([0x99, 12, 0]), second: machoWords([0x99, 12, 0]))
+	try expectDamage(machoLines(withCommand(uneven)), reason: "the size of a load command")
+end 'the load commands fill what the header gives them, each in whole words of 8 bytes'
+
+// universalOf is a universal file of parts, each for a processor by its type and subtype.
+function universalOf(parts CraftedSlices, wide bool = false) returns ByteArray
+	let entryBytes = fatEntryBytes64 if wide else fatEntryBytes
+	var file = ByteArray.create(0)
+	pushBig(file, value: fatMagic64 if wide else fatMagic, width: 4)
+	pushBig(file, value: parts.count(), width: 4)
+	var at = target.alignUp(target.sum(fatHeaderBytes, b: target.product(parts.count(), b: entryBytes)), alignment: 8)
+	let width = 8 as Count if wide else 4
+	for (cpuType, cpuSubtype, bytes) in parts 'entries'
+		pushBig(file, value: cpuType, width: 4)
+		pushBig(file, value: cpuSubtype, width: 4)
+		pushBig(file, value: at, width: width)
+		pushBig(file, value: bytes.count(), width: width)
+		pushBig(file, value: 3, width: width)
+		at = target.alignUp(target.sum(at, b: bytes.count()), alignment: 8)
+	end 'entries'
+	for (_, _, bytes) in parts 'parts'
+		file.resize(target.alignUp(file.count(), alignment: 8))
+		file.append(bytes.clone())
+	end 'parts'
+	return file
+end 'universalOf'
+
+// CraftedSlice is a part of a universal file: the type and subtype of its processor, and its bytes.
+typealias CraftedSlice = (Count, Count, ByteArray)
+
+typealias CraftedSlices = Array with CraftedSlice
+
+// answerOfObjects is what a file is refused for as an archive of objects, in the words for a person.
+function answerOfObjects(consumes file ByteArray) returns String
+	let archive = try readObjectArchive(file, platform: macosPlatform) otherwise (refusal) 'refused'
+		return refusal.describe()
+	end 'refused'
+	return "it is read, of {archive.memberCount()} members"
+end 'answerOfObjects'
+
+// firstOfUniversal is what the first member of a file is read as.
+function firstOfUniversal(consumes file ByteArray) returns String
+	var archive = try readObjectArchive(file, platform: macosPlatform) otherwise (refusal) 'refused'
+		return refusalText(refusal)
+	end 'refused'
+	let model = try archive.object(0) otherwise (refusal) 'unread'
+		return refusalText(refusal)
+	end 'unread'
+	return "{archive.memberName(0)} of {archive.memberCount()}: {sectionLineOf(0, section: table.itemAt(model.sections, at: 0))}"
+end 'firstOfUniversal'
+
+test 'the part of a universal file for the processor is taken, an archive or an object, and nothing in place of it'
+	let object = CraftedMacho.make([dataOfMacho(8)]).file()
+	let line = "section 1 __DATA,__data data align=8 size=8 contents"
+	let otherProcessor = (0x01000007 as Count, 3 as Count, zeros(8))
+	for wide in [false, true] 'widths'
+		Expect.equal(firstOfUniversal(universalOf([otherProcessor.clone(), (target.machoCpuArm64, 0, object.clone())], wide: wide)), expected: "the object of 1: {line}")
+		Expect.equal(firstOfUniversal(universalOf([otherProcessor.clone(), (target.machoCpuArm64, 0, archiveOfOne(object.clone()))], wide: wide)), expected: "0.obj of 1: {line}")
+		Expect.equal(firstOfUniversal(universalOf([otherProcessor.clone(), (target.machoCpuArm64, 0x80000002, object.clone())], wide: wide)), expected: "holds x86_64 and arm64e, and not arm64")
+	end 'widths'
+	// No part, another of arm64 whichever kind each is, and one of arm64e beside that of arm64.
+	Expect.equal(answerOfObjects(universalOf(CraftedSlices.create(0))), expected: "it is a universal file with no part in it, and not for arm64")
+	for second in [0 as Count, 1] 'twice'
+		try Expect.contains(answerOfObjects(universalOf([(target.machoCpuArm64, 0, object.clone()), (target.machoCpuArm64, second, object.clone())])), needle: "a second part for arm64 of a universal file")
+	end 'twice'
+	Expect.equal(firstOfUniversal(universalOf([(target.machoCpuArm64, 0x80000002, object.clone()), (target.machoCpuArm64, 0, object.clone())])), expected: "the object of 1: {line}")
+	Expect.equal(firstOfUniversal(universalOf([(target.machoCpuArm64, 0 as Count, zeros(16))])), expected: "not an archive")
+	Expect.equal(firstOfUniversal(universalOf([(target.machoCpuArm64, 0 as Count, universalOf([(target.machoCpuArm64, 0 as Count, object.clone())]))])), expected: "not an archive")
+	// An object by itself is no archive, and an archive that says where its members are holds none.
+	Expect.equal(firstOfUniversal(object.clone()), expected: "not an archive")
+	Expect.equal(readingOf(staticFixture("thin.a"), platform: macosPlatform), expected: "thin archive")
+	let bitcode = joinedBytes(machoWords([0x0B17C0DE]), second: zeros(20))
+	Expect.equal(firstOfUniversal(archiveOfOne(bitcode)), expected: "0.obj: link-time code of llvm")
+end 'the part of a universal file for the processor is taken, an archive or an object, and nothing in place of it'
+
+test 'an archive says of each name the member that defines it for others, by the member and not by its map'
+	let object = CraftedMacho.make([dataOfMacho(8)], symbols: [CraftedMachoSymbol.make("_strong"), CraftedMachoSymbol.weak("_weak", value: 0), CraftedMachoSymbol.make("_private", flags: 0x1F), CraftedMachoSymbol.make("_common", flags: undefinedSymbol, section: 0, value: 8), CraftedMachoSymbol.make("_local", flags: localSymbol), CraftedMachoSymbol.undefined("_undefined"), CraftedMachoSymbol.make("bare"), CraftedMachoSymbol.make("_debugger", flags: 0x24)])
+	var archive = try readObjectArchive(archiveOfOne(object.file()), platform: macosPlatform) otherwise panic("macho test: a crafted archive is refused")
+	for name in ["strong", "weak", "private", "common", "asm:bare"] 'defined'
+		Expect.equal("{name} {archive.definerOf(name).isSome()}", expected: "{name} true")
+	end 'defined'
+	for name in ["local", "undefined", "bare", "_strong", "debugger", ""] 'others'
+		Expect.equal("{name} {archive.definerOf(name).isSome()}", expected: "{name} false")
+	end 'others'
+end 'an archive says of each name the member that defines it for others, by the member and not by its map'

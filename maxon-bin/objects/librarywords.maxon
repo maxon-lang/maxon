@@ -6,22 +6,31 @@ enum LibraryWords
 	windowsX64
 	linuxX64
 	linuxArm64
+	macosArm64
 
 	static function of(platform ast.Target) returns LibraryWords
-		if linksCoff(platform) then return LibraryWords.windowsX64
-		return match platform.arch 'arch'
-			x64 gives LibraryWords.linuxX64
-			arm64 gives LibraryWords.linuxArm64
-			wasm32 gives panic("objects: the words of a static library for {platform.name()}")
-		end 'arch'
+		return match linkedFormatOf(platform) 'format'
+			coff gives LibraryWords.windowsX64
+			elf gives LibraryWords.ofLinux(platform.arch)
+			macho gives LibraryWords.macosArm64
+		end 'format'
 	end 'of'
 
+	static function ofLinux(arch ast.TargetArch) returns LibraryWords
+		return match arch 'arch'
+			x64 gives LibraryWords.linuxX64
+			arm64 gives LibraryWords.linuxArm64
+			wasm32 gives panic("objects: the words of a static library for wasm32 Linux")
+		end 'arch'
+	end 'ofLinux'
+
 	// said is the one of the systems' words that is the target's.
-	function said(windows String, linux String) returns String
+	function said(windows String, linux String, macos String) returns String
 		return match self 'words'
 			windowsX64 gives windows.clone()
 			linuxX64 or
 			linuxArm64 gives linux.clone()
+			macosArm64 gives macos.clone()
 		end 'words'
 	end 'said'
 
@@ -30,6 +39,7 @@ enum LibraryWords
 			windowsX64 gives ast.Target.windowsX64().name()
 			linuxX64 gives ast.Target.linuxX64().name()
 			linuxArm64 gives ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.linux).name()
+			macosArm64 gives ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.macos).name()
 		end 'words'
 	end 'target'
 
@@ -37,38 +47,40 @@ enum LibraryWords
 		return match self 'words'
 			windowsX64 or
 			linuxX64 gives ast.archName(ast.TargetArch.x64)
-			linuxArm64 gives ast.archName(ast.TargetArch.arm64)
+			linuxArm64 or
+			macosArm64 gives ast.archName(ast.TargetArch.arm64)
 		end 'words'
 	end 'processor'
 
 	// objects are what the members of a static library are.
 	function objects() returns String
-		return self.said("COFF objects", linux: "ELF objects for Linux")
+		return self.said("COFF objects", linux: "ELF objects for Linux", macos: "Mach-O objects for macOS")
 	end 'objects'
 
 	// archiveFix is for a file that is no static library.
 	function archiveFix() returns String
-		return self.said("name a static library, as `lib` or `llvm-lib` makes one, or, for a DLL, the '.dll' itself", linux: "name a static library, as `ar rcs` or `llvm-ar rcs` makes one, or, for a dynamic library, the '.so' itself")
+		return self.said("name a static library, as `lib` or `llvm-lib` makes one, or, for a DLL, the '.dll' itself", linux: "name a static library, as `ar rcs` or `llvm-ar rcs` makes one, or, for a dynamic library, the '.so' itself", macos: "name a static library, as `ar rcs` or `libtool -static` makes one, or, for a dynamic library, the '.dylib' itself")
 	end 'archiveFix'
 
 	function thinArchiveFix() returns String
-		return self.said("make it without `--thin`", linux: "make it with `ar rcs`, without `T` and `--thin`")
+		return self.said("make it without `--thin`", linux: "make it with `ar rcs`, without `T` and `--thin`", macos: "make it with `ar rcs` or `libtool -static`")
 	end 'thinArchiveFix'
 
 	// unknownFix is for an object that holds something of a number that is not known.
 	function unknownFix() returns String
-		return self.said("compile it with MSVC, clang or GCC", linux: "compile it with GCC or clang and their default switches")
+		return self.said("compile it with MSVC, clang or GCC", linux: "compile it with GCC or clang and their default switches", macos: "compile it with Apple's clang and its default switches")
 	end 'unknownFix'
 
 	function threadLocalFix() returns String
-		return self.said("compile it without `thread_local` and `__declspec(thread)`, a local `static` of C++ with `/Zc:threadSafeInit-`", linux: "compile it without `thread_local`, `_Thread_local` and `__thread`")
+		return self.said("compile it without `thread_local` and `__declspec(thread)`, a local `static` of C++ with `/Zc:threadSafeInit-`", linux: "compile it without `thread_local`, `_Thread_local` and `__thread`", macos: "compile it without `thread_local`, `_Thread_local` and `__thread`")
 	end 'threadLocalFix'
 
 	function absolute32Fix() returns String
 		return match self 'words'
 			windowsX64 gives "give the address 64 bits, or take it with `lea`"
 			linuxX64 gives "compile it with `-fPIC`, in assembly give the address 64 bits"
-			linuxArm64 gives "give the address 64 bits"
+			linuxArm64 or
+			macosArm64 gives "give the address 64 bits"
 		end 'words'
 	end 'absolute32Fix'
 
@@ -77,12 +89,13 @@ enum LibraryWords
 			windowsX64 gives "compile it without `-mcmodel=large`, or take the address with `lea`"
 			linuxX64 gives "compile it with `-fPIC` and without `-mcmodel=medium` and `-mcmodel=large`, in assembly take the address with `lea`"
 			linuxArm64 gives "compile it without `-mcmodel=large`, in assembly take the address with `adrp`"
+			macosArm64 gives "in assembly take the address with `adrp`"
 		end 'words'
 	end 'absoluteInCodeFix'
 
 	// variableFix is for a variable of a dynamic library that a member uses as its own.
 	function variableFix() returns String
-		return self.said("declare the variable `__declspec(dllimport)`", linux: "declare it as a variable, as its header does")
+		return self.said("declare the variable `__declspec(dllimport)`", linux: "declare it as a variable, as its header does", macos: "declare it as a variable, as its header does")
 	end 'variableFix'
 
 	// pastReach says where a reference leads that its field cannot hold, and what to do.
@@ -91,17 +104,18 @@ enum LibraryWords
 			windowsX64 gives "farther off than 32 bits reach"
 			linuxX64 gives "farther off than 32 bits reach: compile it with `-fPIC`"
 			linuxArm64 gives "where its instruction does not reach, too far off or at no multiple of the bytes that it loads: compile it without `-mcmodel=tiny`, in assembly align what it names"
+			macosArm64 gives "where its instruction does not reach, too far off or at no multiple of the bytes that it loads: in assembly align what it names"
 		end 'words'
 	end 'pastReach'
 
 	// cRuntime is whose the runtime of C is.
 	function cRuntime() returns String
-		return self.said("the C runtime is Windows' own", linux: "the C library is the system's own")
+		return self.said("the C runtime is Windows' own", linux: "the C library is the system's own", macos: "the C library is the system's own")
 	end 'cRuntime'
 
 	// cRuntimeExamples are libraries of a compiler's that are not to be named for the runtime of C.
 	function cRuntimeExamples() returns String
-		return self.said("`msvcrt.lib` or `libcmt.lib`", linux: "`libc.a` or `libm.a`")
+		return self.said("`msvcrt.lib` or `libcmt.lib`", linux: "`libc.a` or `libm.a`", macos: "`libc.a` or `libm.a`")
 	end 'cRuntimeExamples'
 
 	// cRuntimePatterns are the names of all such libraries, in lower case. Their start never runs in a part of an image, so a
@@ -111,13 +125,14 @@ enum LibraryWords
 		return match self 'words'
 			windowsX64 gives ["msvcrt", "msvcrtd", "libcmt", "libcmtd", "ucrt", "ucrtd", "libucrt", "libucrtd", "vcruntime", "vcruntimed", "libvcruntime", "libvcruntimed"] as ast.StringList
 			linuxX64 or
-			linuxArm64 gives ["libc", "libm", "libm-*", "libmvec", "libpthread", "libresolv", "libanl"] as ast.StringList
+			linuxArm64 or
+			macosArm64 gives ["libc", "libm", "libm-*", "libmvec", "libpthread", "libresolv", "libanl"] as ast.StringList
 		end 'words'
 	end 'cRuntimePatterns'
 
 	// libraryEnd ends the name of a static library as the system's own tools write it.
 	function libraryEnd() returns String
-		return self.said(".lib", linux: ".a")
+		return self.said(".lib", linux: ".a", macos: ".a")
 	end 'libraryEnd'
 
 	// sources are what makes C code for the target need a name that no library of the system has. Each name is of the first source
@@ -127,6 +142,7 @@ enum LibraryWords
 			windowsX64 gives [NameSource.vectorMath, NameSource.runtimeChecks, NameSource.debugRuntime, NameSource.addressSanitizer, NameSource.undefinedSanitizer, NameSource.fuzzer, NameSource.coverage, NameSource.instrumentedFunctions, NameSource.hookedFunctions, NameSource.openMp, NameSource.llvmOpenMp, NameSource.threadSafeStatics, NameSource.cppRuntime]
 			linuxX64 or
 			linuxArm64 gives [NameSource.versionedName, NameSource.gnuAddressSanitizer, NameSource.hardwareAddressSanitizer, NameSource.threadSanitizer, NameSource.memorySanitizer, NameSource.safeStack, NameSource.undefinedSanitizer, NameSource.gnuFuzzer, NameSource.coverage, NameSource.gnuProfile, NameSource.llvmProfile, NameSource.timeProfile, NameSource.instrumentedFunctions, NameSource.splitStack, NameSource.fortified, NameSource.cancellation, NameSource.gnuOpenMp, NameSource.gnuCppRuntime, NameSource.wideAtomics, NameSource.compilerArchive, NameSource.decimalNumbers, NameSource.compilerHelpers, NameSource.unsharedLibrary, NameSource.sectionEnds, NameSource.imagePlaces]
+			macosArm64 gives [NameSource.gnuAddressSanitizer, NameSource.threadSanitizer, NameSource.undefinedSanitizer, NameSource.gnuFuzzer, NameSource.coverage, NameSource.llvmProfile, NameSource.instrumentedFunctions]
 		end 'words'
 	end 'sources'
 end 'LibraryWords'

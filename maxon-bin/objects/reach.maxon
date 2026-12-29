@@ -9,6 +9,14 @@ let setStartPrefix = "__start_"
 
 let setStopPrefix = "__stop_"
 
+// What a symbol of Mach-O starts with that asks for the start or the end of a section, whose segment and name follow, parted by the
+// same mark. It has no underscore, so C asks for it by an assembler's name.
+let machoSetStartPrefix = "section$start$"
+
+let machoSetStopPrefix = "section$end$"
+
+let machoSetMark = "$"
+
 // LinkTarget is what a reference leads to.
 union LinkTarget
 	// A place in a section, by the section's link number.
@@ -48,8 +56,9 @@ type SetEnd
 	end 'make'
 end 'SetEnd'
 
-// LinkSet is the sections whose name is an identifier of C, by which C asks for where they start and end. They run through the
-// members as those were taken. One end that is asked for brings them all, as nothing else may refer to a section that is of a group.
+// LinkSet is the sections of a name by which C asks for where they start and end: of ELF one that is an identifier of C, of Mach-O any
+// with its segment. They run through the members as those were taken. One end that is asked for brings them all, as nothing else may
+// refer to a section that is of a group. Of Mach-O a set may be of no section, and starts where it ends.
 type LinkSet
 	var name as String
 	var sections as table.Places
@@ -116,20 +125,30 @@ export type PartReach
 	// gatherSets puts each section that is not dropped in the set of its name. No name of COFF's asks for one, and
 	// the support archive's are in none, since that gives what is referred to alone.
 	function gatherSets(mutates self)
-		if not selection.request.image.isElf then return
+		let format = selection.request.image.format
 		for number in 0 upto live.count() 'sections'
 			let section = self.sectionAt(number)
 			let isSupplied = selection.request.givesReachedAlone(self.memberHolding(number).archive)
-			if isSupplied or table.itemAt(selection.names.dropped, at: number) or not isCarried(section.kind) or not isCIdentifier(section.name) then continue 'sections'
-			let name = section.name.clone()
-			if not setAt.has(name) 'fresh'
-				setAt.insert(name.clone(), value: linkSets.count())
-				linkSets.push(LinkSet.make(name.clone()))
-			end 'fresh'
-			let set = try setAt.get(name) otherwise panic("objects: a set that the map does not give")
+			if isSupplied or table.itemAt(selection.names.dropped, at: number) or not isCarried(section.kind) or not namesSet(format, section: section.name) then continue 'sections'
+			let set = self.setNamed(section.name.clone())
 			(try linkSets.get(set) otherwise panic("objects: a set past the last")).sections.push(number)
 		end 'sections'
+		if format != LinkedFormat.macho then return
+		for name in 0 upto selection.names.names.count() 'names'
+			let asked = setEndOf(selection.request, text: selection.names.at(name).text)
+			if asked.isSome() then _ = self.setNamed(asked.unwrap().set.clone())
+		end 'names'
 	end 'gatherSets'
+
+	// setNamed is the place of the set of a name, which it makes where there is none.
+	function setNamed(mutates self, consumes name String) returns Count
+		var slot as Count
+		if setAt.find(name, slot: slot) then return setAt.valueAt(slot)
+		let fresh = linkSets.count()
+		setAt.insert(name.clone(), value: fresh)
+		linkSets.push(LinkSet.make(name))
+		return fresh
+	end 'setNamed'
 
 	function markSection(mutates self, number Count)
 		if table.itemAt(live, at: number) then return
@@ -298,6 +317,7 @@ function isCarried(kind SectionKind) returns bool
 		unwindData or
 		frameShared or
 		frameEntry or
+		compactRow or
 		statusInitializers or
 		initializers or
 		reversedInitializers or
@@ -443,15 +463,43 @@ function targetOfNobody(asked LinkName, name Count) returns LinkTarget
 	return LinkTarget.absolute(0) if asked.isAskedWeakly() else LinkTarget.missing(name)
 end 'targetOfNobody'
 
-// setEndOf is the end of a set that a name of ELF's asks for, none for any other name.
+// namesSet is whether a name can ask for the ends of the sections of a name.
+function namesSet(format LinkedFormat, section String) returns bool
+	return match format 'format'
+		coff gives false
+		elf gives isCIdentifier(section)
+		macho gives true
+	end 'format'
+end 'namesSet'
+
+// setEndOf is the end of a set that a name asks for, none for any other name.
 function setEndOf(request PartRequest, text String) returns Option with SetEnd
-	if not request.image.isElf then return Option.none
+	return match request.image.format 'format'
+		coff gives Option.none
+		elf gives elfSetEndOf(text)
+		macho gives machoSetEndOf(text)
+	end 'format'
+end 'setEndOf'
+
+function elfSetEndOf(text String) returns Option with SetEnd
 	for (prefix, isStop) in [(setStartPrefix, false), (setStopPrefix, true)] 'prefixes'
 		let set = try text.cutPrefix(prefix) otherwise continue 'prefixes'
 		if isCIdentifier(set) then return Option.some(SetEnd.make(set.clone(), isStop: isStop))
 	end 'prefixes'
 	return Option.none
-end 'setEndOf'
+end 'elfSetEndOf'
+
+function machoSetEndOf(text String) returns Option with SetEnd
+	let written = try text.cutPrefix(assemblerNamePrefix) otherwise return Option.none
+	for (prefix, isStop) in [(machoSetStartPrefix, false), (machoSetStopPrefix, true)] 'prefixes'
+		let place = try written.cutPrefix(prefix) otherwise continue 'prefixes'
+		// A section's name may have the mark in it, and a segment's may not.
+		let parts = place.split(machoSetMark)
+		if parts.count() < 2 then return Option.none
+		return Option.some(SetEnd.make(machoSectionName(parts.get(0), section: table.itemsFrom(parts, from: 1).joined(separator: machoSetMark)), isStop: isStop))
+	end 'prefixes'
+	return Option.none
+end 'machoSetEndOf'
 
 function isCIdentifier(text String) returns bool
 	for (at, b) in text.toByteArray().enumerated() 'bytes'
@@ -615,6 +663,7 @@ function askForSet(mutates reach PartReach, set Count) throws PartRefusal
 	if table.itemAt(reach.linkSets, at: set).isAsked then return
 	(try reach.linkSets.get(set) otherwise panic("objects: a set past the last")).isAsked = true
 	let sections = table.itemAt(reach.linkSets, at: set).sections.clone()
+	if sections.isEmpty() then return
 	let first = table.itemAt(sections, at: 0)
 	for section in sections 'sections'
 		if reach.sectionAt(section).kind != reach.sectionAt(first).kind then throw PartRefusal.splitSet(table.itemAt(reach.linkSets, at: set).name.clone(), first: reach.placeHolding(first), second: reach.placeHolding(section))
@@ -710,6 +759,7 @@ function tableEntryBytes(kind SectionKind) returns Option with Count
 		unwindData or
 		frameShared or
 		frameEntry or
+		compactRow or
 		threadLocal or
 		discarded or
 		directives gives Option.none
@@ -755,7 +805,7 @@ function checkReference(reach PartReach, section Count, relocation Relocation, l
 	end 'placed'
 	if not placed then throw reach.memberFault(section, why: PartFault.unplaced(reach.sectionAt(section).name.clone(), symbol: referenceName(reach, section: section, relocation: relocation)))
 	let computable = match leads 'computable'
-		absolute gives isAbsolute(relocation.kind) or not (reach.selection.request.image.moves or isOfSection(relocation.kind))
+		absolute gives isAbsolute(relocation.kind) or goesOnPast(reach, section: section, relocation: relocation) or not (reach.selection.request.image.moves or isOfSection(relocation.kind))
 		imageStart gives not isOfSection(relocation.kind)
 		section or
 		common or

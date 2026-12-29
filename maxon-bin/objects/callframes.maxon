@@ -11,11 +11,14 @@ let frameKindAt = 4 as Count
 // An FDE goes on with the address of its code.
 let frameCodeAt = 8 as Count
 
-// frameRangeAt is where an FDE says how many bytes of code it describes, in a field as wide as that of the code's address, for
-// which the FDE has a relocation of a kind.
-function frameRangeAt(address RelocationKind) returns Count
-	return target.sum(frameCodeAt, b: address.width() as Count)
+// frameRangeAt is where an FDE says how many bytes of code it describes, in a field as wide as that of the code's address before it.
+function frameRangeAt(width target.FieldBytes) returns Count
+	return target.sum(frameCodeAt, b: width as Count)
 end 'frameRangeAt'
+
+function frameRangeOf(file ByteArray, frame target.FileSpan, width target.FieldBytes, what String) returns Count throws target.FieldError
+	return try littleWithin(file, span: frame, at: frameRangeAt(width), width: width, what: what)
+end 'frameRangeOf'
 
 // Entries are whole words and lie side by side: a gap of zeros would read as their end.
 let frameAlignment = 4 as Count
@@ -101,11 +104,9 @@ end 'addCallFrames'
 // describesNothing is whether an FDE with a relocated address is of no code. A range that a relocation writes is known to no
 // reader of the object, so such an entry stays.
 function describesNothing(file ByteArray, frame FrameRecord, what String) returns bool throws target.FieldError
-	let address = table.itemAt(frame.relocations, at: 0).kind.clone()
-	let at = frameRangeAt(address)
-	let range = try littleWithin(file, span: frame.span, at: at, width: address.width(), what: what)
-	if range != 0 then return false
-	let isWritten = frame.relocations.count() > 1 and table.itemAt(frame.relocations, at: 1).at as Count < target.sum(at, b: address.width() as Count)
+	let width = table.itemAt(frame.relocations, at: 0).kind.width()
+	if (try frameRangeOf(file, frame: frame.span, width: width, what: what)) != 0 then return false
+	let isWritten = frame.relocations.count() > 1 and table.itemAt(frame.relocations, at: 1).at as Count < target.sum(frameRangeAt(width), b: width as Count)
 	return not isWritten
 end 'describesNothing'
 
@@ -170,14 +171,19 @@ function addCodeFrame(mutates parts ObjectParts, frames FrameSection, consumes f
 end 'addCodeFrame'
 
 function addFrameSection(mutates parts ObjectParts, frames FrameSection, consumes frame FrameRecord, kind SectionKind, consumes selection Selection) returns SectionIndex
-	let index = parts.sections.count() as SectionIndex
 	let bytes = frame.span.length
 	var section = ObjectSection.make(frames.name.clone(), family: frames.name.clone(), orderKey: frames.name.clone(), kind: kind, alignment: frameAlignment, size: bytes, contents: Option.some(frame.span), isKept: false)
 	section.relocations = frame.relocations
+	return addChosenSection(parts, section: section, selection: selection)
+end 'addFrameSection'
+
+// addChosenSection adds a section that is a group by itself, which no name chooses.
+function addChosenSection(mutates parts ObjectParts, consumes section ObjectSection, consumes selection Selection) returns SectionIndex
+	let index = parts.sections.count() as SectionIndex
 	parts.sections.push(section)
 	parts.groups.push(ObjectGroup.make(selection, leader: GroupLeader.none, sections: [index]))
 	return index
-end 'addFrameSection'
+end 'addChosenSection'
 
 function addLocalSymbol(mutates parts ObjectParts, name String, place SymbolPlace) returns SymbolIndex
 	let index = parts.symbols.count() as SymbolIndex
@@ -189,11 +195,28 @@ end 'addLocalSymbol'
 // not of the address of its code or leads into no code.
 function codeSectionOf(address Relocation, parts ObjectParts) returns Option with SectionIndex
 	if address.at as Count != frameCodeAt or address.route == ReferenceRoute.word then return Option.none
-	var past as Count
-	match address.kind 'kind'
+	return match ownPlaceLedTo(address, parts: parts) 'place'
+		some(place) gives Option.some(place.section) if table.itemAt(parts.sections, at: place.section as Count).kind == SectionKind.code else Option.none
+		none gives Option.none
+	end 'place'
+end 'codeSectionOf'
+
+// OwnPlace is a place in a section of an object's own.
+type OwnPlace
+	var section as SectionIndex
+	var at as SectionOffset
+
+	static function make(section SectionIndex, at SectionOffset) returns OwnPlace
+		return OwnPlace{section: section, at: at}
+	end 'make'
+end 'OwnPlace'
+
+// bytesPastField is how far past the start of its field a relocation of an address counts from, none for one of no whole address.
+function bytesPastField(kind RelocationKind) returns Option with Count
+	return match kind 'kind'
 		absolute64 or
-		distance64 then past = 0
-		pcRelative32(bias) then past = target.sum(address.kind.width() as Count, b: bias as Count)
+		distance64 gives Option.some(0)
+		pcRelative32(bias) gives Option.some(target.sum(kind.width() as Count, b: bias as Count))
 		imageRelative32 or
 		sectionRelative32 or
 		sectionIndex16 or
@@ -203,22 +226,27 @@ function codeSectionOf(address Relocation, parts ObjectParts) returns Option wit
 		near21 or
 		branch26 or
 		branch19 or
-		branch14 then return Option.none
+		branch14 gives Option.none
 	end 'kind'
-	let place = definedPlaceOf(table.itemAt(parts.symbols, at: address.symbol as Count).binding)
-	if not place.isSome() then return Option.none
-	return match place.unwrap() 'place'
-		inSection(section, at) gives Option.some(section) if holdsCodeAt(table.itemAt(parts.sections, at: section as Count), at: at as Count, past: past, addend: address.addend) else Option.none
-		absolute gives Option.none
-	end 'place'
-end 'codeSectionOf'
+end 'bytesPastField'
 
-// holdsCodeAt is whether a section is code and holds the place that an addend leads to from some bytes before an offset of it.
-// A function of no code may start where the section ends.
-function holdsCodeAt(section ObjectSection, at Count, past Count, addend FullRangeInt) returns bool
-	let most = try section.size as FullRangeInt otherwise return false
-	let from = try at as FullRangeInt otherwise return false
-	let ahead = try from + addend otherwise return false
-	let leads = try ahead - (past as FullRangeInt) otherwise return false
-	return section.kind == SectionKind.code and leads >= 0 and leads <= most
-end 'holdsCodeAt'
+// ownPlaceLedTo is the place that a relocation of an address leads to in a section of its own object, none where it leads into none.
+// The end of a section is a place of it, where a function of no code may start.
+function ownPlaceLedTo(relocation Relocation, parts ObjectParts) returns Option with OwnPlace
+	let past = bytesPastField(relocation.kind)
+	let named = definedPlaceOf(table.itemAt(parts.symbols, at: relocation.symbol as Count).binding)
+	if not past.isSome() or not named.isSome() then return Option.none
+	return match named.unwrap() 'named'
+		inSection(section, at) gives ownPlaceAhead(OwnPlace.make(section, at: at), past: past.unwrap(), addend: relocation.addend, size: table.itemAt(parts.sections, at: section as Count).size)
+		absolute gives Option.none
+	end 'named'
+end 'ownPlaceLedTo'
+
+// ownPlaceAhead is the place that an addend leads to from some bytes before a place of a section, none for one outside the section.
+function ownPlaceAhead(place OwnPlace, past Count, addend FullRangeInt, size Count) returns Option with OwnPlace
+	let from = try place.at as FullRangeInt otherwise return Option.none
+	let ahead = try from + addend otherwise return Option.none
+	let leads = try ahead - (past as FullRangeInt) otherwise return Option.none
+	let at = try leads as Count otherwise return Option.none
+	return Option.some(OwnPlace.make(place.section, at: at as SectionOffset)) if at <= size else Option.none
+end 'ownPlaceAhead'

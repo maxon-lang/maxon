@@ -29,6 +29,11 @@ enum SectionKind
 	// code that it is of and points back at its CIE.
 	frameShared
 	frameEntry
+	// compactRow is one row of Mach-O's compact unwind information, as its object writes it, associative with the code that it is
+	// of. Its relocations are the start of its code, a word that holds the address of its personality routine, its LSDA and, of one
+	// whose encoding says that an FDE describes the code, that FDE at the field of the encoding. One without contents stands for an
+	// FDE that its object has no row for: the FDE says how long the code is.
+	compactRow
 	// statusInitializers return a status that stops the start where it is not zero; initializers return nothing. Both run from
 	// the first section to the last in the order of their keys.
 	statusInitializers
@@ -123,22 +128,23 @@ end 'Relocation'
 typealias Relocations = Array with Relocation
 
 // ObjectSection is a section: the family whose sections of one kind an image holds side by side and the key that orders it
-// among them, its alignment, its size when loaded and the bytes of the file that hold it, which a section of zeros has none
-// of. A discarded section's relocations are not read. isKept is whether a section of a group that is kept is in the image
-// though nothing refers to it; one of no group always is.
+// among them, its alignment, how far past a multiple of that it starts, its size when loaded and the bytes of the file that hold
+// it, which a section of zeros has none of. A discarded section's relocations are not read. isKept is whether a section of a group
+// that is kept is in the image though nothing refers to it; one of no group always is.
 type ObjectSection
 	var name as String
 	var family as String
 	var orderKey as String
 	var kind as SectionKind
 	var alignment as Count
+	var remainder as Count
 	var size as Count
 	var contents as Option with target.FileSpan
 	var relocations as Relocations
 	var isKept as bool
 
-	static function make(consumes name String, consumes family String, consumes orderKey String, kind SectionKind, alignment Count, size Count, consumes contents Option with target.FileSpan, isKept bool) returns ObjectSection
-		return ObjectSection{name: name, family: family, orderKey: orderKey, kind: kind, alignment: alignment, size: size, contents: contents, relocations: Relocations.create(0), isKept: isKept}
+	static function make(consumes name String, consumes family String, consumes orderKey String, kind SectionKind, alignment Count, size Count, consumes contents Option with target.FileSpan, isKept bool, remainder Count = 0) returns ObjectSection
+		return ObjectSection{name: name, family: family, orderKey: orderKey, kind: kind, alignment: alignment, remainder: remainder, size: size, contents: contents, relocations: Relocations.create(0), isKept: isKept}
 	end 'make'
 end 'ObjectSection'
 
@@ -300,6 +306,25 @@ export union MemberRefusal
 	// Relocations in one of ELF's forms that no compiler for the target writes unasked.
 	unreadRelocations(section String)
 	compressedContents(section String)
+	// An object whose pointers are signed: arm64e's.
+	signedPointers
+	// An object for a kind of the processor that is not known, and one with a load command that says it must be.
+	unknownProcessorKind(number Count)
+	unknownCommand(number Count)
+	// An object for another system of the same format.
+	otherSystem(called String)
+	// Code whose classes a language's own runtime registers when dyld has loaded them.
+	objectiveC(section String)
+	swift(section String)
+	// A segment whose protection is not known.
+	unknownSegment(section String)
+	// The distance of two names, neither of which stands where the distance does.
+	distanceOfNames(section String, from String, to String)
+	// A symbol that is another name of one that its object does not say to define.
+	otherName(symbol String)
+	unknownUnwindRow(mode Count, section String)
+	// Call frames that say more of themselves than is read: an augmentation, or how a pointer is written.
+	unknownFrames(what String, section String)
 
 	// describe says what the member is.
 	function describe() returns String
@@ -331,6 +356,17 @@ export union MemberRefusal
 			startFragment(section) gives "an object with a piece of C's own start or end in {shownName(section)}, which no other completes"
 			unreadRelocations(section) gives "an object whose relocations of {shownName(section)} are in a form that is not read, as REL, RELR and CREL are"
 			compressedContents(section) gives "an object whose section {shownName(section)} is compressed, which only one of debug information may be"
+			signedPointers gives "an object for arm64e, whose pointers are signed"
+			unknownProcessorKind(number) gives "an object for arm64 of the kind {number}, which is not known"
+			unknownCommand(number) gives "an object with the load command {number}, which must be known to use it and is not"
+			otherSystem(called) gives "an object for {called}"
+			objectiveC(section) gives "an Objective-C object ({shownName(section)}), whose classes only an image that macOS loads registers"
+			swift(section) gives "a Swift object ({shownName(section)}), whose types only an image that macOS loads registers"
+			unknownSegment(section) gives "an object whose section {shownName(section)} is of a segment that is not known"
+			distanceOfNames(section, from, to) gives "an object with the distance of two names in {shownName(section)}, from {shownName(from)} to {shownName(to)}, which is not linked"
+			otherName(symbol) gives "an object whose symbol {shownName(symbol)} is another name of a symbol, which is not linked"
+			unknownUnwindRow(mode, section) gives "an object with an unwind row of the mode {mode} in {shownName(section)}, which is not known"
+			unknownFrames(what, section) gives "an object whose unwind entries in {shownName(section)} have {shownName(what)}, which is not read"
 		end 'why'
 	end 'describe'
 end 'MemberRefusal'
@@ -355,6 +391,8 @@ export union ObjectRefusal implements Error
 	damaged(fault target.FieldError)
 	// The symbol map names a name in a member whose own symbols do not have it.
 	staleSymbolMap(member String, name String)
+	// A universal file without a part for the processor of the link, by the processors that it has one for.
+	otherProcessors(held ast.StringList, wanted String)
 	member(name String, why MemberRefusal)
 
 	// describe says why, as what follows the library's name.
@@ -366,6 +404,7 @@ export union ObjectRefusal implements Error
 			cLibrary gives "it is a whole C library"
 			importLibrary(dlls) gives "it is an import library of {table.shownText(dlls.joined(separator: " "), most: mostShownListBytes)}"
 			damaged(fault) gives "it is damaged: {fault.describe()}"
+			otherProcessors(held, wanted) gives "it is a universal file {"for {table.shownText(held.joined(separator: " and "), most: mostShownListBytes)}" if not held.isEmpty() else "with no part in it"}, and not for {wanted}"
 			staleSymbolMap(member, name) gives "its symbol map names {shownName(name)} in the member {shownName(member)}, which does not define it"
 			member(name, why) gives "its member {shownName(name)} is {why.describe()}"
 		end 'refusal'

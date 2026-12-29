@@ -1,0 +1,171 @@
+# How the archives here are made, on arm64 macOS with Xcode's Apple clang 21.0.0, Swift 6.4.4, ld-27200 and its ar, libtool
+# and lipo: run `sh command.txt` in this folder. The same sources and tools give the same bytes in any folder: no time, path
+# or user name goes into them. The `.facts` beside an archive are what llvm-objdump, otool and nm of the same Xcode say of it,
+# and for link.facts what a link by ld takes.
+#
+# libclang_rt, the frameworks and libc++ are named by whoever links: nothing of them is in these archives.
+set -eu
+umask 022
+export ZERO_AR_DATE=1
+
+folder=$PWD
+objects=$(mktemp -d)
+trap 'rm -rf "$objects"' EXIT
+
+# compile <member> <source> [flags]: the object of a source. A -target among the flags takes the place of macOS 13.
+compile() {
+    member=$1
+    source=$2
+    shift 2
+    xcrun clang -target arm64-apple-macos13 -O2 "-ffile-prefix-map=$folder=." "$@" -c -o "$objects/$member.o" "$source"
+}
+
+# take <member> <source> [flags]: an object for the next archive.
+take() {
+    compile "$@"
+    members="$members $objects/$1.o"
+}
+
+# pack <name>: the archive of the members since the last one, as `libtool -static` writes it.
+pack() {
+    rm -f "$1.a"
+    xcrun libtool -static -D -no_warning_for_no_symbols -o "$1.a" $members
+    members=
+}
+
+members=
+
+take glue glue.c
+take glue_more glue_more.c
+pack glue
+
+take blocks blocks.c
+take strings strings.c
+pack blocks
+
+take atomics atomics.c -DFORM=
+take atomics_outline atomics.c -DFORM=_outline -march=armv8-a -moutline-atomics
+pack atomics
+
+take complex complex.c
+pack complex
+
+take available available.c
+pack available
+
+take asm asm.s
+take asm_flat asm_flat.s
+pack asm
+
+take weak weak.c
+take weak_strong weak_strong.c
+take weak_other weak_other.c
+pack weak
+
+take common common.c -fcommon -D_FORTIFY_SOURCE=0
+take common_more common_more.c -fcommon
+take common_pulled common_pulled.c
+pack common
+
+take private private.c
+take private_other private_other.c
+pack private
+
+take cxx_a cxx_a.cpp -std=c++17 -fno-exceptions -fno-rtti -fno-threadsafe-statics
+take cxx_b cxx_b.cpp -std=c++17 -fno-exceptions -fno-rtti -fno-threadsafe-statics
+pack cxx
+
+take ctors_log ctors_log.c
+take ctors_a ctors_a.c
+take ctors_more ctors_more.c
+pack ctors_a
+
+take ctors_b ctors_b.cpp -fno-exceptions -fno-threadsafe-statics
+pack ctors_b
+
+take frames frames.c -fexceptions
+take frames_cleanup frames_cleanup.c -fexceptions
+take frames_dwarf frames_dwarf.c -fomit-frame-pointer
+take frames_throw frames_throw.cpp -DTHROWN= -fexceptions
+take frames_throw_dwarf frames_throw.cpp -DTHROWN=_dwarf -fexceptions -fomit-frame-pointer
+take frames_own frames_own.s
+pack frames
+
+# The same frames and the private names, joined by `ld -r` into one object.
+compile private private.c
+compile private_other private_other.c
+xcrun ld -r -arch arm64 -o "$objects/prelinked.o" "$objects/frames.o" "$objects/frames_cleanup.o" "$objects/frames_dwarf.o" \
+    "$objects/frames_throw.o" "$objects/frames_throw_dwarf.o" "$objects/frames_own.o" "$objects/private.o" \
+    "$objects/private_other.o"
+members="$objects/prelinked.o"
+pack prelinked
+
+# Four personality routines, each in a compact row: by default clang gives a row of its own only to the C++ one, so the
+# others are asked for.
+take four_cleanup frames_cleanup.c -fexceptions -femit-compact-unwind-non-canonical -Dframes_released=four_released
+take four_throw frames_throw.cpp -DTHROWN=_four -fexceptions
+take four_own four_own.s -femit-compact-unwind-non-canonical
+pack four
+
+# A universal file of two architectures, with arm64 and without it.
+compile small_arm64 small.c
+compile small_x86_64 small.c -target x86_64-apple-macos13
+compile small_arm64e small.c -target arm64e-apple-macos13
+for arch in arm64 x86_64 arm64e; do
+    cp "$objects/small_$arch.o" "$objects/small.o"
+    xcrun libtool -static -D -o "$objects/small_$arch.a" "$objects/small.o"
+done
+xcrun lipo -create "$objects/small_arm64.a" "$objects/small_x86_64.a" -output universal.a
+xcrun lipo -create "$objects/small_x86_64.a" "$objects/small_arm64e.a" -output universal_without.a
+
+# An archive without a map, by `ar rcS`, whose headers keep the user and group of whoever ran it: they are set to 0.
+compile small small.c
+compile small_other small_other.c
+rm -f nomap.a
+xcrun ar rcS nomap.a "$objects/small.o" "$objects/small_other.o"
+perl -e '
+    open(my $file, "+<", $ARGV[0]) or die;
+    binmode $file;
+    for (my $at = 8; $at < -s $file; ) {
+        seek($file, $at + 28, 0);
+        print $file sprintf("%-6s%-6s", 0, 0);
+        seek($file, $at + 48, 0);
+        read($file, my $size, 10) == 10 or die;
+        $at += 60 + $size + ($size & 1);
+    }
+' nomap.a
+
+# Each of the others holds what the link refuses.
+take ios small.c -target arm64-apple-ios16 -Wno-incompatible-sysroot
+take simulator small.c -target arm64-apple-ios16-simulator -Wno-incompatible-sysroot
+take catalyst small.c -target arm64-apple-ios16-macabi
+pack ios
+
+take arm64e small.c -target arm64e-apple-macos13
+pack arm64e
+
+take tls tls.c
+pack tls
+
+take objc objc.m
+pack objc
+
+# Swift hashes the paths that it is given into the object, so it is given names beside each other.
+cp swift.swift "$objects/swift.swift"
+(cd "$objects" && xcrun swiftc -target arm64-apple-macos13 -parse-as-library -Osize -wmo -module-name swiftbit -c -o swift.o swift.swift)
+members="$objects/swift.o"
+pack swift
+
+take terminators terminators.s
+pack terminators
+
+take variants variants.c
+take variants_resolver variants_resolver.s
+pack variants
+
+take lto lto.c -flto
+pack lto
+
+take far_got far_got.s
+take far_distance far_distance.s
+pack far

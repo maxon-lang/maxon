@@ -152,13 +152,13 @@ end 'thinMachoLibrary'
 
 // A universal file holds the library of each processor, or the archive of each.
 function universalLibrary(file ByteArray, wide bool, mutates budget NameBudget) returns LibraryRead throws target.FieldError
-	let count = try machoSliceCount(file)
-	if count > universalMostSlices then return LibraryRead.notALibrary("a Java class file, or a universal file with more slices than one can have")
+	let slices = try machoSlicesOf(file, wide: wide)
+	if not slices.isSome() then return LibraryRead.notALibrary("a Java class file, or a universal file with more slices than one can have")
 	var processors = LibraryProcessors.create(0)
 	var images = LibraryImages.create(0)
 	var archives = ImageSet.new()
 	var archived = false
-	for slice in try machoSlicesOf(file, count: count, wide: wide) 'slices'
+	for slice in slices.unwrap() 'slices'
 		if isArchive(file, image: slice.span) 'archive'
 			// The objects of a slice for 32 bits are not read, as a library of one is not.
 			if (slice.cpuType and machoCpuAbi64) == 0 'narrow'
@@ -269,7 +269,23 @@ end 'machoLoadedDylib'
 
 // machoSystemOf is the system that the image is built for: macOS where a command says so or none names another.
 function machoSystemOf(file ByteArray, commands target.MachOCommands) returns LibrarySystem throws target.FieldError
-	var otherPlatform = Option.none as Option with Count
+	let platforms = try machoPlatformsOf(file, commands: commands)
+	if platforms.isEmpty() or platforms.contains(platformMacos) then return LibrarySystem.targeted(ast.TargetSystem.macos)
+	return LibrarySystem.other(machoPlatformName(platforms.last()))
+end 'machoSystemOf'
+
+// machoObjectSystemOf is the system that an object is built for. A dylib of macOS may hold another system's interface beside its
+// own, but code that is compiled for another is that system's, but for Mac Catalyst's, for which and for macOS Apple builds one.
+function machoObjectSystemOf(file ByteArray, commands target.MachOCommands) returns LibrarySystem throws target.FieldError
+	for platform in try machoPlatformsOf(file, commands: commands) 'platforms'
+		if platform != platformMacos and platform != platformMacCatalyst then return LibrarySystem.other(machoPlatformName(platform))
+	end 'platforms'
+	return try machoSystemOf(file, commands: commands)
+end 'machoObjectSystemOf'
+
+// machoPlatformsOf are the systems that the commands name, each as often as it is named.
+function machoPlatformsOf(file ByteArray, commands target.MachOCommands) returns table.Places throws target.FieldError
+	var platforms = table.Places.create(0)
 	for command in commands 'commands'
 		var platform = 0 as Count
 		if command.kind == lcBuildVersion 'build'
@@ -285,14 +301,10 @@ function machoSystemOf(file ByteArray, commands target.MachOCommands) returns Li
 		end 'watchos' else 'unrelated'
 			continue 'commands'
 		end 'unrelated'
-		if platform == platformMacos then return LibrarySystem.targeted(ast.TargetSystem.macos)
-		otherPlatform = Option.some(platform)
+		platforms.push(platform)
 	end 'commands'
-	match otherPlatform 'other'
-		some(platform) then return LibrarySystem.other(machoPlatformName(platform))
-		none then return LibrarySystem.targeted(ast.TargetSystem.macos)
-	end 'other'
-end 'machoSystemOf'
+	return platforms
+end 'machoPlatformsOf'
 
 // machoExportTrie is where the image's export trie is, by either command that holds one, none for an image with neither.
 function machoExportTrie(file ByteArray, image target.FileSpan, commands target.MachOCommands) returns Option with target.FileSpan throws target.FieldError
@@ -386,25 +398,42 @@ enum MachoSymbolScope
 	linkable
 end 'MachoSymbolScope'
 
-// machoSymbolNames adds the names of the external symbols that the symbol table defines.
-function machoSymbolNames(file ByteArray, image target.FileSpan, commands target.MachOCommands, layout MachoLayout, scope MachoSymbolScope, mutates budget NameBudget, mutates names NameList) throws target.FieldError
-	let found = target.machoFindCommand(commands, kind: lcSymtab)
-	// An object may define nothing and hold no table.
-	if not found.isSome() and scope == MachoSymbolScope.linkable then return
+// MachoSymbolTable is where the entries of a file's symbols are and where their names.
+type MachoSymbolTable
+	var entries as target.FileSpan
+	var strings as target.FileSpan
+
+	static function make(consumes entries target.FileSpan, consumes strings target.FileSpan) returns MachoSymbolTable
+		return MachoSymbolTable{entries: entries, strings: strings}
+	end 'make'
+end 'MachoSymbolTable'
+
+// machoSymbolTableOf is the table that the first of the commands for one names, none where the file has none.
+function machoSymbolTableOf(file ByteArray, image target.FileSpan, commands target.MachOCommands) returns Option with MachoSymbolTable throws target.FieldError
 	var symtab as target.MachOCommand
-	match found 'found'
+	match target.machoFindCommand(commands, kind: lcSymtab) 'found'
 		some(command) then symtab = command.clone()
-		none then throw target.FieldError.impossible("a library with neither an export trie nor a symbol table", at: image.start)
+		none then return Option.none
 	end 'found'
 	let count = try machoCommandField(file, command: symtab, at: symtabCountAt)
-	let table = try target.tableWithin(image, at: try machoCommandField(file, command: symtab, at: symtabSymbolsAt), count: count, entryBytes: machoSymbolBytes, what: "the symbol table")
+	let entries = try target.tableWithin(image, at: try machoCommandField(file, command: symtab, at: symtabSymbolsAt), count: count, entryBytes: machoSymbolBytes, what: "the symbol table")
 	let strings = try target.spanWithin(image, at: try machoCommandField(file, command: symtab, at: symtabStringsAt), length: try machoCommandField(file, command: symtab, at: symtabStringBytesAt), what: "the string table")
-	for i in 0 upto count 'symbols'
-		let symbol = try target.entryWithin(table, index: i, entryBytes: machoSymbolBytes, what: "a symbol")
+	return Option.some(MachoSymbolTable.make(entries, strings: strings))
+end 'machoSymbolTableOf'
+
+// machoSymbolNames adds the names of the external symbols that the symbol table defines.
+function machoSymbolNames(file ByteArray, image target.FileSpan, commands target.MachOCommands, layout MachoLayout, scope MachoSymbolScope, mutates budget NameBudget, mutates names NameList) throws target.FieldError
+	let found = try machoSymbolTableOf(file, image: image, commands: commands)
+	// An object may define nothing and hold no table.
+	if not found.isSome() and scope == MachoSymbolScope.linkable then return
+	if not found.isSome() then throw target.FieldError.impossible("a library with neither an export trie nor a symbol table", at: image.start)
+	let symbols = found.unwrap()
+	for i in 0 upto symbols.entries.length / machoSymbolBytes 'symbols'
+		let symbol = try target.entryWithin(symbols.entries, index: i, entryBytes: machoSymbolBytes, what: "a symbol")
 		let named = try isNamedMachoSymbol(file, symbol: symbol, layout: layout, scope: scope)
 		if not named then continue 'symbols'
 		let nameAt = try littleWithin(file, span: symbol, at: 0, width: target.u32FieldBytes, what: "a symbol's name")
-		addMachoName(try stringTableName(file, strings: strings, at: nameAt, budget: budget), names: names)
+		addMachoName(try stringTableName(file, strings: symbols.strings, at: nameAt, budget: budget), names: names)
 	end 'symbols'
 end 'machoSymbolNames'
 
@@ -424,9 +453,28 @@ function isNamedMachoSymbol(file ByteArray, symbol target.FileSpan, layout Macho
 	end 'scope'
 end 'isNamedMachoSymbol'
 
-// addMachoName adds the C name of a Mach-O symbol: the symbol after its underscore. The loader puts one before the name that
-// C asks for, so a symbol without one, as the linker's own directives are, is no name C can ask for.
+// addMachoName adds the C name of a Mach-O symbol, where it has one.
 function addMachoName(symbol String, mutates names NameList)
-	if not symbol.startsWith("_") or symbol.byteLength() == 1 then return
-	names.add(withoutFirstByte(symbol))
+	match machoNameInC(symbol) 'name'
+		some(name) then names.add(name)
+		none then return
+	end 'name'
 end 'addMachoName'
+
+// What stands before a symbol that is no name of C, as the link has it.
+let assemblerNamePrefix = "asm:"
+
+// machoNameInC is the C name of a Mach-O symbol: the symbol after its underscore. The loader puts one before the name that C asks
+// for, so a symbol without one, as the linker's own directives are, is no name C can ask for.
+function machoNameInC(symbol String) returns Option with String
+	if not symbol.startsWith("_") or symbol.byteLength() == 1 or symbol.startsWith("_{assemblerNamePrefix}") then return Option.none
+	return Option.some(withoutFirstByte(symbol))
+end 'machoNameInC'
+
+// machoLinkName is what a link calls a Mach-O symbol, never one name for two of them: its C name, or a form that no C name has.
+function machoLinkName(symbol String) returns String
+	return match machoNameInC(symbol) 'name'
+		some(name) gives name.clone()
+		none gives "{assemblerNamePrefix}{symbol}"
+	end 'name'
+end 'machoLinkName'

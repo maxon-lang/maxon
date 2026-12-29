@@ -21,32 +21,69 @@ let otherMachoMagics = [machoMagic32, machoMagic32Reversed, machoMagic64Reversed
 
 let machoCpuTypeAt = 4 as Count
 
+let machoCpuSubtypeAt = 8 as Count
+
 let machoFileTypeAt = 12 as Count
+
+let machoCommandBytesAt = 20 as Count
+
+let machoFlagsAt = 24 as Count
+
+// The kind of a processor, whose high byte says what else the file asks of it, and the kind of arm64 whose pointers are signed,
+// arm64e.
+let machoCpuKindMask = 0x00FFFFFF as Count
+
+let machoCpuSignedPointers = 2 as Count
+
+// The kinds of arm64 whose code and pointers are those of the target: any, and version 8.
+let machoCpuPlainKinds = [0 as Count, 1]
 
 // MachoHeader is what the header of a 64-bit little-endian Mach-O file says it is.
 type MachoHeader
 	var cpuType as Count
+	var cpuSubtype as Count
 	var fileType as Count
+	// How long the load commands are together.
+	var commandBytes as Count
+	var flags as Count
 
-	static function make(cpuType Count, fileType Count) returns MachoHeader
-		return MachoHeader{cpuType: cpuType, fileType: fileType}
+	static function make(cpuType Count, cpuSubtype Count, fileType Count, commandBytes Count, flags Count) returns MachoHeader
+		return MachoHeader{cpuType: cpuType, cpuSubtype: cpuSubtype, fileType: fileType, commandBytes: commandBytes, flags: flags}
 	end 'make'
 end 'MachoHeader'
 
 function machoHeaderOf(file ByteArray, image target.FileSpan) returns MachoHeader throws target.FieldError
 	let header = try target.spanWithin(image, at: 0, length: target.machHeaderSize, what: "the Mach-O header")
 	let cpuType = try littleWithin(file, span: header, at: machoCpuTypeAt, width: target.u32FieldBytes, what: "the processor of the Mach-O file")
+	let cpuSubtype = try littleWithin(file, span: header, at: machoCpuSubtypeAt, width: target.u32FieldBytes, what: "the processor of the Mach-O file")
 	let fileType = try littleWithin(file, span: header, at: machoFileTypeAt, width: target.u32FieldBytes, what: "the type of the Mach-O file")
-	return MachoHeader.make(cpuType, fileType: fileType)
+	let commandBytes = try littleWithin(file, span: header, at: machoCommandBytesAt, width: target.u32FieldBytes, what: "the size of the load commands")
+	let flags = try littleWithin(file, span: header, at: machoFlagsAt, width: target.u32FieldBytes, what: "the flags of the Mach-O file")
+	return MachoHeader.make(cpuType, cpuSubtype: cpuSubtype, fileType: fileType, commandBytes: commandBytes, flags: flags)
 end 'machoHeaderOf'
+
+// hasSignedPointers is whether a processor of a Mach-O file is arm64e, which takes the code of arm64 and is not taken by it.
+function hasSignedPointers(cpuType Count, cpuSubtype Count) returns bool
+	return cpuType == target.machoCpuArm64 and (cpuSubtype and machoCpuKindMask) == machoCpuSignedPointers
+end 'hasSignedPointers'
+
+// machoProcessorText is the processor of a Mach-O file as Apple's tools name it.
+function machoProcessorText(cpuType Count, cpuSubtype Count) returns String
+	if hasSignedPointers(cpuType, cpuSubtype: cpuSubtype) then return "arm64e"
+	return match machoProcessorOf(cpuType) 'processor'
+		targeted(arch) gives "x86_64" if arch == ast.TargetArch.x64 else ast.archName(arch)
+		other(called) gives called.clone()
+	end 'processor'
+end 'machoProcessorText'
 
 // MachoSlice is one processor's file inside a universal file.
 type MachoSlice
 	var cpuType as Count
+	var cpuSubtype as Count
 	var span as target.FileSpan
 
-	static function make(cpuType Count, consumes span target.FileSpan) returns MachoSlice
-		return MachoSlice{cpuType: cpuType, span: span}
+	static function make(cpuType Count, cpuSubtype Count, consumes span target.FileSpan) returns MachoSlice
+		return MachoSlice{cpuType: cpuType, cpuSubtype: cpuSubtype, span: span}
 	end 'make'
 end 'MachoSlice'
 
@@ -61,6 +98,8 @@ let fatEntryBytes = 20 as Count
 
 let fatEntryBytes64 = 32 as Count
 
+let fatSubtypeAt = 4 as Count
+
 let fatOffsetAt = 8 as Count
 
 let fatSizeAt = 12 as Count
@@ -71,11 +110,10 @@ let fatSizeAt64 = 16 as Count
 // version where the count is, which is above this.
 let universalMostSlices = 42 as Count
 
-function machoSliceCount(file ByteArray) returns Count throws target.FieldError
-	return try target.readNumber(file, at: fatCountAt, width: target.u32FieldBytes, order: target.ByteOrder.big, what: "the slice count of the universal file")
-end 'machoSliceCount'
-
-function machoSlicesOf(file ByteArray, count Count, wide bool) returns MachoSlices throws target.FieldError
+// machoSlicesOf are the parts of a universal file, none where it says more of them than one can have.
+function machoSlicesOf(file ByteArray, wide bool) returns Option with MachoSlices throws target.FieldError
+	let count = try target.readNumber(file, at: fatCountAt, width: target.u32FieldBytes, order: target.ByteOrder.big, what: "the slice count of the universal file")
+	if count > universalMostSlices then return Option.none
 	let entryBytes = fatEntryBytes64 if wide else fatEntryBytes
 	let offsetWidth = target.u64FieldBytes if wide else target.u32FieldBytes
 	let whole = target.wholeFile(file)
@@ -84,11 +122,12 @@ function machoSlicesOf(file ByteArray, count Count, wide bool) returns MachoSlic
 	for i in 0 upto count 'slices'
 		let entry = try target.entryWithin(table, index: i, entryBytes: entryBytes, what: "a slice's entry")
 		let cpuType = try target.readWithin(file, span: entry, at: 0, width: target.u32FieldBytes, order: target.ByteOrder.big, what: "a slice's processor")
+		let cpuSubtype = try target.readWithin(file, span: entry, at: fatSubtypeAt, width: target.u32FieldBytes, order: target.ByteOrder.big, what: "a slice's processor")
 		let offset = try target.readWithin(file, span: entry, at: fatOffsetAt, width: offsetWidth, order: target.ByteOrder.big, what: "a slice's offset")
 		let size = try target.readWithin(file, span: entry, at: fatSizeAt64 if wide else fatSizeAt, width: offsetWidth, order: target.ByteOrder.big, what: "a slice's size")
-		slices.push(MachoSlice.make(cpuType, span: try target.spanWithin(whole, at: offset, length: size, what: "a slice")))
+		slices.push(MachoSlice.make(cpuType, cpuSubtype: cpuSubtype, span: try target.spanWithin(whole, at: offset, length: size, what: "a slice")))
 	end 'slices'
-	return slices
+	return Option.some(slices)
 end 'machoSlicesOf'
 
 // Where a segment's command keeps its name, address, size, initial protection and count of sections, whose headers follow it.
@@ -105,6 +144,12 @@ let sectionSegmentAt = 16 as Count
 
 let sectionAddressAt = 32 as Count
 
+let sectionAlignmentAt = 52 as Count
+
+let sectionRelocationsAt = 56 as Count
+
+let sectionRelocationCountAt = 60 as Count
+
 let sectionFlagsAt = 64 as Count
 
 // VM_PROT_EXECUTE.
@@ -119,17 +164,33 @@ let machoMostSections = 255 as Count
 // The sections of __TEXT that hold constants.
 let machoConstantSections = ["__const", "__constg_swiftt", "__cstring"]
 
-// MachoSection is a section's header: its segment's name and its own, where it is loaded, how long it is and its flags.
+// MachoSection is a section's header: where it stands in the file, its segment's name and its own, where it is loaded, how long it
+// is, where its bytes are, the power of two that it is aligned to, the table of its relocations and its flags.
 type MachoSection
+	var start as Count
 	var segment as String
 	var name as String
 	var address as Count
 	var size as Count
+	var offset as Count
+	var alignment as Count
+	var relocationsAt as Count
+	var relocationCount as Count
 	var flags as Count
 
-	static function make(consumes segment String, consumes name String, address Count, size Count, flags Count) returns MachoSection
-		return MachoSection{segment: segment, name: name, address: address, size: size, flags: flags}
-	end 'make'
+	static function read(file ByteArray, header target.FileSpan) returns MachoSection throws target.FieldError
+		let what = "a section header"
+		let name = try machoNameWithin(file, holder: header, at: 0, what: what)
+		let segment = try machoNameWithin(file, holder: header, at: sectionSegmentAt, what: what)
+		let address = try littleWithin(file, span: header, at: sectionAddressAt, width: target.u64FieldBytes, what: what)
+		let size = try littleWithin(file, span: header, at: target.sectSizeField, width: target.u64FieldBytes, what: what)
+		let offset = try littleWithin(file, span: header, at: target.sectOffsetField, width: target.u32FieldBytes, what: what)
+		let alignment = try littleWithin(file, span: header, at: sectionAlignmentAt, width: target.u32FieldBytes, what: what)
+		let relocationsAt = try littleWithin(file, span: header, at: sectionRelocationsAt, width: target.u32FieldBytes, what: what)
+		let relocationCount = try littleWithin(file, span: header, at: sectionRelocationCountAt, width: target.u32FieldBytes, what: what)
+		let flags = try littleWithin(file, span: header, at: sectionFlagsAt, width: target.u32FieldBytes, what: what)
+		return MachoSection{start: header.start, segment: segment, name: name, address: address, size: size, offset: offset, alignment: alignment, relocationsAt: relocationsAt, relocationCount: relocationCount, flags: flags}
+	end 'read'
 
 	// holdsCode is whether what is in the section can be called. A linker may leave the attributes that say so off a section
 	// that a source names, so every other section of __TEXT counts but those of constants.
@@ -213,22 +274,12 @@ function machoLayoutOf(file ByteArray, commands target.MachOCommands) returns Ma
 		let table = try target.tableWithin(body, at: target.segmentCommandBaseSize, count: count, entryBytes: target.sectionHeaderSize, what: "the section headers")
 		for i in 0 upto count 'sections'
 			let header = try target.entryWithin(table, index: i, entryBytes: target.sectionHeaderSize, what: "a section header")
-			sections.push(try machoSectionAt(file, header: header))
+			sections.push(try MachoSection.read(file, header: header))
 		end 'sections'
 		if segments.count() > machoMostSections or sections.count() > machoMostSections then throw target.FieldError.impossible("more segments or sections than a symbol can number", at: command.start)
 	end 'commands'
 	return MachoLayout.make(segments, sections: sections)
 end 'machoLayoutOf'
-
-function machoSectionAt(file ByteArray, header target.FileSpan) returns MachoSection throws target.FieldError
-	let what = "a section header"
-	let name = try machoNameWithin(file, holder: header, at: 0, what: what)
-	let segment = try machoNameWithin(file, holder: header, at: sectionSegmentAt, what: what)
-	let address = try littleWithin(file, span: header, at: sectionAddressAt, width: target.u64FieldBytes, what: what)
-	let size = try littleWithin(file, span: header, at: target.sectSizeField, width: target.u64FieldBytes, what: what)
-	let flags = try littleWithin(file, span: header, at: sectionFlagsAt, width: target.u32FieldBytes, what: what)
-	return MachoSection.make(segment, name: name, address: address, size: size, flags: flags)
-end 'machoSectionAt'
 
 // machoNameWithin is a segment's or a section's name, in its field of a command or a header.
 function machoNameWithin(file ByteArray, holder target.FileSpan, at Count, what String) returns String throws target.FieldError
