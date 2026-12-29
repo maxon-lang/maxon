@@ -236,23 +236,29 @@ function spanFindRun(bytes Count, size Count, needle Count, length Count, rarest
 			if __Builtins.cpuHasAvx2() then return spanFindRun256(bytes, places: places, needle: needle, length: length, firstAt: firstAt, secondAt: secondAt)
 		end 'wide'
 	#endif
-	let firstWanted = __Raw.vectorOfWords(spreadByte(firstByte), high: spreadByte(firstByte))
-	let secondWanted = __Raw.vectorOfWords(spreadByte(secondByte), high: spreadByte(secondByte))
+	let firstSpread = spreadByte(firstByte)
+	let secondSpread = spreadByte(secondByte)
 	let last = __Raw.wrappingSub(places, right: spanVectorBytes)
 	var at = 0 as Count
 	var strays = 0 as Count
-	while true 'vectors'
-		let first = __Raw.vectorCompareBytesEqual(__Raw.vectorLoad(bytes, offset: __Raw.wrappingAdd(at, right: firstAt)), right: firstWanted)
-		let second = __Raw.vectorCompareBytesEqual(__Raw.vectorLoad(bytes, offset: __Raw.wrappingAdd(at, right: secondAt)), right: secondWanted)
-		let mask = __Raw.vectorMatchMask(__Raw.vectorAnd(first, right: second))
-		if mask != 0 'candidates'
-			let found = firstRunOf(mask, bytes: bytes, at: at, needle: needle, length: length, strays: strays)
-			if found != 0 then return found
-			if tooManyStrays(strays, passed: at) then return spanFindRolling(bytes, places: places, needle: needle, length: length, from: at)
-		end 'candidates'
+	while true 'outer'
+		let firstWanted = __Raw.vectorOfWords(firstSpread, high: firstSpread)
+		let secondWanted = __Raw.vectorOfWords(secondSpread, high: secondSpread)
+		var mask = 0 as Count
+		while true 'vectors'
+			let first = __Raw.vectorCompareBytesEqual(__Raw.vectorLoad(bytes, offset: __Raw.wrappingAdd(at, right: firstAt)), right: firstWanted)
+			let second = __Raw.vectorCompareBytesEqual(__Raw.vectorLoad(bytes, offset: __Raw.wrappingAdd(at, right: secondAt)), right: secondWanted)
+			mask = __Raw.vectorMatchMask(__Raw.vectorAnd(first, right: second))
+			if mask != 0 then break 'vectors'
+			if at == last then return 0
+			at = min(__Raw.wrappingAdd(at, right: spanVectorBytes), last)
+		end 'vectors'
+		let found = firstRunOf(mask, bytes: bytes, at: at, needle: needle, length: length, strays: strays)
+		if found != 0 then return found
+		if tooManyStrays(strays, passed: at) then return spanFindRolling(bytes, places: places, needle: needle, length: length, from: at)
 		if at == last then return 0
 		at = min(__Raw.wrappingAdd(at, right: spanVectorBytes), last)
-	end 'vectors'
+	end 'outer'
 	panic("spanFindRun: the search returns at the last vector")
 end 'spanFindRun'
 
@@ -292,32 +298,36 @@ end 'firstRunOf'
 		__Raw.avx2Level()
 		let firstSpread = spreadByte(__Raw.loadByte(needle, offset: firstAt))
 		let secondSpread = spreadByte(__Raw.loadByte(needle, offset: secondAt))
-		let firstWanted = __Raw.vector256OfWords(firstSpread, w1: firstSpread, w2: firstSpread, w3: firstSpread)
-		let secondWanted = __Raw.vector256OfWords(secondSpread, w1: secondSpread, w2: secondSpread, w3: secondSpread)
 		let firstBytes = __Raw.wrappingAdd(bytes, right: firstAt)
 		let secondBytes = __Raw.wrappingAdd(bytes, right: secondAt)
 		let last = __Raw.wrappingSub(places, right: spanVector256Bytes)
 		var at = 0 as Count
 		var strays = 0 as Count
-		while true 'vectors'
-			while __Raw.wrappingAdd(at, right: spanTrip256Bytes) <= last 'pairs'
-				let next = __Raw.wrappingAdd(at, right: spanVector256Bytes)
-				let near = __Raw.vector256And(__Raw.vector256CompareBytesEqual(__Raw.vector256Load(firstBytes, offset: at), right: firstWanted), right: __Raw.vector256CompareBytesEqual(__Raw.vector256Load(secondBytes, offset: at), right: secondWanted))
-				let far = __Raw.vector256And(__Raw.vector256CompareBytesEqual(__Raw.vector256Load(firstBytes, offset: next), right: firstWanted), right: __Raw.vector256CompareBytesEqual(__Raw.vector256Load(secondBytes, offset: next), right: secondWanted))
-				if __Raw.vector256MatchMask(__Raw.vector256Or(near, right: far)) != 0 then break 'pairs'
-				at = __Raw.wrappingAdd(at, right: spanTrip256Bytes)
-			end 'pairs'
-			let first = __Raw.vector256CompareBytesEqual(__Raw.vector256Load(firstBytes, offset: at), right: firstWanted)
-			let second = __Raw.vector256CompareBytesEqual(__Raw.vector256Load(secondBytes, offset: at), right: secondWanted)
-			let mask = __Raw.vector256MatchMask(__Raw.vector256And(first, right: second))
-			if mask != 0 'candidates'
-				let found = firstRunOf(mask, bytes: bytes, at: at, needle: needle, length: length, strays: strays)
-				if found != 0 then return found
-				if tooManyStrays(strays, passed: at) then return spanFindRolling(bytes, places: places, needle: needle, length: length, from: at)
-			end 'candidates'
+		while true 'outer'
+			let firstWanted = __Raw.vector256OfWords(firstSpread, w1: firstSpread, w2: firstSpread, w3: firstSpread)
+			let secondWanted = __Raw.vector256OfWords(secondSpread, w1: secondSpread, w2: secondSpread, w3: secondSpread)
+			var mask = 0 as Count
+			while true 'vectors'
+				while __Raw.wrappingAdd(at, right: spanTrip256Bytes) <= last 'pairs'
+					let next = __Raw.wrappingAdd(at, right: spanVector256Bytes)
+					let near = __Raw.vector256And(__Raw.vector256CompareBytesEqual(__Raw.vector256Load(firstBytes, offset: at), right: firstWanted), right: __Raw.vector256CompareBytesEqual(__Raw.vector256Load(secondBytes, offset: at), right: secondWanted))
+					let far = __Raw.vector256And(__Raw.vector256CompareBytesEqual(__Raw.vector256Load(firstBytes, offset: next), right: firstWanted), right: __Raw.vector256CompareBytesEqual(__Raw.vector256Load(secondBytes, offset: next), right: secondWanted))
+					if __Raw.vector256MatchMask(__Raw.vector256Or(near, right: far)) != 0 then break 'pairs'
+					at = __Raw.wrappingAdd(at, right: spanTrip256Bytes)
+				end 'pairs'
+				let first = __Raw.vector256CompareBytesEqual(__Raw.vector256Load(firstBytes, offset: at), right: firstWanted)
+				let second = __Raw.vector256CompareBytesEqual(__Raw.vector256Load(secondBytes, offset: at), right: secondWanted)
+				mask = __Raw.vector256MatchMask(__Raw.vector256And(first, right: second))
+				if mask != 0 then break 'vectors'
+				if at == last then return 0
+				at = min(__Raw.wrappingAdd(at, right: spanVector256Bytes), last)
+			end 'vectors'
+			let found = firstRunOf(mask, bytes: bytes, at: at, needle: needle, length: length, strays: strays)
+			if found != 0 then return found
+			if tooManyStrays(strays, passed: at) then return spanFindRolling(bytes, places: places, needle: needle, length: length, from: at)
 			if at == last then return 0
 			at = min(__Raw.wrappingAdd(at, right: spanVector256Bytes), last)
-		end 'vectors'
+		end 'outer'
 		panic("spanFindRun256: the search returns at the last vector")
 	end 'spanFindRun256'
 #endif

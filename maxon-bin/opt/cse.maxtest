@@ -444,3 +444,39 @@ test 'an atomic, a release and a raw store of the word just read from its place 
 		if storeGoes(p, between: Interposed.nothing, by: by) then panic("{by.name}: the store goes")
 	end 'by'
 end 'an atomic, a release and a raw store of the word just read from its place stay'
+
+function vecWordFrom(mutates b ir.Builder, block ir.BlockID, low ir.Reg, high ir.Reg) returns ir.Reg
+	let v = b.f.newReg(ir.IrKind.kindVector)
+	b.emit(block, i: ir.newVecFromWords(v, low: low, high: high))
+	let word = b.f.newReg(ir.IrKind.kindScalar)
+	b.emit(block, i: ir.newVecWord(word, src: v, lane: 0))
+	return word
+end 'vecWordFrom'
+
+function vectorFromWordsCount(withCall bool) returns Count
+	var p = ir.irProject()
+	var s = TwoWords.start(p)
+	let w1 = vecWordFrom(s.b.b, block: s.entry, low: s.x, high: s.y)
+	if withCall 'call'
+		let called = s.b.b.f.newReg(ir.IrKind.kindScalar)
+		let callInstr = interposed(s, first: w1, made: called, between: Interposed.call)
+		s.b.b.emit(s.entry, i: callInstr)
+	end 'call'
+	let w2 = vecWordFrom(s.b.b, block: s.entry, low: s.x, high: s.y)
+	let sum = s.b.bin(s.entry, op: ir.BinOp.binAdd, left: w1, right: w2, fail: ir.noBlock)
+	s.b.b.terminate(s.entry, t: ir.newRet(sum))
+	var f = s.b.b.finish()
+	_ = eliminated(f)
+	var count = 0 as Count
+	for x in f.instrs 'instrs'
+		if x.op == ir.Opcode.opVecFromWords then count = table.successor(count)
+	end 'instrs'
+	return count
+end 'vectorFromWordsCount'
+
+test 'two equal vector values stay separate across a call and merge with no call between them'
+	let acrossCall = vectorFromWordsCount(true)
+	if acrossCall != 2 then panic("with a call between them: {acrossCall} opVecFromWords, want 2")
+	let withoutCall = vectorFromWordsCount(false)
+	if withoutCall != 1 then panic("with no call between them: {withoutCall} opVecFromWords, want 1")
+end 'two equal vector values stay separate across a call and merge with no call between them'

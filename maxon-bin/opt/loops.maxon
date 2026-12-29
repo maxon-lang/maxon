@@ -30,6 +30,8 @@ export type LoopFacts
 	// elements of arrays.
 	export var clobbersOutside as Array with bool
 	export var lastOutside as Array with Count
+	// calls is whether each loop holds an instruction that makes a call.
+	export var calls as Array with bool
 	// By loop: whether its clobbers are none, all box writes through one place (boxPlace) of one form, or any others.
 	var boxState as Array with Count
 	var boxPlace as ir.RegList
@@ -41,7 +43,7 @@ export type LoopFacts
 	var pairTo as Array with Count
 
 	export static function new() returns LoopFacts
-		return LoopFacts{loops: ir.GraphLoops.new(), headerOf: Array.create(0), clobbers: Array.create(0), lastClobber: Array.create(0), clobbersOutside: Array.create(0), lastOutside: Array.create(0), boxState: Array.create(0), boxPlace: ir.RegList.create(0), owns: Array.create(0), members: table.Csr.new(), pairFrom: Array.create(0), pairTo: Array.create(0)}
+		return LoopFacts{loops: ir.GraphLoops.new(), headerOf: Array.create(0), clobbers: Array.create(0), lastClobber: Array.create(0), clobbersOutside: Array.create(0), lastOutside: Array.create(0), calls: Array.create(0), boxState: Array.create(0), boxPlace: ir.RegList.create(0), owns: Array.create(0), members: table.Csr.new(), pairFrom: Array.create(0), pairTo: Array.create(0)}
 	end 'new'
 
 	// find finds the facts of f, whose flow is built.
@@ -59,6 +61,7 @@ export type LoopFacts
 		ir.resetFlags(clobbers, n: loops.loopCount())
 		table.resetCounts(lastOutside, n: segs)
 		ir.resetFlags(clobbersOutside, n: loops.loopCount())
+		ir.resetFlags(calls, n: loops.loopCount())
 		table.resetCounts(boxState, n: loops.loopCount())
 		ir.resetFlags(owns, n: loops.loopCount())
 		boxPlace.clear()
@@ -69,7 +72,9 @@ export type LoopFacts
 			var state = noBoxWrites
 			var place = ir.noReg
 			var owned = false
+			var hasCall = false
 			for k in flow.segFirstAt(s) upto flow.segEndAt(s) 'instrs'
+				if (ir.opEffects(f.instrAt(k).op) and ir.effectCalls) != 0 then hasCall = true
 				if motionOf(f.instrAt(k)) == Motion.clobber 'clobber'
 					let isOwn = f.instrAt(k).op == ir.Opcode.opOwnAt
 					if isOwn then owned = true
@@ -92,6 +97,7 @@ export type LoopFacts
 			if flow.graph.reachedAt(s) 'marks'
 				if (try lastClobber.get(s) otherwise panic("lastClobber: index out of range")) != noClobber then markLoops(loops, s: s, marks: clobbers)
 				if (try lastOutside.get(s) otherwise panic("lastOutside: index out of range")) != noClobber then markLoops(loops, s: s, marks: clobbersOutside)
+				if hasCall then markLoops(loops, s: s, marks: calls)
 				if owned then markLoops(loops, s: s, marks: owns)
 				if state != noBoxWrites then self.markPlaces(f, defs: flow.defs, s: s, state: state, place: place)
 			end 'marks'

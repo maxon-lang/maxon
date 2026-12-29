@@ -587,12 +587,7 @@ function expectBuffersRead(write LoopedWrite, growth LoopedGrowth, stayed Count)
 			_ = ownsAt(c, into: body, growing: growing)
 		end 'own'
 	end 'owns'
-	let next = c.added(writesBody, left: i, right: c.one)
-	c.below(writesBody, value: next, body: writesLatch, exit: writesExit)
-	c.jump(writesLatch, to: writesBody, args: ir.regs1(next))
-	var f = c.found(writesExit, result: i)
-	_ = hoistVerified(p, f: f, c: c)
-	expectInLoop(f, op: ir.Opcode.opBuffer, want: stayed, label: "{write.name}, {growth.name}")
+	finishAndExpectInLoop(p, c: c, i: i, result: i, op: ir.Opcode.opBuffer, want: stayed, label: "{write.name}, {growth.name}")
 end 'expectBuffersRead'
 
 // A store through an element's address writes inside a buffer, whatever its width, so no box's word changes under it.
@@ -607,3 +602,33 @@ test 'a loop that stores through element addresses and may grow or own an array 
 		expectBuffersRead(LoopedWrite.halfWord, growth: growth, stayed: writesArrays)
 	end 'growths'
 end 'a loop that stores through element addresses and may grow or own an array reads its buffers on each pass'
+
+function finishAndExpectInLoop(p ast.Project, mutates c Counting, i ir.Reg, result ir.Reg, op ir.Opcode, want Count, label String)
+	let next = c.added(writesBody, left: i, right: c.one)
+	c.below(writesBody, value: next, body: writesLatch, exit: writesExit)
+	c.jump(writesLatch, to: writesBody, args: ir.regs1(next))
+	var f = c.found(writesExit, result: result)
+	_ = hoistVerified(p, f: f, c: c)
+	expectInLoop(f, op: op, want: want, label: label)
+end 'finishAndExpectInLoop'
+
+function expectVectorInLoop(withCall bool, stayed Count)
+	var p = ir.irProject()
+	var c = Counting.open(p, count: writesBlocks)
+	let x = c.bp.loadedParam(c.block(writesEntry), param: 0)
+	c.jump(writesEntry, to: writesBody, args: ir.regs1(c.zero))
+	let body = c.block(writesBody)
+	let i = c.bp.param(body)
+	let word = vecWordFrom(c.bp.b, block: body, low: x, high: x)
+	if withCall 'call'
+		let answer = c.bp.b.f.newReg(ir.IrKind.kindScalar)
+		let called = c.bp.b.callCode(answer, args: ir.regs1(word))
+		c.bp.b.emit(body, i: called)
+	end 'call'
+	finishAndExpectInLoop(p, c: c, i: i, result: word, op: ir.Opcode.opVecFromWords, want: stayed, label: "withCall={withCall}")
+end 'expectVectorInLoop'
+
+test 'a pure vector value stays in a loop that calls and is hoisted from one that does not'
+	expectVectorInLoop(true, stayed: 1)
+	expectVectorInLoop(false, stayed: 0)
+end 'a pure vector value stays in a loop that calls and is hoisted from one that does not'
