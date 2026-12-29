@@ -354,14 +354,18 @@ end 'isHeldBy'
 // in the binding's block until the block ends or the statement runs again (ir.keepValue), and a local of its own, named as
 // the program writes the value, stands for it from here on (placeBases), which the binding holds as it holds a place. A
 // value lowering does not hold as a temporary of its own (a box, a handle, a raw read, no managed value) is not kept.
-function keepValue(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, value ast.NodeID) returns bool
+// Where taker takes value over, lowering holds taker's in its place, so that is what is kept, and the one local stands for
+// both.
+function keepValue(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, value ast.NodeID, taker ast.NodeID) returns bool
 	if not o.keeping.isSome() then return false
-	let made = lentBase(o, ms: ms, e: value)
+	let made = lentBase(o, ms: ms, e: taker)
+	let within = lentBase(o, ms: ms, e: value)
 	let ty = ownType(o, node: made)
 	if not ast.isManagedType(ms.types, reads: p.types, t: ty) or ast.boxedTo(o.c.typing, node: made) != ast.noType then return false
 	if o.c.typing.ownerHandles.has(made as Count) or o.c.typing.rawReads.has(made as Count) then return false
 	if o.judging 'judged'
 		o.judged.made.push(made)
+		if within != made then o.judged.made.push(within)
 		return true
 	end 'judged'
 	var kept as ast.LocalID
@@ -370,6 +374,7 @@ function keepValue(mutates o Ownership, p ast.Project, mutates ms ast.ModuleStat
 		none then kept = o.c.typing.allocLocal(ast.LocalEntry.make(writtenText(ms.tree(), e: made), ty: ty, isVar: false, isParam: false, conv: ast.Convention.convLet, definedAt: made))
 	end 'known'
 	o.c.typing.keptValues.insert(made as Count, value: kept)
+	o.c.typing.keptValues.insert(within as Count, value: kept)
 	keepFor(o, kept: kept)
 	return true
 end 'keepValue'
@@ -459,7 +464,7 @@ function temporaryIn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSt
 		var found as Option with Lender
 		match base 'base'
 			lent(_, call, through) then found = temporaryLender(o, p: p, ms: ms, call: call, fallback: fallback or through)
-			own(value, through) then found = temporaryValue(o, p: p, ms: ms, e: value, fallback: fallback or through)
+			own(value, taker, through) then found = temporaryValue(o, p: p, ms: ms, e: value, taker: taker, fallback: fallback or through)
 			held(_, _) then found = Option.none
 		end 'base'
 		if found.isSome() then return found
@@ -492,11 +497,12 @@ function temporaryArgument(mutates o Ownership, p ast.Project, mutates ms ast.Mo
 end 'temporaryArgument'
 
 // temporaryValue is e where it is a value made in the statement, which no call lends and the statement drops: one that a
-// binding keeps (keepValue), reached through a fallback (fallback) or a constant built where it is read, is not.
-function temporaryValue(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, fallback bool) returns Option with Lender
+// binding keeps (keepValue), reached through a fallback (fallback) or a constant built where it is read, is not. taker is what
+// takes the value over (PlaceBase.own).
+function temporaryValue(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, taker ast.NodeID, fallback bool) returns Option with Lender
 	if outlivesStatement(o, p: p, ms: ms, e: e) then return Option.none
 	let made = lentBase(o, ms: ms, e: e)
-	if (fallback or builtAtRead(o.c, p: p, ms: ms, e: made, t: ownType(o, node: made), judging: o.judging)) and keepValue(o, p: p, ms: ms, value: e) 'kept'
+	if (fallback or builtAtRead(o.c, p: p, ms: ms, e: made, t: ownType(o, node: made), judging: o.judging)) and keepValue(o, p: p, ms: ms, value: e, taker: taker) 'kept'
 		// Only the value is kept for the binding: a temporary that it borrows ends with the statement.
 		let ends = holdsBorrowOf(o, p: p, ms: ms, t: ownType(o, node: made)) and valueBorrows(o, p: p, ms: ms, e: made, fallback: false).untracked
 		return Option.some(Lender.written(e)) if ends else Option.none
@@ -1513,7 +1519,7 @@ function requireReturnedInPlace(mutates o Ownership, p ast.Project, mutates ms a
 	if not lendsToBeChanged(o, p: p, ms: ms) or ast.boxedTo(o.c.typing, node: e) != ast.noType or readsLentTry(o, ms: ms, e: e) then return
 	for base in placeBases(o, p: p, ms: ms, e: e, byAddress: true) 'bases'
 		match base 'base'
-			own(value, _) then requireValueInPlace(o, p: p, ms: ms, e: value)
+			own(value, _, _) then requireValueInPlace(o, p: p, ms: ms, e: value)
 			lent(_, _, _) then break
 			held(_, _) then break
 		end 'base'

@@ -423,8 +423,10 @@ union PlaceBase
 	// lent is the call of a function that returns the borrowed place that value is, or is a part of (ast.lendingCall): the
 	// place lies in what the call is lent (lenders).
 	lent(value ast.NodeID, call ast.NodeID, fallback bool)
-	// own is a value of no such call: the place it names, or a value of its own.
-	own(value ast.NodeID, fallback bool)
+	// own is a value of no such call: the place it names, or a value of its own. taker is what takes a value of its own over and
+	// gives it on, the outermost cast or conditional of function values around it (functionOperands), and else value: what a
+	// binding that keeps value has to keep.
+	own(value ast.NodeID, taker ast.NodeID, fallback bool)
 	// held is a value made in the statement that a local stands for: a fallback made where a lent try stands, which lies in
 	// the local the checker declared for it (check.holdFallback) until the block around the try ends, or a value a binding
 	// keeps (ast.keptValue).
@@ -441,11 +443,12 @@ typealias PlaceBases = Array with PlaceBase
 // copy of the reference, which has none, so they are values of their own there.
 function placeBases(o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID, byAddress bool = false) returns PlaceBases
 	var out = PlaceBases.create(0)
-	addPlaceBases(o, p: p, ms: ms, e: e, fallback: false, byAddress: byAddress, out: out)
+	addPlaceBases(o, p: p, ms: ms, e: e, taker: 0 as ast.NodeID, fallback: false, byAddress: byAddress, out: out)
 	return out
 end 'placeBases'
 
-function addPlaceBases(o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID, fallback bool, byAddress bool, mutates out PlaceBases)
+// addPlaceBases is placeBases of e, which the value taker takes over (PlaceBase.own), or none where that is 0.
+function addPlaceBases(o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID, taker ast.NodeID, fallback bool, byAddress bool, mutates out PlaceBases)
 	let n = lentBase(o, ms: ms, e: e)
 	let source = ast.valueSource(ms.tree(), typing: o.c.typing, e: n)
 	// Whether the form of n says what its place lies in, so that n itself is no base.
@@ -453,8 +456,8 @@ function addPlaceBases(o Ownership, p ast.Project, ms ast.ModuleState, e ast.Nod
 		samePlace or
 		converted or
 		chosen or
-		matched gives not byAddress and addOperandBases(o, p: p, ms: ms, e: n, source: source, fallback: fallback, out: out)
-		tried gives isLentTryOwn(o, ms: ms, e: n) and addLentTryBases(o, p: p, ms: ms, e: n, fallback: fallback, byAddress: byAddress, out: out)
+		matched gives not byAddress and addOperandBases(o, p: p, ms: ms, e: n, source: source, taker: taker, fallback: fallback, out: out)
+		tried gives isLentTryOwn(o, ms: ms, e: n) and addLentTryBases(o, p: p, ms: ms, e: n, taker: taker, fallback: fallback, byAddress: byAddress, out: out)
 		called or
 		awaited gives addCallBase(o, ms: ms, e: e, n: n, fallback: fallback, out: out)
 		view or
@@ -470,32 +473,32 @@ function addPlaceBases(o Ownership, p ast.Project, ms ast.ModuleState, e ast.Nod
 	if answered then return
 	match ast.keptValue(o.c.typing, e: n) 'kept'
 		some(local) then out.push(PlaceBase.held(e, local: local))
-		none then out.push(PlaceBase.own(e, fallback: fallback))
+		none then out.push(PlaceBase.own(e, taker: e if taker == 0 else taker, fallback: fallback))
 	end 'kept'
 end 'addPlaceBases'
 
 // addOperandBases adds the bases of the operands of e (functionOperands), and is whether it has any.
-function addOperandBases(o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID, source ast.ValueSource, fallback bool, mutates out PlaceBases) returns bool
+function addOperandBases(o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID, source ast.ValueSource, taker ast.NodeID, fallback bool, mutates out PlaceBases) returns bool
 	let operands = functionOperands(o, p: p, ms: ms, e: e, source: source)
 	for operand in operands 'operands'
-		addPlaceBases(o, p: p, ms: ms, e: operand, fallback: fallback, byAddress: false, out: out)
+		addPlaceBases(o, p: p, ms: ms, e: operand, taker: e if taker == 0 else taker, fallback: fallback, byAddress: false, out: out)
 	end 'operands'
 	return not operands.isEmpty()
 end 'addOperandBases'
 
 // addLentTryBases adds the bases of each value that the lent try e gives, and is true.
-function addLentTryBases(o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID, fallback bool, byAddress bool, mutates out PlaceBases) returns bool
+function addLentTryBases(o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID, taker ast.NodeID, fallback bool, byAddress bool, mutates out PlaceBases) returns bool
 	let failure = ast.tryFallback(ms.tree(), e: e)
 	for tried in triedValues(o, p: p, ms: ms, e: e) 'tried'
 		if isCopiedIntoBox(o, p: p, ms: ms, e: tried) then continue 'tried'
 		if tried != failure 'success'
-			addPlaceBases(o, p: p, ms: ms, e: tried, fallback: fallback, byAddress: byAddress, out: out)
+			addPlaceBases(o, p: p, ms: ms, e: tried, taker: taker, fallback: fallback, byAddress: byAddress, out: out)
 			continue 'tried'
 		end 'success'
 		match ast.fallbackHold(o.c.typing, e: e) 'hold'
 			// A fallback that leaves with a coroutine is a temporary of the argument, which the block holds nothing of.
-			some(local) then out.push(PlaceBase.own(tried, fallback: false) if ast.fallbackLeaves(o.c.typing, e: e) else PlaceBase.held(tried, local: local))
-			none then addPlaceBases(o, p: p, ms: ms, e: tried, fallback: true, byAddress: byAddress, out: out)
+			some(local) then out.push(PlaceBase.own(tried, taker: tried, fallback: false) if ast.fallbackLeaves(o.c.typing, e: e) else PlaceBase.held(tried, local: local))
+			none then addPlaceBases(o, p: p, ms: ms, e: tried, taker: taker, fallback: true, byAddress: byAddress, out: out)
 		end 'hold'
 	end 'tried'
 	return true
@@ -763,7 +766,7 @@ function addLentPlaces(mutates o Ownership, p ast.Project, mutates ms ast.Module
 	for base in placeBases(o, p: p, ms: ms, e: e) 'bases'
 		match base 'base'
 			lent(_, call, _) then addLenderPaths(o, p: p, ms: ms, call: call, out: out)
-			own(value, _) then addValuePaths(o, p: p, ms: ms, e: value, out: out)
+			own(value, _, _) then addValuePaths(o, p: p, ms: ms, e: value, out: out)
 			held(value, local) then addHeldPaths(o, p: p, ms: ms, e: value, local: local, out: out)
 		end 'base'
 	end 'bases'

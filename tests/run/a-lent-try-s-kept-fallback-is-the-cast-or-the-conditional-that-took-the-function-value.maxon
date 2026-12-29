@@ -1,0 +1,177 @@
+// A binding keeps the function value that the fallback of a lent try makes where a cast, a conditional or a match gives it on,
+// one in another and through a call, a method or a default, as it keeps one that a call lends as it was made. Each is read after its
+// statement, while other function values are made, and dropped once.
+//> closure cast 7
+//> call cast 7
+//> conditional 7
+//> conditional of a place 1
+//> conditional in a conditional 7
+//> cast of a conditional 7
+//> cast of a match 7
+//> conditional of a match 7
+//> success of a nested try 7
+//> fallback of a nested try 7
+//> cast of a nested try 7
+//> cast of a lent call 7
+//> method 7
+//> generic 7
+//> default 3
+//> captured 7
+//> var 2 0
+//> var 2 1
+//> var 2 2
+//> var after 2 2
+//> left 0
+//> left 2
+//> left after 2
+typealias Num = int(0 to 1000000)
+
+typealias Reader = function() returns Num
+
+typealias Source = function() returns Num
+
+enum Boom implements Error
+	bang
+end 'Boom'
+
+type Lender
+	static function make() returns Self
+		return Self{}
+	end 'make'
+
+	function lent(f Reader) returns borrowed Reader
+		return f
+	end 'lent'
+end 'Lender'
+
+function lend(f Reader) returns borrowed Reader
+	return f
+end 'lend'
+
+function lendAny(f T) uses T returns borrowed T
+	return f
+end 'lendAny'
+
+function lendSource(f Source) returns borrowed Source
+	return f
+end 'lendSource'
+
+function same(f Reader, no bool) returns borrowed Reader throws Boom
+	if no then throw Boom.bang
+	return f
+end 'same'
+
+function lendDefault(f Reader = source("abc") as Reader) returns borrowed Reader
+	return f
+end 'lendDefault'
+
+function length(s String) returns Num
+	return try s.byteLength() as Num otherwise 0
+end 'length'
+
+function source(a String) returns Source
+	let text = "{a}"
+	return function() gives length(text)
+end 'source'
+
+function reader(a String) returns Reader
+	return source(a) as Reader
+end 'reader'
+
+function show(name String, f Reader)
+	for i in 0 upto 4 'others'
+		_ = source("another function value {i}")()
+	end 'others'
+	print("{name} {f()}\n")
+end 'show'
+
+function casts(m Reader, a String)
+	let closure = try same(m, no: true) otherwise lend((function() gives length(a)) as Reader)
+	show("closure cast", f: closure)
+	let called = try same(m, no: true) otherwise lend(source(a) as Reader)
+	show("call cast", f: called)
+end 'casts'
+
+function conditionals(m Reader, a String, yes bool)
+	let made = try same(m, no: true) otherwise lend(reader(a) if yes else m)
+	show("conditional", f: made)
+	let place = try same(m, no: true) otherwise lend(m if yes else reader(a))
+	show("conditional of a place", f: place)
+	let nested = try same(m, no: true) otherwise lend((reader(a) if yes else m) if yes else reader("no"))
+	show("conditional in a conditional", f: nested)
+	let cast = try same(m, no: true) otherwise lend((source(a) if yes else source("no")) as Reader)
+	show("cast of a conditional", f: cast)
+end 'conditionals'
+
+function matches(m Reader, a String, n Num)
+	let cast = try same(m, no: true) otherwise lend((match n 'cast'
+		1 gives source(a)
+		default gives source("no")
+	end 'cast') as Reader)
+	show("cast of a match", f: cast)
+	let chosen = try same(m, no: true) otherwise lend((match n 'chosen'
+		1 gives reader(a)
+		default gives m
+	end 'chosen') if n == 1 else m)
+	show("conditional of a match", f: chosen)
+end 'matches'
+
+function nestedTries(m Reader, a String)
+	let success = try same(m, no: true) otherwise try same(source(a) as Reader, no: false) otherwise m
+	show("success of a nested try", f: success)
+	let fallback = try same(m, no: true) otherwise lend(try same(m, no: true) otherwise lend(source(a) as Reader))
+	show("fallback of a nested try", f: fallback)
+	let s = source("no")
+	let inner = try same(m, no: true) otherwise lend((try sameSource(s, no: true) otherwise lendSource(reader(a) as Source)) as Reader)
+	show("cast of a nested try", f: inner)
+	let lent = try same(m, no: true) otherwise lend(lendSource(reader(a) as Source) as Reader)
+	show("cast of a lent call", f: lent)
+end 'nestedTries'
+
+function sameSource(f Source, no bool) returns borrowed Source throws Boom
+	if no then throw Boom.bang
+	return f
+end 'sameSource'
+
+function calls(m Reader, a String)
+	let method = try same(m, no: true) otherwise Lender.make().lent(source(a) as Reader)
+	show("method", f: method)
+	let generic = try same(m, no: true) otherwise lendAny(source(a) as Reader)
+	show("generic", f: generic)
+	let omitted = try same(m, no: true) otherwise lendDefault()
+	show("default", f: omitted)
+	let held = try same(m, no: true) otherwise lend(source(a) as Reader)
+	let captured = function() gives held()
+	show("captured", f: captured)
+end 'calls'
+
+function vars(m Reader)
+	var r = lend(m)
+	for i in 0 upto 3 'runs'
+		r = try same(m, no: true) otherwise lend(source("r{i}") as Reader if i >= 0 else m)
+		show("var {r()}", f: function() gives i as Num)
+	end 'runs'
+	show("var after {r()}", f: function() gives 2)
+end 'vars'
+
+function leaves(m Reader)
+	var r = lend(m)
+	for i in 0 upto 3 'runs'
+		r = try same(m, no: true) otherwise (try same(source("r{i}") as Reader, no: i == 1) otherwise continue 'runs')
+		show("left", f: function() gives i as Num)
+	end 'runs'
+	show("left after", f: r)
+end 'leaves'
+
+function main() returns ExitCode
+	let m = reader("m")
+	let a = "text {10}"
+	casts(m, a: a)
+	conditionals(m, a: a, yes: true)
+	matches(m, a: a, n: 1)
+	nestedTries(m, a: a)
+	calls(m, a: a)
+	vars(m)
+	leaves(m)
+	return 0
+end 'main'

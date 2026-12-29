@@ -1,0 +1,62 @@
+// A binding keeps a function value made in its statement only where it reaches it through the fallback of a lent try, a cast or
+// a conditional that gives it on notwithstanding, and a var declared outside the block that keeps it may not be given it.
+typealias Num = int(0 to 1000000)
+
+typealias Reader = function() returns Num
+
+typealias Source = function() returns Num
+
+enum Boom implements Error
+	bang
+end 'Boom'
+
+function lend(f Reader) returns borrowed Reader
+	return f
+end 'lend'
+
+function same(f Reader, no bool) returns borrowed Reader throws Boom
+	if no then throw Boom.bang
+	return f
+end 'same'
+
+function source(n Num) returns Source
+	return function() gives n
+end 'source'
+
+function direct()
+	let cast = lend(source(1) as Reader)
+	print("{cast()}\n")
+end 'direct'
+
+function directChosen(m Reader, yes bool)
+	let chosen = lend(source(2) as Reader if yes else m)
+	print("{chosen()}\n")
+end 'directChosen'
+
+function success(m Reader)
+	let r = try same(source(3) as Reader, no: false) otherwise m
+	print("{r()}\n")
+end 'success'
+
+function outside(m Reader)
+	var r = lend(m)
+	for i in 0 upto 3 'runs'
+		let kept = try same(m, no: true) otherwise lend(source(4) as Reader)
+		r = lend(kept)
+	end 'runs'
+	print("{r()}\n")
+end 'outside'
+
+function given(m Reader, yes bool) returns borrowed Reader
+	return try same(m, no: true) otherwise lend(source(5) as Reader if yes else m)
+end 'given'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// expect-error: E3927 at 27:18 containing 'cast' is bound to what 'lend' lends from this value, which ends with the statement, so 'cast' would outlive it; copy what 'cast' is bound to with '.clone()', or bind the value to a variable first
+// expect-error: E3927 at 32:20 containing 'chosen' is bound to what 'lend' lends from this value, which ends with the statement, so 'chosen' would outlive it; copy what 'chosen' is bound to with '.clone()', or bind the value to a variable first
+// expect-error: E3927 at 37:19 containing 'r' is bound to what 'same' lends from this value, which ends with the statement, so 'r' would outlive it; copy what 'r' is bound to with '.clone()', or bind the value to a variable first
+// expect-error: E3927 at 45:7 containing 'r' holds only what it was bound to lends from, so it cannot be given what 'lend' lends from 'source(4) as Reader', which it could outlive
+// expect-error: E3926 at 51:46 containing 'given' returns a borrowed place, and this is a value made here
