@@ -2152,6 +2152,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-29 04:11:37 | bc63e8ef | An executable for Linux holds the code of a static library, and removes it from the program's memory before main | 562555 | 11973 | 10945 | 9882 | 27504128 | 2099.9 | 2215.1 | eric-pc x64-windows | Lint +4.7% since 1860e96c, Instructions +4.14% since f885fe9b | 5470 | 123621 | 4.5 | 1.8 | 1.0 | 34101 | — | 277150750975 (index 98.094215, f885fe9b) |
 | 2026-12-29 04:25:52 | 2cb54d66 | A var of a lent value that holds a borrow is given again what it borrows already | 562587 | 10435 | 10326 | 10022 | 27505216 | 2106.1 | 2218.1 | eric-pc x64-windows | Lint +3.2% since 1860e96c, Instructions +3.98% since f885fe9b | 5428 | 123621 | 2.2 | 1.0 | 0.5 | 33596 | — | 277438459582 (index 97.946435, f885fe9b) |
 | 2026-12-29 04:27:40 | fb42bac2 | A debugger asks nothing of a program after its end, and says a lost exit wherever the commands end | 562742 | 10244 | 10645 | 9927 | 27514688 | 2107.1 | 2218.2 | eric-pc x64-windows | Lint +3.6% since 1860e96c, Instructions +3.99% since f885fe9b | 5366 | 123621 | 1.5 | 1.7 | 0.4 | 33752 | — | 277204910471 (index 97.951992, f885fe9b) |
+| 2026-12-29 04:38:58 | d1a7d611 | Publish the end of a child's wait to its concurrent readers | 562783 | 10363 | 10511 | 9928 | 27515776 | 2112.8 | 2221.0 | eric-pc x64-windows | Lint +2.5% since 1860e96c, Instructions +3.98% since f885fe9b | 5438 | 123792 | 4.7 | 1.8 | 1.8 | 33392 | — | 277629758294 (index 97.939372, f885fe9b) |
 
 ## Accepted rises
 
@@ -3468,6 +3469,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-29 04:11:37 | bc63e8ef | eric-pc x64-windows | 6 | 51114856 | 11361.6 | 15734 | 1196.8 | 1.998 | 2.31 | 1.84 | — | 31683360 | 2.000 |
 | 2026-12-29 04:25:52 | 2cb54d66 | eric-pc x64-windows | 6 | 51114856 | 11361.6 | 15281 | 1197.9 | 1.998 | 2.15 | 1.80 | — | 31683360 | 2.000 |
 | 2026-12-29 04:27:40 | fb42bac2 | eric-pc x64-windows | 6 | 51114856 | 11361.6 | 15296 | 1198.9 | 1.998 | 2.07 | 1.79 | — | 31683360 | 2.000 |
+| 2026-12-29 04:38:58 | d1a7d611 | eric-pc x64-windows | 6 | 51125035 | 11362.8 | 15796 | 1194.1 | 1.998 | 2.35 | 1.86 | — | 31683366 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
