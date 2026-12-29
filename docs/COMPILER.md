@@ -1388,7 +1388,7 @@ link lays the frozen units out among the program's own in output order, "Output 
 the lanes of a parallel loop, on every core (`maxon-bin/driver/runner.maxon`): a lane asks the board, a service, for work and is
 given a test to compile, one execute of the task graph per test, or a compiled test whose executable it runs, and rests on a
 signal the board ends when it has none to give; the board keeps a slot for each test's result, starts tests while
-fewer than twice the workers are under way, lets at most a cap of executables run at once (half the workers, at least 1 and
+fewer than twice the workers are under way, lets at most a cap of executables run at once (half the workers rounded up, at least 1 and
 at most 8, or `--executables=N`; a lane waits while the executable it runs runs, so the cap keeps the others
 compiling, and the machine's load bounded, since each executable may start a worker per processor), and takes the results in, in the
 order of the tests, as soon as every one before them is in: the lines print as the run goes and are, with the summary, the
