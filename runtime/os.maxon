@@ -946,17 +946,34 @@ end 'pushEntryPath'
 	// osList is the path joined to the name of each entry of a directory whose name ends in suffix, `.` and `..` left out, in the
 	// order the system gives.
 	function osList(path String, suffix String, errorAddress Count) returns Count
-		return listing(path, suffix: suffix, kinds: false, errorAddress: errorAddress)
+		return listing(path, suffix: suffix, kinds: false, plain: false, errorAddress: errorAddress)
 	end 'osList'
 
 	// osListKinds is the name of each entry of a directory, `.` and `..` left out, after a byte that says its kind
-	// (pushEntryKind), in the order the system gives.
-	function osListKinds(path String, errorAddress Count) returns Count
-		return listing(path, suffix: "", kinds: true, errorAddress: errorAddress)
+	// (pushEntryKind), in the order the system gives. Where plain asks for it, the directory's file system is looked at once, and the byte
+	// of a plain file is entryKindPlain.
+	function osListKinds(path String, plain bool, errorAddress Count) returns Count
+		return listing(path, suffix: "", kinds: true, plain: plain, errorAddress: errorAddress)
 	end 'osListKinds'
+
+	// listingEnded is what a listing gives, its entries, or the case of the error that stopped it, 0 for none.
+	function listingEnded(entries Count, osError Count, errorAddress Count) returns Count
+		if osError != 0 'failed'
+			dropListing(entries)
+			endWithError(errorAddress, osError: osError, table: listFailures())
+			return noBox
+		end 'failed'
+		succeed(errorAddress)
+		return entries
+	end 'listingEnded'
 
 	// entryKindUnknown is the byte of an entry whose kind its directory does not tell.
 	let entryKindUnknown = 0x3F as Byte
+
+	// entryKindPlain is the byte of a regular file of a file system that fileSystemKnown answers for: a read of it that gives fewer bytes
+	// than it asked for, up to a place that is on no boundary of 4096 bytes, has come to its end, so no look at the file is needed to know
+	// that. No listing on Windows gives it.
+	let entryKindPlain = 0x2F as Byte
 
 	// entryKindZero is the byte of modeKindRegular, which those of the other kinds follow in their order.
 	let entryKindZero = 0x30 as Count
@@ -1874,7 +1891,7 @@ let nanosPerFileTimeStep = 100 as Count
 		return win32
 	end 'unlockFileHandle'
 
-	// The two classes of NtQueryVolumeInformationFile that fileIdentitiesUnique asks for: FileFsDeviceInformation, which fills a
+	// The two classes of NtQueryVolumeInformationFile that fileSystemKnown asks for: FileFsDeviceInformation, which fills a
 	// FILE_FS_DEVICE_INFORMATION, the kind of the volume's device and its characteristics, a DWORD each, and FileFsAttributeInformation,
 	// which fills a FILE_FS_ATTRIBUTE_INFORMATION, whose third DWORD is the length in bytes of the file system's name that follows it.
 	let volumeDeviceInformation = 4 as Count
@@ -1898,10 +1915,10 @@ let nanosPerFileTimeStep = 100 as Count
 
 	let fileRemoteDevice = 0x10 as Count
 
-	// fileIdentitiesUnique is whether the file system of an open file gives each of its files an identity of its own (logFileIdentity):
+	// fileSystemKnown is whether the file system of an open file gives each of its files an identity of its own (logFileIdentity):
 	// NTFS on a disk of the machine. A share names its server's file system, so the device is asked for too. ReFS has 128-bit ids, of
 	// which logFileIdentity has only a part where the system gives no FileIdInfo.
-	function fileIdentitiesUnique(file Count) returns bool
+	function fileSystemKnown(file Count) returns bool
 		let information = allocUncounted(volumeInformationBytes)
 		var unique = false
 		if volumeInformed(file, information: information, asks: volumeDeviceInformation) 'device'
@@ -1911,7 +1928,7 @@ let nanosPerFileTimeStep = 100 as Count
 		if unique then unique = volumeInformed(file, information: information, asks: volumeAttributeInformation) and wideIsText(__Raw.wrappingAdd(information, right: volumeNameOffset), bytes: __Raw.loadWord32(information, offset: volumeNameLengthOffset), text: "NTFS")
 		freeUncounted(information)
 		return unique
-	end 'fileIdentitiesUnique'
+	end 'fileSystemKnown'
 
 	// volumeInformed is ntdll's NtQueryVolumeInformationFile of an open file, in the blocking bracket, and whether it succeeded.
 	function volumeInformed(file Count, information Count, asks Count) returns bool
@@ -2864,6 +2881,9 @@ end 'osPathFrom'
 
 	// listedKind is the byte of the kind of the entry that a WIN32_FIND_DATAW holds. Of a mount point it cannot tell a junction from
 	// a mounted volume (statRecordVolumeRootOffset).
+	// looksAtPlain is whether an open of a plain file looks at its size all the same, which on Windows costs little beside the open.
+	let looksAtPlain = true
+
 	function listedKind(findData Count) returns Byte
 		let record = __Raw.frameBuffer(statRecordBytes)
 		fillWords(record, bytes: statRecordBytes, word: 0)
@@ -2880,7 +2900,7 @@ end 'osPathFrom'
 
 	// listing is osList, or with kinds osListKinds. Each name is made UTF-8 in scratch of the listing's own, where listsEntry tests
 	// it.
-	function listing(path String, suffix String, kinds bool, errorAddress Count) returns Count
+	function listing(path String, suffix String, kinds bool, plain bool, errorAddress Count) returns Count
 		let pattern = allocUncounted(__Raw.wrappingAdd(__Raw.stringLength(path), right: __Raw.stringLength(listPatternSuffix)))
 		let patternLength = storeNextText(pattern, offset: storeNextText(pattern, offset: 0, text: path), text: listPatternSuffix)
 		let widePattern = widePathOfBytes(pattern, length: patternLength)
@@ -2920,12 +2940,6 @@ end 'osPathFrom'
 		exitBlocking()
 		freeUncounted(utf8Name)
 		freeUncounted(findData)
-		if win32 != win32NoMoreFiles 'failedList'
-			dropListing(entries)
-			endWithError(errorAddress, osError: win32, table: listFailures())
-			return noBox
-		end 'failedList'
-		succeed(errorAddress)
-		return entries
+		return listingEnded(entries, osError: 0 if win32 == win32NoMoreFiles else win32, errorAddress: errorAddress)
 	end 'listing'
 #endif

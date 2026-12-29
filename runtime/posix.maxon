@@ -848,17 +848,32 @@
 	// direntTypeShift is how far below its place in an st_mode the type of a file lies in the d_type of a directory's record.
 	let direntTypeShift = 12
 
-	// listedKind is the byte of the kind of a d_type, which is 0 where the file system does not tell it.
-	function listedKind(fileType Byte) returns Byte
+	let looksAtPlain = false
+
+	// listedKind is the byte of the kind of a d_type, which is 0 where the file system does not tell it, and of a regular file regular.
+	function listedKind(fileType Byte, regular Byte) returns Byte
 		if fileType == 0 then return entryKindUnknown
+		if (fileType as Count) shl direntTypeShift == posixModeRegular then return regular
 		return entryKindByte(posixModeKind((fileType as Count) shl direntTypeShift))
 	end 'listedKind'
 
-	// listEntry puts the entry of the zero-terminated name at the end of a listing's entries (pushListed), unless it is `.` or `..`.
-	function listEntry(entries Count, path String, name Count, suffix String, kinds bool, fileType Byte)
+	// regularKind is the byte of the regular files of the directory open as fd, in a listing with kinds that plain asks for the plain ones.
+	function regularKind(fd Count, plain bool) returns Byte
+		return entryKindPlain if plain and fileSystemKnown(fd) else entryKindByte(modeKindRegular)
+	end 'regularKind'
+
+	// listEntry puts the entry of a directory's record at the end of a listing's entries (pushListed), unless it is `.` or `..`.
+	function listEntry(entries Count, path String, record Count, suffix String, kinds bool, regular Byte)
+		#if os(Linux)
+			let name = __Raw.wrappingAdd(record, right: linuxDirentNameOffset)
+			let fileType = __Raw.loadByte(record, offset: linuxDirentTypeOffset)
+		#else
+			let name = __Raw.wrappingAdd(record, right: macosDirentNameOffset)
+			let fileType = __Raw.loadByte(record, offset: macosDirentTypeOffset)
+		#endif
 		if isDotName(name) then return
 		let nameLength = cLength(name)
-		pushListed(entries, path: path, name: name, nameLength: nameLength, suffix: suffix, kinds: kinds, kind: listedKind(fileType))
+		pushListed(entries, path: path, name: name, nameLength: nameLength, suffix: suffix, kinds: kinds, kind: listedKind(fileType, regular: regular))
 	end 'listEntry'
 
 	// startTries is how many times the start of a thread is asked while the system answers EAGAIN, Go's 20.

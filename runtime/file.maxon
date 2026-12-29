@@ -51,6 +51,9 @@
 
 	let openToCreatePrivate = 7 as Count
 
+	// openToReadPlain is openToRead of a file that a listing said is plain (entryKindPlain).
+	let openToReadPlain = 8 as Count
+
 	function createsExclusively(how Count) returns bool
 		return how == openToCreate or how == openToCreateExecutable or how == openToCreatePrivate
 	end 'createsExclusively'
@@ -77,8 +80,9 @@
 	// fileOpen is the entry of every __Builtins open of a file. Every handle it opens is one a child
 	// does not inherit: close on exec on Linux and macOS, not inheritable on Windows. A handle that waits on the event queue gets
 	// its entry here (fileEntryOf); an open whose handle must wait there and that the event queue refuses fails openFailed, the
-	// handle closed.
-	function fileOpen(path Count, how Count, errorAddress Count) returns Count
+	// handle closed. A file opened as plain is not looked at where that would cost a call into the system (looksAtPlain).
+	function fileOpen(path Count, asked Count, errorAddress Count) returns Count
+		let how = openToRead if asked == openToReadPlain else asked
 		var osError = 0 as Count
 		let bytes = collectionData(path)
 		let length = collectionLength(path)
@@ -88,8 +92,13 @@
 			return 0
 		end 'refused'
 		var unwaited = 0 as Count
-		var size as Count
-		let entry = fileEntryOf(handle, path: bytes, length: length, unwaitedAddress: __Raw.addressOf(unwaited), size: size)
+		var size = 0 as Count
+		var entry = noEntry
+		if asked != openToReadPlain or looksAtPlain 'look'
+			var found as Count
+			entry = fileEntryOf(handle, path: bytes, length: length, unwaitedAddress: __Raw.addressOf(unwaited), size: found)
+			size = found
+		end 'look'
 		if unwaited != 0 'unwaited'
 			_ = closeFileHandle(handle, writes: how != openToRead)
 			failWith(errorAddress, errorCase: managedFileOpenFailed)

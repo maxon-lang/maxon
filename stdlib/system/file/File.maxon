@@ -178,10 +178,17 @@ function readChunkAt(mutates file __ManagedFile, offset Count, most Count) retur
 	return ByteArray.init(managed)
 end 'readChunkAt'
 
+// LeastPageBytes is the smallest page of a system's memory: a read of a plain file that stops before the file's end stops between two pages.
+let LeastPageBytes = 4096 as Count
+
 /// A file open for reading: `readSome` reads it in order from where it stands, and `readAt` reads it at any offset. One
 /// read gives at most 16 MiB, whatever it is asked for.
 public type FileSource implements stream.ByteSource, stream.ByteStore
 	export var file as __ManagedFile
+	var isPlain = false
+	// given is how many bytes readSome and readInto gave, and fellShort whether the last of these reads gave fewer than it asked for.
+	var given = 0 as Count
+	var fellShort = false
 
 	export static function open(path String) returns FileSource throws FileAccessError
 		let result = try __ManagedFile.openRead(path.addressableBytes()) otherwise (e) 'openFailed'
@@ -189,6 +196,13 @@ public type FileSource implements stream.ByteSource, stream.ByteStore
 		end 'openFailed'
 		return FileSource{file: result}
 	end 'open'
+
+	export static function openPlain(path String) returns FileSource throws FileAccessError
+		let result = try __ManagedFile.openPlain(path.addressableBytes()) otherwise (e) 'openFailed'
+			throw accessFailureOf(e)
+		end 'openFailed'
+		return FileSource{file: result, isPlain: true}
+	end 'openPlain'
 
 	// adopting is the source of a file that another open gave, a held directory's.
 	export static function adopting(consumes opened __ManagedFile) returns FileSource
@@ -198,9 +212,10 @@ public type FileSource implements stream.ByteSource, stream.ByteStore
 	public function readSome(mutates self, most stream.ReadCapacity) returns ByteArray throws stream.StreamError
 		let room = readRoom(most as Count)
 		var managed = try ByteMemory.create(room as ElementIndex, 1) otherwise panic("FileSource.readSome: a block of {room} bytes")
-		_ = try file.readAppending(managed, most: room) otherwise 'readFailed'
+		let got = try file.readAppending(managed, most: room) otherwise 'readFailed'
 			throw stream.StreamError.failed(FileReadFailedReason)
 		end 'readFailed'
+		self.count(got as Count, asked: room)
 		return ByteArray.init(managed)
 	end 'readSome'
 
@@ -209,10 +224,25 @@ public type FileSource implements stream.ByteSource, stream.ByteStore
 	/// grows, so one that is cleared and read into again costs no allocation.
 	public function readInto(mutates self, mutates buffer ByteArray, most Count = FileReadMostBytes) returns FileSize throws stream.StreamError
 		let room = readRoom(min(most, roomOf(buffer)))
-		return try file.readAppending(buffer.managed, most: room) otherwise 'readFailed'
+		let got = try file.readAppending(buffer.managed, most: room) otherwise 'readFailed'
 			throw stream.StreamError.failed(FileReadFailedReason)
 		end 'readFailed'
+		self.count(got as Count, asked: room)
+		return got
 	end 'readInto'
+
+	function count(mutates self, got Count, asked Count)
+		given = try given + got otherwise panic("FileSource: more bytes than a file has")
+		fellShort = got < asked
+	end 'count'
+
+	/// Whether `readSome` and `readInto` are known to have come to the end of the file, without a call into the system: a reader that
+	/// asks needs no last read that gives 0. False where only such a read can tell.
+	public function isAtEnd() returns bool
+		let size = file.openedSize() as Count
+		if size > 0 then return given >= size
+		return isPlain and fellShort and given mod LeastPageBytes != 0
+	end 'isAtEnd'
 
 	/// Read into `buffer` as `readInto` does, from `offset` of the file, leaving what `readSome` and `readInto` read next as it was. A
 	/// file that has no offsets, a pipe or a socket, is `StreamError.failed`.
@@ -368,6 +398,14 @@ extension File
 	public static function openRead(path filepath.FilePath) returns FileStreamReader throws FileAccessError
 		return stream.StreamReader.over(try FileSource.open(path.path))
 	end 'openRead'
+
+	/// `openRead` of a file whose entry says that it is plain (`DirectoryEntry.isPlain`), for a program that opens many: the system is
+	/// not asked what the file is or how long, and `FileSource.isAtEnd` still tells its end. Of a file that is not plain, one that the
+	/// system makes up as it is read above all, `isAtEnd` may be true too early, and a read of a FIFO or a socket holds its thread. An
+	/// entry tells what its directory holds, so that is also so of a file that another is mounted over, or has taken the place of since.
+	public static function openPlain(path filepath.FilePath) returns FileStreamReader throws FileAccessError
+		return stream.StreamReader.over(try FileSource.openPlain(path.path))
+	end 'openPlain'
 
 	/// The kind and the permissions of the file at `path`, of what it names where `path` is a symbolic link or a junction,
 	/// as Go's `os.Stat` reads them.

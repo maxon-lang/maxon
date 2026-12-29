@@ -6,9 +6,11 @@ export type Found
 	export var shown as String
 	// isNamed is whether the command line names it.
 	export var isNamed as bool
+	// isPlain is whether its directory told it to be plain (DirectoryEntry.isPlain).
+	export var isPlain as bool
 
-	static function make(consumes path FilePath, consumes shown String, isNamed bool) returns Found
-		return Found{path: path, shown: shown, isNamed: isNamed}
+	static function make(consumes path FilePath, consumes shown String, isNamed bool, isPlain bool = false) returns Found
+		return Found{path: path, shown: shown, isNamed: isNamed, isPlain: isPlain}
 	end 'make'
 end 'Found'
 
@@ -20,22 +22,29 @@ export type Folder
 	// shown is what the names are shown after.
 	export let shown as String
 	export var names = StringArray.create(0)
+	// isPlain is whether each of the files is.
+	var isPlain = true
 
-	static function of(path FilePath, shown String) returns Folder
-		return Folder{path: path.clone(), shown: shown.clone()}
+	static function of(path FilePath, shown String, isPlain bool = true) returns Folder
+		return Folder{path: path.clone(), shown: shown.clone(), isPlain: isPlain}
 	end 'of'
 
+	function push(mutates self, consumes name String, asPlain bool)
+		names.push(name)
+		if not asPlain then isPlain = false
+	end 'push'
+
 	function emptied() returns Folder
-		return Folder.of(path, shown: shown)
+		return Folder.of(path, shown: shown, isPlain: isPlain)
 	end 'emptied'
 
 	export function found(name String) returns Found
-		return Found.make(path.join(name), shown: "{shown}{name}", isNamed: false)
+		return Found.make(path.join(name), shown: "{shown}{name}", isNamed: false, isPlain: isPlain)
 	end 'found'
 
 	// split takes the last names, so many or fewer, as a folder of their own.
 	export function split(mutates self, most Count) returns Folder
-		var taken = Folder.of(path, shown: shown)
+		var taken = self.emptied()
 		while taken.names.count() < most and not names.isEmpty() 'names'
 			taken.names.push(names.pop())
 		end 'names'
@@ -273,7 +282,7 @@ export type Surveyor
 	// read is what the walk of a directory comes to, in its order.
 	export function read(mutates self, place Place) returns Listing
 		var listing = Listing.of(place)
-		var entries = try Directory.entries(place.path) otherwise 'unlisted'
+		var entries = try Directory.entries(place.path, tellsPlain: settings.task != settings.Task.listFiles) otherwise 'unlisted'
 			problems.push("{place.path.path}: the directory cannot be read")
 			return listing
 		end 'unlisted'
@@ -340,7 +349,7 @@ export type Surveyor
 			return
 		end 'directory'
 		if not self.isSmallEnough(place, name: entry.name) then return
-		listing.files.names.push(entry.name.clone())
+		listing.files.push(entry.name.clone(), asPlain: entry.isPlain)
 	end 'visit'
 
 	function visitDirectory(mutates self, name String, whole String, place Place, levels Levels, mutates listing Listing)

@@ -729,9 +729,10 @@
 		return osErrorOf(result)
 	end 'unlockFileHandle'
 
-	// fileIdentitiesUnique is whether the file system of an open file gives each of its files an identity of its own (logFileIdentity):
+	// fileSystemKnown is whether the file system of an open file is one of those that give each of their files an identity of its own
+	// (logFileIdentity) and end a read of a file early only at its end or between two pages, where a page cannot be had (entryKindPlain):
 	// APFS or HFS+ on a disk of the machine. A network's file system, or a FUSE one, need not.
-	function fileIdentitiesUnique(fd Count) returns bool
+	function fileSystemKnown(fd Count) returns bool
 		let statfs = allocUncounted(macosStatfsBytes)
 		enterBlocking()
 		var result = 0 as Count
@@ -746,7 +747,7 @@
 		let unique = not failed(result) and local and (bytesAreText(name, length: length, text: "apfs") or bytesAreText(name, length: length, text: "hfs"))
 		freeUncounted(statfs)
 		return unique
-	end 'fileIdentitiesUnique'
+	end 'fileSystemKnown'
 
 	// The page heap's part of the system (pages.maxon), Go's mem_darwin.go, each call answering 0 or the errno: reservePages is
 	// sysReserveOS, address space with no access (PROT_NONE), set in block; mapPages is sysMapOS, a reserved range mapped
@@ -1033,9 +1034,9 @@
 		return bytes
 	end 'directoryResolve'
 
-	// listing is osList, or with kinds osListKinds. readdir gives no entry at the end and on a failure alike, which errno, cleared before it, tells
+	// listing is osList, or with kinds osListKinds, which plain asks for the plain files. readdir gives no entry at the end and on a failure alike, which errno, cleared before it, tells
 	// apart.
-	function listing(path String, suffix String, kinds bool, errorAddress Count) returns Count
+	function listing(path String, suffix String, kinds bool, plain bool, errorAddress Count) returns Count
 		let cPath = cPathOf(path)
 		enterBlocking()
 		var directory = nullPointer
@@ -1050,6 +1051,7 @@
 			endWithError(errorAddress, osError: openError, table: listFailures())
 			return noBox
 		end 'open'
+		let regular = regularKind(__Raw.callImport1("dirfd", arg1: directory), plain: plain)
 		let entries = arrayWithOwnBox()
 		var listError = 0 as Count
 		var listing = true
@@ -1067,18 +1069,11 @@
 				listError = readError
 				listing = false
 			end 'done' else 'entry'
-				let name = __Raw.wrappingAdd(entry, right: macosDirentNameOffset)
-				listEntry(entries, path: path, name: name, suffix: suffix, kinds: kinds, fileType: __Raw.loadByte(entry, offset: macosDirentTypeOffset))
+				listEntry(entries, path: path, record: entry, suffix: suffix, kinds: kinds, regular: regular)
 			end 'entry'
 		end 'entries'
 		_ = __Raw.callImport1("closedir", arg1: directory)
-		if listError != 0 'failedList'
-			dropListing(entries)
-			endWithError(errorAddress, osError: listError, table: listFailures())
-			return noBox
-		end 'failedList'
-		succeed(errorAddress)
-		return entries
+		return listingEnded(entries, osError: listError, errorAddress: errorAddress)
 	end 'listing'
 
 	// newSemaOf makes the mutex and condition of a thread's sema in its block (Go's os_darwin.go semacreate), kept until the process

@@ -852,10 +852,11 @@
 		return osErrorOf(result)
 	end 'unlockFileHandle'
 
-	// fileIdentitiesUnique is whether the file system of an open file gives each of its files an identity of its own (logFileIdentity),
-	// which each of these does and FUSE, 9p and the network's need not. Nor does overlayfs, whose files may have the identities of its
+	// fileSystemKnown is whether the file system of an open file is one of those that give each of their files an identity of its own
+	// (logFileIdentity) and end a read of a file early only at its end or between two pages, where a page cannot be had (entryKindPlain).
+	// Each of these does both, and FUSE, 9p, the network's and /proc need not. Nor does overlayfs, whose files may have the identities of its
 	// layers' files: two btrfs subvolumes as its layers give two files one, and fstatfs shows no layer.
-	function fileIdentitiesUnique(fd Count) returns bool
+	function fileSystemKnown(fd Count) returns bool
 		let statfs = allocUncounted(linuxStatfsBytes)
 		enterBlocking()
 		let result = syscallRetrying(linuxSysFstatfs, arg1: fd, arg2: statfs)
@@ -864,7 +865,7 @@
 		freeUncounted(statfs)
 		if failed(result) then return false
 		return kind == linuxExtMagic or kind == linuxXfsMagic or kind == linuxBtrfsMagic or kind == linuxTmpfsMagic or kind == linuxF2fsMagic
-	end 'fileIdentitiesUnique'
+	end 'fileSystemKnown'
 
 	// writeFile replaces a file with bytes at an address, as Go's os.WriteFile does, and gives the errno that stopped it, the
 	// write's or else the close's, or 0. The mode applies to a file that it creates; one that is there keeps its own. It is a
@@ -1122,13 +1123,14 @@
 		return not failed(result)
 	end 'osCreateDirectory'
 
-	// listing is osList, or with kinds osListKinds.
-	function listing(path String, suffix String, kinds bool, errorAddress Count) returns Count
+	// listing is osList, or with kinds osListKinds, which plain asks for the plain files.
+	function listing(path String, suffix String, kinds bool, plain bool, errorAddress Count) returns Count
 		let fd = openPath(path, flags: linuxOpenDirectory, mode: 0)
 		if failed(fd) 'open'
 			endWithError(errorAddress, osError: errnoOf(fd), table: listFailures())
 			return noBox
 		end 'open'
+		let regular = regularKind(fd, plain: plain)
 		let buffer = allocUncounted(directoryBufferBytes)
 		let entries = arrayWithOwnBox()
 		var listing = true
@@ -1146,21 +1148,14 @@
 				var at = 0 as Count
 				while at < filled 'records'
 					let record = __Raw.wrappingAdd(buffer, right: at)
-					let name = __Raw.wrappingAdd(record, right: linuxDirentNameOffset)
-					listEntry(entries, path: path, name: name, suffix: suffix, kinds: kinds, fileType: __Raw.loadByte(record, offset: linuxDirentTypeOffset))
+					listEntry(entries, path: path, record: record, suffix: suffix, kinds: kinds, regular: regular)
 					at = __Raw.wrappingAdd(at, right: __Raw.loadWord16(record, offset: linuxDirentLengthOffset))
 				end 'records'
 			end 'batch'
 		end 'batches'
 		freeUncounted(buffer)
 		closeFd(fd)
-		if listError != 0 'failedList'
-			dropListing(entries)
-			endWithError(errorAddress, osError: listError, table: listFailures())
-			return noBox
-		end 'failedList'
-		succeed(errorAddress)
-		return entries
+		return listingEnded(entries, osError: listError, errorAddress: errorAddress)
 	end 'listing'
 
 	// futexWait sleeps while the 32-bit word at an address holds a value, until a wake of the word. It may return early,

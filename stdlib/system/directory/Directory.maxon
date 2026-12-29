@@ -77,13 +77,20 @@ let EntryKindZero = 0x30 as Byte
 
 let EntryKindUnknown = 0x3F as Byte
 
+// EntryKindPlain is that of a regular file that is plain (DirectoryEntry.isPlain).
+let EntryKindPlain = 0x2F as Byte
+
 /// An entry of a directory, as `Directory.entries` gives it: its name alone, and what kind of file it is.
 public type DirectoryEntry
 	public let name as String
 	public let kind as file.FileKind
+	/// Whether it is a regular file of a file system on a disk of the machine or in its memory (ext4, XFS, Btrfs, F2FS and tmpfs on
+	/// Linux, APFS and HFS+ on macOS), which `File.openPlain` opens with fewer calls into the system than `File.openRead`. False where
+	/// `Directory.entries` was not asked, and always on Windows, where the two cost the same.
+	public let isPlain as bool
 
-	static function make(consumes name String, kind file.FileKind) returns DirectoryEntry
-		return DirectoryEntry{name: name, kind: kind}
+	static function make(consumes name String, kind file.FileKind, isPlain bool = false) returns DirectoryEntry
+		return DirectoryEntry{name: name, kind: kind, isPlain: isPlain}
 	end 'make'
 end 'DirectoryEntry'
 
@@ -142,12 +149,19 @@ extension Directory
 	/// Each entry of a directory with its kind, `.` and `..` left out, in the order the system gives. The kind is the entry's own, a
 	/// link's where it is one, as `File.linkMode` reads it, and comes from the directory itself where the system keeps it there, so
 	/// that a walk of a tree asks nothing of each file.
-	public static function entries(path filepath.FilePath) returns DirectoryEntryArray throws DirectoryListError
-		let texts = try __Builtins.directoryListKinds(path.path)
+	///
+	/// `tellsPlain: true` asks for `DirectoryEntry.isPlain` too, which costs one more call into the system: for a program that then reads
+	/// the files.
+	public static function entries(path filepath.FilePath, tellsPlain bool = false) returns DirectoryEntryArray throws DirectoryListError
+		let texts = try __Builtins.directoryListKinds(path.path, tellsPlain)
 		var entries = DirectoryEntryArray.create(texts.count(), zeroed: false)
 		for text in texts 'each'
 			let name = text.sliceBytes(1, endPos: text.byteLength()).clone()
 			let kind = text.byteAt(0)
+			if kind == EntryKindPlain 'plain'
+				entries.push(DirectoryEntry.make(name, kind: file.FileKind.regular, isPlain: true))
+				continue 'each'
+			end 'plain'
 			if kind != EntryKindUnknown 'told'
 				entries.push(DirectoryEntry.make(name, kind: file.fileKindOf(try (kind - EntryKindZero) as Count otherwise panic("Directory.entries: a kind the runtime writes"))))
 				continue 'each'
