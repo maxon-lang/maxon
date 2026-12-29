@@ -1,0 +1,1000 @@
+// The third table of forms, over function values: a cell is what the function value is, the expression it comes from, where
+// what its closure reads lies, where it waits and what becomes of that lender. Its answers and its turn are those of the
+// first table (heldforms.maxon), and its text is composed of a fragment of each axis. Truth is docs/SUBSET.md: a function
+// value holds what its closure names, wherever it waits; one that borrows does not escape; a lent one does not outlive its
+// call.
+
+// ClosureValue is what the function value is.
+enum ClosureValue
+	reads = "a function value that reads its lender"
+	changes = "a function value that changes its lender"
+	owns = "a function value that owns what it captured"
+	lent = "a function value that is lent as a parameter"
+end 'ClosureValue'
+
+// ClosureSource is the expression that the function value comes from.
+enum ClosureSource
+	written = "written in place"
+	named = "a name"
+	conditional = "a conditional"
+	matched = "a match"
+	lentTry = "a lent try"
+	fallback = "the fallback of a lent try"
+	cast = "a cast"
+	castFallback = "a cast over the fallback of a lent try"
+	conditionalFallback = "a conditional over the fallback of a lent try"
+	tupleMember = "a member of a tuple that a call lends"
+	lentOn = "a call that lends it on"
+	generic = "a call through a function value over a type parameter"
+	witness = "a call that an extension over an interface witnesses"
+end 'ClosureSource'
+
+// ClosureLender is where what the closure reads lies.
+enum ClosureLender
+	variable = "a variable"
+	field = "a field of a record"
+	parameter = "a field of a parameter given mutates"
+	receiver = "a field of 'self' in a destructor"
+end 'ClosureLender'
+
+// ClosureWait is where the function value waits.
+enum ClosureWait
+	bound = "bound and called after"
+	beside = "an argument beside its lender in one call"
+	parallel = "called by the iterations of a parallel loop over its lender"
+	drained = "called in the body of a for over its lender's drain"
+	coroutine = "lent to a coroutine until its await"
+	promised = "given to a coroutine whose promise is returned"
+	returned = "returned"
+	stored = "stored in a field"
+	captured = "captured by another closure"
+	cloned = "cloned"
+end 'ClosureWait'
+
+// ClosureChange is what becomes of the lender while the function value waits.
+enum ClosureChange
+	replaced = "replaced"
+	changed = "changed in place"
+	partMoved = "a part of it moved out"
+	moved = "moved away whole"
+	exchanged = "exchanged for another"
+	ended = "left to the end of its function"
+end 'ClosureChange'
+
+// ClosureMeeting is a match that may refuse a cell, over the members that it names. A new one is listed where 'decision'
+// asks them.
+enum ClosureMeeting
+	valueOfLender
+	valueOfSource
+	waitForValue
+	changeWhileWaiting
+	changeOfLender
+	sourceOfValue
+	waitOfValue
+end 'ClosureMeeting'
+
+// ClosureCell is a cell of the table.
+type ClosureCell
+	var value as ClosureValue
+	var source as ClosureSource
+	var lender as ClosureLender
+	var wait as ClosureWait
+	var change as ClosureChange
+
+	static function make(value ClosureValue, source ClosureSource, lender ClosureLender, wait ClosureWait, change ClosureChange) returns ClosureCell
+		return ClosureCell{value: value, source: source, lender: lender, wait: wait, change: change}
+	end 'make'
+
+	function text() returns String
+		return "{value.rawValue} from {source.rawValue}, {wait.rawValue}, its lender {lender.rawValue}, {change.rawValue}"
+	end 'text'
+
+	// decision is what the meetings say, as that of the first table does.
+	function decision() returns HeldDecision
+		var met = HeldMets.create(0)
+		for meeting in ClosureMeeting.allCases 'meetings'
+			met.push(self.meet(meeting))
+		end 'meetings'
+		let refusal = refusalOf(met, cell: self.text())
+		if refusal.isSome() then return refusal.clone().unwrap()
+		return writtenDecision(self.keeps(), code: self.code(), keptArm: "kept {value.name} {wait.name}", ruledArm: "ruled {value.name} {wait.name}")
+	end 'decision'
+
+	function meet(meeting ClosureMeeting) returns HeldMet
+		return match meeting 'meeting'
+			valueOfLender gives HeldMet.make(self.lenderOfValue(), asked: "valueOfLender {value.name} {lender.name}")
+			valueOfSource gives HeldMet.make(self.sourceWritten(), asked: "valueOfSource {value.name} {source.name}")
+			waitForValue gives HeldMet.make(self.waitOffered(), asked: "waitForValue {value.name} {wait.name}")
+			changeWhileWaiting gives HeldMet.make(self.changeOffered(), asked: "changeWhileWaiting {value.name} {wait.name} {change.name}")
+			changeOfLender gives HeldMet.make(self.changeRefused(), asked: "changeOfLender {lender.name} {change.name}")
+			sourceOfValue gives HeldMet.make(self.sourceRefused(), asked: "sourceOfValue {value.name} {source.name}")
+			waitOfValue gives HeldMet.make(self.waitRefused(), asked: "waitOfValue {value.name} {wait.name}")
+		end 'meeting'
+	end 'meet'
+
+	// borrows is whether the function value holds a borrow of a lender.
+	function borrows() returns bool
+		return match value 'value'
+			reads or
+			changes or
+			lent gives true
+			owns gives false
+		end 'value'
+	end 'borrows'
+
+	// mutates is whether the type of the function value mutates its captures: a closure that changes its lender, and one that
+	// reads a local of its own function, or the 'self' of a destructor, which a type without the clause would move in. A
+	// variable that it reads with no such type is a parameter given mutates.
+	function mutates() returns bool
+		return match value 'value'
+			changes gives true
+			reads gives lender == ClosureLender.field or lender == ClosureLender.receiver
+			owns or
+			lent gives false
+		end 'value'
+	end 'mutates'
+
+	// lenderOfValue is what no text writes of a value over a lender. A new member of either answers whether one does.
+	function lenderOfValue() returns Option with HeldAnswer
+		return match value 'value'
+			reads or
+			changes gives Option.none
+			owns gives match lender 'ofOwned'
+				variable gives Option.none
+				// The closure moved the whole record in, so only the move of another record meets nothing of it.
+				field gives Option.none if change == ClosureChange.moved else Option.some(HeldAnswer.impossible(diag.errUseAfterMove))
+				parameter gives Option.some(HeldAnswer.unwritable(Unwritable.borrowsWhatIsLent))
+				// The closure would move 'self' in, whose destructor no closure runs.
+				receiver gives Option.some(HeldAnswer.impossible(diag.errNotDroppable))
+			end 'ofOwned'
+			lent gives match lender 'ofLent'
+				variable gives Option.none
+				field or
+				parameter or
+				receiver gives Option.some(HeldAnswer.unwritable(Unwritable.callerHoldsLender))
+			end 'ofLent'
+		end 'value'
+	end 'lenderOfValue'
+
+	// sourceWritten refuses the closure written in place as a value that was lent.
+	function sourceWritten() returns Option with HeldAnswer
+		if value != ClosureValue.lent or source != ClosureSource.written then return Option.none
+		return Option.some(HeldAnswer.unwritable(Unwritable.lentIsNamed))
+	end 'sourceWritten'
+
+	// waitOffered is where a lent function value cannot wait. A new member of either answers it.
+	function waitOffered() returns Option with HeldAnswer
+		if value != ClosureValue.lent then return Option.none
+		return match wait 'wait'
+			beside or
+			parallel or
+			drained gives Option.some(HeldAnswer.unwritable(Unwritable.callerHoldsLender))
+			bound or
+			coroutine or
+			promised or
+			returned or
+			stored or
+			captured or
+			cloned gives Option.none
+		end 'wait'
+	end 'waitOffered'
+
+	// changeOffered is which changes each wait can meet. A new member of either answers it.
+	function changeOffered() returns Option with HeldAnswer
+		if value == ClosureValue.lent 'call'
+			if change == ClosureChange.ended then return Option.none
+			return Option.some(HeldAnswer.unwritable(Unwritable.lentMeetsItsCall))
+		end 'call'
+		return match wait 'wait'
+			parallel gives onlyChange(change, offered: ClosureChange.changed, why: Unwritable.parallelMeetsElements)
+			drained gives onlyChange(change, offered: ClosureChange.partMoved, why: Unwritable.drainMovesOut)
+			returned or
+			promised gives onlyChange(change, offered: ClosureChange.ended, why: Unwritable.nothingRunsAfterReturn)
+			bound or
+			beside or
+			coroutine or
+			stored or
+			captured or
+			cloned gives Option.some(HeldAnswer.unwritable(Unwritable.blockEndsName)) if change == ClosureChange.ended else Option.none
+		end 'wait'
+	end 'changeOffered'
+
+	// changeRefused is what the rule meant refuses of a lender whatever borrows it. A new member of either answers it.
+	function changeRefused() returns Option with HeldAnswer
+		let moving = Option.some(HeldAnswer.impossible(diag.errMoveOutOfBorrow))
+		// A coroutine under which a borrowed place is changed refuses every use of it, the move among them, and speaks first.
+		let whole = Option.some(HeldAnswer.impossible(diag.errUseAfterMove if wait == ClosureWait.coroutine and value == ClosureValue.changes else diag.errMoveOutOfBorrow))
+		return match lender 'lender'
+			// A variable that is read by a type without the clause is a parameter.
+			variable gives moving if self.lentVariable() and change == ClosureChange.moved else Option.none
+			field gives Option.none
+			parameter gives match change 'ofParameter'
+				// A drain moves the elements out and leaves the field.
+				partMoved gives Option.none if wait == ClosureWait.drained else moving
+				moved gives whole
+				replaced or
+				changed or
+				exchanged or
+				ended gives Option.none
+			end 'ofParameter'
+			// A destructor ends its 'self' whole through another destructor of the type.
+			receiver gives Option.none
+		end 'lender'
+	end 'changeRefused'
+
+	// lentVariable is whether the lender is a variable of the caller that the function of the case is lent to change.
+	function lentVariable() returns bool
+		return lender == ClosureLender.variable and value == ClosureValue.reads
+	end 'lentVariable'
+
+	// sourceRefused is what the rule refuses where the function value comes from the source. A new member of either answers
+	// it.
+	function sourceRefused() returns Option with HeldAnswer
+		// A generic type whose argument must be Copyable is given no type that mutates its captures.
+		if source == ClosureSource.generic and self.borrows() then return Option.some(HeldAnswer.impossible(diag.errBoundNotMet if self.mutates() else diag.errClosureBorrow))
+		// A function value that mutates its captures is called and passed on from a place that may be changed, which what a call
+		// lends is not. Where it waits otherwise, the rule of that wait speaks first.
+		if not self.mutates() or not self.lends() then return Option.none
+		let tuple = source == ClosureSource.tupleMember
+		return match wait 'wait'
+			bound or
+			captured or
+			drained gives Option.some(HeldAnswer.impossible(diag.errMoveOutOfField if tuple else diag.errAssignToImmutable))
+			parallel gives Option.some(HeldAnswer.impossible(diag.errMoveOutOfField if tuple else diag.errParallelWrite))
+			beside or
+			coroutine gives Option.some(HeldAnswer.impossible(diag.errAssignToImmutable))
+			promised or
+			returned or
+			stored or
+			cloned gives Option.none
+		end 'wait'
+	end 'sourceRefused'
+
+	// lends is whether the source gives the function value as a call lends it, and not a value of its own. A new source
+	// answers it.
+	function lends() returns bool
+		return match source 'source'
+			lentTry or
+			fallback or
+			castFallback or
+			conditionalFallback or
+			tupleMember or
+			lentOn or
+			witness gives true
+			written or
+			named or
+			conditional or
+			matched or
+			cast or
+			generic gives false
+		end 'source'
+	end 'lends'
+
+	// namesTheValue is whether a name of the function holds the function value where the source is read, which a name holds for
+	// its scope beside what the wait holds. A new source answers it.
+	function namesTheValue() returns bool
+		return match source 'source'
+			named or
+			conditional or
+			matched or
+			lentTry or
+			fallback or
+			cast or
+			tupleMember or
+			lentOn or
+			generic or
+			witness gives true
+			written or
+			castFallback or
+			conditionalFallback gives false
+		end 'source'
+	end 'namesTheValue'
+
+	// waitRefused is what the rule refuses where the function value waits, whatever becomes of its lender. A new member of
+	// either answers it.
+	function waitRefused() returns Option with HeldAnswer
+		if value == ClosureValue.owns then return self.ownedTied()
+		return match wait 'wait'
+			returned or
+			stored gives Option.some(HeldAnswer.impossible(diag.errClosureBorrow))
+			cloned gives Option.some(HeldAnswer.impossible(diag.errNotCopyable if self.mutates() else diag.errClosureBorrow))
+			promised gives Option.some(HeldAnswer.impossible(diag.errTiedPromise))
+			// An iteration changes nothing that it did not declare, a function value that mutates its captures among that. What
+			// only reads, and what the iteration declares, it may call.
+			parallel gives Option.some(HeldAnswer.impossible(diag.errParallelWrite)) if self.mutates() and not (self.madeInside() and value == ClosureValue.reads) else Option.none
+			bound or
+			beside or
+			drained or
+			coroutine or
+			captured gives Option.none
+		end 'wait'
+	end 'waitRefused'
+
+	// ownedTied ties the promise of a call that is lent a function value from a place of the function, which holds it until the
+	// await, though the closure owns what it captured.
+	function ownedTied() returns Option with HeldAnswer
+		if wait != ClosureWait.promised then return Option.none
+		return match source 'source'
+			named or
+			lentTry or
+			fallback or
+			castFallback or
+			conditionalFallback or
+			tupleMember or
+			lentOn or
+			witness gives Option.some(HeldAnswer.impossible(diag.errTiedPromise))
+			written or
+			conditional or
+			matched or
+			cast or
+			generic gives Option.none
+		end 'source'
+	end 'ownedTied'
+
+	// keeps is whether the rule accepts the change. A new value answers it.
+	function keeps() returns bool
+		return match value 'value'
+			lent gives true
+			// A closure that owns its lender moved the variable in: only giving the variable a value again meets nothing.
+			owns gives change == ClosureChange.ended or change == ClosureChange.replaced and wait != ClosureWait.beside
+			// What a name holds of a part of a record may be replaced and changed: the closure reads the place when it is called.
+			reads gives (wait == ClosureWait.bound or wait == ClosureWait.captured) and not self.nameHoldsAgainst()
+			changes gives false
+		end 'value'
+	end 'keeps'
+
+	// nameHoldsAgainst is whether a binding of what reads the lender refuses the change: any change of a variable that is read
+	// whole, and a move of a part of one.
+	function nameHoldsAgainst() returns bool
+		if lender == ClosureLender.variable then return true
+		return match change 'change'
+			partMoved or
+			moved gives true
+			replaced or
+			changed or
+			exchanged or
+			ended gives false
+		end 'change'
+	end 'nameHoldsAgainst'
+
+	// code is the one that the rule refuses the change of a written cell with. A new wait answers the rule that holds the
+	// lender there.
+	function code() returns String
+		if value == ClosureValue.owns then return diag.errUseAfterMove.clone()
+		return match wait 'wait'
+			coroutine gives self.coroutineCode()
+			parallel gives diag.errParallelWrite.clone()
+			bound or
+			beside or
+			drained or
+			captured or
+			promised or
+			returned or
+			stored or
+			cloned gives diag.errExclusivity.clone()
+		end 'wait'
+	end 'code'
+
+	// coroutineCode is what refuses a change under a coroutine: a place that it changes is not used at all, and one that it
+	// reads is not changed, where the name that holds the function value does not refuse that already.
+	function coroutineCode() returns String
+		if value == ClosureValue.changes then return diag.errUseAfterMove.clone()
+		if self.namesTheValue() and self.nameHoldsAgainst() then return diag.errExclusivity.clone()
+		return diag.errLentToCoroutine.clone()
+	end 'coroutineCode'
+
+	// besideEnding is whether the call that is given the function value beside the whole lender is a destructor of the lender's.
+	function besideEnding() returns bool
+		return wait == ClosureWait.beside and change == ClosureChange.moved and lender == ClosureLender.receiver
+	end 'besideEnding'
+
+	// madeInside is whether a loop's body writes the closure itself: one that owns what it captured is bound before the loop,
+	// which would move it in again at each pass.
+	function madeInside() returns bool
+		return source == ClosureSource.written and value != ClosureValue.owns
+	end 'madeInside'
+
+	// refusalsBeside are the codes of the refusals that another rule makes beside the cell's own, each by what brings it.
+	function refusalsBeside(impossible bool) returns StringList
+		if impossible then return self.beside()
+		var out = StringList.create(0)
+		// A name that holds what mutates its captures holds it for its scope beside the coroutine.
+		if wait == ClosureWait.coroutine and self.mutates() and self.namesTheValue() then out.push(diag.errExclusivity.clone())
+		// The destructor beside the closure takes 'self', which the closure then reads as moved.
+		if self.besideEnding() then out.push(diag.errUseAfterMove.clone())
+		return out
+	end 'refusalsBeside'
+
+	// beside are those of a cell that is refused whatever becomes of its lender.
+	function beside() returns StringList
+		var out = StringList.create(0)
+		if not self.borrows() then return out
+		// A move that no text may make is also the change that the borrow refuses.
+		if self.changeRefused().isSome() then out.push(self.code())
+		if not self.mutates() then return out
+		// A closure that a name holds meets the loop over its lender.
+		if wait == ClosureWait.parallel then out.push(diag.errExclusivity.clone())
+		// What a call lends is passed on nowhere that changes it, and the change meets its borrow all the same.
+		if self.lends() then out.append([self.code(), diag.errAssignToImmutable.clone()])
+		// The wait refuses the generic type's function value too.
+		if source == ClosureSource.generic then out.push(diag.errNotCopyable.clone() if wait == ClosureWait.cloned else diag.errClosureBorrow.clone())
+		return out
+	end 'beside'
+end 'ClosureCell'
+
+function onlyChange(change ClosureChange, offered ClosureChange, why Unwritable) returns Option with HeldAnswer
+	return Option.none if change == offered else Option.some(HeldAnswer.unwritable(why))
+end 'onlyChange'
+
+// ClosureBlock is a block of the table: the members of each axis that it crosses.
+type ClosureBlock
+	var values as ClosureValues
+	var sources as ClosureSources
+	var lenders as ClosureLenders
+	var waits as ClosureWaits
+	var changes as ClosureChangeList
+
+	static function make(consumes values ClosureValues, consumes sources ClosureSources, consumes lenders ClosureLenders, consumes waits ClosureWaits, consumes changes ClosureChangeList) returns ClosureBlock
+		return ClosureBlock{values: values, sources: sources, lenders: lenders, waits: waits, changes: changes}
+	end 'make'
+
+	function size() returns Count
+		return try values.count() * sources.count() * lenders.count() * waits.count() * changes.count() otherwise panic("fuzz: more cells than a count holds")
+	end 'size'
+
+	function cellAt(place Count) returns ClosureCell
+		var rest = place
+		let change = takeMember(rest, from: changes)
+		let wait = takeMember(rest, from: waits)
+		let lender = takeMember(rest, from: lenders)
+		let source = takeMember(rest, from: sources)
+		return ClosureCell.make(takeMember(rest, from: values), source: source, lender: lender, wait: wait, change: change)
+	end 'cellAt'
+end 'ClosureBlock'
+
+typealias ClosureValues = Array with ClosureValue
+
+typealias ClosureSources = Array with ClosureSource
+
+typealias ClosureLenders = Array with ClosureLender
+
+typealias ClosureWaits = Array with ClosureWait
+
+typealias ClosureChangeList = Array with ClosureChange
+
+typealias ClosureBlocks = Array with ClosureBlock
+
+// closureBlocks are the table. No two hold one cell.
+function closureBlocks() returns ClosureBlocks
+	let plain = [ClosureSource.written, ClosureSource.named]
+	let other = [ClosureSource.conditional, ClosureSource.matched, ClosureSource.lentTry, ClosureSource.fallback, ClosureSource.cast, ClosureSource.castFallback, ClosureSource.conditionalFallback, ClosureSource.tupleMember, ClosureSource.lentOn, ClosureSource.generic, ClosureSource.witness]
+	var every = plain.clone()
+	every.append(other.clone())
+	let borrowing = [ClosureValue.reads, ClosureValue.changes]
+	let made = [ClosureValue.reads, ClosureValue.changes, ClosureValue.owns]
+	let variable = [ClosureLender.variable]
+	let parameter = [ClosureLender.parameter]
+	let lenders = [ClosureLender.variable, ClosureLender.field, ClosureLender.parameter, ClosureLender.receiver]
+	let held = [ClosureWait.bound, ClosureWait.beside, ClosureWait.coroutine, ClosureWait.captured]
+	let escaping = [ClosureWait.stored, ClosureWait.cloned]
+	var meeting = held.clone()
+	meeting.append(escaping.clone())
+	let leaving = [ClosureWait.returned, ClosureWait.promised]
+	let changes = [ClosureChange.replaced, ClosureChange.changed, ClosureChange.partMoved, ClosureChange.moved, ClosureChange.exchanged]
+	var out = ClosureBlocks.create(0)
+	// Every source waits everywhere that a change meets it, over the lender that gives the value its own type: what reads a
+	// parameter has a type that mutates nothing, and what changes or owns a lender is over a local.
+	out.push(ClosureBlock.make([ClosureValue.reads], sources: other.clone(), lenders: parameter.clone(), waits: meeting.clone(), changes: [ClosureChange.changed]))
+	out.push(ClosureBlock.make([ClosureValue.changes, ClosureValue.owns], sources: other.clone(), lenders: variable.clone(), waits: meeting.clone(), changes: [ClosureChange.changed]))
+	// And everywhere that leaves its function.
+	out.push(ClosureBlock.make(made.clone(), sources: every.clone(), lenders: [ClosureLender.variable, ClosureLender.parameter], waits: leaving.clone(), changes: [ClosureChange.ended]))
+	var lentWaits = [ClosureWait.bound, ClosureWait.coroutine, ClosureWait.captured]
+	lentWaits.append(escaping.clone())
+	lentWaits.append(leaving.clone())
+	out.push(ClosureBlock.make([ClosureValue.lent], sources: every.clone(), lenders: variable.clone(), waits: lentWaits, changes: [ClosureChange.ended]))
+	// A borrow of each lender meets each change.
+	out.push(ClosureBlock.make(borrowing.clone(), sources: plain.clone(), lenders: lenders.clone(), waits: held.clone(), changes: changes.clone()))
+	out.push(ClosureBlock.make(borrowing.clone(), sources: plain.clone(), lenders: [ClosureLender.variable, ClosureLender.parameter], waits: escaping.clone(), changes: [ClosureChange.changed]))
+	// A closure that owns a local meets each change of the variable that it moved in.
+	out.push(ClosureBlock.make([ClosureValue.owns], sources: plain.clone(), lenders: [ClosureLender.variable, ClosureLender.field], waits: meeting.clone(), changes: changes.clone()))
+	// Every source is called by each loop over its lender.
+	for (wait, change) in [(ClosureWait.parallel, ClosureChange.changed), (ClosureWait.drained, ClosureChange.partMoved)] 'loops'
+		out.push(ClosureBlock.make([ClosureValue.reads], sources: every.clone(), lenders: parameter.clone(), waits: [wait], changes: [change]))
+		out.push(ClosureBlock.make([ClosureValue.changes, ClosureValue.owns], sources: every.clone(), lenders: variable.clone(), waits: [wait], changes: [change]))
+		out.push(ClosureBlock.make([ClosureValue.reads], sources: plain.clone(), lenders: [ClosureLender.variable, ClosureLender.field, ClosureLender.receiver], waits: [wait], changes: [change]))
+		out.push(ClosureBlock.make([ClosureValue.changes], sources: plain.clone(), lenders: [ClosureLender.field, ClosureLender.parameter, ClosureLender.receiver], waits: [wait], changes: [change]))
+		out.push(ClosureBlock.make([ClosureValue.owns], sources: plain.clone(), lenders: [ClosureLender.field, ClosureLender.receiver], waits: [wait], changes: [change]))
+	end 'loops'
+	// Every source gives what reads a field of 'self' that the destructor then moves out.
+	out.push(ClosureBlock.make([ClosureValue.reads], sources: other.clone(), lenders: [ClosureLender.receiver], waits: [ClosureWait.bound], changes: [ClosureChange.partMoved]))
+	return out
+end 'closureBlocks'
+
+// closureTableSize is how many cells the table has.
+function closureTableSize() returns Count
+	var size = 0 as Count
+	for part in closureBlocks() 'blocks'
+		size = try size + part.size() otherwise panic("fuzz: more cells than a count holds")
+	end 'blocks'
+	return size
+end 'closureTableSize'
+
+// closureCellAt is the cell at place in the one order of the table, block after block.
+function closureCellAt(place Count) returns ClosureCell
+	var rest = place
+	for part in closureBlocks() 'blocks'
+		let size = part.size()
+		if rest < size then return part.cellAt(rest)
+		rest = rest - size
+	end 'blocks'
+	panic("fuzz: a place past the table")
+end 'closureCellAt'
+
+// ClosureText writes a cell. calm writes the accepted neighbour, whose change meets a second lender, alike in every way.
+type ClosureText
+	var cell as ClosureCell
+	var helper as String
+	var calm as bool
+
+	static function make(cell ClosureCell, helper String, calm bool) returns ClosureText
+		return ClosureText{cell: cell.clone(), helper: helper.clone(), calm: calm}
+	end 'make'
+
+	function typeName() returns String
+		return "Doer" if cell.mutates() else "Reader"
+	end 'typeName'
+
+	function binder() returns String
+		return kwVar.clone() if cell.mutates() else kwLet.clone()
+	end 'binder'
+
+	function shelfName() returns String
+		return "{helper}Shelf"
+	end 'shelfName'
+
+	// root is the name that the lender lies in, the first one or the second.
+	function root(second bool) returns String
+		return match cell.lender 'lender'
+			variable gives "b" if second else "a"
+			field or
+			parameter gives "q" if second else "p"
+			receiver gives "q" if second else "self"
+		end 'lender'
+	end 'root'
+
+	// place is what the closure names.
+	function place() returns String
+		return match cell.lender 'lender'
+			variable gives self.root(false)
+			field or
+			parameter or
+			receiver gives "{self.root(false)}.names"
+		end 'lender'
+	end 'place'
+
+	// met is the place that the change meets: the closure's own, or calmed its neighbour, which for a move of the whole lender
+	// is that of a second one.
+	function met() returns String
+		if not calm then return self.place()
+		return match cell.lender 'lender'
+			variable gives self.root(true)
+			field or
+			parameter or
+			receiver gives "{self.root(false)}.notes"
+		end 'lender'
+	end 'met'
+
+	// gone is what a move of the whole lender moves. A parameter is moved by no call, so its refusal has no neighbour.
+	function gone() returns String
+		return self.root(calm and not self.moveRefused())
+	end 'gone'
+
+	function moveRefused() returns bool
+		return cell.lender == ClosureLender.parameter or cell.lentVariable()
+	end 'moveRefused'
+
+	// naming is the closure over the place that it names, written with no type.
+	function naming(place String) returns String
+		let called = "{helper}Change({place}, pick: pick)" if cell.value == ClosureValue.changes else "{helper}Sum({place})"
+		return "({kwFunction}() {kwGives} {called})"
+	end 'naming'
+
+	function closureAs(kind String) returns String
+		return "({self.naming(self.place())} {kwAs} {kind})"
+	end 'closureAs'
+
+	// lending is the closure over the place, of the case's type.
+	function lending(place String) returns String
+		return "({self.naming(place)} {kwAs} {self.typeName()})"
+	end 'lending'
+
+	// other binds a function value that borrows nothing.
+	function other(name String) returns String
+		return "{self.binder()} {name} = ({kwFunction}() {kwGives} 0) {kwAs} {self.typeName()}"
+	end 'other'
+
+	// lentName is the name of what the case's lender holds, the closure or the parameter that it was lent as.
+	function lentName() returns String
+		return "f"
+	end 'lentName'
+
+	// preparing are the statements that bind what the expression of the source names.
+	function preparing() returns StringList
+		let named = StringList.create(0) if cell.value == ClosureValue.lent else ["{self.binder()} f = {self.lending(self.place())}"]
+		return match cell.source 'source'
+			written gives StringList.create(0)
+			cast gives StringList.create(0) if cell.value == ClosureValue.lent else ["{self.binder()} f = {self.closureAs("{helper}Fn")}"]
+			named or
+			tupleMember or
+			lentOn gives named.clone()
+			conditional or
+			matched or
+			lentTry or
+			fallback gives joined(named, after: [self.other("g")])
+			castFallback gives [self.other("g")]
+			conditionalFallback gives [self.other("g"), self.other("g2")]
+			generic gives joined(named, after: [self.other("g"), "{kwLet} e = {helper}Cells.make(g).echo()"])
+			witness gives joined(named, after: ["{kwLet} t = {helper}Taker.make()"])
+		end 'source'
+	end 'preparing'
+
+	// made is the function value that a fallback makes: a closure written there, or the lent one by its name.
+	function madeThere() returns String
+		return self.lentName() if cell.value == ClosureValue.lent else self.lending(self.place())
+	end 'madeThere'
+
+	function madeWritten() returns String
+		return self.lentName() if cell.value == ClosureValue.lent else self.naming(self.place())
+	end 'madeWritten'
+
+	// expression is the function value as the source writes it.
+	function expression() returns StringList
+		return match cell.source 'source'
+			written gives [self.lending(self.place())]
+			named gives ["f"]
+			conditional gives ["(f {kwIf} formYes() {kwElse} g)"]
+			matched gives ["({kwMatch} formYes() 'm'", "\t{kwTrue} {kwGives} f", "\t{kwFalse} {kwGives} g", "{kwEnd} 'm')"]
+			lentTry gives ["({kwTry} {helper}Same(f, no: formNo()) {kwOtherwise} g)"]
+			fallback gives ["({kwTry} {helper}Same(g, no: formYes()) {kwOtherwise} f)"]
+			cast gives ["(f {kwAs} {self.typeName()})"]
+			castFallback gives ["({kwTry} {helper}Same(g, no: formYes()) {kwOtherwise} {helper}Lend({self.madeWritten()} {kwAs} {self.typeName()}))"]
+			conditionalFallback gives ["({kwTry} {helper}Same(g, no: formYes()) {kwOtherwise} {helper}Lend({self.madeThere()} {kwIf} formYes() {kwElse} g2))"]
+			tupleMember gives ["{helper}Pair(f, n: 1).0"]
+			lentOn gives ["{helper}Lend(f)"]
+			generic gives ["e(f)"]
+			witness gives ["{helper}Via(t, f: f)"]
+		end 'source'
+	end 'expression'
+
+	// changing are the statements that make the change of the place, or of the whole lender named whole.
+	function changing(place String, whole String) returns StringList
+		let empty = panicking("empty")
+		let fresh = "textsOf(pick)"
+		return match cell.change 'change'
+			replaced gives ["{place} = {fresh}"]
+			changed gives ["{place}.push({made("changed")})"]
+			partMoved gives ["_ = {tried("{place}.pop()", fallback: empty)}" if cell.lender == ClosureLender.variable else "_ = {helper}End({place})"]
+			moved gives [self.ending(whole)]
+			exchanged gives ["_ = exchange({place}, value: {fresh})"]
+			ended gives StringList.create(0)
+		end 'change'
+	end 'changing'
+
+	// ending moves the whole lender named whole away: a destructor's 'self' is ended by another destructor of its type.
+	function ending(whole String) returns String
+		return match cell.lender 'lender'
+			variable gives "_ = {helper}End({whole})"
+			field or
+			parameter gives "_ = {helper}EndShelf({whole})"
+			receiver gives "_ = {whole}.close()"
+		end 'lender'
+	end 'ending'
+
+	function asked(value String) returns String
+		return "doing({value})" if cell.mutates() else "asking({value})"
+	end 'asked'
+
+	// statements are those of the function that the function value waits in.
+	function statements() returns StringList
+		let expression = self.expression()
+		let waiting = match cell.wait 'wait'
+			bound gives self.changedThen(spliced("{self.binder()} r = ", lines: expression, after: ""), read: printed("r()"))
+			beside gives self.givenBeside(expression)
+			parallel gives self.iterating(expression)
+			drained gives self.draining(expression)
+			coroutine gives self.lentToCoroutine(expression)
+			promised gives spliced("{kwReturn} {kwAsync} {helper}Later(", lines: expression, after: ")")
+			returned gives spliced("{kwReturn} ", lines: expression, after: "")
+			stored gives self.inField(expression)
+			captured gives self.inClosure(expression)
+			cloned gives self.changedThen(spliced("{self.binder()} c = ", lines: expression, after: ".clone()"), read: printed("c()"))
+		end 'wait'
+		return joined(self.preparing(), after: waiting)
+	end 'statements'
+
+	// givenBeside gives a call the function value and the lender.
+	function givenBeside(expression StringList) returns StringList
+		if cell.besideEnding() then return spliced("{self.gone()}.closeBeside(", lines: expression, after: ")")
+		return spliced("{helper}Beside(", lines: expression, after: ", v: {self.besideGiven()}, pick: pick)")
+	end 'givenBeside'
+
+	// changedThen are the statements that keep the function value, the change and the read.
+	function changedThen(keeping StringList, read String) returns StringList
+		var out = keeping.clone()
+		out.append(self.changing(self.met(), whole: self.gone()))
+		out.push(read.clone())
+		return out
+	end 'changedThen'
+
+	function lentToCoroutine(expression StringList) returns StringList
+		var starting = spliced("{kwLet} pending = {kwAsync} {helper}Later(", lines: expression, after: ")")
+		starting.push("sleep(1)")
+		return self.changedThen(starting, read: printed("{kwAwait} pending"))
+	end 'lentToCoroutine'
+
+	function inField(expression StringList) returns StringList
+		var storing = ["{kwVar} h = {helper}Holder.make(({kwFunction}() {kwGives} 0) {kwAs} {self.typeName()})"]
+		storing.append(spliced("h.op = ", lines: expression, after: ""))
+		return self.changedThen(storing, read: printed("h.op()"))
+	end 'inField'
+
+	// inClosure has another closure capture what the source gives, or for a closure written in place, holds it written inside.
+	function inClosure(expression StringList) returns StringList
+		var keeping = StringList.create(0)
+		var given = [self.asked(self.lending(self.place()))]
+		if cell.source != ClosureSource.written 'bound'
+			keeping = spliced("{self.binder()} r = ", lines: expression, after: "")
+			given = ["r()"]
+		end 'bound'
+		keeping.append(spliced("{self.binder()} c = ({kwFunction}() {kwGives} ", lines: given, after: ") {kwAs} {self.typeName()}"))
+		return self.changedThen(keeping, read: printed("c()"))
+	end 'inClosure'
+
+	// calling is what a loop's body calls: the closure that it writes itself, or the name that is bound before the loop.
+	function calling(expression StringList, mutates before StringList) returns String
+		if cell.madeInside() then return self.asked(self.lending(self.place()))
+		before.append(spliced("{self.binder()} r = ", lines: expression, after: ""))
+		return "r()"
+	end 'calling'
+
+	// iterating is a parallel loop over the lender, or calmed over its neighbour, whose body calls the function value.
+	function iterating(expression StringList) returns StringList
+		var out = StringList.create(0)
+		let call = self.calling(expression, before: out)
+		out.append(labelled("{kwParallel} x {kwIn} {self.met()}", label: "each", body: ["x = {made("changed")}", "_ = {call}"]))
+		out.push(printed("{helper}Sum({self.met()})"))
+		return out
+	end 'iterating'
+
+	// draining is a for over the drain of the lender, or calmed of its neighbour, whose body calls the function value.
+	function draining(expression StringList) returns StringList
+		var out = StringList.create(0)
+		let call = self.calling(expression, before: out)
+		out.append(labelled("{kwFor} x {kwIn} {self.met()}.drain()", label: "drain", body: [printed("digestText(x)"), printed(call)]))
+		return out
+	end 'draining'
+
+	// besideGiven is the lender as the call gives it beside the function value.
+	function besideGiven() returns String
+		if cell.change == ClosureChange.moved then return self.gone()
+		return self.met()
+	end 'besideGiven'
+
+	// besideHelper changes what it is given and then calls the function value.
+	function besideHelper() returns StringList
+		let beside = "{helper}Beside"
+		let whole = cell.change == ClosureChange.moved
+		let taken = whole or cell.change == ClosureChange.partMoved and cell.lender != ClosureLender.variable
+		var body = StringList.create(0)
+		if taken 'taken'
+			body.push("{kwLet} last = v")
+		end 'taken' else 'changed'
+			body.append(self.changing("v", whole: "v"))
+		end 'changed'
+		body.push(printed("f()"))
+		let kind = "Texts" if not whole or cell.lender == ClosureLender.variable else self.shelfName()
+		let convention = kwConsumes if taken else kwMutates
+		let parameter = "{"{kwMutates} " if cell.mutates() else ""}f {self.typeName()}"
+		return block("{kwFunction} {beside}({parameter}, {convention} v {kind}, pick Tag)", label: beside, body: body)
+	end 'besideHelper'
+
+	// secondRoot is whether the case needs the second record: a calm move of the whole.
+	function needsSecond() returns bool
+		return calm and cell.change == ClosureChange.moved and cell.lender != ClosureLender.variable and not self.moveRefused()
+	end 'needsSecond'
+
+	// declared are the lenders that a function declares for itself.
+	function declared() returns StringList
+		if cell.lentVariable() then return StringList.create(0)
+		return match cell.lender 'lender'
+			variable gives ["{kwVar} a = textsOf(pick)", "{kwVar} b = textsOf(pick)"]
+			field gives ["{kwVar} p = {self.shelfName()}.make(pick)", "{kwVar} q = {self.shelfName()}.make(pick)"] if self.needsSecond() else ["{kwVar} p = {self.shelfName()}.make(pick)"]
+			parameter or
+			receiver gives StringList.create(0)
+		end 'lender'
+	end 'declared'
+
+	// used is what a function of the case writes: the lenders it declares, of which only those that it names are written, and
+	// the statements.
+	function used() returns StringList
+		var statements = self.statements()
+		if cell.lender == ClosureLender.receiver and self.needsSecond() then statements = joined(["{kwVar} q = {self.shelfName()}.make(pick)"], after: statements)
+		let text = statements.joined(separator: "\n")
+		var out = StringList.create(0)
+		for line in self.declared() 'lenders'
+			let words = line.split(" ")
+			let name = try words.get(1) otherwise panic("fuzz: a declaration of no name")
+			if namesWord(text, name: name.clone()) then out.push(line.clone())
+		end 'lenders'
+		out.append(statements)
+		return out
+	end 'used'
+
+	// leaves is whether the function value leaves the function that it is made in.
+	function leaves() returns bool
+		return cell.wait == ClosureWait.returned or cell.wait == ClosureWait.promised
+	end 'leaves'
+
+	function resultType() returns String
+		return "Promise {kwWith} Tag" if cell.wait == ClosureWait.promised else self.typeName()
+	end 'resultType'
+
+	// called are the statements that call what a function gave back.
+	function calledBack(call String) returns StringList
+		if cell.wait == ClosureWait.promised then return ["{kwLet} q = {call}", printed("{kwAwait} q")]
+		return ["{self.binder()} r = {call}", printed("r()")]
+	end 'calledBack'
+
+	function body() returns StringList
+		if cell.value == ClosureValue.lent then return self.lentBody()
+		if cell.lentVariable() then return self.lendingBody()
+		return match cell.lender 'lender'
+			variable or
+			field gives self.calledBack("{helper}Give(pick)") if self.leaves() else self.used()
+			parameter gives self.parameterBody()
+			receiver gives self.calledBack("{self.shelfName()}.make(pick).finish(pick)") if self.leaves() else ["{self.shelfName()}.make(pick).finish(pick)"]
+		end 'lender'
+	end 'body'
+
+	function parameterBody() returns StringList
+		var out = ["{kwVar} s = {self.shelfName()}.make(pick)"]
+		var given = "s"
+		if self.needsSecond() 'second'
+			out.push("{kwVar} u = {self.shelfName()}.make(pick)")
+			given = "s, q: u"
+		end 'second'
+		let call = "{helper}Run({given}, pick: pick)"
+		if self.leaves() 'leaving'
+			out.append(self.calledBack(call))
+		end 'leaving' else 'staying'
+			out.push(call)
+		end 'staying'
+		return out
+	end 'parameterBody'
+
+	// lendingBody lends two variables to the function that the value waits in.
+	function lendingBody() returns StringList
+		var out = ["{kwVar} a = textsOf(pick)", "{kwVar} b = textsOf(pick)"]
+		let call = "{helper}Run(a, b: b, pick: pick)"
+		if self.leaves() 'leaving'
+			out.append(self.calledBack(call))
+		end 'leaving' else 'staying'
+			out.push(call)
+		end 'staying'
+		return out
+	end 'lendingBody'
+
+	// lentBody makes the closure that the case's function is lent.
+	function lentBody() returns StringList
+		let given = self.lending("b" if calm else "a")
+		let declaring = "{kwVar} {"b" if calm else "a"} = textsOf(pick)"
+		let call = "{helper}Keep({given}, pick: pick)"
+		if not self.leaves() then return [declaring, call]
+		var out = [declaring]
+		out.append(self.calledBack(call))
+		return out
+	end 'lentBody'
+
+	// shelf is the record that holds the lender, with the destructor that the function value waits in where it is the lender.
+	function shelf() returns StringList
+		let name = self.shelfName()
+		var members = ["{kwExport} {kwVar} names {kwAs} Texts", "{kwExport} {kwVar} notes {kwAs} Texts", ""]
+		members.append(block("{kwStatic} {kwFunction} make(pick Tag) {kwReturns} Self", label: "make", body: ["{kwReturn} Self{braced("names: textsOf(pick), notes: textsOf(pick)")}"]))
+		if cell.lender == ClosureLender.receiver 'destructor'
+			let result = " {kwReturns} {self.resultType()}" if self.leaves() else ""
+			members.push("")
+			if cell.change == ClosureChange.moved then members.append(self.closers())
+			members.push("")
+			members.append(block("{kwFunction} finish({kwDestructs} self, pick Tag){result}", label: "finish", body: self.used()))
+		end 'destructor'
+		return block("{kwType} {name}", label: name, body: members)
+	end 'shelf'
+
+	// closers are the destructors that end a destructor's 'self' whole, one of them beside the function value.
+	function closers() returns StringList
+		var out = block("{kwFunction} close({kwDestructs} self) {kwReturns} Tag", label: "close", body: ["{kwReturn} 1"])
+		if cell.besideEnding() 'beside'
+			out.push("")
+			let parameter = "{"{kwMutates} " if cell.mutates() else ""}f {self.typeName()}"
+			out.append(block("{kwFunction} closeBeside({kwDestructs} self, {parameter})", label: "closeBeside", body: [printed("f()")]))
+		end 'beside'
+		return out
+	end 'closers'
+
+	// outer is the function that the lines are in where that is not the case's own.
+	function outer() returns Blocks
+		let result = " {kwReturns} {self.resultType()}" if self.leaves() else ""
+		if cell.value == ClosureValue.lent then return [block("{kwFunction} {helper}Keep(f {self.typeName()}, pick Tag){result}", label: "{helper}Keep", body: self.statements())]
+		if cell.lentVariable() then return [block("{kwFunction} {helper}Run({kwMutates} a Texts, {kwMutates} b Texts, pick Tag){result}", label: "{helper}Run", body: self.used())]
+		return match cell.lender 'lender'
+			variable or
+			field gives self.givingFunction(result)
+			parameter gives [self.runningFunction(result)]
+			receiver gives Blocks.create(0)
+		end 'lender'
+	end 'outer'
+
+	function givingFunction(result String) returns Blocks
+		if not self.leaves() then return Blocks.create(0)
+		return [block("{kwFunction} {helper}Give(pick Tag){result}", label: "{helper}Give", body: self.used())]
+	end 'givingFunction'
+
+	function runningFunction(result String) returns StringList
+		let second = ", {kwMutates} q {self.shelfName()}" if self.needsSecond() else ""
+		return block("{kwFunction} {helper}Run({kwMutates} p {self.shelfName()}{second}, pick Tag){result}", label: "{helper}Run", body: self.used())
+	end 'runningFunction'
+
+	// helpers are the declarations that the case's lines name, each after those that it names.
+	function helpers() returns Blocks
+		let kind = self.typeName()
+		let shelf = self.shelfName()
+		let result = "{helper}Fn = {kwFunction}() {kwReturns} Tag{" {kwMutates} {kwCaptures}" if cell.mutates() else ""}"
+		var all = Blocks.create(0)
+		all.push(["{kwTypealias} {result}"])
+		all.push(block("{kwFunction} {helper}Sum(v Texts) {kwReturns} Tag", label: "{helper}Sum", body: digested("v.joined(separator: {quoted(" ")})")))
+		all.push(block("{kwFunction} {helper}Change({kwMutates} v Texts, pick Tag) {kwReturns} Tag", label: "{helper}Change", body: ["v.push({made("grown")})", "{kwReturn} {helper}Sum(v)"]))
+		all.push(block("{kwFunction} {helper}End({kwConsumes} gone Texts) {kwReturns} Tag", label: "{helper}End", body: ["{kwLet} last = gone", "{kwReturn} 1"]))
+		if cell.lender != ClosureLender.variable 'record'
+			if cell.lender != ClosureLender.receiver then all.push(self.shelf())
+			if cell.lender != ClosureLender.receiver then all.push(block("{kwFunction} {helper}EndShelf({kwConsumes} gone {shelf}) {kwReturns} Tag", label: "{helper}EndShelf", body: ["{kwLet} last = gone", "{kwReturn} 1"]))
+		end 'record'
+		all.push(block("{kwFunction} {helper}Same(f {kind}, no bool) {kwReturns} {kwBorrowed} {kind} {kwThrows} Boom", label: "{helper}Same", body: ["{kwIf} no {kwThen} {kwThrow} Boom.bang", "{kwReturn} f"]))
+		all.push(block("{kwFunction} {helper}Lend(f {kind}) {kwReturns} {kwBorrowed} {kind}", label: "{helper}Lend", body: ["{kwReturn} f"]))
+		all.push(block("{kwFunction} {helper}Pair(f {kind}, n Tag) {kwReturns} {kwBorrowed} ({kind}, Tag)", label: "{helper}Pair", body: ["{kwReturn} (f, n)"]))
+		if cell.source == ClosureSource.generic then all.append(self.cells())
+		if cell.source == ClosureSource.witness then all.append(self.witness())
+		all.push(block("{kwFunction} {helper}Later({"{kwMutates} " if cell.mutates() else ""}f {kind}) {kwReturns} Tag", label: "{helper}Later", body: ["sleep(2)", "{kwReturn} f()"]))
+		if cell.wait == ClosureWait.beside and not cell.besideEnding() then all.push(self.besideHelper())
+		if cell.wait == ClosureWait.stored then all.push(fieldRecord("{helper}Holder", field: "op", kind: kind))
+		if cell.lender == ClosureLender.receiver then all.push(self.shelf())
+		all.append(self.outer())
+		return namedBlocks(all, by: self.body())
+	end 'helpers'
+
+	// cells are the generic type whose function value the source calls.
+	function cells() returns Blocks
+		return echoingCell("{helper}Cell", instance: "{helper}Cells", over: self.typeName())
+	end 'cells'
+
+	// witness are an interface whose requirement an extension over it meets, and a call through a bound of it.
+	function witness() returns Blocks
+		let kind = self.typeName()
+		let face = "{helper}Taking"
+		let taker = "{helper}Taker"
+		let via = "{helper}Via"
+		return [block("{kwInterface} {face}", label: face, body: ["function take(f {kind}) {kwReturns} {kwBorrowed} {kind}"]), block("{kwType} {taker} {kwImplements} {face}", label: taker, body: block("{kwStatic} {kwFunction} make() {kwReturns} Self", label: "make", body: ["{kwReturn} Self{braced("")}"])), block("{kwExtension} {face}", label: face, body: block("{kwFunction} take(f {kind}) {kwReturns} {kwBorrowed} {kind}", label: "take", body: ["{kwReturn} f"])), block("{kwFunction} {via}(t U, f {kind}) {kwUses} U {kwReturns} {kwBorrowed} {kind} {kwWhere} U {kwImplements} {face}", label: via, body: ["{kwReturn} t.take(f)"])]
+	end 'witness'
+end 'ClosureText'
+
+// namesWord is whether text holds name as a word of its own.
+function namesWord(text String, name String) returns bool
+	let parts = text.split(name)
+	for at in 1 upto parts.count() 'occurrences'
+		let before = parts.get(at - 1)
+		let after = parts.get(at)
+		let joinedBefore = before.byteLength() > 0 and isNameByte(before.byteAt(before.byteLength() - 1))
+		let joinedAfter = after.byteLength() > 0 and isNameByte(after.byteAt(0))
+		if not joinedBefore and not joinedAfter then return true
+	end 'occurrences'
+	return false
+end 'namesWord'

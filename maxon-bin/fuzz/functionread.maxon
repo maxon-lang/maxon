@@ -1,0 +1,474 @@
+// The cell of the table of function values (functionforms.maxon) that the text of a case holds, read from its syntax tree and
+// the declarations it writes, never from what the generator says it wrote, as heldread.maxon reads one of the first table.
+// The function that waits is the case's own, the one that it lends its lenders or its closure to, or the destructor that it
+// calls. The lender is what the closure that reads a place names, the wait what the last statement does with what was kept,
+// the source the expression that was kept, and the change what meets the closure's own place. A change that meets another
+// place, and a text that does not say one of the five, is unrecognised.
+
+union ClosureReading
+	cell(value ClosureValue, source ClosureSource, lender ClosureLender, wait ClosureWait, change ClosureChange)
+	unrecognised(why String)
+end 'ClosureReading'
+
+typealias ClosureReadings = Array with ClosureReading
+
+// closureReadings reads the cell of each of the case functions of a program of the table of function values.
+function closureReadings(source String, cases StringList) returns ClosureReadings
+	let program = ReadProgram.of(source)
+	let mutating = mutatingAliases(source)
+	var out = ClosureReadings.create(0)
+	for name in cases 'cases'
+		out.push(closureReading(program, name: name, mutating: mutating))
+	end 'cases'
+	return out
+end 'closureReadings'
+
+// mutatingAliases are the function types of source that mutate their captures, which the tree keeps no word of.
+function mutatingAliases(source String) returns StringList
+	var out = StringList.create(0)
+	for line in source.split("\n") 'lines'
+		let words = line.split(" ")
+		if words.count() < 2 or words.get(0) != "typealias" or not line.contains(" mutates captures") then continue 'lines'
+		out.push(words.get(1).clone())
+	end 'lines'
+	return out
+end 'mutatingAliases'
+
+function closureReading(program ReadProgram, name String, mutating StringList) returns ClosureReading
+	return try readClosureCell(program, name: name, mutating: mutating) otherwise (unread) 'unread'
+		return ClosureReading.unrecognised(unread.reason())
+	end 'unread'
+end 'closureReading'
+
+// ClosureWaiting is the function that the function value waits in, and whether the case lends it the value.
+type ClosureWaiting
+	var body as HeldBody
+	// lending is the closure that the case writes for what it lends, none where the function writes its own.
+	var lending as Option with ast.NodeID
+
+	static function make(consumes body HeldBody, lending Option with ast.NodeID) returns ClosureWaiting
+		return ClosureWaiting{body: body, lending: lending.clone()}
+	end 'make'
+end 'ClosureWaiting'
+
+// ClosureKept is where the value is kept, the expression that is kept there, and what meets it.
+type ClosureKept
+	var wait as ClosureWait
+	var value as ast.NodeID
+	var change as ClosureChange
+	// met is the place that the change meets, empty where nothing but the end of the function does.
+	var met as String
+
+	static function make(wait ClosureWait, value ast.NodeID, change ClosureChange, consumes met String) returns ClosureKept
+		return ClosureKept{wait: wait, value: value, change: change, met: met}
+	end 'make'
+end 'ClosureKept'
+
+// ClosureMet is a change and the place that it meets.
+type ClosureMet
+	var change as ClosureChange
+	var place as String
+
+	static function make(change ClosureChange, consumes place String) returns ClosureMet
+		return ClosureMet{change: change, place: place}
+	end 'make'
+end 'ClosureMet'
+
+typealias ClosureMets = Array with ClosureMet
+
+function readClosureCell(program ReadProgram, name String, mutating StringList) returns ClosureReading throws Unread
+	let decl = try program.functionNamed(name)
+	let waiting = try waitingOf(program, decl: decl)
+	let closure = try lendingClosure(program, waiting: waiting)
+	let place = try closedPlace(program, closure: closure)
+	let lender = try lenderOfPlace(program, body: waiting.body, place: place, lent: waiting.lending.isSome(), case_: decl)
+	let value = try valueOfClosure(program, waiting: waiting, closure: closure, place: place, mutating: mutating)
+	let kept = try keptOf(program, body: waiting.body, lender: lender)
+	let source = try sourceOfValue(program, body: waiting.body, e: kept.value)
+	if kept.met != "" 'met'
+		let root = rootOf(place)
+		if kept.met != place and not (kept.change == ClosureChange.moved and kept.met == root) then throw Unread.unrecognised("the change meets '{kept.met}', and the closure reads '{place}'")
+	end 'met'
+	let change = ClosureChange.ended if waiting.lending.isSome() else kept.change
+	return ClosureReading.cell(value, source: source, lender: lender, wait: kept.wait, change: change)
+end 'readClosureCell'
+
+// rootOf is the name that a place lies in.
+function rootOf(place String) returns String
+	let parts = place.split(".")
+	return (try parts.get(0) otherwise panic("fuzz: a place of no name")).clone()
+end 'rootOf'
+
+// waitingOf is the function that holds the case's statements.
+function waitingOf(program ReadProgram, decl ast.FuncDecl) returns ClosureWaiting throws Unread
+	var closures = 0 as Count
+	var calls = ast.NodeIDList.create(0)
+	for statement in program.listed(decl.body) 'statements'
+		for node in program.subtree(statement) 'nodes'
+			if program.kindOf(node) == ast.NodeKind.closureExpr then closures = table.successor(closures)
+			if program.kindOf(node) == ast.NodeKind.callExpr then calls.push(node)
+		end 'nodes'
+	end 'statements'
+	for call in calls 'calls'
+		let args = program.listed(ast.callExprArgsRef(program.parsed.tree, id: call))
+		let callee = ast.callExprCallee(program.parsed.tree, id: call)
+		if program.kindOf(callee) == ast.NodeKind.memberExpr 'method'
+			if ast.memberExprName(program.parsed.tree, id: callee) != "finish" then continue 'calls'
+			let method = try destructorOf(program, receiver: ast.memberExprObj(program.parsed.tree, id: callee))
+			return ClosureWaiting.make(HeldBody.asWritten(program, decl: method, given: NameNodes.new()), lending: Option.none)
+		end 'method'
+		let declared = program.calleeOf(call)
+		if not declared.isSome() or args.count() == 0 then continue 'calls'
+		// The functions of a case are named after it.
+		if not declared.clone().unwrap().name.startsWith("{decl.name}Of") then continue 'calls'
+		let lastArg = ast.argValue(program.parsed.tree, id: args.get(args.count() - 1))
+		if program.nameOf(lastArg) != "pick" then continue 'calls'
+		let first = ast.argValue(program.parsed.tree, id: args.get(0))
+		if closures == 0 'elsewhere'
+			return ClosureWaiting.make(HeldBody.asWritten(program, decl: declared.unwrap(), given: NameNodes.new()), lending: Option.none)
+		end 'elsewhere'
+		if args.count() == 2 and program.kindOf(first) == ast.NodeKind.castExpr 'lent'
+			let closure = ast.castExprE(program.parsed.tree, id: first)
+			if program.kindOf(closure) != ast.NodeKind.closureExpr then continue 'calls'
+			return ClosureWaiting.make(HeldBody.asWritten(program, decl: declared.unwrap(), given: NameNodes.new()), lending: Option.some(closure))
+		end 'lent'
+	end 'calls'
+	if closures == 0 then throw Unread.unrecognised("the case writes no closure and calls no function that does")
+	return ClosureWaiting.make(HeldBody.asWritten(program, decl: decl, given: NameNodes.new()), lending: Option.none)
+end 'waitingOf'
+
+// destructorOf is the method 'finish' of the record that receiver, a call of its 'make', gives.
+function destructorOf(program ReadProgram, receiver ast.NodeID) returns ast.FuncDecl throws Unread
+	if program.kindOf(receiver) != ast.NodeKind.callExpr then throw Unread.unrecognised("a destructor of what no call makes")
+	// The call is of the record's 'make', which its place names.
+	let owner = rootOf(heldPlaceText(program, node: ast.callExprCallee(program.parsed.tree, id: receiver)))
+	let method = program.methodNamed(owner, member: "finish")
+	if not method.isSome() then throw Unread.unrecognised("'{owner}' has no 'finish'")
+	return method.clone().unwrap()
+end 'destructorOf'
+
+// closedCall is the call that the body of closure makes with a place, and none where it makes none.
+function closedCall(program ReadProgram, closure ast.NodeID) returns Option with ast.NodeID
+	for node in program.subtree(closure) 'nodes'
+		if program.kindOf(node) != ast.NodeKind.callExpr then continue 'nodes'
+		let args = program.listed(ast.callExprArgsRef(program.parsed.tree, id: node))
+		if args.count() == 0 then return Option.none
+		if closurePlaceText(program, node: ast.argValue(program.parsed.tree, id: args.get(0))) == "" then return Option.none
+		return Option.some(node)
+	end 'nodes'
+	return Option.none
+end 'closedCall'
+
+// lendingClosure is the closure that names a lender: the one that the case lends, else those of the waiting function, which
+// name one place.
+function lendingClosure(program ReadProgram, waiting ClosureWaiting) returns ast.NodeID throws Unread
+	if waiting.lending.isSome() then return waiting.lending.clone().unwrap()
+	var found = Option.none as Option with ast.NodeID
+	for statement in waiting.body.statements 'statements'
+		for node in program.subtree(statement) 'nodes'
+			if program.kindOf(node) != ast.NodeKind.closureExpr or not closedCall(program, closure: node).isSome() then continue 'nodes'
+			if found.isSome() and try closedPlace(program, closure: found.unwrap()) != try closedPlace(program, closure: node) then throw Unread.unrecognised("two closures name two places")
+			found = Option.some(node)
+		end 'nodes'
+	end 'statements'
+	if not found.isSome() then throw Unread.unrecognised("no closure names a place")
+	return found.unwrap()
+end 'lendingClosure'
+
+function closedPlace(program ReadProgram, closure ast.NodeID) returns String throws Unread
+	let call = closedCall(program, closure: closure)
+	if not call.isSome() then throw Unread.unrecognised("the closure names no place")
+	let args = program.listed(ast.callExprArgsRef(program.parsed.tree, id: call.unwrap()))
+	return closurePlaceText(program, node: ast.argValue(program.parsed.tree, id: try args.get(0) otherwise panic("fuzz: a call of no argument")))
+end 'closedPlace'
+
+// lenderOfPlace is where the place that the closure names lies.
+function lenderOfPlace(program ReadProgram, body HeldBody, place String, lent bool, case_ ast.FuncDecl) returns ClosureLender throws Unread
+	let root = rootOf(place)
+	if root == "self" then return ClosureLender.receiver
+	let outer = HeldBody.asWritten(program, decl: case_, given: NameNodes.new())
+	let holding = outer.clone() if lent else body.clone()
+	var slot as Count
+	if holding.params.find(root, slot: slot) 'parameter'
+		let kind = ast.typeRefName(program.parsed.tree, id: holding.params.valueAt(slot).typeRef)
+		return ClosureLender.variable if kind == "Texts" else ClosureLender.parameter
+	end 'parameter'
+	let made = try holding.initOf(root)
+	if program.kindOf(made) != ast.NodeKind.callExpr then throw Unread.unrecognised("'{root}' is made by no call")
+	let callee = ast.callExprCallee(program.parsed.tree, id: made)
+	if program.nameOf(callee) == "textsOf" then return ClosureLender.variable
+	if program.kindOf(callee) == ast.NodeKind.memberExpr then return ClosureLender.field
+	throw Unread.unrecognised("'{root}' is made by what is not read")
+end 'lenderOfPlace'
+
+// castKind is the type that closure is cast to.
+function castKind(program ReadProgram, statements ast.NodeIDList, closure ast.NodeID) returns String throws Unread
+	for statement in statements 'statements'
+		for node in program.subtree(statement) 'nodes'
+			if program.kindOf(node) != ast.NodeKind.castExpr or ast.castExprE(program.parsed.tree, id: node) != closure then continue 'nodes'
+			return ast.typeRefName(program.parsed.tree, id: ast.castExprTarget(program.parsed.tree, id: node)).clone()
+		end 'nodes'
+	end 'statements'
+	throw Unread.unrecognised("the closure is cast to no type")
+end 'castKind'
+
+// valueOfClosure is what the function value is: lent, one that changes what it names, or one that reads it, which holds a
+// borrow of a parameter, or by a type that mutates its captures, and otherwise owns it.
+function valueOfClosure(program ReadProgram, waiting ClosureWaiting, closure ast.NodeID, place String, mutating StringList) returns ClosureValue throws Unread
+	if waiting.lending.isSome() then return ClosureValue.lent
+	let call = closedCall(program, closure: closure)
+	let declared = program.calleeOf(call.unwrap())
+	if not declared.isSome() then throw Unread.unrecognised("the closure calls what is not declared")
+	let first = (try declared.unwrap().params.get(0) otherwise throw Unread.unrecognised("the closure's call takes nothing")).clone()
+	if first.convention == "mutates" then return ClosureValue.changes
+	let root = rootOf(place)
+	var slot as Count
+	// A destructor owns its 'self', as a function owns a local, and borrows a parameter.
+	if waiting.body.params.find(root, slot: slot) then return ClosureValue.reads
+	let kind = try castKind(program, statements: waiting.body.statements, closure: closure)
+	return ClosureValue.reads if mutating.contains(kind) else ClosureValue.owns
+end 'valueOfClosure'
+
+// changeOfStatement is the change that a statement makes and the place it meets, none where it makes none.
+function changeOfStatement(program ReadProgram, statement ast.NodeID, lender ClosureLender) returns Option with ClosureMet throws Unread
+	let kind = program.kindOf(statement)
+	if kind == ast.NodeKind.assignStmt 'assigned'
+		let target = closurePlaceText(program, node: ast.assignStmtTarget(program.parsed.tree, id: statement))
+		let value = ast.assignStmtValue(program.parsed.tree, id: statement)
+		if program.kindOf(value) != ast.NodeKind.callExpr or program.nameOf(ast.callExprCallee(program.parsed.tree, id: value)) != "textsOf" then return Option.none
+		return Option.some(ClosureMet.make(ClosureChange.replaced, place: target.clone()))
+	end 'assigned'
+	var e = 0 as ast.NodeID
+	if kind == ast.NodeKind.discardStmt 'discarded'
+		e = ast.discardStmtValue(program.parsed.tree, id: statement)
+	end 'discarded' else if kind == ast.NodeKind.exprStmt 'called'
+		e = ast.exprStmtE(program.parsed.tree, id: statement)
+	end 'called' else 'other'
+		return Option.none
+	end 'other'
+	if program.kindOf(e) == ast.NodeKind.tryExpr then e = ast.tryExprE(program.parsed.tree, id: e)
+	if program.kindOf(e) != ast.NodeKind.callExpr then return Option.none
+	let callee = ast.callExprCallee(program.parsed.tree, id: e)
+	let args = program.listed(ast.callExprArgsRef(program.parsed.tree, id: e))
+	if program.kindOf(callee) == ast.NodeKind.memberExpr 'method'
+		let on = closurePlaceText(program, node: ast.memberExprObj(program.parsed.tree, id: callee))
+		let method = ast.memberExprName(program.parsed.tree, id: callee)
+		if method == "push" then return Option.some(ClosureMet.make(ClosureChange.changed, place: on.clone()))
+		if method == "pop" then return Option.some(ClosureMet.make(ClosureChange.partMoved, place: on.clone()))
+		if method == "close" then return Option.some(ClosureMet.make(ClosureChange.moved, place: on.clone()))
+		return Option.none
+	end 'method'
+	let named = program.nameOf(callee)
+	if named == "exchange" 'exchanged'
+		let taken = ast.argValue(program.parsed.tree, id: try args.get(0) otherwise throw Unread.unrecognised("an exchange of nothing"))
+		return Option.some(ClosureMet.make(ClosureChange.exchanged, place: closurePlaceText(program, node: taken).clone()))
+	end 'exchanged'
+	let declared = program.calleeOf(e)
+	if not declared.isSome() or args.count() != 1 then return Option.none
+	let params = declared.unwrap().params.clone()
+	if params.count() != 1 or params.get(0).convention != "consumes" then return Option.none
+	let place = closurePlaceText(program, node: ast.argValue(program.parsed.tree, id: args.get(0)))
+	// What a record's part is moved from is a member, and a variable or a whole record a name.
+	let part = rootOf(place) != place
+	let whole = ClosureChange.moved if lender == ClosureLender.variable or not part else ClosureChange.partMoved
+	return Option.some(ClosureMet.make(whole, place: place.clone()))
+end 'changeOfStatement'
+
+// changeAmong is the one change that the statements make.
+function changeAmong(program ReadProgram, statements ast.NodeIDList, lender ClosureLender) returns ClosureMet throws Unread
+	var made = ClosureMets.create(0)
+	for statement in statements 'statements'
+		let change = try changeOfStatement(program, statement: statement, lender: lender)
+		if change.isSome() then made.push(change.clone().unwrap())
+	end 'statements'
+	if made.count() != 1 then throw Unread.unrecognised("{made.count()} statements change a place")
+	return made.get(0).clone()
+end 'changeAmong'
+
+// keptOf is what the statements keep, where, and what meets it.
+function keptOf(program ReadProgram, body HeldBody, lender ClosureLender) returns ClosureKept throws Unread
+	for statement in body.statements 'loops'
+		if program.kindOf(statement) == ast.NodeKind.forStmt then return try keptByLoop(program, body: body, loop: statement)
+	end 'loops'
+	let last = try body.statementAt(try body.lastAt())
+	if program.kindOf(last) == ast.NodeKind.returnStmt 'left'
+		let value = ast.returnStmtValue(program.parsed.tree, id: last)
+		if program.kindOf(value) != ast.NodeKind.asyncExpr then return ClosureKept.make(ClosureWait.returned, value: value, change: ClosureChange.ended, met: "")
+		let started = try onlyArgument(program, call: ast.asyncExprCall(program.parsed.tree, id: value))
+		return ClosureKept.make(ClosureWait.promised, value: started, change: ClosureChange.ended, met: "")
+	end 'left'
+	let call = try calledBy(program, statement: last)
+	if program.nameOf(ast.callExprCallee(program.parsed.tree, id: call)) != "print" then return try keptBeside(program, call: call, lender: lender)
+	return try keptAndRead(program, body: body, read: last, lender: lender)
+end 'keptOf'
+
+// calledBy is the call that a statement is.
+function calledBy(program ReadProgram, statement ast.NodeID) returns ast.NodeID throws Unread
+	if program.kindOf(statement) == ast.NodeKind.exprStmt 'expression'
+		let call = ast.exprStmtE(program.parsed.tree, id: statement)
+		if program.kindOf(call) == ast.NodeKind.callExpr then return call
+	end 'expression'
+	throw Unread.unrecognised("the last statement calls nothing")
+end 'calledBy'
+
+// keptByLoop is what a loop's body calls, the loop over the lender.
+function keptByLoop(program ReadProgram, body HeldBody, loop ast.NodeID) returns ClosureKept throws Unread
+	var walked = ast.forStmtFrom(program.parsed.tree, id: loop)
+	var wait = ClosureWait.parallel
+	var change = ClosureChange.changed
+	if not ast.forStmtIsParallel(program.parsed.tree, id: loop) 'drain'
+		if program.kindOf(walked) != ast.NodeKind.callExpr then throw Unread.unrecognised("a loop that drains nothing")
+		walked = ast.memberExprObj(program.parsed.tree, id: ast.callExprCallee(program.parsed.tree, id: walked))
+		wait = ClosureWait.drained
+		change = ClosureChange.partMoved
+	end 'drain'
+	let inner = program.listed(ast.forStmtBodyRef(program.parsed.tree, id: loop))
+	let at = try lastStatement(inner)
+	let calling = try inner.get(at) otherwise throw Unread.unrecognised("a loop of no statement")
+	let met = closurePlaceText(program, node: walked)
+	for node in program.subtree(calling) 'nodes'
+		if program.kindOf(node) != ast.NodeKind.callExpr then continue 'nodes'
+		let named = program.nameOf(ast.callExprCallee(program.parsed.tree, id: node))
+		if named == "print" then continue 'nodes'
+		if named == "asking" or named == "doing" 'inside'
+			return ClosureKept.make(wait, value: try onlyArgument(program, call: node), change: change, met: met.clone())
+		end 'inside'
+		return ClosureKept.make(wait, value: try body.initOf(named), change: change, met: met.clone())
+	end 'nodes'
+	throw Unread.unrecognised("the loop calls no function value")
+end 'keptByLoop'
+
+// keptBeside is the function value that a call is given beside its lender.
+function keptBeside(program ReadProgram, call ast.NodeID, lender ClosureLender) returns ClosureKept throws Unread
+	let callee = ast.callExprCallee(program.parsed.tree, id: call)
+	let args = program.listed(ast.callExprArgsRef(program.parsed.tree, id: call))
+	let value = try argumentAt(program, call: call, at: 0)
+	if program.kindOf(callee) == ast.NodeKind.memberExpr 'destructor'
+		let on = program.nameOf(ast.memberExprObj(program.parsed.tree, id: callee))
+		return ClosureKept.make(ClosureWait.beside, value: value, change: ClosureChange.moved, met: on.clone())
+	end 'destructor'
+	let declared = program.calleeOf(call)
+	if not declared.isSome() or args.count() != 3 then throw Unread.unrecognised("the last statement gives no function value beside its lender")
+	let given = try argumentAt(program, call: call, at: 1)
+	let place = closurePlaceText(program, node: given)
+	let decl = declared.unwrap()
+	let taken = (try decl.params.get(1) otherwise throw Unread.unrecognised("'{decl.name}' takes no lender")).clone()
+	if taken.convention == "consumes" 'moved'
+		let part = rootOf(place) != place
+		let change = ClosureChange.moved if lender == ClosureLender.variable or not part else ClosureChange.partMoved
+		return ClosureKept.make(ClosureWait.beside, value: value, change: change, met: place.clone())
+	end 'moved'
+	let met = try changeAmong(program, statements: program.listed(decl.body), lender: lender)
+	if met.place != taken.name then throw Unread.unrecognised("'{decl.name}' changes '{met.place}', not the lender it is given")
+	return ClosureKept.make(ClosureWait.beside, value: value, change: met.change, met: place.clone())
+end 'keptBeside'
+
+// keptAndRead is the value that the print of the last statement reads, and the statement that keeps it.
+function keptAndRead(program ReadProgram, body HeldBody, read ast.NodeID, lender ClosureLender) returns ClosureKept throws Unread
+	for node in program.subtree(read) 'awaited'
+		if program.kindOf(node) != ast.NodeKind.awaitExpr then continue 'awaited'
+		let pending = try body.initOf(program.nameOf(ast.awaitExprE(program.parsed.tree, id: node)))
+		let value = try onlyArgument(program, call: ast.asyncExprCall(program.parsed.tree, id: pending))
+		return try keptThenChanged(program, body: body, wait: ClosureWait.coroutine, value: value, lender: lender)
+	end 'awaited'
+	for node in program.subtree(read) 'calls'
+		if program.kindOf(node) != ast.NodeKind.callExpr then continue 'calls'
+		let callee = ast.callExprCallee(program.parsed.tree, id: node)
+		if program.nameOf(callee) == "print" then continue 'calls'
+		if program.kindOf(callee) == ast.NodeKind.memberExpr 'field'
+			let target = closurePlaceText(program, node: callee)
+			for statement in body.statements 'stores'
+				if program.kindOf(statement) != ast.NodeKind.assignStmt then continue 'stores'
+				if closurePlaceText(program, node: ast.assignStmtTarget(program.parsed.tree, id: statement)) != target then continue 'stores'
+				return try keptThenChanged(program, body: body, wait: ClosureWait.stored, value: ast.assignStmtValue(program.parsed.tree, id: statement), lender: lender)
+			end 'stores'
+			throw Unread.unrecognised("nothing is stored in '{target}'")
+		end 'field'
+		let init = try body.initOf(program.nameOf(callee))
+		return try keptByName(program, body: body, init: init, lender: lender)
+	end 'calls'
+	throw Unread.unrecognised("the last statement reads no function value")
+end 'keptAndRead'
+
+// keptByName is how the name that is called at the end keeps the value: a clone of it, a closure that captured it, or itself.
+function keptByName(program ReadProgram, body HeldBody, init ast.NodeID, lender ClosureLender) returns ClosureKept throws Unread
+	if program.kindOf(init) == ast.NodeKind.callExpr 'call'
+		let callee = ast.callExprCallee(program.parsed.tree, id: init)
+		if program.kindOf(callee) == ast.NodeKind.memberExpr and ast.memberExprName(program.parsed.tree, id: callee) == "clone" 'clone'
+			return try keptThenChanged(program, body: body, wait: ClosureWait.cloned, value: ast.memberExprObj(program.parsed.tree, id: callee), lender: lender)
+		end 'clone'
+	end 'call'
+	if program.kindOf(init) == ast.NodeKind.castExpr 'cast'
+		let closure = ast.castExprE(program.parsed.tree, id: init)
+		if program.kindOf(closure) == ast.NodeKind.closureExpr and not closedCall(program, closure: closure).isSome() 'capturing'
+			for node in program.subtree(closure) 'nodes'
+				if program.kindOf(node) != ast.NodeKind.callExpr then continue 'nodes'
+				let named = program.nameOf(ast.callExprCallee(program.parsed.tree, id: node))
+				if named == "asking" or named == "doing" 'inside'
+					return try keptThenChanged(program, body: body, wait: ClosureWait.captured, value: try onlyArgument(program, call: node), lender: lender)
+				end 'inside'
+				return try keptThenChanged(program, body: body, wait: ClosureWait.captured, value: try body.initOf(named), lender: lender)
+			end 'nodes'
+			throw Unread.unrecognised("the closure that is called calls nothing")
+		end 'capturing'
+	end 'cast'
+	return try keptThenChanged(program, body: body, wait: ClosureWait.bound, value: init, lender: lender)
+end 'keptByName'
+
+// keptThenChanged is a value kept and then met by the change of the body, or by the end of the function that lends none.
+function keptThenChanged(program ReadProgram, body HeldBody, wait ClosureWait, value ast.NodeID, lender ClosureLender) returns ClosureKept throws Unread
+	var changes = false
+	for statement in body.statements 'statements'
+		if (try changeOfStatement(program, statement: statement, lender: lender)).isSome() then changes = true
+	end 'statements'
+	// A function that was lent the value has no name for what it borrows.
+	if not changes then return ClosureKept.make(wait, value: value, change: ClosureChange.ended, met: "")
+	let met = try changeAmong(program, statements: body.statements, lender: lender)
+	return ClosureKept.make(wait, value: value, change: met.change, met: met.place.clone())
+end 'keptThenChanged'
+
+// sourceOfValue is the expression that e is.
+function sourceOfValue(program ReadProgram, body HeldBody, e ast.NodeID) returns ClosureSource throws Unread
+	let kind = program.kindOf(e)
+	if kind == ast.NodeKind.nameExpr then return ClosureSource.named
+	if kind == ast.NodeKind.castExpr 'cast'
+		return ClosureSource.written if program.kindOf(ast.castExprE(program.parsed.tree, id: e)) == ast.NodeKind.closureExpr else ClosureSource.cast
+	end 'cast'
+	if kind == ast.NodeKind.condExpr then return ClosureSource.conditional
+	if kind == ast.NodeKind.matchExpr then return ClosureSource.matched
+	if kind == ast.NodeKind.tryExpr then return try sourceOfTry(program, e: e)
+	if kind == ast.NodeKind.memberExpr then return ClosureSource.tupleMember
+	if kind != ast.NodeKind.callExpr then throw Unread.unrecognised("the value is a {kind.name}")
+	let callee = ast.callExprCallee(program.parsed.tree, id: e)
+	let named = program.nameOf(callee)
+	if not program.declares(named) 'value'
+		let made = try body.initOf(named)
+		if program.kindOf(made) != ast.NodeKind.callExpr then throw Unread.unrecognised("'{named}' is no function value of a generic type")
+		return ClosureSource.generic
+	end 'value'
+	let args = program.listed(ast.callExprArgsRef(program.parsed.tree, id: e))
+	return ClosureSource.lentOn if args.count() == 1 else ClosureSource.witness
+end 'sourceOfValue'
+
+// sourceOfTry tells a lent try's success from its fallback, and the fallback that a name gives from one that a call lends of
+// what a cast or a conditional gives there.
+function sourceOfTry(program ReadProgram, e ast.NodeID) returns ClosureSource throws Unread
+	let call = ast.tryExprE(program.parsed.tree, id: e)
+	let failing = try argumentAt(program, call: call, at: 1)
+	if program.kindOf(failing) != ast.NodeKind.callExpr then throw Unread.unrecognised("a try whose failure no call tells")
+	if program.nameOf(ast.callExprCallee(program.parsed.tree, id: failing)) == "formNo" then return ClosureSource.lentTry
+	let fallback = ast.tryExprValue(program.parsed.tree, id: e)
+	if program.kindOf(fallback) == ast.NodeKind.nameExpr then return ClosureSource.fallback
+	if program.kindOf(fallback) != ast.NodeKind.callExpr then throw Unread.unrecognised("a fallback that is no name and no call")
+	let made = try onlyArgument(program, call: fallback)
+	if program.kindOf(made) == ast.NodeKind.castExpr then return ClosureSource.castFallback
+	if program.kindOf(made) == ast.NodeKind.condExpr then return ClosureSource.conditionalFallback
+	throw Unread.unrecognised("a fallback that neither a cast nor a conditional gives")
+end 'sourceOfTry'
+
+// closurePlaceText is the place that node names, as heldPlaceText tells it, a member of 'self' among them.
+function closurePlaceText(program ReadProgram, node ast.NodeID) returns String
+	if program.kindOf(node) == ast.NodeKind.selfExpr then return "self"
+	if program.kindOf(node) == ast.NodeKind.memberExpr and program.kindOf(ast.memberExprObj(program.parsed.tree, id: node)) == ast.NodeKind.selfExpr then return "self.{ast.memberExprName(program.parsed.tree, id: node)}"
+	return heldPlaceText(program, node: node)
+end 'closurePlaceText'

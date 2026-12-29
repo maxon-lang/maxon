@@ -1,0 +1,83 @@
+// The coverage of the table of function values, measured on the text as that of the first table is (heldread.maxtest): the
+// cell that the reader (functionread.maxon) finds is held to the one that the generator says it wrote. Every written cell is
+// made by some seed in the round of functionread.manual.maxtest.
+
+// closureReadSeeds are the seeds whose programs are read here.
+let closureReadSeeds = 64 as Count
+
+// closureCellText is the text of the cell that a reading found, in the words that a case states its cell in.
+function closureCellText(reading ClosureReading) returns String
+	return match reading 'reading'
+		cell(value, source, lender, wait, change) gives ClosureCell.make(value, source: source, lender: lender, wait: wait, change: change).text()
+		unrecognised(why) gives "unrecognised: {why}"
+	end 'reading'
+end 'closureCellText'
+
+function closureReadingsOf(source String, cases OwnershipCases) returns ClosureReadings
+	return closureReadings(source, cases: caseNames(cases))
+end 'closureReadingsOf'
+
+function closureTexts(source String, cases OwnershipCases) returns StringList
+	var out = StringList.create(0)
+	for reading in closureReadingsOf(source, cases: cases) 'readings'
+		out.push(closureCellText(reading))
+	end 'readings'
+	return out
+end 'closureTexts'
+
+// expectClosureCellsRead fails unless the text of every cell of the sort of the table is read as that cell.
+function expectClosureCellsRead(impossible bool)
+	let program = generateHeldCells(FormTable.functions, impossible: impossible, calm: false, pick: HeldPick.every, library: ownershipLibraryText())
+	let faults = misreadings(closureTexts(program.source, cases: program.cases), cases: program.cases)
+	if faults.count() != 0 then panic("fuzz: {faults.count()} cells: {faults.joined(separator: "\n")}")
+	let sort = HeldSort.impossible if impossible else HeldSort.written
+	if program.cases.count() != cellsOfSort(FormTable.functions, sort: sort).count() then panic("fuzz: {program.cases.count()} cells are read")
+end 'expectClosureCellsRead'
+
+test 'the text of every written cell of the table of function values is read as that cell'
+	expectClosureCellsRead(false)
+end 'the text of every written cell of the table of function values is read as that cell'
+
+test 'the text of every impossible cell of the table of function values is read as that cell'
+	expectClosureCellsRead(true)
+end 'the text of every impossible cell of the table of function values is read as that cell'
+
+test 'the written cell of the table of function values that a seed writes is the one read there'
+	let library = ownershipLibraryText()
+	for seed in seedsOf(FormTable.functions, last: closureReadSeeds) 'seeds'
+		let written = SeedWritten.of(seed, library: library)
+		let faults = misreadings(closureTexts(written.source, cases: written.cases), cases: written.cases)
+		if faults.count() != 0 then panic("fuzz: seed {seed}: {faults.joined(separator: "\n")}")
+	end 'seeds'
+end 'the written cell of the table of function values that a seed writes is the one read there'
+
+// requireNothingMet fails a calmed case that is read as a cell, but for one whose lender nothing meets.
+function requireNothingMet(change ClosureChange, at Count)
+	if change != ClosureChange.ended then panic("fuzz: the calmed case {table.successor(at)} is read as one whose lender is {change.rawValue}")
+end 'requireNothingMet'
+
+// A calmed text meets a lender that the closure does not name.
+test 'a calmed text of the table of function values is read as no cell where something meets its lender'
+	let calmed = generateHeldCells(FormTable.functions, impossible: false, calm: true, pick: HeldPick.every, library: ownershipLibraryText())
+	for (i, reading) in closureReadingsOf(calmed.source, cases: calmed.cases).enumerated() 'readings'
+		match reading 'reading'
+			unrecognised(_) then continue 'readings'
+			cell(_, _, _, _, change) then requireNothingMet(change, at: i as Count)
+		end 'reading'
+	end 'readings'
+end 'a calmed text of the table of function values is read as no cell where something meets its lender'
+
+test 'the blocks of the table of function values share no cell and cross every member of each axis'
+	var seen = table.StringMap.new() as ReadCells
+	var members = table.StringMap.new() as ReadCells
+	for place in 0 upto closureTableSize() 'places'
+		let cell = closureCellAt(place)
+		if seen.has(cell.text()) then panic("fuzz: two blocks hold '{cell.text()}'")
+		seen.insert(cell.text(), value: place)
+		for member in [cell.value.rawValue, cell.source.rawValue, cell.lender.rawValue, cell.wait.rawValue, cell.change.rawValue] 'axes'
+			if not members.has(member) then members.insert(member.clone(), value: place)
+		end 'axes'
+	end 'places'
+	let axes = try ClosureValue.allCases.count() + ClosureSource.allCases.count() + ClosureLender.allCases.count() + ClosureWait.allCases.count() + ClosureChange.allCases.count() otherwise panic("fuzz: more members than a count holds")
+	if members.count() != axes then panic("fuzz: the blocks cross {members.count()} of {axes} members of the axes")
+end 'the blocks of the table of function values share no cell and cross every member of each axis'
