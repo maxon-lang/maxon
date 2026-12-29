@@ -1,10 +1,12 @@
 // A program that ends by itself while another of its green threads starts processes has no child of a start left once it has ended. A child
 // that has executed nothing yet has the program's name, arguments and file, so whoever waits for the program would find it running still.
 //
-// The program runs itself again and again. Each of those starts processes on a green thread of its own, one after another, and ends with
-// Process.exit after a while that differs from run to run. It holds many files open for writing, each of which the child of a start closes
-// before it executes, so that such a child is long in that state. The test looks right after each end for a process that has the arguments
-// of that run.
+// The program runs itself again, under a filter of its calls that hands the test each close of one descriptor (callsHandedOver). The run
+// has that descriptor open for writing, which the child of a start closes before it executes, so the child of the run's start is held
+// there, between its clone and its execve. The test lets the run end then. An end that does not wait for the start is over at once, with
+// the child there to be found by the arguments of the run. One that waits is not over within endWindowMs, which is well below the time
+// that an end waits for a start, and the test lets the close go on then.
+// with: runtime/denials
 // with: runtime/members
 // model-gap: files
 // unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
@@ -13,62 +15,81 @@
 #if os(Linux)
 	let startsMode = "starts"
 
-	// The argument of a run after its mode and the mark that its processes are known by.
-	let runNumberArgument = 3 as Count
+	// The port of the rendezvous, a run's argument after its mode and the mark that its processes are known by.
+	let rendezvousArgument = 3 as Count
 
-	let runs = 200 as Count
+	let runs = 2 as Count
 
-	let filesHeld = 800 as Count
+	// A descriptor that the test's own thread, which the filter binds too, never has.
+	let heldFd = 100 as Count
 
-	// A run ends this long after it begins to start processes, a step longer from each run to the next up to the number of the steps.
-	let firstEndNanos = 2 * nanosPerMilli
-
-	let endStepNanos = 50000 as Count
-
-	let endSteps = 37 as Count
+	let endWindowMs = 100 as Count
 
 	function main() returns ExitCode
 		if streq(ownArgument(verbArgument), right: startsMode) 'starts'
-			filesOpened()
-			_ = startHelper(__Raw.codeAddress("startsOverAndOver"), argument: 0)
-			let number = decimalOf(ownArgument(runNumberArgument))
-			greenSleep(__Raw.wrappingAdd(firstEndNanos, right: (number mod endSteps) * endStepNanos))
+			heldOpened()
+			_ = startHelper(__Raw.codeAddress("startOnce"), argument: 0)
+			heldByTest(ownArgument(rendezvousArgument), line: startsMode)
 			osExitAtOnce(0)
 		end 'starts'
 		// A scan that reads no arguments would find nothing left either.
 		if processesNaming(ownPath()) == 0 then panic("the scan of /proc does not find this program")
+		let rendezvous = rendezvousOpen()
+		// The filter is of the one OS thread, which starts each run.
+		_ = schedPin()
+		let calls = callsHandedOver(linuxSysClose, argument: 0, value: heldFd)
+		let call = __Raw.frameBuffer(handedBytes)
 		var left = 0 as Count
 		for run in 0 upto runs 'runs'
 			let mark = "started-by-{osProcessId()}-run-{run}"
-			let word = selfStarted(startsMode, second: mark, third: "{run}", flags: spawnFlagDetach)
-			if osProcessWait(word, ms: memberWithinMs) != processWaitEnded then panic("run {run} did not end")
-			osProcessClose(word)
+			let word = selfStarted(startsMode, second: mark, third: portOfRendezvous(rendezvous), flags: spawnFlagDetach)
+			var held = false
+			while not held 'taken'
+				held = handedCallTaken(calls, call: call)
+			end 'taken'
+			// The program of the run's start, which the test waits for as well, so that none is left when the test ends.
+			let child = osProcessOpen(handedCallMaker(call), start: 0, check: 0)
+			if failed(child) then panic("run {run}: the held child did not open")
+			memberLetGo(heldMember(rendezvous, line: startsMode, step: "run {run}"))
+			let waits = osProcessWait(word, ms: endWindowMs) != processWaitEnded
+			if waits 'waits'
+				_ = handedCallGiven(calls, call: call, errno: 0)
+				if osProcessWait(word, ms: memberWithinMs) != processWaitEnded then panic("run {run} did not end")
+			end 'waits'
 			left = __Raw.wrappingAdd(left, right: processesNaming(mark))
+			// The child of an end that waited for no start is held still.
+			if not waits then _ = handedCallGiven(calls, call: call, errno: 0)
+			if osProcessWait(child, ms: memberWithinMs) != processWaitEnded then panic("run {run}: the start's program did not end")
+			osProcessClose(child)
+			osProcessClose(word)
 		end 'runs'
+		rendezvousClose(rendezvous)
+		closeFd(calls)
+		_ = schedUnpin()
 		print("no end left a child of a start behind: {left == 0}\n")
 		if left != 0 then print("children of a start left behind: {left} in {runs} runs\n")
 		return 0
 	end 'main'
 
-	function filesOpened()
+	// heldOpened opens files for writing until one has the descriptor whose close is handed over.
+	function heldOpened()
 		let device = "/dev/null"
-		for _ in 0 upto filesHeld 'files'
-			let fd = openWriterBytes(__Raw.stringBytes(device), length: __Raw.stringLength(device), flags: linuxOpenReplace, mode: linuxFileMode, forkLock: forkLockMade())
+		var fd = 0 as Count
+		while fd != heldFd 'files'
+			fd = openWriterBytes(__Raw.stringBytes(device), length: __Raw.stringLength(device), flags: linuxOpenReplace, mode: linuxFileMode, forkLock: forkLockMade())
 			if failed(fd) then panic("{device} did not open: {errnoOf(fd)}")
 		end 'files'
-	end 'filesOpened'
+	end 'heldOpened'
 
-	// startsOverAndOver starts a program that ends at once, detached, again and again until the process ends.
-	function startsOverAndOver(g Count) returns Count
-		while true 'starts'
-			let argv = bytesWithOwnBox()
-			token(argv, text: "/bin/true")
-			let word = tokensSpawned(argv, argc: 1, output: spawnOutputDiscard, flags: spawnFlagDetach)
-			if word == noHandle then panic("a start of the run did not start")
-			osProcessClose(word)
-		end 'starts'
+	// startOnce starts a program that ends at once, detached.
+	function startOnce(g Count) returns Count
+		let argv = bytesWithOwnBox()
+		token(argv, text: "/bin/true")
+		let word = tokensSpawned(argv, argc: 1, output: spawnOutputDiscard, flags: spawnFlagDetach)
+		if word == noHandle then panic("the start of the run did not start")
+		osProcessClose(word)
 		return g
-	end 'startsOverAndOver'
+	end 'startOnce'
 
 	// processesNaming is how many processes have a text among their arguments.
 	function processesNaming(text String) returns Count
@@ -76,11 +97,7 @@
 		let entries = osList("/proc", suffix: "", errorAddress: __Raw.addressOf(refused))
 		if refused != 0 then panic("/proc was not listed: {refused}")
 		var named = 0 as Count
-		let count = collectionLength(entries)
-		// The newest processes first, which a child of the run that has just ended is among: the later the look at it, the likelier it has
-		// executed its program.
-		for behind in 0 upto count 'entries'
-			let index = __Raw.wrappingSub(count, right: __Raw.wrappingAdd(behind, right: 1))
+		for index in 0 upto collectionLength(entries) 'entries'
 			let entry = __Raw.wrappingAdd(collectionData(entries), right: collectionBytes(index, elementBytes: __Raw.stringSize()))
 			let path = stringOfBytes(__Raw.stringBytesAt(entry, offset: 0), length: __Raw.stringLengthAt(entry, offset: 0))
 			if argumentsName(path, text: text) then named = __Raw.wrappingAdd(named, right: 1)
