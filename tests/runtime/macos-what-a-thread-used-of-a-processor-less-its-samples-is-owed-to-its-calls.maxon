@@ -177,14 +177,17 @@ end 'main'
 	function testUsed(name String, used Count, samples Count, micros Count, leftOut Count = 0, leftBefore Count = 0, spares Count = 0, dueSince Count = 0, late Count = 0)
 		let context = __Raw.threadContext()
 		for _ in 0 upto samples 'samples'
-			while not tickCounts(context, sent: monotonicNanos() and tickTimeMask, mark: testMark) 'late'
+			var sent = monotonicNanos() and tickTimeMask
+			while not tickCounts(context, sent: sent) 'late'
 				procyield(1)
+				sent = monotonicNanos() and tickTimeMask
 			end 'late'
+			tickSampled(context, sent: sent, mark: testMark)
 		end 'samples'
 		// Not those that the machine made late.
 		__Raw.storeWord(context, offset: contextUnsampledOffset, value: 0)
 		for _ in 0 upto late 'drops'
-			if tickCounts(context, sent: testLateSent(), mark: testMark) then panic("a signal that came late gave a sample")
+			if tickCounts(context, sent: testLateSent()) then panic("a signal that came late gave a sample")
 		end 'drops'
 		let nanos = try micros * testMicro otherwise panic("the test's times are small")
 		ticksCounted(leftOut, dueSince: dueSince)
@@ -208,7 +211,8 @@ end 'main'
 
 	function testTaken(name String, sent Count)
 		let context = __Raw.threadContext()
-		let counts = tickCounts(context, sent: sent, mark: testMark)
+		let counts = tickCounts(context, sent: sent)
+		if counts then tickSampled(context, sent: sent, mark: testMark)
 		print("{name}: {"a sample" if counts else "no sample"}, sampled {__Raw.loadWord(context, offset: contextSampledOffset) / testMicro}\n")
 	end 'testTaken'
 

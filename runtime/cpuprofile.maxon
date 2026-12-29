@@ -308,11 +308,15 @@
 		__Raw.storeWord(profile, offset: cpuProfileRunsOffset, value: set)
 		__Raw.storeRelease(profile, offset: cpuProfileEndCodeOffset, value: __Raw.codeAddress("profileEndedAtExit"))
 		// The writer comes after the mark, which it takes away where a write fails.
-		setProfileRate(profile, rate: rate)
+		let starter = __Raw.threadContext()
+		setProfileRate(profile, rate: rate, apart: starter)
 		startRuntimeThread(schedulerOfThread(), thread: writer)
 		#if os(Windows) or os(macOS)
 			startProfileTicker(profile, ticker: ticker)
 		#endif
+		_ = profileHook(profileHookStarted, first: starter, second: 0)
+		// Last of all: its account begins here, and is to tell of nothing that the start does.
+		profileMet(starter, walks: true)
 		profileUnlock(profile)
 		return CpuProfileStart.started
 	end 'startProfileInto'
@@ -629,12 +633,20 @@
 	// setProfileRate is Go's setcpuprofilerate, but for the threads' own sources: Go's threads open and close theirs as each next runs a
 	// goroutine, which one that computes for long does late and which each switch would pay a look for, so here the start and the stop do it
 	// for every thread. The process's source and the profile's mark change under the spin word, then the threads' mark, then the threads.
-	function setProfileRate(profile Count, rate Count)
+	//
+	// What a start or a stop does itself is not the program's: the thread that stops the profile is out of it before anything else, and apart is the one
+	// that starts it, which its caller has meet the profile once the start is done.
+	function setProfileRate(profile Count, rate Count, apart Count = noThread)
 		// No signal may find this thread with the spin word held. A SIGPROF that waits for the end of the block finds the thread with the mark
 		// of the profile that a stop has ended, or with none.
 		#if os(Linux) or os(macOS)
 			let blocked = asynchronousSignalsBlocked()
 		#endif
+		if rate == noProfileRate 'stops'
+			// The thread's mark goes first: the profile's stands still, and by both the ticker would begin another account.
+			let stopper = __Raw.threadContext()
+			if profileMarkGiven(stopper, mark: openToProfiles) then useEnded(stopper)
+		end 'stops'
 		#if os(macOS)
 			storePartCode(profile)
 		#endif
@@ -648,17 +660,17 @@
 			if not changeSignalMask(signalMaskBecomes, set: blocked) then panic("cannot give a thread its signals back")
 		#endif
 		profileStepped(__Raw.threadContext(), walks: true, step: testStepStored)
-		everyThreadMeets()
+		everyThreadMeets(apart)
 	end 'setProfileRate'
 
-	// everyThreadMeets has every thread go over to the threads' mark, which its caller has stored by an exchange. A thread that this walk
+	// everyThreadMeets has every thread but apart go over to the threads' mark, which its caller has stored by an exchange. A thread that this walk
 	// does not find on the list, or finds not born yet, reads the mark itself after it has stored that it is (joinProfiles): each side stores
 	// before it loads, in one order for all, so at least one of the two sees the other. It waits for a thread's hold alone (useaccount.maxon), and for nothing
 	// that the thread does: that may be stopped, asleep or in a handler.
-	function everyThreadMeets()
+	function everyThreadMeets(apart Count = noThread)
 		var thread = profileThreads()
 		while thread != noThread 'threads'
-			profileMet(thread, walks: true)
+			if thread != apart then profileMet(thread, walks: true)
 			thread = __Raw.loadWord(thread, offset: contextAllNextOffset)
 		end 'threads'
 	end 'everyThreadMeets'
@@ -803,12 +815,18 @@
 		function profileSignalled(signalContext Count) returns Count
 			let context = __Raw.threadContext()
 			#if os(macOS)
-				let sent = tickTaken(context)
+				let sent = __Raw.loadAcquire(context, offset: contextTickAtOffset)
+			#else
+				let sent = unset
 			#endif
 			let mark = __Raw.loadAcquire(context, offset: contextProfileMarkOffset)
-			if mark <= openToProfiles then return 0
 			#if os(macOS)
-				if not tickCounts(context, sent: sent, mark: mark) then return 0
+				if mark <= openToProfiles or not tickCounts(context, sent: sent) 'unsampled'
+					tickUnsampled(context, sent: sent)
+					return 0
+				end 'unsampled'
+			#else
+				if mark <= openToProfiles then return 0
 			#endif
 			#if os(Linux)
 				var missed as Count
@@ -818,7 +836,7 @@
 				let missed = 0 as Count
 			#endif
 			let error = systemError()
-			takeSample(context, registers: signalContext, missed: missed)
+			takeSample(context, registers: signalContext, missed: missed, sent: sent)
 			if profileHeld(testFailSampleCall) then _ = sysClose(noFd)
 			systemErrorIs(error)
 			return 0
@@ -826,19 +844,26 @@
 
 		// takeSample walks the stack before it takes the spin word, so that the word is held for the copy alone. The two marks decide whether the
 		// sample is one: a thread that a stop has not reached yet, or a start, has another than the profile's. missed is how many further periods the
-		// signal stands for. They are lost samples, not a weight of this one: the time went by, and nobody saw where. Go's sigprof ignores them.
-		function takeSample(context Count, registers Count, missed Count)
+		// signal stands for. They are lost samples, not a weight of this one: the time went by, and nobody saw where. Go's sigprof ignores them. sent is what macOS's
+		// ticker said of the signal, and unset elsewhere.
+		function takeSample(context Count, registers Count, missed Count, sent Count)
 			let profile = __Raw.cpuProfileAddress()
 			let frames = __Raw.frameBuffer(mostFramesBytes)
 			var count as Count
 			let flags = sampleStack(context, registers: registers, into: frames, count: count)
 			lockSamples(profile)
 			let mark = __Raw.loadAcquire(context, offset: contextProfileMarkOffset)
-			if __Raw.loadAcquire(profile, offset: cpuProfileMarkOffset) == mark 'sampled'
+			let samples = __Raw.loadAcquire(profile, offset: cpuProfileMarkOffset) == mark
+			#if os(macOS)
+				if not samples then tickUnsampled(context, sent: sent)
+			#endif
+			if samples 'sampled'
 				#if os(Linux)
 					// Under the spin word, which the end of a profile takes before it ends the accounts.
 					let told = try (tickPeriod(mark) as Count) * __Raw.wrappingAdd(missed, right: 1) otherwise panic("a signal stands for less than all the time that a word holds")
 					_ = __Raw.atomicAdd(context, offset: contextSampledOffset, value: told)
+				#else
+					tickSampled(context, sent: sent, mark: mark)
 				#endif
 				samplesLost(profile, count: missed)
 				addSample(profile, flags: flags, frames: frames, count: count)
@@ -1236,7 +1261,8 @@
 
 	// What the profile asks a test's hook for: whether a bit of the hold set stands (first); a hold (first) of a thread, or of a signal's handler
 	// that takes a sample, with its mark (second); or a hold of a thread (first) at a step of its joining or leaving (second), as the thread
-	// itself or as the walk of a start or a stop makes it. Past them come the columns of macOS's tally, by a thread (first), whose value is second.
+	// itself or as the walk of a start or a stop makes it; or what a start does once the profile's threads are on their way and before the thread that
+	// starts it meets the profile (first). Past them come the columns of macOS's tally, by a thread (first), whose value is second.
 	let profileHookHeld = 0 as Count
 
 	let profileHookThread = 1 as Count
@@ -1246,6 +1272,8 @@
 	let profileHookOwnStep = 3 as Count
 
 	let profileHookWalkStep = 4 as Count
+
+	let profileHookStarted = 5 as Count
 
 	let profileHookTally = 8 as Count
 

@@ -1,0 +1,66 @@
+// A CPU profile tells of nothing that its own start and stop do on the thread that calls them, however long that takes them: the start makes the profile's threads once
+// every other thread has met the profile, and the stop has every thread leave it. Here each uses five periods more at such a point, between the profile's beginning
+// and its end, and the program next to nothing. So the profile tells of one period at most, as a sample or a lost one.
+// with: runtime/cpuprofiles
+// with: runtime/looks
+// with: runtime/machinemodel
+// with: runtime/profileduse
+// with: runtime/signals
+// with: runtime/threads
+// with: runtime/watches
+// unsupported-targets: wasm32-wasi
+// expect-scheduler: used
+//> the start works: stored, started
+//> the stop works: stored
+//> the profile tells one period at most: yes
+
+let testPath = "own.mxcpu"
+
+let testRate = 1000 as Count
+
+// What each works more, in tenths of a period.
+let testTenths = 50 as Count
+
+function main() returns ExitCode
+	#if os(Windows) or os(Linux) or os(macOS)
+		testOwnWork()
+	#endif
+	return 0
+end 'main'
+
+#if os(Windows) or os(Linux) or os(macOS)
+	function testOwnWork()
+		profileHooked()
+		let words = useRecord(testRate, lives: unset, reads: false)
+		// The work stands for the runtime's own code, which no stop of a green thread breaks off.
+		testHoldsChange(schedulerOfThread(), clear: 0, add: testHoldNoPreempt)
+		let profile = __Raw.cpuProfileAddress()
+		__Raw.storeWord(profile, offset: cpuProfileHookWordOffset, value: words)
+		__Raw.storeRelease(profile, offset: cpuProfileHookOffset, value: __Raw.codeAddress("testAsks"))
+		print("the start works:")
+		var startError as Count
+		if startCpuProfile(testPath, rate: testRate, osError: startError) != CpuProfileStart.started then panic("no profile started, errno {startError}")
+		print("\nthe stop works:")
+		var length as Count
+		let file = cpuProfileEnded(testPath, length: length)
+		let first = __Raw.wrappingAdd(file, right: mxcpuHeaderBytes)
+		let past = __Raw.wrappingAdd(file, right: length)
+		let samples = recordsOf(first, past: past, tag: mxcpuRecSample)
+		let lost = lostTold(first, past: past)
+		let few = __Raw.wrappingAdd(samples, right: lost) <= 1
+		print("\n")
+		reportIs("the profile tells one period at most", ok: few)
+		if not few then print("{samples} samples and {lost} lost\n")
+		fileRemoved(testPath)
+	end 'testOwnWork'
+
+	// testAsks is the profile's hook. It works where the start or the stop has stored the threads' mark, and where the start has the profile's threads on their way.
+	function testAsks(what Count, first Count, second Count) returns Count
+		let stored = what == profileHookWalkStep and second == testStepStored
+		if not stored and what != profileHookStarted then return 0
+		let words = __Raw.loadWord(__Raw.cpuProfileAddress(), offset: cpuProfileHookWordOffset)
+		worksFor(words, tenths: testTenths, from: ownUse(words))
+		print(" stored" if stored else ", started")
+		return 0
+	end 'testAsks'
+#endif

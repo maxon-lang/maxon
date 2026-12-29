@@ -1,0 +1,104 @@
+// The ticker of a CPU profile on macOS takes a period from what the calls of a thread are owed as it signals the thread for it. Where the profile ends before the thread
+// takes the signal, that gives no sample, and the period is a lost one: what the thread used is told all the same. Here the ticker is held with a thread in a
+// call that is owed a period, the stop takes the marks away and is held before it ends the thread's account, and the thread takes the signal there.
+//
+// The thread computes with a record of a call in its context, so that every tick finds it in one.
+// with: runtime/cpuprofiles
+// with: runtime/looks
+// with: runtime/signals
+// with: runtime/threads
+// with: runtime/watches
+// unsupported-targets: x64-windows, x64-linux, arm64-linux, wasm32-wasi
+// expect-scheduler: used
+//> the period of the last signal is told: yes
+
+let testPath = "signalled.mxcpu"
+
+// A period is long beside what the thread uses while the profile stops.
+let testRate = 10 as Count
+
+let testLooksNanos = 8000000000 as Count
+
+let testContextOffset = 0 as Count
+
+let testEndOffset = 8 as Count
+
+let testWordsBytes = 16 as Count
+
+function main() returns ExitCode
+	#if os(macOS)
+		testSignalled()
+	#endif
+	return 0
+end 'main'
+
+#if os(macOS)
+	function testSignalled()
+		profileHooked()
+		let scheduler = schedulerOfThread()
+		let profile = __Raw.cpuProfileAddress()
+		let words = keep(testWordsBytes)
+		fillWords(words, bytes: testWordsBytes, word: 0)
+		testHoldsChange(scheduler, clear: 0, add: testWatch)
+		_ = schedPin()
+		// No profile samples main's thread, whose use is not to be told beside the other's.
+		let context = __Raw.threadContext()
+		leaveProfiles(context)
+		_ = startTestThread(scheduler, code: __Raw.codeAddress("testComputes"), argument: words)
+		if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.wrappingAdd(words, right: testContextOffset), was: 0), withinNanos: testLooksNanos) then panic("the thread never ran")
+		let thread = __Raw.loadAcquire(words, offset: testContextOffset)
+		sourcedCpuProfileBegun(testPath, rate: testRate)
+		testHoldsChange(scheduler, clear: 0, add: testHoldTick)
+		awaitTickHeld(scheduler, thread: thread)
+		let taken = samplesTaken(profile)
+		testHoldsChange(scheduler, clear: 0, add: testHoldWalkMeet or testStepMarked)
+		_ = startTestThread(scheduler, code: __Raw.codeAddress("testLetsGo"), argument: words)
+		var length as Count
+		let file = cpuProfileEnded(testPath, length: length)
+		__Raw.storeRelease(words, offset: testEndOffset, value: set)
+		joinProfiles(context, scheduler: scheduler)
+		_ = schedUnpin()
+		let first = __Raw.wrappingAdd(file, right: mxcpuHeaderBytes)
+		let past = __Raw.wrappingAdd(file, right: length)
+		let samples = recordsOf(first, past: past, tag: mxcpuRecSample)
+		let lost = lostTold(first, past: past)
+		let told = __Raw.wrappingAdd(samples, right: lost) > taken
+		reportIs("the period of the last signal is told", ok: told)
+		if not told then print("{samples} samples, {taken} of them before the signal, and {lost} lost\n")
+		fileRemoved(testPath)
+	end 'testSignalled'
+
+	// testLetsGo lets the ticker signal the thread once the stop is held past its mark, and lets the stop go on once the thread's handler is done
+	// with the signal.
+	function testLetsGo(context Count)
+		let words = testThreadArgument(context)
+		let scheduler = schedulerOf(context)
+		let thread = __Raw.loadAcquire(words, offset: testContextOffset)
+		holdUntil(scheduler, hold: testHoldWalkMeet, bits: testWalkMeetHeld, value: testWalkMeetHeld)
+		testHoldsChange(scheduler, clear: testHoldTick or testTickHeld, add: 0)
+		if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.wrappingAdd(thread, right: contextTickHoldOffset), was: set), withinNanos: testLooksNanos) then panic("the ticker never let the thread go")
+		let sent = __Raw.loadAcquire(thread, offset: contextTickAtOffset)
+		let comes = sent != unset and sent == ((sent and tickTimeMask) or tickOwed)
+		if comes and not lookUntil(UnsignalledState.storedAtNoCall(__Raw.wrappingAdd(thread, right: contextTickAtOffset), was: sent), withinNanos: testLooksNanos) then panic("the thread never took the signal")
+		testHoldsChange(scheduler, clear: testHoldWalkMeet or testStepMarked or testWalkMeetHeld, add: 0)
+		endTestThread(context)
+	end 'testLetsGo'
+
+	function testComputes(context Count)
+		let words = testThreadArgument(context)
+		setThreadIdentity(context)
+		joinProfiles(context, scheduler: schedulerOf(context))
+		let record = __Raw.wrappingAdd(context, right: contextSystemRecordOffset)
+		__Raw.storeWord(record, offset: systemRecordSpOffset, value: __Raw.loadWord(context, offset: contextStackRootOffset))
+		__Raw.storeWord(record, offset: systemRecordFpOffset, value: 0)
+		__Raw.storeRelease(record, offset: systemRecordPcOffset, value: __Raw.wrappingAdd(__Raw.codeAddress("testComputes"), right: wordBytes))
+		__Raw.storeRelease(words, offset: testContextOffset, value: context)
+		while __Raw.loadAcquire(words, offset: testEndOffset) == unset 'computes'
+			procyield(100)
+		end 'computes'
+		__Raw.storeRelease(record, offset: systemRecordPcOffset, value: 0)
+		blockEverySignal()
+		leaveProfiles(context)
+		endTestThread(context)
+	end 'testComputes'
+#endif

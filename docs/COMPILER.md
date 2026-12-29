@@ -12437,7 +12437,8 @@ writes the ring to a `.mxcpu` file (the `mxcpu` rows of `maxon-bin/backend/abi.t
   be stopped, asleep or in a handler: only for its hold (below), which each holder has for a few calls that do not wait.
 - **The account of a thread** (`useaccount.maxon`). All that the system says a thread has used of a processor is told, as samples or as lost ones, however short
   the thread lives. Its account begins as it meets the profile (`useMet`), at its birth or in the walk of the start, so nothing that it used before is told. It ends
-  with the thread or with the profile (`useEnded`). What the thread used by then and no sample told goes into one word of the profile's, below zero where its samples are
+  with the thread or with the profile (`useEnded`). The thread that starts the profile meets it as the start's last act, once the profile's own threads are on their way, and the one that stops it is out of it
+  as the stop's first (`setProfileRate`): what either does for the profile is no part of the program's time, though the profile's duration holds it. What the thread used by then and no sample told goes into one word of the profile's, below zero where its samples are
   ahead, and the end of the profile tells the whole periods in it as lost (`useUntold`). Which of the threads that live for less than a period have a sample is chance. On Linux their timers
   first expire within a random part of a period, as in Go's `setThreadCPUProfiler`, and the kernel looks at them at its own tick alone, so where threads live for much less than that tick most of their time is lost samples. On
   macOS and Windows a thread that is born is owed the part of a period that has gone by since the last tick, taken out of that word as far as it goes. The account is touched under the thread's hold (`contextTickHoldOffset`).
@@ -12495,6 +12496,7 @@ writes the ring to a `.mxcpu` file (the `mxcpu` rows of `maxon-bin/backend/abi.t
 - **The last signal of a ticker.** A stop waits while the ticker holds a thread whose account it ends, and not for the ticker's end. The next start does, before it stores its mark or clears the note that the
   stop woke: a ticker that found either would tick on, and the start would wait for its end for good. A signal that the ticker sent may still
   come once the next profile has given the thread its mark. Each signal carries the time at which the ticker looked at the thread, and one from before the profile began is no sample (`tickCounts`).
+  Where the ticker had taken a period from what the thread's calls are owed for such a signal, the end of the account tells that period as lost, whether the signal is still on its way or its handler found the profile at its end (`tickUntold`).
 - **On Windows** (`windows_cputicker.maxon`) the ticker suspends each thread that has run since its last tick and is owed a period by its account, walks its stack and lets it go. What a
   thread used is its cycles (`QueryThreadCycleTime`), set once in a process against the clock (`measureCycles`): over any one short span a busy machine may take a part of
   the thread's processor away, so the most of many spans is taken. The first start does that before its profile begins, so it takes 10 ms of which the profile tells nothing.
