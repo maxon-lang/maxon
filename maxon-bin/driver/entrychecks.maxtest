@@ -2,7 +2,15 @@
 
 // keptCheckBound is above what such a program's runtime keeps by about a hundred, so that the runtime may grow, and under what the program
 // keeps where its types' routines have checks of their own.
-let keptCheckBound = 300 as Count
+let keptCheckBound = 200 as Count
+
+// doorSlackBytes is what the chain of a door of the allocator has to leave of the room under one check, on every target, for the functions of
+// the runtime above it. Where a chain has none left, the checks go into the functions under the door, or into each of its callers, and a
+// few bytes more of any frame there change how many a program keeps.
+let doorSlackBytes = 200 as Count
+
+// doorSlowPaths are the functions of the runtime under those doors that take a frame of their own.
+let doorSlowPaths = ["runtime::classMiss", "runtime::allocFresh", "runtime::allocLarge"] as StringArray
 
 let stringRowTypes = 200 as Count
 
@@ -31,23 +39,43 @@ function functionNameOf(section backend.LinkedSection) returns String
 	end 'source'
 end 'functionNameOf'
 
-test 'a program of many types that hold Strings keeps few entry checks, and none in alloc or free'
+// slackOf is what the chain of the door named leaves of the room under one check.
+function slackOf(linked backend.Linked, door String) returns Count
+	for section in linked.sections() 'sections'
+		if isData(section) or functionNameOf(section) != door then continue 'sections'
+		return try backend.handWrittenChainBytes - section.chainBytes otherwise panic("{door} takes {section.chainBytes} bytes under a check")
+	end 'sections'
+	panic("the image has no {door}")
+end 'slackOf'
+
+test 'a program of many types that hold Strings keeps few entry checks, and none in alloc or free or under them'
 	var wrong = StringArray.create(0)
 	for machine in ast.knownTargets() 'machines'
 		// No stack of a WebAssembly program grows.
 		if machine.isWasm() then continue 'machines'
 		var kept = StringArray.create(0)
-		for section in linkedImageOf(stringRowsSource(), machine: machine, label: "string-rows").sections() 'sections'
+		let linked = linkedImageOf(stringRowsSource(), machine: machine, label: "string-rows")
+		for section in linked.sections() 'sections'
 			if section.body != section.start then kept.push(functionNameOf(section))
 		end 'sections'
-		if kept.count() >= keptCheckBound then wrong.push("{machine.name()}: the link keeps {kept.count()} entry checks, not under {keptCheckBound}, in: {kept.joined(separator: ", ")}")
+		var found = StringArray.create(0)
+		if kept.count() >= keptCheckBound then found.push("the link keeps {kept.count()} entry checks, not under {keptCheckBound}")
+		var slacks = StringArray.create(0)
 		// allocUnzeroed is not held: in a small program a check there can be what the functions above it pay least for.
 		for entry in [ir.Rt.rtFree, ir.Rt.rtAlloc] as ir.RtList 'doors'
-			if kept.contains(ir.rtSymbol(entry)) then wrong.push("{machine.name()}: {ir.rtSymbol(entry)} keeps its entry check, among the {kept.count()} in: {kept.joined(separator: ", ")}")
+			let door = ir.rtSymbol(entry)
+			let slack = slackOf(linked, door: door)
+			slacks.push("{door} {slack}")
+			if slack < doorSlackBytes then found.push("the chain of {door} leaves less than {doorSlackBytes} bytes")
+			if kept.contains(door) then found.push("{door} keeps its entry check")
 		end 'doors'
+		for path in doorSlowPaths 'under'
+			if kept.contains(path) then found.push("{path} keeps its entry check")
+		end 'under'
+		if not found.isEmpty() then wrong.push("{machine.name()}: {found.joined(separator: "; ")}. Of the {backend.handWrittenChainBytes} bytes under a check the doors leave: {slacks.joined(separator: ", ")}. The {kept.count()} checks are in: {kept.joined(separator: ", ")}")
 	end 'machines'
 	if not wrong.isEmpty() then panic("{wrong.joined(separator: "\n")}")
-end 'a program of many types that hold Strings keeps few entry checks, and none in alloc or free'
+end 'a program of many types that hold Strings keeps few entry checks, and none in alloc or free or under them'
 
 test 'each function whose calls the link takes for seldom is a function of a linked program with the scheduler'
 	var functions = StringArray.create(0)

@@ -1,0 +1,55 @@
+// A 256-bit vector of x64's AVX2 is held across no take of an area: where the area's block is full the take calls the runtime, which keeps
+// the low 128 bits of each vector register and no more. The take of testAcross is after its first return, where the room is first
+// used, so a vector that is still to be read there is refused at the function. One read before the take, or made after it, is not.
+// arm64 has no such register and refuses any function that holds one (E5901), so the test is x64's alone.
+// expect-error: E5900 at 10:1 containing takes room
+// unsupported-targets: arm64-macos, arm64-linux, wasm32-wasi
+
+let testRoomBytes = 64 as Count
+
+function testAcross(address Count) returns Count
+	__Raw.avx2Level()
+	let held = __Raw.vector256Load(address, offset: 0)
+	if __Raw.vector256MatchMask(held) == 0 then return 0
+	let room = __Raw.frameBuffer(testRoomBytes)
+	__Raw.storeWord(room, offset: 0, value: address)
+	__Raw.vector256Store(address, offset: 32, value: held)
+	return testPasses(room)
+end 'testAcross'
+
+function testBefore(address Count) returns Count
+	__Raw.avx2Level()
+	let held = __Raw.vector256Load(address, offset: 0)
+	__Raw.vector256Store(address, offset: 32, value: held)
+	if __Raw.vector256MatchMask(held) == 0 then return 0
+	let room = __Raw.frameBuffer(testRoomBytes)
+	__Raw.storeWord(room, offset: 0, value: address)
+	return testPasses(room)
+end 'testBefore'
+
+function testAfter(address Count) returns Count
+	__Raw.avx2Level()
+	if __Raw.loadWord(address, offset: 0) == 0 then return 0
+	let room = __Raw.frameBuffer(testRoomBytes)
+	__Raw.storeWord(room, offset: 0, value: address)
+	let held = __Raw.vector256Load(address, offset: 0)
+	__Raw.vector256Store(address, offset: 32, value: held)
+	return testPasses(room)
+end 'testAfter'
+
+// testPasses hands the address of a room on, which has the room lie in the area.
+function testPasses(room Count) returns Count
+	return __Raw.callCode1(__Raw.codeAddress("testReads"), arg1: room)
+end 'testPasses'
+
+function testReads(room Count) returns Count
+	return __Raw.loadWord(room, offset: 0)
+end 'testReads'
+
+function main() returns ExitCode
+	__Raw.avx2Level()
+	let address = alloc(testRoomBytes)
+	let sum = __Raw.wrappingAdd(testAcross(address), right: __Raw.wrappingAdd(testBefore(address), right: testAfter(address)))
+	free(address)
+	return (sum and 0xFF) as ExitCode
+end 'main'

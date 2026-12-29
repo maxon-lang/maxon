@@ -1,0 +1,252 @@
+// A function whose take and give of its room are the runtime's has its arguments and its result in vector registers as they were, on a green
+// thread and on a thread's own stack. The slow path keeps them on the thread's own stack, where no wipe of the stack that called reaches,
+// and leaves none of them there. A block of the thread's own area is a mapping of the system's, which Windows makes and takes back with
+// xmm0 to xmm5 changed, so there a register that is not given back is seen. Nothing on the way changes one on Linux, and backend's
+// areastack.maxtest reads the code that keeps them for every target.
+// with: runtime/frames
+// with: runtime/watches
+// unsupported-targets: wasm32-wasi
+//> green thread: the runtime gave the room yes, the numbers are whole yes
+//> own stack: the runtime gave the room yes, the numbers are whole yes
+//> blocks of the system's: the runtime gave the room yes, the numbers are whole yes, the vectors are whole yes
+//> on the thread's own stack: a word that a function there kept yes, an argument of the take no, the result over the give no
+
+typealias TestReal = float(f64.min to f64.max)
+
+// testReal is a number whose bits are in memory for no other reason, and testSum what testTakes makes of it.
+let testReal = 1234.56789012345 as TestReal
+
+let testSum = testReal + (testReal + 1.0) + (testReal + 2.0) + (testReal + 3.0) as TestReal
+
+let testRoomBytes = 64 as Count
+
+// testScanBytes is how far below the stack pointer of the thread's own stack the test reads: more than the door and the slow path have there.
+let testScanBytes = 512 as Count
+
+// What a run of testCrosses found, a bit each.
+let testGivenBit = 1 as Count
+
+let testWholeBit = 2 as Count
+
+let testTakeLeftBit = 4 as Count
+
+let testGiveLeftBit = 8 as Count
+
+let testVectorsBit = 16 as Count
+
+// testVectors is how many vectors testHolds has at its take, all but two of the most registers that a target has for them, and
+// testVectorsBytes what they take.
+let testVectors = 30 as Count
+
+let testVectorsBytes = testVectors * 16
+
+// testWordSpread is odd, so that its products with the places of the words are all different, in either half of a vector.
+let testWordSpread = 0x9E3779B97F4A7C15 as WordBits
+
+function main() returns ExitCode
+	// A program that waits has the scheduler, so main runs on a green thread.
+	sleepMs(0)
+	keepThread(schedulerOfThread())
+	_ = __Raw.onWorkerStack(__Raw.codeAddress("testKeeps"), arg1: testBits(testReal))
+	let control = testLeft(testReal)
+	_ = __Raw.onWorkerStack(__Raw.codeAddress("testKeeps"), arg1: 0)
+	let green = testCrosses(1)
+	let own = __Raw.onWorkerStack(__Raw.codeAddress("testCrosses"), arg1: 0)
+	let blocks = __Raw.onWorkerStack(__Raw.codeAddress("testBlocks"), arg1: 0)
+	letThreadGo(schedulerOfThread())
+	print("green thread: {testRooms(green)}\n")
+	print("own stack: {testRooms(own)}\n")
+	print("blocks of the system's: {testRooms(blocks)}, the vectors are whole {testAnswer((blocks and testVectorsBit) != 0)}\n")
+	print("on the thread's own stack: a word that a function there kept {testAnswer(control)}, an argument of the take {testAnswer((green and testTakeLeftBit) != 0)}, the result over the give {testAnswer((green and testGiveLeftBit) != 0)}\n")
+	return 0
+end 'main'
+
+function testAnswer(holds bool) returns String
+	return "yes" if holds else "no"
+end 'testAnswer'
+
+function testRooms(found Count) returns String
+	return "the runtime gave the room {testAnswer((found and testGivenBit) != 0)}, the numbers are whole {testAnswer((found and testWholeBit) != 0)}"
+end 'testRooms'
+
+// testCrosses calls testTakes with an area that moves, whose every take and give go to the runtime. scans is 1 where the thread's own stack
+// is another than this one, which the test then reads.
+function testCrosses(scans Count) returns Count
+	let record = __Raw.runningStackRecord()
+	let moves = areaPast(record) != __Raw.loadWord(record, offset: stackRecordAreaEndOffset)
+	let found = alloc(wordBytes)
+	__Raw.storeWord(found, offset: 0, value: 0)
+	if not moves then moveArea(record)
+	let sum = testTakes(found, scans: scans, a: testReal, b: testReal + 1.0, c: testReal + 2.0, d: testReal + 3.0)
+	if scans == 1 and testLeft(testSum) then testNotes(found, bit: testGiveLeftBit)
+	if not moves then areaStands(record)
+	if sum == testSum then testNotes(found, bit: testWholeBit)
+	let all = __Raw.loadWord(found, offset: 0)
+	free(found)
+	return all
+end 'testCrosses'
+
+function testTakes(found Count, scans Count, a TestReal, b TestReal, c TestReal, d TestReal) returns TestReal
+	let room = __Raw.frameBuffer(testRoomBytes)
+	_ = __Raw.callCode2(__Raw.codeAddress("testPlace"), arg1: found, arg2: room)
+	if scans == 1 and testLeft(testReal) then testNotes(found, bit: testTakeLeftBit)
+	return a + b + c + d
+end 'testTakes'
+
+// testPlace is given a room by its address, so that it lies in the area. The record names the first room of a block, which is the room of
+// every take of an area that moves (areaCut).
+function testPlace(found Count, room Count) returns Count
+	if __Raw.loadWord(__Raw.runningStackRecord(), offset: stackRecordAreaBlockOffset) == room then testNotes(found, bit: testGivenBit)
+	return 0
+end 'testPlace'
+
+function testNotes(found Count, bit Count)
+	__Raw.storeWord(found, offset: 0, value: __Raw.loadWord(found, offset: 0) or bit)
+end 'testNotes'
+
+function testBits(real TestReal) returns Count
+	return try __Builtins.floatToBits(real) as Count otherwise panic("a number below 0")
+end 'testBits'
+
+// testLeft is whether the thread's own stack has the bits of a number below the stack pointer that it goes on at.
+function testLeft(real TestReal) returns bool
+	let wanted = testBits(real)
+	let bottom = __Raw.wrappingSub(__Raw.loadWord(threadSwitch(__Raw.threadContext()), offset: switchSpOffset), right: testScanBytes)
+	var at = 0 as Count
+	while at < testScanBytes 'words'
+		if __Raw.loadWord(bottom, offset: at) == wanted then return true
+		at = __Raw.wrappingAdd(at, right: wordBytes)
+	end 'words'
+	return false
+end 'testLeft'
+
+// testKeeps fills more of its frame with a word than the test reads.
+function testKeeps(word Count) returns Count
+	// The room is read and written here alone, so it lies in the frame.
+	let room = __Raw.frameBuffer(testScanBytes + testScanBytes)
+	var at = 0 as Count
+	while at < testScanBytes + testScanBytes 'words'
+		__Raw.storeWord(room, offset: at, value: word)
+		at = __Raw.wrappingAdd(at, right: wordBytes)
+	end 'words'
+	return __Raw.loadWord(room, offset: word and (testScanBytes - wordBytes))
+end 'testKeeps'
+
+// testBlocks has the takes of two functions on the thread's own stack find their block full, so that each links a mapping of the system's.
+function testBlocks(_ Count) returns Count
+	let record = __Raw.runningStackRecord()
+	let source = alloc(testVectorsBytes)
+	let out = alloc(testVectorsBytes)
+	let found = alloc(wordBytes)
+	__Raw.storeWord(found, offset: 0, value: 0)
+	var at = 0 as Count
+	while at < testVectorsBytes 'words'
+		__Raw.storeWord(source, offset: at, value: (testWordSpread * (__Raw.wrappingAdd(at, right: wordBytes) as WordBits)) as Count)
+		__Raw.storeWord(out, offset: at, value: 0)
+		at = __Raw.wrappingAdd(at, right: wordBytes)
+	end 'words'
+	let limit = __Raw.loadWord(record, offset: stackRecordAreaEndOffset)
+	testFillBlock(record)
+	_ = testHolds(found, source: source, out: out)
+	let sum = testFrees(found, a: testReal, b: testReal + 1.0)
+	__Raw.storeWord(record, offset: stackRecordAreaEndOffset, value: limit)
+	if sum == testReal + (testReal + 1.0) then testNotes(found, bit: testWholeBit)
+	if testSame(source, out: out) then testNotes(found, bit: testVectorsBit)
+	let all = __Raw.loadWord(found, offset: 0)
+	free(found)
+	free(out)
+	free(source)
+	return all
+end 'testBlocks'
+
+// testFillBlock has the next take of the area of a stack's record find no room in its block.
+function testFillBlock(record Count)
+	__Raw.storeWord(record, offset: stackRecordAreaEndOffset, value: __Raw.loadWord(record, offset: stackRecordAreaTopOffset))
+end 'testFillBlock'
+
+function testSame(source Count, out Count) returns bool
+	var at = 0 as Count
+	while at < testVectorsBytes 'words'
+		if __Raw.loadWord(source, offset: at) != __Raw.loadWord(out, offset: at) then return false
+		at = __Raw.wrappingAdd(at, right: wordBytes)
+	end 'words'
+	return true
+end 'testSame'
+
+// testFrees gives its room back with a block kept above it, that of the function it calls, which the give returns to the system while the
+// result is in its register.
+function testFrees(found Count, a TestReal, b TestReal) returns TestReal
+	let room = __Raw.frameBuffer(testRoomBytes)
+	_ = __Raw.callCode2(__Raw.codeAddress("testPlace"), arg1: found, arg2: room)
+	testFillBlock(__Raw.runningStackRecord())
+	_ = testTakes(found, scans: 0, a: a, b: b, c: a, d: b)
+	return a + b
+end 'testFrees'
+
+// testHolds takes its area past its first return, with a vector in every register that a call may change.
+function testHolds(found Count, source Count, out Count) returns Count
+	let v0 = __Raw.vectorLoad(source, offset: 0)
+	let v1 = __Raw.vectorLoad(source, offset: 16)
+	let v2 = __Raw.vectorLoad(source, offset: 32)
+	let v3 = __Raw.vectorLoad(source, offset: 48)
+	let v4 = __Raw.vectorLoad(source, offset: 64)
+	let v5 = __Raw.vectorLoad(source, offset: 80)
+	let v6 = __Raw.vectorLoad(source, offset: 96)
+	let v7 = __Raw.vectorLoad(source, offset: 112)
+	let v8 = __Raw.vectorLoad(source, offset: 128)
+	let v9 = __Raw.vectorLoad(source, offset: 144)
+	let v10 = __Raw.vectorLoad(source, offset: 160)
+	let v11 = __Raw.vectorLoad(source, offset: 176)
+	let v12 = __Raw.vectorLoad(source, offset: 192)
+	let v13 = __Raw.vectorLoad(source, offset: 208)
+	let v14 = __Raw.vectorLoad(source, offset: 224)
+	let v15 = __Raw.vectorLoad(source, offset: 240)
+	let v16 = __Raw.vectorLoad(source, offset: 256)
+	let v17 = __Raw.vectorLoad(source, offset: 272)
+	let v18 = __Raw.vectorLoad(source, offset: 288)
+	let v19 = __Raw.vectorLoad(source, offset: 304)
+	let v20 = __Raw.vectorLoad(source, offset: 320)
+	let v21 = __Raw.vectorLoad(source, offset: 336)
+	let v22 = __Raw.vectorLoad(source, offset: 352)
+	let v23 = __Raw.vectorLoad(source, offset: 368)
+	let v24 = __Raw.vectorLoad(source, offset: 384)
+	let v25 = __Raw.vectorLoad(source, offset: 400)
+	let v26 = __Raw.vectorLoad(source, offset: 416)
+	let v27 = __Raw.vectorLoad(source, offset: 432)
+	let v28 = __Raw.vectorLoad(source, offset: 448)
+	let v29 = __Raw.vectorLoad(source, offset: 464)
+	if __Raw.loadWord(source, offset: 0) == 0 then return 0
+	let room = __Raw.frameBuffer(testRoomBytes)
+	__Raw.storeWord(room, offset: 0, value: source)
+	__Raw.vectorStore(out, offset: 0, value: v0)
+	__Raw.vectorStore(out, offset: 16, value: v1)
+	__Raw.vectorStore(out, offset: 32, value: v2)
+	__Raw.vectorStore(out, offset: 48, value: v3)
+	__Raw.vectorStore(out, offset: 64, value: v4)
+	__Raw.vectorStore(out, offset: 80, value: v5)
+	__Raw.vectorStore(out, offset: 96, value: v6)
+	__Raw.vectorStore(out, offset: 112, value: v7)
+	__Raw.vectorStore(out, offset: 128, value: v8)
+	__Raw.vectorStore(out, offset: 144, value: v9)
+	__Raw.vectorStore(out, offset: 160, value: v10)
+	__Raw.vectorStore(out, offset: 176, value: v11)
+	__Raw.vectorStore(out, offset: 192, value: v12)
+	__Raw.vectorStore(out, offset: 208, value: v13)
+	__Raw.vectorStore(out, offset: 224, value: v14)
+	__Raw.vectorStore(out, offset: 240, value: v15)
+	__Raw.vectorStore(out, offset: 256, value: v16)
+	__Raw.vectorStore(out, offset: 272, value: v17)
+	__Raw.vectorStore(out, offset: 288, value: v18)
+	__Raw.vectorStore(out, offset: 304, value: v19)
+	__Raw.vectorStore(out, offset: 320, value: v20)
+	__Raw.vectorStore(out, offset: 336, value: v21)
+	__Raw.vectorStore(out, offset: 352, value: v22)
+	__Raw.vectorStore(out, offset: 368, value: v23)
+	__Raw.vectorStore(out, offset: 384, value: v24)
+	__Raw.vectorStore(out, offset: 400, value: v25)
+	__Raw.vectorStore(out, offset: 416, value: v26)
+	__Raw.vectorStore(out, offset: 432, value: v27)
+	__Raw.vectorStore(out, offset: 448, value: v28)
+	__Raw.vectorStore(out, offset: 464, value: v29)
+	return __Raw.callCode2(__Raw.codeAddress("testPlace"), arg1: found, arg2: room)
+end 'testHolds'

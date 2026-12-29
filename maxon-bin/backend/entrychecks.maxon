@@ -14,7 +14,7 @@
 export let uncheckedChainBytes = 128 as Count
 
 // handWrittenChainBytes is the most that any code takes below what the last check left it (Go's StackNosplitBase).
-let handWrittenChainBytes = 800 as Count
+export let handWrittenChainBytes = 800 as Count
 
 // cycleShare is how many times as often as a function that closes a cycle by its call the called one must run for the caller to have the
 // check. A check of the called one serves all the calls that go back to it.
@@ -131,7 +131,14 @@ function cutEntryChecks(mutates links LinkUnitList, units LinkUnits, symbols Sym
 	if checks == CheckedFunctions.all or not hasEntryChecks(links) then return
 	var count as Count
 	let firstOf = firstSections(links, count: count)
-	let kept = CheckChoice.made(links, units: units, symbols: symbols, defined: defined, arch: arch).kept.clone() if checks == CheckedFunctions.needed else falses(count)
+	var kept = falses(count)
+	if checks == CheckedFunctions.needed 'chosen'
+		let choice = CheckChoice.made(links, units: units, symbols: symbols, defined: defined, arch: arch)
+		kept = choice.kept.clone()
+		for u in 0 upto links.count() 'chains'
+			links.get(u).chains = choice.chainsOf(u, sections: links.get(u).liveCode.count())
+		end 'chains'
+	end 'chosen'
 	for u in 0 upto links.count() 'units'
 		for s in 0 upto links.get(u).liveCode.count() 'sections'
 			if not links.get(u).liveCodeAt(s) or not links.get(u).hasCheck(s) or table.itemAt(kept, at: addCounts(table.itemAt(firstOf, at: u), b: s)) then continue 'sections'
@@ -429,6 +436,16 @@ type CheckChoice
 	function nodeOf(unit Count, section Count) returns Count
 		return addCounts(try firstOf.get(unit) otherwise panic("CheckChoice.firstOf: an index past the end"), b: section)
 	end 'nodeOf'
+
+	// chainsOf are what the sections of a unit take, as LinkUnit.chains holds it.
+	function chainsOf(unit Count, sections Count) returns project.CountList
+		var chains = project.CountList.create(0)
+		for s in 0 upto sections 'sections'
+			let n = self.nodeOf(unit, section: s)
+			chains.push(0 if self.checksAt(n) else table.itemAt(needs, at: n).all)
+		end 'sections'
+		return chains
+	end 'chainsOf'
 
 	function keptAt(n Count) returns bool
 		return try kept.get(n) otherwise panic("CheckChoice.kept: an index past the end")
@@ -888,12 +905,13 @@ end 'TakenCode'
 // comes to enter by its address is held to the room of a stack that grows or is said not to run on one. No fixup names the stubs of foreign
 // functions, which a table has the places of: they call C where they stand, and only the worker of a foreign library runs them, which has no
 // scheduler. The slots that C calls run in that worker too, as does what a
-// function of macOS's calls the runtime's code by, and the watch of a thread's end in the reaper of a run.
+// function of macOS's calls the runtime's code by, and the watch of a thread's end in the reaper of a run. The parts of an area's slow path on the
+// thread's own stack are run by a door, which has left a stack that grows by then.
 function takenCodeOf(symbol String) returns TakenCode
 	for entry in [ir.Rt.rtGreenStart, ir.Rt.rtStackSwitch, ir.Rt.rtAsyncPreempt, ir.Rt.rtReturnPreempt] as ir.RtList 'growing'
 		if symbol == ir.rtSymbol(entry) then return TakenCode.growing
 	end 'growing'
-	for entry in [ir.Rt.rtThreadStart, ir.Rt.rtPreemptHandler, ir.Rt.rtProfileHandler, ir.Rt.rtSigreturn, ir.Rt.rtThreadEndWatch, ir.Rt.rtForeignSlots, ir.Rt.rtCalledByC] as ir.RtList 'elsewhere'
+	for entry in [ir.Rt.rtThreadStart, ir.Rt.rtPreemptHandler, ir.Rt.rtProfileHandler, ir.Rt.rtSigreturn, ir.Rt.rtThreadEndWatch, ir.Rt.rtForeignSlots, ir.Rt.rtCalledByC, ir.Rt.rtAreaMoreOnWorker, ir.Rt.rtAreaLessOnWorker] as ir.RtList 'elsewhere'
 		if symbol == ir.rtSymbol(entry) then return TakenCode.elsewhere
 	end 'elsewhere'
 	return TakenCode.unlisted

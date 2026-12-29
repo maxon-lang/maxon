@@ -117,6 +117,9 @@ type LinkUnit
 	// cut says which sections go in the image without their entry check: the link chooses them (cutEntryChecks), and a unit, which
 	// several links may share, holds every check.
 	var cut as BoolList
+	// chains is what the code of each section takes of the stack with the calls under it, down to the next checks, as the choice of the checks
+	// has it (CheckChoice.needs), 0 for a section that keeps its own. It is empty where the link chooses none.
+	var chains as project.CountList
 	// codeAt and dataAt are where each live section and piece go, counted from codeBase, and from dataBase or constBase by
 	// the piece's part of the image, where the layout puts the unit; codeSize, dataSize and constSize are how much the
 	// unit's live parts take.
@@ -142,7 +145,7 @@ type LinkUnit
 	var codeIds as project.CountList
 
 	static function make(consumes layout frozen with UnitSections, consumes liveCode BoolList, consumes liveData BoolList, consumes cut BoolList, consumes codeAt project.CountList, consumes dataAt project.CountList, consumes targets project.CountList, consumes dataPieces project.CountList, consumes codeIds project.CountList) returns LinkUnit
-		return LinkUnit{layout: layout, liveCode: liveCode, liveData: liveData, cut: cut, codeAt: codeAt, dataAt: dataAt, codeBase: 0 as Count, dataBase: 0 as Count, constBase: 0 as Count, codeSize: 0 as Count, dataSize: 0 as Count, constSize: 0 as Count, hasCode: false, hasData: false, hasConst: false, firstID: 0 as Count, targets: targets, dataPieces: dataPieces, codeIds: codeIds}
+		return LinkUnit{layout: layout, liveCode: liveCode, liveData: liveData, cut: cut, chains: project.CountList.create(0), codeAt: codeAt, dataAt: dataAt, codeBase: 0 as Count, dataBase: 0 as Count, constBase: 0 as Count, codeSize: 0 as Count, dataSize: 0 as Count, constSize: 0 as Count, hasCode: false, hasData: false, hasConst: false, firstID: 0 as Count, targets: targets, dataPieces: dataPieces, codeIds: codeIds}
 	end 'make'
 
 	function codeIdAt(at Count) returns borrowed Count
@@ -754,7 +757,7 @@ function link(consumes laid LinkUnits, entry String, choice SchedulerChoice, pla
 	requireCallbackReach(links, units: units, symbols: symbols, defined: defined, system: platform.system)
 	requireThreadEndReach(links, units: units, symbols: symbols, defined: defined)
 	// The words of a stack depth are what a wipe reaches down to, under calls that have all come back.
-	var depths = StackDepths.of(links, kind: StackDepthKind.returningChains)
+	var depths = StackDepths.of(links, kind: StackDepthKind.returningChains, onOwnStack: false)
 	let places = TablePlaces.make(tableAt, waitsAt: waitsAt, factsAt: factsAt, foreignAt: foreignAt, roleAt: roleAt, lateAt: lateAt, partsAt: partsAt, codeSize: sizes.code)
 	for i in 0 upto links.count() 'copy'
 		copyAndPatch(code, parts: parts, links: links, unit: i, u: units.at(i), defined: defined, image: image, imports: imports, places: places, arch: platform.arch, depths: depths, units: units, symbols: symbols)
@@ -1570,10 +1573,13 @@ typealias StackChain = Array with StackChainLink
 // below its stack pointer, counting the chains of kind: each found once, by the sections its symbol fixups name, the code
 // of each taking its own stack (CodeSection.stackBytes) and then its callees' most. A reference to data counts the code whose
 // addresses its piece holds (codeNamedThroughData) and nothing else. Nothing is counted of a call of an import, which is the
-// system's own stack, nor of the call of an entry check, which has the stack grown. Of the slow path of an area only its frame
-// counts: the rest of it runs on the thread's own stack, and may end the program there.
+// system's own stack, nor of the call of an entry check, which has the stack grown.
 type StackDepths
 	var kind as StackDepthKind
+	// onOwnStack is whether the calls run on the thread's own stack. There a door to it calls where it stands, so what a section has a door
+	// call lies under the door, as the rest of an area's slow path does. On another stack only the frame of the slow path counts: the rest
+	// is on the thread's own, and may end the program there.
+	var onOwnStack as bool
 	// state is, per unit and section, 0 for not looked at, 1 while its callees are being looked at and 2 once depth holds
 	// its depth.
 	var state as CountLists
@@ -1583,7 +1589,7 @@ type StackDepths
 	// chain is the sections being looked at, the one asked of first, each calling the one after it.
 	var chain as StackChain
 
-	static function of(links LinkUnitList, kind StackDepthKind) returns StackDepths
+	static function of(links LinkUnitList, kind StackDepthKind, onOwnStack bool) returns StackDepths
 		var state = CountLists.create(0)
 		var depth = CountLists.create(0)
 		var areas = CountLists.create(0)
@@ -1592,7 +1598,7 @@ type StackDepths
 			depth.push(zeros(links.get(i).liveCode.count()))
 			areas.push(zeros(links.get(i).liveCode.count()))
 		end 'units'
-		return StackDepths{kind: kind, state: state, depth: depth, areas: areas, chain: StackChain.create(0)}
+		return StackDepths{kind: kind, onOwnStack: onOwnStack, state: state, depth: depth, areas: areas, chain: StackChain.create(0)}
 	end 'of'
 
 	// counts is whether a call of the code of section is on a chain of the kind.
@@ -1623,6 +1629,7 @@ type StackDepths
 		end 'fixups'
 		called.append(codeNamedThroughData(links, units: units, defined: defined, at: LiveSection.make(unit, index: section)))
 		var most = 0 as Count
+		var mostDoor = 0 as Count
 		var mostArea = 0 as Count
 		for named in called 'calls'
 			let callee = (try links.get(named.target.unit) otherwise panic("links: index out of range")).sectionAt(named.target.part).clone()
@@ -1630,11 +1637,16 @@ type StackDepths
 			if not callee.stackKnown 'unknown'
 				panic("link: a stack depth through {named.symbol}, whose code says nothing of its stack")
 			end 'unknown'
-			let under = 0 as Count if isAreaSlowPath(named.symbol) else self.below(links, units: units, defined: defined, unit: named.target.unit, section: named.target.part, symbol: named.symbol)
+			let under = 0 as Count if isAreaSlowPath(named.symbol) and not onOwnStack else self.below(links, units: units, defined: defined, unit: named.target.unit, section: named.target.part, symbol: named.symbol)
 			let total = try callee.stackBytes + under otherwise panic("link: a stack depth past memory")
-			most = maxOf(most, b: total)
+			if onOwnStack and ir.isWorkerStackDoor(named.symbol) 'door'
+				mostDoor = maxOf(mostDoor, b: total)
+			end 'door' else 'code'
+				most = maxOf(most, b: total)
+			end 'code'
 			mostArea = maxOf(mostArea, b: addCounts(callee.areaBytes, b: self.areaBelow(named.target.unit, section: named.target.part)))
 		end 'calls'
+		most = addCounts(mostDoor, b: most)
 		_ = try chain.pop() otherwise panic("StackDepths: a section off an empty chain")
 		try state.get(unit).set(section, value: stackDepthFound) otherwise panic("StackDepths: an index past the end")
 		try depth.get(unit).set(section, value: most) otherwise panic("StackDepths: an index past the end")
@@ -1697,7 +1709,7 @@ function requireAsyncPreemptRoom(links LinkUnitList, units LinkUnits, symbols Sy
 		some(at) then stubAt = at
 		none then return
 	end 'stub'
-	var depths = StackDepths.of(links, kind: StackDepthKind.everyChain)
+	var depths = StackDepths.of(links, kind: StackDepthKind.everyChain, onOwnStack: false)
 	let stop = depths.taken(links, units: units, defined: defined, at: stubAt, symbol: ir.rtSymbol(ir.Rt.rtAsyncPreempt))
 	let atReturn = match consumes liveCodeTarget(links, symbols: symbols, defined: defined, symbol: ir.rtSymbol(ir.Rt.rtReturnPreempt)) 'atReturn'
 		some(at) gives sectionStack(links, at: at)
@@ -1705,8 +1717,9 @@ function requireAsyncPreemptRoom(links LinkUnitList, units LinkUnits, symbols Sy
 	end 'atReturn'
 	let taken = maxOf(stop, b: atReturn)
 	if taken > asyncPreemptStackBytes then panic("link: a stop of a green thread takes {taken} bytes of its stack, past asyncPreemptStackBytes, which must grow")
+	var ownDepths = StackDepths.of(links, kind: StackDepthKind.everyChain, onOwnStack: true)
 	let judged = match consumes liveCodeTarget(links, symbols: symbols, defined: defined, symbol: ir.rtSymbol(ir.Rt.rtAsyncPreempted)) 'judged'
-		some(at) gives depths.taken(links, units: units, defined: defined, at: at, symbol: ir.rtSymbol(ir.Rt.rtAsyncPreempted))
+		some(at) gives ownDepths.taken(links, units: units, defined: defined, at: at, symbol: ir.rtSymbol(ir.Rt.rtAsyncPreempted))
 		none gives 0
 	end 'judged'
 	if judged > asyncPreemptJudgeBytes then panic("link: the judgement of a stop takes {judged} bytes of the worker's stack, past asyncPreemptJudgeBytes, which must grow")

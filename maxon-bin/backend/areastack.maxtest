@@ -1,0 +1,276 @@
+// The code that keeps the vector registers over the slow path of an area. Nothing under it changes a vector on most systems, so a run says
+// little of it: it is read here an instruction at a time for every target, with a call that leaves nothing of what it may change. An
+// instruction that the reading does not know ends the test.
+
+// What a word holds, of the frame or of a vector register: a word that nothing is known of, zero, or from firstHalf on half of a vector
+// register as the code was called with it.
+let unknownWord = 0 as Count
+
+let zeroWord = 1 as Count
+
+let firstHalf = 2 as Count
+
+let vectorWords = vectorBytes / wordBytes
+
+function halfHeld(vector Count, half Count) returns Count
+	return target.sum(firstHalf, b: wordOfVector(vector, half: half))
+end 'halfHeld'
+
+function wordOfVector(vector Count, half Count) returns Count
+	return target.sum(target.product(vector, b: vectorWords), b: half)
+end 'wordOfVector'
+
+// The x64 instructions of the code, whose memory operands are all at the stack pointer.
+let pushRbp = 0x55 as Count
+
+let popRbp = 0x5D as Count
+
+let returnNear = 0xC3 as Count
+
+let callNear = 0xE8 as Count
+
+let callNearBytes = 5 as Count
+
+let twoByteEscape = 0x0F as Count
+
+let movupsLoad = 0x10 as Count
+
+let movupsStore = 0x11 as Count
+
+let wideRex = 0x48 as Count
+
+let movStore = 0x89 as Count
+
+let xorRegisters = 0x31 as Count
+
+let subImm8 = 0x83 as Count
+
+let subImm32 = 0x81 as Count
+
+// The operand bytes of mov rbp, rsp, of mov rsp, rbp and of sub rsp, and the byte that names the stack pointer as a base alone.
+let rbpFromRsp = 0xE5 as Count
+
+let rspFromRbp = 0xEC as Count
+
+let subRsp = 0xEC as Count
+
+let stackBase = 0x24 as Count
+
+// The arm64 instructions of the code, those with operands under a mask.
+let arm64PushRecord = 0xA9BF7BFD as Count
+
+let arm64PopRecord = 0xA8C17BFD as Count
+
+let arm64FrameFromStack = 0x910003FD as Count
+
+let arm64StackFromFrame = 0x910003BF as Count
+
+let arm64Returns = 0xD65F03C0 as Count
+
+// WrapperReading is what the words of the frame and the vector registers hold where the reading of the code stands.
+type WrapperReading
+	var code as ByteArray
+	var at as Count
+	var arch as ast.TargetArch
+	var what as String
+	var frame as project.CountList
+	var vectors as project.CountList
+	// zeroed is the general registers that the code has zeroed.
+	var zeroed as RegMask
+	var calls as Count
+
+	static function of(u CodeUnit, entry ir.Rt, machine ast.Target) returns WrapperReading
+		let symbol = ir.rtSymbol(entry)
+		var vectors = project.CountList.create(0)
+		let count = try target.registerFileSize(machine.arch) - target.firstVectorOf(machine.arch) otherwise panic("{machine.name()} has no vector register")
+		for vector in 0 upto count 'vectors'
+			for half in 0 upto vectorWords 'halves'
+				vectors.push(halfHeld(vector, half: half))
+			end 'halves'
+		end 'vectors'
+		for def in u.codeSymbols 'symbols'
+			if def.symbol == symbol then return WrapperReading{code: u.asm.code.clone(), at: def.offset, arch: machine.arch, what: "{machine.name()}: {symbol}", frame: project.CountList.create(0), vectors: vectors, zeroed: 0, calls: 0}
+		end 'symbols'
+		panic("{machine.name()}: the stub does not define {symbol}")
+	end 'of'
+
+	// read reads the code up to its return.
+	function read(mutates self)
+		var goesOn = true
+		while goesOn 'instrs'
+			goesOn = match arch 'arch'
+				x64 gives self.stepX64()
+				arm64 gives self.stepArm64()
+				wasm32 gives panic("wasm32 has no slow path of an area")
+			end 'arch'
+		end 'instrs'
+	end 'read'
+
+	// take is the value of the next bytes of the code, which the reading goes past.
+	function take(mutates self, width Count) returns Count
+		let value = target.readLittle(code, at: at, width: width)
+		at = target.sum(at, b: width)
+		return value
+	end 'take'
+
+	function unknown(instruction Count) returns String
+		return "{what} has an instruction that this test does not know, with the bytes {instruction} before {at}"
+	end 'unknown'
+
+	// stepX64 reads one instruction, and is whether the code goes on after it.
+	function stepX64(mutates self) returns bool
+		let first = self.take(1)
+		if first == pushRbp or first == popRbp then return true
+		if first == returnNear then return false
+		if first == callNear 'call'
+			at = target.sum(at, b: callNearBytes - 1)
+			self.call()
+			return true
+		end 'call'
+		let second = self.take(1)
+		let operands = self.take(1)
+		let register = (operands shr 3) and 7
+		if first == twoByteEscape and (second == movupsStore or second == movupsLoad) 'vector'
+			let word = self.stackOperand(operands)
+			if second == movupsStore 'stores'
+				self.storeVector(register, word: word)
+			end 'stores' else 'loads'
+				self.loadVector(register, word: word)
+			end 'loads'
+			return true
+		end 'vector'
+		if first == wideRex and second == movStore and (operands == rbpFromRsp or operands == rspFromRbp) then return true
+		if first == wideRex and (second == subImm8 or second == subImm32) and operands == subRsp 'room'
+			self.room(self.take(1 if second == subImm8 else 4))
+			return true
+		end 'room'
+		// The registers past the first eight are named by a bit of the prefix, for a register that is stored or that another is stored at.
+		let high = 8 as Count if (first and 4) != 0 else 0 as Count
+		if (first and 0xFA) == wideRex and second == xorRegisters and operands >= 0xC0 and register == (operands and 7) and (high != 0) == ((first and 1) != 0) 'zeroes'
+			zeroed = zeroed or maskOfCount(target.sum(high, b: register))
+			return true
+		end 'zeroes'
+		if (first and 0xFB) == wideRex and second == movStore 'store'
+			if (zeroed and maskOfCount(target.sum(high, b: register))) == 0 then panic("{what} stores register {target.sum(high, b: register)}, which it has not zeroed")
+			self.storeZero(self.stackOperand(operands))
+			return true
+		end 'store'
+		panic("{self.unknown(operands)}")
+	end 'stepX64'
+
+	// stackOperand reads the rest of a memory operand at the stack pointer and gives the word of the frame that it names.
+	function stackOperand(mutates self, operands Count) returns Count
+		if (operands and 7) != 4 or self.take(1) != stackBase then panic("{self.unknown(operands)}")
+		let mode = operands shr 6
+		if mode > 2 then panic("{self.unknown(operands)}")
+		let disp = 0 as Count if mode == 0 else self.take(1 if mode == 1 else 4)
+		if mode == 1 and disp > 127 then panic("{what} reaches below its stack pointer")
+		return self.wordAt(disp)
+	end 'stackOperand'
+
+	// stepArm64 is stepX64 on arm64.
+	function stepArm64(mutates self) returns bool
+		let word = self.take(arm64InstrBytes)
+		if word == arm64PushRecord or word == arm64PopRecord or word == arm64FrameFromStack or word == arm64StackFromFrame then return true
+		if word == arm64Returns then return false
+		if (word and 0xFC000000) == 0x94000000 'call'
+			self.call()
+			return true
+		end 'call'
+		// sub sp, sp, #imm
+		if (word and 0xFFC003FF) == 0xD10003FF 'room'
+			self.room((word shr 10) and 0xFFF)
+			return true
+		end 'room'
+		let vector = word and 31
+		let unsigned = (word shr 10) and 0xFFF
+		// str q, [sp, #imm] and ldr q, [sp, #imm]
+		if (word and 0xFFC003E0) == 0x3D8003E0 'store'
+			self.storeVector(vector, word: self.wordAt(target.product(unsigned, b: vectorBytes)))
+			return true
+		end 'store'
+		if (word and 0xFFC003E0) == 0x3DC003E0 'load'
+			self.loadVector(vector, word: self.wordAt(target.product(unsigned, b: vectorBytes)))
+			return true
+		end 'load'
+		// stp xzr, xzr, [sp, #imm], from the stack pointer up
+		if (word and 0xFFE07FFF) == 0xA9007FFF 'zeroes'
+			let first = self.wordAt(target.product((word shr 15) and 0x3F, b: wordBytes))
+			self.storeZero(first)
+			self.storeZero(table.successor(first))
+			return true
+		end 'zeroes'
+		panic("{self.unknown(word)}")
+	end 'stepArm64'
+
+	function room(mutates self, bytes Count)
+		for _ in 0 upto bytes / wordBytes 'words'
+			frame.push(unknownWord)
+		end 'words'
+	end 'room'
+
+	function wordAt(disp Count) returns Count
+		if disp mod wordBytes != 0 then panic("{what} reaches into a word of its frame")
+		return disp / wordBytes
+	end 'wordAt'
+
+	function storeVector(mutates self, vector Count, word Count)
+		for half in 0 upto vectorWords 'halves'
+			let held = table.itemAt(vectors, at: wordOfVector(vector, half: half))
+			try frame.set(target.sum(word, b: half), value: held) otherwise panic("{what} stores vector {vector} past its frame")
+		end 'halves'
+	end 'storeVector'
+
+	function loadVector(mutates self, vector Count, word Count)
+		for half in 0 upto vectorWords 'halves'
+			let held = try frame.get(target.sum(word, b: half)) otherwise panic("{what} loads vector {vector} from past its frame")
+			table.setItemAt(vectors, at: wordOfVector(vector, half: half), value: held)
+		end 'halves'
+	end 'loadVector'
+
+	function storeZero(mutates self, word Count)
+		try frame.set(word, value: zeroWord) otherwise panic("{what} stores a zero past its frame")
+	end 'storeZero'
+
+	// call leaves nothing known of what a call may change: the registers that the convention does not keep, and on arm64 the high half of
+	// those that it does (AAPCS64 keeps d8 to d15).
+	function call(mutates self)
+		calls = table.successor(calls)
+		zeroed = 0
+		if arch == ast.TargetArch.arm64 'halves'
+			for vector in 0 upto vectors.count() / vectorWords 'vectors'
+				table.setItemAt(vectors, at: wordOfVector(vector, half: 1), value: unknownWord)
+			end 'vectors'
+		end 'halves'
+		for vector in changedVectors(arch) 'changed'
+			for half in 0 upto vectorWords 'halves'
+				table.setItemAt(vectors, at: wordOfVector(vector as Count, half: half), value: unknownWord)
+			end 'halves'
+		end 'changed'
+	end 'call'
+
+	// requireKept holds the code, once it is read, to one call, over which every vector register is as it was, and to a frame that holds
+	// nothing of any.
+	function requireKept()
+		if calls != 1 then panic("{what} makes {calls} calls, not the one of the runtime's part")
+		for vector in 0 upto vectors.count() / vectorWords 'vectors'
+			for half in 0 upto vectorWords 'halves'
+				if table.itemAt(vectors, at: wordOfVector(vector, half: half)) != halfHeld(vector, half: half) then panic("{what} does not give half {half} of vector {vector} back")
+			end 'halves'
+		end 'vectors'
+		for (word, held) in frame.enumerated() 'frame'
+			if held >= firstHalf then panic("{what} leaves half {(held - firstHalf) mod vectorWords} of vector {(held - firstHalf) / vectorWords} in word {word} of its frame")
+		end 'frame'
+	end 'requireKept'
+end 'WrapperReading'
+
+test 'the slow path of an area gives every vector register back whole on every target, whatever the runtime does in them, and zeroes what it kept'
+	for machine in nativeTargets 'targets'
+		let u = startUnitOf(machine, coverage: Option.none, heapProfile: Option.none)
+		for entry in [ir.Rt.rtAreaMoreOnWorker, ir.Rt.rtAreaLessOnWorker] as ir.RtList 'wrappers'
+			var reading = WrapperReading.of(u, entry: entry, machine: machine)
+			reading.read()
+			reading.requireKept()
+		end 'wrappers'
+	end 'targets'
+end 'the slow path of an area gives every vector register back whole on every target, whatever the runtime does in them, and zeroes what it kept'

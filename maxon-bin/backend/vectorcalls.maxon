@@ -4,6 +4,10 @@
 // convention keeps at most the low 128 bits of a vector register, and the vzeroupper that a function writes before a call clears
 // the upper halves of all of them, so a 256-bit value would come back with half of it lost. The check runs on the IR the back end
 // is given, and only where a function has a vector.
+//
+// The take of an area is a call that the IR does not have: where the area's block is full it runs the runtime, which keeps the low 128 bits
+// of every vector register (areastack.maxon). So a 256-bit vector may not be held across one either, which wideCrossesArea finds in the
+// machine code that the take is written in, before the registers are allocated.
 
 // VectorCalls is the state of the check, kept from one function to the next: the vector registers by their index among
 // the function's vectors, and for each block which of them are live where it starts.
@@ -126,6 +130,38 @@ function vectorCrossesCall(f ir.IrFunction) returns bool
 	return false
 end 'vectorCrossesCall'
 
+// wideCrossesArea is whether fn, whose registers are still virtual, holds a 256-bit vector across a take or a give of its area. A prologue's
+// take has none before it, since no parameter is one.
+function wideCrossesArea(mutates fn MirFunction, convs Conventions) returns bool
+	if not fn.holdsWide or not fn.takesInBody then return false
+	entryFirst(fn)
+	var g = MirGraph.new()
+	g.build(fn)
+	var lv = Liveness.new()
+	lv.compute(fn, g: g, convs: convs)
+	for k in 0 upto fn.instrs.count() 'instrs'
+		if fn.kindAt(k) != MKind.areaTake and fn.kindAt(k) != MKind.areaGive then continue 'instrs'
+		for v in 0 upto fn.vregCount() 'vectors'
+			if fn.isWide(v) and liveAcross(fn, lv: lv, b: g.blockAtAt(k), k: k, v: v) then return true
+		end 'vectors'
+	end 'instrs'
+	return false
+end 'wideCrossesArea'
+
+// liveAcross is whether the virtual register numbered v has its value before the instruction k of block b, which does not name it, and is
+// read after it.
+function liveAcross(fn MirFunction, lv Liveness, b Count, k Count, v Count) returns bool
+	if lv.defBlockAt(v) == noDef then return false
+	let bornHere = countOfIndex(lv.defBlockAt(v)) == b
+	let before = lv.defAtAt(v) == noDef or countOfIndex(lv.defAtAt(v)) < k if bornHere else lv.enters(b, v: v)
+	if not before or lv.leaves(b, v: v) then return before
+	for u in lv.usesOf.rowStart(v) upto lv.usesOf.rowEnd(v) 'uses'
+		let at = lv.recordAtAt(lv.usesOf.entryAt(u))
+		if at > k and at < fn.blockEnd(b) then return true
+	end 'uses'
+	return false
+end 'liveAcross'
+
 // holdsWideVector is whether f holds a 256-bit vector.
 function holdsWideVector(f ir.IrFunction) returns bool
 	for r in 0 upto f.regs.count() 'regs'
@@ -146,6 +182,12 @@ function reportVectorAcrossCall(p ast.Project, ms ast.ModuleState, f ir.IrFuncti
 	let site = declarationSite(p, ms: ms, f: f)
 	diag.pushSiteError(errs, code: diag.errVectorAcrossCall, message: "a vector of '{ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f.decl).name}' is still to be read after a call the function makes, and a call keeps no vector: the switch of a green thread in it keeps half of each vector register on arm64, and on x64 a call keeps at most the low 128 bits of one (vzeroupper clears the rest); make the vector after the call, or store it with __Raw.vectorStore (__Raw.vector256Store for a 256-bit vector) before the call and load it after", module: site.module, offset: site.offset)
 end 'reportVectorAcrossCall'
+
+// reportVectorAcrossArea reports E5900 for a 256-bit vector of f that is held across a take of f's area.
+function reportVectorAcrossArea(p ast.Project, ms ast.ModuleState, f ir.IrFunction, mutates errs diag.ErrorList)
+	let site = declarationSite(p, ms: ms, f: f)
+	diag.pushSiteError(errs, code: diag.errVectorAcrossCall, message: "a 256-bit vector of '{ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f.decl).name}' is still to be read after the function takes room in the area of its stack, for an object whose address it hands on, and where the area is full the take calls the runtime, which keeps the low 128 bits of each vector register alone; make the vector after the object is first used, or store it with __Raw.vector256Store before that and load it after", module: site.module, offset: site.offset)
+end 'reportVectorAcrossArea'
 
 // declarationSite is where the back end reports a refusal of f, whose IR keeps no finer place: f's declaration, for an instance its
 // generic's, which alone has one.

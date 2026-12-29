@@ -63,7 +63,7 @@ type DepthLink
 
 	// rootDepth is the depth of the calls of the unit's first function, counting the chains of kind.
 	function rootDepth(kind StackDepthKind) returns Count
-		var depths = StackDepths.of(links, kind: kind)
+		var depths = StackDepths.of(links, kind: kind, onOwnStack: false)
 		return depths.below(links, units: units, defined: defined, unit: 0, section: 0, symbol: depthRoot)
 	end 'rootDepth'
 
@@ -199,6 +199,35 @@ test 'what judges a stop takes nothing of the stopped stack and has a bound of i
 	end 'child'
 	table.expectPanicOfSecondRun(judgesPastRoomOption, expected: "the judgement of a stop takes {pastJudgeRoom} bytes of the worker's stack")
 end 'what judges a stop takes nothing of the stopped stack and has a bound of its own'
+
+// linkJudgeInArea holds a judgement of a stop to its part of the worker's stack in which it takes an area whose slow path takes bytes: a
+// part of its own, a door, the wrapper that keeps the vector registers and the runtime's part, each of them a quarter.
+function linkJudgeInArea(bytes Count)
+	let judges = ir.rtSymbol(ir.Rt.rtAsyncPreempted)
+	var u = CodeUnit.new()
+	addSection(u, symbol: depthRoot, stack: 0, returns: true, calls: [ir.rtSymbol(ir.Rt.rtAsyncPreempt), judges.clone()])
+	addSection(u, symbol: ir.rtSymbol(ir.Rt.rtAsyncPreempt), stack: 0, returns: true, calls: StringArray.create(0))
+	addSection(u, symbol: judges, stack: 0, returns: true, calls: [ir.rtSymbol(ir.Rt.rtAreaMoreSlow)])
+	for (entry, calls) in [(ir.Rt.rtAreaMoreSlow, [ir.rtSymbol(ir.Rt.rtOnWorkerStack), ir.rtSymbol(ir.Rt.rtAreaMoreOnWorker)]), (ir.Rt.rtOnWorkerStack, StringArray.create(0)), (ir.Rt.rtAreaMoreOnWorker, [ir.rtSymbol(ir.Rt.rtAreaGrown)]), (ir.Rt.rtAreaGrown, StringArray.create(0))] 'path'
+		addSection(u, symbol: ir.rtSymbol(entry), stack: bytes / 4, returns: true, calls: calls)
+	end 'path'
+	DepthLink.of(u).requireRoomOfAStop()
+end 'linkJudgeInArea'
+
+// judgesInAreaOption has the test below, in a second process of this executable, hold a judgement whose slow path of an area is past its
+// part of the worker's stack to the link's bound, which ends that process.
+let judgesInAreaOption = "stops-at-judge-area"
+
+let pastJudgeQuarters = asyncPreemptJudgeBytes + 4
+
+test 'what judges a stop stands on the worker stack already, so the whole slow path of an area counts in its bound'
+	linkJudgeInArea(asyncPreemptJudgeBytes)
+	if table.startedWith(judgesInAreaOption) 'child'
+		linkJudgeInArea(pastJudgeQuarters)
+		return
+	end 'child'
+	table.expectPanicOfSecondRun(judgesInAreaOption, expected: "the judgement of a stop takes {pastJudgeQuarters} bytes of the worker's stack")
+end 'what judges a stop stands on the worker stack already, so the whole slow path of an area counts in its bound'
 
 // clearedReturn is every general register that a call of the internal convention may change zeroed, and the return.
 function clearedReturn(arch ast.TargetArch) returns ByteArray

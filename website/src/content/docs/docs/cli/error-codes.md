@@ -1822,7 +1822,7 @@ The compiler reports it as:
 
 ### E5900 — `vectorAcrossCall`
 
-A vector of the runtime's source, of 128 bits or of 256, is held across a call, which keeps no vector: the switch of a green thread keeps half of each vector register on arm64, and a call on x64 keeps at most the low 128 bits of one.
+A vector of the runtime's source, of 128 bits or of 256, is held across a call, which keeps no vector: the switch of a green thread keeps half of each vector register on arm64, and a call on x64 keeps at most the low 128 bits of one. A 256-bit vector may not be held across the take of room in the area of the function's stack either, which calls the runtime where the area is full. Make the vector after the call or the take, or store it before and load it after.
 
 ### E5901 — `wideVectorTarget`
 

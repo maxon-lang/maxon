@@ -4835,9 +4835,8 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   the first of a chain of `if`s that a jump table answers, whose table goes straight to the answer, and one between a call or a
   store and a join of paths. A way threaded past a branch has no stop either where its last instruction calls or stores and runs
   straight into the join, or where it takes a far arm64 branch of two instructions; and a statement that one way runs twice, as
-  in unrolled copies, stops once there. An unrolled loop whose first test folded has no stop ahead of its first round, since
-  its anchor there is on no way past a branch and its line has a row elsewhere, so a run that leaves it in that round does not
-  stop; and an inlined call whose copy the unrolled rounds share has its call-entry row in the first alone. A statement may stop
+  in unrolled copies, stops once there. An inlined call whose copy the unrolled rounds share has its call-entry row in the first alone.
+  A statement may stop
   twice in one run: where a way into its code that has not stopped has no address for a place, where a place on one way stands
   on code that other runs take too, and on the first line of one written over several lines, where code of its other lines runs
   between two parts of its code there, as where an `if`'s block ends by dropping what it declared. In
@@ -10909,7 +10908,7 @@ the copy, the spill and the reload to, and `'the prologue of a function at level
 *vzeroupper.* A function that holds a 256-bit vector (`MirFunction.holdsWide`, which only a function at level avx2 can) writes `vzeroupper` before each call and kernel call
 (`encodeTargetInstr`) and at the start of each epilogue (`encodeFrameTeardown`), before the pops, since a stop of a green thread takes a leaf's first pop for the start of its way out, so that the upper halves of the ymm registers are clear when legacy SSE code runs in a callee and in a caller, whose
 instructions would otherwise wait on the dirty halves. The VEX forms of 128 bits clear the upper half of what they write, so only a 256-bit value dirties it: a function at level avx2 that
-holds none (the first step's) writes none, and a loop of 256-bit vectors that makes no call has none inside it and one before its return. No 256-bit value lives across a call (`E5900`), so the
+holds none (the first step's) writes none, and a loop of 256-bit vectors that makes no call has none inside it and one before its return. No 256-bit value lives across a call or a take of an area (`E5900`), so the
 instruction loses nothing. A function at the baseline writes none, and its code is what it was.
 `tests/runtime/a-function-at-level-avx2-writes-vex-and-gives-the-baseline-results.maxon` runs the same vector and float code at both levels (bitwise and lane operations, shuffles,
 the search of bytes, AES and the carry-less product, twenty vectors live at once, floats of arithmetic, rounding and conversion, eighteen floats live at once, floats live across
@@ -10949,7 +10948,8 @@ the moves are `vmovups`, which has no alignment rule, so the frame is as it was)
 (`movesWide`, set where colouring writes the register over the virtual one it was made for) and the encoder writes `vmovups ymm` for it. The copies and the exchange of two registers, which in a function that
 holds any 256-bit vector (`holdsWide`) are of whole ymm registers (`vmovaps ymm`, and three `vxorps ymm` for a cycle that no free register breaks: `exchangeForm` of the width), since a ymm move also moves the
 low half of an xmm value and so no copy needs to know which of its registers holds which. And `E5900`, no vector across a call, which is the predicate over both vector kinds: no convention keeps more than
-the low 128 bits of a vector register and the `vzeroupper` before a call clears the rest. The IR's own slots (`slotWords`, two words) never hold a vector, since SSA construction turns every slot that
+the low 128 bits of a vector register and the `vzeroupper` before a call clears the rest. The take of an area ("The area of a stack") is a call that the IR does not have, and its slow path keeps 128 bits of each
+vector register: `wideCrossesArea` refuses a 256-bit vector that is live over one, in the machine code that the take is written in, before its registers are allocated. The IR's own slots (`slotWords`, two words) never hold a vector, since SSA construction turns every slot that
 nothing takes the address of into a register, and an address of a vector is never taken. The callee-saved xmm registers are saved by the prologue as 128 bits, as before: a 256-bit value lives in no register across a call.
 
 *arm64.* The type and the built-ins are the checker's and target-neutral, as the arm64-only instructions' are for x64; arm64 has no such register, and a function that holds a
@@ -11456,7 +11456,12 @@ block's first object and a block that is kept.
   that was linked above the block that the top lies in now: those two cross to it and back in a few instructions, so a call at the edge of
   a block, made again and again, takes memory once and costs little. Every other crossing goes on in `rt.areaMoreSlow` or
   `rt.areaLessSlow`, which keep every register that a call may change, since the arguments or the results are in them, go to the thread's
-  own stack by `rt.onWorkerStack` and call `areaGrown` or `areaShrunk`.
+  own stack by `rt.onWorkerStack` and call `areaGrown` or `areaShrunk`. The general registers are kept in the frame of the slow path, and the
+  vector ones on the thread's own stack, by `rt.areaMoreOnWorker` and `rt.areaLessOnWorker`, which zero what they kept as they return (a clone's
+  child that a kill ends before that leaves it there): the slow path
+  lies under every function that takes an area, the allocator's among them, and the 32 vector registers of arm64, all kept because a call
+  keeps the low half alone of `v8` to `v15`, would take 512 of the 800
+  bytes that all code without an entry check has. A 256-bit vector of x64 is held across no take (`E5900`).
 - **The blocks.** A green thread's first is 512 bytes of its record, and the others are runs of the page heap. A thread's own stack has
   64 KiB and its handlers 16 KiB, both taken from the top of the stack at the thread's start. On Windows they are zeroed then, since the
   system, which looks for the frames of an exception that no handler takes, reads the stack up to its top word by word and leaves it at a
@@ -11490,7 +11495,8 @@ guard for calls that make no check. The rest runs on the worker's stack, as Go's
 - **The judgement** (`rt.asyncPreempted`, in `execute`) looks at the ask again. One that is gone, that a lock or a test holds off, or that
   finds a bracketed call begun stops nothing: the scheduler switches straight back, with the green thread on its thread and its processor.
   Any other puts the green thread on the global run queue. The link bounds what the judgement and its calls take of the worker's stack
-  (`asyncPreemptJudgeBytes`), and refuses a recursion under it.
+  (`asyncPreemptJudgeBytes`), the whole slow path of an area among them, since the judgement stands on that stack already, and refuses a
+  recursion under it.
 - **The record** of a green thread that is stopped so says that the stub's frame is on its stack, from the stop until it runs again. It says so in
   the word that takes its code's result once it has finished (`greenResultOffset`), so the stop has no word of its own that every switch to a
   green thread would read. `keepStopped` and `resumeStopped` keep its heap's figures and its CPU clock over that time, as `switchToScheduler`
