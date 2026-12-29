@@ -7,7 +7,8 @@ extension System
 end 'System'
 
 extension Memory
-	// Only private pages have slots. A file's shared frames, held stores and race histories stay common through takesOver.
+	// Only private pages have slots. A file's shared frames, held stores and race histories stay common through takesOver. A page of a
+	// range that is wiped on fork is not copied, so that the copy's first touch makes it zero (copy_page_range).
 	function forked(mutates self, mutates files OpenFiles) returns Memory
 		var copy = Memory.new()
 		copy.mapped = mapped.clone()
@@ -26,9 +27,15 @@ extension Memory
 		end 'views'
 		for at in slots.inKeyOrder() 'pages'
 			let page = slots.keyAt(at)
+			let address = pageStart(page)
+			if address < userSpaceEnd and copy.wipesOnFork(address) 'wiped'
+				copy.resident = try copy.resident - 1 otherwise panic("model: more pages wiped than resident")
+				continue 'pages'
+			end 'wiped'
 			let frame = slots.valueAt(at)
 			copy.slots.insert(page, value: self.copiedPage(frame))
 		end 'pages'
+		copy.forgetsWipedOwners()
 		return copy
 	end 'forked'
 

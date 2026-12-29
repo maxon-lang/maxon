@@ -1,0 +1,123 @@
+// The calls that the runtime makes to take a terminal back, in a process that has none: the group in front of each kind of file that
+// may be a standard stream, and the open of the controlling terminal. A copy of the program leads a session of its own first, which
+// has no controlling terminal however the run was started. The real system and the model must give these lines alike.
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// expect-scheduler: none
+//> setsid: the copy leads a session of its own: true
+//> open: /dev/tty, as the runtime opens its terminal: ENXIO
+//> stat: /dev/tty is a character device, the first of the major 5: true, true
+//> ioctl TIOCGPGRP: the standard streams: ENOTTY, ENOTTY, ENOTTY
+//> ioctl TIOCGPGRP: the two ends of a pipe: ENOTTY, ENOTTY
+//> ioctl TIOCGPGRP: a Unix socket and a TCP socket: ENOTTY, ENOTTY
+//> ioctl TIOCGPGRP: a regular file, a file of memory and a directory: ENOTTY, ENOTTY, ENOTTY
+//> ioctl TIOCGPGRP: the null device and the zero device: ENOTTY, ENOTTY
+//> ioctl TIOCGPGRP: the standard input once it is closed: EBADF
+//> terminal: none is at hand with the standard input closed, and the open takes no number: ENXIO, true
+// with: runtime/forks
+// with: runtime/members
+// with: runtime/modelcalls
+// with: runtime/modelpaths
+// with: runtime/looks
+// with: runtime/machinemodel
+// with: runtime/rounds
+// with: runtime/threads
+
+// The device number of /dev/tty: the major of the devices of terminals, and 0.
+let controllingTerminalDevice = 0x500 as Count
+
+let pairBytes = 8 as Count
+
+let secondOfPair = 4 as Count
+
+// Where a struct stat holds st_rdev.
+#if arch(x64)
+	let deviceOffset = 40 as Count
+#else
+	let deviceOffset = 32 as Count
+#endif
+
+function main() returns ExitCode
+	keepRuntimeSignals()
+	let member = forked()
+	if member == 0 'member'
+		print("setsid: the copy leads a session of its own: {__Raw.syscall0(linuxSysSetsid) == osProcessId()}\n")
+		print("open: /dev/tty, as the runtime opens its terminal: {answerName(openControllingTerminal())}\n")
+		device()
+		print("ioctl TIOCGPGRP: the standard streams: {asked(0)}, {asked(1)}, {asked(2)}\n")
+		channels()
+		files()
+		closedStream()
+		return 0
+	end 'member'
+	if forkedOver(member) != 0 then panic("the copy without a terminal failed")
+	return 0
+end 'main'
+
+// asked is what the runtime's question for the group in front of a file is answered.
+function asked(fd Count) returns String
+	return answerName(groupInFront(fd))
+end 'asked'
+
+function device()
+	let status = statOf(controllingTerminalPath)
+	let isCharacter = typeOf(status) == characterType
+	print("stat: /dev/tty is a character device, the first of the major 5: {isCharacter}, {__Raw.loadWord(status, offset: deviceOffset) == controllingTerminalDevice}\n")
+	freeUncounted(status)
+end 'device'
+
+function channels()
+	let pair = __Raw.frameBuffer(pairBytes)
+	required(__Raw.syscall2(linuxSysPipe2, arg1: pair, arg2: 0))
+	let reader = __Raw.loadWord32(pair, offset: 0)
+	let writer = __Raw.loadWord32(pair, offset: secondOfPair)
+	print("ioctl TIOCGPGRP: the two ends of a pipe: {asked(reader)}, {asked(writer)}\n")
+	closeIt(reader)
+	closeIt(writer)
+	required(__Raw.syscall4(linuxSysSocketpair, arg1: linuxAfUnix, arg2: linuxSockStream, arg3: 0, arg4: pair))
+	let unix = __Raw.loadWord32(pair, offset: 0)
+	let tcp = __Raw.syscall3(linuxSysSocket, arg1: linuxAfInet, arg2: linuxSockStream, arg3: 0)
+	required(tcp)
+	print("ioctl TIOCGPGRP: a Unix socket and a TCP socket: {asked(unix)}, {asked(tcp)}\n")
+	closeIt(unix)
+	closeIt(__Raw.loadWord32(pair, offset: secondOfPair))
+	closeIt(tcp)
+end 'channels'
+
+function opened(path String, flags Count) returns Count
+	let fd = openPath(path, flags: flags, mode: ownerMode)
+	required(fd)
+	return fd
+end 'opened'
+
+function files()
+	let path = "/tmp/maxon-model-no-terminal-{osProcessId()}"
+	let regular = opened(path, flags: linuxOpenReadWrite or openCreate or openExclusive)
+	let name = cStringOf("no-terminal")
+	let memory = __Raw.syscall2(linuxSysMemfdCreate, arg1: name, arg2: linuxMfdCloexec)
+	freeUncounted(name)
+	required(memory)
+	let directory = opened("/tmp", flags: linuxOpenReadOnly)
+	print("ioctl TIOCGPGRP: a regular file, a file of memory and a directory: {asked(regular)}, {asked(memory)}, {asked(directory)}\n")
+	closeIt(regular)
+	closeIt(memory)
+	closeIt(directory)
+	let null = opened("/dev/null", flags: linuxOpenReadWrite)
+	let zero = opened("/dev/zero", flags: linuxOpenReadWrite)
+	print("ioctl TIOCGPGRP: the null device and the zero device: {asked(null)}, {asked(zero)}\n")
+	closeIt(null)
+	closeIt(zero)
+	let cPath = cStringOf(path)
+	required(__Raw.syscall3(linuxSysUnlinkat, arg1: atCwd(), arg2: cPath, arg3: 0))
+	freeUncounted(cPath)
+end 'files'
+
+// closedStream is what the runtime meets in a program whose standard input is closed: it asks every stream and then opens, and the open
+// that fails leaves the number for the next one.
+function closedStream()
+	closeIt(0)
+	print("ioctl TIOCGPGRP: the standard input once it is closed: {asked(0)}\n")
+	let atHand = terminalAtHand()
+	let next = opened("/dev/null", flags: linuxOpenReadWrite)
+	print("terminal: none is at hand with the standard input closed, and the open takes no number: {answerName(atHand)}, {next == 0}\n")
+	closeIt(next)
+end 'closedStream'

@@ -515,7 +515,8 @@ extension Machine
 		return SyscallOutcome.returned(number)
 	end 'duplicated'
 
-	// ioctlCall is ioctl(fd, request, argument) of a pipe or a socket: how many bytes it holds that no read has taken (FIONREAD), an int.
+	// ioctlCall is ioctl(fd, request, argument): how many bytes a pipe or a socket holds that no read has taken (FIONREAD), an int, and
+	// the group that a terminal has in front (TIOCGPGRP), which no file of the model is.
 	function ioctlCall(mutates self, args Words) returns SyscallOutcome
 		return match consumes self.fileNamed(argumentAt(args, at: 0), call: SystemCall.ioctl, args: args) 'fd'
 			refused(outcome) gives outcome
@@ -524,12 +525,19 @@ extension Machine
 	end 'ioctlCall'
 
 	function ioctlOf(mutates self, file OpenFileIndex, request Count, argument Count) returns SyscallOutcome
+		if request == linuxTiocgpgrp then return self.groupInFrontAsked(file)
 		if request != linuxFionread then return gapOf(GapKind.files, what: "ioctl of the request {request:x}")
 		let unread = system.files.object(system.files.objectOf(file)).unread()
 		if not unread.isSome() then return gapOf(GapKind.files, what: "ioctl of the request FIONREAD of a file that is neither a pipe nor a socket")
 		try memory.storeWord(argument, value: unread.unwrap(), width: ir.RawWidth.width32) otherwise return failure(linuxEfault)
 		return SyscallOutcome.returned(0)
 	end 'ioctlOf'
+
+	// groupInFrontAsked refuses the request before it looks at where the group would be stored (vfs_ioctl).
+	function groupInFrontAsked(file OpenFileIndex) returns SyscallOutcome
+		if not system.files.object(system.files.objectOf(file)).refusesTerminalRequests() then return gapOf(GapKind.files, what: "ioctl of the request TIOCGPGRP of a file whose answer to it the model does not know")
+		return failure(linuxEnotty)
+	end 'groupInFrontAsked'
 end 'Machine'
 
 function statusStored(mutates memory Memory, address Count, status FileStatus) returns SyscallOutcome

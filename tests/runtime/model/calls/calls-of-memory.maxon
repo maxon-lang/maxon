@@ -32,6 +32,19 @@
 //> madvise: an address off a page: EINVAL
 //> madvise: a page that is not mapped: ENOMEM
 //> madvise: no bytes: 0
+//> madvise: MADV_WIPEONFORK of the middle page of a map: 0
+//> fork: the copy reads zero in the advised page, and the words beside it: true and true
+//> fork: a map that a protection split after the advice reads zero in every part of the copy: 0, true
+//> fork: the copy of the copy reads zero, as the advice stays with the range: true
+//> fork: the parent keeps its words: true
+//> fork: after MADV_KEEPONFORK the copy reads the word again: 0, true
+//> vfork: the child reads the parent's word in an advised page, and the parent reads what the child wrote: true, true
+//> madvise: MADV_WIPEONFORK of a shared mapping of a file and of a private one: EINVAL, EINVAL
+//> madvise: MADV_KEEPONFORK of a mapping of a file: 0
+//> madvise: MADV_WIPEONFORK of anonymous memory and then a mapping of a file: EINVAL, and the copy reads zero before it: true
+//> madvise: MADV_WIPEONFORK of anonymous memory and then a page that is not mapped: ENOMEM, and the copy reads zero before it: true
+// with: runtime/forks
+// with: runtime/members
 // with: runtime/modelcalls
 // with: runtime/looks
 // with: runtime/machinemodel
@@ -69,12 +82,28 @@ let pastAddressLimit = 2199023255552 as Count
 // The words of a struct rlimit: the soft limit, then the hard one.
 let limitBytes = 16 as Count
 
+// MADV_KEEPONFORK, which the runtime does not give.
+let keepOnFork = 19 as Count
+
+let childWritten = 0x3C3C3C3C as Count
+
+let privateMapping = 2 as Count
+
+// The words that the child of a vfork is given, past the code that cloneChild calls.
+let vforkPageOffset = 8 as Count
+
+let vforkReadOffset = 16 as Count
+
 function main() returns ExitCode
 	keepRuntimeSignals()
 	maps()
 	unmaps()
 	protections()
 	advice()
+	wipedOnFork()
+	keptOnFork()
+	sharedByVfork()
+	refusedWipes()
 	return 0
 end 'main'
 
@@ -201,3 +230,115 @@ function advice()
 	print("madvise: no bytes: {answerName(advise(block, bytes: 0, advice: linuxMadvDontNeed))}\n")
 	_ = unmap(block, bytes: linuxPageBytes)
 end 'advice'
+
+// mapped3 is a map of three pages, the first word of each written.
+function mapped3() returns Count
+	let block = mapBytes(3 * linuxPageBytes)
+	__Raw.storeWord(block, offset: 0, value: testWritten)
+	__Raw.storeWord(mapped(block), offset: 0, value: testWritten)
+	__Raw.storeWord(mapped(mapped(block)), offset: 0, value: testWritten)
+	return block
+end 'mapped3'
+
+function firstWord(page Count) returns Count
+	return __Raw.loadWord(page, offset: 0)
+end 'firstWord'
+
+// readsIn is whether each of the three pages of a block starts with the word given.
+function readsIn(block Count, word Count) returns bool
+	return firstWord(block) == word and firstWord(mapped(block)) == word and firstWord(mapped(mapped(block))) == word
+end 'readsIn'
+
+// wipedOnFork is what a copy of the process reads in pages that it was advised of, and the parent after it.
+function wipedOnFork()
+	let block = mapped3()
+	print("madvise: MADV_WIPEONFORK of the middle page of a map: {answerName(advise(mapped(block), bytes: linuxPageBytes, advice: linuxMadvWipeOnFork))}\n")
+	let split = mapped3()
+	_ = advise(split, bytes: 3 * linuxPageBytes, advice: linuxMadvWipeOnFork)
+	let narrowed = protect(mapped(split), bytes: linuxPageBytes, protection: linuxProtRead)
+	let child = forked()
+	if child == 0 'copy'
+		print("fork: the copy reads zero in the advised page, and the words beside it: {firstWord(mapped(block)) == 0} and {firstWord(block) == testWritten and firstWord(mapped(mapped(block))) == testWritten}\n")
+		print("fork: a map that a protection split after the advice reads zero in every part of the copy: {answerName(narrowed)}, {readsIn(split, word: 0)}\n")
+		__Raw.storeWord(mapped(block), offset: 0, value: childWritten)
+		let grandchild = forked()
+		if grandchild == 0 then __Raw.exitProcess(0 if firstWord(mapped(block)) == 0 else 1)
+		print("fork: the copy of the copy reads zero, as the advice stays with the range: {forkedOver(grandchild) == 0}\n")
+		__Raw.exitProcess(0)
+	end 'copy'
+	if forkedOver(child) != 0 then panic("the copy of the program failed")
+	print("fork: the parent keeps its words: {readsIn(block, word: testWritten) and readsIn(split, word: testWritten)}\n")
+	_ = unmap(block, bytes: 3 * linuxPageBytes)
+	_ = unmap(split, bytes: 3 * linuxPageBytes)
+end 'wipedOnFork'
+
+function keptOnFork()
+	let block = mapped3()
+	_ = advise(block, bytes: linuxPageBytes, advice: linuxMadvWipeOnFork)
+	let kept = advise(block, bytes: linuxPageBytes, advice: keepOnFork)
+	let child = forked()
+	if child == 0 then __Raw.exitProcess(0 if firstWord(block) == testWritten else 1)
+	print("fork: after MADV_KEEPONFORK the copy reads the word again: {answerName(kept)}, {forkedOver(child) == 0}\n")
+	_ = unmap(block, bytes: 3 * linuxPageBytes)
+end 'keptOnFork'
+
+// vforkedChild runs in the parent's memory, on its stack, until it exits (cloneChild).
+function vforkedChild(words Count) returns Count
+	let page = __Raw.loadWord(words, offset: vforkPageOffset)
+	__Raw.storeWord(words, offset: vforkReadOffset, value: __Raw.loadWord(page, offset: 0))
+	__Raw.storeWord(page, offset: 0, value: childWritten)
+	__Raw.exitProcess(0)
+end 'vforkedChild'
+
+function sharedByVfork()
+	let block = mapped3()
+	_ = advise(block, bytes: linuxPageBytes, advice: linuxMadvWipeOnFork)
+	let words = __Raw.frameBuffer(cloneWordsBytes)
+	__Raw.storeWord(words, offset: cloneCodeOffset, value: __Raw.codeAddress("vforkedChild"))
+	__Raw.storeWord(words, offset: vforkPageOffset, value: block)
+	__Raw.storeWord(words, offset: vforkReadOffset, value: 0)
+	let child = __Raw.onWorkerStack(__Raw.codeAddress("cloneChild"), arg1: words)
+	if failed(child) then panic("no child of a vfork: {answerName(child)}")
+	if forkedOver(child) != 0 then panic("the child of the vfork failed")
+	print("vfork: the child reads the parent's word in an advised page, and the parent reads what the child wrote: {__Raw.loadWord(words, offset: vforkReadOffset) == testWritten}, {firstWord(block) == childWritten}\n")
+	_ = unmap(block, bytes: 3 * linuxPageBytes)
+end 'sharedByVfork'
+
+// fileMapped is a mapping of a page of a file of memory, at an address where one is given.
+function fileMapped(fd Count, flags Count, at Count = 0) returns Count
+	let block = __Raw.syscall6(linuxSysMmap, arg1: at, arg2: linuxPageBytes, arg3: linuxProtReadWrite, arg4: flags if at == 0 else flags or linuxMapFixed, arg5: fd, arg6: noMappingOffset)
+	if failed(block) then panic("a map of a file of memory was refused: {answerName(block)}")
+	return block
+end 'fileMapped'
+
+// wipedUpTo is a wipe of two pages, the second of which refuses it, and whether the copy reads zero in the first, which was advised.
+function wipedUpTo(block Count) returns String
+	let answer = advise(block, bytes: 2 * linuxPageBytes, advice: linuxMadvWipeOnFork)
+	let child = forked()
+	if child == 0 then __Raw.exitProcess(0 if firstWord(block) == 0 else 1)
+	return "{answerName(answer)}, and the copy reads zero before it: {forkedOver(child) == 0}"
+end 'wipedUpTo'
+
+function refusedWipes()
+	let name = cStringOf("wipe")
+	let fd = __Raw.syscall2(linuxSysMemfdCreate, arg1: name, arg2: linuxMfdCloexec)
+	freeUncounted(name)
+	if failed(fd) or failed(__Raw.syscall2(linuxSysFtruncate, arg1: fd, arg2: linuxPageBytes)) then panic("no file of memory")
+	let shared = fileMapped(fd, flags: linuxMapShared)
+	let ownCopy = fileMapped(fd, flags: privateMapping)
+	print("madvise: MADV_WIPEONFORK of a shared mapping of a file and of a private one: {answerName(advise(shared, bytes: linuxPageBytes, advice: linuxMadvWipeOnFork))}, {answerName(advise(ownCopy, bytes: linuxPageBytes, advice: linuxMadvWipeOnFork))}\n")
+	print("madvise: MADV_KEEPONFORK of a mapping of a file: {answerName(advise(shared, bytes: linuxPageBytes, advice: keepOnFork))}\n")
+	let beforeFile = mapBytes(2 * linuxPageBytes)
+	__Raw.storeWord(beforeFile, offset: 0, value: testWritten)
+	_ = fileMapped(fd, flags: linuxMapShared, at: mapped(beforeFile))
+	print("madvise: MADV_WIPEONFORK of anonymous memory and then a mapping of a file: {wipedUpTo(beforeFile)}\n")
+	let beforeHole = mapBytes(2 * linuxPageBytes)
+	__Raw.storeWord(beforeHole, offset: 0, value: testWritten)
+	_ = unmap(mapped(beforeHole), bytes: linuxPageBytes)
+	print("madvise: MADV_WIPEONFORK of anonymous memory and then a page that is not mapped: {wipedUpTo(beforeHole)}\n")
+	_ = unmap(shared, bytes: linuxPageBytes)
+	_ = unmap(ownCopy, bytes: linuxPageBytes)
+	_ = unmap(beforeFile, bytes: 2 * linuxPageBytes)
+	_ = unmap(beforeHole, bytes: linuxPageBytes)
+	closeIt(fd)
+end 'refusedWipes'

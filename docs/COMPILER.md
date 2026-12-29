@@ -9517,14 +9517,16 @@ same routines and the same image.
     an open file, a process's working directory and its program are each at an entry, so `/proc/self/exe` and `..` go by the name that was
     used, whatever other names the file has. What `/proc/self` is goes by the process that asks (`Asker`). A path is walked as `fs/namei.c` walks it,
     its errors in that order, through symbolic links, `..` and slashes at its end. A run starts with the program, `/maxon/program` on every host
-    (`programPath`), its working directory `/maxon/run`, `/tmp` and `/dev/shm`, all three empty, `/dev/null` and `/dev/zero`, a few programs of the system
+    (`programPath`), its working directory `/maxon/run`, `/tmp` and `/dev/shm`, all three empty, `/dev/null`, `/dev/zero` and `/dev/tty`, a few programs of the system
     (`systemPrograms`) with the loader of C, which have a status and may be executed but not read, and of `/proc` the link `self`, some of
     the process's own files (below) and `sys/net/core/somaxconn` (`fixedfiles.maxon`). `/`, the program's directory, `/tmp`, `/dev/shm` and `/proc` are file
     systems of their own, each with a device and numbers of inodes of its own, since many hosts have them so and the runtime's locks tell files
     by both. All are mounted `noatime`, and a file's times are those of a clock that ticks. The user of the program is not root, and owns what it
     makes and its own two directories. A directory that holds more on a real system than the model gives it is not `whole`: a name that it has
     not is a gap of `files` there, and `ENOENT` in one that is whole. So are the status of a directory of `/proc` and a read of a program of the
-    system. An open directory has no bytes to read, and a path may start at it. A node counts who holds it (`Node.holders`): its names, and
+    system. No process has a controlling terminal, and no file is a terminal: the open of `/dev/tty` is `ENXIO`, and `ioctl` of
+    `TIOCGPGRP` is `ENOTTY` for a pipe, a socket, a regular file, a directory, `/dev/null` and `/dev/zero`, and a gap of `files` for any
+    other kind of file. An open directory has no bytes to read, and a path may start at it. A node counts who holds it (`Node.holders`): its names, and
     each entry of it that an open file, a mapping, a working directory, a running program or a held entry below holds. One that nothing holds
     any more is gone: its inode number is free again only then, and in a searched run a new file of the same file system may get it, but for
     `/dev/shm`, which counts on. A call that makes or removes a name holds the lock of the directory from before it looks the name up, though it
@@ -9989,8 +9991,10 @@ same routines and the same image.
   green thread's, a heap's, the central record's stacks and an arena's), by its symbol, or as part of a stack or of the page heap; and
   each access by its class, whether it reads or writes, its width, the thread, the system call that made it, and its function and place
   in the source, through each call that inlining removed.
-- **Linux child processes.** A `clone` with `SIGCHLD` copies the caller's private memory. With `CLONE_VM | CLONE_VFORK | SIGCHLD`
-  it shares memory and suspends the caller until the child releases that memory on exit or exec. Each child has its own descriptor
+- **Linux child processes.** A `clone` with `SIGCHLD` copies the caller's private memory, but for the ranges that `madvise` with
+  `MADV_WIPEONFORK` marked, which the copy finds zero, as it does a copy of the copy, until `MADV_KEEPONFORK` takes that back. The advice is
+  of private memory of no file, `EINVAL` of a mapping of a file, and a gap of `unmodelled` for the program's image and the stack. With
+  `CLONE_VM | CLONE_VFORK | SIGCHLD` it shares memory and suspends the caller until the child releases that memory on exit or exec. Each child has its own descriptor
   slots pointing at the same open files. A single-threaded `execve` of the program loads the linked image with the supplied arguments
   and environment, closes descriptors marked close-on-exec and resets caught signals. A vfork parent can run after memory
   release while the child still holds those descriptors. The scheduler chooses among threads of all

@@ -10,7 +10,8 @@ let areaReserved = 8 as Count
 
 let areaUnreserved = 16 as Count
 
-// What madvise leaves on a range: VM_RAND_READ, VM_SEQ_READ, VM_DONTDUMP, VM_HUGEPAGE, VM_NOHUGEPAGE and VM_MERGEABLE.
+// What madvise leaves on a range: VM_RAND_READ, VM_SEQ_READ, VM_DONTDUMP, VM_HUGEPAGE, VM_NOHUGEPAGE, VM_MERGEABLE and
+// VM_WIPEONFORK.
 let areaRandom = 32 as Count
 
 let areaSequential = 64 as Count
@@ -27,6 +28,9 @@ let areaMergeable = 1024 as Count
 let areaOfImage = 2048 as Count
 
 let areaOfStack = 4096 as Count
+
+// areaWipedOnFork is that a process that is made of this one by a copy of its memory finds the range zero.
+let areaWipedOnFork = 8192 as Count
 
 let areaOwnerShift = 16 as Count
 
@@ -73,6 +77,8 @@ function advisedArea(word Count, advice Count, isShared bool) returns Count
 	if advice == linuxMadvNoHugePage then return (word and not areaHuge) or areaSmall
 	if advice == linuxMadvMergeable then return word if isShared else word or areaMergeable
 	if advice == linuxMadvUnmergeable then return word and not areaMergeable
+	if advice == linuxMadvWipeOnFork then return word or areaWipedOnFork
+	if advice == linuxMadvKeepOnFork then return word and not areaWipedOnFork
 	return word
 end 'advisedArea'
 
@@ -119,6 +125,19 @@ extension Memory
 	function changes(mutates self, range Count, address Count, limit Count, word Count)
 		if word != mapped.valueAt(range) then self.settles(address, limit: limit, word: word, view: mapped.extraAt(range))
 	end 'changes'
+
+	// wipesOnFork is whether the range that holds an address, which is mapped, is one that a copy of the process finds zero.
+	function wipesOnFork(address Count) returns bool
+		return (mapped.valueAt(mapped.find(address).unwrap()) and areaWipedOnFork) != 0
+	end 'wipesOnFork'
+
+	// forgetsWipedOwners has each range that a copy finds zero be without an owner, as the copy has it (dup_mmap).
+	function forgetsWipedOwners(mutates self)
+		for range in 0 upto mapped.count() 'ranges'
+			let word = mapped.valueAt(range)
+			if (word and areaWipedOnFork) != 0 then table.setItemAt(mapped.values, at: range, value: ownedArea(word, owner: noOwner))
+		end 'ranges'
+	end 'forgetsWipedOwners'
 
 	// advise leaves what an advice does on a span of one range (advisedArea).
 	function advise(mutates self, address Count, length Count, advice Count)

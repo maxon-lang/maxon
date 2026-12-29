@@ -205,8 +205,9 @@ extension Machine
 	end 'mayStore'
 
 	// madviseCall is madvise(address, length, advice): DONTNEED makes the pages of anonymous memory zero at their next touch, and those of a
-	// view the file's, the other advice that the kernel has changes what a range is alone, and advice it has not is a gap. A page that is not
-	// mapped fails the call, once the others were advised of (madvise_walk_vmas).
+	// view the file's, the other advice that is known changes what a range is alone, and any other advice is a gap. A page that is not
+	// mapped fails the call, once the others were advised of, and a range that refuses the advice fails it there, with those before it
+	// advised of (madvise_walk_vmas). FREE and WIPEONFORK are of private anonymous memory alone (madvise(2)).
 	function madviseCall(mutates self, args Words) returns SyscallOutcome
 		let address = argumentAt(args, at: 0)
 		let length = argumentAt(args, at: 1)
@@ -220,7 +221,11 @@ extension Machine
 		if address > userSpaceEnd or bytes > userSpaceEnd - address then return failure(linuxEnomem)
 		let isWhole = memory.isMapped(address, length: bytes)
 		for part in memory.partsOf(address, length: bytes) 'parts'
-			if part.view != noView and advice == linuxMadvFree then return failure(linuxEinval)
+			if part.view != noView and (advice == linuxMadvFree or advice == linuxMadvWipeOnFork) then return failure(linuxEinval)
+			if advice == linuxMadvWipeOnFork 'wipe'
+				let gap = self.unwipeable(part.address)
+				if gap.isSome() then return gap.unwrap()
+			end 'wipe'
 			memory.advise(part.address, length: part.length, advice: advice)
 			if not dontNeed then continue 'parts'
 			if part.view != noView 'view'
@@ -231,6 +236,15 @@ extension Machine
 		end 'parts'
 		return SyscallOutcome.returned(0) if isWhole else failure(linuxEnomem)
 	end 'madviseCall'
+
+	// unwipeable is the gap of a range of no file that the model cannot wipe for a copy. A segment of the image is partly of the
+	// program's file, which Linux refuses, and partly anonymous, which the model does not tell apart; and what a thread has on the stack
+	// the model holds outside the memory of the process.
+	function unwipeable(address Count) returns Option with SyscallOutcome
+		if memory.isOfImage(address) then return Option.some(gapOf(GapKind.unmodelled, what: "madvise with MADV_WIPEONFORK of the program's image"))
+		if memory.isOfStack(address) then return Option.some(gapOf(GapKind.unmodelled, what: "madvise with MADV_WIPEONFORK of the process's stack"))
+		return Option.none
+	end 'unwipeable'
 
 	// msyncCall is msync(address, length, flags). MS_SYNC writes what shared views of a file of a disk hold there, whose pages move the times
 	// of the file at their next store (folio_mkclean), as they do nothing in memory.
@@ -266,5 +280,5 @@ function isFixed(args Words) returns bool
 end 'isFixed'
 
 function keptAdvice(advice Count) returns bool
-	return advice == linuxMadvNormal or advice == linuxMadvRandom or advice == linuxMadvSequential or advice == linuxMadvWillNeed or advice == linuxMadvFree or advice == linuxMadvMergeable or advice == linuxMadvUnmergeable or advice == linuxMadvHugePage or advice == linuxMadvNoHugePage or advice == linuxMadvDontDump or advice == linuxMadvDoDump
+	return advice == linuxMadvNormal or advice == linuxMadvRandom or advice == linuxMadvSequential or advice == linuxMadvWillNeed or advice == linuxMadvFree or advice == linuxMadvMergeable or advice == linuxMadvUnmergeable or advice == linuxMadvHugePage or advice == linuxMadvNoHugePage or advice == linuxMadvDontDump or advice == linuxMadvDoDump or advice == linuxMadvWipeOnFork or advice == linuxMadvKeepOnFork
 end 'keptAdvice'
