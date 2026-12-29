@@ -29,13 +29,8 @@ type ChildPump implements OutputPump
 	end 'look'
 
 	function handOut(mutates self, mutates into OutputSink) returns bool
-		#if bootstrap(true)
-			// The seed's library hands out lines alone, and the seed's build serves no debug session.
-			return pump.handOut(into)
-		#else
-			if not asWritten then return pump.handOut(into)
-			return pump.handOutWritten(into, most: gatheredOutputBytes as ReadCapacity)
-		#endif
+		if not asWritten then return pump.handOut(into)
+		return pump.handOutWritten(into, most: gatheredOutputBytes as ReadCapacity)
 	end 'handOut'
 end 'ChildPump'
 
@@ -95,13 +90,8 @@ end 'untoldError'
 // this process's child, whose id is no other process's until the run is let go, so the caller asks before that.
 function runHelper(program Pid) returns Option with ProcessHandle
 	let entry = try Process.entry(program) otherwise return Option.none
-	#if bootstrap(true)
-		let parent = entry.parent
-		if parent == 0 then return Option.none
-	#else
-		if not entry.parent.isSome() then return Option.none
-		let parent = entry.parent.clone().unwrap()
-	#endif
+	if not entry.parent.isSome() then return Option.none
+	let parent = entry.parent.clone().unwrap()
 	if parent == Process.id() then return Option.none
 	let helper = try Process.open(parent) otherwise return Option.none
 	return Option.some(helper)
@@ -277,14 +267,10 @@ type ProgramChild
 
 	function parkOutput(mutates self, capped bool)
 		if ended or child.released or waits.isParked(WakeSource.output) or (capped and output.isFull()) then return
-		#if bootstrap(true)
-			waits.park(WakeSource.output, arrival: async lookedAgain(WakeSource.output))
-		#else
-			match consumes pump.pump.readable() 'open'
-				some(watch) then waits.park(WakeSource.output, arrival: async outputCame(watch))
-				none then return
-			end 'open'
-		#endif
+		match consumes pump.pump.readable() 'open'
+			some(watch) then waits.park(WakeSource.output, arrival: async outputCame(watch))
+			none then return
+		end 'open'
 	end 'parkOutput'
 
 	function parkRing(mutates self)
@@ -294,9 +280,7 @@ type ProgramChild
 
 	function parkLoss(mutates self)
 		if not hearsLoss or ended or child.released or waits.isParked(WakeSource.lost) then return
-		#if not bootstrap(true)
-			waits.park(WakeSource.lost, arrival: async statusLost(__RunLossWatch.of(child)))
-		#endif
+		waits.park(WakeSource.lost, arrival: async statusLost(__RunLossWatch.of(child)))
 	end 'parkLoss'
 
 	function parkExit(mutates self)
@@ -388,11 +372,7 @@ type ProgramChild
 	// exitPolled is the program's exit once it has ended, finished, and none while it runs.
 	function exitPolled(mutates self) returns Option with ProgramExit
 		return match child.pollExit() 'poll'
-			#if bootstrap(true)
-				exited(code) gives Option.some(ProgramExit.exited(self.finishedWith(TerminationStatus.exited(code))))
-			#else
-				ended(status) gives Option.some(ProgramExit.exited(self.finishedWith(status)))
-			#endif
+			ended(status) gives Option.some(ProgramExit.exited(self.finishedWith(status)))
 			running gives Option.none
 			reapedElsewhere gives Option.some(self.finishedLost(LossReason.exitUntold))
 		end 'poll'

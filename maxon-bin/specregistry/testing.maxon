@@ -3,135 +3,133 @@
 // script, and then awaits the call. Nothing else calls these, so the linker leaves them out of every executable but a
 // compile of tests.
 
-#if not bootstrap(true)
-	let scriptedHost = "127.0.0.1"
+let scriptedHost = "127.0.0.1"
 
-	// The longest the server waits for its client.
-	let scriptedWaitMs = 10000
+// The longest the server waits for its client.
+let scriptedWaitMs = 10000
 
-	let scriptedReadBytes = 65536
+let scriptedReadBytes = 65536
 
-	let headEnd = "\r\n\r\n"
+let headEnd = "\r\n\r\n"
 
-	let lengthField = "Content-Length: "
+let lengthField = "Content-Length: "
 
-	export typealias ScriptedMeanwhile = function()
+export typealias ScriptedMeanwhile = function()
 
-	export union ScriptedAnswer
-		sends(response String)
-		// Sent once `meanwhile` has run, while the client waits for it.
-		held(meanwhile ScriptedMeanwhile, response String)
-		// Nothing, until the client gives up.
-		silence
-	end 'ScriptedAnswer'
+export union ScriptedAnswer
+	sends(response String)
+	// Sent once `meanwhile` has run, while the client waits for it.
+	held(meanwhile ScriptedMeanwhile, response String)
+	// Nothing, until the client gives up.
+	silence
+end 'ScriptedAnswer'
 
-	export typealias ScriptedAnswers = Array with ScriptedAnswer
+export typealias ScriptedAnswers = Array with ScriptedAnswer
 
-	// An answer of a status, such as `200 OK`, each of `fields` a line that ends in CRLF.
-	export function scriptedAnswer(status String, body String = "", fields String = "") returns ScriptedAnswer
-		return ScriptedAnswer.sends("HTTP/1.1 {status}\r\n{fields}{lengthField}{body.byteLength()}\r\nConnection: close\r\n\r\n{body}")
-	end 'scriptedAnswer'
+// An answer of a status, such as `200 OK`, each of `fields` a line that ends in CRLF.
+export function scriptedAnswer(status String, body String = "", fields String = "") returns ScriptedAnswer
+	return ScriptedAnswer.sends("HTTP/1.1 {status}\r\n{fields}{lengthField}{body.byteLength()}\r\nConnection: close\r\n\r\n{body}")
+end 'scriptedAnswer'
 
-	// `answer`, sent only once `meanwhile` has run.
-	function heldBack(answer ScriptedAnswer, consumes meanwhile ScriptedMeanwhile) returns ScriptedAnswer
-		return match answer 'how'
-			sends(response) gives ScriptedAnswer.held(meanwhile, response: response.clone())
-			held or
-			silence gives panic("heldBack: an answer that is sent at once")
+// `answer`, sent only once `meanwhile` has run.
+function heldBack(answer ScriptedAnswer, consumes meanwhile ScriptedMeanwhile) returns ScriptedAnswer
+	return match answer 'how'
+		sends(response) gives ScriptedAnswer.held(meanwhile, response: response.clone())
+		held or
+		silence gives panic("heldBack: an answer that is sent at once")
+	end 'how'
+end 'heldBack'
+
+function sendScripted(mutates connection TcpClient, response String)
+	_ = try connection.send(response) otherwise panic("serveScript: the answer was not taken")
+end 'sendScripted'
+
+function sendHeld(mutates connection TcpClient, meanwhile ScriptedMeanwhile, response String)
+	meanwhile()
+	sendScripted(connection, response: response)
+end 'sendHeld'
+
+export function scriptedListener() returns TcpListener
+	return try TcpListener.bind(scriptedHost, port: 0) otherwise panic("scriptedListener: no listener on the loopback")
+end 'scriptedListener'
+
+export function scriptedBase(listener TcpListener) returns String
+	return "http://{scriptedHost}:{listener.port()}"
+end 'scriptedBase'
+
+// Serves one connection for each answer and then stops listening, so that a further request finds nobody. It gives the
+// requests, head and body, in the order they came.
+function serveScript(consumes listener TcpListener, answers ScriptedAnswers) returns StringArray
+	var server = listener
+	let requests = answerScript(server, answers: answers)
+	try server.close() otherwise ignore
+	return requests
+end 'serveScript'
+
+// `serveScript` of a listener that goes on listening.
+export function answerScript(mutates server TcpListener, answers ScriptedAnswers) returns StringArray
+	var requests = StringArray.create(0)
+	for answer in answers 'eachAnswer'
+		var connection = takeRequest(server, into: requests)
+		match answer 'how'
+			sends(response) then sendScripted(connection, response: response)
+			held(meanwhile, response) then sendHeld(connection, meanwhile: meanwhile, response: response)
+			silence then _ = try connection.readSome(scriptedReadBytes) otherwise panic("serveScript: the client did not give up")
 		end 'how'
-	end 'heldBack'
+		try connection.close() otherwise ignore
+	end 'eachAnswer'
+	return requests
+end 'answerScript'
 
-	function sendScripted(mutates connection TcpClient, response String)
-		_ = try connection.send(response) otherwise panic("serveScript: the answer was not taken")
-	end 'sendScripted'
+// The connection of the next request, which is left unanswered.
+export function takeRequest(mutates server TcpListener, mutates into StringArray) returns TcpClient
+	try server.setAcceptDeadline(scriptedWaitMs) otherwise panic("serveScript: no deadline")
+	var connection = try server.accept() otherwise panic("serveScript: request {into.count() + 1} did not come")
+	try connection.setReadDeadline(scriptedWaitMs) otherwise panic("serveScript: no deadline")
+	into.push(readRequest(connection))
+	return connection
+end 'takeRequest'
 
-	function sendHeld(mutates connection TcpClient, meanwhile ScriptedMeanwhile, response String)
-		meanwhile()
-		sendScripted(connection, response: response)
-	end 'sendHeld'
+function readRequest(mutates connection TcpClient) returns String
+	var received = ByteArray.create(0)
+	while not isWholeRequest(String.from(received)) 'more'
+		let part = try connection.readSome(scriptedReadBytes) otherwise panic("readRequest: the request did not come")
+		if part.isEmpty() then panic("readRequest: the request ended early")
+		received.append(part)
+	end 'more'
+	return String.from(received)
+end 'readRequest'
 
-	export function scriptedListener() returns TcpListener
-		return try TcpListener.bind(scriptedHost, port: 0) otherwise panic("scriptedListener: no listener on the loopback")
-	end 'scriptedListener'
+function isWholeRequest(received String) returns bool
+	let parts = received.split(headEnd)
+	if parts.count() < 2 then return false
+	let head = parts.get(0)
+	let body = parts.get(1)
+	for line in head.split("\r\n") 'eachLine'
+		let digits = try line.cutPrefix(lengthField) otherwise continue
+		let length = try Count.fromDigits(digits.clone()) otherwise panic("isWholeRequest: a length of digits")
+		return body.byteLength() >= length
+	end 'eachLine'
+	return true
+end 'isWholeRequest'
 
-	export function scriptedBase(listener TcpListener) returns String
-		return "http://{scriptedHost}:{listener.port()}"
-	end 'scriptedBase'
+// Each request as its line, and its body after a space where it has one; one request to a line.
+function requestLines(requests StringArray) returns String
+	var lines = StringArray.create(0)
+	for request in requests 'eachRequest'
+		let parts = request.split(headEnd)
+		let head = try parts.get(0) otherwise panic("requestLines: a head")
+		let body = try parts.get(1) otherwise panic("requestLines: a body")
+		let spelled = head.split(" HTTP/1.1")
+		let line = try spelled.get(0) otherwise panic("requestLines: a request line")
+		lines.push("{line}" if body.isEmpty() else "{line} {body}")
+	end 'eachRequest'
+	return lines.joined(separator: "\n")
+end 'requestLines'
 
-	// Serves one connection for each answer and then stops listening, so that a further request finds nobody. It gives the
-	// requests, head and body, in the order they came.
-	function serveScript(consumes listener TcpListener, answers ScriptedAnswers) returns StringArray
-		var server = listener
-		let requests = answerScript(server, answers: answers)
-		try server.close() otherwise ignore
-		return requests
-	end 'serveScript'
-
-	// `serveScript` of a listener that goes on listening.
-	export function answerScript(mutates server TcpListener, answers ScriptedAnswers) returns StringArray
-		var requests = StringArray.create(0)
-		for answer in answers 'eachAnswer'
-			var connection = takeRequest(server, into: requests)
-			match answer 'how'
-				sends(response) then sendScripted(connection, response: response)
-				held(meanwhile, response) then sendHeld(connection, meanwhile: meanwhile, response: response)
-				silence then _ = try connection.readSome(scriptedReadBytes) otherwise panic("serveScript: the client did not give up")
-			end 'how'
-			try connection.close() otherwise ignore
-		end 'eachAnswer'
-		return requests
-	end 'answerScript'
-
-	// The connection of the next request, which is left unanswered.
-	export function takeRequest(mutates server TcpListener, mutates into StringArray) returns TcpClient
-		try server.setAcceptDeadline(scriptedWaitMs) otherwise panic("serveScript: no deadline")
-		var connection = try server.accept() otherwise panic("serveScript: request {into.count() + 1} did not come")
-		try connection.setReadDeadline(scriptedWaitMs) otherwise panic("serveScript: no deadline")
-		into.push(readRequest(connection))
-		return connection
-	end 'takeRequest'
-
-	function readRequest(mutates connection TcpClient) returns String
-		var received = ByteArray.create(0)
-		while not isWholeRequest(String.from(received)) 'more'
-			let part = try connection.readSome(scriptedReadBytes) otherwise panic("readRequest: the request did not come")
-			if part.isEmpty() then panic("readRequest: the request ended early")
-			received.append(part)
-		end 'more'
-		return String.from(received)
-	end 'readRequest'
-
-	function isWholeRequest(received String) returns bool
-		let parts = received.split(headEnd)
-		if parts.count() < 2 then return false
-		let head = parts.get(0)
-		let body = parts.get(1)
-		for line in head.split("\r\n") 'eachLine'
-			let digits = try line.cutPrefix(lengthField) otherwise continue
-			let length = try Count.fromDigits(digits.clone()) otherwise panic("isWholeRequest: a length of digits")
-			return body.byteLength() >= length
-		end 'eachLine'
-		return true
-	end 'isWholeRequest'
-
-	// Each request as its line, and its body after a space where it has one; one request to a line.
-	function requestLines(requests StringArray) returns String
-		var lines = StringArray.create(0)
-		for request in requests 'eachRequest'
-			let parts = request.split(headEnd)
-			let head = try parts.get(0) otherwise panic("requestLines: a head")
-			let body = try parts.get(1) otherwise panic("requestLines: a body")
-			let spelled = head.split(" HTTP/1.1")
-			let line = try spelled.get(0) otherwise panic("requestLines: a request line")
-			lines.push("{line}" if body.isEmpty() else "{line} {body}")
-		end 'eachRequest'
-		return lines.joined(separator: "\n")
-	end 'requestLines'
-
-	// Saves the copy of `text` in the project of root, over whatever files of the spec are there.
-	export function saveCopy(root FilePath, spec String, version String, text String)
-		let copy = try __SpecCopy.of(text, spec: spec, version: version) otherwise panic("saveCopy: the text is no spec")
-		let mark = try __SpecCopy.mark(root, spec: spec) otherwise panic("saveCopy: the files of {spec} cannot be marked")
-		_ = try copy.save(root, over: mark) otherwise panic("saveCopy: {spec} cannot be saved")
-	end 'saveCopy'
-#endif
+// Saves the copy of `text` in the project of root, over whatever files of the spec are there.
+export function saveCopy(root FilePath, spec String, version String, text String)
+	let copy = try __SpecCopy.of(text, spec: spec, version: version) otherwise panic("saveCopy: the text is no spec")
+	let mark = try __SpecCopy.mark(root, spec: spec) otherwise panic("saveCopy: the files of {spec} cannot be marked")
+	_ = try copy.save(root, over: mark) otherwise panic("saveCopy: {spec} cannot be saved")
+end 'saveCopy'

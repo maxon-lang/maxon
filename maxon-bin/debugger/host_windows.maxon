@@ -504,17 +504,11 @@ type WindowsHost implements DebugHost
 	// lookedOrParked takes the event that has come, and else leaves the wait for the next one parked, and gives timedOut.
 	function lookedOrParked(mutates self) returns DebugPortEvent
 		if child.waits.isParked(WakeSource.event) then return DebugPortEvent.timedOut
-		#if bootstrap(true)
-			let event = self.looked()
-			if not arrived(event) then child.waits.park(WakeSource.event, arrival: async lookedAgain(WakeSource.event))
-			return event
-		#else
-			match consumes port.nextEvent() 'next'
-				came(event) then return self.counted(event)
-				awaited(arrival) then child.waits.park(WakeSource.event, arrival: async debugEventCame(arrival))
-			end 'next'
-			return DebugPortEvent.timedOut
-		#endif
+		match consumes port.nextEvent() 'next'
+			came(event) then return self.counted(event)
+			awaited(arrival) then child.waits.park(WakeSource.event, arrival: async debugEventCame(arrival))
+		end 'next'
+		return DebugPortEvent.timedOut
 	end 'lookedOrParked'
 
 	function waitCounts() returns WaitCounts
@@ -541,15 +535,13 @@ function isTrapCode(exception Count) returns bool
 	return exception == exceptionBreakpoint or exception == exceptionWow64Breakpoint
 end 'isTrapCode'
 
-#if not bootstrap(true)
-	function debugEventCame(consumes arrival Promise with DebugPortArrival) returns Arrival
-		return match await arrival 'ended'
-			queued gives Arrival.woke(WakeSource.event)
-			released gives Arrival.givenUp("the debug port was closed under the wait for an event")
-			cancelled gives Arrival.givenUp("the wait for a debug event was cancelled")
-		end 'ended'
-	end 'debugEventCame'
-#endif
+function debugEventCame(consumes arrival Promise with DebugPortArrival) returns Arrival
+	return match await arrival 'ended'
+		queued gives Arrival.woke(WakeSource.event)
+		released gives Arrival.givenUp("the debug port was closed under the wait for an event")
+		cancelled gives Arrival.givenUp("the wait for a debug event was cancelled")
+	end 'ended'
+end 'debugEventCame'
 
 // terminatedExitCode is the code of a program the session ends.
 let terminatedExitCode = 1 as Win32ExitCode

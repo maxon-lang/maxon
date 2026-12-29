@@ -425,7 +425,7 @@ function namedQuote(reader mxdbg.MxdbgReader, sidecar String, text String) retur
 	var listed = false
 	var inTrace = false
 	for line in linesKeepingEnds(text) 'lines'
-		out.append(line.toByteArray())
+		out.appendString(line)
 		let bare = line.trim()
 		let what = traceLineOf(bare, inTrace: inTrace)
 		inTrace = goesOnTrace(what)
@@ -441,7 +441,7 @@ function namedQuote(reader mxdbg.MxdbgReader, sidecar String, text String) retur
 		let calls = callsUnder(reader, line: bare)
 		if not calls.isSome() then continue 'lines'
 		if not line.endsWith(newlineText) then out.push(newlineByte)
-		out.append(calls.clone().unwrap().toByteArray())
+		out.appendString(calls.clone().unwrap())
 		listed = true
 	end 'lines'
 	if builds.count() == 0 then return NamedQuote.refused("the text has no `{toolchild.traceHeaderLead}<id>` line, which says what build its calls are of: quote that line too, or give the offsets as arguments")
@@ -467,7 +467,7 @@ function callsUnder(reader mxdbg.MxdbgReader, line String) returns Option with S
 	var out = ByteArray.create(0)
 	for item in listed 'items'
 		match item 'item'
-			call(offset, likely) then out.append("    {symbolized(reader, offset: offset, mark: likelyMark if likely else "").trimEnd()}\n".toByteArray())
+			call(offset, likely) then out.appendString("    {symbolized(reader, offset: offset, mark: likelyMark if likely else "").trimEnd()}\n")
 			outside or
 			missing or
 			leftOut then continue 'items'
@@ -573,11 +573,11 @@ function symbolized(reader mxdbg.MxdbgReader, offset Count, mark String = "") re
 		none then break
 	end 'row'
 	var out = ByteArray.create(0)
-	out.append("{hexOffset(offset)}{mark}  {line}  (in {reader.displayNameOf(f)})\n".toByteArray())
+	out.appendString("{hexOffset(offset)}{mark}  {line}  (in {reader.displayNameOf(f)})\n")
 	var site = reader.siteAt(offset)
 	while site.isSome() 'sites'
 		let s = site.unwrap()
-		out.append("  inlined {reader.nameOf(reader.sites, i: s)} called at {sitePlace(reader, i: s)}\n".toByteArray())
+		out.appendString("  inlined {reader.nameOf(reader.sites, i: s)} called at {sitePlace(reader, i: s)}\n")
 		let parent = reader.word(reader.sites, i: s, field: mxdbg.MxdbgInlineSiteParent)
 		site = Option.none
 		if parent != mxdbg.MxdbgNoInlineSite then site = Option.some(parent as Count)
@@ -634,7 +634,7 @@ function dumpInfo(reader mxdbg.MxdbgReader, args StringArray) returns ExitCode
 	var out = ByteArray.create(0)
 	for section in sections 'sections'
 		if section == DumpSection.statements and withOffsets then continue 'sections'
-		out.append(dumpSection(reader, section: section).toByteArray())
+		out.appendString(dumpSection(reader, section: section))
 	end 'sections'
 	print(String.from(out))
 	return debugSuccessExit
@@ -659,22 +659,22 @@ end 'dumpSection'
 
 function filesDump(reader mxdbg.MxdbgReader) returns String
 	var out = ByteArray.create(0)
-	out.append("  files ({reader.fileCount()}):\n".toByteArray())
+	out.appendString("  files ({reader.fileCount()}):\n")
 	for i in 0 upto reader.fileCount() 'each'
-		out.append("    [{i}] {reader.nameOf(reader.files, i: i)}\n".toByteArray())
+		out.appendString("    [{i}] {reader.nameOf(reader.files, i: i)}\n")
 	end 'each'
 	return String.from(out)
 end 'filesDump'
 
 function functionsDump(reader mxdbg.MxdbgReader) returns String
 	var out = ByteArray.create(0)
-	out.append("  functions ({reader.functionCount()}):\n".toByteArray())
+	out.appendString("  functions ({reader.functionCount()}):\n")
 	let arch = debugger.programTarget(reader).arch
 	for i in 0 upto reader.functionCount() 'each'
 		let locals = reader.windowOf(reader.funcs, i: i, firstField: mxdbg.MxdbgFuncLocalFirst, countField: mxdbg.MxdbgFuncLocalCount)
-		out.append("    {reader.nameOf(reader.funcs, i: i)}  [{hexOffset(reader.word(reader.funcs, i: i, field: mxdbg.MxdbgFuncCodeStart) as Count)}, {hexOffset(reader.word(reader.funcs, i: i, field: mxdbg.MxdbgFuncCodeEnd) as Count)})  prologue=+{hexOffset(reader.word(reader.funcs, i: i, field: mxdbg.MxdbgFuncPrologueOffset) as Count)}  frame={hexOffset(reader.word(reader.funcs, i: i, field: mxdbg.MxdbgFuncFrameSize) as Count)}  params={reader.word(reader.funcs, i: i, field: mxdbg.MxdbgFuncParamCount)}  lines={reader.word(reader.funcs, i: i, field: mxdbg.MxdbgFuncLineCount)}  locals={reader.word(reader.funcs, i: i, field: mxdbg.MxdbgFuncLocalCount)}  origin={mxdbg.mxdbgOriginName(reader.word(reader.funcs, i: i, field: mxdbg.MxdbgFuncOrigin))}{shownAs(reader, f: i)}\n".toByteArray())
+		out.appendString("    {reader.nameOf(reader.funcs, i: i)}  [{hexOffset(reader.word(reader.funcs, i: i, field: mxdbg.MxdbgFuncCodeStart) as Count)}, {hexOffset(reader.word(reader.funcs, i: i, field: mxdbg.MxdbgFuncCodeEnd) as Count)})  prologue=+{hexOffset(reader.word(reader.funcs, i: i, field: mxdbg.MxdbgFuncPrologueOffset) as Count)}  frame={hexOffset(reader.word(reader.funcs, i: i, field: mxdbg.MxdbgFuncFrameSize) as Count)}  params={reader.word(reader.funcs, i: i, field: mxdbg.MxdbgFuncParamCount)}  lines={reader.word(reader.funcs, i: i, field: mxdbg.MxdbgFuncLineCount)}  locals={reader.word(reader.funcs, i: i, field: mxdbg.MxdbgFuncLocalCount)}  origin={mxdbg.mxdbgOriginName(reader.word(reader.funcs, i: i, field: mxdbg.MxdbgFuncOrigin))}{shownAs(reader, f: i)}\n")
 		for k in locals.first upto locals.stop 'locals'
-			out.append(localLine(reader, k: k, arch: arch).toByteArray())
+			out.appendString(localLine(reader, k: k, arch: arch))
 		end 'locals'
 	end 'each'
 	return String.from(out)
@@ -684,7 +684,7 @@ end 'functionsDump'
 // value is, and the function whose code it is.
 function heldDump(reader mxdbg.MxdbgReader) returns String
 	var out = ByteArray.create(0)
-	out.append("  held elements ({reader.heldCount()}):\n".toByteArray())
+	out.appendString("  held elements ({reader.heldCount()}):\n")
 	let arch = debugger.programTarget(reader).arch
 	for i in 0 upto reader.heldCount() 'each'
 		let start = reader.word(reader.held, i: i, field: mxdbg.MxdbgHeldCodeStart) as Count
@@ -694,7 +694,7 @@ function heldDump(reader mxdbg.MxdbgReader) returns String
 			some(f) gives reader.nameOf(reader.funcs, i: f)
 			none gives "<no function>"
 		end 'owner'
-		out.append("    [{hexOffset(start)}, {hexOffset(reader.word(reader.held, i: i, field: mxdbg.MxdbgHeldCodeEnd) as Count)})  {base} +{hexOffset(reader.word(reader.held, i: i, field: mxdbg.MxdbgHeldOffset) as Count)} = {element}  in {owner}\n".toByteArray())
+		out.appendString("    [{hexOffset(start)}, {hexOffset(reader.word(reader.held, i: i, field: mxdbg.MxdbgHeldCodeEnd) as Count)})  {base} +{hexOffset(reader.word(reader.held, i: i, field: mxdbg.MxdbgHeldOffset) as Count)} = {element}  in {owner}\n")
 	end 'each'
 	return String.from(out)
 end 'heldDump'
@@ -719,19 +719,19 @@ end 'shownAs'
 
 function typesDump(reader mxdbg.MxdbgReader) returns String
 	var out = ByteArray.create(0)
-	out.append("  types ({reader.typeCount()}):\n".toByteArray())
+	out.appendString("  types ({reader.typeCount()}):\n")
 	for i in 0 upto reader.typeCount() 'each'
-		out.append(typeLines(reader, i: i).toByteArray())
+		out.appendString(typeLines(reader, i: i))
 	end 'each'
 	return String.from(out)
 end 'typesDump'
 
 function linesDump(reader mxdbg.MxdbgReader, offsets bool) returns String
 	var out = ByteArray.create(0)
-	out.append("  line table ({reader.lineCount()}):\n".toByteArray())
+	out.appendString("  line table ({reader.lineCount()}):\n")
 	for i in 0 upto reader.lineCount() 'each'
 		let offset = "{hexOffset(reader.word(reader.lines, i: i, field: mxdbg.MxdbgLineCodeOffset) as Count)}  " if offsets else ""
-		out.append("    {offset}{reader.place(reader.word(reader.lines, i: i, field: mxdbg.MxdbgLineFileId), line: reader.word(reader.lines, i: i, field: mxdbg.MxdbgLineLine), column: reader.word(reader.lines, i: i, field: mxdbg.MxdbgLineCol))}{lineFlagTags(reader.word(reader.lines, i: i, field: mxdbg.MxdbgLineFlags))}\n".toByteArray())
+		out.appendString("    {offset}{reader.place(reader.word(reader.lines, i: i, field: mxdbg.MxdbgLineFileId), line: reader.word(reader.lines, i: i, field: mxdbg.MxdbgLineLine), column: reader.word(reader.lines, i: i, field: mxdbg.MxdbgLineCol))}{lineFlagTags(reader.word(reader.lines, i: i, field: mxdbg.MxdbgLineFlags))}\n")
 	end 'each'
 	return String.from(out)
 end 'linesDump'
@@ -740,7 +740,7 @@ end 'linesDump'
 // that are unsettled there.
 function placesDump(reader mxdbg.MxdbgReader) returns String
 	var out = ByteArray.create(0)
-	out.append("  statement places ({reader.placeCount()}):\n".toByteArray())
+	out.appendString("  statement places ({reader.placeCount()}):\n")
 	for i in 0 upto reader.placeCount() 'each'
 		let at = reader.place(reader.word(reader.places, i: i, field: mxdbg.MxdbgPlaceFileId), line: reader.word(reader.places, i: i, field: mxdbg.MxdbgPlaceLine), column: reader.word(reader.places, i: i, field: mxdbg.MxdbgPlaceCol))
 		let window = reader.windowOf(reader.places, i: i, firstField: mxdbg.MxdbgPlaceUnsettledFirst, countField: mxdbg.MxdbgPlaceUnsettledCount)
@@ -756,20 +756,20 @@ function placesDump(reader mxdbg.MxdbgReader) returns String
 			fallen gives "  [branch not taken]"
 		end 'when'
 		let names = "" if unsettled.isEmpty() else "  unsettled: {unsettled.joined(separator: ", ")}"
-		out.append("    {hexOffset(reader.word(reader.places, i: i, field: mxdbg.MxdbgPlaceCodeOffset) as Count)}  {at}{siteMark(reader.word(reader.places, i: i, field: mxdbg.MxdbgPlaceSite))}{way}{names}\n".toByteArray())
+		out.appendString("    {hexOffset(reader.word(reader.places, i: i, field: mxdbg.MxdbgPlaceCodeOffset) as Count)}  {at}{siteMark(reader.word(reader.places, i: i, field: mxdbg.MxdbgPlaceSite))}{way}{names}\n")
 	end 'each'
 	return String.from(out)
 end 'placesDump'
 
 function inlineDump(reader mxdbg.MxdbgReader) returns String
 	var out = ByteArray.create(0)
-	out.append("  inline sites ({reader.siteCount()}):\n".toByteArray())
+	out.appendString("  inline sites ({reader.siteCount()}):\n")
 	for i in 0 upto reader.siteCount() 'sites'
-		out.append("    [{i}] {reader.nameOf(reader.sites, i: i)}  called at {sitePlace(reader, i: i)}{siteMark(reader.word(reader.sites, i: i, field: mxdbg.MxdbgInlineSiteParent))}  origin={mxdbg.mxdbgOriginName(reader.word(reader.sites, i: i, field: mxdbg.MxdbgInlineSiteOrigin))}\n".toByteArray())
+		out.appendString("    [{i}] {reader.nameOf(reader.sites, i: i)}  called at {sitePlace(reader, i: i)}{siteMark(reader.word(reader.sites, i: i, field: mxdbg.MxdbgInlineSiteParent))}  origin={mxdbg.mxdbgOriginName(reader.word(reader.sites, i: i, field: mxdbg.MxdbgInlineSiteOrigin))}\n")
 	end 'sites'
-	out.append("  inline ranges ({reader.rangeCount()}):\n".toByteArray())
+	out.appendString("  inline ranges ({reader.rangeCount()}):\n")
 	for i in 0 upto reader.rangeCount() 'ranges'
-		out.append("    [{hexOffset(reader.word(reader.ranges, i: i, field: mxdbg.MxdbgInlineRangeCodeStart) as Count)}, {hexOffset(reader.word(reader.ranges, i: i, field: mxdbg.MxdbgInlineRangeCodeEnd) as Count)})  [{reader.word(reader.ranges, i: i, field: mxdbg.MxdbgInlineRangeSite)}]\n".toByteArray())
+		out.appendString("    [{hexOffset(reader.word(reader.ranges, i: i, field: mxdbg.MxdbgInlineRangeCodeStart) as Count)}, {hexOffset(reader.word(reader.ranges, i: i, field: mxdbg.MxdbgInlineRangeCodeEnd) as Count)})  [{reader.word(reader.ranges, i: i, field: mxdbg.MxdbgInlineRangeSite)}]\n")
 	end 'ranges'
 	return String.from(out)
 end 'inlineDump'
@@ -777,9 +777,9 @@ end 'inlineDump'
 // constsDump is the constant data as words, each by its index.
 function constsDump(reader mxdbg.MxdbgReader) returns String
 	var out = ByteArray.create(0)
-	out.append("  constant words ({reader.constantWordCount()}):\n".toByteArray())
+	out.appendString("  constant words ({reader.constantWordCount()}):\n")
 	for i in 0 upto reader.constantWordCount() 'each'
-		out.append("    [{i}] word={reader.figureAt(reader.consts, i: i, field: mxdbg.MxdbgConstWord)}\n".toByteArray())
+		out.appendString("    [{i}] word={reader.figureAt(reader.consts, i: i, field: mxdbg.MxdbgConstWord)}\n")
 	end 'each'
 	return String.from(out)
 end 'constsDump'
@@ -787,18 +787,18 @@ end 'constsDump'
 // globalsDump is the globals a debugger reads, each with where it is from the image's base and its bytes.
 function globalsDump(reader mxdbg.MxdbgReader) returns String
 	var out = ByteArray.create(0)
-	out.append("  globals ({reader.globalCount()}):\n".toByteArray())
+	out.appendString("  globals ({reader.globalCount()}):\n")
 	for i in 0 upto reader.globalCount() 'each'
-		out.append("    [{i}] {reader.nameOf(reader.globals, i: i)}  imageOffset={hexOffset(reader.word(reader.globals, i: i, field: mxdbg.MxdbgGlobalImageOffset) as Count)}  slotBytes={reader.word(reader.globals, i: i, field: mxdbg.MxdbgGlobalSlotBytes)}\n".toByteArray())
+		out.appendString("    [{i}] {reader.nameOf(reader.globals, i: i)}  imageOffset={hexOffset(reader.word(reader.globals, i: i, field: mxdbg.MxdbgGlobalImageOffset) as Count)}  slotBytes={reader.word(reader.globals, i: i, field: mxdbg.MxdbgGlobalSlotBytes)}\n")
 	end 'each'
 	return String.from(out)
 end 'globalsDump'
 
 function layoutDump(reader mxdbg.MxdbgReader) returns String
 	var out = ByteArray.create(0)
-	out.append("  image base: {hexOffset(reader.imageBase())}\n".toByteArray())
+	out.appendString("  image base: {hexOffset(reader.imageBase())}\n")
 	for i in 0 upto reader.figureCount() 'each'
-		out.append("    {reader.nameOf(reader.figures, i: i)} = {reader.figureAt(reader.figures, i: i, field: mxdbg.MxdbgLayoutFigure)}\n".toByteArray())
+		out.appendString("    {reader.nameOf(reader.figures, i: i)} = {reader.figureAt(reader.figures, i: i, field: mxdbg.MxdbgLayoutFigure)}\n")
 	end 'each'
 	return String.from(out)
 end 'layoutDump'
@@ -888,10 +888,10 @@ end 'constantText'
 // wordsText is the constant words of the window as `words [first, stop) = w...`, those past the table left out.
 function wordsText(reader mxdbg.MxdbgReader, window mxdbg.MxdbgWindow) returns String
 	var out = ByteArray.create(0)
-	out.append("words [{window.first}, {window.stop}) =".toByteArray())
+	out.appendString("words [{window.first}, {window.stop}) =")
 	for i in window.first upto window.stop 'words'
 		if i >= reader.constantWordCount() then break 'words'
-		out.append(" {reader.figureAt(reader.consts, i: i, field: mxdbg.MxdbgConstWord)}".toByteArray())
+		out.appendString(" {reader.figureAt(reader.consts, i: i, field: mxdbg.MxdbgConstWord)}")
 	end 'words'
 	return String.from(out)
 end 'wordsText'
@@ -903,12 +903,12 @@ function typeLines(reader mxdbg.MxdbgReader, i Count) returns String
 	let fields = reader.windowOf(reader.types, i: i, firstField: mxdbg.MxdbgTypeFieldFirst, countField: mxdbg.MxdbgTypeFieldCount)
 	let element = reader.word(reader.types, i: i, field: mxdbg.MxdbgTypeElementTypeId)
 	var out = ByteArray.create(0)
-	out.append("    [{i}] {reader.nameOf(reader.types, i: i)}  {mxdbg.mxdbgTypeKindName(reader.word(reader.types, i: i, field: mxdbg.MxdbgTypeKindWord))}{signed}  size={reader.word(reader.types, i: i, field: mxdbg.MxdbgTypeSize)} align={reader.word(reader.types, i: i, field: mxdbg.MxdbgTypeAlign)}  fields={reader.word(reader.types, i: i, field: mxdbg.MxdbgTypeFieldCount)}\n".toByteArray())
+	out.appendString("    [{i}] {reader.nameOf(reader.types, i: i)}  {mxdbg.mxdbgTypeKindName(reader.word(reader.types, i: i, field: mxdbg.MxdbgTypeKindWord))}{signed}  size={reader.word(reader.types, i: i, field: mxdbg.MxdbgTypeSize)} align={reader.word(reader.types, i: i, field: mxdbg.MxdbgTypeAlign)}  fields={reader.word(reader.types, i: i, field: mxdbg.MxdbgTypeFieldCount)}\n")
 	if element != mxdbg.MxdbgNoElementType 'element'
-		out.append("        element : {typeNameHeld(reader, i: element as Count)}\n".toByteArray())
+		out.appendString("        element : {typeNameHeld(reader, i: element as Count)}\n")
 	end 'element'
 	for k in fields.first upto fields.stop 'fields'
-		out.append("        +{hexOffset(reader.word(reader.fields, i: k, field: mxdbg.MxdbgFieldOffset) as Count)}  {reader.nameOf(reader.fields, i: k)} : {typeNameHeld(reader, i: reader.word(reader.fields, i: k, field: mxdbg.MxdbgFieldTypeId) as Count)}\n".toByteArray())
+		out.appendString("        +{hexOffset(reader.word(reader.fields, i: k, field: mxdbg.MxdbgFieldOffset) as Count)}  {reader.nameOf(reader.fields, i: k)} : {typeNameHeld(reader, i: reader.word(reader.fields, i: k, field: mxdbg.MxdbgFieldTypeId) as Count)}\n")
 	end 'fields'
 	return String.from(out)
 end 'typeLines'

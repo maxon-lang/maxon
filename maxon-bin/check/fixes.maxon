@@ -1197,6 +1197,27 @@ function stringAppendFix(t ast.Tree, call ast.NodeID) returns diag.Fix
 	return replaceFix(t, kind: diag.FixKind.interpolation, begin: extent.begin, until: extent.until, text: "{placeText} = \"\{{placeText}\}{part}\"")
 end 'stringAppendFix'
 
+// appendStringFix is the repair for `bytes.append(text.toByteArray())`, call, whose argument copied is: `bytes.appendString(text)`.
+// It is none where the call of toByteArray() holds more than its own words, as a comment.
+function appendStringFix(t ast.Tree, call ast.NodeID, copied ast.NodeID) returns diag.Fix
+	let appended = ast.memberCallee(t, call: call)
+	let made = ast.memberCallee(t, call: copied)
+	if not appended.isSome() or not made.isSome() then return diag.Fix.none()
+	let maker = ".{toByteArrayMethod}()"
+	let dot = try (t.memberNameStart(made.unwrap()) as Count) - 1 otherwise panic("fixes: a member with nothing before it")
+	let until = dot + maker.byteLength()
+	if until > t.text.byteLength() or t.text.sliceBytes(dot, endPos: until) != maker then return diag.Fix.none()
+	let begin = t.memberNameStart(appended.unwrap())
+	var edits = diag.FixEdits.create(0)
+	edits.push(diag.FixEdit.make(t.module, begin: begin, until: ast.textOffset(ast.wordEnd(t.text, at: begin as Count)), text: appendStringMethod.clone()))
+	edits.push(diag.FixEdit.make(t.module, begin: ast.textOffset(dot), until: ast.textOffset(until), text: ""))
+	return diag.Fix.make(diag.FixKind.appendString, edits: edits)
+end 'appendStringFix'
+
+let appendStringMethod = "appendString"
+
+let toByteArrayMethod = "toByteArray"
+
 // toStringFix is the repair for the call `x.toString()` of a built-in type, which has no such method: the interpolation
 // "{x}" is the one way to make the text of a value. A call that is itself the whole of an interpolated part with no format,
 // "{x.toString()}", becomes the part "{x}".

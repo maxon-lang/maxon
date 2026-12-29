@@ -1751,8 +1751,8 @@ Operators: `and`, `or`, `not`, plus parentheses for grouping.
 ### Purity and discarded results
 
 A call's result that exists must be used or discarded on purpose: `_ = call()` discards one (a discard of a value that
-already exists, `_ = x`, is E3067). The rules for unused declarations (E3219, E3092) and discarded results (E3064, E3065)
-are `maxon lint`'s: `build` and `check` do not refuse an unused name.
+already exists, `_ = x`, is E3067). The rules for unused declarations (E3219, E3092), discarded results (E3064, E3065)
+and `bytes.append(text.toByteArray())`, which is `bytes.appendString(text)` (E3923), are `maxon lint`'s: `build` and `check` do not refuse an unused name.
 
 ### Files and paths
 

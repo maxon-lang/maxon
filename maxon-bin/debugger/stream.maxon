@@ -211,32 +211,30 @@ function publishedRing(scratches scratch.Registry.handle, serial SegmentSerial) 
 	return RingOpening.opened(segment, ring: ring)
 end 'publishedRing'
 
-#if not bootstrap(true)
-	// BellRingOpening is openRing's answer with the ring's doorbell, which its reader waits on.
-	export union BellRingOpening
-		opened(segment SharedSegment, door __RingDoor, ring scratch.ClaimedRing)
-		refused(reason String)
-	end 'BellRingOpening'
+// BellRingOpening is openRing's answer with the ring's doorbell, which its reader waits on.
+export union BellRingOpening
+	opened(segment SharedSegment, door __RingDoor, ring scratch.ClaimedRing)
+	refused(reason String)
+end 'BellRingOpening'
 
-	// openBellRing is openRing with the doorbell of the ring made beside its segment.
-	export function openBellRing(scratches scratch.Registry.handle, serial SegmentSerial) returns BellRingOpening
-		return match consumes publishedRing(scratches, serial: serial) 'published'
-			opened(segment, ring) gives belled(segment, ring: ring)
-			refused(reason) gives BellRingOpening.refused(reason)
-		end 'published'
-	end 'openBellRing'
+// openBellRing is openRing with the doorbell of the ring made beside its segment.
+export function openBellRing(scratches scratch.Registry.handle, serial SegmentSerial) returns BellRingOpening
+	return match consumes publishedRing(scratches, serial: serial) 'published'
+		opened(segment, ring) gives belled(segment, ring: ring)
+		refused(reason) gives BellRingOpening.refused(reason)
+	end 'published'
+end 'openBellRing'
 
-	function belled(consumes segment SharedSegment, consumes ring scratch.ClaimedRing) returns BellRingOpening
-		let door = try __RingDoor.open(segment) otherwise (e) 'noDoor'
-			let reason = "the doorbell of the debug stream's segment {ring.name} could not be made ({e})"
-			ring.made()
-			ring.release()
-			return BellRingOpening.refused(reason)
-		end 'noDoor'
+function belled(consumes segment SharedSegment, consumes ring scratch.ClaimedRing) returns BellRingOpening
+	let door = try __RingDoor.open(segment) otherwise (e) 'noDoor'
+		let reason = "the doorbell of the debug stream's segment {ring.name} could not be made ({e})"
 		ring.made()
-		return BellRingOpening.opened(segment, door: door, ring: ring)
-	end 'belled'
-#endif
+		ring.release()
+		return BellRingOpening.refused(reason)
+	end 'noDoor'
+	ring.made()
+	return BellRingOpening.opened(segment, door: door, ring: ring)
+end 'belled'
 
 // traceNowMs is the clock the producer stamps its entries by, in milliseconds.
 function traceNowMs() returns SegmentWord
@@ -633,19 +631,11 @@ type TraceRing
 	var lines as TraceLines
 	var fault as Option with TraceFault
 	var name as String
-	#if not bootstrap(true)
-		var door as __RingDoor
-	#endif
+	var door as __RingDoor
 
-	#if bootstrap(true)
-		static function make(consumes segment SharedSegment, consumes names StringArray, consumes name String) returns TraceRing
-			return TraceRing{segment: segment, names: names, lines: TraceLines.holding(traceLinesKept), fault: Option.none, name: name}
-		end 'make'
-	#else
-		static function make(consumes segment SharedSegment, consumes names StringArray, consumes name String, consumes door __RingDoor) returns TraceRing
-			return TraceRing{segment: segment, names: names, lines: TraceLines.holding(traceLinesKept), fault: Option.none, name: name, door: door}
-		end 'make'
-	#endif
+	static function make(consumes segment SharedSegment, consumes names StringArray, consumes name String, consumes door __RingDoor) returns TraceRing
+		return TraceRing{segment: segment, names: names, lines: TraceLines.holding(traceLinesKept), fault: Option.none, name: name, door: door}
+	end 'make'
 
 	// isRead is whether the ring is still drained: one whose drains a fault stopped would answer every wait for its fill at once.
 	function isRead() returns bool
@@ -654,12 +644,8 @@ type TraceRing
 
 	// halfFull waits for the ring to fill to its half, which leaves the producer the other half to write while the session wakes.
 	function halfFull() returns Promise with Arrival
-		#if bootstrap(true)
-			return async lookedAgain(WakeSource.ring)
-		#else
-			let watch = door.watch()
-			return async ringFilled(watch, fill: traceRingBytes / 2)
-		#endif
+		let watch = door.watch()
+		return async ringFilled(watch, fill: traceRingBytes / 2)
 	end 'halfFull'
 
 	// drain keeps the lines the ring holds; ended is whether the program has ended, so that no producer is left to commit an
@@ -708,15 +694,8 @@ function openTrace(exe String, scratches scratch.Registry.handle) returns TraceO
 	end 'unread'
 	if not carried.isSome() then return TraceOpening.refused("the program was not built with --debugstream, so it writes no trace ({notBuiltWithDebugStreamReason}): build it with `maxon build --debugstream`")
 	let names = carried.unwrap()
-	#if bootstrap(true)
-		match consumes openRing(scratches, serial: 0) 'ringed'
-			opened(segment, ring) then return TraceOpening.opened(TraceRing.make(segment, names: names, name: ring.name.clone()))
-			refused(reason) then return TraceOpening.refused(reason)
-		end 'ringed'
-	#else
-		match consumes openBellRing(scratches, serial: 0) 'ringed'
-			opened(segment, door, ring) then return TraceOpening.opened(TraceRing.make(segment, names: names, name: ring.name.clone(), door: door))
-			refused(reason) then return TraceOpening.refused(reason)
-		end 'ringed'
-	#endif
+	match consumes openBellRing(scratches, serial: 0) 'ringed'
+		opened(segment, door, ring) then return TraceOpening.opened(TraceRing.make(segment, names: names, name: ring.name.clone(), door: door))
+		refused(reason) then return TraceOpening.refused(reason)
+	end 'ringed'
 end 'openTrace'

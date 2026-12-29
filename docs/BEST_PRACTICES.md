@@ -758,6 +758,10 @@ end 'main'
 
 Discard a result you do not need explicitly with `_ = f()`. The lint rules that a pure function's result must be used (`E3064`) and an impure one's discarded on purpose (`E3065`) are `maxon lint`'s, which `build` and `check` leave out; lint the code before handing it back.
 
+### Append a String's Bytes with `appendString`
+
+`bytes.appendString(text)` adds the UTF-8 bytes of a String to a `ByteArray`, and writes an interpolated literal into it part by part. The lint rule `E3923` refuses `bytes.append(text.toByteArray())`, which says the same by way of an array made for the call, and `maxon lint --fix` rewrites it.
+
 ---
 
 ## Pattern Matching

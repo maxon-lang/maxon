@@ -1,0 +1,17 @@
+let LintFixAppendCaseDirName = "cli-lint-fix-appends-a-string-s-bytes-without-the-array-made-for-them"
+
+let LintFixAppendBefore = "function main() returns ExitCode\n\tvar bytes = ByteArray.create(0)\n\tlet name = \"id\"\n\tlet kept = name.toByteArray()\n\tbytes.append(name.toByteArray())\n\tbytes.append(\"\{name\}: \".toByteArray())\n\tbytes.append((name.toByteArray()))\n\tbytes.append(name.toByteArray( /* why */ ))\n\tbytes.append(kept)\n\tprint(\"\{bytes.count()\}\\n\")\n\treturn 0\nend 'main'\n"
+
+let LintFixAppendAfter = "function main() returns ExitCode\n\tvar bytes = ByteArray.create(0)\n\tlet name = \"id\"\n\tlet kept = name.toByteArray()\n\tbytes.appendString(name)\n\tbytes.appendString(\"\{name\}: \")\n\tbytes.appendString((name))\n\tbytes.appendString(name) // why\n\tbytes.append(kept)\n\tprint(\"\{bytes.count()\}\\n\")\n\treturn 0\nend 'main'\n"
+
+let LintFixAppendReport = "error E3923: app/main.maxon:5:8: the array that 'toByteArray()' makes is only appended — 'appendString' appends the String's bytes itself\nerror E3923: app/main.maxon:6:8: the array that 'toByteArray()' makes is only appended — 'appendString' appends the String's bytes itself\nerror E3923: app/main.maxon:7:8: the array that 'toByteArray()' makes is only appended — 'appendString' appends the String's bytes itself\nerror E3923: app/main.maxon:8:8: the array that 'toByteArray()' makes is only appended — 'appendString' appends the String's bytes itself\n"
+
+test 'lint --fix appends a String with appendString where its bytes were made into an array for the append and keeps a comment'
+	let files = [harness.TreeFile.make("app/main.maxon", content: LintFixAppendBefore)]
+	let treeCase = harness.TreeCase.staged(LintFixAppendCaseDirName, files: files)
+	let repaired = [harness.TreeFile.make("app/main.maxon", content: LintFixAppendAfter)]
+	treeCase.expectRun(["check", "app"], exitCode: 0, stdout: "", stderr: "", left: files, what: "`maxon check app` of a program whose only findings are lint's")
+	treeCase.expectRun(["lint", "app"], exitCode: 1, stdout: "", stderr: LintFixAppendReport, left: files, what: "`maxon lint app` of appends of the arrays that toByteArray() makes")
+	treeCase.expectRun(["lint", "--fix", "app"], exitCode: 0, stdout: "Fixed 4 finding(s) in app/main.maxon\nLinted app\n", stderr: "", left: repaired, what: "`maxon lint --fix app` of the same program, one of whose calls holds a comment")
+	treeCase.discard()
+end 'lint --fix appends a String with appendString where its bytes were made into an array for the append and keeps a comment'

@@ -1466,6 +1466,12 @@ An argument naming a type's capability is wrong for the type it is given.
 
 A value of a type with destructors is taken apart outside them.
 
+### E3923 — `appendOfStringBytes`
+
+An array of bytes is given a String's bytes by way of an array made for the call alone, `bytes.append(text.toByteArray())`. Write `bytes.appendString(text)`, which appends the same bytes; `maxon lint --fix` writes it.
+
+A lint rule: `maxon lint`, `maxon spec-test` and the language server report it, and `build`, `check` and `fix` leave it out.
+
 ### E3925 — `closureBorrow`
 
 A function value that holds a borrow escapes it: it is stored, returned, consumed, copied, kept by a foreign value, captured by something that may outlive the borrow, or given where generic code may keep it: to a parameter that stands for a type parameter, or to a call of a function value whose result, a `mutates` parameter or captures can hold it. A closure over a type parameter that may keep what it is lent is one too, where the type parameter stands for a function type. So is a tuple with such a function value in it. Take a parameter with `consumes` to own the value, or let the closure capture a copy.

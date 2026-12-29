@@ -2232,7 +2232,7 @@
   name (`E3012`) or typealias (`E3062`), a `var` that is never reassigned (`E3077`), a label naming the innermost block (`E2048`),
   an unneeded cast (`E3010`, so a cast to the type a value has is accepted), self-assignment (`E3067`, whose other half, a discard of a value that already exists, is checked, see "A discard takes a value something made"), a literal (an integer or a string) matched twice, where the first arm wins, or a one-value range pattern
   (`E2027`), all bindings discarded (`E3081`), a `contains` before a `get` of the same key (`E3087`) and a comparison of an
-  enum's accessor (`E3097`). A case or a Bool that a `match` names twice is refused, `E3006` (`case 'red' is matched twice`). maxon's lint rules (`E3064`, `E3065`, `E3092`, `E3219`) are `lint`'s, as maxon's are: `build`,
+  enum's accessor (`E3097`). A case or a Bool that a `match` names twice is refused, `E3006` (`case 'red' is matched twice`). maxon's lint rules (`E3064`, `E3065`, `E3092`, `E3219`) are `lint`'s, as maxon's are, and so is `E3923`, which maxon does not have (`bytes.append(text.toByteArray())` is `bytes.appendString(text)`): `build`,
   `check` and `fix` leave them out, and `lint`, the spec runner and the language server check them (their tier in
   `maxon-bin/diag/codes.tsv`). A local `let` or `var` that nothing reads is `E3219` here, with a message of its own, where maxon
   reports it as the style rule `E3012`. Its repair is maxon's, chosen as a discard of the value is judged: `lint --fix` deletes the

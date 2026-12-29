@@ -114,159 +114,157 @@ export type Registry
 		return "{base}{textPathPrefix}{spec}"
 	end 'pageOf'
 
-	#if not bootstrap(true)
-		function search(mutates self, words StringArray, page SearchPageNumber) returns SearchListing throws SpecFault
-			let asked = words.joined(separator: " ")
-			if asked.byteLength() > mostQueryBytes then throw SpecFault.refusedRequest("the search words are {asked.byteLength()} bytes, and a search takes at most {mostQueryBytes}")
-			let query = queryEncoded(asked)
-			let reply = try self.apiReply(HttpMethod.get, path: "/api/search?q={query}&page={page}", body: "", spec: Option.none)
-			return try searchListingOf(try successBody(reply), page: page as RegistryCount)
-		end 'search'
+	function search(mutates self, words StringArray, page SearchPageNumber) returns SearchListing throws SpecFault
+		let asked = words.joined(separator: " ")
+		if asked.byteLength() > mostQueryBytes then throw SpecFault.refusedRequest("the search words are {asked.byteLength()} bytes, and a search takes at most {mostQueryBytes}")
+		let query = queryEncoded(asked)
+		let reply = try self.apiReply(HttpMethod.get, path: "/api/search?q={query}&page={page}", body: "", spec: Option.none)
+		return try searchListingOf(try successBody(reply), page: page as RegistryCount)
+	end 'search'
 
-		// The facts of a spec's latest version. `spec` is `<owner>/<name>`, its owner in lower case.
-		function facts(mutates self, spec String) returns SpecFacts throws SpecFault
-			let reply = try self.apiReply(HttpMethod.get, path: "{factsPathPrefix}{spec}", body: "", spec: Option.some(spec.clone()))
-			if reply.status == notFoundStatus then throw SpecFault.unknownSpec(spec.clone())
-			return try specFactsOf(try successBody(reply), spec: spec)
-		end 'facts'
+	// The facts of a spec's latest version. `spec` is `<owner>/<name>`, its owner in lower case.
+	function facts(mutates self, spec String) returns SpecFacts throws SpecFault
+		let reply = try self.apiReply(HttpMethod.get, path: "{factsPathPrefix}{spec}", body: "", spec: Option.some(spec.clone()))
+		if reply.status == notFoundStatus then throw SpecFault.unknownSpec(spec.clone())
+		return try specFactsOf(try successBody(reply), spec: spec)
+	end 'facts'
 
-		// The hash that the list of a spec's versions states for `version`. The list answers an unknown spec with no version, so
-		// only a whole list says that a version is not there.
-		function publishedHash(mutates self, spec String, version String) returns String throws SpecFault
-			var pages = 1 as RegistryCount
-			var total = 0 as RegistryCount
-			var listed = 0 as RegistryCount
-			var page = 1 as RegistryCount
-			while page <= pages 'eachPage'
-				let reply = try self.apiReply(HttpMethod.get, path: "{factsPathPrefix}{spec}/versions?page={page}", body: "", spec: Option.some(spec.clone()))
-				let answered = try versionsPageOf(try successBody(reply), page: page)
-				if page == 1 'first'
-					if answered.totalPages > mostVersionPages then throw SpecFault.malformed("states more than {mostVersionPages} pages of versions")
-					pages = answered.totalPages
-					total = answered.total
-				end 'first'
-				// Without this, a list that states many pages and holds nothing is asked for page after page.
-				if answered.versions.isEmpty() and page < pages then throw SpecFault.malformed("answered with an empty page of versions before the last")
-				for published in answered.versions 'eachVersion'
-					if published.version == version then return published.contentHash.clone()
-				end 'eachVersion'
-				listed = try listed + answered.versions.count() as RegistryCount otherwise panic("Registry.publishedHash: more versions than {mostVersionPages} answers hold")
-				page = try page + 1 otherwise panic("Registry.publishedHash: a page past {mostVersionPages}")
-			end 'eachPage'
-			if listed != total then throw SpecFault.malformed("lists {listed} versions where it states {total}")
-			throw SpecFault.unknownVersion(spec.clone(), version: version.clone())
-		end 'publishedHash'
+	// The hash that the list of a spec's versions states for `version`. The list answers an unknown spec with no version, so
+	// only a whole list says that a version is not there.
+	function publishedHash(mutates self, spec String, version String) returns String throws SpecFault
+		var pages = 1 as RegistryCount
+		var total = 0 as RegistryCount
+		var listed = 0 as RegistryCount
+		var page = 1 as RegistryCount
+		while page <= pages 'eachPage'
+			let reply = try self.apiReply(HttpMethod.get, path: "{factsPathPrefix}{spec}/versions?page={page}", body: "", spec: Option.some(spec.clone()))
+			let answered = try versionsPageOf(try successBody(reply), page: page)
+			if page == 1 'first'
+				if answered.totalPages > mostVersionPages then throw SpecFault.malformed("states more than {mostVersionPages} pages of versions")
+				pages = answered.totalPages
+				total = answered.total
+			end 'first'
+			// Without this, a list that states many pages and holds nothing is asked for page after page.
+			if answered.versions.isEmpty() and page < pages then throw SpecFault.malformed("answered with an empty page of versions before the last")
+			for published in answered.versions 'eachVersion'
+				if published.version == version then return published.contentHash.clone()
+			end 'eachVersion'
+			listed = try listed + answered.versions.count() as RegistryCount otherwise panic("Registry.publishedHash: more versions than {mostVersionPages} answers hold")
+			page = try page + 1 otherwise panic("Registry.publishedHash: a page past {mostVersionPages}")
+		end 'eachPage'
+		if listed != total then throw SpecFault.malformed("lists {listed} versions where it states {total}")
+		throw SpecFault.unknownVersion(spec.clone(), version: version.clone())
+	end 'publishedHash'
 
-		// What the registry says of each saved version, in the order of `saved`.
-		function standings(mutates self, saved SavedVersions) returns SpecStandings throws SpecFault
-			var standings = SpecStandings.create(0)
-			var first = 0 as Count
-			while first < saved.count() 'eachRequest'
-				let past = min(first + mostSpecsAskedAtOnce, saved.count())
-				let reply = try self.apiReply(HttpMethod.post, path: "/api/outdated", body: outdatedRequestOf(saved, first: first, past: past), spec: Option.none)
-				try readStandings(try successBody(reply), saved: saved, first: first, past: past, into: standings)
-				first = past
-			end 'eachRequest'
-			return standings
-		end 'standings'
+	// What the registry says of each saved version, in the order of `saved`.
+	function standings(mutates self, saved SavedVersions) returns SpecStandings throws SpecFault
+		var standings = SpecStandings.create(0)
+		var first = 0 as Count
+		while first < saved.count() 'eachRequest'
+			let past = min(first + mostSpecsAskedAtOnce, saved.count())
+			let reply = try self.apiReply(HttpMethod.post, path: "/api/outdated", body: outdatedRequestOf(saved, first: first, past: past), spec: Option.none)
+			try readStandings(try successBody(reply), saved: saved, first: first, past: past, into: standings)
+			first = past
+		end 'eachRequest'
+		return standings
+	end 'standings'
 
-		// The text of a published version, which is `listHash` by its bytes, by what the answers that brought it say of it, and by
-		// the list of versions.
-		function download(mutates self, spec String, version String, listHash String) returns String throws SpecFault
-			// One deadline for the two requests.
-			var leftMs = self.downloadDeadlineMs as DurationMs
-			let requested = "{base}{textPathPrefix}{spec}/{version}{textPathSuffix}"
-			var reply = try self.exchange(ownRequest(HttpMethod.get, address: requested), leftMs: leftMs, mostBytes: mostSpecBytes)
-			var redirectHash = Option.none as Option with String
-			if isRedirect(reply.status) 'redirected'
-				let blob = try self.blobRequest(reply, requested: requested, spec: spec)
-				let blobAddress = blob.url().toString()
-				redirectHash = reply.contentHash.clone()
-				reply = try self.exchange(blob, leftMs: leftMs, mostBytes: mostSpecBytes)
-				if isRedirect(reply.status) then throw self.redirectFault(reply, requested: blobAddress, spec: Option.some(spec.clone()))
-			end 'redirected'
-			if reply.status == quarantinedStatus then throw SpecFault.quarantined(spec.clone())
-			if reply.status == notFoundStatus then throw SpecFault.malformed("has no text for a version that its list of versions holds")
-			let text = try successBody(reply)
-			try requireOneHash(text, headerHash: reply.contentHash, redirectHash: redirectHash, listHash: listHash)
-			return text
-		end 'download'
+	// The text of a published version, which is `listHash` by its bytes, by what the answers that brought it say of it, and by
+	// the list of versions.
+	function download(mutates self, spec String, version String, listHash String) returns String throws SpecFault
+		// One deadline for the two requests.
+		var leftMs = self.downloadDeadlineMs as DurationMs
+		let requested = "{base}{textPathPrefix}{spec}/{version}{textPathSuffix}"
+		var reply = try self.exchange(ownRequest(HttpMethod.get, address: requested), leftMs: leftMs, mostBytes: mostSpecBytes)
+		var redirectHash = Option.none as Option with String
+		if isRedirect(reply.status) 'redirected'
+			let blob = try self.blobRequest(reply, requested: requested, spec: spec)
+			let blobAddress = blob.url().toString()
+			redirectHash = reply.contentHash.clone()
+			reply = try self.exchange(blob, leftMs: leftMs, mostBytes: mostSpecBytes)
+			if isRedirect(reply.status) then throw self.redirectFault(reply, requested: blobAddress, spec: Option.some(spec.clone()))
+		end 'redirected'
+		if reply.status == quarantinedStatus then throw SpecFault.quarantined(spec.clone())
+		if reply.status == notFoundStatus then throw SpecFault.malformed("has no text for a version that its list of versions holds")
+		let text = try successBody(reply)
+		try requireOneHash(text, headerHash: reply.contentHash, redirectHash: redirectHash, listHash: listHash)
+		return text
+	end 'download'
 
-		// The one place that sends a request, and gives its answer as it came, a redirect too. A 429 that asks for a pause is
-		// waited out and the request sent again. `leftMs` is what the answers themselves may take: no pause is taken from it.
-		function exchange(mutates self, consumes request HttpRequest, mutates leftMs DurationMs, mostBytes HttpByteCap) returns RegistryReply throws SpecFault
-			var asked = request
-			try asked.setHeader(userAgentHeader, value: agent) otherwise panic("Registry.exchange: the program's name is a field's value")
-			var reply = try sendOnce(asked, leftMs: leftMs, mostBytes: mostBytes)
-			while reply.status == tooManyRequestsStatus 'limited'
-				try self.pause(reply.retryAfter)
-				reply = try sendOnce(asked, leftMs: leftMs, mostBytes: mostBytes)
-			end 'limited'
-			return reply
-		end 'exchange'
+	// The one place that sends a request, and gives its answer as it came, a redirect too. A 429 that asks for a pause is
+	// waited out and the request sent again. `leftMs` is what the answers themselves may take: no pause is taken from it.
+	function exchange(mutates self, consumes request HttpRequest, mutates leftMs DurationMs, mostBytes HttpByteCap) returns RegistryReply throws SpecFault
+		var asked = request
+		try asked.setHeader(userAgentHeader, value: agent) otherwise panic("Registry.exchange: the program's name is a field's value")
+		var reply = try sendOnce(asked, leftMs: leftMs, mostBytes: mostBytes)
+		while reply.status == tooManyRequestsStatus 'limited'
+			try self.pause(reply.retryAfter)
+			reply = try sendOnce(asked, leftMs: leftMs, mostBytes: mostBytes)
+		end 'limited'
+		return reply
+	end 'exchange'
 
-		// Waits out the pause that a 429 asks for, or else refuses the command: where it names no count of seconds, more
-		// than one pause may take, or more than the command has left.
-		function pause(mutates self, retryAfter Option with String) throws SpecFault
-			let asked = waitSecondsOf(retryAfter)
-			let refused = SpecFault.rateLimited(asked.clone())
-			var seconds = 0 as Count
-			match consumes asked 'counted'
-				some(text) then seconds = try Count.fromDigits(text) otherwise panic("Registry.pause: {text:q} is a count of seconds")
-				none then throw refused
-			end 'counted'
-			if seconds > longestPauseSeconds then throw refused
-			let waited = try max(seconds, shortestPauseSeconds) as PauseSeconds otherwise panic("Registry.pause: a pause of at most {longestPauseSeconds} seconds")
-			let paused = self.pausedSeconds + waited
-			if paused > self.mostPausedSeconds then throw refused
-			self.pausedSeconds = paused as PauseSeconds
-			self.onPause(waited)
-			self.waitOut(waited)
-		end 'pause'
+	// Waits out the pause that a 429 asks for, or else refuses the command: where it names no count of seconds, more
+	// than one pause may take, or more than the command has left.
+	function pause(mutates self, retryAfter Option with String) throws SpecFault
+		let asked = waitSecondsOf(retryAfter)
+		let refused = SpecFault.rateLimited(asked.clone())
+		var seconds = 0 as Count
+		match consumes asked 'counted'
+			some(text) then seconds = try Count.fromDigits(text) otherwise panic("Registry.pause: {text:q} is a count of seconds")
+			none then throw refused
+		end 'counted'
+		if seconds > longestPauseSeconds then throw refused
+		let waited = try max(seconds, shortestPauseSeconds) as PauseSeconds otherwise panic("Registry.pause: a pause of at most {longestPauseSeconds} seconds")
+		let paused = self.pausedSeconds + waited
+		if paused > self.mostPausedSeconds then throw refused
+		self.pausedSeconds = paused as PauseSeconds
+		self.onPause(waited)
+		self.waitOut(waited)
+	end 'pause'
 
-		// The answer to a request that follows no redirect: a redirect of it is a fault.
-		function apiReply(mutates self, method HttpMethod, path String, body String, spec Option with String) returns RegistryReply throws SpecFault
-			let requested = "{base}{path}"
-			var request = ownRequest(method, address: requested)
-			if not body.isEmpty() 'sent'
-				request.setBody(body)
-				try request.setHeader("Content-Type", value: "application/json") otherwise panic("Registry.apiReply: a content type is a field's value")
-			end 'sent'
-			var leftMs = self.apiDeadlineMs as DurationMs
-			let reply = try self.exchange(request, leftMs: leftMs, mostBytes: mostApiBytes)
-			if isRedirect(reply.status) then throw self.redirectFault(reply, requested: requested, spec: spec)
-			return reply
-		end 'apiReply'
+	// The answer to a request that follows no redirect: a redirect of it is a fault.
+	function apiReply(mutates self, method HttpMethod, path String, body String, spec Option with String) returns RegistryReply throws SpecFault
+		let requested = "{base}{path}"
+		var request = ownRequest(method, address: requested)
+		if not body.isEmpty() 'sent'
+			request.setBody(body)
+			try request.setHeader("Content-Type", value: "application/json") otherwise panic("Registry.apiReply: a content type is a field's value")
+		end 'sent'
+		var leftMs = self.apiDeadlineMs as DurationMs
+		let reply = try self.exchange(request, leftMs: leftMs, mostBytes: mostApiBytes)
+		if isRedirect(reply.status) then throw self.redirectFault(reply, requested: requested, spec: spec)
+		return reply
+	end 'apiReply'
 
-		// The request of the text's address that the first answer of a download redirects to, the one redirect that is followed.
-		function blobRequest(reply RegistryReply, requested String, spec String) returns HttpRequest throws SpecFault
-			let target = try self.redirectTarget(reply, requested: requested)
-			if not target.path.startsWith(blobPathPrefix) then throw self.redirectFault(reply, requested: requested, spec: Option.some(spec.clone()))
-			// A `Location` may hold what no request's target can.
-			return try HttpRequest.create(HttpMethod.get, url: target.toString()) otherwise throw redirectedElsewhere()
-		end 'blobRequest'
+	// The request of the text's address that the first answer of a download redirects to, the one redirect that is followed.
+	function blobRequest(reply RegistryReply, requested String, spec String) returns HttpRequest throws SpecFault
+		let target = try self.redirectTarget(reply, requested: requested)
+		if not target.path.startsWith(blobPathPrefix) then throw self.redirectFault(reply, requested: requested, spec: Option.some(spec.clone()))
+		// A `Location` may hold what no request's target can.
+		return try HttpRequest.create(HttpMethod.get, url: target.toString()) otherwise throw redirectedElsewhere()
+	end 'blobRequest'
 
-		// Why a redirect that is not followed gives no answer: one to the address of another spec than `spec` says it moved.
-		function redirectFault(reply RegistryReply, requested String, spec Option with String) returns SpecFault
-			let target = try self.redirectTarget(reply, requested: requested) otherwise (fault) 'outside'
-				return fault
-			end 'outside'
-			return match spec 'one'
-				some(asked) gives movedFault(asked, path: target.path, location: try reply.namedLocation() otherwise panic("Registry.redirectFault: the target was resolved from it"))
-				none gives redirectedElsewhere()
-			end 'one'
-		end 'redirectFault'
+	// Why a redirect that is not followed gives no answer: one to the address of another spec than `spec` says it moved.
+	function redirectFault(reply RegistryReply, requested String, spec Option with String) returns SpecFault
+		let target = try self.redirectTarget(reply, requested: requested) otherwise (fault) 'outside'
+			return fault
+		end 'outside'
+		return match spec 'one'
+			some(asked) gives movedFault(asked, path: target.path, location: try reply.namedLocation() otherwise panic("Registry.redirectFault: the target was resolved from it"))
+			none gives redirectedElsewhere()
+		end 'one'
+	end 'redirectFault'
 
-		// Where a redirect leads, which is within the registry.
-		function redirectTarget(reply RegistryReply, requested String) returns URL throws SpecFault
-			let location = try reply.namedLocation()
-			let from = try URL.parse(requested) otherwise panic("Registry.redirectTarget: a request's address parses")
-			let home = try URL.parse(base) otherwise panic("Registry.redirectTarget: the registry's address parses")
-			let target = try URL.resolve(from, reference: location) otherwise throw SpecFault.malformed("redirected to an address that is no URL: {shownLocation(location)}")
-			if not sharesOrigin(target, home: home) then throw redirectedElsewhere()
-			return target
-		end 'redirectTarget'
-	#endif
+	// Where a redirect leads, which is within the registry.
+	function redirectTarget(reply RegistryReply, requested String) returns URL throws SpecFault
+		let location = try reply.namedLocation()
+		let from = try URL.parse(requested) otherwise panic("Registry.redirectTarget: a request's address parses")
+		let home = try URL.parse(base) otherwise panic("Registry.redirectTarget: the registry's address parses")
+		let target = try URL.resolve(from, reference: location) otherwise throw SpecFault.malformed("redirected to an address that is no URL: {shownLocation(location)}")
+		if not sharesOrigin(target, home: home) then throw redirectedElsewhere()
+		return target
+	end 'redirectTarget'
 end 'Registry'
 
 // What one request was answered with.
@@ -305,431 +303,429 @@ end 'sleepPause'
 
 // A build by the seed asks the registry nothing: the library it is built against has neither the door to the saved specs
 // nor an `HttpClient` that leaves a redirect to its caller and knows a proxy.
-#if not bootstrap(true)
-	// A request of an address that this module spelled, which is therefore one.
-	function ownRequest(method HttpMethod, address String) returns HttpRequest
-		return try HttpRequest.create(method, url: address) otherwise panic("ownRequest: {address:q} is the address of no request")
-	end 'ownRequest'
+// A request of an address that this module spelled, which is therefore one.
+function ownRequest(method HttpMethod, address String) returns HttpRequest
+	return try HttpRequest.create(method, url: address) otherwise panic("ownRequest: {address:q} is the address of no request")
+end 'ownRequest'
 
-	// One request and its answer, the time of which is taken from `leftMs`.
-	function sendOnce(request HttpRequest, mutates leftMs DurationMs, mostBytes HttpByteCap) returns RegistryReply throws SpecFault
-		var limits = HttpClientLimits.create()
-		limits.timeoutMs = try leftMs as HttpExchangeDeadlineMs otherwise throw SpecFault.unreachable(timedOutReason)
-		limits.maxBodyBytes = HttpBodyCap.atMost(mostBytes)
-		let start = Clock.nowMs()
-		let response = try HttpClient.send(request, limits: limits, redirects: HttpRedirects.returned) otherwise (failure) 'failed'
-			throw transportFault(failure, mostBytes: mostBytes)
-		end 'failed'
-		leftMs = Clock.remainingMs(start, deadlineMs: leftMs)
-		return RegistryReply.make(response.statusCode().number(), body: response.body(), headers: response.headers())
-	end 'sendOnce'
+// One request and its answer, the time of which is taken from `leftMs`.
+function sendOnce(request HttpRequest, mutates leftMs DurationMs, mostBytes HttpByteCap) returns RegistryReply throws SpecFault
+	var limits = HttpClientLimits.create()
+	limits.timeoutMs = try leftMs as HttpExchangeDeadlineMs otherwise throw SpecFault.unreachable(timedOutReason)
+	limits.maxBodyBytes = HttpBodyCap.atMost(mostBytes)
+	let start = Clock.nowMs()
+	let response = try HttpClient.send(request, limits: limits, redirects: HttpRedirects.returned) otherwise (failure) 'failed'
+		throw transportFault(failure, mostBytes: mostBytes)
+	end 'failed'
+	leftMs = Clock.remainingMs(start, deadlineMs: leftMs)
+	return RegistryReply.make(response.statusCode().number(), body: response.body(), headers: response.headers())
+end 'sendOnce'
 
-	function transportFault(failure HttpError, mostBytes HttpByteCap) returns SpecFault
-		return match failure 'failure'
-			connectFailed gives SpecFault.unreachable("no connection could be made")
-			timedOut gives SpecFault.unreachable(timedOutReason)
-			tlsFailed gives SpecFault.unreachable("the TLS connection failed")
-			sendFailed gives SpecFault.unreachable("the request could not be sent")
-			recvFailed gives SpecFault.unreachable("the answer could not be received")
-			proxyFailed(error) gives SpecFault.unreachable(proxyReason(error))
-			invalidResponse gives SpecFault.malformed("answered with something that is no HTTP response")
-			bodyTooLarge gives SpecFault.tooLarge(mostBytes)
-			invalidUrl or
-			unsupportedScheme panic("transportFault: an address of the registry is a request's")
-			redirectRefused panic("transportFault: the client follows no redirect")
-		end 'failure'
-	end 'transportFault'
+function transportFault(failure HttpError, mostBytes HttpByteCap) returns SpecFault
+	return match failure 'failure'
+		connectFailed gives SpecFault.unreachable("no connection could be made")
+		timedOut gives SpecFault.unreachable(timedOutReason)
+		tlsFailed gives SpecFault.unreachable("the TLS connection failed")
+		sendFailed gives SpecFault.unreachable("the request could not be sent")
+		recvFailed gives SpecFault.unreachable("the answer could not be received")
+		proxyFailed(error) gives SpecFault.unreachable(proxyReason(error))
+		invalidResponse gives SpecFault.malformed("answered with something that is no HTTP response")
+		bodyTooLarge gives SpecFault.tooLarge(mostBytes)
+		invalidUrl or
+		unsupportedScheme panic("transportFault: an address of the registry is a request's")
+		redirectRefused panic("transportFault: the client follows no redirect")
+	end 'failure'
+end 'transportFault'
 
-	function proxyReason(error HttpProxyError) returns String
-		return match error 'error'
-			invalidAddress gives "the proxy's address is no host and port"
-			unsupportedScheme gives "the proxy is not reached over plain http"
-			invalidCredentials gives "the proxy's user name or password cannot be sent"
-			untrustedInCgi gives "no proxy is taken from the environment of a CGI program"
-			connectFailed gives "no connection to the proxy could be made"
-			refused(status) gives "the proxy answered {status.number()}"
-		end 'error'
-	end 'proxyReason'
+function proxyReason(error HttpProxyError) returns String
+	return match error 'error'
+		invalidAddress gives "the proxy's address is no host and port"
+		unsupportedScheme gives "the proxy is not reached over plain http"
+		invalidCredentials gives "the proxy's user name or password cannot be sent"
+		untrustedInCgi gives "no proxy is taken from the environment of a CGI program"
+		connectFailed gives "no connection to the proxy could be made"
+		refused(status) gives "the proxy answered {status.number()}"
+	end 'error'
+end 'proxyReason'
 
-	function isRedirect(status HttpStatusNumber) returns bool
-		return status >= firstRedirectStatus and status < firstClientErrorStatus
-	end 'isRedirect'
+function isRedirect(status HttpStatusNumber) returns bool
+	return status >= firstRedirectStatus and status < firstClientErrorStatus
+end 'isRedirect'
 
-	function redirectedElsewhere() returns SpecFault
-		return SpecFault.malformed("redirected the request to another place")
-	end 'redirectedElsewhere'
+function redirectedElsewhere() returns SpecFault
+	return SpecFault.malformed("redirected the request to another place")
+end 'redirectedElsewhere'
 
-	// The body of the one status that answers, where the step gives no other status a meaning of its own.
-	function successBody(reply RegistryReply) returns String throws SpecFault
-		if reply.status == successStatus then return reply.body.clone()
-		throw SpecFault.unexpectedStatus(reply.status)
-	end 'successBody'
+// The body of the one status that answers, where the step gives no other status a meaning of its own.
+function successBody(reply RegistryReply) returns String throws SpecFault
+	if reply.status == successStatus then return reply.body.clone()
+	throw SpecFault.unexpectedStatus(reply.status)
+end 'successBody'
 
-	// `Retry-After` where it counts seconds: its other form, a date, and any text that is neither say nothing to print.
-	function waitSecondsOf(retryAfter Option with String) returns Option with String
-		return match retryAfter 'given'
-			some(text) gives Option.some(text.clone()) if isSecondsCount(text) else Option.none
-			none gives Option.none
-		end 'given'
-	end 'waitSecondsOf'
+// `Retry-After` where it counts seconds: its other form, a date, and any text that is neither say nothing to print.
+function waitSecondsOf(retryAfter Option with String) returns Option with String
+	return match retryAfter 'given'
+		some(text) gives Option.some(text.clone()) if isSecondsCount(text) else Option.none
+		none gives Option.none
+	end 'given'
+end 'waitSecondsOf'
 
-	function isSecondsCount(text String) returns bool
-		if text.isEmpty() or text.byteLength() > mostRetryAfterDigits then return false
-		for b in text.bytes() 'eachByte'
-			if not isDigitByte(b) then return false
-		end 'eachByte'
-		return true
-	end 'isSecondsCount'
+function isSecondsCount(text String) returns bool
+	if text.isEmpty() or text.byteLength() > mostRetryAfterDigits then return false
+	for b in text.bytes() 'eachByte'
+		if not isDigitByte(b) then return false
+	end 'eachByte'
+	return true
+end 'isSecondsCount'
 
-	function sharesOrigin(target URL, home URL) returns bool
-		if target.scheme.toLower() != home.scheme then return false
-		let targetHost = try target.host() otherwise return false
-		let homeHost = try home.host() otherwise panic("sharesOrigin: the registry's address has a host")
-		let defaultPort = httpDefaultPort if home.scheme == httpScheme else httpsDefaultPort
-		let targetPort = try target.port() otherwise defaultPort
-		let homePort = try home.port() otherwise defaultPort
-		return targetHost.toLower() == homeHost.toLower() and targetPort == homePort
-	end 'sharesOrigin'
+function sharesOrigin(target URL, home URL) returns bool
+	if target.scheme.toLower() != home.scheme then return false
+	let targetHost = try target.host() otherwise return false
+	let homeHost = try home.host() otherwise panic("sharesOrigin: the registry's address has a host")
+	let defaultPort = httpDefaultPort if home.scheme == httpScheme else httpsDefaultPort
+	let targetPort = try target.port() otherwise defaultPort
+	let homePort = try home.port() otherwise defaultPort
+	return targetHost.toLower() == homeHost.toLower() and targetPort == homePort
+end 'sharesOrigin'
 
-	// A `Location` as a message shows it: without its query and its fragment, which can hold a secret.
-	function shownLocation(location String) returns String
-		let beforeQuery = (try location.split("?").get(0) otherwise panic("shownLocation: a split has a part")).clone()
-		let address = (try beforeQuery.split("#").get(0) otherwise panic("shownLocation: a split has a part")).clone()
-		return __SpecCopy.printable(__SpecCopy.shortened(address))
-	end 'shownLocation'
+// A `Location` as a message shows it: without its query and its fragment, which can hold a secret.
+function shownLocation(location String) returns String
+	let beforeQuery = (try location.split("?").get(0) otherwise panic("shownLocation: a split has a part")).clone()
+	let address = (try beforeQuery.split("#").get(0) otherwise panic("shownLocation: a split has a part")).clone()
+	return __SpecCopy.printable(__SpecCopy.shortened(address))
+end 'shownLocation'
 
-	// The fault of a redirect of a request for `asked` that stays within the registry.
-	function movedFault(asked String, path String, location String) returns SpecFault
-		return match consumes addressedSpecOf(path) 'other'
-			spec(found) gives redirectedElsewhere() if found == asked else SpecFault.moved(asked.clone(), newSpec: found)
-			unreadable gives SpecFault.malformed("redirected to the address of a spec that is no `<owner>/<name>`: {shownLocation(location)}")
-			noSpec gives redirectedElsewhere()
-		end 'other'
-	end 'movedFault'
+// The fault of a redirect of a request for `asked` that stays within the registry.
+function movedFault(asked String, path String, location String) returns SpecFault
+	return match consumes addressedSpecOf(path) 'other'
+		spec(found) gives redirectedElsewhere() if found == asked else SpecFault.moved(asked.clone(), newSpec: found)
+		unreadable gives SpecFault.malformed("redirected to the address of a spec that is no `<owner>/<name>`: {shownLocation(location)}")
+		noSpec gives redirectedElsewhere()
+	end 'other'
+end 'movedFault'
 
-	// What a path names, as the address of a spec.
-	union AddressedSpec
-		spec(name String)
-		// The address of a spec, whose owner and name are no registry's.
-		unreadable
-		noSpec
-	end 'AddressedSpec'
+// What a path names, as the address of a spec.
+union AddressedSpec
+	spec(name String)
+	// The address of a spec, whose owner and name are no registry's.
+	unreadable
+	noSpec
+end 'AddressedSpec'
 
-	function addressedSpecOf(path String) returns AddressedSpec
-		if path.startsWith(factsPathPrefix) 'facts'
-			let rest = try path.cutPrefix(factsPathPrefix) otherwise panic("addressedSpecOf: the path begins with the prefix")
-			let segments = rest.split(specSeparator)
-			if segments.count() < 2 then return AddressedSpec.noSpec
-			let owner = segments.get(0)
-			let name = segments.get(1)
-			return addressedAs(owner, name: name)
-		end 'facts'
-		let rest = try path.cutPrefix(textPathPrefix) otherwise return AddressedSpec.noSpec
-		let file = try rest.cutSuffix(textPathSuffix) otherwise return AddressedSpec.noSpec
-		let segments = file.split(specSeparator)
-		// The third segment of a version's text is its version.
-		if segments.count() != 2 and segments.count() != 3 then return AddressedSpec.noSpec
-		let owner = try segments.get(0) otherwise panic("addressedSpecOf: two segments")
-		let name = try segments.get(1) otherwise panic("addressedSpecOf: two segments")
+function addressedSpecOf(path String) returns AddressedSpec
+	if path.startsWith(factsPathPrefix) 'facts'
+		let rest = try path.cutPrefix(factsPathPrefix) otherwise panic("addressedSpecOf: the path begins with the prefix")
+		let segments = rest.split(specSeparator)
+		if segments.count() < 2 then return AddressedSpec.noSpec
+		let owner = segments.get(0)
+		let name = segments.get(1)
 		return addressedAs(owner, name: name)
-	end 'addressedSpecOf'
+	end 'facts'
+	let rest = try path.cutPrefix(textPathPrefix) otherwise return AddressedSpec.noSpec
+	let file = try rest.cutSuffix(textPathSuffix) otherwise return AddressedSpec.noSpec
+	let segments = file.split(specSeparator)
+	// The third segment of a version's text is its version.
+	if segments.count() != 2 and segments.count() != 3 then return AddressedSpec.noSpec
+	let owner = try segments.get(0) otherwise panic("addressedSpecOf: two segments")
+	let name = try segments.get(1) otherwise panic("addressedSpecOf: two segments")
+	return addressedAs(owner, name: name)
+end 'addressedSpecOf'
 
-	function addressedAs(owner String, name String) returns AddressedSpec
-		return match consumes registrySpec(owner, name: name) 'spec'
-			some(found) gives AddressedSpec.spec(found)
-			none gives AddressedSpec.unreadable
-		end 'spec'
-	end 'addressedAs'
+function addressedAs(owner String, name String) returns AddressedSpec
+	return match consumes registrySpec(owner, name: name) 'spec'
+		some(found) gives AddressedSpec.spec(found)
+		none gives AddressedSpec.unreadable
+	end 'spec'
+end 'addressedAs'
 
-	// `<owner>/<name>` of what the registry says, where it is one: it spells an owner as the owner displays it.
-	function registrySpec(owner String, name String) returns Option with String
-		let spec = "{owner.toLower()}{specSeparator}{name}"
-		if not __SpecCopy.isName(spec) then return Option.none
-		return Option.some(spec)
-	end 'registrySpec'
+// `<owner>/<name>` of what the registry says, where it is one: it spells an owner as the owner displays it.
+function registrySpec(owner String, name String) returns Option with String
+	let spec = "{owner.toLower()}{specSeparator}{name}"
+	if not __SpecCopy.isName(spec) then return Option.none
+	return Option.some(spec)
+end 'registrySpec'
 
-	// Every byte that RFC 3986 does not keep for itself stays, and each other one is percent-encoded.
-	function queryEncoded(text String) returns String
-		var encoded = ByteArray.create(0)
-		for b in text.bytes() 'eachByte'
-			let unreserved = isLowerByte(b) or isUpperByte(b) or isDigitByte(b) or b == '-' or b == '.' or b == '_' or b == '~'
-			if unreserved 'kept'
-				encoded.push(b)
-			end 'kept' else 'escaped'
-				encoded.append("%{b:02X}".toByteArray())
-			end 'escaped'
-		end 'eachByte'
-		return String.from(encoded)
-	end 'queryEncoded'
+// Every byte that RFC 3986 does not keep for itself stays, and each other one is percent-encoded.
+function queryEncoded(text String) returns String
+	var encoded = ByteArray.create(0)
+	for b in text.bytes() 'eachByte'
+		let unreserved = isLowerByte(b) or isUpperByte(b) or isDigitByte(b) or b == '-' or b == '.' or b == '_' or b == '~'
+		if unreserved 'kept'
+			encoded.push(b)
+		end 'kept' else 'escaped'
+			encoded.appendString("%{b:02X}")
+		end 'escaped'
+	end 'eachByte'
+	return String.from(encoded)
+end 'queryEncoded'
 
-	function isLowerByte(b Byte) returns bool
-		return b >= 'a' and b <= 'z'
-	end 'isLowerByte'
+function isLowerByte(b Byte) returns bool
+	return b >= 'a' and b <= 'z'
+end 'isLowerByte'
 
-	function isUpperByte(b Byte) returns bool
-		return b >= 'A' and b <= 'Z'
-	end 'isUpperByte'
+function isUpperByte(b Byte) returns bool
+	return b >= 'A' and b <= 'Z'
+end 'isUpperByte'
 
-	function isDigitByte(b Byte) returns bool
-		return b >= '0' and b <= '9'
-	end 'isDigitByte'
+function isDigitByte(b Byte) returns bool
+	return b >= '0' and b <= '9'
+end 'isDigitByte'
 
-	// ----- The hashes of a download -----
+// ----- The hashes of a download -----
 
-	// The three hashes are of the text's bytes, of the header that came with them and of the list of versions; a redirect that
-	// states one states the header's.
-	function requireOneHash(text String, headerHash Option with String, redirectHash Option with String, listHash String) throws SpecFault
-		let stated = match headerHash 'header'
-			some(hash) gives hash.clone()
-			none throws SpecFault.malformed("sent a spec without its {specHashHeader} header")
-		end 'header'
-		let onTheWay = match redirectHash 'redirect'
-			some(hash) gives hash.clone()
-			none gives stated.clone()
-		end 'redirect'
-		if onTheWay != stated then throw SpecFault.malformed("sent a redirect and a spec whose {specHashHeader} headers differ")
-		let computed = Hex.encode(sha256(text.toByteArray()))
-		if computed != stated then throw SpecFault.malformed("sent a spec whose SHA-256 differs from its {specHashHeader} header")
-		if computed != listHash then throw SpecFault.malformed("sent a spec whose SHA-256 differs from the one its list of versions states")
-	end 'requireOneHash'
+// The three hashes are of the text's bytes, of the header that came with them and of the list of versions; a redirect that
+// states one states the header's.
+function requireOneHash(text String, headerHash Option with String, redirectHash Option with String, listHash String) throws SpecFault
+	let stated = match headerHash 'header'
+		some(hash) gives hash.clone()
+		none throws SpecFault.malformed("sent a spec without its {specHashHeader} header")
+	end 'header'
+	let onTheWay = match redirectHash 'redirect'
+		some(hash) gives hash.clone()
+		none gives stated.clone()
+	end 'redirect'
+	if onTheWay != stated then throw SpecFault.malformed("sent a redirect and a spec whose {specHashHeader} headers differ")
+	let computed = Hex.encode(sha256(text.toByteArray()))
+	if computed != stated then throw SpecFault.malformed("sent a spec whose SHA-256 differs from its {specHashHeader} header")
+	if computed != listHash then throw SpecFault.malformed("sent a spec whose SHA-256 differs from the one its list of versions states")
+end 'requireOneHash'
 
-	// ----- The answers -----
+// ----- The answers -----
 
-	// What the facts of a spec say of its latest version.
-	type SpecFacts
-		var version as String
-		var quarantined as bool
+// What the facts of a spec say of its latest version.
+type SpecFacts
+	var version as String
+	var quarantined as bool
 
-		static function make(consumes version String, quarantined bool) returns Self
-			return Self{version: version, quarantined: quarantined}
-		end 'make'
-	end 'SpecFacts'
+	static function make(consumes version String, quarantined bool) returns Self
+		return Self{version: version, quarantined: quarantined}
+	end 'make'
+end 'SpecFacts'
 
-	// One page of a search.
-	type SearchListing
-		var specs as SearchHits
-		var total as RegistryCount
-		var totalPages as RegistryCount
+// One page of a search.
+type SearchListing
+	var specs as SearchHits
+	var total as RegistryCount
+	var totalPages as RegistryCount
 
-		static function make(consumes specs SearchHits, total RegistryCount, totalPages RegistryCount) returns Self
-			return Self{specs: specs, total: total, totalPages: totalPages}
-		end 'make'
-	end 'SearchListing'
+	static function make(consumes specs SearchHits, total RegistryCount, totalPages RegistryCount) returns Self
+		return Self{specs: specs, total: total, totalPages: totalPages}
+	end 'make'
+end 'SearchListing'
 
-	type PublishedVersion
-		var version as String
-		var contentHash as String
+type PublishedVersion
+	var version as String
+	var contentHash as String
 
-		static function make(consumes version String, consumes contentHash String) returns Self
-			return Self{version: version, contentHash: contentHash}
-		end 'make'
-	end 'PublishedVersion'
+	static function make(consumes version String, consumes contentHash String) returns Self
+		return Self{version: version, contentHash: contentHash}
+	end 'make'
+end 'PublishedVersion'
 
-	typealias PublishedVersions = Array with PublishedVersion
+typealias PublishedVersions = Array with PublishedVersion
 
-	type VersionsPage
-		var versions as PublishedVersions
-		var total as RegistryCount
-		var totalPages as RegistryCount
+type VersionsPage
+	var versions as PublishedVersions
+	var total as RegistryCount
+	var totalPages as RegistryCount
 
-		static function make(consumes versions PublishedVersions, total RegistryCount, totalPages RegistryCount) returns Self
-			return Self{versions: versions, total: total, totalPages: totalPages}
-		end 'make'
-	end 'VersionsPage'
+	static function make(consumes versions PublishedVersions, total RegistryCount, totalPages RegistryCount) returns Self
+		return Self{versions: versions, total: total, totalPages: totalPages}
+	end 'make'
+end 'VersionsPage'
 
-	// A version of a spec that a project saves.
-	type SavedVersion
-		var owner as String
-		var name as String
-		var version as String
+// A version of a spec that a project saves.
+type SavedVersion
+	var owner as String
+	var name as String
+	var version as String
 
-		static function make(consumes owner String, consumes name String, consumes version String) returns Self
-			return Self{owner: owner, name: name, version: version}
-		end 'make'
+	static function make(consumes owner String, consumes name String, consumes version String) returns Self
+		return Self{owner: owner, name: name, version: version}
+	end 'make'
 
-		function spec() returns String
-			return "{owner}{specSeparator}{name}"
-		end 'spec'
-	end 'SavedVersion'
+	function spec() returns String
+		return "{owner}{specSeparator}{name}"
+	end 'spec'
+end 'SavedVersion'
 
-	typealias SavedVersions = Array with SavedVersion
+typealias SavedVersions = Array with SavedVersion
 
-	// What the registry says of one saved version. `behind` is the versions published since, newest first.
-	union SpecStanding
-		current
-		outdated(latest String, behind StringArray)
-		moved(newSpec String)
-		quarantined
-		unknownSpec
-		unknownVersion
-	end 'SpecStanding'
+// What the registry says of one saved version. `behind` is the versions published since, newest first.
+union SpecStanding
+	current
+	outdated(latest String, behind StringArray)
+	moved(newSpec String)
+	quarantined
+	unknownSpec
+	unknownVersion
+end 'SpecStanding'
 
-	typealias SpecStandings = Array with SpecStanding
+typealias SpecStandings = Array with SpecStanding
 
-	function outdatedRequestOf(saved SavedVersions, first Count, past Count) returns String
-		var asked = StringArray.create(0)
-		for at in first upto past 'eachSpec'
-			let one = try saved.get(at) otherwise panic("outdatedRequestOf: a place in the saved versions")
-			asked.push("\{\"owner\":{jsonrpc.quotedText(one.owner)},\"name\":{jsonrpc.quotedText(one.name)},\"version\":{jsonrpc.quotedText(one.version)}\}")
-		end 'eachSpec'
-		return "\{\"specs\":[{asked.joined(separator: ",")}]\}"
-	end 'outdatedRequestOf'
+function outdatedRequestOf(saved SavedVersions, first Count, past Count) returns String
+	var asked = StringArray.create(0)
+	for at in first upto past 'eachSpec'
+		let one = try saved.get(at) otherwise panic("outdatedRequestOf: a place in the saved versions")
+		asked.push("\{\"owner\":{jsonrpc.quotedText(one.owner)},\"name\":{jsonrpc.quotedText(one.name)},\"version\":{jsonrpc.quotedText(one.version)}\}")
+	end 'eachSpec'
+	return "\{\"specs\":[{asked.joined(separator: ",")}]\}"
+end 'outdatedRequestOf'
 
-	function documentOf(body String) returns JsonDoc throws SpecFault
-		return try Json.parse(body) otherwise throw SpecFault.malformed("answered with a body that is not JSON")
-	end 'documentOf'
+function documentOf(body String) returns JsonDoc throws SpecFault
+	return try Json.parse(body) otherwise throw SpecFault.malformed("answered with a body that is not JSON")
+end 'documentOf'
 
-	function specFactsOf(body String, spec String) returns SpecFacts throws SpecFault
-		let doc = try documentOf(body)
-		let named = try answeredSpec(doc, node: doc.root)
-		if named != spec then throw SpecFault.malformed("answered with the facts of another spec than {spec}")
-		return SpecFacts.make(try versionMember(doc, node: doc.root, key: "version"), quarantined: try flagMember(doc, node: doc.root, key: "quarantined"))
-	end 'specFactsOf'
+function specFactsOf(body String, spec String) returns SpecFacts throws SpecFault
+	let doc = try documentOf(body)
+	let named = try answeredSpec(doc, node: doc.root)
+	if named != spec then throw SpecFault.malformed("answered with the facts of another spec than {spec}")
+	return SpecFacts.make(try versionMember(doc, node: doc.root, key: "version"), quarantined: try flagMember(doc, node: doc.root, key: "quarantined"))
+end 'specFactsOf'
 
-	function searchListingOf(body String, page RegistryCount) returns SearchListing throws SpecFault
-		let doc = try documentOf(body)
-		try requirePage(doc, asked: page)
-		let perPage = try countMember(doc, node: doc.root, key: "perPage")
-		if perPage > mostSearchRows then throw SpecFault.malformed("states {perPage} specs to a page of a search, more than {mostSearchRows}")
-		let rows = try listMember(doc, node: doc.root, key: "specs")
-		if rows.count() as RegistryCount > perPage then throw SpecFault.malformed("answered with {rows.count()} specs on a page of {perPage}")
-		var hits = SearchHits.create(0)
-		for node in rows 'eachRow'
-			let owner = (try textMember(doc, node: node, key: "owner")).toLower()
-			let name = try textMember(doc, node: node, key: "name")
-			if not registrySpec(owner, name: name).isSome() then throw unreadableMember("name")
-			hits.push(SearchHit.make(owner.clone(), name: name.clone(), version: try versionMember(doc, node: node, key: "version"), quarantined: try flagMember(doc, node: node, key: "quarantined")))
-		end 'eachRow'
-		let total = try countMember(doc, node: doc.root, key: "total")
-		let totalPages = try countMember(doc, node: doc.root, key: "totalPages")
-		// A page is empty only past the last one, and there is no page only where nothing matches.
-		if hits.isEmpty() != (page > totalPages) or (total == 0) != (totalPages == 0) then throw SpecFault.malformed("answered with a page of a search that its counts contradict")
-		return SearchListing.make(hits, total: total, totalPages: totalPages)
-	end 'searchListingOf'
-
-	function versionsPageOf(body String, page RegistryCount) returns VersionsPage throws SpecFault
-		let doc = try documentOf(body)
-		try requirePage(doc, asked: page)
-		var versions = PublishedVersions.create(0)
-		for node in try listMember(doc, node: doc.root, key: "items") 'eachVersion'
-			let version = try versionMember(doc, node: node, key: "version")
-			versions.push(PublishedVersion.make(version, contentHash: try hashMember(doc, node: node, key: "content_hash")))
-		end 'eachVersion'
-		return VersionsPage.make(versions, total: try countMember(doc, node: doc.root, key: "total"), totalPages: try countMember(doc, node: doc.root, key: "totalPages"))
-	end 'versionsPageOf'
-
-	// An answer of another page says nothing of the one asked.
-	function requirePage(doc JsonDoc, asked RegistryCount) throws SpecFault
-		let page = try countMember(doc, node: doc.root, key: "page")
-		if page != asked then throw SpecFault.malformed("answered with page {page} where page {asked} was asked")
-	end 'requirePage'
-
-	// The results for the request of the saved versions from `first` up to `past`: one each, in the order they were asked.
-	function readStandings(body String, saved SavedVersions, first Count, past Count, mutates into SpecStandings) throws SpecFault
-		let doc = try documentOf(body)
-		let results = try listMember(doc, node: doc.root, key: "results")
-		let asked = try past - first otherwise panic("readStandings: a request's versions end after they begin")
-		if results.count() != asked then throw SpecFault.malformed("answered {results.count()} results for {asked} specs")
-		for node in results 'eachResult'
-			// One standing is held for each version before this one, those of the earlier requests among them.
-			let one = try saved.get(into.count()) otherwise panic("readStandings: a place in the saved versions")
-			let named = try answeredSpec(doc, node: node)
-			if named != one.spec() then throw SpecFault.malformed("answered for another spec than {one.spec()}")
-			into.push(try standingOf(doc, node: node, version: one.version))
-		end 'eachResult'
-	end 'readStandings'
-
-	function standingOf(doc JsonDoc, node JsonNodeId, version String) returns SpecStanding throws SpecFault
-		return match consumes try movedToOf(doc, node: node) 'movedTo'
-			some(newSpec) gives SpecStanding.moved(newSpec)
-			none gives try statusStanding(doc, node: node, version: version)
-		end 'movedTo'
-	end 'standingOf'
-
-	// A status that is not one of these is a fault, never "current".
-	function statusStanding(doc JsonDoc, node JsonNodeId, version String) returns SpecStanding throws SpecFault
-		let status = try textMember(doc, node: node, key: "status")
-		if status == "quarantined" then return SpecStanding.quarantined
-		if status == "not_found" then return SpecStanding.unknownSpec
-		if status == "version_not_found" then return SpecStanding.unknownVersion
-		if status != "current" and status != "outdated" then throw SpecFault.malformed("answered with a status that this compiler does not know")
-		let latest = try versionMember(doc, node: node, key: "latest")
-		if (status == "current") != (latest == version) then throw SpecFault.malformed("answered with a status that its latest version contradicts")
-		if status == "current" then return SpecStanding.current
-		var behind = StringArray.create(0)
-		for item in try listMember(doc, node: node, key: "behind") 'eachVersion'
-			let since = doc.get(item)
-			if since.kind != JsonKind.jsonString or not __SpecCopy.isVersion(since.stringValue) then throw unreadableMember("behind")
-			behind.push(since.stringValue.clone())
-		end 'eachVersion'
-		let contradicted = SpecFault.malformed("answered with a `behind` that does not begin with its latest version")
-		let newest = try behind.get(0) otherwise throw contradicted
-		if newest != latest then throw contradicted
-		return SpecStanding.outdated(latest, behind: behind)
-	end 'statusStanding'
-
-	// Where a result says the spec's owner changed to: none where `moved_to` is absent or null.
-	function movedToOf(doc JsonDoc, node JsonNodeId) returns Option with String throws SpecFault
-		let member = try doc.getChild(node, key: "moved_to") otherwise return Option.none
-		if doc.get(member).kind == JsonKind.jsonNull then return Option.none
-		let text = try textMember(doc, node: node, key: "moved_to")
-		let unreadable = SpecFault.malformed("answered with a `moved_to` that is no `<owner>/<name>`: {__SpecCopy.printable(__SpecCopy.shortened(text))}")
-		let parts = text.split(specSeparator)
-		if parts.count() != 2 then throw unreadable
-		let owner = parts.get(0)
-		let name = parts.get(1)
-		match consumes registrySpec(owner, name: name) 'spec'
-			some(found) then return Option.some(found)
-			none then throw unreadable
-		end 'spec'
-	end 'movedToOf'
-
-	// `<owner>/<name>` as an answer names it, the owner in lower case: the registry answers it in its display spelling. It is
-	// only for comparison with a name that is asked.
-	function answeredSpec(doc JsonDoc, node JsonNodeId) returns String throws SpecFault
-		let owner = try textMember(doc, node: node, key: "owner")
+function searchListingOf(body String, page RegistryCount) returns SearchListing throws SpecFault
+	let doc = try documentOf(body)
+	try requirePage(doc, asked: page)
+	let perPage = try countMember(doc, node: doc.root, key: "perPage")
+	if perPage > mostSearchRows then throw SpecFault.malformed("states {perPage} specs to a page of a search, more than {mostSearchRows}")
+	let rows = try listMember(doc, node: doc.root, key: "specs")
+	if rows.count() as RegistryCount > perPage then throw SpecFault.malformed("answered with {rows.count()} specs on a page of {perPage}")
+	var hits = SearchHits.create(0)
+	for node in rows 'eachRow'
+		let owner = (try textMember(doc, node: node, key: "owner")).toLower()
 		let name = try textMember(doc, node: node, key: "name")
-		return "{owner.toLower()}{specSeparator}{name}"
-	end 'answeredSpec'
+		if not registrySpec(owner, name: name).isSome() then throw unreadableMember("name")
+		hits.push(SearchHit.make(owner.clone(), name: name.clone(), version: try versionMember(doc, node: node, key: "version"), quarantined: try flagMember(doc, node: node, key: "quarantined")))
+	end 'eachRow'
+	let total = try countMember(doc, node: doc.root, key: "total")
+	let totalPages = try countMember(doc, node: doc.root, key: "totalPages")
+	// A page is empty only past the last one, and there is no page only where nothing matches.
+	if hits.isEmpty() != (page > totalPages) or (total == 0) != (totalPages == 0) then throw SpecFault.malformed("answered with a page of a search that its counts contradict")
+	return SearchListing.make(hits, total: total, totalPages: totalPages)
+end 'searchListingOf'
 
-	function unreadableMember(key String) returns SpecFault
-		return SpecFault.malformed("answered with no `{key}` that can be read")
-	end 'unreadableMember'
+function versionsPageOf(body String, page RegistryCount) returns VersionsPage throws SpecFault
+	let doc = try documentOf(body)
+	try requirePage(doc, asked: page)
+	var versions = PublishedVersions.create(0)
+	for node in try listMember(doc, node: doc.root, key: "items") 'eachVersion'
+		let version = try versionMember(doc, node: node, key: "version")
+		versions.push(PublishedVersion.make(version, contentHash: try hashMember(doc, node: node, key: "content_hash")))
+	end 'eachVersion'
+	return VersionsPage.make(versions, total: try countMember(doc, node: doc.root, key: "total"), totalPages: try countMember(doc, node: doc.root, key: "totalPages"))
+end 'versionsPageOf'
 
-	function textMember(doc JsonDoc, node JsonNodeId, key String) returns String throws SpecFault
-		return try doc.getString(node, key: key) otherwise throw unreadableMember(key)
-	end 'textMember'
+// An answer of another page says nothing of the one asked.
+function requirePage(doc JsonDoc, asked RegistryCount) throws SpecFault
+	let page = try countMember(doc, node: doc.root, key: "page")
+	if page != asked then throw SpecFault.malformed("answered with page {page} where page {asked} was asked")
+end 'requirePage'
 
-	function versionMember(doc JsonDoc, node JsonNodeId, key String) returns String throws SpecFault
-		let version = try textMember(doc, node: node, key: key)
-		if not __SpecCopy.isVersion(version) then throw unreadableMember(key)
-		return version
-	end 'versionMember'
+// The results for the request of the saved versions from `first` up to `past`: one each, in the order they were asked.
+function readStandings(body String, saved SavedVersions, first Count, past Count, mutates into SpecStandings) throws SpecFault
+	let doc = try documentOf(body)
+	let results = try listMember(doc, node: doc.root, key: "results")
+	let asked = try past - first otherwise panic("readStandings: a request's versions end after they begin")
+	if results.count() != asked then throw SpecFault.malformed("answered {results.count()} results for {asked} specs")
+	for node in results 'eachResult'
+		// One standing is held for each version before this one, those of the earlier requests among them.
+		let one = try saved.get(into.count()) otherwise panic("readStandings: a place in the saved versions")
+		let named = try answeredSpec(doc, node: node)
+		if named != one.spec() then throw SpecFault.malformed("answered for another spec than {one.spec()}")
+		into.push(try standingOf(doc, node: node, version: one.version))
+	end 'eachResult'
+end 'readStandings'
 
-	// A SHA-256 as 64 lower-case hex digits.
-	function hashMember(doc JsonDoc, node JsonNodeId, key String) returns String throws SpecFault
-		let hash = try textMember(doc, node: node, key: key)
-		if hash.byteLength() != hashCharacters then throw unreadableMember(key)
-		for b in hash.bytes() 'eachByte'
-			if not isDigitByte(b) and not (b >= 'a' and b <= 'f') then throw unreadableMember(key)
-		end 'eachByte'
-		return hash
-	end 'hashMember'
+function standingOf(doc JsonDoc, node JsonNodeId, version String) returns SpecStanding throws SpecFault
+	return match consumes try movedToOf(doc, node: node) 'movedTo'
+		some(newSpec) gives SpecStanding.moved(newSpec)
+		none gives try statusStanding(doc, node: node, version: version)
+	end 'movedTo'
+end 'standingOf'
 
-	function flagMember(doc JsonDoc, node JsonNodeId, key String) returns bool throws SpecFault
-		return try doc.getBool(node, key: key) otherwise throw unreadableMember(key)
-	end 'flagMember'
+// A status that is not one of these is a fault, never "current".
+function statusStanding(doc JsonDoc, node JsonNodeId, version String) returns SpecStanding throws SpecFault
+	let status = try textMember(doc, node: node, key: "status")
+	if status == "quarantined" then return SpecStanding.quarantined
+	if status == "not_found" then return SpecStanding.unknownSpec
+	if status == "version_not_found" then return SpecStanding.unknownVersion
+	if status != "current" and status != "outdated" then throw SpecFault.malformed("answered with a status that this compiler does not know")
+	let latest = try versionMember(doc, node: node, key: "latest")
+	if (status == "current") != (latest == version) then throw SpecFault.malformed("answered with a status that its latest version contradicts")
+	if status == "current" then return SpecStanding.current
+	var behind = StringArray.create(0)
+	for item in try listMember(doc, node: node, key: "behind") 'eachVersion'
+		let since = doc.get(item)
+		if since.kind != JsonKind.jsonString or not __SpecCopy.isVersion(since.stringValue) then throw unreadableMember("behind")
+		behind.push(since.stringValue.clone())
+	end 'eachVersion'
+	let contradicted = SpecFault.malformed("answered with a `behind` that does not begin with its latest version")
+	let newest = try behind.get(0) otherwise throw contradicted
+	if newest != latest then throw contradicted
+	return SpecStanding.outdated(latest, behind: behind)
+end 'statusStanding'
 
-	function countMember(doc JsonDoc, node JsonNodeId, key String) returns RegistryCount throws SpecFault
-		match consumes jsonrpc.wholeMember(doc, object: node, key: key) 'whole'
-			some(number) then return try number as RegistryCount otherwise throw unreadableMember(key)
-			none then throw unreadableMember(key)
-		end 'whole'
-	end 'countMember'
+// Where a result says the spec's owner changed to: none where `moved_to` is absent or null.
+function movedToOf(doc JsonDoc, node JsonNodeId) returns Option with String throws SpecFault
+	let member = try doc.getChild(node, key: "moved_to") otherwise return Option.none
+	if doc.get(member).kind == JsonKind.jsonNull then return Option.none
+	let text = try textMember(doc, node: node, key: "moved_to")
+	let unreadable = SpecFault.malformed("answered with a `moved_to` that is no `<owner>/<name>`: {__SpecCopy.printable(__SpecCopy.shortened(text))}")
+	let parts = text.split(specSeparator)
+	if parts.count() != 2 then throw unreadable
+	let owner = parts.get(0)
+	let name = parts.get(1)
+	match consumes registrySpec(owner, name: name) 'spec'
+		some(found) then return Option.some(found)
+		none then throw unreadable
+	end 'spec'
+end 'movedToOf'
 
-	function listMember(doc JsonDoc, node JsonNodeId, key String) returns JsonNodeIdArray throws SpecFault
-		let member = try doc.getChild(node, key: key) otherwise throw unreadableMember(key)
-		if doc.get(member).kind != JsonKind.jsonArray then throw unreadableMember(key)
-		return doc.get(member).children.clone()
-	end 'listMember'
-#endif
+// `<owner>/<name>` as an answer names it, the owner in lower case: the registry answers it in its display spelling. It is
+// only for comparison with a name that is asked.
+function answeredSpec(doc JsonDoc, node JsonNodeId) returns String throws SpecFault
+	let owner = try textMember(doc, node: node, key: "owner")
+	let name = try textMember(doc, node: node, key: "name")
+	return "{owner.toLower()}{specSeparator}{name}"
+end 'answeredSpec'
+
+function unreadableMember(key String) returns SpecFault
+	return SpecFault.malformed("answered with no `{key}` that can be read")
+end 'unreadableMember'
+
+function textMember(doc JsonDoc, node JsonNodeId, key String) returns String throws SpecFault
+	return try doc.getString(node, key: key) otherwise throw unreadableMember(key)
+end 'textMember'
+
+function versionMember(doc JsonDoc, node JsonNodeId, key String) returns String throws SpecFault
+	let version = try textMember(doc, node: node, key: key)
+	if not __SpecCopy.isVersion(version) then throw unreadableMember(key)
+	return version
+end 'versionMember'
+
+// A SHA-256 as 64 lower-case hex digits.
+function hashMember(doc JsonDoc, node JsonNodeId, key String) returns String throws SpecFault
+	let hash = try textMember(doc, node: node, key: key)
+	if hash.byteLength() != hashCharacters then throw unreadableMember(key)
+	for b in hash.bytes() 'eachByte'
+		if not isDigitByte(b) and not (b >= 'a' and b <= 'f') then throw unreadableMember(key)
+	end 'eachByte'
+	return hash
+end 'hashMember'
+
+function flagMember(doc JsonDoc, node JsonNodeId, key String) returns bool throws SpecFault
+	return try doc.getBool(node, key: key) otherwise throw unreadableMember(key)
+end 'flagMember'
+
+function countMember(doc JsonDoc, node JsonNodeId, key String) returns RegistryCount throws SpecFault
+	match consumes jsonrpc.wholeMember(doc, object: node, key: key) 'whole'
+		some(number) then return try number as RegistryCount otherwise throw unreadableMember(key)
+		none then throw unreadableMember(key)
+	end 'whole'
+end 'countMember'
+
+function listMember(doc JsonDoc, node JsonNodeId, key String) returns JsonNodeIdArray throws SpecFault
+	let member = try doc.getChild(node, key: key) otherwise throw unreadableMember(key)
+	if doc.get(member).kind != JsonKind.jsonArray then throw unreadableMember(key)
+	return doc.get(member).children.clone()
+end 'listMember'

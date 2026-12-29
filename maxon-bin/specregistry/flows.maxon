@@ -2,483 +2,459 @@
 // alone reads and writes. No file is written before every check of its spec has passed. A registry that cannot be asked, or
 // whose answer is not understood, is an error and never leaves a spec "current".
 
-#if bootstrap(true)
-	// The library of the seed has no door to the saved specs.
-	export function searchSpecs(registry Registry, words StringArray, page SearchPageNumber) returns SearchPage throws SpecFault
-		throw SpecFault.unbuilt
-	end 'searchSpecs'
+// ----- search -----
+export function searchSpecs(mutates registry Registry, words StringArray, page SearchPageNumber) returns SearchPage throws SpecFault
+	let listing = try registry.search(words, page: page)
+	return SearchPage.make(words.joined(separator: " "), page: page as RegistryCount, pages: listing.totalPages, total: listing.total, specs: listing.specs.clone())
+end 'searchSpecs'
 
-	export function addSpec(registry Registry, root FilePath, request AddRequest) returns AddReport throws SpecFault
-		throw SpecFault.unbuilt
-	end 'addSpec'
+// ----- add -----
 
-	export function outdatedSpecs(registry Registry, root FilePath) returns SpecRows throws SpecFault
-		throw SpecFault.unbuilt
-	end 'outdatedSpecs'
+export function addSpec(mutates registry Registry, root FilePath, request AddRequest) returns AddReport throws SpecFault
+	let spec = request.spec.clone()
+	var held = Option.none as Option with __SpecCopy
+	// The version that the saved files state, where the spec file no longer has its hash.
+	var editedFrom = Option.none as Option with String
+	// Before the state is read, so that the save holds the files to what every check below is made of.
+	let mark = try __SpecCopy.mark(root, spec: spec) otherwise (problem) 'unmarked'
+		throw savedFault(problem)
+	end 'unmarked'
+	let state = try __SpecCopy.saved(root, spec: spec) otherwise (problem) 'refused'
+		throw savedFault(problem)
+	end 'refused'
+	match consumes state 'saved'
+		absent then break
+		held(copy) then held = Option.some(copy)
+		edited(version) then editedFrom = try restoredFrom(request, root: root, spec: spec, version: version)
+		foreign then throw foreignFault(root, spec: spec)
+	end 'saved'
+	let facts = try registry.facts(spec)
+	if facts.quarantined then throw SpecFault.quarantined(spec.clone())
+	let version = match request.version 'asked'
+		some(named) gives named.clone()
+		none gives facts.version.clone()
+	end 'asked'
+	match held 'other'
+		some(copy) then try requireAsked(request, spec: spec, saved: copy.version, latest: facts.version)
+		none then break
+	end 'other'
+	let listHash = try registry.publishedHash(spec, version: version)
+	match consumes held 'there'
+		some(copy) then return try reportOverHeld(registry, root: root, spec: spec, held: copy, mark: mark, version: version, listHash: listHash)
+		none then break
+	end 'there'
+	let copy = try publishedCopy(registry, spec: spec, version: version, listHash: listHash)
+	return try savedReport(registry, root: root, spec: spec, copy: copy, mark: mark, outcome: outcomeOver(editedFrom, version: version))
+end 'addSpec'
 
-	export function updateSpecs(registry Registry, root FilePath, only Option with String) returns SpecRows throws SpecFault
-		throw SpecFault.unbuilt
-	end 'updateSpecs'
+// An edited copy is restored only where the line names the version to write over it.
+function restoredFrom(request AddRequest, root FilePath, spec String, version String) returns Option with String throws SpecFault
+	if not request.version.isSome() then throw editedFault(root, spec: spec, version: version)
+	return Option.some(version.clone())
+end 'restoredFrom'
 
-	export function printableList(texts StringArray) returns String throws SpecFault
-		throw SpecFault.unbuilt
-	end 'printableList'
-#else
-	// ----- search -----
-	export function searchSpecs(mutates registry Registry, words StringArray, page SearchPageNumber) returns SearchPage throws SpecFault
-		let listing = try registry.search(words, page: page)
-		return SearchPage.make(words.joined(separator: " "), page: page as RegistryCount, pages: listing.totalPages, total: listing.total, specs: listing.specs.clone())
-	end 'searchSpecs'
+// A saved version gives way to the latest only through `update`, or where the line names the version to save.
+function requireAsked(request AddRequest, spec String, saved String, latest String) throws SpecFault
+	if saved != latest and not request.version.isSome() then throw SpecFault.otherVersionSaved(spec.clone(), saved: saved.clone(), latest: latest.clone())
+end 'requireAsked'
 
-	// ----- add -----
-
-	export function addSpec(mutates registry Registry, root FilePath, request AddRequest) returns AddReport throws SpecFault
-		let spec = request.spec.clone()
-		var held = Option.none as Option with __SpecCopy
-		// The version that the saved files state, where the spec file no longer has its hash.
-		var editedFrom = Option.none as Option with String
-		// Before the state is read, so that the save holds the files to what every check below is made of.
-		let mark = try __SpecCopy.mark(root, spec: spec) otherwise (problem) 'unmarked'
-			throw savedFault(problem)
-		end 'unmarked'
-		let state = try __SpecCopy.saved(root, spec: spec) otherwise (problem) 'refused'
-			throw savedFault(problem)
-		end 'refused'
-		match consumes state 'saved'
-			absent then break
-			held(copy) then held = Option.some(copy)
-			edited(version) then editedFrom = try restoredFrom(request, root: root, spec: spec, version: version)
-			foreign then throw foreignFault(root, spec: spec)
-		end 'saved'
-		let facts = try registry.facts(spec)
-		if facts.quarantined then throw SpecFault.quarantined(spec.clone())
-		let version = match request.version 'asked'
-			some(named) gives named.clone()
-			none gives facts.version.clone()
-		end 'asked'
-		match held 'other'
-			some(copy) then try requireAsked(request, spec: spec, saved: copy.version, latest: facts.version)
-			none then break
-		end 'other'
-		let listHash = try registry.publishedHash(spec, version: version)
-		match consumes held 'there'
-			some(copy) then return try reportOverHeld(registry, root: root, spec: spec, held: copy, mark: mark, version: version, listHash: listHash)
-			none then break
-		end 'there'
+// The report where a whole copy is saved already: the version asked for downloads nothing.
+function reportOverHeld(mutates registry Registry, root FilePath, spec String, consumes held __SpecCopy, mark String, version String, listHash String) returns AddReport throws SpecFault
+	if held.version != version 'another'
 		let copy = try publishedCopy(registry, spec: spec, version: version, listHash: listHash)
-		return try savedReport(registry, root: root, spec: spec, copy: copy, mark: mark, outcome: outcomeOver(editedFrom, version: version))
-	end 'addSpec'
+		return try savedReport(registry, root: root, spec: spec, copy: copy, mark: mark, outcome: AddOutcome.replaced(held.version.clone()))
+	end 'another'
+	if held.contentHash != listHash then throw SpecFault.hashDiffers(spec.clone(), version: version.clone())
+	let file = try __SpecCopy.specFile(root, spec: spec) otherwise (problem) 'misnamed'
+		throw savedFault(problem)
+	end 'misnamed'
+	return try reportOf(registry, spec: spec, copy: held, outcome: AddOutcome.unchanged, file: file)
+end 'reportOverHeld'
 
-	// An edited copy is restored only where the line names the version to write over it.
-	function restoredFrom(request AddRequest, root FilePath, spec String, version String) returns Option with String throws SpecFault
-		if not request.version.isSome() then throw editedFault(root, spec: spec, version: version)
-		return Option.some(version.clone())
-	end 'restoredFrom'
+// What a save does where no whole copy is there: an edited one of another version is replaced.
+function outcomeOver(editedFrom Option with String, version String) returns AddOutcome
+	match editedFrom 'over'
+		some(earlier) then return AddOutcome.saved if earlier == version else AddOutcome.replaced(earlier.clone())
+		none then return AddOutcome.saved
+	end 'over'
+end 'outcomeOver'
 
-	// A saved version gives way to the latest only through `update`, or where the line names the version to save.
-	function requireAsked(request AddRequest, spec String, saved String, latest String) throws SpecFault
-		if saved != latest and not request.version.isSome() then throw SpecFault.otherVersionSaved(spec.clone(), saved: saved.clone(), latest: latest.clone())
-	end 'requireAsked'
+// The copy of a published version, its text held to all of the hashes and then to the reader.
+function publishedCopy(mutates registry Registry, spec String, version String, listHash String) returns __SpecCopy throws SpecFault
+	let text = try registry.download(spec, version: version, listHash: listHash)
+	return try __SpecCopy.of(text, spec: spec, version: version) otherwise (problem) 'refused'
+		throw unpublishable(registry, spec: spec, version: version, problem: problem)
+	end 'refused'
+end 'publishedCopy'
 
-	// The report where a whole copy is saved already: the version asked for downloads nothing.
-	function reportOverHeld(mutates registry Registry, root FilePath, spec String, consumes held __SpecCopy, mark String, version String, listHash String) returns AddReport throws SpecFault
-		if held.version != version 'another'
-			let copy = try publishedCopy(registry, spec: spec, version: version, listHash: listHash)
-			return try savedReport(registry, root: root, spec: spec, copy: copy, mark: mark, outcome: AddOutcome.replaced(held.version.clone()))
-		end 'another'
-		if held.contentHash != listHash then throw SpecFault.hashDiffers(spec.clone(), version: version.clone())
-		let file = try __SpecCopy.specFile(root, spec: spec) otherwise (problem) 'misnamed'
-			throw savedFault(problem)
-		end 'misnamed'
-		return try reportOf(registry, spec: spec, copy: held, outcome: AddOutcome.unchanged, file: file)
-	end 'reportOverHeld'
+function unpublishable(registry Registry, spec String, version String, problem SpecProblem) returns SpecFault
+	return SpecFault.unpublishable(spec.clone(), version: version.clone(), reason: problemReason(problem), page: registry.pageOf(spec))
+end 'unpublishable'
 
-	// What a save does where no whole copy is there: an edited one of another version is replaced.
-	function outcomeOver(editedFrom Option with String, version String) returns AddOutcome
-		match editedFrom 'over'
-			some(earlier) then return AddOutcome.saved if earlier == version else AddOutcome.replaced(earlier.clone())
-			none then return AddOutcome.saved
-		end 'over'
-	end 'outcomeOver'
+function savedReport(registry Registry, root FilePath, spec String, copy __SpecCopy, mark String, consumes outcome AddOutcome) returns AddReport throws SpecFault
+	let file = try copy.save(root, over: mark) otherwise (problem) 'unsaved'
+		throw saveFault(spec, problem: problem)
+	end 'unsaved'
+	return try reportOf(registry, spec: spec, copy: copy, outcome: outcome, file: file)
+end 'savedReport'
 
-	// The copy of a published version, its text held to all of the hashes and then to the reader.
-	function publishedCopy(mutates registry Registry, spec String, version String, listHash String) returns __SpecCopy throws SpecFault
-		let text = try registry.download(spec, version: version, listHash: listHash)
-		return try __SpecCopy.of(text, spec: spec, version: version) otherwise (problem) 'refused'
-			throw unpublishable(registry, spec: spec, version: version, problem: problem)
-		end 'refused'
-	end 'publishedCopy'
+// The report of a copy whose spec file is `file`.
+function reportOf(registry Registry, spec String, copy __SpecCopy, consumes outcome AddOutcome, file FilePath) returns AddReport throws SpecFault
+	let vectors = try copy.vectors() otherwise (problem) 'unread'
+		throw unpublishable(registry, spec: spec, version: copy.version, problem: problem)
+	end 'unread'
+	// A set, since a spec may name as many functions as it has vectors.
+	var called = FunctionNames.create()
+	for vector in vectors 'eachVector'
+		called.insert(vector.operation.clone())
+	end 'eachVector'
+	var functions = StringArray.create(0)
+	for operation in called 'eachFunction'
+		functions.push(operation.clone())
+	end 'eachFunction'
+	functions.sort()
+	return AddReport.make(outcome, spec: spec.clone(), version: copy.version.clone(), path: file.path.clone(), contentHash: copy.contentHash.clone(), vectors: vectors.count(), functions: functions, headings: headingsOf(copy.text), page: registry.pageOf(spec))
+end 'reportOf'
 
-	function unpublishable(registry Registry, spec String, version String, problem SpecProblem) returns SpecFault
-		return SpecFault.unpublishable(spec.clone(), version: version.clone(), reason: problemReason(problem), page: registry.pageOf(spec))
-	end 'unpublishable'
+// The lines of `text` that are one to six `#` and a space, those of a fenced block left out.
+function headingsOf(text String) returns AddHeadings
+	let document = MarkdownDocument.scan(text)
+	var headings = AddHeadings.create(0)
+	var fence = 0 as Count
+	var start = 0 as Count
+	var number = 0 as Count
+	for line in text.split("\n") 'eachLine'
+		number = try number + 1 otherwise panic("headingsOf: a line past its range")
+		while fence < document.blocks.count() and document.blocks.get(fence).after <= start 'past'
+			fence = fence + 1
+		end 'past'
+		let lineStart = start
+		start = try start + line.byteLength() + 1 otherwise panic("headingsOf: a place past its range")
+		if fence < document.blocks.count() and document.blocks.get(fence).open <= lineStart then continue 'eachLine'
+		var marks = 0 as Count
+		while marks < line.byteLength() and line.byteAt(marks) == '#' 'count'
+			marks = marks + 1
+		end 'count'
+		if marks >= line.byteLength() or line.byteAt(marks) != ' ' then continue 'eachLine'
+		let level = try marks as HeadingLevel otherwise continue 'eachLine'
+		headings.push(AddHeading.make(number, level: level, text: line.sliceBytes(marks, endPos: line.byteLength()).trim().clone()))
+	end 'eachLine'
+	return headings
+end 'headingsOf'
 
-	function savedReport(registry Registry, root FilePath, spec String, copy __SpecCopy, mark String, consumes outcome AddOutcome) returns AddReport throws SpecFault
-		let file = try copy.save(root, over: mark) otherwise (problem) 'unsaved'
-			throw saveFault(spec, problem: problem)
-		end 'unsaved'
-		return try reportOf(registry, spec: spec, copy: copy, outcome: outcome, file: file)
-	end 'savedReport'
+// ----- The saved specs that outdated and update go through -----
 
-	// The report of a copy whose spec file is `file`.
-	function reportOf(registry Registry, spec String, copy __SpecCopy, consumes outcome AddOutcome, file FilePath) returns AddReport throws SpecFault
-		let vectors = try copy.vectors() otherwise (problem) 'unread'
-			throw unpublishable(registry, spec: spec, version: copy.version, problem: problem)
-		end 'unread'
-		// A set, since a spec may name as many functions as it has vectors.
-		var called = FunctionNames.create()
-		for vector in vectors 'eachVector'
-			called.insert(vector.operation.clone())
-		end 'eachVector'
-		var functions = StringArray.create(0)
-		for operation in called 'eachFunction'
-			functions.push(operation.clone())
-		end 'eachFunction'
-		functions.sort()
-		return AddReport.make(outcome, spec: spec.clone(), version: copy.version.clone(), path: file.path.clone(), contentHash: copy.contentHash.clone(), vectors: vectors.count(), functions: functions, headings: headingsOf(copy.text), page: registry.pageOf(spec))
-	end 'reportOf'
+union LocalSpec
+	// `place` is that of the copy among those the registry is asked about, and `mark` that of the files it was read from.
+	held(copy __SpecCopy, mark String, place Count)
+	// What the registry cannot be asked about: its row, and the refusal of a command that names it.
+	unusable(row SpecRow, refusal SpecFault)
+end 'LocalSpec'
 
-	// The lines of `text` that are one to six `#` and a space, those of a fenced block left out.
-	function headingsOf(text String) returns AddHeadings
-		let document = MarkdownDocument.scan(text)
-		var headings = AddHeadings.create(0)
-		var fence = 0 as Count
-		var start = 0 as Count
-		var number = 0 as Count
-		for line in text.split("\n") 'eachLine'
-			number = try number + 1 otherwise panic("headingsOf: a line past its range")
-			while fence < document.blocks.count() and document.blocks.get(fence).after <= start 'past'
-				fence = fence + 1
-			end 'past'
-			let lineStart = start
-			start = try start + line.byteLength() + 1 otherwise panic("headingsOf: a place past its range")
-			if fence < document.blocks.count() and document.blocks.get(fence).open <= lineStart then continue 'eachLine'
-			var marks = 0 as Count
-			while marks < line.byteLength() and line.byteAt(marks) == '#' 'count'
-				marks = marks + 1
-			end 'count'
-			if marks >= line.byteLength() or line.byteAt(marks) != ' ' then continue 'eachLine'
-			let level = try marks as HeadingLevel otherwise continue 'eachLine'
-			headings.push(AddHeading.make(number, level: level, text: line.sliceBytes(marks, endPos: line.byteLength()).trim().clone()))
-		end 'eachLine'
-		return headings
-	end 'headingsOf'
+typealias LocalSpecs = Array with LocalSpec
 
-	// ----- The saved specs that outdated and update go through -----
+typealias FunctionNames = Set with String
 
-	union LocalSpec
-		// `place` is that of the copy among those the registry is asked about, and `mark` that of the files it was read from.
-		held(copy __SpecCopy, mark String, place Count)
-		// What the registry cannot be asked about: its row, and the refusal of a command that names it.
-		unusable(row SpecRow, refusal SpecFault)
-	end 'LocalSpec'
+function savedSpecNames(root FilePath) returns StringArray throws SpecFault
+	return try __SpecCopy.savedNames(root) otherwise (problem) 'refused'
+		throw savedFault(problem)
+	end 'refused'
+end 'savedSpecNames'
 
-	typealias LocalSpecs = Array with LocalSpec
+// What is saved of each name, and in `asked` the versions that the registry can be asked about.
+function localSpecsOf(root FilePath, names StringArray, mutates asked SavedVersions) returns LocalSpecs throws SpecFault
+	var locals = LocalSpecs.create(0)
+	for spec in names 'eachSpec'
+		locals.push(try localSpecOf(root, spec: spec, asked: asked))
+	end 'eachSpec'
+	return locals
+end 'localSpecsOf'
 
-	typealias FunctionNames = Set with String
+function localSpecOf(root FilePath, spec String, mutates asked SavedVersions) returns LocalSpec throws SpecFault
+	let mark = try __SpecCopy.mark(root, spec: spec) otherwise (problem) 'unmarked'
+		return try untakenSpec(spec, problem: problem)
+	end 'unmarked'
+	let state = try __SpecCopy.saved(root, spec: spec) otherwise (problem) 'refused'
+		return try untakenSpec(spec, problem: problem)
+	end 'refused'
+	match consumes state 'saved'
+		absent then return unfinishedSpec(root, spec: spec)
+		held(copy) then return heldSpec(copy, mark: mark, asked: asked)
+		edited(version) then return editedSpec(root, spec: spec, version: version)
+		foreign then return try foreignSpec(root, spec: spec)
+	end 'saved'
+end 'localSpecOf'
 
-	function savedSpecNames(root FilePath) returns StringArray throws SpecFault
-		return try __SpecCopy.savedNames(root) otherwise (problem) 'refused'
-			throw savedFault(problem)
-		end 'refused'
-	end 'savedSpecNames'
+// Saved files that are not taken are a row; an error of the file system is the whole command's.
+function untakenSpec(spec String, problem __SpecStoreProblem) returns LocalSpec throws SpecFault
+	let fault = savedFault(problem)
+	let status = try refusalStatus(fault)
+	return LocalSpec.unusable(SpecRow.make(spec.clone(), version: Option.none, status: status), refusal: fault)
+end 'untakenSpec'
 
-	// What is saved of each name, and in `asked` the versions that the registry can be asked about.
-	function localSpecsOf(root FilePath, names StringArray, mutates asked SavedVersions) returns LocalSpecs throws SpecFault
-		var locals = LocalSpecs.create(0)
-		for spec in names 'eachSpec'
-			locals.push(try localSpecOf(root, spec: spec, asked: asked))
-		end 'eachSpec'
-		return locals
-	end 'localSpecsOf'
+function heldSpec(consumes copy __SpecCopy, consumes mark String, mutates asked SavedVersions) returns LocalSpec
+	let place = asked.count()
+	asked.push(SavedVersion.make(copy.owner.clone(), name: copy.name.clone(), version: copy.version.clone()))
+	return LocalSpec.held(copy, mark: mark, place: place)
+end 'heldSpec'
 
-	function localSpecOf(root FilePath, spec String, mutates asked SavedVersions) returns LocalSpec throws SpecFault
-		let mark = try __SpecCopy.mark(root, spec: spec) otherwise (problem) 'unmarked'
-			return try untakenSpec(spec, problem: problem)
-		end 'unmarked'
-		let state = try __SpecCopy.saved(root, spec: spec) otherwise (problem) 'refused'
-			return try untakenSpec(spec, problem: problem)
-		end 'refused'
-		match consumes state 'saved'
-			absent then return unfinishedSpec(root, spec: spec)
-			held(copy) then return heldSpec(copy, mark: mark, asked: asked)
-			edited(version) then return editedSpec(root, spec: spec, version: version)
-			foreign then return try foreignSpec(root, spec: spec)
-		end 'saved'
-	end 'localSpecOf'
+function editedSpec(root FilePath, spec String, version String) returns LocalSpec
+	let row = SpecRow.make(spec.clone(), version: Option.some(version.clone()), status: SpecStatus.edited)
+	return LocalSpec.unusable(row, refusal: editedFault(root, spec: spec, version: version))
+end 'editedSpec'
 
-	// Saved files that are not taken are a row; an error of the file system is the whole command's.
-	function untakenSpec(spec String, problem __SpecStoreProblem) returns LocalSpec throws SpecFault
-		let fault = savedFault(problem)
-		let status = try refusalStatus(fault)
-		return LocalSpec.unusable(SpecRow.make(spec.clone(), version: Option.none, status: status), refusal: fault)
-	end 'untakenSpec'
+function foreignSpec(root FilePath, spec String) returns LocalSpec throws SpecFault
+	let folder = try __SpecCopy.specFolder(root, spec: spec) otherwise (problem) 'misnamed'
+		throw savedFault(problem)
+	end 'misnamed'
+	let row = SpecRow.make(spec.clone(), version: Option.none, status: SpecStatus.foreign(folder.path.clone()))
+	return LocalSpec.unusable(row, refusal: foreignFault(root, spec: spec))
+end 'foreignSpec'
 
-	function heldSpec(consumes copy __SpecCopy, consumes mark String, mutates asked SavedVersions) returns LocalSpec
-		let place = asked.count()
-		asked.push(SavedVersion.make(copy.owner.clone(), name: copy.name.clone(), version: copy.version.clone()))
-		return LocalSpec.held(copy, mark: mark, place: place)
-	end 'heldSpec'
+// A name that is listed as saved, or that a line names, and has no metadata.
+function unfinishedSpec(root FilePath, spec String) returns LocalSpec
+	let row = SpecRow.make(spec.clone(), version: Option.none, status: SpecStatus.unfinished)
+	return LocalSpec.unusable(row, refusal: notSavedFault(root, spec: spec))
+end 'unfinishedSpec'
 
-	function editedSpec(root FilePath, spec String, version String) returns LocalSpec
-		let row = SpecRow.make(spec.clone(), version: Option.some(version.clone()), status: SpecStatus.edited)
-		return LocalSpec.unusable(row, refusal: editedFault(root, spec: spec, version: version))
-	end 'editedSpec'
+function specOf(copy __SpecCopy) returns String
+	return "{copy.owner}{specSeparator}{copy.name}"
+end 'specOf'
 
-	function foreignSpec(root FilePath, spec String) returns LocalSpec throws SpecFault
-		let folder = try __SpecCopy.specFolder(root, spec: spec) otherwise (problem) 'misnamed'
-			throw savedFault(problem)
-		end 'misnamed'
-		let row = SpecRow.make(spec.clone(), version: Option.none, status: SpecStatus.foreign(folder.path.clone()))
-		return LocalSpec.unusable(row, refusal: foreignFault(root, spec: spec))
-	end 'foreignSpec'
+function heldRow(copy __SpecCopy, consumes status SpecStatus) returns SpecRow
+	return SpecRow.make(specOf(copy), version: Option.some(copy.version.clone()), status: status)
+end 'heldRow'
 
-	// A name that is listed as saved, or that a line names, and has no metadata.
-	function unfinishedSpec(root FilePath, spec String) returns LocalSpec
-		let row = SpecRow.make(spec.clone(), version: Option.none, status: SpecStatus.unfinished)
-		return LocalSpec.unusable(row, refusal: notSavedFault(root, spec: spec))
-	end 'unfinishedSpec'
+// The status of a row that a refusal of one spec makes. Any other fault is the whole command's.
+function refusalStatus(fault SpecFault) returns SpecStatus throws SpecFault
+	match fault 'kind'
+		moved(_, newSpec) then return SpecStatus.moved(newSpec.clone())
+		quarantined then return SpecStatus.quarantined
+		unknownSpec then return SpecStatus.unknownSpec
+		unknownVersion(_, version) then return SpecStatus.unknownVersion(version.clone())
+		changedMeanwhile then return SpecStatus.changedMeanwhile
+		unpublishable(_, version, reason, page) then return SpecStatus.unpublishable(version.clone(), reason: reason.clone(), page: page.clone())
+		unreadableCopy(_, _, reason, latest) then return SpecStatus.unreadable(reason.clone(), replacement: Option.some(latest.clone()))
+		damaged(reason) then return SpecStatus.unreadable(reason.clone(), replacement: Option.none)
+		unreachable or
+		malformed or
+		tooLarge or
+		rateLimited or
+		unexpectedStatus or
+		otherVersionSaved or
+		hashDiffers or
+		notSaved or
+		edited or
+		foreign or
+		localFailure or
+		refusedRequest then throw fault.clone()
+	end 'kind'
+end 'refusalStatus'
 
-	function specOf(copy __SpecCopy) returns String
-		return "{copy.owner}{specSeparator}{copy.name}"
-	end 'specOf'
+// ----- outdated -----
 
-	function heldRow(copy __SpecCopy, consumes status SpecStatus) returns SpecRow
-		return SpecRow.make(specOf(copy), version: Option.some(copy.version.clone()), status: status)
-	end 'heldRow'
-
-	// The status of a row that a refusal of one spec makes. Any other fault is the whole command's.
-	function refusalStatus(fault SpecFault) returns SpecStatus throws SpecFault
-		match fault 'kind'
-			moved(_, newSpec) then return SpecStatus.moved(newSpec.clone())
-			quarantined then return SpecStatus.quarantined
-			unknownSpec then return SpecStatus.unknownSpec
-			unknownVersion(_, version) then return SpecStatus.unknownVersion(version.clone())
-			changedMeanwhile then return SpecStatus.changedMeanwhile
-			unpublishable(_, version, reason, page) then return SpecStatus.unpublishable(version.clone(), reason: reason.clone(), page: page.clone())
-			unreadableCopy(_, _, reason, latest) then return SpecStatus.unreadable(reason.clone(), replacement: Option.some(latest.clone()))
-			damaged(reason) then return SpecStatus.unreadable(reason.clone(), replacement: Option.none)
-			unreachable or
-			malformed or
-			tooLarge or
-			rateLimited or
-			unexpectedStatus or
-			otherVersionSaved or
-			hashDiffers or
-			notSaved or
-			edited or
-			foreign or
-			localFailure or
-			refusedRequest or
-			unbuilt then throw fault.clone()
-		end 'kind'
-	end 'refusalStatus'
-
-	// ----- outdated -----
-
-	export function outdatedSpecs(mutates registry Registry, root FilePath) returns SpecRows throws SpecFault
-		var asked = SavedVersions.create(0)
-		let locals = try localSpecsOf(root, names: try savedSpecNames(root), asked: asked)
-		let standings = try registry.standings(asked)
-		var rows = SpecRowList.create(0)
-		for local in locals 'eachSpec'
-			match local 'kind'
-				unusable(row, _) then rows.push(row.clone())
-				held(copy, _, place) then rows.push(heldRow(copy, status: try outdatedStatus(registry, copy: copy, standing: try standings.get(place) otherwise panic("a standing for each version asked"))))
-			end 'kind'
-		end 'eachSpec'
-		return rowsOf(root, rows: rows, stopped: Option.none)
-	end 'outdatedSpecs'
-
-	function rowsOf(root FilePath, consumes rows SpecRowList, consumes stopped Option with SpecFault) returns SpecRows
-		return SpecRows.make(root.path.clone(), savedFolder: __SpecCopy.specsFolder(root).path.clone(), specs: rows, stopped: stopped)
-	end 'rowsOf'
-
-	function outdatedStatus(mutates registry Registry, copy __SpecCopy, standing SpecStanding) returns SpecStatus throws SpecFault
-		match standing 'says'
-			current then return try hashChecked(registry, copy: copy, status: SpecStatus.current)
-			outdated(latest, behind) then return try hashChecked(registry, copy: copy, status: SpecStatus.outdated(latest.clone(), behind: behind.clone()))
-			moved(newSpec) then return SpecStatus.moved(newSpec.clone())
-			quarantined then return SpecStatus.quarantined
-			unknownSpec then return SpecStatus.unknownSpec
-			unknownVersion then return SpecStatus.unknownVersion(copy.version.clone())
-		end 'says'
-	end 'outdatedStatus'
-
-	// `status`, where the registry's list of versions states the saved copy's hash for its version.
-	function hashChecked(mutates registry Registry, copy __SpecCopy, consumes status SpecStatus) returns SpecStatus throws SpecFault
-		let listHash = try registry.publishedHash(specOf(copy), version: copy.version) otherwise (fault) 'refused'
-			return try refusalStatus(fault)
-		end 'refused'
-		if listHash != copy.contentHash then return SpecStatus.hashDiffers(listHash, contentHash: copy.contentHash.clone())
-		return status
-	end 'hashChecked'
-
-	// ----- update -----
-
-	// `only` names one spec, whose refusal is then thrown; with none, every saved spec has a row.
-	export function updateSpecs(mutates registry Registry, root FilePath, only Option with String) returns SpecRows throws SpecFault
-		var names = StringArray.create(0)
-		match only 'which'
-			some(spec) then names.push(spec.clone())
-			none then names = try savedSpecNames(root)
-		end 'which'
-		var asked = SavedVersions.create(0)
-		let locals = try localSpecsOf(root, names: names, asked: asked)
-		let named = only.isSome()
-		if named then try requireUpdatable(try locals.get(0) otherwise panic("updateSpecs: the named spec"), root: root, spec: try names.get(0) otherwise panic("updateSpecs: the named spec"))
-		let standings = try registry.standings(asked)
-		var rows = SpecRowList.create(0)
-		try updateRows(registry, root: root, locals: locals, standings: standings, named: named, into: rows) otherwise (fault) 'stopped'
-			// What was replaced stays replaced, so it is reported with what stopped the rest.
-			if not holdsReplaced(rows) then throw fault
-			return rowsOf(root, rows: rows, stopped: Option.some(fault))
-		end 'stopped'
-		return rowsOf(root, rows: rows, stopped: Option.none)
-	end 'updateSpecs'
-
-	// A named spec that the registry cannot be asked about is refused before any request.
-	function requireUpdatable(local LocalSpec, root FilePath, spec String) throws SpecFault
+export function outdatedSpecs(mutates registry Registry, root FilePath) returns SpecRows throws SpecFault
+	var asked = SavedVersions.create(0)
+	let locals = try localSpecsOf(root, names: try savedSpecNames(root), asked: asked)
+	let standings = try registry.standings(asked)
+	var rows = SpecRowList.create(0)
+	for local in locals 'eachSpec'
 		match local 'kind'
-			unusable(_, refusal) then throw refusal.clone()
-			held then return
+			unusable(row, _) then rows.push(row.clone())
+			held(copy, _, place) then rows.push(heldRow(copy, status: try outdatedStatus(registry, copy: copy, standing: try standings.get(place) otherwise panic("a standing for each version asked"))))
 		end 'kind'
-	end 'requireUpdatable'
+	end 'eachSpec'
+	return rowsOf(root, rows: rows, stopped: Option.none)
+end 'outdatedSpecs'
 
-	// One spec after another, so that each row is of a spec that is done.
-	function updateRows(mutates registry Registry, root FilePath, locals LocalSpecs, standings SpecStandings, named bool, mutates into SpecRowList) throws SpecFault
-		for local in locals 'eachSpec'
-			match local 'kind'
-				unusable(row, _) then into.push(row.clone())
-				held(copy, mark, place) then into.push(heldRow(copy, status: try updatedStatus(registry, root: root, copy: copy, mark: mark, standing: try standings.get(place) otherwise panic("a standing for each version asked"), named: named)))
-			end 'kind'
-		end 'eachSpec'
-	end 'updateRows'
+function rowsOf(root FilePath, consumes rows SpecRowList, consumes stopped Option with SpecFault) returns SpecRows
+	return SpecRows.make(root.path.clone(), savedFolder: __SpecCopy.specsFolder(root).path.clone(), specs: rows, stopped: stopped)
+end 'rowsOf'
 
-	function holdsReplaced(rows SpecRowList) returns bool
-		for row in rows 'eachRow'
-			if row.status.isReplaced() then return true
-		end 'eachRow'
-		return false
-	end 'holdsReplaced'
+function outdatedStatus(mutates registry Registry, copy __SpecCopy, standing SpecStanding) returns SpecStatus throws SpecFault
+	match standing 'says'
+		current then return try hashChecked(registry, copy: copy, status: SpecStatus.current)
+		outdated(latest, behind) then return try hashChecked(registry, copy: copy, status: SpecStatus.outdated(latest.clone(), behind: behind.clone()))
+		moved(newSpec) then return SpecStatus.moved(newSpec.clone())
+		quarantined then return SpecStatus.quarantined
+		unknownSpec then return SpecStatus.unknownSpec
+		unknownVersion then return SpecStatus.unknownVersion(copy.version.clone())
+	end 'says'
+end 'outdatedStatus'
 
-	// The latest version of a saved spec, and the ids of the vectors in which it differs from the saved one.
-	type Replacement
-		var copy as __SpecCopy
-		var changes as __SpecChanges
+// `status`, where the registry's list of versions states the saved copy's hash for its version.
+function hashChecked(mutates registry Registry, copy __SpecCopy, consumes status SpecStatus) returns SpecStatus throws SpecFault
+	let listHash = try registry.publishedHash(specOf(copy), version: copy.version) otherwise (fault) 'refused'
+		return try refusalStatus(fault)
+	end 'refused'
+	if listHash != copy.contentHash then return SpecStatus.hashDiffers(listHash, contentHash: copy.contentHash.clone())
+	return status
+end 'hashChecked'
 
-		static function make(consumes copy __SpecCopy, consumes changes __SpecChanges) returns Self
-			return Self{copy: copy, changes: changes}
-		end 'make'
-	end 'Replacement'
+// ----- update -----
 
-	// Brings one held copy up to date and says where it then stands.
-	function updatedStatus(mutates registry Registry, root FilePath, copy __SpecCopy, mark String, standing SpecStanding, named bool) returns SpecStatus throws SpecFault
-		let found = try replacementOf(registry, copy: copy, standing: standing) otherwise (fault) 'refused'
-			if named then throw fault
-			return try refusalStatus(fault)
-		end 'refused'
-		match consumes found 'newer'
-			some(replacement) then return try savedReplacement(root, replacement: replacement, mark: mark, named: named)
-			none then return SpecStatus.current
-		end 'newer'
-	end 'updatedStatus'
+// `only` names one spec, whose refusal is then thrown; with none, every saved spec has a row.
+export function updateSpecs(mutates registry Registry, root FilePath, only Option with String) returns SpecRows throws SpecFault
+	var names = StringArray.create(0)
+	match only 'which'
+		some(spec) then names.push(spec.clone())
+		none then names = try savedSpecNames(root)
+	end 'which'
+	var asked = SavedVersions.create(0)
+	let locals = try localSpecsOf(root, names: names, asked: asked)
+	let named = only.isSome()
+	if named then try requireUpdatable(try locals.get(0) otherwise panic("updateSpecs: the named spec"), root: root, spec: try names.get(0) otherwise panic("updateSpecs: the named spec"))
+	let standings = try registry.standings(asked)
+	var rows = SpecRowList.create(0)
+	try updateRows(registry, root: root, locals: locals, standings: standings, named: named, into: rows) otherwise (fault) 'stopped'
+		// What was replaced stays replaced, so it is reported with what stopped the rest.
+		if not holdsReplaced(rows) then throw fault
+		return rowsOf(root, rows: rows, stopped: Option.some(fault))
+	end 'stopped'
+	return rowsOf(root, rows: rows, stopped: Option.none)
+end 'updateSpecs'
 
-	// What replaces the copy, and none where it is the latest.
-	function replacementOf(mutates registry Registry, copy __SpecCopy, standing SpecStanding) returns Option with Replacement throws SpecFault
-		let spec = specOf(copy)
-		match standing 'says'
-			current then return Option.none
-			outdated(latest, _) then return Option.some(try latestReplacement(registry, copy: copy, latest: latest))
-			moved(newSpec) then throw SpecFault.moved(spec.clone(), newSpec: newSpec.clone())
-			quarantined then throw SpecFault.quarantined(spec.clone())
-			unknownSpec then throw SpecFault.unknownSpec(spec.clone())
-			unknownVersion then throw SpecFault.unknownVersion(spec.clone(), version: copy.version.clone())
-		end 'says'
-	end 'replacementOf'
+// A named spec that the registry cannot be asked about is refused before any request.
+function requireUpdatable(local LocalSpec, root FilePath, spec String) throws SpecFault
+	match local 'kind'
+		unusable(_, refusal) then throw refusal.clone()
+		held then return
+	end 'kind'
+end 'requireUpdatable'
 
-	function latestReplacement(mutates registry Registry, copy __SpecCopy, latest String) returns Replacement throws SpecFault
-		let spec = specOf(copy)
-		let listHash = try registry.publishedHash(spec, version: latest)
-		let newer = try publishedCopy(registry, spec: spec, version: latest, listHash: listHash)
-		let changes = try newer.changesFrom(copy) otherwise (problem) 'unread'
-			// The newer copy was read where it was made, so it is the saved one that does not read.
-			throw SpecFault.unreadableCopy(spec.clone(), version: copy.version.clone(), reason: problemReason(problem), latest: latest.clone())
-		end 'unread'
-		return Replacement.make(newer, changes: changes)
-	end 'latestReplacement'
+// One spec after another, so that each row is of a spec that is done.
+function updateRows(mutates registry Registry, root FilePath, locals LocalSpecs, standings SpecStandings, named bool, mutates into SpecRowList) throws SpecFault
+	for local in locals 'eachSpec'
+		match local 'kind'
+			unusable(row, _) then into.push(row.clone())
+			held(copy, mark, place) then into.push(heldRow(copy, status: try updatedStatus(registry, root: root, copy: copy, mark: mark, standing: try standings.get(place) otherwise panic("a standing for each version asked"), named: named)))
+		end 'kind'
+	end 'eachSpec'
+end 'updateRows'
 
-	function savedReplacement(root FilePath, replacement Replacement, mark String, named bool) returns SpecStatus throws SpecFault
-		_ = try replacement.copy.save(root, over: mark) otherwise (problem) 'unsaved'
-			let fault = saveFault(specOf(replacement.copy), problem: problem)
-			// One of every spec that changed is a row, and the rest go on.
-			if named then throw fault
-			match problem 'why'
-				changed(_) then return try refusalStatus(fault)
-				refused or
-				failed then throw fault
-			end 'why'
-		end 'unsaved'
-		return SpecStatus.replaced(replacement.copy.version.clone(), added: replacement.changes.added.clone(), removed: replacement.changes.removed.clone(), changed: replacement.changes.changed.clone())
-	end 'savedReplacement'
+function holdsReplaced(rows SpecRowList) returns bool
+	for row in rows 'eachRow'
+		if row.status.isReplaced() then return true
+	end 'eachRow'
+	return false
+end 'holdsReplaced'
 
-	// ----- What the library says -----
+// The latest version of a saved spec, and the ids of the vectors in which it differs from the saved one.
+type Replacement
+	var copy as __SpecCopy
+	var changes as __SpecChanges
 
-	// Ids and function names as a line of text lists them: each is the spec's own text, so it is escaped.
-	export function printableList(texts StringArray) returns String throws SpecFault
-		var shown = StringArray.create(0)
-		for text in texts 'eachText'
-			shown.push(__SpecCopy.printable(text))
-		end 'eachText'
-		return shown.joined(separator: ", ")
-	end 'printableList'
+	static function make(consumes copy __SpecCopy, consumes changes __SpecChanges) returns Self
+		return Self{copy: copy, changes: changes}
+	end 'make'
+end 'Replacement'
 
-	// The library's reason, which it has escaped.
-	function problemReason(problem SpecProblem) returns String
+// Brings one held copy up to date and says where it then stands.
+function updatedStatus(mutates registry Registry, root FilePath, copy __SpecCopy, mark String, standing SpecStanding, named bool) returns SpecStatus throws SpecFault
+	let found = try replacementOf(registry, copy: copy, standing: standing) otherwise (fault) 'refused'
+		if named then throw fault
+		return try refusalStatus(fault)
+	end 'refused'
+	match consumes found 'newer'
+		some(replacement) then return try savedReplacement(root, replacement: replacement, mark: mark, named: named)
+		none then return SpecStatus.current
+	end 'newer'
+end 'updatedStatus'
+
+// What replaces the copy, and none where it is the latest.
+function replacementOf(mutates registry Registry, copy __SpecCopy, standing SpecStanding) returns Option with Replacement throws SpecFault
+	let spec = specOf(copy)
+	match standing 'says'
+		current then return Option.none
+		outdated(latest, _) then return Option.some(try latestReplacement(registry, copy: copy, latest: latest))
+		moved(newSpec) then throw SpecFault.moved(spec.clone(), newSpec: newSpec.clone())
+		quarantined then throw SpecFault.quarantined(spec.clone())
+		unknownSpec then throw SpecFault.unknownSpec(spec.clone())
+		unknownVersion then throw SpecFault.unknownVersion(spec.clone(), version: copy.version.clone())
+	end 'says'
+end 'replacementOf'
+
+function latestReplacement(mutates registry Registry, copy __SpecCopy, latest String) returns Replacement throws SpecFault
+	let spec = specOf(copy)
+	let listHash = try registry.publishedHash(spec, version: latest)
+	let newer = try publishedCopy(registry, spec: spec, version: latest, listHash: listHash)
+	let changes = try newer.changesFrom(copy) otherwise (problem) 'unread'
+		// The newer copy was read where it was made, so it is the saved one that does not read.
+		throw SpecFault.unreadableCopy(spec.clone(), version: copy.version.clone(), reason: problemReason(problem), latest: latest.clone())
+	end 'unread'
+	return Replacement.make(newer, changes: changes)
+end 'latestReplacement'
+
+function savedReplacement(root FilePath, replacement Replacement, mark String, named bool) returns SpecStatus throws SpecFault
+	_ = try replacement.copy.save(root, over: mark) otherwise (problem) 'unsaved'
+		let fault = saveFault(specOf(replacement.copy), problem: problem)
+		// One of every spec that changed is a row, and the rest go on.
+		if named then throw fault
 		match problem 'why'
-			unreadable(reason) then return reason.clone()
-			argument or
-			unanswered then panic("problemReason: neither a saved spec nor a published text is refused for an answer")
-		end 'why'
-	end 'problemReason'
-
-	// What the library's store says: what it refuses is to act on, and an error of the file system gives no answer.
-	function savedFault(problem __SpecStoreProblem) returns SpecFault
-		return match problem 'why'
-			refused(reason) gives SpecFault.damaged(reason.clone())
-			failed(reason) gives SpecFault.localFailure(reason.clone())
-			changed(_) gives panic("savedFault: only a save finds a change, and saveFault words it")
-		end 'why'
-	end 'savedFault'
-
-	// What a save of `spec` says.
-	function saveFault(spec String, problem __SpecStoreProblem) returns SpecFault
-		return match problem 'why'
-			changed(_) gives SpecFault.changedMeanwhile(spec.clone())
+			changed(_) then return try refusalStatus(fault)
 			refused or
-			failed gives savedFault(problem)
+			failed then throw fault
 		end 'why'
-	end 'saveFault'
+	end 'unsaved'
+	return SpecStatus.replaced(replacement.copy.version.clone(), added: replacement.changes.added.clone(), removed: replacement.changes.removed.clone(), changed: replacement.changes.changed.clone())
+end 'savedReplacement'
 
-	// The three states that hold no copy, in the library's words.
-	function notSavedFault(root FilePath, spec String) returns SpecFault
-		let reason = try __SpecCopy.absentReason(root, spec: spec) otherwise (problem) 'misnamed'
-			return savedFault(problem)
-		end 'misnamed'
-		return SpecFault.notSaved(reason)
-	end 'notSavedFault'
+// ----- What the library says -----
 
-	function editedFault(root FilePath, spec String, version String) returns SpecFault
-		let reason = try __SpecCopy.editedReason(root, spec: spec, version: version) otherwise (problem) 'misnamed'
-			return savedFault(problem)
-		end 'misnamed'
-		return SpecFault.edited(reason)
-	end 'editedFault'
+// Ids and function names as a line of text lists them: each is the spec's own text, so it is escaped.
+export function printableList(texts StringArray) returns String throws SpecFault
+	var shown = StringArray.create(0)
+	for text in texts 'eachText'
+		shown.push(__SpecCopy.printable(text))
+	end 'eachText'
+	return shown.joined(separator: ", ")
+end 'printableList'
 
-	function foreignFault(root FilePath, spec String) returns SpecFault
-		let reason = try __SpecCopy.foreignReason(root, spec: spec) otherwise (problem) 'misnamed'
-			return savedFault(problem)
-		end 'misnamed'
-		return SpecFault.foreign(reason)
-	end 'foreignFault'
-#endif
+// The library's reason, which it has escaped.
+function problemReason(problem SpecProblem) returns String
+	match problem 'why'
+		unreadable(reason) then return reason.clone()
+		argument or
+		unanswered then panic("problemReason: neither a saved spec nor a published text is refused for an answer")
+	end 'why'
+end 'problemReason'
+
+// What the library's store says: what it refuses is to act on, and an error of the file system gives no answer.
+function savedFault(problem __SpecStoreProblem) returns SpecFault
+	return match problem 'why'
+		refused(reason) gives SpecFault.damaged(reason.clone())
+		failed(reason) gives SpecFault.localFailure(reason.clone())
+		changed(_) gives panic("savedFault: only a save finds a change, and saveFault words it")
+	end 'why'
+end 'savedFault'
+
+// What a save of `spec` says.
+function saveFault(spec String, problem __SpecStoreProblem) returns SpecFault
+	return match problem 'why'
+		changed(_) gives SpecFault.changedMeanwhile(spec.clone())
+		refused or
+		failed gives savedFault(problem)
+	end 'why'
+end 'saveFault'
+
+// The three states that hold no copy, in the library's words.
+function notSavedFault(root FilePath, spec String) returns SpecFault
+	let reason = try __SpecCopy.absentReason(root, spec: spec) otherwise (problem) 'misnamed'
+		return savedFault(problem)
+	end 'misnamed'
+	return SpecFault.notSaved(reason)
+end 'notSavedFault'
+
+function editedFault(root FilePath, spec String, version String) returns SpecFault
+	let reason = try __SpecCopy.editedReason(root, spec: spec, version: version) otherwise (problem) 'misnamed'
+		return savedFault(problem)
+	end 'misnamed'
+	return SpecFault.edited(reason)
+end 'editedFault'
+
+function foreignFault(root FilePath, spec String) returns SpecFault
+	let reason = try __SpecCopy.foreignReason(root, spec: spec) otherwise (problem) 'misnamed'
+		return savedFault(problem)
+	end 'misnamed'
+	return SpecFault.foreign(reason)
+end 'foreignFault'

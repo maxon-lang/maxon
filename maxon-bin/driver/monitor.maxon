@@ -6,13 +6,8 @@
 // where the program's own exit code is the monitor's otherwise.
 let monitorFailedExitCode = 2 as ExitCode
 
-#if bootstrap(true)
-	// The seed's library has no doorbell: a monitor built by it looks at the ring again after this.
-	let tracePollMs = 5
-#else
-	// The monitor waits for any entry.
-	let monitorRingFill = 1
-#endif
+// The monitor waits for any entry.
+let monitorRingFill = 1
 
 // MonitorStop is why the monitor could not follow its program to its end.
 union MonitorStop implements Error
@@ -61,36 +56,21 @@ function monitorCommand(args StringArray, consumes input projectfile.ProgramInpu
 	let names = try traceNamesOrNone(exe) otherwise (e) 'noNames'
 		return refusedTrace(e)
 	end 'noNames'
-	#if bootstrap(true)
-		match consumes debugger.openRing(scratches, serial: 0) 'ringed'
-			opened(segment, ring) then return followedProgram(exe, path: path, arguments: arguments, monitored: MonitoredRing.make(segment, name: ring.name.clone()), names: names, filter: filter, input: input)
-			refused(reason) then return refusedRing(reason)
-		end 'ringed'
-	#else
-		match consumes debugger.openBellRing(scratches, serial: 0) 'ringed'
-			opened(segment, door, ring) then return followedProgram(exe, path: path, arguments: arguments, monitored: MonitoredRing.make(segment, name: ring.name.clone(), door: door), names: names, filter: filter, input: input)
-			refused(reason) then return refusedRing(reason)
-		end 'ringed'
-	#endif
+	match consumes debugger.openBellRing(scratches, serial: 0) 'ringed'
+		opened(segment, door, ring) then return followedProgram(exe, path: path, arguments: arguments, monitored: MonitoredRing.make(segment, name: ring.name.clone(), door: door), names: names, filter: filter, input: input)
+		refused(reason) then return refusedRing(reason)
+	end 'ringed'
 end 'monitorCommand'
 
-// MonitoredRing is the ring a monitor follows: its name, its segment and, but with the seed's library, its doorbell.
+// MonitoredRing is the ring a monitor follows: its name, its segment and its doorbell.
 type MonitoredRing
 	var segment as SharedSegment
 	var name as String
-	#if not bootstrap(true)
-		var door as __RingDoor
-	#endif
+	var door as __RingDoor
 
-	#if bootstrap(true)
-		static function make(consumes segment SharedSegment, consumes name String) returns MonitoredRing
-			return MonitoredRing{segment: segment, name: name}
-		end 'make'
-	#else
-		static function make(consumes segment SharedSegment, consumes name String, consumes door __RingDoor) returns MonitoredRing
-			return MonitoredRing{segment: segment, name: name, door: door}
-		end 'make'
-	#endif
+	static function make(consumes segment SharedSegment, consumes name String, consumes door __RingDoor) returns MonitoredRing
+		return MonitoredRing{segment: segment, name: name, door: door}
+	end 'make'
 end 'MonitoredRing'
 
 // refusedRing reports why the monitor has no ring, and gives the monitor's exit code for it.
@@ -108,14 +88,10 @@ function followedProgram(exe String, path FilePath, arguments StringArray, consu
 		printError("{commandline.programName} {commandline.monitorCommandName}: could not run {exe} ({e.displayReason()})\n")
 		return monitorFailedExitCode
 	end 'unstarted'
-	#if bootstrap(true)
-		var fault = followedToExit(child, segment: ring.segment, names: names, filter: filter)
-	#else
-		var fault = try followedToExit(child, door: ring.door, segment: ring.segment, names: names, filter: filter) otherwise (e) 'unfollowed'
-			printError("{commandline.programName} {commandline.monitorCommandName}: could not follow {exe}: {e.text()}\n")
-			return monitorGaveUp(child)
-		end 'unfollowed'
-	#endif
+	var fault = try followedToExit(child, door: ring.door, segment: ring.segment, names: names, filter: filter) otherwise (e) 'unfollowed'
+		printError("{commandline.programName} {commandline.monitorCommandName}: could not follow {exe}: {e.text()}\n")
+		return monitorGaveUp(child)
+	end 'unfollowed'
 	let status = try target.waitForEnd(child, limit: WaitDeadline.none) otherwise (e) 'failed'
 		printError("{commandline.programName} {commandline.monitorCommandName}: could not run {exe} ({e.displayReason()})\n")
 		return monitorGaveUp(child)
@@ -146,93 +122,64 @@ function drainedRunning(mutates segment SharedSegment, names StringArray, filter
 	return drain.lines.count()
 end 'drainedRunning'
 
-#if bootstrap(true)
-	// followedToExit prints the program's events as the ring gives them until the program has ended, and gives the fault that
-	// stopped the reading, if one did.
-	function followedToExit(mutates child StreamingSubprocess, mutates segment SharedSegment, names StringArray, filter commandline.TraceFilter) returns Option with debugger.TraceFault
-		var fault as Option with debugger.TraceFault
-		fault = Option.none
-		while not hasEnded(child) 'running'
-			var drained = 0 as Count
-			if not fault.isSome() 'drain'
-				drained = try drainedRunning(segment, names: names, filter: filter) otherwise (e) 'refused'
-					fault = Option.some(e)
-					continue 'running'
-				end 'refused'
-			end 'drain'
-			if drained == 0 then sleep(tracePollMs)
-		end 'running'
-		return fault
-	end 'followedToExit'
+// What ends a wait of the monitor's while its program runs.
+enum MonitorArrival
+	ringFilled
+	programExited
+	programUnwatched
+end 'MonitorArrival'
 
-	// hasEnded is whether the program has ended, which a poll answers without waiting for it or ending it.
-	function hasEnded(child StreamingSubprocess) returns bool
-		return match child.pollExit() 'poll'
-			running gives false
-			reapedElsewhere gives true
-			exited gives true
-		end 'poll'
-	end 'hasEnded'
-#else
-	// What ends a wait of the monitor's while its program runs.
-	enum MonitorArrival
-		ringFilled
-		programExited
-		programUnwatched
-	end 'MonitorArrival'
+typealias MonitorArrivals = Array with Promise with MonitorArrival
 
-	typealias MonitorArrivals = Array with Promise with MonitorArrival
+// followedToExit prints the program's events as the ring gives them until the program has ended, and gives the fault that
+// stopped the reading, if one did. A ring whose reading faulted is read no more, and its doorbell is not waited for.
+function followedToExit(mutates child StreamingSubprocess, door __RingDoor, mutates segment SharedSegment, names StringArray, filter commandline.TraceFilter) returns Option with debugger.TraceFault throws MonitorStop
+	let watched = try child.openProcess() otherwise (e) 'unopened'
+		throw MonitorStop.unwatched("{e.name}")
+	end 'unopened'
+	let program = watched.identity()
+	watched.close()
+	var arrivals = MonitorArrivals.create(0)
+	arrivals.push(async programExit(program))
+	var ringing = false
+	var fault as Option with debugger.TraceFault
+	fault = Option.none
+	while true 'following'
+		if not fault.isSome() 'reading'
+			_ = try drainedRunning(segment, names: names, filter: filter) otherwise (e) 'refused'
+				fault = Option.some(e)
+				continue 'following'
+			end 'refused'
+			if not ringing 'arming'
+				arrivals.push(async ringFill(door.watch()))
+				ringing = true
+			end 'arming'
+		end 'reading'
+		let at = arrivals.awaitAny() as Count
+		let arrival = try arrivals.remove(at) otherwise panic("monitor: an arrival past its waits")
+		match await arrival 'arrival'
+			ringFilled then ringing = false
+			programExited then break 'following'
+			programUnwatched then throw MonitorStop.unwatched("the wait for it failed")
+		end 'arrival'
+	end 'following'
+	return fault
+end 'followedToExit'
 
-	// followedToExit prints the program's events as the ring gives them until the program has ended, and gives the fault that
-	// stopped the reading, if one did. A ring whose reading faulted is read no more, and its doorbell is not waited for.
-	function followedToExit(mutates child StreamingSubprocess, door __RingDoor, mutates segment SharedSegment, names StringArray, filter commandline.TraceFilter) returns Option with debugger.TraceFault throws MonitorStop
-		let watched = try child.openProcess() otherwise (e) 'unopened'
-			throw MonitorStop.unwatched("{e.name}")
-		end 'unopened'
-		let program = watched.identity()
-		watched.close()
-		var arrivals = MonitorArrivals.create(0)
-		arrivals.push(async programExit(program))
-		var ringing = false
-		var fault as Option with debugger.TraceFault
-		fault = Option.none
-		while true 'following'
-			if not fault.isSome() 'reading'
-				_ = try drainedRunning(segment, names: names, filter: filter) otherwise (e) 'refused'
-					fault = Option.some(e)
-					continue 'following'
-				end 'refused'
-				if not ringing 'arming'
-					arrivals.push(async ringFill(door.watch()))
-					ringing = true
-				end 'arming'
-			end 'reading'
-			let at = arrivals.awaitAny() as Count
-			let arrival = try arrivals.remove(at) otherwise panic("monitor: an arrival past its waits")
-			match await arrival 'arrival'
-				ringFilled then ringing = false
-				programExited then break 'following'
-				programUnwatched then throw MonitorStop.unwatched("the wait for it failed")
-			end 'arrival'
-		end 'following'
-		return fault
-	end 'followedToExit'
+// programExit waits for the program's end, which it does not reap.
+function programExit(consumes program ProcessIdentity) returns MonitorArrival
+	let waited = try program.waitExit() otherwise return MonitorArrival.programUnwatched
+	match waited 'waited'
+		ended then return MonitorArrival.programExited
+		stillRunning then panic("monitor: a wait with no deadline left its program running")
+	end 'waited'
+end 'programExit'
 
-	// programExit waits for the program's end, which it does not reap.
-	function programExit(consumes program ProcessIdentity) returns MonitorArrival
-		let waited = try program.waitExit() otherwise return MonitorArrival.programUnwatched
-		match waited 'waited'
-			ended then return MonitorArrival.programExited
-			stillRunning then panic("monitor: a wait with no deadline left its program running")
-		end 'waited'
-	end 'programExit'
-
-	// ringFill waits for the ring's doorbell.
-	function ringFill(consumes watch __RingWatch) returns MonitorArrival
-		watch.untilFilled(monitorRingFill)
-		return MonitorArrival.ringFilled
-	end 'ringFill'
-#endif
+// ringFill waits for the ring's doorbell.
+function ringFill(consumes watch __RingWatch) returns MonitorArrival
+	watch.untilFilled(monitorRingFill)
+	return MonitorArrival.ringFilled
+end 'ringFill'
 
 // traceNamesOrNone is the table of the names of the executable at path, empty for one that carries none, which then writes no
 // event to name: the monitor runs any program, as maxon's does.

@@ -365,8 +365,32 @@ export function moduleVerify(mutates state ModuleState, p ast.Project, failedBef
 		pruneDiscards(state.checker.typing, module: p.moduleAt(ast.modIndex(state.checker.modID)), t: state.unit.tree())
 		var inert = inertGenerics(p, ms: state.unit, tree: state.unit.tree(), typing: state.checker.typing, functions: functions)
 		state.checker.typing.inertGenerics = inert
+		judgeStringAppends(state.checker, p: p, ms: state.unit, errs: errs)
 	end 'lints'
 end 'moduleVerify'
+
+// judgeStringAppends reports (E3923) each call of the module that appends to an array of bytes the array that toByteArray() makes of a
+// String for it, but those in its support files.
+function judgeStringAppends(c Checker, p ast.Project, ms ast.ModuleState, mutates errs diag.ErrorList)
+	let t = ms.tree()
+	let module = p.moduleAt(ast.modIndex(c.modID))
+	for i in c.typing.calls.inKeyOrder() 'calls'
+		if calledIntrinsic(p, ms: ms, called: c.typing.calls.valueAt(i).fn) != ast.Intrinsic.intrArrayAppend then continue 'calls'
+		let call = ast.nodeOf(c.typing.calls.keyAt(i))
+		if t.kindOf(call) != ast.NodeKind.callExpr or t.listLen(ast.callExprArgsRef(t, id: call)) != 1 then continue 'calls'
+		let copied = ast.through(t, e: ast.argValue(t, id: t.listAt(ast.callExprArgsRef(t, id: call), index: 0 as Count) as ast.NodeID))
+		let maker = recordedCallee(c, t: t, call: copied)
+		if calledIntrinsic(p, ms: ms, called: maker) != ast.Intrinsic.intrStringToByteArray or module.inSupportFile(t.startOf(call)) then continue 'calls'
+		if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: maker).name != toByteArrayMethod then continue 'calls'
+		checkFailFixed(c.modID, off: t.memberNameStart(ast.callExprCallee(t, id: call)), code: diag.errAppendOfStringBytes, msg: "the array that '{toByteArrayMethod}()' makes is only appended — '{appendStringMethod}' appends the String's bytes itself", fix: appendStringFix(t, call: call, copied: copied), errs: errs)
+	end 'calls'
+end 'judgeStringAppends'
+
+// calledIntrinsic is what the built-in called lowers to: intrNone for a function that is none, and for no function.
+function calledIntrinsic(p ast.Project, ms ast.ModuleState, called ast.FuncID) returns ast.Intrinsic
+	if called == ast.noFunc then return ast.Intrinsic.intrNone
+	return ast.funcEntry(ms.funcs, funcReads: p.funcs, f: called).intrinsic
+end 'calledIntrinsic'
 
 // noteUncleanBodies completes, in a lint (Checker.lints), ast.Typing.unsoundBodies, none of which a lint past a failure of the
 // check lowers (ir.hasSoundBody): the functions that the verify's errors since mark stand in, and every other one whose body

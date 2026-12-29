@@ -1,107 +1,80 @@
 // The answer of a held POST: whole, or, once its call has run long enough to be due a notice, a stream of events that the
 // notices and then the answer are sent as.
 
-#if bootstrap(true)
-	// The seed's library answers a request only whole, and tells of no client that goes.
-	function deferPost(consumes exchange HttpExchange, inbox HttpInbox.handle, consumes post String) returns (HttpResponder, HttpAnswered)
-		return exchange.respondLater()
-	end 'deferPost'
+let EventStreamMediaType = HttpFieldValue from "text/event-stream"
 
-	type PostAnswer
-		var responder as HttpResponder
+// A proxy that holds a response back until it ends would hold the notices back with it.
+let AccelBufferingFieldName = HttpFieldName from "X-Accel-Buffering"
 
-		static function over(consumes responder HttpResponder) returns PostAnswer
-			return Self{responder: responder}
-		end 'over'
+let AccelBufferingOff = HttpFieldValue from "no"
 
-		function progressed(consumes self, line Option with String) returns PostAnswer
-			return self
-		end 'progressed'
+let NoCache = HttpFieldValue from "no-cache"
 
-		function answer(consumes self, text String)
-			self.responder.respond(jsonAnswer(StatusCode.ok, body: text))
+// KeepAliveEvent is a comment, which a client reads and drops: the sign of life of a call that named no progress token.
+let KeepAliveEvent = ": running\n\n"
+
+// eventOf is the event that carries message, which is one line.
+function eventOf(message String) returns String
+	return "data: {message}\n\n"
+end 'eventOf'
+
+// deferPost defers the answer of a POST and has inbox told, under the name post, should its client go first.
+function deferPost(consumes exchange HttpExchange, inbox HttpInbox.handle, consumes post String) returns (HttpResponder, HttpAnswered)
+	return exchange.respondLaterWatching(inbox.post(HttpInbox.Message.clientGone(post)))
+end 'deferPost'
+
+union PostAnswer
+	whole(responder HttpResponder)
+	streamed(stream HttpStream)
+
+	static function over(consumes responder HttpResponder) returns PostAnswer
+		return PostAnswer.whole(responder)
+	end 'over'
+
+	// progressed sends the event of a notice that is due: line, or a comment where the call named no token. The first
+	// one opens the stream.
+	function progressed(consumes self, line Option with String) returns PostAnswer
+		let event = match line 'notice'
+			some(message) gives eventOf(message)
+			none gives KeepAliveEvent
+		end 'notice'
+		match consumes self 'answer'
+			whole(responder) then return sentOn(responder.openStream(StatusCode.ok, fields: eventStreamFields()), event: event)
+			streamed(stream) then return sentOn(stream, event: event)
 		end 'answer'
+	end 'progressed'
 
-		function abandon(consumes self)
-			self.responder.abandon()
-		end 'abandon'
-	end 'PostAnswer'
-#else
-	let EventStreamMediaType = HttpFieldValue from "text/event-stream"
+	function answer(consumes self, text String)
+		match consumes self 'held'
+			whole(responder) then responder.respond(jsonAnswer(StatusCode.ok, body: text))
+			streamed(stream) then endedWith(stream, event: eventOf(text))
+		end 'held'
+	end 'answer'
 
-	// A proxy that holds a response back until it ends would hold the notices back with it.
-	let AccelBufferingFieldName = HttpFieldName from "X-Accel-Buffering"
-
-	let AccelBufferingOff = HttpFieldValue from "no"
-
-	let NoCache = HttpFieldValue from "no-cache"
-
-	// KeepAliveEvent is a comment, which a client reads and drops: the sign of life of a call that named no progress token.
-	let KeepAliveEvent = ": running\n\n"
-
-	// eventOf is the event that carries message, which is one line.
-	function eventOf(message String) returns String
-		return "data: {message}\n\n"
-	end 'eventOf'
-
-	// deferPost defers the answer of a POST and has inbox told, under the name post, should its client go first.
-	function deferPost(consumes exchange HttpExchange, inbox HttpInbox.handle, consumes post String) returns (HttpResponder, HttpAnswered)
-		return exchange.respondLaterWatching(inbox.post(HttpInbox.Message.clientGone(post)))
-	end 'deferPost'
-
-	union PostAnswer
-		whole(responder HttpResponder)
-		streamed(stream HttpStream)
-
-		static function over(consumes responder HttpResponder) returns PostAnswer
-			return PostAnswer.whole(responder)
-		end 'over'
-
-		// progressed sends the event of a notice that is due: line, or a comment where the call named no token. The first
-		// one opens the stream.
-		function progressed(consumes self, line Option with String) returns PostAnswer
-			let event = match line 'notice'
-				some(message) gives eventOf(message)
-				none gives KeepAliveEvent
-			end 'notice'
-			match consumes self 'answer'
-				whole(responder) then return sentOn(responder.openStream(StatusCode.ok, fields: eventStreamFields()), event: event)
-				streamed(stream) then return sentOn(stream, event: event)
-			end 'answer'
-		end 'progressed'
-
-		function answer(consumes self, text String)
-			match consumes self 'held'
-				whole(responder) then responder.respond(jsonAnswer(StatusCode.ok, body: text))
-				streamed(stream) then endedWith(stream, event: eventOf(text))
-			end 'held'
+	function abandon(consumes self)
+		match consumes self 'answer'
+			whole(responder) then responder.abandon()
+			streamed(stream) then stream.abandon()
 		end 'answer'
+	end 'abandon'
+end 'PostAnswer'
 
-		function abandon(consumes self)
-			match consumes self 'answer'
-				whole(responder) then responder.abandon()
-				streamed(stream) then stream.abandon()
-			end 'answer'
-		end 'abandon'
-	end 'PostAnswer'
+function sentOn(consumes stream HttpStream, event String) returns PostAnswer
+	var sending = stream
+	sending.send(event)
+	return PostAnswer.streamed(sending)
+end 'sentOn'
 
-	function sentOn(consumes stream HttpStream, event String) returns PostAnswer
-		var sending = stream
-		sending.send(event)
-		return PostAnswer.streamed(sending)
-	end 'sentOn'
+function endedWith(consumes stream HttpStream, event String)
+	var sending = stream
+	sending.send(event)
+	sending.finish()
+end 'endedWith'
 
-	function endedWith(consumes stream HttpStream, event String)
-		var sending = stream
-		sending.send(event)
-		sending.finish()
-	end 'endedWith'
-
-	function eventStreamFields() returns HttpFields
-		var fields = HttpFields.create()
-		fields.add(HttpFieldName.contentType, value: EventStreamMediaType)
-		fields.add(AccelBufferingFieldName, value: AccelBufferingOff)
-		fields.add(HttpFieldName.cacheControl, value: NoCache)
-		return fields
-	end 'eventStreamFields'
-#endif
+function eventStreamFields() returns HttpFields
+	var fields = HttpFields.create()
+	fields.add(HttpFieldName.contentType, value: EventStreamMediaType)
+	fields.add(AccelBufferingFieldName, value: AccelBufferingOff)
+	fields.add(HttpFieldName.cacheControl, value: NoCache)
+	return fields
+end 'eventStreamFields'

@@ -609,13 +609,9 @@ type PtraceHost implements DebugHost
 
 	function parkReports(mutates self)
 		if child.waits.isParked(WakeSource.event) then return
-		#if bootstrap(true)
-			child.waits.park(WakeSource.event, arrival: async lookedAgain(WakeSource.event))
-		#else
-			let reports = try self.traced() otherwise return
-			let arrival = reports.reportArrival(TraceWaitTarget.process(processId as DebuggeeProcessId))
-			child.waits.park(WakeSource.event, arrival: async reportCame(arrival))
-		#endif
+		let reports = try self.traced() otherwise return
+		let arrival = reports.reportArrival(TraceWaitTarget.process(processId as DebuggeeProcessId))
+		child.waits.park(WakeSource.event, arrival: async reportCame(arrival))
 	end 'parkReports'
 
 	function waitCounts() returns WaitCounts
@@ -721,9 +717,7 @@ type PtraceHost implements DebugHost
 		let i = self.stoppedIndex(id)
 		return match event 'event'
 			cloneEvent gives self.cloned(i, collecting: collecting)
-			#if not bootstrap(true)
-				exitEvent gives self.leavingAt(i)
-			#endif
+			exitEvent gives self.leavingAt(i)
 			otherEvent gives self.answered(self.executedAt(i), event: event, collecting: collecting)
 			signalStop gives self.signalled(i, signal: signal, collecting: collecting)
 		end 'event'
@@ -743,30 +737,26 @@ type PtraceHost implements DebugHost
 	// the host knew of that thread is the id's from then on, a stop it owes among it, and what it knew of the others goes with them,
 	// their kept stops too. A break-in still owed is sent again, since a thread that had taken the signal may be among the ended ones.
 	function executedAt(mutates self, i Count) returns Count
-		#if bootstrap(true)
-			return i
-		#else
-			let id = self.threadAt(i).id
-			let former = trace.executedAs(id as DebuggeeThreadId)
-			if not former.isSome() then return i
-			let had = former.unwrap() as Count
-			let before = self.indexOf(had)
-			var t = self.threadAt(before.unwrap() if before.isSome() else i)
-			t.id = id
-			t.stopped = true
-			t.leaving = false
-			threads.clear()
-			threads.push(t)
-			var kept = HostEvents.create(0)
-			for event in queued 'stops'
-				let of = eventThread(event)
-				if not of.isSome() or of.holds(had) then kept.push(event.clone())
-			end 'stops'
-			queued = kept
-			leaderGone = false
-			self.breakInAgain()
-			return 0
-		#endif
+		let id = self.threadAt(i).id
+		let former = trace.executedAs(id as DebuggeeThreadId)
+		if not former.isSome() then return i
+		let had = former.unwrap() as Count
+		let before = self.indexOf(had)
+		var t = self.threadAt(before.unwrap() if before.isSome() else i)
+		t.id = id
+		t.stopped = true
+		t.leaving = false
+		threads.clear()
+		threads.push(t)
+		var kept = HostEvents.create(0)
+		for event in queued 'stops'
+			let of = eventThread(event)
+			if not of.isSome() or of.holds(had) then kept.push(event.clone())
+		end 'stops'
+		queued = kept
+		leaderGone = false
+		self.breakInAgain()
+		return 0
 	end 'executedAt'
 
 	// stoppedIndex is the index of a thread that reported a stop, now known stopped: a thread born traced may report its first stop
@@ -1064,12 +1054,10 @@ type PtraceHost implements DebugHost
 	// thread, or a signal the thread is to take at its release.
 	function drainedStop(mutates self, id Count, signal Count, event TraceEvent)
 		var i = self.stoppedIndex(id)
-		#if not bootstrap(true)
-			if event == TraceEvent.exitEvent 'leaving'
-				_ = self.leavingAt(i)
-				return
-			end 'leaving'
-		#endif
+		if event == TraceEvent.exitEvent 'leaving'
+			_ = self.leavingAt(i)
+			return
+		end 'leaving'
 		if event == TraceEvent.otherEvent then i = self.executedAt(i)
 		if event == TraceEvent.cloneEvent then self.learnBorn(id)
 		var trap = StopTrap.noTrap
@@ -1176,11 +1164,9 @@ type PtraceHost implements DebugHost
 	end 'close'
 end 'PtraceHost'
 
-#if not bootstrap(true)
-	function reportCame(consumes arrival Promise with bool) returns Arrival
-		return Arrival.woke(WakeSource.event if await arrival else WakeSource.untraced)
-	end 'reportCame'
-#endif
+function reportCame(consumes arrival Promise with bool) returns Arrival
+	return Arrival.woke(WakeSource.event if await arrival else WakeSource.untraced)
+end 'reportCame'
 
 let threadPastList = "debugger: a traced thread past the list"
 
