@@ -136,7 +136,7 @@ opened it, since a `try` that leaves the scope while the handle is live is itsel
 | `notifyExit(message)` | `ExitWatch` | `ProcessError` | Arms a `services.PostedMessage` that the runtime posts to its service once, when the process has ended (at once where it had). |
 | `kill()` | — | `ProcessError` | `signal(Signal.kill)`: `TerminateProcess` with the exit code 1 on Windows, SIGKILL on Linux and macOS. |
 | `signal(signal)` | — | `ProcessError` | Sends the signal to that process alone, never to another that took its id. A request: the process may handle or ignore it, and `waitExit` confirms an end. |
-| `killTree()` | `TreeEnd` | `ProcessError` | Ends the process and the tree below it: `ended`, or `left` with what is left of it ([TreeLeft](#treeleft)): `survived` where part of it still ran five seconds after, or, on Linux, where a process of it never showed its stop, which may have started one that its kill then sent out of the tree, and `refused(osError)` where part of it runs because the system refused to signal it. |
+| `killTree()` | `TreeEnd` | `ProcessError` | Ends the process and the tree below it: `ended`, or `left` with what is left of it ([TreeLeft](#treeleft)): `survived` where a process of it was seen to run on five seconds after, `refused(osError)` where part of it runs because the system refused to signal it, and `unconfirmed(reason)` where none was seen to run and nothing can say that the tree has ended: its bound passed before the end was done, its processes could not all be listed, or, on Linux, a process of it never showed its stop, which may have started one that its kill then sent out of the tree. |
 | `close()` | — | — | Lets go of the host's hold on the process. The process itself is untouched. |
 
 `details()` says `ended` for a figure of a process that has ended, `denied` for one the host keeps from this user, and `unsupported` for one the
@@ -333,13 +333,13 @@ union TreeLeft
 end 'TreeLeft'
 ```
 
-What an end of a process tree left of it. `survived` means part of the tree still ran after the end's bound. `refused` means part of
+What an end of a process tree left of it. `survived` means a process of the tree was seen to run on after the end. `refused` means part of
 the tree runs because the system refused the signal that would end it (on Windows, the access to end it), with the system's error: a
 sandbox or a security policy that lets a process be seen and not ended. `unconfirmed` means nothing can say that the tree has ended,
-so a process of it may run on, with the reason: the kill was refused and no wait saw the child end within five seconds, the handle
-was released, or, on Linux, the run's helper process (`maxon-reaper`) had ended before the end, which then reached what it could.
-`MxSubprocessError.treeNotEnded`, `TreeEnd.left` and `WaitRefusal.treeNotEnded` carry it, and `killTree()` leaves `survived` or
-`refused` alone.
+so a process of it may run on, with the reason: the time for the end passed before it was done, its processes could not all be
+listed, the kill was refused and no wait saw the child end within five seconds, the handle was released, or, on Linux, the run's
+helper process (`maxon-reaper`) had ended before the end, which then reached what it could. `MxSubprocessError.treeNotEnded`,
+`TreeEnd.left` and `WaitRefusal.treeNotEnded` carry it.
 
 | Member | Returns | Description |
 |--------|---------|-------------|

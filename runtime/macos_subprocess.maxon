@@ -315,9 +315,9 @@
 		let pid = wordAt(wait, offset: waitPidOffset)
 		let watch = eventProcessNew(pid)
 		if watch == noEntry 'unwatched'
-			let ended = endAndReap(run, pid: pid)
+			let verdict = endAndReap(run, pid: pid)
 			closeOurEnds(wait)
-			if not ended then return treeLeftFailure(failureClassTreeNotEnded, refused: endRefusalOf(wait))
+			if verdict != leftEnded then return treeLeftFailure(failureClassTreeNotEnded, refused: endRefusalOf(wait), left: verdict)
 			return setupFailure()
 		end 'unwatched'
 		__Raw.storeWord(wait, offset: waitChildOffset, value: pid)
@@ -376,11 +376,11 @@
 	// ended too; then round after round of the one rule of membership (adoptRound) the end stops each process it adds, kills every
 	// member newest first by its identity, the child last, then the anchor with its group, which reaches a process the listings missed,
 	// waits for them, and lists the group again, which the anchor's zombie holds, until it holds no live member (endWalked, as the end
-	// of the descendants does), at most treeEndMostMs. It says whether the end was complete. The child is reaped after the end, by the
+	// of the descendants does), at most treeEndMostMs. It gives the end's verdict (endVerdict). The child is reaped after the end, by the
 	// run's wait or treeEnded. What the end before it left running is of the tree too (waitRemainedOffset): the anchor of a run that a
 	// member started is found through that member alone. One that names keeps what it ended in the wait (noteLeft). The terminal comes
 	// back once the tree has ended: no anchor of a run below is left then that could move it.
-	function runTreeEnded(wait Count, names bool) returns bool
+	function runTreeEnded(wait Count, names bool) returns Count
 		let run = runOfWait(wait)
 		let group = runGroup(run)
 		let deadline = treeEndDeadline()
@@ -398,7 +398,7 @@
 		__Raw.storeWord(wait, offset: waitRemainedOffset, value: foundKept(list, complete: verdict == leftEnded))
 		if anchor != noMember then memberRelease(anchor)
 		terminalReturned(wait)
-		return verdict == leftEnded
+		return verdict
 	end 'runTreeEnded'
 
 	// runGroup is the id of the group of an attached run's tree, its anchor's.
@@ -447,10 +447,10 @@
 	end 'anchoredGroupRuns'
 
 	// endTree ends the run's tree (runTreeEnded) and gives 0: no signal goes by an id that the tree does not hold. An end that was not
-	// complete, whatever its verdict (endVerdict), leaves the end not seen (waitSweptOffset) until one that is follows it.
+	// complete leaves its verdict (waitSweptOffset) until one that is follows it.
 	function endTree(wait Count, names bool) returns Count
-		let complete = runTreeEnded(wait, names: names)
-		__Raw.storeWord(wait, offset: waitSweptOffset, value: unset if complete else set)
+		let verdict = runTreeEnded(wait, names: names)
+		__Raw.storeWord(wait, offset: waitSweptOffset, value: unset if verdict == leftEnded else verdict)
 		return 0
 	end 'endTree'
 
@@ -469,14 +469,14 @@
 	end 'exitedNow'
 
 	// endAndReap ends the tree of a child that no wait has taken, where the caller may block, by the one end of a run's tree
-	// (runTreeEnded), waits for the child, and says whether the end was complete. A child that the end left running, or that a tracer
+	// (runTreeEnded), waits for the child, and gives the end's verdict. A child that the end left running, or that a tracer
 	// holds, is waited for by the passes instead (unwatchedKept).
-	function endAndReap(run Count, pid Count) returns bool
+	function endAndReap(run Count, pid Count) returns Count
 		let wait = waitOf(run)
-		let ended = runTreeEnded(wait, names: false)
-		if not childWaited(wait, child: pid, options: noWaitOptions if ended else waitNoHang) then unwatchedKept(pid)
+		let verdict = runTreeEnded(wait, names: false)
+		if not childWaited(wait, child: pid, options: noWaitOptions if verdict == leftEnded else waitNoHang) then unwatchedKept(pid)
 		remainedLetGo(wait)
-		return ended
+		return verdict
 	end 'endAndReap'
 
 	// treeRuns is whether the group of the run's anchor has a member that has not ended but the anchor (anchoredGroupRuns), which is

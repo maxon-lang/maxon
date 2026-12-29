@@ -1,0 +1,56 @@
+// An end whose bound has passed as it sends a kill gives that kill no time to be seen to take (killsLate): a process of it that still
+// runs is not one that the end saw run on, and the end is unfinished. The end is of the descendants. The test holds it once it has
+// waited for what its first kills reached (lateHold), starts a child there, lets the bound that those kills began pass, and has the
+// kill of that child lost (testLoseKills), so that the child runs whatever the host does. The bound is the short one
+// (testShortTreeEnd). A kill that macOS loses is sent again (killConfirmed), so this is not macOS's. The child is let end by itself
+// before the next end, which is complete: on Windows the job keeps that the child was sent its kill, and no later end sends another.
+// with: runtime/members
+// with: runtime/ends
+// unsupported-targets: arm64-macos, wasm32-wasi
+// deadline-ms: 60000
+//> an end whose late kill was lost is unfinished: true
+//> the process of that kill still runs: true
+//> the next end is complete: true
+
+let firstLine = "first"
+
+let lateLine = "late"
+
+// Where an end is held once it has waited for what its first kills reached: after its round on Windows, whose members a job ends.
+#if os(Windows)
+	let lateHold = testHoldEndRound
+#else
+	let lateHold = testHoldEndKilled
+#endif
+
+function main() returns ExitCode
+	if servedAsMember() then return 0
+	if not schedPin() then panic("main cannot keep its thread")
+	let rendezvous = rendezvousOpen()
+	_ = spawnMember(firstLine, rendezvous: rendezvous)
+	let first = heldMember(rendezvous, line: firstLine, step: "the first child")
+	let ending = endBegun(lateHold or testShortTreeEnd)
+	if not awaitHeld(lateHold) then panic("the end was never held after its kills")
+	let started = spawnMember(lateLine, rendezvous: rendezvous)
+	let late = heldMember(rendezvous, line: lateLine, step: "the child started after the first kills")
+	let lateOpen = opened(started)
+	greenSleep(shortTreeEndMs * nanosPerMilli)
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: testLoseKills)
+	endReturned(ending)
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
+	let unfinished = endAnswer(ending) == descendantsEndUnfinished
+	if not unfinished then _ = completeOrSaid(ending)
+	print("an end whose late kill was lost is unfinished: {unfinished}\n")
+	print("the process of that kill still runs: {not openHasEnded(lateOpen)}\n")
+	endDropped(ending)
+	memberLetEnd(late)
+	let next = endBegun(0)
+	endReturned(next)
+	print("the next end is complete: {completeOrSaid(next)}\n")
+	endDropped(next)
+	osProcessClose(lateOpen)
+	memberLetGo(first)
+	rendezvousClose(rendezvous)
+	schedUnpin()
+	return 0
+end 'main'

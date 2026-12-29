@@ -819,9 +819,10 @@ release's version as its heading when the release is cut.
   file that the search found. The file found is still the one started. A batch file on Windows is as before.
   Fix: a child that needs its own path asks `Process.executablePath()`; a parent whose child reads it from its first
   argument starts it with `Executable.path` of an absolute path.
-- A `TreeEnd` is `ended` or `left(found)`, where `found` is a `TreeLeft`: `survived` (part of the tree ran on after the
-  end), `refused(osError)` (the system refused the signal that would end it, which 0.7.0 answered as `survived`) or
-  `unconfirmed(reason)`. `MxSubprocessError.treeNotEnded` and `WaitRefusal.treeNotEnded` carry that `TreeLeft` in place
+- A `TreeEnd` is `ended` or `left(found)`, where `found` is a `TreeLeft`: `survived` (a process of the tree was seen to
+  run on after the end), `refused(osError)` (the system refused the signal that would end it, which 0.7.0 answered as
+  `survived`) or `unconfirmed(reason)` (nothing can say that the tree has ended, as where the time for the end passed
+  before it was done or its processes could not all be listed). `MxSubprocessError.treeNotEnded` and `WaitRefusal.treeNotEnded` carry that `TreeLeft` in place
   of the `osError`, and `survived` has no code, where it was 31. Their reasons say what is left of the tree.
   Fix: match a `TreeEnd` by `ended` and `left(found)`, and a `TreeLeft` by `survived`, `refused(osError)` and
   `unconfirmed(reason)`; read the `TreeLeft` of `treeNotEnded` where a program read its `osError`.

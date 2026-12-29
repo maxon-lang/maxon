@@ -1267,10 +1267,12 @@
   -4, which a signal that `Signal.number()` calls `unsupported` never reaches the row for (Windows gives the kill alone). The
   signal is a request that `waitExit` confirms. **`killTree()` answers a `TreeEnd`** (the union that `StreamingSubprocess.endTree`
   gives, now declared beside `OsErrorCode` in the process module that both modules can name): `ended` for the row's 0,
-  `left(survived)` for -3 and `left(refused(osError))` for -4 (the system refused a signal of the end), and throws `notPermitted` for -2 (the host refused the end of the root, nothing ended, as `kill`
-  and `signal` throw it) and `notFound` for -1 (a handle that no longer names a tree); `left(unconfirmed(reason))` is
-  `StreamingSubprocess.endTree`'s alone (its kill refused and no wait saw the child end, the child released, or a Linux run whose reaper
-  had ended), never `killTree`'s. **Linux and macOS: success means that every process FOUND was
+  `left(survived)` for -3 (a process was seen to run on), `left(refused(osError))` for -4 (the system refused a signal of the end)
+  and `left(unconfirmed(reason))` for -5 (none was seen to run on and nothing says that the tree has ended: the time for the end
+  passed before it was done, or the processes could not all be listed), and throws `notPermitted` for -2 (the host refused the end
+  of the root, nothing ended, as `kill` and `signal` throw it) and `notFound` for -1 (a handle that no longer names a tree).
+  `StreamingSubprocess.endTree` answers `unconfirmed` for more (its kill refused and no wait saw the child end, the child released,
+  or a Linux run whose reaper had ended). **Linux and macOS: success means that every process FOUND was
   ended, not that no descendant remains.** On Linux the shape that escapes: root, then a middle process that has exited, then a
   grandchild that was re-parented to init: it is ended only if it is in a process group that the root leads, and otherwise it is
   left running and the answer is still `ended`. Under a root that is the child of a run of a Maxon program that grandchild is
@@ -1560,8 +1562,10 @@
   signal number that the library hands over is the host's own (`Signal.number()`); `0` and a number the host has none for never reach
   the row. `processEndTree(handle)` ends the process and the tree below it as the host knows it, whoever started it, and answers `0`
   once none is left running, `-1` for a word that names no open process, for a root that has ended on Linux and macOS and for a root
-  whose id another process has taken, `-2` where the end of the root was refused (nothing was ended) and `-3` where part of the tree
-  still ran, or the tree still made processes, five seconds after its first kills (`killedDeadline`), its error the last failure's. **The tree is the host's, and every act on it is
+  whose id another process has taken, `-2` where the end of the root was refused (nothing was ended), and where the end was not
+  complete `-3` where a process of the tree was seen to run on after the end's bound, five seconds after its first kills
+  (`killedDeadline`), `-4` where the system refused a signal of the end and `-5` where none was seen to run on and nothing says that
+  the tree has ended (the bound passed before the end was done, or the processes could not all be listed), the last failure saying why. **The tree is the host's, and every act on it is
   tied to the identity of the process it is on, never to an id alone.** On Linux it is the process, stopped first, by its own
   identity, so that it forks no more, and what descends from it by parent, walked down from the root through the children of each
   member (`/proc/<pid>/task/<tid>/children`, so that no process outside the tree is read; where a kernel has no such file, one
@@ -1774,7 +1778,8 @@
   (`routeEnded`) first run the route as a run of its own with the verb `dump` or `end` as one more argument, which reaches the program
   and its tree where the child's id and job reach nothing of them. The `dump` run is bounded by the dump grace, which starts once it has
   exited; the `end` run is bounded by twice the tree's end bound; a route whose program exits other than 0 is a dump not asked, and an
-  end that was not complete (`TreeLeft.survived`). A word that names no live child is skipped, and the interpreter halts on the row of a child that has not been collected.
+  end that was not complete: `TreeLeft.refused` for the exit code 6, and `unconfirmed` for any other, for a route that could not start
+  and for one ended at its bound. A word that names no live child is skipped, and the interpreter halts on the row of a child that has not been collected.
 - **`__Builtins.subprocessResultUsage` and `subprocessChildUsage` give the most memory a child had committed** (figure 4, bit 2 of
   figure 0) where the system keeps it of a process that has ended: Windows' peak pagefile usage. Linux and macOS do not (a reaped
   Linux child has no address space to read `VmPeak` from, `wait4` gives no such figure, and macOS's footprint peak is read from a live
@@ -2613,10 +2618,11 @@
   it, on Linux it calls `setsid`
   and on macOS the spawn has `POSIX_SPAWN_SETSID`, and a POSIX child that has ended is waited for by the event queue as it takes the child's exit (the
   child's pidfd on Linux, its `EVFILT_PROC` on macOS), where no green thread waits on it, which would keep the program from ending while it runs. A wait for a child's exit parks on the event queue until the child's process object says it has ended: its pidfd on Linux, its `EVFILT_PROC` on macOS, and on Windows a wait completion packet that ties the child's process handle to the completion port. The job object that holds a Windows child's tree is never asked for the exit, since Windows does not promise to deliver a job's messages; a Windows whose ntdll lacks the packets (`NtCreateWaitCompletionPacket`, `NtAssociateWaitCompletionPacket` and `NtCancelWaitCompletionPacket`, which Windows 8 has; builds of Wine that do not implement them) stops a program that starts a child it waits for, with a message that says so, as a Linux without `pidfd_open` does. A Windows child is created suspended inside the program's job, which the program put itself in as it started and whose one handle it holds, so that the job ends its members as the program ends; it joins the jobs of its run, which nest inside that job, and only then runs, so no instant passes in which it runs outside them (Go's `syscall/exec_windows.go` creates a child running and its `os/exec` makes no job; `PROC_THREAD_ATTRIBUTE_JOB_LIST`, which would create the child inside the run's jobs, is refused by `CreateProcessW` for some packaged (MSIX) programs, the Store's `pwsh` among them). Windows 10 and later is the floor of a program that runs a child. This program holds the only handle of the run's outer job, which ends its members as the handle closes: a program that ends while a start is in progress, however it ends, leaves no child (`tests/runtime/a-start-that-the-process-s-end-overtakes-leaves-no-child.maxon`), and neither does one that is killed hard while its child runs (`tests/library/a-program-killed-hard-ends-the-tree-of-its-attached-run.maxon`). A POSIX child starts with the default action of every signal but SIGHUP and SIGINT, whatever this process inherited (the Linux child resets them before its `execve`, the macOS spawn has `POSIX_SPAWN_SETSIGDEF`), as Go's `os/exec` children do, so neither an ignore of SIGPIPE or SIGXFSZ that the program was started with nor the runtime's own is handed down (`tests/run/a-child-gets-the-default-action-of-a-signal-that-the-runtime-ignores.maxon`). A deadline ends the child and the tree it started and keeps the
-  output it had written (the result's kind is `timedOut`, or `treeNotEnded` when part of the tree still ran five seconds after the
+  output it had written (the result's kind is `timedOut`, or `treeNotEnded` when the end was not complete, five seconds after the
   kill), and `subprocessEndTree` does the same for a child whether or not a wait is parked on it, which sees the child's exit
-  that the end makes (0, -3 for a tree still running after the bound, -1 for a word that names no live child, for a Linux run whose
-  reaper had ended, of whose tree a process may run on (`endLeft`), and for an attached
+  that the end makes (0, -3 where a process of the tree was seen to run on after the bound, -4 where the system refused a signal of the end, -1 for
+  a word that names no live child, for a tree that nothing can say has ended (`endLeft`: the bound passed before the end was done,
+  its processes could not all be listed, or a Linux run's reaper had ended), and for an attached
   child whose wait has given its result, so after a collected wait it is -1); it and the deadline make one end of the tree, and
   the second answers what the first left. A deadline that passes after the child's exit ends the tree in the same way, and where part
   of the tree still runs after the bound the run answers `treeNotEnded` (cause a deadline) too, with the streams a process still

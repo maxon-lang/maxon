@@ -16,7 +16,7 @@
 	let detailsRoomBytes = 4096 as Count
 
 	// The record that the end's green thread shares with the test: the green thread, what the end answered, the byte array of its report,
-	// and the open process whose tree it ends where it is the end of one (treeEndBegun).
+	// and, of an end of an open process's tree (treeEndBegun), the process and the words of the failure that the end recorded.
 	let endGreenOffset = 0 as Count
 
 	let endAnswerOffset = 8 as Count
@@ -25,7 +25,9 @@
 
 	let endOpenOffset = 24 as Count
 
-	let endBytes = 32 as Count
+	let endFailureOffset = 32 as Count
+
+	let endBytes = 40 as Count
 
 	// endBegun sets a hold alone and starts an end of the descendants, and gives its record, which endDropped gives back.
 	export function endBegun(hold Count) returns Count
@@ -43,6 +45,7 @@
 		let ending = alloc(endBytes)
 		__Raw.storeWord(ending, offset: endReportOffset, value: reportNew())
 		__Raw.storeWord(ending, offset: endOpenOffset, value: open)
+		__Raw.storeWord(ending, offset: endFailureOffset, value: 0)
 		__Raw.storeWord(ending, offset: endGreenOffset, value: startHelper(runner, argument: ending))
 		return ending
 	end 'begun'
@@ -64,6 +67,7 @@
 	function treeEndRunner(g Count) returns Count
 		let ending = greenArgument(g, index: 0)
 		__Raw.storeWord(ending, offset: endAnswerOffset, value: osProcessEndTree(__Raw.loadWord(ending, offset: endOpenOffset)))
+		__Raw.storeWord(ending, offset: endFailureOffset, value: subprocessLastErrorMessage())
 		testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
 		return 0
 	end 'treeEndRunner'
@@ -77,6 +81,35 @@
 	export function endAnswer(ending Count) returns Count
 		return __Raw.loadWord(ending, offset: endAnswerOffset)
 	end 'endAnswer'
+
+	// endFailure is the words of the failure that the end of an open process's tree recorded, empty where it recorded none.
+	export function endFailure(ending Count) returns String
+		return textOf(__Raw.loadWord(ending, offset: endFailureOffset))
+	end 'endFailure'
+
+	// failureSaid is the words of the last failure that the calling green thread recorded, empty where it recorded none.
+	export function failureSaid() returns String
+		let message = subprocessLastErrorMessage()
+		let said = textOf(message)
+		dropBytes(message)
+		return said
+	end 'failureSaid'
+
+	function textOf(bytes Count) returns String
+		return stringOfBytes(collectionData(bytes), length: collectionLength(bytes))
+	end 'textOf'
+
+	// runEndSaid is what an end of a run's tree answers (subprocessEndTree) with the tests' holds set, in words.
+	export function runEndSaid(run Count, holds Count) returns String
+		testHoldsChange(schedulerOfThread(), clear: everyHold, add: holds)
+		let answer = subprocessEndTree(run)
+		testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
+		if answer == 0 then return "ended"
+		if answer == endTreeSurvived then return "survived"
+		if answer == endTreeRefused then return "refused, {failureSaid()}"
+		if answer == endTreeUnconfirmed then return "unconfirmed, {failureSaid()}"
+		panic("an end of a run's tree answered none of its words")
+	end 'runEndSaid'
 
 	export function endIsComplete(ending Count) returns bool
 		return descendantsEndComplete(endAnswer(ending))
@@ -199,6 +232,8 @@
 
 	export function endDropped(ending Count)
 		dropBytes(__Raw.loadWord(ending, offset: endReportOffset))
+		let failure = __Raw.loadWord(ending, offset: endFailureOffset)
+		if failure != 0 then dropBytes(failure)
 		free(ending)
 	end 'endDropped'
 

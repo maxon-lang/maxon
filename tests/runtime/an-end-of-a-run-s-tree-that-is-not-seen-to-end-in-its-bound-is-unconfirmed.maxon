@@ -1,0 +1,66 @@
+// An end of a run's tree that does not see the tree end within its bound, having seen no process of it run on, answers that nothing can
+// say whether one does (endTreeUnconfirmed), and never that part of the tree survived. On Windows another holds the claim of the run's
+// job past the bound (treeClaimed), so the end looks at no member. On Linux the run's reaper, which alone says that no process of the
+// tree runs, is stopped by a tracer and the child then ends. The next end, once nothing holds the tree, ends it. The bound is the short
+// one (testShortTreeEnd).
+// with: runtime/members
+// with: runtime/ends
+// with: runtime/runs
+// with: runtime/reapers
+// unsupported-targets: arm64-macos, wasm32-wasi
+// model-gap: processes
+// deadline-ms: 60000
+//> an end that does not see the tree end: unconfirmed, the time for its end passed before it was done
+//> the next end: ended
+
+let childLine = "child"
+
+#if os(Linux)
+	let ptraceDetach = 17 as Count
+#endif
+
+function main() returns ExitCode
+	if servedAsMember() then return 0
+	if not schedPin() then panic("main cannot keep its thread")
+	let rendezvous = rendezvousOpen()
+	let argv = bytesWithOwnBox()
+	token(argv, text: ownPath())
+	token(argv, text: awaitVerb)
+	token(argv, text: portOfRendezvous(rendezvous))
+	token(argv, text: childLine)
+	let run = tokensSpawned(argv, argc: 4, output: spawnOutputDiscard, flags: 0)
+	if run == noHandle then panic("the child did not start")
+	endHeld(run, member: heldMember(rendezvous, line: childLine, step: "the run's child"))
+	subprocessReleaseHandle(run)
+	rendezvousClose(rendezvous)
+	schedUnpin()
+	return 0
+end 'main'
+
+function endSays(run Count)
+	print("an end that does not see the tree end: {runEndSaid(run, holds: testShortTreeEnd)}\n")
+end 'endSays'
+
+#if os(Windows)
+	// endHeld makes an end of a run whose job this holds, and another once it has let the job go.
+	function endHeld(run Count, member Count)
+		let tree = outerTree(runWaitOf(run))
+		if not treeClaimed(tree, deadline: eventNoDeadline, greenThread: greenWalk()) then panic("the run's job was not claimed")
+		endSays(run)
+		treeLetGo(tree)
+		print("the next end: {runEndSaid(run, holds: 0)}\n")
+		memberLetGo(member)
+	end 'endHeld'
+#endif
+
+#if os(Linux)
+	// endHeld makes an end of a run whose reaper is stopped and whose child has ended, and another once the reaper goes on.
+	function endHeld(run Count, member Count)
+		let reaper = parentOf(memberPid(member))
+		reaperTraceStopped(reaper)
+		memberLetEnd(member)
+		endSays(run)
+		reaperTraced(ptraceDetach, pid: reaper)
+		print("the next end: {runEndSaid(run, holds: 0)}\n")
+	end 'endHeld'
+#endif

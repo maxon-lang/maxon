@@ -1,0 +1,76 @@
+// An end of a child that has a launcher route (subprocessLauncherRoute), whose own tree it ends, is complete only where the route's
+// program says that the tree below the launcher ended, by exiting 0. askSignalRefusedExitCode says that the system refused a signal of
+// that tree. Any other exit, and a program that could not start, tell nothing of the tree's processes; a program ended at the route's
+// bound ran out of time. No program of a route says that it saw a process run on. The route here is this program run again, whose
+// second argument says how it ends. Each child has ended before its end is made, so the answer is the route's. The last route's bound
+// is the short one (testShortTreeEnd).
+// with: runtime/members
+// with: runtime/ends
+// unsupported-targets: wasm32-wasi
+// deadline-ms: 60000
+//> a route that ends its tree: ended
+//> a route refused a signal: refused, os error 5
+//> a route that exits with another code: unconfirmed, its processes could not all be listed
+//> a route that cannot start: unconfirmed, its processes could not all be listed
+//> a route ended at its bound: unconfirmed, the time for its end passed before it was done
+
+let routeWord = "route"
+
+let doneKind = "done"
+
+let refusedKind = "refused"
+
+let otherKind = "other"
+
+let hungKind = "hung"
+
+let otherExitCode = 3
+
+let childLine = "child"
+
+let noSuchSuffix = "-no-such-program"
+
+function main() returns ExitCode
+	if servedAsMember() then return 0
+	if streq(ownArgument(1), right: routeWord) then return routed(ownArgument(2))
+	if not schedPin() then panic("main cannot keep its thread")
+	let rendezvous = rendezvousOpen()
+	print("a route that ends its tree: {ended(rendezvous, program: ownPath(), kind: doneKind, holds: 0)}\n")
+	print("a route refused a signal: {ended(rendezvous, program: ownPath(), kind: refusedKind, holds: 0)}\n")
+	print("a route that exits with another code: {ended(rendezvous, program: ownPath(), kind: otherKind, holds: 0)}\n")
+	print("a route that cannot start: {ended(rendezvous, program: "{ownPath()}{noSuchSuffix}", kind: doneKind, holds: 0)}\n")
+	print("a route ended at its bound: {ended(rendezvous, program: ownPath(), kind: hungKind, holds: testShortTreeEnd)}\n")
+	rendezvousClose(rendezvous)
+	schedUnpin()
+	return 0
+end 'main'
+
+// routed is a route's program: it ends as its kind says.
+function routed(kind String) returns ExitCode
+	if streq(kind, right: refusedKind) then exitProcess(askSignalRefusedExitCode)
+	if streq(kind, right: otherKind) then return otherExitCode
+	if streq(kind, right: hungKind) then greenSleep(memberWithinMs * nanosPerMilli)
+	return 0
+end 'routed'
+
+// ended starts a child, gives it the route of a program and a kind, lets the child end, and says what an end of the child's tree
+// answers with the holds set.
+function ended(rendezvous Count, program String, kind String, holds Count) returns String
+	let argv = bytesWithOwnBox()
+	token(argv, text: ownPath())
+	token(argv, text: awaitVerb)
+	token(argv, text: portOfRendezvous(rendezvous))
+	token(argv, text: childLine)
+	let child = tokensSpawned(argv, argc: 4, output: spawnOutputDiscard, flags: 0)
+	if child == noHandle then panic("the child did not start")
+	let route = bytesWithOwnBox()
+	token(route, text: ownPath())
+	token(route, text: routeWord)
+	token(route, text: kind)
+	subprocessLauncherRoute(child, program: program, argv: route, argc: 3)
+	dropBytes(route)
+	memberLetEnd(heldMember(rendezvous, line: childLine, step: "the child"))
+	let said = runEndSaid(child, holds: holds)
+	subprocessReleaseHandle(child)
+	return said
+end 'ended'

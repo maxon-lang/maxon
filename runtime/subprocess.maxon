@@ -196,6 +196,8 @@
 
 	let waitReapedOffset = 72
 
+	// What the last end of the run's tree left: unset where it left nothing running on, or no end has been made, and else what it
+	// knows of what it left, a verdict (endVerdict) or, on Linux, sweptUntold.
 	let waitSweptOffset = 80
 
 	let waitDumpGraceOffset = 88
@@ -947,6 +949,10 @@
 
 	let leftUnfinished = 6 as Count
 
+	// What waitSweptOffset holds, on Linux, after an end that found nothing running on where the run's reaper, which alone could say
+	// that nothing else of the tree runs, was gone.
+	let sweptUntold = 7 as Count
+
 	// exitEndAsked is whether a run asks for an end at its child's exit that has not been made yet.
 	function exitEndAsked(wait Count) returns bool
 		let verdict = __Raw.loadAcquire(wait, offset: waitLeftVerdictOffset)
@@ -1133,13 +1139,15 @@
 	// The exit of a route's program that says its end was not complete because the system refused it a signal.
 	let askSignalRefusedExitCode = 6 as Count
 
-	// What a run of a route came to (routeAsked): its verb done, not done, or an end that the system refused a signal of. routeDone is
-	// what a wait holds where no end was asked of a route.
+	// What a run of a route came to (routeAsked): its verb done; not done, its program saying nothing of why; an end that the system
+	// refused a signal of; or ended at its bound. routeDone is what a wait holds where no end was asked of a route.
 	let routeDone = 0 as Count
 
-	let routeNotDone = 1 as Count
+	let routeUnsaid = 1 as Count
 
 	let routeRefused = 2 as Count
+
+	let routeLate = 3 as Count
 
 	// A route's record (subprocessLauncherRoute): how many tokens its arguments are, the length of their bytes, the length of its
 	// program, then the program's bytes and the tokens', each token ended by a NUL.
@@ -1155,10 +1163,15 @@
 	// comes before the walk of an end, which lasts treeEndMostMs at most, and the dump grace begins only once the run has exited.
 	let routeBoundMs = (treeEndMostMs + treeEndBoundMs) as Count
 
+	// routeBound is routeBoundMs, but where a test cuts an end's bound short (testShortTreeEnd).
+	function routeBound() returns Count
+		return shortTreeEndMs if holdStands(testShortTreeEnd) else routeBoundMs
+	end 'routeBound'
+
 	// routeAsked runs the launcher route of a wait's child with a verb added, as a run of its own that discards its streams, and gives
-	// routeDone where its program exited 0 within routeBoundMs, and routeRefused where it exited askSignalRefusedExitCode: a program that
-	// could not start, was ended at the bound or exited with another code (no launcher found to dump, or an end that was not complete) has
-	// given routeNotDone. No launcher found to end is an end that is complete, as
+	// routeDone where its program exited 0 within routeBoundMs (routeBound), routeRefused where it exited askSignalRefusedExitCode, and
+	// routeLate where it was ended at the bound: a program that could not start or exited with another code (no launcher found to dump,
+	// or an end that was not complete) has given routeUnsaid. No launcher found to end is an end that is complete, as
 	// the asker decides (serveLaunchAsk): its program has exited and the launcher with it, or it has not started, and WSL's hangup at the
 	// end of wsl.exe ends it once it does. The route is the one door to a child whose own
 	// process is only the transport to where its program runs, as Go's misc/go_android_exec runMain runs a second command over the
@@ -1178,18 +1191,20 @@
 		let request = newRunRequest(fieldAt(route, offset: routeBytesOffset), programLength: programLength, blob: blob, argc: __Raw.wrappingAdd(wordAt(route, offset: routeArgcOffset), right: 1), inputKind: spawnStdinNone, outputKind: spawnOutputDiscard, flags: 0)
 		let handle = spawnAnswer(request, held: 0, mode: childAttached)
 		freeUncounted(blob)
-		if handle == noHandle or handle == detachRefused or handle == startTreeNotEnded then return routeNotDone
+		if handle == noHandle or handle == detachRefused or handle == startTreeNotEnded then return routeUnsaid
 		let child = childHold(handle)
 		transportAwaited(waitOf(wordAt(child, offset: childRunOffset)))
 		childDrop(child)
-		let result = waitCollected(handle, ms: routeBoundMs, cancelledWith: noGreen)
-		var answer = routeNotDone
+		let result = waitCollected(handle, ms: routeBound(), cancelledWith: noGreen)
+		var answer = routeUnsaid
 		if result != noHandle 'collected'
-			if subprocessResultStatusKind(result) == resultExited 'exited'
+			let kind = subprocessResultStatusKind(result)
+			if kind == resultExited 'exited'
 				let code = subprocessResultStatusCode(result)
 				if code == 0 then answer = routeDone
 				if code == askSignalRefusedExitCode then answer = routeRefused
 			end 'exited'
+			if kind == resultTimedOut or kind == resultTreeNotEnded then answer = routeLate
 			subprocessResultRelease(result)
 		end 'collected'
 		subprocessReleaseHandle(handle)
@@ -1197,7 +1212,7 @@
 	end 'routeAsked'
 
 	// routeEnded ends the tree below the launcher of a child that has a route, before the end of the child's own process: the end that
-	// the route's program makes is bounded and says in the wait what it came to (endComplete, endRefusalOf).
+	// the route's program makes is bounded and says in the wait what it came to (endComplete, endRefusalOf, endLeftOf).
 	function routeEnded(wait Count)
 		if wordAt(wait, offset: waitRouteOffset) == noRoute then return
 		__Raw.storeWord(wait, offset: waitRouteEndOffset, value: routeAsked(wait, verb: routeEndVerb))
@@ -1216,6 +1231,15 @@
 		if here != 0 then return here
 		return codeAccessDenied if wordAt(wait, offset: waitRouteEndOffset) == routeRefused else 0
 	end 'endRefusalOf'
+
+	// endLeftOf is what the last end of a run knows of what it left, where no signal was refused (treeLeftFailure): what its end of the
+	// tree here found, or else what the end below the launcher came to. An end that found nothing running on, here or there, and was
+	// not seen to be complete all the same ran out of time.
+	function endLeftOf(wait Count) returns Count
+		let swept = wordAt(wait, offset: waitSweptOffset)
+		if swept != unset then return swept
+		return leftUnlisted if wordAt(wait, offset: waitRouteEndOffset) == routeUnsaid else leftUnfinished
+	end 'endLeftOf'
 
 	// freeRoute frees the route that a child's wait kept, once the run is let go.
 	function freeRoute(wait Count)
@@ -2273,8 +2297,8 @@
 		// endTree ends the child and every process of its tree, and gives the Win32 error of an end of the tree that was refused, or 0.
 		// The tree is the members of the outer job that the child was put in (attachedResumed), which a process that breaks away from the
 		// inner job, a detach or msys's fork, never leaves: the end of the job and of the members its tree holds (jobMembersEnded) waits for
-		// each until its bound (killedDeadline), ends any that the job's end was racing, and says in the wait how many still ran
-		// (treeEnded). One that names keeps the members its first round held in the wait (noteLeft).
+		// each until its bound (killedDeadline), ends any that the job's end was racing, and says in the wait what it left
+		// (treeEnded, endLeftOf). One that names keeps the members its first round held in the wait (noteLeft).
 		function endTree(wait Count, names bool) returns Count
 			var refused = 0 as Count
 			var memberRefusal = 0 as Count
@@ -2284,7 +2308,7 @@
 			let foundAddress = __Raw.addressOf(found) if names else noFoundList
 			var killedBy = 0 as Count
 			let survived = jobMembersEnded(outerTree(wait), tracking: trackOff, terminates: true, foundAddress: foundAddress, refusedAddress: __Raw.addressOf(refused), memberRefusalAddress: __Raw.addressOf(memberRefusal), deadline: treeEndDeadline(), killedByAddress: __Raw.addressOf(killedBy), greenThread: greenWalk(), causeAddress: __Raw.addressOf(cause), unendedAddress: __Raw.addressOf(unended))
-			__Raw.storeWord(wait, offset: waitSweptOffset, value: survived)
+			__Raw.storeWord(wait, offset: waitSweptOffset, value: unset if survived == 0 else endVerdict(cause, unended: unended))
 			__Raw.storeWord(wait, offset: waitRefusedOffset, value: memberRefusal)
 			// A job whose end the system refused may hold a process that no member's handle reached, which the end could not list.
 			if refused != 0 then noteCause(__Raw.addressOf(cause), cause: leftUnlisted)
@@ -2436,7 +2460,7 @@
 		// treeEnded waits until every member of the outer job of the child has ended (treeAwaited), and says whether it came to and the
 		// end of the job's members (endTree) found none running after its own bound.
 		function treeEnded(wait Count) returns bool
-			return treeAwaited(wait) and wordAt(wait, offset: waitSweptOffset) == 0
+			return treeAwaited(wait) and wordAt(wait, offset: waitSweptOffset) == unset
 		end 'treeEnded'
 
 		// The answer of WaitForSingleObject for a handle that is signalled.
