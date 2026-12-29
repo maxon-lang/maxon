@@ -663,7 +663,7 @@ end 'writeEntryNames'
 
 // readEntryNames are the entries a recorded listing read, none where the record names no such kind.
 function readEntryNames(mutates r table.ByteReader) returns Option with project.EntryNames
-	let tag = r.count()
+	let tag = r.word()
 	let text = r.text()
 	if tag == everyEntryTag then return Option.some(project.EntryNames.every)
 	if tag == suffixedEntriesTag then return Option.some(project.EntryNames.endingIn(text.clone()))
@@ -696,14 +696,15 @@ function freshness(path String, key table.Digest, compiler table.Digest, cacheDi
 		some(content) then r = table.ByteReader.of(content)
 		none then return Freshness.stale(CompileReason.noRecord)
 	end 'read'
-	if r.text() != buildRecordMagic or r.count() != buildRecordFormat then return Freshness.stale(CompileReason.recordFormat)
+	if r.text() != buildRecordMagic or r.word() != buildRecordFormat then return Freshness.stale(CompileReason.recordFormat)
 	let recordedKey = r.digest()
 	let recordedCompiler = r.digest()
 	if r.broken then return Freshness.stale(CompileReason.recordBroken)
 	// The key holds the compiler, so a record of another compiler differs in both, and the compiler is what changed.
 	if not recordedCompiler.equals(compiler) then return Freshness.stale(CompileReason.compilerChanged)
 	if not recordedKey.equals(key) then return Freshness.stale(CompileReason.optionsChanged)
-	let inputs = r.count()
+	let inputs = r.items()
+	if r.broken then return Freshness.stale(CompileReason.recordBroken)
 	for _ in 0 upto inputs 'inputs'
 		match consumes inputChange(r, compiler: compiler, cacheDir: cacheDir) 'input'
 			some(reason) then return Freshness.stale(reason)
@@ -743,7 +744,7 @@ end 'RecordedFiles'
 // as a compile by compiler with its cache at cacheDir reads them (reachNow), and a path asked for a C library what an agreement
 // is held to (pathChange).
 function inputChange(mutates r table.ByteReader, compiler table.Digest, cacheDir String) returns Option with CompileReason
-	let tag = r.count()
+	let tag = r.word()
 	if tag == fileInputTag then return fileChange(r, of: RecordedFiles.read)
 	if tag == listingInputTag then return listingChange(r)
 	if tag == libraryWordsInputTag then return libraryWordsChange(r, compiler: compiler, cacheDir: cacheDir)
@@ -788,14 +789,17 @@ end 'listingChange'
 
 function libraryWordsChange(mutates r table.ByteReader, compiler table.Digest, cacheDir String) returns Option with CompileReason
 	var files = LibraryFiles.create(0)
-	let modules = r.count()
+	let modules = r.items()
+	if r.broken then return Option.some(CompileReason.recordBroken)
 	for _ in 0 upto modules 'modules'
-		let place = r.count()
+		let place = r.word()
 		var paths = ast.StringList.create(0)
-		let count = r.count()
+		let count = r.items()
+		if r.broken then return Option.some(CompileReason.recordBroken)
 		for _ in 0 upto count 'files'
 			paths.push(r.text())
 		end 'files'
+		if r.broken then return Option.some(CompileReason.recordBroken)
 		files.push(LibraryModuleFiles.make(place, files: paths))
 	end 'modules'
 	let digest = r.digest()
@@ -811,7 +815,8 @@ end 'libraryWordsChange'
 // readsChange reads a list of files with their digests from r, and is why the build compiles where one of them no longer holds
 // those bytes, the first that does not, or none where each does.
 function readsChange(mutates r table.ByteReader, of RecordedFiles) returns Option with CompileReason
-	let files = r.count()
+	let files = r.items()
+	if r.broken then return Option.some(CompileReason.recordBroken)
 	for _ in 0 upto files 'files'
 		match consumes fileChange(r, of: of) 'file'
 			some(reason) then return Option.some(reason)

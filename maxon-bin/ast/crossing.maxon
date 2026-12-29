@@ -18,7 +18,8 @@ end 'holdsBorrow'
 export function holdsBorrowGiven(mutates tt TypeSlot, reads TypeTable, t TypeID, borrowing TypeIDList) returns bool
 	if t == noType or not typeKind(tt, reads: reads, t: t).hasParts() then return borrowing.contains(t) or mayBorrowAsParam(tt, reads: reads, t: t)
 	var visiting = TypesWalked.new()
-	return holdsBorrowWithin(tt, reads: reads, t: t, borrowing: borrowing, visiting: visiting)
+	var sawCycle = false
+	return holdsBorrowWithin(tt, reads: reads, t: t, borrowing: borrowing, visiting: visiting, sawCycle: sawCycle)
 end 'holdsBorrowGiven'
 
 // mayBorrowAsParam is whether t is a type parameter whose code is checked as code over a value that holds a borrow.
@@ -26,17 +27,26 @@ function mayBorrowAsParam(tt TypeSlot, reads TypeTable, t TypeID) returns bool
 	return hasTypeKind(tt, reads: reads, t: t, kind: TypeKind.typeParam) and typeEntry(tt, reads: reads, t: t).mayBorrow
 end 'mayBorrowAsParam'
 
-function holdsBorrowWithin(mutates tt TypeSlot, reads TypeTable, t TypeID, borrowing TypeIDList, mutates visiting TypesWalked) returns bool
+// Cached only after declare (when fields, cases and mayBorrow are sealed), with empty borrowing, and never caching a
+// negative result whose subtree hit a cycle in visiting.
+function holdsBorrowWithin(mutates tt TypeSlot, reads TypeTable, t TypeID, borrowing TypeIDList, mutates visiting TypesWalked, mutates sawCycle bool) returns bool
 	if t == noType then return false
-	return match typeKind(tt, reads: reads, t: t) 'k'
+	let kind = typeKind(tt, reads: reads, t: t)
+	let canCache = borrowing.isEmpty() and tt.phase > Phase.declare.ordinal and kind.hasParts()
+	if canCache 'cached'
+		var slot as Count
+		if tt.holdsBorrowCache.find(t as Count, slot: slot) then return tt.holdsBorrowCache.valueAt(slot)
+	end 'cached'
+	var subCycle = false
+	let found = match kind 'k'
 		builtinCursor gives true
 		builtinView gives true
 		typeParam gives mayBorrowAsParam(tt, reads: reads, t: t) or borrowing.contains(t)
-		record gives nominalHoldsBorrow(tt, reads: reads, t: t, borrowing: borrowing, visiting: visiting)
-		unionTy gives nominalHoldsBorrow(tt, reads: reads, t: t, borrowing: borrowing, visiting: visiting)
-		builtinArray gives argsHoldBorrow(tt, reads: reads, t: t, borrowing: borrowing, visiting: visiting)
-		builtinGroups gives argsHoldBorrow(tt, reads: reads, t: t, borrowing: borrowing, visiting: visiting)
-		builtinFrozen gives argsHoldBorrow(tt, reads: reads, t: t, borrowing: borrowing, visiting: visiting)
+		record gives nominalHoldsBorrow(tt, reads: reads, t: t, borrowing: borrowing, visiting: visiting, sawCycle: subCycle)
+		unionTy gives nominalHoldsBorrow(tt, reads: reads, t: t, borrowing: borrowing, visiting: visiting, sawCycle: subCycle)
+		builtinArray gives argsHoldBorrow(tt, reads: reads, t: t, borrowing: borrowing, visiting: visiting, sawCycle: subCycle)
+		builtinGroups gives argsHoldBorrow(tt, reads: reads, t: t, borrowing: borrowing, visiting: visiting, sawCycle: subCycle)
+		builtinFrozen gives argsHoldBorrow(tt, reads: reads, t: t, borrowing: borrowing, visiting: visiting, sawCycle: subCycle)
 		builtinSlotKey gives false
 		builtinLogSink gives false
 		builtinVector128 gives false
@@ -60,27 +70,39 @@ function holdsBorrowWithin(mutates tt TypeSlot, reads TypeTable, t TypeID, borro
 		interfaceTy gives false
 		funcTy gives false
 	end 'k'
+	if canCache 'cache'
+		if found 'pos'
+			tt.holdsBorrowCache.insert(t as Count, value: true)
+		end 'pos' else if not subCycle 'neg'
+			tt.holdsBorrowCache.insert(t as Count, value: false)
+		end 'neg'
+	end 'cache'
+	if subCycle then sawCycle = true
+	return found
 end 'holdsBorrowWithin'
 
 // argsHoldBorrow is whether a type argument of a built-in instance holds a borrow: an element of a collection, or what a
 // frozen value holds.
-function argsHoldBorrow(mutates tt TypeSlot, reads TypeTable, t TypeID, borrowing TypeIDList, mutates visiting TypesWalked) returns bool
+function argsHoldBorrow(mutates tt TypeSlot, reads TypeTable, t TypeID, borrowing TypeIDList, mutates visiting TypesWalked, mutates sawCycle bool) returns bool
 	for i in 0 upto typeArgCount(tt, reads: reads, t: t) 'each'
-		if holdsBorrowWithin(tt, reads: reads, t: typeArgAt(tt, reads: reads, t: t, index: i), borrowing: borrowing, visiting: visiting) then return true
+		if holdsBorrowWithin(tt, reads: reads, t: typeArgAt(tt, reads: reads, t: t, index: i), borrowing: borrowing, visiting: visiting, sawCycle: sawCycle) then return true
 	end 'each'
 	return false
 end 'argsHoldBorrow'
 
 // nominalHoldsBorrow is whether a field of a record, a tuple's element among them, or a payload of a union holds a borrow,
 // at the instance's type arguments. A type that contains itself is looked at once.
-function nominalHoldsBorrow(mutates tt TypeSlot, reads TypeTable, t TypeID, borrowing TypeIDList, mutates visiting TypesWalked) returns bool
-	if not visiting.enters(t) then return false
+function nominalHoldsBorrow(mutates tt TypeSlot, reads TypeTable, t TypeID, borrowing TypeIDList, mutates visiting TypesWalked, mutates sawCycle bool) returns bool
+	if not visiting.enters(t) 'cycle'
+		sawCycle = true
+		return false
+	end 'cycle'
 	let made = substitutedParts(tt, reads: reads, t: t)
 	var group = 0 as Count
 	var index = 0 as Count
 	var part as TypeID
 	while nextPart(tt, reads: reads, t: t, made: made, group: group, index: index, part: part) 'parts'
-		if holdsBorrowWithin(tt, reads: reads, t: part, borrowing: borrowing, visiting: visiting) then return true
+		if holdsBorrowWithin(tt, reads: reads, t: part, borrowing: borrowing, visiting: visiting, sawCycle: sawCycle) then return true
 	end 'parts'
 	return false
 end 'nominalHoldsBorrow'

@@ -183,6 +183,75 @@ let isolatedWord = "isolated"
 // expressionWanted is what Maxon.g4 says its expression rule is, which a syntax error names where one is missing.
 let expressionWanted = "an expression"
 
+type OpenBracket
+	var index as Count
+	var hasComma as bool
+
+	static function make(index Count) returns OpenBracket
+		return OpenBracket{index: index, hasComma: false}
+	end 'make'
+end 'OpenBracket'
+
+typealias OpenBrackets = Array with OpenBracket
+
+typealias BracketFlags = Array with bool
+
+// ParenTable holds the bracket matching computed lazily in one pass over Parser.toks: closing and hasComma index every
+// opening bracket for scanParen, and opening indexes every `)` for openingBefore.
+type ParenTable
+	var built as bool
+	var closing as Offsets
+	var hasComma as BracketFlags
+	var opening as Offsets
+
+	static function new() returns ParenTable
+		return ParenTable{built: false, closing: Offsets.create(0), hasComma: BracketFlags.create(0), opening: Offsets.create(0)}
+	end 'new'
+
+	function build(mutates self, toks Tokens)
+		let n = toks.count()
+		closing.resize(n)
+		hasComma.resize(n)
+		opening.resize(n)
+		for i in 0 upto n 'init'
+			try closing.set(i, value: n) otherwise panic("ParenTable.closing: index out of range")
+			try opening.set(i, value: n) otherwise panic("ParenTable.opening: index out of range")
+		end 'init'
+		var brackets = OpenBrackets.create(0)
+		var parenIdx = Offsets.create(0)
+		for i in 0 upto n 'scan'
+			let kind = toks.get(i).kind
+			if kind == TokenKind.fileEnd or kind == TokenKind.eof 'boundary'
+				while brackets.count() > 0 'flush'
+					let open = brackets.pop()
+					try hasComma.set(open.index, value: open.hasComma) otherwise panic("ParenTable.hasComma: index out of range")
+				end 'flush'
+			end 'boundary' else if opensBracket(kind) 'open'
+				brackets.push(OpenBracket.make(i))
+				if kind == TokenKind.lParen then parenIdx.push(i)
+			end 'open' else if closesBracket(kind) 'close'
+				if brackets.count() > 0 'matchBracket'
+					let open = brackets.pop()
+					try closing.set(open.index, value: i) otherwise panic("ParenTable.closing: index out of range")
+					try hasComma.set(open.index, value: open.hasComma) otherwise panic("ParenTable.hasComma: index out of range")
+				end 'matchBracket'
+				if kind == TokenKind.rParen and parenIdx.count() > 0 'matchParen'
+					try opening.set(i, value: parenIdx.pop()) otherwise panic("ParenTable.opening: index out of range")
+				end 'matchParen'
+			end 'close' else if kind == TokenKind.comma 'comma'
+				if brackets.count() > 0 'markComma'
+					(try brackets.get(table.predecessor(brackets.count())) otherwise panic("brackets: index out of range")).hasComma = true
+				end 'markComma'
+			end 'comma'
+		end 'scan'
+		while brackets.count() > 0 'trailing'
+			let open = brackets.pop()
+			try hasComma.set(open.index, value: open.hasComma) otherwise panic("ParenTable.hasComma: index out of range")
+		end 'trailing'
+		built = true
+	end 'build'
+end 'ParenTable'
+
 // ParenScan is what the tokens from an opening parenthesis to its closing one say about the parenthesis.
 type ParenScan
 	var hasComma as bool
@@ -255,13 +324,14 @@ type Parser
 	var recovers as bool
 	// lostNames is whether a declaration was abandoned that may declare a name the parse did not read.
 	var lostNames as bool
+	var parens as ParenTable
 
 	static function new(consumes src Source, consumes toks Tokens, module diag.ModuleID) returns Parser
 		let text = src.text.clone()
 		let lineTable = src.lines.clone()
 		var prevEnd = 0 as Count
 		if src.files.count() > 0 then prevEnd = src.files.get(0).start as Count
-		return Parser{src: src, toks: toks, tree: ast.Tree.new(module, text: text, lineTable: lineTable), lists: ListStacks.new(), pos: 0 as Count, fileIndex: 0 as Count, errors: diag.ErrorList.create(0), prevEnd: prevEnd, prevKind: TokenKind.fileEnd, joinNext: false, blanks: BlankRule.firstInFile, format: Formatter.new(), formatting: false, layoutOnly: false, directives: DirectiveLines.create(0), directiveNext: 0 as Count, libraryTier: false, minted: ast.StringList.create(0), initializer: "", nameWords: NameWords.create(0), nameUses: ast.NameUses.create(0), bodies: Offsets.create(0), passing: Offsets.create(0), members: Offsets.create(0), passingMembers: MemberSpans.create(0), keptMembers: ast.NodeIDList.create(0), brokenHeader: false, setApart: Offsets.create(0), recovers: false, lostNames: false}
+		return Parser{src: src, toks: toks, tree: ast.Tree.new(module, text: text, lineTable: lineTable), lists: ListStacks.new(), pos: 0 as Count, fileIndex: 0 as Count, errors: diag.ErrorList.create(0), prevEnd: prevEnd, prevKind: TokenKind.fileEnd, joinNext: false, blanks: BlankRule.firstInFile, format: Formatter.new(), formatting: false, layoutOnly: false, directives: DirectiveLines.create(0), directiveNext: 0 as Count, libraryTier: false, minted: ast.StringList.create(0), initializer: "", nameWords: NameWords.create(0), nameUses: ast.NameUses.create(0), bodies: Offsets.create(0), passing: Offsets.create(0), members: Offsets.create(0), passingMembers: MemberSpans.create(0), keptMembers: ast.NodeIDList.create(0), brokenHeader: false, setApart: Offsets.create(0), recovers: false, lostNames: false, parens: ParenTable.new()}
 	end 'new'
 
 	function fileNumber() returns Count
@@ -398,23 +468,11 @@ type Parser
 	// scanParen reads the tokens from the parenthesis the parser is at to the one that closes it: whether a comma stands
 	// between them, outside any bracket inside, and the place of the closing one, which is the end of the tokens where
 	// none does.
-	function scanParen() returns ParenScan
-		var depth = 0 as Count
-		var hasComma = false
-		var i = table.successor(pos)
-		while i < toks.count() and toks.get(i).kind != TokenKind.fileEnd and toks.get(i).kind != TokenKind.eof 'scan'
-			let kind = toks.get(i).kind
-			if opensBracket(kind) 'open'
-				depth = table.successor(depth)
-			end 'open' else if closesBracket(kind) 'close'
-				if depth == 0 then return ParenScan.make(hasComma, closing: i)
-				depth = depth - 1
-			end 'close' else if kind == TokenKind.comma and depth == 0 'comma'
-				hasComma = true
-			end 'comma'
-			i = i + 1
-		end 'scan'
-		return ParenScan.make(hasComma, closing: toks.count())
+	function scanParen(mutates self) returns ParenScan
+		if not parens.built then parens.build(toks)
+		let hasComma = try parens.hasComma.get(pos) otherwise panic("ParenTable.hasComma: index out of range")
+		let closing = try parens.closing.get(pos) otherwise panic("ParenTable.closing: index out of range")
+		return ParenScan.make(hasComma, closing: closing)
 	end 'scanParen'
 
 	// atTuple is whether the parenthesis here opens a tuple, which holds a comma between its parentheses; `(a)` is the
@@ -711,13 +769,13 @@ type Parser
 		end 'stub'
 	end 'keepMemberStub'
 
-	function atTuple() returns bool
+	function atTuple(mutates self) returns bool
 		return self.scanParen().hasComma
 	end 'atTuple'
 
 	// atTupleAssignment is whether the parenthesis here opens the targets of a tuple assignment, which the `=` after the
 	// closing one tells from an expression that starts with a parenthesis.
-	function atTupleAssignment() returns bool
+	function atTupleAssignment(mutates self) returns bool
 		let scan = self.scanParen()
 		return scan.hasComma and table.successor(scan.closing) < toks.count() and (try toks.get(table.successor(scan.closing)) otherwise panic("toks: index out of range")).kind == TokenKind.assign
 	end 'atTupleAssignment'
@@ -1119,25 +1177,17 @@ type Parser
 
 	function grouped(mutates self, e ast.NodeID) throws SyntaxError
 		try self.require(TokenKind.rParen, what: "')'")
-		let closing = try toks.get(pos) otherwise panic("toks: index out of range")
-		tree.group(e, opens: self.openingBefore(pos), closes: lexemeEnd(closing))
+		let opens = self.openingBefore(pos)
+		let closes = lexemeEnd(try toks.get(pos) otherwise panic("toks: index out of range"))
+		tree.group(e, opens: opens, closes: closes)
 	end 'grouped'
 
 	// openingBefore is where the `(` stands that the `)` at index close closes.
-	function openingBefore(close Count) returns Count
-		var depth = 1 as Count
-		var at = close
-		while at > 0 'back'
-			at = table.predecessor(at)
-			let t = try toks.get(at) otherwise panic("toks: index out of range")
-			if t.kind == TokenKind.rParen 'closes'
-				depth = table.successor(depth)
-			end 'closes' else if t.kind == TokenKind.lParen 'opens'
-				depth = table.predecessor(depth)
-				if depth == 0 then return t.start as Count
-			end 'opens'
-		end 'back'
-		panic("the parenthesis that groups an expression has no opening one")
+	function openingBefore(mutates self, close Count) returns Count
+		if not parens.built then parens.build(toks)
+		let openAt = try parens.opening.get(close) otherwise panic("ParenTable.opening: index out of range")
+		if openAt >= toks.count() then panic("the parenthesis that groups an expression has no opening one")
+		return toks.get(openAt).start as Count
 	end 'openingBefore'
 
 	// leavesFunction refuses a return in the initializer of a module-level or static let, which is in no function to leave.
@@ -1516,6 +1566,7 @@ function parseInterpolationAt(mutates p Parser, begin Count, until Count, mutate
 	let file = p.fileNumber()
 	let toks = try lexInterpolation(p.src, errs: p.errors, file: file, begin: begin, until: until)
 	let savedToks = exchange(p.toks, value: toks)
+	let savedParens = exchange(p.parens, value: ParenTable.new())
 	let savedFormat = exchange(p.format, value: Formatter.new())
 	let savedPos = p.pos
 	let savedEnd = p.prevEnd
@@ -1539,6 +1590,7 @@ function parseInterpolationAt(mutates p Parser, begin Count, until Count, mutate
 	// The comments after the interpolation's last token are its own, which go after the line that holds its string.
 	if p.formatting and not failed then p.format.takeComments(p.src.text, begin: p.prevEnd, until: until)
 	p.toks = savedToks
+	p.parens = savedParens
 	p.pos = savedPos
 	p.prevEnd = savedEnd
 	p.prevKind = savedKind

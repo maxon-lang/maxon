@@ -12,9 +12,22 @@ function brandOfFieldTypeRef(p ast.Project, mutates ms ast.ModuleState, tr ast.N
 	return brandOfDeclaredType(p, ms: ms, tr: tr, t: t, nested: true)
 end 'brandOfFieldTypeRef'
 
+function declaredBrandKey(tr ast.NodeID, nested bool) returns Count
+	let base = (tr as Count) * 2
+	return base + (1 as Count if nested else 0 as Count)
+end 'declaredBrandKey'
+
 function brandOfDeclaredType(p ast.Project, mutates ms ast.ModuleState, tr ast.NodeID, t ast.TypeID, nested bool) returns ast.Brand
-	if writesParts(p, ms: ms, tr: tr, t: t) then return declarePartsBrand(p, ms: ms, tr: tr, t: t, at: tr)
-	return brandOfWrittenType(p, ms: ms, tr: tr, t: t, nested: nested)
+	if tr == 0 then return ast.noBrand
+	let key = declaredBrandKey(tr, nested: nested)
+	var slot as Count
+	if ms.declaredBrands.find(key, slot: slot) 'cached'
+		let hit = ms.declaredBrands.valueAt(slot)
+		if hit.ty == t then return hit.brand
+	end 'cached'
+	let b = declarePartsBrand(p, ms: ms, tr: tr, t: t, at: tr) if writesParts(p, ms: ms, tr: tr, t: t) else brandOfWrittenType(p, ms: ms, tr: tr, t: t, nested: nested)
+	ms.declaredBrands.insert(key, value: ast.DeclaredBrand.make(t, brand: b))
+	return b
 end 'brandOfDeclaredType'
 
 // writesParts is whether the type written at tr, which resolved to t, writes out parts that a value of it carries brands in:

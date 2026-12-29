@@ -389,14 +389,14 @@ export function traceNamesOf(path String) returns Option with StringArray throws
 	let image = try File.readBinary(file) otherwise (e) 'unread'
 		throw TraceFault.unreadable(path.clone(), reason: "{e.name}")
 	end 'unread'
-	return try traceNamesIn(image)
+	return try traceNamesIn(image, path: path)
 end 'traceNamesOf'
 
 // traceNamesIn is the table of the names an executable's image carries (ir.debugStreamNameBlob): the names by their ids, the
 // empty name of id 0 first, or none where it carries no table, as a build without --debugstream does. The table is where the
 // entry's first instruction takes its address (backend's keepDebugStreamNames), never where its magic first appears: a
 // program's own data may hold those bytes.
-function traceNamesIn(image ByteArray) returns Option with StringArray throws TraceFault
+function traceNamesIn(image ByteArray, path String) returns Option with StringArray throws TraceFault
 	let found = imagePlacesOf(image)
 	if not found.isSome() then return Option.none
 	let places = found.unwrap()
@@ -411,20 +411,20 @@ function traceNamesIn(image ByteArray) returns Option with StringArray throws Tr
 		let place = try start + i otherwise return Option.none
 		if (try image.get(place) otherwise return Option.none) != opening.get(i) then return Option.none
 	end 'opening'
-	return Option.some(try namesTableAt(image, at: start))
+	return Option.some(try namesTableAt(image, at: start, path: path))
 end 'traceNamesIn'
 
 // namesTableAt reads the table of names whose magic starts at an offset of the image: the magic, a zero byte, and then the
 // count of the names, each behind its length.
-function namesTableAt(image ByteArray, at Count) returns StringArray throws TraceFault
+function namesTableAt(image ByteArray, at Count, path String) returns StringArray throws TraceFault
 	var names = StringArray.create(0)
 	var place = try at + ir.debugStreamNameMagic.byteLength() + 1 otherwise panic("debugger: a table of names found past memory")
-	let count = try takeTraceField(image, at: place)
+	let count = try takeTraceField(image, at: place, path: path)
 	for _ in 0 upto count 'names'
-		let length = try takeTraceField(image, at: place)
+		let length = try takeTraceField(image, at: place, path: path)
 		match consumes traceBytes(image, at: place, length: length) 'name'
 			some(bytes) then names.push(String.from(bytes))
-			none then throw TraceFault.malformed("a table of names whose name of {length} bytes at {place} runs past the executable's {image.count()}")
+			none then throw TraceFault.malformed("{path}: a table of names whose name of {length} bytes at {place} runs past the executable's {image.count()}")
 		end 'name'
 		place = try place + length otherwise panic("debugger: a name of the table past memory")
 	end 'names'
@@ -435,8 +435,8 @@ end 'namesTableAt'
 let traceFieldBytes = 2 as Count
 
 // takeTraceField is the 16-bit field of a table of names in image at at, the low byte first, and moves at past it.
-function takeTraceField(image ByteArray, mutates at Count) returns Count throws TraceFault
-	if image.count() < traceFieldBytes or at > image.count() - traceFieldBytes then throw TraceFault.malformed("a table of names cut short at {at} of the executable's {image.count()} bytes")
+function takeTraceField(image ByteArray, mutates at Count, path String) returns Count throws TraceFault
+	if image.count() < traceFieldBytes or at > image.count() - traceFieldBytes then throw TraceFault.malformed("{path}: a table of names cut short at {at} of the executable's {image.count()} bytes")
 	let field = image.readWord16(at) as Count
 	at = at + traceFieldBytes
 	return field

@@ -17,7 +17,7 @@ type LiteralColumn
 	// make is the column of a place that expects want of each value, a column of the brand brand, or none where want is
 	// noType. hinted is whether want is the type of a sibling (Checker.expectIsHint), which one that holds messages takes for a
 	// hint alone.
-	static function make(p ast.Project, ms ast.ModuleState, want ast.TypeID, hinted bool, brand ast.Brand, noun String, consumes label String) returns Self
+	static function make(p ast.Project, mutates ms ast.ModuleState, want ast.TypeID, hinted bool, brand ast.Brand, noun String, consumes label String) returns Self
 		let isHint = hinted and want != ast.noType and holdsMessages(p, ms: ms, t: want)
 		let stated = want != ast.noType and not isHint
 		let place = JoinPlace.make(JoinSite.elements(noun.clone()), hint: want if isHint else ast.noType)
@@ -347,18 +347,20 @@ end 'storedType'
 
 // holdsBareNumbers is whether a collection stores numbers that no alias names, which a variable cannot hold: it could not
 // take a number outside their range later.
-function holdsBareNumbers(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns bool
+function holdsBareNumbers(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns bool
 	if not isNumberCollection(p, ms: ms, t: t) then return false
-	if ast.forks(ms.types, reads: p.types, t: t) 'forked'
-		for part in ast.partsOf(ms.types, reads: p.types, t: t, into: function(each ast.TypeID) gives isNumberCollection(p, ms: ms, t: each)) 'parts'
-			if typeIsAnonInt(ms.types, reads: p.types, t: part) then return true
-		end 'parts'
-		return false
-	end 'forked'
-	for arg in ast.typeEntry(ms.types, reads: p.types, t: t).typeArgs 'args'
-		if typeIsAnonInt(ms.types, reads: p.types, t: arg) or holdsBareNumbers(p, ms: ms, t: arg) then return true
-	end 'args'
-	return false
+	var slot as Count
+	if ms.holdsBareNumbersCache.find(t as Count, slot: slot) then return ms.holdsBareNumbersCache.valueAt(slot)
+	var found = false
+	for i in 0 upto ast.typeEntry(ms.types, reads: p.types, t: t).typeArgs.count() 'each'
+		let arg = ast.typeArgAt(ms.types, reads: p.types, t: t, index: i)
+		if typeIsAnonInt(ms.types, reads: p.types, t: arg) or holdsBareNumbers(p, ms: ms, t: arg) 'hit'
+			found = true
+			break 'each'
+		end 'hit'
+	end 'each'
+	ms.holdsBareNumbersCache.insert(t as Count, value: found)
+	return found
 end 'holdsBareNumbers'
 
 function isNumberCollection(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns bool
@@ -368,7 +370,7 @@ end 'isNumberCollection'
 // varStartRefusal is what E2004 says of a var that starts from a value of t, a number or a collection of numbers that no alias
 // names, or none where t is a type a var may start from. An anonymous range is named by its range: arithmetic over an alias
 // whose range leaves the alias gives one, which is no bare number.
-function varStartRefusal(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns Option with String
+function varStartRefusal(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns Option with String
 	if ast.isNumberConstant(ms.types, reads: p.types, t: t) then return Option.some(diag.varStartsFromBareNumber())
 	if typeIsAnonInt(ms.types, reads: p.types, t: t) 'range'
 		return Option.some("A var cannot start from a number of '{nameOfType(p, ms: ms, t: t)}', a range that no alias names: write 'var name = expr as Type'.")

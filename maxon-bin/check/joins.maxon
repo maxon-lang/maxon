@@ -13,8 +13,21 @@ end 'isMessages'
 
 // holdsMessages is whether t is such an instance or names one in an argument, at any depth, what a function type takes and
 // gives among them.
-function holdsMessages(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns bool
-	return not messagesIn(p, ms: ms, t: t).isEmpty()
+function holdsMessages(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns bool
+	if t == ast.noType or ast.typeEntry(ms.types, reads: p.types, t: t).typeArgs.count() == 0 then return false
+	var slot as Count
+	if ms.holdsMessagesCache.find(t as Count, slot: slot) then return ms.holdsMessagesCache.valueAt(slot)
+	var found = isMessages(p, ms: ms, t: t)
+	if not found 'args'
+		for i in 0 upto ast.typeEntry(ms.types, reads: p.types, t: t).typeArgs.count() 'each'
+			if holdsMessages(p, ms: ms, t: ast.typeArgAt(ms.types, reads: p.types, t: t, index: i)) 'hit'
+				found = true
+				break 'each'
+			end 'hit'
+		end 'each'
+	end 'args'
+	ms.holdsMessagesCache.insert(t as Count, value: found)
+	return found
 end 'holdsMessages'
 
 // messagesIn are the instances of the message union of a generic service that t is or names in an argument, at any depth.
@@ -379,7 +392,7 @@ end 'noteLiteral'
 
 // isOfBareLiteral is whether want is a type of bare numbers that a literal among parts has by itself: no place states it, so
 // a literal that has no type alone is not read for it, which would tell of a range that nothing written names.
-function isOfBareLiteral(c Checker, p ast.Project, ms ast.ModuleState, parts JoinedParts, want ast.TypeID) returns bool
+function isOfBareLiteral(c Checker, p ast.Project, mutates ms ast.ModuleState, parts JoinedParts, want ast.TypeID) returns bool
 	if not holdsBareNumbers(p, ms: ms, t: want) then return false
 	for part in parts 'literals'
 		if part.ty == want and isWrittenForItsPlace(c, p: p, ms: ms, e: part.node) then return true
@@ -404,7 +417,7 @@ function refuseWaitingLiteral(mutates c Checker, p ast.Project, mutates ms ast.M
 end 'refuseWaitingLiteral'
 
 // notePart adds the value node to parts, whose first reading, begun at marks, just gave it the type t, where t holds messages.
-function notePart(c Checker, p ast.Project, ms ast.ModuleState, mutates parts JoinedParts, node ast.NodeID, t ast.TypeID, consumes marks MarksBefore, erred bool, slot Count = 0 as Count)
+function notePart(c Checker, p ast.Project, mutates ms ast.ModuleState, mutates parts JoinedParts, node ast.NodeID, t ast.TypeID, consumes marks MarksBefore, erred bool, slot Count = 0 as Count)
 	if not holdsMessages(p, ms: ms, t: t) then return
 	var reading = Option.none as Option with Reading
 	if marks.isSome() and not erred then reading = Option.some(Reading.since(node, from: marks.unwrap(), c: c))

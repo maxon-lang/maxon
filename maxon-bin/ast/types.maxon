@@ -1564,6 +1564,9 @@ export type TypeSlot implements SealedSlot
 	// its declaration. Every task starts with none (beginTypeSegment): a type it asked of is one no write changes while it runs.
 	export var recordWords as LayoutWordsByType
 	export var caseWords as LayoutWordsByType
+	// carriesFunctionCache and holdsBorrowCache memoize carriesFunction and holdsBorrow per TypeID within this task's slot.
+	var carriesFunctionCache as table.IntMap with bool
+	var holdsBorrowCache as table.IntMap with bool
 	// scratchCleared is whether this slot's dead scratch maps were cleared before freezing into a shared prefix.
 	var scratchCleared as bool
 
@@ -1571,13 +1574,13 @@ export type TypeSlot implements SealedSlot
 		var lists = TypeEntryLists.create(0)
 		lists.push(TypeEntryList.create(0))
 		lists.push(TypeEntryList.create(0))
-		return TypeSlot{slot: slot, sealed: Array.create(0), lists: lists, phase: Phase.builtins.ordinal, shapeIndex: ShapeIndex.new(), reads: SlotList.create(0), imported: SlotList.create(0), shells: ShellList.create(0), recordWords: LayoutWordsByType.new(), caseWords: LayoutWordsByType.new(), scratchCleared: false}
+		return TypeSlot{slot: slot, sealed: Array.create(0), lists: lists, phase: Phase.builtins.ordinal, shapeIndex: ShapeIndex.new(), reads: SlotList.create(0), imported: SlotList.create(0), shells: ShellList.create(0), recordWords: LayoutWordsByType.new(), caseWords: LayoutWordsByType.new(), carriesFunctionCache: table.IntMap.new(), holdsBorrowCache: table.IntMap.new(), scratchCleared: false}
 	end 'make'
 
 	// none is the slot of no module: what the project's table holds in place of a slot that a task holds, and what work that
 	// makes no type holds, which reads every slot in the project's table.
 	export static function none() returns TypeSlot
-		return TypeSlot{slot: noneSlot, sealed: Array.create(0), lists: TypeEntryLists.create(0), phase: Phase.builtins.ordinal, shapeIndex: ShapeIndex.empty(), reads: SlotList.create(0), imported: SlotList.create(0), shells: ShellList.create(0), recordWords: LayoutWordsByType.new(), caseWords: LayoutWordsByType.new(), scratchCleared: false}
+		return TypeSlot{slot: noneSlot, sealed: Array.create(0), lists: TypeEntryLists.create(0), phase: Phase.builtins.ordinal, shapeIndex: ShapeIndex.empty(), reads: SlotList.create(0), imported: SlotList.create(0), shells: ShellList.create(0), recordWords: LayoutWordsByType.new(), caseWords: LayoutWordsByType.new(), carriesFunctionCache: table.IntMap.new(), holdsBorrowCache: table.IntMap.new(), scratchCleared: false}
 	end 'none'
 
 	function clearScratch(mutates self)
@@ -1587,6 +1590,8 @@ export type TypeSlot implements SealedSlot
 		shells = ShellList.create(0)
 		recordWords = LayoutWordsByType.new()
 		caseWords = LayoutWordsByType.new()
+		carriesFunctionCache = table.IntMap.new()
+		holdsBorrowCache = table.IntMap.new()
 		scratchCleared = true
 	end 'clearScratch'
 
@@ -1616,7 +1621,7 @@ export type TypeSlot implements SealedSlot
 	// what it makes and measures is its own.
 	function beside() returns TypeSlot
 		requireScratch("shapeIndex")
-		return TypeSlot{slot: slot, sealed: sealed.clone(), lists: lists.clone(), phase: phase, shapeIndex: shapeIndex.clone(), reads: reads.clone(), imported: imported.clone(), shells: ShellList.create(0), recordWords: LayoutWordsByType.new(), caseWords: LayoutWordsByType.new(), scratchCleared: false}
+		return TypeSlot{slot: slot, sealed: sealed.clone(), lists: lists.clone(), phase: phase, shapeIndex: shapeIndex.clone(), reads: reads.clone(), imported: imported.clone(), shells: ShellList.create(0), recordWords: LayoutWordsByType.new(), caseWords: LayoutWordsByType.new(), carriesFunctionCache: table.IntMap.new(), holdsBorrowCache: table.IntMap.new(), scratchCleared: false}
 	end 'beside'
 
 	// readFrom makes slots the slots the slot reads besides its own and sharedSlot: what its index found of the slots that
@@ -2252,6 +2257,8 @@ function beginTypeSegment(mutates held TypeSlot, segment Count, reads TypeTable,
 	held.phase = segment
 	held.recordWords = LayoutWordsByType.new()
 	held.caseWords = LayoutWordsByType.new()
+	held.carriesFunctionCache = table.IntMap.new()
+	held.holdsBorrowCache = table.IntMap.new()
 	held.seal(segmentList(segment, kind: nominalTypes))
 	importShapes(held, reads: reads, inputs: inputs)
 end 'beginTypeSegment'
@@ -3329,15 +3336,16 @@ export typealias Descent = function(TypeID) returns bool
 // arguments of the parts that into says.
 export function partsOf(tt TypeSlot, reads TypeTable, t TypeID, into Descent) returns TypeIDList
 	var met = TypeIDList.create(0)
-	meetParts(tt, reads: reads, t: t, into: into, met: met)
+	var seen = TypesWalked.new()
+	meetParts(tt, reads: reads, t: t, into: into, met: met, seen: seen)
 	return met
 end 'partsOf'
 
-function meetParts(tt TypeSlot, reads TypeTable, t TypeID, into Descent, mutates met TypeIDList)
+function meetParts(tt TypeSlot, reads TypeTable, t TypeID, into Descent, mutates met TypeIDList, mutates seen TypesWalked)
 	for arg in typeEntry(tt, reads: reads, t: t).typeArgs 'args'
-		if met.contains(arg) then continue 'args'
+		if not seen.enters(arg) then continue 'args'
 		met.push(arg)
-		if into(arg) then meetParts(tt, reads: reads, t: arg, into: into, met: met)
+		if into(arg) then meetParts(tt, reads: reads, t: arg, into: into, met: met, seen: seen)
 	end 'args'
 end 'meetParts'
 
@@ -3707,23 +3715,42 @@ end 'sharesOnCopy'
 // carriesFunction is whether a value of the type t can hold what a closure that it was lent borrows: a function value, or a tuple with an
 // element that carries one. Nothing else can: what goes into a field, an element, a payload or a box is refused there where it
 // borrows, and so is what stands for a type parameter (check.requireNotKept), so code over one need not ask it.
-export function carriesFunction(tt TypeSlot, reads TypeTable, t TypeID) returns bool
+export function carriesFunction(mutates tt TypeSlot, reads TypeTable, t TypeID) returns bool
 	var walked = TypesWalked.new()
-	return carriesFunctionWithin(tt, reads: reads, t: t, walked: walked)
+	var sawCycle = false
+	return carriesFunctionWithin(tt, reads: reads, t: t, walked: walked, sawCycle: sawCycle)
 end 'carriesFunction'
 
-function carriesFunctionWithin(tt TypeSlot, reads TypeTable, t TypeID, mutates walked TypesWalked) returns bool
+// Only a positive result, or a negative result whose subtree hit no cycle in walked, is cached.
+function carriesFunctionWithin(mutates tt TypeSlot, reads TypeTable, t TypeID, mutates walked TypesWalked, mutates sawCycle bool) returns bool
 	if hasTypeKind(tt, reads: reads, t: t, kind: TypeKind.funcTy) then return true
-	if not isTupleType(tt, reads: reads, t: t) or not walked.enters(t) then return false
+	if not isTupleType(tt, reads: reads, t: t) then return false
+	var slot as Count
+	if tt.carriesFunctionCache.find(t as Count, slot: slot) then return tt.carriesFunctionCache.valueAt(slot)
+	if not walked.enters(t) 'cycle'
+		sawCycle = true
+		return false
+	end 'cycle'
+	var subCycle = false
+	var found = false
 	for i in 0 upto typeEntry(tt, reads: reads, t: t).typeArgs.count() 'elements'
-		if carriesFunctionWithin(tt, reads: reads, t: typeArgAt(tt, reads: reads, t: t, index: i), walked: walked) then return true
+		if carriesFunctionWithin(tt, reads: reads, t: typeArgAt(tt, reads: reads, t: t, index: i), walked: walked, sawCycle: subCycle) 'hit'
+			found = true
+			break 'elements'
+		end 'hit'
 	end 'elements'
-	return false
+	if found 'pos'
+		tt.carriesFunctionCache.insert(t as Count, value: true)
+	end 'pos' else if not subCycle 'neg'
+		tt.carriesFunctionCache.insert(t as Count, value: false)
+	end 'neg'
+	if subCycle then sawCycle = true
+	return found
 end 'carriesFunctionWithin'
 
 // standsForFunction is the type parameter in declared, the type a function declares a parameter with, that a function value in
 // an argument of the type given stands for, alone or as an element of a tuple.
-export function standsForFunction(tt TypeSlot, reads TypeTable, declared TypeID, given TypeID) returns Option with TypeID
+export function standsForFunction(mutates tt TypeSlot, reads TypeTable, declared TypeID, given TypeID) returns Option with TypeID
 	if not carriesFunction(tt, reads: reads, t: given) then return Option.none
 	var walked = BindingsWalked.new()
 	var carried = TypesWalked.new()
@@ -3732,9 +3759,10 @@ end 'standsForFunction'
 
 // standsForFunctionWithin is standsForFunction for a part of the two types. walked are the tuples it has entered, each with what it
 // was given, and carried the types that it found no function value in: one that has any where a type parameter stands ends the walk.
-function standsForFunctionWithin(tt TypeSlot, reads TypeTable, declared TypeID, given TypeID, mutates walked BindingsWalked, mutates carried TypesWalked) returns Option with TypeID
+function standsForFunctionWithin(mutates tt TypeSlot, reads TypeTable, declared TypeID, given TypeID, mutates walked BindingsWalked, mutates carried TypesWalked) returns Option with TypeID
 	if hasTypeKind(tt, reads: reads, t: declared, kind: TypeKind.typeParam) 'param'
-		return Option.some(declared) if carriesFunctionWithin(tt, reads: reads, t: given, walked: carried) else Option.none
+		var sawCycle = false
+		return Option.some(declared) if carriesFunctionWithin(tt, reads: reads, t: given, walked: carried, sawCycle: sawCycle) else Option.none
 	end 'param'
 	if not isTupleType(tt, reads: reads, t: declared) or not isTupleType(tt, reads: reads, t: given) then return Option.none
 	if not walked.enters(declared, bindings: oneType(given)) then return Option.none

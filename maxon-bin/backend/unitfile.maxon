@@ -140,15 +140,15 @@ end 'writeAreas'
 function readAreas(mutates r table.ByteReader) returns SectionAreas
 	var areas = SectionAreas.create(0)
 	for _ in 0 upto r.items() 'areas'
-		let section = r.count()
-		let kind = try AreaTakeKind.fromRawValue(r.count()) otherwise panic("backend: a kept unit takes an area at a place of no kind")
-		let block = r.count()
-		let place = TakeWords.make(kind, block: block, at: r.count()).place()
+		let section = r.word()
+		let kind = try AreaTakeKind.fromRawValue(r.word()) otherwise panic("backend: a kept unit takes an area at a place of no kind")
+		let block = r.word()
+		let place = TakeWords.make(kind, block: block, at: r.word()).place()
 		var objects = AreaObjects.create(0)
 		for _ in 0 upto r.items() 'objects'
 			let disp = readFigure(r) as Imm32
-			let object = FrameObject.make(disp, bytes: try r.count() as ObjectBytes otherwise panic("backend: a kept object past memory"))
-			objects.push(AreaObject.make(object, offset: r.count()))
+			let object = FrameObject.make(disp, bytes: try r.word() as ObjectBytes otherwise panic("backend: a kept object past memory"))
+			objects.push(AreaObject.make(object, offset: r.word()))
 		end 'objects'
 		areas.push(SectionArea.make(section, take: AreaTake.make(place, objects: objects)))
 	end 'areas'
@@ -183,7 +183,7 @@ end 'writeCValue'
 function readForeignRow(mutates r table.ByteReader) returns ir.ForeignFunctionRow
 	let owner = r.text()
 	let lister = r.text()
-	let index = r.count()
+	let index = r.word()
 	let name = r.text()
 	var args = ast.CValues.create(0)
 	for _ in 0 upto r.items() 'args'
@@ -196,12 +196,12 @@ end 'readForeignRow'
 
 function readCValue(mutates r table.ByteReader) returns ast.CValue
 	let isRecord = r.flag()
-	let size = r.count()
-	let alignment = r.count()
+	let size = r.word()
+	let alignment = r.word()
 	var leaves = ast.CLeaves.create(0)
 	for _ in 0 upto r.items() 'leaves'
-		let offset = r.count()
-		leaves.push(ast.CLeaf.make(offset, cType: try ast.CType.fromRawValue(r.count()) otherwise panic("backend: a kept unit holds a C type that is none")))
+		let offset = r.word()
+		leaves.push(ast.CLeaf.make(offset, cType: try ast.CType.fromRawValue(r.word()) otherwise panic("backend: a kept unit holds a C type that is none")))
 	end 'leaves'
 	return ast.CValue.make(isRecord, size: size, alignment: alignment, leaves: leaves)
 end 'readCValue'
@@ -235,21 +235,21 @@ end 'writeSymbolWords'
 function readData(mutates r table.ByteReader, mutates data DataSection)
 	data.bytes = r.run()
 	for _ in 0 upto r.items() 'pieces'
-		data.pieces.push(r.count())
+		data.pieces.push(r.word())
 		data.readOnly.push(r.flag())
 		data.wide.push(r.flag())
 	end 'pieces'
 	for _ in 0 upto r.items() 'pointers'
-		let pos = r.count()
-		let reaches = r.count()
-		data.pointers.push(DataPointer.make(pos, target: reaches, addend: r.count()))
+		let pos = r.word()
+		let reaches = r.word()
+		data.pointers.push(DataPointer.make(pos, target: reaches, addend: r.word()))
 	end 'pointers'
 	readSymbolWords(r, words: data.codePointers)
 end 'readData'
 
 function readSymbolWords(mutates r table.ByteReader, mutates words SymbolWordList)
 	for _ in 0 upto r.items() 'words'
-		let pos = r.count()
+		let pos = r.word()
 		words.push(SymbolWord.make(pos, symbol: r.text()))
 	end 'words'
 end 'readSymbolWords'
@@ -342,7 +342,7 @@ function writeFigure(mutates w table.ByteWriter, figure mxdbg.MxdbgRecordFigure)
 end 'writeFigure'
 
 function readFigure(mutates r table.ByteReader) returns mxdbg.MxdbgRecordFigure
-	return try (try (r.count() as FullRangeInt) - figureBias otherwise panic("backend: a kept figure below its bias")) as mxdbg.MxdbgRecordFigure otherwise panic("backend: a kept figure past 32 bits")
+	return try (try (r.word() as FullRangeInt) - figureBias otherwise panic("backend: a kept figure below its bias")) as mxdbg.MxdbgRecordFigure otherwise panic("backend: a kept figure past 32 bits")
 end 'readFigure'
 
 // writeSpan lays out a span, or that there is none.
@@ -353,7 +353,7 @@ end 'writeSpan'
 
 function readSpan(mutates r table.ByteReader) returns ir.Word
 	if r.flag() then return ir.noSpan
-	return try r.count() as ir.Word otherwise panic("backend: a kept span past a word")
+	return try r.word() as ir.Word otherwise panic("backend: a kept span past a word")
 end 'readSpan'
 
 function writeDebugTypes(mutates w table.ByteWriter, types UnitDebugTypes)
@@ -384,22 +384,22 @@ function readDebugTypes(mutates r table.ByteReader) returns UnitDebugTypes
 	for _ in 0 upto r.items() 'types'
 		let key = r.text()
 		let name = r.text()
-		let kind = mxdbg.mxdbgWord(r.count())
-		let size = r.count()
-		let align = r.count()
-		let flag = mxdbg.mxdbgWord(r.count())
+		let kind = mxdbg.mxdbgWord(r.word())
+		let size = r.word()
+		let align = r.word()
+		let flag = mxdbg.mxdbgWord(r.word())
 		var entry = DebugTypeEntry.make(key, name: name, kind: kind, size: size, align: align, flag: flag, address: r.flag())
 		entry.hasElement = r.flag()
-		entry.element = r.count()
-		entry.fieldFirst = r.count()
+		entry.element = r.word()
+		entry.fieldFirst = r.word()
 		types.entries.push(entry)
 	end 'types'
 	for _ in 0 upto r.items() 'fields'
 		let name = r.text()
-		let offset = r.count()
-		types.fields.push(DebugTypeField.make(name, offset: offset, ref: r.count()))
+		let offset = r.word()
+		types.fields.push(DebugTypeField.make(name, offset: offset, ref: r.word()))
 	end 'fields'
-	types.voidAt = r.count()
+	types.voidAt = r.word()
 	return types
 end 'readDebugTypes'
 
@@ -437,7 +437,7 @@ end 'writeAnchor'
 
 // readAnchor is the origin in the site site, of the unit of the module own of p, that writeAnchor named.
 function readAnchor(mutates r table.ByteReader, modules UnitModules, p ast.Project, own diag.ModuleID) returns ir.SpanOrigin
-	if r.flag() then return ir.SpanOrigin.make(own, anchor: r.count(), site: ir.ownBody)
+	if r.flag() then return ir.SpanOrigin.make(own, anchor: r.word(), site: ir.ownBody)
 	let module = modules.moduleOf(r.text())
 	return ir.SpanOrigin.make(module, anchor: p.moduleAt(ast.modIndex(module)).anchors.readKey(r, path: p.moduleAt(ast.modIndex(module)).path), site: ir.ownBody)
 end 'readAnchor'
@@ -457,28 +457,28 @@ export function readUnit(mutates r table.ByteReader, modules UnitModules, p ast.
 	u.origin = r.text()
 	u.asm.code = r.run()
 	for _ in 0 upto r.items() 'data'
-		let kind = fixupKindOf(r.count())
-		let pos = r.count()
-		u.asm.dataFixups.push(DataFixup.make(kind, pos: pos, dataOffset: r.count()))
+		let kind = fixupKindOf(r.word())
+		let pos = r.word()
+		u.asm.dataFixups.push(DataFixup.make(kind, pos: pos, dataOffset: r.word()))
 	end 'data'
 	for _ in 0 upto r.items() 'imports'
-		let kind = fixupKindOf(r.count())
-		let pos = r.count()
+		let kind = fixupKindOf(r.word())
+		let pos = r.word()
 		u.asm.importFixups.push(ImportFixup.make(kind, pos: pos, name: r.text()))
 	end 'imports'
 	for _ in 0 upto r.items() 'symbols'
-		let kind = fixupKindOf(r.count())
-		let pos = r.count()
+		let kind = fixupKindOf(r.word())
+		let pos = r.word()
 		let symbol = r.text()
-		u.asm.symbolFixups.push(SymbolFixup.make(kind, pos: pos, symbol: symbol, addend: r.count()))
+		u.asm.symbolFixups.push(SymbolFixup.make(kind, pos: pos, symbol: symbol, addend: r.word()))
 	end 'symbols'
 	for _ in 0 upto r.items() 'unnamed'
-		u.asm.unnamedCalls.push(r.count())
+		u.asm.unnamedCalls.push(r.word())
 	end 'unnamed'
 	for _ in 0 upto r.items() 'runs'
-		let first = r.count()
-		let endAt = r.count()
-		u.asm.callRuns.push(CallRun.make(first, endAt: endAt, chance: try CallChance.fromRawValue(r.count()) otherwise panic("backend: a kept unit holds a call of no chance")))
+		let first = r.word()
+		let endAt = r.word()
+		u.asm.callRuns.push(CallRun.make(first, endAt: endAt, chance: try CallChance.fromRawValue(r.word()) otherwise panic("backend: a kept unit holds a call of no chance")))
 	end 'runs'
 	readData(r, data: u.data)
 	readSymbolWords(r, words: u.data.depths)
@@ -493,27 +493,27 @@ export function readUnit(mutates r table.ByteReader, modules UnitModules, p ast.
 		u.foreignFunctions.push(ForeignFunction.make(symbol, row: readForeignRow(r)))
 	end 'foreignFunctions'
 	for _ in 0 upto r.items() 'sections'
-		let code = r.count()
-		let symbols = r.count()
-		let data = r.count()
-		let imports = r.count()
-		let alignment = r.count()
+		let code = r.word()
+		let symbols = r.word()
+		let data = r.word()
+		let imports = r.word()
+		let alignment = r.word()
 		let byLines = r.flag()
-		let (walk, _) = CodeWalk.ofByte(r.count())
-		let kind = try SectionKind.fromRawValue(r.count()) otherwise panic("backend: a kept unit holds a section of no kind")
-		var section = CodeSection.make(code, symbolFixups: symbols, dataFixups: data, importFixups: imports, alignment: alignment, walk: walk, kind: kind, steps: r.count())
+		let (walk, _) = CodeWalk.ofByte(r.word())
+		let kind = try SectionKind.fromRawValue(r.word()) otherwise panic("backend: a kept unit holds a section of no kind")
+		var section = CodeSection.make(code, symbolFixups: symbols, dataFixups: data, importFixups: imports, alignment: alignment, walk: walk, kind: kind, steps: r.word())
 		section.byLines = byLines
-		section.stackBytes = r.count()
+		section.stackBytes = r.word()
 		section.stackKnown = r.flag()
-		section.pushedBytes = r.count()
-		section.areaBytes = r.count()
+		section.pushedBytes = r.word()
+		section.areaBytes = r.word()
 		section.neverReturns = r.flag()
 		section.readsContext = r.flag()
 		section.callsRegister = r.flag()
 		section.standsForC = r.flag()
-		section.headBytes = r.count()
-		section.growBytes = r.count()
-		section.checkedBytes = r.count()
+		section.headBytes = r.word()
+		section.growBytes = r.word()
+		section.checkedBytes = r.word()
 		section.asksDepth = r.flag()
 		section.checkAsks = r.flag()
 		section.keepsRecord = r.flag()
@@ -524,7 +524,7 @@ export function readUnit(mutates r table.ByteReader, modules UnitModules, p ast.
 		u.steps.push(readStep(r))
 	end 'steps'
 	for _ in 0 upto r.items() 'shellAnchors'
-		u.shellAnchors.push(try r.count() as diag.U32 otherwise panic("backend: a kept unit whose module's text is past an offset"))
+		u.shellAnchors.push(try r.word() as diag.U32 otherwise panic("backend: a kept unit whose module's text is past an offset"))
 	end 'shellAnchors'
 	readLines(u, r: r, modules: modules, p: p, own: own)
 	u.debugTypes = readDebugTypes(r)
@@ -533,13 +533,13 @@ end 'readUnit'
 
 function readLines(mutates u CodeUnit, mutates r table.ByteReader, modules UnitModules, p ast.Project, own diag.ModuleID)
 	for _ in 0 upto r.items() 'rows'
-		u.lineOffsets.push(r.count())
+		u.lineOffsets.push(r.word())
 		u.lineSpans.push(readSpan(r))
-		u.lineArrivals.push(try RowArrival.fromRawValue(r.count()) otherwise panic("backend: a kept row that is nothing to its statement"))
+		u.lineArrivals.push(try RowArrival.fromRawValue(r.word()) otherwise panic("backend: a kept row that is nothing to its statement"))
 	end 'rows'
 	for _ in 0 upto r.items() 'origins'
 		var origin = readAnchor(r, modules: modules, p: p, own: own)
-		origin.site = r.count()
+		origin.site = r.word()
 		u.lineOrigins.push(origin)
 	end 'origins'
 	for _ in 0 upto r.items() 'sites'
@@ -548,42 +548,42 @@ function readLines(mutates u CodeUnit, mutates r table.ByteReader, modules UnitM
 		u.siteResumed.push(r.flag())
 	end 'sites'
 	for _ in 0 upto r.items() 'frames'
-		let start = r.count()
-		let size = r.count()
-		let params = r.count()
-		let prologue = r.count()
+		let start = r.word()
+		let size = r.word()
+		let params = r.word()
+		let prologue = r.word()
 		u.debugFrames.push(DebugFrame.make(start, size: size, params: params, prologue: prologue, areaBase: readFigure(r)))
 	end 'frames'
 	for _ in 0 upto r.items() 'locals'
 		let name = r.text()
-		let ty = r.count()
+		let ty = r.word()
 		let kind = readLocKind(r)
 		let value = readFigure(r)
 		let inData = r.flag()
-		let start = r.count()
-		let stop = r.count()
+		let start = r.word()
+		let stop = r.word()
 		let second = r.flag()
 		let byRef = r.flag()
-		let body = r.count()
-		let piece = r.count()
-		let given = r.count()
+		let body = r.word()
+		let piece = r.word()
+		let given = r.word()
 		let ofParam = r.flag()
 		u.debugLocals.push(DebugLocal.make(name, ty: ty, kind: kind, value: value, inData: inData, start: start, stop: stop, second: second, byRef: byRef, body: body, piece: piece, given: given, ofParam: ofParam, byAddress: r.flag()))
 	end 'locals'
 	for _ in 0 upto r.items() 'held'
-		let start = r.count()
-		let stop = r.count()
-		let offset = r.count()
+		let start = r.word()
+		let stop = r.word()
+		let offset = r.word()
 		let base = readFold(r)
 		u.debugHeld.push(DebugHeld.make(start, stop: stop, offset: offset, base: base, element: readFold(r)))
 	end 'held'
 	for _ in 0 upto r.items() 'places'
-		let at = r.count()
+		let at = r.word()
 		let span = readSpan(r)
-		var place = DebugPlace.make(at, span: span, when: try mxdbg.MxdbgPlaceWhen.fromRawValue(r.count()) otherwise panic("backend: a kept place of a statement that holds at no time"))
+		var place = DebugPlace.make(at, span: span, when: try mxdbg.MxdbgPlaceWhen.fromRawValue(r.word()) otherwise panic("backend: a kept place of a statement that holds at no time"))
 		for _ in 0 upto r.items() 'unsettled'
 			let name = r.text()
-			place.unsettle(name, body: r.count())
+			place.unsettle(name, body: r.word())
 		end 'unsettled'
 		place.elements = r.flag()
 		u.debugPlaces.push(place)
@@ -592,7 +592,7 @@ function readLines(mutates u CodeUnit, mutates r table.ByteReader, modules UnitM
 end 'readLines'
 
 function readLocKind(mutates r table.ByteReader) returns mxdbg.MxdbgLocKind
-	return match consumes mxdbg.mxdbgLocKindOf(mxdbg.mxdbgWord(r.count())) 'kind'
+	return match consumes mxdbg.mxdbgLocKindOf(mxdbg.mxdbgWord(r.word())) 'kind'
 		some(known) gives known
 		none gives panic("backend: a kept record of a location kind the sidecar has not")
 	end 'kind'
@@ -608,7 +608,7 @@ function readSymbols(mutates r table.ByteReader) returns SymbolDefList
 	var defs = SymbolDefList.create(0)
 	for _ in 0 upto r.items() 'defs'
 		let symbol = r.text()
-		let offset = r.count()
+		let offset = r.word()
 		var def = SymbolDef.make(symbol, offset: offset, instance: r.flag())
 		def.identity = r.text()
 		if r.flag() then def.lowered = ir.LoweredForm.shared(r.digest())
@@ -813,20 +813,20 @@ function writeOp(mutates w table.ByteWriter, op RoutineOp)
 end 'writeOp'
 
 function readStep(mutates r table.ByteReader) returns RoutineStep
-	let tag = try RoutineOpTag.fromRawValue(r.count()) otherwise panic("backend: a kept routine's op of no case")
+	let tag = try RoutineOpTag.fromRawValue(r.word()) otherwise panic("backend: a kept routine's op of no case")
 	let first = keptRegister(r)
 	let second = keptRegister(r)
-	let count = r.count()
-	let other = r.count()
-	let signed = signedOf(r.count())
+	let count = r.word()
+	let other = r.word()
+	let signed = signedOf(r.word())
 	let symbol = r.text()
 	let k = KeptOp.of(tag, first: first, second: second, count: count, other: other, signed: signed, symbol: symbol, float: r.flag())
-	let at = r.count()
-	return RoutineStep.make(opOfKept(k), at: at, finish: r.count())
+	let at = r.word()
+	return RoutineStep.make(opOfKept(k), at: at, finish: r.word())
 end 'readStep'
 
 function keptRegister(mutates r table.ByteReader) returns RoutineReg
-	return try RoutineReg.fromRawValue(r.count()) otherwise panic("backend: a kept routine's register of no role")
+	return try RoutineReg.fromRawValue(r.word()) otherwise panic("backend: a kept routine's register of no role")
 end 'keptRegister'
 
 function biasedOf(n FullRangeInt) returns Count

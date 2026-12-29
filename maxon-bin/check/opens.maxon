@@ -173,12 +173,21 @@ function isOpenPart(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns boo
 end 'isOpenPart'
 
 // isOpenForm is whether the form t is open or names an open part, at any depth.
-function isOpenForm(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns bool
+function isOpenForm(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns bool
+	if t == ast.noType then return false
 	if isOpenPart(p, ms: ms, t: t) then return true
-	for part in ast.partsOf(ms.types, reads: p.types, t: t, into: ast.everyPart) 'parts'
-		if isOpenPart(p, ms: ms, t: part) then return true
-	end 'parts'
-	return false
+	if ast.typeEntry(ms.types, reads: p.types, t: t).typeArgs.count() == 0 then return false
+	var slot as Count
+	if ms.isOpenFormCache.find(t as Count, slot: slot) then return ms.isOpenFormCache.valueAt(slot)
+	var found = false
+	for i in 0 upto ast.typeEntry(ms.types, reads: p.types, t: t).typeArgs.count() 'each'
+		if isOpenForm(p, ms: ms, t: ast.typeArgAt(ms.types, reads: p.types, t: t, index: i)) 'hit'
+			found = true
+			break 'each'
+		end 'hit'
+	end 'each'
+	ms.isOpenFormCache.insert(t as Count, value: found)
+	return found
 end 'isOpenForm'
 
 // rangeOfNumber is the range of a number constant of the type t, that of an integer or that of a float, and any other type
@@ -757,7 +766,7 @@ end 'isUnfixedCall'
 // isStatable is whether a type parameter that is known to be t is that whatever else gives it a type: an instance of a record, of
 // a union or of an array is joined with no other. A literal's alias may widen a number (widenedDeclared), an interface boxes
 // others, and what is open of a message is another's to say.
-function isStatable(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns bool
+function isStatable(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns bool
 	if not isWhollyFixed(p, ms: ms, arg: t) or ast.typeEntry(ms.types, reads: p.types, t: t).typeArgs.count() == 0 or holdsMessages(p, ms: ms, t: t) then return false
 	let kind = ast.typeKind(ms.types, reads: p.types, t: t)
 	return kind == ast.TypeKind.record or kind == ast.TypeKind.unionTy or ast.originOf(ms.types, reads: p.types, t: t) == p.builtins.arrayOrigin
@@ -774,7 +783,7 @@ end 'placedTypes'
 
 // statedTypes are those of placed that are their parameter's whatever else gives it one (isStatable), so that they are known
 // before an argument is read, and noType for any other.
-function statedTypes(p ast.Project, ms ast.ModuleState, placed ast.TypeIDList) returns ast.TypeIDList
+function statedTypes(p ast.Project, mutates ms ast.ModuleState, placed ast.TypeIDList) returns ast.TypeIDList
 	var known = placed.clone()
 	for i in 0 upto known.count() 'params'
 		if not isStatable(p, ms: ms, t: table.itemAt(known, at: i)) then table.setItemAt(known, at: i, value: ast.noType)
@@ -916,7 +925,7 @@ end 'takeForms'
 
 // givesTwice is whether the arguments given give one of params, but those that args fixes at what joins no other, more than one
 // type.
-function givesTwice(p ast.Project, ms ast.ModuleState, params ast.TypeIDList, specs ast.ParamSpecList, given GivenArguments, args ast.TypeIDList) returns bool
+function givesTwice(p ast.Project, mutates ms ast.ModuleState, params ast.TypeIDList, specs ast.ParamSpecList, given GivenArguments, args ast.TypeIDList) returns bool
 	for (i, param) in params.enumerated() 'params'
 		if isStatable(p, ms: ms, t: table.itemAt(args, at: i as Count)) then continue 'params'
 		var isGiven = false

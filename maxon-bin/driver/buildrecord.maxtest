@@ -171,6 +171,31 @@ test 'a record of the format before is stale, and not an error'
 	made.ended()
 end 'a record of the format before is stale, and not an error'
 
+function buildRecordHeader(key table.Digest, compiler table.Digest) returns table.ByteWriter
+	var w = table.ByteWriter.new()
+	w.text(buildRecordMagic)
+	w.count(buildRecordFormat)
+	w.digest(key)
+	w.digest(compiler)
+	return w
+end 'buildRecordHeader'
+
+test 'a damaged record with a huge stated count in libraryWordsChange is stale as recordBroken immediately'
+	var made = TestDirectory.make("buildrecord-huge-count", of: "test")
+	let record = FilePath.joinedSpelling(made.path, name: "out{buildRecordExtension}")
+	for (counts, what) in [([u64.max as Count], "modules"), ([1 as Count, 0, u64.max], "files")] 'shapes'
+		var w = buildRecordHeader(table.Hasher.new().digest(), compiler: table.Hasher.new().digest())
+		w.count(1)
+		w.count(libraryWordsInputTag)
+		for count in counts 'counts'
+			w.count(count)
+		end 'counts'
+		writeFileBytes(record, bytes: w.bytes)
+		requireRecordFinds(record, made: made, expected: "recordBroken", of: "u64.max {what} in libraryWordsChange")
+	end 'shapes'
+	made.ended()
+end 'a damaged record with a huge stated count in libraryWordsChange is stale as recordBroken immediately'
+
 #if not os(Windows)
 	// A `..` after a link steps out of the directory that the link leads to, which folding the text would not.
 	test 'a record reads a path through a link and dot-dot as the system does'

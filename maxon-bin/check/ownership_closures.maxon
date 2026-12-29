@@ -136,7 +136,7 @@ function partSources(o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeI
 	return FunctionSources.unfollowed if record else FunctionSources.owned
 end 'partSources'
 
-function addHolder(o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID, mutates out ast.NodeIDList)
+function addHolder(o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates out ast.NodeIDList)
 	if holdsFunction(o, p: p, ms: ms, e: e) then out.push(e)
 end 'addHolder'
 
@@ -159,7 +159,7 @@ end 'closureBorrows'
 
 // capturedPlaces are the places that the closure reaches of the variable that capture borrows (reachedPlaces), and where it changes
 // each. One that may change the variable, whose body is not checked yet, is taken to change all that it reaches of it.
-function capturedPlaces(o Ownership, p ast.Project, ms ast.ModuleState, closure ast.NodeID, capture ast.Capture) returns CapturedPlaces
+function capturedPlaces(o Ownership, p ast.Project, mutates ms ast.ModuleState, closure ast.NodeID, capture ast.Capture) returns CapturedPlaces
 	var out = reachedPlaces(o, p: p, ms: ms, closure: closure, capture: capture)
 	if not capturesToChange(capture) then return out
 	let changes = changesOf(o, closure: closure, local: capture.outerLocal)
@@ -213,14 +213,14 @@ end 'requireLetsApart'
 
 // reachedPlaces are the places that the body of the closure reaches of the variable that capture borrows: each part that it
 // names by its members, or the whole variable where it uses it whole or by no name.
-function reachedPlaces(o Ownership, p ast.Project, ms ast.ModuleState, closure ast.NodeID, capture ast.Capture) returns CapturedPlaces
+function reachedPlaces(o Ownership, p ast.Project, mutates ms ast.ModuleState, closure ast.NodeID, capture ast.Capture) returns CapturedPlaces
 	var out = CapturedPlaces.create(0)
 	addEachReached(out, reached: placesInClosure(o, p: p, ms: ms, closure: closure, capture: capture), whole: true)
 	return out
 end 'reachedPlaces'
 
 // placesInClosure is reachedPlaces with the method that the body calls on each place.
-function placesInClosure(o Ownership, p ast.Project, ms ast.ModuleState, closure ast.NodeID, capture ast.Capture) returns CapturedPlaces
+function placesInClosure(o Ownership, p ast.Project, mutates ms ast.ModuleState, closure ast.NodeID, capture ast.Capture) returns CapturedPlaces
 	var out = placesIn(o, p: p, ms: ms, body: ast.closureExprBodyRef(ms.tree(), id: closure), local: capture.innerLocal)
 	for mutates place in out 'places'
 		place.path = place.path.rebased(capture.outerLocal)
@@ -233,7 +233,7 @@ end 'placesInClosure'
 // that borrows local does not escape (requireNoBorrows), so what the closure reaches is told in the same way, unless a
 // coroutine that outlives its statement has a function value (keepsFunctionStarted): that may be any closure in body, so each then
 // reaches the whole of a place that it calls a method on.
-function placesIn(o Ownership, p ast.Project, ms ast.ModuleState, body diag.U32, local ast.LocalID) returns CapturedPlaces
+function placesIn(o Ownership, p ast.Project, mutates ms ast.ModuleState, body diag.U32, local ast.LocalID) returns CapturedPlaces
 	var out = CapturedPlaces.create(0)
 	var next = ast.NodeIDList.create(0)
 	ast.pushListed(ms.tree(), ref: body, out: next)
@@ -282,7 +282,7 @@ end 'placesIn'
 
 // keepsFunctionStarted is whether body, or a closure in it, starts a coroutine that calls or is given a function value and that does
 // not end where it starts, as an await or a cancel at once ends it (Ownership.awaitedStart).
-function keepsFunctionStarted(o Ownership, p ast.Project, ms ast.ModuleState, body diag.U32) returns bool
+function keepsFunctionStarted(o Ownership, p ast.Project, mutates ms ast.ModuleState, body diag.U32) returns bool
 	var roots = ast.NodeIDList.create(0)
 	ast.pushListed(ms.tree(), ref: body, out: roots)
 	var nodes = ast.NodeIDList.create(0)
@@ -328,7 +328,7 @@ end 'methodRun'
 // addMethodReads adds to out the places that the method f reads of its receiver, which is at receiver: the parts that its body
 // reaches and those that the methods it calls on 'self' do, or all of it where the body is another module's or is not known.
 // met holds the methods that the walk is in or has left.
-function addMethodReads(mutates o Ownership, p ast.Project, ms ast.ModuleState, f ast.FuncID, receiver AccessPath, mutates met ast.FuncIDList, mutates out AccessPaths)
+function addMethodReads(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, f ast.FuncID, receiver AccessPath, mutates met ast.FuncIDList, mutates out AccessPaths)
 	let origin = ast.noFunc if f == ast.noFunc else ast.funcOrigin(ms.funcs, funcReads: p.funcs, f: f)
 	if origin == ast.noFunc or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: origin).module != ms.module or not ast.funcEntry(ms.funcs, funcReads: p.funcs, f: origin).hasBody() 'unknown'
 		out.push(receiver.clone())
@@ -424,7 +424,7 @@ end 'usedPlace'
 
 // localBorrows adds what the function values in a local borrow: what was bound to it, or, for a borrowed parameter or
 // capture that carries one, the local itself.
-function localBorrows(o Ownership, p ast.Project, ms ast.ModuleState, local ast.LocalID, mutates out OwnBorrows)
+function localBorrows(o Ownership, p ast.Project, mutates ms ast.ModuleState, local ast.LocalID, mutates out OwnBorrows)
 	let held = heldBy(o, local: local, kind: HeldKind.ofFunctions)
 	let entry = o.c.typing.localAt(local as Count).clone()
 	if held.isSome() 'holder'
