@@ -2159,6 +2159,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-29 05:06:29 | 6a1a350b | The list of what frees a lent text names what the runtime has | 563200 | 10550 | 10063 | 10063 | 27545856 | 2111.6 | 2220.6 | eric-pc x64-windows | Lint +2.8% since 1860e96c, Instructions +4.04% since f885fe9b | 5371 | 123836 | 3.8 | 0.9 | 0.5 | 33504 | — | 278196190937 (index 97.997778, f885fe9b) |
 | 2026-12-29 05:12:49 | 243a96a5 | A quiesce and a deadlock's report wait for no timer that is gone | 563281 | 10771 | 10487 | 10153 | 27550656 | 2115.2 | 2220.4 | eric-pc x64-windows | C2 +4.3%, Lint +3.0% since 1860e96c, Instructions +3.92% since f885fe9b | 5441 | 123848 | 3.5 | 2.0 | 0.9 | 33599 | — | 277665161636 (index 97.888105, f885fe9b) |
 | 2026-12-29 05:39:13 | 582c2904 | Archives of arm64 Mach-O objects are read into the model of a static library's objects | 566811 | 11142 | 11043 | 10593 | 27773568 | 2130.2 | 2245.9 | eric-pc x64-windows | Lint +3.7% since 1860e96c, Instructions +4.12% since f885fe9b | 5516 | 123848 | 10.2 | 1.9 | 1.8 | 34003 | — | 280427830086 (index 98.073772, f885fe9b) |
+| 2026-12-29 05:46:05 | d82b13b3 | The debugger ends a stopped helper and reports the exit it kept as lost | 567857 | 11410 | 10375 | 10604 | 27832576 | 2097.9 | 2210.2 | eric-pc x64-windows | C2 +8.2% since 243a96a5, Lint +3.5% since 1860e96c, Instructions +4.05% since f885fe9b | 5546 | 123868 | 6.1 | 2.1 | 1.3 | 33963 | — | 280342434648 (index 98.012162, f885fe9b) |
 
 ## Accepted rises
 
@@ -3482,6 +3483,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-29 05:06:29 | 6a1a350b | eric-pc x64-windows | 6 | 51141478 | 11365.3 | 15281 | 1208.1 | 1.998 | 2.16 | 1.80 | — | 31683632 | 2.000 |
 | 2026-12-29 05:12:49 | 243a96a5 | eric-pc x64-windows | 6 | 51142765 | 11365.4 | 15156 | 1203.2 | 1.998 | 2.29 | 1.82 | — | 31683632 | 2.000 |
 | 2026-12-29 05:39:13 | 582c2904 | eric-pc x64-windows | 6 | 51142765 | 11365.4 | 16281 | 1198.0 | 1.998 | 2.33 | 1.83 | — | 31683632 | 2.000 |
+| 2026-12-29 05:46:05 | d82b13b3 | eric-pc x64-windows | 6 | 51143798 | 11365.6 | 15734 | 1199.8 | 1.998 | 2.24 | 1.82 | — | 31683632 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
