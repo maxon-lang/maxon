@@ -2251,6 +2251,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-29 21:36:44 | ad8bf1d6 | A program that profiles itself links the search of its file's path for a zero byte | 578889 | 12313 | 10626 | 10342 | 28299328 | 2151.4 | 2272.1 | eric-pc x64-windows | Instructions +3.67% since f885fe9b | 5359 | 124125 | 5.2 | 0.2 | 0.2 | 32579 | — | 282676100513 (index 97.646021, 75848da9) |
 | 2026-12-29 22:02:20 | 8331e678 | appendString adds a String's bytes to a ByteArray, and those of an interpolated literal part by part | 578984 | 10462 | 10507 | 9880 | 28242560 | 2155.4 | 2272.1 | eric-pc x64-windows | Instructions +3.63% since f885fe9b | 5287 | 124109 | 3.9 | 0.8 | 0.6 | 32071 | — | 282600897844 (index 97.609075, per 1000 lines) |
 | 2026-12-29 22:44:48 | 034a5ec0 | An interpolated appendString costs no more than its parts appended apart | 579029 | 12083 | 15896 | 11890 | 28251328 | 2150.6 | 2270.0 | eric-pc x64-windows | busy machine | 5725 | 124118 | 20.8 | 9.5 | 0.8 | 34102 | — | 282670822037 (index 97.485241, 8331e678) |
+| 2026-12-29 23:06:32 | dc2eda1a | The completion of an array's members counts appendString | 579029 | 14262 | 12577 | 11346 | 28251328 | 2152.9 | 2270.5 | eric-pc x64-windows | busy machine | 5462 | 124118 | 30.0 | 2.3 | 1.8 | 35602 | — | 282387672312 (index 97.539133, 8331e678) |
 
 ## Accepted rises
 
@@ -3668,6 +3669,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-29 21:36:44 | ad8bf1d6 | eric-pc x64-windows | 6 | 51574650 | 11490.4 | 15640 | 1201.3 | 1.998 | 2.02 | 1.77 | — | 31814026 | 2.000 |
 | 2026-12-29 22:02:20 | 8331e678 | eric-pc x64-windows | 6 | 51558893 | 11490.2 | 15765 | 1203.3 | 1.998 | 2.30 | 1.84 | — | 31806941 | 2.000 |
 | 2026-12-29 22:44:48 | 034a5ec0 | eric-pc x64-windows | 6 | 51563023 | 11490.7 | 21421 | 1199.7 | 1.998 | 2.76 | 1.88 | — | 31806941 | 2.000 |
+| 2026-12-29 23:06:32 | dc2eda1a | eric-pc x64-windows | 6 | 51563023 | 11490.7 | 17140 | 1200.7 | 1.998 | 2.11 | 1.82 | — | 31806941 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
