@@ -3,6 +3,7 @@
 // between the use inside and the use outside, however long the host has a thread wait.
 // with: runtime/cpuprofiles
 // with: runtime/looks
+// with: runtime/machinemodel
 // with: runtime/signals
 // with: runtime/threads
 // with: runtime/watches
@@ -31,17 +32,18 @@
 
 	let useDeviceOffset = 64 as Count
 
-	let useBlockOffset = 72 as Count
+	let useCyclesOffset = 72 as Count
 
-	let useCyclesOffset = 80 as Count
-
-	let useNotesOffset = 88 as Count
+	let useNotesOffset = 80 as Count
 
 	let useThreadsMost = 8 as Count
 
 	let useBytes = useNotesOffset + useThreadsMost * wordBytes
 
 	let useReadBytes = 65536 as Count
+
+	// What a read takes at once on the machine model, which writes the zeros a byte at a time and has a call take no longer for more.
+	let modelReadBytes = 64 as Count
 
 	let useWork = 20 as Count
 
@@ -69,7 +71,6 @@
 				if failed(device) then panic("the device of zeros was refused")
 				__Raw.storeWord(words, offset: useReadsOffset, value: set)
 				__Raw.storeWord(words, offset: useDeviceOffset, value: device)
-				__Raw.storeWord(words, offset: useBlockOffset, value: keep(useReadBytes))
 			end 'device'
 		#else
 			if reads then panic("no device to read")
@@ -144,19 +145,23 @@
 	export function worksFor(words Count, tenths Count, from Count)
 		let work = try tenths * __Raw.loadWord(words, offset: usePeriodOffset) otherwise panic("a test's work is short")
 		let until = __Raw.wrappingAdd(from, right: work / 10)
-		let block = __Raw.loadWord(words, offset: useBlockOffset)
+		let reads = __Raw.loadWord(words, offset: useReadsOffset) != unset
+		// A block of the thread's own: the reads of two into one would race.
+		let blockBytes = modelReadBytes if onMachineModel() else useReadBytes
+		let block = allocUncounted(blockBytes)
 		while ownUse(words) < until 'works'
-			if __Raw.loadWord(words, offset: useReadsOffset) == unset 'computes'
+			if not reads 'computes'
 				procyield(useWork)
 				continue 'works'
 			end 'computes'
 			#if os(Linux)
-				zerosRead(__Raw.syscall3(linuxSysRead, arg1: __Raw.loadWord(words, offset: useDeviceOffset), arg2: block, arg3: useReadBytes))
+				zerosRead(__Raw.syscall3(linuxSysRead, arg1: __Raw.loadWord(words, offset: useDeviceOffset), arg2: block, arg3: blockBytes))
 			#endif
 			#if os(macOS)
-				zerosRead(checked(__Raw.callImport3("read", arg1: __Raw.loadWord(words, offset: useDeviceOffset), arg2: block, arg3: useReadBytes)))
+				zerosRead(checked(__Raw.callImport3("read", arg1: __Raw.loadWord(words, offset: useDeviceOffset), arg2: block, arg3: blockBytes)))
 			#endif
 		end 'works'
+		freeUncounted(block)
 	end 'worksFor'
 
 	#if os(Linux) or os(macOS)

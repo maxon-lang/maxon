@@ -1,0 +1,153 @@
+// What a mapped range is, as Linux v6.12 tells the areas of an address space apart (mm/vma.c), of which /proc/self/maps has a line each. A
+// range has a word (Memory.mapped): its protection, the flags below and, above them, its owner. Two that touch are one only where a call that
+// maps, protects or advises of one finds the other to be alike then (Memory.settles): a store never joins two.
+//
+// The owner of a range is the number of what the pages of its own are known by (its anon_vma), 0 as long as it has none: none of a shared view
+// gets one, and any other range does with the first store to it. Two ranges of two owners stay two.
+
+// areaReserved is that its stores were promised room (VM_ACCOUNT), and areaUnreserved that they never are (VM_NORESERVE).
+let areaReserved = 8 as Count
+
+let areaUnreserved = 16 as Count
+
+// What madvise leaves on a range: VM_RAND_READ, VM_SEQ_READ, VM_DONTDUMP, VM_HUGEPAGE, VM_NOHUGEPAGE and VM_MERGEABLE.
+let areaRandom = 32 as Count
+
+let areaSequential = 64 as Count
+
+let areaUndumped = 128 as Count
+
+let areaHuge = 256 as Count
+
+let areaSmall = 512 as Count
+
+let areaMergeable = 1024 as Count
+
+// areaOfImage is that it is of the file of the program, and areaOfStack that it is the stack.
+let areaOfImage = 2048 as Count
+
+let areaOfStack = 4096 as Count
+
+let areaOwnerShift = 16 as Count
+
+let areaKindMask = (1 shl areaOwnerShift) - 1
+
+let noOwner = 0 as Count
+
+// wordOfArea is the word of a new range.
+function wordOfArea(protection Count, flags Count, isShared bool = false) returns Count
+	let word = protection or flags
+	return word or areaReserved if (protection and linuxProtWrite) != 0 and (flags and areaUnreserved) == 0 and not isShared else word
+end 'wordOfArea'
+
+function areaProtection(word Count) returns Count
+	return word and knownProtections
+end 'areaProtection'
+
+function areaOwner(word Count) returns Count
+	return word shr areaOwnerShift
+end 'areaOwner'
+
+function ownedArea(word Count, owner Count) returns Count
+	return (word and areaKindMask) or (try owner shl areaOwnerShift otherwise panic("model: an owner past a word"))
+end 'ownedArea'
+
+// protectedArea is a range's word once it has another protection (mprotect_fixup). One that may be stored to from then on is promised room, and one
+// of no file that may be no more gives the promise back where nothing was ever stored to it.
+function protectedArea(word Count, protection Count, view Count, isShared bool) returns Count
+	let held = (word and not knownProtections) or protection
+	if areaProtection(word) == protection then return word
+	if (protection and linuxProtWrite) != 0 then return held if (word and (linuxProtWrite or areaReserved or areaUnreserved)) != 0 or isShared else held or areaReserved
+	let isOfFile = view != noView or (word and areaOfImage) != 0
+	return held if isOfFile or areaOwner(word) != noOwner else held and not areaReserved
+end 'protectedArea'
+
+// advisedArea is a range's word once it was advised of (madvise_vma_behavior, hugepage_madvise, ksm_madvise).
+function advisedArea(word Count, advice Count, isShared bool) returns Count
+	if advice == linuxMadvNormal then return word and not (areaRandom or areaSequential)
+	if advice == linuxMadvRandom then return (word and not areaSequential) or areaRandom
+	if advice == linuxMadvSequential then return (word and not areaRandom) or areaSequential
+	if advice == linuxMadvDontDump then return word or areaUndumped
+	if advice == linuxMadvDoDump then return word and not areaUndumped
+	if advice == linuxMadvHugePage then return (word and not areaSmall) or areaHuge
+	if advice == linuxMadvNoHugePage then return (word and not areaHuge) or areaSmall
+	if advice == linuxMadvMergeable then return word if isShared else word or areaMergeable
+	if advice == linuxMadvUnmergeable then return word and not areaMergeable
+	return word
+end 'advisedArea'
+
+// ownersMeet is whether a range that a call makes or changes may become one with a neighbour, by their owners (is_mergeable_anon_vma): one with an
+// owner only with one that has the same.
+function ownersMeet(changed Count, neighbour Count) returns bool
+	return changed == noOwner or changed == neighbour
+end 'ownersMeet'
+
+extension Memory
+	// isAlike is whether two ranges that touch are one by all but their owners, where a word is as this asks.
+	function isAlike(range Count, word Count, view Count, minding Count = areaKindMask) returns bool
+		return ((mapped.valueAt(range) xor word) and minding) == 0 and mapped.extraAt(range) == view
+	end 'isAlike'
+
+	// settles gives a span a word and a view, and makes one of it and what it touches that is alike (vma_merge_new_range, vma_merge_existing_range):
+	// of two neighbours of two owners, the one before it.
+	function settles(mutates self, address Count, limit Count, word Count, view Count)
+		var from = address
+		var past = limit
+		var owner = areaOwner(word)
+		let before = self.neighbourAt(ir.wrapSub(address, b: 1), word: word, view: view)
+		if before.isSome() 'before'
+			from = mapped.lowerAt(before.clone().unwrap())
+			owner = larger(owner, b: areaOwner(mapped.valueAt(before.unwrap())))
+		end 'before'
+		let after = self.neighbourAt(limit, word: word, view: view)
+		let next = areaOwner(mapped.valueAt(after.clone().unwrap())) if after.isSome() else noOwner
+		if after.isSome() and (owner == noOwner or next == noOwner or owner == next) 'after'
+			past = mapped.upperAt(after.unwrap())
+			owner = larger(owner, b: next)
+		end 'after'
+		self.place(from, length: ir.wrapSub(past, b: from), word: Option.some(ownedArea(word, owner: owner)), view: view)
+	end 'settles'
+
+	// neighbourAt is the range at an address where one of a word and a view beside it may become one with it.
+	function neighbourAt(address Count, word Count, view Count) returns Option with Count
+		let at = mapped.find(address)
+		if not at.isSome() or not self.isAlike(at.clone().unwrap(), word: word, view: view) then return Option.none
+		return at if ownersMeet(areaOwner(word), neighbour: areaOwner(mapped.valueAt(at.clone().unwrap()))) else Option.none
+	end 'neighbourAt'
+
+	// changes gives a part of a range the word that a call leaves it, where that is another.
+	function changes(mutates self, range Count, address Count, limit Count, word Count)
+		if word != mapped.valueAt(range) then self.settles(address, limit: limit, word: word, view: mapped.extraAt(range))
+	end 'changes'
+
+	// advise leaves what an advice does on a span of one range (advisedArea).
+	function advise(mutates self, address Count, length Count, advice Count)
+		let range = mapped.find(address).unwrap()
+		let word = advisedArea(mapped.valueAt(range), advice: advice, isShared: self.isSharedArea(mapped.extraAt(range)))
+		self.changes(range, address: address, limit: ir.wrapAdd(address, b: length), word: word)
+	end 'advise'
+
+	// givesOwner gives a range that is stored to for the first time the owner of a neighbour that is alike but for its protection, the one after it first,
+	// or one of its own (find_mergeable_anon_vma).
+	function givesOwner(mutates self, range Count)
+		let word = mapped.valueAt(range)
+		let next = table.successor(range)
+		var owner = noOwner
+		if next < mapped.count() and mapped.lowerAt(next) == mapped.upperAt(range) then owner = self.ownerOfAlike(next, word: word, view: mapped.extraAt(range))
+		if owner == noOwner and range > 0 and mapped.upperAt(range - 1) == mapped.lowerAt(range) then owner = self.ownerOfAlike(range - 1, word: word, view: mapped.extraAt(range))
+		if owner == noOwner 'own'
+			owners = table.successor(owners)
+			owner = owners
+		end 'own'
+		table.setItemAt(mapped.values, at: range, value: ownedArea(word, owner: owner))
+	end 'givesOwner'
+
+	function ownerOfAlike(range Count, word Count, view Count) returns Count
+		return areaOwner(mapped.valueAt(range)) if self.isAlike(range, word: word, view: view, minding: areaKindMask and not knownProtections) else noOwner
+	end 'ownerOfAlike'
+
+	// isSharedArea is whether a store to a range is one to its file.
+	function isSharedArea(view Count) returns bool
+		return view != noView and not views.view(view).isPrivate
+	end 'isSharedArea'
+end 'Memory'

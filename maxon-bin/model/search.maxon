@@ -4,38 +4,13 @@
 // a wait ends early, the clock jumps, a signal waits for its thread, the system breaks calls off (a wait ends by itself after it began,
 // a transfer moves less than it was asked for), a thread that is woken looks late for what it waits for, when another may have had it, and
 // whether the strategy preempts at all. A coin more says
-// whether the store buffers hold the release stores (storebuffer.maxon). Each purpose draws from a stream of its own, apart from one
-// another and from the kernel's (randomStream, auxRandomStream), so that a draw of one never moves another's: turning a knob on leaves
-// every pick of the schedule where it was.
-
-let strategyStream = 0x6a09e667f3bcc908 as Count
-
-let scheduleStream = 0x9b05688c2b3e6c1f as Count
-
-let knobStream = 0x1f83d9abfb41bd6b as Count
-
-let clockStream = 0x5be0cd19137e2179 as Count
-
-let spuriousStream = 0xcbbb9d5dc1059ed8 as Count
-
-let breakStream = 0x428a2f98d728ae22 as Count
-
-let signalDelayStream = 0x629a292a367cd507 as Count
-
-let takeStream = 0x71374491b5c0fbcf as Count
-
-let lookStream = 0x3956c25bf348b538 as Count
-
-let inodeStream = 0x59f111f1b605d019 as Count
-
-let processorStream = 0x9159015a3070dd17 as Count
-
-let harnessStream = 0x152fecd8f70e5939 as Count
+// whether the store buffers hold the release stores (storebuffer.maxon). Each purpose draws from a stream of its own
+// (interp.DrawStream), so that turning a knob on leaves every pick of the schedule where it was.
 
 // harnessDraws is the stream from which the scheduler lane draws the harness that a seed runs, apart from every stream of the
 // search, so that the search of a seed is the same whichever harness it is given.
 export function harnessDraws(seed ir.Word) returns interp.Rng
-	return interp.Rng.stream(seed, lo: harnessStream)
+	return interp.Rng.stream(seed, of: interp.DrawStream.harnesses)
 end 'harnessDraws'
 
 // calibrationSeed is the seed of every calibration run, so that a program's count of switch points is the same whatever seed
@@ -170,7 +145,7 @@ type Knobs
 	end 'make'
 
 	static function drawn(seed ir.Word) returns Knobs
-		var coins = interp.Rng.stream(seed, lo: knobStream)
+		var coins = interp.Rng.stream(seed, of: interp.DrawStream.knobs)
 		let clockJumps = coin(coins, oneIn: fairOneIn)
 		let spuriousFutex = coin(coins, oneIn: fairOneIn)
 		let spuriousEpoll = coin(coins, oneIn: fairOneIn)
@@ -232,7 +207,7 @@ union Strategy
 	// PCT's depth uniform and its change points uniform over the switch points, none where the run preempts nowhere or has no
 	// switch point; random preemption's rate log-uniform.
 	static function drawn(seed ir.Word, calibrated Count, preemption bool) returns Strategy
-		var draws = interp.Rng.stream(seed, lo: strategyStream)
+		var draws = interp.Rng.stream(seed, of: interp.DrawStream.strategy)
 		if coin(draws, oneIn: fairOneIn) then return Strategy.random(rateOf(draws))
 		let depth = try (1 + draws.intN(deepestPct as Count)) as PctDepth otherwise panic("model: a depth of PCT past its bounds")
 		var changes = ChangePoints.create(0)
@@ -349,19 +324,19 @@ type Search implements Scheduler
 	end 'drawn'
 
 	static function make(seed ir.Word, consumes strategy Strategy, consumes knobs Knobs, processors ProcessorChoices = ProcessorChoices.every()) returns Search
-		var clock = interp.Rng.stream(seed, lo: clockStream)
+		var clock = interp.Rng.stream(seed, of: interp.DrawStream.clockJumps)
 		let jumpRate = rateOf(clock)
-		var spuriousDraws = interp.Rng.stream(seed, lo: spuriousStream)
+		var spuriousDraws = interp.Rng.stream(seed, of: interp.DrawStream.spuriousEnds)
 		let futexRate = rateOf(spuriousDraws)
 		let epollRate = rateOf(spuriousDraws)
-		var breaks = interp.Rng.stream(seed, lo: breakStream)
+		var breaks = interp.Rng.stream(seed, of: interp.DrawStream.breaks)
 		let selfEndRate = rateOf(breaks)
 		let cutRate = rateOf(breaks)
-		var processorDraws = interp.Rng.stream(seed, lo: processorStream)
+		var processorDraws = interp.Rng.stream(seed, of: interp.DrawStream.processors)
 		let processorCount = processors.drawn(processorDraws)
 		var order = Ranks.create(0)
 		order.push(Ranked.make(mainThread, level: Level.first))
-		return Search{strategy: strategy, knobs: knobs, processorCount: processorCount, jumpRate: jumpRate, futexRate: futexRate, epollRate: epollRate, selfEndRate: selfEndRate, cutRate: cutRate, schedule: interp.Rng.stream(seed, lo: scheduleStream), clock: clock, spuriousDraws: spuriousDraws, breaks: breaks, delays: interp.Rng.stream(seed, lo: signalDelayStream), takes: interp.Rng.stream(seed, lo: takeStream), looks: interp.Rng.stream(seed, lo: lookStream), inodes: interp.Rng.stream(seed, lo: inodeStream), order: order, step: 0, syncStep: false, gaveUp: Option.none, yielding: false, debts: Debts.create(0)}
+		return Search{strategy: strategy, knobs: knobs, processorCount: processorCount, jumpRate: jumpRate, futexRate: futexRate, epollRate: epollRate, selfEndRate: selfEndRate, cutRate: cutRate, schedule: interp.Rng.stream(seed, of: interp.DrawStream.modelTurns), clock: clock, spuriousDraws: spuriousDraws, breaks: breaks, delays: interp.Rng.stream(seed, of: interp.DrawStream.signalDelays), takes: interp.Rng.stream(seed, of: interp.DrawStream.takes), looks: interp.Rng.stream(seed, of: interp.DrawStream.looks), inodes: interp.Rng.stream(seed, of: interp.DrawStream.inodes), order: order, step: 0, syncStep: false, gaveUp: Option.none, yielding: false, debts: Debts.create(0)}
 	end 'make'
 
 	// describe is the search in a line: its strategy, its processors and the knobs it turns on.

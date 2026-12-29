@@ -1,4 +1,4 @@
-// The calls of a path that the machine model answers, each made by its number: newfstatat, faccessat2 and getcwd, and how a walk and the calls
+// The calls of a path that the machine model answers, each made by its number: newfstatat, faccessat2, getcwd and chdir, and how a walk and the calls
 // that make, open and remove a name fail. The files are the program, its link and FIFOs in /tmp. The real system and the model must give
 // these lines alike.
 // unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
@@ -28,6 +28,10 @@
 //> getcwd: the working directory is a path with its zero, and the directory that `.` names: true, true, true
 //> getcwd: a byte too little, and nothing, for an address that is not mapped: ERANGE, ERANGE
 //> getcwd: into an address that is not mapped: EFAULT
+//> chdir: a name that nothing has, an empty path, and one that is not mapped: ENOENT, ENOENT, EFAULT
+//> chdir: a file, and by the link of an open file and of an open directory: ENOTDIR, ENOTDIR, 0
+//> chdir: a path from there is one in the new directory, which getcwd says: 0, true, true
+//> chdir: from a directory that has no name more, whose path there is none of, to itself and to the one above it: ENOENT, 0, 0, true
 //> readlinkat: a link with a slash behind it, and an empty path: ENOTDIR, ENOENT
 //> readlinkat: an empty path of an fd that is not open, and of one that is: EBADF, ENOENT
 //> mknodat: a name that is there, a slash behind it, and a directory: EEXIST, EEXIST, EEXIST, EEXIST
@@ -39,6 +43,9 @@
 //> openat: to make a directory, of a path that is not mapped, and of an empty one: EINVAL, EINVAL
 //> openat: to make a file with the word cgroup in its name: true, 0
 //> openat: the null device is at its end, and takes the bytes of an address that is not mapped: 0, 8, true
+//> openat: the zero device gives zeros, and takes the bytes of an address that is not mapped: 16, true, 8, true
+//> read: the zero device gives no bytes to any address, and none to one that is not mapped: 0, EFAULT
+//> read: the zero device gives the bytes up to a page that is not mapped: 4096
 //> unlinkat: a directory by `.`, and the root: EISDIR, EISDIR
 //> unlinkat: a file with a slash behind it, a name in it, and flags that there are none of: ENOTDIR, ENOTDIR, EINVAL
 // with: runtime/modelcalls
@@ -56,6 +63,8 @@ let pastEveryFd = 2147483647 as Count
 
 let pathRoom = 4096 as Count
 
+let directoryMode = 448 as Count
+
 // Where a struct stat holds the unit that a file is best read by, and that of the files of /proc.
 let unitOffset = 56 as Count
 
@@ -71,7 +80,7 @@ function main() returns ExitCode
 	directories()
 	fifos(base)
 	accesses(base)
-	working()
+	working(base)
 	refusals(base)
 	return 0
 end 'main'
@@ -205,7 +214,7 @@ function getcwd(buffer Count, room Count) returns Count
 	return __Raw.syscall2(linuxSysGetcwd, arg1: buffer, arg2: room)
 end 'getcwd'
 
-function working()
+function working(base String)
 	let buffer = allocUncounted(pathRoom)
 	let size = getcwd(buffer, room: pathRoom)
 	if failed(size) then panic("the working directory was not read")
@@ -215,7 +224,48 @@ function working()
 	print("getcwd: a byte too little, and nothing, for an address that is not mapped: {answerName(getcwd(faultingAddress, room: length))}, {answerName(getcwd(faultingAddress, room: 0))}\n")
 	print("getcwd: into an address that is not mapped: {answerName(getcwd(faultingAddress, room: pathRoom))}\n")
 	freeUncounted(buffer)
+	changes(base, back: path)
 end 'working'
+
+function changed(path String) returns Count
+	let name = cStringOf(path)
+	let result = __Raw.syscall1(linuxSysChdir, arg1: name)
+	freeUncounted(name)
+	return result
+end 'changed'
+
+// changes has the process work in other directories, and in the one at back at the end.
+function changes(base String, back String)
+	let missing = "{base}-none"
+	print("chdir: a name that nothing has, an empty path, and one that is not mapped: {answerName(changed(missing))}, {answerName(changed(""))}, {answerName(__Raw.syscall1(linuxSysChdir, arg1: faultingAddress))}\n")
+	let program = openAt(ownLink, flags: linuxOpenReadOnly)
+	let root = openAt("/", flags: linuxOpenReadOnly)
+	print("chdir: a file, and by the link of an open file and of an open directory: {answerName(changed(ownLink))}, {answerName(changed("/proc/self/fd/{program}"))}, {answerName(changed("/proc/self/fd/{root}"))}\n")
+	closeIt(root)
+	closeIt(program)
+	let above = "{base}-in"
+	let below = "{above}/below"
+	required(pathCall(linuxSysMkdirat, path: above, arg3: directoryMode))
+	required(pathCall(linuxSysMkdirat, path: below, arg3: directoryMode))
+	required(changed(above))
+	let answer = answerName(changed("below"))
+	print("chdir: a path from there is one in the new directory, which getcwd says: {answer}, {areOneFile(".", other: below)}, {workingPath() == below}\n")
+	required(unlinkAt(below, flags: linuxAtRemoveDirectory))
+	let path = answerName(getcwd(faultingAddress, room: pathRoom))
+	let itself = answerName(changed("."))
+	print("chdir: from a directory that has no name more, whose path there is none of, to itself and to the one above it: {path}, {itself}, {answerName(changed(".."))}, {areOneFile(".", other: above)}\n")
+	required(unlinkAt(above, flags: linuxAtRemoveDirectory))
+	required(changed(back))
+end 'changes'
+
+function workingPath() returns String
+	let buffer = allocUncounted(pathRoom)
+	let size = getcwd(buffer, room: pathRoom)
+	required(size)
+	let path = stringOfBytes(buffer, length: __Raw.wrappingSub(size, right: 1))
+	freeUncounted(buffer)
+	return path
+end 'workingPath'
 
 function readLink(path String, directory Count = atCwd()) returns String
 	let name = cStringOf(path)
@@ -259,7 +309,29 @@ function refusals(base String)
 	print("openat: the null device is at its end, and takes the bytes of an address that is not mapped: {answerName(read)}, {answerName(written)}, {typeOf(status) == characterType}\n")
 	freeUncounted(status)
 	closeIt(null)
+	zeros()
 	print("unlinkat: a directory by `.`, and the root: {answerName(unlinkAt("/tmp/."))}, {answerName(unlinkAt("/"))}\n")
 	print("unlinkat: a file with a slash behind it, a name in it, and flags that there are none of: {answerName(unlinkAt("{base}/"))}, {answerName(unlinkAt("{base}/x"))}, {answerName(unlinkAt(base, flags: 1))}\n")
 	removed(base)
 end 'refusals'
+
+function zeros()
+	let zero = openAt("/dev/zero", flags: linuxOpenReadWrite)
+	required(zero)
+	let pages = __Raw.syscall6(linuxSysMmap, arg1: 0, arg2: 2 * linuxPageBytes, arg3: linuxProtReadWrite, arg4: linuxMapAnonPrivate, arg5: noFd, arg6: 0)
+	required(pages)
+	required(__Raw.syscall2(linuxSysMunmap, arg1: __Raw.wrappingAdd(pages, right: linuxPageBytes), arg2: linuxPageBytes))
+	let first = __Raw.frameBuffer(2 * wordBytes)
+	__Raw.storeWord(first, offset: 0, value: 7)
+	__Raw.storeWord(first, offset: wordBytes, value: 7)
+	let read = __Raw.syscall3(linuxSysRead, arg1: zero, arg2: first, arg3: 2 * wordBytes)
+	let areZeros = __Raw.loadWord(first, offset: 0) == 0 and __Raw.loadWord(first, offset: wordBytes) == 0
+	let written = __Raw.syscall3(linuxSysWrite, arg1: zero, arg2: faultingAddress, arg3: wordBytes)
+	let status = statOf("/dev/zero")
+	print("openat: the zero device gives zeros, and takes the bytes of an address that is not mapped: {answerName(read)}, {areZeros}, {answerName(written)}, {typeOf(status) == characterType}\n")
+	freeUncounted(status)
+	print("read: the zero device gives no bytes to any address, and none to one that is not mapped: {answerName(__Raw.syscall3(linuxSysRead, arg1: zero, arg2: faultingAddress, arg3: 0))}, {answerName(__Raw.syscall3(linuxSysRead, arg1: zero, arg2: faultingAddress, arg3: wordBytes))}\n")
+	print("read: the zero device gives the bytes up to a page that is not mapped: {answerName(__Raw.syscall3(linuxSysRead, arg1: zero, arg2: pages, arg3: 2 * linuxPageBytes))}\n")
+	required(__Raw.syscall2(linuxSysMunmap, arg1: pages, arg2: linuxPageBytes))
+	closeIt(zero)
+end 'zeros'

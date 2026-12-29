@@ -1,0 +1,74 @@
+// GivesUp is how a thread of a test gives a lock up.
+enum GivesUp
+	unlocks
+	closes
+	shares
+	keeps
+end 'GivesUp'
+
+// lockFiles are two open files of one file of a rig, by their fds.
+function lockFiles(mutates m Machine) returns (Count, Count)
+	let first = fileMade(m, path: "/tmp/locked")
+	return (first, openedPath(m, path: "/tmp/locked"))
+end 'lockFiles'
+
+function flockOn(mutates m Machine, fd Count, operation Count) returns Count
+	return callOn(m, number: linuxSysFlock, args: [fd, operation] as Words)
+end 'flockOn'
+
+test 'what a thread did under an exclusive lock comes before what the next one with a lock does, and what one did under a shared lock before what the next one with an exclusive lock does alone'
+	let cases = [(flockExclusive, GivesUp.unlocks, flockExclusive, 0 as Count), (flockExclusive, GivesUp.unlocks, flockShared, 0), (flockExclusive, GivesUp.closes, flockShared, 0), (flockExclusive, GivesUp.shares, flockShared, 0), (flockExclusive, GivesUp.keeps, flockShared, 1), (flockShared, GivesUp.unlocks, flockExclusive, 0), (flockShared, GivesUp.closes, flockExclusive, 0), (flockShared, GivesUp.unlocks, flockShared, 1), (flockShared, GivesUp.closes, flockShared, 1), (flockShared, GivesUp.keeps, flockShared, 1)]
+	for (first, way, second, races) in cases 'cases'
+		var m = newRig()
+		let (one, other) = lockFiles(m)
+		watchRaces(m.memory, mode: RaceMode.ends)
+		m.memory.races.runs(mainThread)
+		_ = flockOn(m, fd: one, operation: first)
+		write(m.memory, thread: mainThread, address: watchedWord, how: AccessClass.plain)
+		match way 'way'
+			unlocks then _ = flockOn(m, fd: one, operation: flockUnlock)
+			closes then try closeFd(m, fd: one)
+			shares then _ = flockOn(m, fd: one, operation: flockShared)
+			keeps then break
+		end 'way'
+		m.memory.races.runs(worker)
+		_ = flockOn(m, fd: other, operation: second or flockNonblocking)
+		try expectRigRaces(m, count: races, what: "the lock {first} that its holder {way.name}, and then {second}")
+	end 'cases'
+end 'what a thread did under an exclusive lock comes before what the next one with a lock does, and what one did under a shared lock before what the next one with an exclusive lock does alone'
+
+// lockOf is a lock of an open file, by the number of that.
+function lockOf(file OpenFileIndex, exclusive bool) returns FileLock
+	return FileLock.make(file as Count, node: 0 as NodeIndex, file: file, exclusive: exclusive)
+end 'lockOf'
+
+test 'a wait stands behind the wait that it cannot have the lock beside, and is woken once that one is through'
+	let holder = 1 as OpenFileIndex
+	let first = 2 as OpenFileIndex
+	let second = 3 as OpenFileIndex
+	for (firstExclusive, secondExclusive, stands) in [(true, true, true), (false, true, true), (true, false, true), (false, false, false)] 'kinds'
+		let what = "exclusive: {firstExclusive}, and then {secondExclusive}"
+		var locks = FileLocks.none()
+		locks.takes(lockOf(holder, exclusive: true))
+		locks.waitsBehind(lockOf(first, exclusive: firstExclusive), blocker: holder as Count)
+		locks.waitsBehind(lockOf(second, exclusive: secondExclusive), blocker: holder as Count)
+		_ = locks.gives(holder)
+		Expect.isFalse(locks.sleeps(first as Count), message: what)
+		Expect.equal(locks.sleeps(second as Count), expected: stands, message: what)
+		locks.takes(lockOf(first, exclusive: firstExclusive))
+		Expect.equal(locks.sleeps(second as Count), expected: stands, message: "{what}, once the first has the lock")
+		_ = locks.gives(first)
+		Expect.isFalse(locks.sleeps(second as Count), message: "{what}, once the first gave it up")
+		Expect.equal(locks.wakesOf(second as Count), expected: 1, message: what)
+	end 'kinds'
+end 'a wait stands behind the wait that it cannot have the lock beside, and is woken once that one is through'
+
+test 'a wait that is broken off wakes those that stood behind it'
+	var locks = FileLocks.none()
+	locks.takes(lockOf(1, exclusive: true))
+	locks.waitsBehind(lockOf(2, exclusive: true), blocker: 1)
+	locks.waitsBehind(lockOf(3, exclusive: false), blocker: 1)
+	Expect.isTrue(locks.sleeps(3))
+	locks.ends(2)
+	Expect.isFalse(locks.sleeps(3))
+end 'a wait that is broken off wakes those that stood behind it'

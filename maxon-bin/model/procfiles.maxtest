@@ -1,0 +1,147 @@
+let listRoom = 0x800 as Count
+
+// openedToRead is the fd of an open of a path for reading.
+function openedToRead(mutates m Machine, path String) returns Count
+	putTreePath(m, path: path)
+	return callOn(m, number: linuxSysOpenat, args: [currentDirectory, treePath, linuxAccessReadOnly, 0] as Words)
+end 'openedToRead'
+
+// readWhole is what one read after another gives of a file, each of step bytes.
+function readWhole(mutates m Machine, path String, step Count) returns String
+	let fd = openedToRead(m, path: path)
+	var text = ""
+	while true 'reads'
+		let got = callOn(m, number: linuxSysRead, args: [fd, treeBuffer, step] as Words)
+		if got > step then panic("a read of {path} gave {got}")
+		if got == 0 then break 'reads'
+		text = "{text}{storedText(m, address: treeBuffer, count: got)}"
+	end 'reads'
+	_ = callOn(m, number: linuxSysClose, args: [fd] as Words)
+	return text
+end 'readWhole'
+
+// listingOf is what listedNames gives of a directory opened anew.
+function listingOf(mutates m Machine, path String) returns String
+	let fd = openedToRead(m, path: path)
+	return listedNames(m, fd: fd)
+end 'listingOf'
+
+// listedNames are the names that a getdents64 with room for bytes gives, each with the place of the next.
+function listedNames(mutates m Machine, fd Count, bytes Count = listRoom) returns String
+	let got = callOn(m, number: linuxSysGetdents64, args: [fd, treeBuffer, bytes] as Words)
+	if got > bytes then return "errno {ir.wrapSub(0, b: got)}"
+	var text = ""
+	var at = 0 as Count
+	while at < got 'records'
+		let record = ir.wrapAdd(treeBuffer, b: at)
+		let next = storedWord(m, address: ir.wrapAdd(record, b: 8))
+		let size = storedWord(m, address: ir.wrapAdd(record, b: 16)) and 0xffff
+		let name = storedText(m, address: ir.wrapAdd(record, b: linuxDirentNameOffset), count: ir.wrapSub(size, b: linuxDirentNameOffset)).split("\x00")
+		text = "{text} {try name.get(0) otherwise panic("a split of a name gave nothing")}>{next}"
+		at = ir.wrapAdd(at, b: size)
+	end 'records'
+	return text
+end 'listedNames'
+
+test 'maps has a line of each mapping, whose neighbours of one protection and one source are one'
+	var m = newRig()
+	let first = "7f0000000000-7f0000004000 rw-p 00000000 00:00 0 \n"
+	Expect.equal(readWhole(m, path: "/proc/self/maps", step: listRoom), expected: first)
+	Expect.equal(readWhole(m, path: "/proc/self/maps", step: 7), expected: first, message: "read by a few bytes")
+	m.memory.map(scratch + 4 * linuxPageBytes, length: linuxPageBytes, protection: linuxProtReadWrite)
+	m.memory.map(scratch + 5 * linuxPageBytes, length: linuxPageBytes, protection: linuxProtNone)
+	m.memory.map(0x10000, length: linuxPageBytes, protection: linuxProtRead or linuxProtExec)
+	Expect.equal(readWhole(m, path: "/proc/self/maps", step: listRoom), expected: "00010000-00011000 r-xp 00000000 00:00 0 \n7f0000000000-7f0000005000 rw-p 00000000 00:00 0 \n7f0000005000-7f0000006000 ---p 00000000 00:00 0 \n")
+	m.memory.map(scratch + 5 * linuxPageBytes, length: linuxPageBytes, protection: linuxProtNone, flags: areaUnreserved)
+	m.memory.map(scratch + 6 * linuxPageBytes, length: 2 * linuxPageBytes, protection: linuxProtNone)
+	m.memory.map(scratch + 7 * linuxPageBytes, length: linuxPageBytes, protection: linuxProtNone, flags: areaUnreserved)
+	Expect.isTrue(readWhole(m, path: "/proc/self/maps", step: listRoom).endsWith("7f0000005000-7f0000006000 ---p 00000000 00:00 0 \n7f0000006000-7f0000007000 ---p 00000000 00:00 0 \n7f0000007000-7f0000008000 ---p 00000000 00:00 0 \n"), message: "one that reserves nothing is apart from one that does")
+end 'maps has a line of each mapping, whose neighbours of one protection and one source are one'
+
+test 'the stack is there down to the lowest page of it that was touched, and named where the program started on it'
+	var m = newRig()
+	let low = 0x7ffd00000000 as Count
+	m.memory.map(low, length: 16 * linuxPageBytes, protection: linuxProtReadWrite, flags: areaOfStack)
+	m.memory.stackLow = low + 12 * linuxPageBytes
+	m.memory.stackStart = low + 14 * linuxPageBytes
+	let name = "00000000 00:00 0 {" ".repeated(25)}[stack]\n"
+	Expect.isTrue(readWhole(m, path: "/proc/self/maps", step: listRoom).endsWith("7ffd0000c000-7ffd00010000 rw-p {name}"))
+	try m.memory.storeWord(low + 9 * linuxPageBytes, value: 1, width: ir.RawWidth.width64) otherwise panic("a store to the stack faulted")
+	Expect.isTrue(readWhole(m, path: "/proc/self/maps", step: listRoom).endsWith("7ffd00009000-7ffd00010000 rw-p {name}"), message: "it grows by a store below it")
+	m.memory.protect(low + 13 * linuxPageBytes, length: linuxPageBytes, protection: linuxProtRead)
+	let parted = readWhole(m, path: "/proc/self/maps", step: listRoom)
+	Expect.isTrue(parted.contains("7ffd00009000-7ffd0000d000 rw-p 00000000 00:00 0 \n") and parted.endsWith("7ffd0000e000-7ffd00010000 rw-p {name}"), message: parted)
+end 'the stack is there down to the lowest page of it that was touched, and named where the program started on it'
+
+// countedPages are the pages that statm counts: those mapped, those there, those of files and those written privately.
+function countedPages(m Machine) returns String
+	let (size, resident, shared, data) = m.memory.pagesCounted()
+	return "{size} {resident} {shared} {data}"
+end 'countedPages'
+
+test 'statm counts the pages that are mapped, those that were touched and those that may be written'
+	var m = newRig()
+	Expect.equal(countedPages(m), expected: "4 0 0 4")
+	m.memory.map(scratch + 8 * linuxPageBytes, length: 3 * linuxPageBytes, protection: linuxProtReadWrite)
+	Expect.equal(countedPages(m), expected: "7 0 0 7")
+	try m.memory.storeWord(scratch + 9 * linuxPageBytes, value: 1, width: ir.RawWidth.width64) otherwise panic("a store to a mapped page faulted")
+	Expect.equal(countedPages(m), expected: "7 1 0 7")
+	m.memory.protect(scratch + 8 * linuxPageBytes, length: linuxPageBytes, protection: linuxProtRead)
+	Expect.equal(countedPages(m), expected: "7 1 0 6")
+end 'statm counts the pages that are mapped, those that were touched and those that may be written'
+
+test 'a listing of threads goes on at the one that it had no room for, or past as many as it gave where that has ended'
+	var m = newRig()
+	for thread in 1 to 4 'threads'
+		m.system.tree.namesThread(firstProcessId, thread: ir.wrapAdd(firstProcessId, b: thread))
+	end 'threads'
+	let fd = openedToRead(m, path: "/proc/self/task")
+	Expect.equal(listedNames(m, fd: fd, bytes: 24 * 4), expected: " .>1 ..>2 4242>3 4243>4")
+	m.system.tree.unnamesThread(firstProcessId, thread: firstProcessId + 1, now: 0)
+	Expect.equal(listedNames(m, fd: fd, bytes: 24), expected: " 4244>5", message: "one that was given has ended")
+	m.system.tree.unnamesThread(firstProcessId, thread: firstProcessId + 3, now: 0)
+	Expect.equal(listedNames(m, fd: fd), expected: "", message: "the next has ended, and past as many as were given is the end")
+	Expect.equal(listingOf(m, path: "/proc/self/task"), expected: " .>1 ..>2 4242>3 4244>4 4246>5")
+end 'a listing of threads goes on at the one that it had no room for, or past as many as it gave where that has ended'
+
+test 'a listing of open files goes by their numbers, and its end is past the room of the table'
+	var m = newRig()
+	let directory = openedToRead(m, path: "/proc/self/fd")
+	let whole = listedNames(m, fd: directory)
+	Expect.isTrue(whole.startsWith(" .>1 ..>2 0>3 1>4 2>5 ") and whole.endsWith(" {directory}>66"), message: whole)
+	let last = newEventfd(m, flags: 0)
+	Expect.equal(listedNames(m, fd: directory), expected: "", message: "the listing had come to its end")
+	Expect.isTrue(listingOf(m, path: "/proc/self/fd").contains(" {last}>"))
+	for (held, room) in [(1 as Count, 64 as Count), (64, 64), (65, 128), (128, 128), (129, 256), (1000, 1024)] 'rooms'
+		Expect.equal(descriptorRoomOf(held), expected: room)
+	end 'rooms'
+end 'a listing of open files goes by their numbers, and its end is past the room of the table'
+
+test 'a signal that waits may cut a listing after any record, and none cuts one of no signal'
+	let whole = " .>1 ..>2 4242>3"
+	var cuts = 0 as Count
+	for seed in 0 upto 32 'seeds'
+		var m = breakingRig("", seed: seed)
+		Expect.equal(listingOf(m, path: "/proc/self/task"), expected: whole)
+		let fd = openedToRead(m, path: "/proc/self/task")
+		m.thread.pending = pendingBit(usr1())
+		var text = ""
+		var last = "none"
+		while last != "" 'parts'
+			last = listedNames(m, fd: fd)
+			text = "{text}{last}"
+			if last != whole and last != "" then cuts = table.successor(cuts)
+		end 'parts'
+		Expect.equal(text, expected: whole, message: "the parts are the whole")
+	end 'seeds'
+	Expect.isTrue(cuts > 0)
+end 'a signal that waits may cut a listing after any record, and none cuts one of no signal'
+
+test 'a directory that nobody may enter is none to work in, and the one that a process works in is held'
+	var m = try treeRig()
+	for (path, errno) in [("/tmp/shut", linuxEacces), ("/tmp/f", linuxEnotdir), ("/tmp/none", linuxEnoent), ("/tmp/to-run", noErrno)] 'paths'
+		putTreePath(m, path: path)
+		Expect.equal(failedWith(m, number: linuxSysChdir, args: [treePath] as Words), expected: errno, message: path)
+	end 'paths'
+	Expect.equal(m.system.tree.shownPath(m.process.working), expected: "/maxon/run")
+end 'a directory that nobody may enter is none to work in, and the one that a process works in is held'

@@ -24,9 +24,7 @@ end 'a private view reads the file until it stores to a page, which is its own f
 
 test 'a store that a thread holds to a page of the file has gone out once a private view copies the page'
 	var memory = ownViewed(heldMemory(interp.seedOf(1)))
-	memory.races.runs(worker)
-	litmusStore(memory, op: storesOp(firstView, value: 1), how: AccessClass.release)
-	Expect.isTrue(isHeld(memory, address: firstView), message: "the store is not held")
+	try wordHeld(memory)
 	memory.races.runs(other)
 	store64(memory, address: privateView + 8, value: 3)
 	Expect.isTrue(memory.stores.held.isEmpty(), message: "the store is held still")
@@ -43,6 +41,30 @@ test 'a word of a private page that was stored to has a history of its own'
 		try expectRaces(memory, count: 0 if copied else 1, what: "a store to the file and a load by a private view, whose page is its own: {copied}")
 	end 'pages'
 end 'a word of a private page that was stored to has a history of its own'
+
+test 'a private view that gives its own page back writes it, and what a thread reads there after races with that where nothing orders it'
+	for (ordered, stores, crosses) in [(false, false, false), (false, false, true), (false, true, false), (true, false, false), (true, true, false)] 'accesses'
+		var memory = ownViewed(watchedMemory(RaceMode.ends))
+		memory.races.runs(other)
+		store64(memory, address: privateView + 8, value: 1)
+		memory.viewDiscarded(memory.mapped.extraAt(memory.mapped.find(privateView).unwrap()), address: privateView, length: linuxPageBytes)
+		if ordered then handTo(memory, from: other, to: worker)
+		memory.races.runs(worker)
+		let watched = memory.races.pause()
+		_ = load64(memory, address: privateView + 16)
+		memory.races.resume(watched)
+		if stores then write(memory, thread: worker, address: privateView + 16, how: AccessClass.plain)
+		if not stores then read(memory, thread: worker, address: privateView + (linuxPageBytes - 4 if crosses else 16), how: AccessClass.plain)
+		try expectRaces(memory, count: 0 if ordered else 1, what: "stores: {stores}, over the end of the page: {crosses}, ordered: {ordered}")
+	end 'accesses'
+	for name in [firstView, privateView] 'views'
+		var memory = ownViewed(watchedMemory(RaceMode.ends))
+		write(memory, thread: other, address: name, how: AccessClass.plain)
+		memory.races.runs(worker)
+		memory.viewDiscarded(memory.mapped.extraAt(memory.mapped.find(name).unwrap()), address: name, length: linuxPageBytes)
+		try expectRaces(memory, count: 1 if name == privateView else 0, what: "a store and then a discard of the view at {name:x}")
+	end 'views'
+end 'a private view that gives its own page back writes it, and what a thread reads there after races with that where nothing orders it'
 
 test 'a cut takes the private copies past the end from every address space, and leaves the one of the page of the end'
 	for elsewhere in [false, true] 'spaces'

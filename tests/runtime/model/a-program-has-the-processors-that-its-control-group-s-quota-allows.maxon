@@ -1,0 +1,131 @@
+// A program runs on as many processors as its affinity mask has, or as the quota of its control group comes to, rounded up and at least two,
+// where that is fewer. The test reads the group, its mount and its limit by strings of its own, and compares. Each seed of a search chooses
+// the group: none, one of the first version, of the second or of both at once, at the root of the hierarchy or below it, in a namespace of its
+// own, alone in its mount or outside the namespace, and the quota, from the least to more than any mask.
+// model-harness: processors 1 2 3 4, steps 342804, groups, judges first second free unlimited
+//> the processors are those that the group allows
+
+let testMostLimit = 0x7FFFFFFFFFFFFFFF as Count
+
+// A path of the list of mounts has a space as this.
+let testEscapedSpace = "\\040"
+
+type TestGroup
+	export let version as Count
+	export let path as String
+
+	static function make(version Count, path String) returns TestGroup
+		return TestGroup{version: version, path: path.clone()}
+	end 'make'
+end 'TestGroup'
+
+function main() returns ExitCode
+	#if os(Linux)
+		let mask = onlineProcessors()
+		let limit = testLimit()
+		let allowed = limit if mask > 1 and limit < mask else mask
+		if availableProcessors() != allowed then panic("{availableProcessors()} processors, where {mask} are in the mask and the group allows {limit}")
+		if requestedWorkers() == noRequest and procCount(schedulerOf(__Raw.threadContext())) != allowed then panic("the scheduler has other processors than the {allowed} that it may")
+	#endif
+	print("the processors are those that the group allows\n")
+	return 0
+end 'main'
+
+#if os(Linux)
+	function testText(path String) returns Option with String
+		let named = try FilePath.from(path) otherwise panic("{path} is no path")
+		let text = try File.readText(named) otherwise return Option.none
+		return Option.some(text)
+	end 'testText'
+
+	// testLimit is how many processors the group's quota comes to, testMostLimit for no quota.
+	function testLimit() returns Count
+		let group = testGroup()
+		if not group.isSome() then return testUnlimited("free")
+		let found = group.unwrap()
+		let directory = testDirectory(found)
+		if not directory.isSome() then return testUnlimited("free")
+		let holder = directory.unwrap()
+		var words = StringArray.create(0)
+		for name in ["cpu.max"] as StringArray if found.version == 2 else ["cpu.cfs_quota_us", "cpu.cfs_period_us"] as StringArray 'files'
+			let text = testText("{holder}/{name}")
+			if not text.isSome() then return testUnlimited("unlimited")
+			for word in text.unwrap().trim().split(" ") 'words'
+				words.push(word.clone())
+			end 'words'
+		end 'files'
+		let quota = testWord(words, at: 0)
+		if quota == "max" or quota == "-1" then return testUnlimited("unlimited")
+		testJudged("second" if found.version == 2 else "first")
+		let micros = testNumber(quota)
+		let period = testNumber(testWord(words, at: 1))
+		var processors = 2 as Count
+		var time = __Raw.wrappingAdd(period, right: period)
+		while time < micros 'more'
+			time = __Raw.wrappingAdd(time, right: period)
+			processors = __Raw.wrappingAdd(processors, right: 1)
+		end 'more'
+		return processors
+	end 'testLimit'
+
+	function testUnlimited(check String) returns Count
+		testJudged(check)
+		return testMostLimit
+	end 'testUnlimited'
+
+	function testJudged(check String)
+		writeText(standardError(), text: "judged {check}\n")
+	end 'testJudged'
+
+	// testGroup is the group of the processors' controller: that of a hierarchy which names it, or that of the second version.
+	function testGroup() returns Option with TestGroup
+		var group = Option.none as Option with TestGroup
+		let list = testText("/proc/self/cgroup")
+		if not list.isSome() then return group
+		for line in list.unwrap().split("\n") 'lines'
+			if line == "" then continue 'lines'
+			let fields = line.split(":")
+			if testWord(fields, at: 1).split(",").contains("cpu") then return Option.some(TestGroup.make(1, path: testWord(fields, at: 2)))
+			if testWord(fields, at: 0) == "0" then group = Option.some(TestGroup.make(2, path: testWord(fields, at: 2)))
+		end 'lines'
+		return group
+	end 'testGroup'
+
+	// testDirectory is where the mounts have the group's directory, none where they have it nowhere.
+	function testDirectory(group TestGroup) returns Option with String
+		let list = testText("/proc/self/mountinfo")
+		if not list.isSome() then return Option.none
+		for line in list.unwrap().split("\n") 'lines'
+			if line == "" then continue 'lines'
+			let halves = line.split(" - ")
+			let mount = testWord(halves, at: 0).split(" ")
+			let kind = testWord(halves, at: 1).split(" ")
+			if testWord(kind, at: 0) != ("cgroup2" if group.version == 2 else "cgroup") then continue 'lines'
+			if group.version == 1 and not testWord(kind, at: 2).split(",").contains("cpu") then continue 'lines'
+			let root = testWord(mount, at: 3).split(testEscapedSpace).joined(separator: " ")
+			let top = "" if root == "/" else root.clone()
+			if group.path != root and not group.path.startsWith("{top}/") then continue 'lines'
+			let below = group.path.sliceBytes(top.byteLength(), endPos: group.path.byteLength())
+			if below == "/.." or below.startsWith("/../") then continue 'lines'
+			let point = testWord(mount, at: 4).split(testEscapedSpace).joined(separator: " ")
+			return Option.some("{point}{below}")
+		end 'lines'
+		return Option.none
+	end 'testDirectory'
+
+	function testWord(words StringArray, at Count) returns String
+		return (try words.get(at as ElementIndex) otherwise panic("a line of a file of the kernel's has too few fields")).clone()
+	end 'testWord'
+
+	function testNumber(digits String) returns Count
+		var number = 0 as Count
+		for at in 0 upto digits.byteLength() 'digits'
+			let digit = digits.byteAt(at) as Count
+			if digit < 48 or digit > 57 then panic("{digits} is no number")
+			number = try number * 10 + (digit - 48) otherwise panic("{digits} is no number of a word")
+		end 'digits'
+		return number
+	end 'testNumber'
+#endif
+
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi

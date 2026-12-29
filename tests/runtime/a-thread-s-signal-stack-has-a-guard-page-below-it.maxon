@@ -1,11 +1,10 @@
 // The stack a thread's signals run on has a page below it that no access reaches, so a handler that overruns the stack
 // faults on the guard instead of writing over the mapping below: the kernel cannot read the page (a write from it fails with
-// EFAULT) and can read the stack's lowest byte. On Linux the guard is a mapping of its own, a page that ends at the stack,
-// since the kernel places the next mapping right below, and the page heap's reserve that lands there is no access's
-// either; on macOS the guard is mapped (msync refuses a page no mapping covers), as the mapping below is the main thread's
-// stack, which is readable.
+// EFAULT) and can read the stack's lowest byte. On Linux it is in a mapping that no access reaches and that ends at the stack:
+// the kernel may place the page heap's reserve right below, which is no access's either, and have one mapping of the two, so
+// where that starts below the guard the reserve is to end at it. On macOS the guard is mapped (msync refuses a page no mapping
+// covers), as the mapping below is the main thread's stack, which is readable.
 // with: runtime/systempipes
-// model-gap: files
 // unsupported-targets: x64-windows, wasm32-wasi
 //> the signal stack has a guard page below it
 
@@ -61,7 +60,8 @@ end 'main'
 		return linuxPageBytes
 	end 'systemPageBytes'
 
-	// guardMapped is whether /proc/self/maps lists a mapping from guard to low that no access reaches.
+	// guardMapped is whether /proc/self/maps lists a mapping that no access reaches and that ends at low, which starts at guard or
+	// is one with a reserve of the page heap that ends there.
 	function guardMapped(guard Count, low Count) returns bool
 		var length = 0 as Count
 		let path = "/proc/self/maps"
@@ -71,14 +71,24 @@ end 'main'
 		while at < length 'lines'
 			let dash = hexEnd(maps, at: at)
 			let space = hexEnd(maps, at: __Raw.wrappingAdd(dash, right: 1))
-			if __Raw.loadByte(maps, offset: dash) as Count == mapsRangeDash and hexAt(maps, at: at, until: dash) == guard 'line'
-				found = hexAt(maps, at: __Raw.wrappingAdd(dash, right: 1), until: space) == low and noAccess(maps, at: __Raw.wrappingAdd(space, right: 1))
+			if __Raw.loadByte(maps, offset: dash) as Count == mapsRangeDash and hexAt(maps, at: __Raw.wrappingAdd(dash, right: 1), until: space) == low 'line'
+				let from = hexAt(maps, at: at, until: dash)
+				found = (from == guard or (from < guard and reserveEndsAt(guard))) and noAccess(maps, at: __Raw.wrappingAdd(space, right: 1))
 			end 'line'
 			at = __Raw.wrappingAdd(lineStop(maps, at: at, length: length), right: 1)
 		end 'lines'
 		freeUncounted(maps)
 		return found
 	end 'guardMapped'
+
+	function reserveEndsAt(address Count) returns bool
+		var arena = runningPages()
+		while arena != noArena 'arenas'
+			if pageAddress(arena, page: __Raw.loadWord(arena, offset: arenaPagesOffset)) == address then return true
+			arena = arenaAfter(arena)
+		end 'arenas'
+		return false
+	end 'reserveEndsAt'
 
 	function hexEnd(text Count, at Count) returns Count
 		var past = at

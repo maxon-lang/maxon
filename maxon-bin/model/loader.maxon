@@ -10,8 +10,8 @@ let windowsAllocationGranularity = 65536 as Count
 
 let windowsStackTop = userSpaceEnd - windowsAllocationGranularity
 
-// auxRandomStream is the second word of the state of the generator the bytes of AT_RANDOM come from, apart from getrandom's.
-let auxRandomStream = 0x5851f42d4c957f2d as Count
+// startingStackRoom is how much of the stack is there below the arguments at the start (setup_arg_pages).
+let startingStackRoom = 0x20000 as Count
 
 // stackAlignment is the alignment of the stack pointer the process starts with.
 let stackAlignment = 16 as Count
@@ -44,8 +44,10 @@ function mapSegment(mutates memory Memory, segment backend.LoadSegment) throws F
 	end 'pages'
 	if not memory.isFree(first, length: length) then panic("model: two segments of the image share a page")
 	memory.map(first, length: length, protection: linuxProtReadWrite)
+	if segment.bytes.count() != segment.size then panic("model: a segment of the image that its file does not hold whole")
 	try memory.writeBytes(segment.address, bytes: segment.bytes)
-	memory.protect(first, length: length, protection: protectionOf(segment.access))
+	// The segment is mapped from the file as it is: no store made it.
+	memory.place(first, length: length, word: Option.some(wordOfArea(protectionOf(segment.access), flags: areaOfImage)), view: noView)
 end 'mapSegment'
 
 let pageOffsetMask = linuxPageBytes - 1
@@ -61,7 +63,7 @@ end 'protectionOf'
 // Linux's create_elf_tables puts the auxiliary vector above the arguments and environment, below AT_RANDOM and the strings.
 function initialStack(mutates memory Memory, start target.ElfStart, args Texts, env Texts, seed ir.Word) returns Count throws Fault
 	let base = stackTop - initialStackBytes
-	memory.map(base, length: initialStackBytes, protection: linuxProtReadWrite)
+	memory.map(base, length: initialStackBytes, protection: linuxProtReadWrite, flags: areaOfStack)
 	var strings = ByteArray.create(0)
 	var argOffsets = Words.create(0)
 	var envOffsets = Words.create(0)
@@ -73,9 +75,10 @@ function initialStack(mutates memory Memory, start target.ElfStart, args Texts, 
 	strings.push(0 as Byte)
 	let stringsAt = try stackTop - bytesPerWord - strings.count() otherwise panic("model: arguments past the stack")
 	let execfnAt = ir.wrapAdd(stringsAt, b: execfnOffset)
+	memory.stackLow = ir.wrapSub(pageStart(pageOf(stringsAt)), b: startingStackRoom)
 	try memory.writeBytes(stringsAt, bytes: strings)
 	let randomAt = target.alignDown(try stringsAt - linuxAtRandomBytes otherwise panic("model: arguments past the stack"), alignment: stackAlignment)
-	var random = interp.Rng.stream(seed, lo: auxRandomStream)
+	var random = interp.Rng.stream(seed, of: interp.DrawStream.auxRandom)
 	for w in 0 upto linuxAtRandomBytes / bytesPerWord 'random'
 		try memory.storeWord(wordsPast(randomAt, words: w), value: random.uint64(), width: ir.RawWidth.width64)
 	end 'random'
@@ -103,6 +106,7 @@ function initialStack(mutates memory Memory, start target.ElfStart, args Texts, 
 	addAux(vector, kind: linuxAtNull, value: 0)
 	let sp = target.alignDown(try randomAt - vector.count() * bytesPerWord otherwise panic("model: arguments past the stack"), alignment: stackAlignment)
 	try memory.storeWords(sp, words: vector)
+	memory.stackStart = sp
 	return sp
 end 'initialStack'
 

@@ -1,0 +1,78 @@
+// groupRig is a rig whose process is in a group of that place under those versions, with one and a half processors' time.
+function groupRig(versions GroupVersions, place GroupPlace) returns Machine
+	var m = newRig()
+	m.system.tree.grouped(ControlGroup.make(versions, place: place, micros: Option.some(150000 as Count), period: 100000))
+	return m
+end 'groupRig'
+
+// mountsOf are the lines of the groups in the list of mounts, without their numbers.
+function mountsOf(mutates m Machine) returns String
+	var text = ""
+	for line in readWhole(m, path: "/proc/self/mountinfo", step: 0x1000).split("\n") 'lines'
+		let mount = line.split("cgroup")
+		if mount.count() > 1 then text = "{text}{line.split(" ").joined(separator: " ")}\n"
+	end 'lines'
+	return text
+end 'mountsOf'
+
+test 'the lists of the groups and of the mounts are as the kernel writes them for each version'
+	var second = groupRig(GroupVersions.second, place: GroupPlace.below)
+	Expect.equal(readWhole(second, path: "/proc/self/cgroup", step: 0x1000), expected: "0::/system.slice/test.service\n")
+	Expect.equal(mountsOf(second), expected: "28 27 0:27 / /sys/fs/cgroup rw,noatime shared:7 - cgroup2 cgroup2 rw,nsdelegate\n")
+	var both = groupRig(GroupVersions.both, place: GroupPlace.mounted)
+	Expect.equal(readWhole(both, path: "/proc/self/cgroup", step: 0x1000), expected: "2:cpu,cpuacct:/box/test run\n1:name=systemd:/box/test run\n0::/box/test run\n")
+	Expect.equal(mountsOf(both), expected: "28 27 0:26 / /sys/fs/cgroup rw,noatime shared:7 - tmpfs tmpfs rw\n29 28 0:27 /box/test\\040run /sys/fs/cgroup/unified rw,noatime shared:8 - cgroup2 cgroup2 rw,nsdelegate\n30 28 0:29 /box/test\\040run /sys/fs/cgroup/systemd rw,noatime shared:9 - cgroup cgroup rw,xattr,name=systemd\n31 28 0:28 /box/test\\040run /sys/fs/cgroup/cpu,cpuacct rw,noatime shared:10 - cgroup cgroup rw,cpu,cpuacct\n")
+end 'the lists of the groups and of the mounts are as the kernel writes them for each version'
+
+test 'the limit of a group is where its version and its place have it, and a root of the second version has none'
+	for (versions, place, directory) in [(GroupVersions.second, GroupPlace.below, "/sys/fs/cgroup/system.slice/test.service"), (GroupVersions.second, GroupPlace.namespaced, "/sys/fs/cgroup"), (GroupVersions.second, GroupPlace.mounted, "/sys/fs/cgroup"), (GroupVersions.second, GroupPlace.outside, "/sys/fs/cgroup")] 'second'
+		var m = groupRig(versions, place: place)
+		Expect.equal(readWhole(m, path: "{directory}/cpu.max", step: 0x1000), expected: "150000 100000\n", message: directory)
+	end 'second'
+	var root = groupRig(GroupVersions.second, place: GroupPlace.atRoot)
+	Expect.equal(errnoOfStat(root, path: "/sys/fs/cgroup/cpu.max", flags: 0), expected: linuxEnoent)
+	for (place, directory, quota) in [(GroupPlace.atRoot, "/sys/fs/cgroup/cpu", "-1\n"), (GroupPlace.below, "/sys/fs/cgroup/cpuacct/system.slice/test.service", "150000\n"), (GroupPlace.mounted, "/sys/fs/cgroup/cpu,cpuacct", "150000\n")] 'first'
+		for versions in [GroupVersions.first, GroupVersions.both] 'versions'
+			var m = groupRig(versions, place: place)
+			Expect.equal(readWhole(m, path: "{directory}/cpu.cfs_quota_us", step: 0x1000), expected: quota, message: directory)
+			Expect.equal(readWhole(m, path: "{directory}/cpu.cfs_period_us", step: 0x1000), expected: "100000\n", message: directory)
+			Expect.equal(errnoOfStat(m, path: "{directory}/cpu.max", flags: 0), expected: linuxEnoent)
+		end 'versions'
+	end 'first'
+	var unlimited = newRig()
+	unlimited.system.tree.grouped(ControlGroup.make(GroupVersions.second, place: GroupPlace.namespaced, micros: Option.none, period: 100000))
+	Expect.equal(readWhole(unlimited, path: "/sys/fs/cgroup/cpu.max", step: 0x1000), expected: "max 100000\n")
+end 'the limit of a group is where its version and its place have it, and a root of the second version has none'
+
+test 'a directory of a group has no group in it that the model has not, and what else Linux has there is a gap'
+	var m = groupRig(GroupVersions.second, place: GroupPlace.below)
+	for name in ["other.slice", "memory.max", "tasks"] 'gaps'
+		putTreePath(m, path: "/sys/fs/cgroup/{name}")
+		try expectGap(m, number: linuxSysNewfstatat, args: [currentDirectory, treePath, treeBuffer, 0] as Words, kind: GapKind.files, what: name)
+	end 'gaps'
+	for name in ["box", "system", "cpu.cfs_quota_us"] 'none'
+		Expect.equal(errnoOfStat(m, path: "/sys/fs/cgroup/{name}", flags: 0), expected: linuxEnoent, message: name)
+	end 'none'
+	putTreePath(m, path: "/sys/fs/cgroup/box")
+	try expectErrno(m, number: linuxSysMkdir, args: [treePath, 0o755] as Words, errno: linuxEacces)
+end 'a directory of a group has no group in it that the model has not, and what else Linux has there is a gap'
+
+test 'a kernel without control groups has neither their list nor their directory'
+	var m = newRig()
+	for path in ["/proc/self/cgroup", "/sys/fs/cgroup", "/sys/fs/cgroup/cpu.max"] 'paths'
+		Expect.equal(errnoOfStat(m, path: path, flags: 0), expected: linuxEnoent, message: path)
+	end 'paths'
+	putTreePath(m, path: "/proc/self/mountinfo")
+	try expectGap(m, number: linuxSysOpenat, args: [currentDirectory, treePath, 0, 0] as Words, kind: GapKind.files, what: "the mounts")
+end 'a kernel without control groups has neither their list nor their directory'
+
+test 'the seeds have a program in each version, each place and under each quota'
+	var seen = ast.StringList.create(0)
+	for seed in 0 upto 200 'seeds'
+		let group = ControlGroup.drawn(interp.seedOf(seed))
+		for name in ["{group.versions.name}", "{group.place.name}", "{group.quota.text("max")}/{group.quota.period}"] 'names'
+			if not seen.contains(name) then seen.push(name.clone())
+		end 'names'
+	end 'seeds'
+	Expect.equal(seen.count() as Count, expected: ir.wrapAdd(GroupVersions.allCases.count() + GroupPlace.allCases.count(), b: groupQuotas().count()))
+end 'the seeds have a program in each version, each place and under each quota'

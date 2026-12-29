@@ -1,0 +1,574 @@
+// What /proc says of the running process, as Linux v6.12's fs/proc writes it: the text of maps and statm, made at the read, the links of its
+// open files, and the listings of getdents64, which the model has of the threads and of the open files alone.
+
+// OwnFile is a file of /proc whose text says what the process is at the read.
+enum OwnFile
+	maps
+	statm
+end 'OwnFile'
+
+// processNames are the names that Linux may have in the directory of a process, by how it was configured (tgid_base_stuff). A name that is not
+// among them is none on any, and one that the model has nothing for is a gap.
+let processNames = ["task", "fd", "map_files", "fdinfo", "ns", "net", "environ", "auxv", "status", "personality", "limits", "sched", "autogroup", "timens_offsets", "comm", "syscall", "cmdline", "stat", "statm", "maps", "numa_maps", "mem", "cwd", "root", "exe", "mounts", "mountinfo", "mountstats", "clear_refs", "smaps", "smaps_rollup", "pagemap", "attr", "wchan", "stack", "schedstat", "latency", "cpuset", "cgroup", "cpu_resctrl_groups", "oom_score", "oom_adj", "oom_score_adj", "loginuid", "sessionid", "make-it-fail", "fail-nth", "coredump_filter", "io", "uid_map", "gid_map", "projid_map", "setgroups", "timers", "timerslack_ns", "patch_state", "stack_depth", "arch_status", "seccomp_cache", "ksm_merging_pages", "ksm_stat"]
+
+// processOnlyNames are those of them that the directory of a thread has not (tid_base_stuff), which has children besides.
+let processOnlyNames = ["task", "map_files", "autogroup", "timens_offsets", "mountstats", "coredump_filter", "timers", "timerslack_ns", "stack_depth"]
+
+let threadOnlyName = "children"
+
+// stateNames are those of them that say what a process is, which wait for processes of more than one.
+let stateNames = ["stat", "status", "cmdline", "children"]
+
+// descriptorsName is that of the directory of a process's open files.
+let descriptorsName = "fd"
+
+// groupListName is the file and the directory that a kernel without control groups has none of.
+let groupListName = "cgroup"
+
+// Listing is whose names a directory has: all those that the tree has of it (whole), or others of the system's too that the model has nothing
+// for (partly); those of a control group, which has no groups below it that the tree has not; those of a process, or of a thread; its threads;
+// or its open files.
+enum Listing
+	whole
+	partly
+	ofGroup
+	ofProcess
+	ofThread
+	ofThreads
+	ofDescriptors
+
+	// mayHave is whether Linux may have a name there that the tree has not.
+	function mayHave(name String) returns bool
+		return match self 'listing'
+			partly gives true
+			ofGroup gives isOfAGroup(name)
+			ofProcess gives processNames.contains(name)
+			ofThread gives name == threadOnlyName or (processNames.contains(name) and not processOnlyNames.contains(name))
+			whole or
+			ofThreads or
+			ofDescriptors gives false
+		end 'listing'
+	end 'mayHave'
+
+	// refusesNames is whether a name that is not there is refused before a call that would make it is (proc_pident_lookup fails).
+	function refusesNames() returns bool
+		return self == Listing.ofProcess or self == Listing.ofThread or self == Listing.ofThreads or self == Listing.ofDescriptors
+	end 'refusesNames'
+end 'Listing'
+
+// DescriptorLink is the link of an open file in /proc/self/fd: the number of its fd, its access mode, what the link says, none of a file that
+// the model has no name for, and the entry in the tree that it leads to, none of a file that no path names.
+type DescriptorLink
+	var number as Count
+	var access as Count
+	var text as Option with String
+	var entry as Option with EntryIndex
+
+	static function make(number Count, access Count, consumes text Option with String, consumes entry Option with EntryIndex) returns DescriptorLink
+		return DescriptorLink{number: number, access: access, text: text, entry: entry}
+	end 'make'
+
+	// permissions are those of the link (tid_fd_update_inode).
+	function permissions() returns Count
+		let reads = 0 as Count if access == linuxAccessWriteOnly else mayRead
+		let writes = 0 as Count if access == linuxAccessReadOnly else mayWrite
+		return (reads or writes or mayExecute) shl ownerShift
+	end 'permissions'
+end 'DescriptorLink'
+
+typealias DescriptorLinks = Array with DescriptorLink
+
+// descriptorLinkBytes is the size that the status of such a link gives, whatever it says.
+let descriptorLinkBytes = 64 as Count
+
+// The number of descriptors that a process's table has room for at first, and what it grows by a power of two of (alloc_fdtable).
+let firstDescriptorRoom = 64 as Count
+
+let descriptorRoomStep = 128 as Count
+
+// descriptorRoomOf is the room of a table that has held a number of descriptors.
+function descriptorRoomOf(held Count) returns Count
+	if held <= firstDescriptorRoom then return firstDescriptorRoom
+	var room = descriptorRoomStep
+	while room < held 'grows'
+		room = ir.wrapMul(room, b: 2)
+	end 'grows'
+	return room
+end 'descriptorRoomOf'
+
+// recordRoom is what a read of a text of records has room for at first (seq_read_iter).
+let recordRoom = linuxPageBytes
+
+// OwnRecord is a record of such a text, and from where on the next one is asked for.
+type OwnRecord
+	var text as String
+	var next as Count
+
+	static function make(consumes text String, next Count) returns OwnRecord
+		return OwnRecord{text: text, next: next}
+	end 'make'
+end 'OwnRecord'
+
+// OwnText is an open file of such a text: the bytes that were made and that no read has taken, from where on the next record is asked for, and
+// the room of its buffer.
+type OwnText implements FileObject
+	var which as OwnFile
+	var held as Chunk
+	var next as Count
+	var room as Count
+
+	static function of(which OwnFile) returns OwnText
+		return OwnText{which: which, held: Chunk.of(ByteArray.create(0)), next: 0, room: recordRoom}
+	end 'of'
+
+	function read(mutates self, mutates file OpenFile, mutates memory Memory, request Request) returns Transfer
+		panic("model: a text of the process is read past its records")
+	end 'read'
+
+	function write(mutates self, mutates file OpenFile, mutates memory Memory, request Request) returns Transfer
+		return Transfer.refused(gapOf(GapKind.files, what: "a write of a file of /proc"))
+	end 'write'
+
+	function ready(mutates self, file OpenFile) returns Count
+		return linuxEpollIn or linuxEpollOut
+	end 'ready'
+
+	function status(at ObjectIndex) returns Option with FileStatus
+		panic("model: a text of the process is asked for its status past the tree")
+	end 'status'
+
+	function kind() returns ObjectKind
+		return ObjectKind.ownText
+	end 'kind'
+
+	// takes is a read of the bytes held to an address, of at most most bytes, up to the first that faults: how many.
+	function takes(mutates self, mutates memory Memory, address Count, most Count) returns Count
+		var moved = 0 as Count
+		while moved < most and held.left() > 0 'pages'
+			let at = ir.wrapAdd(address, b: moved)
+			moved = ir.wrapAdd(moved, b: try held.readTo(memory, address: at, most: smaller(ir.wrapSub(most, b: moved), b: bytesToPageEnd(at))) otherwise return moved)
+		end 'pages'
+		return moved
+	end 'takes'
+end 'OwnText'
+
+// Mapping is a mapping of an address space as maps lists it: where it starts and ends, its word (areawords.maxon) and the view that it is of.
+type Mapping
+	var start as Count
+	var past as Count
+	var word as Count
+	var view as Count
+
+	static function make(start Count, past Count, word Count, view Count) returns Mapping
+		return Mapping{start: start, past: past, word: word, view: view}
+	end 'make'
+
+	function protection() returns Count
+		return areaProtection(word)
+	end 'protection'
+
+	function bytes() returns Count
+		return ir.wrapSub(past, b: start)
+	end 'bytes'
+
+	// isOf is whether it is of the image or the stack, by the flag of its word.
+	function isOf(flag Count) returns bool
+		return (word and flag) != 0
+	end 'isOf'
+end 'Mapping'
+
+typealias Mappings = Array with Mapping
+
+extension Memory
+	// mappingFrom is the first mapping of the process that ends past an address, without the part of the stack that is not there yet.
+	function mappingFrom(from Count) returns Option with Mapping
+		for range in mapped.firstPast(from) upto mapped.count() 'ranges'
+			if mapped.lowerAt(range) >= userSpaceEnd then return Option.none
+			var mapping = Mapping.make(mapped.lowerAt(range), past: mapped.upperAt(range), word: mapped.valueAt(range), view: mapped.extraAt(range))
+			if not mapping.isOf(areaOfStack) then return Option.some(mapping)
+			if mapping.past <= stackLow then continue 'ranges'
+			mapping.start = larger(mapping.start, b: stackLow)
+			return Option.some(mapping)
+		end 'ranges'
+		return Option.none
+	end 'mappingFrom'
+
+	// mappings are all of them, in the order of their addresses.
+	function mappings() returns Mappings
+		var found = Mappings.create(0)
+		var next = self.mappingFrom(0)
+		while next.isSome() 'each'
+			let mapping = next.clone().unwrap()
+			found.push(mapping.clone())
+			next = self.mappingFrom(mapping.past)
+		end 'each'
+		return found
+	end 'mappings'
+
+	// residentPages is how many pages of a mapping the process has, and sharedPages how many of them are a file's: those of the image that nothing
+	// may write to, and those of a file that no private view copied.
+	function residentPages(mapping Mapping) returns Count
+		return ir.wrapAdd(self.touchedPages(mapping.start, length: mapping.bytes()).count(), b: self.reachedPages(mapping))
+	end 'residentPages'
+
+	function sharedPages(mapping Mapping) returns Count
+		if mapping.view != noView then return self.reachedPages(mapping)
+		return self.residentPages(mapping) if mapping.isOf(areaOfImage) and (mapping.protection() and linuxProtWrite) == 0 else 0
+	end 'sharedPages'
+
+	// pagesCounted are the pages of every mapping, those that the process has, those that are a file's, and those that are written privately.
+	function pagesCounted() returns (Count, Count, Count, Count)
+		var size = 0 as Count
+		var resident = 0 as Count
+		var shared = 0 as Count
+		var data = 0 as Count
+		for mapping in self.mappings() 'mappings'
+			let pages = pageOf(mapping.bytes())
+			size = ir.wrapAdd(size, b: pages)
+			resident = ir.wrapAdd(resident, b: self.residentPages(mapping))
+			shared = ir.wrapAdd(shared, b: self.sharedPages(mapping))
+			if (mapping.protection() and linuxProtWrite) != 0 and not self.isShared(mapping) then data = ir.wrapAdd(data, b: pages)
+		end 'mappings'
+		return (size, resident, shared, data)
+	end 'pagesCounted'
+
+	// isShared is whether what is written to a mapping is written to its file.
+	function isShared(mapping Mapping) returns bool
+		return mapping.view != noView and not views.view(mapping.view).isPrivate
+	end 'isShared'
+
+	// reachedPages are the pages of a mapping of a file that an access reached and that are the file's still.
+	function reachedPages(mapping Mapping) returns Count
+		if mapping.view == noView then return 0
+		let seen = views.view(mapping.view)
+		var count = 0 as Count
+		for page in pageOf(mapping.start) upto pageOf(mapping.past) 'pages'
+			if seen.reached.find(seen.pageAt(pageStart(page))).isSome() and not slots.has(page) then count = table.successor(count)
+		end 'pages'
+		return count
+	end 'reachedPages'
+end 'Memory'
+
+// paddedHex is a number in hexadecimal digits, with zeros before it up to a width.
+function paddedHex(value Count, width Count) returns String
+	let digits = "{value:x}"
+	return "{"0".repeated(ir.wrapSub(width, b: digits.byteLength()))}{digits}" if digits.byteLength() < width else digits
+end 'paddedHex'
+
+// mappingNameAt is the column that the name of a mapping starts at in its line (show_vma_header_prefix, seq_pad).
+let mappingNameAt = 73 as Count
+
+// The device of a mapping of no file.
+let noDevice = 0 as Count
+
+// deviceText is a device as maps and mountinfo name it, by its two numbers, in the base that each has them in.
+function deviceMajor(device Count) returns Count
+	return device shr deviceMinorBits
+end 'deviceMajor'
+
+function deviceMinor(device Count) returns Count
+	return device mod (1 shl deviceMinorBits)
+end 'deviceMinor'
+
+let deviceMinorBits = 8 as Count
+
+extension Machine
+	// ownTextRead is a read of a text of the process (seq_read_iter): what is held first, and only where that is all of it the records after it, as
+	// many whole ones as come before the count that is left and as the buffer has room for.
+	function ownTextRead(mutates self, file OpenFileIndex, address Count, asked Count) returns SyscallOutcome
+		if asked == 0 then return SyscallOutcome.returned(0)
+		let object = system.files.objectOf(file)
+		var text = system.files.ownTextTaken(object)
+		var moved = text.takes(memory, address: address, most: asked)
+		var isRefused = moved < asked and text.held.left() > 0
+		if text.held.left() == 0 'more'
+			let records = self.recordsOf(text, asked: ir.wrapSub(asked, b: moved))
+			text.held = Chunk.of(records)
+			let more = text.takes(memory, address: ir.wrapAdd(address, b: moved), most: ir.wrapSub(asked, b: moved))
+			isRefused = more == 0 and text.held.left() > 0
+			moved = ir.wrapAdd(moved, b: more)
+		end 'more'
+		system.files.put(object, object: text)
+		return failure(linuxEfault) if moved == 0 and isRefused else SyscallOutcome.returned(moved)
+	end 'ownTextRead'
+
+	function recordsOf(mutates text OwnText, asked Count) returns ByteArray
+		var bytes = ByteArray.create(0)
+		while bytes.isEmpty() or bytes.count() < asked 'records'
+			let record = self.ownRecord(text.which, from: text.next)
+			if not record.isSome() then break 'records'
+			let made = record.unwrap()
+			let count = ir.wrapAdd(bytes.count(), b: made.text.byteLength())
+			if not bytes.isEmpty() and count >= text.room then break 'records'
+			while count >= text.room 'grows'
+				text.room = ir.wrapMul(text.room, b: 2)
+			end 'grows'
+			bytes.append(made.text.toByteArray())
+			text.next = made.next
+		end 'records'
+		return bytes
+	end 'recordsOf'
+
+	// ownRecord is the first record of a text from a place on: of maps an address, and of statm the count of the records before it.
+	function ownRecord(file OwnFile, from Count) returns Option with OwnRecord
+		match file 'file'
+			statm then return Option.some(OwnRecord.make(self.statmText(), next: 1)) if from == 0 else Option.none
+			maps then break
+		end 'file'
+		let next = memory.mappingFrom(from)
+		if not next.isSome() then return Option.none
+		let mapping = next.unwrap()
+		return Option.some(OwnRecord.make(self.mappingLine(mapping), next: mapping.past))
+	end 'ownRecord'
+
+	// mappingLine is the line of a mapping in maps (show_map_vma).
+	function mappingLine(mapping Mapping) returns String
+		let protection = mapping.protection()
+		let bits = "{"r" if (protection and linuxProtRead) != 0 else "-"}{"w" if (protection and linuxProtWrite) != 0 else "-"}{"x" if (protection and linuxProtExec) != 0 else "-"}{"s" if memory.isShared(mapping) else "p"}"
+		let entry = self.entryMapped(mapping)
+		var device = noDevice
+		var inode = 0 as Count
+		var name = ""
+		if entry.isSome() 'file'
+			let at = entry.unwrap()
+			device = system.tree.nodeAt(at).system.device()
+			inode = system.tree.nodeAt(at).inode
+			name = system.tree.shownPath(at)
+		end 'file' else if mapping.isOf(areaOfStack) and mapping.start <= memory.stackStart and mapping.past >= memory.stackStart 'stack'
+			name = "[stack]"
+		end 'stack'
+		let line = "{paddedHex(mapping.start, width: 8)}-{paddedHex(mapping.past, width: 8)} {bits} {paddedHex(self.placeMapped(mapping), width: 8)} {paddedHex(deviceMajor(device), width: 2)}:{paddedHex(deviceMinor(device), width: 2)} {inode} "
+		if name == "" then return "{line}\n"
+		let padding = " ".repeated(ir.wrapSub(mappingNameAt, b: line.byteLength())) if line.byteLength() < mappingNameAt else ""
+		return "{line}{padding}{name}\n"
+	end 'mappingLine'
+
+	// entryMapped is the entry of the file that a mapping is of, none of one that is of no file.
+	function entryMapped(mapping Mapping) returns Option with EntryIndex
+		if mapping.view != noView then return system.files.file(memory.views.view(mapping.view).file).entry.clone()
+		return Option.some(process.image) if mapping.isOf(areaOfImage) else Option.none
+	end 'entryMapped'
+
+	// placeMapped is where in its file a mapping starts, 0 of one that is of none.
+	function placeMapped(mapping Mapping) returns Count
+		if mapping.view != noView then return pageStart(memory.views.view(mapping.view).pageAt(mapping.start))
+		return ir.wrapSub(mapping.start, b: backend.elfLoadAddress) if mapping.isOf(areaOfImage) else 0
+	end 'placeMapped'
+
+	// statmText is statm: the pages that are mapped, those that the process has, those of them that are a file's, those of the program's code, and
+	// those that are written privately (proc_pid_statm, task_statm).
+	function statmText() returns String
+		let (size, resident, shared, data) = memory.pagesCounted()
+		var code = 0 as Count
+		for segment in linked.segments() 'segments'
+			if segment.access.executable then code = ir.wrapAdd(code, b: pagesOf(ir.wrapAdd(segment.address and pageOffsetMask, b: segment.bytes.count())))
+		end 'segments'
+		return "{size} {resident} {shared} {code} 0 {data} 0\n"
+	end 'statmText'
+
+	// descriptorsNamed has the tree name the open files of the process as they are now, before a call that may look at /proc/self/fd.
+	function descriptorsNamed(mutates self)
+		var links = DescriptorLinks.create(0)
+		for fd in 0 upto process.fds.slots.count() as Count 'fds'
+			let found = process.fds.at(fd)
+			if not found.isSome() then continue 'fds'
+			let file = found.unwrap().file
+			links.push(DescriptorLink.make(fd, access: system.files.file(file).access, text: self.nameOfOpen(file), entry: system.files.file(file).entry.clone()))
+		end 'fds'
+		system.tree.describes(process.id, links: links)
+	end 'descriptorsNamed'
+
+	// nameOfOpen is what the link of an open file says (d_path), none of a kind of file that the model has no name for.
+	function nameOfOpen(file OpenFileIndex) returns Option with String
+		let entry = system.files.file(file).entry.clone()
+		if entry.isSome() then return Option.some(system.tree.shownPath(entry.unwrap()))
+		let anonymous = system.files.object(system.files.objectOf(file)).anonymousName()
+		if anonymous.isSome() then return Option.some("anon_inode:[{anonymous.unwrap()}]")
+		let status = system.files.object(system.files.objectOf(file)).status(system.files.objectOf(file))
+		if not status.isSome() then return Option.none
+		let its = status.unwrap()
+		if (its.mode and linuxModeTypeMask) == linuxModeFifo then return Option.some("pipe:[{its.inode}]")
+		return Option.some("socket:[{its.inode}]") if (its.mode and linuxModeTypeMask) == linuxModeSocket else Option.none
+	end 'nameOfOpen'
+
+	// getdents64Call is getdents64(fd, buffer, bytes) of a directory.
+	function getdents64Call(mutates self, args Words) returns SyscallOutcome
+		return match consumes self.fileNamed(argumentAt(args, at: 0) and intArgumentMask, call: SystemCall.getdents64, args: args) 'fd'
+			refused(outcome) gives outcome
+			file(at) gives self.listed(at, address: argumentAt(args, at: 1), bytes: argumentAt(args, at: 2) and intArgumentMask)
+		end 'fd'
+	end 'getdents64Call'
+
+	// listed is the listing of an open directory from its position on, as many whole records as there is room for. A signal that waits for the
+	// thread ends it after any record but the last (filldir64).
+	function listed(mutates self, file OpenFileIndex, address Count, bytes Count) returns SyscallOutcome
+		let entry = system.files.file(file).entry.clone()
+		if not entry.isSome() or not system.tree.isDirectory(entry.clone().unwrap()) then return failure(linuxEnotdir)
+		let directory = entry.unwrap()
+		let listing = system.tree.directory(directory).listing
+		if listing != Listing.ofThreads and listing != Listing.ofDescriptors 'other'
+			let isOfProcesses = system.tree.nodeAt(directory).system == FileSystem.processes
+			return gapOf(GapKind.processes if isOfProcesses else GapKind.files, what: "getdents64 of {system.tree.pathOf(directory)}")
+		end 'other'
+		if listing == Listing.ofDescriptors then self.descriptorsNamed()
+		let object = system.files.objectOf(file)
+		var open = system.files.directoryTaken(object)
+		let items = self.itemsOf(directory, from: system.files.file(file).position, next: open.next.clone())
+		let fitting = fittingItems(items, bytes: bytes)
+		var kept = fitting
+		if fitting > 1 and thread.signalPending(process.sharedPending) 'cut'
+			match system.scheduler.cutAt(table.predecessor(fitting)) 'place'
+				some(place) then kept = place
+				none then break
+			end 'place'
+		end 'cut'
+		let stored = self.itemsStored(items, count: kept, address: address)
+		let ends = stored == table.predecessor(items.count())
+		let stop = table.itemAt(items, at: stored)
+		open.next = Option.none if ends or stop.name == "." or stop.name == ".." else Option.some(stop.name.clone())
+		system.files.put(object, object: open)
+		system.files.moves(file, to: stop.place)
+		if stored > 0 then return SyscallOutcome.returned(bytesOfItems(items, count: stored))
+		if ends then return SyscallOutcome.returned(0)
+		return failure(linuxEfault if fitting > 0 else linuxEinval)
+	end 'listed'
+
+	// itemsOf are the names of a directory from a place on, and behind them the end, which has none.
+	function itemsOf(directory EntryIndex, from Count, next Option with String) returns ListedItems
+		var items = ListedItems.create(0)
+		let above = system.tree.entry(directory).above
+		if from == 0 then items.push(ListedItem.make(0, inode: system.tree.nodeAt(directory).inode, kind: directoryEntryKind, name: "."))
+		if from <= 1 then items.push(ListedItem.make(1, inode: system.tree.nodeAt(above).inode, kind: directoryEntryKind, name: ".."))
+		let names = system.tree.directory(directory).names.clone()
+		let past = ir.wrapSub(from, b: firstListedPlace) if from > firstListedPlace else 0
+		if system.tree.directory(directory).listing == Listing.ofDescriptors 'descriptors'
+			for at in names 'links'
+				let number = system.tree.descriptorAt(at).unwrap().number
+				if number >= past then items.push(ListedItem.make(ir.wrapAdd(number, b: firstListedPlace), inode: system.tree.nodeAt(at).inode, kind: linkEntryKind, name: system.tree.entry(at).name.clone()))
+			end 'links'
+			let room = larger(descriptorRoomOf(process.fds.slots.count()), b: past)
+			items.push(ListedItem.make(ir.wrapAdd(room, b: firstListedPlace), inode: 0, kind: 0, name: ""))
+			return items
+		end 'descriptors'
+		var place = larger(from, b: firstListedPlace)
+		for at in self.placeListed(names, past: past, next: next) upto names.count() as Count 'threads'
+			let entry = table.itemAt(names, at: at)
+			items.push(ListedItem.make(place, inode: system.tree.nodeAt(entry).inode, kind: directoryEntryKind, name: system.tree.entry(entry).name.clone()))
+			place = table.successor(place)
+		end 'threads'
+		items.push(ListedItem.make(place, inode: 0, kind: 0, name: ""))
+		return items
+	end 'itemsOf'
+
+	// placeListed is where among the threads a listing goes on: at the one that it could not give last, or, where that has ended, past as many as it
+	// gave (first_tid).
+	function placeListed(names EntryIndexes, past Count, next Option with String) returns Count
+		if past > 0 and next.isSome() 'known'
+			for (at, entry) in names.enumerated() 'threads'
+				if system.tree.entry(entry).name == next.clone().unwrap() then return at as Count
+			end 'threads'
+		end 'known'
+		return past
+	end 'placeListed'
+
+	// itemsStored writes the records of the first count of some names to an address, and is how many there were before one that faults.
+	function itemsStored(mutates self, items ListedItems, count Count, address Count) returns Count
+		var at = address
+		for place in 0 upto count 'items'
+			let item = table.itemAt(items, at: place)
+			var record = ByteArray.create(0)
+			target.pushU64(record, v: item.inode)
+			target.pushU64(record, v: table.itemAt(items, at: table.successor(place)).place)
+			target.pushU16(record, v: item.recordBytes())
+			record.push(try item.kind as Byte otherwise panic("model: a kind of an entry that is past 255"))
+			record.append(item.name.toByteArray())
+			// Linux leaves the bytes past the zero behind the name as they were.
+			record.push(0 as Byte)
+			try memory.writeBytes(at, bytes: record) otherwise return place
+			at = ir.wrapAdd(at, b: item.recordBytes())
+		end 'items'
+		return count
+	end 'itemsStored'
+
+	// chdirCall is chdir(path).
+	function chdirCall(mutates self, args Words) returns SyscallOutcome
+		var path as String
+		match consumes pathAt(memory, address: argumentAt(args, at: 0)) 'path'
+			refused(outcome) then return outcome
+			path(read) then path = read
+		end 'path'
+		var walk as Walk
+		match consumes self.walkFrom(ir.wrapSub(0, b: linuxAtCwdNegated), path: path, call: SystemCall.chdir, args: args) 'asked'
+			refused(outcome) then return outcome
+			walk(asked) then walk = asked
+		end 'asked'
+		walk.toDirectory = true
+		match consumes self.walkedTo(walk, follows: true) 'found'
+			refused(outcome) then return outcome
+			entry(at) then return self.worksIn(at)
+		end 'found'
+	end 'chdirCall'
+
+	function worksIn(mutates self, directory EntryIndex) returns SyscallOutcome
+		if not system.tree.nodeAt(directory).allows(mayExecute) then return failure(linuxEacces)
+		system.tree.holds(directory)
+		let left = process.working
+		process.working = directory
+		self.leaves(system.tree.letsGo(left))
+		return SyscallOutcome.returned(0)
+	end 'worksIn'
+end 'Machine'
+
+// The kinds of an entry of a directory (DT_DIR, DT_LNK), and the place of the first name behind `.` and `..`.
+let directoryEntryKind = 4 as Count
+
+let linkEntryKind = 10 as Count
+
+let firstListedPlace = 2 as Count
+
+// ListedItem is a name of a directory as a listing gives it, with its place there. The end of a listing is one of no name.
+type ListedItem
+	var place as Count
+	var inode as Count
+	var kind as Count
+	var name as String
+
+	static function make(place Count, inode Count, kind Count, consumes name String) returns ListedItem
+		return ListedItem{place: place, inode: inode, kind: kind, name: name}
+	end 'make'
+
+	// recordBytes is the size of its record, which ends at a word.
+	function recordBytes() returns Count
+		return target.alignUp(ir.wrapAdd(linuxDirentNameOffset, b: table.successor(name.byteLength())), alignment: bytesPerWord)
+	end 'recordBytes'
+end 'ListedItem'
+
+typealias ListedItems = Array with ListedItem
+
+// fittingItems is how many of the names before the end have room for their records in a number of bytes.
+function fittingItems(items ListedItems, bytes Count) returns Count
+	var count = 0 as Count
+	while count < table.predecessor(items.count()) and bytesOfItems(items, count: table.successor(count)) <= bytes 'items'
+		count = table.successor(count)
+	end 'items'
+	return count
+end 'fittingItems'
+
+function bytesOfItems(items ListedItems, count Count) returns Count
+	var bytes = 0 as Count
+	for at in 0 upto count 'items'
+		bytes = ir.wrapAdd(bytes, b: table.itemAt(items, at: at).recordBytes())
+	end 'items'
+	return bytes
+end 'bytesOfItems'
+
+extension OpenFiles
+	// ownTextTaken takes a text of the process out of its place, and directoryTaken an open directory, which put gives back.
+	function ownTextTaken(mutates self, at ObjectIndex) returns OwnText
+		return try self.taken(at) as OwnText otherwise panic("model: the object {at} is no text of the process")
+	end 'ownTextTaken'
+
+	function directoryTaken(mutates self, at ObjectIndex) returns DirectoryFile
+		return try self.taken(at) as DirectoryFile otherwise panic("model: the object {at} is no directory")
+	end 'directoryTaken'
+end 'OpenFiles'

@@ -1,5 +1,5 @@
-// The files that do not keep what is written to them: those of fixed bytes, which stand for those of /proc that a program reads once, the null
-// device, and directories.
+// The files that do not keep what is written to them: those of fixed bytes, which stand for those of /proc that a program reads once, the
+// devices of memory, and directories.
 
 let procDevice = 21 as Count
 
@@ -29,15 +29,34 @@ type FixedFile implements FileObject
 	end 'status'
 end 'FixedFile'
 
-// NullDevice is /dev/null: a read finds the end, and a write takes any bytes, whose address it does not look at.
-type NullDevice implements FileObject
-	static function new() returns NullDevice
-		return NullDevice{}
-	end 'new'
+// zerosGrain is how many zeros a read gives before it looks for a signal of its thread.
+let zerosGrain = linuxPageBytes as CutGrain
+
+// MemoryDevice is /dev/null, whose read finds the end, or /dev/zero, whose read gives zeros. A write of either takes any bytes, whose address it
+// does not look at.
+type MemoryDevice implements FileObject
+	var which as Device
+
+	static function of(which Device) returns MemoryDevice
+		return MemoryDevice{which: which}
+	end 'of'
 
 	function read(mutates self, mutates file OpenFile, mutates memory Memory, request Request) returns Transfer
-		return Transfer.done(0, events: 0)
+		if which == Device.null then return Transfer.done(0, events: 0)
+		var moved = 0 as Count
+		while moved < request.bytes 'pages'
+			let address = ir.wrapAdd(request.address, b: moved)
+			let part = smaller(ir.wrapSub(request.bytes, b: moved), b: bytesToPageEnd(address))
+			try memory.writeBytes(address, bytes: ByteArray.filled(part, value: 0 as Byte)) otherwise return Transfer.done(moved, events: 0) if moved > 0 else Transfer.refused(failure(linuxEfault))
+			moved = ir.wrapAdd(moved, b: part)
+		end 'pages'
+		return Transfer.done(moved, events: 0)
 	end 'read'
+
+	// cuts are those of a read of zeros, a page at a time (read_zero).
+	function cuts(direction Direction, asked Count) returns Cuts
+		return Cuts.of(asked, grain: zerosGrain) if which == Device.zero and direction == Direction.reads else Cuts.none()
+	end 'cuts'
 
 	function write(mutates self, mutates file OpenFile, mutates memory Memory, request Request) returns Transfer
 		return Transfer.done(request.bytes, events: 0)
@@ -48,14 +67,20 @@ type NullDevice implements FileObject
 	end 'ready'
 
 	function status(at ObjectIndex) returns Option with FileStatus
-		panic("model: the null device is asked for its status past the tree")
+		panic("model: a device of memory is asked for its status past the tree")
 	end 'status'
-end 'NullDevice'
 
-// DirectoryFile is an open directory, which no open is to write.
+	function kind() returns ObjectKind
+		return ObjectKind.zeros if which == Device.zero else ObjectKind.other
+	end 'kind'
+end 'MemoryDevice'
+
+// DirectoryFile is an open directory, which no open is to write, with the name that its last listing had no room for, if there was one.
 type DirectoryFile implements FileObject
+	var next as Option with String
+
 	static function new() returns DirectoryFile
-		return DirectoryFile{}
+		return DirectoryFile{next: Option.none}
 	end 'new'
 
 	function read(mutates self, mutates file OpenFile, mutates memory Memory, request Request) returns Transfer

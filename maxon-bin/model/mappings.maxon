@@ -73,7 +73,7 @@ extension Machine
 		let refusal = self.refusedView(backing, bytes: bytes, args: args)
 		if refusal.isSome() then return refusal.unwrap()
 		if memory.mappedBytesAfter(address, length: bytes, fixed: isFixed(args)) > table.itemAt(process.limits, at: limitsOfAddressSpace) then return failure(linuxEnomem)
-		return self.mappedAt(address, bytes: bytes, protection: argumentAt(args, at: mapProtectionArg), backing: backing)
+		return self.mappedAt(address, bytes: bytes, args: args, backing: backing)
 	end 'mapped'
 
 	// refusedView is why a file cannot be mapped, none of one that can and of anonymous memory: a place past the longest file, a kind of
@@ -104,24 +104,27 @@ extension Machine
 	// unmappable is what mmap of an open file answers that is no regular one.
 	function unmappable(file OpenFileIndex) returns SyscallOutcome
 		let isPipe = system.files.object(system.files.objectOf(file)).kind() == ObjectKind.pipe
-		if isPipe or self.nodeOf(file).isSome() then return failure(linuxEnodev)
+		let node = self.nodeOf(file)
+		if system.files.object(system.files.objectOf(file)).kind() == ObjectKind.zeros then return gapOf(GapKind.files, what: "mmap of the device of zeros")
+		if isPipe or node.isSome() then return failure(linuxEnodev)
 		return gapOf(GapKind.files, what: "mmap of a file that no path led to")
 	end 'unmappable'
 
-	function mappedAt(mutates self, address Count, bytes Count, protection Count, consumes backing Backing) returns SyscallOutcome
+	function mappedAt(mutates self, address Count, bytes Count, args Words, consumes backing Backing) returns SyscallOutcome
 		// Linux takes a protection bit that it does not know, and keeps nothing of it (calc_vm_prot_bits).
-		let kept = protection and knownProtections
+		let kept = argumentAt(args, at: mapProtectionArg) and knownProtections
+		let flags = areaUnreserved if (argumentAt(args, at: mapFlagsArg) and linuxMapNoReserve) != 0 else 0
 		match consumes backing 'backing'
-			anonymous then memory.map(address, length: bytes, protection: kept)
-			file(file, first, isPrivate) then self.viewMade(bytes, protection: kept, view: View.make(file, contents: self.contentsOf(file), address: address, first: first, isPrivate: isPrivate))
+			anonymous then memory.map(address, length: bytes, protection: kept, flags: flags)
+			file(file, first, isPrivate) then self.viewMade(bytes, protection: kept, flags: flags, view: View.make(file, contents: self.contentsOf(file), address: address, first: first, isPrivate: isPrivate))
 		end 'backing'
 		self.viewsLetGo()
 		return SyscallOutcome.returned(address)
 	end 'mappedAt'
 
-	function viewMade(mutates self, bytes Count, protection Count, consumes view View)
+	function viewMade(mutates self, bytes Count, protection Count, flags Count, consumes view View)
 		system.files.refer(view.file)
-		memory.mapView(bytes, protection: protection, view: view)
+		memory.mapView(bytes, protection: protection, view: view, flags: flags)
 	end 'viewMade'
 
 	// mapPlace is where a mapping goes: to the address where the flags say it is fixed, and else to the address given where nothing is mapped
@@ -202,7 +205,7 @@ extension Machine
 	end 'mayStore'
 
 	// madviseCall is madvise(address, length, advice): DONTNEED makes the pages of anonymous memory zero at their next touch, and those of a
-	// view the file's, the other advice that the kernel has changes nothing the model keeps, and advice it has not is a gap. A page that is not
+	// view the file's, the other advice that the kernel has changes what a range is alone, and advice it has not is a gap. A page that is not
 	// mapped fails the call, once the others were advised of (madvise_walk_vmas).
 	function madviseCall(mutates self, args Words) returns SyscallOutcome
 		let address = argumentAt(args, at: 0)
@@ -218,6 +221,7 @@ extension Machine
 		let isWhole = memory.isMapped(address, length: bytes)
 		for part in memory.partsOf(address, length: bytes) 'parts'
 			if part.view != noView and advice == linuxMadvFree then return failure(linuxEinval)
+			memory.advise(part.address, length: part.length, advice: advice)
 			if not dontNeed then continue 'parts'
 			if part.view != noView 'view'
 				memory.viewDiscarded(part.view, address: part.address, length: part.length)

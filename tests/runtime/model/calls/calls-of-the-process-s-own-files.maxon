@@ -1,0 +1,727 @@
+// What the machine model answers of the files by which a program asks after itself, each call made by its number: /proc/self/maps and statm,
+// the listings of its threads and of its open files, and the links of those. The files are in a directory of the test's in /tmp. The real
+// system and the model must give these lines alike.
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+//> maps: two pages to write amid three that nothing may touch have the line of memory that is no file's: true
+//> maps: the page before them ends where they start, and nothing may touch it: true
+//> maps: memory made one of no access, untouched, loaded and stored to, over one that always was: 4-9 --- 9-12 rw-, 4-9 --- 9-12 rw-, 4-8 --- 8-9 --- 9-12 rw-
+//> maps: the same of memory that no store of is promised room: 4-8 --- 8-9 --- 9-12 rw-
+//> maps: memory that is made one to write and back, and one that was stored to meanwhile: 4-12 ---, 4-6 --- 6-8 --- 8-12 ---
+//> maps: two of two protections, each stored to, and then of one: 4-12 rw-
+//> maps: two that were each stored to, once there is one between them: 4-6 rw- 6-7 rw-
+//> maps: the middle left out of a dump, and then no more: 4-6 rw- 6-8 rw- 8-12 rw-, 4-12 rw-
+//> maps: the middle read in no order, in order, and then as any: 4-6 rw- 6-8 rw- 8-12 rw-, 4-6 rw- 6-8 rw- 8-12 rw-, 4-12 rw-
+//> maps: pages of a file by two mappings, the later one first, shared and private: 4-8 rw-, 4-8 rw-
+//> maps: a page of a file mapped over itself, and one by another open file of it: 4-8 rw-, 4-6 rw- 6-7 rw- 7-8 rw-
+//> maps: pages of a file, shared and private, have their place, its number and its path: true, true
+//> maps: a copy of a page is the file's still: true
+//> maps: the path starts at its column, and says that the file has no name more: true, true
+//> maps: a mapping that is gone has no line: true
+//> maps: the program's own code is in its file, and may be read and executed: true
+//> maps: one stack is the system's, and may be written: true, true
+//> maps: a read of no bytes, and into an address that is not mapped: 0, EFAULT
+//> maps: a read of a byte gives one, and one of much more whole lines: 1, true
+//> maps: read by a few bytes at a time it has the same lines: true
+//> maps: an open to write, of a process that may or may not have the right: true
+//> statm: seven numbers, two of them always 0: true, true
+//> statm: more pages are mapped, and may be written, by what a mapping has: true, true
+//> statm: pages are there once something was stored to them, and are not once they are unmapped: true, true
+//> statm: a read past its line: 0
+//> openat: a name that there is none of, to read and to make: ENOENT, ENOENT
+//> openat: one of a thread, and one longer than any: ENOENT, ENOENT
+//> getdents64: of an fd that is not open, a file and a pipe: EBADF, ENOTDIR, ENOTDIR
+//> getdents64: with no room for the first record, and into an address that is not mapped: EINVAL, EINVAL, EFAULT
+//> getdents64: with room for one record, one and then the next: 24, true
+//> getdents64: the records after the one that faults come with the next call: 48, true
+//> getdents64: the threads are there after the directory and the one above it, the main one first: true, true
+//> getdents64: at the end, with room for nothing too: 0, 0
+//> getdents64: another thread is there while it runs, with a directory of its own, and is not once it has ended: true, true, true
+//> openat: a thread that there is none of, and a number that starts with 0: ENOENT, ENOENT
+//> getdents64: an open file is there by its number, a link, and is not once it is closed: true, true
+//> readlinkat: a file, and one that has no name more: true, true
+//> readlinkat: a directory and the root: true, true
+//> readlinkat: the two ends of a pipe say the same: true
+//> readlinkat: a socket has its number: true
+//> readlinkat: a counter, a queue, a timer and signals: anon_inode:[eventfd], anon_inode:[eventpoll], anon_inode:[timerfd], anon_inode:[signalfd]
+//> readlinkat: a file of memory: /memfd:own (deleted)
+//> readlinkat: an fd that is closed: ENOENT
+//> newfstatat: such a link has the mode of its open file, and 64 bytes: 500, 300, 700, 64
+//> newfstatat: the file that it leads to is the open one, though that has no name: true
+//> openat: by the link of a file that has no name, the same file: true
+// with: runtime/modelcalls
+// with: runtime/modelpaths
+// with: runtime/callfds
+// with: runtime/looks
+// with: runtime/machinemodel
+// with: runtime/rounds
+// with: runtime/signals
+// with: runtime/threads
+
+let directoryMode = 448 as Count
+
+let mapsPath = "/proc/self/maps"
+
+let statmPath = "/proc/self/statm"
+
+let tasksPath = "/proc/self/task"
+
+let descriptorsPath = "/proc/self/fd"
+
+let testPages = 5 as Count
+
+let windowPages = 16 as Count
+
+// MADV_NORMAL, MADV_RANDOM, MADV_SEQUENTIAL and MADV_DODUMP.
+let adviceNone = 0 as Count
+
+let adviceRandom = 1 as Count
+
+let adviceSequential = 2 as Count
+
+let adviceDumped = 17 as Count
+
+let filePages = 3 as Count
+
+// PROT_READ, PROT_EXEC and MAP_PRIVATE.
+let linuxProtRead = 1 as Count
+
+let linuxProtExec = 4 as Count
+
+let linuxMapPrivate = 2 as Count
+
+// The column that the name of a mapping starts at.
+let nameColumn = 73 as Count
+
+let fewBytes = 7 as Count
+
+let manyBytes = 16384 as Count
+
+let pathRoom = 4096 as Count
+
+// More pages than the system keeps from its counts, on any number of processors that a test meets, and the least that shows of them.
+let countedPages = 4096 as Count
+
+let shownPages = 2048 as Count
+
+// What a record of a directory is of, where it holds that, and the size of one with a name of up to 4 bytes.
+let direntTypeOffset = 18 as Count
+
+let directoryEntry = 4 as Count
+
+let linkEntry = 10 as Count
+
+let shortRecord = 24 as Count
+
+// Past every limit of open files.
+let pastEveryFd = 2147483647 as Count
+
+// How long the test looks for an ended thread to leave the system.
+let goneNanos = 100000000000 as Count
+
+function main() returns ExitCode
+	keepRuntimeSignals()
+	let base = "/tmp/maxon-model-own-{__Raw.syscall0(linuxSysGetpid)}"
+	required(pathCall(linuxSysMkdirat, path: base, arg3: directoryMode))
+	mappings("{base}/mapped")
+	reads()
+	sizes()
+	names()
+	listings("{base}/listed")
+	threads()
+	links(base)
+	required(unlinkAt(base, flags: linuxAtRemoveDirectory))
+	return 0
+end 'main'
+
+// textOf is all that a file has, read by step bytes at a time.
+function textOf(path String, step Count = manyBytes) returns String
+	let fd = openAt(path, flags: linuxOpenReadOnly)
+	required(fd)
+	let buffer = allocUncounted(step)
+	var text = ""
+	while true 'reads'
+		let got = readTo(fd, buffer: buffer, count: step)
+		required(got)
+		if got == 0 then break 'reads'
+		text = "{text}{stringOfBytes(buffer, length: got)}"
+	end 'reads'
+	freeUncounted(buffer)
+	closeIt(fd)
+	return text
+end 'textOf'
+
+// lineFrom is the line of maps of the mapping that starts at an address, empty where none does.
+function lineFrom(address Count, maps String) returns String
+	for line in maps.split("\n") 'lines'
+		if line.startsWith("{address:x}-") then return line.clone()
+	end 'lines'
+	return ""
+end 'lineFrom'
+
+function bytesOf(pages Count) returns Count
+	return try pages * linuxPageBytes otherwise panic("a test maps too many pages")
+end 'bytesOf'
+
+function mapped(pages Count, protection Count, flags Count, fd Count = noFd, offset Count = 0, address Count = 0) returns Count
+	let at = __Raw.syscall6(linuxSysMmap, arg1: address, arg2: bytesOf(pages), arg3: protection, arg4: flags, arg5: fd, arg6: offset)
+	required(at)
+	return at
+end 'mapped'
+
+function unmapped(address Count, pages Count)
+	required(__Raw.syscall2(linuxSysMunmap, arg1: address, arg2: bytesOf(pages)))
+end 'unmapped'
+
+function pagesPast(address Count, pages Count) returns Count
+	return __Raw.wrappingAdd(address, right: bytesOf(pages))
+end 'pagesPast'
+
+function mappings(path String)
+	let nothing = mapped(testPages, protection: linuxProtNone, flags: linuxMapAnonPrivate)
+	let first = pagesPast(nothing, pages: 1)
+	required(__Raw.syscall3(linuxSysMprotect, arg1: first, arg2: 2 * linuxPageBytes, arg3: linuxProtReadWrite))
+	let maps = textOf(mapsPath)
+	let past = pagesPast(first, pages: 2)
+	print("maps: two pages to write amid three that nothing may touch have the line of memory that is no file's: {lineFrom(first, maps: maps) == "{first:x}-{past:x} rw-p 00000000 00:00 0 "}\n")
+	print("maps: the page before them ends where they start, and nothing may touch it: {maps.contains("-{first:x} ---p 00000000 00:00 0 ")}\n")
+	unmapped(nothing, pages: testPages)
+	neighbours()
+	filePieces(path)
+	ofFile(path)
+	let after = textOf(mapsPath)
+	print("maps: a mapping that is gone has no line: {lineFrom(first, maps: after) == ""}\n")
+	print("maps: the program's own code is in its file, and may be read and executed: {holdsCode(after)}\n")
+	let stacks = after.split("[stack]\n")
+	print("maps: one stack is the system's, and may be written: {stacks.count() == 2}, {isWritten(after)}\n")
+end 'mappings'
+
+// windowOf is a part of the address space for one test of neighbours, which counts its pages from 0. A file of memory holds it, which is of one
+// line with nothing that a test places there: a part with nothing mapped in it could be given to another thread of the runtime.
+function windowOf() returns Count
+	let name = cStringOf("window")
+	let holder = __Raw.syscall2(linuxSysMemfdCreate, arg1: name, arg2: 0)
+	freeUncounted(name)
+	required(holder)
+	let window = mapped(windowPages, protection: linuxProtNone, flags: linuxMapShared, fd: holder)
+	closeIt(holder)
+	return window
+end 'windowOf'
+
+function placed(window Count, from Count, past Count, protection Count, flags Count = linuxMapAnonPrivate, fd Count = noFd)
+	let offset = 0 as Count if fd == noFd else bytesOf(from)
+	_ = mapped(__Raw.wrappingSub(past, right: from), protection: protection, flags: flags or linuxMapFixed, fd: fd, offset: offset, address: pagesPast(window, pages: from))
+end 'placed'
+
+function protects(window Count, from Count, past Count, protection Count)
+	required(__Raw.syscall3(linuxSysMprotect, arg1: pagesPast(window, pages: from), arg2: bytesOf(__Raw.wrappingSub(past, right: from)), arg3: protection))
+end 'protects'
+
+function advises(window Count, from Count, past Count, advice Count)
+	required(__Raw.syscall3(linuxSysMadvise, arg1: pagesPast(window, pages: from), arg2: bytesOf(__Raw.wrappingSub(past, right: from)), arg3: advice))
+end 'advises'
+
+function storesTo(window Count, page Count)
+	__Raw.storeWord(pagesPast(window, pages: page), offset: 0, value: 1)
+end 'storesTo'
+
+// areasOf is the lines of maps in a window, each by its first page, the one past it and what it allows.
+function areasOf(window Count) returns String
+	let maps = textOf(mapsPath)
+	var text = ""
+	for from in 0 upto windowPages 'pages'
+		let line = lineFrom(pagesPast(window, pages: from), maps: maps)
+		if line == "" or line.contains(" ---s ") then continue 'pages'
+		var past = from
+		while past < windowPages and not line.startsWith("{pagesPast(window, pages: from):x}-{pagesPast(window, pages: past):x} ") 'ends'
+			past = __Raw.wrappingAdd(past, right: 1)
+		end 'ends'
+		var mode = "rw-" if line.contains(" rw-") else "---"
+		if not line.contains(" {mode}") then mode = "?"
+		text = "{text}{"" if text == "" else " "}{from}-{past} {mode}"
+	end 'pages'
+	return text
+end 'areasOf'
+
+function areasLeft(window Count) returns String
+	let areas = areasOf(window)
+	unmapped(window, pages: windowPages)
+	return areas
+end 'areasLeft'
+
+// closedLow maps memory to write, makes its first page one of no access once the page after it was touched, and maps some that always was below.
+function closedLow(flags Count = linuxMapAnonPrivate, loads bool = false, stores bool = false) returns String
+	let window = windowOf()
+	placed(window, from: 8, past: 12, protection: linuxProtReadWrite, flags: flags)
+	if loads and __Raw.loadWord(pagesPast(window, pages: 10), offset: 0) != 0 then panic("a new page is not zero")
+	if stores then storesTo(window, page: 10)
+	protects(window, from: 8, past: 9, protection: linuxProtNone)
+	placed(window, from: 4, past: 8, protection: linuxProtNone)
+	return areasLeft(window)
+end 'closedLow'
+
+function opensAndCloses(stores bool) returns String
+	let window = windowOf()
+	placed(window, from: 4, past: 12, protection: linuxProtNone)
+	protects(window, from: 6, past: 8, protection: linuxProtReadWrite)
+	if stores then storesTo(window, page: 6)
+	protects(window, from: 6, past: 8, protection: linuxProtNone)
+	return areasLeft(window)
+end 'opensAndCloses'
+
+function neighbours()
+	print("maps: memory made one of no access, untouched, loaded and stored to, over one that always was: {closedLow()}, {closedLow(loads: true)}, {closedLow(stores: true)}\n")
+	print("maps: the same of memory that no store of is promised room: {closedLow(flags: linuxMapAnonPrivate or linuxMapNoReserve)}\n")
+	print("maps: memory that is made one to write and back, and one that was stored to meanwhile: {opensAndCloses(false)}, {opensAndCloses(true)}\n")
+	var window = windowOf()
+	placed(window, from: 4, past: 8, protection: linuxProtReadWrite)
+	placed(window, from: 8, past: 12, protection: linuxProtRead)
+	protects(window, from: 8, past: 12, protection: linuxProtReadWrite or linuxProtExec)
+	storesTo(window, page: 5)
+	storesTo(window, page: 9)
+	protects(window, from: 8, past: 12, protection: linuxProtReadWrite)
+	print("maps: two of two protections, each stored to, and then of one: {areasLeft(window)}\n")
+	window = windowOf()
+	for page in [4 as Count, 6] 'apart'
+		placed(window, from: page, past: __Raw.wrappingAdd(page, right: 1), protection: linuxProtReadWrite)
+		storesTo(window, page: page)
+	end 'apart'
+	placed(window, from: 5, past: 6, protection: linuxProtReadWrite)
+	print("maps: two that were each stored to, once there is one between them: {areasLeft(window)}\n")
+	window = windowOf()
+	placed(window, from: 4, past: 12, protection: linuxProtReadWrite)
+	advises(window, from: 6, past: 8, advice: linuxMadvDontDump)
+	let undumped = areasOf(window)
+	advises(window, from: 6, past: 8, advice: adviceDumped)
+	print("maps: the middle left out of a dump, and then no more: {undumped}, {areasOf(window)}\n")
+	advises(window, from: 6, past: 8, advice: adviceRandom)
+	let random = areasOf(window)
+	advises(window, from: 6, past: 8, advice: adviceSequential)
+	let sequential = areasOf(window)
+	advises(window, from: 6, past: 8, advice: adviceNone)
+	print("maps: the middle read in no order, in order, and then as any: {random}, {sequential}, {areasLeft(window)}\n")
+end 'neighbours'
+
+function filePieces(path String)
+	var window = windowOf()
+	let fd = openAt(path, flags: linuxOpenReadWrite or openCreate or openExclusive)
+	let again = openAt(path, flags: linuxOpenReadWrite)
+	required(fd)
+	required(again)
+	required(__Raw.syscall2(linuxSysFtruncate, arg1: fd, arg2: bytesOf(windowPages)))
+	placed(window, from: 6, past: 8, protection: linuxProtReadWrite, flags: linuxMapShared, fd: fd)
+	placed(window, from: 4, past: 6, protection: linuxProtReadWrite, flags: linuxMapShared, fd: fd)
+	let shared = areasLeft(window)
+	window = windowOf()
+	placed(window, from: 6, past: 8, protection: linuxProtReadWrite, flags: linuxMapPrivate, fd: fd)
+	placed(window, from: 4, past: 6, protection: linuxProtReadWrite, flags: linuxMapPrivate, fd: fd)
+	print("maps: pages of a file by two mappings, the later one first, shared and private: {shared}, {areasLeft(window)}\n")
+	window = windowOf()
+	placed(window, from: 4, past: 8, protection: linuxProtReadWrite, flags: linuxMapShared, fd: fd)
+	placed(window, from: 6, past: 7, protection: linuxProtReadWrite, flags: linuxMapShared, fd: fd)
+	let over = areasOf(window)
+	placed(window, from: 6, past: 7, protection: linuxProtReadWrite, flags: linuxMapShared, fd: again)
+	print("maps: a page of a file mapped over itself, and one by another open file of it: {over}, {areasLeft(window)}\n")
+	closeIt(again)
+	closeIt(fd)
+	required(unlinkAt(path))
+end 'filePieces'
+
+function isWritten(maps String) returns bool
+	for line in maps.split("\n") 'lines'
+		if line.endsWith("[stack]") then return line.contains(" rw-p 00000000 00:00 0 ")
+	end 'lines'
+	return false
+end 'isWritten'
+
+function ofFile(path String)
+	let fd = openAt(path, flags: linuxOpenReadWrite or openCreate or openExclusive)
+	required(fd)
+	required(__Raw.syscall2(linuxSysFtruncate, arg1: fd, arg2: bytesOf(filePages)))
+	// The two stand apart, so that no neighbour of one source may make one of them longer.
+	let room = mapped(2 * testPages, protection: linuxProtNone, flags: linuxMapAnonPrivate)
+	let shared = mapped(2, protection: linuxProtReadWrite, flags: linuxMapShared or linuxMapFixed, fd: fd, offset: linuxPageBytes, address: pagesPast(room, pages: 1))
+	let own = mapped(2, protection: linuxProtReadWrite, flags: linuxMapPrivate or linuxMapFixed, fd: fd, address: pagesPast(room, pages: testPages))
+	let before = textOf(mapsPath)
+	let status = statOf(path)
+	let inode = __Raw.loadWord(status, offset: linuxStatInodeOffset)
+	freeUncounted(status)
+	let line = lineFrom(shared, maps: before)
+	print("maps: pages of a file, shared and private, have their place, its number and its path: {isOf(line, start: shared, kind: "rw-s 00001000", inode: inode, path: path)}, {isOf(lineFrom(own, maps: before), start: own, kind: "rw-p 00000000", inode: inode, path: path)}\n")
+	__Raw.storeWord(own, offset: 0, value: inode)
+	print("maps: a copy of a page is the file's still: {lineFrom(own, maps: textOf(mapsPath)) == lineFrom(own, maps: before)}\n")
+	required(unlinkAt(path))
+	let isPlaced = line.byteLength() == __Raw.wrappingAdd(nameColumn, right: path.byteLength())
+	print("maps: the path starts at its column, and says that the file has no name more: {isPlaced}, {lineFrom(shared, maps: textOf(mapsPath)) == "{line} (deleted)"}\n")
+	unmapped(room, pages: 2 * testPages)
+	closeIt(fd)
+end 'ofFile'
+
+// isOf is whether a line is of two pages of a file, whose device the test does not know: a file system may give another one in a status.
+function isOf(line String, start Count, kind String, inode Count, path String) returns bool
+	if not line.startsWith("{start:x}-{pagesPast(start, pages: 2):x} {kind} ") or line.contains(" 00:00 ") then return false
+	return line.contains(" {inode} ") and line.endsWith(" {path}")
+end 'isOf'
+
+function holdsCode(maps String) returns bool
+	let program = linkText("/proc/self/exe")
+	let code = __Raw.codeAddress("holdsCode")
+	for line in maps.split("\n") 'lines'
+		if not line.endsWith(" {program}") or not line.contains(" r-xp ") then continue 'lines'
+		let ends = (try line.split(" ").get(0) otherwise panic("a line of maps with no bounds")).split("-")
+		let from = numberOf(try ends.get(0) otherwise panic("a line of maps with no start"), base: 16)
+		let past = numberOf(try ends.get(1) otherwise panic("a line of maps with no end"), base: 16)
+		if from <= code and code < past then return true
+	end 'lines'
+	return false
+end 'holdsCode'
+
+let firstDigit = 48 as Count
+
+let firstLetter = 97 as Count
+
+// numberOf is the number that digits are of a base of up to 16.
+function numberOf(digits String, base Count) returns Count
+	var number = 0 as Count
+	for byte in digits.toByteArray() 'digits'
+		let digit = byte as Count
+		let value = __Raw.wrappingSub(digit, right: firstLetter - 10) if digit >= firstLetter else __Raw.wrappingSub(digit, right: firstDigit)
+		number = __Raw.wrappingAdd((try number * base otherwise panic("a number of too many digits")), right: value)
+	end 'digits'
+	return number
+end 'numberOf'
+
+function reads()
+	let fd = openAt(mapsPath, flags: linuxOpenReadOnly)
+	required(fd)
+	let buffer = allocUncounted(manyBytes)
+	let none = answerName(readTo(fd, buffer: buffer, count: 0))
+	print("maps: a read of no bytes, and into an address that is not mapped: {none}, {answerName(readTo(fd, buffer: faultingAddress, count: fewBytes))}\n")
+	let one = readTo(fd, buffer: buffer, count: 1)
+	let rest = readTo(fd, buffer: buffer, count: manyBytes)
+	required(rest)
+	print("maps: a read of a byte gives one, and one of much more whole lines: {answerName(one)}, {stringOfBytes(buffer, length: rest).endsWith("\n")}\n")
+	closeIt(fd)
+	freeUncounted(buffer)
+	let nothing = mapped(testPages, protection: linuxProtNone, flags: linuxMapAnonPrivate)
+	let first = pagesPast(nothing, pages: 1)
+	required(__Raw.syscall3(linuxSysMprotect, arg1: first, arg2: linuxPageBytes, arg3: linuxProtReadWrite))
+	let line = lineFrom(first, maps: textOf(mapsPath))
+	print("maps: read by a few bytes at a time it has the same lines: {line != "" and lineFrom(first, maps: textOf(mapsPath, step: fewBytes)) == line}\n")
+	unmapped(nothing, pages: testPages)
+	let writing = openAt(mapsPath, flags: linuxOpenWriteOnly)
+	print("maps: an open to write, of a process that may or may not have the right: {not failed(writing) or errnoOf(writing) == linuxEacces}\n")
+	if not failed(writing) then closeIt(writing)
+end 'reads'
+
+// The numbers of statm: the pages that are mapped, those that are there, and those that may be written and are the program's own.
+typealias Numbers = Array with Count
+
+let mappedNumber = 0 as Count
+
+let residentNumber = 1 as Count
+
+let dataNumber = 5 as Count
+
+function statm() returns Numbers
+	var numbers = Numbers.create(0)
+	for part in textOf(statmPath).split(" ") 'parts'
+		numbers.push(numberOf((try part.split("\n").get(0) otherwise panic("a number of statm with no digits")), base: 10))
+	end 'parts'
+	return numbers
+end 'statm'
+
+function numberAt(numbers Numbers, at Count) returns Count
+	return try numbers.get(at as ElementIndex) otherwise panic("statm has not {at} numbers")
+end 'numberAt'
+
+// isMore is whether a number of one statm is that of another and at least shownPages.
+function isMore(more Numbers, than Numbers, at Count) returns bool
+	return numberAt(more, at: at) >= __Raw.wrappingAdd(numberAt(than, at: at), right: shownPages)
+end 'isMore'
+
+function sizes()
+	let before = statm()
+	print("statm: seven numbers, two of them always 0: {before.count() == 7}, {numberAt(before, at: 4) == 0 and numberAt(before, at: 6) == 0}\n")
+	let room = mapped(countedPages, protection: linuxProtReadWrite, flags: linuxMapAnonPrivate)
+	let after = statm()
+	print("statm: more pages are mapped, and may be written, by what a mapping has: {isMore(after, than: before, at: mappedNumber)}, {isMore(after, than: before, at: dataNumber)}\n")
+	for page in 0 upto countedPages 'pages'
+		__Raw.storeWord(pagesPast(room, pages: page), offset: 0, value: page)
+	end 'pages'
+	let stored = statm()
+	unmapped(room, pages: countedPages)
+	print("statm: pages are there once something was stored to them, and are not once they are unmapped: {isMore(stored, than: after, at: residentNumber)}, {isMore(stored, than: statm(), at: residentNumber)}\n")
+	let fd = openAt(statmPath, flags: linuxOpenReadOnly)
+	required(fd)
+	let buffer = allocUncounted(pathRoom)
+	required(readTo(fd, buffer: buffer, count: pathRoom))
+	print("statm: a read past its line: {answerName(readTo(fd, buffer: buffer, count: pathRoom))}\n")
+	freeUncounted(buffer)
+	closeIt(fd)
+end 'sizes'
+
+function names()
+	let missing = "/proc/self/no-such-file"
+	print("openat: a name that there is none of, to read and to make: {answerName(openAt(missing, flags: linuxOpenReadOnly))}, {answerName(openAt(missing, flags: linuxOpenWriteOnly or openCreate))}\n")
+	let ofThread = "{tasksPath}/{__Raw.syscall0(linuxSysGetpid)}/task"
+	print("openat: one of a thread, and one longer than any: {answerName(openAt(ofThread, flags: linuxOpenReadOnly))}, {answerName(openAt("/proc/self/{repeated("n", count: 256)}", flags: linuxOpenReadOnly))}\n")
+end 'names'
+
+function entriesTo(fd Count, buffer Count, count Count) returns Count
+	return __Raw.syscall3(linuxSysGetdents64, arg1: fd, arg2: buffer, arg3: count)
+end 'entriesTo'
+
+// Entry is a record of a directory: its name, what it is of, and the place of the one after it.
+type Entry
+	var name as String
+	var kind as Count
+	var next as Count
+
+	static function make(consumes name String, kind Count, next Count) returns Entry
+		return Entry{name: name, kind: kind, next: next}
+	end 'make'
+end 'Entry'
+
+typealias Entries = Array with Entry
+
+function entriesOf(buffer Count, bytes Count) returns Entries
+	var entries = Entries.create(0)
+	var at = 0 as Count
+	while at < bytes 'records'
+		let record = __Raw.wrappingAdd(buffer, right: at)
+		let name = __Raw.wrappingAdd(record, right: linuxDirentNameOffset)
+		entries.push(Entry.make(stringOfBytes(name, length: cStringLength(name)), kind: __Raw.loadByte(record, offset: direntTypeOffset) as Count, next: __Raw.loadWord(record, offset: wordBytes)))
+		at = __Raw.wrappingAdd(at, right: __Raw.loadWord16(record, offset: linuxDirentLengthOffset))
+	end 'records'
+	return entries
+end 'entriesOf'
+
+function cStringLength(text Count) returns Count
+	var length = 0 as Count
+	while __Raw.loadByte(text, offset: length) != 0 'bytes'
+		length = __Raw.wrappingAdd(length, right: 1)
+	end 'bytes'
+	return length
+end 'cStringLength'
+
+function listed(path String) returns Entries
+	let fd = openAt(path, flags: linuxOpenDirectory)
+	required(fd)
+	let buffer = allocUncounted(pathRoom)
+	var entries = Entries.create(0)
+	while true 'calls'
+		let got = entriesTo(fd, buffer: buffer, count: pathRoom)
+		required(got)
+		if got == 0 then break 'calls'
+		entries.append(entriesOf(buffer, bytes: got))
+	end 'calls'
+	freeUncounted(buffer)
+	closeIt(fd)
+	return entries
+end 'listed'
+
+function has(entries Entries, name String, kind Count) returns bool
+	for entry in entries 'entries'
+		if entry.name == name then return entry.kind == kind
+	end 'entries'
+	return false
+end 'has'
+
+function nameAt(entries Entries, at Count) returns String
+	return (try entries.get(at as ElementIndex) otherwise panic("a listing has not {at} names")).name.clone()
+end 'nameAt'
+
+function listings(path String)
+	let file = openAt(path, flags: linuxOpenReadWrite or openCreate or openExclusive)
+	required(file)
+	let pair = __Raw.frameBuffer(pairBytes)
+	required(__Raw.syscall2(linuxSysPipe2, arg1: pair, arg2: linuxOpenCloseOnExec))
+	let buffer = allocUncounted(pathRoom)
+	print("getdents64: of an fd that is not open, a file and a pipe: {answerName(entriesTo(pastEveryFd, buffer: buffer, count: pathRoom))}, {answerName(entriesTo(file, buffer: buffer, count: pathRoom))}, {answerName(entriesTo(readerOf(pair), buffer: buffer, count: pathRoom))}\n")
+	closeIt(readerOf(pair))
+	closeIt(writerOf(pair))
+	let tasks = openAt(tasksPath, flags: linuxOpenDirectory)
+	required(tasks)
+	let short = answerName(entriesTo(tasks, buffer: buffer, count: shortRecord - 1))
+	print("getdents64: with no room for the first record, and into an address that is not mapped: {short}, {answerName(entriesTo(tasks, buffer: faultingAddress, count: 0))}, {answerName(entriesTo(tasks, buffer: faultingAddress, count: pathRoom))}\n")
+	let one = entriesTo(tasks, buffer: buffer, count: shortRecord)
+	let isFirst = nameAt(entriesOf(buffer, bytes: shortRecord), at: 0) == "."
+	required(entriesTo(tasks, buffer: buffer, count: shortRecord))
+	print("getdents64: with room for one record, one and then the next: {answerName(one)}, {isFirst and nameAt(entriesOf(buffer, bytes: shortRecord), at: 0) == ".."}\n")
+	closeIt(tasks)
+	faults()
+	let all = listed(tasksPath)
+	let main = "{__Raw.syscall0(linuxSysGetpid)}"
+	print("getdents64: the threads are there after the directory and the one above it, the main one first: {nameAt(all, at: 0) == "." and nameAt(all, at: 1) == ".."}, {nameAt(all, at: 2) == main}\n")
+	atTheEnd(buffer)
+	freeUncounted(buffer)
+	closeIt(file)
+	required(unlinkAt(path))
+end 'listings'
+
+// faults lists into the end of a page that nothing is mapped behind.
+function faults()
+	let pages = mapped(2, protection: linuxProtReadWrite, flags: linuxMapAnonPrivate)
+	unmapped(pagesPast(pages, pages: 1), pages: 1)
+	let edge = __Raw.wrappingSub(pagesPast(pages, pages: 1), right: 2 * shortRecord + wordBytes)
+	let fd = openAt(descriptorsPath, flags: linuxOpenDirectory)
+	required(fd)
+	let first = entriesTo(fd, buffer: edge, count: pathRoom)
+	let next = entriesTo(fd, buffer: edge, count: shortRecord)
+	required(next)
+	print("getdents64: the records after the one that faults come with the next call: {answerName(first)}, {nameAt(entriesOf(edge, bytes: next), at: 0) == nameAt(listed(descriptorsPath), at: 2)}\n")
+	closeIt(fd)
+	unmapped(pages, pages: 1)
+end 'faults'
+
+function atTheEnd(buffer Count)
+	let fd = openAt(tasksPath, flags: linuxOpenDirectory)
+	required(fd)
+	while true 'calls'
+		let got = entriesTo(fd, buffer: buffer, count: pathRoom)
+		required(got)
+		if got == 0 then break 'calls'
+	end 'calls'
+	print("getdents64: at the end, with room for nothing too: {answerName(entriesTo(fd, buffer: buffer, count: pathRoom))}, {answerName(entriesTo(fd, buffer: buffer, count: 0))}\n")
+	closeIt(fd)
+end 'atTheEnd'
+
+function threads()
+	let record = alloc(waitRecordBytes)
+	let scheduler = schedulerOfThread()
+	__Raw.storeWord(record, offset: waitArgumentOffset, value: scheduler)
+	__Raw.storeWord(record, offset: waitReadyOffset, value: unset)
+	__Raw.storeWord(record, offset: waitDoneOffset, value: unset)
+	__Raw.storeWord(record, offset: waitWordOffset, value: 0)
+	startUncounted(__Raw.codeAddress("exitsOnceTold"), record: record)
+	sleepUntil(scheduler, record: record, offset: waitReadyOffset, bits: set, value: set)
+	let thread = __Raw.loadWord(record, offset: waitThreadOffset)
+	let isListed = has(listed(tasksPath), name: "{thread}", kind: directoryEntry)
+	let fd = openAt("{tasksPath}/{thread}", flags: linuxOpenDirectory)
+	let hasOwn = not failed(fd)
+	if hasOwn then closeIt(fd)
+	__Raw.storeRelease(record, offset: waitWordOffset, value: 1)
+	required(__Raw.syscall4(linuxSysFutex, arg1: __Raw.wrappingAdd(record, right: waitWordOffset), arg2: linuxFutexWake or linuxFutexPrivateFlag, arg3: 1, arg4: 0))
+	sleepUntil(scheduler, record: record, offset: waitDoneOffset, bits: set, value: set)
+	if not lookUntil(UnsignalledState.threadLeftSystem(thread), withinNanos: goneNanos) then panic("the thread never left")
+	let isGone = not has(listed(tasksPath), name: "{thread}", kind: directoryEntry)
+	print("getdents64: another thread is there while it runs, with a directory of its own, and is not once it has ended: {isListed}, {hasOwn}, {isGone}\n")
+	free(record)
+	let main = __Raw.syscall0(linuxSysGetpid)
+	print("openat: a thread that there is none of, and a number that starts with 0: {answerName(openAt("{tasksPath}/{pastEveryFd}", flags: linuxOpenReadOnly))}, {answerName(openAt("{tasksPath}/0{main}", flags: linuxOpenReadOnly))}\n")
+end 'threads'
+
+function exitsOnceTold(context Count) returns Count
+	let record = testThreadArgument(context)
+	__Raw.storeWord(record, offset: waitThreadOffset, value: __Raw.syscall0(linuxSysGettid))
+	setAndWake(__Raw.loadWord(record, offset: waitArgumentOffset), round: record, offset: waitReadyOffset)
+	while __Raw.loadAcquire(record, offset: waitWordOffset) == 0 'waits'
+		_ = __Raw.syscall4(linuxSysFutex, arg1: __Raw.wrappingAdd(record, right: waitWordOffset), arg2: linuxFutexWait or linuxFutexPrivateFlag, arg3: 0, arg4: 0)
+	end 'waits'
+	setAndWake(__Raw.loadWord(record, offset: waitArgumentOffset), round: record, offset: waitDoneOffset)
+	_ = __Raw.syscall1(linuxSysExit, arg1: 0)
+	panic("a thread went on past its exit")
+end 'exitsOnceTold'
+
+function linkText(path String) returns String
+	let name = cStringOf(path)
+	let room = allocUncounted(pathRoom)
+	let got = __Raw.syscall4(linuxSysReadlinkat, arg1: atCwd(), arg2: name, arg3: room, arg4: pathRoom)
+	let text = answerName(got) if failed(got) else stringOfBytes(room, length: got)
+	freeUncounted(room)
+	freeUncounted(name)
+	return text
+end 'linkText'
+
+function linkOf(fd Count) returns String
+	return "{descriptorsPath}/{fd}"
+end 'linkOf'
+
+// saysOnce is what the link of a new open file says, which is closed again.
+function saysOnce(fd Count) returns String
+	required(fd)
+	let text = linkText(linkOf(fd))
+	closeIt(fd)
+	return text
+end 'saysOnce'
+
+function links(base String)
+	let path = "{base}/linked"
+	let fd = openAt(path, flags: linuxOpenReadWrite or openCreate or openExclusive)
+	required(fd)
+	let isListed = has(listed(descriptorsPath), name: "{fd}", kind: linkEntry)
+	// The listing's own fd takes the lower of the two numbers that are free again.
+	let lower = openAt(path, flags: linuxOpenReadOnly)
+	let extra = openAt(path, flags: linuxOpenReadOnly)
+	required(lower)
+	required(extra)
+	closeIt(lower)
+	closeIt(extra)
+	print("getdents64: an open file is there by its number, a link, and is not once it is closed: {isListed}, {not has(listed(descriptorsPath), name: "{extra}", kind: linkEntry)}\n")
+	let named = linkText(linkOf(fd))
+	let modes = "{modeOf(path, flags: linuxOpenReadOnly)}, {modeOf(path, flags: linuxOpenWriteOnly)}, {modeOf(path, flags: linuxOpenReadWrite)}"
+	required(unlinkAt(path))
+	print("readlinkat: a file, and one that has no name more: {named == path}, {linkText(linkOf(fd)) == "{path} (deleted)"}\n")
+	print("readlinkat: a directory and the root: {saysOnce(openAt(base, flags: linuxOpenDirectory)) == base}, {saysOnce(openAt("/", flags: linuxOpenDirectory)) == "/"}\n")
+	pathless()
+	let itself = statOf(linkOf(fd), flags: noFollow)
+	print("newfstatat: such a link has the mode of its open file, and 64 bytes: {modes}, {__Raw.loadWord(itself, offset: linuxStatSizeOffset)}\n")
+	freeUncounted(itself)
+	let open = fstatOf(fd)
+	let followed = statOf(linkOf(fd))
+	print("newfstatat: the file that it leads to is the open one, though that has no name: {isOneFile(open, other: followed)}\n")
+	freeUncounted(followed)
+	let again = openAt(linkOf(fd), flags: linuxOpenReadOnly)
+	required(again)
+	let another = fstatOf(again)
+	print("openat: by the link of a file that has no name, the same file: {isOneFile(open, other: another)}\n")
+	freeUncounted(another)
+	freeUncounted(open)
+	closeIt(again)
+	closeIt(fd)
+end 'links'
+
+function fstatOf(fd Count) returns Count
+	let status = allocUncounted(linuxStatBytes)
+	required(__Raw.syscall2(linuxSysFstat, arg1: fd, arg2: status))
+	return status
+end 'fstatOf'
+
+// modeOf is the permissions of the link of a file that is open by some flags, in octal digits.
+function modeOf(path String, flags Count) returns String
+	let fd = openAt(path, flags: flags)
+	required(fd)
+	let status = statOf(linkOf(fd), flags: noFollow)
+	let mode = permissionsOf(status)
+	freeUncounted(status)
+	closeIt(fd)
+	return "{mode:o}"
+end 'modeOf'
+
+function pathless()
+	let pair = __Raw.frameBuffer(pairBytes)
+	required(__Raw.syscall2(linuxSysPipe2, arg1: pair, arg2: linuxOpenCloseOnExec))
+	let reads = saysOnce(readerOf(pair))
+	let writes = saysOnce(writerOf(pair))
+	print("readlinkat: the two ends of a pipe say the same: {reads.startsWith("pipe:[") and reads == writes}\n")
+	let (one, other) = paired(linuxSockStream)
+	let status = fstatOf(one)
+	let inode = __Raw.loadWord(status, offset: linuxStatInodeOffset)
+	freeUncounted(status)
+	print("readlinkat: a socket has its number: {saysOnce(one) == "socket:[{inode}]"}\n")
+	closeIt(other)
+	let set = __Raw.frameBuffer(wordBytes)
+	__Raw.storeWord(set, offset: 0, value: 0)
+	let counter = saysOnce(__Raw.syscall2(linuxSysEventfd2, arg1: 0, arg2: linuxOpenCloseOnExec))
+	let queue = saysOnce(__Raw.syscall1(linuxSysEpollCreate1, arg1: linuxOpenCloseOnExec))
+	let timer = saysOnce(__Raw.syscall2(linuxSysTimerfdCreate, arg1: linuxClockMonotonic, arg2: linuxOpenCloseOnExec))
+	let signals = saysOnce(__Raw.syscall4(linuxSysSignalfd4, arg1: noFd, arg2: set, arg3: wordBytes, arg4: linuxOpenCloseOnExec))
+	print("readlinkat: a counter, a queue, a timer and signals: {counter}, {queue}, {timer}, {signals}\n")
+	let name = cStringOf("own")
+	print("readlinkat: a file of memory: {saysOnce(__Raw.syscall2(linuxSysMemfdCreate, arg1: name, arg2: 1))}\n")
+	freeUncounted(name)
+	let gone = __Raw.syscall2(linuxSysEventfd2, arg1: 0, arg2: linuxOpenCloseOnExec)
+	required(gone)
+	closeIt(gone)
+	print("readlinkat: an fd that is closed: {linkText(linkOf(gone))}\n")
+end 'pathless'

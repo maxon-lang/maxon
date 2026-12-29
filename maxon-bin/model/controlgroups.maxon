@@ -1,0 +1,218 @@
+// The control group that a run's process is in, which a harness may have each seed choose, and the files that say so: /proc/self/cgroup
+// (proc_cgroup_show), /proc/self/mountinfo (show_mountinfo) and those of the group's limit of processor time (cpu_max_show). It holds the
+// run to nothing: a search has a thread wait as long as a throttled one does.
+
+// GroupVersions are the versions of the control groups that the kernel of a run has mounted: none, the second, the first, or the first with the
+// second beside it for no controller, as systemd's hybrid layout has them.
+export enum GroupVersions
+	none
+	second
+	first
+	both
+end 'GroupVersions'
+
+// GroupPlace is where the group of the process is: the root of its hierarchy; a group below it; the root of a namespace of its own, whose
+// files it sees where a root's are; a group whose directory alone is mounted, as a container without a namespace has it; or outside the namespace.
+export enum GroupPlace
+	atRoot
+	below
+	namespaced
+	mounted
+	outside
+
+	// path is that of the group as /proc/self/cgroup says it.
+	function path() returns String
+		return match self 'place'
+			atRoot or
+			namespaced gives "/"
+			below gives "/system.slice/test.service"
+			mounted gives "/box/test run"
+			outside gives "/../other"
+		end 'place'
+	end 'path'
+
+	// mountRoot is the directory of the hierarchy that is mounted.
+	function mountRoot() returns String
+		return self.path() if self == GroupPlace.mounted else "/"
+	end 'mountRoot'
+
+	// belowMount is where the group's directory is below that.
+	function belowMount() returns String
+		return self.path() if self == GroupPlace.below else ""
+	end 'belowMount'
+end 'GroupPlace'
+
+// GroupQuota is a limit of processor time as a group keeps it: how many microseconds of each period its threads may run, none for no limit.
+type GroupQuota
+	var micros as Option with Count
+	var period as Count
+
+	static function of(micros Option with Count, period Count) returns GroupQuota
+		return GroupQuota{micros: micros.clone(), period: period}
+	end 'of'
+
+	static function make(micros Count, period Count) returns GroupQuota
+		return GroupQuota.of(Option.some(micros), period: period)
+	end 'make'
+
+	static function none() returns GroupQuota
+		return GroupQuota.of(Option.none, period: usualGroupPeriod)
+	end 'none'
+
+	// text is the limit, with the word that stands for none.
+	function text(unlimited String) returns String
+		return "{micros.clone().unwrap()}" if micros.isSome() else unlimited.clone()
+	end 'text'
+end 'GroupQuota'
+
+typealias GroupQuotas = Array with GroupQuota
+
+// usualGroupPeriod is the period of a group that nobody set one of (default_cfs_period).
+let usualGroupPeriod = 100000 as Count
+
+// groupQuotas are the limits that a seed draws from: none, the least that the kernel takes, less than one processor, whole numbers of them and
+// numbers between, one more than any run has, and one of the longest period.
+function groupQuotas() returns GroupQuotas
+	return [GroupQuota.none(), GroupQuota.make(1000, period: 1000), GroupQuota.make(50000, period: usualGroupPeriod), GroupQuota.make(100000, period: usualGroupPeriod), GroupQuota.make(150000, period: usualGroupPeriod), GroupQuota.make(200000, period: usualGroupPeriod), GroupQuota.make(25000, period: 10000), GroupQuota.make(300000, period: usualGroupPeriod), GroupQuota.make(3000001, period: 1000000), GroupQuota.make(6400000, period: usualGroupPeriod)] as GroupQuotas
+end 'groupQuotas'
+
+// ControlGroup is the group of a run's process.
+export type ControlGroup
+	var versions as GroupVersions
+	var place as GroupPlace
+	var quota as GroupQuota
+
+	export static function none() returns ControlGroup
+		return ControlGroup{versions: GroupVersions.none, place: GroupPlace.atRoot, quota: GroupQuota.none()}
+	end 'none'
+
+	// make is a group with a limit of so many microseconds of each period, none for no limit. A root has none.
+	export static function make(versions GroupVersions, place GroupPlace, micros Option with Count, period Count) returns ControlGroup
+		return ControlGroup{versions: versions, place: place, quota: GroupQuota.of(micros, period: period)}
+	end 'make'
+
+	export static function drawn(seed ir.Word) returns ControlGroup
+		var draws = interp.Rng.stream(seed, of: interp.DrawStream.controlGroups)
+		let laid = try GroupVersions.allCases.get(draws.intN(GroupVersions.allCases.count()) as ElementIndex) otherwise panic("model: a draw past the versions of the groups")
+		let at = try GroupPlace.allCases.get(draws.intN(GroupPlace.allCases.count()) as ElementIndex) otherwise panic("model: a draw past the places of a group")
+		let quotas = groupQuotas()
+		return ControlGroup{versions: laid, place: at, quota: table.itemAt(quotas, at: draws.intN(quotas.count())).clone()}
+	end 'drawn'
+
+	function has(laid GroupVersions) returns bool
+		return versions == laid
+	end 'has'
+
+	// hasSecond is whether the kernel has the second version mounted, and hasFirst the first.
+	function hasSecond() returns bool
+		return self.has(GroupVersions.second) or self.has(GroupVersions.both)
+	end 'hasSecond'
+
+	function hasFirst() returns bool
+		return self.has(GroupVersions.first) or self.has(GroupVersions.both)
+	end 'hasFirst'
+
+	// listText is /proc/self/cgroup: the hierarchies of the first version by the last that was mounted, and then that of the second.
+	function listText() returns String
+		let path = place.path()
+		let first = "2:{cpuControllers}:{path}\n1:name={namedHierarchy}:{path}\n" if self.hasFirst() else ""
+		return "{first}{"0::{path}\n" if self.hasSecond() else ""}"
+	end 'listText'
+
+	// mounts are the file systems of the groups, each before those that are in it.
+	function mounts() returns Mounts
+		var mounts = Mounts.create(0)
+		let root = place.mountRoot()
+		if self.has(GroupVersions.second) then mounts.push(Mount.make(groupsPath, system: FileSystem.groups, root: root))
+		if not self.hasFirst() then return mounts
+		mounts.push(Mount.make(groupsPath, system: FileSystem.groupMounts, root: "/"))
+		if self.hasSecond() then mounts.push(Mount.make("{groupsPath}/unified", system: FileSystem.groups, root: root))
+		mounts.push(Mount.make("{groupsPath}/{namedHierarchy}", system: FileSystem.namedGroups, root: root))
+		mounts.push(Mount.make("{groupsPath}/{cpuControllers}", system: FileSystem.cpuGroups, root: root))
+		return mounts
+	end 'mounts'
+
+	// limitFiles are the files of the limit in the directory of a group of a hierarchy, by their names and texts, none of a hierarchy without
+	// the controller of the processors. In the second version a root has none of them, and in the first one that says no limit.
+	function limitFiles(system FileSystem) returns GroupFiles
+		var files = GroupFiles.create(0)
+		if system == FileSystem.groups and self.has(GroupVersions.second) and place != GroupPlace.atRoot then files.push(GroupFile.make(secondLimitName, text: "{quota.text("max")} {quota.period}\n"))
+		if system != FileSystem.cpuGroups then return files
+		let held = GroupQuota.none() if place == GroupPlace.atRoot else quota.clone()
+		files.push(GroupFile.make(firstQuotaName, text: "{held.text("-1")}\n"))
+		files.push(GroupFile.make(firstPeriodName, text: "{held.period}\n"))
+		return files
+	end 'limitFiles'
+end 'ControlGroup'
+
+// The files of a group's limit of processor time, which the tree has wherever Linux has them.
+let secondLimitName = "cpu.max"
+
+let firstQuotaName = "cpu.cfs_quota_us"
+
+let firstPeriodName = "cpu.cfs_period_us"
+
+// isOfAGroup is whether Linux may have a file of that name in the directory of a group (cgroup_file_name, cgroup1_base_files) that the tree
+// has not: those of a controller and most of the core's have a stop in their names.
+function isOfAGroup(name String) returns bool
+	if name == secondLimitName or name == firstQuotaName or name == firstPeriodName then return false
+	return name.contains(".") or name == "tasks" or name == "notify_on_release" or name == "release_agent"
+end 'isOfAGroup'
+
+let groupsPath = "/sys/fs/cgroup"
+
+// The hierarchies of the first version: that of the controllers of the processors, and the one of no controller that systemd names.
+let cpuControllers = "cpu,cpuacct"
+
+let namedHierarchy = "systemd"
+
+type GroupFile
+	var name as String
+	var text as String
+
+	static function make(name String, consumes text String) returns GroupFile
+		return GroupFile{name: name.clone(), text: text}
+	end 'make'
+end 'GroupFile'
+
+typealias GroupFiles = Array with GroupFile
+
+// Mount is a file system where a path finds it, with the directory of it that is there.
+type Mount
+	var path as String
+	var system as FileSystem
+	var root as String
+
+	static function make(path String, system FileSystem, root String) returns Mount
+		return Mount{path: path.clone(), system: system, root: root.clone()}
+	end 'make'
+
+	// holds is whether a path leads through the mount.
+	function holds(other String) returns bool
+		return path == "/" or other == path or other.startsWith("{path}/")
+	end 'holds'
+end 'Mount'
+
+typealias Mounts = Array with Mount
+
+// firstMountId is the number of the first mount, past those that the kernel makes for itself.
+let firstMountId = 22 as Count
+
+// mountText is /proc/self/mountinfo of some mounts, each after the one that it is in: every one is noatime, as fstatfs says too.
+function mountText(mounts Mounts) returns String
+	var text = ""
+	for (at, mount) in mounts.enumerated() 'mounts'
+		var parent = 1 as Count
+		for before in 0 upto at 'before'
+			if table.itemAt(mounts, at: before as Count).holds(mount.path) then parent = ir.wrapAdd(firstMountId, b: before as Count)
+		end 'before'
+		let device = mount.system.device()
+		text = "{text}{ir.wrapAdd(firstMountId, b: at as Count)} {parent} {deviceMajor(device)}:{deviceMinor(device)} {mountEscaped(mount.root)} {mountEscaped(mount.path)} rw,noatime shared:{ir.wrapAdd(at as Count, b: 1)} - {mount.system.kind()} {mount.system.source()} rw{mount.system.options()}\n"
+	end 'mounts'
+	return text
+end 'mountText'
+
+// mountEscaped is a path with each blank as a backslash and its three octal digits (seq_escape), of which a run's paths have spaces alone.
+function mountEscaped(path String) returns String
+	return path.split(" ").joined(separator: "\\040")
+end 'mountEscaped'

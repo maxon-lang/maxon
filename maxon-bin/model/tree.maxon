@@ -49,6 +49,10 @@ let everyReadWriteMode = 0x1b6 as Count
 
 let listedMode = 0x16d as Count
 
+let ownListedMode = 0x140 as Count
+
+let publicMode = 0x124 as Count
+
 let stickyBit = 0x200 as Count
 
 // What a call asks of a node (MAY_READ, MAY_WRITE, MAY_EXEC).
@@ -84,8 +88,19 @@ let memoryDevice = 1 as Count
 // procUnitBytes is the st_blksize of a file of /proc (PROC_BLOCK_SIZE).
 let procUnitBytes = 1024 as Count
 
-// nullDeviceNumber is the device that /dev/null is of, the third of the memory devices (MEM_MAJOR).
-let nullDeviceNumber = 0x103 as Count
+// Device is a device of memory: /dev/null and /dev/zero.
+enum Device
+	null
+	zero
+
+	// number is the device that it is, one of the memory devices (MEM_MAJOR).
+	function number() returns Count
+		return match self 'device'
+			null gives 0x103
+			zero gives 0x105
+		end 'device'
+	end 'number'
+end 'Device'
 
 // FileSystem is a file system of the tree, each with a device and inode numbers of its own: a link leads from one into another by a path alone.
 enum FileSystem
@@ -96,6 +111,13 @@ enum FileSystem
 	processes
 	// memory is that of the files of memfd_create, which no path leads to.
 	memory
+	// kernel is that of /sys, and the rest are the control groups' (ControlGroup.mounts): the directory that those of the first version are mounted
+	// in, the second version, and the first version's hierarchies of the processors and of systemd.
+	kernel
+	groupMounts
+	groups
+	cpuGroups
+	namedGroups
 
 	function device() returns Count
 		return match self 'system'
@@ -105,14 +127,85 @@ enum FileSystem
 			sharedMemory gives 25
 			processes gives procDevice
 			memory gives memoryDevice
+			kernel gives 22
+			groupMounts gives 26
+			groups gives 27
+			cpuGroups gives 28
+			namedGroups gives 29
 		end 'system'
 	end 'device'
 
 	// isInMemory is whether its files lie in memory alone (mm/shmem.c), which counts the numbers of its files up (get_next_ino) and takes a file
 	// of any length.
 	function isInMemory() returns bool
-		return self == FileSystem.sharedMemory or self == FileSystem.memory
+		return self == FileSystem.sharedMemory or self == FileSystem.memory or self == FileSystem.groupMounts
 	end 'isInMemory'
+
+	// isMade is whether the kernel makes its files as they are asked for, so that it has no room of its own.
+	function isMade() returns bool
+		return match self 'system'
+			processes or
+			kernel or
+			groups or
+			cpuGroups or
+			namedGroups gives true
+			root or
+			program or
+			temporary or
+			sharedMemory or
+			memory or
+			groupMounts gives false
+		end 'system'
+	end 'isMade'
+
+	// kind is its type as a list of the mounts names it, source what is mounted, and options those of it that are its own.
+	function kind() returns String
+		return match self 'system'
+			root or
+			program or
+			temporary gives "ext4"
+			sharedMemory or
+			memory or
+			groupMounts gives "tmpfs"
+			processes gives "proc"
+			kernel gives "sysfs"
+			groups gives "cgroup2"
+			cpuGroups or
+			namedGroups gives "cgroup"
+		end 'system'
+	end 'kind'
+
+	function source() returns String
+		return match self 'system'
+			root gives "/dev/sda1"
+			program gives "/dev/sda2"
+			temporary gives "/dev/sda3"
+			sharedMemory or
+			memory or
+			processes or
+			kernel or
+			groupMounts or
+			groups or
+			cpuGroups or
+			namedGroups gives self.kind()
+		end 'system'
+	end 'source'
+
+	function options() returns String
+		return match self 'system'
+			groups gives ",nsdelegate"
+			cpuGroups gives ",{cpuControllers}"
+			namedGroups gives ",xattr,name={namedHierarchy}"
+			root or
+			program or
+			temporary or
+			sharedMemory or
+			memory or
+			processes or
+			kernel or
+			groupMounts gives ""
+		end 'system'
+	end 'options'
 
 	// unit is the st_blksize of its files.
 	function unit() returns Count
@@ -126,39 +219,49 @@ enum FileSystem
 			program or
 			temporary gives linuxExtMagic
 			sharedMemory or
-			memory gives linuxTmpfsMagic
+			memory or
+			groupMounts gives linuxTmpfsMagic
 			processes gives linuxProcMagic
+			kernel gives linuxMagicOfSysfs
+			groups gives linuxCgroup2Magic
+			cpuGroups or
+			namedGroups gives linuxCgroupMagic
 		end 'system'
 	end 'magic'
 end 'FileSystem'
 
 // NodeBody is what a node is: a directory; a symbolic link; the links of /proc to the executable of a process, by its id, and to the directory
-// of the process that asks; a FIFO, whose pipe its open files share; the null device; the program of the run, by its size, till its bytes are
-// asked for; a program of the system; a regular file, whose bytes its open files share; and a file of /proc, by its text.
+// of the process that asks; a FIFO, whose pipe its open files share; a device of memory; the program of the run, by its size, till its bytes are
+// asked for; a program of the system; a regular file, whose bytes its open files share; a file of /proc, by its text (fixed) or by what the
+// process is at the read (own); and the link of one of its open files.
 union NodeBody
 	directory(at DirectoryIndex)
 	link(path String)
 	image(process Count)
 	ownProcess
 	fifo(pipe ObjectIndex)
-	nullDevice
+	device(which Device)
 	program(bytes Count)
 	systemProgram
 	regular(contents ContentsIndex)
 	fixed(text String)
+	own(file OwnFile)
+	descriptor(link DescriptorLink)
 
 	function typeBits() returns Count
 		return match self 'body'
 			directory gives linuxModeDirectory
 			link or
 			image or
-			ownProcess gives linuxModeLink
+			ownProcess or
+			descriptor gives linuxModeLink
 			fifo gives linuxModeFifo
-			nullDevice gives linuxModeCharacter
+			device gives linuxModeCharacter
 			program or
 			systemProgram or
 			regular or
-			fixed gives linuxModeRegular
+			fixed or
+			own gives linuxModeRegular
 		end 'body'
 	end 'typeBits'
 end 'NodeBody'
@@ -218,15 +321,13 @@ typealias EntryList = Array with Entry
 
 typealias EntryIndexes = Array with EntryIndex
 
-// Directory is the names in a directory, and whether they are all there are (whole): of one of the system's, a name that the model gives none
-// of is a gap, but for those that the system has not (absent).
+// Directory is the names in a directory, and whose they are.
 type Directory
 	var names as EntryIndexes
-	var whole as bool
-	var absent as ast.StringList
+	var listing as Listing
 
-	static function make(whole bool) returns Directory
-		return Directory{names: EntryIndexes.create(0), whole: whole, absent: ast.StringList.create(0)}
+	static function make(listing Listing) returns Directory
+		return Directory{names: EntryIndexes.create(0), listing: listing}
 	end 'make'
 
 	function loses(mutates self, at EntryIndex)
@@ -265,6 +366,12 @@ type Walk
 	function gap() returns SyscallOutcome
 		return gapOf(GapKind.files, what: "{callName(call.rawValue)} of {path}")
 	end 'gap'
+
+	// gapAt is the gap of a name that the system may have, which of a process's own says what the process is.
+	function gapAt(name String, isOfProcess bool) returns SyscallOutcome
+		if isOfProcess and stateNames.contains(name) then return gapOf(GapKind.processes, what: "{callName(call.rawValue)} of {path}")
+		return self.gap()
+	end 'gapAt'
 end 'Walk'
 
 // LastName is the last name of a path, with whether a slash is behind it. That of the root alone is empty.
@@ -335,10 +442,14 @@ type Tree
 	var directories as Directories
 	var nextInodes as Words
 	var freed as FreedInodes
+	// linksToDescriptors is whether a symbolic link was made that may lead through /proc/self/fd.
+	var linksToDescriptors as bool
+	// hasGroups is whether the kernel has control groups.
+	var hasGroups as bool
 
 	static function new() returns Tree
-		var tree = Tree{nodes: Nodes.create(0), entries: EntryList.create(0), directories: Directories.create(0), nextInodes: Words.filled(FileSystem.allCases.count(), value: firstTreeInode), freed: FreedInodes.create(0)}
-		let root = tree.directoryMade(FileSystem.root, permissions: executableMode, owner: rootUserId, whole: false)
+		var tree = Tree{nodes: Nodes.create(0), entries: EntryList.create(0), directories: Directories.create(0), nextInodes: Words.filled(FileSystem.allCases.count(), value: firstTreeInode), freed: FreedInodes.create(0), linksToDescriptors: false, hasGroups: false}
+		let root = tree.directoryMade(FileSystem.root, permissions: executableMode, owner: rootUserId, listing: Listing.partly)
 		_ = tree.entryMade(Entry.make(rootEntry, name: "", node: root, isNamed: true))
 		tree.countsName(root)
 		tree.namesProgram()
@@ -350,21 +461,22 @@ type Tree
 	function namesProgram(mutates self)
 		let home = self.mounted(rootEntry, name: programDirectory, system: FileSystem.program, permissions: executableMode, owner: modelUserId)
 		_ = self.madeIn(home, name: programName, body: NodeBody.program(0), permissions: executableMode, owner: modelUserId, now: systemMadeAt)
-		_ = self.directoryIn(home, name: workingName, permissions: executableMode, owner: modelUserId, whole: true)
+		_ = self.directoryIn(home, name: workingName, permissions: executableMode, owner: modelUserId, listing: Listing.whole)
 		_ = self.mounted(rootEntry, name: "tmp", system: FileSystem.temporary, permissions: everyonesMode or stickyBit, owner: rootUserId)
-		let devices = self.directoryIn(rootEntry, name: "dev", permissions: executableMode, owner: rootUserId, whole: false)
-		_ = self.madeIn(devices, name: "null", body: NodeBody.nullDevice, permissions: everyReadWriteMode, owner: rootUserId, now: systemMadeAt)
+		let devices = self.directoryIn(rootEntry, name: "dev", permissions: executableMode, owner: rootUserId, listing: Listing.partly)
+		_ = self.madeIn(devices, name: "null", body: NodeBody.device(Device.null), permissions: everyReadWriteMode, owner: rootUserId, now: systemMadeAt)
+		_ = self.madeIn(devices, name: "zero", body: NodeBody.device(Device.zero), permissions: everyReadWriteMode, owner: rootUserId, now: systemMadeAt)
 		_ = self.mounted(devices, name: "shm", system: FileSystem.sharedMemory, permissions: everyonesMode or stickyBit, owner: rootUserId)
 	end 'namesProgram'
 
 	function namesSystem(mutates self)
-		let usr = self.directoryIn(rootEntry, name: "usr", permissions: executableMode, owner: rootUserId, whole: false)
-		let programs = self.directoryIn(usr, name: "bin", permissions: executableMode, owner: rootUserId, whole: true)
+		let usr = self.directoryIn(rootEntry, name: "usr", permissions: executableMode, owner: rootUserId, listing: Listing.partly)
+		let programs = self.directoryIn(usr, name: "bin", permissions: executableMode, owner: rootUserId, listing: Listing.whole)
 		for name in systemPrograms 'programs'
 			self.namesSystemProgram(programs, name: name)
 		end 'programs'
 		_ = self.madeIn(rootEntry, name: "bin", body: NodeBody.link("usr/bin"), permissions: everyonesMode, owner: rootUserId, now: systemMadeAt)
-		let libraries = self.directoryIn(rootEntry, name: "lib64", permissions: executableMode, owner: rootUserId, whole: false)
+		let libraries = self.directoryIn(rootEntry, name: "lib64", permissions: executableMode, owner: rootUserId, listing: Listing.partly)
 		self.namesSystemProgram(libraries, name: systemLoader)
 	end 'namesSystem'
 
@@ -373,27 +485,122 @@ type Tree
 	end 'namesSystemProgram'
 
 	function namesProcesses(mutates self)
-		let processes = self.names(rootEntry, name: processesName, node: self.directoryMade(FileSystem.processes, permissions: listedMode, owner: rootUserId, whole: false))
+		let processes = self.names(rootEntry, name: processesName, node: self.directoryMade(FileSystem.processes, permissions: listedMode, owner: rootUserId, listing: Listing.partly))
 		_ = self.madeIn(processes, name: "self", body: NodeBody.ownProcess, permissions: everyonesMode, owner: rootUserId, now: realtimeEpochNanos)
 		self.namesProcess(firstProcessId)
 		var at = processes
 		for name in ["sys", "net", "core"] 'settings'
-			at = self.directoryIn(at, name: name, permissions: listedMode, owner: rootUserId, whole: false)
+			at = self.directoryIn(at, name: name, permissions: listedMode, owner: rootUserId, listing: Listing.partly)
 		end 'settings'
 		_ = self.madeIn(at, name: "somaxconn", body: NodeBody.fixed("{largestBacklog}\n"), permissions: readableMode, owner: rootUserId, now: realtimeEpochNanos)
-		let devices = self.names(rootEntry, name: "sys", node: self.directoryMade(FileSystem.processes, permissions: executableMode, owner: rootUserId, whole: false))
-		_ = self.directoryIn(self.directoryIn(devices, name: "fs", permissions: executableMode, owner: rootUserId, whole: false), name: "cgroup", permissions: executableMode, owner: rootUserId, whole: true)
+		let kernel = self.names(rootEntry, name: "sys", node: self.directoryMade(FileSystem.kernel, permissions: listedMode, owner: rootUserId, listing: Listing.partly))
+		_ = self.directoryIn(kernel, name: "fs", permissions: executableMode, owner: rootUserId, listing: Listing.partly)
 	end 'namesProcesses'
 
-	// namesProcess gives /proc the directory of a process, on a kernel that has no control groups.
+	// grouped has the process be in a control group: the lists of its groups and of the mounts, and the files of the groups.
+	function grouped(mutates self, group ControlGroup)
+		if group.has(GroupVersions.none) then return
+		hasGroups = true
+		var mounts = [Mount.make("/", system: FileSystem.root, root: "/"), Mount.make("/{programDirectory}", system: FileSystem.program, root: "/"), Mount.make("/tmp", system: FileSystem.temporary, root: "/"), Mount.make("/dev/shm", system: FileSystem.sharedMemory, root: "/"), Mount.make("/{processesName}", system: FileSystem.processes, root: "/"), Mount.make("/sys", system: FileSystem.kernel, root: "/")] as Mounts
+		for mount in group.mounts() 'groups'
+			self.mountsGroup(mount, group: group)
+			mounts.push(mount.clone())
+		end 'groups'
+		if group.hasFirst() 'links'
+			let holder = self.entryAt(groupsPath)
+			for name in cpuControllers.split(",") 'names'
+				_ = self.madeIn(holder, name: name, body: NodeBody.link(cpuControllers.clone()), permissions: everyonesMode, owner: rootUserId, now: systemMadeAt)
+			end 'names'
+		end 'links'
+		let own = self.entryAt("/{processesName}/{firstProcessId}")
+		for file in [GroupFile.make(groupListName, text: group.listText()), GroupFile.make("mountinfo", text: mountText(mounts))] as GroupFiles 'lists'
+			_ = self.madeIn(own, name: file.name, body: NodeBody.fixed(file.text.clone()), permissions: publicMode, owner: modelUserId, now: realtimeEpochNanos)
+		end 'lists'
+	end 'grouped'
+
+	// mountsGroup makes a mount of the control groups, with the directories down to the group's and the files of its limit.
+	function mountsGroup(mutates self, mount Mount, group ControlGroup)
+		let name = ast.lastComponent(mount.path).clone()
+		let holder = self.entryAt(mount.path.sliceBytes(0, endPos: try mount.path.byteLength() - name.byteLength() otherwise panic("model: a name longer than its path")).clone())
+		let listing = Listing.whole if mount.system == FileSystem.groupMounts else Listing.ofGroup
+		var at = self.names(holder, name: name, node: self.directoryMade(mount.system, permissions: executableMode, owner: rootUserId, listing: listing))
+		if mount.system == FileSystem.groupMounts then return
+		for below in group.place.belowMount().split("/") 'names'
+			if below != "" then at = self.directoryIn(at, name: below, permissions: executableMode, owner: rootUserId, listing: Listing.ofGroup)
+		end 'names'
+		for file in group.limitFiles(mount.system) 'files'
+			_ = self.madeIn(at, name: file.name, body: NodeBody.fixed(file.text.clone()), permissions: readableMode, owner: rootUserId, now: systemMadeAt)
+		end 'files'
+	end 'mountsGroup'
+
+	// namesProcess gives /proc the directory of a process, with that of its main thread.
 	function namesProcess(mutates self, process Count)
-		let own = self.directoryIn(self.entryAt("/{processesName}"), name: "{process}", permissions: listedMode, owner: modelUserId, whole: false)
+		let own = self.directoryIn(self.entryAt("/{processesName}"), name: "{process}", permissions: listedMode, owner: modelUserId, listing: Listing.ofProcess)
 		_ = self.madeIn(own, name: "comm", body: NodeBody.fixed("{programName}\n"), permissions: readableMode, owner: modelUserId, now: realtimeEpochNanos)
 		_ = self.madeIn(own, name: "exe", body: NodeBody.image(process), permissions: everyonesMode, owner: modelUserId, now: realtimeEpochNanos)
-		let names = self.namesOf(self.entry(own).node).unwrap() as ElementIndex
-		if names >= directories.count() then panic("model: a directory that the run has not made")
-		directories.get(names).absent.push("cgroup")
+		_ = self.madeIn(own, name: "maps", body: NodeBody.own(OwnFile.maps), permissions: publicMode, owner: modelUserId, now: realtimeEpochNanos)
+		_ = self.madeIn(own, name: "statm", body: NodeBody.own(OwnFile.statm), permissions: publicMode, owner: modelUserId, now: realtimeEpochNanos)
+		_ = self.directoryIn(own, name: "task", permissions: listedMode, owner: modelUserId, listing: Listing.ofThreads)
+		_ = self.directoryIn(own, name: "fd", permissions: ownListedMode, owner: modelUserId, listing: Listing.ofDescriptors)
+		self.namesThread(process, thread: process)
 	end 'namesProcess'
+
+	// namesThread gives a process a thread more, and unnamesThread takes one that ended away.
+	function namesThread(mutates self, process Count, thread Count)
+		_ = self.directoryIn(self.entryAt("/{processesName}/{process}/task"), name: "{thread}", permissions: listedMode, owner: modelUserId, listing: Listing.ofThread)
+	end 'namesThread'
+
+	function unnamesThread(mutates self, process Count, thread Count, now Count)
+		_ = self.unnames(self.entryAt("/{processesName}/{process}/task/{thread}"), now: now)
+	end 'unnamesThread'
+
+	// describes has /proc/self/fd of a process hold the links given, in their order, each the one that its number had there before.
+	function describes(mutates self, process Count, links DescriptorLinks)
+		let holder = self.entryAt("/{processesName}/{process}/fd")
+		var named = EntryIndexes.create(0)
+		for link in links 'links'
+			let before = self.childOf(holder, name: "{link.number}")
+			if before.isSome() 'again'
+				self.linkedAnew(self.entry(before.clone().unwrap()).node, link: link)
+				named.push(before.unwrap())
+				continue 'links'
+			end 'again'
+			named.push(self.madeIn(holder, name: "{link.number}", body: NodeBody.descriptor(link.clone()), permissions: link.permissions(), owner: modelUserId, now: realtimeEpochNanos))
+		end 'links'
+		for at in self.directory(holder).names.clone() 'gone'
+			let slot = at as ElementIndex
+			if slot >= entries.count() then panic("model: a name that the run has not made")
+			entries.get(slot).isNamed = named.contains(at)
+		end 'gone'
+		let place = self.namesOf(self.entry(holder).node).unwrap() as ElementIndex
+		if place >= directories.count() then panic("model: a directory that the run has not made")
+		directories.get(place).names = named
+	end 'describes'
+
+	function linkedAnew(mutates self, node NodeIndex, link DescriptorLink)
+		self.bodied(node, body: NodeBody.descriptor(link.clone()))
+		let slot = node as ElementIndex
+		if slot >= nodes.count() then panic("model: a file that the run has not made")
+		nodes.get(slot).permissions = link.permissions()
+	end 'linkedAnew'
+
+	// descriptorAt is the link of an open file that an entry is, none of another file.
+	function descriptorAt(at EntryIndex) returns Option with DescriptorLink
+		return match self.nodeAt(at).body 'body'
+			descriptor(link) gives Option.some(link.clone())
+			directory or
+			link or
+			image or
+			ownProcess or
+			fifo or
+			device or
+			program or
+			systemProgram or
+			regular or
+			fixed or
+			own gives Option.none
+		end 'body'
+	end 'descriptorAt'
 
 	// entryAt is the entry at a path with no link in it, which the tree has.
 	function entryAt(path String) returns EntryIndex
@@ -415,23 +622,23 @@ type Tree
 	end 'childOf'
 
 	// directoryIn is a new directory in one of the same file system, with its name there.
-	function directoryIn(mutates self, holder EntryIndex, name String, permissions Count, owner Count, whole bool) returns EntryIndex
-		return self.names(holder, name: name, node: self.directoryMade(self.nodeAt(holder).system, permissions: permissions, owner: owner, whole: whole))
+	function directoryIn(mutates self, holder EntryIndex, name String, permissions Count, owner Count, listing Listing) returns EntryIndex
+		return self.names(holder, name: name, node: self.directoryMade(self.nodeAt(holder).system, permissions: permissions, owner: owner, listing: listing))
 	end 'directoryIn'
 
 	// mounted is a new directory whose names are all there are, that of a file system of its own.
 	function mounted(mutates self, holder EntryIndex, name String, system FileSystem, permissions Count, owner Count) returns EntryIndex
-		return self.names(holder, name: name, node: self.directoryMade(system, permissions: permissions, owner: owner, whole: true))
+		return self.names(holder, name: name, node: self.directoryMade(system, permissions: permissions, owner: owner, listing: Listing.whole))
 	end 'mounted'
 
-	function directoryMade(mutates self, system FileSystem, permissions Count, owner Count, whole bool) returns NodeIndex
-		return self.made(system, body: self.directoryBody(whole), permissions: permissions, owner: owner, now: systemMadeAt)
+	function directoryMade(mutates self, system FileSystem, permissions Count, owner Count, listing Listing) returns NodeIndex
+		return self.made(system, body: self.directoryBody(listing), permissions: permissions, owner: owner, now: systemMadeAt)
 	end 'directoryMade'
 
 	// directoryBody is the body of a new directory, with no name in it.
-	function directoryBody(mutates self, whole bool) returns NodeBody
+	function directoryBody(mutates self, listing Listing) returns NodeBody
 		let names = try directories.count() as DirectoryIndex otherwise panic("model: more directories than a run makes")
-		directories.push(Directory.make(whole))
+		directories.push(Directory.make(listing))
 		return NodeBody.directory(names)
 	end 'directoryBody'
 
@@ -611,10 +818,12 @@ type Tree
 			image or
 			ownProcess or
 			fifo or
-			nullDevice or
+			device or
 			program or
 			systemProgram or
-			fixed gives Option.none
+			fixed or
+			own or
+			descriptor gives Option.none
 		end 'body'
 	end 'contentsOf'
 
@@ -639,11 +848,13 @@ type Tree
 			image or
 			ownProcess or
 			fifo or
-			nullDevice or
+			device or
 			program or
 			systemProgram or
 			regular or
-			fixed gives Option.none
+			fixed or
+			own or
+			descriptor gives Option.none
 		end 'body'
 	end 'namesOf'
 
@@ -700,7 +911,8 @@ type Tree
 		let found = self.childOf(walk.at, name: name)
 		if found.isSome() then return Named.entry(found.unwrap())
 		let directory = self.directory(walk.at)
-		if not directory.whole and not directory.absent.contains(name) then return Named.refused(walk.gap())
+		if directory.listing.mayHave(name) and (hasGroups or name != groupListName) then return Named.refused(walk.gapAt(name, isOfProcess: directory.listing.refusesNames()))
+		if directory.listing.refusesNames() then return Named.refused(failure(linuxEnoent))
 		return Named.refused(failure(linuxEnametoolong)) if name.byteLength() > longestName else Named.missing
 	end 'named'
 
@@ -711,9 +923,18 @@ type Tree
 		return match consumes self.linkText(link, asker: walk.asker) 'text'
 			refused(outcome) gives Followed.refused(outcome)
 			noLink gives panic("model: a file that is no link is followed")
-			text(path) gives Followed.entry(walk.asker.image) if self.isImage(link) else goesBy(walk, path: path, after: after)
+			text(path) gives self.followed(walk, link: link, path: path, after: after)
 		end 'text'
 	end 'follows'
+
+	// followed goes the way of a link that says path: by that, but for the links of /proc, which lead to their file whatever they say.
+	function followed(mutates walk Walk, link EntryIndex, path String, after String) returns Followed
+		if self.isImage(link) then return Followed.entry(walk.asker.image)
+		let descriptor = self.descriptorAt(link)
+		if not descriptor.isSome() then return goesBy(walk, path: path, after: after)
+		let entry = descriptor.unwrap().entry.clone()
+		return Followed.entry(entry.unwrap()) if entry.isSome() else Followed.refused(gapOf(GapKind.files, what: "a way through the link to {path}, which no path names"))
+	end 'followed'
 
 	function isImage(at EntryIndex) returns bool
 		return match self.nodeAt(at).body 'body'
@@ -722,11 +943,13 @@ type Tree
 			link or
 			ownProcess or
 			fifo or
-			nullDevice or
+			device or
 			program or
 			systemProgram or
 			regular or
-			fixed gives false
+			fixed or
+			own or
+			descriptor gives false
 		end 'body'
 	end 'isImage'
 
@@ -736,13 +959,15 @@ type Tree
 			link(path) gives LinkText.text(path.clone())
 			image(process) gives LinkText.text(self.shownPath(asker.image)) if process == asker.process else LinkText.refused(gapOf(GapKind.processes, what: "the program of the process {process}"))
 			ownProcess gives LinkText.text("{asker.process}")
+			descriptor(link) gives describedText(link)
 			directory or
 			fifo or
-			nullDevice or
+			device or
 			program or
 			systemProgram or
 			regular or
-			fixed gives LinkText.noLink
+			fixed or
+			own gives LinkText.noLink
 		end 'body'
 	end 'linkText'
 
@@ -808,8 +1033,10 @@ type Tree
 			ownProcess or
 			fifo or
 			regular or
-			fixed then break
-			nullDevice then status.special = nullDeviceNumber
+			fixed or
+			own then break
+			device(which) then status.special = which.number()
+			descriptor(_) then status.size = descriptorLinkBytes
 		end 'body'
 		return Option.some(status)
 	end 'status'
@@ -817,7 +1044,7 @@ type Tree
 	// directoryStatus is the status of a directory, whose links are its own two and one of each directory in it, and none once it was removed.
 	function directoryStatus(at EntryIndex, status FileStatus) returns Option with FileStatus
 		let system = self.nodeAt(at).system
-		if system == FileSystem.processes then return Option.none
+		if system.isMade() then return Option.none
 		var whole = status.clone()
 		if not self.entry(at).isNamed then return Option.some(whole)
 		whole.links = 2
@@ -832,6 +1059,14 @@ type Tree
 		return Option.some(whole)
 	end 'directoryStatus'
 end 'Tree'
+
+// describedText is what the link of an open file says.
+function describedText(link DescriptorLink) returns LinkText
+	return match link.text 'text'
+		some(text) gives LinkText.text(text.clone())
+		none gives LinkText.refused(gapOf(GapKind.files, what: "the link of the fd {link.number}, of a kind of file that the model has no name for"))
+	end 'text'
+end 'describedText'
 
 // goesBy has a walk go on by the path of a link, and then by what is after it.
 function goesBy(mutates walk Walk, path String, after String) returns Followed

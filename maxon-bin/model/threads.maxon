@@ -812,6 +812,7 @@ extension Machine
 		child.sigmask = thread.sigmask
 		child.nice = thread.nice
 		self.addThread(child, index: index)
+		system.tree.namesThread(process.id, thread: tid)
 		return SyscallOutcome.returned(tid)
 	end 'cloneCall'
 
@@ -861,8 +862,12 @@ extension Machine
 	end 'schedYieldCall'
 
 	// exitCall is exit(code): the calling thread ends, and the process with it, with the code, where it is the last.
-	function exitCall(args Words) returns SyscallOutcome
-		if othersLive(thread, slots: system.threads, current: current) then return SyscallOutcome.threadEnded
+	function exitCall(mutates self, args Words) returns SyscallOutcome
+		if othersLive(thread, slots: system.threads, current: current) 'others'
+			// The main thread stays in the listing of the process's threads as long as the process is there.
+			if current != process.main then system.tree.unnamesThread(process.id, thread: thread.tid, now: self.nowOfFiles())
+			return SyscallOutcome.threadEnded
+		end 'others'
 		return self.exitGroupCall(args)
 	end 'exitCall'
 

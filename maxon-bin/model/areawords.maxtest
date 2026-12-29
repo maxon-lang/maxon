@@ -1,0 +1,201 @@
+// The window of the address space that a scene maps things in, by its pages.
+let window = 0x7d0000000000 as Count
+
+let windowPages = 16 as Count
+
+let asked = linuxMapPrivate or linuxMapAnonymous or linuxMapFixed
+
+// AreaAct is what a step of a scene does with some pages: a mapping of a protection, one that asks for no room or one of the scene's file at the pages
+// of its own numbers, a protection, an advice, and a load or a store of the first word of each.
+enum AreaAct
+	maps
+	mapsUnreserved
+	mapsShared
+	mapsOwn
+	mapsAgain
+	protects
+	advises
+	loads
+	stores
+end 'AreaAct'
+
+type AreaStep
+	var act as AreaAct
+	var from as Count
+	var past as Count
+	var value as Count
+
+	static function make(act AreaAct, from Count, past Count, value Count) returns AreaStep
+		return AreaStep{act: act, from: from, past: past, value: value}
+	end 'make'
+end 'AreaStep'
+
+let zeroDigit = 48 as Byte
+
+let nineDigit = 57 as Byte
+
+function windowAt(page Count) returns Count
+	return ir.wrapAdd(window, b: pageStart(page))
+end 'windowAt'
+
+// stepped makes a step of a scene. The one that maps the file again does so by another open file of it.
+function stepped(mutates m Machine, step AreaStep, fd Count, again Count)
+	let address = windowAt(step.from)
+	let bytes = pageStart(ir.wrapSub(step.past, b: step.from))
+	let ofFile = linuxMapFixed or (linuxMapPrivate if step.act == AreaAct.mapsOwn else linuxMapShared)
+	let place = pageStart(step.from)
+	let answer = match step.act 'act'
+		maps gives callOn(m, number: linuxSysMmap, args: [address, bytes, step.value, asked, noFile, 0] as Words)
+		mapsUnreserved gives callOn(m, number: linuxSysMmap, args: [address, bytes, step.value, asked or linuxMapNoReserve, noFile, 0] as Words)
+		mapsShared or
+		mapsOwn gives callOn(m, number: linuxSysMmap, args: [address, bytes, step.value, ofFile, fd, place] as Words)
+		mapsAgain gives callOn(m, number: linuxSysMmap, args: [address, bytes, step.value, ofFile, again, place] as Words)
+		protects gives callOn(m, number: linuxSysMprotect, args: [address, bytes, step.value] as Words)
+		advises gives callOn(m, number: linuxSysMadvise, args: [address, bytes, step.value] as Words)
+		loads or
+		stores gives touchedEach(m, step: step)
+	end 'act'
+	if isNegativeWord(answer) then panic("a step of a scene, {step.act.name}, failed")
+end 'stepped'
+
+function touchedEach(mutates m Machine, step AreaStep) returns Count
+	for page in step.from upto step.past 'pages'
+		if step.act == AreaAct.stores then store64(m.memory, address: windowAt(page), value: 1)
+		if step.act == AreaAct.loads then _ = load64(m.memory, address: windowAt(page))
+	end 'pages'
+	return 0
+end 'touchedEach'
+
+function isNegativeWord(value Count) returns bool
+	return (value shr 63) != 0
+end 'isNegativeWord'
+
+// areasIn is the mappings in the window, each by its first page, the one past it and what it allows.
+function areasIn(m Machine) returns String
+	var text = ""
+	for at in 0 upto m.memory.mapped.count() 'ranges'
+		let lower = m.memory.mapped.lowerAt(at)
+		if lower < window or lower >= windowAt(windowPages) then continue 'ranges'
+		let allowed = areaProtection(m.memory.mapped.valueAt(at))
+		let mode = "{"r" if (allowed and linuxProtRead) != 0 else "-"}{"w" if (allowed and linuxProtWrite) != 0 else "-"}{"x" if (allowed and linuxProtExec) != 0 else "-"}"
+		text = "{text}{" " if text != "" else ""}{pageOf(ir.wrapSub(lower, b: window))}-{pageOf(ir.wrapSub(m.memory.mapped.upperAt(at), b: window))}{mode}"
+	end 'ranges'
+	return text
+end 'areasIn'
+
+// stepOf is a step of a scene as it is written: an act, its pages from and up to, and what a mapping or a protection allows, or an advice.
+function stepOf(written String) returns AreaStep
+	let words = written.split(" ")
+	let pages = table.itemAt(words, at: 1).split("-")
+	let asks = table.itemAt(words, at: 2).clone() if words.count() > 2 else "none"
+	for act in AreaAct.allCases 'acts'
+		if act.name == table.itemAt(words, at: 0) then return AreaStep.make(act, from: numberIn(table.itemAt(pages, at: 0)), past: numberIn(table.itemAt(pages, at: 1)), value: askedBy(asks))
+	end 'acts'
+	panic("a scene has no act {written}")
+end 'stepOf'
+
+function askedBy(word String) returns Count
+	for (name, protection) in [("none", linuxProtNone), ("r", linuxProtRead), ("rx", linuxProtRead or linuxProtExec), ("rw", readWrite), ("rwx", readWrite or linuxProtExec)] 'protections'
+		if word == name then return protection
+	end 'protections'
+	return numberIn(word)
+end 'askedBy'
+
+function numberIn(word String) returns Count
+	var number = 0 as Count
+	for byte in word.toByteArray() 'digits'
+		if byte < zeroDigit or byte > nineDigit then panic("a scene has no number {word}")
+		number = ir.wrapAdd(ir.wrapMul(number, b: 10), b: byte - zeroDigit)
+	end 'digits'
+	return number
+end 'numberIn'
+
+function makeScene(mutates m Machine, scene String, fd Count, again Count)
+	for written in scene.split(", ") 'steps'
+		stepped(m, step: stepOf(written), fd: fd, again: again)
+	end 'steps'
+end 'makeScene'
+
+// expectAreas holds the mappings that a scene leaves in the window.
+function expectAreas(what String, scene String, areas String) throws TestFailure
+	var m = newRig()
+	let fd = try sizedFile(m, path: filePath, bytes: windowPages * linuxPageBytes)
+	let again = openedPath(m, path: filePath)
+	makeScene(m, scene: scene, fd: fd, again: again)
+	try Expect.equal(areasIn(m), expected: areas, message: "{what}: {scene}")
+end 'expectAreas'
+
+// AreaScenes are scenes by what each shows, its steps and the mappings that it leaves.
+typealias AreaScenes = Array with ((String, String, String))
+
+function expectScenes(scenes AreaScenes) throws TestFailure
+	for (what, scene, areas) in scenes 'scenes'
+		try expectAreas(what, scene: scene, areas: areas)
+	end 'scenes'
+end 'expectScenes'
+
+test 'two mappings that touch are one where they are of one kind, one protection and one promise of room'
+	try expectScenes([("of one protection", "maps 4-6 rw, maps 6-8 rw", "4-8rw-"), ("of two", "maps 4-6 rw, maps 6-8 r", "4-6rw- 6-8r--"), ("beside one with no promise", "maps 4-6 none, mapsUnreserved 6-8 none, maps 8-9 none", "4-6--- 6-8--- 8-9---"), ("two with none", "mapsUnreserved 4-6 rw, mapsUnreserved 6-8 rw", "4-8rw-"), ("between two alike", "maps 4-5 rw, maps 6-7 rw, maps 5-6 rw", "4-7rw-")] as AreaScenes)
+end 'two mappings that touch are one where they are of one kind, one protection and one promise of room'
+
+test 'a mapping that is made one of no access gives its promise of room back where nothing was stored to it, and is then one with a neighbour that never had it'
+	try expectScenes([("untouched", "maps 8-12 rw, protects 8-9 none, maps 4-8 none", "4-9--- 9-12rw-"), ("loaded", "maps 8-12 rw, loads 10-11, protects 8-9 none, maps 4-8 none", "4-9--- 9-12rw-"), ("stored to", "maps 8-12 rw, stores 10-11, protects 8-9 none, maps 4-8 none", "4-8--- 8-9--- 9-12rw-"), ("never promised room", "mapsUnreserved 8-12 rw, protects 8-9 none, maps 4-8 none", "4-8--- 8-9--- 9-12rw-"), ("made writable and back", "maps 4-12 none, protects 6-8 rw, protects 6-8 none", "4-12---"), ("made writable, stored to and back", "maps 4-12 none, protects 6-8 rw, stores 6-7, protects 6-8 none", "4-6--- 6-8--- 8-12---")] as AreaScenes)
+end 'a mapping that is made one of no access gives its promise of room back where nothing was stored to it, and is then one with a neighbour that never had it'
+
+test 'two mappings that were each stored to before they touched stay two, and so does a changed one that was with a neighbour that was not'
+	try expectScenes([("joined by one between them", "maps 4-5 rw, maps 6-7 rw, stores 4-5, stores 6-7, maps 5-6 rw", "4-6rw- 6-7rw-"), ("one of them stored to", "maps 4-5 rw, maps 6-7 rw, stores 6-7, maps 5-6 rw", "4-7rw-"), ("that touch, of two protections, stored to and then of one", "maps 4-8 rw, maps 8-12 rwx, stores 5-6, stores 9-10, protects 8-12 rw", "4-12rw-"), ("changed, the one before it alone stored to", "maps 4-8 rw, maps 8-12 rwx, stores 5-6, protects 8-12 rw", "4-12rw-"), ("changed, itself alone stored to", "maps 4-8 rw, maps 8-12 rwx, stores 9-10, protects 8-12 rw", "4-8rw- 8-12rw-"), ("that may not be stored to", "maps 4-5 rx, maps 5-6 rx", "4-6r-x")] as AreaScenes)
+end 'two mappings that were each stored to before they touched stay two, and so does a changed one that was with a neighbour that was not'
+
+test 'an advice that a mapping keeps sets a part of it apart until it is taken back'
+	let split = "4-6rw- 6-8rw- 8-12rw-"
+	for (what, advice, back, splits) in [("random", linuxMadvRandom, linuxMadvNormal, true), ("sequential", linuxMadvSequential, linuxMadvNormal, true), ("left out of a dump", linuxMadvDontDump, linuxMadvDoDump, true), ("mergeable", linuxMadvMergeable, linuxMadvUnmergeable, true), ("needed", linuxMadvWillNeed, linuxMadvNormal, false), ("given back", linuxMadvDontNeed, linuxMadvNormal, false)] 'advices'
+		let once = "maps 4-12 rw, stores 6-7, advises 6-8 {advice}"
+		try expectAreas(what, scene: once, areas: split.clone() if splits else "4-12rw-")
+		try expectAreas("{what}, and then no more", scene: "{once}, advises 6-8 {back}", areas: "4-12rw-")
+	end 'advices'
+	for advice in [linuxMadvHugePage, linuxMadvNoHugePage] 'pages'
+		try expectAreas("of huge pages", scene: "maps 4-12 rw, advises 6-8 {advice}", areas: split)
+		try expectAreas("of huge pages, for all", scene: "maps 4-12 rw, advises 6-8 {advice}, advises 4-12 {advice}", areas: "4-12rw-")
+	end 'pages'
+end 'an advice that a mapping keeps sets a part of it apart until it is taken back'
+
+test 'two mappings of a file are one where they are by one open file and its pages go on from the one to the other'
+	for act in ["mapsShared", "mapsOwn"] 'kinds'
+		try expectAreas("one after the other", scene: "{act} 4-6 rw, {act} 6-8 rw", areas: "4-8rw-")
+		try expectAreas("one before the other", scene: "{act} 6-8 rw, {act} 4-6 rw", areas: "4-8rw-")
+		try expectAreas("over itself", scene: "{act} 4-8 rw, {act} 6-7 rw", areas: "4-8rw-")
+	end 'kinds'
+	try expectAreas("by two open files", scene: "mapsShared 4-6 rw, mapsAgain 6-8 rw", areas: "4-6rw- 6-8rw-")
+	try expectAreas("one shared and one not", scene: "mapsShared 4-6 rw, mapsOwn 6-8 rw", areas: "4-6rw- 6-8rw-")
+	try expectAreas("beside memory of no file", scene: "mapsOwn 4-6 rw, maps 6-8 rw", areas: "4-6rw- 6-8rw-")
+	try expectAreas("a private one that is made one of no access and back", scene: "mapsOwn 4-8 rw, protects 5-6 none, protects 5-6 rw", areas: "4-8rw-")
+end 'two mappings of a file are one where they are by one open file and its pages go on from the one to the other'
+
+test 'a cut takes the private copies of a view from before where it first started'
+	var m = newRig()
+	let fd = try sizedFile(m, path: filePath, bytes: windowPages * linuxPageBytes)
+	makeScene(m, scene: "mapsOwn 6-8 rw, mapsOwn 4-6 rw, stores 4-8", fd: fd, again: fd)
+	for pages in [5 as Count, windowPages] 'lengths'
+		try expectDone(m, number: linuxSysFtruncate, args: [fd, pageStart(pages)] as Words, expected: 0)
+	end 'lengths'
+	for page in 4 upto 8 as Count 'pages'
+		Expect.equal(load64(m.memory, address: windowAt(page)), expected: 1 if page == 4 else 0, message: "the page {page} of a file cut to 5")
+	end 'pages'
+end 'a cut takes the private copies of a view from before where it first started'
+
+test 'a view that goes on as another has the bytes of the file, moves its time anew and holds the file but once'
+	var m = newRig()
+	let fd = try sizedFile(m, path: filePath, bytes: windowPages * linuxPageBytes)
+	makeScene(m, scene: "mapsShared 6-8 rw", fd: fd, again: fd)
+	Expect.isTrue(movesTime(m, address: windowAt(6), stores: true), message: "the first store")
+	makeScene(m, scene: "mapsShared 4-7 rw", fd: fd, again: fd)
+	Expect.equal(load64(m.memory, address: windowAt(6)), expected: 1, message: "the page that was stored to before")
+	Expect.isTrue(movesTime(m, address: windowAt(6), stores: true), message: "a page that was mapped anew")
+	Expect.isTrue(movesTime(m, address: windowAt(4), stores: true), message: "a page before the first view")
+	makeScene(m, scene: "mapsShared 12-13 rw", fd: fd, again: fd)
+	Expect.equal(m.memory.contentsAt(m.contentsOf(openOf(m, fd: fd))).views, expected: 1)
+	try expectDone(m, number: linuxSysMunmap, args: [windowAt(4), pageStart(9)] as Words, expected: 0)
+	try closeFd(m, fd: fd)
+	try unnames(m, path: filePath)
+	try expectFreed(m, system: FileSystem.temporary, count: 1, message: "nothing holds the file")
+end 'a view that goes on as another has the bytes of the file, moves its time anew and holds the file but once'

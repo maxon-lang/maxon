@@ -20,6 +20,13 @@ function viewed(consumes memory Memory) returns Memory
 	return its
 end 'viewed'
 
+// wordHeld has a thread store to the file's first word, and its store buffer hold that.
+function wordHeld(mutates memory Memory) throws TestFailure
+	memory.races.runs(worker)
+	litmusStore(memory, op: storesOp(firstView, value: 1), how: AccessClass.release)
+	try Expect.isTrue(isHeld(memory, address: firstView), message: "the store is not held")
+end 'wordHeld'
+
 test 'a word of a file has one race history whatever address it is reached at'
 	for handed in [false, true] 'orders'
 		var memory = viewed(watchedMemory(RaceMode.ends))
@@ -33,9 +40,8 @@ end 'a word of a file has one race history whatever address it is reached at'
 
 test 'a store that a thread holds is its own at each address of the word, and no other thread s at any'
 	var memory = viewed(heldMemory(interp.seedOf(1)))
-	memory.races.runs(worker)
-	litmusStore(memory, op: storesOp(firstView, value: 1), how: AccessClass.release)
-	Expect.isTrue(isHeld(memory, address: secondView), message: "the store is not held")
+	try wordHeld(memory)
+	Expect.isTrue(isHeld(memory, address: secondView), message: "the store is not held by the second address")
 	Expect.equal(litmusLoad(memory, word: secondView), expected: 1, message: "by the thread that stored it")
 	memory.races.runs(other)
 	Expect.equal(litmusLoad(memory, word: secondView), expected: 0, message: "by another at the second address")
@@ -44,11 +50,27 @@ test 'a store that a thread holds is its own at each address of the word, and no
 	Expect.equal(litmusLoad(memory, word: secondView), expected: 1, message: "once it went out")
 end 'a store that a thread holds is its own at each address of the word, and no other thread s at any'
 
+test 'a store that a thread holds to a word of a file has gone out once another reads or writes the word by a call'
+	for writes in [false, true] 'calls'
+		var memory = viewed(heldMemory(interp.seedOf(1)))
+		try wordHeld(memory)
+		litmusStore(memory, op: storesOp(firstView + linuxPageBytes, value: 2), how: AccessClass.release)
+		memory.races.runs(other)
+		if writes 'writes'
+			memory.takesBytes(viewedContents, place: 0, part: [7 as Byte] as ByteArray)
+		end 'writes' else 'reads'
+			Expect.equal(try memory.bytesOf(viewedContents, from: 0, count: 8).get(0) as Count otherwise panic("a read of no bytes"), expected: 1)
+		end 'reads'
+		Expect.isFalse(isHeld(memory, address: firstView), message: "the store is held still, the call writes: {writes}")
+		Expect.equal(load64(memory, address: secondView), expected: 7 if writes else 1)
+		Expect.isTrue(isHeld(memory, address: firstView + linuxPageBytes), message: "a store of a word past the call's went out, the call writes: {writes}")
+	end 'calls'
+end 'a store that a thread holds to a word of a file has gone out once another reads or writes the word by a call'
+
 test 'a view that is unmapped or protected has the stores to it go out, and the other view reads them'
 	for unmaps in [true, false] 'ways'
 		var memory = viewed(heldMemory(interp.seedOf(1)))
-		memory.races.runs(worker)
-		litmusStore(memory, op: storesOp(firstView, value: 1), how: AccessClass.release)
+		try wordHeld(memory)
 		if unmaps 'unmaps'
 			memory.unmap(firstView, length: linuxPageBytes)
 		end 'unmaps' else 'protects'
@@ -139,6 +161,22 @@ test 'two address spaces have a file in the same frames, whose races and orders 
 	end 'orders'
 end 'two address spaces have a file in the same frames, whose races and orders are between the threads of both'
 
+test 'a discard of a page in one address space is none of the page of that address in another'
+	for elsewhere in [false, true] 'spaces'
+		var first = watchedMemory(RaceMode.ends)
+		first.races.runs(other)
+		first.discard(base, length: linuxPageBytes)
+		var second = Memory.new()
+		second.map(base, length: linuxPageBytes, protection: readWrite)
+		second.takesOver(first)
+		if elsewhere then write(second, thread: worker, address: datum, how: AccessClass.plain)
+		try expectRaces(second, count: 0, what: "in the space with no discard")
+		first.takesOver(second)
+		if not elsewhere then write(first, thread: worker, address: datum, how: AccessClass.plain)
+		try expectRaces(first, count: 0 if elsewhere else 1, what: "a write by another thread, in the other space: {elsewhere}")
+	end 'spaces'
+end 'a discard of a page in one address space is none of the page of that address in another'
+
 test 'an access past the end of a file is refused as one that its protection would allow'
 	var memory = viewed(mappedMemory(1))
 	store64(memory, address: firstView + linuxPageBytes, value: 1)
@@ -147,6 +185,7 @@ test 'an access past the end of a file is refused as one that its protection wou
 	let past = secondView + linuxPageBytes
 	let found = loadFault(memory, address: past)
 	expectFault(found, access: Access.read, address: past, what: "a load past the end")
+	expectFault(storeFault(memory, address: past, width: ir.RawWidth.width64), access: Access.write, address: past, what: "a store past the end")
 	Expect.isTrue(memory.faultsPast(found.unwrap()))
 	memory.protect(secondView, length: viewPages * linuxPageBytes, protection: linuxProtNone)
 	let closed = loadFault(memory, address: past).unwrap()
