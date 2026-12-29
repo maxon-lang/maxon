@@ -2167,6 +2167,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-29 07:01:33 | 3f8a1b39 | Model Linux owner changes, inherited filters and system programs | 569605 | 10441 | 10090 | 10073 | 27890496 | 2123.6 | 2241.6 | eric-pc x64-windows | Lint +3.1% since 1860e96c, Instructions +3.67% since f885fe9b | 5366 | 124536 | 1.6 | 0.6 | 0.1 | 33948 | — | 281040175686 (index 97.646870, per 1000 lines) |
 | 2026-12-29 07:07:15 | f483bdca | fuzz: the table of forms holds a lent var that is given another value and read into what outlives it | 569931 | 10389 | 10175 | 10170 | 27909504 | 2133.7 | 2246.0 | eric-pc x64-windows | Lint +2.5% since 1860e96c, Instructions +3.62% since f885fe9b | 5386 | 124536 | 2.8 | 2.5 | 0.8 | 33770 | — | 281548880104 (index 97.601836, 3f8a1b39) |
 | 2026-12-29 07:16:19 | 9ec6f700 | maxgrep reads a small file once, and a program maps its heap 4 MB at a time and reads its CPU quota once | 569973 | 10600 | 10724 | 9977 | 27911296 | 2126.8 | 2245.3 | eric-pc x64-windows | Lint +3.2% since 1860e96c, Instructions +3.61% since f885fe9b | 5359 | 124580 | 4.1 | 2.9 | 0.7 | 34017 | — | 281547742076 (index 97.589356, per 1000 lines) |
+| 2026-12-29 07:49:21 | b3fbcb4c | A search for a run of bytes is made ready once, and maxgrep searches on from the needle it found | 570388 | 10449 | 10877 | 10361 | 27931712 | 2130.4 | 2245.2 | eric-pc x64-windows | C2 +5.2% since 243a96a5, Lint +3.5% since 1860e96c, Instructions +3.50% since f885fe9b | 5424 | 124686 | 2.6 | 3.3 | 1.1 | 34127 | — | 281482788718 (index 97.493710, per 1000 lines) |
 
 ## Accepted rises
 
@@ -3499,6 +3500,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-29 07:01:33 | 3f8a1b39 | eric-pc x64-windows | 6 | 51231261 | 11387.2 | 15203 | 1189.9 | 1.998 | 2.19 | 1.81 | — | 31686487 | 2.000 |
 | 2026-12-29 07:07:15 | f483bdca | eric-pc x64-windows | 6 | 51231261 | 11387.2 | 15671 | 1192.0 | 1.998 | 1.93 | 1.77 | — | 31686487 | 2.000 |
 | 2026-12-29 07:16:19 | 9ec6f700 | eric-pc x64-windows | 6 | 51217620 | 11386.5 | 15421 | 1200.6 | 1.998 | 2.15 | 1.82 | — | 31666141 | 2.000 |
+| 2026-12-29 07:49:21 | b3fbcb4c | eric-pc x64-windows | 6 | 51248698 | 11389.6 | 15562 | 1196.0 | 1.998 | 2.29 | 1.83 | — | 31674901 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
