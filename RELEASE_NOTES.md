@@ -49,6 +49,11 @@ release's version as its heading when the release is cut.
   `@workers n` on the line above the loop, and the interface `OverloadPolicy` is `BacklogPolicy`. The language has no `@`
   form.
   Fix: run `maxon rewrite --clauses <path>`, which writes the clauses and the new name, then `maxon fmt`.
+- `otherwise (from)` or `otherwise (to)` before a label binds the error to that name and names the handler's block, as
+  with any other name. 0.7.0 read `(from)` there as the value that the `try` gives where it fails, in parentheses, and
+  the label as that of the `if` or the loop whose condition the `try` ends.
+  Fix: drop the parentheses: `if limit == try read() otherwise from 'same'`.
+
 - A name that starts with `__` is refused (`E2051`) also where a `for`, a pattern, the `(name)` of an `otherwise` or of a
   conditional `try`'s `else`, or a `let` or `var` of a tuple assignment declares it. 0.7.0 accepted it there.
   Fix: give the name no leading `__`.

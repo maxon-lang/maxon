@@ -3735,3 +3735,49 @@ end 'main'
 ```exitcode
 24
 ```
+
+<!-- test: from-and-to-name-the-error-that-a-handler-binds -->
+`from` and `to` name a value, so `otherwise (e)` binds them before the block of an expression's handler as before a `try`
+block's, and the label after the parenthesis names that block in a branch of a `#if` too.
+
+```maxon
+typealias Count = int(0 to 100)
+
+enum Bad implements Error
+	odd
+end 'Bad'
+
+function half(n Count) returns Count throws Bad
+	if n mod 2 == 1 then throw Bad.odd
+	return n / 2
+end 'half'
+
+function pick(n Count) returns Count
+	let value = try half(n) otherwise (to) 'failed'
+		match to 'why'
+			odd then return 40
+		end 'why'
+	end 'failed'
+	return value
+end 'pick'
+
+function main() returns ExitCode
+	#if os(Windows)
+		let direct = try half(4) otherwise (from) 'never'
+			match from 'why'
+				odd then return 1
+			end 'why'
+		end 'never'
+	#else
+		let direct = try half(4) otherwise (from) 'never'
+			match from 'why'
+				odd then return 1
+			end 'why'
+		end 'never'
+	#endif
+	return (pick(3) + direct) as ExitCode
+end 'main'
+```
+```exitcode
+42
+```

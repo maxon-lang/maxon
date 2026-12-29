@@ -22,6 +22,10 @@
 //                      A left-recursive set rule is an operator expression: earlier operator alternatives bind
 //                      tighter, and `<assoc=right>` makes one right-associative.
 //   helper rule        A rule with `returns [Type name]` assigns its labels to that value and returns it.
+//   word rule          A rule that another refers to, of two or more alternatives that are each one literal or token with
+//                      no label, is no node: a reference to it is read as the group of its alternatives, or where it is
+//                      an alternative of a group, as those alternatives of that group. The parser's is<Name> tests whether
+//                      it takes a token's kind.
 //   rule builds Node   A second way to write the node of another rule, where a context takes a different form of it:
 //                      the rule parses into that node, and its labels are fields of it.
 //   Keyword            In a group, every keyword of the grammar not named in it: (Name | Keyword) is any word.
@@ -92,6 +96,15 @@ tokens { FileEnd, /** an indented line */ Indent, /** the end of the indented li
 	FuncDecl ConstDecl TypeDecl EnumDecl UnionDecl AliasDecl InterfaceDecl ExtensionDecl
 	Param FieldDecl EnumCaseDecl UnionCaseDecl Bound TypeParam Constraint FuncSig
 }
+
+// The name of a value: a local's, a constant's, a field's, a binding's of a loop, an arm or a handler. 'from' and 'to'
+// have a meaning of their own only in a 'Type from literal' and in a range. A function, a parameter, a payload, a case,
+// a member after '.' and an argument's label take any keyword.
+valueName
+    : Name
+    | 'from'
+    | 'to'
+    ;
 
 /** a declaration */
 decl
@@ -191,7 +204,7 @@ payload builds Param
     ;
 
 constDecl
-    : visibility=('export' | 'public')? 'let' name=(Name | 'from' | 'to'){initializes} '=' value=expr{initialized}
+    : visibility=('export' | 'public')? 'let' name=valueName{initializes} '=' value=expr{initialized}
     ;
 
 @ast::ConstDecl {
@@ -228,11 +241,11 @@ foreignFuncDecl builds FuncDecl
 
 // A static let is one constant of its type, which the rest of the program names as Type.name.
 staticLetDecl builds ConstDecl
-    : visibility=('export' | 'public')? 'static' 'let' name=(Name | 'from' | 'to'){initializes} '=' value=expr{initialized}
+    : visibility=('export' | 'public')? 'static' 'let' name=valueName{initializes} '=' value=expr{initialized}
     ;
 
 fieldDecl
-    : visibility=('export' | 'public')? ('let' | isVar='var') name=(Name | 'from' | 'to'){declares} ('as' type=typeRef | '=' default=expr)
+    : visibility=('export' | 'public')? ('let' | isVar='var') name=valueName{declares} ('as' type=typeRef | '=' default=expr)
     ;
 
 // An extension adds methods, static lets, typealiases and conformances to a type another declaration names: a type, an enum,
@@ -436,8 +449,8 @@ stmt
     ;
 
 letStmt
-    : ( 'let' name=(Name | 'from' | 'to'){declares} '=' init=expr
-      | isVar='var' name=(Name | 'from' | 'to'){declares} ('=' init=expr | 'as' type=typeRef)
+    : ( 'let' name=valueName{declares} '=' init=expr
+      | isVar='var' name=valueName{declares} ('=' init=expr | 'as' type=typeRef)
       )
     ;
 
@@ -448,7 +461,7 @@ destructStmt
 
 // bindName is a name that a destructuring or a loop over tuples declares; _ declares none.
 bindName
-    : name=(Name | '_'){declares}
+    : name=(valueName | '_'){declares}
     ;
 
 // A tuple assignment gives each element of a tuple to a target: an existing var, a new let or var, or _.
@@ -457,8 +470,8 @@ tupleAssignStmt
     ;
 
 assignTarget
-    : (isLet='let' | isVar='var') name=(Name | '_'){declares}
-    | name=(Name | '_')
+    : (isLet='let' | isVar='var') name=(valueName | '_'){declares}
+    | name=(valueName | '_')
     ;
 
 discardStmt
@@ -518,13 +531,13 @@ lineStmt returns [Stmt stmt]
 // A conditional try runs its block only when its call succeeds, binding the result (_ binds none and drops it), and its else
 // block only when the call fails, naming the error. Its else may be another if, which a plain if's may be too.
 ifTryStmt
-    : 'if' ('let' name=(Name | '_'){declares} '=' | isVar='var' name=(Name | '_'){declares} '=')? 'try' call=expr label=Label
+    : 'if' ('let' name=(valueName | '_'){declares} '=' | isVar='var' name=(valueName | '_'){declares} '=')? 'try' call=expr label=Label
       then=block
       closer=blockEnd end=endLabel?
       ( hasElse='else'
         ( else+=ifTryStmt
         | else+=ifStmt
-        | ('(' errName=Name{declares} ')')? elseLabel=Label else=block elseCloser=blockEnd elseEnd=endLabel?
+        | ('(' errName=valueName{declares} ')')? elseLabel=Label else=block elseCloser=blockEnd elseEnd=endLabel?
         )
       )?
     ;
@@ -554,7 +567,7 @@ whileStmt
 // may say `has workers n` before its label, which a plain for may not. `for mutates x in xs` lends each
 // element of an array the function may change to the variable to change, where a plain for lends it read-only.
 forStmt
-    : (isParallel='parallel' | 'for' isMutates='mutates'?) (var=(Name | 'from' | 'to' | '_'){declares} | '(' vars+=bindName (',' vars+=bindName)+ ')') 'in' from=expr ((inclusive='to' | 'upto') to=expr)? ({atLoopHas}? settings+=loopSetting)? label=Label
+    : (isParallel='parallel' | 'for' isMutates='mutates'?) (var=(valueName | '_'){declares} | '(' vars+=bindName (',' vars+=bindName)+ ')') 'in' from=expr ((inclusive='to' | 'upto') to=expr)? ({atLoopHas}? settings+=loopSetting)? label=Label
       body=block
       closer=blockEnd end=endLabel?
     ;
@@ -571,7 +584,7 @@ tryStmt
     : 'try' label=Label
       body=block
       closer=blockEnd end=endLabel?
-      ( hasOtherwise='otherwise' ('(' binding=(Name | 'from' | 'to'){declares} ')')?
+      ( hasOtherwise='otherwise' ('(' binding=valueName{declares} ')')?
         ( handlerLabel=Label
           handler=block
           handlerCloser=blockEnd handlerEnd=endLabel?
@@ -657,8 +670,8 @@ pattern
 
 // A name that an arm binds a payload to; _ binds none. `mutates name` lends the payload to the name to change, in place.
 patternBinding
-    : isMutates='mutates' name=(Name | 'from' | 'to'){declares}
-    | name=(Name | 'from' | 'to' | '_'){declares}
+    : isMutates='mutates' name=valueName{declares}
+    | name=(valueName | '_'){declares}
     ;
 
 /** a literal pattern */
@@ -790,7 +803,7 @@ structLitExpr
     ;
 
 structField
-    : name=(Name | 'from' | 'to') ':' value=expr
+    : name=valueName ':' value=expr
     ;
 
 // An array literal [a, b] or a map literal [k: v, k: v]: the first element's following token says which. The empty [] parses

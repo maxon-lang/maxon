@@ -46,10 +46,13 @@ Block comments do not nest. A first line that starts with `#!` is ignored.
 ### Names
 
 ```text
-Name = ( letter | '_' ) { letter | digit | '_' }
+Name       = ( letter | '_' ) { letter | digit | '_' }
+value_name = Name | 'from' | 'to'
 ```
 
 `letter` is `A` to `Z` or `a` to `z`. A name that starts with `__` is reserved. `_` alone discards a value.
+`value_name` names a value: a local, a constant, a field, or what a pattern, a loop, a condition, a `match` arm or a
+handler binds.
 
 ### Keywords
 
@@ -232,9 +235,8 @@ type_decl  = [ visibility ] 'type' Name [ 'is' 'noncopyable' ] [ uses_clause ] [
              [ INDENT { type_member NEWLINE }+ DEDENT ]
              'end' [ end_label ]
 type_member = typealias_decl | field_decl | static_let | function_decl
-field_decl  = [ visibility ] ( 'let' | 'var' ) field_name ( 'as' type | '=' expr )
-static_let  = [ visibility ] 'static' 'let' field_name '=' expr
-field_name  = Name | 'from' | 'to'
+field_decl  = [ visibility ] ( 'let' | 'var' ) value_name ( 'as' type | '=' expr )
+static_let  = [ visibility ] 'static' 'let' value_name '=' expr
 ```
 
 ```maxon
@@ -517,7 +519,7 @@ end 'main'
 ### Top-Level Bindings
 
 ```text
-top_level_let = [ visibility ] 'let' field_name '=' expr
+top_level_let = [ visibility ] 'let' value_name '=' expr
 ```
 
 ```maxon
@@ -603,14 +605,13 @@ statement = let_stmt | destructure_stmt | discard_stmt | if_stmt | line_if_stmt 
 ### Variables and Assignment
 
 ```text
-let_stmt          = 'let' local_name '=' expr
-                  | 'var' local_name ( '=' expr | 'as' type )
-local_name        = Name | 'from' | 'to'
+let_stmt          = 'let' value_name '=' expr
+                  | 'var' value_name ( '=' expr | 'as' type )
 destructure_stmt  = ( 'let' | 'var' ) '(' bind_name { ',' bind_name }+ ')' '=' expr
-bind_name         = Name | '_'
+bind_name         = value_name | '_'
 assign_stmt       = expr '=' expr
 tuple_assign_stmt = '(' target { ',' target }+ ')' '=' expr
-target            = [ 'let' | 'var' ] ( Name | '_' )
+target            = [ 'let' | 'var' ] bind_name
 discard_stmt      = '_' '=' expr
 ```
 
@@ -639,8 +640,8 @@ else_part    = if_stmt | if_try_stmt | Label block 'end' [ end_label ]
 line_if_stmt = 'if' expr 'then' line_statement
 line_statement = throw_stmt | return_stmt | break_stmt | continue_stmt | discard_stmt | assign_stmt | expr
 
-if_try_stmt  = 'if' [ ( 'let' | 'var' ) ( Name | '_' ) '=' ] 'try' expr Label block 'end' [ end_label ]
-               [ 'else' ( if_stmt | if_try_stmt | [ '(' Name ')' ] Label block 'end' [ end_label ] ) ]
+if_try_stmt  = 'if' [ ( 'let' | 'var' ) bind_name '=' ] 'try' expr Label block 'end' [ end_label ]
+               [ 'else' ( if_stmt | if_try_stmt | [ '(' value_name ')' ] Label block 'end' [ end_label ] ) ]
 ```
 
 A single-line `if` has no label, `end` or `else`.
@@ -676,7 +677,7 @@ while_stmt = 'while' expr [ requires_clause ] Label block 'end' [ end_label ]
 
 for_stmt   = 'for' [ 'mutates' ] loop_vars 'in' loop_range Label block 'end' [ end_label ]
            | 'parallel' loop_vars 'in' loop_range [ workers_clause ] Label block 'end' [ end_label ]
-loop_vars  = Name | 'from' | 'to' | '_' | '(' bind_name { ',' bind_name }+ ')'
+loop_vars  = bind_name | '(' bind_name { ',' bind_name }+ ')'
 loop_range = expr [ ( 'to' | 'upto' ) expr ]
 workers_clause = 'has' 'workers' expr
 
@@ -730,7 +731,7 @@ pattern     = 'min' ( 'to' | 'upto' ) literal_pattern
             | case_pattern
             | literal_pattern [ ( 'to' | 'upto' ) ( 'max' | literal_pattern ) ]
 case_pattern = any_name [ '.' any_name ] [ '(' [ binding { ',' binding } ] ')' ]
-binding     = [ 'mutates' ] local_name | '_'
+binding     = [ 'mutates' ] value_name | '_'
 literal_pattern = integer_literal | float_literal | String | Character | 'true' | 'false'
 ```
 
@@ -764,7 +765,7 @@ end 'main'
 ### try Blocks, throw, return
 
 ```text
-try_block   = 'try' Label block 'end' [ end_label ] [ 'otherwise' [ '(' local_name ')' ] handler ]
+try_block   = 'try' Label block 'end' [ end_label ] [ 'otherwise' [ '(' value_name ')' ] handler ]
 handler     = Label block 'end' [ end_label ] | panic_expr | 'throws' expr
 throw_stmt  = 'throw' expr
 return_stmt = 'return' [ expr ]
@@ -875,7 +876,7 @@ integer_literal    = [ '-' ] Integer
 float_literal      = [ '-' ] FloatNumber
 name_expr          = Name | 'Self' | 'int' | 'export' | keyword
 struct_literal     = ( Name | 'Self' ) '{' [ field { ',' field } ] '}'
-field              = field_name ':' expr
+field              = value_name ':' expr
 collection_literal = '[' [ expr { ',' expr } | expr ':' expr { ',' expr ':' expr } ] ']'
 tuple              = '(' expr { ',' expr }+ ')'
 panic_expr         = 'panic' '(' String ')'
@@ -958,7 +959,7 @@ try_expr = 'try' expr [ 'otherwise' fallback ]
 fallback = 'ignore'
          | return_stmt | break_stmt | continue_stmt | throw_stmt
          | expr                                  (* a value, or panic_expr *)
-         | [ '(' Name ')' ] Label block 'end' [ end_label ]
+         | [ '(' value_name ')' ] Label block 'end' [ end_label ]
 ```
 
 ```maxon

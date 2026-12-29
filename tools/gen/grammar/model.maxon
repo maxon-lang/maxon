@@ -104,6 +104,10 @@ type Model
 	var tokenByName as IdsByName
 	var punctuation as IdsByName
 	var keywords as StringArray
+	var wordRules as WordRules
+	// nameKeywords are the keywords that a word rule takes beside Name. They are names, so a syntax error that asks for
+	// a name does not list them.
+	var nameKeywords as StringArray
 	var ruleSets as RuleSets
 	var setOfRule as MaybeIds
 	var nodes as Nodes
@@ -118,7 +122,7 @@ type Model
 
 	static function make(consumes g Grammar) returns Model
 		let rules = g.rules.count()
-		return Model{g: g, ruleByName: IdsByName.create(), kind: RuleKinds.create(rules), tokenByName: IdsByName.create(), punctuation: IdsByName.create(), keywords: StringArray.create(0), ruleSets: RuleSets.create(0), setOfRule: MaybeIds.filled(rules, value: Option.none), nodes: Nodes.create(0), nodeOfRule: MaybeIds.filled(rules, value: Option.none), nodeByName: IdsByName.create(), astByName: IdsByName.create(), leftRec: Flags.create(rules), fields: Fields.create(0), plans: Plans.create(0)}
+		return Model{g: g, ruleByName: IdsByName.create(), kind: RuleKinds.create(rules), tokenByName: IdsByName.create(), punctuation: IdsByName.create(), keywords: StringArray.create(0), wordRules: WordRules.create(0), nameKeywords: StringArray.create(0), ruleSets: RuleSets.create(0), setOfRule: MaybeIds.filled(rules, value: Option.none), nodes: Nodes.create(0), nodeOfRule: MaybeIds.filled(rules, value: Option.none), nodeByName: IdsByName.create(), astByName: IdsByName.create(), leftRec: Flags.create(rules), fields: Fields.create(0), plans: Plans.create(0)}
 	end 'make'
 
 	function ruleKind(r Count) returns RuleKind
@@ -168,7 +172,10 @@ function lowerFirst(s String) returns String
 end 'lowerFirst'
 
 function buildModel(consumes g Grammar) returns Model throws Problem
-	var m = Model.make(g)
+	var read = g
+	let wordRules = try takeWordRules(read)
+	var m = Model.make(read)
+	m.wordRules = wordRules
 	for i in 0 upto m.g.tokens.count() 'tokens'
 		let t = m.g.token(i)
 		if m.tokenByName.contains(t.name) then throw Problem.tokenTwice(t.line, name: t.name.clone())
@@ -193,6 +200,7 @@ function buildModel(consumes g Grammar) returns Model throws Problem
 	try classify(m)
 	try checkPredicates(m)
 	collectKeywords(m)
+	collectNameKeywords(m)
 	try expandKeywordSets(m)
 	try buildSets(m)
 	try buildNodes(m)
@@ -643,14 +651,33 @@ function describeTerminal(m Model, id String) returns String
 	return t.name.clone()
 end 'describeTerminal'
 
-// nameKeywords are the keywords that are names wherever a name is required, so a syntax error that asks for a name does
-// not list them.
-function isNameKeyword(id String) returns bool
-	return id == keywordConst("from") or id == keywordConst("to")
-end 'isNameKeyword'
+let nameToken = "Name"
 
 // nameTerminal is the terminal of the token Name.
 let nameTerminal = "TName"
+
+function isNameKeyword(m Model, id String) returns bool
+	let keyword = try id.cutPrefix(keywordPrefix) otherwise return false
+	return m.nameKeywords.contains(keyword.clone())
+end 'isNameKeyword'
+
+function collectNameKeywords(mutates m Model)
+	var found = StringArray.create(0)
+	for rule in m.wordRules 'rules'
+		var takesName = false
+		var keywords = StringArray.create(0)
+		for word in rule.words 'words'
+			let e = m.g.elem(word)
+			if e.kind() == ElemKind.token and e.text() == nameToken then takesName = true
+			if e.kind() == ElemKind.literal and not m.punctuation.contains(e.text()) then keywords.push(e.text())
+		end 'words'
+		if not takesName then continue 'rules'
+		for k in keywords 'keywords'
+			if not found.contains(k) then found.push(k.clone())
+		end 'keywords'
+	end 'rules'
+	m.nameKeywords = found
+end 'collectNameKeywords'
 
 function isKeywordConst(m Model, id String) returns bool
 	let keyword = try id.cutPrefix(keywordPrefix) otherwise return false
@@ -670,7 +697,7 @@ function describeTerminals(m Model, ids StringArray) returns StringArray
 	var parts = StringArray.create(0)
 	for id in ids 'describe'
 		let isKeyword = isKeywordConst(m, id: id)
-		if namesAllowed and ((anyWord and isKeyword) or isNameKeyword(id)) then continue 'describe'
+		if namesAllowed and ((anyWord and isKeyword) or isNameKeyword(m, id: id)) then continue 'describe'
 		parts.push(describeTerminal(m, id: id))
 	end 'describe'
 	return parts

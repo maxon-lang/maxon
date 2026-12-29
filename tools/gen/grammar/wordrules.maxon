@@ -1,0 +1,131 @@
+// A word rule is a rule that another refers to, of two or more alternatives that are each one literal or token: words
+// that several places take, named once. It is no node: a reference to it is read as the group of its alternatives, one that is itself an alternative of a
+// group as those alternatives of that group, and the parser has a test of the token kinds it takes.
+
+type WordRule
+	var name as String
+	// words are the elements of the rule's alternatives.
+	var words as Ids
+
+	static function make(consumes name String, consumes words Ids) returns WordRule
+		return WordRule{name: name, words: words}
+	end 'make'
+end 'WordRule'
+
+typealias WordRules = Array with WordRule
+
+// takeWordRules takes the word rules out of the grammar, reading each reference to one as its words.
+function takeWordRules(mutates g Grammar) returns WordRules throws Problem
+	var found = WordRules.create(0)
+	var names = Names.create()
+	let referred = referredNames(g)
+	var i = 0 as Count
+	while i < g.rules.count() 'rules'
+		if names.contains(g.rule(i).name) then throw Problem.ruleTwice(g.rule(i).line, name: g.rule(i).name.clone())
+		names.insert(g.rule(i).name.clone())
+		if not referred.contains(g.rule(i).name) or not isWordRule(g, rule: i) 'node'
+			i = i + 1
+			continue 'rules'
+		end 'node'
+		let taken = g.rules.remove(i)
+		var words = Ids.create(0)
+		for a in taken.alts 'alts'
+			words.push(try g.alt(a).elems.get(0) otherwise panic("grammargen: an alternative of nothing"))
+		end 'alts'
+		found.push(WordRule.make(taken.name.clone(), words: words))
+	end 'rules'
+	// The alternatives of groups go first: a reference that stands as one becomes several, where any other becomes a group.
+	for r in 0 upto g.rules.count() 'splices'
+		for id in elemsUnder(g, alts: g.rule(r).alts) 'groups'
+			if g.elem(id).kind() == ElemKind.group then spliceWords(g, group: id, rules: found)
+		end 'groups'
+	end 'splices'
+	for r in 0 upto g.rules.count() 'references'
+		for id in elemsUnder(g, alts: g.rule(r).alts) 'elems'
+			var referenced as Count
+			match wordRuleAt(g, elem: id, rules: found) 'referenced'
+				some(at) then referenced = at
+				none then continue 'elems'
+			end 'referenced'
+			let alts = wordAlts(g, rules: found, at: referenced)
+			readAsGroup(g, elem: id, alts: alts)
+		end 'elems'
+	end 'references'
+	return found
+end 'takeWordRules'
+
+// referredNames are the names of the rules that some rule refers to.
+function referredNames(g Grammar) returns Names
+	var found = Names.create()
+	for r in 0 upto g.rules.count() 'rules'
+		for id in elemsUnder(g, alts: g.rule(r).alts) 'elems'
+			if g.elem(id).kind() == ElemKind.rule then found.insert(g.elem(id).text().clone())
+		end 'elems'
+	end 'rules'
+	return found
+end 'referredNames'
+
+function isWordRule(g Grammar, rule Count) returns bool
+	if g.rule(rule).alts.count() < 2 or g.rule(rule).returned.isSome() or g.rule(rule).builds.isSome() then return false
+	for a in g.rule(rule).alts 'alts'
+		if g.alt(a).label.isSome() then return false
+		var sole as Count
+		match g.soleElem(a) 'sole'
+			some(e) then sole = e
+			none then return false
+		end 'sole'
+		if not g.elem(sole).isBare() then return false
+		if g.elem(sole).kind() != ElemKind.literal and g.elem(sole).kind() != ElemKind.token then return false
+	end 'alts'
+	return true
+end 'isWordRule'
+
+// wordRuleAt is the index of the word rule that the element refers to, where it refers to one.
+function wordRuleAt(g Grammar, elem Count, rules WordRules) returns Option with Count
+	if g.elem(elem).kind() != ElemKind.rule then return Option.none
+	let name = g.elem(elem).text()
+	for (i, rule) in rules.enumerated() 'rules'
+		if rule.name == name then return Option.some(i as Count)
+	end 'rules'
+	return Option.none
+end 'wordRuleAt'
+
+function readAsGroup(mutates g Grammar, elem Count, consumes alts Ids)
+	(try g.elems.get(elem) otherwise panic("grammargen: no element {elem}")).item = Item.group(alts)
+end 'readAsGroup'
+
+// wordAlts are fresh alternatives of one word each, for one place that refers to the word rule.
+function wordAlts(mutates g Grammar, rules WordRules, at Count) returns Ids
+	var alts = Ids.create(0)
+	for word in (try rules.get(at) otherwise panic("grammargen: no word rule {at}")).words 'words'
+		let copy = g.elem(word).copy()
+		let line = copy.line
+		var elems = Ids.create(0)
+		elems.push(g.addElem(copy))
+		alts.push(g.addAlt(Alt.make(elems, line: line)))
+	end 'words'
+	return alts
+end 'wordAlts'
+
+// spliceWords puts in the place of each alternative of the group that is a bare reference to a word rule the words of it.
+function spliceWords(mutates g Grammar, group Count, rules WordRules)
+	var alts = Ids.create(0)
+	for a in g.elem(group).alts() 'alts'
+		match splicedRule(g, alt: a, rules: rules) 'word'
+			some(at) then alts.append(wordAlts(g, rules: rules, at: at))
+			none then alts.push(a)
+		end 'word'
+	end 'alts'
+	readAsGroup(g, elem: group, alts: alts)
+end 'spliceWords'
+
+// splicedRule is the word rule that the alternative is a bare reference to, where it is one.
+function splicedRule(g Grammar, alt Count, rules WordRules) returns Option with Count
+	var sole as Count
+	match g.soleElem(alt) 'sole'
+		some(e) then sole = e
+		none then return Option.none
+	end 'sole'
+	if not g.elem(sole).isBare() then return Option.none
+	return wordRuleAt(g, elem: sole, rules: rules)
+end 'splicedRule'

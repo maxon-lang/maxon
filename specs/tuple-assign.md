@@ -236,3 +236,33 @@ end 'main'
 ```maxoncstderr
 error E3005: <fragment>:10:2: Tuple has 2 elements but destructuring has 3 bindings
 ```
+
+<!-- test: from-and-to-are-targets-of-a-tuple-assignment -->
+`from` and `to` name a value, so each is a target of a tuple assignment: an existing `var`, or a new `let` or `var`.
+
+```maxon
+typealias Count = int(0 to 100)
+
+function pair() returns (Count, Count)
+	return (2, 40)
+end 'pair'
+
+function declared() returns Count
+	var kept = 0 as Count
+	(kept, let from) = pair()
+	(var to, kept) = (from, kept)
+	return try to + kept otherwise panic("out of range")
+end 'declared'
+
+function main() returns ExitCode
+	var from = 0 as Count
+	var to = 0 as Count
+	(from, to) = pair()
+	(to, from) = (from, to)
+	if declared() != from + to then return 1
+	return (from + to) as ExitCode
+end 'main'
+```
+```exitcode
+42
+```

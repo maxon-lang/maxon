@@ -807,18 +807,17 @@ type Parser
 	// parameter lazy: anywhere else, and as a parameter's own name (`lazy ir.IrFunctionList`), it is a name.
 	function atLazy() returns bool
 		if not self.at(TokenKind.name) or self.text(self.cur()) != ast.lazyWord then return false
-		if not self.peekIs(TokenKind.name) and not self.peekIs(TokenKind.kw__) then return false
+		if not self.peekIs(TokenKind.name) and not isWord(self.peekTok().kind) then return false
 		let last = try toks.count() - 1 otherwise 0 as Count
 		var at = try pos + 2 otherwise last
 		if at > last then at = last
-		let k = (try toks.get(at) otherwise panic("toks: index out of range")).kind
-		return k == TokenKind.name or k == TokenKind.kw_export or k == TokenKind.kw_Self or k == TokenKind.kw_int or k == TokenKind.lParen
+		return opensType((try toks.get(at) otherwise panic("toks: index out of range")).kind)
 	end 'atLazy'
 
 	// peekStartsType is whether the token after the current one starts a type, which the `has` of a clause does not.
 	function peekStartsType() returns bool
 		if self.hasClauseAt(table.successor(pos)) then return false
-		return self.peekIs(TokenKind.name) or self.peekIs(TokenKind.kw_export) or self.peekIs(TokenKind.kw_Self) or self.peekIs(TokenKind.kw_int) or self.peekIs(TokenKind.lParen)
+		return opensType(self.peekTok().kind)
 	end 'peekStartsType'
 
 	function atEndOfInput() returns bool
@@ -1443,6 +1442,11 @@ function lexemeEnd(t Token) returns Count
 	return t.endOffset()
 end 'lexemeEnd'
 
+// opensType is whether a token of kind may be the first of a type.
+function opensType(kind TokenKind) returns bool
+	return kind == TokenKind.name or kind == TokenKind.kw_export or kind == TokenKind.kw_Self or kind == TokenKind.kw_int or kind == TokenKind.lParen
+end 'opensType'
+
 // isStatementKeyword is whether kind is a keyword that starts a statement and that an operand reads as a parameter so
 // named.
 function isStatementKeyword(kind TokenKind) returns bool
@@ -1487,7 +1491,7 @@ function startsIfTry(toks Tokens, at Count) returns bool
 	if kind == TokenKind.kw_try then return true
 	if kind != TokenKind.kw_let and kind != TokenKind.kw_var then return false
 	let name = next + 1
-	return name < toks.count() and (toks.get(name).kind == TokenKind.name or toks.get(name).kind == TokenKind.kw__)
+	return name < toks.count() and (isValueName(toks.get(name).kind) or toks.get(name).kind == TokenKind.kw__)
 end 'startsIfTry'
 
 function lineHolds(toks Tokens, at Count, kind TokenKind) returns bool
@@ -2497,11 +2501,11 @@ function keepsName(place StubPlace, keyword TokenKind, isStatic bool) returns bo
 end 'keepsName'
 
 // writesName is whether the token at nameAt is a name that a declaration of keyword may take (Maxon.g4): a function's may be
-// any keyword, which the '(' of its head then follows, and a constant's 'from' or 'to'.
+// any keyword, which the '(' of its head then follows, and a constant's is a value's.
 function writesName(p Parser, keyword TokenKind, nameAt Count, until Count) returns bool
 	let kind = p.tokAt(nameAt).kind
+	if keyword == TokenKind.kw_let then return isValueName(kind)
 	if kind == TokenKind.name then return true
-	if keyword == TokenKind.kw_let then return kind == TokenKind.kw_from or kind == TokenKind.kw_to
 	return keyword == TokenKind.kw_function and isWord(kind) and table.successor(nameAt) < until and p.tokAt(table.successor(nameAt)).kind == TokenKind.lParen
 end 'writesName'
 

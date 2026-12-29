@@ -100,3 +100,40 @@ end 'main'
 ```exitcode
 30
 ```
+
+<!-- test: from-and-to-are-names-of-a-pattern -->
+`from` and `to` name a value, so a pattern declares them, a `let` or a `var` one and a `for` header's.
+
+```maxon
+typealias Count = int(0 to 100)
+
+typealias Counts = Array with Count
+
+function pair() returns (Count, Count)
+	return (2, 10)
+end 'pair'
+
+function joined() returns Count
+	var (to, from) = pair()
+	to = try to + from otherwise panic("out of range")
+	return to
+end 'joined'
+
+function walked(xs Counts) returns Count
+	var total = 0 as Count
+	for (from, to) in xs.enumerated() 'each'
+		let at = try from as Count otherwise panic("out of range")
+		total = try total + at + to otherwise panic("out of range")
+	end 'each'
+	return total
+end 'walked'
+
+function main() returns ExitCode
+	let (from, to) = pair()
+	let xs = Counts.filled(3, value: 5)
+	return (from + to + joined() + walked(xs)) as ExitCode
+end 'main'
+```
+```exitcode
+42
+```

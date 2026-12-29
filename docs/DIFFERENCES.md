@@ -2183,8 +2183,8 @@
   where that alias holds the computed range.
 - **The reserved words are exactly the keywords the grammar uses**, so a word Maxon reserves for a feature this compiler
   lacks is an ordinary name, and a word that could be read by context, such as `mutates`, `consumes` or `sets`, is
-  reserved where Maxon reserves it, except `from` and `to`, which Maxon's programs use as names and are names wherever a
-  name is.
+  reserved where Maxon reserves it, except `from` and `to`, which Maxon's programs use as names and which name a value
+  wherever a name does.
 - A `while` loop may state an invariant, `while i < n requires n <= xs.count() 'walk'`, which the range analysis proves
   where the loop is entered, at the end of its body and at each `continue`, and then knows inside the loop and after it
   (see "Checked arithmetic" in SUBSET.md); one it cannot prove, or that compares something it does not follow, is `E3945`, a code of

@@ -1315,3 +1315,41 @@ error E3124: <fragment>:16:5: 'if try' discards the result of 'give': only a cal
 error E3124: <fragment>:22:5: 'if try' discards the result of 'give': only a call that returns nothing may be tested bare — bind the result with 'if let name = try ...', or discard it with 'if let _ = try ...'
 error E3124: <fragment>:28:5: 'if try' discards the result of 'give': only a call that returns nothing may be tested bare — bind the result with 'if let name = try ...', or discard it with 'if let _ = try ...'
 ```
+
+<!-- test: from-and-to-are-bound-by-a-conditional-try -->
+`from` and `to` name a value, so `if let`, `if var` and the `else (e)` of a conditional try bind them.
+
+```maxon
+typealias Count = int(0 to 100)
+
+enum Bad implements Error
+	odd
+end 'Bad'
+
+function half(n Count) returns Count throws Bad
+	if n mod 2 == 1 then throw Bad.odd
+	return n / 2
+end 'half'
+
+function main() returns ExitCode
+	var total = 0 as Count
+	if let from = try half(20) 'first'
+		total = from
+	end 'first'
+	if var to = try half(60) 'second'
+		to = try to + total otherwise panic("out of range")
+		total = to
+	end 'second'
+	if let from = try half(3) 'third'
+		total = from
+	end 'third' else (to) 'failed'
+		match to 'why'
+			odd then total = try total + 2 otherwise panic("out of range")
+		end 'why'
+	end 'failed'
+	return total
+end 'main'
+```
+```exitcode
+42
+```

@@ -20,6 +20,12 @@ function expectHolds(text String, wants StringArray, what String)
 	end 'wants'
 end 'expectHolds'
 
+// expectGenerated is expectHolds of the parser and of the tokens that the grammar src generates.
+function expectGenerated(src String, parser StringArray, tokens StringArray)
+	expectHolds(generated(src, path: parserOutput), wants: parser, what: "parser")
+	expectHolds(generated(src, path: tokensOutput), wants: tokens, what: "tokens")
+end 'expectGenerated'
+
 // expectHoldsOnly is expectHolds, and panics as well where text holds unwanted.
 function expectHoldsOnly(text String, wants StringArray, unwanted String, what String)
 	expectHolds(text, wants: wants, what: what)
@@ -93,12 +99,22 @@ test 'joins come from token commands and carets'
 	parser.push("\tp.joinNext = true\n\ttry p.pass(TokenKind.lParen")
 	parser.push("\tlet joins1 = p.at(TokenKind.minus)\n")
 	parser.push("\tp.joinNext = p.joinNext or joins1\n")
-	expectHolds(generated(src, path: parserOutput), wants: parser, what: "parser")
 	var tokens = StringArray.create(0)
 	tokens.push("let tokenNoSpaceBefore = \"0001000\"\n")
 	tokens.push("let tokenNoSpaceAfter = \"0010000\"\n")
-	expectHolds(generated(src, path: tokensOutput), wants: tokens, what: "tokens")
+	expectGenerated(src, parser: parser, tokens: tokens)
 end 'joins come from token commands and carets'
+
+test 'a reference to a word rule reads as the group of its words'
+	let src = "grammar T;\nvalueName : Name | 'from' ;\nbind : 'let' name=valueName ;\nwalk : 'for' over=(valueName | '_') ;\n/** a name */\nName : [a-z]+ ;\n"
+	var parser = StringArray.create(0)
+	parser.push("throw p.expected(\"a name\")")
+	parser.push("throw p.expected(\"'_' or a name\")")
+	parser.push("p.nameWord(")
+	var tokens = StringArray.create(0)
+	tokens.push("function isValueName(kind TokenKind) returns bool\n\treturn kind == TokenKind.name or kind == TokenKind.kw_from\n")
+	expectGenerated(src, parser: parser, tokens: tokens)
+end 'a reference to a word rule reads as the group of its words'
 
 test 'a shared leading rule is parsed once'
 	var wants = StringArray.create(0)

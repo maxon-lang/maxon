@@ -125,3 +125,25 @@ end 'main'
 ```exitcode
 42
 ```
+
+<!-- test: a-lazy-parameter-is-named-by-a-keyword -->
+`lazy` stands before a parameter's name, whatever that name is: `from`, `to` and every other keyword that names a
+parameter.
+
+```maxon
+typealias Count = int(0 to 100)
+
+function sum(use bool, lazy from Count, lazy to Count, lazy type Count) returns Count
+	if use 'used'
+		return try from + to + type otherwise panic("out of range")
+	end 'used'
+	return 0
+end 'sum'
+
+function main() returns ExitCode
+	return sum(true, from: 30, to: 10, type: 2) as ExitCode
+end 'main'
+```
+```exitcode
+42
+```
