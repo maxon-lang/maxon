@@ -105,38 +105,55 @@ export function partTableSize(layout PartLayout, owner String) returns Count
 	for defined in functions 'functions'
 		texts = target.sum(texts, b: textBytes(defined.name))
 	end 'functions'
-	return target.alignUp(target.sum(textsAt(libraries.count(), slots: layout.slots.count(), functions: functions.count(), addresses: layout.addresses), b: texts), alignment: ast.wordBytes)
+	let rows = PartTableRows.make(libraries.count(), slots: layout.slots.count(), functions: functions.count(), importedAddresses: layout.importedAddresses, addresses: layout.addresses)
+	return target.alignUp(target.sum(rows.textsAt(), b: texts), alignment: ast.wordBytes)
 end 'partTableSize'
 
 function textBytes(text String) returns Count
 	return table.successor(text.byteLength())
 end 'textBytes'
 
-// textsAt is where the texts of a table start: past its rows, the addresses last.
-function textsAt(libraries Count, slots Count, functions Count, addresses Count) returns Count
-	return target.sum(addressesAt(libraries, slots: slots, functions: functions), b: target.product(addresses, b: target.partTableAddressBytes))
-end 'textsAt'
+// PartTableRows is how many rows of each kind a table has, which stand after its header in this order.
+type PartTableRows
+	var libraries as Count
+	var slots as Count
+	var functions as Count
+	var importedAddresses as Count
+	var addresses as Count
 
-function slotsAt(libraries Count) returns Count
-	return target.sum(target.partTableHeaderBytes, b: target.product(libraries, b: target.partTableLibraryBytes))
-end 'slotsAt'
+	static function make(libraries Count, slots Count, functions Count, importedAddresses Count, addresses Count) returns PartTableRows
+		return PartTableRows{libraries: libraries, slots: slots, functions: functions, importedAddresses: importedAddresses, addresses: addresses}
+	end 'make'
 
-function functionsAt(libraries Count, slots Count) returns Count
-	return target.sum(slotsAt(libraries), b: target.product(slots, b: target.partTableSlotBytes))
-end 'functionsAt'
+	function slotsAt() returns Count
+		return target.sum(target.partTableHeaderBytes, b: target.product(libraries, b: target.partTableLibraryBytes))
+	end 'slotsAt'
 
-function addressesAt(libraries Count, slots Count, functions Count) returns Count
-	return target.sum(functionsAt(libraries, slots: slots), b: target.product(functions, b: target.partTableFunctionBytes))
-end 'addressesAt'
+	function functionsAt() returns Count
+		return target.sum(self.slotsAt(), b: target.product(slots, b: target.partTableSlotBytes))
+	end 'functionsAt'
+
+	function importedAddressesAt() returns Count
+		return target.sum(self.functionsAt(), b: target.product(functions, b: target.partTableFunctionBytes))
+	end 'importedAddressesAt'
+
+	function addressesAt() returns Count
+		return target.sum(self.importedAddressesAt(), b: target.product(importedAddresses, b: target.partTableImportedAddressBytes))
+	end 'addressesAt'
+
+	// textsAt is where the texts of the table start, past its rows.
+	function textsAt() returns Count
+		return target.sum(self.addressesAt(), b: target.product(addresses, b: target.partTableAddressBytes))
+	end 'textsAt'
+end 'PartTableRows'
 
 // partTableOf is the table of a placed part, for the type whose key is owner, where the table stands at start from the
 // image's.
 export function partTableOf(part PlacedPart, owner String, start Count) returns ByteArray
 	let libraries = librariesOf(part.layout)
 	let functions = functionsOf(part.layout.reach)
-	let slots = part.layout.slots.count()
-	let relocated = part.placement.startOf(PartSegment.relocatedConstants)
-	var texts = TableTexts.at(textsAt(libraries.count(), slots: slots, functions: functions.count(), addresses: part.addresses.count()))
+	let rows = PartTableRows.make(libraries.count(), slots: part.layout.slots.count(), functions: functions.count(), importedAddresses: part.importedAddresses.count(), addresses: part.addresses.count())
+	var texts = TableTexts.at(rows.textsAt())
 	var bytes = ByteArray.create(0)
 	var header = ByteArray.create(0)
 	header.resize(target.partTableHeaderBytes)
@@ -148,15 +165,22 @@ export function partTableOf(part PlacedPart, owner String, start Count) returns 
 		target.pushU64(bytes, v: library.first)
 		target.pushU64(bytes, v: library.count)
 	end 'libraries'
-	for slot in part.layout.slots 'slots'
+	var rowOfSlot = table.Places.filled(part.layout.reach.slots.count(), value: 0)
+	for (row, slot) in part.layout.slots.enumerated() 'slots'
+		table.setItemAt(rowOfSlot, at: slot, value: row as Count)
 		let held = table.itemAt(part.layout.reach.slots, at: slot)
 		texts.place(held.name, rows: bytes)
-		target.pushU64(bytes, v: 1 if held.called else 0)
+		target.pushU64(bytes, v: (target.partTableSlotCalled if held.called else 0) or (target.partTableSlotOptional if held.optional else 0))
 	end 'slots'
 	for defined in functions 'functions'
 		texts.place(defined.name, rows: bytes)
-		target.pushU64(bytes, v: valueOf(part, leads: LinkTarget.section(defined.section, at: defined.at)))
+		target.pushU64(bytes, v: placeLedTo(part, leads: LinkTarget.section(defined.section, at: defined.at)))
 	end 'functions'
+	for imported in part.importedAddresses 'imported'
+		target.pushU64(bytes, v: imported.at)
+		target.pushU64(bytes, v: table.itemAt(rowOfSlot, at: imported.slot))
+		target.pushU64(bytes, v: ast.signedToU64Bits(imported.addend))
+	end 'imported'
 	for address in part.addresses 'addresses'
 		target.pushU32(bytes, v: address)
 	end 'addresses'
@@ -164,22 +188,32 @@ export function partTableOf(part PlacedPart, owner String, start Count) returns 
 		let at = target.sum(target.partTableSegmentsOffset, b: target.product(segment.ordinal as Count, b: 2 * ast.wordBytes))
 		setRange(header, at: at, start: part.placement.startOf(segment), count: part.layout.sizeOf(segment).size)
 	end 'segments'
-	setRange(header, at: target.partTableRowsOffset, start: target.sum(part.placement.startOf(PartSegment.constants), b: part.layout.rows.at), count: part.layout.rows.count)
-	setRange(header, at: target.partTableStatusInitializersOffset, start: target.sum(relocated, b: part.layout.statusInitializers.at), count: part.layout.statusInitializers.count)
-	setRange(header, at: target.partTableInitializersOffset, start: target.sum(relocated, b: part.layout.initializers.at), count: part.layout.initializers.count)
-	setRange(header, at: target.partTableReversedInitializersOffset, start: target.sum(relocated, b: part.layout.reversedInitializers.at), count: part.layout.reversedInitializers.count)
-	setRange(header, at: target.partTableLibrariesOffset, start: target.partTableHeaderBytes, count: libraries.count())
-	setRange(header, at: target.partTableSlotsOffset, start: slotsAt(libraries.count()), count: slots)
-	setRange(header, at: target.partTableFunctionsOffset, start: functionsAt(libraries.count(), slots: slots), count: functions.count())
-	setRange(header, at: target.partTableAddressesOffset, start: addressesAt(libraries.count(), slots: slots, functions: functions.count()), count: part.addresses.count())
+	setEntries(header, at: target.partTableRowsOffset, part: part, segment: PartSegment.constants, range: part.layout.rows)
+	setEntries(header, at: target.partTableStatusInitializersOffset, part: part, segment: PartSegment.relocatedConstants, range: part.layout.statusInitializers)
+	setEntries(header, at: target.partTableInitializersOffset, part: part, segment: PartSegment.relocatedConstants, range: part.layout.initializers)
+	setEntries(header, at: target.partTableReversedInitializersOffset, part: part, segment: PartSegment.relocatedConstants, range: part.layout.reversedInitializers)
+	setEntries(header, at: target.partTableTerminatorsOffset, part: part, segment: PartSegment.relocatedConstants, range: part.layout.terminators)
+	setEntries(header, at: target.partTableForwardTerminatorsOffset, part: part, segment: PartSegment.relocatedConstants, range: part.layout.forwardTerminators)
+	setRange(header, at: target.partTableLibrariesOffset, start: target.partTableHeaderBytes, count: rows.libraries)
+	setRange(header, at: target.partTableSlotsOffset, start: rows.slotsAt(), count: rows.slots)
+	setRange(header, at: target.partTableFunctionsOffset, start: rows.functionsAt(), count: rows.functions)
+	setRange(header, at: target.partTableImportedAddressesOffset, start: rows.importedAddressesAt(), count: rows.importedAddresses)
+	setRange(header, at: target.partTableAddressesOffset, start: rows.addressesAt(), count: rows.addresses)
+	let routine = part.layout.reach.selection.start.clone()
+	if routine.isSome() then setWord(header, at: target.partTableStartRoutineOffset, value: placeLedTo(part, leads: part.layout.reach.known(routine.unwrap())))
 	setWord(header, at: target.partTableStartOffset, value: start)
-	setWord(header, at: target.partTableWordsOffset, value: target.sum(relocated, b: firstWordAt(part.layout)))
+	setWord(header, at: target.partTableWordsOffset, value: part.placement.placeOf(PartAddress.make(PartSegment.relocatedConstants, at: firstWordAt(part.layout))))
 	header.append(bytes)
 	header.append(texts.bytes.clone())
 	header.resize(target.alignUp(header.count(), alignment: ast.wordBytes))
 	setWord(header, at: target.partTableBytesOffset, value: header.count())
 	return header
 end 'partTableOf'
+
+// placeLedTo is where a target that the part holds is, from the image's start.
+function placeLedTo(part PlacedPart, leads LinkTarget) returns Count
+	return part.placement.placeOf(addressOf(part.layout, leads: leads).unwrap())
+end 'placeLedTo'
 
 // firstWordAt is where the word of the first name of a dynamic library stands, which the others follow.
 function firstWordAt(layout PartLayout) returns Count
@@ -194,3 +228,8 @@ function setRange(mutates bytes ByteArray, at Count, start Count, count Count)
 	setWord(bytes, at: at, value: start)
 	setWord(bytes, at: target.sum(at, b: ast.wordBytes), value: count)
 end 'setRange'
+
+// setEntries writes the range of a table of entries in a segment of the part.
+function setEntries(mutates bytes ByteArray, at Count, part PlacedPart, segment PartSegment, range TableRange)
+	setRange(bytes, at: at, start: part.placement.placeOf(PartAddress.make(segment, at: range.at)), count: range.count)
+end 'setEntries'

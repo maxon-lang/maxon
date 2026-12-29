@@ -1,21 +1,28 @@
-// The bytes of a part where the image puts its segments: every distance is written, and an address that is known only where
-// the image runs is written as it is from the image's start, for the open to add the start to.
+// The bytes of a part where the image puts its segments: every distance is written, and every address of an image that stays
+// where the link places it. One that is known only where the image runs is written as it is from the image's start, for the open
+// to add the start to, and one of a dynamic library's name is left to the open whole.
 
 // PartPlacement is where the image puts each segment of a part, by the segment's order: its address from the image's start,
 // the number of the section of the image that holds it, and where that section starts, which is not the segment's own start
-// where several parts share the section.
+// where several parts share the section. The base is the address of the image's start, 0 where the system may move it.
 export type PartPlacement
+	var base as Count
 	var starts as table.Places
 	var sections as table.Places
 	var sectionStarts as table.Places
 
-	export static function make(consumes starts table.Places, consumes sections table.Places, consumes sectionStarts table.Places) returns PartPlacement
-		return PartPlacement{starts: starts, sections: sections, sectionStarts: sectionStarts}
+	export static function make(base Count, consumes starts table.Places, consumes sections table.Places, consumes sectionStarts table.Places) returns PartPlacement
+		return PartPlacement{base: base, starts: starts, sections: sections, sectionStarts: sectionStarts}
 	end 'make'
 
 	export function startOf(segment PartSegment) returns Count
 		return table.itemAt(starts, at: segment.ordinal as Count)
 	end 'startOf'
+
+	// placeOf is where a place of the part is from the image's start.
+	function placeOf(place PartAddress) returns Count
+		return target.sum(self.startOf(place.segment), b: place.at)
+	end 'placeOf'
 
 	function sectionOf(segment PartSegment) returns Count
 		return table.itemAt(sections, at: segment.ordinal as Count)
@@ -28,17 +35,49 @@ end 'PartPlacement'
 
 export typealias SegmentBytes = Array with ByteArray
 
-// PlacedPart is a part at its place: the bytes that each segment holds, and where from the image's start the words are that
-// the open adds the start to.
+// ImportedAddress is a word that the open writes the address of a dynamic library's name into: where it is from the image's
+// start, the name's place among the reach's slots, and what is added to the address.
+type ImportedAddress
+	var at as Count
+	var slot as Count
+	var addend as FullRangeInt
+
+	static function make(at Count, slot Count, addend FullRangeInt) returns ImportedAddress
+		return ImportedAddress{at: at, slot: slot, addend: addend}
+	end 'make'
+end 'ImportedAddress'
+
+// FramedCode is where code starts and where the entry of call frames is by which the system unwinds it, each from the image's
+// start.
+export type FramedCode
+	export var code as Count
+	export var entry as Count
+
+	static function make(code Count, entry Count) returns FramedCode
+		return FramedCode{code: code, entry: entry}
+	end 'make'
+end 'FramedCode'
+
+export typealias FramedCodes = Array with FramedCode
+
+// PlacedPart is a part at its place: the bytes that each segment holds, the code of it that has entries of call frames, in the
+// order of the code, and where from the image's start the words are that the open adds the start to.
 export type PlacedPart
 	export var layout as PartLayout
 	var placement as PartPlacement
 	export var segments as SegmentBytes
+	export var frames as FramedCodes
 	var addresses as table.Places
+	var importedAddresses as Array with ImportedAddress
 
 	static function make(consumes layout PartLayout, consumes placement PartPlacement, consumes segments SegmentBytes) returns PlacedPart
-		return PlacedPart{layout: layout, placement: placement, segments: segments, addresses: table.Places.create(0)}
+		return PlacedPart{layout: layout, placement: placement, segments: segments, frames: FramedCodes.create(0), addresses: table.Places.create(0), importedAddresses: Array.create(0)}
 	end 'make'
+
+	// placedAt is the address of a place of the part, counted as the placement's base is.
+	function placedAt(place PartAddress) returns Count
+		return target.sum(placement.base, b: placement.placeOf(place))
+	end 'placedAt'
 end 'PlacedPart'
 
 // PartAddress is a place in a part: its segment and its offset there.
@@ -51,45 +90,102 @@ type PartAddress
 	end 'make'
 end 'PartAddress'
 
-// FieldRange is the numbers that a field holds.
+// FieldScale is the power of two by which a field counts, whose own bits it leaves out.
+typealias FieldScale = int(0 to 12)
+
+// SignedBits is how many bits a field of less than a word has.
+typealias SignedBits = int(1 to 32)
+
+// FieldRange is the numbers that a field holds, each a multiple of its scale's power.
 type FieldRange
 	var least as FullRangeInt
 	var most as FullRangeInt
+	var scale as FieldScale
 
-	// of is what the field of a relocation other than an address holds: a distance, or for one from the image's start, whose
-	// reader may take the field as unsigned, twice as far.
 	static function of(kind RelocationKind) returns FieldRange
 		return match kind 'kind'
-			imageRelative32 gives FieldRange{least: -2147483648, most: 4294967295}
+			absolute64 or
+			distance64 gives FieldRange{least: -9223372036854775808, most: 9223372036854775807, scale: 0}
+			// A distance from the image's start, whose reader may take the field as unsigned.
+			imageRelative32 gives FieldRange{least: -2147483648, most: 4294967295, scale: 0}
 			pcRelative32 or
-			sectionRelative32 gives FieldRange.distance()
-			sectionIndex16 gives FieldRange{least: 0, most: 65535}
-			absolute64 gives panic("objects: an address among the distances")
-			distance64 or
-			behind32 or
-			page21 or
-			pageOffset12 or
-			near21 or
-			branch26 or
-			branch19 or
-			branch14 gives panic("objects: a field that only ELF objects relocate, in a part, which takes no member of ELF")
+			sectionRelative32 gives FieldRange.signed(32, scale: 0)
+			sectionIndex16 gives FieldRange{least: 0, most: 65535, scale: 0}
+			// Zero would say that the entry is a CIE itself.
+			behind32 gives FieldRange{least: 1, most: 2147483647, scale: 0}
+			page21 gives FieldRange.signed(21, scale: arm64PageShift)
+			near21 gives FieldRange.signed(21, scale: 0)
+			pageOffset12(scale) gives FieldRange{least: 0, most: arm64PageMask as FullRangeInt, scale: scale as FieldScale}
+			branch26 gives FieldRange.signed(26, scale: arm64WordShift)
+			branch19 gives FieldRange.signed(19, scale: arm64WordShift)
+			branch14 gives FieldRange.signed(14, scale: arm64WordShift)
 		end 'kind'
 	end 'of'
 
-	static function distance() returns FieldRange
-		return FieldRange{least: -2147483648, most: 2147483647}
-	end 'distance'
+	// signed is what a field of some bits holds of a signed number that is counted by a scale.
+	static function signed(bits SignedBits, scale FieldScale) returns FieldRange
+		let past = ((1 as FullRangeInt) shl (bits - 1)) shl scale
+		return FieldRange{least: 0 - past, most: past - 1, scale: scale}
+	end 'signed'
 
-	// held is the way from one place to another and addend further, none where the field does not hold it.
-	function held(from Count, to Count, addend FullRangeInt) returns Option with FullRangeInt
-		let start = try from as FullRangeInt otherwise return Option.none
-		let finish = try to as FullRangeInt otherwise return Option.none
-		let between = finish - start
-		let way = try between + addend otherwise return Option.none
-		if way < least or way > most then return Option.none
-		return Option.some(way)
-	end 'held'
+	// holds is whether the field holds a number, as the 64 bits of it.
+	function holds(number Count) returns bool
+		let signed = ast.u64BitsToSigned(number)
+		return signed >= least and signed <= most and (number and table.predecessor((1 as Count) shl scale)) == 0
+	end 'holds'
 end 'FieldRange'
+
+// The pages and the instructions of arm64, as powers of two of their bytes.
+let arm64PageShift = 12 as FieldScale
+
+let arm64PageMask = 0xFFF as Count
+
+let arm64WordShift = 2 as FieldScale
+
+typealias BitPlace = int(0 to 31)
+
+typealias RunBits = int(1 to 26)
+
+// BitRun is a run of the bits of a number and where an instruction holds it.
+type BitRun
+	var from as BitPlace
+	var bits as RunBits
+	var at as BitPlace
+
+	static function make(from BitPlace, bits RunBits, at BitPlace) returns BitRun
+		return BitRun{from: from, bits: bits, at: at}
+	end 'make'
+
+	// merged is an instruction that holds this run of a number in place of its own bits there.
+	function merged(instruction Count, number Count) returns Count
+		let mask = table.predecessor((1 as Count) shl bits)
+		let own = try mask shl at otherwise panic("objects: a run of bits past an instruction")
+		let given = try ((number shr from) and mask) shl at otherwise panic("objects: a run of bits past an instruction")
+		return (instruction and not own) or given
+	end 'merged'
+end 'BitRun'
+
+typealias BitRuns = Array with BitRun
+
+// instructionBits are the runs by which the instruction of a relocation holds its number, none where the field is a whole
+// number.
+function instructionBits(kind RelocationKind) returns BitRuns
+	return match kind 'kind'
+		page21 or
+		near21 gives [BitRun.make(0, bits: 2, at: 29), BitRun.make(2, bits: 19, at: 5)]
+		pageOffset12 gives [BitRun.make(0, bits: 12, at: 10)]
+		branch26 gives [BitRun.make(0, bits: 26, at: 0)]
+		branch19 gives [BitRun.make(0, bits: 19, at: 5)]
+		branch14 gives [BitRun.make(0, bits: 14, at: 5)]
+		absolute64 or
+		imageRelative32 or
+		pcRelative32 or
+		sectionRelative32 or
+		sectionIndex16 or
+		distance64 or
+		behind32 gives BitRuns.create(0)
+	end 'kind'
+end 'instructionBits'
 
 export function placedPart(consumes layout PartLayout, consumes placement PartPlacement) returns PlacedPart throws PartRefusal
 	let segments = heldBytes(layout)
@@ -104,34 +200,35 @@ export function placedPart(consumes layout PartLayout, consumes placement PartPl
 	try writeJumps(part)
 	writeWords(part)
 	sortRows(part)
+	part.frames.sortBy(function(a FramedCode, b FramedCode) gives table.countOrderAfter(table.countOrder(a.code, b: b.code), a: a.entry, b: b.entry))
 	return part
 end 'placedPart'
 
 // heldBytes are the segments as the members' files have them.
 function heldBytes(layout PartLayout) returns SegmentBytes
+	let zeros = ByteArray.create(1)
+	let trap = layout.code().padding.clone()
 	var segments = SegmentBytes.create(0)
 	for segment in PartSegment.allCases 'segments'
 		var bytes = ByteArray.create(0)
+		let filler = trap.clone() if segment == PartSegment.code else zeros.clone()
 		for section in layout.order 'sections'
 			let held = layout.reach.sectionAt(section)
 			if layout.segmentOf(section) != segment or not held.contents.isSome() then continue 'sections'
 			let span = held.contents.clone().unwrap()
-			pad(bytes, upTo: layout.offsetOf(section), segment: segment)
+			pad(bytes, upTo: layout.offsetOf(section), filler: filler)
 			bytes.append((try table.itemAt(layout.reach.selection.request.archives, at: layout.reach.memberHolding(section).archive).archive.file.slice(span.start, endIndex: span.finish()) otherwise panic("objects: a section past its file")).toArray())
 		end 'sections'
-		pad(bytes, upTo: layout.sizeOf(segment).held, segment: segment)
+		pad(bytes, upTo: layout.sizeOf(segment).held, filler: filler)
 		segments.push(bytes)
 	end 'segments'
 	return segments
 end 'heldBytes'
 
-function pad(mutates bytes ByteArray, upTo Count, segment PartSegment)
-	if segment != PartSegment.code 'zeros'
-		bytes.resize(upTo)
-		return
-	end 'zeros'
-	while bytes.count() < upTo 'padding'
-		bytes.push(codePadding)
+// pad fills bytes up to an offset, each with the byte of a filler that stands at its own offset in a run of them.
+function pad(mutates bytes ByteArray, upTo Count, filler ByteArray)
+	for at in bytes.count() upto upTo 'padding'
+		bytes.push(table.itemAt(filler, at: try at mod filler.count() otherwise panic("objects: a filler of no bytes")))
 	end 'padding'
 end 'pad'
 
@@ -143,34 +240,36 @@ function addressOf(layout PartLayout, leads LinkTarget) returns Option with Part
 		imported(name) gives Option.some(PartAddress.make(PartSegment.code, at: placeIn(layout.jumps, key: placeIn(layout.reach.slotAt, key: name))))
 		importedWord(name) gives Option.some(PartAddress.make(PartSegment.relocatedConstants, at: placeIn(layout.slotOffsets, key: placeIn(layout.reach.slotAt, key: name))))
 		word(at) gives Option.some(PartAddress.make(PartSegment.relocatedConstants, at: table.itemAt(layout.wordOffsets, at: at)))
-		importedAddress or
-		setStart or
-		setStop gives panic("objects: a target that only ELF objects have, in a part that is placed, which holds none of theirs")
+		setStart(set) gives Option.some(setPlace(layout, set: set, isStop: false))
+		setStop(set) gives Option.some(setPlace(layout, set: set, isStop: true))
 		absolute or
+		importedAddress or
 		imageStart gives Option.none
 		missing gives panic("objects: a missing name in a part that is laid")
 	end 'leads'
 end 'addressOf'
 
+function setPlace(layout PartLayout, set Count, isStop bool) returns PartAddress
+	let range = table.itemAt(layout.setRanges, at: set).clone().unwrap()
+	return PartAddress.make(range.segment, at: range.finish if isStop else range.start)
+end 'setPlace'
+
 function placeIn(places table.IntMap with Count, key Count) returns Count
 	return try places.get(key) otherwise panic("objects: a target that was never laid")
 end 'placeIn'
 
-// valueOf is a target's address from the image's start, or the absolute address that it is.
+// valueOf is a target's address, counted as the placement's base is. One that only the open knows is 0 until then.
 function valueOf(part PlacedPart, leads LinkTarget) returns Count
 	let address = addressOf(part.layout, leads: leads)
-	if address.isSome() 'placed'
-		let place = address.unwrap()
-		return target.sum(part.placement.startOf(place.segment), b: place.at)
-	end 'placed'
+	if address.isSome() then return part.placedAt(address.unwrap())
 	return match leads 'leads'
 		absolute(value) gives value
-		imageStart gives 0
+		imageStart gives part.placement.base
+		importedAddress gives 0
 		section or
 		common or
 		imported or
 		importedWord or
-		importedAddress or
 		word or
 		setStart or
 		setStop or
@@ -179,37 +278,112 @@ function valueOf(part PlacedPart, leads LinkTarget) returns Count
 end 'valueOf'
 
 function relocateSection(mutates part PlacedPart, section Count, relocation Relocation, leads LinkTarget) throws PartRefusal
-	let segment = part.layout.segmentOf(section)
-	let at = target.sum(part.layout.offsetOf(section), b: relocation.at as Count)
-	let value = valueOf(part, leads: leads)
-	let field = target.sum(part.placement.startOf(segment), b: at)
+	let kind = part.layout.reach.sectionAt(section).kind
+	let place = PartAddress.make(part.layout.segmentOf(section), at: target.sum(part.layout.offsetOf(section), b: relocation.at as Count))
+	let field = part.placement.placeOf(place)
 	if isAbsolute(relocation.kind) 'address'
-		writeInPart(part, segment: segment, at: at, width: ast.wordBytes, value: wrappingSum(value, b: ast.signedToU64Bits(relocation.addend)))
-		if not isFixed(leads) then part.addresses.push(field)
-		return
+		match dutyOf(part.layout.reach, leads: leads) 'duty'
+			nothing then break
+			addsImageStart then part.addresses.push(field)
+			writesAddress(name) then part.importedAddresses.push(ImportedAddress.make(field, slot: placeIn(part.layout.reach.slotAt, key: name), addend: relocation.addend))
+		end 'duty'
 	end 'address'
-	let width = relocation.kind.width() as Count
-	var from = 0 as Count
-	var to = value
-	match relocation.kind 'from'
-		imageRelative32 then break
-		pcRelative32(bias) then from = target.sum(field, b: target.sum(width, b: bias as Count))
-		sectionRelative32 then from = part.placement.sectionStartOf(segmentHolding(part.layout, leads: leads))
-		sectionIndex16 then to = part.placement.sectionOf(segmentHolding(part.layout, leads: leads))
-		absolute64 then panic("objects: an address among the distances")
+	// The ABI of arm64 has a branch to a name that nobody has go on with the next instruction, since zero may be past its reach.
+	let goesOn = isInstructionBranch(relocation) and isOfNobody(part.layout.reach, section: section, relocation: relocation)
+	let number = relocation.kind.width() as Count if goesOn else numberOf(part, place: place, kind: relocation.kind, leads: leads, addend: relocation.addend)
+	if not fieldWritten(part, place: place, kind: relocation.kind, number: number) then throw part.layout.reach.memberFault(section, why: PartFault.pastReach(part.layout.reach.sectionAt(section).name.clone(), symbol: referenceName(part.layout.reach, section: section, relocation: relocation)))
+	if kind != SectionKind.frameEntry or relocation.at as Count != frameCodeAt then return
+	// As the system reads the entry: the address itself, or the way to it from its own field.
+	let code = number if isAbsolute(relocation.kind) else wrappingSum(part.placedAt(place), b: number)
+	part.frames.push(FramedCode.make(wrappingDifference(code, b: part.placement.base), entry: try field - frameCodeAt otherwise panic("objects: an entry before the image")))
+end 'relocateSection'
+
+// isInstructionBranch is whether a relocation is a branch of arm64, and not a load that has the same field.
+function isInstructionBranch(relocation Relocation) returns bool
+	return match relocation.kind 'kind'
+		branch26 or
+		branch19 or
+		branch14 gives relocation.route == ReferenceRoute.code
+		absolute64 or
+		imageRelative32 or
+		pcRelative32 or
+		sectionRelative32 or
+		sectionIndex16 or
 		distance64 or
 		behind32 or
 		page21 or
 		pageOffset12 or
+		near21 gives false
+	end 'kind'
+end 'isInstructionBranch'
+
+// isOfNobody is whether a relocation names what nobody defines and the part does without, which is zero and not an absolute
+// symbol of that value.
+function isOfNobody(reach PartReach, section Count, relocation Relocation) returns bool
+	let m = table.itemAt(reach.selection.names.memberOf, at: section)
+	match stepToSymbol(reach.selection, symbol: table.pairKey(m, value: relocation.symbol as Count)) 'step'
+		goes(name) then return isAbsoluteTarget(reach.known(name)) and not reach.selection.names.at(name).isDefined()
+		ends or
+		points then return false
+	end 'step'
+end 'isOfNobody'
+
+function isAbsoluteTarget(leads LinkTarget) returns bool
+	return match leads 'leads'
+		absolute gives true
+		section or
+		common or
+		imageStart or
+		imported or
+		importedWord or
+		importedAddress or
+		word or
+		setStart or
+		setStop or
+		missing gives false
+	end 'leads'
+end 'isAbsoluteTarget'
+
+// numberOf is what a relocation computes at a place, as the processor does: in 64 bits, where a sum past the last address goes on
+// from the first.
+function numberOf(part PlacedPart, place PartAddress, kind RelocationKind, leads LinkTarget, addend FullRangeInt) returns Count
+	let to = wrappingSum(valueOf(part, leads: leads), b: ast.signedToU64Bits(addend))
+	let field = part.placedAt(place)
+	return match kind 'kind'
+		absolute64 gives to
+		imageRelative32 gives wrappingDifference(to, b: part.placement.base)
+		pcRelative32(bias) gives wrappingDifference(to, b: target.sum(field, b: target.sum(kind.width() as Count, b: bias as Count)))
+		sectionRelative32 gives wrappingDifference(to, b: target.sum(part.placement.base, b: part.placement.sectionStartOf(segmentHolding(part.layout, leads: leads))))
+		sectionIndex16 gives wrappingSum(part.placement.sectionOf(segmentHolding(part.layout, leads: leads)), b: ast.signedToU64Bits(addend))
+		distance64 or
 		near21 or
 		branch26 or
 		branch19 or
-		branch14 then panic("objects: a field that only ELF objects relocate, in a part, which takes no member of ELF")
-	end 'from'
-	let way = FieldRange.of(relocation.kind).held(from, to: to, addend: relocation.addend)
-	if not way.isSome() then throw part.layout.reach.memberFault(section, why: PartFault.pastReach(part.layout.reach.sectionAt(section).name.clone(), symbol: referenceName(part.layout.reach, section: section, relocation: relocation)))
-	writeInPart(part, segment: segment, at: at, width: width, value: ast.signedToU64Bits(way.unwrap()))
-end 'relocateSection'
+		branch14 gives wrappingDifference(to, b: field)
+		behind32 gives wrappingDifference(field, b: to)
+		page21 gives wrappingDifference(to and not arm64PageMask, b: field and not arm64PageMask)
+		pageOffset12 gives to and arm64PageMask
+	end 'kind'
+end 'numberOf'
+
+// fieldWritten writes a number into the field of a relocation, and is whether the field holds it.
+function fieldWritten(mutates part PlacedPart, place PartAddress, kind RelocationKind, number Count) returns bool
+	let range = FieldRange.of(kind)
+	if not range.holds(number) then return false
+	let width = kind.width() as Count
+	let runs = instructionBits(kind)
+	if runs.isEmpty() 'whole'
+		writeInPart(part, place: place, width: width, value: number)
+		return true
+	end 'whole'
+	if part.placedAt(place) mod width != 0 then panic("objects: an instruction at a place that is no multiple of its size")
+	var instruction = target.readLittle(table.itemAt(part.segments, at: place.segment.ordinal as Count), at: place.at, width: width)
+	for run in runs 'runs'
+		instruction = run.merged(instruction, number: number shr range.scale)
+	end 'runs'
+	writeInPart(part, place: place, width: width, value: instruction)
+	return true
+end 'fieldWritten'
 
 function segmentHolding(layout PartLayout, leads LinkTarget) returns PartSegment
 	let address = addressOf(layout, leads: leads)
@@ -217,25 +391,32 @@ function segmentHolding(layout PartLayout, leads LinkTarget) returns PartSegment
 	return address.unwrap().segment
 end 'segmentHolding'
 
-function writeInPart(mutates part PlacedPart, segment PartSegment, at Count, width Count, value Count)
-	target.writeLittle(try part.segments.get(segment.ordinal as Count) otherwise panic("objects: a segment past the last"), at: at, width: width, value: value)
+function writeInPart(mutates part PlacedPart, place PartAddress, width Count, value Count)
+	target.writeLittle(try part.segments.get(place.segment.ordinal as Count) otherwise panic("objects: a segment past the last"), at: place.at, width: width, value: value)
 end 'writeInPart'
 
-// wrappingSum is a sum in a word, as the processor adds two addresses.
+// wrappingSum and wrappingDifference are those of two words, as the processor adds and takes away addresses.
 function wrappingSum(a Count, b Count) returns Count
 	return try a + b otherwise table.predecessor(try a - (18446744073709551615 - b) otherwise panic("objects: a sum that no word is short for"))
 end 'wrappingSum'
 
+function wrappingDifference(a Count, b Count) returns Count
+	return wrappingSum(wrappingSum(a, b: not b), b: 1)
+end 'wrappingDifference'
+
 function writeJumps(mutates part PlacedPart) throws PartRefusal
+	let code = part.layout.code()
 	for slot in 0 upto part.layout.reach.slots.count() 'slots'
-		if not table.itemAt(part.layout.reach.slots, at: slot).called then continue 'slots'
+		let imported = table.itemAt(part.layout.reach.slots, at: slot)
+		if not imported.called then continue 'slots'
+		let word = LinkTarget.importedWord(try part.layout.reach.selection.names.places.get(imported.name) otherwise panic("objects: a word of a name that is not of the link"))
 		let at = placeIn(part.layout.jumps, key: slot)
-		writeInPart(part, segment: PartSegment.code, at: at, width: jumpOpcodeBytes, value: jumpOpcode)
-		let past = target.sum(part.placement.startOf(PartSegment.code), b: target.sum(at, b: jumpBytes))
-		let word = target.sum(part.placement.startOf(PartSegment.relocatedConstants), b: placeIn(part.layout.slotOffsets, key: slot))
-		let way = FieldRange.distance().held(past, to: word, addend: 0)
-		if not way.isSome() then throw PartRefusal.tooLarge
-		writeInPart(part, segment: PartSegment.code, at: target.sum(at, b: jumpOpcodeBytes), width: target.u32FieldBytes as Count, value: ast.signedToU64Bits(way.unwrap()))
+		target.copyInto(try part.segments.get(PartSegment.code.ordinal as Count) otherwise panic("objects: a segment past the last"), at: at, src: code.jump)
+		for field in code.jumpFields 'fields'
+			let place = PartAddress.make(PartSegment.code, at: target.sum(at, b: field.at))
+			let number = numberOf(part, place: place, kind: field.kind, leads: word, addend: 0)
+			if not fieldWritten(part, place: place, kind: field.kind, number: number) then throw PartRefusal.tooLarge
+		end 'fields'
 	end 'slots'
 end 'writeJumps'
 
@@ -243,9 +424,13 @@ end 'writeJumps'
 function writeWords(mutates part PlacedPart)
 	for i in 0 upto part.layout.reach.words.count() 'words'
 		let leads = table.itemAt(part.layout.reach.words, at: i).clone()
-		let at = table.itemAt(part.layout.wordOffsets, at: i)
-		writeInPart(part, segment: PartSegment.relocatedConstants, at: at, width: ast.wordBytes, value: valueOf(part, leads: leads))
-		if not isFixed(leads) then part.addresses.push(target.sum(part.placement.startOf(PartSegment.relocatedConstants), b: at))
+		let place = PartAddress.make(PartSegment.relocatedConstants, at: table.itemAt(part.layout.wordOffsets, at: i))
+		writeInPart(part, place: place, width: ast.wordBytes, value: valueOf(part, leads: leads))
+		match dutyOf(part.layout.reach, leads: leads) 'duty'
+			nothing then continue 'words'
+			addsImageStart then part.addresses.push(part.placement.placeOf(place))
+			writesAddress then panic("objects: a word of the link's own that the open writes")
+		end 'duty'
 	end 'words'
 end 'writeWords'
 
@@ -258,7 +443,7 @@ function sortRows(mutates part PlacedPart)
 		let from = target.sum(start, b: target.product(order.get(to), b: unwindRowBytes))
 		let into = target.sum(start, b: target.product(to, b: unwindRowBytes))
 		for i in 0 upto unwindRowBytes 'bytes'
-			writeInPart(part, segment: PartSegment.constants, at: target.sum(into, b: i), width: 1, value: table.itemAt(constants, at: target.sum(from, b: i)) as Count)
+			writeInPart(part, place: PartAddress.make(PartSegment.constants, at: target.sum(into, b: i)), width: 1, value: table.itemAt(constants, at: target.sum(from, b: i)) as Count)
 		end 'bytes'
 	end 'rows'
 end 'sortRows'

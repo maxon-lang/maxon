@@ -13,19 +13,10 @@ let unwindRowBytes = 12 as Count
 // What the pieces of a part may leave empty between them past one byte for each of its members' own.
 let partPaddingBytes = 1048576 as Count
 
-// A jump through a word of the part, jmp [rip + distance], and the room that it takes.
-let jumpOpcode = 0x25FF as Count
-
-let jumpOpcodeBytes = 2 as Count
-
-let jumpBytes = 6 as Count
-
-let jumpRoomBytes = 8 as Count
-
 let codeAlignment = 16 as Count
 
-// What stands between pieces of code: int3.
-let codePadding = 0xCC as Byte
+// The most code that a part for arm64 has: a branch reaches this far either way, so within it none needs a jump to help it on.
+let arm64MostCodeBytes = 134217728 as Count
 
 // PartSegment is a run of a part's memory of one protection once the part is open: code that runs, constants, constants that
 // the open writes addresses into first, and data.
@@ -45,6 +36,60 @@ export type SegmentSize
 		return SegmentSize{held: held, size: size}
 	end 'make'
 end 'SegmentSize'
+
+// JumpField is a field of a jump to a name of a dynamic library: how much of the way to the name's word it holds.
+type JumpField
+	var at as Count
+	var kind as RelocationKind
+
+	static function make(at Count, consumes kind RelocationKind) returns JumpField
+		return JumpField{at: at, kind: kind}
+	end 'make'
+end 'JumpField'
+
+// ProcessorCode is what the link writes among the code of a part: a jump through a word, whose fields are zero until it has its
+// place, the room of one, what fills the code that nothing runs, by its offset, and the most code that a part has.
+type ProcessorCode
+	var jump as ByteArray
+	var jumpFields as Array with JumpField
+	var jumpRoom as Count
+	var padding as ByteArray
+	var most as Count
+
+	static function of(arch ast.TargetArch) returns ProcessorCode
+		var padding = ByteArray.create(0)
+		target.encodeTrap(padding, arch: arch)
+		return match arch 'arch'
+			// jmp [rip + distance]
+			x64 gives ProcessorCode{jump: [0xFF, 0x25, 0, 0, 0, 0], jumpFields: [JumpField.make(2, kind: RelocationKind.pcRelative32(0))], jumpRoom: 8, padding: padding, most: partMostBytes}
+			// adrp x16, page; ldr x17, [x16, #offset]; br x17. The ABI keeps the two registers for this.
+			arm64 gives ProcessorCode{jump: [0x10, 0, 0, 0x90, 0x11, 0x02, 0x40, 0xF9, 0x20, 0x02, 0x1F, 0xD6], jumpFields: [JumpField.make(0, kind: RelocationKind.page21), JumpField.make(4, kind: RelocationKind.pageOffset12(3))], jumpRoom: 16, padding: padding, most: arm64MostCodeBytes}
+			wasm32 gives panic("objects: a part for WebAssembly")
+		end 'arch'
+	end 'of'
+end 'ProcessorCode'
+
+// OpenDuty is what is left for the open to do to a word that holds an address.
+union OpenDuty
+	nothing
+	// The image may run elsewhere than the link places it, by which much the word is short.
+	addsImageStart
+	// Only the open knows where the library is that has the name.
+	writesAddress(name Count)
+end 'OpenDuty'
+
+// SetRange is where the sections of a set stand together in a segment.
+type SetRange
+	var segment as PartSegment
+	var start as Count
+	var finish as Count
+
+	static function make(segment PartSegment, start Count, finish Count) returns SetRange
+		return SetRange{segment: segment, start: start, finish: finish}
+	end 'make'
+end 'SetRange'
+
+typealias SetRanges = Array with Option with SetRange
 
 // TableRange is a table of entries of one size in a segment.
 type TableRange
@@ -90,17 +135,40 @@ export type PartLayout
 	var initializers as TableRange
 	// These run from the last to the first.
 	var reversedInitializers as TableRange
+	// What runs at the end: terminators from the last to the first, and then the forward ones.
+	var terminators as TableRange
+	var forwardTerminators as TableRange
+	// Where each set of the reach stands, none for one whose ends nothing asks for.
+	var setRanges as SetRanges
 	var sizes as Array with SegmentSize
-	// The words that the open adds the image's base to.
+	// The words that the open adds the image's base to, and those that it writes the address of a library's name into.
 	var addresses as Count
+	var importedAddresses as Count
+	// The entries of call frames that the image's table has a row for.
+	var frames as Count
 
 	static function of(consumes reach PartReach, consumes order table.Places, consumes pieces PieceOrders) returns PartLayout
-		return PartLayout{reach: reach, order: order, pieces: pieces, offsets: table.IntMap.new(), commons: table.Places.create(0), jumps: table.IntMap.new(), slots: table.Places.create(0), slotOffsets: table.IntMap.new(), wordOffsets: table.Places.create(0), rows: TableRange.make(0, count: 0), statusInitializers: TableRange.make(0, count: 0), initializers: TableRange.make(0, count: 0), reversedInitializers: TableRange.make(0, count: 0), sizes: Array.create(0), addresses: 0}
+		return PartLayout{reach: reach, order: order, pieces: pieces, offsets: table.IntMap.new(), commons: table.Places.create(0), jumps: table.IntMap.new(), slots: table.Places.create(0), slotOffsets: table.IntMap.new(), wordOffsets: table.Places.create(0), rows: TableRange.make(0, count: 0), statusInitializers: TableRange.make(0, count: 0), initializers: TableRange.make(0, count: 0), reversedInitializers: TableRange.make(0, count: 0), terminators: TableRange.make(0, count: 0), forwardTerminators: TableRange.make(0, count: 0), setRanges: SetRanges.create(0), sizes: Array.create(0), addresses: 0, importedAddresses: 0, frames: 0}
 	end 'of'
 
 	export function sizeOf(segment PartSegment) returns borrowed SegmentSize
 		return table.itemAt(sizes, at: segment.ordinal as Count)
 	end 'sizeOf'
+
+	// frameCount is how many functions of the part have an entry by which the system unwinds them.
+	export function frameCount() returns Count
+		return frames
+	end 'frameCount'
+
+	// placementBase is what the places of the part count from, where its image is loaded at an address: that address where the
+	// system leaves it there, and the image's own start where it may not.
+	export function placementBase(loadedAt Count) returns Count
+		return 0 if reach.selection.request.image.moves else loadedAt
+	end 'placementBase'
+
+	function code() returns ProcessorCode
+		return ProcessorCode.of(reach.selection.request.image.arch)
+	end 'code'
 
 	function segmentOf(section Count) returns PartSegment
 		return (try pieces.get(section) otherwise panic("objects: a section without a place")).segment
@@ -158,8 +226,10 @@ export function laidPart(consumes reach PartReach) returns PartLayout throws Par
 	for section in layout.order.clone() 'sections'
 		try laySection(layout, section: section, cursors: cursors, room: room)
 	end 'sections'
+	layout.setRanges = setRangesOf(layout)
 	try layCommons(layout, cursors: cursors, room: room)
 	try layJumps(layout, cursors: cursors, room: room)
+	if table.itemAt(cursors, at: PartSegment.code.ordinal as Count).at > layout.code().most then throw PartRefusal.codeTooLarge
 	try layWords(layout, cursors: cursors, room: room)
 	for cursor in cursors 'sizes'
 		layout.sizes.push(SegmentSize.make(cursor.held, size: cursor.at))
@@ -176,37 +246,42 @@ function memberBytes(selection PartSelection) returns Count
 	return total
 end 'memberBytes'
 
-// isRunTimeAddress is whether a relocation of a section writes an address that is known only where the image runs.
-function isRunTimeAddress(reach PartReach, section Count, relocation Relocation) returns bool
-	return isAbsolute(relocation.kind) and not isFixed(knownTarget(reach, m: table.itemAt(reach.selection.names.memberOf, at: section), relocation: relocation))
-end 'isRunTimeAddress'
+// dutyAt is what a relocation of a section leaves to the open.
+function dutyAt(reach PartReach, section Count, relocation Relocation) returns OpenDuty
+	if not isAbsolute(relocation.kind) then return OpenDuty.nothing
+	return dutyOf(reach, leads: knownTarget(reach, m: table.itemAt(reach.selection.names.memberOf, at: section), relocation: relocation))
+end 'dutyAt'
 
-// isFixed is whether a target is one address wherever the image runs.
-function isFixed(leads LinkTarget) returns bool
+// dutyOf is what a word that holds the address of a target leaves to the open.
+function dutyOf(reach PartReach, leads LinkTarget) returns OpenDuty
 	return match leads 'leads'
-		absolute gives true
+		absolute gives OpenDuty.nothing
+		importedAddress(name) gives OpenDuty.writesAddress(name)
 		section or
 		common or
 		imageStart or
 		imported or
 		importedWord or
-		importedAddress or
 		word or
 		setStart or
-		setStop gives false
+		setStop gives OpenDuty.addsImageStart if reach.selection.request.image.moves else OpenDuty.nothing
 		missing gives panic("objects: a missing name in a part that is laid")
 	end 'leads'
-end 'isFixed'
+end 'dutyOf'
 
-// addressedFamilies are the families of constants of which a section holds an address: they stay side by side, so every
-// section of one goes to the constants that the open writes.
+// addressedFamilies are the families of constants of which a section holds an address that is known only at the open: they stay
+// side by side, so every section of one goes to the constants that the open writes.
 function addressedFamilies(reach PartReach) returns table.StringMap with bool
 	var families = table.StringMap.new() as table.StringMap with bool
 	for section in reach.sections 'sections'
 		let held = reach.sectionAt(section)
 		if families.has(held.family) then continue 'sections'
 		for relocation in held.relocations 'relocations'
-			if not isRunTimeAddress(reach, section: section, relocation: relocation) then continue 'relocations'
+			match dutyAt(reach, section: section, relocation: relocation) 'duty'
+				nothing then continue 'relocations'
+				addsImageStart or
+				writesAddress then break
+			end 'duty'
 			families.insert(held.family.clone(), value: true)
 			break 'relocations'
 		end 'relocations'
@@ -222,15 +297,16 @@ function pieceOrder(section ObjectSection, addressed table.StringMap with bool) 
 		statusInitializers gives PieceOrder.make(PartSegment.relocatedConstants, rank: 0)
 		initializers gives PieceOrder.make(PartSegment.relocatedConstants, rank: 1)
 		reversedInitializers gives PieceOrder.make(PartSegment.relocatedConstants, rank: 2)
-		constants gives PieceOrder.make(constants, rank: 3)
-		unwindData gives PieceOrder.make(constants, rank: 4)
+		terminators gives PieceOrder.make(PartSegment.relocatedConstants, rank: 3)
+		forwardTerminators gives PieceOrder.make(PartSegment.relocatedConstants, rank: 4)
+		constants gives PieceOrder.make(constants, rank: 5)
+		unwindData gives PieceOrder.make(constants, rank: 6)
+		// An entry of code points back at what it shares with others, so that comes first.
+		frameShared gives PieceOrder.make(constants, rank: 7)
+		frameEntry gives PieceOrder.make(constants, rank: 8)
 		data gives PieceOrder.make(PartSegment.data, rank: 0)
 		// Zeros come last, so that no byte of theirs is held.
 		zero gives PieceOrder.make(PartSegment.data, rank: 1)
-		frameShared or
-		frameEntry or
-		terminators or
-		forwardTerminators gives panic("objects: the section {section.name} of an ELF object in a part, which takes no member of ELF")
 		threadLocal or
 		discarded or
 		directives gives panic("objects: a section of {section.name} in a part")
@@ -295,10 +371,39 @@ function laySection(mutates layout PartLayout, section Count, mutates cursors Ar
 	(try cursors.get(segment) otherwise panic("objects: a segment past the last")).at = finish
 	if held.contents.isSome() then (try cursors.get(segment) otherwise panic("objects: a segment past the last")).held = finish
 	if entry.isSome() then countEntries(layout, kind: held.kind, at: at, count: try held.size / entry.unwrap() otherwise panic("objects: a table of entries of no size"))
+	if held.kind == SectionKind.frameEntry then layout.frames = table.successor(layout.frames)
 	for relocation in held.relocations 'relocations'
-		if isRunTimeAddress(layout.reach, section: section, relocation: relocation) then layout.addresses = table.successor(layout.addresses)
+		countDuty(layout, duty: dutyAt(layout.reach, section: section, relocation: relocation))
 	end 'relocations'
 end 'laySection'
+
+function countDuty(mutates layout PartLayout, duty OpenDuty)
+	match duty 'duty'
+		addsImageStart then layout.addresses = table.successor(layout.addresses)
+		writesAddress then layout.importedAddresses = table.successor(layout.importedAddresses)
+		nothing then return
+	end 'duty'
+end 'countDuty'
+
+// setRangesOf are where the sections of each set stand, which are one family of one kind and so side by side.
+function setRangesOf(layout PartLayout) returns SetRanges
+	var ranges = SetRanges.create(0)
+	for set in layout.reach.linkSets 'sets'
+		if not set.isAsked 'unasked'
+			ranges.push(Option.none)
+			continue 'sets'
+		end 'unasked'
+		let first = table.itemAt(set.sections, at: 0)
+		var range = SetRange.make(layout.segmentOf(first), start: layout.offsetOf(first), finish: 0)
+		for section in set.sections 'sections'
+			let at = layout.offsetOf(section)
+			range.start = min(range.start, at)
+			range.finish = max(range.finish, target.sum(at, b: layout.reach.sectionAt(section).size))
+		end 'sections'
+		ranges.push(Option.some(range))
+	end 'sets'
+	return ranges
+end 'setRangesOf'
 
 // fieldAlignment is what the fields of a table that the system or the open reads are aligned to.
 function fieldAlignment(kind SectionKind) returns Count
@@ -311,8 +416,8 @@ function countEntries(mutates layout PartLayout, kind SectionKind, at Count, cou
 		statusInitializers then layout.statusInitializers = extended(layout.statusInitializers, at: at, count: count)
 		initializers then layout.initializers = extended(layout.initializers, at: at, count: count)
 		reversedInitializers then layout.reversedInitializers = extended(layout.reversedInitializers, at: at, count: count)
-		terminators or
-		forwardTerminators then panic("objects: a table of terminators in a part, which takes no member of ELF")
+		terminators then layout.terminators = extended(layout.terminators, at: at, count: count)
+		forwardTerminators then layout.forwardTerminators = extended(layout.forwardTerminators, at: at, count: count)
 		code or
 		constants or
 		data or
@@ -366,11 +471,12 @@ function layPiece(segment PartSegment, alignment Count, size Count, mutates curs
 end 'layPiece'
 
 function layJumps(mutates layout PartLayout, mutates cursors Array with SegmentCursor, mutates room PartRoom) throws PartRefusal
+	let jumpRoom = layout.code().jumpRoom
 	var alignment = codeAlignment
 	for slot in 0 upto layout.reach.slots.count() 'slots'
 		if not layout.reach.slots.get(slot).called then continue 'slots'
-		layout.jumps.insert(slot, value: try layPiece(PartSegment.code, alignment: alignment, size: jumpRoomBytes, cursors: cursors, room: room))
-		alignment = jumpRoomBytes
+		layout.jumps.insert(slot, value: try layPiece(PartSegment.code, alignment: alignment, size: jumpRoom, cursors: cursors, room: room))
+		alignment = jumpRoom
 	end 'slots'
 end 'layJumps'
 
@@ -398,8 +504,8 @@ function layWords(mutates layout PartLayout, mutates cursors Array with SegmentC
 		layout.slotOffsets.insert(slot, value: try layPiece(PartSegment.relocatedConstants, alignment: ast.wordBytes, size: ast.wordBytes, cursors: cursors, room: room))
 	end 'slots'
 	layout.slots = slots
-	for pointed in layout.reach.words 'words'
+	for pointed in layout.reach.words.clone() 'words'
 		layout.wordOffsets.push(try layPiece(PartSegment.relocatedConstants, alignment: ast.wordBytes, size: ast.wordBytes, cursors: cursors, room: room))
-		if not isFixed(pointed) then layout.addresses = table.successor(layout.addresses)
+		countDuty(layout, duty: dutyOf(layout.reach, leads: pointed))
 	end 'words'
 end 'layWords'

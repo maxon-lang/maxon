@@ -1,0 +1,725 @@
+// The bytes of a part of ELF objects at the places that an image that stays where it is linked gives it, and the table by which
+// its worker opens it: each relocation at its bounds, by the ABIs of the two processors, and the archives under
+// tests/support/objects/static/elf against what ld.lld says of them.
+
+// Where the image starts in these tests, whose parts count from there. With part.maxtest's segments the code of a part starts
+// at 0x500000, its constants at 0x600000, those that the open writes at 0x700000 and its data at 0x800000.
+let fixedImageBase = 0x400000 as Count
+
+function fixedPlacement(codeAt Count = codeStart, constantsAt Count = constantsStart, relocatedAt Count = relocatedStart, dataAt Count = dataStart) returns PartPlacement
+	return PartPlacement.make(fixedImageBase, starts: [codeAt, constantsAt, relocatedAt, dataAt], sections: [1 as Count, 2, 3, 4], sectionStarts: [codeAt, constantsAt, relocatedAt, dataAt])
+end 'fixedPlacement'
+
+// bareSupport is a support archive of the routine alone that starts a part, which asks for nothing. Its code is the first of the
+// part's, and is empty where main is to stand where the segment starts.
+function bareSupport(machine Count, routineBytes Count = 0) returns LinkArchive
+	var routine = elfDefiner([partStartRoutine])
+	setBytes(routine, section: 1, bytes: zeros(routineBytes))
+	return elfLink("support", objects: [routine], machine: machine)
+end 'bareSupport'
+
+function bareRequest(objects ElfCraftings, machine Count, functions ast.StringList = ["main"], opens bool = false) returns PartRequest
+	return PartRequest.make(functions.clone(), own: [elfLink("a", objects: objects, machine: machine)], support: bareSupport(machine), system: elfSystemIndex(machine), opensLibraries: opens, platform: platformOf(machine))
+end 'bareRequest'
+
+// bareMaking is the part of the main of one archive "a" of objects, at fixedPlacement.
+function bareMaking(objects ElfCraftings, machine Count = target.elfMachineX64, opens bool = false, consumes placement PartPlacement = fixedPlacement()) returns Making
+	return makingOf(bareRequest(objects, machine: machine, opens: opens), placement: placement)
+end 'bareMaking'
+
+// addressOfSection is where the image has a section, by its link number.
+function addressOfSection(part PlacedPart, section Count) returns Count
+	return target.sum(part.placement.startOf(part.layout.segmentOf(section)), b: part.layout.offsetOf(section))
+end 'addressOfSection'
+
+// ownSection is the link number of a section of the first object of the type's first archive, by its number in the object.
+function ownSection(part PlacedPart, section Count) returns Count
+	for member in part.layout.reach.selection.members 'members'
+		if member.archive == 0 and member.at == 0 then return target.sum(member.firstSection, b: table.predecessor(section))
+	end 'members'
+	panic("elf placed test: the first object is not taken")
+end 'ownSection'
+
+// setBytes gives a section of a crafted object its bytes.
+function setBytes(mutates object ElfCrafting, section Count, consumes bytes ByteArray)
+	let at = table.predecessor(section)
+	var held = table.itemAt(object.sections, at: at).clone()
+	held.size = bytes.count()
+	held.bytes = bytes
+	table.setItemAt(object.sections, at: at, value: held)
+end 'setBytes'
+
+// referAt gives a section a relocation at a place, with an addend.
+function referAt(mutates object ElfCrafting, section Count, at Count, number Count, symbol Count, addend FullRangeInt = 0)
+	(try object.relocations.get(table.predecessor(section)) otherwise panic("elf placed test: no such section")).append(relaEntry(at, number: number, symbol: symbol, addend: ast.signedToU64Bits(addend)))
+end 'referAt'
+
+// relocatedField is the field at offset 4 of 16 bytes of 0xAA that a relocation leaves, in hexadecimal digits, or why there is
+// none, `past` where the field does not hold what is computed. The bytes are main's or, with inData, those of a section of constants, and what the relocation names is the symbol far,
+// at the start of a section of data.
+function relocatedField(machine Count, number Count, before Count, addend FullRangeInt, inData bool = false, at Count = 4, width Count = 4, consumes placement PartPlacement = fixedPlacement()) returns String
+	var object = ElfCrafting.start()
+	let code = object.section(".text", flags: flagsCode)
+	let constants = object.section(".rodata", flags: flagsConstants)
+	let data = object.section(".data", flags: flagsData)
+	_ = object.defined("main", section: code)
+	let far = object.defined("far", section: data)
+	let holder = constants if inData else code
+	for section in [code, constants] 'holders'
+		var bytes = filled(16, fill: 0xAA)
+		if section == holder then target.writeLittle(bytes, at: at, width: width, value: before)
+		setBytes(object, section: section, bytes: bytes)
+	end 'holders'
+	referAt(object, section: holder, at: at, number: number, symbol: far, addend: addend)
+	let making = bareMaking([object], machine: machine, placement: placement)
+	if not making.part.isSome() then return "past" if making.refusal == "a(0.obj): past reach far in {".rodata" if inData else ".text"}" else making.refusal.clone()
+	let start = addressOfSection(making.placed(), section: ownSection(making.placed(), section: holder))
+	for byte in 0 upto 16 'around'
+		let isField = byte >= at and byte < target.sum(at, b: width)
+		if not isField and numberAt(making.placed(), address: target.sum(start, b: byte), width: 1) != 0xAA then return "the byte at {byte} is written"
+	end 'around'
+	let field = numberAt(making.placed(), address: target.sum(start, b: at), width: width)
+	return "{field:016x}" if width == 8 else "{field:08x}"
+end 'relocatedField'
+
+// hexNumber is the number that hexadecimal digits say.
+function hexNumber(digits String) returns Count
+	var number = 0 as Count
+	for byte in try Hex.decode(digits) otherwise panic("elf placed test: {digits} are no digits") 'bytes'
+		number = target.sum(target.product(number, b: 256), b: byte as Count)
+	end 'bytes'
+	return number
+end 'hexNumber'
+
+// expectFields holds relocations to rows, each as their numbers, the kind of the section that they are in, the field before them, and
+// for each addend the field after it, `past` where it holds no such number.
+function expectFields(rows ast.StringList, machine Count) throws TestFailure
+	for row in rows 'rows'
+		let parts = row.split(": ")
+		let said = table.itemAt(parts, at: 0).split(" ")
+		let digits = table.itemAt(said, at: 2)
+		for number in table.itemAt(said, at: 0).split(",") 'numbers'
+			for pair in table.itemAt(parts, at: 1).split(", ") 'addends'
+				let words = pair.split(" ")
+				let addend = ast.u64BitsToSigned(signedWord(table.itemAt(words, at: 0)))
+				let received = relocatedField(machine, number: decimal(number), before: hexNumber(digits), addend: addend, inData: table.itemAt(said, at: 1) == "constants", width: digits.byteLength() / 2)
+				try Expect.equal("{number} {addend}: {received}", expected: "{number} {pair.replace(" ", with: ": ")}")
+			end 'addends'
+		end 'numbers'
+	end 'rows'
+end 'expectFields'
+
+// Below S is far's address, 0x800000, P the field's, 0x500004 in code and 0x600004 in constants, and G that of the first word,
+// 0x700000. So S - P is 0x2FFFFC = 3145724 in code and 0x1FFFFC = 2097148 in constants, and G - P is 2097148 in code.
+
+test 'each relocation of x64 writes what its ABI computes, up to the least and the greatest that its field holds'
+	try expectFields(["2,4 code ffffffff: -4 002ffff8, -2150629372 80000000, -2150629373 past, 2144337923 7fffffff, 2144337924 past", "2 constants ffffffff: -2149580796 80000000, -2149580797 past, 2145386499 7fffffff, 2145386500 past", "9,41,42 code ffffffff: -5 001ffff7, -2149580796 80000000, -2149580797 past, 2145386499 7fffffff, 2145386500 past", "24 constants ffffffffffffffff: -2097149 ffffffffffffffff, 9223372036852678659 7fffffffffffffff, 9223372036852678660 8000000000000000", "1 constants ffffffffffffffff: 16 0000000000800010, -8388609 ffffffffffffffff, -8388608 0000000000000000"] as ast.StringList, machine: target.elfMachineX64) // PC32 and PLT32 are S + A - P in 32 signed bits: -2^31 - 3145724 and 2^31 - 1 - 3145724 are the least and the greatest addend. // GOTPCREL and its two forms that a linker may rewrite are G + A - P, where the member's own code still loads the word. // PC64 is S + A - P in 64 bits, a word that every number of them has: 2^63 - 1 - 2097148 gives the greatest, and one more the least. // 64 is S + A: the last address is 2^64 - 1, at -8388609 from 0x800000, and one more is the first.
+end 'each relocation of x64 writes what its ABI computes, up to the least and the greatest that its field holds'
+
+test 'each relocation of arm64 puts what its ABI computes into the bits of its instruction alone, up to the bounds of its field'
+	try expectFields(["283 code 97ffffff: -137363452 96000000, -137363456 past, 131072000 95ffffff, 131072004 past, 2 past", "282 code 17ffffff: -137363452 16000000, -137363456 past, 131072000 15ffffff, 131072004 past", "280 code 54ffffe1: -4194300 54800001, -4194304 past, -2097152 547fffe1, -2097148 past", "279 code b76fffe3: -3178492 b76c0003, -3178496 past, -3112960 b76bffe3, -3112956 past", "275,276 code f0ffffe3: -4298113024 90800003, -4298113025 past, 4291821567 f07fffe3, 4291821568 past", "274 code 70ffffe3: -4194300 10800003, -4194301 past, -2097149 707fffe3, -2097148 past", "273 code 58ffffe3: -4194300 58800003, -4194304 past, -2097152 587fffe3, -2097148 past, -2097154 past", "277 code 912aa883: 0 91000083, 4095 913ffc83, 4096 91000083, -1 913ffc83", "278 code 396aa883: 0 39400083, 4095 397ffc83, 4096 39400083", "284 code 796aa883: 0 79400083, 4094 795ffc83, 4095 past, 4096 79400083", "285 code b96aa883: 0 b9400083, 4092 b94ffc83, 4094 past, 4096 b9400083", "286 code f96aa883: 0 f9400083, 4088 f947fc83, 4092 past, 4096 f9400083", "299 code 3deaa883: 0 3dc00083, 4080 3dc3fc83, 4088 past, 4096 3dc00083", "261 constants ffffffff: -2149580796 80000000, -2149580797 past, 2145386499 7fffffff, 2145386500 past", "260 constants ffffffffffffffff: -2097149 ffffffffffffffff, 9223372036852678659 7fffffffffffffff, 9223372036852678660 8000000000000000", "257 constants ffffffffffffffff: 16 0000000000800010, -8388609 ffffffffffffffff, -8388608 0000000000000000"] as ast.StringList, machine: target.elfMachineArm64) // CALL26 and JUMP26 are S + A - P in words, in the low 26 bits of bl and b: from -2^27, whose bits are 0x2000000, to 2^27 - 4, // whose are 0x1FFFFFF. An instruction stands at a multiple of 4 alone. // CONDBR19 is S + A - P in words, in bits 5 to 23 of b.ne, whose condition is 1: from -2^20 to 2^20 - 4. // TSTBR14 has bits 5 to 18, from -2^15 to 2^15 - 4, of tbnz x3, #45, whose bit is in bits 31 and 19 to 23. // ADR_PREL_PG_HI21 is the page of S + A less that of P, 0x500000, in pages: from -2^20 to 2^20 - 1. adrp x3 has the low two bits // in 29 and 30 and the rest in 5 to 23. The greatest addend leads to the last byte of the last page, and its _NC form is as far. // ADR_PREL_LO21 is S + A - P in bytes, in the same bits of adr: from -2^20 to 2^20 - 1. // LD_PREL_LO19 is S + A - P in words, in bits 5 to 23 of ldr x3 from there. // The _LO12_NC forms are the low 12 bits of S + A, counted in what the instruction loads, in bits 10 to 21, and past the // last of a page goes the first of the next: add x3, x4; ldrb w3, [x4]; ldrh w3; ldr w3; ldr x3; ldr q3. // PREL32, PREL64 and ABS64 are as x64's PC32, PC64 and 64.
+end 'each relocation of arm64 puts what its ABI computes into the bits of its instruction alone, up to the bounds of its field'
+
+test 'a reference of arm64 to a word reaches it as far as its instruction does'
+	// The word G is the first thing of its segment, and the segment is moved about the code. Each row has the relocation, the instruction
+	// before it, its offset in the code, where the code starts, G, both from the image's start, and the instruction after.
+	for row in ["311 f0ffffe3 4 0000100000 01000ff000 f07fffe3", "311 f0ffffe3 4 0000100000 0100100000 past", "311 f0ffffe3 4 0100300000 0000300000 90800003", "311 f0ffffe3 4 0100301000 0000300000 past", "312 f96aa883 4 0000100000 0000300000 f9400083", "312 f96aa883 4 0000100000 0000300ff8 f947fc83", "312 f96aa883 4 0000100000 0000301000 f9400083", "309 58ffffe3 4 0000100000 0000200000 587fffe3", "309 58ffffe3 0 0000100000 0000200000 past", "309 58ffffe3 0 0000400000 0000300000 58800003", "309 58ffffe3 4 0000400000 0000300000 past"] as ast.StringList 'rows' // ADR_GOT_PAGE is the page of G less that of P in pages, from -2^20 to 2^20 - 1. // LD64_GOT_LO12_NC is the place of G in its page in words. // GOT_LD_PREL19 is G - P in words of an instruction, from -2^20 to 2^20 - 4.
+		let words = row.split(" ")
+		let placement = fixedPlacement(codeAt: hexNumber(table.itemAt(words, at: 3)), relocatedAt: hexNumber(table.itemAt(words, at: 4)), dataAt: 0x800000)
+		let received = relocatedField(target.elfMachineArm64, number: decimal(table.itemAt(words, at: 0)), before: hexNumber(table.itemAt(words, at: 1)), addend: 0, at: decimal(table.itemAt(words, at: 2)), placement: placement)
+		Expect.equal(received, expected: table.itemAt(words, at: 5), message: row)
+	end 'rows'
+end 'a reference of arm64 to a word reaches it as far as its instruction does'
+
+// bitsOf are the signed number of some bits of an instruction, taken apart by hand and not by what wrote them.
+function bitsOf(instruction Count, at Count, count Count) returns Count
+	let past = try (1 as Count) shl count otherwise panic("elf placed test: bits past a word")
+	return target.signExtended((instruction shr at) mod past, bits: count)
+end 'bitsOf'
+
+function lowBits(instruction Count) returns Count
+	return (instruction shr 10) and 0xFFF
+end 'lowBits'
+
+// adrBits are the signed number of adr and adrp.
+function adrBits(instruction Count) returns Count
+	let high = bitsOf(instruction, at: 5, count: 19)
+	return wrappingSum(wrappingSum(wrappingSum(high, b: high), b: wrappingSum(high, b: high)), b: (instruction shr 29) and 3)
+end 'adrBits'
+
+// timesPowerOfTwo is a signed number doubled some times.
+function timesPowerOfTwo(number Count, power Count) returns Count
+	var product = number
+	for _ in 0 upto power 'doubled'
+		product = wrappingSum(product, b: product)
+	end 'doubled'
+	return product
+end 'timesPowerOfTwo'
+
+// FieldLead is what a field tells of the place that it leads to: its address, the address of its page, or its place in its page.
+union FieldLead
+	whole(address Count)
+	page(address Count)
+	inPage(at Count)
+end 'FieldLead'
+
+let arm64Page = 4096 as Count
+
+// leadOf is what the field of a relocation by its name in the ABI says, at an address from the image's start.
+function leadOf(part PlacedPart, address Count, kind String) returns FieldLead
+	let word = numberAt(part, address: address, width: 4)
+	let page = target.alignDown(address, alignment: arm64Page)
+	return match kind 'kind'
+		"R_X86_64_64" gives FieldLead.whole(wrappingDifference(numberAt(part, address: address, width: 8), b: fixedImageBase))
+		"R_AARCH64_ABS64" gives FieldLead.whole(wrappingDifference(numberAt(part, address: address, width: 8), b: fixedImageBase))
+		"R_X86_64_PC64" gives FieldLead.whole(wrappingSum(address, b: numberAt(part, address: address, width: 8)))
+		"R_AARCH64_PREL64" gives FieldLead.whole(wrappingSum(address, b: numberAt(part, address: address, width: 8)))
+		"R_X86_64_PC32" gives FieldLead.whole(farther(address, distance: word))
+		"R_X86_64_PLT32" gives FieldLead.whole(farther(address, distance: word))
+		"R_X86_64_GOTPCREL" gives FieldLead.whole(farther(address, distance: word))
+		"R_X86_64_GOTPCRELX" gives FieldLead.whole(farther(address, distance: word))
+		"R_X86_64_REX_GOTPCRELX" gives FieldLead.whole(farther(address, distance: word))
+		"R_AARCH64_PREL32" gives FieldLead.whole(farther(address, distance: word))
+		"R_AARCH64_CALL26" gives FieldLead.whole(wrappingSum(address, b: timesPowerOfTwo(bitsOf(word, at: 0, count: 26), power: 2)))
+		"R_AARCH64_JUMP26" gives FieldLead.whole(wrappingSum(address, b: timesPowerOfTwo(bitsOf(word, at: 0, count: 26), power: 2)))
+		"R_AARCH64_CONDBR19" gives FieldLead.whole(wrappingSum(address, b: timesPowerOfTwo(bitsOf(word, at: 5, count: 19), power: 2)))
+		"R_AARCH64_LD_PREL_LO19" gives FieldLead.whole(wrappingSum(address, b: timesPowerOfTwo(bitsOf(word, at: 5, count: 19), power: 2)))
+		"R_AARCH64_TSTBR14" gives FieldLead.whole(wrappingSum(address, b: timesPowerOfTwo(bitsOf(word, at: 5, count: 14), power: 2)))
+		"R_AARCH64_ADR_PREL_LO21" gives FieldLead.whole(wrappingSum(address, b: adrBits(word)))
+		"R_AARCH64_ADR_PREL_PG_HI21" gives FieldLead.page(wrappingSum(page, b: timesPowerOfTwo(adrBits(word), power: 12)))
+		"R_AARCH64_ADR_PREL_PG_HI21_NC" gives FieldLead.page(wrappingSum(page, b: timesPowerOfTwo(adrBits(word), power: 12)))
+		"R_AARCH64_ADR_GOT_PAGE" gives FieldLead.page(wrappingSum(page, b: timesPowerOfTwo(adrBits(word), power: 12)))
+		"R_AARCH64_ADD_ABS_LO12_NC" gives FieldLead.inPage(lowBits(word))
+		"R_AARCH64_LDST8_ABS_LO12_NC" gives FieldLead.inPage(lowBits(word))
+		"R_AARCH64_LDST16_ABS_LO12_NC" gives FieldLead.inPage(timesPowerOfTwo(lowBits(word), power: 1))
+		"R_AARCH64_LDST32_ABS_LO12_NC" gives FieldLead.inPage(timesPowerOfTwo(lowBits(word), power: 2))
+		"R_AARCH64_LDST64_ABS_LO12_NC" gives FieldLead.inPage(timesPowerOfTwo(lowBits(word), power: 3))
+		"R_AARCH64_LD64_GOT_LO12_NC" gives FieldLead.inPage(timesPowerOfTwo(lowBits(word), power: 3))
+		"R_AARCH64_LDST128_ABS_LO12_NC" gives FieldLead.inPage(timesPowerOfTwo(lowBits(word), power: 4))
+		default gives panic("elf placed test: a fact of the relocation {kind}")
+	end 'kind'
+end 'leadOf'
+
+// leadsThere is whether a field leads to an address from the image's start.
+function leadsThere(lead FieldLead, address Count) returns bool
+	return match lead 'lead'
+		whole(led) gives led == address
+		page(led) gives led == target.alignDown(address, alignment: arm64Page)
+		inPage(at) gives at == address mod arm64Page
+	end 'lead'
+end 'leadsThere'
+
+// jumpedWord is the word through which the jump at an address goes, from the image's start.
+function jumpedWord(part PlacedPart, address Count) returns Count
+	if part.layout.reach.selection.request.image.arch == ast.TargetArch.x64 'x64'
+		if numberAt(part, address: address, width: 2) != 0x25FF then panic("elf placed test: no jump at {address}")
+		return farther(target.sum(address, b: 6), distance: numberAt(part, address: target.sum(address, b: 2), width: 4))
+	end 'x64'
+	let page = numberAt(part, address: address, width: 4)
+	let load = numberAt(part, address: target.sum(address, b: 4), width: 4)
+	// adrp x16, ldr x17, [x16] and br x17 without the bits of the way to the word.
+	if (page and 0x9F00001F) != 0x90000010 or (load and 0xFFC003FF) != 0xF9400211 or numberAt(part, address: target.sum(address, b: 8), width: 4) != 0xD61F0220 then panic("elf placed test: no jump at {address}")
+	return target.sum(wrappingSum(target.alignDown(address, alignment: arm64Page), b: timesPowerOfTwo(adrBits(page), power: 12)), b: target.product(lowBits(load), b: 8))
+end 'jumpedWord'
+
+// digitsOf are hexadecimal digits written apart.
+function digitsOf(text String) returns String
+	return text.replace(" ", with: "")
+end 'digitsOf'
+
+test 'a call of a name of the system goes through a jump of its processor, with traps between the pieces of the code'
+	// Of 18 bytes of code, the last two stand past the last whole instruction, which no compiler writes: the traps after them stand
+	// at the multiples of 4 all the same.
+	var object = elfCaller("main", calls: ["free", "qsort"], number: relocationCall)
+	var code = words([0x94000000, 0, 0x94000000, 0])
+	code.append(zeros(2))
+	setBytes(object, section: 1, bytes: code)
+	let making = bareMaking([object], machine: target.elfMachineArm64)
+	try Expect.equal(making.refusal, expected: "")
+	// main at 0x500000 calls the jumps at 0x500020 and 0x500030, 8 and 10 instructions on: bl. The words are at 0x700000 and 0x700008, 0x200 pages on: adrp x16; ldr x17, [x16, #0] and [x16, #8]; br x17; brk.
+	Expect.equal(hexOf(making.placed(), segment: PartSegment.code), expected: digitsOf("08000094 00000000 0a000094 00000000 0000 20d4 000020d4 000020d4 000020d4 10100090 110240f9 20021fd6 000020d4 10100090 110640f9 20021fd6 000020d4"))
+	Expect.equal(hexOf(making.placed(), segment: PartSegment.relocatedConstants), expected: "00000000000000000000000000000000")
+	let ofX64 = bareMaking([elfCaller("main", calls: ["free", "qsort"])])
+	try Expect.equal(ofX64.refusal, expected: "")
+	// The same on x64, where no addend takes the 4 bytes of the call's own field off: 0x500020 - 0x500000, 0x500028 - 0x500008,
+	// 0x700000 - 0x500026 and 0x700008 - 0x50002E.
+	Expect.equal(hexOf(ofX64.placed(), segment: PartSegment.code), expected: digitsOf("2000000000000000 2000000000000000 0000000000000000 cccccccccccccccc ff25daff1f00cccc ff25daff1f00cccc"))
+	Expect.equal(jumpedWord(ofX64.placed(), address: 0x100028), expected: slotAddress(ofX64.tableBytes, name: "qsort"))
+end 'a call of a name of the system goes through a jump of its processor, with traps between the pieces of the code'
+
+// wordsOf are the numbers of the words of a segment that a part holds.
+function wordsOf(part PlacedPart, segment PartSegment) returns String
+	let bytes = table.itemAt(part.segments, at: segment.ordinal as Count)
+	var texts = ast.StringList.create(0)
+	for i in 0 upto bytes.count() / ast.wordBytes 'words'
+		texts.push("{target.readLittle(bytes, at: target.product(i, b: ast.wordBytes), width: ast.wordBytes):x}")
+	end 'words'
+	return texts.joined(separator: " ")
+end 'wordsOf'
+
+test 'two references to one target read one word, which has its address where the image stays'
+	for (machine, page, low) in [(target.elfMachineX64, relocationGot, relocationGot), (target.elfMachineArm64, 311 as Count, 312 as Count)] 'machines'
+		var object = elfCaller("main", calls: ast.StringList.create(0))
+		setBytes(object, section: 1, bytes: zeros(48))
+		var symbols = wordTargets(object)
+		symbols.push(object.wanted("nobody", binding: elfSymbolWeak))
+		for (i, symbol) in symbols.enumerated() 'symbols'
+			referAt(object, section: 1, at: target.product(i as Count, b: 8), number: page, symbol: symbol)
+			referAt(object, section: 1, at: target.sum(target.product(i as Count, b: 8), b: 4), number: low, symbol: symbol)
+		end 'symbols'
+		let making = bareMaking([object], machine: machine)
+		try Expect.equal(making.refusal, expected: "")
+		let part = making.placed()
+		Expect.equal(wordsOf(part, segment: PartSegment.relocatedConstants), expected: "800000 800004 800008 7 0")
+		// The first two are names of one place.
+		for (i, held) in [0 as Count, 0, 1, 2, 3, 4].enumerated() 'read'
+			let word = target.sum(relocatedStart, b: target.product(held, b: 8))
+			let at = target.sum(codeStart, b: target.product(i as Count, b: 8))
+			let pageKind = "R_X86_64_GOTPCREL" if machine == target.elfMachineX64 else "R_AARCH64_ADR_GOT_PAGE"
+			let lowKind = "R_X86_64_GOTPCREL" if machine == target.elfMachineX64 else "R_AARCH64_LD64_GOT_LO12_NC"
+			Expect.isTrue(leadsThere(leadOf(part, address: at, kind: pageKind), address: word), message: "the first reference to {i}")
+			Expect.isTrue(leadsThere(leadOf(part, address: target.sum(at, b: 4), kind: lowKind), address: word), message: "the second reference to {i}")
+		end 'read'
+		Expect.equal(rowCount(making.tableBytes, range: target.partTableAddressesOffset), expected: 0)
+		Expect.equal(rowCount(making.tableBytes, range: target.partTableImportedAddressesOffset), expected: 0)
+	end 'machines'
+end 'two references to one target read one word, which has its address where the image stays'
+
+test 'the word of what no image holds is refused, as what it holds the address of is'
+	for (machine, number) in [(target.elfMachineX64, relocationGot), (target.elfMachineArm64, 311 as Count)] 'machines'
+		var object = elfCaller("main", calls: ast.StringList.create(0))
+		let records = object.section(".debug_info", flags: 0)
+		let record = object.defined("record", section: records, binding: elfSymbolLocal)
+		object.refer(1, number: number, symbol: record)
+		Expect.equal(bareMaking([object], machine: machine).refusal, expected: "a(0.obj): unplaced record in .text")
+	end 'machines'
+end 'the word of what no image holds is refused, as what it holds the address of is'
+
+// importedRows are the rows of the words that the open writes the address of a name into, each as where it is, the name and the
+// addend.
+function importedRows(bytes ByteArray) returns String
+	var texts = ast.StringList.create(0)
+	for i in 0 upto rowCount(bytes, range: target.partTableImportedAddressesOffset) 'rows'
+		let row = tableRow(bytes, range: target.partTableImportedAddressesOffset, index: i, rowBytes: target.partTableImportedAddressBytes)
+		let slot = tableRow(bytes, range: target.partTableSlotsOffset, index: wordIn(bytes, at: target.sum(row, b: 8)), rowBytes: target.partTableSlotBytes)
+		texts.push("{wordIn(bytes, at: row):x} {tableText(bytes, row: slot)} {ast.u64BitsToSigned(wordIn(bytes, at: target.sum(row, b: 16)))}")
+	end 'rows'
+	return texts.joined(separator: "; ")
+end 'importedRows'
+
+test 'the open writes the address of a name of the system into data and constants, which it keeps apart from those that are final'
+	for (machine, number) in [(target.elfMachineX64, relocation64), (target.elfMachineArm64, 257 as Count)] 'machines'
+		var object = elfCaller("main", calls: ast.StringList.create(0))
+		let main = 1 as Count
+		let allocator = object.wanted("malloc")
+		let output = object.wanted("stdout")
+		let data = object.section(".data", flags: flagsData, size: 16)
+		referAt(object, section: data, at: 8, number: number, symbol: allocator)
+		let tables = object.section(".data.rel.ro", flags: flagsData, size: 16)
+		referAt(object, section: tables, at: 0, number: number, symbol: main)
+		referAt(object, section: tables, at: 8, number: number, symbol: output, addend: -8)
+		let final = object.section(".rodata", flags: flagsConstants)
+		referAt(object, section: final, at: 0, number: number, symbol: main, addend: 4)
+		let making = bareMaking([object], machine: machine)
+		try Expect.equal(making.refusal, expected: "")
+		let part = making.placed()
+		// The words of malloc and stdout come after the constants that the open writes, in the order of their names.
+		Expect.equal(importedRows(making.tableBytes), expected: "300008 stdout -8; 400008 malloc 0")
+		Expect.equal(slotAddress(making.tableBytes, name: "stdout"), expected: 0x300018)
+		Expect.equal(wordsOf(part, segment: PartSegment.constants), expected: "500004")
+		Expect.equal(numberAt(part, address: relocatedStart, width: 8), expected: 0x500000)
+		Expect.equal(rowCount(making.tableBytes, range: target.partTableAddressesOffset), expected: 0)
+		Expect.equal(making.tableBytes.count(), expected: partTableSize(part.layout, owner: ownerKey))
+	end 'machines'
+end 'the open writes the address of a name of the system into data and constants, which it keeps apart from those that are final'
+
+test 'a slot says whether the part jumps to its name and whether the name may be absent'
+	var object = elfCaller("main", calls: ["qsort"])
+	let absent = object.wanted("theirs", binding: elfSymbolWeak)
+	object.refer(1, number: relocationPlt32, symbol: absent)
+	let quiet = object.wanted("ours", binding: elfSymbolWeak)
+	let output = object.wanted("stdout")
+	setBytes(object, section: 1, bytes: zeros(40))
+	referAt(object, section: 1, at: 16, number: relocationGot, symbol: quiet)
+	referAt(object, section: 1, at: 24, number: relocationGot, symbol: output)
+	let making = bareMaking([object], opens: true)
+	try Expect.equal(making.refusal, expected: "")
+	var texts = ast.StringList.create(0)
+	for i in 0 upto rowCount(making.tableBytes, range: target.partTableSlotsOffset) 'slots'
+		let row = tableRow(making.tableBytes, range: target.partTableSlotsOffset, index: i, rowBytes: target.partTableSlotBytes)
+		texts.push("{libraryOfSlot(making.tableBytes, slot: i)} {tableText(making.tableBytes, row: row)} {wordIn(making.tableBytes, at: target.sum(row, b: 16))}")
+	end 'slots'
+	Expect.equal(texts.joined(separator: "; "), expected: "libc.so.6 qsort 1; libc.so.6 stdout 0; own ours 2; own theirs 3")
+end 'a slot says whether the part jumps to its name and whether the name may be absent'
+
+// The branches of arm64 as numbers of its relocations, with an instruction whose field has all its bits: bl, b, b.ne and tbnz x3, #45.
+let branchesOfArm64 = [(283 as Count, 0x97FFFFFF as Count, 0x94000001 as Count), (282, 0x17FFFFFF, 0x14000001), (280, 0x54FFFFE1, 0x54000021), (279, 0xB76FFFE3, 0xB7680023)]
+
+// branching is an object whose main has one instruction with a relocation of a symbol.
+function branching(number Count, instruction Count, consumes symbol CraftedElfSymbol, addend FullRangeInt = 0) returns ElfCrafting
+	var object = elfCaller("main", calls: ast.StringList.create(0))
+	setBytes(object, section: 1, bytes: words([instruction, 0]))
+	let asked = object.symbol(symbol)
+	referAt(object, section: 1, at: 0, number: number, symbol: asked, addend: addend)
+	return object
+end 'branching'
+
+test 'a branch of arm64 to a name that nobody has goes on with the next instruction wherever the part is, and a call of x64 goes to zero'
+	let nobody = wantedSymbol("nobody", binding: elfSymbolWeak)
+	// The next instruction is one word on: 1 in the field of each. The second part starts past what a branch reaches from zero.
+	for codeAt in [codeStart, 0x10000000] 'places'
+		for (number, before, after) in branchesOfArm64 'branches'
+			let making = bareMaking([branching(number, instruction: before, symbol: nobody.clone())], machine: target.elfMachineArm64, placement: fixedPlacement(codeAt: codeAt))
+			try Expect.equal(making.refusal, expected: "")
+			Expect.equal(numberAt(making.placed(), address: codeAt, width: 4), expected: after, message: "{number} at {codeAt}")
+		end 'branches'
+		// A load of the same field, a distance and an absolute symbol that is defined go to zero itself, so as far as they reach.
+		for (number, symbol) in [(273 as Count, nobody.clone()), (relocationCall, CraftedElfSymbol.make("fixed", binding: elfSymbolGlobal, section: elfSectionAbsolute))] 'others'
+			let near = number == relocationCall and codeAt == codeStart
+			let refusal = bareMaking([branching(number, instruction: 0, symbol: symbol.clone())], machine: target.elfMachineArm64, placement: fixedPlacement(codeAt: codeAt)).refusal.clone()
+			Expect.equal(refusal, expected: "" if near else "a(0.obj): past reach {symbol.name} in .text")
+		end 'others'
+	end 'places'
+	// 0 - 4 - 0x500000.
+	let ofX64 = bareMaking([branching(relocationPlt32, instruction: 0, symbol: nobody, addend: -4)])
+	try Expect.equal(ofX64.refusal, expected: "")
+	Expect.equal(numberAt(ofX64.placed(), address: codeStart, width: 4), expected: 0xFFAFFFFC)
+end 'a branch of arm64 to a name that nobody has goes on with the next instruction wherever the part is, and a call of x64 goes to zero'
+
+test 'the ends of a set are where the first of its sections starts and the last ends, one beside the other'
+	var asking = setAsker(["rows"])
+	setBytes(asking, section: 2, bytes: filled(5, fill: 1))
+	_ = asking.section("other", flags: flagsConstants)
+	_ = asking.wanted("get")
+	var more = elfDefiner(["get"])
+	let last = more.section("rows", flags: flagsConstants)
+	setBytes(more, section: last, bytes: filled(3, fill: 2))
+	let making = bareMaking([asking, more])
+	try Expect.equal(making.refusal, expected: "")
+	// The set stands after the section "other", and its second section at a multiple of 8.
+	Expect.equal(hexOf(making.placed(), segment: PartSegment.constants), expected: digitsOf("0000000000000000 0101010101000000 020202"))
+	Expect.equal(wordsOf(making.placed(), segment: PartSegment.relocatedConstants), expected: "600008 600013")
+end 'the ends of a set are where the first of its sections starts and the last ends, one beside the other'
+
+// runsCode is an object that defines name in code whose first byte is fill, with a section that has the code run.
+function runsCode(name String, section String, fill Byte) returns ElfCrafting
+	var object = elfDefiner([name.clone()])
+	setBytes(object, section: 1, bytes: filled(8, fill: fill))
+	let list = object.section(section, flags: flagsData)
+	referAt(object, section: list, at: 0, number: relocation64, symbol: 1)
+	return object
+end 'runsCode'
+
+// ranBytes are the first bytes of the code that a list of the table has run, in the list's order.
+function ranBytes(making Making, range Count) returns String
+	var firsts = ast.StringList.create(0)
+	for i in 0 upto rowCount(making.tableBytes, range: range) 'entries'
+		let entry = target.sum(wordIn(making.tableBytes, at: range), b: target.product(i, b: 8))
+		let code = wrappingDifference(numberAt(making.placed(), address: entry, width: 8), b: fixedImageBase)
+		firsts.push("{numberAt(making.placed(), address: code, width: 1)}")
+	end 'entries'
+	return firsts.joined(separator: " ")
+end 'ranBytes'
+
+test 'the table has the four lists of what runs at the start and the end, and the routine that runs them'
+	let names = ["a", "b", "c", "d", "e", "f", "g", "h"] as ast.StringList
+	let sections = [".init_array", ".init_array.101", ".preinit_array", ".ctors.00001", ".ctors", ".fini_array.200", ".fini_array", ".dtors"] as ast.StringList
+	var objects = [elfCaller("main", calls: names)] as ElfCraftings
+	for (i, name) in names.enumerated() 'objects'
+		objects.push(runsCode(name, section: table.itemAt(sections, at: i as Count), fill: try (target.sum(i as Count, b: 1)) as Byte otherwise panic("elf placed test: a byte past its range")))
+	end 'objects'
+	var request = bareRequest(objects, machine: target.elfMachineX64)
+	request.archives.pop()
+	request.archives.push(bareSupport(target.elfMachineX64, routineBytes: 8))
+	let making = makingOf(request, placement: fixedPlacement())
+	try Expect.equal(making.refusal, expected: "")
+	Expect.equal(ranBytes(making, range: target.partTableInitializersOffset), expected: "3 2 1")
+	Expect.equal(ranBytes(making, range: target.partTableReversedInitializersOffset), expected: "5 4")
+	Expect.equal(ranBytes(making, range: target.partTableTerminatorsOffset), expected: "6 7")
+	Expect.equal(ranBytes(making, range: target.partTableForwardTerminatorsOffset), expected: "8")
+	Expect.equal(rowCount(making.tableBytes, range: target.partTableStatusInitializersOffset), expected: 0)
+	Expect.equal(rowCount(making.tableBytes, range: target.partTableRowsOffset), expected: 0)
+	Expect.equal(wordIn(making.tableBytes, at: target.partTableStartRoutineOffset), expected: codeStart)
+	Expect.equal(wordIn(craftedMaking([caller(["qsort"])]).tableBytes, at: target.partTableStartRoutineOffset), expected: 0)
+end 'the table has the four lists of what runs at the start and the end, and the routine that runs them'
+
+// framed is an object of functions of 16 bytes each, whose frames are one CIE and an FDE for each function, from the last to the
+// first, by relocations of a number. An FDE that says an address itself has 8 bytes for it.
+function framed(names ast.StringList, number Count = relocationPc32) returns ElfCrafting
+	var object = ElfCrafting.start()
+	let code = object.section(".text", flags: flagsCode, size: target.product(names.count(), b: 16))
+	for (i, name) in names.enumerated() 'functions'
+		_ = object.defined(name, section: code, value: target.product(i as Count, b: 16))
+	end 'functions'
+	let addressBytes = 8 as Count if number == relocation64 else 4
+	var bytes = words([8, 0, 0xC1E])
+	let frames = object.section(elfCallFrames, flags: flagsConstants)
+	for i in 0 upto names.count() 'entries'
+		let at = bytes.count()
+		target.pushU32(bytes, v: target.sum(addressBytes, b: 8))
+		target.pushU32(bytes, v: target.sum(at, b: 4))
+		target.pushZeros(bytes, n: addressBytes)
+		target.pushU32(bytes, v: 16)
+		referAt(object, section: frames, at: target.sum(at, b: 8), number: number, symbol: names.count() - i)
+	end 'entries'
+	setBytes(object, section: frames, bytes: bytes)
+	return object
+end 'framed'
+
+function framesText(part PlacedPart) returns String
+	var texts = ast.StringList.create(0)
+	for frame in part.frames 'frames'
+		texts.push("{frame.code:x} {frame.entry:x}")
+	end 'frames'
+	return texts.joined(separator: "; ")
+end 'framesText'
+
+test 'the entries of call frames stand after those that they share, point back at them and are given by the order of their code'
+	var first = framed(["main", "next"])
+	_ = first.wanted("get")
+	let making = bareMaking([first, framed(["get"])])
+	try Expect.equal(making.refusal, expected: "")
+	// Two CIEs of 12 bytes, then FDEs of 16 at 0x600018, 0x600028 and 0x600038. From their second words the first two go back to
+	// 0x600000, by 0x1C and 0x2C, and the last to 0x60000C, by 0x30. Their code is 0x500010 from 0x600020, 0x500000 from 0x600030, and 0x500020
+	// from 0x600040.
+	Expect.equal(hexOf(making.placed(), segment: PartSegment.constants), expected: digitsOf("08000000 00000000 1e0c0000 08000000 00000000 1e0c0000 0c0000001c000000f0ffefff10000000 0c0000002c000000d0ffefff10000000 0c00000030000000e0ffefff10000000"))
+	Expect.equal(framesText(making.placed()), expected: "100000 200028; 100010 200018; 100020 200038")
+	Expect.equal(making.placed().layout.frameCount(), expected: 3)
+	let absolute = bareMaking([framed(["main", "next"], number: relocation64)])
+	try Expect.equal(absolute.refusal, expected: "")
+	Expect.equal(framesText(absolute.placed()), expected: "100000 200020; 100010 20000c")
+end 'the entries of call frames stand after those that they share, point back at them and are given by the order of their code'
+
+// The sections of code of the test below, whose bytes are the same zeros of the file.
+let bulkBytes = 67108864 as Count
+
+// bulky is an archive of one object with two sections of code of zeros, the first of bulkBytes and the second of what is said.
+function bulky(second Count, calls ast.StringList, machine Count) returns ByteArray
+	var object = elfCaller("main", calls: calls, number: relocationPlt32 if machine == target.elfMachineX64 else relocationCall)
+	let sections = [object.section(".text.a", flags: flagsCode), object.section(".text.b", flags: flagsCode)]
+	var file = object.file(machine)
+	let at = file.count()
+	target.pushZeros(file, n: bulkBytes)
+	for (section, size) in [(table.itemAt(sections, at: 0), bulkBytes), (table.itemAt(sections, at: 1), second)] 'headers'
+		let header = sectionHeaderAt(file, section: section)
+		target.writeLittle(file, at: target.sum(header, b: elfSectionOffsetAt), width: 8, value: at)
+		target.writeLittle(file, at: target.sum(header, b: elfSectionSizeAt), width: 8, value: size)
+	end 'headers'
+	return archiveOfOne(file)
+end 'bulky'
+
+// codeSize is how much code a part of a bulky archive has, or why there is none.
+function codeSize(second Count, machine Count, calls ast.StringList = ast.StringList.create(0)) returns String
+	let archive = openedArchive("a", file: bulky(second, calls: calls, machine: machine), platform: platformOf(machine))
+	let request = PartRequest.make(["main"], own: [archive], support: bareSupport(machine), system: elfSystemIndex(machine), opensLibraries: false, platform: platformOf(machine))
+	let layout = try laidPart(try reachedPart(try selectedPart(request))) otherwise (refusal) 'refused'
+		return partRefusalText(refusal)
+	end 'refused'
+	return "{layout.sizeOf(PartSegment.code).size}"
+end 'codeSize'
+
+test 'a part for arm64 has at most the code that a branch reaches across, its jumps counted'
+	let arm64 = target.elfMachineArm64
+	// main has 8 bytes beside the two sections: 2^27 bytes in all.
+	let most = bulkBytes - 8
+	Expect.equal(codeSize(most, machine: arm64), expected: "134217728")
+	Expect.equal(codeSize(target.sum(most, b: 8), machine: arm64), expected: "too much code")
+	// With a call main has 16 bytes, and the jump that it goes to takes 16 more.
+	Expect.equal(codeSize(most - 24, machine: arm64, calls: ["qsort"]), expected: "134217728")
+	Expect.equal(codeSize(most - 16, machine: arm64, calls: ["qsort"]), expected: "too much code")
+	Expect.equal(codeSize(target.sum(most, b: 8), machine: target.elfMachineX64), expected: "134217736")
+end 'a part for arm64 has at most the code that a branch reaches across, its jumps counted'
+
+// needing is an object whose main asks for a symbol, which may be of the object's second section.
+function needing(consumes symbol CraftedElfSymbol, consumes section CraftedElfSection) returns ElfCrafting
+	var object = askingBy(relocationPc32, symbol: symbol)
+	object.sections.push(section)
+	object.relocations.push(ByteArray.create(0))
+	return object
+end 'needing'
+
+test 'a size or an alignment up to the greatest that a file can say ends in a refusal, before any memory is taken'
+	let huge = 0xFFFFFFFFFFFFFFFF as Count
+	let strict = 0x8000000000000000 as Count
+	let none = CraftedElfSection.zeros(".bss", flags: flagsData, size: 0)
+	for (size, alignment, said) in [(huge, 1 as Count, "too large"), (target.sum(partMostBytes, b: 1), 1, "too large"), (huge, strict, "alignment {strict} of "), (8, strict, "alignment {strict} of "), (8, 8192, "alignment 8192 of ")] 'sizes'
+		let common = CraftedElfSymbol.make("x", binding: elfSymbolGlobal, section: elfSectionCommon, value: alignment, size: size)
+		Expect.equal(bareMaking([needing(common, section: none.clone())]).refusal, expected: "a(0.obj): {said}{"" if said == "too large" else "x"}")
+		var zeros = CraftedElfSection.zeros(".bss", flags: flagsData, size: size)
+		zeros.alignment = alignment
+		Expect.equal(bareMaking([needing(CraftedElfSymbol.make("x", binding: elfSymbolGlobal, section: 2), section: zeros)]).refusal, expected: "a(0.obj): {said}{"" if said == "too large" else ".bss"}")
+	end 'sizes'
+	// Two that fit alone and not together.
+	let half = target.sum(partMostBytes / 2, b: 1)
+	var two = needing(CraftedElfSymbol.make("x", binding: elfSymbolGlobal, section: 2), section: CraftedElfSection.zeros(".bss", flags: flagsData, size: half))
+	let y = two.symbol(CraftedElfSymbol.make("y", binding: elfSymbolGlobal, section: elfSectionCommon, value: 1, size: half))
+	setBytes(two, section: 1, bytes: zeros(16))
+	referAt(two, section: 1, at: 8, number: relocationPc32, symbol: y)
+	Expect.equal(bareMaking([two]).refusal, expected: "a(0.obj): too large")
+end 'a size or an alignment up to the greatest that a file can say ends in a refusal, before any memory is taken'
+
+// FiledSpan is the bytes of a section of a file that one section of a part has: of call frames each entry is one.
+type FiledSpan
+	var at as Count
+	var size as Count
+	var address as Count
+
+	static function make(at Count, size Count, address Count) returns FiledSpan
+		return FiledSpan{at: at, size: size, address: address}
+	end 'make'
+end 'FiledSpan'
+
+typealias FiledSpans = Array with FiledSpan
+
+// SpansByHeader are the spans of each section of a file, by its member and its number.
+typealias SpansByHeader = table.StringMap with FiledSpans
+
+function spansOf(part PlacedPart) returns SpansByHeader
+	var spans = table.StringMap.new() as SpansByHeader
+	for section in part.layout.order 'sections'
+		let place = placeOfSection(part.layout.reach, number: section)
+		let span = FiledSpan.make(place.at, size: part.layout.reach.sectionAt(section).size, address: addressOfSection(part, section: section))
+		if not spans.has(place.text()) then spans.insert(place.text(), value: FiledSpans.create(0))
+		var held = (try spans.get(place.text()) otherwise panic("elf placed test: spans that are gone")).clone()
+		held.push(span)
+		spans.insert(place.text(), value: held)
+	end 'sections'
+	return spans
+end 'spansOf'
+
+// addressIn is the address of a place in a section of a file, by the words of a fact: the member, the section and the offset.
+function addressIn(spans SpansByHeader, member String, header String, at Count) returns Count
+	let held = try spans.get("{member} {header}") otherwise panic("elf placed test: no section {header} of {member}")
+	for span in held 'inside'
+		if at >= span.at and at < target.sum(span.at, b: span.size) then return target.sum(span.address, b: at - span.at)
+	end 'inside'
+	for span in held 'ends'
+		if at == target.sum(span.at, b: span.size) then return target.sum(span.address, b: span.size)
+	end 'ends'
+	panic("elf placed test: no byte {at} of {header} of {member}")
+end 'addressIn'
+
+// PlacedCase is a part with what its facts are read by.
+type PlacedCase
+	var making as Making
+	var spans as SpansByHeader
+
+	static function of(consumes making Making) returns PlacedCase
+		let spans = spansOf(making.placed())
+		return PlacedCase{making: making, spans: spans}
+	end 'of'
+
+	// placeSaid is the address from the image's start of what the words of a fact from one on say: `in`, `common`, `support`, `start`,
+	// `stop` or `zero`.
+	function placeSaid(words ast.StringList, at Count) returns Count
+		let part = making.placed()
+		let what = table.itemAt(words, at: at)
+		if what == "zero" then return wrappingDifference(0, b: fixedImageBase)
+		let name = table.itemAt(words, at: target.sum(at, b: 1))
+		if what == "in" then return addressIn(spans, member: name, header: table.itemAt(words, at: target.sum(at, b: 2)), at: signedWord(table.itemAt(words, at: target.sum(at, b: 3))))
+		if what == "start" or what == "stop" then return self.setEnd(name, isStop: what == "stop")
+		if what != "common" and what != "support" then panic("elf placed test: a fact of no known target: {words.joined(separator: " ")}")
+		let known = part.layout.reach.known(try part.layout.reach.selection.names.places.get(name) otherwise panic("elf placed test: no name {name}"))
+		return part.placement.placeOf(addressOf(part.layout, leads: known).unwrap())
+	end 'placeSaid'
+
+	// setEnd is the least address of the sections of a name, or where the last of them ends.
+	function setEnd(name String, isStop bool) returns Count
+		let part = making.placed()
+		var least = 0xFFFFFFFFFFFFFFFF as Count
+		var most = 0 as Count
+		for section in part.layout.order 'sections'
+			let held = part.layout.reach.sectionAt(section)
+			if held.name != name then continue 'sections'
+			let at = addressOfSection(part, section: section)
+			least = min(least, at)
+			most = max(most, target.sum(at, b: held.size))
+		end 'sections'
+		return most if isStop else least
+	end 'setEnd'
+
+	// leadsToWordOf is whether a field, with its addend, leads to a word of the part's own that holds an address counted from the
+	// image's start.
+	function leadsToWordOf(lead FieldLead, address Count, addend Count) returns bool
+		let part = making.placed()
+		for at in part.layout.wordOffsets 'words'
+			let word = target.sum(part.placement.startOf(PartSegment.relocatedConstants), b: at)
+			if numberAt(part, address: word, width: 8) == wrappingSum(address, b: fixedImageBase) and leadsThere(lead, address: wrappingSum(word, b: addend)) then return true
+		end 'words'
+		return false
+	end 'leadsToWordOf'
+end 'PlacedCase'
+
+// checkField holds the bytes of a relocation to its fact: `at member section offset KIND what... addend A`.
+function checkField(held PlacedCase, words ast.StringList) throws TestFailure
+	let part = held.making.placed()
+	let fact = words.joined(separator: " ")
+	let kind = table.itemAt(words, at: 4)
+	let what = table.itemAt(words, at: 5)
+	let addend = signedWord(table.itemAt(words, at: table.predecessor(words.count())))
+	let address = addressIn(held.spans, member: table.itemAt(words, at: 1), header: table.itemAt(words, at: 2), at: signedWord(table.itemAt(words, at: 3)))
+	if what == "imported" 'imported'
+		let row = "{address:x} {table.itemAt(words, at: 6)} {ast.u64BitsToSigned(addend)}"
+		try Expect.isTrue(importedRows(held.making.tableBytes).split("; ").contains(row), message: fact)
+		return
+	end 'imported'
+	let lead = leadOf(part, address: address, kind: kind)
+	if what == "jump" 'jump'
+		// A field that a jump answers holds a whole distance.
+		let led = match lead 'led'
+			whole(led) gives wrappingDifference(led, b: addend)
+			page or
+			inPage gives panic("elf placed test: a jump that no branch leads to: {fact}")
+		end 'led'
+		try Expect.equal("{fact}: {jumpedWord(part, address: led)}", expected: "{fact}: {slotAddress(held.making.tableBytes, name: table.itemAt(words, at: 6))}")
+		return
+	end 'jump'
+	let received = "{fact}, with {numberAt(part, address: address, width: 4):x} at {address:x}"
+	if what == "slot" 'slot'
+		try Expect.isTrue(leadsThere(lead, address: wrappingSum(slotAddress(held.making.tableBytes, name: table.itemAt(words, at: 6)), b: addend)), message: received)
+		return
+	end 'slot'
+	// The facts call the word of a name that nobody has zero, as they do the name, so the relocation's own kind tells them apart.
+	if kind.contains("GOT") 'word'
+		try Expect.isTrue(held.leadsToWordOf(lead, address: held.placeSaid(words, at: 5 if what == "zero" else 6), addend: addend), message: received)
+		return
+	end 'word'
+	let goesOn = what == "zero" and ["R_AARCH64_CALL26", "R_AARCH64_JUMP26"].contains(kind)
+	try Expect.isTrue(leadsThere(lead, address: target.sum(address, b: 4) if goesOn else wrappingSum(held.placeSaid(words, at: 5), b: addend)), message: received)
+end 'checkField'
+
+// checkFrame holds an entry of code to its fact, `fde member section offset cie offset`, and to its row among the part's.
+function checkFrame(held PlacedCase, words ast.StringList) throws TestFailure
+	let part = held.making.placed()
+	let fact = words.joined(separator: " ")
+	let entry = addressIn(held.spans, member: table.itemAt(words, at: 1), header: table.itemAt(words, at: 2), at: decimal(table.itemAt(words, at: 3)))
+	let shared = addressIn(held.spans, member: table.itemAt(words, at: 1), header: table.itemAt(words, at: 2), at: decimal(table.itemAt(words, at: 5)))
+	try Expect.equal("{fact}: {numberAt(part, address: target.sum(entry, b: 4), width: 4)}", expected: "{fact}: {wrappingDifference(target.sum(entry, b: 4), b: shared)}")
+	// Both compilers say the code as the distance to it from the field.
+	let code = farther(target.sum(entry, b: 8), distance: numberAt(part, address: target.sum(entry, b: 8), width: 4))
+	try Expect.isTrue(framesText(part).split("; ").contains("{code:x} {entry:x}"), message: fact)
+end 'checkFrame'
+
+function checkPlacedCase(facts ast.StringList, machine Count) throws TestFailure
+	// The hand-written code of an archive reaches 1 MiB alone.
+	let making = makingOf(elfCaseRequest(facts, machine: machine), placement: fixedPlacement(codeAt: 0x100000, constantsAt: 0x140000, relocatedAt: 0x180000, dataAt: 0x1C0000))
+	try Expect.equal(making.refusal, expected: "")
+	let part = making.placed()
+	let held = PlacedCase.of(making.clone())
+	for fact in facts 'facts'
+		if fact.startsWith("at ") then try checkField(held, words: factWords(fact))
+		if fact.startsWith("fde ") then try checkFrame(held, words: factWords(fact))
+	end 'facts'
+	try Expect.equal(part.frames.count(), expected: part.layout.frameCount())
+	for i in 1 upto part.frames.count() 'sorted'
+		try Expect.isTrue(part.frames.get(i - 1).code < part.frames.get(i).code, message: "the code of the entries ascends at {i}")
+	end 'sorted'
+	try Expect.equal(rowCount(making.tableBytes, range: target.partTableAddressesOffset), expected: 0)
+	try Expect.equal(making.tableBytes.count(), expected: partTableSize(part.layout, owner: ownerKey))
+end 'checkPlacedCase'
+
+test 'every relocation of the archives of ELF objects leads in the bytes of a part where ld.lld has it lead'
+	for (machine, facts) in elfFactCases() 'cases'
+		try checkPlacedCase(facts, machine: machine)
+	end 'cases'
+end 'every relocation of the archives of ELF objects leads in the bytes of a part where ld.lld has it lead'

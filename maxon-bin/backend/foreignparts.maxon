@@ -55,24 +55,34 @@ function shapesOf(parts ForeignParts) returns PartShapes
 	return shapes
 end 'shapesOf'
 
-function roomsOf(shapes PartShapes) returns SectionRooms
+// partPageBytes is the page that the system maps an image's segments by, where the image is of a format that holds parts.
+function partPageBytes(format ast.ImageFormat) returns Count
+	return match format 'format'
+		pe gives peSectionAlignment
+		elf gives elfPageBytes
+		machO gives target.machoPageBytes
+		wasm gives panic("link: a part of a static library in a module of WebAssembly")
+	end 'format'
+end 'partPageBytes'
+
+function roomsOf(shapes PartShapes, pageBytes Count) returns SectionRooms
 	var rooms = SectionRooms.create(0)
 	for segment in objects.PartSegment.allCases 'segments'
-		rooms.push(sectionRoom(shapes, segment: segment))
+		rooms.push(sectionRoom(shapes, segment: segment, pageBytes: pageBytes))
 	end 'segments'
 	return rooms
 end 'roomsOf'
 
 // sectionRoom gives each part's piece of a section pages of its own, since the part's worker opens them alone. The pieces whose
 // bytes are followed by the longest run of zeros come last, where the file holds none of the last run.
-function sectionRoom(shapes PartShapes, segment objects.PartSegment) returns SectionRoom
+function sectionRoom(shapes PartShapes, segment objects.PartSegment, pageBytes Count) returns SectionRoom
 	var order = table.placesUpTo(shapes.count())
 	order.sortBy(function(a Count, b Count) gives table.countOrderAfter(table.countOrder(zeroTail(shapes, part: a, segment: segment), b: zeroTail(shapes, part: b, segment: segment)), a: a, b: b))
 	var room = SectionRoom.make(shapes.count())
 	for part in order 'parts'
 		let taken = table.itemAt(table.itemAt(shapes, at: part), at: segment.ordinal as Count)
 		if taken.size == 0 then continue 'parts'
-		let start = target.alignUp(room.size, alignment: peSectionAlignment)
+		let start = target.alignUp(room.size, alignment: pageBytes)
 		table.setItemAt(room.starts, at: part, value: start)
 		room.size = target.sum(start, b: taken.size)
 		if taken.held > 0 then room.held = target.sum(start, b: taken.held)
@@ -88,11 +98,11 @@ end 'zeroTail'
 
 // firstPartPast is the first part whose pages take the parts together past most bytes, none where all have room. Each part is
 // held to its own bound where it is laid; this holds them together, so that every distance among the image's sections fits.
-function firstPartPast(shapes PartShapes, most Count) returns Option with Count
+function firstPartPast(shapes PartShapes, most Count, pageBytes Count) returns Option with Count
 	var taken = 0 as Count
 	for part in 0 upto shapes.count() 'parts'
 		for segment in table.itemAt(shapes, at: part) 'segments'
-			taken = target.sum(taken, b: target.alignUp(segment.size, alignment: peSectionAlignment))
+			taken = target.sum(taken, b: target.alignUp(segment.size, alignment: pageBytes))
 		end 'segments'
 		if taken > most then return Option.some(part)
 	end 'parts'
@@ -108,8 +118,8 @@ function partTablesBytes(parts ForeignParts) returns Count
 	return bytes
 end 'partTablesBytes'
 
-// partPlacementOf is where the image puts the segments of the part at a place among the parts.
-function partPlacementOf(rooms SectionRooms, sections ImageSections, part Count) returns objects.PartPlacement
+// partPlacementOf is where the image puts the segments of the part at a place among the parts, whose addresses count from base.
+function partPlacementOf(rooms SectionRooms, sections ImageSections, part Count, base Count) returns objects.PartPlacement
 	var starts = table.Places.create(0)
 	var numbers = table.Places.create(0)
 	var sectionStarts = table.Places.create(0)
@@ -120,7 +130,7 @@ function partPlacementOf(rooms SectionRooms, sections ImageSections, part Count)
 		numbers.push(section.number)
 		sectionStarts.push(section.rva)
 	end 'segments'
-	return objects.PartPlacement.make(starts, sections: numbers, sectionStarts: sectionStarts)
+	return objects.PartPlacement.make(base, starts: starts, sections: numbers, sectionStarts: sectionStarts)
 end 'partPlacementOf'
 
 // placeParts writes each part into its pages of the image, and the parts' tables one after another into the read-only data at
@@ -133,7 +143,8 @@ function placeParts(mutates image Image, consumes parts ForeignParts, rooms Sect
 	while rest.count() > 0 'parts'
 		let part = rest.pop()
 		let owner = part.owner.clone()
-		let placed = try objects.placedPart(part.layout, placement: partPlacementOf(rooms, sections: image.partSections, part: index)) otherwise (why) 'refused'
+		let placement = partPlacementOf(rooms, sections: image.partSections, part: index, base: part.layout.placementBase(image.base))
+		let placed = try objects.placedPart(part.layout, placement: placement) otherwise (why) 'refused'
 			return Option.some(RefusedPart.make(owner, why: why))
 		end 'refused'
 		for segment in objects.PartSegment.allCases 'segments'

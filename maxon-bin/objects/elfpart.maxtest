@@ -315,14 +315,32 @@ function factOf(line String) returns String
 	return leads.replace(" {table.itemAt(leads.split(" "), at: 4)} ", with: " ")
 end 'factOf'
 
-function checkElfCase(facts ast.StringList, machine Count) throws TestFailure
-	let folder = "elf/{elfArchName(machine)}"
+// elfCaseRequest is what a case of link.facts links.
+function elfCaseRequest(facts ast.StringList, machine Count) returns PartRequest
 	var archives = LinkArchives.create(0)
-	let names = wordsAfter(facts, word: "archives")
-	for name in names 'archives'
-		archives.push(openedArchive(name, file: staticFixture("{folder}/{name}"), platform: platformOf(machine)))
+	for name in wordsAfter(facts, word: "archives") 'archives'
+		archives.push(openedArchive(name, file: staticFixture("elf/{elfArchName(machine)}/{name}"), platform: platformOf(machine)))
 	end 'archives'
-	let reaching = reachingOf(elfRequest(archives, functions: wordsAfter(facts, word: "functions"), opens: not wordsAfter(facts, word: "dll").isEmpty(), machine: machine))
+	return elfRequest(archives, functions: wordsAfter(facts, word: "functions"), opens: not wordsAfter(facts, word: "dll").isEmpty(), machine: machine)
+end 'elfCaseRequest'
+
+// ElfFactCase is a case of link.facts and the machine that it is of.
+typealias ElfFactCase = (Count, ast.StringList)
+
+function elfFactCases() returns Array with ElfFactCase
+	var all = Array.create(0) as Array with ElfFactCase
+	for machine in [target.elfMachineX64, target.elfMachineArm64] 'machines'
+		let cases = factCases("elf/{elfArchName(machine)}/link")
+		if cases.count() != 8 then panic("elf part test: {cases.count()} cases of {elfArchName(machine)}")
+		for facts in cases 'cases'
+			all.push((machine, facts.clone()))
+		end 'cases'
+	end 'machines'
+	return all
+end 'elfFactCases'
+
+function checkElfCase(facts ast.StringList, machine Count) throws TestFailure
+	let reaching = reachingOf(elfCaseRequest(facts, machine: machine))
 	try Expect.equal(reaching.refusal, expected: "")
 	var taken = ast.StringList.create(0)
 	for member in reaching.part().selection.members 'members'
@@ -342,13 +360,9 @@ function checkElfCase(facts ast.StringList, machine Count) throws TestFailure
 end 'checkElfCase'
 
 test 'a part of ELF objects takes the members, sections and call frames that ld.lld does, and its references lead where they do there'
-	for machine in [target.elfMachineX64, target.elfMachineArm64] 'machines'
-		let cases = factCases("elf/{elfArchName(machine)}/link")
-		try Expect.equal(cases.count(), expected: 8)
-		for facts in cases 'cases'
-			try checkElfCase(facts, machine: machine)
-		end 'cases'
-	end 'machines'
+	for (machine, facts) in elfFactCases() 'cases'
+		try checkElfCase(facts, machine: machine)
+	end 'cases'
 end 'a part of ELF objects takes the members, sections and call frames that ld.lld does, and its references lead where they do there'
 
 // leadsFrom are what the references of the live sections of a part lead to, in the order of their sections, or why there is no part.
@@ -431,10 +445,9 @@ test 'a name of a dynamic library that is used as if the image held it is refuse
 	Expect.equal(leadsFrom(elfReaching([askingBy(relocationPlt32, symbol: wantedSymbol("stdout"))])), expected: "a(0.obj): data stdout of libc.so.6 in .text")
 end 'a name of a dynamic library that is used as if the image held it is refused'
 
-test 'each target has one word, whatever the names and the references by which it is asked for'
-	var object = elfCaller("main", calls: ast.StringList.create(0))
-	(try object.sections.get(0) otherwise panic("elf part test: no code")).bytes = zeros(80)
-	(try object.sections.get(0) otherwise panic("elf part test: no code")).size = 80
+// wordTargets gives an object a symbol of each kind whose address a word may hold: two names of the start of a section of data, one
+// further into it, a common symbol and a number.
+function wordTargets(mutates object ElfCrafting) returns table.Places
 	let data = object.section(".data", flags: flagsData)
 	var symbols = table.Places.create(0)
 	symbols.push(object.defined("local", section: data, binding: elfSymbolLocal))
@@ -442,6 +455,13 @@ test 'each target has one word, whatever the names and the references by which i
 	symbols.push(object.defined("further", section: data, value: 4))
 	symbols.push(object.symbol(CraftedElfSymbol.make("shared", binding: elfSymbolGlobal, section: elfSectionCommon, value: 8, size: 8)))
 	symbols.push(object.defined("fixed", section: elfSectionAbsolute, value: 7))
+	return symbols
+end 'wordTargets'
+
+test 'each target has one word, whatever the names and the references by which it is asked for'
+	var object = elfCaller("main", calls: ast.StringList.create(0))
+	setBytes(object, section: 1, bytes: zeros(80))
+	let symbols = wordTargets(object)
 	for _ in 0 upto 2 'twice'
 		for symbol in symbols 'symbols'
 			object.refer(1, number: relocationGot, symbol: symbol)
@@ -693,7 +713,7 @@ let elfDamageSeed = 1173 as Count
 let damagedElfArchives = ["glue.a", "weak.a", "common.a", "comdat.a", "sets.a", "frames.a", "ctors.a", "old_ctors.a", "asm.a", "legacy.a"]
 
 // Each copy is linked with an object that calls every name that it defines.
-test 'every damaged copy of an ELF archive is reached or refused'
+test 'every damaged copy of an ELF archive makes a part or is refused, within what its bytes allow'
 	for machine in [target.elfMachineX64, target.elfMachineArm64] 'machines'
 		let platform = platformOf(machine)
 		let call = callOf(machine)
@@ -706,8 +726,10 @@ test 'every damaged copy of an ELF archive is reached or refused'
 		var random = table.DamageRandom.seeded(elfDamageSeed)
 		var made = 0 as Count
 		var refused = 0 as Count
+		var outgrown = 0 as Count
 		for i in 0 upto damagedElfCopies 'copies'
 			let copy = bodyDamaged(table.itemAt(archives, at: i mod archives.count()), random: random, platform: platform)
+			let bytes = copy.count()
 			let archive = try readObjectArchive(copy, platform: platform) otherwise 'unread'
 				refused = refused + 1
 				continue 'copies'
@@ -715,12 +737,14 @@ test 'every damaged copy of an ELF archive is reached or refused'
 			var functions = ast.StringList.create(0)
 			archive.addDefinedNames(functions)
 			let request = PartRequest.make(["main"], own: [elfLink("asker", objects: [elfCaller("main", calls: functions, number: call)], machine: machine), LinkArchive.make("damaged", archive: archive)], support: support.clone(), system: system.clone(), opensLibraries: i mod 2 == 0, platform: platform)
-			_ = try reachedPart(try selectedPart(request)) otherwise 'refusal'
+			let part = try linkedPart(request, placement: fixedPlacement()) otherwise 'refusal'
 				refused = refused + 1
 				continue 'copies'
 			end 'refusal'
 			made = made + 1
+			if outgrowsFile(part, bytes: bytes) then outgrown = outgrown + 1
 		end 'copies'
+		Expect.equal(outgrown, expected: 0)
 		Expect.equal(made > 200 and refused > 200, expected: true, message: "{made} made and {refused} refused")
 	end 'machines'
-end 'every damaged copy of an ELF archive is reached or refused'
+end 'every damaged copy of an ELF archive makes a part or is refused, within what its bytes allow'

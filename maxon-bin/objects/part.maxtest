@@ -15,7 +15,7 @@ let tableStart = 0x8000 as Count
 let ownerKey = "tests.Library"
 
 function testPlacement(constantsAt Count = constantsStart, constantsSectionAt Count = constantsStart) returns PartPlacement
-	return PartPlacement.make([codeStart, constantsAt, relocatedStart, dataStart], sections: [7 as Count, 8, 9, 10], sectionStarts: [codeStart, constantsSectionAt, relocatedStart, dataStart])
+	return PartPlacement.make(0, starts: [codeStart, constantsAt, relocatedStart, dataStart], sections: [7 as Count, 8, 9, 10], sectionStarts: [codeStart, constantsSectionAt, relocatedStart, dataStart])
 end 'testPlacement'
 
 function systemIndex() returns SystemNameIndex
@@ -122,8 +122,8 @@ function linkedPart(consumes request PartRequest, consumes placement PartPlaceme
 	return try placedPart(layout, placement: placement)
 end 'linkedPart'
 
-function makingOf(consumes request PartRequest) returns Making
-	return Making.made(try linkedPart(request) otherwise (refusal) 'refused'
+function makingOf(consumes request PartRequest, consumes placement PartPlacement = testPlacement()) returns Making
+	return Making.made(try linkedPart(request, placement: placement) otherwise (refusal) 'refused'
 		return Making.refused(partRefusalText(refusal))
 	end 'refused')
 end 'makingOf'
@@ -195,15 +195,19 @@ function listedAddresses(bytes ByteArray) returns table.IntMap with bool
 	return listed
 end 'listedAddresses'
 
-function segmentAt(address Count) returns PartSegment
-	if address >= dataStart then return PartSegment.data
-	if address >= relocatedStart then return PartSegment.relocatedConstants
-	return PartSegment.constants if address >= constantsStart else PartSegment.code
+// segmentAt is the segment that holds an address from the image's start: the last that starts no farther.
+function segmentAt(part PlacedPart, address Count) returns PartSegment
+	var holder = PartSegment.code
+	for segment in PartSegment.allCases 'segments'
+		let start = part.placement.startOf(segment)
+		if start <= address and start >= part.placement.startOf(holder) then holder = segment
+	end 'segments'
+	return holder
 end 'segmentAt'
 
 // numberAt is the unsigned number that a part holds at an address from the image's start.
 function numberAt(part PlacedPart, address Count, width Count) returns Count
-	let segment = segmentAt(address)
+	let segment = segmentAt(part, address: address)
 	let at = try address - part.placement.startOf(segment) otherwise panic("part test: an address before the part")
 	return target.readLittle(table.itemAt(part.segments, at: segment.ordinal as Count), at: at, width: width)
 end 'numberAt'
@@ -282,13 +286,13 @@ function checkRelocation(making Making, numbers table.StringMap with Count, list
 	let what = table.itemAt(words, at: 5)
 	let address = factPlace(part, numbers: numbers, words: words, at: 1)
 	if what == "index" 'index'
-		let holder = segmentAt(sectionAddress(part, numbers: numbers, member: table.itemAt(words, at: 6), section: table.itemAt(words, at: 7)))
+		let holder = segmentAt(part, address: sectionAddress(part, numbers: numbers, member: table.itemAt(words, at: 6), section: table.itemAt(words, at: 7)))
 		try Expect.equal("{fact}: {numberAt(part, address: address, width: 2)}", expected: "{fact}: {part.placement.sectionOf(holder)}")
 		return
 	end 'index'
 	if kind == "sectionRelative32" 'within'
 		let expected = expectedTarget(making, numbers: numbers, words: words)
-		let start = part.placement.sectionStartOf(segmentAt(expected))
+		let start = part.placement.sectionStartOf(segmentAt(part, address: expected))
 		try Expect.equal("{fact}: {farther(start, distance: numberAt(part, address: address, width: 4))}", expected: "{fact}: {expected}")
 		return
 	end 'within'
@@ -346,16 +350,20 @@ end 'factCases'
 
 // wordsAfter are the words of the first line that starts with a word, that word left out.
 function wordsAfter(lines ast.StringList, word String) returns ast.StringList
-	var words = ast.StringList.create(0)
 	for line in lines 'lines'
 		if not line.startsWith("{word} ") then continue 'lines'
-		for part in (try line.cutPrefix("{word} ") otherwise panic("part test: a line without its start")).split(" ") 'words'
-			words.push(part.clone())
-		end 'words'
-		return words
+		return factWords(try line.cutPrefix("{word} ") otherwise panic("part test: a line without its start"))
 	end 'lines'
-	return words
+	return ast.StringList.create(0)
 end 'wordsAfter'
+
+function factWords(fact String) returns ast.StringList
+	var words = ast.StringList.create(0)
+	for word in fact.split(" ") 'words'
+		words.push(word.clone())
+	end 'words'
+	return words
+end 'factWords'
 
 // The archive of an object that asks for data: a declared function is code.
 let askerName = "asker"
@@ -429,10 +437,7 @@ function checkCase(facts ast.StringList) throws TestFailure
 	var fields = ast.StringList.create(0)
 	for fact in facts 'relocations'
 		if not fact.startsWith("at ") then continue 'relocations'
-		var words = ast.StringList.create(0)
-		for word in fact.split(" ") 'words'
-			words.push(word.clone())
-		end 'words'
+		let words = factWords(fact)
 		if not isRowSection(part, numbers: numbers, words: words) 'plain'
 			try checkRelocation(making, numbers: numbers, listed: listed, words: words)
 			continue 'relocations'
@@ -956,10 +961,26 @@ test 'a declared function that is not code is refused'
 	try expectRefusal([object], expected: "main is no function")
 end 'a declared function that is not code is refused'
 
+// describeAs defines a name in a section of debug information.
+function describeAs(name String, mutates object Crafting)
+	_ = object.definedIn(".debug$S", name: name, characteristics: craftedConstants, bytes: zeros(8))
+end 'describeAs'
+
 test 'a reference to what no image holds, or that no field of its kind holds, is refused with its member'
 	var debugged = caller(["x"])
-	_ = debugged.definedIn(".debug$S", name: "x", characteristics: craftedConstants, bytes: zeros(8))
+	describeAs("x", object: debugged)
 	try expectRefusal([debugged], expected: "a(0.obj): unplaced x in .text")
+	var pointed = caller(["__imp_x"])
+	describeAs("x", object: pointed)
+	try expectRefusal([pointed], expected: "a(0.obj): unplaced __imp_x in .text")
+	// A directive that includes such a name asks for nothing, and one that includes the word of one for what cannot be.
+	var included = including(["__imp_x"])
+	_ = included.wanted("__imp_x")
+	describeAs("x", object: included)
+	try expectRefusal([included], expected: "a(0.obj): unplaced __imp_x in .drectve")
+	var recorded = including(["x"])
+	describeAs("x", object: recorded)
+	try Expect.equal(craftedMaking([recorded]).refusal, expected: "")
 	var directed = caller(["x"])
 	_ = directed.definedIn(".drectve", name: "x", characteristics: craftedDirective, bytes: zeros(0))
 	try expectRefusal([directed], expected: "a(0.obj): unplaced x in .text")
@@ -1126,6 +1147,19 @@ function bodyDamaged(file ByteArray, mutates random table.DamageRandom, platform
 	return copy
 end 'bodyDamaged'
 
+// outgrowsFile is whether a part takes more than the bytes of the file that it is of allow, or its table another size than was
+// said before it was placed.
+function outgrowsFile(part PlacedPart, bytes Count) returns bool
+	var held = 0 as Count
+	var size = 0 as Count
+	for segment in PartSegment.allCases 'segments'
+		held = target.sum(held, b: table.itemAt(part.segments, at: segment.ordinal as Count).count())
+		size = target.sum(size, b: part.layout.sizeOf(segment).size)
+	end 'segments'
+	let tableBytes = partTableOf(part, owner: ownerKey, start: tableStart).count()
+	return target.sum(held, b: tableBytes) > target.sum(target.product(bytes, b: 2), b: partPaddingBytes) or size > partMostBytes or tableBytes != partTableSize(part.layout, owner: ownerKey)
+end 'outgrowsFile'
+
 test 'every damaged copy of an archive makes a part or is refused, within what its bytes allow'
 	var archives = DamagedFiles.create(0)
 	for name in damagedPartArchives 'archives'
@@ -1153,15 +1187,7 @@ test 'every damaged copy of an archive makes a part or is refused, within what i
 			continue 'copies'
 		end 'refusal'
 		made = made + 1
-		var held = 0 as Count
-		var size = 0 as Count
-		for segment in PartSegment.allCases 'segments'
-			held = target.sum(held, b: table.itemAt(part.segments, at: segment.ordinal as Count).count())
-			size = target.sum(size, b: part.layout.sizeOf(segment).size)
-		end 'segments'
-		let tableBytes = partTableOf(part, owner: ownerKey, start: tableStart).count()
-		if target.sum(held, b: tableBytes) > target.sum(target.product(bytes, b: 2), b: partPaddingBytes) or size > partMostBytes then outgrown = outgrown + 1
-		if tableBytes != partTableSize(part.layout, owner: ownerKey) then outgrown = outgrown + 1
+		if outgrowsFile(part, bytes: bytes) then outgrown = outgrown + 1
 	end 'copies'
 	Expect.equal(outgrown, expected: 0)
 	Expect.equal(target.sum(made, b: refused), expected: damagedPartCopies)

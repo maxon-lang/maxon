@@ -230,7 +230,12 @@ export function reachedPart(consumes selection PartSelection) returns PartReach 
 	end 'functions'
 	for asked in reach.selection.names.included.clone() 'included'
 		let target = try targetOf(reach, name: table.pairValue(asked))
-		if isPlaceable(reach, target: target) then try reachTarget(reach, target: target, by: Option.some(table.pairFirst(asked)))
+		if isPlaceable(reach, target: target) 'held'
+			try reachTarget(reach, target: target, by: Option.some(table.pairFirst(asked)))
+			continue 'included'
+		end 'held'
+		// A name of nothing in the image asks for nothing, but its word would be one that has no address to hold.
+		if wordPlaceOf(target).isSome() then throw PartRefusal.member(memberPlaceOf(reach.selection.request.archives, member: table.itemAt(reach.selection.members, at: table.pairFirst(asked))), why: PartFault.unplaced(directiveSection.clone(), symbol: reach.selection.names.at(table.pairValue(asked)).text.clone()))
 	end 'included'
 	if reach.selection.start.isSome() 'start'
 		let routine = try targetOf(reach, name: reach.selection.start.clone().unwrap())
@@ -263,7 +268,7 @@ end 'missingRefusal'
 
 // isPlaceable is whether a name that a directive includes leads to what an image holds.
 function isPlaceable(reach PartReach, target LinkTarget) returns bool
-	return match target 'target'
+	return match pastWords(reach, target: target) 'target'
 		section(number, _) gives isCarried(reach.sectionAt(number).kind)
 		absolute or
 		common or
@@ -573,15 +578,20 @@ function followSection(mutates reach PartReach, section Count) throws PartRefusa
 	end 'relocations'
 end 'followSection'
 
-// reachTarget puts what a reference leads to in the part. A word leads on to what it holds the address of.
-function reachTarget(mutates reach PartReach, target LinkTarget, by Option with Count) throws PartRefusal
+// pastWords is what a target leads to in the end: a word leads on to what it holds the address of.
+function pastWords(reach PartReach, target LinkTarget) returns LinkTarget
 	var leads = target.clone()
 	var held = wordPlaceOf(leads)
 	while held.isSome() 'words'
 		leads = table.itemAt(reach.words, at: held.unwrap()).clone()
 		held = wordPlaceOf(leads)
 	end 'words'
-	match leads 'leads'
+	return leads
+end 'pastWords'
+
+// reachTarget puts what a reference leads to in the part.
+function reachTarget(mutates reach PartReach, target LinkTarget, by Option with Count) throws PartRefusal
+	match pastWords(reach, target: target) 'leads'
 		section(number, _) then reach.markSection(number)
 		common(name) then reach.markCommon(name)
 		imported(name) then reach.markSlot(name, called: true)
@@ -723,7 +733,7 @@ end 'fitsTable'
 
 // checkReference refuses a relocation whose target is in no image, or has nothing of what the relocation computes.
 function checkReference(reach PartReach, section Count, relocation Relocation, leads LinkTarget) throws PartRefusal
-	let placed = match leads 'placed'
+	let placed = match pastWords(reach, target: leads) 'placed'
 		section(number, _) gives not table.itemAt(reach.selection.names.dropped, at: number) and isReferable(reach.sectionAt(number).kind)
 		absolute or
 		common or
