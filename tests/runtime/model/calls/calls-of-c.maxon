@@ -13,25 +13,33 @@
 //> strchr: from the first p of apple: pple, and of a letter that is not there: null
 //> getenv: the search path is the program's own: true, and a variable that is not set: null
 //> pthread_key_create, pthread_getspecific, pthread_setspecific: a new key: 0, with null, then 0 for a value, and 4242; a key that is none: 22, null
+//> thrd_create, start_thread, thrd_join: a thread that runs abs of -7: 0, 0, with the result 7
 //> fabs: of -2.5: 2.5
 //> close, __errno_location: of no descriptor: -1, errno 9
 //> dup2: one number to 90: 90, 90 to itself: 90, and one that is not open to itself: -1, errno 9
 //> getpid, getpgrp: the worker's own: true, and a group that it does not lead: true
+//> raise: of a signal that is ignored: 0, of one that the worker's handler takes: 0, and of the number 32: -1, errno 22
 //> signal: ignored after the default: 0, the default after that: 1, and of the number 32: -1, errno 22
 //> __restore_rt: a call after a signal that the worker's handler takes: 7
 //> fork, wait: C waits for the process that it forked: true, and there is no other: -1, errno 10
 //> exit: exited 3
 //> daemon: exited 0
+//> usleep: of a microsecond: 0
+//> pthread_exit: exited 0
+//> __nptl_deallocate_tsd: exited(5)
 //> no_such_function: not found, and the text names it: true
+//> a_name_that_covers_the_bindings_of_the_call_before: not found, and the text names it: true
 //> libnothere.so, dlerror: not found, and the text names it: true
 //> libmx-no-such-library.so: not found, and the text names it: true
 
 // Address is an address of the worker's memory, 0 for null.
 typealias Address = int(0 to u64.max) implements CUint64
 
-typealias Letter = int(0 to 127) implements CInt8
+typealias Letter = int(0 to 255) implements CUint8
 
 typealias Letters = Array with Letter
+
+typealias ListOfTexts = Array with String
 
 type Division
 	export var quotient as CInt
@@ -53,6 +61,11 @@ foreign type C has library "libc.so.6"
 	foreign function pthread_key_create(key Address, destructor Address) returns CInt
 	foreign function pthread_getspecific(key CUint32) returns Address
 	foreign function pthread_setspecific(key CUint32, value Address) returns CInt
+	foreign function pthread_exit(result Address)
+	foreign function dlopen(name String, how CInt) returns Address
+	foreign function dlsym(library Address, name String) returns Address
+	foreign function thrd_create(thread Address, code Address, argument Address) returns CInt
+	foreign function thrd_join(thread Address, result Address) returns CInt
 end 'C'
 
 foreign type Maths has library "libm.so.6"
@@ -70,6 +83,14 @@ let tooMany = 0x4000000000000000 as CSize
 let keyValue = 4242 as Address
 
 let lastKey = 1023 as CUint32
+
+let codeOfKey = 5 as Address
+
+// RTLD_NOW of dlfcn.h.
+let bindsAtOnce = 2 as CInt
+
+// -7 as an int, with bits above it that an int has none of.
+let lessSeven = 0x1FFFFFFF9 as Address
 
 let absIndex = 0 as Count
 
@@ -105,7 +126,20 @@ function main() returns ExitCode
 	forks(worker)
 	ended("exit", words: 1, first: 3)
 	ended("daemon", words: 2, first: 1)
-	print("no_such_function: {missing(worker, status: lookUpNamed(worker, index: absIndex, name: "no_such_function", stub: stubOf(0)), name: "no_such_function")}\n")
+	print("usleep: of a microsecond: {answer(worker, name: "usleep", words: 1, first: 1)}\n")
+	ended("pthread_exit", words: 1, first: 0)
+	var keyed = try C.open() otherwise (e) 'failed'
+		panic("{openText(e)}")
+	end 'failed'
+	var how = "came back"
+	try endsWithKey(keyed) otherwise (e) 'ended'
+		how = callText(e)
+	end 'ended'
+	print("__nptl_deallocate_tsd: {how}\n")
+	keyed.close()
+	for name in ["no_such_function", "a_name_that_covers_the_bindings_of_the_call_before"] as ListOfTexts 'absent'
+		print("{name}: {missing(worker, status: lookUpNamed(worker, index: absIndex, name: name, stub: stubOf(0)), name: name)}\n")
+	end 'absent'
 	print("libnothere.so, dlerror: {missing(worker, status: foreignLoad(worker, library: "libnothere.so"), name: "libnothere.so")}\n")
 	print("libmx-no-such-library.so: {missing(worker, status: foreignLoad(worker, library: "libmx-no-such-library.so"), name: "libmx-no-such-library.so")}\n")
 	foreignClose(worker)
@@ -140,7 +174,37 @@ function values(mutates c C) throws ForeignError
 	let unset = try c.getenv("MAXON_NO_SUCH_VARIABLE")
 	print("getenv: the search path is the program's own: {path.isSome() and orNull(path) == ownPath}, and a variable that is not set: {orNull(unset)}\n")
 	try keys(c)
+	try threads(c)
 end 'values'
+
+// threads has a thread of C's run abs, whose argument is a pointer as a thread's is.
+function threads(mutates c C) throws ForeignError
+	let block = try c.calloc(1, bytes: blockBytes)
+	let library = try c.dlopen("libc.so.6", how: bindsAtOnce)
+	let code = try c.dlsym(library, name: "abs")
+	let made = try c.thrd_create(block, code: code, argument: lessSeven)
+	var bytes = Letters.filled(wordBytes, value: 0)
+	_ = try c.memcpy(bytes, from: block, bytes: wordBytes as CSize)
+	let thread = try bytes.readWord64(0) otherwise panic("the name of a thread is a word")
+	let joined = try c.thrd_join(thread as Address, result: block)
+	var result = Letters.filled(1, value: 0)
+	_ = try c.memcpy(result, from: block, bytes: 1)
+	try c.free(block)
+	print("thrd_create, start_thread, thrd_join: a thread that runs abs of -7: {made}, {joined}, with the result {result.joined(separator: " ")}\n")
+end 'threads'
+
+// endsWithKey ends the thread that serves the calls with a value for a key whose destructor is exit.
+function endsWithKey(mutates c C) throws ForeignError
+	let block = try c.calloc(1, bytes: blockBytes)
+	let library = try c.dlopen("libc.so.6", how: bindsAtOnce)
+	let code = try c.dlsym(library, name: "exit")
+	let made = try c.pthread_key_create(block, destructor: code)
+	var letters = Letters.filled(1, value: 0)
+	_ = try c.memcpy(letters, from: block, bytes: 1)
+	let set = try c.pthread_setspecific((try letters.get(0) otherwise 0) as CUint32, value: codeOfKey)
+	if made != 0 or set != 0 then panic("a key was not made: {made}, {set}")
+	try c.pthread_exit(0)
+end 'endsWithKey'
 
 function keys(mutates c C) throws ForeignError
 	let block = try c.calloc(1, bytes: blockBytes)
@@ -197,6 +261,8 @@ end 'identities'
 function signals(worker Count)
 	let before = answer(worker, name: "signal", words: 2, first: quiet, second: ignored)
 	let after = answer(worker, name: "signal", words: 2, first: quiet, second: 0)
+	_ = answer(worker, name: "signal", words: 2, first: quiet, second: ignored)
+	print("raise: of a signal that is ignored: {answer(worker, name: "raise", words: 1, first: quiet)}, of one that the worker's handler takes: {answer(worker, name: "raise", words: 1, first: handled)}, and of the number 32: {answer(worker, name: "raise", words: 1, first: internal)}\n")
 	print("signal: ignored after the default: {before}, the default after that: {after}, and of the number 32: {answer(worker, name: "signal", words: 2, first: internal, second: ignored)}\n")
 	if failed(__Raw.syscall2(linuxSysKill, arg1: workerPid(worker), arg2: handled)) then panic("the worker took no signal")
 	print("__restore_rt: a call after a signal that the worker's handler takes: {answer(worker, name: "abs", words: 1, first: 7)}\n")

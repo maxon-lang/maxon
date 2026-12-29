@@ -1,0 +1,500 @@
+// The threads of C in a foreign library's worker, as glibc makes, ends and joins them (cfunctions.tsv): the area of C's that a thread's pointer points
+// into, the stack that C runs it on, the keys of pthread and the way that pthread_exit leaves the frames of a thread.
+
+// CThread is what C has of a thread: the stack that it runs the thread on, of no address for a thread of the runtime's, whose own stack has a guard page;
+// the thread's value of each key of pthread_key_create, up to the last that it has set, and whether it set one since C last looked (specific_used); and
+// the stack pointer of the frame that C began the thread's code from, with the step that pthread_exit goes on at there (cleanup_jmp_buf).
+type CThread
+	var stack = StackSpan.none()
+	var keyValues = Words.create(0)
+	var keysSet = false
+	var frame = 0 as Count
+	var leftAt = 0 as Count
+
+	static function none() returns CThread
+		return CThread{}
+	end 'none'
+
+	static function on(consumes stack StackSpan) returns CThread
+		return CThread{stack: stack}
+	end 'on'
+end 'CThread'
+
+// DescriptorWord is a word that C keeps for a thread it made, past the words of its area that hold the thread pointer: the thread's id, which the kernel
+// clears at its end, the thread that joins it, its result, the code that it starts with and that code's argument, the start of its mapping, and
+// the mask of signals that it starts with. Where they lie is C's choice.
+enum DescriptorWord
+	tid
+	joiner
+	result
+	code
+	argument
+	mapping
+	mask
+end 'DescriptorWord'
+
+let descriptorFirst = 3 as Count
+
+// How much C maps for the stack of a thread and its area at the top, RLIMIT_STACK of a process that was started with 8 MiB, and with the guard page below.
+let cThreadStackBytes = initialStackBytes
+
+let cThreadMappingBytes = cThreadStackBytes + linuxPageBytes
+
+// PTHREAD_STACK_MIN and PTHREAD_DESTRUCTOR_ITERATIONS (bits/pthread_stack_min.h and bits/local_lim.h).
+let cLeastStack = 16384 as Count
+
+let cDestructorRounds = 4 as Count
+
+// thrd_success and thrd_error of threads.h.
+let cThreadDone = 0 as Count
+
+let cThreadError = 2 as Count
+
+let everySignal = 0xFFFFFFFFFFFFFFFF as Count
+
+// The words below the stack pointer that a function of C's keeps between its steps, which a signal's frame leaves alone (the red zone).
+let keptFirst = 0 as Count
+
+let keptSecond = 1 as Count
+
+let keptThird = 2 as Count
+
+// The words of the frame of __nptl_deallocate_tsd, whose return address lies above it: the key that it goes on at and the round.
+let tsdKey = 0 as Count
+
+let tsdRound = 1 as Count
+
+let tsdFrameBytes = 3 * bytesPerWord
+
+let createProtects = 1 as Count
+
+let createBlocks = 2 as Count
+
+let createClones = 3 as Count
+
+let createUnblocks = 4 as Count
+
+let createUnmaps = 5 as Count
+
+let joinWaits = 1 as Count
+
+let joinLooks = 2 as Count
+
+let joinUnmaps = 3 as Count
+
+let startCalls = 1 as Count
+
+let startReturned = 2 as Count
+
+let startLeft = 3 as Count
+
+let startCounts = 4 as Count
+
+let startBlocks = 5 as Count
+
+let startGivesStack = 6 as Count
+
+let startExits = 7 as Count
+
+let tsdReturned = 1 as Count
+
+function cStepAddress(called CFunction, step Count) returns Count
+	return ir.wrapAdd(cAddress(called), b: ir.wrapMul(step, b: cStepBytes))
+end 'cStepAddress'
+
+// descriptorWord is where a word of the thread lies whose thread pointer is pointer.
+function descriptorWord(pointer Count, word DescriptorWord) returns Count
+	return wordsPast(pointer, words: ir.wrapAdd(descriptorFirst, b: word.ordinal as Count))
+end 'descriptorWord'
+
+extension Machine
+	// cAreaMade lays out the area of C's of a thread in a page, and gives the thread pointer: C's own words with any bytes in them, the thread pointer at the
+	// first and the third of them (tcbhead_t), below it the words of the image's that a thread starts with as 0, and below those errno.
+	function cAreaMade(mutates self, page Count) returns Count
+		let watched = memory.races.pause()
+		let pointer = ir.wrapAdd(page, b: linuxPageBytes / 2)
+		for at in 0 upto linuxPageBytes / bytesPerWord 'area'
+			self.areaStored(wordsPast(page, words: at), value: system.foreignRandom.uint64())
+		end 'area'
+		let words = ir.wrapSub(pointer, b: threadPointerOffset)
+		for at in 0 upto threadPointerOffset / bytesPerWord 'own'
+			self.areaStored(wordsPast(words, words: at), value: 0)
+		end 'own'
+		self.areaStored(errnoBelow(pointer), value: 0)
+		for at in [pointer, wordsPast(pointer, words: 2)] as Words 'self'
+			self.areaStored(at, value: pointer)
+		end 'self'
+		memory.races.resume(watched)
+		return pointer
+	end 'cAreaMade'
+
+	function areaStored(mutates self, address Count, value Count)
+		try memory.storeWord(address, value: value, width: ir.RawWidth.width64) otherwise panic("model: the area of C's of a thread outside its page")
+	end 'areaStored'
+
+	// ownWord is where a word of the running thread's own descriptor lies.
+	function ownWord(word DescriptorWord) returns Count
+		return descriptorWord(thread.locals.base, word: word)
+	end 'ownWord'
+
+	// goesOn has the running function of C's go on at its next step.
+	function goesOn(mutates self)
+		thread.pc = ir.wrapAdd(thread.pc, b: cStepBytes)
+	end 'goesOn'
+
+	function keptAt(index Count) returns Count
+		return ir.wrapSub(thread.regs.sp(), b: ir.wrapMul(table.successor(index), b: bytesPerWord))
+	end 'keptAt'
+
+	function keeps(mutates self, index Count, value Count)
+		self.storeWord(self.keptAt(index), value: value)
+	end 'keeps'
+
+	function kept(mutates self, index Count) returns Count
+		return self.loadWord(self.keptAt(index))
+	end 'kept'
+
+	// cBlocksSignals blocks every signal and keeps the mask of before at old, 0 for nowhere, and says whether the run goes on.
+	function cBlocksSignals(mutates self, set Count, old Count) returns bool
+		self.storeWord(set, value: everySignal)
+		return self.cSystem([linuxSigBlock, set, old, linuxSignalMaskBytes] as Words).isSome()
+	end 'cBlocksSignals'
+
+	// cThrdCreate is thrd_create(thread, code, argument).
+	function cThrdCreate(mutates self, step Count)
+		if step == createProtects 'protects'
+			self.createdArea()
+			return
+		end 'protects'
+		if step == createBlocks 'blocks'
+			if not self.cBlocksSignals(self.keptAt(keptSecond), old: self.keptAt(keptThird)) then return
+			let mask = self.kept(keptThird)
+			self.storeWord(descriptorWord(ir.wrapAdd(self.kept(keptFirst), b: cPointerInMapping), word: DescriptorWord.mask), value: mask)
+			self.goesOn()
+			return
+		end 'blocks'
+		if step == createClones 'clones'
+			self.createdThread()
+			return
+		end 'clones'
+		if step == createUnblocks 'unblocks'
+			if not self.cSystem([linuxSigSetMask, self.keptAt(keptThird), 0, linuxSignalMaskBytes] as Words).isSome() then return
+			if self.kept(keptSecond) == cThreadDone 'made'
+				self.cReturnsInt(cThreadDone)
+				return
+			end 'made'
+			self.goesOn()
+			return
+		end 'unblocks'
+		if step == createUnmaps 'unmaps'
+			if self.cSystem([self.kept(keptFirst), cThreadMappingBytes] as Words).isSome() then self.cReturnsInt(cThreadError)
+			return
+		end 'unmaps'
+		match consumes self.cSystem([0, cThreadMappingBytes, linuxProtNone, linuxMapAnonPrivate or linuxMapStack, ir.bitsOfWord(backend.noFile as ir.Word), 0] as Words) 'mapping'
+			none then return
+			some(start) then self.createdMapping(start)
+		end 'mapping'
+	end 'cThrdCreate'
+
+	function createdMapping(mutates self, start Count)
+		if isErrno(start) 'refused'
+			self.cReturnsInt(cThreadError)
+			return
+		end 'refused'
+		self.keeps(keptFirst, value: start)
+		self.goesOn()
+	end 'createdMapping'
+
+	// createdArea gives the mapping of a thread but for its guard page its memory, and has C's words in it.
+	function createdArea(mutates self)
+		let start = self.kept(keptFirst)
+		let low = ir.wrapAdd(start, b: linuxPageBytes)
+		match consumes self.cSystem([low, cThreadMappingBytes - linuxPageBytes, linuxProtReadWrite] as Words) 'protected'
+			none then return
+			some(answer) then self.createdMemory(answer, start: start)
+		end 'protected'
+	end 'createdArea'
+
+	function createdMemory(mutates self, answer Count, start Count)
+		if answer != 0 'refused'
+			thread.pc = cStepAddress(CFunction.thrdCreate, step: createUnmaps)
+			return
+		end 'refused'
+		let pointer = self.cAreaMade(ir.wrapAdd(start, b: cThreadMappingBytes - linuxPageBytes))
+		for (word, value) in [(DescriptorWord.joiner, 0), (DescriptorWord.code, self.cArgument(1)), (DescriptorWord.argument, self.cArgument(2)), (DescriptorWord.mapping, start)] 'words'
+			self.storeWord(descriptorWord(pointer, word: word), value: value)
+		end 'words'
+		self.storeWord(self.cArgument(0), value: pointer)
+		self.goesOn()
+	end 'createdMemory'
+
+	// createdThread makes the thread, which begins in start_thread at the top of its stack, as called from no code.
+	function createdThread(mutates self)
+		let start = self.kept(keptFirst)
+		let pointer = ir.wrapAdd(start, b: cPointerInMapping)
+		let top = ir.wrapSub(ir.wrapAdd(start, b: cThreadMappingBytes - linuxPageBytes), b: bytesPerWord)
+		let id = descriptorWord(pointer, word: DescriptorWord.tid)
+		self.cThreadsAre(table.successor(self.libcState().threads))
+		thread.pc = cAddress(CFunction.startThread)
+		let made = self.cSystem([linuxCloneCThreadFlags, top, id, id, pointer] as Words)
+		if not made.isSome() then return
+		thread.pc = cStepAddress(CFunction.thrdCreate, step: createUnblocks)
+		let refused = isErrno(made.unwrap())
+		if refused then self.cThreadsAre(table.predecessor(self.libcState().threads))
+		self.keeps(keptSecond, value: cThreadError if refused else cThreadDone)
+	end 'createdThread'
+
+	// cThreadsAre sets how many threads C counts (__nptl_nthreads), which it does with locked instructions.
+	function cThreadsAre(mutates self, count Count)
+		var state = self.libcState()
+		state.threads = count
+		process.libc = Option.some(state)
+	end 'cThreadsAre'
+
+	// cStartThread is start_thread, the code of C that a thread begins in and ends by.
+	function cStartThread(mutates self, step Count)
+		if step == startCalls 'calls'
+			self.startedCode()
+			return
+		end 'calls'
+		if step == startReturned 'returned'
+			let result = extendedFrom(thread.regs.word(handlerResult()), bits: 32, signed: true)
+			self.storeWord(self.ownWord(DescriptorWord.result), value: result)
+			self.goesOn()
+			return
+		end 'returned'
+		if step == startLeft 'left'
+			self.cCallsTsd(cStepAddress(CFunction.startThread, step: startCounts))
+			return
+		end 'left'
+		if step == startCounts 'counts'
+			if self.cLeavesLast() then return
+			self.goesOn()
+			return
+		end 'counts'
+		if step == startBlocks 'blocks'
+			if self.cBlocksSignals(self.keptAt(keptFirst), old: 0) then self.goesOn()
+			return
+		end 'blocks'
+		if step == startGivesStack 'gives'
+			let start = self.loadWord(self.ownWord(DescriptorWord.mapping))
+			let unused = target.alignDown(ir.wrapSub(thread.regs.sp(), b: start), alignment: linuxPageBytes)
+			if unused <= cLeastStack or self.cSystem([start, unused - cLeastStack, linuxMadvDontNeed] as Words).isSome() then self.goesOn()
+			return
+		end 'gives'
+		if step == startExits 'exits'
+			self.cExits(0)
+			return
+		end 'exits'
+		let start = self.loadWord(self.ownWord(DescriptorWord.mapping))
+		thread.ofC = CThread.on(StackSpan.make(ir.wrapAdd(start, b: linuxPageBytes), high: ir.wrapAdd(start, b: cThreadMappingBytes - linuxPageBytes)))
+		thread.stack = thread.ofC.stack.clone()
+		if self.cSystem([linuxSigSetMask, self.ownWord(DescriptorWord.mask), 0, linuxSignalMaskBytes] as Words).isSome() then self.goesOn()
+	end 'cStartThread'
+
+	function startedCode(mutates self)
+		let code = self.loadWord(self.ownWord(DescriptorWord.code))
+		let argument = self.loadWord(self.ownWord(DescriptorWord.argument))
+		self.lowerSp(ir.wrapSub(thread.regs.sp(), b: bytesPerWord))
+		self.cDestroys()
+		thread.regs.setWord(hostArg(0), value: argument)
+		self.cBegins(code, returned: cStepAddress(CFunction.startThread, step: startReturned), left: cStepAddress(CFunction.startThread, step: startLeft))
+	end 'startedCode'
+
+	// cBegins calls the code of a thread, which comes back to returned where it returns, and to left where pthread_exit ends the thread.
+	function cBegins(mutates self, code Count, returned Count, left Count)
+		thread.ofC.frame = thread.regs.sp()
+		thread.ofC.leftAt = left
+		self.pushReturn(returned)
+		thread.pc = code
+	end 'cBegins'
+
+	function cCallsTsd(mutates self, returned Count)
+		self.pushReturn(returned)
+		thread.pc = cAddress(CFunction.nptlDeallocateTsd)
+	end 'cCallsTsd'
+
+	// cLeavesLast takes the running thread off C's count of threads, and has the last of them call exit(0): whether it was the last.
+	function cLeavesLast(mutates self) returns bool
+		let left = table.predecessor(self.libcState().threads)
+		self.cThreadsAre(left)
+		if left != 0 then return false
+		thread.regs.setWord(hostArg(0), value: 0)
+		self.pushReturn(thread.pc)
+		thread.pc = cAddress(CFunction.exit)
+		return true
+	end 'cLeavesLast'
+
+	// cNptlDeallocateTsd is __nptl_deallocate_tsd, which calls the destructor of each key that the thread has a value for, in rounds for as long as a
+	// destructor sets another. It clears a value before the destructor gets it.
+	function cNptlDeallocateTsd(mutates self, step Count)
+		if step != tsdReturned 'begins'
+			if not thread.ofC.keysSet 'none'
+				self.cReturnsKeeping(0)
+				return
+			end 'none'
+			self.lowerSp(ir.wrapSub(thread.regs.sp(), b: tsdFrameBytes))
+			self.tsdAt(0, round: 0)
+			thread.ofC.keysSet = false
+		end 'begins'
+		while not self.halted() 'keys'
+			let key = self.loadWord(wordsPast(thread.regs.sp(), words: tsdKey))
+			let round = self.loadWord(wordsPast(thread.regs.sp(), words: tsdRound))
+			if key >= thread.ofC.keyValues.count() 'round'
+				if not thread.ofC.keysSet or table.successor(round) == cDestructorRounds then break 'keys'
+				thread.ofC.keysSet = false
+				self.tsdAt(0, round: table.successor(round))
+				continue 'keys'
+			end 'round'
+			self.tsdAt(table.successor(key), round: round)
+			let value = table.itemAt(thread.ofC.keyValues, at: key)
+			table.setItemAt(thread.ofC.keyValues, at: key, value: 0)
+			let destructor = table.itemAt(self.libcState().destructors, at: key)
+			if value == 0 or destructor == 0 then continue 'keys'
+			self.cDestroys()
+			thread.regs.setWord(hostArg(0), value: value)
+			self.pushReturn(cStepAddress(CFunction.nptlDeallocateTsd, step: tsdReturned))
+			thread.pc = destructor
+			return
+		end 'keys'
+		thread.ofC.keyValues.clear()
+		thread.ofC.keysSet = false
+		thread.regs.setSp(ir.wrapAdd(thread.regs.sp(), b: tsdFrameBytes))
+		self.cReturnsKeeping(0)
+	end 'cNptlDeallocateTsd'
+
+	function tsdAt(mutates self, key Count, round Count)
+		self.storeWord(wordsPast(thread.regs.sp(), words: tsdKey), value: key)
+		self.storeWord(wordsPast(thread.regs.sp(), words: tsdRound), value: round)
+	end 'tsdAt'
+
+	// cThrdJoin is thrd_join(thread, result), which waits by a futex for the id of the thread that the kernel clears.
+	function cThrdJoin(mutates self, step Count)
+		if step == joinWaits 'waits'
+			self.callStep(self.cCalled(), bytes: cStepBytes)
+			return
+		end 'waits'
+		if step == joinLooks 'looks'
+			self.joinLooked()
+			return
+		end 'looks'
+		if step == joinUnmaps 'unmaps'
+			self.joined()
+			return
+		end 'unmaps'
+		let pointer = self.cArgument(0)
+		let joiner = descriptorWord(pointer, word: DescriptorWord.joiner)
+		if pointer == thread.locals.base 'itself'
+			self.cReturnsInt(cThreadError)
+			return
+		end 'itself'
+		self.keeps(keptFirst, value: pointer)
+		self.keeps(keptSecond, value: self.cArgument(1))
+		if self.updateFrom(joiner) != 0 'another'
+			self.cReturnsInt(cThreadError)
+			return
+		end 'another'
+		self.updateTo(joiner, value: thread.locals.base)
+		self.joinLooked()
+	end 'cThrdJoin'
+
+	function joinLooked(mutates self)
+		let word = descriptorWord(self.kept(keptFirst), word: DescriptorWord.tid)
+		let id = self.loadAs(word, width: ir.RawWidth.width32, how: AccessClass.acquire)
+		if id == 0 'ended'
+			thread.pc = cStepAddress(CFunction.thrdJoin, step: joinUnmaps)
+			return
+		end 'ended'
+		for (at, argument) in ([word, linuxFutexWait, id, 0] as Words).enumerated() 'registers'
+			thread.regs.setWord(syscallArg(at as Count), value: argument)
+		end 'registers'
+		thread.pc = cStepAddress(CFunction.thrdJoin, step: joinWaits)
+	end 'joinLooked'
+
+	// joined gives the result of a thread that has ended, and its mapping back.
+	function joined(mutates self)
+		let pointer = self.kept(keptFirst)
+		let result = self.loadWord(descriptorWord(pointer, word: DescriptorWord.result))
+		let mapping = self.loadWord(descriptorWord(pointer, word: DescriptorWord.mapping))
+		let place = self.kept(keptSecond)
+		if place != 0 then self.store(place, value: result and intArgumentMask, width: ir.RawWidth.width32)
+		if self.halted() then return
+		if self.cSystem([mapping, cThreadMappingBytes] as Words).isSome() then self.cReturnsInt(cThreadDone)
+	end 'joined'
+
+	// cPthreadExit is pthread_exit(result). C's unwinder asks each frame of the thread that has a personality before it leaves it, and goes on where C
+	// began the thread's code once it is past the deepest frame.
+	function cPthreadExit(mutates self)
+		if not self.cOpensFile("libgcc_s.so.1") then return
+		self.storeWord(self.ownWord(DescriptorWord.result), value: self.cArgument(0))
+		var returned = self.loadWord(thread.regs.sp())
+		var frame = thread.regs.fp()
+		while not self.halted() 'frames'
+			let step = cStepAt(returned)
+			if step.isSome() 'c'
+				self.leavesC(step.unwrap().called)
+				return
+			end 'c'
+			let part = program.partAt(returned)
+			if not part.isSome() 'unknown'
+				self.gap(GapKind.unmodelled, what: "an exit of a thread from code at {returned:x}, of which the image has no frame")
+				return
+			end 'unknown'
+			if self.leavesStub(part.unwrap()) then return
+			returned = self.loadWord(wordsPast(frame, words: 1))
+			frame = self.loadWord(frame)
+		end 'frames'
+	end 'cPthreadExit'
+
+	// leavesStub goes on from a frame of the code that C calls the image by, and is whether the part of the image is such code.
+	function leavesStub(mutates self, at Count) returns bool
+		match consumes program.part(at).kind.clone() 'kind'
+			intrinsicCode(symbol) then return self.leavesIntrinsic(symbol, entry: program.part(at).entry)
+			irCode or
+			routineCode or
+			unloweredCode or
+			dataBytes then return false
+		end 'kind'
+	end 'leavesStub'
+
+	function leavesIntrinsic(mutates self, symbol String, entry Count) returns bool
+		if symbol == ir.rtSymbol(ir.Rt.rtForeignSlots) 'callback'
+			self.asksPersonality(entry)
+			return true
+		end 'callback'
+		if not backend.foreignRoleSymbols(ast.TargetSystem.linux).contains(symbol) then return false
+		self.leavesFrames()
+		return true
+	end 'leavesIntrinsic'
+
+	// leavesC goes on past a frame of C's, of which the functions that begin a thread's code have no clean-up.
+	function leavesC(mutates self, called CFunction)
+		if called == CFunction.libcStartMain or called == CFunction.startThread or called == CFunction.nptlDeallocateTsd 'begins'
+			self.leavesFrames()
+			return
+		end 'begins'
+		self.gap(GapKind.processes, what: "an exit of a thread past a frame of C's {cFunctionName(called)}, whose clean-up the model has none of")
+	end 'leavesC'
+
+	function leavesFrames(mutates self)
+		self.releaseFrames()
+		self.cDestroys()
+		thread.regs.setSp(thread.ofC.frame)
+		thread.pc = thread.ofC.leftAt
+	end 'leavesFrames'
+
+	// asksPersonality calls the personality of the entry of the slots, whose section starts at slots, as an unwinder does.
+	function asksPersonality(mutates self, slots Count)
+		self.lowerSp(target.alignDown(thread.regs.sp(), alignment: callAlignment))
+		self.pushReturn(cAddress(CFunction.pthreadExit))
+		thread.pc = ir.wrapAdd(slots, b: backend.slotPersonalityOffset)
+	end 'asksPersonality'
+end 'Machine'
+
+// cPointerInMapping is how far into the mapping of a thread its thread pointer is.
+let cPointerInMapping = cThreadMappingBytes - linuxPageBytes / 2
+
+// errnoBelow is where the errno of the thread lies whose thread pointer is pointer.
+function errnoBelow(pointer Count) returns Count
+	return ir.wrapSub(pointer, b: threadPointerOffset + bytesPerWord)
+end 'errnoBelow'

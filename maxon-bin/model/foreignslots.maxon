@@ -11,6 +11,9 @@ let slotServed = foreignSlotEntryOffset + 2
 
 let slotErrorsBack = foreignSlotEntryOffset + 3
 
+// slotFrameLeft is where the call that the personality makes would return to, which it never does.
+let slotFrameLeft = backend.slotPersonalityOffset + 1
+
 // The size of the call that a stub is, past which it returns.
 let slotStubCallBytes = 5 as Count
 
@@ -38,16 +41,20 @@ function runSlotCode(mutates m Machine, symbol String, step Count, start Count) 
 		slotLeaves(m)
 		return true
 	end 'leaves'
-	if step == foreignSlotHandlerOffset 'personality'
-		m.gap(GapKind.processes, what: "an unwinder of C's at the frame of a callback, which asks the personality of its entry")
+	if step == backend.slotPersonalityOffset 'personality'
+		slotLeftFrame(m, start: start)
 		return true
 	end 'personality'
+	if step == slotFrameLeft 'left'
+		m.trapped()
+		return true
+	end 'left'
 	m.gap(GapKind.unmodelled, what: "a jump into {symbol} that enters none of its stubs")
 	return true
 end 'runSlotCode'
 
 // slotEnters is the entry up to its first call: its frame, the record of C's registers, and a stack record of its own in use, whatever the thread's words
-// say (emitX64EnterFromC).
+// say.
 function slotEnters(mutates m Machine, start Count)
 	enterStub(m)
 	m.lowerSp(ir.wrapSub(m.thread.regs.fp(), b: backend.sysVSlotFrameBytes()))
@@ -58,16 +65,32 @@ function slotEnters(mutates m Machine, start Count)
 	m.store(slotAt(m, disp: backend.sysVSlotSseModes), value: linuxX64DefaultMxcsr, width: ir.RawWidth.width32)
 	m.store(slotAt(m, disp: backend.sysVSlotX87Modes), value: linuxX64DefaultFcw, width: ir.RawWidth.width16)
 	slotKeepsArguments(m, frame: m.thread.regs.sp())
+	entersFromC(m, keeps: backend.sysVSlotStackWords)
+	slotCalls(m, code: ir.Rt.rtForeignErrorsHeld, start: start, returned: slotErrorsHeld)
+end 'slotEnters'
+
+// entersFromC keeps the words of the running stack that the thread has, a number of bytes from the frame pointer, and makes a stack record below the stack
+// pointer the one in use (emitX64EnterFromC).
+function entersFromC(mutates m Machine, keeps backend.Imm32)
 	let limit = limitWord(m)
-	m.storeWord(slotAt(m, disp: backend.x64KeptLimitAt(backend.sysVSlotStackWords)), value: limit)
+	m.storeWord(slotAt(m, disp: backend.x64KeptLimitAt(keeps)), value: limit)
 	let found = m.stackWord()
-	m.storeWord(slotAt(m, disp: backend.sysVSlotStackWords), value: found)
+	m.storeWord(slotAt(m, disp: keeps), value: found)
 	m.lowerSp(ir.wrapSub(m.thread.regs.sp(), b: backend.MadeRecord.entry.bytes()))
 	if m.halted() then return
 	let record = madeRecord(m, made: backend.MadeRecord.entry)
 	setStackWord(m, record: record)
-	slotCalls(m, code: ir.Rt.rtForeignErrorsHeld, start: start, returned: slotErrorsHeld)
-end 'slotEnters'
+end 'entersFromC'
+
+// slotLeftFrame is the personality of the entry (emitSysVSlotPersonality), which an unwinder of C's calls before it leaves the entry's frame. It ends the
+// worker.
+function slotLeftFrame(mutates m Machine, start Count)
+	enterStub(m)
+	m.lowerSp(ir.wrapSub(m.thread.regs.fp(), b: backend.fromCKeptBytes as Count))
+	entersFromC(m, keeps: -backend.fromCKeptBytes)
+	m.thread.regs.setWord(argNumber(0), value: backend.jumpOfNoCode as Count)
+	slotCalls(m, code: ir.Rt.rtForeignJumped, start: start, returned: slotFrameLeft)
+end 'slotLeftFrame'
 
 // slotKeepsArguments writes the record of C's registers at frame. The words of a result, and the two that System V passes nothing in, stay as they are.
 function slotKeepsArguments(mutates m Machine, frame Count)

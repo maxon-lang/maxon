@@ -8,6 +8,8 @@ let errorsHeld = 0x21000 as Count
 
 let errorsPutBack = 0x22000 as Count
 
+let jumped = 0x23000 as Count
+
 let codeOfC = 0x401000 as Count
 
 let slotOfTest = 5 as Count
@@ -41,10 +43,11 @@ function slotRig() returns Machine
 	backend.placeSymbol(linked, symbol: ir.rtSymbol(ir.Rt.rtForeignEntered), start: entered)
 	backend.placeSymbol(linked, symbol: ir.rtSymbol(ir.Rt.rtForeignErrorsHeld), start: errorsHeld)
 	backend.placeSymbol(linked, symbol: ir.rtSymbol(ir.Rt.rtForeignErrorsPutBack), start: errorsPutBack)
+	backend.placeSymbol(linked, symbol: ir.rtSymbol(ir.Rt.rtForeignJumped), start: jumped)
 	var m = rigOf(ir.irProject(target: ast.Target.linuxX64()), linked: linked, input: ByteArray.create(0), seed: 0)
 	m.thread.locals = ThreadLocals.atFs(threadPointer)
-	m.thread.ownStack = StackSpan.make(lowOfStack, high: highOfStack)
-	m.thread.stack = m.thread.ownStack.clone()
+	m.thread.ofC = CThread.on(StackSpan.make(lowOfStack, high: highOfStack))
+	m.thread.stack = m.thread.ofC.stack.clone()
 	for number in 0 upto generalCount + vectorCount 'registers'
 		m.thread.regs.setWord(number, value: wordOf(number))
 	end 'registers'
@@ -169,15 +172,29 @@ test 'an entry that the stack of C has no room for is a finding, on whatever rec
 	Expect.isFalse(m.passesLowEnd(lowOfStack))
 end 'an entry that the stack of C has no room for is a finding, on whatever record the thread runs'
 
-test 'the personality of the entry and an address within the section are gaps that say what was asked'
+test 'an unwinder that asks for the frame of the entry has the worker ended, on a stack record of its own with an empty area'
+	var m = slotRig()
+	let frame = entersProgram(m, slot: slotOfTest)
+	let outer = m.stackWord()
+	m.push(codeOfC)
+	m.thread.pc = ir.wrapAdd(slotSection, b: backend.slotPersonalityOffset)
+	runsTo(m, address: jumped)
+	Expect.equal(m.thread.regs.word(argNumber(0)), expected: 0)
+	let record = m.stackWord()
+	Expect.isTrue(record < outer and outer < frame, message: "the record at {record:x} lies over that of the entry at {outer:x}")
+	Expect.equal(storedWord(m, address: ir.wrapAdd(record, b: stackRecordAreaTopOffset)), expected: ir.wrapAdd(record, b: stackRecordBytes))
+	answers(m, value: 0)
+	_ = runSlotCode(m, symbol: ir.rtSymbol(ir.Rt.rtForeignSlots), step: ir.wrapSub(m.thread.pc, b: slotSection), start: slotSection)
+	Expect.equal(m.thread.raised.unwrap().signal, expected: target.linuxSignalNumber("SIGILL"), message: "the entry goes on past it")
+end 'an unwinder that asks for the frame of the entry has the worker ended, on a stack record of its own with an empty area'
+
+test 'an address within the section that starts no code is a gap that says what was asked'
 	let symbol = ir.rtSymbol(ir.Rt.rtForeignSlots)
-	for (step, what) in [(foreignSlotHandlerOffset, "an unwinder of C's"), (foreignSlotStubBytes + 1, "enters none of its stubs")] 'steps'
-		var m = slotRig()
-		m.thread.running = Running.intrinsicRunning(symbol.clone())
-		Expect.isTrue(runSlotCode(m, symbol: symbol, step: step, start: slotSection))
-		Expect.contains(m.takeEnding().text(), needle: what)
-	end 'steps'
-end 'the personality of the entry and an address within the section are gaps that say what was asked'
+	var m = slotRig()
+	m.thread.running = Running.intrinsicRunning(symbol.clone())
+	Expect.isTrue(runSlotCode(m, symbol: symbol, step: foreignSlotStubBytes + 1, start: slotSection))
+	Expect.contains(m.takeEnding().text(), needle: "enters none of its stubs")
+end 'an address within the section that starts no code is a gap that says what was asked'
 
 test 'a thread has values of its own for the keys of the process, null until it sets one, and a key that is none has none'
 	var m = cRig(CFunction.pthreadKeyCreate, argument: scratch + bytesPerWord)
@@ -188,7 +205,7 @@ test 'a thread has values of its own for the keys of the process, null until it 
 	Expect.equal(keyCalled(m, called: CFunction.pthreadGetspecific, key: key, value: 0), expected: 0x1234)
 	Expect.equal(keyCalled(m, called: CFunction.pthreadSetspecific, key: table.successor(key), value: 1) and lowHalf, expected: linuxEinval)
 	Expect.equal(keyCalled(m, called: CFunction.pthreadGetspecific, key: table.successor(key), value: 0), expected: 0)
-	m.thread.keyValues = ModelThread.make(firstProcessId, pc: 0, running: Running.irRunning).keyValues.clone()
+	m.thread.ofC = CThread.none()
 	Expect.equal(keyCalled(m, called: CFunction.pthreadGetspecific, key: key, value: 0), expected: 0, message: "another thread")
 end 'a thread has values of its own for the keys of the process, null until it sets one, and a key that is none has none'
 

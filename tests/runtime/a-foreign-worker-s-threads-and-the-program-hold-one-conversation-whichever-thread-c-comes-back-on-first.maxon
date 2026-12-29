@@ -13,7 +13,6 @@
 // with: runtime/handcallbacks
 // with: runtime/members
 // unsupported-targets: wasm32-wasi
-// model-gap: processes foreign
 // deadline-ms: 60000
 //> C calls back on a thread of its own: request 0, depth 1, number 0
 //> C calls back on the serving thread: request 1, depth 2, number 1
@@ -102,11 +101,19 @@
 		__Raw.standsForC()
 		let served = wordAt(__Raw.foreignWorkersAddress(), offset: 0)
 		__Raw.storeRelease(served, offset: withinPlace, value: 1)
-		while __Raw.loadAcquire(served, offset: servedTurn) != turnFree or __Raw.loadAcquire(served, offset: servedLineFirst) != threadRowAt(served, index: 0) 'waits'
+		while not servingWaits(served) 'waits'
 			__Raw.spinPause()
 		end 'waits'
 		return withinResult
 	end 'within'
+
+	// servingWaits is whether the serving thread is the first in the line for the turn, which a holder of the turn alone may read.
+	function servingWaits(served Count) returns bool
+		if turnTried(served) != turnFree then return false
+		let first = wordAt(served, offset: servedLineFirst)
+		turnLeft(served)
+		return first == threadRowAt(served, index: 0)
+	end 'servingWaits'
 
 	function keysPlanted(served Count, count Count)
 		for index in 1 to count 'keys'

@@ -33,24 +33,12 @@ extension Machine
 	// imports bound, the loader's own path off the arguments, and rdx the address of _dl_fini.
 	function startWorker(mutates self, pending ExecImage)
 		let (sp, entry) = loadProcess(memory, linked: linked, args: pending.args, env: pending.env, random: system.auxRandom, path: Option.some(pending.path.clone()), skipped: 1)
-		let watched = memory.races.pause()
 		let area = memory.findFree(linuxPageBytes)
 		if not area.isSome() then panic("model: a new process with no room for libc's area")
-		memory.map(area.clone().unwrap(), length: linuxPageBytes, protection: linuxProtReadWrite)
 		let page = area.unwrap()
-		let pointer = ir.wrapAdd(page, b: linuxPageBytes / 2)
-		let words = ir.wrapSub(pointer, b: threadPointerOffset)
-		let errno = ir.wrapSub(words, b: bytesPerWord)
-		for at in 0 upto linuxPageBytes / bytesPerWord 'area'
-			try memory.storeWord(wordsPast(page, words: at), value: system.foreignRandom.uint64(), width: ir.RawWidth.width64) otherwise panic("model: libc's area outside its page")
-		end 'area'
-		try memory.storeWord(errno, value: 0, width: ir.RawWidth.width32) otherwise panic("model: errno outside libc's area")
-		for at in 0 upto threadPointerOffset / bytesPerWord 'own'
-			try memory.storeWord(wordsPast(words, words: at), value: 0, width: ir.RawWidth.width64) otherwise panic("model: the image's words outside libc's area")
-		end 'own'
-		for at in [pointer, wordsPast(pointer, words: 2)] as Words 'self'
-			try memory.storeWord(at, value: pointer, width: ir.RawWidth.width64) otherwise panic("model: the thread's descriptor outside libc's area")
-		end 'self'
+		memory.map(page, length: linuxPageBytes, protection: linuxProtReadWrite)
+		let pointer = self.cAreaMade(page)
+		let watched = memory.races.pause()
 		let imports = linked.resolve(ir.rtSymbol(ir.Rt.rtForeignImports))
 		if imports.isSome() 'bound'
 			for kind in backend.WorkerImport.allCases 'imports'
@@ -60,10 +48,10 @@ extension Machine
 		memory.races.resume(watched)
 		thread.enterImage(entry, sp: sp)
 		thread.locals = ThreadLocals.atFs(pointer)
-		thread.ownStack = StackSpan.make(stackTop - initialStackBytes, high: stackTop)
-		thread.stack = thread.ownStack.clone()
+		thread.ofC = CThread.on(StackSpan.make(stackTop - initialStackBytes, high: stackTop))
+		thread.stack = thread.ofC.stack.clone()
 		thread.regs.setWord(hostArg(2), value: cAddress(CFunction.dlFini))
-		process.libc = Option.some(LibcState.make(errno, textAt: page))
+		process.libc = Option.some(LibcState.make(page))
 	end 'startWorker'
 end 'Machine'
 

@@ -4,10 +4,10 @@
 
 let cCodeStart = mappingEnd
 
-let cStepBytes = 16 as Count
+let cStepBytes = 8 as Count
 
 // The most steps that a row of the table has.
-let cMostSteps = 4 as Count
+let cMostSteps = 8 as Count
 
 let cFunctionBytes = cMostSteps * cStepBytes
 
@@ -34,21 +34,28 @@ type LoaderFailure
 	end 'make'
 end 'LoaderFailure'
 
-// LibcState is what libc keeps for a process that the system's loader started: where errno of the process's thread is, the room of the text that
-// dlerror gives, the environment that __libc_start_main was given, and why the last call of the loader failed, until dlerror tells it.
+// LibcState is what libc keeps for a process that the system's loader started: the room of the text that dlerror gives, the environment that __libc_start_main was given, and why the last call of the loader failed, until dlerror tells it.
 type LibcState
-	var errnoAt as Count
 	var textAt as Count
 	var environment = 0 as Count
 	var failure = Option.none as Option with LoaderFailure
-	// keys is how many keys pthread_key_create has given, from 0 up.
-	var keys = 0 as Count
+	// destructors has the destructor of each key that pthread_key_create has given, from 0 up, 0 for none.
+	var destructors = Words.create(0)
+	// threads is how many threads C counts, those that it made and the first.
+	var threads = 1 as Count
 	// told is whether dlerror has given the text of the last failure, which the next call of the loader's frees.
 	var told = false
 
-	static function make(errnoAt Count, textAt Count) returns LibcState
-		return LibcState{errnoAt: errnoAt, textAt: textAt}
+	static function make(textAt Count) returns LibcState
+		return LibcState{textAt: textAt}
 	end 'make'
+
+	// forked is what the child has of a process that forks, in which the thread that forked is the one that there is (__reclaim_stacks).
+	function forked() returns LibcState
+		var copy = self.clone()
+		copy.threads = 1
+		return copy
+	end 'forked'
 end 'LibcState'
 
 // CStep is a step of a function of C's.
@@ -96,6 +103,7 @@ function runC(mutates m Machine, step CStep)
 		return
 	end 'unaligned'
 	if m.signalTaken(cStepBytes) then return
+	m.thread.codeGiven = false
 	let call = table.itemAt(calls, at: step.step).clone()
 	if call.isSome() and m.switchesAt(SwitchPoint.syscall(call.unwrap().rawValue)) then return
 	m.stepped()
@@ -140,6 +148,22 @@ let cErrorResult = 0xFFFFFFFFFFFFFFFF as Count
 let cMostKeys = 1024 as Count
 
 let mainReturned = 1 as Count
+
+let mainLeft = 2 as Count
+
+let mainCounts = 3 as Count
+
+let mainExitsAlone = 4 as Count
+
+let raiseAsksPid = 1 as Count
+
+let raiseSends = 2 as Count
+
+let raiseSent = 3 as Count
+
+let sleepWaits = 1 as Count
+
+let sleepOver = 2 as Count
 
 let cForked = 1 as Count
 
@@ -209,7 +233,7 @@ extension Machine
 	end 'cFails'
 
 	function setErrno(mutates self, errno Count)
-		self.store(self.libcState().errnoAt, value: errno, width: ir.RawWidth.width32)
+		self.store(errnoBelow(thread.locals.base), value: errno, width: ir.RawWidth.width32)
 	end 'setErrno'
 
 	function libcState() returns LibcState
@@ -298,6 +322,18 @@ extension Machine
 			self.cExits(thread.regs.word(handlerResult()))
 			return
 		end 'returned'
+		if step == mainLeft 'left'
+			self.cCallsTsd(cStepAddress(CFunction.libcStartMain, step: mainCounts))
+			return
+		end 'left'
+		if step == mainCounts 'counts'
+			if not self.cLeavesLast() then self.goesOn()
+			return
+		end 'counts'
+		if step == mainExitsAlone 'alone'
+			self.cExits(0)
+			return
+		end 'alone'
 		let main = self.cArgument(0)
 		let count = self.cArgument(1)
 		let args = self.cArgument(2)
@@ -309,8 +345,7 @@ extension Machine
 		thread.regs.setWord(hostArg(2), value: state.environment)
 		process.libc = Option.some(state)
 		self.lowerSp(target.alignDown(thread.regs.sp(), alignment: callAlignment))
-		self.pushReturn(ir.wrapAdd(cAddress(CFunction.libcStartMain), b: ir.wrapMul(mainReturned, b: cStepBytes)))
-		thread.pc = main
+		self.cBegins(main, returned: cStepAddress(CFunction.libcStartMain, step: mainReturned), left: cStepAddress(CFunction.libcStartMain, step: mainLeft))
 	end 'cLibcStartMain'
 
 	function cExit(mutates self)
@@ -323,44 +358,42 @@ extension Machine
 
 	function cPthreadKeyCreate(mutates self)
 		var state = self.libcState()
-		if state.keys == cMostKeys 'full'
+		if state.destructors.count() == cMostKeys 'full'
 			self.cReturnsInt(linuxEagain)
 			return
 		end 'full'
-		self.store(self.cArgument(0), value: state.keys, width: ir.RawWidth.width32)
-		state.keys = table.successor(state.keys)
+		self.store(self.cArgument(0), value: state.destructors.count(), width: ir.RawWidth.width32)
+		state.destructors.push(self.cArgument(1))
 		process.libc = Option.some(state)
 		self.cReturnsInt(0)
 	end 'cPthreadKeyCreate'
 
 	function cPthreadGetspecific(mutates self)
-		self.cReturns(try thread.keyValues.get(self.cInt(0)) otherwise 0)
+		self.cReturns(try thread.ofC.keyValues.get(self.cInt(0)) otherwise 0)
 	end 'cPthreadGetspecific'
 
 	function cPthreadSetspecific(mutates self)
 		let key = self.cInt(0)
-		if key >= self.libcState().keys 'none'
+		if key >= self.libcState().destructors.count() 'none'
 			self.cReturnsInt(linuxEinval)
 			return
 		end 'none'
-		while thread.keyValues.count() <= key 'unset'
-			thread.keyValues.push(0)
+		while thread.ofC.keyValues.count() <= key 'unset'
+			thread.ofC.keyValues.push(0)
 		end 'unset'
-		table.setItemAt(thread.keyValues, at: key, value: self.cArgument(1))
+		table.setItemAt(thread.ofC.keyValues, at: key, value: self.cArgument(1))
+		if self.cArgument(1) != 0 then thread.ofC.keysSet = true
 		self.cReturnsInt(0)
 	end 'cPthreadSetspecific'
 
 	function cErrnoLocation(mutates self)
-		self.cReturnsKeeping(self.libcState().errnoAt)
+		self.cReturnsKeeping(errnoBelow(thread.locals.base))
 	end 'cErrnoLocation'
 
 	function cDlopen(mutates self)
 		let name = self.cText(self.cArgument(0))
 		if self.halted() then return
-		if name != CLibrary.libc.rawValue and not process.fds.lowestFree(0, limit: table.itemAt(process.limits, at: limitsOfFiles)).isSome() 'full'
-			self.gap(GapKind.processes, what: "a load of the library {name} with no descriptor left to open it by")
-			return
-		end 'full'
+		if name != CLibrary.libc.rawValue and not self.cOpensFile(name) then return
 		let mode = self.cInt(1)
 		if mode != linuxRtldNow 'mode'
 			self.gap(GapKind.processes, what: "a load of a library in the mode {mode:x}")
@@ -378,6 +411,13 @@ extension Machine
 		self.loaderAnswered(Option.none)
 		self.cReturns(cHandle(library))
 	end 'cDlopen'
+
+	// cOpensFile is whether the loader has a descriptor to open the file of a library by, which the run ends as a gap without.
+	function cOpensFile(mutates self, name String) returns bool
+		if process.fds.lowestFree(0, limit: table.itemAt(process.limits, at: limitsOfFiles)).isSome() then return true
+		self.gap(GapKind.processes, what: "a load of the library {name} with no descriptor left to open it by")
+		return false
+	end 'cOpensFile'
 
 	// cDlsym looks a name up by a handle. The scope of the program itself (RTLD_DEFAULT) is that of libc, the one library that its image needs.
 	function cDlsym(mutates self)
@@ -398,7 +438,8 @@ extension Machine
 				return
 			end 'found'
 		end 'functions'
-		if not cAbsentFrom(name).holds(library.rawValue) 'other'
+		let lacking = cAbsentFrom(name)
+		if not lacking.isSome() or not libraryNamed(lacking.unwrap()).finds(library) 'other'
 			self.gap(GapKind.processes, what: "a look up of C's {name} in {library.rawValue}")
 			return
 		end 'other'
@@ -664,6 +705,55 @@ extension Machine
 		self.cCallReturned([0] as Words)
 	end 'cGetpgrp'
 
+	// cUsleep is usleep(microseconds), the words of whose call go into their registers a step before it, so that the call can be made again.
+	function cUsleep(mutates self, step Count)
+		if step == sleepWaits 'waits'
+			self.callStep(self.cCalled(), bytes: cStepBytes)
+			return
+		end 'waits'
+		if step == sleepOver 'over'
+			self.cAnswers(thread.regs.word(syscallResult()))
+			return
+		end 'over'
+		let micros = self.cInt(0)
+		let time = self.keptAt(keptSecond)
+		self.keeps(keptSecond, value: micros / microsPerSecond)
+		self.keeps(keptFirst, value: ir.wrapMul(micros mod microsPerSecond, b: nanosPerSecond / microsPerSecond))
+		for (at, word) in ([linuxClockRealtime, 0, time, 0] as Words).enumerated() 'registers'
+			thread.regs.setWord(syscallArg(at as Count), value: word)
+		end 'registers'
+		self.goesOn()
+	end 'cUsleep'
+
+	// cRaise is raise(signal), which the running thread takes before the function returns.
+	function cRaise(mutates self, step Count)
+		if step == raiseSent 'sent'
+			self.cAnswers(self.kept(keptThird))
+			return
+		end 'sent'
+		if step == raiseSends 'sends'
+			self.raiseKeeps(keptThird, args: [self.kept(keptSecond), self.kept(keptFirst), self.cInt(0)] as Words)
+			return
+		end 'sends'
+		if step == raiseAsksPid 'asks'
+			self.raiseKeeps(keptSecond, args: Words.create(0))
+			return
+		end 'asks'
+		if cInternalSignals.contains(self.cInt(0)) 'internal'
+			self.cFails(linuxEinval, result: self.cIntResult(cErrorResult))
+			return
+		end 'internal'
+		self.raiseKeeps(keptFirst, args: Words.create(0))
+	end 'cRaise'
+
+	function raiseKeeps(mutates self, index Count, args Words)
+		match consumes self.cSystem(args) 'answer'
+			some(answer) then self.keeps(index, value: answer)
+			none then return
+		end 'answer'
+		self.goesOn()
+	end 'raiseKeeps'
+
 	function cFork(mutates self, step Count)
 		if step == cForked 'forked'
 			self.cAnswers(thread.regs.word(syscallResult()))
@@ -675,7 +765,7 @@ extension Machine
 	// cForks makes a process, in both of which the function goes on at its next step with the answer of clone. The child is the caller's copy, its
 	// frames and libc's memory too.
 	function cForks(mutates self)
-		thread.pc = ir.wrapAdd(thread.pc, b: cStepBytes)
+		self.goesOn()
 		match consumes self.cSystem([target.linuxSignalNumber("SIGCHLD"), 0, 0, 0, 0] as Words) 'answer'
 			some(answer) then thread.regs.setWord(syscallResult(), value: answer)
 			none then return
@@ -696,7 +786,7 @@ extension Machine
 		for (at, word) in ([intArgumentMask, status, 0, 0] as Words).enumerated() 'registers'
 			thread.regs.setWord(syscallArg(at as Count), value: word)
 		end 'registers'
-		thread.pc = ir.wrapAdd(thread.pc, b: cStepBytes)
+		self.goesOn()
 	end 'cWait'
 
 	function cDaemon(mutates self, step Count)
@@ -725,7 +815,7 @@ extension Machine
 			return
 		end 'refused'
 		let next = cDaemonChild if child == 0 else cDaemonParent
-		thread.pc = ir.wrapAdd(cAddress(CFunction.daemon), b: ir.wrapMul(next, b: cStepBytes))
+		thread.pc = cStepAddress(CFunction.daemon, step: next)
 	end 'cDaemon'
 
 	function cFabs(mutates self)

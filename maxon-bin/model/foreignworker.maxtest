@@ -51,7 +51,7 @@ end 'an execve of the loader but for a worker of the program is a gap that says 
 test 'the program as a worker by the loader is no gap, and an execve of the worker itself is one'
 	var m = newRig()
 	let exec = execOf(m, path: systemLoaderPath, args: [systemLoaderPath, programPath, String.from(roleMarker())] as Texts, env: ["HOME=/"] as Texts)
-	m.process.libc = Option.some(LibcState.make(scratch, textAt: scratch + linuxPageBytes))
+	m.process.libc = Option.some(LibcState.make(scratch + linuxPageBytes))
 	Expect.equal(metGap(m, number: linuxSysExecve, args: exec).what, expected: "execve of {systemLoaderPath} by a foreign library's worker")
 	m.process.libc = Option.none
 	_ = m.outcomeOfCall(linuxSysExecve, args: exec)
@@ -59,16 +59,19 @@ test 'the program as a worker by the loader is no gap, and an execve of the work
 end 'the program as a worker by the loader is no gap, and an execve of the worker itself is one'
 
 // forkedByC has the running process, which gets a C library, fork as C does, and gives the child's id.
-function forkedByC(mutates m Machine, errnoAt Count) returns Count
-	m.process.libc = Option.some(LibcState.make(errnoAt, textAt: scratch + linuxPageBytes))
+function forkedByC(mutates m Machine) returns Count
+	var state = LibcState.make(scratch + linuxPageBytes)
+	state.threads = 3
+	m.process.libc = Option.some(state)
 	return callOn(m, number: linuxSysClone, args: [target.linuxSignalNumber("SIGCHLD"), 0, 0, 0, 0] as Words)
 end 'forkedByC'
 
 test 'a process that C forks has a C library of its own, and a read of the thread context there is a finding'
 	var m = cRig(CFunction.fork, argument: 0)
-	_ = forkedByC(m, errnoAt: scratch + bytesPerWord)
+	_ = forkedByC(m)
 	m.switchTo(worker)
-	Expect.equal(m.process.libc.clone().unwrap().errnoAt, expected: scratch + bytesPerWord)
+	Expect.equal(m.process.libc.clone().unwrap().textAt, expected: scratch + linuxPageBytes)
+	Expect.equal(m.process.libc.clone().unwrap().threads, expected: 1)
 	_ = m.threadContext()
 	Expect.contains(m.takeEnding().finding().unwrap().found, needle: "reads the context of its thread")
 end 'a process that C forks has a C library of its own, and a read of the thread context there is a finding'

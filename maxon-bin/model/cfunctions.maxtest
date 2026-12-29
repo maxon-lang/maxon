@@ -5,10 +5,14 @@ let callerCode = 0x401000 as Count
 
 let keptWord = 0x1234 as Count
 
+// The thread pointer of the rig's thread, in the area of C's.
+let pointerOfC = scratch + linuxPageBytes / 2
+
 // cRig is a machine whose process has a C library, about to enter a function of C's.
 function cRig(called CFunction, argument Count, seed ir.Word = 0) returns Machine
 	var m = kernelRig(ByteArray.create(0), seed: seed)
-	m.process.libc = Option.some(LibcState.make(scratch, textAt: scratch + linuxPageBytes))
+	m.process.libc = Option.some(LibcState.make(scratch + linuxPageBytes))
+	m.thread.locals = ThreadLocals.atFs(pointerOfC)
 	for number in 0 upto generalCount 'registers'
 		m.thread.regs.setWord(number, value: keptWord)
 	end 'registers'
@@ -105,7 +109,7 @@ end 'a function of C keeps what the convention has it keep, and leaves the rest 
 test 'a library may close a number twice, and what the worker then does with it is no finding, as its own second close is'
 	var m = newRig()
 	m.memory.races.ask(RaceMode.ends)
-	m.process.libc = Option.some(LibcState.make(scratch, textAt: scratch + linuxPageBytes))
+	m.process.libc = Option.some(LibcState.make(scratch + linuxPageBytes))
 	let library = newEventfd(m, flags: 0)
 	let own = newEventfd(m, flags: 0)
 	m.thread.running = Running.cRunning(CStep.make(CFunction.close, step: 0))
@@ -120,7 +124,7 @@ test 'a library may close a number twice, and what the worker then does with it 
 end 'a library may close a number twice, and what the worker then does with it is no finding, as its own second close is'
 
 function errnoOfC(mutates m Machine) returns Count
-	return try m.memory.loadWord(scratch, width: ir.RawWidth.width32) otherwise panic("errno is not mapped")
+	return try m.memory.loadWord(errnoBelow(pointerOfC), width: ir.RawWidth.width32) otherwise panic("errno is not mapped")
 end 'errnoOfC'
 
 test 'a function of C that did what it was asked may have changed errno, never to 0, and free and the text of an error keep it'

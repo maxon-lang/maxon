@@ -237,10 +237,9 @@ type ModelThread
 	// has run nothing since.
 	var codeGiven as bool
 	var stack as StackSpan
-	// ownStack is the stack that C runs the thread on, and of no address for a thread of the runtime's, whose own stack has a guard page.
-	var ownStack = StackSpan.none()
-	// keyValues is the thread's value of each key of pthread_key_create, up to the last that it has set.
-	var keyValues = Words.create(0)
+	var ofC = CThread.none()
+	// clearsId is the address of the word that the kernel clears as the thread gives its memory up (CLONE_CHILD_CLEARTID), 0 for none.
+	var clearsId = 0 as Count
 	// going is how far the thread is in a move of a stack, and goingAt is the word whose store says that it has gone, 0 in none.
 	var going as StackGoing
 	var goingAt as Count
@@ -868,7 +867,8 @@ extension Machine
 			return self.cloneProcess(flags == linuxCloneChildFlags)
 		end 'process'
 		let watches = flags == linuxCloneWatchFlags
-		if flags != linuxCloneWorkerFlags and not watches then return gapOf(GapKind.processes, what: "clone with the flags {flags:x}")
+		let ofC = flags == linuxCloneCThreadFlags
+		if flags != linuxCloneWorkerFlags and not watches and not ofC then return gapOf(GapKind.processes, what: "clone with the flags {flags:x}")
 		if watches and argumentAt(args, at: backend.cloneStackArg) != 0 then return gapOf(GapKind.unmodelled, what: "clone with the flags {flags:x} and a stack")
 		let ofIr = match thread.running 'running'
 			irRunning gives true
@@ -887,6 +887,10 @@ extension Machine
 			child.regs.setSp(argumentAt(args, at: backend.cloneStackArg))
 			child.locals = ThreadLocals.atFs(argumentAt(args, at: backend.cloneTlsArg))
 		end 'own'
+		if ofC 'id'
+			child.clearsId = argumentAt(args, at: backend.cloneChildTidArg)
+			try memory.storeWordAs(argumentAt(args, at: backend.cloneParentTidArg), value: tid, width: ir.RawWidth.width32, how: AccessClass.relaxed) otherwise return gapOf(GapKind.unmodelled, what: "clone that writes the thread's id where no memory is")
+		end 'id'
 		self.addThread(child, index: index)
 		system.tree.namesThread(process.id, thread: tid, entry: Option.some(process.image))
 		return SyscallOutcome.returned(tid)
@@ -934,7 +938,11 @@ extension Machine
 		let address = argumentAt(args, at: futexAddressArg)
 		if address mod futexWordBytes != 0 then return failure(linuxEinval)
 		let asked = argumentAt(args, at: futexValueArg) and cIntMask
-		let most = 0 if asked >= cIntSignBit else asked
+		return SyscallOutcome.returned(self.futexWakes(address, most: 0 if asked >= cIntSignBit else asked))
+	end 'futexWakeCall'
+
+	// futexWakes wakes at most so many of the threads that wait on a futex word, and gives how many it woke.
+	function futexWakes(mutates self, address Count, most Count) returns Count
 		var woken = 0 as Count
 		for waiter in self.futexWaiters(address) 'waiters'
 			var t = self.takeThread(waiter)
@@ -944,8 +952,8 @@ extension Machine
 			woken = table.successor(woken)
 			if woken >= most then break 'waiters'
 		end 'waiters'
-		return SyscallOutcome.returned(woken)
-	end 'futexWakeCall'
+		return woken
+	end 'futexWakes'
 
 	// futexLockPiCall is futex(address, FUTEX_LOCK_PI, value, 0) of a lock that the thread named by the word holds, as Linux v6.12 has it
 	// (kernel/futex/pi.c, futex_lock_pi_atomic and attach_to_pi_owner): the word says that a thread waits, the call then fails with ESRCH where
@@ -1022,6 +1030,17 @@ extension Machine
 			self.putThread(index, given: waiter)
 		end 'threads'
 	end 'locksLetGo'
+
+	// memoryLeft is what the kernel does as a thread gives its memory up (mm_release of kernel/fork.c): it lets go of the thread's locks, and where others
+	// have that memory still clears the word that clone was given and wakes one thread that waits for it.
+	function memoryLeft(mutates self)
+		self.locksLetGo()
+		let word = thread.clearsId
+		thread.clearsId = 0
+		if word == 0 or not othersLive(thread, slots: system.threads, current: current) then return
+		try memory.storeWordAs(word, value: 0, width: ir.RawWidth.width32, how: AccessClass.readModifyWrite) otherwise return
+		_ = self.futexWakes(word, most: 1)
+	end 'memoryLeft'
 
 	// schedYieldCall is sched_yield(): the scheduler is told, which a fair one runs the others first after, and the thread's turn
 	// ends, since it gives up the processor.

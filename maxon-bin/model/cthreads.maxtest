@@ -1,0 +1,211 @@
+// The code of a thread of the tests, which nothing runs, and the words that C's functions write to.
+let threadCode = 0x402000 as Count
+
+let threadArgument = 0x5678 as Count
+
+let resultPlace = scratch + bytesPerWord
+
+let firstMade = 1 as ThreadIndex
+
+let maker = 0 as ThreadIndex
+
+// runsUntilAt runs C's steps up to an address.
+function runsUntilAt(mutates m Machine, address Count) throws TestFailure
+	while m.thread.pc != address and not m.halted() and m.thread.runnable() 'steps'
+		runsC(m)
+	end 'steps'
+	try Expect.isFalse(m.halted(), message: "C ends the run")
+	try Expect.equal(m.thread.pc, expected: address)
+end 'runsUntilAt'
+
+// calls enters a function of C's again from the rig's caller.
+function calls(mutates m Machine, called CFunction, args Words)
+	m.thread.regs.setSp(callerStack)
+	store64(m.memory, address: callerStack, value: callerCode)
+	for (at, word) in args.enumerated() 'words'
+		m.thread.regs.setWord(hostArg(at as Count), value: word)
+	end 'words'
+	m.thread.pc = cAddress(called)
+end 'calls'
+
+function resultOfC(m Machine) returns Count
+	return m.thread.regs.word(handlerResult()) and intArgumentMask
+end 'resultOfC'
+
+// madeThread has C make a thread, and gives what it names it by.
+function madeThread(mutates m Machine) returns Count throws TestFailure
+	calls(m, called: CFunction.thrdCreate, args: [scratch, threadCode, threadArgument] as Words)
+	try runsUntilAt(m, address: callerCode)
+	try Expect.equal(resultOfC(m), expected: 0)
+	return storedWord(m, address: scratch)
+end 'madeThread'
+
+function threadsRig() returns Machine
+	var m = cRig(CFunction.thrdCreate, argument: 0)
+	m.memory.races.ask(RaceMode.ends)
+	return m
+end 'threadsRig'
+
+function threadIsLive(m Machine, at ThreadIndex) returns bool
+	return threadAt(m.thread, slots: m.system.threads, current: m.current, index: at).live()
+end 'threadIsLive'
+
+function threadIsRunnable(m Machine, at ThreadIndex) returns bool
+	return threadAt(m.thread, slots: m.system.threads, current: m.current, index: at).runnable()
+end 'threadIsRunnable'
+
+// endsThread has the running thread's code give a result, up to the thread's end.
+function endsThread(mutates m Machine, result Count) throws TestFailure
+	let ended = m.current
+	m.thread.regs.setWord(handlerResult(), value: result)
+	m.returnFrom()
+	while threadIsLive(m, at: ended) and not m.halted() 'steps'
+		if m.current != ended then m.switchTo(ended)
+		runsC(m)
+	end 'steps'
+	try Expect.isFalse(m.halted(), message: "the end of the thread ends the run")
+end 'endsThread'
+
+test 'a thread of C has a stack with a guard page, an errno and values of its own, and the mask of the one that made it'
+	var m = threadsRig()
+	m.setErrno(linuxEinval)
+	m.thread.sigmask = pendingBit(target.linuxSignalNumber("SIGUSR1"))
+	let mask = m.thread.sigmask
+	let own = m.thread.locals.base
+	let named = madeThread(m)
+	Expect.equal(m.thread.sigmask, expected: mask)
+	m.switchTo(firstMade)
+	runsUntilAt(m, address: threadCode)
+	Expect.equal(m.thread.regs.word(hostArg(0)), expected: threadArgument)
+	Expect.equal(m.thread.locals.base, expected: named)
+	Expect.isTrue(named != own, message: "two threads have one thread pointer")
+	Expect.equal(m.thread.sigmask, expected: mask)
+	Expect.equal(storedWord(m, address: errnoBelow(named)) and intArgumentMask, expected: 0)
+	Expect.equal(ir.wrapAdd(m.thread.regs.sp(), b: bytesPerWord) mod callAlignment, expected: 0)
+	let stack = m.thread.ofC.stack.clone()
+	Expect.isTrue(stack.low < m.thread.regs.sp() and m.thread.regs.sp() < stack.high)
+	m.storeWord(stack.low, value: 1)
+	Expect.isFalse(m.thread.raised.isSome(), message: "the last word of the stack is no memory")
+	m.storeWord(stack.low - bytesPerWord, value: 1)
+	Expect.isTrue(m.thread.raised.isSome(), message: "the stack has no guard page")
+end 'a thread of C has a stack with a guard page, an errno and values of its own, and the mask of the one that made it'
+
+test 'a thread that joins waits for the end of the other, whose result it gets, and gives its memory back'
+	for early in [true, false] 'orders'
+		var m = threadsRig()
+		let named = madeThread(m)
+		if early 'waits'
+			calls(m, called: CFunction.thrdJoin, args: [named, resultPlace] as Words)
+			while threadIsRunnable(m, at: maker) and m.thread.pc != callerCode 'steps'
+				if m.current != maker then m.switchTo(maker)
+				runsC(m)
+			end 'steps'
+			Expect.isFalse(threadIsRunnable(m, at: maker), message: "the join does not wait")
+		end 'waits'
+		if m.current != firstMade then m.switchTo(firstMade)
+		runsUntilAt(m, address: threadCode)
+		endsThread(m, result: 0xFFFFFFF9)
+		if m.current != maker then m.switchTo(maker)
+		Expect.isTrue(threadIsRunnable(m, at: maker), message: "the end of the thread wakes no join")
+		if not early then calls(m, called: CFunction.thrdJoin, args: [named, resultPlace] as Words)
+		runsUntilAt(m, address: callerCode)
+		Expect.equal(resultOfC(m), expected: 0)
+		Expect.equal(storedWord(m, address: resultPlace) and intArgumentMask, expected: 0xFFFFFFF9)
+		Expect.isTrue(m.memory.isFree(ir.wrapSub(named, b: cPointerInMapping), length: cThreadMappingBytes), message: "the stack is still mapped")
+		Expect.equal(m.libcState().threads, expected: 1)
+	end 'orders'
+end 'a thread that joins waits for the end of the other, whose result it gets, and gives its memory back'
+
+test 'a join of the thread itself and one of a thread that another joins are refused'
+	var m = threadsRig()
+	let named = madeThread(m)
+	calls(m, called: CFunction.thrdJoin, args: [m.thread.locals.base, 0] as Words)
+	runsUntilAt(m, address: callerCode)
+	Expect.equal(resultOfC(m), expected: cThreadError)
+	store64(m.memory, address: descriptorWord(named, word: DescriptorWord.joiner), value: 1)
+	calls(m, called: CFunction.thrdJoin, args: [named, 0] as Words)
+	runsUntilAt(m, address: callerCode)
+	Expect.equal(resultOfC(m), expected: cThreadError)
+end 'a join of the thread itself and one of a thread that another joins are refused'
+
+// keyRig is a thread that has values for two keys, the first with a destructor, and is about to have their destructors called.
+function keyRig() returns Machine
+	var m = threadsRig()
+	var state = m.libcState()
+	state.destructors = [threadCode, 0] as Words
+	m.process.libc = Option.some(state)
+	m.thread.ofC.keyValues = [7, 8] as Words
+	m.thread.ofC.keysSet = true
+	calls(m, called: CFunction.nptlDeallocateTsd, args: Words.create(0))
+	return m
+end 'keyRig'
+
+test 'the destructor of a key gets the value once it is cleared, again for each value that it sets, and at most four times'
+	for (renewals, times) in [(0 as Count, 1 as Count), (1, 2), (9, 4)] 'destructors'
+		var m = keyRig()
+		var called = 0 as Count
+		while m.thread.pc != callerCode 'steps'
+			if m.thread.pc != threadCode 'c'
+				runsC(m)
+				continue 'steps'
+			end 'c'
+			Expect.equal(m.thread.regs.word(hostArg(0)), expected: 7)
+			Expect.equal(table.itemAt(m.thread.ofC.keyValues, at: 0), expected: 0, message: "the value as its destructor runs")
+			Expect.equal(ir.wrapAdd(m.thread.regs.sp(), b: bytesPerWord) mod callAlignment, expected: 0)
+			if called < renewals 'again'
+				table.setItemAt(m.thread.ofC.keyValues, at: 0, value: 7)
+				m.thread.ofC.keysSet = true
+			end 'again'
+			called = table.successor(called)
+			m.returnFrom()
+		end 'steps'
+		Expect.equal(called, expected: times)
+		Expect.equal(m.thread.regs.sp(), expected: callerStack + bytesPerWord)
+	end 'destructors'
+end 'the destructor of a key gets the value once it is cleared, again for each value that it sets, and at most four times'
+
+test 'an exit of a thread past a frame of C that may have a clean-up is a gap that names it, and one from the code that C began goes on there'
+	var m = threadsRig()
+	_ = madeThread(m)
+	m.switchTo(firstMade)
+	runsUntilAt(m, address: threadCode)
+	let frame = m.thread.ofC.frame
+	m.thread.pc = cAddress(CFunction.pthreadExit)
+	m.thread.regs.setWord(hostArg(0), value: threadArgument)
+	runsC(m)
+	Expect.equal(m.thread.pc, expected: cStepAddress(CFunction.startThread, step: startLeft))
+	Expect.equal(m.thread.regs.sp(), expected: frame)
+	Expect.equal(storedWord(m, address: m.ownWord(DescriptorWord.result)), expected: threadArgument)
+	m.push(cStepAddress(CFunction.daemon, step: 1))
+	m.thread.pc = cAddress(CFunction.pthreadExit)
+	runsC(m)
+	Expect.contains(m.takeEnding().text(), needle: "past a frame of C's daemon")
+end 'an exit of a thread past a frame of C that may have a clean-up is a gap that names it, and one from the code that C began goes on there'
+
+test 'the last thread of the process to end calls exit, and one before it does not'
+	for (threads, last) in [(1 as Count, true), (2, false)] 'counts'
+		var m = threadsRig()
+		m.cThreadsAre(threads)
+		m.thread.pc = cStepAddress(CFunction.startThread, step: startCounts)
+		runsC(m)
+		Expect.equal(m.thread.pc == cAddress(CFunction.exit), expected: last)
+	end 'counts'
+end 'the last thread of the process to end calls exit, and one before it does not'
+
+test 'a signal that raise sends comes before it returns, and its handler goes back to the step of C that it came at'
+	var m = cRig(CFunction.raise, argument: target.linuxSignalNumber("SIGUSR1"))
+	var action = m.process.action(target.linuxSignalNumber("SIGUSR1"))
+	action.handler = threadCode
+	action.flags = linuxSaRestorer
+	action.restorer = cAddress(CFunction.restoreRt)
+	m.process.setAction(target.linuxSignalNumber("SIGUSR1"), action: action)
+	while m.thread.pc != threadCode and m.thread.pc != callerCode 'steps'
+		runsC(m)
+	end 'steps'
+	Expect.equal(m.thread.pc, expected: threadCode, message: "raise returns before the signal comes")
+	m.returnFrom()
+	runsC(m)
+	Expect.equal(m.thread.pc, expected: cStepAddress(CFunction.raise, step: raiseSent), message: "the handler goes back to another step")
+	runsUntilAt(m, address: callerCode)
+	Expect.equal(resultOfC(m), expected: 0)
+end 'a signal that raise sends comes before it returns, and its handler goes back to the step of C that it came at'
