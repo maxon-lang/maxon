@@ -1725,7 +1725,9 @@
   there for good, and each running green
   thread is asked to stop by the preemption signal, five rounds a millisecond apart while one runs, then once more, one in the
   runtime's code stopping as that call returns), writes the dump to standard
-  error (`runtime/dump.maxon`, the format in the CLI reference's exit codes and stack traces) and ends the process with 2, Go's `exit(2)`. The handler
+  error (`runtime/dump.maxon`, the format in the CLI reference's exit codes and stack traces) and ends the process with 2, Go's `exit(2)`. On a
+  thread that the runtime did not make the handler first maps a stack for the dump, since that thread's signal stack may be too small for it,
+  and a program that gets none ends with `fatal error: SIGQUIT: cannot map dump stack` and 2. The handler
   takes no lock, allocates nothing and calls only what a signal's handler may (a write, the clock, `nanosleep`, a signal to a
   thread, the exit), so the dump comes whatever the processors and the monitor are doing. The dump is the scheduler's words, read
   without the lock: its counts, main's green thread (which `runMainGreen` writes in `schedMainGreenOffset`), every made processor,

@@ -106,7 +106,6 @@ function handlerReturned(mutates m Machine, symbol String, step Count)
 	_ = m.pop()
 	let found = m.pop()
 	giveWordsBack(m, record: found, limit: limit)
-	if m.threadContext() == 0 then m.thread.regs.setSp(ir.wrapAdd(m.thread.regs.sp(), b: backend.MadeRecord.handler.bytes()))
 	m.returnFrom()
 end 'handlerReturned'
 
@@ -153,22 +152,65 @@ function schedulerOfMain(mutates m Machine) returns Count
 	return m.loadWord(ir.wrapAdd(main, b: contextSchedulerOffset))
 end 'schedulerOfMain'
 
-// dumpHandler is rt.dumpHandler: it calls the code that the scheduler's schedDumpCodeOffset names with the signal's context and
-// the scheduler.
+// dumpHandler is rt.dumpHandler: on a runtime thread it calls schedDumpCodeOffset on the thread's signal stack; on a thread with no
+// context it claims g.dumpStackClaim once, a loser returns immediately, and the winner maps a guarded dump stack, places
+// MadeRecord.handler there, and calls schedDumpCodeOffset.
 function dumpHandler(mutates m Machine, step Count, start Count)
 	if step != stubStart 'returned'
+		if m.threadContext() == 0 'contextlessReturned'
+			if step != handlerCallReturned 'inside'
+				m.gap(GapKind.unmodelled, what: "a jump into {backend.dumpSymbol()} past its steps")
+				return
+			end 'inside'
+			let limit = m.pop()
+			let found = m.pop()
+			giveWordsBack(m, record: found, limit: limit)
+			m.thread.regs.setSp(m.thread.regs.of(target.X64Register.r13))
+			m.returnFrom()
+			return
+		end 'contextlessReturned'
 		handlerReturned(m, symbol: backend.dumpSymbol(), step: step)
 		return
 	end 'returned'
 	let args = HandlerArgs.of(m)
-	noteSignal(m)
 	let context = m.threadContext()
-	let record = ir.wrapAdd(context, b: contextHandlerRecordOffset) if context != 0 else recordOnStack(m)
-	useHandlerRecord(m, record: record)
+	if context != 0 'runtimeThread'
+		noteSignal(m)
+		useHandlerRecord(m, record: ir.wrapAdd(context, b: contextHandlerRecordOffset))
+	end 'runtimeThread' else 'contextless'
+		let claim = m.resolve(ir.rtSymbol(ir.Rt.rtDumpStackClaim))
+		let before = m.updateFrom(claim)
+		m.updateTo(claim, value: 1)
+		if before != 0 'loser'
+			m.returnFrom()
+			return
+		end 'loser'
+		let mapped = guardedMap(m, bytes: dumpStackBytes + linuxPageBytes, reserve: false, refusal: Option.none)
+		if not mapped.isSome() 'refused'
+			if not m.halted() then dumpStackFailed(m)
+			return
+		end 'refused'
+		let base = mapped.unwrap()
+		m.thread.regs.set(target.X64Register.r13, value: m.thread.regs.sp())
+		m.thread.regs.setSp(ir.wrapAdd(base, b: dumpStackBytes + linuxPageBytes))
+		let record = recordOnStack(m)
+		let found = m.stackWord()
+		let limit = limitWord(m)
+		m.push(found)
+		m.push(limit)
+		setStackWord(m, record: record)
+	end 'contextless'
 	let scheduler = schedulerOfMain(m)
 	m.thread.regs.setWord(argNumber(1), value: scheduler)
 	callCodeAt(m, record: scheduler, offset: schedDumpCodeOffset, first: args.context, start: start, returned: handlerCallReturned)
 end 'dumpHandler'
+
+function dumpStackFailed(mutates m Machine)
+	let line = textAt(m, text: backend.dumpStackMapFailed)
+	if m.halted() then return
+	_ = writeCountedToStderr(m, opening: line)
+	_ = m.syscall(linuxSysExitGroup, args: [fatalExitCode] as Words)
+end 'dumpStackFailed'
 
 // interruptHandler is rt.interruptHandler: where the hub is made and the signal has a word in it, it stores pendingStored in the
 // signal's word with an exchange, since x64 may load the watched set before a plain store of the word is seen, and writes a word of it to
@@ -421,13 +463,19 @@ function faultReport(mutates m Machine, start Count)
 	m.jumpToSymbol(ir.rtSymbol(ir.Rt.rtFatalEnd))
 end 'faultReport'
 
-// writeLine writes the counted opening at opening and the fault line's tail (backend.FaultTail), built in the frame, to
-// standard error.
-function writeLine(mutates m Machine, frame Count, opening Count)
+// writeCountedToStderr writes the counted text at opening to standard error and returns stderr's file descriptor.
+function writeCountedToStderr(mutates m Machine, opening Count) returns Count
 	let stderrAt = m.resolve(ir.rtSymbol(ir.Rt.rtStderr))
 	let stderr = m.loadWord(stderrAt)
 	let length = m.loadWord(opening)
 	_ = m.syscall(linuxSysWrite, args: [stderr, wordsPast(opening, words: 1), length] as Words)
+	return stderr
+end 'writeCountedToStderr'
+
+// writeLine writes the counted opening at opening and the fault line's tail (backend.FaultTail), built in the frame, to
+// standard error.
+function writeLine(mutates m Machine, frame Count, opening Count)
+	let stderr = writeCountedToStderr(m, opening: opening)
 	let tail = backend.FaultTail.layout()
 	let base = m.resolve(ir.rtSymbol(ir.Rt.rtCodeStart))
 	m.storeWord(ir.wrapAdd(frame, b: backend.faultBaseSlot), value: base)

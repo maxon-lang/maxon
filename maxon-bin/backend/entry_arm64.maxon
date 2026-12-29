@@ -420,6 +420,13 @@ type Arm64StackRecord
 	end 'of'
 end 'Arm64StackRecord'
 
+// emitArm64GuardedStack maps usable bytes above one guard page (its base in stubReserve) and returns the total mapped bytes.
+function emitArm64GuardedStack(mutates u CodeUnit, system ast.TargetSystem, usable FullRangeInt, failed LabelID) returns FullRangeInt
+	let guarded = try usable + MapNumbers.of(system).pageBytes otherwise panic("backend: a stack and its guard overflow a word")
+	emitArm64GuardedMap(u, system: system, bytes: guarded, reserve: false, failed: failed)
+	return guarded
+end 'emitArm64GuardedStack'
+
 // emitArm64SignalStack gives the running thread a stack of faultStackGuarantee bytes that its signals run on above a guard
 // page of its own, as x64's does, through a stack_t below the stack pointer, a room the stack's alignment rounds up. Its
 // flags are a word on either system, whose stack_t pads them to one. The room also keeps stubReserve, which the
@@ -430,10 +437,9 @@ function emitArm64SignalStack(mutates u CodeUnit, system ast.TargetSystem, faile
 	let kept = try record.bytes as FullRangeInt otherwise panic("backend: a stack_t is larger than a word can count")
 	let room = target.alignUp(try record.bytes + wordBytes otherwise panic("backend: a stack_t and a word overflow a word"), alignment: arm64StackAlignment)
 	let numbers = MapNumbers.of(system)
-	let guarded = try faultStackGuarantee + numbers.pageBytes otherwise panic("backend: a signal stack and its guard overflow a word")
 	u.asm.arm64ReserveStack(room)
 	u.asm.arm64Store(target.Arm64Register.sp, disp: kept, src: stubReserve)
-	emitArm64GuardedMap(u, system: system, bytes: guarded, reserve: false, failed: failed)
+	_ = emitArm64GuardedStack(u, system: system, usable: faultStackGuarantee, failed: failed)
 	u.asm.arm64MovImm(stubTemp, value: numbers.pageBytes)
 	u.asm.arm64Add(stubTemp, left: stubReserve, right: stubTemp)
 	u.asm.arm64Store(target.Arm64Register.sp, disp: record.sp, src: stubTemp)

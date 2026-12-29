@@ -732,7 +732,7 @@ function linuxEntry(mutates m Machine, context Count)
 	m.storeWord(pointer, value: context)
 	if not stubSucceeds(m, number: linuxSysArchPrctl, args: [linuxArchSetFs, pointer] as Words, refusal: "arch_prctl(ARCH_SET_FS)") then return
 	ownStack(m, context: context)
-	match consumes guardedMap(m, bytes: stackReserveBytes, reserve: true, refusal: "the main thread's stack") 'stack'
+	match consumes guardedMap(m, bytes: stackReserveBytes, reserve: true, refusal: Option.some("the main thread's stack")) 'stack'
 		some(guard) then mainStack(m, context: context, guard: guard)
 		none then return
 	end 'stack'
@@ -778,7 +778,7 @@ function stubAnswered(mutates m Machine, value Count, refusal String)
 	if value != 0 then m.gap(GapKind.unmodelled, what: "the entry stub's panic, as {refusal} answered {value:x}")
 end 'stubAnswered'
 
-function guardedMap(mutates m Machine, bytes Count, reserve bool, refusal String) returns Option with Count
+function guardedMap(mutates m Machine, bytes Count, reserve bool, consumes refusal Option with String) returns Option with Count
 	let flags = try backend.MapNumbers.of(ast.TargetSystem.linux).flags(reserve) as Count otherwise panic("model: a flag word below 0")
 	let args = [backend.noAddress as Count, bytes, linuxProtReadWrite, flags, ir.bitsOfWord(backend.noFile as ir.Word), backend.noOffset as Count] as Words
 	let address = match consumes m.syscall(linuxSysMmap, args: args) 'mapped'
@@ -787,10 +787,24 @@ function guardedMap(mutates m Machine, bytes Count, reserve bool, refusal String
 	end 'mapped'
 	if m.halted() then return Option.none
 	if address > ir.wrapSub(0, b: linuxErrnoLimit) 'refused'
-		m.gap(GapKind.unmodelled, what: "the entry stub's panic, as mmap of {refusal} answered {address:x}")
+		match refusal 'why'
+			some(what) then m.gap(GapKind.unmodelled, what: "the entry stub's panic, as mmap of {what} answered {address:x}")
+			none then break
+		end 'why'
 		return Option.none
 	end 'refused'
-	if not stubSucceeds(m, number: linuxSysMprotect, args: [address, linuxPageBytes, linuxProtNone] as Words, refusal: "the guard of {refusal}") then return Option.none
+	let protected = match consumes m.syscall(linuxSysMprotect, args: [address, linuxPageBytes, linuxProtNone] as Words) 'guard'
+		some(value) gives value
+		none gives 1 as Count
+	end 'guard'
+	if m.halted() then return Option.none
+	if protected != 0 'unguarded'
+		match refusal 'why'
+			some(what) then stubAnswered(m, value: protected, refusal: "the guard of {what}")
+			none then break
+		end 'why'
+		return Option.none
+	end 'unguarded'
 	return Option.some(address)
 end 'guardedMap'
 
@@ -805,7 +819,7 @@ end 'mainStack'
 
 // signalStack gives the running thread its signal stack, above a guard page of its own, and its context the stack's lowest address.
 function signalStack(mutates m Machine)
-	let mapped = guardedMap(m, bytes: faultStackGuarantee + linuxPageBytes, reserve: false, refusal: "the signal stack")
+	let mapped = guardedMap(m, bytes: faultStackGuarantee + linuxPageBytes, reserve: false, refusal: Option.some("the signal stack"))
 	if not mapped.isSome() then return
 	let guard = mapped.unwrap()
 	let context = m.threadContext()

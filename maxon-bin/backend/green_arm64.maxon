@@ -446,30 +446,31 @@ end 'emitArm64LoadTsdContext'
 // libSystem's trampoline on macOS: it calls the code that contextSignalCodeOffset of the thread's context names with that
 // context, which may make the stopped code resume in rt.asyncPreempt, and returns.
 function emitArm64PreemptHandler(mutates u CodeUnit, system ast.TargetSystem)
-	emitArm64SignalHandlerEntry(u, system: system, symbol: ir.rtSymbol(ir.Rt.rtPreemptHandler), contextless: ContextlessThread.leave)
-	emitArm64SignalHandlerCall(u, code: arm64HandlerContext, holder: arm64HandlerContext, offset: contextSignalCodeOffset, contextless: ContextlessThread.leave)
+	emitArm64SignalHandlerEntry(u, system: system, symbol: ir.rtSymbol(ir.Rt.rtPreemptHandler))
+	emitArm64SignalHandlerCall(u, code: arm64HandlerContext, holder: arm64HandlerContext, offset: contextSignalCodeOffset)
 end 'emitArm64PreemptHandler'
 
 // emitArm64ProfileHandler is emitProfileHandler on arm64.
 function emitArm64ProfileHandler(mutates u CodeUnit, system ast.TargetSystem)
-	emitArm64SignalHandlerEntry(u, system: system, symbol: ir.rtSymbol(ir.Rt.rtProfileHandler), contextless: ContextlessThread.leave)
+	emitArm64SignalHandlerEntry(u, system: system, symbol: ir.rtSymbol(ir.Rt.rtProfileHandler))
 	u.asm.arm64CallSymbol(ir.rtSymbol(ir.Rt.rtProfileSignalled))
-	emitArm64SignalHandlerReturn(u, contextless: ContextlessThread.leave)
+	emitArm64SignalHandlerReturn(u)
 end 'emitArm64ProfileHandler'
 
+// arm64SignalHandlerSavedBytes is the room below the frame record a signal handler reserves to keep x28 across its body.
+let arm64SignalHandlerSavedBytes = 16 as Count
+
 // emitArm64SignalHandlerEntry starts a handler of a signal at symbol, which the system calls by AAPCS64 with the signal's context in
-// x2: a frame, the context as the first argument of the runtime's code it calls (emitArm64SignalHandlerCall), the note that the
-// signal came, and for a handler that leaves a thread with no context (ContextlessThread), the thread's context in arm64HandlerContext.
-// The stack record in use is the thread's of its handlers from here on; the return from the signal gives x28 back as it was.
-function emitArm64SignalHandlerEntry(mutates u CodeUnit, system ast.TargetSystem, symbol String, contextless ContextlessThread)
+// x2: a frame that keeps x28 (on macOS the handler returns into libSystem's trampoline, which may rely on AAPCS64 callee-saved
+// registers for sigreturn), the context as the first argument of the runtime's code it calls (emitArm64SignalHandlerCall), the note
+// that the signal came, and the thread's context in arm64HandlerContext; on a thread with no context it returns at once.
+function emitArm64SignalHandlerEntry(mutates u CodeUnit, system ast.TargetSystem, symbol String)
 	u.beginSection(SectionKind.intrinsic)
 	u.defineCode(symbol)
-	arm64EnterFrame(u, below: 0)
+	arm64EnterFrame(u, below: arm64SignalHandlerSavedBytes)
+	u.asm.arm64Store(target.Arm64Register.sp, disp: 0, src: arm64StackWord)
 	u.asm.arm64Mov(arm64ArgWord(), src: arm64HostArg(system, index: 2))
-	match contextless 'contextless'
-		leave then emitArm64LeaveContextless(u, system: system)
-		serve then emitArm64ServeContextless(u, system: system)
-	end 'contextless'
+	emitArm64LeaveContextless(u, system: system)
 end 'emitArm64SignalHandlerEntry'
 
 // emitArm64NoteSignal is emitX64NoteSignal on arm64. It changes arm64HandlerContext and the encoder's scratch register.
@@ -491,25 +492,11 @@ function emitArm64LeaveContextless(mutates u CodeUnit, system ast.TargetSystem)
 	let held = u.asm.newLabel()
 	emitArm64LoadContext(u, system: system, dst: arm64HandlerContext)
 	u.asm.arm64BranchIfNotZero(arm64HandlerContext, label: held)
-	u.asm.arm64Leave()
+	arm64LeaveFrame(u)
 	u.asm.arm64Ret()
 	u.asm.bind(held)
 	emitArm64HeldContext(u)
 end 'emitArm64LeaveContextless'
-
-// emitArm64ServeContextless is emitX64ServeContextless on arm64.
-function emitArm64ServeContextless(mutates u CodeUnit, system ast.TargetSystem)
-	let held = u.asm.newLabel()
-	let placed = u.asm.newLabel()
-	u.asm.arm64Mov(arm64HandlerReturn, src: target.Arm64Register.sp)
-	emitArm64LoadContext(u, system: system, dst: arm64HandlerContext)
-	u.asm.arm64BranchIfNotZero(arm64HandlerContext, label: held)
-	emitArm64UseMadeRecord(u, made: MadeRecord.handler)
-	u.asm.arm64Jump(placed)
-	u.asm.bind(held)
-	emitArm64HeldContext(u)
-	u.asm.bind(placed)
-end 'emitArm64ServeContextless'
 
 // emitArm64UseMadeRecord makes a stack record at the stack pointer, with no limit and an area above it, and puts it in use. It
 // touches each page that it takes, and changes the stack pointer and x28 alone.
@@ -545,18 +532,15 @@ end 'emitArm64HeldContext'
 
 // emitArm64SignalHandlerCall ends a handler that emitArm64SignalHandlerEntry started: it calls the code whose address the word at
 // offset of the record in holder names, through the register code, and returns.
-function emitArm64SignalHandlerCall(mutates u CodeUnit, code target.Arm64Register, holder target.Arm64Register, offset Count, contextless ContextlessThread)
+function emitArm64SignalHandlerCall(mutates u CodeUnit, code target.Arm64Register, holder target.Arm64Register, offset Count)
 	u.asm.arm64Load(code, base: holder, disp: arm64Disp(offset))
 	u.arm64CallRegister(code)
-	emitArm64SignalHandlerReturn(u, contextless: contextless)
+	emitArm64SignalHandlerReturn(u)
 end 'emitArm64SignalHandlerCall'
 
-// emitArm64SignalHandlerReturn is emitX64SignalHandlerReturn on arm64, where the return from the signal gives the words back.
-function emitArm64SignalHandlerReturn(mutates u CodeUnit, contextless ContextlessThread)
-	match contextless 'contextless'
-		leave then break
-		serve then u.asm.arm64Mov(target.Arm64Register.sp, src: arm64HandlerReturn)
-	end 'contextless'
-	u.asm.arm64Leave()
+// emitArm64SignalHandlerReturn restores x28 and returns from a signal handler entered by emitArm64SignalHandlerEntry.
+function emitArm64SignalHandlerReturn(mutates u CodeUnit)
+	u.asm.arm64Load(arm64StackWord, base: target.Arm64Register.sp, disp: 0)
+	arm64LeaveFrame(u)
 	u.asm.arm64Ret()
 end 'emitArm64SignalHandlerReturn'

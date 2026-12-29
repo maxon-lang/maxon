@@ -11126,7 +11126,10 @@ not grow. The size is for whoever moves the stack or asks for its bounds ("The g
   runtime's code: a signal's on the thread's signal stack, and on Windows a fault's on the thread's own stack. A vectored handler there
   has left a green thread's stack before it calls any compiled code, so that nothing moves the stack under the CONTEXT that it was
   given, and it does not take the record of the thread's own stack, whose limit a fault that spent that stack has passed.
-  A handler on a thread that has no context makes a record of its own on the stack that it runs on.
+  On a thread that has no context, such as one that a C library made, a handler has none, and takes next to nothing of the thread's signal
+  stack, which may be as small as the system takes: `rt.preemptHandler` and `rt.profileHandler` return at once, `rt.interruptHandler` calls
+  no code of the runtime, and `rt.dumpHandler` maps a stack for the dump (`dumpStackBytes`, with a guard page below it) and makes a record there.
+  It does so once in a process (`g.dumpStackClaim`): a SIGQUIT on another such thread returns at once.
 - **The word** is on x64 Linux the second below `fs`, read and written by one instruction; on x64 Windows a second
   thread-local slot of the TEB, by its offset in `g.tlsStackOffset`; and on arm64 the register x28, which the allocator gives no value,
   the convention between functions does not name and no switch record holds.

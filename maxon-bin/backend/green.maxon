@@ -464,26 +464,17 @@ end 'emitLoadContext'
 // of the thread's context names with that context, which may make the stopped code resume in rt.asyncPreempt, and
 // returns to the restorer. The code it calls keeps what System V has a handler keep, rbx, rbp and r12 to r15.
 function emitPreemptHandler(mutates u CodeUnit)
-	emitX64SignalHandlerEntry(u, symbol: ir.rtSymbol(ir.Rt.rtPreemptHandler), contextless: ContextlessThread.leave)
-	emitX64SignalHandlerCall(u, holder: x64HandlerContext, offset: contextSignalCodeOffset, contextless: ContextlessThread.leave)
+	emitX64SignalHandlerEntry(u, symbol: ir.rtSymbol(ir.Rt.rtPreemptHandler))
+	emitX64SignalHandlerCall(u, holder: x64HandlerContext, offset: contextSignalCodeOffset)
 end 'emitPreemptHandler'
 
 // emitProfileHandler writes rt.profileHandler, the handler of the CPU profile's signal, as emitPreemptHandler writes the preemption
 // signal's. It names the code it calls, so that a program which never makes it an action keeps neither.
 function emitProfileHandler(mutates u CodeUnit)
-	emitX64SignalHandlerEntry(u, symbol: ir.rtSymbol(ir.Rt.rtProfileHandler), contextless: ContextlessThread.leave)
+	emitX64SignalHandlerEntry(u, symbol: ir.rtSymbol(ir.Rt.rtProfileHandler))
 	u.asm.callSymbol(ir.rtSymbol(ir.Rt.rtProfileSignalled))
-	emitX64SignalHandlerReturn(u, contextless: ContextlessThread.leave)
+	emitX64SignalHandlerReturn(u)
 end 'emitProfileHandler'
-
-// ContextlessThread is what a signal's handler does on a thread that has no context, one the runtime did not make (libSystem's
-// on macOS, or a raw thread a program made). leave returns at once, Go's sigtrampgo for sigPreempt with no g: the preemption
-// signal of such a thread was sent while it ran the program's code and finds nothing to stop. serve goes on, for a handler that
-// reaches the runtime through rt.mainContext.
-enum ContextlessThread
-	leave
-	serve
-end 'ContextlessThread'
 
 // x64HandlerContext holds the thread's context after the entry of a handler that leaves a thread with none, and
 // arm64HandlerContext on arm64.
@@ -504,46 +495,56 @@ let x64HandlerWordAt = 16 as Count
 
 // emitX64SignalHandlerEntry starts a handler of a signal at symbol, which the kernel calls by System V with the signal's context in
 // rdx, on the thread's signal stack: the context as the first argument of the runtime's code it calls, the note that the signal came,
-// and for a handler that leaves a thread with no context, the thread's context in x64HandlerContext. The stack record in use is the
-// thread's of its handlers from here on, and the word that the handler found and the one of the limit lie on the stack until
-// emitX64SignalHandlerCall gives them back: the stopped code goes on with them, or, inside another handler, that one. Each is kept as it
-// is, since the code may have been stopped between the writes of the two.
-function emitX64SignalHandlerEntry(mutates u CodeUnit, symbol String, contextless ContextlessThread)
+// and the thread's context in x64HandlerContext; on a thread with no context it returns at once (Go's sigtrampgo for sigPreempt with
+// no g). The stack record in use is the thread's of its handlers from here on, and the word that the handler found and the one of the
+// limit lie on the stack until emitX64SignalHandlerCall gives them back: the stopped code goes on with them, or, inside another
+// handler, that one. Each is kept as it is, since the code may have been stopped between the writes of the two.
+function emitX64SignalHandlerEntry(mutates u CodeUnit, symbol String)
 	u.beginSection(SectionKind.intrinsic)
 	u.defineCode(symbol)
 	let start = u.asm.pos()
 	u.asm.mov(argWord(), src: target.X64Register.rdx)
-	match contextless 'contextless'
-		leave then emitX64LeaveContextless(u)
-		serve then emitX64ServeContextless(u)
-	end 'contextless'
+	emitX64LeaveContextless(u)
+	emitX64UseHandlerRecord(u, start: start)
+end 'emitX64SignalHandlerEntry'
+
+// emitX64UseHandlerRecord saves the running stack and limit words on the handler's stack (x64HandlerKeptBytes), describes the frame,
+// and puts x64HandlerRecord in use.
+function emitX64UseHandlerRecord(mutates u CodeUnit, start Count)
 	u.asm.subImm(target.X64Register.rsp, imm: imm32Of(x64HandlerKeptBytes))
 	_ = describeWrittenFrame(u, start: start, size: x64HandlerKeptBytes)
+	emitX64KeepHandlerWords(u, wordAt: x64HandlerWordAt)
+end 'emitX64UseHandlerRecord'
+
+// emitX64KeepHandlerWords stores the thread's stack word at wordAt and limit word at 0 from rsp, then installs x64HandlerRecord.
+function emitX64KeepHandlerWords(mutates u CodeUnit, wordAt Count)
 	emitX64LoadStackWord(u, system: ast.TargetSystem.linux, dst: x64HandlerWord)
-	u.asm.store(target.X64Register.rsp, disp: imm32Of(x64HandlerWordAt), src: x64HandlerWord)
+	u.asm.store(target.X64Register.rsp, disp: imm32Of(wordAt), src: x64HandlerWord)
 	emitX64LoadLimitWord(u, system: ast.TargetSystem.linux, dst: x64HandlerWord)
 	u.asm.store(target.X64Register.rsp, disp: 0, src: x64HandlerWord)
 	emitX64SetStackWord(u, system: ast.TargetSystem.linux, record: x64HandlerRecord, limit: x64HandlerWord, scratch: x64HandlerWord)
-end 'emitX64SignalHandlerEntry'
+end 'emitX64KeepHandlerWords'
 
-// emitX64SignalHandlerCall ends a handler that emitX64SignalHandlerEntry started: it calls the code whose address the word at offset of
-// the record in holder names, and returns (emitX64SignalHandlerReturn).
-function emitX64SignalHandlerCall(mutates u CodeUnit, holder target.X64Register, offset Count, contextless ContextlessThread)
-	u.asm.load(target.X64Register.rax, base: holder, disp: imm32Of(offset))
-	u.callRegister(target.X64Register.rax)
-	emitX64SignalHandlerReturn(u, contextless: contextless)
-end 'emitX64SignalHandlerCall'
-
-// emitX64SignalHandlerReturn gives the word for the running stack and the limit's back as the handler found them, and returns.
-function emitX64SignalHandlerReturn(mutates u CodeUnit, contextless ContextlessThread)
-	u.asm.load(x64HandlerWord, base: target.X64Register.rsp, disp: imm32Of(x64HandlerWordAt))
+// emitX64RestoreHandlerWords restores the stack word from wordAt and limit word from 0 off rsp.
+function emitX64RestoreHandlerWords(mutates u CodeUnit, wordAt Count)
+	u.asm.load(x64HandlerWord, base: target.X64Register.rsp, disp: imm32Of(wordAt))
 	u.asm.storeFsAt(stackWordDisp, src: x64HandlerWord)
 	u.asm.load(x64HandlerWord, base: target.X64Register.rsp, disp: 0)
 	u.asm.storeFsAt(stackLimitDisp, src: x64HandlerWord)
-	match contextless 'contextless'
-		leave then u.asm.addImm(target.X64Register.rsp, imm: imm32Of(x64HandlerKeptBytes))
-		serve then u.asm.mov(target.X64Register.rsp, src: x64HandlerReturn)
-	end 'contextless'
+end 'emitX64RestoreHandlerWords'
+
+// emitX64SignalHandlerCall ends a handler that emitX64SignalHandlerEntry started: it calls the code whose address the word at offset of
+// the record in holder names, and returns (emitX64SignalHandlerReturn).
+function emitX64SignalHandlerCall(mutates u CodeUnit, holder target.X64Register, offset Count)
+	u.asm.load(target.X64Register.rax, base: holder, disp: imm32Of(offset))
+	u.callRegister(target.X64Register.rax)
+	emitX64SignalHandlerReturn(u)
+end 'emitX64SignalHandlerCall'
+
+// emitX64SignalHandlerReturn gives the word for the running stack and the limit's back as the handler found them, and returns.
+function emitX64SignalHandlerReturn(mutates u CodeUnit)
+	emitX64RestoreHandlerWords(u, wordAt: x64HandlerWordAt)
+	u.asm.addImm(target.X64Register.rsp, imm: imm32Of(x64HandlerKeptBytes))
 	u.asm.ret()
 end 'emitX64SignalHandlerReturn'
 
@@ -572,12 +573,6 @@ function emitX64LeaveContextless(mutates u CodeUnit)
 	u.asm.bind(held)
 	emitX64HeldContext(u)
 end 'emitX64LeaveContextless'
-
-// x64HandlerReturn keeps the stack pointer that a handler which serves every thread was called with, and arm64HandlerReturn on arm64, in a
-// register that the code it calls keeps: the return from the signal gives the stopped code's own back.
-let x64HandlerReturn = target.X64Register.rbx
-
-let arm64HandlerReturn = target.Arm64Register.x19
 
 // MadeRecord is what a stack record that code makes at the stack pointer is for: a handler of the system's on a thread that has none, whose area has
 // the reserve of every thread's (blockReach), or an entry from C, whose area is the smallest that its code needs (entryAreaBytes).
@@ -654,23 +649,6 @@ end 'emitX64LeaveToC'
 function x64KeptLimitAt(keeps Imm32) returns Imm32
 	return try keeps + imm32Of(wordBytes) otherwise panic("backend: a frame past 2 GiB")
 end 'x64KeptLimitAt'
-
-// emitX64ServeContextless goes on in a handler on every thread. One with no context has no stack record: the handler makes one on the
-// stack that it was called on, with an area above it, and has its address in x64HandlerRecord.
-function emitX64ServeContextless(mutates u CodeUnit)
-	let held = u.asm.newLabel()
-	let placed = u.asm.newLabel()
-	let sp = target.X64Register.rsp
-	u.asm.mov(x64HandlerReturn, src: sp)
-	emitLoadContext(u, system: ast.TargetSystem.linux, dst: x64HandlerContext)
-	u.asm.jumpIfNotZero(x64HandlerContext, label: held)
-	u.asm.lea(sp, base: sp, disp: negatedImm32(MadeRecord.handler.bytes()))
-	emitX64MadeRecord(u, made: MadeRecord.handler, zero: x64HandlerContext, record: x64HandlerRecord)
-	u.asm.jmp(placed)
-	u.asm.bind(held)
-	emitX64HeldContext(u)
-	u.asm.bind(placed)
-end 'emitX64ServeContextless'
 
 // emitX64HeldContext notes the signal in the context in x64HandlerContext, never 0, and has x64HandlerRecord address the stack record
 // of the thread's handlers.

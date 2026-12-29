@@ -1,0 +1,27 @@
+// Two foreign threads with no runtime context and small guarded alternate signal stacks receive SIGQUIT concurrently: the winner
+// claims g.dumpStackClaim, maps a guarded dump stack, writes the full runtime dump and exits with 2, while the loser returns
+// cleanly on its small altstack without faulting. Single-process so it runs on both native Linux and the Linux machine model.
+// with: runtime/hostcode
+// with: runtime/machinemodel
+// with: runtime/signals
+// with: runtime/smallaltstack
+// with: runtime/threads
+// with: runtime/watches
+// unsupported-targets: x64-windows, wasm32-wasi
+// expect-exit: 2
+// expect-stderr: maxon: SIGQUIT: runtime state
+// expect-stderr: maxon: SIGQUIT: end of runtime state
+
+function main() returns ExitCode
+	#if os(Linux) or os(macOS)
+		let scheduler = schedulerOfThread()
+		let small = minAltStackBytes()
+		let first = startForeignThread(scheduler, altBytes: small)
+		let second = startForeignThread(scheduler, altBytes: small)
+		sendConcurrentSignals(scheduler, firstTid: foreignThreadId(first), secondTid: foreignThreadId(second), signal: dumpSignal)
+		while true 'waitForExit'
+			freezeWait()
+		end 'waitForExit'
+	#endif
+	return 0
+end 'main'

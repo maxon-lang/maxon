@@ -1,0 +1,52 @@
+// A foreign thread with no runtime context and a small guarded alternate signal stack (AT_MINSIGSTKSZ/2 KiB and 8 KiB, on macOS
+// 8 KiB and 32 KiB, with a 64 KiB PROT_NONE guard immediately below) survives SIGURG (rt.preemptHandler), SIGPROF (rt.profileHandler with CPU profiling
+// active), and SIGUSR1 (rt.interruptHandler watched via osInterruptWatch). Single-process so it runs on both native Linux and
+// the Linux machine model.
+// with: runtime/cpuprofiles
+// with: runtime/hostcode
+// with: runtime/looks
+// with: runtime/machinemodel
+// with: runtime/signals
+// with: runtime/smallaltstack
+// with: runtime/threads
+// with: runtime/watches
+// unsupported-targets: x64-windows, wasm32-wasi
+//> foreign small altstack survived non-fatal signals
+
+let stepPreempt = 1 as Count
+
+let stepProfile = 2 as Count
+
+let stepInterrupt = 3 as Count
+
+function main() returns ExitCode
+	#if os(Linux) or os(macOS)
+		let scheduler = schedulerOfThread()
+		let profile = ringProfileBegun()
+		let watch = osInterruptWatch(signalBit(userTestSignal()), record: 0)
+		let small = minAltStackBytes()
+		let medium = mediumSmallAltStackBytes()
+		exerciseAltStack(scheduler, altBytes: small, watch: watch)
+		exerciseAltStack(scheduler, altBytes: medium, watch: watch)
+		_ = osInterruptCancel(watch)
+		ringProfileEnded(profile)
+		print("foreign small altstack survived non-fatal signals\n")
+	#endif
+	return 0
+end 'main'
+
+#if os(Linux) or os(macOS)
+	function exerciseAltStack(scheduler Count, altBytes Count, watch Count)
+		let thread = startForeignThread(scheduler, altBytes: altBytes)
+		let tid = foreignThreadId(thread)
+		threadSignalled(tid, signal: preemptionSignal)
+		foreignThreadSync(thread, step: stepPreempt)
+		threadSignalled(tid, signal: profileSignal)
+		foreignThreadSync(thread, step: stepProfile)
+		threadSignalled(tid, signal: userTestSignal())
+		foreignThreadSync(thread, step: stepInterrupt)
+		let received = osInterruptNext(watch, ms: 0)
+		if received != userTestSignal() then panic("interrupt watch did not receive SIGUSR1 from foreign thread")
+		stopForeignThread(thread)
+	end 'exerciseAltStack'
+#endif

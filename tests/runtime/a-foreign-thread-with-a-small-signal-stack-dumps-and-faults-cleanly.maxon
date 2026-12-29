@@ -1,0 +1,86 @@
+// A foreign thread with no runtime context and a small guarded alternate signal stack (AT_MINSIGSTKSZ/2 KiB and 8 KiB, on macOS
+// 8 KiB and 32 KiB, with a 64 KiB PROT_NONE guard immediately below) handles SIGABRT (rt.fault) and SIGQUIT (rt.dumpHandler) cleanly with exit code 2, and
+// two foreign threads signalled with SIGQUIT at the same moment let the winner dump on its mapped dump stack while the loser
+// returns cleanly on its small altstack without faulting.
+// with: runtime/cpuprofiles
+// with: runtime/forks
+// with: runtime/hostcode
+// with: runtime/looks
+// with: runtime/machinemodel
+// with: runtime/members
+// with: runtime/signals
+// with: runtime/smallaltstack
+// with: runtime/threads
+// with: runtime/watches
+// unsupported-targets: x64-windows, wasm32-wasi
+//> foreign small altstack handled fatal and concurrent quit signals
+
+let expectedFatalExit = 2 as Count
+
+let wayAbortSmall = "abort-small"
+
+let wayAbortMedium = "abort-medium"
+
+let wayQuitSmall = "quit-small"
+
+let wayQuitMedium = "quit-medium"
+
+let wayQuitConcurrent = "quit-concurrent"
+
+function main() returns ExitCode
+	#if os(Linux) or os(macOS)
+		// Keep the parent single-threaded so each forked child starts its own fresh scheduler and g.dumpStackClaim.
+		let pid = osProcessId()
+		runChild(wayAbortSmall, pid: pid, expectFirst: "fatal error: abort at ", expectSecond: "")
+		runChild(wayAbortMedium, pid: pid, expectFirst: "fatal error: abort at ", expectSecond: "")
+		runChild(wayQuitSmall, pid: pid, expectFirst: "maxon: SIGQUIT: runtime state", expectSecond: "maxon: SIGQUIT: end of runtime state")
+		runChild(wayQuitMedium, pid: pid, expectFirst: "maxon: SIGQUIT: runtime state", expectSecond: "maxon: SIGQUIT: end of runtime state")
+		runChild(wayQuitConcurrent, pid: pid, expectFirst: "maxon: SIGQUIT: runtime state", expectSecond: "maxon: SIGQUIT: end of runtime state")
+		print("foreign small altstack handled fatal and concurrent quit signals\n")
+	#endif
+	return 0
+end 'main'
+
+#if os(Linux) or os(macOS)
+	function runChild(way String, pid Count, expectFirst String, expectSecond String)
+		let errorsPath = "/tmp/maxon-altstack-{pid}-{way}.txt"
+		let child = aloneStarted(way, errors: errorsPath)
+		if child == 0 then childMain(way)
+		let code = aloneOver(child)
+		var length as Count
+		let bytes = fileRead(errorsPath, length: length)
+		fileRemoved(errorsPath)
+		let stderrText = stringOfBytes(bytes, length: length)
+		if code != expectedFatalExit then panic("{way}: expected exit 2, got {code}; stderr: {stderrText}")
+		if not stderrText.contains(expectFirst) then panic("{way}: missing '{expectFirst}' in stderr: {stderrText}")
+		if expectSecond != "" and not stderrText.contains(expectSecond) then panic("{way}: missing '{expectSecond}' in stderr: {stderrText}")
+	end 'runChild'
+
+	function childMain(way String)
+		let scheduler = schedulerOfThread()
+		let small = minAltStackBytes()
+		let medium = mediumSmallAltStackBytes()
+		if way == wayAbortSmall 'abortSmall'
+			let thread = startForeignThread(scheduler, altBytes: small)
+			threadSignalled(foreignThreadId(thread), signal: abortTestSignal())
+		end 'abortSmall' else if way == wayAbortMedium 'abortMedium'
+			let thread = startForeignThread(scheduler, altBytes: medium)
+			threadSignalled(foreignThreadId(thread), signal: abortTestSignal())
+		end 'abortMedium' else if way == wayQuitSmall 'quitSmall'
+			let thread = startForeignThread(scheduler, altBytes: small)
+			threadSignalled(foreignThreadId(thread), signal: dumpSignal)
+		end 'quitSmall' else if way == wayQuitMedium 'quitMedium'
+			let thread = startForeignThread(scheduler, altBytes: medium)
+			threadSignalled(foreignThreadId(thread), signal: dumpSignal)
+		end 'quitMedium' else if way == wayQuitConcurrent 'quitConcurrent'
+			let first = startForeignThread(scheduler, altBytes: small)
+			let second = startForeignThread(scheduler, altBytes: small)
+			sendConcurrentSignals(scheduler, firstTid: foreignThreadId(first), secondTid: foreignThreadId(second), signal: dumpSignal)
+		end 'quitConcurrent' else 'unknown'
+			panic("unknown way {way}")
+		end 'unknown'
+		while true 'waitForExit'
+			freezeWait()
+		end 'waitForExit'
+	end 'childMain'
+#endif

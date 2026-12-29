@@ -81,26 +81,116 @@ function emitArm64SchedulerOf(mutates u CodeUnit, into target.Arm64Register)
 	u.asm.arm64Load(into, base: into, disp: contextSchedulerOffset)
 end 'emitArm64SchedulerOf'
 
+// dumpStackMapFailed is written to standard error when rt.dumpHandler cannot map the guarded dump stack for a thread with no context.
+export let dumpStackMapFailed = "fatal error: SIGQUIT: cannot map dump stack\n"
+
+// dumpKeptBytes is the two words kept on the mapped dump stack (the limit word at 0 and the stack word at wordBytes), keeping rsp
+// 16-byte aligned for the call to dumpSignalled.
+let dumpKeptBytes = 16 as Count
+
 // emitX64DumpHandler writes the x64 Linux rt.dumpHandler, which the kernel calls by System V with the signal's context in rdx, on
 // the thread's signal stack: Go's sighandler for SIGQUIT, it calls the runtime's code that the scheduler's schedDumpCodeOffset names
 // with that context and the scheduler, which writes the dump and ends the process, or returns where the fatal door has the
-// dump's word (dumpSignalled). It reaches the scheduler through rt.mainContext, never the thread's own context, as the interrupt
-// handler does, since the thread may not be the runtime's. The scheduler and that word are written before initDump makes the
-// handler SIGQUIT's action.
+// dump's word (dumpSignalled). A thread with no context may be on a small foreign altstack that cannot hold MadeRecord.handler: it
+// claims g.dumpStackClaim once, a loser returns immediately on its own stack, and the winner maps a dedicated guarded dump stack
+// lazily, switches rsp to its top, places MadeRecord.handler there, and calls dumpSignalled.
 function emitX64DumpHandler(mutates u CodeUnit)
 	let scheduler = x64InternalArg(1)
-	emitX64SignalHandlerEntry(u, symbol: dumpSymbol(), contextless: ContextlessThread.serve)
+	let savedContext = target.X64Register.rbx
+	let savedSp = target.X64Register.r13
+	u.beginSection(SectionKind.intrinsic)
+	u.defineCode(dumpSymbol())
+	let contextless = u.asm.newLabel()
+	let winner = u.asm.newLabel()
+	let unmapped = u.asm.newLabel()
+	let start = u.asm.pos()
+	u.asm.mov(argWord(), src: target.X64Register.rdx)
+	emitLoadContext(u, system: ast.TargetSystem.linux, dst: x64HandlerContext)
+	u.asm.jumpIfZero(x64HandlerContext, label: contextless)
+	emitX64HeldContext(u)
+	emitX64UseHandlerRecord(u, start: start)
 	emitX64SchedulerOf(u, into: scheduler)
-	emitX64SignalHandlerCall(u, holder: scheduler, offset: schedDumpCodeOffset, contextless: ContextlessThread.serve)
+	emitX64SignalHandlerCall(u, holder: scheduler, offset: schedDumpCodeOffset)
+	u.asm.bind(contextless)
+	u.asm.leaSymbol(x64HandlerWord, symbol: ir.rtSymbol(ir.Rt.rtDumpStackClaim))
+	u.asm.movImm(x64HandlerRecord, imm: 1)
+	u.asm.xchg(x64HandlerWord, disp: 0, src: x64HandlerRecord)
+	u.asm.jumpIfZero(x64HandlerRecord, label: winner)
+	u.asm.ret()
+	u.asm.bind(winner)
+	u.asm.mov(savedContext, src: argWord())
+	u.asm.mov(savedSp, src: target.X64Register.rsp)
+	let guarded = dumpStackBytes + linuxPageBytes
+	emitLinuxGuardedMap(u, bytes: guarded, reserve: false, failed: unmapped)
+	u.asm.lea(target.X64Register.rsp, base: target.X64Register.r12, disp: imm32Of(guarded))
+	x64ReserveStack(u.asm.code, bytes: MadeRecord.handler.bytes(), probes: MadeRecord.handler.bytes() > machinePageSize)
+	u.asm.movImm(x64HandlerContext, imm: 0)
+	emitX64MadeRecord(u, made: MadeRecord.handler, zero: x64HandlerContext, record: x64HandlerRecord)
+	u.asm.subImm(target.X64Register.rsp, imm: imm32Of(dumpKeptBytes))
+	emitX64KeepHandlerWords(u, wordAt: wordBytes)
+	u.asm.mov(argWord(), src: savedContext)
+	emitX64SchedulerOf(u, into: scheduler)
+	u.asm.load(target.X64Register.rax, base: scheduler, disp: imm32Of(schedDumpCodeOffset))
+	u.callRegister(target.X64Register.rax)
+	emitX64RestoreHandlerWords(u, wordAt: wordBytes)
+	u.asm.mov(target.X64Register.rsp, src: savedSp)
+	u.asm.ret()
+	emitLineAndExit(u, at: unmapped, line: dumpStackMapFailed, code: fatalExitCode)
 end 'emitX64DumpHandler'
 
+// dumpArm64SavedBytes is the room below the frame record that rt.dumpHandler reserves on arm64 to keep x19 to x21 and x28.
+let dumpArm64SavedBytes = 32 as Count
+
 // emitArm64DumpHandler is emitX64DumpHandler on arm64, which the system calls by AAPCS64 with the signal's context in x2, for Linux
-// and macOS alike.
+// and macOS alike. It saves x19 to x21 and x28 in its frame: on macOS the handler returns into libSystem's trampoline, which may
+// rely on AAPCS64 callee-saved registers for sigreturn.
 function emitArm64DumpHandler(mutates u CodeUnit, system ast.TargetSystem)
 	let scheduler = arm64InternalArg(1)
-	emitArm64SignalHandlerEntry(u, system: system, symbol: dumpSymbol(), contextless: ContextlessThread.serve)
+	let savedContext = target.Arm64Register.x20
+	let savedSp = target.Arm64Register.x21
+	u.beginSection(SectionKind.intrinsic)
+	u.defineCode(dumpSymbol())
+	let contextless = u.asm.newLabel()
+	let leave = u.asm.newLabel()
+	let unmapped = u.asm.newLabel()
+	arm64EnterFrame(u, below: dumpArm64SavedBytes)
+	u.asm.arm64Store(target.Arm64Register.sp, disp: 0, src: stubReserve)
+	u.asm.arm64Store(target.Arm64Register.sp, disp: wordBytes, src: savedContext)
+	u.asm.arm64Store(target.Arm64Register.sp, disp: 2 * wordBytes, src: savedSp)
+	u.asm.arm64Store(target.Arm64Register.sp, disp: 3 * wordBytes, src: arm64StackWord)
+	u.asm.arm64Mov(arm64ArgWord(), src: arm64HostArg(system, index: 2))
+	emitArm64LoadContext(u, system: system, dst: arm64HandlerContext)
+	u.asm.arm64BranchIfZero(arm64HandlerContext, label: contextless)
+	emitArm64HeldContext(u)
 	emitArm64SchedulerOf(u, into: scheduler)
-	emitArm64SignalHandlerCall(u, code: interruptHub, holder: scheduler, offset: schedDumpCodeOffset, contextless: ContextlessThread.serve)
+	u.asm.arm64Load(interruptHub, base: scheduler, disp: arm64Disp(schedDumpCodeOffset))
+	u.arm64CallRegister(interruptHub)
+	u.asm.arm64Jump(leave)
+	u.asm.bind(contextless)
+	u.asm.arm64Address(interruptAt, symbol: ir.rtSymbol(ir.Rt.rtDumpStackClaim))
+	u.asm.arm64MovImm(interruptOne, value: 1)
+	encodeArm64Swpal(u.asm.code, dest: interruptSeen, src: interruptOne, base: interruptAt)
+	u.asm.arm64BranchIfNotZero(interruptSeen, label: leave)
+	u.asm.arm64Mov(savedContext, src: arm64ArgWord())
+	u.asm.arm64Mov(savedSp, src: target.Arm64Register.sp)
+	let guarded = emitArm64GuardedStack(u, system: system, usable: dumpStackBytes, failed: unmapped)
+	u.asm.arm64MovImm(stubTemp, value: guarded)
+	u.asm.arm64Add(stubTemp, left: stubReserve, right: stubTemp)
+	u.asm.arm64Mov(target.Arm64Register.sp, src: stubTemp)
+	emitArm64UseMadeRecord(u, made: MadeRecord.handler)
+	u.asm.arm64Mov(arm64ArgWord(), src: savedContext)
+	emitArm64SchedulerOf(u, into: scheduler)
+	u.asm.arm64Load(interruptHub, base: scheduler, disp: arm64Disp(schedDumpCodeOffset))
+	u.arm64CallRegister(interruptHub)
+	u.asm.arm64Mov(target.Arm64Register.sp, src: savedSp)
+	u.asm.bind(leave)
+	u.asm.arm64Load(stubReserve, base: target.Arm64Register.sp, disp: 0)
+	u.asm.arm64Load(savedContext, base: target.Arm64Register.sp, disp: wordBytes)
+	u.asm.arm64Load(savedSp, base: target.Arm64Register.sp, disp: 2 * wordBytes)
+	u.asm.arm64Load(arm64StackWord, base: target.Arm64Register.sp, disp: 3 * wordBytes)
+	arm64LeaveFrame(u)
+	u.asm.arm64Ret()
+	emitArm64LineAndExit(u, system: system, at: unmapped, line: dumpStackMapFailed, code: fatalExitCode)
 end 'emitArm64DumpHandler'
 
 // emitX64HubOrLeave loads the hub into a register from rt.mainContext's scheduler, and goes to a label where there is none yet.

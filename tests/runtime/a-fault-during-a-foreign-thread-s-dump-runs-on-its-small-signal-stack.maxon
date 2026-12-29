@@ -1,0 +1,60 @@
+// When a synchronous fault occurs on a foreign thread while rt.dumpHandler is running on its mapped dump stack (outside the
+// thread's small guarded alternate signal stack), the kernel delivers the fault fresh at the top of the foreign altstack,
+// rt.fault prints its fault line without overflowing the altstack, and the process exits with code 2. macOS counts the thread as on its
+// altstack until the SIGQUIT handler has returned, so there the fault is delivered on the dump stack, below the code that faulted.
+// with: runtime/hostcode
+// with: runtime/machinemodel
+// with: runtime/signals
+// with: runtime/smallaltstack
+// with: runtime/threads
+// with: runtime/watches
+// unsupported-targets: x64-windows, wasm32-wasi
+// expect-scheduler: used
+// expect-exit: 2
+// expect-stderr: the dump of a thread with no context is off its small signal stack
+// expect-stderr: panic: nil pointer or invalid memory access at
+
+// Shared bounds of the foreign thread's alternate stack so the dump hook can verify it is running off that altstack.
+let boundsLowOffset = 0 as Count
+
+let boundsHighOffset = 8 as Count
+
+let boundsBytes = 16 as Count
+
+function main() returns ExitCode
+	#if os(Linux) or os(macOS)
+		sleepMs(0)
+		let scheduler = schedulerOfThread()
+		let small = minAltStackBytes()
+		let thread = startForeignThread(scheduler, altBytes: small)
+		let low = foreignThreadAltBase(thread)
+		let bounds = keep(boundsBytes)
+		__Raw.storeWord(bounds, offset: boundsLowOffset, value: low)
+		__Raw.storeWord(bounds, offset: boundsHighOffset, value: __Raw.wrappingAdd(low, right: small))
+		__Raw.storeWord(__Raw.mainContextAddress(), offset: contextTestArgumentOffset, value: bounds)
+		__Raw.storeRelease(scheduler, offset: schedDumpCodeOffset, value: __Raw.codeAddress("faultOnDumpStack"))
+		threadSignalled(foreignThreadId(thread), signal: dumpSignal)
+		while true 'waitForExit'
+			freezeWait()
+		end 'waitForExit'
+	#endif
+	return 0
+end 'main'
+
+#if os(Linux) or os(macOS)
+	function faultOnDumpStack(signalContext Count) returns Count
+		let probe = __Raw.frameBuffer(wordBytes)
+		let bounds = __Raw.loadWord(__Raw.mainContextAddress(), offset: contextTestArgumentOffset)
+		let low = __Raw.loadWord(bounds, offset: boundsLowOffset)
+		let high = __Raw.loadWord(bounds, offset: boundsHighOffset)
+		if probe >= low and probe < high then panic("dump handler did not switch off the foreign altstack")
+		if __Raw.threadContext() != 0 then panic("the thread that dumps has a context")
+		#if os(macOS)
+			if stoppedStackRecord(signalContext) != 0 then panic("the thread that dumps had a stack record")
+		#endif
+		// A fault before the dump ends the program with the same panic, so this line, written as the dump's own are, tells them apart.
+		writeText(standardError(), text: "the dump of a thread with no context is off its small signal stack\n")
+		// A SIGSEGV on the mapped dump stack, by a load whose result is used, since one that is not used is left out.
+		return __Raw.loadWord(0, offset: 0)
+	end 'faultOnDumpStack'
+#endif
