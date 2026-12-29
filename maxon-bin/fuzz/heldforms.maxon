@@ -2269,7 +2269,7 @@ type HeldText
 		return match cell.source 'source'
 			started gives ["{kwAsync} {helper}Slow({met})"]
 			cast gives ["(({calledValue}) {kwAs} {self.baseType()})"]
-			literal gives ["({calledValue}, 1 {kwAs} Tag)"]
+			literal gives [self.literal(calledValue)]
 			converted gives ["{helper}Show({self.converting(ends)})"]
 			clone gives ["{calledValue}.clone()"]
 			awaited gives ["({kwAwait} {kwAsync} {calledValue})"]
@@ -2326,8 +2326,15 @@ type HeldText
 
 	// item is the name of what is held where the name holds the value of the source.
 	function item(name String) returns String
-		return "{name}.0" if cell.source == HeldOrigin.literal else name.clone()
+		if cell.source != HeldOrigin.literal then return name.clone()
+		return "{name}.1" if cell.held == HeldKind.promise else "{name}.0"
 	end 'item'
+
+	// literal is a tuple literal that holds the value beside a number. A promise stands after the number: before it the text is
+	// that of a promise kept as an item of a tuple.
+	function literal(value String) returns String
+		return "(1 {kwAs} Tag, {value})" if cell.held == HeldKind.promise else "({value}, 1 {kwAs} Tag)"
+	end 'literal'
 
 	function read(name String) returns String
 		if cell.held == HeldKind.promise then return printed("{kwAwait} {self.item(name)}")
@@ -2613,7 +2620,7 @@ type HeldText
 		if cell.isFunction() then made = self.from("textsOf(pick)")
 		if cell.held == HeldKind.element then made = "wd.current()"
 		if cell.source == HeldOrigin.calledOwner then made = "{self.lender("c")}()"
-		return "({made}, 1 {kwAs} Tag)" if cell.source == HeldOrigin.literal else made
+		return self.literal(made) if cell.source == HeldOrigin.literal else made
 	end 'initial'
 
 	// outlivedLines keep the value in a var that outlives the block of its lender: the block declares the lender, gives the var
@@ -3084,7 +3091,8 @@ type HeldText
 	// sourceTypes are the declarations that the source alone names, over held, the type of what is held.
 	function sourceTypes(held String) returns Blocks
 		var all = Blocks.create(0)
-		if cell.source == HeldOrigin.literal then all.push(["{kwTypealias} {helper}Lit = ({held}, Tag)"])
+		let pair = "(Tag, {held})" if cell.held == HeldKind.promise else "({held}, Tag)"
+		if cell.source == HeldOrigin.literal then all.push(["{kwTypealias} {helper}Lit = {pair}"])
 		if cell.source == HeldOrigin.converted 'shows'
 			all.push(block("{kwFunction} {helper}Show(v {helper}Shown) {kwReturns} {kwBorrowed} {helper}Shown", label: "{helper}Show", body: ["{kwReturn} v"]))
 			if cell.held == HeldKind.view or cell.held == HeldKind.cursor 'extended'
