@@ -5590,7 +5590,9 @@ misread. The flag is part of the build cache's key (`Project.coverage`, `Compile
   `runtime/linux.maxon`) and in an executable of tests writes the record of its end (`testEndAtExit`), then ends the process.
   The wait is for the one start that has the fork lock, until its child has executed its program, for a second at most: a child
   that has not yet has the program's name, arguments and file, so whoever waits for the program would find it running still.
-  A start that waits for its turn is made no more. `ProgramEnd` is `returned` (main's return, the stub's end after main, and the
+  A start that waits for its turn is made no more. A start stores the address of the wait in the scheduler's record before it
+  takes the lock, and the door calls the wait through that word, so that a program that starts no process links none of it.
+  `ProgramEnd` is `returned` (main's return, the stub's end after main, and the
   leak exits), `exited` (`Process.exit`) or `aborted` (a panic, a runtime fatal error or abort, a refused hash variable, the
   stub's fault exit after its panic line); the first two store the status COMPLETED and the last ABORTED. `dieOfSignal`, the
   Windows Ctrl handler, the scheduler's dump, the reaper and a failed child before its `exec` (the helper processes), a fault

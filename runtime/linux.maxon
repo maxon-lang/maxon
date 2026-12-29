@@ -1247,6 +1247,9 @@
 	// the shared holds there are to end. A start that comes once the program ends sleeps until it has.
 	function holdForkAlone(forkLock Count)
 		if forkLock == noForkLock then return
+		// Stored before the lock is taken: the program's end reads the word once it has set forkOverBit, and so misses no start
+		// that holds the lock.
+		__Raw.storeRelease(schedulerOfForkLock(forkLock), offset: schedStartAwaitCodeOffset, value: __Raw.codeAddress("startAwaitedAtExit"))
 		enterBlocking()
 		while true 'take'
 			let state = __Raw.loadAcquire(forkLock, offset: 0)
@@ -1264,12 +1267,12 @@
 		exitBlocking()
 	end 'holdForkAlone'
 
-	// startsHeldAtExit has no start clone any more where the program ends by itself (endCompleted, forkOverBit), and waits for the one that holds
-	// the fork lock, so that no child of a start is between its clone and its execve then. Such a child has the program's name, arguments and
-	// file: whoever waits for the program would find it running still. A start that is not over within forkAtExitNanos keeps the program no
-	// longer, as one does not whose thread has failed meanwhile, which sleeps with the lock until the program has ended. The wait is a blocking
-	// call, since the start may need this thread's processor to go on. The end of a program that failed waits for none, since the thread that
-	// failed may be the start's. Go has no counterpart: its os.Exit ends beside a fork.
+	// startsHeldAtExit has no start clone any more where the program ends by itself (endCompleted, forkOverBit), and then has the one
+	// that holds the fork lock waited for, so that no child of a start is between its clone and its execve then. Such a child has the
+	// program's name, arguments and file: whoever waits for the program would find it running still. The end of a program that failed
+	// waits for none, since the thread that failed may be the start's. Go has no counterpart: its os.Exit ends beside a fork.
+	// The wait is called through a word that only a start stores (holdForkAlone), so that a program that starts no process links none
+	// of what a blocking call takes.
 	function startsHeldAtExit(ending ProgramEnd)
 		let scheduler = schedulerOfThread()
 		if not endCompleted(ending) or scheduler == noScheduler then return
@@ -1279,7 +1282,16 @@
 			_ = __Raw.compareExchange(forkLock, offset: 0, expected: state, desired: state or forkOverBit)
 			state = __Raw.loadAcquire(forkLock, offset: 0)
 		end 'over'
-		if (state and forkHeldBit) == 0 then return
+		let awaited = __Raw.loadAcquire(scheduler, offset: schedStartAwaitCodeOffset)
+		if awaited != 0 then _ = __Raw.callCode1(awaited, arg1: forkLock)
+	end 'startsHeldAtExit'
+
+	// startAwaitedAtExit waits for the start that holds the fork lock, if one does. A start that is not over within forkAtExitNanos
+	// keeps the program no longer, as one does not whose thread has failed meanwhile, which sleeps with the lock until the program
+	// has ended. The wait is a blocking call, since the start may need this thread's processor to go on.
+	function startAwaitedAtExit(forkLock Count) returns Count
+		var state = __Raw.loadAcquire(forkLock, offset: 0)
+		if (state and forkHeldBit) == 0 then return 0
 		let until = __Raw.wrappingAdd(monotonicNanos(), right: forkAtExitNanos)
 		let time = __Raw.frameBuffer(linuxTimespecBytes)
 		enterBlocking()
@@ -1290,7 +1302,8 @@
 			state = __Raw.loadAcquire(forkLock, offset: 0)
 		end 'start'
 		exitBlocking()
-	end 'startsHeldAtExit'
+		return 0
+	end 'startAwaitedAtExit'
 
 	let forkAtExitNanos = nanosPerSecond
 
@@ -1314,23 +1327,23 @@
 	// refuses no open: a file left off it would be a child's to hold, and the kernel's EMFILE is the one bound on the files a
 	// process has open.
 
-	// writersOf is the scheduler's record of a fork lock that is not noForkLock, which holds the writers' list.
-	function writersOf(forkLock Count) returns Count
+	// schedulerOfForkLock is the scheduler's record of a fork lock that is not noForkLock, which holds the writers' list too.
+	function schedulerOfForkLock(forkLock Count) returns Count
 		return __Raw.wrappingSub(forkLock, right: schedForkLockOffset)
-	end 'writersOf'
+	end 'schedulerOfForkLock'
 
 	// listWriter puts the fd of a file just opened for writing on the writers' list, the caller holding the fork lock shared. A
 	// process with no scheduler keeps no list.
 	function listWriter(forkLock Count, fd Count)
 		if forkLock == noForkLock then return
-		trackedPush(writersOf(forkLock), lockOffset: schedLockOffset, listOffset: schedWritersOffset, countOffset: schedWriterCountOffset, capacityOffset: schedWriterCapacityOffset, value: fd)
+		trackedPush(schedulerOfForkLock(forkLock), lockOffset: schedLockOffset, listOffset: schedWritersOffset, countOffset: schedWriterCountOffset, capacityOffset: schedWriterCapacityOffset, value: fd)
 	end 'listWriter'
 
 	// unlistWriter takes the fd of a file about to be closed off the writers' list, the caller holding the fork lock shared. An
 	// fd that is not on it changes nothing, and so does any fd in a process with no scheduler.
 	function unlistWriter(forkLock Count, fd Count)
 		if forkLock == noForkLock then return
-		let scheduler = writersOf(forkLock)
+		let scheduler = schedulerOfForkLock(forkLock)
 		lock(scheduler, offset: schedLockOffset)
 		entriesRemove(__Raw.loadWord(scheduler, offset: schedWritersOffset), counted: scheduler, countOffset: schedWriterCountOffset, each: wordBytes, value: fd)
 		unlock(scheduler, offset: schedLockOffset)
@@ -1342,7 +1355,7 @@
 	// call that opened it, whose open makes the scheduler.
 	function closeWriters(forkLock Count, run Count)
 		if forkLock == noForkLock then return
-		let scheduler = writersOf(forkLock)
+		let scheduler = schedulerOfForkLock(forkLock)
 		let writers = __Raw.loadWord(scheduler, offset: schedWritersOffset)
 		for index in 0 upto __Raw.loadWord(scheduler, offset: schedWriterCountOffset) 'writers'
 			let fd = __Raw.loadWord(writers, offset: entriesBytes(index, each: wordBytes))
