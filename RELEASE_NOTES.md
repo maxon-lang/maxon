@@ -645,6 +645,12 @@ release's version as its heading when the release is cut.
   `take(entry, n: try count(), m: await read)`, where `read` is `async length(name)` and `name` is lent from `entry`.
   0.6.0 compiled it, and the coroutine read freed memory.
   Fix: `await` the coroutine before the statement that moves the value, or give it a `.clone()`.
+- A call of a function value that mutates its captures is `E3943` while a coroutine reads what an earlier call of it gave, or
+  the value that holds it, as an assignment to it there is: `_ = f()` after `let q = async read(f())` and before
+  `await q`, where `f` gives a view, a cursor or a record of one, and `b.f()` while an `async` call is lent `b`. 0.7.0
+  compiled it, and the coroutine could read freed memory.
+  Fix: `await` or cancel the coroutine in a statement before the call, `let text = await q` and then `f(text)` in place of
+  `f(await q)`, or give it a copy, `async read(f().toArray())`.
 - Generic code is held at each instance to what an `async` call may give its coroutine: a value bound to its green thread is
   `E3217` there and one that can hold a `Reply` `E3222`, as in code that names the type. With
   `function ask(s T) uses T returns bool where T implements Told`, whose body is `return await async told(s)`, `ask(pin)` of a type that

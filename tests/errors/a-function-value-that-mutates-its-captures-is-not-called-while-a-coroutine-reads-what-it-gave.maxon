@@ -1,0 +1,357 @@
+// A call of a function value that mutates its captures changes it, so while a coroutine reads what an earlier call of it gave, or what
+// holds it, it is called in no way: by its name, a field, an element or an item, in a closure, by another async call, or by a method or
+// a function that calls it.
+// unsupported-targets: wasm32-wasi
+typealias Texts = Array with String
+
+typealias Num = int(0 to 1000000)
+
+typealias Maker = function() returns ArrayView with String mutates captures
+
+typealias Makers = Array with Maker
+
+typealias Sizer = function() returns Num mutates captures
+
+type Pair
+	export let view as ArrayView with String
+	export let n as Num
+
+	static function of(consumes v ArrayView with String) returns Self
+		return Self{view: v, n: 1}
+	end 'of'
+end 'Pair'
+
+typealias PairMaker = function() returns Pair mutates captures
+
+type Box
+	export var f as Maker
+	export var name as String
+
+	static function make() returns Self
+		return Self{f: keep(made(1)), name: "a name {made(3).count()}"}
+	end 'make'
+
+	function step(mutates self) returns ArrayView with String
+		return self.f()
+	end 'step'
+
+	function twice(mutates self)
+		let q = async read(self.f())
+		_ = self.f()
+		print("{await q}\n")
+	end 'twice'
+
+	function byMethod(mutates self)
+		let q = async read(self.f())
+		_ = step()
+		print("{await q}\n")
+	end 'byMethod'
+end 'Box'
+
+typealias Cursor = ArrayIterator with String
+
+typealias CursorMaker = function() returns ArrayIterator with String mutates captures
+
+typealias Boxes = Array with Box
+
+union Slot
+	held(f Maker)
+	empty
+end 'Slot'
+
+function made(n Num) returns Texts
+	return ["{n} long enough to be on the heap, and longer", "{n} again long enough to be on the heap"]
+end 'made'
+
+function again(mutates own Texts, n Num) returns ArrayView with String
+	own = made(n)
+	return try own.slice(0, endIndex: 1) otherwise panic("slice")
+end 'again'
+
+function againPair(mutates own Texts, n Num) returns Pair
+	own = made(n)
+	return Pair.of(try own.slice(0, endIndex: 1) otherwise panic("slice"))
+end 'againPair'
+
+function keep(consumes a Texts) returns Maker
+	let own = a
+	return function() gives again(own, n: 7)
+end 'keep'
+
+function keepPair(consumes a Texts) returns PairMaker
+	let own = a
+	return function() gives againPair(own, n: 7)
+end 'keepPair'
+
+function walks(mutates own Texts, n Num) returns Cursor
+	own = made(n)
+	return try own.createIterator() otherwise panic("cursor")
+end 'walks'
+
+function keepCursor(consumes a Texts) returns CursorMaker
+	let own = a
+	return function() gives walks(own, n: 7)
+end 'keepCursor'
+
+function read(v ArrayView with String) returns String
+	sleep(20)
+	return (try v.get(0) otherwise panic("empty")).clone()
+end 'read'
+
+function readPair(v Pair) returns String
+	sleep(20)
+	return (try v.view.get(0) otherwise panic("empty")).clone()
+end 'readPair'
+
+function readCursor(consumes c Cursor) returns String
+	sleep(20)
+	return "{(try c.current() otherwise panic("current")).clone()}"
+end 'readCursor'
+
+function readBox(b Box) returns String
+	sleep(20)
+	return b.name.clone()
+end 'readBox'
+
+function readLazily(lazy n Num) returns Num
+	sleep(20)
+	return n
+end 'readLazily'
+
+function two(a ArrayView with String, b ArrayView with String) returns Num
+	return try (a.count() + b.count()) as Num otherwise 0
+end 'two'
+
+function sizeOf(a ArrayView with String) returns Num
+	return try a.count() as Num otherwise 0
+end 'sizeOf'
+
+function viaFunction(mutates f Maker) returns ArrayView with String
+	return f()
+end 'viaFunction'
+
+function local()
+	var f = keep(made(3))
+	let q = async read(f())
+	_ = f()
+	print("{await q}\n")
+end 'local'
+
+function record()
+	var f = keepPair(made(3))
+	let q = async readPair(f())
+	_ = f()
+	print("{await q}\n")
+end 'record'
+
+function cursor()
+	var f = keepCursor(made(3))
+	let q = async readCursor(f())
+	_ = f()
+	print("{await q}\n")
+end 'cursor'
+
+function field(mutates b Box)
+	let q = async read(b.f())
+	_ = b.f()
+	print("{await q}\n")
+end 'field'
+
+function method(mutates b Box)
+	let q = async read(b.step())
+	_ = b.f()
+	print("{await q}\n")
+end 'method'
+
+function methodTwice(mutates b Box)
+	let q = async read(b.f())
+	_ = b.step()
+	print("{await q}\n")
+end 'methodTwice'
+
+function element(mutates fs Makers)
+	for mutates f in fs 'fs'
+		let q = async read(f())
+		_ = f()
+		print("{await q}\n")
+	end 'fs'
+end 'element'
+
+function elementOf(mutates fs Makers)
+	let q = async read((try fs.get(0) otherwise panic("0"))())
+	_ = (try fs.get(0) otherwise panic("0"))()
+	print("{await q}\n")
+end 'elementOf'
+
+function elementField(mutates bs Boxes)
+	let q = async read((try bs.get(0) otherwise panic("0")).f())
+	_ = (try bs.get(0) otherwise panic("0")).f()
+	print("{await q}\n")
+end 'elementField'
+
+function tupleItem()
+	var t = (keep(made(3)), 1 as Num)
+	let q = async read(t.0())
+	_ = t.0()
+	print("{await q}\n")
+end 'tupleItem'
+
+function payload(mutates s Slot)
+	match s 's'
+		held(mutates f) then print("{await async two(f(), b: f())}\n")
+		empty then print("empty\n")
+	end 's'
+end 'payload'
+
+function param(mutates f Maker)
+	let q = async read(f())
+	_ = f()
+	print("{await q}\n")
+end 'param'
+
+enum Refusal implements Error
+	refused
+end 'Refusal'
+
+function refuses() returns Num throws Refusal
+	throw Refusal.refused
+end 'refuses'
+
+function doing(mutates f Sizer) returns Num
+	return f()
+end 'doing'
+
+function captured()
+	var f = keep(made(3))
+	_ = doing(function() gives try refuses() otherwise 'body'
+		let q = async read(f())
+		_ = f()
+		print("{await q}\n")
+		return 1
+	end 'body')
+end 'captured'
+
+function started()
+	var f = keep(made(3))
+	let q = async read(f())
+	let r = async f()
+	print("{await q}\n")
+	print("{(await r).count()}\n")
+end 'started'
+
+function startedAwaited()
+	var f = keep(made(3))
+	let q = async read(f())
+	_ = await async f()
+	print("{await q}\n")
+end 'startedAwaited'
+
+function startedTwice()
+	var f = keep(made(3))
+	let q = async f()
+	let r = async f()
+	print("{(await q).count()}\n")
+	print("{(await r).count()}\n")
+end 'startedTwice'
+
+function calledWhileStarted()
+	var f = keep(made(3))
+	let q = async f()
+	_ = f()
+	print("{(await q).count()}\n")
+end 'calledWhileStarted'
+
+function fieldStarted(mutates b Box)
+	let q = async read(b.f())
+	let r = async b.f()
+	print("{await q}\n")
+	print("{(await r).count()}\n")
+end 'fieldStarted'
+
+function methodStarted(mutates b Box)
+	let q = async read(b.f())
+	let r = async b.step()
+	print("{await q}\n")
+	print("{(await r).count()}\n")
+end 'methodStarted'
+
+function nested()
+	var f = keep(made(3))
+	let q = async read(f())
+	print("{sizeOf(f())}\n")
+	print("{await q}\n")
+end 'nested'
+
+function branch(c bool)
+	var f = keep(made(3))
+	let q = async read(f())
+	if c then _ = f()
+	print("{await q}\n")
+end 'branch'
+
+function lazily()
+	var f = keep(made(3))
+	let v = f()
+	let q = async readLazily(sizeOf(v))
+	_ = f()
+	print("{await q}\n")
+end 'lazily'
+
+function boxLent(mutates b Box)
+	let q = async readBox(b)
+	_ = b.f()
+	print("{await q}\n")
+end 'boxLent'
+
+function through()
+	var f = keep(made(3))
+	let q = async read(viaFunction(f))
+	_ = f()
+	print("{await q}\n")
+end 'through'
+
+function through2()
+	var f = keep(made(3))
+	let q = async read(f())
+	_ = viaFunction(f)
+	print("{await q}\n")
+end 'through2'
+
+function earlierAsync()
+	var f = keep(made(3))
+	print("{await async two(f(), b: f())}\n")
+end 'earlierAsync'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// expect-error: E3943 at 40:12
+// expect-error: E3943 at 46:7
+// expect-error: E3943 at 136:6
+// expect-error: E3943 at 143:6
+// expect-error: E3943 at 150:6
+// expect-error: E3943 at 156:8
+// expect-error: E3943 at 162:8
+// expect-error: E3943 at 168:6
+// expect-error: E3943 at 175:7
+// expect-error: E3943 at 182:7
+// expect-error: E3943 at 188:43
+// expect-error: E3943 at 195:8
+// expect-error: E3186 at 201:56
+// expect-error: E3943 at 208:6
+// expect-error: E3943 at 228:7
+// expect-error: E3943 at 237:16
+// expect-error: E3943 at 245:18
+// expect-error: E3102 at 252:16
+// expect-error: E3102 at 260:6
+// expect-error: E3943 at 266:18
+// expect-error: E3943 at 273:16
+// expect-error: E3943 at 281:17
+// expect-error: E3943 at 288:16
+// expect-error: E3186 at 296:6
+// expect-error: E3943 at 296:6
+// expect-error: E3943 at 302:8
+// expect-error: E3943 at 309:6
+// expect-error: E3943 at 316:18
+// expect-error: E3186 at 322:34

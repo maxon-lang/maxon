@@ -1181,8 +1181,9 @@ and an index, and nothing counts references.
   iterator of the library among them, so a cursor may be advanced while a view it gave is alive.
 - **A function value lends its call**, as a receiver does: what the call gives, or writes to a `mutates` argument, borrows
   the place of the function value, whose closure may hold what it gives, and carries what the closure itself borrows. So
-  the result does not outlive the function value (`E3927`), which is not changed while the result lives (`E3186`), by an
-  assignment or by another call of one that mutates its captures. A function value made in the statement, as in
+  the result does not outlive the function value (`E3927`), which is not changed while the result lives (`E3186`), nor
+  while a coroutine reads it (`E3943`), by an assignment or by another call of one that mutates its captures, by its name, a
+  field or an element, or by `async`. A function value made in the statement, as in
   `make()()`, is a temporary. One whose closure owns nothing a result could point into lends nothing: a named function, a
   function value of a module-level or `static let`, a closure that captured nothing but copies of scalars, and a `let`
   bound to one of these. It is judged by the value, never by its type, so a function value in a field, an element or a

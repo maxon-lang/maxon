@@ -1,0 +1,174 @@
+// A function value that mutates its captures is called once the coroutine that read what it gave has ended, and at any time beside
+// another function value, or a coroutine that has a copy or a value of its own.
+// unsupported-targets: wasm32-wasi
+typealias Texts = Array with String
+
+typealias Num = int(0 to 1000000)
+
+typealias Maker = function() returns ArrayView with String mutates captures
+
+typealias Sizer = function() returns Num mutates captures
+
+typealias Plain = function() returns ArrayView with String
+
+typealias Speaker = function() returns String mutates captures
+
+function made(n Num) returns Texts
+	return ["{n} long enough to be on the heap, and longer", "{n} again long enough to be on the heap"]
+end 'made'
+
+function again(mutates own Texts, n Num) returns ArrayView with String
+	own = made(n)
+	return try own.slice(0, endIndex: 1) otherwise panic("slice")
+end 'again'
+
+function keep(consumes a Texts) returns Maker
+	let own = a
+	return function() gives again(own, n: 7)
+end 'keep'
+
+function read(v ArrayView with String) returns String
+	sleep(20)
+	return (try v.get(0) otherwise panic("empty")).clone()
+end 'read'
+
+function sizeOf(a ArrayView with String) returns Num
+	return try a.count() as Num otherwise 0
+end 'sizeOf'
+
+function count(mutates n Num) returns Num
+	n = try n + 1 otherwise 0
+	return n
+end 'count'
+
+function speak(mutates own Texts) returns String
+	own = made(try own.count() as Num otherwise 0)
+	return (try own.get(0) otherwise panic("0")).clone()
+end 'speak'
+
+function sizer() returns Sizer
+	let own = 1 as Num
+	return function() gives count(own)
+end 'sizer'
+
+function speaker() returns Speaker
+	let own = made(5)
+	return function() gives speak(own)
+end 'speaker'
+
+function show(n Num) returns Num
+	sleep(5)
+	return n
+end 'show'
+
+function say(s String) returns String
+	sleep(5)
+	return "{s}!"
+end 'say'
+
+function after()
+	var f = keep(made(3))
+	let q = async read(f())
+	print("after {await q}\n")
+	_ = f()
+	_ = await async read(f())
+	print("after {sizeOf(f())}\n")
+end 'after'
+
+function afterCancel()
+	var f = keep(made(3))
+	let q = async read(f())
+	q.cancel()
+	print("cancelled {sizeOf(f())}\n")
+end 'afterCancel'
+
+function plain()
+	let own = made(3)
+	let f = (function() gives try own.slice(0, endIndex: 1) otherwise panic("slice")) as Plain
+	let q = async read(f())
+	_ = f()
+	print("plain {await q}\n")
+end 'plain'
+
+function another()
+	var f = keep(made(3))
+	var g = keep(made(4))
+	let q = async read(f())
+	_ = g()
+	let r = async g()
+	print("another {await q} {(await r).count()}\n")
+end 'another'
+
+function cloned()
+	var f = keep(made(3))
+	let copy = f().toArray()
+	let q = async read(copy)
+	_ = f()
+	let r = async read(f().toArray())
+	_ = f()
+	print("cloned {await q} {await r}\n")
+end 'cloned'
+
+function scalars()
+	var f = sizer()
+	let q = async show(f())
+	let n = f()
+	print("scalars {n} {await q}\n")
+end 'scalars'
+
+function owned()
+	var f = speaker()
+	let q = async say(f())
+	let s = f()
+	print("owned {s} {await q}\n")
+end 'owned'
+
+function loops()
+	var f = keep(made(3))
+	for i in 0 upto 3 'i'
+		let q = async read(f())
+		print("{i} {await q}\n")
+	end 'i'
+end 'loops'
+
+function branches(c bool)
+	var f = keep(made(3))
+	let q = async read(f())
+	if c 'c'
+		print("{await q}\n")
+		_ = f()
+	end 'c' else 'other'
+		print("{await q}\n")
+	end 'other'
+	print("branches {sizeOf(f())}\n")
+end 'branches'
+
+function main() returns ExitCode
+	after()
+	afterCancel()
+	plain()
+	another()
+	cloned()
+	scalars()
+	owned()
+	loops()
+	branches(true)
+	branches(false)
+	return 0
+end 'main'
+
+//> after 7 long enough to be on the heap, and longer
+//> after 1
+//> cancelled 1
+//> plain 3 long enough to be on the heap, and longer
+//> another 7 long enough to be on the heap, and longer 1
+//> cloned 7 long enough to be on the heap, and longer 7 long enough to be on the heap, and longer
+//> scalars 3 2
+//> owned 2 long enough to be on the heap, and longer 2 long enough to be on the heap, and longer!
+//> 0 7 long enough to be on the heap, and longer
+//> 1 7 long enough to be on the heap, and longer
+//> 2 7 long enough to be on the heap, and longer
+//> 7 long enough to be on the heap, and longer
+//> branches 1
+//> 7 long enough to be on the heap, and longer
+//> branches 1

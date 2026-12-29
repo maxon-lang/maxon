@@ -772,11 +772,19 @@ enum ChangeKind
 end 'ChangeKind'
 
 // requireWritableUnlent refuses a change to a place that is not mutable, at writeSite, and one that a let bound to a borrowed
-// result still borrows, at site; place is the expression of the place.
+// result still borrows, or a coroutine, at site; place is the expression of the place.
 function requireWritableUnlent(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, writeSite diag.U32, site diag.U32, place ast.NodeID, path AccessPath, change ChangeKind, s OwnState)
 	requireWritableFor(o, p: p, ms: ms, site: writeSite, path: path, call: ast.noType, change: change)
 	requireUnlent(o, p: p, ms: ms, path: path, site: site, s: s, place: place)
 end 'requireWritableUnlent'
+
+// requireChangedApart refuses a change in place of the place that e names, at path, as requireWritableUnlent does, by a call of it where call
+// is its type, as requireWritableFor takes it, or by a call that it is passed to where call is none.
+function requireChangedApart(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, path AccessPath, call ast.TypeID, s OwnState)
+	let site = offsetOfOwn(o, p: p, ms: ms, node: e)
+	requireWritableFor(o, p: p, ms: ms, site: site, path: path, call: call, change: ChangeKind.inPlace)
+	requireUnlent(o, p: p, ms: ms, path: path, site: site, s: s, place: e)
+end 'requireChangedApart'
 
 // requireWritableFor is requireWritable for a change that is a call of the value at path, of the function type call that
 // mutates its captures, or for a plain change when call is none.
@@ -2635,10 +2643,9 @@ function mutatesArgument(mutates o Ownership, p ast.Project, mutates ms ast.Modu
 	let out = eval(o, p: p, ms: ms, e: e, s: s)
 	let path = changedArgument(o, p: p, ms: ms, e: e, dest: dest, s: out)
 	if not path.isPlace() then return out
-	let site = offsetOfOwn(o, p: p, ms: ms, node: e)
-	requireWritableUnlent(o, p: p, ms: ms, writeSite: site, site: site, place: e, path: path, change: ChangeKind.inPlace, s: out)
+	requireChangedApart(o, p: p, ms: ms, e: e, path: path, call: ast.noType, s: out)
 	// What changes a variable in place may take the promise out of it, as an exchange does.
-	if path.steps.count() == 0 and holdsLends(out, holder: path.root) then failTied(o, p: p, holder: path.root, site: site, s: out)
+	if path.steps.count() == 0 and holdsLends(out, holder: path.root) then failTied(o, p: p, holder: path.root, site: offsetOfOwn(o, p: p, ms: ms, node: e), s: out)
 	return out
 end 'mutatesArgument'
 
