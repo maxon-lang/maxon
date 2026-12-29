@@ -25,6 +25,10 @@ export type Folder
 		return Folder{path: path.clone(), shown: shown.clone()}
 	end 'of'
 
+	function emptied() returns Folder
+		return Folder.of(path, shown: shown)
+	end 'emptied'
+
 	export function found(name String) returns Found
 		return Found.make(path.join(name), shown: "{shown}{name}", isNamed: false)
 	end 'found'
@@ -118,7 +122,28 @@ export type Listing
 		entered = after(entered)
 		return Option.some(Step.directory(try places.remove(0) otherwise return Option.none))
 	end 'next'
+
+	// nextRun is the files up to the next directory, so many at most, or the directory where none come before it.
+	export function nextRun(mutates self, most Count) returns Option with Run
+		let before = try filesBefore.get(entered) otherwise files.names.count()
+		if taken < before 'files'
+			var folder = files.emptied()
+			while taken < before and folder.names.count() < most 'names'
+				folder.names.push((try files.names.get(taken) otherwise panic("Listing.nextRun: a file before the next place")).clone())
+				taken = after(taken)
+			end 'names'
+			return Option.some(Run.files(folder))
+		end 'files'
+		entered = after(entered)
+		return Option.some(Run.directory(try places.remove(0) otherwise return Option.none))
+	end 'nextRun'
 end 'Listing'
+
+// Run is what comes next of a listing: some of its files, or a directory.
+export union Run
+	files(folder Folder)
+	directory(place Place)
+end 'Run'
 
 typealias Listings = Array with Listing
 
@@ -407,17 +432,20 @@ export type Walker
 	var timed as Option with TimedFiles
 
 	export static function make(consumes surveyor Surveyor) returns Walker
-		let settings = surveyor.settings.clone()
 		var own = surveyor
 		let roots = own.roots()
-		return Walker{surveyor: own, settings: settings, roots: roots, timed: Option.none}
+		return Walker.over(own, roots: roots)
 	end 'make'
+
+	export static function over(consumes surveyor Surveyor, consumes roots Steps) returns Walker
+		return Walker{settings: surveyor.settings.clone(), surveyor: surveyor, roots: roots, timed: Option.none}
+	end 'over'
 
 	// next is the next file, none where there are no more.
 	export function next(mutates self) returns Option with Found
 		return match settings.order 'order'
 			unordered gives self.nextWalked()
-			by(key, reversed) gives self.nextWalked() if key == settings.SortKey.path else self.nextTimed(key, reversed: reversed)
+			by(key, reversed) gives self.nextWalked() if isByPath(settings) else self.nextTimed(key, reversed: reversed)
 		end 'order'
 	end 'next'
 
@@ -545,6 +573,14 @@ function createdOf(info FileInfo) returns Timestamp
 		notReported gives info.modifiedTime.clone()
 	end 'created'
 end 'createdOf'
+
+// isByPath is whether the order of the files is that of their paths, in which a walk meets them.
+export function isByPath(settings settings.Settings) returns bool
+	return match settings.order 'order'
+		unordered gives false
+		by(key, _) gives key == settings.SortKey.path
+	end 'order'
+end 'isByPath'
 
 function sortEntries(mutates entries DirectoryEntryArray, isByPath bool, reversed bool)
 	if not isByPath then return

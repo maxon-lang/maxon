@@ -1,0 +1,159 @@
+// The order of what several threads find: the pieces of a walk in a line, of which those that come first are given out, and what was
+// found of each waits there for its turn to be written.
+
+// directoryCost is how many files of a task a directory stands for, whose files the worker searches too.
+let directoryCost = 8 as Count
+
+// mostWaiting is how many bytes of output wait for their turn before only the piece at the front is given out.
+let mostWaiting = 67108864 as Count
+
+// Piece is a part of a walk.
+union Piece
+	file(found walk.Found)
+	folder(files walk.Folder)
+	directory(place walk.Place)
+
+	function cost() returns Count
+		return match self 'piece'
+			file(_) gives 1
+			folder(files) gives files.names.count()
+			directory(_) gives directoryCost
+		end 'piece'
+	end 'cost'
+end 'Piece'
+
+typealias Pieces = Array with Piece
+
+// Outcome is what came of a piece or of a part of it: what is to be written, or a piece that is still to be done.
+union Outcome
+	output(bytes ByteArray)
+	left(piece Piece)
+end 'Outcome'
+
+typealias Outcomes = Array with Outcome
+
+typealias OutcomeLists = Array with Outcomes
+
+// Slot is a place in the line.
+union Slot
+	open(piece Piece)
+	// given is a piece that a worker has, by its ticket.
+	given(ticket Count)
+	found(output ByteArray)
+end 'Slot'
+
+typealias Slots = Array with Slot
+
+typealias Rooms = Array with ByteArray
+
+type Line
+	// slots is the line from its end to its front, so that what is done at the front moves little.
+	var slots = Slots.create(0)
+	// tickets is how many pieces were given out.
+	var tickets = 0 as Count
+	var waiting = 0 as Count
+	let most as Count
+
+	static function of(consumes pieces Pieces, most Count = mostWaiting) returns Line
+		var line = Line{most: most}
+		var given = pieces
+		while not given.isEmpty() 'pieces'
+			line.slots.push(Slot.open(given.pop()))
+		end 'pieces'
+		return line
+	end 'of'
+
+	// nextTask takes the pieces nearest the front that nobody has. The front is given out however much waits, since nothing else would let
+	// that be written.
+	function nextTask(mutates self) returns Task
+		var task = Task.empty()
+		task.firstTicket = tickets
+		var cost = 0 as Count
+		var at = slots.count() as Count
+		while at > 0 and cost < filesOfTask and (waiting < most or at == slots.count()) 'slots'
+			at = at - 1
+			if not self.isOpen(at) then continue 'slots'
+			match consumes exchange(try slots.get(at) otherwise panic("Line.nextTask: a slot of the line"), value: Slot.given(tickets)) 'slot'
+				open(piece) then cost = search.plus(cost, other: addPiece(task, piece: piece))
+				given or
+				found then panic("Line.nextTask: an open slot")
+			end 'slot'
+			tickets = search.plus(tickets, other: 1)
+		end 'slots'
+		return task
+	end 'nextTask'
+
+	function isOpen(at Count) returns bool
+		return match (try slots.get(at) otherwise panic("Line.isOpen: a slot of the line")) 'slot'
+			open(_) gives true
+			given or
+			found gives false
+		end 'slot'
+	end 'isOpen'
+
+	// take puts what came of the pieces of a task in their places.
+	function take(mutates self, first Count, consumes outcomes OutcomeLists)
+		var lists = outcomes
+		while not lists.isEmpty() 'pieces'
+			let last = lists.pop()
+			self.replace(self.placeOf(search.plus(first, other: lists.count())), outcomes: last)
+		end 'pieces'
+	end 'take'
+
+	function placeOf(ticket Count) returns Count
+		var at = slots.count() as Count
+		while at > 0 'slots'
+			at = at - 1
+			let isIt = match (try slots.get(at) otherwise panic("Line.placeOf: a slot of the line")) 'slot'
+				given(own) gives own == ticket
+				open or
+				found gives false
+			end 'slot'
+			if isIt then return at
+		end 'slots'
+		panic("Line.placeOf: a piece that was given out")
+	end 'placeOf'
+
+	function replace(mutates self, at Count, consumes outcomes Outcomes)
+		var parts = outcomes
+		_ = try slots.remove(at) otherwise panic("Line.replace: a slot of the line")
+		for part in parts.drain() 'parts'
+			match consumes part 'part'
+				output(bytes) then self.wait(at, output: bytes)
+				left(piece) then slots.insert(at, value: Slot.open(piece))
+			end 'part'
+		end 'parts'
+	end 'replace'
+
+	function wait(mutates self, at Count, consumes output ByteArray)
+		waiting = search.plus(waiting, other: output.count())
+		slots.insert(at, value: Slot.found(output))
+	end 'wait'
+
+	// next is the output at the front, none where that is not found yet.
+	function next(mutates self) returns Option with ByteArray
+		if slots.isEmpty() then return Option.none
+		let isFound = match slots.last() 'slot'
+			found(_) gives true
+			open or
+			given gives false
+		end 'slot'
+		if not isFound then return Option.none
+		return match consumes slots.pop() 'slot'
+			found(output) gives Option.some(self.released(output))
+			open or
+			given gives panic("Line.next: a slot that was found")
+		end 'slot'
+	end 'next'
+
+	function released(mutates self, consumes output ByteArray) returns ByteArray
+		waiting = try waiting - output.count() otherwise panic("Line.released: what waited")
+		return output
+	end 'released'
+end 'Line'
+
+function addPiece(mutates task Task, consumes piece Piece) returns Count
+	let cost = piece.cost()
+	task.pieces.push(piece)
+	return cost
+end 'addPiece'

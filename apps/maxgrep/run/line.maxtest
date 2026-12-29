@@ -1,0 +1,73 @@
+// The order of what several threads find.
+
+// madeTree is a directory with more files than a task takes and with directories that lie among them.
+function madeTree() returns FilePath
+	let root = (try TestScratch.outsideCheckout() otherwise panic("madeTree: no scratch directory")).join("line-tree")
+	for folder in ["a", "a/m", "a/m/deep", "k", "z"] 'folders'
+		try Directory.createAll(root.join(folder)) otherwise panic("madeTree: a directory was not made")
+		for i in 0 upto filesOfTask + 5 'files'
+			try File.writeText(root.join(folder).join("f{i}.txt"), content: "needle\n") otherwise panic("madeTree: a file was not written")
+			try File.writeText(root.join(folder).join("q{i}.txt"), content: "needle\n") otherwise panic("madeTree: a file was not written")
+		end 'files'
+	end 'folders'
+	return root
+end 'madeTree'
+
+test 'what is found out of its turn is written in the order of the walk'
+	let root = madeTree()
+	var chosen = settings.Settings.standard(2)
+	chosen.patterns = ["needle"]
+	chosen.paths = [root.path.clone()]
+	chosen.report = settings.Report.filesWithMatches
+	chosen.order = settings.Order.by(settings.SortKey.path, reversed: false)
+	let shared = freeze(chosen.clone())
+	let surveyor = walk.Surveyor.make(shared, types: freeze(walk.Types.none()))
+	var walker = walk.Walker.make(surveyor.clone())
+	var expected = StringArray.create(0)
+	while true 'files'
+		let next = walker.next()
+		if not next.isSome() then break 'files'
+		expected.push(next.unwrap().shown.clone())
+	end 'files'
+	Expect.equal(expected.count(), expected: 10 * (filesOfTask + 5))
+	let searcher = search.Searcher.make(shared, pattern: patternOf(chosen))
+	var worker = spawn Worker.create(0, chosen: shared, searcher: Option.some(searcher), surveyor: surveyor.clone(), keeper: cache.Keeper.make(Option.none))
+	for most in [mostWaiting, 1] 'caps'
+		var pieces = Pieces.create(0)
+		var asked = surveyor.clone()
+		var steps = asked.roots()
+		for step in steps.drain() 'roots'
+			match consumes step 'step'
+				directory(place) then pieces.push(Piece.directory(place))
+				file(found) then pieces.push(Piece.file(found))
+			end 'step'
+		end 'roots'
+		var line = Line.of(pieces, most: most)
+		var written = ByteArray.create(0)
+		while true 'rounds'
+			var tasks = TaskList.create(0)
+			while true 'tasks'
+				let task = line.nextTask()
+				if task.pieces.isEmpty() then break 'tasks'
+				tasks.push(task)
+			end 'tasks'
+			if tasks.isEmpty() then break 'rounds'
+			// The last that was given out comes back first.
+			while not tasks.isEmpty() 'back'
+				var batch = await worker.work(tasks.pop())
+				line.take(batch.firstTicket, outcomes: exchange(batch.outcomes, value: OutcomeLists.create(0)))
+				while true 'found'
+					let output = line.next()
+					if not output.isSome() then break 'found'
+					written.append(output.unwrap())
+				end 'found'
+			end 'back'
+		end 'rounds'
+		Expect.equal(line.waiting, expected: 0)
+		Expect.equal(String.from(written), expected: "{expected.joined("\n")}\n")
+	end 'caps'
+	worker.stop()
+	_ = Directory.removeTree(root)
+end 'what is found out of its turn is written in the order of the walk'
+
+typealias TaskList = Array with Task

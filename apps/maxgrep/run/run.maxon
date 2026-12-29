@@ -140,20 +140,32 @@ end 'runWith'
 
 // walkWith gives a crew all that the run walks, in the order that was asked for.
 function walkWith(mutates crew Crew, mutates surveyor walk.Surveyor, chosen settings.Settings, mutates problems Problems)
+	let steps = surveyor.roots()
+	tellAll(surveyor, problems: problems)
 	if not chosen.order.isOrdered() 'any'
-		let steps = surveyor.roots()
-		tellAll(surveyor, problems: problems)
 		crew.roam(steps, problems: problems)
 		return
 	end 'any'
-	var walker = walk.Walker.make(surveyor.clone())
+	var pieces = Pieces.create(0)
+	if walk.isByPath(chosen) 'path'
+		var given = steps
+		for step in given.drain() 'steps'
+			match consumes step 'step'
+				file(found) then pieces.push(Piece.file(found))
+				directory(place) then pieces.push(Piece.directory(place))
+			end 'step'
+		end 'steps'
+		crew.march(pieces, problems: problems)
+		return
+	end 'path'
+	var walker = walk.Walker.over(surveyor.clone(), roots: steps)
 	while true 'files'
 		let next = walker.next()
 		tellAll(walker.surveyor, problems: problems)
-		if not next.isSome() then return
-		crew.take(next.unwrap(), problems: problems)
-		if isEnough(crew.tally, chosen: chosen) then return
+		if not next.isSome() then break 'files'
+		pieces.push(Piece.file(next.unwrap()))
 	end 'files'
+	crew.march(pieces, problems: problems)
 end 'walkWith'
 
 // indexFor is the index that the run may pass over files by: none where it was not asked for, or where a file that does not match has
@@ -224,7 +236,7 @@ end 'shownPath'
 let listedRoom = 32768 as Count
 
 function listFiles(mutates surveyor walk.Surveyor, chosen frozen with settings.Settings, mutates problems Problems) returns ExitCode
-	if chosen.workers > 1 and not chosen.order.isOrdered() and not chosen.isQuiet 'parallel'
+	if chosen.workers > 1 and not chosen.isQuiet 'parallel'
 		var crew = Crew.make(chosen, searcher: Option.none, surveyor: surveyor, index: Option.none)
 		walkWith(crew, surveyor: surveyor, chosen: chosen, problems: problems)
 		let (found, _) = crew.finish(problems)
