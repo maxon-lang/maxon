@@ -2242,6 +2242,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-29 20:28:27 | f6a690c0 | maxon profile run has the program take its own samples, and the sampler that looked in from outside goes | 578121 | 10358 | 10097 | 10217 | 28282048 | 2158.2 | 2272.0 | eric-pc x64-windows | Instructions +3.55% since f885fe9b | 5337 | 124076 | 2.9 | 1.4 | 0.9 | 32353 | — | 282699213234 (index 97.532860, per 1000 lines) |
 | 2026-12-29 20:36:32 | e5e3c5cc | The model's forged races name who forges, a second join is a gap, and every thread leaves in steps | 578224 | 10458 | 10033 | 9921 | 28286144 | 2160.4 | 2270.5 | eric-pc x64-windows | Instructions +3.67% since f885fe9b | 5331 | 124076 | 1.6 | 1.2 | 0.6 | 32787 | — | 282733068291 (index 97.647875, f6a690c0) |
 | 2026-12-29 20:38:10 | 75848da9 | LineHits finds many of the lines that a needle starts in at once, and maxgrep takes them so | 578323 | 10516 | 10281 | 10077 | 28289664 | 2154.0 | 2271.4 | eric-pc x64-windows | Instructions +3.60% since f885fe9b | 5322 | 124126 | 4.7 | 0.6 | 0.1 | 32212 | — | 282602391023 (index 97.582040, per 1000 lines) |
+| 2026-12-29 20:45:10 | 3e24fa3e | The MCP server names what the compiler was at when it died, and a replay writes nothing | 578861 | 10588 | 10465 | 10019 | 28311936 | 2157.5 | 2274.1 | eric-pc x64-windows | Instructions +3.83% since f885fe9b | 5344 | 124126 | 3.8 | 0.6 | 0.4 | 32302 | — | 283310827662 (index 97.797821, 75848da9) |
 
 ## Accepted rises
 
@@ -3650,6 +3651,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-29 20:28:27 | f6a690c0 | eric-pc x64-windows | 6 | 51661505 | 11507.4 | 15453 | 1202.2 | 1.998 | 2.32 | 1.82 | — | 31824391 | 2.000 |
 | 2026-12-29 20:36:32 | e5e3c5cc | eric-pc x64-windows | 6 | 51661505 | 11507.4 | 15437 | 1196.1 | 1.998 | 2.29 | 1.83 | — | 31824391 | 2.000 |
 | 2026-12-29 20:38:10 | 75848da9 | eric-pc x64-windows | 6 | 51670051 | 11508.1 | 15421 | 1196.1 | 1.998 | 1.97 | 1.77 | — | 31824501 | 2.000 |
+| 2026-12-29 20:45:10 | 3e24fa3e | eric-pc x64-windows | 6 | 51670045 | 11508.1 | 15406 | 1202.7 | 1.998 | 2.25 | 1.83 | — | 31824495 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
