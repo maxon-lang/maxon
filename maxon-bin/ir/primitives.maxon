@@ -477,6 +477,14 @@ function lowerIntrinsic(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 			return konst(l, value: 0 as Word)
 		end 'fused'
 	end 'append'
+	if op == ast.Intrinsic.intrArrayAppendString and not l.given.isOf(c.node) and interpolatedParts(l, p: p, e: c.info(p).orderedAt(0)).isSome() 'interpolated'
+		let mark = l.pending.count()
+		let target = holdReceiver(l, p: p, ms: ms, c: c)
+		let box = arrayOfCall(l, p: p, ms: ms, c: c)
+		appendTextOf(l, p: p, ms: ms, text: c.info(p).orderedAt(0), box: box, target: target)
+		popPending(l, n: mark)
+		return konst(l, value: 0 as Word)
+	end 'interpolated'
 	let mark = l.pending.count()
 	let places = l.writeBacks.count()
 	let receiver = holdReceiver(l, p: p, ms: ms, c: c)
@@ -490,7 +498,7 @@ function fusedAppendOf(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c C
 	let copied = intrinsicCallArg(l, p: p, ms: ms, c: c, op: ast.Intrinsic.intrArrayViewToArray, mustTry: false)
 	if copied != 0 then return Option.some(FusedAppend.viewCopy(copied))
 	let text = intrinsicCallArg(l, p: p, ms: ms, c: c, op: ast.Intrinsic.intrStringToByteArray, mustTry: false)
-	if text != 0 then return Option.some(FusedAppend.textBytes(text))
+	if text != 0 then return Option.some(FusedAppend.textBytes(copiedNode(l, p: p, copied: text)))
 	return Option.none
 end 'fusedAppendOf'
 
@@ -878,6 +886,13 @@ function lowerArrayAppend(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 	arrayAppendMove(l, p: p, ms: ms, box: a, arr: recv, other: argAt(args, index: 0))
 	return konst(l, value: 0 as Word)
 end 'lowerArrayAppend'
+
+// lowerArrayAppendString adds the bytes of a String after the last.
+function lowerArrayAppendString(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	let a = arrayOfCall(l, p: p, ms: ms, c: c)
+	arrayAppendText(l, p: p, ms: ms, box: a, arr: recv, text: argAt(args, index: 0))
+	return konst(l, value: 0 as Word)
+end 'lowerArrayAppendString'
 
 // lowerArrayInsert inserts at an index above the count at the end, as maxon's insert clamps it.
 function lowerArrayInsert(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg

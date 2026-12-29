@@ -703,7 +703,7 @@ end 'tookFailure'
 // elements straight from where they lie: the copy of a view, a slice or the bytes of a String (intrinsicCallArg).
 union FusedAppend
 	viewCopy(copied ast.NodeID)
-	textBytes(copied ast.NodeID)
+	textBytes(text ast.NodeID)
 	slice(call CallSite)
 end 'FusedAppend'
 
@@ -729,7 +729,7 @@ function appendFused(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleStat
 	match source 'source'
 		viewCopy(copied) then appendViewOf(l, p: p, ms: ms, copied: copied, box: box, target: target)
 		slice(call) then appendSliceOf(l, p: p, ms: ms, slice: call, box: box, target: target)
-		textBytes(copied) then appendTextOf(l, p: p, ms: ms, copied: copied, box: box, target: target)
+		textBytes(text) then appendTextOf(l, p: p, ms: ms, text: text, box: box, target: target)
 	end 'source'
 end 'appendFused'
 
@@ -748,21 +748,33 @@ function appendRun(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 	appendSpan(l, p: p, ms: ms, box: box, arr: arr, other: run.source, start: run.start, span: run.count)
 end 'appendRun'
 
-// appendTextOf appends the bytes of the String whose toByteArray() the call copied is.
-function appendTextOf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, copied ast.NodeID, box ArrayBox, target HeldReceiver)
-	let text = copiedReceiver(l, p: p, ms: ms, copied: copied)
+// appendTextOf appends the bytes of the String text, those of an interpolated literal part by part.
+function appendTextOf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, text ast.NodeID, box ArrayBox, target HeldReceiver)
+	let interpolated = interpolatedParts(l, p: p, e: text)
+	if interpolated.isSome() 'parts'
+		let parts = literalParts(l, p: p, ms: ms, partsRef: interpolated.unwrap(), from: 0 as Count)
+		let into = receiverValue(l, p: p, ms: ms, held: target)
+		appendPartsTo(l, p: p, ms: ms, box: box, arr: into, parts: parts)
+		return
+	end 'parts'
+	let value = readForCall(l, p: p, ms: ms, e: text)
 	let arr = receiverValue(l, p: p, ms: ms, held: target)
-	arrayAppendText(l, p: p, ms: ms, box: box, arr: arr, text: text)
+	arrayAppendText(l, p: p, ms: ms, box: box, arr: arr, text: value)
 end 'appendTextOf'
 
-// copiedReceiver is what the call copied, which only reads its receiver, is made on.
-function copiedReceiver(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, copied ast.NodeID) returns Reg
+// copiedNode is what the call copied is made on.
+function copiedNode(l Lowerer, p ast.Project, copied ast.NodeID) returns ast.NodeID
 	let info = callInfoAt(p, module: l.module, node: copied)
+	return ast.callReceiver(p.moduleAt(l.mi).tree, e: copied, kind: info.kind)
+end 'copiedNode'
+
+// readForCall is the value of e for a call that only reads it.
+function readForCall(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID) returns Reg
 	let mark = l.pending.count()
-	let receiver = lowerRead(l, p: p, ms: ms, e: ast.callReceiver(p.moduleAt(l.mi).tree, e: copied, kind: info.kind))
+	let value = lowerRead(l, p: p, ms: ms, e: e)
 	popPending(l, n: mark)
-	return receiver
-end 'copiedReceiver'
+	return value
+end 'readForCall'
 
 // lowerTryExit lowers where a failure of the try t goes, the block exit, which leaves the try: its handler block, its
 // panic, or its return, break, continue or throw, as failure says. The code after the try goes on in the block it was in.

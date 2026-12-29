@@ -315,6 +315,12 @@ calls the entry only where the length plus the width passes the capacity, and ot
 the old length ended. Eight appends of a 4-byte word into a new 32-byte array take 8.2 ns where the library's
 `appendOrderedWord`, which called the entry for each, took 23.5; it now takes the same path.
 
+`bytes.appendString(text)` adds the UTF-8 bytes of a String after the last (`rt.bytes.appendStr`), with no array made of them. The
+parts of an interpolated literal go straight into the array, each text by that entry and each integer's digits by
+`rt.bytes.appendDecimal`, with no String made of the literal: `out.appendString("{path}:{line}:")`. Every part is computed before
+the first is added, so a part may read the array, and a `try` in one that fails leaves the array as it was. The checker holds it to
+an array of bytes as it does the word appends. `bytes.append(text.toByteArray())` is lowered the same way.
+
 ### Floats
 
 `typealias Ratio = float(0.0 to 1.0)` declares a float alias: its bounds are float or integer literals or `f64.min`,
@@ -3453,7 +3459,8 @@ is copied into the string from where it lies, and the part holds the places that
 (`check.lendersOf`) until the string is joined, so a later part that changes, replaces or moves one is `E3186`; a value
 made in the part lives until then. An interpolation measures its parts (a String's length, a literal's
 known one, an integer's digit count by `rt.decimalLength`), allocates once (`rt.str.joinRoom`) and puts each part in place
-(`rt.str.joinPut`, and `rt.str.joinDigits`, which writes an integer's digits into the buffer with no String of their own),
+(`rt.str.joinPut`, and `rt.str.joinDigits`, which writes an integer's digits into the buffer with no String of their own; one
+that `appendString` is given has its parts added to the array instead),
 its ASCII bit the AND of the parts'; an interpolation that is a part of another with no format of its own gives the outer
 one its parts (`maxon-bin/ir/joins.maxon`). A part that is an unquoted String is joined from the String it
 reads, kept as a handle until the one join after the last part, so the place it reads is held until then; the checker's

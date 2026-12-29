@@ -1,0 +1,108 @@
+// appendString adds a String's bytes to an array of bytes with no array made of them. The parts of an interpolated literal go straight
+// into the array, with no String made of the literal, whether appendString or append is given it. Each result is held to the bytes of
+// the String that the literal makes elsewhere.
+// expect-ir: numbered does not call rt.str.joinRoom
+// expect-ir: numbered does not call rt.bytes.newWith
+// expect-ir: numbered calls rt.bytes.appendStr
+// expect-ir: numbered calls rt.bytes.appendDecimal
+// expect-ir: throughAppend does not call rt.str.joinRoom
+// expect-ir: throughAppend does not call rt.bytes.newWith
+// expect-ir: throughAppend calls rt.bytes.appendDecimal
+// expect-ir: whole does not call rt.bytes.newWith
+// expect-ir: whole calls rt.bytes.appendStr
+
+enum Missing
+	none
+end 'Missing'
+
+type Place implements Stringable
+	let line as Count
+	let column as Count
+
+	static function at(line Count, column Count) returns Place
+		return Place{line: line, column: column}
+	end 'at'
+
+	export function toString() returns String
+		return "{line}:{column}"
+	end 'toString'
+end 'Place'
+
+type Report
+	var out = ByteArray.create(0)
+	let name as String
+
+	static function make(name String) returns Report
+		return Report{name: name.clone()}
+	end 'make'
+
+	function add(mutates self, place Place)
+		out.appendString("{name} {place} after {out.count()};")
+	end 'add'
+end 'Report'
+
+function numbered(mutates out ByteArray, path String, number Count)
+	out.appendString("{path}:{number}:")
+end 'numbered'
+
+function throughAppend(mutates out ByteArray, path String, number Count)
+	out.append("{path}:{number}:".toByteArray())
+end 'throughAppend'
+
+function whole(mutates out ByteArray, text String)
+	out.appendString(text)
+end 'whole'
+
+function found(there bool) returns String throws Missing
+	if not there then throw Missing.none
+	return "a text that is made for the call, longer than a word holds"
+end 'found'
+
+function tried(mutates out ByteArray, there bool) returns bool
+	out.appendString("<{1}{try found(there) otherwise return false}>")
+	return true
+end 'tried'
+
+typealias Signed = int(i64.min to i64.max)
+
+function differences(number Signed, text String) returns Count
+	var out = "x".toByteArray()
+	out.appendString("{number}{text}{number:x}{"[{number} {text}]"}{true}{text:q}{1.5}")
+	let wanted = "x{number}{text}{number:x}[{number} {text}]{true}{text:q}{1.5}"
+	return 0 if String.from(out) == wanted else 1
+end 'differences'
+
+function main() returns ExitCode
+	var out = ByteArray.create(0)
+	numbered(out, path: "a/path/that/no/word/holds.maxon", number: 0)
+	throughAppend(out, path: "é", number: u64.max)
+	whole(out, text: "")
+	whole(out, text: "end")
+	print("{String.from(out)}\n")
+	var wrong = 0 as Count
+	for text in ["", "short", "a text that is longer than the words of a String hold, é"] 'texts'
+		for number in [0, 9, 10, -1, -10, 1234567, i64.min, i64.max] 'numbers'
+			wrong = try wrong + differences(number as Signed, text: text) otherwise panic("a count of a few")
+		end 'numbers'
+	end 'texts'
+	print("{wrong} differences\n")
+	var kept = "kept ".toByteArray()
+	let (first, second) = (tried(kept, there: true), tried(kept, there: false))
+	print("{first} {second} {String.from(kept)}\n")
+	var report = Report.make("report")
+	report.add(Place.at(1, column: 2))
+	report.add(Place.at(30, column: 4))
+	print("{String.from(report.out)}\n")
+	var grown = ByteArray.create(0)
+	for i in 0 upto 1000 'grows'
+		grown.appendString("{i},")
+	end 'grows'
+	print("{grown.count()} bytes\n")
+	return 0
+end 'main'
+
+//> a/path/that/no/word/holds.maxon:0:é:18446744073709551615:end
+//> 0 differences
+//> true false kept <1a text that is made for the call, longer than a word holds>
+//> report 1:2 after 0;report 30:4 after 19;
+//> 3890 bytes

@@ -635,7 +635,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: <fragment>:4:8: Unsupported: `Array` member 'setLength' — the compiler provides append/appendWord16/appendWord32/appendWord64/awaitAny/capacity/clear/clone/contains/containsSequence/containsWhere/count/createIterator/cursor/dropEmpty/equals/filter/first/get/growFilled/hash/insert/isEmpty/last/map/pop/push/readWord16/readWord32/readWord64/refill/remove/reserve/resize/set/slice/swapRemove/truncate/writeWord16/writeWord32/writeWord64; that list IS the surface, so nothing else is served here
+error E2015: <fragment>:4:8: Unsupported: `Array` member 'setLength' — the compiler provides append/appendString/appendWord16/appendWord32/appendWord64/awaitAny/capacity/clear/clone/contains/containsSequence/containsWhere/count/createIterator/cursor/dropEmpty/equals/filter/first/get/growFilled/hash/insert/isEmpty/last/map/pop/push/readWord16/readWord32/readWord64/refill/remove/reserve/resize/set/slice/swapRemove/truncate/writeWord16/writeWord32/writeWord64; that list IS the surface, so nothing else is served here
 ```
 
 <!-- test: byte-at-on-a-word-buffer-is-refused -->
@@ -719,7 +719,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: specs/managed-memory-methods/error.managed-memory-mutator-is-not-an-array-method.maxon:8:8: Unsupported: `Array` member 'setLength' — the compiler provides append/appendWord16/appendWord32/appendWord64/awaitAny/capacity/clear/clone/contains/containsSequence/containsWhere/count/createIterator/cursor/dropEmpty/equals/filter/first/get/growFilled/hash/insert/isEmpty/last/map/pop/push/readWord16/readWord32/readWord64/refill/remove/reserve/resize/set/slice/swapRemove/truncate/writeWord16/writeWord32/writeWord64; that list IS the surface, so nothing else is served here
+error E2015: specs/managed-memory-methods/error.managed-memory-mutator-is-not-an-array-method.maxon:8:8: Unsupported: `Array` member 'setLength' — the compiler provides append/appendString/appendWord16/appendWord32/appendWord64/awaitAny/capacity/clear/clone/contains/containsSequence/containsWhere/count/createIterator/cursor/dropEmpty/equals/filter/first/get/growFilled/hash/insert/isEmpty/last/map/pop/push/readWord16/readWord32/readWord64/refill/remove/reserve/resize/set/slice/swapRemove/truncate/writeWord16/writeWord32/writeWord64; that list IS the surface, so nothing else is served here
 ```
 
 <!-- test: a-buffer-created-with-a-width-that-is-not-its-elements-is-refused -->
@@ -1631,7 +1631,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: specs/managed-memory-methods/error.array-roster-names-managed-and-not-create.maxon:9:13: Unsupported: `Array` member 'frobnicate' — the compiler provides append/appendWord16/appendWord32/appendWord64/awaitAny/capacity/clear/clone/contains/containsSequence/containsWhere/count/createIterator/cursor/dropEmpty/equals/filter/first/get/growFilled/hash/insert/isEmpty/last/map/pop/push/readWord16/readWord32/readWord64/refill/remove/reserve/resize/set/slice/swapRemove/truncate/writeWord16/writeWord32/writeWord64; that list IS the surface, so nothing else is served here
+error E2015: specs/managed-memory-methods/error.array-roster-names-managed-and-not-create.maxon:9:13: Unsupported: `Array` member 'frobnicate' — the compiler provides append/appendString/appendWord16/appendWord32/appendWord64/awaitAny/capacity/clear/clone/contains/containsSequence/containsWhere/count/createIterator/cursor/dropEmpty/equals/filter/first/get/growFilled/hash/insert/isEmpty/last/map/pop/push/readWord16/readWord32/readWord64/refill/remove/reserve/resize/set/slice/swapRemove/truncate/writeWord16/writeWord32/writeWord64; that list IS the surface, so nothing else is served here
 ```
 
 <!-- test: error.a-static-through-an-instance-answers-the-same-for-array-and-for-a-user-type -->
@@ -1894,7 +1894,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: <fragment>:10:13: Unsupported: `Array` member 'length' — the compiler provides append/appendWord16/appendWord32/appendWord64/awaitAny/capacity/clear/clone/contains/containsSequence/containsWhere/count/createIterator/cursor/dropEmpty/equals/filter/first/get/growFilled/hash/insert/isEmpty/last/map/pop/push/readWord16/readWord32/readWord64/refill/remove/reserve/resize/set/slice/swapRemove/truncate/writeWord16/writeWord32/writeWord64; that list IS the surface, so nothing else is served here
+error E2015: <fragment>:10:13: Unsupported: `Array` member 'length' — the compiler provides append/appendString/appendWord16/appendWord32/appendWord64/awaitAny/capacity/clear/clone/contains/containsSequence/containsWhere/count/createIterator/cursor/dropEmpty/equals/filter/first/get/growFilled/hash/insert/isEmpty/last/map/pop/push/readWord16/readWord32/readWord64/refill/remove/reserve/resize/set/slice/swapRemove/truncate/writeWord16/writeWord32/writeWord64; that list IS the surface, so nothing else is served here
 ```
 
 <!-- test: a-tuple-of-byte-arrays-still-serves-count -->
@@ -1933,7 +1933,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: <fragment>:8:11: Unsupported: `Array` member 'length' — the compiler provides append/appendWord16/appendWord32/appendWord64/awaitAny/capacity/clear/clone/contains/containsSequence/containsWhere/count/createIterator/cursor/dropEmpty/equals/filter/first/get/growFilled/hash/insert/isEmpty/last/map/pop/push/readWord16/readWord32/readWord64/refill/remove/reserve/resize/set/slice/swapRemove/truncate/writeWord16/writeWord32/writeWord64; that list IS the surface, so nothing else is served here
+error E2015: <fragment>:8:11: Unsupported: `Array` member 'length' — the compiler provides append/appendString/appendWord16/appendWord32/appendWord64/awaitAny/capacity/clear/clone/contains/containsSequence/containsWhere/count/createIterator/cursor/dropEmpty/equals/filter/first/get/growFilled/hash/insert/isEmpty/last/map/pop/push/readWord16/readWord32/readWord64/refill/remove/reserve/resize/set/slice/swapRemove/truncate/writeWord16/writeWord32/writeWord64; that list IS the surface, so nothing else is served here
 ```
 
 <!-- test: an-array-of-byte-arrays-still-serves-count -->
@@ -1981,7 +1981,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: specs/managed-memory-methods/error.a-byte-array-tuple-slot-keeps-the-array-surface-beside-a-buffer-tuple-slot-in-another-function.maxon:21:18: Unsupported: `Array` member 'length' — the compiler provides append/appendWord16/appendWord32/appendWord64/awaitAny/capacity/clear/clone/contains/containsSequence/containsWhere/count/createIterator/cursor/dropEmpty/equals/filter/first/get/growFilled/hash/insert/isEmpty/last/managed/map/pop/push/readWord16/readWord32/readWord64/refill/remove/reserve/resize/set/slice/swapRemove/truncate/writeWord16/writeWord32/writeWord64; that list IS the surface, so nothing else is served here
+error E2015: specs/managed-memory-methods/error.a-byte-array-tuple-slot-keeps-the-array-surface-beside-a-buffer-tuple-slot-in-another-function.maxon:21:18: Unsupported: `Array` member 'length' — the compiler provides append/appendString/appendWord16/appendWord32/appendWord64/awaitAny/capacity/clear/clone/contains/containsSequence/containsWhere/count/createIterator/cursor/dropEmpty/equals/filter/first/get/growFilled/hash/insert/isEmpty/last/managed/map/pop/push/readWord16/readWord32/readWord64/refill/remove/reserve/resize/set/slice/swapRemove/truncate/writeWord16/writeWord32/writeWord64; that list IS the surface, so nothing else is served here
 ```
 
 ### The `.managed` field: chained, as a value, alone and inside a loop
@@ -2031,7 +2031,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: specs/managed-memory-methods/error.managed-field-chain-does-not-mark-the-array.maxon:11:18: Unsupported: `Array` member 'length' — the compiler provides append/appendWord16/appendWord32/appendWord64/awaitAny/capacity/clear/clone/contains/containsSequence/containsWhere/count/createIterator/cursor/dropEmpty/equals/filter/first/get/growFilled/hash/insert/isEmpty/last/managed/map/pop/push/readWord16/readWord32/readWord64/refill/remove/reserve/resize/set/slice/swapRemove/truncate/writeWord16/writeWord32/writeWord64; that list IS the surface, so nothing else is served here
+error E2015: specs/managed-memory-methods/error.managed-field-chain-does-not-mark-the-array.maxon:11:18: Unsupported: `Array` member 'length' — the compiler provides append/appendString/appendWord16/appendWord32/appendWord64/awaitAny/capacity/clear/clone/contains/containsSequence/containsWhere/count/createIterator/cursor/dropEmpty/equals/filter/first/get/growFilled/hash/insert/isEmpty/last/managed/map/pop/push/readWord16/readWord32/readWord64/refill/remove/reserve/resize/set/slice/swapRemove/truncate/writeWord16/writeWord32/writeWord64; that list IS the surface, so nothing else is served here
 ```
 
 <!-- test: managed-field-as-a-value-binds-lends-and-returns-the-array-once -->
@@ -2144,7 +2144,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: specs/managed-memory-methods/error.managed-field-as-a-value-does-not-mark-the-array.maxon:10:27: Unsupported: `Array` member 'length' — the compiler provides append/appendWord16/appendWord32/appendWord64/awaitAny/capacity/clear/clone/contains/containsSequence/containsWhere/count/createIterator/cursor/dropEmpty/equals/filter/first/get/growFilled/hash/insert/isEmpty/last/managed/map/pop/push/readWord16/readWord32/readWord64/refill/remove/reserve/resize/set/slice/swapRemove/truncate/writeWord16/writeWord32/writeWord64; that list IS the surface, so nothing else is served here
+error E2015: specs/managed-memory-methods/error.managed-field-as-a-value-does-not-mark-the-array.maxon:10:27: Unsupported: `Array` member 'length' — the compiler provides append/appendString/appendWord16/appendWord32/appendWord64/awaitAny/capacity/clear/clone/contains/containsSequence/containsWhere/count/createIterator/cursor/dropEmpty/equals/filter/first/get/growFilled/hash/insert/isEmpty/last/managed/map/pop/push/readWord16/readWord32/readWord64/refill/remove/reserve/resize/set/slice/swapRemove/truncate/writeWord16/writeWord32/writeWord64; that list IS the surface, so nothing else is served here
 ```
 
 <!-- test: managed-field-on-a-value-receiver-binds-and-serves-the-roster -->
@@ -2427,7 +2427,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: <fragment>:10:15: Unsupported: `Array` member 'length' — the compiler provides append/appendWord16/appendWord32/appendWord64/awaitAny/capacity/clear/clone/contains/containsSequence/containsWhere/count/createIterator/cursor/dropEmpty/equals/filter/first/get/growFilled/hash/insert/isEmpty/last/map/pop/push/readWord16/readWord32/readWord64/refill/remove/reserve/resize/set/slice/swapRemove/truncate/writeWord16/writeWord32/writeWord64; that list IS the surface, so nothing else is served here
+error E2015: <fragment>:10:15: Unsupported: `Array` member 'length' — the compiler provides append/appendString/appendWord16/appendWord32/appendWord64/awaitAny/capacity/clear/clone/contains/containsSequence/containsWhere/count/createIterator/cursor/dropEmpty/equals/filter/first/get/growFilled/hash/insert/isEmpty/last/map/pop/push/readWord16/readWord32/readWord64/refill/remove/reserve/resize/set/slice/swapRemove/truncate/writeWord16/writeWord32/writeWord64; that list IS the surface, so nothing else is served here
 ```
 
 <!-- test: a-nested-tuple-of-byte-arrays-still-serves-count -->
@@ -2498,7 +2498,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: specs/managed-memory-methods/error.a-tuple-slot-of-byte-arrays-keeps-the-array-surface.maxon:8:11: Unsupported: `Array` member 'length' — the compiler provides append/appendWord16/appendWord32/appendWord64/awaitAny/capacity/clear/clone/contains/containsSequence/containsWhere/count/createIterator/cursor/dropEmpty/equals/filter/first/get/growFilled/hash/insert/isEmpty/last/map/pop/push/readWord16/readWord32/readWord64/refill/remove/reserve/resize/set/slice/swapRemove/truncate/writeWord16/writeWord32/writeWord64; that list IS the surface, so nothing else is served here
+error E2015: specs/managed-memory-methods/error.a-tuple-slot-of-byte-arrays-keeps-the-array-surface.maxon:8:11: Unsupported: `Array` member 'length' — the compiler provides append/appendString/appendWord16/appendWord32/appendWord64/awaitAny/capacity/clear/clone/contains/containsSequence/containsWhere/count/createIterator/cursor/dropEmpty/equals/filter/first/get/growFilled/hash/insert/isEmpty/last/map/pop/push/readWord16/readWord32/readWord64/refill/remove/reserve/resize/set/slice/swapRemove/truncate/writeWord16/writeWord32/writeWord64; that list IS the surface, so nothing else is served here
 ```
 
 <!-- test: a-tuple-slot-of-byte-arrays-still-serves-count -->
@@ -2760,7 +2760,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: specs/managed-memory-methods/error.a-byte-array-slot-beside-a-buffer-slot-keeps-the-array-surface.maxon:12:15: Unsupported: `Array` member 'length' — the compiler provides append/appendWord16/appendWord32/appendWord64/awaitAny/capacity/clear/clone/contains/containsSequence/containsWhere/count/createIterator/cursor/dropEmpty/equals/filter/first/get/growFilled/hash/insert/isEmpty/last/managed/map/pop/push/readWord16/readWord32/readWord64/refill/remove/reserve/resize/set/slice/swapRemove/truncate/writeWord16/writeWord32/writeWord64; that list IS the surface, so nothing else is served here
+error E2015: specs/managed-memory-methods/error.a-byte-array-slot-beside-a-buffer-slot-keeps-the-array-surface.maxon:12:15: Unsupported: `Array` member 'length' — the compiler provides append/appendString/appendWord16/appendWord32/appendWord64/awaitAny/capacity/clear/clone/contains/containsSequence/containsWhere/count/createIterator/cursor/dropEmpty/equals/filter/first/get/growFilled/hash/insert/isEmpty/last/managed/map/pop/push/readWord16/readWord32/readWord64/refill/remove/reserve/resize/set/slice/swapRemove/truncate/writeWord16/writeWord32/writeWord64; that list IS the surface, so nothing else is served here
 ```
 
 <!-- test: a-seventy-element-tuple-carries-its-last-slots-surface -->
@@ -2910,7 +2910,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: <fragment>:11:18: Unsupported: `Array` member 'length' — the compiler provides append/appendWord16/appendWord32/appendWord64/awaitAny/capacity/clear/clone/contains/containsSequence/containsWhere/count/createIterator/cursor/dropEmpty/equals/filter/first/get/growFilled/hash/insert/isEmpty/last/map/pop/push/readWord16/readWord32/readWord64/refill/remove/reserve/resize/set/slice/swapRemove/truncate/writeWord16/writeWord32/writeWord64; that list IS the surface, so nothing else is served here
+error E2015: <fragment>:11:18: Unsupported: `Array` member 'length' — the compiler provides append/appendString/appendWord16/appendWord32/appendWord64/awaitAny/capacity/clear/clone/contains/containsSequence/containsWhere/count/createIterator/cursor/dropEmpty/equals/filter/first/get/growFilled/hash/insert/isEmpty/last/map/pop/push/readWord16/readWord32/readWord64/refill/remove/reserve/resize/set/slice/swapRemove/truncate/writeWord16/writeWord32/writeWord64; that list IS the surface, so nothing else is served here
 ```
 
 <!-- test: a-byte-array-payload-still-serves-count -->
@@ -2995,7 +2995,7 @@ function useBufferPair(p (ByteBuffer, Int)) returns Int
 end 'useBufferPair'
 ```
 ```maxoncstderr
-error E2015: specs/managed-memory-methods/error.a-byte-array-tuple-slot-keeps-the-array-surface-in-a-parameter-default.maxon:10:44: Unsupported: `Array` member 'length' — the compiler provides append/appendWord16/appendWord32/appendWord64/awaitAny/capacity/clear/clone/contains/containsSequence/containsWhere/count/createIterator/cursor/dropEmpty/equals/filter/first/get/growFilled/hash/insert/isEmpty/last/managed/map/pop/push/readWord16/readWord32/readWord64/refill/remove/reserve/resize/set/slice/swapRemove/truncate/writeWord16/writeWord32/writeWord64; that list IS the surface, so nothing else is served here
+error E2015: specs/managed-memory-methods/error.a-byte-array-tuple-slot-keeps-the-array-surface-in-a-parameter-default.maxon:10:44: Unsupported: `Array` member 'length' — the compiler provides append/appendString/appendWord16/appendWord32/appendWord64/awaitAny/capacity/clear/clone/contains/containsSequence/containsWhere/count/createIterator/cursor/dropEmpty/equals/filter/first/get/growFilled/hash/insert/isEmpty/last/managed/map/pop/push/readWord16/readWord32/readWord64/refill/remove/reserve/resize/set/slice/swapRemove/truncate/writeWord16/writeWord32/writeWord64; that list IS the surface, so nothing else is served here
 ```
 
 <!-- test: a-sibling-files-buffer-array-payload-serves-the-roster-alias-file-first -->
@@ -3153,7 +3153,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: <fragment>:12:15: Unsupported: `Array` member 'length' — the compiler provides append/appendWord16/appendWord32/appendWord64/awaitAny/capacity/clear/clone/contains/containsSequence/containsWhere/count/createIterator/cursor/dropEmpty/equals/filter/first/get/growFilled/hash/insert/isEmpty/last/map/pop/push/readWord16/readWord32/readWord64/refill/remove/reserve/resize/set/slice/swapRemove/truncate/writeWord16/writeWord32/writeWord64; that list IS the surface, so nothing else is served here
+error E2015: <fragment>:12:15: Unsupported: `Array` member 'length' — the compiler provides append/appendString/appendWord16/appendWord32/appendWord64/awaitAny/capacity/clear/clone/contains/containsSequence/containsWhere/count/createIterator/cursor/dropEmpty/equals/filter/first/get/growFilled/hash/insert/isEmpty/last/map/pop/push/readWord16/readWord32/readWord64/refill/remove/reserve/resize/set/slice/swapRemove/truncate/writeWord16/writeWord32/writeWord64; that list IS the surface, so nothing else is served here
 ```
 
 <!-- test: an-array-alias-at-a-struct-field-still-serves-count -->
@@ -3211,7 +3211,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: <fragment>:7:19: Unsupported: `Array` member 'length' — the compiler provides append/appendWord16/appendWord32/appendWord64/awaitAny/capacity/clear/clone/contains/containsSequence/containsWhere/count/createIterator/cursor/dropEmpty/equals/filter/first/get/growFilled/hash/insert/isEmpty/last/map/pop/push/readWord16/readWord32/readWord64/refill/remove/reserve/resize/set/slice/swapRemove/truncate/writeWord16/writeWord32/writeWord64; that list IS the surface, so nothing else is served here
+error E2015: <fragment>:7:19: Unsupported: `Array` member 'length' — the compiler provides append/appendString/appendWord16/appendWord32/appendWord64/awaitAny/capacity/clear/clone/contains/containsSequence/containsWhere/count/createIterator/cursor/dropEmpty/equals/filter/first/get/growFilled/hash/insert/isEmpty/last/map/pop/push/readWord16/readWord32/readWord64/refill/remove/reserve/resize/set/slice/swapRemove/truncate/writeWord16/writeWord32/writeWord64; that list IS the surface, so nothing else is served here
 ```
 
 <!-- test: a-buffer-alias-serves-the-roster-at-a-union-payload -->
@@ -3521,7 +3521,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: <fragment>:18:17: Unsupported: `Array` member 'length' — the compiler provides append/appendWord16/appendWord32/appendWord64/awaitAny/capacity/clear/clone/contains/containsSequence/containsWhere/count/createIterator/cursor/dropEmpty/equals/filter/first/get/growFilled/hash/insert/isEmpty/last/map/pop/push/readWord16/readWord32/readWord64/refill/remove/reserve/resize/set/slice/swapRemove/truncate/writeWord16/writeWord32/writeWord64; that list IS the surface, so nothing else is served here
+error E2015: <fragment>:18:17: Unsupported: `Array` member 'length' — the compiler provides append/appendString/appendWord16/appendWord32/appendWord64/awaitAny/capacity/clear/clone/contains/containsSequence/containsWhere/count/createIterator/cursor/dropEmpty/equals/filter/first/get/growFilled/hash/insert/isEmpty/last/map/pop/push/readWord16/readWord32/readWord64/refill/remove/reserve/resize/set/slice/swapRemove/truncate/writeWord16/writeWord32/writeWord64; that list IS the surface, so nothing else is served here
 ```
 
 <!-- test: a-byte-array-generic-argument-still-serves-count -->
@@ -3701,7 +3701,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: specs/managed-memory-methods/error.an-inner-alias-return-over-a-byte-array-keeps-the-array-surface.maxon:33:25: Unsupported: `Array` member 'length' — the compiler provides append/appendWord16/appendWord32/appendWord64/awaitAny/capacity/clear/clone/contains/containsSequence/containsWhere/count/createIterator/cursor/dropEmpty/equals/filter/first/get/growFilled/hash/insert/isEmpty/last/map/pop/push/readWord16/readWord32/readWord64/refill/remove/reserve/resize/set/slice/swapRemove/truncate/writeWord16/writeWord32/writeWord64; that list IS the surface, so nothing else is served here
+error E2015: specs/managed-memory-methods/error.an-inner-alias-return-over-a-byte-array-keeps-the-array-surface.maxon:33:25: Unsupported: `Array` member 'length' — the compiler provides append/appendString/appendWord16/appendWord32/appendWord64/awaitAny/capacity/clear/clone/contains/containsSequence/containsWhere/count/createIterator/cursor/dropEmpty/equals/filter/first/get/growFilled/hash/insert/isEmpty/last/map/pop/push/readWord16/readWord32/readWord64/refill/remove/reserve/resize/set/slice/swapRemove/truncate/writeWord16/writeWord32/writeWord64; that list IS the surface, so nothing else is served here
 ```
 
 <!-- test: a-two-hop-byte-array-argument-still-serves-count -->

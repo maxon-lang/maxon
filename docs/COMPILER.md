@@ -6890,7 +6890,7 @@ runtime each implement the entries. The element is always visible in the call:
 - An array whose element is an integer that fits in a byte (`ByteArray`, `Array with Byte`) or an enum of at most 256 cases,
   whose value is its ordinal, packs one byte to an element, so it
   calls the `rt.bytes.*` entries instead of `rt.array.*`: `rt.bytes.get` reads an element, `rt.bytes.elem` gives its
-  address, through which a byte is stored (`storebyteat`), and it has its own `insert`, `remove`, `append` (the bytes of the array it consumes), `appendStr` and `toString`. `ast.packsBytes` decides
+  address, through which a byte is stored (`storebyteat`), and it has its own `insert`, `remove`, `append` (the bytes of the array it consumes), `appendStr`, `appendDecimal` and `toString`. `ast.packsBytes` decides
   it and `arrayPacked` (`maxon-bin/ir/arrays.maxon`) is the one place lowering asks, so every array operation goes through it. A byte
   has no word address: an element lent to a `mutates` argument is a slot that holds the byte, which is stored back into the element after the
   call returns, on its failure path too.

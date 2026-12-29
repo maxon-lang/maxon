@@ -85,6 +85,8 @@ A colon marks an argument label. Pass arguments without a colon by position.
 
 - `mutates Array.appendWord16(value Word16)` Appends the 2 bytes of the word in little-endian order, least significant byte first.
 
+- `mutates Array.appendString(text String)` Appends the UTF-8 bytes of the text. The parts of an interpolated literal are written straight into the array.
+
 - `mutates Array.awaitAny() returns ElementIndex` Waits for a promise to finish and returns the first completed index without consuming any promise. Skips empty slots and panics if the array holds no promise.
 
 ## ArrayView

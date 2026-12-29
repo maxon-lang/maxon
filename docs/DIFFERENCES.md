@@ -1072,7 +1072,8 @@
   of its library, which names its 64-bit pattern `OrderedWord` and reads by an order it is given; this compiler has `readWord64(at)`,
   `readWord32(at)` and `readWord16(at)` on a String and on a ByteArray, defined little-endian on every target, `byteSwapped()` on
   `Word64`, `Word32` and `Word16`, which are built in (`OrderedWord` is the same type as `Word64`), `writeWord64(at, value:)`,
-  `writeWord32`, `writeWord16`, `appendWord64(w)`, `appendWord32` and `appendWord16` on a ByteArray, where maxon writes by
+  `writeWord32`, `writeWord16`, `appendWord64(w)`, `appendWord32` and `appendWord16` on a ByteArray (and `appendString(text)`,
+  which adds a String's bytes with no array made of them), where maxon writes words by
   `appendOrderedWord` and has no word write over a ByteArray's bytes, and follows a String's
   `byteLength()` as an array's `count()`, so that a `requires` clause may state it and the range analysis proves a read
   of a word of a String from a loop's condition. A `try` that the analysis now makes needless is `E3944` as it is for an

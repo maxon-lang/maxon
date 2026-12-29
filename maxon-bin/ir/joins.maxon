@@ -61,6 +61,15 @@ function textOf(mutates l Lowerer, p ast.Project, part TextPart) returns Reg
 	return part.value
 end 'textOf'
 
+// interpolatedParts is the parts of the literal that e is, where it is one that interpolates.
+function interpolatedParts(l Lowerer, p ast.Project, e ast.NodeID) returns Option with diag.U32
+	let literal = ast.through(p.moduleAt(l.mi).tree, e: e)
+	if p.moduleAt(l.mi).tree.kindOf(literal) != ast.NodeKind.strLit then return Option.none
+	let partsRef = ast.strLitPartsRef(p.moduleAt(l.mi).tree, id: literal)
+	if p.moduleAt(l.mi).tree.strIsPlain(partsRef) then return Option.none
+	return Option.some(partsRef)
+end 'interpolatedParts'
+
 // joinParts is a new String of the texts of the parts in order. A lone String part that is no borrow is the String itself,
 // a lone integer is its digits, and two Strings are joined by the one entry that measures, allocates and copies both.
 function joinParts(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, parts TextParts) returns Reg
@@ -144,12 +153,29 @@ function dropFresh(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 	end 'parts'
 end 'dropFresh'
 
+// appendPartsTo adds the texts of the parts to the byte array arr in order, each straight into its room.
+function appendPartsTo(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, parts TextParts)
+	requirePacked(p, ms: ms, box: box)
+	let owned = ownArray(l, arr: arr, packed: true)
+	for i in 0 upto parts.count() 'parts'
+		if parts.get(i).known and parts.get(i).length == 0 then continue 'parts'
+		if parts.get(i).isText() 'text'
+			let text = textOf(l, p: p, part: parts.get(i))
+			arrayAppendText(l, p: p, ms: ms, box: box, arr: owned, text: text)
+		end 'text' else 'digits'
+			let unsigned = flag(l, on: parts.get(i).unsigned)
+			entryVoid(l, p: p, site: box.site, symbol: Rt.rtBytesAppendDecimal, args: argsOf3(owned, b: parts.get(i).value, c: unsigned))
+		end 'digits'
+	end 'parts'
+	dropFresh(l, p: p, ms: ms, parts: parts)
+end 'appendPartsTo'
+
 // appendsTo is whether an assignment of value to target appends to target: the value is an interpolated literal of more
 // than one part whose first is target itself, a String read with no format.
 function appendsTo(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, target ast.NodeID, value ast.NodeID) returns bool
-	let literal = ast.through(p.moduleAt(l.mi).tree, e: value)
-	if p.moduleAt(l.mi).tree.kindOf(literal) != ast.NodeKind.strLit then return false
-	let partsRef = ast.strLitPartsRef(p.moduleAt(l.mi).tree, id: literal)
+	let interpolated = interpolatedParts(l, p: p, e: value)
+	if not interpolated.isSome() then return false
+	let partsRef = interpolated.unwrap()
 	if p.moduleAt(l.mi).tree.strPartCount(partsRef) < 2 or not p.moduleAt(l.mi).tree.strPartIsExpr(partsRef, index: 0 as Count) 'shape'
 		return false
 	end 'shape'

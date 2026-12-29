@@ -55,34 +55,25 @@ function connectionStatementOf(keeps bool, minorVersion Count) returns Connectio
 	return ConnectionStatement.keptAlive if minorVersion == 0 else ConnectionStatement.unstated
 end 'connectionStatementOf'
 
-// writeText writes the bytes of `text` at the end of `out`, which grows where it must: from one answer to the next, it does
-// not. Outside this file it writes the constant ContinueHead, a body behind its head, and the text of a name or a value
-// (HttpFieldName.writeTo).
-function writeText(mutates out ByteArray, text String)
-	for b in text.bytes() 'each'
-		out.push(b)
-	end 'each'
-end 'writeText'
-
 function writeField(mutates out ByteArray, name HttpFieldName, value HttpFieldValue)
 	name.writeTo(out)
-	writeText(out, text: HeaderNameValueSeparator)
+	out.appendString(HeaderNameValueSeparator)
 	value.writeTo(out)
-	writeText(out, text: HttpLineBreak)
+	out.appendString(HttpLineBreak)
 end 'writeField'
 
 function writeLengthField(mutates out ByteArray, length Count)
 	HttpFieldName.contentLength.writeTo(out)
-	writeText(out, text: HeaderNameValueSeparator)
-	writeText(out, text: "{length}")
-	writeText(out, text: HttpLineBreak)
+	out.appendString(HeaderNameValueSeparator)
+	out.appendString("{length}")
+	out.appendString(HttpLineBreak)
 end 'writeLengthField'
 
 function writeConnection(mutates out ByteArray, statement ConnectionStatement)
 	match statement 'statement'
 		unstated then return
-		keptAlive then writeText(out, text: KeptAliveField)
-		closing then writeText(out, text: ClosingField)
+		keptAlive then out.appendString(KeptAliveField)
+		closing then out.appendString(ClosingField)
 	end 'statement'
 end 'writeConnection'
 
@@ -108,28 +99,28 @@ end 'hostOf'
 // one is read by the server, directly or through a tunnel, and carries no Proxy-Authorization, the caller's included.
 function writeRequestHead(mutates out ByteArray, request HttpRequest, target HttpConnectTarget, forProxy core.Option with HttpProxyServer)
 	var fields = request.requestHeaders.clone()
-	writeText(out, text: httpMethodToString(request.httpMethod))
-	writeText(out, text: StartLineSeparator)
+	out.appendString(httpMethodToString(request.httpMethod))
+	out.appendString(StartLineSeparator)
 	match forProxy 'reader'
 		some(server) then httpHoldProxyCredentials(fields, server: server)
 		none then _ = fields.remove(ProxyAuthorizationField)
 	end 'reader'
 	if forProxy.isSome() 'absolute'
-		writeText(out, text: httpSchemeText(target.scheme))
-		writeText(out, text: SchemeAuthoritySeparator)
+		out.appendString(httpSchemeText(target.scheme))
+		out.appendString(SchemeAuthoritySeparator)
 		target.authority.writeTo(out)
 	end 'absolute'
-	writeText(out, text: request.target.text)
-	writeText(out, text: StartLineSeparator)
-	writeText(out, text: HttpSentVersion)
-	writeText(out, text: HttpLineBreak)
+	out.appendString(request.target.text)
+	out.appendString(StartLineSeparator)
+	out.appendString(HttpSentVersion)
+	out.appendString(HttpLineBreak)
 	// Host leads the fields, the caller's where one is set (RFC 9110 §7.2), as Go writes it.
 	writeField(out, name: HttpFieldName.host, value: hostOf(request, target: target))
 	if not request.requestHeaders.has(HttpFieldName.connection.name()) then writeConnection(out, statement: ConnectionStatement.closing)
 	let length = request.requestBody.byteLength()
 	if length > 0 or httpMethodGivesBody(request.httpMethod) then writeLengthField(out, length: length as Count)
 	writeCallerFields(out, headers: fields, stated: HttpFieldName.host)
-	writeText(out, text: HttpLineBreak)
+	out.appendString(HttpLineBreak)
 end 'writeRequestHead'
 
 // httpMethodGivesBody is whether the method gives a body a meaning, so that a request with none says so: some servers answer one
@@ -148,25 +139,25 @@ end 'httpMethodGivesBody'
 
 // writeConnectHead asks a proxy for a tunnel to the target, which its Host names too (RFC 9110 §9.3.6).
 function writeConnectHead(mutates out ByteArray, target HttpConnectTarget, server HttpProxyServer)
-	writeText(out, text: ConnectMethod)
-	writeText(out, text: StartLineSeparator)
+	out.appendString(ConnectMethod)
+	out.appendString(StartLineSeparator)
 	target.endpoint.writeTo(out)
-	writeText(out, text: StartLineSeparator)
-	writeText(out, text: HttpSentVersion)
-	writeText(out, text: HttpLineBreak)
+	out.appendString(StartLineSeparator)
+	out.appendString(HttpSentVersion)
+	out.appendString(HttpLineBreak)
 	writeField(out, name: HttpFieldName.host, value: target.endpoint)
 	var fields = HttpHeaders.create()
 	httpHoldProxyCredentials(fields, server: server)
 	writeCallerFields(out, headers: fields, stated: HttpFieldName.host)
-	writeText(out, text: HttpLineBreak)
+	out.appendString(HttpLineBreak)
 end 'writeConnectHead'
 
 // writeStatusStart writes a status line up to its reason.
 function writeStatusStart(mutates out ByteArray, code StatusCode)
-	writeText(out, text: HttpSentVersion)
-	writeText(out, text: StartLineSeparator)
-	writeText(out, text: "{code.number()}")
-	writeText(out, text: StartLineSeparator)
+	out.appendString(HttpSentVersion)
+	out.appendString(StartLineSeparator)
+	out.appendString("{code.number()}")
+	out.appendString(StartLineSeparator)
 end 'writeStatusStart'
 
 // writeResponseHead writes the head of a response a program sends itself, with a reason of its own, whose grammar is a
@@ -174,18 +165,18 @@ end 'writeStatusStart'
 function writeResponseHead(mutates out ByteArray, response HttpResponse, reason HttpFieldValue)
 	writeStatusStart(out, code: response.code)
 	reason.writeTo(out)
-	writeText(out, text: HttpLineBreak)
+	out.appendString(HttpLineBreak)
 	if httpStatusAllowsContent(response.code) then writeLengthField(out, length: response.responseBody.byteLength() as Count)
 	writeConnection(out, statement: ConnectionStatement.closing)
 	writeCallerFields(out, headers: response.responseHeaders, stated: HttpFieldName.connection)
-	writeText(out, text: HttpLineBreak)
+	out.appendString(HttpLineBreak)
 end 'writeResponseHead'
 
 // writeStatusLine writes an answer's status line at the end of `out`.
 function writeStatusLine(mutates out ByteArray, code StatusCode)
 	writeStatusStart(out, code: code)
-	writeText(out, text: reasonOf(code))
-	writeText(out, text: HttpLineBreak)
+	out.appendString(reasonOf(code))
+	out.appendString(HttpLineBreak)
 end 'writeStatusLine'
 
 // writeDateField writes an answer's Date field at the end of `out`, and gives where the field's value
@@ -194,10 +185,10 @@ end 'writeStatusLine'
 // DatePlaceholder, and the send writes the field over it in the buffer the head is sent from (Wire.send, at the place this
 // gives), so no String is made for it and no timer refreshes it.
 function writeDateField(mutates out ByteArray) returns Count
-	writeText(out, text: DateFieldStart)
+	out.appendString(DateFieldStart)
 	let dateAt = out.count()
-	writeText(out, text: DatePlaceholder)
-	writeText(out, text: HttpLineBreak)
+	out.appendString(DatePlaceholder)
+	out.appendString(HttpLineBreak)
 	return dateAt
 end 'writeDateField'
 
@@ -212,18 +203,18 @@ function writeFieldsHead(mutates out ByteArray, code StatusCode, fields HttpFiel
 	let dateAt = NoDateField if fields.states(HttpFieldName.date) else writeDateField(out)
 	if not fields.states(HttpFieldName.contentLength) and not fields.states(HttpFieldName.transferEncoding) 'framed'
 		if carries then writeLengthField(out, length: length)
-		if chunked then writeText(out, text: ChunkedCodingField)
+		if chunked then out.appendString(ChunkedCodingField)
 	end 'framed'
 	if not fields.states(HttpFieldName.connection) then writeConnection(out, statement: connection)
 	fields.writeLines(out)
-	writeText(out, text: HttpLineBreak)
+	out.appendString(HttpLineBreak)
 	return dateAt
 end 'writeFieldsHead'
 
 // writeChunkStart writes the size line of a chunk of `size` bytes.
 function writeChunkStart(mutates out ByteArray, size Count)
-	writeText(out, text: "{size:x}")
-	writeText(out, text: HttpLineBreak)
+	out.appendString("{size:x}")
+	out.appendString(HttpLineBreak)
 end 'writeChunkStart'
 
 // writeAnswerHead writes over `out` the head of an answer of `code` whose body has `length` bytes of `contentType`, as
@@ -237,7 +228,7 @@ function writeAnswerHead(mutates out ByteArray, code StatusCode, contentType Htt
 		writeLengthField(out, length: length)
 	end 'typed'
 	writeConnection(out, statement: connection)
-	writeText(out, text: HttpLineBreak)
+	out.appendString(HttpLineBreak)
 	return dateAt
 end 'writeAnswerHead'
 
@@ -247,8 +238,8 @@ function writeBodilessHead(mutates out ByteArray, code StatusCode, carries bool,
 	out.truncate(0)
 	writeStatusLine(out, code: code)
 	let dateAt = writeDateField(out)
-	if carries then writeText(out, text: BodilessFields)
+	if carries then out.appendString(BodilessFields)
 	writeConnection(out, statement: connection)
-	writeText(out, text: HttpLineBreak)
+	out.appendString(HttpLineBreak)
 	return dateAt
 end 'writeBodilessHead'

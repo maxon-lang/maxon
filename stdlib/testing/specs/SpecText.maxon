@@ -91,18 +91,18 @@ end 'isContinuationByte'
 function writePrintable(text String, at Count, mutates out ByteArray) returns Count
 	let width = json.utf8SequenceWidth(text, pos: at as BytePos)
 	if width == 0 'noCharacter'
-		writeText("\\x{text.byteAt(at):02X}", out: out)
+		out.appendString("\\x{text.byteAt(at):02X}")
 		return 1
 	end 'noCharacter'
 	let code = json.utf8DecodeAt(text, pos: at as BytePos)
 	let taken = width as Count
 	let stop = try at + taken otherwise panic("specs: a character past the end of its text")
 	if not generalcategory.isInCategories(code, mask: escapedCategories) 'shown'
-		writeText(text.sliceBytes(at, endPos: stop).clone(), out: out)
+		out.appendString(text.sliceBytes(at, endPos: stop).clone())
 	end 'shown' else if code < supplementaryStart 'basic'
-		writeText("\\u{code as Count:04X}", out: out)
+		out.appendString("\\u{code as Count:04X}")
 	end 'basic' else 'supplementary'
-		writeText("\\U{code as Count:08X}", out: out)
+		out.appendString("\\U{code as Count:08X}")
 	end 'supplementary'
 	return taken
 end 'writePrintable'
@@ -119,20 +119,20 @@ end 'shownValue'
 function writeShown(value SpecValue, mutates out ByteArray)
 	if out.count() > shownBytes then return
 	match value 'kind'
-		absent then writeText("null", out: out)
-		flag(held) then writeText("{held}", out: out)
-		number(text) then writeText(text, out: out)
-		text(held) then writeText("{shownAround(held, from: 0):q}", out: out)
-		bytes(held) then writeText("bytes \"{shownAround(hex.Hex.encode(held), from: 0)}\"", out: out)
+		absent then out.appendString("null")
+		flag(held) then out.appendString("{held}")
+		number(text) then out.appendString(text)
+		text(held) then out.appendString("{shownAround(held, from: 0):q}")
+		bytes(held) then out.appendString("bytes \"{shownAround(hex.Hex.encode(held), from: 0)}\"")
 		list(items) then writeShownItems(items, out: out)
 		record(fields) then writeShownFields(fields, out: out)
 	end 'kind'
 end 'writeShown'
 
 function writeShownItems(items SpecValues, mutates out ByteArray)
-	writeText("[", out: out)
+	out.appendString("[")
 	writeShownEntries(StringArray.create(0), values: items, out: out)
-	writeText("]", out: out)
+	out.appendString("]")
 end 'writeShownItems'
 
 function writeShownFields(fields SpecFields, mutates out ByteArray)
@@ -142,9 +142,9 @@ function writeShownFields(fields SpecFields, mutates out ByteArray)
 		names.push(field.name.clone())
 		values.push(field.value.clone())
 	end 'each'
-	writeText("\{", out: out)
+	out.appendString("\{")
 	writeShownEntries(names, values: values, out: out)
-	writeText("\}", out: out)
+	out.appendString("\}")
 end 'writeShownFields'
 
 // The items of a list, or the fields of a record, each of which has its name.
@@ -153,17 +153,13 @@ function writeShownEntries(names StringArray, values SpecValues, mutates out Byt
 	var separator = ""
 	for value in values 'each'
 		if out.count() > shownBytes then break
-		writeText(separator, out: out)
-		if place < names.count() then writeText("{names.get(place)}: ", out: out)
+		out.appendString(separator)
+		if place < names.count() then out.appendString("{names.get(place)}: ")
 		writeShown(value, out: out)
 		place = try place + 1 otherwise panic("specs: more entries than a count holds")
 		separator = ", "
 	end 'each'
 end 'writeShownEntries'
-
-function writeText(text String, mutates out ByteArray)
-	out.append(text.toByteArray())
-end 'writeText'
 
 // The text that a set of vectors by argument names a value with, or none for a list and a record, which it names none of.
 function argumentText(value SpecValue) returns core.Option with String
@@ -188,8 +184,8 @@ end 'identityOf'
 // Each text is written with its length before it, so no text reads as what follows it.
 function writeIdentity(value SpecValue, mutates out ByteArray)
 	match value 'kind'
-		absent then writeText("n", out: out)
-		flag(held) then writeText("f{held};", out: out)
+		absent then out.appendString("n")
+		flag(held) then out.appendString("f{held};")
 		number(text) then writeMeasured("#", text: text, out: out)
 		text(held) then writeMeasured("s", text: held, out: out)
 		bytes(held) then writeMeasured("b", text: hex.Hex.encode(held), out: out)
@@ -199,16 +195,16 @@ function writeIdentity(value SpecValue, mutates out ByteArray)
 end 'writeIdentity'
 
 function writeMeasured(mark String, text String, mutates out ByteArray)
-	writeText("{mark}{text.byteLength()}:", out: out)
-	writeText(text, out: out)
+	out.appendString("{mark}{text.byteLength()}:")
+	out.appendString(text)
 end 'writeMeasured'
 
 function writeListIdentity(items SpecValues, mutates out ByteArray)
-	writeText("[", out: out)
+	out.appendString("[")
 	for item in items 'each'
 		writeIdentity(item, out: out)
 	end 'each'
-	writeText("]", out: out)
+	out.appendString("]")
 end 'writeListIdentity'
 
 function writeRecordIdentity(fields SpecFields, mutates out ByteArray)
@@ -220,11 +216,11 @@ function writeRecordIdentity(fields SpecFields, mutates out ByteArray)
 		entries.push(String.from(entry))
 	end 'each'
 	entries.sort()
-	writeText("\{", out: out)
+	out.appendString("\{")
 	for entry in entries 'sorted'
-		writeText(entry, out: out)
+		out.appendString(entry)
 	end 'sorted'
-	writeText("\}", out: out)
+	out.appendString("\}")
 end 'writeRecordIdentity'
 
 function arrayAnchor(anchored array.ArraySearchError)
