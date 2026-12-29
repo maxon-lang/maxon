@@ -33,8 +33,8 @@
 		claimantsMeet(failure, locks: unset, exit: unset)
 	end 'panicWaitsForProcessor'
 
-	// panicMeetsLockedFailure runs the parties where the green thread that fails takes a lock of the scheduler's record before the panic
-	// is given the claim, and fails under it once the panic has the claim.
+	// panicMeetsLockedFailure runs the parties where the green thread that fails takes a lock of the scheduler's record once the panic sleeps on
+	// the claim and before it is given it, and fails under it once the panic has the claim.
 	export function panicMeetsLockedFailure(lockOffset Count, failure Count)
 		write(standardOutputStream, text: "a panic waits for a processor\n")
 		claimantsMeet(failure, locks: lockOffset, exit: unset)
@@ -100,6 +100,11 @@
 			while __Raw.loadAcquire(words, offset: testKeepingOffset) != procCount(scheduler) 'keeping'
 				__Raw.spinPause()
 			end 'keeping'
+			// Before it sleeps on the claim, the claimant's stack may grow, which takes the lock of the free stacks: held from earlier on until
+			// the claimant is named, that lock would keep it from the claim for good.
+			while mutexWaitListHead(scheduler, v: __Raw.loadAcquire(scheduler, offset: schedExitClaimOffset)) == noThread 'awake'
+				__Raw.spinPause()
+			end 'awake'
 			if lockOffset == schedStackLockOffset then return callOnWorkerStack(__Raw.codeAddress("testFailsUnderStacksLock"), word: words)
 			lock(scheduler, offset: lockOffset)
 			return testFailsOnceClaimed(words)
