@@ -105,22 +105,28 @@
 		end 'f'
 	end 'functionNameAt'
 
-	// stepOne steps a thread one instruction with every other thread stopped. A signal that the monitor sent it stops it before the
-	// instruction, and is dropped.
-	function stepOne(trace ProcessTrace, thread DebuggeeThreadId)
+	// stepOne steps the debugger's stopped thread one instruction with every other thread stopped. A signal that the monitor sent it
+	// stops it before the instruction, and is dropped.
+	function stepOne(engine DebugEngine with PtraceHost)
+		let from = engine.programCounter(engine.thread)
 		var landed = false
 		while not landed 'signals'
-			if not trace.resume(thread, signal: signalWord(0), stepping: true) then panic("a thread in the switch does not step")
-			landed = stopSignalAfterStep(trace, thread: thread) == signalOf(trapSignalName)
+			if not engine.host.trace.resume(engine.thread as DebuggeeThreadId, signal: signalWord(0), stepping: true) then panic("a thread does not step from {steppedFrom(engine, pc: from)}")
+			landed = stopSignalAfterStep(engine, from: from) == signalOf(trapSignalName)
 		end 'signals'
 	end 'stepOne'
 
-	function stopSignalAfterStep(trace ProcessTrace, thread DebuggeeThreadId) returns DebuggeeSignal
-		return match trace.wait(deliveryBudgetMs as DebuggeeWaitMs, target: TraceWaitTarget.thread(thread)) 'report'
+	function steppedFrom(engine DebugEngine with PtraceHost, pc Count) returns String
+		return instructionAt(engine.reader, offset: minus(pc, by: engine.frameWalk.textBase))
+	end 'steppedFrom'
+
+	// stopSignalAfterStep waits for the stop of the step that the debugger's stopped thread was resumed into at from.
+	function stopSignalAfterStep(engine DebugEngine with PtraceHost, from Count) returns DebuggeeSignal
+		return match engine.host.trace.wait(deliveryBudgetMs as DebuggeeWaitMs, target: TraceWaitTarget.thread(engine.thread as DebuggeeThreadId)) 'report'
 			stopped(_, signal, _) gives signal
-			nothing gives panic("a step of the switch did not land")
+			nothing gives panic("timed out stepping from {steppedFrom(engine, pc: from)}")
 			exited or
-			killed gives panic("the program ended in the switch")
+			killed gives panic("the program ended in the step from {steppedFrom(engine, pc: from)}")
 		end 'report'
 	end 'stopSignalAfterStep'
 
@@ -179,7 +185,7 @@
 		let thread = engine.thread
 		let left = engine.host.registers(thread).unwrap().stackPointer()
 		for _ in 0 upto steps 'steps'
-			stepOne(engine.host.trace, thread: thread as DebuggeeThreadId)
+			stepOne(engine)
 		end 'steps'
 		let registers = engine.host.registers(thread).unwrap()
 		let textBase = engine.frameWalk.textBase
@@ -319,8 +325,9 @@
 	end 'the sampler walks a thread that is not the first at every instruction of the switch by which main leaves it'
 
 	// stubbedSource runs routines of the stub: a wipe after a cipher, a long copy, the start of a thread, and a spin that the monitor
-	// stops. It watches SIGINT, whose handler it has only then.
-	let stubbedSource = "function spin(depth Count) returns Count\n\tif depth > 0 then return spin(depth - 1)\n\tvar n = 1 as Count\n\twhile n mod 2 == 1 'turns'\n\t\tn = (try n + 2 otherwise 0) mod 65536\n\tend 'turns'\n\treturn n\nend 'spin'\n\nfunction sealed(key ByteArray, nonce ByteArray, data ByteArray) returns Count\n\tlet out = try ChaCha20.xorKeyStream(key, nonce: nonce, counter: 1, data: data) otherwise panic(\"chacha\")\n\treturn out.count()\nend 'sealed'\n\nfunction zeros(count Count) returns ByteArray\n\tvar bytes = ByteArray.create(0)\n\tfor _ in 0 upto count 'bytes'\n\t\tbytes.push(0)\n\tend 'bytes'\n\treturn bytes\nend 'zeros'\n\nfunction main() returns ExitCode\n\tvar watch = try InterruptWatch.watch([Signal.interrupt]) otherwise panic(\"watch\")\n\tlet text = \"a text that is longer than the copy of a short one, by enough bytes that a call copies it whole \{CommandLine.args().count()\}\"\n\tprint(\"\{sealed(zeros(32), nonce: zeros(12), data: zeros(300))\} \{text.byteLength()\}\\n\")\n\tsleep(1)\n\tprint(\"\{spin(0)\}\\n\")\n\t_ = watch.cancel()\n\treturn 0\nend 'main'\n"
+	// stops. It watches SIGINT, whose handler it has only then. The runtime's copy of bytes makes a short copy itself and calls
+	// rt.copyBytes for a long one only, so the program's copy is of far more bytes than a short one has.
+	let stubbedSource = "function spin(depth Count) returns Count\n\tif depth > 0 then return spin(depth - 1)\n\tvar n = 1 as Count\n\twhile n mod 2 == 1 'turns'\n\t\tn = (try n + 2 otherwise 0) mod 65536\n\tend 'turns'\n\treturn n\nend 'spin'\n\nfunction sealed(key ByteArray, nonce ByteArray, data ByteArray) returns Count\n\tlet out = try ChaCha20.xorKeyStream(key, nonce: nonce, counter: 1, data: data) otherwise panic(\"chacha\")\n\treturn out.count()\nend 'sealed'\n\nfunction zeros(count Count) returns ByteArray\n\tvar bytes = ByteArray.create(0)\n\tfor _ in 0 upto count 'bytes'\n\t\tbytes.push(0)\n\tend 'bytes'\n\treturn bytes\nend 'zeros'\n\nfunction main() returns ExitCode\n\tvar watch = try InterruptWatch.watch([Signal.interrupt]) otherwise panic(\"watch\")\n\tvar copied = ByteArray.create(0)\n\tcopied.append(zeros(4096))\n\tprint(\"\{sealed(zeros(32), nonce: zeros(12), data: zeros(300))\} \{copied.count()\}\\n\")\n\tsleep(1)\n\tprint(\"\{spin(0)\}\\n\")\n\t_ = watch.cancel()\n\treturn 0\nend 'main'\n"
 
 	typealias CodePlaces = table.IntMap with bool
 
@@ -372,8 +379,9 @@
 	function deliverInSpin(mutates engine DebugEngine with PtraceHost, entry Count, signal String)
 		requireReached(reachFrom(engine, entry: entry, offset: deliveryTarget(engine, name: spinName), name: spinName))
 		let thread = engine.thread as DebuggeeThreadId
+		let from = engine.programCounter(engine.thread)
 		if not engine.host.trace.resume(thread, signal: signalOf(signal), stepping: true) then panic("the spin takes no {signal}")
-		if stopSignalAfterStep(engine.host.trace, thread: thread) != signalOf(trapSignalName) then panic("{signal} entered no handler")
+		if stopSignalAfterStep(engine, from: from) != signalOf(trapSignalName) then panic("{signal} entered no handler")
 	end 'deliverInSpin'
 
 	// passCall has the call that the thread has just made return at once: the code it calls may wait for a lock that a thread stopped with
@@ -433,7 +441,7 @@
 				let found = engineWalk(engine)
 				if found.names != first.names or not found.identity.same(first.identity) then wrong.push("{hexWord(registers.pc)} in {stop.name}: {found.text()}, not {first.text()}")
 			end 'new'
-			stepOne(engine.host.trace, thread: thread as DebuggeeThreadId)
+			stepOne(engine)
 		end 'steps'
 		panic("{stop.name} did not return")
 	end 'walkStub'
@@ -533,7 +541,7 @@
 				continue 'steps'
 			end 'called'
 			if ownStack != began then off = table.successor(off)
-			stepOne(engine.host.trace, thread: thread as DebuggeeThreadId)
+			stepOne(engine)
 		end 'steps'
 		panic("{door} did not return")
 	end 'stepDoor'
@@ -611,7 +619,7 @@
 			end 'called'
 			let found = engineWalk(engine)
 			if found.names != first.names or not found.identity.same(first.identity) then panic("{place}: the walk is {found.text()}, not {first.text()}")
-			stepOne(engine.host.trace, thread: engine.thread as DebuggeeThreadId)
+			stepOne(engine)
 		end 'steps'
 		panic("{door} did not return")
 	end 'stepNestedDoor'

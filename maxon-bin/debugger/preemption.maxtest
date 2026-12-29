@@ -13,18 +13,27 @@
 		panic("no function named {name}")
 	end 'deliveryTarget'
 
+	// instructionAt names the instruction at a code offset: its function, how many bytes into it, and the offset.
+	function instructionAt(reader mxdbg.MxdbgReader, offset Count) returns String
+		return match consumes reader.functionAt(offset) 'f'
+			some(f) gives "{reader.nameOf(reader.funcs, i: f)}+{minus(offset, by: reader.word(reader.funcs, i: f, field: mxdbg.MxdbgFuncCodeStart) as Count)} (code offset {offset})"
+			none gives "code offset {offset}, in no function"
+		end 'f'
+	end 'instructionAt'
+
 	function deliveryStop(mutates engine DebugEngine with H, offset Count) uses H returns Option with String where H implements DebugHost
-		if engine.resume().isSome() then return Option.some("could not resume to {offset}")
+		let wanted = instructionAt(engine.reader, offset: offset)
+		if engine.resume().isSome() then return Option.some("could not resume to {wanted}")
 		var settled as DebugReply
 		var unasked = ClientLine.unasked()
 		match consumes engine.advance(unasked, ask: HostWait.within(deliveryBudgetMs), started: Clock.nowMs()) 'stop'
-			running then return Option.some("timed out running to {offset}")
+			running then return Option.some("timed out running to {wanted}")
 			settled(reply) then settled = reply
 		end 'stop'
 		if engine.state != ProgramState.stopped or not engine.reason.holds(StopReason.breakpoint) 'miss'
-			return Option.some("expected a breakpoint at {offset}, got {replyLine(settled)}")
+			return Option.some("expected a breakpoint at {wanted}, got {replyLine(settled)}")
 		end 'miss'
-		if engine.programCounter(engine.thread) != plus(engine.frameWalk.textBase, by: offset) then return Option.some("stopped away from {offset}")
+		if engine.programCounter(engine.thread) != plus(engine.frameWalk.textBase, by: offset) then return Option.some("stopped away from {wanted}")
 		return Option.none
 	end 'deliveryStop'
 
