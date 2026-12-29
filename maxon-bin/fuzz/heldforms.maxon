@@ -295,14 +295,75 @@ type HeldCell
 	// start given that to a destination that takes a promise on only while it is tied to
 	// nothing, and a lent place that a function throws, which is refused by another code where the lender is a parameter's.
 	function calmedAsWritten() returns bool
-		if conflict != HeldConflict.ended then return false
-		// Over a variable the variable of a for is refused by another rule than over what its statement makes.
-		if source == HeldOrigin.walked and (held == HeldKind.mutatingFunction or (self.walksMoved() and destination == HeldDestination.returned)) then return true
-		if source == HeldOrigin.generic and held == HeldKind.boxed then return true
-		if destination == HeldDestination.thrown then return self.isLentPlace()
-		let takes = destination == HeldDestination.coroutine or destination == HeldDestination.beside or destination == HeldDestination.returned or destination == HeldDestination.setsArgument or destination == HeldDestination.genericCode or destination == HeldDestination.ifBinding
-		return source == HeldOrigin.started and takes
+		return match conflict 'conflict'
+			ended gives self.calmedEndedAsWritten()
+			replaced or
+			changed or
+			moved or
+			exchanged or
+			scopeEnded gives false
+		end 'conflict'
 	end 'calmedAsWritten'
+
+	// calmedEndedAsWritten is calmedAsWritten of a lender that its statement makes.
+	function calmedEndedAsWritten() returns bool
+		return match destination 'destination'
+			thrown gives self.oneTextBySource() or self.isLentPlace()
+			coroutine or
+			beside or
+			returned or
+			setsArgument or
+			genericCode or
+			ifBinding gives self.oneTextBySource() or source == HeldOrigin.started
+			bound or
+			assigned or
+			fieldAssigned or
+			tupleItem or
+			captured or
+			parallel or
+			payload or
+			forSubject or
+			matchBinding or
+			message or
+			spawned or
+			staticValue or
+			lazyArgument or
+			parameterField or
+			storedByCall gives self.oneTextBySource()
+		end 'destination'
+	end 'calmedEndedAsWritten'
+
+	// oneTextBySource is whether over a variable the source is refused by another rule than over what its statement makes.
+	function oneTextBySource() returns bool
+		return match source 'source'
+			walked gives held == HeldKind.mutatingFunction or (self.walksMoved() and destination == HeldDestination.returned)
+			generic gives held == HeldKind.boxed
+			named or
+			called or
+			calledOwner or
+			calledBorrower or
+			conditional or
+			matched or
+			tryFallback or
+			tryReturningArgument or
+			tryLeaving or
+			tupleMember or
+			omittedDefault or
+			started or
+			cast or
+			literal or
+			converted or
+			clone or
+			awaited or
+			omittedField or
+			interpolated or
+			reassigned or
+			reassignedKeeping or
+			secondName or
+			lazyMethod or
+			lazyCall gives false
+		end 'source'
+	end 'oneTextBySource'
 
 	function answer() returns HeldAnswer
 		return self.decision().answer.clone()
@@ -1349,20 +1410,89 @@ type HeldCell
 		if self.givesCopy() then return destination != HeldDestination.lazyArgument or conflict == HeldConflict.ended
 		// The statement that reads a lazy parameter may borrow what it gives, and its caller alone keeps a result of it.
 		if self.lazily() then return destination != HeldDestination.returned and destination != HeldDestination.parameterField
+		return match conflict 'conflict'
+			// A function value that names a part of its lender borrows the place, which may be given another value while it is
+			// only held: a coroutine reads it.
+			replaced or
+			changed or
+			exchanged gives self.namesPart() and destination != HeldDestination.coroutine
+			moved or
+			scopeEnded gives false
+			ended gives self.keepsEnded()
+		end 'conflict'
+	end 'keeps'
+
+	function namesPart() returns bool
+		return self.isFunction() and lender != HeldLender.variable and source != HeldOrigin.walked and not self.borrowsThroughBinding()
+	end 'namesPart'
+
+	// keepsEnded is keeps of a lender that its statement makes. What the statement makes lives to its end, and through a walk
+	// of it. A function ends what it made where it returns, and a lazy argument where it was made.
+	function keepsEnded() returns bool
+		return match destination 'destination'
+			// A record that is lent is no cursor that a for may advance.
+			forSubject gives (held != HeldKind.element or source == HeldOrigin.walked) and not self.endsInArm()
+			// An arm and the two sides of a try end what they make, and a lent place that a lazy argument makes lives with it.
+			beside gives not self.endsInArm()
+			lazyArgument gives held == HeldKind.place or held == HeldKind.boxed
+			// An arm of a match binds what a case holds after the arm that made it has ended it.
+			matchBinding gives held == HeldKind.cursor and source != HeldOrigin.tupleMember and not self.endsInArm()
+			returned or
+			thrown gives false
+			bound or
+			assigned or
+			fieldAssigned or
+			tupleItem or
+			captured or
+			coroutine or
+			parallel or
+			payload or
+			ifBinding or
+			message or
+			spawned or
+			staticValue or
+			setsArgument or
+			genericCode or
+			parameterField or
+			storedByCall gives self.keptBySource()
+		end 'destination'
+	end 'keepsEnded'
+
+	// endsInArm is whether the source ends what it makes before its statement does.
+	function endsInArm() returns bool
+		return match source 'source'
+			conditional or
+			matched or
+			tryFallback gives true
+			named or
+			called or
+			calledOwner or
+			calledBorrower or
+			tryReturningArgument or
+			tryLeaving or
+			tupleMember or
+			omittedDefault or
+			started or
+			cast or
+			literal or
+			converted or
+			clone or
+			awaited or
+			generic or
+			omittedField or
+			interpolated or
+			walked or
+			reassigned or
+			reassignedKeeping or
+			secondName or
+			lazyMethod or
+			lazyCall gives false
+		end 'source'
+	end 'endsInArm'
+
+	// keptBySource is whether the source gives what lives as long as the destination reads it. A new source answers it.
+	function keptBySource() returns bool
 		let toCoroutine = destination == HeldDestination.coroutine
-		let namesPart = self.isFunction() and lender != HeldLender.variable and source != HeldOrigin.walked and not self.borrowsThroughBinding()
-		if namesPart and (conflict == HeldConflict.replaced or conflict == HeldConflict.changed or conflict == HeldConflict.exchanged) then return not toCoroutine
-		if conflict != HeldConflict.ended then return false
-		// What the statement makes lives to its end, and through a walk of it. A function ends what it made where it returns, and
-		// a lazy argument where it was made.
-		// An arm and the two sides of a try end what they make, and a lent place that a lazy argument makes lives with it.
-		// A record that is lent is no cursor that a for may advance.
-		if destination == HeldDestination.forSubject and held == HeldKind.element and source != HeldOrigin.walked then return false
-		if destination == HeldDestination.beside or destination == HeldDestination.forSubject then return source != HeldOrigin.conditional and source != HeldOrigin.matched and source != HeldOrigin.tryFallback
-		if destination == HeldDestination.lazyArgument then return held == HeldKind.place or held == HeldKind.boxed
-		// An arm of a match binds what a case holds after the arm that made it has ended it.
-		if destination == HeldDestination.matchBinding then return held == HeldKind.cursor and source != HeldOrigin.conditional and source != HeldOrigin.matched and source != HeldOrigin.tryFallback and source != HeldOrigin.tupleMember
-		if destination == HeldDestination.returned or destination == HeldDestination.thrown then return false
 		return match source 'source'
 			called or
 			calledOwner or
@@ -1394,7 +1524,7 @@ type HeldCell
 			// A coroutine takes over the record of an interface value that the statement makes.
 			omittedField gives self.defaultedField() and toCoroutine
 		end 'source'
-	end 'keeps'
+	end 'keptBySource'
 
 	function isFunction() returns bool
 		return match held 'held'
