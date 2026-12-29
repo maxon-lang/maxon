@@ -41,6 +41,8 @@ let testTokens = 3 as Count
 
 let testStateIndex = 0 as Count
 
+let testUntold = 8 as Count
+
 // Ids below this one cover those of the program's timers, one for each thread that runs green threads.
 let testTimerIds = 64 as Count
 
@@ -49,7 +51,7 @@ function main() returns ExitCode
 		// A program that waits has the scheduler, so main runs on a green thread.
 		sleepMs(0)
 		if ownArgument(verbArgument) == testVerb 'child'
-			tellTest(ownArgument(2), line: "{testStateName(testState())}, {"a mark" if testMarked() else "no mark"}")
+			tellTest(ownArgument(2), line: "{testStateName(testState(signalSetBit(profileSignal)))}, {"a mark" if testMarked() else "no mark"}")
 			return 0
 		end 'child'
 		testHoldsChange(schedulerOfThread(), clear: 0, add: testWatch)
@@ -74,19 +76,31 @@ end 'main'
 
 #if os(Linux) or os(macOS)
 	// testState is what this process does with SIGPROF: 1 for one that its thread blocks, 2 for one that has another action than the default,
-	// and 4 for a timer of processor time or an ITIMER_PROF of its own.
-	function testState() returns Count
+	// 4 for a timer of processor time or an ITIMER_PROF of its own, and testUntold where the system did not tell all. It is asked in the worker of a foreign
+	// library too, where nothing may panic, so it is given the bit of SIGPROF in a set.
+	function testState(profileBit Count) returns Count
 		var state = 0 as Count
-		if (signalsBlocked() and signalSetBit(profileSignal)) != 0 then state = 1
+		var blocked = 0 as Count
+		if not testMaskRead(__Raw.addressOf(blocked)) then return testUntold
+		if (blocked and profileBit) != 0 then state = 1
 		let found = __Raw.frameBuffer(sigactionBytes)
-		if failed(signalActionReadResult(profileSignal, found: found)) then panic("the action of SIGPROF was not read")
+		if failed(signalActionReadResult(profileSignal, found: found)) then return state or testUntold
 		if __Raw.loadWord(found, offset: 0) != 0 then state = state or 2
-		if testTimerFound() then state = state or 4
-		return state
+		return state or testTimerState()
 	end 'testState'
 
+	// testMaskRead writes the set of the signals that the running thread blocks, and is whether the system told it.
+	function testMaskRead(signals Count) returns bool
+		#if os(Linux)
+			return not failed(__Raw.syscall4(linuxSysRtSigprocmask, arg1: linuxSigBlock, arg2: 0, arg3: signals, arg4: linuxSignalMaskBytes))
+		#else
+			__Raw.storeWord(signals, offset: 0, value: signalsBlocked())
+			return true
+		#endif
+	end 'testMaskRead'
+
 	function testStateName(state Count) returns String
-		return "SIGPROF {"let through" if (state and 1) == 0 else "blocked"}, {"by default" if (state and 2) == 0 else "handled"}, {"no timer" if (state and 4) == 0 else "a timer"}"
+		return "SIGPROF {"let through" if (state and 1) == 0 else "blocked"}, {"by default" if (state and 2) == 0 else "handled"}, {"no timer" if (state and 4) == 0 else "a timer"}{"" if (state and testUntold) == 0 else ", and the system did not tell all"}"
 	end 'testStateName'
 
 	// testHasTimers is whether the program has the sources of SIGPROF that Linux gives a CPU profile, the thread's timer and the
@@ -99,18 +113,23 @@ end 'main'
 		#endif
 	end 'testHasTimers'
 
-	// testTimerFound is whether this process has a timer: an ITIMER_PROF, or a timer of timer_create among the first ids.
-	function testTimerFound() returns bool
+	// testTimerState is the part of testState that tells of a timer: an ITIMER_PROF, or a timer of timer_create among the first ids. It leaves
+	// the process none of them.
+	function testTimerState() returns Count
 		#if os(Linux)
-			var found = processTimerMicros() != 0
+			let itimer = __Raw.frameBuffer(linuxItimervalBytes)
+			if not processTimerStopped(itimer) then return testUntold
+			let left = __Raw.wrappingAdd(itimer, right: linuxItimervalValueOffset)
+			var state = 0 as Count
+			if __Raw.loadWord(left, offset: 0) != 0 or __Raw.loadWord(left, offset: linuxTimevalMicrosOffset) != 0 then state = 4
 			for id in 0 upto testTimerIds 'ids'
-				if not failed(__Raw.syscall1(linuxSysTimerDelete, arg1: id)) then found = true
+				if not failed(__Raw.syscall1(linuxSysTimerDelete, arg1: id)) then state = 4
 			end 'ids'
-			return found
+			return state
 		#else
-			return false
+			return 0
 		#endif
-	end 'testTimerFound'
+	end 'testTimerState'
 
 	function testMarked() returns bool
 		return __Raw.loadAcquire(__Raw.threadContext(), offset: contextProfileMarkOffset) != openToProfiles or __Raw.loadWord(__Raw.cpuProfileAddress(), offset: cpuProfileThreadsMarkOffset) != noProfileMark
@@ -164,14 +183,15 @@ end 'main'
 	function testForeign()
 		let worker = handWorker()
 		handKnown(worker, index: testStateIndex, code: __Raw.codeAddress("testForeignState"))
-		done(worker, status: callOfWords(worker, index: testStateIndex, words: 1), step: "the call of a function of the test's")
+		done(worker, status: callOfWords(worker, index: testStateIndex, words: 1, first: signalSetBit(profileSignal)), step: "the call of a function of the test's")
 		print("a foreign library's worker: {testStateName(foreignResult(worker))}\n")
 		foreignClose(worker)
 	end 'testForeign'
 
 	// testForeignState is called as C's stub in the worker.
 	function testForeignState(call Count) returns Count
-		return testState()
+		__Raw.standsForC()
+		return testState(handArgument(call, index: 0))
 	end 'testForeignState'
 
 	function testArguments(rendezvous Count) returns Count

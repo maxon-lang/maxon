@@ -296,18 +296,24 @@
 		// callLine reads the line that /proc/<pid>/syscall holds into a buffer of callLineBytes, and gives its length: the call's number, its
 		// arguments, the stack pointer and the program counter.
 		export function callLine(pid Count, buffer Count) returns Count
+			let length = callLineRead(pid, buffer: buffer)
+			if failed(length) or length == 0 then panic("the system call of process {pid} is not to be read")
+			return length
+		end 'callLine'
+
+		// callLineRead is callLine, but gives the system's refusal, or 0 for a line that is empty.
+		function callLineRead(pid Count, buffer Count) returns Count
 			let path = __Raw.frameBuffer(callPathBytes)
 			var at = storeNextText(path, offset: 0, text: "/proc/")
 			at = storeNextDecimal(path, offset: at, n: pid)
 			at = storeNextText(path, offset: at, text: "/syscall")
 			__Raw.storeByte(path, offset: at, value: 0)
 			let fd = __Raw.syscall4(linuxSysOpenat, arg1: atCwd(), arg2: path, arg3: linuxOpenCloseOnExec, arg4: 0)
-			if failed(fd) then panic("the system call of process {pid} is not to be read")
+			if failed(fd) then return fd
 			let length = readRetrying(fd, buffer: buffer, length: callLineBytes)
 			closeFd(fd)
-			if failed(length) or length == 0 then panic("the system call of process {pid} is not read")
 			return length
-		end 'callLine'
+		end 'callLineRead'
 
 		function isInCall(pid Count) returns bool
 			let line = __Raw.frameBuffer(callLineBytes)
@@ -315,8 +321,12 @@
 			return __Raw.loadByte(line, offset: 0) != lineRuns
 		end 'isInCall'
 
+		// isAsleepInSystem is isInCall for a function in C's place too (awaitAsleepInSystem), which may not panic.
 		function isAsleepInSystem(thread Count) returns bool
-			return isInCall(thread)
+			let line = __Raw.frameBuffer(callLineBytes)
+			let length = callLineRead(thread, buffer: line)
+			if failed(length) or length == 0 then servedRefusalWritten("the system call of a thread of the test is not to be read\n")
+			return __Raw.loadByte(line, offset: 0) != lineRuns
 		end 'isAsleepInSystem'
 
 		// hasThreadLeft asks by a signal of 0, which is sent to nobody.

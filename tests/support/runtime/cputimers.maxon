@@ -111,14 +111,20 @@
 	// processTimerMicros is the period of ITIMER_PROF in microseconds, or 0 where it is not set, which the look leaves as it was: setitimer
 	// alone gives what it was, so it stops the timer and sets it again.
 	export function processTimerMicros() returns Count
-		let none = __Raw.frameBuffer(linuxItimervalBytes)
-		fillWords(none, bytes: linuxItimervalBytes, word: 0)
 		let found = __Raw.frameBuffer(linuxItimervalBytes)
-		if failed(__Raw.syscall3(linuxSysSetitimer, arg1: linuxItimerProf, arg2: none, arg3: found)) then panic("the itimer was not read")
+		if not processTimerStopped(found) then panic("the itimer was not read")
 		if timevalMicros(__Raw.wrappingAdd(found, right: linuxItimervalValueOffset)) == 0 then return 0
 		if failed(__Raw.syscall3(linuxSysSetitimer, arg1: linuxItimerProf, arg2: found, arg3: noOldTimerValue)) then panic("the itimer was not set again")
 		return timevalMicros(__Raw.wrappingAdd(found, right: linuxItimervalIntervalOffset))
 	end 'processTimerMicros'
+
+	// processTimerStopped stops ITIMER_PROF, writes what it was to found, and is whether the system did so. A function in C's place in a foreign
+	// library's worker may call it.
+	export function processTimerStopped(found Count) returns bool
+		let none = __Raw.frameBuffer(linuxItimervalBytes)
+		fillWords(none, bytes: linuxItimervalBytes, word: 0)
+		return not failed(__Raw.syscall3(linuxSysSetitimer, arg1: linuxItimerProf, arg2: none, arg3: found))
+	end 'processTimerStopped'
 
 	function timevalMicros(time Count) returns Count
 		let seconds = __Raw.loadWord(time, offset: 0)

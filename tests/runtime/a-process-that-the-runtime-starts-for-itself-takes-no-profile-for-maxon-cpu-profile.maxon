@@ -42,12 +42,17 @@ function main() returns ExitCode
 end 'main'
 
 #if os(Windows) or os(Linux) or os(macOS)
-	// testForeignFinds is called as C's stub in the worker, whose program's code it is. On Linux it takes no lock of the runtime's: the word
-	// that names a thread's context is the C library's there, and the count of the locks that a thread holds lies on the C library's rseq area,
-	// for a change of which the kernel ends the process by SIGSEGV as it next stops the thread.
+	// testForeignFinds is called as C's stub in the worker, whose program's code it is. On Linux the C library reads the environment: the
+	// runtime's own look at it may take a lock and panic, and the thread has no context there.
 	function testForeignFinds(call Count) returns Count
+		__Raw.standsForC()
 		#if os(Windows)
 			let isSet = environmentIsSet(cpuProfileVariable)
+		#elseif os(Linux)
+			let served = wordAt(__Raw.foreignWorkersAddress(), offset: 0)
+			let getenv = foreignFunctionIn(served, library: 0, name: __Raw.stringBytes("getenv"))
+			if getenv == 0 then servedRefusalWritten("the test did not find getenv\n")
+			let isSet = roleCalled(served, kind: workerImportDlsym, address: getenv, first: __Raw.stringBytes(cpuProfileVariable), second: 0) != 0
 		#else
 			let isSet = heldValue(cpuProfileVariable) != noBox
 		#endif

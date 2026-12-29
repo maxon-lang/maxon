@@ -21,7 +21,7 @@ that calls one, as `maxon waitscan` finds them (`maxon-bin/waitscan/`, whose lis
 A call that `async` starts runs beside the loop, which does not wait for it.
 
 Also held is a `while` that **ends on time alone**: at least one way out of it lies under a clock reading (`monotonicNanos`,
-`nanotime`, `eventDeadline`, `Clock.nowMs`, `nowNanos`, `elapsedMs`, `elapsedNanos`, `remainingMs`), and every way out under
+`nanotime`, `eventDeadline`, `foreignTicks`, `Clock.nowMs`, `nowNanos`, `elapsedMs`, `elapsedNanos`, `remainingMs`), and every way out under
 nothing but clock readings and values that the loop cannot change (CLI_REFERENCE.md, `waitscan`). A `for` is never one, since its
 range or collection ends it. A way out under a state, one under no condition, a call that the scan cannot see into, as one of
 another file, and anything else it cannot tell count as a state's, so the step refuses nothing on a guess.

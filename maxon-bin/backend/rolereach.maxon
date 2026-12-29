@@ -9,7 +9,7 @@
 // Every function with an entry check or an area names code that reads the context: what grows a stack, and what gives an area another
 // block (stackGrowth). A role that has no context runs none of it: its stack record has no limit, and the walk holds the areas of its
 // deepest chain of calls to the first block (RoleReach.areaBytes). A program of the user's adds no function to a role, so none meets a
-// refusal: each is an error of the runtime's, or of the compiler's.
+// refusal: each is an error of the runtime's, of a test's of the runtime (__Raw.standsForC), or of the compiler's.
 
 // RoleCallTargets is where the calls through a register of a function go: to code of the image, which the walk then goes on from, or out
 // of it, for a reason.
@@ -46,19 +46,26 @@ type RoleReach
 	var stops as ast.StringList
 	// areaBytes is the most that the areas of a chain of its calls may take together, in a role that has nothing to grow an area by.
 	var areaBytes as Option with Count
+	// stackBytes is the most that the frames of a chain of its calls may take together, where the role says how much stack it has.
+	var stackBytes as Option with Count
 
-	static function make(consumes name String, consumes roots ast.StringList, consumes calls RoleCalls, consumes stops ast.StringList = ast.StringList.create(0), consumes areaBytes Option with Count = Option.none) returns RoleReach
-		return RoleReach{name: name, roots: roots, calls: calls, stops: stops, areaBytes: areaBytes}
+	static function make(consumes name String, consumes roots ast.StringList, consumes calls RoleCalls, consumes stops ast.StringList = ast.StringList.create(0), consumes areaBytes Option with Count = Option.none, consumes stackBytes Option with Count = Option.none) returns RoleReach
+		return RoleReach{name: name, roots: roots, calls: calls, stops: stops, areaBytes: areaBytes, stackBytes: stackBytes}
 	end 'make'
+
+	function roomOf(measure RoleMeasure) returns Option with Count
+		return match measure 'measure'
+			areas gives areaBytes.clone()
+			stack gives stackBytes.clone()
+		end 'measure'
+	end 'roomOf'
 
 	// ofCallbacks is the role of the worker's code that C calls the program by, on a system: the slots with their entry and what the system asks of its
 	// frame, and routines, by which the arguments and the result of the image's callback types cross. A thread that C made may run it, so it has no
 	// context anywhere, and its areas are in the one block that an entry from C makes (emitX64EnterFromC). The runtime calls the routines by the
 	// addresses that the program told the worker, and a stub for a request that is made during the callback.
 	static function ofCallbacks(system ast.TargetSystem, routines ast.StringList, signatures ast.ForeignSignatures) returns RoleReach
-		var calls = foreignStubCalls(foreignStubSymbolsOf(signatures))
-		calls.push(RoleCall.make(ir.rtSymbol(ir.Rt.rtForeignEntered).clone(), targets: RoleCallTargets.code(routines.clone())))
-		return RoleReach.make(callbackRoleName, roots: callbackRoots(routines), calls: calls, stops: callbackStops(system), areaBytes: Option.some(entryAreaBytes))
+		return RoleReach.make(callbackRoleName, roots: callbackRoots(routines), calls: callbackCalls(routines, signatures: signatures), stops: callbackStops(system), areaBytes: Option.some(entryAreaBytes))
 	end 'ofCallbacks'
 
 	// ofForeignWorker is the role of the worker of a foreign library: entry is its code before libc's start, which calls that through its
@@ -72,8 +79,16 @@ type RoleReach
 		roots.push(entry.clone())
 		roots.push(main.clone())
 		roots.append(stubs)
-		return RoleReach.make("the foreign worker's role", roots: roots, calls: calls, stops: contextlessStops(), areaBytes: Option.some(blockReach(systemAreaBytes)))
+		return RoleReach.make("the foreign worker's role", roots: roots, calls: calls, stops: contextlessStops(), areaBytes: Option.some(blockReach(systemAreaBytes)), stackBytes: Option.some(workerStackRoom()))
 	end 'ofForeignWorker'
+
+	// ofStandIns is the role of the functions of a test that stand in the place of a stub in the worker (__Raw.standsForC): the worker calls them as it
+	// calls a stub, on its own stack record, so they have what its chain down to that call leaves of its areas and of its stack (RoomLeft). Such a
+	// function may call the code of an entry from C as C would, which then runs on the same record. That a request made meanwhile may have
+	// the worker call another of these functions there, or on the record of an entry that C made, no call names, and the walk does not count it.
+	static function ofStandIns(functions ast.StringList, routines ast.StringList, signatures ast.ForeignSignatures, left RoomLeft) returns RoleReach
+		return RoleReach.make("a function that stands for C", roots: functions.clone(), calls: callbackCalls(routines, signatures: signatures), stops: contextlessStops(), areaBytes: Option.some(left.areas), stackBytes: Option.some(left.stack))
+	end 'ofStandIns'
 
 	// ofThreadEnd is the role of the function that macOS calls as C ends the serving thread of a worker, by rt.calledByC: the system has taken the
 	// thread's context by then. The door of a call into the system calls where it stands on such a thread, so the walk ends there.
@@ -85,6 +100,34 @@ type RoleReach
 end 'RoleReach'
 
 let callbackRoleName = "the foreign worker's callback entry"
+
+// The soft limit of a stack that Linux starts a process with (_STK_LIM, include/uapi/linux/resource.h), of which the arguments and the environment
+// may take a quarter (execve(2), "Limits on size of arguments and environment").
+let linuxStackLimit = 8 * 1024 * 1024 as Count
+
+let argumentsShare = 4 as Count
+
+// workerStackRoom is what a worker's own code has of the stack that the system started it with, under its areas.
+function workerStackRoom() returns Count
+	return try linuxStackLimit - linuxStackLimit / argumentsShare - ownAreasBytes() otherwise panic("link: the areas of a worker's stack take all of it")
+end 'workerStackRoom'
+
+// RoomLeft is what the chains of a role leave at a call of the areas and of the stack that the role has.
+type RoomLeft
+	var areas as Count
+	var stack as Count
+
+	static function make(areas Count, stack Count) returns RoomLeft
+		return RoomLeft{areas: areas, stack: stack}
+	end 'make'
+end 'RoomLeft'
+
+// callbackCalls are the calls through a register of the code that serves a callback: of a stub, for a request that is made meanwhile, and of routines.
+function callbackCalls(routines ast.StringList, signatures ast.ForeignSignatures) returns RoleCalls
+	var calls = foreignStubCalls(foreignStubSymbolsOf(signatures))
+	calls.push(RoleCall.make(ir.rtSymbol(ir.Rt.rtForeignEntered).clone(), targets: RoleCallTargets.code(routines.clone())))
+	return calls
+end 'callbackCalls'
 
 // callbackRoots are where the code of a callback in the worker starts: at the slots, and at the routines of the image's callback types.
 function callbackRoots(routines ast.StringList) returns ast.StringList
@@ -198,59 +241,135 @@ type RoleWalk
 	end 'goesOn'
 end 'RoleWalk'
 
-// RoleAreas is what the areas of the chains of calls from each step of a role take together, a reference to code counted as a call of it.
-type RoleAreas
+// RoleMeasure is what a role's chains of calls are measured in: the areas of their functions, or the stack that the frames take.
+enum RoleMeasure
+	areas
+	stack
+
+	function bytesOf(section CodeSection) returns Count
+		return match self 'measure'
+			areas gives section.areaBytes
+			// Code that says nothing of its stack is held elsewhere to the most that hand-written code takes (entrychecks.maxon).
+			stack gives section.stackBytes if section.stackKnown else handWrittenChainBytes
+		end 'measure'
+	end 'bytesOf'
+
+	function noun() returns String
+		return match self 'measure'
+			areas gives "areas"
+			stack gives "stack"
+		end 'measure'
+	end 'noun'
+end 'RoleMeasure'
+
+let roleMeasures = [RoleMeasure.areas, RoleMeasure.stack]
+
+// RoleDepths is what the chains of calls from each step of a role take together in a measure, a reference to code counted as a call of it: all of
+// each chain, or where there is a last step the part of it from the step to that one, of the chains that come there.
+type RoleDepths
+	var measure as RoleMeasure
+	var last as Option with Count
 	var state as Array with CheckState
 	var depth as project.CountList
+	// counts is whether a chain from the step is one that is measured.
+	var counts as Array with bool
 	// comesBack is a step that a chain comes back to, if one does: such a chain has no bound.
 	var comesBack as Option with Count
 
-	static function of(steps Count) returns RoleAreas
-		return RoleAreas{state: Array.filled(steps, value: CheckState.unseen), depth: project.CountList.filled(steps, value: 0), comesBack: Option.none}
+	static function of(steps Count, measure RoleMeasure, consumes last Option with Count = Option.none) returns RoleDepths
+		return RoleDepths{measure: measure, last: last, state: Array.filled(steps, value: CheckState.unseen), depth: project.CountList.filled(steps, value: 0), counts: Array.filled(steps, value: false), comesBack: Option.none}
 	end 'of'
 
+	function isCounted(step Count) returns bool
+		return try counts.get(step) otherwise panic("RoleDepths: a step past the last")
+	end 'isCounted'
+
 	function below(mutates self, walk RoleWalk, links LinkUnitList, step Count) returns Count
-		match (try state.get(step) otherwise panic("RoleAreas: a step past the last")) 'state'
+		match (try state.get(step) otherwise panic("RoleDepths: a step past the last")) 'state'
 			settled then return table.itemAt(depth, at: step)
 			open then comesBack = Option.some(step)
 			unseen then break 'state'
 		end 'state'
 		if comesBack.isSome() then return 0
-		try state.set(step, value: CheckState.open) otherwise panic("RoleAreas: a step past the last")
+		try state.set(step, value: CheckState.open) otherwise panic("RoleDepths: a step past the last")
+		let ends = last.isSome() and last.clone().unwrap() == step
+		var isCounted = ends or not last.isSome()
 		var most = 0 as Count
-		for to in (try walk.onTo.get(step) otherwise panic("RoleWalk: a step past the last")).clone() 'calls'
-			most = maxOf(most, b: self.below(walk, links: links, step: to))
-		end 'calls'
+		if not ends 'on'
+			for to in (try walk.onTo.get(step) otherwise panic("RoleWalk: a step past the last")).clone() 'calls'
+				let under = self.below(walk, links: links, step: to)
+				if comesBack.isSome() then return 0
+				if not self.isCounted(to) then continue 'calls'
+				isCounted = true
+				most = maxOf(most, b: under)
+			end 'calls'
+		end 'on'
 		let here = walk.stepAt(step)
-		let all = addCounts(most, b: (try links.get(here.unit) otherwise panic("links: index out of range")).sectionAt(here.section).areaBytes)
+		let all = addCounts(most, b: measure.bytesOf((try links.get(here.unit) otherwise panic("links: index out of range")).sectionAt(here.section)))
 		table.setItemAt(depth, at: step, value: all)
-		try state.set(step, value: CheckState.settled) otherwise panic("RoleAreas: a step past the last")
+		try counts.set(step, value: isCounted) otherwise panic("RoleDepths: a step past the last")
+		try state.set(step, value: CheckState.settled) otherwise panic("RoleDepths: a step past the last")
 		return all
 	end 'below'
-end 'RoleAreas'
+end 'RoleDepths'
 
-// roleAreaProblems is why the areas of a role that has nothing to grow one by may pass the room that it has for them.
-function roleAreaProblems(walk RoleWalk, links LinkUnitList, role RoleReach) returns ast.StringList
+// roleDepthProblems is why the chains of a role that has nothing to grow by may pass the room that it has in a measure.
+function roleDepthProblems(walk RoleWalk, links LinkUnitList, role RoleReach, measure RoleMeasure) returns ast.StringList
 	var problems = ast.StringList.create(0)
-	if not role.areaBytes.isSome() then return problems
-	let room = role.areaBytes.clone().unwrap()
-	var areas = RoleAreas.of(walk.steps.count())
+	if not role.roomOf(measure).isSome() then return problems
+	let room = role.roomOf(measure).unwrap()
+	var depths = RoleDepths.of(walk.steps.count(), measure: measure)
 	for step in 0 upto role.roots.count() 'roots'
-		let taken = areas.below(walk, links: links, step: step as Count)
-		match areas.comesBack 'comesBack'
-			some(back) then problems.push("{role.name} comes back to a function that it runs in, so its areas have no bound: {walk.stepAt(back).chain}")
+		let taken = depths.below(walk, links: links, step: step as Count)
+		match depths.comesBack 'comesBack'
+			some(back) then problems.push("{role.name} comes back to a function that it runs in, so its {measure.noun()} have no bound: {walk.stepAt(back).chain}")
 			none then break 'comesBack'
 		end 'comesBack'
 		if problems.count() > 0 then return problems
-		if taken > room then problems.push("{role.name} takes {taken} bytes of areas from {walk.stepAt(step as Count).chain}, past the {room} that it has")
+		if taken > room then problems.push("{role.name} takes {taken} bytes of {measure.noun()} from {walk.stepAt(step as Count).chain}, past the {room} that it has")
 	end 'roots'
 	return problems
-end 'roleAreaProblems'
+end 'roleDepthProblems'
+
+// roomLeftAt is what the chains of a role that has a bound of both measures leave where one of callers calls through its register: the least, over the
+// roots, the callers and the chains between them.
+function roomLeftAt(walk RoleWalk, links LinkUnitList, symbols SymbolIds, defined LinkTargetList, role RoleReach, callers ast.StringList) returns RoomLeft
+	return RoomLeft.make(measureLeftAt(walk, links: links, symbols: symbols, defined: defined, role: role, callers: callers, measure: RoleMeasure.areas), stack: measureLeftAt(walk, links: links, symbols: symbols, defined: defined, role: role, callers: callers, measure: RoleMeasure.stack))
+end 'roomLeftAt'
+
+function measureLeftAt(walk RoleWalk, links LinkUnitList, symbols SymbolIds, defined LinkTargetList, role RoleReach, callers ast.StringList, measure RoleMeasure) returns Count
+	var most = 0 as Count
+	for caller in callers 'callers'
+		let at = roleCode(links, symbols: symbols, defined: defined, symbol: caller, role: role)
+		let known = try walk.stepOf.get(at.unit).get(at.part) otherwise panic("RoleWalk: a section past the link's")
+		if known == 0 then panic("link: {role.name} never comes to {caller}, which it is said to call a stub by")
+		var depths = RoleDepths.of(walk.steps.count(), measure: measure, last: Option.some(table.predecessor(known)))
+		for step in 0 upto role.roots.count() 'roots'
+			let taken = depths.below(walk, links: links, step: step as Count)
+			if depths.comesBack.isSome() then panic("link: {role.name} comes back to a function that it runs in, and its own check did not say so")
+			if depths.isCounted(step as Count) then most = maxOf(most, b: taken)
+		end 'roots'
+	end 'callers'
+	let room = match role.roomOf(measure) 'room'
+		some(bytes) gives bytes
+		none gives panic("link: {role.name} says no bound of its {measure.noun()}")
+	end 'room'
+	return try room - most otherwise panic("link: {role.name} has nothing left of its {measure.noun()} where it calls a stub, and its own check did not say so")
+end 'measureLeftAt'
 
 // roleReachProblems is why the live code of a role is refused, one text for each section that it may not reach, with the chain to it. The
 // walk goes no further from a section that reads the context, since all that only it reaches goes with it.
 function roleReachProblems(links LinkUnitList, units LinkUnits, symbols SymbolIds, defined LinkTargetList, role RoleReach) returns ast.StringList
 	var problems = ast.StringList.create(0)
+	let walk = roleWalked(links, units: units, symbols: symbols, defined: defined, role: role, problems: problems)
+	for measure in roleMeasures 'measures'
+		problems.append(roleDepthProblems(walk, links: links, role: role, measure: measure))
+	end 'measures'
+	return problems
+end 'roleReachProblems'
+
+// roleWalked is the walk of a role, which adds to problems each section that the role may not reach.
+function roleWalked(links LinkUnitList, units LinkUnits, symbols SymbolIds, defined LinkTargetList, role RoleReach, mutates problems ast.StringList) returns RoleWalk
 	var walk = RoleWalk.of(links)
 	for root in role.roots 'roots'
 		_ = walk.reach(roleCode(links, symbols: symbols, defined: defined, symbol: root, role: role), chain: root.clone())
@@ -284,9 +403,8 @@ function roleReachProblems(links LinkUnitList, units LinkUnits, symbols SymbolId
 		end 'words'
 		at = table.successor(at)
 	end 'steps'
-	problems.append(roleAreaProblems(walk, links: links, role: role))
-	return problems
-end 'roleReachProblems'
+	return walk
+end 'roleWalked'
 
 // roleCode is where the code is that a role names, which has to be in the image: a role whose code is not where it says would pass unread.
 function roleCode(links LinkUnitList, symbols SymbolIds, defined LinkTargetList, symbol String, role RoleReach) returns LinkTarget
@@ -311,26 +429,57 @@ end 'roleTargetsOf'
 // requireRoleReach fails the link of an image in which the code of a role reaches the thread's context, or calls code that nothing names.
 // The runtime is at fault, and never the program, which adds no code of its own to a role: it ends the compiler as any other fault of its own.
 function requireRoleReach(links LinkUnitList, units LinkUnits, symbols SymbolIds, defined LinkTargetList, role RoleReach)
-	let problems = roleReachProblems(links, units: units, symbols: symbols, defined: defined, role: role)
-	if problems.count() > 0 then panic("link: {problems.joined(separator: "\nlink: ")}")
+	requireNoProblem(roleReachProblems(links, units: units, symbols: symbols, defined: defined, role: role))
 end 'requireRoleReach'
+
+function requireNoProblem(problems ast.StringList)
+	if problems.count() > 0 then panic("link: {problems.joined(separator: "\nlink: ")}")
+end 'requireNoProblem'
 
 // The functions of the runtime that call a stub by its address, by their link names.
 let foreignStubCallers = [ir.foreignStubCaller]
 
-// requireForeignRoleReach is requireRoleReach of the worker of a foreign library, in an image whose entry goes into that role before the
-// thread has its context: a Linux one that serves foreign types. The workers of Windows and macOS run with a context.
+// requireForeignRoleReach is requireRoleReach of the worker of a foreign library and of the functions of a test that stand for C there.
 function requireForeignRoleReach(links LinkUnitList, units LinkUnits, symbols SymbolIds, defined LinkTargetList, system ast.TargetSystem)
+	requireNoProblem(foreignRoleProblems(links, units: units, symbols: symbols, defined: defined, system: system))
+end 'requireForeignRoleReach'
+
+// foreignRoleProblems is why the code of a worker of a foreign library is refused, in an image whose entry goes into that role before the
+// thread has its context: a Linux one that serves foreign types. Where it is not, it is why the functions of a test that stand for C there are. The
+// workers of Windows and macOS call a stub, and what stands in its place, on a thread with a context and a limit of its stack, where a panic, an
+// allocation and a growth do what they do anywhere: there the mark says alone that a test meant the function for the place (codeRowStandsForC).
+function foreignRoleProblems(links LinkUnitList, units LinkUnits, symbols SymbolIds, defined LinkTargetList, system ast.TargetSystem) returns ast.StringList
 	match system 'system'
 		linux then break 'system'
 		windows or
 		macos or
-		wasi then return
+		wasi then return ast.StringList.create(0)
 	end 'system'
-	if not liveCodeTarget(links, symbols: symbols, defined: defined, symbol: foreignRoleSymbol).isSome() then return
+	if not liveCodeTarget(links, symbols: symbols, defined: defined, symbol: foreignRoleSymbol).isSome() then return ast.StringList.create(0)
 	let signatures = calledSignatures(links, units: units, symbols: symbols, defined: defined, system: system)
-	requireRoleReach(links, units: units, symbols: symbols, defined: defined, role: RoleReach.ofForeignWorker(foreignRoleSymbol, main: foreignRoleMainSymbol, callers: foreignStubCallers, signatures: signatures))
-end 'requireForeignRoleReach'
+	let worker = RoleReach.ofForeignWorker(foreignRoleSymbol, main: foreignRoleMainSymbol, callers: foreignStubCallers, signatures: signatures)
+	let problems = roleReachProblems(links, units: units, symbols: symbols, defined: defined, role: worker)
+	let functions = standInSymbols(links, units: units)
+	if problems.count() > 0 or functions.isEmpty() then return problems
+	// The role has no problem, so the walk finds none again.
+	var none = ast.StringList.create(0)
+	let walk = roleWalked(links, units: units, symbols: symbols, defined: defined, role: worker, problems: none)
+	let left = roomLeftAt(walk, links: links, symbols: symbols, defined: defined, role: worker, callers: foreignStubCallers)
+	let routines = callbackRoutines(links, units: units, symbols: symbols, defined: defined)
+	return roleReachProblems(links, units: units, symbols: symbols, defined: defined, role: RoleReach.ofStandIns(functions, routines: routines, signatures: signatures, left: left))
+end 'foreignRoleProblems'
+
+// standInSymbols are the live functions that stand for C, by the first name of each.
+function standInSymbols(links LinkUnitList, units LinkUnits) returns ast.StringList
+	var functions = ast.StringList.create(0)
+	for i in 0 upto links.count() 'units'
+		let l = links.get(i)
+		for s in 0 upto l.liveCode.count() 'sections'
+			if l.liveCodeAt(s) and l.sectionAt(s).standsForC then functions.push(referrerOf(links, u: units.at(i), unit: i as Count, index: s as Count))
+		end 'sections'
+	end 'units'
+	return functions
+end 'standInSymbols'
 
 // calledSignatures are those of the stubs that the worker can call: one whose table no live code names has no address that a call could take.
 function calledSignatures(links LinkUnitList, units LinkUnits, symbols SymbolIds, defined LinkTargetList, system ast.TargetSystem) returns ast.ForeignSignatures
@@ -344,15 +493,20 @@ end 'calledSignatures'
 // be anywhere as it calls, so that code takes no heap, whose lock the thread below it may hold, and reads no context, which it could come back to moved.
 function requireCallbackReach(links LinkUnitList, units LinkUnits, symbols SymbolIds, defined LinkTargetList, system ast.TargetSystem)
 	if not hasCallbackSlots(links, symbols: symbols, defined: defined) then return
+	let role = RoleReach.ofCallbacks(system, routines: callbackRoutines(links, units: units, symbols: symbols, defined: defined), signatures: calledSignatures(links, units: units, symbols: symbols, defined: defined, system: system))
+	requireRoleReach(links, units: units, symbols: symbols, defined: defined, role: role)
+end 'requireCallbackReach'
+
+// callbackRoutines are the live routines of the image's callback types (RoleReach.ofCallbacks).
+function callbackRoutines(links LinkUnitList, units LinkUnits, symbols SymbolIds, defined LinkTargetList) returns ast.StringList
 	var routines = ast.StringList.create(0)
 	for i in 0 upto units.count() 'units'
 		for def in units.at(i).codeSymbols 'symbols'
 			if ir.isWorkerCallbackSymbol(def.symbol) and not routines.contains(def.symbol) and liveCodeTarget(links, symbols: symbols, defined: defined, symbol: def.symbol).isSome() then routines.push(def.symbol.clone())
 		end 'symbols'
 	end 'units'
-	let role = RoleReach.ofCallbacks(system, routines: routines, signatures: calledSignatures(links, units: units, symbols: symbols, defined: defined, system: system))
-	requireRoleReach(links, units: units, symbols: symbols, defined: defined, role: role)
-end 'requireCallbackReach'
+	return routines
+end 'callbackRoutines'
 
 // requireThreadEndReach is requireRoleReach of what macOS calls as C ends the serving thread of a worker, in an image that has a worker.
 function requireThreadEndReach(links LinkUnitList, units LinkUnits, symbols SymbolIds, defined LinkTargetList)

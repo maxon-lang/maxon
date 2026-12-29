@@ -478,6 +478,86 @@ test 'the role of a foreign worker is its entry, its main and every stub, and on
 	expectRole(u, role: RoleReach.ofForeignWorker(roleRoot, main: roleMiddle, callers: ast.StringList.create(0), signatures: signatures), expected: "the foreign worker's role calls through a register, and nothing says where to: {roleMiddle} -> {workerCaller}", label: "a caller that is not named")
 end 'the role of a foreign worker is its entry, its main and every stub, and only the calls of stubs that it names'
 
+// The worker of workerOfTest: its main goes over workerMiddle to the runtime's function that calls a stub, and to workerAside, which never comes there.
+let workerMiddle = "role::serves"
+
+let workerAside = "role::aside"
+
+let standIn = "app::standsForC"
+
+// What each of the two on the way to the call of a stub takes of the areas and of the stack.
+let wayArea = 32 as Count
+
+let wayStack = 48 as Count
+
+// workerOfTest is the image of a Linux worker and of a function that takes so much and says notes.
+function workerOfTest(area Count, stack Count, notes SectionNotes) returns CodeUnit
+	var u = CodeUnit.new()
+	addSection(u, symbol: roleEntry, stack: 0, returns: true, calls: [foreignRoleSymbol.clone(), standIn])
+	addSection(u, symbol: foreignRoleSymbol, stack: 0, returns: true, calls: [foreignRoleMainSymbol.clone()])
+	addSection(u, symbol: foreignRoleMainSymbol, stack: 0, returns: true, calls: [workerMiddle, workerAside])
+	addSection(u, symbol: workerMiddle, stack: wayStack, returns: true, calls: [ir.foreignStubCaller.clone()])
+	u.setSectionArea(wayArea)
+	addSection(u, symbol: ir.foreignStubCaller, stack: wayStack, returns: true, calls: StringArray.create(0))
+	u.setSectionArea(wayArea)
+	u.noteSection(SectionNote.callsRegister)
+	addSection(u, symbol: workerAside, stack: 100 * wayStack, returns: true, calls: StringArray.create(0))
+	u.setSectionArea(100 * wayArea)
+	addSection(u, symbol: standIn, stack: stack, returns: true, calls: StringArray.create(0))
+	u.setSectionArea(area)
+	for note in notes 'notes'
+		u.noteSection(note)
+	end 'notes'
+	return u
+end 'workerOfTest'
+
+function workerProblems(u CodeUnit, system ast.TargetSystem = ast.TargetSystem.linux) returns String
+	let linked = DepthLink.of(u)
+	return foreignRoleProblems(linked.links, units: linked.units, symbols: linked.symbols, defined: linked.defined, system: system).joined(separator: "\n")
+end 'workerProblems'
+
+// expectWorker holds what the link says of workerOfTest to the expected text, of the unit as it was made and as the build cache keeps it.
+function expectWorker(area Count, stack Count, notes SectionNotes, expected String, label String)
+	let u = workerOfTest(area, stack: stack, notes: notes)
+	table.assertEqStr(workerProblems(u), expected: expected, label: "{label}: a unit made now")
+	table.assertEqStr(workerProblems(keptUnit(u)), expected: expected, label: "{label}: a kept unit")
+end 'expectWorker'
+
+function lessTheWay(room Count, each Count) returns Count
+	return try room - 2 * each otherwise panic("the way to the call of a stub takes all that the worker has")
+end 'lessTheWay'
+
+test 'a function that stands for C has what the worker leaves of its areas and of its stack where it calls a stub, and no more'
+	let marked = [SectionNote.standsForC] as SectionNotes
+	let areas = lessTheWay(blockReach(systemAreaBytes), each: wayArea)
+	let stack = lessTheWay(workerStackRoom(), each: wayStack)
+	expectWorker(areas, stack: stack, notes: marked, expected: "", label: "all that is left")
+	expectWorker(areas + 16, stack: 0, notes: marked, expected: "a function that stands for C takes {areas + 16} bytes of areas from {standIn}, past the {areas} that it has", label: "16 bytes of areas more")
+	expectWorker(0, stack: stack + 16, notes: marked, expected: "a function that stands for C takes {stack + 16} bytes of stack from {standIn}, past the {stack} that it has", label: "16 bytes of stack more")
+	expectWorker(areas + 16, stack: stack + 16, notes: SectionNotes.create(0), expected: "", label: "a function that does not say it")
+end 'a function that stands for C has what the worker leaves of its areas and of its stack where it calls a stub, and no more'
+
+test 'a function that stands for C is refused a read of the context by a link for Linux, whose worker alone has none'
+	let reading = [SectionNote.standsForC, SectionNote.readsContext] as SectionNotes
+	expectWorker(0, stack: 0, notes: reading, expected: "a function that stands for C reaches the thread context: {standIn}", label: "Linux")
+	for system in [ast.TargetSystem.windows, ast.TargetSystem.macos] 'others'
+		table.assertEqStr(workerProblems(workerOfTest(0, stack: 0, notes: reading), system: system), expected: "", label: system.name)
+	end 'others'
+end 'a function that stands for C is refused a read of the context by a link for Linux, whose worker alone has none'
+
+test 'compiled code says that it stands for C on each target, and so does the cache of its unit'
+	for machine in nativeTargets 'targets'
+		var p = ir.irProject(target: machine.clone())
+		for marked in [true, false] 'marks'
+			let decl = addFunction(p, name: "plain{marked}", errTy: ast.noType)
+			var f = countedFunction(decl, counts: false, index: 0)
+			f.standsForC = marked
+			let u = unitOf(p, f: f)
+			table.assertEqStr("{onlySection(u).standsForC} {onlySection(keptUnit(u)).standsForC}", expected: "{marked} {marked}", label: "{machine.name()}: made and kept")
+		end 'marks'
+	end 'targets'
+end 'compiled code says that it stands for C on each target, and so does the cache of its unit'
+
 // A worker of a foreign library on macOS has its thread's context, so the link of its image asks nothing of what its role reads.
 test 'the link of a macOS image passes the role of a foreign worker that reads the context'
 	let macos = ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.macos)
