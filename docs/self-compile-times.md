@@ -2217,6 +2217,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-29 16:16:40 | c2bfc86c | A program that ends by itself leaves no child of a start, and an end of the descendants judges no process of a later start | 577710 | 10673 | 10531 | 10207 | 28275456 | 2133.4 | 2249.9 | eric-pc x64-windows | Lint +2.9% since 1860e96c, Instructions +4.37% since f885fe9b | 5396 | 125473 | 1.3 | 2.2 | 1.1 | 34334 | — | 286162095423 (index 98.310553, 10f6d48b) |
 | 2026-12-29 16:23:49 | 35494598 | Fix ByteReader stated counts, unnamed file errors, and quadratic nesting | 577860 | 10928 | 10655 | 9896 | 28282624 | 2159.9 | 2273.3 | eric-pc x64-windows | Instructions +3.66% since f885fe9b | 5466 | 125473 | 0.6 | 1.3 | 0.4 | 32202 | — | 283537784896 (index 97.637443, 10f6d48b) |
 | 2026-12-29 16:30:48 | 39d5486c | The machine model ends a foreign library's worker at any step, and 26 cases of foreign libraries run on it whole | 578136 | 10916 | 10272 | 10047 | 28295104 | 2156.4 | 2273.2 | eric-pc x64-windows | Instructions +3.79% since f885fe9b | 5435 | 125744 | 2.7 | 0.7 | 1.3 | 32662 | — | 284130970883 (index 97.765674, per 1000 lines) |
+| 2026-12-29 16:32:00 | 31851772 | A program takes a CPU profile of itself with CpuProfile, and maxon profile report prints it | 578309 | 10531 | 10416 | 10123 | 28321216 | 2160.5 | 2276.6 | eric-pc x64-windows | Instructions +3.67% since f885fe9b | 5430 | 125770 | 0.4 | 0.5 | 0.4 | 32976 | — | 283863674002 (index 97.646094, per 1000 lines) |
 
 ## Accepted rises
 
@@ -3600,6 +3601,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-29 16:16:40 | c2bfc86c | eric-pc x64-windows | 6 | 51522939 | 11424.6 | 15468 | 1195.9 | 1.998 | 2.07 | 1.79 | — | 31707705 | 2.000 |
 | 2026-12-29 16:23:49 | 35494598 | eric-pc x64-windows | 6 | 51673829 | 11507.6 | 15484 | 1202.5 | 1.998 | 2.20 | 1.82 | — | 31830164 | 2.000 |
 | 2026-12-29 16:30:48 | 39d5486c | eric-pc x64-windows | 6 | 51674247 | 11507.9 | 15656 | 1195.9 | 1.998 | 2.17 | 1.80 | — | 31830164 | 2.000 |
+| 2026-12-29 16:32:00 | 31851772 | eric-pc x64-windows | 6 | 51679909 | 11508.2 | 15468 | 1198.1 | 1.998 | 2.01 | 1.78 | — | 31832799 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
