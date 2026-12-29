@@ -389,3 +389,23 @@ test 'arm64 lowers and encodes opLoadAcquire to Ldar and opStoreRelease to Stlr'
 		end 'ordered'
 	end 'systems'
 end 'arm64 lowers and encodes opLoadAcquire to Ldar and opStoreRelease to Stlr'
+
+function expectArm64Run(regs Array with target.Arm64Register, vector bool, disp FullRangeInt, load bool, hex String, label String)
+	var u = CodeUnit.new()
+	arm64AccessRegisterRun(u, regs: regs, vector: vector, base: arm64FramePointer, disp: disp, load: load)
+	let expected = try Hex.decode(hex) otherwise panic("{label}: bad hex")
+	if u.asm.code.count() != expected.count() then panic("{label}: size mismatch")
+	a64ExpectWords(u.asm.code, at: 0, expected: expected, label: label)
+end 'expectArm64Run'
+
+test 'arm64AccessRegisterRun pairs adjacent registers and rebases far offsets into x17'
+	let gprEven = [target.Arm64Register.x19, target.Arm64Register.x20, target.Arm64Register.x21, target.Arm64Register.x22] as Array with target.Arm64Register
+	let gprOdd = [target.Arm64Register.x19, target.Arm64Register.x20, target.Arm64Register.x21] as Array with target.Arm64Register
+	let fprOdd = [arm64VectorOfNumber(8), arm64VectorOfNumber(9), arm64VectorOfNumber(10)] as Array with target.Arm64Register
+	expectArm64Run(gprEven, vector: false, disp: 16, load: false, hex: "b35301a9b55b02a9", label: "gpr even store")
+	expectArm64Run(gprEven, vector: false, disp: 16, load: true, hex: "b35341a9b55b42a9", label: "gpr even load")
+	expectArm64Run(gprOdd, vector: false, disp: 24, load: false, hex: "b3d301a9b51700f9", label: "gpr odd store")
+	expectArm64Run(fprOdd, vector: true, disp: 48, load: true, hex: "a827436daa2340fd", label: "fpr odd load")
+	expectArm64Run(gprOdd, vector: false, disp: 520, load: false, hex: "b1230891335200a9350a00f9", label: "far gpr odd store")
+	expectArm64Run(fprOdd, vector: true, disp: 4112, load: true, hex: "b1074091314200912826406d2a0a40fd", label: "far fpr odd load")
+end 'arm64AccessRegisterRun pairs adjacent registers and rebases far offsets into x17'

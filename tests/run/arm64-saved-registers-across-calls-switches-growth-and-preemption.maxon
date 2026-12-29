@@ -1,0 +1,118 @@
+// Callee-saved GPRs and floating-point registers (f64 and f32-range) survive calls, stack switches,
+// stack growth, and preemptive scheduling alongside SIMD-backed byte scans.
+typealias Num = int(-1000000000 to 1000000000)
+
+typealias Small = int(0 to 100)
+
+typealias Depth = int(0 to 2000)
+
+typealias Real = float(-1000000.0 to 1000000.0)
+
+typealias Single = float(-1000.0 to 1000.0)
+
+function clobberCallee(seed Num, f Real) returns Real
+	let a = seed + 1
+	let b = seed + 2
+	let c = seed + 3
+	let d = seed + 4
+	let e = seed + 5
+	let g = seed + 6
+	let h = seed + 7
+	let j = seed + 8
+	let k = seed + 9
+	let x1 = f + 1.25
+	let x2 = f + 2.5
+	let x3 = f + 3.75
+	let x4 = f + 5.0
+	let x5 = f + 6.25
+	let x6 = f + 7.5
+	let x7 = f + 8.75
+	let x8 = f + 10.0
+	let sum = a + b + c + d + e + g + h + j + k
+	let fsum = x1 + x2 + x3 + x4 + x5 + x6 + x7 + x8
+	return try (fsum + (try sum as Real otherwise 0.0)) as Real otherwise 0.0
+end 'clobberCallee'
+
+function growStack(depth Depth, seed Num, f Real) returns Real
+	let a = seed + 11
+	let b = seed + 22
+	let c = seed + 33
+	let x1 = f + 0.5
+	let x2 = f + 1.5
+	let x3 = f + 2.5
+	if depth == 0 then return clobberCallee(try (a + b + c) as Num otherwise 0, f: try (x1 + x2 + x3) as Real otherwise 0.0)
+	let inner = growStack(depth - 1, seed: try (seed + 1) as Num otherwise 0, f: try (f + 0.25) as Real otherwise 0.0)
+	let check = (a + b + c) - (seed * 3 + 66)
+	let fcheck = (x1 + x2 + x3) - (f * 3.0 + 4.5)
+	if check != 0 or fcheck != 0.0 then panic("corrupted across stack growth")
+	return inner
+end 'growStack'
+
+function simdScan(rounds Small) returns Small
+	var haystack = ByteArray.create(0)
+	for i in 0 upto 512 'fill'
+		haystack.push((i mod 251) as Byte)
+	end 'fill'
+	haystack.push(255)
+	var hits = 0 as Small
+	for _ in 0 upto rounds 'rounds'
+		if haystack.contains(255) then hits = try (hits + 1) as Small otherwise 0
+	end 'rounds'
+	return hits
+end 'simdScan'
+
+function worker(id Small) returns Num
+	let g1 = id * 10 + 1
+	let g2 = id * 10 + 2
+	let g3 = id * 10 + 3
+	let g4 = id * 10 + 4
+	let g5 = id * 10 + 5
+	let g6 = id * 10 + 6
+	let g7 = id * 10 + 7
+	let g8 = id * 10 + 8
+	let g9 = id * 10 + 9
+	let baseF = id as Real
+	let d1 = baseF + 0.125
+	let d2 = baseF + 0.25
+	let d3 = baseF + 0.375
+	let d4 = baseF + 0.5
+	let d5 = baseF + 0.625
+	let d6 = baseF + 0.75
+	let d7 = baseF + 0.875
+	let s1 = try (baseF + 1.5) as Single otherwise 0.0
+	// (a) normal call
+	let c1 = clobberCallee(g1, f: try d1 as Real otherwise 0.0)
+	// (b) stack switch
+	Scheduler.yield()
+	let c2 = clobberCallee(g2, f: try d2 as Real otherwise 0.0)
+	// (c) stack growth
+	let c3 = growStack(400, seed: id as Num, f: try d3 as Real otherwise 0.0)
+	// (d) compute + SIMD scan loop (preemptible)
+	let c4 = simdScan(50)
+	Scheduler.yield()
+	let gsum = g1 + g2 + g3 + g4 + g5 + g6 + g7 + g8 + g9
+	let wantGsum = id * 90 + 45
+	if gsum != wantGsum then panic("gpr corrupted: {gsum} != {wantGsum}")
+	let dsum = d1 + d2 + d3 + d4 + d5 + d6 + d7
+	let wantDsum = baseF * 7.0 + 3.5
+	if dsum != wantDsum then panic("fpr corrupted")
+	let wantS1 = try (baseF + 1.5) as Single otherwise 0.0
+	if s1 != wantS1 then panic("f32 corrupted")
+	if c1 == 0.0 or c2 == 0.0 or c3 == 0.0 or c4 != 50 then panic("callee result wrong")
+	return (gsum + c4) as Num
+end 'worker'
+
+function main() returns ExitCode
+	let p1 = async worker(1)
+	let p2 = async worker(2)
+	let p3 = async worker(3)
+	let r1 = await p1
+	let r2 = await p2
+	let r3 = await p3
+	print("ok {r1} {r2} {r3}\n")
+	return 0
+end 'main'
+
+//> ok 185 275 365
+
+// unsupported-targets: wasm32-wasi

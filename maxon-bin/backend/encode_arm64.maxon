@@ -394,22 +394,11 @@ function arm64SavedDisp(fn MirFunction, word Count) returns FullRangeInt
 	return arm64WordDisp(try fn.slotsGiven() + word otherwise panic("backend: a frame past memory")) as FullRangeInt
 end 'arm64SavedDisp'
 
-// arm64SavedWords is the words of the frame that a callee-saved register takes: a general register one, and a vector
-// register two, since a value the convention keeps in one across a call may be a 128-bit vector.
-function arm64SavedWords(r Count) returns Count
-	return 1 if r < target.arm64FirstVector else vectorSlotWords
-end 'arm64SavedWords'
-
 // arm64FrameSize is the bytes a function's frame takes below its caller's stack pointer: the outgoing arguments, the frame
-// record, the slots and the callee-saved registers, a multiple of the stack's alignment.
+// record, the slots and the callee-saved registers, a word each (vectorCrossesCall refuses any 128-bit vector across a call),
+// a multiple of the stack's alignment.
 function arm64FrameSize(fn MirFunction) returns Count
-	var words = 0 as Count
-	for r in 0 upto target.arm64RegisterFileSize 'registers'
-		if maskHas(fn.savedRegs, number: regNumOfCount(r)) 'saved'
-			words = try words + arm64SavedWords(r) otherwise panic("backend: a frame past memory")
-		end 'saved'
-	end 'registers'
-	let saved = try words * wordBytes otherwise panic("backend: a frame past memory")
+	let saved = try maskCount(fn.savedRegs) * wordBytes otherwise panic("backend: a frame past memory")
 	return target.alignUp(try fn.outgoingBytes + arm64FrameRecordBytes + fn.frameBytes() + saved otherwise panic("backend: a frame past memory"), alignment: arm64StackAlignment)
 end 'arm64FrameSize'
 
@@ -468,16 +457,81 @@ function arm64IncomingDisp(fn MirFunction) returns Count
 	return try arm64FrameSize(fn) - fn.outgoingBytes otherwise panic("backend: a frame below its outgoing arguments")
 end 'arm64IncomingDisp'
 
+// arm64AccessRegisterRun stores or loads a contiguous run of 64-bit general or d registers starting at base + disp,
+// using stp/ldp for adjacent pairs and at most one str/ldr for an odd trailing register. When any offset falls outside
+// the instruction's immediate reach, base + disp is materialized once into arm64AddressScratch so no frame size is refused.
+function arm64AccessRegisterRun(mutates u CodeUnit, regs Array with target.Arm64Register, vector bool, base target.Arm64Register, disp FullRangeInt, load bool)
+	let n = regs.count()
+	if n == 0 then return
+	let pairs = n / 2
+	let hasOdd = n mod 2 != 0
+	var direct = true
+	if pairs > 0 'pairReach'
+		let lastPair = try disp + arm64Disp(try (pairs - 1) * (wordBytes * 2) otherwise panic("backend: a register run past memory")) otherwise panic("backend: a register run past memory")
+		if disp < arm64PairLow or lastPair > arm64PairHigh or disp mod arm64PairWordBytes != 0 then direct = false
+	end 'pairReach'
+	if direct and hasOdd 'oddReach'
+		let oddDisp = try disp + arm64Disp(try (n - 1) * wordBytes otherwise panic("backend: a register run past memory")) otherwise panic("backend: a register run past memory")
+		if not arm64Ldr64OffHolds(oddDisp) then direct = false
+	end 'oddReach'
+	var accessBase = base
+	var accessDisp = disp
+	if not direct 'far'
+		u.asm.arm64AddImm(arm64AddressScratch, src: base, value: disp)
+		accessBase = arm64AddressScratch
+		accessDisp = 0
+	end 'far'
+	var i = 0 as Count
+	while i + 1 < n 'pairs'
+		let first = regs.get(i)
+		let second = regs.get(i + 1)
+		let off = arm64Field32(try accessDisp + arm64Disp(try i * wordBytes otherwise panic("backend: a register run past memory")) otherwise panic("backend: a register run past memory"))
+		if vector and load 'loadVectorPair'
+			encodeArm64LdpD(u.asm.code, first: first, second: second, base: accessBase, disp: off)
+		end 'loadVectorPair' else if vector 'storeVectorPair'
+			encodeArm64StpD(u.asm.code, first: first, second: second, base: accessBase, disp: off)
+		end 'storeVectorPair' else if load 'loadWordPair'
+			encodeArm64Ldp64(u.asm.code, first: first, second: second, base: accessBase, disp: off)
+		end 'loadWordPair' else 'storeWordPair'
+			encodeArm64Stp64(u.asm.code, first: first, second: second, base: accessBase, disp: off)
+		end 'storeWordPair'
+		i = i + 2
+	end 'pairs'
+	if hasOdd 'odd'
+		let last = try regs.get(i) otherwise panic("backend: a register past its run")
+		let off = arm64Field32(try accessDisp + arm64Disp(try i * wordBytes otherwise panic("backend: a register run past memory")) otherwise panic("backend: a register run past memory"))
+		if vector and load 'loadVector'
+			encodeArm64LdrDOff(u.asm.code, dest: last, base: accessBase, disp: off)
+		end 'loadVector' else if vector 'storeVector'
+			encodeArm64StrDOff(u.asm.code, src: last, base: accessBase, disp: off)
+		end 'storeVector' else if load 'loadWord'
+			encodeArm64Ldr64Off(u.asm.code, dest: last, base: accessBase, disp: off)
+		end 'loadWord' else 'storeWord'
+			encodeArm64Str64Off(u.asm.code, src: last, base: accessBase, disp: off)
+		end 'storeWord'
+	end 'odd'
+end 'arm64AccessRegisterRun'
+
+// arm64MaskedVectors collects the d registers set in mask, in register-file order.
+function arm64MaskedVectors(mask RegMask) returns Array with target.Arm64Register
+	var regs = Array.create(0) as Array with target.Arm64Register
+	for r in target.arm64FirstVector upto target.arm64RegisterFileSize 'vectors'
+		if maskHas(mask, number: regNumOfCount(r)) then regs.push(arm64VectorOfNumber(r - target.arm64FirstVector))
+	end 'vectors'
+	return regs
+end 'arm64MaskedVectors'
+
 // arm64SaveCallee stores, or loads back, the callee-saved registers the function's values were given, in the words above
-// its slots, the general ones and then the vector ones whole, each in the order of the register file.
+// its slots, the general ones and then the d ones, each in the order of the register file.
 function arm64SaveCallee(mutates u CodeUnit, fn MirFunction, load bool)
-	var word = 0 as Count
-	for r in 0 upto target.arm64RegisterFileSize 'registers'
-		if maskHas(fn.savedRegs, number: regNumOfCount(r)) 'saved'
-			arm64FrameAccess(u, load: load, r: physOfCount(r), disp: arm64SavedDisp(fn, word: word))
-			word = try word + arm64SavedWords(r) otherwise panic("backend: a frame past memory")
-		end 'saved'
-	end 'registers'
+	if fn.savedRegs == 0 then return
+	var gprs = Array.create(0) as Array with target.Arm64Register
+	for r in 0 upto target.arm64FirstVector 'generals'
+		if maskHas(fn.savedRegs, number: regNumOfCount(r)) then gprs.push(target.arm64RegisterOf(regNumOfCount(r)))
+	end 'generals'
+	let fprs = arm64MaskedVectors(fn.savedRegs)
+	arm64AccessRegisterRun(u, regs: gprs, vector: false, base: arm64FramePointer, disp: arm64SavedDisp(fn, word: 0), load: load)
+	arm64AccessRegisterRun(u, regs: fprs, vector: true, base: arm64FramePointer, disp: arm64SavedDisp(fn, word: gprs.count()), load: load)
 end 'arm64SaveCallee'
 
 // arm64EncodeFrameTeardown loads back the callee-saved registers and the frame record, and gives the frame back: the stack

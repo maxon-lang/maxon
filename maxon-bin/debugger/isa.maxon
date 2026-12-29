@@ -573,19 +573,30 @@ function x64RegisterSaves(code ByteArray, prologue Count) returns RegisterSaves
 	return saves
 end 'x64RegisterSaves'
 
-// Arm64Store is `str` of a whole register to memory at a base and an offset, above the base: an x, a d or a q register.
+// Arm64Store is `str` of one register or `stp` of a pair to memory at a base and an offset: x, d or q registers.
 type Arm64Store
-	var number as Count
+	var first as Count
+	var second as Option with Count
 	var base as Count
 	var disp as Count
 
 	static function of(instruction Count) returns Option with Arm64Store
-		let forms = [arm64StoreWord, arm64StoreDouble, arm64StoreQuad] as project.CountList
 		let form = instruction and arm64StoreMask
-		if not forms.contains(form) then return Option.none
 		let low = instruction and arm64RegisterMask
+		let base = (instruction shr arm64BaseShift) and arm64RegisterMask
+		if form == arm64StorePairWord or form == arm64StorePairDouble 'pair'
+			let vector = form == arm64StorePairDouble
+			let rt2 = (instruction shr arm64SecondShift) and arm64RegisterMask
+			let first = plus(low, by: target.arm64FirstVector) if vector else low
+			let second = plus(rt2, by: target.arm64FirstVector) if vector else rt2
+			let imm7 = (instruction shr arm64Imm7Shift) and arm64Imm7Mask
+			let disp = ((target.signExtended(imm7, bits: arm64Imm7Bits) as Word) shl wordShift) as Count
+			return Option.some(Arm64Store{first: first, second: Option.some(second), base: base, disp: disp})
+		end 'pair'
+		let forms = [arm64StoreWord, arm64StoreDouble, arm64StoreQuad] as project.CountList
+		if not forms.contains(form) then return Option.none
 		let bytes = target.product(wordBytes, b: 2) if form == arm64StoreQuad else wordBytes
-		return Option.some(Arm64Store{number: low if form == arm64StoreWord else plus(low, by: target.arm64FirstVector), base: (instruction shr arm64BaseShift) and arm64RegisterMask, disp: target.product((instruction shr arm64Imm12Shift) and arm64Imm12Mask, b: bytes)})
+		return Option.some(Arm64Store{first: low if form == arm64StoreWord else plus(low, by: target.arm64FirstVector), second: Option.none, base: base, disp: target.product((instruction shr arm64Imm12Shift) and arm64Imm12Mask, b: bytes)})
 	end 'of'
 end 'Arm64Store'
 
@@ -596,28 +607,60 @@ let arm64StoreDouble = 0xFD000000 as Count
 
 let arm64StoreQuad = 0x3D800000 as Count
 
+let arm64StorePairWord = 0xA9000000 as Count
+
+let arm64StorePairDouble = 0x6D000000 as Count
+
 let arm64StoreMask = 0xFFC00000 as Count
 
 let arm64BaseShift = 5 as Count
 
-// An add or a sub of an immediate, which its shift bit may scale: the bits that fix each.
+let arm64SecondShift = 10 as Count
+
+let arm64Imm7Bits = 7 as Count
+
+let wordShift = 3
+
+// An add or a sub of an immediate, which its shift bit may scale, a movz/movk literal, and an add of two registers: the bits that fix each.
 let arm64AddImmediate = 0x91000000 as Count
 
 let arm64SubImmediate = 0xD1000000 as Count
 
+let arm64MovzImmediate = 0xD2800000 as Count
+
+let arm64MovkImmediate = 0xF2800000 as Count
+
 let arm64ImmediateMask = 0xFF800000 as Count
+
+let arm64AddRegister = 0x8B000000 as Count
+
+let arm64AddRegisterMask = 0xFFE0FC00 as Count
+
+let arm64MovImm16Shift = 5 as Count
+
+let arm64MovImm16Mask = 0xFFFF as Count
+
+let arm64MovHwShift = 21 as Count
+
+let arm64MovHwMask = 0x3 as Count
+
+let arm64MovHwBits = 16
+
+let arm64RmShift = 16 as Count
 
 let arm64StackNumber = 31 as Count
 
 // Arm64Places are the two registers that a prologue addresses its saves by beside the frame pointer, as distances from it: the stack
-// pointer, and the scratch register through which a save goes that no offset reaches.
+// pointer, and the scratch register through which a save goes that no offset reaches (including wide offsets built with movz/movk + add).
 type Arm64Places
 	var stack as Option with Count
 	var scratch as Option with Count
 	var scratchNumber as Count
+	var literal as Option with Count
+	var literalNumber as Count
 
 	static function none() returns Arm64Places
-		return Arm64Places{stack: Option.none, scratch: Option.none, scratchNumber: 0}
+		return Arm64Places{stack: Option.none, scratch: Option.none, scratchNumber: 0, literal: Option.none, literalNumber: 0}
 	end 'none'
 
 	function of(number Count) returns Option with Count
@@ -633,9 +676,35 @@ type Arm64Places
 		let into = instruction and arm64RegisterMask
 		if arm64SetsFramePointer(instruction) 'record'
 			scratch = Option.none
+			literal = Option.none
 			stack = Option.some(0 as Count) if source == arm64StackNumber and form == arm64AddImmediate else Option.none
 			return true
 		end 'record'
+		if form == arm64MovzImmediate or form == arm64MovkImmediate 'movImm'
+			let hw = (instruction shr arm64MovHwShift) and arm64MovHwMask
+			let imm16 = (instruction shr arm64MovImm16Shift) and arm64MovImm16Mask
+			let shifted = ((imm16 as Word) shl (hw * arm64MovHwBits)) as Count
+			if form == arm64MovzImmediate 'movz'
+				literal = Option.some(shifted)
+				literalNumber = into
+				return true
+			end 'movz'
+			if not literal.isSome() or into != literalNumber then return false
+			let clear = not (((arm64MovImm16Mask as Word) shl (hw * arm64MovHwBits)) as Count)
+			literal = Option.some((literal.clone().unwrap() and clear) or shifted)
+			return true
+		end 'movImm'
+		if (instruction and arm64AddRegisterMask) == arm64AddRegister 'addReg'
+			let right = (instruction shr arm64RmShift) and arm64RegisterMask
+			if not literal.isSome() then return false
+			if right != literalNumber and source != literalNumber then return false
+			let from = self.of(source if right == literalNumber else right)
+			if not from.isSome() then return false
+			scratch = Option.some(plus(from.unwrap(), by: literal.clone().unwrap()))
+			scratchNumber = into
+			literal = Option.none
+			return true
+		end 'addReg'
 		if form != arm64AddImmediate and form != arm64SubImmediate then return false
 		let from = self.of(source)
 		let to = Option.none as Option with Count if not from.isSome() else Option.some(plus(from.clone().unwrap(), by: arm64Imm12(instruction)) if form == arm64AddImmediate else minus(from.clone().unwrap(), by: arm64Imm12(instruction)))
@@ -649,6 +718,21 @@ type Arm64Places
 	end 'take'
 end 'Arm64Places'
 
+function arm64PushSave(mutates saves RegisterSaves, number Count, base Option with Count, disp Count, past Count)
+	if isPreserved(ast.TargetArch.arm64, number: number) 'preserved'
+		saves.push(RegisterSave.make(number, past: past, place: Option.some(plus(base.clone().unwrap(), by: disp)) if base.isSome() else Option.none))
+	end 'preserved'
+end 'arm64PushSave'
+
+// arm64PushStoreSaves appends every preserved register stored by store at base + store.disp (and + wordBytes for a pair).
+function arm64PushStoreSaves(mutates saves RegisterSaves, store Arm64Store, base Option with Count, past Count)
+	arm64PushSave(saves, number: store.first, base: base.clone(), disp: store.disp, past: past)
+	match store.second 'second'
+		some(reg) then arm64PushSave(saves, number: reg, base: base, disp: plus(store.disp, by: wordBytes), past: past)
+		none then break
+	end 'second'
+end 'arm64PushStoreSaves'
+
 // arm64RegisterSaves reads the stores by the frame pointer, by the stack pointer under it, and by a register that is told from the frame pointer.
 function arm64RegisterSaves(code ByteArray, prologue Count) returns RegisterSaves
 	var saves = RegisterSaves.create(0)
@@ -661,7 +745,7 @@ function arm64RegisterSaves(code ByteArray, prologue Count) returns RegisterSave
 		if read.isSome() 'store'
 			let store = read.unwrap()
 			let base = places.of(store.base)
-			if isPreserved(ast.TargetArch.arm64, number: store.number) then saves.push(RegisterSave.make(store.number, past: at, place: Option.some(plus(base.unwrap(), by: store.disp)) if base.isSome() else Option.none))
+			arm64PushStoreSaves(saves, store: store, base: base, past: at)
 			continue 'instructions'
 		end 'store'
 		if not places.take(instruction) and saves.count() > 0 or at > prologue then return saves
@@ -714,8 +798,7 @@ function arm64SwitchSaves(code ByteArray) returns RegisterSaves
 		let read = Arm64Store.of(arm64InstructionAt(code, at: at))
 		at = plus(at, by: arm64InstructionBytes)
 		if not read.isSome() then continue 'instructions'
-		let store = read.unwrap()
-		if isPreserved(ast.TargetArch.arm64, number: store.number) then saves.push(RegisterSave.make(store.number, past: at, place: Option.some(store.disp)))
+		arm64PushStoreSaves(saves, store: read.unwrap(), base: Option.some(0 as Count), past: at)
 	end 'instructions'
 	return saves
 end 'arm64SwitchSaves'

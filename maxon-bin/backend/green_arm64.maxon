@@ -231,9 +231,7 @@ function emitArm64StackSwitch(mutates u CodeUnit)
 	u.asm.arm64Push(arm64LinkRegister, second: arm64ZeroRegister)
 	let pushed = try u.asm.pos() - start otherwise panic("backend: a push that ends before its function starts")
 	if pushed != target.stackSwitchArm64PushedBytes then panic("backend: rt.stackSwitch has pushed its return address after {pushed} bytes, and stackSwitchArm64PushedBytes says {target.stackSwitchArm64PushedBytes}")
-	for slot in 0 upto arm64SwitchGeneralCount 'saveGprs'
-		u.asm.arm64Store(arm64SwitchFrom, disp: arm64SwitchGeneralDisp(slot), src: arm64SwitchGeneralRegister(slot))
-	end 'saveGprs'
+	emitArm64SwitchGenerals(u, record: arm64SwitchFrom, load: false)
 	emitArm64SwitchVectors(u, record: arm64SwitchFrom, saves: true)
 	u.asm.arm64Mov(arm64SwitchSp, src: target.Arm64Register.sp)
 	u.asm.arm64Store(arm64SwitchFrom, disp: arm64Disp(switchSpOffset), src: arm64SwitchSp)
@@ -241,9 +239,7 @@ function emitArm64StackSwitch(mutates u CodeUnit)
 	u.asm.arm64Mov(target.Arm64Register.sp, src: arm64SwitchSp)
 	u.asm.arm64Mov(arm64StackWord, src: arm64SwitchTo)
 	emitArm64SwitchVectors(u, record: arm64SwitchTo, saves: false)
-	for slot in 0 upto arm64SwitchGeneralCount 'loadGprs'
-		u.asm.arm64Load(arm64SwitchGeneralRegister(slot), base: arm64SwitchTo, disp: arm64SwitchGeneralDisp(slot))
-	end 'loadGprs'
+	emitArm64SwitchGenerals(u, record: arm64SwitchTo, load: true)
 	u.asm.arm64Pop(arm64LinkRegister, second: arm64ZeroRegister)
 	u.asm.arm64Mov(arm64ResultWord(), src: arm64SwitchFrom)
 	// The return is to the code of the other stack.
@@ -252,21 +248,24 @@ function emitArm64StackSwitch(mutates u CodeUnit)
 	u.setSectionStack(arm64FrameRecordBytes)
 end 'emitArm64StackSwitch'
 
+// emitArm64SwitchGeneralRange saves or loads a contiguous range of switch-record general register slots.
+function emitArm64SwitchGeneralRange(mutates u CodeUnit, record target.Arm64Register, startSlot Count, endSlot Count, load bool)
+	var regs = Array.create(0) as Array with target.Arm64Register
+	for slot in startSlot upto endSlot 'slots'
+		regs.push(arm64SwitchGeneralRegister(slot))
+	end 'slots'
+	arm64AccessRegisterRun(u, regs: regs, vector: false, base: record, disp: arm64SwitchGeneralDisp(startSlot), load: load)
+end 'emitArm64SwitchGeneralRange'
+
+// emitArm64SwitchGenerals saves or loads the general registers of a switch record in place across its two contiguous runs.
+function emitArm64SwitchGenerals(mutates u CodeUnit, record target.Arm64Register, load bool)
+	emitArm64SwitchGeneralRange(u, record: record, startSlot: 0, endSlot: arm64SwitchFirstExtra, load: load)
+	emitArm64SwitchGeneralRange(u, record: record, startSlot: arm64SwitchFirstExtra, endSlot: arm64SwitchGeneralCount, load: load)
+end 'emitArm64SwitchGenerals'
+
 // emitArm64SwitchVectors saves the d registers the internal convention keeps into a switch record, or loads them.
 function emitArm64SwitchVectors(mutates u CodeUnit, record target.Arm64Register, saves bool)
-	let kept = arm64InternalCalleeSaved()
-	var nth = 0 as Count
-	for r in target.arm64FirstVector upto target.arm64RegisterFileSize 'vectors'
-		if maskHas(kept, number: regNumOfCount(r)) 'kept'
-			let n = r - target.arm64FirstVector
-			if saves 'save'
-				u.asm.arm64StoreVector(record, disp: arm64SwitchVectorDisp(nth), n: n)
-			end 'save' else 'load'
-				u.asm.arm64LoadVector(n, base: record, disp: arm64SwitchVectorDisp(nth))
-			end 'load'
-			nth = table.successor(nth)
-		end 'kept'
-	end 'vectors'
+	arm64AccessRegisterRun(u, regs: arm64MaskedVectors(arm64InternalCalleeSaved()), vector: true, base: record, disp: arm64SwitchVectorDisp(0), load: not saves)
 end 'emitArm64SwitchVectors'
 
 // emitArm64GreenStart writes rt.greenStart, where a switch onto a stack that has not run returns to: the runtime seeded

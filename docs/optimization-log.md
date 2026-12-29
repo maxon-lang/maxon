@@ -3404,3 +3404,29 @@ On arm64-macos with the scheduler linked, a call of `free` of a small box runs 3
 - **arm64-macos** (Apple M3, CRC32 instructions, threshold 12 B):
   - 4 KiB: 10.28 GB/s (5.53x `main`'s 1.86 GB/s, 93.2% of Go's 11.03 GB/s)
   - 4 MiB: 10.06 GB/s (5.44x `main`'s 1.85 GB/s, 93.3% of Go's 10.78 GB/s)
+
+### Result — 2026-12-29, arm64 paired callee-saved register saves and restores
+
+Arm64 function prologues/epilogues (`arm64SaveCallee`), `rt.stackSwitch` (`emitArm64StackSwitch` / `emitArm64SwitchVectors`), and worker-stack doors (`emitArm64DoorOut` / `emitArm64DoorBack`) now emit paired `stp`/`ldp` instructions through one shared helper (`arm64AccessRegisterRun`), rebasing into `x17` once when a run exceeds the 7-bit scaled offset range (`[-512, 504]`). Because `vectorCrossesCall` forbids 128-bit vectors live across calls, callee-saved FPRs (`d8`–`d15`) now save and restore 64-bit `d` registers (`stp d`/`ldp d`, 1 word per slot) instead of 128-bit `q` registers. The debugger's arm64 save decoders (`Arm64Store`, `Arm64Places`) decode paired stores and far `x17` rebasing.
+
+Built from `9ea953d883` before vs after (`arm64-linux` ELF `PT_LOAD(PF_X)`):
+
+| binary (`arm64-linux`) | metric | before | after | delta |
+|---|---|---:|---:|---:|
+| `hello` | `.text` (B) | 45,608 | 44,328 | −1,280 (−2.81%) |
+| `hello` | file size (B) | 54,677 | 50,581 | −4,096 (−7.49%) |
+| `hello` | `str x19..x28` | 347 | 83 | −264 |
+| `hello` | `ldr x19..x28` | 715 | 151 | −564 |
+| `hello` | `stp x19..x28` | 4 | 136 | +132 |
+| `hello` | `ldp x19..x28` | 0 | 282 | +282 |
+| `maxon-bin` | `.text` (B) | 26,204,012 | 25,165,292 | −1,038,720 (−3.96%) |
+| `maxon-bin` | file size (B) | 29,333,738 | 28,293,290 | −1,040,448 (−3.55%) |
+| `maxon-bin` | `str x19..x28` | 245,816 | 62,619 | −183,197 |
+| `maxon-bin` | `ldr x19..x28` | 455,538 | 114,513 | −341,025 |
+| `maxon-bin` | `stp x19..x28` | 22,027 | 113,649 | +91,622 |
+| `maxon-bin` | `ldp x19..x28` | 32,887 | 203,437 | +170,550 |
+| `maxon-bin` | `str q8..q15` / `ldr q8..q15` | 40 / 65 | 8 / 8 | −32 / −57 |
+| `maxon-bin` | `str d8..d15` / `ldr d8..d15` | 14 / 10 | 20 / 25 | +6 / +15 |
+| `maxon-bin` | `stp d8..d15` / `ldp d8..d15` | 0 / 0 | 13 / 21 | +13 / +21 |
+
+x64 output is byte-for-byte unchanged (`tests/run/a-map-grows-and-splits-under-removals-at-every-size.maxon` on both `x64-windows` and `x64-linux`).

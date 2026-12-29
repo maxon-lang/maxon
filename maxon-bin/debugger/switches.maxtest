@@ -674,17 +674,34 @@
 			if arm64Is(instruction, form: Arm64Form.ret) then return false
 			let rt = instruction and 31
 			let rn = (instruction shr 5) and 31
+			let rt2 = (instruction shr arm64SecondShift) and 31
 			let scaled = ((instruction shr arm64Imm12Shift) and 0xFFF) * wordBytes
+			let pairDisp = ((target.signExtended((instruction shr arm64Imm7Shift) and arm64Imm7Mask, bits: arm64Imm7Bits) as Word) shl wordShift) as Count
 			let form = instruction and 0xFFC00000
 			if form == 0xF9400000 'ldr'
 				setRegister(registers, number: rt, value: self.word(plus(table.itemAt(registers, at: rn), by: scaled)))
 			end 'ldr' else if form == 0xF9000000 'str'
 				placeWalkWord(words, address: plus(table.itemAt(registers, at: rn), by: scaled), value: table.itemAt(registers, at: rt))
-			end 'str' else if form == 0xFD400000 'ldrVector'
+			end 'str' else if form == 0xA9400000 'ldp'
+				let addr = plus(table.itemAt(registers, at: rn), by: pairDisp)
+				setRegister(registers, number: rt, value: self.word(addr))
+				setRegister(registers, number: rt2, value: self.word(plus(addr, by: wordBytes)))
+			end 'ldp' else if form == 0xA9000000 'stp'
+				let addr = plus(table.itemAt(registers, at: rn), by: pairDisp)
+				placeWalkWord(words, address: addr, value: table.itemAt(registers, at: rt))
+				placeWalkWord(words, address: plus(addr, by: wordBytes), value: table.itemAt(registers, at: rt2))
+			end 'stp' else if form == 0xFD400000 'ldrVector'
 				if self.word(plus(table.itemAt(registers, at: rn), by: scaled)) != 0 then panic("a vector's slot of a switch record holds a value that this thread does not keep")
 			end 'ldrVector' else if form == 0xFD000000 'strVector'
 				placeWalkWord(words, address: plus(table.itemAt(registers, at: rn), by: scaled), value: 0)
-			end 'strVector' else if instruction == 0xA9BF7FFE 'pushLink'
+			end 'strVector' else if form == 0x6D400000 'ldpVector'
+				let addr = plus(table.itemAt(registers, at: rn), by: pairDisp)
+				if self.word(addr) != 0 or self.word(plus(addr, by: wordBytes)) != 0 then panic("a vector's slot of a switch record holds a value that this thread does not keep")
+			end 'ldpVector' else if form == 0x6D000000 'stpVector'
+				let addr = plus(table.itemAt(registers, at: rn), by: pairDisp)
+				placeWalkWord(words, address: addr, value: 0)
+				placeWalkWord(words, address: plus(addr, by: wordBytes), value: 0)
+			end 'stpVector' else if instruction == 0xA9BF7FFE 'pushLink'
 				let sp = minus(table.itemAt(registers, at: arm64StackPointer), by: 16)
 				placeWalkWord(words, address: sp, value: table.itemAt(registers, at: arm64LinkNumber))
 				placeWalkWord(words, address: plus(sp, by: wordBytes), value: 0)
