@@ -1,5 +1,6 @@
 // What `heap` refuses, each with 1 and a reason on stderr and no report: an executable without its sidecar, one built without
-// --heap-profile, a profile that is not one (its magic spoiled), one with bytes past its records, one another build wrote; a command
+// --heap-profile, a profile that is not one (its magic spoiled), one with bytes past its records, one another build wrote, one
+// whose rate no run samples at or whose figures add up to more than a heap can hold; a command
 // line with a rate out of range answers 2. A profiled program given an unreadable rate ends before main, with 1.
 
 let SpoiledMagicByte = 0
@@ -15,6 +16,32 @@ let BadMagicReason = "bad magic"
 let TrailingReason = "past the"
 
 let OtherBuildReason = "a different build"
+
+let UnsampledRateReason = "which no run samples at"
+
+let DamagedFiguresReason = "its figures add up to more than a heap can hold, so the file is damaged"
+
+// Where a .mxheap file holds what a case damages, in its little-endian words: abi.tsv's mxheapRateOffset,
+// mxheapBucketCountOffset, mxheapHeaderBytes, mxheapBucketDepthOffset, mxheapBucketAllocatedBytesOffset and
+// mxheapBucketFramesOffset.
+let MxheapWordBytes = 8
+
+let MxheapRateWord = 4
+
+let MxheapBucketCountWord = 8
+
+let MxheapHeaderWords = 9
+
+let BucketDepthWord = 0
+
+let BucketAllocatedBytesWord = 4
+
+let BucketFramesWord = 9
+
+let ByteValues = 256
+
+// A word of these bytes is the greatest a word holds.
+let FilledByte = 255
 
 let UnreadableRate = "0"
 
@@ -71,6 +98,50 @@ test 'heap report refuses a profile whose magic is spoiled, and one with bytes p
 	try expectRefused(runHeap(staged, verb: HeapReportVerb, options: StringArray.create(0)), reason: TrailingReason, subject: "a profile with bytes past its records")
 	harness.discardStagedDir(staged)
 end 'heap report refuses a profile whose magic is spoiled, and one with bytes past its records'
+
+// ProfileWord is the place of a word in a profile, and a count a fixture's profile holds: both far below this.
+typealias ProfileWord = int(0 to 1000000)
+
+function fillWord(mutates profile ByteArray, word ProfileWord)
+	for offset in 0 upto MxheapWordBytes 'bytes'
+		try profile.set(word * MxheapWordBytes + offset, value: FilledByte) otherwise panic("heap tests: the gate could not run — the profile holds no word {word}.")
+	end 'bytes'
+end 'fillWord'
+
+function smallWordAt(profile ByteArray, word ProfileWord) returns ProfileWord
+	var value = 0 as ProfileWord
+	var offset = MxheapWordBytes as ProfileWord
+	while offset > 0 'bytes'
+		offset = offset - 1
+		let byte = try profile.get(word * MxheapWordBytes + offset) otherwise panic("heap tests: the gate could not run — the profile holds no word {word}.")
+		value = try (value * ByteValues + byte) as ProfileWord otherwise panic("heap tests: the gate could not run — word {word} of the profile is no count a fixture writes.")
+	end 'bytes'
+	return value
+end 'smallWordAt'
+
+// fillAllocatedBytes fills the allocated bytes of every bucket of the profile.
+function fillAllocatedBytes(mutates profile ByteArray)
+	var record = MxheapHeaderWords as ProfileWord
+	for _ in 0 upto smallWordAt(profile, word: MxheapBucketCountWord) 'buckets'
+		let depth = smallWordAt(profile, word: record + BucketDepthWord as ProfileWord)
+		fillWord(profile, word: try (record + BucketAllocatedBytesWord) as ProfileWord otherwise panic("heap tests: a record past any a fixture writes"))
+		record = try (record + BucketFramesWord + depth) as ProfileWord otherwise panic("heap tests: a record past any a fixture writes")
+	end 'buckets'
+end 'fillAllocatedBytes'
+
+test 'heap report refuses a profile whose rate no run samples at, and one whose figures no heap can hold'
+	let staged = profiledFixture("heap-refuses-figures", fixture: PopulationFixtureName)
+	let written = ranProfile(staged)
+	var figured = written.clone()
+	fillAllocatedBytes(figured)
+	writeProfile(staged, bytes: figured)
+	try expectRefused(runHeap(staged, verb: HeapReportVerb, options: StringArray.create(0)), reason: DamagedFiguresReason, subject: "a profile whose figures pass what a heap holds")
+	var rated = written.clone()
+	fillWord(rated, word: MxheapRateWord)
+	writeProfile(staged, bytes: rated)
+	try expectRefused(runHeap(staged, verb: HeapReportVerb, options: StringArray.create(0)), reason: UnsampledRateReason, subject: "a profile with a rate past the most")
+	harness.discardStagedDir(staged)
+end 'heap report refuses a profile whose rate no run samples at, and one whose figures no heap can hold'
 
 test 'heap report refuses a profile another build wrote'
 	let staged = profiledFixture("heap-refuses-other-build", fixture: PopulationFixtureName)

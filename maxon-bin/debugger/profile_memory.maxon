@@ -78,7 +78,7 @@
 				end 'steady'
 				before = after
 			end 'copies'
-			panic("profile: the copies of a held stack ended")
+			panic("profile: the copies of a held stack ended: the loop's only way out is a return")
 		end 'steadyCopy'
 
 		function copiedWindow(mutates self, sp Count) returns HeldWindow
@@ -170,7 +170,7 @@
 	function sliceSpan(spanStart Count, span ByteArray, address Count, count Count) returns Option with ByteArray
 		if not rangeHolds(spanStart, length: span.count(), address: address, count: count) then return Option.none
 		let offset = minus(address, by: spanStart)
-		return Option.some((try span.slice(offset, endIndex: plus(offset, by: count)) otherwise panic("profile: a read the window holds lies outside its bytes")).toArray())
+		return Option.some((try span.slice(offset, endIndex: plus(offset, by: count)) otherwise panic("profile: a slice past its span, which rangeHolds has just held it inside")).toArray())
 	end 'sliceSpan'
 
 	// FrozenWindow is a ProgramMemory backed solely by a HeldWindow, holding no process or thread handle.
@@ -374,7 +374,7 @@
 			if reachesPastAddressSpace(address, count: wordBytes) then return Option.none
 			#if bootstrap(true)
 				let read = try process.read(held, address: registerWordOf(address), count: registerWordOf(wordBytes)) otherwise (e) 'read'
-					panic("profile: the read of a held thread's memory failed: {e.name}")
+					panic("profile: a read of a thread that stands held threw {e.name}: an unreadable page answers none")
 				end 'read'
 				return match consumes read 'bytes'
 					some(b) gives Option.some(word(b, at: 0, width: wordBytes))
@@ -382,7 +382,7 @@
 				end 'bytes'
 			#else
 				let read = try process.readWord(held, address: registerWordOf(address)) otherwise (e) 'read'
-					panic("profile: the word read of a held thread's memory failed: {e.name}")
+					panic("profile: a word read of a thread that stands held threw {e.name}: an unreadable page answers none")
 				end 'read'
 				return match consumes read 'w'
 					some(v) gives Option.some(countOf(v))
@@ -400,7 +400,7 @@
 					let left = minus(count, by: bytes.count())
 					let step = stackChunkBytes if left > stackChunkBytes else left
 					let chunk = try process.read(held, address: registerWordOf(at), count: registerWordOf(step)) otherwise (e) 'read'
-						panic("profile: the read of a held thread's memory failed: {e.name}")
+						panic("profile: a read of a thread that stands held threw {e.name}: an unreadable page answers none")
 					end 'read'
 					match consumes chunk 'chunk'
 						some(b) then bytes.append(b)
@@ -411,7 +411,7 @@
 				return buffered.count()
 			#else
 				let copied = try process.copyPrefix(held, address: registerWordOf(address), count: registerWordOf(count)) otherwise (e) 'read'
-					panic("profile: the prefix copy of a held thread's memory failed: {e.name}")
+					panic("profile: the copy of a held stack threw {e.name}: its thread stands held and the copy is within readLimit")
 				end 'read'
 				return countOf(copied)
 			#endif
@@ -422,7 +422,7 @@
 				return buffered.clone()
 			#else
 				return try process.copiedBytes(registerWordOf(count)) otherwise (e) 'read'
-					panic("profile: the copied bytes of a held thread's memory failed: {e.name}")
+					panic("profile: the bytes just copied threw {e.name}, though they are within readLimit")
 				end 'read'
 			#endif
 		end 'copiedBytes'

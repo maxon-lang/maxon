@@ -24,7 +24,7 @@ type ChargeLedger
 
 	static function opened(baseline ThreadCpuNanos, period ProfilePeriodNanos) returns ChargeLedger
 		let drawn = randomBelowPeriod(period)
-		return ChargeLedger.phased(baseline, phase: try drawn as PhaseNanos otherwise panic("profile: a phase drawn past its period"))
+		return ChargeLedger.phased(baseline, phase: try drawn as PhaseNanos otherwise panic("profile: a phase drawn past its period, though the draw is below it"))
 	end 'opened'
 
 	static function phased(baseline ThreadCpuNanos, phase PhaseNanos) returns ChargeLedger
@@ -33,8 +33,8 @@ type ChargeLedger
 
 	// owed is the samples of the thread at the reading cpu, the whole periods from the ledger's start to it.
 	function owed(cpu ThreadCpuNanos, period ProfilePeriodNanos) returns OwedSamples
-		let ran = try (cpu as LedgerNanos) - start otherwise panic("profile: a thread's CPU time past a word")
-		if ran < 0 then panic("profile: a thread's CPU clock read {cpu}, behind the {start} its ledger starts at")
+		let ran = try (cpu as LedgerNanos) - start otherwise panic("profile: a thread's CPU time past a word: a reading and a period stay below one")
+		if ran < 0 then panic("profile: a thread's CPU clock read {cpu}, behind the {start} its ledger starts at, though a ledger is owed only readings that reach raised")
 		return (ran / (period as LedgerNanos)) as OwedSamples
 	end 'owed'
 end 'ChargeLedger'
@@ -42,7 +42,7 @@ end 'ChargeLedger'
 // randomBelowPeriod is a uniformly random count of nanoseconds short of period, from the system's source.
 function randomBelowPeriod(period ProfilePeriodNanos) returns RandomDraw
 	#if bootstrap(true)
-		return try Random.below(period as RandomBound) otherwise panic("profile: the system gave no random bytes")
+		return try Random.below(period as RandomBound) otherwise panic("profile: the system gave no random bytes, which only the library that bootstraps the compiler can answer")
 	#else
 		var source = Random.create()
 		return source.below(period as RandomBound)
@@ -165,7 +165,7 @@ type ThreadCaptures
 			let share = table.itemAt(shares, at: at)
 			if share == 0 then continue
 			let found = table.itemAt(counts, at: at)
-			let owed = try share as OwedSamples otherwise panic("profile: a share past the samples it was taken from")
+			let owed = try share as OwedSamples otherwise panic("profile: a share past the samples it was taken from, though a share is a floor of a part of them")
 			var charged = table.itemAt(stacks, at: at).charged(samplesOf(owed))
 			charged.sharedOver(share if share < found else found, carrying: heaviest)
 			accumulator.add(charged)
@@ -178,17 +178,17 @@ end 'ThreadCaptures'
 function apportioned(total Count, counts project.CountList) returns project.CountList
 	var counted = 0 as Count
 	for count in counts 'counts'
-		counted = try counted + count otherwise panic("profile: a thread's captures pass a word")
+		counted = try counted + count otherwise panic("profile: a thread's captures pass a word: they are at most the ticks of a run")
 	end 'counts'
 	var shares = project.CountList.create(0)
 	var remainders = project.CountList.create(0)
 	var left = total
 	for count in counts 'quotients'
-		let product = try total * count otherwise panic("profile: samples by captures pass a word")
+		let product = try total * count otherwise panic("profile: samples by captures pass a word: that takes billions of each in one thread")
 		let share = try product / counted otherwise panic("profile: samples shared over no capture")
 		shares.push(share)
 		remainders.push(try product mod counted otherwise panic("profile: samples shared over no capture"))
-		left = try left - share otherwise panic("profile: the shares of a thread's samples pass them")
+		left = try left - share otherwise panic("profile: the shares of a thread's samples pass them, though floors of shares add up to no more")
 	end 'quotients'
 	var order = table.placesUpTo(counts.count())
 	order.sortBy(function(a Count, b Count) gives remainderOrder(table.itemAt(remainders, at: a), b: table.itemAt(remainders, at: b), first: a, second: b))
@@ -211,7 +211,7 @@ function carriedBy(samples OwedSamples, captures Count) returns CaptureEvidence
 	let owed = samples as Count
 	if owed == 0 or captures == 0 then return CaptureEvidence.make(owed, captures: 0, heaviest: 0)
 	let counted = captures if captures < owed else owed
-	let raised = try owed + table.predecessor(counted) otherwise panic("profile: a thread's samples pass a word")
+	let raised = try owed + table.predecessor(counted) otherwise panic("profile: a thread's samples pass a word: they are periods of its CPU time")
 	return CaptureEvidence.make(owed, captures: counted, heaviest: raised / counted)
 end 'carriedBy'
 
@@ -348,7 +348,7 @@ type ThreadCharges
 		for id in ended 'ended'
 			match consumes self.taken(id) 'dropped'
 				some(thread) then self.settleEnded(thread)
-				none then panic("profile: thread {id} ended and is not among the threads sampled")
+				none then panic("profile: thread {id} ended and is not among the threads sampled, from which its id was just taken")
 			end 'dropped'
 		end 'ended'
 	end 'tick'
@@ -356,7 +356,7 @@ type ThreadCharges
 	// taken removes the thread of the id from those sampled.
 	function taken(mutates self, id Count) returns Option with ProfiledThread
 		for at in 0 upto threads.count() 'threads'
-			if table.itemAt(threads, at: at).id == id then return Option.some(try threads.remove(at) otherwise panic("profile: a thread past the threads sampled"))
+			if table.itemAt(threads, at: at).id == id then return Option.some(try threads.remove(at) otherwise panic("profile: a thread past the threads sampled, at an index of that list"))
 		end 'threads'
 		return Option.none
 	end 'taken'
@@ -392,7 +392,7 @@ end 'ThreadCharges'
 
 // samplesOf is a charge of CPU samples, in the one column of a CPU profile.
 function samplesOf(samples OwedSamples) returns ProfileCounts
-	let charge = try samples as ProfileCharge otherwise panic("profile: a charge of no sample")
+	let charge = try samples as ProfileCharge otherwise panic("profile: a charge of no sample: only samples above 0 are charged")
 	var values = ProfileCounts.create(0)
 	values.push(charge as Count)
 	return values
@@ -460,7 +460,7 @@ function isRuntimeFrame(reader mxdbg.MxdbgReader, frame LogicalFrame, frameAt Co
 		some(s) gives isRuntimeSite(reader, site: s)
 		none gives match consumes reader.functionAt(frameAt) 'f'
 			some(f) gives isRuntimeCode(reader, f: f)
-			none gives panic("profile: a walked frame in no function")
+			none gives panic("profile: a walked frame in no function, though a walk and heapDataFault keep only frames in one")
 		end 'f'
 	end 'site'
 end 'isRuntimeFrame'

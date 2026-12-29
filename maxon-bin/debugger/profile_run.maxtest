@@ -1,6 +1,62 @@
 #if not os(Wasi)
 	let refusedProgram = "program"
 
+	// The words of the loss of an exit that a helper gone before it told the exit, or gone while the program ran, gives a profile.
+	let goneRunningPartial = "PARTIAL: the program's exit code was lost: its helper maxon-reaper ended while it ran, and the debugger ended it — this profile describes the part that ran\n"
+
+	let goneRunningJson = "\"ending\":\"lost\",\"reason\":\"its helper maxon-reaper ended while it ran, and the debugger ended it\",\"runCompleted\":false,"
+
+	let untoldPartial = "PARTIAL: the program's exit code was lost: its helper maxon-reaper ended before it told the exit — this profile describes the part that ran\n"
+
+	// lostAtOnce is the loss of a program's exit, come as soon as it is waited for.
+	function lostAtOnce() returns Arrival
+		return Arrival.woke(WakeSource.lost)
+	end 'lostAtOnce'
+
+	// runningLaunch is a program that runs until it is ended.
+	function runningLaunch() returns ProgramLaunch
+		return match ast.Target.host().system 'system'
+			windows gives ProgramLaunch.make("C:\\Windows\\System32\\ping.exe", arguments: ["-n", "600", "127.0.0.1"])
+			linux or
+			macos gives ProgramLaunch.make("/bin/sleep", arguments: ["600"])
+			wasi gives panic("debugger: the compiler runs on no Wasi")
+		end 'system'
+	end 'runningLaunch'
+
+	// endingLaunch is a program that ends at once by itself, with 0.
+	function endingLaunch() returns ProgramLaunch
+		return match ast.Target.host().system 'system'
+			windows gives ProgramLaunch.make("C:\\Windows\\System32\\hostname.exe", arguments: StringArray.create(0))
+			linux or
+			macos gives ProgramLaunch.make("/bin/echo", arguments: ["profile end"])
+			wasi gives panic("debugger: the compiler runs on no Wasi")
+		end 'system'
+	end 'endingLaunch'
+
+	// reportOfEnding is a CPU report of a run that ended so, of a scripted thread.
+	function reportOfEnding(consumes ending ProfileEnding, consumes charges ThreadCharges, ticks Count) returns ProfileReport
+		var sampled = charges
+		let kind = ProfileRunKind.cpu(1000, ticks: ticks, durationNanos: 100000000, billedNanos: Option.none, late: promptTicks(), waits: uncountedWaits())
+		return sampled.finish(ProfileRun.make("app.exe", ending: ending, kind: kind, minPercent: 0.0))
+	end 'reportOfEnding'
+
+	// lossHeardReport ticks the child, the loss of whose exit is there to be heard, under a scripted process of one thread, and is the
+	// report of it. The deadline is for a hang alone.
+	function lossHeardReport(mutates child ProgramChild) returns ProfileReport
+		child.waits.park(WakeSource.lost, arrival: async lostAtOnce())
+		let request = ProfileRequest.make(runningLaunch(), timeoutMs: childWaitMs as DurationMs, captureGoal: Option.none, rateHz: 1000, minPercent: 0.0, format: ProfileFormat.text, exitHold: false, loaderHold: false)
+		var sampler = oneThread([0], held: project.CountList.create(0), running: false)
+		var charges = ThreadCharges.new(request.period())
+		let ticked = tickedRun(request, child: child, sampler: sampler, charges: charges, deadline: RunDeadline.from(Clock.nowMs(), timeoutMs: request.timeoutMs))
+		return reportOfEnding(endingOf(ticked.exit.clone(), endedAt: ticked.endedAt.clone()), charges: charges, ticks: ticked.ticks)
+	end 'lossHeardReport'
+
+	// expectLost holds a report to say that its exit code was lost, by the words of each of its forms and by its exit code.
+	function expectLost(report ProfileReport, partial String, what String) throws TestFailure
+		try Expect.contains(report.text(), needle: partial, message: "{what}: the report says so: {report.text()}")
+		try Expect.equal(profileCodeOf(report.run.ending), expected: profileIncomplete, message: "{what}: the profile's own code")
+	end 'expectLost'
+
 	// expectCodes holds the end of a profile of a program that the profile has ended, over a report and over a refusal, to its codes.
 	function expectCodes(mutates profiled ProfiledProgram, reported ExitCode, refused ExitCode, what String) throws TestFailure
 		try Expect.equal(closedProfile(profiled, outcome: ProfileOutcome.reported(profileCompleted)), expected: reported, message: "a report over {what}")
@@ -15,6 +71,35 @@
 		try expectCodes(profiled, reported: profileCompleted, refused: profileIncomplete, what: "a program that ended")
 		process.ended()
 	end 'a profile whose program ended exits with its own code'
+
+	test 'a profile that hears the loss of its program s exit while it runs is partial, says why and exits 1'
+		var child = startedChild(runningLaunch())
+		let report = lossHeardReport(child)
+		try expectLost(report, partial: goneRunningPartial, what: "a loss heard while the program ran")
+		try Expect.contains(report.json(), needle: goneRunningJson, message: "the JSON of it: {report.json()}")
+		try Expect.isFalse(report.text().contains("target exit code"), message: "a lost exit has a code: {report.text()}")
+		try Expect.isFalse(child.ended, message: "the program that runs on is left to the profile to end")
+		child.finish()
+	end 'a profile that hears the loss of its program s exit while it runs is partial, says why and exits 1'
+
+	test 'a profile whose program s exit has come is not partial though the loss is heard too'
+		var child = startedChild(endingLaunch())
+		let refused = child.waitRefusal()
+		try Expect.isFalse(refused.isSome(), message: "the program's exit does not come")
+		let report = lossHeardReport(child)
+		try Expect.contains(report.text(), needle: "target exit code: 0\n", message: "the report states the code: {report.text()}")
+		try Expect.isFalse(report.text().contains("PARTIAL"), message: "a run whose exit is known is partial: {report.text()}")
+		try Expect.equal(profileCodeOf(report.run.ending), expected: profileCompleted, message: "the profile's own code")
+	end 'a profile whose program s exit has come is not partial though the loss is heard too'
+
+	test 'a lost exit that the poll of the program gives is partial too, unless the profile killed the program at its goal'
+		let lost = ProgramExit.lost(LossReason.exitUntold)
+		let told = reportOfEnding(endingOf(Option.some(lost.clone()), endedAt: Option.none), charges: ThreadCharges.new(ledgerPeriod), ticks: 90)
+		try expectLost(told, partial: untoldPartial, what: "an exit lost to the poll")
+		let atGoal = reportOfEnding(endingOf(Option.some(lost.clone()), endedAt: Option.some(200)), charges: ThreadCharges.new(ledgerPeriod), ticks: 90)
+		try Expect.contains(atGoal.text(), needle: "ended at 200 captures", message: "a program the profile killed at its goal: {atGoal.text()}")
+		try Expect.equal(profileCodeOf(atGoal.run.ending), expected: profileCompleted, message: "the profile's own code at the goal")
+	end 'a lost exit that the poll of the program gives is partial too, unless the profile killed the program at its goal'
 
 	test 'a refused profile s code is above its own where the refusal names a program left running'
 		let abandoned = refusedProfile(LaunchRefusal.abandoned("not started", unended: Option.some("it runs on")))

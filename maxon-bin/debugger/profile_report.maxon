@@ -48,7 +48,7 @@ end 'ProfileEvidence'
 // program for captures its report then calls too few.
 function evidenceOf(captures Count, heaviest Count, samples Count, goal Count) returns ProfileEvidence
 	if captures < goal then return ProfileEvidence.fewCaptures
-	let spread = try heaviest * heaviestShareDivisor otherwise panic("profile: a capture's samples pass a word when its share is taken")
+	let spread = try heaviest * heaviestShareDivisor otherwise panic("profile: a capture's samples pass a word when its share is taken: no run lasts long enough to owe them")
 	if spread > samples then return ProfileEvidence.heavyCapture
 	return ProfileEvidence.enough
 end 'evidenceOf'
@@ -425,6 +425,8 @@ union ProfileEnding
 	atCaptures(goal ProfileCaptureGoal)
 	// stillRunning is a program whose end the profile had not seen when its deadline passed.
 	stillRunning
+	// lost is a program whose exit code can no longer come, which may still run.
+	lost(reason LossReason)
 	// cutOff is a profile file that ended before its end record was written.
 	cutOff
 end 'ProfileEnding'
@@ -536,10 +538,10 @@ type ProfileAccumulator
 	// the runtime's is counted in the runtime's share besides.
 	function add(mutates self, stack ChargedStack)
 		let frameCount = stack.frames.count()
-		if frameCount == 0 then panic("profile: a charged stack with no frame")
-		if stack.values.count() != width then panic("profile: a charged stack of {stack.values.count()} figures in a report of {width} columns")
+		if frameCount == 0 then panic("profile: a charged stack with no frame: a stack of none is named as one unnamed frame")
+		if stack.values.count() != width then panic("profile: a charged stack of {stack.values.count()} figures in a report of {width} columns, though each kind builds its own")
 		let weight = weightOf(stack.values)
-		if weight == 0 then panic("profile: a charged stack with no weight")
+		if weight == 0 then panic("profile: a charged stack with no weight: neither kind charges a stack that has none")
 		added = table.successor(added)
 		captures = mxdbg.saturatingSum(captures, plus: stack.captures)
 		if stack.heaviest > heaviest then heaviest = stack.heaviest
@@ -721,7 +723,7 @@ export type ProfileReport
 		return match run.kind 'kind'
 			cpu(requestedRateHz, ticks, durationNanos, billedNanos, late, waits) gives "" if waits.oneProcessor else ". {advice}"
 			cpuFile or
-			heap gives panic("profile: only a sampled run has advice on its captures")
+			heap gives panic("profile: advice on captures for a heap run, which never calls its captures too few")
 		end 'kind'
 	end 'sparseAdvice'
 
@@ -770,7 +772,8 @@ export type ProfileReport
 			aborted(code) gives targetExit(code, before: targetExitLead, after: "\n")
 			atCaptures(goal) gives "ended at {goal} captures: the profile ended the program, as {commandline.capturesFlagPrefix} asks, so this profile describes the part that ran\n"
 			stillRunning or
-			cutOff gives ""
+			cutOff or
+			lost gives ""
 		end 'ending'
 	end 'endingLine'
 
@@ -781,6 +784,7 @@ export type ProfileReport
 			aborted gives abortedPartialLine(run.kind)
 			stillRunning gives "PARTIAL: the program was still running when sampling stopped — this profile describes the part that ran\n"
 			cutOff gives "PARTIAL: the profile file was cut off before its end record — this profile describes the samples written before it ended\n"
+			lost(reason) gives "PARTIAL: {lostText(reason.words())} — this profile describes the part that ran\n"
 		end 'ending'
 	end 'partialLine'
 
@@ -830,7 +834,7 @@ export type ProfileReport
 				out = "{out}{below.text}"
 				hidden = sum(hidden, plus: below.hidden)
 			end 'listed' else 'folded'
-				hidden = sum(hidden, plus: try stop - at otherwise panic("profile: a subtree ends before it starts"))
+				hidden = sum(hidden, plus: try stop - at otherwise panic("profile: a subtree ends before it starts, though subtreeEnd answers past its start"))
 			end 'folded'
 		end 'children'
 		return TreeRender.make(out, hidden: hidden)
@@ -933,6 +937,7 @@ export type ProfileReport
 			atCaptures(goal) gives "\"endedAtCaptures\":{goal},\"runCompleted\":false,"
 			stillRunning or
 			cutOff gives "\"runCompleted\":false,"
+			lost(reason) gives "\"ending\":\"lost\",\"reason\":{jsonrpc.quotedText(reason.words())},\"runCompleted\":false,"
 		end 'ending'
 	end 'endingJson'
 
@@ -1094,12 +1099,12 @@ type MergedStacks
 end 'MergedStacks'
 
 function sum(a Count, plus Count) returns Count
-	return try a + plus otherwise panic("profile: a count of samples passes a word")
+	return try a + plus otherwise panic("profile: a count of rows passes a word, which rows in memory cannot")
 end 'sum'
 
 // cellIndex is where the figure of a column is in the cells of a table whose rows are width figures wide.
 function cellIndex(row Count, column Count, width Count) returns Count
-	let first = try row * width otherwise panic("profile: a table of rows passes a word")
+	let first = try row * width otherwise panic("profile: a table of rows passes a word, which rows in memory cannot")
 	return sum(first, plus: column)
 end 'cellIndex'
 
@@ -1154,7 +1159,7 @@ end 'wholeText'
 function roundedQuotient(numerator Count, denominator Count) returns Count
 	let quotient = try numerator / denominator otherwise panic("profile: a share over nothing")
 	let remainder = try numerator mod denominator otherwise panic("profile: a share over nothing")
-	let needed = try denominator - remainder otherwise panic("profile: a remainder past its divisor")
+	let needed = try denominator - remainder otherwise panic("profile: a remainder past its divisor, which mod cannot give")
 	if remainder >= needed then return mxdbg.saturatingSum(quotient, plus: 1)
 	return quotient
 end 'roundedQuotient'
@@ -1178,7 +1183,7 @@ end 'abortedPartialLine'
 // samples per second, which rise with the threads that run at once.
 function achievedRateHz(ticks Count, durationNanos Count) returns Count
 	if durationNanos == 0 then return 0
-	let perDuration = try ticks * nanosPerSecond otherwise panic("profile: the ticks of a run pass a word when its rate is taken")
+	let perDuration = try ticks * nanosPerSecond otherwise panic("profile: the ticks of a run pass a word when its rate is taken: no run ticks that often")
 	return roundedQuotient(perDuration, denominator: durationNanos)
 end 'achievedRateHz'
 
@@ -1203,7 +1208,7 @@ function percentText(part Count, total Count) returns String
 	if total == 0 then return zeroPercentText
 	var tenths = 0 as Count
 	if part <= u64.max / tenthsPerHundredPercent 'exact'
-		let scaled = try part * tenthsPerHundredPercent otherwise panic("profile: a count of samples passes a word when its share is taken")
+		let scaled = try part * tenthsPerHundredPercent otherwise panic("profile: a part passes a word times a thousand, which the bound above it holds")
 		tenths = roundedQuotient(scaled, denominator: total)
 	end 'exact' else if part >= total 'whole'
 		tenths = tenthsPerHundredPercent

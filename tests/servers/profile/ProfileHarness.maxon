@@ -34,6 +34,11 @@ let CpuBandFixtureName = "cpuband"
 
 let ChildStartsFixtureName = "childstarts"
 
+let EndlessFixtureName = "endless"
+
+// The words of the line the endless fixture says, before its process id.
+let ProfiledIdWords = "profiled: pid "
+
 let CapturesFlagPrefix = "--captures="
 
 let TimeoutFlagPrefix = "--timeout="
@@ -247,6 +252,21 @@ function runProfiler(staged FilePath, options StringArray, programArguments Stri
 	end 'eachOption'
 	return runProfile(staged, options: floored, programArguments: programArguments, environment: environment, executable: executable)
 end 'runProfiler'
+
+// profiledToItsId starts a profile of the endless program built in staged and waits until the program has said its process id,
+// which the profile forwards from the ticks, so the profile samples it by then.
+function profiledToItsId(staged FilePath, what String) returns (StreamingSubprocess, ChildOutputReader, harness.KeptReader, String, ProcessHandle)
+	let arguments = profileArguments(harness.builtExecutable(staged), options: StringArray.create(0), programArguments: StringArray.create(0))
+	let (profile, stdout, kept, heard) = harness.spawnedUntil(arguments, environment: Environment.inherit, what: what, needle: ProfiledIdWords, boundMs: ProfileRunDeadlineMs as DurationMs)
+	for line in harness.outputLines(heard) 'eachLine'
+		if not line.startsWith(ProfiledIdWords) then continue
+		let spelled = line.replace(ProfiledIdWords, with: "")
+		let pid = try Process.idFromName(spelled) otherwise panic("profile tests: the gate could not run — '{spelled}' is no process id.")
+		let program = try Process.open(pid) otherwise panic("profile tests: the gate could not run — the profiled program {pid} cannot be opened.")
+		return (profile, stdout, kept, heard, program)
+	end 'eachLine'
+	panic("profile tests: the gate could not run — {what} did not forward the program's id. It wrote to stderr: {heard}")
+end 'profiledToItsId'
 
 // expectCompleted holds the run to the exit code of a measurement that completed, which answers one question: whether the
 // measurement ended, the profiled program's own status being data inside the report.

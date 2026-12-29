@@ -80,8 +80,16 @@ test 'scaleHeapSample scales nothing at rate 1 and gives nothing for a stack wit
 	expectScaled(0, bytes: 0, rate: 1, expectedObjects: 0, expectedBytes: 0)
 end 'scaleHeapSample scales nothing at rate 1 and gives nothing for a stack with no boxes or no bytes'
 
+// estimateOf is the estimate of figures that a heap holds.
+function estimateOf(objects Count, bytes Count, rate Count) returns HeapSample
+	return match consumes scaleHeapSample(objects, bytes: bytes, rate: rate) 'estimate'
+		some(sample) gives sample
+		none gives panic("scaleHeapSample({objects}, {bytes}, {rate}) gives no estimate")
+	end 'estimate'
+end 'estimateOf'
+
 function expectScaled(objects Count, bytes Count, rate Count, expectedObjects Count, expectedBytes Count)
-	let got = scaleHeapSample(objects, bytes: bytes, rate: rate)
+	let got = estimateOf(objects, bytes: bytes, rate: rate)
 	if got.objects != expectedObjects or got.bytes != expectedBytes then panic("scaleHeapSample({objects}, {bytes}, {rate}) is {got.objects} boxes and {got.bytes} bytes, not {expectedObjects} and {expectedBytes}")
 end 'expectScaled'
 
@@ -131,9 +139,9 @@ end 'only the allocated view is checked against the bytes the heap counted'
 test 'a report above rate 1 charges the scaled figures and says they are estimated, and a report at rate 1 charges the sampled ones'
 	var buckets = mxdbg.MxheapBuckets.create(0)
 	buckets.push(allocatedBucket([heapAllocatorReturn, heapGrowerReturn, heapMainReturn], objects: 3, bytes: 3000))
-	let scaled = scaleHeapSample(3, bytes: 3000, rate: 1000)
+	let charged = estimateOf(3, bytes: 3000, rate: 1000)
 	let estimated = heapTestReport(buckets.clone(), view: HeapView.allocated, rate: 1000, status: mxdbg.MxheapStatus.completed)
-	expectIn("the scaled total", text: estimated.text(), part: "total: {scaled.bytes} bytes, {scaled.objects} objects from 1 sampled stacks\n")
+	expectIn("the scaled total", text: estimated.text(), part: "total: {charged.bytes} bytes, {charged.objects} objects from 1 sampled stacks\n")
 	expectIn("the marker", text: estimated.text(), part: "ESTIMATED")
 	let exact = exactReport(buckets.clone(), view: HeapView.allocated)
 	expectIn("the sampled total", text: exact.text(), part: "total: 3000 bytes, 3 objects from 1 sampled stacks\n")
@@ -149,6 +157,78 @@ test 'a run that ended by a panic is partial and a truncated stack is counted'
 	expectIn("a partial run", text: report.text(), part: "PARTIAL: the program ended by a panic or a fault before its exit door")
 	expectIn("a truncated stack", text: report.text(), part: "stacks: 1 truncated, 0 unreadable")
 end 'a run that ended by a panic is partial and a truncated stack is counted'
+
+let heapFiguresFault = "its figures add up to more than a heap can hold, so the file is damaged"
+
+// DamagedHeap is data as a file may hold it and what heapDataFault says of it.
+type DamagedHeap
+	var label as String
+	var rate as Count
+	var buckets as mxdbg.MxheapBuckets
+	var fault as Option with String
+
+	static function make(consumes label String, rate Count, consumes buckets mxdbg.MxheapBuckets, consumes fault Option with String) returns DamagedHeap
+		return DamagedHeap{label: label, rate: rate, buckets: buckets, fault: fault}
+	end 'make'
+end 'DamagedHeap'
+
+typealias DamagedHeaps = Array with DamagedHeap
+
+// ofGrower is a bucket of the grower's stack with the figures of each view.
+function ofGrower(allocated HeapSample, peak HeapSample, exit HeapSample) returns mxdbg.MxheapBucket
+	return heapBucket([heapAllocatorReturn, heapGrowerReturn, heapMainReturn], allocated: allocated, peak: peak, exit: exit)
+end 'ofGrower'
+
+// ofMain is a bucket of main's own stack with the figures of each view.
+function ofMain(allocated HeapSample, peak HeapSample, exit HeapSample) returns mxdbg.MxheapBucket
+	return heapBucket([heapAllocatorReturn, heapMainReturn], allocated: allocated, peak: peak, exit: exit)
+end 'ofMain'
+
+function damagedHeaps() returns DamagedHeaps
+	let none = sampleOf(0, bytes: 0)
+	let small = sampleOf(1, bytes: 16)
+	let most = sampleOf(u64.max, bytes: u64.max)
+	let mostBytes = sampleOf(1, bytes: u64.max - 1)
+	let mostObjects = sampleOf(u64.max, bytes: 1)
+	let ordinary = [ofGrower(small, peak: small, exit: small)]
+	let notSampled = commandline.mostHeapProfileRate + 1
+	var rows = DamagedHeaps.create(0)
+	rows.push(DamagedHeap.make("the rate none", rate: 0, buckets: ordinary.clone(), fault: Option.some("it holds the rate 0, which no run samples at")))
+	rows.push(DamagedHeap.make("a rate past the most", rate: notSampled, buckets: ordinary.clone(), fault: Option.some("it holds the rate {notSampled}, which no run samples at")))
+	rows.push(DamagedHeap.make("the greatest rate", rate: u64.max, buckets: ordinary.clone(), fault: Option.some("it holds the rate {u64.max}, which no run samples at")))
+	rows.push(DamagedHeap.make("the most rate a run samples at", rate: commandline.mostHeapProfileRate, buckets: ordinary.clone(), fault: Option.none))
+	rows.push(DamagedHeap.make("one stack with the greatest figures", rate: 1, buckets: [ofGrower(most, peak: most, exit: most)], fault: Option.none))
+	rows.push(DamagedHeap.make("one stack in two buckets, too many bytes", rate: 1, buckets: [ofGrower(mostBytes, peak: none, exit: none), ofGrower(mostBytes, peak: none, exit: none)], fault: Option.some(heapFiguresFault)))
+	rows.push(DamagedHeap.make("two stacks, too many bytes between them", rate: 1, buckets: [ofGrower(mostBytes, peak: none, exit: none), ofMain(mostBytes, peak: none, exit: none)], fault: Option.some(heapFiguresFault)))
+	rows.push(DamagedHeap.make("too many objects alone", rate: 1, buckets: [ofGrower(mostObjects, peak: none, exit: none), ofMain(mostObjects, peak: none, exit: none)], fault: Option.some(heapFiguresFault)))
+	rows.push(DamagedHeap.make("the peak alone", rate: 1, buckets: [ofGrower(small, peak: mostBytes, exit: none), ofMain(small, peak: mostBytes, exit: none)], fault: Option.some(heapFiguresFault)))
+	rows.push(DamagedHeap.make("the exit alone", rate: 1, buckets: [ofGrower(small, peak: none, exit: mostBytes), ofMain(small, peak: none, exit: mostBytes)], fault: Option.some(heapFiguresFault)))
+	rows.push(DamagedHeap.make("a figure that no scaling holds", rate: 2, buckets: [ofGrower(mostBytes, peak: none, exit: none)], fault: Option.some(heapFiguresFault)))
+	rows.push(DamagedHeap.make("a box too small for any sample to stand for", rate: commandline.mostHeapProfileRate, buckets: [ofGrower(mostObjects, peak: none, exit: none)], fault: Option.some(heapFiguresFault)))
+	return rows
+end 'damagedHeaps'
+
+function toldFault(consumes fault Option with String) returns String
+	return match consumes fault 'fault'
+		some(words) gives words
+		none gives "no fault"
+	end 'fault'
+end 'toldFault'
+
+test 'one check refuses the data that no run can have written, and every view of the data it passes is reported'
+	let reader = heapSidecar()
+	for row in damagedHeaps() 'rows'
+		let data = heapDataOf(row.buckets.clone(), rate: row.rate, status: mxdbg.MxheapStatus.completed)
+		let got = heapDataFault(reader, data: data)
+		table.assertEqStr(toldFault(got.clone()), expected: toldFault(row.fault.clone()), label: row.label.clone())
+		if got.isSome() then continue 'rows'
+		for view in HeapView.allCases 'views'
+			let report = heapTestReport(row.buckets.clone(), view: view, rate: row.rate, status: mxdbg.MxheapStatus.completed)
+			expectIn(row.label.clone(), text: report.text(), part: "total: ")
+			expectIn(row.label.clone(), text: report.json(), part: "\"bytes\":")
+		end 'views'
+	end 'rows'
+end 'one check refuses the data that no run can have written, and every view of the data it passes is reported'
 
 test 'a stack of the data is refused unless every frame is a return address into a function of the sidecar'
 	let reader = heapSidecar()

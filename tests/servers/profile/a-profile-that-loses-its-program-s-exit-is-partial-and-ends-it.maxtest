@@ -1,0 +1,41 @@
+// On Linux a profiled program's exit is held by its helper, maxon-reaper. Where the helper ends while the program runs, no exit
+// code can come: the report states what was sampled, marked PARTIAL with the reason `maxon debug` gives, the profile ends the
+// program, and the exit code says that part of its tree may run on. The case is on Linux alone, which alone has the helper.
+
+#if os(Linux)
+	let ReaperName = "maxon-reaper"
+
+	let LostPartialLine = "PARTIAL: the program's exit code was lost: its helper maxon-reaper ended while it ran, and the debugger ended it — this profile describes the part that ran"
+
+	let UnendedExitCode = 7
+
+	// reaperOf is the helper that holds the exit of a program, its parent.
+	function reaperOf(program ProcessHandle) returns ProcessHandle
+		let entry = try Process.entry(program.identity().pid) otherwise panic("profile tests: the gate could not run — the system does not list the profiled program.")
+		let parent = match entry.parent 'parent'
+			some(pid) gives pid
+			none gives panic("profile tests: the gate could not run — the profiled program has no parent.")
+		end 'parent'
+		let listed = try Process.entry(parent) otherwise panic("profile tests: the gate could not run — the system does not list the profiled program's parent.")
+		if listed.name() != ReaperName then panic("profile tests: the gate could not run — the profiled program's parent is {listed.name()}, not {ReaperName}.")
+		return try Process.open(parent) otherwise panic("profile tests: the gate could not run — the helper cannot be opened.")
+	end 'reaperOf'
+#endif
+
+test 'a profile whose program s helper is ended reports the part that ran, ends the program and says that its exit code was lost'
+	#if os(Linux)
+		let staged = builtFixture("profile-a-lost-exit", fixture: EndlessFixtureName)
+		let what = "`{ProfileRunLabel}` of a program whose helper is ended under it"
+		var (profile, stdout, kept, heard, program) = profiledToItsId(staged, what: what)
+		let reaper = reaperOf(program)
+		try reaper.kill() otherwise panic("profile tests: the gate could not run — the helper cannot be killed.")
+		reaper.close()
+		let run = try harness.finishedAfterRelease(profile, stdout: stdout, kept: kept, heard: heard, what: what, hold: "the program ran under the profile", boundMs: ProfileRunDeadlineMs)
+		try Expect.isTrue(run.status.exitCode().holds(UnendedExitCode), message: "{what} answered {run.status.description()}, not {UnendedExitCode}. It printed:{harness.LineFeed}{run.stdout}{harness.LineFeed}— and wrote to stderr: {run.stderr}")
+		try Expect.isTrue(harness.outputLines(run.stdout).contains(LostPartialLine), message: "{what} does not say that the exit code was lost. It printed:{harness.LineFeed}{run.stdout}{harness.LineFeed}— and wrote to stderr: {run.stderr}")
+		let programEnd = harness.endOf(program.identity())
+		try Expect.isTrue(programEnd.isEnded(), message: "{what} left the program running: {programEnd}")
+		program.close()
+		harness.discardStagedDir(staged)
+	#endif
+end 'a profile whose program s helper is ended reports the part that ran, ends the program and says that its exit code was lost'
