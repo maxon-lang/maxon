@@ -2150,6 +2150,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-28 22:30:26 | 1860e96c | fuzz --mutants --every-target: mutants are compiled for every target, findings are listed once and reduced | 549217 | 11586 | 11625 | 10869 | 26943296 | 2067.4 | 2173.2 | eric-pc x64-windows | C2 +14.1%, Lint +14.3%, Instructions +3.66% since 693b1a0b | 5449 | 123313 | 6.3 | 4.3 | 0.7 | 36465 | — | 270832712213 (index 97.638512, 6fdf2c30) |
 | 2026-12-29 03:37:52 | f885fe9b | The bytes of a part of ELF objects, and the table of a part for every system | 560070 | 10322 | 11162 | 10169 | 27381888 | 2099.6 | 2209.2 | eric-pc x64-windows | Lint +5.2% since 1860e96c, Instructions +4.02% | 5435 | 123556 | 5.6 | 4.1 | 0.9 | 34137 | — | 276260774738 (index 97.978853, per 1000 lines) |
 | 2026-12-29 04:11:37 | bc63e8ef | An executable for Linux holds the code of a static library, and removes it from the program's memory before main | 562555 | 11973 | 10945 | 9882 | 27504128 | 2099.9 | 2215.1 | eric-pc x64-windows | Lint +4.7% since 1860e96c, Instructions +4.14% since f885fe9b | 5470 | 123621 | 4.5 | 1.8 | 1.0 | 34101 | — | 277150750975 (index 98.094215, f885fe9b) |
+| 2026-12-29 04:25:52 | 2cb54d66 | A var of a lent value that holds a borrow is given again what it borrows already | 562587 | 10435 | 10326 | 10022 | 27505216 | 2106.1 | 2218.1 | eric-pc x64-windows | Lint +3.2% since 1860e96c, Instructions +3.98% since f885fe9b | 5428 | 123621 | 2.2 | 1.0 | 0.5 | 33596 | — | 277438459582 (index 97.946435, f885fe9b) |
 
 ## Accepted rises
 
@@ -3464,6 +3465,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-28 22:30:26 | 1860e96c | eric-pc x64-windows | 6 | 51092140 | 11358.2 | 15796 | 1198.2 | 1.998 | 2.32 | 1.85 | — | 31682344 | 2.000 |
 | 2026-12-29 03:37:52 | f885fe9b | eric-pc x64-windows | 6 | 51112272 | 11361.4 | 16281 | 1201.7 | 1.998 | 2.07 | 1.82 | — | 31683322 | 2.000 |
 | 2026-12-29 04:11:37 | bc63e8ef | eric-pc x64-windows | 6 | 51114856 | 11361.6 | 15734 | 1196.8 | 1.998 | 2.31 | 1.84 | — | 31683360 | 2.000 |
+| 2026-12-29 04:25:52 | 2cb54d66 | eric-pc x64-windows | 6 | 51114856 | 11361.6 | 15281 | 1197.9 | 1.998 | 2.15 | 1.80 | — | 31683360 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
