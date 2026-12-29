@@ -1,6 +1,8 @@
-// Run by hand: its length is the server's own end bound, which no case may shorten.
+// Run by hand: the length of each is the server's own end bound, which no case may shorten.
 
 let UnansweringSlotDirName = "mcp-spec-child-unanswering-slot"
+
+let UnansweringDroppedDirName = "mcp-http-spec-child-unanswering-dropped"
 
 // EndedNoSoonerThanMs is the deadline and the bound for an end of a child (toolchild.endBoundMs).
 let EndedNoSoonerThanMs = 12000
@@ -30,3 +32,23 @@ test 'a spec child that answers nothing is ended after the deadline and the boun
 	try Expect.isTrue(ended.isEnded(), message: "the child {identity} is still alive: {ended}")
 	try Expect.equal(code, expected: 0, message: EndOfInputExitMessage)
 end 'a spec child that answers nothing is ended after the deadline and the bound for an end, and its report is said lost'
+
+test 'the answer of a spec call that the server ended whose client has gone is thrown away'
+	var meeting = harness.Rendezvous.open()
+	var timeout = harness.Rendezvous.open()
+	var gone = harness.Rendezvous.open()
+	let checkout = stagedSlotCheckout(UnansweringDroppedDirName, source: orderedSpecSlot(meeting.port()))
+	let dir = gatedDir("{UnansweringDroppedDirName}-gates", held: [DropTimeoutGate], timeout: timeout, gone: gone)
+	let dirs = [dir.clone(), harness.testScratchDir().join(UnansweringDroppedDirName)]
+	var server = try startHttpServer(environment: heldGatesEnvironment(dir))
+	let socket = try sendCall(server.address, id: DroppedCallId, tool: SpecUpdateTool, argumentsJson: shortDeadlineArguments(checkout)) otherwise (e) 'unsent'
+		throw abortCase(server, reason: e.message(), dirs: dirs)
+	end 'unsent'
+	try dropPastDeadline(socket, dir: dir, timeout: timeout, gone: gone) otherwise (e) 'failed'
+		throw abortCase(server, reason: e.message(), dirs: dirs)
+	end 'failed'
+	meeting.close()
+	timeout.close()
+	gone.close()
+	try expectServing(server, dirs: dirs)
+end 'the answer of a spec call that the server ended whose client has gone is thrown away'

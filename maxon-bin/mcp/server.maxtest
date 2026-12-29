@@ -171,6 +171,53 @@ test 'a child that keeps its deadline is late only past the deadline and the bou
 	Expect.isTrue(isLateAt(ChildCommand.version, agedMs: TestCallDeadlineMs + LateMarginMs), message: "a child that keeps no deadline was left running past its own")
 end 'a child that keeps its deadline is late only past the deadline and the bound for an end, any other past its deadline'
 
+// specCallWhoseClientWent is a session, and the transport of its client, with one spec call that was made agedMs ago, once the
+// session has ticked and the client has gone.
+function specCallWhoseClientWent(agedMs DurationMs) returns (Session, Transport)
+	var session = unitSession()
+	var transport = match consumes HttpEndpoint.start(HttpConfig.make(EphemeralPort, exitOnStdinEof: false)) 'started'
+		started(endpoint) gives Transport.http(endpoint)
+		failed(problem) panic("the unit's transport did not start: {problem}")
+	end 'started'
+	session.calls.push(makeCall(0, client: 1 as ClientId, id: 1, fate: CallFate.running, role: CallRole.answers(ChildCommand.spec, product: Product.nothing), agedMs: agedMs))
+	session.ticked()
+	session.endUnheard(transport, owner: CallOwner.of(1 as ClientId, id: jsonrpc.RequestId.number("1")))
+	return (session, transport)
+end 'specCallWhoseClientWent'
+
+function endUnitSession(consumes session Session, consumes transport Transport)
+	var ending = session
+	let closing = transport.closeForShutdown()
+	ending.abandonAll()
+	ending.events.dropEmpty()
+	let bound = spawn ServerEndBound.create(CleanExitCode)
+	let inputEnd = closing.finish(true, bound: bound.handle)
+	bound.stop()
+	match consumes inputEnd 'input'
+		ended then return
+		reading(input) then input.stop()
+	end 'input'
+end 'endUnitSession'
+
+test 'a spec call past its deadline whose child still runs ends with its client and has no answer'
+	var (session, transport) = specCallWhoseClientWent(TestCallDeadlineMs + (toolchild.endBoundMs() as DurationMs) - LateMarginMs)
+	Expect.isTrue(session.calls.get(0).fate == CallFate.ended, message: "the child, which keeps the deadline itself, was not ended for its client's going")
+	assertFinishOutcome(session, key: 0, expectAnswer: false, what: "a spec call past its deadline whose client went")
+	Expect.isTrue(transport.unwanted.isEmpty(), message: "an answer that is not made is awaited to be thrown away")
+	endUnitSession(session, transport: transport)
+end 'a spec call past its deadline whose child still runs ends with its client and has no answer'
+
+test 'the answer of a spec call that the server ended past the bound whose client has gone is thrown away'
+	var (session, transport) = specCallWhoseClientWent(TestCallDeadlineMs + (toolchild.endBoundMs() as DurationMs) + LateMarginMs)
+	Expect.isTrue(session.calls.get(0).fate == CallFate.timedOut, message: "the child ran past its deadline and the bound for an end, and was not ended for it")
+	assertFinishOutcome(session, key: 0, expectAnswer: true, what: "a spec call that the server ended whose client went")
+	var replies = session.takeReplies()
+	for reply in replies.drain() 'replies'
+		Expect.isTrue(transport.throwsAway(reply.owner), message: "the answer is for a client that has gone")
+	end 'replies'
+	endUnitSession(session, transport: transport)
+end 'the answer of a spec call that the server ended past the bound whose client has gone is thrown away'
+
 test 'a spec child that was ended past its deadline is answered that its report is lost and what tells where the specs stand'
 	var call = makeCall(0, client: 1 as ClientId, id: 1, fate: CallFate.timedOut, role: CallRole.answers(ChildCommand.spec, product: Product.nothing))
 	let request = testRequest(1 as ClientId, id: 1, tool: "spec_update", agedMs: 0)

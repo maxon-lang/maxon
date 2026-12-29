@@ -1,6 +1,6 @@
 // Over HTTP a client that closes the response of a call, or only its own sending, cancels it: the call's process tree and
-// its debug session end, and its POST is answered no more. A call whose answer is still due all the same, one past its
-// deadline, is answered to no one.
+// its debug session end, and its POST is answered no more. A call whose answer is still due all the same, one that the server
+// ended at its deadline, is answered to no one.
 
 let DroppedDirName = "mcp-http-a-dropped-client"
 
@@ -13,6 +13,8 @@ let DroppedDebugDirName = "mcp-http-a-dropped-debug-client"
 let PastDeadlineDirName = "mcp-http-a-client-that-drops-past-the-deadline"
 
 let PastDeadlineSpecDirName = "mcp-http-a-client-that-drops-a-spec-call-past-the-deadline"
+
+let WaitingSpecDirName = "mcp-http-a-client-that-drops-a-waiting-spec-call"
 
 let AnsweredFirstDirName = "mcp-http-a-client-gone-once-its-call-is-answered"
 
@@ -43,6 +45,8 @@ let TimeoutPort = "call.timeout.port"
 let ToldCall = "call"
 
 let ToldAnswer = "answer"
+
+let ToldByTheTest = "the test itself"
 
 // heldTellerSource tells its identity at the port its first argument names, and is then held there until it is let go.
 function heldTellerSource() returns String
@@ -301,32 +305,68 @@ test 'the answer of a call past its deadline whose client has gone is thrown awa
 	try expectServing(server, dirs: dirs)
 end 'the answer of a call past its deadline whose client has gone is thrown away'
 
+// expectNothingMoreTold checks that nothing came to gone since it was last heard: the first to come is the test's own.
+function expectNothingMoreTold(mutates gone harness.Rendezvous) throws TestFailure
+	let own = try HttpMcpAddress.at(LoopbackAddress, port: gone.port()).sendRaw("{ToldByTheTest}\n") otherwise (e) 'unsaid'
+		throw failTest(e.message())
+	end 'unsaid'
+	let first = try gone.heard(HttpReadDeadlineMs) otherwise (e) 'untold'
+		drop(own)
+		throw failTest(e.explained())
+	end 'untold'
+	drop(own)
+	try Expect.equal(first, expected: ToldByTheTest, message: "the server made an answer for a client that had gone")
+end 'expectNothingMoreTold'
+
+// The child holds the call's deadline itself, so a client that goes once the deadline has passed ends a child that still runs,
+// also one that has written its result.
 test 'the answer of a spec call past its deadline whose client has gone is thrown away'
-	let staged = savedSpecProject(PastDeadlineSpecDirName)
-	var proxy = harness.proxyListener()
+	var meeting = harness.Rendezvous.open()
 	var timeout = harness.Rendezvous.open()
 	var gone = harness.Rendezvous.open()
-	let dir = gatedDir("{PastDeadlineSpecDirName}-gates", held: [DropTimeoutGate], timeout: timeout, gone: gone)
-	let dirs = [dir.clone()]
-	var server = try startHttpServer(environment: heldGatesEnvironment(dir, extra: harness.proxiedEnvironment(proxy.port())))
-	let arguments = argumentsOf([pathMember(staged.tree), secondsMember(PastDeadlineSeconds)])
-	let socket = try sendCall(server.address, id: DroppedCallId, tool: SpecUpdateTool, argumentsJson: arguments) otherwise (e) 'unsent'
-		throw abortCase(server, reason: e.message(), dirs: dirs)
-	end 'unsent'
-	let (held, asked) = harness.heldRequest(proxy)
-	try dropPastDeadline(socket, dir: dir, timeout: timeout, gone: gone) otherwise (e) 'failed'
+	let checkout = stagedSlotCheckout(PastDeadlineSpecDirName, source: orderedSpecSlot(meeting.port(), before: lateAnswerStatements()))
+	let dir = gatedDir("{PastDeadlineSpecDirName}-gates", held: StringArray.create(0), timeout: timeout, gone: gone)
+	let dirs = [dir.clone(), harness.testScratchDir().join(PastDeadlineSpecDirName)]
+	var server = try startHttpServer(environment: heldGatesEnvironment(dir))
+	let identity = try droppedSpecChild(server.address, checkout: checkout, meeting: meeting, gone: gone) otherwise (e) 'failed'
 		throw abortCase(server, reason: e.message(), dirs: dirs)
 	end 'failed'
-	var request = held
-	try request.close() otherwise ignore
-	try proxy.close() otherwise ignore
+	let ended = harness.endOf(identity)
+	meeting.close()
+	try expectServing(server, dirs: dirs)
+	try Expect.isTrue(ended.isEnded(), message: "the child {identity} of a call whose client went is still alive: {ended}")
+	try expectNothingMoreTold(gone)
 	timeout.close()
 	gone.close()
-	try expectServing(server, dirs: dirs)
-	harness.expectTree(staged.tree, tree: staged.files, what: "a spec call that canra.dev never answered")
-	staged.discard()
-	try Expect.equal(asked, expected: harness.CanraTunnelRequest)
 end 'the answer of a spec call past its deadline whose client has gone is thrown away'
+
+// droppedSpecChild posts a spec call that the slot of checkout answers, drops it once the slot has told its identity, and waits
+// until the server has taken the news.
+function droppedSpecChild(address HttpMcpAddress, checkout FilePath, mutates meeting harness.Rendezvous, mutates gone harness.Rendezvous) returns ProcessIdentity throws McpClientError
+	let socket = try sendCall(address, id: DroppedCallId, tool: SpecOutdatedTool, argumentsJson: shortDeadlineArguments(checkout))
+	let identity = try tryToldIdentity(meeting) otherwise (e) 'untold'
+		drop(socket)
+		throw e
+	end 'untold'
+	drop(socket)
+	try awaitTold(gone, name: ToldCall)
+	return identity
+end 'droppedSpecChild'
+
+test 'closing the response of a spec call closes its request to canra.dev and writes nothing'
+	let staged = savedSpecProject(WaitingSpecDirName)
+	var proxy = harness.proxyListener()
+	var server = try startHttpServer(environment: staged.environmentWith(harness.proxiedEnvironment(proxy.port())))
+	let socket = try sendCall(server.address, id: DroppedCallId, tool: SpecUpdateTool, argumentsJson: pathArgument(staged.tree)) otherwise (e) 'unsent'
+		throw abortCase(server, reason: e.message(), dirs: FilePaths.create(0))
+	end 'unsent'
+	var (held, asked) = harness.heldRequest(proxy)
+	drop(socket)
+	let closed = harness.closedByPeer(held)
+	try expectServing(server, dirs: FilePaths.create(0))
+	try discardWaiting(proxy, held: held, staged: staged, asked: asked)
+	try Expect.isTrue(closed, message: "a call whose client went left its request to canra.dev open")
+end 'closing the response of a spec call closes its request to canra.dev and writes nothing'
 
 // halfClosedThenAnswered shuts the sending of the POST socket holds once its call is past its deadline, while the server
 // keeps the news for later, and reads the answer that is still due, which the client gone takes. The news is then let through.
