@@ -2221,6 +2221,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-29 16:44:44 | 27978638 | The machine model and the tests of the kept walk hold a program as a debugger alone does | 577954 | 10391 | 10204 | 10016 | 28296512 | 2158.0 | 2273.7 | eric-pc x64-windows | Instructions +3.80% since f885fe9b | 5419 | 125770 | 2.2 | 1.6 | 0.3 | 32622 | — | 283190470568 (index 97.771364, 31851772) |
 | 2026-12-29 16:45:13 | 14982bb9 | The case of an end beside a start holds the child between its clone and its execve | 577954 | 10436 | 10338 | 10313 | 28296512 | 2155.0 | 2275.3 | eric-pc x64-windows | Instructions +3.69% since f885fe9b | 5415 | 125770 | 3.1 | 1.8 | 1.5 | 32419 | — | 283141585867 (index 97.669823, 31851772) |
 | 2026-12-29 16:58:55 | eceb8168 | The record of what a compile is at, and the doors of its walks of functions | 578448 | 10490 | 10493 | 10073 | 28306112 | 2155.1 | 2273.5 | eric-pc x64-windows | Instructions +3.80% since f885fe9b | 5440 | 125770 | 3.9 | 1.3 | 1.5 | 32869 | — | 283740899719 (index 97.772031, 31851772) |
+| 2026-12-29 17:06:37 | df7d600b | A lint of a program that declares a static library's type twice reports it | 578452 | 10437 | 10456 | 10032 | 28306240 | 2151.9 | 2273.8 | eric-pc x64-windows | Instructions +3.86% since f885fe9b | 5478 | 125770 | 3.3 | 3.1 | 0.1 | 32375 | — | 283451572091 (index 97.831115, 31851772) |
 
 ## Accepted rises
 
@@ -3608,6 +3609,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-29 16:44:44 | 27978638 | eric-pc x64-windows | 6 | 51679909 | 11508.2 | 15750 | 1198.4 | 1.998 | 2.00 | 1.78 | — | 31832799 | 2.000 |
 | 2026-12-29 16:45:13 | 14982bb9 | eric-pc x64-windows | 6 | 51679909 | 11508.2 | 15500 | 1204.4 | 1.998 | 1.99 | 1.78 | — | 31832799 | 2.000 |
 | 2026-12-29 16:58:55 | eceb8168 | eric-pc x64-windows | 6 | 51684617 | 11508.4 | 15484 | 1202.5 | 1.998 | 2.18 | 1.82 | — | 31836958 | 2.000 |
+| 2026-12-29 17:06:37 | df7d600b | eric-pc x64-windows | 6 | 51684617 | 11508.4 | 15687 | 1197.6 | 1.998 | 2.24 | 1.83 | — | 31836958 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
