@@ -66,6 +66,8 @@ end 'main'
 | `StringArray` | `Array with String` | Json |
 | `CharSet` | `Set with Character` | CharacterSet |
 | `FilePathArray` | `Array with FilePath` | Directory |
+| `DirectoryEntryArray` | `Array with DirectoryEntry` | Directory |
+| `ByteNeedleList` | `Array with ByteArray` | ByteSearch |
 | `ForeignLibraryArray` | `Array with ForeignLibrary` | Build |
 | `FullRangeInt` / `FullRangeIntArray` | `int(i64.min to i64.max)` / `Array with FullRangeInt` | Builtins |
 | `FullRangeFloat` | `float(f64.min to f64.max)` | Builtins |

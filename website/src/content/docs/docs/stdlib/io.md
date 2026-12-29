@@ -616,6 +616,15 @@ end 'DirectoryDeleteError'
 | `TemporaryDirectoryError` | `badPattern` | The pattern of `createTemporary` holds a path separator |
 | `TemporaryDirectoryError` | `createFailed` | `createTemporary` could not make a directory in `parent` |
 
+### DirectoryEntry
+
+An entry of a directory, as `Directory.entries` gives it.
+
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `name` | `String` | Its name alone. |
+| `kind` | `FileKind` | What kind of file it is itself: a link's where it is one. |
+
 ### DirectoryCreateError
 
 ```maxon
@@ -741,6 +750,30 @@ end 'main'
 ```
 
 Given `one\r\ntwo\nthree` on stdin, it prints `[one]`, `[two]`, `[three]`, `3 lines`.
+
+### StandardStream
+
+```maxon
+enum StandardStream
+	input
+	output
+	error
+end 'StandardStream'
+```
+
+### StreamKind
+
+```maxon
+enum StreamKind
+	terminal
+	file
+	pipe
+	socket
+	other
+	closed
+	notReported
+end 'StreamKind'
+```
 
 ## Stream
 

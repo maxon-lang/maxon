@@ -60,6 +60,8 @@ end 'main'
 | `StringArray` | `Array with String` | Json |
 | `CharSet` | `Set with Character` | CharacterSet |
 | `FilePathArray` | `Array with FilePath` | Directory |
+| `DirectoryEntryArray` | `Array with DirectoryEntry` | Directory |
+| `ByteNeedleList` | `Array with ByteArray` | ByteSearch |
 | `ForeignLibraryArray` | `Array with ForeignLibrary` | Build |
 | `FullRangeInt` / `FullRangeIntArray` | `int(i64.min to i64.max)` / `Array with FullRangeInt` | Builtins |
 | `FullRangeFloat` | `float(f64.min to f64.max)` | Builtins |
@@ -2380,6 +2382,15 @@ end 'DirectoryDeleteError'
 | `TemporaryDirectoryError` | `badPattern` | The pattern of `createTemporary` holds a path separator |
 | `TemporaryDirectoryError` | `createFailed` | `createTemporary` could not make a directory in `parent` |
 
+### DirectoryEntry
+
+An entry of a directory, as `Directory.entries` gives it.
+
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `name` | `String` | Its name alone. |
+| `kind` | `FileKind` | What kind of file it is itself: a link's where it is one. |
+
 ### DirectoryCreateError
 
 ```maxon
@@ -2505,6 +2516,30 @@ end 'main'
 ```
 
 Given `one\r\ntwo\nthree` on stdin, it prints `[one]`, `[two]`, `[three]`, `3 lines`.
+
+### StandardStream
+
+```maxon
+enum StandardStream
+	input
+	output
+	error
+end 'StandardStream'
+```
+
+### StreamKind
+
+```maxon
+enum StreamKind
+	terminal
+	file
+	pipe
+	socket
+	other
+	closed
+	notReported
+end 'StreamKind'
+```
 
 ## Stream
 
@@ -7888,9 +7923,7 @@ The time of a search grows with the bytes it reads, whatever the bytes and the n
 | Member | Returns | Throws | Description |
 |--------|---------|--------|-------------|
 | `ByteNeedles.of(needles ByteNeedleList)` | `ByteNeedles` | | The needles made ready to be looked for. It panics where there is no needle, or an empty one. |
-| `needles.find(within ArrayView with Byte, from Count = 0)` | `ElementIndex` | `ByteSearchError` | The index of the first place at or after `from` where the bytes of any needle lie. |
-
-`ByteNeedleList` is `Array with ByteArray`.
+| `find(within ArrayView with Byte, from Count = 0)` | `ElementIndex` | `ByteSearchError` | The index of the first place at or after `from` where the bytes of any needle lie. |
 
 ```maxon
 function main() returns ExitCode

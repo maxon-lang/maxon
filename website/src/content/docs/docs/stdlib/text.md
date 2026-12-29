@@ -378,9 +378,7 @@ The time of a search grows with the bytes it reads, whatever the bytes and the n
 | Member | Returns | Throws | Description |
 |--------|---------|--------|-------------|
 | `ByteNeedles.of(needles ByteNeedleList)` | `ByteNeedles` | | The needles made ready to be looked for. It panics where there is no needle, or an empty one. |
-| `needles.find(within ArrayView with Byte, from Count = 0)` | `ElementIndex` | `ByteSearchError` | The index of the first place at or after `from` where the bytes of any needle lie. |
-
-`ByteNeedleList` is `Array with ByteArray`.
+| `find(within ArrayView with Byte, from Count = 0)` | `ElementIndex` | `ByteSearchError` | The index of the first place at or after `from` where the bytes of any needle lie. |
 
 ```maxon
 function main() returns ExitCode
