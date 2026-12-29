@@ -158,8 +158,8 @@ end 'switchIn'
 // at which step of a routine; the frames of the functions of the IR on its stack; what it does when it runs again; whether it can
 // run; the visible steps it has taken, and those it had taken when its slice began (Machine.ticked); and what the kernel keeps
 // of it: its id, its process, its thread-local words, its mask of blocked signals, its alternate signal stack, the signals pending for it,
-// a bit for each, signal n's at n - 1, of which those kill sent are in userSent and those the kernel sent of its own accord in
-// kernelSent, those that the process was sent in forProcess, and those of them that the thread takes before a reader of a signalfd that waits
+// a bit for each, signal n's at n - 1, with the causes of those sent to it alone in causes,
+// those that the process was sent in forProcess, and those of them that the thread takes before a reader of a signalfd that waits
 // in keeps (Scheduler.takesFirst), the ids of the timers whose signals wait for it, the oldest first, with the bits of those signals, the step of its
 // own at which the first of the timers of its processor time expires, and the step of its own from which pending signals are
 // delivered (Scheduler.signalDelay), the wait a signal broke off, whose call it stands at, the signal its step raised, when its
@@ -191,8 +191,7 @@ type ModelThread
 	var sigmask as Count
 	var altstack as AltStack
 	var pending as Count
-	var userSent as Count
-	var kernelSent as Count
+	var causes as PendingCauses
 	var forProcess as Count
 	var keeps as Count
 	var timerQueue as Words
@@ -220,7 +219,7 @@ type ModelThread
 	var savedMask as SavedMask
 
 	static function make(tid Count, pc Count, consumes running Running) returns ModelThread
-		return ModelThread{regs: Registers.new(), pc: pc, frames: FrameChain.none(), running: running, step: 0, inFrame: false, resume: Resume.ask, state: ThreadState.runnable, tid: tid, process: firstProcess, locals: ThreadLocals.atFs(0), lastError: 0, suspendCount: 0, suspendAt: 0, suspended: false, raisedPriority: false, windowsReserve: StackSpan.none(), stackGuarantee: 0, sigmask: 0, altstack: AltStack.none(), pending: 0, userSent: 0, kernelSent: 0, forProcess: 0, keeps: 0, timerQueue: Words.create(0), timerBits: 0, cpuDue: noExpiry, deliversAt: 0, broken: BrokenWait.none, raised: RaisedSignal.none, steps: 0, sliceFrom: 0, waitedSince: 0, callPlace: 0, nice: 0, askedContext: 0, codeGiven: false, stack: StackSpan.none(), held: false, going: StackGoing.none, goingAt: 0, left: 0, leftAt: 0, savedMask: SavedMask.none}
+		return ModelThread{regs: Registers.new(), pc: pc, frames: FrameChain.none(), running: running, step: 0, inFrame: false, resume: Resume.ask, state: ThreadState.runnable, tid: tid, process: firstProcess, locals: ThreadLocals.atFs(0), lastError: 0, suspendCount: 0, suspendAt: 0, suspended: false, raisedPriority: false, windowsReserve: StackSpan.none(), stackGuarantee: 0, sigmask: 0, altstack: AltStack.none(), pending: 0, causes: PendingCauses.new(), forProcess: 0, keeps: 0, timerQueue: Words.create(0), timerBits: 0, cpuDue: noExpiry, deliversAt: 0, broken: BrokenWait.none, raised: RaisedSignal.none, steps: 0, sliceFrom: 0, waitedSince: 0, callPlace: 0, nice: 0, askedContext: 0, codeGiven: false, stack: StackSpan.none(), held: false, going: StackGoing.none, goingAt: 0, left: 0, leftAt: 0, savedMask: SavedMask.none}
 	end 'make'
 
 	static function vacant() returns ModelThread
@@ -302,7 +301,7 @@ type ModelThread
 
 	// allPending is the signals pending for the thread, those of its timers among them.
 	function allPending() returns Count
-		return pending or timerBits
+		return pending or forProcess or timerBits
 	end 'allPending'
 
 	// deliverable is the signals pending for the thread or, in shared, for its process, that it does not block and that it takes
@@ -391,8 +390,18 @@ type ModelThread
 	end 'signalPending'
 
 	function waitsSignalled(shared Count) returns bool
-		return self.waits() and self.signalPending(shared)
+		return match state 'state'
+			blocked(wait) gives self.interruptedByPending(shared, on: wait.on)
+			runnable or
+			exited gives false
+		end 'state'
 	end 'waitsSignalled'
+
+	// wait_for_vfork_done sleeps in TASK_KILLABLE. A caught signal cannot put the parent back on the child's stack.
+	function interruptedByPending(shared Count, on WaitOn) returns bool
+		if not on.isVfork() then return self.signalPending(shared)
+		return ((self.allPending() or shared) and pendingBit(target.linuxSignalNumber("SIGKILL"))) != 0
+	end 'interruptedByPending'
 
 	// waitsInEventQueue is whether the thread waits in an event queue.
 	function waitsInEventQueue() returns bool
@@ -654,7 +663,7 @@ extension Machine
 	// is one that may end by itself (endedEarly) and does now. A thread with a signal to take does not wait: the signal breaks the
 	// wait off as it begins, as Linux's wait loops find it pending.
 	function waits(mutates self, number Count, consumes wait Wait) returns Option with Count
-		if thread.signalPending(process.sharedPending) 'signalled'
+		if thread.interruptedByPending(process.sharedPending, on: wait.on) 'signalled'
 			thread.broken = Option.some(wait)
 			thread.deliversAt = thread.steps
 			return Option.none
@@ -706,8 +715,13 @@ extension Machine
 		self.dueMoved()
 	end 'selfEndsCome'
 
-	// threadEnded ends the running thread, which others of the process outlive.
 	function threadEnded(mutates self)
+		process.sharedPending = process.sharedPending or thread.forProcess
+		thread.forProcess = 0
+		// The leader's directory stays until the process is reaped. Autoreap removes the whole tree before the last thread leaves.
+		if current != process.main and not linked.windows() and table.itemAt(system.children, at: processAt as Count).state != ChildState.reaped 'listed'
+			system.tree.unnamesThread(process.id, thread: thread.tid, now: self.nowOfFiles())
+		end 'listed'
 		thread.state = ThreadState.exited
 		self.stopRunning()
 		system.scheduler.turnEnded(current)
@@ -790,11 +804,13 @@ extension Machine
 		return sps
 	end 'liveStackPointers'
 
-	// cloneCall is clone(flags, stack, parent tid, child tid, tls) of a worker's flags, which only intrinsic code makes: the
-	// thread it makes goes on where the calling one does, with its registers, the stack and the thread pointer it was given, its
-	// mask, its nice value, 0 as the call's answer and no alternate stack. Any other flags make a process.
+	// A worker resumes in intrinsic code on the stack and TLS it is given. A process starts on a copy of the caller's IR frames.
 	function cloneCall(mutates self, args Words) returns SyscallOutcome
 		let flags = argumentAt(args, at: backend.cloneFlagsArg)
+		if flags == linuxCloneChildFlags or flags == target.linuxSignalNumber("SIGCHLD") 'process'
+			if argumentAt(args, at: backend.cloneStackArg) != 0 then return gapOf(GapKind.processes, what: "clone of a process with a new stack")
+			return self.cloneProcess(flags == linuxCloneChildFlags)
+		end 'process'
 		if flags != linuxCloneWorkerFlags then return gapOf(GapKind.processes, what: "clone with the flags {flags:x}")
 		let ofIr = match thread.running 'running'
 			irRunning gives true
@@ -804,21 +820,26 @@ extension Machine
 		if ofIr then return gapOf(GapKind.unmodelled, what: "clone of a thread made by a function of the IR, whose frames no other thread runs")
 		let index = placeOf(system.threads.count())
 		let tid = idOfThread(index)
-		var child = ModelThread.make(tid, pc: thread.pc, running: thread.running.clone())
-		child.regs = thread.regs.clone()
+		var child = self.clonedThread(tid, pc: thread.pc)
 		child.regs.setSp(argumentAt(args, at: backend.cloneStackArg))
-		child.regs.setWord(syscallResult(), value: 0)
 		child.locals = ThreadLocals.atFs(argumentAt(args, at: backend.cloneTlsArg))
-		child.sigmask = thread.sigmask
-		child.nice = thread.nice
 		self.addThread(child, index: index)
 		system.tree.namesThread(process.id, thread: tid)
 		return SyscallOutcome.returned(tid)
 	end 'cloneCall'
 
-	function addThread(mutates self, consumes child ModelThread, index ThreadIndex)
+	function clonedThread(tid Count, pc Count) returns ModelThread
+		var child = ModelThread.make(tid, pc: pc, running: thread.running.clone())
+		child.regs = thread.regs.clone()
+		child.regs.setWord(syscallResult(), value: 0)
+		child.sigmask = thread.sigmask
+		child.nice = thread.nice
+		return child
+	end 'clonedThread'
+
+	function addThread(mutates self, consumes child ModelThread, index ThreadIndex, consumes owner Option with ProcessIndex = Option.none)
 		var made = child
-		made.process = processAt
+		made.process = owner.unwrap() if owner.isSome() else processAt
 		system.threads.push(made)
 		memory.startRacer(index)
 		system.scheduler.created(index)
@@ -863,11 +884,11 @@ extension Machine
 
 	// exitCall is exit(code): the calling thread ends, and the process with it, with the code, where it is the last.
 	function exitCall(mutates self, args Words) returns SyscallOutcome
-		if othersLive(thread, slots: system.threads, current: current) 'others'
-			// The main thread stays in the listing of the process's threads as long as the process is there.
-			if current != process.main then system.tree.unnamesThread(process.id, thread: thread.tid, now: self.nowOfFiles())
-			return SyscallOutcome.threadEnded
-		end 'others'
+		if current == process.main 'leader'
+			let status = (argumentAt(args, at: 0) and exitStatusMask) shl waitExitShift
+			(try system.children.get(processAt as ElementIndex) otherwise panic("model: missing leader")).leaderStatus = status
+		end 'leader'
+		if othersLive(thread, slots: system.threads, current: current) then return SyscallOutcome.threadEnded
 		return self.exitGroupCall(args)
 	end 'exitCall'
 

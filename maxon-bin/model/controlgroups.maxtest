@@ -66,6 +66,30 @@ test 'a kernel without control groups has neither their list nor their directory
 	try expectGap(m, number: linuxSysOpenat, args: [currentDirectory, treePath, 0, 0] as Words, kind: GapKind.files, what: "the mounts")
 end 'a kernel without control groups has neither their list nor their directory'
 
+test 'the group files of a child follow its process directory through pid reuse'
+	var m = groupRig(GroupVersions.both, place: GroupPlace.mounted)
+	let groups = readWhole(m, path: "/proc/self/cgroup", step: linuxPageBytes)
+	let mounts = readWhole(m, path: "/proc/self/mountinfo", step: linuxPageBytes)
+	let pid = firstProcessId + 1
+	for _ in 0 upto 2 'children'
+		let child = childInRig(m, id: pid)
+		m.process.id = pid
+		let groupFile = entryAt(m, path: "/proc/self/cgroup")
+		let mountFile = entryAt(m, path: "/proc/self/mountinfo")
+		m.closeProcessFiles(true)
+		Expect.equal(readWhole(m, path: "/proc/self/cgroup", step: linuxPageBytes), expected: groups)
+		Expect.equal(readWhole(m, path: "/proc/self/mountinfo", step: linuxPageBytes), expected: mounts)
+		m.process.id = firstProcessId
+		zombieInRig(m, index: child, status: 0, leader: 0)
+		try expectDone(m, number: linuxSysWait4, args: [pid, 0, 0, 0] as Words, expected: pid)
+		for entry in [groupFile, mountFile] as EntryIndexes 'files'
+			Expect.isFalse(m.system.tree.entry(entry).isNamed)
+			Expect.equal(m.system.tree.nodeAt(entry).owner, expected: modelUserId)
+		end 'files'
+	end 'children'
+	Expect.equal(readWhole(m, path: "/proc/self/cgroup", step: linuxPageBytes), expected: groups)
+end 'the group files of a child follow its process directory through pid reuse'
+
 test 'the seeds have a program in each version, each place and under each quota'
 	var seen = ast.StringList.create(0)
 	for seed in 0 upto 200 'seeds'

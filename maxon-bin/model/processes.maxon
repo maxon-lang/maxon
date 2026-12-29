@@ -1,0 +1,88 @@
+let legacyWaitBit = 1 as Count
+
+let reusePidBit = 2 as Count
+
+enum ChildState
+	live
+	zombie
+	reaped
+end 'ChildState'
+
+enum ExitStep
+	running
+	stopping
+	memoryReleased
+	filesClosed
+end 'ExitStep'
+
+typealias Children = Array with Child
+
+typealias ProcessIndexes = Array with ProcessIndex
+
+function processIndexOf(at Count) returns ProcessIndex
+	return try at as ProcessIndex otherwise panic("model: a process past the most Linux makes")
+end 'processIndexOf'
+
+// A pid can be assigned again while a pidfd or a wait still names this entry.
+type Child
+	var id as Count
+	var main as ThreadIndex
+	var parent as ProcessIndex
+	var creator as ThreadIndex
+	var vfork as bool
+	var state as ChildState
+	var step as ExitStep
+	var status as Count
+	var leaderStatus as Count
+	var pidfds as ObjectIndexes
+	var assigned as Option with Count
+
+	static function make(id Count, parent ProcessIndex, main ThreadIndex, creator ThreadIndex, vfork bool) returns Child
+		return Child{id: id, main: main, parent: parent, creator: creator, vfork: vfork, state: ChildState.live, step: ExitStep.running, status: 0, leaderStatus: 0, pidfds: ObjectIndexes.create(0), assigned: Option.none}
+	end 'make'
+end 'Child'
+
+extension Machine
+	function childById(id Count) returns Option with ProcessIndex
+		for (at, child) in system.children.enumerated() 'children'
+			if child.id == id and child.state != ChildState.reaped then return Option.some(processIndexOf(at as Count))
+		end 'children'
+		return Option.none
+	end 'childById'
+
+	function childId(main ThreadIndex) returns Count
+		if system.reusePids 'reuse'
+			for child in system.children 'children'
+				if child.state == ChildState.reaped and not self.childById(child.id).isSome() then return child.id
+			end 'children'
+		end 'reuse'
+		return idOfThread(main)
+	end 'childId'
+
+	function registerChild(mutates self, main ThreadIndex, vfork bool) returns Count
+		let id = self.childId(main)
+		system.tree.namesProcess(id)
+		var child = Child.make(id, parent: processAt, main: main, creator: current, vfork: vfork)
+		if memory.races.watching then child.assigned = Option.some(memory.races.stamp)
+		system.children.push(child)
+		return id
+	end 'registerChild'
+
+	function releaseVfork(mutates self)
+		let child = table.itemAt(system.children, at: processAt as Count)
+		if not child.vfork then return
+		let caller = child.creator
+		let pid = child.id
+		(try system.children.get(processAt as ElementIndex) otherwise panic("model: missing vfork child")).vfork = false
+		var parent = self.takeThread(caller)
+		if parent.waits() and parent.waitCopy().on.isVfork() 'waiting'
+			_ = parent.woken(pid)
+			memory.races.wakes(caller)
+		end 'waiting'
+		self.putThread(caller, given: parent)
+	end 'releaseVfork'
+
+	function reapedTwice(mutates self, id Count)
+		self.found(interp.Oracle.reapedTwice, what: "process {process.id} waited again for child {id} after reaping it")
+	end 'reapedTwice'
+end 'Machine'

@@ -133,9 +133,8 @@ extension Machine
 	// takenAmong takes the first signal of a set that the running thread may, its own before the process's, whether it blocks it or not; none
 	// where none of them is pending.
 	function takenAmong(mutates self, set Count) returns Option with Taken
-		let sent = thread.pending and not thread.forProcess
-		match nextSignal((sent or thread.timerBits) and set) 'own'
-			some(signal) then return Option.some(self.takenSent(current, signal: signal) if (sent and pendingBit(signal)) != 0 else self.takenTimer(signal))
+		match nextSignal((thread.pending or thread.timerBits) and set) 'own'
+			some(signal) then return Option.some(self.takenOwn(signal))
 			none then break
 		end 'own'
 		return match nextSignal(self.processSignals() and set) 'process'
@@ -144,20 +143,23 @@ extension Machine
 		end 'process'
 	end 'takenAmong'
 
-	// takenFromProcess takes a signal of the process, from the thread too that it was given to.
+	// A reader may collect a process signal ahead of the thread chosen for delivery.
 	function takenFromProcess(mutates self, signal Count) returns Taken
 		let bit = pendingBit(signal)
-		var taken = Option.none as Option with Taken
-		if (process.sharedPending and bit) != 0 then taken = Option.some(self.takenShared(signal))
-		for index in liveInProcess(thread, slots: system.threads, current: current) 'threads'
-			if (threadAt(thread, slots: system.threads, current: current, index: index).forProcess and bit) == 0 then continue 'threads'
-			let given = self.takenSent(index, signal: signal)
-			if not taken.isSome() then taken = Option.some(given)
-		end 'threads'
-		return match consumes taken 'taken'
-			some(found) gives found
-			none gives panic("model: the process takes the signal {signal}, which is not pending for it")
-		end 'taken'
+		if (process.sharedPending and bit) != 0 'shared'
+			process.sharedPending = process.sharedPending and not bit
+		end 'shared' else 'assigned'
+			for index in liveInProcess(thread, slots: system.threads, current: current) 'threads'
+				if (threadAt(thread, slots: system.threads, current: current, index: index).forProcess and bit) == 0 then continue 'threads'
+				var receiver = self.takeThread(index)
+				receiver.forProcess = receiver.forProcess and not bit
+				receiver.keeps = receiver.keeps and not bit
+				self.putThread(index, given: receiver)
+				break 'threads'
+			end 'threads'
+		end 'assigned'
+		memory.races.takesOnly(Point.ofProcess(PointKind.processSignal, process: processAt, signal: signal))
+		return Taken.make(signal, cause: process.causes.remove(signal).unwrap())
 	end 'takenFromProcess'
 
 	// signalfd4Call is signalfd4(fd, mask, mask size, flags): a signalfd, or another mask for the one that the fd is.
@@ -243,6 +245,7 @@ function storeSignalRecord(mutates memory Memory, at Count, taken Taken) throws 
 	recordInt(record, at: linuxSignalfdSignoOffset, value: taken.signal)
 	match taken.cause 'cause'
 		sent(code, by) then recordSent(record, code: code, by: by)
+		child(pid, status) then recordSent(record, code: waitCode(status), by: pid, status: waitStatus(status))
 		fromKernel then recordInt(record, at: linuxSignalfdCodeOffset, value: linuxSiKernel)
 		timer(id, overrun) then recordTimer(record, id: id, overrun: overrun)
 		fault then panic("model: a signalfd takes a signal that a thread's own instruction raised")
@@ -254,9 +257,11 @@ function recordInt(mutates record ByteArray, at Count, value Count)
 	try record.writeWord32(at, value: (value and cIntMask) as Word32) otherwise panic("model: a record of a signal past its size")
 end 'recordInt'
 
-function recordSent(mutates record ByteArray, code Count, by Count)
+function recordSent(mutates record ByteArray, code Count, by Count, status Count = 0)
 	recordInt(record, at: linuxSignalfdCodeOffset, value: code)
 	recordInt(record, at: linuxSignalfdPidOffset, value: by)
+	recordInt(record, at: linuxSignalfdUidOffset, value: modelUserId)
+	recordInt(record, at: linuxSignalfdStatusOffset, value: status)
 end 'recordSent'
 
 function recordTimer(mutates record ByteArray, id Count, overrun Count)

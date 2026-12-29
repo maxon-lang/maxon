@@ -1867,6 +1867,7 @@ const	linuxItimerspecValueOffset	16	plain	runtime model	-	where a struct itimers
 const	linuxEpollCtlAdd	1	plain	runtime model	-	EPOLL_CTL_ADD: registers an fd with the event queue.
 const	linuxEpollCtlDel	2	plain	runtime model	-	EPOLL_CTL_DEL: takes an fd off the event queue.
 const	linuxEpollIn	1	plain	runtime model	-	EPOLLIN: an event for an fd that has something to read.
+const	linuxEpollRdNorm	0x40	plain	model	-	EPOLLRDNORM: normal data is available to read.
 const	linuxEpollOut	4	plain	runtime model	-	EPOLLOUT: an event for an fd that has room to write.
 const	linuxEpollErr	8	plain	runtime model	-	EPOLLERR: an fd with an error, which a read and a write both see.
 const	linuxEpollHup	0x10	plain	runtime model	-	EPOLLHUP: an fd whose other end has hung up, which a read and a write both see.
@@ -1959,6 +1960,7 @@ const	linuxSaOnstack	0x08000000	plain	model	-	SA_ONSTACK: the action's handler r
 const	linuxSaRestart	0x10000000	plain	model	-	SA_RESTART: a call that the signal broke off, of those Linux makes again, is made again once the handler returns.
 const	linuxSaResethand	0x80000000	plain	runtime model	-	SA_RESETHAND: the signal has its default action again as the action's handler is entered.
 const	linuxSaNodefer	0x40000000	plain	model	-	SA_NODEFER: the action's handler runs with its own signal not blocked.
+const	linuxSaNocldwait	2	plain	model	-	SA_NOCLDWAIT: the kernel reaps a child itself when it ends.
 const	linuxSaRestorer	0x04000000	plain	model	-	SA_RESTORER: the action holds the code its handler returns through, which x86-64 requires of every action.
 const	linuxUapiSaFlags	0xDC000807	plain	model	-	UAPI_SA_FLAGS: the flags of an action that the kernel knows; rt_sigaction clears every other bit, of the action it is given and of the one it tells.
 # The ucontext_t that a handler is given holds the registers of the code the signal stopped.
@@ -2062,7 +2064,8 @@ const	linuxMapShared	1	plain	runtime model	-	MAP_SHARED: a mapping of a file who
 const	linuxArchSetFs	0x1002	plain	runtime backend model	none	ARCH_SET_FS: arch_prctl sets the base that fs addresses from.
 const	linuxCloneWorkerFlags	0x90F00	plain	backend model	-	CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD | CLONE_SETTLS: a thread of the process with the thread pointer it is given, maxon's worker flags but CLONE_CHILD_CLEARTID, since nothing waits for a worker to end.
 const	linuxCloneWatchFlags	0x10F00	plain	runtime backend	-	CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD: a thread of the process that keeps the thread pointer of the one that made it, which it never reads.
-const	linuxCloneChildFlags	0x4111	plain	runtime	-	CLONE_VM | CLONE_VFORK | SIGCHLD, posix_spawn's and Go's: clone makes a child process that runs in the parent's memory, on its stack, while the calling thread waits until the child executes a program or exits, so that a start costs the same whatever the parent's size; the child signals the parent when it ends.
+const	linuxCloneChildFlags	0x4111	plain	runtime model	-	CLONE_VM | CLONE_VFORK | SIGCHLD, posix_spawn's and Go's: clone makes a child process that runs in the parent's memory, on its stack, while the calling thread waits until the child executes a program or exits, so that a start costs the same whatever the parent's size; the child signals the parent when it ends.
+const	linuxMaxArgStrlen	131072	plain	model	-	MAX_ARG_STRLEN, the most bytes, the zero among them, of a string of arguments or environment of execve.
 const	linuxCloneEnderFlags	0x104700	plain	runtime	-	CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_VFORK | CLONE_PARENT_SETTID, with no signal at the child's end: clone makes a child that exits at once in the caller's memory while the calling thread waits, its id stored before it runs; a wait takes it only with __WCLONE or __WALL.
 
 # futex.
@@ -2183,26 +2186,32 @@ const	linuxRusageSystemOffset	16	plain	runtime	-	where a struct rusage holds ru_
 const	linuxRusageMaxRssOffset	32	plain	runtime	-	where a struct rusage holds ru_maxrss, the largest resident set the child had, in KiB.
 
 # waitid (<linux/wait.h>) and the struct siginfo it fills for a child (<asm-generic/siginfo.h>), the same on x64 and arm64.
-const	linuxIdAll	0	plain	runtime	-	P_ALL: waitid waits for any child.
-const	linuxIdPid	1	plain	runtime	-	P_PID: waitid waits for the child of the id.
-const	linuxIdPidfd	3	plain	runtime	-	P_PIDFD: waitid waits for the process that a pidfd names, whatever has its id by then (Linux 5.4).
-const	linuxWaitExited	4	plain	runtime	-	WEXITED: waitid takes a child that has ended.
-const	linuxWaitNoWait	0x1000000	plain	runtime	-	WNOWAIT: waitid reads the child's status and leaves it unreaped.
-const	linuxWaitNoHang	1	plain	runtime	-	WNOHANG: a wait answers at once for a child that has not ended.
-const	linuxWaitStopped	2	plain	runtime	-	WSTOPPED: waitid takes a child that has stopped, as a traced one does at each of its tracer's stops.
-const	linuxWaitAll	0x40000000	plain	runtime	-	__WALL: a wait takes a child whatever signal it ends with, and a thread its caller traces.
-const	linuxWaitClones	0x80000000	plain	runtime	-	__WCLONE: a wait takes, of the children no thread of its process traces, only one that ends with another signal than SIGCHLD; one that is traced it takes all the same.
-const	linuxWaitOwnThread	0x20000000	plain	runtime	-	__WNOTHREAD: a wait takes only what the calling OS thread started or traces, and nothing of another thread of its process.
+const	linuxIdAll	0	plain	runtime model	-	P_ALL: waitid waits for any child.
+const	linuxIdPid	1	plain	runtime model	-	P_PID: waitid waits for the child of the id.
+const	linuxIdPgid	2	plain	model	-	P_PGID: waitid selects children in a process group.
+const	linuxIdPidfd	3	plain	runtime model	-	P_PIDFD: waitid waits for the process that a pidfd names, whatever has its id by then (Linux 5.4).
+const	linuxWaitExited	4	plain	runtime model	-	WEXITED: waitid takes a child that has ended.
+const	linuxWaitContinued	8	plain	model	-	WCONTINUED: a wait reports a stopped child that resumed.
+const	linuxWaitNoWait	0x1000000	plain	runtime model	-	WNOWAIT: waitid reads the child's status and leaves it unreaped.
+const	linuxWaitNoHang	1	plain	runtime model	-	WNOHANG: a wait answers at once for a child that has not ended.
+const	linuxWaitStopped	2	plain	runtime model	-	WSTOPPED: waitid takes a child that has stopped, as a traced one does at each of its tracer's stops.
+const	linuxWaitAll	0x40000000	plain	runtime model	-	__WALL: a wait takes a child whatever signal it ends with, and a thread its caller traces.
+const	linuxWaitClones	0x80000000	plain	runtime model	-	__WCLONE: a wait takes, of the children no thread of its process traces, only one that ends with another signal than SIGCHLD; one that is traced it takes all the same.
+const	linuxWaitOwnThread	0x20000000	plain	runtime model	-	__WNOTHREAD: a wait takes only what the calling OS thread started or traces, and nothing of another thread of its process.
 const	linuxSiginfoBytes	128	plain	runtime model	-	the size of a struct siginfo, and of the struct signalfd_siginfo that a signalfd gives for each signal.
 const	linuxSignalfdSignoOffset	0	plain	runtime model	-	where a struct signalfd_siginfo holds ssi_signo, 32 bits: the signal read.
 const	linuxSignalfdCodeOffset	8	plain	model	-	where a struct signalfd_siginfo holds ssi_code, 32 bits: what sent the signal.
 const	linuxSignalfdPidOffset	12	plain	model	-	where a struct signalfd_siginfo holds ssi_pid, 32 bits: the process that sent the signal.
+const	linuxSignalfdUidOffset	16	plain	model	-	where a struct signalfd_siginfo holds ssi_uid, 32 bits: the user id of the sender or the child.
+const	linuxSignalfdStatusOffset	40	plain	model	-	where a struct signalfd_siginfo holds ssi_status, 32 bits: the exit code or signal of a child.
 const	linuxSignalfdTimerIdOffset	24	plain	model	-	where a struct signalfd_siginfo holds ssi_tid, 32 bits: the timer that sent the signal.
 const	linuxSignalfdOverrunOffset	32	plain	model	-	where a struct signalfd_siginfo holds ssi_overrun, 32 bits: the expiries that a timer's signal stands for beside its own.
 const	linuxSiginfoCodeOffset	8	plain	runtime backend model	-	where a struct siginfo holds si_code, 32 bits: how a child ended (linuxChildExited and the rest).
 const	linuxSiginfoPidOffset	16	plain	runtime model	-	where a struct siginfo holds si_pid, 32 bits: the child a waitid took, 0 where none had ended, and the process that sent a signal by kill or tgkill.
-const	linuxSiginfoStatusOffset	24	plain	runtime	-	where a struct siginfo holds si_status, 32 bits: the exit code, or the signal that ended the child.
+const	linuxSiginfoStatusOffset	24	plain	runtime model	-	where a struct siginfo holds si_status, 32 bits: the exit code, or the signal that ended the child.
+const	linuxSiginfoUidOffset	20	plain	model	-	where a struct siginfo holds the user id of the child a waitid took.
 const	linuxSiginfoSignoOffset	0	plain	runtime model	-	where a struct siginfo holds si_signo, 32 bits: the signal.
+const	linuxSiginfoErrnoOffset	4	plain	model	-	where a struct siginfo holds si_errno, 32 bits: the error for a signal.
 const	linuxSiginfoAddressOffset	16	plain	backend model	-	where a struct siginfo of a fault holds si_addr, the address the fault was at.
 const	linuxSiUser	0	plain	model	-	SI_USER: the si_code of a signal that kill sent.
 const	linuxSiTkill	0xFFFFFFFA	plain	model	-	SI_TKILL, -6 in 32 bits: the si_code of a signal that tgkill sent.
@@ -2215,8 +2224,9 @@ const	linuxSegvAccErr	2	plain	model	-	SEGV_ACCERR: the si_code of a fault agains
 const	linuxBusAddressError	2	plain	model	-	BUS_ADRERR: the si_code of a SIGBUS of an access to a mapped page past the end of its file.
 const	linuxFpeIntegerDivide	1	plain	model	-	FPE_INTDIV: the si_code of a SIGFPE of an integer division by zero.
 const	linuxIllIllegalOperand	2	plain	model	-	ILL_ILLOPN: the si_code of a SIGILL of an undefined instruction, ud2's.
-const	linuxChildExited	1	plain	runtime	-	CLD_EXITED: si_code of a child that exited.
-const	linuxChildDumped	3	plain	runtime	-	CLD_DUMPED: si_code of a child that a signal ended with a core dump.
+const	linuxChildExited	1	plain	runtime model	-	CLD_EXITED: si_code of a child that exited.
+const	linuxChildKilled	2	plain	model	-	CLD_KILLED: si_code of a child that a signal ended without a core dump.
+const	linuxChildDumped	3	plain	runtime model	-	CLD_DUMPED: si_code of a child that a signal ended with a core dump.
 const	linuxPrSetName	15	plain	runtime	-	PR_SET_NAME: prctl names the calling thread, which ps and /proc/<pid>/comm show.
 const	linuxRusageMaxRssUnitBytes	1024	plain	runtime	-	the bytes in a unit of ru_maxrss.
 const	linuxTimevalMicrosOffset	8	plain	runtime model	-	where a struct timeval holds tv_usec, after tv_sec, 64 bits.
@@ -2309,7 +2319,7 @@ const	elfVersionIndexMask	0x7FFF	plain	runtime	-	VERSYM_VERSION: the bits of a v
 const	linuxEperm	1	plain	runtime model	-	EPERM: an operation not permitted, such as a change of the alternate signal stack a thread runs on.
 const	linuxEnoent	2	plain	runtime model	-	ENOENT.
 const	linuxEsrch	3	plain	runtime model	-	ESRCH: a signal to a process or a group that has no member left.
-const	linuxEchild	10	plain	runtime	-	ECHILD: a wait for a process or a thread that no thread the wait asks for started or traces.
+const	linuxEchild	10	plain	runtime model	-	ECHILD: a wait for a process or a thread that no thread the wait asks for started or traces.
 const	linuxEbadf	9	plain	runtime model	-	EBADF: an fd that is not open.
 const	linuxRlimitNofile	7	plain	runtime model	-	RLIMIT_NOFILE: the limit of the fds a process may have open, a struct rlimit of the soft limit then the hard one, 64 bits each.
 const	linuxRlimitCore	4	plain	runtime model	-	RLIMIT_CORE: the largest core file a process may write, none at 0.
@@ -2324,6 +2334,7 @@ const	linuxAccessWriteOnly	1	plain	model	-	O_WRONLY: the access mode of an fd th
 const	linuxEintr	4	plain	runtime backend model	-	EINTR: a call that a signal broke off, which is made again.
 const	linuxEio	5	plain	runtime	-	EIO: a nonempty write that succeeded without writing a byte.
 const	linuxEnxio	6	plain	runtime model	-	ENXIO: an open for writing with O_NONBLOCK of a FIFO that no reader has open.
+const	linuxE2big	7	plain	model	-	E2BIG: an execve whose arguments and environment take too much of the stack or include a string that is too long.
 const	linuxEnodev	19	plain	runtime model	-	ENODEV: an open of a device file whose device the system does not have.
 const	linuxExdev	18	plain	runtime model	-	EXDEV: a rename from one file system to another.
 const	linuxEagain	11	plain	runtime backend model	-	EAGAIN.

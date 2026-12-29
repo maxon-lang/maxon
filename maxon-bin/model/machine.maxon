@@ -374,11 +374,19 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 	end 'stoppedIr'
 
 	function signalled(mutates self, signal Count)
+		if processAt != firstProcess 'child'
+			self.startExit(signal)
+			return
+		end 'child'
 		let symbol = self.placeName()
 		self.finish(ModelEnd.signal(signal, symbol: symbol))
 	end 'signalled'
 
 	function exited(mutates self, code Count)
+		if processAt != firstProcess 'child'
+			self.startExit((code and exitStatusMask) shl waitExitShift)
+			return
+		end 'child'
 		self.finish(ModelEnd.exited(code))
 	end 'exited'
 
@@ -562,7 +570,7 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 			returned(value) then return self.answered(value)
 			blocked(wait) then return self.waitsMidway(number, wait: wait)
 			exited(code) then self.exited(code)
-			threadEnded then self.threadEnded()
+			threadEnded then self.exitsThread()
 			signals(signal, value) then return self.signalAnswered(signal, value: value)
 			signalled(signal) then self.signalled(signal)
 			restored then thread.inFrame = false
@@ -1321,7 +1329,7 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 			thread.regs.setWord(syscallArg(at as Count), value: word)
 		end 'registers'
 		let answer = self.kernelCall(number, args: args)
-		if not thread.runnable() or thread.standsAtCall() 'waits'
+		if thread.waits() or thread.standsAtCall() 'waits'
 			thread.frames.atInstr = table.predecessor(thread.frames.atInstr)
 			return
 		end 'waits'

@@ -1,0 +1,51 @@
+extension Machine
+	function killByNumber(mutates self, id Count, signal Count) returns SyscallOutcome
+		if id == 0 or (id and intSignBit) != 0 'group'
+			let selector = 0 if id == 0 else ir.wordOfBits(id or not intArgumentMask)
+			return gapOf(GapKind.processes, what: "kill of process group {selector}")
+		end 'group'
+		let found = self.childById(id)
+		if not found.isSome() then return failure(linuxEsrch)
+		let child = found.unwrap()
+		if signal != noSignal and target.signalNumbered(signal, linuxSystem: true).isSome() then self.checkRecipient(child)
+		return SyscallOutcome.returned(self.processSignal(child, signal: signal))
+	end 'killByNumber'
+
+	function checkRecipient(mutates self, index ProcessIndex)
+		let child = table.itemAt(system.children, at: index as Count)
+		if child.state != ChildState.live then return
+		let id = child.id
+		let assigned = child.assigned.clone()
+		if not self.descendsFrom(index, ancestor: processAt) and not self.descendsFrom(processAt, ancestor: index) 'outside'
+			self.found(interp.Oracle.strayKill, what: "process {process.id} signalled process {id} outside its tree by number")
+			return
+		end 'outside'
+		if assigned.isSome() and not memory.races.before(assigned.unwrap()) 'unordered'
+			self.found(interp.Oracle.strayKill, what: "process {process.id} signalled pid {id} without observing its assignment to process {index}")
+		end 'unordered'
+	end 'checkRecipient'
+
+	function descendsFrom(index ProcessIndex, ancestor ProcessIndex) returns bool
+		var at = index
+		while at != firstProcess 'parents'
+			at = table.itemAt(system.children, at: at as Count).parent
+			if at == ancestor then return true
+		end 'parents'
+		return false
+	end 'descendsFrom'
+
+	function processSignal(mutates self, targetProcess ProcessIndex, signal Count) returns Count
+		let state = table.itemAt(system.children, at: targetProcess as Count).state
+		if state == ChildState.reaped then return errnoWord(linuxEsrch)
+		if signal == noSignal then return 0
+		if not target.signalNumbered(signal, linuxSystem: true).isSome() then return errnoWord(linuxEinval)
+		if state == ChildState.zombie then return 0
+		let from = processAt
+		let sender = process.id
+		self.entersProcess(targetProcess)
+		let to = processTarget(thread, slots: system.threads, current: current, main: process.main, signal: signal)
+		if self.posted(to, checked: process.main, signal: signal, cause: SignalCause.sent(linuxSiUser, by: sender), ofProcess: true) then self.startExit(signal)
+		self.entersProcess(from)
+		return 0
+	end 'processSignal'
+end 'Machine'

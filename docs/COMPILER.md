@@ -9578,7 +9578,7 @@ same routines and the same image.
   jumps, spurious futex and event queue wakes, signal delay, preemption, broken calls: "The calls that the system breaks off", below, and late looks: "What wakes a call is not yet the call's", above),
   its processors, 1 to 4 or one of the counts of the
   test's `// model-harness:` line, and whether its store buffers hold stores, each from a stream of its own. `rt.threadStart` makes a
-  thread by `clone` with the worker's flags, and before its `exit` stores by release that the thread is off its stack, which another may take from then on; any other flags are a gap of `processes`. A futex's wait compares its 32-bit word as it begins, fails with
+  thread by `clone` with the worker's flags, and before its `exit` stores by release that the thread is off its stack, which another may take from then on. A futex's wait compares its 32-bit word as it begins, fails with
   EAGAIN where the word differs and ends at a wake or its timeout, and a wake wakes the first to wait first; `exit` ends the
   calling thread, and the process with the last one, and `exit_group` the process; `nanosleep` waits. The clock is the run's
   one: each step of the IR that any thread takes moves it 100 ns (`stepNanos`, `clock.maxon`), a thread's CPU clock reads its own
@@ -9667,8 +9667,8 @@ same routines and the same image.
   under `/proc`, a gap of `files`. With a release store put back in `publishWhen`, the timers' harnesses find nothing. What `dsCommit`'s
   store is ordered for is read by another process.
 - **Signals.** `rt_sigaction`, `rt_sigprocmask` and `sigaltstack` keep each thread's mask and alternate stack and the process's
-  actions (`signals.maxon`). `kill` of the process's own id sends a signal to the process, which the main thread takes unless it
-  blocks it, else the first thread that does not; `kill` of another process is a gap of `processes`; `tgkill` sends it to the
+  actions (`signals.maxon`). `kill` of a positive pid sends a signal to that process, which its main thread takes unless it
+  blocks it. Otherwise the first unblocked thread takes it. `tgkill` sends it to the
   thread it names. A thread takes a signal at the boundary between two of its IR operations, as a system call returns and at the start of
   `rt.moreStack` and `rt.moreStackBig`. Before code that the kernel has just given the thread runs an instruction, the thread
   takes every signal that its mask lets through (`signalOnGivenCode`), as on Linux: one that a handler's mask held as `rt_sigreturn` goes back
@@ -9699,14 +9699,14 @@ same routines and the same image.
   the stubs are written from.
 - **How a run ends.** `ModelEnd` is `exited` with its code; `signal`, a signal whose default action ended the process; `gap`,
   where the program met what the model has no meaning for; or `found`, what an oracle found (`hang`, `readyOwed`, `timerOwed`, `runTwice`,
-  `livelock`, `probe`, `stopOwed`, `holdTrue`, `rawRace`, `badDescriptor`, `stackEnd`, `runtimeState`: see "The oracles"). A `livelock` is the run that took the steps it was given and was not over: the steps
+  `livelock`, `probe`, `stopOwed`, `holdTrue`, `rawRace`, `badDescriptor`, `strayKill`, `reapedTwice`, `stackEnd`, `runtimeState`: see "The oracles"). A `livelock` is the run that took the steps it was given and was not over: the steps
   are 4 times the `steps` for the selected image (see "The runs"), and `model.stepBound`, 4,000,000,000, for an image that states
   none; it names the function the run was in and where in it (the block of a function, the step of a routine, 0 in an
   intrinsic). A signal and a gap name the function they ended in. `ModelOutcome` carries the end, the bytes the process
   wrote to standard output and standard error by then, what the run's probes and its holds came to and how many times a stack moved.
 - **Gaps.** A `gap` has a kind. `files`, `sockets`, `processes`, `residue`, `memory` and `instructions` are the kinds that a test of the runtime may
   say in `// model-gap:` (see "Tests"): a test that asks after a file that the model has nothing for; one that opens a socket of a family or
-  a type that the model has not; one that starts, signals or looks at another process; one that reads the vector registers or the stack that
+  a type that the model has not; one that executes a shell or waits for a process group; one that reads the vector registers or the stack that
   a call leaves behind, which the model, running IR over values it keeps outside the register file, has no allocation of; one that steps or
   reads the machine instructions of its own code, which the model does not run; and one that holds more of the host than a run may, `model.heldBound`, 512 MiB (`Machine.heldBytes`, checked at every step). It charges what
   the host's allocator holds: the arena of the memory's pages with the room it grew past them, the chunks of the frames of
@@ -9886,13 +9886,30 @@ same routines and the same image.
   green thread's, a heap's, the central record's stacks and an arena's), by its symbol, or as part of a stack or of the page heap; and
   each access by its class, whether it reads or writes, its width, the thread, the system call that made it, and its function and place
   in the source, through each call that inlining removed.
+- **Linux child processes.** A `clone` with `SIGCHLD` copies the caller's private memory. With `CLONE_VM | CLONE_VFORK | SIGCHLD`
+  it shares memory and suspends the caller until the child releases that memory on exit or exec. Each child has its own descriptor
+  slots pointing at the same open files. A single-threaded `execve` of the program loads the linked image with the supplied arguments
+  and environment, closes descriptors marked close-on-exec and resets caught signals. A vfork parent can run after memory
+  release while the child still holds those descriptors. The scheduler chooses among threads of all
+  processes. Mappings of the same shared file pages carry the same race history across processes.
+  The `maps`, `statm` and `fd` views under `/proc` describe the caller. Access to another process's views,
+  including through a descriptor inherited from that process, is a `processes` gap.
+  A group exit stops each thread on its turn. The search can switch between releasing memory, closing files and notifying the
+  parent. A leader that leaves alone waits for the last thread before the parent can collect its status. `wait4` and `waitid`
+  can take a zombie once. `WNOWAIT` leaves it available. Seeds with bit 0 set use Linux 5.15's leader status on a peek,
+  and the others use Linux 6.12's group status. Both versions send the leader's status with `SIGCHLD`.
+  A pidfd becomes readable at exit and on 6.12 gains a hangup at reap.
+  Seeds with bit 1 set reuse reaped pids early. A pidfd keeps the original identity even when its number is assigned again.
+  `strayKill` reports a numeric signal outside the sender's ancestry or descendants, or unordered with the target's creation.
+  `reapedTwice` reports a fresh consuming wait for a named child that the caller already reaped. Concurrent waiters and
+  nonblocking checks can receive `ECHILD` without a finding.
 - **The oracle of fds.** `badDescriptor` (`numbers.maxon`) finds a call that names an fd by a number that may be another file's by then. To the
   race oracle's clocks the number is a word: the open that gives it and the close that frees it write it, and each call that names it reads it.
 
   | What is found | Its report |
   |---|---|
   | a call and a close, or a call and the open, of a number that nothing orders | `nothing orders two calls on the fd <n>: <the first>, and then <the second>` |
-  | a call on a number that is closed, by the thread that closed it too | `the fd <n> is closed, by <the close>, as <the call> names it` |
+  | a call on a number that is closed, by the thread that closed it too, except a write that receives EBADF on a closed standard stream | `the fd <n> is closed, by <the close>, as <the call> names it` |
 
   Each call is said by its name, its function and place, and its thread. An open begins the number's history anew, since the kernel orders the
   close before the open that gives the number again, so a call on a number that another open took meanwhile is one that nothing orders after that open.

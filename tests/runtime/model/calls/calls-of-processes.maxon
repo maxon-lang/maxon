@@ -1,0 +1,122 @@
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// model-harness: processors 1 2 3 4, steps 347891
+// with: runtime/callfds
+// with: runtime/forks
+// with: runtime/looks
+// with: runtime/machinemodel
+// with: runtime/members
+// with: runtime/modelcalls
+// with: runtime/rounds
+// with: runtime/signals
+// with: runtime/threads
+//> clone and execve: the new image ends with its group's status: true
+//> waitid: two peeks agree on the leader's or the group's exit: true
+//> pidfd_open: the descriptor closes on exec and is quiet while the child lives: true
+//> kill and waitid: the child exists and has no report yet: true
+//> pidfd_send_signal: the descriptor wakes for the killed child: true
+//> wait4: the signal is the one waitid reported: true
+//> pidfd_send_signal: after the reap: ESRCH
+
+let childArgument = "group"
+
+let groupCode = 7 as Count
+
+let leaderCode = 0 as Count
+
+let childKilled = 2 as Count
+
+function main() returns ExitCode
+	keepRuntimeSignals()
+	if streq(ownArgument(1), right: childArgument) 'child'
+		if __Raw.syscall0(linuxSysGettid) != osProcessId() then panic("the leading thread did not run main")
+		startUncounted(__Raw.codeAddress("endGroup"), record: 0)
+		_ = __Raw.syscall1(linuxSysExit, arg1: leaderCode)
+		panic("the leader outlived its exit")
+	end 'child'
+	groupExit()
+	killedChild()
+	return 0
+end 'main'
+
+function endGroup(_ Count) returns Count
+	return __Raw.syscall1(linuxSysExitGroup, arg1: groupCode)
+end 'endGroup'
+
+function executeSelf(words Count) returns Count
+	let path = wordAt(words, offset: clonePathOffset)
+	let vector = wordAt(words, offset: cloneVectorOffset)
+	_ = __Raw.syscall3(linuxSysExecve, arg1: path, arg2: vector, arg3: wordAt(words, offset: cloneEnvpOffset))
+	return __Raw.syscall1(linuxSysExitGroup, arg1: 1)
+end 'executeSelf'
+
+function groupExit()
+	let path = cStringOf(ownPath())
+	let argument = cStringOf(childArgument)
+	let vector = __Raw.frameBuffer(3 * wordBytes)
+	__Raw.storeWord(vector, offset: 0, value: path)
+	__Raw.storeWord(vector, offset: wordBytes, value: argument)
+	__Raw.storeWord(vector, offset: 2 * wordBytes, value: 0)
+	let words = __Raw.frameBuffer(cloneWordsBytes)
+	__Raw.storeWord(words, offset: cloneCodeOffset, value: __Raw.codeAddress("executeSelf"))
+	__Raw.storeWord(words, offset: clonePathOffset, value: path)
+	__Raw.storeWord(words, offset: cloneVectorOffset, value: vector)
+	__Raw.storeWord(words, offset: cloneEnvpOffset, value: fieldAt(vector, offset: 2 * wordBytes))
+	let child = __Raw.onWorkerStack(__Raw.codeAddress("cloneChild"), arg1: words)
+	if failed(child) then panic("clone failed: {errnoOf(child)}")
+	freeUncounted(argument)
+	freeUncounted(path)
+	// Linux can report the leader's own exit on a peek even when the reap gives the group's.
+	let first = peekChild(linuxIdPid, id: child, child: child, code: linuxChildExited)
+	let second = peekChild(linuxIdPid, id: child, child: child, code: linuxChildExited)
+	print("clone and execve: the new image ends with its group's status: {forkedOver(child) == groupCode}\n")
+	print("waitid: two peeks agree on the leader's or the group's exit: {first == second and (first == leaderCode or first == groupCode)}\n")
+end 'groupExit'
+
+function peekChild(kind Count, id Count, child Count, code Count) returns Count
+	let info = __Raw.frameBuffer(linuxSiginfoBytes)
+	let result = syscallRetrying(linuxSysWaitid, arg1: kind, arg2: id, arg3: info, arg4: linuxWaitExited or linuxWaitNoWait)
+	if failed(result) then panic("waitid failed: {errnoOf(result)}")
+	if __Raw.loadWord32(info, offset: linuxSiginfoPidOffset) != child then panic("waitid named another child")
+	if __Raw.loadWord32(info, offset: linuxSiginfoCodeOffset) != code then panic("waitid gave the wrong cause")
+	return __Raw.loadWord32(info, offset: linuxSiginfoStatusOffset)
+end 'peekChild'
+
+function killedChild()
+	let pipe = __Raw.frameBuffer(pairBytes)
+	if failed(__Raw.syscall2(linuxSysPipe2, arg1: pipe, arg2: 0)) then panic("no pipe to hold the child")
+	let child = forked()
+	if child == 0 'copy'
+		closeIt(writerOf(pipe))
+		let word = __Raw.frameBuffer(wordBytes)
+		_ = syscallRetrying(linuxSysRead, arg1: readerOf(pipe), arg2: word, arg3: wordBytes)
+		_ = __Raw.syscall1(linuxSysExit, arg1: 1)
+		panic("the copy outlived its exit")
+	end 'copy'
+	closeIt(readerOf(pipe))
+	let fd = __Raw.syscall2(linuxSysPidfdOpen, arg1: child, arg2: 0)
+	if failed(fd) then panic("pidfd_open failed: {errnoOf(fd)}")
+	let queue = queueOf(fd, events: linuxEpollIn)
+	print("pidfd_open: the descriptor closes on exec and is quiet while the child lives: {closedOnExec(fd) and reported(queue) == 0}\n")
+	let info = __Raw.frameBuffer(linuxSiginfoBytes)
+	__Raw.storeWord32(info, offset: linuxSiginfoPidOffset, value: child)
+	let exists = __Raw.syscall2(linuxSysKill, arg1: child, arg2: 0) == 0
+	let asked = syscallRetrying(linuxSysWaitid, arg1: linuxIdPidfd, arg2: fd, arg3: info, arg4: linuxWaitExited or linuxWaitNoHang)
+	print("kill and waitid: the child exists and has no report yet: {exists and asked == 0 and __Raw.loadWord32(info, offset: linuxSiginfoPidOffset) == 0}\n")
+	let sent = __Raw.syscall4(linuxSysPidfdSendSignal, arg1: fd, arg2: linuxSigkill, arg3: 0, arg4: 0)
+	if failed(sent) then panic("pidfd_send_signal failed: {errnoOf(sent)}")
+	let event = __Raw.frameBuffer(linuxEpollEventBytes)
+	var count = epollWait(queue, events: event, millis: eventWaitForeverMillis)
+	while interrupted(count) 'retry'
+		count = epollWait(queue, events: event, millis: eventWaitForeverMillis)
+	end 'retry'
+	print("pidfd_send_signal: the descriptor wakes for the killed child: {count == 1 and (__Raw.loadWord32(event, offset: 0) and linuxEpollIn) != 0}\n")
+	let signal = peekChild(linuxIdPidfd, id: fd, child: child, code: childKilled)
+	let status = __Raw.frameBuffer(wordBytes)
+	let waited = syscallRetrying(linuxSysWait4, arg1: child, arg2: status)
+	print("wait4: the signal is the one waitid reported: {waited == child and signal == linuxSigkill and __Raw.loadWord32(status, offset: 0) == signal}\n")
+	let gone = __Raw.syscall4(linuxSysPidfdSendSignal, arg1: fd, arg2: 0, arg3: 0, arg4: 0)
+	print("pidfd_send_signal: after the reap: {answerName(gone)}\n")
+	closeIt(queue)
+	closeIt(fd)
+	closeIt(writerOf(pipe))
+end 'killedChild'

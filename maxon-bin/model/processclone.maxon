@@ -1,0 +1,178 @@
+extension System
+	function reserveSpace(mutates self) returns MemoryIndex
+		let at = try memories.count() as MemoryIndex otherwise panic("model: more address spaces than threads")
+		memories.push(MemorySlot.none)
+		return at
+	end 'reserveSpace'
+end 'System'
+
+extension Memory
+	// Only private pages have slots. A file's shared frames, held stores and race histories stay common through takesOver.
+	function forked(mutates self, mutates files OpenFiles) returns Memory
+		var copy = Memory.new()
+		copy.mapped = mapped.clone()
+		copy.owners = owners
+		copy.stackLow = stackLow
+		copy.stackStart = stackStart
+		copy.views.list = views.list.clone()
+		for name in self.viewsIn(0, length: userSpaceEnd) 'views'
+			let view = copy.views.view(name)
+			files.refer(view.file)
+			self.countsView(view.contents, isNew: true)
+		end 'views'
+		for at in slots.inKeyOrder() 'pages'
+			let page = slots.keyAt(at)
+			let frame = slots.valueAt(at)
+			copy.slots.insert(page, value: self.copiedPage(frame))
+		end 'pages'
+		return copy
+	end 'forked'
+
+	function releaseSpace(mutates self)
+		users = table.predecessor(users)
+		if users != 0 then return
+		self.drainsWithin(0, length: userSpaceEnd)
+		for name in self.viewsIn(0, length: userSpaceEnd) 'views'
+			self.viewEnded(name)
+		end 'views'
+		for at in slots.inKeyOrder() 'pages'
+			let frame = slots.valueAt(at)
+			self.release(frame)
+		end 'pages'
+		slots = table.IntMap.new()
+		mapped = Spans.new()
+		owners = 0
+		stackLow = highestAddress
+		stackStart = 0
+		views.list.clear()
+		cacheHolds = false
+		races.forgetDiscards(0, length: userSpaceEnd)
+	end 'releaseSpace'
+end 'Memory'
+
+extension FdTable
+	// A reservation is another thread's unfinished open. The child inherits only installed files.
+	function inherited(mutates files OpenFiles) returns FdTable
+		var copy = self.clone()
+		for (fd, slot) in slots.enumerated() 'numbers'
+			match slot 'slot'
+				free then continue 'numbers'
+				reserved then copy.free(fd as Count)
+				open(descriptor) then files.refer(descriptor.file)
+			end 'slot'
+		end 'numbers'
+		return copy
+	end 'inherited'
+end 'FdTable'
+
+extension Tree
+	function programEnded(mutates self, image EntryIndex) returns NodeIndexes
+		let slot = self.entry(image).node as ElementIndex
+		if slot >= nodes.count() then panic("model: an image whose node is missing")
+		nodes.get(slot).runs = table.predecessor(nodes.get(slot).runs)
+		return self.letsGo(image)
+	end 'programEnded'
+end 'Tree'
+
+extension ParkedTable
+	function heldBytes() returns Count
+		var bytes = 0 as Count
+		for slot in chains.inKeyOrder() 'slots'
+			bytes = heldSum(bytes, b: self.chainAt(slot).heldBytes())
+		end 'slots'
+		return bytes
+	end 'heldBytes'
+end 'ParkedTable'
+
+extension Machine
+	function forgetProcessName(mutates self, pid Count)
+		let directory = system.tree.entryAt("/{processesName}/{pid}")
+		let now = self.nowOfFiles()
+		self.forgetProcessEntry(directory, now: now)
+	end 'forgetProcessName'
+
+	function forgetProcessEntry(mutates self, at EntryIndex, now Count)
+		if system.tree.isDirectory(at) 'directory'
+			let entries = system.tree.directory(at).names.clone()
+			for entry in entries 'entries'
+				self.forgetProcessEntry(entry, now: now)
+			end 'entries'
+		end 'directory'
+		self.leaves(system.tree.unnames(at, now: now))
+	end 'forgetProcessEntry'
+
+	function cloneProcess(mutates self, vfork bool) returns SyscallOutcome
+		if not thread.inFrame then return gapOf(GapKind.processes, what: "clone of a process outside a function of the IR")
+		let owner = try system.processes.count() as ProcessIndex otherwise panic("model: more processes than threads")
+		let index = placeOf(system.threads.count())
+		let pid = self.registerChild(index, vfork: vfork)
+		let space = self.childSpace(vfork)
+		let fds = process.fds.inherited(system.files)
+		system.tree.runs(process.image)
+		system.tree.holds(process.working)
+		var made = Process.make(pid, main: index, memory: space, fds: fds, image: process.image, working: process.working)
+		made.hasOwnRuntime = false
+		made.actions = process.actions.clone()
+		made.limits = process.limits.clone()
+		made.umask = process.umask
+		made.leftAt = retired
+		if not vfork 'private'
+			made.parked = process.parked.clone()
+			framesHeld = heldSum(framesHeld, b: made.parked.heldBytes())
+		end 'private'
+		system.processes.push(ProcessSlot.some(made))
+		// visitSyscall advances before dispatch. The child must resume on clone itself to collect its zero result.
+		var child = self.clonedThread(pid, pc: self.stoppedInFrame())
+		child.frames = thread.frames.clone()
+		child.frames.atInstr = table.predecessor(child.frames.atInstr)
+		child.resume = Resume.answered
+		child.locals = thread.locals.clone()
+		child.altstack = thread.altstack.clone()
+		child.stack = thread.stack.clone()
+		framesHeld = heldSum(framesHeld, b: child.frames.heldBytes())
+		self.addThread(child, index: index, owner: Option.some(owner))
+		if not vfork then return SyscallOutcome.returned(pid)
+		return SyscallOutcome.blocked(Wait.make(WaitOn.vfork(owner), deadline: Deadline.none, restart: RestartRule.never))
+	end 'cloneProcess'
+
+	function childSpace(mutates self, vfork bool) returns MemoryIndex
+		if vfork 'shared'
+			memory.users = table.successor(memory.users)
+			return process.memory
+		end 'shared'
+		let at = system.reserveSpace()
+		let child = memory.forked(system.files)
+		system.putMemory(at, memory: child)
+		return at
+	end 'childSpace'
+
+	function releaseFrames(mutates self)
+		thread.inFrame = false
+		self.framesDropped(thread.takeChain().heldBytes())
+	end 'releaseFrames'
+
+	function releaseAddressSpace(mutates self)
+		self.framesDropped(process.parked.heldBytes())
+		process.parked = ParkedTable.new()
+		memory.releaseSpace()
+		self.viewsLetGo()
+		self.releaseVfork()
+	end 'releaseAddressSpace'
+
+	function closeProcessFiles(mutates self, onExec bool)
+		for fd in 0 upto process.fds.slots.count() 'numbers'
+			var entry as Descriptor
+			match consumes process.fds.at(fd) 'slot'
+				none then continue 'numbers'
+				some(descriptor) then entry = descriptor
+			end 'slot'
+			if not onExec or entry.closeOnExec then _ = self.closed(fd, file: entry.file)
+		end 'numbers'
+		if not onExec 'exit'
+			self.leaves(system.tree.programEnded(process.image))
+			self.leaves(system.tree.letsGo(process.working))
+		end 'exit'
+		self.waitersMoved()
+		self.dueMoved()
+	end 'closeProcessFiles'
+end 'Machine'

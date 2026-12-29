@@ -1,0 +1,30 @@
+test 'pid reuse leaves the sender with its earlier assignment until it observes the new one'
+	var m = newRig()
+	m.system.reusePids = true
+	m.memory.races.ask(RaceMode.ends)
+	m.memory.startRacer(worker)
+	let old = childInRig(m, id: 71)
+	zombieInRig(m, index: old, status: 0, leader: 0)
+	expectDone(m, number: linuxSysWait4, args: [71, 0, 0, 0] as Words, expected: 71)
+	m.memory.races.runs(worker)
+	let reused = m.registerChild(2, vfork: false)
+	Expect.equal(reused, expected: 71)
+	let next = m.childById(reused).unwrap()
+	Expect.isFalse(next == old)
+	m.checkRecipient(next)
+	Expect.isFalse(m.ended())
+	m.memory.races.runs(mainThread)
+	m.checkRecipient(next)
+	Expect.isTrue(m.takeEnding().finding().unwrap().oracle == interp.Oracle.strayKill)
+end 'pid reuse leaves the sender with its earlier assignment until it observes the new one'
+
+test 'a child can signal its parent but a sibling is outside its tree'
+	var m = newRig()
+	let other = childInRig(m, id: 71)
+	let sender = childInRig(m, id: 72)
+	m.processAt = sender
+	m.checkRecipient(firstProcess)
+	Expect.isFalse(m.ended())
+	m.checkRecipient(other)
+	Expect.isTrue(m.takeEnding().finding().unwrap().oracle == interp.Oracle.strayKill)
+end 'a child can signal its parent but a sibling is outside its tree'

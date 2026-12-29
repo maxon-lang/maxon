@@ -1,0 +1,22 @@
+test 'the vfork parent can read its pipe between memory release and close on exec'
+	var run = reacherTakingAt(backend.AreaTakePlace.prologue)
+	run.enter()
+	run.m.memory.map(scratch, length: 4 * linuxPageBytes, protection: linuxProtReadWrite)
+	let pipe = newPipe(run.m, flags: linuxOpenNonblock or linuxOpenCloseOnExec)
+	putTreePath(run.m, path: programPath)
+	run.m.thread.frames.atInstr = 1
+	_ = run.m.kernelCall(linuxSysClone, args: [linuxCloneChildFlags, 0, 0, 0, 0] as Words)
+	Expect.isTrue(run.m.thread.sleepsOn())
+	run.m.switchTo(worker)
+	run.m.thread.resume = Resume.ask
+	_ = run.m.kernelCall(linuxSysExecve, args: [treePath, 0, 0] as Words)
+	Expect.isTrue(run.m.process.execPending.isSome())
+	executeOn(run.m, lowered: run.lowered)
+	Expect.equal(run.m.current, expected: mainThread)
+	Expect.isTrue(run.m.thread.resume == Resume.answered)
+	try closeFd(run.m, fd: pipe.writer)
+	Expect.equal(pipeRead(run.m, pipe: pipe, bytes: 1), expected: errnoWord(linuxEagain))
+	run.m.switchTo(worker)
+	Expect.isTrue(run.m.thread.resume == Resume.decided)
+	Expect.isTrue(run.m.process.fds.at(pipe.writer).unwrap().closeOnExec)
+end 'the vfork parent can read its pipe between memory release and close on exec'

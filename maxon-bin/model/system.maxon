@@ -24,9 +24,14 @@ end 'idOfThread'
 type System
 	var clock as MachineClock
 	var random as interp.Rng
+	var auxRandom as interp.Rng
 	var scheduler as Scheduler
 	var threads as ThreadSlots
 	var processes as ProcessSlots
+	var children as Children
+	var reaps as ProcessIndexes
+	var legacyWait as bool
+	var reusePids as bool
 	var memories as MemorySlots
 	var files as OpenFiles
 	var tree as Tree
@@ -43,7 +48,9 @@ type System
 		processes.push(ProcessSlot.none)
 		var memories = MemorySlots.create(0)
 		memories.push(MemorySlot.none)
-		return System{clock: MachineClock.new(), random: interp.Rng.stream(seed, of: interp.DrawStream.getrandom), scheduler: scheduler, threads: threads, processes: processes, memories: memories, files: OpenFiles.ofStreams(input), tree: Tree.new(), nextDue: Deadline.none, nextSelfEnd: noSelfEnd, waitsBegun: 0, memoriesHeld: 0}
+		let bits = ir.bitsOfWord(seed)
+		let root = Child.make(firstProcessId, parent: firstProcess, main: mainThread, creator: mainThread, vfork: false)
+		return System{children: [root] as Children, reaps: ProcessIndexes.create(0), legacyWait: (bits and legacyWaitBit) != 0, reusePids: (bits and reusePidBit) != 0, clock: MachineClock.new(), random: interp.Rng.stream(seed, of: interp.DrawStream.getrandom), auxRandom: interp.Rng.stream(seed, of: interp.DrawStream.auxRandom), scheduler: scheduler, threads: threads, processes: processes, memories: memories, files: OpenFiles.ofStreams(input), tree: Tree.new(), nextDue: Deadline.none, nextSelfEnd: noSelfEnd, waitsBegun: 0, memoriesHeld: 0}
 	end 'new'
 
 	function processTaken(mutates self, at ProcessIndex) returns Process
@@ -66,7 +73,9 @@ type System
 
 	function putMemory(mutates self, at MemoryIndex, consumes memory Memory)
 		memoriesHeld = heldSum(memoriesHeld, b: memory.heldBytes())
-		table.setItemAt(memories, at: at as Count, value: MemorySlot.some(memory))
+		var given = memory
+		given.space = at
+		table.setItemAt(memories, at: at as Count, value: MemorySlot.some(given))
 	end 'putMemory'
 
 	// pendingShared is the signals pending for each process that its threads block, by its place, where running, of the place at, lies out

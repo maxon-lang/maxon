@@ -54,12 +54,10 @@ extension Machine
 		return thread.deliverable(process.sharedPending) != 0
 	end 'signalDue'
 
-	// killCall is kill(pid, signal) of the caller's process: a signal to the process, SI_USER, which goes to the thread
-	// processTarget names, or is pending for the process where every thread blocks it. Any other pid is another process.
 	function killCall(mutates self, args Words) returns SyscallOutcome
-		let pid = argumentAt(args, at: 0)
-		let signal = argumentAt(args, at: 1)
-		if pid != process.id then return gapOf(GapKind.processes, what: "kill of the process {ir.wordOfBits(pid)}")
+		let pid = argumentAt(args, at: 0) and intArgumentMask
+		let signal = argumentAt(args, at: 1) and intArgumentMask
+		if pid != process.id then return self.killByNumber(pid, signal: signal)
 		if signal == noSignal then return SyscallOutcome.returned(0)
 		if not target.signalNumbered(signal, linuxSystem: true).isSome() then return failure(linuxEinval)
 		let to = processTarget(thread, slots: system.threads, current: current, main: process.main, signal: signal)
@@ -68,7 +66,7 @@ extension Machine
 
 	// sent is the outcome of the call that sends a signal (posted).
 	function sent(mutates self, consumes to Option with ThreadIndex, checked ThreadIndex, signal Count, code Count, ofProcess bool = false) returns SyscallOutcome
-		if self.posted(to, checked: checked, signal: signal, code: code, ofProcess: ofProcess) then return SyscallOutcome.signalled(signal)
+		if self.posted(to, checked: checked, signal: signal, cause: SignalCause.sent(code, by: process.id), ofProcess: ofProcess) then return SyscallOutcome.signalled(signal)
 		return SyscallOutcome.returned(0)
 	end 'sent'
 
@@ -81,7 +79,7 @@ extension Machine
 	// the process.
 	function sentOwn(mutates self, index ThreadIndex, signal Count) returns bool
 		let acting = memory.races.actsAs(index, from: memory.races.place)
-		let ends = self.posted(Option.some(index), checked: index, signal: signal, code: linuxSiUser)
+		let ends = self.posted(Option.some(index), checked: index, signal: signal, cause: SignalCause.sent(linuxSiUser, by: process.id))
 		memory.races.actsAgain(acting)
 		if ends 'ends'
 			self.signalled(signal)
@@ -98,55 +96,51 @@ extension Machine
 	// it ends the process at once where its default action ends it and the thread it goes to does not block it, which the answer
 	// says and the caller does; and it is pending otherwise. A signal pending already is not queued a second time. One of the process
 	// (ofProcess) that goes to a thread is still the process's until the thread takes it (Machine.processSignals).
-	function posted(mutates self, consumes to Option with ThreadIndex, checked ThreadIndex, signal Count, code Count, ofProcess bool = false) returns bool
+	function posted(mutates self, consumes to Option with ThreadIndex, checked ThreadIndex, signal Count, consumes cause SignalCause, ofProcess bool = false) returns bool
 		let bit = pendingBit(signal)
 		let rule = dispositionOf(signal, action: process.action(signal)).atSend()
 		let checkedBlocks = (threadAt(thread, slots: system.threads, current: current, index: checked).sigmask and bit) != 0
 		if rule == SendRule.drops and not checkedBlocks then return false
-		match consumes to 'to'
-			some(index) then return self.postedTo(index, signal: signal, code: code, rule: rule, ofProcess: ofProcess)
-			none then self.sentToProcess(signal, code: code)
-		end 'to'
+		if rule == SendRule.ends and to.isSome() 'fatal'
+			let wanted = (threadAt(thread, slots: system.threads, current: current, index: to.clone().unwrap()).sigmask and bit) == 0
+			if wanted then return true
+		end 'fatal'
+		// The private and shared queues coalesce independently. A second send under siglock still precedes delivery.
+		let ordered = cause.orders()
+		if ofProcess 'shared'
+			if ordered then memory.races.adds(Point.ofProcess(PointKind.processSignal, process: processAt, signal: signal))
+			if process.causes.has(signal) then return false
+			process.causes.insert(signal, value: cause)
+			if not to.isSome() 'blocked'
+				process.sharedPending = process.sharedPending or bit
+				self.signalQueued(ordered)
+				return false
+			end 'blocked'
+			self.pendingFor(to.unwrap(), bit: bit, ordered: ordered, shared: true)
+		end 'shared' else 'private'
+			let index = to.unwrap()
+			if ordered then memory.races.adds(Point.signalled(index, signal: signal))
+			let recipient = threadAt(thread, slots: system.threads, current: current, index: index)
+			if ((recipient.pending or recipient.timerBits) and bit) != 0 then return false
+			var receiver = self.takeThread(index)
+			receiver.causes.insert(signal, value: cause)
+			self.putThread(index, given: receiver)
+			self.pendingFor(index, bit: bit, ordered: ordered, shared: false)
+		end 'private'
 		return false
 	end 'posted'
 
-	// sentToProcess makes a signal pending for the process. A send of one already pending is ordered before its delivery too: Linux
-	// takes siglock for it, which the taking thread takes after. One that the kernel sends of its own accord (SI_KERNEL) orders
-	// nothing between threads: no thread's code sent it.
-	function sentToProcess(mutates self, signal Count, code Count)
-		let bit = pendingBit(signal)
-		let isNew = (process.sharedPending and bit) == 0
-		if code == linuxSiKernel and isNew then process.sharedKernel = process.sharedKernel or bit
-		process.sharedPending = process.sharedPending or bit
-		if code != linuxSiKernel then memory.races.adds(Point.ofProcess(PointKind.processSignal, process: processAt, signal: signal))
-		if isNew then self.signalQueued(code != linuxSiKernel)
-	end 'sentToProcess'
-
-	function postedTo(mutates self, index ThreadIndex, signal Count, code Count, rule SendRule, ofProcess bool) returns bool
-		let wanted = (threadAt(thread, slots: system.threads, current: current, index: index).sigmask and pendingBit(signal)) == 0
-		if rule == SendRule.ends and wanted then return true
-		self.pendingFor(index, signal: signal, code: code, ofProcess: ofProcess)
-		return false
-	end 'postedTo'
-
-	// pendingFor makes a signal pending for the thread at index, which takes it once it has taken the steps the scheduler's delay
-	// asks (delayDelivery), and whose wait it breaks off where it may take it now. A send of one already pending is ordered before
-	// its delivery too, and one the kernel sends orders nothing (sentToProcess).
-	function pendingFor(mutates self, index ThreadIndex, signal Count, code Count, ofProcess bool)
-		let bit = pendingBit(signal)
+	function pendingFor(mutates self, index ThreadIndex, bit Count, ordered bool, shared bool)
 		var t = self.takeThread(index)
-		let isNew = (t.allPending() and bit) == 0
-		if isNew 'queued'
-			self.delayDelivery(t, index: index)
+		self.delayDelivery(t, index: index)
+		if shared 'processSignal'
+			t.forProcess = t.forProcess or bit
+			if not system.files.signalfds.isEmpty() and system.scheduler.takesFirst() then t.keeps = t.keeps or bit
+		end 'processSignal' else 'threadSignal'
 			t.pending = t.pending or bit
-			t.userSent = (t.userSent or bit) if code == linuxSiUser else (t.userSent and not bit)
-			t.kernelSent = (t.kernelSent or bit) if code == linuxSiKernel else (t.kernelSent and not bit)
-			if ofProcess then t.forProcess = t.forProcess or bit
-			if ofProcess and not system.files.signalfds.isEmpty() and system.scheduler.takesFirst() then t.keeps = t.keeps or bit
-		end 'queued'
-		if code != linuxSiKernel then memory.races.adds(Point.signalled(index, signal: signal))
+		end 'threadSignal'
 		self.putThread(index, given: t)
-		if isNew then self.breaksOff(index, ordered: code != linuxSiKernel)
+		self.breaksOff(index, ordered: ordered)
 	end 'pendingFor'
 
 	// breaksOff breaks off the wait of the thread at index where it may take the signal now that was just made pending for it. Who reads a
@@ -185,43 +179,21 @@ extension Machine
 	// nextSignal, with the si_code of what sent it; none where it has none to take. Of a number that a send and a timer both
 	// queued, the send's is taken first.
 	function taken(mutates self) returns Option with Taken
-		match nextSignal(thread.deliverable(0)) 'own'
-			some(signal) then return Option.some(self.takenOwn(signal))
-			none then break
-		end 'own'
-		let shared = nextSignal(process.sharedPending and not thread.sigmask)
+		let ready = thread.deliverable(0)
+		let own = nextSignal(ready and (thread.pending or thread.timerBits))
+		if own.isSome() then return Option.some(self.takenOwn(own.unwrap()))
+		let shared = nextSignal((ready and thread.forProcess) or (process.sharedPending and not thread.sigmask))
 		if not shared.isSome() then return Option.none
-		return Option.some(self.takenShared(shared.unwrap()))
+		return Option.some(self.takenFromProcess(shared.unwrap()))
 	end 'taken'
 
-	function takenShared(mutates self, signal Count) returns Taken
-		let bit = pendingBit(signal)
-		let cause = SignalCause.fromKernel if (process.sharedKernel and bit) != 0 else SignalCause.sent(linuxSiUser, by: process.id)
-		process.sharedPending = process.sharedPending and not bit
-		process.sharedKernel = process.sharedKernel and not bit
-		memory.races.takesOnly(Point.ofProcess(PointKind.processSignal, process: processAt, signal: signal))
-		return Taken.make(signal, cause: cause)
-	end 'takenShared'
-
 	function takenOwn(mutates self, signal Count) returns Taken
-		return self.takenTimer(signal) if (thread.pending and pendingBit(signal)) == 0 else self.takenSent(current, signal: signal)
-	end 'takenOwn'
-
-	// takenSent takes a signal that was sent from the thread at index, which it is pending for.
-	function takenSent(mutates self, index ThreadIndex, signal Count) returns Taken
 		let bit = pendingBit(signal)
-		var t = self.takeThread(index)
-		var cause = SignalCause.sent(linuxSiUser if (t.userSent and bit) != 0 else linuxSiTkill, by: process.id)
-		if (t.kernelSent and bit) != 0 then cause = SignalCause.fromKernel
-		t.pending = t.pending and not bit
-		t.userSent = t.userSent and not bit
-		t.kernelSent = t.kernelSent and not bit
-		t.forProcess = t.forProcess and not bit
-		t.keeps = t.keeps and not bit
-		self.putThread(index, given: t)
-		memory.races.takesOnly(Point.signalled(index, signal: signal))
-		return Taken.make(signal, cause: cause)
-	end 'takenSent'
+		if (thread.pending and bit) == 0 then return self.takenTimer(signal)
+		thread.pending = thread.pending and not bit
+		memory.races.takesOnly(Point.signalled(current, signal: signal))
+		return Taken.make(signal, cause: thread.causes.remove(signal).unwrap())
+	end 'takenOwn'
 
 	// signalBoundary is the running thread's point of delivery before the instruction of f its frame is at: it takes the signal
 	// it has to take, through the signal's action, and settles the call that a signal broke off the wait of. One whose action drops it is
@@ -336,6 +308,8 @@ extension Machine
 	function waitsOn(mutates self, wait Wait) returns BrokenCall
 		return match wait.on 'on'
 			windows gives panic("model: a Linux signal interrupted a Windows wait")
+			vfork gives panic("model: a signal interrupted a vfork wait")
+			child gives BrokenCall.remade
 			futex(address) gives match consumes self.futexRefusal(address, value: thread.regs.word(syscallArg(futexValueArg))) 'refusal'
 				some(errno) gives BrokenCall.ended(errnoWord(errno))
 				none gives BrokenCall.resumed

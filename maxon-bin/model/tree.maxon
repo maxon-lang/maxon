@@ -444,11 +444,10 @@ type Tree
 	var freed as FreedInodes
 	// linksToDescriptors is whether a symbolic link was made that may lead through /proc/self/fd.
 	var linksToDescriptors as bool
-	// hasGroups is whether the kernel has control groups.
-	var hasGroups as bool
+	var groupLists as GroupFiles
 
 	static function new() returns Tree
-		var tree = Tree{nodes: Nodes.create(0), entries: EntryList.create(0), directories: Directories.create(0), nextInodes: Words.filled(FileSystem.allCases.count(), value: firstTreeInode), freed: FreedInodes.create(0), linksToDescriptors: false, hasGroups: false}
+		var tree = Tree{nodes: Nodes.create(0), entries: EntryList.create(0), directories: Directories.create(0), nextInodes: Words.filled(FileSystem.allCases.count(), value: firstTreeInode), freed: FreedInodes.create(0), linksToDescriptors: false, groupLists: GroupFiles.create(0)}
 		let root = tree.directoryMade(FileSystem.root, permissions: executableMode, owner: rootUserId, listing: Listing.partly)
 		_ = tree.entryMade(Entry.make(rootEntry, name: "", node: root, isNamed: true))
 		tree.countsName(root)
@@ -500,7 +499,6 @@ type Tree
 	// grouped has the process be in a control group: the lists of its groups and of the mounts, and the files of the groups.
 	function grouped(mutates self, group ControlGroup)
 		if group.has(GroupVersions.none) then return
-		hasGroups = true
 		var mounts = [Mount.make("/", system: FileSystem.root, root: "/"), Mount.make("/{programDirectory}", system: FileSystem.program, root: "/"), Mount.make("/tmp", system: FileSystem.temporary, root: "/"), Mount.make("/dev/shm", system: FileSystem.sharedMemory, root: "/"), Mount.make("/{processesName}", system: FileSystem.processes, root: "/"), Mount.make("/sys", system: FileSystem.kernel, root: "/")] as Mounts
 		for mount in group.mounts() 'groups'
 			self.mountsGroup(mount, group: group)
@@ -512,11 +510,17 @@ type Tree
 				_ = self.madeIn(holder, name: name, body: NodeBody.link(cpuControllers.clone()), permissions: everyonesMode, owner: rootUserId, now: systemMadeAt)
 			end 'names'
 		end 'links'
-		let own = self.entryAt("/{processesName}/{firstProcessId}")
-		for file in [GroupFile.make(groupListName, text: group.listText()), GroupFile.make("mountinfo", text: mountText(mounts))] as GroupFiles 'lists'
-			_ = self.madeIn(own, name: file.name, body: NodeBody.fixed(file.text.clone()), permissions: publicMode, owner: modelUserId, now: realtimeEpochNanos)
-		end 'lists'
+		groupLists = [GroupFile.make(groupListName, text: group.listText()), GroupFile.make("mountinfo", text: mountText(mounts))] as GroupFiles
+		self.namesGroupLists(self.entryAt("/{processesName}/{firstProcessId}"))
 	end 'grouped'
+
+	function namesGroupLists(mutates self, own EntryIndex)
+		for at in 0 upto groupLists.count() 'lists'
+			let name = table.itemAt(groupLists, at: at).name.clone()
+			let text = table.itemAt(groupLists, at: at).text.clone()
+			_ = self.madeIn(own, name: name, body: NodeBody.fixed(text), permissions: publicMode, owner: modelUserId, now: realtimeEpochNanos)
+		end 'lists'
+	end 'namesGroupLists'
 
 	// mountsGroup makes a mount of the control groups, with the directories down to the group's and the files of its limit.
 	function mountsGroup(mutates self, mount Mount, group ControlGroup)
@@ -543,6 +547,7 @@ type Tree
 		_ = self.directoryIn(own, name: "task", permissions: listedMode, owner: modelUserId, listing: Listing.ofThreads)
 		_ = self.directoryIn(own, name: "fd", permissions: ownListedMode, owner: modelUserId, listing: Listing.ofDescriptors)
 		self.namesThread(process, thread: process)
+		self.namesGroupLists(own)
 	end 'namesProcess'
 
 	// namesThread gives a process a thread more, and unnamesThread takes one that ended away.
@@ -904,14 +909,40 @@ type Tree
 		end 'names'
 	end 'lastOf'
 
+	// An inherited open keeps its entry even when another process takes the same pid.
+	function foreignView(at EntryIndex, process Count) returns Option with SyscallOutcome
+		let usesCaller = match self.nodeAt(at).body 'body'
+			own gives true
+			directory gives self.directory(at).listing == Listing.ofDescriptors
+			link or
+			image or
+			ownProcess or
+			fifo or
+			device or
+			program or
+			systemProgram or
+			regular or
+			fixed or
+			descriptor gives false
+		end 'body'
+		if not usesCaller or self.entry(at).above == self.entryAt("/{processesName}/{process}") then return Option.none
+		return Option.some(gapOf(GapKind.processes, what: "{self.pathOf(at)} of another process"))
+	end 'foreignView'
+
 	// named is what a name names in the directory of a walk.
 	function named(walk Walk, name String) returns Named
+		let base = self.foreignView(walk.at, process: walk.asker.process)
+		if base.isSome() then return Named.refused(base.unwrap())
 		if name == "" or name == "." then return Named.entry(walk.at)
 		if name == ".." then return Named.entry(self.entry(walk.at).above)
 		let found = self.childOf(walk.at, name: name)
-		if found.isSome() then return Named.entry(found.unwrap())
+		if found.isSome() 'found'
+			let at = found.unwrap()
+			let refusal = self.foreignView(at, process: walk.asker.process)
+			return Named.refused(refusal.unwrap()) if refusal.isSome() else Named.entry(at)
+		end 'found'
 		let directory = self.directory(walk.at)
-		if directory.listing.mayHave(name) and (hasGroups or name != groupListName) then return Named.refused(walk.gapAt(name, isOfProcess: directory.listing.refusesNames()))
+		if directory.listing.mayHave(name) and (not groupLists.isEmpty() or name != groupListName) then return Named.refused(walk.gapAt(name, isOfProcess: directory.listing.refusesNames()))
 		if directory.listing.refusesNames() then return Named.refused(failure(linuxEnoent))
 		return Named.refused(failure(linuxEnametoolong)) if name.byteLength() > longestName else Named.missing
 	end 'named'
@@ -933,7 +964,10 @@ type Tree
 		let descriptor = self.descriptorAt(link)
 		if not descriptor.isSome() then return goesBy(walk, path: path, after: after)
 		let entry = descriptor.unwrap().entry.clone()
-		return Followed.entry(entry.unwrap()) if entry.isSome() else Followed.refused(gapOf(GapKind.files, what: "a way through the link to {path}, which no path names"))
+		if not entry.isSome() then return Followed.refused(gapOf(GapKind.files, what: "a way through the link to {path}, which no path names"))
+		let at = entry.unwrap()
+		let refusal = self.foreignView(at, process: walk.asker.process)
+		return Followed.refused(refusal.unwrap()) if refusal.isSome() else Followed.entry(at)
 	end 'followed'
 
 	function isImage(at EntryIndex) returns bool

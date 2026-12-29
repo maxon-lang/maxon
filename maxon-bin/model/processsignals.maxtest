@@ -1,0 +1,74 @@
+function signalChild(mutates m Machine) returns Count
+	let id = m.registerChild(worker, vfork: false)
+	let index = m.childById(id).unwrap()
+	let child = Process.make(id, main: worker, memory: firstMemory, fds: FdTable.ofStreams(), image: rootEntry, working: rootEntry)
+	m.system.processes.push(ProcessSlot.some(child))
+	m.addThread(runner(id), index: worker, owner: Option.some(index))
+	return id
+end 'signalChild'
+
+test 'kill and pidfd signals keep the first sender through a second send and a change of mask'
+	for pidfd in [false, true] 'routes'
+		var m = signalRig()
+		let fd = newSignalfd(m, flags: linuxOpenNonblock)
+		let sender = signalChild(m)
+		m.switchTo(worker)
+		if pidfd 'byFd'
+			let handle = callOn(m, number: linuxSysPidfdOpen, args: [firstProcessId, 0] as Words)
+			expectDone(m, number: linuxSysPidfdSendSignal, args: [handle, usr1(), 0, 0] as Words, expected: 0)
+		end 'byFd' else 'byPid'
+			let high = not intArgumentMask
+			expectDone(m, number: linuxSysKill, args: [firstProcessId or high, usr1() or high] as Words, expected: 0)
+		end 'byPid'
+		m.switchTo(mainThread)
+		m.thread.sigmask = 0
+		try killed(m)
+		expectDone(m, number: linuxSysTgkill, args: [firstProcessId, firstProcessId, usr1()] as Words, expected: 0)
+		Expect.equal(signalRead(m, fd: fd), expected: linuxSiginfoBytes)
+		Expect.equal(load(m.memory, address: reportBuffer + linuxSignalfdPidOffset, width: ir.RawWidth.width32), expected: firstProcessId)
+		Expect.equal(signalRead(m, fd: fd), expected: linuxSiginfoBytes)
+		Expect.equal(load(m.memory, address: reportBuffer + linuxSignalfdPidOffset, width: ir.RawWidth.width32), expected: sender)
+		Expect.equal(load(m.memory, address: reportBuffer + linuxSignalfdUidOffset, width: ir.RawWidth.width32), expected: modelUserId)
+		Expect.equal(signalRead(m, fd: fd), expected: errnoWord(linuxEagain))
+	end 'routes'
+end 'kill and pidfd signals keep the first sender through a second send and a change of mask'
+
+test 'a child notification reports the pid user and cause of death even after reap'
+	for descriptor in [false, true] 'ways'
+		var m = newRig()
+		let signal = target.linuxSignalNumber("SIGCHLD")
+		m.thread.sigmask = pendingBit(signal)
+		putWords(m, address: valueBuffer, words: [m.thread.sigmask] as Words)
+		let fd = callOn(m, number: linuxSysSignalfd4, args: [intMask, valueBuffer, linuxSignalMaskBytes, linuxOpenNonblock] as Words)
+		let pid = signalChild(m)
+		m.switchTo(worker)
+		let status = (7 as Count) shl waitExitShift if descriptor else target.linuxSignalNumber("SIGKILL")
+		let at = m.processAt as ElementIndex
+		if at >= m.system.children.count() then panic("missing child")
+		m.system.children.get(at).leaderStatus = status
+		m.system.children.get(at).status = (9 as Count) shl waitExitShift if descriptor else status
+		m.notifyParent()
+		m.switchTo(mainThread)
+		expectDone(m, number: linuxSysWait4, args: [pid, 0, 0, 0] as Words, expected: pid)
+		if descriptor 'read'
+			Expect.equal(signalRead(m, fd: fd), expected: linuxSiginfoBytes)
+		end 'read' else 'wait'
+			expectDone(m, number: linuxSysRtSigtimedwait, args: [valueBuffer, reportBuffer, 0, linuxSignalMaskBytes] as Words, expected: signal)
+		end 'wait'
+		let idAt = linuxSignalfdPidOffset if descriptor else linuxSiginfoPidOffset
+		let userAt = linuxSignalfdUidOffset if descriptor else linuxSiginfoUidOffset
+		let statusAt = linuxSignalfdStatusOffset if descriptor else linuxSiginfoStatusOffset
+		let codeAt = linuxSignalfdCodeOffset if descriptor else linuxSiginfoCodeOffset
+		Expect.equal(load(m.memory, address: reportBuffer + idAt, width: ir.RawWidth.width32), expected: pid)
+		Expect.equal(load(m.memory, address: reportBuffer + userAt, width: ir.RawWidth.width32), expected: modelUserId)
+		Expect.equal(load(m.memory, address: reportBuffer + statusAt, width: ir.RawWidth.width32), expected: 7 if descriptor else status)
+		Expect.equal(load(m.memory, address: reportBuffer + codeAt, width: ir.RawWidth.width32), expected: linuxChildExited if descriptor else linuxChildKilled)
+	end 'ways'
+end 'a child notification reports the pid user and cause of death even after reap'
+
+test 'kill takes its group selector from the low signed int'
+	var m = newRig()
+	let group = metGap(m, number: linuxSysKill, args: [intArgumentMask, usr1()] as Words)
+	Expect.isTrue(group.kind == GapKind.processes)
+	Expect.equal(group.what, expected: "kill of process group -1")
+end 'kill takes its group selector from the low signed int'

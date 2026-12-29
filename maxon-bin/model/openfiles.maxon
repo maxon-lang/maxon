@@ -97,6 +97,7 @@ enum ObjectKind
 	signals
 	ownText
 	zeros
+	pidfd
 	other
 end 'ObjectKind'
 
@@ -487,7 +488,7 @@ type Wakes
 	end 'none'
 
 	function took(mutates self, events Count)
-		if (events and (linuxEpollIn or linuxEpollRdhup)) != 0 then readable = table.successor(readable)
+		if (events and (linuxEpollIn or linuxEpollRdNorm or linuxEpollRdhup)) != 0 then readable = table.successor(readable)
 		if (events and linuxEpollOut) != 0 then writable = table.successor(writable)
 		if (events and (linuxEpollErr or linuxEpollHup)) != 0 then ended = table.successor(ended)
 	end 'took'
@@ -495,7 +496,7 @@ type Wakes
 	// of is how many of them were of some events.
 	function of(events Count) returns Count
 		var count = 0 as Count
-		if (events and (linuxEpollIn or linuxEpollRdhup)) != 0 then count = ir.wrapAdd(count, b: readable)
+		if (events and (linuxEpollIn or linuxEpollRdNorm or linuxEpollRdhup)) != 0 then count = ir.wrapAdd(count, b: readable)
 		if (events and linuxEpollOut) != 0 then count = ir.wrapAdd(count, b: writable)
 		if (events and (linuxEpollErr or linuxEpollHup)) != 0 then count = ir.wrapAdd(count, b: ended)
 		return count
@@ -557,6 +558,10 @@ type OpenFiles
 	function object(at ObjectIndex) returns borrowed FileObject
 		return table.itemAt(objects, at: at as Count).object
 	end 'object'
+
+	function modelsEvents(at ObjectIndex, events Count) returns bool
+		return (events and linuxEpollRdNorm) == 0 or self.object(at).kind() == ObjectKind.pidfd
+	end 'modelsEvents'
 
 	function setFlags(mutates self, at OpenFileIndex, flags Count)
 		let slot = at as ElementIndex

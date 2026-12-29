@@ -8,10 +8,10 @@ export function run(consumes program frozen with ProgramIndex, consumes linked b
 	let short = program.irCodeWithin(interruptOffset)
 	if short.isSome() then return startGap("{short.unwrap()}, whose code holds no address of a thread stopped in it")
 	var memory = Memory.new()
-	let (sp, entry) = try loadProcess(memory, linked: linked, args: args, env: env, seed: seed) otherwise panic("model: the loader wrote outside the pages it mapped")
-	memory.mapProbeStack()
+	var system = System.new(input, seed: seed, scheduler: schedule.scheduler(seed))
+	let (sp, entry) = loadProcess(memory, linked: linked, args: args, env: env, random: system.auxRandom)
 	let imageBytes = linked.imageBytes()
-	var m = Machine.make(memory, system: System.new(input, seed: seed, scheduler: schedule.scheduler(seed)), program: program, linked: linked, pc: entry, limit: steps)
+	var m = Machine.make(memory, system: system, program: program, linked: linked, pc: entry, limit: steps)
 	m.thread.regs.setSp(sp)
 	if m.linked.windows() then m.process.windows.environment = env.clone()
 	m.system.tree.programSized(imageBytes)
@@ -43,6 +43,15 @@ function executeOn(mutates m Machine, lowered opt.LoweredLists)
 		rescheduled(m, lowered: lowered)
 		return
 	end 'waits'
+	let exit = table.itemAt(m.system.children, at: m.processAt as Count).step
+	if exit != ExitStep.running 'ending'
+		m.exitStep(exit)
+		return
+	end 'ending'
+	if m.process.execPending.isSome() 'exec'
+		m.execStep()
+		return
+	end 'exec'
 	if m.process.windows.detaching.isSome() 'detach'
 		m.exited(m.process.windows.detaching.clone().unwrap())
 		return

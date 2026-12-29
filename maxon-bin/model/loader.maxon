@@ -16,15 +16,19 @@ let startingStackRoom = 0x20000 as Count
 // stackAlignment is the alignment of the stack pointer the process starts with.
 let stackAlignment = 16 as Count
 
-function loadProcess(mutates memory Memory, linked backend.Linked, args Texts, env Texts, seed ir.Word) returns (Count, Count) throws Fault
+function loadProcess(mutates memory Memory, linked backend.Linked, args Texts, env Texts, mutates random interp.Rng, path Option with String = Option.none) returns (Count, Count)
+	let watched = memory.races.pause()
 	for segment in linked.segments() 'segments'
-		try mapSegment(memory, segment: segment)
+		try mapSegment(memory, segment: segment) otherwise panic("model: an image segment outside the pages it mapped")
 	end 'segments'
 	if linked.windows() then memory.map(windowsSharedData, length: windowsPageBytes, protection: linuxProtRead)
-	match consumes linked.start() 'start'
-		elf(start) then return (try initialStack(memory, start: start, args: args, env: env, seed: seed), start.entry)
-		pe(entry) then return (windowsStack(memory, top: windowsStackTop, reserve: stackReserveBytes), entry)
+	let loaded = match consumes linked.start() 'start'
+		elf(start) gives (try initialStack(memory, start: start, args: args, env: env, random: random, path: path) otherwise panic("model: arguments outside the initial stack"), start.entry)
+		pe(entry) gives (windowsStack(memory, top: windowsStackTop, reserve: stackReserveBytes), entry)
 	end 'start'
+	memory.mapProbeStack()
+	memory.races.resume(watched)
+	return loaded
 end 'loadProcess'
 
 // Stack pages are backed on first use. Windows keeps the lowest page for overflow and calls the entry with home space.
@@ -61,7 +65,7 @@ function protectionOf(access backend.SegmentAccess) returns Count
 end 'protectionOf'
 
 // Linux's create_elf_tables puts the auxiliary vector above the arguments and environment, below AT_RANDOM and the strings.
-function initialStack(mutates memory Memory, start target.ElfStart, args Texts, env Texts, seed ir.Word) returns Count throws Fault
+function initialStack(mutates memory Memory, start target.ElfStart, args Texts, env Texts, mutates random interp.Rng, path Option with String) returns Count throws Fault
 	let base = stackTop - initialStackBytes
 	memory.map(base, length: initialStackBytes, protection: linuxProtReadWrite, flags: areaOfStack)
 	var strings = ByteArray.create(0)
@@ -70,7 +74,10 @@ function initialStack(mutates memory Memory, start target.ElfStart, args Texts, 
 	addStrings(strings, offsets: argOffsets, texts: args)
 	addStrings(strings, offsets: envOffsets, texts: env)
 	let execfnOffset = strings.count()
-	let execfn = try args.get(0) otherwise panic("model: a process without the name of its executable")
+	let execfn = match path 'file'
+		some(named) gives named.clone()
+		none gives table.itemAt(args, at: 0).clone()
+	end 'file'
 	strings.append(execfn.toByteArray())
 	strings.push(0 as Byte)
 	let stringsAt = try stackTop - bytesPerWord - strings.count() otherwise panic("model: arguments past the stack")
@@ -78,7 +85,6 @@ function initialStack(mutates memory Memory, start target.ElfStart, args Texts, 
 	memory.stackLow = ir.wrapSub(pageStart(pageOf(stringsAt)), b: startingStackRoom)
 	try memory.writeBytes(stringsAt, bytes: strings)
 	let randomAt = target.alignDown(try stringsAt - linuxAtRandomBytes otherwise panic("model: arguments past the stack"), alignment: stackAlignment)
-	var random = interp.Rng.stream(seed, of: interp.DrawStream.auxRandom)
 	for w in 0 upto linuxAtRandomBytes / bytesPerWord 'random'
 		try memory.storeWord(wordsPast(randomAt, words: w), value: random.uint64(), width: ir.RawWidth.width64)
 	end 'random'

@@ -1,0 +1,68 @@
+test 'fork copies private pages and holds one more reference to each file view'
+	var m = newRig()
+	let fd = newMemoryFile(m)
+	try expectDone(m, number: linuxSysFtruncate, args: [fd, viewPages * linuxPageBytes] as Words, expected: 0)
+	let shared = mappedFile(m, fd: fd, flags: linuxMapShared)
+	let private = mappedFile(m, fd: fd, flags: linuxMapPrivate)
+	let contents = m.contentsOf(openOf(m, fd: fd))
+	store64(m.memory, address: scratch, value: 1)
+	store64(m.memory, address: private, value: 2)
+	store64(m.memory, address: shared, value: 3)
+	var child = m.memory.forked(m.system.files)
+	child.takesOver(m.memory)
+	Expect.equal(child.contentsAt(contents).views, expected: 4)
+	Expect.equal(load64(child, address: scratch), expected: 1)
+	Expect.equal(load64(child, address: private), expected: 2)
+	Expect.equal(load64(child, address: shared), expected: 3)
+	store64(child, address: scratch, value: 11)
+	store64(child, address: private, value: 12)
+	store64(child, address: shared, value: 13)
+	child.releaseSpace()
+	Expect.equal(child.views.ended.count(), expected: 2)
+	m.memory.takesOver(child)
+	Expect.equal(m.memory.contentsAt(contents).views, expected: 2)
+	Expect.equal(load64(m.memory, address: scratch), expected: 1)
+	Expect.equal(load64(m.memory, address: private), expected: 2)
+	Expect.equal(load64(m.memory, address: shared), expected: 13)
+end 'fork copies private pages and holds one more reference to each file view'
+
+test 'protecting one address space does not release another space s store to the same address'
+	var parent = heldMemory(interp.seedOf(1))
+	var child = mappedMemory(3)
+	child.space = 1
+	parent.races.runs(worker)
+	litmusStore(parent, op: storesOp(litmusX, value: 1), how: AccessClass.release)
+	child.takesOver(parent)
+	child.protect(base, length: linuxPageBytes, protection: linuxProtRead)
+	parent.takesOver(child)
+	Expect.isTrue(isHeld(parent, address: litmusX), message: "the protection flushed the parent")
+	parent.protect(base, length: linuxPageBytes, protection: linuxProtRead)
+	Expect.isFalse(isHeld(parent, address: litmusX), message: "the parent's own protection left its store held")
+end 'protecting one address space does not release another space s store to the same address'
+
+test 'a failed exec keeps the close on exec files and a successful one closes only those'
+	var m = newRig()
+	let kept = newEventfd(m, flags: 0)
+	let closed = newEventfd(m, flags: linuxOpenCloseOnExec)
+	m.process.fds.reserve(8)
+	let inherited = m.process.fds.inherited(m.system.files)
+	Expect.isFalse(inherited.isReserved(8))
+	Expect.isTrue(m.process.fds.isReserved(8))
+	let original = exchange(m.process.fds, value: inherited)
+	putTreePath(m, path: programPath)
+	try expectErrno(m, number: linuxSysExecve, args: [treePath, 1, 0] as Words, errno: linuxEfault)
+	Expect.isTrue(m.process.fds.at(closed).isSome())
+	m.closeProcessFiles(true)
+	Expect.isFalse(m.process.fds.at(closed).isSome())
+	Expect.isTrue(m.process.fds.at(kept).isSome())
+	Expect.equal(openOf(m, fd: kept), expected: original.at(kept).unwrap().file)
+	Expect.isTrue(original.at(closed).isSome())
+end 'a failed exec keeps the close on exec files and a successful one closes only those'
+
+test 'a signal with a handler cannot interrupt the parent sharing the stack of a vfork'
+	var t = runner(firstProcessId)
+	let on = WaitOn.vfork(1)
+	t.state = ThreadState.blocked(Wait.make(on, deadline: Deadline.none, restart: RestartRule.never))
+	Expect.isFalse(t.waitsSignalled(pendingBit(target.linuxSignalNumber("SIGUSR1"))))
+	Expect.isTrue(t.waitsSignalled(pendingBit(target.linuxSignalNumber("SIGKILL"))))
+end 'a signal with a handler cannot interrupt the parent sharing the stack of a vfork'

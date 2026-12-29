@@ -17,7 +17,7 @@ let startingUmask = 0x12 as Count
 // Process is its id, which is its main thread's too, and that thread; the address space it runs in; its fds; the actions it set with
 // rt_sigaction; its limits; the program that it runs and the directory it works in, by their entries in the tree, each of which it holds, and
 // the permissions that a file it makes never has (umask); its timers of processor time; the signals pending for it that every thread blocks,
-// and those of them that the kernel sent of its own accord (sharedKernel); the frame chains of its stacks that no thread runs on; and the run's steps when it
+// and the causes of all signals pending for the process; the frame chains of its stacks that no thread runs on; and the run's steps when it
 // last left the processor (Machine.entersProcess).
 type Process
 	var id as Count
@@ -28,16 +28,19 @@ type Process
 	var actions as SignalActions
 	var limits as Words
 	var image as EntryIndex
+	// Between clone and exec, the scheduler in the child's memory belongs to its parent.
+	var hasOwnRuntime as bool
+	var execPending as Option with ExecImage
 	var working as EntryIndex
 	var umask as Count
 	var timers as CpuTimers
 	var sharedPending as Count
-	var sharedKernel as Count
+	var causes as PendingCauses
 	var parked as ParkedTable
 	var leftAt as Count
 
 	static function make(id Count, main ThreadIndex, memory MemoryIndex, consumes fds FdTable, image EntryIndex, working EntryIndex) returns Process
-		return Process{id: id, main: main, memory: memory, fds: fds, windows: WindowsProcess.new(), actions: SignalActions.filled(signalSlots, value: SignalAction.unset()), limits: [fileLimitSoft, fileLimitHard, coreLimitSoft, linuxRlimitInfinity, linuxRlimitInfinity, linuxRlimitInfinity, queuedSignalLimit, queuedSignalLimit, linuxRlimitInfinity, linuxRlimitInfinity] as Words, image: image, working: working, umask: startingUmask, timers: CpuTimers.new(), sharedPending: 0, sharedKernel: 0, parked: ParkedTable.new(), leftAt: 0}
+		return Process{id: id, main: main, memory: memory, fds: fds, windows: WindowsProcess.new(), actions: SignalActions.filled(signalSlots, value: SignalAction.unset()), limits: [fileLimitSoft, fileLimitHard, coreLimitSoft, linuxRlimitInfinity, linuxRlimitInfinity, linuxRlimitInfinity, queuedSignalLimit, queuedSignalLimit, linuxRlimitInfinity, linuxRlimitInfinity] as Words, image: image, hasOwnRuntime: true, execPending: Option.none, working: working, umask: startingUmask, timers: CpuTimers.new(), sharedPending: 0, causes: PendingCauses.new(), parked: ParkedTable.new(), leftAt: 0}
 	end 'make'
 
 	// asker is the process as one that asks for a path.
@@ -60,8 +63,8 @@ type Process
 end 'Process'
 
 extension Machine
-	// entersProcess makes the process at a place the one that the machine runs, with its address space, and is the one place that
-	// changes either. The two lie out of their tables while they run, as the running thread does, so that no instruction, load or store
+	// entersProcess makes the process at a place the one that the machine runs, with its address space.
+	// The two lie out of their tables while they run, as the running thread does, so that no instruction, load or store
 	// looks one up. ITIMER_PROF counts the steps of its own process alone, so its expiry moves on by those that others have run.
 	function entersProcess(mutates self, to ProcessIndex)
 		if to == processAt then return
@@ -71,10 +74,14 @@ extension Machine
 		system.putProcess(processAt, process: left)
 		processAt = to
 		process.timers.stoodBy(ir.wrapSub(retired, b: process.leftAt))
+		self.entersMemory(from)
+	end 'entersProcess'
+
+	function entersMemory(mutates self, from MemoryIndex)
 		if process.memory == from then return
 		var entered = system.memoryTaken(process.memory)
 		entered.takesOver(memory)
 		let leftMemory = exchange(memory, value: entered)
 		system.putMemory(from, memory: leftMemory)
-	end 'entersProcess'
+	end 'entersMemory'
 end 'Machine'

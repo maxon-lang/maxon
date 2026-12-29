@@ -163,7 +163,8 @@ extension Machine
 		let asks = asksOf(call).holds(args)
 		let found = process.fds.at(fd)
 		if not found.isSome() 'closed'
-			memory.races.numberMissed(processAt, number: fd, asks: asks)
+			// A diagnostic can take EBADF on a closed standard stream. A reused slot still goes through numberUsed.
+			if call != SystemCall.write or fd >= standardStreams then memory.races.numberMissed(processAt, number: fd, asks: asks)
 			return Numbered.closed
 		end 'closed'
 		if asks 'asks'
@@ -511,11 +512,11 @@ function pathAt(mutates memory Memory, address Count) returns NamedPath
 	end 'text'
 end 'pathAt'
 
-// wordsAt is the text at an address up to its zero, or as many bytes as a path may have.
-function wordsAt(mutates memory Memory, address Count) returns NamedPath
+// wordsAt is the text at an address up to its zero, or as many bytes as the call reads.
+function wordsAt(mutates memory Memory, address Count, limit Count = pathBytes) returns NamedPath
 	var bytes = ByteArray.create(0)
 	var at = address
-	while bytes.count() < pathBytes 'path'
+	while bytes.count() < limit 'path'
 		let byte = try memory.loadWord(at, width: ir.RawWidth.width8) otherwise return NamedPath.refused(failure(linuxEfault))
 		if byte == 0 then break 'path'
 		bytes.push(try byte as Byte otherwise panic("model: a byte that is past 255"))

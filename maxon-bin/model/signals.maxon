@@ -111,14 +111,27 @@ function stackDisarms(words Words) returns bool
 end 'stackDisarms'
 
 // SignalCause is what a signal's siginfo says of where it came from: kill or tgkill, by its si_code and the id of the process
-// that sent it (si_pid); the kernel of its own accord (SI_KERNEL, no si_pid); a timer of timer_create, by its id and the expiries that
+// that sent it (si_pid); a child's exit by its pid and wait status; the kernel of its own accord (SI_KERNEL, no si_pid); a timer of timer_create, by its id and the expiries that
 // went by beside this one; or a fault of the thread's own, by its si_code and the address it was at.
 union SignalCause
 	sent(code Count, by Count)
+	child(pid Count, status Count)
 	fromKernel
 	timer(id Count, overrun Count)
 	fault(code Count, address Count)
+
+	function orders() returns bool
+		return match self 'cause'
+			sent gives true
+			child or
+			fromKernel or
+			timer or
+			fault gives false
+		end 'cause'
+	end 'orders'
 end 'SignalCause'
+
+typealias PendingCauses = table.IntMap with SignalCause
 
 typealias SignalInfo = Option with SignalCause
 
@@ -225,8 +238,10 @@ function processTarget(running ModelThread, slots ThreadSlots, current ThreadInd
 	let bit = pendingBit(signal)
 	let first = threadAt(running, slots: slots, current: current, index: main)
 	if first.live() and (first.sigmask and bit) == 0 then return Option.some(main)
-	for index in liveInProcess(running, slots: slots, current: current) 'threads'
-		if (threadAt(running, slots: slots, current: current, index: index).sigmask and bit) == 0 then return Option.some(index)
+	for at in 0 upto slots.count() 'threads'
+		let index = placeOf(at)
+		let candidate = threadAt(running, slots: slots, current: current, index: index)
+		if candidate.process == first.process and candidate.live() and (candidate.sigmask and bit) == 0 then return Option.some(index)
 	end 'threads'
 	return Option.none
 end 'processTarget'

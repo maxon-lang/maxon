@@ -114,3 +114,31 @@ test 'each code below the first judgement is a skip with a reason of its own'
 	end 'skips'
 	Expect.equal(reasons.count(), expected: Skip.allCases.count())
 end 'each code below the first judgement is a skip with a reason of its own'
+
+test 'a child about to wake covers its vfork parent but shares none of the scheduler claims'
+	var m = newRig()
+	let other = 1 as ProcessIndex
+	let id = m.registerChild(1, vfork: true)
+	var child = Process.make(id, main: 1, memory: firstMemory, fds: FdTable.ofStreams(), image: rootEntry, working: rootEntry)
+	child.hasOwnRuntime = false
+	m.system.processes.push(ProcessSlot.some(child))
+	var sleeper = runner(id)
+	sleeper.process = other
+	sleeper.locals = ThreadLocals.atFs(scratch)
+	m.storeWord(scratch, value: reportBuffer)
+	sleeper.state = ThreadState.blocked(Wait.make(WaitOn.sleep, deadline: Deadline.some(1), restart: RestartRule.never))
+	m.system.threads.push(sleeper)
+	m.thread.state = ThreadState.blocked(Wait.make(WaitOn.vfork(other), deadline: Deadline.none, restart: RestartRule.never))
+	Expect.isFalse(m.runsWith(1, context: Option.some(reportBuffer)), message: "the parent read the child's thread-local slot")
+	let local = m.waiters()
+	Expect.isFalse(local.sleeps or local.until, message: "the child's sleep counted as the parent's")
+	Expect.isTrue(local.canWakeFromOutside)
+	m.judge(Owed.nothingIfWaiting, waiters: local)
+	Expect.isFalse(m.ended(), message: "the child can release its parent")
+	Expect.equal(m.processAt, expected: firstProcess)
+	var blocked = m.takeThread(1)
+	blocked.state = ThreadState.blocked(Wait.make(WaitOn.futex(scratch), deadline: Deadline.none, restart: RestartRule.byAction))
+	m.putThread(1, given: blocked)
+	Expect.isFalse(m.otherMayWake(), message: "the child awaits the parent it holds")
+	Expect.equal(m.processAt, expected: firstProcess)
+end 'a child about to wake covers its vfork parent but shares none of the scheduler claims'

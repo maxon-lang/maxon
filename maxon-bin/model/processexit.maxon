@@ -1,0 +1,80 @@
+extension Machine
+	function startExit(mutates self, status Count)
+		let slot = processAt as ElementIndex
+		if slot >= system.children.count() then panic("model: exit of an unknown process")
+		if system.children.get(slot).step != ExitStep.running then return
+		system.children.get(slot).status = status
+		system.children.get(slot).step = ExitStep.stopping
+		if threadAt(thread, slots: system.threads, current: current, index: process.main).live() then system.children.get(slot).leaderStatus = status
+		for at in 0 upto system.threads.count() 'threads'
+			let index = placeOf(at)
+			let peer = threadAt(thread, slots: system.threads, current: current, index: index)
+			if peer.process != processAt or not peer.live() then continue 'threads'
+			if peer.waits() then self.signalWakes(index)
+			var departing = self.takeThread(index)
+			departing.resume = Resume.ask
+			self.putThread(index, given: departing)
+		end 'threads'
+		if thread.process == processAt then self.stopRunning()
+	end 'startExit'
+
+	function exitsThread(mutates self)
+		if system.children.count() > 1 then memory.races.adds(Point.of(PointKind.childExit, id: processAt as Count))
+		self.releaseFrames()
+		self.threadEnded()
+	end 'exitsThread'
+
+	function exitStep(mutates self, step ExitStep)
+		if processAt == firstProcess 'fatal'
+			self.signalled(table.itemAt(system.children, at: firstProcess as Count).status and waitSignalMask)
+			return
+		end 'fatal'
+		if self.switchesAt(SwitchPoint.syscall(linuxSysExit)) then return
+		match step 'exit'
+			running then panic("model: exit step before exit")
+			stopping then self.exitMemory()
+			memoryReleased then self.exitFiles()
+			filesClosed then self.notifyParent()
+		end 'exit'
+	end 'exitStep'
+
+	function exitMemory(mutates self)
+		if memory.stores.on then memory.drains(current as Count)
+		if othersLive(thread, slots: system.threads, current: current) 'peer'
+			self.exitsThread()
+			return
+		end 'peer'
+		process.execPending = Option.none
+		self.releaseAddressSpace()
+		(try system.children.get(processAt as ElementIndex) otherwise panic("model: missing exit process")).step = ExitStep.memoryReleased
+	end 'exitMemory'
+
+	function exitFiles(mutates self)
+		self.closeProcessFiles(false)
+		(try system.children.get(processAt as ElementIndex) otherwise panic("model: missing exit process")).step = ExitStep.filesClosed
+	end 'exitFiles'
+
+	function notifyParent(mutates self)
+		let child = processAt
+		let parent = table.itemAt(system.children, at: child as Count).parent
+		let signal = target.linuxSignalNumber("SIGCHLD")
+		self.entersProcess(parent)
+		let action = process.action(signal)
+		let ignored = action.handler == linuxSigIgnore
+		let reap = ignored or action.has(linuxSaNocldwait)
+		(try system.children.get(child as ElementIndex) otherwise panic("model: notification of a missing child")).state = ChildState.reaped if reap else ChildState.zombie
+		self.wakeChildWaiters(child)
+		if reap then self.forgetProcessName(table.itemAt(system.children, at: child as Count).id)
+		if not ignored 'notify'
+			let to = processTarget(thread, slots: system.threads, current: current, main: process.main, signal: signal)
+			let ended = table.itemAt(system.children, at: child as Count)
+			// do_notify_parent reads the leader's exit_code even when wait_task_zombie reports the group's.
+			let cause = SignalCause.child(ended.id, status: ended.leaderStatus)
+			if self.posted(to, checked: process.main, signal: signal, cause: cause, ofProcess: true) then panic("model: SIGCHLD ends its recipient")
+		end 'notify'
+		self.waitersMoved()
+		self.dueMoved()
+		self.entersProcess(child)
+		self.exitsThread()
+	end 'notifyParent'
+end 'Machine'

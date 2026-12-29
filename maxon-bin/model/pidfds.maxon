@@ -1,0 +1,126 @@
+let pidfdReadable = linuxEpollIn or linuxEpollRdNorm
+
+function pidfdEvents(state ChildState, legacy bool) returns Count
+	return match state 'state'
+		live gives 0
+		zombie gives pidfdReadable
+		reaped gives pidfdReadable if legacy else pidfdReadable or linuxEpollHup
+	end 'state'
+end 'pidfdEvents'
+
+type PidFd implements FileObject
+	var child as ProcessIndex
+	var readyEvents as Count
+
+	static function make(child ProcessIndex, events Count) returns PidFd
+		return PidFd{child: child, readyEvents: events}
+	end 'make'
+
+	function read(mutates self, mutates file OpenFile, mutates memory Memory, request Request) returns Transfer
+		return Transfer.refused(failure(linuxEinval))
+	end 'read'
+
+	function write(mutates self, mutates file OpenFile, mutates memory Memory, request Request) returns Transfer
+		return Transfer.refused(failure(linuxEinval))
+	end 'write'
+
+	function ready(mutates self, file OpenFile) returns Count
+		return readyEvents
+	end 'ready'
+
+	function watchPoints(at ObjectIndex, events Count) returns Option with Points
+		var points = Points.create(0)
+		if events != 0 then points.push(Point.of(PointKind.childExit, id: child as Count))
+		return Option.some(points)
+	end 'watchPoints'
+
+	function status(at ObjectIndex) returns Option with FileStatus
+		return Option.none
+	end 'status'
+
+	function kind() returns ObjectKind
+		return ObjectKind.pidfd
+	end 'kind'
+end 'PidFd'
+
+extension OpenFiles
+	function pidfdTaken(mutates self, at ObjectIndex) returns PidFd
+		return try self.taken(at) as PidFd otherwise panic("model: the object {at} is no pidfd")
+	end 'pidfdTaken'
+
+	function pidfdChanged(mutates self, at ObjectIndex, events Count)
+		var fd = self.pidfdTaken(at)
+		let wake = fd.readyEvents != events
+		fd.readyEvents = events
+		self.put(at, object: fd, events: events if wake else 0)
+	end 'pidfdChanged'
+end 'OpenFiles'
+
+union PidReference
+	held(child ProcessIndex, nonblocking bool)
+	badDescriptor
+	refused(outcome SyscallOutcome)
+end 'PidReference'
+
+extension Machine
+	function pidfdOpenCall(mutates self, args Words) returns SyscallOutcome
+		let pid = argumentAt(args, at: 0) and intArgumentMask
+		let flags = argumentAt(args, at: 1) and intArgumentMask
+		if pid == 0 or (pid and intSignBit) != 0 then return failure(linuxEinval)
+		let threadFlag = 0 if system.legacyWait else linuxOpenExclusive
+		if (flags and not (linuxOpenNonblock or threadFlag)) != 0 then return failure(linuxEinval)
+		if (flags and threadFlag) != 0 then return gapOf(GapKind.processes, what: "pidfd_open with PIDFD_THREAD")
+		let named = self.childById(pid)
+		if not named.isSome() 'absent'
+			if liveThreadOf(thread, slots: system.threads, current: current, tid: pid).isSome() then return failure(linuxEinval)
+			return failure(linuxEsrch)
+		end 'absent'
+		let index = named.unwrap()
+		let state = table.itemAt(system.children, at: index as Count).state
+		let events = pidfdEvents(state, legacy: system.legacyWait)
+		let opened = self.openedNew(PidFd.make(index, events: events), access: linuxOpenReadWrite, flags: flags or linuxOpenCloseOnExec)
+		if not opened.isSome() then return failure(linuxEmfile)
+		let made = opened.unwrap()
+		(try system.children.get(index as ElementIndex) otherwise panic("model: pidfd of an unknown process")).pidfds.push(made.object)
+		return SyscallOutcome.returned(made.number)
+	end 'pidfdOpenCall'
+
+	function pidReference(mutates self, number Count, call SystemCall, args Words) returns PidReference
+		var file as OpenFileIndex
+		match consumes self.numbered(number, call: call, args: args) 'named'
+			unknown(outcome) then return PidReference.refused(outcome)
+			closed then return PidReference.badDescriptor
+			file(found) then file = found
+		end 'named'
+		let at = system.files.objectOf(file)
+		if system.files.object(at).kind() != ObjectKind.pidfd then return PidReference.badDescriptor
+		let fd = system.files.pidfdTaken(at)
+		let child = fd.child
+		system.files.put(at, object: fd)
+		return PidReference.held(child, nonblocking: not system.files.file(file).waits())
+	end 'pidReference'
+
+	function pidfdSendSignalCall(mutates self, args Words) returns SyscallOutcome
+		let flags = argumentAt(args, at: 3) and intArgumentMask
+		if flags != 0 and system.legacyWait then return failure(linuxEinval)
+		if flags != 0 then return gapOf(GapKind.processes, what: "pidfd_send_signal with flags {flags:x}")
+		let fd = argumentAt(args, at: 0) and intArgumentMask
+		var index as ProcessIndex
+		match consumes self.pidReference(fd, call: SystemCall.pidfdSendSignal, args: args) 'reference'
+			badDescriptor then return failure(linuxEbadf)
+			refused(outcome) then return outcome
+			held(found, _) then index = found
+		end 'reference'
+		if argumentAt(args, at: 2) != 0 then return gapOf(GapKind.processes, what: "pidfd_send_signal with siginfo")
+		let signal = argumentAt(args, at: 1) and intArgumentMask
+		return SyscallOutcome.returned(self.processSignal(index, signal: signal))
+	end 'pidfdSendSignalCall'
+
+	function pidfdsChanged(mutates self, index ProcessIndex)
+		let child = table.itemAt(system.children, at: index as Count)
+		let events = pidfdEvents(child.state, legacy: system.legacyWait)
+		for at in child.pidfds 'files'
+			system.files.pidfdChanged(at, events: events)
+		end 'files'
+	end 'pidfdsChanged'
+end 'Machine'

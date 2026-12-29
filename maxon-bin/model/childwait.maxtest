@@ -1,0 +1,99 @@
+function childInRig(mutates m Machine, id Count, creator ThreadIndex = mainThread, parent ProcessIndex = firstProcess) returns ProcessIndex
+	let index = processIndexOf(m.system.children.count())
+	m.system.tree.namesProcess(id)
+	m.system.children.push(Child.make(id, parent: parent, main: placeOf(index as Count), creator: creator, vfork: false))
+	return index
+end 'childInRig'
+
+function zombieInRig(mutates m Machine, index ProcessIndex, status Count, leader Count)
+	let at = index as ElementIndex
+	if at >= m.system.children.count() then panic("missing child")
+	m.system.children.get(at).status = status
+	m.system.children.get(at).leaderStatus = leader
+	m.system.children.get(at).state = ChildState.zombie
+	m.wakeChildWaiters(index)
+end 'zombieInRig'
+
+function expectWaitInfo(mutates m Machine, kind Count, id Count, options Count, pid Count, cause Count, status Count) throws TestFailure
+	try expectDone(m, number: linuxSysWaitid, args: [kind, id, scratch, options, 0] as Words, expected: 0)
+	try Expect.equal(load(m.memory, address: scratch + linuxSiginfoPidOffset, width: ir.RawWidth.width32), expected: pid)
+	try Expect.equal(load(m.memory, address: scratch + linuxSiginfoCodeOffset, width: ir.RawWidth.width32), expected: cause)
+	try Expect.equal(load(m.memory, address: scratch + linuxSiginfoStatusOffset, width: ir.RawWidth.width32), expected: status)
+end 'expectWaitInfo'
+
+test 'a request for resource usage meets its gap before a live child parks either wait'
+	var m = newRig()
+	_ = childInRig(m, id: 71)
+	let byPid = metGap(m, number: linuxSysWait4, args: [71, scratch, 0, scratch] as Words)
+	let byId = metGap(m, number: linuxSysWaitid, args: [linuxIdPid, 71, scratch, linuxWaitExited, scratch] as Words)
+	Expect.isTrue(byPid.kind == GapKind.processes and byId.kind == GapKind.processes)
+	Expect.equal(byPid.what, expected: "a wait with resource usage")
+	Expect.equal(byId.what, expected: byPid.what)
+end 'a request for resource usage meets its gap before a live child parks either wait'
+
+test 'a peek reads the leader on Linux 5.15 and the group on 6.12 and a reap always takes the group'
+	for legacy in [false, true] 'versions'
+		var m = newRig()
+		m.system.legacyWait = legacy
+		let index = childInRig(m, id: 71)
+		let fd = callOn(m, number: linuxSysPidfdOpen, args: [71, linuxOpenNonblock] as Words)
+		expectDone(m, number: linuxSysFcntl, args: [fd, linuxFcntlGetDescriptorFlags, 0] as Words, expected: linuxFdCloseOnExec)
+		let queue = newQueue(m)
+		watch(m, queue: queue, fd: fd, events: pidfdReadable, data: 9)
+		expectNone(m, queue: queue)
+		expectErrno(m, number: linuxSysWaitid, args: [linuxIdPidfd, fd, scratch, linuxWaitExited, 0] as Words, errno: linuxEagain)
+		putWords(m, address: scratch + linuxSiginfoPidOffset, words: [99] as Words)
+		expectDone(m, number: linuxSysWaitid, args: [linuxIdPidfd, fd, scratch, linuxWaitExited or linuxWaitNoHang, 0] as Words, expected: 0)
+		Expect.equal(storedWord(m, address: scratch + linuxSiginfoPidOffset), expected: 0)
+		let groupStatus = (7 as Count) shl waitExitShift
+		zombieInRig(m, index: index, status: groupStatus, leader: 0)
+		expectOne(m, queue: queue, data: 9)
+		Expect.equal(reportedEvents(m, at: 0), expected: pidfdReadable)
+		for _ in 0 upto 2 'peeks'
+			expectWaitInfo(m, kind: linuxIdPidfd, id: fd, options: linuxWaitExited or linuxWaitNoWait, pid: 71, cause: linuxChildExited, status: 0 if legacy else 7)
+		end 'peeks'
+		expectDone(m, number: linuxSysWait4, args: [71, scratch, 0, 0] as Words, expected: 71)
+		Expect.equal(load(m.memory, address: scratch, width: ir.RawWidth.width32), expected: groupStatus)
+		expectOne(m, queue: queue, data: 9)
+		Expect.equal(reportedEvents(m, at: 0), expected: pidfdReadable if legacy else pidfdReadable or linuxEpollHup)
+		_ = childInRig(m, id: 71)
+		expectErrno(m, number: linuxSysPidfdSendSignal, args: [fd, 0, 0, 0] as Words, errno: linuxEsrch)
+		expectErrno(m, number: linuxSysWaitid, args: [linuxIdPidfd, fd, scratch, linuxWaitExited or linuxWaitNoHang, 0] as Words, errno: linuxEchild)
+		expectDone(m, number: linuxSysWait4, args: [71, scratch, linuxWaitNoHang, 0] as Words, expected: 0)
+		Expect.isFalse(m.ended())
+	end 'versions'
+end 'a peek reads the leader on Linux 5.15 and the group on 6.12 and a reap always takes the group'
+
+test 'a wait by pidfd holds the child while another thread closes the descriptor and reaps the child'
+	var m = newRig()
+	let index = childInRig(m, id: 81)
+	let fd = callOn(m, number: linuxSysPidfdOpen, args: [81, 0] as Words)
+	let waiting = blockedIn(m, number: linuxSysWaitid, args: [linuxIdPidfd, fd, scratch, linuxWaitExited, 0] as Words)
+	m.system.threads = slotsWith(waiting)
+	expectDone(m, number: linuxSysClose, args: [fd] as Words, expected: 0)
+	zombieInRig(m, index: index, status: 0, leader: 0)
+	Expect.isTrue(table.itemAt(m.system.threads, at: 1).runnable())
+	expectDone(m, number: linuxSysWait4, args: [81, scratch, 0, 0] as Words, expected: 81)
+	_ = childInRig(m, id: 81)
+	Expect.isTrue(m.retried(placeOf(1)))
+	expectGoneOn(m.system.threads, answer: errnoWord(linuxEchild))
+	Expect.isFalse(m.ended())
+end 'a wait by pidfd holds the child while another thread closes the descriptor and reaps the child'
+
+test 'a wait takes the callers children first and never those of another process'
+	var m = newRig()
+	let other = childInRig(m, id: 88, creator: placeOf(1))
+	let own = childInRig(m, id: 89)
+	let foreign = childInRig(m, id: 90, parent: other)
+	zombieInRig(m, index: foreign, status: 0, leader: 0)
+	zombieInRig(m, index: other, status: 0, leader: 0)
+	zombieInRig(m, index: own, status: 9, leader: 9)
+	expectWaitInfo(m, kind: linuxIdAll, id: 0, options: linuxWaitExited, pid: 89, cause: linuxChildKilled, status: 9)
+	expectErrno(m, number: linuxSysWait4, args: [intArgumentMask, 0, linuxWaitOwnThread, 0] as Words, errno: linuxEchild)
+	expectDone(m, number: linuxSysWait4, args: [intArgumentMask, 0, 0, 0] as Words, expected: 88)
+	expectErrno(m, number: linuxSysWait4, args: [intArgumentMask, 0, 0, 0] as Words, errno: linuxEchild)
+	expectErrno(m, number: linuxSysWait4, args: [89, 0, linuxWaitNoHang, 0] as Words, errno: linuxEchild)
+	Expect.isFalse(m.ended())
+	expectErrno(m, number: linuxSysWait4, args: [89, 0, 0, 0] as Words, errno: linuxEchild)
+	Expect.isTrue(m.takeEnding().finding().unwrap().oracle == interp.Oracle.reapedTwice)
+end 'a wait takes the callers children first and never those of another process'

@@ -1,0 +1,127 @@
+// bprm_stack_limits counts the pointers and the terminating zeros. The model uses the default stack limit.
+let execArgumentBytes = initialStackBytes / 4
+
+type ExecImage
+	var path as String
+	var args as Texts
+	var env as Texts
+
+	static function make(consumes path String, consumes args Texts, consumes env Texts) returns ExecImage
+		return ExecImage{path: path, args: args, env: env}
+	end 'make'
+end 'ExecImage'
+
+extension Machine
+	function readVector(mutates self, address Count, mutates parts Texts, mutates room Count) returns Option with SyscallOutcome
+		if address == 0 then return Option.none
+		var at = address
+		while true 'pointers'
+			let stringAt = try memory.loadWord(at, width: ir.RawWidth.width64) otherwise return Option.some(failure(linuxEfault))
+			if stringAt == 0 then return Option.none
+			if room <= bytesPerWord then return Option.some(failure(linuxE2big))
+			room = room - bytesPerWord
+			let most = smaller(room, b: linuxMaxArgStrlen)
+			var text as String
+			match consumes wordsAt(memory, address: stringAt, limit: most) 'text'
+				refused(outcome) then return Option.some(outcome)
+				path(value) then text = value
+			end 'text'
+			if text.byteLength() >= most then return Option.some(failure(linuxE2big))
+			room = ir.wrapSub(room, b: table.successor(text.byteLength()))
+			parts.push(text)
+			at = ir.wrapAdd(at, b: bytesPerWord)
+		end 'pointers'
+	end 'readVector'
+
+	function execveCall(mutates self, args Words) returns SyscallOutcome
+		var path as String
+		match consumes pathAt(memory, address: argumentAt(args, at: 0)) 'name'
+			refused(outcome) then return outcome
+			path(name) then path = name
+		end 'name'
+		let cwd = ir.wrapSub(0, b: linuxAtCwdNegated)
+		var walk as Walk
+		match consumes self.walkFrom(cwd, path: path, call: SystemCall.execve, args: args) 'asked'
+			refused(outcome) then return outcome
+			walk(given) then walk = given
+		end 'asked'
+		var image as EntryIndex
+		match consumes self.walkedTo(walk, follows: true) 'found'
+			refused(outcome) then return outcome
+			entry(at) then image = at
+		end 'found'
+		let file = system.tree.nodeAt(image)
+		if file.body.typeBits() != linuxModeRegular or not file.allows(mayExecute) then return failure(linuxEacces)
+		if system.tree.entry(image).node != system.tree.entry(process.image).node then return gapOf(GapKind.processes, what: "execve of {path}")
+		if current != process.main or othersLive(thread, slots: system.threads, current: current) then return gapOf(GapKind.processes, what: "execve in a process with other threads")
+		// These vectors can be in the waiting parent's stack. Finish every read before mm_release.
+		var room = ir.wrapSub(execArgumentBytes, b: table.successor(path.byteLength()))
+		var argv = Texts.create(0)
+		var env = Texts.create(0)
+		let arguments = self.readVector(argumentAt(args, at: 1), parts: argv, room: room)
+		if arguments.isSome() then return arguments.unwrap()
+		if argv.isEmpty() 'empty'
+			argv.push("")
+			room = ir.wrapSub(room, b: bytesPerWord + 1)
+		end 'empty'
+		let environment = self.readVector(argumentAt(args, at: 2), parts: env, room: room)
+		if environment.isSome() then return environment.unwrap()
+		self.executeImage(image, pending: ExecImage.make(path, args: argv, env: env))
+		return SyscallOutcome.restored
+	end 'execveCall'
+
+	function executeImage(mutates self, image EntryIndex, consumes pending ExecImage)
+		memory.drains(current as Count)
+		self.releaseFrames()
+		self.releaseAddressSpace()
+		if memory.users == 0 'private'
+			memory.users = 1
+		end 'private' else 'shared'
+			let from = process.memory
+			let at = system.reserveSpace()
+			system.putMemory(at, memory: Memory.new())
+			process.memory = at
+			self.entersMemory(from)
+		end 'shared'
+		system.tree.runs(image)
+		self.leaves(system.tree.programEnded(process.image))
+		process.image = image
+		process.hasOwnRuntime = false
+		process.execPending = Option.some(pending)
+	end 'executeImage'
+
+	function execStep(mutates self)
+		// The parent woken by mm_release can still find a writer that do_close_on_exec will close.
+		if self.switchesAt(SwitchPoint.syscall(linuxSysExecve)) then return
+		let pending = exchange(process.execPending, value: Option.none as Option with ExecImage).unwrap()
+		self.closeProcessFiles(true)
+		for mutates action in process.actions 'signals'
+			let ignored = action.handler == linuxSigIgnore
+			action = SignalAction.unset()
+			if ignored then action.handler = linuxSigIgnore
+		end 'signals'
+		process.timers.list.clear()
+		let (sp, entry) = loadProcess(memory, linked: linked, args: pending.args, env: pending.env, random: system.auxRandom, path: Option.some(pending.path))
+		thread.enterImage(entry, sp: sp)
+		process.hasOwnRuntime = true
+	end 'execStep'
+end 'Machine'
+
+extension ModelThread
+	// execve keeps the mask, pending signals, CPU time and scheduling attributes of the thread.
+	function enterImage(mutates self, entry Count, sp Count)
+		regs = Registers.new()
+		regs.setSp(sp)
+		pc = entry
+		running = Running.intrinsicRunning(ir.rtSymbol(ir.Rt.rtEntry))
+		step = 0
+		locals = ThreadLocals.atFs(0)
+		altstack = AltStack.none()
+		stack = StackSpan.none()
+		askedContext = 0
+		savedMask = SavedMask.none
+		timerQueue.clear()
+		timerBits = 0
+		cpuDue = noExpiry
+	end 'enterImage'
+end 'ModelThread'

@@ -178,9 +178,10 @@ type Waiters
 	var until as bool
 	var sleeps as bool
 	var signalled as bool
+	var canWakeFromOutside as bool
 
 	static function none() returns Waiters
-		return Waiters{inEventQueue: false, inEventQueueUntil: false, until: false, sleeps: false, signalled: false}
+		return Waiters{inEventQueue: false, inEventQueueUntil: false, until: false, sleeps: false, signalled: false, canWakeFromOutside: false}
 	end 'none'
 end 'Waiters'
 
@@ -224,7 +225,14 @@ function probeOwed(mutates m Machine, lowered opt.LoweredLists)
 	if not entry.isSome() then return
 	// The model's reads from here on are none of the process's.
 	let watched = m.memory.races.pause()
-	owedJudged(m, entry: entry.unwrap(), lowered: lowered)
+	let original = m.processAt
+	for at in 0 upto m.system.children.count() 'processes'
+		if not m.enterRunningProcess(processIndexOf(at)) then continue 'processes'
+		if not m.process.hasOwnRuntime then continue 'processes'
+		owedJudged(m, entry: entry.clone().unwrap(), lowered: lowered)
+		if m.ended() then break 'processes'
+	end 'processes'
+	m.entersProcess(original)
 	m.memory.races.resume(watched)
 end 'probeOwed'
 
@@ -288,12 +296,41 @@ function probed(mutates m Machine, entry Count, argument Count, lowered opt.Lowe
 end 'probed'
 
 extension Machine
+	function enterRunningProcess(mutates self, index ProcessIndex) returns bool
+		let child = table.itemAt(system.children, at: index as Count)
+		if child.state != ChildState.live or child.step != ExitStep.running then return false
+		self.entersProcess(index)
+		return true
+	end 'enterRunningProcess'
+
+	// Only another process's progress can cover a wait across processes. Its monitor's next round
+	// alone cannot end a cycle of processes waiting on one another.
+	function otherMayWake(mutates self) returns bool
+		let original = processAt
+		var mayWake = false
+		for at in 0 upto system.children.count() 'processes'
+			let index = processIndexOf(at)
+			if index == original or not self.enterRunningProcess(index) then continue 'processes'
+			let other = self.waiters()
+			mayWake = other.until or other.signalled
+			if mayWake then break 'processes'
+		end 'processes'
+		self.entersProcess(original)
+		return mayWake
+	end 'otherMayWake'
+
 	function judge(mutates self, owed Owed, waiters Waiters)
 		match consumes lossOf(owed, waiters: waiters) 'loss'
-			some(loss) then self.found(loss.oracle, what: loss.seen)
+			some(loss) then self.judgeLoss(owed, waiters: waiters, loss: loss)
 			none then return
 		end 'loss'
 	end 'judge'
+
+	function judgeLoss(mutates self, owed Owed, waiters Waiters, loss Loss)
+		let mayWait = owed == Owed.nothingIfWaiting or owed == Owed.nothingIfAlone
+		if mayWait and waiters.canWakeFromOutside and self.otherMayWake() then return
+		self.found(loss.oracle, what: loss.seen)
+	end 'judgeLoss'
 
 	// probeStepped is a step of a probe (stepped).
 	function probeStepped(mutates self)
@@ -337,15 +374,19 @@ extension Machine
 		found.until = system.files.nextArrival().isSome()
 		for at in 0 upto system.threads.count() 'threads'
 			let index = placeOf(at)
+			let candidate = threadAt(thread, slots: system.threads, current: current, index: index)
+			if candidate.process != processAt or not candidate.live() then continue 'threads'
 			let timed = self.dueAt(index).isSome()
-			if threadAt(thread, slots: system.threads, current: current, index: index).waitsInEventQueue() 'inQueue'
+			if candidate.waitsInEventQueue() 'inQueue'
 				found.inEventQueue = true
 				if timed then found.inEventQueueUntil = true
 			end 'inQueue'
 			if self.runsWith(index, context: monitor) then continue 'threads'
 			if timed then found.until = true
-			if self.mayBeAsked(index) then found.signalled = true
-			if threadAt(thread, slots: system.threads, current: current, index: index).sleeps() then found.sleeps = true
+			if process.hasOwnRuntime and self.mayBeAsked(index) then found.signalled = true
+			let waiter = threadAt(thread, slots: system.threads, current: current, index: index)
+			if waiter.sleeps() then found.sleeps = true
+			if system.children.count() > 1 and waiter.waitsAcrossProcesses() then found.canWakeFromOutside = true
 		end 'threads'
 		return found
 	end 'waiters'
@@ -375,13 +416,18 @@ extension Machine
 
 	// schedulerRecord is the scheduler's record, none before the program has made it.
 	function schedulerRecord(mutates self) returns Option with Count
-		return self.addressIn(self.resolve(ir.rtSymbol(ir.Rt.rtMainContext)), offset: contextSchedulerOffset)
+		if not process.hasOwnRuntime then return Option.none
+		let main = linked.resolve(ir.rtSymbol(ir.Rt.rtMainContext))
+		if not main.isSome() then return Option.none
+		return self.addressIn(main.unwrap(), offset: contextSchedulerOffset)
 	end 'schedulerRecord'
 
 	// contextOf is the context of the thread at a place, taken from its thread-local slot.
 	function contextOf(mutates self, index ThreadIndex) returns Option with Count
-		let pointer = threadAt(thread, slots: system.threads, current: current, index: index).locals.context
-		return self.addressIn(pointer, offset: 0)
+		let candidate = threadAt(thread, slots: system.threads, current: current, index: index)
+		if candidate.process != processAt or not candidate.live() or not process.hasOwnRuntime then return Option.none
+		let slot = candidate.locals.context
+		return self.addressIn(slot, offset: 0)
 	end 'contextOf'
 
 	// runsWith is whether the thread at a place has the context given.
@@ -398,3 +444,20 @@ extension Machine
 		return Option.some(word)
 	end 'addressIn'
 end 'Machine'
+
+extension ModelThread
+	function waitsAcrossProcesses() returns bool
+		return match state 'state'
+			runnable or
+			exited gives false
+			blocked(wait) gives match wait.on 'on'
+				vfork or
+				child or
+				futex or
+				remade gives true
+				sleep or
+				windows gives false
+			end 'on'
+		end 'state'
+	end 'waitsAcrossProcesses'
+end 'ModelThread'

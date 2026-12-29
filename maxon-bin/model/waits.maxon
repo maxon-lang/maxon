@@ -116,10 +116,36 @@ union WaitOn
 	sleep
 	remade(watched Watched)
 	windows(wait WindowsWait)
+	vfork(child ProcessIndex)
+	child(selection ChildWait)
+
+	function isVfork() returns bool
+		return match self 'on'
+			vfork gives true
+			child or
+			futex or
+			sleep or
+			remade or
+			windows gives false
+		end 'on'
+	end 'isVfork'
+
+	function childWait() returns Option with ChildWait
+		return match self 'on'
+			child(selection) gives Option.some(selection.clone())
+			vfork or
+			futex or
+			sleep or
+			remade or
+			windows gives Option.none
+		end 'on'
+	end 'childWait'
 
 	function isWindowsPort() returns bool
 		return match self 'on'
 			windows(wait) gives wait.isPort()
+			vfork or
+			child or
 			futex or
 			sleep or
 			remade gives false
@@ -130,6 +156,8 @@ union WaitOn
 	function timedOut() returns Count
 		return match self 'on'
 			windows(wait) gives 0 if wait.isPort() else winWaitTimeout
+			vfork or
+			child gives panic("model: a wait for a child has no deadline")
 			futex gives errnoWord(linuxEtimedout)
 			sleep gives 0
 			remade(watched) gives watched.timedOut.clone().unwrap()
@@ -139,6 +167,8 @@ union WaitOn
 	function text() returns String
 		return match self 'on'
 			windows(wait) gives "a completion port" if wait.isPort() else "Windows handles"
+			vfork(child) gives "release of the memory by process {child}"
+			child(selection) gives selection.text()
 			futex(address) gives "the futex at {address:x}"
 			sleep gives "a sleep"
 			remade(watched) gives watched.text.clone()
@@ -148,6 +178,8 @@ union WaitOn
 	function isFutexAt(address Count) returns bool
 		return match self 'on'
 			futex(at) gives at == address
+			vfork or
+			child or
 			windows or
 			remade or
 			sleep gives false
@@ -156,8 +188,10 @@ union WaitOn
 
 	function isRemade() returns bool
 		return match self 'on'
+			child or
 			remade gives true
 			windows or
+			vfork or
 			futex or
 			sleep gives false
 		end 'on'
@@ -167,6 +201,8 @@ union WaitOn
 		return match self 'on'
 			windows(wait) gives wait.isPort()
 			remade(watched) gives watched.call == SystemCall.epollWait
+			vfork or
+			child or
 			futex or
 			sleep gives false
 		end 'on'
@@ -176,6 +212,8 @@ union WaitOn
 		return match self 'on'
 			sleep gives true
 			windows or
+			vfork or
+			child or
 			futex or
 			remade gives false
 		end 'on'
@@ -186,6 +224,8 @@ union WaitOn
 		return match self 'on'
 			remade(watched) gives watched.files.clone()
 			windows or
+			vfork or
+			child or
 			futex or
 			sleep gives NumberedFiles.create(0)
 		end 'on'
@@ -195,6 +235,8 @@ union WaitOn
 		return match self 'on'
 			remade(watched) gives watched.file(fd)
 			windows or
+			vfork or
+			child or
 			futex or
 			sleep gives Option.none
 		end 'on'
@@ -204,6 +246,8 @@ union WaitOn
 		return match self 'on'
 			remade(watched) gives watched.midway.clone()
 			windows or
+			vfork or
+			child or
 			futex or
 			sleep gives Midway.start
 		end 'on'
@@ -213,6 +257,8 @@ union WaitOn
 		return match self 'on'
 			remade(watched) gives watched.turn.clone()
 			windows or
+			vfork or
+			child or
 			futex or
 			sleep gives Turn.everyone
 		end 'on'
@@ -223,6 +269,8 @@ union WaitOn
 		return match self 'on'
 			remade(watched) gives watched.expiry(open)
 			windows or
+			vfork or
+			child or
 			futex or
 			sleep gives Option.none
 		end 'on'
@@ -420,6 +468,8 @@ extension Machine
 		if not t.waitsRemade() then return false
 		if not t.sleepsOn() then return true
 		let wait = t.waitCopy()
+		// Only a matching child's notification wakes do_wait. Competing waiters rescan when scheduled.
+		if wait.on.childWait().isSome() then return true
 		if system.files.stirsOf(wait) == wait.seen or not system.scheduler.looksLate() then return false
 		var waiter = self.takeThread(index)
 		waiter.setSleep(Sleep.woken)

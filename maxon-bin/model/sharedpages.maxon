@@ -256,6 +256,13 @@ extension Memory
 	// ownCopy is a new page of the address space's own with what a frame holds (do_cow_fault, wp_page_copy). The copy is the kernel's, and no access
 	// of the thread's: the page has no history but of the discard of the one before it.
 	function ownCopy(mutates self, page Count, frame Count) returns Count
+		let made = self.copiedPage(frame)
+		if races.started then races.pageMade(pageStart(made), address: pageStart(page))
+		slots.insert(page, value: made)
+		return made
+	end 'ownCopy'
+
+	function copiedPage(mutates self, frame Count) returns Count
 		self.drainsWithin(pageStart(frame), length: linuxPageBytes, by: SpanOf.place)
 		let made = self.newPage()
 		for word in 0 upto linuxPageBytes / bytesPerWord 'words'
@@ -263,10 +270,8 @@ extension Memory
 			let held = try arena.readWord64(ir.wrapAdd(pageStart(frame), b: at)) otherwise panic("model: a page past the arena")
 			try arena.writeWord64(ir.wrapAdd(pageStart(made), b: at), value: held) otherwise panic("model: a page past the arena")
 		end 'words'
-		if races.started then races.pageMade(pageStart(made), address: pageStart(page))
-		slots.insert(page, value: made)
 		return made
-	end 'ownCopy'
+	end 'copiedPage'
 
 	// cutsFollowed has the views of the address space have none of the pages that their files lost in cuts since they last did, their own copies of
 	// them among those (unmap_mapping_range with even_cows). Where the calling thread made the cut (isCaller), it writes what goes.
