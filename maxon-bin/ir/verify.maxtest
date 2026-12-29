@@ -19,6 +19,24 @@ function bpRefused(label String, p ast.Project, f IrFunction, fragment String)
 	end 'other'
 end 'bpRefused'
 
+// Forked is a function whose entry branches on the 1 in yes to left and to right.
+type Forked
+	var b as BpFn
+	var yes as Reg
+	var left as BlockID
+	var right as BlockID
+
+	static function new(mutates p ast.Project) returns Forked
+		var b = BpFn.new(p)
+		let entry = b.block()
+		let left = b.block()
+		let right = b.block()
+		let yes = b.konst(entry, value: 1)
+		b.b.terminate(entry, t: newBranch(yes, ifTrue: left, ifFalse: right))
+		return Forked{b: b, yes: yes, left: left, right: right}
+	end 'new'
+end 'Forked'
+
 test 'a register defined twice is refused'
 	var p = irProject()
 	var b = BpFn.new(p)
@@ -40,18 +58,13 @@ end 'an undefined register is refused'
 
 test 'a definition of debug that names a register not every path to it defines is refused'
 	var p = irProject()
-	var b = BpFn.new(p)
-	let entry = b.block()
-	let left = b.block()
-	let right = b.block()
-	let join = b.block()
-	let yes = b.konst(entry, value: 1)
-	b.b.terminate(entry, t: newBranch(yes, ifTrue: left, ifFalse: right))
-	let only = b.loadedParam(left, param: 0)
-	b.b.terminate(left, t: newJump(join))
-	b.b.terminate(right, t: newJump(join))
-	b.b.terminate(join, t: newRet(yes))
-	var f = b.b.finish()
+	var made = Forked.new(p)
+	let join = made.b.block()
+	let only = made.b.loadedParam(made.left, param: 0)
+	made.b.b.terminate(made.left, t: newJump(join))
+	made.b.b.terminate(made.right, t: newJump(join))
+	made.b.b.terminate(join, t: newRet(made.yes))
+	var f = made.b.b.finish()
 	let x = declaredLocal(f, name: "x", slot: noBinding)
 	holdIn(f, binding: x, r: only, block: blockIndex(join), offset: 0)
 	bpRefused("stray", p: p, f: f, fragment: "debug entry 1 names %{only} in b3, which not every path to it defines")
@@ -70,18 +83,13 @@ end 'a use before its definition is refused'
 
 test 'a use that its definition does not dominate is refused'
 	var p = irProject()
-	var b = BpFn.new(p)
-	let entry = b.block()
-	let left = b.block()
-	let right = b.block()
-	let join = b.block()
-	let yes = b.konst(entry, value: 1)
-	b.b.terminate(entry, t: newBranch(yes, ifTrue: left, ifFalse: right))
-	let only = b.konst(left, value: 40)
-	b.b.terminate(left, t: newJump(join))
-	b.b.terminate(right, t: newJump(join))
-	b.b.terminate(join, t: newRet(only))
-	bpRefused("undominated", p: p, f: b.b.finish(), fragment: "%1 is used in b3, which its definition in b1 does not dominate")
+	var made = Forked.new(p)
+	let join = made.b.block()
+	let only = made.b.konst(made.left, value: 40)
+	made.b.b.terminate(made.left, t: newJump(join))
+	made.b.b.terminate(made.right, t: newJump(join))
+	made.b.b.terminate(join, t: newRet(only))
+	bpRefused("undominated", p: p, f: made.b.b.finish(), fragment: "%1 is used in b3, which its definition in b1 does not dominate")
 end 'a use that its definition does not dominate is refused'
 
 // The result of an instruction that can fail is not defined where its failure goes.
@@ -166,15 +174,11 @@ end 'pushOnEdge'
 // A pass that writes a terminator without replaceTerm leaves the entries on its edges naming the old terminator's slots.
 test 'a debug entry on an edge its block s terminator does not have is refused'
 	var p = irProject()
-	var b = BpFn.new(p)
-	let entry = b.block()
-	let left = b.block()
-	let right = b.block()
-	let yes = b.konst(entry, value: 1)
-	b.b.terminate(entry, t: newBranch(yes, ifTrue: left, ifFalse: right))
-	b.b.terminate(left, t: newRet(yes))
-	b.b.terminate(right, t: newJump(left))
-	var f = b.b.finish()
+	var made = Forked.new(p)
+	let yes = made.yes
+	made.b.b.terminate(made.left, t: newRet(yes))
+	made.b.b.terminate(made.right, t: newJump(made.left))
+	var f = made.b.b.finish()
 	pushOnEdge(f, reg: yes, block: 0, offset: 1, edge: 1)
 	expectVerified("false edge", p: p, f: f, optimized: false)
 	pushOnEdge(f, reg: yes, block: 0, offset: 1, edge: 2)
@@ -275,6 +279,32 @@ test 'the chunk of a loop in a function that lends its result lends nothing'
 	markOrigins(number)
 	expectVerified("a number", p: p, f: number, optimized: true)
 end 'the chunk of a loop in a function that lends its result lends nothing'
+
+// numberOfDatum is main with %0 a datum and %1 a number that comes of it, as what a call lends of a constant's array of
+// numbers is: a slot takes the number and main returns it, or it is written through as an address where written.
+function numberOfDatum(mutates p ast.Project, written bool) returns IrFunction
+	var fb = datumMain(p)
+	let number = fb.regOf(IrKind.kindScalar)
+	fb.emit(newFieldAddr(number, obj: 0 as Reg, offset: 0))
+	if written 'written'
+		fb.emit(newStoreRaw(number, src: number, width: RawWidth.width64))
+		fb.finish(newRet(number))
+		return fb.f
+	end 'written'
+	let slot = fb.slot(IrKind.kindScalar)
+	fb.emit(newStoreSlot(slot, src: number, borrow: false))
+	fb.finish(newRet(number))
+	return fb.f
+end 'numberOfDatum'
+
+test 'a number that comes of a datum is stored and returned, and is not written through'
+	var p = irProject()
+	let kept = numberOfDatum(p, written: false)
+	let problems = bpProblems(p, f: kept)
+	if problems.count() != 0 then panic("a number is refused as the datum: {problems.get(0)}")
+	let written = numberOfDatum(p, written: true)
+	bpRefused("written", p: p, f: written, fragment: "writes %1, a datum, which is frozen")
+end 'a number that comes of a datum is stored and returned, and is not written through'
 
 // datumMain starts main with a datum in %0.
 function datumMain(mutates p ast.Project) returns FnBuilder
@@ -825,3 +855,44 @@ test 'a closure with no captures is refused'
 	let framed = framedFunction(p, first: [FramedStep.makesBare], last: [FramedStep.ends])
 	bpRefused("in the frame", p: p, f: framed, fragment: "a FrameClosure, makes a closure with no captures")
 end 'a closure with no captures is refused'
+
+// returnsZero ends block in a return of a 0 in a register of kind.
+function returnsZero(mutates b BpFn, block BlockID, kind IrKind)
+	let r = b.b.f.newReg(kind)
+	b.b.emit(block, i: newConst(r, value: 0))
+	b.b.terminate(block, t: newRet(r))
+end 'returnsZero'
+
+// twoReturns is a function that branches to b1 and b2, which return %1 of the kind first and %2 of the kind second.
+function twoReturns(mutates p ast.Project, first IrKind, second IrKind) returns IrFunction
+	var made = Forked.new(p)
+	returnsZero(made.b, block: made.left, kind: first)
+	returnsZero(made.b, block: made.right, kind: second)
+	return made.b.b.finish()
+end 'twoReturns'
+
+test 'returns of two kinds in one function are refused'
+	var p = irProject()
+	let list = twoReturns(p, first: IrKind.kindManaged, second: IrKind.kindString)
+	bpRefused("a text for a list", p: p, f: list, fragment: "b2 returns the string %2, and another return the managed %1")
+	let text = twoReturns(p, first: IrKind.kindString, second: IrKind.kindScalar)
+	bpRefused("a number for a text", p: p, f: text, fragment: "b2 returns the scalar %2, and another return the string %1")
+end 'returns of two kinds in one function are refused'
+
+test 'returns of one kind, a throw beside a return and a function that never returns are accepted'
+	var p = irProject()
+	for kind in [IrKind.kindScalar, IrKind.kindManaged, IrKind.kindString, IrKind.kindTagged] 'kinds'
+		let alike = twoReturns(p, first: kind, second: kind)
+		expectVerified(kindName(kind), p: p, f: alike, optimized: false)
+	end 'kinds'
+	var thrower = Forked.new(p)
+	thrower.b.returnsConstant(thrower.left, value: 0)
+	let error = thrower.b.b.f.newReg(IrKind.kindManaged)
+	thrower.b.b.emit(thrower.right, i: newConst(error, value: 0))
+	thrower.b.b.terminate(thrower.right, t: newThrow(error))
+	expectVerified("a box thrown beside a number returned", p: p, f: thrower.b.b.finish(), optimized: false)
+	var never = BpFn.new(p)
+	let only = never.block()
+	never.b.terminate(only, t: newTrap())
+	expectVerified("no return", p: p, f: never.b.finish(), optimized: false)
+end 'returns of one kind, a throw beside a return and a function that never returns are accepted'

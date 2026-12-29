@@ -6238,7 +6238,8 @@ what a later pass such as reference counting or an optimization changes.
   multiply: each is spilled where the source form fits. `maxon-bin` has such functions too: `--timings` counts them.
   `tests/run/a-hot-loop-that-fits-only-as-written-compiles-beside-one-that-fits-only-optimized.maxon` holds two loops that
   each fit in one form alone.
-- Every slot and register is `scalar` or `managed`, so a pass can find every reference to a heap object.
+- Every slot and register has a kind (`ir.IrKind`) that says whether it may own what it points at (`managed`, `string`
+  and `tagged` may; `scalar` and the vectors do not), so a pass can find every reference to a heap object.
 - Checks are explicit, and only the ones the range analysis could not rule out are there (see "Checked arithmetic" in SUBSET.md): a range
   check, a divisor that may be 0 and a shift count that may be negative are each a `guard` with its bound, an index of an
   array, a byte array or a string is a `bounds` against its length, and a `bin` or a `neg` whose result may not fit the
@@ -6269,7 +6270,8 @@ what a later pass such as reference counting or an optimization changes.
   the threading never moves an edge past a loop's header for this); each register is defined once; every definition
   dominates its uses; an edge passes as many arguments as its target has parameters, each of the parameter's
   kind, and the entry has none; an edge that leaves its block before its end (an `else`) passes no arguments and is the
-  only edge into its target; every frame box an instruction names is one the function's frame holds
+  only edge into its target; every `ret` of a function gives a register of one kind, which every caller reads it as
+  (`Verifier.returnsOneKind`); every frame box an instruction names is one the function's frame holds
   (`Verifier.frameBoxesInFrame`); and no address in the function's own frame (a slot's, `slotaddr`, or a frame box's, and what an
   offset, an element address or a block parameter makes of one) leaves with the return: none is returned by a function that
   lends its result or as a value that holds it, and none is stored through an address its caller gave (a parameter or what one
@@ -6279,9 +6281,10 @@ what a later pass such as reference counting or an optimization changes.
   `maxon-bin/ir/framedclosures.maxon`): one `endclosure` of its body ends it on each path that made it, before its frame boxes
   are filled again and before the function is left, and no instruction keeps or takes it; in IR as lowered, only calls are
   given it, besides its `endclosure`. On the IR the optimizer leaves it also checks that a register holding a module
-  constant (`datum`), or a projection of one (a use `ir.operandUse` calls `projects`), is never written, changed or taken, and
-  is not returned by a function that does not lend its result (`Verifier.datumsStayFrozen`), and, of a function the fold ran
-  on (one with no refusal), that no block but the entry has as its one edge in the jump of another block, which the fold
+  constant (`datum`), or a projection of one (a use `ir.operandUse` calls `projects`), is never written or changed, and, where
+  it may own something, is not taken, nor returned by a function that does not lend its result (`Verifier.datumsStayFrozen`;
+  a register that owns nothing may hold a number that a call lent of a constant). Of a function the fold ran
+  on (one with no refusal) it checks that no block but the entry has as its one edge in the jump of another block, which the fold
   lays out in that block (`Verifier.noLoneJumps`), so a pass after the last fold that leaves one fails `--verify-ir`. A
   definition of debug that names a register some path to its block does not define is refused too (`ir.strays`; see "Names
   in the IR"). Loop-invariant code motion is held to moving no read and no division past a branch or a check
