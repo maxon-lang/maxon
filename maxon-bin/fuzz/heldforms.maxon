@@ -1555,7 +1555,7 @@ function takeMember(mutates rest Count, from Array with T) uses T returns T wher
 	return (try from.get(at) otherwise panic("fuzz: a place past its axis")).clone()
 end 'takeMember'
 
-// FormTable is a table of forms. The seeds take them in turn (turnOfSeed).
+// FormTable is a table of forms. The seeds take the cells of all of them in one order (cellInTurn).
 export enum FormTable
 	held
 	collections
@@ -1619,6 +1619,13 @@ union FormCell
 		end 'table'
 	end 'shown'
 
+	function tableOf() returns FormTable
+		return match self 'table'
+			ofHeld(_) gives FormTable.held
+			ofCollection(_) gives FormTable.collections
+		end 'table'
+	end 'tableOf'
+
 	// arm is the arm of the table's matches that decides the cell.
 	function arm() returns String
 		return match self 'table'
@@ -1654,24 +1661,37 @@ function everyCell(of FormTable) returns FormCells
 	return out
 end 'everyCell'
 
-// SeedTurn is which table the cells of a seed are of, and the turn of that table that the seed takes.
-type SeedTurn
-	var of as FormTable
-	var turn as Count
+typealias TableSizes = Array with Count
 
-	static function make(of FormTable, turn Count) returns SeedTurn
-		return SeedTurn{of: of, turn: turn}
-	end 'make'
-end 'SeedTurn'
+// tableSizes are how many cells each table has, in the order of the tables.
+function tableSizes() returns TableSizes
+	var out = TableSizes.create(0)
+	for of in FormTable.allCases 'tables'
+		out.push(tableSize(of))
+	end 'tables'
+	return out
+end 'tableSizes'
 
-// turnOfSeed has the seeds take the tables one after another, so that a program holds as many cells however many tables there
-// are: the odd seeds those of the first, the even ones those of the second.
-function turnOfSeed(seed Count) returns SeedTurn
-	let tables = FormTable.allCases.count()
-	let at = try (seed mod tables + tables - 1) mod tables otherwise panic("fuzz: a table past the tables")
-	let of = try FormTable.allCases.get(at) otherwise panic("fuzz: a table past the tables")
-	return SeedTurn.make(of, turn: try seed / tables otherwise panic("fuzz: no table of forms"))
-end 'turnOfSeed'
+// roundSize is how many places the tables have together: the seeds of one round.
+function roundSize() returns Count
+	var size = 0 as Count
+	for one in tableSizes() 'tables'
+		size = try size + one otherwise panic("fuzz: more cells than a count holds")
+	end 'tables'
+	return size
+end 'roundSize'
+
+// cellOfRound is the cell at place in the one order of all the tables, their places laid end to end. sizes are tableSizes.
+function cellOfRound(place Count, sizes TableSizes) returns FormCell
+	var rest = place
+	for (at, size) in sizes.enumerated() 'tables'
+		if rest < size 'here'
+			return cellAt(try FormTable.allCases.get(at as Count) otherwise panic("fuzz: a table past the tables"), place: rest)
+		end 'here'
+		rest = rest - size
+	end 'tables'
+	panic("fuzz: a place past the tables")
+end 'cellOfRound'
 
 // AnswerCount is how many cells have an answer, the impossible ones told apart by their code and the unwritable ones by their
 // reason.
@@ -1759,20 +1779,22 @@ function strideOf(count Count) returns Count
 	return stride
 end 'strideOf'
 
-// cellInTurn is the cell of the sort that a turn takes: the first one from the turn's own place on. The turns of one round of the
-// table start at each of its places once, so a round takes every cell of the sort. It goes on by a step that sets it far from the places
-// of the turns beside it, which would take the same cell otherwise. Every seed asks, so nothing here walks the whole table.
-function cellInTurn(of FormTable, sort HeldSort, turn Count) returns FormCell
-	let count = tableSize(of)
+// cellInTurn is the cell of the sort that a turn takes: the first one from the turn's own place on, among the places of all
+// the tables. The turns of one round start at each place once, so a round takes every cell of the sort, and no table waits
+// for another. It goes on by a step that sets it far from the places of the turns beside it, which would take the same cell
+// otherwise. Every seed asks, so nothing here walks a whole table.
+function cellInTurn(sort HeldSort, turn Count) returns FormCell
+	let sizes = tableSizes()
+	let count = roundSize()
 	let stride = strideOf(count)
-	var place = steppedBy(try turn mod count otherwise panic("fuzz: a table of no cell"), stride: stride, count: count)
+	var place = steppedBy(try turn mod count otherwise panic("fuzz: tables of no cell"), stride: stride, count: count)
 	let step = steppedBy(stride, stride: stride, count: count)
 	for _ in 0 upto count 'places'
-		let cell = cellAt(of, place: place)
+		let cell = cellOfRound(place, sizes: sizes)
 		if sort.takes(cell.answer()) then return cell
 		place = try (place + step) mod count otherwise panic("fuzz: a place past its range")
 	end 'places'
-	panic("fuzz: the table of {of.name} has no {sort.name} cell")
+	panic("fuzz: no table has a {sort.name} cell")
 end 'cellInTurn'
 
 function steppedBy(turn Count, stride Count, count Count) returns Count
