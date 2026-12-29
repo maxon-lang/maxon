@@ -43,6 +43,8 @@ type LibcState
 	var destructors = Words.create(0)
 	// threads is how many threads C counts, those that it made and the first.
 	var threads = 1 as Count
+	// stacks is what C names each thread by that it made and whose memory it still has (dl_stack_used).
+	var stacks = Words.create(0)
 	// told is whether dlerror has given the text of the last failure, which the next call of the loader's frees.
 	var told = false
 
@@ -50,7 +52,7 @@ type LibcState
 		return LibcState{textAt: textAt}
 	end 'make'
 
-	// forked is what the child has of a process that forks, in which the thread that forked is the one that there is (__reclaim_stacks).
+	// forked is what the child has of a process that forks, in which the thread that forked is the one that there is (fork_system_setup_after_fork).
 	function forked() returns LibcState
 		var copy = self.clone()
 		copy.threads = 1
@@ -146,6 +148,9 @@ let cErrorResult = 0xFFFFFFFFFFFFFFFF as Count
 
 // PTHREAD_KEYS_MAX (bits/local_lim.h).
 let cMostKeys = 1024 as Count
+
+// PTHREAD_KEY_2NDLEVEL_SIZE (nptl/descr.h): the keys from this one on have their values in blocks that C allocates.
+let cKeysAtOnce = 32 as Count
 
 let mainReturned = 1 as Count
 
@@ -378,6 +383,10 @@ extension Machine
 			self.cReturnsInt(linuxEinval)
 			return
 		end 'none'
+		if key >= cKeysAtOnce and self.cArgument(1) != 0 'allocates'
+			self.gap(GapKind.unmodelled, what: "a value of the key {key}, for whose block C allocates memory")
+			return
+		end 'allocates'
 		while thread.ofC.keyValues.count() <= key 'unset'
 			thread.ofC.keyValues.push(0)
 		end 'unset'
@@ -756,7 +765,7 @@ extension Machine
 
 	function cFork(mutates self, step Count)
 		if step == cForked 'forked'
-			self.cAnswers(thread.regs.word(syscallResult()))
+			self.cAnswers(self.cForkAnswer())
 			return
 		end 'forked'
 		self.cForks()
@@ -771,6 +780,21 @@ extension Machine
 			none then return
 		end 'answer'
 	end 'cForks'
+
+	// cForkAnswer is what clone gave. In the child C first takes the stacks of its other threads for free (reclaim_stacks), after which a join of one
+	// of those waits for nothing.
+	function cForkAnswer(mutates self) returns Count
+		let answer = thread.regs.word(syscallResult())
+		if answer != 0 then return answer
+		var state = self.libcState()
+		let own = thread.locals.base
+		for pointer in state.stacks 'stacks'
+			if pointer != own then self.store(descriptorWord(pointer, word: DescriptorWord.tid), value: 0, width: ir.RawWidth.width32)
+		end 'stacks'
+		state.stacks = [own] as Words if state.stacks.contains(own) else Words.create(0)
+		process.libc = Option.some(state)
+		return answer
+	end 'cForkAnswer'
 
 	// cWait is wait(status), the words of whose call go into their registers a step before it, so that the call can be made again.
 	function cWait(mutates self, step Count)
@@ -809,7 +833,7 @@ extension Machine
 			self.cForks()
 			return
 		end 'fork'
-		let child = thread.regs.word(syscallResult())
+		let child = self.cForkAnswer()
 		if isErrno(child) 'refused'
 			self.cAnswers(child)
 			return

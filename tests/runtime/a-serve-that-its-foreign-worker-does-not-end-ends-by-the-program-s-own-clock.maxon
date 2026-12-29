@@ -1,98 +1,25 @@
-// The worker ends a serve at its time. One that does not, since it is stopped or since a library wrote another time over the one that lies in the
-// section, is ended by the program a while after that time, and the serve says that its deadline passed. So it is where the serve is made in a
-// function that C called: the call around it says that the worker has ended. The deadline of the worker's calls neither bounds a serve nor
-// makes one without a deadline end: that waits past all of the others here, until an ender ends it, and so does one with the longest time.
+// The worker ends a serve at its time. One that does not, since it is stopped, is ended by the program a while after that time, and the serve says
+// that its deadline passed. So it is where the serve is made in a function that C called: the call around it says that the worker has ended. The
+// deadline of the worker's calls neither bounds a serve nor makes one without a deadline end: that waits past all of the others here, until an
+// ender ends it, and so does one with the longest time.
 //
-// The serves wait beside each other, for less past their time than the 5 seconds that a program's do. Of the one whose time is written over, the worker is stopped before
-// the serve is made and goes on after the write, so that it reads what the library wrote.
+// The serves wait beside each other, for less past their time than the 5 seconds that a program's do.
 // with: runtime/deadlines
 // with: runtime/foreigners
 // with: runtime/handcallbacks
 // with: runtime/members
+// with: runtime/unendedserves
 // unsupported-targets: wasm32-wasi
-// model-end: forges raw race: it writes another time over that of a serve in the section as the worker reads it
 // deadline-ms: 60000
 //> a serve of a worker that is stopped: deadline passed, no earlier than 300 ms after its time: true
-//> a serve whose time a library writes over: deadline passed, no earlier than 300 ms after its time: true
 //> a serve in a function that C calls, of a worker that is stopped: deadline passed, the call around it: ended
 //> a serve with no deadline, past that of the calls: ended by the ender
 //> a serve with the longest deadline, past the others: ended by the ender
 
 #if os(Windows) or os(Linux) or os(macOS)
-	let serveMillis = 50 as Count
-
-	let graceMs = 300 as Count
-
-	let callMillis = 100 as Count
-
 	let everMillis = 0xFFFFFFFFFFFFFFFF as Count
 
 	let longestMillis = everMillis - 1
-
-	// What a serve on a green thread is told and tells.
-	let benchWorker = 0 as Count
-
-	let benchMillis = 8 as Count
-
-	let benchStatus = 16 as Count
-
-	let benchWaited = 24 as Count
-
-	let benchType = 32 as Count
-
-	let benchBytes = 40 as Count
-
-	#if os(Windows)
-		// stop and goOn hold every thread of the worker's and let them go on.
-		function stop(worker Count)
-			told(worker, call: "NtSuspendProcess")
-		end 'stop'
-
-		function goOn(worker Count)
-			told(worker, call: "NtResumeProcess")
-		end 'goOn'
-
-		function told(worker Count, call String)
-			let status = __Raw.callHost1(libraryFunction(libraryLoad("ntdll.dll"), name: call), arg1: wordAt(worker, offset: foreignProcess))
-			if dword(status) != 0 then panic("{call} failed")
-		end 'told'
-	#else
-		#if os(macOS)
-			let stopSignal = macosSigstop
-
-			let goOnSignal = macosSigcont
-		#else
-			let stopSignal = linuxSigstop
-
-			let goOnSignal = linuxSigcont
-		#endif
-
-		function stop(worker Count)
-			signalled(worker, signal: stopSignal)
-		end 'stop'
-
-		function goOn(worker Count)
-			signalled(worker, signal: goOnSignal)
-		end 'goOn'
-
-		function signalled(worker Count, signal Count)
-			if failed(signalProcess(workerPid(worker), signal: signal)) then panic("the worker got no signal")
-		end 'signalled'
-	#endif
-
-	function serves(bench Count)
-		let worker = wordAt(bench, offset: benchWorker)
-		let begun = monotonicNanos()
-		foreignEnter(worker, request: __Raw.frameBuffer(foreignRequestBytes))
-		__Raw.storeWord(bench, offset: benchStatus, value: foreignServeWithin(worker, millis: wordAt(bench, offset: benchMillis), graceMillis: graceMs))
-		foreignLeave(worker)
-		__Raw.storeWord(bench, offset: benchWaited, value: millisSince(begun))
-	end 'serves'
-
-	function servesAlone(g Count) returns Count
-		serves(greenArgument(g, index: 0))
-		return 0
-	end 'servesAlone'
 
 	// servesInC is what C calls, of a worker that it stops first.
 	function servesInC(box Count, library Count, area Count) returns Count
@@ -108,52 +35,6 @@
 		return cStringOf(calledBack(wordAt(bench, offset: benchWorker), bench: bench, callbackType: wordAt(bench, offset: benchType), before: 0, after: 0))
 	end 'callsAround'
 
-	function benchOf(millis Count) returns Count
-		let bench = allocUncounted(benchBytes)
-		let worker = restingWorker()
-		foreignDeadlineSet(worker, millis: callMillis)
-		__Raw.storeWord(bench, offset: benchWorker, value: worker)
-		__Raw.storeWord(bench, offset: benchMillis, value: millis)
-		__Raw.storeWord(bench, offset: benchType, value: callbackTypeOf(__Raw.codeAddress("servesInC"), name: "Serves"))
-		return bench
-	end 'benchOf'
-
-	function benchEnded(bench Count)
-		foreignClose(wordAt(bench, offset: benchWorker))
-		callbackTypeDropped(wordAt(bench, offset: benchType))
-		freeUncounted(bench)
-	end 'benchEnded'
-
-	function started(code Count, bench Count) returns Count
-		let g = greenSpawn(code)
-		greenSetArgument(g, index: 0, value: bench)
-		greenReady(g)
-		return g
-	end 'started'
-
-	// startedStopped has a serve wait for a worker that is stopped, and returns once the serve is made.
-	function startedStopped(bench Count) returns Count
-		let worker = wordAt(bench, offset: benchWorker)
-		let view = wordAt(worker, offset: foreignView)
-		let number = __Raw.loadAcquire(view, offset: foreignNumberOffset)
-		stop(worker)
-		let g = started(__Raw.codeAddress("servesAlone"), bench: bench)
-		while __Raw.loadAcquire(view, offset: foreignNumberOffset) == number 'posted'
-			__Raw.spinPause()
-		end 'posted'
-		return g
-	end 'startedStopped'
-
-	function statusOf(bench Count) returns String
-		let status = wordAt(bench, offset: benchStatus)
-		return "served" if status == foreignOk else endingName(wordAt(bench, offset: benchWorker), status: status)
-	end 'statusOf'
-
-	function ended(g Count, bench Count) returns String
-		_ = greenAwait(g)
-		return "{statusOf(bench)}, no earlier than {graceMs} ms after its time: {wordAt(bench, offset: benchWaited) >= serveMillis + graceMs}"
-	end 'ended'
-
 	// endedByEnder ends the worker of a serve by an ender, and says how the serve then ended.
 	function endedByEnder(g Count, bench Count) returns String
 		let sent = foreignEnderEnds(foreignEnderOf(wordAt(bench, offset: benchWorker)))
@@ -165,17 +46,12 @@
 		let unbounded = benchOf(0)
 		let longest = benchOf(longestMillis)
 		let stopped = benchOf(serveMillis)
-		let written = benchOf(serveMillis)
-		let within = benchOf(serveMillis)
+		let within = benchOf(serveMillis, callbackType: callbackTypeOf(__Raw.codeAddress("servesInC"), name: "Serves"))
 		let withoutEnd = startedStopped(unbounded)
 		let almostWithoutEnd = startedStopped(longest)
 		let alone = startedStopped(stopped)
-		let over = startedStopped(written)
-		__Raw.storeWord(foreignAreaOf(wordAt(written, offset: benchWorker)), offset: 0, value: everMillis)
-		goOn(wordAt(written, offset: benchWorker))
 		let around = started(__Raw.codeAddress("callsAround"), bench: within)
 		print("a serve of a worker that is stopped: {ended(alone, bench: stopped)}\n")
-		print("a serve whose time a library writes over: {ended(over, bench: written)}\n")
 		let outcome = greenAwait(around)
 		print("a serve in a function that C calls, of a worker that is stopped: {statusOf(within)}, the call around it: {stringOfBytes(outcome, length: terminatedLength(outcome))}\n")
 		freeUncounted(outcome)
@@ -184,7 +60,6 @@
 		benchEnded(unbounded)
 		benchEnded(longest)
 		benchEnded(stopped)
-		benchEnded(written)
 		benchEnded(within)
 		return 0
 	end 'harness'

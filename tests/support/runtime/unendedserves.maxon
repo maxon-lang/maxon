@@ -1,0 +1,128 @@
+// What a test of a serve that its foreign worker does not end (runtime/foreign.maxon) has: a bench, which a serve on a green thread is told and
+// tells by, a stop of the worker, and how the serve ended and when. A test names the files below too.
+// with: runtime/deadlines
+// with: runtime/foreigners
+// with: runtime/handcallbacks
+// with: runtime/members
+
+#if os(Windows) or os(Linux) or os(macOS)
+	// The time of a serve that is to pass its deadline.
+	export let serveMillis = 50 as Count
+
+	export let graceMs = 300 as Count
+
+	// The deadline of the worker's calls.
+	let callMillis = 100 as Count
+
+	// What a serve on a green thread is told and tells.
+	export let benchWorker = 0 as Count
+
+	let benchMillis = 8 as Count
+
+	let benchStatus = 16 as Count
+
+	let benchWaited = 24 as Count
+
+	export let benchType = 32 as Count
+
+	let benchBytes = 40 as Count
+
+	#if os(Windows)
+		// stop and goOn hold every thread of the worker's and let them go on.
+		export function stop(worker Count)
+			told(worker, call: "NtSuspendProcess")
+		end 'stop'
+
+		export function goOn(worker Count)
+			told(worker, call: "NtResumeProcess")
+		end 'goOn'
+
+		function told(worker Count, call String)
+			let status = __Raw.callHost1(libraryFunction(libraryLoad("ntdll.dll"), name: call), arg1: wordAt(worker, offset: foreignProcess))
+			if dword(status) != 0 then panic("{call} failed")
+		end 'told'
+	#else
+		#if os(macOS)
+			let holdsWorkerSignal = macosSigstop
+
+			let freesWorkerSignal = macosSigcont
+		#else
+			let holdsWorkerSignal = linuxSigstop
+
+			let freesWorkerSignal = linuxSigcont
+		#endif
+
+		export function stop(worker Count)
+			signalled(worker, signal: holdsWorkerSignal)
+		end 'stop'
+
+		export function goOn(worker Count)
+			signalled(worker, signal: freesWorkerSignal)
+		end 'goOn'
+
+		function signalled(worker Count, signal Count)
+			if failed(signalProcess(workerPid(worker), signal: signal)) then panic("the worker got no signal")
+		end 'signalled'
+	#endif
+
+	export function serves(bench Count)
+		let worker = wordAt(bench, offset: benchWorker)
+		let begun = monotonicNanos()
+		foreignEnter(worker, request: __Raw.frameBuffer(foreignRequestBytes))
+		__Raw.storeWord(bench, offset: benchStatus, value: foreignServeWithin(worker, millis: wordAt(bench, offset: benchMillis), graceMillis: graceMs))
+		foreignLeave(worker)
+		__Raw.storeWord(bench, offset: benchWaited, value: millisSince(begun))
+	end 'serves'
+
+	function servesAlone(g Count) returns Count
+		serves(greenArgument(g, index: 0))
+		return 0
+	end 'servesAlone'
+
+	// benchOf is the bench of a serve of a worker of its own for a time, with the callback type of a call that the serve is made in, or 0.
+	export function benchOf(millis Count, callbackType Count = 0) returns Count
+		let bench = allocUncounted(benchBytes)
+		let worker = restingWorker()
+		foreignDeadlineSet(worker, millis: callMillis)
+		__Raw.storeWord(bench, offset: benchWorker, value: worker)
+		__Raw.storeWord(bench, offset: benchMillis, value: millis)
+		__Raw.storeWord(bench, offset: benchType, value: callbackType)
+		return bench
+	end 'benchOf'
+
+	export function benchEnded(bench Count)
+		foreignClose(wordAt(bench, offset: benchWorker))
+		if wordAt(bench, offset: benchType) != 0 then callbackTypeDropped(wordAt(bench, offset: benchType))
+		freeUncounted(bench)
+	end 'benchEnded'
+
+	export function started(code Count, bench Count) returns Count
+		let g = greenSpawn(code)
+		greenSetArgument(g, index: 0, value: bench)
+		greenReady(g)
+		return g
+	end 'started'
+
+	// startedStopped has a serve wait for a worker that is stopped, and returns once the serve is made.
+	export function startedStopped(bench Count) returns Count
+		let worker = wordAt(bench, offset: benchWorker)
+		let view = wordAt(worker, offset: foreignView)
+		let number = __Raw.loadAcquire(view, offset: foreignNumberOffset)
+		stop(worker)
+		let g = started(__Raw.codeAddress("servesAlone"), bench: bench)
+		while __Raw.loadAcquire(view, offset: foreignNumberOffset) == number 'posted'
+			__Raw.spinPause()
+		end 'posted'
+		return g
+	end 'startedStopped'
+
+	export function statusOf(bench Count) returns String
+		let status = wordAt(bench, offset: benchStatus)
+		return "served" if status == foreignOk else endingName(wordAt(bench, offset: benchWorker), status: status)
+	end 'statusOf'
+
+	export function ended(g Count, bench Count) returns String
+		_ = greenAwait(g)
+		return "{statusOf(bench)}, no earlier than {graceMs} ms after its time: {wordAt(bench, offset: benchWaited) >= serveMillis + graceMs}"
+	end 'ended'
+#endif

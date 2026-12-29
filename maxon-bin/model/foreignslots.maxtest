@@ -209,6 +209,19 @@ test 'a thread has values of its own for the keys of the process, null until it 
 	Expect.equal(keyCalled(m, called: CFunction.pthreadGetspecific, key: key, value: 0), expected: 0, message: "another thread")
 end 'a thread has values of its own for the keys of the process, null until it sets one, and a key that is none has none'
 
+test 'a value of a key whose block C has yet to allocate is a gap, and null for one is none'
+	var m = cRig(CFunction.pthreadKeyCreate, argument: 0)
+	var state = m.libcState()
+	for _ in 0 to cKeysAtOnce 'keys'
+		state.destructors.push(0)
+	end 'keys'
+	m.process.libc = Option.some(state)
+	Expect.equal(keyCalled(m, called: CFunction.pthreadSetspecific, key: cKeysAtOnce - 1, value: 1) and lowHalf, expected: 0)
+	Expect.equal(keyCalled(m, called: CFunction.pthreadSetspecific, key: cKeysAtOnce, value: 0) and lowHalf, expected: 0)
+	_ = keyCalled(m, called: CFunction.pthreadSetspecific, key: cKeysAtOnce, value: 1)
+	Expect.contains(m.takeEnding().text(), needle: "for whose block C allocates memory")
+end 'a value of a key whose block C has yet to allocate is a gap, and null for one is none'
+
 let lowHalf = 0xFFFFFFFF as Count
 
 function keyCalled(mutates m Machine, called CFunction, key Count, value Count) returns Count

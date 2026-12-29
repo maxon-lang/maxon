@@ -160,14 +160,37 @@ test 'a model-gap directive holds the run to ending in exactly that gap, and a r
 	if signalled.outcome != TestOutcome.testFailed or not signalled.detail.contains("stale") then panic("modelcorpus: a run that a signal ended passed or does not call the directive stale: {signalled.detail}")
 end 'a model-gap directive holds the run to ending in exactly that gap, and a run that the process ends makes it stale'
 
-// modelFoundOutcome is a run on the machine model that oracle ended, after it wrote out.
+let runtimeAccess = "runtime::copies"
+
+let forgingAccess = "export::writesOver"
+
+// modelFoundOutcome is a run on the machine model that oracle ended, after it wrote out: for a race, one of an access of the test's function
+// that forges.
 function modelFoundOutcome(oracle interp.Oracle, out String) returns model.ModelOutcome
-	return model.ModelOutcome.make(model.ModelEnd.found(interp.OracleFailure.make(oracle, found: "a finding")), out: String.toByteArray(out), err: ByteArray.create(0), switchPoints: 0, steps: 0)
+	return modelFoundIn([runtimeAccess, forgingAccess] as ast.StringList, oracle: oracle, out: out)
 end 'modelFoundOutcome'
 
-let modelEndLines = ["// model-end: forges raw race: it writes over words", "// model-end: forges bad descriptor: it closes a file", "// model-end: costs: many calls"]
+function modelFoundIn(functions ast.StringList, oracle interp.Oracle, out String) returns model.ModelOutcome
+	return model.ModelOutcome.make(model.ModelEnd.found(interp.OracleFailure.make(oracle, found: "a finding", functions: functions.clone())), out: String.toByteArray(out), err: ByteArray.create(0), switchPoints: 0, steps: 0)
+end 'modelFoundIn'
 
-let modelEndOracles = [interp.Oracle.rawRace, interp.Oracle.badDescriptor, interp.Oracle.livelock]
+let modelEndLines = ["// model-end: forges raw race in writesOver: it writes over words", "// model-end: costs: many calls"]
+
+let modelEndOracles = [interp.Oracle.rawRace, interp.Oracle.livelock, interp.Oracle.badDescriptor]
+
+test 'a model-end directive that names a function holds the race to an access of that function of the program'
+	let expect = threeLines(modelEndLines.get(0))
+	for functions in [[forgingAccess, runtimeAccess], [runtimeAccess, forgingAccess]] as AccessLists 'forged'
+		let result = modelRunResult(modelFoundIn(functions, oracle: interp.Oracle.rawRace, out: "one\n"), expect: expect, file: "p.maxon")
+		if result.outcome != TestOutcome.testPassed then panic("modelcorpus: a race of the function that forges fails: {result.detail}")
+	end 'forged'
+	for functions in [[runtimeAccess, "runtime::sleeps"], [runtimeAccess, "export::writesOverAll"], [runtimeAccess, "runtime::writesOver"], ast.StringList.create(0)] as AccessLists 'others'
+		let result = modelRunResult(modelFoundIn(functions, oracle: interp.Oracle.rawRace, out: "one\n"), expect: expect, file: "p.maxon")
+		if result.outcome != TestOutcome.testFailed then panic("modelcorpus: a race of accesses in {functions.joined(separator: " and ")} passes for the forged one")
+	end 'others'
+end 'a model-end directive that names a function holds the race to an access of that function of the program'
+
+typealias AccessLists = Array with ast.StringList
 
 test 'a model-end directive holds the run to the finding of the oracle that it names, and any other finding, a gap or a wrong output fails'
 	for (i, line) in modelEndLines.enumerated() 'lines'
@@ -207,14 +230,14 @@ end 'a model-end directive is refused beside another end, and in a program that 
 
 let malformedEndOption = "--malformed-model-end="
 
-let malformedEnds = ["forges", "forges hang: it waits", "costs", "costs: ", "cost: many calls"]
+let malformedEnds = ["forges", "forges hang: it waits", "forges raw race: it writes over words", "forges raw race in: it writes", "forges raw race in : it writes", "forges raw race in writes over: it writes", "forges raw race in writesOver", "forges raw race in writesOver: ", "forges bad descriptor: it closes a file", "costs", "costs: ", "cost: many calls"]
 
 test 'a model-end directive that names no kind or gives no reason ends the read, with the kinds that there are'
 	for (i, value) in malformedEnds.enumerated() 'values'
 		if table.startedWith("{malformedEndOption}{i}") and expectationOfLine("// model-end: {value}").modelEnd.isSome() then panic("modelcorpus: a malformed directive was read")
 	end 'values'
 	for i in 0 upto malformedEnds.count() 'values'
-		table.expectPanicOfSecondRun("{malformedEndOption}{i}", expected: "forges raw race, forges bad descriptor, costs")
+		table.expectPanicOfSecondRun("{malformedEndOption}{i}", expected: "forges raw race in <function>, costs")
 	end 'values'
 end 'a model-end directive that names no kind or gives no reason ends the read, with the kinds that there are'
 

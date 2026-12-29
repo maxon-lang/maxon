@@ -5,13 +5,12 @@
 //
 // A message that is there once the time is spent is told apart: the reply is taken, and another callback ends the call, unrun. What it is, is
 // looked at once: a library that has it be a reply as the time is asked about and a callback right after gets no function run. The test writes
-// those in the section itself, while C rests for good.
+// those in the section itself, once C has said that it rests for good: the worker reads nothing there from then on.
 // with: runtime/deadlines
 // with: runtime/foreigners
 // with: runtime/handcallbacks
 // with: runtime/members
 // unsupported-targets: wasm32-wasi
-// model-end: forges raw race: it writes the messages of C into the section as the program reads them
 // deadline-ms: 60000
 //> C that calls back without a pause, with 200 ms: deadline passed, before its time: false
 //> a reply that is there with no time left: replied, ended: false
@@ -22,6 +21,11 @@
 
 #if os(Windows) or os(Linux) or os(macOS)
 	let callsIndex = 3 as Count
+
+	let tellsItRestsIndex = 4 as Count
+
+	// The argument word that tellsItRests says in that it rests.
+	let restsArgument = 0 as Count
 
 	let deadlineMs = 200 as Count
 
@@ -67,14 +71,34 @@
 		return "{outcome}, before its time: {isEarly}"
 	end 'calledForGood'
 
+	// tellsItRests is C: it says in the section that it runs, and rests until its worker is ended.
+	function tellsItRests(call Count) returns Count
+		__Raw.standsForC()
+		let view = wordAt(wordAt(__Raw.foreignWorkersAddress(), offset: 0), offset: servedView)
+		let area = fieldAt(foreignArea(view), offset: wordAt(view, offset: foreignAreaStartOffset))
+		__Raw.storeRelease(area, offset: servedEntries(restsArgument, each: wordBytes), value: 1)
+		while true 'forGood'
+			restedInWorker(forGoodMs)
+		end 'forGood'
+		panic("C rested for good and went on")
+	end 'tellsItRests'
+
+	// askedToRest posts the request that was begun as a call of tellsItRests, and returns once C rests.
+	function askedToRest(worker Count)
+		foreignPosted(worker, kind: foreignKindCallWord, index: tellsItRestsIndex)
+		while __Raw.loadAcquire(foreignAreaOf(worker), offset: foreignArgumentOffset(restsArgument)) == 0 'untold'
+			__Raw.spinPause()
+		end 'untold'
+	end 'askedToRest'
+
 	// takenWith is what the wait for the answer of C gives for a message of a status that is there, with a time left.
 	function takenWith(status Count, left Count) returns String
-		let worker = restingWorker()
+		let worker = handWorker()
+		handKnown(worker, index: tellsItRestsIndex, code: __Raw.codeAddress("tellsItRests"))
 		foreignDeadlineSet(worker, millis: stopsAfterMs)
-		done(worker, status: foreignBegin(worker, arguments: 2, places: 0), step: "the begin of a call")
-		foreignWord(worker, at: foreignArgumentOffset(0), value: forGoodMs)
-		foreignWord(worker, at: foreignArgumentOffset(1), value: 0)
-		foreignPosted(worker, kind: foreignKindCallWord, index: restsIndex)
+		done(worker, status: foreignBegin(worker, arguments: 1, places: 0), step: "the begin of a call")
+		foreignWord(worker, at: foreignArgumentOffset(restsArgument), value: 0)
+		askedToRest(worker)
 		let view = wordAt(worker, offset: foreignView)
 		__Raw.storeWord(view, offset: foreignStatusOffset, value: status)
 		__Raw.storeRelease(view, offset: foreignReplyNumberOffset, value: foreignRequestWord(worker, offset: foreignRequestNumberOffset))
@@ -92,19 +116,19 @@
 	// turned is what comes of a message that the test changes between the wait that takes it and the answer: whether it is a callback, and how
 	// often the function ran.
 	function turned(before Count, after Count, left Count) returns String
-		let worker = restingWorker()
+		let worker = handWorker()
+		handKnown(worker, index: tellsItRestsIndex, code: __Raw.codeAddress("tellsItRests"))
 		foreignDeadlineSet(worker, millis: stopsAfterMs)
 		let callbackType = callbackTypeOf(__Raw.codeAddress("counts"), name: "Counts")
 		let box = boxOf(0, captured: 0)
 		let runs = allocUncounted(wordBytes)
 		foreignEnter(worker, request: __Raw.frameBuffer(foreignRequestBytes))
-		done(worker, status: foreignBegin(worker, arguments: 3, places: 0), step: "the begin of a call")
-		foreignWord(worker, at: foreignArgumentOffset(0), value: forGoodMs)
-		foreignWord(worker, at: foreignArgumentOffset(1), value: 0)
-		done(worker, status: foreignCallbackLent(worker, at: foreignArgumentOffset(2), box: box, library: runs, callbackType: callbackType), step: "the binding of a callback")
+		done(worker, status: foreignBegin(worker, arguments: 2, places: 0), step: "the begin of a call")
+		foreignWord(worker, at: foreignArgumentOffset(restsArgument), value: 0)
+		done(worker, status: foreignCallbackLent(worker, at: foreignArgumentOffset(1), box: box, library: runs, callbackType: callbackType), step: "the binding of a callback")
 		let level = __Raw.frameBuffer(levelBytes)
 		done(worker, status: foreignLevelBegun(worker, level: level), step: "the level of a call")
-		foreignPosted(worker, kind: foreignKindCallWord, index: restsIndex)
+		askedToRest(worker)
 		let view = wordAt(worker, offset: foreignView)
 		let start = foreignRounded(__Raw.wrappingAdd(foreignRequestWord(worker, offset: foreignRequestStartOffset), right: foreignRequested(worker)), step: foreignBlockAlignment)
 		__Raw.storeWord(view, offset: foreignCallbackRequestOffset, value: wordAt(level, offset: levelNumber))

@@ -9,14 +9,26 @@ let firstMade = 1 as ThreadIndex
 
 let maker = 0 as ThreadIndex
 
-// runsUntilAt runs C's steps up to an address.
+// runsUntilAt runs C's steps on the running thread up to an address.
 function runsUntilAt(mutates m Machine, address Count) throws TestFailure
+	let running = m.current
 	while m.thread.pc != address and not m.halted() and m.thread.runnable() 'steps'
 		runsC(m)
+		if m.current != running then m.switchTo(running)
 	end 'steps'
 	try Expect.isFalse(m.halted(), message: "C ends the run")
 	try Expect.equal(m.thread.pc, expected: address)
 end 'runsUntilAt'
+
+// runsUntilWait runs C's steps on the running thread until it waits, before it is back at the rig's caller, with it still the running one.
+function runsUntilWait(mutates m Machine) throws TestFailure
+	let running = m.current
+	while m.thread.pc != callerCode and not m.halted() and m.thread.runnable() 'steps'
+		runsC(m)
+		if m.current != running then m.switchTo(running)
+	end 'steps'
+	try Expect.isFalse(m.halted() or m.thread.runnable(), message: "the thread does not wait")
+end 'runsUntilWait'
 
 // calls enters a function of C's again from the rig's caller.
 function calls(mutates m Machine, called CFunction, args Words)
@@ -57,14 +69,32 @@ end 'threadIsRunnable'
 // endsThread has the running thread's code give a result, up to the thread's end.
 function endsThread(mutates m Machine, result Count) throws TestFailure
 	let ended = m.current
-	m.thread.regs.setWord(handlerResult(), value: result)
-	m.returnFrom()
-	while threadIsLive(m, at: ended) and not m.halted() 'steps'
-		if m.current != ended then m.switchTo(ended)
-		runsC(m)
-	end 'steps'
+	try leavesJoin(m, result: result)
+	endsStep(m)
+	try Expect.isFalse(threadIsLive(m, at: ended), message: "the thread goes on past its end")
 	try Expect.isFalse(m.halted(), message: "the end of the thread ends the run")
 end 'endsThread'
+
+// leavesJoin is endsThread up to where the kernel has cleared the thread's id, before the thread ends.
+function leavesJoin(mutates m Machine, result Count) throws TestFailure
+	let ended = m.current
+	m.thread.regs.setWord(handlerResult(), value: result)
+	m.returnFrom()
+	while m.thread.leaving != Leaving.memoryReleased and not m.halted() 'steps'
+		if m.thread.leaving == Leaving.stays 'c'
+			runsC(m)
+		end 'c' else 'kernel'
+			endsStep(m)
+		end 'kernel'
+		if m.current != ended then m.switchTo(ended)
+	end 'steps'
+	try Expect.isTrue(threadIsLive(m, at: ended), message: "the thread ends as its id is cleared")
+end 'leavesJoin'
+
+function endsStep(mutates m Machine)
+	m.thread.resume = Resume.decided
+	m.leaveStep()
+end 'endsStep'
 
 test 'a thread of C has a stack with a guard page, an errno and values of its own, and the mask of the one that made it'
 	var m = threadsRig()
@@ -96,11 +126,7 @@ test 'a thread that joins waits for the end of the other, whose result it gets, 
 		let named = madeThread(m)
 		if early 'waits'
 			calls(m, called: CFunction.thrdJoin, args: [named, resultPlace] as Words)
-			while threadIsRunnable(m, at: maker) and m.thread.pc != callerCode 'steps'
-				if m.current != maker then m.switchTo(maker)
-				runsC(m)
-			end 'steps'
-			Expect.isFalse(threadIsRunnable(m, at: maker), message: "the join does not wait")
+			runsUntilWait(m)
 		end 'waits'
 		if m.current != firstMade then m.switchTo(firstMade)
 		runsUntilAt(m, address: threadCode)
@@ -116,7 +142,46 @@ test 'a thread that joins waits for the end of the other, whose result it gets, 
 	end 'orders'
 end 'a thread that joins waits for the end of the other, whose result it gets, and gives its memory back'
 
-test 'a join of the thread itself and one of a thread that another joins are refused'
+test 'a join is over while a signal and the directory of the process still find the thread, and not once it has ended'
+	var m = threadsRig()
+	let named = madeThread(m)
+	let id = threadAt(m.thread, slots: m.system.threads, current: m.current, index: firstMade).tid
+	m.switchTo(firstMade)
+	runsUntilAt(m, address: threadCode)
+	leavesJoin(m, result: 0)
+	m.switchTo(maker)
+	calls(m, called: CFunction.thrdJoin, args: [named, 0] as Words)
+	runsUntilAt(m, address: callerCode)
+	Expect.equal(resultOfC(m), expected: 0)
+	let found = [m.process.id, id, 0] as Words
+	Expect.equal(callOn(m, number: linuxSysTgkill, args: found), expected: 0)
+	let directory = "/proc/{m.process.id}/task/{id}"
+	expectTask(m, path: "{directory}/stat", state: "R", flags: pfForkNoExec or pfExiting, hasMemory: false, code: 0)
+	m.switchTo(firstMade)
+	endsStep(m)
+	m.switchTo(maker)
+	expectErrno(m, number: linuxSysTgkill, args: found, errno: linuxEsrch)
+	Expect.equal(errnoOfStat(m, path: directory, flags: 0), expected: linuxEnoent)
+end 'a join is over while a signal and the directory of the process still find the thread, and not once it has ended'
+
+test 'a join in a forked child of a thread that the parent made waits for nothing, and one in the parent waits'
+	var m = threadsRig()
+	let named = madeThread(m)
+	m.thread.inFrame = false
+	calls(m, called: CFunction.fork, args: Words.create(0))
+	runsUntilAt(m, address: callerCode)
+	let child = m.childById(resultOfC(m)).unwrap()
+	calls(m, called: CFunction.thrdJoin, args: [named, 0] as Words)
+	runsUntilWait(m)
+	m.switchTo(table.itemAt(m.system.children, at: child as Count).main)
+	runsUntilAt(m, address: callerCode)
+	Expect.equal(resultOfC(m), expected: 0)
+	calls(m, called: CFunction.thrdJoin, args: [named, 0] as Words)
+	runsUntilAt(m, address: callerCode)
+	Expect.equal(resultOfC(m), expected: 0)
+end 'a join in a forked child of a thread that the parent made waits for nothing, and one in the parent waits'
+
+test 'a join of the thread itself is refused, and a second join of one thread is a gap that says so'
 	var m = threadsRig()
 	let named = madeThread(m)
 	calls(m, called: CFunction.thrdJoin, args: [m.thread.locals.base, 0] as Words)
@@ -124,9 +189,9 @@ test 'a join of the thread itself and one of a thread that another joins are ref
 	Expect.equal(resultOfC(m), expected: cThreadError)
 	store64(m.memory, address: descriptorWord(named, word: DescriptorWord.joiner), value: 1)
 	calls(m, called: CFunction.thrdJoin, args: [named, 0] as Words)
-	runsUntilAt(m, address: callerCode)
-	Expect.equal(resultOfC(m), expected: cThreadError)
-end 'a join of the thread itself and one of a thread that another joins are refused'
+	runsC(m)
+	Expect.contains(m.takeEnding().text(), needle: "a second join of one thread")
+end 'a join of the thread itself is refused, and a second join of one thread is a gap that says so'
 
 // keyRig is a thread that has values for two keys, the first with a destructor, and is about to have their destructors called.
 function keyRig() returns Machine

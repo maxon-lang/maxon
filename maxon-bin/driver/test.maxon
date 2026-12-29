@@ -97,21 +97,40 @@ enum MoveGapKind
 	readsGivenRoom = "reads-given-room"
 end 'MoveGapKind'
 
-// ModelEndKind is how the run on the machine model of a program with a model-end directive ends: an oracle finds what the program forges, or
-// the run is not over after costlyModelSteps.
-enum ModelEndKind
-	forgesRawRace = "forges raw race"
-	forgesBadDescriptor = "forges bad descriptor"
-	costs = "costs"
+// ModelEndSaid is how the run on the machine model of a program with a model-end directive ends: the race oracle finds an access of the
+// function of the program's that forges, or the run is not over after costlyModelSteps.
+union ModelEndSaid
+	forgesRawRace(forger String)
+	costs
 
-	function oracle() returns interp.Oracle
-		return match self 'kind'
-			forgesRawRace gives interp.Oracle.rawRace
-			forgesBadDescriptor gives interp.Oracle.badDescriptor
-			costs gives interp.Oracle.livelock
-		end 'kind'
-	end 'oracle'
-end 'ModelEndKind'
+	// text is the kind as the directive has it, before its reason.
+	function text() returns String
+		return match self 'said'
+			forgesRawRace(forger) gives "{forgesRawRacePrefix}{forger}"
+			costs gives modelEndCosts.clone()
+		end 'said'
+	end 'text'
+
+	// steps is how many steps the corpus gives the run, of a usual number.
+	function steps(usual Count) returns Count
+		return match self 'said'
+			forgesRawRace gives usual
+			costs gives costlyModelSteps
+		end 'said'
+	end 'steps'
+
+	// isMetBy is whether a finding is the one that the directive names. Another function's race is a fault that the forgery would hide.
+	function isMetBy(failure interp.OracleFailure) returns bool
+		return match self 'said'
+			forgesRawRace(forger) gives failure.oracle == interp.Oracle.rawRace and failure.functions.contains("{ast.rootQualifier}::{forger}")
+			costs gives failure.oracle == interp.Oracle.livelock
+		end 'said'
+	end 'isMetBy'
+end 'ModelEndSaid'
+
+let forgesRawRacePrefix = "forges raw race in "
+
+let modelEndCosts = "costs"
 
 // costlyModelSteps is the steps that the corpus gives the model run of a program that says it costs too much: about two seconds of a run.
 let costlyModelSteps = 60000000 as Count
@@ -259,7 +278,7 @@ type Expectation
 	// when that run cannot give what its other directives expect.
 	var modelGap as Option with model.GapKind
 	// modelEnd is how the run on the machine model ends where the program has a model-end directive (modelEndPrefix).
-	var modelEnd as Option with ModelEndKind
+	var modelEnd as Option with ModelEndSaid
 	// moveGap is what the program's move-gap directive says (moveGapPrefix), none where it has none.
 	var moveGap as Option with String
 	var modelsWindows as bool
@@ -753,32 +772,44 @@ function moveGapSaid(value String, file String) returns String
 	for kind in MoveGapKind.allCases 'kinds'
 		kinds.push("{kind.rawValue}")
 	end 'kinds'
-	_ = kindSaid(value, prefix: moveGapPrefix, kinds: kinds, reason: "what meets the mode", file: file)
+	let shape = kindShape(moveGapPrefix, kinds: kinds, reason: "what meets the mode")
+	let kind = kindWithReason(value, prefix: moveGapPrefix, shape: shape, file: file)
+	if not kinds.contains(kind) then panic("{malformedDirective(moveGapPrefix, file: file)}: {kind} names no kind of reason: {shape}")
 	return value.clone()
 end 'moveGapSaid'
 
-// modelEndSaid is the kind that the value of a model-end directive names.
-function modelEndSaid(value String, file String) returns ModelEndKind
-	var kinds = ast.StringList.create(0)
-	for kind in ModelEndKind.allCases 'kinds'
-		kinds.push("{kind.rawValue}")
-	end 'kinds'
-	let named = kindSaid(value, prefix: modelEndPrefix, kinds: kinds, reason: "what does so", file: file)
-	return try ModelEndKind.fromRawValue(named) otherwise panic("test: {file}: a kind of model-end that is in the list of them and is none")
+// modelEndSaid is what the value of a model-end directive says. The function that forges is a part of the kind, so a directive without one
+// names no kind.
+function modelEndSaid(value String, file String) returns ModelEndSaid
+	let shape = kindShape(modelEndPrefix, kinds: ["{forgesRawRacePrefix}<function>", modelEndCosts.clone()] as ast.StringList, reason: "what does so")
+	let kind = kindWithReason(value, prefix: modelEndPrefix, shape: shape, file: file)
+	if kind == modelEndCosts then return ModelEndSaid.costs
+	if kind.startsWith(forgesRawRacePrefix) 'forges'
+		let name = afterPrefix(kind, prefix: forgesRawRacePrefix)
+		if trimSpace(name) != "" and not findText(name, needle: " ").isSome() then return ModelEndSaid.forgesRawRace(name.clone())
+	end 'forges'
+	panic("{malformedDirective(modelEndPrefix, file: file)}: {kind} names no kind of reason: {shape}")
 end 'modelEndSaid'
 
-// kindSaid is the kind that the value of the directive prefix names, one of kinds, which gives its reason after a colon.
-function kindSaid(value String, prefix String, kinds ast.StringList, reason String, file String) returns String
-	let malformed = "test: {file}: malformed `{prefix}`"
-	let shape = "write `{prefix} <kind>: <{reason}>`, the kind one of {kinds.joined(separator: ", ")}"
+function malformedDirective(prefix String, file String) returns String
+	return "test: {file}: malformed `{prefix}`"
+end 'malformedDirective'
+
+// kindShape is how the directive prefix is written, which names one of kinds and gives its reason after a colon.
+function kindShape(prefix String, kinds ast.StringList, reason String) returns String
+	return "write `{prefix} <kind>: <{reason}>`, the kind one of {kinds.joined(separator: ", ")}"
+end 'kindShape'
+
+// kindWithReason is what the value of the directive prefix has before the colon that its reason follows. The caller says whether it is a kind.
+function kindWithReason(value String, prefix String, shape String, file String) returns String
+	let malformed = malformedDirective(prefix, file: file)
 	let found = findText(value, needle: ":")
 	if not found.isSome() then panic("{malformed}: {shape}")
 	let colon = found.unwrap()
 	let kind = value.sliceBytes(0, endPos: colon).clone()
-	if not kinds.contains(kind) then panic("{malformed}: {kind} names no kind of reason: {shape}")
 	if trimSpace(value.sliceBytes(offsetBy(colon, by: 1), endPos: value.byteLength()).clone()).isEmpty() then panic("{malformed}: {shape}")
 	return kind
-end 'kindSaid'
+end 'kindWithReason'
 
 // mentionsConcurrency is whether a line has a word that every program that runs the scheduler has, or names a support file, whose own
 // lines may have one and which this does not read.

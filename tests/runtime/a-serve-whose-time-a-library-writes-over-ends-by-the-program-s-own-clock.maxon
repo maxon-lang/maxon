@@ -1,0 +1,59 @@
+// The worker takes the time of a serve from the section, where a library may write over it. A serve whose time a library made another is ended by
+// the program a while after the time that it was made with, and says that its deadline passed.
+//
+// The worker is stopped before the serve is made and goes on after the write, so that it reads what the library wrote.
+// with: runtime/deadlines
+// with: runtime/foreigners
+// with: runtime/handcallbacks
+// with: runtime/members
+// with: runtime/unendedserves
+// unsupported-targets: wasm32-wasi
+// model-end: forges raw race in writesTimeOver: it writes as the library does, with nothing that orders the write and the worker's read
+// deadline-ms: 60000
+//> a call that calls the program: returned 7
+//> a serve whose time a library writes over: deadline passed, no earlier than 300 ms after its time: true
+
+#if os(Windows) or os(Linux) or os(macOS)
+	let everMillis = 0xFFFFFFFFFFFFFFFF as Count
+
+	let resultInCall = 7 as Count
+
+	function writesTimeOver(worker Count)
+		__Raw.storeWord(foreignAreaOf(worker), offset: 0, value: everMillis)
+	end 'writesTimeOver'
+
+	// answers is what C calls.
+	function answers(box Count, library Count, area Count) returns Count
+		gives(area, result: resultInCall)
+		return foreignOk
+	end 'answers'
+
+	// functionGiven gives C a function, in a worker of its own: only the serves of a program that does so are requests in the section.
+	function functionGiven() returns String
+		let worker = restingWorker()
+		let callbackType = callbackTypeOf(__Raw.codeAddress("answers"), name: "Answers")
+		let outcome = calledBack(worker, bench: 0, callbackType: callbackType, before: 0, after: 0)
+		foreignClose(worker)
+		callbackTypeDropped(callbackType)
+		return outcome
+	end 'functionGiven'
+
+	function harness() returns ExitCode
+		print("a call that calls the program: {functionGiven()}\n")
+		let written = benchOf(serveMillis)
+		let over = startedStopped(written)
+		writesTimeOver(wordAt(written, offset: benchWorker))
+		goOn(wordAt(written, offset: benchWorker))
+		print("a serve whose time a library writes over: {ended(over, bench: written)}\n")
+		benchEnded(written)
+		return 0
+	end 'harness'
+#else
+	function harness() returns ExitCode
+		panic("this target has no worker of a foreign library")
+	end 'harness'
+#endif
+
+function main() returns ExitCode
+	return harness()
+end 'main'

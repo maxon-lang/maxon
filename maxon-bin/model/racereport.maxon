@@ -14,13 +14,15 @@ export type RaceReport
 	export var word as String
 	export var first as String
 	export var second as String
+	// functions are those that hold the code of the two accesses.
+	var functions as ast.StringList
 	export var times as Count
 	var address as Count
 	var firstThread as Count
 	var secondThread as Count
 
-	static function of(race RawRace, consumes word String, consumes first String, consumes second String) returns RaceReport
-		return RaceReport{word: word, first: first, second: second, times: race.times, address: race.address, firstThread: race.firstThread, secondThread: race.secondThread}
+	static function of(race RawRace, consumes word String, first AccessReport, second AccessReport) returns RaceReport
+		return RaceReport{word: word, first: first.text.clone(), second: second.text.clone(), functions: [first.place.holder.clone(), second.place.holder.clone()] as ast.StringList, times: race.times, address: race.address, firstThread: race.firstThread, secondThread: race.secondThread}
 	end 'of'
 
 	export function key() returns String
@@ -35,6 +37,30 @@ end 'RaceReport'
 
 export typealias RaceReports = Array with RaceReport
 
+// SitePlace is the function that holds the code of a site, and what a report calls the place.
+type SitePlace
+	var holder as String
+	var text as String
+
+	static function make(consumes holder String, consumes text String) returns SitePlace
+		return SitePlace{holder: holder, text: text}
+	end 'make'
+
+	static function of(symbol String) returns SitePlace
+		return SitePlace.make(symbol.clone(), text: symbol.clone())
+	end 'of'
+end 'SitePlace'
+
+// AccessReport is an access as a report names it: "a plain write of 8 bytes in rt.runqPut (sched.maxon:1500:3)".
+type AccessReport
+	var place as SitePlace
+	var text as String
+
+	static function make(consumes place SitePlace, consumes text String) returns AccessReport
+		return AccessReport{place: place, text: text}
+	end 'make'
+end 'AccessReport'
+
 // raceMet names the word of each race found since the last call, while the process's memory is as the race left it, and ends the run
 // for the first where the run does not go on. A race stands before whatever else the step that met it ended the run for.
 function raceMet(mutates m Machine, lowered opt.LoweredLists)
@@ -45,9 +71,9 @@ function raceMet(mutates m Machine, lowered opt.LoweredLists)
 		m.memory.races.told = table.successor(at)
 	end 'races'
 	if m.memory.races.listing then return
-	let what = raceReportAt(m, lowered: lowered, at: 0).text()
+	let report = raceReportAt(m, lowered: lowered, at: 0)
 	m.ending = Ending.none
-	m.found(interp.Oracle.rawRace, what: what)
+	m.found(interp.Oracle.rawRace, what: report.text(), functions: report.functions.clone())
 end 'raceMet'
 
 function raceReports(m Machine, lowered opt.LoweredLists) returns RaceReports
@@ -61,16 +87,17 @@ end 'raceReports'
 function raceReportAt(m Machine, lowered opt.LoweredLists, at Count) returns RaceReport
 	let race = table.itemAt(m.memory.races.found, at: at)
 	let word = table.itemAt(m.raceWords, at: at).clone()
-	let first = accessText(m, lowered: lowered, site: race.first)
-	let second = accessText(m, lowered: lowered, site: race.second)
+	let first = accessAt(m, lowered: lowered, site: race.first)
+	let second = accessAt(m, lowered: lowered, site: race.second)
 	return RaceReport.of(race, word: word, first: first, second: second)
 end 'raceReportAt'
 
-// accessText is an access as a report names it: "a plain write of 8 bytes in rt.runqPut (sched.maxon:1500:3)".
-function accessText(m Machine, lowered opt.LoweredLists, site Count) returns String
+function accessAt(m Machine, lowered opt.LoweredLists, site Count) returns AccessReport
 	let did = "write" if siteWrites(site) else "read"
-	return "{siteClass(site).described()} {did} of {widthText(site)} in {sitePlace(m, lowered: lowered, site: site)}{doorText(siteDoor(site))}"
-end 'accessText'
+	let place = sitePlace(m, lowered: lowered, site: site)
+	let text = "{siteClass(site).described()} {did} of {widthText(site)} in {place.text}{doorText(siteDoor(site))}"
+	return AccessReport.make(place, text: text)
+end 'accessAt'
 
 function widthText(site Count) returns String
 	let code = siteWidth(site)
@@ -87,19 +114,20 @@ end 'doorText'
 
 // sitePlace is the function that holds the code of a site, with its place in the source where it is code of the IR that has one. Code
 // that inlining copied has the callee's place first, and then that of each call that it was copied for.
-function sitePlace(m Machine, lowered opt.LoweredLists, site Count) returns String
+function sitePlace(m Machine, lowered opt.LoweredLists, site Count) returns SitePlace
 	return match m.program.part(sitePart(site)).kind 'kind'
 		irCode(code, _) gives irPlace(m, lowered: lowered, code: code, step: siteStep(site))
-		routineCode(routine) gives m.program.routineAt(routine).symbol.clone()
-		intrinsicCode(symbol) gives symbol.clone()
-		unloweredCode(symbol) gives symbol.clone()
+		routineCode(routine) gives SitePlace.of(m.program.routineAt(routine).symbol)
+		intrinsicCode(symbol) gives SitePlace.of(symbol)
+		unloweredCode(symbol) gives SitePlace.of(symbol)
 		dataBytes gives panic("model: an access made by the image's data")
 	end 'kind'
 end 'sitePlace'
 
-function irPlace(m Machine, lowered opt.LoweredLists, code Count, step Count) returns String
+function irPlace(m Machine, lowered opt.LoweredLists, code Count, step Count) returns SitePlace
 	let f = functionAlong(lowered, path: m.program.pathOf(code))
 	let symbol = m.program.symbolOf(code)
+	var holds = symbol.clone()
 	let sites = ir.sitesOf(f)
 	var span = spanOfStep(f, step: step)
 	var text = ""
@@ -107,10 +135,12 @@ function irPlace(m Machine, lowered opt.LoweredLists, code Count, step Count) re
 		let at = ir.spanSite(f.origins, s: span)
 		if at == ir.ownBody then break 'copies'
 		let site = table.itemAt(sites, at: table.predecessor(at))
-		text = "{text}{m.program.places.named(f, name: m.program.calleeSymbol(site.callee), span: span)}, inlined in "
+		let callee = m.program.calleeSymbol(site.callee)
+		if text == "" then holds = callee.clone()
+		text = "{text}{m.program.places.named(f, name: callee, span: span)}, inlined in "
 		span = site.call
 	end 'copies'
-	return "{text}{m.program.places.named(f, name: symbol, span: span)}"
+	return SitePlace.make(holds, text: "{text}{m.program.places.named(f, name: symbol, span: span)}")
 end 'irPlace'
 
 // The steps of a function of the IR in a site: the instructions by their places, and the terminators by their blocks, two of which may

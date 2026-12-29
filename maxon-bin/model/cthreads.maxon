@@ -240,9 +240,29 @@ extension Machine
 		if not made.isSome() then return
 		thread.pc = cStepAddress(CFunction.thrdCreate, step: createUnblocks)
 		let refused = isErrno(made.unwrap())
-		if refused then self.cThreadsAre(table.predecessor(self.libcState().threads))
+		if refused 'uncounted'
+			self.cThreadsAre(table.predecessor(self.libcState().threads))
+		end 'uncounted' else 'taken'
+			self.stackTaken(pointer)
+		end 'taken'
 		self.keeps(keptSecond, value: cThreadError if refused else cThreadDone)
 	end 'createdThread'
+
+	function stackTaken(mutates self, pointer Count)
+		var state = self.libcState()
+		state.stacks.push(pointer)
+		process.libc = Option.some(state)
+	end 'stackTaken'
+
+	function stackGiven(mutates self, pointer Count)
+		var state = self.libcState()
+		var left = Words.create(0)
+		for other in state.stacks 'stacks'
+			if other != pointer then left.push(other)
+		end 'stacks'
+		state.stacks = left
+		process.libc = Option.some(state)
+	end 'stackGiven'
 
 	// cThreadsAre sets how many threads C counts (__nptl_nthreads), which it does with locked instructions.
 	function cThreadsAre(mutates self, count Count)
@@ -391,7 +411,7 @@ extension Machine
 		self.keeps(keptFirst, value: pointer)
 		self.keeps(keptSecond, value: self.cArgument(1))
 		if self.updateFrom(joiner) != 0 'another'
-			self.cReturnsInt(cThreadError)
+			self.gap(GapKind.unmodelled, what: "a second join of one thread, which C11 leaves undefined (7.26.5.6)")
 			return
 		end 'another'
 		self.updateTo(joiner, value: thread.locals.base)
@@ -419,6 +439,7 @@ extension Machine
 		let place = self.kept(keptSecond)
 		if place != 0 then self.store(place, value: result and intArgumentMask, width: ir.RawWidth.width32)
 		if self.halted() then return
+		self.stackGiven(pointer)
 		if self.cSystem([mapping, cThreadMappingBytes] as Words).isSome() then self.cReturnsInt(cThreadDone)
 	end 'joined'
 
