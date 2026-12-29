@@ -2215,6 +2215,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-29 15:53:47 | 05df6942 | A compile of services runs one task at a time where its options say so | 577716 | 10429 | 10217 | 10027 | 28275776 | 2156.2 | 2272.8 | eric-pc x64-windows | Lint +4.1% since 1860e96c, Instructions +4.36% since f885fe9b | 5442 | 125419 | 0.6 | 0.4 | 0.3 | 34727 | — | 286640820267 (index 98.302011, 10f6d48b) |
 | 2026-12-29 16:10:20 | 63ad1738 | A program's own stop of a CPU profile leaves the one of MAXON_CPU_PROFILE running, and the kept profile code stands apart from the outside sampler | 577710 | 10384 | 10393 | 10018 | 28275456 | 2154.2 | 2272.6 | eric-pc x64-windows | Lint +3.2% since 1860e96c, Instructions +4.31% since f885fe9b | 5391 | 125421 | 2.3 | 2.7 | 0.1 | 34445 | — | 286423647480 (index 98.250566, 10f6d48b) |
 | 2026-12-29 16:16:40 | c2bfc86c | A program that ends by itself leaves no child of a start, and an end of the descendants judges no process of a later start | 577710 | 10673 | 10531 | 10207 | 28275456 | 2133.4 | 2249.9 | eric-pc x64-windows | Lint +2.9% since 1860e96c, Instructions +4.37% since f885fe9b | 5396 | 125473 | 1.3 | 2.2 | 1.1 | 34334 | — | 286162095423 (index 98.310553, 10f6d48b) |
+| 2026-12-29 16:23:49 | 35494598 | Fix ByteReader stated counts, unnamed file errors, and quadratic nesting | 577860 | 10928 | 10655 | 9896 | 28282624 | 2159.9 | 2273.3 | eric-pc x64-windows | Instructions +3.66% since f885fe9b | 5466 | 125473 | 0.6 | 1.3 | 0.4 | 32202 | — | 283537784896 (index 97.637443, 10f6d48b) |
 
 ## Accepted rises
 
@@ -3595,6 +3596,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-29 15:53:47 | 05df6942 | eric-pc x64-windows | 6 | 51522757 | 11424.5 | 15453 | 1191.8 | 1.998 | 2.22 | 1.82 | — | 31707705 | 2.000 |
 | 2026-12-29 16:10:20 | 63ad1738 | eric-pc x64-windows | 6 | 51522813 | 11424.5 | 15625 | 1198.5 | 1.998 | 2.08 | 1.79 | — | 31707705 | 2.000 |
 | 2026-12-29 16:16:40 | c2bfc86c | eric-pc x64-windows | 6 | 51522939 | 11424.6 | 15468 | 1195.9 | 1.998 | 2.07 | 1.79 | — | 31707705 | 2.000 |
+| 2026-12-29 16:23:49 | 35494598 | eric-pc x64-windows | 6 | 51673829 | 11507.6 | 15484 | 1202.5 | 1.998 | 2.20 | 1.82 | — | 31830164 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
