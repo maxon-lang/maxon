@@ -1226,7 +1226,7 @@ The compiler reports it as:
 
 ### E3186 — `argumentOverlapsWrittenParameter`
 
-A place is used while something else holds it: an argument handed to a written parameter overlaps another operand of the call, as a function in a field of a foreign value that is given to a C function of that value, or a closure that captures the value, does: pass a `clone()` of the field, and in the closure use the library value that it is given; an argument or the receiver overlaps a place that a function value given to the call borrows, where either is changed; a place is changed or moved while a borrow of it lasts; or, in an arm of a match that binds a payload with `mutates`, the subject is used at all, a read included, since the arm may be changing it through the binding.
+A place is used while something else holds it: an argument handed to a written parameter overlaps another operand of the call, as a function in a field of a foreign value that is given to a C function of that value, or a closure that captures the value, does: pass a `clone()` of the field, and in the closure use the library value that it is given; an argument or the receiver overlaps a place that a function value given to the call borrows, where either is changed; a place is changed or moved while a borrow of it lasts, that of a function value that reads it among them; the body of a `for` over `drain()` calls a function value that reads the array, or passes one on; or, in an arm of a match that binds a payload with `mutates`, the subject is used at all, a read included, since the arm may be changing it through the binding.
 
 The compiler reports it as:
 

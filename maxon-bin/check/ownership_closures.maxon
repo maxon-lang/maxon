@@ -660,15 +660,15 @@ function holdArgument(mutates o Ownership, p ast.Project, mutates ms ast.ModuleS
 	if b.any() then holdBorrows(o, p: p, ms: ms, b: b, holder: holder)
 end 'holdArgument'
 
-// holdBorrows holds the places a function value borrows: one it changes against every other use, and the variable of one it
-// reads against being replaced (mayBeReplaced).
+// holdBorrows holds the places a function value borrows: one it changes against every other use, and one it reads against being
+// moved out, or replaced with the variable it lies in (mayBeReplaced). What a variable that can be neither holds stays.
 function holdBorrows(mutates o Ownership, p ast.Project, ms ast.ModuleState, b OwnBorrows, holder String)
 	for held in b.places 'places'
 		let root = o.c.typing.localAt(held.path.root as Count).clone()
 		if held.changes 'changed'
 			o.projections.push(OwnProjection.capture(held.path.clone(), kind: OwnProjectionKind.projectMutableCapture, ty: root.ty, holder: holder.clone()))
 			o.mutableHeld = true
-		end 'changed' else if mayBeReplaced(p, ms: ms, l: root) 'replaceable'
+		end 'changed' else if mayBeReplaced(p, ms: ms, l: root) or ast.ownsValue(root.conv) 'replaceable'
 			o.projections.push(OwnProjection.capture(held.path.clone(), kind: OwnProjectionKind.projectCapture, ty: root.ty, holder: holder.clone()))
 		end 'replaceable'
 	end 'places'
@@ -743,6 +743,7 @@ end 'refusedMutablyHeld'
 function refusedBesideReader(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, path AccessPath, site diag.U32) returns bool
 	for i in 0 upto o.projections.count() 'each'
 		if o.projectionAt(i).kind != OwnProjectionKind.projectCapture or not closes(o, subject: o.projectionAt(i).subject, path: path) then continue 'each'
+		if not mayBeReplaced(p, ms: ms, l: o.c.typing.localAt(o.projectionAt(i).subject.root as Count)) then continue 'each'
 		let pr = o.projectionAt(i).clone()
 		projectionConflict(o, p: p, ms: ms, pr: pr, path: path, site: site, byChange: true)
 		return true

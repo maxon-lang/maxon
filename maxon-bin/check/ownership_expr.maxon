@@ -1174,7 +1174,8 @@ function refusedByHeld(mutates o Ownership, p ast.Project, mutates ms ast.Module
 	for i in 0 upto o.projections.count() 'each'
 		if i >= before and i < since and o.projectionAt(i).lender == ast.noLocal then continue 'each'
 		if not projectionOverlaps(o, p: p, ms: ms, index: i, path: path) then continue 'each'
-		if o.projectionAt(i).kind == OwnProjectionKind.projectCapture and (ofPart or path.steps.count() > 0) then continue 'each'
+		// A function value reads a part that was changed when it is called, but one that was moved out is gone.
+		if byChange and o.projectionAt(i).kind == OwnProjectionKind.projectCapture and (ofPart or path.steps.count() > 0 or not mayBeReplaced(p, ms: ms, l: o.c.typing.localAt(o.projectionAt(i).subject.root as Count))) then continue 'each'
 		let pr = o.projectionAt(i).clone()
 		if pr.lender != ast.noLocal 'lent'
 			if lentChanged(o, p: p, ms: ms, holder: pr.lender, lender: pathText(o, p: p, ms: ms, path: pr.subject), path: path, bound: pr.bound, site: site, moves: not byChange) then return true
@@ -1659,6 +1660,12 @@ function projectionConflict(mutates o Ownership, p ast.Project, mutates ms ast.M
 		fail(o, p: p, site: site, code: diag.errExclusivity, msg: "'{held}' is the target of an assignment whose value is still being computed, and this changes it; compute the value into a variable first")
 		return
 	end 'target'
+	if k == OwnProjectionKind.projectCapture and not byChange 'movedCapture'
+		let moved = "it" if text == held else "'{text}'"
+		let t = fieldPathType(o, p: p, ms: ms, path: path)
+		failAdvised(o, p: p, ms: ms, site: site, code: diag.errExclusivity, lead: "'{held}' is borrowed by {pr.holder}, a function value that reads it when it is called, so {moved} cannot be moved while that lives", t: t, ifCopyable: "move a copy, '{text}.clone()'", fallback: "move it after the function value's scope ends", fix: diag.Fix.none())
+		return
+	end 'movedCapture'
 	if k == OwnProjectionKind.projectCapture 'capture'
 		let replaced = "it" if text == held else "'{text}'"
 		let ofFields = "change its fields instead, or " if holdsAssignableField(o, p: p, ms: ms, t: o.c.typing.localAt(path.root as Count).ty) else ""
@@ -1734,7 +1741,7 @@ function requireOpen(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSt
 	_ = refusedMutablyHeld(o, p: p, ms: ms, path: path, site: site)
 	requireUnlent(o, p: p, ms: ms, path: path, site: site, s: s, reading: true)
 	if o.closed == 0 then return
-	let named = closedOver(o, path: path, drains: true)
+	let named = closedOver(o, path: path, arms: true, drains: true)
 	if named.isSome() 'closed'
 		refuseClosed(o, p: p, ms: ms, at: named.unwrap(), used: path, e: e)
 		return
@@ -1743,7 +1750,7 @@ function requireOpen(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSt
 	// changes what is lent.
 	for i in 0 upto o.projections.count() 'lets'
 		if o.projectionAt(i).lender != path.root then continue 'lets'
-		let lent = closedOver(o, path: o.projectionAt(i).subject, drains: false)
+		let lent = closedOver(o, path: o.projectionAt(i).subject, arms: true, drains: false)
 		if not lent.isSome() then continue 'lets'
 		refuseClosed(o, p: p, ms: ms, at: lent.unwrap(), used: path, e: e)
 		return
@@ -1756,11 +1763,12 @@ function closes(o Ownership, subject AccessPath, path AccessPath) returns bool
 	return subject.overlaps(path) or lentPlaceOverlaps(o, path: subject, other: path)
 end 'closes'
 
-// closedOver is the index of the hold that closes a place that path overlaps, an arm's, or where drains a drain's, or none.
-function closedOver(o Ownership, path AccessPath, drains bool) returns Option with Count
+// closedOver is the index of the hold that closes a place that path overlaps, where arms one of an arm, and where drains one of a
+// drain, or none.
+function closedOver(o Ownership, path AccessPath, arms bool, drains bool) returns Option with Count
 	for i in 0 upto o.projections.count() 'each'
 		let kind = o.projectionAt(i).kind
-		if (kind == OwnProjectionKind.projectMatchLend or (drains and kind == OwnProjectionKind.projectDrain)) and closes(o, subject: o.projectionAt(i).subject, path: path) then return Option.some(i)
+		if ((arms and kind == OwnProjectionKind.projectMatchLend) or (drains and kind == OwnProjectionKind.projectDrain)) and closes(o, subject: o.projectionAt(i).subject, path: path) then return Option.some(i)
 	end 'each'
 	return Option.none
 end 'closedOver'
@@ -2272,7 +2280,10 @@ function passArguments(mutates o Ownership, p ast.Project, mutates ms ast.Module
 	release(o, mark: held)
 	if not out.dead then noteParallelCall(o, p: p, ms: ms, e: e, call: call)
 	// What the call holds of a function value refuses most overlaps while its other arguments are evaluated.
-	if not out.dead and o.overlapsMet == overlapsBefore and not ast.intrinsicMayOverlap(call.intrinsic) then requireFunctionsApart(o, p: p, ms: ms, e: e, call: call, receiver: receiver)
+	if not out.dead and o.overlapsMet == overlapsBefore 'apart'
+		requireNotDrained(o, p: p, ms: ms, e: e, call: call)
+		if not ast.intrinsicMayOverlap(call.intrinsic) then requireFunctionsApart(o, p: p, ms: ms, e: e, call: call, receiver: receiver)
+	end 'apart'
 	for i in lazyMark upto o.lazyReads.count() 'lazyReads'
 		// The callee reads the lazy arguments after every other one, however deep in one of those a take is.
 		out = rereadConstant(o, l: o.lazyReadAt(i).path.root, s: out)
@@ -2847,6 +2858,24 @@ function requireFunctionsApart(mutates o Ownership, p ast.Project, mutates ms as
 		end 'earlier'
 	end 'reached'
 end 'requireFunctionsApart'
+
+// requireNotDrained refuses the call e where a function value that it calls or is given borrows what an enclosing walk of a
+// drain empties: the slots up to the walk's variable hold nothing while the body runs.
+function requireNotDrained(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, call ast.CallInfo)
+	if o.closed == 0 then return
+	for value in functionsOf(o, p: p, ms: ms, e: e, call: call, lazy: true) 'functions'
+		for held in lentBorrows(o, p: p, ms: ms, e: value).places 'places'
+			let closed = closedOver(o, path: held.path, arms: false, drains: true)
+			if not closed.isSome() then continue 'places'
+			let at = closed.unwrap()
+			let drained = pathText(o, p: p, ms: ms, path: o.projectionAt(at).subject)
+			let written = makesClosure(o, p: p, ms: ms, e: value)
+			let caller = functionText(ms.tree(), e: value, written: written, closure: "this closure")
+			fail(o, p: p, site: offsetOfOwn(o, p: p, ms: ms, node: value), code: diag.errExclusivity, msg: "'{drained}' is drained by the enclosing loop over '{drained}.drain()', which moves its elements out while the body runs, and {caller} reads '{pathText(o, p: p, ms: ms, path: held.path)}', so it cannot be called or passed on here; call it before the loop or after it")
+			return
+		end 'places'
+	end 'functions'
+end 'requireNotDrained'
 
 // accessesApart is whether the law of exclusivity lets a and b, two accesses of one call, stand together.
 function accessesApart(o Ownership, a CallAccess, b CallAccess) returns bool

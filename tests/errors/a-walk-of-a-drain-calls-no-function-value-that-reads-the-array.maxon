@@ -1,0 +1,115 @@
+// The body of a walk of a drain calls no function value that reads the array, and passes none on: the slots that the walk has
+// passed hold nothing while it runs.
+typealias Texts = Array with String
+
+typealias Num = int(0 to 1000000)
+
+typealias Changing = function() returns Num mutates captures
+
+typealias Reading = function() returns Num
+
+typealias Pair = (Texts, Texts)
+
+function textsOf(n Num) returns Texts
+	return ["text {n} of the row", "text {n} after it"]
+end 'textsOf'
+
+function sized(texts Texts) returns Num
+	return try texts.count() as Num otherwise 0
+end 'sized'
+
+function ended(consumes gone Texts)
+	let last = gone
+end 'ended'
+
+type Row
+	export var cells as Texts
+
+	static function make(n Num) returns Self
+		return Self{cells: textsOf(n)}
+	end 'make'
+end 'Row'
+
+type Shelf
+	export var names as Texts
+	export var rows as Array with Row
+
+	static function make() returns Self
+		return Self{names: textsOf(1), rows: [Row.make(1)]}
+	end 'make'
+
+	function called(mutates self)
+		let read = (function() gives sized(names)) as Reading
+		for name in names.drain() 'names'
+			print("{name} {read()}\n")
+		end 'names'
+	end 'called'
+
+	function throughTheElement(mutates self)
+		let read = (function() gives try rows.count() as Num otherwise 0) as Reading
+		for mutates row in rows 'rows'
+			for cell in row.cells.drain() 'cells'
+				print("{cell} {read()}\n")
+			end 'cells'
+		end 'rows'
+	end 'throughTheElement'
+end 'Shelf'
+
+function asked(f Reading) returns Num
+	return f()
+end 'asked'
+
+function passedOn(mutates s Shelf)
+	let read = (function() gives sized(s.names)) as Reading
+	for name in s.names.drain() 'names'
+		_ = asked(read)
+		print("{name}\n")
+	end 'names'
+end 'passedOn'
+
+function started(mutates s Shelf)
+	let read = (function() gives sized(s.names)) as Reading
+	for name in s.names.drain() 'names'
+		_ = await async asked(read)
+		print("{name}\n")
+	end 'names'
+end 'started'
+
+function mutating(mutates s Shelf)
+	var read = (function() gives sized(s.names)) as Changing
+	for name in s.names.drain() 'names'
+		_ = read()
+		print("{name}\n")
+	end 'names'
+end 'mutating'
+
+function withinAnother(mutates s Shelf)
+	let read = (function() gives sized(s.names)) as Reading
+	let again = (function() gives read()) as Reading
+	for name in s.names.drain() 'names'
+		_ = again()
+		print("{name}\n")
+	end 'names'
+end 'withinAnother'
+
+function oneOfTwo(mutates s Shelf)
+	let read = (function() gives sized(s.names)) as Reading
+	let other = (function() gives 1) as Reading
+	for name in s.names.drain() 'names'
+		_ = asked(read if name == "" else other)
+		print("{name}\n")
+	end 'names'
+end 'oneOfTwo'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi
+// expect-error: E3186 at 44:19 containing 'self.names' is drained by the enclosing loop over 'self.names.drain()', which moves its elements out while the body runs, and 'read' reads 'self.names', so it cannot be called or passed on here; call it before the loop or after it
+// expect-error: E3186 at 52:20 containing 'row.cells' is drained by the enclosing loop over 'row.cells.drain()'
+// expect-error: E3186 at 65:13 containing 'read' reads 's.names'
+// expect-error: E3186 at 73:25 containing 'read' reads 's.names'
+// expect-error: E3186 at 81:7 containing 'read' reads 's.names'
+// expect-error: E3186 at 90:7 containing 'again' reads 's.names'
+// expect-error: E3186 at 99:18 containing reads 's.names'

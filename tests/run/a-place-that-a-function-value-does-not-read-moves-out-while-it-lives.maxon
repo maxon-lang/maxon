@@ -1,0 +1,145 @@
+// What a function value reads may change by its parts while it lives, and what it does not name may move out. What it reads moves
+// out once its scope has ended, and is drained by a walk that does not call it.
+//> another field moved: 2
+//> another item moved: 2
+//> a field beside the inner one moved: 2
+//> a field replaced: 1
+//> a field exchanged: 1, 2 taken
+//> a scalar read: 3
+//> moved after the scope: 2 2
+//> one for each pass: 2 1
+//> drained before the call: 2 0
+//> another array drained: 2 2
+//> a destructor: 2
+typealias Texts = Array with String
+
+typealias Num = int(0 to 1000000)
+
+typealias Changing = function() returns Num mutates captures
+
+typealias Reading = function() returns Num
+
+typealias Pair = (Texts, Texts)
+
+union Slot
+	full(texts Texts)
+	empty
+end 'Slot'
+
+type Inner
+	export var cells as Texts
+	export var other as Texts
+
+	static function make(n Num) returns Self
+		return Self{cells: textsOf(n), other: textsOf(n)}
+	end 'make'
+end 'Inner'
+
+type Row
+	export var cells as Texts
+	export var other as Texts
+	export var inner as Inner
+	export var pair as Pair
+	export var slot as Slot
+	export var n as Num
+
+	static function make(n Num) returns Self
+		return Self{cells: textsOf(n), other: textsOf(n), inner: Inner.make(n), pair: (textsOf(n), textsOf(n)), slot: Slot.full(textsOf(n)), n: n}
+	end 'make'
+end 'Row'
+
+type Ticket
+	var cells as Texts
+	var other as Texts
+
+	static function make() returns Self
+		return Self{cells: textsOf(1), other: textsOf(2)}
+	end 'make'
+
+	function end(destructs self) returns Num
+		var read = (function() gives sized(cells)) as Changing
+		ended(other)
+		return read()
+	end 'end'
+end 'Ticket'
+
+function textsOf(n Num) returns Texts
+	return ["text {n} of the row", "text {n} after it"]
+end 'textsOf'
+
+function sized(texts Texts) returns Num
+	return try texts.count() as Num otherwise 0
+end 'sized'
+
+function ended(consumes gone Texts)
+	let last = gone
+end 'ended'
+
+function counted(texts Texts, n Num) returns Num
+	return try sized(texts) + n otherwise 0
+end 'counted'
+
+function afterItsScope(n Num) returns Num
+	var a = Row.make(n)
+	var before = 0 as Num
+	if n > 0 'reads'
+		var read = (function() gives sized(a.cells)) as Changing
+		before = read()
+	end 'reads'
+	let cells = a.cells
+	print("moved after the scope: {before} {sized(cells)}\n")
+	return before
+end 'afterItsScope'
+
+function eachPass()
+	var a = Row.make(1)
+	var seen = ""
+	for i in 1 to 2 'passes'
+		var read = (function() gives sized(a.cells)) as Changing
+		seen = "{seen} {read()}"
+		a.cells = ["{i}"]
+	end 'passes'
+	print("one for each pass:{seen}\n")
+end 'eachPass'
+
+function drained(mutates a Row)
+	let read = (function() gives sized(a.cells)) as Reading
+	let before = read()
+	for cell in a.cells.drain() 'cells'
+		if cell == "" then print("empty\n")
+	end 'cells'
+	print("drained before the call: {before} {read()}\n")
+	let other = (function() gives sized(a.inner.cells)) as Reading
+	var least = 9 as Num
+	for cell in a.other.drain() 'others'
+		if other() < least then least = other()
+	end 'others'
+	print("another array drained: {least} {other()}\n")
+end 'drained'
+
+function main() returns ExitCode
+	var a = Row.make(1)
+	var read = (function() gives sized(a.cells)) as Changing
+	var item = (function() gives sized(a.pair.0)) as Changing
+	var inner = (function() gives sized(a.inner.cells)) as Changing
+	var both = (function() gives counted(a.cells, n: a.n)) as Changing
+	ended(a.other)
+	print("another field moved: {read()}\n")
+	ended(a.pair.1)
+	print("another item moved: {item()}\n")
+	ended(a.inner.other)
+	print("a field beside the inner one moved: {inner()}\n")
+	a.cells = ["one"]
+	print("a field replaced: {read()}\n")
+	let taken = exchange(a.inner.cells, value: ["one"])
+	print("a field exchanged: {inner()}, {sized(taken)} taken\n")
+	a.n = 2
+	let n = a.n
+	print("a scalar read: {both() if n == 2 else 0}\n")
+	_ = afterItsScope(1)
+	eachPass()
+	var row = Row.make(1)
+	drained(row)
+	print("a destructor: {Ticket.make().end()}\n")
+	return 0
+end 'main'

@@ -1470,12 +1470,15 @@ shared.
 
 While a function value that borrows lives (the scope of the local it is bound to, or the rest of the call that it is an
 argument of or that runs it), what it borrows is held as a match subject is (`E3186` otherwise): a variable it reads may not be replaced
-as a whole, or changed by a method or a `mutates` argument that takes the whole, though its parts may change, and what a
+as a whole, or changed by a method or a `mutates` argument that takes the whole, though its parts may change; no part of what
+it reads, and nothing that part lies in, may be moved out, also where the place is assigned again before the next call
+(`exchange` takes what a place holds and leaves another value there), while a part that it does not name moves as ever; and what a
 mutating closure changes, a variable or a part of one, may not be read, changed, moved or captured again by anything else,
 `self` among them, named or by a field. What can be replaced is a `mutates` or `sets` parameter, a variable lent a place to
 change (a `mutates` match binding, the variable of a `for mutates` or a parallel loop), and the `self` of a union, a
 String or an `extension` of an interface (`check.mayBeReplaced`); the `self` of a record or an `Array` stays where it
-is, so its methods may be called.
+is, so its methods may be called. What can be moved out is a part of a `var` that a mutating closure reads, and the `self` of a
+destructor or a part of it.
 
 **What a function value borrows is told part by part, and is the same wherever the value waits** (`check.lentBorrows`):
 the places that the closure's body names, each to read or to change, by what the body does with that part.
@@ -1493,6 +1496,9 @@ So:
 - the body of a parallel loop that changes a part of its element calls no function value that borrows what overlaps
   that part from around the loop, and gives none to a call (`E3962`, `check.requireIterationsApart`): another
   iteration changes it meanwhile. What an iteration declares, and its own element, a function value may read;
+- the body of a walk of a drain calls no function value that borrows the array it walks, or what that lies in, and gives none to a
+  call (`E3186`, `check.requireNotDrained`), as it does not use the array itself: the slots that the walk has passed hold nothing
+  until it ends. The function value may be called before the walk and after it;
 - a closure changes nothing that a `let` it captures is lent from, whether it borrows the place that it changes or owns it
   (`E3186`, `check.requireLetsApart`): it reads the `let` after the change, at the latest when it is called again.
 

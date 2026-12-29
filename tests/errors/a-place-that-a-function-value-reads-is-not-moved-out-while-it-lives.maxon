@@ -1,0 +1,309 @@
+// A place that a function value borrows to read is not moved out while the function value lives, whichever way it moves and
+// whatever part of its variable it is. A part that the function value does not name is moved as ever.
+typealias Texts = Array with String
+
+typealias Num = int(0 to 1000000)
+
+typealias Changing = function() returns Num mutates captures
+
+typealias Reading = function() returns Num
+
+typealias Pair = (Texts, Texts)
+
+union Slot
+	full(texts Texts)
+	empty
+end 'Slot'
+
+union Refused implements Error
+	of(texts Texts)
+end 'Refused'
+
+type Inner
+	export var cells as Texts
+	export var other as Texts
+
+	static function make(n Num) returns Self
+		return Self{cells: textsOf(n), other: textsOf(n)}
+	end 'make'
+end 'Inner'
+
+type Row
+	export var cells as Texts
+	export var other as Texts
+	export var inner as Inner
+	export var pair as Pair
+	export var slot as Slot
+	export var n as Num
+
+	static function make(n Num) returns Self
+		return Self{cells: textsOf(n), other: textsOf(n), inner: Inner.make(n), pair: (textsOf(n), textsOf(n)), slot: Slot.full(textsOf(n)), n: n}
+	end 'make'
+end 'Row'
+
+type Ticket
+	var cells as Texts
+
+	static function make() returns Self
+		return Self{cells: textsOf(1)}
+	end 'make'
+
+	function close(destructs self) returns Num
+		var read = (function() gives sized(cells)) as Changing
+		ended(cells)
+		return read()
+	end 'close'
+
+	function pass(destructs self) returns Num
+		var read = (function() gives sized(cells)) as Changing
+		_ = close()
+		return read()
+	end 'pass'
+end 'Ticket'
+
+function textsOf(n Num) returns Texts
+	return ["text {n} of the row", "text {n} after it"]
+end 'textsOf'
+
+function sized(texts Texts) returns Num
+	return try texts.count() as Num otherwise 0
+end 'sized'
+
+function ended(consumes gone Texts)
+	let last = gone
+end 'ended'
+
+function filled(slot Slot) returns Num
+	return match slot 'slot'
+		full(texts) gives sized(texts)
+		empty gives 0
+	end 'slot'
+end 'filled'
+
+function failing(n Num) returns Texts throws Refused
+	if n > 0 then throw Refused.of(textsOf(n))
+	return textsOf(n)
+end 'failing'
+
+function called(mutates f Changing, consumes gone Texts) returns Num
+	ended(gone)
+	return f()
+end 'called'
+
+function argument() returns Num
+	var a = Row.make(1)
+	var read = (function() gives sized(a.cells)) as Changing
+	ended(a.cells)
+	return read()
+end 'argument'
+
+function binding() returns Num
+	var a = Row.make(1)
+	var read = (function() gives sized(a.cells)) as Changing
+	let kept = a.cells
+	return read()
+end 'binding'
+
+function assignment() returns Num
+	var a = Row.make(1)
+	var kept = textsOf(2)
+	var read = (function() gives sized(a.cells)) as Changing
+	kept = a.cells
+	return read()
+end 'assignment'
+
+function tupleItem() returns Num
+	var a = Row.make(1)
+	var read = (function() gives sized(a.cells)) as Changing
+	let kept = (a.cells, 5)
+	return read()
+end 'tupleItem'
+
+function element() returns Num
+	var a = Row.make(1)
+	var read = (function() gives sized(a.cells)) as Changing
+	let kept = [a.cells]
+	return read()
+end 'element'
+
+function payload() returns Num
+	var a = Row.make(1)
+	var read = (function() gives sized(a.cells)) as Changing
+	let kept = Slot.full(a.cells)
+	return read()
+end 'payload'
+
+function pushed() returns Num
+	var a = Row.make(1)
+	var rows = Array.create(0) as Array with Texts
+	var read = (function() gives sized(a.cells)) as Changing
+	rows.push(a.cells)
+	return read()
+end 'pushed'
+
+function started() returns Num
+	var a = Row.make(1)
+	var read = (function() gives sized(a.cells)) as Changing
+	let p = async ended(a.cells)
+	await p
+	return read()
+end 'started'
+
+function onOnePath(n Num) returns Num
+	var a = Row.make(1)
+	var read = (function() gives sized(a.cells)) as Changing
+	if n > 1 then ended(a.cells)
+	return read()
+end 'onOnePath'
+
+function oneOfTwo(n Num) returns Num
+	var a = Row.make(1)
+	var read = (function() gives sized(a.cells)) as Changing
+	ended(a.cells if n > 1 else textsOf(2))
+	return read()
+end 'oneOfTwo'
+
+function insteadOfAFailure() returns Num
+	var a = Row.make(1)
+	var read = (function() gives sized(a.cells)) as Changing
+	let kept = try failing(1) otherwise a.cells
+	return read()
+end 'insteadOfAFailure'
+
+function returned() returns Texts
+	var a = Row.make(1)
+	var read = (function() gives sized(a.cells)) as Changing
+	print("{read()}\n")
+	return a.cells
+end 'returned'
+
+function thrown() returns Num throws Refused
+	var a = Row.make(1)
+	var read = (function() gives sized(a.cells)) as Changing
+	if a.n > 0 then throw Refused.of(a.cells)
+	return read()
+end 'thrown'
+
+function assignedAgain() returns Num
+	var a = Row.make(1)
+	var read = (function() gives sized(a.cells)) as Changing
+	ended(a.cells)
+	a.cells = textsOf(2)
+	return read()
+end 'assignedAgain'
+
+function whole() returns Num
+	var a = Row.make(1)
+	var read = (function() gives sized(a.cells)) as Changing
+	let b = a
+	return read()
+end 'whole'
+
+function fieldOfAField() returns Num
+	var a = Row.make(1)
+	var read = (function() gives sized(a.inner.cells)) as Changing
+	ended(a.inner.cells)
+	return read()
+end 'fieldOfAField'
+
+function around() returns Num
+	var a = Row.make(1)
+	var read = (function() gives sized(a.inner.cells)) as Changing
+	let inner = a.inner
+	return read()
+end 'around'
+
+function itemOfATuple() returns Num
+	var a = Row.make(1)
+	var read = (function() gives sized(a.pair.0)) as Changing
+	ended(a.pair.0)
+	return read()
+end 'itemOfATuple'
+
+function takenApart() returns Num
+	var a = (textsOf(1), textsOf(2))
+	var read = (function() gives sized(a.0)) as Changing
+	let (x, y) = a
+	return read()
+end 'takenApart'
+
+function matched() returns Num
+	var a = Row.make(1)
+	var read = (function() gives filled(a.slot)) as Changing
+	match consumes a.slot 'slot'
+		full(texts) then ended(texts)
+		empty then break
+	end 'slot'
+	return read()
+end 'matched'
+
+function boundTwice() returns Num
+	var a = Row.make(1)
+	let first = (function() gives sized(a.cells)) as Changing
+	var read = first
+	ended(a.cells)
+	return read()
+end 'boundTwice'
+
+function chosen(n Num) returns Num
+	var a = Row.make(1)
+	var read = ((function() gives sized(a.cells)) as Changing) if n > 1 else ((function() gives n) as Changing)
+	ended(a.cells)
+	return read()
+end 'chosen'
+
+function ofAMatch(n Num) returns Num
+	var a = Row.make(1)
+	var read = match n 'n'
+		0 gives (function() gives 1) as Changing
+		default gives (function() gives sized(a.cells)) as Changing
+	end 'n'
+	ended(a.cells)
+	return read()
+end 'ofAMatch'
+
+function capturedByAnother() returns Num
+	var a = Row.make(1)
+	var first = (function() gives sized(a.cells)) as Changing
+	var read = (function() gives first()) as Changing
+	ended(a.cells)
+	return read()
+end 'capturedByAnother'
+
+function inOneCall() returns Num
+	var a = Row.make(1)
+	return called(function() gives sized(a.cells), gone: a.cells)
+end 'inOneCall'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi
+// expect-error: E3186 at 53:9 containing 'self.cells' is borrowed by 'read'
+// expect-error: E3186 at 59:7 containing so 'self' cannot be moved while that lives; 'Ticket' cannot be copied ('Ticket' has a destructor), so move it after
+// expect-error: E3186 at 96:10 containing 'a.cells' is borrowed by 'read'
+// expect-error: E3186 at 103:15 containing 'a.cells' is borrowed by 'read'
+// expect-error: E3186 at 111:11 containing 'a.cells' is borrowed by 'read'
+// expect-error: E3186 at 118:16 containing 'a.cells' is borrowed by 'read'
+// expect-error: E3186 at 125:16 containing 'a.cells' is borrowed by 'read'
+// expect-error: E3186 at 132:25 containing 'a.cells' is borrowed by 'read'
+// expect-error: E3186 at 140:14 containing 'a.cells' is borrowed by 'read'
+// expect-error: E3186 at 147:24 containing 'a.cells' is borrowed by 'read'
+// expect-error: E3186 at 155:24 containing 'a.cells' is borrowed by 'read'
+// expect-error: E3186 at 162:10 containing 'a.cells' is borrowed by 'read'
+// expect-error: E3186 at 169:40 containing 'a.cells' is borrowed by 'read'
+// expect-error: E3186 at 177:11 containing 'a.cells' is borrowed by 'read'
+// expect-error: E3186 at 183:37 containing 'a.cells' is borrowed by 'read'
+// expect-error: E3186 at 190:10 containing 'a.cells' is borrowed by 'read'
+// expect-error: E3186 at 198:10 containing 'a.cells' is borrowed by 'read', a function value that reads it when it is called, so 'a' cannot be moved while that lives
+// expect-error: E3186 at 205:16 containing 'a.inner.cells' is borrowed by 'read'
+// expect-error: E3186 at 212:16 containing 'a.inner.cells' is borrowed by 'read', a function value that reads it when it is called, so 'a.inner' cannot be moved
+// expect-error: E3186 at 219:15 containing 'a.pair.0' is borrowed by 'read'
+// expect-error: E3186 at 226:7 containing 'a.0' is borrowed by 'read'
+// expect-error: E3186 at 233:19 containing 'a.slot' is borrowed by 'read'
+// expect-error: E3186 at 244:10 containing 'a.cells' is borrowed by 'first'
+// expect-error: E3186 at 251:10 containing 'a.cells' is borrowed by 'read'
+// expect-error: E3186 at 261:10 containing 'a.cells' is borrowed by 'read', a function value that reads it when it is called, so it cannot be moved while that lives; move a copy, 'a.cells.clone()', or move it after the function value's scope ends
+// expect-error: E3186 at 269:10 containing 'a.cells' is borrowed by 'first'
+// expect-error: E3186 at 275:57 containing 'a.cells' is borrowed by the closure passed to this call

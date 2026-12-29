@@ -492,7 +492,10 @@ A closure that writes what it captured is `mutates captures`, and a write to wha
 While a closure lives, what it borrows is not replaced: a `mutates` parameter, a `mutates` match binding, the variable of a
 `for mutates`, or the `self` of a union, which a method of the union may replace, is not assigned, passed `mutates` or
 changed by a method of its own (**E3186**). Its fields may change, and so may the parts of a record's or an array's `self`,
-since the closure reads them when it is called. What a `mutates captures` closure changes is not used at all while it lives.
+since the closure reads them when it is called. No part of what it reads is moved out, though, nor what that part lies in (**E3186**):
+after `var read = (function() gives size(row.names)) as Reader`, whose type `mutates captures`, `keep(row.names)` and `keep(row)` are
+refused where `keep` takes its parameter with `consumes`, and `keep(row.notes)` is accepted. Move a `clone()`, take the value with
+`exchange`, which leaves another in its place, or move it after the closure's scope. What a `mutates captures` closure changes is not used at all while it lives.
 Such a closure does not change what a `let` that it captures too is lent from, `first` after
 `let first = try self.names.get(0) ...` where its body changes `self.names`, whether it borrows that place or owns it (**E3186**):
 clone what the `let` is bound to.
@@ -509,6 +512,8 @@ conditional, a `match` or a `try`, cast, or captured by another closure:
   but not changed or moved (**E3943**), and what one changes is not used at all (**E3102**).
 - The body of a parallel loop that changes its own element does not call a function value that reads the array, or pass one on
   (**E3962**), as it does not read the array itself: another iteration is changing it.
+- The body of `for name in self.names.drain()` does not call a function value that reads `self.names`, or pass one on (**E3186**):
+  the walk is moving the elements out. Call it before the loop or after it.
 
 A parameter whose declared type is a type parameter takes no function value that borrows, alone or in a tuple, with `async`
 or without, since generic code may store, clone or return what it is given (**E3925**). The code of a function value may be a

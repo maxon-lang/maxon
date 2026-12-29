@@ -424,6 +424,10 @@ release's version as its heading when the release is cut.
 
 #### Loops, iterators and views
 
+- The body of a `for` over `drain()` calls no function value that reads the array, and passes none on (`E3186`), as it could never
+  name the array itself: after `let size = function() gives self.names.count()`, a `size()` within
+  `for name in self.names.drain()` is refused, since the walk is moving the elements out. 0.7.0 compiled it.
+  Fix: call the function value before the loop and use what it gave, or call it after the loop.
 - What a function `returns borrowed` borrows only the arguments that its `return`s lie in, a view and an iterator too, so a
   `var` that holds such a view takes no view later of another argument (`E3927`): `var r = first(a, other: b)`, where
   `first` returns only its first parameter, and then `r = b`. 0.7.0 compiled it, and held every argument until the
@@ -1576,6 +1580,8 @@ release's version as its heading when the release is cut.
 - A coroutine could read freed memory, and give a wrong text or crash, where the function value whose call had given it a view
   was called again before the `await` and replaced what the view reads. Such a call is now refused ("Breaking changes",
   `E3943`). 0.7.0 has the fault.
+- In the body of a `for` over `drain()`, a function value that reads the array found the slots empty that the walk had passed:
+  it gave a wrong value, such as a length of 0. Such a call is now refused ("Breaking changes", `E3186`). 0.7.0 has the fault.
 
 ## 0.7.0 — 2026-12-23
 
