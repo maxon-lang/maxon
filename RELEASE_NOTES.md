@@ -1426,6 +1426,9 @@ release's version as its heading when the release is cut.
 
 ### Fixed
 
+- A `var` bound to what a call lends, of a type that holds a borrow, such as a record with an `ArrayView`, may be given again what the
+  same call lends, or what a cursor's `current()` does after an `advance()`, and a value read through such a `let` or `var` may be stored where
+  the same value read from its lender may: each was `E3927`.
 - In 0.7.0, `trunc` of NaN, infinity or a double outside [−2⁶³, 2⁶³) could return different integers depending
   on the processor and whether the compiler folded the expression. All targets report overflow.
 - A tuple cast could reject NaN or infinity in a full-range float because another element needed a range check.

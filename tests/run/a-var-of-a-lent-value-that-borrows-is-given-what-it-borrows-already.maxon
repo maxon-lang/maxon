@@ -1,0 +1,204 @@
+// A var bound to what a call lends takes, whether or not its type holds a borrow, what is lent from the places it holds, and a value
+// read through a let or a var that is lent something borrows what that borrows, as one read from the lender does.
+//> bound name 1
+//> given name 1
+//> itself name 1
+//> through a let name 1
+//> either name 2
+//> fallback name 1
+//> loop name 1
+//> loop name 1
+//> after the loop name 1
+//> renewed name 1
+//> walked name 1
+//> walked name 2
+//> pair name 1 1
+//> element name 1
+//> outer name 1
+//> outer field name 1
+//> parameter name 1
+typealias Names = Array with String
+
+typealias View = ArrayView with String
+
+enum Miss implements Error
+	miss
+end 'Miss'
+
+type Rec
+	export var names as View
+
+	static function make(consumes names View) returns Self
+		return Self{names: names}
+	end 'make'
+end 'Rec'
+
+type Shelf
+	export var rec as Rec
+	export var other as Rec
+
+	static function over(a Names) returns Self
+		return Self{rec: Rec.make(cut(a)), other: Rec.make(cut(a))}
+	end 'over'
+
+	function second() returns borrowed Rec
+		return self.other
+	end 'second'
+end 'Shelf'
+
+function cut(a Names) returns View
+	return try a.slice(0, endIndex: 1) otherwise panic("empty")
+end 'cut'
+
+function held(s Shelf) returns borrowed Rec
+	return s.rec
+end 'held'
+
+function heldOr(s Shelf, no bool) returns borrowed Rec throws Miss
+	if no then throw Miss.miss
+	return s.rec
+end 'heldOr'
+
+function either(s Shelf, t Shelf, c bool) returns borrowed Rec
+	if c then return s.rec
+	return t.rec
+end 'either'
+
+function same(r Rec) returns borrowed Rec
+	return r
+end 'same'
+
+function show(what String, r Rec)
+	print("{what} {try r.names.get(0) otherwise "none"}\n")
+end 'show'
+
+function fresh(n Count) returns Names
+	return ["name {n}"]
+end 'fresh'
+
+type Walker
+	export var now as Rec
+	export var next as Rec
+	export var left as Count
+
+	static function over(a Names, b Names) returns Self
+		return Self{now: Rec.make(cut(a)), next: Rec.make(cut(b)), left: 1}
+	end 'over'
+
+	function current() returns borrowed Rec
+		return self.now
+	end 'current'
+
+	function advance(mutates self) throws Miss
+		if self.left == 0 then throw Miss.miss
+		self.left = 0
+		self.now = self.next.clone()
+	end 'advance'
+end 'Walker'
+
+typealias Pair = (View, Count)
+
+type Box
+	export var pair as Pair
+	export var more as View
+
+	static function over(a Names, n Count) returns Self
+		return Self{pair: (cut(a), n), more: cut(a)}
+	end 'over'
+end 'Box'
+
+function pairOf(b Box) returns borrowed Pair
+	return b.pair
+end 'pairOf'
+
+function moreOf(b Box) returns borrowed View
+	return b.more
+end 'moreOf'
+
+function rebound(s Shelf, t Shelf)
+	var r = held(s)
+	show("bound", r: r)
+	r = s.second()
+	show("given", r: r)
+	r = same(r)
+	show("itself", r: r)
+	let q = held(s)
+	r = same(q)
+	show("through a let", r: r)
+	var e = either(s, t: t, c: true)
+	e = held(t)
+	show("either", r: e)
+	r = try heldOr(s, no: true) otherwise s.second()
+	show("fallback", r: r)
+	for i in 0 upto 2 'each'
+		if i == 1 then r = held(s)
+		show("loop", r: r)
+	end 'each'
+	show("after the loop", r: r)
+end 'rebound'
+
+function renewed(a Names)
+	var s = Shelf.over(a)
+	var r = held(s)
+	s = Shelf.over(a)
+	r = held(s)
+	show("renewed", r: r)
+end 'renewed'
+
+function walked(a Names, b Names)
+	var w = Walker.over(a, b: b)
+	var r = w.current()
+	while true 'walk'
+		show("walked", r: r)
+		try w.advance() otherwise break
+		r = w.current()
+	end 'walk'
+end 'walked'
+
+function pairs(a Names)
+	let b = Box.over(a, n: 1)
+	var p = pairOf(b)
+	p = pairOf(b)
+	print("pair {try p.0.get(0) otherwise "none"} {p.1}\n")
+	var (v, _) = pairOf(b)
+	v = moreOf(b)
+	print("element {try v.get(0) otherwise "none"}\n")
+end 'pairs'
+
+function throughLends(a Names)
+	var c = Rec.make(cut(a))
+	if a.count() > 0 'inner'
+		let s = Shelf.over(a)
+		var q = held(s)
+		c = Rec.make(q.names)
+		q = s.second()
+		c = Rec.make(q.names)
+	end 'inner'
+	show("outer", r: c)
+	if a.count() > 0 'field'
+		let s = Shelf.over(a)
+		let q = held(s)
+		c.names = q.names
+	end 'field'
+	show("outer field", r: c)
+end 'throughLends'
+
+function fill(s Shelf, mutates c Rec)
+	let q = held(s)
+	c.names = q.names
+end 'fill'
+
+function main() returns ExitCode
+	let a = fresh(1)
+	let b = fresh(2)
+	let s = Shelf.over(a)
+	rebound(s, t: Shelf.over(b))
+	renewed(a)
+	walked(a, b: b)
+	pairs(a)
+	throughLends(a)
+	var c = Rec.make(cut(a))
+	fill(s, c: c)
+	show("parameter", r: c)
+	return 0
+end 'main'

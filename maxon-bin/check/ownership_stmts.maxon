@@ -262,7 +262,8 @@ end 'temporaryUnkept'
 // (endKept), but not the one this statement kept before, which it ends; or a fallback a lent try holds. It holds each
 // (OwnState.holds) until it is given another value. Nothing is dropped. Any other value, which would need an owner, is
 // E3901, and a result that lends from what the var does not hold is E3927; each is fixed by binding the var to a copy,
-// which owns its value.
+// which owns its value. This judges what a value that holds a borrow borrows too: what lies in a place the var holds borrows
+// only what that place does, and the paths of a value kept name what it borrows (addHeldPaths).
 function viewAssignOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, local ast.LocalID, value ast.NodeID, st ast.NodeID, site diag.U32, consumes s OwnState) returns OwnState
 	let name = o.c.typing.localAt(local as Count).name.clone()
 	let bound = ast.letStmtInit(ms.tree(), id: o.c.typing.localAt(local as Count).definedAt)
@@ -586,14 +587,15 @@ end 'assignToOwn'
 function assignTo(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, st ast.NodeID, target ast.NodeID, consumes s OwnState) returns OwnState
 	let value = ast.assignStmtValue(ms.tree(), id: st)
 	let site = offsetOfOwn(o, p: p, ms: ms, node: st)
-	requireStoredBorrows(o, p: p, ms: ms, target: target, value: value, site: site)
 	let k = ms.tree().kindOf(target)
+	if k == ast.NodeKind.nameExpr 'view'
+		let local = ownName(o, node: target).local
+		if ownName(o, node: target).kind == ast.NameKind.nameLocal and o.c.typing.localAt(local as Count).isView() then return viewAssignOwn(o, p: p, ms: ms, local: local, value: value, st: st, site: site, s: s)
+	end 'view'
+	requireStoredBorrows(o, p: p, ms: ms, target: target, value: value, site: site)
 	if k == ast.NodeKind.nameExpr 'name'
 		let name = ownName(o, node: target).clone()
 		let targetName = ast.nameExprName(ms.tree(), id: target).clone()
-		if name.kind == ast.NameKind.nameLocal and o.c.typing.localAt(name.local as Count).isView() 'view'
-			return viewAssignOwn(o, p: p, ms: ms, local: name.local, value: value, st: st, site: site, s: s)
-		end 'view'
 		if name.kind == ast.NameKind.nameLocal 'local'
 			let said = o.errs.count()
 			let out = consume(o, p: p, ms: ms, e: value, dest: OwnDest.make(OwnDestKind.destVariable, name: targetName), s: s)

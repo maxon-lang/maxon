@@ -1,0 +1,179 @@
+// A var bound to what a call lends, whose type holds a borrow, is given nothing lent from another place, and holds the one it is given:
+// a change or a move of it is refused where the var is read later. A value read through what is lent borrows what that does.
+typealias Names = Array with String
+
+typealias View = ArrayView with String
+
+enum Miss implements Error
+	miss
+end 'Miss'
+
+type Rec
+	export var names as View
+
+	static function make(consumes names View) returns Self
+		return Self{names: names}
+	end 'make'
+end 'Rec'
+
+type Shelf
+	export var rec as Rec
+	export var other as Rec
+
+	static function over(a Names) returns Self
+		return Self{rec: Rec.make(cut(a)), other: Rec.make(cut(a))}
+	end 'over'
+
+	function second() returns borrowed Rec
+		return self.other
+	end 'second'
+end 'Shelf'
+
+function cut(a Names) returns View
+	return try a.slice(0, endIndex: 1) otherwise panic("empty")
+end 'cut'
+
+function held(s Shelf) returns borrowed Rec
+	return s.rec
+end 'held'
+
+function heldOr(s Shelf, no bool) returns borrowed Rec throws Miss
+	if no then throw Miss.miss
+	return s.rec
+end 'heldOr'
+
+function either(s Shelf, t Shelf, c bool) returns borrowed Rec
+	if c then return s.rec
+	return t.rec
+end 'either'
+
+function same(r Rec) returns borrowed Rec
+	return r
+end 'same'
+
+function show(what String, r Rec)
+	print("{what} {try r.names.get(0) otherwise "none"}\n")
+end 'show'
+
+function fresh(n Count) returns Names
+	return ["name {n}"]
+end 'fresh'
+
+function eat(consumes s Shelf)
+	show("eaten", r: s.rec)
+end 'eat'
+
+function shorter(s Shelf, a Names)
+	var r = held(s)
+	if a.count() > 0 'inner'
+		let t = Shelf.over(a)
+		r = held(t)
+	end 'inner'
+	show("r", r: r)
+end 'shorter'
+
+function shorterThroughALet(s Shelf, a Names)
+	var r = held(s)
+	if a.count() > 0 'through'
+		let t = Shelf.over(a)
+		let q = held(t)
+		r = same(q)
+	end 'through'
+	show("r", r: r)
+end 'shorterThroughALet'
+
+function fallsBack(s Shelf)
+	var r = held(s)
+	if s.rec.names.count() > 0 'inner'
+		let b = fresh(2)
+		r = try heldOr(s, no: true) otherwise held(Shelf.over(b))
+	end 'inner'
+	show("r", r: r)
+end 'fallsBack'
+
+function temporary(s Shelf)
+	var r = held(s)
+	r = held(Shelf.over(fresh(3)))
+	show("r", r: r)
+end 'temporary'
+
+function changed(a Names)
+	var s = Shelf.over(a)
+	var r = held(s)
+	r = s.second()
+	s = Shelf.over(a)
+	show("r", r: r)
+end 'changed'
+
+function moved(a Names)
+	let s = Shelf.over(a)
+	var r = held(s)
+	r = s.second()
+	eat(s)
+	show("r", r: r)
+end 'moved'
+
+function arrayChanged()
+	var a = fresh(1)
+	let s = Shelf.over(a)
+	var r = held(s)
+	r = held(s)
+	a = fresh(2)
+	show("r", r: r)
+end 'arrayChanged'
+
+function throughLends(a Names)
+	var c = Rec.make(cut(a))
+	if a.count() > 0 'inner'
+		let b = fresh(2)
+		let s = Shelf.over(a)
+		let t = Shelf.over(b)
+		let q = either(s, t: t, c: false)
+		let r = same(q)
+		c = Rec.make(r.names)
+	end 'inner'
+	show("c", r: c)
+end 'throughLends'
+
+function thenChanged()
+	var a = fresh(1)
+	var c = Rec.make(cut(a))
+	if a.count() > 0 'inner'
+		let s = Shelf.over(a)
+		let q = held(s)
+		c = Rec.make(q.names)
+	end 'inner'
+	a = fresh(2)
+	show("c", r: c)
+end 'thenChanged'
+
+function fill(s Shelf, mutates c Rec)
+	let b = fresh(2)
+	let t = Shelf.over(b)
+	let q = either(s, t: t, c: false)
+	c.names = q.names
+end 'fill'
+
+function returned(s Shelf) returns View
+	let b = fresh(2)
+	let t = Shelf.over(b)
+	var r = either(s, t: t, c: false)
+	r = held(t)
+	return r.names
+end 'returned'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// expect-error: E3927 at 70:7 containing lends from 't'
+// expect-error: E3927 at 80:7 containing lends from 't'
+// expect-error: E3927 at 89:7 containing lends from 'b'
+// expect-error: E3927 at 96:17 containing lends from this value
+// expect-error: E3186 at 104:2 containing 's' is lent to 'r'
+// expect-error: E3186 at 112:6 containing 's' is lent to 'r'
+// expect-error: E3186 at 121:2 containing 'a' is borrowed by 's'
+// expect-error: E3927 at 133:3 containing a value that borrows 'b'
+// expect-error: E3186 at 146:2 containing 'a' is borrowed by 'c'
+// expect-error: E3927 at 154:2 containing borrows 'b'
+// expect-error: E3927 at 162:11 containing borrows 'b'
