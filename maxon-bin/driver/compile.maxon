@@ -453,6 +453,9 @@ type SharedRuntime
 	var scratches as scratch.Registry.handle
 	// store is the writer of the build cache of the process that prepared the runtime (Options.store).
 	var store as Option with SegmentStore.handle
+	// work is what was asked of the process that prepared the runtime (Options.work), and oneTaskAtATime how it runs.
+	var work as toolchild.WorkAsk
+	var oneTaskAtATime as bool
 
 	// prepare is the runtime of the options' target, with the library where options.sharesLibrary asks for it, and with the
 	// library again for each module of staging. Where they keep its typing (Options.keepsTyping) its module holds what its check published, as in
@@ -478,7 +481,7 @@ type SharedRuntime
 		end 'builds'
 		reportTimings(timed, errs: errs)
 		ast.freezePrefix(p)
-		return SharedRuntime{p: freeze(p), ready: ready, key: SharedKey.of(BuiltPart.runtime, options: options), cacheDir: options.cacheDir.clone(), library: library, staged: staged, others: SharedRuntimes.create(0), plan: plan, scratches: options.scratches.clone(), store: options.store.clone()}
+		return SharedRuntime{p: freeze(p), ready: ready, key: SharedKey.of(BuiltPart.runtime, options: options), cacheDir: options.cacheDir.clone(), library: library, staged: staged, others: SharedRuntimes.create(0), plan: plan, scratches: options.scratches.clone(), store: options.store.clone(), work: options.work.clone(), oneTaskAtATime: options.oneTaskAtATime}
 	end 'prepare'
 
 	// prepareFor is prepare with the builds that enough of cases, the options of a run's compiles, compile on, and where the run
@@ -506,7 +509,7 @@ type SharedRuntime
 	// none is the runtime of a run that compiles no executable, in the process whose registry is scratches: nothing is loaded or
 	// checked.
 	static function none(scratches scratch.Registry.handle) returns SharedRuntime
-		return SharedRuntime{p: freeze(ast.Project.new("", home: ast.Home.none(), target: ast.Target.host())), ready: Ready.none(), key: SharedKey.of(BuiltPart.runtime, options: Options.new(ast.Home.none(), scratches: scratches)), cacheDir: "", library: Option.none, staged: LibraryBuilds.create(0), others: SharedRuntimes.create(0), plan: SharingPlan.none(), scratches: scratches.clone(), store: Option.none}
+		return SharedRuntime{p: freeze(ast.Project.new("", home: ast.Home.none(), target: ast.Target.host())), ready: Ready.none(), key: SharedKey.of(BuiltPart.runtime, options: Options.new(ast.Home.none(), scratches: scratches)), cacheDir: "", library: Option.none, staged: LibraryBuilds.create(0), others: SharedRuntimes.create(0), plan: SharingPlan.none(), scratches: scratches.clone(), store: Option.none, work: toolchild.WorkAsk.none(), oneTaskAtATime: false}
 	end 'none'
 
 	// blankOptions are the options of a compile at this runtime's home in the process that prepared it (Options.blank), for the
@@ -526,6 +529,8 @@ type SharedRuntime
 		options.coverage = p.coverage
 		options.countsBoundsTests = p.countsBoundsTests
 		options.debugInfo = p.keepsSpans
+		options.work = work.clone()
+		options.oneTaskAtATime = oneTaskAtATime
 		return options
 	end 'blankOptions'
 
@@ -1036,6 +1041,7 @@ function takeOptions(mutates p ast.Project, options Options)
 	p.refusesForeignLentParts = options.refusesForeignLentParts
 	p.judgesClosureWaits = options.judgesClosureWaits
 	p.searchedFrom = options.searchedFrom.clone()
+	p.work = compileWork(options)
 end 'takeOptions'
 
 // sameSwitches is whether switches and other prepare the same runtime, by the digest every compile's key holds of them, which
@@ -1761,9 +1767,11 @@ function checkLoaded(mutates p ast.Project, goal Goal, makesProgram bool, option
 end 'checkLoaded'
 
 // stagesOfLoaded runs the stages of every module of p, which are parsed, from their resolve, as far as goal, with none of
-// options' own options but their process's registry.
+// options' own options but their process's registry and what was asked of it.
 function stagesOfLoaded(mutates p ast.Project, goal Goal, makesProgram bool, options Options, mutates errs diag.ErrorList) returns Run
-	return stagesOfEvery(p, from: Stage.resolve, memory: project.SourceFiles.disk(), goal: goal, makesProgram: makesProgram, own: Options.new(p.home.clone(), scratches: options.scratches), errs: errs)
+	var own = Options.new(p.home.clone(), scratches: options.scratches)
+	own.work = options.work.clone()
+	return stagesOfEvery(p, from: Stage.resolve, memory: project.SourceFiles.disk(), goal: goal, makesProgram: makesProgram, own: own, errs: errs)
 end 'stagesOfLoaded'
 
 function stagesOfEvery(mutates p ast.Project, from Stage, memory project.SourceFiles, goal Goal, makesProgram bool, own Options, mutates errs diag.ErrorList) returns Run
@@ -1779,12 +1787,13 @@ end 'lowerLoaded'
 
 // stagesOfDiscovered runs the stages of every module of p that a discovery added, whose files memory holds, from their parse as
 // far as goal: the parse binds the defines of options, and the check types past a halted body where options say so. Besides
-// their process's registry, it takes no other of options' own options.
+// their process's registry and what was asked of it, it takes no other of options' own options.
 function stagesOfDiscovered(mutates p ast.Project, memory project.SourceFiles, goal Goal, makesProgram bool, options Options, mutates errs diag.ErrorList) returns Run
 	var own = Options.new(p.home.clone(), scratches: options.scratches)
 	own.store = options.store.clone()
 	own.defines = options.defines.clone()
 	own.typesPastHalt = options.typesPastHalt
+	own.work = options.work.clone()
 	return stagesOfEvery(p, from: Stage.parse, memory: memory, goal: goal, makesProgram: makesProgram, own: own, errs: errs)
 end 'stagesOfDiscovered'
 

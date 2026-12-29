@@ -1121,14 +1121,14 @@ end 'CorpusOptions'
 // sanitizer's checks and runs it again, and fails it only for a report of the sanitizer or a timeout: the plain run's output and
 // exit code are the ones judged.
 function testCommand(rest StringArray, given Options, mode TestMode) returns ExitCode throws ast.OutputRefusal
-	if mode == TestMode.projectTests then return projectTestCommand(rest, given: given, progressFile: takenTestProgressFile())
+	if mode == TestMode.projectTests then return projectTestCommand(rest, given: given, progressFile: given.progressFile.clone())
 	if mode == TestMode.corpus and rest.contains(commandline.testListFlag) then return corpusListCommand(rest, given: given)
 	let command = commandline.corpusCommandName if mode == TestMode.corpus else commandline.specTestCommandName
 	let refused = commandline.refusedExitCodeOf(command)
 	var options = SpecOptions.new()
 	var corpus = CorpusOptions.new(given.blank())
 	corpus.worker = given.worker.clone()
-	if mode == TestMode.specs then corpus.progressFile = takenTestProgressFile()
+	if mode == TestMode.specs then corpus.progressFile = given.progressFile.clone()
 	var corpusFlags = false
 	var resultsPathless = false
 	var executables = 0 as Count
@@ -1289,7 +1289,7 @@ function testCommand(rest StringArray, given Options, mode TestMode) returns Exi
 		printError("test: {commandline.saveResultsFlag} and {commandline.replayResultsFlag} take a path and cannot run with {commandline.skipPassedFlag}, {commandline.onlyErrorsFlag} or {commandline.onlyScopedElsewhereFlag}\n")
 		return refused
 	end 'results'
-	let width = RunWidth.of(runWorkers(), executables: executables)
+	let width = RunWidth.alone() if given.oneTaskAtATime else RunWidth.of(runWorkers(), executables: executables)
 	// The executables of a target run through its runner, which the host has for its own target and, on Windows, for x64 Linux's
 	// where WSL runs a program. A compile-only run and a listing start none, so they ask for none (the ask probes WSL) and may name a
 	// target that nothing here runs.
@@ -1615,7 +1615,7 @@ function superviseCorpus(options CorpusOptions) returns ExitCode throws ast.Outp
 	end 'scheduled'
 	if unready.isSome() then return refusedCorpus(unready.unwrap())
 	let runScratch = try corpusScratch(options)
-	var settings = WorkerSettings.create(0)
+	var settings = toolchild.ChildSettings.create(0)
 	var counted = options.clone()
 	if counted.stackMoves > 0 then counted.moveCountFile = tellMoveCountFile(runScratch, settings: settings)
 	let code = supervised(TestRun.corpus(counted, settings: settings), runScratch: runScratch, pins: options.pins, commandLine: options.base.commandLine)

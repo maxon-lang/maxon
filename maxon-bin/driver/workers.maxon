@@ -5,6 +5,10 @@
 // is the failure, and the cases that are left go on in a new worker. Every death takes at least one case from those left or ends
 // the run, so the run ends.
 //
+// A worker that runs a case alone compiles one task at a time and records what it is at, which its death is reported with. Where
+// no case repeats a death so, a case of a run of tests runs once more as the compiler usually runs, for the modules that were
+// open where it dies then, and what became of the case that time is dropped.
+//
 // This run reads no case itself: the first worker reads them, lists them to the run and runs them all.
 
 let selectionFileName = "selection"
@@ -25,7 +29,9 @@ interface SupervisedRun extends Droppable
 	// command is the word of the run's command, which leads what the supervisor says of it.
 	function command() returns String
 	// settings are what every worker of the run is told besides its cases (WorkerSelection.setting).
-	function settings() returns WorkerSettings
+	function settings() returns toolchild.ChildSettings
+	// runsTogether is whether a case that lived alone runs once more, as the compiler usually runs, for the modules alone.
+	function runsTogether() returns bool
 	// countedCases is count of what the run's cases are, as the supervisor says it.
 	function countedCases(count Count) returns String
 	// took takes in a report of the run's own kind, of word and fields, and is whether it was one.
@@ -53,21 +59,25 @@ interface SupervisedRun extends Droppable
 	function abandon(mutates self)
 end 'SupervisedRun'
 
-// WorkerDeath is a worker that ended with no verdict: how it ended, what the runtime wrote of its death, and the cases that it
-// had open, which are those that a lane had begun and that had neither a result nor an executable that waited to run.
+// WorkerDeath is a worker that ended with no verdict: how it ended, what the runtime wrote of its death, what its record says it
+// was at, for a worker that kept one, and the cases that it had open, which are those that a lane had begun and that had neither
+// a result nor an executable that waited to run.
 type WorkerDeath
 	var ending as String
 	var text as String
+	var record as String
 	var open as project.CountList
 
-	static function make(consumes ending String, consumes text String, consumes open project.CountList) returns WorkerDeath
-		return WorkerDeath{ending: ending, text: text, open: open}
+	static function make(consumes ending String, consumes text String, consumes record String, consumes open project.CountList) returns WorkerDeath
+		return WorkerDeath{ending: ending, text: text, record: record, open: open}
 	end 'make'
 
 	// described is the death as a failure says it, with note after its first line.
 	function described(note String) returns String
-		if text == "" then return "the compiler died ({ending}){note}"
-		return "the compiler died ({ending}){note}\n{text}"
+		var said = "the compiler {ending}{note}"
+		if text != "" then said = "{said}\n{text}"
+		if record != "" then said = "{said}\n{record}"
+		return said
 	end 'described'
 end 'WorkerDeath'
 
@@ -123,11 +133,13 @@ type Supervisor uses R where R implements SupervisedRun
 	// selection is the file that tells a worker its cases.
 	var selection as FilePath
 	var scratches as scratch.Registry.handle
+	// plant is where a test has each worker die at a door (toolchild.plantedDeaths), which every worker is told of.
+	var plant as Option with toolchild.WorkPlant
 	// workerCode is the code of a worker that ended with every case reported and failed all the same, or 0.
 	var workerCode as ExitCode
 
 	static function make(consumes run R, consumes command WorkerCommand, directory FilePath, scratches scratch.Registry.handle) returns Self
-		return Self{run: run, cases: Option.none, said: SaidCases.create(0), command: command, selection: directory.join(selectionFileName), scratches: scratches.clone(), workerCode: 0}
+		return Self{run: run, cases: Option.none, said: SaidCases.create(0), command: command, selection: directory.join(selectionFileName), scratches: scratches.clone(), plant: toolchild.plantedDeaths().atStage.clone(), workerCode: 0}
 	end 'make'
 
 	// runAll gives every case a result, over as many workers as deaths call for, ends the run and gives its code.
@@ -145,7 +157,7 @@ type Supervisor uses R where R implements SupervisedRun
 	// runWorkers runs the cases in workers, and is the code of a run that ends here, with no summary, or none where its summary
 	// is due.
 	function runWorkers(mutates self) returns Option with ExitCode
-		var ended = self.workerEnd(self.start(everySelectionText(run.settings())))
+		var ended = self.workerEnd(self.start(everySelectionText(self.settingsFor(toolchild.WorkPass.none))), pass: toolchild.WorkPass.none)
 		if not cases.isSome() then return Option.some(self.unlisted(ended))
 		var left = project.CountList.create(0)
 		for serial in 0 upto cases.clone().unwrap() 'cases'
@@ -165,7 +177,7 @@ type Supervisor uses R where R implements SupervisedRun
 			end 'next'
 			if left.count() == 0 then break 'workers'
 			self.say("going on with the {run.countedCases(left.count())} left")
-			ended = self.workerEnd(self.startOver(left))
+			ended = self.workerEnd(self.startOver(left, pass: toolchild.WorkPass.none), pass: toolchild.WorkPass.none)
 		end 'workers'
 		return Option.none
 	end 'runWorkers'
@@ -197,11 +209,11 @@ type Supervisor uses R where R implements SupervisedRun
 		return RunNext.refused(codeOfUnreported(code, unreported: unreported, command: run.command()))
 	end 'afterVerdict'
 
-	// afterDeath runs each case that the death had open in a worker of its own: one whose worker dies with no result for it
-	// fails with that death, and a death that no case repeats so is a failure of the run.
+	// afterDeath runs each case that the death had open in a worker of its own, one task at a time: one whose worker dies with no
+	// result for it fails with that death, and a death that no case repeats so is a failure of the run.
 	function afterDeath(mutates self, death WorkerDeath, left project.CountList) returns RunNext
 		if death.open.count() == 0 'noneOpen'
-			self.noteUnrepeated(death)
+			self.noteUnrepeated(death, again: "")
 			// A death that took no case from those left would come again.
 			if self.unreportedOf(left).count() == left.count() then return RunNext.stops
 			return RunNext.goesOn
@@ -210,10 +222,8 @@ type Supervisor uses R where R implements SupervisedRun
 		var repeated = false
 		for serial in death.open 'alone'
 			self.say("running {run.caseName(serial)} alone")
-			var one = project.CountList.create(0)
-			one.push(serial)
 			var code = 0 as ExitCode
-			match consumes self.workerEnd(self.startOver(one)) 'worker'
+			match consumes self.ranAlone(serial, pass: toolchild.WorkPass.alone) 'worker'
 				judged(judgedCode) then code = judgedCode
 				refused(reason) then return RunNext.refused(self.refusedRun(reason))
 				died(single) then repeated = self.diedAlone(single, serial: serial) or repeated
@@ -222,9 +232,40 @@ type Supervisor uses R where R implements SupervisedRun
 			if not run.holds(serial) then return RunNext.refused(codeOfUnreported(code, unreported: 1, command: run.command()))
 			run.takeReady()
 		end 'alone'
-		if not repeated then self.noteUnrepeated(death)
+		if not repeated then self.noteUnrepeated(death, again: self.ranTogether(death.open))
 		return RunNext.goesOn
 	end 'afterDeath'
+
+	// ranAlone runs the case of serial in a worker of its own, in pass.
+	function ranAlone(mutates self, serial Count, pass toolchild.WorkPass) returns WorkerEnd
+		var one = project.CountList.create(0)
+		one.push(serial)
+		return self.workerEnd(self.startOver(one, pass: pass), pass: pass)
+	end 'ranAlone'
+
+	// ranTogether runs each case of a run of tests that lived alone as the compiler usually runs, and is what the deaths that
+	// came so had open, or that none came.
+	function ranTogether(mutates self, open project.CountList) returns String
+		if not run.runsTogether() then return ""
+		var records = ast.StringList.create(0)
+		for serial in open 'lived'
+			if not run.holds(serial) then continue 'lived'
+			self.say("running {run.caseName(serial)} again, as the compiler usually runs")
+			match consumes self.ranAlone(serial, pass: toolchild.WorkPass.together) 'worker'
+				judged(_) then continue 'lived'
+				refused(reason) then _ = self.refusedRun(reason)
+				died(together) then self.tookTogether(together, serial: serial, records: records)
+			end 'worker'
+		end 'lived'
+		if records.isEmpty() then return table.neverAgainWords.clone()
+		return records.joined(separator: newlineText)
+	end 'ranTogether'
+
+	// tookTogether keeps what a death of the run of a case that lived alone had open.
+	function tookTogether(death WorkerDeath, serial Count, mutates records ast.StringList)
+		self.say("the compiler died on {run.caseName(serial)} then")
+		if not records.contains(death.record) then records.push(death.record.clone())
+	end 'tookTogether'
 
 	// say writes on standard error what the run does after a death, as it does it: the results of the cases print in the run's order, so
 	// one that waits behind a case that is not done yet, as one that runs alone is until the end, says nothing of the run meanwhile.
@@ -235,7 +276,7 @@ type Supervisor uses R where R implements SupervisedRun
 	// diedAlone takes in the death of the worker that ran the case of serial alone, and is whether the case fails with it.
 	function diedAlone(mutates self, death WorkerDeath, serial Count) returns bool
 		if run.holds(serial) 'reported'
-			self.noteUnrepeated(death)
+			self.noteUnrepeated(death, again: "")
 			return false
 		end 'reported'
 		self.say("the compiler died again on {run.caseName(serial)}")
@@ -251,24 +292,33 @@ type Supervisor uses R where R implements SupervisedRun
 		return unreported
 	end 'unreportedOf'
 
-	// noteUnrepeated keeps a death that no case repeats alone, with the names of those it had open, for the summary.
-	function noteUnrepeated(mutates self, death WorkerDeath)
+	// noteUnrepeated keeps a death that no case repeats alone, with the names of those it had open and what again says of the
+	// runs after it, for the summary.
+	function noteUnrepeated(mutates self, death WorkerDeath, again String)
 		var names = ast.StringList.create(0)
 		for serial in death.open 'open'
 			names.push(run.caseName(serial))
 		end 'open'
 		var lead = "a death of the compiler with no case open"
 		if names.count() > 0 then lead = "a death of the compiler that no case repeats alone, with these open: {names.joined(separator: ", ")}"
-		run.noteDeath("{lead}: {death.described(command.pins.rerunNote(command.words, autoTier: true))}")
+		let after = "{newlineText}{again}" if again != "" else ""
+		run.noteDeath("{lead}: {death.described(command.pins.rerunNote(command.words, autoTier: true))}{after}")
 	end 'noteUnrepeated'
 
-	// startOver starts a worker over the cases of serials.
-	function startOver(serials project.CountList) returns WorkerStarted
+	// settingsFor is what a worker that runs in pass is told besides its cases.
+	function settingsFor(pass toolchild.WorkPass) returns toolchild.ChildSettings
+		var told = run.settings()
+		told.append(toolchild.WorkAsk.make(pass, runsProjectPrograms: false, plant: plant.clone()).settings())
+		return told
+	end 'settingsFor'
+
+	// startOver starts a worker over the cases of serials, in pass.
+	function startOver(serials project.CountList, pass toolchild.WorkPass) returns WorkerStarted
 		var names = ast.StringList.create(0)
 		for serial in serials 'cases'
 			names.push(run.caseName(serial))
 		end 'cases'
-		return self.start(selectionText(run.settings(), total: cases.clone().unwrap(), serials: serials, names: names))
+		return self.start(selectionText(self.settingsFor(pass), total: cases.clone().unwrap(), serials: serials, names: names))
 	end 'startOver'
 
 	function start(text String) returns WorkerStarted
@@ -282,42 +332,62 @@ type Supervisor uses R where R implements SupervisedRun
 		return command.start(selection.path)
 	end 'start'
 
-	// workerEnd takes in what a worker reports until it ends.
-	function workerEnd(mutates self, consumes worker WorkerStarted) returns WorkerEnd
+	// workerEnd takes in what a worker that runs in pass reports until it ends.
+	function workerEnd(mutates self, consumes worker WorkerStarted, pass toolchild.WorkPass) returns WorkerEnd
 		match consumes worker 'worker'
-			running(child) then return self.reportsOf(child)
+			running(child) then return self.reportsOf(child, pass: pass)
 			unstarted(reason) then return WorkerEnd.refused(reason.clone())
 		end 'worker'
 	end 'workerEnd'
 
-	function reportsOf(mutates self, consumes started toolchild.ToolChild) returns WorkerEnd
+	// reportsOf reads a worker to its end. Of one that runs a case together with the others of its compile nothing is taken but
+	// its verdict: the case has its result.
+	function reportsOf(mutates self, consumes started toolchild.ToolChild, pass toolchild.WorkPass) returns WorkerEnd
 		var child = started
-		var output = try child.process.takeStdout() otherwise panic("{run.command()}: the output of a worker just started is not taken yet")
+		let output = try child.process.takeStdout() otherwise panic("{run.command()}: the output of a worker just started is not taken yet")
 		let errors = try child.process.takeStderr() otherwise panic("{run.command()}: the error output of a worker just started is not taken yet")
-		let heldText = async passedErrors(errors)
+		let bound = Option.none as Option with WaitDeadlineMs if pass == toolchild.WorkPass.none else Option.some(table.silentChildBound)
+		var reading = ChildReading.of(output, errors: errors, boundMs: bound)
+		let takes = pass != toolchild.WorkPass.together
 		var open = project.CountList.create(0)
 		var verdict = Option.none as Option with ExitCode
-		while true 'reports'
-			let read = try output.readLine() otherwise break 'reports'
-			match consumes read 'read'
-				line(text) then self.takeLine(text, open: open, verdict: verdict)
-				ended then break 'reports'
-			end 'read'
-		end 'reports'
+		var held = ""
+		var silent = false
+		while true 'reading'
+			match consumes reading.next(child.process) 'said'
+				reported(line) then self.takeReported(line, takes: takes, open: open, verdict: verdict)
+				complained(line) then held = passedLine(line, held: held, passes: takes)
+				silent then silent = true
+				ended then break 'reading'
+			end 'said'
+		end 'reading'
 		var ending = Option.none as Option with String
 		match consumes child.end() 'end'
 			ended(status) then ending = endedWith(status, verdict: verdict)
 			lost(reason) then ending = Option.some(reason.clone())
 			notEnded(reason) then ending = Option.some(reason.clone())
 		end 'end'
-		let held = await heldText
+		if silent then ending = Option.some(table.silentWords())
 		// An order ends the workers too: nothing is made of how one ended then.
 		scratch.runsOn(scratches)
 		if ending.isSome() then scratch.removeEndedScratches()
-		if ending.isSome() then return WorkerEnd.died(WorkerDeath.make(ending.unwrap(), text: trimSpace(held).clone(), open: open))
-		if held != "" then printError(held)
+		if ending.isSome() 'died'
+			let how = ending.clone().unwrap()
+			let ended = how if silent else "died ({how})"
+			return WorkerEnd.died(WorkerDeath.make(ended.clone(), text: trimSpace(held).clone(), record: replayRecordOf(reading.marks, pass: pass, silent: silent), open: open))
+		end 'died'
+		if held != "" and takes then printError(held)
 		return WorkerEnd.judged(verdict.unwrap())
 	end 'reportsOf'
+
+	// takeReported takes in a line of a worker's standard output where takes says to, and else its verdict alone.
+	function takeReported(mutates self, line String, takes bool, mutates open project.CountList, mutates verdict Option with ExitCode)
+		if takes 'taken'
+			self.takeLine(line, open: open, verdict: verdict)
+			return
+		end 'taken'
+		takeVerdict(line, verdict: verdict)
+	end 'takeReported'
 
 	// takeLine takes in a line of a worker's standard output, and passes on one that is no report.
 	function takeLine(mutates self, line String, mutates open project.CountList, mutates verdict Option with ExitCode)
@@ -417,25 +487,37 @@ function closeCase(mutates open project.CountList, serial Count)
 	end 'open'
 end 'closeCase'
 
-// passedErrors passes on what a worker writes on its standard error, up to the first line of a death's text, and gives that
-// line and every one after it.
-function passedErrors(consumes reader ChildOutputReader) returns String
-	var owned = reader
-	var held = ""
-	while true 'errors'
-		let read = try owned.readLine() otherwise break 'errors'
-		match consumes read 'read'
-			line(text) then held = passedLine(text, held: held)
-			ended then break 'errors'
-		end 'read'
-	end 'errors'
-	return held
-end 'passedErrors'
+// replayRecordOf is what the death of a worker that ran in pass says of what it was at, "" for one that recorded nothing.
+function replayRecordOf(marks table.OpenWork, pass toolchild.WorkPass, silent bool) returns String
+	if not marks.asked() then return ""
+	return match pass 'pass'
+		none gives ""
+		alone gives "It {"was ended" if silent else "died"} {marks.sentence()}."
+		together gives marks.togetherWords()
+		both gives panic("driver: a worker of a run makes one pass at most")
+	end 'pass'
+end 'replayRecordOf'
 
-// passedLine is the held text of a death after one more line of standard error, which is passed on where it is no part of it.
-function passedLine(line String, held String) returns String
+// takeVerdict keeps the verdict that line reports, where it reports one.
+function takeVerdict(line String, mutates verdict Option with ExitCode)
+	let parsed = parsedWorkerLine(line)
+	if not parsed.isSome() then return
+	match consumes parsed.unwrap() 'message'
+		verdict(code) then verdict = Option.some(code)
+		said or
+		began or
+		waiting or
+		ended or
+		listed or
+		told then break
+	end 'message'
+end 'takeVerdict'
+
+// passedLine is the held text of a death after one more line of standard error, which is passed on where it is no part of it
+// and passes says to.
+function passedLine(line String, held String, passes bool) returns String
 	if held != "" or startsDeathText(line) then return "{held}{line}{newlineText}"
-	printError("{line}{newlineText}")
+	if passes then printError("{line}{newlineText}")
 	return ""
 end 'passedLine'
 

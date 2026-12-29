@@ -1,0 +1,180 @@
+let ReplayedMarkerName = "ran.txt"
+
+let DescribedMarkerName = "described.txt"
+
+let ProgressName = "progress"
+
+let ProjectFileLine = "project-file\n"
+
+let StoppedLine = "@run-worker\tstopped\t."
+
+let AskedLine = "@run-worker\tasked\t."
+
+// The target that the builds of these cases are for, which no run of theirs needs.
+let ReplayTargetFlag = "--target=wasm32-wasi"
+
+// A program that leaves a file where it ran.
+function replayMarkingProgram(marker String) returns String
+	return "function main() returns ExitCode\n\tlet marker = try FilePath.from(\"{marker}\") otherwise panic(\"the marker's path\")\n\ttry File.writeText(marker, content: \"ran\") otherwise panic(\"the marker\")\n\treturn 0\nend 'main'\n"
+end 'replayMarkingProgram'
+
+function replayAloneAsk(staged harness.CommandCase, more String = "") returns String
+	return harness.askFlag(staged.root, lines: "{harness.askSetting(harness.AskPassName, value: harness.PassAlone)}{more}")
+end 'replayAloneAsk'
+
+function expectReplaySucceeded(ran MxCollectedOutput, what String)
+	if not ran.succeeded() then panic("{what} {ran.status.description()}, wrote to stdout: {ran.stdout} and to stderr: {ran.stderr}")
+end 'expectReplaySucceeded'
+
+test 'a replay of a build places nothing, and leaves the output and its record as they were'
+	let staged = harness.CommandCase.stagedProgram("cli-replay-build", program: harness.helloProgram())
+	let output = staged.outsideTreeOutput()
+	let flag = "--output={output}"
+	let build = [harness.BuildCommandName, harness.StagedProgramFileName, flag.clone(), ReplayTargetFlag]
+	expectReplaySucceeded(staged.run(build), what: "the build")
+	let built = staged.tree.join("{output}.wasm")
+	let before = harness.fileBytes(built)
+	harness.writeStagedFile(staged.tree.join(harness.StagedProgramFileName), content: "function main() returns ExitCode\n\tprint(\"changed\\n\")\n\treturn 0\nend 'main'\n")
+	var replay = [replayAloneAsk(staged)]
+	replay.append(build.clone())
+	let replayed = staged.run(replay)
+	expectReplaySucceeded(replayed, what: "the replay of the build")
+	if not replayed.stdout.isEmpty() then panic("the replay says that it built: {replayed.stdout}")
+	if harness.marksIn(replayed.stderr).count() == 0 then panic("the replay recorded nothing: {replayed.stderr}")
+	if harness.fileBytes(built) != before then panic("the replay placed an executable over the output")
+	let again = staged.run(build)
+	expectReplaySucceeded(again, what: "the build after the replay")
+	if not again.stdout.startsWith(harness.CompiledReportPrefix) then panic("the replay kept a record of its build, which the build after it took: {again.stdout}")
+	staged.discard()
+end 'a replay of a build places nothing, and leaves the output and its record as they were'
+
+test 'a replay of execute never reaches the program'
+	let staged = harness.CommandCase.stagedProgram("cli-replay-execute", program: replayMarkingProgram(ReplayedMarkerName))
+	let replayed = staged.run([replayAloneAsk(staged), harness.ExecuteCommandName, harness.StagedProgramFileName])
+	expectReplaySucceeded(replayed, what: "the replay of execute")
+	if File.exists(staged.tree.join(ReplayedMarkerName)) then panic("the replay of execute ran the program")
+	expectReplaySucceeded(staged.run([harness.ExecuteCommandName, harness.StagedProgramFileName]), what: "execute")
+	if not File.exists(staged.tree.join(ReplayedMarkerName)) then panic("execute did not run the program")
+	staged.discard()
+end 'a replay of execute never reaches the program'
+
+test 'a replay of test compiles the tests and runs none'
+	let tests = "test 'leaves a file'\n\tlet marker = try FilePath.from(\"{ReplayedMarkerName}\") otherwise panic(\"the marker's path\")\n\ttry File.writeText(marker, content: \"ran\") otherwise panic(\"the marker\")\n\tif not File.exists(marker) then panic(\"no marker\")\nend 'leaves a file'\n"
+	let files = [harness.TreeFile.make("probe.maxtest", content: tests), harness.TreeFile.make(harness.StagedProgramFileName, content: harness.helloProgram())]
+	let staged = harness.CommandCase.stagedIn("cli-replay-test", files: files)
+	let replayed = staged.run([replayAloneAsk(staged), "test"])
+	expectReplaySucceeded(replayed, what: "the replay of test")
+	if not replayed.stdout.isEmpty() then panic("the replay of test reports tests: {replayed.stdout}")
+	if harness.marksIn(replayed.stderr).count() == 0 then panic("the replay recorded nothing: {replayed.stderr}")
+	staged.discard()
+end 'a replay of test compiles the tests and runs none'
+
+// The program of the project file leaves a file, and then describes the build.
+function describingProjectFile() returns String
+	return "export function build() returns ExitCode\n\tlet marker = try FilePath.from(\"{DescribedMarkerName}\") otherwise panic(\"the marker's path\")\n\ttry File.writeText(marker, content: \"ran\") otherwise panic(\"the marker\")\n\tBuild.build(\".\", output: \"program\")\n\treturn 0\nend 'build'\n"
+end 'describingProjectFile'
+
+function stagedReplayProject(caseDirName String) returns harness.CommandCase
+	let files = [harness.TreeFile.make(harness.StagedProjectFileName, content: describingProjectFile()), harness.TreeFile.make(harness.StagedProgramFileName, content: harness.helloProgram())]
+	return harness.CommandCase.stagedIn(caseDirName, files: files)
+end 'stagedReplayProject'
+
+test 'a replay stops before a project file\'s program where its ask does not allow the run'
+	let staged = stagedReplayProject("cli-replay-project-stopped")
+	let progress = staged.root.join(ProgressName)
+	var overrides = EnvMap.create()
+	overrides.upsert("MAXON_TEST_PROGRESS", value: "{progress.path}")
+	let replayed = staged.runWithEnvironment([replayAloneAsk(staged), harness.BuildCommandName, ReplayTargetFlag], overrides: overrides)
+	expectReplaySucceeded(replayed, what: "the replay of the build of a project")
+	if File.exists(staged.tree.join(DescribedMarkerName)) then panic("the replay ran the project file's program")
+	if not harness.marksIn(replayed.stderr).contains(StoppedLine) then panic("the replay does not say that it stopped: {replayed.stderr}")
+	if File.exists(progress) then panic("the replay says that it ran a project file's program: {harness.fileText(progress)}")
+	staged.discard()
+end 'a replay stops before a project file\'s program where its ask does not allow the run'
+
+test 'a replay that may runs a project file\'s program, says so first, and places nothing'
+	let staged = stagedReplayProject("cli-replay-project-run")
+	let progress = staged.root.join(ProgressName)
+	var overrides = EnvMap.create()
+	overrides.upsert("MAXON_TEST_PROGRESS", value: "{progress.path}")
+	let allowed = replayAloneAsk(staged, more: harness.askSetting(harness.AskRunsName, value: "true"))
+	let replayed = staged.runWithEnvironment([allowed, harness.BuildCommandName, ReplayTargetFlag], overrides: overrides)
+	expectReplaySucceeded(replayed, what: "the replay of the build of a project")
+	if not File.exists(staged.tree.join(DescribedMarkerName)) then panic("the replay did not run the project file's program")
+	if File.exists(staged.tree.join("program.wasm")) then panic("the replay placed an executable")
+	if not File.exists(progress) or harness.fileText(progress) != ProjectFileLine then panic("the replay does not say that it ran a project file's program")
+	staged.discard()
+end 'a replay that may runs a project file\'s program, says so first, and places nothing'
+
+test 'a build says before it runs a project file\'s program that it is to run it'
+	let staged = stagedReplayProject("cli-replay-project-told")
+	let progress = staged.root.join(ProgressName)
+	var overrides = EnvMap.create()
+	overrides.upsert("MAXON_TEST_PROGRESS", value: "{progress.path}")
+	expectReplaySucceeded(staged.runWithEnvironment([harness.BuildCommandName, ReplayTargetFlag], overrides: overrides), what: "the build of a project")
+	if not File.exists(progress) or harness.fileText(progress) != ProjectFileLine then panic("the build does not say that it ran a project file's program")
+	staged.discard()
+end 'a build says before it runs a project file\'s program that it is to run it'
+
+function replayedModules() returns harness.TreeFileArray
+	var files = harness.TreeFileArray.create(0)
+	files.push(harness.TreeFile.make(harness.StagedProgramFileName, content: "function main() returns ExitCode\n\tlet n = first.twice(1) as second.Num\n\t_ = second.twice(n)\n\treturn 0\nend 'main'\n"))
+	for module in ["first", "second"] 'modules'
+		files.push(harness.TreeFile.make("{module}/Part.maxon", content: "export typealias Num = int(0 to 1000)\n\nexport function twice(n Num) returns Num\n\treturn (n + n) mod 1000 as Num\nend 'twice'\n"))
+	end 'modules'
+	return files
+end 'replayedModules'
+
+// The command replays with its standard input held open, as it has it from a parent that ends it by closing it.
+function replayedHeld(staged harness.CommandCase, command String, processors String)
+	var overrides = EnvMap.create()
+	overrides.upsert("MAXON_MAX_PROCS", value: processors.clone())
+	let what = "the replay of {command} on '{processors}' processors"
+	var compiler = harness.spawnedToEnd([harness.ExitOnStdinEofFlag, replayAloneAsk(staged), command.clone(), ".", ReplayTargetFlag], staged: staged, what: what, overrides: overrides)
+	var said = harness.ErrorRead.beside(compiler, what: what)
+	let ended = try compiler.wait(WaitDeadline.within(harness.OrderBoundMs)) otherwise (e) 'unended'
+		let report = said.unended(harness.OrderBoundMs, since: "its start", failure: e)
+		compiler.release()
+		panic("{report}")
+	end 'unended'
+	let errors = said.text()
+	compiler.release()
+	if not ended.exitCode().holds(0) then panic("{what} {ended.description()}: {errors}")
+	let marks = harness.marksIn(errors)
+	if marks.count() == 0 or marks.get(0) != AskedLine then panic("{what} does not say first that it took the ask")
+	if harness.stageMarksIn(errors, what: what) == 0 then panic("{what} recorded no stage")
+end 'replayedHeld'
+
+test 'a replay of check runs one task at a time with its standard input held open, on one processor and on all'
+	let staged = harness.CommandCase.stagedIn("cli-replay-held-check", files: replayedModules())
+	replayedHeld(staged, command: harness.CheckCommandName, processors: "1")
+	replayedHeld(staged, command: harness.CheckCommandName, processors: "")
+	staged.discard()
+end 'a replay of check runs one task at a time with its standard input held open, on one processor and on all'
+
+test 'a replay of build runs one task at a time with its standard input held open, on one processor and on all'
+	let staged = harness.CommandCase.stagedIn("cli-replay-held-build", files: replayedModules())
+	replayedHeld(staged, command: harness.BuildCommandName, processors: "1")
+	replayedHeld(staged, command: harness.BuildCommandName, processors: "")
+	staged.discard()
+end 'a replay of build runs one task at a time with its standard input held open, on one processor and on all'
+
+test 'an ask that asks no record writes no line'
+	let staged = harness.CommandCase.stagedProgram("cli-replay-off", program: harness.helloProgram())
+	for command in [harness.CheckCommandName, harness.BuildCommandName] 'commands'
+		let ran = staged.run([harness.askFlag(staged.root, lines: ""), command.clone(), harness.StagedProgramFileName, ReplayTargetFlag])
+		expectReplaySucceeded(ran, what: command)
+		if not ran.stderr.isEmpty() then panic("{command}, asked no record, wrote: {ran.stderr}")
+	end 'commands'
+	staged.discard()
+end 'an ask that asks no record writes no line'
+
+test 'a death planted in the environment is none of a command that no parent asked for it'
+	let staged = harness.CommandCase.stagedProgram("cli-replay-plain", program: harness.helloProgram())
+	var overrides = EnvMap.create()
+	overrides.upsert("MAXON_WORKER_DEATH", value: "@parse=panic")
+	let built = staged.runWithEnvironment([harness.BuildCommandName, harness.StagedProgramFileName, "--output={staged.outsideTreeOutput()}", ReplayTargetFlag], overrides: overrides)
+	expectReplaySucceeded(built, what: "the build")
+	if not built.stderr.isEmpty() then panic("the build wrote: {built.stderr}")
+	staged.discard()
+end 'a death planted in the environment is none of a command that no parent asked for it'

@@ -48,14 +48,20 @@ function inTurnsChild(work TurnsWork)
 	jsonrpc.endInput(input)
 end 'inTurnsChild'
 
-function runTurnsChild(name String, processors String)
-	let image = try Process.executablePath() otherwise panic("turns: the running test has no path")
+// respawnedTests starts a child that runs the tests of this process again, with the variables of environment beside its own.
+function respawnedTests(environment EnvMap, what String) returns StreamingSubprocess
+	let image = try Process.executablePath() otherwise panic("{what}: the running test has no path")
 	let words = CommandLine.args()
-	let given = (try words.slice(1, endIndex: words.count()) otherwise panic("turns: the running test has no name")).toArray()
+	let given = (try words.slice(1, endIndex: words.count()) otherwise panic("{what}: the running test has no name")).toArray()
+	let child = try StreamingSubprocess.spawnWithEnvironment(Executable.path(image), arguments: given, workingDirectory: WorkingDirectory.inherit, environment: Environment.inheritUpdating(environment.clone())) otherwise panic("{what}: the child did not start")
+	return child
+end 'respawnedTests'
+
+function runTurnsChild(name String, processors String)
 	var environment = EnvMap.create()
 	environment.upsert(turnsChildVariable.clone(), value: "{name} {processors}")
 	environment.upsert(ir.maxProcsVariable.clone(), value: processors.clone())
-	var child = try StreamingSubprocess.spawnWithEnvironment(Executable.path(image), arguments: given, workingDirectory: WorkingDirectory.inherit, environment: Environment.inheritUpdating(environment)) otherwise panic("turns: the child of {name} did not start")
+	var child = respawnedTests(environment, what: "turns: {name}")
 	var output = try child.takeStdout() otherwise panic("turns: the child's output cannot be taken")
 	let errors = async readWhole(try child.takeStderr() otherwise panic("turns: the child's errors cannot be taken"))
 	let said = match consumes try output.readLineWithin(turnsWorkDone.byteLength() as LineCap) otherwise panic("turns: the child's output cannot be read") 'line'

@@ -1,0 +1,91 @@
+// The silence that a replaying child is ended for: one with a stage open, once it has said that it records, and no other.
+
+// silentChildVariable names, for a child, the one piece of work that it was started for.
+let silentChildVariable = "SILENT_CHILD"
+
+let silentChildBoundMs = 300 as WaitDeadlineMs
+
+// silentChildSleepMs is past the bound several times over, for a child that is not to be ended.
+let silentChildSleepMs = 1200
+
+let hungChildSleepMs = 60000
+
+typealias SilentChildWork = function()
+
+// SilentChildBecame is whether a child was ended for its silence, and what it then had open.
+type SilentChildBecame
+	var ended as bool
+	var at as String
+
+	static function make(ended bool, consumes at String) returns SilentChildBecame
+		return SilentChildBecame{ended: ended, at: at}
+	end 'make'
+end 'SilentChildBecame'
+
+// inSilentChild runs work, called name, in a child that runs the tests of this process again, of whose work only this does
+// anything, and is in the parent what became of the child.
+function inSilentChild(name String, work SilentChildWork) returns Option with SilentChildBecame
+	let asked = try Process.environmentVariable(silentChildVariable) otherwise ""
+	if asked == name 'child'
+		work()
+		return Option.none
+	end 'child'
+	if asked != "" then return Option.none
+	var environment = EnvMap.create()
+	environment.upsert(silentChildVariable.clone(), value: name.clone())
+	var child = respawnedTests(environment, what: "childreading: {name}")
+	let output = try child.takeStdout() otherwise panic("childreading: the child's output cannot be taken")
+	let errors = try child.takeStderr() otherwise panic("childreading: the child's errors cannot be taken")
+	var reading = ChildReading.of(output, errors: errors, boundMs: Option.some(silentChildBoundMs))
+	var silent = false
+	while true 'reading'
+		match consumes reading.next(child) 'said'
+			silent then silent = true
+			ended then break 'reading'
+			reported or
+			complained then continue 'reading'
+		end 'said'
+	end 'reading'
+	_ = try child.wait(WaitDeadline.within(hungChildSleepMs as WaitDeadlineMs)) otherwise panic("childreading: the child of {name} does not end")
+	child.release()
+	return Option.some(SilentChildBecame.make(silent, at: reading.marks.sentence()))
+end 'inSilentChild'
+
+function recordsAStageAndFallsSilent()
+	table.Mark.asked.write()
+	table.Mark.stageBegan(1, doing: "lowering", module: "app/a", subject: "").write()
+	sleep(hungChildSleepMs)
+end 'recordsAStageAndFallsSilent'
+
+function isSilentBetweenStages()
+	table.Mark.asked.write()
+	table.Mark.stageBegan(1, doing: "lowering", module: "app/a", subject: "").write()
+	table.Mark.stageEnded(1).write()
+	sleep(silentChildSleepMs)
+end 'isSilentBetweenStages'
+
+function neverSaysThatItRecords()
+	table.Mark.stageBegan(1, doing: "lowering", module: "app/a", subject: "").write()
+	sleep(silentChildSleepMs)
+end 'neverSaysThatItRecords'
+
+test 'a child that records a stage and falls silent is ended, and its record names the stage'
+	let became = inSilentChild("hung", work: recordsAStageAndFallsSilent)
+	if not became.isSome() then return
+	let found = became.unwrap()
+	if not found.ended or found.at != "while lowering `app/a`" then panic("childreading: a silent child is not ended with what it had open: {found.ended}, {found.at}")
+end 'a child that records a stage and falls silent is ended, and its record names the stage'
+
+test 'a child that is silent between stages is not ended'
+	let became = inSilentChild("between", work: isSilentBetweenStages)
+	if not became.isSome() then return
+	let found = became.unwrap()
+	if found.ended then panic("childreading: a child with no stage open was ended, {found.at}")
+end 'a child that is silent between stages is not ended'
+
+test 'a child that never said that it records is not ended'
+	let became = inSilentChild("unasked", work: neverSaysThatItRecords)
+	if not became.isSome() then return
+	let found = became.unwrap()
+	if found.ended then panic("childreading: a child that records nothing was ended, {found.at}")
+end 'a child that never said that it records is not ended'

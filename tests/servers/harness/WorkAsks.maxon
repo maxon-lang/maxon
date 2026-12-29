@@ -1,0 +1,59 @@
+// What a case does with the ask of a child (the file of `--run-worker=`) and with the lines that a child asked to record what
+// it is at writes on its standard error.
+
+public let RunWorkerPrefix = "--run-worker="
+
+public let PassAlone = "alone"
+
+public let PassTogether = "together"
+
+public let AskPassName = "work-pass"
+
+public let AskRunsName = "work-runs"
+
+public let AskPlantName = "work-plant"
+
+let AskFileName = "ask"
+
+let MarkLead = "@run-worker\t"
+
+let StageLead = "@run-worker\tstage\t"
+
+let StageEndedLead = "@run-worker\tstageEnded\t"
+
+// askSetting is a line of an ask's file.
+public function askSetting(name String, value String) returns String
+	return "setting\t{name}\t{value}\n"
+end 'askSetting'
+
+// askFlag writes the lines of an ask to a file below dir and is the flag that gives it to a command.
+public function askFlag(dir FilePath, lines String) returns String
+	let file = dir.join(AskFileName)
+	writeStagedFile(file, content: lines)
+	return "{RunWorkerPrefix}{file.path}"
+end 'askFlag'
+
+// marksIn are the lines of errors that are the record's.
+public function marksIn(errors String) returns StringArray
+	var marks = StringArray.create(0)
+	for line in withoutCarriageReturns(errors).split(LineFeed) 'lines'
+		if line.startsWith(MarkLead) then marks.push(line.clone())
+	end 'lines'
+	return marks
+end 'marksIn'
+
+// stageMarksIn are the stages that the record of errors begins, and it stops the case where one begins while another is open.
+public function stageMarksIn(errors String, what String) returns Count
+	var open = false
+	var stages = 0 as Count
+	for line in marksIn(errors) 'marks'
+		if line.startsWith(StageEndedLead) 'ended'
+			open = false
+		end 'ended' else if line.startsWith(StageLead) 'began'
+			if open then panic("{what} had two stages open at once, the second at: {line}")
+			open = true
+			stages = try stages + 1 otherwise panic("{what} has more stages than a count holds")
+		end 'began'
+	end 'marks'
+	return stages
+end 'stageMarksIn'

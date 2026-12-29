@@ -54,6 +54,72 @@ enum Stage
 	kept
 end 'Stage'
 
+// StageNames is the finest thing that the record of a stage's work names (table.Mark): a function or a declaration by the
+// doors of the stage's walks, and else its module, or what the compile is of.
+enum StageNames
+	functions
+	declarations
+	module
+	program
+end 'StageNames'
+
+function namesOf(stage Stage) returns StageNames
+	return match stage 's'
+		parse or
+		resolve gives StageNames.declarations
+		bodies or
+		verify or
+		lower or
+		inline or
+		emit gives StageNames.functions
+		settle or
+		aliases or
+		declare or
+		constantOrder or
+		constants or
+		keep gives StageNames.module
+		scan or
+		reach or
+		parsed or
+		resolveSet or
+		order or
+		entry or
+		endCheck or
+		program or
+		link or
+		kept gives StageNames.program
+	end 's'
+end 'namesOf'
+
+// doingOf is what a report says a compile was doing in stage, ahead of the name of what it did it to.
+function doingOf(stage Stage) returns String
+	return match stage 's'
+		scan gives "scanning the library for"
+		parse gives "parsing"
+		reach gives "reaching the library of"
+		parsed gives "joining the parses of"
+		resolve gives "resolving"
+		resolveSet gives "choosing the library modules to resolve for"
+		order gives "ordering the modules of"
+		settle gives "settling"
+		aliases gives "typing the aliases of"
+		declare gives "declaring"
+		entry gives "finding the entry of"
+		constantOrder gives "ordering the constants of"
+		constants gives "evaluating the constants of"
+		bodies gives "checking"
+		verify gives "verifying"
+		endCheck gives "ending the check of"
+		lower gives "lowering"
+		inline gives "inlining"
+		program gives "preparing the code of"
+		emit gives "emitting"
+		link gives "linking"
+		keep gives "caching"
+		kept gives "ending the cache writes of"
+	end 's'
+end 'doingOf'
+
 // Goal is how far a compile goes, and what it ends with.
 enum Goal
 	// declared stops after the constants.
@@ -524,31 +590,7 @@ end 'endsInProjectTask'
 
 // isModuleStage is whether a stage is of one module, as against a stage of the project as a whole.
 function isModuleStage(stage Stage) returns bool
-	return match stage 's'
-		scan gives false
-		parse gives true
-		reach gives false
-		parsed gives false
-		resolve gives true
-		resolveSet gives false
-		order gives false
-		settle gives true
-		aliases gives true
-		declare gives true
-		entry gives false
-		constantOrder gives true
-		constants gives true
-		bodies gives true
-		verify gives true
-		endCheck gives false
-		lower gives true
-		inline gives true
-		program gives false
-		emit gives true
-		link gives false
-		keep gives true
-		kept gives false
-	end 's'
+	return namesOf(stage) != StageNames.program
 end 'isModuleStage'
 
 // phaseOfStage is the phase of a stage of one module: the segment of its module's slots that its task writes, which is its
@@ -929,9 +971,9 @@ function execute(mutates run Run, mutates p ast.Project, memory project.SourceFi
 		var state = TaskState.skipped
 		if outcome.opens(stage, refused: run.graph.taskAt(t).refused, stopped: false, judges: judgesDiscards(run.compile.goal, options: run.compile.options)) 'run'
 			var timing = TaskTiming.of(run.compile.options)
-			timing.startClock()
+			timing.begins(t, stage: stage, module: runModuleDisplay(run, task: t), subject: stageSubject(run.compile, stage: stage))
 			runTask(run, p: p, task: t, outcome: outcome, stamps: stamps, memory: memory, timing: timing, earlier: earlier, errs: taskErrors)
-			timing.stopClock(t)
+			timing.ends(t)
 			if run.timings.enabled then chargeTask(run.timings, stage: stage, module: run.graph.taskAt(t).module, timing: timing)
 			state = outcome.ended(taskErrors, stage: stage)
 		end 'run'
@@ -941,6 +983,16 @@ function execute(mutates run Run, mutates p ast.Project, memory project.SourceFi
 		t = t + 1
 	end 'tasks'
 end 'execute'
+
+// runModuleDisplay is how the record names the module of task, "" for a task of the project.
+function runModuleDisplay(run Run, task Count) returns String
+	if not isModuleStage(run.graph.taskAt(task).stage) then return ""
+	let slot = run.compile.compiled.slotOf(run.graph.taskAt(task).module)
+	match try run.work.get(slot) otherwise panic("Run.work: an index past the end") 'held'
+		some(w) then return w.display.clone()
+		none then panic("driver: a module task ran for an unstationed module")
+	end 'held'
+end 'runModuleDisplay'
 
 // outcomeBefore is what a task's inputs, which ran before it, gave it, merged; for a task that waits on nothing, what the
 // start of the compile gives.

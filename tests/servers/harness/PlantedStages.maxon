@@ -1,0 +1,72 @@
+// The stages of the compiler, as the cases that plant a death at each see them: the roster that the compiler prints where a plant
+// names none, and a table's rows, one for each.
+
+public let WorkerDeathVariable = "MAXON_WORKER_DEATH"
+
+let NoSuchStage = "nosuch"
+
+let RosterLead = "its stages are "
+
+let ItDiedLead = "It died while "
+
+// compilerStages are the stages that the compiler under test says it has, refusing a plant at one that it has none of.
+public function compilerStages() returns StringArray
+	let staged = CommandCase.stagedProgram("stage-roster", program: helloProgram())
+	let plant = askSetting(AskPlantName, value: "@{NoSuchStage}=panic")
+	let ran = staged.run([askFlag(staged.root, lines: plant), CheckCommandName, StagedProgramFileName])
+	staged.discard()
+	let said = withoutCarriageReturns(ran.stderr).trim().clone()
+	let parts = said.split(RosterLead)
+	if ran.succeeded() or parts.count() != 2 then panic("the compiler lists no stages where a plant names none. It {ran.status.description()} and wrote: {said}")
+	var stages = StringArray.create(0)
+	for name in parts.get(1).split(", ") 'stages'
+		stages.push(name.clone())
+	end 'stages'
+	return stages
+end 'compilerStages'
+
+// PlantedStage is a row of a table: the stage, the entry that plants a death at it, and what the report says the compiler was
+// doing, or why no compile of the table's kind comes to the stage.
+public type PlantedStage
+	public let stage as String
+	public let plant as String
+	public let reached as bool
+	public let said as String
+
+	public static function at(stage String, plant String, said String) returns PlantedStage
+		return PlantedStage{stage: stage.clone(), plant: plant.clone(), reached: true, said: said.clone()}
+	end 'at'
+
+	public static function never(stage String, why String) returns PlantedStage
+		return PlantedStage{stage: stage.clone(), plant: "@{stage}=panic", reached: false, said: why.clone()}
+	end 'never'
+end 'PlantedStage'
+
+public typealias PlantedStageTable = Array with PlantedStage
+
+public function plantedStageRow(table PlantedStageTable, stage String) returns PlantedStage
+	for row in table 'rows'
+		if row.stage == stage then return row.clone()
+	end 'rows'
+	panic("the table has no row for the stage {stage}")
+end 'plantedStageRow'
+
+// expectRowsAreStages holds a table to one row for each stage of the compiler, in the compiler's order.
+public function expectRowsAreStages(table PlantedStageTable)
+	var rows = StringArray.create(0)
+	for row in table 'rows'
+		rows.push(row.stage.clone())
+	end 'rows'
+	let stages = compilerStages()
+	if rows.joined(separator: " ") != stages.joined(separator: " ") then panic("the table's rows are not the stages of the compiler, {stages.joined(separator: " ")}: {rows.joined(separator: " ")}")
+end 'expectRowsAreStages'
+
+// diedWhileLines are the lines of output that say what a compiler was at where it died, without their indent.
+public function diedWhileLines(output String) returns StringArray
+	var said = StringArray.create(0)
+	for line in FilePath.toSlash(withoutCarriageReturns(output)).split(LineFeed) 'lines'
+		let text = line.trim().clone()
+		if text.startsWith(ItDiedLead) then said.push(text.clone())
+	end 'lines'
+	return said
+end 'diedWhileLines'

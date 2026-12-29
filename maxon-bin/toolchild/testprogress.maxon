@@ -1,11 +1,14 @@
-// A run of tests writes how far it is to the file that testProgressVariable names, for the parent that set it: a line
-// `<done> <selected>` each time, both counting tests.
+// A command writes to the file that testProgressVariable names, for the parent that set it. A run of tests writes how far it
+// is, a line `<done> <selected>` each time, both counting tests, and a command that is to run a project file's program says so
+// first, in a line of one word.
 
 export let testProgressVariable = "MAXON_TEST_PROGRESS"
 
 let progressLineEnd = "\n"
 
 let progressSeparator = " "
+
+let projectFileRunWord = "project-file"
 
 export typealias TestCount = int(0 to u64.max)
 
@@ -23,17 +26,35 @@ export type TestProgressCount
 	end 'line'
 end 'TestProgressCount'
 
-// lastTestProgress is the count of the last whole line of text, none where it holds none: a line still being written has
-// no end yet.
+// noteProjectFileRun adds to the file at path the line that says a project file's program is to run. A line that cannot be
+// written is left out, as one of a count is.
+export function noteProjectFileRun(path String)
+	let file = try FilePath.from(path) otherwise return
+	var writer = try FileWriter.openAppend(file) otherwise return
+	try writer.writeAllText("{projectFileRunWord}{progressLineEnd}") otherwise return
+end 'noteProjectFileRun'
+
+// lastTestProgress is the count of the last whole line of text that holds one, none where none does: a line still being
+// written has no end yet.
 export function lastTestProgress(text String) returns Option with TestProgressCount
 	let lines = text.split(progressLineEnd)
-	if lines.count() < 2 then return Option.none
-	let words = lines.get(lines.count() - 2).split(progressSeparator)
+	var last = Option.none as Option with TestProgressCount
+	// What follows the last line end is no whole line.
+	for at in 0 upto lines.count() 'lines'
+		if at + 1 == lines.count() then break 'lines'
+		let count = countOfLine(lines.get(at))
+		if count.isSome() then last = count.clone()
+	end 'lines'
+	return last
+end 'lastTestProgress'
+
+function countOfLine(line String) returns Option with TestProgressCount
+	let words = line.split(progressSeparator)
 	if words.count() != 2 then return Option.none
 	let done = try countNamed(words.get(0)) otherwise return Option.none
 	let selected = try countNamed(words.get(1)) otherwise return Option.none
 	return Option.some(TestProgressCount.of(done, selected: selected))
-end 'lastTestProgress'
+end 'countOfLine'
 
 enum NoCount implements Error
 	notACount

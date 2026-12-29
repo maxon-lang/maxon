@@ -1,0 +1,130 @@
+// A death of the compiler planted at each stage of a compile, in a spec-test run over one case, which the run of the case alone
+// reports with what the compiler was at. A spec test compiles with the build cache of its run.
+
+let SpecStageName = "planted"
+
+// The line of the case's program that declares plantedTarget, as its compile counts it.
+let SpecTargetLine = 4
+
+let SpecStageSource = "typealias Shown = int(0 to 1000)\n\nfunction plantedTarget(n Shown) returns Shown\n\tprint(\"\{n\}\\n\")\n\treturn n\nend 'plantedTarget'\n\nfunction main() returns ExitCode\n\t_ = plantedTarget(2)\n\treturn 0\nend 'main'"
+
+function specStageTable() returns harness.PlantedStageTable
+	let target = "`plantedTarget`, <fragment>:{SpecTargetLine}"
+	return [harness.PlantedStage.at("scan", plant: "@scan:the program=panic", said: "scanning the library for the program"), harness.PlantedStage.at("parse", plant: "@parse:root module=panic", said: "parsing `root module`"), harness.PlantedStage.at("reach", plant: "@reach:the program=panic", said: "reaching the library of the program"), harness.PlantedStage.at("parsed", plant: "@parsed:the program=panic", said: "joining the parses of the program"), harness.PlantedStage.at("resolve", plant: "@resolve:plantedTarget=panic", said: "resolving {target}"), harness.PlantedStage.at("resolveSet", plant: "@resolveSet:the program=panic", said: "choosing the library modules to resolve for the program"), harness.PlantedStage.at("order", plant: "@order:the program=panic", said: "ordering the modules of the program"), harness.PlantedStage.never("settle", why: "it is a stage of the check of a later target, and a spec test is compiled for one"), harness.PlantedStage.at("aliases", plant: "@aliases:root module=panic", said: "typing the aliases of `root module`"), harness.PlantedStage.at("declare", plant: "@declare:root module=panic", said: "declaring `root module`"), harness.PlantedStage.at("entry", plant: "@entry:the program=panic", said: "finding the entry of the program"), harness.PlantedStage.at("constantOrder", plant: "@constantOrder:root module=panic", said: "ordering the constants of `root module`"), harness.PlantedStage.at("constants", plant: "@constants:root module=panic", said: "evaluating the constants of `root module`"), harness.PlantedStage.at("bodies", plant: "@bodies:plantedTarget=panic", said: "checking {target}"), harness.PlantedStage.at("verify", plant: "@verify:plantedTarget=panic", said: "verifying {target}"), harness.PlantedStage.at("endCheck", plant: "@endCheck:the program=panic", said: "ending the check of the program"), harness.PlantedStage.at("lower", plant: "@lower:plantedTarget=panic", said: "lowering {target}"), harness.PlantedStage.at("inline", plant: "@inline:plantedTarget=panic", said: "inlining {target}"), harness.PlantedStage.at("program", plant: "@program:the program=panic", said: "preparing the code of the program"), harness.PlantedStage.at("emit", plant: "@emit:plantedTarget=panic", said: "emitting {target}"), harness.PlantedStage.at("link", plant: "@link:the program=panic", said: "linking the program"), harness.PlantedStage.at("keep", plant: "@keep:root module=panic", said: "caching `root module`"), harness.PlantedStage.at("kept", plant: "@kept:the program=panic", said: "ending the cache writes of the program")]
+end 'specStageTable'
+
+// The row of the stage, run: the case fails with the death and the row's words, or passes where the row says that no compile
+// comes to the stage.
+function expectSpecStage(stage String)
+	let row = harness.plantedStageRow(specStageTable(), stage: stage)
+	let spec = harness.specFile(SpecStageName, cases: [harness.specCase("{SpecStageName}.first", directives: StringArray.create(0), source: SpecStageSource, blocks: [harness.exitCodeBlock(0), harness.stdoutBlock("2")])])
+	let staged = harness.StagedSpecs.stage("cli-spec-stage-{stage}", files: [spec])
+	var overrides = harness.pinnedHashOverrides()
+	overrides.upsert(harness.WorkerDeathVariable, value: row.plant.clone())
+	overrides.upsert(harness.CacheRootVariable, value: "{staged.dir.join("cache").path}")
+	let ran = harness.ranSpecTest(staged, arguments: ["--compile-only", "--target=x64-linux"], environment: Environment.inheritUpdating(overrides))
+	let what = "spec-test with {row.plant}. It {ran.status.description()}, wrote to stdout: {ran.stdout} and to stderr: {ran.stderr}"
+	let said = harness.diedWhileLines(ran.stdout).joined(separator: " | ")
+	if row.reached 'dies'
+		if said != "It died while {row.said}." or not ran.stdout.contains("\n0 passed, 1 failed, ") then panic("{stage} is not reported as `{row.said}`: {what}")
+	end 'dies' else 'passes'
+		if not ran.succeeded() or not said.isEmpty() then panic("{stage} is reached, though {row.said}: {what}")
+	end 'passes'
+	staged.discard()
+end 'expectSpecStage'
+
+test 'the table of spec-test has a row for each stage of the compiler'
+	harness.expectRowsAreStages(specStageTable())
+end 'the table of spec-test has a row for each stage of the compiler'
+
+test 'spec-test names what was compiled at a death in scan'
+	expectSpecStage("scan")
+end 'spec-test names what was compiled at a death in scan'
+
+test 'spec-test names what was compiled at a death in parse'
+	expectSpecStage("parse")
+end 'spec-test names what was compiled at a death in parse'
+
+test 'spec-test names what was compiled at a death in reach'
+	expectSpecStage("reach")
+end 'spec-test names what was compiled at a death in reach'
+
+test 'spec-test names what was compiled at a death in parsed'
+	expectSpecStage("parsed")
+end 'spec-test names what was compiled at a death in parsed'
+
+test 'spec-test names what was compiled at a death in resolve'
+	expectSpecStage("resolve")
+end 'spec-test names what was compiled at a death in resolve'
+
+test 'spec-test names what was compiled at a death in resolveSet'
+	expectSpecStage("resolveSet")
+end 'spec-test names what was compiled at a death in resolveSet'
+
+test 'spec-test names what was compiled at a death in order'
+	expectSpecStage("order")
+end 'spec-test names what was compiled at a death in order'
+
+test 'a compile of spec-test comes to no settle'
+	expectSpecStage("settle")
+end 'a compile of spec-test comes to no settle'
+
+test 'spec-test names what was compiled at a death in aliases'
+	expectSpecStage("aliases")
+end 'spec-test names what was compiled at a death in aliases'
+
+test 'spec-test names what was compiled at a death in declare'
+	expectSpecStage("declare")
+end 'spec-test names what was compiled at a death in declare'
+
+test 'spec-test names what was compiled at a death in entry'
+	expectSpecStage("entry")
+end 'spec-test names what was compiled at a death in entry'
+
+test 'spec-test names what was compiled at a death in constantOrder'
+	expectSpecStage("constantOrder")
+end 'spec-test names what was compiled at a death in constantOrder'
+
+test 'spec-test names what was compiled at a death in constants'
+	expectSpecStage("constants")
+end 'spec-test names what was compiled at a death in constants'
+
+test 'spec-test names what was compiled at a death in bodies'
+	expectSpecStage("bodies")
+end 'spec-test names what was compiled at a death in bodies'
+
+test 'spec-test names what was compiled at a death in verify'
+	expectSpecStage("verify")
+end 'spec-test names what was compiled at a death in verify'
+
+test 'spec-test names what was compiled at a death in endCheck'
+	expectSpecStage("endCheck")
+end 'spec-test names what was compiled at a death in endCheck'
+
+test 'spec-test names what was compiled at a death in lower'
+	expectSpecStage("lower")
+end 'spec-test names what was compiled at a death in lower'
+
+test 'spec-test names what was compiled at a death in inline'
+	expectSpecStage("inline")
+end 'spec-test names what was compiled at a death in inline'
+
+test 'spec-test names what was compiled at a death in program'
+	expectSpecStage("program")
+end 'spec-test names what was compiled at a death in program'
+
+test 'spec-test names what was compiled at a death in emit'
+	expectSpecStage("emit")
+end 'spec-test names what was compiled at a death in emit'
+
+test 'spec-test names what was compiled at a death in link'
+	expectSpecStage("link")
+end 'spec-test names what was compiled at a death in link'
+
+test 'spec-test names what was compiled at a death in keep'
+	expectSpecStage("keep")
+end 'spec-test names what was compiled at a death in keep'
+
+test 'spec-test names what was compiled at a death in kept'
+	expectSpecStage("kept")
+end 'spec-test names what was compiled at a death in kept'

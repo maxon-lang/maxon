@@ -1,0 +1,120 @@
+// What the ask of a child (toolchild.WorkAsk) makes of its compiles: how their options read it, where the doors of a stage and of
+// its walks record it and die as a test plants, and how a child of the command line takes it up.
+
+// takeAsk makes options those of ask, or is why the compiler has no stage that its plant names.
+function takeAsk(mutates options Options, consumes ask toolchild.WorkAsk) returns Option with String
+	if ask.plant.isSome() 'planted'
+		let stage = ask.plant.clone().unwrap().stage.clone()
+		if not isStage(stage) then return Option.some(unknownStage(stage))
+	end 'planted'
+	options.oneTaskAtATime = ask.pass == toolchild.WorkPass.alone or ask.pass == toolchild.WorkPass.both
+	options.work = ask
+	return Option.none
+end 'takeAsk'
+
+function isStage(name String) returns bool
+	for stage in Stage.allCases 'stages'
+		if "{stage}" == name then return true
+	end 'stages'
+	return false
+end 'isStage'
+
+// unknownStage says that a plant names no stage, and lists every one.
+function unknownStage(name String) returns String
+	var stages = StringArray.create(0)
+	for stage in Stage.allCases 'stages'
+		stages.push("{stage}")
+	end 'stages'
+	return "a death is planted at the stage `{name}`, which the compiler has none of; its stages are {stages.joined(separator: ", ")}"
+end 'unknownStage'
+
+// plantOf is the plant that a compile with options dies by: none that keeps from a compile of one task at a time in such a one.
+function plantOf(options Options) returns Option with toolchild.WorkPlant
+	if not options.work.plant.isSome() then return Option.none
+	let plant = options.work.plant.clone().unwrap()
+	if plant.togetherOnly and options.oneTaskAtATime then return Option.none
+	return Option.some(plant)
+end 'plantOf'
+
+// compileWork is what the doors of the walks of a compile with options do, but in the stage of a plant (stageWork).
+function compileWork(options Options) returns ast.Work
+	return ast.Work.of(options.records(), plant: Option.none)
+end 'compileWork'
+
+// stageWork is what the doors of the walks of a task of stage do where a plant names one of them, and none where compileWork
+// answers.
+function stageWork(options Options, stage Stage) returns Option with ast.Work
+	let planted = plantOf(options)
+	if not planted.isSome() then return Option.none
+	let plant = planted.clone().unwrap()
+	if plant.stage != "{stage}" then return Option.none
+	return match plant.name 'named'
+		some(name) gives Option.some(ast.Work.of(options.records(), plant: Option.some(ast.DoorPlant.make(name.clone(), death: plant.death))))
+		none gives Option.none
+	end 'named'
+end 'stageWork'
+
+// diesAtStage dies where plant is at the door of the stage itself: it names no more than the stage, or what the stage's mark
+// names, the module of a stage of one module and else subject.
+function diesAtStage(plant toolchild.WorkPlant, stage Stage, module String, subject String)
+	if plant.stage != "{stage}" then return
+	if plant.name.isSome() 'named'
+		let name = plant.name.clone().unwrap()
+		if name != module and name != subject then return
+	end 'named'
+	plant.death.dies()
+end 'diesAtStage'
+
+let theProgramSubject = "the program"
+
+let theRuntimeSubject = "the runtime"
+
+let theLibrarySubject = "the standard library"
+
+// stageSubject names what the compile c is of, in the mark of stage where it is a stage of the project, and "" for any other.
+// The units of a compile are the runtime's, whose module is the first of its project, or those of the library after it.
+function stageSubject(c Compile, stage Stage) returns String
+	if namesOf(stage) != StageNames.program then return ""
+	if c.goal != Goal.units then return theProgramSubject.clone()
+	return theRuntimeSubject.clone() if c.compiled.moduleAt(0) == 0 else theLibrarySubject.clone()
+end 'stageSubject'
+
+// isAskedAlone is whether the command takes the ask of commandline.runWorkerFlag with no cases of a run beside it.
+function isAskedAlone(command String) returns bool
+	return command == commandline.buildCommandName or command == commandline.checkCommandName or command == commandline.executeCommandName or command == commandline.lspCommandName or command == commandline.testCommandName
+end 'isAskedAlone'
+
+// takeRunAsk takes up the ask of the file that the command line of command gave a child, and writes that it has, ahead of
+// anything it compiles. It is the code of a command that ends there: its file is none, or plants at no stage.
+function takeRunAsk(command String, mutates options Options) returns Option with ExitCode
+	let path = options.worker.clone().unwrap()
+	let alone = isAskedAlone(command)
+	var settings = toolchild.ChildSettings.create(0)
+	var unread = Option.none as Option with String
+	match consumes readSelection(path) 'selection'
+		read(value) then settings = value.settings.clone()
+		refused(reason) then unread = Option.some(reason.clone())
+	end 'selection'
+	// A worker of a run says why of its cases.
+	if unread.isSome() and not alone then return Option.none
+	if unread.isSome() then return Option.some(refusedWorker(command, reason: unread.clone().unwrap()))
+	let ask = toolchild.WorkAsk.of(settings)
+	if not ask.isSome() then return Option.some(refusedAsk(command, reason: "{path} holds an ask that is none", options: options))
+	let taken = ask.clone().unwrap()
+	let pass = taken.pass
+	let refusal = takeAsk(options, ask: taken.clone())
+	if refusal.isSome() then return Option.some(refusedAsk(command, reason: refusal.clone().unwrap(), options: options))
+	if pass != toolchild.WorkPass.none then table.Mark.asked.write()
+	if alone 'alone'
+		options.worker = Option.none
+		// A session goes on after its replay.
+		options.replaysCommand = pass != toolchild.WorkPass.none and command != commandline.lspCommandName
+	end 'alone'
+	return Option.none
+end 'takeRunAsk'
+
+// refusedAsk is the code of a child that refuses its ask, which says why, and which a worker of a run says as its verdict.
+function refusedAsk(command String, reason String, options Options) returns ExitCode
+	let code = refusedWorker(command, reason: reason)
+	return code if isAskedAlone(command) else judged(code, options: options)
+end 'refusedAsk'

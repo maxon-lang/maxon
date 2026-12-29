@@ -31,6 +31,14 @@ union EndTaker
 		end 'taker'
 	end 'takesVerdict'
 
+	function isBuild() returns bool
+		return match self 'taker'
+			build gives true
+			recheck(_) gives false
+			verdict(_) gives false
+		end 'taker'
+	end 'isBuild'
+
 	// compares is whether the end is a verdict whose caller compares what the modules show.
 	function compares() returns bool
 		return match self 'taker'
@@ -188,6 +196,9 @@ end 'Compile'
 // make. What a task of another module reads of the module is the products of its stages (Product).
 type ModuleWork
 	var home as ast.ModuleHome
+	// display names the module in a message and in the record (table.Mark), which the home says no more once a task of the
+	// project has taken it.
+	var display as String
 	var checkState as check.ModuleState
 	// checked is what the module's check made when it ended (checkEnded), and checkStarted whether its check was started.
 	var checked as check.ModuleChecked
@@ -298,7 +309,8 @@ type ModuleWork
 
 	static function make(consumes home ast.ModuleHome) returns ModuleWork
 		let module = home.module
-		return ModuleWork{home: home, checkState: check.ModuleState.make(check.Checker.make(module, typing: ast.Typing.new(module)), entryRole: check.EntryRole.none), checked: check.ModuleChecked.none(), checkStarted: false, checkEnded: false, lowered: ir.IrFunctionList.create(0), interpreted: freeze(ir.IrFunctionList.create(0)), copies: ir.IrFunctionList.create(0), inlineSource: freeze(ir.IrFunctionList.create(0)), code: freeze(ir.IrFunctionList.create(0)), leaves: freeze(opt.Leaves.empty()), verdicts: freeze(opt.InlineVerdicts.of(false)), effects: freeze(opt.ModuleEffects.empty(module)), references: freeze(check.ModuleReferences.empty(module)), runtimeFacts: freeze(Option.none as TakenFacts), unit: backend.CodeUnit.new(), reach: Reach.whole, digests: ModuleDigests.none(), entryName: CacheName.none(), found: FoundEntry.none, functions: freeze(FunctionTable.none()), firstName: CacheName.none(), looked: LookedFunctions.none(), entered: ast.EnteredBodies.none(), pins: Pins.none(), speculated: false, predicted: table.Digest.none(), unconfirmed: false, declaresSound: false, entryFailed: false, checkedParts: TakenParts.none, checkedName: CacheName.none(), checkedFound: FoundChecked.none, restored: Restored.none(module), basis: table.Digest.none(), named: project.CountList.create(0), namesRead: false, words: ast.StringList.create(0), qualifiers: ast.StringList.create(0), statics: ast.StringList.create(0), texts: project.SourceFileList.create(0), earlySites: ast.U32List.create(0), claims: DefineClaims.create(0), order: OrderInputs.none(), draft: ast.SurfaceDraft.none(), lines: 0, parse: HeldParse.none, inactive: freeze(check.TopRefList.create(0)), settling: Option.none, remade: false, remadeReason: "", cutsShort: false}
+		let display = home.display()
+		return ModuleWork{home: home, display: display, checkState: check.ModuleState.make(check.Checker.make(module, typing: ast.Typing.new(module)), entryRole: check.EntryRole.none), checked: check.ModuleChecked.none(), checkStarted: false, checkEnded: false, lowered: ir.IrFunctionList.create(0), interpreted: freeze(ir.IrFunctionList.create(0)), copies: ir.IrFunctionList.create(0), inlineSource: freeze(ir.IrFunctionList.create(0)), code: freeze(ir.IrFunctionList.create(0)), leaves: freeze(opt.Leaves.empty()), verdicts: freeze(opt.InlineVerdicts.of(false)), effects: freeze(opt.ModuleEffects.empty(module)), references: freeze(check.ModuleReferences.empty(module)), runtimeFacts: freeze(Option.none as TakenFacts), unit: backend.CodeUnit.new(), reach: Reach.whole, digests: ModuleDigests.none(), entryName: CacheName.none(), found: FoundEntry.none, functions: freeze(FunctionTable.none()), firstName: CacheName.none(), looked: LookedFunctions.none(), entered: ast.EnteredBodies.none(), pins: Pins.none(), speculated: false, predicted: table.Digest.none(), unconfirmed: false, declaresSound: false, entryFailed: false, checkedParts: TakenParts.none, checkedName: CacheName.none(), checkedFound: FoundChecked.none, restored: Restored.none(module), basis: table.Digest.none(), named: project.CountList.create(0), namesRead: false, words: ast.StringList.create(0), qualifiers: ast.StringList.create(0), statics: ast.StringList.create(0), texts: project.SourceFileList.create(0), earlySites: ast.U32List.create(0), claims: DefineClaims.create(0), order: OrderInputs.none(), draft: ast.SurfaceDraft.none(), lines: 0, parse: HeldParse.none, inactive: freeze(check.TopRefList.create(0)), settling: Option.none, remade: false, remadeReason: "", cutsShort: false}
 	end 'make'
 
 	// startCheck starts the module's check as the order decided it (start).
@@ -819,32 +831,42 @@ type TaskTiming
 	var bodiesChecked as Count
 	// shares splits the task's work and counts what it split.
 	var shares as table.Shares
+	// marks is whether the task's stage is recorded (table.Mark), and plant where a test has the compiler die.
+	var marks as bool
+	var plant as Option with toolchild.WorkPlant
 
 	static function of(options Options) returns TaskTiming
 		let walled = options.timesTasks()
 		let traced = options.trace != ""
+		let marks = options.records()
+		let plant = plantOf(options)
 		if options.measuresCompile() 'on'
-			return TaskTiming{walled: walled, traced: traced, started: 0, nanos: 0, allocatedAt: 0, allocations: 0, lower: table.PhaseClock.start(opt.OptPhase.allCaseNames.count()), emit: backend.EmitClock.start(), inlined: 0, ranges: table.PhaseClock.start(check.rangesPhases), lowered: false, lines: 0, kept: false, parsed: false, declarationsEntered: 0, bodiesChecked: 0, shares: table.Shares.make(options.sharing())}
+			return TaskTiming{walled: walled, traced: traced, started: 0, nanos: 0, allocatedAt: 0, allocations: 0, lower: table.PhaseClock.start(opt.OptPhase.allCaseNames.count()), emit: backend.EmitClock.start(), inlined: 0, ranges: table.PhaseClock.start(check.rangesPhases), lowered: false, lines: 0, kept: false, parsed: false, declarationsEntered: 0, bodiesChecked: 0, shares: table.Shares.make(options.sharing()), marks: marks, plant: plant}
 		end 'on'
-		return TaskTiming{walled: walled, traced: traced, started: 0, nanos: 0, allocatedAt: 0, allocations: 0, lower: table.PhaseClock.off(), emit: backend.EmitClock.off(), inlined: 0, ranges: table.PhaseClock.off(), lowered: false, lines: 0, kept: false, parsed: false, declarationsEntered: 0, bodiesChecked: 0, shares: table.Shares.make(options.sharing())}
+		return TaskTiming{walled: walled, traced: traced, started: 0, nanos: 0, allocatedAt: 0, allocations: 0, lower: table.PhaseClock.off(), emit: backend.EmitClock.off(), inlined: 0, ranges: table.PhaseClock.off(), lowered: false, lines: 0, kept: false, parsed: false, declarationsEntered: 0, bodiesChecked: 0, shares: table.Shares.make(options.sharing()), marks: marks, plant: plant}
 	end 'of'
 
-	// startClock reads the clock as the task starts, where its wall time is timed.
-	function startClock(mutates self)
+	// begins is the door of a stage, which the task of number task runs of module, or of what subject names. The mark is
+	// written before the clock is read, where the task's wall time is timed.
+	function begins(mutates self, task Count, stage Stage, module String, subject String)
+		if marks then table.Mark.stageBegan(task, doing: doingOf(stage), module: module.clone(), subject: subject.clone()).write()
+		if plant.isSome() then diesAtStage(plant.clone().unwrap(), stage: stage, module: module, subject: subject)
 		if walled 'timed'
 			started = Clock.nowNanos() as Count
 			allocatedAt = HeapStats.allocationsMade() as Count
 		end 'timed'
-	end 'startClock'
+	end 'begins'
 
-	// stopClock reads the clock as task ends, where its wall time is timed, and records its span where it is traced.
-	function stopClock(mutates self, task Count)
+	// ends reads the clock as task ends, where its wall time is timed, records its span where it is traced, and ends the mark
+	// of its stage.
+	function ends(mutates self, task Count)
 		if walled 'timed'
 			nanos = try (Clock.nowNanos() as Count) - started otherwise panic("driver: the clock went backwards")
 			allocations = try (HeapStats.allocationsMade() as Count) - allocatedAt otherwise panic("driver: the heap's allocations went backwards")
 		end 'timed'
 		if traced then __Builtins.schedRunLogTask(task, started, try started + nanos otherwise panic("driver: a task ends past the clock"))
-	end 'stopClock'
+		if marks then table.Mark.stageEnded(task).write()
+	end 'ends'
 end 'TaskTiming'
 
 // initialStationed is, by module, whether the module has a station when the compile starts: every compiled module when no
@@ -893,7 +915,10 @@ end 'startedKnown'
 // waited on (ast.viewFrom).
 // Its reads are held to the rule of stage, whose task it is (readRule).
 function taskView(c Compile, known Known, reader String, held Count, stage Stage) returns ast.Project
-	return ast.viewFrom(c.baseFor(stage), models: known.trie(), held: held, reader: reader.clone(), rule: readRule(c.options, stage: stage), names: share(known.names))
+	var view = ast.viewFrom(c.baseFor(stage), models: known.trie(), held: held, reader: reader.clone(), rule: readRule(c.options, stage: stage), names: share(known.names))
+	let planted = stageWork(c.options, stage: stage)
+	if planted.isSome() then view.work = planted.clone().unwrap()
+	return view
 end 'taskView'
 
 // readRule is what the reads of a task of stage are held to: in a compile that holds them (Options.holdsReads), that the stages it
@@ -965,7 +990,7 @@ function moduleTask(c Compile, mutates work ModuleWork, stage Stage, m Count, kn
 		if work.reach == Reach.restored then return Option.some(restoredTask(c, work: work, stage: stage))
 		return Option.none
 	end 'beyond'
-	let reader = "the {stage} of module {m} ({work.home.display()})"
+	let reader = "the {stage} of module {m} ({work.display})"
 	let mark = errs.count()
 	let product = match stage 's'
 		scan panic("driver: scan is a stage of the project")

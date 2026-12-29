@@ -21,9 +21,9 @@ end 'reportSharing'
 let moveCountFileSetting = "moves"
 
 // tellMoveCountFile adds to settings the file of the moves, in the scratch of the run that supervises the workers, and gives it.
-function tellMoveCountFile(run Scratch, mutates settings WorkerSettings) returns String
+function tellMoveCountFile(run Scratch, mutates settings toolchild.ChildSettings) returns String
 	let file = FilePath.joinedSpelling(run.directory, name: moveCountFileName)
-	settings.push(WorkerSetting.make(moveCountFileSetting.clone(), value: file.clone()))
+	settings.push(toolchild.ChildSetting.make(moveCountFileSetting.clone(), value: file.clone()))
 	return file
 end 'tellMoveCountFile'
 
@@ -43,7 +43,7 @@ type TestRun implements SupervisedRun
 	var unlisted as Tally
 	var ledger as Ledger
 	var commandWord as String
-	var carried as WorkerSettings
+	var carried as toolchild.ChildSettings
 	// rerun are the words that run one case of the run again, pins the run's hash pins, and paths the spec files by the number
 	// that a case gives its file, which a death of the compiler on a spec test names them by. mintable are those files as the
 	// worker read them, which it lists only for a run that writes blocks into them.
@@ -54,7 +54,7 @@ type TestRun implements SupervisedRun
 	// progress is what the run's writer of its progress is told of the cases and of each result, none for a run of the corpus.
 	var progress as TestProgressHandle
 
-	static function corpus(options CorpusOptions, consumes settings WorkerSettings) returns TestRun
+	static function corpus(options CorpusOptions, consumes settings toolchild.ChildSettings) returns TestRun
 		var tally = CorpusTally.make(0, slowest: options.slowest, copies: options.copies, pins: options.pins.clone())
 		tally.compilerRerun = rerunWords(options.base.commandLine, command: commandline.corpusCommandName, dropped: [commandline.scheduledDirFlag, commandline.shardFlag])
 		tally.runsForeignTarget = options.target.name() != hostTarget().name()
@@ -63,7 +63,7 @@ type TestRun implements SupervisedRun
 		return TestRun{jobs: Jobs.create(0), unlisted: Tally.corpus(tally), ledger: Ledger.make(0, tally: Tally.none), commandWord: commandline.corpusCommandName.clone(), carried: settings, rerun: StringArray.create(0), pins: options.pins.clone(), paths: ast.StringList.create(0), mintable: project.SourceFileList.create(0), progress: Option.none}
 	end 'corpus'
 
-	static function specs(consumes tally SpecRun, consumes settings WorkerSettings, consumes rerun StringArray, pins HashPins, consumes progress TestProgressHandle) returns TestRun
+	static function specs(consumes tally SpecRun, consumes settings toolchild.ChildSettings, consumes rerun StringArray, pins HashPins, consumes progress TestProgressHandle) returns TestRun
 		return TestRun{jobs: Jobs.create(0), unlisted: Tally.spec(tally), ledger: Ledger.make(0, tally: Tally.none), commandWord: commandline.specTestCommandName.clone(), carried: settings, rerun: rerun, pins: pins.clone(), paths: ast.StringList.create(0), mintable: project.SourceFileList.create(0), progress: progress}
 	end 'specs'
 
@@ -73,11 +73,15 @@ type TestRun implements SupervisedRun
 
 	// settings tell a worker after the first one, too, the text that the first read of the spec files the run writes blocks into,
 	// which is the text that it writes them into.
-	function settings() returns WorkerSettings
+	function settings() returns toolchild.ChildSettings
 		var told = carried.clone()
-		if mintable.count() > 0 then told.push(WorkerSetting.make(mintedTextsSetting.clone(), value: textsDigest(mintable)))
+		if mintable.count() > 0 then told.push(toolchild.ChildSetting.make(mintedTextsSetting.clone(), value: textsDigest(mintable)))
 		return told
 	end 'settings'
+
+	function runsTogether() returns bool
+		return true
+	end 'runsTogether'
 
 	function countedCases(count Count) returns String
 		return counted(count, one: "case", many: "cases")

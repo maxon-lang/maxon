@@ -60,7 +60,7 @@ typealias WalkSlots = Array with WalkSlot
 // WalkRun is a walk whose units workers run, as their supervisor takes it.
 type WalkRun uses W implements SupervisedRun where W implements ProgramWalk
 	var walk as W
-	var carried as WorkerSettings
+	var carried as toolchild.ChildSettings
 	// commandLine and operands are the run's, and the arguments of it that name what it walks.
 	var commandLine as StringArray
 	var pins as HashPins
@@ -72,7 +72,7 @@ type WalkRun uses W implements SupervisedRun where W implements ProgramWalk
 	var notes as ast.StringList
 	var writeRefused as bool
 
-	static function make(consumes walk W, consumes settings WorkerSettings, commandLine StringArray, pins HashPins, consumes operands ast.StringList) returns Self
+	static function make(consumes walk W, consumes settings toolchild.ChildSettings, commandLine StringArray, pins HashPins, consumes operands ast.StringList) returns Self
 		return Self{walk: walk, carried: settings, commandLine: commandLine.clone(), pins: pins.clone(), operands: operands, slots: WalkSlots.create(0), taken: 0, failed: 0, notes: ast.StringList.create(0), writeRefused: false}
 	end 'make'
 
@@ -80,9 +80,14 @@ type WalkRun uses W implements SupervisedRun where W implements ProgramWalk
 		return walk.command()
 	end 'command'
 
-	function settings() returns WorkerSettings
+	function settings() returns toolchild.ChildSettings
 		return carried.clone()
 	end 'settings'
+
+	// A program that a walk has rewritten is another program.
+	function runsTogether() returns bool
+		return false
+	end 'runsTogether'
 
 	function countedCases(count Count) returns String
 		return counted(count, one: "program", many: "programs")
@@ -221,11 +226,11 @@ function walked(consumes walk W, manyUnits bool, consumes operands ast.StringLis
 	end 'worker'
 	if not supervisesWalk(options, manyUnits: manyUnits) then return try walkHere(walk)
 	let scratch = try Scratch.make(options.scratches, store: options.store, kind: walk.command(), suffix: executableExtension(hostTarget()))
-	return superviseWalk(walk, scratch: scratch, settings: WorkerSettings.create(0), operands: operands, options: options)
+	return superviseWalk(walk, scratch: scratch, settings: toolchild.ChildSettings.create(0), operands: operands, options: options)
 end 'walked'
 
 // superviseWalk takes the units of walk in workers, which run in scratch a copy of the compiler.
-function superviseWalk(consumes walk W, consumes scratch Scratch, consumes settings WorkerSettings, consumes operands ast.StringList, options Options) uses W returns ExitCode where W implements ProgramWalk
+function superviseWalk(consumes walk W, consumes scratch Scratch, consumes settings toolchild.ChildSettings, consumes operands ast.StringList, options Options) uses W returns ExitCode where W implements ProgramWalk
 	let pins = HashPins.forRun()
 	let run = WalkRun.make(walk, settings: settings, commandLine: options.commandLine, pins: pins, operands: operands)
 	return supervised(run, runScratch: scratch, pins: pins, commandLine: options.commandLine)

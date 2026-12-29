@@ -1,0 +1,75 @@
+// A worker of a run that replays alone has one task open in its whole process, however many cases it is given and whatever
+// processors it has, with its standard input held open as its run holds it. It is given every case here, which a run of a case
+// alone never is, so that its lanes would have compiles to run at once.
+
+let OneTaskWorkerCases = ["a", "b"]
+
+// The setting that names the run's directory in a worker's file.
+let OneTaskRunSetting = "run"
+
+// The worker of words, whose ask says to run alone and holds setting, on the count of processors, records stages and never
+// two at once.
+function expectOneTaskAtATime(staged harness.CommandCase, words StringArray, setting String, processors String, what String)
+	let asked = "{harness.askSetting(harness.AskPassName, value: harness.PassAlone)}{setting}"
+	var overrides = EnvMap.create()
+	overrides.upsert("MAXON_MAX_PROCS", value: processors.clone())
+	var command = [harness.ExitOnStdinEofFlag, harness.askFlag(staged.root, lines: asked)]
+	command.append(words.clone())
+	let run = "{what} on '{processors}' processors"
+	var worker = harness.spawnedToEnd(command, staged: staged, what: run, overrides: overrides)
+	var said = harness.ErrorRead.beside(worker, what: run)
+	var output = try worker.takeStdout() otherwise panic("{run}: its output cannot be taken")
+	let drained = async drainedOutput(output)
+	let ended = try worker.wait(WaitDeadline.within(harness.OrderBoundMs)) otherwise (e) 'unended'
+		let report = said.unended(harness.OrderBoundMs, since: "its start", failure: e)
+		worker.release()
+		panic("{report}")
+	end 'unended'
+	let errors = said.text()
+	let printed = await drained
+	worker.release()
+	if not ended.exitCode().holds(0) then panic("{run} {ended.description()}, wrote to stdout: {printed} and to stderr: {errors}")
+	if harness.stageMarksIn(errors, what: run) == 0 then panic("{run} recorded no stage: {errors}")
+	staged.discard()
+end 'expectOneTaskAtATime'
+
+function drainedOutput(consumes reader ChildOutputReader) returns String
+	var held = reader
+	let bytes = try held.readToEnd() otherwise return ""
+	return String.from(bytes)
+end 'drainedOutput'
+
+function expectSpecWorkerInTurn(caseDirName String, processors String)
+	var cases = StringArray.create(0)
+	for name in OneTaskWorkerCases 'names'
+		cases.push(harness.printingCase("oneTask.{name}", text: name.clone(), code: 0))
+	end 'names'
+	let staged = harness.CommandCase.stagedIn(caseDirName, files: [harness.specFile("oneTask", cases: cases)])
+	let directory = harness.stagingDir("{staged.root.join("ran").path}")
+	expectOneTaskAtATime(staged, words: ["spec-test", "--compile-only", "--target=x64-linux", "specs"], setting: harness.askSetting(OneTaskRunSetting, value: "{directory.path}"), processors: processors, what: "the worker of spec-test")
+end 'expectSpecWorkerInTurn'
+
+function expectCorpusWorkerInTurn(caseDirName String, processors String)
+	var files = harness.TreeFileArray.create(0)
+	for name in OneTaskWorkerCases 'names'
+		files.push(harness.TreeFile.make("tests/run/{name}.maxon", content: harness.helloProgram()))
+	end 'names'
+	let staged = harness.CommandCase.stagedIn(caseDirName, files: files)
+	expectOneTaskAtATime(staged, words: ["corpus", "--target=wasm32-wasi", "--compile-only", "tests"], setting: "", processors: processors, what: "the worker of the corpus")
+end 'expectCorpusWorkerInTurn'
+
+test 'a worker of spec-test that replays alone runs one task at a time on one processor'
+	expectSpecWorkerInTurn("cli-one-task-spec-one", processors: "1")
+end 'a worker of spec-test that replays alone runs one task at a time on one processor'
+
+test 'a worker of spec-test that replays alone runs one task at a time on every processor'
+	expectSpecWorkerInTurn("cli-one-task-spec-all", processors: "")
+end 'a worker of spec-test that replays alone runs one task at a time on every processor'
+
+test 'a worker of the corpus that replays alone runs one task at a time on one processor'
+	expectCorpusWorkerInTurn("cli-one-task-corpus-one", processors: "1")
+end 'a worker of the corpus that replays alone runs one task at a time on one processor'
+
+test 'a worker of the corpus that replays alone runs one task at a time on every processor'
+	expectCorpusWorkerInTurn("cli-one-task-corpus-all", processors: "")
+end 'a worker of the corpus that replays alone runs one task at a time on every processor'

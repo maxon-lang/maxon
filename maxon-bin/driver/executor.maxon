@@ -143,11 +143,11 @@ service Station has stopPolicy Drain
 		var timing = TaskTiming.of(ctx.compile.options)
 		var state = TaskState.skipped
 		if outcome.opens(stage, refused: refused, stopped: stopped, judges: judgesDiscards(ctx.compile.goal, options: ctx.compile.options)) 'run'
-			timing.startClock()
+			timing.begins(task, stage: stage, module: work.display, subject: "")
 			let slot = ctx.compile.compiled.slotOf(m)
 			let given = moduleTask(ctx.compile, work: work, stage: stage, m: m, known: outcome.known, failedBefore: outcome.refusedEarlier(stage, refused: refused), memory: ctx.memory, timing: timing, errs: found)
 			outcome.known.put(slot, given: given, stamps: stamps)
-			timing.stopClock(task)
+			timing.ends(task)
 			if work.cutsShort or endsAtRefusal(ctx.compile, found: found) then outcome.skipped = true
 			// A module's aliases are the first tasks that the order adds.
 			if stage == Stage.aliases then addedTaskEnded(ctx.compile.options)
@@ -383,7 +383,8 @@ service ProjectStation has stopPolicy Drain
 		var state = TaskState.skipped
 		var pausedGraph = Option.none as Option with TaskGraph
 		if outcome.opens(stage, refused: refused, stopped: stopped, judges: judgesDiscards(ctx.compile.goal, options: ctx.compile.options)) 'run'
-			timing.startClock()
+			let module = p.moduleAt(ctx.graph.taskAt(task).module).display() if isModuleStage(stage) else ""
+			timing.begins(task, stage: stage, module: module, subject: stageSubject(ctx.compile, stage: stage))
 			if isModuleStage(stage) 'kept'
 				appendErrors(found, found: ctx.compile.keeping.checks.errorsOf(ctx.graph.taskAt(task).module, stage: stage))
 			end 'kept' else if stage == Stage.scan 'scan'
@@ -405,7 +406,7 @@ service ProjectStation has stopPolicy Drain
 			end 'order' else 'other'
 				projectTask(ctx, stage: stage, known: outcome.known, failedBefore: outcome.refusedEarlier(stage, refused: refused), found: found)
 			end 'other'
-			timing.stopClock(task)
+			timing.ends(task)
 			state = outcome.ended(found, stage: stage)
 		end 'run'
 		record(task, state: state, found: found, stage: stage, module: ctx.graph.taskAt(task).module, timing: timing)
@@ -585,15 +586,34 @@ service ProjectStation has stopPolicy Drain
 			// Nothing of the output is on disk yet, so the one before it stays as it is.
 			if not errs.isEmpty() then _ = backend.takePending(pending)
 		end 'compared'
+		// A replay is told of by its marks alone: it places nothing, keeps no record and runs nothing that it built. A
+		// runner's compile, which gives its errors back, goes on, for the replay to reach what follows it.
+		let replayed = ctx.compile.options.replaysCommand and ctx.compile.taker.isBuild() and not ctx.compile.options.answersErrors
+		if replayed then _ = backend.takePending(pending)
 		placeLinked(ctx.compile, pending: pending, errs: errs)
 		if errs.count() > 0 then hiddenInLibrary(p, errs: errs)
 		locateAuthoredErrors(p, errs: errs)
 		match ctx.compile.taker 'taker'
 			verdict(_) then self.answerVerdict(ctx, undelivered: undelivered, kept: kept, products: known.products())
 			recheck(_) then self.answerCheck(ctx, kept: kept)
-			build then self.answerBuild(ctx, known: known, foreign: foreign)
+			build then self.endBuild(ctx, known: known, foreign: foreign, replayed: replayed)
 		end 'taker'
 	end 'finishCompile'
+
+	function endBuild(mutates self, ctx frozen with Context, known Known, foreign ForeignInputs, replayed bool)
+		if replayed 'replay'
+			self.exitReplayed(ctx)
+			return
+		end 'replay'
+		self.answerBuild(ctx, known: known, foreign: foreign)
+	end 'endBuild'
+
+	// exitReplayed ends the replay of a command once its build is made, whose errors are printed as any build's are: through the
+	// registry, which removes what it holds.
+	function exitReplayed(mutates self, ctx frozen with Context)
+		let built = PathBuild.settled(exchange(errs, value: diag.ErrorList.create(0)), options: ctx.compile.options)
+		try ctx.compile.options.scratches.releaseThenExit(built.code, lead: commandline.programName) otherwise panic("driver: the registry ended before the compile")
+	end 'exitReplayed'
 
 	// answerVerdict answers the caller of a verdict with the compile's errors, what its reached modules read of the target, which
 	// the modules' homes in the project hold, the reports of its timings that were not delivered, and what it leaves.

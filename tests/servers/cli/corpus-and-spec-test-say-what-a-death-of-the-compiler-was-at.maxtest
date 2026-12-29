@@ -1,0 +1,114 @@
+// What a run of the corpus and a spec-test run say of a death of the compiler that comes again at a stage or that comes only as
+// the compiler usually runs, and how they name what was being compiled.
+
+let NamedUtilFile = "tests/modules/named/util/util.maxon"
+
+let NamedMainFile = "tests/modules/named/main.maxon"
+
+let NamedUtil = "export typealias Shown = int(0 to 1000)\n\nexport function helper(n Shown) returns Shown\n\tprint(\"\{n\}\\n\")\n\treturn n\nend 'helper'\n"
+
+let NamedMain = "typealias Tiny = int(0 to 1000)\n\ntypealias Tinies = Array with Tiny\n\ntype Counter\n\tvar n as Tiny\n\n\tstatic function make() returns Counter\n\t\treturn Counter\{n: 1\}\n\tend 'make'\n\n\tfunction total() returns Tiny\n\t\tprint(\"\{n\}\\n\")\n\t\treturn n\n\tend 'total'\nend 'Counter'\n\nfunction helper(values Tinies) returns Tiny\n\tlet keep = function(x Tiny) gives x > 1\n\tvar kept = 0 as Tiny\n\tfor x in values 'each'\n\t\tif keep(x) then kept = x\n\tend 'each'\n\treturn kept\nend 'helper'\n\nfunction main() returns ExitCode\n\tlet c = Counter.make()\n\tvar values = Tinies.create(0)\n\tvalues.push(c.total())\n\t_ = try values.findFirst(1) otherwise 0\n\t_ = util.helper(helper(values) as util.Shown)\n\treturn 0\nend 'main'\n"
+
+// The lines of NamedMain that declare Counter.total and its helper.
+let TotalLine = 12
+
+let MainHelperLine = 19
+
+let UtilHelperLine = 3
+
+let CorpusRun = ["corpus", "--target=wasm32-wasi", "--compile-only", "tests"]
+
+let TogetherLead = "It did not come again with one task at a time, and did as the compiler usually runs, so it may be a fault of order; open were: "
+
+let UnrepeatedSummary = "1 death of the compiler that no case repeats\n"
+
+function ranNamedCorpus(caseDirName String, plant String) returns (harness.CommandCase, MxCollectedOutput)
+	let files = [harness.TreeFile.make(NamedMainFile, content: NamedMain), harness.TreeFile.make(NamedUtilFile, content: NamedUtil)]
+	let staged = harness.CommandCase.stagedIn(caseDirName, files: files)
+	var overrides = harness.pinnedHashOverrides()
+	overrides.upsert(harness.WorkerDeathVariable, value: plant.clone())
+	let ran = staged.runWithEnvironment(CorpusRun, overrides: overrides)
+	return (staged, ran)
+end 'ranNamedCorpus'
+
+function namedSaid(ran MxCollectedOutput) returns String
+	return "It {ran.status.description()}, wrote to stdout: {ran.stdout} and to stderr: {ran.stderr}"
+end 'namedSaid'
+
+// The run fails with the case alone, whose one sentence is that the compiler died at what.
+function expectDiedWhile(caseDirName String, plant String, what String, staged harness.CommandCase, ran MxCollectedOutput)
+	let said = harness.diedWhileLines(ran.stdout).joined(separator: " | ")
+	if said != "It died while {what}." or not ran.stdout.contains("\n0 passed, 1 failed, ") then panic("{caseDirName}: {plant} is not reported as `{what}`. {namedSaid(ran)}")
+	staged.discard()
+end 'expectDiedWhile'
+
+function namedFile(staged harness.CommandCase, file String) returns String
+	return FilePath.toSlash(staged.tree.join(file).path).clone()
+end 'namedFile'
+
+test 'a death past every function of a module\'s walk names the module and no function'
+	let plant = "@verify:util=panic"
+	let (staged, ran) = ranNamedCorpus("cli-death-named-module", plant: plant)
+	expectDiedWhile("cli-death-named-module", plant: plant, what: "verifying `util`", staged: staged, ran: ran)
+end 'a death past every function of a module\'s walk names the module and no function'
+
+test 'a death in a method names its type and itself'
+	let plant = "@lower:Counter.total=panic"
+	let (staged, ran) = ranNamedCorpus("cli-death-named-method", plant: plant)
+	expectDiedWhile("cli-death-named-method", plant: plant, what: "lowering `Counter.total`, {namedFile(staged, file: NamedMainFile)}:{TotalLine}", staged: staged, ran: ran)
+end 'a death in a method names its type and itself'
+
+test 'a death in a function that holds a closure names the function'
+	let plant = "@verify:helper=panic"
+	let (staged, ran) = ranNamedCorpus("cli-death-named-closure", plant: plant)
+	expectDiedWhile("cli-death-named-closure", plant: plant, what: "verifying `helper`, {namedFile(staged, file: NamedUtilFile)}:{UtilHelperLine}", staged: staged, ran: ran)
+end 'a death in a function that holds a closure names the function'
+
+// Two modules declare a `helper`: the report's file tells which.
+test 'a death in a function whose name two modules declare names the one by its file'
+	let plant = "@inline:helper=panic"
+	let (staged, ran) = ranNamedCorpus("cli-death-named-two", plant: plant)
+	let said = harness.diedWhileLines(ran.stdout).joined(separator: " | ")
+	let inUtil = "It died while inlining `helper`, {namedFile(staged, file: NamedUtilFile)}:{UtilHelperLine}."
+	let inRoot = "It died while inlining `helper`, {namedFile(staged, file: NamedMainFile)}:{MainHelperLine}."
+	if said != inUtil and said != inRoot then panic("the report names neither `helper` by its file. {namedSaid(ran)}")
+	staged.discard()
+end 'a death in a function whose name two modules declare names the one by its file'
+
+// The line of the library's file that declares findFirst.
+function findFirstLine(file FilePath) returns Count
+	for (at, line) in harness.fileText(file).split("\n").enumerated() 'lines'
+		if line.contains("function findFirst(") then return try (at as Count) + 1 otherwise panic("{file.path} has more lines than a count holds")
+	end 'lines'
+	panic("{file.path} declares no findFirst")
+end 'findFirstLine'
+
+test 'a death in an instance of a generic of the library names the generic and the module that the instance is of'
+	let plant = "@lower:Array.findFirst=panic"
+	let (staged, ran) = ranNamedCorpus("cli-death-named-instance", plant: plant)
+	let library = harness.stdlibTierIn(harness.checkoutRoot()).join("collections").join("array").join("Array.maxon")
+	expectDiedWhile("cli-death-named-instance", plant: plant, what: "lowering `Array.findFirst`, {FilePath.toSlash(library.path)}:{findFirstLine(library)}, for the module `root module`", staged: staged, ran: ran)
+end 'a death in an instance of a generic of the library names the generic and the module that the instance is of'
+
+test 'a death of the corpus that comes again only as the compiler usually runs names what was open then'
+	let (staged, ran) = ranNamedCorpus("cli-death-together-corpus", plant: "@lower:util=panic+together")
+	let note = "a death of the compiler that no case repeats alone, with these open: modules/named: the compiler died (exited with 2) "
+	let output = FilePath.toSlash(ran.stdout)
+	if not output.contains(note) or not output.contains("\n{TogetherLead}lowering `util`.\n") then panic("the death that comes only as the compiler usually runs is not reported. {namedSaid(ran)}")
+	if not output.endsWith("\n1 passed, 0 failed, 0 unsupported on this target, {UnrepeatedSummary}") then panic("the case does not pass alone. {namedSaid(ran)}")
+	if not ran.stderr.contains("corpus: running modules/named again, as the compiler usually runs\ncorpus: the compiler died on modules/named then\n") then panic("the run does not say that it ran the case again. {namedSaid(ran)}")
+	staged.discard()
+end 'a death of the corpus that comes again only as the compiler usually runs names what was open then'
+
+test 'a death of spec-test that comes again only as the compiler usually runs names what was open then'
+	let spec = harness.specFile("together", cases: [harness.printingCase("together.first", text: "first", code: 0)])
+	let staged = harness.StagedSpecs.stage("cli-death-together-spec", files: [spec])
+	var overrides = harness.pinnedHashOverrides()
+	overrides.upsert(harness.WorkerDeathVariable, value: "@emit:root module=panic+together")
+	let ran = harness.ranSpecTest(staged, arguments: ["--compile-only", "--target=x64-linux"], environment: Environment.inheritUpdating(overrides))
+	let note = "a death of the compiler that no case repeats alone, with these open: together.md: together.first: the compiler died (exited with 2) "
+	let output = FilePath.toSlash(ran.stdout)
+	if not output.contains(note) or not output.contains("\n{TogetherLead}emitting `root module`.\n") then panic("the death that comes only as the compiler usually runs is not reported. {namedSaid(ran)}")
+	if not output.endsWith("\n1 passed, 0 failed, 0 skipped, {UnrepeatedSummary}") then panic("the case does not pass alone. {namedSaid(ran)}")
+	staged.discard()
+end 'a death of spec-test that comes again only as the compiler usually runs names what was open then'
