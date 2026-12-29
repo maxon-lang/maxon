@@ -1,0 +1,75 @@
+// A quiesce is answered once nothing can run, whatever deadlines ended before their time. Each row leaves a timer that is gone from its
+// heap (gonetimers), far from due, and waits in quiesce, whose answer is to come in less than a third of that time: the machine model
+// jumps its clock to the time of a timer that the scheduler waits for, and natively the wait lasts. A live timer holds the quiesce all
+// the same: beside a sleeping green thread it is answered once that one has woken.
+// with: runtime/gonetimers
+// with: runtime/handservices
+// with: runtime/machinemodel
+// with: runtime/watches
+// deadline-ms: 60000
+//> a deadline that was met: the quiesce was answered
+//> a deadline whose wait a cancel ended: the quiesce was answered
+//> two deadlines on one processor: the quiesce was answered
+//> a message's timer that was cancelled: the quiesce was answered
+//> two deadlines on one processor, beside a sleep: the quiesce was answered
+//> the sleep was over
+// model-harness: processors 1 2 3 4, steps 293279
+
+let halfMinuteNanos = 30000000000 as Count
+
+// A search of the model's schedules jumps the clock further than a native run is late.
+let hourNanos = 3600000000000 as Count
+
+let sleepNanosOfTheSleeper = 5000000 as Count
+
+function main() returns ExitCode
+	let far = hourNanos if onMachineModel() else halfMinuteNanos
+	deadlineMet(eventDeadline(far))
+	requireAnswered("a deadline that was met", far: far)
+	deadlineCancelled(eventDeadline(far))
+	requireAnswered("a deadline whose wait a cancel ended", far: far)
+	deadlineGone(eventDeadline(far))
+	requireAnswered("two deadlines on one processor", far: far)
+	messageCancelled(far)
+	requireAnswered("a message's timer that was cancelled", far: far)
+	deadlineGone(eventDeadline(far))
+	let sleeper = greenSpawn(__Raw.codeAddress("sleepsShortly"))
+	greenReady(sleeper)
+	requireAnswered("two deadlines on one processor, beside a sleep", far: far)
+	print("the sleep was {"over" if __Raw.loadAcquire(sleeper, offset: greenWaiterOffset) == greenFinished else "not over"}\n")
+	_ = greenAwait(sleeper)
+	return 0
+end 'main'
+
+function requireAnswered(left String, far Count)
+	let begun = monotonicNanos()
+	_ = schedQuiesce()
+	let took = __Raw.wrappingSub(monotonicNanos(), right: begun)
+	if took >= far / 3 then panic("{left}: the quiesce waited {took / nanosPerMilli} ms for a timer that is gone")
+	print("{left}: the quiesce was answered\n")
+end 'requireAnswered'
+
+// messageCancelled leaves the timer of a message that was moved to a number of nanoseconds from now and cancelled.
+function messageCancelled(nanos Count)
+	// Main keeps the processor whose heap the timer goes on.
+	locksHeldStep(1)
+	let heap = runningProc(__Raw.threadContext())
+	let timer = handTimer(newHandService(), code: __Raw.codeAddress("neverHears"))
+	if not timerReset(timer, ms: nanos / nanosPerMilli) then panic("a timer due in an hour was spent")
+	timerCancel(timer)
+	headTaken(heap)
+	locksHeldStep(stepDown)
+end 'messageCancelled'
+
+function neverHears(record Count) returns Count
+	if handTimerStarts(record) then panic("a cancelled timer's message ran")
+	handEnds(record)
+	return 0
+end 'neverHears'
+
+function sleepsShortly(g Count) returns Count
+	greenSleep(sleepNanosOfTheSleeper)
+	return 0
+end 'sleepsShortly'
+
+// unsupported-targets: wasm32-wasi

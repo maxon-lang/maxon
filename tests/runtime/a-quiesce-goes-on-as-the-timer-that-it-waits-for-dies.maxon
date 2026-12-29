@@ -1,0 +1,131 @@
+// A quiesce waits for a live timer and goes on once that timer is dead, by whichever way it comes off its heap.
+// - Main waits in quiesce while a thread waits in the event queue for the deadline of another green thread, and only then does the event
+//   of that one come. The timer is dead, and the quiesce is answered long before its time.
+// - Main scans a heap with one dead timer, forced, and is held once the scan has cleared the heap's modified when (testAdjustScanning).
+//   A thread of the test's then arms that timer again where it stands, which lowers the modified when, and clears it: the scan takes
+//   the last timer off with a modified when that nobody clears after it. The quiesce that follows waits for no timer.
+// with: runtime/calls
+// with: runtime/threads
+// with: runtime/watches
+// deadline-ms: 60000
+//> a deadline met while a quiesce waited for it: the quiesce was answered
+//> a timer that died under a scan of its heap: the quiesce was answered
+
+let farNanos = 30000000000 as Count
+
+// What the parties share: the event, its deadline, and the timer's green thread.
+let sharedEventOffset = 0 as Count
+
+let sharedDueOffset = 8 as Count
+
+let sharedEntryOffset = 16 as Count
+
+let sharedMovedOffset = 24 as Count
+
+let sharedBytes = 32 as Count
+
+function main() returns ExitCode
+	let shared = alloc(sharedBytes)
+	dieAsTheQuiesceWaits(shared)
+	dieUnderAScan(shared)
+	free(shared)
+	return 0
+end 'main'
+
+function requireAnswered(step String)
+	let begun = monotonicNanos()
+	_ = schedQuiesce()
+	let took = __Raw.wrappingSub(monotonicNanos(), right: begun)
+	if took >= farNanos / 3 then panic("{step}: the quiesce waited {took / nanosPerMilli} ms for a dead timer")
+	print("{step}: the quiesce was answered\n")
+end 'requireAnswered'
+
+function dieAsTheQuiesceWaits(shared Count)
+	let scheduler = schedulerOfThread()
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch)
+	let event = eventUserNew()
+	__Raw.storeWord(shared, offset: sharedEventOffset, value: event)
+	__Raw.storeWord(shared, offset: sharedDueOffset, value: eventDeadline(farNanos))
+	let waiter = greenSpawn(__Raw.codeAddress("waitsForTheEvent"))
+	greenSetArgument(waiter, index: 0, value: shared)
+	greenReady(waiter)
+	let signaller = greenSpawn(__Raw.codeAddress("signalsAsTheQuiesceWaits"))
+	greenSetArgument(signaller, index: 0, value: shared)
+	greenReady(signaller)
+	requireAnswered("a deadline met while a quiesce waited for it")
+	if greenAwait(waiter) != eventReady then panic("the event did not end the wait")
+	_ = greenAwait(signaller)
+	eventUserFree(event)
+	testHoldsChange(scheduler, clear: everyHold, add: 0)
+end 'dieAsTheQuiesceWaits'
+
+function waitsForTheEvent(g Count) returns Count
+	let shared = greenArgument(g, index: 0)
+	return eventWait(__Raw.loadWord(shared, offset: sharedEventOffset), mode: eventRead, deadline: __Raw.loadWord(shared, offset: sharedDueOffset))
+end 'waitsForTheEvent'
+
+function signalsAsTheQuiesceWaits(g Count) returns Count
+	let shared = greenArgument(g, index: 0)
+	watchUntil(__Raw.codeAddress("quiesceBehindTheDeadline"), argument: __Raw.loadWord(shared, offset: sharedDueOffset))
+	eventSignal(__Raw.loadWord(shared, offset: sharedEventOffset))
+	return 0
+end 'signalsAsTheQuiesceWaits'
+
+// quiesceBehindTheDeadline is whether a green thread waits in quiesce while a thread waits in the event queue until the deadline.
+function quiesceBehindTheDeadline(due Count) returns Count
+	let scheduler = schedulerOfThread()
+	let quiescer = __Raw.loadAcquire(scheduler, offset: schedQuiesceWaiterOffset)
+	return set if quiescer != noGreen and waitsInPark(quiescer) and __Raw.loadAcquire(scheduler, offset: schedTakeUntilOffset) == due else unset
+end 'quiesceBehindTheDeadline'
+
+function dieUnderAScan(shared Count)
+	let scheduler = schedulerOfThread()
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch or testHoldAdjust or testHoldNoPreempt)
+	let entry = greenSpawn(__Raw.codeAddress("doesNothing"))
+	__Raw.storeWord(shared, offset: sharedEntryOffset, value: entry)
+	__Raw.storeWord(shared, offset: sharedDueOffset, value: eventDeadline(farNanos))
+	__Raw.storeWord(shared, offset: sharedMovedOffset, value: unset)
+	let heap = runningProc(__Raw.threadContext())
+	armed(entry, due: eventDeadline(farNanos))
+	greenTimerClear(entry)
+	_ = startTestThread(scheduler, code: __Raw.codeAddress("movesUnderTheScan"), argument: shared)
+	lock(heap, offset: procTimersLockOffset)
+	let freed = timersAdjust(heap, now: 0, force: true, freed: noRecord)
+	let left = __Raw.loadWord(heap, offset: procTimerCountOffset)
+	unlock(heap, offset: procTimersLockOffset)
+	timersFree(freed)
+	testHoldsChange(scheduler, clear: everyHold, add: 0)
+	if left != 0 or __Raw.loadAcquire(shared, offset: sharedMovedOffset) != set then panic("the scan took no timer off that was moved under it")
+	requireAnswered("a timer that died under a scan of its heap")
+	greenReady(entry)
+	_ = greenAwait(entry)
+end 'dieUnderAScan'
+
+function movesUnderTheScan(context Count) returns Count
+	setThreadIdentity(context)
+	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
+	let shared = testThreadArgument(context)
+	let entry = __Raw.loadWord(shared, offset: sharedEntryOffset)
+	holdUntil(scheduler, hold: testHoldAdjust, bits: testAdjustHeld, value: testAdjustHeld)
+	testHoldsChange(scheduler, clear: testAdjustHeld, add: 0)
+	holdUntil(scheduler, hold: testHoldAdjust, bits: testAdjustScanning, value: testAdjustScanning)
+	lockEntry(entry)
+	countDead(entryHeap(entry), change: stepDown)
+	if not modifyEntry(entry, due: __Raw.loadWord(shared, offset: sharedDueOffset)) then panic("the scan had not cleared the heap's modified when")
+	unlockEntry(entry)
+	greenTimerClear(entry)
+	__Raw.storeRelease(shared, offset: sharedMovedOffset, value: set)
+	testHoldsChange(scheduler, clear: testHoldAdjust, add: 0)
+	endTestThread(context)
+	return 0
+end 'movesUnderTheScan'
+
+function armed(g Count, due Count)
+	if not greenTimerArm(__Raw.threadContext(), g: g, due: due, checkCancel: false) then panic("a timer was not armed")
+end 'armed'
+
+function doesNothing(g Count) returns Count
+	return 0
+end 'doesNothing'
+
+// unsupported-targets: wasm32-wasi

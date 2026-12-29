@@ -1,0 +1,94 @@
+// Timers that are gone: each was moved where it stood on its processor's heap, as every further deadline of one green thread is, was
+// then cleared or cancelled, and came off that heap as the last, as the next arm there takes the dead off its head. Nothing is to wait
+// for one. A test that names this file names the file below too.
+// with: runtime/watches
+
+// wasm32-wasi has no scheduler: what follows is compiled for the other systems alone, as the runtime's own files are.
+#if os(Windows) or os(Linux) or os(macOS)
+	// The record of a waiter: the event it waits for, its deadline, and how many of its waits are over.
+	let waitEventOffset = 0 as Count
+
+	let waitDueOffset = 8 as Count
+
+	let waitsOverOffset = 16 as Count
+
+	let waitsRecordBytes = 24 as Count
+
+	// deadlineGone leaves the timer of two deadlines that the caller arms and clears as a wait does. It keeps its processor meanwhile, so
+	// no other party takes the timer off between the two.
+	export function deadlineGone(due Count)
+		locksHeldStep(1)
+		let context = __Raw.threadContext()
+		let heap = runningProc(context)
+		let g = greenCurrent()
+		for _ in 0 upto 2 'deadlines'
+			if not greenTimerArm(context, g: g, due: due, checkCancel: false) then panic("a timer was not armed")
+			greenTimerClear(g)
+		end 'deadlines'
+		headTaken(heap)
+		locksHeldStep(stepDown)
+	end 'deadlineGone'
+
+	// deadlineMet leaves the timer of a green thread whose second wait, as its first, had its event before its deadline.
+	export function deadlineMet(due Count)
+		waitsEnded(due, cancelled: false)
+	end 'deadlineMet'
+
+	// deadlineCancelled leaves the timer of a green thread whose second wait a cancel ended before its deadline.
+	export function deadlineCancelled(due Count)
+		waitsEnded(due, cancelled: true)
+	end 'deadlineCancelled'
+
+	// waitsEnded ends each wait once the waiter is parked in it, since a wait whose event is there already arms no timer.
+	function waitsEnded(due Count, cancelled bool)
+		let scheduler = schedulerOfThread()
+		testHoldsChange(scheduler, clear: 0, add: testWatch)
+		let record = alloc(waitsRecordBytes)
+		let event = eventUserNew()
+		__Raw.storeWord(record, offset: waitEventOffset, value: event)
+		__Raw.storeWord(record, offset: waitDueOffset, value: due)
+		__Raw.storeWord(record, offset: waitsOverOffset, value: 0)
+		let waiter = greenSpawn(__Raw.codeAddress("waitsTwice"))
+		greenSetArgument(waiter, index: 0, value: record)
+		greenReady(waiter)
+		awaitReadWaits(event)
+		eventSignal(event)
+		awaitCount(record, offset: waitsOverOffset, count: 1)
+		awaitReadWaits(event)
+		if cancelled 'cancel'
+			locksHeldStep(1)
+			_ = cancelWaits(__Raw.threadContext(), g: waiter)
+			locksHeldStep(stepDown)
+		end 'cancel' else 'event'
+			eventSignal(event)
+		end 'event'
+		if greenAwait(waiter) != (eventCancelled if cancelled else eventReady) then panic("the second wait ended otherwise")
+		eventUserFree(event)
+		free(record)
+		testHoldsChange(scheduler, clear: testWatch, add: 0)
+	end 'waitsEnded'
+
+	function waitsTwice(g Count) returns Count
+		let record = greenArgument(g, index: 0)
+		let event = __Raw.loadWord(record, offset: waitEventOffset)
+		let due = __Raw.loadWord(record, offset: waitDueOffset)
+		if eventWait(event, mode: eventRead, deadline: due) != eventReady then panic("the event did not end the first wait")
+		countTold(record, offset: waitsOverOffset)
+		let ended = eventWait(event, mode: eventRead, deadline: due)
+		lockEntry(g)
+		let heap = entryHeap(g)
+		unlockEntry(g)
+		if heap != noProc then headTaken(heap)
+		return ended
+	end 'waitsTwice'
+
+	// headTaken takes the dead off the head of a processor's heap, as the next arm on it does (lockForArm).
+	export function headTaken(heap Count)
+		lock(heap, offset: procTimersLockOffset)
+		let freed = timersCleanHead(heap, freed: noRecord)
+		let left = __Raw.loadWord(heap, offset: procTimerCountOffset)
+		unlock(heap, offset: procTimersLockOffset)
+		timersFree(freed)
+		if left != 0 then panic("the heap keeps {left} entries")
+	end 'headTaken'
+#endif

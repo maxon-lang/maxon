@@ -1,0 +1,46 @@
+// The deadlock of a program is reported as soon as nothing can run, whatever deadlines were met before: two of main's, an hour away,
+// are, their timer is gone from its heap (gonetimers), and main waits for the stop of a service that nothing shuts down.
+// Where the scheduler waits for the timer that is gone, the report is an hour late, and the test's deadline ends the program.
+// with: runtime/gonetimers
+// with: runtime/watches
+// expect-scheduler: used
+// expect-exit: 2
+// expect-stderr: fatal error: all green threads are asleep - deadlock!
+// expect-deadlock: main awaits waitForTheService
+// expect-deadlock: waitForTheService awaits the stop of Idle
+//> the deadlines were met
+
+typealias Tally = int(0 to 1000)
+
+let hourNanos = 3600000000000 as Count
+
+service Idle has stopPolicy Drain
+	var n as Tally
+
+	static function create() returns Self
+		return Self{n: 0}
+	end 'create'
+
+	export function touch(mutates self)
+		self.n = 1
+	end 'touch'
+end 'Idle'
+
+function waitForTheService() returns Count
+	let idle = spawn Idle.create()
+	try idle.touch() otherwise panic("an open mailbox with room takes the send")
+	await idle.stopped()
+	idle.stop()
+	return 0
+end 'waitForTheService'
+
+function main() returns ExitCode
+	deadlineGone(eventDeadline(hourNanos))
+	print("the deadlines were met\n")
+	let waiting = async waitForTheService()
+	let index = await waiting
+	print("unreached {index}\n")
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

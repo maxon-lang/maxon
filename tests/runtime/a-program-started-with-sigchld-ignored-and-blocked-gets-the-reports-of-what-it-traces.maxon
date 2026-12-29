@@ -1,6 +1,6 @@
 // A program that is started with SIGCHLD ignored and blocked, by a shell's trap or by a service's keeper, gets the report of a thread that
-// it traces. It ignores the signal again once nobody waits for a report, and a child that it starts has the signal's default action and
-// the block that the program was started with. The program does both itself and becomes itself anew, since a shell keeps the signal from
+// it traces. It ignores the signal again once nobody waits for a report, and a child that it starts, detached or not, has the signal's
+// default action and the block that the program was started with. The program does both itself and becomes itself anew, since a shell keeps the signal from
 // what it starts.
 // with: runtime/members
 // with: runtime/runs
@@ -14,6 +14,7 @@
 //> the stop of the child was reported: true
 //> SIGCHLD is ignored once nobody waits: true
 //> a child has it blocked: true, and ignored: false
+//> a detached child has it blocked: true, and ignored: false
 //> the end of the child was reported: true
 
 #if os(Linux)
@@ -49,6 +50,24 @@
 		end 'lines'
 		panic("the status has no set {set}")
 	end 'hasSignal'
+
+	function printMasks(child String, status String)
+		print("{child} has it blocked: {hasSignal(status, set: "SigBlk:")}, and ignored: {hasSignal(status, set: "SigIgn:")}\n")
+	end 'printMasks'
+
+	// statusShown is the status of a process of /proc, which another child reads: itself where the process is self.
+	function statusShown(process String) returns String
+		let argv = fourTokens("cat", second: "/proc/{process}/status", third: "/dev/null", fourth: "/dev/null")
+		return runOutput(runStarted(argv, argc: 4, output: spawnOutputCollect, flags: 0), ms: memberWithinMs)
+	end 'statusShown'
+
+	// detachedSleeper is a detached child that changes no signal of its own, and executes by the time that its start is over.
+	function detachedSleeper() returns Count
+		let argv = bytesWithOwnBox()
+		token(argv, text: "sleep")
+		token(argv, text: "600")
+		return runStarted(argv, argc: 2, output: spawnOutputDiscard, flags: spawnFlagDetach)
+	end 'detachedSleeper'
 #endif
 
 function main() returns ExitCode
@@ -62,9 +81,12 @@ function main() returns ExitCode
 	print("the stop of the child was reported: {partyAnswered(waits, step: "the wait for the stop of a child") == child}\n")
 	awaitTakerEnded()
 	print("SIGCHLD is ignored once nobody waits: {osInterruptIgnored(linuxSigchld)}\n")
-	let argv = fourTokens("cat", second: "/proc/self/status", third: "/dev/null", fourth: "/dev/null")
-	let status = runOutput(runStarted(argv, argc: 4, output: spawnOutputCollect, flags: 0), ms: memberWithinMs)
-	print("a child has it blocked: {hasSignal(status, set: "SigBlk:")}, and ignored: {hasSignal(status, set: "SigIgn:")}\n")
+	printMasks("a child", status: statusShown("self"))
+	let detached = detachedSleeper()
+	printMasks("a detached child", status: statusShown("{osProcessIdentityPid(detached)}"))
+	_ = osProcessSignal(osProcessIdentityPid(detached), signal: heldKillSignal)
+	if osProcessWait(detached, ms: memberWithinMs) != processWaitEnded then panic("the detached child did not end")
+	osProcessClose(detached)
 	var stop = 0 as Count
 	_ = traceAwaited(child, statusAddress: __Raw.addressOf(stop), deadline: eventNoDeadline, looks: false, leaves: false, cancels: false)
 	let ends = partyStarted(__Raw.codeAddress("awaitsReport"), argument: child, cancelled: false)

@@ -1,6 +1,7 @@
 // What takes the reports of traced threads is held between its last look at the kernel and its park, and between its word that it runs no more
 // and the end of its watch of SIGCHLD, while a report, a cancel, a detach, a quiesce, a new wait or the end of the traced waits comes. Each has
-// its answer once the taker goes on, and the taker ends once nobody waits. The rows without a hold are those of a taker at rest: a wait that
+// its answer once the taker goes on, and the taker ends once nobody waits. It is held too between a look that finds nothing traced and what it
+// says of that, while a thread is seized and waited for: that wait goes on. The rows without a hold are those of a taker at rest: a wait that
 // nothing else runs beside is no deadlock, and neither a thread that stands, nor a stop of a child that nothing traces, nor the ends of this
 // program's own children have it ask the kernel again and again.
 // with: runtime/members
@@ -23,6 +24,7 @@
 //> a detach as it ends: true
 //> a quiesce as it ends is answered
 //> the end of the traced waits as it ends: over
+//> a seize as it has found nothing traced: the wait gets the stop: true
 //> at rest beside a stopped child that nothing traces: true, with no question asked: true
 //> the ends of the program's children ask no more than they are: true, and the stop comes: true
 
@@ -203,6 +205,31 @@
 		endedChild(last)
 	end 'whatComesAsItEnds'
 
+	// takerMovesOn has the taker go on from the hold that it stands at to the next that it comes to, and comes back once it is held there. That
+	// hold is set in the step that lets the taker go, whose mark is not cleared again: the taker may stand there by then.
+	function takerMovesOn(from Count, to Count)
+		testHoldsChange(schedulerOfThread(), clear: testEndHeld, add: to)
+		testHoldsChange(schedulerOfThread(), clear: from, add: 0)
+		if not awaitHeld(to) then panic("the taker of the reports was never held again")
+	end 'takerMovesOn'
+
+	// seizedAsNothingIsTraced has the only traced child end and be collected past its wait, which has the taker look and find nothing traced.
+	// The stop comes once the taker has said what it found: a wait that was told of nothing gives nothing then.
+	function seizedAsNothingIsTraced()
+		let gone = tracedChild()
+		let waits = waitHeld(gone, hold: testHoldTakerParks)
+		endedChild(gone)
+		takerMovesOn(testHoldTakerParks, to: testHoldTakerLooked)
+		let child = tracedChild()
+		let next = partyStarted(__Raw.codeAddress("awaitsReport"), argument: child, cancelled: false)
+		takerMovesOn(testHoldTakerLooked, to: testHoldTakerParks)
+		stoppedUnreported(child)
+		takerLetGo(testHoldTakerParks)
+		print("a seize as it has found nothing traced: the wait gets the stop: {answer(next) == child}\n")
+		_ = cancelledAnswer(waits)
+		endedChild(child)
+	end 'seizedAsNothingIsTraced'
+
 	function takerAtRest()
 		let child = tracedChild()
 		let silent = silentChild()
@@ -234,6 +261,7 @@ function main() returns ExitCode
 	endsOfWaitsAsItParks()
 	endsOfAllAsItParks()
 	whatComesAsItEnds()
+	seizedAsNothingIsTraced()
 	takerAtRest()
 	awaitTakerEnded()
 	schedUnpinToken(pin)

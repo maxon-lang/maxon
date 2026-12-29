@@ -583,7 +583,7 @@ function timersAdjust(proc Count, now Count, force bool, freed Count) returns Co
 		end 'same'
 		lockEntry(entry)
 		if entryDead(entry) 'dead'
-			let last = addShared(proc, offset: procTimerCountOffset, change: stepDown)
+			let last = countEntryOff(proc)
 			if i != last 'moved'
 				timerPlace(proc, index: i, due: timerWhen(proc, index: last), entry: timerAt(proc, index: last))
 			end 'moved'
@@ -712,7 +712,7 @@ end 'timerPush'
 // there. The hold of a timer's slot is the caller's to let go of (entryLetGo).
 function timerRemove(proc Count, entry Count)
 	let at = timerIndexOf(entry)
-	let count = addShared(proc, offset: procTimerCountOffset, change: stepDown)
+	let count = countEntryOff(proc)
 	if at != count 'moved'
 		timerPlaceAt(proc, at: at, due: timerWhen(proc, index: count), entry: timerAt(proc, index: count), count: count)
 	end 'moved'
@@ -723,6 +723,16 @@ function timerRemove(proc Count, entry Count)
 	end 'empty'
 	__Raw.storeRelease(proc, offset: procTimerNextOffset, value: timerWhen(proc, index: 0))
 end 'timerRemove'
+
+// countEntryOff counts an entry that comes off a processor's heap, under its timers' lock and the entry's own, and gives how many are
+// left. The last takes the heap's modified when with it, as in Go's deleteMin, and as neither Go's adjust nor cleanHead's cut of the tail
+// has it: left there, it is a wake (timersWake) of no entry, which a quiesce and the verdict of a deadlock would wait for, and which no
+// sweep looks for, since the heap has no dead entry. Nobody lowers it meanwhile: that takes the lock of an entry on the heap.
+function countEntryOff(proc Count) returns Count
+	let left = addShared(proc, offset: procTimerCountOffset, change: stepDown)
+	if left == 0 then __Raw.storeRelease(proc, offset: procTimerModifiedOffset, value: noTimer)
+	return left
+end 'countEntryOff'
 
 // timerRekey moves an entry on the heap to a new when, under its timers' lock, and keeps the processor's next timer.
 function timerRekey(proc Count, at Count, due Count, entry Count)
