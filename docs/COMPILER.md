@@ -8900,6 +8900,73 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   refuses, then leaves as written the calls on the lines still refused, until both forms are accepted. A call that meets a
   `fuzz.FormDifference`, and the call that an `if try` tests, stay as written in both. What a case says its run prints in
   order is not held of these forms, since a branch drops its temporaries where it ends.
+  **Every program ends with two cells of the tables of forms**, which the seed's number picks and no draw does. A table is a closed product:
+  the first (`maxon-bin/fuzz/heldforms.maxon`) of what is held, the expression that it comes from, where it is kept, what becomes of its
+  lender and where the lender lies; the second (`collectionforms.maxon`) of a collection of the library, what of it is held, how it changes
+  and where what is held is kept; the third (`functionforms.maxon`) of what a function value does with its lender, the expression that it
+  comes from, where its lender lies, where it waits and what becomes of the lender. The first and the third cross in full the axes that a rule joins, in
+  blocks, and put every member of each axis in some cell. Matches with no default give each cell one answer: `ruled`, written and refused with
+  a code, while the same text over another lender is accepted; `kept`, written and accepted; `impossible`, a text that the check
+  refuses with the code stated whatever becomes of the lender; or `unwritable`, for one reason of a closed list (`fuzz.Unwritable`), each
+  with the sentence that proves it. The sources are held to `ast.ValueSource` in both directions and the collections to what the library lends, so
+  a new kind of expression, or a new collection that lends, fails the build or a test until the tables answer for it.
+
+  The tables lie end to end in one order, which steps over them so that near seeds take cells far apart. A seed takes the next written cell and the
+  next impossible one from its place in that order, so as many seeds as the tables have places, a round, take every cell, and a night runs more seeds than that.
+  `maxon-bin/fuzz/formcounts.maxtest` holds this table to the cells. A reason of `fuzz.Unwritable` that has no row answers forms that no block
+  crosses:
+
+  | Answer | What is held | Collections | Function values |
+  |---|---|---|---|
+  | ruled | 3166 | 972 | 478 |
+  | kept | 387 | 174 | 117 |
+  | impossible E2013 | 189 | 11 | 38 |
+  | impossible E2015 | 0 | 75 | 0 |
+  | impossible E3005 | 0 | 9 | 0 |
+  | impossible E3017 | 0 | 0 | 13 |
+  | impossible E3102 | 0 | 0 | 54 |
+  | impossible E3141 | 15 | 0 | 0 |
+  | impossible E3186 | 72 | 0 | 0 |
+  | impossible E3212 | 420 | 0 | 67 |
+  | impossible E3217 | 61 | 0 | 0 |
+  | impossible E3900 | 734 | 0 | 38 |
+  | impossible E3901 | 566 | 0 | 5 |
+  | impossible E3918 | 39 | 0 | 14 |
+  | impossible E3919 | 0 | 0 | 4 |
+  | impossible E3925 | 728 | 0 | 142 |
+  | impossible E3926 | 9 | 0 | 0 |
+  | impossible E3927 | 404 | 0 | 0 |
+  | impossible E3962 | 4 | 0 | 19 |
+  | impossible E3963 | 4 | 0 | 0 |
+  | impossible E3983 | 5 | 0 | 0 |
+  | impossible E3984 | 20 | 0 | 0 |
+  | impossible E3986 | 2 | 0 | 0 |
+  | impossible E3990 | 3 | 0 | 0 |
+  | unwritable borrowsWhatIsLent | 0 | 0 | 26 |
+  | unwritable capturesByName | 518 | 45 | 0 |
+  | unwritable conversionGivesInterface | 96 | 0 | 0 |
+  | unwritable defaultUnnamed | 494 | 0 | 0 |
+  | unwritable fieldDefaultOwns | 96 | 0 | 0 |
+  | unwritable forGivesElements | 24 | 0 | 0 |
+  | unwritable interpolationGivesText | 192 | 0 | 0 |
+  | unwritable lentIsNamed | 0 | 0 | 7 |
+  | unwritable nameMakesNothing | 141 | 0 | 0 |
+  | unwritable noBorrowedResultType | 280 | 0 | 0 |
+  | unwritable noSuchChange | 0 | 708 | 0 |
+  | unwritable noSuchHold | 0 | 1360 | 0 |
+  | unwritable notWalked | 25 | 0 | 0 |
+  | unwritable outlivesStatement | 685 | 0 | 0 |
+  | unwritable sideTableByPlace | 0 | 6 | 0 |
+  | unwritable startGivesPromise | 192 | 0 | 0 |
+  | unwritable staticReachesNone | 50 | 0 | 0 |
+  | all | 9621 | 3360 | 1022 |
+
+  Which cell a program holds is read from its syntax tree (`heldread.maxon`, `collectionread.maxon`, `functionread.maxon`), never from the
+  generator's label: a text that is not the form it is named for fails a test, and so does a written cell that no seed of a round
+  makes (the `.manual.maxtest` files beside the readers and `maxon-bin/driver/fuzzownershipcells.manual.maxtest`, run by hand).
+  **The tables show which forms were tried, not that the rules are right:** a cell is judged by the answer that the table states, and a
+  form that no axis names is not tried.
+
   `--seed=N --count=1` runs the seed alone and `--dump` prints its program in every form. The gate runs 200 seeds natively on the sanitized runtime
   (`fuzz --ownership --native --sanitize --count=200 --awaited=8 --branched=32`), where `--awaited=N` has the awaited form
   and `--branched=N` the two branched ones judged of the programs whose seed N divides alone, since the awaited form takes as
