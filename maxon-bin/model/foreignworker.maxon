@@ -1,0 +1,133 @@
+// A foreign library's worker as the model starts it: the program's own image, which the system's loader mapped and whose imports it bound, and the
+// code that the image has for that role (the backend's entry). The process is C's: it has no runtime of its own, and the word at
+// its thread pointer is libc's.
+
+// The names of the environment that the loader goes by. It is asked for none of them.
+let loaderVariables = ["LD_", "GLIBC_TUNABLES="] as Texts
+
+// The step of the worker's main that rt.serveForeign would return to.
+let roleMainReturned = 1 as Count
+
+extension Machine
+	// loaderGap is what the model has no meaning for in an execve of the system's loader, none of a start of the program's worker.
+	function loaderGap(pending ExecImage) returns Option with String
+		let args = pending.args.clone()
+		if args.count() < 3 then return Option.some("with no program that is a foreign library's worker")
+		let walk = Walk.make(process.working, path: table.itemAt(args, at: 1).clone(), call: SystemCall.execve, asker: process.asker(thread.tid))
+		let isOwn = match consumes self.walkedTo(walk, follows: true) 'program'
+			refused(_) gives false
+			entry(at) gives system.tree.entry(at).node == system.tree.entry(process.image).node
+		end 'program'
+		if not isOwn then return Option.some("of {table.itemAt(args, at: 1)}, which is not the program's own image")
+		if table.itemAt(args, at: 2).toByteArray() != roleMarker() then return Option.some("of the program, not as a foreign library's worker")
+		if linked.resolve(ir.rtSymbol(ir.Rt.rtForeignPartsStart)).isSome() then return Option.some("of an image with the parts of a static library, whose constructors C runs")
+		for variable in pending.env 'environment'
+			for name in loaderVariables 'names'
+				if variable.startsWith(name) then return Option.some("with {variable} in its environment")
+			end 'names'
+		end 'environment'
+		return Option.none
+	end 'loaderGap'
+
+	// startWorker starts the worker as glibc's loader has it once it goes to the image's entry (elf/rtld.c of glibc 2.39): the image mapped, its
+	// imports bound, the loader's own path off the arguments, and rdx the address of _dl_fini.
+	function startWorker(mutates self, pending ExecImage)
+		let (sp, entry) = loadProcess(memory, linked: linked, args: pending.args, env: pending.env, random: system.auxRandom, path: Option.some(pending.path.clone()), skipped: 1)
+		let watched = memory.races.pause()
+		let area = memory.findFree(linuxPageBytes)
+		if not area.isSome() then panic("model: a new process with no room for libc's area")
+		memory.map(area.clone().unwrap(), length: linuxPageBytes, protection: linuxProtReadWrite)
+		let page = area.unwrap()
+		let pointer = ir.wrapAdd(page, b: linuxPageBytes / 2)
+		let words = ir.wrapSub(pointer, b: threadPointerOffset)
+		let errno = ir.wrapSub(words, b: bytesPerWord)
+		for at in 0 upto linuxPageBytes / bytesPerWord 'area'
+			try memory.storeWord(wordsPast(page, words: at), value: system.foreignRandom.uint64(), width: ir.RawWidth.width64) otherwise panic("model: libc's area outside its page")
+		end 'area'
+		try memory.storeWord(errno, value: 0, width: ir.RawWidth.width32) otherwise panic("model: errno outside libc's area")
+		for at in 0 upto threadPointerOffset / bytesPerWord 'own'
+			try memory.storeWord(wordsPast(words, words: at), value: 0, width: ir.RawWidth.width64) otherwise panic("model: the image's words outside libc's area")
+		end 'own'
+		for at in [pointer, wordsPast(pointer, words: 2)] as Words 'self'
+			try memory.storeWord(at, value: pointer, width: ir.RawWidth.width64) otherwise panic("model: the thread's descriptor outside libc's area")
+		end 'self'
+		let imports = linked.resolve(ir.rtSymbol(ir.Rt.rtForeignImports))
+		if imports.isSome() 'bound'
+			for kind in backend.WorkerImport.allCases 'imports'
+				try memory.storeWord(wordsPast(imports.clone().unwrap(), words: kind.ordinal as Count), value: cAddress(cFunctionOf(kind)), width: ir.RawWidth.width64) otherwise panic("model: an import with no word in the image")
+			end 'imports'
+		end 'bound'
+		memory.races.resume(watched)
+		thread.enterImage(entry, sp: sp)
+		thread.locals = ThreadLocals.atFs(pointer)
+		thread.regs.setWord(hostArg(2), value: cAddress(CFunction.dlFini))
+		process.libc = Option.some(LibcState.make(errno, textAt: page))
+	end 'startWorker'
+end 'Machine'
+
+// roleMarker is the first argument of a worker without its terminator.
+function roleMarker() returns ByteArray
+	var bytes = backend.foreignMarker().toByteArray()
+	_ = try bytes.pop() otherwise panic("model: a marker of no bytes")
+	return bytes
+end 'roleMarker'
+
+// entersWorker is the entry's branch into the role of a worker, with the stack that the kernel gave the process at processStart, and says whether
+// it was taken. It goes on in C's start, as C's own _start does.
+function entersWorker(mutates m Machine, processStart Count, start Count) returns bool
+	let count = m.loadWord(processStart)
+	if count <= backend.foreignMarkerIndex as Count then return false
+	let marker = m.loadWord(wordsPast(processStart, words: 1 + backend.foreignMarkerIndex as Count))
+	for (at, byte) in backend.foreignMarker().toByteArray().enumerated() 'marker'
+		if m.load(ir.wrapAdd(marker, b: at as Count), width: ir.RawWidth.width8) != byte as Count then return false
+	end 'marker'
+	let imports = m.resolve(ir.rtSymbol(ir.Rt.rtForeignImports))
+	let begin = m.loadWord(imports)
+	if begin == 0 'unloaded'
+		m.gap(GapKind.processes, what: "a foreign library's worker without the system's loader")
+		return true
+	end 'unloaded'
+	let ends = m.thread.regs.word(hostArg(2))
+	let main = m.resolve(backend.foreignRoleMainSymbol)
+	m.thread.regs.setFp(deepestFrame)
+	for (index, word) in ([main, count, wordsPast(processStart, words: 1), 0, 0, ends] as Words).enumerated() 'arguments'
+		m.thread.regs.setWord(hostArg(index as Count), value: word)
+	end 'arguments'
+	m.thread.regs.setSp(target.alignDown(processStart, alignment: callAlignment))
+	m.push(processStart)
+	m.push(processStart)
+	m.pushReturn(ir.wrapAdd(start, b: stubLibcReturned))
+	m.thread.pc = begin
+	return true
+end 'entersWorker'
+
+// runWorkerCode runs a step of the code that the image has for a worker beside its entry, and is false where symbol is other code.
+function runWorkerCode(mutates m Machine, symbol String, step Count, start Count) returns bool
+	if symbol == backend.foreignSignalSymbol 'signal'
+		m.returnFrom()
+		return true
+	end 'signal'
+	if symbol != backend.foreignRoleMainSymbol then return false
+	if step == stubStart 'main'
+		roleMain(m, start: start)
+		return true
+	end 'main'
+	if step == roleMainReturned 'returned'
+		m.trapped()
+		return true
+	end 'returned'
+	return false
+end 'runWorkerCode'
+
+// roleMain is the main that C calls in a worker, which goes on in rt.serveForeign on the stack that C began on.
+function roleMain(mutates m Machine, start Count)
+	let args = m.thread.regs.word(hostArg(1))
+	let context = m.resolve(ir.rtSymbol(ir.Rt.rtMainContext))
+	m.lowerSp(ir.wrapSub(m.thread.regs.sp(), b: bytesPerWord))
+	ownStack(m, context: context)
+	m.lowerSp(ir.wrapSub(m.thread.regs.sp(), b: backend.ownAreasBytes()))
+	ownAreas(m, context: context, low: m.thread.regs.sp())
+	noteOwnStack(m)
+	let handler = m.resolve(backend.foreignSignalSymbol)
+	stubCall(m, symbol: ir.rtSymbol(ir.Rt.rtServeForeign), first: args, second: Option.some(handler), start: start, step: roleMainReturned)
+end 'roleMain'

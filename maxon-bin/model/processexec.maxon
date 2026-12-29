@@ -1,11 +1,22 @@
 // bprm_stack_limits counts the pointers and the terminating zeros. The model uses the default stack limit.
 let execArgumentBytes = initialStackBytes / 4
 
+// ExecPart is how far an execve is, past the release of the old memory, as another process sees it (begin_new_exec of fs/exec.c): the flag that says
+// that the process has only forked is gone before its files are closed, and they are closed before it has its new name and actions.
+enum ExecPart
+	memoryReleased
+	forkForgotten
+	filesClosed
+end 'ExecPart'
+
 type ExecImage
 	var path as String
 	var args as Texts
 	var env as Texts
 	var steps = Option.none as Option with ProgramSteps
+	// byLoader is whether the system's loader is executed, with the program's own image as its argument.
+	var byLoader = false
+	var part = ExecPart.memoryReleased
 
 	static function make(consumes path String, consumes args Texts, consumes env Texts) returns ExecImage
 		return ExecImage{path: path, args: args, env: env}
@@ -54,9 +65,11 @@ extension Machine
 		let file = system.tree.nodeAt(image)
 		if file.body.typeBits() != linuxModeRegular or not file.allows(mayExecute) then return failure(linuxEacces)
 		var steps = Option.none as Option with ProgramSteps
+		let byLoader = system.tree.entry(image).node == system.tree.entry(system.tree.entryAt(systemLoaderPath)).node
+		if process.libc.isSome() then return gapOf(GapKind.processes, what: "execve of {path} by a foreign library's worker")
 		if system.tree.entry(image).node != system.tree.entry(process.image).node 'other'
 			steps = file.body.traceSteps()
-			if not steps.isSome() then return gapOf(GapKind.processes, what: "execve of {path}")
+			if not steps.isSome() and not byLoader then return gapOf(GapKind.processes, what: "execve of {path}")
 		end 'other'
 		if current != process.main or othersLive(thread, slots: system.threads, current: current) then return gapOf(GapKind.processes, what: "execve in a process with other threads")
 		// These vectors can be in the waiting parent's stack. Finish every read before mm_release.
@@ -73,6 +86,9 @@ extension Machine
 		if environment.isSome() then return environment.unwrap()
 		var pending = ExecImage.make(path, args: argv, env: env)
 		pending.steps = steps
+		pending.byLoader = byLoader
+		let unloadable = self.loaderGap(pending)
+		if byLoader and unloadable.isSome() then return gapOf(GapKind.processes, what: "execve of {pending.path}, the system's loader, {unloadable.unwrap()}")
 		self.executeImage(image, pending: pending)
 		return SyscallOutcome.restored
 	end 'execveCall'
@@ -101,10 +117,23 @@ extension Machine
 	function execStep(mutates self)
 		// The parent woken by mm_release can still find a writer that do_close_on_exec will close.
 		if self.switchesAt(SwitchPoint.syscall(linuxSysExecve)) then return
-		let pending = exchange(process.execPending, value: Option.none as Option with ExecImage).unwrap()
-		self.closeProcessFiles(true)
+		var pending = exchange(process.execPending, value: Option.none as Option with ExecImage).unwrap()
+		if pending.part == ExecPart.filesClosed 'entered'
+			self.imageEntered(pending)
+			return
+		end 'entered'
+		if pending.part == ExecPart.forkForgotten 'files'
+			self.closeProcessFiles(true)
+			pending.part = ExecPart.filesClosed
+		end 'files' else 'flag'
+			(try system.children.get(processAt as ElementIndex) otherwise panic("model: a missing caller of execve")).execed = true
+			pending.part = ExecPart.forkForgotten
+		end 'flag'
+		process.execPending = Option.some(pending)
+	end 'execStep'
+
+	function imageEntered(mutates self, consumes pending ExecImage)
 		if not pending.steps.isSome() then self.noteImage(pending.args)
-		(try system.children.get(processAt as ElementIndex) otherwise panic("model: a missing caller of execve")).execed = true
 		// The supplied name survives a symlink lookup even when the executable is the caller's own image.
 		let name = (try pending.path.split("/").last() otherwise panic("model: an exec path with no name")).clone()
 		thread.comm = name.sliceBytes(0, endPos: smaller(name.byteLength(), b: taskNameBytes)).clone()
@@ -118,10 +147,14 @@ extension Machine
 			self.startTrace(pending)
 			return
 		end 'trace'
+		if pending.byLoader 'loader'
+			self.startWorker(pending)
+			return
+		end 'loader'
 		let (sp, entry) = loadProcess(memory, linked: linked, args: pending.args, env: pending.env, random: system.auxRandom, path: Option.some(pending.path))
 		thread.enterImage(entry, sp: sp)
 		process.hasOwnRuntime = true
-	end 'execStep'
+	end 'imageEntered'
 end 'Machine'
 
 extension ModelThread

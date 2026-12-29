@@ -30,6 +30,10 @@ function runIntrinsic(mutates m Machine, lowered opt.LoweredLists, symbol String
 		threadStart(m, step: step, start: start)
 		return
 	end 'thread'
+	if symbol == ir.rtSymbol(ir.Rt.rtThreadEndWatch) 'watch'
+		m.gap(GapKind.processes, what: "rt.threadEndWatch, a thread that waits for the end of another process's")
+		return
+	end 'watch'
 	if symbol == ir.rtSymbol(ir.Rt.rtGreenStart) 'green'
 		greenStart(m, step: step, start: start)
 		return
@@ -60,6 +64,7 @@ function runIntrinsic(mutates m Machine, lowered opt.LoweredLists, symbol String
 	end 'less'
 	if runHandlerCode(m, symbol: symbol, step: step, start: start) then return
 	if runStubCode(m, symbol: symbol, step: step, start: start) then return
+	if runWorkerCode(m, symbol: symbol, step: step, start: start) then return
 	if step != stubStart 'inside'
 		m.gap(GapKind.unmodelled, what: "a jump into {symbol} past its start")
 		return
@@ -693,6 +698,10 @@ function entryStub(mutates m Machine, step Count, start Count)
 		stubCall(m, symbol: ir.rtSymbol(ir.Rt.rtStubExit), first: m.thread.regs.word(resultNumber(false)), second: Option.some(backend.stubExitReturned as Count), start: start, step: stubExitStep)
 		return
 	end 'exit'
+	if step == stubLibcReturned 'libc'
+		m.trapped()
+		return
+	end 'libc'
 	m.gap(GapKind.unmodelled, what: "rt.stubExit, which returned to the entry stub")
 end 'entryStub'
 
@@ -702,15 +711,18 @@ let deepestFrame = 0 as Count
 // stubExitStep is past the stub's steps: rt.stubExit ends the process, and a return from it is the stub's trap.
 let stubExitStep = 3 as Count
 
+// stubLibcReturned is where C's start returns to in a foreign library's worker, which is the stub's trap.
+let stubLibcReturned = 4 as Count
+
 function stubSetUp(mutates m Machine, start Count)
 	let context = m.resolve(ir.rtSymbol(ir.Rt.rtMainContext))
 	let system = m.imageSystem()
 	if system == ast.TargetSystem.windows 'windows'
 		windowsEntry(m, context: context)
 	end 'windows' else 'linux'
-		linuxEntry(m, context: context)
+		linuxEntry(m, context: context, start: start)
 	end 'linux'
-	if m.halted() then return
+	if m.halted() or m.process.libc.isSome() then return
 	let interrupt = m.resolve(backend.interruptSymbol())
 	m.storeWord(ir.wrapAdd(context, b: contextInterruptHandlerOffset), value: interrupt)
 	if backend.hasSignals(system) 'dump'
@@ -722,12 +734,15 @@ function stubSetUp(mutates m Machine, start Count)
 	m.jumpToSymbol(backend.runMainSymbol)
 end 'stubSetUp'
 
-function linuxEntry(mutates m Machine, context Count)
+// linuxEntry goes on in rt.runMain, or in C where the process is a foreign library's worker.
+function linuxEntry(mutates m Machine, context Count, start Count)
 	let processStart = m.thread.regs.sp()
 	m.storeAtSymbol(ir.rtSymbol(ir.Rt.rtProcessStart), value: processStart)
 	m.storeAtSymbol(ir.rtSymbol(ir.Rt.rtStdin), value: backend.linuxStdinFd as Count)
 	m.storeAtSymbol(ir.rtSymbol(ir.Rt.rtStdout), value: backend.linuxStdoutFd as Count)
 	m.storeAtSymbol(ir.rtSymbol(ir.Rt.rtStderr), value: backend.linuxStderrFd as Count)
+	if m.linked.resolve(backend.foreignRoleSymbol).isSome() and entersWorker(m, processStart: processStart, start: start) then return
+	if m.halted() then return
 	let slot = m.resolve(ir.rtSymbol(ir.Rt.rtTlsSlot))
 	let pointer = ir.wrapAdd(slot, b: threadPointerOffset)
 	m.storeWord(pointer, value: context)

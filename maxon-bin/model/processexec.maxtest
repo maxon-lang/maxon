@@ -20,3 +20,25 @@ test 'the vfork parent can read its pipe between memory release and close on exe
 	Expect.isTrue(run.m.thread.resume == Resume.decided)
 	Expect.isTrue(run.m.process.fds.at(pipe.writer).unwrap().closeOnExec)
 end 'the vfork parent can read its pipe between memory release and close on exec'
+
+// execPart has the running thread take the next part of its execve.
+function execPart(mutates m Machine)
+	m.thread.resume = Resume.decided
+	m.execStep()
+end 'execPart'
+
+test 'the parent can read that its child has executed while a file that the execve closes is still open'
+	var m = newRig()
+	let kept = newEventfd(m, flags: linuxOpenCloseOnExec)
+	putTreePath(m, path: programPath)
+	_ = m.outcomeOfCall(linuxSysExecve, args: [treePath, 0, 0] as Words)
+	let at = m.processAt as ElementIndex
+	m.system.children.get(at).execed = false
+	execPart(m)
+	Expect.isTrue(m.system.children.get(at).execed)
+	Expect.isTrue(m.process.fds.at(kept).isSome())
+	Expect.isTrue(m.process.execPending.isSome())
+	execPart(m)
+	Expect.isFalse(m.process.fds.at(kept).isSome())
+	Expect.isTrue(m.process.execPending.isSome())
+end 'the parent can read that its child has executed while a file that the execve closes is still open'

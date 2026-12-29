@@ -1,0 +1,74 @@
+// The vectors of an execve of a test and the texts that they point at.
+let vectorsAt = scratch + 2 * linuxPageBytes
+
+let textsAt = vectorsAt + linuxPageBytes / 2
+
+// putVector writes a vector at an address and its texts from at on, past which at lies then.
+function putVector(mutates m Machine, address Count, texts Texts, mutates at Count)
+	var words = Words.create(0)
+	for text in texts 'texts'
+		var bytes = text.toByteArray()
+		bytes.push(0)
+		putBytes(m, address: at, text: bytes)
+		words.push(at)
+		at = ir.wrapAdd(at, b: bytes.count())
+	end 'texts'
+	words.push(0)
+	putWords(m, address: address, words: words)
+end 'putVector'
+
+// execOf puts an execve of a path in the machine's memory and gives its arguments.
+function execOf(mutates m Machine, path String, args Texts, env Texts) returns Words
+	putTreePath(m, path: path)
+	var at = textsAt
+	let environment = ir.wrapAdd(vectorsAt, b: linuxPageBytes / 4)
+	putVector(m, address: vectorsAt, texts: args, at: at)
+	putVector(m, address: environment, texts: env, at: at)
+	return [treePath, vectorsAt, environment]
+end 'execOf'
+
+function expectLoaderGap(args Texts, env Texts, what String) throws TestFailure
+	var m = newRig()
+	let exec = execOf(m, path: systemLoaderPath, args: args, env: env)
+	let gap = metGap(m, number: linuxSysExecve, args: exec)
+	try Expect.isTrue(gap.kind == GapKind.processes, message: gap.what)
+	try Expect.equal(gap.what, expected: "execve of {systemLoaderPath}, the system's loader, {what}")
+end 'expectLoaderGap'
+
+test 'an execve of the loader but for a worker of the program is a gap that says why'
+	let marker = String.from(roleMarker())
+	let none = Texts.create(0)
+	try expectLoaderGap([systemLoaderPath] as Texts, env: none, what: "with no program that is a foreign library's worker")
+	try expectLoaderGap([systemLoaderPath, programPath] as Texts, env: none, what: "with no program that is a foreign library's worker")
+	try expectLoaderGap([systemLoaderPath, systemLoaderPath, marker.clone()] as Texts, env: none, what: "of {systemLoaderPath}, which is not the program's own image")
+	try expectLoaderGap([systemLoaderPath, "/maxon/none", marker.clone()] as Texts, env: none, what: "of /maxon/none, which is not the program's own image")
+	try expectLoaderGap([systemLoaderPath, programPath, "other"] as Texts, env: none, what: "of the program, not as a foreign library's worker")
+	for variable in ["LD_PRELOAD=/tmp/one.so", "GLIBC_TUNABLES=glibc.malloc.check=1"] as Texts 'variables'
+		try expectLoaderGap([systemLoaderPath, programPath, marker.clone()] as Texts, env: ["HOME=/", variable.clone()] as Texts, what: "with {variable} in its environment")
+	end 'variables'
+end 'an execve of the loader but for a worker of the program is a gap that says why'
+
+test 'the program as a worker by the loader is no gap, and an execve of the worker itself is one'
+	var m = newRig()
+	let exec = execOf(m, path: systemLoaderPath, args: [systemLoaderPath, programPath, String.from(roleMarker())] as Texts, env: ["HOME=/"] as Texts)
+	m.process.libc = Option.some(LibcState.make(scratch, textAt: scratch + linuxPageBytes))
+	Expect.equal(metGap(m, number: linuxSysExecve, args: exec).what, expected: "execve of {systemLoaderPath} by a foreign library's worker")
+	m.process.libc = Option.none
+	_ = m.outcomeOfCall(linuxSysExecve, args: exec)
+	Expect.isTrue(m.process.execPending.clone().unwrap().byLoader)
+end 'the program as a worker by the loader is no gap, and an execve of the worker itself is one'
+
+// forkedByC has the running process, which gets a C library, fork as C does, and gives the child's id.
+function forkedByC(mutates m Machine, errnoAt Count) returns Count
+	m.process.libc = Option.some(LibcState.make(errnoAt, textAt: scratch + linuxPageBytes))
+	return callOn(m, number: linuxSysClone, args: [target.linuxSignalNumber("SIGCHLD"), 0, 0, 0, 0] as Words)
+end 'forkedByC'
+
+test 'a process that C forks has a C library of its own, and a read of the thread context there is a finding'
+	var m = cRig(CFunction.fork, argument: 0)
+	_ = forkedByC(m, errnoAt: scratch + bytesPerWord)
+	m.switchTo(worker)
+	Expect.equal(m.process.libc.clone().unwrap().errnoAt, expected: scratch + bytesPerWord)
+	_ = m.threadContext()
+	Expect.contains(m.takeEnding().finding().unwrap().found, needle: "reads the context of its thread")
+end 'a process that C forks has a C library of its own, and a read of the thread context there is a finding'
