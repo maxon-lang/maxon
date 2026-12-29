@@ -2253,6 +2253,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-29 22:44:48 | 034a5ec0 | An interpolated appendString costs no more than its parts appended apart | 579029 | 12083 | 15896 | 11890 | 28251328 | 2150.6 | 2270.0 | eric-pc x64-windows | busy machine | 5725 | 124118 | 20.8 | 9.5 | 0.8 | 34102 | — | 282670822037 (index 97.485241, 8331e678) |
 | 2026-12-29 23:06:32 | dc2eda1a | The completion of an array's members counts appendString | 579029 | 14262 | 12577 | 11346 | 28251328 | 2152.9 | 2270.5 | eric-pc x64-windows | busy machine | 5462 | 124118 | 30.0 | 2.3 | 1.8 | 35602 | — | 282387672312 (index 97.539133, 8331e678) |
 | 2026-12-29 23:10:30 | bd47408a | The compile that the turns test compares has two tasks open by construction | 579057 | 13594 | 11153 | 11008 | 28252928 | 2155.0 | 2272.9 | eric-pc x64-windows | busy machine | 6135 | 124118 | 6.7 | 12.6 | 0.4 | 33917 | — | 282553055849 (index 97.733124, 8331e678) |
+| 2026-12-29 23:34:03 | 44574838 | Lint refuses an append of the array that toByteArray() makes, and lint --fix writes appendString | 578752 | 9882 | 10195 | 10115 | 28260800 | 2155.2 | 2272.6 | eric-pc x64-windows | Instructions +3.60% since f885fe9b | 5444 | 124118 | 0.9 | 1.9 | 1.7 | 33036 | — | 282461725072 (index 97.583396, 8331e678) |
 
 ## Accepted rises
 
@@ -3672,6 +3673,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-29 22:44:48 | 034a5ec0 | eric-pc x64-windows | 6 | 51563023 | 11490.7 | 21421 | 1199.7 | 1.998 | 2.76 | 1.88 | — | 31806941 | 2.000 |
 | 2026-12-29 23:06:32 | dc2eda1a | eric-pc x64-windows | 6 | 51563023 | 11490.7 | 17140 | 1200.7 | 1.998 | 2.11 | 1.82 | — | 31806941 | 2.000 |
 | 2026-12-29 23:10:30 | bd47408a | eric-pc x64-windows | 6 | 51563023 | 11490.7 | 16453 | 1199.2 | 1.998 | 2.54 | 1.83 | — | 31806941 | 2.000 |
+| 2026-12-29 23:34:03 | 44574838 | eric-pc x64-windows | 6 | 51561997 | 11490.7 | 16328 | 1204.0 | 1.998 | 1.85 | 1.76 | — | 31807390 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
