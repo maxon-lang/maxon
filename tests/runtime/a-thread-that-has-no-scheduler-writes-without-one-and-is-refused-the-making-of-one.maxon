@@ -1,0 +1,31 @@
+// A thread that is started with a context that names no scheduler, as a test of the runtime may start one, writes to a standard
+// stream without making one. What asks for the record of the process on it ends the program, which would else have two schedulers.
+// expect-scheduler: used
+// expect-exit: 2
+//> the thread writes
+// expect-stderr: a thread that has no scheduler and is not the main thread came to make one
+// unsupported-targets: wasm32-wasi
+
+let askPending = 0 as Count
+
+let askDone = 1 as Count
+
+function main() returns ExitCode
+	_ = schedulerOfThread()
+	let done = keep(wordBytes)
+	let context = newContext()
+	__Raw.storeWord(context, offset: contextTestArgumentOffset, value: done)
+	__Raw.storeWord(context, offset: contextStartCodeOffset, value: __Raw.codeAddress("asker"))
+	startThread(context)
+	while __Raw.loadAcquire(done, offset: 0) == askPending 'wait'
+		__Raw.spinPause()
+	end 'wait'
+	return 0
+end 'main'
+
+function asker(context Count)
+	let done = __Raw.loadWord(context, offset: contextTestArgumentOffset)
+	print("the thread writes\n")
+	_ = logStream(standardOutputStream)
+	__Raw.storeRelease(done, offset: 0, value: askDone)
+end 'asker'

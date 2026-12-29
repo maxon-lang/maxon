@@ -12142,7 +12142,10 @@ record reports it (`rt.logRecord`), as the interpreter does. A write is dropped 
 system refuses it. The sinks of standard output and error are there from the start and never end. `print`,
 `printError`, `writeStandard` and `Console.write` take the lock of their stream's sink (`rt.standardWrite`), so each is written whole
 though the system takes a part of it at a time, as a pipe does, and none splits a record. A program without the scheduler has one
-thread, and the link puts the write without the lock in its place (`rt.standardWriteAlone`). `wasm32-wasi` has one thread and makes no scheduler: the words the runtime
+thread, and the link puts the write without the lock in its place (`rt.standardWriteAlone`). A thread whose context names no
+scheduler writes without the lock too, since to ask for the table of the sinks would make a scheduler: the main thread before the
+program makes one, when no other thread runs, and a thread that a test of the runtime starts. Only the main thread's context makes
+the scheduler, and `makeScheduler` ends the program for any other. `wasm32-wasi` has one thread and makes no scheduler: the words the runtime
 makes once for the process (the table of the sinks, by `keptOnce`; the system's roots, by the one holder of their claim,
 with the claim's mutex), which the scheduler's record holds
 elsewhere, are in a record of their own (`makeOnceRecord`, `runtime/wasi.maxon`), and the holder of a sink's lock is that one thread. `logOpenFile` is `Logger.file`'s sink: the file opened to append, made where it is not there, shared by
