@@ -191,6 +191,8 @@ export type Searcher
 	let hasReplacement as bool
 	let isPlain as bool
 	let isCount as bool
+	// leavesMisses is whether a file that lies in the buffer and holds no needle is done with, and no NUL looked for in it.
+	let leavesMisses as bool
 	// writer writes what is found as it is found, none where the caller takes it from the printer.
 	export var writer as Option with Writer
 	// base is the offset in the file of the buffer's first byte.
@@ -227,7 +229,8 @@ export type Searcher
 		let hasReplacement = settings.replacement.isSome()
 		let asks = settings.colored or settings.onlyMatching or settings.columns or settings.perMatch or settings.stats
 		let counts = settings.report == settings.Report.countMatches or settings.report == settings.Report.json
-		return Searcher{settings: settings.clone(), finder: finder, decoder: Decoder.make(settings.encoding), records: Records.make(settings.lineNumbers), printer: Printer.make(settings, replacement: parts), buffer: ByteArray.create(roomAtFirst, zeroed: false), tail: ByteArray.create(0), needsMatches: asks or counts or hasReplacement, hasReplacement: hasReplacement, isPlain: settings.isPlain(), isCount: settings.isCount(), writer: Option.none, nul: Option.none, trouble: Option.none}
+		let leavesMisses = finder.isByNeedle() and not settings.tellsOfMisses()
+		return Searcher{settings: settings.clone(), finder: finder, decoder: Decoder.make(settings.encoding), records: Records.make(settings.lineNumbers), printer: Printer.make(settings, replacement: parts), buffer: ByteArray.create(roomAtFirst, zeroed: false), tail: ByteArray.create(0), needsMatches: asks or counts or hasReplacement, hasReplacement: hasReplacement, isPlain: settings.isPlain(), isCount: settings.isCount(), leavesMisses: leavesMisses, writer: Option.none, nul: Option.none, trouble: Option.none}
 	end 'make'
 
 	// apart is a searcher for a thread of its own. It has no writer: what it finds stays in its printer until the caller, who knows whose
@@ -291,6 +294,7 @@ export type Searcher
 			isLast = got == 0 or feed.isAtEnd()
 			decoder.decode(buffer, from: held, isLast: isLast)
 			tally.searched = plus(tally.searched, other: length(held, last: buffer.count()))
+			if isLast and at == 0 and base == 0 and leavesMisses and self.stopsAtNul() then at = try finder.firstLine(buffer) otherwise return
 			self.lookForNul(held)
 			if nul.isSome() and self.stopsAtNul() 'stops'
 				tally.searched = base
@@ -476,7 +480,11 @@ export type Searcher
 			let (start, stop) = try finder.nextPlaces(buffer, from: at) otherwise return
 			tally.lines = plus(tally.lines, other: 1)
 			let place = self.numberAt(start)
-			printer.plainLine(buffer, start: start, stop: stop, number: place)
+			let isEnded = printer.plainLine(buffer, start: start, stop: stop, number: place)
+			if isEnded and settings.lineNumbers 'numbered'
+				number = plus(place, other: 1)
+				counted = stop
+			end 'numbered'
 			written = stop
 			at = stop
 		end 'lines'

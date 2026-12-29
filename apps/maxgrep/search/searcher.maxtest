@@ -50,9 +50,9 @@ end 'binaryText'
 let binaryNote = "(found \"\\0\" byte around offset 90004)\n"
 
 // binaryFoundIn is what a search of a text of an origin writes, with whether the file counts as found after it.
-function binaryFoundIn(text String, chosen settings.Settings, origin Origin) returns String
+function binaryFoundIn(text String, chosen settings.Settings, origin Origin, tellsEnd bool = false) returns String
 	var searcher = searcherOf("ab", chosen: chosen)
-	var feed = PieceFeed.over(text, piece: roomAtFirst, tellsEnd: false)
+	var feed = PieceFeed.over(text, piece: roomAtFirst, tellsEnd: tellsEnd)
 	let tally = searcher.search(feed, shown: "x", origin: origin)
 	return "{String.from(searcher.printer.out)}{"found" if tally.found == 1 else "none"}"
 end 'binaryFoundIn'
@@ -69,6 +69,25 @@ test 'a walked file ends at the part that holds a NUL, wherever it is'
 	chosen.report = settings.Report.filesWithMatches
 	Expect.equal(binaryFoundIn(binaryText(), chosen: chosen, origin: Origin.walked), expected: "x\nfound")
 end 'a walked file ends at the part that holds a NUL, wherever it is'
+
+test 'a walked file without the needle is told of as one that is looked at for a NUL'
+	let texts = ["no\nno\n", "no\0no\n", "ab\nno\n", "no\nab", "no\0\nab\n", "no\nab\n\0", ""]
+	for report in [settings.Report.lines, settings.Report.count, settings.Report.countMatches, settings.Report.filesWithMatches, settings.Report.filesWithoutMatch, settings.Report.quiet] 'reports'
+		for row in 0 upto 16 'settings'
+			var chosen = settings.Settings.standard(1)
+			chosen.report = report
+			chosen.lineNumbers = row mod 2 == 1
+			chosen.invert = (row / 2) mod 2 == 1
+			chosen.includeZero = (row / 4) mod 2 == 1
+			chosen.before = row / 8
+			for text in texts 'texts'
+				// A file whose end is not known yet is looked at.
+				let looked = binaryFoundIn(text, chosen: chosen, origin: Origin.walked)
+				Expect.equal(binaryFoundIn(text, chosen: chosen, origin: Origin.walked, tellsEnd: true), expected: looked)
+			end 'texts'
+		end 'settings'
+	end 'reports'
+end 'a walked file without the needle is told of as one that is looked at for a NUL'
 
 test 'a NUL ends the lines that are written of standard input, and is the end of one'
 	var chosen = settings.Settings.standard(1)
