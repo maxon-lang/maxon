@@ -475,24 +475,16 @@ test 'a run rests on its goal by the captures of the threads still sampled'
 	if charges.restsOn(Option.none) then panic("a run with no goal rests on one")
 end 'a run rests on its goal by the captures of the threads still sampled'
 
-// namedFrames are a held stack's frames, outermost first, a runtime frame marked with a star, then its identity and whether it
-// was truncated.
 // unwalkedName is the name of the stack of a thread at pc that a walk found no frame of, in the module named.
 function unwalkedName(code ImageCode, pc Count, consumes module Option with String) returns String
 	return namedFrames(namedStack(code.sidecar(), textBase: 0, textBytes: walkCodeEnd, pc: pc, physical: PhysicalFrames.create(0), truncated: false, outermost: Option.none, thread: namedThread, module: module))
 end 'unwalkedName'
 
+// namedFrames are a held stack's frames, outermost first, a runtime frame marked with a star, then its identity and whether it
+// was truncated.
 function namedFrames(stack HeldStack) returns String
 	return "{frameNames(stack.frames)} @{stack.identity.key()}{" truncated" if stack.truncated else ""}"
 end 'namedFrames'
-
-function frameNames(frames ProfileFrames) returns String
-	var names = StringArray.create(0)
-	for frame in frames 'frames'
-		names.push("{frame.name}{"*" if frame.runtime else ""}")
-	end 'frames'
-	return names.joined(separator: " ")
-end 'frameNames'
 
 let namedThread = 9 as Count
 
@@ -500,17 +492,6 @@ let systemModule = "ntdll.dll"
 
 // unnamedPc is in the gap of the walk's code between spin and rt.asyncPreempt.
 let unnamedPc = 0xC4 as Count
-
-test 'a walked stack is named outermost first, the frames of the runtime marked, and known by where its outermost frame stands'
-	let code = walkCode("x64-linux", arch: ast.TargetArch.x64)
-	let walk = FrameWalk.of(code.sidecar(), imageBase: 0, textRva: 0)
-	let seed = waitSeed(ast.TargetArch.x64)
-	let memory = WordMemory.of(walkMemoryBase, words: walkWords(0, slot: walkTsdSlot(), entryFp: 0))
-	let physical = walk.frames(memory, code: code, seed: seed, base: Option.none as Option with Count).frames.clone()
-	let outermost = walk.outermostPlace(memory, base: Option.none as Option with Count, thread: namedThread, physical: physical)
-	let named = namedStack(code.sidecar(), textBase: 0, textBytes: walkCodeEnd, pc: seed.pc, physical: physical, truncated: false, outermost: outermost.clone(), thread: namedThread, module: Option.none)
-	table.assertEqStr(namedFrames(named), expected: "rt.entry* main runtime::wait* @{outermost.unwrap().key()}", label: "the stack of a thread in runtime::wait")
-end 'a walked stack is named outermost first, the frames of the runtime marked, and known by where its outermost frame stands'
 
 test 'a walk that found no frame of the program is named by where the thread stood, and a truncated one by its thread'
 	let code = walkCode("x64-linux", arch: ast.TargetArch.x64)

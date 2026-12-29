@@ -8,7 +8,7 @@ function cpuProfileOf(consumes buildId ByteArray) returns MxcpuData
 	var samples = MxcpuSamples.create(0)
 	samples.push(MxcpuSample.make(false, system: false, external: false, frames: [0x40, 0x1234] as MxcpuFrames))
 	samples.push(MxcpuSample.make(true, system: true, external: false, frames: [0xFFFFFFFF0] as MxcpuFrames))
-	return MxcpuData.make(buildId, rate: 100, textBase: 0x140001000, wallTime: true, status: MxcpuStatus.completed, durationNanos: 123456789, cut: false, lostSamples: 7, samples: samples)
+	return MxcpuData.make(buildId, rate: 100, textBase: 0x140001000, status: MxcpuStatus.completed, durationNanos: 123456789, cut: false, lostSamples: 7, samples: samples)
 end 'cpuProfileOf'
 
 function mxcpuOf(image ByteArray) returns MxcpuData
@@ -43,7 +43,7 @@ test 'mxcpu parses literal hand-written words for header, sample, lost and end'
 	appendQword(raw, value: 0x0102030405060708)
 	appendQword(raw, value: 250)
 	appendQword(raw, value: 0x400000)
-	appendQword(raw, value: 1)
+	appendQword(raw, value: 0)
 	// Sample record: tag=1, flags=1 (truncated), frameCount=2, pc0, pc1
 	appendQword(raw, value: 1)
 	appendQword(raw, value: 1)
@@ -62,7 +62,6 @@ test 'mxcpu parses literal hand-written words for header, sample, lost and end'
 	if not sameBytes(data.buildId, other: expectedBuildId) then panic("buildId mismatch")
 	if data.rate != 250 then panic("rate mismatch")
 	if data.textBase != 0x400000 then panic("textBase mismatch")
-	if not data.wallTime then panic("wallTime mismatch")
 	if data.status != MxcpuStatus.aborted then panic("status mismatch")
 	if data.durationNanos != 987654321 then panic("durationNanos mismatch")
 	if data.cut then panic("expected cut == false")
@@ -84,7 +83,7 @@ test 'mxcpu round-trips through image and sidecar contract layout'
 		panic("the .mxcpu file was refused by its sidecar's layout: {e.text()}")
 	end 'refused'
 	if not sameBytes(read.buildId, other: buildIdOf(3)) then panic("buildId")
-	if read.rate != written.rate or read.textBase != written.textBase or read.wallTime != written.wallTime then panic("header")
+	if read.rate != written.rate or read.textBase != written.textBase then panic("header")
 	if read.status != written.status or read.durationNanos != written.durationNanos or read.cut != written.cut or read.lostSamples != written.lostSamples then panic("summary")
 	if read.samples.count() != written.samples.count() then panic("sample count")
 	for i in 0 upto written.samples.count() 'samples'
@@ -139,7 +138,7 @@ test 'mxcpu every byte flipped never panics and named errors are refused'
 	requireCpuPatchRefused(good, offset: layout.versionAt, value: 99, expected: ".mxcpu format version 99 is not the build's", what: "bad version")
 	requireCpuPatchRefused(good, offset: layout.rateAt, value: 0, expected: ".mxcpu sampling rate 0 is out of range", what: "rate 0")
 	requireCpuPatchRefused(good, offset: layout.rateAt, value: 1001, expected: ".mxcpu sampling rate 1001 is out of range", what: "rate > 1000")
-	requireCpuPatchRefused(good, offset: layout.flagsAt, value: 2, expected: ".mxcpu holds reserved header flags 2", what: "reserved header flags")
+	requireCpuPatchRefused(good, offset: layout.flagsAt, value: 1, expected: ".mxcpu holds reserved header flags 1", what: "reserved header flags")
 	let sample0At = layout.headerBytes
 	let sample1At = sumOf(sample0At, b: sampleFrameOffset(layout, index: 2))
 	let lostAt = sumOf(sample1At, b: sampleFrameOffset(layout, index: 1))

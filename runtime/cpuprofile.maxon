@@ -125,7 +125,8 @@
 	// cpuProfileStatusOffset is the status of the end record, which that code alone changes.
 	let cpuProfileStatusOffset = 248 as Count
 
-	// cpuProfileAskedOffset is set where MAXON_CPU_PROFILE asked for the profile, which has no stop to tell of a failed write.
+	// cpuProfileAskedOffset is set where MAXON_CPU_PROFILE asked for the profile, from before main to the end of the process: it is not the program's to stop,
+	// so no stop tells of a failed write.
 	let cpuProfileAskedOffset = 256 as Count
 
 	// The words of the accounts of what the threads use (useaccount.maxon): what threads whose accounts have ended used and nobody told, by a count
@@ -472,13 +473,17 @@
 		#endif
 	end 'profileCharacter'
 
-	// stopCpuProfile ends the profile that runs, Go's pprof.StopCPUProfile, and comes back once its file has its end and is closed. osError is
-	// the errno of the write that failed. No handler writes to the ring past setProfileRate, so the writer finds it whole and the ring is
+	// stopCpuProfile ends the profile that a start of the program's began, Go's pprof.StopCPUProfile, and comes back once its file has its end and is closed. One
+	// that MAXON_CPU_PROFILE asked for is none of the program's, and goes on to the exit. osError is the errno of the write that failed. No handler writes to the ring past setProfileRate, so the writer finds it whole and the ring is
 	// this one's to free.
 	function stopCpuProfile(sets osError Count) returns CpuProfileStop
 		osError = 0
 		let profile = __Raw.cpuProfileAddress()
 		if not profileLocked(profile, runs: set) then return CpuProfileStop.noneRan
+		if __Raw.loadWord(profile, offset: cpuProfileAskedOffset) == set 'startersOwn'
+			profileUnlock(profile)
+			return CpuProfileStop.noneRan
+		end 'startersOwn'
 		setProfileRate(profile, rate: noProfileRate)
 		#if os(Windows) or os(macOS)
 			stopProfileTicker(profile)
@@ -491,7 +496,6 @@
 		osError = __Raw.loadWord(profile, offset: cpuProfileErrorOffset)
 		unmapRing(profile)
 		__Raw.storeWord(profile, offset: cpuProfileRunsOffset, value: unset)
-		__Raw.storeWord(profile, offset: cpuProfileAskedOffset, value: unset)
 		profileUnlock(profile)
 		return CpuProfileStop.completed if osError == 0 else CpuProfileStop.failed
 	end 'stopCpuProfile'

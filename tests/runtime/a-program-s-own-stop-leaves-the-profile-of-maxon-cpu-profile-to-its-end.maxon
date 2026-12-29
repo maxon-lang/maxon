@@ -1,0 +1,54 @@
+// A program that MAXON_CPU_PROFILE has profiled can neither stop that profile nor start one of its own: its stop finds none of its own, before its start
+// and after it, and it is sampled past both until its end, which makes the file whole.
+// with: runtime/cpuprofiles
+// with: runtime/forks
+// with: runtime/looks
+// with: runtime/members
+// with: runtime/profiledstarts
+// with: runtime/signals
+// with: runtime/threads
+// with: runtime/watches
+// unsupported-targets: wasm32-wasi
+// expect-scheduler: none
+//> its stop: noneRan, its start: runs, its stop again: noneRan
+//> it is sampled after them: code 3, completed
+//> its start made a file: no
+
+let runPath = "run.mxcpu"
+
+let ownPathOfProfile = "own.mxcpu"
+
+let ownRunMode = "its own stop and start"
+
+function main() returns ExitCode
+	#if os(Windows) or os(Linux) or os(macOS)
+		if ownArgument(verbArgument) == ownRunMode 'run'
+			ownCallsReported()
+			computesPastThem()
+			return returnsCode as ExitCode
+		end 'run'
+		let ended = startedUnder("1000:{runPath}", mode: ownRunMode, starts: startedBySystem)
+		print(ended.report)
+		var samples as Count
+		print("it is sampled after them: code {ended.code}, {profileEnd(runPath, samples: samples)}\n")
+		reportIs("its start made a file", ok: osEntryExists(ownPathOfProfile))
+	#endif
+	return 0
+end 'main'
+
+#if os(Windows) or os(Linux) or os(macOS)
+	function ownCallsReported()
+		var writeError as Count
+		let before = stopCpuProfile(writeError)
+		var osError as Count
+		let started = startCpuProfile(ownPathOfProfile, rate: 1000, osError: osError)
+		var laterError as Count
+		let after = stopCpuProfile(laterError)
+		writeText(standardError(), text: "its stop: {before.name}, its start: {started.name}, its stop again: {after.name}\n")
+	end 'ownCallsReported'
+
+	// computesPastThem comes back once a sample names it.
+	function computesPastThem()
+		computesUntilSampled(__Raw.codeAddress("computesPastThem"), samples: 1, beside: [__Raw.codeAddress("main")])
+	end 'computesPastThem'
+#endif

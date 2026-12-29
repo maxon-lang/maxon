@@ -384,7 +384,7 @@ union ProfileRunKind
 	// system billed the program, where it gave a figure; how late the ticks woke; and the looks that found a thread waiting for a processor.
 	cpu(requestedRateHz Count, ticks Count, durationNanos Count, billedNanos Option with Count, late LatenessQuantiles, waits ProcessorWaits)
 	// cpuFile is a self-sampled CPU profile read from a .mxcpu file.
-	cpuFile(rateHz Count, durationNanos Count, lostSamples Count, wallTime bool)
+	cpuFile(rateHz Count, durationNanos Count, lostSamples Count)
 	// heap is one view of the allocations, sampled every `rate` bytes on average; estimated is whether the figures are scaled from
 	// samples. selfCheck is the bytes the heap itself counted as allocated, for the one view that can be compared with it.
 	heap(view HeapView, rate Count, estimated bool, selfCheck Option with Count)
@@ -741,7 +741,7 @@ export type ProfileReport
 	function measuredLines() returns String
 		return match run.kind 'kind'
 			cpu(requestedRateHz, ticks, durationNanos, billedNanos, late, waits) gives "samples: {self.weight()} from {captures} captures, the heaviest of {heaviest}, at {achievedRateHz(ticks, durationNanos: durationNanos)} Hz over {secondsText(durationNanos)}s (requested {requestedRateHz} Hz)\n{billedLine(billedNanos)}{late.line()}{waits.line(captures)}"
-			cpuFile(rateHz, durationNanos, lostSamples, wallTime) gives cpuFileMeasuredLines(captures, rateHz: rateHz, durationNanos: durationNanos, lostSamples: lostSamples, wallTime: wallTime)
+			cpuFile(rateHz, durationNanos, lostSamples) gives cpuFileMeasuredLines(captures, rateHz: rateHz, durationNanos: durationNanos, lostSamples: lostSamples)
 			heap(view, rate, estimated, selfCheck) gives "view: {view.name} ({heapViewMeaning(view)})\n{rateLine(rate, estimated: estimated)}total: {self.totalsText()} from {captures} sampled stacks\n{self.selfCheckLine(selfCheck, estimated: estimated)}"
 		end 'kind'
 	end 'measuredLines'
@@ -961,7 +961,7 @@ export type ProfileReport
 	function kindJson() returns String
 		return match run.kind 'kind'
 			cpu(requestedRateHz, ticks, durationNanos, billedNanos, late, waits) gives "\"achievedRateHz\":{achievedRateHz(ticks, durationNanos: durationNanos)},\"requestedRateHz\":{requestedRateHz},\"ticks\":{ticks},\"durationSeconds\":{secondsText(durationNanos)},\"billedCpuSeconds\":{billedJson(billedNanos)},{late.json()}{waits.json()}"
-			cpuFile(rateHz, durationNanos, lostSamples, wallTime) gives "\"rateHz\":{rateHz},\"durationSeconds\":{secondsText(durationNanos)},\"lostSamples\":{lostSamples},\"wallTime\":{wallTime},"
+			cpuFile(rateHz, durationNanos, lostSamples) gives "\"rateHz\":{rateHz},\"durationSeconds\":{secondsText(durationNanos)},\"lostSamples\":{lostSamples},"
 			heap(view, rate, estimated, selfCheck) gives "\"view\":\"{view.name}\",\"rate\":{rate},\"estimated\":{estimated},{self.selfCheckJson(selfCheck)}"
 		end 'kind'
 	end 'kindJson'
@@ -1164,10 +1164,9 @@ function roundedQuotient(numerator Count, denominator Count) returns Count
 	return quotient
 end 'roundedQuotient'
 
-function cpuFileMeasuredLines(samples Count, rateHz Count, durationNanos Count, lostSamples Count, wallTime bool) returns String
+function cpuFileMeasuredLines(samples Count, rateHz Count, durationNanos Count, lostSamples Count) returns String
 	var out = "samples: {samples} at {rateHz} Hz over {secondsText(durationNanos)}s\n"
 	if lostSamples > 0 then out = "{out}lost: {lostSamples} samples that were due and not taken: the system looked at the thread's clock too late, or the profile's buffer was full\n"
-	if wallTime then out = "{out}wall time: samples follow wall time, so the total is time wanted, not CPU time used\n"
 	return out
 end 'cpuFileMeasuredLines'
 
@@ -1263,3 +1262,36 @@ end 'padLeft'
 function collapsedPath(path String) returns String
 	return path.replace(foldedSeparator, with: foldedSeparatorStandIn).replace(pathSeparator, with: foldedSeparator)
 end 'collapsedPath'
+
+let profileCompleted = 0 as ExitCode
+
+let profileIncomplete = 1 as ExitCode
+
+export enum ProfileFormat
+	text
+	json
+	folded
+end 'ProfileFormat'
+
+// writtenReport writes the report on standard output in the format and gives the exit code of a report: 0 for a run that ended
+// by itself or at its capture goal, 1 for one cut off or whose exit code was lost.
+export function writtenReport(report ProfileReport, format ProfileFormat) returns ExitCode
+	match format 'format'
+		text then print(report.text())
+		json then print("{report.json()}\n")
+		folded then print(report.folded())
+	end 'format'
+	return profileCodeOf(report.run.ending)
+end 'writtenReport'
+
+// profileCodeOf is the exit code of a report of a run that ended so.
+function profileCodeOf(ending ProfileEnding) returns ExitCode
+	return match ending 'ending'
+		exited or
+		atCaptures gives profileCompleted
+		aborted or
+		stillRunning or
+		cutOff or
+		lost gives profileIncomplete
+	end 'ending'
+end 'profileCodeOf'
