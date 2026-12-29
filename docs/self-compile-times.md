@@ -2206,6 +2206,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-29 14:14:45 | 6355b1a1 | The tests of waits for a file's lock lock a file on a file system whose waits the runtime queues | 577026 | 10420 | 10141 | 9892 | 28260416 | 2152.5 | 2270.3 | eric-pc x64-windows | Lint +2.7% since 1860e96c, Instructions +4.33% since f885fe9b | 5427 | 125258 | 3.4 | 1.3 | 0.1 | 34228 | — | 285695934419 (index 98.267102, 201d02f6) |
 | 2026-12-29 14:39:29 | 452b7980 | A function value or a float without an alias in a generic call takes the alias of where the result goes | 577150 | 10531 | 10167 | 9883 | 28264960 | 2153.6 | 2270.7 | eric-pc x64-windows | Lint +2.6% since 1860e96c, Instructions +4.34% since f885fe9b | 5399 | 125258 | 1.6 | 2.2 | 0.2 | 34190 | — | 285876111315 (index 98.282167, 201d02f6) |
 | 2026-12-29 14:40:52 | 9076ad52 | A breakpoint stops once in a statement whose first code stands ahead of its anchor | 577245 | 10462 | 10194 | 10166 | 28268736 | 2159.1 | 2272.5 | eric-pc x64-windows | Lint +4.4% since 1860e96c, Instructions +4.28% since f885fe9b | 5410 | 125258 | 2.1 | 0.8 | 0.8 | 34793 | — | 285963145742 (index 98.223783, 201d02f6) |
+| 2026-12-29 14:52:58 | e4bf135b | A jump of the machine model's clock reaches a deadline no sooner than 750 us after the last one | 577259 | 10365 | 10507 | 9837 | 28269120 | 2156.2 | 2270.7 | eric-pc x64-windows | Lint +5.3% since 1860e96c, Instructions +4.30% since f885fe9b | 5392 | 125258 | 3.4 | 0.1 | 0.1 | 35105 | — | 285965428602 (index 98.244910, 201d02f6) |
 
 ## Accepted rises
 
@@ -3577,6 +3578,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-29 14:14:45 | 6355b1a1 | eric-pc x64-windows | 6 | 51306389 | 11395.3 | 15171 | 1200.5 | 1.998 | 2.04 | 1.78 | — | 31707651 | 2.000 |
 | 2026-12-29 14:39:29 | 452b7980 | eric-pc x64-windows | 6 | 51306425 | 11395.3 | 15687 | 1189.0 | 1.998 | 2.56 | 1.85 | — | 31707669 | 2.000 |
 | 2026-12-29 14:40:52 | 9076ad52 | eric-pc x64-windows | 6 | 51490555 | 11420.1 | 15718 | 1203.4 | 1.998 | 2.21 | 1.83 | — | 31707669 | 2.000 |
+| 2026-12-29 14:52:58 | e4bf135b | eric-pc x64-windows | 6 | 51490555 | 11420.1 | 16171 | 1201.6 | 1.998 | 1.71 | 1.73 | — | 31707669 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
