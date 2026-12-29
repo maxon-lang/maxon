@@ -1,0 +1,65 @@
+// An append whose argument is a String's bytes made for it alone, `out.append(text.toByteArray())`, copies them once, from the String
+// into the array's room: no array is made for them. The String may be made for the call too, come through a try that leaves the
+// statement, or be a field beside the array.
+// expect-ir: named does not call rt.bytes.new
+// expect-ir: named does not call rt.bytes.newWith
+// expect-ir: named calls rt.bytes.appendStr
+// expect-ir: tried does not call rt.bytes.newWith
+// expect-ir: tried calls rt.bytes.appendStr
+// expect-ir: Line.close does not call rt.bytes.newWith
+// expect-ir: Line.close calls rt.bytes.appendStr
+
+enum Missing
+	none
+end 'Missing'
+
+type Line
+	var out = ByteArray.create(0)
+	var ending as String
+
+	static function make(ending String) returns Line
+		return Line{ending: ending.clone()}
+	end 'make'
+
+	function close(mutates self)
+		out.append(ending.toByteArray())
+	end 'close'
+
+	function made(mutates self, count Count)
+		out.append("<{count}{ending}>".toByteArray())
+	end 'made'
+end 'Line'
+
+function named(mutates out ByteArray, text String)
+	out.append(text.toByteArray())
+end 'named'
+
+function textOf(there bool) returns String throws Missing
+	if not there then throw Missing.none
+	return "there"
+end 'textOf'
+
+function tried(mutates out ByteArray, there bool) returns bool
+	out.append(try textOf(there).toByteArray() otherwise return false)
+	return true
+end 'tried'
+
+function main() returns ExitCode
+	var bytes = ByteArray.create(0)
+	named(bytes, text: "")
+	print("{bytes.count()}\n")
+	named(bytes, text: "one, ")
+	named(bytes, text: "a text longer than what an array holds beside its count, ".repeated(5))
+	let (first, second) = (tried(bytes, there: true), tried(bytes, there: false))
+	print("{first} {second} {bytes.count()} {String.from(bytes)}\n")
+	var line = Line.make("é!")
+	line.close()
+	line.made(7)
+	line.close()
+	print("{String.from(line.out)} {line.ending}\n")
+	return 0
+end 'main'
+
+//> 0
+//> true false 295 one, a text longer than what an array holds beside its count, a text longer than what an array holds beside its count, a text longer than what an array holds beside its count, a text longer than what an array holds beside its count, a text longer than what an array holds beside its count, there
+//> é!<7é!>é! é!

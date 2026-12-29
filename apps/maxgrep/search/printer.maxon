@@ -106,28 +106,33 @@ export type Printer
 		end 'line'
 	end 'pushHeading'
 
-	// pushPathField writes the file's name and what comes after it, which are made for the first line alone.
 	function pushPathField(mutates self, isMatch bool)
-		let start = out.count()
-		if isMatch 'made'
+		self.makePathField(isMatch)
+		if isMatch 'match'
 			pushSlice(out, bytes: pathFields, first: 0, last: pathFields.count())
-		end 'made' else 'around'
+		end 'match' else 'around'
 			pushSlice(out, bytes: contextPathFields, first: 0, last: contextPathFields.count())
 		end 'around'
-		if out.count() > start then return
+	end 'pushPathField'
+
+	// makePathField makes the file's name and what comes after it, which it does for the first line alone.
+	function makePathField(mutates self, isMatch bool)
+		if (pathFields.count() if isMatch else contextPathFields.count()) > 0 then return
+		let start = out.count()
 		self.pushPath()
 		if settings.nullAfterPath 'null'
 			out.push(0)
 		end 'null' else 'separated'
 			self.push(settings.matchSeparator.clone() if isMatch else settings.contextFieldSeparator.clone())
 		end 'separated'
-		let field = (try out.slice(start, endIndex: out.count()) otherwise panic("Printer.pushPathField: what was just written")).toArray()
+		let field = (try out.slice(start, endIndex: out.count()) otherwise panic("Printer.makePathField: what was just written")).toArray()
+		out.truncate(start)
 		if isMatch 'match'
 			pathFields = field
 		end 'match' else 'context'
 			contextPathFields = field
 		end 'context'
-	end 'pushPathField'
+	end 'makePathField'
 
 	// pushLinkedFields writes what comes before a line's text as one link, which ends before the last separator.
 	function pushLinkedFields(mutates self, isMatch bool, number Count, column Option with Count, offset Count)
@@ -264,17 +269,37 @@ export type Printer
 		end 'matches'
 	end 'selected'
 
+	// plainLines writes the first lines that the finder found in the bytes, each of which has its terminator, as plainLine does. The
+	// first number is that of the line that the finder began at.
+	function plainLines(mutates self, bytes ByteArray, finder Finder, count Count, first Count)
+		if count == 0 then return
+		self.pushHeading()
+		let isNamed = settings.fileNames and not settings.heading
+		if isNamed then self.makePathField(true)
+		let isNumbered = settings.lineNumbers
+		let lead = pathFields.count()
+		for i in 0 upto count 'lines'
+			let (start, stop, before) = finder.hit(i)
+			if isNamed then pushSlice(out, bytes: pathFields, first: 0, last: lead)
+			if isNumbered then self.pushNumber(plus(first, other: before))
+			pushSlice(out, bytes: bytes, first: start, last: stop)
+		end 'lines'
+	end 'plainLines'
+
+	// pushNumber writes a selected line's number and what comes after it.
+	function pushNumber(mutates self, number Count)
+		Strconv.appendUint(number, into: out)
+		for byte in afterNumber 'separator'
+			out.push(byte)
+		end 'separator'
+	end 'pushNumber'
+
 	// plainLine writes a selected line where nothing is asked for but its file and its number (Settings.isPlain), and gives whether the
 	// line has its terminator.
 	export function plainLine(mutates self, bytes ByteArray, start Count, stop Count, number Count) returns bool
 		self.pushHeading()
 		if settings.fileNames and not settings.heading then self.pushPathField(true)
-		if settings.lineNumbers 'number'
-			Strconv.appendUint(number, into: out)
-			for byte in afterNumber 'separator'
-				out.push(byte)
-			end 'separator'
-		end 'number'
+		if settings.lineNumbers then self.pushNumber(number)
 		self.pushBytes(bytes, first: start, last: stop)
 		let isEnded = stop > start and (try bytes.get(stop - 1) otherwise panic("plainLine: a line of the bytes")) == lines.terminator
 		if not isEnded then self.pushLineEnd()
