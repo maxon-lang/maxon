@@ -230,3 +230,47 @@ test 'a block-exit drop keeps a real source row without adding a second line ent
 	requireEntries(reader, of: "droppedif", program: droppedIfProgram, marker: "if flag 'blk'", expected: 1)
 	if lineRowsMatching(reader, of: "droppedif", line: ifLine, entries: false) == 0 then panic("the block-exit drop of `if flag 'blk'` lost its source row")
 end 'a block-exit drop keeps a real source row without adding a second line entry on its if'
+
+// splitRuns are the statements of the program built as of that two neighbouring rows of the line table both plant a
+// breakpoint on, with no other row between them, the first line of each per pair, in the order of the code. A row of another
+// copy of a call's body has the call's own row between.
+function splitRuns(reader mxdbg.MxdbgReader, of String, program String) returns String
+	let lines = program.lines()
+	var found = ""
+	for r in 1 upto reader.lineCount() 'rows'
+		let before = table.predecessor(r)
+		let line = reader.word(reader.lines, i: r, field: mxdbg.MxdbgLineLine) as Count
+		if not isRowOf(reader, r: r, of: of, line: line) or not isRowOf(reader, r: before, of: of, line: line) then continue 'rows'
+		if reader.word(reader.lines, i: before, field: mxdbg.MxdbgLineCol) != reader.word(reader.lines, i: r, field: mxdbg.MxdbgLineCol) then continue 'rows'
+		let breaks = mxdbg.mxdbgBreaksOnLine(reader.word(reader.lines, i: before, field: mxdbg.MxdbgLineFlags)) and mxdbg.mxdbgBreaksOnLine(reader.word(reader.lines, i: r, field: mxdbg.MxdbgLineFlags))
+		let text = try lines.get(table.predecessor(line)) otherwise panic("a row of a line past the program")
+		if breaks then found = "{found}{text.trim()}\n"
+	end 'rows'
+	return found
+end 'splitRuns'
+
+// arm64 writes the last store of one statement and the first of the next as one instruction, and a method's one read of its
+// receiver's place stands ahead of its first statement.
+test 'only the round of an unrolled loop starts a run of a statement right behind its own code, on every target with rows'
+	let third = "x = (x * 3 + 1) mod 1000\n"
+	let programs = [("debug-info-holdings", ""), ("debug-info-stops", "{third}{third}acc = (acc + 1) mod 1000\n")]
+	var missed = ""
+	for (name, rounds) in programs 'programs'
+		let program = readText("../../tests/check/{name}.maxon")
+		for target in ast.knownTargets() 'targets'
+			if target.isWasm() then continue 'targets'
+			let split = splitRuns(builtSidecar(program, of: name, coverage: false, target: target), of: name, program: program)
+			if split != rounds then missed = "{missed}{name} on {target.name()}:\n{split}"
+		end 'targets'
+	end 'programs'
+	if missed != "" then panic("a breakpoint on a line stops twice in one run of its statement, or not in each round of its loop:\n{missed}")
+end 'only the round of an unrolled loop starts a run of a statement right behind its own code, on every target with rows'
+
+// Each round starts from x and y in registers of its own, so on x64 a copy that allocation wrote stands between the anchor of
+// the first round and its code, on the row of the statement before.
+let copiedRoundProgram = "typealias Count = int(0 to 1000000)\n\nfunction work(n Count, depth Count) returns Count\n\tif depth > 0 then return work(n, depth: depth - 1)\n\tvar x = n\n\tlet y = (n * 5 + x) mod 1000\n\tfor _ in 0 upto 2 'rounds'\n\t\tx = (x * 4 + y mod 7) mod 1000\n\tend 'rounds'\n\treturn (x * 2 + y + n) mod 1000\nend 'work'\n\nfunction main() returns ExitCode\n\tprint(\"\{work(3, depth: 1)\}\\n\")\n\treturn 0\nend 'main'\n"
+
+test 'a copy that allocation puts ahead of a round leaves the round after it a stop of its own'
+	let reader = builtSidecar(copiedRoundProgram, of: "copiedround", coverage: false, target: ast.Target.linuxX64())
+	requireEntries(reader, of: "copiedround", program: copiedRoundProgram, marker: "x = (x * 4 + y mod 7) mod 1000", expected: 2)
+end 'a copy that allocation puts ahead of a round leaves the round after it a stop of its own'

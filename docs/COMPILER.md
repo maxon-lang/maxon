@@ -4776,7 +4776,12 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
 - **One stop for each run.** A breakpoint on a line stops once for each run of the statement that starts on it. A `for` or a
   `while` runs once for each test for another round, on the way in and after each round. The statements that start on one
   line in one body are one, the first of them (`StatementLine`), so `if c then return` stops once; a line of the runtime, whose
-  text not every build holds, groups none and resumes none. A statement's rows often start more than once: at a block that
+  text not every build holds, groups none and resumes none. The anchor of that first statement (see "Statements with no code")
+  opens a row where code of its line follows it, so each round of an unrolled loop has a stop, unless its run has begun
+  ahead of it (`StatementPlaces.runBegan`): every way to the anchor comes from code of the line, with no other anchor of the
+  line between. Such code is the first store of a statement where arm64 writes it as one `stp` with the last of the statement
+  before, and the receiver's place that a method reads once where it starts.
+  A statement's rows often start more than once: at a block that
   another statement's branch enters, and past an inlined call. So once the places of "Statements with no code" are made, the
   back end walks back from each stop of a line that has several, or a way past a branch (`StatementPlaces.resumeStops`),
   through the line's own code, that of the copies inlined for its calls, that of the call whose copy holds it and of the lazy
