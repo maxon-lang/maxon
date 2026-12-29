@@ -1,0 +1,30 @@
+// `launch` refuses an executable whose sidecar is damaged with the words that `maxon debug` refuses it with.
+
+let DamagedSidecarCaseDirName = "dap-a-launch-with-a-damaged-sidecar"
+
+let DamagedSidecarSubject = "function main() returns ExitCode\n\treturn 0\nend 'main'\n"
+
+type DamagedSidecarSession implements DapSession
+	let executable as FilePath
+	export var refusal as String
+
+	static function create(consumes executable FilePath) returns DamagedSidecarSession
+		return Self{executable: executable, refusal: ""}
+	end 'create'
+
+	function drive(mutates self, mutates client DapClient) throws DapClientError
+		_ = try client.request(InitializeCommand, argumentsJson: dapInitializeArguments())
+		self.refusal = dapRefusal(try client.request(LaunchCommand, argumentsJson: dapLaunchArguments(self.executable)))
+	end 'drive'
+end 'DamagedSidecarSession'
+
+test 'launch refuses a damaged sidecar, saying what is damaged and what to do'
+	if not (try harness.sessionsRun()) then return
+	let executable = harness.debuggeeIn(DamagedSidecarCaseDirName, source: DamagedSidecarSubject)
+	let damage = harness.damagedSidecar(executable)
+	var session = DamagedSidecarSession.create(executable)
+	try dapRunSession(session, completing: "refuse the launch")
+	let refusal = session.refusal.clone()
+	harness.discardStagedDir(harness.testScratchDir().join(DamagedSidecarCaseDirName))
+	try Expect.contains(refusal, needle: damage, message: "what `launch` says of the damage")
+end 'launch refuses a damaged sidecar, saying what is damaged and what to do'

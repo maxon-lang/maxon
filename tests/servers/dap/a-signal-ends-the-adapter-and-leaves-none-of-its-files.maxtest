@@ -70,6 +70,23 @@ end 'launchedToRun'
 		if not (try harness.sessionsRun()) then return
 		try expectSignalledAdapterCleansUp("stopped", signal: Signal.interrupt, stopping: true)
 	end 'Ctrl-C ends the adapter of a stopped program and leaves none of its files'
+
+	// A killed adapter runs nothing of what ends its program in order, and leaves its files to the next one.
+	test 'the program of a killed adapter does not run on'
+		if not (try harness.sessionsRun()) then return
+		let what = "the debug adapter sent {Signal.kill}"
+		let (meeting, staged, executable) = harness.stagedDebuggee("{SignalledAdapterCaseDirName}-killed", what: what)
+		var client = DapClient.start(environment: staged.environment())
+		let program = toldProgram(client, meeting: meeting, executable: executable, source: staged.tree.join(harness.StagedProgramFileName), stopping: false, what: what)
+		let identity = program.identity()
+		program.close()
+		client.sent(Signal.kill)
+		// Asked before the adapter is released, which would end what is left of its tree.
+		let gone = harness.endOf(identity)
+		_ = client.endOf(Signal.kill)
+		staged.discard()
+		try Expect.isTrue(gone.isEnded(), message: "{what}: its program {identity} runs on: {gone}")
+	end 'the program of a killed adapter does not run on'
 #endif
 
 #if os(Windows)

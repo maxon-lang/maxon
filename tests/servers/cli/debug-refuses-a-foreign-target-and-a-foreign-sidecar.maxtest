@@ -8,10 +8,8 @@ let ForeignVersionSidecarDirName = "cli-debug-refuses-sidecar-format-version"
 
 let DebugDumpInfoFlag = "--dump-info"
 
-typealias SidecarOffset = int(0 to 4294967295)
-
 // Offset of the 32-bit little-endian format version in a `.mxdbg` header (maxon-bin/mxdbg/format.maxon: MxdbgOffVersion).
-let SidecarVersionOffset = 8 as SidecarOffset
+let SidecarVersionOffset = 8 as harness.SidecarOffset
 
 let ForeignSidecarSubjectSource = "function main() returns ExitCode\n\tprint(\"subject\\n\")\n\treturn 1\nend 'main'\n"
 
@@ -21,21 +19,6 @@ function foreignDebugTargetFor(host String) returns String
 	if host == "x64-windows" then return "x64-linux"
 	return "x64-windows"
 end 'foreignDebugTargetFor'
-
-function readLittleEndian32(bytes ByteArray, offset SidecarOffset) returns Count
-	let b0 = (try bytes.get(offset as ElementIndex) otherwise panic("sidecar shorter than version field")) as Count
-	let b1 = (try bytes.get((offset + 1) as ElementIndex) otherwise panic("sidecar shorter than version field")) as Count
-	let b2 = (try bytes.get((offset + 2) as ElementIndex) otherwise panic("sidecar shorter than version field")) as Count
-	let b3 = (try bytes.get((offset + 3) as ElementIndex) otherwise panic("sidecar shorter than version field")) as Count
-	return b0 + b1 * 256 + b2 * 65536 + b3 * 16777216
-end 'readLittleEndian32'
-
-function writeLittleEndian32(mutates bytes ByteArray, offset SidecarOffset, value Count)
-	try bytes.set(offset as ElementIndex, value: (value and 0xFF) as Byte) otherwise panic("sidecar shorter than version field")
-	try bytes.set((offset + 1) as ElementIndex, value: ((value shr 8) and 0xFF) as Byte) otherwise panic("sidecar shorter than version field")
-	try bytes.set((offset + 2) as ElementIndex, value: ((value shr 16) and 0xFF) as Byte) otherwise panic("sidecar shorter than version field")
-	try bytes.set((offset + 3) as ElementIndex, value: ((value shr 24) and 0xFF) as Byte) otherwise panic("sidecar shorter than version field")
-end 'writeLittleEndian32'
 
 function expectSidecarRefused(executable FilePath, staged FilePath, runsSessions bool, needles StringArray, what String) throws TestFailure
 	let refusedDump = harness.spawnCompiler([harness.DebugCommandName, DebugDumpInfoFlag, "{executable.path}", "header"], staged: staged)
@@ -96,9 +79,9 @@ test 'debug refuses a sidecar written under another format version and reports b
 	let caseDir = harness.testScratchDir().join(ForeignVersionSidecarDirName)
 	let sidecar = harness.debugInfoBeside(executable)
 	var bytes = harness.fileBytes(sidecar)
-	let expectedVersion = readLittleEndian32(bytes, offset: SidecarVersionOffset)
+	let expectedVersion = harness.readLittleEndian32(bytes, offset: SidecarVersionOffset)
 	let otherVersion = try expectedVersion - 1 otherwise panic("sidecar format version is 0")
-	writeLittleEndian32(bytes, offset: SidecarVersionOffset, value: otherVersion)
+	harness.writeLittleEndian32(bytes, offset: SidecarVersionOffset, value: otherVersion)
 	harness.writeStagedBytes(sidecar, content: bytes)
 	let runsSessions = try harness.sessionsRun()
 	try expectSidecarRefused(executable, staged: caseDir, runsSessions: runsSessions, needles: ["version {otherVersion}", "version {expectedVersion}"], what: "a sidecar with format version {otherVersion}")

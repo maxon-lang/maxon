@@ -1,0 +1,185 @@
+// The exit of a Linux program is held by the helper of its run, maxon-reaper. A helper killed under `maxon debug` ends the
+// session: the exit code is said to be lost, the program is ended, and the debugger exits saying that its tree may run on. A
+// batch writes nothing between a `ready` line and the next command, so an end that comes while the program stands is at the
+// head of the next command's answer.
+
+#if os(Linux)
+	let LostRunningCaseDirName = "cli-debug-a-reaper-killed-while-running"
+
+	let LostAtStopCaseDirName = "cli-debug-a-reaper-killed-at-a-stop"
+
+	let LostInFinishCaseDirName = "cli-debug-a-reaper-killed-in-a-finish"
+
+	let LostDetachedCaseDirName = "cli-debug-a-reaper-killed-after-a-detach"
+
+	let LostInTextCaseDirName = "cli-debug-a-reaper-killed-under-a-conversation"
+
+	// LostDebuggee is a heldProgram with a debugger on it and the meeting that the program comes to.
+	type LostDebuggee
+		var meeting as harness.Rendezvous
+		export var debugger as harness.TypedDebugger
+		export var identity as ProcessIdentity
+		let caseDirName as String
+
+		// batch starts a batch on a heldProgram of the case directory caseDirName, breaks it in the function breakIn where one
+		// is given, and lets it run: to that breakpoint, or until it is held.
+		static function batch(caseDirName String, breakIn String) returns LostDebuggee
+			var meeting = harness.Rendezvous.open()
+			let executable = harness.debuggeeIn(caseDirName, source: harness.heldProgram(meeting.port()))
+			var debugger = harness.TypedDebugger.batch(executable)
+			_ = debugger.answered()
+			if not breakIn.isEmpty() 'breaking'
+				debugger.send("break {breakIn}")
+				_ = debugger.answered()
+			end 'breaking'
+			debugger.send("continue")
+			let identity = harness.identityHeard(meeting)
+			if breakIn.isEmpty() 'running'
+				harness.heldHeard(meeting)
+			end 'running' else 'standing'
+				_ = debugger.answered()
+			end 'standing'
+			return Self{meeting: meeting, debugger: debugger, identity: identity, caseDirName: caseDirName.clone()}
+		end 'batch'
+
+		function killHelper()
+			harness.killedAndGone(harness.helperOf(self.identity.pid, below: self.debugger.processId()), what: "the helper of {self.identity}")
+		end 'killHelper'
+
+		function held(mutates self)
+			harness.heldHeard(self.meeting)
+		end 'held'
+
+		function letGo(mutates self)
+			self.meeting.letAllGo()
+		end 'letGo'
+
+		function discard(destructs self)
+			self.meeting.close()
+			harness.discardStagedDir(harness.testScratchDir().join(self.caseDirName))
+		end 'discard'
+	end 'LostDebuggee'
+
+	// expectUnendedExit holds a debugger that lost its program's helper to how it ends.
+	function expectUnendedExit(ended harness.TypedEnd) throws TestFailure
+		try Expect.equal(ended.status.description(), expected: TerminationStatus.exited(harness.UnendedTreeExitCode).description(), message: "a debugger that cannot say that its program's tree has ended exits so: {ended.errors}")
+		try Expect.contains(ended.errors, needle: harness.LostHelperWhy, message: "it says why on its standard error")
+	end 'expectUnendedExit'
+
+	// expectLostAnswer holds an answer to the event of a lost exit, then the `ready` of an ended program, with no `exit`.
+	function expectLostAnswer(lines StringArray, reason String) throws TestFailure
+		let said = harness.joined(lines, separator: harness.LineFeed)
+		try Expect.contains(said, needle: "{harness.lostEventLine(reason)}{harness.LineFeed}", message: "the exit is said to be lost, and why")
+		try Expect.isFalse(said.contains("\"event\":\"exit\""), message: "no `exit` is said of an exit that is not known: {said}")
+		let last = try lines.get(lines.count() - 1) otherwise panic("an answer has a line")
+		try Expect.equal(last, expected: harness.EndedReadyLine, message: "the answer ends with the ready line of an ended program: {said}")
+	end 'expectLostAnswer'
+
+	function expectLostWhileItRuns() throws TestFailure
+		var debuggee = LostDebuggee.batch(LostRunningCaseDirName, breakIn: "")
+		debuggee.killHelper()
+		let answer = debuggee.debugger.answered()
+		let identity = debuggee.identity.clone()
+		let gone = harness.endOf(identity)
+		let ended = debuggee.debugger.finish()
+		debuggee.discard()
+		try expectLostAnswer(answer, reason: harness.KilledHelperReason)
+		try expectUnendedExit(ended)
+		try Expect.isTrue(gone.isEnded(), message: "the program {identity} ran on: {gone}")
+	end 'expectLostWhileItRuns'
+
+	function expectLostAtAStop() throws TestFailure
+		var debuggee = LostDebuggee.batch(LostAtStopCaseDirName, breakIn: harness.HeldRestFunction)
+		debuggee.killHelper()
+		// The debugger ends the program before any command is sent to it.
+		let identity = debuggee.identity.clone()
+		let gone = harness.endOf(identity)
+		debuggee.debugger.send("locals")
+		let answer = debuggee.debugger.answered()
+		let ended = debuggee.debugger.finish()
+		debuggee.discard()
+		try Expect.isTrue(gone.isEnded(), message: "the program {identity} stood on with no command: {gone}")
+		let first = try answer.get(0) otherwise panic("an answer has a line")
+		try Expect.equal(first, expected: harness.lostEventLine(harness.KilledHelperReason), message: "the end is at the head of the next answer")
+		try expectLostAnswer(answer, reason: harness.KilledHelperReason)
+		try expectUnendedExit(ended)
+	end 'expectLostAtAStop'
+
+	function expectLostInAFinish() throws TestFailure
+		var debuggee = LostDebuggee.batch(LostInFinishCaseDirName, breakIn: harness.HeldFunction)
+		debuggee.debugger.send("finish")
+		debuggee.held()
+		debuggee.killHelper()
+		let answer = debuggee.debugger.answered()
+		let ended = debuggee.debugger.finish()
+		debuggee.discard()
+		try expectLostAnswer(answer, reason: harness.KilledHelperReason)
+		try expectUnendedExit(ended)
+	end 'expectLostInAFinish'
+
+	function expectLostAfterADetach() throws TestFailure
+		var debuggee = LostDebuggee.batch(LostDetachedCaseDirName, breakIn: harness.HeldRestFunction)
+		debuggee.debugger.send("detach")
+		_ = debuggee.debugger.answered()
+		debuggee.held()
+		debuggee.killHelper()
+		debuggee.letGo()
+		let ended = debuggee.debugger.finish()
+		debuggee.discard()
+		let said = harness.joined(ended.lines, separator: harness.LineFeed)
+		try Expect.contains(said, needle: harness.lostEventLine(harness.UntoldHelperReason), message: "a detached program's exit that its helper never told is lost: {said}")
+		try expectUnendedExit(ended)
+	end 'expectLostAfterADetach'
+
+	function expectLostInAConversation() throws TestFailure
+		var meeting = harness.Rendezvous.open()
+		let executable = harness.debuggeeIn(LostInTextCaseDirName, source: harness.heldProgram(meeting.port()))
+		var debugger = harness.TypedDebugger.start([harness.DebugCommandName, "{executable.path}"])
+		debugger.send("continue")
+		let identity = harness.identityHeard(meeting)
+		harness.heldHeard(meeting)
+		harness.killedAndGone(harness.helperOf(identity.pid, below: debugger.processId()), what: "the helper of {identity}")
+		let said = debugger.linesThrough(harness.lostExitText(harness.KilledHelperReason))
+		let ended = debugger.finish()
+		meeting.close()
+		harness.discardStagedDir(harness.testScratchDir().join(LostInTextCaseDirName))
+		let last = try said.get(said.count() - 1) otherwise panic("a line was just read")
+		try Expect.isTrue(last.endsWith(harness.lostExitText(harness.KilledHelperReason)), message: "the line says the loss and no more: {last}")
+		try expectUnendedExit(ended)
+	end 'expectLostInAConversation'
+#endif
+
+test 'a helper killed while the program runs ends a batch with `lost` and the ready line of an ended program'
+	#if os(Linux)
+		if not (try harness.sessionsRun()) then return
+		try expectLostWhileItRuns()
+	#endif
+end 'a helper killed while the program runs ends a batch with `lost` and the ready line of an ended program'
+
+test 'a helper killed while the program stands ends it at once, and the next answer says `lost`'
+	#if os(Linux)
+		if not (try harness.sessionsRun()) then return
+		try expectLostAtAStop()
+	#endif
+end 'a helper killed while the program stands ends it at once, and the next answer says `lost`'
+
+test 'a helper killed during a `finish` answers it with `lost`'
+	#if os(Linux)
+		if not (try harness.sessionsRun()) then return
+		try expectLostInAFinish()
+	#endif
+end 'a helper killed during a `finish` answers it with `lost`'
+
+test 'a helper killed under a detached program loses the exit that the program then makes'
+	#if os(Linux)
+		if not (try harness.sessionsRun()) then return
+		try expectLostAfterADetach()
+	#endif
+end 'a helper killed under a detached program loses the exit that the program then makes'
+
+test 'a helper killed under a conversation is said in words'
+	#if os(Linux)
+		if not (try harness.sessionsRun()) then return
+		try expectLostInAConversation()
+	#endif
+end 'a helper killed under a conversation is said in words'

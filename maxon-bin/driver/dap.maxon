@@ -869,8 +869,13 @@ type DapServer implements debugger.SessionClient
 	end 'stoppedAt'
 
 	// lost tells the client that the program ended and its exit is not known, which is no `exited` event: DAP's carries a code.
+	// A launched test has its verdict all the same.
 	function lost(mutates self, reason String)
 		self.event("output", body: consoleBody(debugger.lostText(reason)))
+		if test.isSome() 'judged'
+			self.showHeldOutput()
+			self.giveVerdict(true)
+		end 'judged'
 		self.ended(Option.none)
 	end 'lost'
 
@@ -879,16 +884,22 @@ type DapServer implements debugger.SessionClient
 	function ended(mutates self, code Option with Count)
 		phase = DapPhase.ended
 		self.showHeldOutput()
-		if test.isSome() and code.isSome() then self.giveVerdict()
+		if test.isSome() and code.isSome() then self.giveVerdict(false)
 		if code.isSome() then self.event("exited", body: exitedBody(code.clone().unwrap()))
 		self.event("terminated", body: "\{\}")
 	end 'ended'
 
-	// giveVerdict says what `maxon test` says of a launched test that did not pass, and gives its verdict.
-	function giveVerdict(mutates self)
-		if not programEnd.isSome() then panic("dap: the launched test's process ended, and the session did not tell how")
+	// giveVerdict says what `maxon test` says of a launched test that did not pass, and gives its verdict: by how its process
+	// ended, or, exitLost, as of a process whose status is lost.
+	function giveVerdict(mutates self, exitLost bool)
 		var held = exchange(test, value: HeldTest.none).unwrap()
-		let result = held.launched.judged(held.output.walk, ending: programEnd.clone().unwrap())
+		var result as UnitResult
+		if exitLost 'lost'
+			result = held.launched.judgedLost()
+		end 'lost' else 'ran'
+			if not programEnd.isSome() then panic("dap: the launched test's process ended, and the session did not tell how")
+			result = held.launched.judged(held.output.walk, ending: programEnd.clone().unwrap())
+		end 'ran'
 		if result.isFailure() 'failed'
 			let said = failureText(held.launched.tested.display, result: result, shown: result.said, color: false)
 			self.event("output", body: consoleBody(said.trimEnd()))

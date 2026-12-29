@@ -1,0 +1,89 @@
+// A program that something outside `maxon debug` kills ends as any program does: with `exit`, which gives the code that a
+// shell reports for the kill. A program killed at its stop ends at the next command, on Windows and macOS because the system
+// holds it there until it is let run on.
+
+let ExitAtRunCaseDirName = "cli-debug-a-program-killed-while-running"
+
+let ExitAtStopCaseDirName = "cli-debug-a-program-killed-at-a-stop"
+
+let ExitInFinishCaseDirName = "cli-debug-a-program-killed-in-a-finish"
+
+let ExitDetachedCaseDirName = "cli-debug-a-program-killed-after-a-detach"
+
+#if os(Windows)
+	let KilledExitLine = "\{\"event\":\"exit\",\"code\":1\}"
+#else
+	let KilledExitLine = "\{\"event\":\"exit\",\"code\":137\}"
+#endif
+
+// KilledWhile is what the debugger is doing with a program when something outside kills it.
+enum KilledWhile
+	running
+	standing
+	finishing
+	detached
+end 'KilledWhile'
+
+// expectKilledExit kills a heldProgram under a batch while it does what when names.
+function expectKilledExit(caseDirName String, when KilledWhile) throws TestFailure
+	var meeting = harness.Rendezvous.open()
+	let executable = harness.debuggeeIn(caseDirName, source: harness.heldProgram(meeting.port()))
+	var debugger = harness.TypedDebugger.batch(executable)
+	_ = debugger.answered()
+	let breakIn = match when 'breaking'
+		running gives ""
+		standing or
+		detached gives harness.HeldRestFunction
+		finishing gives harness.HeldFunction
+	end 'breaking'
+	if not breakIn.isEmpty() 'broken'
+		debugger.send("break {breakIn}")
+		_ = debugger.answered()
+	end 'broken'
+	debugger.send("continue")
+	let identity = harness.identityHeard(meeting)
+	if not breakIn.isEmpty() then _ = debugger.answered()
+	if when == KilledWhile.running then harness.heldHeard(meeting)
+	if when == KilledWhile.finishing 'inFinish'
+		debugger.send("finish")
+		harness.heldHeard(meeting)
+	end 'inFinish'
+	if when == KilledWhile.detached 'letGo'
+		debugger.send("detach")
+		_ = debugger.answered()
+		harness.heldHeard(meeting)
+	end 'letGo'
+	harness.killedFromOutside(identity)
+	if when == KilledWhile.standing then debugger.send("continue")
+	// A detached program's end is told at the end of the session, in no answer to a command.
+	var answer = StringArray.create(0)
+	if when != KilledWhile.detached then answer = debugger.answered()
+	let ended = debugger.finish()
+	meeting.close()
+	harness.discardStagedDir(harness.testScratchDir().join(caseDirName))
+	if when == KilledWhile.detached then answer = ended.lines.clone()
+	let said = harness.joined(answer, separator: harness.LineFeed)
+	try Expect.contains(said, needle: KilledExitLine, message: "the exit is that of the kill")
+	if when != KilledWhile.detached then try Expect.isTrue(said.contains(harness.EndedReadyLine), message: "the answer ends with the ready line of an ended program: {said}")
+	try Expect.isTrue(ended.status.isSuccess(), message: "the debugger did what it was asked: {ended.status.description()}: {ended.errors}")
+end 'expectKilledExit'
+
+test 'a program killed while it runs is an exit of the batch'
+	if not (try harness.sessionsRun()) then return
+	try expectKilledExit(ExitAtRunCaseDirName, when: KilledWhile.running)
+end 'a program killed while it runs is an exit of the batch'
+
+test 'a program killed while it stands at a stop is an exit of the batch'
+	if not (try harness.sessionsRun()) then return
+	try expectKilledExit(ExitAtStopCaseDirName, when: KilledWhile.standing)
+end 'a program killed while it stands at a stop is an exit of the batch'
+
+test 'a program killed during a `finish` answers it with its exit'
+	if not (try harness.sessionsRun()) then return
+	try expectKilledExit(ExitInFinishCaseDirName, when: KilledWhile.finishing)
+end 'a program killed during a `finish` answers it with its exit'
+
+test 'a detached program killed from outside is an exit at the end of the batch'
+	if not (try harness.sessionsRun()) then return
+	try expectKilledExit(ExitDetachedCaseDirName, when: KilledWhile.detached)
+end 'a detached program killed from outside is an exit at the end of the batch'

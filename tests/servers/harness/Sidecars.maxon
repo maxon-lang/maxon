@@ -1,0 +1,38 @@
+// Changes to the bytes of a `.mxdbg` sidecar, for the cases that hold a command to refusing one.
+
+public typealias SidecarOffset = int(0 to 4294967295)
+
+public function readLittleEndian32(bytes ByteArray, offset SidecarOffset) returns Count
+	let b0 = (try bytes.get(offset as ElementIndex) otherwise panic("sidecar shorter than version field")) as Count
+	let b1 = (try bytes.get((offset + 1) as ElementIndex) otherwise panic("sidecar shorter than version field")) as Count
+	let b2 = (try bytes.get((offset + 2) as ElementIndex) otherwise panic("sidecar shorter than version field")) as Count
+	let b3 = (try bytes.get((offset + 3) as ElementIndex) otherwise panic("sidecar shorter than version field")) as Count
+	return b0 + b1 * 256 + b2 * 65536 + b3 * 16777216
+end 'readLittleEndian32'
+
+public function writeLittleEndian32(mutates bytes ByteArray, offset SidecarOffset, value Count)
+	try bytes.set(offset as ElementIndex, value: (value and 0xFF) as Byte) otherwise panic("sidecar shorter than version field")
+	try bytes.set((offset + 1) as ElementIndex, value: ((value shr 8) and 0xFF) as Byte) otherwise panic("sidecar shorter than version field")
+	try bytes.set((offset + 2) as ElementIndex, value: ((value shr 16) and 0xFF) as Byte) otherwise panic("sidecar shorter than version field")
+	try bytes.set((offset + 3) as ElementIndex, value: ((value shr 24) and 0xFF) as Byte) otherwise panic("sidecar shorter than version field")
+end 'writeLittleEndian32'
+
+// Where a `.mxdbg` header holds the slot of the function table (mxdbg's MxdbgOffFuncTableOff), and
+// where a function's record holds the bytes of its prologue (MxdbgFuncPrologueOffset).
+let SidecarFunctionTableSlot = 48 as SidecarOffset
+
+let SidecarPrologueField = 52 as Count
+
+// A prologue longer than any function's code.
+let DamagedPrologue = 2147483647 as Count
+
+// damagedSidecar damages the sidecar beside executable and is what a command that loads it says of the damage.
+public function damagedSidecar(executable FilePath) returns String
+	let sidecar = debugInfoBeside(executable)
+	var bytes = fileBytes(sidecar)
+	let record = readLittleEndian32(bytes, offset: SidecarFunctionTableSlot)
+	let prologue = try (record + SidecarPrologueField) as SidecarOffset otherwise panic("a function table past the sidecar")
+	writeLittleEndian32(bytes, offset: prologue, value: DamagedPrologue)
+	writeStagedBytes(sidecar, content: bytes)
+	return "{sidecar.path}: function 0's prologue of {DamagedPrologue} bytes is longer than its code: build the executable again"
+end 'damagedSidecar'

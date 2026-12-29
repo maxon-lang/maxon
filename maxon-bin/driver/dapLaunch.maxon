@@ -139,15 +139,27 @@ type LaunchedTest
 		var exitLeft = ast.StringList.create(0)
 		if not pushTreeEnd(exitLeft, treeEnd: ending.treeEnd) then panic("dap: the launched test's process ended, and no end of its tree was made at its exit")
 		var launch = Launch.make(LaunchEnd.ran(ending.status.clone()), stderr: "", token: token.clone(), exitLeft: exitLeft)
-		discardPair(run.scratches, outside: outside, inside: inside, left: launch.leftovers)
 		walk.processEnded(launch.exitLeft)
+		return self.judgement(launch, walk: walk)
+	end 'judged'
+
+	// judgedLost is the result of the test whose process's exit the debugger lost, which `maxon test` judges as a process whose
+	// status is lost: by nothing that it wrote.
+	function judgedLost() returns UnitResult
+		var launch = Launch.unstarted(statusLostReason)
+		return self.judgement(launch, walk: walkStream(launch))
+	end 'judgedLost'
+
+	// judgement takes what the process left in its scratch directories, which it removes, and judges the launch.
+	function judgement(mutates launch Launch, walk StreamWalk) returns UnitResult
+		discardPair(run.scratches, outside: outside, inside: inside, left: launch.leftovers)
 		var expected = Indices.create(0)
 		for test in tested.tests 'tests'
 			expected.push(test.index)
 		end 'tests'
-		let judgement = judgedLaunch(AloneRuns.oneTest, group: tested, expected: expected, launch: launch, walk: walk)
-		return (try judgement.results.get(0) otherwise panic("dap: the launched test has no result")).clone()
-	end 'judged'
+		let judged = judgedLaunch(AloneRuns.oneTest, group: tested, expected: expected, launch: launch, walk: walk)
+		return (try judged.results.get(0) otherwise panic("dap: the launched test has no result")).clone()
+	end 'judgement'
 end 'LaunchedTest'
 
 // LaunchedAsTest is the test of a launch of a test, none for a launch of a program.

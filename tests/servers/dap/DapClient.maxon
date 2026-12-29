@@ -52,6 +52,24 @@ public typealias JsonDocArray = Array with JsonDoc
 
 typealias DapMessageTest = function(JsonDoc) returns bool
 
+// AdapterEnd is what a session came to whose adapter ends with a code of its own, or whose case holds something that must be
+// ended before the case can fail.
+public type AdapterEnd
+	public let problem as String
+	public let code as String
+	public let errors as String
+
+	public static function of(mutates session S) uses S returns AdapterEnd where S implements DapSession
+		var client = DapClient.start()
+		var problem = ""
+		try session.drive(client) otherwise (failure) 'broke'
+			problem = failure.message()
+		end 'broke'
+		let status = client.closed()
+		return AdapterEnd{problem: problem, code: status.description(), errors: client.adapterErrors.clone()}
+	end 'of'
+end 'AdapterEnd'
+
 // `release` runs before any assertion: an `Expect` that threw first would skip it, and an unreleased `StreamingSubprocess`
 // leaks and exits the run 101.
 public function dapRunSession(mutates session S, completing String, environment Environment = Environment.inherit, file String = __file__, line SourceLineNumber = __line__) uses S throws TestFailure where S implements DapSession
@@ -124,18 +142,33 @@ public type DapClient
 		end 'unsent'
 	end 'sent'
 
+	public function processId() returns Pid
+		return try self.process.processId() otherwise panic("the adapter has no process id")
+	end 'processId'
+
+	// closed ends the adapter's input, which ends its session, and is how the adapter ended, for a case whose session ends
+	// with an exit code of its own.
+	public function closed(mutates self) returns TerminationStatus
+		self.process.closeStdin()
+		return self.exitAwaited("its stdin closing")
+	end 'closed'
+
 	// endOf waits for the exit of an adapter that was sent signal, releases it and is how it ended.
 	public function endOf(mutates self, signal Signal) returns TerminationStatus
+		return self.exitAwaited("{signal}")
+	end 'endOf'
+
+	function exitAwaited(mutates self, since String) returns TerminationStatus
 		let status = try self.process.wait(WaitDeadline.within(AdapterExitDeadlineMs)) otherwise (failure) 'unexited'
 			_ = self.process.endTree()
-			let report = self.errors.unended(AdapterExitDeadlineMs, since: "{signal}", failure: failure)
+			let report = self.errors.unended(AdapterExitDeadlineMs, since: since, failure: failure)
 			self.process.release()
 			panic("{report}")
 		end 'unexited'
 		self.adapterErrors = self.errors.text()
 		self.process.release()
 		return status
-	end 'endOf'
+	end 'exitAwaited'
 
 	public function request(mutates self, command String, argumentsJson String = "\{\}") returns JsonDoc throws DapClientError
 		self.asked.push(command.clone())

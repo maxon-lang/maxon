@@ -1,0 +1,32 @@
+// A debugger that lost its program's exit while its program's helper still answers for the tree exits as a failed session
+// does, not as one whose tree may run on. The exit is lost so from outside only where the helper is stopped, which keeps the
+// exit to itself for the whole of the debugger's wait for it, ten seconds, so this is run by hand.
+
+let StoppedHelperCaseDirName = "cli-debug-a-loss-beside-a-stopped-helper"
+
+let UntoldExitReason = "the system refused the program's exit (nothing told it within 10000 ms), and the debugger ended it"
+
+test 'a killed program whose helper is stopped is a lost exit, and the debugger exits 1'
+	#if os(Linux)
+		if not (try harness.sessionsRun()) then return
+		var meeting = harness.Rendezvous.open()
+		let executable = harness.debuggeeIn(StoppedHelperCaseDirName, source: harness.heldProgram(meeting.port()))
+		var debugger = harness.TypedDebugger.batch(executable)
+		_ = debugger.answered()
+		debugger.send("continue")
+		let identity = harness.identityHeard(meeting)
+		harness.heldHeard(meeting)
+		let helper = harness.helperOf(identity.pid, below: debugger.processId())
+		try helper.signal(Signal.stop) otherwise panic("the helper cannot be stopped")
+		harness.killedFromOutside(identity)
+		let answer = debugger.answered()
+		let ended = debugger.finish()
+		harness.killedAndGone(helper, what: "the stopped helper")
+		meeting.close()
+		harness.discardStagedDir(harness.testScratchDir().join(StoppedHelperCaseDirName))
+		let said = harness.joined(answer, separator: harness.LineFeed)
+		try Expect.contains(said, needle: harness.lostEventLine(UntoldExitReason), message: "the exit is said to be lost, and why")
+		try Expect.isTrue(said.contains(harness.EndedReadyLine), message: "the answer ends with the ready line of an ended program: {said}")
+		try Expect.equal(ended.status.description(), expected: TerminationStatus.exited(1).description(), message: "a failed session whose program's tree is known to have ended exits 1: {ended.errors}")
+	#endif
+end 'a killed program whose helper is stopped is a lost exit, and the debugger exits 1'

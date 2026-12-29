@@ -1,0 +1,153 @@
+// The exit of a Linux program is held by the helper of its run, maxon-reaper. A helper killed under a debug session ends
+// the session with no message of the client: the adapter says that the exit code is lost, gives no `exited`, since the
+// protocol's needs a code, and judges a launched test as `maxon test` judges a test whose process's status is lost.
+
+#if os(Linux)
+	let LostRunningCaseDirName = "dap-a-reaper-killed-while-running"
+
+	let LostAtStopCaseDirName = "dap-a-reaper-killed-at-a-stop"
+
+	let LostTestCaseDirName = "dap-a-reaper-killed-under-a-launched-test"
+
+	let LostTestFileName = "held.maxtest"
+
+	let LostTestSelect = "|0|"
+
+	// LostSession is a session whose helper is killed while its program runs, or, atStop, while it stands at a breakpoint.
+	type LostSession implements DapSession
+		let executable as FilePath
+		let atStop as bool
+		var meeting as harness.Rendezvous
+		export var said as String
+		export var exitedTold as bool
+		export var program as String
+		export var programGone as bool
+
+		static function create(consumes executable FilePath, atStop bool, consumes meeting harness.Rendezvous) returns LostSession
+			return Self{executable: executable, atStop: atStop, meeting: meeting, said: "", exitedTold: false, program: "", programGone: false}
+		end 'create'
+
+		function close(destructs self)
+			self.meeting.close()
+		end 'close'
+
+		function drive(mutates self, mutates client DapClient) throws DapClientError
+			_ = try client.request(InitializeCommand, argumentsJson: dapInitializeArguments())
+			_ = try client.request(LaunchCommand, argumentsJson: dapLaunchArguments(self.executable))
+			_ = try client.awaitEvent(InitializedEvent)
+			if self.atStop then _ = try client.request(SetFunctionBreakpointsCommand, argumentsJson: dapSetFunctionBreakpointsArguments(harness.HeldRestFunction))
+			_ = try client.request(ConfigurationDoneCommand)
+			let identity = harness.identityHeard(self.meeting)
+			if self.atStop 'standing'
+				_ = try client.awaitEvent(StoppedEvent)
+			end 'standing' else 'running'
+				harness.heldHeard(self.meeting)
+			end 'running'
+			harness.killedAndGone(harness.helperOf(identity.pid, below: client.processId()), what: "the helper of {identity}")
+			_ = try client.awaitEvent(TerminatedEvent)
+			self.said = dapOutputOf(try client.heldOutput(), category: ConsoleCategory)
+			self.exitedTold = client.holdsEvent(ExitedEvent)
+			let ending = harness.endOf(identity)
+			self.program = "{identity}: {ending}"
+			self.programGone = ending.isEnded()
+			_ = try client.request(DisconnectCommand)
+		end 'drive'
+	end 'LostSession'
+
+	// LostTestSession is a launched test whose helper is killed while it runs.
+	type LostTestSession implements DapSession
+		let directory as FilePath
+		var meeting as harness.Rendezvous
+		export var said as String
+		export var verdict as String
+		export var exitedTold as bool
+
+		static function create(consumes directory FilePath, consumes meeting harness.Rendezvous) returns LostTestSession
+			return Self{directory: directory, meeting: meeting, said: "", verdict: "", exitedTold: false}
+		end 'create'
+
+		function close(destructs self)
+			self.meeting.close()
+		end 'close'
+
+		function drive(mutates self, mutates client DapClient) throws DapClientError
+			_ = try client.request(InitializeCommand, argumentsJson: dapInitializeArguments())
+			_ = try client.request(LaunchCommand, argumentsJson: dapTestLaunchArguments(self.directory, select: LostTestSelect))
+			_ = try client.awaitEvent(InitializedEvent)
+			_ = try client.request(ConfigurationDoneCommand)
+			let identity = harness.identityHeard(self.meeting)
+			harness.killedAndGone(harness.helperOf(identity.pid, below: client.processId()), what: "the helper of {identity}")
+			self.verdict = dapBodyString(try client.awaitEvent(TestVerdictEvent), key: "verdict")
+			_ = try client.awaitEvent(TerminatedEvent)
+			self.said = dapOutputOf(try client.heldOutput(), category: ConsoleCategory)
+			self.exitedTold = client.holdsEvent(ExitedEvent)
+			_ = try client.request(DisconnectCommand)
+		end 'drive'
+	end 'LostTestSession'
+
+	// expectAdapterUnended holds the adapter to ending, with the program's tree not known to have ended, and saying why.
+	function expectAdapterUnended(ran AdapterEnd) throws TestFailure
+		try Expect.equal(ran.problem, expected: "", message: "the session completes: {ran.errors}")
+		try Expect.equal(ran.code, expected: TerminationStatus.exited(harness.UnendedTreeExitCode).description(), message: "an adapter that cannot say that its program's tree has ended exits so: {ran.errors}")
+		try Expect.contains(ran.errors, needle: harness.LostHelperWhy, message: "the adapter says why on its standard error")
+	end 'expectAdapterUnended'
+
+	function expectLostSession(caseDirName String, atStop bool) throws TestFailure
+		let meeting = harness.Rendezvous.open()
+		let executable = harness.debuggeeIn(caseDirName, source: harness.heldProgram(meeting.port()))
+		var session = LostSession.create(executable, atStop: atStop, meeting: meeting)
+		let ran = AdapterEnd.of(session)
+		let said = session.said.clone()
+		let exitedTold = session.exitedTold
+		let program = session.program.clone()
+		let programGone = session.programGone
+		session.close()
+		harness.discardStagedDir(harness.testScratchDir().join(caseDirName))
+		try expectAdapterUnended(ran)
+		try Expect.contains(said, needle: "{harness.lostExitText(harness.KilledHelperReason)}\n", message: "the console says that the exit code is lost, and why")
+		try Expect.isFalse(exitedTold, message: "no `exited` is given, since no exit code is known")
+		try Expect.isTrue(programGone, message: "the program ran on: {program}")
+	end 'expectLostSession'
+
+	// heldTestSource is a file of one test that tells its identity at the rendezvous on port and is held there.
+	function heldTestSource(port NetworkPort) returns String
+		var statements = harness.OwnIdentityStatements.clone()
+		statements.push("if not cameTo(\"{port}\", said: ownIdentity, held: true) then panic(\"nobody let the test go\")")
+		return "test 'is held'\n{harness.statementText(statements)}end 'is held'\n\n{harness.cameToSource()}"
+	end 'heldTestSource'
+#endif
+
+test 'a helper killed while the program runs ends the session with a lost exit code and no `exited`'
+	#if os(Linux)
+		if not (try harness.sessionsRun()) then return
+		try expectLostSession(LostRunningCaseDirName, atStop: false)
+	#endif
+end 'a helper killed while the program runs ends the session with a lost exit code and no `exited`'
+
+test 'a helper killed while the program stands at a stop ends the session at once, with no message of the client'
+	#if os(Linux)
+		if not (try harness.sessionsRun()) then return
+		try expectLostSession(LostAtStopCaseDirName, atStop: true)
+	#endif
+end 'a helper killed while the program stands at a stop ends the session at once, with no message of the client'
+
+test 'a launched test whose exit is lost is errored, as maxon test judges a lost status'
+	#if os(Linux)
+		if not (try harness.sessionsRun()) then return
+		let meeting = harness.Rendezvous.open()
+		let directory = harness.freshCaseDir(LostTestCaseDirName)
+		harness.writeStagedFile(directory.join(LostTestFileName), content: heldTestSource(meeting.port()))
+		var session = LostTestSession.create(directory.clone(), meeting: meeting)
+		let ran = AdapterEnd.of(session)
+		let said = session.said.clone()
+		let verdict = session.verdict.clone()
+		let exitedTold = session.exitedTold
+		session.close()
+		harness.discardStagedDir(directory)
+		try expectAdapterUnended(ran)
+		try Expect.equal(verdict, expected: "errored", message: "a test whose process's exit is lost did not pass; the adapter said: {said}")
+		try Expect.contains(said, needle: harness.lostExitText(harness.KilledHelperReason), message: "what is lost is said")
+		try Expect.contains(said, needle: "SubprocessError.statusLost: the program's exit status was lost", message: "what `maxon test` says of a status that is lost")
+		try Expect.isFalse(exitedTold, message: "no `exited` is given, since no exit code is known")
+	#endif
+end 'a launched test whose exit is lost is errored, as maxon test judges a lost status'

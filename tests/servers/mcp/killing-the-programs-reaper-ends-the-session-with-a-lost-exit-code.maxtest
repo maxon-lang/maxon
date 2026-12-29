@@ -1,0 +1,115 @@
+// The exit of a Linux program is held by the helper of its run, maxon-reaper. A helper killed under a debug session ends
+// the program: the call that runs it, or else the next one, answers that the exit code is lost, as an error, and the session
+// is an ended one. The server's other sessions go on.
+
+#if os(Linux)
+	let LostRunningCaseDirName = "mcp-debug-a-reaper-killed-while-running"
+
+	let LostAtStopCaseDirName = "mcp-debug-a-reaper-killed-at-a-stop"
+
+	let LostOtherCaseDirName = "mcp-debug-a-reaper-killed-beside-another-session"
+
+	let LostEventName = "lost"
+
+	let LostReasonKey = "reason"
+
+	let ProgramGoneWords = "the program is no longer running"
+
+	// expectLostAnswer holds an answer to being that of the call that hears of a lost exit.
+	function expectLostAnswer(answer JsonDoc) throws TestFailure
+		try Expect.isTrue(toolCallIsError(answer), message: "a lost exit is an error of the call: {toolCallText(answer)}")
+		try Expect.equal(debugState(answer), expected: EndedState, message: "the program has ended: {toolCallText(answer)}")
+		try Expect.equal(structuredText(answer, key: ErrorKey), expected: harness.lostExitText(harness.KilledHelperReason), message: "the error says what is lost, and why: {toolCallText(answer)}")
+		var reasons = StringArray.create(0)
+		for event in eventsNamed(answer, kind: LostEventName) 'lost'
+			reasons.push(try answer.getString(event, key: LostReasonKey) otherwise panic("a `{LostEventName}` event has no `{LostReasonKey}`: {toolCallText(answer)}"))
+		end 'lost'
+		try Expect.equal(harness.joined(reasons, separator: harness.LineFeed), expected: harness.KilledHelperReason, message: "the answer holds the one event of the loss")
+	end 'expectLostAnswer'
+
+	// expectEndedSession holds an answer of a later call to being that of a session whose program has ended.
+	function expectEndedSession(answer JsonDoc) throws TestFailure
+		try Expect.isTrue(toolCallIsError(answer), message: "a program that has ended takes no command: {toolCallText(answer)}")
+		try Expect.equal(debugState(answer), expected: EndedState, message: "the session stays ended")
+		try Expect.equal(structuredText(answer, key: ErrorKey), expected: ProgramGoneWords, message: "what an ended session says: {toolCallText(answer)}")
+	end 'expectEndedSession'
+
+	// serverId is the process id of session's server.
+	function serverId(session McpSession) returns Pid
+		return try session.managed.process.processId() otherwise panic("the server has no process id")
+	end 'serverId'
+
+	function startedOn(mutates session McpSession, id RequestId, executable FilePath) returns JsonDoc
+		return session.call(id, tool: DebugStartTool, argumentsJson: argumentsOf([executableMember(executable), stopTimeoutMember(LongestStopWaitSeconds)]))
+	end 'startedOn'
+
+	function expectLostWhileItRuns() throws TestFailure
+		if not (try harness.sessionsRun()) then return
+		var meeting = harness.Rendezvous.open()
+		let executable = harness.debuggeeIn(LostRunningCaseDirName, source: harness.heldProgram(meeting.port()))
+		let otherExecutable = harness.debuggeeIn(LostOtherCaseDirName, source: LoopProgramSource)
+		let caseDirs = [harness.testScratchDir().join(LostRunningCaseDirName), harness.testScratchDir().join(LostOtherCaseDirName)]
+		var session = McpSession.start()
+		session.handshake()
+		let started = startedOn(session, id: 2, executable: executable)
+		let other = startedOn(session, id: 3, executable: otherExecutable)
+		let handle = sessionHandle(started)
+		session.send(toolCallRequest(4, tool: DebugContinueTool, argumentsJson: sessionArguments(handle)))
+		let identity = harness.identityHeard(meeting)
+		harness.heldHeard(meeting)
+		harness.killedAndGone(harness.helperOf(identity.pid, below: serverId(session)), what: "the helper of {identity}")
+		let lost = session.response()
+		let gone = harness.endOf(identity)
+		let later = session.call(5, tool: DebugLocalsTool, argumentsJson: sessionArguments(handle))
+		let otherRan = session.call(6, tool: DebugContinueTool, argumentsJson: sessionArguments(sessionHandle(other)))
+		_ = session.call(7, tool: DebugStopTool, argumentsJson: sessionArguments(handle))
+		let code = session.close()
+		meeting.close()
+		discardStagedDirs(caseDirs)
+		try expectLostAnswer(lost)
+		try expectEndedSession(later)
+		try Expect.isTrue(gone.isEnded(), message: "the program {identity} ran on: {gone}")
+		try Expect.isFalse(toolCallIsError(otherRan), message: "another session of the server goes on: {toolCallText(otherRan)}")
+		try Expect.equal(debugState(otherRan), expected: EndedState, message: "its program runs to its end")
+		try Expect.equal(code, expected: 0, message: EndOfInputExitMessage)
+	end 'expectLostWhileItRuns'
+
+	function expectLostAtAStop() throws TestFailure
+		if not (try harness.sessionsRun()) then return
+		var meeting = harness.Rendezvous.open()
+		let executable = harness.debuggeeIn(LostAtStopCaseDirName, source: harness.heldProgram(meeting.port()))
+		let caseDirs = [harness.testScratchDir().join(LostAtStopCaseDirName)]
+		var session = McpSession.start()
+		session.handshake()
+		let started = startedOn(session, id: 2, executable: executable)
+		let handle = sessionHandle(started)
+		_ = session.call(3, tool: DebugBreakTool, argumentsJson: sessionArguments(handle, members: [targetMember(harness.HeldRestFunction)]))
+		let stopped = session.call(4, tool: DebugContinueTool, argumentsJson: sessionArguments(handle))
+		let identity = harness.identityHeard(meeting)
+		harness.killedAndGone(harness.helperOf(identity.pid, below: serverId(session)), what: "the helper of {identity}")
+		// The debugger ends the program before any call asks.
+		let gone = harness.endOf(identity)
+		let lost = session.call(5, tool: DebugLocalsTool, argumentsJson: sessionArguments(handle))
+		let later = session.call(6, tool: DebugBacktraceTool, argumentsJson: sessionArguments(handle))
+		let code = session.close()
+		meeting.close()
+		discardStagedDirs(caseDirs)
+		try Expect.equal(debugState(stopped), expected: StoppedState, message: "the program stands at the breakpoint: {toolCallText(stopped)}")
+		try Expect.isTrue(gone.isEnded(), message: "the program {identity} stood on with no call: {gone}")
+		try expectLostAnswer(lost)
+		try expectEndedSession(later)
+		try Expect.equal(code, expected: 0, message: EndOfInputExitMessage)
+	end 'expectLostAtAStop'
+#endif
+
+test 'a helper killed while the program runs answers the call with a lost exit code, and the server s other sessions go on'
+	#if os(Linux)
+		try expectLostWhileItRuns()
+	#endif
+end 'a helper killed while the program runs answers the call with a lost exit code, and the server s other sessions go on'
+
+test 'a helper killed while the program stands ends it at once, and the next call answers that its exit code is lost'
+	#if os(Linux)
+		try expectLostAtAStop()
+	#endif
+end 'a helper killed while the program stands ends it at once, and the next call answers that its exit code is lost'

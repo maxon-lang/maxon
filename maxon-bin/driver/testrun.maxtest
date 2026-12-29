@@ -254,6 +254,11 @@ test 'a process is judged by its records whatever its exit code, and by what the
 	expectProcessJudged(passing, status: TerminationStatus.exited(0), left: sleeper, outcome: UnitOutcome.failed, said: leftRunningReport(testReportSubject, entries: sleeper))
 end 'a process is judged by its records whatever its exit code, and by what the end of its tree at its exit ended'
 
+test 'why a process did not start is the runner s own words'
+	let result = judgedOneTest(Launch.unstarted("no such file"))
+	table.assertEqStr(result.said, expected: "{couldNotLaunchPrefix}no such file", label: "what is said of a test whose process did not start")
+end 'why a process did not start is the runner s own words'
+
 // launchToken is the token of every launch that the tests make.
 let launchToken = "7-2"
 
@@ -281,15 +286,20 @@ function expectDeath(stderr String, status TerminationStatus, dies bool)
 	if launch.deathReport(walkStream(launch)).isSome() != dies then panic("testrun: a process that {target.endWords(status)} and wrote {stderr} died is {not dies}")
 end 'expectDeath'
 
-// expectProcessJudged judges the one test of a process that wrote stderr, ended with status and left the processes of left running.
-function expectProcessJudged(stderr String, status TerminationStatus, left ast.StringList, outcome UnitOutcome, said String)
+// judgedOneTest is the result of the one test of the process that launch was.
+function judgedOneTest(launch Launch) returns UnitResult
 	var group = TestGroup.make("/projects/tested/a.maxon", runner: "runA")
 	group.tests.push(DiscoveredTest.make("a ledger", line: 1, index: 0))
-	let launch = Launch.make(LaunchEnd.ran(status.clone()), stderr: stderr.clone(), token: launchToken.clone(), exitLeft: left.clone())
 	var expected = Indices.create(0)
 	expected.push(0)
 	let judged = judgedLaunch(AloneRuns.oneTest, group: group, expected: expected, launch: launch, walk: walkStream(launch))
-	let result = try judged.results.get(0) otherwise panic("testrun: the test has no result")
+	return (try judged.results.get(0) otherwise panic("testrun: the test has no result")).clone()
+end 'judgedOneTest'
+
+// expectProcessJudged judges the one test of a process that wrote stderr, ended with status and left the processes of left running.
+function expectProcessJudged(stderr String, status TerminationStatus, left ast.StringList, outcome UnitOutcome, said String)
+	let launch = Launch.make(LaunchEnd.ran(status.clone()), stderr: stderr.clone(), token: launchToken.clone(), exitLeft: left.clone())
+	let result = judgedOneTest(launch)
 	table.assertEqStr("{outcomeState(result.outcome)}: {result.said}", expected: "{outcomeState(outcome)}: {said}", label: "a process that {target.endWords(status)} and wrote {stderr.replace(ir.testProtocolWrapper, with: "<marker>")}")
 end 'expectProcessJudged'
 

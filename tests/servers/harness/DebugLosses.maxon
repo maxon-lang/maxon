@@ -1,0 +1,216 @@
+// What the cases that end a debugged program from outside, or the helper that holds its exit, share: the program, the words
+// that a session says of an exit it lost, and the kills.
+
+// ReaperProcessName is the name of the helper of a Linux run: the parent of its program, which holds the program's exit.
+public let ReaperProcessName = "maxon-reaper"
+
+public let KilledHelperReason = "its helper maxon-reaper ended while it ran, and the debugger ended it"
+
+public let UntoldHelperReason = "its helper maxon-reaper ended before it told the exit"
+
+// lostExitText is what a front end says of an exit that is lost for reason.
+public function lostExitText(reason String) returns String
+	return "the program's exit code was lost: {reason}"
+end 'lostExitText'
+
+// lostEventLine is the line that a batch writes for an exit that is lost for reason.
+public function lostEventLine(reason String) returns String
+	return "\{\"event\":\"lost\",\"reason\":\"{reason}\"\}"
+end 'lostEventLine'
+
+public let EndedReadyLine = "\{\"event\":\"ready\",\"state\":\"ended\"\}"
+
+// LostHelperWhy is what a command says on standard error of a tree that nothing can say has ended, since its helper has.
+public let LostHelperWhy = "the run's helper process maxon-reaper ended before the run did, so a process of the tree may run on"
+
+// HeldRestFunction is a function that a heldProgram calls once it has told its identity, for a session to break in, and
+// HeldFunction the one that holds it after.
+public let HeldRestFunction = "atRest"
+
+public let HeldFunction = "holdHere"
+
+// HeldSaid is what a heldProgram says once it is held.
+public let HeldSaid = "held"
+
+public let HeldExitCode = 9
+
+// UnendedTreeExitCode is the exit code of a command that cannot say that the tree of its program has ended.
+public let UnendedTreeExitCode = 7
+
+// heldProgram tells its identity at the rendezvous on port, calls HeldRestFunction, and is held in HeldFunction, which says
+// HeldSaid, until the case lets it go. It then exits with HeldExitCode.
+public function heldProgram(port NetworkPort) returns String
+	var statements = OwnIdentityStatements.clone()
+	statements.append(["if not cameTo(\"{port}\", said: ownIdentity, held: false) then panic(\"nobody came for the process id\")", "{HeldRestFunction}()", "{HeldFunction}(\"{port}\")", "return {HeldExitCode}"])
+	let rest = "function {HeldRestFunction}()\n\tprint(\"at rest\\n\")\nend '{HeldRestFunction}'"
+	let hold = "function {HeldFunction}(port String)\n\tif not cameTo(port, said: \"{HeldSaid}\", held: true) then panic(\"nobody let the program go\")\nend '{HeldFunction}'"
+	return "{sourceText([rest, "", hold, "", functionSource("main", statements: statements), "", cameToSource()])}\n"
+end 'heldProgram'
+
+// HeldWaitMs bounds the wait for a heldProgram to say where it has come to: the build of the program and its start.
+public let HeldWaitMs = 60000 as SocketDeadlineMs
+
+// identityHeard is the identity that the next program at meeting tells.
+public function identityHeard(mutates meeting Rendezvous) returns ProcessIdentity
+	let said = try meeting.heard(HeldWaitMs) otherwise (e) 'untold'
+		panic("the program told no identity: {e.explained()}")
+	end 'untold'
+	return try ProcessIdentity.fromString(said) otherwise panic("the program told '{said}', which is no process identity")
+end 'identityHeard'
+
+// heldHeard waits until the heldProgram at meeting is held.
+public function heldHeard(mutates meeting Rendezvous)
+	let said = try meeting.heard(HeldWaitMs) otherwise (e) 'unheld'
+		panic("the program did not come to its hold: {e.explained()}")
+	end 'unheld'
+	if said != HeldSaid then panic("the program said '{said}' where it was to say that it is held")
+end 'heldHeard'
+
+// helperOf opens the helper of the run of program: its parent, which stands below holder, a process that the case holds.
+public function helperOf(program Pid, below Pid) returns ProcessHandle
+	let helper = parentOf(program)
+	let entry = try Process.entry(helper) otherwise (e) 'unlisted'
+		panic("the parent {helper} of the program {program} is not listed: {e}")
+	end 'unlisted'
+	if entry.name() != ReaperProcessName then panic("the parent of the program {program} is {processSaid(helper)}, and not {ReaperProcessName}")
+	var above = helper
+	while above != below 'up'
+		above = parentOf(above)
+	end 'up'
+	return try Process.open(helper) otherwise (e) 'unopened'
+		panic("the helper {helper} could not be opened: {e}")
+	end 'unopened'
+end 'helperOf'
+
+function parentOf(pid Pid) returns Pid
+	let entry = try Process.entry(pid) otherwise (e) 'unlisted'
+		panic("the process {pid} is not listed: {e}")
+	end 'unlisted'
+	if not entry.parent.isSome() then panic("the process {pid} has no parent, so it is not below the process that the case holds")
+	return entry.parent.clone().unwrap()
+end 'parentOf'
+
+// killedAndGone kills process, waits for its end and closes it. A program that stands at a stop is ended by no wait of
+// this kind on Windows, where its debugger has to let it run on first: there, kill it with killedFromOutside.
+public function killedAndGone(consumes process ProcessHandle, what String)
+	try process.kill() otherwise (e) 'unkilled'
+		panic("{what} could not be killed: {e}")
+	end 'unkilled'
+	let found = try process.waitExit(WaitDeadline.within(ChildRunDeadlineMs)) otherwise (e) 'unwaited'
+		panic("{what} could not be waited for: {e}")
+	end 'unwaited'
+	match found 'found'
+		ended(_) then break
+		stillRunning then panic("{what} did not end of its kill within {ChildRunDeadlineMs} ms")
+	end 'found'
+	process.close()
+end 'killedAndGone'
+
+// killedFromOutside kills the program of identity and does not wait for its end.
+public function killedFromOutside(identity ProcessIdentity)
+	let program = try identity.open() otherwise (e) 'unopened'
+		panic("the program {identity} could not be opened: {e}")
+	end 'unopened'
+	try program.kill() otherwise (e) 'unkilled'
+		panic("the program {identity} could not be killed: {e}")
+	end 'unkilled'
+	program.close()
+end 'killedFromOutside'
+
+let DebuggerExitDeadlineMs = 30000 as WaitDeadlineMs
+
+// TypedEnd is what a case hears of a debugger once it has closed its input.
+public type TypedEnd
+	public let lines as StringArray
+	public let status as TerminationStatus
+	public let errors as String
+
+	static function make(consumes lines StringArray, status TerminationStatus, errors String) returns Self
+		return Self{lines: lines, status: status.clone(), errors: errors.clone()}
+	end 'make'
+end 'TypedEnd'
+
+// TypedDebugger is a `maxon debug` that a case types commands to and reads line by line. finish ends it: a case that
+// panics first leaves it to the runner.
+public type TypedDebugger
+	var process as StreamingSubprocess
+	var output as ChildOutputReader
+	var errors as ErrorRead
+
+	public static function start(arguments StringArray) returns TypedDebugger
+		let what = "`{DebugCommandName}` of a case"
+		var spawned = spawnServer(testedCompilerPath(), arguments: arguments, environment: Environment.inherit, what: what)
+		let output = serverOutput(spawned, what: what)
+		let errors = ErrorRead.beside(spawned, what: what)
+		return Self{process: spawned, output: output, errors: errors}
+	end 'start'
+
+	// batch is a batch that takes its commands as they are typed, and writes its events and a `ready` line for each.
+	public static function batch(executable FilePath) returns TypedDebugger
+		return Self.start([DebugCommandName, BatchFlag, TypedCommands, "{executable.path}"])
+	end 'batch'
+
+	public function processId() returns Pid
+		return try self.process.processId() otherwise panic("the debugger has no process id")
+	end 'processId'
+
+	public function send(line String)
+		try self.process.writeStdinLine(line) otherwise (e) 'unsent'
+			panic("the debugger did not take `{line}`: {e.displayReason()}")
+		end 'unsent'
+	end 'send'
+
+	// linesThrough is the lines written up to the first that holds needle, that one among them.
+	public function linesThrough(mutates self, needle String) returns StringArray
+		var lines = StringArray.create(0)
+		while true 'reading'
+			let read = try self.output.readLine() otherwise (e) 'unread'
+				panic("the debugger could not be read: {e.displayReason()}")
+			end 'unread'
+			match consumes read 'read'
+				line(text) then lines.push(text.clone())
+				ended then panic("the debugger ended its output before a line holding '{needle}'. It wrote {joined(lines, separator: LineFeed)} and to its standard error: {self.errors.text()}")
+			end 'read'
+			let last = lines.get(lines.count() - 1)
+			if last.contains(needle) then return lines
+		end 'reading'
+		panic("the read of the debugger's output returns at the line it waits for")
+	end 'linesThrough'
+
+	// answered is the lines of one answer of a batch: those up to its `ready` line.
+	public function answered(mutates self) returns StringArray
+		return self.linesThrough(ReadyOpening)
+	end 'answered'
+
+	// finish closes the debugger's input and waits for its exit.
+	public function finish(mutates self) returns TypedEnd
+		self.process.closeStdin()
+		let status = try self.process.wait(WaitDeadline.within(DebuggerExitDeadlineMs)) otherwise (failure) 'unexited'
+			_ = self.process.endTree()
+			panic("{self.errors.unended(DebuggerExitDeadlineMs, since: "its input closing", failure: failure)}")
+		end 'unexited'
+		let rest = try self.output.readToEnd() otherwise (e) 'unread'
+			panic("the debugger's last lines could not be read: {e.displayReason()}")
+		end 'unread'
+		let said = self.errors.text()
+		self.process.release()
+		return TypedEnd.make(String.from(rest).lines(), status: status, errors: withoutCarriageReturns(said))
+	end 'finish'
+
+	// killed ends the debugger outright and waits for its exit. What it left running is left for discard to end.
+	public function killed(mutates self)
+		try self.process.signal(Signal.kill) otherwise (e) 'unsent'
+			panic("the debugger could not be killed: {e}")
+		end 'unsent'
+		_ = try self.process.wait(WaitDeadline.within(DebuggerExitDeadlineMs)) otherwise (failure) 'unexited'
+			_ = self.process.endTree()
+			panic("{self.errors.unended(DebuggerExitDeadlineMs, since: "its kill", failure: failure)}")
+		end 'unexited'
+	end 'killed'
+
+	// discard ends what is left of a killed debugger's tree.
+	public function discard(mutates self)
+		_ = self.process.endTree()
+		self.process.release()
+	end 'discard'
+end 'TypedDebugger'

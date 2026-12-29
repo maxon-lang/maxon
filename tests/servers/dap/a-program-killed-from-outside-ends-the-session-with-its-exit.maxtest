@@ -1,0 +1,152 @@
+// A program that something outside the session kills ends its session as any exit does: with `exited`, which gives the code
+// that a shell reports for the kill, then `terminated`. On Windows and macOS a program killed at its stop is held there until it
+// is let run on, so the client continues it; on Linux the end is told at once.
+
+let KilledRunningCaseDirName = "dap-a-program-killed-while-running"
+
+let KilledAtStopCaseDirName = "dap-a-program-killed-at-a-stop"
+
+#if os(Windows)
+	let OutsideKillExitCode = 1 as DapNumber
+#else
+	let OutsideKillExitCode = 137 as DapNumber
+#endif
+
+// KilledProgramSession is a session whose program is killed while it runs, or, atStop, while it stands at a breakpoint.
+type KilledProgramSession implements DapSession
+	let executable as FilePath
+	let atStop as bool
+	var meeting as harness.Rendezvous
+	export var exitCode as DapNumber
+
+	static function create(consumes executable FilePath, atStop bool, consumes meeting harness.Rendezvous) returns KilledProgramSession
+		return Self{executable: executable, atStop: atStop, meeting: meeting, exitCode: -1}
+	end 'create'
+
+	function close(destructs self)
+		self.meeting.close()
+	end 'close'
+
+	function drive(mutates self, mutates client DapClient) throws DapClientError
+		_ = try client.request(InitializeCommand, argumentsJson: dapInitializeArguments())
+		_ = try client.request(LaunchCommand, argumentsJson: dapLaunchArguments(self.executable))
+		_ = try client.awaitEvent(InitializedEvent)
+		if self.atStop then _ = try client.request(SetFunctionBreakpointsCommand, argumentsJson: dapSetFunctionBreakpointsArguments(harness.HeldRestFunction))
+		_ = try client.request(ConfigurationDoneCommand)
+		let identity = harness.identityHeard(self.meeting)
+		if self.atStop 'standing'
+			let stopped = try client.awaitEvent(StoppedEvent)
+			harness.killedFromOutside(identity)
+			#if not os(Linux)
+				_ = try client.request(ContinueCommand, argumentsJson: dapThreadArguments(dapBodyNumber(stopped, key: "threadId")))
+			#endif
+		end 'standing' else 'running'
+			harness.heldHeard(self.meeting)
+			harness.killedFromOutside(identity)
+		end 'running'
+		self.exitCode = dapBodyNumber(try client.awaitEvent(ExitedEvent), key: "exitCode")
+		_ = try client.awaitEvent(TerminatedEvent)
+		_ = try client.request(DisconnectCommand)
+	end 'drive'
+end 'KilledProgramSession'
+
+function expectKilledProgramSession(caseDirName String, atStop bool) throws TestFailure
+	let meeting = harness.Rendezvous.open()
+	let executable = harness.debuggeeIn(caseDirName, source: harness.heldProgram(meeting.port()))
+	var session = KilledProgramSession.create(executable, atStop: atStop, meeting: meeting)
+	let ran = AdapterEnd.of(session)
+	let exitCode = session.exitCode
+	session.close()
+	harness.discardStagedDir(harness.testScratchDir().join(caseDirName))
+	try Expect.equal(ran.problem, expected: "", message: "the session ends with the program that was killed: {ran.errors}")
+	try Expect.equal(ran.code, expected: TerminationStatus.exited(0).description(), message: "an adapter whose program has ended exits 0: {ran.errors}")
+	try Expect.equal(exitCode, expected: OutsideKillExitCode, message: "`exited` gives the code of the kill")
+end 'expectKilledProgramSession'
+
+test 'a program killed while it runs ends the session with its exit code'
+	if not (try harness.sessionsRun()) then return
+	try expectKilledProgramSession(KilledRunningCaseDirName, atStop: false)
+end 'a program killed while it runs ends the session with its exit code'
+
+test 'a program killed while it stands at a stop ends the session with its exit code'
+	if not (try harness.sessionsRun()) then return
+	try expectKilledProgramSession(KilledAtStopCaseDirName, atStop: true)
+end 'a program killed while it stands at a stop ends the session with its exit code'
+
+#if os(macOS)
+	let KilledAnchorCaseDirName = "dap-an-anchor-killed-while-running"
+
+	// anchorOf opens the anchor of the run of program, which the debugger of process id debugger started: the one other child of
+	// the debugger that runs its own image. Nothing else is found by it, so no process of another run is taken.
+	function anchorOf(program Pid, debugger Pid) returns ProcessHandle
+		let image = imageOf(debugger)
+		var anchors = ProcessEntryArray.create(0)
+		for entry in try Process.list() otherwise panic("the processes are not listed") 'processes'
+			if entry.pid == program or not entry.parent.isSome() or entry.parent.clone().unwrap() != debugger then continue 'processes'
+			if imageOf(entry.pid) == image then anchors.push(entry.clone())
+		end 'processes'
+		if anchors.count() != 1 then panic("{anchors.count()} processes of the debugger's image are its children besides its program, where the anchor is the one")
+		return try anchors.get(0).open() otherwise panic("the anchor of the program {program} could not be opened")
+	end 'anchorOf'
+
+	function imageOf(pid Pid) returns String
+		var process = try Process.open(pid) otherwise panic("the process {pid} could not be opened")
+		let details = try process.details() otherwise panic("the process {pid} gives no details")
+		process.close()
+		return match details.path 'path'
+			value(path) gives path.path.clone()
+			unsupported or
+			denied or
+			ended gives panic("the process {pid} gives no path")
+		end 'path'
+	end 'imageOf'
+
+	// KilledAnchorSession is a session whose anchor is killed while its program is held, which is let go after.
+	type KilledAnchorSession implements DapSession
+		let executable as FilePath
+		var meeting as harness.Rendezvous
+		export var threadsAnswered as bool
+		export var exitCode as DapNumber
+
+		static function create(consumes executable FilePath, consumes meeting harness.Rendezvous) returns KilledAnchorSession
+			return Self{executable: executable, meeting: meeting, threadsAnswered: false, exitCode: -1}
+		end 'create'
+
+		function close(destructs self)
+			self.meeting.close()
+		end 'close'
+
+		function drive(mutates self, mutates client DapClient) throws DapClientError
+			_ = try client.request(InitializeCommand, argumentsJson: dapInitializeArguments())
+			_ = try client.request(LaunchCommand, argumentsJson: dapLaunchArguments(self.executable))
+			_ = try client.awaitEvent(InitializedEvent)
+			_ = try client.request(ConfigurationDoneCommand)
+			let identity = harness.identityHeard(self.meeting)
+			harness.heldHeard(self.meeting)
+			harness.killedAndGone(anchorOf(identity.pid, debugger: client.processId()), what: "the anchor of {identity}")
+			self.threadsAnswered = dapSuccess(try client.request(ThreadsCommand))
+			self.meeting.letAllGo()
+			self.exitCode = dapBodyNumber(try client.awaitEvent(ExitedEvent), key: "exitCode")
+			_ = try client.awaitEvent(TerminatedEvent)
+			_ = try client.request(DisconnectCommand)
+		end 'drive'
+	end 'KilledAnchorSession'
+#endif
+
+test 'an anchor killed while the program runs loses nothing: the session goes on and tells the exit code'
+	#if os(macOS)
+		if not (try harness.sessionsRun()) then return
+		let meeting = harness.Rendezvous.open()
+		let executable = harness.debuggeeIn(KilledAnchorCaseDirName, source: harness.heldProgram(meeting.port()))
+		var session = KilledAnchorSession.create(executable, meeting: meeting)
+		let ran = AdapterEnd.of(session)
+		let threadsAnswered = session.threadsAnswered
+		let exitCode = session.exitCode
+		session.close()
+		harness.discardStagedDir(harness.testScratchDir().join(KilledAnchorCaseDirName))
+		try Expect.equal(ran.problem, expected: "", message: "the session goes on past its anchor: {ran.errors}")
+		try Expect.equal(ran.code, expected: TerminationStatus.exited(0).description(), message: "an adapter whose program has ended exits 0: {ran.errors}")
+		try Expect.isTrue(threadsAnswered, message: "the session answers after the anchor was killed")
+		try Expect.equal(exitCode, expected: harness.HeldExitCode as DapNumber, message: "the program's own exit code")
+	#endif
+end 'an anchor killed while the program runs loses nothing: the session goes on and tells the exit code'

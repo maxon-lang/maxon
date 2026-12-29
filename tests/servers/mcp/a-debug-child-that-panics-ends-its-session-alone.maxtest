@@ -1,0 +1,40 @@
+// A debug session is a child of the server, `maxon debug --batch`. One that panics is answered as an error that carries its
+// report, and its session is over; the server, its other sessions and the next `debug_start` are as they were. The child that
+// panics is a program in the slot of a staged checkout (stagedSlotCheckout), which answers its launch and dies at a command.
+
+let PanickingChildCaseDirName = "mcp-a-debug-child-that-panics"
+
+let BesideItCaseDirName = "mcp-beside-a-debug-child-that-panics"
+
+let PanickedWords = "the debugger in the slot gave up"
+
+// panickingDebugger writes the `ready` line of a launch, reads one command and panics.
+function panickingDebugger() returns String
+	return "function main() returns ExitCode\n\tprint(\"\\\{\\\"event\\\":\\\"ready\\\",\\\"state\\\":\\\"stopped\\\"\\\}\\n\")\n\tvar reader = Console.stdin()\n\tlet command = try reader.readLine() otherwise return 1\n\tmatch command 'command'\n\t\tline(_) then panic(\"{PanickedWords}\")\n\t\tended then break\n\tend 'command'\n\treturn 0\nend 'main'\n"
+end 'panickingDebugger'
+
+test 'a debug child that panics answers the call with its report and ends its session alone'
+	let checkout = stagedSlotCheckout(PanickingChildCaseDirName, source: panickingDebugger())
+	let executable = harness.debuggeeIn(BesideItCaseDirName, source: LoopProgramSource)
+	let caseDirs = [harness.testScratchDir().join(PanickingChildCaseDirName), harness.testScratchDir().join(BesideItCaseDirName)]
+	var session = McpSession.start()
+	session.handshake()
+	let beside = session.call(2, tool: DebugStartTool, argumentsJson: argumentsOf([executableMember(executable), stopTimeoutMember(LongestStopWaitSeconds)]))
+	if (try endsAtStart(session, started: beside, cleanupDirs: caseDirs)) then return
+	let planted = session.call(3, tool: DebugStartTool, argumentsJson: argumentsOf([executableMember(checkout.join(harness.StagedProgramFileName))]))
+	let handle = sessionHandle(planted)
+	let failed = session.call(4, tool: DebugContinueTool, argumentsJson: sessionArguments(handle))
+	let after = session.call(5, tool: DebugLocalsTool, argumentsJson: sessionArguments(handle))
+	let besideRan = session.call(6, tool: DebugContinueTool, argumentsJson: sessionArguments(sessionHandle(beside)))
+	let next = session.call(7, tool: DebugStartTool, argumentsJson: argumentsOf([executableMember(executable), stopTimeoutMember(LongestStopWaitSeconds)]))
+	let code = session.close()
+	discardStagedDirs(caseDirs)
+	try Expect.isTrue(toolCallIsError(failed), message: "a debugger that panics fails the call: {toolCallText(failed)}")
+	try Expect.equal(debugState(failed), expected: EndedState, message: "the session is over: {toolCallText(failed)}")
+	try Expect.contains(structuredText(failed, key: StderrKey), needle: PanickedWords, message: "the answer carries the debugger's report")
+	try Expect.contains(structuredText(failed, key: ErrorKey), needle: PanickedWords, message: "the error says what the debugger reported")
+	try Expect.contains(toolRefusal(after), needle: DebugStartTool, message: "the session of the debugger that panicked is gone: {toolCallText(after)}")
+	try Expect.isFalse(toolCallIsError(besideRan), message: "another session of the server goes on: {toolCallText(besideRan)}")
+	try Expect.isFalse(toolCallIsError(next), message: "the next `{DebugStartTool}` works: {toolCallText(next)}")
+	try Expect.equal(code, expected: 0, message: EndOfInputExitMessage)
+end 'a debug child that panics answers the call with its report and ends its session alone'
