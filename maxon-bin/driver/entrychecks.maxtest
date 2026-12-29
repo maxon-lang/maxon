@@ -32,6 +32,7 @@ function functionNameOf(section backend.LinkedSection) returns String
 end 'functionNameOf'
 
 test 'a program of many types that hold Strings keeps few entry checks, and none in alloc or free'
+	var wrong = StringArray.create(0)
 	for machine in ast.knownTargets() 'machines'
 		// No stack of a WebAssembly program grows.
 		if machine.isWasm() then continue 'machines'
@@ -39,12 +40,13 @@ test 'a program of many types that hold Strings keeps few entry checks, and none
 		for section in linkedImageOf(stringRowsSource(), machine: machine, label: "string-rows").sections() 'sections'
 			if section.body != section.start then kept.push(functionNameOf(section))
 		end 'sections'
-		if kept.count() >= keptCheckBound then panic("{machine.name()}: the link keeps {kept.count()} entry checks, not under {keptCheckBound}, in: {kept.joined(separator: ", ")}")
+		if kept.count() >= keptCheckBound then wrong.push("{machine.name()}: the link keeps {kept.count()} entry checks, not under {keptCheckBound}, in: {kept.joined(separator: ", ")}")
 		// allocUnzeroed is not held: in a small program a check there can be what the functions above it pay least for.
 		for entry in [ir.Rt.rtFree, ir.Rt.rtAlloc] as ir.RtList 'doors'
-			if kept.contains(ir.rtSymbol(entry)) then panic("{machine.name()}: {ir.rtSymbol(entry)} keeps its entry check, among the {kept.count()} in: {kept.joined(separator: ", ")}")
+			if kept.contains(ir.rtSymbol(entry)) then wrong.push("{machine.name()}: {ir.rtSymbol(entry)} keeps its entry check, among the {kept.count()} in: {kept.joined(separator: ", ")}")
 		end 'doors'
 	end 'machines'
+	if not wrong.isEmpty() then panic("{wrong.joined(separator: "\n")}")
 end 'a program of many types that hold Strings keeps few entry checks, and none in alloc or free'
 
 test 'each function whose calls the link takes for seldom is a function of a linked program with the scheduler'

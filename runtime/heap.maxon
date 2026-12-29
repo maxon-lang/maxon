@@ -171,9 +171,8 @@ let noSlot = 0 as Count
 // calls for the box differs by the heap's state (a popped slot, a fresh one, a thread's first), and with it in the stack one line
 // of the program would have several. Go's writeHeapProto (runtime/pprof) leaves the leading runtime frames out of a heap
 // profile's stack, which it knows by name; here the runtime above a door, a growing array's, stays. So a door takes its box
-// itself or by a function that is given the caller; where allocFresh takes it by allocUncounted, the outer door records over that
-// one's record. An alloc door reads its caller in each branch that hands it on: read once before the first box's branch, which
-// keeps it, it would be computed on every allocation.
+// itself or by a function that is given the caller. An alloc door reads its caller in each branch that hands it on: read once
+// before the first box's branch, which keeps it, it would be computed on every allocation.
 
 // alloc is a new zeroed box of a number of bytes: a fixed-size box, whose builder relies on the zero (an owner count, an
 // empty array's box, a record a system call reads).
@@ -228,11 +227,11 @@ end 'classPop'
 // classMiss is a box of a number of bytes of heap, zeroed where zeroed says, where classPop gave none: a fresh slot of an
 // empty linear class (allocFresh), a large box past largestSmallBytes, or a slot of a doubling class.
 function classMiss(heap Count, bytes Count, zeroed bool) returns Count
-	if bytes <= linearLimitBytes then return allocFresh(heap, key: linearKey(bytes), bytes: bytes)
+	if bytes <= linearLimitBytes then return allocFresh(heap, key: linearKey(bytes), bytes: bytes, zeroed: zeroed)
 	if bytes > largestSmallBytes then return allocLarge(heap, bytes: largeBytesOf(bytes), zeroed: zeroed)
 	let key = doublingKey(bytes)
 	let box = popSlot(heap, key: key)
-	if box == noBox then return allocFresh(heap, key: key, bytes: bytes)
+	if box == noBox then return allocFresh(heap, key: key, bytes: bytes, zeroed: zeroed)
 	if zeroed then zeroSlot(box, bytes: bytes)
 	return box
 end 'classMiss'
@@ -303,8 +302,7 @@ end 'allocUncountedFirst'
 // another thread go on (a message's record after its reply, a thread's start records after the new thread stole the green
 // thread just readied), so a count of it would land in that thread's window of the process totals by chance. A slot
 // they give or take is still carved and freed, so heapOutOffset and the leak check of --count-allocations (liveBoxes) hold it
-// as any box. The alloc that follows a batch taken from the central record (allocFresh) takes this door too, so no box is
-// counted twice.
+// as any box.
 //
 // A String that the runtime builds is a box of the counted doors where it is past 15 bytes, so the runtime builds one only to give it
 // to the program. A text it needs for itself is written in a frame buffer or in a box of allocUncounted (storeNextText,
@@ -892,11 +890,16 @@ function doublingKey(bytes Count) returns Count
 	return __Raw.wrappingAdd(key, right: __Raw.wrappingAdd(stepKeys, right: classStepBytes))
 end 'doublingKey'
 
-// allocFresh is a new box of a class whose stack is empty: one of a batch that the central record holds, or else the next
-// slot of the chunk, which starts zeroed. A chunk too short for the slot is left, its tail with it, for a new one. Its caller
-// counted the alloc, if it counts it, so the box taken after the batch is taken uncounted.
-function allocFresh(heap Count, key Count, bytes Count) returns Count
-	if takeCentral(heap, key: key) then return allocUncounted(bytes)
+// allocFresh is a new box of a class whose stack is empty: one of a batch that the central record holds, zeroed where zeroed says,
+// or else the next slot of the chunk, which starts zeroed. A chunk too short for the slot is left, its tail with it, for a new one.
+// It pops the batch's slot itself, as Go's mcache.nextFree (malloc.go) takes the object of the span it refilled: by a door, which
+// calls it, the calls would close a cycle, and the link could put the cycle's one entry check in the door that every pop runs through.
+function allocFresh(heap Count, key Count, bytes Count, zeroed bool) returns Count
+	if takeCentral(heap, key: key) 'refilled'
+		let box = popSlot(heap, key: key)
+		if zeroed then zeroSlot(box, bytes: bytes)
+		return box
+	end 'refilled'
 	let slotBytes = slotBytesOf(heap, key: key)
 	var slot = __Raw.loadWord(heap, offset: heapNextOffset)
 	if __Raw.wrappingSub(__Raw.loadWord(heap, offset: heapEndOffset), right: slot) < slotBytes 'chunk'
