@@ -519,11 +519,21 @@ function checkMachO(file ByteArray, image Image, code ByteArray, imports NameLis
 	let uuid = target.machoCommandOfKind(commands, kind: target.lcUuid)
 	let digest = sha256(code)
 	expectBytes(file, at: target.sum(uuid.start, b: target.uuidField), expected: digest, count: target.machoUuidBytes, label: "uuid")
+	expectBuildVersion(file, command: target.machoCommandOfKind(commands, kind: lcBuildVersion))
 	let dataOffset = target.readLittle(file, at: target.sum(data.start, b: target.segFileoffField), width: target.machoU64Bytes)
 	expectValue(dataOffset, expected: image.dataRva, label: "__DATA's offset")
 	checkChainedFixups(file, commands: commands, dataOffset: dataOffset, dataSize: target.readLittle(file, at: target.sum(data.start, b: target.segFilesizeField), width: target.machoU64Bytes), image: image, imports: imports, pointers: pointers)
 	checkSignature(file, commands: commands, identifier: identifier, execSegLimit: target.readLittle(file, at: target.sum(text.start, b: target.segFilesizeField), width: target.machoU64Bytes), blobs: blobs)
 end 'checkMachO'
+
+// expectBuildVersion is that the executable names macOS 13.0 as the lowest version it runs on and 27.3 as its SDK. What the
+// system makes of an old SDK differs with its version, so a program that ran well on one macOS would not show it.
+function expectBuildVersion(file ByteArray, command target.MachOCommand)
+	expectValue(target.readLittle(file, at: target.sum(command.start, b: 8), width: target.machoU32Bytes), expected: platformMacos, label: "the build version's platform")
+	expectValue(target.readLittle(file, at: target.sum(command.start, b: 12), width: target.machoU32Bytes), expected: 0x000D0000, label: "the build version's lowest system")
+	expectValue(target.readLittle(file, at: target.sum(command.start, b: 16), width: target.machoU32Bytes), expected: 0x001B0300, label: "the build version's SDK")
+	expectValue(target.readLittle(file, at: target.sum(command.start, b: 20), width: target.machoU32Bytes), expected: 0, label: "the build version's tools")
+end 'expectBuildVersion'
 
 function checkChainedFixups(file ByteArray, commands target.MachOCommands, dataOffset Count, dataSize Count, image Image, imports NameList, pointers ImagePointerList)
 	let cf = chainedFixupsAt(file, commands: commands)

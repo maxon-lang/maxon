@@ -123,7 +123,7 @@ pages, `__PAGEZERO` over the low 4 GB, `__TEXT` from the start of the file at 0x
 `__DATA` (`__data`, then `__got` on a page of its own) and `__LINKEDIT`, and 14 load commands: the four segments,
 `LC_SYMTAB` and `LC_DYSYMTAB` (one local symbol of `__text`, `rt.sigreturn`, the trampoline the program's signals are
 delivered through, where the program has one, which the debugger's frame walk steps out of; none otherwise), `LC_LOAD_DYLINKER`, `LC_MAIN`, `LC_UUID` (the first 16 bytes of the code's
-SHA-256), `LC_LOAD_DYLIB` of libSystem, `LC_BUILD_VERSION` (macOS 13.0), `LC_SOURCE_VERSION`, `LC_DYLD_CHAINED_FIXUPS`, an empty
+SHA-256), `LC_LOAD_DYLIB` of libSystem, `LC_BUILD_VERSION` (macOS 13.0 as the lowest version, 27.3 as the SDK), `LC_SOURCE_VERSION`, `LC_DYLD_CHAINED_FIXUPS`, an empty
 `LC_DYLD_EXPORTS_TRIE` and `LC_CODE_SIGNATURE`. `buildMachOImage` is given the Mach-O symbols to bind (`_exit`, the C name with the platform's underscore), one 8-byte slot of `__got` each, bound by name
 through chained fixups (`DYLD_CHAINED_PTR_64_OFFSET`, `DYLD_CHAINED_IMPORT`), and `writePointers` makes each word of the
 data that holds an address a chained rebase of the target's offset from the base, each page of `__DATA` a chain of its
