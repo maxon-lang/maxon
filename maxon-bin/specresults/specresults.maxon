@@ -26,20 +26,6 @@ let tabByte = 9 as Byte
 
 let newlineByte = 10 as Byte
 
-let carriageReturnByte = 13 as Byte
-
-let backslashByte = 92 as Byte
-
-let lowerN = 110 as Byte
-
-let lowerR = 114 as Byte
-
-let lowerT = 116 as Byte
-
-let rawEscapeBytes = [backslashByte, newlineByte, carriageReturnByte, tabByte]
-
-let escapeCodeBytes = [backslashByte, lowerN, lowerR, lowerT]
-
 // A line of results has a tag, the test's key and what the test says of its result, separated by tabs.
 let resultFieldCount = 3 as Count
 
@@ -148,53 +134,14 @@ function outcomeOfTag(tag String) returns Option with Outcome
 	return Option.none
 end 'outcomeOfTag'
 
-function mapEscapeByte(value Byte, from Array with Byte, to Array with Byte) returns Option with Byte
-	for i in 0 upto from.count() 'each'
-		if from.get(i) == value then return Option.some(try to.get(i) otherwise panic("specresults: escape table mismatch"))
-	end 'each'
-	return Option.none
-end 'mapEscapeByte'
-
-export function escapedField(text String) returns String
-	var out = ByteArray.create(0)
-	for i in 0 upto text.byteLength() 'each'
-		let c = text.byteAt(i)
-		match mapEscapeByte(c, from: rawEscapeBytes, to: escapeCodeBytes) 'escaped'
-			some(code) then out.append([backslashByte, code])
-			none then out.push(c)
-		end 'escaped'
-	end 'each'
-	return String.from(out)
-end 'escapedField'
-
-export function unescapedField(text String) returns Option with String
-	var out = ByteArray.create(0)
-	let length = text.byteLength()
-	var index = 0 as Count
-	while index < length 'each'
-		let byte = text.byteAt(index)
-		index = index + 1
-		if byte != backslashByte 'plain'
-			out.push(byte)
-			continue 'each'
-		end 'plain'
-		if index >= length then return Option.none
-		let decoded = mapEscapeByte(text.byteAt(index), from: escapeCodeBytes, to: rawEscapeBytes)
-		if not decoded.isSome() then return Option.none
-		out.push(decoded.unwrap())
-		index = index + 1
-	end 'each'
-	return Option.some(String.from(out))
-end 'unescapedField'
-
 // formatLine is one tab-separated line of a saved results file.
 export function formatLine(key String, outcome Outcome, detail String) returns String
 	var out = ByteArray.create(0)
 	out.append(outcome.tag().toByteArray())
 	out.push(tabByte)
-	out.append(escapedField(key).toByteArray())
+	out.append(table.escapedField(key).toByteArray())
 	out.push(tabByte)
-	out.append(escapedField(detail).toByteArray())
+	out.append(table.escapedField(detail).toByteArray())
 	return String.from(out)
 end 'formatLine'
 
@@ -235,8 +182,8 @@ export function parse(text String, source String) returns Parsed
 		let tagField = fields.get(0)
 		let keyField = fields.get(1)
 		let detailField = fields.get(2)
-		let key = unescapedField(keyField)
-		let detail = unescapedField(detailField)
+		let key = table.unescapedField(keyField)
+		let detail = table.unescapedField(detailField)
 		if not key.isSome() or not detail.isSome() 'escapes'
 			return Parsed.invalid("{source}: line {lineNumber} has a field that is not written as results are")
 		end 'escapes'

@@ -1,0 +1,574 @@
+// The doors of every walk of a compile, gone through by the walks' own functions, and what a parent reads of the lines they
+// write. The test stands where the executor does: it runs the stages of a program one at a time and writes the mark of each
+// stage of the program's two modules around it.
+
+let utilSource = "export interface Shown\n\tfunction show() returns Count\nend 'Shown'\n\nexport interface Grower uses Grown\n\tfunction grow() returns Grown\nend 'Grower'\n\nexport typealias Growing = Grower with Shown\n\nexport type Leaf implements Shown\n\tvar size as Count\n\n\texport static function make() returns Leaf\n\t\treturn Leaf\{size: 1\}\n\tend 'make'\n\n\texport function show() returns Count\n\t\treturn size\n\tend 'show'\nend 'Leaf'\n\nexport type Gardener implements Grower with Leaf\n\tvar planted as Count\n\n\texport static function make() returns Gardener\n\t\treturn Gardener\{planted: 0\}\n\tend 'make'\n\n\texport function grow() returns Leaf\n\t\treturn Leaf.make()\n\tend 'grow'\nend 'Gardener'\n\nexport function helper(x Count) returns Count\n\treturn x\nend 'helper'\n"
+
+let rootSource = "typealias Tiny = int(0 to 1000)\n\ntypealias Tinies = Array with Tiny\n\ntype Counter\n\tvar n as Tiny\n\n\tstatic function make() returns Counter\n\t\treturn Counter\{n: 1\}\n\tend 'make'\n\n\tfunction total() returns Tiny\n\t\treturn n\n\tend 'total'\nend 'Counter'\n\nfunction helper(values Tinies) returns Tiny\n\tlet keep = function(x Tiny) gives x > 1\n\tvar kept = 0 as Tiny\n\tfor x in values 'each'\n\t\tif keep(x) then kept = x\n\tend 'each'\n\treturn kept\nend 'helper'\n\nfunction grown(grower util.Growing) returns Count\n\tlet shown = grower.grow()\n\treturn shown.show()\nend 'grown'\n\nfunction main() returns ExitCode\n\tlet c = Counter.make()\n\tvar values = Tinies.create(0)\n\tvalues.push(c.total())\n\t_ = try values.findFirst(1) otherwise 0\n\t_ = util.helper(helper(values) as Count)\n\t_ = grown(util.Gardener.make())\n\treturn 0\nend 'main'\n"
+
+// madeSource is a root module with functions that no walk of the program above comes to.
+let madeSource = "typealias Tiny = int(0 to 1000)\n\nenum Color\n\tred\n\tgreen\nend 'Color'\n\nlet shade = Color.green\n\nfunction pick(x Tiny = 1) returns Tiny\n\treturn x\nend 'pick'\n\nfunction main() returns ExitCode\n\t_ = pick()\n\treturn 0\nend 'main'\n"
+
+let utilPath = "util/util.maxon"
+
+// Compiled is how far a test's compile goes and what its doors do. writes is whether the stages' marks are written, and
+// diesAfterVerify has the compile die past the last function of the root module's verify, before the stage ends.
+type Compiled
+	var work as ast.Work
+	var writes as bool
+	var target as ast.Target
+	var diesAfterVerify as bool
+	var source as String
+
+	static function marked(consumes target ast.Target) returns Compiled
+		return Compiled{work: ast.Work.of(true, plant: Option.none), writes: true, target: target, diesAfterVerify: false, source: rootSource}
+	end 'marked'
+
+	static function unmarked() returns Compiled
+		return Compiled{work: ast.Work.off(), writes: false, target: ast.Target.linuxX64(), diesAfterVerify: false, source: rootSource}
+	end 'unmarked'
+
+	static function planted(consumes name String, death ast.PlantedDeath, writes bool) returns Compiled
+		let work = ast.Work.of(writes, plant: Option.some(ast.DoorPlant.make(name, death: death)))
+		return Compiled{work: work, writes: writes, target: ast.Target.linuxX64(), diesAfterVerify: false, source: rootSource}
+	end 'planted'
+
+	static function madeNames() returns Compiled
+		return Compiled{work: ast.Work.of(true, plant: Option.none), writes: true, target: ast.Target.linuxX64(), diesAfterVerify: false, source: madeSource}
+	end 'madeNames'
+
+	static function dyingPastTheLast() returns Compiled
+		return Compiled{work: ast.Work.of(true, plant: Option.none), writes: true, target: ast.Target.linuxX64(), diesAfterVerify: true, source: rootSource}
+	end 'dyingPastTheLast'
+end 'Compiled'
+
+// Walk is a compile that a test goes through one stage at a time.
+type Walk
+	var p as ast.Project
+	var memory as project.SourceFiles
+	var errs as diag.ErrorList
+	var how as Compiled
+	var task as Count
+
+	static function of(consumes how Compiled) returns Walk
+		var errs = diag.ErrorList.create(0)
+		var p = ast.Project.new("", home: project.findHome(), target: how.target.clone())
+		var memory = project.discoverSourceInto(p, path: "main.maxon", text: how.source.clone(), errs: errs)
+		let utilAt = project.addFilesModule(p, paths: [utilPath], modulePath: "util")
+		let root = ast.modIndex(p.rootModule)
+		p.moduleToChange(root).childNames.push("util")
+		p.moduleToChange(root).childIDs.push(p.moduleAt(utilAt).id)
+		memory.add(project.SourceFile.make(utilPath, text: utilSource))
+		return Walk{p: p, memory: memory, errs: errs, how: how, task: 0}
+	end 'of'
+
+	function isOfProgram(m Count) returns bool
+		return not p.moduleAt(m).tier.isLibrary
+	end 'isOfProgram'
+
+	// begins starts the task of the module at m, whose stage doing words. The doors are on for the program's modules alone,
+	// so that what the test reads is theirs.
+	function begins(mutates self, m Count, doing String)
+		p.work = how.work.clone() if self.isOfProgram(m) else ast.Work.off()
+		if not how.writes or not self.isOfProgram(m) then return
+		task = table.successor(task)
+		table.Mark.stageBegan(task, doing: doing.clone(), module: p.moduleAt(m).display(), subject: "the program").write()
+	end 'begins'
+
+	function ends(m Count)
+		if how.writes and self.isOfProgram(m) then table.Mark.stageEnded(task).write()
+	end 'ends'
+
+	function requireClean(stage String)
+		if errs.count() > 0 then panic("workdoor: {stage}: {errs.get(0).format()}")
+	end 'requireClean'
+
+	// front parses every module, or resolves every one where not parses.
+	function front(mutates self, parses bool)
+		let doing = "parsing" if parses else "resolving"
+		let lent = ast.Lent.source if parses else ast.Lent.resolution
+		let phase = ast.Phase.parse if parses else ast.Phase.resolve
+		for m in 0 upto p.moduleCount() 'modules'
+			var turn = self.taken(m, doing: doing, lent: lent, phase: phase)
+			if parses 'parse'
+				project.parseModule(turn.ms, p: p, memory: memory, digests: false, errs: errs)
+			end 'parse' else 'resolve'
+				resolve.resolveModule(turn.ms, p: p, errs: errs)
+			end 'resolve'
+			self.given(m, turn: turn)
+		end 'modules'
+		self.requireClean(doing)
+	end 'front'
+
+	// reached are the program's modules and those they name, directly or through others.
+	function reached() returns ast.ModuleIndexes
+		var found = ast.ModuleIndexes.create(0)
+		for m in 0 upto p.moduleCount() 'program'
+			if self.isOfProgram(m) then found.push(m)
+		end 'program'
+		var at = 0 as Count
+		while at < found.count() 'named'
+			for dep in p.resolutionAt(found.get(at)).deps 'deps'
+				let d = ast.modIndex(dep.module)
+				if not found.contains(d) then found.push(d)
+			end 'deps'
+			at = table.successor(at)
+		end 'named'
+		return found
+	end 'reached'
+
+	// taken begins the task of the module at m, whose stage doing words, and lends it a copy of what such a task writes, while
+	// p keeps the module's own for the task to read: a lend by ast.lendModule would read the module's resolution as empty. Its
+	// slot reads the shapes of every other module afresh, since nothing here says, as a task's view does, how far each slot
+	// is made.
+	function taken(mutates self, m Count, doing String, lent ast.Lent, phase ast.Phase) returns Turn
+		self.begins(m, doing: doing)
+		var slots = ast.SlotList.create(0)
+		for d in 0 upto p.moduleCount() 'others'
+			if d != m then slots.push(ast.moduleSlot(p.moduleAt(d).id))
+		end 'others'
+		var home = ast.copyHome(p, module: p.moduleAt(m).id)
+		home.setShapeReads(slots)
+		let ms = ast.lendHome(home, reads: p, lent: lent, phase: phase, inputs: ast.Inputs.new())
+		return Turn.of(home, ms: ms)
+	end 'taken'
+
+	// given ends the task of the module at m, and gives p what it wrote.
+	function given(mutates self, m Count, consumes turn Turn)
+		var held = turn
+		let module = p.moduleAt(m).id
+		ast.returnHome(held.home, ms: exchange(held.ms, value: ast.ModuleState.idle(module)))
+		// p's own, which the task's replaces.
+		let stale = ast.takeHome(p, module: module)
+		ast.putHome(p, home: exchange(held.home, value: stale))
+		self.ends(m)
+	end 'given'
+
+	// checked is the check of every module reached, stage by stage in the order of their dependencies, and gives what each
+	// module's check leaves to its lower.
+	function checked(mutates self) returns CheckedModules
+		let reached = self.reached()
+		var order = check.ModuleOrder.create(0)
+		for module in project.topoOrder(project.newGraph(p)) 'ordered'
+			if reached.contains(ast.modIndex(module)) then order.push(module)
+		end 'ordered'
+		let plan = check.planEntry(p, order: order, makesProgram: true, mayLackMain: false)
+		var states = CheckStates.create(0)
+		for module in order 'starts'
+			states.push(check.startModule(module, typing: ast.Typing.new(module), role: check.entryRoleOf(plan, p: p, modIdx: ast.modIndex(module))))
+		end 'starts'
+		for stage in CheckStage.allCases 'stages'
+			for (i, module) in order.enumerated() 'modules'
+				self.checkStage(try states.get(i) otherwise panic("workdoor: a module of no state"), stage: stage, module: module)
+			end 'modules'
+			self.requireClean(stage.name)
+		end 'stages'
+		var checked = CheckedModules.create(0)
+		for _ in 0 upto p.moduleCount() 'places'
+			checked.push(check.ModuleChecked.make(ast.FuncIDList.create(0), callers: ast.FuncIDList.create(0), entry: ast.noFunc))
+		end 'places'
+		for (i, module) in order.enumerated() 'ends'
+			var typing as ast.Typing
+			let ended = check.endModule(try states.get(i) otherwise panic("workdoor: a module of no state"), p: p, keepsTests: false, typing: typing)
+			p.placeTyping(ast.modIndex(module), typing: freeze(typing))
+			try checked.set(ast.modIndex(module), value: ended) otherwise panic("workdoor: a module past the project's")
+		end 'ends'
+		return checked
+	end 'checked'
+
+	function checkStage(mutates self, mutates state check.ModuleState, stage CheckStage, module diag.ModuleID)
+		let m = ast.modIndex(module)
+		var turn = self.taken(m, doing: stage.doing(), lent: ast.Lent.tree, phase: stage.phase())
+		state.unit = exchange(turn.ms, value: ast.ModuleState.idle(module))
+		match stage 'stage'
+			aliases then check.moduleAliases(state, p: p, errs: errs)
+			declare then check.moduleDeclare(state, p: p, errs: errs)
+			constantOrder then check.moduleConstantOrder(state, p: p, errs: errs)
+			constants then check.moduleConstants(state, p: p, errs: errs)
+			bodies then check.moduleBodies(state, p: p, errs: errs)
+			verify then self.verifyModule(state)
+		end 'stage'
+		if how.diesAfterVerify and stage == CheckStage.verify and module == p.rootModule then panic("workdoor: a death past the last function")
+		turn.ms = exchange(state.unit, value: ast.ModuleState.idle(module))
+		self.given(m, turn: turn)
+	end 'checkStage'
+
+	function verifyModule(mutates self, mutates state check.ModuleState)
+		var clock = table.PhaseClock.off()
+		check.moduleVerify(state, p: p, failedBefore: false, declared: true, clock: clock, errs: errs)
+	end 'verifyModule'
+
+	// markMade goes through the door of a function that the check made of a declaration with no node of its own, and of the
+	// stubs that give a constant's value and a parameter's default, which no walk makes of a program this small.
+	function markMade(mutates self)
+		let root = ast.modIndex(p.rootModule)
+		let module = p.rootModule
+		var turn = self.taken(root, doing: "lowering", lent: ast.Lent.tables, phase: ast.Phase.lower)
+		var made = ast.FuncIDList.create(0)
+		for i in 0 upto p.moduleAt(root).decls.count() 'decls'
+			let ref = ast.DeclRef.make(module, ordinal: try i as ast.DeclOrdinal otherwise panic("workdoor: too many declarations"))
+			match p.moduleAt(root).declAt(i) 'declaration'
+				enumDecl(_) then made.push(self.givenMethod(turn.ms, ref: ref))
+				constDecl(cd) then made.push(valueStubOf(turn.ms, code: ast.StoredCode.ofValue(module, node: cd.value, params: ast.TypeIDList.create(0), args: ast.TypeIDList.create(0))))
+				funcDecl(f) then self.stubDefaults(turn.ms, f: f, made: made)
+				typeDecl or
+				unionDecl or
+				aliasDecl or
+				interfaceDecl or
+				extensionDecl then break
+			end 'declaration'
+		end 'decls'
+		for f in made 'made'
+			ast.functionBegins(p, ms: turn.ms, f: f)
+			ast.functionEnds(p, ms: turn.ms)
+		end 'made'
+		self.given(root, turn: turn)
+	end 'markMade'
+
+	// givenMethod is the method 'equals' that the check gives the enum declared at ref.
+	function givenMethod(ms ast.ModuleState, ref ast.DeclRef) returns ast.FuncID
+		let declared = ast.declType(p, ms: ms, ref: ref)
+		if not declared.isSome() then panic("workdoor: an enum of no type")
+		let method = ast.typeEntry(ms.types, reads: p.types, t: declared.unwrap()).findMethod("equals")
+		if not method.isSome() then panic("workdoor: an enum of no method that compares it")
+		return method.unwrap()
+	end 'givenMethod'
+
+	function valueStubOf(mutates ms ast.ModuleState, consumes code ast.StoredCode) returns ast.FuncID
+		let holder = ast.heldValueOf(p, ft: ms.funcs, code: code)
+		return ast.valueStub(ms.funcs, code: code, witnesses: ast.WitnessList.create(0), holder: holder, name: "a value", t: ast.noType)
+	end 'valueStubOf'
+
+	function stubDefaults(mutates ms ast.ModuleState, f ast.FuncDecl, mutates made ast.FuncIDList)
+		for i in 0 upto f.params.count() 'params'
+			if f.params.get(i).defaultRef == 0 then continue 'params'
+			let declared = ast.nodeFunc(p, ms: ms, module: p.rootModule, node: f.id)
+			if not declared.isSome() then panic("workdoor: a function of no entry")
+			made.push(valueStubOf(ms, code: ast.StoredCode.make(p.rootModule, node: f.params.get(i).defaultRef, params: ast.TypeIDList.create(0), args: ast.TypeIDList.create(0), declaredBy: declared.unwrap())))
+		end 'params'
+	end 'stubDefaults'
+
+	// generated lowers, optimizes, inlines and emits the program's modules.
+	function generated(mutates self, checked CheckedModules)
+		var unrecorded = ast.TargetReads.none()
+		let arch = p.targetReadBy(unrecorded).arch
+		for m in 0 upto p.moduleCount() 'modules'
+			if not self.isOfProgram(m) then continue 'modules'
+			var lowering = self.taken(m, doing: "lowering", lent: ast.Lent.tables, phase: ast.Phase.lower)
+			var calls = ir.CallRecord.new()
+			var copies = ir.IrFunctionList.create(0)
+			let done = try checked.get(m) otherwise panic("workdoor: a module of no check")
+			var fns = ir.lowerModule(p, ms: lowering.ms, functions: done.functions, callers: done.callers, soundOnly: false, recordsCalls: false, marksLets: false, calls: calls, copies: copies, errs: errs)
+			self.requireClean("lower")
+			opt.expandCalls(fns, copies: copies, p: p, ms: lowering.ms)
+			ir.noteLowered(p, ms: lowering.ms, fns: fns)
+			var optimizer = opt.Optimizer.new(false, arch: arch)
+			opt.optimizeModule(optimizer, fns: fns, p: p, ms: lowering.ms)
+			self.given(m, turn: lowering)
+			var inlining = self.taken(m, doing: "inlining", lent: ast.Lent.tables, phase: ast.Phase.inline)
+			inlineAlone(optimizer, fns: fns, p: p, ms: inlining.ms)
+			let sanitized = opt.sanitizedCode(optimizer, p: p, ms: inlining.ms, fns: fns)
+			self.given(m, turn: inlining)
+			var emitting = self.taken(m, doing: "emitting", lent: ast.Lent.tables, phase: ast.Phase.emit)
+			var forms = AsWritten.new()
+			var clock = EmitClock.off()
+			var shares = table.Shares.make(Option.none)
+			_ = emitModule(p, ms: emitting.ms, fns: sanitized, forms: forms, verifies: false, shares: shares, clock: clock, errs: errs)
+			self.requireClean("emit")
+			self.given(m, turn: emitting)
+		end 'modules'
+	end 'generated'
+end 'Walk'
+
+// Turn is what a task of a module's stage writes, held until the stage ends.
+type Turn
+	var home as ast.ModuleHome
+	var ms as ast.ModuleState
+
+	static function of(consumes home ast.ModuleHome, consumes ms ast.ModuleState) returns Turn
+		return Turn{home: home, ms: ms}
+	end 'of'
+end 'Turn'
+
+enum CheckStage
+	aliases
+	declare
+	constantOrder
+	constants
+	bodies
+	verify
+
+	function phase() returns ast.Phase
+		return match self 'stage'
+			aliases gives ast.Phase.aliases
+			declare gives ast.Phase.declare
+			constantOrder gives ast.Phase.constantOrder
+			constants gives ast.Phase.constants
+			bodies gives ast.Phase.bodies
+			verify gives ast.Phase.verify
+		end 'stage'
+	end 'phase'
+
+	function doing() returns String
+		return match self 'stage'
+			aliases or
+			declare or
+			constantOrder or
+			constants gives "declaring"
+			bodies gives "typing"
+			verify gives "verifying"
+		end 'stage'
+	end 'doing'
+end 'CheckStage'
+
+typealias CheckStates = Array with check.ModuleState
+
+typealias CheckedModules = Array with check.ModuleChecked
+
+function compiles(consumes how Compiled)
+	var walk = Walk.of(how)
+	walk.front(true)
+	walk.p.indexNames()
+	walk.front(false)
+	let checked = walk.checked()
+	walk.generated(checked)
+end 'compiles'
+
+// ranApart is what the compile how wrote in a run of its own, which option names: none in every other run. The run of its own
+// makes the compile and nothing more.
+function ranApart(option String, consumes how Compiled) returns Option with MxCollectedOutput
+	if table.startedWith(option) 'child'
+		compiles(how)
+		return Option.none
+	end 'child'
+	return table.secondRun(option)
+end 'ranApart'
+
+// sentences are what a parent reads as each line of a child's standard error comes in: the sentence after each line that
+// changes it, a file of the library named from the library's directory.
+function sentences(said String) returns StringArray
+	let library = project.findHome().library.clone().unwrap()
+	var open = table.OpenWork.new()
+	var read = StringArray.create(0)
+	var last = open.sentence()
+	for line in said.split("\n") 'lines'
+		if not open.take(line) then continue 'lines'
+		let now = open.sentence().replace(library, with: "stdlib")
+		if now != last then read.push(now.clone())
+		last = now
+	end 'lines'
+	return read
+end 'sentences'
+
+// holdsAMark is whether said holds a line of the record.
+function holdsAMark(said String) returns bool
+	var open = table.OpenWork.new()
+	for line in said.split("\n") 'lines'
+		if open.take(line) then return true
+	end 'lines'
+	return false
+end 'holdsAMark'
+
+// stage adds the sentences of a stage that doing words of module, whose walks come to their places in turn.
+function stage(mutates expected StringArray, doing String, module String, walks Walks = Walks.create(0))
+	let whole = "while {doing} `{module}`"
+	expected.push(whole.clone())
+	for places in walks 'walks'
+		for place in places 'places'
+			expected.push("while {doing} {place}")
+			expected.push(whole.clone())
+		end 'places'
+	end 'walks'
+	expected.push("while it was at no stage")
+end 'stage'
+
+// startingWith are those of read that start with prefix.
+function startingWith(read StringArray, prefix String) returns StringArray
+	var kept = StringArray.create(0)
+	for sentence in read 'sentences'
+		if sentence.startsWith(prefix) then kept.push(sentence.clone())
+	end 'sentences'
+	return kept
+end 'startingWith'
+
+typealias Walks = Array with StringArray
+
+let root = "root module"
+
+let elsewhere = ", for the module `root module`"
+
+let rootParsed = ["main.maxon:1", "main.maxon:3", "main.maxon:5", "main.maxon:17", "main.maxon:26", "main.maxon:31"]
+
+let utilParsed = ["util/util.maxon:1", "util/util.maxon:5", "util/util.maxon:9", "util/util.maxon:11", "util/util.maxon:23", "util/util.maxon:35"]
+
+let rootResolved = ["`Tiny`, main.maxon:1", "`Tinies`, main.maxon:3", "`Counter`, main.maxon:5", "`helper`, main.maxon:17", "`grown`, main.maxon:26", "`main`, main.maxon:31"]
+
+let utilResolved = ["`Shown`, util/util.maxon:1", "`Grower`, util/util.maxon:5", "`Growing`, util/util.maxon:9", "`Leaf`, util/util.maxon:11", "`Gardener`, util/util.maxon:23", "`helper`, util/util.maxon:35"]
+
+let rootTyped = ["`Counter.make`, main.maxon:8", "`Counter.total`, main.maxon:12", "`helper`, main.maxon:17", "`grown`, main.maxon:26", "`main`, main.maxon:31"]
+
+let utilTyped = ["`Leaf.make`, util/util.maxon:14", "`Leaf.show`, util/util.maxon:18", "`Gardener.make`, util/util.maxon:26", "`Gardener.grow`, util/util.maxon:30", "`helper`, util/util.maxon:35"]
+
+// The stub that the table of a widened value calls, and the instances of generic functions of the library.
+function gardenerStub() returns String
+	return "`Gardener.grow`, util/util.maxon:30{elsewhere}"
+end 'gardenerStub'
+
+function findFirst() returns String
+	return "`Array.findFirst`, stdlib/collections/array/Array.maxon:35{elsewhere}"
+end 'findFirst'
+
+function firstIndex() returns String
+	return "`firstIndexIn`, stdlib/collections/array/Array.maxon:51{elsewhere}"
+end 'firstIndex'
+
+function equals() returns String
+	return "`Self.equals`, stdlib/core/PrimitiveExtensions.maxon:14{elsewhere}"
+end 'equals'
+
+// rootLowered are the root module's functions as its lower gives them: its own, then the stub and the instances it needs.
+function rootLowered() returns StringArray
+	var lowered = rootTyped.clone()
+	lowered.append([gardenerStub(), findFirst(), firstIndex(), equals()])
+	return lowered
+end 'rootLowered'
+
+// rootCalleesFirst are the root module's functions as the inline comes to them, each after those it calls.
+function rootCalleesFirst() returns StringArray
+	return ["`Counter.make`, main.maxon:8", "`Counter.total`, main.maxon:12", "`helper`, main.maxon:17", "`grown`, main.maxon:26", equals(), firstIndex(), findFirst(), "`main`, main.maxon:31", gardenerStub()]
+end 'rootCalleesFirst'
+
+function everySentence() returns StringArray
+	var expected = StringArray.create(0)
+	stage(expected, doing: "parsing", module: root, walks: [rootParsed.clone()])
+	stage(expected, doing: "parsing", module: "util", walks: [utilParsed.clone()])
+	stage(expected, doing: "resolving", module: root, walks: [rootResolved.clone()])
+	stage(expected, doing: "resolving", module: "util", walks: [utilResolved.clone()])
+	// The aliases, the declare and the two stages of the constants go through no function.
+	for _ in 0 upto 4 'declarations'
+		stage(expected, doing: "declaring", module: "util")
+		stage(expected, doing: "declaring", module: root)
+	end 'declarations'
+	stage(expected, doing: "typing", module: "util", walks: [utilTyped.clone()])
+	stage(expected, doing: "typing", module: root, walks: [rootTyped.clone()])
+	// The range analysis, then the ownership pass.
+	stage(expected, doing: "verifying", module: "util", walks: [utilTyped.clone(), utilTyped.clone()])
+	stage(expected, doing: "verifying", module: root, walks: [rootTyped.clone(), rootTyped.clone()])
+	// The lower, then the optimizer's passes.
+	stage(expected, doing: "lowering", module: root, walks: [rootLowered(), rootLowered()])
+	// The expansion, the inline, the passes after it, and the checks of --sanitize.
+	stage(expected, doing: "inlining", module: root, walks: [rootLowered(), rootCalleesFirst(), rootLowered(), rootLowered()])
+	stage(expected, doing: "emitting", module: root, walks: [rootLowered()])
+	stage(expected, doing: "lowering", module: "util", walks: [utilTyped.clone(), utilTyped.clone()])
+	stage(expected, doing: "inlining", module: "util", walks: [utilTyped.clone(), utilTyped.clone(), utilTyped.clone(), utilTyped.clone()])
+	stage(expected, doing: "emitting", module: "util", walks: [utilTyped.clone()])
+	return expected
+end 'everySentence'
+
+test 'every walk of a compile says which function or declaration it is at'
+	var ran = ranApart("writes-the-marks-of-every-walk", how: Compiled.marked(ast.Target.linuxX64()))
+	if not ran.isSome() then return
+	expectSentences(ran.unwrap(), prefix: "", expected: everySentence())
+end 'every walk of a compile says which function or declaration it is at'
+
+test 'the emit of WebAssembly says which function it is at'
+	var ran = ranApart("writes-the-marks-of-the-wasm-emit", how: Compiled.marked(ast.Target.make(ast.TargetArch.wasm32, system: ast.TargetSystem.wasi)))
+	if not ran.isSome() then return
+	var expected = StringArray.create(0)
+	stage(expected, doing: "emitting", module: root, walks: [rootLowered()])
+	stage(expected, doing: "emitting", module: "util", walks: [utilTyped.clone()])
+	expectSentences(ran.unwrap(), prefix: "while emitting", expected: expected)
+end 'the emit of WebAssembly says which function it is at'
+
+test 'a compile whose doors are off writes nothing'
+	var ran = ranApart("compiles-with-the-doors-off", how: Compiled.unmarked())
+	if not ran.isSome() then return
+	let out = ran.unwrap()
+	if table.exitOfSecondRun(out) != 0 then panic("workdoor: the second run fails: {out.stderr}")
+	if holdsAMark(out.stderr) then panic("workdoor: a compile with its doors off writes a line of the record: {out.stderr}")
+end 'a compile whose doors are off writes nothing'
+
+// expectSentences holds a run of its own that ran to end clean, and its sentences that start with prefix to those of
+// expected that do.
+function expectSentences(ran MxCollectedOutput, prefix String, expected StringArray)
+	if table.exitOfSecondRun(ran) != 0 then panic("workdoor: the second run fails: {ran.stderr}")
+	let read = startingWith(sentences(ran.stderr), prefix: prefix).joined(separator: "\n")
+	table.assertEqStr(read, expected: startingWith(expected, prefix: prefix).joined(separator: "\n"), label: "the sentences")
+end 'expectSentences'
+
+// expectDeath holds a run of its own that ran to end with code, saying text, and gives its sentences.
+function expectDeath(ran MxCollectedOutput, code Count, text String) returns StringArray
+	let ended = table.exitOfSecondRun(ran)
+	if ended != code then panic("workdoor: the second run exits with {ended}: {ran.stderr}")
+	if not ran.stderr.contains(text) then panic("workdoor: the second run does not say `{text}`: {ran.stderr}")
+	return sentences(ran.stderr)
+end 'expectDeath'
+
+function lastOf(read StringArray) returns String
+	return (try read.last() otherwise panic("workdoor: the dead compile wrote no line of the record")).clone()
+end 'lastOf'
+
+let plantedPanic = "the death that MAXON_WORKER_DEATH plants"
+
+let plantedExitCode = 3 as Count
+
+// expectPlanted holds a compile with a death planted at the door of name to end with code, saying text, and to have been at
+// expected.
+function expectPlanted(option String, name String, death ast.PlantedDeath, code Count, text String, expected String)
+	var ran = ranApart(option, how: Compiled.planted(name.clone(), death: death, writes: true))
+	if not ran.isSome() then return
+	let read = expectDeath(ran.unwrap(), code: code, text: text)
+	table.assertEqStr(lastOf(read), expected: expected, label: "what the dead compile was at")
+end 'expectPlanted'
+
+let atTotal = "while typing `Counter.total`, main.maxon:12"
+
+test 'a planted death comes after the mark of the door of its function'
+	expectPlanted("dies-at-a-function", name: "Counter.total", death: ast.PlantedDeath.panics, code: table.testPanicExitCode, text: plantedPanic, expected: atTotal)
+end 'a planted death comes after the mark of the door of its function'
+
+test 'a planted death comes at the door of a declaration too'
+	expectPlanted("dies-at-a-declaration", name: "Tinies", death: ast.PlantedDeath.panics, code: table.testPanicExitCode, text: plantedPanic, expected: "while resolving `Tinies`, main.maxon:3")
+end 'a planted death comes at the door of a declaration too'
+
+test 'a planted death comes in a compile that writes no line of the record'
+	var ran = ranApart("dies-and-writes-nothing", how: Compiled.planted("Counter.total", death: ast.PlantedDeath.panics, writes: false))
+	if not ran.isSome() then return
+	let out = ran.unwrap()
+	_ = expectDeath(out, code: table.testPanicExitCode, text: plantedPanic)
+	if holdsAMark(out.stderr) then panic("workdoor: a compile that writes no record writes a line of it: {out.stderr}")
+end 'a planted death comes in a compile that writes no line of the record'
+
+test 'a planted exit ends the compile with its own code'
+	expectPlanted("dies-by-exiting", name: "Counter.total", death: ast.PlantedDeath.exits, code: plantedExitCode, text: "", expected: atTotal)
+end 'a planted exit ends the compile with its own code'
+
+test 'a planted overflow ends the compile as a stack overflow does'
+	expectPlanted("dies-by-overflowing", name: "Counter.total", death: ast.PlantedDeath.overflows, code: table.testPanicExitCode, text: "stack overflow", expected: atTotal)
+end 'a planted overflow ends the compile as a stack overflow does'
+
+test 'a value stub is named by what holds its code, and a function the compiler made by its module alone'
+	if table.startedWith("names-the-made-functions") 'child'
+		var walk = Walk.of(Compiled.madeNames())
+		walk.front(true)
+		walk.p.indexNames()
+		walk.front(false)
+		_ = walk.checked()
+		walk.markMade()
+		return
+	end 'child'
+	var ran = table.secondRun("names-the-made-functions")
+	if not ran.isSome() then return
+	var expected = StringArray.create(0)
+	stage(expected, doing: "lowering", module: root, walks: [["`Color.equals` for the module `root module`", "`shade`, main.maxon:8", "`pick`, main.maxon:10"]])
+	expectSentences(ran.unwrap(), prefix: "while lowering", expected: expected)
+end 'a value stub is named by what holds its code, and a function the compiler made by its module alone'
+
+test 'a death past the last function of a module is not that function\'s'
+	var ran = ranApart("dies-past-the-last-function", how: Compiled.dyingPastTheLast())
+	if not ran.isSome() then return
+	var read = expectDeath(ran.unwrap(), code: table.testPanicExitCode, text: "a death past the last function")
+	let last = try read.pop() otherwise panic("workdoor: the dead compile wrote no line of the record")
+	table.assertEqStr(last, expected: "while verifying `root module`", label: "what the dead compile was at")
+	table.assertEqStr(lastOf(read), expected: "while verifying `main`, main.maxon:31", label: "what it had been at")
+end 'a death past the last function of a module is not that function\'s'

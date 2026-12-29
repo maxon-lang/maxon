@@ -175,7 +175,7 @@ end 'Optimizer'
 // through p, the module's view of the project, and ms.
 export function optimizeModule(mutates o Optimizer, mutates fns ir.IrFunctionList, p ast.Project, ms ast.ModuleState)
 	if o.verifies then o.ownership.learn(fns, tt: ms.types, types: p.types, b: p.builtins, ft: ms.funcs, funcReads: p.funcs)
-	onEachFunction(o, fns: fns, pass: function(mutates own Optimizer, mutates f ir.IrFunction) gives optimizeFunction(own, f: f))
+	onEachFunction(o, fns: fns, p: p, ms: ms, pass: function(mutates own Optimizer, mutates f ir.IrFunction) gives optimizeFunction(own, f: f))
 end 'optimizeModule'
 
 // FunctionPass is a run of passes that changes a function by nothing but the function and tables no pass writes.
@@ -201,18 +201,18 @@ typealias OptimizerShares = Array with OptimizerShare
 
 // onEachFunction runs pass on each of fns, in shares where processors are idle. The ownership verifier learned the module
 // whole and tells what it cannot judge in the functions' order, so under --verify-ir there is one share.
-function onEachFunction(mutates o Optimizer, mutates fns ir.IrFunctionList, pass FunctionPass)
+function onEachFunction(mutates o Optimizer, mutates fns ir.IrFunctionList, p ast.Project, ms ast.ModuleState, pass FunctionPass)
 	var starts = [0, fns.count()]
 	if not o.verifies then starts = o.shares.starts(table.SharedWork.optimizing, weights: ir.functionWeights(fns), first: 0, leastShare: leastPassShareInstrs)
-	inShares(o, fns: fns, starts: starts, pass: pass)
+	inShares(o, fns: fns, starts: starts, p: p, ms: ms, pass: pass)
 end 'onEachFunction'
 
 // inShares runs pass on each of fns, each run of them from one of starts to the next with passes of its own, whose times o's
 // clock takes. One share runs on o.
-function inShares(mutates o Optimizer, mutates fns ir.IrFunctionList, starts Array with Count, pass FunctionPass)
+function inShares(mutates o Optimizer, mutates fns ir.IrFunctionList, starts Array with Count, p ast.Project, ms ast.ModuleState, pass FunctionPass)
 	if starts.count() <= 2 'alone'
 		for mutates f in fns 'each'
-			pass(o, f)
+			passOver(o, f: f, p: p, ms: ms, pass: pass)
 		end 'each'
 		return
 	end 'alone'
@@ -231,7 +231,7 @@ function inShares(mutates o Optimizer, mutates fns ir.IrFunctionList, starts Arr
 		own.clock = exchange(share.clock, value: table.PhaseClock.off())
 		own.clock.restart()
 		for mutates f in share.fns 'each'
-			pass(own, f)
+			passOver(own, f: f, p: p, ms: ms, pass: pass)
 		end 'each'
 		share.clock = exchange(own.clock, value: table.PhaseClock.off())
 	end 'shares'
@@ -242,6 +242,13 @@ function inShares(mutates o Optimizer, mutates fns ir.IrFunctionList, starts Arr
 	// The shares' clocks hold the time since the last lap.
 	o.clock.restart()
 end 'inShares'
+
+// passOver runs pass on f within its door.
+function passOver(mutates o Optimizer, mutates f ir.IrFunction, p ast.Project, ms ast.ModuleState, pass FunctionPass)
+	ast.functionBegins(p, ms: ms, f: f.decl)
+	pass(o, f)
+	ast.functionEnds(p, ms: ms)
+end 'passOver'
 
 // optimizeFunction runs the passes before the source form on f, and gives each block its origin (ir.markOrigins), which
 // has to be last: a pass that changed the blocks past it, before the source form ends, would have the two forms of a
@@ -464,7 +471,9 @@ end 'testShiftsOf'
 export function sanitizedCode(mutates o Optimizer, p ast.Project, ms ast.ModuleState, fns ir.IrFunctionList) returns ir.IrFunctionList
 	var code = fns.clone()
 	for i in 0 upto code.count() 'functions'
+		ast.functionBegins(p, ms: ms, f: code.get(i).decl)
 		sanitizeFunction(o, p: p, ms: ms, f: code.get(i))
+		ast.functionEnds(p, ms: ms)
 	end 'functions'
 	return code
 end 'sanitizedCode'

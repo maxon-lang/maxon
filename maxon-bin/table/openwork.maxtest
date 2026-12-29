@@ -1,0 +1,114 @@
+// stage is the mark of the task 1 beginning the stage that doing words, of module.
+function stage(doing String, module String) returns Mark
+	return Mark.stageBegan(1, doing: doing.clone(), module: module.clone(), subject: "the program")
+end 'stage'
+
+function declared(module String, name String, line Count, elsewhere bool = false) returns Mark
+	return Mark.functionBegan(module.clone(), name: Option.some(name.clone()), place: Option.some(SourcePlace.make("main.maxon", line: line)), elsewhere: elsewhere)
+end 'declared'
+
+// taken is what is open after a child wrote marks.
+function taken(marks Array with Mark) returns OpenWork
+	var work = OpenWork.new()
+	for mark in marks 'marks'
+		if not work.take(mark.line()) then panic("openwork: a mark is not taken for one: {mark.line()}")
+	end 'marks'
+	return work
+end 'taken'
+
+function expectSentence(marks Array with Mark, expected String)
+	assertEqStr(taken(marks).sentence(), expected: expected, label: "the sentence")
+end 'expectSentence'
+
+test 'with no task open the sentence says that the child was at no stage'
+	assertEqStr(OpenWork.new().sentence(), expected: "while it was at no stage", label: "nothing written")
+	expectSentence([stage("lowering", module: "app"), Mark.stageEnded(1)], expected: "while it was at no stage")
+end 'with no task open the sentence says that the child was at no stage'
+
+test 'a stage of a module names the module and a stage of the project names its subject'
+	expectSentence([stage("verifying", module: "app/a")], expected: "while verifying `app/a`")
+	expectSentence([stage("ordering the modules of", module: "")], expected: "while ordering the modules of the program")
+end 'a stage of a module names the module and a stage of the project names its subject'
+
+test 'the innermost function is named with its place, and the one around it once it ends'
+	let outer = declared("app", name: "Kind.render", line: 4)
+	let inner = declared("app", name: "helper", line: 9)
+	expectSentence([stage("emitting", module: "app"), outer.clone()], expected: "while emitting `Kind.render`, main.maxon:4")
+	expectSentence([stage("emitting", module: "app"), outer.clone(), inner.clone()], expected: "while emitting `helper`, main.maxon:9")
+	expectSentence([stage("emitting", module: "app"), outer.clone(), inner.clone(), Mark.functionEnded("app")], expected: "while emitting `Kind.render`, main.maxon:4")
+	expectSentence([stage("emitting", module: "app"), outer.clone(), inner.clone(), Mark.functionEnded("app"), Mark.functionEnded("app")], expected: "while emitting `app`")
+end 'the innermost function is named with its place, and the one around it once it ends'
+
+test 'a declaration elsewhere, one with no place and one with no name each say what they can'
+	expectSentence([stage("lowering", module: "app"), declared("app", name: "Array.has", line: 3, elsewhere: true)], expected: "while lowering `Array.has`, main.maxon:3, for the module `app`")
+	expectSentence([stage("lowering", module: "app"), Mark.functionBegan("app", name: Option.some("Kind.name"), place: Option.none, elsewhere: false)], expected: "while lowering `Kind.name` for the module `app`")
+	expectSentence([stage("parsing", module: "app"), Mark.functionBegan("app", name: Option.none, place: Option.some(SourcePlace.make("main.maxon", line: 12)), elsewhere: false)], expected: "while parsing main.maxon:12")
+end 'a declaration elsewhere, one with no place and one with no name each say what they can'
+
+test 'several tasks open are all listed, each with its stage and module, and no function is claimed'
+	var work = taken([Mark.stageBegan(1, doing: "verifying", module: "app/a", subject: "the program"), Mark.stageBegan(2, doing: "lowering", module: "app/b", subject: "the program"), declared("app/b", name: "f", line: 2)])
+	assertEqStr(work.sentence(), expected: "while several tasks were open: verifying `app/a`, lowering `app/b`", label: "two open")
+	assertEqStr(work.openList(), expected: "verifying `app/a`, lowering `app/b`", label: "the list")
+	assertEqStr(work.togetherWords(), expected: "It did not come again with one task at a time, and did as the compiler usually runs, so it may be a fault of order; open were: verifying `app/a`, lowering `app/b`.", label: "together")
+	assertEqStr(OpenWork.new().togetherWords(), expected: "It did not come again with one task at a time, and did as the compiler usually runs, so it may be a fault of order; it was at no stage.", label: "together with nothing open")
+end 'several tasks open are all listed, each with its stage and module, and no function is claimed'
+
+test 'a function is of the open task of its module'
+	var work = taken([Mark.stageBegan(1, doing: "verifying", module: "app/a", subject: "the program"), Mark.stageBegan(2, doing: "lowering", module: "app/b", subject: "the program"), declared("app/a", name: "f", line: 2), Mark.stageEnded(2)])
+	assertEqStr(work.sentence(), expected: "while verifying `f`, main.maxon:2", label: "the function of the task that is left")
+end 'a function is of the open task of its module'
+
+test 'a function marked in no stage opens a task of its own, which ends with it'
+	expectSentence([declared("app", name: "f", line: 2)], expected: "while compiling `f`, main.maxon:2")
+	expectSentence([declared("app", name: "f", line: 2), Mark.functionEnded("app")], expected: "while it was at no stage")
+end 'a function marked in no stage opens a task of its own, which ends with it'
+
+test 'a stage ends the task of its number that began last'
+	expectSentence([stage("lowering", module: "app"), stage("linking", module: ""), Mark.stageEnded(1)], expected: "while lowering `app`")
+end 'a stage ends the task of its number that began last'
+
+test 'a line is one line however a name is spelled, and the name comes back as it was'
+	let name = "odd\tname\nof a \\test"
+	let mark = declared("app\nb", name: name, line: 7)
+	let line = mark.line()
+	if line.contains("\n") then panic("openwork: the line holds a line break: {line}")
+	var work = taken([stage("typing", module: "app\nb"), mark.clone()])
+	assertEqStr(work.sentence(), expected: "while typing `{name}`, main.maxon:7", label: "the name")
+	// A last field that is empty is a field all the same.
+	expectSentence([Mark.stageBegan(1, doing: "typing", module: "app", subject: "")], expected: "while typing `app`")
+end 'a line is one line however a name is spelled, and the name comes back as it was'
+
+test 'a line that a death cut short is the record\'s and says nothing'
+	let whole = stage("lowering", module: "app").line()
+	var work = OpenWork.new()
+	for cut in [whole.sliceBytes(0, endPos: whole.byteLength() - 1).clone(), whole.sliceBytes(0, endPos: whole.byteLength() - 4).clone()] 'cuts'
+		if not work.take(cut) then panic("openwork: a cut line is passed on: {cut}")
+	end 'cuts'
+	assertEqStr(work.sentence(), expected: "while it was at no stage", label: "after cut lines")
+end 'a line that a death cut short is the record\'s and says nothing'
+
+test 'a line that does not start a mark is not the record\'s, whatever it holds'
+	var work = taken([stage("lowering", module: "app")])
+	let quoted = "panic: a name: {Mark.stageEnded(1).line()}"
+	for line in [quoted, "stack trace, build 0123456789abcdef", "", "@run-worker asked\t."] 'lines'
+		if work.take(line) then panic("openwork: taken for a mark: {line}")
+	end 'lines'
+	assertEqStr(work.sentence(), expected: "while lowering `app`", label: "after the panic's text")
+end 'a line that does not start a mark is not the record\'s, whatever it holds'
+
+test 'the words of the ask are kept'
+	var work = OpenWork.new()
+	if work.asked() or work.passBegan() or work.stopped() then panic("openwork: a word nobody wrote")
+	_ = work.take(Mark.asked.line())
+	if not work.asked() or work.passBegan() or work.stopped() then panic("openwork: asked")
+	_ = work.take(Mark.passBegan.line())
+	_ = work.take(Mark.stopped.line())
+	if not work.passBegan() or not work.stopped() then panic("openwork: pass or stopped")
+	assertEqStr(Mark.asked.line(), expected: "@run-worker\tasked\t.", label: "the form of a line")
+end 'the words of the ask are kept'
+
+test 'the words of a report'
+	assertEqStr(silentWords(), expected: "did not answer for 120 s and was ended", label: "silent")
+	assertEqStr(neverAgainWords, expected: "It did not come again, so no module can be named.", label: "never again")
+	assertEqStr(notRunAgainWords("app.maxproj"), expected: "it did not come again up to the run of `app.maxproj`, which is not run a second time", label: "not run again")
+end 'the words of a report'

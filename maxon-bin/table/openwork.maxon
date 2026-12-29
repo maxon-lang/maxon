@@ -1,0 +1,347 @@
+// What a compile is at. Each door of the compile writes a line on standard error ahead of its work, in the worker protocol's
+// form, and whoever started the compiler reads the lines back (OpenWork): the compile keeps nothing, so what it wrote
+// survives its death. A line is one string given to one printError, which holds the stream over the whole of it.
+
+// workerLinePrefix starts every line of the worker protocol and workerLineEnd ends it, so that a line cut short by the
+// writer's death is none. Its fields are apart by workerFieldSeparator, each escaped (escapedField).
+let workerLinePrefix = "@run-worker\t"
+
+let workerLineEnd = "\t."
+
+let workerFieldSeparator = "\t"
+
+// silentChildBound is how long a child that records what it is at may write nothing before it is taken for hung. It counts
+// from the child's `asked`, since a compiler that writes no marks may be silent that long over one large project.
+let silentChildBound = 120000 as WaitDeadlineMs
+
+let msPerSecond = 1000 as WaitDeadlineMs
+
+let stageWord = "stage"
+
+let stageEndedWord = "stageEnded"
+
+let functionWord = "function"
+
+let functionEndedWord = "functionEnded"
+
+let askedWord = "asked"
+
+let passWord = "pass"
+
+let stoppedWord = "stopped"
+
+// The fields of a line, its word among them.
+let stageFields = 5 as Count
+
+let functionFields = 6 as Count
+
+let endedFields = 2 as Count
+
+let wordAloneFields = 1 as Count
+
+// compilingWord is the doing-word of a function marked in no stage's task.
+let compilingWord = "compiling"
+
+// SourcePlace is where a declaration stands, its file as a diagnostic prints one.
+export type SourcePlace
+	export var file as String
+	export var line as Count
+
+	export static function make(consumes file String, line Count) returns SourcePlace
+		return SourcePlace{file: file, line: line}
+	end 'make'
+end 'SourcePlace'
+
+// Mark is one line of the record.
+export union Mark
+	// stageBegan is a task that begins a stage. module is the display path of the module the stage is of, empty for a stage
+	// of the whole project, which subject then names.
+	stageBegan(task Count, doing String, module String, subject String)
+	stageEnded(task Count)
+	// functionBegan is a function or a declaration that the task of module begins on. name is none for a declaration that is
+	// not parsed yet, place is none for a function that the compiler made, and elsewhere is whether the declaration is
+	// another module's.
+	functionBegan(module String, name Option with String, place Option with SourcePlace, elsewhere bool)
+	functionEnded(module String)
+	// asked is the first line of a child that records what it is at.
+	asked
+	// passBegan is that the child starts its second pass, which runs tasks as the compiler usually does.
+	passBegan
+	// stopped is that a replay ends where it may not go on.
+	stopped
+
+	export function line() returns String
+		var fields = StringArray.create(0)
+		match self 'mark'
+			stageBegan(task, doing, module, subject) then fields = [stageWord, "{task}", doing.clone(), module.clone(), subject.clone()]
+			stageEnded(task) then fields = [stageEndedWord, "{task}"]
+			functionBegan(module, name, place, elsewhere) then fields = functionBeganFields(module, name: name, place: place, elsewhere: elsewhere)
+			functionEnded(module) then fields = [functionEndedWord, module.clone()]
+			asked then fields = [askedWord]
+			passBegan then fields = [passWord]
+			stopped then fields = [stoppedWord]
+		end 'mark'
+		var escaped = StringArray.create(0)
+		for field in fields 'fields'
+			escaped.push(escapedField(field))
+		end 'fields'
+		return "{workerLinePrefix}{escaped.joined(separator: workerFieldSeparator)}{workerLineEnd}"
+	end 'line'
+
+	export function write()
+		printError("{self.line()}\n")
+	end 'write'
+end 'Mark'
+
+function functionBeganFields(module String, name Option with String, place Option with SourcePlace, elsewhere bool) returns StringArray
+	var named = ""
+	match name 'name'
+		some(written) then named = written.clone()
+		none then break
+	end 'name'
+	var file = ""
+	var lineNumber = ""
+	if place.isSome() 'declared'
+		let found = place.clone().unwrap()
+		file = found.file.clone()
+		lineNumber = "{found.line}"
+	end 'declared'
+	return [functionWord, module.clone(), named, file, lineNumber, "{elsewhere}"]
+end 'functionBeganFields'
+
+// parsedMark is the mark that the fields between the prefix and the end of a line write, none where they write none.
+function parsedMark(body String) returns Option with Mark
+	var fields = StringArray.create(0)
+	for field in body.split(workerFieldSeparator) 'fields'
+		let text = unescapedField(field)
+		if not text.isSome() then return Option.none
+		fields.push(text.clone().unwrap())
+	end 'fields'
+	if fields.isEmpty() then return Option.none
+	let word = fields.get(0)
+	let count = fields.count()
+	if word == stageWord and count == stageFields 'stage'
+		let task = try Count.fromString(itemAt(fields, at: 1)) otherwise return Option.none
+		return Option.some(Mark.stageBegan(task, doing: itemAt(fields, at: 2).clone(), module: itemAt(fields, at: 3).clone(), subject: itemAt(fields, at: 4).clone()))
+	end 'stage'
+	if word == stageEndedWord and count == endedFields 'stageEnd'
+		let task = try Count.fromString(itemAt(fields, at: 1)) otherwise return Option.none
+		return Option.some(Mark.stageEnded(task))
+	end 'stageEnd'
+	if word == functionWord and count == functionFields then return parsedFunction(fields)
+	if word == functionEndedWord and count == endedFields then return Option.some(Mark.functionEnded(itemAt(fields, at: 1).clone()))
+	if word == askedWord and count == wordAloneFields then return Option.some(Mark.asked)
+	if word == passWord and count == wordAloneFields then return Option.some(Mark.passBegan)
+	if word == stoppedWord and count == wordAloneFields then return Option.some(Mark.stopped)
+	return Option.none
+end 'parsedMark'
+
+function parsedFunction(fields StringArray) returns Option with Mark
+	var name = Option.none as Option with String
+	if not itemAt(fields, at: 2).isEmpty() then name = Option.some(itemAt(fields, at: 2).clone())
+	var place = Option.none as Option with SourcePlace
+	if not itemAt(fields, at: 3).isEmpty() 'declared'
+		let lineNumber = try Count.fromString(itemAt(fields, at: 4)) otherwise return Option.none
+		place = Option.some(SourcePlace.make(itemAt(fields, at: 3).clone(), line: lineNumber))
+	end 'declared'
+	let elsewhere = itemAt(fields, at: 5)
+	if elsewhere != "true" and elsewhere != "false" then return Option.none
+	return Option.some(Mark.functionBegan(itemAt(fields, at: 1).clone(), name: name, place: place, elsewhere: elsewhere == "true"))
+end 'parsedFunction'
+
+type OpenFunction
+	var name as Option with String
+	var place as Option with SourcePlace
+	var elsewhere as bool
+
+	static function make(consumes name Option with String, consumes place Option with SourcePlace, elsewhere bool) returns OpenFunction
+		return OpenFunction{name: name, place: place, elsewhere: elsewhere}
+	end 'make'
+end 'OpenFunction'
+
+typealias OpenFunctions = Array with OpenFunction
+
+type OpenStage
+	var task as Count
+	var doing as String
+	var subject as String
+
+	static function make(task Count, consumes doing String, consumes subject String) returns OpenStage
+		return OpenStage{task: task, doing: doing, subject: subject}
+	end 'make'
+end 'OpenStage'
+
+// OpenTask is a task that is open: its stage, and the functions it is in, the innermost last. A function marked in no
+// stage's task makes one with no stage, which ends with its last function.
+type OpenTask
+	var stage as Option with OpenStage
+	var module as String
+	var functions as OpenFunctions
+
+	static function of(consumes module String, consumes stage Option with OpenStage) returns OpenTask
+		return OpenTask{stage: stage, module: module, functions: OpenFunctions.create(0)}
+	end 'of'
+
+	function isOf(task Count) returns bool
+		return match stage 'stage'
+			some(open) gives open.task == task
+			none gives false
+		end 'stage'
+	end 'isOf'
+
+	function doing() returns String
+		return match stage 'stage'
+			some(open) gives open.doing.clone()
+			none gives compilingWord.clone()
+		end 'stage'
+	end 'doing'
+
+	// stagePhrase is what the task is at, but for the function.
+	function stagePhrase() returns String
+		if not module.isEmpty() then return "{self.doing()} `{module}`"
+		return match stage 'stage'
+			some(open) gives "{open.doing} {open.subject}"
+			none gives compilingWord.clone()
+		end 'stage'
+	end 'stagePhrase'
+
+	// phrase is what the task is at: its innermost function where it is in one.
+	function phrase() returns String
+		if functions.isEmpty() then return self.stagePhrase()
+		let inner = functions.last()
+		let forModule = "for the module `{module}`"
+		return match inner.place 'place'
+			some(at) gives match inner.name 'named'
+				some(name) gives "{self.doing()} `{name}`, {at.file}:{at.line}{", {forModule}" if inner.elsewhere else ""}"
+				none gives "{self.doing()} {at.file}:{at.line}{", {forModule}" if inner.elsewhere else ""}"
+			end 'named'
+			none gives match inner.name 'unplaced'
+				some(name) gives "{self.doing()} `{name}` {forModule}"
+				none gives self.stagePhrase()
+			end 'unplaced'
+		end 'place'
+	end 'phrase'
+end 'OpenTask'
+
+typealias OpenTasks = Array with OpenTask
+
+// OpenWork is what a child that records what it is at has open, as the lines of its standard error say.
+export type OpenWork
+	var tasks as OpenTasks
+	var sawAsked as bool
+	var sawPass as bool
+	var sawStop as bool
+
+	export static function new() returns OpenWork
+		return OpenWork{tasks: OpenTasks.create(0), sawAsked: false, sawPass: false, sawStop: false}
+	end 'new'
+
+	// take reads a line of the child's standard error, without its newline, and is whether the line is the record's, which its
+	// reader neither keeps nor passes on. A line that a death cut short, or whose word a compiler of another version wrote,
+	// is the record's and says nothing.
+	export function take(mutates self, line String) returns bool
+		let rest = try line.cutPrefix(workerLinePrefix) otherwise return false
+		let body = try rest.cutSuffix(workerLineEnd) otherwise return true
+		match consumes parsedMark(body) 'mark'
+			some(mark) then self.record(mark)
+			none then break
+		end 'mark'
+		return true
+	end 'take'
+
+	export function asked() returns bool
+		return sawAsked
+	end 'asked'
+
+	export function passBegan() returns bool
+		return sawPass
+	end 'passBegan'
+
+	export function stopped() returns bool
+		return sawStop
+	end 'stopped'
+
+	// sentence is what the child was at. Several tasks open are listed, and none of them is claimed.
+	export function sentence() returns String
+		if tasks.isEmpty() then return "while it was at no stage"
+		if tasks.count() > 1 then return "while several tasks were open: {self.openList()}"
+		return "while {tasks.get(0).phrase()}"
+	end 'sentence'
+
+	// openList names the stage and the module of each open task.
+	export function openList() returns String
+		var phrases = StringArray.create(0)
+		for task in tasks 'tasks'
+			phrases.push(task.stagePhrase())
+		end 'tasks'
+		return phrases.joined(separator: ", ")
+	end 'openList'
+
+	// togetherWords says that the death came again only as the compiler usually runs, and what was open then.
+	export function togetherWords() returns String
+		let open = "it was at no stage" if tasks.isEmpty() else "open were: {self.openList()}"
+		return "It did not come again with one task at a time, and did as the compiler usually runs, so it may be a fault of order; {open}."
+	end 'togetherWords'
+
+	function record(mutates self, consumes mark Mark)
+		match consumes mark 'mark'
+			stageBegan(task, doing, module, subject) then tasks.push(OpenTask.of(module, stage: Option.some(OpenStage.make(task, doing: doing, subject: subject))))
+			stageEnded(task) then self.endStage(task)
+			functionBegan(module, name, place, elsewhere) then self.beginFunction(module, function_: OpenFunction.make(name, place: place, elsewhere: elsewhere))
+			functionEnded(module) then self.endFunction(module)
+			asked then sawAsked = true
+			passBegan then sawPass = true
+			stopped then sawStop = true
+		end 'mark'
+	end 'record'
+
+	// endStage ends the task of the number that began last: a compile within the child numbers its own tasks.
+	function endStage(mutates self, task Count)
+		for back in 0 upto tasks.count() 'tasks'
+			let at = try tasks.count() - 1 - back otherwise panic("table: an open task past the first")
+			if not (try tasks.get(at) otherwise panic("table: an open task past the last")).isOf(task) then continue 'tasks'
+			_ = try tasks.remove(at) otherwise panic("table: an open task is gone")
+			return
+		end 'tasks'
+	end 'endStage'
+
+	// openTaskOf is the place of the task of module that began last.
+	function openTaskOf(module String) returns Option with Count
+		for back in 0 upto tasks.count() 'tasks'
+			let at = try tasks.count() - 1 - back otherwise panic("table: an open task past the first")
+			if (try tasks.get(at) otherwise panic("table: an open task past the last")).module == module then return Option.some(at)
+		end 'tasks'
+		return Option.none
+	end 'openTaskOf'
+
+	function beginFunction(mutates self, consumes module String, consumes function_ OpenFunction)
+		var found = self.openTaskOf(module)
+		if not found.isSome() 'outside'
+			found = Option.some(tasks.count())
+			tasks.push(OpenTask.of(module.clone(), stage: Option.none))
+		end 'outside'
+		(try tasks.get(found.unwrap()) otherwise panic("table: the task of a function is gone")).functions.push(function_)
+	end 'beginFunction'
+
+	function endFunction(mutates self, module String)
+		let found = self.openTaskOf(module)
+		if not found.isSome() then return
+		let at = found.unwrap()
+		_ = try (try tasks.get(at) otherwise panic("table: the task of a function is gone")).functions.pop() otherwise return
+		let task = try tasks.get(at) otherwise panic("table: the task of a function is gone")
+		if task.functions.isEmpty() and not task.stage.isSome() then _ = try tasks.remove(at) otherwise panic("table: an open task is gone")
+	end 'endFunction'
+end 'OpenWork'
+
+// neverAgainWords says that a death did not come again, in either pass.
+let neverAgainWords = "It did not come again, so no module can be named."
+
+// silentWords says what became of a child that was silent for silentChildBound.
+function silentWords() returns String
+	return "did not answer for {silentChildBound / msPerSecond} s and was ended"
+end 'silentWords'
+
+// notRunAgainWords says that a replay stopped where it would have run the program of the project file at path.
+function notRunAgainWords(path String) returns String
+	return "it did not come again up to the run of `{path}`, which is not run a second time"
+end 'notRunAgainWords'

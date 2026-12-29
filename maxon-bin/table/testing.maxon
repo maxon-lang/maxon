@@ -23,28 +23,45 @@ export let testPanicExitCode = 2
 
 export let secondRunOption = "second-run"
 
-// expectPanicOfSecondRun runs this test executable again, with its arguments and --option, and holds that run to end in a
-// panic that says expected.
-//
-// The second run makes every test before that one again, so it makes no run of its own for any: each would make all of them again.
+// testTokenArgument is ir.testTokenArgument, which this module may not name.
+export let testTokenArgument = "--descendant-token="
+
+// expectPanicOfSecondRun holds a second run of this test executable to end in a panic that says expected.
 export function expectPanicOfSecondRun(option String, expected String)
-	if startedWith(secondRunOption) then return
+	var ran = secondRun(option)
+	if not ran.isSome() then return
+	let out = ran.unwrap()
+	let code = exitOfSecondRun(out)
+	if code != testPanicExitCode then panic("the second run exits with {code}: {out.stderr}")
+	if not out.stderr.contains(expected) then panic("the second run reports `{out.stderr}`, without `{expected}`")
+end 'expectPanicOfSecondRun'
+
+export function exitOfSecondRun(out MxCollectedOutput) returns Count
+	return match out.status 'status'
+		exited(code) gives code as Count
+		signalled(number) gives panic("the signal {number} ends the second run: {out.stderr}")
+	end 'status'
+end 'exitOfSecondRun'
+
+// secondRun runs this test executable again, with its arguments and --option, and gives what that run wrote and how it ended.
+//
+// The second run makes every test before that one again, so it makes no run of its own for any: each would make all of them
+// again. A second run is given none.
+export function secondRun(option String) returns Option with MxCollectedOutput
+	if startedWith(secondRunOption) then return Option.none
 	let own = CommandLine.args()
 	var arguments = StringArray.create(0)
 	for i in 1 upto own.count() 'arguments'
-		arguments.push(own.get(i).clone())
+		// The second run has a token of its own: a failed test quotes its standard error, and the runner takes a record of
+		// this run's token wherever it stands, so the tests after would be reported as the second run reported them.
+		let isToken = own.get(i).startsWith(testTokenArgument)
+		arguments.push("{testTokenArgument}{secondRunOption}" if isToken else own.get(i).clone())
 	end 'arguments'
 	arguments.push("--{secondRunOption}")
 	arguments.push("--{option}")
 	let running = try Process.executablePath() otherwise panic("the running test has no path")
-	let out = try MxSubprocess.run(Executable.path(running), arguments: arguments, deadline: secondRunDeadlineMs) otherwise panic("cannot run the test's executable again")
-	let code = match out.status 'status'
-		exited(code) gives code as Count
-		signalled(number) gives panic("the signal {number} ends the second run: {out.stderr}")
-	end 'status'
-	if code != testPanicExitCode then panic("the second run exits with {code}: {out.stderr}")
-	if not out.stderr.contains(expected) then panic("the second run reports `{out.stderr}`, without `{expected}`")
-end 'expectPanicOfSecondRun'
+	return Option.some(try MxSubprocess.run(Executable.path(running), arguments: arguments, deadline: secondRunDeadlineMs) otherwise panic("cannot run the test's executable again"))
+end 'secondRun'
 
 // onWindows is whether the host is Windows, whose paths, separators and tools a test expects otherwise than the others'.
 export function onWindows() returns bool

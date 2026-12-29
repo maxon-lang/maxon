@@ -1959,6 +1959,7 @@ export function inlineModule(mutates o Optimizer, mutates fns ir.IrFunctionList,
 	end 'learned'
 	var ownPreemptible = Leaves.of(own.slot)
 	for i in 0 upto fns.count() 'expand'
+		ast.functionBegins(p, ms: ms, f: fns.get(i).decl)
 		if o.expander.expandFunction(fns.get(i)) then o.checked(fns.get(i), phase: OptPhase.expansion)
 		o.lap(OptPhase.expansion)
 		if holdsRaising(fns.get(i)) 'raising'
@@ -1966,6 +1967,7 @@ export function inlineModule(mutates o Optimizer, mutates fns ir.IrFunctionList,
 			o.checked(fns.get(i), phase: OptPhase.fold)
 		end 'raising'
 		classifyAt(o, f: fns.get(i), place: i, own: own, ownPreemptible: ownPreemptible, preemptible: preemptible, verdicts: verdicts)
+		ast.functionEnds(p, ms: ms)
 	end 'expand'
 	let order = calleesFirst(fns, slot: own.slot)
 	o.params.findFramed(own, fns: fns, order: order, named: named, looks: o.plan.looks, tt: ms.types, types: p.types, b: p.builtins, ft: ms.funcs, funcReads: p.funcs)
@@ -1975,6 +1977,7 @@ export function inlineModule(mutates o Optimizer, mutates fns ir.IrFunctionList,
 	for n in 0 upto order.count() 'functions'
 		let i = order.get(n)
 		var f = exchange(try fns.get(i) otherwise panic("fns: index out of range"), value: ir.IrFunction.new(ast.noFunc, name: "", paramCount: 0))
+		ast.functionBegins(p, ms: ms, f: f.decl)
 		var changed as bool
 		o.plan.looks.begin(i)
 		if preemptible.all() or not preemptible.holds(i) 'every'
@@ -2012,8 +2015,9 @@ export function inlineModule(mutates o Optimizer, mutates fns ir.IrFunctionList,
 		end 'trimmed'
 		if changed then classifyAt(o, f: f, place: i, own: own, ownPreemptible: ownPreemptible, preemptible: preemptible, verdicts: verdicts)
 		try fns.set(i, value: f) otherwise panic("fns: index out of range")
+		ast.functionEnds(p, ms: ms)
 	end 'functions'
-	onEachFunction(o, fns: fns, pass: function(mutates own Optimizer, mutates f ir.IrFunction) gives refine(own, f: f, tt: ms.types, types: p.types, b: p.builtins, ft: ms.funcs, funcReads: p.funcs))
+	onEachFunction(o, fns: fns, p: p, ms: ms, pass: function(mutates own Optimizer, mutates f ir.IrFunction) gives refine(own, f: f, tt: ms.types, types: p.types, b: p.builtins, ft: ms.funcs, funcReads: p.funcs))
 end 'inlineModule'
 
 // isCalledFromLoop is whether f runs once per trip of a loop of a function of f's own module, whose functions are ownFns: a

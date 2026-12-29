@@ -1,0 +1,172 @@
+// The doors of the walks that go through functions and declarations, which say what a compile is at (table.Mark). A door
+// writes its line ahead of the work and another after it, so that a death past the last function of a walk is not that
+// function's. Off, a door is one test.
+
+// plantedExitCode is the code a planted exit ends with.
+let plantedExitCode = 3 as ExitCode
+
+// plantedDepth is a recursion that no stack holds.
+let plantedDepth = 0x4000000000000000 as Count
+
+// PlantedDeath is how a test has the compiler die at a door.
+export enum PlantedDeath
+	panics
+	overflows
+	exits
+
+	export function word() returns String
+		return match self 'death'
+			panics gives "panic"
+			overflows gives "overflow"
+			exits gives "exit"
+		end 'death'
+	end 'word'
+
+	export function dies()
+		match self 'death'
+			panics then panic("the death that MAXON_WORKER_DEATH plants")
+			overflows then print("{recursedPast(0)}\n")
+			exits then Process.exit(plantedExitCode)
+		end 'death'
+	end 'dies'
+end 'PlantedDeath'
+
+// recursedPast outgrows the stack of the green thread that calls it.
+function recursedPast(depth Count) returns Count
+	if depth == plantedDepth then return depth
+	let below = recursedPast(table.successor(depth))
+	return table.successor(below)
+end 'recursedPast'
+
+// DoorPlant is a death at the door of the function of a name, as its mark writes it.
+export type DoorPlant
+	export var name as String
+	export var death as PlantedDeath
+
+	export static function make(consumes name String, death PlantedDeath) returns DoorPlant
+		return DoorPlant{name: name, death: death}
+	end 'make'
+end 'DoorPlant'
+
+// Work is what the doors of a compile do (Project.work).
+export type Work
+	// isOn is whether the doors are entered at all.
+	export var isOn as bool
+	var marks as bool
+	var plant as Option with DoorPlant
+
+	export static function off() returns Work
+		return Work{isOn: false, marks: false, plant: Option.none}
+	end 'off'
+
+	// of is the work of a compile whose doors write their marks where marks, and die where plant says, with the mark written
+	// or not.
+	export static function of(marks bool, consumes plant Option with DoorPlant) returns Work
+		let isOn = marks or plant.isSome()
+		return Work{isOn: isOn, marks: marks, plant: plant}
+	end 'of'
+
+	function enter(mark table.Mark, name Option with String)
+		if marks then mark.write()
+		if plant.isSome() 'planted'
+			let planted = plant.clone().unwrap()
+			if name.holds(planted.name) then planted.death.dies()
+		end 'planted'
+	end 'enter'
+
+	function leave(consumes module String)
+		if marks then table.Mark.functionEnded(module).write()
+	end 'leave'
+end 'Work'
+
+// MarkedFunction is what a mark says of a function: its name, the module its declaration is in, and where.
+type MarkedFunction
+	var name as String
+	var declaring as diag.ModuleID
+	var place as Option with table.SourcePlace
+
+	static function of(p Project, ms ModuleState, consumes name String, declaring diag.ModuleID, node NodeID) returns MarkedFunction
+		return MarkedFunction{name: name, declaring: declaring, place: placeOfNode(p, ms: ms, module: declaring, node: node)}
+	end 'of'
+end 'MarkedFunction'
+
+export function functionBegins(p Project, ms ModuleState, f FuncID)
+	if not p.work.isOn then return
+	let marked = markedFunction(p, ms: ms, f: f)
+	let mark = table.Mark.functionBegan(displayOfTask(p, module: ms.module), name: Option.some(marked.name.clone()), place: marked.place.clone(), elsewhere: marked.declaring != ms.module)
+	p.work.enter(mark, name: Option.some(marked.name.clone()))
+end 'functionBegins'
+
+// declarationBegins is functionBegins for a declaration of the module of ms, whose tree a resolve holds out of its state.
+export function declarationBegins(p Project, ms ModuleState, tree Tree, d Decl)
+	if not p.work.isOn then return
+	let name = d.name()
+	let place = placeAt(p.moduleAt(modIndex(ms.module)).files, lines: tree.lineTable, offset: d.offset(tree))
+	let mark = table.Mark.functionBegan(displayOfTask(p, module: ms.module), name: Option.some(name.clone()), place: place, elsewhere: false)
+	p.work.enter(mark, name: Option.some(name))
+end 'declarationBegins'
+
+// functionEnds ends what functionBegins or declarationBegins began.
+export function functionEnds(p Project, ms ModuleState)
+	if not p.work.isOn then return
+	p.work.leave(displayOfTask(p, module: ms.module))
+end 'functionEnds'
+
+// ParseDoor is the door of the declarations of a module's parse, which has no project to read and no name yet.
+export type ParseDoor
+	var work as Work
+	var module as String
+
+	export static function off() returns ParseDoor
+		return ParseDoor{work: Work.off(), module: ""}
+	end 'off'
+
+	export static function of(consumes work Work, module diag.ModuleID, path String) returns ParseDoor
+		return ParseDoor{work: work, module: displayOfModule(module, path: path)}
+	end 'of'
+
+	export function begins(files FileSpanList, lines LineTable, offset diag.U32)
+		if not work.isOn then return
+		let mark = table.Mark.functionBegan(module.clone(), name: Option.none, place: placeAt(files, lines: lines, offset: offset), elsewhere: false)
+		work.enter(mark, name: Option.none)
+	end 'begins'
+
+	export function ends()
+		if not work.isOn then return
+		work.leave(module.clone())
+	end 'ends'
+end 'ParseDoor'
+
+// displayOfTask is the display path of the module of a task, which a stage's mark says too.
+function displayOfTask(p Project, module diag.ModuleID) returns String
+	if module == diag.stdlibID then return p.stdlib.display()
+	return p.moduleAt(modIndex(module)).display()
+end 'displayOfTask'
+
+// markedFunction names f by its declaration: an instance by its generic function's, a stub or an adapter by that of the
+// function it serves, a value stub by the function whose parameter's default it gives, or by the member that holds the code.
+function markedFunction(p Project, ms ModuleState, f FuncID) returns MarkedFunction
+	let holds = funcEntry(ms.funcs, funcReads: p.funcs, f: f).holds.clone()
+	if holds.isSome() and holds.function_ == noFunc 'member'
+		let member = heldMember(p, ft: ms.funcs, held: holds)
+		return MarkedFunction.of(p, ms: ms, name: member.name.clone(), declaring: funcEntry(ms.funcs, funcReads: p.funcs, f: f).module, node: member.declared)
+	end 'member'
+	let source = holds.function_ if holds.isSome() else declaredEntry(ms.funcs, funcReads: p.funcs, f: f)
+	let declaring = funcEntry(ms.funcs, funcReads: p.funcs, f: source).module
+	let node = funcEntry(ms.funcs, funcReads: p.funcs, f: source).declNode()
+	return MarkedFunction.of(p, ms: ms, name: funcTitle(p, tt: ms.types, ft: ms.funcs, f: source), declaring: declaring, node: node)
+end 'markedFunction'
+
+// placeOfNode is where the node of a declaration stands, none for a function that the compiler made, which has no node, and
+// for a module whose source the compile holds no more.
+function placeOfNode(p Project, ms ModuleState, module diag.ModuleID, node NodeID) returns Option with table.SourcePlace
+	if node == 0 or module == diag.stdlibID then return Option.none
+	if p.moduleAt(modIndex(module)).files.count() == 0 then return Option.none
+	let offset = treeOf(p, ms: ms, module: module).startOf(node)
+	return placeAt(p.moduleAt(modIndex(module)).files, lines: treeOf(p, ms: ms, module: module).lineTable, offset: offset)
+end 'placeOfNode'
+
+function placeAt(files FileSpanList, lines LineTable, offset diag.U32) returns Option with table.SourcePlace
+	let at = locateTextOffset(lines, files: files, offset: offset)
+	return Option.some(table.SourcePlace.make(at.file.clone(), line: at.line))
+end 'placeAt'
