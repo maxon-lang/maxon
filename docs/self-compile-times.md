@@ -2174,6 +2174,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-29 08:23:38 | 0a6df4ef | Fuzz catalogue projects and compare editor answers after each change | 572175 | 10373 | 10359 | 10037 | 28029952 | 2137.8 | 2254.9 | eric-pc x64-windows | Lint +2.5% since 1860e96c, Instructions +3.69% since f885fe9b | 5337 | 124811 | 2.5 | 1.2 | 0.5 | 33896 | — | 282664943399 (index 97.671649, fd9b1527) |
 | 2026-12-29 08:32:02 | 45b321d0 | A CPU profile tells nothing of what its own start and stop use, and all of a period whose signal the stop overtakes | 572175 | 10382 | 10320 | 9933 | 28030080 | 2136.9 | 2254.8 | eric-pc x64-windows | Lint +3.6% since 1860e96c, Instructions +3.80% since f885fe9b | 5409 | 124861 | 4.2 | 1.2 | 1.8 | 34268 | — | 282589637141 (index 97.774698, fd9b1527) |
 | 2026-12-29 08:37:48 | d4e3cc9d | The library has the calls that maxgrep wrote by hand | 572436 | 10385 | 10102 | 9933 | 28042752 | 2138.9 | 2255.1 | eric-pc x64-windows | Lint +3.0% since 1860e96c, Instructions +3.78% since f885fe9b | 5393 | 125137 | 3.4 | 1.5 | 0.1 | 34092 | — | 282755235603 (index 97.756682, per 1000 lines) |
+| 2026-12-29 08:47:04 | 29e7edd5 | The gate's lists of the source trees have apps/ | 572436 | 10196 | 10041 | 10214 | 28042752 | 2137.2 | 2255.0 | eric-pc x64-windows | Lint +2.9% since 1860e96c, Instructions +3.94% since f885fe9b | 5379 | 125137 | 6.7 | 2.3 | 1.6 | 34049 | — | 282948121824 (index 97.902766, d4e3cc9d) |
 
 ## Accepted rises
 
@@ -3513,6 +3514,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-29 08:23:38 | 0a6df4ef | eric-pc x64-windows | 6 | 51251422 | 11389.9 | 15328 | 1193.6 | 1.998 | 2.11 | 1.80 | — | 31674909 | 2.000 |
 | 2026-12-29 08:32:02 | 45b321d0 | eric-pc x64-windows | 6 | 51253219 | 11390.1 | 15109 | 1200.4 | 1.998 | 2.19 | 1.80 | — | 31674909 | 2.000 |
 | 2026-12-29 08:37:48 | d4e3cc9d | eric-pc x64-windows | 6 | 51273606 | 11392.8 | 15171 | 1202.9 | 1.998 | 2.19 | 1.81 | — | 31680820 | 2.000 |
+| 2026-12-29 08:47:04 | 29e7edd5 | eric-pc x64-windows | 6 | 51273606 | 11392.8 | 15281 | 1200.9 | 1.998 | 2.22 | 1.80 | — | 31680820 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
