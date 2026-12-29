@@ -319,7 +319,7 @@ export type Surveyor
 		for level in levels 'levels'
 			if level.hasGit then isInRepository = true
 		end 'levels'
-		for entry in entries 'entries'
+		for entry in entries.drain() 'entries'
 			self.visit(entry, place: place, levels: levels, isInRepository: isInRepository, listing: listing)
 		end 'entries'
 		return listing
@@ -344,7 +344,7 @@ export type Surveyor
 	end 'deviceOf'
 
 	// visit adds an entry of a directory to what of it is walked, but for one that is not.
-	function visit(mutates self, entry DirectoryEntry, place Place, levels Levels, isInRepository bool, mutates listing Listing)
+	function visit(mutates self, consumes entry DirectoryEntry, place Place, levels Levels, isInRepository bool, mutates listing Listing)
 		var kind = entry.kind
 		if kind == FileKind.symbolicLink or kind == FileKind.junction 'link'
 			if not settings.followLinks then return
@@ -361,14 +361,18 @@ export type Surveyor
 		end 'link'
 		let isDirectory = kind == FileKind.directory
 		if not isDirectory and kind != FileKind.regular then return
-		let whole = "{place.whole}{entry.name}"
-		if self.isLeftOut(whole, name: place.whole.byteLength(), isDirectory: isDirectory, levels: levels, isInRepository: isInRepository) then return
+		if self.asksPaths(levels, isInRepository: isInRepository) 'asked'
+			if self.isLeftOut("{place.whole}{entry.name}", name: place.whole.byteLength(), isDirectory: isDirectory, levels: levels, isInRepository: isInRepository) then return
+		end 'asked' else if self.isHidden(entry.name, name: 0) 'hidden'
+			return
+		end 'hidden'
 		if isDirectory 'directory'
-			self.visitDirectory(entry.name, whole: whole, place: place, levels: levels, listing: listing)
+			self.visitDirectory(entry.name, whole: "{place.whole}{entry.name}", place: place, levels: levels, listing: listing)
 			return
 		end 'directory'
 		if not self.isSmallEnough(place, name: entry.name) then return
-		listing.files.push(entry.name.clone(), asPlain: entry.isPlain)
+		let isPlain = entry.isPlain
+		listing.files.push(entry.name, asPlain: isPlain)
 	end 'visit'
 
 	function visitDirectory(mutates self, name String, whole String, place Place, levels Levels, mutates listing Listing)
@@ -392,6 +396,16 @@ export type Surveyor
 		end 'most'
 	end 'isSmallEnough'
 
+	// asksPaths is whether there is any rule that is asked of the path of an entry.
+	function asksPaths(levels Levels, isInRepository bool) returns bool
+		return not levels.isEmpty() or not overrides.isEmpty() or not types.isEmpty() or not named.isEmpty() or isInRepository and not global.isEmpty()
+	end 'asksPaths'
+
+	// isHidden is whether an entry whose name begins at a place of a text is left out unless a rule keeps it.
+	function isHidden(text String, name Count) returns bool
+		return not settings.hidden and text.byteAt(name) == 0x2E
+	end 'isHidden'
+
 	// isLeftOut is whether an entry is not searched. The globs of the command line come before the ignore files, and those before
 	// the types; a name that begins with a dot is left out where none of them keeps it.
 	function isLeftOut(whole String, name Count, isDirectory bool, levels Levels, isInRepository bool) returns bool
@@ -410,7 +424,7 @@ export type Surveyor
 			if said == Verdict.ignored then return true
 			if said == Verdict.kept then isKept = true
 		end 'types'
-		return not isKept and not settings.hidden and whole.byteAt(name) == 0x2E
+		return not isKept and self.isHidden(whole, name: name)
 	end 'isLeftOut'
 
 	// ignoredBy is what the ignore files say, each kind of which the innermost directory's says first.
@@ -432,9 +446,10 @@ export type Surveyor
 				if level.hasGit then isPastRoot = true
 			end 'git'
 		end 'levels'
-		for said in [own, dot, git, exclude] 'said'
-			if said != Verdict.unsaid then return said
-		end 'said'
+		if own != Verdict.unsaid then return own
+		if dot != Verdict.unsaid then return dot
+		if git != Verdict.unsaid then return git
+		if exclude != Verdict.unsaid then return exclude
 		if isInRepository 'global'
 			let said = global.said(whole, from: fromBase, name: name, isDirectory: isDirectory)
 			if said != Verdict.unsaid then return said

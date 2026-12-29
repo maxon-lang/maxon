@@ -863,7 +863,7 @@
 	end 'regularKind'
 
 	// listEntry puts the entry of a directory's record at the end of a listing's entries (pushListed), unless it is `.` or `..`.
-	function listEntry(entries Count, path String, record Count, suffix String, kinds bool, regular Byte)
+	function listEntry(entries Count, path String, record Count, suffix String, kinds Count, regular Byte)
 		#if os(Linux)
 			let name = __Raw.wrappingAdd(record, right: linuxDirentNameOffset)
 			let fileType = __Raw.loadByte(record, offset: linuxDirentTypeOffset)
@@ -1105,6 +1105,20 @@
 		succeed(errorAddress)
 		return fileBoxOf(fd, entry: noEntry, writes: false, lockRecord: noFileLock, size: size)
 	end 'atOpenFile'
+
+	// openPathBytes is openTerminated of the file that the bytes of a path name, taken against the directory of an fd where they are
+	// relative.
+	function openPathBytes(path Count, length Count, flags Count, mode Count, directory Count = atCwd()) returns Count
+		if length < shortPathBytes 'short'
+			let room = __Raw.frameBuffer(shortPathBytes)
+			storeCPath(room, bytes: path, length: length)
+			return openTerminated(room, flags: flags, mode: mode, directory: directory)
+		end 'short'
+		let cPath = cPathOfBytes(path, length: length)
+		let fd = openTerminated(cPath, flags: flags, mode: mode, directory: directory)
+		freeUncounted(cPath)
+		return fd
+	end 'openPathBytes'
 
 	function plainFileAt(directory Count, name String, errorAddress Count) returns Count
 		let fd = openedAt(directory, name: name, flags: openReadOnly or openNoFollow)

@@ -1,0 +1,37 @@
+// An open keeps a short path in its frame and a longer one on the heap: a path of any length about that bound opens its own file.
+//> opened: 12 of 12
+// unsupported-targets: wasm32-wasi
+
+let shortest = 250 as Count
+
+let longest = 261 as Count
+
+let levelBytes = 100 as Count
+
+// pathOfLength is a path of so many bytes below a directory, in a directory that is there.
+function pathOfLength(root FilePath, length Count) returns FilePath
+	var directory = root.clone()
+	while directory.path.byteLength() + 2 * levelBytes < length 'levels'
+		directory = directory.join("d".repeated(levelBytes))
+	end 'levels'
+	try Directory.createAll(directory) otherwise panic("a directory cannot be made")
+	let left = try length - directory.path.byteLength() - 1 otherwise panic("the temporary directory has a longer path")
+	return directory.join("f".repeated(left))
+end 'pathOfLength'
+
+function main() returns ExitCode
+	let root = try Directory.createTemporary("path-lengths-*") otherwise panic("no temporary directory")
+	for length in shortest to longest 'write'
+		let path = pathOfLength(root, length: length)
+		if path.path.byteLength() != length then panic("a path of {path.path.byteLength()} bytes for {length}")
+		try File.writeText(path, content: "{length}") otherwise panic("a path of {length} bytes cannot be written")
+	end 'write'
+	var opened = 0 as Count
+	for length in shortest to longest 'read'
+		let text = try File.readText(pathOfLength(root, length: length)) otherwise "unread"
+		if text == "{length}" then opened = opened + 1
+	end 'read'
+	print("opened: {opened} of {longest - shortest + 1}\n")
+	_ = Directory.removeTree(root)
+	return 0
+end 'main'

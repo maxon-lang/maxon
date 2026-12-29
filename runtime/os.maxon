@@ -949,15 +949,25 @@ end 'pushEntryPath'
 		return listing(path, suffix: suffix, kinds: false, plain: false, errorAddress: errorAddress)
 	end 'osList'
 
-	// osListKinds is the name of each entry of a directory, `.` and `..` left out, after a byte that says its kind
-	// (pushEntryKind), in the order the system gives. Where plain asks for it, the directory's file system is looked at once, and the byte
+	// osListKinds is the name of each entry of a directory, `.` and `..` left out, in the order the system gives, and last a string that
+	// has a byte for each of them that says its kind. Where plain asks for it, the directory's file system is looked at once, and the byte
 	// of a plain file is entryKindPlain.
 	function osListKinds(path String, plain bool, errorAddress Count) returns Count
 		return listing(path, suffix: "", kinds: true, plain: plain, errorAddress: errorAddress)
 	end 'osListKinds'
 
-	// listingEnded is what a listing gives, its entries, or the case of the error that stopped it, 0 for none.
-	function listingEnded(entries Count, osError Count, errorAddress Count) returns Count
+	// kindsOf is where a listing gathers the bytes of the kinds of its entries, noBox where it tells none.
+	function kindsOf(kinds bool) returns Count
+		return arrayWithOwnBox() if kinds else noBox
+	end 'kindsOf'
+
+	// listingEnded is what a listing gives, its entries and after them the bytes of their kinds, or the case of the error that stopped it,
+	// 0 for none.
+	function listingEnded(entries Count, kinds Count, osError Count, errorAddress Count) returns Count
+		if kinds != noBox 'kinds'
+			pushBytes(entries, address: collectionData(kinds), length: collectionLength(kinds))
+			freeCollection(kinds)
+		end 'kinds'
 		if osError != 0 'failed'
 			dropListing(entries)
 			endWithError(errorAddress, osError: osError, table: listFailures())
@@ -982,24 +992,16 @@ end 'pushEntryPath'
 		return (entryKindZero + (kind as Count)) as Byte
 	end 'entryKindByte'
 
-	// pushListed puts an entry at the end of a listing's entries: with kinds its name after the byte of its kind, else its name joined
-	// to the path, unless the name does not end in suffix (listsEntry).
-	function pushListed(entries Count, path String, name Count, nameLength Count, suffix String, kinds bool, kind Byte)
-		if kinds 'kinds'
-			pushEntryKind(entries, kind: kind, name: name, nameLength: nameLength)
+	// pushListed puts an entry at the end of a listing's entries: with kinds its name, and the byte of its kind at the end of those, else
+	// its name joined to the path, unless the name does not end in suffix (listsEntry).
+	function pushListed(entries Count, path String, name Count, nameLength Count, suffix String, kinds Count, kind Byte)
+		if kinds != noBox 'kinds'
+			__Raw.storeByte(collectionExtend(kinds, count: 1, elementBytes: byteBytes), offset: 0, value: kind)
+			pushBytes(entries, address: name, length: nameLength)
 			return
 		end 'kinds'
 		if listsEntry(name, nameLength: nameLength, suffix: suffix) then pushEntryPath(entries, path: path, name: name, nameLength: nameLength)
 	end 'pushListed'
-
-	// pushEntryKind puts a new string of the byte of a kind and the UTF-8 name of an entry at the end of an array of strings.
-	function pushEntryKind(entries Count, kind Byte, name Count, nameLength Count)
-		let length = __Raw.wrappingAdd(nameLength, right: 1)
-		let bytes = __Raw.stringRoom(length)
-		let at = storeNextByte(bytes, offset: 0, value: kind)
-		copyBytes(name, target: __Raw.wrappingAdd(bytes, right: at), count: nameLength)
-		stringArrayPush(entries, room: bytes, textLength: length)
-	end 'pushEntryKind'
 
 	// dropListing drops what a listing that fails had read. Go's os.File.readdir returns it with the error and leaves it to
 	// the collector; an entry here that fails gives its caller nothing to drop. The array was made empty, so its buffer is no room
@@ -2923,13 +2925,14 @@ end 'osPathFrom'
 			return noBox
 		end 'open'
 		let entries = arrayWithOwnBox()
+		let kindBytes = kindsOf(kinds)
 		let name = __Raw.wrappingAdd(findData, right: findDataNameOffset)
 		let utf8Name = allocUncounted(findDataNameUnits * maxUtf8BytesPerUnit)
 		while win32 == 0 'entries'
 			let units = wideLength(name)
 			if not isDotEntry(name, units: units) 'named'
 				let nameLength = utf8FromUtf16(name, units: units, dst: utf8Name)
-				pushListed(entries, path: path, name: utf8Name, nameLength: nameLength, suffix: suffix, kinds: kinds, kind: listedKind(findData))
+				pushListed(entries, path: path, name: utf8Name, nameLength: nameLength, suffix: suffix, kinds: kindBytes, kind: listedKind(findData))
 			end 'named'
 			enterBlocking()
 			win32 = win32ErrorUnless(__Raw.callImport2("FindNextFileW", arg1: search, arg2: findData))
@@ -2940,6 +2943,6 @@ end 'osPathFrom'
 		exitBlocking()
 		freeUncounted(utf8Name)
 		freeUncounted(findData)
-		return listingEnded(entries, osError: 0 if win32 == win32NoMoreFiles else win32, errorAddress: errorAddress)
+		return listingEnded(entries, kinds: kindBytes, osError: 0 if win32 == win32NoMoreFiles else win32, errorAddress: errorAddress)
 	end 'listing'
 #endif
