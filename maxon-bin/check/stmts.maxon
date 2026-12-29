@@ -1856,8 +1856,6 @@ function memberKindOf(c Checker, node ast.NodeID) returns ast.MemberKind
 end 'memberKindOf'
 
 function checkReturn(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, mutates errs diag.ErrorList)
-	let ret = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.fn).retTy
-	let fnName = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.fn).name.clone()
 	let value = ast.returnStmtValue(ms.tree(), id: s)
 	if innermostParallel(c).isSome() 'parallel'
 		failAt(c, p: p, ms: ms, node: s, code: diag.errParallelJump, msg: "a return in a parallel loop's body would leave the function from one iteration while the others run on; write the iteration's result into its element, or throw an error, which the loop throws once it has stopped", errs: errs)
@@ -1867,6 +1865,14 @@ function checkReturn(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 		refuseDeferredReturn(c, p: p, ms: ms, s: s, errs: errs)
 		return
 	end 'deferred'
+	if awaitsResult(c) then return
+	let ret = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.fn).retTy
+	if ret == ast.noType 'inferred'
+		if not c.inClosure or value == 0 then panic("check: a closure's return checked before its result is known")
+		checkInferredReturn(c, p: p, ms: ms, s: s, value: value, errs: errs)
+		return
+	end 'inferred'
+	let fnName = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.fn).name.clone()
 	if ret == p.builtins.voidTy 'void'
 		if value != 0 and c.inClosure 'closure'
 			let given = checkExpr(c, p: p, ms: ms, e: value, errs: errs)
@@ -1887,14 +1893,10 @@ function checkReturn(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 			// A `reply.later()` the message was refused, which a bare return goes with.
 			return
 		end 'deferral'
-		failAt(c, p: p, ms: ms, node: s, code: diag.errMissingReturn, msg: diag.returnWithoutValue(fnName), errs: errs)
+		let why = diag.closureReturnWithoutValue(nameOfType(p, ms: ms, t: ret)) if c.inClosure else diag.returnWithoutValue(fnName)
+		failAt(c, p: p, ms: ms, node: s, code: diag.errMissingReturn, msg: why, errs: errs)
 		return
 	end 'missing'
-	if ret == ast.noType 'inferred'
-		markResultLiterals(c, p: p, ms: ms, value: value)
-		inferReturned(c, p: p, ms: ms, s: s, value: value, errs: errs)
-		return
-	end 'inferred'
 	// A closure's return has the closure as c.fn, which returns no borrowed place.
 	let lends = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.fn).result == ast.ResultConv.resultBorrowed
 	if lends then c.lentReturns.push(LentReturn.make(c.fn, value: value))
@@ -1928,11 +1930,49 @@ function returnedAs(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 	return ret if coerce(c, p: p, ms: ms, node: node, at: at, src: t, target: ret, wrong: Mismatch.returned, errs: errs, brand: brand) else ast.noType
 end 'returnedAs'
 
+// awaitsResult is whether the return being checked stands in the value that gives its closure's result, which is being read to
+// find it: the return is noted, and is checked once the result is known (checkInferredReturn).
+function awaitsResult(mutates c Checker) returns bool
+	if not c.inClosure or not c.closureFrameAt(c.activeClosure).inferring then return false
+	c.closureFrameAt(c.activeClosure).returnsDeferred = true
+	return true
+end 'awaitsResult'
+
+// checkInferredReturn types value, which the body of a closure that names no result gives, and with it the result: what value
+// gives by itself. Where a return of the closure stands in value, value is then read again with that result known, which holds
+// each such return to it as to one that the closure states.
+function checkInferredReturn(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, value ast.NodeID, mutates errs diag.ErrorList)
+	var result = resultFound(c, p: p, ms: ms, value: value)
+	if result == ast.noType 'unknown'
+		let mark = errs.count()
+		let from = leftNow(c)
+		let around = AroundReading.now(c)
+		c.closureFrameAt(c.activeClosure).inferring = true
+		inferReturned(c, p: p, ms: ms, s: s, value: value, errs: errs)
+		c.closureFrameAt(c.activeClosure).inferring = false
+		result = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.fn).retTy
+		if result == ast.noType or not c.closureFrameAt(c.activeClosure).returnsDeferred then return
+		// What is remembered of the reading, and the next one, start from a result that is not known.
+		ms.funcs.openEntry(c.fn).retTy = ast.noType
+		if result == p.builtins.neverTy 'never'
+			checkFailCaused(c.modID, off: offsetOf(c, p: p, ms: ms, node: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.fn).declNode()), code: diag.errUnsupportedFeature, cause: diag.ErrorCause.needsExpectedType, msg: diag.closureResultNeverComes(), errs: errs)
+			return
+		end 'never'
+		errs.truncate(mark)
+		forgetReading(c, p: p, ms: ms, reading: Reading.since(value, from: from, c: c))
+		around.restore(c)
+		noteResultFound(c, p: p, ms: ms, value: value, result: result)
+	end 'unknown'
+	ms.funcs.openEntry(c.fn).retTy = result
+	inferReturned(c, p: p, ms: ms, s: s, value: value, errs: errs)
+	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.fn).retTy != result then panic("check: a closure's inner return changed the result its expression gives")
+end 'checkInferredReturn'
+
 // inferReturned types value, which the return s of a closure that names no result gives, and with it the result. A value that
 // goes where the closure's hint says, and joins nothing there, is converted to it as to a stated result.
 function inferReturned(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, value ast.NodeID, mutates errs diag.ErrorList)
-	var hint = ast.noType
-	if c.closureFrames.count() > 0 then hint = c.closureFrameAt(c.closureFrames.count() - 1).resultHint
+	markResultLiterals(c, p: p, ms: ms, value: value)
+	let hint = resultHintAround(c)
 	let given = checkExpecting(c, p: p, ms: ms, e: value, want: hint, errs: errs, isHint: true)
 	if given == ast.noType then return
 	if hint != ast.noType and not keepsOwnType(c, p: p, ms: ms, t: given, hint: hint) 'hinted'

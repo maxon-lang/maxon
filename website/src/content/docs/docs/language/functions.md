@@ -470,6 +470,11 @@ Otherwise the body determines it. An integer constant or unnamed integer range w
 arrays and maps. A named result keeps its type. After `var f = function() gives 0.5`, you may assign
 `f = function() gives 2.0`. To return a particular alias, write `function() returns Ratio gives 0.5`.
 
+A `return` in the expression, in a `try`'s `otherwise` or its handler block, gives a value of that result, as in a
+function that writes it: a value of another type or outside its range is **E3005** at the `return`, and a bare `return`
+is legal only where the expression gives nothing (**E3013**). A closure whose expression never comes and that returns
+from inside it names its result (**E2015**).
+
 **A closure owns what it captures.** What a capture does depends on what is captured:
 
 | Captured | Effect |

@@ -1288,6 +1288,10 @@ if `takeR` takes a `Ratio` and `runR` takes a `function() returns Ratio`, both `
 `E3005`. Write `function() returns Ratio gives 0.5`
 or pass the closure directly as `runR(function() gives 0.5)`.
 
+The expression alone gives the result, and a `return` inside it (in a `try`'s `otherwise`, or in its handler block) is held to
+that result as in a function that states it: with `num()` giving a `Percent`, `function() gives try num() otherwise return 4000`
+is `E3005` at the `return`. Where the expression only panics, the closure names the result that such a `return` gives (`E2015`).
+
 The inferred result of a closure keeps the alias that its operands share.
 `function(n Tally) gives n + 7` returns a `Tally` and fits `function(Tally) returns Tally`, its arithmetic held to the
 alias as any value given where one is declared (`E3057` where it may leave it, without a `try`). The alias reaches through

@@ -16,6 +16,14 @@ release's version as its heading when the release is cut.
 
 ### Breaking changes
 
+#### Closures
+
+- A `return` inside a closure that writes no `returns` (in a `try`'s `otherwise`, or in its handler block) gives a value of
+  the type that the closure's expression gives, as in a function that writes that type. A value of another type, or one
+  outside that type's range, is `E3005` at the `return`, where 0.7.0 compiled it and returned the value as it stood. A
+  closure whose expression never comes (a `panic`) and that returns from inside it is `E2015`.
+  Fix: return a value of the closure's result, or write the result: `function() returns T gives …`.
+
 #### Float conversion
 
 - `trunc(x)` on a float can throw `ArithmeticError.overflow` unless a constant or the declared range proves

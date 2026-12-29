@@ -243,6 +243,7 @@ The source uses a construct this compiler does not implement, such as a static f
 
 The compiler reports it as:
 
+- `the closure's value never comes, so only a 'return' inside it would give its result, and nothing states that result's type; write it: 'function(...) returns T gives ...'`
 - `Unsupported: reading '{name}' as a value here — it is a legal DECLARED name, but the token scans that re-derive Maxon's block structure read a bare '{name}' in this position as block structure and have no scope to tell them otherwise. Pass it under a different name, or read a differently-named binding`
 - `Unsupported: deferring field '{field}' of 'type {typeName}' to a 'self.{field} = …' assignment — the field's type owns heap, and a deferred slot holds its value across control flow with no place to release it on a path that assigns and then leaves without building the '{literal}'. Give the field in the literal instead`
 - `Unsupported: an empty array literal '[]' — its element type cannot be inferred; use 'Array with T' + '.create()' for an empty typed array`
@@ -688,6 +689,7 @@ The compiler reports it as:
 
 - `missing return statement: '{name}'`
 - `missing return value: '{name}' declares a return type, so every 'return' must carry a value`
+- `missing return value: the closure gives '{result}', so every 'return' in it gives a value of it`
 
 ### E3014 — `unexportedFieldAccess`
 

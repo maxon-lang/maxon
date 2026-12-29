@@ -231,3 +231,517 @@ end 'main'
 ```maxoncstderr
 error E3005: <fragment>:11:2: Value -9223372036854775808 is outside the range of 'Small' (int(0 to 3)) — 'Small' does not hold every value of 'int(-9223372036854775808 to 9223372036854775807)': cast it with 'as Small', which fails or converts a value outside 'Small', or give it a type that 'Small' holds
 ```
+
+<!-- test: error.a-fallback-return-gives-the-closures-result -->
+```maxon
+enum Bad implements Error
+	worse
+end 'Bad'
+
+function names(ok bool) returns StringArray throws Bad
+	if not ok then throw Bad.worse
+	return StringArray.create(0)
+end 'names'
+
+function main() returns ExitCode
+	let f = function() gives try names(false) otherwise return "a text that is not a list of names"
+	let r = f()
+	print("{r.count()}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3005: specs/closure-result-inference/error.a-fallback-return-gives-the-closures-result.maxon:12:54: Cannot return 'String' from function declared to return 'Array with String'
+```
+
+<!-- test: error.a-fallback-return-out-of-the-results-range -->
+```maxon
+typealias Percent = int(0 to 100)
+
+enum Bad implements Error
+	worse
+end 'Bad'
+
+function num(ok bool) returns Percent throws Bad
+	if not ok then throw Bad.worse
+	return 7
+end 'num'
+
+function main() returns ExitCode
+	let f = function() gives try num(false) otherwise return 4000
+	print("{f()}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3005: specs/closure-result-inference/error.a-fallback-return-out-of-the-results-range.maxon:14:52: Value 4000 is outside the range of 'Percent' (int(0 to 100))
+```
+
+<!-- test: error.a-fallback-return-of-another-type -->
+```maxon
+typealias Percent = int(0 to 100)
+
+enum Bad implements Error
+	worse
+end 'Bad'
+
+function num(ok bool) returns Percent throws Bad
+	if not ok then throw Bad.worse
+	return 7
+end 'num'
+
+function main() returns ExitCode
+	let f = function() gives try num(false) otherwise return true
+	let g = function() gives try num(false) otherwise return "text"
+	print("{f()} {g()}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3005: specs/closure-result-inference/error.a-fallback-return-of-another-type.maxon:14:52: Cannot return 'bool' from function declared to return 'Percent'
+error E3005: specs/closure-result-inference/error.a-fallback-return-of-another-type.maxon:15:52: Cannot return 'String' from function declared to return 'Percent'
+```
+
+<!-- test: error.a-handler-return-under-an-if -->
+```maxon
+typealias Percent = int(0 to 100)
+
+enum Bad implements Error
+	worse
+end 'Bad'
+
+function num(ok bool) returns Percent throws Bad
+	if not ok then throw Bad.worse
+	return 7
+end 'num'
+
+function main() returns ExitCode
+	let late = true
+	let f = function() gives try num(false) otherwise 'h'
+		if late 'l'
+			return 4000
+		end 'l'
+		return 9
+	end 'h'
+	print("{f()}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3005: specs/closure-result-inference/error.a-handler-return-under-an-if.maxon:17:4: Value 4000 is outside the range of 'Percent' (int(0 to 100))
+```
+
+<!-- test: error.a-handler-return-in-a-loop-and-a-match -->
+```maxon
+typealias Percent = int(0 to 100)
+
+enum Bad implements Error
+	worse
+end 'Bad'
+
+function num(ok bool) returns Percent throws Bad
+	if not ok then throw Bad.worse
+	return 7
+end 'num'
+
+function main() returns ExitCode
+	let f = function(n Percent) gives try num(false) otherwise 'h'
+		for i in 0 upto 3 'each'
+			if i == n then return "text"
+		end 'each'
+		match n 'n'
+			4 then return 4000
+			default then return true
+		end 'n'
+	end 'h'
+	print("{f(4)}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3005: specs/closure-result-inference/error.a-handler-return-in-a-loop-and-a-match.maxon:16:19: Cannot return 'String' from function declared to return 'Percent'
+error E3005: specs/closure-result-inference/error.a-handler-return-in-a-loop-and-a-match.maxon:19:11: Value 4000 is outside the range of 'Percent' (int(0 to 100))
+error E3005: specs/closure-result-inference/error.a-handler-return-in-a-loop-and-a-match.maxon:20:17: Cannot return 'bool' from function declared to return 'Percent'
+```
+
+<!-- test: error.a-number-returned-where-the-closure-gives-text -->
+```maxon
+enum Bad implements Error
+	worse
+end 'Bad'
+
+function word(ok bool) returns String throws Bad
+	if not ok then throw Bad.worse
+	return "word"
+end 'word'
+
+function main() returns ExitCode
+	let f = function() gives try word(false) otherwise return 2
+	print("{f()}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3005: specs/closure-result-inference/error.a-number-returned-where-the-closure-gives-text.maxon:12:53: Cannot return 'int' from function declared to return 'String'
+```
+
+<!-- test: error.a-nested-closures-return-is-its-own -->
+```maxon
+typealias Percent = int(0 to 100)
+
+enum Bad implements Error
+	worse
+end 'Bad'
+
+function num(ok bool) returns Percent throws Bad
+	if not ok then throw Bad.worse
+	return 7
+end 'num'
+
+typealias Reader = function() returns Percent
+
+function told(read Reader) returns Percent throws Bad
+	if read() == 3 then throw Bad.worse
+	return read()
+end 'told'
+
+function main() returns ExitCode
+	let f = function() gives (function() gives try num(false) otherwise return 4000)()
+	let g = function() gives try told(function() gives try num(false) otherwise return 5) otherwise return true
+	let h = function() gives try told((function() gives (function() gives try num(false) otherwise return "text"))()) otherwise return 6
+	print("{f()} {g()} {h()}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3005: specs/closure-result-inference/error.a-nested-closures-return-is-its-own.maxon:21:70: Value 4000 is outside the range of 'Percent' (int(0 to 100))
+error E3005: specs/closure-result-inference/error.a-nested-closures-return-is-its-own.maxon:22:98: Cannot return 'bool' from function declared to return 'Percent'
+error E3005: specs/closure-result-inference/error.a-nested-closures-return-is-its-own.maxon:23:97: Cannot return 'String' from function declared to return 'Percent'
+```
+
+<!-- test: error.a-closure-read-again-holds-its-return -->
+```maxon
+typealias Percent = int(0 to 100)
+
+enum Bad implements Error
+	worse
+end 'Bad'
+
+function num(ok bool) returns Percent throws Bad
+	if not ok then throw Bad.worse
+	return 7
+end 'num'
+
+function main() returns ExitCode
+	let c = true
+	let f = (function() gives try num(false) otherwise return 4000) if c else (function() gives try num(true) otherwise return 3)
+	print("{f()}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3005: specs/closure-result-inference/error.a-closure-read-again-holds-its-return.maxon:15:53: Value 4000 is outside the range of 'Percent' (int(0 to 100))
+```
+
+<!-- test: error.a-closure-that-gives-nothing-returns-a-value -->
+```maxon
+enum Bad implements Error
+	worse
+end 'Bad'
+
+function save(ok bool) throws Bad
+	if not ok then throw Bad.worse
+	print("saved\n")
+end 'save'
+
+function main() returns ExitCode
+	let f = function() gives try save(false) otherwise return 3
+	f()
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3005: specs/closure-result-inference/error.a-closure-that-gives-nothing-returns-a-value.maxon:12:60: the closure gives int, and its function type returns nothing; call something that returns nothing, or give the function type a result
+```
+
+<!-- test: error.a-bare-return-in-a-closure-that-gives-a-value -->
+```maxon
+typealias Percent = int(0 to 100)
+
+enum Bad implements Error
+	worse
+end 'Bad'
+
+function num(ok bool) returns Percent throws Bad
+	if not ok then throw Bad.worse
+	return 7
+end 'num'
+
+typealias ReadPercent = function() returns Percent
+
+function stated() returns Percent
+	let read = (function() gives try num(false) otherwise return) as ReadPercent
+	return read()
+end 'stated'
+
+function main() returns ExitCode
+	let f = function() gives try num(false) otherwise return
+	print("{f()} {stated()}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3013: specs/closure-result-inference/error.a-bare-return-in-a-closure-that-gives-a-value.maxon:16:56: missing return value: the closure gives 'Percent', so every 'return' in it gives a value of it
+error E3013: specs/closure-result-inference/error.a-bare-return-in-a-closure-that-gives-a-value.maxon:21:52: missing return value: the closure gives 'Percent', so every 'return' in it gives a value of it
+```
+
+<!-- test: error.a-closure-whose-value-never-comes-returns-from-inside -->
+```maxon
+typealias Percent = int(0 to 100)
+
+enum Bad implements Error
+	worse
+end 'Bad'
+
+function num(ok bool) returns Percent throws Bad
+	if not ok then throw Bad.worse
+	return 7
+end 'num'
+
+function main() returns ExitCode
+	let f = function() gives panic("{try num(false) otherwise return 3}")
+	print("{f()}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E2015: specs/closure-result-inference/error.a-closure-whose-value-never-comes-returns-from-inside.maxon:14:10: the closure's value never comes, so only a 'return' inside it would give its result, and nothing states that result's type; write it: 'function(...) returns T gives ...'
+```
+
+<!-- test: error.a-closure-tells-an-error-of-its-value-once -->
+```maxon
+typealias Percent = int(0 to 100)
+
+enum Bad implements Error
+	worse
+end 'Bad'
+
+function num(ok bool) returns Percent throws Bad
+	if not ok then throw Bad.worse
+	return 7
+end 'num'
+
+function handled() returns Percent
+	let g = function() gives (try num(false) otherwise 'h'
+		let wrong = true as Percent
+		return wrong
+	end 'h')
+	return g()
+end 'handled'
+
+function main() returns ExitCode
+	let f = function() gives (try num(false) otherwise return 3) + missing
+	print("{f()} {handled()}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3009: specs/closure-result-inference/error.a-closure-tells-an-error-of-its-value-once.maxon:15:20: Cannot cast from bool to int
+error E2004: specs/closure-result-inference/error.a-closure-tells-an-error-of-its-value-once.maxon:22:65: Undefined variable 'missing'
+```
+
+<!-- test: error.an-expected-result-holds-a-fallback-return -->
+```maxon
+typealias Percent = int(0 to 100)
+
+enum Bad implements Error
+	worse
+end 'Bad'
+
+function num(ok bool) returns Percent throws Bad
+	if not ok then throw Bad.worse
+	return 7
+end 'num'
+
+typealias ReadPercent = function() returns Percent
+
+function run(read ReadPercent) returns Percent
+	return read()
+end 'run'
+
+function main() returns ExitCode
+	print("{run(function() gives try num(false) otherwise return 4000)}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3005: specs/closure-result-inference/error.an-expected-result-holds-a-fallback-return.maxon:20:56: Value 4000 is outside the range of 'Percent' (int(0 to 100))
+```
+
+<!-- test: returns-of-the-closures-result-run -->
+```maxon
+typealias Percent = int(0 to 100)
+
+enum Bad implements Error
+	worse
+end 'Bad'
+
+function num(ok bool) returns Percent throws Bad
+	if not ok then throw Bad.worse
+	return 7
+end 'num'
+
+function main() returns ExitCode
+	let late = false
+	let f = function() gives try num(false) otherwise return 9
+	let g = function() gives try num(false) otherwise 'h'
+		if late then return 4
+		return 9
+	end 'h'
+	let h = function() gives 5 if (try num(false) otherwise return 4000) > 3 else 6
+	let k = function() returns Percent gives panic("{try num(false) otherwise return 3}")
+	print("{f()} {g()} {h()} {k()}\n")
+	return 0
+end 'main'
+```
+```stdout
+9 9 4000 3
+```
+
+<!-- test: a-fallback-return-is-read-as-the-result -->
+```maxon
+typealias Percent = int(0 to 100)
+
+typealias Op = function(Percent) returns Percent
+
+enum Bad implements Error
+	worse
+end 'Bad'
+
+function op(ok bool) returns Op throws Bad
+	if not ok then throw Bad.worse
+	return function(n Percent) gives n
+end 'op'
+
+function main() returns ExitCode
+	let f = function() gives try op(false) otherwise return function(n) gives n
+	print("{f()(5)}\n")
+	return 0
+end 'main'
+```
+```stdout
+5
+```
+
+<!-- test: a-closure-that-gives-nothing-returns-early -->
+```maxon
+enum Bad implements Error
+	worse
+end 'Bad'
+
+function save(ok bool) throws Bad
+	if not ok then throw Bad.worse
+	print("saved\n")
+end 'save'
+
+function main() returns ExitCode
+	let early = function() gives try save(false) otherwise return
+	let late = function() gives try save(true) otherwise return
+	early()
+	late()
+	print("done\n")
+	return 0
+end 'main'
+```
+```stdout
+saved
+done
+```
+
+<!-- test: a-return-leaves-a-closure-with-what-it-captured-and-made -->
+```maxon
+enum Bad implements Error
+	worse
+end 'Bad'
+
+function word(ok bool) returns String throws Bad
+	if not ok then throw Bad.worse
+	return "word"
+end 'word'
+
+function same(consumes text String) returns String
+	return text
+end 'same'
+
+function main() returns ExitCode
+	let prefix = "went".clone()
+	let others = ["back", "home"]
+	let last = ["last"]
+	let f = function(few Count) gives same(try word(false) otherwise 'h'
+		let made = "{prefix} {others.count()}"
+		if made.count() < few then return prefix.clone()
+		return made
+	end 'h')
+	let g = function(ok bool) gives "{try word(ok) otherwise return last.count().toString()}!"
+	print("{f(0)} {f(9)} {g(true)} {g(false)} {f(0)}\n")
+	return 0
+end 'main'
+```
+```stdout
+went 2 went word! 1 went 2
+```
+
+<!-- test: a-wide-constant-that-a-closure-gives-and-returns-keeps-its-value -->
+```maxon
+enum Bad implements Error
+	worse
+end 'Bad'
+
+function check(ok bool) returns bool throws Bad
+	if not ok then throw Bad.worse
+	return true
+end 'check'
+
+function main() returns ExitCode
+	let n = 9223372036854775808
+	let f = function(ok bool) gives n if (try check(ok) otherwise return n) else 0
+	let g = function(ok bool) gives [n] if (try check(ok) otherwise return [n, 1]) else [0]
+	print("{f(true)} {f(false)} {g(true).count()} {try g(false).get(0) otherwise 0}\n")
+	return 0
+end 'main'
+```
+```stdout
+9223372036854775808 9223372036854775808 1 9223372036854775808
+```
+
+<!-- test: a-return-inside-async-and-deep-arguments-gives-the-result -->
+```maxon
+typealias Percent = int(0 to 100)
+
+enum Bad implements Error
+	worse
+end 'Bad'
+
+function num(ok bool) returns Percent throws Bad
+	if not ok then throw Bad.worse
+	return 7
+end 'num'
+
+function sum(a Percent, b Percent) returns Percent
+	return (a + b) mod 100
+end 'sum'
+
+function main() returns ExitCode
+	let started = async (function(ok bool) gives try num(ok) otherwise return 8)(false)
+	let f = function(ok bool) gives sum(sum(1, b: try num(ok) otherwise return 11), b: 2)
+	let g = function(n Percent) gives match n 'n'
+		1 gives try num(false) otherwise return 21
+		default gives 23 if n == 2 else (try num(false) otherwise return 22)
+	end 'n'
+	print("{await started} {f(true)} {f(false)} {g(1)} {g(2)} {g(3)}\n")
+	return 0
+end 'main'
+```
+```stdout
+8 10 11 21 23 22
+```

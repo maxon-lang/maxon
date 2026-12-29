@@ -131,6 +131,44 @@ function noteFailedAs(mutates c Checker, p ast.Project, ms ast.ModuleState, e as
 	c.failedReadings.expect(e as Count, what: "failed reading").push(around)
 end 'noteFailedAs'
 
+// ResultFound is the result that the value of a closure's body gave among the surroundings around.
+type ResultFound
+	var around as Surroundings
+	var result as ast.TypeID
+
+	static function make(consumes around Surroundings, result ast.TypeID) returns Self
+		return Self{around: around, result: result}
+	end 'make'
+end 'ResultFound'
+
+typealias ResultFoundList = Array with ResultFound
+
+typealias ResultsFound = table.IntMap with ResultFoundList
+
+// resultFound is the result that value, which gives the result of the closure being checked and holds a return of it, gave
+// among these surroundings in an earlier reading, or noType where none did. A closure in d others that each hold a return is
+// so read again for each of the d, and not twice as often at each.
+function resultFound(c Checker, p ast.Project, ms ast.ModuleState, value ast.NodeID) returns ast.TypeID
+	var slot as Count
+	if not c.resultsFound.find(value as Count, slot: slot) then return ast.noType
+	for found in c.resultsFound.valueAt(slot) 'each'
+		if found.around.areHere(c, p: p, ms: ms, place: expectedOfBody(c)) then return found.result
+	end 'each'
+	return ast.noType
+end 'resultFound'
+
+// noteResultFound remembers what resultFound asks, once the reading that found result is forgotten.
+function noteResultFound(mutates c Checker, p ast.Project, ms ast.ModuleState, value ast.NodeID, result ast.TypeID)
+	if not c.resultsFound.has(value as Count) then c.resultsFound.insert(value as Count, value: ResultFoundList.create(0))
+	let around = surroundingsOf(c, p: p, ms: ms, e: value, stores: c.brandsTaken.count(), expected: expectedOfBody(c))
+	c.resultsFound.expect(value as Count, what: "result found").push(ResultFound.make(around, result: result))
+end 'noteResultFound'
+
+// expectedOfBody is what the closure being checked, which states no result, expects of the value of its body.
+function expectedOfBody(c Checker) returns Expected
+	return Expected.make(resultHintAround(c), brand: ast.noBrand, isHint: true)
+end 'expectedOfBody'
+
 // StatedPart is a value that joins others and was read twice: node gave a value of first as it stood there, and was then read
 // with want stated, which its place joined it at.
 type StatedPart

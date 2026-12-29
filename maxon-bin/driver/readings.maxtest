@@ -13,6 +13,10 @@ let readingsPerLevel = 16 as PerLevel
 // innerReadingsPerLevel is as much for each of the levels around it, of the shallower nest.
 let innerReadingsPerLevel = 112 as PerLevel
 
+// returnReadingsPerLevel is as much where a level is a message that joins and a closure whose return is held to its result: the
+// closure's value is read for the result and then as it, each time as often as a nest of such messages alone.
+let returnReadingsPerLevel = 288 as PerLevel
+
 // ReadingGrowth is how the readings of a nest may grow with its depth. A value that no type of its own is found for is read in
 // each of the values around it to find that out of them, and then as each expects it, so such a nest grows with the square.
 enum ReadingGrowth
@@ -171,9 +175,27 @@ function messageNests() returns ReadingNests
 	return nests
 end 'messageNests'
 
+let triedType = "enum TryError implements Error\n\tfailed\nend 'TryError'\n\nfunction tried(n Count) returns Count throws TryError\n\tif n == 9 then throw TryError.failed\n\treturn n\nend 'tried'\n\n"
+
+// returningNests are nests of closures that name no result and hold a return of their own, whose value is read to find the
+// result and then again as that. The closures in it are read again with it, each with the result that it is known to have.
+function returningNests() returns ReadingNests
+	let declared = "{countedAny}{triedType}"
+	var nests = ReadingNests.create(0)
+	nests.push(ReadingNest.inner("returnsaround", declared: declared, open: "(function() gives (try tried(", leaf: "1", close: ") otherwise return 3))()"))
+	nests.push(ReadingNest.inner("returnsinbranches", declared: declared, open: "(function() gives 2 if f else (try tried(", leaf: "1", close: ") otherwise return 3))()"))
+	nests.push(ReadingNest.inner("returnsinhandlers", declared: declared, open: "(function() gives (try tried(", leaf: "1", close: ") otherwise 'h'\n\t\treturn 3\n\tend 'h'))()"))
+	let messages = "{countedAny}{messageTypes}{joinTypes}{textTypes}{triedType}"
+	var joined = ReadingNest.inner("returnsinjoins", declared: messages, open: "Box.Message.put(Tag.took((function() gives \"\{try tried(1) otherwise return \"none\"\}\{small([", leaf: openLeaf, close: ", {instanceLeaf}])\}\")()))").within("[", after: ", {instanceLeaf}]")
+	joined.most = returnReadingsPerLevel
+	nests.push(joined)
+	return nests
+end 'returningNests'
+
 function readingNests() returns ReadingNests
 	var nests = messageNests()
 	nests.append(innerJoinNests())
+	nests.append(returningNests())
 	nests.push(ReadingNest.make("kept", declared: "{countedAny}{keptType}{countedSmall}", open: "Kept from [", leaf: "\"x\"", close: "]", growth: ReadingGrowth.linear))
 	// The numbers of a collection that can grow take the whole word, which the literal's own do not span.
 	nests.push(ReadingNest.make("grown", declared: "{countedAny}{keptType}{countedSmall}", open: "Kept from [small((", leaf: "Kept from [1]", close: ").size()) + 1]", growth: ReadingGrowth.linear))
