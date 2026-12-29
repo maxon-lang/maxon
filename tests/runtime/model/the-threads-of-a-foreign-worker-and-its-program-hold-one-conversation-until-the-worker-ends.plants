@@ -1,0 +1,116 @@
+# The faults that the-threads-of-a-foreign-worker-and-its-program-hold-one-conversation-until-the-worker-ends.maxon must find.
+# docs/COMPILER.md ("fuzz --scheduler", the plants of a harness) says how a row is read.
+
+# The thread that gives the turn up wakes the next one before it has given it the turn: that one looks, sleeps and is woken by nobody.
+row a-wake-before-the-turn-is-given
+file runtime/foreignturn.maxon
+red the livelock oracle failed
+seeds 128
+-				turnGivenTo(served, row: row)
+-				threadWoken(row)
++				threadWoken(row)
++				turnGivenTo(served, row: row)
+
+# The holder that answers what arrived in a serve lines the serve without asking whether it has lined itself at its time: the line then leads back to it
+# for good, or the serve has the turn twice.
+row a-serve-that-is-lined-by-its-time-and-by-the-holder
+file runtime/foreignturn.maxon
+red the last in runtime::turnLeft
+seeds 128
+-		if waitLined(row) then turnLined(served, row: row)
++		_ = waitLined(row)
++		turnLined(served, row: row)
+
+# A thread keeps its row past its outermost callback.
+row a-row-that-is-not-given-back
+file runtime/foreigncallbacks.maxon
+red a thread that is gone has its row
+seeds 128
+-			threadGone(served, row: row)
+
+# A callback gives the turn up between its arguments and its message, as if C ran again, so another thread is let in beside it.
+row two-threads-in-the-program-at-once
+file runtime/foreigncallbacks.maxon
+red two threads were in the program at once
+seeds 128
+-		let until = __Raw.callCode2(entryRoutine, arg1: frame, arg2: area)
++		let until = __Raw.callCode2(entryRoutine, arg1: frame, arg2: area)
++		__Raw.storeWord(served, offset: servedRunning, value: number)
++		turnLeft(served)
++		turnTaken(served, row: row, number: 0)
++		__Raw.storeWord(served, offset: servedRunning, value: 0)
+
+# The program takes a reply that came with no wake only where an ender ended the worker, and not where the worker ended by itself.
+row a-reply-lost-at-the-worker-s-own-end
+file runtime/foreign.maxon
+red a reply that was written as the worker ended was lost
+seeds 128
+-		if __Raw.loadAcquire(view, offset: foreignReplyNumberOffset) == number and not isForeignCallback(view, number: number) then return foreignOk
++		if foreignEnderCame(worker) and __Raw.loadAcquire(view, offset: foreignReplyNumberOffset) == number and not isForeignCallback(view, number: number) then return foreignOk
+
+# A thread whose call of C has come back lets another in while the function that made the call goes on.
+row a-thread-let-in-beside-a-function-whose-call-is-over
+file runtime/foreigncallbacks.maxon
+red two threads were in the program at once
+seeds 128
+-			requestReplied(served, number: wordAt(serving, offset: servingNumber), status: status)
++			requestReplied(served, number: wordAt(serving, offset: servingNumber), status: status)
++			__Raw.storeWord(served, offset: servedRunning, value: wordAt(serving, offset: servingNumber))
++			turnLeft(served)
++			turnTaken(served, row: threadRow(served, number: foreignThread()), number: 0)
++			__Raw.storeWord(served, offset: servedRunning, value: 0)
+
+# The holder puts those that arrived in the line as they lie on their stack, the last that came first.
+row arrivals-that-are-lined-the-last-first
+file runtime/foreignturn.maxon
+red a thread was let in before one that is ahead of it in the line
+seeds 128
+-			__Raw.storeWord(node, offset: nodeNext, value: first)
+-			first = node
+-			node = before
+-		end 'arrivals'
+-		fifoAppend(served, head: servedLineFirst, tail: servedLineLast, first: first, last: newest, link: nodeNext)
++			__Raw.storeWord(node, offset: nodeNext, value: listEnd if before == turnHeld else before)
++			first = node
++			node = before
++		end 'arrivals'
++		fifoAppend(served, head: servedLineFirst, tail: servedLineLast, first: newest, last: first, link: nodeNext)
+
+# The holder that answers what arrived in a serve lines the serve ahead of those that arrived meanwhile.
+row a-serve-that-is-lined-ahead-of-the-arrivals
+file runtime/foreignturn.maxon
+red a thread was let in before one that is ahead of it in the line
+seeds 128
+-		turnGathered(served)
+-		if waitLined(row) then turnLined(served, row: row)
++		if waitLined(row) then turnLined(served, row: row)
+
+# The holder that answers what arrived in a serve does not line the serve, which nobody then gives the turn.
+row a-serve-that-is-not-lined-by-the-holder
+file runtime/foreigncallbacks.maxon
+red a serve that a callback was answered in is not in the line
+seeds 128
+-		serveLined(served, number: number)
+
+# The worker ends a serve at once, whatever its time.
+row a-serve-that-is-over-at-once
+file runtime/foreigncallbacks.maxon
+red a serve was over before its time and had answered no callback
+seeds 128
+-		let deadline = servedDeadline(servedArgument(serving, index: 0))
++		let deadline = 0 as Count
+
+# A serve knows no time. Only the program's own bound ends it, which lies past every run's limit.
+row a-serve-that-knows-no-time
+file runtime/foreigncallbacks.maxon
+red the livelock oracle failed
+seeds 128
+-		let deadline = servedDeadline(servedArgument(serving, index: 0))
++		let deadline = noThreadDeadline
+
+# The program answers callbacks for as long as they come, though the call's time is spent.
+row a-callback-answered-past-the-time
+file runtime/foreign.maxon
+red a callback was answered past the one that came as the call's time was spent
+seeds 128
+-		if left == 0 then return foreignOutOfTime(worker)

@@ -1,0 +1,811 @@
+// Two threads of C and the thread that serves call the program back, in the worker of a foreign library. The seed draws the shape: how many callbacks
+// each makes and whether it rests before; whether the function of one calls C, which may call back again or wait until the other thread asks, or
+// serves; whether a thread ends by its return or by pthread_exit; and whether C waits for the threads in its call or the program serves them, late,
+// or for a time that is over first. Then the worker is closed, or closed with a callback that waits, or a thread of C's ends it about as the reply to
+// a call is written, or C stays while two threads ask, until the call's deadline has passed or an ender ends the worker.
+//
+// One thread at a time is in the program, but for those whose function waits for C meanwhile, and the threads come in by the order of the line. Each
+// callback gets its own answer, and its function runs once. A serve lasts its time or answers a callback. A thread that is gone leaves neither its
+// row nor the turn taken. A reply that was written before the worker ended is the call's result.
+//
+// Not for arm64: the code of a thread of C's is a function of the test's there too, whose check at its entry reads the record of the stack by a register
+// that C leaves as it likes in a new thread.
+// unsupported-targets: x64-windows, arm64-linux, arm64-macos, wasm32-wasi
+// model-harness: processors 1 2 3, steps 859597
+//> each callback answered once, and nothing left behind
+// with: runtime/deadlines
+// with: runtime/enders
+// with: runtime/foreigners
+// with: runtime/handcallbacks
+// with: runtime/members
+
+let beginsIndex = 0 as Count
+
+let withinIndex = 1 as Count
+
+let settlesIndex = 2 as Count
+
+let idleIndex = 3 as Count
+
+let strandsIndex = 4 as Count
+
+let endsIndex = 5 as Count
+
+let lingersIndex = 6 as Count
+
+// The threads that talk: the serving one and two of C's. A callback's number tells its thread and which of the thread's it is, and one that comes in
+// the function of another has that one's number and innerNumbers. The last numbers are those of the callbacks that no thread waits for the end of:
+// one that waits as the worker is closed, or two as C stays.
+let talkers = 3 as Count
+
+let callbacksOfOne = 2 as Count
+
+let innerNumbers = talkers * callbacksOfOne
+
+let strandedNumber = 2 * innerNumbers
+
+let callbackNumbers = strandedNumber + 2
+
+// What a function of the program does before it answers.
+enum Deed
+	answers
+	callsC
+	callsBack
+	serves
+end 'Deed'
+
+enum Ending
+	closes
+	closesWithACallback
+	endsAtItsReply
+	endsAboutItsReply
+	endsAtItsDeadline
+	endsByAnEnder
+end 'Ending'
+
+// When an ender ends the worker in whose C two threads ask.
+enum Meeting
+	atOnce
+	asAFunctionRuns
+	asACallbackLies
+end 'Meeting'
+
+// Shape is what the seed drew.
+type Shape
+	var word as Count
+
+	static function drawn() returns Shape
+		let room = __Raw.frameBuffer(wordBytes)
+		if failed(__Raw.syscall3(linuxSysGetrandom, arg1: room, arg2: wordBytes, arg3: 0)) then panic("no random bytes")
+		return Shape.of(wordAt(room, offset: 0))
+	end 'drawn'
+
+	static function of(word Count) returns Shape
+		return Shape{word: word}
+	end 'of'
+
+	// part is the number below a power of two that lies at a bit of the word.
+	function part(at Count, below Count) returns Count
+		return (word shr at) and __Raw.wrappingSub(below, right: 1)
+	end 'part'
+
+	// callbacks is how many callbacks a thread makes by itself. One of C's makes one at least.
+	function callbacks(talker Count) returns Count
+		let drawn = self.part(talker, below: 2)
+		return drawn if talker == 0 else __Raw.wrappingAdd(drawn, right: 1)
+	end 'callbacks'
+
+	function deed(number Count) returns Deed
+		if number >= innerNumbers then return Deed.answers
+		return match self.part(__Raw.wrappingAdd(deedsBit, right: __Raw.wrappingAdd(number, right: number)), below: 4) 'drawn'
+			0 gives Deed.answers
+			1 gives Deed.callsC
+			2 gives Deed.callsBack
+			default gives Deed.serves
+		end 'drawn'
+	end 'deed'
+
+	// waitsForOther is whether the C function that the function of a callback calls waits until the other thread of C's has asked.
+	function waitsForOther(number Count) returns bool
+		return self.part(__Raw.wrappingAdd(waitsBit, right: number), below: 2) != 0
+	end 'waitsForOther'
+
+	// restMicros is how long a thread of C's rests before it asks: not at all, or about as long as a serve is or longer.
+	function restMicros(talker Count) returns Count
+		let drawn = self.part(__Raw.wrappingAdd(restBit, right: __Raw.wrappingAdd(talker, right: talker)), below: 4)
+		return match drawn 'drawn'
+			0 or
+			1 gives 0
+			2 gives restStepMicros
+			default gives 2 * restStepMicros
+		end 'drawn'
+	end 'restMicros'
+
+	// asksTogether is whether each thread of C's asks first once both are there.
+	function asksTogether() returns bool
+		return self.part(togetherBit, below: 2) != 0
+	end 'asksTogether'
+
+	function leavesByExit(talker Count) returns bool
+		return self.part(__Raw.wrappingAdd(leavesBit, right: talker), below: 2) != 0
+	end 'leavesByExit'
+
+	function joinsInCall() returns bool
+		return self.part(joinsBit, below: 4) == 0
+	end 'joinsInCall'
+
+	// serves is how many serves of a millisecond the program makes before it waits for all that is left.
+	function serves() returns Count
+		return self.part(servesBit, below: 4)
+	end 'serves'
+
+	// lateMicros is how late the program comes to each of them.
+	function lateMicros() returns Count
+		return entriesBytes(self.part(lateBit, below: 4), each: lateStepMicros)
+	end 'lateMicros'
+
+	function endsInServe() returns bool
+		return self.part(settlesBit, below: 2) != 0
+	end 'endsInServe'
+
+	function ending() returns Ending
+		let drawn = self.part(endingBit, below: 32)
+		if drawn == 0 then return Ending.closes
+		if drawn == 1 then return Ending.closesWithACallback
+		if drawn < firstOfEnders then return Ending.endsAtItsDeadline
+		if drawn < firstOfReplies then return Ending.endsByAnEnder
+		return Ending.endsAtItsReply if drawn mod 2 == 0 else Ending.endsAboutItsReply
+	end 'ending'
+
+	function meeting() returns Meeting
+		return match self.part(meetingBit, below: 4) 'drawn'
+			0 gives Meeting.atOnce
+			1 gives Meeting.asAFunctionRuns
+			default gives Meeting.asACallbackLies
+		end 'drawn'
+	end 'meeting'
+
+	// stayRestMicros is how long a thread that asks as C stays rests before: not at all, or for most of the call's time or all of it.
+	function stayRestMicros(which Count) returns Count
+		let drawn = self.part(__Raw.wrappingAdd(stayRestBit, right: __Raw.wrappingAdd(which, right: which)), below: 4)
+		return 0 if drawn == 0 else __Raw.wrappingSub(stayMicros, right: servedEntries(__Raw.wrappingSub(drawn, right: 1), each: lateStepMicros))
+	end 'stayRestMicros'
+end 'Shape'
+
+let deedsBit = 3 as Count
+
+let waitsBit = 15 as Count
+
+let leavesBit = 21 as Count
+
+let joinsBit = 24 as Count
+
+let servesBit = 26 as Count
+
+let lateBit = 28 as Count
+
+let settlesBit = 30 as Count
+
+let looksBit = 34 as Count
+
+let togetherBit = 39 as Count
+
+let restBit = 40 as Count
+
+let stayRestBit = 46 as Count
+
+let meetingBit = 50 as Count
+
+let endingBit = 52 as Count
+
+// Where an ender and an end about a reply begin among the parts of 32 that the endings have. The last has two thirds, since few of its orders have the
+// worker end between a reply and its wake.
+let firstOfEnders = 7 as Count
+
+let firstOfReplies = 11 as Count
+
+let restStepMicros = 1000 as Count
+
+let lateStepMicros = 200 as Count
+
+let serveMillis = 1 as Count
+
+// No request has this number.
+let unknownRequest = 0 as Count
+
+// The time of a call in which C stays, in each of the two units, and how long the function of a callback rests that comes then.
+let stayMillis = 1 as Count
+
+let stayMicros = 1000 as Count
+
+let stayFunctionMicros = 100 as Count
+
+// The program's own bound of a serve, which no host that holds the worker up for a while comes to: the worker ends a serve.
+let serveGraceMillis = 3600000 as Count
+
+// The words of the program, which the library value names: the worker, the shape, how many callbacks were answered, whether one of them came as the
+// call's time was spent, the worker's number for its ender, the number of the last reply and how many callbacks were answered before the call that it
+// ends and, for each callback, whether it was answered.
+let benchWorker = 0 as Count
+
+let benchShape = 8 as Count
+
+let benchAnswered = 16 as Count
+
+let benchDropped = 24 as Count
+
+let benchSpent = 32 as Count
+
+let benchEnder = 40 as Count
+
+let benchRepliedBefore = 48 as Count
+
+let benchAnsweredBefore = 56 as Count
+
+let benchAsked = 64 as Count
+
+let benchBytes = benchAsked + callbackNumbers * wordBytes
+
+function main() returns ExitCode
+	let before = Held.now()
+	let bench = allocUncounted(benchBytes)
+	fillWords(bench, bytes: benchBytes, word: 0)
+	let shape = Shape.drawn()
+	let worker = foreignOpen()
+	__Raw.storeWord(bench, offset: benchWorker, value: worker)
+	__Raw.storeWord(bench, offset: benchShape, value: shape.word)
+	went(worker, status: foreignLoad(worker, library: "libc.so.6"), step: "the load")
+	handKnown(worker, index: beginsIndex, code: __Raw.codeAddress("begins"))
+	handKnown(worker, index: withinIndex, code: __Raw.codeAddress("within"))
+	handKnown(worker, index: settlesIndex, code: __Raw.codeAddress("settles"))
+	handKnown(worker, index: idleIndex, code: __Raw.codeAddress("idle"))
+	handKnown(worker, index: strandsIndex, code: __Raw.codeAddress("strands"))
+	handKnown(worker, index: endsIndex, code: __Raw.codeAddress("ends"))
+	handKnown(worker, index: lingersIndex, code: __Raw.codeAddress("lingers"))
+	let callbackType = callbackTypeOf(__Raw.codeAddress("answers"), name: "Answers")
+	__Raw.storeWord(callbackType, offset: foreignCallbackTypeEntryOffset, value: __Raw.codeAddress("comesIn"))
+	__Raw.storeWord(callbackType, offset: foreignCallbackTypeResultOffset, value: __Raw.codeAddress("goesOut"))
+	let box = boxOf(0, captured: fieldAt(bench, offset: benchDropped))
+	went(worker, status: foreignCallbackKept(worker, box: box, library: bench, callbackType: callbackType), step: "the binding of a callback")
+	conversation(bench, shape: shape, pointer: foreignKeptPointer(worker, kept: foreignKept(worker)))
+	ended(bench, shape: shape)
+	foreignClose(worker)
+	if wordAt(bench, offset: benchDropped) != 1 then panic("the close dropped the function {wordAt(bench, offset: benchDropped)} times")
+	callbackTypeDropped(callbackType)
+	freeUncounted(bench)
+	let left = Held.now().since(before)
+	if left != "0 descriptors, 0 sections, 0 children" then panic("the end of the worker left {left}")
+	print("each callback answered once, and nothing left behind\n")
+	return 0
+end 'main'
+
+// conversation has C start its threads and answers all that they and the serving thread ask.
+function conversation(bench Count, shape Shape, pointer Count)
+	let worker = wordAt(bench, offset: benchWorker)
+	requireAnswer(worker, index: beginsIndex, first: pointer, second: shape.word, result: 0, step: "the call that starts the threads")
+	let all = expected(shape)
+	for _ in 0 upto shape.serves() 'serves'
+		sleepMicros(__Raw.threadContext(), micros: shape.lateMicros())
+		if wordAt(bench, offset: benchAnswered) < all then serves(bench, millis: serveMillis)
+	end 'serves'
+	while shape.endsInServe() and wordAt(bench, offset: benchAnswered) < all 'left'
+		serves(bench, millis: 0)
+	end 'left'
+	requireAnswer(worker, index: settlesIndex, result: 0, step: "the call that waits for the threads")
+	if wordAt(bench, offset: benchAnswered) != all then panic("{wordAt(bench, offset: benchAnswered)} callbacks of {all} were answered")
+end 'conversation'
+
+// expected is how many callbacks a shape makes.
+function expected(shape Shape) returns Count
+	var count = 0 as Count
+	for talker in 0 upto talkers 'talkers'
+		for which in 0 upto shape.callbacks(talker) 'callbacks'
+			count = __Raw.wrappingAdd(count, right: 2 if shape.deed(numberOf(talker, which: which)) == Deed.callsBack else 1)
+		end 'callbacks'
+	end 'talkers'
+	return count
+end 'expected'
+
+function numberOf(talker Count, which Count) returns Count
+	return __Raw.wrappingAdd(servedEntries(talker, each: callbacksOfOne), right: which)
+end 'numberOf'
+
+// ended ends the worker, but for its close.
+function ended(bench Count, shape Shape)
+	let worker = wordAt(bench, offset: benchWorker)
+	match shape.ending() 'ending'
+		closes then return
+		closesWithACallback then requireAnswer(worker, index: strandsIndex, result: 0, step: "the call that leaves a callback waiting")
+		endsAtItsReply then endedByThread(worker, looks: 0)
+		endsAboutItsReply then endedByThread(worker, looks: __Raw.wrappingAdd(shape.part(looksBit, below: 16), right: 1))
+		endsAtItsDeadline then endedAtItsDeadline(worker)
+		endsByAnEnder then endedByAnEnder(bench)
+	end 'ending'
+end 'ended'
+
+// endedAtItsDeadline makes a call that C stays in for longer than its time.
+function endedAtItsDeadline(worker Count)
+	foreignDeadlineSet(worker, millis: stayMillis)
+	let begun = monotonicNanos()
+	let reply = Reply.to(worker, index: lingersIndex)
+	if reply.status != foreignDeadlinePassed then panic("a call past its deadline was told as: {reply.how}")
+	if __Raw.wrappingSub(monotonicNanos(), right: begun) < sleepNanos(stayMillis) then panic("the deadline of a call passed before its time")
+	requireEnded(worker)
+end 'endedAtItsDeadline'
+
+// endedByAnEnder makes a call that C stays in, which a green thread ends.
+function endedByAnEnder(bench Count)
+	let worker = wordAt(bench, offset: benchWorker)
+	__Raw.storeWord(bench, offset: benchEnder, value: foreignEnderOf(worker))
+	__Raw.storeWord(bench, offset: benchRepliedBefore, value: __Raw.loadAcquire(wordAt(worker, offset: foreignView), offset: foreignReplyNumberOffset))
+	__Raw.storeWord(bench, offset: benchAnsweredBefore, value: wordAt(bench, offset: benchAnswered))
+	let ender = started(__Raw.codeAddress("endsAtAMeeting"), argument: bench)
+	let reply = Reply.to(worker, index: lingersIndex)
+	if greenAwait(ender) == 0 then panic("the ender found no worker")
+	if reply.status != foreignEnded then panic("a call that an ender ended was told as: {reply.how}")
+	requireEnded(worker)
+end 'endedByAnEnder'
+
+function endsAtAMeeting(g Count) returns Count
+	let bench = greenArgument(g, index: 0)
+	let shape = Shape.of(wordAt(bench, offset: benchShape))
+	let view = wordAt(wordAt(bench, offset: benchWorker), offset: foreignView)
+	match shape.meeting() 'meeting'
+		atOnce then break 'meeting'
+		asAFunctionRuns then changeAwaited(bench, offset: benchAnswered, from: wordAt(bench, offset: benchAnsweredBefore))
+		asACallbackLies then changeAwaited(view, offset: foreignReplyNumberOffset, from: wordAt(bench, offset: benchRepliedBefore))
+	end 'meeting'
+	return 1 if foreignEnderEnds(wordAt(bench, offset: benchEnder)) else 0
+end 'endsAtAMeeting'
+
+function changeAwaited(record Count, offset Count, from Count)
+	while __Raw.loadAcquire(record, offset: offset) == from 'same'
+		__Raw.spinPause()
+	end 'same'
+end 'changeAwaited'
+
+function requireEnded(worker Count)
+	let next = Reply.to(worker, index: idleIndex)
+	if next.status != foreignEnded then panic("a call of a worker that ended was told as: {next.how}")
+end 'requireEnded'
+
+// endedByThread has a thread of C's end the worker about when the reply to a call is written, which it does once it is where looks is 0, and
+// otherwise after so many looks at the most. The thread's exit code says whether it saw the reply.
+function endedByThread(worker Count, looks Count)
+	var reply = Reply.to(worker, index: endsIndex, first: looks)
+	if reply.exitCode == sawReplyCode then panic("a reply that was written as the worker ended was lost")
+	if reply.status == foreignOk 'replied'
+		if reply.result != endsResult then panic("the reply as the worker ended was {reply.result}")
+		while reply.status == foreignOk 'goes'
+			reply = Reply.to(worker, index: idleIndex)
+		end 'goes'
+	end 'replied'
+	if reply.exitCode != sawReplyCode and reply.exitCode != sawNoReplyCode then panic("the thread's end of the worker was told as: {reply.how}")
+	requireEnded(worker)
+end 'endedByThread'
+
+// Reply is what a call of a C function with two words came to: its status, its result, the exit code of a worker that exited meanwhile, 0 for none, and
+// how the call ended where it failed.
+type Reply
+	export var status as Count
+	export var result as Count
+	export var exitCode as Count
+	export var how as String
+
+	static function to(worker Count, index Count, first Count = 0, second Count = 0) returns Reply
+		foreignEnter(worker, request: __Raw.frameBuffer(foreignRequestBytes))
+		let status = callOfWords(worker, index: index, words: 2, first: first, second: second)
+		let reply = Reply{status: status, result: foreignResult(worker), exitCode: foreignDetail(worker) if status == foreignExited else 0, how: "" if status == foreignOk else told(worker, status: status)}
+		foreignLeave(worker)
+		return reply
+	end 'to'
+end 'Reply'
+
+// serves has the worker answer the threads of C's until it answered one, or for a time, 0 for no bound.
+function serves(bench Count, millis Count)
+	let worker = wordAt(bench, offset: benchWorker)
+	let answered = wordAt(bench, offset: benchAnswered)
+	let begun = monotonicNanos()
+	foreignEnter(worker, request: __Raw.frameBuffer(foreignRequestBytes))
+	went(worker, status: foreignServeWithin(worker, millis: millis, graceMillis: serveGraceMillis), step: "a serve")
+	foreignLeave(worker)
+	if wordAt(bench, offset: benchAnswered) != answered then return
+	if millis == 0 or __Raw.wrappingSub(monotonicNanos(), right: begun) < sleepNanos(millis) then panic("a serve was over before its time and had answered no callback")
+end 'serves'
+
+function requireAnswer(worker Count, index Count, first Count = 0, second Count = 0, result Count, step String)
+	let reply = Reply.to(worker, index: index, first: first, second: second)
+	if reply.status != foreignOk then panic("{step}: {reply.how}")
+	if reply.result != result then panic("{step} gave {reply.result}")
+end 'requireAnswer'
+
+function went(worker Count, status Count, step String)
+	if status != foreignOk then panic("{step}: {told(worker, status: status)}")
+end 'went'
+
+// told says how a request ended, by the fault's name where the worker's side of the test found one.
+function told(worker Count, status Count) returns String
+	if status == foreignExited 'exited'
+		let code = foreignDetail(worker)
+		if code == faultAnswerCode then return "a callback got another's answer"
+		if code == faultTwoCode then return "two threads were in the program at once"
+		if code == faultRowCode then return "a thread that is gone has its row"
+		if code == faultTurnCode then return "the turn is taken, and no thread has it"
+		if code == faultOrderCode then return "a thread was let in before one that is ahead of it in the line"
+		if code == faultServeCode then return "a serve that a callback was answered in is not in the line"
+	end 'exited'
+	return outcomeName(worker, status: status)
+end 'told'
+
+// answers is the function of the program.
+function answers(_ Count, library Count, area Count) returns Count
+	let bench = wordAt(library, offset: 0)
+	let worker = wordAt(bench, offset: benchWorker)
+	let shape = Shape.of(wordAt(bench, offset: benchShape))
+	let number = given(area, index: 0)
+	if number >= callbackNumbers then panic("a callback of the number {number}")
+	let asked = headedBytes(benchAsked, count: number, each: wordBytes)
+	if wordAt(bench, offset: asked) != 0 then panic("the callback {number} came twice")
+	__Raw.storeWord(bench, offset: asked, value: 1)
+	__Raw.storeRelease(bench, offset: benchAnswered, value: __Raw.wrappingAdd(wordAt(bench, offset: benchAnswered), right: 1))
+	if number >= strandedNumber and shape.ending() != Ending.closesWithACallback 'stays'
+		if wordAt(bench, offset: benchSpent) != unset then panic("a callback was answered past the one that came as the call's time was spent")
+		if wordAt(worker, offset: foreignLeft) == 0 then __Raw.storeWord(bench, offset: benchSpent, value: set)
+		sleepMicros(__Raw.threadContext(), micros: stayFunctionMicros)
+	end 'stays'
+	match shape.deed(number) 'deed'
+		answers then break 'deed'
+		callsC or
+		callsBack then requireAnswer(worker, index: withinIndex, first: number, result: answerOf(shape.word, number: number), step: "a call in a function")
+		serves then serves(bench, millis: serveMillis)
+	end 'deed'
+	gives(area, result: answerOf(shape.word, number: number))
+	return foreignOk
+end 'answers'
+
+// answerOf is what the callback of a number is answered, which no other of the shape is.
+function answerOf(shape Count, number Count) returns Count
+	return __Raw.wrappingAdd(shape, right: number)
+end 'answerOf'
+
+// The worker's side, where the test's functions stand for C.
+
+// The page of the plan, whose address is the worker's word at planPlace, past its record: the callback's address, the shape, the number of the
+// callback whose thread is in the program, noNumber for none, how many threads have started, whether each talker has asked, the threads for a join
+// and whether they were joined, the number of the last reply as a call ends the worker, whether the thread that ends it is there and how often it
+// looks, the number of the program's last message as a thread last came in and as one last went out, the row of the thread that is to have the turn
+// after that one, whether for a callback, and that of the serve that is to be in the line, listEnd for none, what each callback found in the program,
+// and each number for C to give.
+let planPlace = 4080 as Count
+
+let planPointer = 0 as Count
+
+let planShape = 8 as Count
+
+let planInside = 16 as Count
+
+let planStarted = 24 as Count
+
+let planAsked = 32 as Count
+
+let planThreads = planAsked + talkers * wordBytes
+
+let planJoined = planThreads + 2 * wordBytes
+
+let planReply = planJoined + wordBytes
+
+let planReady = planReply + wordBytes
+
+let planLooks = planReady + wordBytes
+
+let planCameAt = planLooks + wordBytes
+
+let planWentAt = planCameAt + wordBytes
+
+let planNext = planWentAt + wordBytes
+
+let planNextCalls = planNext + wordBytes
+
+let planServe = planNextCalls + wordBytes
+
+let planAround = planServe + wordBytes
+
+let planNumbers = planAround + callbackNumbers * wordBytes
+
+// The records of the callbacks' entries lie past the words of the plan, those of a callback in another's function below that one's.
+let planFrames = 1024 as Count
+
+let planBytes = planFrames + callbackNumbers * foreignFrameBytes
+
+let noNumber = 0xFF as Count
+
+// What the worker exits with for what its side found, and for a thread that ended it.
+let faultAnswerCode = 61 as Count
+
+let faultTwoCode = 62 as Count
+
+let faultRowCode = 63 as Count
+
+let faultTurnCode = 64 as Count
+
+let faultOrderCode = 65 as Count
+
+let faultServeCode = 66 as Count
+
+let sawReplyCode = 71 as Count
+
+let sawNoReplyCode = 72 as Count
+
+let endsResult = 5 as Count
+
+// More rows than the threads of a run could have had without giving one back.
+let rowsLooked = 8 as Count
+
+function servedRecord() returns Count
+	return wordAt(__Raw.foreignWorkersAddress(), offset: 0)
+end 'servedRecord'
+
+function planOf() returns Count
+	return wordAt(servedRecord(), offset: planPlace)
+end 'planOf'
+
+// wordOf is the offset of a word of a list of the plan's.
+function wordOf(list Count, index Count) returns Count
+	return __Raw.wrappingAdd(list, right: servedEntries(index, each: wordBytes))
+end 'wordOf'
+
+function shapeOf(plan Count) returns Shape
+	return Shape.of(wordAt(plan, offset: planShape))
+end 'shapeOf'
+
+function endsWorker(code Count)
+	_ = __Raw.syscall1(linuxSysExitGroup, arg1: code)
+end 'endsWorker'
+
+// wordSet sets a word of the plan and wakes who waits for it, and wordAwaited waits until it is set.
+function wordSet(plan Count, offset Count)
+	__Raw.storeRelease(plan, offset: offset, value: set)
+	_ = __Raw.syscall3(linuxSysFutex, arg1: fieldAt(plan, offset: offset), arg2: linuxFutexWake or linuxFutexPrivateFlag, arg3: talkers)
+end 'wordSet'
+
+function wordAwaited(plan Count, offset Count)
+	while __Raw.loadAcquire(plan, offset: offset) == unset 'waits'
+		_ = __Raw.syscall4(linuxSysFutex, arg1: fieldAt(plan, offset: offset), arg2: linuxFutexWait or linuxFutexPrivateFlag, arg3: unset, arg4: 0)
+	end 'waits'
+end 'wordAwaited'
+
+// begins is the C function that starts the threads.
+function begins(call Count) returns Count
+	__Raw.standsForC()
+	let plan = servedPages(planBytes)
+	__Raw.storeWord(plan, offset: planPointer, value: handArgument(call, index: 0))
+	__Raw.storeWord(plan, offset: planShape, value: handArgument(call, index: 1))
+	__Raw.storeWord(plan, offset: planInside, value: noNumber)
+	for number in 0 upto callbackNumbers 'numbers'
+		__Raw.storeWord(plan, offset: wordOf(planNumbers, index: number), value: number)
+	end 'numbers'
+	__Raw.storeWord(servedRecord(), offset: planPlace, value: plan)
+	for at in 0 upto talkers - 1 'threads'
+		__Raw.storeWord(plan, offset: wordOf(planThreads, index: at), value: handThreadAt(__Raw.codeAddress("threadOfC")))
+	end 'threads'
+	talks(plan, talker: 0)
+	if shapeOf(plan).joinsInCall() then joins(plan)
+	return 0
+end 'begins'
+
+function joins(plan Count)
+	for at in 0 upto talkers - 1 'threads'
+		_ = handThreadJoined(wordAt(plan, offset: wordOf(planThreads, index: at)))
+	end 'threads'
+	__Raw.storeWord(plan, offset: planJoined, value: set)
+end 'joins'
+
+// threadOfC is the code of a thread of C's. A new thread has no area for the objects of its frames, so this takes one before any other
+// function runs that has them, and has none itself.
+function threadOfC(_ Count) returns Count
+	__Raw.standsForC()
+	let block = servedPages(standInBlockBytes)
+	__Raw.storeWord(block, offset: stackRecordAreaTopOffset, value: fieldAt(block, offset: stackRecordBytes))
+	__Raw.storeWord(block, offset: stackRecordAreaEndOffset, value: fieldAt(block, offset: standInBlockBytes - areaReserveBytes))
+	_ = __Raw.useStackRecord(block)
+	let plan = planOf()
+	let talker = __Raw.wrappingAdd(__Raw.atomicAdd(plan, offset: planStarted, value: 1), right: 1)
+	if talker >= talkers 'stranded'
+		asksInVain(plan, which: __Raw.wrappingSub(talker, right: talkers))
+		return 0
+	end 'stranded'
+	rests(shapeOf(plan).restMicros(talker))
+	talks(plan, talker: talker)
+	if shapeOf(plan).leavesByExit(talker) then _ = quietlyCalled("pthread_exit", first: 0, second: 0)
+	return 0
+end 'threadOfC'
+
+// asksInVain makes the callback of a thread whose worker ends meanwhile.
+function asksInVain(plan Count, which Count)
+	if shapeOf(plan).ending() != Ending.closesWithACallback then rests(shapeOf(plan).stayRestMicros(which))
+	_ = callsBack(plan, number: __Raw.wrappingAdd(strandedNumber, right: which))
+end 'asksInVain'
+
+function rests(micros Count)
+	if micros != 0 then _ = quietlyCalled("usleep", first: micros, second: 0)
+end 'rests'
+
+// talks makes the callbacks that a thread makes by itself.
+function talks(plan Count, talker Count)
+	let shape = shapeOf(plan)
+	wordSet(plan, offset: wordOf(planAsked, index: talker))
+	while talker != 0 and shape.asksTogether() and __Raw.loadAcquire(plan, offset: wordOf(planAsked, index: __Raw.wrappingSub(talkers, right: talker))) == unset 'together'
+		__Raw.spinPause()
+	end 'together'
+	for which in 0 upto shape.callbacks(talker) 'callbacks'
+		callsBackFor(plan, number: numberOf(talker, which: which))
+	end 'callbacks'
+end 'talks'
+
+function callsBackFor(plan Count, number Count)
+	if callsBack(plan, number: number) != answerOf(wordAt(plan, offset: planShape), number: number) then endsWorker(faultAnswerCode)
+end 'callsBackFor'
+
+function callsBack(plan Count, number Count) returns Count
+	let above = __Raw.wrappingSub(callbackNumbers - 1, right: number)
+	let frame = fieldAt(plan, offset: __Raw.wrappingAdd(planFrames, right: servedEntries(above, each: foreignFrameBytes)))
+	return handCalledIn(wordAt(plan, offset: planPointer), frame: frame, words: fieldAt(plan, offset: wordOf(planNumbers, index: number)), count: 1)
+end 'callsBack'
+
+// within is the C function that the function of a callback calls.
+function within(call Count) returns Count
+	__Raw.standsForC()
+	let plan = planOf()
+	let shape = shapeOf(plan)
+	let number = handArgument(call, index: 0)
+	let other = 2 as Count if number / callbacksOfOne == 1 else 1 as Count
+	if shape.waitsForOther(number) then wordAwaited(plan, offset: wordOf(planAsked, index: other))
+	if shape.deed(number) == Deed.callsBack then callsBackFor(plan, number: __Raw.wrappingAdd(number, right: innerNumbers))
+	return answerOf(shape.word, number: number)
+end 'within'
+
+// comesIn is the entry routine and goesOut the result routine, between which the thread is in the program. Another comes in meanwhile only while the
+// program waits for C's reply to what the function of the last one asked, and is out before that one is.
+function comesIn(frame Count, area Count) returns Count
+	let plan = planOf()
+	let served = servedRecord()
+	let number = wordAt(wordAt(frame, offset: handWords), offset: 0)
+	let asked = wordAt(served, offset: servedLastNumber)
+	if asked == wordAt(plan, offset: planCameAt) or asked == __Raw.loadAcquire(wordAt(served, offset: servedView), offset: foreignReplyNumberOffset) then endsWorker(faultTwoCode)
+	requireOrder(plan, served: served, asked: asked)
+	__Raw.storeWord(plan, offset: planCameAt, value: asked)
+	__Raw.storeWord(plan, offset: wordOf(planAround, index: number), value: wordAt(plan, offset: planInside))
+	__Raw.storeWord(plan, offset: planInside, value: number)
+	return handArguments(frame, area: area)
+end 'comesIn'
+
+function goesOut(frame Count, area Count) returns Count
+	let plan = planOf()
+	let served = servedRecord()
+	let number = wordAt(wordAt(frame, offset: handWords), offset: 0)
+	if wordAt(plan, offset: planInside) != number then endsWorker(faultTwoCode)
+	__Raw.storeWord(plan, offset: planInside, value: wordAt(plan, offset: wordOf(planAround, index: number)))
+	// The request that the callback was made in is the last one that the worker told of only where the function made none itself.
+	nextSeen(plan, served: served, request: wordAt(wordAt(served, offset: servedView), offset: foreignCallbackRequestOffset) if shapeOf(plan).deed(number) == Deed.answers else unknownRequest)
+	return handResult(frame, area: area)
+end 'goesOut'
+
+// nextSeen keeps who is to have the turn after the caller, whose callback was made in a request: the first of those that wait which may have it, a
+// callback or what waits for the end of that request. Where the request is not known, that is only where a callback is first of all. A serve of that
+// request is to be in the line by then, though those that arrive until then are ahead of it.
+function nextSeen(plan Count, served Count, request Count)
+	var next = firstOpen(wordAt(served, offset: servedLineFirst), until: listEnd, request: request)
+	if next == listEnd then next = lastOpen(__Raw.loadAcquire(served, offset: servedTurn), until: turnHeld, request: request)
+	if request == unknownRequest and next != listEnd and wordAt(next, offset: nodeNumber) != 0 then next = listEnd
+	let serving = wordAt(served, offset: servedServing)
+	let serves = serving != listEnd and wordAt(serving, offset: nodeNumber) == request
+	__Raw.storeWord(plan, offset: planNext, value: next)
+	__Raw.storeWord(plan, offset: planNextCalls, value: set if next != listEnd and wordAt(next, offset: nodeNumber) == 0 else unset)
+	__Raw.storeWord(plan, offset: planServe, value: serving if serves else listEnd)
+	__Raw.storeWord(plan, offset: planWentAt, value: wordAt(served, offset: servedLastNumber))
+end 'nextSeen'
+
+function isOpen(row Count, request Count) returns bool
+	let number = wordAt(row, offset: nodeNumber)
+	return number == 0 or number == request or request == unknownRequest
+end 'isOpen'
+
+// firstOpen is the first row of a list that may have the turn, and lastOpen the last, of the arrivals the one that came first.
+function firstOpen(first Count, until Count, request Count) returns Count
+	var row = first
+	while row != until and not isOpen(row, request: request) 'rows'
+		row = wordAt(row, offset: nodeNext)
+	end 'rows'
+	return row if row != until else listEnd
+end 'firstOpen'
+
+function lastOpen(first Count, until Count, request Count) returns Count
+	var last = listEnd
+	var row = first
+	while row != until 'rows'
+		if isOpen(row, request: request) then last = row
+		row = wordAt(row, offset: nodeNext)
+	end 'rows'
+	return last
+end 'lastOpen'
+
+// requireOrder holds the thread that has come in to what nextSeen kept. A call that has come back, or a serve, was ahead only where the program has
+// sent no message since: one that had the turn has replied, and nobody comes in before the program's next request.
+function requireOrder(plan Count, served Count, asked Count)
+	let next = wordAt(plan, offset: planNext)
+	let serving = wordAt(plan, offset: planServe)
+	__Raw.storeWord(plan, offset: planNext, value: listEnd)
+	__Raw.storeWord(plan, offset: planServe, value: listEnd)
+	let follows = asked == wordAt(plan, offset: planWentAt)
+	let isKept = follows and wordAt(served, offset: servedHolder) == next if wordAt(plan, offset: planNextCalls) != unset else not follows
+	if next != listEnd and not isKept then endsWorker(faultOrderCode)
+	if follows and serving != listEnd and __Raw.loadAcquire(serving, offset: nodeLined) == unset then endsWorker(faultServeCode)
+end 'requireOrder'
+
+// settles is the C function that waits for the threads and looks at what they left.
+function settles(_ Count) returns Count
+	__Raw.standsForC()
+	let plan = planOf()
+	if wordAt(plan, offset: planJoined) == unset then joins(plan)
+	let served = servedRecord()
+	for row in 1 to rowsLooked 'rows'
+		if not isVacantKey(__Raw.loadAcquire(wordAt(served, offset: servedThreads), offset: servedEntries(row, each: wordBytes))) then endsWorker(faultRowCode)
+	end 'rows'
+	if turnTried(served) != turnFree or wordAt(served, offset: servedLineFirst) != listEnd then endsWorker(faultTurnCode)
+	turnLeft(served)
+	return 0
+end 'settles'
+
+function idle(_ Count) returns Count
+	__Raw.standsForC()
+	return 0
+end 'idle'
+
+// strands is the C function that comes back though a thread that it started may still ask.
+function strands(_ Count) returns Count
+	__Raw.standsForC()
+	_ = handThreadAt(__Raw.codeAddress("threadOfC"))
+	return 0
+end 'strands'
+
+// lingers is the C function that never comes back, while two threads that it started ask.
+function lingers(_ Count) returns Count
+	__Raw.standsForC()
+	for _ in 0 upto talkers - 1 'threads'
+		_ = handThreadAt(__Raw.codeAddress("threadOfC"))
+	end 'threads'
+	while true 'forGood'
+		rests(forGoodMs)
+	end 'forGood'
+	return 0
+end 'lingers'
+
+// ends is the C function that comes back once the thread that ends the worker looks for its reply.
+function ends(call Count) returns Count
+	__Raw.standsForC()
+	let plan = planOf()
+	let view = wordAt(servedRecord(), offset: servedView)
+	__Raw.storeWord(plan, offset: planReply, value: __Raw.loadAcquire(view, offset: foreignReplyNumberOffset))
+	__Raw.storeWord(plan, offset: planLooks, value: handArgument(call, index: 0))
+	for _ in 0 upto talkers - 1 'threads'
+		_ = handThreadAt(__Raw.codeAddress("threadThatEnds"))
+	end 'threads'
+	wordAwaited(plan, offset: planReady)
+	return endsResult
+end 'ends'
+
+function threadThatEnds(_ Count) returns Count
+	__Raw.standsForC()
+	let plan = planOf()
+	let view = wordAt(servedRecord(), offset: servedView)
+	let before = wordAt(plan, offset: planReply)
+	var left = wordAt(plan, offset: planLooks)
+	wordSet(plan, offset: planReady)
+	while __Raw.loadAcquire(view, offset: foreignReplyNumberOffset) == before 'looks'
+		left = __Raw.wrappingSub(left, right: 1)
+		if left == 0 then endsWorker(sawNoReplyCode)
+		__Raw.spinPause()
+	end 'looks'
+	endsWorker(sawReplyCode)
+	return 0
+end 'threadThatEnds'

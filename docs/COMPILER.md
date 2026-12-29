@@ -9499,7 +9499,8 @@ output and exit code are its own, a violation exits with 4 and a program that ou
     seeds, and the others split the rest equally. `scheduler.maxon`, whose run makes millions of behaviours and takes about a
     thousand times that of another harness, has a share of 1. The meetings of a program and its foreign library's worker have a share of 4,
     since a few hundred seeds find some of their plants once: a side that looks by a load whether the other sleeps. The harness of the ends of such a worker has
-    none: an equal part finds the rarest of its plants, a reaper that ends without the worker, about ten times. The lane refuses (exit 2) where there is no harness,
+    none: an equal part finds the rarest of its plants, a reaper that ends without the worker, about ten times. Nor has that of its threads and their turn, whose
+    rarest plant, a reply lost as the worker ends by itself, about one seed in sixty finds. The lane refuses (exit 2) where there is no harness,
     where the shares pass 100, where they fall short of it and every harness has one, where they come to 100 and a harness has
     none, or where a program below `tests/runtime` has a refused directive. With `--harness=NAME` every seed runs the one harness
     of that name, whatever its share; the lane refuses a name that no harness has (exit 2).
