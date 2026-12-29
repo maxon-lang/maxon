@@ -8,7 +8,7 @@ function cpuProfileOf(consumes buildId ByteArray) returns MxcpuData
 	var samples = MxcpuSamples.create(0)
 	samples.push(MxcpuSample.make(false, system: false, external: false, frames: [0x40, 0x1234] as MxcpuFrames))
 	samples.push(MxcpuSample.make(true, system: true, external: false, frames: [0xFFFFFFFF0] as MxcpuFrames))
-	return MxcpuData.make(buildId, rate: 100, textBase: 0x140001000, status: MxcpuStatus.completed, durationNanos: 123456789, cut: false, lostSamples: 7, samples: samples)
+	return MxcpuData.make(buildId, rate: 100, textBase: 0x140001000, ended: Option.some(MxcpuEnd.make(MxcpuStatus.completed, durationNanos: 123456789)), lostSamples: 7, samples: samples)
 end 'cpuProfileOf'
 
 function mxcpuOf(image ByteArray) returns MxcpuData
@@ -20,6 +20,11 @@ end 'mxcpuOf'
 function sameSample(a MxcpuSample, b MxcpuSample) returns bool
 	return a.truncated == b.truncated and a.system == b.system and a.external == b.external and sameFrames(a.frames, b: b.frames)
 end 'sameSample'
+
+function endOf(data MxcpuData) returns MxcpuEnd
+	if not data.ended.isSome() then panic("a whole file has no end")
+	return data.ended.clone().unwrap()
+end 'endOf'
 
 function requireCpuRefusal(image ByteArray, expected String, what String)
 	let data = try MxcpuData.parse(image, layout: MxcpuLayout.own()) otherwise (e) 'refused'
@@ -62,9 +67,8 @@ test 'mxcpu parses literal hand-written words for header, sample, lost and end'
 	if not sameBytes(data.buildId, other: expectedBuildId) then panic("buildId mismatch")
 	if data.rate != 250 then panic("rate mismatch")
 	if data.textBase != 0x400000 then panic("textBase mismatch")
-	if data.status != MxcpuStatus.aborted then panic("status mismatch")
-	if data.durationNanos != 987654321 then panic("durationNanos mismatch")
-	if data.cut then panic("expected cut == false")
+	if endOf(data).status != MxcpuStatus.aborted then panic("status mismatch")
+	if endOf(data).durationNanos != 987654321 then panic("durationNanos mismatch")
 	if data.lostSamples != 19 then panic("lostSamples mismatch")
 	if data.samples.count() != 1 then panic("sample count mismatch")
 	let s = data.samples.get(0)
@@ -84,7 +88,7 @@ test 'mxcpu round-trips through image and sidecar contract layout'
 	end 'refused'
 	if not sameBytes(read.buildId, other: buildIdOf(3)) then panic("buildId")
 	if read.rate != written.rate or read.textBase != written.textBase then panic("header")
-	if read.status != written.status or read.durationNanos != written.durationNanos or read.cut != written.cut or read.lostSamples != written.lostSamples then panic("summary")
+	if endOf(read).status != endOf(written).status or endOf(read).durationNanos != endOf(written).durationNanos or read.lostSamples != written.lostSamples then panic("summary")
 	if read.samples.count() != written.samples.count() then panic("sample count")
 	for i in 0 upto written.samples.count() 'samples'
 		if not sameSample(read.samples.get(i), b: written.samples.get(i)) then panic("sample {i}")
@@ -94,7 +98,7 @@ test 'mxcpu round-trips through image and sidecar contract layout'
 	if MxcpuLayout.read(bareReaderOf(buildIdOf(3))).isSome() then panic("a sidecar without the contract gave a layout")
 end
 
-test 'mxcpu cut at every byte refuses under header and keeps whole records at or past header'
+test 'mxcpu cut at every byte, the first one too, holds no profile under header and keeps whole records at or past header'
 	let layout = MxcpuLayout.own()
 	let written = cpuProfileOf(buildIdOf(5))
 	let good = written.image(layout)
@@ -107,12 +111,12 @@ test 'mxcpu cut at every byte refuses under header and keeps whole records at or
 			slice.push(good.get(j))
 		end 'copy'
 		if cutLen < layout.headerBytes 'short'
-			requireCpuRefusal(slice, expected: "not a .mxcpu file (bad magic)", what: "cut at {cutLen}")
+			requireCpuRefusal(slice, expected: "holds no profile: it ends before its header, as where the program was ended in its first tenth of a second", what: "cut at {cutLen}")
 		end 'short' else 'partial'
 			let data = try MxcpuData.parse(slice, layout: layout) otherwise (e) 'refused'
 				panic("cut at {cutLen} was refused: {e.text()}")
 			end 'refused'
-			if not data.cut then panic("cut at {cutLen} did not set cut=true")
+			if data.ended.isSome() then panic("cut at {cutLen} has an end")
 			let expectSamples = 2 as Count if cutLen >= sample1End else (1 as Count if cutLen >= sample0End else 0 as Count)
 			let expectLost = 7 as Count if cutLen >= lostEnd else 0 as Count
 			if data.samples.count() != expectSamples then panic("cut at {cutLen}: got {data.samples.count()} samples, expected {expectSamples}")
@@ -192,8 +196,4 @@ test 'mxcpu refuses trailing bytes after end including second end, sample after 
 	var partial = good.clone()
 	partial.push(0)
 	requireCpuRefusal(partial, expected: ".mxcpu holds {partial.count()} bytes, past the {used} its records take", what: "partial byte after end")
-end
-
-test 'the cpu profile of an executable is beside it'
-	if mxcpuPathOf("bin/prog.exe") != "bin/prog.exe.mxcpu" then panic("the .mxcpu path")
 end

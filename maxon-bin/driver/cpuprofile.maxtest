@@ -17,11 +17,39 @@
 		var made = TestDirectory.make("cpu-profile", of: sampledName)
 		_ = switchedProbe(made, name: sampledName, source: sampledSource(), switches: ast.RuntimeSwitches.none(), what: "cpu profile", describes: true)
 		let exe = stagedExecutable(made.path, name: sampledName, target: hostTarget())
-		let file = mxdbg.mxcpuPathOf(exe)
+		let file = "{exe}.mxcpu"
 		var arguments = StringArray.create(0)
 		arguments.push(file.clone())
 		let out = ranProgram(exe, environment: StringArray.create(0), arguments: arguments, what: "cpu profile: the program")
 		if target.shellExitCodeOf(out.status) != 0 then panic("cpu profile: the program ends with exit {target.shellExitCodeOf(out.status)}: {out.stdout}{out.stderr}")
+		let read = ReadProfile.of(exe, file: file)
+		let data = read.data.clone()
+		made.ended()
+		let duration = data.ended.clone().unwrap().durationNanos
+		if data.rate != sampledRate or data.lostSamples != 0 or duration == 0 then panic("cpu profile: the file has the rate {data.rate}, {data.lostSamples} lost samples and a duration of {duration} ns")
+		if data.samples.count() != 1 then panic("cpu profile: the file has {data.samples.count()} samples, where the program sent itself one signal")
+		let sample = table.itemAt(data.samples, at: 0).clone()
+		if sample.truncated or sample.system or sample.external then panic("cpu profile: the sample has a flag")
+		requireInOrder("{read.names(sample).joined(separator: "\n")}\n", parts: sampledCalls(), what: "the sample's calls")
+	end 'the reader of .mxcpu files takes the one that the runtime writes, whose sample names the calls from main on'
+
+	// sampledCalls are the names that the sample's calls have to have, the outermost first.
+	function sampledCalls() returns StringArray
+		var calls = StringArray.create(0)
+		calls.push("{moduleQualifier}main\n")
+		for _ in 0 upto sampledDepth 'depth'
+			calls.push("{moduleQualifier}sampled\n")
+		end 'depth'
+		return calls
+	end 'sampledCalls'
+#endif
+
+// ReadProfile is the .mxcpu file of a run that has ended, whole and of the build that wrote it, and that build's sidecar.
+type ReadProfile
+	var reader as mxdbg.MxdbgReader
+	var data as mxdbg.MxcpuData
+
+	static function of(exe String, file String) returns ReadProfile
 		let reader = match consumes loadSidecar(exe) 'loaded'
 			loaded(r, _) gives r
 			refused(reason) gives panic("cpu profile: the sidecar is refused: {reason}")
@@ -34,35 +62,91 @@
 		let data = try mxdbg.MxcpuData.parse(image, layout: layout) otherwise (e) 'refused'
 			panic("cpu profile: {file} is refused: {e.text()}")
 		end 'refused'
-		made.ended()
 		if not data.isOf(reader) then panic("cpu profile: the file is not of the build that wrote it")
-		if data.cut or data.status != mxdbg.MxcpuStatus.completed then panic("cpu profile: the file does not say that the profile ended whole")
-		if data.rate != sampledRate or data.lostSamples != 0 or data.durationNanos == 0 then panic("cpu profile: the file has the rate {data.rate}, {data.lostSamples} lost samples and a duration of {data.durationNanos} ns")
-		if data.samples.count() != 1 then panic("cpu profile: the file has {data.samples.count()} samples, where the program sent itself one signal")
-		let sample = table.itemAt(data.samples, at: 0).clone()
-		if sample.truncated or sample.system or sample.external then panic("cpu profile: the sample has a flag")
+		if not data.ended.isSome() or data.ended.clone().unwrap().status != mxdbg.MxcpuStatus.completed then panic("cpu profile: the file does not say that the profile ended whole")
+		return ReadProfile{reader: reader, data: data}
+	end 'of'
+
+	// names are the functions of a sample's stack, the outermost first.
+	function names(sample mxdbg.MxcpuSample) returns StringArray
 		var names = StringArray.create(0)
 		for frame in debugger.namedReturns(reader, callers: offsetsIn(data.textBase, frames: sample.frames)) 'frames'
 			names.push(frame.name.clone())
 		end 'frames'
-		requireInOrder("{names.joined(separator: "\n")}\n", parts: sampledCalls(), what: "the sample's calls")
-	end 'the reader of .mxcpu files takes the one that the runtime writes, whose sample names the calls from main on'
+		return names
+	end 'names'
+end 'ReadProfile'
 
-	// sampledCalls are the names that the sample's calls have to have, the outermost first.
-	function sampledCalls() returns StringArray
-		var calls = StringArray.create(0)
-		calls.push("{moduleQualifier}main\n")
-		for _ in 0 upto sampledDepth 'depth'
-			calls.push("{moduleQualifier}sampled\n")
-		end 'depth'
-		return calls
-	end 'sampledCalls'
+function offsetsIn(textBase Count, frames mxdbg.MxcpuFrames) returns mxdbg.MxheapFrames
+	var offsets = mxdbg.MxheapFrames.create(0)
+	for address in frames 'frames'
+		offsets.push(try address - textBase otherwise panic("cpu profile: a frame below the program's code"))
+	end 'frames'
+	return offsets
+end 'offsetsIn'
 
-	function offsetsIn(textBase Count, frames mxdbg.MxcpuFrames) returns mxdbg.MxheapFrames
-		var offsets = mxdbg.MxheapFrames.create(0)
-		for address in frames 'frames'
-			offsets.push(try address - textBase otherwise panic("cpu profile: a frame below the program's code"))
-		end 'frames'
-		return offsets
-	end 'offsetsIn'
-#endif
+// ownProfileSource is a program that takes a CPU profile of itself through the library alone, into the file of its argument, and says what its start
+// and its stop came to. It computes until the file has grown by several samples, however long the system takes for them, and gives up once its thread
+// has used more of a processor than any such run does. first is a line of main's before that.
+function ownProfileSource(first String) returns String
+	return "typealias Mixed = int(0 to 0xFFFF)\n\nfunction main() returns ExitCode\n{first}\tlet file = FilePath.init(try CommandLine.args().get(1) otherwise panic(\"no file\"))\n\ttry CpuProfile.start(file) otherwise (e) 'unstarted'\n\t\tprint(\"start: \{e.name\}\\n\")\n\t\tends()\n\t\treturn 0\n\tend 'unstarted'\n\tprint(\"start: done\\n\")\n\tcomputes(file)\n\tends()\n\treturn 0\nend 'main'\n\nfunction ends()\n\ttry CpuProfile.stop() otherwise (e) 'unstopped'\n\t\tprint(\"stop: \{e.name\}\\n\")\n\t\treturn\n\tend 'unstopped'\n\tprint(\"stop: done\\n\")\nend 'ends'\n\nfunction computes(file FilePath)\n\tvar mixed = 1 as Mixed\n\twhile (try File.readBinary(file) otherwise panic(\"no profile\")).count() < {ownProfileBytes} 'sampled'\n\t\tfor _ in 0 upto {ownProfileTurns} 'turn'\n\t\t\tmixed = (mixed * 5 + 1) and 0xFFFF\n\t\tend 'turn'\n\t\tif Clock.threadCpuTicks() > {ownProfileTicks} then panic(\"no samples of \{mixed\}\")\n\tend 'sampled'\nend 'computes'\n"
+end 'ownProfileSource'
+
+// ownProfileBytes are more than the header, and take several samples with what is lost beside them.
+let ownProfileBytes = 1024 as Count
+
+// ownProfileTurns are the computing between two looks at the file, some milliseconds, so that hardly a sample falls into a look.
+let ownProfileTurns = 10000000 as Count
+
+// ownProfileTicks are nanoseconds, and cycles on Windows (Clock.threadCpuTicks).
+let ownProfileTicks = 60000000000 as Count
+
+// ranOwnProfile is what a run of the program of ownProfileSource with the environment printed, whose profile is to go into file.
+function ranOwnProfile(exe String, file String, environment StringArray) returns String
+	var arguments = StringArray.create(0)
+	arguments.push(file.clone())
+	let out = ranProgram(exe, environment: environment, arguments: arguments, what: "own profile: the program")
+	if target.shellExitCodeOf(out.status) != 0 then panic("own profile: the program ends with exit {target.shellExitCodeOf(out.status)}: {out.stdout}{out.stderr}")
+	return out.stdout.clone()
+end 'ranOwnProfile'
+
+// requireOwnProfile holds the program of ownProfileSource to a file whose samples name the function that computes, at the rate that no one names.
+function requireOwnProfile(name String, first String, scheduled bool)
+	var made = TestDirectory.make("own-profile", of: name)
+	let compiled = switchedProbe(made, name: name, source: ownProfileSource(first), switches: ast.RuntimeSwitches.none(), what: "own profile", describes: true)
+	if compiled.generated.scheduled != scheduled then panic("own profile: whether {name} has the scheduler is {compiled.generated.scheduled}")
+	let exe = stagedExecutable(made.path, name: name, target: hostTarget())
+	let file = "{exe}.mxcpu"
+	table.assertEqStr(ranOwnProfile(exe, file: file, environment: StringArray.create(0)), expected: "start: done\nstop: done\n", label: "what the program {name} says of its profile")
+	let read = ReadProfile.of(exe, file: file)
+	made.ended()
+	if read.data.rate != ir.mxcpuDefaultRate then panic("own profile: {name} has the rate {read.data.rate}")
+	var stacks = StringArray.create(0)
+	for sample in read.data.samples 'samples'
+		let stack = "{read.names(sample).joined(separator: "\n")}\n"
+		if stack.contains("{moduleQualifier}computes\n") then return
+		stacks.push(stack.clone())
+	end 'samples'
+	panic("own profile: no sample of {name} names the function that computes:\n{stacks.joined(separator: "\n")}")
+end 'requireOwnProfile'
+
+test 'the file of a profile that a program starts and stops through CpuProfile names the function that computed, with the scheduler and without'
+	requireOwnProfile("alone", first: "", scheduled: false)
+	requireOwnProfile("scheduled", first: "\tschedYield()\n", scheduled: true)
+end 'the file of a profile that a program starts and stops through CpuProfile names the function that computed, with the scheduler and without'
+
+test 'a program that MAXON_CPU_PROFILE profiles starts and stops none of its own, and the file of the profile that was asked for ends whole'
+	var made = TestDirectory.make("own-profile", of: "asked")
+	let name = "asked"
+	_ = switchedProbe(made, name: name, source: ownProfileSource(""), switches: ast.RuntimeSwitches.none(), what: "own profile", describes: true)
+	let exe = stagedExecutable(made.path, name: name, target: hostTarget())
+	let asked = "{exe}.mxcpu"
+	let refused = "{asked}.refused"
+	table.assertEqStr(ranOwnProfile(exe, file: refused, environment: ["{ir.cpuProfileVariable}={askedRate}:{asked}"]), expected: "start: alreadyRunning\nstop: notRunning\n", label: "what a profiled program says of a profile of its own")
+	if File.exists(try FilePath.from(refused) otherwise panic("own profile: {refused} is not a path")) then panic("own profile: a start that was refused made its file")
+	let read = ReadProfile.of(exe, file: asked)
+	made.ended()
+	if read.data.rate != askedRate then panic("own profile: the file that the variable asked for has the rate {read.data.rate}")
+end 'a program that MAXON_CPU_PROFILE profiles starts and stops none of its own, and the file of the profile that was asked for ends whole'
+
+let askedRate = 250 as Count

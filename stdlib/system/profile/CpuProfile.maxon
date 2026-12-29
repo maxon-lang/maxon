@@ -1,0 +1,70 @@
+/// Why `CpuProfile.start` began no profile.
+public union CpuProfileStartError implements Error
+	alreadyRunning
+	fileNotMade(cause FileWriteError)
+	unsupported
+
+	/// What went wrong, as a phrase for a message.
+	public function text() returns String
+		return match self 'refusal'
+			alreadyRunning gives "a CPU profile already runs in this process"
+			fileNotMade(cause) gives "the profile's file cannot be made: {cause.name}"
+			unsupported gives "this system has no CPU profiler"
+		end 'refusal'
+	end 'text'
+end 'CpuProfileStartError'
+
+/// Why `CpuProfile.stop` gave no whole profile.
+public enum CpuProfileStopError implements Error
+	notRunning
+	incomplete
+
+	/// What went wrong, as a phrase for a message.
+	public function text() returns String
+		return match self 'refusal'
+			notRunning gives "this program has started no CPU profile"
+			incomplete gives "a write to the profile's file failed, so it holds only the samples from before that"
+		end 'refusal'
+	end 'text'
+end 'CpuProfileStopError'
+
+// ProfileStart is what a start came to, by the ordinals that the runtime's cpuProfileStart gives.
+enum ProfileStart
+	started
+	runs
+	unsupported
+end 'ProfileStart'
+
+/// A CPU profile that the program takes of itself: 100 times for each second that a thread computes, the stack that it runs, written to a file.
+/// One profile runs at a time in a process, and any part of the program may stop the one that another part started.
+public type CpuProfile
+	/// Start a profile into a new file at `path`, which only the user may read. The file must not exist, and a link is not followed.
+	/// It throws `alreadyRunning` while another profile runs, which goes on: one of the program's own that it has not stopped, or
+	/// the one that `MAXON_CPU_PROFILE` asked for.
+	public static function start(path filepath.FilePath) throws CpuProfileStartError
+		#if os(Wasi)
+			throw CpuProfileStartError.unsupported
+		#else
+			let came = try __Builtins.cpuProfileStart(path.path) otherwise (cause) 'unmade'
+				throw CpuProfileStartError.fileNotMade(file.writeFailureOf(cause))
+			end 'unmade'
+			match try ProfileStart.fromRawValue(came) otherwise panic("CpuProfile.start: the runtime's start has an ordinal of ProfileStart") 'came'
+				started then return
+				runs then throw CpuProfileStartError.alreadyRunning
+				unsupported then throw CpuProfileStartError.unsupported
+			end 'came'
+		#endif
+	end 'start'
+
+	/// End the profile that the program started, and wait until its file is written and closed. A write that failed since the start ended
+	/// the profile there, and this throws `incomplete`: the file keeps the samples from before. The profile that `MAXON_CPU_PROFILE` asked
+	/// for is not the program's to stop: this throws `notRunning`, and that one runs until the program ends.
+	public static function stop() throws CpuProfileStopError
+		#if os(Wasi)
+			throw CpuProfileStopError.notRunning
+		#else
+			let ran = try __Builtins.cpuProfileStop() otherwise throw CpuProfileStopError.incomplete
+			if not ran then throw CpuProfileStopError.notRunning
+		#endif
+	end 'stop'
+end 'CpuProfile'

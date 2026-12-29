@@ -5711,6 +5711,90 @@ held.
 | `RegisterOffset` | `int(0 to 0xFFFF)` |
 | `Win64GprIndex`, `Win64XmmIndex` | `int(0 to 15)` |
 
+## CpuProfile
+
+A CPU profile that a program takes of itself, on every native target: 100 times for each second that one of its threads computes, the stack that the
+thread runs, written to a `.mxcpu` file. `maxon profile report --data=<file> <exe>` says where the time went. A profile of a program from its
+start to its end needs no code: `MAXON_CPU_PROFILE` asks for one ([CLI_REFERENCE.md](CLI_REFERENCE.md#environment-variables)).
+
+```maxon
+function sumOfDivisors(n Count) returns Count
+	var sum = 0 as Count
+	for i in 1 to n 'numbers'
+		if n mod i == 0 then sum = try sum + i otherwise panic("the sum is past a Count")
+	end 'numbers'
+	return sum
+end 'sumOfDivisors'
+
+function main() returns ExitCode
+	try CpuProfile.start(FilePath.init("divisors.mxcpu")) otherwise (e) 'unstarted'
+		printError("{e.text()}\n")
+		return 1
+	end 'unstarted'
+	print("{sumOfDivisors(1000000000)}\n")
+	try CpuProfile.stop() otherwise (e) 'unstopped'
+		printError("{e.text()}\n")
+		return 1
+	end 'unstopped'
+	return 0
+end 'main'
+```
+
+| `CpuProfile` member | Returns | Throws | Description |
+|---------------------|---------|--------|-------------|
+| `CpuProfile.start(path FilePath)` | — | `CpuProfileStartError` | Start a profile into a new file at `path`, which only the user may read. The file must not exist, and a link is not followed. |
+| `CpuProfile.stop()` | — | `CpuProfileStopError` | End the profile that the program started, and wait until its file is written and closed. |
+
+One profile runs at a time in a process. A `start` while one runs throws `alreadyRunning`, and the first runs on. Any part of the program may stop the
+profile that another part started. After a stop another profile may start.
+
+The profile that `MAXON_CPU_PROFILE` asked for is not the program's own: while it runs, `start` throws `alreadyRunning` and `stop` throws
+`notRunning`, and it goes on to the program's end.
+
+A write to the file that fails, as on a full disk, ends the profile there and not the program. The file keeps the samples from before, with no more after
+them, and the program hears of it from `stop`, which throws `incomplete`; until then `start` throws `alreadyRunning`. A profile that still runs as the program
+ends is ended with it, and its file is whole where the program ended by itself.
+
+`wasm32-wasi` has no CPU profiler: there `start` throws `unsupported` and `stop` throws `notRunning`.
+
+### CpuProfileStartError
+
+```maxon
+union CpuProfileStartError implements Error
+	alreadyRunning
+	fileNotMade(cause FileWriteError)
+	unsupported
+end 'CpuProfileStartError'
+```
+
+| `CpuProfileStartError` case | Description |
+|-----------------------------|-------------|
+| `alreadyRunning` | A profile runs in the process, the program's own or the one that `MAXON_CPU_PROFILE` asked for. |
+| `fileNotMade(cause FileWriteError)` | The file cannot be made: `alreadyExists` where there is one, or a link, and `notFound` where its directory is missing. |
+| `unsupported` | The system has no CPU profiler: `wasm32-wasi`, and a macOS that lacks a function of the system's that a profile calls. |
+
+| `CpuProfileStartError` member | Returns | Description |
+|-------------------------------|---------|-------------|
+| `text()` | `String` | What went wrong, as a phrase for a message. |
+
+### CpuProfileStopError
+
+```maxon
+enum CpuProfileStopError implements Error
+	notRunning
+	incomplete
+end 'CpuProfileStopError'
+```
+
+| `CpuProfileStopError` case | Description |
+|----------------------------|-------------|
+| `notRunning` | The program has started no profile that still runs. |
+| `incomplete` | A write to the profile's file failed, so the file holds only the samples from before that. |
+
+| `CpuProfileStopError` member | Returns | Description |
+|------------------------------|---------|-------------|
+| `text()` | `String` | What went wrong, as a phrase for a message. |
+
 ## Sampler
 
 A sampling profiler's view of another process, on every native target. `SampledProcess` holds a thread, reads its

@@ -21,4 +21,43 @@
 		if minPercentOf("100").isSome() or minPercentOf("-1").isSome() or minPercentOf("101").isSome() then panic("profile: a share outside the range is taken")
 		if minPercentOf("").isSome() or minPercentOf("many").isSome() or minPercentOf("nan").isSome() or minPercentOf("inf").isSome() then panic("profile: a share that is no finite number is taken")
 	end 'a share is taken from 0 up to but not 100, and the default is one'
+
+	function profileLine(words Array with String) returns ProfileParse
+		var args = StringArray.create(0)
+		args.push(commandline.profileCommandName)
+		for word in words 'words'
+			args.push(word.clone())
+		end 'words'
+		return profileLineOf(args)
+	end 'profileLine'
+
+	function profileLineRead(words Array with String) returns ProfileCommandLine
+		return match consumes profileLine(words) 'parsed'
+			read(line) gives line
+			refused(_) gives panic("profile: the line {words.joined(separator: " ")} is refused")
+		end 'parsed'
+	end 'profileLineRead'
+
+	function requireProfileRefused(words Array with String)
+		let exit = match consumes profileLine(words) 'parsed'
+			refused(code) gives code
+			read(_) gives panic("profile: the line {words.joined(separator: " ")} is taken")
+		end 'parsed'
+		if exit != 2 then panic("profile: the line {words.joined(separator: " ")} is refused with {exit}")
+	end 'requireProfileRefused'
+
+	test 'profile report takes a file and no launch, and run takes no file'
+		let report = profileLineRead(["report", "--data=p.mxcpu", "--json", "--min-percent=5", "app.exe"])
+		if report.data != "p.mxcpu" or report.exe != "app.exe" or not report.json or report.minPercent != 5.0 then panic("profile: a report line is not read as its words say")
+		let run = profileLineRead(["run", "app.exe"])
+		if (run.runRate() as Count) != commandline.defaultProfileRateHz or run.runDeadlineMs() != commandline.defaultProfileTimeoutMs then panic("profile: a run that states no rate or deadline is not given the default")
+		for option in ["--rate=100", "--timeout=900", "--env=A=1", "--cwd=.", "--captures=100"] 'launches'
+			requireProfileRefused(["report", "--data=p.mxcpu", option.clone(), "app.exe"])
+		end 'launches'
+		requireProfileRefused(["report", "app.exe"])
+		requireProfileRefused(["report", "--data=p.mxcpu"])
+		requireProfileRefused(["report", "--data=p.mxcpu", "app.exe", "--", "one"])
+		requireProfileRefused(["report", "--data=p.mxcpu", "--json", "--folded", "app.exe"])
+		requireProfileRefused(["run", "--data=p.mxcpu", "app.exe"])
+	end 'profile report takes a file and no launch, and run takes no file'
 #endif

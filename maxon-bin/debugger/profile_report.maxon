@@ -383,8 +383,9 @@ union ProfileRunKind
 	// cpu is a run sampled at requestedRateHz: the ticks the loop woke, the time from its first wake to its last, and the CPU the
 	// system billed the program, where it gave a figure; how late the ticks woke; and the looks that found a thread waiting for a processor.
 	cpu(requestedRateHz Count, ticks Count, durationNanos Count, billedNanos Option with Count, late LatenessQuantiles, waits ProcessorWaits)
-	// cpuFile is a self-sampled CPU profile read from a .mxcpu file.
-	cpuFile(rateHz Count, durationNanos Count, lostSamples Count)
+	// cpuFile is a self-sampled CPU profile read from a .mxcpu file, whose duration is none where the file is cut short; foreignLibraries is whether the
+	// program may open a C library, which runs in a process that the profile has no samples of.
+	cpuFile(rateHz Count, durationNanos Option with Count, lostSamples Count, foreignLibraries bool)
 	// heap is one view of the allocations, sampled every `rate` bytes on average; estimated is whether the figures are scaled from
 	// samples. selfCheck is the bytes the heap itself counted as allocated, for the one view that can be compared with it.
 	heap(view HeapView, rate Count, estimated bool, selfCheck Option with Count)
@@ -699,8 +700,8 @@ export type ProfileReport
 	// lack nothing.
 	function evidence() returns ProfileEvidence
 		return match run.kind 'kind'
-			cpu gives evidenceOf(captures, heaviest: heaviest, samples: self.weight(), goal: commandline.fewestProfileCaptures)
-			cpuFile or
+			cpu or
+			cpuFile gives evidenceOf(captures, heaviest: heaviest, samples: self.weight(), goal: commandline.fewestProfileCaptures)
 			heap gives ProfileEvidence.enough
 		end 'kind'
 	end 'evidence'
@@ -712,17 +713,26 @@ export type ProfileReport
 	function sparseLine() returns String
 		return match self.evidence() 'evidence'
 			enough gives ""
-			fewCaptures gives "TOO FEW SAMPLES: under {commandline.fewestProfileCaptures} captures, so the shares below are arithmetic on a handful of readings rather than a measurement{self.sparseAdvice("Profile a longer run, or raise the rate")}\n"
+			fewCaptures gives "TOO FEW SAMPLES: under {commandline.fewestProfileCaptures} {self.readingsName()}, so the shares below are arithmetic on a handful of readings rather than a measurement{self.sparseAdvice("Profile a longer run", orOfARun: ", or raise the rate")}\n"
 			heavyCapture gives "TOO FEW SAMPLES: one capture carries {heaviest} of the {self.weight()} samples, more than a twentieth, so where that one reading fell decides the shares below{self.sparseAdvice("Profile a longer run")}\n"
 		end 'evidence'
 	end 'sparseLine'
 
-	// sparseAdvice is the advice as the line's last sentence, and nothing for a run whose captures fail for want of a second
-	// processor, which no longer run and no higher rate brings.
-	function sparseAdvice(advice String) returns String
+	// readingsName is what a CPU profile calls its captures: each of a file's is one sample.
+	function readingsName() returns String
 		return match run.kind 'kind'
-			cpu(requestedRateHz, ticks, durationNanos, billedNanos, late, waits) gives "" if waits.oneProcessor else ". {advice}"
-			cpuFile or
+			cpu gives "captures"
+			cpuFile gives "samples"
+			heap gives panic("profile: the captures of a heap run, which are never too few")
+		end 'kind'
+	end 'readingsName'
+
+	// sparseAdvice is the advice as the line's last sentence, with what else a run may do, and nothing for a run whose captures fail for want of a second
+	// processor, which no longer run and no higher rate brings.
+	function sparseAdvice(advice String, orOfARun String = "") returns String
+		return match run.kind 'kind'
+			cpu(requestedRateHz, ticks, durationNanos, billedNanos, late, waits) gives "" if waits.oneProcessor else ". {advice}{orOfARun}"
+			cpuFile gives ". {advice}"
 			heap gives panic("profile: advice on captures for a heap run, which never calls its captures too few")
 		end 'kind'
 	end 'sparseAdvice'
@@ -741,7 +751,7 @@ export type ProfileReport
 	function measuredLines() returns String
 		return match run.kind 'kind'
 			cpu(requestedRateHz, ticks, durationNanos, billedNanos, late, waits) gives "samples: {self.weight()} from {captures} captures, the heaviest of {heaviest}, at {achievedRateHz(ticks, durationNanos: durationNanos)} Hz over {secondsText(durationNanos)}s (requested {requestedRateHz} Hz)\n{billedLine(billedNanos)}{late.line()}{waits.line(captures)}"
-			cpuFile(rateHz, durationNanos, lostSamples) gives cpuFileMeasuredLines(captures, rateHz: rateHz, durationNanos: durationNanos, lostSamples: lostSamples)
+			cpuFile(rateHz, durationNanos, lostSamples, foreignLibraries) gives cpuFileMeasuredLines(captures, rateHz: rateHz, durationNanos: durationNanos, lostSamples: lostSamples, foreignLibraries: foreignLibraries)
 			heap(view, rate, estimated, selfCheck) gives "view: {view.name} ({heapViewMeaning(view)})\n{rateLine(rate, estimated: estimated)}total: {self.totalsText()} from {captures} sampled stacks\n{self.selfCheckLine(selfCheck, estimated: estimated)}"
 		end 'kind'
 	end 'measuredLines'
@@ -960,8 +970,8 @@ export type ProfileReport
 	// kindJson is the header fields only this kind of run has, each followed by a comma.
 	function kindJson() returns String
 		return match run.kind 'kind'
-			cpu(requestedRateHz, ticks, durationNanos, billedNanos, late, waits) gives "\"achievedRateHz\":{achievedRateHz(ticks, durationNanos: durationNanos)},\"requestedRateHz\":{requestedRateHz},\"ticks\":{ticks},\"durationSeconds\":{secondsText(durationNanos)},\"billedCpuSeconds\":{billedJson(billedNanos)},{late.json()}{waits.json()}"
-			cpuFile(rateHz, durationNanos, lostSamples) gives "\"rateHz\":{rateHz},\"durationSeconds\":{secondsText(durationNanos)},\"lostSamples\":{lostSamples},"
+			cpu(requestedRateHz, ticks, durationNanos, billedNanos, late, waits) gives "\"achievedRateHz\":{achievedRateHz(ticks, durationNanos: durationNanos)},\"requestedRateHz\":{requestedRateHz},\"ticks\":{ticks},\"durationSeconds\":{secondsText(durationNanos)},\"billedCpuSeconds\":{secondsJson(billedNanos)},{late.json()}{waits.json()}"
+			cpuFile(rateHz, durationNanos, lostSamples, foreignLibraries) gives "\"rateHz\":{rateHz},\"durationSeconds\":{secondsJson(durationNanos)},\"lostSamples\":{lostSamples},{"\"foreignLibraries\":true," if foreignLibraries else ""}"
 			heap(view, rate, estimated, selfCheck) gives "\"view\":\"{view.name}\",\"rate\":{rate},\"estimated\":{estimated},{self.selfCheckJson(selfCheck)}"
 		end 'kind'
 	end 'kindJson'
@@ -1164,9 +1174,14 @@ function roundedQuotient(numerator Count, denominator Count) returns Count
 	return quotient
 end 'roundedQuotient'
 
-function cpuFileMeasuredLines(samples Count, rateHz Count, durationNanos Count, lostSamples Count) returns String
-	var out = "samples: {samples} at {rateHz} Hz over {secondsText(durationNanos)}s\n"
+function cpuFileMeasuredLines(samples Count, rateHz Count, durationNanos Option with Count, lostSamples Count, foreignLibraries bool) returns String
+	let over = match durationNanos 'duration'
+		some(nanos) gives " over {secondsText(nanos)}s"
+		none gives ""
+	end 'duration'
+	var out = "samples: {samples} at {rateHz} Hz{over}\n"
 	if lostSamples > 0 then out = "{out}lost: {lostSamples} samples that were due and not taken: the system looked at the thread's clock too late, or the profile's buffer was full\n"
+	if foreignLibraries then out = "{out}C libraries: they run in a process of their own, whose CPU time is not in this profile\n"
 	return out
 end 'cpuFileMeasuredLines'
 
@@ -1233,12 +1248,13 @@ function billedLine(billedNanos Option with Count) returns String
 	end 'billed'
 end 'billedLine'
 
-function billedJson(billedNanos Option with Count) returns String
-	return match billedNanos 'billed'
+// secondsJson is a duration as secondsText has it, or null where there is none.
+function secondsJson(duration Option with Count) returns String
+	return match duration 'duration'
 		some(nanos) gives secondsText(nanos)
 		none gives "null"
-	end 'billed'
-end 'billedJson'
+	end 'duration'
+end 'secondsJson'
 
 // secondsText is a duration in seconds to the millisecond, a whole number of seconds without a fraction.
 function secondsText(nanos Count) returns String

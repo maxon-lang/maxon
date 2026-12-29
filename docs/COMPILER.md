@@ -12587,7 +12587,8 @@ the scheduler), for the SIGQUIT dump and for the `freed at` and `allocated at` l
 
 **A CPU profile.** `runtime/cpuprofile.maxon` samples a program from inside, after Go's `runtime/pprof`: on Linux and macOS SIGPROF comes
 to a thread that runs green threads, or to the one thread of a program without the scheduler, its handler writes the calls of the code it stopped to a ring, and a thread of the runtime's
-writes the ring to a `.mxcpu` file (the `mxcpu` rows of `maxon-bin/backend/abi.tsv`; the reader is `maxon-bin/mxdbg/mxcpu.maxon`).
+writes the ring to a `.mxcpu` file (the `mxcpu` rows of `maxon-bin/backend/abi.tsv`; the reader is `maxon-bin/mxdbg/mxcpu.maxon`,
+and `maxon profile report` names its addresses by the program's sidecar, `maxon-bin/debugger/profile_cpu.maxon`).
 
 - **What a program pays.** Each thread looks for a profile once as it is born and once as it ends (`joinProfiles`, `leaveProfiles`), and a
   switch of green threads looks at nothing, where Go's `execute` compares `m.profilehz` with `prof.hz`. Every program links the profile, since
@@ -12601,7 +12602,10 @@ writes the ring to a `.mxcpu` file (the `mxcpu` rows of `maxon-bin/backend/abi.t
   process finds each name by `dlsym` and stores its address, on the thread that starts, before the profile's file is made, so no handler and no holder of a thread ever looks a
   name up; a later start finds the table filled. Where the system lacks a function, a start is refused with `ENOSYS`, and the variable's ends the program with exit code 1 and a line that
   names the function. What a program calls outside the door too, as `stopCpuProfile` does where the program calls it, the loader binds. `maxon-bin/driver/lateimports.maxtest` holds the two
-  lists of names of a program that prints, of one that yields too and of one that starts a profile.
+  lists of names of a program that prints, of one that yields too, of one that starts a profile and of one that starts and stops it.
+- **The program's own profile** is `CpuProfile` of the library (`stdlib/system/profile/CpuProfile.maxon`), over the entries `rt.cpuProfile.start` and
+  `rt.cpuProfile.stop`, at the rate `mxcpuDefaultRate` of `abi.tsv`. The start's `ENOSYS` is `unsupported` there. On wasm32-wasi the library answers by
+  itself, so a program that names it compiles for every target. The interpreter runs no machine code to sample and answers as wasm32-wasi does.
 - **The start that `MAXON_CPU_PROFILE` asks for** (`cpuProfileAtStart`) is the runtime's last act before the program's code, on the thread that runs
   main: the end of `aloneAtStart` without the scheduler, and with it the beginning of `mainBody`, main's green thread. Nothing of the program's runs
   before it, and a process that serves a role (a reaper, an anchor, a launcher, a foreign library's worker) never comes there, so it takes no profile
@@ -12747,7 +12751,8 @@ writes the ring to a `.mxcpu` file (the `mxcpu` rows of `maxon-bin/backend/abi.t
   report of the failure and the exit code are what they are without a profile. Neither end waits for a start or a stop of the program's own that is under way.
   The lock is not given back, so a failure of what the exit does later leaves the profile's end as it is.
 - **A file with no end record** is what every other end leaves: the fatal error of a broken lock, a second failure, the dump, a signal, a kill, and a
-  try that found something held. `MxcpuData` reads it as cut, with the samples that are whole, and the report says that it is partial.
+  try that found something held. `MxcpuData` reads it as one with no end, and so with no duration, with the samples that are whole, and the report says that it is partial.
+  One that ends before its header, as an empty one that the first write has not reached, holds no profile (`noHeader`). Every bit of the header's flags word is reserved, and a file with one set is refused.
 - **A child** that starts meanwhile has SIGPROF let through and at its default action.
 
 **What runtime source may do.** It is ordinary Maxon apart from the intrinsics: integers, `bool`, loops, `panic` with a

@@ -1,10 +1,10 @@
 // The report of a self-sampled CPU profile: the records of a `.mxcpu` file, named from the program's sidecar (with inline
 // expansion), merged and charged to ProfileReport (profile_report.maxon).
 
-union CpuProfileError implements Error
+export union CpuProfileError implements Error
 	wrongBuild(executable String)
 
-	function text() returns String
+	export function text() returns String
 		return match self 'reason'
 			wrongBuild(executable) gives "the CPU profile was not written by {executable}"
 		end 'reason'
@@ -82,15 +82,20 @@ function cpuSampleFrames(reader mxdbg.MxdbgReader, sample mxdbg.MxcpuSample, tex
 end 'cpuSampleFrames'
 
 function cpuEndingOf(data mxdbg.MxcpuData) returns ProfileEnding
-	if data.cut then return ProfileEnding.cutOff
-	return match data.status 'status'
+	if not data.ended.isSome() then return ProfileEnding.cutOff
+	return match data.ended.clone().unwrap().status 'status'
 		completed gives ProfileEnding.exited(Option.none)
 		aborted gives ProfileEnding.aborted(Option.none)
 	end 'status'
 end 'cpuEndingOf'
 
+function cpuDurationOf(data mxdbg.MxcpuData) returns Option with Count
+	if not data.ended.isSome() then return Option.none
+	return Option.some(data.ended.clone().unwrap().durationNanos)
+end 'cpuDurationOf'
+
 // cpuReportOf builds the ProfileReport of a .mxcpu file against the build's sidecar, refusing a file from another build.
-function cpuReportOf(reader mxdbg.MxdbgReader, data mxdbg.MxcpuData, executable String, minPercent ProfileShare) returns ProfileReport throws CpuProfileError
+export function cpuReportOf(reader mxdbg.MxdbgReader, data mxdbg.MxcpuData, executable String, minPercent ProfileShare) returns ProfileReport throws CpuProfileError
 	if not data.isOf(reader) then throw CpuProfileError.wrongBuild(executable.clone())
 	var stacks = MergedStacks.new()
 	var counts = ProfileCounts.create(0)
@@ -117,6 +122,7 @@ function cpuReportOf(reader mxdbg.MxdbgReader, data mxdbg.MxcpuData, executable 
 		values.push(data.lostSamples)
 		accumulator.add(ChargedStack.lost(values))
 	end 'lost'
-	let run = ProfileRun.make(executable.clone(), ending: cpuEndingOf(data), kind: ProfileRunKind.cpuFile(data.rate, durationNanos: data.durationNanos, lostSamples: data.lostSamples), minPercent: minPercent)
+	let foreignLibraries = reader.namesFunction(ir.rtSymbol(ir.Rt.rtForeignOpen))
+	let run = ProfileRun.make(executable.clone(), ending: cpuEndingOf(data), kind: ProfileRunKind.cpuFile(data.rate, durationNanos: cpuDurationOf(data), lostSamples: data.lostSamples, foreignLibraries: foreignLibraries), minPercent: minPercent)
 	return accumulator.finish(run)
 end 'cpuReportOf'

@@ -1373,7 +1373,9 @@ release's version as its heading when the release is cut.
   `HttpProxy` (`fromEnvironment`, `through`, `direct`) and `HttpProxyServer`. `HttpResponder.openStream` (`HttpStream`)
   streams responses and reports client disconnects.
 - **In-process CPU profiling (`MAXON_CPU_PROFILE`)**: any ordinary build can profile itself from startup on Windows, Linux,
-  and macOS by setting `MAXON_CPU_PROFILE=<rate>:<path>`, writing a `.mxcpu` profile file.
+  and macOS by setting `MAXON_CPU_PROFILE=<rate>:<path>`, writing a `.mxcpu` profile file, which
+  `maxon profile report --data=<path> <exe>` reads.
+- **`CpuProfile`**: a program starts and stops a CPU profile of a part of its run with `CpuProfile.start(path)` and `CpuProfile.stop()`.
 - **Canra specifications (`maxon spec`)**: added `maxon spec search`, `add`, `outdated`, and `update` to save and update
   Canra specifications, `maxon spec-test` to run saved spec vectors on every target, and matching `spec_*` tools in
   `maxon mcp`. `maxon init` also writes a project `AGENTS.md`.

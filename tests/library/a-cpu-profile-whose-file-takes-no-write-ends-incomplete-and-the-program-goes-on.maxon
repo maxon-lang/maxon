@@ -1,0 +1,54 @@
+// A write to a CPU profile's file that the system refuses ends the profile there, as a full disk does, and the program hears of it from
+// CpuProfile.stop alone. After the stop another one starts. This program runs itself through `sh` with a limit
+// of 0 on the size of a file, which the writer meets by the stop at the latest, since that has it write what it holds. Windows has no such limit
+// that a program without privilege can set.
+// unsupported-targets: x64-windows, wasm32-wasi
+// native-only: foreignProgram
+//> the start: done
+//> the stop: incomplete, a write to the profile's file failed, so it holds only the samples from before that
+//> a second stop: notRunning, this program has started no CPU profile
+//> the next start: done
+//> its stop: incomplete, a write to the profile's file failed, so it holds only the samples from before that
+
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
+let limitedScript = "ulimit -f 0 && exec \"$0\" child \"$1\""
+
+function starts(what String, path FilePath)
+	try CpuProfile.start(path) otherwise (e) 'refused'
+		print("{what}: {e.name}, {e.text()}\n")
+		return
+	end 'refused'
+	print("{what}: done\n")
+end 'starts'
+
+function stops(what String)
+	try CpuProfile.stop() otherwise (e) 'refused'
+		print("{what}: {e.name}, {e.text()}\n")
+		return
+	end 'refused'
+	print("{what}: done\n")
+end 'stops'
+
+function child(place FilePath) returns ExitCode
+	starts("the start", path: place.join("first.mxcpu"))
+	stops("the stop")
+	stops("a second stop")
+	starts("the next start", path: place.join("second.mxcpu"))
+	stops("its stop")
+	return 0
+end 'child'
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	if args.count() > 2 then return child(FilePath.init(args.get(2)))
+	let place = try Directory.createTemporary("maxon-cpu-profile-limit-*") otherwise return 1
+	let own = try Process.executablePath() otherwise return 2
+	let run = try MxSubprocess.run(Executable.name("sh"), arguments: ["-c", limitedScript.clone(), own.path.clone(), place.path.clone()], deadline: childRunDeadlineMs) otherwise (e) 'unrun'
+		panic("sh: {e.displayReason()}")
+	end 'unrun'
+	if not run.succeeded() then panic("the child failed: {run.stdout}{run.stderr}")
+	print(run.stdout)
+	_ = Directory.removeTree(place)
+	return 0
+end 'main'

@@ -1,0 +1,143 @@
+// `maxon profile report` reads the file that a program under MAXON_CPU_PROFILE wrote and starts nothing: the report of a whole file, of one that is cut
+// short and of one of a program that failed, and the refusal of each file that holds no profile of this executable.
+
+let OwnProfileFixturesDirName = "tests/servers/cli/fixtures"
+
+let OwnProfileFixtureName = "ownprofile"
+
+let OwnProfileFileName = "own.mxcpu"
+
+let OwnProfileVariable = "MAXON_CPU_PROFILE"
+
+let OwnProfileRate = 1000
+
+let ProfileReportWords = ["profile", "report"]
+
+let OwnProfileBurner = "export::burn"
+
+let OwnProfilePartial = "PARTIAL: "
+
+let OwnProfileTooFew = "TOO FEW SAMPLES: "
+
+// Where a .mxcpu file holds what a case damages: abi.tsv's mxcpuBuildIdOffset and mxcpuHeaderBytes, in bytes.
+let OwnProfileBuildIdAt = 16
+
+let OwnProfileHeaderBytes = 48
+
+let ForeignProgram = "tests/run/a-foreign-type-calls-the-c-library-of-each-system-that-has-foreign-types.maxon"
+
+function ownProfileStaged(caseLabel String) returns FilePath
+	let staged = harness.stagedFixtureTree(OwnProfileFixturesDirName, caseLabel: caseLabel, fixture: OwnProfileFixtureName)
+	_ = harness.buildStagedSource(staged.join(harness.StagedProgramFileName), staged: staged, what: OwnProfileFixtureName)
+	return staged
+end 'ownProfileStaged'
+
+// ownProfileRun runs the program built in staged under the variable, and gives its profile's file.
+function ownProfileRun(staged FilePath, arguments StringArray = StringArray.create(0)) returns FilePath
+	let file = staged.join(OwnProfileFileName)
+	var given = [file.path.clone()]
+	given.append(arguments.clone())
+	_ = harness.spawnIn(Executable.path(harness.builtExecutable(staged)), arguments: given, staged: staged, what: "the program that profiles itself", environment: Environment.inheritUpdating([OwnProfileVariable: "{OwnProfileRate}:{file.path}"]))
+	return file
+end 'ownProfileRun'
+
+function profileReport(staged FilePath, file FilePath, options StringArray = StringArray.create(0)) returns MxCollectedOutput
+	var arguments = ProfileReportWords.clone()
+	arguments.append(options.clone())
+	arguments.push("--data={file.path}")
+	arguments.push("{harness.builtExecutable(staged).path}")
+	return harness.spawnCompiler(arguments, staged: staged, what: "`maxon profile report`")
+end 'profileReport'
+
+function expectProfileReported(run MxCollectedOutput, exitCode ExitInt, parts StringArray) throws TestFailure
+	let said = "It printed:{harness.LineFeed}{run.stdout}{harness.LineFeed}and wrote to stderr: {run.stderr}"
+	try Expect.isTrue(run.status.exitCode().holds(exitCode), message: "the report {run.status.description()}, not with {exitCode}. {said}")
+	try Expect.isEmpty(run.stderr, message: "a report wrote to standard error. {said}")
+	for part in parts 'parts'
+		try Expect.contains(run.stdout, needle: part, message: "the report does not say '{part}'. {said}")
+	end 'parts'
+end 'expectProfileReported'
+
+function expectProfileRefused(run MxCollectedOutput, exitCode ExitInt, stderrStart String) throws TestFailure
+	try Expect.isTrue(run.status.exitCode().holds(exitCode), message: "the refusal {run.status.description()}, not with {exitCode}: {run.stdout}{run.stderr}")
+	try Expect.isEmpty(run.stdout, message: "a refusal printed a report: {run.stdout}")
+	try Expect.startsWith(run.stderr, needle: stderrStart, message: "the refusal says: {run.stderr}")
+end 'expectProfileRefused'
+
+function firstBytes(bytes ByteArray, count ElementIndex) returns ByteArray
+	var first = ByteArray.create(0)
+	for i in 0 upto count 'bytes'
+		first.push(try bytes.get(i) otherwise panic("the profile has no {count} bytes"))
+	end 'bytes'
+	return first
+end 'firstBytes'
+
+test 'profile report of a whole file names the function that computed, in each format, and exits 0'
+	let staged = ownProfileStaged("cli-profile-report-whole")
+	let file = ownProfileRun(staged)
+	let text = profileReport(staged, file: file)
+	try expectProfileReported(text, exitCode: 0, parts: ["profile: ", " at {OwnProfileRate} Hz over ", "=== hot functions (self time) ===", "=== call tree ===", "=== stacks ===", OwnProfileBurner])
+	try Expect.isFalse(text.stdout.contains(OwnProfilePartial) or text.stdout.contains(OwnProfileTooFew) or text.stdout.contains("C libraries"), message: "the report of a whole file of a program without a C library says more than it is: {text.stdout}")
+	try expectProfileReported(profileReport(staged, file: file, options: ["--json"]), exitCode: 0, parts: ["\"runCompleted\":true,\"rateHz\":{OwnProfileRate},", "\"name\":\"{OwnProfileBurner}\""])
+	try expectProfileReported(profileReport(staged, file: file, options: ["--folded"]), exitCode: 0, parts: [";{OwnProfileBurner} "])
+	harness.discardStagedDir(staged)
+end 'profile report of a whole file names the function that computed, in each format, and exits 0'
+
+test 'profile report of a cut file and of a program that failed is partial and exits 1'
+	let staged = ownProfileStaged("cli-profile-report-partial")
+	let failed = ownProfileRun(staged, arguments: ["panics"])
+	try expectProfileReported(profileReport(staged, file: failed), exitCode: 1, parts: ["{OwnProfilePartial}the program failed", " Hz over ", OwnProfileBurner])
+	let whole = harness.fileBytes(failed)
+	let cut = staged.join("cut.mxcpu")
+	harness.writeStagedBytes(cut, content: firstBytes(whole, count: (whole.count() - 1) as ElementIndex))
+	try expectProfileReported(profileReport(staged, file: cut), exitCode: 1, parts: ["{OwnProfileRate} Hz{harness.LineFeed}", "{OwnProfilePartial}the profile file was cut off before its end record", OwnProfileBurner])
+	try expectProfileReported(profileReport(staged, file: cut, options: ["--json"]), exitCode: 1, parts: ["\"runCompleted\":false,", "\"durationSeconds\":null,"])
+	let empty = staged.join("header.mxcpu")
+	harness.writeStagedBytes(empty, content: firstBytes(whole, count: OwnProfileHeaderBytes))
+	try expectProfileReported(profileReport(staged, file: empty), exitCode: 1, parts: ["samples: 0 at {OwnProfileRate} Hz{harness.LineFeed}", OwnProfileTooFew])
+	harness.discardStagedDir(staged)
+end 'profile report of a cut file and of a program that failed is partial and exits 1'
+
+test 'profile report refuses a file that is not there, one that is no profile and one of another build, with 1'
+	let staged = ownProfileStaged("cli-profile-report-refuses")
+	let file = ownProfileRun(staged)
+	let whole = harness.fileBytes(file)
+	let executable = harness.builtExecutable(staged).path.clone()
+	let bad = staged.join("bad.mxcpu")
+	try expectProfileRefused(profileReport(staged, file: bad), exitCode: 1, stderrStart: "profile: no CPU profile at {bad.path}{harness.LineFeed}")
+	for length in [0, OwnProfileHeaderBytes - 1] 'short'
+		harness.writeStagedBytes(bad, content: firstBytes(whole, count: length as ElementIndex))
+		try expectProfileRefused(profileReport(staged, file: bad), exitCode: 1, stderrStart: "profile: {bad.path}: holds no profile: it ends before its header, as where the program was ended in its first tenth of a second{harness.LineFeed}")
+	end 'short'
+	var spoiled = whole.clone()
+	try spoiled.set(0, value: 0) otherwise panic("the profile is empty")
+	harness.writeStagedBytes(bad, content: spoiled)
+	try expectProfileRefused(profileReport(staged, file: bad), exitCode: 1, stderrStart: "profile: {bad.path}: not a .mxcpu file (bad magic){harness.LineFeed}")
+	var other = whole.clone()
+	let first = try whole.get(OwnProfileBuildIdAt) otherwise panic("the profile has no build id")
+	try other.set(OwnProfileBuildIdAt, value: first xor 1) otherwise panic("the profile has no build id")
+	harness.writeStagedBytes(bad, content: other)
+	try expectProfileRefused(profileReport(staged, file: bad), exitCode: 1, stderrStart: "profile: the CPU profile was not written by {executable}{harness.LineFeed}")
+	harness.removeFile(harness.spelledPath("{executable}.mxdbg"))
+	try expectProfileRefused(profileReport(staged, file: file), exitCode: 1, stderrStart: "profile: {executable}: no debug info at ")
+	harness.discardStagedDir(staged)
+end 'profile report refuses a file that is not there, one that is no profile and one of another build, with 1'
+
+test 'profile report says that the CPU time of C libraries is not in the profile of a program that opens one'
+	let staged = harness.freshCaseDir("cli-profile-report-foreign")
+	_ = harness.buildStagedSource(harness.checkoutFile(ForeignProgram), staged: staged, what: "the program that opens a C library")
+	let file = ownProfileRun(staged)
+	try expectProfileReported(profileReport(staged, file: file), exitCode: 0, parts: ["{harness.LineFeed}C libraries: they run in a process of their own, whose CPU time is not in this profile{harness.LineFeed}"])
+	try expectProfileReported(profileReport(staged, file: file, options: ["--json"]), exitCode: 0, parts: ["\"foreignLibraries\":true,"])
+	harness.discardStagedDir(staged)
+end 'profile report says that the CPU time of C libraries is not in the profile of a program that opens one'
+
+test 'profile report refuses a command line of a run, and run one of a report, with 2 and the usage'
+	let staged = harness.CommandCase.stagedIn("cli-profile-report-lines", files: harness.TreeFileArray.create(0))
+	let rows = [(["profile", "report", "app"], "'report' needs --data=<file>, the file that a CPU profile was written to"), (["profile", "report", "--data=p.mxcpu", "app", "--", "one"], "'report' takes no program arguments: use 'run' to launch the program"), (["profile", "report", "--data=p.mxcpu", "--captures=100", "app"], "--rate=, --timeout=, --env=, --cwd= and --captures= describe a run, so they belong to 'run': 'report' launches nothing"), (["profile", "report", "--data=p.mxcpu", "--json", "--folded", "app"], "--json and --folded are two formats of one report: name one"), (["profile", "run", "--data=p.mxcpu", "app"], "'--data=' names where to read a profile, so it belongs to 'report': 'run' reports on the file the program itself just wrote")]
+	for (words, reason) in rows 'rows'
+		let run = staged.run(words)
+		try expectProfileRefused(run, exitCode: harness.AnsweringRefusedExitCode, stderrStart: "profile: {reason}{harness.LineFeed}Usage: maxon profile <run|report> ")
+	end 'rows'
+	staged.discard()
+end 'profile report refuses a command line of a run, and run one of a report, with 2 and the usage'

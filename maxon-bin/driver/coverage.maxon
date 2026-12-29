@@ -56,8 +56,8 @@ function coverageCommand(args StringArray) returns ExitCode
 end 'coverageCommand'
 
 function coverageOf(request CoverageRequest) returns ExitCode
-	if request.verb == commandline.coverageReportVerb then return printCoverageReport(request.exe, dataPath: request.dataPath(), target: Option.none, json: request.json)
-	if request.verb == commandline.coverageRunVerb then return runAndReport(request)
+	if request.verb == commandline.reportVerb then return printCoverageReport(request.exe, dataPath: request.dataPath(), target: Option.none, json: request.json)
+	if request.verb == commandline.runVerb then return runAndReport(request)
 	panic("coverage: {request.verb} is no verb of the roster")
 end 'coverageOf'
 
@@ -89,16 +89,16 @@ function coverageRequestOf(args StringArray) returns CoverageParse
 		end 'argument'
 	end 'words'
 	if request.exe == "" then return refusedCoverageLine("expected an executable")
-	if request.verb == commandline.coverageReportVerb and request.arguments.count() > 0 'reportArguments'
-		return refusedCoverageLine("'{commandline.coverageReportVerb}' takes no program arguments: use '{commandline.coverageRunVerb}' to launch the program")
+	if request.verb == commandline.reportVerb and request.arguments.count() > 0 'reportArguments'
+		return refusedCoverageLine("'{commandline.reportVerb}' takes no program arguments: use '{commandline.runVerb}' to launch the program")
 	end 'reportArguments'
 	// The program writes the path baked into it at build time, so a run told to read elsewhere would report on a file
 	// nothing wrote.
-	if request.verb == commandline.coverageRunVerb and request.data != "" 'runData'
-		return refusedCoverageLine("'{commandline.dataFlagPrefix}' names where to read counters, so it belongs to '{commandline.coverageReportVerb}': '{commandline.coverageRunVerb}' reports on the file the program itself just wrote")
+	if request.verb == commandline.runVerb and request.data != "" 'runData'
+		return refusedCoverageLine("'{commandline.dataFlagPrefix}' names where to read counters, so it belongs to '{commandline.reportVerb}': '{commandline.runVerb}' reports on the file the program itself just wrote")
 	end 'runData'
-	if request.verb == commandline.coverageReportVerb and request.deadlineStated 'reportDeadline'
-		return refusedCoverageLine("'{commandline.testTimeoutFlagPrefix}' bounds a run, so it belongs to '{commandline.coverageRunVerb}': '{commandline.coverageReportVerb}' launches nothing to wait for")
+	if request.verb == commandline.reportVerb and request.deadlineStated 'reportDeadline'
+		return refusedCoverageLine("'{commandline.testTimeoutFlagPrefix}' bounds a run, so it belongs to '{commandline.runVerb}': '{commandline.reportVerb}' launches nothing to wait for")
 	end 'reportDeadline'
 	return CoverageParse.read(request)
 end 'coverageRequestOf'
@@ -323,9 +323,11 @@ end 'printCoverageReport'
 
 function reportAgainst(exe String, reader mxdbg.MxdbgReader, dataPath String, target Option with ExitCode, json bool) returns ExitCode
 	if reader.coveragePointCount() == 0 then return refuseCoverage("{exe} was not built with coverage instrumentation — it has no coverage points to report on")
-	let path = try FilePath.from(dataPath) otherwise return refuseCoverage("'{dataPath}' is not a path")
-	if not File.exists(path.clone()) then return refuseCoverage("no coverage data at {dataPath} — the program wrote none, so the run did not complete")
-	let image = try File.readBinary(path) otherwise return refuseCoverage("cannot read {dataPath}")
+	var image as ByteArray
+	match consumes writtenData(dataPath, absent: "no coverage data at {dataPath} — the program wrote none, so the run did not complete") 'written'
+		read(bytes) then image = bytes
+		refused(reason) then return refuseCoverage(reason)
+	end 'written'
 	let data = try mxdbg.MxcovData.parse(image) otherwise (e) 'unread'
 		return refuseCoverage("{dataPath}: {e.text()}")
 	end 'unread'

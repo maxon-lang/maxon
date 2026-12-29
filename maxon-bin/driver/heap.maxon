@@ -106,21 +106,11 @@
 		return heapLineHeldToItsVerb(request)
 	end 'heapRequestOf'
 
-	// heapLineHeldToItsVerb is the request, or the refusal of what its verb does not take: `report` launches nothing, so what
-	// describes a launch belongs to `run`, and `run` reads the profile its own program wrote, so where to read one belongs to
-	// `report`.
+	// heapLineHeldToItsVerb is the request, or the refusal of what its verb does not take.
 	function heapLineHeldToItsVerb(consumes request HeapRequest) returns HeapParse
-		if request.program.executable == "" then return refusedHeapLine("expected an executable")
-		if request.json and request.folded then return refusedHeapLine("{commandline.jsonFlag} and {commandline.foldedFlag} are two formats of one report: name one")
-		if request.verb == commandline.heapReportVerb and request.program.arguments.count() > 0 'reportArguments'
-			return refusedHeapLine("'{commandline.heapReportVerb}' takes no program arguments: use '{commandline.heapRunVerb}' to launch the program")
-		end 'reportArguments'
-		if request.verb == commandline.heapReportVerb and request.launchesAnything() 'reportLaunches'
-			return refusedHeapLine("{commandline.rateFlagPrefix}, {commandline.testTimeoutFlagPrefix}, {commandline.envPrefix} and {commandline.cwdPrefix} describe a run, so they belong to '{commandline.heapRunVerb}': '{commandline.heapReportVerb}' launches nothing")
-		end 'reportLaunches'
-		if request.verb == commandline.heapRunVerb and request.data != "" 'runData'
-			return refusedHeapLine("'{commandline.dataFlagPrefix}' names where to read a profile, so it belongs to '{commandline.heapReportVerb}': '{commandline.heapRunVerb}' reports on the file the program itself just wrote")
-		end 'runData'
+		let runOptions = "{commandline.rateFlagPrefix}, {commandline.testTimeoutFlagPrefix}, {commandline.envPrefix} and {commandline.cwdPrefix}"
+		let refusal = verbRefusal(request.verb, exe: request.program.executable, bothFormats: request.json and request.folded, arguments: request.program.arguments, runOptions: runOptions, describesRun: request.launchesAnything(), data: request.data)
+		if refusal.isSome() then return refusedHeapLine(refusal.unwrap())
 		return HeapParse.read(request)
 	end 'heapLineHeldToItsVerb'
 
@@ -159,21 +149,12 @@
 	end 'heapOf'
 
 	function heapOfProfiled(request HeapRequest, reader mxdbg.MxdbgReader) returns ExitCode
-		if not isHeapProfiled(reader) then return refuseHeap("{request.exe()} was not built with {commandline.heapProfileFlag} — rebuild it with `{commandline.programName} {commandline.buildCommandName} {commandline.heapProfileFlag}`")
-		if request.verb == commandline.heapReportVerb then return printHeapReport(request, reader: reader, target: Option.none)
-		if request.verb == commandline.heapRunVerb then return runAndReportHeap(request, reader: reader)
+		// Only a build with --heap-profile links the runtime's function that takes a sampled box's stack.
+		if not reader.namesFunction(ir.ToolFunction.heapSampler.rawValue) then return refuseHeap("{request.exe()} was not built with {commandline.heapProfileFlag} — rebuild it with `{commandline.programName} {commandline.buildCommandName} {commandline.heapProfileFlag}`")
+		if request.verb == commandline.reportVerb then return printHeapReport(request, reader: reader, target: Option.none)
+		if request.verb == commandline.runVerb then return runAndReportHeap(request, reader: reader)
 		panic("heap: {request.verb} is no verb of the roster")
 	end 'heapOfProfiled'
-
-	// isHeapProfiled is whether the executable was built with --heap-profile: only such a build links the runtime's function that
-	// takes a sampled box's stack.
-	function isHeapProfiled(reader mxdbg.MxdbgReader) returns bool
-		let sampling = ir.ToolFunction.heapSampler.rawValue
-		for f in 0 upto reader.functionCount() 'functions'
-			if reader.nameOf(reader.funcs, i: f) == sampling then return true
-		end 'functions'
-		return false
-	end 'isHeapProfiled'
 
 	// runAndReportHeap runs the program, which deletes the profile of an earlier run first, with the rate it is to sample at, and
 	// reports on what it wrote.
@@ -203,9 +184,11 @@
 		let held = mxdbg.MxheapLayout.read(reader)
 		if not held.isSome() then return refuseHeap("{request.exe()}: the debug info holds no layout of the {commandline.heapProfileFlag} profile: it describes a build by a compiler that cannot write one")
 		let layout = held.unwrap()
-		let path = try FilePath.from(dataPath) otherwise return refuseHeap("'{dataPath}' is not a path")
-		if not File.exists(path.clone()) then return refuseHeap("no heap profile at {dataPath} — the program wrote none, so the run did not complete")
-		let image = try File.readBinary(path) otherwise return refuseHeap("cannot read {dataPath}")
+		var image as ByteArray
+		match consumes writtenData(dataPath, absent: "no heap profile at {dataPath} — the program wrote none, so the run did not complete") 'written'
+			read(bytes) then image = bytes
+			refused(reason) then return refuseHeap(reason)
+		end 'written'
 		let data = try mxdbg.MxheapData.parse(image, layout: layout) otherwise (e) 'unread'
 			return refuseHeap("{dataPath}: {e.text()}")
 		end 'unread'

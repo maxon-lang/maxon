@@ -1,6 +1,7 @@
 #if not os(Wasi)
-	// `maxon profile run`, the command line of debugger.runProfile: the sidecar beside the executable is loaded and vouched for before
-	// anything starts, since a profile with no symbols is a list of addresses. Stdout is the report alone, and this command's exit
+	// `maxon profile run|report`: `run` is the command line of debugger.runProfile, and `report` joins the .mxcpu file that a program wrote of
+	// itself to the executable's sidecar (debugger.cpuReportOf). The sidecar beside the executable is loaded and vouched for before
+	// anything starts or is read, since a profile with no symbols is a list of addresses. Stdout is the report alone, and this command's exit
 	// code says only whether the measured run completed; the program's own exit code is data in the report.
 	// profileFailureExit is the exit of a refusal after the command line was read.
 	let profileFailureExit = 1 as ExitCode
@@ -15,24 +16,41 @@
 
 	let holdOn = "on"
 
-	// ProfileCommandLine is what a `profile run` command line asked for, the program's arguments among it.
+	// ProfileCommandLine is what a `profile` command line asked for, the program's arguments among it. The deadline, the goal and the rate are
+	// none where the line does not state them, and data is empty.
 	type ProfileCommandLine
+		var verb as String
 		var program as debugger.ProgramLaunch
-		var timeoutMs as Count
+		var timeoutMs as Option with Count
 		var captureGoal as Option with debugger.ProfileCaptureGoal
-		var rateHz as debugger.ProfileRateHz
+		var rateHz as Option with debugger.ProfileRateHz
+		var data as String
 		var minPercent as debugger.ProfileShare
 		var json as bool
 		var folded as bool
 		var exe as String
 
-		static function make() returns ProfileCommandLine
-			return ProfileCommandLine{program: debugger.ProgramLaunch.make("", arguments: StringArray.create(0)), timeoutMs: commandline.defaultProfileTimeoutMs, captureGoal: Option.none, rateHz: rateOf("{commandline.defaultProfileRateHz}").unwrap(), minPercent: minPercentOf(commandline.defaultProfileMinPercent).unwrap(), json: false, folded: false, exe: ""}
+		static function make(consumes verb String) returns ProfileCommandLine
+			return ProfileCommandLine{verb: verb, program: debugger.ProgramLaunch.make("", arguments: StringArray.create(0)), timeoutMs: Option.none, captureGoal: Option.none, rateHz: Option.none, data: "", minPercent: minPercentOf(commandline.defaultProfileMinPercent).unwrap(), json: false, folded: false, exe: ""}
 		end 'make'
 
 		function format() returns debugger.ProfileFormat
 			return reportFormatOf(json, folded: folded)
 		end 'format'
+
+		function runRate() returns debugger.ProfileRateHz
+			if not rateHz.isSome() then return rateOf("{commandline.defaultProfileRateHz}").unwrap()
+			return rateHz.clone().unwrap()
+		end 'runRate'
+
+		function runDeadlineMs() returns Count
+			if not timeoutMs.isSome() then return commandline.defaultProfileTimeoutMs
+			return timeoutMs.clone().unwrap()
+		end 'runDeadlineMs'
+
+		function describesRun() returns bool
+			return rateHz.isSome() or timeoutMs.isSome() or captureGoal.isSome() or program.additions.count() > 0 or program.workingDirectory.isSome()
+		end 'describesRun'
 	end 'ProfileCommandLine'
 
 	// reportFormatOf is the format of a report that --json and --folded ask for, which a command line holds to at most one of.
@@ -42,23 +60,40 @@
 		return debugger.ProfileFormat.text
 	end 'reportFormatOf'
 
+	// verbRefusal is why the line of a command that runs a program and reports, or reports from the file that a run left, is refused for its verb: `report`
+	// launches nothing, so the program's arguments and the options that describe a run belong to `run`, and `run` reads the profile its own program
+	// wrote, so where to read one belongs to `report`.
+	function verbRefusal(verb String, exe String, bothFormats bool, arguments StringArray, runOptions String, describesRun bool, data String) returns Option with String
+		if exe == "" then return Option.some("expected an executable")
+		if bothFormats then return Option.some("{commandline.jsonFlag} and {commandline.foldedFlag} are two formats of one report: name one")
+		if verb == commandline.runVerb 'run'
+			if data == "" then return Option.none
+			return Option.some("'{commandline.dataFlagPrefix}' names where to read a profile, so it belongs to '{commandline.reportVerb}': '{commandline.runVerb}' reports on the file the program itself just wrote")
+		end 'run'
+		if verb != commandline.reportVerb then panic("driver: {verb} is no verb of a report")
+		if arguments.count() > 0 then return Option.some("'{commandline.reportVerb}' takes no program arguments: use '{commandline.runVerb}' to launch the program")
+		if describesRun then return Option.some("{runOptions} describe a run, so they belong to '{commandline.runVerb}': '{commandline.reportVerb}' launches nothing")
+		return Option.none
+	end 'verbRefusal'
+
 	// ProfileParse is a command line read, or the exit of its refusal, which has been printed.
 	union ProfileParse
 		read(line ProfileCommandLine)
 		refused(exit ExitCode)
 	end 'ProfileParse'
 
-	// profileCommand is `profile run [options] <exe> [-- <args>...]`: args are the command's word, the verb and the words after it,
+	// profileCommand is `profile <run|report> [options] <exe> [-- <args>...]`: args are the command's word, the verb and the words after it,
 	// the program's arguments after the exe or after commandline.programArgumentsMark.
 	function profileCommand(args StringArray, scratches scratch.Registry.handle) returns ExitCode
 		return match consumes profileLineOf(args) 'parsed'
 			refused(exit) gives exit
-			read(line) gives profiled(line, scratches: scratches)
+			read(line) gives profileReported(line) if line.verb == commandline.reportVerb else profiled(line, scratches: scratches)
 		end 'parsed'
 	end 'profileCommand'
 
 	function profileLineOf(args StringArray) returns ProfileParse
-		var line = ProfileCommandLine.make()
+		let verb = try args.get(1) otherwise panic("profile: the command line names a verb")
+		var line = ProfileCommandLine.make(verb.clone())
 		var programWords = false
 		for i in 2 upto args.count() 'words'
 			let word = args.get(i)
@@ -73,12 +108,10 @@
 			end 'folded' else if hasPrefix(word, prefix: commandline.testTimeoutFlagPrefix) 'timeout'
 				let ms = positiveFlagValue(afterPrefix(word, prefix: commandline.testTimeoutFlagPrefix))
 				if ms == 0 then return refusedProfileLine("{word}: the deadline is a whole number of milliseconds from 1")
-				line.timeoutMs = ms
+				line.timeoutMs = Option.some(ms)
 			end 'timeout' else if hasPrefix(word, prefix: commandline.rateFlagPrefix) 'rate'
-				match consumes rateOf(afterPrefix(word, prefix: commandline.rateFlagPrefix)) 'stated'
-					some(rate) then line.rateHz = rate
-					none then return refusedProfileLine("{word}: the rate is a whole number of samples a CPU-second from {commandline.fewestProfileRateHz} to {commandline.mostProfileRateHz}")
-				end 'stated'
+				line.rateHz = rateOf(afterPrefix(word, prefix: commandline.rateFlagPrefix))
+				if not line.rateHz.isSome() then return refusedProfileLine("{word}: the rate is a whole number of samples a CPU-second from {commandline.fewestProfileRateHz} to {commandline.mostProfileRateHz}")
 			end 'rate' else if hasPrefix(word, prefix: commandline.capturesFlagPrefix) 'captures'
 				line.captureGoal = captureGoalOf(afterPrefix(word, prefix: commandline.capturesFlagPrefix))
 				if not line.captureGoal.isSome() then return refusedProfileLine("{word}: the captures to end at are a whole number from {commandline.fewestProfileCaptures}")
@@ -87,7 +120,9 @@
 					some(share) then line.minPercent = share
 					none then return refusedProfileLine(shareRefusal(word))
 				end 'share'
-			end 'minPercent' else if isLaunchOption(word) 'launch'
+			end 'minPercent' else if hasPrefix(word, prefix: commandline.dataFlagPrefix) 'data'
+				line.data = afterPrefix(word, prefix: commandline.dataFlagPrefix).clone()
+			end 'data' else if isLaunchOption(word) 'launch'
 				let refusal = applyLaunchOption(line.program, option: word)
 				if refusal.isSome() then return refusedProfileLine("{word}: {refusal.unwrap()}")
 			end 'launch' else if commandline.isOption(word) 'unknown'
@@ -98,8 +133,12 @@
 				line.program.arguments.push(word.clone())
 			end 'argument'
 		end 'words'
-		if line.exe == "" then return refusedProfileLine("expected an executable")
-		if line.json and line.folded then return refusedProfileLine("{commandline.jsonFlag} and {commandline.foldedFlag} are two formats of one report: name one")
+		let runOptions = "{commandline.rateFlagPrefix}, {commandline.testTimeoutFlagPrefix}, {commandline.envPrefix}, {commandline.cwdPrefix} and {commandline.capturesFlagPrefix}"
+		let refusal = verbRefusal(line.verb, exe: line.exe, bothFormats: line.json and line.folded, arguments: line.program.arguments, runOptions: runOptions, describesRun: line.describesRun(), data: line.data)
+		if refusal.isSome() then return refusedProfileLine(refusal.unwrap())
+		if line.verb == commandline.reportVerb and line.data == "" 'nowhere'
+			return refusedProfileLine("'{commandline.reportVerb}' needs {commandline.dataFlagPrefix}<file>, the file that a CPU profile was written to")
+		end 'nowhere'
 		return ProfileParse.read(line)
 	end 'profileLineOf'
 
@@ -158,10 +197,35 @@
 		end 'holds'
 		var program = line.program.clone()
 		program.executable = launched.unwrap()
-		let request = debugger.ProfileRequest.make(program, timeoutMs: line.timeoutMs as DurationMs, captureGoal: line.captureGoal.clone(), rateHz: line.rateHz, minPercent: line.minPercent, format: line.format(), exitHold: holdValue(exitHoldVariable) == holdOn, loaderHold: holdValue(debugger.loaderHoldVariable) == holdOn)
+		let request = debugger.ProfileRequest.make(program, timeoutMs: line.runDeadlineMs() as DurationMs, captureGoal: line.captureGoal.clone(), rateHz: line.runRate(), minPercent: line.minPercent, format: line.format(), exitHold: holdValue(exitHoldVariable) == holdOn, loaderHold: holdValue(debugger.loaderHoldVariable) == holdOn)
 		return match consumes loadSidecar(exe) 'loaded'
 			loaded(reader, code) gives debugger.runProfile(request, reader: reader, code: code, scratches: scratches)
 			refused(reason) gives refuseProfile("{exe}: {reason}")
 		end 'loaded'
 	end 'profiled'
+
+	// profileReported starts nothing, so the executable may be of another target than the host's.
+	function profileReported(line ProfileCommandLine) returns ExitCode
+		return match consumes loadSidecar(line.exe) 'loaded'
+			loaded(reader, _) gives reportedAgainst(line, reader: reader)
+			refused(reason) gives refuseProfile("{line.exe}: {reason}")
+		end 'loaded'
+	end 'profileReported'
+
+	function reportedAgainst(line ProfileCommandLine, reader mxdbg.MxdbgReader) returns ExitCode
+		let held = mxdbg.MxcpuLayout.read(reader)
+		if not held.isSome() then return refuseProfile("{line.exe}: the debug info holds no layout of a CPU profile: rebuild it with this compiler")
+		var image as ByteArray
+		match consumes writtenData(line.data, absent: "no CPU profile at {line.data}") 'written'
+			read(bytes) then image = bytes
+			refused(reason) then return refuseProfile(reason)
+		end 'written'
+		let data = try mxdbg.MxcpuData.parse(image, layout: held.unwrap()) otherwise (e) 'unread'
+			return refuseProfile("{line.data}: {e.text()}")
+		end 'unread'
+		let report = try debugger.cpuReportOf(reader, data: data, executable: line.exe, minPercent: line.minPercent) otherwise (e) 'foreign'
+			return refuseProfile(e.text())
+		end 'foreign'
+		return debugger.writtenReport(report, format: line.format())
+	end 'reportedAgainst'
 #endif

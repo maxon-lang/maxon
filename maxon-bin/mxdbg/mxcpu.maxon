@@ -4,10 +4,6 @@
 
 let MxcpuDataExtension = ".mxcpu"
 
-export function mxcpuPathOf(path String) returns String
-	return "{path}{MxcpuDataExtension}"
-end 'mxcpuPathOf'
-
 export type MxcpuLayout
 	var magic as Count
 	var version as Count
@@ -69,6 +65,16 @@ export enum MxcpuStatus
 	aborted
 end 'MxcpuStatus'
 
+// MxcpuEnd is the end record of a file.
+export type MxcpuEnd
+	export var status as MxcpuStatus
+	export var durationNanos as Count
+
+	export static function make(status MxcpuStatus, durationNanos Count) returns MxcpuEnd
+		return MxcpuEnd{status: status, durationNanos: durationNanos}
+	end 'make'
+end 'MxcpuEnd'
+
 export typealias MxcpuFrames = Array with Count
 
 export type MxcpuSample
@@ -85,6 +91,8 @@ end 'MxcpuSample'
 export typealias MxcpuSamples = Array with MxcpuSample
 
 export union MxcpuReadError implements Error
+	// noHeader is a file that the runtime made and wrote nothing to yet, or whose header was cut short.
+	noHeader
 	notCpuProfile
 	unsupportedVersion(version Count)
 	invalidRate(rate Count)
@@ -100,6 +108,7 @@ export union MxcpuReadError implements Error
 
 	export function text() returns String
 		return match self 'reason'
+			noHeader gives "holds no profile: it ends before its header, as where the program was ended in its first tenth of a second"
 			notCpuProfile gives "not a {MxcpuDataExtension} file (bad magic)"
 			unsupportedVersion(version) gives "{MxcpuDataExtension} format version {version} is not the build's"
 			invalidRate(rate) gives "{MxcpuDataExtension} sampling rate {rate} is out of range"
@@ -120,19 +129,19 @@ export type MxcpuData
 	export var buildId as ByteArray
 	export var rate as Count
 	export var textBase as Count
-	export var status as MxcpuStatus
-	export var durationNanos as Count
-	export var cut as bool
+	// ended is none where the file is cut short before its end record.
+	export var ended as Option with MxcpuEnd
 	export var lostSamples as Count
 	export var samples as MxcpuSamples
 
-	export static function make(consumes buildId ByteArray, rate Count, textBase Count, status MxcpuStatus, durationNanos Count, cut bool, lostSamples Count, consumes samples MxcpuSamples) returns MxcpuData
-		return MxcpuData{buildId: buildId, rate: rate, textBase: textBase, status: status, durationNanos: durationNanos, cut: cut, lostSamples: lostSamples, samples: samples}
+	export static function make(consumes buildId ByteArray, rate Count, textBase Count, consumes ended Option with MxcpuEnd, lostSamples Count, consumes samples MxcpuSamples) returns MxcpuData
+		return MxcpuData{buildId: buildId, rate: rate, textBase: textBase, ended: ended, lostSamples: lostSamples, samples: samples}
 	end 'make'
 
 	export static function parse(image ByteArray, layout MxcpuLayout) returns MxcpuData throws MxcpuReadError
 		let total = image.count()
-		if total < layout.headerBytes or readQword(image, offset: layout.magicAt) != layout.magic then throw MxcpuReadError.notCpuProfile
+		if total < layout.headerBytes then throw MxcpuReadError.noHeader
+		if readQword(image, offset: layout.magicAt) != layout.magic then throw MxcpuReadError.notCpuProfile
 		let version = readQword(image, offset: layout.versionAt)
 		if version != layout.version then throw MxcpuReadError.unsupportedVersion(version)
 		let rate = readQword(image, offset: layout.rateAt)
@@ -143,9 +152,7 @@ export type MxcpuData
 		let allowedSampleFlags = layout.sampleTruncated or layout.sampleSystem or layout.sampleExternal
 		var samples = MxcpuSamples.create(0)
 		var lostSamples = 0 as Count
-		var status = MxcpuStatus.aborted
-		var durationNanos = 0 as Count
-		var sawEnd = false
+		var ended = Option.none as Option with MxcpuEnd
 		var at = layout.headerBytes
 		while at < total 'records'
 			if not wordFits(total, at: at, offset: layout.recTagAt) then break 'records'
@@ -179,15 +186,13 @@ export type MxcpuData
 				let finish = sumOf(at, b: layout.endBytes)
 				if finish > total then break 'records'
 				if finish != total then throw MxcpuReadError.trailing(finish, held: total)
-				status = endStatus
-				durationNanos = readQword(image, offset: sumOf(at, b: layout.endDurationAt))
-				sawEnd = true
+				ended = Option.some(MxcpuEnd.make(endStatus, durationNanos: readQword(image, offset: sumOf(at, b: layout.endDurationAt))))
 				at = finish
 			end 'endRec' else 'unknown'
 				throw MxcpuReadError.unknownRecord(tag)
 			end 'unknown'
 		end 'records'
-		return MxcpuData{buildId: readBuildId(image, offset: layout.buildIdAt), rate: rate, textBase: textBase, status: status, durationNanos: durationNanos, cut: not sawEnd, lostSamples: lostSamples, samples: samples}
+		return MxcpuData{buildId: readBuildId(image, offset: layout.buildIdAt), rate: rate, textBase: textBase, ended: ended, lostSamples: lostSamples, samples: samples}
 	end 'parse'
 
 	export function image(layout MxcpuLayout) returns ByteArray
@@ -211,16 +216,17 @@ export type MxcpuData
 			patchQword(out, offset: sumOf(at, b: layout.recTagAt), value: layout.recLost)
 			patchQword(out, offset: sumOf(at, b: layout.lostCountAt), value: lostSamples)
 		end 'lost'
-		if not cut 'endRec'
+		if ended.isSome() 'endRec'
+			let last = ended.clone().unwrap()
 			let at = out.count()
 			writeZeros(out, n: layout.endBytes)
 			patchQword(out, offset: sumOf(at, b: layout.recTagAt), value: layout.recEnd)
-			let statusWord = match status 'st'
+			let statusWord = match last.status 'st'
 				completed gives layout.completed
 				aborted gives layout.aborted
 			end 'st'
 			patchQword(out, offset: sumOf(at, b: layout.endStatusAt), value: statusWord)
-			patchQword(out, offset: sumOf(at, b: layout.endDurationAt), value: durationNanos)
+			patchQword(out, offset: sumOf(at, b: layout.endDurationAt), value: last.durationNanos)
 		end 'endRec'
 		return out
 	end 'image'

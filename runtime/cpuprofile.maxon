@@ -125,8 +125,8 @@
 	// cpuProfileStatusOffset is the status of the end record, which that code alone changes.
 	let cpuProfileStatusOffset = 248 as Count
 
-	// cpuProfileAskedOffset is set where MAXON_CPU_PROFILE asked for the profile, from before main to the end of the process: it is not the program's to stop,
-	// so no stop tells of a failed write.
+	// cpuProfileAskedOffset is set where MAXON_CPU_PROFILE asked for the profile, from before main to the end of the process: it is not the
+	// program's to stop, so no stop tells of a failed write.
 	let cpuProfileAskedOffset = 256 as Count
 
 	// The words of the accounts of what the threads use (useaccount.maxon): what threads whose accounts have ended used and nobody told, by a count
@@ -473,9 +473,9 @@
 		#endif
 	end 'profileCharacter'
 
-	// stopCpuProfile ends the profile that a start of the program's began, Go's pprof.StopCPUProfile, and comes back once its file has its end and is closed. One
-	// that MAXON_CPU_PROFILE asked for is none of the program's, and goes on to the exit. osError is the errno of the write that failed. No handler writes to the ring past setProfileRate, so the writer finds it whole and the ring is
-	// this one's to free.
+	// stopCpuProfile ends the profile that a start of the program's began, Go's pprof.StopCPUProfile, and comes back once its file has its end
+	// and is closed. One that MAXON_CPU_PROFILE asked for is none of the program's, and goes on to the exit. osError is the errno of the write
+	// that failed. No handler writes to the ring past setProfileRate, so the writer finds it whole and the ring is this one's to free.
 	function stopCpuProfile(sets osError Count) returns CpuProfileStop
 		osError = 0
 		let profile = __Raw.cpuProfileAddress()
@@ -499,6 +499,35 @@
 		profileUnlock(profile)
 		return CpuProfileStop.completed if osError == 0 else CpuProfileStop.failed
 	end 'stopCpuProfile'
+
+	// What cpuProfileStart gives: the ordinals of ProfileStart of the library's CpuProfile.maxon.
+	let ownProfileStarted = 0 as Count
+
+	let ownProfileRuns = 1 as Count
+
+	let ownProfileUnsupported = 2 as Count
+
+	// cpuProfileStart is CpuProfile.start.
+	function cpuProfileStart(path String, errorAddress Count) returns Count
+		var osError as Count
+		let started = startCpuProfile(path, rate: mxcpuDefaultRate, osError: osError)
+		#if os(macOS)
+			if osError == macosEnosys 'lacking'
+				succeed(errorAddress)
+				return ownProfileUnsupported
+			end 'lacking'
+		#endif
+		endWithError(errorAddress, osError: osError, table: openFailures())
+		return ownProfileRuns if started == CpuProfileStart.runs else ownProfileStarted
+	end 'cpuProfileStart'
+
+	// cpuProfileStop is CpuProfile.stop: whether a profile that the program itself started ran.
+	function cpuProfileStop(errorAddress Count) returns bool
+		var osError as Count
+		let stopped = stopCpuProfile(osError)
+		endWithCase(errorAddress, osError: osError, errorCase: managedFileWriteFailed)
+		return stopped != CpuProfileStop.noneRan
+	end 'cpuProfileStop'
 
 	// profileEndedAtExit ends the profile that runs as the program ends (exitProgram), with the status of its end record. The claimant of the exit
 	// claim runs it. An end by a failure waits for nothing without a bound: the failing thread, or one that never comes back, may hold what the

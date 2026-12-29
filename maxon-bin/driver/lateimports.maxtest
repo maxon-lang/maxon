@@ -23,6 +23,9 @@ let yieldsSource = "function main() returns ExitCode\n\tprint(\"hi\\n\")\n\tsche
 // profilesSource is printsSource with a start of a CPU profile, and none of what a stop calls.
 let profilesSource = "function main() returns ExitCode\n\tprint(\"hi\\n\")\n\tvar error as Count\n\t_ = startCpuProfile(\"p.mxcpu\", rate: 100, osError: error)\n\treturn 0\nend 'main'\n"
 
+// stopsProfileSource is printsSource with a start and a stop of a CPU profile, as a program names them.
+let stopsProfileSource = "function main() returns ExitCode\n\tprint(\"hi\\n\")\n\ttry CpuProfile.start(FilePath.init(\"p.mxcpu\")) otherwise ignore\n\ttry CpuProfile.stop() otherwise ignore\n\treturn 0\nend 'main'\n"
+
 let printsBound = ["_exit", "write", "pread", "openat", "fcntl", "mmap", "mprotect", "getpid", "clock_gettime_nsec_np", "__error", "pthread_key_create", "pthread_setspecific", "pthread_sigmask", "sigaltstack", "sigpending", "__sigaction", "__sigreturn", "poll", "kill", "proc_pidinfo", "sysctlbyname", "dlsym"]
 
 let printsLate = ["unlinkat", "close", "munmap", "issetugid", "nanosleep", "sched_yield", "pthread_attr_init", "pthread_attr_setstacksize", "pthread_attr_setdetachstate", "pthread_attr_destroy", "pthread_create", "pthread_self", "pthread_get_stackaddr_np", "pthread_get_stacksize_np", "pthread_kill", "pthread_mach_thread_np", "mach_timebase_info", "pthread_mutex_init", "pthread_mutex_lock", "pthread_mutex_unlock", "pthread_cond_init", "pthread_cond_wait", "pthread_cond_timedwait_relative_np", "pthread_cond_signal", "getrlimit", "ftruncate", "thread_info", "thread_policy_set"]
@@ -34,6 +37,10 @@ let yieldsLate = ["unlinkat", "close", "issetugid", "pthread_mach_thread_np", "m
 let profilesBound = ["_exit", "write", "pread", "openat", "fcntl", "mmap", "munmap", "mprotect", "getpid", "clock_gettime_nsec_np", "__error", "pthread_key_create", "pthread_setspecific", "pthread_sigmask", "sigaltstack", "sigpending", "__sigaction", "__sigreturn", "poll", "kill", "proc_pidinfo", "sysctlbyname", "dlsym"]
 
 let profilesLate = ["unlinkat", "close", "issetugid", "nanosleep", "sched_yield", "pthread_attr_init", "pthread_attr_setstacksize", "pthread_attr_setdetachstate", "pthread_attr_destroy", "pthread_create", "pthread_self", "pthread_get_stackaddr_np", "pthread_get_stacksize_np", "pthread_kill", "pthread_mach_thread_np", "mach_timebase_info", "pthread_mutex_init", "pthread_mutex_lock", "pthread_mutex_unlock", "pthread_cond_init", "pthread_cond_wait", "pthread_cond_timedwait_relative_np", "pthread_cond_signal", "getrlimit", "ftruncate", "thread_info", "thread_policy_set"]
+
+let stopsBound = ["_exit", "write", "pread", "openat", "fcntl", "mmap", "munmap", "mprotect", "getpid", "clock_gettime_nsec_np", "nanosleep", "__error", "sched_yield", "pthread_key_create", "pthread_setspecific", "pthread_self", "pthread_mach_thread_np", "pthread_sigmask", "pthread_mutex_init", "pthread_mutex_lock", "pthread_mutex_unlock", "pthread_cond_init", "pthread_cond_wait", "pthread_cond_signal", "sigaltstack", "sigpending", "__sigaction", "__sigreturn", "poll", "kill", "sysctl", "proc_pidinfo", "sysctlbyname", "thread_info", "dlsym"]
+
+let stopsLate = ["unlinkat", "close", "issetugid", "pthread_attr_init", "pthread_attr_setstacksize", "pthread_attr_setdetachstate", "pthread_attr_destroy", "pthread_create", "pthread_get_stackaddr_np", "pthread_get_stacksize_np", "pthread_kill", "mach_timebase_info", "pthread_cond_timedwait_relative_np", "getrlimit", "ftruncate", "thread_policy_set"]
 
 // boundNames are the libSystem functions that the loader binds as it loads the Mach-O image, in the order of their slots.
 function boundNames(image ByteArray) returns StringArray
@@ -83,14 +90,15 @@ function requireImports(image LinkedImage, bound StringArray, late StringArray, 
 	if not String.from(image.bytes.clone()).contains(String.from(lateTable(late))) then panic("late imports: {what} has no table of the late functions that lists {late.joined(separator: " ")}")
 end 'requireImports'
 
-test 'the loader binds no function of libSystem that only a CPU profile calls, in a program without the scheduler, with it, and with a start of a profile'
+test 'the loader binds no function of libSystem that only a CPU profile calls, in a program without the scheduler, with it, with a start of a profile, and with a start and a stop'
 	var made = TestDirectory.make("late-imports", of: "hellos")
 	let platform = ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.macos)
 	requireImports(runtimeTestImage(made, platform: platform, name: "prints", source: printsSource), bound: printsBound, late: printsLate, what: "a program that prints")
 	requireImports(runtimeTestImage(made, platform: platform, name: "yields", source: yieldsSource), bound: yieldsBound, late: yieldsLate, what: "a program that prints and yields")
 	requireImports(runtimeTestImage(made, platform: platform, name: "profiles", source: profilesSource), bound: profilesBound, late: profilesLate, what: "a program that starts a profile")
+	requireImports(runtimeTestImage(made, platform: platform, name: "stops", source: stopsProfileSource), bound: stopsBound, late: stopsLate, what: "a program that starts a profile and stops it")
 	made.ended()
-end 'the loader binds no function of libSystem that only a CPU profile calls, in a program without the scheduler, with it, and with a start of a profile'
+end 'the loader binds no function of libSystem that only a CPU profile calls, in a program without the scheduler, with it, with a start of a profile, and with a start and a stop'
 
 // The instructions by which a call of a libSystem function takes its address from a word of the data: adrp of the word's page, and ldr of the word.
 let adrpMask = 0x9F000000 as Count

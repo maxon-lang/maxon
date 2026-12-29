@@ -1,0 +1,77 @@
+// CpuProfile.start and CpuProfile.stop, each error by its case and its words. A start while a profile runs is refused and the first runs on, which
+// the samples that come after it show. A start that the system refuses the file of leaves nothing to stop, and the file that is there as it was. After a
+// stop another profile starts.
+// with: runtime/cpuprofiles
+// with: runtime/looks
+// with: runtime/signals
+// with: runtime/threads
+// with: runtime/watches
+// unsupported-targets: wasm32-wasi
+//> a stop with none: notRunning, this program has started no CPU profile
+//> the first start: done
+//> a second start: alreadyRunning, a CPU profile already runs in this process
+//> the first profile is sampled after it: yes
+//> the stop: done
+//> a second stop: notRunning, this program has started no CPU profile
+//> a file that exists: fileNotMade, the profile's file cannot be made: alreadyExists
+//> it is as it was: yes
+//> a directory that does not exist: fileNotMade, the profile's file cannot be made: notFound
+//> a stop after them: notRunning, this program has started no CPU profile
+//> the next start: done
+//> its profile is sampled: yes
+//> its stop: done
+
+let testPath = "own.mxcpu"
+
+let testOther = "other.mxcpu"
+
+function main() returns ExitCode
+	#if os(Windows) or os(Linux) or os(macOS)
+		testStops("a stop with none")
+		testStarts("the first start", path: testPath)
+		testStarts("a second start", path: testOther)
+		testComputes()
+		print("the first profile is sampled after it: yes\n")
+		testStops("the stop")
+		testStops("a second stop")
+		var whole as Count
+		_ = fileRead(testPath, length: whole)
+		testStarts("a file that exists", path: testPath)
+		var after as Count
+		_ = fileRead(testPath, length: after)
+		reportIs("it is as it was", ok: after == whole)
+		testStarts("a directory that does not exist", path: "none/{testPath}")
+		testStops("a stop after them")
+		testStarts("the next start", path: testOther)
+		testComputes()
+		print("its profile is sampled: yes\n")
+		testStops("its stop")
+		fileRemoved(testPath)
+		fileRemoved(testOther)
+	#endif
+	return 0
+end 'main'
+
+#if os(Windows) or os(Linux) or os(macOS)
+	function testStarts(what String, path String)
+		try CpuProfile.start(FilePath.init(path)) otherwise (e) 'refused'
+			print("{what}: {e.name}, {e.text()}\n")
+			return
+		end 'refused'
+		print("{what}: done\n")
+	end 'testStarts'
+
+	function testStops(what String)
+		try CpuProfile.stop() otherwise (e) 'refused'
+			print("{what}: {e.name}, {e.text()}\n")
+			return
+		end 'refused'
+		print("{what}: done\n")
+	end 'testStops'
+
+	// testComputes ends once a sample of it is taken, and with a panic where none comes. The call past computesUntilSampled keeps its frame record.
+	function testComputes()
+		computesUntilSampled(__Raw.codeAddress("testComputes"), samples: 1)
+		_ = monotonicNanos()
+	end 'testComputes'
+#endif
