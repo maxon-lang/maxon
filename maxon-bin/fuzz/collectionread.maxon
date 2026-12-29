@@ -1,0 +1,353 @@
+// The cell of the table of collections (collectionforms.maxon) that the text of a case holds, read from its syntax tree and the
+// declarations it writes, never from what the generator says it wrote, as heldread.maxon reads one of the first table. The
+// collection is what 'a' is declared as, the destination what the last statement reads, what is held the expression put there,
+// and the change the statements between the two, which meet 'a'. A text that does not say one of them is unrecognised.
+
+union CollectionReading
+	cell(collection LibraryCollection, held CollectionHeld, change CollectionChange, destination CollectionDestination)
+	unrecognised(why String)
+end 'CollectionReading'
+
+typealias CollectionReadings = Array with CollectionReading
+
+// collectionReadings reads the cell of each of the case functions of a program of the table of collections.
+function collectionReadings(source String, cases StringList) returns CollectionReadings
+	let program = ReadProgram.of(source)
+	var out = CollectionReadings.create(0)
+	for name in cases 'cases'
+		out.push(collectionReading(program, name: name))
+	end 'cases'
+	return out
+end 'collectionReadings'
+
+function collectionReading(program ReadProgram, name String) returns CollectionReading
+	return try readCollectionCell(program, name: name) otherwise (unread) 'unread'
+		return CollectionReading.unrecognised(unread.reason())
+	end 'unread'
+end 'collectionReading'
+
+// typeWritten is the name of the type of a collection, as a declaration writes it.
+function typeWritten(collection LibraryCollection) returns String
+	return match collection 'collection'
+		array gives "Array"
+		fixedArray gives "FixedArray"
+		list gives "List"
+		map gives "Map"
+		set gives "Set"
+		slots gives "Slots"
+		slotMap gives "SlotMap"
+		cell gives "Cell"
+		table gives "Table"
+		sideTable gives "SideTable"
+		text gives "String"
+		jsonDoc gives "JsonDoc"
+	end 'collection'
+end 'typeWritten'
+
+// collectionNamed is the collection of the type that name writes, itself or through the typealias of an instance.
+function collectionNamed(program ReadProgram, name String) returns LibraryCollection throws Unread
+	var written = name.clone()
+	var slot as Count
+	if program.aliases.find(name, slot: slot) 'alias'
+		let instance = program.aliases.valueAt(slot).instance
+		if instance != 0 then written = ast.typeRefName(program.parsed.tree, id: instance).clone()
+	end 'alias'
+	for collection in LibraryCollection.allCases 'collections'
+		if typeWritten(collection) == written then return collection
+	end 'collections'
+	throw Unread.unrecognised("'{written}' is no collection of the table")
+end 'collectionNamed'
+
+// methodOf is the name of the method that a call calls, and empty where it calls none.
+function methodOf(program ReadProgram, call ast.NodeID) returns String
+	if program.kindOf(call) != ast.NodeKind.callExpr then return ""
+	let callee = ast.callExprCallee(program.parsed.tree, id: call)
+	if program.kindOf(callee) != ast.NodeKind.memberExpr then return ""
+	return ast.memberExprName(program.parsed.tree, id: callee).clone()
+end 'methodOf'
+
+// receiverOf is the name that a call of a method is made on.
+function receiverOf(program ReadProgram, call ast.NodeID) returns String
+	let callee = ast.callExprCallee(program.parsed.tree, id: call)
+	return program.nameOf(ast.memberExprObj(program.parsed.tree, id: callee))
+end 'receiverOf'
+
+function argumentValuesOf(program ReadProgram, call ast.NodeID) returns ast.NodeIDList
+	var out = ast.NodeIDList.create(0)
+	for arg in program.listed(ast.callExprArgsRef(program.parsed.tree, id: call)) 'args'
+		out.push(ast.argValue(program.parsed.tree, id: arg))
+	end 'args'
+	return out
+end 'argumentValuesOf'
+
+// unwrapped is the call that a try is over, or e itself.
+function unwrapped(program ReadProgram, e ast.NodeID) returns ast.NodeID
+	if program.kindOf(e) == ast.NodeKind.tryExpr then return ast.tryExprE(program.parsed.tree, id: e)
+	return e
+end 'unwrapped'
+
+function collectionOf(program ReadProgram, body HeldBody) returns LibraryCollection throws Unread
+	let made = try body.initOf("a")
+	if program.kindOf(made) != ast.NodeKind.callExpr then throw Unread.unrecognised("'a' is made by no call")
+	let method = methodOf(program, call: made)
+	if method == "create" then return try collectionNamed(program, name: receiverOf(program, call: made))
+	if method == "side" then return LibraryCollection.sideTable
+	let declared = program.calleeOf(made)
+	if not declared.isSome() then throw Unread.unrecognised("'a' is made by what is not read")
+	return try collectionNamed(program, name: ast.typeRefName(program.parsed.tree, id: declared.unwrap().returnsRef))
+end 'collectionOf'
+
+// isMadeHere is whether e makes the collection that it reads: it calls a function that is given the pick alone, or makes a
+// side table.
+function isMadeHere(program ReadProgram, e ast.NodeID) returns bool
+	for node in program.subtree(e) 'nodes'
+		if program.kindOf(node) != ast.NodeKind.callExpr then continue 'nodes'
+		if methodOf(program, call: node) == "side" then return true
+		let declared = program.calleeOf(node)
+		if not declared.isSome() then continue 'nodes'
+		let params = declared.unwrap().params.clone()
+		if params.count() == 1 and params.get(0).name == "pick" then return true
+	end 'nodes'
+	return false
+end 'isMadeHere'
+
+// collectionHeldOf is what the expression e gives of a collection.
+function collectionHeldOf(program ReadProgram, body HeldBody, e ast.NodeID) returns CollectionHeld throws Unread
+	let kind = program.kindOf(e)
+	if kind == ast.NodeKind.nameExpr then return try collectionHeldOf(program, body: body, e: try body.initOf(program.nameOf(e)))
+	if kind == ast.NodeKind.castExpr 'cast'
+		if program.kindOf(ast.castExprE(program.parsed.tree, id: e)) == ast.NodeKind.closureExpr then return CollectionHeld.closure
+		throw Unread.unrecognised("a cast of what is no closure is held")
+	end 'cast'
+	let call = unwrapped(program, e: e)
+	if program.kindOf(call) != ast.NodeKind.callExpr then throw Unread.unrecognised("what is held is a {program.kindOf(call).name}")
+	let method = methodOf(program, call: call)
+	if method == "get" or method == "held" then return CollectionHeld.element
+	if method == "key" or method == "insert" or method == "push" or method == "add" then return CollectionHeld.key
+	if method == "current" then return CollectionHeld.entry
+	if method == "slice" or method == "sliceBytes" or method == "keys" then return CollectionHeld.view
+	if method == "createIterator" then return CollectionHeld.cursor
+	if method == "make" then return CollectionHeld.holder
+	let declared = program.calleeOf(call)
+	if method != "" or not declared.isSome() then throw Unread.unrecognised("what is held comes from a call that is not read")
+	let decl = declared.unwrap()
+	if decl.resultMode != "borrowed" then throw Unread.unrecognised("what is held comes from '{decl.name}', which lends nothing")
+	let result = ast.typeRefName(program.parsed.tree, id: decl.returnsRef)
+	if result == "ArrayView" then return CollectionHeld.view
+	if result == "String" then return CollectionHeld.element
+	throw Unread.unrecognised("'{decl.name}' lends a {result}")
+end 'collectionHeldOf'
+
+// changeOfMethod is the change that a method of a collection makes, by its name.
+function changeOfMethod(method String) returns CollectionChange throws Unread
+	if method == "push" or method == "append" or method == "insert" or method == "put" or method == "fill" or method == "add" then return CollectionChange.inserted
+	if method == "pop" or method == "removeLast" or method == "remove" or method == "take" then return CollectionChange.removed
+	if method == "clear" then return CollectionChange.cleared
+	if method == "set" or method == "upsert" or method == "replace" then return CollectionChange.replacedElement
+	if method == "swap" then return CollectionChange.reordered
+	if method == "reserve" or method == "extend" then return CollectionChange.grown
+	if method == "drain" then return CollectionChange.drained
+	throw Unread.unrecognised("the method '{method}' is not one that is known to change its receiver")
+end 'changeOfMethod'
+
+// changeAt is the change that a statement makes of the collection target, and none where it meets another.
+function changeAt(program ReadProgram, statement ast.NodeID, target String) returns Option with CollectionChange throws Unread
+	let kind = program.kindOf(statement)
+	if kind == ast.NodeKind.assignStmt 'assigned'
+		if program.nameOf(ast.assignStmtTarget(program.parsed.tree, id: statement)) != target then return Option.none
+		return Option.some(CollectionChange.replacedWhole)
+	end 'assigned'
+	var e = 0 as ast.NodeID
+	if kind == ast.NodeKind.forStmt 'drain'
+		e = ast.forStmtFrom(program.parsed.tree, id: statement)
+	end 'drain' else if kind == ast.NodeKind.discardStmt 'discarded'
+		e = ast.discardStmtValue(program.parsed.tree, id: statement)
+	end 'discarded' else if kind == ast.NodeKind.exprStmt 'called'
+		e = ast.exprStmtE(program.parsed.tree, id: statement)
+	end 'called' else 'other'
+		throw Unread.unrecognised("a {kind.name} stands between what is held and its read")
+	end 'other'
+	let call = unwrapped(program, e: e)
+	let method = methodOf(program, call: call)
+	if method != "" 'method'
+		if receiverOf(program, call: call) != target then return Option.none
+		return Option.some(try changeOfMethod(method))
+	end 'method'
+	if program.kindOf(call) != ast.NodeKind.callExpr then throw Unread.unrecognised("the statement before the read calls nothing")
+	let declared = program.calleeOf(call)
+	if not declared.isSome() then throw Unread.unrecognised("the statement before the read calls what is not declared")
+	let params = declared.unwrap().params.clone()
+	if params.count() != 1 or params.get(0).convention != "consumes" then throw Unread.unrecognised("the call before the read consumes nothing")
+	if program.nameOf(try onlyArgument(program, call: call)) != target then return Option.none
+	return Option.some(CollectionChange.movedWhole)
+end 'changeAt'
+
+// changeOf is the change that the statements make of target. A side table grows with its table, which a statement before
+// pushes to.
+function changeOf(program ReadProgram, statements ast.NodeIDList, target String) returns CollectionChange throws Unread
+	var met = Option.none as Option with CollectionChange
+	for statement in statements 'statements'
+		let change = try changeAt(program, statement: statement, target: target)
+		if not change.isSome() then continue 'statements'
+		if met.isSome() then throw Unread.unrecognised("two statements change '{target}'")
+		met = change
+	end 'statements'
+	if not met.isSome() then throw Unread.unrecognised("no statement changes '{target}'")
+	return met.unwrap()
+end 'changeOf'
+
+// changeBetween is the change between the value and its read: the end of the collection where the statement of the value
+// makes it and no statement meets it.
+function changeBetween(program ReadProgram, between ast.NodeIDList, value ast.NodeID) returns CollectionChange throws Unread
+	var statements = ast.NodeIDList.create(0)
+	for statement in between 'between'
+		if not isSleep(program, statement: statement) then statements.push(statement)
+	end 'between'
+	if statements.count() > 0 then return try changeOf(program, statements: statements, target: "a")
+	if not isMadeHere(program, e: value) then throw Unread.unrecognised("no statement changes the collection, which the statement of the value does not make")
+	return CollectionChange.ended
+end 'changeBetween'
+
+// statementsFrom are the statements of the body after the one at first and before the one at finish.
+function statementsFrom(body HeldBody, first Count, finish Count) returns ast.NodeIDList throws Unread
+	var out = ast.NodeIDList.create(0)
+	for at in table.successor(first) upto finish 'between'
+		out.push(try body.statementAt(at))
+	end 'between'
+	return out
+end 'statementsFrom'
+
+// nameRead is the name that the read reads: the argument of the first call of its expression that is given a name alone.
+function nameRead(program ReadProgram, read ast.NodeID) returns String throws Unread
+	for node in program.subtree(read) 'nodes'
+		if program.kindOf(node) != ast.NodeKind.callExpr then continue 'nodes'
+		if program.nameOf(ast.callExprCallee(program.parsed.tree, id: node)) == "print" then continue 'nodes'
+		let args = argumentValuesOf(program, call: node)
+		if args.count() == 1 and program.kindOf(args.get(0)) == ast.NodeKind.nameExpr then return program.nameOf(args.get(0))
+	end 'nodes'
+	throw Unread.unrecognised("the read reads no name")
+end 'nameRead'
+
+// cellKept is the cell of the value that the statement at declared keeps in the destination until the one at readAt.
+function cellKept(program ReadProgram, body HeldBody, collection LibraryCollection, value ast.NodeID, declared Count, readAt Count, destination CollectionDestination) returns CollectionReading throws Unread
+	let between = try statementsFrom(body, first: declared, finish: readAt)
+	return CollectionReading.cell(collection, held: try collectionHeldOf(program, body: body, e: value), change: try changeBetween(program, between: between, value: value), destination: destination)
+end 'cellKept'
+
+// readPrinted reads a case whose last statement, at readAt, reads a name or awaits a promise.
+function readPrinted(program ReadProgram, body HeldBody, collection LibraryCollection, readAt Count) returns CollectionReading throws Unread
+	let read = try body.statementAt(readAt)
+	for node in program.subtree(read) 'nodes'
+		if program.kindOf(node) != ast.NodeKind.awaitExpr then continue 'nodes'
+		let kept = try awaitedValue(program, body: body, e: ast.awaitExprE(program.parsed.tree, id: node))
+		return try cellKept(program, body: body, collection: collection, value: kept.value, declared: kept.statement, readAt: readAt, destination: CollectionDestination.coroutine)
+	end 'nodes'
+	let name = try nameRead(program, read: read)
+	return try cellKept(program, body: body, collection: collection, value: try body.initOf(name), declared: try body.declarationOf(program, name: name), readAt: readAt, destination: CollectionDestination.bound)
+end 'readPrinted'
+
+// readArgument reads a case whose last statement gives a function what is held and a call that changes the collection.
+function readArgument(program ReadProgram, body HeldBody, collection LibraryCollection, call ast.NodeID) returns CollectionReading throws Unread
+	let args = argumentValuesOf(program, call: call)
+	if args.count() != 2 then throw Unread.unrecognised("the last statement calls with {args.count()} arguments")
+	let value = args.get(0)
+	let held = try collectionHeldOf(program, body: body, e: value)
+	let changing = args.get(1)
+	if program.kindOf(changing) != ast.NodeKind.callExpr 'none'
+		let change = try changeBetween(program, between: ast.NodeIDList.create(0), value: value)
+		return CollectionReading.cell(collection, held: held, change: change, destination: CollectionDestination.argument)
+	end 'none'
+	let declared = program.calleeOf(changing)
+	if not declared.isSome() then throw Unread.unrecognised("the second argument calls what is not declared")
+	let decl = declared.unwrap()
+	let given = argumentValuesOf(program, call: changing)
+	let changed = try given.get(0) otherwise throw Unread.unrecognised("the second argument is given nothing")
+	if program.nameOf(changed) != "a" then throw Unread.unrecognised("the second argument changes no 'a'")
+	let first = (try decl.params.get(0) otherwise throw Unread.unrecognised("'{decl.name}' takes nothing")).clone()
+	if first.convention == "consumes" then return CollectionReading.cell(collection, held: held, change: CollectionChange.movedWhole, destination: CollectionDestination.argument)
+	var statements = ast.NodeIDList.create(0)
+	for statement in program.listed(decl.body) 'inner'
+		if program.kindOf(statement) != ast.NodeKind.returnStmt then statements.push(statement)
+	end 'inner'
+	return CollectionReading.cell(collection, held: held, change: try changeOf(program, statements: statements, target: first.name), destination: CollectionDestination.argument)
+end 'readArgument'
+
+// handedBy is what the print of a loop's body reads of its variable: what a walk of the source hands it.
+function handedBy(program ReadProgram, collection LibraryCollection, variable String, read ast.NodeID) returns CollectionHeld throws Unread
+	var first = false
+	var second = false
+	var whole = false
+	for node in program.subtree(read) 'nodes'
+		let kind = program.kindOf(node)
+		if kind == ast.NodeKind.memberExpr and program.nameOf(ast.memberExprObj(program.parsed.tree, id: node)) == variable 'part'
+			let member = ast.memberExprName(program.parsed.tree, id: node)
+			if member == "0" then first = true
+			if member == "1" then second = true
+		end 'part' else if kind == ast.NodeKind.nameExpr and program.nameOf(node) == variable 'name'
+			whole = true
+		end 'name'
+	end 'nodes'
+	if first and second then return CollectionHeld.entry
+	if first then return CollectionHeld.key
+	if second then return CollectionHeld.element
+	if not whole or collection == LibraryCollection.map then throw Unread.unrecognised("the body prints nothing that the loop hands it")
+	return CollectionHeld.element
+end 'handedBy'
+
+// handedSource is what is held where the loop hands it: a view that is walked, or what the print reads of the variable.
+function handedSource(program ReadProgram, body HeldBody, source ast.NodeID, handed CollectionHeld) returns CollectionHeld throws Unread
+	let call = unwrapped(program, e: source)
+	if program.kindOf(call) != ast.NodeKind.callExpr then return handed
+	if methodOf(program, call: call) == "side" then return handed
+	let declared = program.calleeOf(call)
+	// A call that lends nothing makes the collection.
+	if declared.isSome() and declared.unwrap().resultMode != "borrowed" then return handed
+	return try collectionHeldOf(program, body: body, e: source)
+end 'handedSource'
+
+// readWalked reads a case whose last statement is a for, whose body reads what the loop hands it or what it binds itself.
+function readWalked(program ReadProgram, body HeldBody, collection LibraryCollection, loop ast.NodeID) returns CollectionReading throws Unread
+	var inner = program.listed(ast.forStmtBodyRef(program.parsed.tree, id: loop))
+	if inner.count() < 2 then throw Unread.unrecognised("the loop's body has no read and break")
+	let ends = inner.pop()
+	if program.kindOf(ends) != ast.NodeKind.breakStmt then throw Unread.unrecognised("the loop's body does not end in a break")
+	let readAt = inner.count() - 1
+	let source = ast.forStmtFrom(program.parsed.tree, id: loop)
+	var locals = body.clone()
+	var binds = false
+	for statement in inner 'inner'
+		if program.kindOf(statement) != ast.NodeKind.letStmt then continue 'inner'
+		let name = ast.letStmtName(program.parsed.tree, id: statement).clone()
+		if name == "r" then binds = true
+		locals.inits.insert(name, value: ast.letStmtInit(program.parsed.tree, id: statement))
+	end 'inner'
+	locals.statements = inner.clone()
+	if binds 'inside'
+		if program.nameOf(source) != "a" then throw Unread.unrecognised("the loop around what is held walks no 'a'")
+		return try cellKept(program, body: locals, collection: collection, value: try locals.initOf("r"), declared: try locals.declarationOf(program, name: "r"), readAt: readAt, destination: CollectionDestination.walked)
+	end 'inside'
+	var between = ast.NodeIDList.create(0)
+	for at in 0 upto readAt 'between'
+		between.push(inner.get(at))
+	end 'between'
+	let handed = try handedBy(program, collection: collection, variable: ast.forStmtVar(program.parsed.tree, id: loop), read: inner.get(readAt))
+	let held = try handedSource(program, body: body, source: source, handed: handed)
+	return CollectionReading.cell(collection, held: held, change: try changeBetween(program, between: between, value: source), destination: CollectionDestination.walked)
+end 'readWalked'
+
+// readCollectionCell reads the cell of the case whose function is name.
+function readCollectionCell(program ReadProgram, name String) returns CollectionReading throws Unread
+	let decl = try program.functionNamed(name)
+	let body = HeldBody.of(program, decl: decl, given: NameNodes.new())
+	let count = body.statements.count()
+	if count == 0 then throw Unread.unrecognised("the function of the case has no statement")
+	let readAt = count - 1
+	let last = try body.statementAt(readAt)
+	let collection = try collectionOf(program, body: body)
+	if program.kindOf(last) == ast.NodeKind.forStmt then return try readWalked(program, body: body, collection: collection, loop: last)
+	if program.kindOf(last) != ast.NodeKind.exprStmt then throw Unread.unrecognised("the last statement is a {program.kindOf(last).name}")
+	let call = ast.exprStmtE(program.parsed.tree, id: last)
+	if program.kindOf(call) != ast.NodeKind.callExpr then throw Unread.unrecognised("the last statement calls nothing")
+	if program.nameOf(ast.callExprCallee(program.parsed.tree, id: call)) == "print" then return try readPrinted(program, body: body, collection: collection, readAt: readAt)
+	return try readArgument(program, body: body, collection: collection, call: call)
+end 'readCollectionCell'

@@ -146,11 +146,11 @@ end 'the ownership lane fails two forms of a program that get other codes for a 
 
 // cellFaults are what the check of a program of cells says against what each states: an error that its cell does not carry or
 // that no cell owns, or a cell that is to be refused and gets no error of its code.
-function cellFaults(impossible bool, calm bool, pick fuzz.HeldPick) returns String
+function cellFaults(of fuzz.FormTable, impossible bool, calm bool, pick fuzz.HeldPick) returns String
 	var process = TestProcess.start()
 	var options = FuzzOptions.new(process.options(checkoutHome()))
 	options.lane = FuzzLane.ownership
-	let program = fuzz.generateHeldCells(impossible, calm: calm, pick: pick, library: checkoutLibrary(options))
+	let program = fuzz.generateHeldCells(of, impossible: impossible, calm: calm, pick: pick, library: checkoutLibrary(options))
 	let checked = unitsRun(options, source: program.source, runs: false)
 	var said = ast.StringList.create(0)
 	codesSaid(checked, cases: program.cases, said: said)
@@ -179,16 +179,101 @@ function cellFaults(impossible bool, calm bool, pick fuzz.HeldPick) returns Stri
 end 'cellFaults'
 
 // neighbourFaults are the cellFaults of the cells of a sort, as they are and calmed.
-function neighbourFaults(impossible bool, pick fuzz.HeldPick) returns String
-	return "{cellFaults(impossible, calm: false, pick: pick)}{cellFaults(impossible, calm: true, pick: pick)}"
+function neighbourFaults(of fuzz.FormTable, impossible bool, pick fuzz.HeldPick) returns String
+	return "{cellFaults(of, impossible: impossible, calm: false, pick: pick)}{cellFaults(of, impossible: impossible, calm: true, pick: pick)}"
 end 'neighbourFaults'
 
 test 'a cell of each arm of the table of forms that is impossible is refused with its code whatever becomes of its lender'
-	let faults = neighbourFaults(true, pick: fuzz.HeldPick.arms)
+	let faults = neighbourFaults(fuzz.FormTable.held, impossible: true, pick: fuzz.HeldPick.arms)
 	if faults != "" then panic("fuzz: {faults}")
 end 'a cell of each arm of the table of forms that is impossible is refused with its code whatever becomes of its lender'
 
 test 'a written cell of each arm of the table of forms is refused with its code or accepted, and accepted calmed'
-	let faults = neighbourFaults(false, pick: fuzz.HeldPick.arms)
+	let faults = neighbourFaults(fuzz.FormTable.held, impossible: false, pick: fuzz.HeldPick.arms)
 	if faults != "" then panic("fuzz: {faults}")
 end 'a written cell of each arm of the table of forms is refused with its code or accepted, and accepted calmed'
+
+test 'a cell of each arm of the table of collections that is impossible is refused with its code whatever changes its collection'
+	let faults = neighbourFaults(fuzz.FormTable.collections, impossible: true, pick: fuzz.HeldPick.arms)
+	if faults != "" then panic("fuzz: {faults}")
+end 'a cell of each arm of the table of collections that is impossible is refused with its code whatever changes its collection'
+
+test 'a written cell of each arm of the table of collections is refused with its code or accepted, and accepted calmed'
+	let faults = neighbourFaults(fuzz.FormTable.collections, impossible: false, pick: fuzz.HeldPick.arms)
+	if faults != "" then panic("fuzz: {faults}")
+end 'a written cell of each arm of the table of collections is refused with its code or accepted, and accepted calmed'
+
+// builtinLenders are the types whose rows of the built-in tables carry the fact that a method lends.
+function builtinLenders() returns ast.StringList
+	let path = try FilePath.from("../ast/builtins_functions.tsv") otherwise panic("fuzz: the built-in table's path")
+	let text = try File.readText(path) otherwise panic("fuzz: the built-in table is not read")
+	var out = ast.StringList.create(0)
+	for line in text.split("\n") 'rows'
+		let cells = line.split("\t")
+		if cells.count() < 9 then continue 'rows'
+		if not cells.get(8).split(" ").contains("lends") then continue 'rows'
+		let owner = cells.get(1)
+		if not out.contains(owner) then out.push(owner.clone())
+	end 'rows'
+	return out
+end 'builtinLenders'
+
+// declaredName is the name that the header of a declaration gives after word, up to what follows it.
+function nameAfter(line String, word String) returns Option with String
+	let words = line.split(" ")
+	for (at, one) in words.enumerated() 'words'
+		if one != word then continue 'words'
+		let next = try at + 1 otherwise panic("fuzz: a line past memory")
+		let named = try words.get(next) otherwise return Option.none
+		return Option.some((try named.split("(").get(0) otherwise panic("fuzz: a declaration of no name")).clone())
+	end 'words'
+	return Option.none
+end 'nameAfter'
+
+// libraryLenders are the types, or the functions of no type, of the library's public declarations that give a borrowed
+// result, read from the text: a declaration of no indent names the type of the public functions below it.
+function libraryLenders() returns ast.StringList
+	var errs = diag.ErrorList.create(0)
+	var out = ast.StringList.create(0)
+	for source in project.sourceFiles("../../stdlib", errs: errs) 'files'
+		let path = try FilePath.from(source) otherwise panic("fuzz: a library file's path")
+		var owner = ""
+		for line in (try File.readText(path) otherwise panic("fuzz: {source} is not read")).split("\n") 'lines'
+			if not line.startsWith("\t") 'header'
+				for word in ["type", "extension", "interface", "union", "enum"] 'kinds'
+					match nameAfter(line, word: word) 'named'
+						some(name) then owner = name.clone()
+						none then continue 'kinds'
+					end 'named'
+				end 'kinds'
+			end 'header'
+			if not line.contains("public function") or not line.contains("returns borrowed") then continue 'lines'
+			let name = owner.clone() if line.startsWith("\t") else nameAfter(line, word: "function").unwrap()
+			if not out.contains(name) then out.push(name)
+		end 'lines'
+	end 'files'
+	if errs.count() > 0 then panic("fuzz: the library cannot be listed")
+	return out
+end 'libraryLenders'
+
+test 'every declaration that lends is of a collection of the table of forms, or is named as none'
+	var lenders = builtinLenders()
+	for name in libraryLenders() 'library'
+		if not lenders.contains(name) then lenders.push(name.clone())
+	end 'library'
+	var excepted = ast.StringList.create(0)
+	for exception in fuzz.lendingExceptions() 'exceptions'
+		excepted.push(exception.name.clone())
+	end 'exceptions'
+	var faults = ""
+	for name in lenders 'lenders'
+		if not fuzz.isLendingType(name) and not excepted.contains(name) then faults = "{faults}\n{name} lends, and no member of the table of collections or exception names it"
+	end 'lenders'
+	for name in fuzz.lendingTypeNames() 'members'
+		if not lenders.contains(name) then faults = "{faults}\n{name} is of a member of the table of collections and lends nothing"
+	end 'members'
+	for name in excepted 'stale'
+		if not lenders.contains(name) then faults = "{faults}\n{name} is excepted from the table of collections and lends nothing"
+	end 'stale'
+	if faults != "" then panic("fuzz: {faults}")
+end 'every declaration that lends is of a collection of the table of forms, or is named as none'

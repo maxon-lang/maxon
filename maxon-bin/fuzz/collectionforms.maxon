@@ -1,0 +1,1077 @@
+// The second table of forms, over the collections of the library: a cell is a collection, what of it is held, the kind of
+// change it meets and where what is held is kept until it is read. Its answers and its turn are those of the first table
+// (heldforms.maxon), and its text is composed of a fragment of each axis. Truth is docs/SUBSET.md: what a collection lends
+// holds it, so every change of it while that is read is refused, and what holds nothing of it, a key that is a value or a run
+// of a table's keys, is kept.
+
+// LibraryCollection is a type of the library that lends an element or a view. ArrayView is none: it changes nothing, so it is what is
+// held of an Array or a FixedArray. The raw buffers, slot arrays and cursors are none: a program may not name them.
+// lendingTypes holds the members to the declarations that lend.
+enum LibraryCollection
+	array = "an Array"
+	fixedArray = "a FixedArray"
+	list = "a List"
+	map = "a Map"
+	set = "a Set"
+	slots = "a Slots"
+	slotMap = "a SlotMap"
+	cell = "a Cell"
+	table = "a Table"
+	sideTable = "a SideTable"
+	text = "a String"
+	jsonDoc = "a JsonDoc"
+end 'LibraryCollection'
+
+// CollectionHeld is what is held of a collection.
+enum CollectionHeld
+	element = "a lent element"
+	key = "a key"
+	entry = "a lent entry of a key and a value"
+	view = "a view"
+	cursor = "a cursor"
+	holder = "a record of a cursor or a view"
+	closure = "a closure that reads the collection"
+end 'CollectionHeld'
+
+// CollectionChange is a kind of change that a collection meets, or the end of one that the statement makes.
+enum CollectionChange
+	inserted = "given an element more"
+	removed = "given an element less"
+	cleared = "cleared"
+	replacedElement = "given another element in an element's place"
+	reordered = "reordered"
+	grown = "grown"
+	replacedWhole = "replaced whole"
+	movedWhole = "moved away whole"
+	drained = "drained"
+	ended = "made and ended by the statement"
+end 'CollectionChange'
+
+// CollectionDestination is where what is held is kept until it is read.
+enum CollectionDestination
+	bound = "bound to a name"
+	coroutine = "lent to a coroutine until its await"
+	argument = "an argument beside the change in one call"
+	walked = "in the body of a for over the collection"
+end 'CollectionDestination'
+
+// lendingTypes are the names of the types whose declarations lend what a member holds: the collection and its cursors. A new
+// member answers which declarations lend it.
+function lendingTypes(collection LibraryCollection) returns StringList
+	return match collection 'collection'
+		array gives ["Array", "ArrayIterator"]
+		fixedArray gives ["FixedArray"]
+		list gives ["List", "ListIterator"]
+		map gives ["Map", "MapIterator"]
+		set gives ["SetIterator"]
+		slots gives ["Slots"]
+		slotMap gives ["SlotMap", "SlotMapIterator"]
+		cell gives ["Cell"]
+		table gives ["Table"]
+		sideTable gives ["SideTable"]
+		text gives ["String", "StringCursor", "StringIterator"]
+		jsonDoc gives ["JsonDoc"]
+	end 'collection'
+end 'lendingTypes'
+
+// LendingException is a declaration that lends and is of no member, and why.
+export type LendingException
+	export var name as String
+	export var why as String
+
+	static function make(consumes name String, consumes why String) returns LendingException
+		return LendingException{name: name, why: why}
+	end 'make'
+end 'LendingException'
+
+export typealias LendingExceptions = Array with LendingException
+
+// lendingExceptions name each type, or function of no type, that lends and is no collection of the table.
+export function lendingExceptions() returns LendingExceptions
+	let raw = "a raw buffer, slot array or cursor, which a program may not name"
+	let field = "it lends a part of its own record and no element of a collection, which a place of the first table is"
+	return [LendingException.make("ArrayView", why: "a view changes nothing: it is what the table holds of an Array or a FixedArray"), LendingException.make("SlotArray", why: raw.clone()), LendingException.make("ManagedMemory", why: raw.clone()), LendingException.make("ManagedMemoryCursor", why: raw.clone()), LendingException.make("SlotArrayCursor", why: raw.clone()), LendingException.make("GroupMemory", why: raw.clone()), LendingException.make("TlsOpenedRecord", why: field.clone()), LendingException.make("ProcessEntry", why: field.clone()), LendingException.make("SharedSegment", why: field.clone()), LendingException.make("RandomSource", why: "it lends an element of the array that a call gives it, which is the array's"), LendingException.make("PendingView", why: "the messages that wait for a service, which a policy alone is lent")]
+end 'lendingExceptions'
+
+// isLendingType is whether a member of the table holds what the declarations of the type named lend.
+export function isLendingType(name String) returns bool
+	for collection in LibraryCollection.allCases 'collections'
+		if lendingTypes(collection).contains(name) then return true
+	end 'collections'
+	return false
+end 'isLendingType'
+
+// lendingTypeNames are those of every member.
+export function lendingTypeNames() returns StringList
+	var out = StringList.create(0)
+	for collection in LibraryCollection.allCases 'collections'
+		out.append(lendingTypes(collection))
+	end 'collections'
+	return out
+end 'lendingTypeNames'
+
+// CollectionMeeting is a match that may refuse a cell, over the members that it names. A new one is listed where `decision`
+// asks them.
+enum CollectionMeeting
+	heldOfCollection
+	changeOfCollection
+	walkOfCollection
+	heldUnderChange
+end 'CollectionMeeting'
+
+// CollectionCell is a cell of the table.
+type CollectionCell
+	var collection as LibraryCollection
+	var held as CollectionHeld
+	var change as CollectionChange
+	var destination as CollectionDestination
+
+	static function make(collection LibraryCollection, held CollectionHeld, change CollectionChange, destination CollectionDestination) returns CollectionCell
+		return CollectionCell{collection: collection, held: held, change: change, destination: destination}
+	end 'make'
+
+	function text() returns String
+		return "{held.rawValue} of {collection.rawValue}, {destination.rawValue}, the collection {change.rawValue}"
+	end 'text'
+
+	// decision is what the meetings say, as that of the first table does.
+	function decision() returns HeldDecision
+		var met = HeldMets.create(0)
+		for meeting in CollectionMeeting.allCases 'meetings'
+			met.push(self.meet(meeting))
+		end 'meetings'
+		let refusal = refusalOf(met, cell: self.text())
+		if refusal.isSome() then return refusal.clone().unwrap()
+		return writtenDecision(self.keeps(), code: self.code(), keptArm: "kept {held.name} {destination.name}", ruledArm: "ruled {change.name} {destination.name}")
+	end 'decision'
+
+	function meet(meeting CollectionMeeting) returns HeldMet
+		return match meeting 'meeting'
+			heldOfCollection gives HeldMet.make(self.offeredHeld(), asked: "heldOfCollection {collection.name} {held.name}")
+			changeOfCollection gives HeldMet.make(self.offeredChange(), asked: "changeOfCollection {collection.name} {change.name}")
+			walkOfCollection gives HeldMet.make(self.walkable(), asked: "walkOfCollection {collection.name} {destination.name}")
+			heldUnderChange gives HeldMet.make(self.madeAndEnded(), asked: "heldUnderChange {held.name} {change.name}")
+		end 'meeting'
+	end 'meet'
+
+	// offeredHeld refuses what no method of the collection gives. A new member of either answers whether one does.
+	function offeredHeld() returns Option with HeldAnswer
+		let none = Option.some(HeldAnswer.unwritable(Unwritable.noSuchHold))
+		return match held 'held'
+			element gives match collection 'ofElement'
+				array or
+				fixedArray or
+				list or
+				map or
+				slots or
+				slotMap or
+				cell or
+				table or
+				sideTable or
+				jsonDoc gives Option.none
+				// The loop of a for hands an element of these out, and no method does.
+				set or
+				text gives Option.none if destination == CollectionDestination.walked else Option.some(HeldAnswer.unwritable(Unwritable.walkAloneLends))
+			end 'ofElement'
+			key gives match collection 'ofKey'
+				map or
+				slotMap or
+				table or
+				jsonDoc gives Option.none
+				array or
+				fixedArray or
+				list or
+				set or
+				slots or
+				cell or
+				sideTable or
+				text gives none
+			end 'ofKey'
+			entry gives match collection 'ofEntry'
+				map gives Option.none
+				array or
+				fixedArray or
+				list or
+				set or
+				slots or
+				slotMap or
+				cell or
+				table or
+				sideTable or
+				text or
+				jsonDoc gives none
+			end 'ofEntry'
+			view gives match collection 'ofView'
+				array or
+				fixedArray or
+				table or
+				text gives Option.none
+				list or
+				map or
+				set or
+				slots or
+				slotMap or
+				cell or
+				sideTable or
+				jsonDoc gives none
+			end 'ofView'
+			cursor gives match collection 'ofCursor'
+				array or
+				list or
+				map or
+				set or
+				slotMap or
+				text gives Option.none
+				fixedArray or
+				slots or
+				cell or
+				table or
+				sideTable or
+				jsonDoc gives none
+			end 'ofCursor'
+			holder gives match collection 'ofHolder'
+				array or
+				fixedArray or
+				list or
+				map or
+				set or
+				slotMap or
+				table or
+				text gives Option.none
+				slots or
+				cell or
+				sideTable or
+				jsonDoc gives none
+			end 'ofHolder'
+			closure gives Option.none
+		end 'held'
+	end 'offeredHeld'
+
+	// offeredChange refuses the change that no method of the collection makes. A new member of either answers whether one
+	// does.
+	function offeredChange() returns Option with HeldAnswer
+		let none = Option.some(HeldAnswer.unwritable(Unwritable.noSuchChange))
+		return match change 'change'
+			inserted gives match collection 'ofInsert'
+				array or
+				list or
+				map or
+				set or
+				slots or
+				slotMap or
+				cell or
+				table or
+				jsonDoc gives Option.none
+				fixedArray or
+				sideTable or
+				text gives none
+			end 'ofInsert'
+			removed gives match collection 'ofRemove'
+				array or
+				list or
+				map or
+				set or
+				slots or
+				slotMap or
+				cell gives Option.none
+				fixedArray or
+				table or
+				sideTable or
+				text or
+				jsonDoc gives none
+			end 'ofRemove'
+			cleared gives match collection 'ofClear'
+				array or
+				list or
+				cell gives Option.none
+				fixedArray or
+				map or
+				set or
+				slots or
+				slotMap or
+				table or
+				sideTable or
+				text or
+				jsonDoc gives none
+			end 'ofClear'
+			replacedElement gives match collection 'ofReplace'
+				array or
+				fixedArray or
+				map or
+				slots or
+				cell or
+				table or
+				sideTable gives Option.none
+				list or
+				set or
+				slotMap or
+				text or
+				jsonDoc gives none
+			end 'ofReplace'
+			reordered gives match collection 'ofReorder'
+				array gives Option.none
+				fixedArray or
+				list or
+				map or
+				set or
+				slots or
+				slotMap or
+				cell or
+				table or
+				sideTable or
+				text or
+				jsonDoc gives none
+			end 'ofReorder'
+			grown gives match collection 'ofGrow'
+				array or
+				table or
+				sideTable gives Option.none
+				fixedArray or
+				list or
+				map or
+				set or
+				slots or
+				slotMap or
+				cell or
+				text or
+				jsonDoc gives none
+			end 'ofGrow'
+			drained gives match collection 'ofDrain'
+				array or
+				slots gives Option.none
+				fixedArray or
+				list or
+				map or
+				set or
+				slotMap or
+				cell or
+				table or
+				sideTable or
+				text or
+				jsonDoc gives none
+			end 'ofDrain'
+			replacedWhole or
+			movedWhole or
+			ended gives Option.none
+		end 'change'
+	end 'offeredChange'
+
+	// walkable refuses the for over a collection that is not Iterable.
+	function walkable() returns Option with HeldAnswer
+		if destination != CollectionDestination.walked then return Option.none
+		return match collection 'collection'
+			array or
+			fixedArray or
+			list or
+			map or
+			set or
+			slotMap or
+			table or
+			text gives Option.none
+			slots or
+			cell or
+			jsonDoc gives Option.some(HeldAnswer.impossible(diag.errUnsupportedFeature))
+			// A side table has no element to hand out, and is told so where its type is judged.
+			sideTable gives Option.some(HeldAnswer.impossible(diag.errTypeMismatch))
+		end 'collection'
+	end 'walkable'
+
+	// madeAndEnded is what no text writes of a collection that the statement makes, and what the rule refuses there whatever
+	// is held.
+	function madeAndEnded() returns Option with HeldAnswer
+		if change != CollectionChange.ended then return Option.none
+		// A walk of a side table is refused whatever it reads there.
+		if collection == LibraryCollection.sideTable and destination != CollectionDestination.walked then return Option.some(HeldAnswer.unwritable(Unwritable.sideTableByPlace))
+		return match held 'held'
+			closure gives Option.some(HeldAnswer.unwritable(Unwritable.capturesByName))
+			// The method that gives such a key puts an element in, which changes a variable.
+			key gives Option.some(HeldAnswer.impossible(diag.errAssignToImmutable)) if self.keyIsValue() else Option.none
+			element or
+			entry or
+			view or
+			cursor or
+			holder gives Option.none
+		end 'held'
+	end 'madeAndEnded'
+
+	// keyIsValue is whether the key of the collection is a value that borrows nothing.
+	function keyIsValue() returns bool
+		if held != CollectionHeld.key then return false
+		return match collection 'collection'
+			slotMap or
+			table or
+			jsonDoc gives true
+			array or
+			fixedArray or
+			list or
+			map or
+			set or
+			slots or
+			cell or
+			sideTable or
+			text gives false
+		end 'collection'
+	end 'keyIsValue'
+
+	// isHeldOf is whether what is held is one of two forms of the collection named.
+	function isHeldOf(of LibraryCollection, first CollectionHeld, second CollectionHeld) returns bool
+		return collection == of and (held == first or held == second)
+	end 'isHeldOf'
+
+	// isKeyRun is whether what is held is a run of a table's keys, which holds no borrow of the table, or a record of one.
+	function isKeyRun() returns bool
+		return self.isHeldOf(LibraryCollection.table, first: CollectionHeld.view, second: CollectionHeld.holder)
+	end 'isKeyRun'
+
+	// loopHands is whether what is held is what the for over the collection, or over a view of it, hands its body.
+	function loopHands() returns bool
+		if destination != CollectionDestination.walked then return false
+		return match held 'held'
+			element or
+			entry or
+			view gives true
+			key gives not self.keyIsValue()
+			cursor or
+			holder or
+			closure gives false
+		end 'held'
+	end 'loopHands'
+
+	// keeps is whether the rule accepts the change.
+	function keeps() returns bool
+		// The for holds the table, whatever its body holds of it.
+		if self.isKeyRun() then return destination != CollectionDestination.walked or held == CollectionHeld.view or change == CollectionChange.ended
+		// A call takes what the statement makes until its end, and a coroutine takes it over.
+		if change == CollectionChange.ended then return destination != CollectionDestination.bound and (destination != CollectionDestination.walked or self.loopHands())
+		if not self.keyIsValue() then return false
+		return match destination 'destination'
+			// A copy of the key goes with the coroutine or the call.
+			coroutine or
+			argument gives true
+			// The loop holds the collection, whatever its body holds.
+			walked gives false
+			// A table's key is of the table that it was pushed into; a lookup after a move is of a value that is gone.
+			bound gives change != CollectionChange.movedWhole and (collection != LibraryCollection.table or change != CollectionChange.replacedWhole)
+		end 'destination'
+	end 'keeps'
+
+	// code is the one that the rule refuses the change of a written cell with. A new destination answers the rule that holds
+	// the collection there.
+	function code() returns String
+		if change == CollectionChange.ended then return diag.errBorrowEscapes.clone()
+		if self.keyIsValue() and destination == CollectionDestination.bound 'lookup'
+			return diag.errUseAfterMove.clone() if change == CollectionChange.movedWhole else diag.errUncheckedFailure.clone()
+		end 'lookup'
+		return match destination 'destination'
+			bound or
+			argument or
+			walked gives diag.errExclusivity.clone()
+			coroutine gives diag.errLentToCoroutine.clone()
+		end 'destination'
+	end 'code'
+
+	// otherCodes are those that another rule may refuse the change with beside code.
+	function otherCodes() returns StringList
+		var out = StringList.create(0)
+		if change == CollectionChange.movedWhole then out.push(diag.errUseAfterMove.clone())
+		// A table that was replaced has none of the keys that it gave.
+		if held == CollectionHeld.key and collection == LibraryCollection.table and destination == CollectionDestination.walked and change == CollectionChange.replacedWhole then out.push(diag.errUncheckedFailure.clone())
+		// A name that the case binds holds the collection for its scope beside the coroutine.
+		if destination == CollectionDestination.coroutine and (self.namesCursor() or held == CollectionHeld.closure) then out.push(diag.errExclusivity.clone())
+		return out
+	end 'otherCodes'
+
+	// namesCursor is whether the case binds a cursor to read what is held from.
+	function namesCursor() returns bool
+		return self.isHeldOf(LibraryCollection.map, first: CollectionHeld.key, second: CollectionHeld.entry)
+	end 'namesCursor'
+end 'CollectionCell'
+
+// collectionTableSize is how many cells the table has.
+function collectionTableSize() returns Count
+	return try LibraryCollection.allCases.count() * CollectionHeld.allCases.count() * CollectionChange.allCases.count() * CollectionDestination.allCases.count() otherwise panic("fuzz: more cells than a count holds")
+end 'collectionTableSize'
+
+// collectionCellAt is the cell at place in the one order of the table, the destination turning fastest.
+function collectionCellAt(place Count) returns CollectionCell
+	var rest = place
+	let destination = takeMember(rest, from: CollectionDestination.allCases)
+	let change = takeMember(rest, from: CollectionChange.allCases)
+	let held = takeMember(rest, from: CollectionHeld.allCases)
+	return CollectionCell.make(takeMember(rest, from: LibraryCollection.allCases), held: held, change: change, destination: destination)
+end 'collectionCellAt'
+
+// CollectionText writes a cell. calm writes the accepted neighbour, whose change meets a second collection, b, alike in every
+// way.
+type CollectionText
+	var cell as CollectionCell
+	var helper as String
+	var calm as bool
+
+	static function make(cell CollectionCell, helper String, calm bool) returns CollectionText
+		return CollectionText{cell: cell.clone(), helper: helper.clone(), calm: calm}
+	end 'make'
+
+	// ends is whether the statement makes the collection that what is held is of. A key that is a value is refused of such a
+	// collection, so its neighbour makes one too.
+	function ends() returns bool
+		return cell.change == CollectionChange.ended and (not calm or cell.keyIsValue())
+	end 'ends'
+
+	function typeName() returns String
+		return match cell.collection 'collection'
+			text gives "String"
+			jsonDoc gives "JsonDoc"
+			array or
+			fixedArray or
+			list or
+			map or
+			set or
+			slots or
+			slotMap or
+			cell or
+			table or
+			sideTable gives "{helper}Coll"
+		end 'collection'
+	end 'typeName'
+
+	// aliases declare the types of the collection.
+	function aliases() returns Blocks
+		let key = "{helper}K"
+		let keyed = ["{kwTypealias} {key} = int(0 {kwTo} i64.max) {kwImplements} TableKey"]
+		let coll = "{kwTypealias} {helper}Coll ="
+		return match cell.collection 'collection'
+			array gives [["{coll} Array {kwWith} String"]]
+			fixedArray gives [["{coll} FixedArray {kwWith} String"]]
+			list gives [["{coll} List {kwWith} String"]]
+			map gives [["{coll} Map {kwWith} (String, String)"]]
+			set gives [["{coll} Set {kwWith} String"]]
+			slots gives [["{coll} Slots {kwWith} String"]]
+			slotMap gives [["{coll} SlotMap {kwWith} String"]]
+			cell gives [["{coll} Cell {kwWith} String"]]
+			table gives [keyed, ["{coll} Table {kwWith} ({key}, String)"]]
+			sideTable gives [keyed, ["{kwTypealias} {helper}Tab = Table {kwWith} ({key}, String)"], ["{coll} SideTable {kwWith} ({key}, String)"]]
+			text or
+			jsonDoc gives Blocks.create(0)
+		end 'collection'
+	end 'aliases'
+
+	// making are the statements of the function that makes a collection of Strings made of the pick. A Map and a Set hold one,
+	// since the order of more differs between the interpreter's hashes and an executable's.
+	function making() returns StringList
+		let first = made("first")
+		let second = made("second")
+		let create = "{kwVar} c = {self.typeName()}.create"
+		let back = "{kwReturn} c"
+		return match cell.collection 'collection'
+			array gives ["{kwReturn} textsOf(pick)"]
+			fixedArray gives ["{kwReturn} {self.typeName()}.create(2, value: {first})"]
+			list gives ["{create}()", "c.append({first})", "c.append({second})", back]
+			map gives ["{create}()", "c.upsert({quoted("a")}, value: {first})", back]
+			set gives ["{create}()", "c.insert({first})", back]
+			slots gives ["{create}(3)", tried("c.put(0, value: {first})", fallback: panicking("full")), tried("c.put(1, value: {second})", fallback: panicking("full")), back]
+			slotMap gives ["{create}()", "_ = c.insert({first})", back]
+			cell gives ["{create}({quoted("c")})", "c.fill({first})", back]
+			table gives ["{create}()", "_ = c.push({first})", back]
+			sideTable gives StringList.create(0)
+			text gives ["{kwReturn} {first}"]
+			jsonDoc gives ["{create}()", "_ = c.add(JsonNode.stringNode({first}))", back]
+		end 'collection'
+	end 'making'
+
+	// fresh is a new collection, or for a side table one of the table that lies beside the collection named name.
+	function fresh(name String) returns String
+		if cell.collection == LibraryCollection.sideTable then return "{name}t.side({made("side")})"
+		return "{helper}Make(pick)"
+	end 'fresh'
+
+	// setup binds the collection name, and the key of its first element where it gives one.
+	function setup(name String) returns StringList
+		let coll = self.typeName()
+		return match cell.collection 'collection'
+			slotMap gives ["{kwVar} {name} = {coll}.create()", "{kwLet} {name}k = {name}.insert({made("first")})"]
+			table gives ["{kwVar} {name} = {coll}.create()", "{kwLet} {name}k = {name}.push({made("first")})"]
+			jsonDoc gives ["{kwVar} {name} = {coll}.create()", "{kwLet} {name}k = {name}.add(JsonNode.stringNode({made("first")}))"]
+			sideTable gives ["{kwVar} {name}t = {helper}Tab.create()", "{kwLet} {name}tk = {name}t.push({made("first")})", "{kwVar} {name} = {self.fresh(name)}"]
+			// A cell that is filled takes no second value.
+			cell gives ["{kwVar} {name} = {coll}.create({quoted(name)})"] if cell.change == CollectionChange.inserted and name == "b" else ["{kwVar} {name} = {self.fresh(name)}"]
+			array or
+			fixedArray or
+			list or
+			map or
+			set or
+			slots or
+			text gives ["{kwVar} {name} = {self.fresh(name)}"]
+		end 'collection'
+	end 'setup'
+
+	// lend is the element that a method of the collection source lends.
+	function lend(source String) returns String
+		let empty = panicking("empty")
+		return match cell.collection 'collection'
+			array or
+			fixedArray or
+			list or
+			slots gives tried("{source}.get(0)", fallback: empty)
+			map gives tried("{source}.get({quoted("a")})", fallback: empty)
+			slotMap gives tried("{source}.get(ak)", fallback: empty)
+			cell gives "{source}.held()"
+			// No key is known to be one of a table that a statement makes, so a function lends an element of one.
+			table gives "{helper}First({source})" if self.ends() else "{source}.get(ak)"
+			sideTable gives "{source}.get(atk)"
+			jsonDoc gives "{source}.get(ak)"
+			set or
+			text gives panic("fuzz: {cell.text()}: no method lends an element")
+		end 'collection'
+	end 'lend'
+
+	// keyOf is the key of the collection source.
+	function keyOf(source String) returns String
+		if cell.collection == LibraryCollection.map then return "ai.key()" if not self.ends() else "({self.walker(source)}).key()"
+		if not self.ends() then return "ak"
+		return match cell.collection 'collection'
+			slotMap gives "{source}.insert({made("third")})"
+			table gives "{source}.push({made("third")})"
+			jsonDoc gives "{source}.add(JsonNode.stringNode({made("third")}))"
+			array or
+			fixedArray or
+			list or
+			map or
+			set or
+			slots or
+			cell or
+			sideTable or
+			text gives panic("fuzz: {cell.text()}: no method gives a key")
+		end 'collection'
+	end 'keyOf'
+
+	function walker(source String) returns String
+		return tried("{source}.createIterator()", fallback: panicking("empty"))
+	end 'walker'
+
+	// viewOf is a view of the collection source, or the run of a table's keys.
+	function viewOf(source String) returns String
+		return match cell.collection 'collection'
+			array gives slice(source, count: 1)
+			fixedArray gives "{helper}Whole({source})"
+			table gives "{source}.keys()"
+			text gives "{source}.sliceBytes(0, endPos: 3)"
+			list or
+			map or
+			set or
+			slots or
+			slotMap or
+			cell or
+			sideTable or
+			jsonDoc gives panic("fuzz: {cell.text()}: no method gives a view")
+		end 'collection'
+	end 'viewOf'
+
+	// recorded is what a record of the collection holds: its cursor, or a view where it gives none.
+	function recorded() returns CollectionHeld
+		return match cell.collection 'collection'
+			fixedArray or
+			table gives CollectionHeld.view
+			array or
+			list or
+			map or
+			set or
+			slots or
+			slotMap or
+			cell or
+			sideTable or
+			text or
+			jsonDoc gives CollectionHeld.cursor
+		end 'collection'
+	end 'recorded'
+
+	// value is the expression of what is held of the collection source.
+	function value(held CollectionHeld, source String) returns String
+		return match held 'held'
+			element gives self.lend(source)
+			key gives self.keyOf(source)
+			entry gives "({self.walker(source)}).current()" if self.ends() else "ai.current()"
+			view gives self.viewOf(source)
+			cursor gives self.walker(source)
+			holder gives "{helper}Holder.make({self.value(self.recorded(), source: source)})"
+			closure gives "(({kwFunction}() {kwGives} {helper}Scan(pa)) {kwAs} Reader)"
+		end 'held'
+	end 'value'
+
+	// before are the statements that bind what the value of what is held names.
+	function before() returns StringList
+		var out = StringList.create(0)
+		if cell.held == CollectionHeld.closure then out.push("{kwLet} pa = {helper}Borrow(a)")
+		if cell.namesCursor() and not self.ends() then out.push("{kwVar} ai = {self.walker("a")}")
+		return out
+	end 'before'
+
+	// source is the collection that what is held is made of.
+	function source() returns String
+		return self.fresh("a") if self.ends() else "a"
+	end 'source'
+
+	function heldType(held CollectionHeld) returns String
+		return match held 'held'
+			element gives "JsonNode" if cell.collection == LibraryCollection.jsonDoc else "String"
+			key gives self.keyType()
+			entry gives "(String, String)"
+			view gives self.viewType()
+			cursor gives self.cursorType()
+			holder gives "{helper}Holder"
+			closure gives "Reader"
+		end 'held'
+	end 'heldType'
+
+	function keyType() returns String
+		return match cell.collection 'collection'
+			map gives "String"
+			slotMap gives "SlotKey {kwWith} String"
+			table gives "{helper}K"
+			jsonDoc gives "JsonNodeId"
+			array or
+			fixedArray or
+			list or
+			set or
+			slots or
+			cell or
+			sideTable or
+			text gives panic("fuzz: {cell.text()}: no method gives a key")
+		end 'collection'
+	end 'keyType'
+
+	function viewType() returns String
+		return match cell.collection 'collection'
+			array or
+			fixedArray gives "ArrayView {kwWith} String"
+			table gives "KeyRange {kwWith} {helper}K"
+			text gives "String"
+			list or
+			map or
+			set or
+			slots or
+			slotMap or
+			cell or
+			sideTable or
+			jsonDoc gives panic("fuzz: {cell.text()}: no method gives a view")
+		end 'collection'
+	end 'viewType'
+
+	function cursorType() returns String
+		return match cell.collection 'collection'
+			array gives "ArrayIterator {kwWith} String"
+			list gives "ListIterator {kwWith} String"
+			map gives "MapIterator {kwWith} (String, String)"
+			set gives "SetIterator {kwWith} String"
+			slotMap gives "SlotMapIterator {kwWith} String"
+			text gives "StringIterator"
+			fixedArray or
+			slots or
+			cell or
+			table or
+			sideTable or
+			jsonDoc gives panic("fuzz: {cell.text()}: no method gives a cursor")
+		end 'collection'
+	end 'cursorType'
+
+	// reads are the statements of a function that gives a digest of what is held in v.
+	function reads(held CollectionHeld, v String) returns StringList
+		return match held 'held'
+			element gives digested("{v}.stringValue" if cell.collection == LibraryCollection.jsonDoc else v.clone())
+			key gives ["{kwReturn} 1"] if cell.keyIsValue() else digested(v)
+			entry gives digested("{v}.1")
+			view gives self.viewReads(v)
+			cursor gives digested("{v}.current().1" if cell.collection == LibraryCollection.map else "{v}.current()")
+			holder gives self.reads(self.recorded(), v: "{v}.walk")
+			closure gives ["{kwReturn} {v}()"]
+		end 'held'
+	end 'reads'
+
+	function viewReads(v String) returns StringList
+		if cell.collection == LibraryCollection.text then return digested(v)
+		if cell.collection != LibraryCollection.table then return digested(tried("{v}.get(0)", fallback: quoted("emptied")))
+		var out = ["{kwVar} n = 0 {kwAs} Tag"]
+		out.append(labelled("{kwFor} _ {kwIn} {v}", label: "keys", body: ["n = (n + 1) mod 997"]))
+		out.push("{kwReturn} n")
+		return out
+	end 'viewReads'
+
+	// scanning are the statements of the function that the closure calls, which reads the collection v.
+	function scanning() returns StringList
+		let gone = quoted("gone")
+		return match cell.collection 'collection'
+			array or
+			fixedArray or
+			list or
+			slots gives digested(tried("v.get(0)", fallback: gone))
+			map gives digested(tried("v.get({quoted("a")})", fallback: gone))
+			set gives ["{kwReturn} 1 {kwIf} v.contains({quoted("first")}) {kwElse} 0"]
+			slotMap or
+			table gives walkedDigest("v")
+			cell gives digested("v.held()")
+			sideTable gives ["{kwReturn} 1 {kwIf} v.count() > 0 {kwElse} 0"]
+			text gives digested("v")
+			jsonDoc gives digested("v.get(0 {kwAs} JsonNodeId).stringValue")
+		end 'collection'
+	end 'scanning'
+
+	// changes are the statements that change the collection place, whose keys are named after it.
+	function changes(place String) returns StringList
+		return match cell.change 'change'
+			inserted gives [self.inserting(place)]
+			removed gives [self.removing(place)]
+			cleared gives ["{place}.clear()"]
+			replacedElement gives [self.replacing(place)]
+			reordered gives ["{place}.swap(0, j: 1)"]
+			grown gives self.growing(place)
+			replacedWhole gives ["{place} = {self.fresh(place)}"]
+			movedWhole gives ["_ = {helper}End({place})"]
+			drained gives self.draining(place)
+			ended gives StringList.create(0)
+		end 'change'
+	end 'changes'
+
+	function inserting(place String) returns String
+		let new = made("changed")
+		let full = panicking("full")
+		return match cell.collection 'collection'
+			array gives "{place}.push({new})"
+			list gives "{place}.append({new})"
+			map gives tried("{place}.insert({quoted("z")}, value: {new})", fallback: full)
+			set gives "{place}.insert({new})"
+			slots gives tried("{place}.put(2, value: {new})", fallback: full)
+			slotMap gives "_ = {place}.insert({new})"
+			cell gives "{place}.fill({new})"
+			table gives "_ = {place}.push({new})"
+			jsonDoc gives "_ = {place}.add(JsonNode.stringNode({new}))"
+			fixedArray or
+			sideTable or
+			text gives panic("fuzz: {cell.text()}: no method inserts")
+		end 'collection'
+	end 'inserting'
+
+	function removing(place String) returns String
+		let empty = panicking("empty")
+		return match cell.collection 'collection'
+			array gives "_ = {tried("{place}.pop()", fallback: empty)}"
+			list gives "_ = {tried("{place}.removeLast()", fallback: empty)}"
+			map gives "_ = {place}.remove({quoted("a")})"
+			set gives "_ = {place}.remove({made("first")})"
+			slots gives "_ = {tried("{place}.take(0)", fallback: empty)}"
+			slotMap gives "_ = {tried("{place}.remove({place}k)", fallback: empty)}"
+			cell gives "_ = {place}.take()"
+			fixedArray or
+			table or
+			sideTable or
+			text or
+			jsonDoc gives panic("fuzz: {cell.text()}: no method removes")
+		end 'collection'
+	end 'removing'
+
+	function replacing(place String) returns String
+		let new = made("changed")
+		let full = panicking("absent")
+		return match cell.collection 'collection'
+			array or
+			fixedArray gives tried("{place}.set(0, value: {new})", fallback: full)
+			map gives "{place}.upsert({quoted("a")}, value: {new})"
+			slots gives tried("{place}.replace(0, value: {new})", fallback: full)
+			cell gives "{place}.replace({new})"
+			table gives "{place}.set({place}k, value: {new})"
+			sideTable gives "{place}.set({place}tk, value: {new})"
+			list or
+			set or
+			slotMap or
+			text or
+			jsonDoc gives panic("fuzz: {cell.text()}: no method replaces an element")
+		end 'collection'
+	end 'replacing'
+
+	// growing grows the room of the collection, and a side table with the table that it shadows.
+	function growing(place String) returns StringList
+		if cell.collection != LibraryCollection.sideTable then return ["{place}.reserve(64)"]
+		return ["_ = {place}t.push({made("changed")})", "{place}.extend({kwTo}: {place}t)"]
+	end 'growing'
+
+	function draining(place String) returns StringList
+		if cell.collection == LibraryCollection.slots then return ["_ = {place}.drain()"]
+		return labelled("{kwFor} d {kwIn} {place}.drain()", label: "drain", body: [printed("digestText(d)")])
+	end 'draining'
+
+	// target is the collection that the change meets.
+	function target() returns String
+		return "b" if calm else "a"
+	end 'target'
+
+	// changeParameters are what the function that changes the collection is given beside it, as its declaration writes them
+	// and as a call for the collection place does.
+	function changeParameters() returns ChangeParameters
+		if cell.collection == LibraryCollection.slotMap and cell.change == CollectionChange.removed then return ChangeParameters.make(", vk SlotKey {kwWith} String", given: ["vk k"])
+		if cell.collection == LibraryCollection.table and cell.change == CollectionChange.replacedElement then return ChangeParameters.make(", vk {helper}K", given: ["vk k"])
+		if cell.collection == LibraryCollection.sideTable 'side'
+			if cell.change == CollectionChange.replacedElement then return ChangeParameters.make(", {kwMutates} vt {helper}Tab, vtk {helper}K", given: ["vt t", "vtk tk"])
+			return ChangeParameters.make(", {kwMutates} vt {helper}Tab", given: ["vt t"])
+		end 'side'
+		return ChangeParameters.make("", given: StringList.create(0))
+	end 'changeParameters'
+
+	// changingCall changes the collection from inside a call, as an argument of another.
+	function changingCall() returns String
+		if cell.change == CollectionChange.ended then return "0 {kwAs} Tag"
+		let target = self.target()
+		if cell.change == CollectionChange.movedWhole then return "{helper}End({target})"
+		var args = target.clone()
+		for one in self.changeParameters().given 'given'
+			let words = one.split(" ")
+			let parameter = try words.get(0) otherwise panic("fuzz: a parameter of no name")
+			let suffix = try words.get(1) otherwise panic("fuzz: a parameter of no argument")
+			args = "{args}, {parameter}: {target}{suffix}"
+		end 'given'
+		return "{helper}Change({args}, pick: pick)"
+	end 'changingCall'
+
+	// lookup reads the element of a key that is a value.
+	function lookup(key String) returns String
+		return match cell.collection 'collection'
+			slotMap gives printed("digestText({tried("a.get({key})", fallback: quoted("gone"))})")
+			table gives printed("digestText(a.get({key}))")
+			jsonDoc gives printed("digestText(a.get({key}).stringValue)")
+			array or
+			fixedArray or
+			list or
+			map or
+			set or
+			slots or
+			cell or
+			sideTable or
+			text gives panic("fuzz: {cell.text()}: no key that is a value")
+		end 'collection'
+	end 'lookup'
+
+	function read() returns String
+		// The key of a collection that a statement made is of none that a name reaches.
+		return self.lookup("r") if cell.keyIsValue() and cell.change != CollectionChange.ended else printed("{helper}Read(r)")
+	end 'read'
+
+	// statements are those that keep what is held in its destination, change the collection and read it there.
+	function statements() returns StringList
+		return match cell.destination 'destination'
+			bound gives self.binding()
+			coroutine gives self.lending()
+			argument gives joined(self.before(), after: ["{helper}Beside({self.value(cell.held, source: self.source())}, n: {self.changingCall()})"])
+			walked gives self.walking()
+		end 'destination'
+	end 'statements'
+
+	function binding() returns StringList
+		var out = self.before()
+		out.push("{kwLet} r = {self.value(cell.held, source: self.source())}")
+		out.append(self.changes(self.target()))
+		out.push(self.read())
+		return out
+	end 'binding'
+
+	function lending() returns StringList
+		var out = self.before()
+		out.push("{kwLet} q = {kwAsync} {helper}Read({self.value(cell.held, source: self.source())})")
+		out.push("sleep(1)")
+		out.append(self.changes(self.target()))
+		out.push(printed("{kwAwait} q"))
+		return out
+	end 'lending'
+
+	// walking is a for over the collection, whose body reads what the loop hands it or what it binds itself.
+	function walking() returns StringList
+		if not cell.loopHands() 'inside'
+			var body = self.before()
+			body.push("{kwLet} r = {self.value(cell.held, source: self.source())}")
+			body.append(self.changes(self.target()))
+			body.push(self.read())
+			body.push("{kwBreak} 'walk'")
+			return labelled("{kwFor} _ {kwIn} a", label: "walk", body: body)
+		end 'inside'
+		let walked = self.viewOf(self.source()) if cell.held == CollectionHeld.view else self.source()
+		// The text tells an entry from a part of it.
+		let part = match cell.held 'held'
+			element gives printed("x.1" if cell.collection == LibraryCollection.map else "x")
+			key gives printed("x.0")
+			entry gives printedText("{braced("x.0")}{braced("x.1")}")
+			view gives printed("x")
+			cursor or
+			holder or
+			closure gives panic("fuzz: {cell.text()}: no loop hands it")
+		end 'held'
+		var body = StringList.create(0)
+		if cell.change != CollectionChange.ended then body.append(self.changes(self.target()))
+		body.push(part)
+		body.push("{kwBreak} 'walk'")
+		return labelled("{kwFor} x {kwIn} {walked}", label: "walk", body: body)
+	end 'walking'
+
+	function body() returns StringList
+		var out = self.setup("a")
+		out.append(self.setup("b"))
+		out.append(self.statements())
+		return out
+	end 'body'
+
+	// helpers are the declarations that the case's lines name, each after those that it names.
+	function helpers() returns Blocks
+		let coll = self.typeName()
+		var all = self.aliases()
+		if cell.held == CollectionHeld.holder and cell.offeredHeld().isSome() == false then all.push(fieldRecord("{helper}Holder", field: "walk", kind: self.heldType(self.recorded())))
+		if cell.collection != LibraryCollection.sideTable then all.push(block("{kwFunction} {helper}Make(pick Tag) {kwReturns} {coll}", label: "{helper}Make", body: self.making()))
+		if cell.collection == LibraryCollection.table 'table'
+			var walk = labelled("{kwFor} x {kwIn} v", label: "first", body: ["{kwReturn} x"])
+			walk.push(panicking("empty"))
+			all.push(block("{kwFunction} {helper}First(v {coll}) {kwReturns} {kwBorrowed} String", label: "{helper}First", body: walk))
+		end 'table'
+		if cell.collection == LibraryCollection.fixedArray then all.push(block("{kwFunction} {helper}Whole(v ArrayView {kwWith} String) {kwReturns} {kwBorrowed} ArrayView {kwWith} String", label: "{helper}Whole", body: ["{kwReturn} v"]))
+		if cell.held == CollectionHeld.closure 'closure'
+			all.push(block("{kwFunction} {helper}Borrow(v {coll}) {kwReturns} {kwBorrowed} {coll}", label: "{helper}Borrow", body: ["{kwReturn} v"]))
+			all.push(block("{kwFunction} {helper}Scan(v {coll}) {kwReturns} Tag", label: "{helper}Scan", body: self.scanning()))
+		end 'closure'
+		all.push(block("{kwFunction} {helper}End({kwConsumes} gone {coll}) {kwReturns} Tag", label: "{helper}End", body: ["{kwLet} last = gone", "{kwReturn} 1"]))
+		if cell.change != CollectionChange.ended 'change'
+			var changed = self.changes("v")
+			changed.push("{kwReturn} 1")
+			all.push(block("{kwFunction} {helper}Change({kwMutates} v {coll}{self.changeParameters().declared}, pick Tag) {kwReturns} Tag", label: "{helper}Change", body: changed))
+		end 'change'
+		if not cell.loopHands() then all.append(self.readers())
+		return namedBlocks(all, by: self.body())
+	end 'helpers'
+
+	// readers are the functions that are given what is held.
+	function readers() returns Blocks
+		let held = self.heldType(cell.held)
+		var reading = ["sleep(2)"]
+		reading.append(self.reads(cell.held, v: "v"))
+		let read = block("{kwFunction} {helper}Read(v {held}) {kwReturns} Tag", label: "{helper}Read", body: reading)
+		let beside = block("{kwFunction} {helper}Beside(v {held}, n Tag)", label: "{helper}Beside", body: [printed("{helper}Read(v)"), printed("n")])
+		return [read, beside]
+	end 'readers'
+end 'CollectionText'
+
+// ChangeParameters is what a function that changes a collection is given beside it: what its declaration adds, and the ends
+// of the names that a call gives there.
+type ChangeParameters
+	var declared as String
+	// given are the parameters of declared, each with the end of the name that a call gives it.
+	var given as StringList
+
+	static function make(consumes declared String, consumes given StringList) returns ChangeParameters
+		return ChangeParameters{declared: declared, given: given}
+	end 'make'
+end 'ChangeParameters'
+
+function digested(text String) returns StringList
+	return ["{kwReturn} digestText({text})"]
+end 'digested'
+
+// walkedDigest is the digest of the last element of the collection named.
+function walkedDigest(name String) returns StringList
+	var out = ["{kwVar} d = 0 {kwAs} Tag"]
+	out.append(labelled("{kwFor} x {kwIn} {name}", label: "scan", body: ["d = digestText(x)"]))
+	out.push("{kwReturn} d")
+	return out
+end 'walkedDigest'

@@ -64,6 +64,10 @@ enum Unwritable
 	capturesByName = "a closure captures names alone, and a value that its statement makes has none"
 	defaultUnnamed = "no name of the caller reaches what a default makes, so nothing there replaces, changes or moves it"
 	outlivesStatement = "a parameter and a local record outlive the statements of their function, so no statement ends a field of one"
+	noSuchHold = "no method of the collection gives it, as the library and the built-in tables declare them"
+	noSuchChange = "no method of the collection makes it, as the library and the built-in tables declare them"
+	walkAloneLends = "no method of a Set or a String lends an element, which a for alone hands its body"
+	sideTableByPlace = "a key is known to be below the count of a side table that a place holds alone, so nothing reads one that a statement makes"
 end 'Unwritable'
 
 // HeldAnswer is the answer of a cell.
@@ -165,12 +169,37 @@ end 'HeldDecision'
 // HeldMet is what a meeting says of a cell, none where it lets it pass, and the members that it asked of.
 type HeldMet
 	var answer as Option with HeldAnswer
+	// asked names the meeting and the members that it asked of.
 	var asked as String
 
 	static function make(consumes answer Option with HeldAnswer, consumes asked String) returns HeldMet
 		return HeldMet{answer: answer, asked: asked}
 	end 'make'
 end 'HeldMet'
+
+typealias HeldMets = Array with HeldMet
+
+// refusalOf is what the meetings of a cell of either table refuse, or none where all let it pass: a cell that one cannot
+// write is unwritable, else the first that refuses it decides.
+function refusalOf(meetings HeldMets, cell String) returns Option with HeldDecision
+	var refusal as Option with HeldDecision
+	refusal = Option.none
+	for met in meetings 'meetings'
+		if not met.answer.isSome() then continue 'meetings'
+		let said = met.answer.clone().unwrap()
+		let decided = HeldDecision.make(said.clone(), arm: met.asked.clone())
+		if said.isUnwritable() then return Option.some(decided)
+		if not HeldSort.impossible.takes(said) then panic("fuzz: {cell}: a meeting writes a cell, which the last alone does")
+		if not refusal.isSome() then refusal = Option.some(decided)
+	end 'meetings'
+	return refusal
+end 'refusalOf'
+
+// writtenDecision is that of a cell that no meeting refuses: kept where the rule accepts the change, else ruled with the code.
+function writtenDecision(keeps bool, code String, keptArm String, ruledArm String) returns HeldDecision
+	if keeps then return HeldDecision.make(HeldAnswer.kept, arm: keptArm.clone())
+	return HeldDecision.make(HeldAnswer.ruled(code.clone()), arm: ruledArm.clone())
+end 'writtenDecision'
 
 // HeldCell is a cell of the table.
 type HeldCell
@@ -200,32 +229,24 @@ type HeldCell
 	// decision is what the meetings say: a cell that one cannot write is unwritable, else the first that refuses it decides,
 	// else what keeps its lender is kept, else the conflict is ruled.
 	function decision() returns HeldDecision
-		var refusal as Option with HeldDecision
-		refusal = Option.none
+		var met = HeldMets.create(0)
 		for meeting in HeldMeeting.allCases 'meetings'
-			let met = self.meet(meeting)
-			if not met.answer.isSome() then continue 'meetings'
-			let said = met.answer.clone().unwrap()
-			let decided = HeldDecision.make(said.clone(), arm: "{meeting.name} {met.asked}")
-			if said.isUnwritable() then return decided
-			if not HeldSort.impossible.takes(said) then panic("fuzz: {self.text()}: a meeting writes a cell, which the last alone does")
-			if not refusal.isSome() then refusal = Option.some(decided)
+			met.push(self.meet(meeting))
 		end 'meetings'
+		let refusal = refusalOf(met, cell: self.text())
 		if refusal.isSome() then return refusal.clone().unwrap()
-		if self.keeps() then return HeldDecision.make(HeldAnswer.kept, arm: "kept {held.name} {source.name} {destination.name} {lender.name}")
-		let code = self.code()
-		return HeldDecision.make(HeldAnswer.ruled(code), arm: "ruled {destination.name} {conflict.name}")
+		return writtenDecision(self.keeps(), code: self.code(), keptArm: "kept {held.name} {source.name} {destination.name} {lender.name}", ruledArm: "ruled {destination.name} {conflict.name}")
 	end 'decision'
 
 	// meet asks a meeting of the members that it names, which are its arm's.
 	function meet(meeting HeldMeeting) returns HeldMet
 		return match meeting 'meeting'
-			lenderConflict gives HeldMet.make(self.lenderUnderConflict(), asked: "{lender.name} {conflict.name}")
-			heldSource gives HeldMet.make(self.heldFromSource(), asked: "{held.name} {source.name}")
-			sourceConflict gives HeldMet.make(self.sourceUnderConflict(), asked: "{source.name} {conflict.name}")
-			heldConflict gives HeldMet.make(self.heldUnderConflict(), asked: "{held.name} {conflict.name}")
-			heldDestination gives HeldMet.make(self.heldInDestination(), asked: "{held.name} {destination.name}")
-			exception gives HeldMet.make(self.excepted(), asked: "{held.name} {source.name} {destination.name}")
+			lenderConflict gives HeldMet.make(self.lenderUnderConflict(), asked: "lenderConflict {lender.name} {conflict.name}")
+			heldSource gives HeldMet.make(self.heldFromSource(), asked: "heldSource {held.name} {source.name}")
+			sourceConflict gives HeldMet.make(self.sourceUnderConflict(), asked: "sourceConflict {source.name} {conflict.name}")
+			heldConflict gives HeldMet.make(self.heldUnderConflict(), asked: "heldConflict {held.name} {conflict.name}")
+			heldDestination gives HeldMet.make(self.heldInDestination(), asked: "heldDestination {held.name} {destination.name}")
+			exception gives HeldMet.make(self.excepted(), asked: "exception {held.name} {source.name} {destination.name}")
 		end 'meeting'
 	end 'meet'
 
@@ -599,6 +620,12 @@ type HeldCell
 		end 'destination'
 	end 'endedCode'
 
+	// refusalsBeside are the codes of the refusals that another rule may make beside the cell's own.
+	function refusalsBeside(impossible bool) returns StringList
+		if destination == HeldDestination.coroutine and self.holdsForScope() then return [diag.errExclusivity.clone()]
+		return meetingCodes() if impossible else StringList.create(0)
+	end 'refusalsBeside'
+
 	// breaks is whether the read after the conflict finds freed or moved memory: a closure reads the place that it names as the
 	// change left it, and has read it when a coroutine that called it is under way. One that borrows through a binding reads what
 	// the binding was lent, which a change in place leaves where it lies.
@@ -610,20 +637,20 @@ end 'HeldCell'
 
 typealias HeldCells = Array with HeldCell
 
-// tableSize is how many cells the table has.
-function tableSize() returns Count
+// heldTableSize is how many cells the table has.
+function heldTableSize() returns Count
 	return try HeldKind.allCases.count() * HeldOrigin.allCases.count() * HeldDestination.allCases.count() * HeldConflict.allCases.count() * HeldLender.allCases.count() otherwise panic("fuzz: more cells than a count holds")
-end 'tableSize'
+end 'heldTableSize'
 
-// cellAt is the cell at place in the one order of the table, the lender turning fastest.
-function cellAt(place Count) returns HeldCell
+// heldCellAt is the cell at place in the one order of the table, the lender turning fastest.
+function heldCellAt(place Count) returns HeldCell
 	var rest = place
 	let lender = takeMember(rest, from: HeldLender.allCases)
 	let conflict = takeMember(rest, from: HeldConflict.allCases)
 	let destination = takeMember(rest, from: HeldDestination.allCases)
 	let source = takeMember(rest, from: HeldOrigin.allCases)
 	return HeldCell.make(takeMember(rest, from: HeldKind.allCases), source: source, destination: destination, conflict: conflict, lender: lender)
-end 'cellAt'
+end 'heldCellAt'
 
 // takeMember is the member of an axis that the last digit of rest names, which it takes off.
 function takeMember(mutates rest Count, from Array with T) uses T returns T where T implements Copyable
@@ -632,13 +659,123 @@ function takeMember(mutates rest Count, from Array with T) uses T returns T wher
 	return (try from.get(at) otherwise panic("fuzz: a place past its axis")).clone()
 end 'takeMember'
 
-function everyCell() returns HeldCells
-	var out = HeldCells.create(0)
-	for place in 0 upto tableSize() 'places'
-		out.push(cellAt(place))
+// FormTable is a table of forms. The seeds take them in turn (turnOfSeed).
+export enum FormTable
+	held
+	collections
+end 'FormTable'
+
+// FormCell is a cell of one of the tables.
+union FormCell
+	ofHeld(cell HeldCell)
+	ofCollection(cell CollectionCell)
+
+	function text() returns String
+		return match self 'table'
+			ofHeld(cell) gives cell.text()
+			ofCollection(cell) gives cell.text()
+		end 'table'
+	end 'text'
+
+	function answer() returns HeldAnswer
+		return match self 'table'
+			ofHeld(cell) gives cell.answer()
+			ofCollection(cell) gives cell.decision().answer.clone()
+		end 'table'
+	end 'answer'
+
+	function body(helper String, calm bool) returns StringList
+		return match self 'table'
+			ofHeld(cell) gives HeldText.make(cell, helper: helper, calm: calm).body()
+			ofCollection(cell) gives CollectionText.make(cell, helper: helper, calm: calm).body()
+		end 'table'
+	end 'body'
+
+	function helpers(helper String, calm bool) returns Blocks
+		return match self 'table'
+			ofHeld(cell) gives HeldText.make(cell, helper: helper, calm: calm).helpers()
+			ofCollection(cell) gives CollectionText.make(cell, helper: helper, calm: calm).helpers()
+		end 'table'
+	end 'helpers'
+
+	// refusalsBeside are the codes of the refusals that another rule may make beside the cell's own.
+	function refusalsBeside(impossible bool) returns StringList
+		return match self 'table'
+			ofHeld(cell) gives cell.refusalsBeside(impossible)
+			ofCollection(cell) gives meetingCodes() if impossible else cell.otherCodes()
+		end 'table'
+	end 'refusalsBeside'
+
+	// breaks is whether the read after the conflict of a ruled cell finds freed or moved memory. No collection's cell states that
+	// it does: the lane fails one that the check accepts whatever its run does.
+	function breaks() returns bool
+		return match self 'table'
+			ofHeld(cell) gives cell.breaks()
+			ofCollection(_) gives false
+		end 'table'
+	end 'breaks'
+
+	// shown are the interpreter's violations that show the break of a ruled cell.
+	function shown() returns project.CountList
+		return match self 'table'
+			ofHeld(cell) gives movedKinds() if cell.conflict == HeldConflict.moved else holderKinds()
+			ofCollection(_) gives holderKinds()
+		end 'table'
+	end 'shown'
+
+	// arm is the arm of the table's matches that decides the cell.
+	function arm() returns String
+		return match self 'table'
+			ofHeld(cell) gives cell.decision().arm.clone()
+			ofCollection(cell) gives cell.decision().arm.clone()
+		end 'table'
+	end 'arm'
+end 'FormCell'
+
+typealias FormCells = Array with FormCell
+
+// tableSize is how many cells the table has.
+function tableSize(of FormTable) returns Count
+	return match of 'table'
+		held gives heldTableSize()
+		collections gives collectionTableSize()
+	end 'table'
+end 'tableSize'
+
+// cellAt is the cell at place in the one order of the table.
+function cellAt(of FormTable, place Count) returns FormCell
+	return match of 'table'
+		held gives FormCell.ofHeld(heldCellAt(place))
+		collections gives FormCell.ofCollection(collectionCellAt(place))
+	end 'table'
+end 'cellAt'
+
+function everyCell(of FormTable) returns FormCells
+	var out = FormCells.create(0)
+	for place in 0 upto tableSize(of) 'places'
+		out.push(cellAt(of, place: place))
 	end 'places'
 	return out
 end 'everyCell'
+
+// SeedTurn is which table the cells of a seed are of, and the turn of that table that the seed takes.
+type SeedTurn
+	var of as FormTable
+	var turn as Count
+
+	static function make(of FormTable, turn Count) returns SeedTurn
+		return SeedTurn{of: of, turn: turn}
+	end 'make'
+end 'SeedTurn'
+
+// turnOfSeed has the seeds take the tables one after another, so that a program holds as many cells however many tables there
+// are: the odd seeds those of the first, the even ones those of the second.
+function turnOfSeed(seed Count) returns SeedTurn
+	let tables = FormTable.allCases.count()
+	let at = try (seed mod tables + tables - 1) mod tables otherwise panic("fuzz: a table past the tables")
+	let of = try FormTable.allCases.get(at) otherwise panic("fuzz: a table past the tables")
+	return SeedTurn.make(of, turn: try seed / tables otherwise panic("fuzz: no table of forms"))
+end 'turnOfSeed'
 
 // AnswerCount is how many cells have an answer, the impossible ones told apart by their code and the unwritable ones by their
 // reason.
@@ -653,9 +790,9 @@ end 'AnswerCount'
 
 typealias AnswerCounts = Array with AnswerCount
 
-function answerCounts() returns AnswerCounts
+function answerCounts(of FormTable) returns AnswerCounts
 	var out = AnswerCounts.create(0)
-	for cell in everyCell() 'cells'
+	for cell in everyCell(of) 'cells'
 		let label = cell.answer().label()
 		var found = false
 		for i in 0 upto out.count() 'answers'
@@ -684,20 +821,20 @@ enum HeldSort
 	end 'takes'
 end 'HeldSort'
 
-function cellsOfSort(sort HeldSort) returns HeldCells
-	var out = HeldCells.create(0)
-	for cell in everyCell() 'cells'
+function cellsOfSort(of FormTable, sort HeldSort) returns FormCells
+	var out = FormCells.create(0)
+	for cell in everyCell(of) 'cells'
 		if sort.takes(cell.answer()) then out.push(cell.clone())
 	end 'cells'
 	return out
 end 'cellsOfSort'
 
 // representativeCells are the first cell of the sort that each arm decides.
-function representativeCells(sort HeldSort) returns HeldCells
-	var out = HeldCells.create(0)
+function representativeCells(of FormTable, sort HeldSort) returns FormCells
+	var out = FormCells.create(0)
 	var arms = StringList.create(0)
-	for cell in cellsOfSort(sort) 'cells'
-		let arm = cell.decision().arm.clone()
+	for cell in cellsOfSort(of, sort: sort) 'cells'
+		let arm = cell.arm()
 		if arms.contains(arm) then continue 'cells'
 		arms.push(arm)
 		out.push(cell.clone())
@@ -729,17 +866,17 @@ end 'strideOf'
 // cellInTurn is the cell of the sort that a turn takes: the first one from the turn's own place on. The turns of one round of the
 // table start at each of its places once, so a round takes every cell of the sort. It goes on by a step that sets it far from the places
 // of the turns beside it, which would take the same cell otherwise. Every seed asks, so nothing here walks the whole table.
-function cellInTurn(sort HeldSort, turn Count) returns HeldCell
-	let count = tableSize()
+function cellInTurn(of FormTable, sort HeldSort, turn Count) returns FormCell
+	let count = tableSize(of)
 	let stride = strideOf(count)
 	var place = steppedBy(try turn mod count otherwise panic("fuzz: a table of no cell"), stride: stride, count: count)
 	let step = steppedBy(stride, stride: stride, count: count)
 	for _ in 0 upto count 'places'
-		let cell = cellAt(place)
+		let cell = cellAt(of, place: place)
 		if sort.takes(cell.answer()) then return cell
 		place = try (place + step) mod count otherwise panic("fuzz: a place past its range")
 	end 'places'
-	panic("fuzz: the table has no {sort.name} cell")
+	panic("fuzz: the table of {of.name} has no {sort.name} cell")
 end 'cellInTurn'
 
 function steppedBy(turn Count, stride Count, count Count) returns Count
@@ -1112,23 +1249,23 @@ function meetingCodes() returns StringList
 	return [diag.errExclusivity.clone(), diag.errLentToCoroutine.clone(), diag.errMoveOutOfBorrow.clone(), diag.errUseAfterMove.clone()]
 end 'meetingCodes'
 
-// heldFormCase writes the cell of d. The rule refuses the conflict with the lender of what is held while that is read after it,
-// whatever the check says. Calmed, the conflict meets another lender. A cell that is impossible has no accepted neighbour, so a
-// calmed case of one is a case of nothing, unless d asks for the neighbour, which is refused as the case is.
-function heldFormCase(d CaseDraw, helper String, calm bool) returns CaseText
+// formCase writes the case of a cell of either table. The rule refuses the conflict with what the lender or the collection
+// lends while that is read after it, whatever the check says. Calmed, the conflict meets another. A cell that is impossible has
+// no accepted neighbour, so a calmed case of one is a case of nothing, unless d asks for the neighbour, which is refused as the
+// case is.
+function formCase(d CaseDraw, helper String, calm bool) returns CaseText
 	let answer = d.cell.answer()
-	let written = HeldText.make(d.cell, helper: helper, calm: calm)
-	let nothing = calm and not d.neighbour and HeldSort.impossible.takes(answer)
-	var out = CaseText.make([printed("pick")] if nothing else written.body(), facts: d.cell.text())
-	if not nothing then out.helpers = written.helpers()
-	out.refusedText = HeldSort.impossible.takes(answer)
-	if out.refusedText then out.also = meetingCodes()
-	if d.cell.destination == HeldDestination.coroutine and d.cell.holdsForScope() then out.also = [diag.errExclusivity.clone()]
+	let impossible = HeldSort.impossible.takes(answer)
+	let nothing = calm and impossible and not d.neighbour
+	var out = CaseText.make([printed("pick")] if nothing else d.cell.body(helper, calm: calm), facts: d.cell.text())
+	if not nothing then out.helpers = d.cell.helpers(helper, calm: calm)
+	out.refusedText = impossible
+	out.also = d.cell.refusalsBeside(impossible)
 	match answer 'answer'
-		ruled(code) then out.judged(true, broken: d.cell.breaks(), code: code, shown: movedKinds() if d.cell.conflict == HeldConflict.moved else holderKinds())
+		ruled(code) then out.judged(true, broken: d.cell.breaks(), code: code, shown: d.cell.shown())
 		kept then out.judged(false, broken: false, code: diag.errBorrowEscapes, shown: holderKinds())
 		impossible(code) then out.judged(true, broken: false, code: code, shown: holderKinds())
 		unwritable(reason) then panic("fuzz: {d.cell.text()}: {reason.rawValue}")
 	end 'answer'
 	return out
-end 'heldFormCase'
+end 'formCase'

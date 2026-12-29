@@ -17,6 +17,32 @@ function ownershipLibraryText() returns String
 	end 'library'
 end 'ownershipLibraryText'
 
+// ReadTexts reads the cell of each case of a program of one table.
+typealias ReadTexts = function(String, OwnershipCases) returns StringList
+
+typealias ReadCells = table.StringMap with Count
+
+// roundFaults are what the reader of a table finds wrong in a round of its seeds: a written cell that is read as another, and
+// one that no seed makes.
+function roundFaults(of FormTable, reader ReadTexts) returns StringList
+	let library = ownershipLibraryText()
+	var made = table.StringMap.new() as ReadCells
+	var faults = StringList.create(0)
+	let last = try tableSize(of) * FormTable.allCases.count() otherwise panic("fuzz: more seeds than a count holds")
+	for seed in seedsOf(of, last: last) 'seeds'
+		let written = SeedWritten.of(seed, library: library)
+		let read = reader(written.source, written.cases)
+		for fault in misreadings(read, cases: written.cases) 'faults'
+			faults.push("seed {seed}: {fault}")
+		end 'faults'
+		made.insert((try read.get(0) otherwise panic("fuzz: seed {seed} is read as nothing")).clone(), value: seed)
+	end 'seeds'
+	for cell in cellsOfSort(of, sort: HeldSort.written) 'cells'
+		if not made.has(cell.text()) then faults.push("no seed of the round makes '{cell.text()}'")
+	end 'cells'
+	return faults
+end 'roundFaults'
+
 // readText is the text of the cell that a reading found, in the words that a case states its cell in.
 function heldCellText(reading HeldReading) returns String
 	return match reading 'reading'
@@ -33,57 +59,93 @@ function casesOfTable(program OwnershipProgram) returns OwnershipCases
 	return out
 end 'casesOfTable'
 
-function readingsOf(source String, cases OwnershipCases) returns HeldReadings
+function caseNames(cases OwnershipCases) returns StringList
 	var names = StringList.create(0)
 	for unit in cases 'cases'
 		names.push(caseFunction(unit.unitNumber()))
 	end 'cases'
-	return heldReadings(source, cases: names)
+	return names
+end 'caseNames'
+
+function readingsOf(source String, cases OwnershipCases) returns HeldReadings
+	return heldReadings(source, cases: caseNames(cases))
 end 'readingsOf'
 
-// misreadings are the cases whose text holds another cell than their label states, or none that is read.
-function misreadings(readings HeldReadings, cases OwnershipCases) returns StringList
+function readTexts(source String, cases OwnershipCases) returns StringList
 	var out = StringList.create(0)
-	for (i, reading) in readings.enumerated() 'readings'
-		let read = heldCellText(reading)
+	for reading in readingsOf(source, cases: cases) 'readings'
+		out.push(heldCellText(reading))
+	end 'readings'
+	return out
+end 'readTexts'
+
+// misreadings are the cases whose text holds another cell than their label states, or none that is read, of what was read of
+// each in turn.
+function misreadings(read StringList, cases OwnershipCases) returns StringList
+	var out = StringList.create(0)
+	for (i, one) in read.enumerated() 'readings'
 		let label = (try cases.get(i as Count) otherwise panic("fuzz: a reading of no case")).facts.clone()
-		if read != label then out.push("labelled '{label}', read '{read}'")
+		if one != label then out.push("labelled '{label}', read '{one}'")
 	end 'readings'
 	return out
 end 'misreadings'
 
-test 'the text of every written cell of the table of forms is read as that cell'
-	let program = generateHeldCells(false, calm: false, pick: HeldPick.every, library: ownershipLibraryText())
-	let faults = misreadings(readingsOf(program.source, cases: program.cases), cases: program.cases)
-	if faults.count() != 0 then panic("fuzz: {faults.count()} cells: {faults.joined(separator: "\n")}")
-	if program.cases.count() != cellsOfSort(HeldSort.written).count() then panic("fuzz: {program.cases.count()} cells are read")
-end 'the text of every written cell of the table of forms is read as that cell'
+// SeedWritten is the program of a seed with the written cell of its table alone among its cases.
+type SeedWritten
+	var source as String
+	var cases as OwnershipCases
 
-test 'the written cell that a seed writes into its program is the one read there'
-	let library = ownershipLibraryText()
-	for seed in 1 to heldReadSeeds 'seeds'
+	static function make(consumes source String, consumes cases OwnershipCases) returns SeedWritten
+		return SeedWritten{source: source, cases: cases}
+	end 'make'
+
+	static function of(seed Count, library String) returns SeedWritten
 		let program = generateOwnership(seed, library: library, calmed: project.CountList.create(0))
 		let cases = casesOfTable(program)
 		// The written cell comes before the impossible one (takeCells).
 		if cases.count() != HeldSort.allCases.count() then panic("fuzz: seed {seed} holds {cases.count()} cells")
 		var written = OwnershipCases.create(0)
-		written.push(cases.get(0).clone())
-		let faults = misreadings(readingsOf(program.source, cases: written), cases: written)
+		written.push((try cases.get(0) otherwise panic("fuzz: seed {seed} holds no cell")).clone())
+		return SeedWritten.make(program.source.clone(), cases: written)
+	end 'of'
+end 'SeedWritten'
+
+// seedsOf are the seeds up to last whose cells are of the table.
+function seedsOf(of FormTable, last Count) returns project.CountList
+	var out = project.CountList.create(0)
+	for seed in 1 to last 'seeds'
+		if turnOfSeed(seed).of == of then out.push(seed)
+	end 'seeds'
+	return out
+end 'seedsOf'
+
+test 'the text of every written cell of the table of forms is read as that cell'
+	let program = generateHeldCells(FormTable.held, impossible: false, calm: false, pick: HeldPick.every, library: ownershipLibraryText())
+	let faults = misreadings(readTexts(program.source, cases: program.cases), cases: program.cases)
+	if faults.count() != 0 then panic("fuzz: {faults.count()} cells: {faults.joined(separator: "\n")}")
+	if program.cases.count() != cellsOfSort(FormTable.held, sort: HeldSort.written).count() then panic("fuzz: {program.cases.count()} cells are read")
+end 'the text of every written cell of the table of forms is read as that cell'
+
+test 'the written cell that a seed writes into its program is the one read there'
+	let library = ownershipLibraryText()
+	for seed in seedsOf(FormTable.held, last: heldReadSeeds) 'seeds'
+		let written = SeedWritten.of(seed, library: library)
+		let faults = misreadings(readTexts(written.source, cases: written.cases), cases: written.cases)
 		if faults.count() != 0 then panic("fuzz: seed {seed}: {faults.joined(separator: "\n")}")
 	end 'seeds'
 end 'the written cell that a seed writes into its program is the one read there'
 
 test 'a cell whose text is given the label of another is caught, and so is a text that no cell is written as'
 	let library = ownershipLibraryText()
-	let program = generateHeldCells(false, calm: false, pick: HeldPick.arms, library: library)
+	let program = generateHeldCells(FormTable.held, impossible: false, calm: false, pick: HeldPick.arms, library: library)
 	var others = program.cases.clone()
 	others.push(others.get(0).clone())
 	_ = others.remove(0)
 	let readings = readingsOf(program.source, cases: program.cases)
-	let caught = misreadings(readings, cases: others).count()
+	let caught = misreadings(readTexts(program.source, cases: program.cases), cases: others).count()
 	if caught != readings.count() then panic("fuzz: {caught} of {readings.count()} cells under the label of another are caught")
 	// A calmed text meets a lender that what is held does not borrow, which is no cell.
-	let calmed = generateHeldCells(false, calm: true, pick: HeldPick.every, library: library)
+	let calmed = generateHeldCells(FormTable.held, impossible: false, calm: true, pick: HeldPick.every, library: library)
 	for (i, reading) in readingsOf(calmed.source, cases: calmed.cases).enumerated() 'readings'
 		match reading 'reading'
 			unrecognised(_) then continue 'readings'

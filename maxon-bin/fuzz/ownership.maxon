@@ -730,8 +730,8 @@ type CaseDraw
 	var lent as LentDraw
 	// parts seeds the draws of a door that composes its case from parts of its own.
 	var parts as Count
-	// cell is the cell of the table of forms (heldforms.maxon) that a case of its door writes.
-	var cell as HeldCell
+	// cell is the cell of a table of forms (heldforms.maxon, collectionforms.maxon) that a case of its door writes.
+	var cell as FormCell
 	// neighbour is whether a calmed case of a cell that is impossible writes the cell's neighbour and not nothing.
 	var neighbour as bool
 
@@ -754,7 +754,7 @@ type CaseDraw
 		let holders = [Holder.arrayView, Holder.record, Holder.tuple, Holder.iterator]
 		let froms = [ReturnFrom.letParameter, ReturnFrom.mutatesParameter, ReturnFrom.local, ReturnFrom.consumesParameter]
 		let seconds = [SecondUse.none, SecondUse.destruct, SecondUse.read]
-		var d = CaseDraw{door: door, condition: condition, fails: fails, innerFails: innerFails, changes: changes, readsAfter: readsAfter, same: same, bind: try bind.get(rng.pick(bind.count())) otherwise panic("fuzz: a draw past the binds"), fallback: try fallbacks.get(rng.pick(fallbacks.count())) otherwise panic("fuzz: a draw past the fallbacks"), target: Lender.receiver, holder: try holders.get(rng.pick(holders.count())) otherwise panic("fuzz: a draw past the holders"), from: try froms.get(rng.pick(froms.count())) otherwise panic("fuzz: a draw past the returns"), lend: AsyncLend.view, into: MoveInto.binding, use: try seconds.get(rng.pick(seconds.count())) otherwise panic("fuzz: a draw past the uses"), held: 0, replaces: false, lent: LentDraw.draw(rng), parts: 0, cell: HeldCell.first(), neighbour: false}
+		var d = CaseDraw{door: door, condition: condition, fails: fails, innerFails: innerFails, changes: changes, readsAfter: readsAfter, same: same, bind: try bind.get(rng.pick(bind.count())) otherwise panic("fuzz: a draw past the binds"), fallback: try fallbacks.get(rng.pick(fallbacks.count())) otherwise panic("fuzz: a draw past the fallbacks"), target: Lender.receiver, holder: try holders.get(rng.pick(holders.count())) otherwise panic("fuzz: a draw past the holders"), from: try froms.get(rng.pick(froms.count())) otherwise panic("fuzz: a draw past the returns"), lend: AsyncLend.view, into: MoveInto.binding, use: try seconds.get(rng.pick(seconds.count())) otherwise panic("fuzz: a draw past the uses"), held: 0, replaces: false, lent: LentDraw.draw(rng), parts: 0, cell: FormCell.ofHeld(HeldCell.first()), neighbour: false}
 		let toOwner = rng.chance(halfTheTime)
 		if toOwner and (d.fallback == Fallback.local or d.fallback == Fallback.nested) then d.target = Lender.fallbackOwner
 		if rng.chance(halfTheTime) then d.lend = AsyncLend.place
@@ -762,7 +762,7 @@ type CaseDraw
 		d.held = rng.pick(heldChoices)
 		d.replaces = rng.chance(halfTheTime)
 		d.parts = rng.uint64()
-		if door == OwnershipDoor.heldForm then d.cell = cellInTurn(HeldSort.written, turn: d.parts)
+		if door == OwnershipDoor.heldForm then d.cell = cellInTurn(FormTable.held, sort: HeldSort.written, turn: d.parts)
 		return d
 	end 'draw'
 
@@ -2136,7 +2136,7 @@ function caseText(d CaseDraw, number Count, calm bool) returns CaseText
 		lentKept gives lentKeptCase(d, helper: helper, calm: calm)
 		walkedRead gives walkedReadCase(d, helper: helper, calm: calm)
 		fieldsDrained gives fieldsDrainedCase(d, helper: helper, calm: calm)
-		heldForm gives heldFormCase(d, helper: helper, calm: calm)
+		heldForm gives formCase(d, helper: helper, calm: calm)
 	end 'door'
 end 'caseText'
 
@@ -2344,12 +2344,13 @@ type OwnershipGen
 		self.takeCells()
 	end 'draw'
 
-	// takeCells adds the cells of the table of forms that are the seed's, the next written one and the next impossible one,
-	// after every draw of the other doors, which they leave as it is.
+	// takeCells adds the cells of a table of forms that are the seed's, the next written one and the next impossible one of
+	// the table whose turn it is, after every draw of the other doors, which they leave as it is.
 	function takeCells(mutates self)
+		let turn = turnOfSeed(seed)
 		for sort in HeldSort.allCases 'sorts'
 			var d = CaseDraw.draw(rng, door: OwnershipDoor.heldForm)
-			d.cell = cellInTurn(sort, turn: seed)
+			d.cell = cellInTurn(turn.of, sort: sort, turn: turn.turn)
 			draws.push(d)
 		end 'sorts'
 	end 'takeCells'
@@ -2460,13 +2461,13 @@ export enum HeldPick
 	every
 end 'HeldPick'
 
-// generateHeldCells writes one program of cells of the table of forms, those that are written or, where impossible, those
+// generateHeldCells writes one program of cells of a table of forms, those that are written or, where impossible, those
 // that a diagnostic refuses, each with the fix that its code names where calm.
-export function generateHeldCells(impossible bool, calm bool, pick HeldPick, library String) returns OwnershipProgram
+export function generateHeldCells(of FormTable, impossible bool, calm bool, pick HeldPick, library String) returns OwnershipProgram
 	let sort = HeldSort.impossible if impossible else HeldSort.written
 	let cells = match pick 'pick'
-		arms gives representativeCells(sort)
-		every gives cellsOfSort(sort)
+		arms gives representativeCells(of, sort: sort)
+		every gives cellsOfSort(of, sort: sort)
 	end 'pick'
 	var calmed = project.CountList.create(0)
 	for at in 0 upto cells.count() 'calmed'

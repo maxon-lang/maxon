@@ -1,0 +1,52 @@
+// The coverage of the table of collections, measured on the text as that of the first table is (heldread.maxtest): the cell
+// that the reader (collectionread.maxon) finds is held to the one that the generator says it wrote. Every written cell is made
+// by some seed in the round of collectionread.manual.maxtest.
+
+// collectionReadSeeds are the seeds whose programs are read here.
+let collectionReadSeeds = 64 as Count
+
+// collectionCellText is the text of the cell that a reading found, in the words that a case states its cell in.
+function collectionCellText(reading CollectionReading) returns String
+	return match reading 'reading'
+		cell(collection, held, change, destination) gives CollectionCell.make(collection, held: held, change: change, destination: destination).text()
+		unrecognised(why) gives "unrecognised: {why}"
+	end 'reading'
+end 'collectionCellText'
+
+function collectionReadingsOf(source String, cases OwnershipCases) returns CollectionReadings
+	return collectionReadings(source, cases: caseNames(cases))
+end 'collectionReadingsOf'
+
+function collectionTexts(source String, cases OwnershipCases) returns StringList
+	var out = StringList.create(0)
+	for reading in collectionReadingsOf(source, cases: cases) 'readings'
+		out.push(collectionCellText(reading))
+	end 'readings'
+	return out
+end 'collectionTexts'
+
+test 'the text of every written cell of the table of collections is read as that cell'
+	let program = generateHeldCells(FormTable.collections, impossible: false, calm: false, pick: HeldPick.every, library: ownershipLibraryText())
+	let faults = misreadings(collectionTexts(program.source, cases: program.cases), cases: program.cases)
+	if faults.count() != 0 then panic("fuzz: {faults.count()} cells: {faults.joined(separator: "\n")}")
+	if program.cases.count() != cellsOfSort(FormTable.collections, sort: HeldSort.written).count() then panic("fuzz: {program.cases.count()} cells are read")
+end 'the text of every written cell of the table of collections is read as that cell'
+
+test 'the written cell of the table of collections that a seed writes is the one read there'
+	let library = ownershipLibraryText()
+	for seed in seedsOf(FormTable.collections, last: collectionReadSeeds) 'seeds'
+		let written = SeedWritten.of(seed, library: library)
+		let faults = misreadings(collectionTexts(written.source, cases: written.cases), cases: written.cases)
+		if faults.count() != 0 then panic("fuzz: seed {seed}: {faults.joined(separator: "\n")}")
+	end 'seeds'
+end 'the written cell of the table of collections that a seed writes is the one read there'
+
+test 'a calmed text of the table of collections is read as no cell'
+	let calmed = generateHeldCells(FormTable.collections, impossible: false, calm: true, pick: HeldPick.every, library: ownershipLibraryText())
+	for (i, reading) in collectionReadingsOf(calmed.source, cases: calmed.cases).enumerated() 'readings'
+		match reading 'reading'
+			unrecognised(_) then continue 'readings'
+			cell(_, _, _, _) then panic("fuzz: the calmed case {table.successor(i as Count)} is read as '{collectionCellText(reading)}'")
+		end 'reading'
+	end 'readings'
+end 'a calmed text of the table of collections is read as no cell'

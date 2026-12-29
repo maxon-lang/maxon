@@ -28,29 +28,48 @@ end 'each source of the table of forms is one that its value source names, and e
 typealias TakenCells = table.StringMap with Count
 
 // cellsTaken is how many cells of the sort the turns from 1 to last take.
-function cellsTaken(sort HeldSort, last Count) returns Count
+function cellsTaken(of FormTable, sort HeldSort, last Count) returns Count
 	var taken = table.StringMap.new() as TakenCells
 	for turn in 1 to last 'turns'
-		let text = cellInTurn(sort, turn: turn).text()
+		let text = cellInTurn(of, sort: sort, turn: turn).text()
 		if not taken.has(text) then taken.insert(text, value: turn)
 	end 'turns'
 	return taken.count()
 end 'cellsTaken'
 
-test 'the seeds of a round of the table take every written and every impossible cell, and those of the gate few twice'
-	for sort in HeldSort.allCases 'sorts'
-		let taken = cellsTaken(sort, last: tableSize())
-		let cells = cellsOfSort(sort).count()
-		if taken != cells then panic("fuzz: a round takes {taken} of {cells} {sort.name} cells")
-		let early = cellsTaken(sort, last: gateSeeds)
-		if early < fewestOfGate then panic("fuzz: the first {gateSeeds} seeds take {early} {sort.name} cells")
-	end 'sorts'
-end 'the seeds of a round of the table take every written and every impossible cell, and those of the gate few twice'
+test 'the seeds of a round of a table take every written and every impossible cell, and those of the gate few twice'
+	let tables = FormTable.allCases.count()
+	for of in FormTable.allCases 'tables'
+		for sort in HeldSort.allCases 'sorts'
+			let taken = cellsTaken(of, sort: sort, last: tableSize(of))
+			let cells = cellsOfSort(of, sort: sort).count()
+			if taken != cells then panic("fuzz: a round of {of.name} takes {taken} of {cells} {sort.name} cells")
+			let turns = try gateSeeds / tables otherwise panic("fuzz: no table of forms")
+			let early = cellsTaken(of, sort: sort, last: turns)
+			// A sort of fewer cells than the gate has turns for it is taken in four cells of five at least.
+			let most = try (cells * 4) / 5 otherwise panic("fuzz: more cells than a count holds")
+			let fewest = try fewestOfGate / tables otherwise panic("fuzz: no table of forms")
+			if early < fewest and early < most then panic("fuzz: the first {gateSeeds} seeds take {early} {sort.name} cells of {of.name}")
+		end 'sorts'
+	end 'tables'
+end 'the seeds of a round of a table take every written and every impossible cell, and those of the gate few twice'
 
-test 'the counts by answer cover every cell of the table of forms once'
-	var counted = 0 as Count
-	for one in answerCounts() 'answers'
-		counted = try counted + one.cells otherwise panic("fuzz: more cells than a count holds")
-	end 'answers'
-	if counted != everyCell().count() then panic("fuzz: {counted} cells are counted of {everyCell().count()}")
-end 'the counts by answer cover every cell of the table of forms once'
+test 'the counts by answer cover every cell of each table of forms once'
+	for of in FormTable.allCases 'tables'
+		var counted = 0 as Count
+		for one in answerCounts(of) 'answers'
+			counted = try counted + one.cells otherwise panic("fuzz: more cells than a count holds")
+		end 'answers'
+		if counted != everyCell(of).count() then panic("fuzz: {counted} cells are counted of {everyCell(of).count()}")
+	end 'tables'
+end 'the counts by answer cover every cell of each table of forms once'
+
+test 'the seeds take the tables of forms one after another'
+	var taken = StringList.create(0)
+	for seed in 1 to 4 'seeds'
+		let turn = turnOfSeed(seed)
+		taken.push("{turn.of.name} {turn.turn}")
+	end 'seeds'
+	let said = taken.joined(separator: ", ")
+	if said != "held 0, collections 1, held 1, collections 2" then panic("fuzz: the seeds take {said}")
+end 'the seeds take the tables of forms one after another'
