@@ -6,6 +6,7 @@
 // How long a thread waits for its processor is not known, so C may be late for any deadline, and a reply that is there once the time is
 // spent is taken. Each call is held to what is so all the same: it returns, or it ends no sooner than its time was over, which goes on from the
 // callback's end with what was left as it began. C that never returns ends in the second way alone. No more is left in the callback than C's rest leaves.
+// A call whose time is over before C calls back shows nothing of a callback, so it is made again.
 // with: runtime/deadlines
 // with: runtime/foreigners
 // with: runtime/handcallbacks
@@ -35,7 +36,7 @@
 	let outOfTime = "deadline passed"
 
 	// What the callbacks get as the library value: the worker, what was left of the call as its callback began, when that ended, and whether a call in it
-	// ran out of its time, which ends the worker. The last three stay 0 where the call's time is over before C calls back.
+	// ran out of its time, which ends the worker. The last three are 0 until C calls back.
 	let benchWorker = 0 as Count
 
 	let benchLeft = 8 as Count
@@ -78,18 +79,30 @@
 		return outcome == outOfTime and __Raw.wrappingSub(monotonicNanos(), right: since) >= left
 	end 'hadItsTime'
 
-	// around makes a call of C, on a worker of its own, that rests before it calls back and after that, tells how it ended, and says of a rest
-	// before the callback what that left.
-	function around(name String, code Count, before Count, after Count, what String)
-		let worker = restingWorker()
-		foreignDeadlineSet(worker, millis: deadlineMs)
-		let bench = allocUncounted(benchBytes)
-		__Raw.storeWord(bench, offset: benchWorker, value: worker)
+	// calledInTime makes a call of C, on a worker of its own, that rests before it calls back and after that, until one calls back before its
+	// time is over, and gives how that one ended.
+	function calledInTime(bench Count, callbackType Count, before Count, after Count) returns String
 		for word in [benchLeft, benchEnded, benchInnerOut] 'words'
 			__Raw.storeWord(bench, offset: word, value: 0)
 		end 'words'
+		var outcome = ""
+		while wordAt(bench, offset: benchEnded) == 0 'calls'
+			let worker = restingWorker()
+			foreignDeadlineSet(worker, millis: deadlineMs)
+			__Raw.storeWord(bench, offset: benchWorker, value: worker)
+			let begun = monotonicNanos()
+			outcome = calledBack(worker, bench: bench, callbackType: callbackType, before: before, after: after)
+			foreignClose(worker)
+			if wordAt(bench, offset: benchEnded) == 0 and not hadItsTime(outcome, since: begun, left: deadlineMs * nanosPerMilli) then panic("a call that did not call back ended before its time: {outcome}")
+		end 'calls'
+		return outcome
+	end 'calledInTime'
+
+	// around makes a call of C that calls back, tells how it ended, and says of a rest before the callback what that left.
+	function around(name String, code Count, before Count, after Count, what String)
+		let bench = allocUncounted(benchBytes)
 		let callbackType = callbackTypeOf(code, name: name)
-		let outcome = calledBack(worker, bench: bench, callbackType: callbackType, before: before, after: after)
+		let outcome = calledInTime(bench, callbackType: callbackType, before: before, after: after)
 		let left = wordAt(bench, offset: benchLeft)
 		let had = hadItsTime(outcome, since: wordAt(bench, offset: benchEnded), left: left)
 		if after == neverReturns 'never'
@@ -99,7 +112,6 @@
 			print("{what}: returned, or had its time: {outcome == "returned 7" or had or ended}\n")
 		end 'returns'
 		if before != 0 then print("  no more than {deadlineMs - restMs} ms was left in the callback: {left <= (deadlineMs - restMs + earlyMs) * nanosPerMilli}\n")
-		foreignClose(worker)
 		callbackTypeDropped(callbackType)
 		freeUncounted(bench)
 	end 'around'
