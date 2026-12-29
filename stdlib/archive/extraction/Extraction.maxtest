@@ -111,6 +111,10 @@
 		stageInstead(into filepath.FilePath)
 		// Put another directory in the place of the one whose move is tried.
 		triedInstead(into filepath.FilePath)
+		// Put a foreign `gone` directory with a file `theirs` in the private directory.
+		foreignGather(into filepath.FilePath)
+		// Replace `tree` in the private directory with a regular file.
+		fileForTree(into filepath.FilePath)
 		remove(path filepath.FilePath)
 	end 'Deed'
 
@@ -140,13 +144,16 @@
 		// has been.
 		var busyTimes as Count
 		var busySoFar as Count
+		// Whether a write is refused as a full disk and every directory creation from then on is refused too.
+		var diskFullOnWrite as bool
+		var diskFull as bool
 
 		static function plain() returns ScriptedSteps
 			return ScriptedSteps.refusing(Refusals.create(0))
 		end 'plain'
 
 		static function refusing(consumes refusals Refusals) returns ScriptedSteps
-			return ScriptedSteps{refusals: refusals, acts: Acts.create(0), seen: Seen.create(), taken: StringArray.create(0), refusedCall: 0, watched: filepath.FilePath.empty(), pictures: StringArray.create(0), busyTimes: 0, busySoFar: 0}
+			return ScriptedSteps{refusals: refusals, acts: Acts.create(0), seen: Seen.create(), taken: StringArray.create(0), refusedCall: 0, watched: filepath.FilePath.empty(), pictures: StringArray.create(0), busyTimes: 0, busySoFar: 0, diskFullOnWrite: false, diskFull: false}
 		end 'refusing'
 
 		static function acting(step ExtractionStep, nth Count, consumes deed Deed) returns ScriptedSteps
@@ -166,6 +173,11 @@
 			for refusal in self.refusals 'refusals'
 				if refusal.step == step and (refusal.nth == 0 or refusal.nth == nth) then throw refusal.cause
 			end 'refusals'
+			if self.diskFull and (step == ExtractionStep.makePrivate or step == ExtractionStep.makeDirectory) then throw __HeldDirectoryError.failed
+			if self.diskFullOnWrite and step == ExtractionStep.writeFile 'full'
+				self.diskFull = true
+				throw __HeldDirectoryError.failed
+			end 'full'
 			if self.taken.count() == self.refusedCall then throw __HeldDirectoryError.failed
 			if not isAskedAgain(step) then return
 			if self.busySoFar < self.busyTimes 'busy'
@@ -221,6 +233,8 @@
 			openToAll(into) then tool("chmod", arguments: ["777", stageIn(into).path.clone()])
 			stageInstead(into) then putDirectoryInstead(stageIn(into), name: TreeName)
 			triedInstead(into) then putDirectoryInstead(stageIn(into).join(TriedName), name: "theirs")
+			foreignGather(into) then putForeignGather(stageIn(into))
+			fileForTree(into) then putFileForTree(stageIn(into))
 			remove(path) then unlinked(path)
 		end 'deed'
 	end 'does'
@@ -239,6 +253,18 @@
 		makeAll(path)
 		writeText(path.join(name), text: "another's")
 	end 'putDirectoryInstead'
+
+	function putForeignGather(stage filepath.FilePath)
+		let gather = stage.join(GatherName)
+		makeAll(gather)
+		writeText(gather.join("theirs"), text: "another's")
+	end 'putForeignGather'
+
+	function putFileForTree(stage filepath.FilePath)
+		let tree = stage.join(TreeName)
+		remove(tree)
+		writeText(tree, text: "another's")
+	end 'putFileForTree'
 
 	function putFifoInstead(path filepath.FilePath)
 		unlinked(path)
@@ -865,7 +891,8 @@
 	test 'a move that stays busy ends as busy, with everything undone'
 		let base = furnishedPlace()
 		let before = picture(base)
-		var steps = ScriptedSteps.refusing([Refusal.make(ExtractionStep.exchange, nth: 0, cause: __HeldDirectoryError.busy)])
+		let step = ExtractionStep.exchange if directory.__HeldDirectory.hasExchange() else ExtractionStep.setAside
+		var steps = ScriptedSteps.refusing([Refusal.make(step, nth: 0, cause: __HeldDirectoryError.busy)])
 		requireText(scripted(furnishedArchive(), steps: steps, into: base.join("into"), existing: ExistingFiles.replace), expected: "uncreated f busy", what: "the answer")
 		requireText(picture(base), expected: before, what: "the place")
 		remove(base)
@@ -959,7 +986,7 @@
 	end 'a file that is put at a name that was emptied keeps it, and the old one stays in the private directory'
 
 	// The private directory as it is left where not everything could be undone, but for the old files and those of others in it.
-	let KeptStage = ["into/STAGE/", "into/STAGE/gone/", "into/STAGE/old/", "into/STAGE/tree/", "into/STAGE/tree/zz = z"]
+	let KeptStage = ["into/STAGE/", "into/STAGE/gone/", "into/STAGE/tree/", "into/STAGE/tree/zz = z"]
 
 	// Extract `listed` and a file `zz` behind it with replace into the filled place `base`, while another program does `acts` and
 	// makes a directory at `zz` before the move `last` into place, which is that of `zz`, so that everything is undone. Hold the
@@ -982,13 +1009,22 @@
 		remove(base)
 	end 'requireUndone'
 
-	function withStage(wanted StringArray) returns StringArray
+	function withStage(wanted StringArray, hasOld bool = false) returns StringArray
 		var lines = wanted.clone()
 		for line in KeptStage 'lines'
 			lines.push(line.clone())
 		end 'lines'
+		if hasOld then lines.push("into/STAGE/old/")
 		return lines
 	end 'withStage'
+
+	// How many `place` calls occur for one replaced file before `zz` when `hasExchange` is false: hosts without exchange start
+	// with `exchanges` false, whereas others try `exchange` once first.
+	function placeBeforeLast(hasOld bool, hasExchange bool, files Count) returns Count
+		if not hasOld or hasExchange then return try files + 1 otherwise panic("placeBeforeLast")
+		let extra = 3 as Count if directory.__HeldDirectory.hasExchange() else 2 as Count
+		return try files + extra otherwise panic("placeBeforeLast")
+	end 'placeBeforeLast'
 
 	// Undo the extraction of a file `a`, over nothing and over an old one, while another program does `deeds` and leaves `text` at
 	// its name: before the undoing, and between its look at the name and its move. Hold it to leaving what the other program
@@ -996,11 +1032,11 @@
 	function requireSavedKept(deeds DeedMaker, text String)
 		for hasOld in [false, true] 'olds'
 			for hasExchange in moveWays 'moves'
-				let last = 4 as Count if hasOld and not hasExchange else 2 as Count
+				let last = placeBeforeLast(hasOld, hasExchange: hasExchange, files: 1)
 				let undoing = ExtractionStep.exchangeBack if hasOld and hasExchange else ExtractionStep.unplace
 				let old = "tree/a" if hasExchange else "old/0"
 				let undone = ", and not put back: a ({old})" if hasOld else ""
-				let wanted = withStage(["into/a = {text}", "into/STAGE/{old} = old a"]) if hasOld else ["into/a = {text}"]
+				let wanted = withStage(["into/a = {text}", "into/STAGE/{old} = old a"], hasOld: not hasExchange) if hasOld else ["into/a = {text}"]
 				for (step, nth) in [(ExtractionStep.place, last), (undoing, 1)] 'moments'
 					let base = filled()
 					if hasOld then writeText(base.join("into/a"), text: "old a")
@@ -1154,11 +1190,11 @@
 		let into = base.join("into")
 		writeText(into.join("b"), text: "old b")
 		let hasExchange = try moveWays.first() otherwise panic("a host has a way")
-		let last = 3 if hasExchange else 5
+		let last = placeBeforeLast(true, hasExchange: hasExchange, files: 2)
 		let old = "tree/b" if hasExchange else "old/0"
 		let untaken = "a" if hasExchange else "b, a"
 		let acts = [Act.make(ExtractionStep.tryMove, nth: 1, deed: Deed.triedInstead(into.clone()))]
-		requireUndone(base, listed: [fileOf("a", content: "a"), fileOf("b", content: "b")], last: last as Count, acts: acts, hasExchange: hasExchange, undone: ", and not put back: b ({old}), and not taken away: {untaken}", wanted: withStage(["into/a = a", "into/b = b", "into/STAGE/{old} = old b", "into/STAGE/tree/theirs = another's", "into/STAGE/tried-away/"]))
+		requireUndone(base, listed: [fileOf("a", content: "a"), fileOf("b", content: "b")], last: last, acts: acts, hasExchange: hasExchange, undone: ", and not put back: b ({old}), and not taken away: {untaken}", wanted: withStage(["into/a = a", "into/b = b", "into/STAGE/{old} = old b", "into/STAGE/tree/theirs = another's", "into/STAGE/tried-away/"], hasOld: not hasExchange))
 	end 'where the file system gives a moved entry another identity, nothing is undone and all is kept'
 
 	#if not os(Windows)
@@ -1460,6 +1496,136 @@
 		longer.add(content)
 		if longer.hash() == whole.hash() then panic("one byte more has the same mark")
 	end 'the mark of a content is that of its bytes, in whatever pieces they come'
+
+	function requireWatchedNo(snaps StringArray, forbidden StringArray, what String)
+		for snap in snaps 'snaps'
+			for part in forbidden 'parts'
+				if snap.contains("STAGE/{part}/") then panic("{what} created {part}: {snap}")
+			end 'parts'
+		end 'snaps'
+	end 'requireWatchedNo'
+
+	function runFilled(consumes listed Listed, mutates steps ScriptedSteps, existing ExistingFiles, hasOldFile bool) returns (String, String, String)
+		let base = filled()
+		if hasOldFile then writeText(base.join("into/a"), text: "old a")
+		let before = picture(base)
+		let answer = scripted(listed, steps: steps, into: base.join("into"), existing: existing)
+		let after = picture(base)
+		remove(base)
+		return (answer, before, after)
+	end 'runFilled'
+
+	function placeBlockedAfterOld(failPutBack bool) returns (String, String, String)
+		let base = filled()
+		writeText(base.join("into/a"), text: "old a")
+		let before = picture(base)
+		var steps = stepsOf(false)
+		if failPutBack then steps.refusals.push(Refusal.make(ExtractionStep.putBack, nth: 0, cause: __HeldDirectoryError.failed))
+		steps.acts.push(Act.make(ExtractionStep.place, nth: placeBeforeLast(true, hasExchange: false, files: 1), deed: Deed.makeDirectory(base.join("into/b"))))
+		let answer = scripted([fileOf("a", content: "new a"), fileOf("b", content: "b")], steps: steps, into: base.join("into"), existing: ExistingFiles.replace)
+		let after = picture(base)
+		remove(base)
+		return (answer, before, after)
+	end 'placeBlockedAfterOld'
+
+	function runWatchedTwo(mutates steps ScriptedSteps, expected String, forbidden StringArray, what String) returns (String, String)
+		let base = filled()
+		let before = picture(base)
+		steps.watched = base.clone()
+		requireText(scripted([fileOf("a", content: "a"), fileOf("d/b", content: "b")], steps: steps, into: base.join("into"), existing: ExistingFiles.refuse), expected: expected, what: what)
+		requireWatchedNo(steps.pictures, forbidden: forbidden, what: what)
+		let after = picture(base)
+		remove(base)
+		return (before, after)
+	end 'runWatchedTwo'
+
+	test 'lazy stage directories are created only when needed and cleaned up on every exit path'
+		// (a) Empty archive and archive refused before first write: neither `old` nor `gone` is created.
+		for listed in [Listed.create(0), [bare("d", kind: archiveentry.ArchiveEntryKind.special)]] 'early'
+			let base = filled()
+			var earlySteps = ScriptedSteps.plain()
+			earlySteps.watched = base.clone()
+			let expected = "done" if listed.isEmpty() else "archive: not supported: a device or a FIFO, \"d\""
+			requireText(scripted(listed.clone(), steps: earlySteps, into: base.join("into"), existing: ExistingFiles.refuse), expected: expected, what: "early exit")
+			requireWatchedNo(earlySteps.pictures, forbidden: [OldName, GatherName], what: "early exit")
+			if (try earlySteps.seen.get(ExtractionStep.makePrivate.name) otherwise 0) != 2 then panic("early exit made extra private directories")
+			requireText(linesOf(picture(base), isPrivate: true), expected: "", what: "early exit left private dir")
+			remove(base)
+		end 'early'
+		// (b) Non-empty archive into an empty destination: `gone` created before first entry, no `old`, `tree` removed directly without `gather`.
+		var emptySteps = ScriptedSteps.plain()
+		let (_, emptyAfter) = runWatchedTwo(emptySteps, expected: "done", forbidden: [OldName], what: "empty stage")
+		if (try emptySteps.seen.get(ExtractionStep.gather.name) otherwise 0) != 0 then panic("empty stage called gather")
+		if (try emptySteps.seen.get(ExtractionStep.makePrivate.name) otherwise 0) != 3 then panic("empty stage did not make gone once")
+		requireText(linesOf(emptyAfter, isPrivate: true), expected: "", what: "empty stage left private dir")
+		// (c) Error in look (non-empty `tree`): `gone` already exists, gathered and cleaned up, no `old`.
+		var lookSteps = ScriptedSteps.refusing([Refusal.make(ExtractionStep.look, nth: 1, cause: __HeldDirectoryError.failed)])
+		let (lookBefore, lookAfter) = runWatchedTwo(lookSteps, expected: "uncreated a failed", forbidden: [OldName], what: "look error")
+		if (try lookSteps.seen.get(ExtractionStep.gather.name) otherwise 0) == 0 then panic("non-empty tree did not gather")
+		requireText(lookAfter, expected: lookBefore, what: "look error place")
+		// (d) Replace without exchange: `old` created lazily on first `setAside` and cleaned up on success.
+		var repSteps = stepsOf(false)
+		let (repAnswer, _, repAfter) = runFilled([fileOf("a", content: "new a")], steps: repSteps, existing: ExistingFiles.replace, hasOldFile: true)
+		requireText(repAnswer, expected: "done", what: "replace")
+		if (try repSteps.seen.get(ExtractionStep.makePrivate.name) otherwise 0) != 4 then panic("replace did not create old lazily")
+		if (try repSteps.seen.get(ExtractionStep.gather.name) otherwise 0) != 0 then panic("replace with empty tree called gather")
+		requireText(repAfter, expected: sortedLines("{FilledPicture}\ninto/a = new a"), what: "replace place")
+		// (e) Error during place after `setAside` with complete undoing: restores from `old` and cleans up stage.
+		let (undoAnswer, undoBefore, undoAfter) = placeBlockedAfterOld(false)
+		requireText(undoAnswer, expected: "inTheWay b directory", what: "complete undo")
+		requireText(undoAfter, expected: sortedLines("{undoBefore}\ninto/b/"), what: "complete undo place")
+		// (f) Incomplete undo (`leave()`): leaves stage intact with `old/` and `gone/`.
+		let (leaveAnswer, _, leaveAfter) = placeBlockedAfterOld(true)
+		if not leaveAnswer.startsWith("unrestored ") then panic("expected unrestored, got {leaveAnswer}")
+		let left = linesOf(leaveAfter, isPrivate: true)
+		if not left.contains("STAGE/{OldName}/0 = old a") then panic("old file missing from left stage: {left}")
+		if not left.contains("STAGE/{GatherName}/") then panic("gone directory missing from left stage: {left}")
+	end 'lazy stage directories are created only when needed and cleaned up on every exit path'
+
+	function requireFilledUnchanged(consumes listed Listed, mutates steps ScriptedSteps, existing ExistingFiles, hasOldFile bool, expected String, what String)
+		let (answer, before, after) = runFilled(listed, steps: steps, existing: existing, hasOldFile: hasOldFile)
+		requireText(answer, expected: expected, what: "{what} answer")
+		requireText(after, expected: before, what: "{what} place")
+	end 'requireFilledUnchanged'
+
+	test 'a write refused on a full disk removes the private directory without creating a directory'
+		var steps = ScriptedSteps.plain()
+		steps.diskFullOnWrite = true
+		requireFilledUnchanged([fileOf("d/a", content: "hello"), fileOf("d/b", content: "world")], steps: steps, existing: ExistingFiles.refuse, hasOldFile: false, expected: "uncreated d/a failed", what: "full disk")
+		if (try steps.seen.get(ExtractionStep.gather.name) otherwise 0) == 0 then panic("full disk removal did not gather")
+	end 'a write refused on a full disk removes the private directory without creating a directory'
+
+	test 'making old refused leaves into as before and removes the private directory'
+		var steps = stepsOf(false)
+		steps.refusals.push(Refusal.make(ExtractionStep.makePrivate, nth: 4, cause: __HeldDirectoryError.failed))
+		requireFilledUnchanged([fileOf("first", content: "1"), fileOf("a", content: "new a")], steps: steps, existing: ExistingFiles.replace, hasOldFile: true, expected: "uncreated a failed", what: "old refused")
+	end 'making old refused leaves into as before and removes the private directory'
+
+	function runStageTamper(isForeignGather bool, failure file.FileFailure, refusal String) returns (String, String, String)
+		let base = filled()
+		let into = base.join("into")
+		var steps = ScriptedSteps.acting(ExtractionStep.makePrivate, nth: 3, deed: Deed.foreignGather(into.clone())) if isForeignGather else ScriptedSteps.refusing([Refusal.make(ExtractionStep.look, nth: 1, cause: __HeldDirectoryError.failed)])
+		if not isForeignGather then steps.acts.push(Act.make(ExtractionStep.deleteDirectory, nth: 1, deed: Deed.fileForTree(into.clone())))
+		let answer = scripted([fileOf("a", content: "a")], steps: steps, into: into, existing: ExistingFiles.refuse)
+		let cause = ExtractError.uncreated(into.join("a"), failure: failure)
+		let expected = spelled(ExtractError.uncleared(into.clone(), reason: "{cause.displayReason()}, and {refusal}"), into: into)
+		let left = linesOf(picture(base), isPrivate: true)
+		remove(base)
+		return (answer, expected, left)
+	end 'runStageTamper'
+
+	test 'a foreign gone directory in the stage is refused and left untouched'
+		let (answer, prefix, left) = runStageTamper(true, failure: file.FileFailure.alreadyExists, refusal: "deleteDirectory of \"{StagePrefix}")
+		if not answer.startsWith(prefix) or not answer.endsWith(", at level 0 of the private directory's tree, was refused (notEmpty)") then panic("{answer}")
+		if not left.contains("into/STAGE/{GatherName}/theirs = another's") then panic("foreign gone was touched: {left}")
+	end 'a foreign gone directory in the stage is refused and left untouched'
+
+	test 'a foreign file replacing tree in the stage is refused without gathering'
+		let (answer, expected, left) = runStageTamper(false, failure: file.FileFailure.failed, refusal: "deleteDirectory of \"{TreeName}\", at level 0 of the private directory's tree, was refused (otherKind)")
+		requireText(answer, expected: expected, what: "the answer")
+		if left.contains("STAGE/{GatherName}/") then panic("gone was left behind: {left}")
+		if not left.contains("into/STAGE/{TreeName} = another's") then panic("foreign tree file was touched: {left}")
+	end 'a foreign file replacing tree in the stage is refused without gathering'
 
 	#if os(Windows)
 		test 'a junction is in the way of a directory, and is replaced as a link by a file, with what it leads to left alone'

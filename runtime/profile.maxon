@@ -195,7 +195,7 @@ end 'profileWriteWord'
 	// (proc_windows.go, waitForDebugEvent), which here would hold a machine that the session's other waits are to run on.
 	function portWatchTie(a0 Count) returns Count
 		#if os(Windows)
-			let object = __Raw.callHost0(profileNtdllAt(profileNtdllDebugObjectOffset))
+			let object = __Raw.callHost0(ntdllAt(ntdllDebugObjectOffset))
 			if object == 0 then panic("a wait for a debug event on a thread that started no debuggee: a green thread pins itself to its machine (Scheduler.pinToMachine) before it starts one, and waits for its events on that pin")
 			if not eventObjectTied(a0, object: object) then panic("the event queue cannot wait for the thread's debug object")
 			return entryKey(a0)
@@ -665,15 +665,31 @@ end 'profileWriteWord'
 
 		let moduleSnapshotFlags = 0x18 as Count
 
-		let profileNtdllNextThreadOffset = 0 as Count
+		let ntdllNextThreadOffset = 0 as Count
 
-		let profileNtdllQueryThreadOffset = 8 as Count
+		let ntdllQueryThreadOffset = 8 as Count
 
-		let profileNtdllQueryProcessOffset = 16 as Count
+		let ntdllQueryProcessOffset = 16 as Count
 
-		let profileNtdllDebugObjectOffset = 24 as Count
+		let ntdllDebugObjectOffset = 24 as Count
 
-		let profileNtdllTableBytes = 32 as Count
+		let ntdllCreateFileOffset = 32 as Count
+
+		let ntdllSetInformationFileOffset = 40 as Count
+
+		let ntdllStatusToDosErrorOffset = 48 as Count
+
+		let ntdllFsControlFileOffset = 56 as Count
+
+		let ntdllAcquirePrivilegeOffset = 64 as Count
+
+		let ntdllReleasePrivilegeOffset = 72 as Count
+
+		let ntdllQueryVolumeInformationFileOffset = 80 as Count
+
+		let ntdllAssignProcessToJobObjectOffset = 88 as Count
+
+		let ntdllTableBytes = 96 as Count
 
 		function ntdllExport(module Count, name String) returns Count
 			let address = libraryFunction(module, name: name)
@@ -681,36 +697,43 @@ end 'profileWriteWord'
 			return address
 		end 'ntdllExport'
 
-		// ntdllFunction is the address of a function of ntdll, which the runtime's imports from kernel32 do not name.
 		function ntdllFunction(name String) returns Count
 			return ntdllExport(libraryLoaded("ntdll.dll"), name: name)
 		end 'ntdllFunction'
 
-		function profileNtdllMake() returns Count
-			let table = keep(profileNtdllTableBytes)
+		function ntdllMake() returns Count
+			let table = keep(ntdllTableBytes)
 			let native = libraryLoaded("ntdll.dll")
-			__Raw.storeWord(table, offset: profileNtdllNextThreadOffset, value: ntdllExport(native, name: "NtGetNextThread"))
-			__Raw.storeWord(table, offset: profileNtdllQueryThreadOffset, value: ntdllExport(native, name: "NtQueryInformationThread"))
-			__Raw.storeWord(table, offset: profileNtdllQueryProcessOffset, value: ntdllExport(native, name: "NtQueryInformationProcess"))
-			__Raw.storeWord(table, offset: profileNtdllDebugObjectOffset, value: ntdllExport(native, name: "DbgUiGetThreadDebugObject"))
+			__Raw.storeWord(table, offset: ntdllNextThreadOffset, value: ntdllExport(native, name: "NtGetNextThread"))
+			__Raw.storeWord(table, offset: ntdllQueryThreadOffset, value: ntdllExport(native, name: "NtQueryInformationThread"))
+			__Raw.storeWord(table, offset: ntdllQueryProcessOffset, value: ntdllExport(native, name: "NtQueryInformationProcess"))
+			__Raw.storeWord(table, offset: ntdllDebugObjectOffset, value: ntdllExport(native, name: "DbgUiGetThreadDebugObject"))
+			__Raw.storeWord(table, offset: ntdllCreateFileOffset, value: ntdllExport(native, name: "NtCreateFile"))
+			__Raw.storeWord(table, offset: ntdllSetInformationFileOffset, value: ntdllExport(native, name: "NtSetInformationFile"))
+			__Raw.storeWord(table, offset: ntdllStatusToDosErrorOffset, value: ntdllExport(native, name: "RtlNtStatusToDosError"))
+			__Raw.storeWord(table, offset: ntdllFsControlFileOffset, value: ntdllExport(native, name: "NtFsControlFile"))
+			__Raw.storeWord(table, offset: ntdllAcquirePrivilegeOffset, value: ntdllExport(native, name: "RtlAcquirePrivilege"))
+			__Raw.storeWord(table, offset: ntdllReleasePrivilegeOffset, value: ntdllExport(native, name: "RtlReleasePrivilege"))
+			__Raw.storeWord(table, offset: ntdllQueryVolumeInformationFileOffset, value: ntdllExport(native, name: "NtQueryVolumeInformationFile"))
+			__Raw.storeWord(table, offset: ntdllAssignProcessToJobObjectOffset, value: ntdllExport(native, name: "NtAssignProcessToJobObject"))
 			return table
-		end 'profileNtdllMake'
+		end 'ntdllMake'
 
 		// Resolved before any thread is held so GetProcAddress never takes the loader lock during a hold.
-		function profileNtdllTable() returns Count
-			let made = __Raw.loadAcquire(onceRecord(), offset: schedProfileNtdllOffset)
+		function ntdllTable() returns Count
+			let made = __Raw.loadAcquire(onceRecord(), offset: schedNtdllOffset)
 			if made != 0 then return made
-			return keptOnce(schedProfileNtdllOffset, made: profileNtdllMake(), bytes: profileNtdllTableBytes)
-		end 'profileNtdllTable'
+			return keptOnce(schedNtdllOffset, made: ntdllMake(), bytes: ntdllTableBytes)
+		end 'ntdllTable'
 
-		function profileNtdllAt(offset Count) returns Count
-			return __Raw.loadWord(profileNtdllTable(), offset: offset)
-		end 'profileNtdllAt'
+		function ntdllAt(offset Count) returns Count
+			return __Raw.loadWord(ntdllTable(), offset: offset)
+		end 'ntdllAt'
 	#endif
 
 	function profileOpenTarget(a0 Count) returns Count
 		#if os(Windows)
-			_ = profileNtdllTable()
+			_ = ntdllTable()
 			return __Raw.callImport3("OpenProcess", arg1: profileProcessAccess, arg2: 0, arg3: a0)
 		#else
 			panic("a Win32 process handle was asked of a system that has none")
@@ -722,7 +745,7 @@ end 'profileWriteWord'
 	function profileNextThread(a0 Count, a1 Count) returns Count
 		#if os(Windows)
 			var handle = 0 as Count
-			let status = __Raw.callHost6(profileNtdllAt(profileNtdllNextThreadOffset), arg1: a0, arg2: a1, arg3: profileThreadAccess, arg4: 0, arg5: 0, arg6: __Raw.addressOf(handle))
+			let status = __Raw.callHost6(ntdllAt(ntdllNextThreadOffset), arg1: a0, arg2: a1, arg3: profileThreadAccess, arg4: 0, arg5: 0, arg6: __Raw.addressOf(handle))
 			if not ntSuccess(status) then return 0
 			return handle
 		#else
@@ -791,7 +814,7 @@ end 'profileWriteWord'
 
 	function profileQueryProcess(a0 Count, a1 Count, a2 Count, a3 Count) returns Count
 		#if os(Windows)
-			return dword(__Raw.callHost5(profileNtdllAt(profileNtdllQueryProcessOffset), arg1: a0, arg2: a1, arg3: a2, arg4: a3, arg5: 0))
+			return dword(__Raw.callHost5(ntdllAt(ntdllQueryProcessOffset), arg1: a0, arg2: a1, arg3: a2, arg4: a3, arg5: 0))
 		#else
 			panic("NtQueryInformationProcess was asked of a system that has none")
 		#endif
@@ -799,7 +822,7 @@ end 'profileWriteWord'
 
 	function profileQueryThread(a0 Count, a1 Count, a2 Count, a3 Count) returns Count
 		#if os(Windows)
-			return dword(__Raw.callHost5(profileNtdllAt(profileNtdllQueryThreadOffset), arg1: a0, arg2: a1, arg3: a2, arg4: a3, arg5: 0))
+			return dword(__Raw.callHost5(ntdllAt(ntdllQueryThreadOffset), arg1: a0, arg2: a1, arg3: a2, arg4: a3, arg5: 0))
 		#else
 			panic("NtQueryInformationThread was asked of a system that has none")
 		#endif

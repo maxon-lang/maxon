@@ -176,7 +176,7 @@ type Placer
 	var exchanges as bool
 
 	static function make(base filepath.FilePath, existing ExistingFiles) returns Placer
-		return Placer{base: base.clone(), existing: existing, moves: MoveArray.create(0), indexed: 0, placed: NodesByIdentity.create(), asides: 0, exchanges: true}
+		return Placer{base: base.clone(), existing: existing, moves: MoveArray.create(0), indexed: 0, placed: NodesByIdentity.create(), asides: 0, exchanges: directory.__HeldDirectory.hasExchange()}
 	end 'make'
 
 	// Move everything into place. The look before it is not relied on: each move takes a free name alone, and what is at a taken
@@ -200,7 +200,7 @@ type Placer
 	end 'place'
 
 	// Move one entry into place, and give whether it and all below it are settled: a directory that was there is not.
-	function placeEntry(mutates self, stage Stage, mutates steps S, node NodeIndex, nodes EntryNodes) uses S returns bool throws NameRefusal where S implements ExtractionSteps
+	function placeEntry(mutates self, mutates stage Stage, mutates steps S, node NodeIndex, nodes EntryNodes) uses S returns bool throws NameRefusal where S implements ExtractionSteps
 		let entry = nodes.at(node)
 		let isDirectory = entry.isDirectory()
 		for _ in 0 upto PlaceTries 'tries'
@@ -238,7 +238,7 @@ type Placer
 
 	// Take the place of what is there, or, without an exchange, set it aside so that the name is free, and give whether the
 	// entry has its name.
-	function replaced(mutates self, stage Stage, mutates steps S, node NodeIndex, nodes EntryNodes) uses S returns bool throws NameRefusal where S implements ExtractionSteps
+	function replaced(mutates self, mutates stage Stage, mutates steps S, node NodeIndex, nodes EntryNodes) uses S returns bool throws NameRefusal where S implements ExtractionSteps
 		let entry = nodes.at(node)
 		if not self.exchanges 'aside'
 			try self.setAside(stage, steps: steps, node: node, name: entry.name)
@@ -264,15 +264,18 @@ type Placer
 	end 'took'
 
 	// Move what is there among the old files. Nothing is done where it has gone.
-	function setAside(mutates self, stage Stage, mutates steps S, node NodeIndex, name String) uses S throws NameRefusal where S implements ExtractionSteps
+	function setAside(mutates self, mutates stage Stage, mutates steps S, node NodeIndex, name String) uses S throws NameRefusal where S implements ExtractionSteps
+		try stage.ensureOld(steps) otherwise (e) 'unmade'
+			throw NameRefusal.refused(e)
+		end 'unmade'
 		let number = self.asides
-		try moved(steps, step: ExtractionStep.setAside, from: stage.into.here(), name: name, to: stage.old, as: "{number}", isDirectory: false) otherwise (e) 'refused'
+		try moved(steps, step: ExtractionStep.setAside, from: stage.into.here(), name: name, to: stage.heldOld(), as: "{number}", isDirectory: false) otherwise (e) 'refused'
 			if e == __HeldDirectoryError.notFound then return
 			throw NameRefusal.refused(e)
 		end 'refused'
 		self.asides = try number + 1 otherwise panic("Placer.setAside: fewer old files than nodes and tries")
 		self.moves.push(Move.make(node, kind: MoveKind.setAside(number)))
-		try requireReplaced(stage.old, name: "{number}")
+		try requireReplaced(stage.heldOld(), name: "{number}")
 	end 'setAside'
 end 'Placer'
 

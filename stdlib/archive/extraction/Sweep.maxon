@@ -79,17 +79,37 @@ type Sweep
 		return false
 	end 'isAbsent'
 
+	// Try to remove `tree` directly when it is empty, skipping `gone` and the node walk. Removing a directory never follows a
+	// link and fails with `notEmpty` when entries remain; `otherKind` means `tree` is no longer a directory, so `deleteTree`
+	// must not gather it.
+	function deleteEmptyTree(mutates self, mutates steps S, stage directory.__HeldDirectory) uses S returns bool where S implements ExtractionSteps
+		try deleted(steps, held: stage, name: TreeName, isDirectory: true, waits: self.waits) otherwise (e) 'refused'
+			if e == __HeldDirectoryError.notFound or e == __HeldDirectoryError.invalidName then return true
+			if e == __HeldDirectoryError.otherKind 'other'
+				_ = self.isAbsent(ExtractionStep.deleteDirectory, name: TreeName, node: RootNode, isDirectory: true, cause: e)
+				return true
+			end 'other'
+			if e != __HeldDirectoryError.notEmpty then _ = self.isAbsent(ExtractionStep.deleteDirectory, name: TreeName, node: RootNode, isDirectory: true, cause: e)
+			return false
+		end 'refused'
+		return true
+	end 'deleteEmptyTree'
+
 	// Remove what is left of `nodes` from their tree in `stage`. Each directory is moved out of the one that holds it before
 	// it is emptied, so that a tree of any depth takes one open for each directory, and none is removed from below. What lies in
 	// a directory that came back is moved out too and looked at where no other program reaches it, and is removed only if it is
 	// what the extraction made.
 	function deleteTree(mutates self, mutates steps S, stage directory.__HeldDirectory, nodes EntryNodes, returned NodeSet, base filepath.FilePath) uses S where S implements ExtractionSteps
-		let held = try stage.openDirectory(GatherName) otherwise return
+		let held = try stage.openDirectory(GatherName) otherwise (e) 'unopened'
+			_ = self.isAbsent(ExtractionStep.gather, name: GatherName, node: RootNode, isDirectory: true, cause: e)
+			return
+		end 'unopened'
 		var gathered = DirectoryCursor.over(held)
 		// Which nodes are directories that are gathered now, and which lie in one that came back or are one.
 		var present = NodeMarks.create(0)
 		var stood = NodeMarks.create(0)
-		present.push(self.gather(steps, from: stage, name: TreeName, to: gathered.root(), node: RootNode))
+		let gatheredTree = self.gather(steps, from: stage, name: TreeName, to: gathered.root(), node: RootNode)
+		present.push(gatheredTree)
 		stood.push(false)
 		for node in 1 upto nodes.count() 'nodes'
 			let entry = nodes.at(node)
@@ -117,6 +137,7 @@ type Sweep
 			if isMarked(present, node: node) then self.deleteGathered(steps, held: gathered.root(), nodes: nodes, node: node, stood: isMarked(stood, node: node), base: base)
 		end 'directories'
 		gathered.end()
+		if not gatheredTree then _ = self.delete(steps, held: stage, name: TreeName, node: RootNode, isDirectory: true)
 	end 'deleteTree'
 
 	// Remove the gathered directory of `node`, of which everything that the archive has below it is gone. What a directory that
@@ -178,13 +199,14 @@ function straysReason(strays StringArray) returns String
 end 'straysReason'
 
 // Remove the private directory `name` of `within`, whose path is `base`, held as `held`.
-function clearPrivate(mutates steps S, within directory.__HeldDirectory, base filepath.FilePath, consumes held directory.__HeldDirectory, name String, nodes EntryNodes, rest StageRest) uses S returns Removal where S implements ExtractionSteps
+function clearPrivate(mutates steps S, within directory.__HeldDirectory, base filepath.FilePath, consumes held directory.__HeldDirectory, name String, nodes EntryNodes, rest StageRest, hasOld bool, hasGather bool) uses S returns Removal where S implements ExtractionSteps
 	var sweep = Sweep.make()
-	sweep.deleteTree(steps, stage: held, nodes: nodes, returned: rest.returned, base: base)
-	sweep.deleteOld(steps, stage: held, asides: rest.asides)
-	for made in [TreeName, TriedName, OldName, GatherName] 'names'
-		_ = sweep.delete(steps, held: held, name: made, node: RootNode, isDirectory: true)
-	end 'names'
+	if not sweep.deleteEmptyTree(steps, stage: held) and hasGather then sweep.deleteTree(steps, stage: held, nodes: nodes, returned: rest.returned, base: base)
+	if hasGather then _ = sweep.delete(steps, held: held, name: GatherName, node: RootNode, isDirectory: true)
+	if hasOld 'old'
+		sweep.deleteOld(steps, stage: held, asides: rest.asides)
+		_ = sweep.delete(steps, held: held, name: OldName, node: RootNode, isDirectory: true)
+	end 'old'
 	// Windows removes no directory that is open.
 	try held.close() otherwise ignore
 	let isGone = sweep.delete(steps, held: within, name: name, node: RootNode, isDirectory: true)

@@ -123,7 +123,7 @@
 	// stores the handle at handleAddress and gives the NTSTATUS.
 	function ntOpened(root Count, name Count, units Count, access Count, disposition Count, options Count, handleAddress Count) returns Count
 		if units > ntNameUnitsMost then return ntStatusNameTooLong
-		let create = ntdllFunction("NtCreateFile")
+		let create = ntdllAt(ntdllCreateFileOffset)
 		let block = __Raw.frameBuffer(ntOpenBytes)
 		storeObjectName(block, root: root, name: name, units: units, flags: objectCaseInsensitive)
 		enterBlocking()
@@ -144,9 +144,8 @@
 		return status
 	end 'heldEntryStatus'
 
-	// heldEntry opens the entry of a name of a directory with access and fills a stat record with what it is, or fails the
-	// entry and gives false, with nothing left open.
-	function heldEntry(directory Count, name String, access Count, record Count, errorAddress Count, sets handle Count) returns bool
+	// openHeldEntry opens the entry of a name of a directory with access, or fails the entry and gives false, with nothing left open.
+	function openHeldEntry(directory Count, name String, access Count, errorAddress Count, sets handle Count) returns bool
 		var opened = 0 as Count
 		let status = heldEntryStatus(directory, name: name, access: access, disposition: ntFileOpen, options: 0, handleAddress: __Raw.addressOf(opened))
 		handle = opened
@@ -154,9 +153,16 @@
 			failWith(errorAddress, errorCase: heldStatusFailureOf(status))
 			return false
 		end 'refused'
-		let win32 = statHandle(opened, record: record)
+		return true
+	end 'openHeldEntry'
+
+	// heldEntry opens the entry of a name of a directory with access and fills a stat record with what it is, or fails the
+	// entry and gives false, with nothing left open.
+	function heldEntry(directory Count, name String, access Count, record Count, errorAddress Count, sets handle Count) returns bool
+		if not openHeldEntry(directory, name: name, access: access, errorAddress: errorAddress, handle: handle) then return false
+		let win32 = statHandle(handle, record: record)
 		if win32 != 0 'unread'
-			_ = closeFileHandle(opened, writes: false)
+			_ = closeFileHandle(handle, writes: false)
 			endWithError(errorAddress, osError: win32, table: heldFailures())
 			return false
 		end 'unread'
@@ -308,9 +314,8 @@
 	end 'atMode'
 
 	function atIdentity(directory Count, name String, errorAddress Count) returns Count
-		let record = __Raw.frameBuffer(statRecordBytes)
 		var handle as Count
-		if not lookedEntry(directory, name: name, record: record, errorAddress: errorAddress, handle: handle) then return 0
+		if not openHeldEntry(directory, name: name, access: fileReadAttributesAccess, errorAddress: errorAddress, handle: handle) then return 0
 		let identity = identityOfOpen(handle, errorCase: heldFailed, errorAddress: errorAddress)
 		_ = closeFileHandle(handle, writes: false)
 		return identity
@@ -388,7 +393,7 @@
 		let readsAttributes = status != ntStatusAccessDenied
 		if not readsAttributes then status = ntOpened(root, name: name, units: units, access: deleteAccess, disposition: ntFileOpen, options: ntUnsynchronizedEntryOptions, handleAddress: __Raw.addressOf(opened))
 		if not ntSuccess(status) then return status
-		win32 = statHandle(opened, record: record) if readsAttributes else unreadRecord(opened, record: record)
+		win32 = deleteRecord(opened, record: record) if readsAttributes else unreadRecord(opened, record: record)
 		if win32 == 0 'judged'
 			handle = opened
 		end 'judged' else 'unjudged'
@@ -396,6 +401,23 @@
 		end 'unjudged'
 		return status
 	end 'openedForDelete'
+
+	// deleteRecord fills a stat record from FileAttributeTagInfo alone, falling back to statHandle for non-filesystem handles.
+	// Mount points still run reparseTold to distinguish a junction from a mounted volume root.
+	function deleteRecord(handle Count, record Count) returns Count
+		let scratch = __Raw.frameBuffer(attributeTagBytes)
+		enterBlocking()
+		let win32 = win32ErrorUnless(__Raw.callImport4("GetFileInformationByHandleEx", arg1: handle, arg2: fileAttributeTagInfo, arg3: scratch, arg4: attributeTagBytes))
+		exitBlocking()
+		if win32 != 0 then return statHandle(handle, record: record)
+		let attributes = __Raw.loadWord32(scratch, offset: 0)
+		let tag = __Raw.loadWord32(scratch, offset: attributeTagTagOffset) if (attributes and fileAttributeReparsePoint) != 0 else 0
+		fillWords(record, bytes: statRecordBytes, word: 0)
+		__Raw.storeWord(record, offset: statRecordAttributesOffset, value: attributes)
+		__Raw.storeWord(record, offset: statRecordTagOffset, value: tag)
+		if tag == ioReparseTagMountPoint then return reparseTold(handle, record: record)
+		return 0
+	end 'deleteRecord'
 
 	// unreadRecord fills the stat record of an entry whose handle reads no attributes, as far as entryOfRecord reads it, and gives
 	// the Win32 error or 0. The handle still tells a directory from what is none, and gives the reparse data. Any error
@@ -412,7 +434,7 @@
 
 	// setInformation is NtSetInformationFile of a handle, in the blocking bracket.
 	function setInformation(handle Count, information Count, length Count, class Count) returns Count
-		let set = ntdllFunction("NtSetInformationFile")
+		let set = ntdllAt(ntdllSetInformationFileOffset)
 		let ioStatus = __Raw.frameBuffer(ioStatusBytes)
 		enterBlocking()
 		let status = dword(__Raw.callHost5(set, arg1: handle, arg2: ioStatus, arg3: information, arg4: length, arg5: class))
@@ -496,6 +518,7 @@
 
 	// sameFileHandles is whether two open handles are of one file.
 	function sameFileHandles(first Count, second Count) returns bool
+		if first == second then return true
 		let one = __Raw.frameBuffer(fileIdentityBytes)
 		let two = __Raw.frameBuffer(fileIdentityBytes)
 		return logFileIdentity(first, identity: one) == 0 and logFileIdentity(second, identity: two) == 0 and sameIdentity(one, second: two)
@@ -796,10 +819,10 @@
 	// needed the privilege.
 	function linkedAt(root Count, name Count, units Count, data Count, bytes Count, toDirectory bool) returns Count
 		if units > ntNameUnitsMost then return ntStatusNameTooLong
-		let create = ntdllFunction("NtCreateFile")
-		let control = ntdllFunction("NtFsControlFile")
-		let acquire = ntdllFunction("RtlAcquirePrivilege")
-		let release = ntdllFunction("RtlReleasePrivilege")
+		let create = ntdllAt(ntdllCreateFileOffset)
+		let control = ntdllAt(ntdllFsControlFileOffset)
+		let acquire = ntdllAt(ntdllAcquirePrivilegeOffset)
+		let release = ntdllAt(ntdllReleasePrivilegeOffset)
 		let block = __Raw.frameBuffer(ntOpenBytes)
 		let scratch = __Raw.frameBuffer(linkScratchBytes)
 		storeObjectName(block, root: root, name: name, units: units, flags: objectCaseInsensitive)
