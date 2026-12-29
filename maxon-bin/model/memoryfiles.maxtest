@@ -233,11 +233,23 @@ test 'a fallocate that a signal waits for may be broken off, with nothing given'
 	Expect.isTrue(broken > 0 and broken < seeds, message: "{broken} of {seeds} calls were broken off")
 end 'a fallocate that a signal waits for may be broken off, with nothing given'
 
+function sealedMemoryFile(mutates m Machine, length Count, seals Count) returns Count throws TestFailure
+	let fd = newMemoryFile(m)
+	try expectDone(m, number: linuxSysFtruncate, args: [fd, length] as Words, expected: 0)
+	try expectDone(m, number: linuxSysFcntl, args: [fd, linuxFcntlAddSeals, seals] as Words, expected: 0)
+	try expectDone(m, number: linuxSysFcntl, args: [fd, linuxFcntlGetSeals] as Words, expected: seals)
+	return fd
+end 'sealedMemoryFile'
+
+test 'a write over the sealed end within the first page is refused'
+	var m = newRig()
+	let fd = try sealedMemoryFile(m, length: linuxPageBytes - 1, seals: linuxSealGrow)
+	try expectErrno(m, number: linuxSysWrite, args: [fd, scratch, linuxPageBytes] as Words, errno: linuxEperm)
+end 'a write over the sealed end within the first page is refused'
+
 test 'what the model has of no file of memory is a gap'
 	var m = newRig()
-	let fd = newMemoryFile(m)
-	m.memory.contentsSized(0, length: linuxPageBytes)
-	m.memory.sealedWith(0, seals: linuxSealGrow)
+	let fd = try sealedMemoryFile(m, length: linuxPageBytes, seals: linuxSealGrow)
 	try expectGap(m, number: linuxSysWrite, args: [fd, scratch, linuxPageBytes + 1] as Words, kind: GapKind.unmodelled, what: "a write over the end from one page to the next")
 	try expectGap(m, number: linuxSysFallocate, args: [fd, 1, 0, linuxPageBytes] as Words, kind: GapKind.unmodelled, what: "a mode of fallocate")
 end 'what the model has of no file of memory is a gap'
