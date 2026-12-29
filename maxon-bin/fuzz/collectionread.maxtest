@@ -25,11 +25,16 @@ function collectionTexts(source String, cases OwnershipCases) returns StringList
 	return out
 end 'collectionTexts'
 
-test 'the text of every written cell of the table of collections is read as that cell'
-	let program = generateHeldCells(FormTable.collections, impossible: false, calm: false, pick: HeldPick.every, library: ownershipLibraryText())
+// everyMisreading reads the program of every cell of the table that is of the sort, and fails where one is read as another.
+function everyMisreading(sort HeldSort)
+	let program = generateHeldCells(FormTable.collections, impossible: sort == HeldSort.impossible, calm: false, pick: HeldPick.every, library: ownershipLibraryText())
 	let faults = misreadings(collectionTexts(program.source, cases: program.cases), cases: program.cases)
 	if faults.count() != 0 then panic("fuzz: {faults.count()} cells: {faults.joined(separator: "\n")}")
-	if program.cases.count() != cellsOfSort(FormTable.collections, sort: HeldSort.written).count() then panic("fuzz: {program.cases.count()} cells are read")
+	if program.cases.count() != cellsOfSort(FormTable.collections, sort: sort).count() then panic("fuzz: {program.cases.count()} cells are read")
+end 'everyMisreading'
+
+test 'the text of every written cell of the table of collections is read as that cell'
+	everyMisreading(HeldSort.written)
 end 'the text of every written cell of the table of collections is read as that cell'
 
 test 'the written cell of the table of collections that a seed writes is the one read there'
@@ -50,3 +55,56 @@ test 'a calmed text of the table of collections is read as no cell'
 		end 'reading'
 	end 'readings'
 end 'a calmed text of the table of collections is read as no cell'
+
+typealias FunctionTexts = table.StringMap with String
+
+// functionTexts are the lines of each function of the source from the parenthesis of its parameters, by its name.
+function functionTexts(source String) returns FunctionTexts
+	var out = table.StringMap.new() as FunctionTexts
+	for piece in source.split("\nfunction ") 'functions'
+		let parts = piece.split("(")
+		let name = try parts.get(0) otherwise panic("fuzz: a function of no name")
+		let own = piece.split("end '{name}'")
+		out.insert(name.clone(), value: (try own.get(0) otherwise panic("fuzz: a function of no line")).clone())
+	end 'functions'
+	return out
+end 'functionTexts'
+
+// takenFromTheOther is the text with what is held taken of 'b', and of its keys, wherever it is taken of 'a': by a method, as
+// a key that a name holds, or by a function or a loop that is given the collection.
+function takenFromTheOther(source String) returns String
+	var other = source.clone()
+	for taken in ["a.get(0)", "a.get(ak)", "a.get(atk)", "a.get(\"a\")", "a.held()", "a.createIterator()", "a.nodes.createIterator()", "a.slice(", "a.sliceBytes(", "a.nodes.slice(", "a.keys()"] 'methods'
+		other = other.replace(taken, with: "b{taken.sliceBytes(1, endPos: taken.byteLength())}")
+	end 'methods'
+	other = other.replace("= ak\n", with: "= bk\n").replace("Read(ak)", with: "Read(bk)").replace("Beside(ak,", with: "Beside(bk,")
+	other = other.replace("Borrow(a)", with: "Borrow(b)").replace("First(a)", with: "First(b)").replace("Whole(a)", with: "Whole(b)")
+	return other.replace(" in a 'walk'", with: " in b 'walk'")
+end 'takenFromTheOther'
+
+test 'a cell whose text takes what it holds of the other collection is read as no cell of its label'
+	let program = generateHeldCells(FormTable.collections, impossible: false, calm: false, pick: HeldPick.every, library: ownershipLibraryText())
+	let other = takenFromTheOther(program.source)
+	let readings = collectionReadingsOf(other, cases: program.cases)
+	let written = functionTexts(program.source)
+	let taken = functionTexts(other)
+	var changed = 0 as Count
+	var faults = StringList.create(0)
+	for (i, name) in caseNames(program.cases).enumerated() 'cases'
+		var was as Count
+		var now as Count
+		if not written.find(name, slot: was) then panic("fuzz: no function {name}")
+		if not taken.find(name, slot: now) then panic("fuzz: no function {name} is taken")
+		if written.valueAt(was) == taken.valueAt(now) then continue 'cases'
+		changed = table.successor(changed)
+		let read = collectionCellText(try readings.get(i) otherwise panic("fuzz: a case that is not read"))
+		let unit = try program.cases.get(i) otherwise panic("fuzz: a reading of no case")
+		if read == unit.facts then faults.push(read.clone())
+	end 'cases'
+	if changed == 0 then panic("fuzz: no case takes anything of 'a'")
+	if faults.count() != 0 then panic("fuzz: {faults.count()} of {changed} cells are still read: {faults.joined(separator: "\n")}")
+end 'a cell whose text takes what it holds of the other collection is read as no cell of its label'
+
+test 'the text of every impossible cell of the table of collections is read as that cell'
+	everyMisreading(HeldSort.impossible)
+end 'the text of every impossible cell of the table of collections is read as that cell'

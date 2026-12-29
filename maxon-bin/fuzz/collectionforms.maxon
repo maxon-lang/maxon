@@ -468,7 +468,8 @@ type CollectionCell
 			bound or
 			argument or
 			walked gives diag.errExclusivity.clone()
-			coroutine gives diag.errLentToCoroutine.clone()
+			// A name that the case binds holds the collection for its scope, which is met before the coroutine.
+			coroutine gives diag.errExclusivity.clone() if self.namesCursor() or held == CollectionHeld.closure else diag.errLentToCoroutine.clone()
 		end 'destination'
 	end 'code'
 
@@ -476,10 +477,8 @@ type CollectionCell
 	function otherCodes() returns StringList
 		var out = StringList.create(0)
 		if change == CollectionChange.movedWhole then out.push(diag.errUseAfterMove.clone())
-		// A table that was replaced has none of the keys that it gave.
-		if held == CollectionHeld.key and collection == LibraryCollection.table and destination == CollectionDestination.walked and change == CollectionChange.replacedWhole then out.push(diag.errUncheckedFailure.clone())
-		// A name that the case binds holds the collection for its scope beside the coroutine.
-		if destination == CollectionDestination.coroutine and (self.namesCursor() or held == CollectionHeld.closure) then out.push(diag.errExclusivity.clone())
+		// What a cursor lends is lent on to the coroutine, beside the name that holds the collection.
+		if destination == CollectionDestination.coroutine and self.namesCursor() then out.push(diag.errLentToCoroutine.clone())
 		return out
 	end 'otherCodes'
 
@@ -991,7 +990,8 @@ type CollectionText
 	function lookup(key String) returns String
 		return match cell.collection 'collection'
 			slotMap gives printed("digestText({self.lentText("a.get({key})", instead: "gone")})")
-			table gives printed("digestText(a.get({key}))")
+			// In a walk the key is checked first, so that a table replaced under it is refused for the walk and not for the key.
+			table gives printed("digestText(a.get({tried("a.check({key})", fallback: panicking("foreign"))}))" if cell.destination == CollectionDestination.walked else "digestText(a.get({key}))")
 			// A change that leaves no node at the key is kept, since the key borrows nothing.
 			jsonDoc gives printed("digestText({self.lentText("a.nodes.get({key})", instead: "gone")})")
 			array or
