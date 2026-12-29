@@ -401,6 +401,22 @@ extension OpenFiles
 	end 'shut'
 end 'OpenFiles'
 
+// SocketAsk is what the first three arguments of socket and socketpair ask for: a family, a type without its flags, and a protocol.
+type SocketAsk
+	let family as Count
+	let kind as Count
+	let protocol as Count
+
+	static function of(args Words) returns SocketAsk
+		return SocketAsk{family: argumentAt(args, at: 0) and intArgumentMask, kind: argumentAt(args, at: 1) and socketTypeMask, protocol: argumentAt(args, at: 2) and intArgumentMask}
+	end 'of'
+
+	// gap is the gap of a call that asks for one that the model has not.
+	function gap(call SystemCall) returns SyscallOutcome
+		return gapOf(GapKind.sockets, what: "{callName(call.rawValue)} of the family {family}, the type {kind} and the protocol {protocol}")
+	end 'gap'
+end 'SocketAsk'
+
 extension Machine
 	// socketpairCall is socketpair(family, type, protocol, fds): two sockets of this machine that are each other's peer.
 	function socketpairCall(mutates self, args Words) returns SyscallOutcome
@@ -413,11 +429,9 @@ extension Machine
 	end 'socketpairCall'
 
 	function pairOpened(mutates self, first Count, second Count, args Words, flags Count) returns SyscallOutcome
-		let family = argumentAt(args, at: 0) and intArgumentMask
-		let kind = argumentAt(args, at: 1) and socketTypeMask
-		let protocol = argumentAt(args, at: 2) and intArgumentMask
-		if family != linuxAfUnix or protocol != 0 or (kind != linuxSockStream and kind != linuxSockSeqpacket) then return gapOf(GapKind.unmodelled, what: "socketpair of the family {family}, the type {kind} and the protocol {protocol}")
-		let (one, other) = system.files.socketsPaired(SocketKind.stream if kind == linuxSockStream else SocketKind.packets)
+		let ask = SocketAsk.of(args)
+		if ask.family != linuxAfUnix or ask.protocol != 0 or (ask.kind != linuxSockStream and ask.kind != linuxSockSeqpacket) then return ask.gap(SystemCall.socketpair)
+		let (one, other) = system.files.socketsPaired(SocketKind.stream if ask.kind == linuxSockStream else SocketKind.packets)
 		self.numberGiven(first, file: system.files.open(one, access: linuxOpenReadWrite, flags: flags), flags: flags)
 		self.numberGiven(second, file: system.files.open(other, access: linuxOpenReadWrite, flags: flags), flags: flags)
 		return SyscallOutcome.returned(0)
