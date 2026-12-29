@@ -2248,6 +2248,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-29 21:13:09 | ad3caaf8 | The functions of an oracle's failure say what they hold, and the mutants' catalogue names a program that is there | 578889 | 10384 | 10237 | 9812 | 28299328 | 2155.4 | 2271.1 | eric-pc x64-windows | Instructions +3.62% since f885fe9b | 5403 | 124125 | 2.2 | 5.2 | 0.1 | 32303 | — | 282752688432 (index 97.604839, 75848da9) |
 | 2026-12-29 21:15:41 | f9bae386 | maxgrep reads the lines that a search found from LineHits itself | 578889 | 10635 | 10280 | 10336 | 28299328 | 2157.2 | 2272.8 | eric-pc x64-windows | Instructions +3.65% since f885fe9b | 5388 | 124125 | 6.2 | 1.8 | 0.1 | 32073 | — | 282835691395 (index 97.628112, 75848da9) |
 | 2026-12-29 21:26:42 | 4c00208f | A traced program of the tests has the runtime's threads before it stops itself, by two coroutines at once | 578889 | 10305 | 10398 | 10015 | 28299328 | 2155.7 | 2271.0 | eric-pc x64-windows | busy machine | 5620 | 124125 | 3.0 | 1.4 | 0.4 | 33044 | — | 282846084052 (index 97.721905, 75848da9) |
+| 2026-12-29 21:36:44 | ad8bf1d6 | A program that profiles itself links the search of its file's path for a zero byte | 578889 | 12313 | 10626 | 10342 | 28299328 | 2151.4 | 2272.1 | eric-pc x64-windows | Instructions +3.67% since f885fe9b | 5359 | 124125 | 5.2 | 0.2 | 0.2 | 32579 | — | 282676100513 (index 97.646021, 75848da9) |
 
 ## Accepted rises
 
@@ -3662,6 +3663,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-29 21:13:09 | ad3caaf8 | eric-pc x64-windows | 6 | 51574650 | 11490.4 | 15500 | 1202.0 | 1.998 | 2.18 | 1.82 | — | 31814026 | 2.000 |
 | 2026-12-29 21:15:41 | f9bae386 | eric-pc x64-windows | 6 | 51574650 | 11490.4 | 15578 | 1199.5 | 1.998 | 2.18 | 1.83 | — | 31814026 | 2.000 |
 | 2026-12-29 21:26:42 | 4c00208f | eric-pc x64-windows | 6 | 51574650 | 11490.4 | 17187 | 1204.4 | 1.998 | 1.83 | 1.76 | — | 31814026 | 2.000 |
+| 2026-12-29 21:36:44 | ad8bf1d6 | eric-pc x64-windows | 6 | 51574650 | 11490.4 | 15640 | 1201.3 | 1.998 | 2.02 | 1.77 | — | 31814026 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
