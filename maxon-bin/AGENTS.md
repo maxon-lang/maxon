@@ -6,7 +6,7 @@ archived repository that holds its history), and it grows into every surface the
 had. Treat every design choice as the foundation of that compiler, not as experiment code. `docs/COMPILER.md`
 describes the pipeline, the packages and the IR, `docs/SUBSET.md` the language and `docs/DIFFERENCES.md` where it differs from
 Maxon; read them before changing the compiler. These rules bind
-`maxon-bin/`, `runtime/`, `stdlib/`, `specs/`, `tests/`, `tools/` and `examples/`; where the
+`maxon-bin/`, `runtime/`, `stdlib/`, `specs/`, `tests/`, `tools/`, `apps/` and `examples/`; where the
 root `AGENTS.md` says otherwise, this file wins for them.
 
 ## Direction

@@ -66,7 +66,7 @@ formatting.
 
 **Start with the scanner:** the gate's step `duplication ledger` holds the repository's groups to
 `tools/dupes/`, and its failure names the area. Read every group that holds a changed place (the step's scan,
-`maxon dupescan maxon-bin runtime stdlib tools`, lists them), and every row the change added to an audited ledger:
+`maxon dupescan maxon-bin runtime stdlib tools apps`, lists them), and every row the change added to an audited ledger:
 a group is folded, and a row's reason must say why its copies stay. The scanner finds copies that look alike, even
 renamed or edited; the reading below finds the rest.
 

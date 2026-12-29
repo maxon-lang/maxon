@@ -27,7 +27,7 @@ range or collection ends it. A way out under a state, one under no condition, a 
 another file, and anything else it cannot tell count as a state's, so the step refuses nothing on a guess.
 
 The loops are those of every program, project, stored fixture (`.fixture`) and support file of `tests/`, of every case of `specs/`
-that some target runs, and of every file of tests (`.maxtest`) of `maxon-bin/`, `stdlib/` and `tools/`, the ones that are run by
+that some target runs, and of every file of tests (`.maxtest`) of `maxon-bin/`, `stdlib/`, `tools/` and `apps/`, the ones that are run by
 hand among them. A text that the scan cannot read whole fails the step, since a loop of it may go unseen. One rule leaves a program
 out: a `.maxon` file that claims a compile error (`// expect-error:`), and a spec case that pins one, run nowhere.
 

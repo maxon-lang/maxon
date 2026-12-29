@@ -9,6 +9,11 @@ end 'optionsOf'
 
 // matchesOf is each match of the pattern in the text, as its places and its text, by the automata, held to be the simulation's too.
 function matchesOf(pattern String, text String, options Options) returns String throws TestFailure
+	return try foundBy(pattern, text: text, options: options, isHeldToSimulation: true)
+end 'matchesOf'
+
+// foundBy is each match of the pattern in the text, one after the other.
+function foundBy(pattern String, text String, options Options, isHeldToSimulation bool) returns String throws TestFailure
 	var regex = try Regex.compile(StringArray from [pattern.clone()], options: options) otherwise (error) 'refused'
 		return error.text()
 	end 'refused'
@@ -17,15 +22,17 @@ function matchesOf(pattern String, text String, options Options) returns String 
 	var from = 0 as Count
 	while from <= bytes.count() 'matches'
 		let found = regex.find(bytes, from: from, to: bytes.count())
-		let slow = regex.slowly(bytes, from: from, to: bytes.count())
-		try Expect.equal(spelled(found, text: text), expected: spelled(slow, text: text), message: "the automata and the simulation, {pattern}")
+		if isHeldToSimulation 'held'
+			let slow = regex.slowly(bytes, from: from, to: bytes.count())
+			try Expect.equal(spelled(found, text: text), expected: spelled(slow, text: text), message: "the automata and the simulation, {pattern}")
+		end 'held'
 		if not found.isSome() then break 'matches'
 		out = "{out}[{spelled(found, text: text)}]"
 		let at = found.unwrap()
 		from = at.stop if at.stop > at.start else past(at.stop, by: 1)
 	end 'matches'
 	return out
-end 'matchesOf'
+end 'foundBy'
 
 function spelled(found Option with Match, text String) returns String
 	return match found 'found'
@@ -154,20 +161,7 @@ end 'a pattern of PCRE2 looks around and back'
 
 // matchesInPcre is each match of a pattern that only the backtracking search takes.
 function matchesInPcre(pattern String, text String, options Options) returns String throws TestFailure
-	var regex = try Regex.compile(StringArray from [pattern.clone()], options: options) otherwise (error) 'refused'
-		return error.text()
-	end 'refused'
-	let bytes = text.toByteArray()
-	var out = ""
-	var from = 0 as Count
-	while from <= bytes.count() 'matches'
-		let found = regex.find(bytes, from: from, to: bytes.count())
-		if not found.isSome() then break 'matches'
-		out = "{out}[{spelled(found, text: text)}]"
-		let at = found.unwrap()
-		from = at.stop if at.stop > at.start else past(at.stop, by: 1)
-	end 'matches'
-	return out
+	return try foundBy(pattern, text: text, options: options, isHeldToSimulation: false)
 end 'matchesInPcre'
 
 test 'a pattern is refused as Rust\'s regex crate refuses it'

@@ -819,11 +819,11 @@ missing declaration, at its file and line, and every stale entry, at the referen
 
 **The duplication ledger** (the step `duplication ledger`, `tools/gate/dupes/`) holds the duplicated code of the repository to a
 ledger. Run `gate dupes` for that step alone. The compiler being checked runs
-`dupescan --json maxon-bin runtime stdlib tools` in the repository's root, and each group it
+`dupescan --json maxon-bin runtime stdlib tools apps` in the repository's root, and each group it
 finds goes to an area: `convert` (`tools/convert/`), `scripts` (`tools/benchrun/`, `tools/ci/`, `tools/release/`,
 `tools/fuzzshards/`, `tools/sitesync/`, `tools/wsllauncher/`, `tools/probes/`, `tools/stress/`, `tools/scripts/`), `backend-opt` (`maxon-bin/backend/`, `maxon-bin/opt/`), `ir-interp` (`maxon-bin/ir/`,
 `maxon-bin/interp/`), `check` (`maxon-bin/check/`), `maxon-bin` (the rest of `maxon-bin/`), `stdlib`, `gen` (`tools/gen/`),
-`runtime` and `gate` (`tools/gate/`), the first whose directory holds the place (`areaTable` in `tools/gate/dupes/dupes.maxon`). A
+`runtime`, `gate` (`tools/gate/`) and `apps` (`apps/`), the first whose directory holds the place (`areaTable` in `tools/gate/dupes/dupes.maxon`). A
 group whose places are all in one area is that area's; one spanning areas of `maxon-bin/` is `cross-maxon-bin`'s, and any other
 `cross-tree`'s. A place in no area fails the step, naming the file and the table to add its directory to. Each area has a ledger
 file, `tools/dupes/<area>.txt`, outside `tools/gate/`, so a change of one does not rebuild the gate. Its first line is `audited`, and each row after it follows a blank line: a line `reason <why the copies stay>`, then a line `<file><tab><scope>` for
@@ -851,7 +851,7 @@ steps ahead of it. It refuses what the step refuses, with the same text, since b
 
 **The waits ledger** (the step `waits ledger`, `tools/gate/waits/`) holds every loop of a test that sleeps, yields or ends on time
 alone to a row with its reason, so that no test looks again and again unseen. The compiler being checked runs `waitscan --json
-tests specs maxon-bin stdlib tools runtime` in the repository's root, and the step holds the loops of `tests/`, of the live cases
+tests specs maxon-bin stdlib tools apps runtime` in the repository's root, and the step holds the loops of `tests/`, of the live cases
 of `specs/` and of the files of tests (`.maxtest`) of the other trees to `tools/waits/waits.tsv`, one line for each: the file, the
 function or spec case, the loop's label, and the reason, `subject` (the sleep, or the time, is what is tested), `paced` (it spaces
 input or work) or `no event: <state>`. A loop that ends on time alone (CLI_REFERENCE.md, `waitscan`) is admitted by `subject` alone.
@@ -955,8 +955,8 @@ the step `lint driver files` beside `driver files`: the root's `maxon.maxtasks` 
 | a compiler build input under `maxon-bin/`, `runtime/` or `stdlib/` (sources, project and ignore files, tables and generator inputs), or the seed pin `tools/scripts/seed-tag`; documents alone leave it out | `compiler reproduces itself` (C2 and C3 are the same bytes, and on a clean commit the time of C2's build is recorded) |
 | a generator change: `tools/gen/`, a generator's input outside it (`maxon-bin/diag/codes.tsv`, `messages.tsv`, `maxon-bin/syntax/Maxon.g4`, `runtime/hashfold.maxon`, `runtime/hashfinish.maxon`, `runtime/growth.maxon`, `runtime/textops.maxon`, `runtime/floatdigits.maxon`, `tools/gate/selftime/size.maxon`, `docs/WRITING_MAXON_CODE.md`, `docs/CANRA_SPECS.md`, the back end's tables) or a `*_gen.*` file | the generators, which fail on a stale generated file, and the generators' tests |
 | `stdlib/crypto/`, `tools/gate/library/` | `curve tables`, the check that the library's one generated file, `stdlib/crypto/curves/CombTables.maxon`, is what `gate stdlib` writes |
-| a `.maxon`, `.maxtest` or `.maxonignore` file under `maxon-bin/`, `runtime/`, `stdlib/` or `tools/`, or any file of `tools/dupes/` | the duplication ledger (above) |
-| a source below `tests/`, a spec file, a `.maxtest` or `.maxonignore` file under `maxon-bin/`, `stdlib/` or `tools/`, any file of `tools/waits/`, or the sources of the scan, of the spec runner (whose reader the scan uses) or of the step | the waits ledger (above) |
+| a `.maxon`, `.maxtest` or `.maxonignore` file under `maxon-bin/`, `runtime/`, `stdlib/`, `tools/` or `apps/`, or any file of `tools/dupes/` | the duplication ledger (above) |
+| a source below `tests/`, a spec file, a `.maxtest` or `.maxonignore` file under `maxon-bin/`, `stdlib/`, `tools/` or `apps/`, any file of `tools/waits/`, or the sources of the scan, of the spec runner (whose reader the scan uses) or of the step | the waits ledger (above) |
 | a `.maxtest` file but a manual one, a deleted one too, of a module of `stdlib/` whose directory holds files of tests | `stdlib's tests`, `test stdlib/<module>` for each such module, the library's base (`core`, `_helpers`) as any other; a module whose files declare no test (helpers that its spec tests compile with, as `stdlib/net/tls/`'s) is named and runs none |
 | `stdlib/` | `stdlib compiles for <target>` for every target (`check stdlib --tests --codegen --verify-ir --target=<target>`, a few seconds in all), which meets a branch that only another target compiles |
 | `stdlib/`, or `maxon-bin/driver/testrun.maxon`, which generates the entry of an executable of tests | `stdlib's tests compile` (`test stdlib --compile-only`): every module's tests built as one program and none run, so a cycle that the entry, which calls them all, makes among the modules (`E2012`) is met, where no program of one module's tests shows it (CI's `stdlib's tests` builds that program to run it) |
@@ -971,7 +971,7 @@ the step `lint driver files` beside `driver files`: the root's `maxon.maxtasks` 
 | `tools/stress/`, `tools/probes/` | `stress programs` and `lint tools/stress`: every program of `tools/stress/` built, or linted, as `tools/probes/` stages it, and none run |
 | `stdlib/archive/`, `stdlib/compress/`, `tools/probes/` | `archive probe`: `tools/probes/`, built by the compiler of the run, tries the library's tar, tar.gz, zip, DEFLATE, gzip and extraction over a few hundred seeds (`probes archives`, `tools/probes/README.md`), a few seconds on 4 processors; CI's `fuzz archives` runs many more seeds from the same first one, and fails there where it cannot compare with Go's readers |
 | `.github/workflows/`, `.github/actions/`, `tools/ci/`, `tools/scripts/targets/targets.tsv`, a `.sh` file anywhere, the seed pin `tools/scripts/seed-tag` or `tools/gate/seed-build-flags` | `CI workflows`: `tools/ci/` built by the seed, then `bin/ci workflows` |
-| `docs/`, `website/`, `maxon-bin/`, `runtime/`, `stdlib/`, `tools/`, `specs/`, `tests/`, `vscode-extension/`, `RELEASE_NOTES.md` (the sources of the site's generated reference pages, the pages, and the trees whose paths the documents cite) | `site pages`: `gate site --check` (`tools/sitesync/`, built by the seed), which fails on a page that differs from what its source generates, printing the page and its source, and on a link of any page of the docs that leads to no page or to no heading of its page, printing the file, the line and the link |
+| `docs/`, `website/`, `maxon-bin/`, `runtime/`, `stdlib/`, `tools/`, `apps/`, `specs/`, `tests/`, `vscode-extension/`, `RELEASE_NOTES.md` (the sources of the site's generated reference pages, the pages, and the trees whose paths the documents cite) | `site pages`: `gate site --check` (`tools/sitesync/`, built by the seed), which fails on a page that differs from what its source generates, printing the page and its source, and on a link of any page of the docs that leads to no page or to no heading of its page, printing the file, the line and the link |
 | `website/public/install.*`, `tools/scripts/fetch-seed.*`, `tools/scripts/lib/` | `release tool's tests`, which run the installers and the fetch of the seed |
 | `vscode-extension/` | `extension types`: `node node_modules/typescript/bin/tsc --noEmit` there (what `npx tsc --noEmit` and the extension's `npm run check-types` run), which fails on any type error of the extension's TypeScript, its tests' included, and prints it |
 | a support file of the corpus (a `.maxon` file below `tests/support/`) | `lint support files`, of the changed ones alone |

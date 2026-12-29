@@ -107,13 +107,18 @@ service Worker has stopPolicy Drain
 			batch.left.places.append(exchange(listing.places, value: walk.PlaceList.create(0)))
 			given.folders.push(listing.files)
 		end 'places'
-		match searcher 'searcher'
-			some(mutates s) then searchTask(s, task: given, chosen: chosen, separator: separator, keeper: keeper, batch: batch)
-			none then batch.output = listTask(given, chosen: chosen, tally: batch.tally)
-		end 'searcher'
+		self.perform(given, batch: batch)
 		self.tellInto(batch)
 		return batch
 	end 'work'
+
+	// perform searches the files of a task, or lists them where nothing is searched for.
+	function perform(mutates self, mutates task Task, mutates batch Batch)
+		match searcher 'searcher'
+			some(mutates s) then searchTask(s, task: task, chosen: chosen, separator: separator, keeper: keeper, batch: batch)
+			none then batch.output = listTask(task, chosen: chosen, tally: batch.tally)
+		end 'searcher'
+	end 'perform'
 
 	function tellInto(mutates self, mutates batch Batch)
 		batch.problems.append(exchange(surveyor.problems, value: StringArray.create(0)))
@@ -168,10 +173,7 @@ service Worker has stopPolicy Drain
 	// outcomeOf does all of a task of one piece.
 	function outcomeOf(mutates self, consumes task Task, mutates batch Batch) returns Outcome
 		var given = task
-		match searcher 'searcher'
-			some(mutates s) then searchTask(s, task: given, chosen: chosen, separator: separator, keeper: keeper, batch: batch)
-			none then batch.output = listTask(given, chosen: chosen, tally: batch.tally)
-		end 'searcher'
+		self.perform(given, batch: batch)
 		return Outcome.output(exchange(batch.output, value: ByteArray.create(0)))
 	end 'outcomeOf'
 end 'Worker'
