@@ -2224,6 +2224,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-29 17:06:37 | df7d600b | A lint of a program that declares a static library's type twice reports it | 578452 | 10437 | 10456 | 10032 | 28306240 | 2151.9 | 2273.8 | eric-pc x64-windows | Instructions +3.86% since f885fe9b | 5478 | 125770 | 3.3 | 3.1 | 0.1 | 32375 | — | 283451572091 (index 97.831115, 31851772) |
 | 2026-12-29 17:19:19 | b5840f71 | A program that starts no process links none of the wait that its end makes for a start | 578453 | 10385 | 11114 | 10037 | 28306240 | 2176.1 | 2288.9 | eric-pc x64-windows | Instructions +3.71% since f885fe9b | 5446 | 125784 | 0.8 | 1.2 | 1.0 | 32586 | — | 283529659403 (index 97.685687, 31851772) |
 | 2026-12-29 17:22:00 | 9710eda4 | The debugger reads a register that arm64 code has given back in the register, not in a frame that may be zeroed by then | 578490 | 10528 | 10366 | 9965 | 28310464 | 2159.5 | 2275.2 | eric-pc x64-windows | Instructions +3.63% since f885fe9b | 5436 | 125784 | 5.9 | 1.6 | 1.4 | 32502 | — | 283639129279 (index 97.609584, 31851772) |
+| 2026-12-29 17:30:49 | 6e7fdc14 | The test of one task at a time gives the builds it compares one file name | 578490 | 10429 | 10477 | 9849 | 28310464 | 2159.5 | 2272.9 | eric-pc x64-windows | Instructions +3.87% since f885fe9b | 5464 | 125784 | 1.7 | 1.2 | 1.6 | 32259 | — | 283238164765 (index 97.838143, 31851772) |
 
 ## Accepted rises
 
@@ -3614,6 +3615,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-29 17:06:37 | df7d600b | eric-pc x64-windows | 6 | 51684617 | 11508.4 | 15687 | 1197.6 | 1.998 | 2.24 | 1.83 | — | 31836958 | 2.000 |
 | 2026-12-29 17:19:19 | b5840f71 | eric-pc x64-windows | 6 | 51684759 | 11508.4 | 15515 | 1201.9 | 1.998 | 2.27 | 1.83 | — | 31836958 | 2.000 |
 | 2026-12-29 17:22:00 | 9710eda4 | eric-pc x64-windows | 6 | 51684759 | 11508.4 | 15671 | 1200.5 | 1.998 | 2.30 | 1.85 | — | 31836958 | 2.000 |
+| 2026-12-29 17:30:49 | 6e7fdc14 | eric-pc x64-windows | 6 | 51684759 | 11508.4 | 15734 | 1203.2 | 1.998 | 2.08 | 1.80 | — | 31836958 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
