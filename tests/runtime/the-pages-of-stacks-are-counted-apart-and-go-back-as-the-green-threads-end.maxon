@@ -1,19 +1,18 @@
 // The pages that the stacks of green threads take are counted apart from the ones of the program's boxes, which decide how many free pages a
 // release leaves. As the green threads end, all but what the processors cache goes back to the page heap: a page that several stacks
-// share goes once the last of them is free, whichever of them end first.
+// share goes once the last of them is free, whichever of them end first, and stays while one of them has a green thread.
+// with: runtime/stackcaches
 // with: runtime/watches
 // unsupported-targets: wasm32-wasi
 // move-gap: measures-stacks: the mode gives each stack a mapping of its own, so no page of the heap's holds a stack and there is none to count
-//> with 2000 green threads parked the stacks have at least 500 pages, the boxes no more than 64 besides
-//> with every other one ended the stacks have as many
+//> with 2000 green threads parked the pages under their stacks are given out and counted, the boxes have no more than 64 besides
+//> with every other one ended the pages under the stacks of the rest are given out and counted
 //> with all ended the stacks have what the processors cache
 
 let testGreens = 2000 as Count
 
-let testLeastPages = 500 as Count
-
-// testCachedPages is more than a processor caches of the first size and the next ones, 32 KiB of each: the green threads need no larger stack.
-let testCachedPages = 16 as Count
+// testSeenPages is more than the pages that the stacks lie on, a few to each at most.
+let testSeenPages = 16384 as Count
 
 // testOtherPages is more than main's stack grows by and the runtime's own green threads have, and than the program's boxes take meanwhile.
 let testOtherPages = 64 as Count
@@ -26,21 +25,23 @@ function main() returns ExitCode
 	let pages = runningPages()
 	let own = testCount(pages, offset: pagesStacksOffset)
 	let list = alloc(testGreens * wordBytes)
+	let seenOfAll = alloc(testSeenPages * wordBytes)
+	let seenOfRest = alloc(testSeenPages * wordBytes)
 	// The records of the green threads are the runtime's for good, so the round that is looked at makes none.
 	testStart(list)
 	testEnd(list, from: 0)
 	testEnd(list, from: 1)
 	let boxes = testCount(pages, offset: pagesInUseOffset)
 	testStart(list)
-	let taken = testCount(pages, offset: pagesStacksOffset)
+	let started = testUnder(list, from: 0, step: 1, seen: seenOfAll)
 	let after = testCount(pages, offset: pagesInUseOffset)
-	print("with {testGreens} green threads parked the stacks have {"at least {testLeastPages}" if taken >= testLeastPages else "{taken}"} pages, the boxes {"no more than {testOtherPages}" if __Raw.wrappingSub(after, right: boxes) <= testOtherPages or after < boxes else "{after} after {boxes}"} besides\n")
+	print("with {testGreens} green threads parked the pages under their stacks are {started}, the boxes have {"no more than {testOtherPages}" if __Raw.wrappingSub(after, right: boxes) <= testOtherPages or after < boxes else "{after} after {boxes}"} besides\n")
 	testEnd(list, from: 0)
-	let half = testCount(pages, offset: pagesStacksOffset)
-	print("with every other one ended the stacks have {"as many" if half >= testLeastPages else "{half} pages"}\n")
+	let rest = testUnder(list, from: 1, step: 2, seen: seenOfRest)
+	print("with every other one ended the pages under the stacks of the rest are {rest}\n")
 	testEnd(list, from: 1)
 	let left = testCount(pages, offset: pagesStacksOffset)
-	let most = try procCount(scheduler) * testCachedPages + testOtherPages otherwise panic("too many processors")
+	let most = __Raw.wrappingAdd(testCachedPages(scheduler), right: testOtherPages)
 	print("with all ended the stacks have {"what the processors cache" if left <= __Raw.wrappingAdd(own, right: most) else "{left} pages"}\n")
 	free(list)
 	return 0
@@ -49,6 +50,63 @@ end 'main'
 function testCount(pages Count, offset Count) returns Count
 	return __Raw.loadAcquire(pages, offset: offset)
 end 'testCount'
+
+// testUnder says whether every page under the stack of each step-th green thread of the list is given out, and whether the count of the
+// stacks' pages has them all. How many pages that is goes by which green threads share one: each takes its stack as it first runs, in
+// no order of the list, so all that share a page may have ended. It takes no memory before it has looked, since a page that went back too
+// early might be given out again: seen is an empty table of testSeenPages words, for the pages found so far.
+function testUnder(list Count, from Count, step Count, seen Count) returns String
+	let pages = runningPages()
+	let counted = testCount(pages, offset: pagesStacksOffset)
+	var under = 0 as Count
+	var lost = 0 as Count
+	var bytes = 0 as Count
+	var at = from
+	while at < testGreens 'stacks'
+		let span = switchedStackSpan(__Raw.loadWord(list, offset: at * wordBytes))
+		bytes = __Raw.wrappingAdd(bytes, right: spanBytes(span))
+		var page = alignedDown(spanLow(span), unit: pageBytes)
+		while page < spanEnd(span) 'pages'
+			if testNew(seen, page: page) 'new'
+				under = __Raw.wrappingAdd(under, right: 1)
+				let arena = arenaOf(pages, address: page)
+				if not bitAt(arena, bitmap: bitmapUsed, page: pageIndex(arena, address: page)) then lost = __Raw.wrappingAdd(lost, right: 1)
+			end 'new'
+			page = __Raw.wrappingAdd(page, right: pageBytes)
+		end 'pages'
+		at = __Raw.wrappingAdd(at, right: step)
+	end 'stacks'
+	free(seen)
+	if lost != 0 then return "{under}, {lost} of them given back"
+	if under < pagesFor(bytes) then return "{under}, too few for {bytes} bytes of stacks"
+	return "given out and counted" if counted >= under else "{under} and counted as {counted}"
+end 'testUnder'
+
+// testNew puts a page into a table of pages that was empty at first, and says whether it was not there.
+function testNew(seen Count, page Count) returns bool
+	var place = page shr pageShift
+	for _ in 0 upto testSeenPages 'places'
+		let word = __Raw.wrappingAdd(seen, right: (place mod testSeenPages) * wordBytes)
+		let found = __Raw.loadWord(word, offset: 0)
+		if found == page then return false
+		if found == noPage 'free'
+			__Raw.storeWord(word, offset: 0, value: page)
+			return true
+		end 'free'
+		place = __Raw.wrappingAdd(place, right: 1)
+	end 'places'
+	panic("the stacks lie on more pages than the table holds")
+end 'testNew'
+
+// testCachedPages is the most pages that the stacks which the processors cache can keep: each of them may lie on a page of its own.
+function testCachedPages(scheduler Count) returns Count
+	var kept = 0 as Count
+	for size in 0 upto stackCaches 'sizes'
+		let pagesOfOne = pagesFor(stackClassBytes(__Raw.wrappingAdd(firstStackClass(), right: size)))
+		kept = try kept + cachedStacks(scheduler, size: size) * pagesOfOne otherwise panic("too many cached stacks")
+	end 'sizes'
+	return kept
+end 'testCachedPages'
 
 // testStart has the green threads start and waits until each is parked.
 function testStart(list Count)
