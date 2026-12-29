@@ -537,7 +537,7 @@ end 'fedEnded'
 
 function refusedWait(start RunStart, refusal WaitRefusal, stdout String, stderr String) returns StartedRun
 	return match refusal 'refusal'
-		treeNotEnded(osError) gives endedRun(start, survivors: outlivedNote(osError), stdout: stdout, stderr: stderr)
+		treeNotEnded gives endedRun(start, survivors: survivorsNote(refusal.displayReason()), stdout: stdout, stderr: stderr)
 		ioFailed(reason) gives StartedRun.unstarted(ioFailedReason(reason))
 	end 'refusal'
 end 'refusedWait'
@@ -710,20 +710,18 @@ function heldStreamsName(streams HeldStreams) returns String
 	end 'streams'
 end 'heldStreamsName'
 
+// treeEndNote is what an end of a program's tree adds to the report of the program it ended.
 function treeEndNote(tree TreeEnd) returns String
-	return match tree 'tree'
-		ended gives ""
-		survived(osError) gives outlivedNote(osError)
-		#if not bootstrap(true)
-			refused(osError) gives ", but its end was refused (os error {osError})"
-		#endif
-		unconfirmed(reason) gives ", but no end of it was confirmed ({reason})"
-	end 'tree'
+	return match consumes toolchild.unendedReason(tree) 'unended'
+		some(reason) gives survivorsNote(reason)
+		none gives ""
+	end 'unended'
 end 'treeEndNote'
 
-function outlivedNote(osError OsErrorCode) returns String
-	return ", but part of it outlived the end (os error {osError})"
-end 'outlivedNote'
+// survivorsNote is what a tree that its end did not wholly end adds to a report, after the words that say it was ended.
+function survivorsNote(reason String) returns String
+	return ", but {reason}"
+end 'survivorsNote'
 
 let statusLostReason = "SubprocessError.statusLost: the program's exit status was lost"
 
@@ -757,7 +755,7 @@ end 'programRan'
 function unranOf(start RunStart, e MxSubprocessError) returns StartedRun
 	return match e 'kind'
 		timeout(_, stdout, stderr) gives endedRun(start, survivors: "", stdout: stdout, stderr: stderr)
-		treeNotEnded(_, stdout, stderr, osError) gives endedRun(start, survivors: outlivedNote(osError), stdout: stdout, stderr: stderr)
+		treeNotEnded(_, stdout, stderr, left) gives endedRun(start, survivors: survivorsNote(toolchild.leftReason(left)), stdout: stdout, stderr: stderr)
 		executableNotFound gives StartedRun.unstarted(executableNotFoundReason.clone())
 		#if not bootstrap(true)
 			foundRelativeToWorkingDirectory gives StartedRun.unstarted(e.displayReason())

@@ -357,8 +357,8 @@ end 'OutputDestination'
 /// of why it hung. Both fields are empty where the layer that threw was not
 /// collecting output — see `StreamingSubprocess.wait`.
 ///
-/// `treeNotEnded` is an end of the child's process tree that could not fully end
-/// it, or that cannot be known to have (`TreeEnd.unconfirmed`), and its `cause` says what ended the tree: a deadline, or a start that failed
+/// `treeNotEnded` is an end of the child's process tree that left part of it running, or that cannot be known to have
+/// ended it; `left` says which (`TreeLeft`), and `cause` says what ended the tree: a deadline, or a start that failed
 /// after the child ran. A deadline's carries the output as `timeout` does; a start's
 /// carries none. `deadlineFired()` is true for a deadline's and false for a start's,
 /// and `timedOut()` is false for both.
@@ -369,7 +369,7 @@ end 'OutputDestination'
 /// finished dying before the process holding it, such as a debugger's stub, let it go. On Linux it is also a run whose
 /// reaper (the runtime's process that holds the run's tree, named `maxon-reaper`) was ended from outside before it relayed the
 /// child's status: an end of that run's tree then reaches only what descends from the child, and nothing says whether that
-/// is the whole tree, so `endTree()` answers `TreeEnd.unconfirmed`, and a deadline or a `RunEnd` throws `treeNotEnded`. A
+/// is the whole tree, so `endTree()` and a deadline or a `RunEnd`, which throws `treeNotEnded`, say `TreeLeft.unconfirmed`. A
 /// process of the tree whose own parent had ended is the one that such an end cannot find. A reaper ended from outside after
 /// it relayed the status leaves the run's answer as it was, and the child is reaped by the next subreaper (or init), not by the
 /// run's release. It is also a run whose deadline came after the child's exit while the reaper, stopped from outside or starved of
@@ -407,7 +407,7 @@ public union MxSubprocessError implements Error
 	busy
 	ioFailed(reason String)
 	timeout(elapsedMs clock.DurationMs, stdout String, stderr String)
-	treeNotEnded(cause TreeEndCause, stdout String, stderr String, osError process.OsErrorCode)
+	treeNotEnded(cause TreeEndCause, stdout String, stderr String, left process.TreeLeft)
 	detachRefused(osError process.OsErrorCode)
 	inputTooLarge
 	statusLost(stdout String, stderr String)
@@ -424,7 +424,7 @@ public union MxSubprocessError implements Error
 			busy gives "the executable is open for writing by another process or handle, so the operating system will not run it"
 			ioFailed(reason) gives "I/O failed: {reason}"
 			timeout(elapsedMs, _, _) gives "timed out after {elapsedMs}ms, and the kill was sent to the child's whole process tree"
-			treeNotEnded(cause, _, _, osError) gives "{cause.displayReason()}, but the child's process tree could not be fully ended: os error {osError}"
+			treeNotEnded(cause, _, _, left) gives "{cause.displayReason()}, but {left.displayReason()}"
 			detachRefused(osError) gives "runDetached: the process could not leave the job this program runs in, because that job does not allow breakaway (os error {osError}); run the program outside that job or allow breakaway on it"
 			inputTooLarge gives "stdin payload too large"
 			statusLost gives "the child ended, and its exit status is not available: another process took it, or the one that holds it did not report it"
@@ -798,7 +798,7 @@ end 'requireStopped'
 /// Linux program under WSL), which the child's own id and tree reach nothing of: a command, a program and its arguments, that
 /// the run starts with the verb `dump` or `end` as one more argument when its deadline or `endTree` asks the child for its dump
 /// (within `dumpGrace`) or ends its tree. It does the verb where the program runs and exits 0 once it is done, another code where
-/// it could not: no dump is then asked and no end is complete, and the run's `endTree` is `survived`, or `refused` where the code
+/// it could not: no dump is then asked and no end is complete, and the run's `endTree` leaves `survived`, or `refused` where the code
 /// is 6, which says that the system refused the signal of a process that still runs. `Wsl.maxonRun` makes the route with the
 /// arguments of its launch. A run with a route, and each run of the route's command, waits at its child's exit for
 /// the child's own tree to end by itself, up to 5 s, in place of `endsTreeAtExit` (`wsl.exe` starts `wslhost.exe`, which ends once
@@ -926,7 +926,7 @@ public type MxSubprocess
 		let stderrTriple = outputTripleFromDestination(config.standardError)
 		let flags = attachedFlagsFor(config.platformOptions) or exitEndFlag(config.endsTreeAtExit)
 		let handle = __Builtins.subprocessSpawn(operands.executablePath.cstr(), operands.argv.addressableBytes(), operands.argc, operands.workingDirectoryOperand(), operands.environment.block.addressableBytes(), operands.environment.source, stdinTriple.kind, stdinTriple.data.cstr(), stdoutTriple.kind, stdoutTriple.data.cstr(), stdoutTriple.limit, stderrTriple.kind, stderrTriple.data.cstr(), stderrTriple.limit, flags, stdinTriple.data.byteLength())
-		if handle == SpawnFailedAnswer or handle == StartTreeNotEndedAnswer then throw startFailure(handle, launchPath: operands.executablePath)
+		if handle == SpawnFailedAnswer or handle == StartTreeNotEndedAnswer then throw startFailure(handle, launchPath: operands.executablePath, recorded: __Builtins.subprocessLastErrorCode())
 		let pid = __Builtins.subprocessGetPid(handle)
 		__Builtins.subprocessDumpGrace(handle, process.waitMsOf(config.dumpGrace))
 		match route 'route'
@@ -936,7 +936,7 @@ public type MxSubprocess
 		// A run that a cancel refused the RunEnd goes to its collect without it, which the same cancel ends.
 		_ = try RunEndBinding.of(config.runEnd, handle: handle) otherwise RunEndBinding.unbound
 		let result = __Builtins.subprocessWaitCollect(handle, config.deadline)
-		let osError = process.lastOsErrorCode()
+		let recorded = __Builtins.subprocessLastErrorCode()
 		if result == WaitFailedAnswer 'waitFailed'
 			let reason = lastErrorMessage()
 			__Builtins.subprocessReleaseHandle(handle)
@@ -955,7 +955,7 @@ public type MxSubprocess
 		__Builtins.subprocessResultRelease(result)
 		__Builtins.subprocessReleaseHandle(handle)
 		let statusKind = try ResultStatusKind.fromRawValue(statusKindRaw) otherwise panic("MxSubprocess.runConfiguration: runtime returned unexpected statusKind raw={statusKindRaw}")
-		let status = try terminationStatusFromKind(statusKind, statusCode: try statusCode as process.ExitInt otherwise panic("out of range"), durationMs: durationMs, stdout: stdout, stderr: stderr, osError: osError)
+		let status = try terminationStatusFromKind(statusKind, statusCode: try statusCode as process.ExitInt otherwise panic("out of range"), durationMs: durationMs, stdout: stdout, stderr: stderr, recorded: recorded)
 		match held 'held'
 			some(streams) then throw MxSubprocessError.outputHeld(streams, status: status, stdout: stdout, stderr: stderr, exitTreeEnd: exitTreeEnd)
 			none then return MxCollectedOutput.create(status, stdout: stdout, stderr: stderr, pid: try pid as Pid otherwise panic("out of range"), durationMs: durationMs, usage: usage, exitTreeEnd: exitTreeEnd)
@@ -1324,12 +1324,12 @@ let runCancelledReason = "the coroutine that waited for the run was cancelled, w
 /// `treeNotEnded` for a deadline. The collected output is threaded in so those
 /// arms can carry it: a killed child's `MxCollectedOutput` is never returned, so the
 /// throw is the only thing that can hand back what it had written.
-function terminationStatusFromKind(statusKind ResultStatusKind, statusCode process.ExitInt, durationMs clock.DurationMs, stdout String, stderr String, osError process.OsErrorCode) returns process.TerminationStatus throws MxSubprocessError
+function terminationStatusFromKind(statusKind ResultStatusKind, statusCode process.ExitInt, durationMs clock.DurationMs, stdout String, stderr String, recorded FullRangeInt) returns process.TerminationStatus throws MxSubprocessError
 	match statusKind 's'
 		exited then return process.TerminationStatus.exited(statusCode)
 		signalled then return process.TerminationStatus.signalled(statusCode as process.SignalNumber)
 		timedOut then throw MxSubprocessError.timeout(durationMs, stdout: stdout.clone(), stderr: stderr.clone())
-		treeNotEnded then throw MxSubprocessError.treeNotEnded(TreeEndCause.deadline(durationMs), stdout: stdout.clone(), stderr: stderr.clone(), osError: osError)
+		treeNotEnded then throw MxSubprocessError.treeNotEnded(TreeEndCause.deadline(durationMs), stdout: stdout.clone(), stderr: stderr.clone(), left: treeLeftOf(recorded))
 		reapedElsewhere then throw MxSubprocessError.statusLost(stdout.clone(), stderr: stderr.clone())
 		cancelled then throw MxSubprocessError.ioFailed(runCancelledReason)
 		inputRefused then throw MxSubprocessError.ioFailed(writeRefusedReason(statusCode as process.OsErrorCode))
@@ -1408,12 +1408,13 @@ enum SpawnPreparation
 	nullDevice = 8
 end 'SpawnPreparation'
 
-let spawnPreparationShift = 32
+// Where a failure word holds its step.
+let failureStepShift = 32
 
 // What a failed spawn of `launchPath` throws: `executableNotFound` exactly when the launch itself found no file.
 function spawnFailure(launchPath String) returns MxSubprocessError
 	let word = __Builtins.subprocessLastErrorCode()
-	let preparation = try SpawnPreparation.fromRawValue(word shr spawnPreparationShift) otherwise panic("MxSubprocess.spawnFailure: the runtime recorded a spawn step this library does not know")
+	let preparation = try SpawnPreparation.fromRawValue(word shr failureStepShift) otherwise panic("MxSubprocess.spawnFailure: the runtime recorded a spawn step this library does not know")
 	let code = process.lastOsErrorCode()
 	let fileMissing = code == OsErrorFileNotFound or code == OsErrorPathNotFound
 	if fileMissing and preparation == SpawnPreparation.none 'executableAbsent'
@@ -1443,11 +1444,29 @@ export function linuxTraceRefusal() returns String
 	return "{owner}, and Yama's `ptrace_scope` is {scope} ({YamaPtraceScopePath}): at 1 a process traces only its descendants, at 2 only with `CAP_SYS_PTRACE`, at 3 none until the system restarts. Write 1 there to trace a program this process starts, or 0 for any of this user's (`echo 0 | sudo tee {YamaPtraceScopePath}`)"
 end 'linuxTraceRefusal'
 
+// The steps of a failure word that say what an end of a tree left, in the runtime's numbers (`runtime/spawn.maxon`).
+enum TreeLeftStep
+	untold = 9
+	survived = 10
+	refused = 11
+end 'TreeLeftStep'
+
+// treeLeftOf is what an end of a tree left, by the failure word it recorded, read before anything else records a failure: an
+// unconfirmed end's reason is the runtime's words for the last one.
+function treeLeftOf(recorded FullRangeInt) returns process.TreeLeft
+	let step = try TreeLeftStep.fromRawValue(recorded shr failureStepShift) otherwise panic("treeLeftOf: the runtime recorded no step of a tree left running in {recorded}")
+	return match step 'step'
+		survived gives process.TreeLeft.survived
+		refused gives process.TreeLeft.refused(process.osErrorCodeOf(recorded))
+		untold gives process.TreeLeft.unconfirmed(lastErrorMessage())
+	end 'step'
+end 'treeLeftOf'
+
 // What an attached start that failed throws: `treeNotEnded` where the child ran and the end of its tree did not finish, since
-// processes it started may still run, and otherwise the spawn's failure. It is exported for the library's own test of the row's
-// answer, which no start can make on demand.
-function startFailure(answer FullRangeInt, launchPath String) returns MxSubprocessError
-	if answer == StartTreeNotEndedAnswer then return MxSubprocessError.treeNotEnded(TreeEndCause.start, stdout: "", stderr: "", osError: process.lastOsErrorCode())
+// processes it started may still run, and otherwise the spawn's failure. `recorded` is the failure word of the start. It is
+// exported for the library's own test of the row's answer, which no start can make on demand.
+function startFailure(answer FullRangeInt, launchPath String, recorded FullRangeInt) returns MxSubprocessError
+	if answer == StartTreeNotEndedAnswer then return MxSubprocessError.treeNotEnded(TreeEndCause.start, stdout: "", stderr: "", left: treeLeftOf(recorded))
 	return spawnFailure(launchPath)
 end 'startFailure'
 
@@ -1629,7 +1648,7 @@ public type StreamingSubprocess is noncopyable
 		// Streaming spawns never detach: the parent has to keep the pipes open.
 		let flags = streamingFlagsOf(traced, input: standardInput, output: standardOutput, errors: standardError, endsTreeAtExit: endsTreeAtExit, options: platformOptions)
 		let rawHandle = __Builtins.subprocessSpawnStreaming(operands.executablePath.cstr(), operands.argv.addressableBytes(), operands.argc, operands.workingDirectoryOperand(), flags, operands.environment.block.addressableBytes(), operands.environment.source)
-		if rawHandle == SpawnFailedAnswer or rawHandle == StartTreeNotEndedAnswer then throw startFailure(rawHandle, launchPath: operands.executablePath)
+		if rawHandle == SpawnFailedAnswer or rawHandle == StartTreeNotEndedAnswer then throw startFailure(rawHandle, launchPath: operands.executablePath, recorded: __Builtins.subprocessLastErrorCode())
 		// rawHandle is the wide builtin return; -1 and -3 are excluded above, so the
 		// narrow StreamingHandle range is satisfied.
 		var child = StreamingSubprocess{handle: try rawHandle as StreamingHandle otherwise panic("out of range"), released: false, stdoutTaken: false, stderrTaken: false, standardOutput: standardOutput, standardError: standardError, opened: process.OpenProcess.absent(), ending: RunEndBinding.unbound}
@@ -1786,11 +1805,11 @@ public type StreamingSubprocess is noncopyable
 			throw MxSubprocessError.timeout(endedAfterMs(deadline, started: started), stdout: "", stderr: "")
 		end 'timedOut'
 		if rc == WaitTreeSurvivedAnswer 'treeSurvived'
-			throw MxSubprocessError.treeNotEnded(TreeEndCause.deadline(endedAfterMs(deadline, started: started)), stdout: "", stderr: "", osError: process.lastOsErrorCode())
+			throw MxSubprocessError.treeNotEnded(TreeEndCause.deadline(endedAfterMs(deadline, started: started)), stdout: "", stderr: "", left: treeLeftOf(__Builtins.subprocessLastErrorCode()))
 		end 'treeSurvived'
 		if rc == WaitRunEndedAnswer then throw MxSubprocessError.timeout(Clock.elapsedMs(started), stdout: "", stderr: "")
 		if rc == WaitRunEndSurvivedAnswer 'runEndSurvived'
-			throw MxSubprocessError.treeNotEnded(TreeEndCause.deadline(Clock.elapsedMs(started)), stdout: "", stderr: "", osError: process.lastOsErrorCode())
+			throw MxSubprocessError.treeNotEnded(TreeEndCause.deadline(Clock.elapsedMs(started)), stdout: "", stderr: "", left: treeLeftOf(__Builtins.subprocessLastErrorCode()))
 		end 'runEndSurvived'
 		if rc == ReapedElsewhereAnswer then throw MxSubprocessError.statusLost("", stderr: "")
 		panic("StreamingSubprocess.wait: the runtime answered {rc}, which is none of a child's end, {WaitFailedAnswer}, {WaitTimedOutAnswer}, {WaitTreeSurvivedAnswer}, {WaitRunEndedAnswer}, {WaitRunEndSurvivedAnswer}, {WaitCancelledAnswer} and {ReapedElsewhereAnswer}")
@@ -1816,11 +1835,11 @@ public type StreamingSubprocess is noncopyable
 	/// program makes belongs to none of its runs. The end is the run's: each output stream ends with what its pipe holds, one that a
 	/// process outside the tree still holds included, so a read parked on it returns. An end that left part of the tree running may
 	/// be asked for again: it ends what is left, within a bound of its own, and its answer takes the place of the earlier one. A tree
-	/// that has ended is ended once. A handle `release()` has given back answers `unconfirmed`, and so, on Linux, does the end of a run
+	/// that has ended is ended once. A handle `release()` has given back leaves `unconfirmed`, and so, on Linux, does the end of a run
 	/// whose reaper was ended from outside before it: it ends the child and what descends from it, and a process of the tree whose
 	/// parent had ended may run on.
 	public function endTree() returns process.TreeEnd
-		if released then return process.TreeEnd.unconfirmed("the child was released")
+		if released then return releasedTreeEnd()
 		return treeEndOf(__Builtins.subprocessEndTree(try handle as FullRangeInt otherwise panic("out of range")))
 	end 'endTree'
 
@@ -1839,7 +1858,7 @@ public type StreamingSubprocess is noncopyable
 
 	// `endAtDeadline`, with whether the child had exited by then, which `pollExit` does not tell once the end has ended the child.
 	function endedAtDeadline() returns DeadlineEnd
-		if released then return DeadlineEnd.deadline(process.TreeEnd.unconfirmed("the child was released"))
+		if released then return DeadlineEnd.deadline(releasedTreeEnd())
 		let rc = __Builtins.subprocessEndAtDeadline(try handle as FullRangeInt otherwise panic("out of range"))
 		if rc == EndTreeAfterExitAnswer then return DeadlineEnd.afterExit
 		return DeadlineEnd.deadline(treeEndOf(rc))
@@ -2256,11 +2275,15 @@ let ResultHeldBoth = 3
 // EndTreeAfterExitAnswer).
 function treeEndOf(rc FullRangeInt) returns process.TreeEnd
 	if rc == EndTreeEndedAnswer then return process.TreeEnd.ended
-	if rc == EndTreeUnconfirmedAnswer then return process.TreeEnd.unconfirmed(lastErrorMessage())
-	if rc == EndTreeSurvivedAnswer then return process.TreeEnd.survived(process.lastOsErrorCode())
-	if rc == EndTreeRefusedAnswer then return process.TreeEnd.refused(process.lastOsErrorCode())
+	if rc == EndTreeUnconfirmedAnswer then return process.TreeEnd.left(process.TreeLeft.unconfirmed(lastErrorMessage()))
+	if rc == EndTreeSurvivedAnswer then return process.TreeEnd.left(process.TreeLeft.survived)
+	if rc == EndTreeRefusedAnswer then return process.TreeEnd.left(process.TreeLeft.refused(process.lastOsErrorCode()))
 	panic("StreamingSubprocess: an end of the tree answered {rc}, which is none of {EndTreeEndedAnswer}, {EndTreeUnconfirmedAnswer}, {EndTreeSurvivedAnswer} and {EndTreeRefusedAnswer}")
 end 'treeEndOf'
+
+function releasedTreeEnd() returns process.TreeEnd
+	return process.TreeEnd.left(process.TreeLeft.unconfirmed("the child was released"))
+end 'releasedTreeEnd'
 
 function exitPollOf(raw FullRangeInt) returns ExitPoll
 	if raw >= 0 then return ExitPoll.ended(terminationOfWord(raw))

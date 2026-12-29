@@ -166,11 +166,16 @@
 	// of its own in place of the code's.
 	let failureStepRelative = 7 as Count
 
-	// The step of an end of a Linux run's tree whose reaper had ended (treeUntold), whose failure is said in words of its own in place of
-	// the code's.
+	// The steps of an end that left part of its tree running, by which the library tells what was left (Subprocess's TreeLeftStep): an
+	// end of a Linux run's tree whose reaper had ended (treeUntold), which has no code and words of its own, a process that no refused
+	// signal explains, which has no code, and one whose signal the system refused, with its error.
 	let failureStepUntold = 9 as Count
 
-	let treeUntoldMessage = "the run's helper process maxon-reaper ended before the run did, so a process of the tree may run on"
+	let failureStepSurvived = 10 as Count
+
+	let failureStepRefused = 11 as Count
+
+	let treeUntoldMessage = "the run's helper process maxon-reaper ended before the run did"
 
 	// selfImagePath is the program's own image, which the kernel keeps for the life of the process however its file is renamed or
 	// replaced: a Linux run's reaper is executed from it.
@@ -256,9 +261,11 @@
 		return failureWord(failureClassSetup, step: failureStepProgram, code: codeGeneralFailure)
 	end 'setupFailure'
 
-	function treeNotEndedFailure() returns Count
-		return failureWord(failureClassTreeNotEnded, step: failureStepProgram, code: codeGeneralFailure)
-	end 'treeNotEndedFailure'
+	// treeLeftFailure is the failure, of a class, of an end that left part of its tree running: with the system's error where it refused
+	// a signal (refused), and none where it refused none (0).
+	function treeLeftFailure(failureClass Count, refused Count) returns Count
+		return failureWord(failureClass, step: failureStepRefused if refused != 0 else failureStepSurvived, code: refused)
+	end 'treeLeftFailure'
 
 	// lastErrorOf is the word that subprocessLastErrorCode answers for a failure: the failed step above 32 bits, and the code of
 	// the failure in Win32's vocabulary on every system, as maxon's does.
@@ -635,10 +642,10 @@
 		__Raw.storeWord(handleTable(), offset: tableLastErrorOffset, value: word)
 	end 'setLastError'
 
-	// treeNotEnded records why part of a tree still runs after its end, and gives the answer of an end that left it: endTreeRefused with
-	// the system's error where it refused a signal (refused), and endTreeSurvived with ERROR_GEN_FAILURE where it refused none (0).
+	// treeNotEnded records why part of a tree still runs after its end (treeLeftFailure), and gives the answer of an end that left it:
+	// endTreeRefused where the system refused a signal (refused), and endTreeSurvived where it refused none (0).
 	function treeNotEnded(refused Count) returns Count
-		setLastError(systemFailure(failureStepProgram, code: refused if refused != 0 else codeGeneralFailure))
+		setLastError(treeLeftFailure(failureClassSystem, refused: refused))
 		return endTreeRefused if refused != 0 else endTreeSurvived
 	end 'treeNotEnded'
 
@@ -649,7 +656,7 @@
 		let refused = endRefusalOf(wait)
 		#if os(Linux)
 			if refused == 0 and treeUntold(wait) 'untold'
-				setLastError(systemFailure(failureStepUntold, code: codeGeneralFailure))
+				setLastError(systemFailure(failureStepUntold, code: 0))
 				return endTreeUnconfirmed
 			end 'untold'
 		#endif
@@ -1349,11 +1356,16 @@
 	// subprocessLastErrorMessage is a new byte array of `os error N` for the code of the last failure, after `/proc/self/exe: ` for a
 	// failure of a Linux run's reaper and the name of the null device for one of that, and followed by the limit it names for a directory that Windows refused, or by what a Linux traced
 	// start's tracer was refused, the words of imageReplacedMessage alone for a macOS anchor that could not be this program's image, those
-	// of treeUntoldMessage alone for a tree that nothing can say has ended, and empty when nothing has failed.
+	// of treeUntoldMessage alone for a tree that nothing can say has ended, and empty for a failure with no code and when nothing has
+	// failed.
 	function subprocessLastErrorMessage() returns Count
 		let bytes = bytesWithOwnBox()
 		let word = subprocessLastErrorCode()
 		let code = failureCodeOf(word)
+		if failureStepOf(word) == failureStepUntold 'untold'
+			appendBytesOf(bytes, address: __Raw.stringBytes(treeUntoldMessage), length: __Raw.stringLength(treeUntoldMessage))
+			return bytes
+		end 'untold'
 		if code == 0 then return bytes
 		if failureStepOf(word) == failureStepImage 'image'
 			appendBytesOf(bytes, address: __Raw.stringBytes(imageReplacedMessage), length: __Raw.stringLength(imageReplacedMessage))
@@ -1363,10 +1375,6 @@
 			appendBytesOf(bytes, address: __Raw.stringBytes(foundRelativeMessage), length: __Raw.stringLength(foundRelativeMessage))
 			return bytes
 		end 'relative'
-		if failureStepOf(word) == failureStepUntold 'untold'
-			appendBytesOf(bytes, address: __Raw.stringBytes(treeUntoldMessage), length: __Raw.stringLength(treeUntoldMessage))
-			return bytes
-		end 'untold'
 		if failureStepOf(word) == failureStepReaper then appendFailedPath(bytes, path: selfImagePath)
 		if failureStepOf(word) == failureStepNullDevice then appendFailedPath(bytes, path: nullDeviceName)
 		appendBytesOf(bytes, address: __Raw.stringBytes(errorMessagePrefix), length: __Raw.stringLength(errorMessagePrefix))

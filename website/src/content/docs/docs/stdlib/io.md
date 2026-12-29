@@ -1916,7 +1916,7 @@ How a run reaches the program of a child whose own process is only the transport
 program under WSL): a command, `executable`, and its `arguments`. A run starts it with the verb `dump` or `end` as one more
 argument when its deadline or `endTree()` asks the child for its dump (within `dumpGrace`) or ends its tree. The command does the
 verb where the program runs and exits 0 once it is done, another code where it could not: no dump is then asked, no end is
-complete, and the run's `endTree()` is `survived`, or `refused` where the code is 6, which says that the system refused the signal
+complete, and the run's `endTree()` leaves `survived`, or `refused` where the code is 6, which says that the system refused the signal
 of a process that still runs. That `refused` names Windows' access denied (`os error 5`): the code carries no error of its own.
 `Wsl.maxonRun` makes the route with the arguments of its launch.
 
@@ -2098,7 +2098,7 @@ union MxSubprocessError implements Error
 	busy
 	ioFailed(reason String)
 	timeout(elapsedMs DurationMs, stdout String, stderr String)
-	treeNotEnded(cause TreeEndCause, stdout String, stderr String, osError OsErrorCode)
+	treeNotEnded(cause TreeEndCause, stdout String, stderr String, left TreeLeft)
 	detachRefused(osError OsErrorCode)
 	inputTooLarge
 	statusLost(stdout String, stderr String)
@@ -2223,18 +2223,18 @@ allocation fails, a process in the tree refuses its stop or kill, as one running
 killed process is still running five seconds later, as on macOS one whose exit is stuck on a terminal that holds output nothing
 reads), the deadline throws `treeNotEnded`. The child itself is reaped by then, or, where it is what still runs, once it ends. Its
 `cause` is `TreeEndCause.deadline(elapsedMs)`, and it
-carries the output `timeout` carries on the same path and an
-[`OsErrorCode`](/docs/stdlib/#names-a-library-signature-asks-for): the system's error where it refused the signal of a process that is still
-running (on Windows the access to end it; 5 for `EPERM` and for access denied), and 31 where it refused none, as for a process
-that had not ended within the bound or a tree that could not be listed. Its reason is
-`timed out after 5000ms, but the child's process tree could not be fully ended: os error <n>`.
+carries the output `timeout` carries on the same path and what is left of the tree ([TreeLeft](/docs/stdlib/process-management/#treeleft)): `refused` where the
+system refused the signal of a process that is still running, with its error (on Windows the access to end it; 5 for `EPERM` and
+for access denied), `unconfirmed` where the run's reaper had ended, and `survived` where neither is so, as for a process that had
+not ended within the bound or a tree that could not be listed. Its reason is the cause's and then the tree's, such as
+`timed out after 5000ms, but part of the process tree ran on after its end`.
 
 A start throws `treeNotEnded` too. On macOS a start (`MxSubprocess.run`, `Configuration.run()`, a spawn of
 [`StreamingSubprocess`](#streamingsubprocess)) whose child ran but whose exit the event queue refused to watch ends the
 child's tree, as a deadline would, and fails: with `spawnFailed` where that end finished, and where it did not, with
 `treeNotEnded` whose `cause` is `TreeEndCause.start`, since processes the child started may still run. It carries no
-output, and its reason is
-`the start failed after the child ran, but the child's process tree could not be fully ended: os error <n>`.
+output, and its reason is such as
+`the start failed after the child ran, but part of the process tree ran on after its end`.
 
 `detachRefused` is what `runDetached()` throws on Windows when the job this program runs in does not allow
 breakaway. It carries the `GetLastError` code, and its reason says to run the program outside that job or allow
@@ -2288,7 +2288,7 @@ depends on whether the child finished dying before the process holding it, such 
 On Linux it is also the answer of a run whose reaper was ended from outside before it relayed the child's status
 (the reaper's report of the child's exit comes first, so the answer never depends on timing). An end of that run's
 tree then reaches only what descends from the child, and nothing says whether that is the whole tree: a process whose own
-parent had ended may run on. So `endTree()` answers `TreeEnd.unconfirmed`, and a deadline or a `RunEnd` throws `treeNotEnded`. It is also the answer of a run whose deadline came after the child's exit while
+parent had ended may run on. So `endTree()`, and a deadline or a `RunEnd`, which throws `treeNotEnded`, say `TreeLeft.unconfirmed`. It is also the answer of a run whose deadline came after the child's exit while
 the reaper, stopped from outside or starved of its processor, did not relay the status within 5 seconds more.
 
 | Method | Returns | Description |
@@ -2357,7 +2357,7 @@ cause `TreeEndCause.start` ([MxSubprocessError](#mxsubprocesserror)).
 | `closeStdin()` | — | — | Close the child's stdin so it sees end of input. Idempotent. |
 | `wait(deadline WaitDeadline = WaitDeadline.none)` | `TerminationStatus` | `MxSubprocessError` | Park the calling green thread until the child exits, or until `deadline` passes ([WaitDeadline](#waitdeadline)): then it throws `timeout` and kills the child's whole process tree, or `treeNotEnded` when that tree cannot be fully ended or known to have ended. A deadline is held even where the child's status cannot be had: once the deadline has ended the tree, the wait takes the status if it is there and otherwise throws `timeout` (or `treeNotEnded`) at once. On Linux and macOS this is the case of a child whose tracer, such as a debugger in another process or, on Linux, a sampler that holds a thread, has not collected its end, for which `hasEnded()` is true; on macOS also of one whose exit has begun and does not finish, such as one whose terminal holds output that nobody reads, for which `hasEnded()` is false. Such a wait takes no status and does not let go of the child: `waitExit` answers `stillRunning` at its deadline, `details()` and `openProcess()` still answer, and a later `wait` gives how the child ended once it can be had, then lets go of the child. `release()` lets go of it at any time, and the child's reaper reaps it when its status comes. A run with a deadline (`Subprocess.run`, `MxSubprocess.run`) throws `timeout` the same way and leaves the child to its reaper. A `RunEnd` that could not end the whole tree ends a wait beside it with `treeNotEnded`, and a later `wait` throws it too, or `timeout` once a later end has ended the tree; `pollExit()` gives the status once it can be had. `endAtDeadline()` ends a wait beside it as the wait's own deadline would. The wait that takes the child's status lets go of the child, as Go's `Process.Wait` does, on every host: once it returns `details()` and `openProcess()` throw `notFound`, `hasEnded()` is true, `waitExit` and another `wait` give its end again, and the run holds no handle of the child and has left no status of it untaken. On Linux and macOS the child is reaped, so `Process.open` of its id finds no process. On Windows every handle the run held to it is closed, and the process goes when the last handle any process holds to it closes, so `Process.open` of its id may still open the ended child for a while, and never another process: an id is not reused while a handle to it is open, and an `openProcess()` taken before the wait keeps the id the child's. The end of its tree after the wait still reaches every process the tree holds. On Linux the answer may come later than the deadline where the child had exited by then: the wait gives the run's `maxon-reaper` up to 5 seconds to report the child's status, and up to 5 more to reap the child, which only a reaper that is stopped from outside or starved of its processor uses up. A child whose exit status is not to be had throws `statusLost`, and a failed wait `ioFailed`, as does one whose coroutine is cancelled while it waits: the child runs on, and may be waited for again. Both deadline errors carry empty output fields — a streaming child's bytes belong to the caller reading the streams. |
 | `exitTreeEnd()` | `ExitTreeEnd` | `MxSubprocessError` | What the end of the child's tree at its exit did (`spawnTraceable`'s `endsTreeAtExit`, or the wait for the tree of a child given a launcher route: [LauncherRoute](#launcherroute); [ExitTreeEnd](#exittreeend)), once a `wait` or a `poll` has seen the exit: `notAsked` before then, for a child that did not ask for it, and where a deadline, `endTree()` or `RunEnd` ended the tree first. |
-| `endTree()` | `TreeEnd` | — | Ends the child's whole process tree at once, the kill a `wait` deadline sends but with no wait to expire, and returns once every process it killed has ended, waiting at most five seconds for them. The child may already have exited: what it left running is the tree: on Windows and Linux every process the child started and theirs at any depth, whatever became of their parents, and on macOS the process groups the run holds, as [MxSubprocessError](#mxsubprocesserror) states for each host. The answer is `ended` when the tree is gone, `survived(osError)` when the child is gone but part of its tree could not be ended or had not ended within those five seconds (its code as `treeNotEnded`'s, [MxSubprocessError](#mxsubprocesserror)), `refused(osError)` when part of the tree runs because the system refused a signal of the end, and `unconfirmed(reason)` when the kill was refused and no wait saw the child end within those five seconds, the handle is released, or, on Linux, the run's reaper was ended from outside before it: such an end ends the child and what descends from it, and a process of the tree whose parent had ended may run on. An end that left part of the tree running may be asked for again: it ends what is left, within a bound of its own, and its answer takes the place of the earlier one. A tree that has ended is ended once. |
+| `endTree()` | `TreeEnd` | — | Ends the child's whole process tree at once, the kill a `wait` deadline sends but with no wait to expire, and returns once every process it killed has ended, waiting at most five seconds for them. The child may already have exited: what it left running is the tree: on Windows and Linux every process the child started and theirs at any depth, whatever became of their parents, and on macOS the process groups the run holds, as [MxSubprocessError](#mxsubprocesserror) states for each host. The answer is `ended` when the tree is gone, and otherwise `left` with what is left ([TreeLeft](/docs/stdlib/process-management/#treeleft)): `survived` when the child is gone but part of its tree could not be ended or had not ended within those five seconds, `refused(osError)` when part of the tree runs because the system refused a signal of the end, and `unconfirmed(reason)` when the kill was refused and no wait saw the child end within those five seconds, the handle is released, or, on Linux, the run's reaper was ended from outside before it: such an end ends the child and what descends from it, and a process of the tree whose parent had ended may run on. An end that left part of the tree running may be asked for again: it ends what is left, within a bound of its own, and its answer takes the place of the earlier one. A tree that has ended is ended once. |
 | `endAtDeadline()` | `TreeEnd` | — | Ends the child's run as a deadline the caller keeps ends it: the whole tree, as `endTree()` ends it, and each output stream with what its pipe holds, so a read parked on it returns. Where the child had exited by then, a stream whose pipe a process other than the child still held is held: its read gives what the pipe held and then throws `StreamError.outputHeld`; otherwise every stream reads to its end. Answers what `endTree()` answers. A read parks until its pipe ends or its run does, which this, `endTree()`, a `RunEnd`, a `wait` deadline and `release()` make; the child's exit alone ends no read. |
 | `setDumpGrace(grace WaitDeadline)` | — | — | Give the child the dump grace of `Configuration.dumpGrace`: from then on a `wait` deadline and `endTree()` first ask the child for the dump of its runtime's state and wait up to the grace for it to exit, so its dump reaches the standard error the caller reads. `none` asks for no dump. Nothing after `release()`. |
 | `setLauncherRoute(route Option with LauncherRoute)` | — | `MxSubprocessError` | Give the child the launcher route of `Configuration.launcherRoute`: from then on a `wait` deadline and `endTree()` reach the child's program through it, the dump asked within the grace and the tree below the program's launcher ended before the child's own process. Throws what starting the route's command would. Nothing after `release()`. |
@@ -2560,12 +2560,12 @@ line is left out. The line that counts them is beyond the cap.
 
 ```maxon
 union WaitRefusal
-	treeNotEnded(osError OsErrorCode)
+	treeNotEnded(left TreeLeft)
 	ioFailed(reason String)
 end 'WaitRefusal'
 ```
 
-Why a wait on the child failed: its process tree could not be fully ended (`os error <n>`), or the wait's I/O failed.
+Why a wait on the child failed: the end of its process tree left part of it ([TreeLeft](/docs/stdlib/process-management/#treeleft)), or the wait's I/O failed.
 
 | Method | Returns | Description |
 |--------|---------|-------------|

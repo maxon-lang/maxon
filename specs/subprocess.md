@@ -792,9 +792,7 @@ end 'exited'
 function treeEndedCleanly(found TreeEnd) returns bool
 	return match found 'seen'
 		ended gives true
-		survived or
-		refused or
-		unconfirmed gives false
+		left gives false
 	end 'seen'
 end 'treeEndedCleanly'
 
@@ -893,7 +891,7 @@ A shell that has forked its `sleep` and waits on it runs its next command the mo
 unless the tree end has stopped the shell first. The case ends the tree of two hundred such shells at every
 stage of their start, while busy shells keep every core taken. A shell whose next command records that it
 ran must not have run, and every end answers `ended`: a shell found already exiting is awaited and reported
-ended, never `unconfirmed` or `survived`.
+ended, never `left`.
 ```maxon
 let Laps = 200
 
@@ -934,9 +932,7 @@ function main() returns ExitCode
 		let found = child.endTree()
 		match found 'seen'
 			ended then ended = try ended + 1 otherwise panic("out of range")
-			survived or
-			refused or
-			unconfirmed then print("lap {lap}: {found.displayReason()}\n")
+			left then print("lap {lap}: {found.displayReason()}\n")
 		end 'seen'
 		child.release()
 		if File.exists(marker) 'ran'
@@ -985,9 +981,7 @@ end 'exitedInTime'
 function treeEndedCleanly(found TreeEnd) returns bool
 	return match found 'seen'
 		ended gives true
-		survived or
-		refused or
-		unconfirmed gives false
+		left gives false
 	end 'seen'
 end 'treeEndedCleanly'
 
@@ -1042,9 +1036,7 @@ let Laps = 50
 function treeEndedCleanly(found TreeEnd) returns bool
 	return match found 'seen'
 		ended gives true
-		survived or
-		refused or
-		unconfirmed gives false
+		left gives false
 	end 'seen'
 end 'treeEndedCleanly'
 
@@ -1098,9 +1090,7 @@ let SleeperLifeMs = 60000
 function treeEndedCleanly(found TreeEnd) returns bool
 	return match found 'seen'
 		ended gives true
-		survived or
-		refused or
-		unconfirmed gives false
+		left gives false
 	end 'seen'
 end 'treeEndedCleanly'
 
@@ -2007,19 +1997,18 @@ threw spawnFailed
 
 <!-- test: subprocess-error-tree-not-ended-names-its-cause -->
 A deadline whose kill reaped the child but could not end the rest of its process tree throws
-`treeNotEnded(cause, stdout, stderr, osError)` with the cause `deadline(elapsedMs)`: the output the child had
-produced, as `timeout` carries it, and the operating system's error code for the part of the tree that could
-not be ended. The deadline fired, so `deadlineFired()` is true; it is not a timeout the kill completed, so
+`treeNotEnded(cause, stdout, stderr, left)` with the cause `deadline(elapsedMs)`: the output the child had
+produced, as `timeout` carries it, and what was left of the tree (`TreeLeft`). The deadline fired, so `deadlineFired()` is true; it is not a timeout the kill completed, so
 `timedOut()` is false.
 ```maxon
 function main() returns ExitCode
-	let e = MxSubprocessError.treeNotEnded(TreeEndCause.deadline(300), stdout: "", stderr: "", osError: 13)
+	let e = MxSubprocessError.treeNotEnded(TreeEndCause.deadline(300), stdout: "", stderr: "", left: TreeLeft.refused(13))
 	print("{e.displayReason()}\n")
 	print("timedOut {e.timedOut()}\n")
 	print("deadlineFired {e.deadlineFired()}\n")
 	print("name {e.name}\n")
 	let payload = match e 'kind'
-		treeNotEnded(cause, stdout, stderr, osError) gives "cause {cause.name}, stdout [{stdout}], stderr [{stderr}], osError {osError}"
+		treeNotEnded(cause, stdout, stderr, left) gives "cause {cause.name}, stdout [{stdout}], stderr [{stderr}], left {left.name}"
 		executableNotFound or
 		foundRelativeToWorkingDirectory or
 		spawnFailed or
@@ -2039,11 +2028,11 @@ end 'main'
 0
 ```
 ```stdout
-timed out after 300ms, but the child's process tree could not be fully ended: os error 13
+timed out after 300ms, but the system refused the signal that would end the process tree: os error 13
 timedOut false
 deadlineFired true
 name treeNotEnded
-cause deadline, stdout [], stderr [], osError 13
+cause deadline, stdout [], stderr [], left refused
 ```
 
 <!-- test: subprocess-error-tree-not-ended-by-a-start-fired-no-deadline -->
@@ -2051,7 +2040,7 @@ An attached start whose child ran, and whose end of the child's tree did not fin
 with the cause `start`. No deadline fired, so `deadlineFired()` is false, and the text names the start.
 ```maxon
 function main() returns ExitCode
-	let e = MxSubprocessError.treeNotEnded(TreeEndCause.start, stdout: "", stderr: "", osError: 4)
+	let e = MxSubprocessError.treeNotEnded(TreeEndCause.start, stdout: "", stderr: "", left: TreeLeft.survived)
 	print("{e.displayReason()}\n")
 	print("timedOut {e.timedOut()}\n")
 	print("deadlineFired {e.deadlineFired()}\n")
@@ -2062,7 +2051,7 @@ end 'main'
 0
 ```
 ```stdout
-the start failed after the child ran, but the child's process tree could not be fully ended: os error 4
+the start failed after the child ran, but part of the process tree ran on after its end
 timedOut false
 deadlineFired false
 ```

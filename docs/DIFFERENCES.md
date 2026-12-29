@@ -1267,8 +1267,8 @@
   -4, which a signal that `Signal.number()` calls `unsupported` never reaches the row for (Windows gives the kill alone). The
   signal is a request that `waitExit` confirms. **`killTree()` answers a `TreeEnd`** (the union that `StreamingSubprocess.endTree`
   gives, now declared beside `OsErrorCode` in the process module that both modules can name): `ended` for the row's 0,
-  `survived(osError)` for -3 and `refused(osError)` for -4 (the system refused a signal of the end), and throws `notPermitted` for -2 (the host refused the end of the root, nothing ended, as `kill`
-  and `signal` throw it) and `notFound` for -1 (a handle that no longer names a tree); `unconfirmed(reason)` is
+  `left(survived)` for -3 and `left(refused(osError))` for -4 (the system refused a signal of the end), and throws `notPermitted` for -2 (the host refused the end of the root, nothing ended, as `kill`
+  and `signal` throw it) and `notFound` for -1 (a handle that no longer names a tree); `left(unconfirmed(reason))` is
   `StreamingSubprocess.endTree`'s alone (its kill refused and no wait saw the child end, the child released, or a Linux run whose reaper
   had ended), never `killTree`'s. **Linux and macOS: success means that every process FOUND was
   ended, not that no descendant remains.** On Linux the shape that escapes: root, then a middle process that has exited, then a
@@ -1772,7 +1772,7 @@
   (`routeEnded`) first run the route as a run of its own with the verb `dump` or `end` as one more argument, which reaches the program
   and its tree where the child's id and job reach nothing of them. The `dump` run is bounded by the dump grace, which starts once it has
   exited; the `end` run is bounded by twice the tree's end bound; a route whose program exits other than 0 is a dump not asked, and an
-  end that was not complete (`TreeEnd.survived`). A word that names no live child is skipped, and the interpreter halts on the row of a child that has not been collected.
+  end that was not complete (`TreeLeft.survived`). A word that names no live child is skipped, and the interpreter halts on the row of a child that has not been collected.
 - **`__Builtins.subprocessResultUsage` and `subprocessChildUsage` give the most memory a child had committed** (figure 4, bit 2 of
   figure 0) where the system keeps it of a process that has ended: Windows' peak pagefile usage. Linux and macOS do not (a reaped
   Linux child has no address space to read `VmPeak` from, `wait4` gives no such figure, and macOS's footprint peak is read from a live
@@ -2704,7 +2704,7 @@
   child's status makes the run's answer `statusLost`, deterministically (the order of the relay's records decides), and an end of
   such a run reaches only what descends from the child. A process of the tree whose own parent had ended was the reaper's by then and is
   the next subreaper's (or init's) now, which such an end neither ends nor names, so the end never says that the tree has ended:
-  `endTree` answers `unconfirmed` with a reason that names the reaper, a deadline and a `RunEnd` `treeNotEnded`, and the end at the
+  `endTree` leaves `unconfirmed` with a reason that names the reaper, as does the `treeNotEnded` of a deadline and a `RunEnd`, and the end at the
   child's exit is not complete, unless an end that the living reaper was there for had found nothing left. The run learns of
   the reaper's end as the relay hangs up, while the child runs on, and wakes the waits for the loss (`subprocessAwaitLoss`). A deadline that finds no status asks the child's own pidfd: a child that had
   exited by then is the run's exit, whose status the run waits for, five seconds at most, and a reaper that relays none by then (one

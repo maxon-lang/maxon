@@ -4865,22 +4865,25 @@ end 'endHold'
 			return error == linuxEnosys or error == linuxEperm or error == linuxEacces or error == linuxEinval
 		end 'pidfdMissing'
 
-		// openFailureOf is what an open answers for the errno of a file of /proc that it could not read.
-		function openFailureOf(error Count) returns Count
-			if namesNoProcess(error) then return processOpenNotFound
-			if error == linuxEacces or error == linuxEperm then return processOpenNotPermitted
-			return processOpenFailed
-		end 'openFailureOf'
-
 		// statStartOf reads the stat of a process into a scratch of statScratchBytes (statRead), stores its start time, in clock ticks since
-		// the boot, at an address, and gives 0, or what an open answers where it could not.
+		// the boot, at an address, and gives 0, or -errno where it could not, -EIO for a stat that holds no start time.
 		function statStartOf(scratch Count, pid Count, startAddress Count) returns Count
 			let read = statRead(pid, scratch: scratch)
-			if failed(read) then return openFailureOf(errnoOf(read))
-			if not statHas(read, wanted: statBitStart) then return processOpenFailed
+			if failed(read) then return read
+			if not statHas(read, wanted: statBitStart) then return __Raw.wrappingSub(0, right: linuxEio)
 			__Raw.storeWord(startAddress, offset: 0, value: __Raw.loadWord(fieldAt(scratch, offset: detailsStatBytes), offset: statStartOffset))
 			return 0
 		end 'statStartOf'
+
+		// openStartOf is statStartOf for an open: 0, or what the open answers where the start time could not be read.
+		function openStartOf(scratch Count, pid Count, startAddress Count) returns Count
+			let found = statStartOf(scratch, pid: pid, startAddress: startAddress)
+			if not failed(found) then return 0
+			let error = errnoOf(found)
+			if namesNoProcess(error) then return processOpenNotFound
+			if error == linuxEacces or error == linuxEperm then return processOpenNotPermitted
+			return processOpenFailed
+		end 'openStartOf'
 
 		// hostOpen opens a pidfd for the record's process where the kernel gives one, and keeps the start time that the record's process
 		// has: the one asked for, which a check says the process must have (read once before the pidfd and once after it, so that an
@@ -4890,7 +4893,7 @@ end 'endHold'
 			let scratch = allocUncounted(statScratchBytes)
 			var before = start
 			var failure = 0 as Count
-			if not check then failure = statStartOf(scratch, pid: pid, startAddress: __Raw.addressOf(before))
+			if not check then failure = openStartOf(scratch, pid: pid, startAddress: __Raw.addressOf(before))
 			var host = noPidfd
 			if failure == 0 'opening'
 				let fd = pidfdOpened(pid)
@@ -4903,7 +4906,7 @@ end 'endHold'
 				end 'refused'
 			end 'opening'
 			var after = 0 as Count
-			if failure == 0 then failure = statStartOf(scratch, pid: pid, startAddress: __Raw.addressOf(after))
+			if failure == 0 then failure = openStartOf(scratch, pid: pid, startAddress: __Raw.addressOf(after))
 			if failure == 0 and after != before then failure = processOpenNotFound
 			freeUncounted(scratch)
 			if failure != 0 'failed'
@@ -5012,11 +5015,14 @@ end 'endHold'
 			let pid = wordAt(record, offset: openPidOffset)
 			let scratch = allocUncounted(statScratchBytes)
 			var start = 0 as Count
-			let failure = statStartOf(scratch, pid: pid, startAddress: __Raw.addressOf(start))
+			let found = statStartOf(scratch, pid: pid, startAddress: __Raw.addressOf(start))
 			freeUncounted(scratch)
-			if failure == processOpenNotFound then return processSignalNotFound
-			if failure == processOpenNotPermitted then return signalRefused(record, answer: processSignalNotPermitted, code: win32CodeOf(errnoPermission))
-			if failure != 0 then return signalRefused(record, answer: processSignalFailed, code: codeGeneralFailure)
+			if failed(found) 'unread'
+				let error = errnoOf(found)
+				if namesNoProcess(error) then return processSignalNotFound
+				let answer = processSignalNotPermitted if error == linuxEacces or error == linuxEperm else processSignalFailed
+				return signalRefused(record, answer: answer, code: win32CodeOf(error))
+			end 'unread'
 			if start != wordAt(record, offset: openStartOffset) then return processSignalNotFound
 			return signalAnswerOf(record, result: signalProcess(pid, signal: number))
 		end 'hostSignal'

@@ -1,0 +1,33 @@
+// A Linux sandbox that refuses pidfd_send_signal has a signal go by the process's id, after a read of its start time. A read that
+// fails is told with the system's error for it, here that of a process with no file left to open.
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// model-gap: processes
+// with: runtime/members
+//> a signal by id: sent
+//> a signal by id with no file left to open: failed, os error 4
+
+let continueSignal = 18 as Count
+
+let errorCodeMask = 0xFFFFFFFF as Count
+
+function main() returns ExitCode
+	// Held before the open, whose probe of the call is made once in a process.
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: testRefusePidfdSignals)
+	let handle = osProcessOpen(currentProcessId() as Count, start: 0, check: 0)
+	if osProcessSignalOpen(handle, number: continueSignal) != 0 then return 1
+	print("a signal by id: sent\n")
+	let limit = allocUncounted(fileLimitBytes)
+	if failed(readFileLimit(limit)) then return 2
+	let soft = __Raw.loadWord(limit, offset: 0)
+	__Raw.storeWord(limit, offset: 0, value: 0)
+	if failed(writeFileLimit(limit)) then return 3
+	let answer = osProcessSignalOpen(handle, number: continueSignal)
+	let code = subprocessLastErrorCode() and errorCodeMask
+	__Raw.storeWord(limit, offset: 0, value: soft)
+	if failed(writeFileLimit(limit)) then return 4
+	freeUncounted(limit)
+	let said = "failed" if answer == processSignalFailed else "answered {answer}"
+	print("a signal by id with no file left to open: {said}, os error {code}\n")
+	osProcessClose(handle)
+	return 0
+end 'main'

@@ -1150,8 +1150,8 @@ function spawnCaptured(program FilePath, arguments StringArray, consumes environ
 	return try StreamingSubprocess.spawnTraceable(Executable.path(program.clone()), arguments: arguments, workingDirectory: directory, environment: environment, traced: false, platformOptions: options)
 end 'spawnCaptured'
 
-// stoppedRefusal is the refusal of a captured run that its stop ended, with the sentence that says its program's tree outlived the
-// stop, or "" where it did not.
+// stoppedRefusal is the refusal of a captured run that its stop ended, with the sentence that says the stop left part of its
+// program's tree (unendedStop), or "" where it ended it all.
 function stoppedRefusal(path String, unended String, speaker String, retained String) returns Refusal
 	return Refusal.make("{speaker}: {path} was stopped\n{unended}", listed: ast.StringList.create(0), code: refusedExitCode, diagnostics: diag.ErrorList.create(0), retained: retained.clone())
 end 'stoppedRefusal'
@@ -1161,7 +1161,7 @@ end 'stoppedRefusal'
 function unwaitedRefusal(failure MxSubprocessError, path String, speaker String, state CapturedState) returns Refusal
 	return match failure 'failure'
 		timeout gives stoppedRefusal(path, unended: state.unendedText(), speaker: speaker, retained: state.retained)
-		treeNotEnded(_, _, _, osError) gives stoppedRefusal(path, unended: "{speaker}: {path} outlived its stop (os error {osError})\n", speaker: speaker, retained: state.retained)
+		treeNotEnded(_, _, _, left) gives stoppedRefusal(path, unended: unendedStop(toolchild.leftReason(left), path: path, speaker: speaker), speaker: speaker, retained: state.retained)
 		statusLost or
 		outputHeld or
 		ioFailed or
@@ -1177,7 +1177,7 @@ function unwaitedRefusal(failure MxSubprocessError, path String, speaker String,
 end 'unwaitedRefusal'
 
 // CapturedState is where a captured run stands: how many of its streams ended, what was retained of them, and where its stop
-// was asked for, the sentence that says its program's tree outlived the stop, or "" where it did not.
+// was asked for, the sentence that says the stop left part of its program's tree, or "" where it ended it all.
 type CapturedState
 	var drained as Count
 	var retained as String
@@ -1196,7 +1196,7 @@ type CapturedState
 		stoppedBy = Option.some(unended)
 	end 'stopEnded'
 
-	// unendedText is the sentence that says the program's tree outlived the stop, or "" where it did not or no stop was asked for.
+	// unendedText is the sentence that says the stop left part of the program's tree, or "" where it did not or no stop was asked for.
 	function unendedText() returns String
 		return match stoppedBy 'stop'
 			some(unended) gives unended.clone()
@@ -1204,7 +1204,7 @@ type CapturedState
 		end 'stop'
 	end 'unendedText'
 
-	// outlivedItsStop is whether the stop could not end the program's tree, whose streams then may never end.
+	// outlivedItsStop is whether the stop left part of the program's tree, whose streams then may never end.
 	function outlivedItsStop() returns bool
 		return match stoppedBy 'stop'
 			some(unended) gives unended != ""
@@ -1213,17 +1213,18 @@ type CapturedState
 	end 'outlivedItsStop'
 end 'CapturedState'
 
-// treeEndedBy is the sentence that says the stop of a captured run could not end the tree of its program, or "" where it did.
+// treeEndedBy is unendedStop's sentence for what the stop of a captured run answered, or "" where it ended the program's tree.
 function treeEndedBy(ending TreeEnd, path String, speaker String) returns String
-	return match ending 'ending'
-		ended gives ""
-		unconfirmed(reason) gives "{speaker}: the end of {path} is unconfirmed ({reason})\n"
-		survived(osError) gives "{speaker}: {path} outlived its stop (os error {osError})\n"
-		#if not bootstrap(true)
-			refused(osError) gives "{speaker}: the end of {path} was refused (os error {osError})\n"
-		#endif
-	end 'ending'
+	return match consumes toolchild.unendedReason(ending) 'unended'
+		some(reason) gives unendedStop(reason, path: path, speaker: speaker)
+		none gives ""
+	end 'unended'
 end 'treeEndedBy'
+
+// unendedStop is the sentence that says the stop of a captured run left part of the tree of its program, and why.
+function unendedStop(reason String, path String, speaker String) returns String
+	return "{speaker}: {path}: {reason}\n"
+end 'unendedStop'
 
 function droppedOutput(consumes reader ChildOutputReader) returns CapturedArrival
 	var owned = reader

@@ -1,0 +1,102 @@
+// On Linux a run whose reaper another process has ended cannot say that its tree has ended, so a run that its deadline then
+// ends is reported with a part of its tree that may run on, naming the helper. Each program here ends its own reaper, which is
+// its parent, says so at a rendezvous, and sleeps past its deadline.
+
+#if os(Linux)
+	typealias LostRuns = harness.Judged with MxCollectedOutput
+
+	let LostSpecDirName = "cli-a-run-that-lost-its-reaper-spec"
+
+	let LostTestDirName = "cli-a-run-that-lost-its-reaper-test"
+
+	let LostAnchor = "anchor"
+
+	let LostSleepMs = 90000
+
+	// The deadline of the first attempt: of a spec case, whose clock covers its build too, and of a test built before the attempts.
+	let FirstLostSpecDeadlineMs = 10000
+
+	let FirstLostTestDeadlineMs = 5000
+
+	let LostMayRunOn = "part of the process tree may run on: the run's helper process maxon-reaper ended before the run did"
+
+	// lostReaperStatements are the statements that end the reaper that runs this program, say at port that it has ended, and sleep
+	// past every deadline. A program that cannot panics.
+	function lostReaperStatements(port NetworkPort) returns StringArray
+		let refused = "panic(\"the reaper cannot be ended\")"
+		return ["let own = try Process.entry(Process.id()) otherwise {refused}", "let parent = try Process.entry(own.parent.clone().unwrap()) otherwise {refused}", "if parent.name() != \"maxon-reaper\" then {refused}", "var reaper = try Process.open(parent.pid) otherwise {refused}", "try reaper.kill() otherwise {refused}", "_ = try reaper.waitExit() otherwise {refused}", "reaper.close()", "_ = cameTo(\"{port}\", said: \"ended\", held: false)", "sleep({LostSleepMs})"]
+	end 'lostReaperStatements'
+
+	// judgedLostRun is the run of an attempt, where it can be judged: its program's reaper had ended before the deadline, which
+	// deadlineSaid shows that the run came to.
+	function judgedLostRun(mutates attempts harness.Attempts, attempt harness.Attempt, ran MxCollectedOutput, answeredMs DurationMs, consumes came harness.Came, deadlineSaid String) returns Option with MxCollectedOutput
+		if not ran.stdout.contains(deadlineSaid) then panic("the run failed with nothing at its deadline: {ran.stdout}{ran.stderr}")
+		attempt.requireNotEarly(answeredMs)
+		if not attempts.judges(came) then return Option.none
+		return Option.some(ran.clone())
+	end 'judgedLostRun'
+
+	function ranLostSpec(consumes staged harness.StagedSpecs, deadlineMs WaitDeadlineMs) returns MxCollectedOutput
+		return harness.ranSpecTest(staged, arguments: ["{harness.DeadlineMsFlag}{deadlineMs}"], deadline: harness.attemptBoundMs(deadlineMs))
+	end 'ranLostSpec'
+
+	function lostSpecAttempt(mutates attempts harness.Attempts, directives StringArray) returns Option with MxCollectedOutput
+		var meeting = harness.Rendezvous.open()
+		var statements = ["print(\"{LostAnchor}\\n\")"]
+		statements.append(lostReaperStatements(meeting.port()))
+		statements.push("return 0")
+		let program = harness.sourceText([harness.functionSource("main", statements: statements), "", harness.cameToSource()])
+		let lost = harness.specCase("lost.reaper", directives: directives, source: program, blocks: [harness.exitCodeBlock(0), harness.stdoutBlock(LostAnchor)])
+		let staged = harness.StagedSpecs.stage(LostSpecDirName, files: [harness.specFile("lost", cases: [lost])])
+		let attempt = attempts.next()
+		let running = async ranLostSpec(staged.clone(), deadlineMs: attempt.deadlineMs)
+		let (ran, answeredMs, came) = harness.comeAndAnswered(running, attempt: attempt, meeting: meeting, step: "the end of the case's reaper")
+		meeting.close()
+		staged.discard()
+		return judgedLostRun(attempts, attempt: attempt, ran: ran, answeredMs: answeredMs, came: came, deadlineSaid: "timed out: the program ran past its deadline of {attempt.deadlineMs} ms")
+	end 'lostSpecAttempt'
+
+	function expectLostSpec(directives StringArray) throws TestFailure
+		let ran = LostRuns.until(FirstLostSpecDeadlineMs, attempt: function(attempts) gives lostSpecAttempt(attempts, directives: directives))
+		try Expect.contains(ran.stdout, needle: "and its process tree was ended, but {LostMayRunOn}; ", message: "the failure says that a part of the tree may run on: {ran.stdout}{ran.stderr}")
+		try Expect.isTrue(ran.status.exitCode().holds(1), message: "the run exits 1 for the case that ran past its deadline: {ran.stdout}{ran.stderr}")
+	end 'expectLostSpec'
+
+	test 'spec-test says that a part of the tree of a collected run whose reaper ended may run on'
+		try expectLostSpec(StringArray.create(0))
+	end 'spec-test says that a part of the tree of a collected run whose reaper ended may run on'
+
+	test 'spec-test says that a part of the tree of a fed run whose reaper ended may run on'
+		try expectLostSpec(["stdin: after \"{LostAnchor}\""])
+	end 'spec-test says that a part of the tree of a fed run whose reaper ended may run on'
+
+	function ranLostTest(consumes staged harness.CommandCase, deadlineMs WaitDeadlineMs) returns MxCollectedOutput
+		return staged.runWithEnvironment(testRunArguments(["--timeout={deadlineMs}"]), overrides: harness.pinnedHashOverrides())
+	end 'ranLostTest'
+
+	function lostTestAttempt(mutates attempts harness.Attempts) returns Option with MxCollectedOutput
+		var meeting = harness.Rendezvous.open()
+		var lines = ["test 'loses its reaper'"]
+		for statement in lostReaperStatements(meeting.port()) 'statements'
+			lines.push("\t{statement}")
+		end 'statements'
+		lines.push("end 'loses its reaper'")
+		lines.push("")
+		lines.push(harness.cameToSource())
+		let staged = harness.CommandCase.stagedIn(LostTestDirName, files: [harness.TreeFile.make("lost.maxtest", content: harness.sourceText(lines))])
+		// Built before the attempt's clock starts.
+		_ = staged.runWithEnvironment(testRunArguments(["--compile-only"]), overrides: harness.pinnedHashOverrides())
+		let attempt = attempts.next()
+		let running = async ranLostTest(staged.clone(), deadlineMs: attempt.deadlineMs)
+		let (ran, answeredMs, came) = harness.comeAndAnswered(running, attempt: attempt, meeting: meeting, step: "the end of the test's reaper")
+		meeting.close()
+		staged.discard()
+		return judgedLostRun(attempts, attempt: attempt, ran: ran, answeredMs: answeredMs, came: came, deadlineSaid: "TIMED OUT")
+	end 'lostTestAttempt'
+
+	test 'test says that a part of the tree of a run whose reaper ended may run on'
+		let ran = LostRuns.until(FirstLostTestDeadlineMs, attempt: function(attempts) gives lostTestAttempt(attempts))
+		try Expect.contains(ran.stdout, needle: "still running when the process hit its deadline, and was killed, but {LostMayRunOn}\n", message: "the report says that a part of the tree may run on: {ran.stdout}{ran.stderr}")
+		try Expect.isTrue(ran.status.exitCode().holds(1), message: "a run in which a test timed out fails: {ran.stdout}{ran.stderr}")
+	end 'test says that a part of the tree of a run whose reaper ended may run on'
+#endif

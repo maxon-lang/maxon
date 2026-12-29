@@ -819,10 +819,12 @@ release's version as its heading when the release is cut.
   file that the search found. The file found is still the one started. A batch file on Windows is as before.
   Fix: a child that needs its own path asks `Process.executablePath()`; a parent whose child reads it from its first
   argument starts it with `Executable.path` of an absolute path.
-- `TreeEnd` has a case `refused(osError)`: part of the tree runs because the system refused the signal that would end it,
-  which `ProcessHandle.killTree`, `StreamingSubprocess.endTree` and `endAtDeadline` answered as `survived`. The `osError` of
-  a `treeNotEnded` for such a tree is that error too (`os error 5`), where it was 31.
-  Fix: add a `refused` arm to a match of a `TreeEnd`; compare a `treeNotEnded`'s code with the error of a refusal.
+- A `TreeEnd` is `ended` or `left(found)`, where `found` is a `TreeLeft`: `survived` (part of the tree ran on after the
+  end), `refused(osError)` (the system refused the signal that would end it, which 0.7.0 answered as `survived`) or
+  `unconfirmed(reason)`. `MxSubprocessError.treeNotEnded` and `WaitRefusal.treeNotEnded` carry that `TreeLeft` in place
+  of the `osError`, and `survived` has no code, where it was 31. Their reasons say what is left of the tree.
+  Fix: match a `TreeEnd` by `ended` and `left(found)`, and a `TreeLeft` by `survived`, `refused(osError)` and
+  `unconfirmed(reason)`; read the `TreeLeft` of `treeNotEnded` where a program read its `osError`.
 - On Linux a run whose deadline comes after its child's exit, before the run's `maxon-reaper` has reported that exit, answers
   as the exit does (`outputHeld` where a process still holds the output), where 0.7.0 answered a `timeout`; a reaper that
   reports nothing for five seconds more makes the answer `statusLost`. A reaper that is stopped once it has reported the exit holds up no wait and no release
@@ -834,11 +836,12 @@ release's version as its heading when the release is cut.
   not reaped yet (changed by Linux commit 907c311f37ba). The run now gives what the reap reads.
   Fix: none.
 - On Linux an end of a run whose `maxon-reaper` was ended from outside never says that the run's tree has ended:
-  `StreamingSubprocess.endTree` and `endAtDeadline` answer `TreeEnd.unconfirmed` with a reason that names the reaper, and
-  a deadline and a `RunEnd` throw `treeNotEnded`, where 0.7.0 answered `ended` and `timeout`. The end still ends the child
+  `StreamingSubprocess.endTree` and `endAtDeadline` answer `left` with `TreeLeft.unconfirmed` and a reason that names the
+  reaper, and a deadline and a `RunEnd` throw `treeNotEnded` with it, where 0.7.0 answered `ended` and `timeout`. The end
+  still ends the child
   and what descends from it, but a process of the tree whose own parent had ended may run on, and nothing tells of it.
-  Fix: treat `unconfirmed` and `treeNotEnded` as a tree that may still run, and end by its own handle
-  (`Process.open`) a process that must not.
+  Fix: treat `TreeLeft.unconfirmed` as a tree that may still run, and end by its own handle (`Process.open`) a process
+  that must not.
 - A `RunEnd` that ends a run before the run's deadline is the run's end for a fed run (`runChildFedAfterLine`) and for a
   streaming child that `endAtDeadline` ends, as it is for a collected run: the fed run's `ending` is `deadline`, and a read
   of the child's output reaches its end. 0.7.0 could answer the child's exit, a kill's among them, or `outputHeld` where the

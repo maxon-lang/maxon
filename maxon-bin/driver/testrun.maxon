@@ -1352,7 +1352,8 @@ typealias ObservedList = Array with Observed
 // ended it, or it could not start, with the reason.
 union LaunchEnd
 	ran(status TerminationStatus)
-	outlived
+	// survivors is what a tree that the deadline's end did not wholly end adds to the report (survivorsNote).
+	outlived(survivors String)
 	unstarted(problem String)
 end 'LaunchEnd'
 
@@ -1390,6 +1391,14 @@ type Launch
 			outlived gives false
 		end 'ending'
 	end 'neverStarted'
+
+	function survivors() returns String
+		return match ending 'ending'
+			outlived(survivors) gives survivors.clone()
+			ran or
+			unstarted gives ""
+		end 'ending'
+	end 'survivors'
 
 	// outsideTests is what the process wrote outside any test, or why it did not start.
 	function outsideTests(walk StreamWalk) returns String
@@ -1603,7 +1612,7 @@ function runLaunch(plan LaunchPlan, directory String, select String, token Strin
 	return match consumes started 'started'
 		exited(status, _, stderr, left) gives Launch.make(LaunchEnd.ran(status), stderr: stderr, token: token.clone(), exitLeft: left)
 		unstarted(reason) gives Launch.unstarted(reason)
-		outlived(_, _, stderr) gives Launch.make(LaunchEnd.outlived, stderr: stderr, token: token.clone(), exitLeft: ast.StringList.create(0))
+		outlived(survivors, _, stderr) gives Launch.make(LaunchEnd.outlived(survivors), stderr: stderr, token: token.clone(), exitLeft: ast.StringList.create(0))
 	end 'started'
 end 'runLaunch'
 
@@ -1895,7 +1904,7 @@ function resultsPastTheDeadline(plan LaunchPlan, group TestGroup, remaining Indi
 		results.push(timedOutResult(group, index: remaining.get(0), launch: launch))
 		return results
 	end 'alone'
-	printError("{commandline.testCommandName}: {group.display}: the process of {remaining.count()} tests hit its deadline of {plan.timeoutMs} ms, so each is run again in a process of its own\n")
+	printError("{commandline.testCommandName}: {group.display}: the process of {remaining.count()} tests hit its deadline of {plan.timeoutMs} ms{launch.survivors()}, so each is run again in a process of its own\n")
 	for index in remaining 'eachTest'
 		results.push(resultRunAlone(plan, group: group, index: index))
 	end 'eachTest'
@@ -1915,7 +1924,7 @@ end 'resultRunAlone'
 // follows the deadline's line, so it is cut off before the walk, which would read it as the test's output.
 function timedOutResult(group TestGroup, index Count, launch Launch) returns UnitResult
 	var written = launch.clone()
-	var killed = killedByDeadlineText.clone()
+	var killed = "{killedByDeadlineText}{launch.survivors()}"
 	let dump = dumpStart(launch.stderr)
 	if dump.isSome() 'dumped'
 		let at = dump.unwrap()

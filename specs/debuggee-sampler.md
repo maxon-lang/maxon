@@ -530,9 +530,7 @@ function main() returns ExitCode
 	sampled.close()
 	let ended = match child.endTree() 'treeEnd'
 		ended gives true
-		survived or
-		refused or
-		unconfirmed gives false
+		left gives false
 	end 'treeEnd'
 	child.release()
 	if not ended 'treeSurvived'
@@ -818,9 +816,7 @@ function main() returns ExitCode
 	pin.release()
 	let ended = match child.endTree() 'treeEnd'
 		ended gives true
-		survived or
-		refused or
-		unconfirmed gives false
+		left gives false
 	end 'treeEnd'
 	child.release()
 	if not ended 'treeSurvived'
@@ -1547,9 +1543,7 @@ function main() returns ExitCode
 	pin.release()
 	let ended = match child.endTree() 'treeEnd'
 		ended gives true
-		survived or
-		refused or
-		unconfirmed gives false
+		left gives false
 	end 'treeEnd'
 	child.release()
 	if not ended then return 4
@@ -1639,9 +1633,7 @@ function main() returns ExitCode
 	pin.release()
 	let ended = match child.endTree() 'treeEnd'
 		ended gives true
-		survived or
-		refused or
-		unconfirmed gives false
+		left gives false
 	end 'treeEnd'
 	child.release()
 	if not ended then return 4
