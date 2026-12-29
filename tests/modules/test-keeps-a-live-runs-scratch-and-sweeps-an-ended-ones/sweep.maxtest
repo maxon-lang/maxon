@@ -4,7 +4,9 @@
 // one directory at once never empty each other's staged tree. The held run is a second `maxon test` whose test holds it until a
 // connection this test keeps, so the overlap is the connection's, never a sleep's. This test and the runs it starts share a pid
 // space, so it finds a run's directory, and plants the ended run's, by the name the library gives an entry of that process
-// (entryNameOf).
+// (entryNameOf). The runs' temporary area is the test's own (startedTestRun): every run of `maxon test` on the machine
+// sweeps the system's as it starts, so there one beside this test would take the ended run's scratch while it is planted, or in
+// place of the run that is judged by it.
 // Every run it starts is waited for before it fails, so a failure leaves no process running: a check that does not hold is
 // recorded, and the test panics once the runs have ended.
 
@@ -74,8 +76,11 @@ function sharedProject(dir FilePath, held String) returns FilePath
 	return dir.clone()
 end 'sharedProject'
 
-function startedTestRun(dir FilePath, filter String) returns StreamingSubprocess throws MxSubprocessError
-	return try StreamingSubprocess.spawnWithCwd(compiler(), arguments: ["test", dir.path.clone(), "--filter={filter}"], workingDirectory: WorkingDirectory.inherit)
+// startedTestRun starts a run of the tests of dir that filter selects, with area named by each variable that a system takes its
+// directory of temporary files from.
+function startedTestRun(dir FilePath, area FilePath, filter String) returns StreamingSubprocess throws MxSubprocessError
+	let environment = Environment.inheritUpdating(["TMPDIR": "{area.path}", "TMP": "{area.path}", "TEMP": "{area.path}"])
+	return try StreamingSubprocess.spawnWithEnvironment(compiler(), arguments: ["test", dir.path.clone(), "--filter={filter}"], workingDirectory: WorkingDirectory.inherit, environment: environment)
 end 'startedTestRun'
 
 function pidOf(run StreamingSubprocess) returns Pid
@@ -184,10 +189,8 @@ function requireStaged(products FilePath, owner Pid, why String, mutates problem
 	end 'staging'
 end 'requireStaged'
 
-// plantedScratch is a scratch directory named for the ended process of this pid space in parent, holding a file, as a killed run
-// leaves one.
-function plantedScratch(parent FilePath, prefix String, ended Pid) returns FilePath
-	let dir = parent.join(entryNameOf(prefix, pid: ended))
+// plantedScratch is the scratch directory of a run at dir, holding a file, as a killed run leaves one.
+function plantedScratch(consumes dir FilePath) returns FilePath
 	try Directory.createAll(dir.join(LeftDirName)) otherwise panic("cannot create {dir.path}")
 	try File.writeText(dir.join(LeftDirName).join(LeftFileName), content: "left by an ended run\n") otherwise panic("cannot write into {dir.path}")
 	return dir
@@ -195,8 +198,8 @@ end 'plantedScratch'
 
 // besideRun starts a run of the plain tests of shared beside the held one, waits for it and answers its process id, or none
 // when it did not start.
-function besideRun(shared FilePath, mutates problems StringArray) returns Option with Pid
-	let run = try startedTestRun(shared, filter: "plain") otherwise 'unstarted'
+function besideRun(shared FilePath, area FilePath, mutates problems StringArray) returns Option with Pid
+	let run = try startedTestRun(shared, area: area, filter: "plain") otherwise 'unstarted'
 		problems.push("cannot start maxon test on {shared.path} beside the held run")
 		return Option.none
 	end 'unstarted'
@@ -215,25 +218,27 @@ end 'reported'
 
 test 'two runs of one directory at once keep their own scratch apart and sweep an ended run'
 	let mine = TestScratch.outsideCheckout()
-	let ownRun = try mine.parent() otherwise panic("the scratch {mine.path} has no parent")
-	let area = try ownRun.parent() otherwise panic("the run's scratch {ownRun.path} has no parent")
+	let starter = try mine.parent() otherwise panic("the scratch {mine.path} has no parent")
+	let area = mine.join("temporary")
+	// The run that started this test has its scratch in the system's area: its name stands for it in the area of the runs here.
+	let ownRun = plantedScratch(area.join(starter.filename()))
 	let endedPid = endedProcessId()
-	let endedRun = plantedScratch(area, prefix: RunScratchPrefix, ended: endedPid)
 	var listener = try TcpListener.bind(LoopbackHost, port: 0) otherwise panic("cannot listen on the loopback")
 	let shared = sharedProject(mine.join("shared"), held: heldTestSource(listener.port()))
 	let products = shared.join(ProductsPath)
 	var problems = StringArray.create(0)
-	let held = try startedTestRun(shared, filter: "held") otherwise panic("cannot start maxon test on {shared.path}")
+	let held = try startedTestRun(shared, area: area, filter: "held") otherwise panic("cannot start maxon test on {shared.path}")
 	let heldPid = pidOf(held)
 	var besidePid = Option.none as Option with Pid
 	let holding = heldCame(listener, heldPid: heldPid)
 	let readied = holding.isSome()
 	if not readied then problems.push("the held test never came to the loopback: its run ended or {HeldWaitMs} ms passed")
 	if readied 'held'
-		let endedProject = plantedScratch(products, prefix: ProjectScratchPrefix, ended: endedPid)
+		let endedRun = plantedScratch(area.join(entryNameOf(RunScratchPrefix, pid: endedPid)))
+		let endedProject = plantedScratch(products.join(entryNameOf(ProjectScratchPrefix, pid: endedPid)))
 		requireScratch(area, prefix: RunScratchPrefix, owner: heldPid, present: true, why: "a held run's scratch is there while its test runs", problems: problems)
 		requireStaged(products, owner: heldPid, why: "a held run's staged tree is there while its test runs", problems: problems)
-		besidePid = besideRun(shared, problems: problems)
+		besidePid = besideRun(shared, area: area, problems: problems)
 		requireDirectory(endedRun, present: false, why: "a run removes the scratch of a run that has ended", problems: problems)
 		requireDirectory(endedProject, present: false, why: "a run removes the staging of a run of its directory that has ended", problems: problems)
 		requireScratch(area, prefix: RunScratchPrefix, owner: heldPid, present: true, why: "a run never removes the scratch of a live run", problems: problems)
@@ -251,5 +256,7 @@ test 'two runs of one directory at once keep their own scratch apart and sweep a
 	end 'beside'
 	requireRemoved(area, products: products, owner: heldPid, who: "the held run", problems: problems)
 	if problems.count() > 0 then panic("the checks that did not hold:{reported(problems)}")
-	if Directory.removeTree(shared).count() > 0 then panic("{shared.path} could not be removed")
+	for made in [shared, area] 'made'
+		if Directory.removeTree(made).count() > 0 then panic("{made.path} could not be removed")
+	end 'made'
 end 'two runs of one directory at once keep their own scratch apart and sweep an ended run'

@@ -1,4 +1,6 @@
-// The names these tests plant are their own: of this process, or of a child that the test started and saw end.
+// The names these tests plant are their own: of this process, or of a child that the test started and saw end. Their marks are in
+// the test's own directory (plantArea): every claim of a name, in any process, sweeps the compiler's folder of temporary files, so
+// one beside the test would take a mark planted there before its ring stands.
 
 // A start that no process's identity holds: a system counts from its boot, or from a moment before this process.
 let otherStart = 1
@@ -100,7 +102,7 @@ end 'RingLeft'
 
 // clearedMark writes content to the mark of name, once nothing stands under the name: a run that was killed may have left it.
 function clearedMark(name String, content String) returns FilePath
-	let mark = markOf(name)
+	let mark = markIn(plantArea(), name: name)
 	withdrawMarked(mark)
 	try File.writeText(mark, content: content) otherwise panic("ring test: cannot write {mark.path}")
 	return mark
@@ -114,11 +116,18 @@ function plantDoor(name String)
 	end 'door'
 end 'plantDoor'
 
-function markOf(name String) returns FilePath
-	try ast.makeTemporaryFolder() otherwise panic("ring test: no folder of temporary files")
-	let area = try ast.temporaryFolderPath() otherwise panic("ring test: no folder of temporary files")
+function plantArea() returns FilePath
+	return try TestScratch.outsideCheckout() otherwise panic("ring test: the test runs under no maxon test")
+end 'plantArea'
+
+// claimArea is where a claim makes its mark.
+function claimArea() returns FilePath
+	return try ast.temporaryFolderPath() otherwise panic("ring test: no folder of temporary files")
+end 'claimArea'
+
+function markIn(area FilePath, name String) returns FilePath
 	return area.join("{name}{ringMarkSuffix}")
-end 'markOf'
+end 'markIn'
 
 function publishedAs(name String) returns SharedSegment
 	return try SharedSegment.publish(name, bytes: ringPublisherEnd) otherwise panic("ring test: {name} could not be published")
@@ -169,7 +178,7 @@ end 'claimedRingOf'
 
 // sweptOne sweeps, and is what the sweep left of ring, which it then removes.
 function sweptOne(ring PlantedRing) returns RingLeft
-	sweepEndedRings()
+	sweepEndedRings(plantArea())
 	let left = ring.left()
 	ring.removed()
 	return left
@@ -224,7 +233,7 @@ test 'a mark that is empty or cut short is judged by the id in its name'
 	let cut = PlantedRing.planted(cutName, content: "{cutName}\n{child}@", publisher: PlantedPublisher.untold)
 	let toldName = endedName(child, serial: serialAfter(unwrittenSerial, attempt: 2).unwrap())
 	let told = PlantedRing.planted(toldName, content: "", publisher: PlantedPublisher.otherStarted)
-	sweepEndedRings()
+	sweepEndedRings(plantArea())
 	let keptLeft = kept.left()
 	let emptiedLeft = emptied.left()
 	let cutLeft = cut.left()
@@ -280,11 +289,11 @@ function sweptInItsClaim(registry Registry.handle, name String) returns (bool, b
 	let starting = claimedRingOf(registry, serial: startingSerial)
 	// Another command starts here: its claim sweeps the marks, this one's among them.
 	let other = claimedRingOf(registry, serial: startingSerial)
-	sweepEndedRings()
+	sweepEndedRings(claimArea())
 	let segment = publishedAs(name)
 	starting.made()
 	other.made()
-	let markStands = File.exists(markOf(name))
+	let markStands = File.exists(markIn(claimArea(), name: name))
 	let published = isPublished(name)
 	other.release()
 	starting.release()
@@ -296,7 +305,7 @@ test 'a sweep while a claim has its mark and not yet its ring leaves the ring th
 	let name = segmentName(startingSerial)
 	let (markStands, published, publishedName) = sweptInItsClaim(registry.handle, name: name)
 	registry.stop()
-	if File.exists(markOf(name)) then panic("the release left the mark of {name}")
+	if File.exists(markIn(claimArea(), name: name)) then panic("the release left the mark of {name}")
 	if not markStands then panic("the sweep removed the mark of {name}, whose ring was not yet made")
 	if host.system() != host.System.windows and not published then panic("the sweep withdrew the ring of {name}")
 	if publishedName != name then panic("the ring of {name} is published as {publishedName}")

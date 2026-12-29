@@ -29,27 +29,29 @@ let otherUse = "maxon-swept-other"
 // endedPid is an id that no process has: past every Linux and macOS pid_max, and no multiple of four, as every Windows id is.
 let endedPid = 2147483647 as Pid
 
-// plantedEntry is a directory of the temporary files named as name, holding a file, as a killed process leaves its own.
-function plantedEntry(name String) returns FilePath
-	let dir = try ast.outputPathOf(try ast.temporaryPath(name)) otherwise panic("{name} is not a path")
+// plantedEntry is a directory of area named as name, holding a file, as a killed process leaves its own.
+function plantedEntry(area FilePath, name String) returns FilePath
+	let dir = area.join(name)
 	try Directory.createAll(dir) otherwise panic("{dir.path} cannot be made")
 	try File.writeText(dir.join("left.txt"), content: "left by an ended process\n") otherwise panic("{dir.path} cannot be written in")
 	return dir
 end 'plantedEntry'
 
 // The test spells another owner's entry from this process's own, which the door made: the same name with the ended process's
-// entry of the use in place of this process's.
+// entry of the use in place of this process's. The area is the test's own, since any compiler that ends a child removes the entries
+// of ended processes from the directory of temporary files.
 test 'a directory made for a use removes the directories that ended processes left for that use'
 	var process = TestProcess.start()
-	let probe = emptyTemporaryDirectory(process.scratches(), use: sweptUse, of: "probe")
+	let area = try TestScratch.outsideCheckout() otherwise panic("scratch test: the test runs under no maxon test")
+	let probe = emptyDirectoryIn(process.scratches(), area: area, use: sweptUse, of: "probe")
 	let ownName = probe.filename()
 	removeMadeTree(process.scratches(), directory: probe)
 	let endedName = ownName.replace(entryNameOf("{sweptUse}-", pid: Process.id()), with: entryNameOf("{sweptUse}-", pid: endedPid))
 	if endedName == ownName then panic("{ownName} is not this process's entry of {sweptUse}")
-	let ended = plantedEntry(endedName.replace("-probe", with: "-old"))
-	let endedOfOtherUse = plantedEntry(endedName.replace(sweptUse, with: otherUse))
-	let running = plantedEntry(ownName.replace("-probe", with: "-kept"))
-	let made = emptyTemporaryDirectory(process.scratches(), use: sweptUse, of: "new")
+	let ended = plantedEntry(area, name: endedName.replace("-probe", with: "-old"))
+	let endedOfOtherUse = plantedEntry(area, name: endedName.replace(sweptUse, with: otherUse))
+	let running = plantedEntry(area, name: ownName.replace("-probe", with: "-kept"))
+	let made = emptyDirectoryIn(process.scratches(), area: area, use: sweptUse, of: "new")
 	let sweptEnded = not Directory.isDirectory(ended)
 	let keptOtherUse = Directory.isDirectory(endedOfOtherUse)
 	let keptRunning = Directory.isDirectory(running)
