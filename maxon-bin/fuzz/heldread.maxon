@@ -225,7 +225,7 @@ function readHeldCell(program ReadProgram, name String) returns HeldReading thro
 		let met = try conflictOf(program, body: body, statement: between.get(0))
 		if not borrowed.contains(met.place) then throw Unread.unrecognised("the conflict meets '{met.place}', and the value borrows '{borrowed.joined(separator: "', '")}'")
 		conflict = met.conflict
-		lender = try lenderOf(body, place: met.place, lent: lent)
+		lender = try lenderOf(program, body: body, place: met.place, lent: lent)
 	end 'met'
 	let held = try heldKind(program, body: body, e: placed.value)
 	let source = try sourceOf(program, body: body, e: placed.value)
@@ -443,7 +443,8 @@ function readingOf(program ReadProgram, found HeldFound, outer HeldBody) returns
 		let met = found.met.clone().unwrap()
 		if not borrowed.contains(met.place) then throw Unread.unrecognised("the conflict meets '{met.place}', and the value borrows '{borrowed.joined(separator: "', '")}'")
 		conflict = met.conflict
-		if conflict != HeldConflict.scopeEnded then lender = try lenderOf(outer, place: met.place, lent: false)
+		if conflict != HeldConflict.scopeEnded then lender = try lenderOf(program, body: outer, place: met.place, lent: false)
+		if conflict == HeldConflict.scopeEnded and met.place.contains(".") then lender = HeldLender.localField
 	end 'met' else 'none'
 		if borrowed.count() > 0 then throw Unread.unrecognised("no statement meets '{borrowed.joined(separator: "', '")}', which outlives the statement of the value")
 	end 'none'
@@ -499,6 +500,8 @@ function passedValue(program ReadProgram, body HeldBody) returns Option with Hel
 	let lastAt = count - 1
 	let last = try body.statementAt(lastAt)
 	let kind = program.kindOf(last)
+	let escaped = try escapedValue(program, body: body)
+	if escaped.isSome() then return escaped
 	if kind == ast.NodeKind.tryStmt then return Option.some(try thrownValue(program, body: body, tried: last))
 	if kind == ast.NodeKind.matchStmt then return Option.some(try matchedValue(program, body: body, matched: last, at: lastAt))
 	if kind == ast.NodeKind.ifTryStmt then return Option.some(try boundByIf(program, body: body, bound: last))
@@ -603,30 +606,84 @@ function sentValue(program ReadProgram, body HeldBody) returns HeldFound throws 
 	return HeldFound.make(value, body: body.clone(), destination: HeldDestination.message, met: met)
 end 'sentValue'
 
+// ScopeRead is the block of an 'if': its statements and the last of them.
+type ScopeRead
+	var statements as ast.NodeIDList
+	var last as ast.NodeID
+
+	static function make(consumes statements ast.NodeIDList, last ast.NodeID) returns ScopeRead
+		return ScopeRead{statements: statements, last: last}
+	end 'make'
+end 'ScopeRead'
+
+// scopeOf is the block of a statement that is an 'if', and none of any other.
+function scopeOf(program ReadProgram, statement ast.NodeID) returns Option with ScopeRead throws Unread
+	if program.kindOf(statement) != ast.NodeKind.ifStmt then return Option.none
+	let inside = program.listed(ast.ifStmtThenRef(program.parsed.tree, id: statement))
+	let at = try lastStatement(inside)
+	let last = try inside.get(at) otherwise throw Unread.unrecognised("a block of no statement")
+	return Option.some(ScopeRead.make(inside.clone(), last: last))
+end 'scopeOf'
+
+// endedByBlock is what a block takes out of itself: the value borrows a lender that the block declares, or a field of one.
+function endedByBlock(program ReadProgram, body HeldBody, inside ast.NodeIDList, value ast.NodeID, destination HeldDestination) returns HeldFound throws Unread
+	var inits = body.inits.clone()
+	declare(program, statements: inside, inits: inits)
+	var scoped = body.clone()
+	scoped.inits = inits
+	var roots = StringList.create(0)
+	try traceRoots(program, body: scoped, e: value, roots: roots)
+	var met = Option.none as Option with HeldConflictRead
+	for statement in inside 'statements'
+		if program.kindOf(statement) != ast.NodeKind.letStmt then continue 'statements'
+		let declared = ast.letStmtName(program.parsed.tree, id: statement).clone()
+		for root in roots 'roots'
+			if root == declared or root.startsWith("{declared}.") then met = Option.some(HeldConflictRead.make(HeldConflict.scopeEnded, place: root.clone()))
+		end 'roots'
+	end 'statements'
+	if not met.isSome() then throw Unread.unrecognised("the block ends no lender of what it gives")
+	return HeldFound.make(value, body: scoped, destination: destination, met: met)
+end 'endedByBlock'
+
+// escapedValue: a block that ends in a throw that a handler around it catches, or in a case that a match after it reads, takes
+// out of itself what is thrown or put in the case.
+function escapedValue(program ReadProgram, body HeldBody) returns Option with HeldFound throws Unread
+	let count = body.statements.count()
+	if count == 0 then return Option.none
+	let last = try body.statementAt(count - 1)
+	var block = Option.none as Option with ast.NodeID
+	var destination = HeldDestination.thrown
+	if program.kindOf(last) == ast.NodeKind.tryStmt 'caught'
+		let attempted = program.listed(ast.tryStmtBodyRef(program.parsed.tree, id: last))
+		block = Option.some(try attempted.get(0) otherwise throw Unread.unrecognised("a try of no statement"))
+	end 'caught' else if program.kindOf(last) == ast.NodeKind.matchStmt and count > 1 'matched'
+		block = Option.some(try body.statementAt(count - 2))
+		destination = HeldDestination.payload
+	end 'matched'
+	if not block.isSome() then return Option.none
+	let found = try scopeOf(program, statement: block.unwrap())
+	if not found.isSome() then return Option.none
+	let scope = found.unwrap()
+	let taking = scope.last
+	var call = Option.none as Option with ast.NodeID
+	if program.kindOf(taking) == ast.NodeKind.throwStmt then call = Option.some(ast.throwStmtValue(program.parsed.tree, id: taking))
+	if program.kindOf(taking) == ast.NodeKind.assignStmt then call = Option.some(ast.assignStmtValue(program.parsed.tree, id: taking))
+	if not call.isSome() then return Option.none
+	return Option.some(try endedByBlock(program, body: body, inside: scope.statements, value: try onlyArgument(program, call: call.unwrap()), destination: destination))
+end 'escapedValue'
+
 // outlivingValue: a block that declares the lender or a second one gives a var that outlives it what the value is.
 function outlivingValue(program ReadProgram, body HeldBody) returns Option with HeldFound throws Unread
 	let count = body.statements.count()
 	if count < 2 then return Option.none
-	let block = try body.statementAt(count - 2)
-	if program.kindOf(block) != ast.NodeKind.ifStmt then return Option.none
-	let inside = program.listed(ast.ifStmtThenRef(program.parsed.tree, id: block))
-	var inits = body.inits.clone()
-	declare(program, statements: inside, inits: inits)
-	let assignedAt = try lastStatement(inside)
-	let assigned = try inside.get(assignedAt) otherwise throw Unread.unrecognised("a block of no statement")
+	let found = try scopeOf(program, statement: try body.statementAt(count - 2))
+	if not found.isSome() then return Option.none
+	let scope = found.unwrap()
+	let assigned = scope.last
 	if program.kindOf(assigned) != ast.NodeKind.assignStmt then return Option.none
-	var scoped = body.clone()
-	scoped.inits = inits
-	var roots = StringList.create(0)
-	let target = try assignedPlace(program, body: scoped, statement: assigned, roots: roots)
+	let target = heldPlaceText(program, node: ast.assignStmtTarget(program.parsed.tree, id: assigned))
 	let destination = HeldDestination.fieldAssigned if target.contains(".") else HeldDestination.assigned
-	// The lender that ends is one that the block declares itself.
-	var met = Option.none as Option with HeldConflictRead
-	for statement in inside 'statements'
-		if program.kindOf(statement) == ast.NodeKind.letStmt and roots.contains(ast.letStmtName(program.parsed.tree, id: statement).clone()) then met = Option.some(HeldConflictRead.make(HeldConflict.scopeEnded, place: ast.letStmtName(program.parsed.tree, id: statement).clone()))
-	end 'statements'
-	if not met.isSome() then throw Unread.unrecognised("the block ends no lender of what it gives")
-	return Option.some(HeldFound.make(ast.assignStmtValue(program.parsed.tree, id: assigned), body: scoped, destination: destination, met: met))
+	return Option.some(try endedByBlock(program, body: body, inside: scope.statements, value: ast.assignStmtValue(program.parsed.tree, id: assigned), destination: destination))
 end 'outlivingValue'
 
 // printedHeld follows a print that reads a name: what a call gave that was passed the value beside the conflict or lazily, or
@@ -701,7 +758,7 @@ end 'assignedPlace'
 
 // lenderOf is where the lender place lies: a variable of the function, a field of a record that is one of its locals, or of a
 // parameter given 'mutates'.
-function lenderOf(body HeldBody, place String, lent bool) returns HeldLender throws Unread
+function lenderOf(program ReadProgram, body HeldBody, place String, lent bool) returns HeldLender throws Unread
 	let parts = place.split(".")
 	let base = (try parts.get(0) otherwise panic("fuzz: a place with no name")).clone()
 	var slot as Count
@@ -710,7 +767,8 @@ function lenderOf(body HeldBody, place String, lent bool) returns HeldLender thr
 		if isParam then throw Unread.unrecognised("the lender '{place}' is a whole parameter")
 		return HeldLender.variable
 	end 'whole'
-	if not isParam then return HeldLender.localField
+	// A field that a record's default made is the lender of a case that holds it in a variable.
+	if not isParam then return HeldLender.variable if try isDefaulted(program, body: body, name: base) else HeldLender.localField
 	if not lent or body.params.valueAt(slot).convention != "mutates" then throw Unread.unrecognised("the lender '{place}' is a field of a parameter not given 'mutates'")
 	return HeldLender.parameterPart
 end 'lenderOf'
@@ -1359,10 +1417,32 @@ function calledSource(program ReadProgram, body HeldBody, call ast.NodeID) retur
 				if not program.interfaces.contains(ast.typeRefName(program.parsed.tree, id: given.typeRef).clone()) then return HeldOrigin.converted
 			end 'shown'
 		end 'converts'
+		if args.count() == 1 and try isDefaultedField(program, body: body, e: ast.argValue(program.parsed.tree, id: args.get(0))) then return HeldOrigin.omittedField
 		return HeldOrigin.called
 	end 'declared'
 	return try calledValueSource(program, body: body, callee: ast.callExprCallee(program.parsed.tree, id: call))
 end 'calledSource'
+
+// isDefaultedField is whether e is a field of a record that a static function given nothing makes of its defaults.
+function isDefaultedField(program ReadProgram, body HeldBody, e ast.NodeID) returns bool throws Unread
+	if program.kindOf(e) != ast.NodeKind.memberExpr then return false
+	let record = ast.memberExprObj(program.parsed.tree, id: e)
+	if program.kindOf(record) == ast.NodeKind.nameExpr then return try isDefaulted(program, body: body, name: program.nameOf(record))
+	return isMadeOfDefaults(program, e: record)
+end 'isDefaultedField'
+
+// isDefaulted is whether the name stands for a record that is made of its defaults alone.
+function isDefaulted(program ReadProgram, body HeldBody, name String) returns bool throws Unread
+	if not body.given.has(name) and not body.inits.has(name) then return false
+	return isMadeOfDefaults(program, e: try body.madeAs(name))
+end 'isDefaulted'
+
+function isMadeOfDefaults(program ReadProgram, e ast.NodeID) returns bool
+	if program.kindOf(e) != ast.NodeKind.callExpr then return false
+	let declared = program.calleeOf(e)
+	if not declared.isSome() or not declared.clone().unwrap().isStatic then return false
+	return program.listed(ast.callExprArgsRef(program.parsed.tree, id: e)).count() == 0
+end 'isMadeOfDefaults'
 
 // calledValueSource: a function value that a call of a function gives which consumes the lender owns it, and a closure that a
 // name of the body holds borrows what it names.
