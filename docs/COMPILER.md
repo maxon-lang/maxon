@@ -5446,7 +5446,8 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
     (`registerSaves`: the pushes, and the stores of vector registers, by which a float is read), or where none does in the register of the thread, of the code that a signal stopped, in
     the switch record of a parked green thread (`switchSaves` reads the record's layout out of `rt.stackSwitch`), or in the frame of
     `rt.asyncPreempt`, which has every register of the code that it stopped but for arm64's vectors that calls change (`preemptedPlace`). A frame stopped in its prologue or its epilogue has saved what
-    its instructions say so far, and a door to the worker's stack is read in its frame on the stack that it was called on. What a walk's functions
+    its instructions say so far. On arm64 a register that the code loads no more on its straight way out is read in the register: the word in the frame may be written over
+    by then, as the slow path of an area zeroes what it kept. A door to the worker's stack is read in its frame on the stack that it was called on. What a walk's functions
     save is read once (`KnownSaves`), and the nearest frame that uses a register has saved it, so that a read of a frame costs a walk of the stack however deep
     it is. The register is `in-register` where that ends with nothing: one that the call may change, which is never read, and one below
     `rt.stackSwitch` in the middle of it, or below code of the system's that may keep it where it likes. An array's element that a held record of the stopped code covers is read from where the record says, never from

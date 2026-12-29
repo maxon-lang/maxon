@@ -139,4 +139,65 @@
 		Scheduler.unpinFromMachine()
 		built.discard()
 	end 'every register that a frame in a call is told to have is what it held at the call, at each instruction of the calls below it'
+
+	// overwrittenSaves are the registers that a function saves and whose words in its frame its code then stores over, each of which the function
+	// must be told to have given back at every instruction from there to the end of that way through it.
+	function overwrittenSaves(name String, code ByteArray, prologue Count) returns StringArray
+		let saves = arm64RegisterSaves(code, prologue: prologue)
+		var over = project.CountList.create(0)
+		var met = StringArray.create(0)
+		var places = Arm64Places.none()
+		var at = arm64EntryCheckBytes(code)
+		while plus(at, by: arm64InstructionBytes) <= code.count() 'instructions'
+			for number in over 'over'
+				let frame = PhysicalFrame.make(0, sp: 0, fp: 0, link: Option.none, top: true)
+				let isBack = match savedRegister(ast.TargetArch.arm64, frame: frame, saves: saves, code: code, at: at, callerSp: 0, record: 0, number: number) 'saved'
+					inRegister gives true
+					kept or
+					unknown gives false
+				end 'saved'
+				if not isBack then panic("{name} has stored over its word of register {number} at {at}, where a walk reads it")
+			end 'over'
+			let instruction = arm64InstructionAt(code, at: at)
+			let past = plus(at, by: arm64InstructionBytes)
+			let store = Arm64Store.of(instruction)
+			if store.isSome() 'store'
+				let base = places.of(store.clone().unwrap().base)
+				let words = 2 as Count if store.clone().unwrap().second.isSome() or (instruction and arm64StoreMask) == arm64StoreQuad else 1 as Count
+				for save in saves 'saves'
+					if not base.isSome() or not save.place.isSome() or save.past >= past then continue 'saves'
+					let into = minus(save.place.clone().unwrap(), by: plus(base.clone().unwrap(), by: store.clone().unwrap().disp))
+					if into >= target.product(words, b: wordBytes) or over.contains(save.number) then continue 'saves'
+					over.push(save.number)
+					if not met.contains("{save.number}") then met.push("{save.number}")
+				end 'saves'
+			end 'store' else 'other'
+				_ = places.take(instruction)
+			end 'other'
+			if arm64LeavesFunction(code, at: at) then over.clear()
+			at = past
+		end 'instructions'
+		return met
+	end 'overwrittenSaves'
+
+	test 'no function of an arm64 program has a register read in its frame once its code has stored over the word there'
+		for machine in ["arm64-linux", "arm64-macos"] 'machines'
+			let built = BuiltProgram.build("overwritten-{machine}", source: climbingSource, options: ["--target={machine}"])
+			var zeroing = StringArray.create(0)
+			for f in 0 upto built.code.reader.functionCount() 'functions'
+				let code = built.code.codeOf(f).unwrap()
+				let name = built.code.reader.nameOf(built.code.reader.funcs, i: f).clone()
+				let prologue = built.code.reader.word(built.code.reader.funcs, i: f, field: mxdbg.MxdbgFuncPrologueOffset) as Count
+				let met = overwrittenSaves("{machine}: {name}", code: code, prologue: prologue)
+				if met.isEmpty() then continue 'functions'
+				if met.joined(separator: " ") != "40 41 42 43 44 45 46 47" then panic("{machine}: {name} stores over its words of the registers {met.joined(separator: ", ")}")
+				zeroing.push(name)
+			end 'functions'
+			// The slow path of an area zeroes what it kept.
+			for wrapper in [ir.Rt.rtAreaMoreOnWorker, ir.Rt.rtAreaLessOnWorker] as ir.RtList 'wrappers'
+				if not zeroing.contains(ir.rtSymbol(wrapper)) then panic("{machine}: {ir.rtSymbol(wrapper)} stores over no register that it saved, so this test shows nothing")
+			end 'wrappers'
+			built.discard()
+		end 'machines'
+	end 'no function of an arm64 program has a register read in its frame once its code has stored over the word there'
 #endif

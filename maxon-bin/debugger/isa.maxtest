@@ -101,8 +101,6 @@ let addSp48 = 0x9100C3FF as Count
 
 let stpFrame16 = 0xA9BF7BFD as Count
 
-let movSpFp = 0x910003BF as Count
-
 let ldpFrame16 = 0xA8C17BFD as Count
 
 // The places the cases stand at: a call at callPc, a stack whose caller's pointer is callerSp, its frame pointer callerFp, and
@@ -320,15 +318,45 @@ test 'an arm64 prologue says where it saves each register that calls preserve'
 	expectSaves(arm64RegisterSaves(hexCode("fd7bbfa9fd0300911120a0d2110480f2b103118b335200a9"), prologue: 24), wanted: "19@24:16777248 20@24:16777256", what: "paired saves past 16 MiB")
 end 'an arm64 prologue says where it saves each register that calls preserve'
 
-test 'an arm64 register is in the frame between its save and the load of the frame record'
+test 'an arm64 register is in the frame from its save to its load, and what the code stores there past the load is not taken for it'
 	// stp x29, x30, [sp, #-64]!; mov x29, sp; str x19, [x29, #24]; nop; ldr x19, [x29, #24]; ldp x29, x30, [sp], #64; ret
 	let code = hexCode("fd7bbca9fd030091b30f00f91f2003d5b30f40f9fd7bc4a8c0035fd6")
 	let saves = arm64RegisterSaves(code, prologue: 12)
-	for (at, top, number, wanted) in [(0, false, 19, "0x1018"), (0, false, 21, "in the register"), (8, true, 19, "in the register"), (12, true, 19, "0x1018"), (20, true, 19, "0x1018"), (24, true, 19, "in the register")] 'stands'
-		let frame = PhysicalFrame.make(0, sp: 0x1000, fp: 0x1000, link: Option.none, top: top)
-		expectKept(savedRegister(arm64Arch, frame: frame, saves: saves, code: code, at: at as Count, callerSp: 0x1040, record: 0x1000, number: number as Count), wanted: wanted, what: "x{number} at {at}")
-	end 'stands'
-end 'an arm64 register is in the frame between its save and the load of the frame record'
+	for (number, wanted, called) in [(19, "r r r 0x1018 0x1018 r r", "0x1018"), (21, "r r r r r r r", "r")] 'registers'
+		expectKeptThrough(code, saves: saves, number: number as Count, wanted: wanted)
+		let below = arm64KeptAt(code, saves: saves, at: 0, top: false, number: number as Count)
+		if below != called then panic("register {number} of a frame in a call is {below}, want {called}")
+	end 'registers'
+	// stp x29, x30, [sp, #-16]!; mov x29, sp; sub sp, sp, #32; str q8, [sp]; bl; ldr q8, [sp]; stp xzr, xzr, [sp]; mov sp, x29;
+	// ldp x29, x30, [sp], #16; ret
+	let zeroes = hexCode("fd7bbfa9fd030091ff8300d1e803803d01000094e803c03dff7f00a9bf030091fd7bc1a8c0035fd6")
+	expectKeptThrough(zeroes, saves: arm64RegisterSaves(zeroes, prologue: 12), number: 40, wanted: "r r r r 0xfe0 0xfe0 r r r r")
+	// stp d8, d9, [x29, #16], a prologue's; ldp d8, d9, [x29, #16]; b past the code, and to its start
+	for jump in ["10000014", "feffff17"] 'jumps'
+		let leaves = hexCode("a827016da827416d{jump}")
+		expectKeptThrough(leaves, saves: arm64RegisterSaves(leaves, prologue: 4), number: 40, wanted: "r 0x1010 r")
+		expectKeptThrough(leaves, saves: arm64RegisterSaves(leaves, prologue: 4), number: 41, wanted: "r 0x1018 r")
+	end 'jumps'
+end 'an arm64 register is in the frame from its save to its load, and what the code stores there past the load is not taken for it'
+
+// arm64KeptAt is where a function's code has a register of its caller's, whose frame record is at 0x1000: an address, or r for the register.
+function arm64KeptAt(code ByteArray, saves RegisterSaves, at Count, top bool, number Count) returns String
+	let frame = PhysicalFrame.make(0, sp: 0x1000, fp: 0x1000, link: Option.none, top: top)
+	return match savedRegister(arm64Arch, frame: frame, saves: saves, code: code, at: at, callerSp: 0x1040, record: 0x1000, number: number) 'saved'
+		kept(address) gives hexWord(address)
+		inRegister gives "r"
+		unknown gives "unknown"
+	end 'saved'
+end 'arm64KeptAt'
+
+// expectKeptThrough holds arm64KeptAt at each instruction of the code.
+function expectKeptThrough(code ByteArray, saves RegisterSaves, number Count, wanted String)
+	var got = StringArray.create(0)
+	for i in 0 upto code.count() / arm64InstructionBytes 'instructions'
+		got.push(arm64KeptAt(code, saves: saves, at: target.product(i, b: arm64InstructionBytes), top: true, number: number))
+	end 'instructions'
+	if got.joined(separator: " ") != wanted then panic("register {number} is at {got.joined(separator: " ")}, want {wanted}")
+end 'expectKeptThrough'
 
 function expectKept(saved SavedRegister, wanted String, what String)
 	let got = match saved 'saved'
@@ -402,8 +430,11 @@ test 'a walk goes on from an arm64 frame at its first instruction to the caller 
 end 'a walk goes on from an arm64 frame at its first instruction to the caller its link register names'
 
 test 'an arm64 frame returns to its link register until its frame record is set and from its epilogue, and through the record between'
-	let pair = Arm64Function.of([stpFrame32, movFpSp, arm64Nop, ldpFrame32, arm64Ret], prologue: 8, frameSize: 32, recordAbove: 0)
-	expectStands(pair, stands: [Stand.make(0, fallen: 0, framed: false, linked: true, what: "before the stp"), Stand.make(4, fallen: 32, framed: false, linked: true, what: "after the stp"), Stand.make(8, fallen: 32, framed: true, linked: false, what: "in the body"), Stand.make(16, fallen: 0, framed: false, linked: true, what: "at the ret")])
+	// It leaves by its ret, or by a jump past its code or to its start, to a routine that takes its place.
+	for last in [arm64Ret, 0x14000010, 0x17FFFFFC] as project.CountList 'ways'
+		let pair = Arm64Function.of([stpFrame32, movFpSp, arm64Nop, ldpFrame32, last], prologue: 8, frameSize: 32, recordAbove: 0)
+		expectStands(pair, stands: [Stand.make(0, fallen: 0, framed: false, linked: true, what: "before the stp"), Stand.make(4, fallen: 32, framed: false, linked: true, what: "after the stp"), Stand.make(8, fallen: 32, framed: true, linked: false, what: "in the body"), Stand.make(16, fallen: 0, framed: false, linked: true, what: "at the last instruction")])
+	end 'ways'
 	let room = Arm64Function.of([subSp48, addX16Sp16, stpFrameAtX16, movFpX16, arm64Nop, ldpFrameAtFp, addSp48, arm64Ret], prologue: 16, frameSize: 48, recordAbove: 16)
 	expectStands(room, stands: [Stand.make(4, fallen: 48, framed: false, linked: true, what: "after the sub"), Stand.make(16, fallen: 48, framed: true, linked: false, what: "in the body past outgoing arguments"), Stand.make(24, fallen: 48, framed: false, linked: true, what: "after the ldp")])
 	let taking = Arm64Function.of([stpFrame32, movFpSp, arm64Nop, arm64Nop, ldpFrame32, arm64Ret], prologue: 16, frameSize: 32, recordAbove: 0)
@@ -413,9 +444,21 @@ test 'an arm64 frame returns to its link register until its frame record is set 
 end 'an arm64 frame returns to its link register until its frame record is set and from its epilogue, and through the record between'
 
 test 'an arm64 routine whose frame lies below its record returns through the record at the load of it, past the give back of the frame'
-	let routine = Arm64Function.of([stpFrame16, movFpSp, subSp48, arm64Nop, movSpFp, ldpFrame16, arm64Ret], prologue: 12, frameSize: 64, recordAbove: 48)
+	let routine = Arm64Function.of([stpFrame16, movFpSp, subSp48, arm64Nop, arm64StackFromFrame, ldpFrame16, arm64Ret], prologue: 12, frameSize: 64, recordAbove: 48)
 	expectStands(routine, stands: [Stand.make(20, fallen: 16, framed: true, linked: false, what: "at a routine's ldp")])
 end 'an arm64 routine whose frame lies below its record returns through the record at the load of it, past the give back of the frame'
+
+test 'an x64 routine that has given its frame back and goes on to another in its place returns to its caller'
+	// push rbp; mov rbp, rsp; nop; mov rsp, rbp; pop rbp; jmp past the code, and to its start
+	let memory = WordMemory.of(callerSp - 2 * wordBytes, words: [callerFp, linkAddress])
+	for jump in ["10000000", "f2ffffff"] 'jumps'
+		let code = hexCode("554889e5904889ec5de9{jump}")
+		for (at, fallen, fp) in [(8, 2, callerSp - 2 * wordBytes), (9, 1, callerFp)] 'stands'
+			let frame = PhysicalFrame.make(plus(0x3000, by: at as Count), sp: minus(callerSp, by: target.product(fallen as Count, b: wordBytes)), fp: fp, link: Option.none, top: true)
+			expectReturn(topReturn(ast.TargetArch.x64, memory: memory, frame: frame, code: code, at: at as Count, prologue: 4, frameSize: 8), address: linkAddress, sp: callerSp, fp: callerFp, what: "x64 at {at}, jumping by {jump}")
+		end 'stands'
+	end 'jumps'
+end 'an x64 routine that has given its frame back and goes on to another in its place returns to its caller'
 
 // expectCheckReturns has a thread stand at each instruction of a function that starts with an entry check, code, at the offsets of the check
 // and right past it: its caller's stack pointer is its own, and the return is at it on x64 and in the link register on arm64.

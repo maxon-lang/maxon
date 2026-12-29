@@ -344,6 +344,7 @@ function x64TopReturn(memory M, frame PhysicalFrame, code ByteArray, at Count, p
 	if at == 0 or code.get(at) == returnByte then return returnAt(memory, sp: frame.sp, pushes: 0, fp: frame.fp)
 	if lowered and at >= prologue then return recordBelowCaller(memory, fp: frame.fp)
 	if framed 'framed'
+		if x64LeavesByJump(code, at: at) then return returnAt(memory, sp: frame.sp, pushes: 0, fp: frame.fp)
 		if at == 1 'pushed'
 			let savedFp = memory.readWord(frame.sp)
 			if not savedFp.isSome() then return Option.none
@@ -433,7 +434,7 @@ function savedRegister(arch ast.TargetArch, frame PhysicalFrame, saves RegisterS
 		return match arch 'arch'
 			// What lies between the stack pointer and the caller's has been taken back. A door runs on another stack.
 			x64 gives SavedRegister.inRegister if frame.top and minus(callerSp, by: frame.sp) < place else SavedRegister.kept(minus(callerSp, by: place))
-			arm64 gives SavedRegister.inRegister if frame.top and arm64HasLeftFrame(code, at: at) else SavedRegister.kept(plus(record, by: place))
+			arm64 gives SavedRegister.inRegister if frame.top and arm64HasGivenBack(code, at: at, number: number) else SavedRegister.kept(plus(record, by: place))
 			wasm32 gives panic("debugger: wasm32 has no savedRegister")
 		end 'arch'
 	end 'saves'
@@ -598,7 +599,17 @@ type Arm64Store
 		let bytes = target.product(wordBytes, b: 2) if form == arm64StoreQuad else wordBytes
 		return Option.some(Arm64Store{first: low if form == arm64StoreWord else plus(low, by: target.arm64FirstVector), second: Option.none, base: base, disp: target.product((instruction shr arm64Imm12Shift) and arm64Imm12Mask, b: bytes)})
 	end 'of'
+
+	function names(number Count) returns bool
+		return first == number or (second.isSome() and second.clone().unwrap() == number)
+	end 'names'
 end 'Arm64Store'
+
+// arm64LoadBit is the bit that makes each of those stores the load of the same registers from the same place.
+let arm64LoadBit = 0x00400000 as Count
+
+// arm64StackFromFrame is `mov sp, x29`.
+let arm64StackFromFrame = 0x910003BF as Count
 
 // The words of those stores with their fields 0, and the bits that fix them.
 let arm64StoreWord = 0xF9000000 as Count
@@ -753,17 +764,36 @@ function arm64RegisterSaves(code ByteArray, prologue Count) returns RegisterSave
 	return saves
 end 'arm64RegisterSaves'
 
-// arm64HasLeftFrame is whether the code from an offset on only raises the stack pointer and returns: its frame record is loaded back.
-function arm64HasLeftFrame(code ByteArray, at Count) returns bool
+// arm64HasGivenBack is whether the code from an offset on goes straight out of its function with no load of the register of a number on the way:
+// it holds its caller's word then, and the word that the frame has of it need not stand, as in code that zeroes its frame behind its loads.
+function arm64HasGivenBack(code ByteArray, at Count, number Count) returns bool
 	var i = at
 	while plus(i, by: arm64InstructionBytes) <= code.count() 'epilogue'
 		let instruction = arm64InstructionAt(code, at: i)
-		if arm64Is(instruction, form: Arm64Form.ret) then return true
-		if not arm64Is(instruction, form: Arm64Form.addStack) then return false
+		if arm64LeavesFunction(code, at: i) then return true
+		let move = Arm64Store.of(instruction and (not arm64LoadBit))
+		if move.isSome() 'move'
+			if (instruction and arm64LoadBit) != 0 and move.unwrap().names(number) then return false
+		end 'move' else if not arm64Is(instruction, form: Arm64Form.addStack) and not arm64Is(instruction, form: Arm64Form.loadFrameRecord) and instruction != arm64StackFromFrame 'other'
+			return false
+		end 'other'
 		i = plus(i, by: arm64InstructionBytes)
 	end 'epilogue'
 	return false
-end 'arm64HasLeftFrame'
+end 'arm64HasGivenBack'
+
+// arm64LeavesFunction is whether the instruction at an offset goes back to the caller, or on to another function in the place of this one.
+function arm64LeavesFunction(code ByteArray, at Count) returns bool
+	let instruction = arm64InstructionAt(code, at: at)
+	if arm64Is(instruction, form: Arm64Form.ret) then return true
+	return (instruction and arm64BranchMask) == arm64Branch and jumpsAway(ast.TargetArch.arm64, code: code, to: plus(at, by: arm64BranchDistance(instruction)))
+end 'arm64LeavesFunction'
+
+// jumpsAway is whether a jump to an offset of a function's code goes to the start of a function, this one's too: no frame of the one that
+// jumps is left there, as its routine has given it back.
+function jumpsAway(arch ast.TargetArch, code ByteArray, to Count) returns bool
+	return to <= entryCheckBytes(arch, code: code) or to >= code.count()
+end 'jumpsAway'
 
 // switchSaves are the registers that calls preserve as rt.stackSwitch's code stores them in the record of the stack that it leaves.
 function switchSaves(arch ast.TargetArch, code ByteArray) returns RegisterSaves
@@ -822,8 +852,13 @@ function arm64CalledBefore(code ByteArray, at Count) returns Option with Count
 	if at < arm64InstructionBytes then return Option.none
 	let instruction = arm64InstructionAt(code, at: minus(at, by: arm64InstructionBytes))
 	if not arm64Is(instruction, form: Arm64Form.branchLink) then return Option.none
-	return Option.some(minus(((target.signExtended(instruction and arm64BranchDistanceMask, bits: arm64BranchBits) as Word) shl arm64InstructionShift) as Count, by: arm64InstructionBytes))
+	return Option.some(minus(arm64BranchDistance(instruction), by: arm64InstructionBytes))
 end 'arm64CalledBefore'
+
+// arm64BranchDistance is how far from itself a `b` or a `bl` goes.
+function arm64BranchDistance(instruction Count) returns Count
+	return ((target.signExtended(instruction and arm64BranchDistanceMask, bits: arm64BranchBits) as Word) shl arm64InstructionShift) as Count
+end 'arm64BranchDistance'
 
 // How many bits the distance of a branch has, and by how many it is shifted to bytes.
 let arm64BranchBits = 26 as Count
@@ -993,6 +1028,17 @@ function arm64InstructionAt(code ByteArray, at Count) returns Count
 	return word(code, at: at, width: arm64InstructionBytes)
 end 'arm64InstructionAt'
 
+// x64LeavesByJump is whether the instruction at an offset goes on to another function in the place of this one, whose frame has been given back.
+function x64LeavesByJump(code ByteArray, at Count) returns bool
+	let past = plus(at, by: jumpBytes)
+	if at >= code.count() or past > code.count() or code.get(at) != jumpOpcode then return false
+	return jumpsAway(ast.TargetArch.x64, code: code, to: plus(past, by: signedWord(code, from: plus(at, by: 1), to: past)))
+end 'x64LeavesByJump'
+
+let jumpOpcode = 0xE9 as Byte
+
+let jumpBytes = 5 as Count
+
 // arm64TopReturn: a call leaves the return address in the link register, which a frame's prologue stores in its frame record
 // and its epilogue loads back. A leaf with no frame (a frame of no bytes) keeps it there; so does a frame in its prologue before its frame
 // pointer is set, whose stack pointer has fallen by what the prologue's instructions before it moved it, and a frame at its epilogue's last
@@ -1024,7 +1070,7 @@ function arm64TopReturn(memory M, frame PhysicalFrame, code ByteArray, at Count,
 	var i = at
 	while plus(i, by: arm64InstructionBytes) <= code.count() 'epilogue'
 		let instruction = arm64InstructionAt(code, at: i)
-		if arm64Is(instruction, form: Arm64Form.ret) then return Option.some(Return.make(link, sp: plus(frame.sp, by: rise), fp: frame.fp))
+		if arm64LeavesFunction(code, at: i) then return Option.some(Return.make(link, sp: plus(frame.sp, by: rise), fp: frame.fp))
 		if not arm64Is(instruction, form: Arm64Form.addStack) then break
 		rise = plus(rise, by: arm64Imm12(instruction))
 		i = plus(i, by: arm64InstructionBytes)
