@@ -49,17 +49,24 @@ type DeathManner
 		return DeathManner{words: words, isFromOutside: isFromOutside, place: Option.none}
 	end 'of'
 
-	// lastPlaceText is what a sentence of the deaths of several compilers says of the place of the last.
-	function lastPlaceText() returns String
-		return match self.place 'place'
-			some(last) gives ", the last time while {last}"
-			none gives ""
-		end 'place'
-	end 'lastPlaceText'
+	// isEvidence is whether the end says anything but that it happened, which every rule of what follows a death asks. One from outside
+	// blames neither the compiler, the order of its tasks, its disk cache, the request it was at nor the text it was given. It is counted
+	// all the same, so that the work is served no more after DeathsToHold in a row: the memory that the work takes may bring them.
+	function isEvidence() returns bool
+		return not self.isFromOutside
+	end 'isEvidence'
 
-	// defectText is the sentence that ends what is told of a death, none of one that is not the compiler's own.
+	// lastText is what a sentence of the deaths of several compilers, which may have ended each in its own way, says of the last.
+	function lastText() returns String
+		return match self.place 'place'
+			some(last) gives ", the last time ({self.words}) while {last}"
+			none gives ", the last time ({self.words})"
+		end 'place'
+	end 'lastText'
+
+	// defectText is the sentence that ends what is told of a death that is evidence.
 	function defectText() returns String
-		return "" if self.isFromOutside else " {DefectText}"
+		return " {DefectText}" if self.isEvidence() else ""
 	end 'defectText'
 end 'DeathManner'
 
@@ -115,9 +122,11 @@ type Episode
 	var cachedDeath as Option with DeathNote
 	var starts as Count
 	var holds as Count
-	// What its deaths were at, and whether one was at no work it named.
+	// What its deaths were at that are evidence, and whether one was at no work it named.
 	var works as DiedAtWorks
 	var diedUnnamed as bool
+	// Whether a replay of it died.
+	var replayDied as bool
 	// The documents that changed since its last start was given them.
 	var moved as StringArray
 	// Whether a diagnostic tells of a project that it held.
@@ -126,7 +135,7 @@ type Episode
 	var ceased as StringArray
 
 	static function begun(consumes death Option with DeathNote, cacheless bool, holds Count) returns Episode
-		return Episode{death: death, triedCacheless: cacheless, startsCacheless: false, cachedDeath: Option.none, starts: 0, holds: holds, works: DiedAtWorks.create(0), diedUnnamed: false, moved: StringArray.create(0), showsHold: false, ceased: StringArray.create(0)}
+		return Episode{death: death, triedCacheless: cacheless, startsCacheless: false, cachedDeath: Option.none, starts: 0, holds: holds, works: DiedAtWorks.create(0), diedUnnamed: false, replayDied: false, moved: StringArray.create(0), showsHold: false, ceased: StringArray.create(0)}
 	end 'begun'
 
 	function diedAt(mutates self, pieces DeathPieces)
@@ -142,17 +151,26 @@ type Episode
 		self.cachedDeath = Option.some(cached.clone())
 	end 'goesOnWithoutTheCache'
 
+	// recordsNext is whether its next replay is to record what it is at. After a death that is no evidence, one that records nothing, which
+	// is at full speed, comes first.
+	function recordsNext() returns bool
+		return match self.death 'death'
+			some(note) gives self.replayDied or note.manner.isEvidence()
+			none gives true
+		end 'death'
+	end 'recordsNext'
+
 	function heldOne(mutates self)
 		self.holds = table.successor(self.holds)
 		self.startsCacheless = false
 		self.showsHold = true
 	end 'heldOne'
 
-	// allowsAnotherStart lets a replay follow that is without nothing the last one had. One that died at a client's request alone, which is
-	// not asked again (diedAtDocuments is false), says nothing of the cache, so the next start is as that one was.
-	function allowsAnotherStart(mutates self, diedAtDocuments bool)
+	// allowsAnotherStart lets a replay follow that is without nothing the last one had. Where that one's death says nothing of the cache
+	// (tellsOfTheCache is false), as one at a client's request alone or one that is no evidence, the next start is as it was.
+	function allowsAnotherStart(mutates self, tellsOfTheCache bool)
 		self.holds = table.successor(self.holds)
-		if diedAtDocuments then self.startsCacheless = false
+		if tellsOfTheCache then self.startsCacheless = false
 	end 'allowsAnotherStart'
 
 	function started(mutates self)
@@ -199,7 +217,8 @@ function readsDocument(work RelayedWork, uri String) returns bool
 	end 'root'
 end 'readsDocument'
 
-// HeldAll is why nothing is served: each replay ended as manner says, at no work it named. taken is the last change they were given.
+// HeldAll is why nothing is served: each replay ended, the last as manner says, at no work it named. taken is the last change they were
+// given.
 type HeldAll
 	var manner as DeathManner
 	var taken as ChangeNumber
@@ -209,7 +228,7 @@ type HeldAll
 	end 'of'
 
 	function text() returns String
-		return "maxon's compiler ended ({self.manner.words}) each time it started on this session{self.manner.lastPlaceText()}, so nothing is checked until a file changes.{self.manner.defectText()}"
+		return "maxon's compiler ended each time it started on this session{self.manner.lastText()}, so nothing is checked until a file changes.{self.manner.defectText()}"
 	end 'text'
 end 'HeldAll'
 
@@ -224,24 +243,41 @@ type KeptFinding
 	end 'of'
 end 'KeptFinding'
 
+// CacheStanding is what the deaths at a held project say of the disk cache: nothing, that it may be what kills, or that it is not, as a
+// compiler without it died too or one with it settled.
+enum CacheStanding
+	untold
+	doubted
+	cleared
+
+	// after is the standing after the death of a compiler that ran with the cache (cached) or without it.
+	function after(manner DeathManner, cached bool) returns CacheStanding
+		if not manner.isEvidence() then return self
+		if not cached then return CacheStanding.cleared
+		return CacheStanding.doubted if self == CacheStanding.untold else self
+	end 'after'
+end 'CacheStanding'
+
 // Hold is a project that kills each compiler that checks it: its root, none where the work was of no project; its documents, one the
 // client closed too, since it kills again when it is opened again; how the last compiler that tried it ended; whether edits alone
-// killed; whether one without the disk cache died of it too.
+// killed; what its deaths say of the disk cache.
 type Hold
 	var root as Option with String
 	var documents as StringArray
 	var manner as DeathManner
 	var byEdit as bool
-	var triedCacheless as bool
+	var cache as CacheStanding
 	// The last change that was tried, and the last of a document of it and of a file of it on the disk.
 	var triedAt as ChangeNumber
 	var documentAt as ChangeNumber
 	var fileAt as ChangeNumber
 	// How many of the last trials in a row a file alone began.
 	var fileTrials as Count
+	// How many of the last trials in a row ended in a way that is no evidence.
+	var cutTrials as Count
 
-	static function of(consumes root Option with String, consumes documents StringArray, consumes manner DeathManner, byEdit bool, triedCacheless bool, triedAt ChangeNumber) returns Hold
-		return Hold{root: root, documents: documents, manner: manner, byEdit: byEdit, triedCacheless: triedCacheless, triedAt: triedAt, documentAt: 0, fileAt: 0, fileTrials: 0}
+	static function of(consumes root Option with String, consumes documents StringArray, consumes manner DeathManner, byEdit bool, cache CacheStanding, triedAt ChangeNumber) returns Hold
+		return Hold{root: root, documents: documents, manner: manner, byEdit: byEdit, cache: cache, triedAt: triedAt, documentAt: 0, fileAt: 0, fileTrials: 0, cutTrials: 0}
 	end 'of'
 
 	// isDue is whether it changed since a compiler tried it. One that files alone had tried FileTrialsInARow times waits for a document.
@@ -254,8 +290,17 @@ type Hold
 		let isForADocument = self.documentAt > self.triedAt and self.documentAt <= given
 		self.fileTrials = 0 if isForADocument else table.successor(self.fileTrials)
 		self.triedAt = given
+		self.cutTrials = 0
 		return self.fileTrials == FileTrialsInARow
 	end 'tried'
+
+	// isTriedBy is whether a trial that ended as ending says was one. A death that is no evidence leaves the hold as it was, to be tried
+	// again, until DeathsToHold in a row.
+	function isTriedBy(mutates self, ending DeathManner) returns bool
+		if ending.isEvidence() then return true
+		self.cutTrials = table.successor(self.cutTrials)
+		return self.cutTrials >= DeathsToHold
+	end 'isTriedBy'
 
 	// isOverAfter is whether a trial that settled with the changes up to given ends the hold. Files that change with each trial keep it no
 	// longer than they begin trials.
@@ -300,7 +345,7 @@ type Hold
 	function text() returns String
 		let place = self.place()
 		let checked = "an edit of {place}" if self.byEdit else place
-		return "maxon's compiler ended ({self.manner.words}) each time it checked {checked}{self.manner.lastPlaceText()}, so that project is not checked until one of its files changes.{self.manner.defectText()}"
+		return "maxon's compiler ended each time it checked {checked}{self.manner.lastText()}, so that project is not checked until one of its files changes.{self.manner.defectText()}"
 	end 'text'
 end 'Hold'
 
@@ -446,11 +491,11 @@ extension Relay
 		let pieces = self.piecesOf(compiler, isHoldable: function(work RelayedWork) gives not self.openAmong(work.documents).isEmpty())
 		let verdict = self.counts.servingDied(death, pieces: pieces, cacheless: self.cacheless)
 		// The replays before it settled with the cache, which so is not what kills.
-		self.follows(verdict, manner: death.manner, byEdit: true, triedCacheless: true)
+		self.follows(verdict, manner: death.manner, byEdit: true, cache: CacheStanding.cleared)
 	end 'servingDied'
 
 	function replayDied(mutates self, compiler RelayCompiler, death DeathNote, consumes begun Episode)
-		if compiler.diedTogether() 'together'
+		if compiler.diedTogether() and death.manner.isEvidence() 'together'
 			self.oneTaskAtATime = true
 			self.oneTaskUntold = Option.some(oneTaskText(death, why: compiler.child.marks.togetherWords()))
 			self.episode = self.counts.togetherDied(begun).episode.clone()
@@ -458,15 +503,17 @@ extension Relay
 		end 'together'
 		let given = compiler.given.clone()
 		let pieces = self.piecesOf(compiler, isHoldable: function(work RelayedWork) gives work.documents.containsWhere(function(uri String) gives namesDocument(given, uri: uri)))
+		// A replay goes without the cache only where one with it died.
+		let doubt = CacheStanding.doubted if begun.startsCacheless else CacheStanding.untold
 		let verdict = self.counts.replayDied(begun, death: death, pieces: pieces)
-		self.follows(verdict, manner: death.manner, byEdit: false, triedCacheless: not compiler.cached)
+		self.follows(verdict, manner: death.manner, byEdit: false, cache: doubt.after(death.manner, cached: compiler.cached))
 		if not self.episode.isSome() then self.holdAll(death.manner.clone(), taken: compiler.givenAt)
 	end 'replayDied'
 
 	// follows holds what a verdict on a death holds, and goes on with its episode.
-	function follows(mutates self, verdict DeathVerdict, manner DeathManner, byEdit bool, triedCacheless bool)
+	function follows(mutates self, verdict DeathVerdict, manner DeathManner, byEdit bool, cache CacheStanding)
 		for piece in verdict.held 'held'
-			self.hold(piece.begun.work.root.clone(), uris: self.openAmong(piece.begun.work.documents), manner: manner, byEdit: byEdit, triedCacheless: triedCacheless, triedAt: piece.begun.taken)
+			self.hold(piece.begun.work.root.clone(), uris: self.openAmong(piece.begun.work.documents), manner: manner, byEdit: byEdit, cache: cache, triedAt: piece.begun.taken)
 		end 'held'
 		self.episode = verdict.episode.clone()
 	end 'follows'
@@ -496,9 +543,9 @@ extension Relay
 		return uris.clone().filter(function(uri String) gives self.documents.containsWhere(function(document RelayDocument) gives sameDocument(document.uri, b: uri)) and not self.holdOf(uri).isSome())
 	end 'openAmong'
 
-	function hold(mutates self, consumes root Option with String, consumes uris StringArray, manner DeathManner, byEdit bool, triedCacheless bool, triedAt ChangeNumber)
+	function hold(mutates self, consumes root Option with String, consumes uris StringArray, manner DeathManner, byEdit bool, cache CacheStanding, triedAt ChangeNumber)
 		if uris.isEmpty() then return
-		var held = Hold.of(root, documents: uris, manner: manner.clone(), byEdit: byEdit, triedCacheless: triedCacheless, triedAt: triedAt)
+		var held = Hold.of(root, documents: uris, manner: manner.clone(), byEdit: byEdit, cache: cache, triedAt: triedAt)
 		held.documentAt = self.closeChange
 		held.fileAt = self.fileChange
 		for document in self.documents 'documents'
@@ -637,7 +684,7 @@ extension Relay
 			if not beside.isSome() then beside = Option.some(hold.clone())
 		end 'holds'
 		match consumes beside 'beside'
-			some(hold) then self.hold(hold.root.clone(), uris: [uri.clone()], manner: hold.manner, byEdit: hold.byEdit, triedCacheless: hold.triedCacheless, triedAt: try change - 1 otherwise panic("Relay.opensBesideAHold: the first change is numbered one"))
+			some(hold) then self.hold(hold.root.clone(), uris: [uri.clone()], manner: hold.manner, byEdit: hold.byEdit, cache: hold.cache, triedAt: try change - 1 otherwise panic("Relay.opensBesideAHold: the first change is numbered one"))
 			none then return false
 		end 'beside'
 		return true
@@ -847,8 +894,8 @@ extension Relay
 		self.trialPause = RetryWait.some(pause)
 	end 'tryHeld'
 
-	// trialIsDue starts a compiler that tries the holds that are due, without the disk cache where one of them never ended a compiler that
-	// ran without it. A trial too many beside those that end waits for an end.
+	// trialIsDue starts a compiler that tries the holds that are due, without the disk cache where that may be what kills one of them. A
+	// trial too many beside those that end waits for an end.
 	function trialIsDue(mutates self)
 		self.trialArmed = false
 		if self.trial.isSome() or self.startWaits or self.shutdownRequested or not self.settledCurrent().isSome() then return
@@ -856,7 +903,7 @@ extension Relay
 		let due = self.holds.clone().filter(function(hold Hold) gives self.isTriable(hold))
 		if due.isEmpty() then return
 		if self.refusesOverBound(self.episode.clone()) then return
-		let cached = not self.cacheless and not due.containsWhere(function(hold Hold) gives not hold.triedCacheless)
+		let cached = not self.cacheless and not due.containsWhere(function(hold Hold) gives hold.cache == CacheStanding.doubted)
 		let uris = self.triedDocuments()
 		self.triedLast = Option.some(Clock.nowMs())
 		let tool = try self.spawnSlot(cached) otherwise (failure) 'unspawned'
@@ -928,7 +975,7 @@ extension Relay
 	end 'release'
 
 	// trialDied keeps the holds that the compiler tried and was at, each that it was given where it was at none. A start that was refused
-	// tries nothing.
+	// tries nothing, as does one whose end is no evidence (Hold.isTriedBy).
 	function trialDied(mutates self, compiler RelayCompiler, ending toolchild.ChildEnd)
 		self.trial = Option.none
 		if startRefusedBy(compiler, ending: ending).isSome() then return
@@ -939,10 +986,11 @@ extension Relay
 		var waiting = StringArray.create(0)
 		for mutates hold in self.holds 'holds'
 			if not hold.wasGiven(compiler.given) or (isNamed and not compiler.isAt(hold)) then continue 'holds'
+			if not hold.isTriedBy(death.manner) then continue 'holds'
 			if hold.tried(compiler.givenAt) then waiting.push(waitsForAnEditText(hold.place()))
 			hold.manner = death.manner.clone()
 			hold.byEdit = false
-			if not compiler.cached then hold.triedCacheless = true
+			hold.cache = hold.cache.after(death.manner, cached: compiler.cached)
 			tried.push(hold.clone())
 		end 'holds'
 		for hold in tried 'tried'

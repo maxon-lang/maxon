@@ -4712,14 +4712,18 @@ A compiler (`relaycompiler.maxon`) has one of three roles: it **serves**, it **t
 says counts any more. It is let go of once it has ended and all it wrote is read, and its death is judged then, so the log holds the
 whole of its report before the user is told of it. At most one serves, one tries and one ends at any time (`boundPassed`).
 
-A compiler that takes a death's place, or tries a hold, is asked to record what it is at (`Relay.marksAsked`): a replay for both passes,
-a trial of a hold for one task at a time, and a first start and one of a later version of the binary for nothing. The marks are taken out
-of its error output before any of that is kept or passed on (`RelayChild.errorsRead`), and what is open as it dies is its **place**
-(`DeathManner.place`), which the log, the messages and the diagnostic of a held project name with the project. The compiler that serves
-records nothing, so its own death has no place, and a request, which no replay asks again, is told of by its method and document.
+A compiler that takes a death's place, or tries a hold, is asked to record what it is at (`Relay.marksAsked`): a replay for both passes, a
+trial of a hold for one task at a time, and a first start and one of a later version of the binary for nothing. The first replay after an
+end from outside is asked for nothing either and settles once, at full speed, since such an end is seldom the work's; where it dies too,
+the next one is asked for both passes, as the system may end the compiler for the memory that the work takes (`Episode.recordsNext`). The
+marks are taken out of its error output before any of that is kept or passed on (`RelayChild.errorsRead`), and what is open as it dies is
+its **place** (`DeathManner.place`), which the log, the messages and the diagnostic of a held project name with the project. The compiler
+that serves records nothing, so its own death has no place, and a request, which no replay asks again, is told of by its method and
+document.
 
 `relaydeath.maxon` does what follows a death. An **episode** begins at a death of the compiler that serves and ends when a replay settles
-(`maxon/relaySettled`; a compiler that refuses that settles once it has published on each document it was given):
+(`maxon/relaySettled`; a compiler that refuses that settles once it has published on each document it was given). The table is of ends of
+the compiler's own; one from outside is only counted (below):
 
 | A death of | what the relay does |
 |---|---|
@@ -4737,26 +4741,33 @@ records nothing, so its own death has no place, and a request, which no replay a
 - What ends a project's count is an edit of it that the serving compiler settled, or a compiler that tried its hold and settled; what
   ends a request's is its answer, but one that says it was cancelled or its document changed. A replay that settles ends the count of
   the replays alone.
+- An **end from outside** proves nothing but that it happened (`DeathManner.isEvidence`, which every rule asks): not a defect, nor that
+  the order of tasks, the disk cache, the request or the text of a trial is what kills. So it refuses no request, and the next start is as
+  the last one was. It is counted, and the third death in a row holds the project, refuses the request or, of replays at no work they
+  named, holds everything, since the memory that the work takes may be what has the system end the compiler. A trial that ends so is made
+  again, and the third such end in a row counts as a trial (`Hold.isTriedBy`).
 - Where several pieces were in hand, none is held or refused before its third. A replay does one at a time, so it finds the one that
   kills.
 - A change begins the judgement of the disk cache anew only where it is of a document that the episode's deaths were at, or of its
   project; of any document, where one of them named no work. It never takes a death off a count, so typing cannot put off a hold.
 
-An episode starts at most two compilers, one for each hold and one for a death in the second pass, since its judgement last began (`Episode.isSpent`). Where one start
-more would pass that bound, or the bound on the compilers alive, the relay starts none, holds everything and says so in the log.
-Every change of the client's has a number (`ChangeNumber`), and a compiler has the number of the last change ahead of what it was
-given: a hold is tried where a change of it is later than the last one tried, so an edit that comes during a replay or a trial is
-tried once and none is lost. A file on the disk alone begins three trials in a row and no more (`FileTrialsInARow`), since a
-compiler's own work may write files that the client watches. A trial is given every open document but those of a hold that is not
-due, which would end it before it tells of the rest. A new compiler is told of the client's `initialize`, `initialized`, folders
-and trust, and of the open documents that nothing holds, at their last text and version. Requests of the compiler's go to the
-client under ids of the relay's own (`relayedIdOf`), so an answer never reaches another compiler than the one that asked, and what
-a dead one registered or showed as loading is taken back.
+An episode starts at most two compilers, one for each hold and one for each death that is only counted or that came in the second pass,
+since its judgement last began (`Episode.isSpent`). Where one start more would pass that bound, or the bound on the compilers alive, the
+relay starts none, holds everything and says so in the log. Every change of the client's has a number (`ChangeNumber`), and a compiler has
+the number of the last change ahead of what it was given: a hold is tried where a change of it is later than the last one tried, so an
+edit that comes during a replay or a trial is tried once and none is lost. A file on the disk alone begins three trials in a row and no
+more (`FileTrialsInARow`), since a compiler's own work may write files that the client watches. A trial is given every open document but
+those of a hold that is not due, which would end it before it tells of the rest. A new compiler is told of the client's `initialize`,
+`initialized`, folders and trust, and of the open documents that nothing holds, at their last text and version. Requests of the compiler's
+go to the client under ids of the relay's own (`relayedIdOf`), so an answer never reaches another compiler than the one that asked, and
+what a dead one registered or showed as loading is taken back.
 
 **A compiler that hangs** in a replay or a trial is ended, and that is a death. It hangs once it has written nothing for 120 s
 (`table.silentChildBound`): no message, no notice and no mark, one of which comes at every function. The bound counts for a compiler that
-wrote `asked` alone, since one that records nothing may be silent for long over a large project (`Relay.silenceIsDue`). A test sets it by
-the file `silence`, in milliseconds, in the directory that `MAXON_LSP_GATES` names.
+wrote `asked` alone, since one that records nothing may be silent for long over a large project, and only while a stage is open
+(`OpenWork.isBound`), since a project file's program that it runs between stages, or a discovery, may be silent for as long as it likes. A
+stage that begins after such a silence begins the count anew (`Relay.silenceIsDue`). A test sets it by the file `silence`, in
+milliseconds, in the directory that `MAXON_LSP_GATES` names.
 
 ## Debug info
 

@@ -1,7 +1,8 @@
 let CountedDirectory = "file:///w"
 
 // CountedSession is a session by the rules of counting alone: what its steps start, hold and refuse. A step is `<what>:<of>`, where a
-// project and its one document have one name, `hover@a` is a hover on that of a, and `a+b` are two pieces of work in hand at once.
+// project and its one document have one name, `hover@a` is a hover on that of a, and `a+b` are two pieces of work in hand at once. A
+// compiler `dies` by itself, and is `killed` from outside.
 type CountedSession
 	var counts as DeathCounts
 	var episode as Option with Episode
@@ -28,8 +29,10 @@ type CountedSession
 
 	function take(mutates self, what String, of String)
 		if what == "dies" 'died'
-			self.dies(of)
-		end 'died' else if what == "diesTogether" 'together'
+			self.dies(of, manner: DeathManner.of("exited with 101", isFromOutside: false))
+		end 'died' else if what == "killed" 'killed'
+			self.dies(of, manner: DeathManner.of("was killed", isFromOutside: true))
+		end 'killed' else if what == "diesTogether" 'together'
 			self.episode = self.counts.togetherDied(self.episode.clone().unwrap()).episode.clone()
 			self.start()
 		end 'together' else if what == "settles" 'settled'
@@ -61,14 +64,14 @@ type CountedSession
 		end 'episode'
 	end 'changes'
 
-	function dies(mutates self, at String)
+	function dies(mutates self, at String, manner DeathManner)
 		var pieces = DeathPieces.create(0)
 		if at != "-" 'named'
 			for name in at.split("+") 'pieces'
 				pieces.push(countedPiece(name))
 			end 'pieces'
 		end 'named'
-		let death = DeathNote.of(DeathManner.of("exited with 101", isFromOutside: false), work: Option.none)
+		let death = DeathNote.of(manner.clone(), work: Option.none)
 		let verdict = self.judged(death, pieces: pieces)
 		for piece in verdict.held 'held'
 			self.held.push(namedBy(piece))
@@ -230,8 +233,31 @@ test 'a death that comes only as the compiler runs as usual allows one start mor
 	expectCounts("dies:- diesTogether:- dies:- dies:- dies:-", expected: "ccu-c /  / ")
 end 'a death that comes only as the compiler runs as usual allows one start more, as the last was, and counts for no project'
 
+test 'an end from outside has no start go without the disk cache, and holds nothing before the third in a row'
+	expectCounts("killed:a killed:a settles", expected: "cc /  / ")
+	expectCounts("killed:a killed:a killed:a", expected: "ccc / a / ")
+	expectCounts("killed:a+b killed:a+b killed:a+b", expected: "ccc / a b / ")
+	expectCounts("killed:- killed:- killed:- killed:-", expected: "ccc- /  / ")
+	expectCounts("killed:- killed:a dies:a settles", expected: "ccu /  / ")
+	expectCounts("killed:- killed:- dies:- settles", expected: "ccu /  / ")
+end 'an end from outside has no start go without the disk cache, and holds nothing before the third in a row'
+
+test 'an end from outside of a replay without the disk cache says nothing of the cache either'
+	expectCounts("dies:- dies:a killed:- settles", expected: "cuu /  / ")
+	expectCounts("dies:- dies:a killed:a dies:a", expected: "cuuc / a / ")
+	expectCounts("killed:c dies:a killed:b edits:b killed:b", expected: "cuuu /  / ")
+	expectCounts("killed:- dies:a killed:- edits:c killed:b", expected: "cuuu /  / ")
+end 'an end from outside of a replay without the disk cache says nothing of the cache either'
+
+test 'a request that an end from outside cuts off is asked again, until the third in a row'
+	expectCounts("killed:hover@a settles", expected: "c /  / a:none")
+	expectCounts("killed:hover@a settles killed:hover@a settles killed:hover@a settles", expected: "ccc /  / a:untilOpenedAgain")
+	expectCounts("killed:hover@a settles answers:a killed:hover@a settles killed:hover@a settles", expected: "ccc /  / a:none")
+	expectCounts("killed:hover@a settles dies:hover@a settles", expected: "cc /  / a:untilAChange")
+end 'a request that an end from outside cuts off is asked again, until the third in a row'
+
 test 'no start that a death allows is past the bound of its episode'
-	let steps = ["dies:a", "dies:b", "dies:-", "dies:a+b"]
+	let steps = ["dies:a", "dies:b", "dies:-", "dies:a+b", "killed:a", "killed:-", "killed:a+b"]
 	for first in steps 'first'
 		for together in [0, 1, 2, 3] 'together'
 			var session = CountedSession.create()
@@ -242,10 +268,11 @@ test 'no start that a death allows is past the bound of its episode'
 				if turn == together 'usual'
 					session.take("diesTogether", of: "-")
 				end 'usual' else 'replayed'
-					session.take("dies", of: words.get(1))
+					session.take(words.get(0), of: words.get(1))
 				end 'replayed'
 			end 'turns'
 			expectTrue(not session.passedABound, what: "that each start after {first}, with one as usual after {together}, is allowed")
+			expectTrue(not session.held.isEmpty() or not session.episode.isSome(), what: "that the deaths of {first} come to an end")
 		end 'together'
 	end 'first'
 end 'no start that a death allows is past the bound of its episode'

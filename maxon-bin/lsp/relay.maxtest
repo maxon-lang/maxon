@@ -419,6 +419,15 @@ test 'a compiler that replays is ended once it is silent for the bound, and not 
 	expectText(lookedAt(recordingAt(0)), expected: "ended", what: "one which was silent for the bound")
 	expectText(lookedAt(recordingAt(Clock.nowMs())), expected: "again", what: "one which wrote something")
 	expectText(lookedAt(compilerOf(1, stage: ChildEnding.none)), expected: "again", what: "one which never said that it records")
+	var between = recordingAt(0)
+	_ = between.child.errorsRead(toolchild.ErrorPiece.line(table.Mark.stageEnded(1).line()))
+	between.child.saidAt = 0
+	expectText(lookedAt(between), expected: "again", what: "one which is silent with no stage open")
+	var begunAgain = recordingAt(0)
+	_ = begunAgain.child.errorsRead(toolchild.ErrorPiece.line(table.Mark.stageEnded(1).line()))
+	begunAgain.child.saidAt = 0
+	_ = begunAgain.child.errorsRead(toolchild.ErrorPiece.line(table.Mark.stageBegan(1, doing: "lowering", module: "b", subject: "").line()))
+	expectText(lookedAt(begunAgain), expected: "again", what: "one which began a stage after a long silence")
 	var settled = recordingAt(0)
 	settled.stage = CompilerStage.settled
 	expectText(lookedAt(settled), expected: "left", what: "one which has settled")
@@ -430,6 +439,13 @@ test 'a compiler is asked to record after a death alone, and for one task at a t
 	expectTrue(not relay.marksAsked(false).isSome(), what: "that a start which no death brought is asked nothing")
 	relay.episode = Option.some(spentEpisode())
 	expectTrue(relay.marksAsked(false).holds(RelayMarks.both), what: "that a replay is asked for both passes")
+	let outside = DeathNote.of(DeathManner.of("was killed", isFromOutside: true), work: Option.none)
+	var ended = Episode.begun(Option.some(outside), cacheless: false, holds: 0)
+	relay.episode = Option.some(ended.clone())
+	expectTrue(not relay.marksAsked(false).isSome(), what: "that the first replay after an end from outside is asked nothing")
+	ended.replayDied = true
+	relay.episode = Option.some(ended)
+	expectTrue(relay.marksAsked(false).holds(RelayMarks.both), what: "that the one after it is asked for both passes where that died too")
 	relay.oneTaskAtATime = true
 	expectTrue(relay.marksAsked(false).holds(RelayMarks.alone), what: "that a later one is asked for one task at a time")
 	expectTrue(not relay.marksAsked(true).isSome(), what: "that a new version of the binary is asked nothing")

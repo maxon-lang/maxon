@@ -132,13 +132,13 @@ type DeathCount
 	end 'isEditedAfter'
 
 	// refuses has the request refused after a death at it: past any change once it is the last of DeathsToHold in a row, and until a
-	// change where the compiler was at nothing else (alone).
-	function refuses(mutates self, alone bool)
+	// change where the death is known to be of it alone (isBlamed).
+	function refuses(mutates self, isBlamed bool)
 		if self.inARow() >= DeathsToHold 'inARow'
 			self.refusal = RequestRefusal.untilOpenedAgain
-		end 'inARow' else if alone 'alone'
+		end 'inARow' else if isBlamed 'blamed'
 			self.refusal = RequestRefusal.untilAChange
-		end 'alone'
+		end 'blamed'
 	end 'refuses'
 
 	// moved ends the refusal of a request that a change of the file at uri lets be asked again. The deaths stay counted until an answer.
@@ -199,13 +199,13 @@ type DeathCounts
 	end 'create'
 
 	// servingDied counts the death of a compiler that served at each of pieces, and begins the episode that follows it. The one piece it was
-	// at, where that is a request, is refused at once: a replay does not ask it, so none tells whether it kills.
+	// at, where that is a request and the death is evidence, is refused at once: a replay does not ask it, so none tells whether it kills.
 	function servingDied(mutates self, death DeathNote, pieces DeathPieces, cacheless bool) returns DeathVerdict
 		var episode = Episode.begun(Option.some(death.clone()), cacheless: cacheless, holds: 0)
-		episode.diedAt(pieces)
+		if death.manner.isEvidence() then episode.diedAt(pieces)
 		var held = DeathPieces.create(0)
 		for piece in pieces 'pieces'
-			let inARow = self.countDeath(piece, alone: pieces.count() == 1, replays: false, episode: episode)
+			let inARow = self.countDeath(piece, isBlamed: death.manner.isEvidence() and pieces.count() == 1, replays: false, episode: episode)
 			if piece.isHoldable and inARow >= DeathsToHold and not piece.counted.isRequest() 'held'
 				held.push(piece.clone())
 				episode.heldOne()
@@ -216,30 +216,33 @@ type DeathCounts
 
 	// replayDied counts the death of a replay of the episode at each of pieces, and is its next step: a replay without the disk cache, and
 	// after that one the hold of the one project it was at. A project whose deaths in a row are DeathsToHold is held before that. A replay
-	// that died at no work it named, or at none that a hold keeps from the next, leaves nothing to hold but everything.
+	// that died at no work it named, or at none that a hold keeps from the next, leaves nothing to hold but everything. A death that is no
+	// evidence is only counted, and the next start is as the last one was.
 	function replayDied(mutates self, consumes episode Episode, death DeathNote, pieces DeathPieces) returns DeathVerdict
 		var next = episode
-		next.diedAt(pieces)
+		let isEvidence = death.manner.isEvidence()
+		next.replayDied = true
+		if isEvidence then next.diedAt(pieces)
 		if pieces.isEmpty() then return self.unnamedDied(next, death: death)
 		var held = DeathPieces.create(0)
 		var projects = 0 as Count
 		for piece in pieces 'pieces'
-			let inARow = self.countDeath(piece, alone: pieces.count() == 1, replays: true, episode: next)
+			let inARow = self.countDeath(piece, isBlamed: isEvidence and pieces.count() == 1, replays: true, episode: next)
 			if piece.counted.isRequest() then continue 'pieces'
 			projects = table.successor(projects)
-			if inARow >= DeathsToHold or (next.triedCacheless and pieces.count() == 1) then held.push(piece.clone())
+			if inARow >= DeathsToHold or (isEvidence and next.triedCacheless and pieces.count() == 1) then held.push(piece.clone())
 		end 'pieces'
 		if not held.isEmpty() 'held'
 			if not held.containsWhere(function(piece DeathPiece) gives piece.isHoldable) then return self.nothingServed()
 			next.heldOne()
 			return DeathVerdict.of(Option.some(next), held: held)
 		end 'held'
-		if projects > 0 and not next.triedCacheless 'cache'
+		if isEvidence and projects > 0 and not next.triedCacheless 'cache'
 			next.goesOnWithoutTheCache(death)
 			return DeathVerdict.of(Option.some(next), held: held)
 		end 'cache'
 		// Each piece is counted, so that this comes to an end though nothing is held yet.
-		next.allowsAnotherStart(projects > 0)
+		next.allowsAnotherStart(isEvidence and projects > 0)
 		return DeathVerdict.of(Option.some(next), held: held)
 	end 'replayDied'
 
@@ -255,7 +258,11 @@ type DeathCounts
 	function unnamedDied(mutates self, consumes episode Episode, death DeathNote) returns DeathVerdict
 		self.unnamedReplays = table.successor(self.unnamedReplays)
 		var next = episode
-		if next.triedCacheless or self.unnamedReplays >= DeathsToHold then return self.nothingServed()
+		if self.unnamedReplays >= DeathsToHold or (death.manner.isEvidence() and next.triedCacheless) then return self.nothingServed()
+		if not death.manner.isEvidence() 'counted'
+			next.allowsAnotherStart(false)
+			return DeathVerdict.of(Option.some(next), held: DeathPieces.create(0))
+		end 'counted'
 		next.goesOnWithoutTheCache(death)
 		return DeathVerdict.of(Option.some(next), held: DeathPieces.create(0))
 	end 'unnamedDied'
@@ -266,7 +273,7 @@ type DeathCounts
 	end 'nothingServed'
 
 	// countDeath counts one death more at the piece, and is how many in a row there are now.
-	function countDeath(mutates self, piece DeathPiece, alone bool, replays bool, mutates episode Episode) returns Count
+	function countDeath(mutates self, piece DeathPiece, isBlamed bool, replays bool, mutates episode Episode) returns Count
 		if not self.counts.containsWhere(function(count DeathCount) gives count.work.isOf(piece.counted)) then self.counts.push(DeathCount.of(piece.counted.clone()))
 		for mutates count in self.counts 'counts'
 			if not count.work.isOf(piece.counted) then continue 'counts'
@@ -277,7 +284,7 @@ type DeathCounts
 			end 'served'
 			count.documents = piece.begun.work.documents.clone()
 			count.editedAt = Option.none
-			if piece.counted.isRequest() then count.refuses(alone)
+			if piece.counted.isRequest() then count.refuses(isBlamed)
 			match count.ceasedText() 'ceased'
 				some(text) then episode.ceased.push(text.clone())
 				none then break

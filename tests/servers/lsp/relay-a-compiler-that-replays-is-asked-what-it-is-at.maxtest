@@ -13,6 +13,10 @@ let AskedRoot = "<root>"
 
 let AskedOtherRoot = "<other>"
 
+let AskedOrderNeedle = "it may be a fault of order"
+
+let AskedCacheNeedle = "with maxon's disk cache"
+
 let AskedStuckPlace = "lowering `stuck`, a.maxon:3"
 
 // AskedWork is what the client of a case does, by the name of the function that does it.
@@ -21,15 +25,21 @@ enum AskedWork
 	fellSilent
 	neverSaidSo
 	triedHold
+	silentBetweenStages
+	killedTogether
+	killedServing
 
 	// isOfSilence is whether its case shortens how long a compiler that replays may be silent. In any other a slow report of a panic would
 	// be a silence.
 	function isOfSilence() returns bool
 		return match self 'work'
 			fellSilent or
-			neverSaidSo gives true
+			neverSaidSo or
+			silentBetweenStages gives true
 			diedTogether or
-			triedHold gives false
+			triedHold or
+			killedTogether or
+			killedServing gives false
 		end 'work'
 	end 'isOfSilence'
 end 'AskedWork'
@@ -40,6 +50,9 @@ function askedSeen(work AskedWork, mutates client LspClient, caseDir FilePath, m
 		fellSilent gives try fellSilent(client, caseDir: caseDir)
 		neverSaidSo gives try neverSaidSo(client, caseDir: caseDir, waiting: waiting)
 		triedHold gives try triedHold(client, caseDir: caseDir)
+		silentBetweenStages gives try neverSaidSo(client, caseDir: caseDir, waiting: waiting, text: " {RelayRecordsText}")
+		killedTogether gives try killedTogether(client, caseDir: caseDir)
+		killedServing gives try killedServing(client, caseDir: caseDir)
 	end 'work'
 end 'askedSeen'
 
@@ -121,12 +134,13 @@ test 'relay: a compiler that never says that it records is not ended for its sil
 	try askedCase("relay-asked-older", work: AskedWork.neverSaidSo, expected: [relayToldOnceText("checking {AskedRoot}"), "none both", "cached cached"], otherwiseMeans: ["the user was not told of the one death as of any other.", "the replay was not asked for both passes.", "the replay was ended for its silence, though it never said that it records."])
 end 'relay: a compiler that never says that it records is not ended for its silence, and no word is lost on the module it cannot name'
 
-function neverSaidSo(mutates client LspClient, caseDir FilePath, mutates waiting harness.Rendezvous) returns StringArray throws LspClientError
+// neverSaidSo has a replay wait for longer than the bound, on a document that holds text as well.
+function neverSaidSo(mutates client LspClient, caseDir FilePath, mutates waiting harness.Rendezvous, text String = "") returns StringArray throws LspClientError
 	let uri = relayUri(caseDir, document: harness.OneFileName)
 	try relayBegun(client, caseDir: caseDir)
 	armRelayPanicOnce(caseDir)
 	armRelayWaitInReplay(caseDir, waiting: waiting)
-	try client.openDocument(uri, content: RelayPanicOnceText)
+	try client.openDocument(uri, content: "{RelayPanicOnceText}{text}")
 	try awaitRelayReplay(waiting)
 	sleep(AskedWaitMs)
 	waiting.letGo()
@@ -148,3 +162,42 @@ function triedHold(mutates client LspClient, caseDir FilePath) returns StringArr
 	let served = relayFirstMessage(try awaitFakePublish(client, uri: uri, generation: 1, text: "fixed"))
 	return [served, relayAsksText(caseDir)]
 end 'triedHold'
+
+// A project file's program runs between two stages, and may be silent for as long as it likes.
+test 'relay: a compiler that records and is silent with no stage open is not ended'
+	try askedCase("relay-asked-between", work: AskedWork.silentBetweenStages, expected: [relayToldOnceText("checking {AskedRoot}", recorded: true), "none both", "cached cached"], otherwiseMeans: ["the user was not told that the death did not come again.", "the replay was not asked for both passes.", "the replay was ended for its silence, though no stage was open."])
+end 'relay: a compiler that records and is silent with no stage open is not ended'
+
+// Where a system tells the parent of a kill no more than an exit code, a kill is a death of the compiler's own.
+test 'relay: a replay that something else ends as it runs as usual says nothing of the order of tasks'
+	let isOwn = relayKillLooksLikeAnExit()
+	try askedCase("relay-asked-killed", work: AskedWork.killedTogether, expected: ["{isOwn}", "none both {"alone alone" if isOwn else "both both"}"], otherwiseMeans: ["the user was told of a fault of order for an end from outside, or was not for one that looks like the compiler's own.", "a later compiler was asked to run one task at a time for an end from outside."])
+end 'relay: a replay that something else ends as it runs as usual says nothing of the order of tasks'
+
+function killedTogether(mutates client LspClient, caseDir FilePath) returns StringArray throws LspClientError
+	let uri = relayUri(caseDir, document: harness.OneFileName)
+	try relayBegun(client, caseDir: caseDir)
+	armRelayPanicOnce(caseDir)
+	armRelayKilledTogether(caseDir)
+	try client.openDocument(uri, content: "{RelayPanicOnceText} {RelayKilledTogetherText}")
+	let told = try client.awaitWarning()
+	_ = try awaitRelayAnswer(client, uri: uri)
+	armRelayPanicOnce(caseDir)
+	try client.changeDocument(uri, content: "again {RelayPanicOnceText}", version: 2)
+	_ = try client.awaitWarning()
+	return ["{told.contains(AskedOrderNeedle)}", relayAsksText(caseDir)]
+end 'killedTogether'
+
+test 'relay: the replay after an end from outside records nothing, and the one after it where that ends too'
+	let isOwn = relayKillLooksLikeAnExit()
+	try askedCase("relay-asked-outside", work: AskedWork.killedServing, expected: ["none {"both both" if isOwn else "none both"}", "cached cached {RelayUncachedStart if isOwn else RelayCachedStart}", "{isOwn}", "generation 1 saw: fine"], otherwiseMeans: ["a replay after an end from outside was asked to record, or one after two was not.", "a start went without the disk cache for an end from outside, or not for one that looks like the compiler's own.", "the user was told that the disk cache is what ends the compiler, or was not where the ends look like its own.", "the document was not served after the ends."])
+end 'relay: the replay after an end from outside records nothing, and the one after it where that ends too'
+
+function killedServing(mutates client LspClient, caseDir FilePath) returns StringArray throws LspClientError
+	let uri = try openedOnTheFirstSlot(client, caseDir: caseDir, document: harness.OneFileName, text: "fine")
+	armRelayKillOnHover(caseDir)
+	armRelayKillAfterAnswer(caseDir, killed: 1)
+	_ = try relayHoverRefusal(client, uri: uri)
+	let told = try client.awaitWarning()
+	return [relayAsksText(caseDir), relayStartsText(caseDir), "{told.contains(AskedCacheNeedle)}", relayFirstMessage(try awaitFakePublish(client, uri: uri, generation: 1, text: "fine"))]
+end 'killedServing'

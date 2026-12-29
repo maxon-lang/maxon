@@ -99,7 +99,16 @@ let SilentInReplayText = "silent-in-replay"
 
 let PanicTogetherText = "panic-together"
 
+// KilledTogetherText has the one replay that the marker of that name is armed for ended by a kill where PanicTogetherText has it panic.
+let KilledTogetherText = "killed-together"
+
+// RecordsText has a replay that is to record what it is at say so, with a stage that ends, before it comes to any port or check.
+let RecordsText = "records-what-it-is-at"
+
 let AskedMark = "@run-worker\tasked\t.\n"
+
+// StageEndedMark ends the stage that stageMark of the first task began.
+let StageEndedMark = "@run-worker\tstageEnded\t1\t.\n"
 
 let PassMark = "@run-worker\tpass\t.\n"
 
@@ -322,6 +331,7 @@ type FakeSlot
 	// settled checks what a replay put off, directory by directory, before it answers.
 	function settled(mutates self, id jsonrpc.RequestId)
 		if self.replays 'replay'
+			self.records()
 			let port = try File.readText(self.directory.join(WaitInReplayMarkerName)) otherwise ""
 			if consumedMarker(self.directory, name: WaitInReplayMarkerName) and not cameTo(port, said: "replaying", held: true) then panic("the fake slot compiler was not let go of its replay")
 			self.diesTogether()
@@ -338,16 +348,29 @@ type FakeSlot
 		if File.exists(self.directory.join(SettleTwiceMarkerName)) then respond(id, result: "null")
 	end 'settled'
 
+	function records()
+		if not self.record.marks.isSome() then return
+		for (_, text) in self.documents.clone() 'documents'
+			if not text.contains(RecordsText) then continue 'documents'
+			printError(AskedMark)
+			printError(stageMark(1, module: "a"))
+			printError(StageEndedMark)
+			return
+		end 'documents'
+	end 'records'
+
 	// diesTogether ends a replay that is to make both passes where a document asks for it, as one that settled them in the first does.
 	function diesTogether()
 		if not self.record.marks.holds(RelayMarks.both) then return
 		for (uri, text) in self.documents.clone() 'documents'
-			if not text.contains(PanicTogetherText) then continue 'documents'
+			let isKilled = text.contains(KilledTogetherText) and consumedMarker(self.directory, name: KilledTogetherText)
+			if not isKilled and not text.contains(PanicTogetherText) then continue 'documents'
 			self.begins(WorkKind.check, root: Option.some(directoryOf(uri)), of: [uri.clone()])
 			printError(AskedMark)
 			printError(PassMark)
 			printError(stageMark(1, module: "a"))
 			printError(stageMark(2, module: "b"))
+			if isKilled then killed()
 			panic("a check of {uri} as the compiler usually runs")
 		end 'documents'
 	end 'diesTogether'

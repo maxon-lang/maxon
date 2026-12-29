@@ -1,5 +1,7 @@
 let EndedServingCaseDirName = "relay-ended-while-serving"
 
+let EndedTrialDocument = "other/held.maxon"
+
 let EndedServingToldNeedle = "the session was replayed in a new compiler, which did not end, so the service goes on"
 
 test 'relay: a compiler ended from outside while it serves is replayed, and told of each time'
@@ -32,3 +34,55 @@ function startedAgainAfterEachKill(mutates client LspClient, caseDir FilePath) r
 	_ = try relayHoverRefusal(client, uri: uri)
 	return (refusal, first, published, try client.awaitWarning(), relayStarts(caseDir).count())
 end 'startedAgainAfterEachKill'
+
+// Where a system tells the parent of a kill no more than an exit code, a kill is a death of the compiler's own.
+test 'relay: a request that an end from outside cut off is asked again, with nothing changed'
+	let caseDir = stagedRelayCase("relay-ended-at-a-hover")
+	installRelaySlot(caseDir, generation: 1)
+	var client = LspClient.start(routing: SessionRouting.routedOnInitialize)
+	if let answer = try hoveredAgainAfterAKill(client, caseDir: caseDir) 'observed'
+		client.release()
+		harness.discardStagedDir(caseDir)
+		let expected = relayHeldRequestText("textDocument/hover") if relayKillLooksLikeAnExit() else AnsweredText
+		try Expect.equal(answer, expected: expected, message: "the hover was not asked again after an end from outside, or was after one that looks like the compiler's own.")
+	end 'observed' else (e) 'failed'
+		try abandonedStagedSession(client, staged: caseDir, failure: e, doing: IncompleteSessionDoing)
+	end 'failed'
+end 'relay: a request that an end from outside cut off is asked again, with nothing changed'
+
+function hoveredAgainAfterAKill(mutates client LspClient, caseDir FilePath) returns String throws LspClientError
+	let uri = try openedOnTheFirstSlot(client, caseDir: caseDir, document: harness.OneFileName, text: "served")
+	armRelayKillOnHover(caseDir)
+	_ = try relayHoverRefusal(client, uri: uri)
+	_ = try client.awaitWarning()
+	return try relayHoverText(client, uri: uri)
+end 'hoveredAgainAfterAKill'
+
+test 'relay: a trial that something else ends is made again, and the edit that it tried is served'
+	let caseDir = stagedRelayCase("relay-ended-trial")
+	installRelaySlot(caseDir, generation: 1)
+	var client = LspClient.start(routing: SessionRouting.routedOnInitialize)
+	if let observed = try triedAgainAfterAKill(client, caseDir: caseDir) 'observed'
+		client.release()
+		harness.discardStagedDir(caseDir)
+		try expectRelay(observed, expected: ["generation 1 saw: fixed", "6"], otherwiseMeans: ["the edit was not served after the trial of it was ended.", "the compiler was not started once more for the end from outside."])
+	end 'observed' else (e) 'failed'
+		try abandonedStagedSession(client, staged: caseDir, failure: e, doing: IncompleteSessionDoing)
+	end 'failed'
+end 'relay: a trial that something else ends is made again, and the edit that it tried is served'
+
+// triedAgainAfterAKill edits the document once more where a kill looks like the compiler's own exit, after which a trial waits for a
+// change.
+function triedAgainAfterAKill(mutates client LspClient, caseDir FilePath) returns StringArray throws LspClientError
+	let other = try openedOnTheFirstSlot(client, caseDir: caseDir, document: harness.OneFileName, text: "fine")
+	let uri = relayUri(caseDir, document: EndedTrialDocument)
+	try client.openDocument(uri, content: RelayPanicOnCheckText)
+	_ = try awaitRelayOnly(client, uri: uri, message: relayHeldText(relayRoot(caseDir, document: EndedTrialDocument)))
+	_ = try awaitRelayAnswer(client, uri: other)
+	_ = try client.takeLogMessages(RelayDeathNeedle)
+	armRelayKillAfterAnswer(caseDir, killed: 1)
+	try client.changeDocument(uri, content: "fixed", version: 2)
+	_ = try client.awaitLogMessage(RelayDeathNeedle)
+	if relayKillLooksLikeAnExit() then try client.changeDocument(uri, content: "fixed", version: 3)
+	return [relayFirstMessage(try awaitFakePublish(client, uri: uri, generation: 1, text: "fixed")), "{relayStarts(caseDir).count()}"]
+end 'triedAgainAfterAKill'

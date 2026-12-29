@@ -1578,14 +1578,16 @@ Each end is reported in a `window/logMessage`, with what the compiler wrote to i
 end. A message that tells of an end calls it a defect of the compiler, but for one that the system says something else brought, such
 as a kill on Linux or macOS. The replay checks every open document's project twice, first with one task at a time and then as the compiler
 usually runs, and records what it is at, so what is told of its end names the stage, and the function, file and line or the module
-(``while checking /work/app, lowering `total`, /work/app/sum.maxon:12``). A compiler that replays and writes nothing for 120 seconds is ended,
-which counts as an end of its own. What follows depends on the replay:
+(``while checking /work/app, lowering `total`, /work/app/sum.maxon:12``). After an end that something else brought, the first replay
+checks each project once, as the compiler usually runs, and records nothing; only where that one ends too does the next one check twice
+and record. A compiler that records and writes nothing for 120 seconds while it compiles is ended, which counts as an end of its own; a
+project file's program that it runs may be silent for longer. What follows depends on the replay:
 
-- **It does not end.** The service goes on, and the user is told once, in a `window/showMessage`, with what the compiler was at, and that
-  no module can be named.
-- **It ends as it runs as usual, and not with one task at a time.** The death may be a fault of order. The session goes on with one task at a
-  time, which is slower, until another version of the compiler takes over, and a `window/showMessage` says so and names the modules that
-  were being compiled.
+- **It does not end.** The service goes on, and the user is told once, in a `window/showMessage`, with what the compiler was at and,
+  where the replay recorded, that no module can be named.
+- **It ends by itself as it runs as usual, and not with one task at a time.** The death may be a fault of order. The session goes on with
+  one task at a time, which is slower, until another version of the compiler takes over, and a `window/showMessage` says so and names the
+  modules that were being compiled.
 - **It ends, and a second one without maxon's disk cache does not.** The session goes on without the cache
   (`MAXON_RUN_CACHE_ROOT=off`), and a `window/showMessage` says so. `maxon cache clear` empties the cache.
 - **Both end.** The project that the compiler was checking is held: it is not checked until one of its files changes, each of its open
@@ -1595,18 +1597,24 @@ which counts as an end of its own. What follows depends on the replay:
 - **Both end while they check no project that the relay knows of.** This is also so for a compiler too old to say what it is at.
   Nothing is checked until a file changes, and every open document says so.
 
-A change of a held document, of a file of its project on the disk, or of which of its documents are open starts one more compiler beside
-the one that serves. It is given the last text of every open document, but for those of another held project that nothing changed since
-it last ended a compiler. If it does not end, each held project that it was given is served again, with all its documents; if it does,
-the project that it was checking stays held. A document opened in a held project is held until it was tried so. Once three such
-compilers in a row were started for one held project by files on the disk alone, the next is started only when a document of it is
-edited, opened or closed, which a line of the log says; the same holds where nothing is checked. A file that a held project reads from
-outside its own directory, such as one of a dependency, is not known to be read by it: edit, open or close one of the project's
-documents after such a file changed.
+An end that something else brought, such as a kill, says nothing of the order of tasks, of the disk cache, of the request that the
+compiler was at or of the text it was given, and nothing is concluded from it: the session is replayed as before, and the request may be
+asked again. Ends are counted all the same, as the system may end the compiler for the memory that a project takes: the third in a row at
+one project holds that, the third at one request refuses it, and after three replays in a row that end at no project that the relay knows
+of nothing is checked until a file changes.
 
-A request that ends the compiler is not asked again on the same document until that changes, and is answered with error `-32801` that
-names it. At the third end in a row at the same method on the same document, with no such request answered between them, it is not
-asked again until the document is closed and opened again, and the message that tells of that end says so. Every other request, and
+A change of a held document, of a file of its project on the disk, or of which of its documents are open starts one more compiler beside
+the one that serves. It is given the last text of every open document, but for those of another held project that nothing changed since it
+last ended a compiler. If it does not end, each held project that it was given is served again, with all its documents; if it does, the
+project that it was checking stays held, but where something else ended it, it is started again, three times at most. A document opened in
+a held project is held until it was tried so. Once three such compilers in a row were started for one held project by files on the disk
+alone, the next is started only when a document of it is edited, opened or closed, which a line of the log says; the same holds where
+nothing is checked. A file that a held project reads from outside its own directory, such as one of a dependency, is not known to be read
+by it: edit, open or close one of the project's documents after such a file changed.
+
+A request at which the compiler ends by itself is not asked again on the same document until that changes, and is answered with error
+`-32801` that names it. At the third end in a row at the same method on the same document, with no such request answered between them, it
+is not asked again until the document is closed and opened again, and the message that tells of that end says so. Every other request, and
 that one on another document, is served as before.
 
 An edit that ends the compiler where the replay, which is given the last text, does not is told of twice; at the third such end in a row

@@ -8,31 +8,37 @@ let NowServedReportNeedle = "now served by"
 // and the relay waits it after the end of a start, which came after the start began.
 let FirstRestartPauseMs = 10 as DurationMs
 
+// endedStarts is how many starts end before the relay starts no more: the one that serves, and three replays, of which the third is not made
+// where a kill looks like the compiler's own exit, which has the second go without the disk cache.
+function endedStarts() returns Count
+	return RelayDeathsToHoldAll if relayKillLooksLikeAnExit() else RelayDeathsToHoldAll + 1
+end 'endedStarts'
+
 // Each start of the slot compiler answers initialize and is then ended by a kill, as a watchdog or an out-of-memory killer ends one that
 // fails the same way each time it starts, so that the relay knows of no work to hold; the start after the last of them serves.
-test 'relay: a compiler ended each time just after its first message is started three times, on a pause that doubles, and again at a change'
+test 'relay: a compiler ended each time just after its first message is started three times at least, on a pause that doubles, and again at a change'
 	let caseDir = stagedRelayCase(EndedAfterAnswerCaseDirName)
 	installRelaySlot(caseDir, generation: 1)
-	armRelayKillAfterAnswer(caseDir, killed: RelayDeathsToHoldAll)
+	armRelayKillAfterAnswer(caseDir, killed: endedStarts())
 	var client = LspClient.start(routing: SessionRouting.routedOnInitialize)
 	if let observed = try servedAfterTheKills(client, caseDir: caseDir) 'observed'
 		let starts = relayStarts(caseDir)
 		client.release()
 		harness.discardStagedDir(caseDir)
 		try Expect.contains(observed.0, needle: RelayHeldAllNeedle, message: "a request was not refused with why nothing is served after each start ended.")
-		try Expect.equal(observed.1, expected: RelayDeathsToHoldAll, message: "the compiler was not started once for the session and twice for its replays.")
+		try Expect.equal(observed.1, expected: endedStarts(), message: "the compiler was not started once for the session, and for as many replays as may end in a row.")
 		try Expect.equal(observed.2, expected: "generation 1 saw: {EndedAfterAnswerDocumentText}", message: "a change did not start the compiler again.")
 		try Expect.equal(observed.3, expected: 0, message: "a version of the compiler that had served was reported as newly serving at a start after a kill.")
 		try requireDoublingPauses(starts)
 	end 'observed' else (e) 'failed'
 		try abandonedStagedSession(client, staged: caseDir, failure: e, doing: IncompleteSessionDoing)
 	end 'failed'
-end 'relay: a compiler ended each time just after its first message is started three times, on a pause that doubles, and again at a change'
+end 'relay: a compiler ended each time just after its first message is started three times at least, on a pause that doubles, and again at a change'
 
 function servedAfterTheKills(mutates client LspClient, caseDir FilePath) returns (String, ElementIndex, String, ElementIndex) throws LspClientError
 	let uri = relayUri(caseDir, document: harness.OneFileName)
 	try relayBegun(client, caseDir: caseDir)
-	for _ in 0 upto RelayDeathsToHoldAll 'deaths'
+	for _ in 0 upto endedStarts() 'deaths'
 		_ = try client.awaitLogMessage(RelayDeathNeedle)
 	end 'deaths'
 	let refused = try relayHoverText(client, uri: uri)
@@ -46,7 +52,7 @@ end 'servedAfterTheKills'
 // that no load can break: a relay that started an ended compiler again at once, in a busy loop, breaks it.
 function requireDoublingPauses(starts RelayStarts) throws TestFailure
 	var pause = FirstRestartPauseMs
-	for at in 1 upto RelayDeathsToHoldAll 'eachStart'
+	for at in 1 upto endedStarts() 'eachStart'
 		let later = try starts.get(at) otherwise panic("the gate could not run — the slot compiler recorded too few starts.")
 		let earlier = try starts.get(at - 1) otherwise panic("the gate could not run — the slot compiler recorded too few starts.")
 		let gap = try (later.began - earlier.began) as DurationMs otherwise panic("the gate could not run — the slot compiler recorded a start before the one it followed.")
