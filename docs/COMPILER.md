@@ -7549,7 +7549,9 @@ key of the system's (`threadWatched`: `pthread_setspecific`, on Windows fiber-lo
 that ends there ends the worker (`threadEnded`), since the call can never come back. The mark is put back as C comes back, so a thread that ends in peace ends alone.
 On macOS the mark stands for the whole of the thread's outermost callback (`entryMayBeCancelled`, of each system's file): the thread waits there by `recvfrom` and
 `pthread_cond_wait`, at which `pthread_cancel` ends it and unwinds no frame. On Linux it waits by system calls of the runtime's, at which no thread is cancelled, and an end at
-another instruction unwinds the entry's frame, whose handler ends the worker. No system tells of a thread that Windows' `TerminateThread` ends.
+another instruction unwinds the entry's frame, whose handler ends the worker. No system tells of a thread that Windows' `TerminateThread` ends. Nor does any tell
+of one that ends in its entry on Linux with no unwinding that reaches that handler: by the bare `exit` of a signal's handler, or by a cancel of the
+asynchronous type. Such a thread keeps the turn, and the call that waits for it ends by its deadline or by an ender.
 
 What the program cannot answer ends the worker at once: `rt.foreign.entered` looks, of a thread that has a row, whether C runs on it at all (it does not
 on the serving one during a load, a look up and the close, nor on any while the worker itself works for a callback, which a handler of a signal may
@@ -7723,7 +7725,9 @@ section ever ends. So that thread's end is the worker's, and the program is told
   name that the kernel keeps of an ended process, which is the loader's for a worker. Any other is reaped at the close, and holds its id and the
   number of its group until then. Of a program that the same loader ran, and that ended before the reaper looked at it, such a kernel's status is the first
   thread's. Of a worker that its library has renamed, whose serving thread ended alone and whose process another thread ended before the reaper looked, the
-  status told is the process's and not that thread's. Of a group that the reaped process led, the close takes the terminal back where no process has its number.
+  status told is the process's and not that thread's. Of a group that the reaped process led, the close takes the terminal back where no process has its number. No system
+  sets the terminal's group only where it is still the one that was looked at, so a group that another process puts in front in between loses the
+  terminal to the program.
   The watch may be over with the thread alive too: the kernel had no memory for the lock, or said in the middle
   of the worker's `execve` that its holder was gone. So where the look finds the thread serving, a new watch starts after a pause, and where it cannot
   tell, for want of a descriptor say, it looks again after a time that doubles up to a tenth of a second (`foreignServerLooked`). The pause before a new watch grows from each to the next. The status that a `stat` has is 0 where the kernel keeps it from the reaper, so
@@ -7824,7 +7828,9 @@ in steps, so that memory the system refuses is `tooLarge` and no `SIGBUS`; and b
 socket pair wakes each side. The start is an attached run of `linux_subprocess.maxon`, with the program's current directory, environment and
 standard streams, whose child keeps the section's and the socket's descriptors and whose reaper ends the worker and all that it started
 with the program; `close` ends what is left of that tree. The program's wait polls the socket and the run's relay, and only the run
-says that the worker has ended.
+says that the worker has ended. The worker looks that the descriptors of its socket and its section are still of what they were (`servedIdentified`) before
+it uses one. A library that closes one between that look and the use, and opens a file that gets its number, has the wake, or the memory that is asked
+for, go to its own file.
 
 The entry's branch into the role comes before the thread's context is set, and the role runs inside `__libc_start_main`, where the word
 that names a context is libc's own. So the runtime's worker code takes its memory from the system, panics nowhere and calls C through stubs
@@ -9500,7 +9506,10 @@ output and exit code are its own, a violation exits with 4 and a program that ou
     thousand times that of another harness, has a share of 1. The meetings of a program and its foreign library's worker have a share of 4,
     since a few hundred seeds find some of their plants once: a side that looks by a load whether the other sleeps. The harness of the ends of such a worker has
     none: an equal part finds the rarest of its plants, a reaper that ends without the worker, about ten times. Nor has that of its threads and their turn, whose
-    rarest plant, a reply lost as the worker ends by itself, about one seed in sixty finds. The lane refuses (exit 2) where there is no harness,
+    rarest plant, a reply lost as the worker ends by itself, about one seed in sixty finds. The harness of one call in which a
+    deadline, an ender, a callback and the close meet has none either: half of an equal part finds each of its plants. It judges the time of a call by a
+    clock that C reads, not by the runtime's count. It draws the shape of each
+    meeting from `getrandom`, and its `judges` count the runs that came to each outcome. The lane refuses (exit 2) where there is no harness,
     where the shares pass 100, where they fall short of it and every harness has one, where they come to 100 and a harness has
     none, or where a program below `tests/runtime` has a refused directive. With `--harness=NAME` every seed runs the one harness
     of that name, whatever its share; the lane refuses a name that no harness has (exit 2).
