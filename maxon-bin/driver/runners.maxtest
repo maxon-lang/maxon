@@ -65,6 +65,7 @@ test 'the launcher of a run through WSL starts the program it is given and ends 
 			leftRunning(_, running) gives panic("runners: the launched program left {running.joined(separator: ", ")} running")
 			cannotStart(reason) gives panic("runners: the launcher is reported as not started: {reason}")
 			timedOut(report) gives panic("runners: the launched program outlived its deadline: {report}")
+			lost(report) gives panic("runners: the launched program lost its exit code: {report}")
 		end 'run'
 		let code = target.shellExitCodeOf(out.status)
 		if code != launchedExit or out.stdout != "{program}\n{launchedArgument}\n" then panic("runners: the launched program ended with exit {code}, stdout {out.stdout} and stderr {out.stderr}")
@@ -517,13 +518,25 @@ function runOnce(name String, source String, deadlineMs Count, what String, targ
 	return run
 end 'runOnce'
 
+// endOfRun says how a run ended, for a test that wanted another end.
+function endOfRun(run ExecutableRun) returns String
+	return match run 'run'
+		ran(out) gives "ran, exit {target.shellExitCodeOf(out.status)}: {out.stdout}{out.stderr}"
+		leftRunning(_, running) gives "left {running.joined(separator: ", ")} running"
+		cannotStart(reason) gives "did not start: {reason}"
+		timedOut(report) gives "outlived its deadline: {report}"
+		lost(report) gives "lost its exit code: {report}"
+	end 'run'
+end 'endOfRun'
+
 // timedOutOf is the report of a run of what that the deadline ended, which the run must be.
-function timedOutOf(consumes run ExecutableRun, what String) returns String
-	return match consumes run 'run'
-		ran(out) gives panic("runners: {what} ended by itself, exit {target.shellExitCodeOf(out.status)}")
-		leftRunning(_, running) gives panic("runners: {what} left {running.joined(separator: ", ")} running")
-		cannotStart(reason) gives panic("runners: {what} did not start: {reason}")
-		timedOut(report) gives report
+function timedOutOf(run ExecutableRun, what String) returns String
+	return match run 'run'
+		timedOut(report) gives report.clone()
+		ran or
+		leftRunning or
+		cannotStart or
+		lost gives panic("runners: {what} {endOfRun(run)}")
 	end 'run'
 end 'timedOutOf'
 
@@ -723,22 +736,24 @@ test 'a fed Linux program parked at its deadline is reported through WSL with th
 end 'a fed Linux program parked at its deadline is reported through WSL with the dump of its runtime state'
 
 // notStartedReason is why a run that must not have started did not: the run of what ended some other way is a fault of the test's.
-function notStartedReason(consumes run ExecutableRun, what String) returns String
-	return match consumes run 'run'
-		ran(out) gives panic("runners: {what} ran, exit {target.shellExitCodeOf(out.status)}, where its start was refused: {out.stdout}{out.stderr}")
-		leftRunning(_, running) gives panic("runners: {what} left {running.joined(separator: ", ")} running")
-		cannotStart(reason) gives reason
-		timedOut(report) gives panic("runners: {what} outlived its deadline: {report}")
+function notStartedReason(run ExecutableRun, what String) returns String
+	return match run 'run'
+		cannotStart(reason) gives reason.clone()
+		ran or
+		leftRunning or
+		timedOut or
+		lost gives panic("runners: {what}, whose start was to be refused, {endOfRun(run)}")
 	end 'run'
 end 'notStartedReason'
 
 // exitCodeOfRan is the exit code of a run of what that ended by itself, which it must have.
-function exitCodeOfRan(consumes run ExecutableRun, what String) returns ExitCode
-	return match consumes run 'run'
+function exitCodeOfRan(run ExecutableRun, what String) returns ExitCode
+	return match run 'run'
 		ran(out) gives target.shellExitCodeOf(out.status)
-		leftRunning(_, running) gives panic("runners: {what} left {running.joined(separator: ", ")} running")
-		cannotStart(reason) gives panic("runners: {what} is reported as not started: {reason}")
-		timedOut(report) gives panic("runners: {what} outlived its deadline: {report}")
+		leftRunning or
+		cannotStart or
+		timedOut or
+		lost gives panic("runners: {what} {endOfRun(run)}")
 	end 'run'
 end 'exitCodeOfRan'
 
@@ -904,6 +919,7 @@ function compilerStdout(arguments StringArray, pins HashPins) returns String
 		leftRunning(_, running) gives panic("runners: the compiler left {running.joined(separator: ", ")} running")
 		cannotStart(reason) gives panic("runners: the compiler did not start: {reason}")
 		timedOut(report) gives panic("runners: the compiler timed out: {report}")
+		lost(report) gives panic("runners: the compiler lost its exit code: {report}")
 	end 'run'
 end 'compilerStdout'
 
@@ -1073,6 +1089,7 @@ function leftSleeper(consumes run ExecutableRun, what String) returns (String, S
 		ran(out) gives panic("runners: {what} is not reported as leaving its sleeper; it exited {target.shellExitCodeOf(out.status)}, stderr: {out.stderr}")
 		cannotStart(reason) gives panic("runners: {what} did not start: {reason}")
 		timedOut(report) gives panic("runners: {what} ran to its deadline: {report}")
+		lost(report) gives panic("runners: {what} lost its exit code: {report}")
 	end 'run'
 	if running.count() != 1 then panic("runners: {what} left one sleeper and is reported leaving {running.count()}: {running.joined(separator: ", ")}")
 	let entry = running.get(0).clone()
@@ -1151,6 +1168,7 @@ function endedKind(consumes run StartedRun) returns String
 		exited gives "exited"
 		unstarted(reason) gives reason.clone()
 		outlived gives "outlived"
+		lost gives "lost"
 	end 'run'
 end 'endedKind'
 
@@ -1171,6 +1189,7 @@ function requireWslEnd(code ExitInt, signal bool)
 		exited(ending, _, text, _) gives (ending, text)
 		unstarted(reason) gives panic("runners: WSL refused the run: {reason}")
 		outlived gives panic("runners: WSL reported a deadline")
+		lost gives panic("runners: WSL lost the exit code")
 	end 'run'
 	let expected = TerminationStatus.signalled(13) if signal else TerminationStatus.exited(code)
 	if status.description() != expected.description() or kept != "message" then panic("runners: WSL exit {code} with frame '{frame}' gave '{status.description()}', stderr '{kept}'")

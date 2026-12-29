@@ -259,6 +259,32 @@ test 'why a process did not start is the runner s own words'
 	table.assertEqStr(result.said, expected: "{couldNotLaunchPrefix}no such file", label: "what is said of a test whose process did not start")
 end 'why a process did not start is the runner s own words'
 
+// A process that loses its exit code before its first test is no program that a case can write, since no code of one runs there.
+test 'a process whose exit code was lost before any test began ran none, and each says that the code was lost'
+	let launch = lostLaunch("")
+	if launch.neverStarted() then panic("testrun: a process whose exit code was lost did not start")
+	let result = judgedOneTest(launch)
+	table.assertEqStr("{outcomeState(result.outcome)}: {result.said}", expected: "{outcomeState(UnitOutcome.didNotRun)}: {nothingStartedText}\n{lostStatusReport()}", label: "the test of a lost process that ran none")
+end 'a process whose exit code was lost before any test began ran none, and each says that the code was lost'
+
+test 'a test under way in a process whose exit code was lost crashed, and is told of the loss after what it wrote'
+	let result = judgedOneTest(lostLaunch("{beganRecordOf(0)}said\n"))
+	table.assertEqStr("{outcomeState(result.outcome)}: {result.output}", expected: "{outcomeState(UnitOutcome.crashed)}: said\n{lostStatusReport()}", label: "the test under way")
+end 'a test under way in a process whose exit code was lost crashed, and is told of the loss after what it wrote'
+
+test 'a test that told its result keeps it where the exit code of its process was lost after it'
+	for outcome in [protocolPass, protocolFail] 'told'
+		let records = testRecords(0, output: "", outcome: outcome.clone())
+		let lost = judgedOneTest(lostLaunch(records))
+		let ended = judgedOneTest(endedLaunch("{records}{endRecordOf(launchToken)}", status: TerminationStatus.exited(0)))
+		table.assertEqStr("{outcomeState(lost.outcome)}: {lost.said}", expected: "{outcomeState(ended.outcome)}: {ended.said}", label: "the result told before the loss")
+	end 'told'
+end 'a test that told its result keeps it where the exit code of its process was lost after it'
+
+function lostLaunch(stderr String) returns Launch
+	return Launch.make(LaunchEnd.lost, stderr: stderr.clone(), token: launchToken.clone(), exitLeft: ast.StringList.create(0))
+end 'lostLaunch'
+
 // launchToken is the token of every launch that the tests make.
 let launchToken = "7-2"
 

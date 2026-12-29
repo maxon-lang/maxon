@@ -1,0 +1,85 @@
+// On Linux a run whose reaper another process has ended runs on, and its exit code is lost. Its tests are judged by what they
+// wrote, and the loss is said. Each program here ends its own reaper, which is its parent, and goes on to its own end.
+
+#if os(Linux)
+	let LostExitSpecDirName = "cli-a-run-whose-exit-code-is-lost-spec"
+
+	let LostExitTestDirName = "cli-a-run-whose-exit-code-is-lost-test"
+
+	let LostExitAnchor = "anchor"
+
+	let LostExitFile = "lost.maxtest"
+
+	// lostExitTest is a test that ends its reaper and then does last.
+	function lostExitTest(name String, last StringArray) returns StringArray
+		var lines = ["test '{name}'"]
+		for statement in harness.reaperEndingStatements() 'ending'
+			lines.push("\t{statement}")
+		end 'ending'
+		for statement in last 'after'
+			lines.push("\t{statement}")
+		end 'after'
+		lines.push("end '{name}'")
+		lines.push("")
+		return lines
+	end 'lostExitTest'
+
+	function ranLostExitTests(consumes lines StringArray, words StringArray) returns MxCollectedOutput
+		let staged = harness.CommandCase.stagedIn(LostExitTestDirName, files: [harness.TreeFile.make(LostExitFile, content: harness.sourceText(lines))])
+		let ran = staged.runWithEnvironment(testRunArguments(words), overrides: harness.pinnedHashOverrides())
+		staged.discard()
+		return ran.clone()
+	end 'ranLostExitTests'
+
+	// expectLossSaid holds a run to exit 1, and to say on standard error whose exit code was lost and why.
+	function expectLossSaid(ran MxCollectedOutput) throws TestFailure
+		try Expect.contains(ran.stderr, needle: "test: {LostExitFile}: {harness.lostExitText(harness.UnreportedHelperReason)}\n", message: "the run says which file lost its exit code: {ran.stdout}{ran.stderr}")
+		try Expect.isTrue(ran.status.exitCode().holds(1), message: "a run that lost the exit code of a process, and so its leak verdict, fails: {ran.stdout}{ran.stderr}")
+	end 'expectLossSaid'
+
+	function expectLostExitSpec(directives StringArray) throws TestFailure
+		var statements = ["print(\"{LostExitAnchor}\\n\")"]
+		statements.append(harness.reaperEndingStatements())
+		statements.push("return 0")
+		let program = harness.functionSource("main", statements: statements)
+		let lost = harness.specCase("lost.exit", directives: directives, source: program, blocks: [harness.exitCodeBlock(0), harness.stdoutBlock(LostExitAnchor)])
+		let staged = harness.StagedSpecs.stage(LostExitSpecDirName, files: [harness.specFile("lost", cases: [lost])])
+		let ran = harness.ranSpecTest(staged, arguments: StringArray.create(0))
+		staged.discard()
+		try Expect.contains(ran.stdout, needle: harness.lostExitText(harness.UnreportedHelperReason), message: "the case says that its exit code was lost: {ran.stdout}{ran.stderr}")
+		try Expect.isTrue(ran.status.exitCode().holds(1), message: "a case whose exit code is lost fails: {ran.stdout}{ran.stderr}")
+	end 'expectLostExitSpec'
+
+	test 'spec-test says that the exit code of a collected run whose reaper ended was lost'
+		try expectLostExitSpec(StringArray.create(0))
+	end 'spec-test says that the exit code of a collected run whose reaper ended was lost'
+
+	test 'spec-test says that the exit code of a fed run whose reaper ended was lost'
+		try expectLostExitSpec(["stdin: after \"{LostExitAnchor}\""])
+	end 'spec-test says that the exit code of a fed run whose reaper ended was lost'
+
+	test 'tests that told their results before an exit code was lost keep them, and the run fails'
+		var lines = lostExitTest("ends its reaper", last: StringArray.create(0))
+		lines.append(["test 'runs after it'", "end 'runs after it'"])
+		let ran = ranLostExitTests(lines, words: StringArray.create(0))
+		try Expect.contains(ran.stdout, needle: "\n 2 pass\n 0 fail\n", message: "both tests passed: {ran.stdout}{ran.stderr}")
+		try expectLossSaid(ran)
+	end 'tests that told their results before an exit code was lost keep them, and the run fails'
+
+	test 'a test under way in a process whose exit code is lost has crashed, and the tests after it run'
+		var lines = lostExitTest("ends its reaper and dies", last: ["panic(\"and then dies\")"])
+		lines.append(["test 'runs after it'", "end 'runs after it'"])
+		let ran = ranLostExitTests(lines, words: StringArray.create(0))
+		try Expect.contains(ran.stdout, needle: "CRASHED  {LostExitFile} > ends its reaper and dies\n", message: "the test under way crashed: {ran.stdout}{ran.stderr}")
+		try Expect.contains(ran.stdout, needle: "  {harness.lostExitText(harness.UnreportedHelperReason)}\n", message: "its report says that the exit code was lost: {ran.stdout}{ran.stderr}")
+		try Expect.contains(ran.stdout, needle: "and then dies", message: "its report has what it wrote: {ran.stdout}{ran.stderr}")
+		try Expect.contains(ran.stdout, needle: "\n 1 pass\n 1 fail\n", message: "the test after it passed: {ran.stdout}{ran.stderr}")
+		try expectLossSaid(ran)
+	end 'a test under way in a process whose exit code is lost has crashed, and the tests after it run'
+
+	test 'a JSON report of a run that lost an exit code keeps each result, and the run fails'
+		let ran = ranLostExitTests(lostExitTest("ends its reaper", last: StringArray.create(0)), words: ["--json"])
+		try Expect.contains(ran.stdout, needle: "\"failed\":0", message: "the result told before the loss is kept: {ran.stdout}{ran.stderr}")
+		try expectLossSaid(ran)
+	end 'a JSON report of a run that lost an exit code keeps each result, and the run fails'
+#endif

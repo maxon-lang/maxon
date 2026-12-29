@@ -890,22 +890,25 @@ type DapServer implements debugger.SessionClient
 	end 'ended'
 
 	// giveVerdict says what `maxon test` says of a launched test that did not pass, and gives its verdict: by how its process
-	// ended, or, exitLost, as of a process whose status is lost.
+	// ended, or, exitLost, as of a process whose exit code is lost.
 	function giveVerdict(mutates self, exitLost bool)
 		var held = exchange(test, value: HeldTest.none).unwrap()
 		var result as UnitResult
+		var verdict as TestVerdict
 		if exitLost 'lost'
-			result = held.launched.judgedLost()
+			result = held.launched.judgedLost(held.output.walk)
+			verdict = lostVerdictFor(result.outcome)
 		end 'lost' else 'ran'
 			if not programEnd.isSome() then panic("dap: the launched test's process ended, and the session did not tell how")
 			result = held.launched.judged(held.output.walk, ending: programEnd.clone().unwrap())
+			verdict = testVerdictFor(result.outcome)
 		end 'ran'
 		if result.isFailure() 'failed'
 			let said = failureText(held.launched.tested.display, result: result, shown: result.said, color: false)
 			self.event("output", body: consoleBody(said.trimEnd()))
 		end 'failed'
 		self.event("output", body: consoleBody(deadlineNotJudgedText))
-		self.event("maxonTestVerdict", body: testVerdictBody(testVerdictFor(result.outcome).name))
+		self.event("maxonTestVerdict", body: testVerdictBody(verdict.name))
 	end 'giveVerdict'
 
 	function respond(mutates self, request DapRequest, body String)

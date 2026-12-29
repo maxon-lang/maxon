@@ -43,6 +43,13 @@ function testVerdictFor(outcome UnitOutcome) returns TestVerdict
 	end 'which'
 end 'testVerdictFor'
 
+// lostVerdictFor is the verdict of a test whose process's exit code is lost: one that told a pass is not known to have passed,
+// since the leak verdict went with the code.
+function lostVerdictFor(outcome UnitOutcome) returns TestVerdict
+	let told = testVerdictFor(outcome)
+	return TestVerdict.errored if told == TestVerdict.passed else told
+end 'lostVerdictFor'
+
 // endedItself is whether a process that ended came to its end: main returned, or the program called Process.exit, whatever the
 // code. The record it wrote last says so, and a panic, a fault or a kill by the system leaves none; the exit code decides nothing,
 // since a test may set any. A signal is a death even past the record.
@@ -103,6 +110,7 @@ function judgedLaunch(reruns AloneRuns, group TestGroup, expected Indices, launc
 		var result = unitResultOf(group, index: index, outcome: UnitOutcome.didNotRun, nanos: 0, output: stray)
 		if stray == "" then result.adds(nothingStartedText)
 		if launch.neverStarted() then result.states(stray)
+		if launch.lostExit() then result.adds(lostStatusReport())
 		settled.push(result)
 	end 'each'
 	return LaunchJudgement.make(settled, unreached: Indices.create(0))
@@ -121,13 +129,18 @@ end 'unitResultOf'
 // the last of them had ended fails that one, since no other can be named and a run of each alone need not repeat it, while one in
 // a test that never ended is that test's crash already (resultFor), which is told of the death only where it has no output to
 // show for it; a process that came to its end may show faults that name no test, what it left behind only where it reached every
-// test and each passed.
+// test and each passed. A process whose exit code was lost and that did not come to its end failed no test that had told its
+// result, since nothing says how it ended, and the test under way is told of the loss.
 function withProcessEnd(reruns AloneRuns, group TestGroup, consumes results UnitResults, launch Launch, walk StreamWalk, reachedAll bool) returns UnitResults
 	var settled = results
+	if launch.lostExit() and not walk.completed 'lostUnderWay'
+		if not walk.lastUnended() then return settled
+		return withWordsOf(settled, index: walk.lastIndex(), words: lostStatusReport())
+	end 'lostUnderWay'
 	let death = launch.deathReport(walk)
 	if death.isSome() 'died'
 		if walk.observed.count() == 0 then return settled
-		let last = walk.observed.get(walk.observed.count() - 1).index
+		let last = walk.lastIndex()
 		if walk.lastUnended() and hasOutput(settled, index: last) then return settled
 		return withDeathOf(settled, index: last, report: death.unwrap())
 	end 'died'
@@ -156,6 +169,16 @@ function withDeathOf(results UnitResults, index Count, report String) returns Un
 	end 'results'
 	return updated
 end 'withDeathOf'
+
+function withWordsOf(results UnitResults, index Count, words String) returns UnitResults
+	var updated = UnitResults.create(0)
+	for result in results 'results'
+		var told = result.clone()
+		if told.index == index then told.adds(words)
+		updated.push(told)
+	end 'results'
+	return updated
+end 'withWordsOf'
 
 // withDeath is the result of a test whose process died: a crash after what the test wrote, but a failure of the test's own
 // stays the failure it is.

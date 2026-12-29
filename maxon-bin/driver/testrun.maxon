@@ -1349,12 +1349,13 @@ end 'Observed'
 typealias ObservedList = Array with Observed
 
 // LaunchEnd is how a start of the executable of tests ended: the process ended, by its own exit or by a signal, its deadline
-// ended it, or it could not start, with the reason.
+// ended it, it could not start, with the reason, or it ran and its exit code was lost.
 union LaunchEnd
 	ran(status TerminationStatus)
 	// survivors is what a tree that the deadline's end did not wholly end adds to the report (survivorsNote).
 	outlived(survivors String)
 	unstarted(problem String)
+	lost
 end 'LaunchEnd'
 
 // Launch is what one start of the executable of tests gave: how it ended and its standard error. token is the one its command
@@ -1380,7 +1381,8 @@ type Launch
 		return match ending 'ending'
 			outlived gives true
 			ran or
-			unstarted gives false
+			unstarted or
+			lost gives false
 		end 'ending'
 	end 'hitDeadline'
 
@@ -1388,15 +1390,27 @@ type Launch
 		return match ending 'ending'
 			unstarted gives true
 			ran or
-			outlived gives false
+			outlived or
+			lost gives false
 		end 'ending'
 	end 'neverStarted'
+
+	// lostExit is whether the process ran and its exit code was lost, and with it the leak verdict that the code carries.
+	function lostExit() returns bool
+		return match ending 'ending'
+			lost gives true
+			ran or
+			outlived or
+			unstarted gives false
+		end 'ending'
+	end 'lostExit'
 
 	function survivors() returns String
 		return match ending 'ending'
 			outlived(survivors) gives survivors.clone()
 			ran or
-			unstarted gives ""
+			unstarted or
+			lost gives ""
 		end 'ending'
 	end 'survivors'
 
@@ -1404,7 +1418,8 @@ type Launch
 	function outsideTests(walk StreamWalk) returns String
 		return match ending 'ending'
 			ran or
-			outlived gives walk.stray.joined(separator: "\n")
+			outlived or
+			lost gives walk.stray.joined(separator: "\n")
 			unstarted(problem) gives problem.clone()
 		end 'ending'
 	end 'outsideTests'
@@ -1414,7 +1429,8 @@ type Launch
 		return match ending 'ending'
 			ran(status) gives endedItself(status, walk: walk) and target.shellExitCodeOf(status) as Count == backend.leakExitCode
 			outlived or
-			unstarted gives false
+			unstarted or
+			lost gives false
 		end 'ending'
 	end 'leaked'
 
@@ -1425,12 +1441,13 @@ type Launch
 	end 'leakFault'
 
 	// deathReport is the report of a process that died, with how the system says it ended and what it wrote of its end, or none
-	// for one that came to its end, outlived its deadline or never ran.
+	// for one that came to its end, outlived its deadline, never ran or whose exit code was lost, of which nothing says how it ended.
 	function deathReport(walk StreamWalk) returns Option with String
 		return match ending 'ending'
 			ran(status) gives Option.some(deathText(target.endWords(status), walk: walk)) if not endedItself(status, walk: walk) else Option.none
 			outlived or
-			unstarted gives Option.none
+			unstarted or
+			lost gives Option.none
 		end 'ending'
 	end 'deathReport'
 end 'Launch'
@@ -1574,6 +1591,10 @@ function launchTests(plan LaunchPlan, group TestGroup, indices Indices) returns 
 	if problem.isSome() then return Launch.unstarted(problem.unwrap())
 	var launch = runLaunch(plan, directory: group.directory, select: select, token: token, outside: outside, inside: inside)
 	discardPair(plan.scratch.scratches, outside: outside, inside: inside, left: launch.leftovers)
+	if launch.lostExit() 'lost'
+		printError("{commandline.testCommandName}: {group.display}: {lostStatusReport()}\n")
+		try plan.board.clone().exitLost() otherwise panic("test: the board ended before the run")
+	end 'lost'
 	return launch
 end 'launchTests'
 
@@ -1613,6 +1634,7 @@ function runLaunch(plan LaunchPlan, directory String, select String, token Strin
 		exited(status, _, stderr, left) gives Launch.make(LaunchEnd.ran(status), stderr: stderr, token: token.clone(), exitLeft: left)
 		unstarted(reason) gives Launch.unstarted(reason)
 		outlived(survivors, _, stderr) gives Launch.make(LaunchEnd.outlived(survivors), stderr: stderr, token: token.clone(), exitLeft: ast.StringList.create(0))
+		lost(_, stderr) gives Launch.make(LaunchEnd.lost, stderr: stderr, token: token.clone(), exitLeft: ast.StringList.create(0))
 	end 'started'
 end 'runLaunch'
 
@@ -1835,6 +1857,13 @@ type StreamWalk
 		return count > 0 and not observed.get(count - 1).ended
 	end 'lastUnended'
 
+	// lastIndex is the run index of the last test that began, of a process in which one did.
+	function lastIndex() returns Count
+		let count = observed.count()
+		if count == 0 then panic("test: a process in which no test began has no last one")
+		return observed.get(count - 1).index
+	end 'lastIndex'
+
 	// endText is what a process that died wrote of its end, or where it wrote nothing of one, all that it wrote outside any test.
 	function endText() returns String
 		if dying.count() > 0 then return dying.joined(separator: "\n")
@@ -1970,9 +1999,11 @@ end 'ShardRun'
 type BoardReport
 	var files as UnitResultFiles
 	var bailed as bool
+	// lostExit is whether a process of the run lost its exit code, which fails it.
+	var lostExit as bool
 
-	static function make(consumes files UnitResultFiles, bailed bool) returns BoardReport
-		return BoardReport{files: files, bailed: bailed}
+	static function make(consumes files UnitResultFiles, bailed bool, lostExit bool) returns BoardReport
+		return BoardReport{files: files, bailed: bailed, lostExit: lostExit}
 	end 'make'
 end 'BoardReport'
 
@@ -2005,6 +2036,7 @@ service TestBoard has stopPolicy Drain
 	var showTiming as bool
 	var files as UnitResultFiles
 	var launches as Count
+	var lostExit as bool
 	// progress is what the run's writer of its progress is told of each shard's results.
 	var progress as TestProgressHandle
 
@@ -2013,7 +2045,7 @@ service TestBoard has stopPolicy Drain
 		for group in shardGroup 'slots'
 			shards.push(ShardSlot.waiting(group))
 		end 'slots'
-		return Self{progress: progress, shards: shards, order: order, emitted: 0, failures: 0, bails: flags.bails, bailAfter: flags.bailAfter, bailed: false, json: flags.json, color: color, showTiming: flags.showTiming, files: UnitResultFiles.create(0), launches: 0}
+		return Self{progress: progress, shards: shards, order: order, emitted: 0, failures: 0, bails: flags.bails, bailAfter: flags.bailAfter, bailed: false, json: flags.json, color: color, showTiming: flags.showTiming, files: UnitResultFiles.create(0), launches: 0, lostExit: false}
 	end 'create'
 
 	// claim is whether the shard may run: not once --bail's count of failures is reached, which settles it with no result.
@@ -2042,9 +2074,13 @@ service TestBoard has stopPolicy Drain
 		self.done(shard)
 	end 'settle'
 
+	export function exitLost(mutates self)
+		lostExit = true
+	end 'exitLost'
+
 	// report is the results of the run, once every shard has settled.
 	export function report(mutates self) returns BoardReport
-		return BoardReport.make(exchange(files, value: UnitResultFiles.create(0)), bailed: bailed)
+		return BoardReport.make(exchange(files, value: UnitResultFiles.create(0)), bailed: bailed, lostExit: lostExit)
 	end 'report'
 
 	function done(mutates self, shard Count)
@@ -2150,7 +2186,8 @@ function runBuiltTests(exe String, root String, groups TestGroups, selected Sele
 		if manual != "" then print("{manual}\n")
 		print(notes.text(color))
 	end 'text'
-	if notes.vectorNotRun.isSome() then return 1
+	// A process that lost its exit code lost its leak verdict with it, so no run that had one passes.
+	if notes.vectorNotRun.isSome() or report.lostExit then return 1
 	for file in report.files 'files'
 		for result in file.results 'results'
 			if result.isFailure() then return 1

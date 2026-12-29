@@ -5715,7 +5715,9 @@ launch, which no process that a test starts is given: a process without it died,
 exit code. Where its last test had ended, that test is CRASHED, or keeps its own failure, with how the process ended and what
 it wrote of its end (`withProcessEnd`, in `maxon-bin/driver/testjudge.maxon`, whose `judgedLaunch` judges a launch's tests
 for this run and for the one test that `maxon dap` launches); a test that was running when the process died and has nothing else to show says how
-the process ended too. The record comes after the exit claim, so a panic that begins as `main` ends either
+the process ended too. A process whose exit code is lost (`LaunchEnd.lost`) has no end to judge, only its records: a test
+that told its result keeps it, the one under way is CRASHED and told of the loss, each is DID NOT RUN where none began, and
+the run fails, since the leak verdict went with the code. The record comes after the exit claim, so a panic that begins as `main` ends either
 ends the process, and there is no record, or writes nothing. The executable of tests counts its allocations (`--count-allocations`), so a process that ends with a box live
 exits with the runtime's leak code, 99 (maxon's runtime has 101); a leak names no test, so as maxon's `TestExecutor` does, the
 only test of such a process is LEAKED, and with more each test that passed is run again in a process of its own

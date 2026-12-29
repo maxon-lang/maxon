@@ -342,13 +342,20 @@ end 'ProgramOutput'
 // ExecutableRun is how running an executable ended: with its output, by leaving processes running, which the run ended and which
 // fail it unless its case says it leaves just so many (expect-left-running), with its output too, by not starting, with the case
 // of the error that the start failed with, or by outliving the deadline, which ended its process tree: the report says how long
-// it had, how many processors the machine has, the worker count it ran under and what it wrote until it was ended.
+// it had, how many processors the machine has, the worker count it ran under and what it wrote until it was ended. A program that
+// ran and whose exit code was lost has no exit to judge: the report says why, and what it wrote.
 union ExecutableRun
 	ran(out ProgramOutput)
 	leftRunning(out ProgramOutput, running ast.StringList)
 	cannotStart(reason String)
 	timedOut(report String)
+	lost(report String)
 end 'ExecutableRun'
+
+// lostStatusReport is what every command says of a program that ran and whose exit code was lost.
+function lostStatusReport() returns String
+	return debugger.lostText(debugger.reaperUntoldReason)
+end 'lostStatusReport'
 
 // runExecutable runs the executable at exe as startedRun does, under the token of serial, with the assignments (NAME=VALUE) of
 // environment. runEnd, which only a test of the runner passes, ends the run as the deadline does, once the test has seen the
@@ -365,6 +372,7 @@ function executableRunOf(consumes started StartedRun, deadlineMs Count, environm
 		exited(status, stdout, stderr, left) gives programRan(status, stdout: stdout, stderr: stderr, left: left)
 		unstarted(reason) gives ExecutableRun.cannotStart(reason)
 		outlived(survivors, stdout, stderr) gives ExecutableRun.timedOut(timedOutReport(deadlineMs, environment: environment, survivors: survivors, stdout: stdout, stderr: stderr))
+		lost(stdout, stderr) gives ExecutableRun.lost("{lostStatusReport()}{streamsNote(stdout, stderr: stderr)}")
 	end 'started'
 end 'executableRunOf'
 
@@ -397,6 +405,7 @@ function runForReport(exe String, dataPath String, directory String, environment
 		leftRunning(_, running) gives ReportedRun.refused("{exe}: {leftRunningReport(programReportSubject, entries: running)}")
 		cannotStart(reason) gives ReportedRun.refused("could not run {exe}: {reason}")
 		timedOut(report) gives ReportedRun.refused("{exe}: {report}. It wrote no {wrote}: raise the deadline with {commandline.testTimeoutFlagPrefix}<ms> and run again")
+		lost(report) gives ReportedRun.refused("{exe}: {report}")
 	end 'run'
 end 'runForReport'
 
@@ -407,12 +416,13 @@ function forwardedRun(out ProgramOutput) returns ReportedRun
 end 'forwardedRun'
 
 // StartedRun is how a program that startedRun started ended: by itself, with left the processes that the end of its tree at its
-// exit ended, a `<pid> <name>` each, and why that end did not end every one; before it ran, with why; or past its deadline, which
-// ended its tree, survivors what a tree that the end did not wholly end adds to the report.
+// exit ended, a `<pid> <name>` each, and why that end did not end every one; before it ran, with why; past its deadline, which
+// ended its tree, survivors what a tree that the end did not wholly end adds to the report; or with its exit code lost.
 union StartedRun
 	exited(status TerminationStatus, stdout String, stderr String, left ast.StringList)
 	unstarted(reason String)
 	outlived(survivors String, stdout String, stderr String)
+	lost(stdout String, stderr String)
 end 'StartedRun'
 
 // startedRun is the one start of a program by a runner: the executable at exe, through runner, with the arguments and the
@@ -530,7 +540,7 @@ function fedEnded(start RunStart, report ChildRunReport, held ast.StringList) re
 			ended(status) gives exitedRun(start, status: status, stdout: report.stdout, stderr: report.stderr, treeEnd: report.exitTreeEnd, held: held)
 		#endif
 		deadline(tree) gives endedRun(start, survivors: treeEndNote(tree), stdout: report.stdout, stderr: report.stderr)
-		reapedElsewhere gives StartedRun.unstarted(statusLostReason.clone())
+		reapedElsewhere gives StartedRun.lost(report.stdout.clone(), stderr: report.stderr.clone())
 		waitFailed(refusal) gives refusedWait(start, refusal: refusal, stdout: report.stdout, stderr: report.stderr)
 	end 'ending'
 end 'fedEnded'
@@ -723,8 +733,6 @@ function survivorsNote(reason String) returns String
 	return ", but {reason}"
 end 'survivorsNote'
 
-let statusLostReason = "SubprocessError.statusLost: the program's exit status was lost"
-
 // What a run that did not start says of the refusal: the text of the native start (unranOf), which a refusal of the program by
 // WSL's launcher (wslRefusedStart) is said in too, where the same fact is known.
 let executableNotFoundReason = "SubprocessError.executableNotFound: the system found no such program"
@@ -765,7 +773,7 @@ function unranOf(start RunStart, e MxSubprocessError) returns StartedRun
 		ioFailed(reason) gives StartedRun.unstarted(ioFailedReason(reason))
 		detachRefused gives StartedRun.unstarted("SubprocessError.detachRefused")
 		inputTooLarge gives StartedRun.unstarted("SubprocessError.inputTooLarge")
-		statusLost gives StartedRun.unstarted(statusLostReason.clone())
+		statusLost(stdout, stderr) gives StartedRun.lost(stdout.clone(), stderr: stderr.clone())
 		outputHeld(streams, status, stdout, stderr, exitTreeEnd) gives exitedRun(start, status: status, stdout: stdout, stderr: stderr, treeEnd: exitTreeEnd, held: heldEntries(streams))
 	end 'kind'
 end 'unranOf'
