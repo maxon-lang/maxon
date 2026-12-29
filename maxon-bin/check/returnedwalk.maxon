@@ -259,18 +259,30 @@ function followValues(mutates o Ownership, p ast.Project, mutates ms ast.ModuleS
 	walk.law = outer
 end 'followValues'
 
-// followElement follows a local that is an element of source, which its for walks, for its place and for what it borrows
-// alike: the element lies in what source borrows, and, where source owns storage (ownsLendableOf), in source.
+// followElement follows a local that is an element of source, which its for walks. What it borrows lies in what source borrows,
+// and, where source owns storage, in source (followCarried). Its place lies there too, and in source also where the walk may lend
+// it from source's own words (lendsBorrowedAlone).
 function followElement(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, local ast.LocalID, source ast.NodeID, asked Asked, site diag.U32, mutates walk ReturnedWalk)
 	if not walk.followed.first(local, asked: asked) then return
 	let past = walkPast(o, ms: ms, walk: walk.law, local: local, site: site, link: LentLink.walked)
 	let outer = exchange(walk.law, value: past)
-	if followCarried(o, p: p, ms: ms, e: source, site: site, walk: walk) then followPlace(o, p: p, ms: ms, e: source, walk: walk)
+	let reaches = followCarried(o, p: p, ms: ms, e: source, site: site, walk: walk)
+	let variable = o.c.typing.localAt(local as Count).clone()
+	let lending = walkedType(o, st: variable.definedAt, source: source)
+	let within = asked != Asked.borrows and not lendsBorrowedAlone(o, p: p, ms: ms, lending: lending, place: variable.ty)
+	if reaches or within then followPlace(o, p: p, ms: ms, e: source, walk: walk)
 	walk.law = outer
 end 'followElement'
 
-// followCarried follows what e borrows, where its type holds a borrow, and is whether what is lent or made from e may lie in e
-// itself too: it may in a value that borrows nothing, and in one that owns storage beside its borrows.
+// walkedType is the type of what lends the for st its elements: the cursor that the loop walks by, or else source itself.
+function walkedType(o Ownership, st ast.NodeID, source ast.NodeID) returns ast.TypeID
+	if o.c.typing.iterations.has(st as Count) and not o.c.typing.drains.has(st as Count) then return iterationOwn(o, node: st).cursorTy
+	return ownType(o, node: source)
+end 'walkedType'
+
+// followCarried follows what e borrows, where its type holds a borrow, and is whether what a value made from e borrows may lie in
+// e itself too: it may in a value that borrows nothing, and in one that owns storage beside its borrows. A place that e lends
+// may lie in its own words as well, which lendsBorrowedAlone answers.
 function followCarried(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, site diag.U32, mutates walk ReturnedWalk) returns bool
 	let t = ownType(o, node: e)
 	if not holdsBorrowOf(o, p: p, ms: ms, t: t) then return true

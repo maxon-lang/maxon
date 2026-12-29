@@ -8933,7 +8933,9 @@ A local stands for a place the caller lent, and is returned where that place cou
 - a `var` bound to a borrowed result, for its initializer and every value stored in it.
 
 A cursor, a view, or a record that only borrows, such as one that holds a view, stands for what it borrows: a place it
-gives may be returned though the cursor is a local, but not inside a result that holds the cursor itself.
+gives may be returned though the cursor is a local, but not inside a result that holds the cursor itself, and not where
+the place is a part of the cursor, such as a record in one of its fields that its `current()` lends: that place ends with
+the cursor. What such a part borrows, as a view in it does, may be returned.
 
 ```maxon
 typealias Names = Array with String
@@ -9458,7 +9460,8 @@ inside it, such as a handler's block or an arm of a `match consumes`, and an
 error is passed on to the caller only where the caller lent everything it borrows (**E3927**). A handler that
 names no error cannot read it, so there the error may borrow what the `try` declares, and the handler may change it.
 A binding of a match, the variable of a `for` and a `let` bound to a borrowed result borrow what they stand for. Where
-the loop makes a cursor that owns storage of its own, the element may lie in the cursor, so the variable ends with the loop.
+the loop makes a cursor that owns storage of its own, the element may lie in the cursor, so the variable ends with the loop,
+and so does the place of an element that is a part of any cursor that the loop makes.
 
 Calling a function value lends it, as calling a method lends the receiver: what the call gives, or writes into a
 `mutates` argument, borrows the function value, whose closure may hold what it gives. So the result does not outlive the

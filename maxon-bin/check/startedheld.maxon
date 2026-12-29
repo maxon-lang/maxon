@@ -24,8 +24,6 @@ type HeldWalk
 	end 'of'
 end 'HeldWalk'
 
-typealias OmittedValues = Array with OmittedValue
-
 // requireHeldLeave refuses each async call of the functions checked whose coroutine would own a temporary that may not leave
 // (Ownership.heldStarts), once the values that every function of the module gives are known (ast.Typing.consumed).
 function requireHeldLeave(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState)
@@ -42,16 +40,18 @@ function requireStartLeaves(mutates o Ownership, p ast.Project, mutates ms ast.M
 	for place in 0 upto ast.startPlaces(info) 'places'
 		if not isStartHeld(o, e: e, place: place) then continue 'places'
 		let arg = subject if place == ast.subjectPlace(info) else info.orderedAt(place)
-		var values = OmittedValues.create(0)
+		// Each value is walked as the code that leaves it out gives it, with the type parameters of its declaration bound.
+		var values = ast.StoredCodeList.create(0)
 		if arg == 0 'default'
-			values.push(omittedValue(o, p: p, ms: ms, site: call, place: place))
+			if omittedValue(o, p: p, ms: ms, site: call, place: place).expr == 0 then continue 'places'
+			values.push(ast.parameterDefault(p, ms: ms, info: info, place: place))
 		end 'default' else 'written'
-			values.push(OmittedValue.ofNode(o.c.modID, node: arg))
+			values.push(ast.StoredCode.make(o.c.modID, node: arg, params: ast.TypeIDList.create(0), args: ast.TypeIDList.create(0), declaredBy: ast.noFunc))
 		end 'written'
 		// pending are the defaults met through a field's default, walked once every other value is (underField).
 		var pending = ast.StoredCodeList.create(0)
 		var underField = false
-		// A default that leaves itself out is walked once.
+		// A default that leaves itself out is walked once at the same type arguments, and at others until they nest too deep.
 		var at = 0 as Count
 		while at < values.count() or pending.count() > 0 'values'
 			if at == values.count() 'fielded'
@@ -64,13 +64,14 @@ function requireStartLeaves(mutates o Ownership, p ast.Project, mutates ms ast.M
 			end 'fielded'
 			let value = try values.get(at).clone() otherwise panic("check: no value left to walk")
 			at = table.successor(at)
-			var walk = HeldWalk.of(value.home, root: value.expr)
-			if value.home == o.c.modID 'own'
+			var walk = HeldWalk.of(value.module, root: value.node)
+			if value.module == o.c.modID 'own'
 				walkHeld(walk, p: p, ms: ms, tree: ms.tree(), typing: o.c.typing)
 			end 'own' else 'elsewhere'
-				walkHeld(walk, p: p, ms: ms, tree: p.moduleAt(ast.modIndex(value.home)).tree, typing: p.typingAt(ast.modIndex(value.home)))
+				walkHeld(walk, p: p, ms: ms, tree: p.moduleAt(ast.modIndex(value.module)).tree, typing: p.typingAt(ast.modIndex(value.module)))
 			end 'elsewhere'
-			for t in walk.types 'types'
+			for made in walk.types 'types'
+				let t = ast.substituteType(ms.types, reads: p.types, t: made, params: value.params, args: value.args)
 				match consumes ast.startRefusal(ms.types, reads: p.types, callee: callee, part: ast.StartPart.temporary, t: t) 'refusal'
 					some(refusal) then fail(o, p: p, site: offsetOfOwn(o, p: p, ms: ms, node: call), code: refusal.code.clone(), msg: refusal.message.clone())
 					none then continue 'types'
@@ -78,15 +79,19 @@ function requireStartLeaves(mutates o Ownership, p ast.Project, mutates ms ast.M
 				return
 			end 'types'
 			// What a default leaves out in turn is stored code's to read: by a stub, the temporaries end in the stub.
-			let stored = value.expr != arg or value.home != o.c.modID
-			for code in walk.omitted 'omitted'
+			let stored = value.node != arg or value.module != o.c.modID
+			for omitted in walk.omitted 'omitted'
+				let code = ast.boundIn(p, ms: ms, code: omitted, by: value)
+				if ast.argsNestTooDeep(ms.types, reads: p.types, args: code.args) then continue 'omitted'
 				if not underField 'called'
 					addUnwalked(values, code: code)
 					continue 'omitted'
 				end 'called'
 				if not readsByStub(o, p: p, ms: ms, code: code) then pending.push(code.clone())
 			end 'omitted'
-			for code in walk.fields 'fields'
+			for left in walk.fields 'fields'
+				let code = ast.boundIn(p, ms: ms, code: left, by: value)
+				if ast.argsNestTooDeep(ms.types, reads: p.types, args: code.args) then continue 'fields'
 				// A default that an error of this module's check left may have no types to judge it by.
 				if code.module == o.c.modID and o.c.typing.unsoundValues.has(code.node as Count) then continue 'fields'
 				if stored and readsByStub(o, p: p, ms: ms, code: code) then continue 'fields'
@@ -108,12 +113,12 @@ function readsByStub(o Ownership, p ast.Project, mutates ms ast.ModuleState, cod
 	return ast.defaultRead(p, ms: ms, reading: o.c.typing, code: code, inStored: true).callsStub()
 end 'readsByStub'
 
-// addUnwalked adds the value of the default code to values, where it is not among them.
-function addUnwalked(mutates values OmittedValues, code ast.StoredCode)
+// addUnwalked adds the default code to values, where it is not among them at the same type arguments.
+function addUnwalked(mutates values ast.StoredCodeList, code ast.StoredCode)
 	for walked in values 'values'
-		if walked.home == code.module and walked.expr == code.node then return
+		if walked.isSameText(code) then return
 	end 'values'
-	values.push(OmittedValue.ofNode(code.module, node: code.node))
+	values.push(code.clone())
 end 'addUnwalked'
 
 // walkHeld runs w over its expression, a part of tree, whose types are typing's. What an arm of a conditional or of a match makes,

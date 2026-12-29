@@ -1,0 +1,173 @@
+// Pins what is returned of an element that a cursor lends out of its own words: what the element borrows, which outlives the cursor, a
+// scalar and a copy, whoever makes the cursor, and the element itself where the caller lends the cursor.
+//> 1 1
+//> s1bcdefghijklmnopqrstuvwxyz
+//> n1bcdefghijklmnopqrstuvwxyz
+//> 7
+//> 7 1
+//> 7 1
+//> 7 1
+typealias Names = Array with String
+
+type Rec
+	export var names as ArrayView with String
+	export var mark as Count
+
+	static function of(names ArrayView with String, mark Count) returns Self
+		return Self{names: names, mark: mark}
+	end 'of'
+
+	function whole() returns borrowed Rec
+		return self
+	end 'whole'
+end 'Rec'
+
+type Walk
+	export var rec as Rec
+	export var left as Count
+
+	static function of(names ArrayView with String) returns Self
+		return Self{rec: Rec.of(names, mark: 7), left: 1}
+	end 'of'
+
+	function current() returns borrowed Rec
+		return rec
+	end 'current'
+
+	function advance(mutates self) throws IterationError
+		if left == 0 then throw IterationError.exhausted
+		left = left - 1
+	end 'advance'
+end 'Walk'
+
+type Bag
+	export var names as Names
+
+	static function make() returns Self
+		return Self{names: ["n{1}bcdefghijklmnopqrstuvwxyz"]}
+	end 'make'
+
+	function createIterator() returns Walk
+		return walkOf(names)
+	end 'createIterator'
+end 'Bag'
+
+type Holder
+	export var walk as Walk
+
+	static function of(names Names) returns Self
+		return Self{walk: walkOf(names)}
+	end 'of'
+
+	function createIterator(mutates self) returns borrowed Walk
+		return walk
+	end 'createIterator'
+end 'Holder'
+
+function walkOf(names Names) returns Walk
+	return Walk.of(names.slice(0, endIndex: names.count()))
+end 'walkOf'
+
+type NameWalk
+	export var names as ArrayView with String
+	export var left as Count
+
+	static function of(names ArrayView with String) returns Self
+		return Self{names: names, left: 1}
+	end 'of'
+
+	function current() returns borrowed String
+		return try names.get(0) otherwise panic("empty")
+	end 'current'
+
+	function advance(mutates self) throws IterationError
+		if left == 0 then throw IterationError.exhausted
+		left = left - 1
+	end 'advance'
+end 'NameWalk'
+
+type Shelf
+	export var names as Names
+
+	static function make() returns Self
+		return Self{names: ["s{1}bcdefghijklmnopqrstuvwxyz"]}
+	end 'make'
+
+	function createIterator() returns NameWalk
+		return NameWalk.of(names.slice(0, endIndex: names.count()))
+	end 'createIterator'
+end 'Shelf'
+
+function viewOfACursor(names Names) returns borrowed ArrayView with String
+	for rec in walkOf(names) 'each'
+		return rec.names
+	end 'each'
+	panic("empty")
+end 'viewOfACursor'
+
+function viewOfACollection(bag Bag) returns borrowed ArrayView with String
+	for rec in bag 'each'
+		return rec.names
+	end 'each'
+	panic("empty")
+end 'viewOfACollection'
+
+function nameOfACollection(shelf Shelf) returns borrowed String
+	for name in shelf 'each'
+		return name
+	end 'each'
+	panic("empty")
+end 'nameOfACollection'
+
+function nameOfAnElement(names Names) returns borrowed String
+	for rec in walkOf(names) 'each'
+		for name in rec.names 'inner'
+			return name
+		end 'inner'
+	end 'each'
+	panic("empty")
+end 'nameOfAnElement'
+
+function markOf(names Names) returns borrowed Count
+	for rec in walkOf(names) 'each'
+		return rec.mark
+	end 'each'
+	panic("empty")
+end 'markOf'
+
+function copyOf(bag Bag) returns Rec
+	for rec in bag 'each'
+		return rec.clone()
+	end 'each'
+	panic("empty")
+end 'copyOf'
+
+function ofALentCursor(mutates walk Walk) returns borrowed Rec
+	for rec in walk 'each'
+		return rec
+	end 'each'
+	panic("empty")
+end 'ofALentCursor'
+
+function ofALentHolder(mutates holder Holder) returns borrowed Rec
+	for rec in holder 'each'
+		return rec
+	end 'each'
+	panic("empty")
+end 'ofALentHolder'
+
+function main() returns ExitCode
+	let bag = Bag.make()
+	print("{viewOfACursor(bag.names).count()} {viewOfACollection(bag).count()}\n")
+	let shelf = Shelf.make()
+	print("{nameOfACollection(shelf)}\n{nameOfAnElement(bag.names)}\n{markOf(bag.names)}\n")
+	let copy = copyOf(bag)
+	print("{copy.mark} {copy.names.count()}\n")
+	var walk = walkOf(bag.names)
+	let rec = ofALentCursor(walk)
+	print("{rec.mark} {rec.names.count()}\n")
+	var holder = Holder.of(bag.names)
+	let held = ofALentHolder(holder)
+	print("{held.mark} {held.names.count()}\n")
+	return 0
+end 'main'

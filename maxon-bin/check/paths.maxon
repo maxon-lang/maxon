@@ -578,7 +578,7 @@ function standingOf(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSta
 	if asked == Asked.place and not root.projected then return Standing.itself
 	if isLoopElement(o, ms: ms, local: local) 'loop'
 		let kept = asked == Asked.place and ast.lendsElementWritably(ms.tree(), st: at)
-		if kept or not liesInWalked(o, p: p, ms: ms, st: at) then return Standing.itself
+		if kept or not liesInWalked(o, p: p, ms: ms, st: at, asked: asked, element: root.ty) then return Standing.itself
 		return Standing.element(ast.forStmtFrom(ms.tree(), id: at))
 	end 'loop'
 	if ms.tree().kindOf(at) != ast.NodeKind.letStmt then return Standing.itself
@@ -604,14 +604,17 @@ function isLoopElement(o Ownership, ms ast.ModuleState, local ast.LocalID) retur
 	return o.c.typing.nodeLocals.getOr(entry.definedAt as Count, fallback: ast.noLocal) == local
 end 'isLoopElement'
 
-// liesInWalked is whether what the variable of the for st holds or borrows certainly lies in what the loop walks: the loop
-// walks an array or a view, or a cursor of its own, or the cursor the loop makes owns no storage (ownsLendableOf). A
-// cursor that owns storage may lend or make its elements from it, and ends with the loop. One that owns none lends no part of
-// itself (ast.placeLiesWithin), since no iterator gives elements that hold a borrow (mayStandAt).
-function liesInWalked(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, st ast.NodeID) returns bool
+// liesInWalked is whether the variable of the for st, of the type element, certainly lies in what the loop walks, or where
+// asked is Asked.borrows, whether what it borrows does: the loop walks an array or a view, or a cursor of its own, or the cursor
+// that the loop makes, which ends with it, gives no part of itself. The place of an element is none where the cursor lends it
+// from what it borrows alone (lendsBorrowedAlone), and what an element borrows is none where the cursor owns no storage
+// (ownsLendableOf), since an element that lies in the cursor's own words borrows what the cursor does.
+function liesInWalked(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, st ast.NodeID, asked Asked, element ast.TypeID) returns bool
 	if not o.c.typing.iterations.has(st as Count) or o.c.typing.drains.has(st as Count) then return true
 	let info = iterationOwn(o, node: st)
-	return not info.hasFactory or not ownsLendableOf(o, p: p, ms: ms, t: info.cursorTy)
+	if not info.hasFactory then return true
+	if asked == Asked.borrows then return not ownsLendableOf(o, p: p, ms: ms, t: info.cursorTy)
+	return lendsBorrowedAlone(o, p: p, ms: ms, lending: info.cursorTy, place: element)
 end 'liesInWalked'
 
 // lenders are the arguments that a call of a function returning a borrowed place may lend it from: each one it passes to a
@@ -661,21 +664,23 @@ function mayLend(o Ownership, p ast.Project, mutates ms ast.ModuleState, lender 
 end 'mayLend'
 
 // standsForBorrows is whether passed, which the call of info lends its result of the type result from, stands for what it
-// borrows alone: the callee takes it over, so nothing of it is left to lie in (requireRootLent), or it only borrows
-// (borrowsOnly), as a view and a cursor do, and nothing of the result may lie in its own words (ast.placeLiesWithin), as a
-// place that the call gives at its address (lendsAtAddress), a scalar of the lender's, does. Any other lender stands for
-// itself, which covers what it borrows too, since that is held for as long as the lender lives.
+// borrows alone: the callee takes it over, so nothing of it is left to lie in (requireRootLent), or the result lies in what it
+// borrows (lendsBorrowedAlone), unless the call gives it at its address (lendsAtAddress), a scalar of the lender's. Any other
+// lender stands for itself, which covers what it borrows too, since that is held for as long as the lender lives.
 function standsForBorrows(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, info ast.CallInfo, result ast.TypeID, passed CallLender) returns bool
 	if ast.ownsValue(passed.conv) then return true
 	if lendsAtAddress(o.c, p: p, ms: ms, info: info) then return false
-	let lending = lenderType(o, lender: passed.lender)
-	return borrowsOnly(o, p: p, ms: ms, t: lending) and not ast.placeLiesWithin(ms.types, reads: p.types, t: lending, place: result)
+	return lendsBorrowedAlone(o, p: p, ms: ms, lending: lenderType(o, lender: passed.lender), place: result)
 end 'standsForBorrows'
 
-// borrowsOnly is whether a value of type t holds a borrow and owns nothing that a borrow of it could point into.
-function borrowsOnly(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns bool
-	return holdsBorrowOf(o, p: p, ms: ms, t: t) and not ownsLendableOf(o, p: p, ms: ms, t: t)
-end 'borrowsOnly'
+// lendsBorrowedAlone is whether a place of the type place that is lent from a value of the type lending certainly lies in what that
+// value borrows: the value holds a borrow and owns no storage (ownsLendableOf), as a view and a cursor do, and no such place
+// lies in its own words (ast.placeLiesWithin). Every rule that takes a place to lie past the value it is lent from asks here,
+// since a value that owns nothing still ends, and its words with it.
+function lendsBorrowedAlone(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, lending ast.TypeID, place ast.TypeID) returns bool
+	if not holdsBorrowOf(o, p: p, ms: ms, t: lending) or ownsLendableOf(o, p: p, ms: ms, t: lending) then return false
+	return not ast.placeLiesWithin(ms.types, reads: p.types, t: lending, place: place)
+end 'lendsBorrowedAlone'
 
 // isUnmanagedView is whether a value of type t holds a borrow and is not managed: a view, whose words lie where it is held.
 function isUnmanagedView(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns bool

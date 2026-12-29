@@ -845,7 +845,7 @@ type-parameter type has one owner; every other access is a borrow that cannot ou
   that is not `consumes`, a field or an element of one at any depth, or a call of another such function whose lenders,
   those it may return a place of, are such places (a scalar argument lends nothing to a place that is not a scalar, and
   a place lent from a view or a cursor, which holds a borrow and owns nothing, lies in what it borrows, which must then
-  be such a place; a built-in's lend lies in its receiver alone, so its index lends nothing). The place may be a frozen value
+  be such a place, but for a part of the value's own words, which must lie in such a place itself; a built-in's lend lies in its receiver alone, so its index lends nothing). The place may be a frozen value
   that holds a `T` (`frozen with T`, at any depth): the function returns its contents, a read-only place rooted where
   the frozen value lies, as a `let` parameter and a `let` receiver read the contents of a frozen value they are given
   (one rule: `check.lendsContents`, and `ir.contentsLent` in lowering, the word `rt.frozen.get` gives). A binding of a
@@ -862,10 +862,12 @@ type-parameter type has one owner; every other access is a borrow that cannot ou
   these rules and the summary of what a result lies in (`check.ReturnedWalk`), so what is accepted is what a call lends. A
   local is followed to what it stands for (`check.standingOf`): a `let` bound to a borrowed result to its initializer, a
   name that a `let` destructuring declares to its item of what is taken apart, the variable of a `for` to an element of
-  what the loop walks, where the element lies there, and a `var` bound to a borrowed result to its initializer and every
+  what the loop walks, where the element lies there (an element that a cursor lends out of its own words, as a record in a
+  field of the cursor is, lies in the cursor, and so ends with the loop where the loop makes the cursor), and a `var` bound to a borrowed result to its initializer and every
   value stored in it. A value that holds a borrow and owns nothing, a view, a cursor or a record of them, stands for what
-  it borrows, so a place it lends is returned though a local holds it, unless the result holds the value itself, as a
-  tuple with a cursor in it does. Where the function lends no place to be changed, a result may be a value that is in no
+  it borrows, so a place it lends is returned though a local holds it, unless the place is the value or a part of it
+  (`check.lendsBorrowedAlone`, which a call's lend and an element of a loop both ask), or the result holds the value
+  itself, as a tuple with a cursor in it does. Where the function lends no place to be changed, a result may be a value that is in no
   such place. A view is judged by what its words borrow, whatever made or holds it, unless a call lends it: one made of
   a parameter, held in a local or taken apart from a tuple is returned, and one that borrows from a local that owns what
   it holds is not. What an argument borrows is the caller's however its parameter takes it, and only the parameter's own
@@ -1223,8 +1225,10 @@ and an index, and nothing counts references.
   is named (`E3919`). A payload binding, the variable of a `for` and a `let` bound to a borrowed result borrow what they stand for, so an error
   made from one over a value declared outside the `try` is sound; a capture of a closure is declared outside it. The
   variable of a `for` is followed to what the loop walks only where its element certainly lies there: an array or a view,
-  a source that is its own cursor, or a collection whose cursor owns no storage (`ast.ownsLendable`). A cursor that owns
-  storage may lend or make its elements from it, and ends with the loop, and so does the variable. The error that an `await`
+  a source that is its own cursor, or a collection whose cursor owns no storage (`ast.ownsLendable`), whose elements
+  borrow what the cursor does. A cursor that owns
+  storage may lend or make its elements from it, and ends with the loop, and so does the variable, as does the place of an
+  element that lies in the words of any cursor that the loop makes. The error that an `await`
   fails with borrows what the error of the call without `async` would ("Coroutines: async and await").
 - **A String literal is no temporary.** One with nothing interpolated, also in parentheses, is bytes of the executable's
   data, which last the whole run: a value or a view made of it, a cursor, an iterator or a slice, borrows nothing, so it

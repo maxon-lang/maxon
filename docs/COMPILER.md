@@ -8816,7 +8816,8 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   (`fuzz --ownership --native --sanitize --count=200 --awaited=8 --branched=32`), where `--awaited=N` has the awaited form
   and `--branched=N` the two branched ones judged of the programs whose seed N divides alone, since the awaited form takes as
   long as the program as written and the branched pair several times that; the nightly runs the lane over its range with
-  `--awaited=2 --branched=16`.
+  `--awaited=2 --branched=16`. A borrow that outlives the frame it points into shows in the interpreter's run alone, since the
+  sanitizer covers the heap ("The sanitizer").
 - **`fuzz --modules`** writes programs of several modules (`maxon-bin/fuzz/modules.maxon`, judged by
   `maxon-bin/driver/fuzzmodules.maxon`): `main`, `left` and `right`, and `shared` where a shape needs a module that both build from, with the
   program's one-module twin, the same program whose clashing names carry their side. Both are compiled as a user's project is, not staged in
@@ -9898,6 +9899,11 @@ the checker proved and the optimizer relies on, as the interpreter tests it, and
 box, and reports a test that fails as the interpreter reports a violation, exiting as Go's race detector does, with 66. It sets
 `ast.RuntimeSwitches.sanitizes`, a switch of the runtime like `--poison-freed`, which reaches the build cache's key through the digest of the switches alone, so a sanitized build and a plain one share
 no unit and no checked state.
+
+It covers the boxes of the heap alone: a box has the record, the fill and the quarantine that a read of freed memory is found by
+("The heap layer's boxes and records"), and the frame of a function has none. So a native run never reports a read through a borrow
+into a frame that has ended, whether the value lay there as a local or as a result in the area that a caller provides. The
+interpreter, which marks what lies in a frame freed as the frame returns, is what judges such a read.
 
 - **Where the checks are written.** The checks are no pass of the optimizer. `opt.refine` ends each module's code as it does in a plain
   build, and that list is the module's inline source: what the inline of every module reads, what the function table digests and the checked state holds,
