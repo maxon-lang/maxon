@@ -1426,6 +1426,7 @@ release's version as its heading when the release is cut.
 
 ### Fixed
 
+- Assigning to a field with an invalid default could make the compiler panic. It reports the invalid default and any independent error in the assigned value.
 - A `var` bound to what a call lends, of a type that holds a borrow, such as a record with an `ArrayView`, may be given again what the
   same call lends, or what a cursor's `current()` does after an `advance()`: each was `E3927`.
 - A streaming child that exited while its input was being queued could leave the payload marked as pending

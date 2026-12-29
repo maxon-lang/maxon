@@ -5,6 +5,15 @@ extension Machine
 	function prctlCall(mutates self, args Words) returns SyscallOutcome
 		let option = argumentAt(args, at: 0) and intArgumentMask
 		let value = argumentAt(args, at: 1)
+		if option == linuxPrSetParentDeathSignal 'death'
+			let signal = value and intArgumentMask
+			if signal >= signalSlots then return failure(linuxEinval)
+			if signal != noSignal and not target.signalNumbered(signal, linuxSystem: true).isSome() 'unknown'
+				return gapOf(GapKind.processes, what: "parent death signal {signal}")
+			end 'unknown'
+			thread.parentDeathSignal = signal
+			return SyscallOutcome.returned(0)
+		end 'death'
 		if option == linuxPrSetName 'name'
 			match consumes wordsAt(memory, address: value, limit: taskNameBytes) 'text'
 				refused(outcome) then return outcome
@@ -12,10 +21,30 @@ extension Machine
 			end 'text'
 			return SyscallOutcome.returned(0)
 		end 'name'
+		if option == linuxPrGetChildSubreaper 'read'
+			let enabled = table.itemAt(system.children, at: processAt as Count).subreaper
+			try memory.storeWord(value, value: 1 if enabled else 0, width: ir.RawWidth.width32) otherwise return failure(linuxEfault)
+			return SyscallOutcome.returned(0)
+		end 'read'
 		if option == linuxPrSetChildSubreaper 'orphans'
 			(try system.children.get(processAt as ElementIndex) otherwise panic("model: a missing caller of prctl")).subreaper = value != 0
 			return SyscallOutcome.returned(0)
 		end 'orphans'
+		if option == linuxPrSetNoNewPrivileges or option == linuxPrGetNoNewPrivileges 'privileges'
+			if argumentAt(args, at: 2) != 0 or argumentAt(args, at: 3) != 0 or argumentAt(args, at: 4) != 0 then return failure(linuxEinval)
+			if option == linuxPrGetNoNewPrivileges 'get'
+				if value != 0 then return failure(linuxEinval)
+				return SyscallOutcome.returned(1 if thread.noNewPrivileges else 0)
+			end 'get'
+			if value != 1 then return failure(linuxEinval)
+			thread.noNewPrivileges = true
+			return SyscallOutcome.returned(0)
+		end 'privileges'
+		if option == linuxPrGetSeccomp then return SyscallOutcome.returned(0 if thread.filters.isEmpty() else linuxSeccompModeFilter)
+		if option == linuxPrSetSeccomp 'seccomp'
+			if value != linuxSeccompModeFilter then return gapOf(GapKind.processes, what: "prctl seccomp mode {value}")
+			return self.installFilter(argumentAt(args, at: 2), sync: false)
+		end 'seccomp'
 		return gapOf(GapKind.processes, what: "prctl option {option}")
 	end 'prctlCall'
 
@@ -74,7 +103,7 @@ extension Machine
 		if child.id != id then return failure(linuxEinval)
 		let sid = table.itemAt(system.children, at: processAt as Count).sid
 		if index != processAt 'other'
-			if child.parent != processAt then return failure(linuxEsrch)
+			if not child.parent.holds(processAt) then return failure(linuxEsrch)
 			if child.sid != sid then return failure(linuxEperm)
 			if child.execed then return failure(linuxEacces)
 		end 'other'

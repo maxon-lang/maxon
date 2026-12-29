@@ -72,6 +72,23 @@ test 'protecting one address space does not release another space s store to the
 	Expect.isFalse(isHeld(parent, address: litmusX), message: "the parent's own protection left its store held")
 end 'protecting one address space does not release another space s store to the same address'
 
+test 'a child can probe past its last inherited descriptor after exec'
+	var m = newRig()
+	let fd = newEventfd(m, flags: linuxOpenCloseOnExec)
+	let past = table.successor(fd)
+	let inherited = m.process.fds.inherited(m.system.files)
+	let original = exchange(m.process.fds, value: inherited)
+	m.closeProcessFiles(true)
+	Expect.equal(askIfOpen(m, fd: fd), expected: errnoWord(linuxEbadf))
+	Expect.equal(askIfOpen(m, fd: past), expected: errnoWord(linuxEbadf))
+	putWords(m, address: pollEntry, words: [past] as Words)
+	try expectDone(m, number: linuxSysPpoll, args: [pollEntry, 1, 0, 0, linuxSignalMaskBytes] as Words, expected: 1)
+	try expectPolled(m, events: linuxPollNval)
+	try expectGap(m, number: linuxSysRead, args: [past, valueBuffer, 8] as Words, kind: GapKind.files, what: "a use beyond the inherited table")
+	m.process.fds = original
+	Expect.equal(askIfOpen(m, fd: past), expected: errnoWord(linuxEbadf))
+end 'a child can probe past its last inherited descriptor after exec'
+
 test 'a failed exec keeps the close on exec files and a successful one closes only those'
 	var m = newRig()
 	let kept = newEventfd(m, flags: 0)

@@ -132,19 +132,53 @@ extension Machine
 		return SyscallOutcome.returned(0)
 	end 'unameCall'
 
-	// schedGetaffinityCall is sched_getaffinity(pid, size, mask): the processors the process may run on.
-	function schedGetaffinityCall(mutates self, args Words) returns SyscallOutcome
+	function affinityTarget(args Words) returns Option with ThreadIndex
 		let pid = argumentAt(args, at: 0) and cIntMask
-		let size = argumentAt(args, at: 1)
-		if size < affinityBytes or size mod affinityBytes != 0 then return failure(linuxEinval)
-		if not self.namesProcess(pid) then return failure(linuxEsrch)
-		var mask = 0 as Count
-		for processor in 0 upto system.scheduler.processors() as Count 'processors'
-			mask = mask or (1 as Count) shl processor as Count
-		end 'processors'
-		try memory.storeWords(argumentAt(args, at: 2), words: [mask] as Words) otherwise return failure(linuxEfault)
+		if pid == 0 then return Option.some(current)
+		return self.taskById(pid)
+	end 'affinityTarget'
+
+	function schedGetaffinityCall(mutates self, args Words) returns SyscallOutcome
+		let size = argumentAt(args, at: 1) and cIntMask
+		let bits = ir.wrapMul(size, b: bitsPerByte) and cIntMask
+		if bits < system.scheduler.processors() as Count or size mod affinityBytes != 0 then return failure(linuxEinval)
+		let found = self.affinityTarget(args)
+		if not found.isSome() then return failure(linuxEsrch)
+		let mask = threadAt(thread, slots: system.threads, current: current, index: found.unwrap()).affinity and processorMask(system.scheduler.processors())
+		try memory.storeWord(argumentAt(args, at: 2), value: mask, width: ir.RawWidth.width64) otherwise return failure(linuxEfault)
 		return SyscallOutcome.returned(affinityBytes)
 	end 'schedGetaffinityCall'
+
+	function schedSetaffinityCall(mutates self, args Words) returns SyscallOutcome
+		let size = smaller(argumentAt(args, at: 1) and cIntMask, b: affinityBytes)
+		let asked = try memory.loadWordBytes(argumentAt(args, at: 2), count: size, how: AccessClass.plain) otherwise return failure(linuxEfault)
+		let found = self.affinityTarget(args)
+		if not found.isSome() then return failure(linuxEsrch)
+		let mask = asked and processorMask(system.scheduler.processors())
+		if mask == 0 then return failure(linuxEinval)
+		let index = found.unwrap()
+		var task = self.takeThread(index)
+		task.affinity = mask
+		let here = try (1 as Count) shl task.cpu otherwise panic("model: a processor past the affinity mask")
+		if (mask and here) == 0 then task.cpu = __Builtins.trailingZeros(mask)
+		self.putThread(index, given: task)
+		return SyscallOutcome.returned(0)
+	end 'schedSetaffinityCall'
+
+	function cpuField(mutates self, address Count, value Count) returns bool
+		if address == 0 then return true
+		try memory.storeWord(address, value: value, width: ir.RawWidth.width32) otherwise return false
+		return true
+	end 'cpuField'
+
+	function getcpuCall(mutates self, args Words) returns SyscallOutcome
+		// The kernel attempts both writes even when the first faults. All model processors share one node.
+		let cpu = thread.cpu
+		let placed = self.cpuField(argumentAt(args, at: 0), value: cpu)
+		let node = self.cpuField(argumentAt(args, at: 1), value: 0)
+		if not placed or not node then return failure(linuxEfault)
+		return SyscallOutcome.returned(0)
+	end 'getcpuCall'
 end 'Machine'
 
 // appendUtsnameField adds a text of a struct new_utsname, filled with zeros to the size of a field.

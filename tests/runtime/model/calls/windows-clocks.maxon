@@ -1,6 +1,7 @@
 // unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
 // model-target: x64-windows
 //> GetActiveProcessorCount, GetProcessAffinityMask: the process has a processor
+//> SetProcessAffinityMask: the process mask narrows and the system mask stays fixed
 //> QueryPerformanceCounter, QueryPerformanceFrequency, GetTickCount64: the counters run
 //> GetSystemTimePreciseAsFileTime: the clock has passed the Unix epoch
 //> QueryThreadCycleTime, QueryProcessCycleTime: each counter answered
@@ -15,6 +16,14 @@ function main() returns ExitCode
 		if dword(__Raw.callImport3("GetProcessAffinityMask", arg1: process, arg2: __Raw.addressOf(mask), arg3: __Raw.addressOf(available))) == 0 then panic("affinity")
 		if mask == 0 or (available and mask) != mask then panic("affinity mask")
 		print("GetActiveProcessorCount, GetProcessAffinityMask: the process has a processor\n")
+		let original = mask
+		let systemMask = available
+		let first = original and __Raw.wrappingSub(0, right: original)
+		if dword(__Raw.callImport2("SetProcessAffinityMask", arg1: process, arg2: first)) == 0 then panic("cannot pin process")
+		if dword(__Raw.callImport3("GetProcessAffinityMask", arg1: process, arg2: __Raw.addressOf(mask), arg3: __Raw.addressOf(available))) == 0 then panic("pinned affinity")
+		if mask != first or available != systemMask then panic("unexpected pinned mask")
+		if dword(__Raw.callImport2("SetProcessAffinityMask", arg1: process, arg2: original)) == 0 then panic("cannot restore process mask")
+		print("SetProcessAffinityMask: the process mask narrows and the system mask stays fixed\n")
 		var value = 0 as Count
 		let address = __Raw.addressOf(value)
 		if dword(__Raw.callImport1("QueryPerformanceFrequency", arg1: address)) == 0 or value == 0 then panic("frequency")

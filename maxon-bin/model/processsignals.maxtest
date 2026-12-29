@@ -7,6 +7,21 @@ function signalChild(mutates m Machine) returns Count
 	return id
 end 'signalChild'
 
+function expectSignalSender(mutates m Machine, fd Count, sender Count) throws TestFailure
+	try Expect.equal(signalRead(m, fd: fd), expected: linuxSiginfoBytes)
+	try Expect.equal(load(m.memory, address: reportBuffer + linuxSignalfdPidOffset, width: ir.RawWidth.width32), expected: sender)
+end 'expectSignalSender'
+
+test 'a child can direct a signal to its parent thread'
+	var m = signalRig()
+	let fd = newSignalfd(m, flags: linuxOpenNonblock)
+	let sender = signalChild(m)
+	m.switchTo(worker)
+	expectDone(m, number: linuxSysTgkill, args: [firstProcessId, firstProcessId, usr1()] as Words, expected: 0)
+	m.switchTo(mainThread)
+	try expectSignalSender(m, fd: fd, sender: sender)
+end 'a child can direct a signal to its parent thread'
+
 test 'kill and pidfd signals keep the first sender through a second send and a change of mask'
 	for pidfd in [false, true] 'routes'
 		var m = signalRig()
@@ -24,10 +39,8 @@ test 'kill and pidfd signals keep the first sender through a second send and a c
 		m.thread.sigmask = 0
 		try killed(m)
 		expectDone(m, number: linuxSysTgkill, args: [firstProcessId, firstProcessId, usr1()] as Words, expected: 0)
-		Expect.equal(signalRead(m, fd: fd), expected: linuxSiginfoBytes)
-		Expect.equal(load(m.memory, address: reportBuffer + linuxSignalfdPidOffset, width: ir.RawWidth.width32), expected: firstProcessId)
-		Expect.equal(signalRead(m, fd: fd), expected: linuxSiginfoBytes)
-		Expect.equal(load(m.memory, address: reportBuffer + linuxSignalfdPidOffset, width: ir.RawWidth.width32), expected: sender)
+		try expectSignalSender(m, fd: fd, sender: firstProcessId)
+		try expectSignalSender(m, fd: fd, sender: sender)
 		Expect.equal(load(m.memory, address: reportBuffer + linuxSignalfdUidOffset, width: ir.RawWidth.width32), expected: modelUserId)
 		Expect.equal(signalRead(m, fd: fd), expected: errnoWord(linuxEagain))
 	end 'routes'

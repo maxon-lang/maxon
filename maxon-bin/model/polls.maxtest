@@ -9,9 +9,29 @@ function polls(mutates m Machine, fd Count, timed bool) returns ModelThread
 end 'polls'
 
 // expectPolled holds the last ppoll that returned to have told of events.
-function expectPolled(mutates m Machine, events Count) throws TestFailure
-	try Expect.equal(storedWord(m, address: pollEntry) shr 48, expected: events)
+function expectPolled(mutates m Machine, events Count, at Count = 0) throws TestFailure
+	let address = pollEntryAddress([pollEntry] as Words, at: at)
+	try Expect.equal(storedWord(m, address: address) shr 48, expected: events)
 end 'expectPolled'
+
+test 'a poll asking for no events reports only closed numbers, hang-ups and errors'
+	var m = newRig()
+	let queue = newQueue(m)
+	let directory = openedToRead(m, path: "/proc")
+	let readable = newPipe(m, flags: 0)
+	let broken = newPipe(m, flags: 0)
+	Expect.equal(pipeWritten(m, pipe: readable, bytes: 1), expected: 1)
+	try closeFd(m, fd: readable.writer)
+	try closeFd(m, fd: broken.reader)
+	let entries = [backend.linuxStdinFd, queue, directory, readable.reader, readable.writer, broken.writer] as Words
+	putWords(m, address: pollEntry, words: entries)
+	putWords(m, address: pollTime, words: [0, 0] as Words)
+	try expectDone(m, number: linuxSysPpoll, args: [pollEntry, entries.count(), pollTime, 0, linuxSignalMaskBytes] as Words, expected: 3)
+	let reports = [0, 0, 0, linuxEpollHup, linuxPollNval, linuxEpollErr] as Words
+	for (at, events) in reports.enumerated() 'reports'
+		try expectPolled(m, events: events, at: at as Count)
+	end 'reports'
+end 'a poll asking for no events reports only closed numbers, hang-ups and errors'
 
 test 'a poll whose fd is closed as it waits is woken by the file still, and finds the number closed'
 	var m = newRig()

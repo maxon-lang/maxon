@@ -1,0 +1,87 @@
+function testFilterWord(op FilterOp, constant Count, yes Count = 0, no Count = 0) returns Count
+	let jumps = ((yes as Word64) shl filterTrueShift) or ((no as Word64) shl filterFalseShift)
+	return op.rawValue or (jumps or ((constant as Word64) shl halfShift)) as Count
+end 'testFilterWord'
+
+function putFilter(mutates m Machine, instructions Words)
+	putWords(m, address: scratch, words: [instructions.count(), valueBuffer] as Words)
+	putWords(m, address: valueBuffer, words: instructions)
+end 'putFilter'
+
+function refuseNumber(mutates m Machine, number Count)
+	putFilter(m, instructions: [testFilterWord(FilterOp.loadWord, constant: 0), testFilterWord(FilterOp.equal, constant: number, yes: 1), testFilterWord(FilterOp.answer, constant: linuxSeccompAllow), testFilterWord(FilterOp.answer, constant: linuxSeccompErrno or linuxEperm)] as Words)
+end 'refuseNumber'
+
+function attachFilter(mutates m Machine, flags Count) throws TestFailure
+	try expectDone(m, number: linuxSysPrctl, args: [linuxPrSetNoNewPrivileges, 1] as Words, expected: 0)
+	try expectDone(m, number: linuxSysSeccomp, args: [linuxSeccompSetFilter, flags, scratch] as Words, expected: 0)
+end 'attachFilter'
+
+test 'seccomp rejects malformed filters before attaching any of them'
+	var m = newRig()
+	let request = [linuxSeccompSetFilter, 0, scratch] as Words
+	refuseNumber(m, number: linuxSysRead)
+	try expectErrno(m, number: linuxSysSeccomp, args: request, errno: linuxEacces)
+	try expectErrno(m, number: linuxSysPrctl, args: [linuxPrSetNoNewPrivileges, 1, 1] as Words, errno: linuxEinval)
+	try expectDone(m, number: linuxSysPrctl, args: [linuxPrSetNoNewPrivileges, 1] as Words, expected: 0)
+	let allow = testFilterWord(FilterOp.answer, constant: linuxSeccompAllow)
+	for bad in [testFilterWord(FilterOp.loadWord, constant: 1), testFilterWord(FilterOp.loadWord, constant: filterDataBytes), testFilterWord(FilterOp.equal, constant: 0, no: 1), testFilterWord(FilterOp.anyBit, constant: 1, yes: 1)] as Words 'invalid'
+		putFilter(m, instructions: [bad, allow] as Words)
+		try expectErrno(m, number: linuxSysSeccomp, args: request, errno: linuxEinval)
+	end 'invalid'
+	putFilter(m, instructions: [testFilterWord(FilterOp.loadWord, constant: 0)] as Words)
+	try expectErrno(m, number: linuxSysSeccomp, args: request, errno: linuxEinval)
+	try expectGap(m, number: linuxSysSeccomp, args: [linuxSeccompSetFilter, linuxSeccompListener, scratch] as Words, kind: GapKind.processes, what: "seccomp listener")
+	putFilter(m, instructions: [testFilterWord(FilterOp.answer, constant: 0)] as Words)
+	try expectGap(m, number: linuxSysSeccomp, args: request, kind: GapKind.processes, what: "seccomp kill action")
+	Expect.isTrue(m.thread.filters.isEmpty())
+end 'seccomp rejects malformed filters before attaching any of them'
+
+test 'a filter reads the high half of the last argument before dispatch and caps errno'
+	var m = newRig()
+	let last = filterDataBytes - filterWordBytes
+	let high = 0x80000000 as Count
+	putFilter(m, instructions: [testFilterWord(FilterOp.loadWord, constant: last), testFilterWord(FilterOp.atLeast, constant: high, no: 1), testFilterWord(FilterOp.answer, constant: linuxSeccompErrno or filterShortMask), testFilterWord(FilterOp.answer, constant: linuxSeccompAllow)] as Words)
+	try attachFilter(m, flags: 0)
+	let signed = 0x8000000000000000 as Count
+	Expect.isTrue(m.kernelCall(pastEveryCallNumber, args: [0, 0, 0, 0, 0, signed] as Words).holds(errnoWord(linuxErrnoLimit - 1)))
+	Expect.isTrue(m.kernelCall(linuxSysGetpid, args: [0, 0, 0, 0, 0, high] as Words).holds(firstProcessId))
+end 'a filter reads the high half of the last argument before dispatch and caps errno'
+
+test 'TSYNC filters the next entry but lets a read already in the kernel finish'
+	var m = newRig()
+	let pipe = newPipe(m, flags: 0)
+	let reader = reads(m, fd: pipe.reader)
+	m.system.threads = slotsWith(reader)
+	refuseNumber(m, number: linuxSysRead)
+	try attachFilter(m, flags: linuxSeccompSync)
+	refuseNumber(m, number: linuxRestartSyscall)
+	try expectDone(m, number: linuxSysPrctl, args: [linuxPrSetSeccomp, linuxSeccompModeFilter, scratch] as Words, expected: 0)
+	let wait = Wait.make(WaitOn.sleep, deadline: Deadline.some(1), restart: RestartRule.restartBlock)
+	match m.waitsOn(wait) 'restart'
+		ended(value) then Expect.equal(value, expected: errnoWord(linuxEperm))
+		remade or
+		resumed then panic("the filter did not see restart_syscall")
+	end 'restart'
+	try sends(m, fd: pipe.writer)
+	try expectAnswer(m, at: 1, answer: wordOfBytes)
+	m.switchTo(worker)
+	Expect.isTrue(m.thread.noNewPrivileges)
+	Expect.equal(m.thread.filters.count(), expected: 1)
+	m.thread.enterImage(oneFunctionStart, sp: scratch)
+	Expect.isTrue(m.kernelCall(linuxSysRead, args: [pipe.reader, reportBuffer, wordOfBytes] as Words).holds(errnoWord(linuxEperm)))
+end 'TSYNC filters the next entry but lets a read already in the kernel finish'
+
+test 'TSYNC rejects independent installations of identical bytes without changing either thread'
+	var m = newRig()
+	m.system.threads = slotsWith(runner(idOfThread(worker)))
+	refuseNumber(m, number: linuxSysRead)
+	for index in [worker, mainThread] as ThreadIndexes 'install'
+		m.switchTo(index)
+		try attachFilter(m, flags: 0)
+	end 'install'
+	try expectDone(m, number: linuxSysSeccomp, args: [linuxSeccompSetFilter, linuxSeccompSync, scratch] as Words, expected: idOfThread(worker))
+	Expect.equal(m.thread.filters.count(), expected: 1)
+	Expect.equal(table.itemAt(m.system.threads, at: worker as Count).filters.count(), expected: 1)
+	Expect.equal(m.system.seccompPrograms.count(), expected: 2)
+end 'TSYNC rejects independent installations of identical bytes without changing either thread'

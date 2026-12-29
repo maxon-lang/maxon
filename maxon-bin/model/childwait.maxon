@@ -19,7 +19,7 @@ type ChildWait
 	end 'make'
 
 	function matches(index ProcessIndex, child Child, parent ProcessIndex, caller ThreadIndex) returns bool
-		if index == firstProcess or child.parent != parent then return false
+		if index == firstProcess or not child.parent.holds(parent) then return false
 		if ownThread and child.creator != caller then return false
 		return not which.isSome() or which.holds(index)
 	end 'matches'
@@ -153,10 +153,10 @@ extension Machine
 		let child = self.childById(id)
 		if child.isSome() then return self.childLook(request, selection: ChildWait.make(child, options: options))
 		if not request.probes() and not request.clonesOnly() 'consuming'
-			var left = system.reaps.count()
+			var left = system.children.count()
 			while left > 0 'reaped'
 				left = table.predecessor(left)
-				let index = table.itemAt(system.reaps, at: left)
+				let index = processIndexOf(left)
 				if table.itemAt(system.children, at: index as Count).id != id then continue 'reaped'
 				return self.childGone(request, selection: ChildWait.make(Option.some(index), options: options))
 			end 'reaped'
@@ -210,7 +210,7 @@ extension Machine
 			let index = selection.which.clone().unwrap()
 			let child = table.itemAt(system.children, at: index as Count)
 			let id = child.id
-			if selection.matches(index, child: child, parent: processAt, caller: current) and system.reaps.contains(index) 'twice'
+			if selection.matches(index, child: child, parent: processAt, caller: current) and child.reapedBy.holds(processAt) 'twice'
 				self.reapedTwice(id)
 			end 'twice'
 		end 'consuming'
@@ -239,7 +239,7 @@ extension Machine
 		end 'observed' else if not peek 'take'
 			(try system.children.get(processAt as ElementIndex) otherwise panic("model: waiting process is missing")).usage.collect(usage)
 			(try system.children.get(index as ElementIndex) otherwise panic("model: reaping an unknown process")).state = ChildState.reaped
-			system.reaps.push(index)
+			(try system.children.get(index as ElementIndex) otherwise panic("model: missing reaped child")).reapedBy = Option.some(processAt)
 			self.forgetProcessName(pid)
 			self.pidfdsChanged(index)
 		end 'take'

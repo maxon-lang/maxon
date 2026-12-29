@@ -151,13 +151,15 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 	static function make(consumes memory Memory, consumes system System, consumes program frozen with ProgramIndex, consumes linked backend.Linked, pc Count, limit Count) returns Machine
 		let id = idOfThread(mainThread, windows: linked.windows())
 		var whole = system
+		var space = memory
+		if not linked.windows() then whole.tree.namesLibraries(space)
 		let image = whole.tree.entryAt(programPath)
 		let working = whole.tree.entryAt(workingPath)
 		whole.tree.runs(image)
 		whole.tree.holds(working)
 		let process = Process.make(firstProcessId, main: mainThread, memory: firstMemory, fds: FdTable.ofStreams(), image: image, working: working)
 		let main = ModelThread.make(id, pc: pc, running: Running.intrinsicRunning(ir.rtSymbol(ir.Rt.rtEntry)))
-		return Machine{memory: memory, system: whole, process: process, processAt: firstProcess, program: program, linked: linked, thread: main, current: mainThread, switchPoints: 0, schedule: ScheduleFold.new(), ending: Option.none, retired: 0, limit: limit, layouts: FrameLayouts.new(), framesHeld: 0, probes: true, probing: false, probeSteps: 0, tally: ProbeTally.none(), stops: StopTally.none(), holding: Holds.none(), moves: 0, forcedMoves: 0, raceWords: ast.StringList.create(0), carried: Words.create(0), leaving: ir.RegList.create(0)}
+		return Machine{memory: space, system: whole, process: process, processAt: firstProcess, program: program, linked: linked, thread: main, current: mainThread, switchPoints: 0, schedule: ScheduleFold.new(), ending: Option.none, retired: 0, limit: limit, layouts: FrameLayouts.new(), framesHeld: 0, probes: true, probing: false, probeSteps: 0, tally: ProbeTally.none(), stops: StopTally.none(), holding: Holds.none(), moves: 0, forcedMoves: 0, raceWords: ast.StringList.create(0), carried: Words.create(0), leaving: ir.RegList.create(0)}
 	end 'make'
 
 	function imageSystem() returns ast.TargetSystem
@@ -566,6 +568,17 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 	end 'kernelCall'
 
 	function kernelAnswer(mutates self, number Count, args Words) returns Option with Count
+		// A parked call retries inside the kernel. Only entry from the program runs the filters.
+		if not thread.filters.isEmpty() 'filtered'
+			let refusal = self.seccompRefusal(number, args: args)
+			if refusal.isSome() 'denied'
+				if number == linuxSysCloseRange and refusal.clone().unwrap() != 0 'fallback'
+					let shared = liveInProcess(thread, slots: system.threads, current: current).count() != 1
+					process.fds.beginSweep(argumentAt(args, at: 0) and intArgumentMask, shared: shared)
+				end 'fallback'
+				return self.answered(refusal.unwrap())
+			end 'denied'
+		end 'filtered'
 		let clock = memory.races.clockNow()
 		let outcome = self.outcomeOfCall(number, args: args)
 		if memory.stores.on 'buffered'
@@ -1331,11 +1344,7 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 			args.push(self.argWord(f, start: start, at: i))
 		end 'args'
 		let number = self.syscallNumberOf(f, x: x)
-		thread.regs.setWord(syscallNumber(), value: number)
-		for (at, word) in args.enumerated() 'registers'
-			thread.regs.setWord(syscallArg(at as Count), value: word)
-		end 'registers'
-		let answer = self.kernelCall(number, args: args)
+		let answer = self.registeredCall(number, args: args)
 		if thread.waits() or thread.standsAtCall() 'waits'
 			thread.frames.atInstr = table.predecessor(thread.frames.atInstr)
 			return
@@ -1345,6 +1354,15 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 			none then return
 		end 'answer'
 	end 'visitSyscall'
+
+	// A woken call reads its number and arguments out of registers even in a program with no IR frame.
+	function registeredCall(mutates self, number Count, args Words) returns Option with Count
+		thread.regs.setWord(syscallNumber(), value: number)
+		for (at, word) in args.enumerated() 'registers'
+			thread.regs.setWord(syscallArg(at as Count), value: word)
+		end 'registers'
+		return self.kernelCall(number, args: args)
+	end 'registeredCall'
 
 	function syscallNumberOf(f ir.IrFunction, x ir.Instr) returns Count
 		return self.argWord(f, start: ir.syscallArgsStart(x), at: 0)

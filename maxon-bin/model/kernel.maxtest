@@ -120,9 +120,9 @@ test 'a call the kernel has no answer for is a gap that names the call'
 	let rename = metGap(m, number: linuxSysRenameat2, args: none)
 	Expect.equal(rename.what, expected: "renameat2, of the part files")
 	Expect.isTrue(rename.kind == GapKind.files, message: "a renameat2 is of a file")
-	putTreePath(m, path: "/usr/bin/true")
+	putTreePath(m, path: "/usr/bin/sh")
 	let execve = metGap(m, number: linuxSysExecve, args: [treePath, 0, 0] as Words)
-	Expect.equal(execve.what, expected: "execve of /usr/bin/true")
+	Expect.equal(execve.what, expected: "execve of /usr/bin/sh")
 	Expect.isTrue(execve.kind == GapKind.processes, message: "an execve is a process")
 	let unknown = metGap(m, number: 9999, args: none)
 	Expect.equal(unknown.what, expected: "system call 9999")
@@ -182,16 +182,21 @@ test 'fstat of a standard stream is a FIFO and of a closed fd is refused, and fs
 	Expect.equal(callOn(m, number: linuxSysClose, args: [backend.linuxStderrFd] as Words), expected: 0)
 	Expect.equal(failedWith(m, number: linuxSysFstat, args: [backend.linuxStderrFd, scratch] as Words), expected: linuxEbadf)
 	Expect.equal(callOn(m, number: linuxSysFcntl, args: [1, linuxFcntlGetDescriptorFlags, 0] as Words), expected: 0)
-	for number in [linuxSysFstat, linuxSysFcntl] as Words 'calls'
-		Expect.isTrue(metGap(m, number: number, args: [4, linuxFcntlGetDescriptorFlags, 0] as Words).kind == GapKind.files, message: "an fd the table never held is a file the model has no answer for")
-	end 'calls'
+	try expectErrno(m, number: linuxSysFcntl, args: [4, linuxFcntlGetDescriptorFlags, 0] as Words, errno: linuxEbadf)
+	Expect.isTrue(metGap(m, number: linuxSysFcntl, args: [4, linuxFcntlGetFlags, 0] as Words).kind == GapKind.files)
+	Expect.isTrue(metGap(m, number: linuxSysFstat, args: [4, scratch] as Words).kind == GapKind.files)
 end 'fstat of a standard stream is a FIFO and of a closed fd is refused, and fstat and fcntl of an fd the table has not made are gaps'
 
 // affinityOf is the mask of processors that sched_getaffinity gives.
-function affinityOf(mutates m Machine) returns Count
-	if callOn(m, number: linuxSysSchedGetaffinity, args: [0, 128, scratch] as Words) != affinityBytes then panic("sched_getaffinity gave no mask of its size")
+function affinityOf(mutates m Machine, tid Count = 0) returns Count
+	if callOn(m, number: linuxSysSchedGetaffinity, args: [tid, 128, scratch] as Words) != affinityBytes then panic("sched_getaffinity gave no mask of its size")
 	return storedWord(m, address: scratch)
 end 'affinityOf'
+
+function setRigAffinity(mutates m Machine, tid Count, mask Count, bytes Count = affinityBytes) throws TestFailure
+	putWords(m, address: scratch, words: [mask] as Words)
+	try expectDone(m, number: linuxSysSchedSetaffinity, args: [tid, bytes, scratch] as Words, expected: 0)
+end 'setRigAffinity'
 
 test 'a limit, the processors and the process ids are the model fixed ones'
 	var m = kernelRig(ByteArray.create(0), seed: 0)
@@ -207,6 +212,32 @@ test 'a limit, the processors and the process ids are the model fixed ones'
 	Expect.equal(callOn(m, number: linuxSysGetpid, args: Words.create(0)), expected: firstProcessId)
 	Expect.equal(callOn(m, number: linuxSysGettid, args: Words.create(0)), expected: firstProcessId)
 end 'a limit, the processors and the process ids are the model fixed ones'
+
+test 'affinity follows a thread through clone and exec and widening preserves its processor'
+	var m = newRig()
+	m.system.scheduler = Search.drawn(interp.seedOf(1), calibrated: fakePoints, processors: choicesOf([3 as Count]))
+	let tid = idOfThread(worker)
+	try setRigAffinity(m, tid: 0, mask: 0xfc, bytes: 1)
+	Expect.equal(affinityOf(m), expected: 4)
+	let copy = m.clonedThread(tid, pc: 0)
+	m.addThread(copy, index: worker)
+	try setRigAffinity(m, tid: firstProcessId, mask: 7)
+	Expect.equal(affinityOf(m, tid: tid), expected: 4)
+	try setRigAffinity(m, tid: tid, mask: 2)
+	Expect.equal(affinityOf(m, tid: tid), expected: 2)
+	let stat = m.taskLine(worker, file: OwnFile.stat, whole: false).split(" ")
+	Expect.equal(try stat.get(38) otherwise panic("missing processor"), expected: "1")
+	m.thread.enterImage(0, sp: scratch)
+	Expect.equal(affinityOf(m), expected: 7)
+	putWords(m, address: scratch, words: [noFile] as Words)
+	expectDone(m, number: linuxSysGetcpu, args: [scratch, scratch + 4, 0] as Words, expected: 0)
+	Expect.equal(storedWord(m, address: scratch), expected: 2)
+	putWords(m, address: scratch, words: [8] as Words)
+	expectErrno(m, number: linuxSysSchedSetaffinity, args: [0, affinityBytes, scratch] as Words, errno: linuxEinval)
+	Expect.equal(affinityOf(m), expected: 7)
+	expectErrno(m, number: linuxSysGetcpu, args: [1, scratch, 0] as Words, errno: linuxEfault)
+	Expect.equal(storedWord(m, address: scratch), expected: 0)
+end 'affinity follows a thread through clone and exec and widening preserves its processor'
 
 test 'uname names the model as its system, which a test of the runtime asks, and faults where it cannot write'
 	var m = kernelRig(ByteArray.create(0), seed: 0)

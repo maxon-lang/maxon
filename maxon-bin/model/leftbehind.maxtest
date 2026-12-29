@@ -43,8 +43,7 @@ test 'an abrupt exit owes only the attached tree'
 	raw.signalled(target.linuxSignalNumber("SIGKILL"))
 	Expect.isFalse(raw.takeEnding().finding().isSome())
 	var m = newRig()
-	let helper = probeChild(m)
-	m.switchTo(helper)
+	_ = enterChild(m)
 	let index = m.processAt
 	(try m.system.children.get(index as ElementIndex) otherwise panic("missing reaper")).servesRun = true
 	_ = probeChild(m)
@@ -59,33 +58,48 @@ test 'an abrupt exit owes only the attached tree'
 	Expect.isTrue(m.takeEnding().finding().unwrap().oracle == interp.Oracle.leftBehind)
 end 'an abrupt exit owes only the attached tree'
 
+let subreaperArgs = [linuxPrSetChildSubreaper, 1] as Words
+
+function expectNoChild(mutates m Machine, id Count, ended bool = false) throws TestFailure
+	try expectErrno(m, number: linuxSysWait4, args: [id, 0, 0, 0] as Words, errno: linuxEchild)
+	try Expect.equal(m.ended(), expected: ended)
+end 'expectNoChild'
+
 test 'an orphan that a live ancestor would adopt cannot disappear into an external wait'
 	for zombie in [false, true] 'states'
 		var m = newRig()
-		try expectDone(m, number: linuxSysPrctl, args: [linuxPrSetChildSubreaper, 1] as Words, expected: 0)
-		let middle = probeChild(m)
-		m.switchTo(middle)
-		let parent = probeChild(m)
-		m.switchTo(parent)
+		try expectDone(m, number: linuxSysPrctl, args: subreaperArgs, expected: 0)
+		_ = enterChild(m)
+		_ = enterChild(m)
 		let orphan = probeChild(m)
 		let id = idOfThread(orphan)
 		let index = m.childById(id).unwrap()
 		if zombie then zombieInRig(m, index: index, status: 0, leader: 0)
 		m.thread.running = Running.intrinsicRunning("exit")
 		m.notifyParent()
-		Expect.contains(m.takeEnding().text(), needle: "a gap of processes: adoption of process {id} by subreaper {firstProcessId}")
+		Expect.isFalse(m.ended())
 		Expect.isFalse(table.itemAt(m.system.children, at: index as Count).state == ChildState.reaped)
+		m.switchTo(mainThread)
+		Expect.isTrue(table.itemAt(m.system.children, at: index as Count).parent.holds(firstProcess))
+		let options = linuxWaitNoHang or linuxWaitOwnThread
+		try expectDone(m, number: linuxSysWait4, args: [id, 0, options, 0] as Words, expected: id if zombie else 0)
+		if not zombie 'alive'
+			m.switchTo(orphan)
+			m.notifyParent()
+			m.switchTo(mainThread)
+			try expectWaitStatus(m, pid: id, status: 0)
+		end 'alive'
+		try expectNoChild(m, id: id, ended: true)
+		Expect.isTrue(m.takeEnding().finding().unwrap().oracle == interp.Oracle.reapedTwice)
 	end 'states'
 end 'an orphan that a live ancestor would adopt cannot disappear into an external wait'
 
 test 'a run owes a live descendant through a reaped process'
 	var m = newRig()
-	let reaper = probeChild(m)
-	m.switchTo(reaper)
+	let reaper = enterChild(m)
 	let owner = m.processAt
 	(try m.system.children.get(owner as ElementIndex) otherwise panic("missing reaper")).servesRun = true
-	let parent = probeChild(m)
-	m.switchTo(parent)
+	let parent = enterChild(m)
 	let orphan = probeChild(m)
 	m.releaseAddressSpace()
 	m.closeDescriptors(0, past: m.process.fds.slots.count(), why: CloseReason.processExit)
@@ -95,3 +109,113 @@ test 'a run owes a live descendant through a reaped process'
 	try expectDone(m, number: linuxSysWait4, args: [id, 0, 0, 0] as Words, expected: id)
 	Expect.contains(m.remainingChild().unwrap(), needle: "run of reaper {idOfThread(reaper)} left process {idOfThread(orphan)}")
 end 'a run owes a live descendant through a reaped process'
+
+test 'a subreaper adopts in order until its own exit passes the list up again'
+	for exiting in [false, true] 'states'
+		var m = newRig()
+		try expectDone(m, number: linuxSysPrctl, args: subreaperArgs, expected: 0)
+		let inner = enterChild(m)
+		try expectDone(m, number: linuxSysPrctl, args: subreaperArgs, expected: 0)
+		let parent = probeChild(m)
+		if exiting then m.startExit(0)
+		m.switchTo(parent)
+		let orphan = probeChild(m)
+		let id = idOfThread(orphan)
+		let index = m.childById(id).unwrap()
+		try expectDone(m, number: linuxSysSetpgid, args: [id, 0] as Words, expected: 0)
+		let later = probeChild(m)
+		m.notifyParent()
+		m.switchTo(mainThread)
+		let order = "{id} {idOfThread(later)} "
+		let suffix = "" if exiting else order.clone()
+		let path = "/proc/{idOfThread(inner)}/task/{idOfThread(inner)}/children"
+		Expect.equal(readWhole(m, path: path, step: listRoom), expected: "{idOfThread(parent)} {suffix}")
+		m.switchTo(inner)
+		m.notifyParent()
+		m.switchTo(mainThread)
+		let adopted = "{order}{idOfThread(parent)} " if exiting else "{idOfThread(parent)} {order}"
+		Expect.equal(readWhole(m, path: "/proc/thread-self/children", step: listRoom), expected: "{idOfThread(inner)} {adopted}")
+		let stat = readWhole(m, path: "/proc/{id}/stat", step: listRoom)
+		Expect.contains(stat, needle: " R {firstProcessId} {id} {initialSession} ")
+		Expect.isTrue(table.itemAt(m.system.children, at: index as Count).creator == mainThread)
+	end 'states'
+end 'a subreaper adopts in order until its own exit passes the list up again'
+
+test 'external init collects orphans and ends the former ancestor’s authority to kill'
+	var m = newRig()
+	let parent = enterChild(m)
+	let orphan = probeChild(m)
+	let id = idOfThread(orphan)
+	let zombie = probeChild(m)
+	let departed = idOfThread(zombie)
+	m.switchTo(zombie)
+	m.notifyParent()
+	m.switchTo(parent)
+	m.notifyParent()
+	m.switchTo(mainThread)
+	Expect.isFalse(m.childById(departed).isSome())
+	let stat = readWhole(m, path: "/proc/{id}/status", step: listRoom)
+	Expect.contains(stat, needle: "PPid:\t{initPid}\n")
+	try expectNoChild(m, id: id)
+	_ = m.killByNumber(id, signal: usr1())
+	Expect.isTrue(m.takeEnding().finding().unwrap().oracle == interp.Oracle.strayKill)
+end 'external init collects orphans and ends the former ancestor’s authority to kill'
+
+test 'automatic collection of a reused pid cannot charge a second wait to its former generation'
+	var m = newRig()
+	let id = firstProcessId + 1
+	let original = childInRig(m, id: id)
+	zombieInRig(m, index: original, status: 0, leader: 0)
+	try expectWaitStatus(m, pid: id, status: 0)
+	let later = childInRig(m, id: id)
+	m.reapOutside(later)
+	try expectNoChild(m, id: id)
+end 'automatic collection of a reused pid cannot charge a second wait to its former generation'
+
+test 'a zombie notifies its new subreaper before its dying parent does'
+	var m = newRig()
+	try expectDone(m, number: linuxSysPrctl, args: subreaperArgs, expected: 0)
+	let signal = target.linuxSignalNumber("SIGCHLD")
+	m.thread.sigmask = pendingBit(signal)
+	putWords(m, address: valueBuffer, words: [m.thread.sigmask] as Words)
+	putWords(m, address: scratch, words: [linuxSigDefault, linuxSaNocldwait, 0, 0] as Words)
+	try expectDone(m, number: linuxSysRtSigaction, args: [signal, scratch, 0, linuxSignalMaskBytes] as Words, expected: 0)
+	let parent = enterChild(m)
+	let orphan = probeChild(m)
+	let id = idOfThread(orphan)
+	m.switchTo(orphan)
+	m.notifyParent()
+	m.switchTo(parent)
+	m.notifyParent()
+	m.switchTo(mainThread)
+	try expectDone(m, number: linuxSysRtSigtimedwait, args: [valueBuffer, reportBuffer, 0, linuxSignalMaskBytes] as Words, expected: signal)
+	Expect.equal(load(m.memory, address: reportBuffer + linuxSiginfoPidOffset, width: ir.RawWidth.width32), expected: id)
+	Expect.isFalse(m.childById(id).isSome())
+	Expect.isFalse(m.childById(idOfThread(parent)).isSome())
+	try expectNoChild(m, id: id)
+end 'a zombie notifies its new subreaper before its dying parent does'
+
+test 'a parent death signal follows both a departing thread and its successor'
+	var m = newRig()
+	let parent = enterChild(m)
+	let peer = probePeer(m)
+	m.system.tree.namesThread(m.process.id, thread: idOfThread(peer))
+	m.switchTo(peer)
+	let child = enterChild(m)
+	m.thread.sigmask = pendingBit(usr1())
+	putWords(m, address: valueBuffer, words: [m.thread.sigmask] as Words)
+	try expectErrno(m, number: linuxSysPrctl, args: [linuxPrSetParentDeathSignal, signalSlots] as Words, errno: linuxEinval)
+	try expectDone(m, number: linuxSysPrctl, args: [linuxPrSetParentDeathSignal, usr1()] as Words, expected: 0)
+	Expect.equal(m.clonedThread(firstProcessId, pc: 0).parentDeathSignal, expected: noSignal)
+	for departure in [peer, parent] 'exits'
+		m.switchTo(departure)
+		if departure == peer 'one'
+			m.threadEnded()
+		end 'one' else 'last'
+			m.notifyParent()
+		end 'last'
+		m.switchTo(child)
+		try expectDone(m, number: linuxSysRtSigtimedwait, args: [valueBuffer, reportBuffer, 0, linuxSignalMaskBytes] as Words, expected: usr1())
+		Expect.equal(load(m.memory, address: reportBuffer + linuxSiginfoPidOffset, width: ir.RawWidth.width32), expected: idOfThread(parent))
+	end 'exits'
+end 'a parent death signal follows both a departing thread and its successor'

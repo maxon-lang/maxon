@@ -180,6 +180,9 @@ type ModelThread
 	var state as ThreadState
 	var tid as Count
 	var comm as String
+	var parentDeathSignal as Count
+	var noNewPrivileges = false
+	var filters as Words
 	var born as Count
 	var process as ProcessIndex
 	var locals as ThreadLocals
@@ -210,6 +213,8 @@ type ModelThread
 	var waitedSince as Count
 	var callPlace as Count
 	var nice as ir.Word
+	var affinity as Count
+	var cpu as Count
 	var askedContext as Count
 	// codeGiven is whether the kernel has given the thread the code at its pc, a signal's handler or what rt_sigreturn goes back to, of which it
 	// has run nothing since.
@@ -224,7 +229,7 @@ type ModelThread
 	var savedMask as SavedMask
 
 	static function make(tid Count, pc Count, consumes running Running) returns ModelThread
-		return ModelThread{regs: Registers.new(), pc: pc, frames: FrameChain.none(), running: running, step: 0, inFrame: false, resume: Resume.ask, state: ThreadState.runnable, tid: tid, comm: programName, born: 0, process: firstProcess, locals: ThreadLocals.atFs(0), lastError: 0, suspendCount: 0, suspendAt: 0, suspended: false, raisedPriority: false, windowsReserve: StackSpan.none(), stackGuarantee: 0, sigmask: 0, altstack: AltStack.none(), pending: 0, causes: PendingCauses.new(), forProcess: 0, keeps: 0, timerQueue: Words.create(0), timerBits: 0, cpuDue: noExpiry, deliversAt: 0, broken: BrokenWait.none, raised: RaisedSignal.none, steps: 0, sliceFrom: 0, waitedSince: 0, callPlace: 0, nice: 0, askedContext: 0, codeGiven: false, stack: StackSpan.none(), held: false, going: StackGoing.none, goingAt: 0, left: 0, leftAt: 0, savedMask: SavedMask.none}
+		return ModelThread{filters: Words.create(0), regs: Registers.new(), pc: pc, frames: FrameChain.none(), running: running, step: 0, inFrame: false, resume: Resume.ask, state: ThreadState.runnable, tid: tid, comm: programName, parentDeathSignal: noSignal, born: 0, process: firstProcess, locals: ThreadLocals.atFs(0), lastError: 0, suspendCount: 0, suspendAt: 0, suspended: false, raisedPriority: false, windowsReserve: StackSpan.none(), stackGuarantee: 0, sigmask: 0, altstack: AltStack.none(), pending: 0, causes: PendingCauses.new(), forProcess: 0, keeps: 0, timerQueue: Words.create(0), timerBits: 0, cpuDue: noExpiry, deliversAt: 0, broken: BrokenWait.none, raised: RaisedSignal.none, steps: 0, sliceFrom: 0, waitedSince: 0, callPlace: 0, nice: 0, affinity: processorMask(mostProcessors), cpu: 0, askedContext: 0, codeGiven: false, stack: StackSpan.none(), held: false, going: StackGoing.none, goingAt: 0, left: 0, leftAt: 0, savedMask: SavedMask.none}
 	end 'make'
 
 	static function vacant() returns ModelThread
@@ -721,13 +726,7 @@ extension Machine
 	end 'selfEndsCome'
 
 	function threadEnded(mutates self)
-		if not system.childOrder.isEmpty() 'children'
-			for index in liveInProcess(thread, slots: system.threads, current: current) 'survivors'
-				if index == current then continue 'survivors'
-				system.passChildren(processAt, from: current, toThread: index)
-				break 'survivors'
-			end 'survivors'
-		end 'children'
+		if table.itemAt(system.children, at: processAt as Count).state == ChildState.live then self.passOffspring()
 		process.sharedPending = process.sharedPending or thread.forProcess
 		thread.forProcess = 0
 		// The leader's directory stays until the process is reaped. Autoreap removes the whole tree before the last thread leaves.
@@ -847,7 +846,10 @@ extension Machine
 		child.regs.setWord(syscallResult(), value: 0)
 		child.sigmask = thread.sigmask
 		child.nice = thread.nice
+		child.affinity = thread.affinity
+		child.cpu = thread.cpu
 		child.comm = thread.comm.clone()
+		child.inheritFilters(thread)
 		return child
 	end 'clonedThread'
 
@@ -855,6 +857,8 @@ extension Machine
 		var made = child
 		made.born = system.clock.elapsed
 		made.process = owner.unwrap() if owner.isSome() else processAt
+		// Only a worker clone shares the file table.
+		if made.process == processAt then process.fds.sharedSinceSweep = true
 		system.threads.push(made)
 		memory.startRacer(index)
 		system.scheduler.created(index)
@@ -983,6 +987,29 @@ extension Machine
 
 	// tgkillCall is tgkill(process id, thread id, signal): a signal to one thread, SI_TKILL.
 	function tgkillCall(mutates self, args Words) returns SyscallOutcome
+		let group = argumentAt(args, at: 0) and cIntMask
+		if group != process.id and aboveZero(group) 'other'
+			let tid = argumentAt(args, at: 1) and cIntMask
+			if not aboveZero(tid) then return failure(linuxEinval)
+			let found = self.taskById(tid)
+			if not found.isSome() then return failure(linuxEsrch)
+			let index = found.unwrap()
+			let peer = threadAt(thread, slots: system.threads, current: current, index: index)
+			let owner = peer.process
+			if not peer.live() or table.itemAt(system.children, at: owner as Count).id != group then return failure(linuxEsrch)
+			let signal = argumentAt(args, at: 2) and cIntMask
+			if signal == noSignal then return SyscallOutcome.returned(0)
+			if not target.signalNumbered(signal, linuxSystem: true).isSome() then return failure(linuxEinval)
+			self.checkRecipient(owner)
+			if not self.ended() 'deliver'
+				let from = processAt
+				let cause = SignalCause.sent(linuxSiTkill, by: process.id, outsideGroup: false)
+				self.entersProcess(owner)
+				if self.posted(Option.some(index), checked: index, signal: signal, cause: cause, ofProcess: false) then self.startExit(signal)
+				self.entersProcess(from)
+			end 'deliver'
+			return SyscallOutcome.returned(0)
+		end 'other'
 		return match consumes signalSent(thread, slots: system.threads, current: current, process: process.id, args: args) 'sent'
 			refused(errno) gives failure(errno)
 			probed gives SyscallOutcome.returned(0)

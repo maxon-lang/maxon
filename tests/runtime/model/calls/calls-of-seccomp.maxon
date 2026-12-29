@@ -1,0 +1,41 @@
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// expect-scheduler: none
+// with: runtime/denials
+// with: runtime/forks
+// with: runtime/looks
+// with: runtime/machinemodel
+// with: runtime/members
+// with: runtime/modelcalls
+// with: runtime/rounds
+// with: runtime/signals
+// with: runtime/threads
+//> seccomp: unmapped filter, matching argument, different argument: EFAULT, EPERM, true
+//> seccomp: inherited by the child, superseded in the child, retained by the parent: EPERM, EACCES, EPERM
+//> seccomp: refusing process creation by architecture and clone flags: EAGAIN
+
+let testSetFilter = 1 as Count
+
+function main() returns ExitCode
+	keepRuntimeSignals()
+	let fault = __Raw.syscall3(linuxSysSeccomp, arg1: testSetFilter, arg2: 0, arg3: faultingAddress)
+	let group = __Raw.syscall1(linuxSysGetpgid, arg1: 0)
+	callRefusedOf(linuxSysGetpgid, firstArgument: 0, errno: linuxEperm)
+	let refused = __Raw.syscall1(linuxSysGetpgid, arg1: 0)
+	let own = __Raw.syscall1(linuxSysGetpgid, arg1: osProcessId())
+	print("seccomp: unmapped filter, matching argument, different argument: {answerName(fault)}, {answerName(refused)}, {own == group}\n")
+	let child = forked()
+	if child == 0 'child'
+		let inherited = __Raw.syscall1(linuxSysGetpgid, arg1: 0)
+		callRefused(linuxSysGetpgid, errno: linuxEacces)
+		let newest = __Raw.syscall1(linuxSysGetpgid, arg1: 0)
+		print("seccomp: inherited by the child, superseded in the child, retained by the parent: {answerName(inherited)}, {answerName(newest)}, ")
+		return 0
+	end 'child'
+	if forkedOver(child) != 0 then panic("the filtered child failed")
+	print("{answerName(__Raw.syscall1(linuxSysGetpgid, arg1: 0))}\n")
+	childrenRefused()
+	let denied = __Raw.syscall5(linuxSysClone, arg1: linuxSigchld, arg2: 0, arg3: 0, arg4: 0, arg5: 0)
+	if not failed(denied) then panic("a filtered clone made a process")
+	print("seccomp: refusing process creation by architecture and clone flags: {answerName(denied)}\n")
+	return 0
+end 'main'

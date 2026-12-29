@@ -1,0 +1,48 @@
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// model-harness: processors 1 2 3 4, steps 986240
+// with: runtime/members
+// with: runtime/ends
+// deadline-ms: 60000
+//> the end of the descendants is complete: true
+
+let starterMode = "starter"
+
+let memberLine = "member"
+
+let starterPortArgument = 2 as Count
+
+function main() returns ExitCode
+	if servedAsMember() then return 0
+	if streq(ownArgument(verbArgument), right: starterMode) 'starter'
+		let port = ownArgument(starterPortArgument)
+		osProcessClose(selfStarted(awaitVerb, second: port, third: memberLine, flags: spawnFlagDetach))
+		heldByTest(port, line: starterMode)
+		return 0
+	end 'starter'
+	let rendezvous = rendezvousOpen()
+	let starter = selfStarted(starterMode, second: portOfRendezvous(rendezvous), third: "", flags: spawnFlagDetach)
+	let one = memberMet(rendezvous, step: "the first of the starter and its child")
+	let other = memberMet(rendezvous, step: "the other of the starter and its child")
+	let pid = memberPid(memberThatSaid(memberLine, one: one, other: other))
+	let member = opened(pid)
+	let ending = endBegun(testHoldListedOpen)
+	if not awaitHeld(testHoldListedOpen) then panic("the end did not list the starter")
+	// The starter must leave after our children were listed but before the walk can list its own.
+	if failed(signalProcess(osProcessIdentityPid(starter), signal: linuxSigkill)) then panic("the starter was not killed")
+	if osProcessWait(starter, ms: memberEndsWithinMs) != processWaitEnded then panic("the starter did not end")
+	if parentOf(pid) != osProcessId() then panic("the starter's child was not adopted")
+	letHeldGo()
+	while awaitHeld(testHoldListedOpen) 'holds'
+		letHeldGo()
+	end 'holds'
+	endReturned(ending)
+	if not openHasEnded(member) then panic("the adopted child survived the end of the descendants")
+	print("the end of the descendants is complete: {completeOrSaid(ending)}\n")
+	osProcessClose(member)
+	osProcessClose(starter)
+	endDropped(ending)
+	memberLetGo(one)
+	memberLetGo(other)
+	rendezvousClose(rendezvous)
+	return 0
+end 'main'

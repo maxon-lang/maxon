@@ -1,0 +1,342 @@
+// The loader needs an fd and the length exposed by stat. The simulated program never interprets the private ELF bytes.
+let cacheName = "ld.so.cache"
+
+let libcName = "libc.so.6"
+
+let libcDirectory = "x86_64-linux-gnu"
+
+let cacheLength = 33887 as Count
+
+let libcLength = 2220400 as Count
+
+let catBufferBytes = 131072 as Count
+
+let traceBuffer = stackTop - initialStackBytes
+
+let tracePath = traceBuffer + catBufferBytes
+
+let traceEmpty = tracePath + pathBytes
+
+let traceTimespec = traceEmpty + bytesPerWord
+
+let traceRemainder = traceTimespec + 2 * bytesPerWord
+
+let headerRead = 832 as Count
+
+let programHeadersAt = 64 as Count
+
+let programHeadersBytes = 784 as Count
+
+let propertiesAt = 848 as Count
+
+let propertiesBytes = 48 as Count
+
+let notesAt = 896 as Count
+
+let notesBytes = 68 as Count
+
+extension NodeBody
+	function traceSteps() returns Option with ProgramSteps
+		return match self 'image'
+			systemProgram(name) gives programSteps(name)
+			directory or
+			link or
+			image or
+			ownProcess or
+			fifo or
+			device or
+			program or
+			regular or
+			fixed or
+			own or
+			descriptor gives Option.none
+		end 'image'
+	end 'traceSteps'
+end 'NodeBody'
+
+extension Tree
+	function namesLibraries(mutates self, mutates memory Memory)
+		let etc = self.directoryIn(rootEntry, name: "etc", permissions: executableMode, owner: rootUserId, listing: Listing.partly)
+		let lib = self.directoryIn(rootEntry, name: "lib", permissions: executableMode, owner: rootUserId, listing: Listing.partly)
+		let host = self.directoryIn(lib, name: libcDirectory, permissions: executableMode, owner: rootUserId, listing: Listing.partly)
+		self.loaderFile(memory, holder: etc, name: cacheName, size: cacheLength, permissions: readableMode)
+		self.loaderFile(memory, holder: host, name: libcName, size: libcLength, permissions: executableMode)
+	end 'namesLibraries'
+
+	function loaderFile(mutates self, mutates memory Memory, holder EntryIndex, name String, size Count, permissions Count)
+		let contents = memory.contentsMade()
+		memory.contentsSized(contents, length: size)
+		let at = self.madeIn(holder, name: name, body: NodeBody.regular(contents), permissions: permissions, owner: rootUserId, now: systemMadeAt)
+		let slot = self.entry(at).node as ElementIndex
+		(try nodes.get(slot) otherwise panic("model: missing loader file")).forLoader = true
+	end 'loaderFile'
+end 'Tree'
+
+function sleepSpan(text String) returns Option with Count
+	let parts = text.split(".")
+	if parts.count() > 2 then return Option.none
+	let seconds = try Count.fromString(table.itemAt(parts, at: 0)) otherwise return Option.none
+	var whole = try seconds * nanosPerSecond otherwise return Option.none
+	if parts.count() == 2 'fraction'
+		var place = nanosPerSecond
+		for digit in table.itemAt(parts, at: 1).toByteArray() 'places'
+			if digit < '0' or digit > '9' or place == 1 then return Option.none
+			place = place / 10
+			whole = try whole + (digit - '0') * place otherwise return Option.none
+		end 'places'
+	end 'fraction'
+	return Option.some(whole)
+end 'sleepSpan'
+
+type TraceFile implements Equatable
+	var device as Count
+	var inode as Count
+
+	function equals(other Self) returns bool
+		return device == other.device and inode == other.inode
+	end 'equals'
+
+	static function regular(mutates memory Memory) returns Option with TraceFile
+		let mode = try memory.loadWord(traceBuffer + linuxStatModeOffset, width: ir.RawWidth.width32) otherwise panic("model: missing stat result")
+		if (mode and linuxModeTypeMask) != linuxModeRegular then return Option.none
+		let device = try memory.loadWord(traceBuffer + linuxStatDeviceOffset, width: ir.RawWidth.width64) otherwise panic("model: missing stat result")
+		let inode = try memory.loadWord(traceBuffer + linuxStatInodeOffset, width: ir.RawWidth.width64) otherwise panic("model: missing stat result")
+		return Option.some(TraceFile{device: device, inode: inode})
+	end 'regular'
+end 'TraceFile'
+
+type ProgramTrace
+	var steps as ProgramSteps
+	var at = 0 as Count
+	var operand = Option.none as Option with String
+	var input = backend.linuxStdinFd as Count
+	var library = Option.none as Option with Count
+	var bytes = 0 as Count
+	var written = 0 as Count
+	var output = Option.none as Option with TraceFile
+
+	static function start(consumes body ProgramSteps, args Texts) returns ProgramTrace
+		var steps = loaderSteps.clone()
+		steps.append(body)
+		var trace = ProgramTrace{steps: steps}
+		if args.count() > 1 then trace.operand = Option.some(table.itemAt(args, at: 1).clone())
+		return trace
+	end 'start'
+
+	function action() returns ProgramStep
+		return table.itemAt(steps, at: at)
+	end 'action'
+
+	function toStep(mutates self, action ProgramStep)
+		for (position, step) in steps.enumerated() 'steps'
+			if step == action 'found'
+				at = position as Count
+				return
+			end 'found'
+		end 'steps'
+		panic("model: no {action.name} step in the program")
+	end 'toStep'
+
+	function argsFor(action ProgramStep, mutates memory Memory) returns Words
+		let out = backend.linuxStdoutFd as Count
+		return match action 'args'
+			openCache gives traceOpen(memory, path: "/etc/{cacheName}", flags: linuxOpenCloseOnExec)
+			openLibc gives traceOpen(memory, path: "/lib/{libcDirectory}/{libcName}", flags: linuxOpenCloseOnExec)
+			statLibrary gives traceStat(library.clone().unwrap())
+			closeLibrary gives [library.clone().unwrap()] as Words
+			readHeader gives [library.clone().unwrap(), traceBuffer, headerRead] as Words
+			preadHeaders gives [library.clone().unwrap(), traceBuffer, programHeadersBytes, programHeadersAt] as Words
+			preadProperties gives [library.clone().unwrap(), traceBuffer, propertiesBytes, propertiesAt] as Words
+			preadNotes gives [library.clone().unwrap(), traceBuffer, notesBytes, notesAt] as Words
+			getrandom gives [traceBuffer, bytesPerWord, linuxGetrandomNonblock] as Words
+			clockNanosleep gives [linuxClockRealtime, 0, traceTimespec, traceRemainder] as Words
+			statOutput gives traceStat(out)
+			openInput gives traceOpen(memory, path: operand.clone().unwrap(), flags: linuxAccessReadOnly)
+			statInput gives traceStat(input)
+			fadvise64 gives [input, 0, 0, linuxFadvSequential] as Words
+			readInput gives [input, traceBuffer, catBufferBytes] as Words
+			writeOutput gives [out, ir.wrapAdd(traceBuffer, b: written), ir.wrapSub(bytes, b: written)] as Words
+			closeInput gives [input] as Words
+			closeOutput gives [out] as Words
+			closeError gives [backend.linuxStderrFd as Count] as Words
+			exitSuccess gives [0] as Words
+			exitFailure gives [1] as Words
+		end 'args'
+	end 'argsFor'
+end 'ProgramTrace'
+
+function traceStat(fd Count) returns Words
+	return [fd, traceEmpty, traceBuffer, linuxAtEmptyPath] as Words
+end 'traceStat'
+
+function traceOpen(mutates memory Memory, path String, flags Count) returns Words
+	var name = path.toByteArray()
+	name.push(0 as Byte)
+	try memory.writeBytes(tracePath, bytes: name) otherwise panic("model: a program's path outside its stack")
+	return [ir.wrapSub(0, b: linuxAtCwdNegated), tracePath, flags, 0] as Words
+end 'traceOpen'
+
+extension Machine
+	function receivedTrace(mutates self, mutates trace ProgramTrace, answer Count)
+		let step = trace.action()
+		let error = errnoOf(answer)
+		if error.isSome() and step != ProgramStep.fadvise64 'failed'
+			if (step == ProgramStep.readInput or step == ProgramStep.writeOutput) and error.holds(linuxEintr) then return
+			self.gap(GapKind.processes, what: "system program {step.name} failed with errno {error.unwrap()}")
+			return
+		end 'failed'
+		if step == ProgramStep.writeOutput 'write'
+			if answer == 0 'stalled'
+				self.gap(GapKind.processes, what: "cat write made no progress")
+				return
+			end 'stalled'
+			trace.written = ir.wrapAdd(trace.written, b: answer)
+			if trace.written == trace.bytes then trace.toStep(ProgramStep.readInput)
+			return
+		end 'write'
+		if step == ProgramStep.readInput 'read'
+			if answer == 0 'eof'
+				trace.toStep(ProgramStep.closeInput)
+				return
+			end 'eof'
+			trace.bytes = answer
+			trace.written = 0
+		end 'read'
+		if step == ProgramStep.statInput and trace.output.isSome() 'input'
+			let file = TraceFile.regular(memory)
+			if file.holds(trace.output.clone().unwrap()) 'alias'
+				self.gap(GapKind.processes, what: "cat input file is output file")
+				return
+			end 'alias'
+		end 'input'
+		match step 'answer'
+			openCache or
+			openLibc then trace.library = Option.some(answer)
+			openInput then trace.input = answer
+			closeLibrary then trace.library = Option.none
+			statOutput then trace.output = TraceFile.regular(memory)
+			statInput or
+			writeOutput or
+			readInput or
+			readHeader or
+			preadHeaders or
+			preadProperties or
+			preadNotes or
+			statLibrary or
+			getrandom or
+			clockNanosleep or
+			fadvise64 or
+			closeInput or
+			closeOutput or
+			closeError then break
+			exitSuccess or
+			exitFailure then panic("model: exit_group returned")
+		end 'answer'
+		trace.at = table.successor(trace.at)
+		if trace.action() == ProgramStep.openInput and (not trace.operand.isSome() or trace.operand.clone().unwrap() == "-") then trace.at = table.successor(trace.at)
+	end 'receivedTrace'
+
+	function startTrace(mutates self, consumes image ExecImage)
+		let watched = memory.races.pause()
+		let entry = match consumes linked.start() 'image'
+			elf(start) gives start
+			pe gives panic("model: a Linux system program on Windows")
+		end 'image'
+		let sp = try initialStack(memory, start: entry, args: image.args, env: image.env, random: system.auxRandom, path: Option.some(image.path.clone())) otherwise panic("model: a system program's arguments outside its stack")
+		thread.enterImage(entry.entry, sp: sp)
+		thread.running = Running.intrinsicRunning(thread.comm.clone())
+		memory.races.resume(watched)
+		self.traceArguments(image)
+	end 'startTrace'
+
+	function traceArguments(mutates self, image ExecImage)
+		let trace = ProgramTrace.start(image.steps.clone().unwrap(), args: image.args)
+		let first = table.itemAt(trace.steps, at: loaderSteps.count())
+		if (first == ProgramStep.exitSuccess or first == ProgramStep.exitFailure) and image.args.count() == 2 'constant'
+			let option = table.itemAt(image.args, at: 1)
+			if option == "--help" or option == "--version" 'information'
+				self.gap(GapKind.processes, what: "{image.path} {option}")
+				return
+			end 'information'
+		end 'constant'
+		if trace.steps.contains(ProgramStep.clockNanosleep) 'sleep'
+			if image.args.count() != 2 'arguments'
+				self.gap(GapKind.processes, what: "sleep without a single duration")
+				return
+			end 'arguments'
+			let text = table.itemAt(image.args, at: 1)
+			let span = sleepSpan(text)
+			if not span.isSome() 'duration'
+				self.gap(GapKind.processes, what: "sleep duration {text}")
+				return
+			end 'duration'
+			let nanos = span.unwrap()
+			try memory.storeWords(traceTimespec, words: [nanos / nanosPerSecond, nanos mod nanosPerSecond] as Words) otherwise panic("model: a sleep request outside its stack")
+		end 'sleep'
+		if trace.steps.contains(ProgramStep.openInput) 'cat'
+			if image.args.count() > 2 'many'
+				self.gap(GapKind.processes, what: "cat with several inputs")
+				return
+			end 'many'
+			if trace.operand.isSome() 'file'
+				let path = trace.operand.clone().unwrap()
+				if (path.startsWith("-") and path != "-") or path.byteLength() >= pathBytes 'unknown'
+					self.gap(GapKind.processes, what: "cat argument {path}")
+					return
+				end 'unknown'
+			end 'file'
+		end 'cat'
+		process.trace = Option.some(trace)
+	end 'traceArguments'
+
+	function answeredTrace(mutates self, value Count)
+		thread.regs.setWord(syscallResult(), value: value)
+		thread.resume = Resume.answered
+	end 'answeredTrace'
+
+	function traceStep(mutates self)
+		if thread.resume != Resume.answered and (thread.broken.isSome() or self.signalDue()) 'signal'
+			if self.switchesAt(SwitchPoint.signalEntry) then return
+			if self.signalDue() 'taken'
+				self.signalAtStart()
+				return
+			end 'taken'
+			let wait = exchange(thread.broken, value: BrokenWait.none).unwrap()
+			match consumes self.brokenOff(wait, handled: false, restarts: false) 'broken'
+				remade then return
+				resumed then self.block(wait)
+				ended(value) then self.answeredTrace(value)
+			end 'broken'
+			return
+		end 'signal'
+		if self.ticked() then return
+		let action = match process.trace 'trace'
+			some(active) gives active.action()
+			none gives panic("model: a system program without a trace")
+		end 'trace'
+		let number = action.number()
+		if self.switchesAt(SwitchPoint.syscall(number)) then return
+		self.stepped()
+		var value as Count
+		if thread.resume == Resume.answered 'woken'
+			thread.resume = Resume.ask
+			value = thread.regs.word(syscallResult())
+		end 'woken' else 'enter'
+			let args = match process.trace 'arguments'
+				some(active) gives active.argsFor(action, memory: memory)
+				none gives panic("model: no program to make a system call")
+			end 'arguments'
+			let answer = self.registeredCall(number, args: args)
+			if not answer.isSome() then return
+			value = answer.unwrap()
+			thread.regs.setWord(syscallResult(), value: value)
+			if action == ProgramStep.exitSuccess or action == ProgramStep.exitFailure 'refused'
+				self.gap(GapKind.processes, what: "exit_group refused in a system program")
+				return
+			end 'refused'
+		end 'enter'
+		var trace = exchange(process.trace, value: Option.none as Option with ProgramTrace).unwrap()
+		self.receivedTrace(trace, answer: value)
+		process.trace = Option.some(trace)
+	end 'traceStep'
+end 'Machine'

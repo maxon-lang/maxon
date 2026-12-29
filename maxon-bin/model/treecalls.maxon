@@ -113,8 +113,22 @@ extension Machine
 	// newfstatatCall is newfstatat(directory, path, stat, flags), of the file that a link leads to or, by AT_SYMLINK_NOFOLLOW, of the link.
 	function newfstatatCall(mutates self, args Words) returns SyscallOutcome
 		let flags = argumentAt(args, at: 3) and intArgumentMask
-		if (flags and not linuxAtSymlinkNoFollow) != 0 then return gapOf(GapKind.unmodelled, what: "newfstatat with the flags {flags:x}")
-		match consumes self.nodeAsked(SystemCall.newfstatat, args: args, follows: flags == 0) 'found'
+		if (flags and not (linuxAtSymlinkNoFollow or linuxAtEmptyPath)) != 0 then return gapOf(GapKind.unmodelled, what: "newfstatat with the flags {flags:x}")
+		var name as String
+		match consumes pathAt(memory, address: argumentAt(args, at: 1)) 'path'
+			refused(outcome) then return outcome
+			path(path) then name = path
+		end 'path'
+		if name == "" and (flags and linuxAtEmptyPath) != 0 'descriptor'
+			let fd = argumentAt(args, at: 0)
+			let address = argumentAt(args, at: 2)
+			if isCurrentDirectory(fd) then return self.nodeStatus(process.working, address: address, call: SystemCall.newfstatat)
+			return match consumes self.fileNamed(fd, call: SystemCall.newfstatat, args: args) 'file'
+				refused(outcome) gives outcome
+				file(at) gives self.statusOf(fd, file: at, address: address)
+			end 'file'
+		end 'descriptor'
+		match consumes self.nodeNamed(name, call: SystemCall.newfstatat, args: args, follows: (flags and linuxAtSymlinkNoFollow) == 0) 'found'
 			refused(outcome) then return outcome
 			entry(at) then return self.nodeStatus(at, address: argumentAt(args, at: 2), call: SystemCall.newfstatat)
 		end 'found'
@@ -517,6 +531,13 @@ extension Machine
 		if isDirectory and (wanted and mayWrite) != 0 then return failure(linuxEisdir)
 		if not system.tree.nodeAt(at).allows(wanted) then return failure(linuxEacces)
 		if system.tree.nodeAt(at).runs > 0 and (wanted and mayWrite) != 0 then return failure(linuxEtxtbsy)
+		if system.tree.nodeAt(at).forLoader 'library'
+			let loading = match process.trace 'image'
+				some(active) gives active.at < loaderSteps.count()
+				none gives false
+			end 'image'
+			if not loading then return walk.gap()
+		end 'library'
 		let body = system.tree.nodeAt(at).body.clone()
 		return match consumes body 'body'
 			fifo(pipe) gives self.fifoOpened(pipe, entry: at, path: walk.path, access: access, flags: flags)

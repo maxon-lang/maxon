@@ -308,6 +308,10 @@ extension Machine
 	// waitsOn is what becomes of a call whose wait goes on to its deadline. A futex's reads its word again, as Linux's futex_wait_restart
 	// does: a wake that came after the signal found the thread no longer waiting on the word.
 	function waitsOn(mutates self, wait Wait) returns BrokenCall
+		if not thread.filters.isEmpty() 'restart'
+			let refusal = self.seccompRefusal(linuxRestartSyscall, args: argsOf(thread))
+			if refusal.isSome() then return BrokenCall.ended(refusal.unwrap())
+		end 'restart'
 		return match wait.on 'on'
 			windows gives panic("model: a Linux signal interrupted a Windows wait")
 			vfork gives panic("model: a signal interrupted a vfork wait")
@@ -328,7 +332,7 @@ extension Machine
 		let fires = ir.wrapAdd(wait.deadline.clone().unwrap(), b: timerSlackNanos)
 		let now = system.clock.elapsed
 		if fires <= now then return Option.some(0)
-		let remaining = thread.regs.word(syscallArg(1))
+		let remaining = thread.regs.word(syscallArg(3 if thread.regs.word(syscallNumber()) == linuxSysClockNanosleep else 1))
 		if remaining == 0 then return Option.none
 		let left = fires - now
 		try memory.storeWords(remaining, words: [left / nanosPerSecond, left mod nanosPerSecond] as Words) otherwise return Option.some(errnoWord(linuxEfault))

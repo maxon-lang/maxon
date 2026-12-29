@@ -22,6 +22,8 @@ enum SystemCall
 	tgkill = linuxSysTgkill
 	clockGettime = linuxSysClockGettime
 	nanosleep = linuxSysNanosleep
+	clockNanosleep = linuxSysClockNanosleep
+	fadvise64 = linuxSysFadvise64
 	timerCreate = linuxSysTimerCreate
 	timerSettime = linuxSysTimerSettime
 	timerGettime = linuxSysTimerGettime
@@ -100,6 +102,7 @@ enum SystemCall
 	pidfdOpen = linuxSysPidfdOpen
 	pidfdSendSignal = linuxSysPidfdSendSignal
 	prctl = linuxSysPrctl
+	seccomp = linuxSysSeccomp
 	getpgid = linuxSysGetpgid
 	getsid = linuxSysGetsid
 	ptrace = linuxSysPtrace
@@ -138,6 +141,8 @@ extension Machine
 			tgkill gives self.tgkillCall(args)
 			clockGettime gives self.clockGettimeCall(args)
 			nanosleep gives self.nanosleepCall(args)
+			clockNanosleep gives self.clockNanosleepCall(args)
+			fadvise64 gives self.fadvise64Call(args)
 			timerCreate gives self.timerCreateCall(args)
 			timerSettime gives self.timerSettimeCall(args)
 			timerGettime gives self.timerGettimeCall(args)
@@ -212,10 +217,11 @@ extension Machine
 			waitid gives self.waitidCall(args)
 			setpgid gives self.setpgidCall(args)
 			setsid gives self.setsidCall(args)
-			schedSetaffinity gives gapInPart(call, kind: GapKind.processes, part: "processes")
+			schedSetaffinity gives self.schedSetaffinityCall(args)
 			pidfdOpen gives self.pidfdOpenCall(args)
 			pidfdSendSignal gives self.pidfdSendSignalCall(args)
 			prctl gives self.prctlCall(args)
+			seccomp gives self.seccompCall(args)
 			getpgid gives self.getpgidCall(args)
 			getsid gives self.getsidCall(args)
 			ptrace or
@@ -225,7 +231,7 @@ extension Machine
 			prlimit64 gives self.prlimit64Call(args)
 			schedGetaffinity gives self.schedGetaffinityCall(args)
 			geteuid gives self.geteuidCall(args)
-			getcpu gives gapInPart(call, kind: GapKind.unmodelled, part: "limits")
+			getcpu gives self.getcpuCall(args)
 		end 'call'
 	end 'outcomeOfCall'
 end 'Machine'
@@ -251,6 +257,7 @@ function breaksOf(call SystemCall) returns Breaks
 		kill or
 		tgkill or
 		clockGettime or
+		fadvise64 or
 		timerCreate or
 		timerSettime or
 		timerGettime or
@@ -316,6 +323,7 @@ function breaksOf(call SystemCall) returns Breaks
 		pidfdOpen or
 		pidfdSendSignal or
 		prctl or
+		seccomp or
 		getpgid or
 		getsid or
 		ptrace or
@@ -327,7 +335,8 @@ function breaksOf(call SystemCall) returns Breaks
 		geteuid or
 		getcpu gives Breaks.noWait
 		futex or
-		nanosleep gives Breaks.timed
+		nanosleep or
+		clockNanosleep gives Breaks.timed
 		epollWait gives Breaks.always
 		ppoll gives Breaks.unhandled
 		connect or
@@ -366,6 +375,8 @@ function itselfOf(call SystemCall) returns Option with Count
 		tgkill or
 		clockGettime or
 		nanosleep or
+		clockNanosleep or
+		fadvise64 or
 		timerCreate or
 		timerSettime or
 		timerGettime or
@@ -443,6 +454,7 @@ function itselfOf(call SystemCall) returns Option with Count
 		pidfdOpen or
 		pidfdSendSignal or
 		prctl or
+		seccomp or
 		getpgid or
 		getsid or
 		ptrace or
@@ -481,6 +493,8 @@ function shortOf(call SystemCall) returns Option with Direction
 		tgkill or
 		clockGettime or
 		nanosleep or
+		clockNanosleep or
+		fadvise64 or
 		timerCreate or
 		timerSettime or
 		timerGettime or
@@ -556,6 +570,7 @@ function shortOf(call SystemCall) returns Option with Direction
 		pidfdOpen or
 		pidfdSendSignal or
 		prctl or
+		seccomp or
 		getpgid or
 		getsid or
 		ptrace or
@@ -579,6 +594,7 @@ function emptiesOf(call SystemCall) returns Emptying
 		clone or
 		rtSigaction or
 		nanosleep or
+		clockNanosleep or
 		timerCreate or
 		timerSettime or
 		timerGettime or
@@ -609,8 +625,10 @@ function emptiesOf(call SystemCall) returns Emptying
 		execve or
 		setpgid or
 		setsid or
+		schedSetaffinity or
 		pidfdOpen or
 		prctl or
+		seccomp or
 		rtSigpending or
 		prlimit64 or
 		schedGetaffinity gives Emptying.succeeds
@@ -664,6 +682,7 @@ function emptiesOf(call SystemCall) returns Emptying
 		sigaltstack or
 		rtSigreturn or
 		clockGettime or
+		fadvise64 or
 		ppoll or
 		statx or
 		utimensat or
@@ -675,7 +694,6 @@ function emptiesOf(call SystemCall) returns Emptying
 		renameat2 or
 		getpid or
 		getrandom or
-		schedSetaffinity or
 		getpgid or
 		getsid or
 		ptrace or
@@ -709,6 +727,8 @@ function asksOf(call SystemCall) returns Asks
 		tgkill or
 		clockGettime or
 		nanosleep or
+		clockNanosleep or
+		fadvise64 or
 		timerCreate or
 		timerSettime or
 		timerGettime or
@@ -785,6 +805,7 @@ function asksOf(call SystemCall) returns Asks
 		pidfdOpen or
 		pidfdSendSignal or
 		prctl or
+		seccomp or
 		getpgid or
 		getsid or
 		ptrace or
@@ -828,6 +849,8 @@ function heldBy(call SystemCall) returns Option with String
 		timerGettime or
 		timerDelete or
 		setitimer gives Option.some("calls-of-clocks-and-timers")
+		clockNanosleep or
+		fadvise64 gives Option.some("calls-of-system-programs")
 		epollCreate1 or
 		epollCtl or
 		epollWait or
@@ -885,10 +908,8 @@ function heldBy(call SystemCall) returns Option with String
 		fchmod or
 		fchown or
 		renameat2 or
-		schedSetaffinity or
 		ptrace or
-		processVmReadv or
-		getcpu gives Option.none
+		processVmReadv gives Option.none
 		mkdir or
 		mkdirat or
 		symlinkat or
@@ -903,13 +924,16 @@ function heldBy(call SystemCall) returns Option with String
 		getpid or
 		uname or
 		getrandom or
+		schedSetaffinity or
 		prlimit64 or
-		schedGetaffinity gives Option.some("calls-of-the-process-and-its-limits")
+		schedGetaffinity or
+		getcpu gives Option.some("calls-of-the-process-and-its-limits")
 		exitGroup gives Option.some("calls-of-the-end")
 		execve or
 		wait4 or
 		waitid or
 		pidfdOpen or
 		pidfdSendSignal gives Option.some("calls-of-processes")
+		seccomp gives Option.some("calls-of-seccomp")
 	end 'call'
 end 'heldBy'

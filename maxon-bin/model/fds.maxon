@@ -1,6 +1,5 @@
 // The fds of a process: the table its threads share (CLONE_FILES), and the calls that read, write and ask of an fd whatever its
-// kind. What an fd names is an open file (openfiles.maxon). A process makes an fd with the lowest number that no fd has, and an fd
-// that its table has never held is a file the model cannot answer for.
+// kind. What an fd names is an open file (openfiles.maxon). A process makes an fd with the lowest number that no fd has.
 
 let pathBytes = 4096 as Count
 
@@ -81,10 +80,30 @@ end 'Opened'
 // FdTable is a process's fds by their numbers.
 type FdTable
 	var slots as Descriptors
+	var sweepFrom = Option.none as Option with Count
+	var sharedSinceSweep = false
+	var swept as table.IntMap with bool
 
 	static function new() returns FdTable
-		return FdTable{slots: Descriptors.create(0)}
+		return FdTable{slots: Descriptors.create(0), swept: table.IntMap.new()}
 	end 'new'
+
+	// The first refused range can end at a protected descriptor. The fallback walks past it to the hard limit.
+	// This cannot distinguish one unrelated close of a hole from the sweep's first visit to it.
+	function beginSweep(mutates self, first Count, shared bool)
+		sweepFrom = Option.some(first)
+		sharedSinceSweep = shared
+		swept = table.IntMap.new()
+		for fd in first upto slots.count() 'numbers'
+			if self.at(fd).isSome() then swept.insert(fd, value: true)
+		end 'numbers'
+	end 'beginSweep'
+
+	function visitsHole(mutates self, fd Count) returns bool
+		if sharedSinceSweep or swept.has(fd) then return false
+		swept.insert(fd, value: true)
+		return true
+	end 'visitsHole'
 
 	// has is whether the table has ever held an fd of the number.
 	function has(fd Count) returns bool
@@ -123,6 +142,7 @@ type FdTable
 
 	// put makes an fd of a number, whose reference to its open file the table has from then on.
 	function put(mutates self, fd Count, descriptor Descriptor)
+		if sweepFrom.isSome() then swept.insert(fd, value: true)
 		self.set(fd, slot: Slot.open(descriptor.clone()))
 	end 'put'
 
@@ -161,12 +181,18 @@ extension Machine
 	end 'fileNamed'
 
 	// numbered is what a number that a call names is now, which the oracle badDescriptor is told of (numbers.maxon). A number past the most of
-	// fds Linux numbers is closed as well, but was never open to be closed; a number the table has never held is a file the model made nothing
-	// of, which the call is a gap on.
+	// fds Linux numbers is closed as well, but was never open to be closed. A probe can enumerate the table without naming an unknown file.
 	function numbered(mutates self, fd Count, call SystemCall, args Words) returns Numbered
 		if fd >= fileLimitHard then return Numbered.closed
-		if not process.fds.has(fd) then return Numbered.unknown(gapOf(GapKind.files, what: "{callName(call.rawValue)} of the fd {fd}, which the model has made no file of"))
 		let asks = asksOf(call).holds(args)
+		if call == SystemCall.close and process.fds.sweepFrom.isSome() and fd >= process.fds.sweepFrom.clone().unwrap() and not process.fds.at(fd).isSome() 'sweep'
+			if not process.fds.visitsHole(fd) then memory.races.numberMissed(processAt, number: fd, asks: false, repeated: true)
+			return Numbered.closed
+		end 'sweep'
+		if not process.fds.has(fd) 'outside'
+			if asks then return Numbered.closed
+			return Numbered.unknown(gapOf(GapKind.files, what: "{callName(call.rawValue)} of the fd {fd}, which the model has made no file of"))
+		end 'outside'
 		let found = process.fds.at(fd)
 		if not found.isSome() 'closed'
 			// A diagnostic can take EBADF on a closed standard stream. A reused slot still goes through numberUsed.

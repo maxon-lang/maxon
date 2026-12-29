@@ -7,7 +7,6 @@
 // with: runtime/members
 // with: runtime/runs
 // unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
-// model-gap: processes
 //> nothing refused: the pipe has ended
 //> no listing: the pipe has ended
 //> no close_range: the pipe has ended
@@ -21,6 +20,8 @@ let runBoundMs = 20000 as Count
 
 // The most descriptors that a program run again may have, which bounds what its reaper goes through where nothing lists them.
 let mostDescriptors = 4096 as Count
+
+let highWriters = 125 as Count
 
 function main() returns ExitCode
 	let verb = ownArgument(1)
@@ -51,9 +52,15 @@ end 'refusing'
 function pipeAfterChild() returns String
 	let ends = allocUncounted(pipeFdsBytes)
 	if failed(__Raw.syscall2(linuxSysPipe2, arg1: ends, arg2: linuxOpenCloseOnExec or linuxOpenNonblock)) then panic("the test cannot make a pipe")
-	let list = allocUncounted(2 * wordBytes)
-	__Raw.storeWord(list, offset: 0, value: 1)
-	__Raw.storeWord(list, offset: wordBytes, value: pipeFd(ends, writeEnd: true))
+	let writer = pipeFd(ends, writeEnd: true)
+	let list = allocUncounted((highWriters + 2) * wordBytes)
+	__Raw.storeWord(list, offset: 0, value: highWriters + 1)
+	__Raw.storeWord(list, offset: wordBytes, value: writer)
+	for index in 0 upto highWriters 'copies'
+		let fd = mostDescriptors - highWriters + index
+		if fdCopiedFrom(writer, lowest: fd) != fd then panic("the test cannot copy the writer up to the descriptor limit")
+		__Raw.storeWord(list, offset: (index + 2) * wordBytes, value: fd)
+	end 'copies'
 	let argv = bytesWithOwnBox()
 	token(argv, text: ownPath())
 	token(argv, text: childVerb)
@@ -63,8 +70,10 @@ function pipeAfterChild() returns String
 	keepInChild(run, list: list)
 	if startRequest(request, run: run) != 0 then panic("the run of the test did not start")
 	dropBytes(argv)
+	for index in 1 upto highWriters + 2 'writers'
+		closeFd(wordAt(list, offset: index * wordBytes))
+	end 'writers'
 	freeUncounted(list)
-	closeFd(pipeFd(ends, writeEnd: true))
 	awaitChild(waitOf(run), deadlineMs: noDeadline, cancelledWith: greenCurrent())
 	let readEnd = pipeFd(ends, writeEnd: false)
 	let got = readRetrying(readEnd, buffer: ends, length: 1)

@@ -74,7 +74,8 @@ end 'the directory of a relative path alone is looked at'
 
 test 'a name that the system may have and the model does not is a gap'
 	var m = newRig()
-	for path in ["/sys/kernel", "/dev/random", "/etc", "/etc/hosts", "/usr/lib/x", "/proc/meminfo", "/proc/self/environ"] 'paths'
+	Expect.equal(errnoOfStat(m, path: "/etc", flags: 0), expected: noErrno)
+	for path in ["/sys/kernel", "/dev/random", "/opt", "/etc/hosts", "/usr/lib/x", "/proc/meminfo", "/proc/self/environ"] 'paths'
 		putTreePath(m, path: path)
 		try expectGap(m, number: linuxSysNewfstatat, args: [currentDirectory, treePath, treeBuffer, 0] as Words, kind: GapKind.files, what: path)
 	end 'paths'
@@ -260,19 +261,22 @@ test 'a removed directory keeps its number as long as something holds one that w
 	try expectFreed(m, system: FileSystem.temporary, count: 2, message: "nothing holds the two")
 end 'a removed directory keeps its number as long as something holds one that was removed from it'
 
+let readImageArgs = [currentDirectory, treePath, treeBuffer, 64] as Words
+
 test 'the image of a process in /proc is a gap until its executable is known'
 	var m = newRig()
 	m.system.tree.namesProcess(firstProcessId + 1)
 	putTreePath(m, path: "/proc/{firstProcessId}/exe")
-	try expectDone(m, number: linuxSysReadlinkat, args: [currentDirectory, treePath, treeBuffer, 64] as Words, expected: 14)
+	try expectDone(m, number: linuxSysReadlinkat, args: readImageArgs, expected: 14)
 	putTreePath(m, path: "/proc/{firstProcessId + 1}/exe")
-	try expectGap(m, number: linuxSysReadlinkat, args: [currentDirectory, treePath, treeBuffer, 64] as Words, kind: GapKind.processes, what: "the program of another process")
-	try expectGap(m, number: linuxSysOpenat, args: [currentDirectory, treePath, 0, 0] as Words, kind: GapKind.processes, what: "an open of it")
+	for (number, args, what) in [(linuxSysReadlinkat, readImageArgs, "the program of another process"), (linuxSysOpenat, [currentDirectory, treePath, 0, 0] as Words, "an open of it")] 'unknown'
+		try expectGap(m, number: number, args: args, kind: GapKind.processes, what: what)
+	end 'unknown'
 	m.system.tree.setsImage(firstProcessId + 1, entry: Option.some(m.process.image))
-	try expectDone(m, number: linuxSysReadlinkat, args: [currentDirectory, treePath, treeBuffer, 64] as Words, expected: programPath.byteLength())
+	try expectDone(m, number: linuxSysReadlinkat, args: readImageArgs, expected: programPath.byteLength())
 	Expect.equal(storedText(m, address: treeBuffer, count: programPath.byteLength()), expected: programPath)
 	m.system.tree.setsImage(firstProcessId + 1, entry: Option.none)
-	try expectErrno(m, number: linuxSysReadlinkat, args: [currentDirectory, treePath, treeBuffer, 64] as Words, errno: linuxEnoent)
+	try expectErrno(m, number: linuxSysReadlinkat, args: readImageArgs, errno: linuxEnoent)
 end 'the image of a process in /proc is a gap until its executable is known'
 
 // NameChange is a call that makes or removes a name, or opens the file of one.
@@ -392,7 +396,7 @@ test 'the link of a program whose name is gone says so, though it have another'
 		if named then try linksAgain(m, path: "/maxon/program", second: "/maxon/again")
 		try unnames(m, path: "/maxon/program")
 		Expect.equal(errnoOfStat(m, path: "/proc/self/exe", flags: 0), expected: noErrno)
-		try expectDone(m, number: linuxSysReadlinkat, args: [currentDirectory, treePath, treeBuffer, 64] as Words, expected: 24)
+		try expectDone(m, number: linuxSysReadlinkat, args: readImageArgs, expected: 24)
 		Expect.equal(storedText(m, address: treeBuffer, count: 24), expected: "/maxon/program (deleted)")
 	end 'names'
 end 'the link of a program whose name is gone says so, though it have another'

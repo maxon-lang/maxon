@@ -1,0 +1,24 @@
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// with: runtime/callfds
+// with: runtime/looks
+// with: runtime/machinemodel
+// with: runtime/modelcalls
+// with: runtime/rounds
+// with: runtime/threads
+//> clock_nanosleep: a relative sleep and an unreadable request: 0, EFAULT
+//> fadvise64: sequential reads from a pipe: ESPIPE
+
+function main() returns ExitCode
+	let request = __Raw.frameBuffer(linuxTimespecBytes)
+	storeTimespec(request, nanos: 0)
+	let slept = __Raw.syscall4(linuxSysClockNanosleep, arg1: linuxClockRealtime, arg2: 0, arg3: request, arg4: 0)
+	let refused = __Raw.syscall4(linuxSysClockNanosleep, arg1: linuxClockMonotonic, arg2: 0, arg3: faultingAddress, arg4: 0)
+	print("clock_nanosleep: a relative sleep and an unreadable request: {answerName(slept)}, {answerName(refused)}\n")
+	let pair = __Raw.frameBuffer(pairBytes)
+	if failed(__Raw.syscall2(linuxSysPipe2, arg1: pair, arg2: 0)) then panic("no pipe for fadvise64")
+	let advised = __Raw.syscall4(linuxSysFadvise64, arg1: readerOf(pair), arg2: 0, arg3: 0, arg4: linuxFadvSequential)
+	print("fadvise64: sequential reads from a pipe: {answerName(advised)}\n")
+	closeIt(readerOf(pair))
+	closeIt(writerOf(pair))
+	return 0
+end 'main'

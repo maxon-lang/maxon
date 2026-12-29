@@ -173,6 +173,18 @@ function probeChild(mutates m Machine, vfork bool = false) returns ThreadIndex
 	return index
 end 'probeChild'
 
+function enterChild(mutates m Machine) returns ThreadIndex
+	let child = probeChild(m)
+	m.switchTo(child)
+	return child
+end 'enterChild'
+
+function probePeer(mutates m Machine) returns ThreadIndex
+	let peer = placeOf(m.system.threads.count())
+	m.addThread(runner(idOfThread(peer)), index: peer)
+	return peer
+end 'probePeer'
+
 function waitForInput(mutates m Machine, fd Count) throws TestFailure
 	let queue = newQueue(m)
 	try watch(m, queue: queue, fd: fd, events: linuxEpollIn, data: 1)
@@ -183,8 +195,7 @@ end 'waitForInput'
 function enterPeer(mutates m Machine, fd Count)
 	let peer = m.process.fds.at(fd).unwrap()
 	m.process.fds.free(fd)
-	let child = probeChild(m)
-	m.switchTo(child)
+	_ = enterChild(m)
 	m.process.fds.put(fd, descriptor: peer)
 end 'enterPeer'
 
@@ -192,8 +203,7 @@ test 'a socket relay can wake through its child but an unrelated timer cannot'
 	var m = newRig()
 	let sockets = newSockets(m, kind: linuxSockSeqpacket)
 	try waitForInput(m, fd: sockets.reader)
-	let unrelated = probeChild(m)
-	m.switchTo(unrelated)
+	_ = enterChild(m)
 	m.thread.state = ThreadState.blocked(Wait.make(WaitOn.sleep, deadline: Deadline.some(1), restart: RestartRule.never))
 	m.switchTo(mainThread)
 	enterPeer(m, fd: sockets.writer)
@@ -252,10 +262,8 @@ end 'a TCP wait can end through work the monitor of its peer must take'
 
 test 'a parent that can still act may end a child whose leader left'
 	var m = newRig()
-	let child = probeChild(m)
-	m.switchTo(child)
-	let peer = placeOf(m.system.threads.count())
-	m.addThread(runner(idOfThread(peer)), index: peer)
+	_ = enterChild(m)
+	let peer = probePeer(m)
 	m.thread.state = ThreadState.exited
 	m.switchTo(peer)
 	m.thread.state = probeFutex()
@@ -269,8 +277,7 @@ end 'a parent that can still act may end a child whose leader left'
 
 test 'a child watching the parent pidfd can wake when the parent runs'
 	var m = newRig()
-	let child = probeChild(m)
-	m.switchTo(child)
+	_ = enterChild(m)
 	let fd = callOn(m, number: linuxSysPidfdOpen, args: [firstProcessId, 0] as Words)
 	try waitForInput(m, fd: fd)
 	Expect.isTrue(m.otherMayWake())
@@ -299,8 +306,7 @@ end 'a signalfd in the queue can wake when a sleeping child sends a user signal'
 
 test 'a signalfd for child exits alone cannot wake from a running parent'
 	var m = newRig()
-	let child = probeChild(m)
-	m.switchTo(child)
+	_ = enterChild(m)
 	m.thread.sigmask = pendingBit(target.linuxSignalNumber("SIGCHLD"))
 	let fd = newSignalfd(m, flags: linuxOpenNonblock)
 	let object = m.system.files.objectOf(openOf(m, fd: fd))

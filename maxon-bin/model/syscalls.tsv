@@ -1,3 +1,6 @@
+# Linux v6.12 kernel/exit.c do_exit closes files before exit_notify calls forget_original_parent under tasklist_lock,
+# before EXIT_ZOMBIE. find_new_reaper chooses a live peer, nearest living ancestor subreaper, then namespace init.
+# Each child thread's parent death signal precedes reparent_leader's zombie notification across groups and the tail splice.
 # The system calls of x86-64 Linux that the runtime names, one row each, and what the machine model says of each: the source
 # of maxon-bin/model/syscalls_gen.maxon (tools/gen/syscalls). Run `./tools/gate.sh generate` after an edit. A row is
 # tab-separated, and `-` is a cell that holds nothing. Every linuxSys row of maxon-bin/backend/abi.tsv has its row here.
@@ -44,6 +47,8 @@ Tgkill	answered	-	-	-	succeeds:2	-	calls-of-signals	Linux v6.12 kernel/signal.c 
 # Clocks and timers.
 ClockGettime	answered	-	-	-	never	-	calls-of-clocks-and-timers	-
 Nanosleep	answered	timed	-	-	succeeds	-	calls-of-clocks-and-timers	-
+ClockNanosleep	answered	timed	-	-	succeeds	-	calls-of-system-programs	Linux v6.12 kernel/time/posix-timers.c common_nsleep and kernel/time/hrtimer.c hrtimer_nanosleep
+Fadvise64	answered	-	-	-	never	-	calls-of-system-programs	Linux v6.12 mm/fadvise.c generic_fadvise, vfs_fadvise
 TimerCreate	answered	-	-	-	succeeds	-	calls-of-clocks-and-timers	-
 TimerSettime	answered	-	-	-	succeeds	-	calls-of-clocks-and-timers	-
 TimerGettime	answered	-	-	-	succeeds	-	calls-of-clocks-and-timers	-
@@ -61,7 +66,7 @@ TimerfdSettime	answered	-	-	-	succeeds	-	calls-of-an-event-queue	-
 # Channels.
 Pipe2	answered	-	-	-	succeeds	-	calls-of-pipes	-
 Dup3	answered	-	-	-	succeeds	-	calls-of-pipes	-
-Ppoll	answered	unhandled	-	-	never	number	calls-of-polls	-
+Ppoll	answered	unhandled	-	-	never	number	calls-of-polls	Linux v6.12 fs/select.c do_sys_poll bounds nfds by RLIMIT_NOFILE and do_pollfd reports POLLNVAL for a missing file even with no events requested
 Socketpair	answered	-	-	-	succeeds	-	calls-of-socket-pairs	-
 MemfdCreate	answered	-	-	-	succeeds	-	calls-of-memory-files	-
 Signalfd4	answered	-	-	-	succeeds	-	calls-of-signal-descriptors	-
@@ -87,7 +92,7 @@ Read	answered	action	-	reads	reached	-	calls-of-descriptors	Linux v6.12, fs/pipe
 Write	answered	action	-	writes	reached	-	calls-of-descriptors	Linux v6.12, fs/pipe.c, pipe_write; pipe(7), man-pages 6.10, "PIPE_BUF"
 Close	answered	-	-	-	always	-	calls-of-descriptors	-
 Fstat	answered	-	-	-	reached	-	calls-of-descriptors	-
-Fcntl	answered	-	-	-	reached	number:1=linuxFcntlGetDescriptorFlags	calls-of-descriptors	-
+Fcntl	answered	-	-	-	reached	number:1=linuxFcntlGetDescriptorFlags	calls-of-descriptors	Linux v6.12 fs/fcntl.c fcntl returns EBADF for a missing file before do_fcntl handles F_GETFD
 Openat	answered	action	-	-	succeeds	-	calls-of-fifos	Linux v6.12 fs/proc/base.c proc_tgid_base_lookup, proc_task_lookup, proc_tid_base_lookup and fs/proc/thread_self.c proc_thread_self_get_link
 Readlinkat	answered	-	-	-	succeeds	-	calls-of-descriptors	-
 Fstatfs	answered	-	-	-	reached	-	calls-of-file-locks	-
@@ -128,10 +133,11 @@ Wait4	answered	action	-	-	reached	-	calls-of-processes	Linux v6.12 kernel/exit.c
 Waitid	answered	action	-	-	reached	-	calls-of-processes	Linux v6.12 kernel/exit.c kernel_waitid_prepare handles P_PIDFD, wait_task_zombie reports group exit on WNOWAIT (907c311f37ba; Linux v5.15 kernel/exit.c wait_task_zombie reports leader); kernel/sys.c getrusage and kernel/exit.c waitid copy RUSAGE_BOTH before siginfo; Linux v6.12 kernel/exit.c wait_task_stopped and wait_task_continued
 Setpgid	answered	-	-	-	succeeds	-	calls-of-process-groups	Linux v6.12 kernel/sys.c setpgid, fs/exec.c begin_new_exec clears PF_FORKNOEXEC, kernel/pid.c __change_pid frees an id only after its last use
 Setsid	answered	-	-	-	succeeds	-	calls-of-process-groups	Linux v6.12 kernel/sys.c ksys_setsid
-SchedSetaffinity	processes	-	-	-	never	-	-	-
+SchedSetaffinity	answered	-	-	-	succeeds	-	calls-of-the-process-and-its-limits	Linux v6.12 kernel/sched/syscalls.c get_user_cpu_mask and __sched_setaffinity, kernel/sched/core.c affine_move_task and sched_fork, kernel/fork.c copy_process
 PidfdOpen	answered	-	-	-	succeeds	-	calls-of-processes	Linux v6.12 kernel/pid.c pidfd_open, fs/pidfs.c:89-108 readable after last thread, HUP on detachment, v5.15 kernel/fork.c:1751-1765 no HUP
 PidfdSendSignal	answered	-	-	-	succeeds:1	-	calls-of-processes	Linux v6.12 kernel/signal.c pidfd_send_signal, kill_pid_info; Linux v6.12 kernel/signal.c prepare_signal and do_signal_stop
-Prctl	answered	-	-	-	succeeds	-	calls-of-process-groups	Linux v6.12 kernel/sys.c prctl (PR_SET_NAME, PR_SET_CHILD_SUBREAPER), fs/exec.c __set_task_comm, kernel/fork.c copy_process
+Prctl	answered	-	-	-	succeeds	-	calls-of-process-groups	Linux v6.12 kernel/sys.c prctl (PR_SET_NAME, PR_GET_CHILD_SUBREAPER, PR_SET_CHILD_SUBREAPER, PR_SET_PDEATHSIG), fs/exec.c __set_task_comm, kernel/fork.c copy_process
+Seccomp	answered	-	-	-	succeeds	-	calls-of-seccomp	Linux v6.12 kernel/sys.c prctl, kernel/seccomp.c seccomp_prepare_filter, seccomp_check_filter, seccomp_attach_filter, seccomp_can_sync_threads, seccomp_sync_threads, seccomp_run_filters and __seccomp_filter, kernel/fork.c copy_seccomp, net/core/filter.c bpf_check_classic
 Getpgid	answered	-	-	-	never	-	calls-of-process-groups	Linux v6.12 kernel/sys.c do_getpgid
 Getsid	answered	-	-	-	never	-	calls-of-process-groups	Linux v6.12 kernel/sys.c getsid
 
@@ -145,6 +151,6 @@ RtSigtimedwait	answered	-	-	-	reached	-	calls-of-signal-descriptors	-
 
 # Limits.
 Prlimit64	answered	-	-	-	succeeds	-	calls-of-the-process-and-its-limits	-
-SchedGetaffinity	answered	-	-	-	succeeds	-	calls-of-the-process-and-its-limits	-
+SchedGetaffinity	answered	-	-	-	succeeds	-	calls-of-the-process-and-its-limits	Linux v6.12 kernel/sched/syscalls.c sched_getaffinity and find_process_by_pid
 Geteuid	answered	-	-	-	never	-	calls-of-regular-files	-
-Getcpu	limits	-	-	-	never	-	-	-
+Getcpu	answered	-	-	-	never	-	calls-of-the-process-and-its-limits	Linux v6.12 kernel/sys.c getcpu

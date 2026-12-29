@@ -1,0 +1,76 @@
+enum ProgramStep
+	openCache
+	statLibrary
+	closeLibrary
+	openLibc
+	readHeader
+	preadHeaders
+	preadProperties
+	preadNotes
+	getrandom
+	clockNanosleep
+	statOutput
+	openInput
+	statInput
+	fadvise64
+	readInput
+	writeOutput
+	closeInput
+	closeOutput
+	closeError
+	exitSuccess
+	exitFailure
+
+	function number() returns Count
+		return match self 'call'
+			openCache or
+			openLibc or
+			openInput gives linuxSysOpenat
+			statLibrary or
+			statOutput or
+			statInput gives linuxSysNewfstatat
+			closeLibrary or
+			closeInput or
+			closeOutput or
+			closeError gives linuxSysClose
+			readHeader or
+			readInput gives linuxSysRead
+			preadHeaders or
+			preadProperties or
+			preadNotes gives linuxSysPread64
+			getrandom gives linuxSysGetrandom
+			clockNanosleep gives linuxSysClockNanosleep
+			fadvise64 gives linuxSysFadvise64
+			writeOutput gives linuxSysWrite
+			exitSuccess or
+			exitFailure gives linuxSysExitGroup
+		end 'call'
+	end 'number'
+end 'ProgramStep'
+
+typealias ProgramSteps = Array with ProgramStep
+
+extension Machine
+	function clockNanosleepCall(mutates self, args Words) returns SyscallOutcome
+		let clock = argumentAt(args, at: 0) and intArgumentMask
+		let flags = argumentAt(args, at: 1) and intArgumentMask
+		if clock != linuxClockRealtime and clock != linuxClockMonotonic and clock != linuxClockBoottime or flags != 0 'other'
+			return gapOf(GapKind.processes, what: "clock_nanosleep of clock {clock} with flags {flags}")
+		end 'other'
+		return self.nanosleepCall([argumentAt(args, at: 2), argumentAt(args, at: 3)] as Words)
+	end 'clockNanosleepCall'
+
+	function fadvise64Call(mutates self, args Words) returns SyscallOutcome
+		let fd = argumentAt(args, at: 0) and intArgumentMask
+		var file as OpenFileIndex
+		match consumes self.fileNamed(fd, call: SystemCall.fadvise64, args: args) 'fd'
+			refused(outcome) then return outcome
+			file(at) then file = at
+		end 'fd'
+		let kind = system.files.object(system.files.objectOf(file)).kind()
+		if kind == ObjectKind.pipe then return failure(linuxEspipe)
+		let advice = argumentAt(args, at: 3) and intArgumentMask
+		if advice != linuxFadvSequential then return gapOf(GapKind.files, what: "fadvise64 with advice {advice}")
+		return SyscallOutcome.returned(0)
+	end 'fadvise64Call'
+end 'Machine'

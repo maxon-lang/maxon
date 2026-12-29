@@ -40,7 +40,9 @@ type Child
 	var servesRun = false
 	var resources = ChildResources.none()
 	var main as ThreadIndex
-	var parent as ProcessIndex
+	var birthParent as ProcessIndex
+	var parent as Option with ProcessIndex
+	var reapedBy = Option.none as Option with ProcessIndex
 	var creator as ThreadIndex
 	var vfork as bool
 	var state as ChildState
@@ -55,7 +57,7 @@ type Child
 	var assigned as Option with Count
 
 	static function make(id Count, parent ProcessIndex, main ThreadIndex, creator ThreadIndex, vfork bool) returns Child
-		return Child{id: id, pgid: firstProcessId, sid: initialSession, subreaper: false, execed: false, main: main, parent: parent, creator: creator, vfork: vfork, state: ChildState.live, step: ExitStep.running, status: 0, leaderStatus: 0, pidfds: ObjectIndexes.create(0), assigned: Option.none}
+		return Child{id: id, pgid: firstProcessId, sid: initialSession, subreaper: false, execed: false, main: main, birthParent: parent, parent: Option.some(parent), creator: creator, vfork: vfork, state: ChildState.live, step: ExitStep.running, status: 0, leaderStatus: 0, pidfds: ObjectIndexes.create(0), assigned: Option.none}
 	end 'make'
 end 'Child'
 
@@ -66,25 +68,28 @@ extension System
 	end 'addChild'
 
 	// Linux kernel/exit.c forget_original_parent splices the departing thread's list onto the survivor's tail.
-	function passChildren(mutates self, parent ProcessIndex, from ThreadIndex, toThread ThreadIndex)
+	function passChildren(mutates self, parent ProcessIndex, from ThreadIndex, toThread Option with ThreadIndex, adopter Option with ProcessIndex) returns ProcessIndexes
 		var kept = ProcessIndexes.create(0)
 		var moved = ProcessIndexes.create(0)
 		for index in childOrder 'siblings'
 			let child = table.itemAt(children, at: index as Count)
-			if child.parent != parent or child.creator != from or child.state == ChildState.reaped 'stays'
+			if not child.parent.holds(parent) or child.creator != from or child.state == ChildState.reaped 'stays'
 				kept.push(index)
 				continue 'siblings'
 			end 'stays'
 			moved.push(index)
 			let at = index as ElementIndex
 			if at >= children.count() then panic("model: missing adopted child")
-			children.get(at).creator = toThread
+			children.get(at).parent = adopter.clone()
+			if toThread.isSome() then children.get(at).creator = toThread.clone().unwrap()
 			// A vfork completion can resume only the original caller.
 			children.get(at).vfork = false
 		end 'siblings'
-		if moved.isEmpty() then return
-		kept.append(moved)
-		childOrder = kept
+		if not moved.isEmpty() 'splice'
+			if adopter.isSome() then kept.append(moved.clone())
+			childOrder = kept
+		end 'splice'
+		return moved
 	end 'passChildren'
 end 'System'
 
@@ -94,7 +99,7 @@ extension Machine
 		if not found.isSome() then return
 		let slot = found.unwrap() as ElementIndex
 		if slot >= system.children.count() then panic("model: release of an unknown child")
-		if system.children.get(slot).parent == processAt then system.children.get(slot).released = true
+		if system.children.get(slot).birthParent == processAt then system.children.get(slot).released = true
 	end 'noteRelease'
 
 	function noteImage(mutates self, args Texts)

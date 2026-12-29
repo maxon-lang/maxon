@@ -25,7 +25,7 @@ let workingPath = "/maxon/run"
 let processesName = "proc"
 
 // The programs of the system, whose bytes a run may not ask for.
-let systemPrograms = ["sh", "sleep", "true", "perl", "setsid"]
+let otherPrograms = ["sh", "perl", "setsid"]
 
 let systemLoader = "ld-linux-x86-64.so.2"
 
@@ -242,7 +242,7 @@ union NodeBody
 	fifo(pipe ObjectIndex)
 	device(which Device)
 	program(bytes Count)
-	systemProgram
+	systemProgram(name String)
 	regular(contents ContentsIndex)
 	fixed(text String)
 	own(file OwnFile, tid Count)
@@ -270,6 +270,7 @@ end 'NodeBody'
 // how many of its entries something holds (holders), how many processes run it, when its bytes and when it itself last changed, by
 // CLOCK_REALTIME, and when it was made, which is its last access too: every file system is mounted noatime.
 type Node
+	var forLoader = false
 	var system as FileSystem
 	var inode as Count
 	var body as NodeBody
@@ -464,7 +465,10 @@ type Tree
 	function namesSystem(mutates self)
 		let usr = self.directoryIn(rootEntry, name: "usr", permissions: executableMode, owner: rootUserId, listing: Listing.partly)
 		let programs = self.directoryIn(usr, name: "bin", permissions: executableMode, owner: rootUserId, listing: Listing.whole)
-		for name in systemPrograms 'programs'
+		for name in tracedPrograms 'traces'
+			self.namesSystemProgram(programs, name: name)
+		end 'traces'
+		for name in otherPrograms 'programs'
 			self.namesSystemProgram(programs, name: name)
 		end 'programs'
 		_ = self.madeIn(rootEntry, name: "bin", body: NodeBody.link("usr/bin"), permissions: everyonesMode, owner: rootUserId, now: systemMadeAt)
@@ -473,7 +477,7 @@ type Tree
 	end 'namesSystem'
 
 	function namesSystemProgram(mutates self, holder EntryIndex, name String)
-		_ = self.madeIn(holder, name: name, body: NodeBody.systemProgram, permissions: executableMode, owner: rootUserId, now: systemMadeAt)
+		_ = self.madeIn(holder, name: name, body: NodeBody.systemProgram(name.clone()), permissions: executableMode, owner: rootUserId, now: systemMadeAt)
 	end 'namesSystemProgram'
 
 	function namesProcesses(mutates self)
@@ -945,6 +949,8 @@ type Tree
 			return Named.refused(refusal.unwrap()) if refusal.isSome() else Named.entry(at)
 		end 'found'
 		let directory = self.directory(walk.at)
+		// The conventional home of accounts with no home directory is absent from the model root.
+		if walk.at == rootEntry and name == "nonexistent" then return Named.refused(failure(linuxEnoent))
 		if directory.listing == Listing.ofProcesses and isTaskNumber(name) then return self.taskNamed(walk.at, name: name)
 		if directory.listing.mayHave(name) and (not groupLists.isEmpty() or name != groupListName) then return Named.refused(walk.gap())
 		if directory.listing.refusesNames() then return Named.refused(failure(linuxEnoent))

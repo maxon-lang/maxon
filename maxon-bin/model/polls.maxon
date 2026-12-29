@@ -12,6 +12,8 @@ let pollMaskArg = 3 as Count
 
 let pollMaskBytesArg = 4 as Count
 
+let unconditionalPollEvents = linuxEpollErr or linuxEpollHup
+
 // pollableEvents are the events that a poll may ask for, the same bits as an event queue's.
 function pollableEvents() returns Count
 	return reportableEvents()
@@ -32,7 +34,7 @@ type PollEntry
 
 	// filter are the events that end the wait, an error and a hang-up with those asked for.
 	function filter() returns Count
-		return events or linuxEpollErr or linuxEpollHup
+		return events or unconditionalPollEvents
 	end 'filter'
 end 'PollEntry'
 
@@ -187,12 +189,14 @@ extension Machine
 
 	function filePolled(mutates self, at OpenFileIndex, entry PollEntry) returns PolledFd
 		let object = system.files.objectOf(at)
-		if not system.files.object(object).watchPoints(object, events: 0).isSome() then return PolledFd.refused(gapOf(GapKind.files, what: "ppoll of the fd {entry.fd}, a kind of file that the model does not poll"))
+		if entry.filter() != unconditionalPollEvents and not system.files.object(object).watchPoints(object, events: 0).isSome() 'watch'
+			return PolledFd.refused(gapOf(GapKind.files, what: "ppoll of the fd {entry.fd}, a kind of file that the model does not poll"))
+		end 'watch'
 		if not system.files.modelsEvents(object, events: entry.events) 'events'
 			return PolledFd.refused(gapOf(GapKind.unmodelled, what: "ppoll of the events {entry.events:x} on fd {entry.fd}"))
 		end 'events'
 		let events = system.files.ready(at) and entry.filter()
-		self.takesReport(object, events: events)
+		if events != 0 then self.takesReport(object, events: events)
 		return PolledFd.saw(events)
 	end 'filePolled'
 

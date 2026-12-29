@@ -1702,8 +1702,19 @@ function checkAssign(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 		c.assigned = targetNode
 		target = checkMember(c, p: p, ms: ms, e: targetNode, errs: errs)
 		c.assigned = 0 as ast.NodeID
-		if target != ast.noType then recordUseBrand(c, p: p, ms: ms, e: targetNode, t: target)
-		if target == ast.noType or refusesConstantTarget(c, p: p, ms: ms, s: s, targetNode: targetNode, errs: errs) then return
+	end 'member' else 'other'
+		failAt(c, p: p, ms: ms, node: s, code: diag.errUnexpectedToken, msg: "only a variable or a field can be assigned; set an element with set", errs: errs)
+		return
+	end 'other'
+	// A refused field may leave the target without a type and this body without an error of its own.
+	recordType(c, e: targetNode, t: target)
+	if target == ast.noType 'badTarget'
+		_ = checkExpr(c, p: p, ms: ms, e: valueNode, errs: errs)
+		return
+	end 'badTarget'
+	if k == ast.NodeKind.memberExpr 'field'
+		recordUseBrand(c, p: p, ms: ms, e: targetNode, t: target)
+		if refusesConstantTarget(c, p: p, ms: ms, s: s, targetNode: targetNode, errs: errs) then return
 		let memberName = ast.memberExprName(ms.tree(), id: targetNode)
 		if memberKindOf(c, node: targetNode) != ast.MemberKind.memberField 'notField'
 			failAt(c, p: p, ms: ms, node: s, code: diag.errAssignToImmutable, msg: "'{memberName}' cannot be assigned", errs: errs)
@@ -1711,16 +1722,7 @@ function checkAssign(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 		end 'notField'
 		let holder = ast.contentType(ms.types, reads: p.types, t: ast.nodeType(c.typing, node: ast.memberExprObj(ms.tree(), id: targetNode)))
 		wrong = storedMember(p, ms: ms, holder: holder, name: memberName)
-	end 'member' else 'other'
-		failAt(c, p: p, ms: ms, node: s, code: diag.errUnexpectedToken, msg: "only a variable or a field can be assigned; set an element with set", errs: errs)
-		return
-	end 'other'
-	if target == ast.noType 'badTarget'
-		// The value's own mistakes are reported beside the target's, as maxon reports them.
-		_ = checkExpr(c, p: p, ms: ms, e: valueNode, errs: errs)
-		return
-	end 'badTarget'
-	ast.setNodeType(c.typing, node: targetNode, ty: target)
+	end 'field'
 	let placeBrand = brandOf(c, p: p, ms: ms, e: targetNode)
 	let value = checkExpecting(c, p: p, ms: ms, e: valueNode, want: target, errs: errs, brand: placeBrand)
 	if value == ast.noType then return

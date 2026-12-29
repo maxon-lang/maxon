@@ -1,0 +1,55 @@
+function refusedSweep(mutates m Machine, first Count) throws TestFailure
+	refuseNumber(m, number: linuxSysCloseRange)
+	try attachFilter(m, flags: 0)
+	m.memory.races.ask(RaceMode.ends)
+	m.memory.races.runs(mainThread)
+	try Expect.isTrue(m.kernelCall(linuxSysCloseRange, args: [first, first, 0] as Words).holds(errnoWord(linuxEperm)))
+end 'refusedSweep'
+
+function expectHole(mutates m Machine, fd Count, finding bool) throws TestFailure
+	try expectErrno(m, number: linuxSysClose, args: [fd] as Words, errno: linuxEbadf)
+	try Expect.equal(m.memory.races.badCall.isSome(), expected: finding)
+	if finding then try Expect.equal(m.memory.races.badCall.clone().unwrap().number, expected: fd)
+end 'expectHole'
+
+test 'a hole in a refused range can be visited once even beyond its upper bound'
+	for stray in [false, true] 'plants'
+		var m = newRig()
+		let first = newEventfd(m, flags: 0)
+		try closeFd(m, fd: first)
+		try refusedSweep(m, first: first)
+		try expectHole(m, fd: first, finding: false)
+		if stray then try expectHole(m, fd: first + 1, finding: false)
+		try expectHole(m, fd: first, finding: true)
+	end 'plants'
+end 'a hole in a refused range can be visited once even beyond its upper bound'
+
+test 'a thread alive at refusal or born during a sweep can take the number'
+	for before in [false, true] 'plants'
+		var m = newRig()
+		if before then m.addThread(runner(idOfThread(worker)), index: worker)
+		try refusedSweep(m, first: standardStreams)
+		if not before then m.addThread(runner(idOfThread(worker)), index: worker)
+		try expectHole(m, fd: standardStreams, finding: true)
+	end 'plants'
+end 'a thread alive at refusal or born during a sweep can take the number'
+
+test 'a sweep cannot excuse a second close of a file open at refusal or opened afterwards'
+	for before in [false, true] 'opens'
+		var m = newRig()
+		if not before then try refusedSweep(m, first: standardStreams)
+		let fd = newEventfd(m, flags: 0)
+		if before then try refusedSweep(m, first: standardStreams)
+		try closeFd(m, fd: fd)
+		try expectHole(m, fd: fd, finding: true)
+	end 'opens'
+end 'a sweep cannot excuse a second close of a file open at refusal or opened afterwards'
+
+test 'a successful range grants no exception for an individual close'
+	var m = newRig()
+	m.memory.races.ask(RaceMode.ends)
+	m.memory.races.runs(mainThread)
+	let fd = newEventfd(m, flags: 0)
+	try expectDone(m, number: linuxSysCloseRange, args: [fd, fd, 0] as Words, expected: 0)
+	try expectHole(m, fd: fd, finding: true)
+end 'a successful range grants no exception for an individual close'

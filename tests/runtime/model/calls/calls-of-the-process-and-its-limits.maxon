@@ -1,5 +1,5 @@
 // The calls of the process and its limits that the machine model answers, each made by its number: prlimit64, getrandom,
-// getpid, uname and sched_getaffinity. The real system and the model must give these lines alike.
+// getpid, uname, sched_getaffinity, sched_setaffinity and getcpu. The real system and the model must give these lines alike.
 // unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
 //> prlimit64: the limit of open files is read, the soft one at most the hard one: 0, true
 //> prlimit64: the process's own id names it as 0 does: true
@@ -30,11 +30,19 @@
 //> sched_getaffinity: a room of 4 bytes: EINVAL
 //> sched_getaffinity: a room that is no whole number of words: EINVAL
 //> sched_getaffinity: a mask for an address that is not mapped: EFAULT
+//> sched_setaffinity: a mask for an address that is not mapped before a missing thread: EFAULT
+//> sched_setaffinity: of a thread that there is none of: ESRCH
+//> sched_setaffinity: an empty mask: EINVAL
+//> sched_setaffinity: a single allowed processor and then the original mask: true
+//> getcpu: the thread runs on the requested processor: true
+//> getcpu: no outputs and an unused cache: 0
+//> getcpu: a node for an address that is not mapped: EFAULT
 // with: runtime/modelcalls
 // with: runtime/looks
 // with: runtime/machinemodel
 // with: runtime/rounds
 // with: runtime/threads
+// with: runtime/watches
 
 // A process id past the most that Linux gives.
 let noProcess = 999999999 as Count
@@ -227,4 +235,20 @@ function processors()
 	print("sched_getaffinity: a room of 4 bytes: {answerName(affinity(0, size: shortMaskBytes, mask: mask))}\n")
 	print("sched_getaffinity: a room that is no whole number of words: {answerName(affinity(0, size: unevenMaskBytes, mask: mask))}\n")
 	print("sched_getaffinity: a mask for an address that is not mapped: {answerName(affinity(0, size: affinityMaskBytes, mask: faultingAddress))}\n")
+	print("sched_setaffinity: a mask for an address that is not mapped before a missing thread: {answerName(__Raw.syscall3(linuxSysSchedSetaffinity, arg1: noProcess, arg2: affinityMaskBytes, arg3: faultingAddress))}\n")
+	print("sched_setaffinity: of a thread that there is none of: {answerName(__Raw.syscall3(linuxSysSchedSetaffinity, arg1: noProcess, arg2: affinityMaskBytes, arg3: mask))}\n")
+	print("sched_setaffinity: an empty mask: {answerName(__Raw.syscall3(linuxSysSchedSetaffinity, arg1: 0, arg2: 0, arg3: mask))}\n")
+	let scheduler = schedulerOfThread()
+	keepThread(scheduler)
+	if failed(affinity(0, size: affinityMaskBytes, mask: mask)) then panic("cannot save the thread's mask")
+	let cpu = runningProcessor()
+	let pinned = pinProcess(cpu)
+	var observed = 0 as Count
+	let read = __Raw.syscall3(linuxSysGetcpu, arg1: __Raw.addressOf(observed), arg2: 0, arg3: 0)
+	let restored = maskTaken(mask, bytes: affinityMaskBytes)
+	letThreadGo(scheduler)
+	print("sched_setaffinity: a single allowed processor and then the original mask: {pinned and restored}\n")
+	print("getcpu: the thread runs on the requested processor: {not failed(read) and observed == cpu}\n")
+	print("getcpu: no outputs and an unused cache: {answerName(__Raw.syscall3(linuxSysGetcpu, arg1: 0, arg2: 0, arg3: faultingAddress))}\n")
+	print("getcpu: a node for an address that is not mapped: {answerName(__Raw.syscall3(linuxSysGetcpu, arg1: 0, arg2: faultingAddress, arg3: 0))}\n")
 end 'processors'

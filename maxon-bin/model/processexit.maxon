@@ -60,45 +60,70 @@ extension Machine
 		(try system.children.get(processAt as ElementIndex) otherwise panic("model: missing exit process")).step = ExitStep.filesClosed
 	end 'exitFiles'
 
-	// A run still owns its descendants through a dead intermediate, but only a live subreaper can adopt.
-	function ancestorReaper(index ProcessIndex, adopting bool) returns Option with Count
-		var cursor = index
-		while cursor != firstProcess 'parents'
-			cursor = table.itemAt(system.children, at: cursor as Count).parent
+	function liveReaper(owner ProcessIndex) returns Option with ThreadIndex
+		for at in 0 upto system.threads.count() 'threads'
+			let index = placeOf(at)
+			if index == current then continue 'threads'
+			let candidate = threadAt(thread, slots: system.threads, current: current, index: index)
+			if candidate.process == owner and candidate.live() then return Option.some(index)
+		end 'threads'
+		return Option.none
+	end 'liveReaper'
+
+	function newReaper() returns Option with ThreadIndex
+		var cursor = processAt
+		while true 'parents'
 			let ancestor = table.itemAt(system.children, at: cursor as Count)
-			if adopting 'orphan'
-				if ancestor.subreaper and ancestor.state == ChildState.live and ancestor.step == ExitStep.running then return Option.some(ancestor.id)
-			end 'orphan' else if ancestor.servesRun 'run'
-				return Option.some(ancestor.id)
-			end 'run'
+			if cursor == processAt or (ancestor.subreaper and ancestor.state == ChildState.live and ancestor.step == ExitStep.running) 'eligible'
+				let survivor = self.liveReaper(cursor)
+				if survivor.isSome() then return survivor
+			end 'eligible'
+			if cursor == firstProcess then break 'parents'
+			match ancestor.parent 'owner'
+				none then break 'parents'
+				some(parent) then cursor = parent
+			end 'owner'
 		end 'parents'
 		return Option.none
-	end 'ancestorReaper'
+	end 'newReaper'
+
+	function passOffspring(mutates self)
+		if system.childOrder.isEmpty() then return
+		let reaper = self.newReaper()
+		let adopter = match reaper 'parent'
+			none gives Option.none as Option with ProcessIndex
+			some(index) gives Option.some(threadAt(thread, slots: system.threads, current: current, index: index).process)
+		end 'parent'
+		let moved = system.passChildren(processAt, from: current, toThread: reaper, adopter: adopter)
+		for index in moved 'orphans'
+			if table.itemAt(system.children, at: index as Count).state == ChildState.zombie 'dead'
+				if not adopter.holds(processAt) then self.reportDeath(index)
+				continue 'orphans'
+			end 'dead'
+			for at in 0 upto system.threads.count() 'threads'
+				let t = threadAt(thread, slots: system.threads, current: current, index: placeOf(at))
+				if t.process != index or not t.live() or t.parentDeathSignal == noSignal then continue 'threads'
+				let signal = t.parentDeathSignal
+				if self.processSignal(index, signal: signal) != 0 then panic("model: invalid parent death signal")
+			end 'threads'
+		end 'orphans'
+	end 'passOffspring'
 
 	function notifyParent(mutates self)
-		let child = processAt
-		for at in 1 upto system.children.count() 'orphans'
-			let orphan = table.itemAt(system.children, at: at)
-			if orphan.parent != child or orphan.state == ChildState.reaped then continue 'orphans'
-			let adopter = self.ancestorReaper(child, adopting: true)
-			if adopter.isSome() 'adoption'
-				let id = orphan.id
-				let parent = table.itemAt(system.children, at: child as Count)
-				let kind = "subreaper" if parent.subreaper else "process"
-				let role = "subreaper" if orphan.subreaper else "process"
-				let detail = "{role} {id} by subreaper {adopter.unwrap()} on exit of {kind} {parent.id}"
-				self.gap(GapKind.processes, what: "adoption of {detail}")
-				return
-			end 'adoption'
-			if orphan.state == ChildState.zombie then self.reapOutside(processIndexOf(at))
-		end 'orphans'
-		let parent = table.itemAt(system.children, at: child as Count).parent
-		if child == firstProcess or table.itemAt(system.children, at: parent as Count).state != ChildState.live 'adopted'
+		self.passOffspring()
+		self.reportDeath(processAt)
+		self.exitsThread()
+		self.checkShutdown()
+	end 'notifyParent'
+
+	function reportDeath(mutates self, child ProcessIndex)
+		let owner = table.itemAt(system.children, at: child as Count).parent.clone()
+		if child == firstProcess or not owner.isSome() 'outside'
 			self.reapOutside(child)
-			self.exitsThread()
-			self.checkShutdown()
 			return
-		end 'adopted'
+		end 'outside'
+		let from = processAt
+		let parent = owner.unwrap()
 		let signal = target.linuxSignalNumber("SIGCHLD")
 		self.entersProcess(parent)
 		let action = process.action(signal)
@@ -113,10 +138,8 @@ extension Machine
 		end 'notify'
 		self.waitersMoved()
 		self.dueMoved()
-		self.entersProcess(child)
-		self.exitsThread()
-		self.checkShutdown()
-	end 'notifyParent'
+		self.entersProcess(from)
+	end 'reportDeath'
 
 	function signalParent(mutates self, child ProcessIndex, status Count)
 		let signal = target.linuxSignalNumber("SIGCHLD")

@@ -1,0 +1,27 @@
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// model-harness: processors 1 2 3 4, steps 746578
+// with: runtime/members
+// with: runtime/runs
+//> the child exited and the detached process survived the release
+
+function main() returns ExitCode
+	if servedAsMember() then return 0
+	let rendezvous = rendezvousOpen()
+	let argv = memberTokens("child", port: portOfRendezvous(rendezvous))
+	let run = subprocessSpawnStreaming(programOf(argv), argv: argv, argc: memberTokenCount, cwd: "", flags: 0, env: 0, envInherit: spawnEnvironmentParent)
+	dropBytes(argv)
+	if run == noHandle then panic("the streaming child did not start")
+	let child = heldMember(rendezvous, line: "child", step: "the streaming child")
+	if endedNow(runWaitOf(run)) then panic("the reaper reported the held child as dead")
+	memberLetEnd(child)
+	if subprocessWaitExit(run, ms: noDeadline) != 0 then panic("the streaming child did not exit with 0")
+	// Between REAPED and release the reaper still listens, but its child's id can belong to an unrelated process.
+	let pid = spawnMember("detached", rendezvous: rendezvous)
+	let detached = heldMember(rendezvous, line: "detached", step: "the detached process")
+	if memberPid(detached) != pid then panic("another process answered")
+	subprocessReleaseHandle(run)
+	memberLetEnd(detached)
+	rendezvousClose(rendezvous)
+	print("the child exited and the detached process survived the release\n")
+	return 0
+end 'main'

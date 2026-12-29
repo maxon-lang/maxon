@@ -3,6 +3,8 @@
 
 let nanosPerProcTick = nanosPerSecond / linuxClockTicks
 
+let initPid = 1 as Count
+
 let procNiceBase = 20 as ir.Word
 
 let procSignalMask = 0x7fffffff as Count
@@ -108,7 +110,10 @@ extension Machine
 		let child = table.itemAt(system.children, at: t.process as Count)
 		let owner = self.taskProcess(t.process)
 		let space = self.taskMemory(owner.memory)
-		let parent = 0 as Count if t.process == firstProcess else table.itemAt(system.children, at: child.parent as Count).id
+		let parent = match child.parent 'owner'
+			none gives initPid
+			some(parentIndex) gives 0 as Count if t.process == firstProcess else table.itemAt(system.children, at: parentIndex as Count).id
+		end 'owner'
 		let threads = self.taskCount(t.process)
 		let state = "Z (zombie)" if not t.live() else "T (stopped)" if t.jobStopped else "S (sleeping)" if t.sleepsOn() else "R (running)"
 		let (ignored, caught) = signalMasksOf(owner)
@@ -207,6 +212,6 @@ function taskStat(t ModelThread, child Child, space Memory, parent Count, thread
 	end 'memory'
 	let masks = "{t.pending and procSignalMask} {t.sigmask and procSignalMask} {ignored and procSignalMask} {caught and procSignalMask}"
 	let wchan = t.sleepsOn() and (not whole or threads < 2)
-	let task = "{1 if wchan else 0} 0 0 {signal} 0 0 0 0 0 0"
+	let task = "{1 if wchan else 0} 0 0 {signal} {t.cpu} 0 0 0 0 0"
 	return "{who} {times} {pages} {masks} {task} 0 0 0 {args} {status}\n"
 end 'taskStat'
