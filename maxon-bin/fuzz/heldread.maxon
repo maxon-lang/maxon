@@ -145,7 +145,7 @@ type HeldBody
 			let statement = try self.statementAt(at)
 			if program.kindOf(statement) != ast.NodeKind.assignStmt then continue 'statements'
 			let written = heldPlaceText(program, node: ast.assignStmtTarget(program.parsed.tree, id: statement))
-			if written == target then found = Option.some(at)
+			if isPlace(written, place: target) then found = Option.some(at)
 		end 'statements'
 		return found
 	end 'lastAssignment'
@@ -166,14 +166,26 @@ function declare(program ReadProgram, statements ast.NodeIDList, mutates inits N
 	end 'statements'
 end 'declare'
 
-// heldPlaceText is the place that node names, a name or a member of one, and empty for any other expression.
-function heldPlaceText(program ReadProgram, node ast.NodeID) returns String
-	if program.kindOf(node) == ast.NodeKind.nameExpr then return program.nameOf(node)
-	if program.kindOf(node) != ast.NodeKind.memberExpr then return ""
+// heldPlaceText is the place that node names, a name or a member of one, and none for any other expression.
+function heldPlaceText(program ReadProgram, node ast.NodeID) returns Option with String
+	if program.kindOf(node) == ast.NodeKind.nameExpr then return Option.some(program.nameOf(node))
+	if program.kindOf(node) != ast.NodeKind.memberExpr then return Option.none
 	let base = program.nameOf(ast.memberExprObj(program.parsed.tree, id: node))
-	if base == "" then return ""
-	return "{base}.{ast.memberExprName(program.parsed.tree, id: node)}"
+	if base == "" then return Option.none
+	return Option.some("{base}.{ast.memberExprName(program.parsed.tree, id: node)}")
 end 'heldPlaceText'
+
+// isPlace is whether an expression that names a place names that one.
+function isPlace(found Option with String, place String) returns bool
+	if not found.isSome() then return false
+	return found.clone().unwrap() == place
+end 'isPlace'
+
+// writtenPlace is the place that an expression names, where the text is read as no cell unless it names one.
+function writtenPlace(found Option with String, otherwise String) returns String throws Unread
+	if not found.isSome() then throw Unread.unrecognised(otherwise.clone())
+	return found.clone().unwrap()
+end 'writtenPlace'
 
 // readHeldCell reads the cell of the case whose function is name: its own body, or that of the function it gives its lenders to.
 function readHeldCell(program ReadProgram, name String) returns HeldReading throws Unread
@@ -271,7 +283,7 @@ function placedValue(program ReadProgram, body HeldBody, read ast.NodeID) return
 		let name = program.nameOf(promise)
 		if startsOverLender(program, body: body, name: name) then return try namedValue(program, body: body, name: name)
 		let place = heldPlaceText(program, node: promise)
-		if place != "" and place.split(".").count() == 2 then return try memberValue(program, body: body, place: place)
+		if place.isSome() and place.clone().unwrap().split(".").count() == 2 then return try memberValue(program, body: body, place: place.unwrap())
 		// A name that a coroutine was not lent to holds the promise itself.
 		if name != "" and not isStarted(program, body: body, name: name) then return try namedValue(program, body: body, name: name)
 		return try awaitedValue(program, body: body, e: promise)
@@ -280,8 +292,7 @@ function placedValue(program ReadProgram, body HeldBody, read ast.NodeID) return
 	if callee == "" then throw Unread.unrecognised("the read calls no name")
 	if not program.declares(callee) then return try capturedValue(program, body: body, closureName: callee)
 	let argument = try onlyArgument(program, call: e)
-	let place = heldPlaceText(program, node: argument)
-	if place == "" then throw Unread.unrecognised("what is read is no name and no member of one")
+	let place = try writtenPlace(heldPlaceText(program, node: argument), otherwise: "what is read is no name and no member of one")
 	if place.split(".").count() == 1 then return try namedValue(program, body: body, name: place)
 	return try memberValue(program, body: body, place: place)
 end 'placedValue'
@@ -397,8 +408,7 @@ function conflictOf(program ReadProgram, body HeldBody, statement ast.NodeID) re
 	let kind = program.kindOf(statement)
 	if kind == ast.NodeKind.assignStmt 'assigned'
 		var fresh = StringList.create(0)
-		let target = try assignedPlace(program, body: body, statement: statement, roots: fresh)
-		if target == "" then throw Unread.unrecognised("the statement before the read assigns no place")
+		let target = try writtenPlace(try assignedPlace(program, body: body, statement: statement, roots: fresh), otherwise: "the statement before the read assigns no place")
 		if fresh.count() > 0 then throw Unread.unrecognised("'{target}' is given what borrows '{fresh.joined(separator: "', '")}'")
 		return HeldConflictRead.make(HeldConflict.replaced, place: target)
 	end 'assigned'
@@ -406,8 +416,8 @@ function conflictOf(program ReadProgram, body HeldBody, statement ast.NodeID) re
 		let call = ast.discardStmtValue(program.parsed.tree, id: statement)
 		if program.kindOf(call) == ast.NodeKind.callExpr 'call'
 			let callee = heldPlaceText(program, node: ast.callExprCallee(program.parsed.tree, id: call))
-			if callee == "exchange" then return HeldConflictRead.make(HeldConflict.exchanged, place: try placeGiven(program, call: call, at: 0))
-			if callee != "" then return HeldConflictRead.make(HeldConflict.changed, place: callee)
+			if isPlace(callee, place: "exchange") then return HeldConflictRead.make(HeldConflict.exchanged, place: try writtenPlace(try placeGiven(program, call: call, at: 0), otherwise: "an exchange of no place"))
+			if callee.isSome() then return HeldConflictRead.make(HeldConflict.changed, place: callee.unwrap())
 		end 'call'
 		throw Unread.unrecognised("the statement before the read drops the value of no call of a place")
 	end 'discarded'
@@ -419,21 +429,20 @@ function conflictOf(program ReadProgram, body HeldBody, statement ast.NodeID) re
 	if declared.isSome() 'declared'
 		let params = declared.unwrap().params.clone()
 		if params.count() != 1 or params.get(0).convention != "consumes" then throw Unread.unrecognised("the call before the read consumes nothing")
-		let given = heldPlaceText(program, node: try onlyArgument(program, call: call))
-		if given == "" then throw Unread.unrecognised("the call before the read is given no place")
+		let given = try writtenPlace(heldPlaceText(program, node: try onlyArgument(program, call: call)), otherwise: "the call before the read is given no place")
 		return HeldConflictRead.make(HeldConflict.moved, place: given)
 	end 'declared'
 	if program.kindOf(callee) == ast.NodeKind.memberExpr 'method'
 		let receiver = heldPlaceText(program, node: ast.memberExprObj(program.parsed.tree, id: callee))
 		let method = ast.memberExprName(program.parsed.tree, id: callee).clone()
-		if receiver != "" and method == "clear" then return HeldConflictRead.make(HeldConflict.changed, place: receiver)
+		if receiver.isSome() and method == "clear" then return HeldConflictRead.make(HeldConflict.changed, place: receiver.unwrap())
 		throw Unread.unrecognised("the method '{method}' before the read is not one that is known to change its receiver")
 	end 'method'
 	throw Unread.unrecognised("the call before the read is of no declared function and of no method")
 end 'conflictOf'
 
 // placeGiven is the place that the argument of a call at a position names.
-function placeGiven(program ReadProgram, call ast.NodeID, at Count) returns String throws Unread
+function placeGiven(program ReadProgram, call ast.NodeID, at Count) returns Option with String throws Unread
 	return heldPlaceText(program, node: try argumentAt(program, call: call, at: at))
 end 'placeGiven'
 
@@ -500,7 +509,8 @@ function calledMet(program ReadProgram, body HeldBody, call ast.NodeID) returns 
 		let inside = HeldBody.of(program, decl: decl, given: NameNodes.new())
 		let met = try conflictOf(program, body: inside, statement: try inside.statementAt(0))
 		if met.place != "a" then throw Unread.unrecognised("the function meets '{met.place}', which it is not given to meet")
-		return Option.some(HeldConflictRead.make(met.conflict, place: heldPlaceText(program, node: ast.argValue(program.parsed.tree, id: arg))))
+		let passed = try writtenPlace(heldPlaceText(program, node: ast.argValue(program.parsed.tree, id: arg)), otherwise: "the call passes no place to be met")
+		return Option.some(HeldConflictRead.make(met.conflict, place: passed))
 	end 'args'
 	return Option.none
 end 'calledMet'
@@ -534,8 +544,8 @@ function passedValue(program ReadProgram, body HeldBody) returns Option with Hel
 	let call = ast.exprStmtE(program.parsed.tree, id: last)
 	if program.kindOf(call) != ast.NodeKind.callExpr then return Option.none
 	let callee = heldPlaceText(program, node: ast.callExprCallee(program.parsed.tree, id: call))
-	if callee == "s.stop" then return Option.some(try sentValue(program, body: body))
-	if callee != "print" then return Option.none
+	if isPlace(callee, place: "s.stop") then return Option.some(try sentValue(program, body: body))
+	if not isPlace(callee, place: "print") then return Option.none
 	return try printedHeld(program, body: body, printed: call)
 end 'passedValue'
 
@@ -756,7 +766,7 @@ function outlivingValue(program ReadProgram, body HeldBody) returns Option with 
 	let scope = found.unwrap()
 	let assigned = scope.last
 	if program.kindOf(assigned) != ast.NodeKind.assignStmt then return Option.none
-	let target = heldPlaceText(program, node: ast.assignStmtTarget(program.parsed.tree, id: assigned))
+	let target = try writtenPlace(heldPlaceText(program, node: ast.assignStmtTarget(program.parsed.tree, id: assigned)), otherwise: "the block assigns no place")
 	let destination = HeldDestination.fieldAssigned if target.contains(".") else HeldDestination.assigned
 	return Option.some(try endedByBlock(program, body: body, inside: scope.statements, value: ast.assignStmtValue(program.parsed.tree, id: assigned), destination: destination))
 end 'outlivingValue'
@@ -783,7 +793,7 @@ function printedHeld(program ReadProgram, body HeldBody, printed ast.NodeID) ret
 			let statement = try body.statementAt(place)
 			if program.kindOf(statement) != ast.NodeKind.exprStmt then continue 'statements'
 			let call = ast.exprStmtE(program.parsed.tree, id: statement)
-			if program.kindOf(call) != ast.NodeKind.callExpr or try placeGiven(program, call: call, at: 0) != name then continue 'statements'
+			if program.kindOf(call) != ast.NodeKind.callExpr or not isPlace(try placeGiven(program, call: call, at: 0), place: name) then continue 'statements'
 			let met = try metBetween(program, body: body, statements: body.statements, first: table.successor(place), last: at)
 			return Option.some(HeldFound.make(try argumentAt(program, call: call, at: 1), body: body.clone(), destination: HeldDestination.setsArgument, met: met))
 		end 'statements'
@@ -820,7 +830,7 @@ function printedHeld(program ReadProgram, body HeldBody, printed ast.NodeID) ret
 end 'printedHeld'
 
 // assignedPlace is the place that an assignment gives a value, and appends to roots what that value borrows.
-function assignedPlace(program ReadProgram, body HeldBody, statement ast.NodeID, mutates roots StringList) returns String throws Unread
+function assignedPlace(program ReadProgram, body HeldBody, statement ast.NodeID, mutates roots StringList) returns Option with String throws Unread
 	try traceRoots(program, body: body, e: ast.assignStmtValue(program.parsed.tree, id: statement), roots: roots)
 	return heldPlaceText(program, node: ast.assignStmtTarget(program.parsed.tree, id: statement))
 end 'assignedPlace'
@@ -1091,9 +1101,7 @@ function traceRoots(program ReadProgram, body HeldBody, e ast.NodeID, mutates ro
 		if ast.memberExprName(program.parsed.tree, id: e) == "0" or program.kindOf(base) == ast.NodeKind.callExpr 'item'
 			try traceRoots(program, body: body, e: base, roots: roots)
 		end 'item' else 'field'
-			let place = heldPlaceText(program, node: e)
-			if place == "" then throw Unread.unrecognised("a field of no name")
-			roots.push(place.clone())
+			roots.push(try writtenPlace(heldPlaceText(program, node: e), otherwise: "a field of no name"))
 		end 'field'
 	end 'member' else if kind == ast.NodeKind.callExpr 'call'
 		try traceCall(program, body: body, call: e, roots: roots)

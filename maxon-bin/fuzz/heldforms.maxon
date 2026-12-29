@@ -287,11 +287,6 @@ type HeldCell
 		return HeldCell{held: held, source: source, destination: destination, conflict: conflict, lender: lender}
 	end 'make'
 
-	// first is the cell that a case of another door has, which reads none.
-	static function first() returns HeldCell
-		return HeldCell.make(HeldKind.place, source: HeldOrigin.named, destination: HeldDestination.bound, conflict: HeldConflict.replaced, lender: HeldLender.variable)
-	end 'first'
-
 	function text() returns String
 		return "{held.rawValue} from {source.rawValue}, {destination.rawValue}, its lender {lender.rawValue}, {conflict.rawValue}"
 	end 'text'
@@ -3275,18 +3270,20 @@ end 'refusedBeside'
 // no accepted neighbour, so a calmed case of one is a case of nothing, unless d asks for the neighbour, which is refused as the
 // case is.
 function formCase(d CaseDraw, helper String, calm bool) returns CaseText
-	let answer = d.cell.answer()
+	if not d.form.isSome() then panic("fuzz: a case of the tables of forms that drew no cell")
+	let drawn = d.form.clone().unwrap()
+	let answer = drawn.cell.answer()
 	let impossible = HeldSort.impossible.takes(answer)
-	let nothing = calm and impossible and not d.neighbour
-	var out = CaseText.make([printed("pick")] if nothing else d.cell.body(helper, calm: calm), facts: d.cell.text())
-	if not nothing then out.helpers = d.cell.helpers(helper, calm: calm)
+	let nothing = calm and impossible and not drawn.neighbour
+	var out = CaseText.make([printed("pick")] if nothing else drawn.cell.body(helper, calm: calm), facts: drawn.cell.text())
+	if not nothing then out.helpers = drawn.cell.helpers(helper, calm: calm)
 	out.refusedText = impossible
-	out.also = d.cell.refusalsBeside(impossible)
+	out.also = drawn.cell.refusalsBeside(impossible)
 	match answer 'answer'
-		ruled(code) then out.judged(true, broken: d.cell.breaks(), code: code, shown: d.cell.shown())
+		ruled(code) then out.judged(true, broken: drawn.cell.breaks(), code: code, shown: drawn.cell.shown())
 		kept then out.judged(false, broken: false, code: diag.errBorrowEscapes, shown: holderKinds())
 		impossible(code) then out.judged(true, broken: false, code: code, shown: holderKinds())
-		unwritable(reason) then panic("fuzz: {d.cell.text()}: {reason.rawValue}")
+		unwritable(reason) then panic("fuzz: {drawn.cell.text()}: {reason.rawValue}")
 	end 'answer'
 	return out
 end 'formCase'
