@@ -399,6 +399,17 @@ function arm64Expect(mutates u CodeUnit, held target.Arm64Register, word FullRan
 	u.asm.arm64BranchIf(MCond.notEqual, label: fail)
 end 'arm64Expect'
 
+// arm64IfDistance goes to a label where the distance from one address up to another, with no sign, is to bytes as how says, through x12
+// and x13.
+function arm64IfDistance(mutates u CodeUnit, from target.Arm64Register, to target.Arm64Register, how MCond, bytes FullRangeInt, label LabelID)
+	let x12 = target.Arm64Register.x12
+	let x13 = target.Arm64Register.x13
+	u.asm.arm64Sub(x12, left: to, right: from)
+	u.asm.arm64MovImm(x13, value: bytes)
+	u.asm.arm64Cmp(x12, right: x13)
+	u.asm.arm64BranchIf(how, label: label)
+end 'arm64IfDistance'
+
 let arm64HostWords = 11 as Count
 
 // arm64HostHeld are some of the general registers that AAPCS64 has a callee keep and a value of a caller's may be in.
@@ -431,10 +442,7 @@ function emitArm64HostCallee(mutates u CodeUnit)
 	end 'words'
 	u.asm.arm64Address(x12, symbol: hostStack)
 	u.asm.arm64Mov(x13, src: target.Arm64Register.sp)
-	u.asm.arm64Sub(x12, left: x13, right: x12)
-	u.asm.arm64MovImm(x13, value: hostStackBytes)
-	u.asm.arm64Cmp(x12, right: x13)
-	u.asm.arm64BranchIf(MCond.aboveEqual, label: bad)
+	arm64IfDistance(u, from: x12, to: x13, how: MCond.aboveEqual, bytes: hostStackBytes, label: bad)
 	u.asm.arm64Load(x12, base: arm64FramePointer, disp: 0)
 	arm64Expect(u, held: x12, word: hostWorkerFrame, fail: bad)
 	u.asm.arm64Load(x12, base: arm64FramePointer, disp: arm64Disp(wordBytes))
@@ -513,15 +521,12 @@ typealias StubProgram = function() returns CodeUnit
 function runStubProgram(x64 StubProgram, arm64 StubProgram, name String)
 	let host = ast.Target.host()
 	if host.system != ast.TargetSystem.linux then return
-	var own = UnitList.create(0)
-	match host.arch 'arch'
-		x64 then own.push(x64())
-		arm64 then own.push(arm64())
-		wasm32 then panic("no compiler runs on wasm32 Linux")
+	let u = match host.arch 'arch'
+		x64 gives x64()
+		arm64 gives arm64()
+		wasm32 gives panic("no compiler runs on wasm32 Linux")
 	end 'arch'
-	var ready = UnitList.create(0)
-	var shares = table.Shares.make(Option.none)
-	let linked = link(LinkUnits.make(freeze(ready), own: own), entry: ir.rtSymbol(ir.Rt.rtEntry), choice: schedulerChoice(false, countsBoundsTests: false, covers: false, forModel: false, keepsEntryChecks: false), platform: host, stamp: ImageStamp.unnamed(), shares: shares, mapsSymbols: false, describesLines: false, describes: false, countsCopies: false)
+	let linked = linkedAlone(u, platform: host)
 	runImage(linked.image, name: name, expectedCode: 0, expectedOutput: "")
 end 'runStubProgram'
 

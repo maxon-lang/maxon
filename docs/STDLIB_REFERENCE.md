@@ -4485,7 +4485,10 @@ end 'HeldStreams'
 `executableNotFound` is thrown on every target when the executable does not exist: a bare name no search
 finds, or an `Executable.path` naming a missing file. `spawnFailed` is any other refusal to start the child —
 a `file` stream that cannot be opened and a `workingDirectory` that does not exist included, though either
-fails with a not-found code; its reason carries the OS error number (`os error 5`). A spawn whose pipe
+fails with a not-found code; its reason carries the OS error number (`os error 5`), one of Windows' on every
+system: `os error 193` is a file that is no program of the system, `os error 206` a name or arguments that are
+too long, `os error 1921` links that lead back to themselves, and `os error 89` a system that starts no more
+processes. A spawn whose pipe
 cannot be made throws it with the error of the call that failed, `os error 4` when the process has too many
 files open. On Linux a run whose reaper cannot be started (`/proc` not mounted, or `/proc/self/exe` not
 executable) throws it too, with a reason that names `/proc/self/exe` and the error number, never as

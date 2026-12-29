@@ -36,8 +36,15 @@ function linkIr(mutates p ast.Project, fns ir.IrFunctionList, entry ast.FuncID, 
 	var modules = FunctionLists.create(0)
 	modules.push(fns.clone())
 	var unrecorded = ast.TargetReads.none()
-	return buildProgram(p, modules: modules, ready: testReady(p.targetReadBy(unrecorded), count: count), entry: entry, options: RuntimeOptions.make(count), mapsSymbols: false)
+	return accepted(buildProgram(p, modules: modules, ready: testReady(p.targetReadBy(unrecorded), count: count), entry: entry, options: RuntimeOptions.make(count), mapsSymbols: false))
 end 'linkIr'
+
+// accepted is what a link gave, which made an image: a link that refuses the program makes none, and says why in its answer alone.
+function accepted(consumes linked Linked) returns Linked
+	if linked.refused.count() > 0 then panic("the link refuses: {linked.refused.joined(separator: "; ")}")
+	if linked.refusedPart.isSome() then panic("the link refuses the static libraries of {linked.refusedPart.clone().unwrap().owner}")
+	return linked
+end 'accepted'
 
 // linkOfTake is what a link says of a program of one function, symbol, which keeps a frame record, takes stackBytes of its stack and
 // areaBytes of the area, where and for what take says. It made no image, and its function's code starts at start.
@@ -113,6 +120,7 @@ end 'runImageCollected'
 
 // writeTestImage places the image at path as writeImage places a build's executable, with nothing beside it.
 function writeTestImage(consumes image Image, path FilePath, attachable bool)
+	if image.file.isEmpty() then panic("{path.path}: the link made no image")
 	var placed = image
 	let quiet = Logger.console(level: LogLevel.warn, stream: LogStream.standardError)
 	try writeImage(placed, delivery: ast.Delivery.of(path.path, debugInfo: false, mapsSymbols: false), attachable: attachable, sidecar: Option.none, symbolMap: Option.none, log: quiet) otherwise (e) 'refused'

@@ -113,7 +113,9 @@ empty message.
 
 ⚠ **THE NUMBER IS IN Win32's VOCABULARY ON EVERY LANE.** Windows answers `GetLastError()`; each POSIX
 lane answers `mrt_host_last_error`, which translates the errno into the same codes (`ENOENT` → 2,
-`ENOTDIR` → 3, `EACCES`/`EPERM` → 5, anything else → `ERROR_GEN_FAILURE` 31 — the table is
+`ENOTDIR` → 3, `EACCES`/`EPERM` → 5, `ENOEXEC` → `ERROR_BAD_EXE_FORMAT` 193, `ENAMETOOLONG`/`E2BIG` →
+`ERROR_FILENAME_EXCED_RANGE` 206, `ELOOP` → `ERROR_CANT_RESOLVE_FILENAME` 1921, `EAGAIN` → `ERROR_NO_PROC_SLOTS` 89, an
+errno that Win32 has no word for → `ERROR_GEN_FAILURE` 31 — the table is
 `Targets/Shared/PosixRuntime`'s). So `2` means the same thing wherever the program runs, and the
 prefix is `os error` rather than `win32 error` because a caller sees one spelling on every lane.
 

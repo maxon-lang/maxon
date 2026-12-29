@@ -782,6 +782,11 @@ release's version as its heading when the release is cut.
   as `spawnFailed`, with a reason that says to start the program again. 0.7.0 ran whatever file the program's path then
   led to in the program's place, or failed with `os error 31`. A renamed program starts its runs.
   Fix: start the program again after its file is replaced, as by an upgrade.
+- On Linux and macOS, a start that the system refuses says what for in the number of its reason and in `OsErrorCode`: 193 for
+  a file that is no program of the system, 206 for a name or arguments that are too long, 1921 for links that lead back to
+  themselves and 89 for a system that starts no more processes, the codes of Windows, where 0.7.0 gave 31 for each. On Linux
+  the reason for arguments that are too long no longer names `/proc/self/exe`.
+  Fix: where a program compares the code or the reason with 31, compare it with the code that is meant.
 - A program's `extension Process` cannot add a member named `idForName` or `idFromName`, which the library now has (`E3942`
   where the name is used).
   Fix: delete your member and call the library's, or give yours another name.

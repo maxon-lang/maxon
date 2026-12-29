@@ -1,0 +1,76 @@
+// A start that the system refuses says what for: the number in its reason is the code that Windows has for the refusal (win32CodeOf),
+// a file that is no program of this system apart from a name that is too long, and neither is the code of a refusal that has none. On
+// Linux arguments that are too long are refused to the run's reaper, which is executed with them, and the reason names no file of the
+// reaper's. A table of processes that is full is not made here: its errno is mapped by hand.
+// unsupported-targets: x64-windows, wasm32-wasi
+// model-gap: processes foreign
+//> an empty file: spawn failed: os error 193
+//> a text: spawn failed: os error 193
+//> a program cut short: spawn failed: os error 193
+//> a program of another processor: spawn failed: os error 193
+//> a link to itself: spawn failed: os error 1921
+//> a long name: spawn failed: os error 206
+//> long arguments: spawn failed: os error 206
+//> no more processes: os error 89
+
+let runMs = 5000 as WaitDeadlineMs
+
+// The first bytes of an image of this system: a header that ends too soon, and one of a processor that there is none of, so that no
+// emulator that a host has for the programs of another processor takes either file.
+#if os(Linux)
+	let cutShort = "7f454c4602010100"
+
+	let ofAnother = "7f454c460201010000000000000000000200fefe0100000000000000000000004000000000000000000000000000000000000000400038000000000000000000"
+#else
+	let cutShort = "cffaedfe0c000001000000000200000003000000282300000000000000000000"
+
+	let ofAnother = "cffaedfefefe0001000000000200000000000000000000000000000000000000"
+#endif
+
+// longName is past the 255 bytes of a name that both systems have, and longArguments past the arguments that either takes.
+let longName = 300 as Count
+
+let longArguments = 4194304 as Count
+
+function repeated(length Count) returns String
+	var bytes = ByteArray.create(0)
+	for _ in 0 upto length 'bytes'
+		bytes.push(0x61)
+	end 'bytes'
+	return String.from(bytes)
+end 'repeated'
+
+function say(what String, path FilePath, arguments StringArray)
+	let output = try MxSubprocess.run(Executable.path(path.clone()), arguments: arguments, deadline: runMs) otherwise (e) 'refused'
+		print("{what}: {e.displayReason()}\n")
+		return
+	end 'refused'
+	print("{what}: {output.status.description()}\n")
+end 'say'
+
+function sayFile(what String, directory FilePath, content ByteArray)
+	let path = directory.join(what)
+	try File.writeBinary(path, content: content, mode: FilePermission.executable) otherwise panic("cannot write {what}")
+	say(what, path: path, arguments: StringArray.create(0))
+end 'sayFile'
+
+function decoded(text String) returns ByteArray
+	return try Hex.decode(text) otherwise panic("no bytes in {text}")
+end 'decoded'
+
+function main() returns ExitCode
+	let directory = try Directory.createTemporary("refused-") otherwise panic("no temporary directory")
+	sayFile("an empty file", directory: directory, content: decoded(""))
+	sayFile("a text", directory: directory, content: "no program\n".toByteArray())
+	sayFile("a program cut short", directory: directory, content: decoded(cutShort))
+	sayFile("a program of another processor", directory: directory, content: decoded(ofAnother))
+	let link = directory.join("link")
+	try Link.create(link, target: link.path) otherwise panic("no link")
+	say("a link to itself", path: link, arguments: StringArray.create(0))
+	say("a long name", path: directory.join(repeated(longName)), arguments: StringArray.create(0))
+	let shell = try FilePath.from("/bin/sh") otherwise panic("no path of a shell")
+	say("long arguments", path: shell, arguments: ["-c", repeated(longArguments)] as StringArray)
+	print("no more processes: os error {win32CodeOf(eagain)}\n")
+	let left = Directory.removeTree(directory)
+	return 0 if left.isEmpty() else 1
+end 'main'
