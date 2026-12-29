@@ -9772,8 +9772,10 @@ same routines and the same image.
   processor before, and the search neither counts it nor steps at it. Under PCT a turn lasts its creditor's own slice
   (`Search.turnEnded`): it ends where the creditor is ticked itself or gives up the processor, as it waits, yields it by
   `sched_yield` or ends, and not at its next switch point, so each thread that can run gets a slice of its own between two of
-  another's, as CFS runs a runnable task within one scheduling latency. A spin pause (`__Raw.spinPause`, x64's `pause`) drops
-  the thread below every priority of PCT as `sched_yield` does but ends no turn: a `pause` keeps the processor, and a spinner
+  another's, as CFS runs a runnable task within one scheduling latency. A spin pause (`__Raw.spinPause`, x64's `pause`) yields as
+  `sched_yield` does (below every priority of PCT; under random preemption, the next switch point gives the processor to
+  another) but ends no turn: a `pause` keeps the processor. Pauses that no other switch point parts, as the 30 of the
+  runtime's `procyield`, are one wait and yield once. A spinner
   that waits on its debtor spends its slice to its tick, as it would on Linux. CHESS's fair scheduler pays the debt with one
   step of the creditor; against a slice of 4 ms of steps that is a share no Linux schedule gives a runnable thread, and it
   would hold a second worker and the monitor off for seconds of the model's time while one thread runs. The corpus runs the

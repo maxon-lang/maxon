@@ -361,6 +361,8 @@ type Search implements Scheduler
 	var syncStep as bool
 	var gaveUp as Option with ThreadIndex
 	var yielding as bool
+	// spinners are the threads whose last switch point was a spin pause.
+	var spinners as ThreadIndexes
 	var debts as Debts
 	// deferred are the knobs that the search turns on once it begins, none once it has: until then every knob is off and no switch
 	// point is counted towards a change point.
@@ -398,7 +400,7 @@ type Search implements Scheduler
 		let processorCount = processors.drawn(processorDraws)
 		var order = Ranks.create(0)
 		order.push(Ranked.make(mainThread, level: Level.first))
-		return Search{strategy: strategy, knobs: knobs, processorCount: processorCount, jumpRate: jumpRate, futexRate: futexRate, epollRate: epollRate, selfEndRate: selfEndRate, cutRate: cutRate, schedule: interp.Rng.stream(seed, of: interp.DrawStream.modelTurns), clock: clock, spuriousDraws: spuriousDraws, breaks: breaks, delays: interp.Rng.stream(seed, of: interp.DrawStream.signalDelays), takes: interp.Rng.stream(seed, of: interp.DrawStream.takes), looks: interp.Rng.stream(seed, of: interp.DrawStream.looks), inodes: interp.Rng.stream(seed, of: interp.DrawStream.inodes), order: order, step: 0, syncStep: false, gaveUp: Option.none, yielding: false, debts: Debts.create(0), deferred: Option.none}
+		return Search{strategy: strategy, knobs: knobs, processorCount: processorCount, jumpRate: jumpRate, futexRate: futexRate, epollRate: epollRate, selfEndRate: selfEndRate, cutRate: cutRate, schedule: interp.Rng.stream(seed, of: interp.DrawStream.modelTurns), clock: clock, spuriousDraws: spuriousDraws, breaks: breaks, delays: interp.Rng.stream(seed, of: interp.DrawStream.signalDelays), takes: interp.Rng.stream(seed, of: interp.DrawStream.takes), looks: interp.Rng.stream(seed, of: interp.DrawStream.looks), inodes: interp.Rng.stream(seed, of: interp.DrawStream.inodes), order: order, step: 0, syncStep: false, gaveUp: Option.none, yielding: false, spinners: ThreadIndexes.create(0), debts: Debts.create(0), deferred: Option.none}
 	end 'make'
 
 	// describe is the search in a line: its strategy, its processors and the knobs it turns on.
@@ -421,6 +423,7 @@ type Search implements Scheduler
 				self.fallTo(running, level: Level.changed(level))
 			end 'changes'
 		end 'counted'
+		if not isSpinPause(point) and spinners.contains(running) then spinners = othersThan(spinners, running: running)
 		syncStep = isSyncStep(point)
 		yielding = gaveUp.holds(running)
 		gaveUp = Option.none
@@ -493,6 +496,14 @@ type Search implements Scheduler
 			gaveUp = Option.some(thread)
 		end 'random'
 	end 'yielded'
+
+	// paused yields for the first pause of a spin wait alone. With no switch point between its pauses the thread reads nothing
+	// that another wrote, and a yield for each would give the 30 of a procyield 30 turns of other threads, a tick's slice each.
+	function paused(mutates self, thread ThreadIndex)
+		if spinners.contains(thread) then return
+		spinners.push(thread)
+		self.yielded(thread)
+	end 'paused'
 
 	// turnEnded pays every turn owed to the thread. A turn lasts the creditor's own slice (slicesSpanSwitches), to its tick or
 	// until it gives up the processor (ticked, or a wait, a sched_yield or its end; a spin pause keeps the processor, as a PAUSE

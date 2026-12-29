@@ -339,16 +339,38 @@ function awake(waiting Flags) returns ThreadIndexes
 	return runnable
 end 'awake'
 
-// pauseAt is a spin pause of the running thread, as Machine.visitSpinPause tells it: the search is told of a yield alone.
+// spinPauseAt is the switch point of a spin pause of the running thread, which comes before the pause itself.
+function spinPauseAt(mutates s Search, runnable ThreadIndexes, running ThreadIndex) returns ThreadIndex
+	s.beforeSwitchPoint(SwitchPoint.syncOp(ir.Opcode.opSpinPause), running: running)
+	return s.pick(runnable, running: running)
+end 'spinPauseAt'
+
+test 'a spin wait gives the processor away once, however many pauses it makes'
+	var s = Search.make(interp.seedOf(5), strategy: Strategy.random(rarestOneIn), knobs: noKnobs())
+	let all = madeThreads(s, threads: 2)
+	Expect.equal(spinPauseAt(s, runnable: all, running: mainThread), expected: mainThread)
+	s.paused(mainThread)
+	Expect.equal(spinPauseAt(s, runnable: all, running: mainThread), expected: 1)
+	for at in 0 upto fakePoints 'pauses'
+		s.paused(mainThread)
+		Expect.equal(spinPauseAt(s, runnable: all, running: mainThread), expected: mainThread, message: "pause {at} of one wait gave the processor away")
+	end 'pauses'
+	Expect.equal(pickAt(s, runnable: all, running: mainThread), expected: mainThread)
+	s.paused(mainThread)
+	Expect.equal(spinPauseAt(s, runnable: all, running: mainThread), expected: 1)
+end 'a spin wait gives the processor away once, however many pauses it makes'
+
+// pauseAt is a spin pause of the running thread, as Machine.visitSpinPause tells it, and the switch point that follows it.
 function pauseAt(mutates s Search, runnable ThreadIndexes, running ThreadIndex) returns ThreadIndex
-	s.yielded(running)
+	s.paused(running)
 	return pickAt(s, runnable: runnable, running: running)
 end 'pauseAt'
 
 // yieldAt is a sched_yield of the running thread, as Machine.schedYieldCall tells it: its turn ends, and it yields.
 function yieldAt(mutates s Search, runnable ThreadIndexes, running ThreadIndex) returns ThreadIndex
 	s.turnEnded(running)
-	return pauseAt(s, runnable: runnable, running: running)
+	s.yielded(running)
+	return pickAt(s, runnable: runnable, running: running)
 end 'yieldAt'
 
 // waitAt makes the running thread wait, as Machine.block does, and wakes every other thread that waits: the pick from those.

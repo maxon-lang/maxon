@@ -56,6 +56,21 @@ function isTick(point SwitchPoint) returns bool
 	end 'point'
 end 'isTick'
 
+// isSpinPause is whether a switch point is a spin pause of the running thread.
+function isSpinPause(point SwitchPoint) returns bool
+	return match point 'point'
+		syncOp(op) gives op == ir.Opcode.opSpinPause
+		syncStep or
+		syscall or
+		windowsCall or
+		stackSwitch or
+		threadStart or
+		signalEntry or
+		sigreturn or
+		tick gives false
+	end 'point'
+end 'isSpinPause'
+
 // isThreadExit is whether a switch point is the exit of the running thread alone.
 function isThreadExit(point SwitchPoint) returns bool
 	return match point 'point'
@@ -90,8 +105,10 @@ interface Scheduler
 	function pick(mutates self, runnable ThreadIndexes, running ThreadIndex) returns ThreadIndex
 	// created is told of a thread the run made, which pick may give from then on.
 	function created(mutates self, thread ThreadIndex)
-	// yielded is told of a thread that yields (a spin pause, sched_yield), which a fair scheduler runs after the others.
+	// yielded is told of a thread that yields by sched_yield, which a fair scheduler runs after the others.
 	function yielded(mutates self, thread ThreadIndex)
+	// paused is told of each spin pause of a thread, once it has passed the pause's switch point.
+	function paused(mutates self, thread ThreadIndex)
 	// ticked is told of a thread the kernel's tick takes the processor from, which owes a turn to each other thread in runnable,
 	// as CHESS's fair scheduling and CFS run the others before a thread that has had its share; its priority stands. A turn lasts
 	// its creditor's own slice: it ends at the creditor's own tick or where it gives up the processor (turnEnded), not at its
@@ -164,6 +181,10 @@ type RoundRobin implements Scheduler
 	function yielded(mutates self, thread ThreadIndex)
 		return
 	end 'yielded'
+
+	function paused(mutates self, thread ThreadIndex)
+		return
+	end 'paused'
 
 	function ticked(mutates self, thread ThreadIndex, runnable ThreadIndexes)
 		return
