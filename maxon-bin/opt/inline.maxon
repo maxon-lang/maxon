@@ -1951,11 +1951,11 @@ end 'inlineRound'
 // registers. Every function is expanded, folded and classified before any is copied, so every copy of a leaf is the same
 // body. own, empty, becomes the module's leaves, and those that a function preemptible marks may
 // copy are classified apart; named are the modules it may read, and verdicts takes why each function is or is not a leaf
-// where it explains. The types the functions name are read through tt and types, the module's view of the type table.
-export function inlineModule(mutates o Optimizer, mutates fns ir.IrFunctionList, mutates own Leaves, preemptible Preemptible, named NamedModules, mutates verdicts InlineVerdicts, tt ast.TypeSlot, types ast.TypeTable, b ast.Builtins, ft ast.FuncSlot, funcReads ast.FuncTable)
+// where it explains. The types and calls the functions name are read through p, the module's view of the project, and ms.
+export function inlineModule(mutates o Optimizer, mutates fns ir.IrFunctionList, mutates own Leaves, preemptible Preemptible, named NamedModules, mutates verdicts InlineVerdicts, p ast.Project, ms ast.ModuleState)
 	if o.verifies 'learned'
-		o.ownership.learn(fns, tt: tt, types: types, b: b, ft: ft, funcReads: funcReads)
-		o.ownership.learnCopied(named, tt: tt, types: types, b: b, ft: ft, funcReads: funcReads)
+		o.ownership.learn(fns, tt: ms.types, types: p.types, b: p.builtins, ft: ms.funcs, funcReads: p.funcs)
+		o.ownership.learnCopied(named, tt: ms.types, types: p.types, b: p.builtins, ft: ms.funcs, funcReads: p.funcs)
 	end 'learned'
 	var ownPreemptible = Leaves.of(own.slot)
 	for i in 0 upto fns.count() 'expand'
@@ -1968,7 +1968,7 @@ export function inlineModule(mutates o Optimizer, mutates fns ir.IrFunctionList,
 		classifyAt(o, f: fns.get(i), place: i, own: own, ownPreemptible: ownPreemptible, preemptible: preemptible, verdicts: verdicts)
 	end 'expand'
 	let order = calleesFirst(fns, slot: own.slot)
-	o.params.findFramed(own, fns: fns, order: order, named: named, looks: o.plan.looks, tt: tt, types: types, b: b, ft: ft, funcReads: funcReads)
+	o.params.findFramed(own, fns: fns, order: order, named: named, looks: o.plan.looks, tt: ms.types, types: p.types, b: p.builtins, ft: ms.funcs, funcReads: p.funcs)
 	findCallers(o, ownFns: fns, slot: own.slot)
 	o.receivers.begin(fns.count())
 	o.lap(OptPhase.inlining)
@@ -1986,21 +1986,21 @@ export function inlineModule(mutates o Optimizer, mutates fns ir.IrFunctionList,
 		o.lap(OptPhase.inlining)
 		// The place is judged and read once only now, after the last copy into f, since a copy may bring a write of it. No
 		// pass after this one brings f a write through an address, or a call that writes one, that it does not hold here.
-		if f.refusals.count() == 0 and o.receivers.readOnce(f, at: i, gated: takesGrowableReceiver(f, tt: tt, types: types, b: b, ft: ft, funcReads: funcReads), own: o.plan.indexOf, fns: fns) 'receiver'
+		if f.refusals.count() == 0 and o.receivers.readOnce(f, at: i, gated: takesGrowableReceiver(f, tt: ms.types, types: p.types, b: p.builtins, ft: ms.funcs, funcReads: p.funcs), own: o.plan.indexOf, fns: fns) 'receiver'
 			o.checked(f, phase: OptPhase.receiverPlace)
 			// The fold removes the reads of the address that only the loads that went read.
 			threadAndFold(o, f: f, raises: true)
 			changed = true
 		end 'receiver'
 		o.lap(OptPhase.receiverPlace)
-		if f.refusals.count() == 0 and o.boxes.promote(f, joins: o.joins, split: o.splitDebug, ssa: o.ssa, tt: tt, reads: types, b: b) 'boxes'
+		if f.refusals.count() == 0 and o.boxes.promote(f, joins: o.joins, split: o.splitDebug, ssa: o.ssa, tt: ms.types, reads: p.types, b: p.builtins) 'boxes'
 			o.checked(f, phase: OptPhase.boxes)
 			construct(o, f: f)
 			threadAndFold(o, f: f, raises: true)
 			changed = true
 		end 'boxes'
 		o.lap(OptPhase.boxes)
-		if f.refusals.count() == 0 and o.frames.promote(f, tt: tt, types: types, b: b, ft: ft, funcReads: funcReads, own: own, named: named, looks: o.plan.looks) 'arrays'
+		if f.refusals.count() == 0 and o.frames.promote(f, tt: ms.types, types: p.types, b: p.builtins, ft: ms.funcs, funcReads: p.funcs, own: own, named: named, looks: o.plan.looks) 'arrays'
 			o.checked(f, phase: OptPhase.arrays)
 			changed = true
 		end 'arrays'
@@ -2013,7 +2013,7 @@ export function inlineModule(mutates o Optimizer, mutates fns ir.IrFunctionList,
 		if changed then classifyAt(o, f: f, place: i, own: own, ownPreemptible: ownPreemptible, preemptible: preemptible, verdicts: verdicts)
 		try fns.set(i, value: f) otherwise panic("fns: index out of range")
 	end 'functions'
-	onEachFunction(o, fns: fns, pass: function(mutates own Optimizer, mutates f ir.IrFunction) gives refine(own, f: f, tt: tt, types: types, b: b, ft: ft, funcReads: funcReads))
+	onEachFunction(o, fns: fns, pass: function(mutates own Optimizer, mutates f ir.IrFunction) gives refine(own, f: f, tt: ms.types, types: p.types, b: p.builtins, ft: ms.funcs, funcReads: p.funcs))
 end 'inlineModule'
 
 // isCalledFromLoop is whether f runs once per trip of a loop of a function of f's own module, whose functions are ownFns: a
