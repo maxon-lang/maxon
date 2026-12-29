@@ -7379,7 +7379,9 @@ is a wake too many, which may end the worker; a library that writes that a side 
 function never returns does.
 
 A message of the worker with the status `foreignCallbackAsked` is no reply but a call of the program by C. `foreignAskedPlain`, the one
-loop that waits for a reply, gives it to `rt.foreign.callbackMet` and waits on where that has answered it. All that the two sides do for
+loop that waits for a reply, gives it to `rt.foreign.callbackMet` and waits on where that has answered it. Where the wait found
+the worker's end with no wake there, or its time spent, no function runs: nobody is there to have the answer. One whose wake came is answered,
+though the worker may have ended since. All that the two sides do for
 callbacks is in `runtime/foreigncallbacks.maxon`, and is linked only where the live code binds a function to a slot (`rt.foreign.slotTaken`, the
 witness of an option of `ir.linkOptions`). A function of `runtime/foreign.maxon` that does more with callbacks has two forms: the full one
 under the name that its callers use, and one whose name ends in `Plain`, which knows of none and which the full one calls. A link without the
@@ -7414,7 +7416,8 @@ looks at the clock. The clock is that of the runtime's other deadlines (`monoton
 looks for the message a last time, as Go's `notetsleep_internal` does (`lock_sema.go`): a message that is there is taken as one that came in
 time, with the wake that is owed for it. Where that is a callback, it is answered, and the next look takes a reply alone. Else the worker is
 ended by force, as Go's `os/exec` kills the process of a `CommandContext` whose context is done, and the request
-gives the status `foreignDeadlinePassed`; a worker that has ended by itself meanwhile is told by its own end. All of it is linked only
+gives the status `foreignDeadlinePassed`; a worker that has ended by itself meanwhile is told by its own end. Where the wait for an owed wake
+finds the worker's end instead, a reply alone is taken of what is there. All of it is linked only
 where the live code gives a request a time (an option of `ir.linkOptions` whose witness is `rt.foreign.budgetOf`, which `setDeadline` and the full
 form of `serve` reach), so a program that does neither runs the instructions that it would run if there were no deadlines. `setDeadline` sets one, by `__ForeignWorker.deadlineSet`,
 which calls `rt.foreign.deadlineSet` and asks the worker nothing.
@@ -7438,7 +7441,7 @@ anything goes that names its process: the handle on Windows, the pidfd on Linux,
 This is Go's rule for a process that it has no handle of (`pidSignal` and `pidWait`, `os/exec_unix.go`), whose lock is `sigMu`. No kill goes to
 an id that may be another process's:
 
-- On **Linux** the kill goes by the pidfd that the run opened. Where the system gives the program none or refuses `pidfd_send_signal`, a kill by the
+- On **Linux** the kill goes by the pidfd that the run opened, without which none starts (`watchChild`). Where the system refuses `pidfd_send_signal`, a kill by the
   worker's id would not do: the reaper is its parent, and where that was killed from outside, whoever adopts the worker may wait for it at any time.
   The program asks the reaper instead, whose id is its own until the close: by a real-time signal, which the reaper keeps blocked and finds
   pending as the SIGCHLD that follows wakes it (`foreignServerLooked`), and it kills the worker while it has not waited for it. Where the
@@ -7449,8 +7452,9 @@ an id that may be another process's:
 
 The end that a call's wait finds first is the one it tells of: its own deadline if that passed first, else the ender. A worker that had ended by
 itself takes a signal too on Linux and macOS until it is waited for, so the call says `foreignEnded` only where the end has the code of the kill
-too, and says how the worker ended by itself otherwise (`foreignEndMet`). A kill that came between the number of the worker's reply and
-its wake leaves a whole reply, which is the call's result, and the next call finds the end. A function of the program's that runs meanwhile runs to
+too, and says how the worker ended by itself otherwise (`foreignEndTold`). An end that comes between the number of the worker's reply and
+its wake, by an ender or by itself, leaves a whole reply, which is the call's result, and the next call finds the end (`foreignEndMet`). A
+function of the program's that runs meanwhile runs to
 its end, and its answer goes nowhere. All of it is linked only where the live code makes an ender (an option of `ir.linkOptions` whose witness is
 `rt.foreign.enderOf`). The `ender` of a foreign value makes one, by `__ForeignWorker.ender`, which calls `rt.foreign.enderOf` and asks
 the worker nothing: the `ForeignEnder` that it gives holds the number alone, and its `end` calls `rt.foreign.enderEnds`. No record

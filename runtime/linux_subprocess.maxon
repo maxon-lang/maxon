@@ -684,9 +684,11 @@
 	end 'orphanClose'
 
 	// watchChild makes the relay the run's event entry, which wakes the run's wait for the child's exit, and opens the child, pinned
-	// by its reaper, as the identity that a signal and an end of the tree go by. A run it cannot watch is ended and let go, its reaper
-	// held first (runReaperHeld), so that no pass takes it for an adopted orphan and reaps it before what it is let go to
-	// (noteDetached). A test has the watch refused with testRefuseWatch, and holds the start before the reaper is held (testHoldHolderMade).
+	// by its reaper, as the identity that a signal and an end of the tree go by. Once the reaper is ended from outside the child's pidfd alone
+	// wakes a wait for its end (foreignEndFd), so a run has one: an open that the system gives none for is no watch, though it is an open
+	// elsewhere (hostOpen). The program has one of itself by then (prepareReaper), so only a filter that tells the two apart refuses it. A run it
+	// cannot watch is ended and let go, its reaper held first (runReaperHeld), so that no pass takes it for an adopted orphan and reaps it
+	// before what it is let go to (noteDetached). A test has the watch refused with testRefuseWatch, and holds the start before the reaper is held (testHoldHolderMade).
 	function watchChild(run Count) returns Count
 		endHold(true, hold: testHoldHolderMade)
 		let wait = waitOf(run)
@@ -696,7 +698,8 @@
 		var opened = 0 as Count
 		let child = memberOpen(pid, answerAddress: __Raw.addressOf(opened))
 		var entry = noEntry
-		if child != noMember and not testHeld(schedulerOf(__Raw.threadContext()), bits: testRefuseWatch) then entry = eventRegister(relay, kind: entryKindProcess)
+		let isPinned = child != noMember and wordAt(child, offset: openHostOffset) != noPidfd
+		if isPinned and not testHeld(schedulerOf(__Raw.threadContext()), bits: testRefuseWatch) then entry = eventRegister(relay, kind: entryKindProcess)
 		if entry == noEntry 'unwatched'
 			if child != noMember then memberRelease(child)
 			// The reaper holds the child unreaped until the relay closes, so its id is its own here.

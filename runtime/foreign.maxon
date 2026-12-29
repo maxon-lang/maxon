@@ -499,14 +499,12 @@
 	function foreignServePlain(worker Count, millis Count) returns Count
 		let state = wordAt(worker, offset: foreignState)
 		if state != foreignOk then return state
-		// Nothing is posted, so no reply has this number, and an end is never taken for one that came after a reply (foreignEndMet).
-		foreignRequestSet(worker, offset: foreignRequestNumberOffset, value: __Raw.wrappingAdd(wordAt(worker, offset: foreignLastNumber), right: 1))
 		let deadline = __Raw.wrappingAdd(monotonicNanos(), right: sleepNanos(millis))
 		while true 'wait'
 			let wait = foreignWakeAwaited(worker) if millis == 0 else foreignWakeAwaitedUntil(worker, deadline: deadline)
 			match wait 'woken'
 				replied then break
-				ended then return foreignEndMet(worker)
+				ended then return foreignEndTold(worker)
 				timedOut then return foreignOk
 				failed then panic("the wait for a foreign library's worker failed")
 			end 'woken'
@@ -614,16 +612,16 @@
 		// A callback that is answered may have ended the worker by a call of its own.
 		while wordAt(worker, offset: foreignState) == foreignOk 'messages'
 			let wait = foreignAwaited(worker)
-			if wait != ForeignWait.replied 'unreplied'
-				let status = match wait 'wait'
-					ended gives foreignEndMet(worker)
-					timedOut gives foreignDeadlinePassed
-					failed or
-					replied gives panic("the wait for a foreign library's worker failed")
-				end 'wait'
-				if status != foreignOk then return status
-			end 'unreplied'
-			if not foreignCalledBack(worker) then return foreignReplied(worker, kind: kind)
+			// A callback is answered where its wake came, though the worker may have ended since. Where the wait found the end with no wake there, or
+			// the time is spent, nobody is there to take the answer.
+			if wait == ForeignWait.replied and foreignCalledBack(worker) then continue 'messages'
+			let status = match wait 'wait'
+				replied gives foreignOk
+				ended gives foreignEndMet(worker)
+				timedOut gives foreignDeadlinePassed
+				failed gives panic("the wait for a foreign library's worker failed")
+			end 'wait'
+			return foreignReplied(worker, kind: kind) if status == foreignOk else status
 		end 'messages'
 		return wordAt(worker, offset: foreignState)
 	end 'foreignAskedPlain'
@@ -703,24 +701,32 @@
 		endHold(true, hold: testHoldUnlisted)
 	end 'foreignUnlisted'
 
-	// foreignEndMet is the status of a request whose wait found the worker ended, or foreignOk where an ender's kill came between the number of the
-	// worker's message and its wake: the message is whole then, and is taken as one whose wake came. The next request finds the end.
+	// foreignEndMet is the status of a request whose wait found the worker's end with no wake there, or foreignOk where the reply lies there: its
+	// number is written last, so it is whole though the end came before its wake, whoever ended the worker, and it is read as any reply. The
+	// next request finds the end. A callback that lies there is none, and the request says how the worker ended, as where nothing does.
+	function foreignEndMet(worker Count) returns Count
+		let view = wordAt(worker, offset: foreignView)
+		let number = foreignRequestWord(worker, offset: foreignRequestNumberOffset)
+		if __Raw.loadAcquire(view, offset: foreignReplyNumberOffset) == number and not isForeignCallback(view, number: number) then return foreignOk
+		return foreignEndTold(worker)
+	end 'foreignEndMet'
+
+	// foreignEndTold is the status of a request that has no reply and whose worker has ended.
 	//
 	// The mark of the ender alone does not say that the kill ended the worker, since one that has ended by itself takes a signal too on POSIX until
 	// it is waited for, and the code of the kill alone does not say whose the kill was.
-	function foreignEndMet(worker Count) returns Count
+	function foreignEndTold(worker Count) returns Count
 		if not foreignEnderCame(worker) then return foreignDied(worker)
-		if __Raw.loadAcquire(wordAt(worker, offset: foreignView), offset: foreignReplyNumberOffset) == foreignRequestWord(worker, offset: foreignRequestNumberOffset) then return foreignOk
 		let ending = foreignEndCode(worker)
 		let status = foreignDied(worker)
 		if ending != foreignKillEnding then return status
 		foreignAnswerSet(worker, offset: foreignAnswerDetailOffset, value: 0)
 		return foreignEnded
-	end 'foreignEndMet'
+	end 'foreignEndTold'
 
-	function foreignEndMetPlain(worker Count) returns Count
+	function foreignEndToldPlain(worker Count) returns Count
 		return foreignDied(worker)
-	end 'foreignEndMetPlain'
+	end 'foreignEndToldPlain'
 
 	// foreignEnderCame is whether an ender has sent the worker its kill.
 	function foreignEnderCame(worker Count) returns bool
@@ -826,7 +832,7 @@
 	function foreignOwedWakeTaken(worker Count) returns ForeignWait
 		let wake = foreignWakeAwaitedUntil(worker, deadline: __Raw.wrappingAdd(monotonicNanos(), right: foreignOwedWakeMillis * nanosPerMilli))
 		if wake == ForeignWait.timedOut then return foreignOutOfTime(worker)
-		if wake == ForeignWait.failed then return wake
+		if wake != ForeignWait.replied then return wake
 		foreignWakeTaken(wordAt(worker, offset: foreignView), sleeper: foreignProgramSleepOffset)
 		return ForeignWait.replied
 	end 'foreignOwedWakeTaken'
