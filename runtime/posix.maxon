@@ -1085,8 +1085,9 @@
 	end 'atOpenDirectory'
 
 	// atOpenFile opens without waiting, so a FIFO with no writer does not hold the call, and judges the kind of what it
-	// opened: anything but a regular file is closed again.
-	function atOpenFile(directory Count, name String, errorAddress Count) returns Count
+	// opened: anything but a regular file is closed again. A file opened as plain is not looked at (looksAtPlain).
+	function atOpenFile(directory Count, name String, plain bool, errorAddress Count) returns Count
+		if plain and not looksAtPlain then return plainFileAt(directory, name: name, errorAddress: errorAddress)
 		let fd = openedAt(directory, name: name, flags: openReadOnly or openNoFollow or openNonblock)
 		if failed(fd) 'refused'
 			endWithCase(errorAddress, osError: osErrorOf(fd), errorCase: openedFileFailureOf(osErrorOf(fd)))
@@ -1104,6 +1105,16 @@
 		succeed(errorAddress)
 		return fileBoxOf(fd, entry: noEntry, writes: false, lockRecord: noFileLock, size: size)
 	end 'atOpenFile'
+
+	function plainFileAt(directory Count, name String, errorAddress Count) returns Count
+		let fd = openedAt(directory, name: name, flags: openReadOnly or openNoFollow)
+		if failed(fd) 'refused'
+			endWithCase(errorAddress, osError: osErrorOf(fd), errorCase: openedFileFailureOf(osErrorOf(fd)))
+			return 0
+		end 'refused'
+		succeed(errorAddress)
+		return fileBoxOf(fd, entry: noEntry, writes: false, lockRecord: noFileLock, size: 0)
+	end 'plainFileAt'
 
 	// O_CREAT with O_EXCL fails EEXIST at a link too, so no create goes through one.
 	function atCreateFile(directory Count, name String, executable bool, errorAddress Count) returns Count

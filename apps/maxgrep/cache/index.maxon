@@ -157,6 +157,11 @@ export type Keeper
 		return Keeper{index: index.clone()}
 	end 'make'
 
+	// keepsNone is whether there is no index, so that a file is searched whatever its path.
+	export function keepsNone() returns bool
+		return not index.isSome()
+	end 'keepsNone'
+
 	// search searches a file, but for one that the index says cannot match.
 	export function search(mutates self, mutates searcher search.Searcher, path FilePath, shown String, origin search.Origin, isPlain bool) returns search.Tally
 		let known = index.clone()
@@ -185,14 +190,27 @@ export type Keeper
 end 'Keeper'
 
 function searchPlain(mutates searcher search.Searcher, path FilePath, shown String, origin search.Origin, isPlain bool) returns search.Tally
-	var feed = try search.FileFeed.open(path, isPlain: isPlain) otherwise 'unopened'
-		searcher.trouble = Option.some("no such file or directory")
-		return search.Tally.empty()
-	end 'unopened'
-	let found = searcher.search(feed, shown: shown, origin: origin)
-	feed.close()
-	return found
+	let feed = try search.FileFeed.open(path, isPlain: isPlain) otherwise return unopened(searcher)
+	return searchFeed(searcher, feed: feed, shown: shown, origin: origin)
 end 'searchPlain'
+
+// searchIn searches a walked file by its name in its directory, which told it to be plain.
+export function searchIn(mutates searcher search.Searcher, directory OpenDirectory, name String, shown String) returns search.Tally
+	let feed = try search.FileFeed.openIn(directory, name: name) otherwise return unopened(searcher)
+	return searchFeed(searcher, feed: feed, shown: shown, origin: search.Origin.walked)
+end 'searchIn'
+
+function unopened(mutates searcher search.Searcher) returns search.Tally
+	searcher.trouble = Option.some("no such file or directory")
+	return search.Tally.empty()
+end 'unopened'
+
+function searchFeed(mutates searcher search.Searcher, consumes feed search.FileFeed, shown String, origin search.Origin) returns search.Tally
+	var given = feed
+	let found = searcher.search(given, shown: shown, origin: origin)
+	given.close()
+	return found
+end 'searchFeed'
 
 // SummaryFeed gives a search the bytes of a file, and sums up what it holds on the way.
 type SummaryFeed implements search.Feed

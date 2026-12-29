@@ -1,0 +1,35 @@
+// The search of the files of a folder by one worker.
+
+// foundIn is what a worker writes and tells of the first count files of a folder.
+function foundIn(folder walk.Folder, count Count) returns String
+	var chosen = settings.Settings.standard(2)
+	chosen.patterns = ["needle"]
+	chosen.fileNames = true
+	let asked = freeze(chosen.clone())
+	var searcher = search.Searcher.apart(search.Searcher.make(asked, pattern: try patternOf(chosen) otherwise panic("the pattern")))
+	var keeper = cache.Keeper.make(Option.none)
+	var batch = Batch.of(0)
+	searchFolder(batch, searcher: searcher, folder: folder, count: count, chosen: asked, separator: "", keeper: keeper)
+	return "{String.from(searcher.printer.out)}files {batch.tally.files}, problems {batch.told.taken().joined(", ")}"
+end 'foundIn'
+
+test 'a folder is searched by names as it is by paths, a file that is gone and one past the count too'
+	let root = TestScratch.outsideCheckout().join("folder")
+	Directory.createAll(root)
+	var names = StringArray.create(0)
+	for i in 0 upto 6 'files'
+		File.writeText(root.join("f{i}"), content: "a needle of {i}\nother\n" if i != 1 else "none\n")
+		names.push("f{i}")
+	end 'files'
+	File.delete(root.join("f3"))
+	var plain = walk.Folder.of(root, shown: "at/")
+	plain.names = names.clone()
+	var other = walk.Folder.of(root, shown: "at/", isPlain: false)
+	other.names = names.clone()
+	Expect.isTrue(plain.isHeldFor(5))
+	Expect.isFalse(other.isHeldFor(5))
+	let byName = foundIn(plain, count: 5)
+	Expect.equal(byName, expected: "at/f0:a needle of 0\nat/f2:a needle of 2\nat/f4:a needle of 4\nfiles 4, problems at/f3: no such file or directory")
+	Expect.equal(foundIn(other, count: 5), expected: byName)
+	_ = Directory.removeTree(root)
+end 'a folder is searched by names as it is by paths, a file that is gone and one past the count too'

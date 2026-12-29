@@ -628,6 +628,18 @@ An entry of a directory, as `Directory.entries` gives it.
 | `kind` | `FileKind` | What kind of file it is itself: a link's where it is one. |
 | `isPlain` | `bool` | Whether it is a regular file of a file system on a disk of the machine or in its memory (ext4, XFS, Btrfs, F2FS and tmpfs on Linux, APFS and HFS+ on macOS), which `File.openPlain` opens with fewer calls into the system than `File.openRead`. False where `Directory.entries` was not asked, and always on Windows, where the two cost the same. |
 
+### OpenDirectory
+
+A directory held open, for a program that opens many of its files: the system follows the path of the directory once, and each file is
+opened by its name alone. What later takes the directory's place at its path changes nothing. A program that opens one ends it with
+`close` on every path. `wasm32-wasi` has no such directory.
+
+| Member | Returns | Throws | Description |
+|--------|---------|--------|-------------|
+| `OpenDirectory.open(path FilePath)` | `OpenDirectory` | `FileAccessError` | Hold the directory at `path`, following the links in it. A path that names no directory is `failed`. |
+| `openPlain(name String)` | `FileStreamReader` | `FileAccessError` | `File.openPlain` of the file of this name, one entry of the directory, which a listing of it said is plain (`DirectoryEntry.isPlain`). A link there is not followed: it is `failed`, as is a name that holds a path separator. |
+| `close()` | - | - | Close the directory. The files opened in it stay open. |
+
 ### DirectoryCreateError
 
 ```maxon

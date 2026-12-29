@@ -59,6 +59,8 @@ type Batch
 	var outcomes = OutcomeLists.create(0)
 	var firstTicket = 0 as Count
 	var tally = search.Tally.empty()
+	// told is the problems with files, and problems what is told of the task in the end.
+	var told = Problems.make(false)
 	var problems = StringArray.create(0)
 	var notes = StringArray.create(0)
 	var fresh = cache.Records.create(0)
@@ -121,6 +123,7 @@ service Worker has stopPolicy Drain
 	end 'perform'
 
 	function tellInto(mutates self, mutates batch Batch)
+		batch.problems.append(batch.told.taken())
 		batch.problems.append(exchange(surveyor.problems, value: StringArray.create(0)))
 		batch.notes = exchange(surveyor.notes, value: StringArray.create(0))
 		batch.fresh = keeper.taken()
@@ -194,26 +197,61 @@ function searchFiles(mutates searcher search.Searcher, mutates task Task, chosen
 	for folder in task.folders.drain() 'folders'
 		var rest = folder
 		let count = min(rest.names.count(), try filesOfTask - searched otherwise 0)
-		for i in 0 upto count 'names'
-			searchInto(batch, searcher: searcher, file: rest.found(try rest.names.get(i) otherwise panic("searchFiles: a name of the folder")), chosen: chosen, separator: separator, keeper: keeper)
-			if isEnough(batch.tally, chosen: chosen) then return
-		end 'names'
+		searchFolder(batch, searcher: searcher, folder: rest, count: count, chosen: chosen, separator: separator, keeper: keeper)
+		if isEnough(batch.tally, chosen: chosen) then return
 		searched = search.plus(searched, other: count)
 		if count < rest.names.count() then batch.left.folders.push(rest.split(rest.names.count() - count))
 	end 'folders'
 end 'searchFiles'
 
+// searchFolder searches the first files of a folder.
+function searchFolder(mutates batch Batch, mutates searcher search.Searcher, folder walk.Folder, count Count, chosen settings.Settings, separator String, mutates keeper cache.Keeper)
+	let byName = folder.opened(count) if keeper.keepsNone() and not chosen.decompress else Option.none
+	match consumes byName 'way'
+		some(directory) then searchHeld(batch, searcher: searcher, directory: directory, folder: folder, count: count, chosen: chosen, separator: separator)
+		none then searchPaths(batch, searcher: searcher, folder: folder, count: count, chosen: chosen, separator: separator, keeper: keeper)
+	end 'way'
+end 'searchFolder'
+
+function searchHeld(mutates batch Batch, mutates searcher search.Searcher, consumes directory OpenDirectory, folder walk.Folder, count Count, chosen settings.Settings, separator String)
+	for i in 0 upto count 'files'
+		let name = try folder.names.get(i) otherwise panic("searchHeld: a name of the folder")
+		let shown = folder.shownOf(name)
+		let (last, first) = begun(searcher, separator: separator)
+		let found = cache.searchIn(searcher, directory: directory, name: name, shown: shown.clone() if chosen.isJson else shownPath(shown, chosen: chosen))
+		tellTrouble(searcher, shown: shown, found: found, problems: batch.told)
+		ended(batch, searcher: searcher, found: found, last: last, first: first)
+		if isEnough(batch.tally, chosen: chosen) then break 'files'
+	end 'files'
+	directory.close()
+end 'searchHeld'
+
+function searchPaths(mutates batch Batch, mutates searcher search.Searcher, folder walk.Folder, count Count, chosen settings.Settings, separator String, mutates keeper cache.Keeper)
+	for i in 0 upto count 'files'
+		searchInto(batch, searcher: searcher, file: folder.found(try folder.names.get(i) otherwise panic("searchPaths: a name of the folder")), chosen: chosen, separator: separator, keeper: keeper)
+		if isEnough(batch.tally, chosen: chosen) then return
+	end 'files'
+end 'searchPaths'
+
 // searchInto searches a file, whose lines go behind those of the files before it, apart from them.
 function searchInto(mutates batch Batch, mutates searcher search.Searcher, file walk.Found, chosen settings.Settings, separator String, mutates keeper cache.Keeper)
-	var problems = Problems.make(false)
+	let (last, first) = begun(searcher, separator: separator)
+	let found = searchFile(searcher, file: file, chosen: chosen, problems: batch.told, keeper: keeper)
+	ended(batch, searcher: searcher, found: found, last: last, first: first)
+end 'searchInto'
+
+// begun writes what parts the lines of a file from those before them, and gives where the output ended before that and after.
+function begun(mutates searcher search.Searcher, separator String) returns (Count, Count)
 	let last = searcher.printer.out.count()
 	if last > 0 and not separator.isEmpty() then searcher.printer.out.append(separator.toByteArray())
-	let first = searcher.printer.out.count()
-	let found = searchFile(searcher, file: file, chosen: chosen, problems: problems, keeper: keeper)
+	return (last, searcher.printer.out.count())
+end 'begun'
+
+// ended adds up what was found in a file, and takes back what begun wrote where the file has no line.
+function ended(mutates batch Batch, mutates searcher search.Searcher, found search.Tally, last Count, first Count)
 	batch.tally.add(found)
-	if problems.any then batch.problems.append(problems.taken())
 	if searcher.printer.out.count() == first then searcher.printer.out.truncate(last)
-end 'searchInto'
+end 'ended'
 
 // listTask writes the names of the files.
 function listTask(mutates task Task, chosen settings.Settings, mutates tally search.Tally) returns ByteArray

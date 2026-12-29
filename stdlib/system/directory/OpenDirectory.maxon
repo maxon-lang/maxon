@@ -1,0 +1,42 @@
+/// A directory held open, whose files a program that opens many of them opens by their names alone: the system follows the path of
+/// the directory once, and what later takes its place at that path changes nothing. `close` ends it, and every path must.
+public type OpenDirectory
+	let held as __HeldDirectory
+
+	/// Hold the directory at `path`, following the links in it. A path that names no directory is `failed`.
+	public static function open(path filepath.FilePath) returns OpenDirectory throws FileAccessError
+		let held = try __HeldDirectory.open(path) otherwise (e) 'unopened'
+			throw accessFailureOfHeld(e)
+		end 'unopened'
+		return OpenDirectory{held: held}
+	end 'open'
+
+	/// `File.openPlain` of the file of this name, one entry of the directory, which a listing of it said is plain
+	/// (`DirectoryEntry.isPlain`). A link there is not followed: it is `failed`, as is a name that holds a path separator.
+	public function openPlain(name String) returns file.FileStreamReader throws FileAccessError
+		let opened = try held.openPlain(name) otherwise (e) 'unopened'
+			throw accessFailureOfHeld(e)
+		end 'unopened'
+		return stream.StreamReader.over(file.FileSource.adopting(opened, isPlain: true))
+	end 'openPlain'
+
+	/// Close the directory. The files opened in it stay open.
+	public function close(destructs self)
+		try held.close() otherwise return
+	end 'close'
+end 'OpenDirectory'
+
+function accessFailureOfHeld(cause __HeldDirectoryError) returns FileAccessError
+	return match cause 'cause'
+		notFound gives FileAccessError.notFound
+		accessDenied gives FileAccessError.accessDenied
+		busy gives FileAccessError.busy
+		alreadyExists or
+		notEmpty or
+		otherKind or
+		unsupported or
+		notPermitted or
+		invalidName or
+		failed gives FileAccessError.failed
+	end 'cause'
+end 'accessFailureOfHeld'

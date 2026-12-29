@@ -1,0 +1,63 @@
+// OpenDirectory.openPlain opens the files of a directory by their names alone, and goes on doing so once the directory has another path.
+//> read by name: one two three
+//> isAtEnd after the last byte: true
+//> a name that is not there: notFound
+//> a name with a separator: failed
+//> no directory at the path: notFound
+//> a file at the path: failed
+//> read after the directory moved: two
+//> read after the directory was closed: three
+// unsupported-targets: wasm32-wasi
+
+function textOf(consumes reader FileStreamReader) returns String
+	var source = reader
+	var buffer = ByteArray.create(100, zeroed: false)
+	_ = try source.source.readInto(buffer) otherwise panic("a file cannot be read")
+	try source.source.close() otherwise panic("a file cannot be closed")
+	return String.from(buffer)
+end 'textOf'
+
+function openAnswer(directory OpenDirectory, name String) returns String
+	let opened = try directory.openPlain(name) otherwise (e) 'unopened'
+		return e.name
+	end 'unopened'
+	return textOf(opened)
+end 'openAnswer'
+
+function holdAnswer(path FilePath) returns String
+	let held = try OpenDirectory.open(path) otherwise (e) 'unheld'
+		return e.name
+	end 'unheld'
+	held.close()
+	return "held"
+end 'holdAnswer'
+
+function main() returns ExitCode
+	let root = try Directory.createTemporary("open-directory-*") otherwise panic("no temporary directory")
+	let first = root.join("first")
+	try Directory.createAll(first) otherwise panic("a directory cannot be made")
+	for name in ["one", "two", "three"] 'files'
+		try File.writeText(first.join(name), content: name) otherwise panic("{name} cannot be written")
+	end 'files'
+	let held = try OpenDirectory.open(first) otherwise panic("a directory cannot be held")
+	print("read by name: {openAnswer(held, name: "one")} {openAnswer(held, name: "two")} {openAnswer(held, name: "three")}\n")
+	var reader = try held.openPlain("one") otherwise panic("a file cannot be opened")
+	var buffer = ByteArray.create(100, zeroed: false)
+	_ = try reader.source.readInto(buffer) otherwise panic("a file cannot be read")
+	print("isAtEnd after the last byte: {reader.source.isAtEnd()}\n")
+	try reader.source.close() otherwise panic("a file cannot be closed")
+	print("a name that is not there: {openAnswer(held, name: "four")}\n")
+	print("a name with a separator: {openAnswer(held, name: "../first/one")}\n")
+	print("no directory at the path: {holdAnswer(root.join("nowhere"))}\n")
+	print("a file at the path: {holdAnswer(first.join("one"))}\n")
+	// Windows moves no directory that a handle is open on.
+	#if not os(Windows)
+		try File.rename(first, to: root.join("second")) otherwise panic("a directory cannot be moved")
+	#endif
+	print("read after the directory moved: {openAnswer(held, name: "two")}\n")
+	let last = try held.openPlain("three") otherwise panic("a file cannot be opened")
+	held.close()
+	print("read after the directory was closed: {textOf(last)}\n")
+	_ = Directory.removeTree(root)
+	return 0
+end 'main'
