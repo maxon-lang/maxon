@@ -585,26 +585,36 @@ function keepIn(mutates l Lowerer, scope Count, consumes d PendingDrop)
 end 'keepIn'
 
 // promoteTempsToParent moves the temporaries of the innermost non-block scope into its parent scope, used by a branch
-// that returns a borrow (lentTry) before its arm scope pops, so the borrow outlives the arm. Each register temporary is
-// spilled into a fresh slot, emptied first of what a prior pass of a loop left there, so the parent drops it along any exit.
+// that returns a borrow (lentTry) before its arm scope pops, so the borrow outlives the arm. Each lies in a slot (takeSpilled), so
+// the parent drops it along any exit.
 function promoteTempsToParent(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState)
 	let top = table.predecessor(l.scopes.count())
 	if top == 0 then panic("lower: no parent scope for temporary promotion")
 	let parent = table.predecessor(top)
 	if l.scopeAt(top).block or l.scopeAt(top).drops.count() == 0 then return
-	var drops = l.scopeAt(top).drops.clone()
-	l.scopeAt(top).drops.clear()
-	l.scopeAt(top).ladders.clear()
+	let taken = takeSpilled(l, p: p, ms: ms, scope: top, what: "made by a side of a try that lends a place, whose temporaries the scope around it takes")
+	l.scopeAt(parent).drops.append(taken)
+end 'promoteTempsToParent'
+
+// takeSpilled takes the drops of the scope at scope out of it, each register temporary spilled into a fresh slot, emptied first of
+// what a prior pass of a loop left there: a path that never came here finds the slot empty, where it finds no register. what says
+// who takes them.
+function takeSpilled(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, scope Count, what String) returns PendingList
+	let drops = exchange(l.scopeAt(scope).drops, value: PendingList.create(0))
+	l.scopeAt(scope).ladders.clear()
+	var taken = PendingList.create(0)
 	for d in drops 'each'
-		d.requireOwnScope("made by a side of a try that lends a place, whose temporaries the scope around it takes")
-		if d.lazy or d.inSlot 'alreadySlot'
-			l.scopeAt(parent).drops.push(d.clone())
+		d.requireOwnScope(what)
+		// What a read of a lazy parameter made lies in slots of the caller (lazyArgument).
+		if d.lazy or d.inSlot or d.leavesCall or d.keeps 'alreadySlot'
+			taken.push(d.clone())
 		end 'alreadySlot' else 'reg'
 			let slot = spillAnew(l, p: p, ms: ms, v: d.reg, ty: d.ty)
-			l.scopeAt(parent).drops.push(PendingDrop.ofSlot(slot, ty: d.ty.clone()))
+			taken.push(PendingDrop.ofSlot(slot, ty: d.ty.clone()))
 		end 'reg'
 	end 'each'
-end 'promoteTempsToParent'
+	return taken
+end 'takeSpilled'
 
 // spillAnew moves the owned value v into a new slot, and gives the slot. An earlier pass of a loop through this code may have
 // left its value there, which nothing lies in any more, so the slot is emptied first.

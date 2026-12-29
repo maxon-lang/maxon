@@ -1432,6 +1432,9 @@ release's version as its heading when the release is cut.
   same call lends, or what a cursor's `current()` does after an `advance()`: each was `E3927`.
 - A streaming child that exited while its input was being queued could leave the payload marked as pending
   after the pipe closed. A later attempt to queue input reports the closed pipe.
+- A function that reads a `lazy` parameter in the fallback of a `try` that lends a place, as in
+  `print("{try names.get(i) otherwise spare}")`, could stop the compiler with a panic (`virtual register ... is live into
+  block 0`) where the caller's argument made a value. 0.7.0 has the fault.
 - In 0.7.0, `trunc` of NaN, infinity or a double outside [−2⁶³, 2⁶³) could return different integers depending
   on the processor and whether the compiler folded the expression. All targets report overflow.
 - A tuple cast could reject NaN or infinity in a full-range float because another element needed a range check.
