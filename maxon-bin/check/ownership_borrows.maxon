@@ -596,21 +596,20 @@ end 'borrowsLocal'
 // borrows it already: the place could outlive what the value borrows. A place rooted at a parameter outlives the call,
 // and so takes only what the caller lends. A captured variable may outlive whatever the closure sees, its parameters and
 // its other captures among it, so it takes only what it carries itself.
-function requireHeldBy(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, b OwnBorrows, holder ast.LocalID, site diag.U32)
+function requireHeldBy(mutates o Ownership, p ast.Project, ms ast.ModuleState, b OwnBorrows, holder ast.LocalID, site diag.U32)
 	// A value that borrows nothing, as an empty case of a union that could hold a borrow, goes anywhere.
 	if b.roots.count() == 0 and b.inherits.count() == 0 and not b.untracked then return
 	let entry = o.c.typing.localAt(holder as Count).clone()
-	let stored = borrowsThroughLends(o, p: p, ms: ms, b: b)
 	// What borrows the holder's own place would outlive a change of the holder, whoever keeps the holder.
-	if stored.roots.contains(holder) 'itself'
+	if b.roots.contains(holder) 'itself'
 		fail(o, p: p, site: site, code: diag.errBorrowEscapes, msg: "this stores in '{entry.name}' a value that borrows '{entry.name}' itself, so a change of '{entry.name}' could free what it points into; keep the value in a local beside '{entry.name}'")
 		return
 	end 'itself'
 	if (entry.isParam or entry.isSelf) and not entry.isCapture 'parameter'
-		requireOutlivesCall(o, p: p, ms: ms, b: stored, site: site, what: "stored in '{entry.name}', which the caller keeps")
+		requireOutlivesCall(o, p: p, ms: ms, b: b, site: site, what: "stored in '{entry.name}', which the caller keeps")
 		return
 	end 'parameter'
-	if stored.untracked 'untracked'
+	if b.untracked 'untracked'
 		fail(o, p: p, site: site, code: diag.errBorrowEscapes, msg: "this value holds a borrow that the compiler cannot follow, so it cannot be stored in '{entry.name}'; declare a variable with the value instead")
 		return
 	end 'untracked'
@@ -621,49 +620,17 @@ function requireHeldBy(mutates o Ownership, p ast.Project, mutates ms ast.Module
 		held = Option.some(own)
 	end 'captured'
 	if not held.isSome() 'unheld'
-		failNotHeld(o, p: p, site: site, holder: entry.name, borrowed: borrowedName(o, b: stored))
+		failNotHeld(o, p: p, site: site, holder: entry.name, borrowed: borrowedName(o, b: b))
 		return
 	end 'unheld'
-	var have = held.unwrap()
-	have.addAll(borrowsThroughLends(o, p: p, ms: ms, b: have))
-	match consumes firstBeyond(stored, have: have) 'more'
+	let have = held.unwrap()
+	var more = firstNotIn(b.roots, have: have.roots)
+	if not more.isSome() then more = firstNotIn(b.inherits, have: have.inherits)
+	match consumes more 'more'
 		some(l) then failNotHeld(o, p: p, site: site, holder: entry.name, borrowed: o.c.typing.localAt(l as Count).name.clone())
 		none then return
 	end 'more'
 end 'requireHeldBy'
-
-// borrowsThroughLends is b where each let or var bound to a borrowed result, which nothing assigns, gives way to what its
-// initializer borrows, where b carries its value: the value lies in what lends it, and carries only what that borrows. So a value
-// read through one is judged as the same value read from its lender is. A var that is assigned anywhere stays itself: an
-// assignment may give it a value that ends with its block (madeWithin), which its initializer does not name.
-function borrowsThroughLends(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, b OwnBorrows) returns OwnBorrows
-	var out = b.clone()
-	var carried = exchange(out.inherits, value: ast.LocalIDList.create(0))
-	var met = ast.LocalIDList.create(0)
-	while not carried.isEmpty() 'carried'
-		let local = carried.pop()
-		if met.contains(local) then continue 'carried'
-		met.push(local)
-		let entry = o.c.typing.localAt(local as Count).clone()
-		var lent = OwnBorrows.new()
-		let isLent = isLentLet(ms.tree(), l: entry) and o.c.varStores.of(local).isEmpty()
-		if isLent then lent = valueBorrows(o, p: p, ms: ms, e: ast.letStmtInit(ms.tree(), id: entry.definedAt), fallback: false)
-		if not isLent or lent.untracked 'itself'
-			out.inherit(local)
-			continue 'carried'
-		end 'itself'
-		carried.append(exchange(lent.inherits, value: ast.LocalIDList.create(0)))
-		out.addAll(lent)
-	end 'carried'
-	return out
-end 'borrowsThroughLends'
-
-// firstBeyond is the first local that b borrows, or whose borrows it carries, and have does not.
-function firstBeyond(b OwnBorrows, have OwnBorrows) returns Option with ast.LocalID
-	let place = firstNotIn(b.roots, have: have.roots)
-	if place.isSome() then return place
-	return firstNotIn(b.inherits, have: have.inherits)
-end 'firstBeyond'
 
 // firstNotIn is the first local of mine that have lacks.
 function firstNotIn(mine ast.LocalIDList, have ast.LocalIDList) returns Option with ast.LocalID
@@ -704,7 +671,7 @@ function storedRoots(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSt
 	return out
 end 'storedRoots'
 
-function requireHeldByEach(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, b OwnBorrows, holders ast.LocalIDList, site diag.U32)
+function requireHeldByEach(mutates o Ownership, p ast.Project, ms ast.ModuleState, b OwnBorrows, holders ast.LocalIDList, site diag.U32)
 	for holder in holders 'holders'
 		requireHeldBy(o, p: p, ms: ms, b: b, holder: holder, site: site)
 	end 'holders'

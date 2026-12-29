@@ -1209,10 +1209,8 @@ and an index, and nothing counts references.
   what it walks, and a `let` bound to a borrowed
   result by what lends it. It is assigned to a variable or a field, or passed to a call beside a `mutates` argument of a
   type that holds a borrow, only where that place borrows the same already, or is a parameter and it borrows only what the caller lends
-  (`E3927`). What is read through a `let` bound to a borrowed result, or a `var` that nothing in the function assigns, borrows there what the
-  initializer of that one does, on either side, as the same read from the lender would (`check.borrowsThroughLends`). A `var` that is assigned
-  anywhere, above or below the read, may be given a value that ends with its block, so what is read through it borrows the `var`, and is stored only
-  where that is borrowed already. A `var` bound to a borrowed result owns nothing, so the places it holds
+  (`E3927`). What is read through a `let` or a `var` bound to a borrowed result borrows that name, not what lends it, so it is
+  stored only where the name is borrowed already. A `var` bound to a borrowed result owns nothing, so the places it holds
   decide alone what it is given, whether or not its type holds a borrow (see "Ownership", `check.viewAssignOwn`). A variable that a closure captured may outlive everything else the closure sees, its parameters and other
   captures among it, so the closure gives it only what the variable carries already. No variable, parameter, `self` or
   capture is given a value that borrows its own place, since a change of it would free what the value points into

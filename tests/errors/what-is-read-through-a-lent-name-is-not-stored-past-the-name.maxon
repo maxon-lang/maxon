@@ -1,5 +1,6 @@
-// A value read through a var that is lent something and assigned anywhere borrows the var, not what its initializer borrows: an assignment may
-// give it a value that its own block keeps. So it is stored in nothing that outlives the var, whatever the var holds there.
+// A value read through a let or a var that is lent something borrows that name, not what its initializer borrows: an assignment may have
+// given a var, or what a let was lent from, a value that its own block keeps. So it is stored in nothing that outlives the name, and
+// a value read through another name is not one that the holder borrows already.
 typealias Names = Array with String
 
 typealias View = ArrayView with String
@@ -50,6 +51,10 @@ end 'same'
 function show(what String, r Rec)
 	print("{what} {try r.names.get(0) otherwise "none"}\n")
 end 'show'
+
+function first(names Names) returns borrowed Names
+	return names
+end 'first'
 
 function fresh(n Count) returns Names
 	return ["name {n}"]
@@ -161,17 +166,55 @@ function returnedThroughALet(s Shelf) returns View
 	return q.names
 end 'returnedThroughALet'
 
+function storedOfALet(s Shelf)
+	var c = Rec.make(held(s).names)
+	if s.own.count() > 0 'inner'
+		let q = held(s)
+		c = Rec.make(q.names)
+	end 'inner'
+	show("c", r: c)
+end 'storedOfALet'
+
+function storedOfAVarAssignedNowhere(s Shelf)
+	var c = Rec.make(held(s).names)
+	if s.own.count() > 0 'inner'
+		var p = held(s)
+		c.names = p.names
+	end 'inner'
+	show("c", r: c)
+end 'storedOfAVarAssignedNowhere'
+
+function filledOfALet(s Shelf, mutates c Rec)
+	let q = held(s)
+	c.names = q.names
+end 'filledOfALet'
+
+function storedPastAnotherName(s Shelf)
+	var r = held(s)
+	let q = same(r)
+	var c = Rec.make(q.names)
+	for i in 0 upto 3 'each'
+		r = try heldOr(s, no: true) otherwise same(Rec.make(cut(try namesOr(s, no: true) otherwise first(fresh(i)))))
+		show("c", r: c)
+		c = Rec.make(r.names)
+	end 'each'
+end 'storedPastAnotherName'
+
 function main() returns ExitCode
 	return 0
 end 'main'
 
-// expect-error: E3927 at 68:3 containing a value that borrows 'r' in 'c'
-// expect-error: E3927 at 78:3 containing a value that borrows 'r' in 'c'
-// expect-error: E3927 at 88:3 containing a value that borrows 'r' in 'c'
-// expect-error: E3927 at 98:3 containing a value that borrows 'r' in 'c'
-// expect-error: E3927 at 109:3 containing a value that borrows 'r' in 'c'
-// expect-error: E3927 at 122:3 containing a value that borrows 'r' in 'c'
-// expect-error: E3927 at 132:4 containing a value that borrows 'r' in 'c'
-// expect-error: E3927 at 144:3 containing a value that borrows 'fresh(2)' in 'c'
-// expect-error: E3927 at 152:2 containing borrows what 'r' borrows
-// expect-error: E3927 at 161:11 containing borrows 'fresh(2)'
+// expect-error: E3927 at 73:3 containing a value that borrows 'r' in 'c'
+// expect-error: E3927 at 83:3 containing a value that borrows 'r' in 'c'
+// expect-error: E3927 at 93:3 containing a value that borrows 'r' in 'c'
+// expect-error: E3927 at 103:3 containing a value that borrows 'r' in 'c'
+// expect-error: E3927 at 114:3 containing a value that borrows 'q' in 'c'
+// expect-error: E3927 at 127:3 containing a value that borrows 'q' in 'c'
+// expect-error: E3927 at 137:4 containing a value that borrows 'r' in 'c'
+// expect-error: E3927 at 149:3 containing a value that borrows 'q' in 'c'
+// expect-error: E3927 at 157:2 containing borrows what 'r' borrows
+// expect-error: E3927 at 166:11 containing borrows 'fresh(2)'
+// expect-error: E3927 at 173:3 containing a value that borrows 'q' in 'c'
+// expect-error: E3927 at 182:3 containing a value that borrows 'p' in 'c'
+// expect-error: E3927 at 189:2 containing borrows what 'q' borrows
+// expect-error: E3927 at 199:3 containing a value that borrows 'r' in 'c'

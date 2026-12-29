@@ -1427,8 +1427,7 @@ release's version as its heading when the release is cut.
 ### Fixed
 
 - A `var` bound to what a call lends, of a type that holds a borrow, such as a record with an `ArrayView`, may be given again what the
-  same call lends, or what a cursor's `current()` does after an `advance()`, and a value read through such a `let`, or a `var` that
-  nothing assigns, may be stored where the same value read from its lender may: each was `E3927`.
+  same call lends, or what a cursor's `current()` does after an `advance()`: each was `E3927`.
 - A streaming child that exited while its input was being queued could leave the payload marked as pending
   after the pipe closed. A later attempt to queue input reports the closed pipe.
 - In 0.7.0, `trunc` of NaN, infinity or a double outside [−2⁶³, 2⁶³) could return different integers depending
