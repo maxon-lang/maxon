@@ -23,6 +23,9 @@ maxgrep --help
 
 - A walk leaves out hidden files, binary files and what `.gitignore`, `.ignore`, `.rgignore`, `.git/info/exclude` and git's global file
   name. `-u` turns that off, once for the ignore files, twice for hidden files and three times for binary ones.
+- A NUL byte makes a file binary. A walk leaves out such a file from the 64 KB that hold its first NUL on, and what was found before is
+  written with a warning. For a file that is named, for standard input and with `--binary`, the lines from there on are not written, only that
+  the file matches. Where lines around a match are asked for, ripgrep tells of no match in some such files; maxgrep tells of each. `-a` takes every file for text.
 - `-z` reads gzip and zstd files by itself, and those of bzip2, xz, lz4, Brotli and compress by their programs, which must be
   installed; `-E` names an encoding, and a UTF-16 or UTF-8 mark is followed
   without it.

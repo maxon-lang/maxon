@@ -38,9 +38,55 @@ let sample = "one ab\ntwo\nthree ab ab\nfour\nfive\nsix\nseven ab"
 function foundIn(text String, pattern String, chosen settings.Settings, piece Count, tellsEnd bool) returns String
 	var searcher = searcherOf(pattern, chosen: chosen)
 	var feed = PieceFeed.over(text, piece: piece, tellsEnd: tellsEnd)
-	_ = searcher.search(feed, shown: "x", named: true)
+	_ = searcher.search(feed, shown: "x", origin: Origin.named)
 	return String.from(searcher.printer.out)
 end 'foundIn'
+
+// binaryText has a match in its first line, a NUL in the second part that is read of it, and a match after that.
+function binaryText() returns String
+	return "ab\n{"no\n".repeated(30000)}x\0y\n{"no\n".repeated(30000)}ab\n"
+end 'binaryText'
+
+let binaryNote = "(found \"\\0\" byte around offset 90004)\n"
+
+// binaryFoundIn is what a search of a text of an origin writes, with whether the file counts as found after it.
+function binaryFoundIn(text String, chosen settings.Settings, origin Origin) returns String
+	var searcher = searcherOf("ab", chosen: chosen)
+	var feed = PieceFeed.over(text, piece: roomAtFirst, tellsEnd: false)
+	let tally = searcher.search(feed, shown: "x", origin: origin)
+	return "{String.from(searcher.printer.out)}{"found" if tally.found == 1 else "none"}"
+end 'binaryFoundIn'
+
+test 'a walked file ends at the part that holds a NUL, wherever it is'
+	var chosen = settings.Settings.standard(1)
+	Expect.equal(binaryFoundIn(binaryText(), chosen: chosen, origin: Origin.walked), expected: "ab\nWARNING: stopped searching binary file after match {binaryNote}found")
+	for report in [settings.Report.count, settings.Report.countMatches] 'totals'
+		chosen.report = report
+		Expect.equal(binaryFoundIn(binaryText(), chosen: chosen, origin: Origin.walked), expected: "none")
+	end 'totals'
+	chosen.report = settings.Report.filesWithoutMatch
+	Expect.equal(binaryFoundIn(binaryText(), chosen: chosen, origin: Origin.walked), expected: "found")
+	chosen.report = settings.Report.filesWithMatches
+	Expect.equal(binaryFoundIn(binaryText(), chosen: chosen, origin: Origin.walked), expected: "x\nfound")
+end 'a walked file ends at the part that holds a NUL, wherever it is'
+
+test 'a NUL ends the lines that are written of standard input, and is the end of one'
+	var chosen = settings.Settings.standard(1)
+	Expect.equal(binaryFoundIn(binaryText(), chosen: chosen, origin: Origin.streamed), expected: "ab\nbinary file matches {binaryNote}found")
+	chosen.report = settings.Report.count
+	chosen.invert = true
+	Expect.equal(binaryFoundIn(binaryText(), chosen: chosen, origin: Origin.streamed), expected: "60002\nfound")
+end 'a NUL ends the lines that are written of standard input, and is the end of one'
+
+test 'a named file is binary for a NUL in its start or in a line that is written'
+	var chosen = settings.Settings.standard(1)
+	Expect.equal(binaryFoundIn(binaryText(), chosen: chosen, origin: Origin.named), expected: "ab\nab\nfound")
+	Expect.equal(binaryFoundIn("ab\n{"no\n".repeated(30000)}ab\0y\nab\n", chosen: chosen, origin: Origin.named), expected: "ab\nbinary file matches (found \"\\0\" byte around offset 90005)\nfound")
+	Expect.equal(binaryFoundIn("ab\nx\0y\n", chosen: chosen, origin: Origin.named), expected: "binary file matches (found \"\\0\" byte around offset 4)\nfound")
+	chosen.invert = true
+	chosen.report = settings.Report.count
+	Expect.equal(binaryFoundIn(binaryText(), chosen: chosen, origin: Origin.named), expected: "60001\nfound")
+end 'a named file is binary for a NUL in its start or in a line that is written'
 
 test 'the lines are the same whatever pieces the bytes come in'
 	var chosen = settings.Settings.standard(1)

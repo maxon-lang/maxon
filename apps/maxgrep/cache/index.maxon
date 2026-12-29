@@ -158,22 +158,22 @@ export type Keeper
 	end 'make'
 
 	// search searches a file, but for one that the index says cannot match.
-	export function search(mutates self, mutates searcher search.Searcher, path FilePath, shown String, named bool, isPlain bool) returns search.Tally
+	export function search(mutates self, mutates searcher search.Searcher, path FilePath, shown String, origin search.Origin, isPlain bool) returns search.Tally
 		let known = index.clone()
 		return match known 'index'
-			some(held) gives self.searchKnown(held, searcher: searcher, path: path, shown: shown, named: named, isPlain: isPlain)
-			none gives searchPlain(searcher, path: path, shown: shown, named: named, isPlain: isPlain)
+			some(held) gives self.searchKnown(held, searcher: searcher, path: path, shown: shown, origin: origin, isPlain: isPlain)
+			none gives searchPlain(searcher, path: path, shown: shown, origin: origin, isPlain: isPlain)
 		end 'index'
 	end 'search'
 
-	function searchKnown(mutates self, held frozen with Index, mutates searcher search.Searcher, path FilePath, shown String, named bool, isPlain bool) returns search.Tally
-		let info = try File.info(path) otherwise return searchPlain(searcher, path: path, shown: shown, named: named, isPlain: isPlain)
+	function searchKnown(mutates self, held frozen with Index, mutates searcher search.Searcher, path FilePath, shown String, origin search.Origin, isPlain bool) returns search.Tally
+		let info = try File.info(path) otherwise return searchPlain(searcher, path: path, shown: shown, origin: origin, isPlain: isPlain)
 		let name = held.nameOf(path)
 		let stamp = stampOf(info)
 		if held.passes(name, stamp: stamp) then return search.Tally.passed(1)
-		if held.has(name, stamp: stamp) or info.modifiedTime.unixSeconds() > (try WallClock.nowUnixSeconds() - settledSeconds otherwise 0) then return searchPlain(searcher, path: path, shown: shown, named: named, isPlain: isPlain)
-		var feed = SummaryFeed.over(try search.FileFeed.open(path, isPlain: isPlain) otherwise return searchPlain(searcher, path: path, shown: shown, named: named, isPlain: isPlain))
-		let found = searcher.search(feed, shown: shown, named: named)
+		if held.has(name, stamp: stamp) or info.modifiedTime.unixSeconds() > (try WallClock.nowUnixSeconds() - settledSeconds otherwise 0) then return searchPlain(searcher, path: path, shown: shown, origin: origin, isPlain: isPlain)
+		var feed = SummaryFeed.over(try search.FileFeed.open(path, isPlain: isPlain) otherwise return searchPlain(searcher, path: path, shown: shown, origin: origin, isPlain: isPlain))
+		let found = searcher.search(feed, shown: shown, origin: origin)
 		if feed.hasEnded and feed.isPlain then fresh.push(Record.make(name, stamp: stamp, summary: feed.summary.packed()))
 		feed.inner.close()
 		return found
@@ -184,12 +184,12 @@ export type Keeper
 	end 'taken'
 end 'Keeper'
 
-function searchPlain(mutates searcher search.Searcher, path FilePath, shown String, named bool, isPlain bool) returns search.Tally
+function searchPlain(mutates searcher search.Searcher, path FilePath, shown String, origin search.Origin, isPlain bool) returns search.Tally
 	var feed = try search.FileFeed.open(path, isPlain: isPlain) otherwise 'unopened'
 		searcher.trouble = Option.some("no such file or directory")
 		return search.Tally.empty()
 	end 'unopened'
-	let found = searcher.search(feed, shown: shown, named: named)
+	let found = searcher.search(feed, shown: shown, origin: origin)
 	feed.close()
 	return found
 end 'searchPlain'

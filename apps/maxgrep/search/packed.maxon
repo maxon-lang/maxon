@@ -176,7 +176,7 @@ end 'readAll'
 
 // searchPacked searches a file, which may be compressed. The content of one that is searched as a whole has a limit. What goes wrong is
 // the searcher's trouble.
-export function searchPacked(mutates searcher Searcher, path FilePath, shown String, named bool, isWhole bool) returns Tally
+export function searchPacked(mutates searcher Searcher, path FilePath, shown String, origin Origin, isWhole bool) returns Tally
 	var file = try File.openRead(path) otherwise 'unopened'
 		searcher.trouble = Option.some("no such file or directory")
 		return Tally.empty()
@@ -189,27 +189,27 @@ export function searchPacked(mutates searcher Searcher, path FilePath, shown Str
 	let kind = kindOf(head, name: path.path)
 	if kind == Kind.gzip 'gzip'
 		var feed = SourceFeed.over(GzipReader.over(Headed.over(file, head: head.clone())), isWhole: isWhole)
-		let found = searcher.search(feed, shown: shown, named: named)
+		let found = searcher.search(feed, shown: shown, origin: origin)
 		try feed.source.source.source.source.close() otherwise ignore
 		return found
 	end 'gzip'
 	if kind == Kind.zstd 'zstd'
 		var feed = SourceFeed.over(zstd.ZstdReader.over(Headed.over(file, head: head.clone())), isWhole: isWhole)
-		let found = searcher.search(feed, shown: shown, named: named)
+		let found = searcher.search(feed, shown: shown, origin: origin)
 		try feed.source.source.source.source.close() otherwise ignore
 		return found
 	end 'zstd'
 	if kind == Kind.plain 'plain'
 		var feed = SourceFeed.over(Headed.over(file, head: head.clone()), isWhole: false)
-		let found = searcher.search(feed, shown: shown, named: named)
+		let found = searcher.search(feed, shown: shown, origin: origin)
 		try feed.source.source.source.close() otherwise ignore
 		return found
 	end 'plain'
 	try file.source.close() otherwise ignore
-	return searchByTool(searcher, kind: kind, path: path, shown: shown, named: named, isWhole: isWhole)
+	return searchByTool(searcher, kind: kind, path: path, shown: shown, origin: origin, isWhole: isWhole)
 end 'searchPacked'
 
-function searchByTool(mutates searcher Searcher, kind Kind, path FilePath, shown String, named bool, isWhole bool) returns Tally
+function searchByTool(mutates searcher Searcher, kind Kind, path FilePath, shown String, origin Origin, isWhole bool) returns Tally
 	let tool = match consumes toolOf(kind) 'tool'
 		some(t) gives t
 		none panic("searchByTool: a kind that a tool reads")
@@ -219,7 +219,7 @@ function searchByTool(mutates searcher Searcher, kind Kind, path FilePath, shown
 		return Tally.empty()
 	end 'unstarted'
 	var feed = SourceFeed.over(child, isWhole: isWhole)
-	let found = searcher.search(feed, shown: shown, named: named)
+	let found = searcher.search(feed, shown: shown, origin: origin)
 	feed.source.close()
 	return found
 end 'searchByTool'
@@ -237,15 +237,15 @@ export function searchPackedInput(mutates searcher Searcher, shown String, isWho
 	let source = Headed.over(input, head: head.clone())
 	if kind == Kind.gzip 'gzip'
 		var feed = SourceFeed.over(GzipReader.over(source), isWhole: isWhole)
-		return searcher.search(feed, shown: shown, named: true)
+		return searcher.search(feed, shown: shown, origin: Origin.streamed)
 	end 'gzip'
 	if kind == Kind.zstd 'zstd'
 		var feed = SourceFeed.over(zstd.ZstdReader.over(source), isWhole: isWhole)
-		return searcher.search(feed, shown: shown, named: true)
+		return searcher.search(feed, shown: shown, origin: Origin.streamed)
 	end 'zstd'
 	if kind == Kind.plain 'plain'
 		var feed = SourceFeed.over(source, isWhole: false)
-		return searcher.search(feed, shown: shown, named: true)
+		return searcher.search(feed, shown: shown, origin: Origin.streamed)
 	end 'plain'
 	return searchInputByTool(searcher, source: source, kind: kind, shown: shown, isWhole: isWhole)
 end 'searchPackedInput'
@@ -261,7 +261,7 @@ function searchInputByTool(mutates searcher Searcher, consumes source Headed wit
 	end 'unmade'
 	let path = folder.join("input{suffix}")
 	if copied(source, path: path) 'copied'
-		let found = searchByTool(searcher, kind: kind, path: path, shown: shown, named: true, isWhole: isWhole)
+		let found = searchByTool(searcher, kind: kind, path: path, shown: shown, origin: Origin.streamed, isWhole: isWhole)
 		_ = Directory.removeTree(folder)
 		return found
 	end 'copied'

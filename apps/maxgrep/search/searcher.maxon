@@ -3,8 +3,18 @@
 // roomAtFirst is the room of the buffer that the parts of a file are read into. A longer line makes it grow.
 export let roomAtFirst = 65536 as Count
 
-// sniffedBytes is how far into a file a NUL makes it a binary one.
+// sniffedBytes is how far into a file that is searched where it lies a NUL makes it a binary one, whatever its lines hold.
 export let sniffedBytes = 65536 as Count
+
+// Origin is how a file came to be searched, which says what a NUL in it means.
+export enum Origin
+	// walked is a file that a walk found: the search stops at the first part that holds a NUL.
+	walked
+	// named is a file that was asked for by its name: a NUL in its start or in a line that would be written makes it binary.
+	named
+	// streamed is one that was asked for and does not lie as it is searched, as standard input: each NUL ends a line.
+	streamed
+end 'Origin'
 
 // Feed gives the bytes of a file in order.
 export interface Feed
@@ -204,9 +214,9 @@ export type Searcher
 	var searchedTo = 0 as Count
 	// nul is the offset of the NUL that makes the file binary.
 	var nul as Option with Count
-	var isNamed = false
-	// isPart is whether what is searched is a part of a file that was found to be text.
-	var isPart = false
+	var cameAs = Origin.named
+	// nulsEnd is an offset in the file with no NUL past it in what was read, where the file is searched as it lies.
+	var nulsEnd = 0 as Count
 	// trouble is why the last file could not be read to its end. What came before it was searched.
 	export var trouble as Option with String
 	var tally = Tally.empty()
@@ -228,11 +238,10 @@ export type Searcher
 		return own
 	end 'apart'
 
-	// search searches what the feed gives as a file that is shown by a name, and gives what it found. A file that is not named
-	// was found by a walk.
-	export function search(mutates self, mutates feed F, shown String, named bool) uses F returns Tally where F implements Feed
+	// search searches what the feed gives as a file that is shown by a name, and gives what it found.
+	export function search(mutates self, mutates feed F, shown String, origin Origin) uses F returns Tally where F implements Feed
 		let startedAt = Clock.nowNanos() if settings.stats else 0
-		self.begin(shown, named: named)
+		self.begin(shown, origin: origin)
 		self.searchFed(feed)
 		if settings.stats then tally.elapsed = Clock.elapsedNanos(startedAt) as Count
 		if trouble.isSome() and tally.searched == 0 then return Tally.empty()
@@ -244,20 +253,26 @@ export type Searcher
 	// printer. What is told of the file as a whole is closeParts's to write.
 	export function searchPart(mutates self, mutates feed F, shown String, offset Count, firstNumber Count) uses F returns Tally where F implements Feed
 		let startedAt = Clock.nowNanos() if settings.stats else 0
-		self.begin(shown, named: true)
+		self.begin(shown, origin: Origin.named)
 		base = offset
 		number = firstNumber
-		isPart = true
 		self.searchFed(feed)
 		if settings.stats then tally.elapsed = Clock.elapsedNanos(startedAt) as Count
 		tally.printed = plus(tally.printed, other: printer.printed())
 		return tally.clone()
 	end 'searchPart'
 
-	// closeParts writes what is told of a file as a whole, whose parts gave a tally, and gives the tally of the file.
-	export function closeParts(mutates self, consumes parts Tally, shown String) returns Tally
-		self.begin(shown, named: true)
+	// nulFound is the offset of the NUL that makes binary what was searched last.
+	export function nulFound() returns Option with Count
+		return nul.clone()
+	end 'nulFound'
+
+	// closeParts writes what is told of a file as a whole, whose parts gave a tally and the NUL that makes it binary, and gives the
+	// tally of the file.
+	export function closeParts(mutates self, consumes parts Tally, nulAt Option with Count, shown String) returns Tally
+		self.begin(shown, origin: Origin.named)
 		tally = parts
+		nul = nulAt.clone()
 		self.finish()
 		return tally.clone()
 	end 'closeParts'
@@ -276,7 +291,11 @@ export type Searcher
 			isLast = got == 0 or feed.isAtEnd()
 			decoder.decode(buffer, from: held, isLast: isLast)
 			tally.searched = plus(tally.searched, other: length(held, last: buffer.count()))
-			if base == 0 and held < sniffedBytes and not isPart then self.sniff()
+			self.lookForNul(held)
+			if nul.isSome() and self.stopsAtNul() 'stops'
+				tally.searched = base
+				return
+			end 'stops'
 			let whole = buffer.count() if isLast else self.wholeLines(held)
 			if whole <= at and not isLast then continue 'parts'
 			self.cut(whole)
@@ -298,7 +317,7 @@ export type Searcher
 		return try buffer.capacity() as Count otherwise 0
 	end 'capacity'
 
-	function begin(mutates self, shown String, named bool)
+	function begin(mutates self, shown String, origin Origin)
 		finder.begin()
 		decoder.begin()
 		if settings.isJson then records.begin(shown)
@@ -318,8 +337,8 @@ export type Searcher
 		searchedTo = 0
 		nul = Option.none
 		trouble = Option.none
-		isNamed = named
-		isPart = false
+		cameAs = origin
+		nulsEnd = 0
 		tally = Tally.empty()
 		match writer 'writer'
 			some(mutates w) then w.begin()
@@ -350,17 +369,55 @@ export type Searcher
 		printer.clear()
 	end 'writeOut'
 
-	// sniff looks for the NUL of a binary file.
-	function sniff(mutates self)
-		if settings.binary == settings.BinaryMode.text or settings.nullData or nul.isSome() then return
-		let at = try ByteSearch.findByte(0, within: buffer) otherwise return
-		if at < sniffedBytes then nul = Option.some(at as Count)
-	end 'sniff'
+	// lookForNul looks for a NUL in the bytes of the buffer from a place on, which were just read.
+	function lookForNul(mutates self, held Count)
+		if settings.binary == settings.BinaryMode.text or settings.nullData then return
+		let at = (try ByteSearch.findByte(0, within: buffer, from: held) otherwise return) as Count
+		if not self.searchesInPlace() 'streamed'
+			if not nul.isSome() then nul = Option.some(plus(base, other: at))
+			if not self.stopsAtNul() then self.endLinesAtNuls(at)
+			return
+		end 'streamed'
+		nulsEnd = plus(base, other: buffer.count())
+		if base == 0 and at < sniffedBytes then nul = Option.some(at)
+	end 'lookForNul'
 
-	// stopsAtNul is whether a binary file is searched up to its NUL alone.
+	// searchesInPlace is whether only the start of the file and the lines that are written are looked at for a NUL.
+	function searchesInPlace() returns bool
+		return settings.multiline or (cameAs == Origin.named and decoder.isPlain())
+	end 'searchesInPlace'
+
+	// stopsAtNul is whether a binary file is not searched.
 	function stopsAtNul() returns bool
-		return settings.binary == settings.BinaryMode.auto and not isNamed
+		return settings.binary == settings.BinaryMode.auto and cameAs == Origin.walked
 	end 'stopsAtNul'
+
+	// holdsNul is whether the buffer may hold a NUL that has not made the file binary.
+	function holdsNul() returns bool
+		return nulsEnd > base
+	end 'holdsNul'
+
+	// endLinesAtNuls makes each NUL of the buffer from a place on the end of a line.
+	function endLinesAtNuls(mutates self, first Count)
+		var at = first
+		while true 'nuls'
+			try buffer.set(at, value: settings.terminator()) otherwise panic("Searcher.endLinesAtNuls: a place in the buffer")
+			at = (try ByteSearch.findByte(0, within: buffer, from: after(at)) otherwise return) as Count
+		end 'nuls'
+	end 'endLinesAtNuls'
+
+	// endsAt is whether the search ends at lines that are selected or written around those, since the file is binary.
+	function endsAt(mutates self, block Block) returns bool
+		if not nul.isSome() and self.holdsNul() 'looked'
+			let at = try ByteSearch.findByte(0, within: buffer, from: block.start) as Count otherwise block.stop
+			if at < block.stop then nul = Option.some(plus(base, other: at))
+		end 'looked'
+		if not nul.isSome() or (settings.report != settings.Report.lines and not self.stopsAtNul()) then return false
+		isFull = true
+		isDone = true
+		afterLeft = 0
+		return true
+	end 'endsAt'
 
 	// wholeLines is the end of the last line that ends in the buffer, whose bytes before held have been looked through.
 	function wholeLines(held Count) returns Count
@@ -377,44 +434,22 @@ export type Searcher
 			tail.append(buffer.slice(whole, endIndex: buffer.count()).toArray())
 			buffer.truncate(whole)
 		end 'tail'
-		match nul 'nul'
-			some(at) then self.cutAtNul(at)
-			none then return
-		end 'nul'
 	end 'cut'
-
-	// cutAtNul ends the search at the NUL, or makes each NUL the end of a line.
-	function cutAtNul(mutates self, at Count)
-		if self.stopsAtNul() 'stops'
-			var whole = min(at, buffer.count())
-			while whole > 0 and (try buffer.get(whole - 1) otherwise 0) != settings.terminator() 'line'
-				whole = whole - 1
-			end 'line'
-			buffer.truncate(whole)
-			tally.searched = plus(base, other: whole)
-			tail.clear()
-			isDone = true
-			return
-		end 'stops'
-		if settings.isJson then return
-		var from = 0 as Count
-		while true 'nuls'
-			let next = try ByteSearch.findByte(0, within: buffer, from: from) otherwise return
-			try buffer.set(next, value: settings.terminator()) otherwise panic("Searcher.cutAtNul: a place in the buffer")
-			from = after(next as Count)
-		end 'nuls'
-	end 'cutAtNul'
 
 	// part searches the whole lines of the buffer from a place on.
 	function part(mutates self, from Count)
-		if isPlain and not nul.isSome() 'plain'
+		if isPlain and not nul.isSome() and not self.holdsNul() 'plain'
 			self.plainPart(from)
 			return
 		end 'plain'
-		if isCount and not nul.isSome() 'count'
+		if isCount and not (self.stopsAtNul() and self.holdsNul()) 'count'
 			tally.lines = plus(tally.lines, other: finder.count(buffer, from: from))
 			return
 		end 'count'
+		if afterLeft > 0 and not settings.passthru and nul.isSome() and settings.report == settings.Report.lines 'binary'
+			isDone = true
+			return
+		end 'binary'
 		var at = from
 		while not isFull 'lines'
 			let next = finder.next(buffer, from: at)
@@ -455,6 +490,7 @@ export type Searcher
 
 	// take counts and writes lines that are selected.
 	function take(mutates self, block Block)
+		if (settings.report != settings.Report.lines or self.stopsAtNul()) and self.endsAt(block) then return
 		let lines = 1 as Count if not settings.multiline else max(self.linesOf(block), 1)
 		var matches = Matches.create(0)
 		if needsMatches and not settings.invert then matches = finder.matchesIn(buffer, block: block)
@@ -470,8 +506,8 @@ export type Searcher
 			json then self.write(block, matches: matches)
 			count or
 			countMatches then self.passOver(block)
+			filesWithoutMatch then isFull = not settings.stats and not self.stopsAtNul()
 			filesWithMatches or
-			filesWithoutMatch or
 			quiet then isFull = not settings.stats
 		end 'report'
 		if not hasReached then return
@@ -501,7 +537,6 @@ export type Searcher
 
 	// write writes selected lines, after the lines around them that are asked for.
 	function write(mutates self, block Block, matches Matches)
-		if self.saysBinary(block) then return
 		self.writeAfter(block.start)
 		if settings.hasContext() or settings.passthru 'before'
 			let start = max(self.linesBack(block.start, count: settings.before), written)
@@ -514,23 +549,12 @@ export type Searcher
 				at = line.stop
 			end 'lines'
 		end 'before'
+		if isDone or self.endsAt(block) then return
 		self.writeSelected(block, matches: matches)
 		hasWritten = true
 		written = block.stop
 		afterLeft = u64.max as Count if settings.passthru else windowLeft if isLimited and not settings.multiline else settings.after
 	end 'write'
-
-	// saysBinary writes, in the place of a line of a binary file, that the file matches, and ends its search.
-	function saysBinary(mutates self, block Block) returns bool
-		if settings.isJson or not nul.isSome() or self.stopsAtNul() then return false
-		let at = nul.clone().unwrap()
-		if not isNamed and plus(base, other: block.stop) <= at then return false
-		printer.note("binary file matches (found \"\\0\" byte around offset {at})")
-		isFull = true
-		isDone = true
-		afterLeft = 0
-		return true
-	end 'saysBinary'
 
 	// linesBack is the start of the line that is so many lines before the one that starts at a place.
 	function linesBack(at Count, count Count) returns Count
@@ -549,11 +573,13 @@ export type Searcher
 			let line = finder.lineAt(buffer, at: written)
 			self.writeContext(line)
 			written = line.stop
+			if isDone then return
 			afterLeft = try afterLeft - 1 otherwise 0
 		end 'lines'
 	end 'writeAfter'
 
 	function writeContext(mutates self, line Block)
+		if isDone or self.endsAt(line) then return
 		let place = self.numberAt(line.start)
 		if settings.isJson 'json'
 			records.line(printer.out, isMatch: false, bytes: buffer, block: line, number: place, offset: plus(base, other: line.start), matches: Matches.create(0), replacements: ByteArrays.create(0))
@@ -636,12 +662,13 @@ export type Searcher
 		let isFound = tally.lines > 0 and not (stopped and settings.isTotal())
 		tally.found = 1 if isFound != (settings.report == settings.Report.filesWithoutMatch) else 0
 		if searchedTo > 0 then tally.searched = searchedTo
+		if nul.isSome() and self.searchesInPlace() then tally.searched = min(tally.searched, nul.clone().unwrap())
 		if settings.invert and not settings.isJson then tally.matches = tally.lines
 		match settings.report 'report'
-			lines then self.warnStopped(stopped)
+			lines then self.tellBinary(stopped)
 			count then self.writeTotal(tally.lines, stopped: stopped)
 			countMatches then self.writeTotal(tally.matches, stopped: stopped)
-			filesWithMatches then self.writeName(tally.lines > 0)
+			filesWithMatches then self.writeName(isFound)
 			filesWithoutMatch then self.writeName(tally.lines == 0 and not stopped)
 			json or
 			quiet then self.flush()
@@ -652,7 +679,6 @@ export type Searcher
 	end 'finish'
 
 	function finishRecords(mutates self)
-		if nul.isSome() and not self.stopsAtNul() then tally.searched = nul.clone().unwrap()
 		if records.hasBegun then records.finish(printer.out, nul: nul.clone(), tally: tally)
 	end 'finishRecords'
 
@@ -665,9 +691,10 @@ export type Searcher
 		if isAsked then printer.name()
 	end 'writeName'
 
-	function warnStopped(mutates self, stopped bool)
-		if not stopped or tally.lines == 0 then return
-		let at = nul.clone().unwrap()
-		printer.note("WARNING: stopped searching binary file after match (found \"\\0\" byte around offset {at})")
-	end 'warnStopped'
+	// tellBinary tells of a file that matches why no more of its lines are written.
+	function tellBinary(mutates self, stopped bool)
+		if not nul.isSome() or tally.lines == 0 then return
+		let found = "(found \"\\0\" byte around offset {nul.clone().unwrap()})"
+		printer.note("WARNING: stopped searching binary file after match {found}" if stopped else "binary file matches {found}")
+	end 'tellBinary'
 end 'Searcher'
