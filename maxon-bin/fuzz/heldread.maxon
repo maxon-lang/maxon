@@ -74,29 +74,38 @@ type HeldBody
 	// given are the values that the caller declares what it passes as, by the parameter's name.
 	var given as NameNodes
 
-	static function of(program ReadProgram, decl ast.FuncDecl, consumes given NameNodes) returns HeldBody
+	// asWritten is the body with its loops among its statements.
+	static function asWritten(program ReadProgram, decl ast.FuncDecl, consumes given NameNodes) returns HeldBody
 		var inits = NameNodes.new()
-		var walked = NameNodes.new()
 		var params = NameParams.new()
-		var statements = program.listed(decl.body)
+		let statements = program.listed(decl.body)
 		declare(program, statements: statements, inits: inits)
-		// A case that walks its lender ends with the loop, whose statements are those of the case.
-		let last = statements.count()
-		if last > 0 'some'
-			let loop = statements.get(last - 1)
-			if program.kindOf(loop) == ast.NodeKind.forStmt 'loop'
-				walked.insert(ast.forStmtVar(program.parsed.tree, id: loop).clone(), value: ast.forStmtFrom(program.parsed.tree, id: loop))
-				statements = program.listed(ast.forStmtBodyRef(program.parsed.tree, id: loop))
-				declare(program, statements: statements, inits: inits)
-				let remaining = statements.count()
-				if remaining > 0 and program.kindOf(statements.get(remaining - 1)) == ast.NodeKind.breakStmt then _ = try statements.pop() otherwise panic("fuzz: an empty list")
-			end 'loop'
-		end 'some'
 		for param in decl.params 'params'
 			params.insert(param.name.clone(), value: param.clone())
 		end 'params'
-		return HeldBody{statements: statements, inits: inits, walked: walked, params: params, given: given}
+		return HeldBody{statements: statements, inits: inits, walked: NameNodes.new(), params: params, given: given}
+	end 'asWritten'
+
+	// of is the body of a case of the first table: one that walks its lender ends with the loop, whose statements are those of
+	// the case.
+	static function of(program ReadProgram, decl ast.FuncDecl, consumes given NameNodes) returns HeldBody
+		var body = HeldBody.asWritten(program, decl: decl, given: given)
+		let last = body.statements.count()
+		if last > 0 'some'
+			let loop = body.statements.get(last - 1)
+			if program.kindOf(loop) == ast.NodeKind.forStmt then body.enter(program, loop: loop)
+		end 'some'
+		return body
 	end 'of'
+
+	// enter puts the statements of the loop in place of those of the body.
+	function enter(mutates self, program ReadProgram, loop ast.NodeID)
+		self.walked.insert(ast.forStmtVar(program.parsed.tree, id: loop).clone(), value: ast.forStmtFrom(program.parsed.tree, id: loop))
+		self.statements = program.listed(ast.forStmtBodyRef(program.parsed.tree, id: loop))
+		declare(program, statements: self.statements, inits: self.inits)
+		let remaining = self.statements.count()
+		if remaining > 0 and program.kindOf(self.statements.get(remaining - 1)) == ast.NodeKind.breakStmt then _ = try self.statements.pop() otherwise panic("fuzz: an empty list")
+	end 'enter'
 
 	function statementAt(at Count) returns ast.NodeID throws Unread
 		return try statements.get(at) otherwise throw Unread.unrecognised("the body has no statement {at}")
