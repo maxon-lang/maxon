@@ -2157,6 +2157,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-29 04:53:51 | 8171d16d | fuzz: a var takes what a lent try gives of a cursor or a record again, as the check does since 2cb54d66 | 563200 | 10152 | 10416 | 10096 | 27543488 | 2116.8 | 2229.1 | eric-pc x64-windows | Lint +3.1% since 1860e96c, Instructions +4.01% since f885fe9b | 5319 | 123792 | 4.4 | 1.0 | 0.9 | 33622 | — | 277553570559 (index 97.970469, f885fe9b) |
 | 2026-12-29 04:56:25 | c4cac267 | Keep Windows write completions with their owner in either wait order | 563200 | 10314 | 10072 | 9783 | 27545856 | 2108.0 | 2220.4 | eric-pc x64-windows | Lint +2.7% since 1860e96c, Instructions +4.06% since f885fe9b | 5352 | 123836 | 2.6 | 5.6 | 1.6 | 33490 | — | 277744570783 (index 98.014313, f885fe9b) |
 | 2026-12-29 05:06:29 | 6a1a350b | The list of what frees a lent text names what the runtime has | 563200 | 10550 | 10063 | 10063 | 27545856 | 2111.6 | 2220.6 | eric-pc x64-windows | Lint +2.8% since 1860e96c, Instructions +4.04% since f885fe9b | 5371 | 123836 | 3.8 | 0.9 | 0.5 | 33504 | — | 278196190937 (index 97.997778, f885fe9b) |
+| 2026-12-29 05:12:49 | 243a96a5 | A quiesce and a deadlock's report wait for no timer that is gone | 563281 | 10771 | 10487 | 10153 | 27550656 | 2115.2 | 2220.4 | eric-pc x64-windows | C2 +4.3%, Lint +3.0% since 1860e96c, Instructions +3.92% since f885fe9b | 5441 | 123848 | 3.5 | 2.0 | 0.9 | 33599 | — | 277665161636 (index 97.888105, f885fe9b) |
 
 ## Accepted rises
 
@@ -3478,6 +3479,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-29 04:53:51 | 8171d16d | eric-pc x64-windows | 6 | 51125302 | 11363.0 | 15093 | 1200.1 | 1.998 | 2.10 | 1.80 | — | 31683632 | 2.000 |
 | 2026-12-29 04:56:25 | c4cac267 | eric-pc x64-windows | 6 | 51141478 | 11365.3 | 15328 | 1189.3 | 1.998 | 2.03 | 1.79 | — | 31683632 | 2.000 |
 | 2026-12-29 05:06:29 | 6a1a350b | eric-pc x64-windows | 6 | 51141478 | 11365.3 | 15281 | 1208.1 | 1.998 | 2.16 | 1.80 | — | 31683632 | 2.000 |
+| 2026-12-29 05:12:49 | 243a96a5 | eric-pc x64-windows | 6 | 51142765 | 11365.4 | 15156 | 1203.2 | 1.998 | 2.29 | 1.82 | — | 31683632 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
