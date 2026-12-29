@@ -48,12 +48,42 @@ function sameFrames(a Array with Count, b Array with Count) returns bool
 end 'sameFrames'
 
 function contractReaderOf(consumes buildId ByteArray) returns MxdbgReader
+	return readerOf(sidecarWith(contractFigures(), buildId: buildId))
+end 'contractReaderOf'
+
+function sidecarWith(figures MxdbgContractFigures, consumes buildId ByteArray) returns ByteArray
 	var w = writerOfMain()
-	for f in contractFigures() 'figures'
+	for f in figures 'figures'
 		w.addLayoutFigure(f.name, figure: f.figure)
 	end 'figures'
-	return readerOf(w.build(buildId, targetTriple: "x64-linux", sourceRoot: "", compilerVersion: "test"))
-end 'contractReaderOf'
+	return w.build(buildId, targetTriple: "x64-linux", sourceRoot: "", compilerVersion: "test")
+end 'sidecarWith'
+
+// damagedSidecar is a sidecar of the contract but for the figure of the name, which is a value of its own.
+function damagedSidecar(name String, value MxdbgRecordFigure) returns ByteArray
+	var figures = MxdbgContractFigures.create(0)
+	for f in contractFigures() 'figures'
+		figures.push(MxdbgContractFigure.make(f.name.clone(), figure: value if f.name == name else f.figure))
+	end 'figures'
+	return sidecarWith(figures, buildId: buildIdOf(3))
+end 'damagedSidecar'
+
+// answerOf is what a heap report makes of a profile beside a sidecar: the refusal of either, or that it read the profile.
+function answerOf(sidecar ByteArray, profile ByteArray) returns String
+	return match consumes MxdbgReader.parse(sidecar.clone(), targets: testTargets()) 'sidecar'
+		refused(reason) gives reason
+		read(reader) gives profileAnswer(reader, profile: profile)
+	end 'sidecar'
+end 'answerOf'
+
+function profileAnswer(reader MxdbgReader, profile ByteArray) returns String
+	let layout = MxheapLayout.read(reader)
+	if not layout.isSome() then return "the sidecar lacks a figure of the profile's layout"
+	let data = try MxheapData.parse(profile, layout: layout.unwrap()) otherwise (e) 'refused'
+		return e.text()
+	end 'refused'
+	return "read {data.buckets.count()} buckets"
+end 'profileAnswer'
 
 function bareReaderOf(consumes buildId ByteArray) returns MxdbgReader
 	var plain = writerOfMain()
@@ -112,3 +142,24 @@ end
 test 'the heap profile of an executable is beside it'
 	if mxheapPathOf("bin/prog.exe") != "bin/prog.exe.mxheap" then panic("the .mxheap path")
 end
+
+test 'a sidecar with one damaged figure, whichever it is, panics no reader of a heap profile'
+	let genuine = heapProfileOf(buildIdOf(3)).image(MxheapLayout.own())
+	for damaged in contractFigures() 'figures'
+		for value in [0, 4, 1048576, 268435456, 2147483647, -1] as Array with MxdbgRecordFigure 'values'
+			let answer = answerOf(damagedSidecar(damaged.name, value: value), profile: genuine)
+			if answer.isEmpty() then panic("{damaged.name} as {value} is answered with no word")
+		end 'values'
+	end 'figures'
+end 'a sidecar with one damaged figure, whichever it is, panics no reader of a heap profile'
+
+test 'a figure that places a word of a heap profile outside its record is refused by its name'
+	let genuine = heapProfileOf(buildIdOf(3)).image(MxheapLayout.own())
+	let own = MxheapLayout.own()
+	for (name, value, want) in [(MxheapHeaderBytesFigureName, 1048576 as MxdbgRecordFigure, "the figure {MxheapHeaderBytesFigureName} is 1048576, past the 4096 bytes a heap profile's record takes"), (MxheapBucketFramesOffsetFigureName, 1048576 as MxdbgRecordFigure, "the figure {MxheapBucketFramesOffsetFigureName} is 1048576, past the 4096 bytes a heap profile's record takes"), (MxheapBuildIdOffsetFigureName, try (own.headerBytes - 4) as MxdbgRecordFigure otherwise panic("a header past a figure"), "the figure {MxheapBuildIdOffsetFigureName} is {own.headerBytes - 4}, and its {BuildIdBytes} bytes end past the {own.headerBytes} of its record"), (MxheapBucketExitBytesOffsetFigureName, 268435456 as MxdbgRecordFigure, "the figure {MxheapBucketExitBytesOffsetFigureName} is 268435456, and its {MxheapWordBytes} bytes end past the {own.framesAt} of its record")] 'damages'
+		let answer = answerOf(damagedSidecar(name, value: value), profile: genuine)
+		if answer != want then panic("{name}: {answer}")
+	end 'damages'
+	let whole = answerOf(sidecarWith(contractFigures(), buildId: buildIdOf(3)), profile: genuine)
+	if whole != "read 2 buckets" then panic("the contract's own figures: {whole}")
+end 'a figure that places a word of a heap profile outside its record is refused by its name'

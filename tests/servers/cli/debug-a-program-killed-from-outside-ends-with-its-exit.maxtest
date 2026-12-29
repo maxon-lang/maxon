@@ -10,6 +10,9 @@ let ExitInFinishCaseDirName = "cli-debug-a-program-killed-in-a-finish"
 
 let ExitDetachedCaseDirName = "cli-debug-a-program-killed-after-a-detach"
 
+// AtOnceRuns is how often a case that brings the debugger two events at once is run, as either may be the first that it looks at.
+let AtOnceRuns = 5
+
 #if os(Windows)
 	let KilledExitLine = "\{\"event\":\"exit\",\"code\":1\}"
 #else
@@ -77,6 +80,40 @@ test 'a program killed while it stands at a stop is an exit of the batch'
 	if not (try harness.sessionsRun()) then return
 	try expectKilledExit(ExitAtStopCaseDirName, when: KilledWhile.standing)
 end 'a program killed while it stands at a stop is an exit of the batch'
+
+#if os(Linux)
+	let ExitAtInputsEndCaseDirName = "cli-debug-a-program-killed-at-a-stop-as-the-input-ends"
+
+	// expectExitAtInputsEnd kills a program at its stop just before the input of its debugger ends.
+	function expectExitAtInputsEnd() throws TestFailure
+		var meeting = harness.Rendezvous.open()
+		let executable = harness.debuggeeIn(ExitAtInputsEndCaseDirName, source: harness.heldProgram(meeting.port()))
+		var debugger = harness.TypedDebugger.batch(executable)
+		_ = debugger.answered()
+		debugger.send("break {harness.HeldRestFunction}")
+		_ = debugger.answered()
+		debugger.send("continue")
+		let identity = harness.identityHeard(meeting)
+		_ = debugger.answered()
+		debugger.hearsAtOnce(identity)
+		let ended = debugger.finish()
+		meeting.close()
+		harness.discardStagedDir(harness.testScratchDir().join(ExitAtInputsEndCaseDirName))
+		let said = harness.joined(ended.lines, separator: harness.LineFeed)
+		try Expect.contains(said, needle: KilledExitLine, message: "the session does not end in silence over a program that something else ended")
+		try Expect.isTrue(ended.status.isSuccess(), message: "the debugger did what it was asked: {ended.status.description()}: {ended.errors}")
+	end 'expectExitAtInputsEnd'
+#endif
+
+// Windows and macOS hold a killed program at its stop until it is let run, so there the session's own end is the first to end it.
+test 'a program killed at its stop as the input ends is an exit before the session s end'
+	#if os(Linux)
+		if not (try harness.sessionsRun()) then return
+		for _ in 0 upto AtOnceRuns 'runs'
+			try expectExitAtInputsEnd()
+		end 'runs'
+	#endif
+end 'a program killed at its stop as the input ends is an exit before the session s end'
 
 test 'a program killed during a `finish` answers it with its exit'
 	if not (try harness.sessionsRun()) then return

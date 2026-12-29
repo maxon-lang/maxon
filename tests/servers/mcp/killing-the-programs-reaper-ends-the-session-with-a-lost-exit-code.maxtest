@@ -9,6 +9,8 @@
 
 	let LostOtherCaseDirName = "mcp-debug-a-reaper-killed-beside-another-session"
 
+	let LostBeforeAStopCaseDirName = "mcp-debug-a-reaper-killed-before-debug-stop"
+
 	let LostEventName = "lost"
 
 	let LostReasonKey = "reason"
@@ -100,7 +102,37 @@
 		try expectEndedSession(later)
 		try Expect.equal(code, expected: 0, message: EndOfInputExitMessage)
 	end 'expectLostAtAStop'
+
+	// expectLostAtTheStop loses the exit at a stop of the program, and has `debug_stop` be the call that hears of it.
+	function expectLostAtTheStop() throws TestFailure
+		if not (try harness.sessionsRun()) then return
+		var meeting = harness.Rendezvous.open()
+		let executable = harness.debuggeeIn(LostBeforeAStopCaseDirName, source: harness.heldProgram(meeting.port()))
+		let caseDirs = [harness.testScratchDir().join(LostBeforeAStopCaseDirName)]
+		var session = McpSession.start()
+		session.handshake()
+		let handle = sessionHandle(startedOn(session, id: 2, executable: executable))
+		_ = session.call(3, tool: DebugBreakTool, argumentsJson: sessionArguments(handle, members: [targetMember(harness.HeldRestFunction)]))
+		_ = session.call(4, tool: DebugContinueTool, argumentsJson: sessionArguments(handle))
+		let identity = harness.identityHeard(meeting)
+		harness.killedAndGone(harness.helperOf(identity.pid, below: serverId(session)), what: "the helper of {identity}")
+		_ = harness.endOf(identity)
+		let stopped = session.call(5, tool: DebugStopTool, argumentsJson: sessionArguments(handle))
+		let code = session.close()
+		meeting.close()
+		discardStagedDirs(caseDirs)
+		try expectLostAnswer(stopped)
+		try Expect.equal(structuredInt(stopped, key: ExitCodeKey), expected: harness.UnendedTreeExitCode, message: "the debugger's code says that the tree may run on: {toolCallText(stopped)}")
+		try Expect.contains(structuredText(stopped, key: StderrKey), needle: harness.LostHelperWhy, message: "and its standard error why")
+		try Expect.equal(code, expected: 0, message: EndOfInputExitMessage)
+	end 'expectLostAtTheStop'
 #endif
+
+test 'a `debug_stop` that is the first call after a lost exit answers that it is lost'
+	#if os(Linux)
+		try expectLostAtTheStop()
+	#endif
+end 'a `debug_stop` that is the first call after a lost exit answers that it is lost'
 
 test 'a helper killed while the program runs answers the call with a lost exit code, and the server s other sessions go on'
 	#if os(Linux)

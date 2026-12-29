@@ -190,6 +190,13 @@
 			threads = known
 		end 'learnThreads'
 
+		// held is the task, for a use of it that names no thread the host holds: refused once it is given back. A use that names a thread
+		// needs no door, since closeTask forgets the threads.
+		function held() returns borrowed MachTask throws DebuggeeError
+			if closed then throw DebuggeeError.unreadable
+			return task
+		end 'held'
+
 		function imageBase() returns Count
 			return loadedAt
 		end 'imageBase'
@@ -245,14 +252,16 @@
 		function readSystem(address Count, count Count) returns Option with ByteArray
 			let from = address as DebuggeeAddress
 			let length = try count as DebuggeeByteCount otherwise return Option.none
-			let bytes = try task.readMemory(from, count: length) otherwise return Option.none
+			let program = try self.held() otherwise return Option.none
+			let bytes = try program.readMemory(from, count: length) otherwise return Option.none
 			return Option.some(bytes)
 		end 'readSystem'
 
 		// writeMemory writes over the program's code, a trap or its put-back bytes, or its data, a green thread's hold.
 		function writeMemory(mutates self, address Count, bytes ByteArray) returns bool
 			let at = address as DebuggeeAddress
-			try task.writeCode(at, content: bytes) otherwise return false
+			let program = try self.held() otherwise return false
+			try program.writeCode(at, content: bytes) otherwise return false
 			return true
 		end 'writeMemory'
 
@@ -362,6 +371,7 @@
 			self.runOn()
 			let event = self.looked() if ask.isLook() else self.awaited(line, ask: ask)
 			child.waits.giveUpBounds()
+			self.closeAtEnd()
 			return event
 		end 'wait'
 
@@ -418,8 +428,16 @@
 
 		// rest hears the program's end alone: a suspended task raises nothing.
 		function rest(mutates self, mutates line ClientLine) returns HostEvent
-			return child.waitedAtRest(line, exitTold: true)
+			let event = child.waitedAtRest(line, exitTold: true)
+			self.closeAtEnd()
+			return event
 		end 'rest'
+
+		function endAtStop(mutates self) returns HostEvent
+			let event = child.exitedBy()
+			self.closeAtEnd()
+			return event
+		end 'endAtStop'
 
 		function parkExceptions(mutates self)
 			if child.waits.isParked(WakeSource.event) then return
@@ -565,6 +583,7 @@
 
 		// breakIn suspends the running program, whose next wait reports the pause.
 		function breakIn(mutates self) returns bool
+			if closed then return false
 			if not suspended 'suspend'
 				if not task.suspend() then return false
 				suspended = true
@@ -615,16 +634,7 @@
 					_ = task.suspend()
 					suspended = true
 				end 'suspend'
-				self.answerReported(true)
-				while queued.count() > 0 'queued'
-					_ = task.reply(queued.remove(0), handled: true)
-				end 'queued'
-				while true 'drain'
-					let behind = task.receive(0)
-					if not behind.isSome() then break 'drain'
-					_ = task.reply(behind.unwrap(), handled: true)
-				end 'drain'
-				pausing = false
+				self.answerEvery()
 			end 'quiesce'
 			if releaseChild 'release'
 				child.abandon()
@@ -634,6 +644,28 @@
 			self.closeTask()
 		end 'endDebuggee'
 
+		// answerEvery answers every waiting exception as handled, and forgets the pause owed.
+		function answerEvery(mutates self)
+			self.answerReported(true)
+			while queued.count() > 0 'queued'
+				_ = task.reply(queued.remove(0), handled: true)
+			end 'queued'
+			while true 'drain'
+				let behind = task.receive(0)
+				if not behind.isSome() then break 'drain'
+				_ = task.reply(behind.unwrap(), handled: true)
+			end 'drain'
+			pausing = false
+		end 'answerEvery'
+
+		// closeAtEnd gives back the task of a program whose end has been heard.
+		function closeAtEnd(mutates self)
+			if not child.ended or closed then return
+			self.answerEvery()
+			self.closeTask()
+		end 'closeAtEnd'
+
+		// closeTask gives the task back: nothing of the program is asked for through it again (held).
 		function closeTask(mutates self)
 			if closed then return
 			closed = true

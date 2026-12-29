@@ -145,9 +145,12 @@ public type TypedDebugger
 		return Self{process: spawned, output: output, errors: errors}
 	end 'start'
 
-	// batch is a batch that takes its commands as they are typed, and writes its events and a `ready` line for each.
-	public static function batch(executable FilePath) returns TypedDebugger
-		return Self.start([DebugCommandName, BatchFlag, TypedCommands, "{executable.path}"])
+	// batch is a batch that takes its commands as they are typed, and writes its events and a `ready` line for each, under the
+	// order where ordered.
+	public static function batch(executable FilePath, ordered bool = false) returns TypedDebugger
+		var words = [ExitOnStdinEofFlag] if ordered else StringArray.create(0)
+		words.append([DebugCommandName, BatchFlag, TypedCommands, "{executable.path}"])
+		return Self.start(words)
 	end 'batch'
 
 	public function processId() returns Pid
@@ -159,6 +162,20 @@ public type TypedDebugger
 			panic("the debugger did not take `{line}`: {e.displayReason()}")
 		end 'unsent'
 	end 'send'
+
+	// hearsAtOnce kills program and ends the input while the debugger is stopped, which then finds both together.
+	public function hearsAtOnce(program ProcessIdentity)
+		self.signalled(Signal.stop)
+		killedFromOutside(program)
+		self.process.closeStdin()
+		self.signalled(Signal.resume)
+	end 'hearsAtOnce'
+
+	function signalled(signal Signal)
+		try self.process.signal(signal) otherwise (e) 'unsent'
+			panic("the debugger took no signal `{signal.name}`: {e}")
+		end 'unsent'
+	end 'signalled'
 
 	// linesThrough is the lines written up to the first that holds needle, that one among them.
 	public function linesThrough(mutates self, needle String) returns StringArray

@@ -24,18 +24,22 @@ type CodeHost implements DebugHost
 	var lists as bool
 	// waits counts the script's events as every host counts its program's: one ends a wait, and a look finds it or none.
 	var waits as SessionWaits
+	// gone is whether an event gave the end of the program, after which nothing of it is there to write.
+	var gone as bool
+	// behindStop is the end that another process has brought the program while it stands, timedOut for none.
+	var behindStop as HostEvent
 
 	static function new() returns CodeHost
 		return CodeHost.over(WordMemory.of(0, words: project.CountList.create(0)))
 	end 'new'
 
 	static function over(consumes stack WordMemory) returns CodeHost
-		return CodeHost{stack: stack, codeEnd: mainCodeBytes, bases: ThreadBases.new(), scripted: false, events: ScriptedEvents.create(0), shown: ShownThreads.create(0), stepsBegun: 0, written: StringArray.create(0), unendedBy: StringArray.create(0), unendedNow: Option.none, atRest: HostEvents.create(0), ownEnd: Option.none, lists: true, waits: SessionWaits.new()}
+		return CodeHost{stack: stack, codeEnd: mainCodeBytes, bases: ThreadBases.new(), scripted: false, events: ScriptedEvents.create(0), shown: ShownThreads.create(0), stepsBegun: 0, written: StringArray.create(0), unendedBy: StringArray.create(0), unendedNow: Option.none, atRest: HostEvents.create(0), ownEnd: Option.none, lists: true, waits: SessionWaits.new(), gone: false, behindStop: HostEvent.timedOut}
 	end 'over'
 
 	// stepping is a scripted host whose code is its first codeEnd bytes, over a stack, whose threads show the registers given.
 	static function stepping(consumes events ScriptedEvents, consumes shown ShownThreads, consumes stack WordMemory, codeEnd Count) returns CodeHost
-		return CodeHost{stack: stack, codeEnd: codeEnd, bases: ThreadBases.new(), scripted: true, events: events, shown: shown, stepsBegun: 0, written: StringArray.create(0), unendedBy: StringArray.create(0), unendedNow: Option.none, atRest: HostEvents.create(0), ownEnd: Option.none, lists: true, waits: SessionWaits.new()}
+		return CodeHost{stack: stack, codeEnd: codeEnd, bases: ThreadBases.new(), scripted: true, events: events, shown: shown, stepsBegun: 0, written: StringArray.create(0), unendedBy: StringArray.create(0), unendedNow: Option.none, atRest: HostEvents.create(0), ownEnd: Option.none, lists: true, waits: SessionWaits.new(), gone: false, behindStop: HostEvent.timedOut}
 	end 'stepping'
 
 	function readSystem(address Count, count Count) returns Option with ByteArray
@@ -49,6 +53,7 @@ type CodeHost implements DebugHost
 	end 'readSystem'
 
 	function writeMemory(mutates self, address Count, bytes ByteArray) returns bool
+		if gone then panic("a program that has ended was written to")
 		return plus(address, by: bytes.count()) <= codeEnd
 	end 'writeMemory'
 
@@ -74,6 +79,7 @@ type CodeHost implements DebugHost
 			let read = line.awaited()
 			line.read = Option.some(read)
 		end 'spoken'
+		gone = gone or endsIt(next.event)
 		return next.event.clone()
 	end 'wait'
 
@@ -81,12 +87,19 @@ type CodeHost implements DebugHost
 		if not scripted then panic("the client was waited for at a stop")
 		if atRest.count() > 0 'scripted'
 			let event = atRest.remove(0)
+			gone = gone or endsIt(event)
 			if not speaks(event) then return event
 		end 'scripted'
 		let read = line.awaited()
 		line.read = Option.some(read)
 		return HostEvent.woken
 	end 'rest'
+
+	function endAtStop(mutates self) returns HostEvent
+		if not scripted then panic("the end of the program was looked for at a stop")
+		gone = gone or endsIt(behindStop)
+		return behindStop.clone()
+	end 'endAtStop'
 
 	// show has a thread show registers from now on, in place of those it showed.
 	function show(mutates self, consumes s ShownThread)
@@ -187,7 +200,7 @@ type CodeHost implements DebugHost
 	end 'imageBase'
 
 	function ended() returns bool
-		return false
+		return gone
 	end 'ended'
 
 	function takeOutput(mutates self) returns StringArray
@@ -220,6 +233,26 @@ function speaks(event HostEvent) returns bool
 		paused gives false
 	end 'event'
 end 'speaks'
+
+// endsIt is whether an event leaves no program: its exit, or an exit that nothing told. A program whose helper ended, or that the
+// system refuses, may run on.
+function endsIt(event HostEvent) returns bool
+	return match event 'event'
+		exited gives true
+		lost(why) gives match why 'why'
+			exitUntold gives true
+			helperEnded or
+			refused gives false
+		end 'why'
+		woken or
+		timedOut or
+		loader or
+		singleStep or
+		fault or
+		breakpoint or
+		paused gives false
+	end 'event'
+end 'endsIt'
 
 typealias ThreadBases = table.IntMap with Count
 

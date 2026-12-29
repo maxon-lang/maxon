@@ -5134,7 +5134,9 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   - **The end of a program from outside.** A host says a program's end as `HostEvent.exited`, or as `HostEvent.lost` with a `LossReason`
     where the exit is not to be known, and the exit goes first where both have come: a helper that told the exit before it ended lost
     nothing. The same is heard while the program stands at a stop (`DebugHost.rest`), so a session that waits for its client learns of it
-    with no command; Windows and macOS hold a killed program at its stop until it is let run. An answer that a living program would not
+    with no command; Windows and macOS hold a killed program at its stop until it is let run. A session whose commands end asks for
+    such an end before it makes its own (`DebugHost.endAtStop`), and writes it, as it writes a loss that its own end brings
+    (`DebugEngine.sessionEnd`). An answer that a living program would not
     give (no thread left at a pause, a branch just run that cannot be read) is thrown as `ProgramGone`, and `DebugEngine.goneBy` alone
     makes a reply of one: the end that the host then reports, within the stop timeout, or `DebugReply.lost`. That reply carries why a
     process of the program's tree may run on, none where all of it is known to have ended. At a loss the debugger ends the program by

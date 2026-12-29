@@ -417,6 +417,7 @@ type RunningCall
 			output(written) then self.debug.output.add(written)
 			ready(state) then return self.answerReady(state)
 			failed(message) then self.debug.noteFailure(message, line: text)
+			lost(message) then self.debug.noteLoss(message, line: text)
 			other then self.debug.events.push(text)
 			unreadable(problem) then self.failStream(problem)
 		end 'line'
@@ -462,11 +463,13 @@ type RunningCall
 		return debugReplyOf(asked, answer: answer)
 	end 'interruptedReply'
 
-	// debugAnswer takes what the session has said since its previous answer into the answer of a debug call.
+	// debugAnswer takes what the session has said since its previous answer into the answer of a debug call. One whose events hold the
+	// loss of the program's exit is an error that says so, where it is none already, whatever answers the call (`debug_stop` too).
 	function debugAnswer(mutates self, toolName String, state String, consumes error Option with String) returns DebugAnswer
+		let lost = exchange(self.debug.lost, value: Option.none as Option with String)
 		let events = exchange(self.debug.events, value: StringArray.create(0))
 		let output = self.debug.output.take()
-		return DebugAnswer.make(toolName.clone(), compiler: Option.some("{self.compiler.path}"), state: state.clone(), events: events, output: output, error: error)
+		return DebugAnswer.make(toolName.clone(), compiler: Option.some("{self.compiler.path}"), state: state.clone(), events: events, output: output, error: error if error.isSome() else lost)
 	end 'debugAnswer'
 
 	// endedAnswer is the answer of a request the end of the child answers.

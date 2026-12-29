@@ -14,6 +14,8 @@
 
 	let LostInTextCaseDirName = "cli-debug-a-reaper-killed-under-a-conversation"
 
+	let LostUnderTheOrderCaseDirName = "cli-debug-a-reaper-killed-under-the-order"
+
 	// LostDebuggee is a heldProgram with a debugger on it and the meeting that the program comes to.
 	type LostDebuggee
 		var meeting as harness.Rendezvous
@@ -23,10 +25,10 @@
 
 		// batch starts a batch on a heldProgram of the case directory caseDirName, breaks it in the function breakIn where one
 		// is given, and lets it run: to that breakpoint, or until it is held.
-		static function batch(caseDirName String, breakIn String) returns LostDebuggee
+		static function batch(caseDirName String, breakIn String, ordered bool = false) returns LostDebuggee
 			var meeting = harness.Rendezvous.open()
 			let executable = harness.debuggeeIn(caseDirName, source: harness.heldProgram(meeting.port()))
-			var debugger = harness.TypedDebugger.batch(executable)
+			var debugger = harness.TypedDebugger.batch(executable, ordered: ordered)
 			_ = debugger.answered()
 			if not breakIn.isEmpty() 'breaking'
 				debugger.send("break {breakIn}")
@@ -87,6 +89,19 @@
 		try expectUnendedExit(ended)
 		try Expect.isTrue(gone.isEnded(), message: "the program {identity} ran on: {gone}")
 	end 'expectLostWhileItRuns'
+
+	// expectLostUnderTheOrder loses the exit under a debugger that exits on the end of its input, whose commands end by `quit` or by
+	// that end.
+	function expectLostUnderTheOrder(quits bool) throws TestFailure
+		var debuggee = LostDebuggee.batch(LostUnderTheOrderCaseDirName, breakIn: "", ordered: true)
+		debuggee.killHelper()
+		let answer = debuggee.debugger.answered()
+		if quits then debuggee.debugger.send("quit")
+		let ended = debuggee.debugger.finish()
+		debuggee.discard()
+		try expectLostAnswer(answer, reason: harness.KilledHelperReason)
+		try expectUnendedExit(ended)
+	end 'expectLostUnderTheOrder'
 
 	function expectLostAtAStop() throws TestFailure
 		var debuggee = LostDebuggee.batch(LostAtStopCaseDirName, breakIn: harness.HeldRestFunction)
@@ -155,6 +170,14 @@ test 'a helper killed while the program runs ends a batch with `lost` and the re
 		try expectLostWhileItRuns()
 	#endif
 end 'a helper killed while the program runs ends a batch with `lost` and the ready line of an ended program'
+
+test 'a lost exit under `--exit-on-stdin-eof` ends the debugger as without it'
+	#if os(Linux)
+		if not (try harness.sessionsRun()) then return
+		try expectLostUnderTheOrder(false)
+		try expectLostUnderTheOrder(true)
+	#endif
+end 'a lost exit under `--exit-on-stdin-eof` ends the debugger as without it'
 
 test 'a helper killed while the program stands ends it at once, and the next answer says `lost`'
 	#if os(Linux)

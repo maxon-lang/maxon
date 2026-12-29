@@ -21,6 +21,9 @@ let mostCodeBytes = 0x40000000 as Count
 // mostGreenRecordBytes bounds the figure of a green thread's record, which a debugger reads whole.
 let mostGreenRecordBytes = 65536 as Count
 
+// mostHeapRecordBytes bounds the figures that say how long the header of a heap profile is and the fixed part of a bucket.
+let mostHeapRecordBytes = 4096 as Count
+
 // DamageBounds are what the records of one sidecar are held to beside each other's tables.
 type DamageBounds
 	var triple as String
@@ -309,9 +312,45 @@ function coverageDamage(r MxdbgReader, bounds DamageBounds) returns Option with 
 	return Option.none
 end 'coverageDamage'
 
+// figuresDamage holds each figure by which a reader finds or sizes something to its bound: the size of a green thread's record, and the
+// layout of a heap profile (MxheapLayout), whose reader reads each field at its place in a record that it knows to be whole.
 function figuresDamage(r MxdbgReader) returns Option with String
-	return match consumes r.figureCountNamed(GreenBytesFigureName) 'bytes'
-		some(bytes) gives Option.some("the figure {GreenBytesFigureName} is {bytes}, past the {mostGreenRecordBytes} bytes a green thread's record takes") if bytes > mostGreenRecordBytes else Option.none
-		none gives Option.none
-	end 'bytes'
+	let green = sizeDamage(r, name: GreenBytesFigureName, most: mostGreenRecordBytes, whose: "a green thread's record")
+	if green.isSome() then return green
+	for name in [MxheapHeaderBytesFigureName, MxheapBucketFramesOffsetFigureName] 'sizes'
+		let size = sizeDamage(r, name: name, most: mostHeapRecordBytes, whose: "a heap profile's record")
+		if size.isSome() then return size
+	end 'sizes'
+	let id = fieldDamage(r, name: MxheapBuildIdOffsetFigureName, bytes: BuildIdBytes, record: MxheapHeaderBytesFigureName)
+	if id.isSome() then return id
+	let header = wordsDamage(r, names: [MxheapMagicOffsetFigureName, MxheapVersionOffsetFigureName, MxheapStatusOffsetFigureName, MxheapRateOffsetFigureName, MxheapAllocationsOffsetFigureName, MxheapFreesOffsetFigureName, MxheapBytesOffsetFigureName, MxheapBucketCountOffsetFigureName], record: MxheapHeaderBytesFigureName)
+	if header.isSome() then return header
+	return wordsDamage(r, names: [MxheapBucketDepthOffsetFigureName, MxheapBucketFlagsOffsetFigureName, MxheapBucketSizeOffsetFigureName, MxheapBucketAllocatedObjectsOffsetFigureName, MxheapBucketAllocatedBytesOffsetFigureName, MxheapBucketPeakObjectsOffsetFigureName, MxheapBucketPeakBytesOffsetFigureName, MxheapBucketExitObjectsOffsetFigureName, MxheapBucketExitBytesOffsetFigureName], record: MxheapBucketFramesOffsetFigureName)
 end 'figuresDamage'
+
+// sizeDamage is what is wrong with the figure of the name, the size of a record of whose, none where it is in its bound or absent.
+function sizeDamage(r MxdbgReader, name String, most Count, whose String) returns Option with String
+	let size = r.figureCountNamed(name)
+	if not size.isSome() or size.clone().unwrap() <= most then return Option.none
+	return Option.some("the figure {name} is {size.unwrap()}, past the {most} bytes {whose} takes")
+end 'sizeDamage'
+
+// wordsDamage is the first damage among the words that a record holds (fieldDamage), none where it holds each.
+function wordsDamage(r MxdbgReader, names StringArray, record String) returns Option with String
+	for name in names 'words'
+		let word = fieldDamage(r, name: name, bytes: MxheapWordBytes, record: record)
+		if word.isSome() then return word
+	end 'words'
+	return Option.none
+end 'wordsDamage'
+
+// fieldDamage is what is wrong with the figure of the name, where a field of so many bytes starts in the record whose size is the
+// figure record, none where the field ends within it or either is absent.
+function fieldDamage(r MxdbgReader, name String, bytes Count, record String) returns Option with String
+	let start = r.figureCountNamed(name)
+	let size = r.figureCountNamed(record)
+	if not start.isSome() or not size.isSome() then return Option.none
+	let held = size.unwrap()
+	if sumOf(start.clone().unwrap(), b: bytes) <= held then return Option.none
+	return Option.some("the figure {name} is {start.unwrap()}, and its {bytes} bytes end past the {held} of its record")
+end 'fieldDamage'

@@ -230,6 +230,13 @@ type PtraceHost implements DebugHost
 		return Option.none
 	end 'execStop'
 
+	// traced is the trace, for a use of it that names no thread the host holds: refused once it is closed. A use that names a thread needs
+	// no door, since the close forgets the threads and their kept stops (close).
+	function traced() returns borrowed ProcessTrace throws DebuggeeError
+		if closed then throw DebuggeeError.unreadable
+		return trace
+	end 'traced'
+
 	function imageBase() returns Count
 		return loadedAt
 	end 'imageBase'
@@ -321,12 +328,13 @@ type PtraceHost implements DebugHost
 
 	// readSystem reads whether the program's threads run or not.
 	function readSystem(address Count, count Count) returns Option with ByteArray
+		let memory = try self.traced() otherwise return Option.none
 		var bytes = ByteArray.create(0)
 		var done = 0 as Count
 		while done < count 'windows'
 			let size = minus(count, by: done) if minus(count, by: done) < traceWindowBytes else traceWindowBytes
 			let at = plus(address, by: done) as DebuggeeAddress
-			let window = try trace.readMemory(processId as DebuggeeProcessId, address: at, count: try size as DebuggeeByteCount otherwise panic("{windowPast}")) otherwise return Option.none
+			let window = try memory.readMemory(processId as DebuggeeProcessId, address: at, count: try size as DebuggeeByteCount otherwise panic("{windowPast}")) otherwise return Option.none
 			bytes.append(window)
 			done = plus(done, by: size)
 		end 'windows'
@@ -413,8 +421,9 @@ type PtraceHost implements DebugHost
 	// report is given up first: it would say that a report came which this one takes.
 	function reportWithin(mutates self, started InstantMs) returns TraceReport
 		child.waits.giveUp(WakeSource.event)
+		let reports = try self.traced() otherwise return TraceReport.nothing
 		let left = Clock.remainingMs(started, deadlineMs: groupStopBudgetMs as DurationMs)
-		return trace.wait(try left as DebuggeeWaitMs otherwise panic("debugger: more left of a bound than the bound"), target: TraceWaitTarget.process(processId as DebuggeeProcessId))
+		return reports.wait(try left as DebuggeeWaitMs otherwise panic("debugger: more left of a bound than the bound"), target: TraceWaitTarget.process(processId as DebuggeeProcessId))
 	end 'reportWithin'
 
 	// collected hears the next report of the program's threads (reportWithin), its stop kept to report, and says whether one came.
@@ -526,7 +535,8 @@ type PtraceHost implements DebugHost
 
 	// reportNow is a report of the program that has come, if one has.
 	function reportNow(mutates self) returns TraceReport
-		let report = trace.wait(0, target: TraceWaitTarget.process(processId as DebuggeeProcessId))
+		let reports = try self.traced() otherwise return TraceReport.nothing
+		let report = reports.wait(0, target: TraceWaitTarget.process(processId as DebuggeeProcessId))
 		child.waits.took(report.arrived())
 		return report
 	end 'reportNow'
@@ -551,7 +561,28 @@ type PtraceHost implements DebugHost
 
 	// rest hears the reports of threads that a kill takes from their stops, which the kernel ends the program by, and lets no other run.
 	function rest(mutates self, mutates line ClientLine) returns HostEvent
-		let ask = HostWait.serving(Option.none, onLine: true, outputDueNanos: Option.none)
+		return self.restedFor(line, ask: HostWait.serving(Option.none, onLine: true, outputDueNanos: Option.none))
+	end 'rest'
+
+	// endAtStop asks the system whether a thread that the host holds at a stop still stands there. A kill takes it from there at once, so
+	// one that stands may only be at its stop on the way out, whose report has come by then.
+	function endAtStop(mutates self) returns HostEvent
+		let held = self.stoppedThread()
+		let stood = held.isSome() and trace.threadState(processId as DebuggeeProcessId, thread: held.clone().unwrap() as DebuggeeThreadId).isIn(TraceProcessState.traceStopped)
+		child.waits.giveUp(WakeSource.event)
+		var report = self.reportNow()
+		while report.arrived() 'reports'
+			_ = self.heard(report, collecting: true)
+			report = self.reportNow()
+		end 'reports'
+		if stood and self.isStopped(held.unwrap()) then return HostEvent.timedOut
+		var unasked = ClientLine.unasked()
+		let event = self.restedFor(unasked, ask: HostWait.within(sessionEventWaitMs))
+		child.waits.giveUpBounds()
+		return event
+	end 'endAtStop'
+
+	function restedFor(mutates self, mutates line ClientLine, ask HostWait) returns HostEvent
 		let started = Clock.nowMs()
 		while not line.hasCome() 'sources'
 			self.parkOwn()
@@ -565,7 +596,7 @@ type PtraceHost implements DebugHost
 			end 'settled'
 		end 'sources'
 		return HostEvent.woken
-	end 'rest'
+	end 'restedFor'
 
 	// parkOwn parks the wait for the trace's next report, or for the program's end once its first thread's was taken.
 	function parkOwn(mutates self)
@@ -581,7 +612,8 @@ type PtraceHost implements DebugHost
 		#if bootstrap(true)
 			child.waits.park(WakeSource.event, arrival: async lookedAgain(WakeSource.event))
 		#else
-			let arrival = trace.reportArrival(TraceWaitTarget.process(processId as DebuggeeProcessId))
+			let reports = try self.traced() otherwise return
+			let arrival = reports.reportArrival(TraceWaitTarget.process(processId as DebuggeeProcessId))
 			child.waits.park(WakeSource.event, arrival: async reportCame(arrival))
 		#endif
 	end 'parkReports'
@@ -988,7 +1020,6 @@ type PtraceHost implements DebugHost
 		end 'others'
 		if released and self.threadList().contains(processId) then released = self.releasedThread(processId, started: started)
 		if not released then return false
-		threads.clear()
 		self.close()
 		return true
 	end 'detach'
@@ -1134,9 +1165,12 @@ type PtraceHost implements DebugHost
 		return true
 	end 'leaderWent'
 
+	// close lets the trace go, whose pages are given back: nothing of the program is asked for through it again (traced).
 	function close(mutates self)
 		if closed then return
 		closed = true
+		threads.clear()
+		queued.clear()
 		child.waits.giveUp(WakeSource.event)
 		trace.close()
 	end 'close'

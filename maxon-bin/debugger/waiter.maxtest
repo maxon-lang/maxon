@@ -4,6 +4,9 @@
 	// A wait that is to find nothing ends by this budget.
 	let waiterQuietMs = 100 as Count
 
+	// A source that is not to come in a test comes after this.
+	let waiterHeldMs = 60000 as Count
+
 	// spinningEngine is the debugger's hold of a built program whose first thread stands at the first instruction of `spin`, which never
 	// returns, and whose others are the runtime's.
 	function spinningEngine(built BuiltProgram) returns DebugEngine with PtraceHost
@@ -140,6 +143,82 @@
 		built.discard()
 	end 'trappedAndGone'
 
+	// endedUnheard kills a stopped program and lets it end with no word to the host: every thread's reports are taken but the first one's
+	// end, which waits to be read.
+	function endedUnheard(host PtraceHost)
+		_ = host.child.signalled(Signal.kill)
+		for id in host.threadList() 'threads'
+			let thread = id as DebuggeeThreadId
+			let itsReports = TraceWaitTarget.thread(thread)
+			if not host.trace.wait(waiterReportMs, target: itsReports).arrived() then panic("the killed thread did not stop on its way out")
+			if not host.trace.resume(thread, signal: signalWord(0), stepping: false) then panic("the killed thread cannot be let end")
+			if id != host.processId and not host.trace.wait(waiterReportMs, target: itsReports).arrived() then panic("the killed thread did not end")
+		end 'threads'
+		if not host.trace.awaitReport(waiterReportMs, target: TraceWaitTarget.thread(host.processId as DebuggeeThreadId)) then panic("the killed program did not end")
+	end 'endedUnheard'
+
+	// lostBeforeItsReports has a finish in flight, whose trap stands in the program's code, hear the loss of the exit ahead of the end of
+	// the program, whose report the trace still has. The place of the wait for that report is taken, and the helper stands until it is
+	// killed, so that it tells no exit: the two hold the order.
+	function lostBeforeItsReports() throws TestFailure
+		let built = BuiltProgram.build("waiter-lost-first", source: deliverySource, options: StringArray.create(0))
+		var engine = spinningEngine(built)
+		if engine.finish(0).isSome() then panic("the finish answered before the program ran")
+		let helper = helperOf(engine.host.child.processId())
+		try helper.signal(Signal.stop) otherwise panic("the helper cannot be stopped")
+		endedUnheard(engine.host)
+		endedByKill(helper)
+		engine.host.child.waits.park(WakeSource.event, arrival: async timePassed(WakeSource.event, afterMs: waiterHeldMs))
+		var unasked = ClientLine.unasked()
+		let told = match consumes engine.advance(unasked, ask: HostWait.within(waiterReportMs as Count), started: Clock.nowMs()) 'progress'
+			settled(reply) gives replyLine(reply)
+			running gives "running"
+		end 'progress'
+		try Expect.equal(told, expected: untoldLine, message: "the finish is answered by the loss")
+		try Expect.isTrue(engine.host.ended() and not engine.isMoving(), message: "nothing of the program is waited for")
+		engine.terminate()
+		engine.host.child.child.release()
+		built.discard()
+	end 'lostBeforeItsReports'
+
+	// answersNothingPastItsEnd holds a host to having no program to ask once the program that it launched has ended.
+	function answersNothingPastItsEnd(mutates engine DebugEngine with H, built BuiltProgram) uses H throws TestFailure where H implements DebugHost
+		let entry = codeEntryOf(built.exe.path, textRva: FrameWalk.textRvaOf(engine.reader)).unwrap()
+		match consumes engine.waitLoader(entry) 'loader'
+			parked then break
+			refused(reason) then panic("{reason}")
+		end 'loader'
+		let thread = engine.thread
+		let at = plus(engine.frameWalk.textBase, by: entry)
+		let code = engine.host.readMemory(at, count: 1)
+		try Expect.isTrue(code.isSome() and engine.host.registers(thread).isSome(), message: "the parked program can be read")
+		engine.host.terminate()
+		try Expect.equal(engine.ownEvent(waiterReportMs as Count).name, expected: "exited", message: "the end of the program is heard")
+		try Expect.isFalse(engine.host.readMemory(at, count: 1).isSome(), message: "a read of the program's memory")
+		try Expect.isFalse(engine.host.writeMemory(at, bytes: code.unwrap()), message: "a write of the program's memory")
+		try Expect.isFalse(engine.host.breakIn(), message: "a break-in")
+		try Expect.isTrue(engine.host.threadList().isEmpty(), message: "the threads")
+		try Expect.isFalse(engine.host.registers(thread).isSome() or engine.host.threadBase(thread).isSome() or engine.host.inSystemCall(thread), message: "what a thread had")
+		try Expect.isFalse(engine.host.setProgramCounter(thread, address: at) or engine.host.setTrapFlag(thread, armed: true), message: "a change of a thread")
+		engine.terminate()
+	end 'answersNothingPastItsEnd'
+
+	function endedOnThisHost(built BuiltProgram, registry LaunchRegistry) throws TestFailure
+		let program = ProgramLaunch.make(built.exe.path.clone(), arguments: StringArray.create(0))
+		let system = ast.Target.host().system
+		if system == ast.TargetSystem.linux 'linux'
+			var engine = launchedEngine(program, reader: built.reader())
+			try answersNothingPastItsEnd(engine, built: built)
+		end 'linux' else if system == ast.TargetSystem.windows 'windows'
+			var engine = windowsEngine(program, reader: built.reader())
+			try answersNothingPastItsEnd(engine, built: built)
+		end 'windows' else 'macos'
+			if system != ast.TargetSystem.macos then panic("a debug session on a host that the debugger does not serve")
+			var engine = macEngine(program, reader: built.reader(), ring: Option.none, registry: registry)
+			try answersNothingPastItsEnd(engine, built: built)
+		end 'macos'
+	end 'endedOnThisHost'
+
 	test 'a session ends a stopped Linux program one of whose threads is gone'
 		if ast.Target.host().system != ast.TargetSystem.linux then return
 		if not Scheduler.pinToMachine() then panic("no machine for the debugger")
@@ -182,4 +261,24 @@
 		try detachedAtWayOut(true)
 		Scheduler.unpinFromMachine()
 	end 'a detach from a Linux program lets go of a thread at its stop on the way out, the first one or another'
+
+	test 'a loss that is heard before the reports of a Linux program s end is the answer of the motion in flight'
+		if ast.Target.host().system != ast.TargetSystem.linux then return
+		if not Scheduler.pinToMachine() then panic("no machine for the debugger")
+		try lostBeforeItsReports()
+		Scheduler.unpinFromMachine()
+	end 'a loss that is heard before the reports of a Linux program s end is the answer of the motion in flight'
+
+	test 'a host reads, changes and stops nothing of a program that has ended'
+		let built = BuiltProgram.build("waiter-past-the-end", source: deliverySource, options: StringArray.create(0))
+		let registry = LaunchRegistry.start()
+		if not Scheduler.pinToMachine() then panic("no machine for the debugger")
+		try endedOnThisHost(built, registry: registry) otherwise (failure) 'failed'
+			registry.ended()
+			throw failure
+		end 'failed'
+		Scheduler.unpinFromMachine()
+		registry.ended()
+		built.discard()
+	end 'a host reads, changes and stops nothing of a program that has ended'
 #endif

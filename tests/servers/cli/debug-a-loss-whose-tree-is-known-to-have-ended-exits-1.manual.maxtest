@@ -6,6 +6,9 @@ let StoppedHelperCaseDirName = "cli-debug-a-loss-beside-a-stopped-helper"
 
 let UntoldExitReason = "the system refused the program's exit (nothing told it within 10000 ms), and the debugger ended it"
 
+// UntoldExitMostMs is the ten seconds that a session waits for an exit, and less than half of what an end of a tree may take after it.
+let UntoldExitMostMs = 12000
+
 test 'a killed program whose helper is stopped is a lost exit, and the debugger exits 1'
 	#if os(Linux)
 		if not (try harness.sessionsRun()) then return
@@ -18,8 +21,10 @@ test 'a killed program whose helper is stopped is a lost exit, and the debugger 
 		harness.heldHeard(meeting)
 		let helper = harness.helperOf(identity.pid, below: debugger.processId())
 		try helper.signal(Signal.stop) otherwise panic("the helper cannot be stopped")
+		let started = Clock.nowMs()
 		harness.killedFromOutside(identity)
 		let answer = debugger.answered()
+		let tookMs = Clock.elapsedMs(started)
 		let ended = debugger.finish()
 		harness.killedAndGone(helper, what: "the stopped helper")
 		meeting.close()
@@ -27,6 +32,32 @@ test 'a killed program whose helper is stopped is a lost exit, and the debugger 
 		let said = harness.joined(answer, separator: harness.LineFeed)
 		try Expect.contains(said, needle: harness.lostEventLine(UntoldExitReason), message: "the exit is said to be lost, and why")
 		try Expect.isTrue(said.contains(harness.EndedReadyLine), message: "the answer ends with the ready line of an ended program: {said}")
+		try Expect.lessThan(tookMs, than: UntoldExitMostMs, message: "the wait for the exit has one bound of ten seconds, and not a second one after it")
 		try Expect.equal(ended.status.description(), expected: TerminationStatus.exited(1).description(), message: "a failed session whose program's tree is known to have ended exits 1: {ended.errors}")
 	#endif
 end 'a killed program whose helper is stopped is a lost exit, and the debugger exits 1'
+
+test 'a program killed at its stop as the input ends, its helper stopped, is a lost exit before the session s end'
+	#if os(Linux)
+		if not (try harness.sessionsRun()) then return
+		var meeting = harness.Rendezvous.open()
+		let executable = harness.debuggeeIn(StoppedHelperCaseDirName, source: harness.heldProgram(meeting.port()))
+		var debugger = harness.TypedDebugger.batch(executable)
+		_ = debugger.answered()
+		debugger.send("break {harness.HeldRestFunction}")
+		_ = debugger.answered()
+		debugger.send("continue")
+		let identity = harness.identityHeard(meeting)
+		_ = debugger.answered()
+		let helper = harness.helperOf(identity.pid, below: debugger.processId())
+		try helper.signal(Signal.stop) otherwise panic("the helper cannot be stopped")
+		debugger.hearsAtOnce(identity)
+		let ended = debugger.finish()
+		harness.killedAndGone(helper, what: "the stopped helper")
+		meeting.close()
+		harness.discardStagedDir(harness.testScratchDir().join(StoppedHelperCaseDirName))
+		let said = harness.joined(ended.lines, separator: harness.LineFeed)
+		try Expect.contains(said, needle: harness.lostEventLine(UntoldExitReason), message: "the exit is said to be lost, and why")
+		try Expect.equal(ended.status.description(), expected: TerminationStatus.exited(1).description(), message: "a session that lost its program's exit exits 1: {ended.errors}")
+	#endif
+end 'a program killed at its stop as the input ends, its helper stopped, is a lost exit before the session s end'

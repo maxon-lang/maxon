@@ -603,7 +603,7 @@ type DebugEngine uses H implements CodeSource where H implements DebugHost
 		let address = plus(frameWalk.textBase, by: offset)
 		let original = host.readMemory(address, count: trapWidth(frameWalk.arch))
 		if not original.isSome() then return Option.none
-		if not host.writeMemory(address, bytes: trapBytes(frameWalk.arch)) then return Option.none
+		if not self.writeCode(address, bytes: trapBytes(frameWalk.arch)) then return Option.none
 		lifted = without(lifted, offset: offset)
 		traps.push(Trap.make(offset, saved: original.unwrap()))
 		return Option.some(traps.count() - 1)
@@ -631,11 +631,17 @@ type DebugEngine uses H implements CodeSource where H implements DebugHost
 		if (try traps.get(i) otherwise panic("traps: index out of range")).isIdle() then self.writeBack(i)
 	end 'writeBackIdle'
 
+	// writeCode writes over the program's code, where there is a program: one whose end has been heard has none, though what the engine
+	// holds of it (its traps, a step in flight) is still to be forgotten.
+	function writeCode(mutates self, address Count, bytes ByteArray) returns bool
+		return not host.ended() and host.writeMemory(address, bytes: bytes)
+	end 'writeCode'
+
 	// writeBack writes the bytes a trap covers back and forgets the trap.
 	function writeBack(mutates self, i Count)
 		let offset = (try traps.get(i) otherwise panic("traps: index out of range")).offset
 		let saved = (try traps.get(i) otherwise panic("traps: index out of range")).saved.clone()
-		_ = host.writeMemory(plus(frameWalk.textBase, by: offset), bytes: saved)
+		_ = self.writeCode(plus(frameWalk.textBase, by: offset), bytes: saved)
 		_ = try traps.remove(i) otherwise panic("debugger: a trap past the list")
 		if state != ProgramState.parked and saved != trapBytes(frameWalk.arch) and not lifted.contains(offset) then lifted.push(offset)
 	end 'writeBack'
@@ -649,7 +655,7 @@ type DebugEngine uses H implements CodeSource where H implements DebugHost
 
 	// liftHolds lets go every green thread a debugger holds, before the session lets the program go or ends it.
 	function liftHolds(mutates self)
-		if not holdsPlaced then return
+		if not holdsPlaced or host.ended() then return
 		for lift in holdLifts(self) 'lifts'
 			_ = writeWord(host, address: lift.address, value: lift.value)
 		end 'lifts'
@@ -908,7 +914,7 @@ type DebugEngine uses H implements CodeSource where H implements DebugHost
 		let standing = held.isSome()
 		if standing 'lift'
 			let original = (try traps.get(held.unwrap()) otherwise panic("traps: index out of range")).saved.clone()
-			_ = host.writeMemory(pc, bytes: original)
+			_ = self.writeCode(pc, bytes: original)
 		end 'lift'
 		host.holdThreads(Option.some(t))
 		_ = host.setTrapFlag(t, armed: true)
@@ -935,7 +941,7 @@ type DebugEngine uses H implements CodeSource where H implements DebugHost
 	// clear while the step was in flight lifted it, and the byte there is the program's again.
 	function landStep(mutates self)
 		let step = self.stepInFlight()
-		if step.standing and not host.ended() and self.trapAt(minus(step.pc, by: frameWalk.textBase)).isSome() then _ = host.writeMemory(step.pc, bytes: trapBytes(frameWalk.arch))
+		if step.standing and self.trapAt(minus(step.pc, by: frameWalk.textBase)).isSome() then _ = self.writeCode(step.pc, bytes: trapBytes(frameWalk.arch))
 		inFlight = Option.none
 		host.letHeldGo()
 	end 'landStep'
@@ -1997,10 +2003,41 @@ type DebugEngine uses H implements CodeSource where H implements DebugHost
 		return report
 	end 'stopReport'
 
-	// terminate ends the program at the session's end, waiting for its end so that nothing is left running, and lets the child go
-	// whether its exit arrived or not, but where part of its tree is left (ProgramChild.letGo). A detached program, and one that an earlier end left, reports no end to wait for, so its
-	// tree is ended by the abandon alone.
+	// sessionEnd ends the program at the end of the commands, and gives what is still to be said of it: the end that another process
+	// brought it at its stop, or the loss of its exit. The exit that the session's own end brings is no news.
+	function sessionEnd(mutates self) returns Option with DebugReply
+		var told = self.toldAtStop() if self.isStanding() else Option.none as Option with DebugReply
+		let lost = self.endProgram()
+		if not told.isSome() and lost.isSome() 'lost'
+			failedSession = true
+			told = Option.some(DebugReply.lost(lost.unwrap().words(), unended: host.unended()))
+		end 'lost'
+		return told
+	end 'sessionEnd'
+
+	function toldAtStop(mutates self) returns Option with DebugReply
+		return match consumes host.endAtStop() 'event'
+			exited(code) gives Option.some(self.ended(code))
+			lost(why) gives Option.some(self.lostTo(why))
+			timedOut gives Option.none
+			woken or
+			loader or
+			breakpoint or
+			singleStep or
+			fault or
+			paused gives panic("debugger: the end of a program that stands is an event of another kind")
+		end 'event'
+	end 'toldAtStop'
+
+	// terminate ends the program for a caller that says how, or whose client is told by the host (DebugHost.programEnd).
 	function terminate(mutates self)
+		_ = self.endProgram()
+	end 'terminate'
+
+	// endProgram ends the program, waiting for its end so that nothing is left running, and lets the child go
+	// whether its exit arrived or not, but where part of its tree is left (ProgramChild.letGo). A detached program, and one that an earlier end left, reports no end to wait for, so its
+	// tree is ended by the abandon alone. It gives why the exit is not to be known, where a loss came in its place.
+	function endProgram(mutates self) returns Option with LossReason
 		let reportsEnd = match state 'state'
 			parked or
 			stopped or
@@ -2010,28 +2047,31 @@ type DebugEngine uses H implements CodeSource where H implements DebugHost
 			ended or
 			endFailed gives false
 		end 'state'
+		var loss = Option.none as Option with LossReason
 		if reportsEnd 'running'
 			self.abandonMotion()
 			self.liftHolds()
 			host.terminate()
 			var waiting = not host.ended()
 			while waiting 'drain'
-				waiting = match consumes self.ownEvent(sessionEventWaitMs) 'event'
+				match consumes self.ownEvent(sessionEventWaitMs) 'event'
+					lost(why) then loss = Option.some(why)
 					exited or
-					lost or
-					timedOut gives false
-					woken gives panic("{wokenAlone}")
+					timedOut then break
+					woken then panic("{wokenAlone}")
 					loader or
 					breakpoint or
 					singleStep or
 					fault or
-					paused gives true
+					paused then continue 'drain'
 				end 'event'
+				waiting = false
 			end 'drain'
 		end 'running'
 		host.abandon()
 		state = ProgramState.endFailed if host.unended().isSome() else ProgramState.ended
-	end 'terminate'
+		return loss
+	end 'endProgram'
 end 'DebugEngine'
 
 let wokenAlone = "debugger: a wait for the program alone was woken for a client"

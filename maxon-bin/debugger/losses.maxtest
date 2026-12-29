@@ -105,7 +105,7 @@ test 'the end of a program that stands is told with no command, before the clien
 			standing.host.atRest = [HostEvent.woken, ending.clone()]
 			let answer = "answered" if state == ProgramState.stopped else "answered {replyLine(DebugReply.failed(notStartedMessage))}"
 			let client = ToldClient.make(["threads", lastMessage], expected: ["heard threads", answer, "settled ended", "heard {lastMessage}", "answered"], begins: state)
-			_ = serveClient(DebugSession.make(standing), client: client, countsWaits: false, ordered: false)
+			_ = serveClient(DebugSession.make(standing), client: client, countsWaits: false)
 		end 'states'
 	end 'ends'
 end 'the end of a program that stands is told with no command, before the client s next message and after its last answer'
@@ -152,11 +152,39 @@ test 'a launch whose program is gone is refused with the end that comes first'
 	end 'ends'
 end 'a launch whose program is gone is refused with the end that comes first'
 
+test 'a motion that a program s end cuts off lifts its traps where there is a program to write to, and forgets them where there is none'
+	for (ending, line) in [(HostEvent.exited(endedCode), replyLine(DebugReply.exited(endedCode))), (HostEvent.lost(LossReason.exitUntold), lostLine(untoldWords)), (helperGone(), lostLine(helperWords))] 'ends'
+		var engine = finishing(eventsOf([ending.clone()]))
+		if engine.traps.count() == 0 then panic("a finish in flight has a trap where its frame returns")
+		try Expect.equal(settledLine(engine), expected: line, message: "the finish's answer")
+		try Expect.equal(engine.traps.count(), expected: 0, message: "no trap is left to lift")
+	end 'ends'
+end 'a motion that a program s end cuts off lifts its traps where there is a program to write to, and forgets them where there is none'
+
 test 'the session s end takes a loss for the program s end'
 	var engine = divertedRun(eventsOf([helperGone()]))
 	engine.terminate()
 	try expectOver(engine, failed: false, label: "the session's end")
 end 'the session s end takes a loss for the program s end'
+
+// lastWords is what the end of the commands has the front end say of the program, nothing where that is no news.
+function lastWords(mutates engine DebugEngine with CodeHost) returns String
+	return match consumes engine.sessionEnd() 'told'
+		some(reply) gives replyLine(reply)
+		none gives ""
+	end 'told'
+end 'lastWords'
+
+test 'the end of the commands tells the end that another process brought at a stop, and the loss of an exit, and not the exit that it brings itself'
+	for (atStop, after, line, failed) in [(HostEvent.exited(endedCode), [helperGone()], replyLine(DebugReply.exited(endedCode)), false), (HostEvent.lost(LossReason.exitUntold), [helperGone()], lostLine(untoldWords), true), (HostEvent.timedOut, [helperGone()], lostLine(helperWords), true), (HostEvent.timedOut, [HostEvent.exited(endedCode)], "", false)] 'ends'
+		var engine = divertedEngine(ScriptedEvents.create(0))
+		engine.state = ProgramState.stopped
+		engine.host.behindStop = atStop.clone()
+		engine.host.events = eventsOf(after)
+		try Expect.equal(lastWords(engine), expected: line, message: "what is said")
+		try expectOver(engine, failed: failed, label: line)
+	end 'ends'
+end 'the end of the commands tells the end that another process brought at a stop, and the loss of an exit, and not the exit that it brings itself'
 
 // unendedOf is why part of the tree of a lost program may run on, by the reply that says the loss.
 function unendedOf(reply DebugReply) returns Option with String
@@ -189,7 +217,7 @@ test 'a loss says why part of the program s tree may run on, and the session exi
 		running then try Expect.fail("the loss settled nothing")
 	end 'progress'
 	let client = ToldClient.make([lastMessage], expected: ["heard {lastMessage}", "answered {replyLine(DebugReply.failed("the program could not be ended: {unendedReason}"))}"], begins: ProgramState.ended)
-	try Expect.equal(serveClient(DebugSession.make(engine), client: client, countsWaits: false, ordered: false), expected: commandline.treeNotEndedExitCode, message: "the session's code")
+	try Expect.equal(serveClient(DebugSession.make(engine), client: client, countsWaits: false), expected: commandline.treeNotEndedExitCode, message: "the session's code")
 end 'a loss says why part of the program s tree may run on, and the session exits saying so'
 
 test 'a finish of a frame that the stack no longer holds says so'

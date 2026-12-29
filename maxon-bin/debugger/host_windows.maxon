@@ -276,7 +276,7 @@ type WindowsHost implements DebugHost
 	// of the host's own before it takes its place, so a launch that asks for it waits for the exit first.
 	function exited(mutates self, exitCode DebuggeeExitCode) returns HostEvent
 		self.release()
-		process = Option.none
+		self.letProgramGo()
 		breakInFrom = Option.none
 		breaker = Option.none
 		if child.endsTreeAtExit 'judged'
@@ -431,10 +431,16 @@ type WindowsHost implements DebugHost
 		let freed = port.detach(processId as DebuggeeProcessId)
 		self.letHeldGo()
 		if not freed then return false
-		process = Option.none
-		threads.clear()
+		self.letProgramGo()
 		return true
 	end 'detach'
+
+	// letProgramGo forgets the program's handles, which every use of the program takes: the system closes them with its end, and may
+	// give their numbers anew.
+	function letProgramGo(mutates self)
+		process = Option.none
+		threads.clear()
+	end 'letProgramGo'
 
 	function awaitOwnEnd(mutates self, boundMs Count) returns Option with ProgramExit
 		return child.awaitOwnEnd(boundMs)
@@ -490,6 +496,11 @@ type WindowsHost implements DebugHost
 		return child.waitedAtRest(line, exitTold: false)
 	end 'rest'
 
+	// endAtStop shows none: the system holds a killed program at the event that waits.
+	function endAtStop(mutates self) returns HostEvent
+		return HostEvent.timedOut
+	end 'endAtStop'
+
 	// lookedOrParked takes the event that has come, and else leaves the wait for the next one parked, and gives timedOut.
 	function lookedOrParked(mutates self) returns DebugPortEvent
 		if child.waits.isParked(WakeSource.event) then return DebugPortEvent.timedOut
@@ -516,6 +527,7 @@ type WindowsHost implements DebugHost
 
 	function abandon(mutates self)
 		child.abandon()
+		if not child.unended.isSome() then self.letProgramGo()
 	end 'abandon'
 end 'WindowsHost'
 
